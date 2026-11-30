@@ -21,14 +21,15 @@ import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
   sampleBothSheetsWorkbook, sampleKpWorkbook, samplePzWorkbook, sampleStagesWorkbook, sampleTreeWorkbook, SAMPLE_TOTAL, stagesSampleExpect, TREE_COEF,
-  TREE_VAT_ACCRUAL, treeSampleExpect,
+  TREE_VAT_ACCRUAL, treeSampleExpect, samplePairWorkbooks, sampleConsolidatedWorkbook, sampleFlatKpWorkbook,
 } from './lib/kpEstimateSample.mjs'
 import {
   buildEstimateRows, detectEstimateWorkbook, ESTIMATE_READ_OPTIONS, fitRowKey, masteringToAllocations, parseKpWorkbook, parsePzWorkbook, ROW_KEY_MAX,
+  linkResourcePositions, resourceRecord, subtotalRange,
 } from '../../src/utils/kpEstimateImport.js'
 import {
   allocQty, buildTree, collapseToLevel, computeStates, groupStatus, markPayload, originalQty, planTenderAllocation, positionState,
-  rowMatchesShow, tenderWinners, visibleRowIds,
+  rowMatchesShow, tenderWinners, visibleRowIds, FILL_COLORS, FILL_FULL, FILL_PARTIAL, fmtMoneyWhole, rowChunks,
 } from '../../src/utils/kpEstimate.js'
 import { describeLogEntry } from '../../src/utils/kpEstimateLog.js'
 import { buildWith, exportRowIds, PRICE_HEAD } from '../../src/utils/kpEstimateExport.js'
@@ -212,7 +213,8 @@ describe('смета КП / ПЗ: разбор файлов', () => {
     assert.deepEqual([rd.pz.direct, rd.pz.direct_works, rd.pz.resources, rd.pz.unpriced], [2400000, 2400000, 2, 1], '«Работы» — ресурс, не строка')
     assert.equal(rd.gp_note, 'Финансовый лимит по ДС1')
     const ds = byName(rows, 'Устройство свай вдавливанием')
-    assert.equal(ds.pz.direct, null, 'ресурс без цены — прямых затрат нет')
+    // Пустые поля kp / pz в базу не пишутся (27.11.2026): «нет прямых затрат» — поля нет.
+    assert.equal(ds.pz.direct ?? null, null, 'ресурс без цены — прямых затрат нет')
     assert.equal(ds.pz.note, 'Новая договорная позиция ДС1.', 'статус строки — примечанием ПЗ')
 
     // Сверка: только заголовок подраздела с постоянным 0 (его предки верны); итоги — как строка файла в базе строк.
@@ -396,7 +398,8 @@ describe('смета КП / ПЗ: объёмы, распределения, св
     assert.deepEqual(markPayload({ fill: '#123456', cell_fills: { actual: '#fff3bf', bad: 'red', 'x y': '#fff3bf' }, note: 'a'.repeat(5000), actual_qty: '12.5', responsible_id: 'u1' }),
       { fill: null, cell_fills: { actual: '#fff3bf' }, note: 'a'.repeat(4000), actual_qty: 12.5 }, 'ответственного больше нет — не пишется')
     const d = describeLogEntry({ entity: 'mark', action: 'update', changes: { actual_qty: { old: null, new: 120 }, note: { old: 'был', new: 'стал' }, fill: { old: null, new: '#fff3bf' } } })
-    assert.deepEqual(d.lines, ['Примечание: «был» → «стал»', 'Заливка строки: — → жёлтый', 'Актуальный объём: — → 120'])
+    // Жёлтая заливка с 27.11.2026 — «частично забрано».
+    assert.deepEqual(d.lines, ['Примечание: «был» → «стал»', 'Заливка строки: — → частично забрано', 'Актуальный объём: — → 120'])
     const a = describeLogEntry({ entity: 'allocation', action: 'insert', changes: { tender_label: { old: null, new: '№ 501' }, pz_qty: { old: null, new: 120 }, counterparty_name: { old: null, new: 'ООО Монолит' }, _allocation: { tender: '№ 501' } } })
     assert.equal(a.title, 'Распределение добавлено')
     assert.deepEqual(a.lines, ['Тендер: «№ 501»', 'Объём: 120', 'Подрядчик: «ООО Монолит»'])
@@ -508,7 +511,7 @@ describe('смета КП / ПЗ: раскладки «Событие 6.2» и �
     const rasp = built.rows.find((r) => r.code === '02.01.01')
     assert.equal(rasp.kp.qty_gp, 44.654)
     assert.equal(rasp.kp.qty_basis, 'customer')
-    assert.equal(rasp.kp.qty_gp_file, null)
+    assert.equal(rasp.kp.qty_gp_file ?? null, null)
     assert.equal(built.rows.find((r) => r.code === '01.01.03').kp.qty_gp, 0)
     assert.equal(kp.qtyByCustomer, exp.customerBasis)
     // Этапы — в паспорт и meta, в строки сметы не идут; строки под итогом («Новые позиции ПСДЦ») — не строки сметы.
@@ -737,6 +740,218 @@ describe('смета КП / ПЗ: цены администратора (2027030
   })
 })
 
+describe('смета КП / ПЗ: пара «КП до перекидок» + «прямые затраты», сводная, состав позиции (27.11.2026)', () => {
+  const rd = (wb) => XLSX.read(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), { ...ESTIMATE_READ_OPTIONS })
+  const tot = (built) => {
+    const rows = withIds(built.rows)
+    return computeStates(buildTree(rows), new Map(), new Map()).total
+  }
+
+  it('SUBTOTAL: одна ячейка и несколько диапазонов — тоже группа (у «Алии» группа из одной позиции считалась дважды)', () => {
+    assert.deepEqual(subtotalRange('SUBTOTAL(9,L38)'), [38, 38])
+    assert.deepEqual(subtotalRange('SUBTOTAL(9,$J$5:$J$10)'), [5, 10])
+    assert.deepEqual(subtotalRange('SUBTOTAL(9,J5:J10,J15:J20)'), [5, 20])
+    assert.equal(subtotalRange('J5+K5'), null)
+  })
+
+  it('пара выгрузки: КП без столбца итога, ресурсы позиций, «[ДОП]» в другом месте, группа против позиции, свои ресурсы раздела', () => {
+    const { kp: wbKp, pz: wbPz, expect } = samplePairWorkbooks(XLSX)
+    const k = rd(wbKp)
+    const p = rd(wbPz)
+    assert.equal(detectEstimateWorkbook(XLSX, k), 'kp')
+    assert.equal(detectEstimateWorkbook(XLSX, p), 'pz')
+    const kp = parseKpWorkbook(XLSX, k)
+    const pz = parsePzWorkbook(XLSX, p)
+    assert.equal(kp.layout, 'stages')
+    assert.equal(pz.layout, 'resources')
+    assert.equal(pz.resources.count, expect.resources)
+    assert.equal(Math.round(pz.fileTotal), expect.pz)
+    // Связь: все строки КП; «[ДОП] Монтаж шлагбаума» — с позицией 19.1 без пометки, «дорога» — несмотря на точку в конце.
+    const link = linkResourcePositions(kp.items, pz.positions)
+    assert.equal(link.size, kp.items.length)
+    const shlag = kp.items.find((it) => it.name.includes('шлагбаума'))
+    assert.equal(link.get(shlag.index).code, '19.1')
+
+    const built = buildEstimateRows({ kp, pz, kpFileName: 'Пример - КП до перекидок.xlsx', pzFileName: 'Пример — прямые затраты.xlsx' })
+    assert.equal(built.meta.formula_check.issue_count, 0, JSON.stringify(built.meta.formula_check.issues))
+    assert.equal(built.stats.pzCheck.unlinked, 0)
+    const t = tot(built)
+    assert.equal(Math.round(t.total), expect.kp, 'КП = ИТОГО файла КП')
+    assert.equal(Math.round(t.direct), expect.pz, 'прямые затраты = итог файла прямых затрат, ничего не дважды')
+    // Раздел: собственный ресурс — в его прямых затратах (direct_own), состав — у строки.
+    const sec = built.rows.find((r) => r.name === 'Подготовительный период')
+    assert.equal(sec.pz.direct_own, expect.own)
+    assert.equal(sec.details.length, 1)
+    // «Сантехника»: в КП позиция, в прямых затратах — группа; вложенная позиция связана со своей строкой КП.
+    const sant = built.rows.find((r) => r.name === 'Сантехника 1 этажа')
+    assert.equal(sant.pz.direct, expect.sant)
+    assert.deepEqual(sant.details.map((r) => r.t), ['раб', 'мат-комп.'])
+    assert.equal(sant.pz.direct_works, 1200)
+    // Ресурсы: короткая запись; ссылка — только http(s); без цены — без суммы; коэфф. расхода и доставка.
+    const road = built.rows.find((r) => r.name.startsWith('Временная дорога'))
+    const slab = road.details.find((r) => r.n.startsWith('Плита'))
+    assert.equal(slab.url, undefined, 'javascript: не сохраняется')
+    assert.equal(slab.k, 1.02)
+    assert.equal(slab.dl, 330)
+    assert.equal(slab.m, 'осн')
+    const sand = road.details.find((r) => r.n.startsWith('Песок'))
+    assert.equal(sand.s, undefined)
+    assert.equal(road.pz.unpriced, 1)
+    assert.equal(built.rows.find((r) => r.name.includes('шлагбаума')).details.find((r) => r.t === 'мат').url, 'https://example.invalid/kp-12.pdf')
+    // Пустые поля kp / pz не пишутся.
+    for (const r of built.rows) for (const v of [...Object.values(r.kp || {}), ...Object.values(r.pz || {})]) assert.notEqual(v, null)
+    // Только «прямые затраты» без КП — отказ с понятным текстом.
+    assert.equal(buildEstimateRows({ pz }).error, 'pz_without_kp')
+  })
+
+  it('сводная «Укрупненная смета»: группы блок → корпус → система, ресурсы по коду позиции, итоги = строке «ИТОГО ПО ФИЛЬТРУ»', () => {
+    const { wb, expect } = sampleConsolidatedWorkbook(XLSX)
+    const book = rd(wb)
+    assert.equal(detectEstimateWorkbook(XLSX, book), 'both')
+    const kp = parseKpWorkbook(XLSX, book)
+    assert.equal(kp.layout, 'consolidated')
+    const built = buildEstimateRows({ kp, kpFileName: 'Пример_Смета_и_освоение.xlsx' })
+    assert.equal(built.meta.formula_check.issue_count, 0, JSON.stringify(built.meta.formula_check.issues))
+    const t = tot(built)
+    assert.equal(Math.round(t.total), expect.kp)
+    assert.equal(Math.round(t.direct), expect.pz)
+    assert.equal(built.rows.reduce((s, r) => s + (r.details?.length || 0), 0), expect.resources)
+    const kinds = built.rows.map((r) => `${r.level}:${r.kind}`)
+    assert.deepEqual(kinds.slice(0, 4), ['1:section', '2:group', '3:group', '4:position'])
+    const box = built.rows.find((r) => r.code === 'КОР-0002')
+    assert.equal(box.pz.direct_aux, 20000)
+    assert.equal(box.details.find((r) => r.t === 'мат').m, 'вспом')
+  })
+
+  it('плоский КП без SUBTOTAL, группировки и кодов: разделы — по строкам-заголовкам, без ложных расхождений', () => {
+    const { wb, expect } = sampleFlatKpWorkbook(XLSX)
+    const kp = parseKpWorkbook(XLSX, rd(wb))
+    assert.equal(kp.nesting, 'headings')
+    const built = buildEstimateRows({ kp })
+    assert.equal(built.meta.formula_check.issue_count, 0)
+    assert.deepEqual(built.rows.map((r) => `${r.level}:${r.kind}`), ['1:section', '2:position', '2:position', '1:section', '2:position'])
+    assert.equal(Math.round(tot(built).total), expect.total)
+  })
+
+  it('выгрузка в Excel: собственные ресурсы раздела — строкой, SUBTOTAL групп и ИТОГО дают те же прямые затраты, что экран', () => {
+    const { kp: wbKp, pz: wbPz, expect } = samplePairWorkbooks(XLSX)
+    const built = buildEstimateRows({ kp: parseKpWorkbook(XLSX, rd(wbKp)), pz: parsePzWorkbook(XLSX, rd(wbPz)) })
+    const rows = withIds(built.rows)
+    const tree = buildTree(rows)
+    const c = computeStates(tree, new Map(), new Map())
+    const ctx = { tree, marks: new Map(), allocsByRow: new Map(), states: c.states, sums: c.sums, total: c.total, meta: built.meta, estimate: { title: 'Пара' } }
+    const wb = XLSX.read(buildWith(XLSXStyle, ctx, { ids: exportRowIds(tree, null) }), { type: 'array', cellFormula: true })
+    const ws = wb.Sheets[wb.SheetNames[0]]
+    const range = XLSX.utils.decode_range(ws['!ref'])
+    let plain = 0
+    let ownRow = null
+    for (let r = 1; r <= range.e.r; r++) {
+      const name = ws[XLSX.utils.encode_cell({ r, c: 2 })]?.v
+      if (name === 'ИТОГО') continue
+      const j = ws[XLSX.utils.encode_cell({ r, c: 9 })]
+      if (/^Собственные ресурсы/.test(name || '')) ownRow = j?.v
+      if (j && typeof j.v === 'number' && !/SUBTOTAL/i.test(j.f || '')) plain += j.v
+    }
+    assert.equal(ownRow, expect.own)
+    assert.equal(Math.round(plain), expect.pz, 'то, что сложит SUBTOTAL в Excel, = итог прямых затрат на экране')
+  })
+
+  it('ресурс: ссылка только http(s), без цены — без суммы, тип материала коротко', () => {
+    assert.deepEqual(resourceRecord({ type: 'мат', name: ' Пена монтажная ', unit: 'бал', qty: 2, price: 450, sum: 900, materialType: 'вспомогат.', url: 'http://x.example/a' }),
+      { t: 'мат', n: 'Пена монтажная', u: 'бал', q: 2, p: 450, s: 900, m: 'вспом', url: 'http://x.example/a' })
+    assert.equal(resourceRecord({ type: 'раб', name: 'Монтаж двери', url: 'file:///etc/passwd' }).url, undefined)
+    assert.equal(resourceRecord({ type: 'раб', name: 'Монтаж двери', materialType: 'основн.' }).m, undefined, 'у работы типа материала нет')
+  })
+
+  it('свод: собственные прямые затраты группы входят в итог', () => {
+    const rows = withIds([
+      { row_no: 1, parent_row_no: null, level: 1, kind: 'section', name: 'Раздел', pz: { direct_own: 100 } },
+      { row_no: 2, parent_row_no: 1, level: 2, kind: 'position', name: 'Позиция', unit: 'шт', kp: { qty_gp: 1, total: 50 }, pz: { direct: 40 } },
+    ])
+    const c = computeStates(buildTree(rows), new Map(), new Map())
+    assert.equal(c.total.direct, 140)
+    assert.equal(c.sums.get('r1').direct, 140)
+  })
+
+  it('заливка: два значения с подписями, прежние цвета не стираются, «Показать» — по каждому; итоги — целыми рублями', () => {
+    assert.deepEqual(FILL_COLORS.map((c) => c.label), ['Полностью забрано', 'Частично забрано'])
+    assert.equal(markPayload({ fill: '#d0ebff' }).fill, '#d0ebff', 'прежний цвет допустим')
+    assert.deepEqual(markPayload({ cell_fills: { total: '#ffe3e3', note: '#123456' } }).cell_fills, { total: '#ffe3e3' })
+    const row = { kind: 'position' }
+    assert.equal(rowMatchesShow(row, { fill: FILL_FULL }, null, 'fill_full'), true)
+    assert.equal(rowMatchesShow(row, { cell_fills: { total: FILL_PARTIAL } }, null, 'fill_partial'), true)
+    assert.equal(rowMatchesShow(row, { fill: FILL_FULL }, null, 'fill'), false, '«прежняя заливка» — только прежние цвета')
+    assert.equal(rowMatchesShow(row, { fill: '#e9ecef' }, null, 'fill'), true)
+    assert.equal(fmtMoneyWhole(1234567890.22).replace(/\s/g, ' '), '1 234 567 890 ₽')
+    assert.equal(fmtMoneyWhole(-0.4), '0 ₽')
+  })
+
+  it('загрузка строк: порции не больше 250 строк и ~1,5 МБ тела (состав позиций большой)', () => {
+    const big = Array.from({ length: 600 }, (_, i) => ({ row_no: i + 1, details: i % 100 === 0 ? Array.from({ length: 4000 }, () => ({ t: 'мат', n: 'x'.repeat(100) })) : undefined }))
+    const parts = rowChunks(big, 250, 1_500_000)
+    assert.equal(parts.flat().length, 600)
+    for (const p of parts) {
+      assert.ok(p.length <= 250)
+      assert.ok(p.length === 1 || JSON.stringify(p).length <= 1_600_000)
+    }
+  })
+
+  it('миграция 20270309 (обе базы): необязательное поле состава строки, проверка, откат; таблица читает строки без состава и ключа', () => {
+    const y = read('migration/yandex/20270309_kp_estimate_row_details.sql')
+    const sb = read('supabase/migrations/20270309_kp_estimate_row_details.sql')
+    for (const sql of [y, sb]) {
+      assert.match(sql, /ADD COLUMN IF NOT EXISTS details jsonb/)
+      assert.match(sql, /jsonb_typeof\(details\) = 'array'/)
+      assert.doesNotMatch(sql, /\bBEGIN\b|\bCOMMIT\b|TO authenticated/)
+    }
+    assert.match(read('migration/yandex/20270309_kp_estimate_row_details.check.sql'), /kp_estimate_rows_details_check/)
+    assert.match(read('migration/backup/checks/20270309.sql'), /details/)
+    assert.match(read('migration/rollback/20270309_kp_estimate_row_details_rollback.sql'), /DROP COLUMN IF EXISTS details/)
+    const svc = read('src/services/kpEstimate.js')
+    const cols = /export const ROW_COLUMNS = '([^']+)'/.exec(svc)[1].split(/,\s*/)
+    assert.ok(!cols.includes('details') && !cols.includes('row_key'), 'таблица грузит строки без состава и ключа')
+    assert.match(svc, /select\('id, details'\)/)
+  })
+
+  // Настоящие файлы объектов (в git их нет: коммерческие цены, репозиторий открытый). KP_ESTIMATE_OBJECTS — каталог
+  // «Сметы по объектам по Коммерции» (подкаталог на объект). Суммы в тест не записаны: сверка с итогами самих файлов.
+  const objDir = process.env.KP_ESTIMATE_OBJECTS || ''
+  it('настоящие файлы объектов: КП и прямые затраты = итогам файлов, все позиции прямых затрат связаны с КП',
+    { skip: !(objDir && fs.existsSync(objDir)) && 'нет KP_ESTIMATE_OBJECTS (в git файлов нет)', timeout: 600000 }, () => {
+      const readBook = (f) => XLSX.read(fs.readFileSync(f), { ...ESTIMATE_READ_OPTIONS })
+      let checked = 0
+      for (const dir of fs.readdirSync(objDir)) {
+        const full = path.join(objDir, dir)
+        if (!fs.statSync(full).isDirectory()) continue
+        const files = fs.readdirSync(full)
+        const kpF = files.find((f) => /КП до перекидок\.xlsx$/i.test(f) && !/_/.test(f))
+        const pzF = files.find((f) => /— прямые затраты\.xlsx$/i.test(f))
+        const consF = files.find((f) => /смета_и_освоение/i.test(f))
+        if (kpF && pzF) {
+          const kp = parseKpWorkbook(XLSX, readBook(path.join(full, kpF)))
+          const pz = parsePzWorkbook(XLSX, readBook(path.join(full, pzF)))
+          assert.ok(!kp.error && !pz.error, `${dir}: ${kp.message || pz.message || ''}`)
+          const built = buildEstimateRows({ kp, pz })
+          const t = tot(built)
+          const fileKp = kp.fileTotals?.total
+          if (fileKp !== null && fileKp !== undefined) assert.ok(Math.abs(t.total - fileKp) <= (Number.isInteger(fileKp) ? 1 : 0.05), `${dir}: КП ${t.total} ≠ ${fileKp}`)
+          // Итог прямых затрат файла — сумма позиций верхнего уровня; у одного файла (Injoy) он на копейки отличается от суммы позиций.
+          assert.ok(Math.abs(t.direct - pz.fileTotal) <= 1, `${dir}: ПЗ ${t.direct} ≠ ${pz.fileTotal}`)
+          assert.equal(built.stats.pzCheck.unlinked, 0, `${dir}: позиции прямых затрат без строки КП`)
+          checked++
+        } else if (consF) {
+          const kp = parseKpWorkbook(XLSX, readBook(path.join(full, consF)))
+          if (kp.error || kp.layout !== 'consolidated') continue
+          const t = tot(buildEstimateRows({ kp }))
+          assert.ok(Math.abs(t.total - kp.fileTotals.total) <= 0.05, `${dir}: КП сводной`)
+          assert.ok(Math.abs(t.direct - kp.fileTotals.direct) <= 0.05, `${dir}: ПЗ сводной`)
+          checked++
+        }
+      }
+      assert.ok(checked > 0, 'в каталоге нет пар файлов')
+    })
+})
+
 describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
   let stand
   let browser
@@ -762,6 +977,13 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
   }
   const db = (page, table) => page.evaluate((t) => window.__fakeDb[t], table)
   const row = (page, no) => page.locator(`tr[data-id="kr-${no}"]`)
+  // Значение поля, которое ставится отрисовкой позже (подрядчик-победитель после выбора тендера), — с ожиданием.
+  const valueOf = async (locator, expected, timeout = 3000) => {
+    const until = Date.now() + timeout
+    let v = await locator.inputValue()
+    while (v !== expected && Date.now() < until) { await new Promise((r) => setTimeout(r, 50)); v = await locator.inputValue() }
+    return v
+  }
 
   const xlsxFile = (name, b64) => ({ name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from(b64, 'base64') })
   const openRow = async (page, no) => {
@@ -779,26 +1001,31 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
       assert.equal(await page.locator(sel).count(), 0, `нет: ${sel}`)
     }
     await page.click('.kpe-seg button:has-text("Все")')
-    // Наименование — одной строкой и целиком: столбец не уже текста, переноса нет.
-    const fit = await row(page, 7).locator('td.kpe-c-name').evaluate((td) => {
-      const t = td.querySelector('.kpe-name-text')
-      return { text: t.getBoundingClientRect().right <= td.getBoundingClientRect().right, oneLine: t.getBoundingClientRect().height < 24 }
-    })
-    assert.deepEqual(fit, { text: true, oneLine: true })
-    // Ушло под закреплённые справа столбцы — при наведении видно целиком (в узком окне закрепления нет — и прятать нечего).
+    // Наименование (27.11.2026): переносится по словам, не больше четырёх строк, в своём столбце — не уходит под числа.
     await page.setViewportSize({ width: 1500, height: 1000 })
     assert.equal(await row(page, 7).locator('td.kpe-c-total').evaluate((td) => getComputedStyle(td).position), 'sticky')
-    await row(page, 7).locator('.kpe-name-text').hover()
-    await page.waitForSelector('.kpe-peek')
-    assert.equal(await page.textContent('.kpe-peek'), 'Отделка пола автостоянки, тип П1 (покрытие, основание, гидроизоляция)')
     await page.setViewportSize({ width: 1100, height: 1000 })
     await page.waitForFunction(() => getComputedStyle(document.querySelector('tr[data-id="kr-7"] td.kpe-c-total')).position !== 'sticky')
+    const fit = await row(page, 7).locator('td.kpe-c-name').evaluate((td) => {
+      const t = td.querySelector('.kpe-name-text')
+      const lh = parseFloat(getComputedStyle(t).lineHeight) || 18
+      return { inside: t.getBoundingClientRect().right <= td.getBoundingClientRect().right + 1, lines: Math.round(t.getBoundingClientRect().height / lh), clamp: getComputedStyle(t).webkitLineClamp }
+    })
+    assert.equal(fit.inside, true)
+    assert.ok(fit.lines >= 1 && fit.lines <= 4, `строк: ${fit.lines}`)
+    assert.equal(fit.clamp, '4')
+    // Раздел, группа и позиция выглядят по-разному.
+    const look = await page.evaluate(() => ['kr-2', 'kr-3', 'kr-4'].map((id) => {
+      const td = document.querySelector(`tr[data-id="${id}"] td.kpe-c-name`)
+      return `${getComputedStyle(td).fontWeight}|${getComputedStyle(td).backgroundColor}`
+    }))
+    assert.equal(new Set(look).size, 3, look.join(' / '))
     await page.setViewportSize({ width: 1600, height: 1000 })
     await openRow(page, 14)
-    const dlg = (await page.textContent('.kpe-row-dialog')).replace(/[  ]/g, ' ')
-    assert.match(dlg, /Кол-во \(ГП\)200 м3/)
-    assert.match(dlg, /Стоимость КП13 626 800,00/)
-    assert.match(dlg, /Прямые затраты12 283 200,00/)
+    const dlg = (await page.textContent('.kpe-row-dialog')).replace(/[\u00a0\u202f]/g, ' ')
+    assert.match(dlg, /Объём, м3200/)
+    assert.match(dlg, /Стоимость КП, ₽13 626 800,00/)
+    assert.match(dlg, /Прямые затраты, ₽12 283 200,00/)
     assert.doesNotMatch(dlg, /заказчика|Ответственный|Показать в/)
     await page.keyboard.press('Escape')
     await page.waitForSelector('.kpe-row-dialog', { state: 'detached' })
@@ -828,9 +1055,9 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     assert.match(await page.textContent('.kpe-row-dialog'), /Распределено больше актуального объёма на 20/)
     const allocs = (await db(page, 'kp_estimate_allocations')).filter((a) => a.row_id === 'kr-14')
     assert.deepEqual(allocs.map((a) => [a.pz_qty, a.contract_qty]), [[120, 100]], 'распределение не тронуто')
-    await page.click('.kpe-row-log summary')
-    await page.waitForSelector('.kpe-row-log .kpe-log li')
-    assert.match(await page.textContent('.kpe-row-log'), /Актуальный объём: — → 100/)
+    await page.click('.kpe-rd-tab:has-text("История")')
+    await page.waitForSelector('.kpe-rd-panel .kpe-log li')
+    assert.match(await page.textContent('.kpe-rd-panel'), /Актуальный объём: — → 100/)
     assert.equal(await row(page, 14).locator('td.kpe-c-actual').textContent(), '100')
     assert.deepEqual(errors, [])
     await context.close()
@@ -841,7 +1068,7 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await page.click('.kpe-seg button:has-text("Все")')
     await row(page, 4).locator('td.kpe-c-sel input').click()
     await row(page, 5).locator('td.kpe-c-sel input').click({ modifiers: ['Shift'] })
-    await page.click('.kpe-selbar button[aria-label="Залить: Зелёный"]')
+    await page.click('.kpe-selbar button[aria-label="Залить: Полностью забрано"]')
     await page.waitForFunction(() => ['kr-4', 'kr-5'].every((r) => window.__fakeDb.kp_estimate_marks.find((m) => m.row_id === r)?.fill === '#d3f9d8'))
     await page.click('.kpe-selbar .kpe-text-btn:has-text("Снять выделение")')
     await page.click('.kpe-selbar button:has-text("ячейки")')
@@ -852,11 +1079,13 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await b.hover()
     await page.mouse.up()
     assert.match(await page.textContent('.kpe-selbar'), /Ячеек: 4/)
-    await page.click('.kpe-selbar button[aria-label="Залить: Красный"]')
+    await page.click('.kpe-selbar button[aria-label="Залить: Частично забрано"]')
     await page.waitForFunction(() => ['kr-14', 'kr-15'].every((r) => {
       const cf = window.__fakeDb.kp_estimate_marks.find((m) => m.row_id === r)?.cell_fills || {}
-      return cf.total === '#ffe3e3' && cf.direct === '#ffe3e3'
+      return cf.total === '#fff3bf' && cf.direct === '#fff3bf'
     }))
+    // Прежний цвет ячейки «Актуальный» у плиты (до 27.11 — красный) не стёрт правкой соседних ячеек.
+    assert.equal((await db(page, 'kp_estimate_marks')).find((m) => m.row_id === 'kr-15').cell_fills.actual, '#ffe3e3')
     assert.match(await row(page, 14).locator('td.kpe-c-total').getAttribute('class'), /has-cell-fill/)
     assert.deepEqual(errors, [])
     await context.close()
@@ -866,11 +1095,11 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     const { page, errors, context } = await open()
     await page.click('.kpe-seg button:has-text("Все")')
     await openRow(page, 4)
-    const add = page.locator('.kpe-alloc-add')
+    const add = page.locator('.kpe-rd-add')
     assert.equal(await add.locator('input[aria-label="Объём"]').inputValue(), '1000', 'весь свободный остаток')
     await add.locator('input[aria-label="Тендер"]').fill('501')
     await page.click('.kpe-options li:has-text("№ 501")')
-    assert.equal(await add.locator('input[aria-label="Подрядчик"]').inputValue(), 'ООО «Монолит-Строй»', 'победитель тендера')
+    assert.equal(await valueOf(add.locator('input[aria-label="Подрядчик"]'), 'ООО «Монолит-Строй»'), 'ООО «Монолит-Строй»', 'победитель тендера')
     await add.locator('input[aria-label="Объём"]').fill('400')
     await add.locator('button:has-text("Добавить")').click()
     await page.waitForFunction(() => window.__fakeDb.kp_estimate_allocations.some((a) => a.row_id === 'kr-4' && a.tender_id === 'kt-501' && a.counterparty_id === 'kc-1' && a.pz_qty === 400))
@@ -880,14 +1109,82 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await page.click('.kpe-options li:has-text("АО «Полы и кровли»")')
     await add.locator('button:has-text("Добавить")').click()
     await page.waitForFunction(() => window.__fakeDb.kp_estimate_allocations.some((a) => a.row_id === 'kr-4' && !a.tender_id && a.counterparty_id === 'kc-2' && a.pz_qty === 600))
-    await page.waitForFunction(() => /свободно 0/.test(document.querySelector('.kpe-row-dialog .kpe-dist-summary')?.textContent || ''))
+    await page.waitForFunction(() => /свободно 0/.test(document.querySelector('.kpe-row-dialog .kpe-rd-meter-row')?.textContent || ''))
     await add.locator('input[aria-label="Тендер"]').fill('501')
     await page.click('.kpe-options li:has-text("№ 501")')
     await add.locator('input[aria-label="Объём"]').fill('5')
     await add.locator('button:has-text("Добавить")').click()
-    await page.waitForSelector('.kpe-alloc-add .kpe-error-line:has-text("уже есть")')
+    await page.waitForSelector('.kpe-rd-add .kpe-error-line:has-text("уже есть")')
     assert.equal((await db(page, 'kp_estimate_allocations')).filter((a) => a.row_id === 'kr-4').length, 2)
     assert.equal(await row(page, 4).locator('td.kpe-c-free').textContent(), '0')
+    assert.deepEqual(errors, [])
+    await context.close()
+  })
+
+  it('состав позиции (пара «КП до перекидок» + «прямые затраты»): ресурсы мат / раб по нажатию, отбор, итоги, ссылки только http(s)', async () => {
+    const { page, errors, context } = await open('&kpe=pair')
+    await page.waitForSelector('.kpe-table tbody tr[data-id]')
+    await page.click('.kpe-seg button:has-text("Все")')
+    const summary = (await page.textContent('.kpe-summary')).replace(/[\u00a0\u202f]/g, ' ')
+    assert.match(summary, /Прямые затраты 275 200 ₽/, 'итог целыми рублями, свои ресурсы раздела — в итоге')
+    await page.locator('.kpe-table tbody tr', { hasText: 'Сантехника 1 этажа' }).locator('td.kpe-c-name').click()
+    await page.waitForSelector('.kpe-row-dialog')
+    assert.match(await page.textContent('.kpe-rd-tab:has-text("Состав позиции")'), /2/, 'число ресурсов на вкладке')
+    await page.click('.kpe-rd-tab:has-text("Состав позиции")')
+    await page.waitForSelector('.kpe-rd-res-table tbody tr')
+    const text = (await page.textContent('.kpe-rd-panel')).replace(/[\u00a0\u202f]/g, ' ')
+    assert.match(text, /Комплект унитаза с инсталляцией/)
+    assert.match(text, /Прямые затраты 7 200,00 ₽/)
+    assert.match(text, /КП до перекидок 23 000,00 ₽/)
+    assert.equal(await page.locator('.kpe-rd-res-table tbody tr').count(), 2)
+    await page.click('.kpe-rd-res-tools button:has-text("Работы")')
+    assert.equal(await page.locator('.kpe-rd-res-table tbody tr').count(), 1)
+    // ↓ — соседние строки, вкладка «Состав позиции» остаётся.
+    await page.click('.kpe-row-dialog button[aria-label="Следующая строка"]')
+    await page.waitForFunction(() => /Подводка гибкая/.test(document.querySelector('.kpe-rd-panel')?.textContent || ''))
+    await page.click('.kpe-row-dialog button[aria-label="Следующая строка"]')
+    await page.waitForFunction(() => /Песок карьерный/.test(document.querySelector('.kpe-rd-panel')?.textContent || ''))
+    assert.match(await page.textContent('.kpe-rd-panel'), /без цены/)
+    assert.equal(await page.locator('.kpe-rd-panel a.kpe-rd-src').count(), 0, 'javascript:-ссылка не показывается')
+    await page.click('.kpe-row-dialog button[aria-label="Следующая строка"]')
+    await page.waitForSelector('.kpe-rd-panel a.kpe-rd-src')
+    assert.equal(await page.getAttribute('.kpe-rd-panel a.kpe-rd-src', 'href'), 'https://example.invalid/kp-12.pdf')
+    assert.equal(await page.getAttribute('.kpe-rd-panel a.kpe-rd-src', 'rel'), 'noopener noreferrer')
+    await page.keyboard.press('Escape')
+    // Раздел со своим ресурсом — вкладка «Состав позиции» тоже есть.
+    await page.locator('.kpe-table tbody tr', { hasText: 'Подготовительный период' }).locator('td.kpe-c-name').click()
+    await page.waitForSelector('.kpe-row-dialog')
+    await page.click('.kpe-rd-tab:has-text("Состав позиции")')
+    await page.waitForFunction(() => /Охрана площадки/.test(document.querySelector('.kpe-rd-panel')?.textContent || ''))
+    assert.deepEqual(errors, [])
+    await context.close()
+  })
+
+  it('сброс поиска — на той же строке: строка, с которой работали, остаётся на экране, её группы раскрыты; итоги — целыми рублями', async () => {
+    const { page, errors, context } = await open()
+    await page.setViewportSize({ width: 1400, height: 560 })
+    await page.waitForSelector('.kpe-table tbody tr[data-id]')
+    const summary = (await page.textContent('.kpe-summary')).replace(/[\u00a0\u202f]/g, ' ')
+    assert.doesNotMatch(summary, /млрд|млн/)
+    assert.match(summary, /Стоимость КП \d[\d ]* ₽/)
+    await page.click('.kpe-seg button:has-text("1")')
+    await page.waitForSelector('tr[data-id="kr-15"]', { state: 'detached' })
+    await page.fill('.kpe-search', 'плита перекрытия')
+    await page.waitForSelector('tr[data-id="kr-15"]')
+    await row(page, 15).locator('td.kpe-c-name').click()
+    await page.waitForSelector('.kpe-row-dialog')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.kpe-row-dialog', { state: 'detached' })
+    await page.click('.kpe-found button:has-text("сбросить")')
+    await page.waitForSelector('.kpe-found', { state: 'detached' })
+    await page.waitForSelector('tr[data-id="kr-15"]')
+    await page.waitForFunction(() => {
+      const tr = document.querySelector('tr[data-id="kr-15"]')
+      const wrap = document.querySelector('.kpe-table-wrap').getBoundingClientRect()
+      const r = tr.getBoundingClientRect()
+      return r.top >= wrap.top + 40 && r.bottom <= wrap.bottom + 1
+    }, null, { timeout: 5000 })
+    assert.ok((await page.locator('.kpe-table tbody tr[data-id]').count()) > 3, 'отбор снят — видны и другие строки')
     assert.deepEqual(errors, [])
     await context.close()
   })
@@ -900,7 +1197,7 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await page.click('.kpe-selbar button:has-text("Тендер и подрядчик")')
     await page.locator('.kpe-modal input[aria-label="Тендер"]').fill('501')
     await page.click('.kpe-options li:has-text("№ 501")')
-    assert.equal(await page.locator('.kpe-modal input[aria-label="Подрядчик"]').inputValue(), 'ООО «Монолит-Строй»')
+    assert.equal(await valueOf(page.locator('.kpe-modal input[aria-label="Подрядчик"]'), 'ООО «Монолит-Строй»'), 'ООО «Монолит-Строй»')
     assert.match(await page.textContent('.kpe-modal .kpe-note-box'), /позиций — 2/)
     await page.click('.kpe-modal-foot button:has-text("Распределить")')
     await page.waitForFunction(() => ['kr-8', 'kr-9'].every((r) => window.__fakeDb.kp_estimate_allocations.some((a) => a.row_id === r && a.tender_id === 'kt-501' && a.counterparty_id === 'kc-1' && a.pz_qty === 500)))
@@ -984,7 +1281,7 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await page.click('.kpe-seg button:has-text("Все")')
     const wall = (await db(page, 'kp_estimate_rows')).find((r) => r.name === 'Стена железобетонная монолитная B30')
     assert.equal(wall.pz.direct, 12283200)
-    assert.equal((await page.locator(`tr[data-id="${wall.id}"] td.kpe-c-direct`).textContent()).replace(/[  ]/g, ' '), '12 283 200,00')
+    assert.equal((await page.locator(`tr[data-id="${wall.id}"] td.kpe-c-direct`).textContent()).replace(/[\u00a0\u202f]/g, ' '), '12 283 200,00')
     assert.deepEqual(errors, [])
     await context.close()
   })
@@ -1004,7 +1301,7 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     const summary = (await page.textContent('.kpe-import-summary')).replace(/[\u00a0\u202f]/g, ' ')
     assert.match(summary, /вложенность — по группировке строк файла/)
     assert.match(summary, /как «КП в сопоставимой базе НДС 20%, с опционом» в файле/)
-    assert.match(summary, /ресурсами под строками КП \(15, без цены — 3\)/)
+    assert.match(summary, /ресурсами под строками КП \(15, без цены — 3;/)
     assert.match(summary, /расхождений: 3/)
     await page.click('.kpe-modal-foot button:has-text("Загрузить")')
     await page.waitForSelector('.kpe-banner--ok')
@@ -1019,7 +1316,7 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     assert.match(dlg, /осн\. материалы 2 900 000,00 · вспом\. 40 000,00 · работы 600 000,00/)
     assert.match(dlg, /без цены 1 из 5 ресурсов/)
     assert.match(dlg, /ПЗ × коэфф\./)
-    assert.match(dlg, /Цена за ед\.12 000,00 ₽ \/ м3/, 'цена — по стоимости КП, не по «ПЗ × коэфф.»')
+    assert.match(dlg, /Цена за ед\.12 000,00 ?₽ \/ м3/, 'цена — по стоимости КП, не по «ПЗ × коэфф.»')
     await page.keyboard.press('Escape')
     const group = rows.find((r) => r.name === 'Бетонирование')
     assert.equal((await page.locator(`tr[data-id="${group.id}"] td.kpe-c-total`).textContent()).replace(/[\u00a0\u202f]/g, ' '), '4 800 000,00', 'группа — суммой строк, а не 0 из файла')
@@ -1070,9 +1367,9 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     assert.ok((await page.locator('.kpe-table thead th').allTextContents()).includes('Актуальная стоимость, ₽'))
     assert.match(await page.textContent('.kpe-summary'), /Актуальная стоимость/)
     await openRow(page, 14)
-    const dlg = (await page.textContent('.kpe-row-dialog')).replace(/[  ]/g, ' ')
-    assert.match(dlg, /Действующая за ед\.70 000,00 ₽ \/ м3 \(в файле 68 134,00, \+2,7 %\)/)
-    assert.match(dlg, /8 400 000,00 ₽/)
+    const dlg = (await page.textContent('.kpe-row-dialog')).replace(/[\u00a0\u202f]/g, ' ')
+    assert.match(dlg, /Действующая за ед\.: 70 000,00 ₽ \/ м3 \(в файле 68 134,00, \+2,7 %\)/)
+    assert.match(dlg, /8 400 000,00/)
     await page.click('.kpe-row-dialog button:has-text("Вернуть цену файла")')
     await page.waitForFunction(() => !window.__fakeDb.kp_estimate_prices.some((x) => x.row_id === 'kr-14'))
     await page.waitForFunction(() => /8\s176\s080,00/.test(document.querySelector('.kpe-row-dialog')?.textContent || ''))

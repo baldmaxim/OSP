@@ -15,7 +15,7 @@ import {
 } from '../../utils/kpEstimatePriceDoc'
 import { effectivePrices } from '../../utils/kpEstimatePrices'
 import { BID_DOC_ACCEPT, DOC_ERROR_TEXT, readBidPriceDoc } from '../../utils/bidImport'
-import { fmtMoney, fmtMoneyShort, fmtQty } from '../../utils/kpEstimate'
+import { fmtMoney, fmtMoneyWhole, fmtQty } from '../../utils/kpEstimate'
 import { applyPrices } from '../../services/kpEstimate'
 import { Modal } from './KpEstimateFields'
 
@@ -245,7 +245,7 @@ export default function KpEstimatePriceDocDialog({ tree, estimate, effective, pr
   const footer = (
     <>
       <span className="kpe-pd-foot-note kpe-muted">
-        {totals && plan?.items.length ? <>Смета: {fmtMoneyShort(totals.before)} → <b>{fmtMoneyShort(totals.after)}</b> ({pctText(Math.round(((totals.after - totals.before) / (totals.before || 1)) * 1000) / 10)})</> : null}
+        {totals && plan?.items.length ? <>Смета: {fmtMoneyWhole(totals.before)} → <b>{fmtMoneyWhole(totals.after)}</b> ({pctText(Math.round(((totals.after - totals.before) / (totals.before || 1)) * 1000) / 10)})</> : null}
       </span>
       <button type="button" className="kpe-btn" disabled={busy} onClick={onClose}>Отмена</button>
       <button type="button" className="kpe-btn kpe-btn--primary" disabled={busy || !plan?.items.length} onClick={apply}>
@@ -274,7 +274,7 @@ export default function KpEstimatePriceDocDialog({ tree, estimate, effective, pr
               <label className="kpe-f">Цены этапа
                 <select className="kpe-field" value={stage === null ? '' : String(stage)} aria-label="Этап файла" onChange={(e) => setStage(e.target.value === '' ? null : Number(e.target.value))}>
                   <option value="">КП до перекидок</option>
-                  {stages.map((s, i) => <option key={s.label} value={String(i)}>{s.label}{s.totals?.total ? ` — ${fmtMoneyShort(s.totals.total)}` : ''}</option>)}
+                  {stages.map((s, i) => <option key={s.label} value={String(i)}>{s.label}{s.totals?.total ? ` — ${fmtMoneyWhole(s.totals.total)}` : ''}</option>)}
                 </select>
               </label>
             )}

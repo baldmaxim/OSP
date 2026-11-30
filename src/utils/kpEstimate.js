@@ -12,16 +12,26 @@
 //   • свободно = актуальный − распределённый. Меньше нуля — превышение (подсвечивается, не запрещается).
 // Изменение актуального объёма распределений не трогает: превышение станет видно, решает человек.
 
+// Заливка — только два значения (27.11.2026, пользователь: «Заливки только два цвета — полностью забрано, частично
+// забрано»): те же зелёный и жёлтый, что были в палитре, — прежние отметки этими цветами сразу читаются по-новому.
+export const FILL_FULL = '#d3f9d8'
+export const FILL_PARTIAL = '#fff3bf'
 export const FILL_COLORS = [
-  { key: '#fff3bf', label: 'Жёлтый' },
-  { key: '#d3f9d8', label: 'Зелёный' },
-  { key: '#d0ebff', label: 'Голубой' },
-  { key: '#ffe3e3', label: 'Красный' },
-  { key: '#ffe8cc', label: 'Оранжевый' },
-  { key: '#e5dbff', label: 'Сиреневый' },
-  { key: '#e9ecef', label: 'Серый' },
+  { key: FILL_FULL, label: 'Полностью забрано' },
+  { key: FILL_PARTIAL, label: 'Частично забрано' },
 ]
-export const FILL_KEYS = new Set(FILL_COLORS.map((c) => c.key))
+// Прежние цвета (до 27.11) в палитре не предлагаются, но остаются допустимыми: правка заливки ячеек или примечания строки
+// с прежним цветом не должна молча его стирать (markPayload отбрасывает неизвестные цвета).
+export const LEGACY_FILLS = ['#d0ebff', '#ffe3e3', '#ffe8cc', '#e5dbff', '#e9ecef']
+export const FILL_KEYS = new Set([...FILL_COLORS.map((c) => c.key), ...LEGACY_FILLS])
+export const fillLabel = (key) => FILL_COLORS.find((c) => c.key === key)?.label || (key ? 'Прежняя заливка' : '')
+// Какие заливки у строки: строка и её ячейки.
+export function rowFills(mark) {
+  const out = new Set()
+  if (mark?.fill) out.add(mark.fill)
+  for (const v of Object.values(mark?.cell_fills || {})) if (v) out.add(v)
+  return out
+}
 export const NOTE_MAX = 4000
 export const REASON_MAX = 2000
 
@@ -193,6 +203,10 @@ export function computeStates(tree, marks, allocs, effective = null) {
       const s = sums.get(c)
       if (s) add(agg, s)
     }
+    // Ресурсы файла «прямые затраты», стоящие прямо под группой (до её первой вложенной позиции), — её собственные
+    // прямые затраты: в итог группы и сметы они входят («Событие 6.1»).
+    const own = num(r.pz?.direct_own)
+    if (own) { agg.direct += own; agg.directOwn = (agg.directOwn || 0) + own }
     sums.set(r.id, agg)
   }
   const total = empty()
@@ -200,10 +214,18 @@ export function computeStates(tree, marks, allocs, effective = null) {
     const s = sums.get(id)
     if (s) add(total, s)
   }
-  // Отметки — тоже итогом (сколько с примечанием и заливкой).
+  // Отметки — тоже итогом (сколько с примечанием и заливкой: «полностью забрано», «частично забрано», прежние цвета).
+  total.fillFull = 0
+  total.fillPartial = 0
+  total.fillOther = 0
   for (const m of marks.values()) {
     if (m.note) total.notes++
-    if (m.fill || (m.cell_fills && Object.keys(m.cell_fills).length)) total.fills++
+    const f = rowFills(m)
+    if (!f.size) continue
+    total.fills++
+    if (f.has(FILL_FULL)) total.fillFull++
+    if (f.has(FILL_PARTIAL)) total.fillPartial++
+    if ([...f].some((k) => k !== FILL_FULL && k !== FILL_PARTIAL)) total.fillOther++
   }
   return { states, sums, total }
 }
@@ -242,7 +264,10 @@ export const SHOW_OPTIONS = [
   { key: 'changed', label: 'Объём изменён', count: (t) => t.changed },
   { key: 'price', label: 'Цена изменена', count: (t) => t.priceChanged },
   { key: 'note', label: 'С примечанием', count: (t) => t.notes },
-  { key: 'fill', label: 'С заливкой', count: (t) => t.fills },
+  { key: 'fill_full', label: 'Залито: полностью забрано', count: (t) => t.fillFull },
+  { key: 'fill_partial', label: 'Залито: частично забрано', count: (t) => t.fillPartial },
+  // Прежние цвета — пункт виден, только пока такие строки есть (Workspace).
+  { key: 'fill', label: 'Прежняя заливка', count: (t) => t.fillOther, legacy: true },
 ]
 export const showActive = (show) => !!show && show !== 'all'
 
@@ -250,7 +275,9 @@ export const showActive = (show) => !!show && show !== 'all'
 export function rowMatchesShow(row, mark, state, show) {
   if (!showActive(show)) return true
   if (show === 'note') return !!mark?.note
-  if (show === 'fill') return !!(mark?.fill || (mark?.cell_fills && Object.keys(mark.cell_fills).length))
+  if (show === 'fill_full') return rowFills(mark).has(FILL_FULL)
+  if (show === 'fill_partial') return rowFills(mark).has(FILL_PARTIAL)
+  if (show === 'fill') return [...rowFills(mark)].some((k) => k !== FILL_FULL && k !== FILL_PARTIAL)
   if (!isPosition(row) || !state) return false
   if (show === 'changed') return state.changed
   if (show === 'price') return state.priceChanged
@@ -298,7 +325,13 @@ export function fmtMoney(v) {
   if (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) return ''
   return Number(v).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
-// Короткая сумма для итогов: 15,80 млрд, 329,99 млн.
+// Сумма целыми рублями (итоги сметы, 27.11.2026: «Стоимость КП … млрд ₽ — должно быть целые числа полностью»):
+// 1 234 567 890 ₽.
+export function fmtMoneyWhole(v) {
+  const n = Math.round(Number(v) || 0)
+  return `${(Object.is(n, -0) ? 0 : n).toLocaleString('ru-RU', { maximumFractionDigits: 0 })} ₽`
+}
+// Короткая сумма: 15,80 млрд, 329,99 млн.
 export function fmtMoneyShort(v) {
   const n = Number(v) || 0
   const a = Math.abs(n)
@@ -363,3 +396,19 @@ export function tenderWinners(pickers, tenderId) {
 }
 export const tenderLabel = (t) => `№ ${t?.public_tender_number ?? '—'}`
 export const tenderOptionLabel = (t) => `${tenderLabel(t)}${t?.work_description ? ` — ${String(t.work_description).slice(0, 90)}` : ''}`
+
+// Порции строк для записи в базу: до maxRows строк и до maxBytes тела (состав позиций у «Алии» и Injoy — мегабайты;
+// строка больше предела идёт порцией одна).
+export function rowChunks(rows, maxRows = 250, maxBytes = 1_500_000) {
+  const out = []
+  let cur = []
+  let bytes = 0
+  for (const r of rows) {
+    const size = JSON.stringify(r).length
+    if (cur.length && (cur.length >= maxRows || bytes + size > maxBytes)) { out.push(cur); cur = []; bytes = 0 }
+    cur.push(r)
+    bytes += size
+  }
+  if (cur.length) out.push(cur)
+  return out
+}

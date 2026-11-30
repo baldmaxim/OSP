@@ -27,7 +27,9 @@ const PRICE_FIELDS = {
 }
 const QTY = new Set(['actual_qty', 'pz_qty', 'contract_qty'])
 const MONEY = new Set(['unit_price', 'unit_materials', 'unit_works', 'total'])
-const colorName = (c) => FILL_COLORS.find((x) => x.key === c)?.label.toLowerCase() || c
+// Заливка словами: «полностью забрано» / «частично забрано»; прежние цвета (до 27.11.2026) — их прежними названиями.
+const LEGACY_COLOR_NAMES = { '#d0ebff': 'голубой', '#ffe3e3': 'красный', '#ffe8cc': 'оранжевый', '#e5dbff': 'сиреневый', '#e9ecef': 'серый' }
+const colorName = (c) => FILL_COLORS.find((x) => x.key === c)?.label.toLowerCase() || LEGACY_COLOR_NAMES[c] || c
 
 function show(key, v) {
   if (v === null || v === undefined || v === '') return '—'

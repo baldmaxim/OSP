@@ -9,6 +9,7 @@
 // 20270308 — её проверку прав). Отдельный блок — цены администратора (20270308) на слепке Supabase.
 // Страница — kp-estimate.test.mjs. Нужны Docker и psql.
 import { describe, it, before, after } from 'node:test'
+import process from 'node:process'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -312,5 +313,75 @@ describe('Смета КП / ПЗ — база Яндекса (одна учёт�
     assert.equal(as(U.economist, `update public.kp_estimate_rows set name = 'x' returning id`), '')
     assert.equal(as(U.contractor, 'select count(*) from public.kp_estimate_rows'), '0')
     assert.equal(as(null, 'select count(*) from public.kp_estimates'), '0')
+  })
+})
+
+// Состав позиции (20270309, 27.11.2026): kp_estimate_rows.details — список ресурсов строки. Пишется с черновиком, читается по
+// правилам строк сметы (право и охват объекта), после активации не меняется; не список — отказ; откат убирает поле.
+describe('Смета КП / ПЗ — состав позиции (20270309, слепок схемы прода)', { skip: skipReason(), timeout: 600000 }, () => {
+  const DETAILS = path.join(ROOT, 'supabase', 'migrations', '20270309_kp_estimate_row_details.sql')
+  const DETAILS_CHECK = path.join(ROOT, 'migration', 'backup', 'checks', '20270309.sql')
+  const DETAILS_ROLLBACK = path.join(ROOT, 'migration', 'rollback', '20270309_kp_estimate_row_details_rollback.sql')
+  let db
+  let checkBefore = ''
+  const sql = (text) => psqlAt(db.port, text)
+  const as = (uid, text) => psqlAt(db.port, `begin;
+    set local "request.jwt.claims" = '${JSON.stringify({ sub: uid, role: 'authenticated' })}';
+    set local role authenticated;
+    ${text};
+    commit;`)
+  const DOOR = '[{"t":"раб","n":"Монтаж двери","u":"шт","q":2,"p":5000,"s":10000},{"t":"мат","n":"Пена монтажная","u":"бал","q":3,"p":450,"s":1350,"m":"вспом"}]'
+
+  before(() => {
+    db = startSnapshot()
+    for (const m of appliedAfter()) psqlAt(db.port, null, { file: path.join(ROOT, 'supabase', 'migrations', m) })
+    sql(`
+      insert into public.roles (key, label, is_system) values ('economist', 'Экономист ОСП', true), ('engineer', 'Инженер ОСП', true)
+        on conflict (key) do nothing;
+      insert into public.role_permissions (role, section, can_view, can_edit) values ('engineer', 'objects', true, false)
+        on conflict (role, section) do update set can_view = true, can_edit = false;
+      insert into public.counterparties (id, name) values ('${CP}', 'ООО Смета');
+      insert into public.user_roles (user_id, role, is_approved, is_blocked, full_name, email, counterparty_id, object_ids) values
+        ('${U.economist}', 'economist', true, false, 'Экономова Е. Е.', 'e@example.invalid', null, '{}'),
+        ('${U.engineer}', 'engineer', true, false, 'Инженеров И. И.', 'i@example.invalid', null, '{}'),
+        ('${U.contractor}', 'contractor', true, false, 'Подрядов П. П.', 'c@example.invalid', '${CP}', '{}');
+      insert into public.objects (id, name, address, status) values ('${OBJ}', 'ЖК Пример', 'Москва', 'main_construction');`)
+    psqlAt(db.port, null, { file: MIGRATION })
+    checkBefore = psqlAt(db.port, null, { file: DETAILS_CHECK })
+    psqlAt(db.port, null, { file: DETAILS })
+  })
+  after(() => db?.stop())
+
+  it('проверка: до миграции — FAIL, а не ошибка; после — все OK; повтор безопасен', () => {
+    assert.match(checkBefore, /^FAIL /m)
+    psqlAt(db.port, null, { file: DETAILS })
+    const out = psqlAt(db.port, null, { file: DETAILS_CHECK })
+    assert.doesNotMatch(out, /^FAIL/m, out)
+    assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 3, out)
+  })
+
+  it('состав пишется с черновиком, читается по правам сметы; после активации не меняется; не список — отказ', () => {
+    as(U.economist, draft(EST, 'К1'))
+    as(U.economist, `insert into public.kp_estimate_rows (id, estimate_id, object_id, row_no, parent_row_no, level, kind, row_key, code, pos_no, name, unit, kp, pz, details) values
+      ('${R(1)}', '${EST}', '${OBJ}', 1, null, 1, 'section', 'p:1|двери', '1', '1', 'Двери', null, null, null, null),
+      ('${R(2)}', '${EST}', '${OBJ}', 2, 1, 2, 'position', 'p:2|монтаж двери', '1.1', '2', 'Монтаж двери', 'шт', '{"qty_gp": 2, "total": 15000}', '{"direct": 11350, "resources": 2}', '${DOOR}'::jsonb),
+      ('${R(3)}', '${EST}', '${OBJ}', 3, 1, 2, 'position', 'p:3|откосы', '1.2', '3', 'Откосы', 'м', '{"qty_gp": 10, "total": 3000}', '{"direct": 2000}', null)`)
+    assert.throws(() => as(U.economist, `insert into public.kp_estimate_rows (estimate_id, object_id, row_no, level, kind, row_key, name, details)
+      values ('${EST}', '${OBJ}', 9, 1, 'note', 'x', 'x', '{"t":"раб"}'::jsonb)`), /kp_estimate_rows_details_check/)
+    as(U.economist, `select public.kp_estimate_activate('${EST}')`)
+    assert.equal(as(U.engineer, `select details -> 1 ->> 'n' from public.kp_estimate_rows where id = '${R(2)}'`), 'Пена монтажная', '«Объекты» — читает состав')
+    assert.equal(as(U.engineer, `select count(*) from public.kp_estimate_rows where details is null`), '2')
+    assert.equal(as(U.contractor, `select count(*) from public.kp_estimate_rows where details is not null`), '0', 'подрядчик — ничего')
+    try { as(U.economist, `update public.kp_estimate_rows set details = '[]'::jsonb where id = '${R(2)}'`) } catch { /* отказ прав — тоже годится */ }
+    assert.equal(sql(`select jsonb_array_length(details) from public.kp_estimate_rows where id = '${R(2)}'`), '2', 'после активации состав не меняется')
+  })
+
+  it('откат убирает поле (строки и отметки целы), повтор миграции возвращает его', () => {
+    psqlAt(db.port, null, { file: DETAILS_ROLLBACK })
+    assert.equal(sql(`select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'kp_estimate_rows' and column_name = 'details'`), '0')
+    assert.equal(sql(`select count(*) from public.kp_estimate_rows where estimate_id = '${EST}'`), '3')
+    psqlAt(db.port, null, { file: DETAILS_ROLLBACK })
+    psqlAt(db.port, null, { file: DETAILS })
+    assert.doesNotMatch(psqlAt(db.port, null, { file: DETAILS_CHECK }), /^FAIL/m)
   })
 })

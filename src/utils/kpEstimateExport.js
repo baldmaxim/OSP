@@ -87,14 +87,32 @@ function estimateSheetRows(ctx, ids) {
   const fills = []
   const bold = []
   const red = []
+  // Строки листа: строки сметы и (27.11.2026) под группой с собственными ресурсами прямых затрат («Событие 6.1»: ресурсы
+  // прямо под разделом, до его позиций) — строка с их суммой. Она обычная (не SUBTOTAL), поэтому входит в SUBTOTAL группы,
+  // её предков и ИТОГО — как на экране; формулой «SUBTOTAL(…)+свои» у группы её бы потеряли предки (Excel пропускает ячейки
+  // с SUBTOTAL целиком).
+  const entries = []
+  for (const id of ids) {
+    entries.push({ id })
+    if (tree.children.has(id) && Number(tree.byId.get(id)?.pz?.direct_own)) entries.push({ id, own: true })
+  }
   // Последняя строка ветки в выгрузке — для SUBTOTAL группы.
   const lastOf = new Map()
-  for (let i = ids.length - 1; i >= 0; i--) {
-    const id = ids[i]
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const { id } = entries[i]
     if (!lastOf.has(id)) lastOf.set(id, i + 2)
     for (const a of ancestorsOf(tree, id)) if (!lastOf.has(a)) lastOf.set(a, i + 2)
   }
-  ids.forEach((id, i) => {
+  entries.forEach(({ id, own }, i) => {
+    if (own) {
+      const out = []
+      out[2] = cell('Собственные ресурсы прямых затрат (вне позиций)')
+      out[9] = cell(n(tree.byId.get(id).pz.direct_own))
+      rowsOut.push(out)
+      fills[i] = { row: null, cells: {} }
+      bold[i] = false
+      return
+    }
     const r = tree.byId.get(id)
     const k = r.kp || {}
     const p = r.pz || {}
@@ -149,13 +167,13 @@ function estimateSheetRows(ctx, ids) {
     fills[i] = { row: mark?.fill, cells: mapCellFills(mark?.cell_fills, CELL) }
     bold[i] = group
   })
-  const T = ids.length + 2
+  const T = entries.length + 2
   const total = []
   total[2] = cell('ИТОГО')
   for (const [col, c, key] of SUM_COLS) total[c] = cell(ctx.total?.[key], `SUBTOTAL(9,${col}2:${col}${T - 1})`)
   if (ctx.effective?.size) total[PRICE_COL + 2] = cell(ctx.total?.current)
   rowsOut.push(total)
-  bold[ids.length] = true
+  bold[entries.length] = true
   return { rows: rowsOut, fills, bold, red }
 }
 

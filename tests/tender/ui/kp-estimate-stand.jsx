@@ -7,6 +7,7 @@
 //   noEdit=kp_estimate — без права правки сметы (только просмотр);
 //   kpe=noprices — база без 20270308 (таблиц цен нет: кнопка «Цены» выключена, смета по ценам файла);
 //   asUser=econ-1 — экономист (не администратор): кнопки «Цены» нет, подделка kp_estimate_price_apply отказывает, как база.
+//   kpe=pair — смета из пары выгрузки «КП до перекидок» + «прямые затраты» (27.11.2026): у строк — состав (details).
 // Цены администратора (20270308): kp_estimate_price_apply / kp_estimate_price_reset — подделками с той же проверкой
 // администратора, правилом «позиция — за единицу, группа и позиция без кол-ва — суммой» и записью в историю.
 // window.__kpeColleague(rowNo, patch, name) — правка коллеги: отметка строки меняется в «базе» и попадает в историю.
@@ -15,7 +16,7 @@ import * as XLSXNs from 'xlsx'
 import '../../../src/pages/ObjectDetailPage.css'
 import KpEstimateWorkspace from '../../../src/components/kpEstimate/KpEstimateWorkspace'
 import { buildEstimateRows, parseKpWorkbook, parsePzWorkbook } from '../../../src/utils/kpEstimateImport'
-import { sampleKpWorkbook, samplePzWorkbook, sampleTreeWorkbook } from '../lib/kpEstimateSample.mjs'
+import { sampleKpWorkbook, samplePairWorkbooks, samplePzWorkbook, sampleTreeWorkbook } from '../lib/kpEstimateSample.mjs'
 
 const XLSX = XLSXNs.utils ? XLSXNs : XLSXNs.default
 window.__kpeXLSX = XLSX
@@ -265,6 +266,18 @@ if (mode === 'sample' || mode === 'noprices') {
     alloc('ka-2', 15, { tender_id: 'kt-501', tender_label: '№ 501', pz_qty: 300, counterparty_id: 'kc-1', counterparty_name: 'ООО «Монолит-Строй»', contract_qty: 300 }),
   )
   for (const a of fdb.kp_estimate_allocations) a.pair_key = pairKey(a)
+}
+
+// ── Пара «КП до перекидок» + «прямые затраты»: строки с составом позиций ───
+if (mode === 'pair') {
+  const read = (wb) => XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { type: 'array', cellFormula: true, cellStyles: true })
+  const pair = samplePairWorkbooks(XLSX)
+  const built = buildEstimateRows({ kp: parseKpWorkbook(XLSX, read(pair.kp)), pz: parsePzWorkbook(XLSX, read(pair.pz)), kpFileName: 'Пример - КП до перекидок.xlsx', pzFileName: 'Пример — прямые затраты.xlsx' })
+  const est = { id: 'est-1', object_id: OBJECT, status: 'active', title: built.meta.title, kp_file_name: 'Пример - КП до перекидок.xlsx', pz_file_name: 'Пример — прямые затраты.xlsx',
+    kp_s3_document_id: null, pz_s3_document_id: null, meta: built.meta, row_count: built.rows.length, replaced_estimate_id: null, transfer: null,
+    created_by: 'econ-1', created_by_name: 'Экономова Елена', created_at: '2026-11-27T08:00:00Z', activated_at: '2026-11-27T08:00:00Z', updated_at: '2026-11-27T08:00:00Z' }
+  fdb.kp_estimates.push(est)
+  for (const r of built.rows) fdb.kp_estimate_rows.push({ details: null, ...r, id: `kr-${r.row_no}`, estimate_id: est.id, object_id: OBJECT })
 }
 
 // Правка коллеги прямо в «базе»: отметка строки и запись истории.
