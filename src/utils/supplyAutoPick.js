@@ -387,6 +387,23 @@ export function unplacedLines(docs, byGroup) {
   return out
 }
 
+// Позиции ВОР без цены из счетов (01.12.2026, просьба пользователя: окно «без позиции» показывает не строки счетов, а позиции, которым
+// цену из счёта ещё не поставили): хоть у одной позиции группы цены нет, она подставлена из другого тендера или введена не из документа
+// (своя цена совпала со строкой своего файла — offerOfPrice — значит, из счёта). skip — ключи групп, у которых уже есть строка в таблице
+// окна: одно и то же — один раз. Ответ: [{ group, empty, prices }] — без цены первыми; prices — цены, что стоят сейчас (не из счетов).
+export function unpricedGroups(groups, { currentOf, allByGroup = null, skip = null }) {
+  const out = []
+  for (const group of groups) {
+    if (skip?.has(group.key)) continue
+    const all = allByGroup?.get(group.key) || []
+    const loose = targetsOf(currentOf(group)).filter((t) => t.kind !== 'own' || !offerOfPrice(t, all))
+    if (!loose.length) continue
+    const prices = [...new Set(loose.filter((t) => t.price != null).map((t) => roundMoney(t.price)))]
+    out.push({ group, empty: loose.some((t) => t.kind === 'empty'), prices })
+  }
+  return out.sort((a, b) => Number(b.empty) - Number(a.empty))
+}
+
 // Цены других тендеров в другой ед. изм. — в меню похожих цен, с пометкой (решение пользователя 02.11.2026, тендер № 821: сами
 // не подставляются — правильно, но и не должны пропадать: база отбирает только ту же ед. изм., «Утеплитель толщ. 50 мм» в м2 не
 // видел ту же позицию в м3 из № 845). Расчёт в браузере, миграции нет. rates — свежие цены других тендеров.

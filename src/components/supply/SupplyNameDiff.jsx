@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { nameDiff } from '../../utils/supplyNameDiff'
 
 // Наименование с подсвеченными отличиями от другой стороны (utils/supplyNameDiff): слова и числа, которых у другой стороны нет, —
-// жёлтым. Окно «Счета и КП» (позиция ВОР и строка счёта) и окно «Строки счетов без позиции ВОР» (подсказки против строки счёта).
+// жёлтым. Окно «Счета и КП» (позиция ВОР и строка счёта) и окно «Позиции ВОР без цены из счетов» (подсказки против позиции).
 export default function SupplyNameDiff({ text, other, strong = false }) {
   const parts = useMemo(() => nameDiff(text, other), [text, other])
   const Tag = strong ? 'b' : 'span'

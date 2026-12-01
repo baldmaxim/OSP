@@ -12,7 +12,7 @@ import * as XLSX from 'xlsx'
 import { chromium } from 'playwright'
 import { browserLaunchOptions } from '../tender/lib/stand.mjs'
 import { classifyHeader, deliveryUnitWithVat, detectGridHeader, docDateFromText, parseNum, rulingsFromOps, unitPriceWithVat, vatFromText } from '../../src/utils/supplierDoc.js'
-import { autoPickRows, offerDate, offersByGroup, otherUnitIndex, otherUnitPrices, suspectPrice, uniqueOfferDocs, unplacedLines, windowOffers } from '../../src/utils/supplyAutoPick.js'
+import { autoPickRows, offerDate, offersByGroup, otherUnitIndex, otherUnitPrices, suspectPrice, uniqueOfferDocs, unplacedLines, unpricedGroups, windowOffers } from '../../src/utils/supplyAutoPick.js'
 import { parseSupplierPdfPages, parseSupplierWorkbook, readPdfPages, readWorkbookBytes } from '../../src/utils/supplierDocRead.js'
 import { codeTokens, deliveryFactor, docPack, expandName, groupUnitOk, itemCandidates, matchDocItems, mergeSamePositions, offerMatches, offerPrice, positionConfidence, positionGroups, sameMaterial, searchGroups } from '../../src/utils/supplyDocMatch.js'
 import { offerNotesOfDoc } from '../../src/utils/supplyDocPrice.js'
@@ -1208,6 +1208,33 @@ describe('автовыбор цен по документам тендера', (
     assert.deepEqual([lineNotForGroup({ k, also: [] }, [k]).k], [null], 'других нет — строка снова ищет сама')
     const round = readOffer(offerNotes({ lines: [{ name, price: 10, no: [k], packs: { [k]: 5 } }] })).lines[0]
     assert.deepEqual([round.no, round.packs], [[k], { [k]: 5 }], 'и то и другое хранится при файле')
+  })
+
+  // 01.12.2026: окно «Позиции ВОР без цены из счетов» — без цены, подставленные из другого тендера и введённые не из документа; цена из
+  // файла позиции (совпала со строкой, в том числе с другим НДС) — уже из счёта; позиция со строкой в таблице окна — не дублируется.
+  it('позиции без цены из счетов: пустые первыми, своя цена из файла — не попадает, строка в таблице окна — не дублируется', () => {
+    const byGroup = offersByGroup([docOf('a', null, [line('Кран шаровой Ду15', 100)])], groups)
+    const of = (name) => groups.find((g) => g.name === name)
+    const [crane, crane20, cable] = [of('Кран шаровой Ду15'), of('Кран шаровой Ду20'), of('Кабель ВВГнг 3х1,5')]
+    const now = new Map([
+      [crane.key, [{ kind: 'own', price: 122, docId: 'a' }]],
+      [crane20.key, [{ kind: 'auto', price: 14 }]],
+      [cable.key, [{ kind: 'own', price: 50, docId: null }]],
+    ])
+    const currentOf = (g) => ({ targets: now.get(g.key) || [{ kind: 'empty', price: null }] })
+    const res = unpricedGroups(groups, { currentOf, allByGroup: byGroup })
+    assert.equal(res.some((x) => x.group === crane), false, 'цена из файла позиции с НДС сверху — уже из счёта')
+    assert.deepEqual(res.map((x) => [x.group.name, x.empty, x.prices]), [
+      ['Манометр общего назначения', true, []],
+      ['Кабель ВВГнг 3х1,5', false, [50]],
+      ['Кран шаровой Ду20', false, [14]],
+    ], 'пустые первыми; введённая вручную и подставленная из другого тендера — тоже без цены из счетов')
+    assert.equal(unpricedGroups(groups, { currentOf, allByGroup: byGroup, skip: new Set([of('Манометр общего назначения').key]) }).length, 2, 'строка в таблице окна — не здесь')
+    const wrongDoc = unpricedGroups([crane], { currentOf: () => ({ targets: [{ kind: 'own', price: 77, docId: 'a' }] }), allByGroup: byGroup })
+    assert.equal(wrongDoc.length, 1, 'цена не совпала со строкой своего файла — введена вручную')
+    // Строку крана (шт) взяли и для кабеля (м): кабель её не теряет из-за того, что кран подходит по единице.
+    const both = offersByGroup([docOf('b', null, [line('Кран шаровой Ду15', 100, { k: cable.k, also: [crane.k] })])], groups)
+    assert.deepEqual([both.has(cable.key), both.has(crane.key)], [true, true])
   })
 
   it('НДС и курс у файла: строки пересчитываются; «как есть» в обе стороны — та же цена', () => {

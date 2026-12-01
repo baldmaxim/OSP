@@ -1,14 +1,14 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { IconUpload } from '../icons/BsmIcons'
 import { IconAlert, IconCheck, IconEyeOff } from '../icons/ActionIcons'
 import { IconSearch } from '../icons/ToolbarIcons'
 import PaperclipIcon from '../icons/PaperclipIcon'
 import { formatAmount, roundMoney } from '../../utils/money'
-import { PICK_BLOCKS, autoPickRows, groupHideKeys, hideKeysByDoc, isHiddenAt, unplacedLines, windowOffers } from '../../utils/supplyAutoPick'
+import { PICK_BLOCKS, autoPickRows, groupHideKeys, hideKeysByDoc, isHiddenAt, unplacedLines, unpricedGroups, windowOffers } from '../../utils/supplyAutoPick'
 import { scanProgressText } from '../../utils/supplyOffers'
 import Name from './SupplyNameDiff'
 import SupplyTenderFilesDialog, { filesAttention } from './SupplyTenderFilesDialog'
-import SupplyUnplacedDialog from './SupplyUnplacedDialog'
+import SupplyUnplacedDialog, { GroupSuggest, ROWS_STEP } from './SupplyUnplacedDialog'
 
 // За один раз — не больше (каждый файл читается и загружается по очереди).
 const FILES_MAX = 20
@@ -148,49 +148,83 @@ function BlockHead({ block, rows, isChecked, busy, onAll }) {
 // Строка: отметка; позиция ВОР (полужирным) и под ней строка счёта — двумя блоками одной ячейки; единицы, цена, что сейчас в расценке.
 // 27.11.2026 (просьба пользователя): наименования — не рядом в двух колонках, а одно над другим, каждое со своей подписью слева
 // («ВОР», «В счёте»), строка счёта — на своей подложке; строки окна разделены просветом. Подсветка отличий — как была.
-const PickRow = memo(function PickRow({ row, checked, busy, allLines, onCheck, onPick, onReject, onPack, onOpenFile }) {
+// 01.12.2026 (просьба пользователя): выбран один документ («Цены из») — split: строка документа слева, позиция ВОР справа, рядом.
+const PickRow = memo(function PickRow({ row, checked, busy, split, allLines, onCheck, onPick, onReject, onPack, onOpenFile }) {
   const [open, setOpen] = useState(false)
   const { group, shown, sure, spread } = row
   const volume = totalVolume(group)
+  const pos = (
+    <div className="sp-td-pos">
+      <span className="sp-td-side">ВОР</span>
+      <div className="sp-td-body">
+        <Name text={group.name} other={shown.line.name} strong />
+        {volume != null && <span className="sp-td-meta ui-num" title={volumesTitle(group)}>{fmtNum(volume)} {group.unit || ''}{group.targets.length > 1 ? ` · ${group.targets.length} ВОР` : ''}</span>}
+      </div>
+    </div>
+  )
+  const line = (
+    <div className="sp-td-line">
+      <span className="sp-td-side">В счёте</span>
+      <div className="sp-td-body">
+        <Name text={shown.line.name} other={group.name} />
+        <span className="sp-td-meta">
+          <button type="button" className="sp-td-file" onClick={() => onOpenFile(shown.doc)} title="Открыть файл"><PaperclipIcon size={12} /> {shown.doc.file_name}{shown.date ? ` · ${fmtDay(shown.date)}` : ''}</button>
+          <button type="button" className="sp-link-btn" aria-expanded={open} onClick={() => setOpen(!open)}>другая строка</button>
+        </span>
+        {!sure && <span className="sp-td-tag">похоже на {Math.round(shown.score * 100)} %</span>}
+        {spread && <span className="sp-td-tag is-warn">цены в счетах отличаются в {spread} раз</span>}
+        {shown.line.sumOff && <span className="sp-td-tag is-warn">цена × кол-во ≠ сумма</span>}
+        {shown.line.unsure && !shown.line.sumOff && (shown.ocr
+          ? <span className="sp-td-tag is-warn" title="Строка со скана, а суммы для сверки в ней нет: цифры могли распознаться неверно.">со скана: сверьте с файлом</span>
+          : <span className="sp-td-tag is-warn" title="В ячейке документа несколько позиций одна под другой: наименование могло разделиться неверно.">сверьте с файлом</span>)}
+        {shown.qtyFar && <span className="sp-td-tag is-warn">после пересчёта количество не похоже на объём</span>}
+        {shown.over && <span className="sp-td-tag is-warn" title="Цена строки больше итога всего документа: строка прочитана неверно (например, склеились две цены).">цена больше итога документа</span>}
+        {!shown.over && shown.docOk === false && <span className="sp-td-tag is-warn" title="Сумма прочитанных строк не сошлась с итогом документа: часть строк могла прочитаться неверно. Сами такие цены не отмечаются.">итог документа не сошёлся — сверьте</span>}
+        {shown.twins?.length > 0 && <span className="sp-td-meta" title={shown.twins.map((d) => d.file_name).join('\n')}>та же цена и в {shown.twins.length === 1 ? `«${shown.twins[0].file_name}»` : `${shown.twins.length} документах`}</span>}
+        {open && <LinePicker row={row} allLines={allLines} busy={busy} onPick={(d, l) => onPick(group, d, l, shown)} onReject={(d, l) => onReject(group, d, l)} onClose={() => setOpen(false)} />}
+      </div>
+    </div>
+  )
   return (
     <tr className={checked ? 'is-checked' : undefined}>
       <td className="sp-td-sel">
         <input type="checkbox" checked={checked} disabled={busy || !shown.unitOk} onChange={(e) => onCheck(group.key, e.target.checked)}
           aria-label={`Применить цену: ${group.name}`} />
       </td>
-      <td className="sp-td-cmp">
-        <div className="sp-td-pos">
-          <span className="sp-td-side">ВОР</span>
-          <div className="sp-td-body">
-            <Name text={group.name} other={shown.line.name} strong />
-            {volume != null && <span className="sp-td-meta ui-num" title={volumesTitle(group)}>{fmtNum(volume)} {group.unit || ''}{group.targets.length > 1 ? ` · ${group.targets.length} ВОР` : ''}</span>}
-          </div>
-        </div>
-        <div className="sp-td-line">
-          <span className="sp-td-side">В счёте</span>
-          <div className="sp-td-body">
-            <Name text={shown.line.name} other={group.name} />
-            <span className="sp-td-meta">
-              <button type="button" className="sp-td-file" onClick={() => onOpenFile(shown.doc)} title="Открыть файл"><PaperclipIcon size={12} /> {shown.doc.file_name}{shown.date ? ` · ${fmtDay(shown.date)}` : ''}</button>
-              <button type="button" className="sp-link-btn" aria-expanded={open} onClick={() => setOpen(!open)}>другая строка</button>
-            </span>
-            {!sure && <span className="sp-td-tag">похоже на {Math.round(shown.score * 100)} %</span>}
-            {spread && <span className="sp-td-tag is-warn">цены в счетах отличаются в {spread} раз</span>}
-            {shown.line.sumOff && <span className="sp-td-tag is-warn">цена × кол-во ≠ сумма</span>}
-            {shown.line.unsure && !shown.line.sumOff && (shown.ocr
-              ? <span className="sp-td-tag is-warn" title="Строка со скана, а суммы для сверки в ней нет: цифры могли распознаться неверно.">со скана: сверьте с файлом</span>
-              : <span className="sp-td-tag is-warn" title="В ячейке документа несколько позиций одна под другой: наименование могло разделиться неверно.">сверьте с файлом</span>)}
-            {shown.qtyFar && <span className="sp-td-tag is-warn">после пересчёта количество не похоже на объём</span>}
-            {shown.over && <span className="sp-td-tag is-warn" title="Цена строки больше итога всего документа: строка прочитана неверно (например, склеились две цены).">цена больше итога документа</span>}
-            {!shown.over && shown.docOk === false && <span className="sp-td-tag is-warn" title="Сумма прочитанных строк не сошлась с итогом документа: часть строк могла прочитаться неверно. Сами такие цены не отмечаются.">итог документа не сошёлся — сверьте</span>}
-            {shown.twins?.length > 0 && <span className="sp-td-meta" title={shown.twins.map((d) => d.file_name).join('\n')}>та же цена и в {shown.twins.length === 1 ? `«${shown.twins[0].file_name}»` : `${shown.twins.length} документах`}</span>}
-            {open && <LinePicker row={row} allLines={allLines} busy={busy} onPick={(d, l) => onPick(group, d, l, shown)} onReject={(d, l) => onReject(group, d, l)} onClose={() => setOpen(false)} />}
-          </div>
-        </div>
-      </td>
+      <td className="sp-td-cmp">{split ? <div className="sp-td-split">{line}{pos}</div> : <>{pos}{line}</>}</td>
       <td><UnitCell offer={shown} group={group} busy={busy} onPack={(o, n) => onPack(group, o.doc, o.line, n)} /></td>
       <td className="ui-money sp-td-price">{formatAmount(shown.price)}</td>
       <td><NowCell row={row} /></td>
+    </tr>
+  )
+})
+
+// Строка выбранного документа без позиции ВОР (01.12.2026): слева строка, справа — похожие позиции ВОР одной кнопкой и поиск
+// (SupplyUnplacedDialog.GroupSuggest — как было в окне строк без позиции). Выбор — как «другая строка»: строка встаёт в таблицу выше.
+const DocLineRow = memo(function DocLineRow({ doc, line, groups, busy, wordsOn, onPick, onOpenFile }) {
+  const pick = useCallback((group) => onPick(group, doc, line), [onPick, doc, line])
+  return (
+    <tr>
+      <td className="sp-td-sel" />
+      <td colSpan={4} className="sp-td-cmp">
+        <div className="sp-td-split">
+          <div className="sp-td-line">
+            <span className="sp-td-side">В счёте</span>
+            <div className="sp-td-body">
+              <span className="sp-td-name">{line.name}</span>
+              <span className="sp-td-meta">
+                <span className="ui-num">{formatAmount(line.price)} ₽{line.unit ? ` за ${line.unit}` : ''}</span>
+                <button type="button" className="sp-td-file" onClick={() => onOpenFile(doc)} title="Открыть файл"><PaperclipIcon size={12} /> {doc.file_name}</button>
+              </span>
+              {line.unsure && <span className="sp-td-tag is-warn" title="Строка со скана или из ячейки с несколькими позициями: сверьте цифры с файлом.">сверьте с файлом</span>}
+            </div>
+          </div>
+          <div className="sp-td-pos">
+            <span className="sp-td-side">ВОР</span>
+            <div className="sp-td-body"><GroupSuggest line={line} groups={groups} busy={busy} wordsOn={wordsOn} onPick={pick} /></div>
+          </div>
+        </div>
+      </td>
     </tr>
   )
 })
@@ -229,6 +263,9 @@ const PickRow = memo(function PickRow({ row, checked, busy, allLines, onCheck, o
 // 27.11.2026 (просьба пользователя): «Строки счетов без позиции ВОР» — не раскрывающийся блок внизу, а кнопка в шапке рядом с
 // «Документами» (подсвечена, пока такие строки есть) и своё большое окно (SupplyUnplacedDialog): похожие позиции одной кнопкой, поиск,
 // после выбора окно не закрывается.
+// 01.12.2026 (просьба пользователя): выбран один документ — строки таблицы «строка документа слева, позиция ВОР справа» (PickRow split), а
+// строки документа без позиции — блоком внизу таблицы с похожими позициями (DocLineRow). Кнопка в шапке — «Без цены из счетов»: окно
+// SupplyUnplacedDialog теперь показывает позиции ВОР, которым цену из счёта ещё не поставили, и строки счетов к ним.
 export default function SupplyTenderDocsDialog({
   docs, dupes = [], others, byGroup, groups, rates, filesOn, currentOf, initialFiles = null, attachTo = null, onAddFile, onAttachDoc, onDeleteDoc, onOpenFile, onApply, onClose,
   onPickLine, onRejectLine, onPack, onSetRate, onSetVat, onHide, onUnhide, removed = [], onClearRemoved, onKeepRemoved, archiveOwner = 'Тендер',
@@ -250,11 +287,16 @@ export default function SupplyTenderDocsDialog({
   const headBoxRef = useRef(null)
   const [removing, setRemoving] = useState(false) // снимаем или оставляем цены удалённого файла
   const [filesOpen, setFilesOpen] = useState(false) // окно «Документы тендера»
-  const [unplacedOpen, setUnplacedOpen] = useState(false) // окно «Строки счетов без позиции ВОР»
+  const [unplacedOpen, setUnplacedOpen] = useState(false) // окно «Позиции ВОР без цены из счетов»
+  const [docLinesShown, setDocLinesShown] = useState(ROWS_STEP) // строк документа без позиции — порциями
+  // Подсказки по словам у строк документа без позиции — после первого кадра (перебор всех позиций на строку).
+  const [warm, setWarm] = useState(false)
+  const wordsOn = useDeferredValue(warm)
+  useEffect(() => { setWarm(true) }, [])
   const uploading = uploads.some((u) => u.status === 'reading')
   const busy = applying || uploading || hiding || removing
 
-  // Escape: открыто окно документов или строк без позиции — закрывает только его; открыт просмотр файла — только просмотр (он закрывается сам). Окно
+  // Escape: открыто окно документов или позиций без цены — закрывает только его; открыт просмотр файла — только просмотр (он закрывается сам). Окно
   // удаления файла ловит Escape раньше (на погружении) и дальше его не пускает. Был ли просмотр — смотрим на погружении: к нашему
   // обработчику он уже закрылся (его обработчик — на document, раньше window), и Escape закрыл бы заодно и окно.
   // Подписка — один раз, состояние — из ссылки: закрытый просмотр перерисовывает страницу посреди того же нажатия, и переподписанный
@@ -355,7 +397,15 @@ export default function SupplyTenderDocsDialog({
   const checkable = rows.filter((r) => r.shown.unitOk)
   const sum = toApply.reduce((s, r) => s + totalOf(r.group, r.shown.price), 0)
   const blocks = PICK_BLOCKS.map((block) => ({ block, rows: rows.filter((r) => r.block === block.key) })).filter((b) => b.rows.length)
-  const unplaced = useMemo(() => unplacedLines(viewDocs, byGroup), [viewDocs, byGroup])
+  // Окно показывает один документ (выбран в «Цены из», только что загружен или он у тендера один) — строки рядом и его строки без
+  // позиции внизу; окно «без цены» — позиции без строки в таблице окна, строки счетов — документов окна.
+  const single = viewDocs.length === 1
+  const docLines = useMemo(() => (single ? unplacedLines(viewDocs, byGroup) : []), [single, viewDocs, byGroup])
+  const rowKeys = useMemo(() => new Set(rows.map((r) => r.group.key)), [rows])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- rates: currentOf читает цены из ссылки, пересчёт — при их смене
+  const unpriced = useMemo(() => unpricedGroups(groups, { currentOf, allByGroup: byGroup, skip: rowKeys }), [groups, currentOf, byGroup, rowKeys, ratesNow])
+  // Строки, чья цена уже у какой-то позиции, — пометка в окне «без цены»; считаются, только пока окно открыто.
+  const usedLines = useMemo(() => (unplacedOpen ? new Set([...byGroup.values()].flatMap((list) => list.map((o) => o.line))) : null), [unplacedOpen, byGroup])
   const allLines = useMemo(() => viewDocs.filter((x) => !x.offer.currency).flatMap(({ doc, offer }) => offer.lines.filter((l) => !l.skip).map((line) => ({ doc, line }))), [viewDocs])
   const onCheck = useCallback((key, on) => {
     setTicked((prev) => { const s = new Set(prev); if (on) s.add(key); else s.delete(key); return s })
@@ -486,11 +536,11 @@ export default function SupplyTenderDocsDialog({
               {attention > 0 && <span className="sp-td-files-attn ui-num" aria-hidden="true"><IconAlert size={12} />{attention}</span>}
             </button>
           )}
-          {(unplaced.length > 0 || unplacedOpen) && (
-            <button type="button" className={`btn-secondary sp-td-files-btn sp-td-unplaced-btn${unplaced.length ? ' is-attn' : ''}`} onClick={() => setUnplacedOpen(true)} aria-haspopup="dialog"
-              aria-label={`Строки счетов без позиции ВОР: ${unplaced.length}`}
-              title="Строки счетов и КП, которым алгоритм не нашёл позицию ВОР: сопоставить вручную">
-              <IconAlert size={15} /> Без позиции ВОР <span className="ui-num">{unplaced.length}</span>
+          {docs.length > 0 && (unpriced.length > 0 || unplacedOpen) && (
+            <button type="button" className={`btn-secondary sp-td-files-btn sp-td-unplaced-btn${unpriced.length ? ' is-attn' : ''}`} onClick={() => setUnplacedOpen(true)} aria-haspopup="dialog"
+              aria-label={`Позиции ВОР без цены из счетов: ${unpriced.length}`}
+              title="Позиции ВОР, которым цену из счёта ещё не поставили: выбрать строку счёта вручную">
+              <IconAlert size={15} /> Без цены из счетов <span className="ui-num">{unpriced.length}</span>
             </button>
           )}
           {!filesOn && <span className="sp-muted">Файлы к тендеру не сохраняются: на сервере не применено обновление базы.</span>}
@@ -550,7 +600,7 @@ export default function SupplyTenderDocsDialog({
               : 'Все цены из документов уже стоят в расценке.'}</p>
           )}
 
-          {rows.length > 0 && (
+          {(rows.length > 0 || docLines.length > 0) && (
             <div className="table-container sp-td-wrap">
               <table className="data-table sp-td-table">
                 <colgroup>
@@ -562,7 +612,7 @@ export default function SupplyTenderDocsDialog({
                       <input ref={headBoxRef} type="checkbox" checked={allOn} disabled={busy || !checkable.length}
                         onChange={(e) => checkAll(e.target.checked)} aria-label="Отметить все строки" title={allOn ? 'Снять все' : 'Отметить все'} />
                     </th>
-                    <th>Позиция ВОР и строка счёта</th>
+                    <th>{single ? 'Строка документа и позиция ВОР' : 'Позиция ВОР и строка счёта'}</th>
                     <th>Ед. изм.</th>
                     <th className="ui-money">Цена, ₽</th>
                     <th>Сейчас в расценке</th>
@@ -571,9 +621,35 @@ export default function SupplyTenderDocsDialog({
                 {blocks.map(({ block, rows: list }) => (
                   <tbody key={block.key} className={`sp-td-block is-${block.key}`}>
                     <BlockHead block={block} rows={list} isChecked={isChecked} busy={applying || hiding} onAll={(items, on) => checkAll(on, items)} />
-                    {list.map((r) => <PickRow key={r.group.key} row={r} checked={isChecked(r)} {...rowProps} />)}
+                    {list.map((r) => <PickRow key={r.group.key} row={r} checked={isChecked(r)} split={single} {...rowProps} />)}
                   </tbody>
                 ))}
+                {docLines.length > 0 && (
+                  <tbody className="sp-td-block is-unplaced">
+                    <tr className="sp-td-group">
+                      <td className="sp-td-sel" />
+                      <td colSpan={4}>
+                        <span className="sp-td-block-title">Строки документа без позиции ВОР</span>
+                        <span className="sp-td-block-count ui-num">{docLines.length}</span>
+                        <span className="sp-td-block-hint">выберите позицию — строка встанет в таблицу выше отмеченной</span>
+                      </td>
+                    </tr>
+                    {docLines.slice(0, docLinesShown).map(({ doc, line }) => (
+                      <DocLineRow key={`${doc.id}:${line.name}:${line.price}`} doc={doc} line={line} groups={groups} busy={applying || hiding} wordsOn={wordsOn}
+                        onPick={onPickRow} onOpenFile={onOpenRowFile} />
+                    ))}
+                    {docLines.length > docLinesShown && (
+                      <tr className="sp-td-group">
+                        <td className="sp-td-sel" />
+                        <td colSpan={4}>
+                          <button type="button" className="sp-link-btn" onClick={() => setDocLinesShown((n) => n + ROWS_STEP)}>
+                            Показать ещё {Math.min(docLines.length - docLinesShown, ROWS_STEP)} из {docLines.length - docLinesShown}
+                          </button>
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                )}
               </table>
             </div>
           )}
@@ -583,8 +659,8 @@ export default function SupplyTenderDocsDialog({
           {error && !filesOpen && <p className="sp-error-text" role="alert">{error}</p>}
         </div>
         {unplacedOpen && (
-          <SupplyUnplacedDialog items={unplaced} groups={groups} busy={applying || hiding} onPick={onPickRow} onUndo={onRejectRow}
-            onOpenFile={onOpenRowFile} onClose={() => setUnplacedOpen(false)} />
+          <SupplyUnplacedDialog items={unpriced} lines={allLines} used={usedLines} groups={groups} busy={applying || hiding} onPick={onPickRow} onUndo={onRejectRow}
+            onClose={() => setUnplacedOpen(false)} />
         )}
         {filesOpen && (
           <SupplyTenderFilesDialog docs={docs} dupes={dupes} others={others} removed={removed} busy={busy} archiveOwner={archiveOwner}

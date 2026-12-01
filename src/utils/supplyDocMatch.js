@@ -157,12 +157,18 @@ export const linePack = (line, g) => lineManualPack(line, g) ?? docPack(line, g.
 export const lineRejects = (line, g) => !!line?.no?.length && groupKeys(g).some((k) => line.no.includes(k))
 
 // Позиции, выбранные человеком для строки документа (k, also): выбор идёт по ключу наименования, а одно наименование бывает в разных
-// ед. изм. («Кран шаровой Ду15» в шт и компл) — достаётся той, что подходит по единице; ни одна не подходит — всем.
+// ед. изм. («Кран шаровой Ду15» в шт и компл) — достаётся той, что подходит по единице; ни одна не подходит — всем. Выбор — среди записей
+// одного наименования: строку, взятую человеком для позиции в другой ед. изм. (окно «без цены из счетов», 01.12.2026), не отнимает
+// другое наименование той же строки, подошедшее по единице.
 export function pickedGroups(line, index) {
-  const groups = [...new Set([line.k, ...(line.also || [])].filter(Boolean).flatMap((k) => index.byKey.get(k) || []))].filter((g) => !lineRejects(line, g))
-  const fits = groups.filter((g) => (g.units ? null : linePack(line, g)) != null || groupUnitOk(line.unit, g))
-  const exact = fits.filter((g) => !pieceForSet(line.unit, g))
-  return exact.length ? exact : fits.length ? fits : groups
+  const out = new Set()
+  for (const k of new Set([line.k, ...(line.also || [])].filter(Boolean))) {
+    const groups = (index.byKey.get(k) || []).filter((g) => !lineRejects(line, g))
+    const fits = groups.filter((g) => (g.units ? null : linePack(line, g)) != null || groupUnitOk(line.unit, g))
+    const exact = fits.filter((g) => !pieceForSet(line.unit, g))
+    for (const g of exact.length ? exact : fits.length ? fits : groups) out.add(g)
+  }
+  return [...out]
 }
 
 // Объёмы позиции: в каждом ВОР и во всех вместе.
