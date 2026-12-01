@@ -17,6 +17,10 @@ function AiSvg({ size = 16, children }) {
 export const IconPencil = ({ size }) => (
   <AiSvg size={size}><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" /></AiSvg>
 )
+// Облако Signal — тот же контур, что у строки «Путь к Signal» (SignalPathRow.jsx): экспорт файла заявки в Signal.
+export const IconCloud = ({ size }) => (
+  <AiSvg size={size}><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" /></AiSvg>
+)
 export const IconTrash = ({ size }) => (
   <AiSvg size={size}>
     <path d="M3 6h18" /><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />

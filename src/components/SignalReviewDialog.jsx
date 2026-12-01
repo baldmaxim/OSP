@@ -9,6 +9,7 @@ import {
   STATE_LABEL, WARN_STATES, attemptKeys, candidateFlagText, candidateReasonText, isCurrentConfirmable, reasonText, softWarningText,
 } from '../utils/signalReview'
 import { isWebUrl, plural, ruDate, ruDateTime } from '../utils/signalPathRow'
+import { TargetBranch, useTargetPage } from './signal/SignalTree'
 import './SignalReviewDialog.css'
 
 // «Сверка с Signal»: договор слева, папка SIGNAL справа, причины плашками (23.11.2026, интеграция с SIGNAL).
@@ -66,31 +67,9 @@ function ContractSide({ contract, dsCount }) {
   )
 }
 
-function useTargetPage(contractId, { q, view, parentId }) {
-  const [list, setList] = useState({ items: [], next: null, loading: true, error: '' })
-  const request = useRef({ sequence: 0 }).current
-  const run = useCallback(async (after) => {
-    const mine = ++request.sequence
-    setList((l) => ({ ...l, loading: true, error: '' }))
-    try {
-      const res = await signal.folders(contractId, { q, view, parentId, after })
-      if (mine !== request.sequence) return
-      setList((l) => ({ items: after ? [...l.items, ...(res.items || [])] : (res.items || []), next: res.next || null, loading: false, error: '' }))
-    } catch (err) {
-      if (mine !== request.sequence) return
-      setList((l) => ({ ...l, loading: false, error: err.message || 'Не удалось загрузить данные Signal' }))
-    }
-  }, [contractId, q, view, parentId, request])
-  useEffect(() => {
-    const t = setTimeout(() => run(), q ? 300 : 0)
-    return () => { clearTimeout(t); request.sequence++ }
-  }, [q, run, request])
-  return { list, run }
-}
-
-function FolderSearch({ contractId, onPick, onDirty, targetPicker }) {
+function FolderSearch({ loadPage, onPick, onDirty, targetPicker }) {
   const [q, setQ] = useState('')
-  const { list, run } = useTargetPage(contractId, { q: q.trim(), view: targetPicker ? 'search' : undefined })
+  const { list, run } = useTargetPage(loadPage, { q: q.trim(), view: targetPicker ? 'search' : undefined })
   const inputRef = useRef(null)
   useEffect(() => { inputRef.current?.focus() }, [])
   useEffect(() => { onDirty?.(!!q.trim()); return () => onDirty?.(false) }, [q, onDirty])
@@ -132,56 +111,20 @@ function FolderSearch({ contractId, onPick, onDirty, targetPicker }) {
   )
 }
 
-function TargetBranch({ contractId, parentId, depth = 0, onPick }) {
-  const { list, run } = useTargetPage(contractId, { view: 'tree', parentId })
-  return (
-    <ul className={`srd-tree-branch${depth > 0 && depth <= 6 ? ' is-nested' : ''}`} aria-busy={list.loading}>
-      {list.items.map((node) => <TargetRow key={node.nodeId} contractId={contractId} node={node} depth={depth} onPick={onPick} />)}
-      {list.error && <li className="srd-tree-status"><span role="alert">{list.error}</span> <button type="button" className="srd-btn" onClick={() => run()}>Повторить</button></li>}
-      {list.loading && <li className="srd-tree-status" role="status">Загрузка…</li>}
-      {!list.loading && !list.error && list.items.length === 0 && <li className="srd-tree-status">Нет папок и файлов</li>}
-      {list.next && !list.error && (
-        <li className="srd-tree-status"><button type="button" className="srd-btn" disabled={list.loading} onClick={() => run(list.next)}>Показать ещё</button></li>
-      )}
-    </ul>
-  )
-}
-
-function TargetRow({ contractId, node, depth, onPick }) {
-  const [open, setOpen] = useState(false)
-  if (node.kind === 'item') {
-    return <li><button type="button" className="srd-tree-name" title={node.path} disabled={!node.selectable} onClick={() => onPick(node)}>
-      <Svg><path d="M6 3h8l4 4v14H6zM14 3v5h4" /></Svg><span>{node.name}</span>
-    </button></li>
-  }
-  const label = <><Svg><path d="M3 6h7l2 2h9v11H3z" /></Svg><span>{node.name}</span></>
-  return (
-    <li>
-      <div className="srd-tree-row">
-        {node.hasChildren ? (
-          <button type="button" className="srd-tree-name" title={node.path} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-            <Svg><path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} /></Svg>{label}
-          </button>
-        ) : <span className="srd-tree-name" title={node.path}>{label}</span>}
-        {node.selectable && <button type="button" className="srd-btn is-quiet" aria-label={`Выбрать папку ${node.name}`} onClick={() => onPick(node)}>Выбрать</button>}
-      </div>
-      {open && <TargetBranch contractId={contractId} parentId={node.nodeId} depth={depth + 1} onPick={onPick} />}
-    </li>
-  )
-}
-
+// Поиск и дерево — общий компонент src/components/signal/SignalTree.jsx; источник данных — папки и файлы объекта договора.
 function SignalTargetPicker({ contractId, onPick, onCancel, onDirty, targetPicker }) {
   const [view, setView] = useState(targetPicker ? 'tree' : 'search')
+  const loadPage = useCallback((opts) => signal.folders(contractId, opts), [contractId])
   return (
     <div className="srd-panel" role="group" aria-label={targetPicker ? 'Выбор в Signal' : 'Другая папка'}>
       <div className="srd-picker-views" role="group" aria-label="Вид выбора в Signal">
         <button type="button" className="srd-btn" aria-pressed={view === 'search'} onClick={() => setView('search')}>Поиск</button>
         <button type="button" className="srd-btn" aria-pressed={view === 'tree'} onClick={() => setView('tree')}>Дерево</button>
       </div>
-      {view === 'search' && <FolderSearch contractId={contractId} onPick={onPick} onDirty={onDirty} targetPicker={targetPicker} />}
+      {view === 'search' && <FolderSearch loadPage={loadPage} onPick={onPick} onDirty={onDirty} targetPicker={targetPicker} />}
       {view === 'tree' && targetPicker && (
         <div className="srd-tree" role="region" aria-label="Дерево папок и файлов">
-          <TargetBranch contractId={contractId} onPick={onPick} />
+          <TargetBranch loadPage={loadPage} onPick={onPick} />
         </div>
       )}
       {view === 'tree' && !targetPicker && <p className="srd-muted" role="status">Для дерева папок и файлов требуется обновление интеграции Signal в ОСП.</p>}

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { deleteDocument, fetchDocuments, uploadFile } from '../../services/s3'
 import { takePrefetched } from '../../services/docCheckCard'
 import { downloadS3File } from '../FileDownload'
 import S3DocumentPreview from '../S3DocumentPreview'
 import PaperclipIcon from '../icons/PaperclipIcon'
-import { IconDownload, IconTrash } from '../icons/ActionIcons'
+import { IconCloud, IconDownload, IconTrash } from '../icons/ActionIcons'
 import { DOC_CHECK_CHAT_CATEGORY, DOC_CHECK_CONCEPT_CATEGORY, fmtDocDateTime, formatBytes } from '../../utils/docCheckHelpers'
 
 // Файлы заявки на проверку ДП/ДС — в разделе «Документы» вкладки «Общая» (11.11.2026, решение пользователя: вкладки
@@ -19,6 +19,14 @@ import { DOC_CHECK_CHAT_CATEGORY, DOC_CHECK_CONCEPT_CATEGORY, fmtDocDateTime, fo
 // Файлы обсуждения (20270216) — не документы заявки: в двух частях их нет. Отправленные в переписке — третьей частью «Из
 // обсуждения», только просмотр и скачивание (отправленный файл не меняется и не удаляется никем); черновики вложений (сообщение
 // не ушло) не показываются. Какие отправлены — postedChatIds (из сообщений); число изменилось — список перечитывается.
+//
+// «Экспортировать в Signal» (облако у файла, во всех трёх частях): файл загружается в Signal и привязывается к договору заявки
+// (SignalUploadDialog). Значок — только при контексте загрузки signalUpload (ответ GET /api/signal/requests/:id/upload: договор,
+// текущая ссылка): его спрашивает окно заявки один раз (DocCheckDetailModal), любой другой ответ — значка нет. Права проверяет
+// сервер: редактор договоров или исполнитель заявки. После привязки окно заявки получает новую ссылку (onSignalUploaded) — следующая
+// загрузка идёт от неё. «Открыть в реестре» в итоге — только при праве смотреть «Договоры» (canViewContracts).
+
+const SignalUploadDialog = lazy(() => import('../signal/SignalUploadDialog'))
 
 const OWNER = 'doc_check_request'
 export const DOC_CHECK_FILE_PARTS = [
@@ -32,13 +40,23 @@ const NO_POSTED = new Set()
 
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files')
 
-export default function DocCheckFiles({ requestId, canEdit, note = null, onChange, postedChatIds = NO_POSTED }) {
+export default function DocCheckFiles({
+  requestId, canEdit, note = null, onChange, postedChatIds = NO_POSTED, canViewContracts = false, signalUpload = null, onSignalUploaded,
+}) {
   const [docs, setDocs] = useState([])
   const [state, setState] = useState('loading') // loading | ready | error
   const [uploading, setUploading] = useState(null) // ключ части, куда грузим
   const [over, setOver] = useState(null)
   const [preview, setPreview] = useState(null)
   const inputs = useRef({})
+  const signalCtx = signalUpload?.contract?.id ? signalUpload : null
+  const [exporting, setExporting] = useState(null)
+  const exportOpener = useRef(null)
+  // Файл привязан к договору — окно заявки знает новую ссылку: следующая загрузка идёт от неё (без лишнего запроса).
+  const uploaded = useCallback((res, { path } = {}) => {
+    if (res?.status !== 'linked' || !res.url || !signalCtx) return
+    onSignalUploaded?.({ ...signalCtx, signalLink: res.url, current: { path: path || null } })
+  }, [signalCtx, onSignalUploaded])
 
   const load = useCallback(async () => {
     try {
@@ -174,6 +192,15 @@ export default function DocCheckFiles({ requestId, canEdit, note = null, onChang
                         {[doc.uploaded_by_name, fmtDocDateTime(doc.created_at), formatBytes(doc.size_bytes)].filter(Boolean).join(' · ')}
                       </span>
                     </div>
+                    {signalCtx && (
+                      <button
+                        type="button"
+                        className="dc-icon-btn dc-file-btn dc-file-signal"
+                        aria-label={`Экспортировать в Signal: ${doc.file_name}`}
+                        title="Экспортировать в Signal"
+                        onClick={(e) => { exportOpener.current = e.currentTarget; setExporting(doc) }}
+                      ><IconCloud size={15} /></button>
+                    )}
                     <button
                       type="button"
                       className="dc-icon-btn dc-file-btn"
@@ -197,6 +224,19 @@ export default function DocCheckFiles({ requestId, canEdit, note = null, onChang
           </section>
         )
       })}
+      {exporting && signalCtx && (
+        <Suspense fallback={null}>
+          <SignalUploadDialog
+            requestId={requestId}
+            doc={exporting}
+            context={signalCtx}
+            canViewContracts={canViewContracts}
+            returnFocus={() => exportOpener.current}
+            onUploaded={uploaded}
+            onClose={() => setExporting(null)}
+          />
+        </Suspense>
+      )}
       {preview && (
         <S3DocumentPreview
           doc={preview}
