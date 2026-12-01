@@ -310,6 +310,10 @@ describe('Сторожа границы «договор + узел» SIGNAL (К
           assert.equal(r.status, 200)
           assert.equal(r.body.enabled, false)
           for (const k of ['sources', 'dataAt', 'generation', 'lastRuns', 'canEdit', 'isAdmin']) assert.ok(!(k in r.body), `статус без права не несёт ${k}`)
+        } else if (r.route.startsWith('GET /api/signal/requests/') || r.route.startsWith('POST /api/signal/requests/')) {
+          // Загрузка файла заявки: исполнитель заявки допущен и без «Договоров» (Р-7) — права решает база (404 без деталей),
+          // выключенная загрузка — 503, тело не по схеме — 400. Данных в ответе нет (tests/osp-api/signal-upload-db.test.mjs).
+          assert.ok([400, 403, 404, 503].includes(r.status), `noRight → ${r.route}: ${r.status} ${r.raw}`)
         } else assert.ok([401, 403].includes(r.status), `noRight → ${r.route}: ${r.status} ${r.raw}`)
         assertClean(r.body, [...M.A, ...M.B], `noRight → ${r.route}`)
       }

@@ -10,6 +10,10 @@
 //   findDeletedItems(api, folderId, wantedIds, opts)      // удалённые элементы папки с нужными id (адресный запрос, В-10)
 //   await api.searchItems(folderId, { modifiedFrom, skip, take })  // задел под выборку изменений; в MVP не вызывается
 //
+// Загрузка файла заявки (signalUpload.js) читает тем же ключом чтения с подробностями: getFolderTree(id, { detail: true }) — у папки
+// ещё folderType (Regular | System); listItems / readFolderItems с detail: true — у элемента ещё addedAt и topVersionId (поиск своего
+// файла после сбоя). Без detail вывод прежний.
+//
 // Каждая операция принимает необязательный { signal } для отмены. Ответ проверяется по типам: идентификаторы —
 // uuid, children — массив; иное — SignalError('invalid'). Названия не отвергают ответ: непарные суррогаты заменяются,
 // управляющие знаки — пробелом, длиннее 500 знаков — усекаются («ядовитое» название не должно останавливать публикацию).
@@ -80,7 +84,7 @@ export function normalizeProjects(data, take = SIGNAL_PAGE_MAX) {
 
 // Дерево проекта: корень или массив корней → плоский список папок (родитель раньше детей). Обход без рекурсии:
 // глубокое вложение не должно ронять службу. Повтор id, чужой тип поля, глубина и число узлов сверх предела — invalid.
-export function normalizeTree(data, { maxNodes = SIGNAL_API_LIMITS.treeNodes, maxDepth = SIGNAL_API_LIMITS.treeDepth } = {}) {
+export function normalizeTree(data, { maxNodes = SIGNAL_API_LIMITS.treeNodes, maxDepth = SIGNAL_API_LIMITS.treeDepth, detail = false } = {}) {
   const roots = Array.isArray(data) ? data : [data]
   if (!roots.length || roots.some((r) => !isObject(r))) throw invalid('дерево папок')
   const out = []
@@ -112,6 +116,7 @@ export function normalizeTree(data, { maxNodes = SIGNAL_API_LIMITS.treeNodes, ma
       versionNumber: null,
       deleted: false,
     }
+    if (detail) node.folderType = optText(raw.type, 'тип папки')
     out.push(node)
     for (let i = children.length - 1; i >= 0; i--) stack.push({ raw: children[i], parent: node })
   }
@@ -119,7 +124,7 @@ export function normalizeTree(data, { maxNodes = SIGNAL_API_LIMITS.treeNodes, ma
 }
 
 // Элемент: файл, ссылка, группа файлов, XML. Тип не сверяется со списком (SIGNAL может добавить новый), но это строка.
-export function normalizeItem(raw, { folderId = null } = {}) {
+export function normalizeItem(raw, { folderId = null, detail = false } = {}) {
   if (!isObject(raw)) throw invalid('элемент')
   let parentId = folderId
   if (raw.folderId !== undefined && raw.folderId !== null) parentId = uuidOf(raw.folderId, 'папка элемента')
@@ -128,7 +133,7 @@ export function normalizeItem(raw, { folderId = null } = {}) {
   const version = raw.topVersionNumber
   if (version !== undefined && version !== null && (!Number.isInteger(version) || version < 0 || version > 2_147_483_647)) throw invalid('номер версии')
   if (raw.deleted !== undefined && raw.deleted !== null && typeof raw.deleted !== 'boolean') throw invalid('признак удаления')
-  return {
+  const item = {
     nodeId: uuidOf(raw.id, 'id элемента'),
     kind: 'item',
     parentId,
@@ -138,11 +143,16 @@ export function normalizeItem(raw, { folderId = null } = {}) {
     versionNumber: version ?? null,
     deleted: raw.deleted === true,
   }
+  if (detail) {
+    item.addedAt = dateOf(raw.added, 'дата добавления элемента')
+    item.topVersionId = raw.topVersionId === undefined || raw.topVersionId === null ? null : uuidOf(raw.topVersionId, 'версия элемента')
+  }
+  return item
 }
 
-export function normalizeItems(data, { folderId = null, take = SIGNAL_PAGE_MAX } = {}) {
+export function normalizeItems(data, { folderId = null, take = SIGNAL_PAGE_MAX, detail = false } = {}) {
   if (!Array.isArray(data) || data.length > take) throw invalid('список элементов')
-  return data.map((raw) => normalizeItem(raw, { folderId }))
+  return data.map((raw) => normalizeItem(raw, { folderId, detail }))
 }
 
 export function createSignalApi({ client }) {
@@ -158,9 +168,9 @@ export function createSignalApi({ client }) {
       const { skip, take } = pageArgs({ take: 100, ...page })
       return normalizeProjects(await get(`${V1}/projects`, { Skip: skip, Take: take }, signal), take)
     },
-    async getFolderTree(projectId, { signal } = {}) {
+    async getFolderTree(projectId, { signal, detail = false } = {}) {
       const id = uuidOf(projectId, 'id проекта')
-      return normalizeTree(await get(`${V1}/projects/${id}/folders/tree`, undefined, signal))
+      return normalizeTree(await get(`${V1}/projects/${id}/folders/tree`, undefined, signal), { detail: detail === true })
     },
     async listItems(folderId, page = {}, { signal } = {}) {
       const id = uuidOf(folderId, 'id папки')
@@ -168,7 +178,7 @@ export function createSignalApi({ client }) {
       // TODO(G1): deleted=true по выжимке — «удалённые»; отдаёт ли сервер только их или все элементы, не проверено —
       // findDeletedItems отбирает по полю deleted сама.
       const data = await get(`${V1}/items`, { folderId: id, deleted: page.deleted === true ? 'true' : 'false', Skip: skip, Take: take }, signal)
-      return normalizeItems(data, { folderId: id, take })
+      return normalizeItems(data, { folderId: id, take, detail: page.detail === true })
     },
     async searchItems(folderId, { modifiedFrom = null, ...page } = {}, { signal } = {}) {
       const id = uuidOf(folderId, 'id папки')
@@ -190,7 +200,7 @@ const sameSequence = (a, b) => a.length === b.length && a.every((id, i) => id ==
 // TODO(G1): конец списка. В выжимке не сказано, что страница короче Take — последняя. Сервер вправе отдать меньше Take, когда
 // элементы ещё есть, поэтому по умолчанию (pageEnd = 'empty') список кончается только пустой страницей — это один лишний запрос
 // на папку; 'short' (короткая страница — последняя) включают после проверки пробой.
-async function readPass(api, folderId, { pageSize, pageEnd, maxItems, signal, onPage }) {
+async function readPass(api, folderId, { pageSize, pageEnd, maxItems, signal, onPage, detail }) {
   const seen = new Set()
   const items = []
   let first = null
@@ -198,7 +208,7 @@ async function readPass(api, folderId, { pageSize, pageEnd, maxItems, signal, on
   let duplicates = 0
   let skip = 0
   for (;;) {
-    const page = await api.listItems(folderId, { skip, take: pageSize }, { signal })
+    const page = await api.listItems(folderId, { skip, take: pageSize, ...(detail ? { detail } : {}) }, { signal })
     if (!page.length) break
     pages += 1
     if (first === null) first = page.map((i) => i.nodeId)
@@ -230,13 +240,13 @@ async function readPass(api, folderId, { pageSize, pageEnd, maxItems, signal, on
 // между чтением страниц этой сверкой не ловится (его поймает следующий обход).
 // → { items, pages, duplicates, rechecked: boolean, unstable: boolean, requests }
 export async function readFolderItems(api, folderId, {
-  pageSize = SIGNAL_PAGE_MAX, pageEnd = 'empty', maxItems = Infinity, signal, onPage, rechecks = 1,
+  pageSize = SIGNAL_PAGE_MAX, pageEnd = 'empty', maxItems = Infinity, signal, onPage, rechecks = 1, detail = false,
 } = {}) {
   const end = SIGNAL_PAGE_ENDS.includes(pageEnd) ? pageEnd : 'empty'
   let rechecked = false
   let requests = 0
   for (let attempt = 0; ; attempt++) {
-    const pass = await readPass(api, folderId, { pageSize, pageEnd: end, maxItems, signal, onPage })
+    const pass = await readPass(api, folderId, { pageSize, pageEnd: end, maxItems, signal, onPage, detail: detail === true })
     requests += pass.pages + (end === 'empty' ? 1 : 0)
     let consistent = pass.duplicates === 0
     if (pass.pages >= 2) {

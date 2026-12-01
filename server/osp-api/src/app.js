@@ -53,6 +53,8 @@ import { createLarixSync, dbTarget, supabaseTarget } from './lib/larixSync.js'
 import { createSupplyImport } from './lib/supplyImport.js'
 import { createSignalClient } from './lib/signalClient.js'
 import { createSignalApi } from './lib/signalApi.js'
+import { createSignalWriteApi, SIGNAL_WRITE_ALLOW, SIGNAL_WRITE_SCOPES } from './lib/signalWriteApi.js'
+import { createSignalUpload, createUploadStorage } from './lib/signalUpload.js'
 import { createSignalSync } from './lib/signalSync.js'
 import { createSignalJobs, createSignalCapability, createDisabledCapability } from './lib/signalJobs.js'
 import { createRegistryRefresh } from './lib/registryRefresh.js'
@@ -579,7 +581,35 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
       await jobs.stop()
       await syncRunner.stop()
     })
-    signalCtx = { config: config.signal, api, capability, jobs, sync: syncRunner, timers: () => timersOn }
+    // Загрузка файла заявки в Signal (src/lib/signalUpload.js, routes/signalUpload.js): отдельный ключ записи — второй экземпляр
+    // клиента со списком allow (пять операций создания) и retries: 0. Клиент чтения выше не меняется. Неверная настройка SIGNAL_UPLOAD*,
+    // нет ключа чтения или хранилища — выключена только загрузка (причина — в журнале службы), сверка работает.
+    // deps.signalUpload — только для тестов: { s3 — подставное хранилище, options — allowLoopback и пределы }.
+    const upCfg = config.signal.upload || { enabled: false, issues: [] }
+    let upload = { uploader: null, reason: 'not_enabled' }
+    if (upCfg.enabled) {
+      const storage = deps.signalUpload?.s3 || (configuredParts(config).s3 ? createUploadStorage({ s3: getS3(), bucket: config.s3.bucket }) : null)
+      if (upCfg.issues?.length) {
+        app.log.error({ vars: upCfg.issues.map((i) => i.name), problems: upCfg.issues.map((i) => `${i.name}: ${String(i.text)}`) },
+          'signal upload: настройки SIGNAL_UPLOAD* неверны — загрузка в Signal выключена, сверка работает')
+        upload = { uploader: null, reason: 'config_invalid' }
+      } else if (!api.configured) upload = { uploader: null, reason: 'no_read_key' }
+      else if (!storage) upload = { uploader: null, reason: 'no_storage' }
+      else {
+        const writeClient = createSignalClient({
+          ...config.signal, ...deps.signalClient, clientId: upCfg.clientId, clientSecret: upCfg.clientSecret, scopes: [...SIGNAL_WRITE_SCOPES],
+          allow: SIGNAL_WRITE_ALLOW, retries: 0, log: app.log,
+        })
+        const uploader = createSignalUpload({
+          readApi: api, writeApi: createSignalWriteApi({ client: writeClient }), s3: storage, isReadOnly, log: app.log,
+          options: { uploadHosts: upCfg.hosts, fileUrlTemplate: config.signal.uiFileUrl, maxBytes: upCfg.maxBytes, pageEnd: config.signal.pageEnd,
+            ...deps.signalUpload?.options },
+        })
+        upload = { uploader, reason: null }
+        app.addHook('onClose', async () => writeClient.close())
+      }
+    }
+    signalCtx = { config: config.signal, api, capability, jobs, sync: syncRunner, timers: () => timersOn, upload }
     app.decorate('signal', signalCtx)
   }
 
@@ -648,6 +678,8 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     signalMatch: createRateLimit(limits.signalMatchPerUser || { max: 60, windowMs: 60_000 }),
     signalWrite: createRateLimit(limits.signalWritePerUser || { max: 30, windowMs: 60_000 }),
     signalSync: createRateLimit(limits.signalSyncPerUser || { max: 1, windowMs: 60_000 }),
+    // Загрузка файла заявки в Signal: контекст, папки и загрузка — 60 в минуту на пользователя (одновременно — не больше двух на процесс).
+    signalUpload: createRateLimit(limits.signalUploadPerUser || { max: 60, windowMs: 60_000 }),
   }
 
   app.setErrorHandler((err, request, reply) => {

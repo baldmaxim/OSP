@@ -929,8 +929,10 @@ function buildContext(input, { formats, generation, scoped = true, documentTarge
     // Номер старого вида как основание предложения: у договора по схеме его нет; «особенные» (не короткие) номера ищутся в названии.
     legacyEvidence: [],
     legacyOwn: [],
-    // Решение человека по тому же узлу сохраняется при пересчёте, пока нет жёсткого противоречия.
-    confirmedNode: prev && prev.state === 'verified' && prev.reason === 'confirmed' && prev.confirmedBy && prev.nodeId ? lower(prev.nodeId) : null,
+    // Решение человека по тому же узлу сохраняется при пересчёте, пока нет жёсткого противоречия (К-10, загрузка из заявки): при любом
+    // прежнем состоянии того же узла — «Подтвердить» и загрузка переживают временное «не наблюдается», когда обход, начатый до
+    // решения, опубликовал снимок без узла; confirmed_by база снимает только при смене узла (signal_state_write).
+    confirmedNode: prev && prev.confirmedBy && prev.nodeId ? lower(prev.nodeId) : null,
   }
   ctx.objectTermRes = ctx.objectTerms.map(wordRe)
   if (!c.numberKey) {

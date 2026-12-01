@@ -97,6 +97,23 @@ function folderProblemOf(err) {
 }
 const clip = (v, n) => (typeof v === 'string' && v.length > n ? v.slice(0, n).toWellFormed() : v)
 
+// Строка staging (camelCase, как ждёт signal_stage_put). Путь, предки и глубина — от корня обхода: у самого корня
+// parentId = null и pathIds = [], у потомков pathIds начинается с корня. Пределы колонок базы (путь ≤ 8000, тип ≤ 100) соблюдаются
+// усечением: одна длинная строка не должна останавливать публикацию. problem — у папки, элементы которой не прочитаны.
+// Общая с загрузкой файла заявки (routes/signalUpload.js: узлы цепочки и файла в опубликованный снимок, К-10); prepareNode — тот же,
+// что у обхода (внедряемый в createSignalSync).
+export function rowOfNode(n, { source, codes, listed, problem = null }, prepareNode = defaultPrepare) {
+  const prepared = prepareNode({ name: n.name, path: n.path, kind: n.kind, codes }) || {}
+  return {
+    nodeId: n.nodeId, projectId: source.projectId, sourceId: source.id, kind: n.kind, parentId: n.parentId,
+    name: n.name, path: clip(n.path, 8000), pathIds: n.pathIds, depth: n.depth, modifiedAt: n.modifiedAt, itemType: clip(n.itemType, 100),
+    versionNumber: n.versionNumber, deleted: n.deleted,
+    numberKeys: prepared.numberKeys ?? [], nameNorm: prepared.nameNorm ?? '', features: prepared.features ?? {},
+    itemsListed: listed && !problem, ...(problem ? { problem } : {}),
+  }
+}
+export { rowOfNode as rowOf }
+
 const short = (err) => String(err?.message || err || 'сбой').replace(/\s+/g, ' ').slice(0, 200)
 const idOf = (v) => String(v || '').toLowerCase()
 
@@ -227,19 +244,7 @@ export function createSignalSync({ db, api, isReadOnly = () => false, documentTa
     return t
   }
 
-  // Строка staging (camelCase, как ждёт signal_stage_put). Путь, предки и глубина — от корня обхода: у самого корня
-  // parentId = null и pathIds = [], у потомков pathIds начинается с корня. Пределы колонок базы (путь ≤ 8000, тип ≤ 100) соблюдаются
-  // усечением: одна длинная строка не должна останавливать публикацию. problem — у папки, элементы которой не прочитаны.
-  function rowOf(n, { source, codes, listed, problem = null }) {
-    const prepared = prepareNode({ name: n.name, path: n.path, kind: n.kind, codes }) || {}
-    return {
-      nodeId: n.nodeId, projectId: source.projectId, sourceId: source.id, kind: n.kind, parentId: n.parentId,
-      name: n.name, path: clip(n.path, 8000), pathIds: n.pathIds, depth: n.depth, modifiedAt: n.modifiedAt, itemType: clip(n.itemType, 100),
-      versionNumber: n.versionNumber, deleted: n.deleted,
-      numberKeys: prepared.numberKeys ?? [], nameNorm: prepared.nameNorm ?? '', features: prepared.features ?? {},
-      itemsListed: listed && !problem, ...(problem ? { problem } : {}),
-    }
-  }
+  const rowOf = (n, opts) => rowOfNode(n, opts, prepareNode)
 
   async function stageRows(ctx, rows) {
     for (let i = 0; i < rows.length; i += o.stageChunk) {

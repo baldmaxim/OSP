@@ -733,6 +733,37 @@
   },
   {
     "method": "GET",
+    "url": "/api/signal/requests/:requestId/upload",
+    "kind": "user",
+    "require": "employeeOrSuperadmin",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/signal/requests/:requestId/upload",
+    "kind": "user",
+    "require": "employeeOrSuperadmin",
+    "reason": null,
+    "body": [
+      "documentId",
+      "expectedSignalLink",
+      "fileName",
+      "idempotencyKey",
+      "newPath",
+      "parentNodeId"
+    ]
+  },
+  {
+    "method": "GET",
+    "url": "/api/signal/requests/:requestId/upload/folders",
+    "kind": "user",
+    "require": "employeeOrSuperadmin",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
     "url": "/api/signal/runs",
     "kind": "user",
     "require": "admin",

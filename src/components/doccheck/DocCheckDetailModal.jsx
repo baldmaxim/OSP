@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { db } from '../../api'
+import { db, signal } from '../../api'
 import { fetchAllRows } from '../../utils/fetchAllRows'
 import FilterDropdown from '../FilterDropdown'
 import DocCheckDiscussion from './DocCheckDiscussion'
@@ -180,6 +180,15 @@ export default function DocCheckDetailModal({
   // 20270228) — для «Открыть в реестре» (решение пользователя 24.11.2026). Читает только право «Договоры» — шлюз остальным договоры
   // не отдаёт. Документ появляется и после правки заявки (база вносит её, пока заявка в «Новых»), поэтому — заново при правке.
   const canSeeRegistry = canView('contracts')
+  // Загрузка файлов заявки в Signal (DocCheckFiles → SignalUploadDialog): контекст — один раз на окно заявки, вкладки его не
+  // перечитывают. Есть ответ — у файлов значок «Экспортировать в Signal»; иной ответ — значка нет. Права решает сервер.
+  const [signalUpload, setSignalUpload] = useState(null)
+  useEffect(() => {
+    let cancelled = false
+    setSignalUpload(null)
+    signal.upload.context(request.id).then((ctx) => { if (!cancelled && ctx?.contract?.id) setSignalUpload(ctx) }, () => {})
+    return () => { cancelled = true }
+  }, [request.id])
   const [registryDoc, setRegistryDoc] = useState(null)
   useEffect(() => {
     if (!canSeeRegistry) return undefined
@@ -370,6 +379,9 @@ export default function DocCheckDetailModal({
                       note={authorFiles ? 'Пока заявка в «Новых заявках», файлы можно добавить и удалить. Потом их меняет отдел.' : null}
                       onChange={markFilesChanged}
                       postedChatIds={postedIds}
+                      canViewContracts={canSeeRegistry}
+                      signalUpload={signalUpload}
+                      onSignalUploaded={setSignalUpload}
                     />
                   </Box>
 

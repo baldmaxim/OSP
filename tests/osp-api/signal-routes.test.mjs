@@ -380,7 +380,9 @@ describe('Маршруты /api/signal/* на настоящей базе', { sk
       const { OPEN_ROUTES } = await import(path.join(SERVER, 'src', 'open-routes.js'))
       assert.equal(OPEN_ROUTES.filter((r) => r.url.includes('/signal')).length, 0)
       const own = h.app.accessTable.filter((r) => r.url.startsWith('/api/signal/'))
-      assert.equal(own.length, 20)
+      // 20 маршрутов сверки и 3 маршрута загрузки файла заявки (/api/signal/requests/:requestId/upload[, /folders]: сотрудник, права — база)
+      assert.equal(own.length, 23)
+      assert.equal(own.filter((r) => r.url.startsWith('/api/signal/requests/') && r.require === 'employeeOrSuperadmin').length, 3)
       assert.ok(own.every((r) => r.kind === 'user' && (r.require === 'employeeOrSuperadmin' || r.require === 'admin')))
       const keyOf = (r) => `${r.method} ${r.url}`
       // Новые маршруты разметки — только администратору; список синонимов — сотруднику (своё), решение «кто что видит» — база (С-2).

@@ -3,6 +3,8 @@ import { normName } from '../../../src/utils/supplyRateHelpers.js'
 import { codeKey, numberKey, parseContractNumber } from '../../../src/utils/contractNumbering.js'
 // Сервер сверки с SIGNAL (/api/signal/*): подменяет fetch только при ?signal=… (см. signal-fake.js).
 import './signal-fake.js'
+// Загрузка файла заявки в Signal (/api/signal/requests/:id/upload*): при ?signal=…&signalUpload=1 (см. signal-upload-fake.js).
+import './signal-upload-fake.js'
 const params = new URLSearchParams(window.location.search)
 const ITEMS = Number(params.get('items') || 5000)
 const CPS = Number(params.get('cps') || 10)

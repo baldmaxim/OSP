@@ -214,7 +214,8 @@ const maxBytesFor = (category, limits) => (LARGE_CATEGORIES.has(category || '') 
 export const LEGACY_FOLDERS_BY_OWNER = {
   doc_check_request: ['dp-requests'],
 }
-const keyInOwnerFolder = (doc) => {
+// Общая проверка «ключ в каталоге владельца»: скачивание и загрузка файла заявки в SIGNAL (routes/signalUpload.js, К-1).
+export const keyInOwnerFolder = (doc) => {
   if (!Object.hasOwn(FOLDER_BY_OWNER, doc.owner_type)) return false
   const key = String(doc.s3_key || '')
   const id = String(doc.owner_id || '').toLowerCase()

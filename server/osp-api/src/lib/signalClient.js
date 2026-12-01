@@ -18,10 +18,28 @@
 //     403 и 450 — без повтора; чужой «следующий» адрес из ответа не используется нигде.
 // Ошибка — SignalError с кодом: auth | scope | http | timeout | too_large | invalid | rate_limited | not_configured
 // (и aborted — вызвавший сам отменил запрос; это не сбой SIGNAL). У ошибки HTTP есть status.
+//
+// Второй экземпляр — клиент загрузки (signalWriteApi.js): createSignalClient({ …, allow, retries: 0 }). allow — точный список
+// «метод + шаблон пути»; с ним клиент пропускает только получение токена и операции из списка (чтения — тоже нет), всё прочее
+// отвергает до обращения к сети. Без allow (клиент чтения) поведение прежнее: GET и POST из POST_PATHS.
 export const SIGNAL_TOKEN_PATH = '/public/v1/auth/token'
 // POST разрешён ровно двум путям: токен и поиск элементов (он читает, тело — условие поиска).
 const POST_PATHS = new Set([SIGNAL_TOKEN_PATH, '/public/v1/items/search'])
 const PATH_RE = /^\/public\/v1\/[A-Za-z0-9-]+(\/[A-Za-z0-9-]+)*$/
+const METHOD_RE = /^[A-Z]{3,7}$/
+
+// Список разрешённых операций: непустой массив { method, path: RegExp } с якорями ^…$; иначе — ошибка создания клиента.
+function toAllow(allow) {
+  if (allow === undefined || allow === null) return null
+  if (!Array.isArray(allow) || !allow.length) throw new Error('signalClient: allow — непустой список операций')
+  return Object.freeze(allow.map((r) => {
+    if (!r || !METHOD_RE.test(String(r.method)) || !(r.path instanceof RegExp)) throw new Error('signalClient: операция allow — { method, path: RegExp }')
+    if (!r.path.source.startsWith('^\\/public\\/v1\\/') || !r.path.source.endsWith('$') || r.path.flags.replace(/[iu]/g, '')) {
+      throw new Error('signalClient: шаблон пути allow — ^\\/public\\/v1\\/…$ без флагов g, y, m, s')
+    }
+    return Object.freeze({ method: String(r.method), path: r.path })
+  }))
+}
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
 const TOKEN_RE = /^[\x21-\x7e]{8,8192}$/
 
@@ -145,8 +163,9 @@ export function createSignalClient({
   fetch: fetchImpl = globalThis.fetch, log = null, allowLoopback = false, now = Date.now, sleep = sleepAbortable,
   retries = SIGNAL_CLIENT_DEFAULTS.retries, backoffMs = SIGNAL_CLIENT_DEFAULTS.backoffMs,
   maxRateRetries = SIGNAL_CLIENT_DEFAULTS.maxRateRetries, maxRetryAfterMs = SIGNAL_CLIENT_DEFAULTS.maxRetryAfterMs,
-  retryAfterMinMs = SIGNAL_CLIENT_DEFAULTS.retryAfterMinMs, retryAfterMaxMs,
+  retryAfterMinMs = SIGNAL_CLIENT_DEFAULTS.retryAfterMinMs, retryAfterMaxMs, allow = null,
 } = {}) {
+  const allowList = toAllow(allow)
   const base = signalBaseUrl(baseUrl, { hosts, allowLoopback })
   const { origin } = base
   const originUrl = new URL(origin)
@@ -184,9 +203,17 @@ export function createSignalClient({
   const transient = (e) => e.code === 'http' && (e.status === undefined || e.status >= 500)
 
   // Один обмен с повторами по правилам: 429, 401, 5xx и 550, обрыв связи. Возвращает { status, text }.
+  // Разрешён ли запрос: клиент чтения — GET и POST из POST_PATHS; клиент со списком allow — токен и операции списка.
+  function permitted(method, path) {
+    if (typeof path !== 'string') return false
+    if (!allowList) return method === 'GET' || (method === 'POST' && POST_PATHS.has(path))
+    if (method === 'POST' && path === SIGNAL_TOKEN_PATH) return true
+    return allowList.some((r) => r.method === method && r.path.test(path))
+  }
+
   async function exchange({ method, path, query, body, auth, detail422 }, signal) {
-    if (method !== 'GET' && method !== 'POST') throw new SignalError('invalid', 'SIGNAL: метод запроса не разрешён')
-    if (method === 'POST' && !POST_PATHS.has(path)) throw new SignalError('invalid', 'SIGNAL: этот запрос не разрешён')
+    if (!allowList && method !== 'GET' && method !== 'POST') throw new SignalError('invalid', 'SIGNAL: метод запроса не разрешён')
+    if (!permitted(method, path)) throw new SignalError('invalid', 'SIGNAL: этот запрос не разрешён')
     const url = buildUrl(path, query)
     let attempts = 0
     let rate = 0
@@ -336,10 +363,12 @@ export function createSignalClient({
       await ensureToken(signal)
       return { expiresInSec: Math.max(0, Math.round((tokenExpiresAt - now()) / 1000)) }
     }),
-    // Запрос к известному пути: { method: 'GET'|'POST', path, query, body } → разобранный JSON.
-    request: ({ method = 'GET', path, query, body }, { signal } = {}) => guarded(async () => {
+    // Запрос к известному пути: { method: 'GET'|'POST', path, query, body } → разобранный JSON. allowEmpty — пустой ответ (успех без
+    // тела, фиксация загрузки в клиенте записи) даёт null; без него пустой ответ — invalid, как прежде.
+    request: ({ method = 'GET', path, query, body, allowEmpty = false }, { signal } = {}) => guarded(async () => {
       if (!configured) throw new SignalError('not_configured', 'SIGNAL не настроен: нужны SIGNAL_CLIENT_ID и SIGNAL_CLIENT_SECRET')
       const { text } = await exchange({ method, path, query, body, auth: true }, signal)
+      if (allowEmpty === true && text.trim() === '') return null
       return parseJson(text)
     }),
     close() {

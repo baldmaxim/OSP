@@ -209,6 +209,13 @@ describe('osp-api: права объявлены на маршруте, закр
       'GET /api/signal/tree': { method: 'GET', url: '/api/signal/tree?sourceId=1' },
       'GET /api/signal/bindings': { method: 'GET', url: '/api/signal/bindings?sourceId=1' },
       'POST /api/signal/bindings/preview': { method: 'POST', url: '/api/signal/bindings/preview', payload: { sourceId: 1, nodeId: '0f0e0d0c-0b0a-4908-8706-050403020101', objectId: '0f0e0d0c-0b0a-4908-8706-050403020100' } },
+      // Загрузка файла заявки в Signal (src/routes/signalUpload.js): сотрудник (редактор договоров или исполнитель заявки — решает база),
+      // подрядчик — 403. Здесь возможность выключена — 503 после проверки прав. Права на настоящей базе — signal-upload-db.test.mjs.
+      'GET /api/signal/requests/:requestId/upload': { method: 'GET', url: '/api/signal/requests/0f0e0d0c-0b0a-4908-8706-050403020100/upload' },
+      'GET /api/signal/requests/:requestId/upload/folders': { method: 'GET', url: '/api/signal/requests/0f0e0d0c-0b0a-4908-8706-050403020100/upload/folders' },
+      'POST /api/signal/requests/:requestId/upload': { method: 'POST', url: '/api/signal/requests/0f0e0d0c-0b0a-4908-8706-050403020100/upload', payload: {
+        documentId: '0f0e0d0c-0b0a-4908-8706-050403020101', parentNodeId: '0f0e0d0c-0b0a-4908-8706-050403020102', newPath: [], fileName: 'Акт.pdf',
+        idempotencyKey: '0f0e0d0c-0b0a-4908-8706-050403020103', expectedSignalLink: null } },
     }
     const measured = {}
     for (const [title, req] of Object.entries(requests)) {
@@ -270,10 +277,10 @@ describe('osp-api: права объявлены на маршруте, закр
       for (const denied of ['employee', 'unapproved', 'contractor', 'contractor_noorg', 'no_user_roles', 'blocked']) assert.equal(row[denied], 403, `${title}: ${denied}`)
       assert.ok(row.admin !== 401 && row.admin !== 403, `${title}: администратор`)
     }
-    // Сверка с Signal: все 20 маршрутов — только вошедший сотрудник (ни одного открытого), подрядчик и неодобренный — отказ,
-    // администраторские — только администратор.
+    // Сверка с Signal: все 20 маршрутов и 3 маршрута загрузки файла заявки — только вошедший сотрудник (ни одного открытого), подрядчик и
+    // неодобренный — отказ, администраторские — только администратор.
     const signalTitles = Object.keys(measured).filter((t) => t.includes(' /api/signal/'))
-    assert.equal(signalTitles.length, 20)
+    assert.equal(signalTitles.length, 23)
     assert.equal(app.accessTable.filter((r) => r.url.startsWith('/api/signal/') && r.kind !== 'user').length, 0, 'открытых маршрутов Signal нет')
     assert.equal(OPEN_ROUTES.filter((r) => r.url.startsWith('/api/signal')).length, 0, 'в списке открытых маршрутов Signal нет')
     // Список названий (aliases) — сотруднику с правкой: свои, решает база (С-2); прочие маршруты разметки и обхода — только администратору.

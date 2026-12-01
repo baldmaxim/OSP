@@ -14,6 +14,9 @@ export class SignalApiError extends Error {
     this.name = 'SignalApiError'
     this.status = status
     this.code = body?.code || null
+    // Загрузка файла заявки: шаг отказа (check | folders | upload | link) и предложенное свободное имя (409 name_taken).
+    this.step = typeof body?.step === 'string' ? body.step : null
+    this.suggestedName = typeof body?.suggestedName === 'string' ? body.suggestedName : null
   }
 
   // Окно устарело: ссылку или состояние договора успел изменить другой (409 stale_state; без кода — то же).
@@ -168,6 +171,16 @@ export function createSignalClient({ fetchImpl, newKey = newIdempotencyKey, getT
       create: (objectId, text) => call('/api/signal/aliases', { method: 'POST', body: { objectId, text } }),
       // Сервер (authenticate в app.js) ждёт у DELETE тело-объект, как у su10OrgsClient.
       remove: (id) => call(`/api/signal/aliases/${encodeURIComponent(id)}`, { method: 'DELETE', body: {} }),
+    },
+
+    // Загрузка файла заявки в Signal (server/osp-api/src/routes/signalUpload.js): контекст окна, папки объекта договора, загрузка.
+    // Права решает сервер (редактор договоров или исполнитель заявки); иной ответ контекста — значка нет.
+    upload: {
+      context: (requestId) => call(`/api/signal/requests/${encodeURIComponent(requestId)}/upload`, { timeoutMs: 15000 }),
+      folders: (requestId, { parentId, after } = {}) => call(`/api/signal/requests/${encodeURIComponent(requestId)}/upload/folders${query({ parentId, after })}`,
+        { timeoutMs: 20000 }),
+      // Попытка на сервере — не дольше 170 с; браузер ждёт чуть дольше (nginx — 180 с).
+      send: (requestId, body) => call(`/api/signal/requests/${encodeURIComponent(requestId)}/upload`, { method: 'POST', body, timeoutMs: 185000 }),
     },
 
     // «Администрирование» → «Signal» (только администратор; ответ сервера на чужую учётку — 403).
