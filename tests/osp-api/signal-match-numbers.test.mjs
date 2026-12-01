@@ -414,6 +414,24 @@ describe('В-1, С-33: «сверено» — только при найденн
     assert.equal(label(run({ ...c, signalLink: urlOf(nd), state: { ...prev, confirmedBy: null } }, [nd])), 'accepted:number_not_found')
   })
 
+  it('К-10: решение человека переживает временное «не наблюдается» и противоречие при загрузке — при любом прежнем состоянии того же узла', () => {
+    const nd = node('Договора подряда')
+    const c = dp(MINE)
+    // обход, начатый до решения, опубликовал снимок без узла: unverified:not_observed (confirmed_by база сохранила — узел тот же)
+    for (const [state, reason] of [['unverified', 'not_observed'], ['attention', 'not_visible'], ['accepted', 'number_not_found'], ['suggested', 'candidates']]) {
+      const prev = { state, reason, nodeId: nd.nodeId, confirmedBy: id('f', 1) }
+      assert.equal(label(run({ ...c, signalLink: urlOf(nd), state: prev }, [nd])), 'verified:confirmed', `${state}:${reason}`)
+    }
+    // узел снова не наблюдается — честное «не наблюдается», решение не теряется (вернётся при следующем снимке)
+    const unseen = { ...nd, observed: false }
+    const prev = { state: 'verified', reason: 'confirmed', nodeId: nd.nodeId, confirmedBy: id('f', 1) }
+    assert.equal(label(run({ ...c, signalLink: urlOf(nd), state: prev }, [unseen])), 'unverified:not_observed')
+    // загрузка при противоречии (Р-9): conflict с confirmed_by остаётся противоречием, а не «сверено»
+    const wrong = node(OTHER)
+    assert.equal(label(run({ ...dp(MINE), signalLink: urlOf(wrong), state: { state: 'conflict', reason: 'number_mismatch', nodeId: wrong.nodeId, confirmedBy: id('f', 1) } }, [wrong])),
+      'conflict:number_mismatch')
+  })
+
   it('жёсткое противоречие снимает подтверждение человека', () => {
     const wrong = node(OTHER)
     const prev = { state: 'verified', reason: 'confirmed', nodeId: wrong.nodeId, confirmedBy: id('f', 1) }

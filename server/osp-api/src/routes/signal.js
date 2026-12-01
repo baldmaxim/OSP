@@ -1,4 +1,5 @@
-// «Сверка договоров с Signal» — 20 маршрутов /api/signal/* (раздел 7 спецификации интеграции, волна исправлений §5). Данные — снимок папок Signal
+// «Сверка договоров с Signal» — 20 маршрутов /api/signal/* (раздел 7 спецификации интеграции, волна исправлений §5) и 3 маршрута загрузки
+// файла заявки в Signal от заявки (routes/signalUpload.js: /api/signal/requests/:requestId/upload[, /folders]). Данные — снимок папок Signal
 // в нашей базе (osp_private.signal_*, migration/yandex/20270228_signal_integration.sql); в Signal ходит только обход
 // (src/lib/signalSync.js) и добавление корня (маршрут 12, чтение дерева проекта). Браузер получает метки, окно сверки и
 // результат решений человека; чужие имена, пути и идентификаторы узлов в ответы не попадают.
@@ -24,6 +25,7 @@ import { SignalError, redact } from '../lib/signalClient.js'
 import { buildSignalUrl, contractContextKey, contractFingerprint, evaluateNode, nodeKeyOf, nodeQueryFor, parseSignalUrl } from '../lib/signalMatch.js'
 import { normMatchName } from '../shared/matchName.js'
 import { codeKey } from '../shared/contractNumbering.js'
+import { registerSignalUpload } from './signalUpload.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const uuid = z.string().regex(UUID_RE).transform((v) => v.toLowerCase())
@@ -811,5 +813,11 @@ export function registerSignal(app, ctx) {
         affected: { folders: Number(r.affected?.folders || 0), items: Number(r.affected?.items || 0) },
       }
     },
+  })
+
+  // ── 21–23. Загрузка файла заявки в Signal (routes/signalUpload.js) ─────────────────────────────────────────────────
+  registerSignalUpload(app, {
+    db, isReadOnly, signal, route, access, EMPLOYEE, withRate, on, off, bad, problem, whoOf, fn, a,
+    conflictText: (reason) => CONFLICT_TEXT[reason] || 'проверьте данные договора',
   })
 }
