@@ -12,7 +12,7 @@ import * as XLSX from 'xlsx'
 import { chromium } from 'playwright'
 import { browserLaunchOptions } from '../tender/lib/stand.mjs'
 import { classifyHeader, deliveryUnitWithVat, detectGridHeader, docDateFromText, parseNum, rulingsFromOps, unitPriceWithVat, vatFromText } from '../../src/utils/supplierDoc.js'
-import { autoPickRows, offerDate, offersByGroup, otherUnitIndex, otherUnitPrices, suspectPrice, uniqueOfferDocs, unplacedLines, unpricedGroups, windowOffers } from '../../src/utils/supplyAutoPick.js'
+import { autoPickRows, offerDate, offersByGroup, otherUnitIndex, otherUnitPrices, suspectPrice, uniqueOfferDocs, docLineStates, unplacedLines, unpricedGroups, windowOffers } from '../../src/utils/supplyAutoPick.js'
 import { parseSupplierPdfPages, parseSupplierWorkbook, readPdfPages, readWorkbookBytes } from '../../src/utils/supplierDocRead.js'
 import { codeTokens, deliveryFactor, docPack, expandName, groupUnitOk, itemCandidates, matchDocItems, mergeSamePositions, offerMatches, offerPrice, positionConfidence, positionGroups, sameMaterial, searchGroups } from '../../src/utils/supplyDocMatch.js'
 import { offerNotesOfDoc } from '../../src/utils/supplyDocPrice.js'
@@ -1235,6 +1235,19 @@ describe('автовыбор цен по документам тендера', (
     // Строку крана (шт) взяли и для кабеля (м): кабель её не теряет из-за того, что кран подходит по единице.
     const both = offersByGroup([docOf('b', null, [line('Кран шаровой Ду15', 100, { k: cable.k, also: [crane.k] })])], groups)
     assert.deepEqual([both.has(cable.key), both.has(crane.key)], [true, true])
+    // Обзор документа: кран — цена стоит из этого файла («вошла»), манометр — позиция есть, цена другая («не вошла»), болт — «лишняя»;
+    // строка, что ждёт «Применить» (pending), — не здесь.
+    const entryDoc = docOf('a', null, [line('Кран шаровой Ду15', 100), line('Манометр общего назначения', 40), line('Болт М12х80', 15), line('Кабель ВВГнг 3х1,5', 9)])
+    const all = offersByGroup([entryDoc], groups)
+    const mano = of('Манометр общего назначения')
+    const cur = new Map([[crane.key, [{ kind: 'own', price: 100, docId: 'a' }]], [mano.key, [{ kind: 'own', price: 55, docId: 'a' }]]])
+    const cableLine = entryDoc.offer.lines[3]
+    const states = docLineStates(entryDoc, all, (g) => ({ targets: cur.get(g.key) || [{ kind: 'empty', price: null }] }), new Set([cableLine]))
+    assert.deepEqual(states.map((x) => [x.line.name, x.state, x.groups.map((g) => g.group.name)]), [
+      ['Кран шаровой Ду15', 'in', ['Кран шаровой Ду15']],
+      ['Манометр общего назначения', 'out', ['Манометр общего назначения']],
+      ['Болт М12х80', 'extra', []],
+    ])
   })
 
   it('НДС и курс у файла: строки пересчитываются; «как есть» в обе стороны — та же цена', () => {

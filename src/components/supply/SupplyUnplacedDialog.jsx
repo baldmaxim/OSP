@@ -2,7 +2,7 @@ import { memo, startTransition, useCallback, useDeferredValue, useEffect, useMem
 import { IconCheck } from '../icons/ActionIcons'
 import { IconClose, IconSearch } from '../icons/ToolbarIcons'
 import { formatAmount } from '../../utils/money'
-import { AUTO_MIN, LIST_MIN, MATCH_CANDIDATES, itemCandidates, lineRejects, offerPrice, searchGroups, sharedMatchIndex } from '../../utils/supplyDocMatch'
+import { AUTO_MIN, LIST_MIN, MATCH_CANDIDATES, itemCandidates, lineRejects, offerPrice, sharedMatchIndex } from '../../utils/supplyDocMatch'
 import Name from './SupplyNameDiff'
 
 // Сразу видно подсказок у строки; остальные (до MATCH_CANDIDATES) — «ещё».
@@ -17,8 +17,8 @@ const scoreTone = (score) => (score >= AUTO_MIN ? 'is-high' : score >= MID_MIN ?
 // После ближайшей отрисовки (кадр, затем задача).
 const afterPaint = (fn) => requestAnimationFrame(() => setTimeout(fn, 0))
 const textOf = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е')
-// Вид изделия — начало первого слова («Кабель …» → «кабе»): найденное по словам добавляется к кандидатам, только если оно того же вида,
-// иначе к кабелю добавлялись бы трубы с тем же числом в наименовании. Кандидатов нет совсем — по словам без этого условия.
+// Вид изделия — начало первого слова («Труба …» → «труб»): найденные по словам строки добавляются к кандидатам, только если они того же
+// вида, иначе к трубе добавлялись бы кабели с тем же числом в наименовании. Кандидатов нет совсем — по словам без этого условия.
 const kindOf = (name) => (textOf(name).match(/[a-zа-я]{3,}/)?.[0] || '').slice(0, 4)
 const fmtNum = (v) => String(Math.round(Number(v) * 1000) / 1000).replace('.', ',')
 const unitOf = (g) => g.unit || (g.units || []).join(', ')
@@ -28,73 +28,6 @@ function Score({ score }) {
     ? <span className={`sp-un-score ${scoreTone(score)}`}>похоже на {Math.round(score * 100)} %</span>
     : <span className="sp-un-score is-words">похоже по словам</span>
 }
-
-// Похожие позиции ВОР для строки счёта — одной кнопкой, остальные — поиском (вид одного документа в окне «Счета и КП»). Кандидаты
-// сопоставления — из общей памяти указателя (тот же предел, что у таблицы окна, — иначе строка искалась бы заново); их меньше
-// SUGGEST_LIMIT — добавляются найденные по словам наименования (wordsOn — после первого кадра). onPick(group).
-export const GroupSuggest = memo(function GroupSuggest({ line, groups, busy, wordsOn, onPick }) {
-  const [query, setQuery] = useState('')
-  const typed = useDeferredValue(query).trim()
-  const [all, setAll] = useState(false)
-  const candidates = useMemo(() => itemCandidates(line, groups, sharedMatchIndex(groups), MATCH_CANDIDATES, { packs: true })
-    .map((c) => ({ group: c.group, score: c.score, unitOk: c.unitOk })), [line, groups])
-  const needWords = wordsOn && candidates.length < SUGGEST_LIMIT
-  const pool = useMemo(() => {
-    if (!needWords) return candidates
-    const have = new Set(candidates.map((c) => c.group.key))
-    const kind = candidates.length ? kindOf(line.name) : ''
-    const words = searchGroups(line.name, groups, MATCH_CANDIDATES)
-      .filter((g) => !have.has(g.key) && (!kind || textOf(g.name).includes(kind)))
-      .map((group) => ({ group, score: null, unitOk: null }))
-    return [...candidates, ...words].slice(0, MATCH_CANDIDATES)
-  }, [needWords, candidates, line, groups])
-  const suggest = all ? pool : pool.slice(0, SUGGEST_LIMIT)
-  const found = useMemo(() => (typed ? searchGroups(typed, groups, FIND_LIMIT) : []), [typed, groups])
-  return (
-    <>
-      {suggest.length > 0 && (
-        <ul className="sp-un-suggest" aria-label={`Похожие позиции ВОР для «${line.name}»`}>
-          {suggest.map((s) => (
-            <li key={s.group.key}>
-              <button type="button" className="sp-td-opt sp-un-opt" disabled={busy} onClick={() => onPick(s.group)}>
-                <Name text={s.group.name} other={line.name} />
-                <span className="sp-un-opt-meta">
-                  <span className="sp-td-meta">{unitOf(s.group)}</span>
-                  <Score score={s.score} />
-                  {s.unitOk === false && <span className="sp-td-meta is-warn">ед. изм. другая</span>}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {pool.length > SUGGEST_LIMIT && (
-        <button type="button" className="sp-link-btn sp-un-all" aria-expanded={all} onClick={() => setAll(!all)}>
-          {all ? 'свернуть' : `ещё ${pool.length - SUGGEST_LIMIT} похожих`}
-        </button>
-      )}
-      {!suggest.length && !wordsOn && <span className="sp-td-meta sp-un-wait">ищем похожие по словам…</span>}
-      <label className="ui-search sp-td-find">
-        <IconSearch size={14} />
-        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Найти позицию ВОР" disabled={busy}
-          aria-label={`Найти позицию ВОР для «${line.name}»`}
-          onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery('') } }} />
-      </label>
-      {found.length > 0 && (
-        <ul className="sp-td-picker-list sp-un-found">
-          {found.map((g) => (
-            <li key={g.key}>
-              <button type="button" className="sp-td-opt" disabled={busy} onClick={() => { onPick(g); setQuery('') }}>
-                <Name text={g.name} other={line.name} />{g.unit ? <span className="sp-td-meta">{g.unit}</span> : null}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {typed && typed === query.trim() && !found.length && <span className="sp-td-meta">Ничего не нашли</span>}
-    </>
-  )
-})
 
 // Строки счетов по словам: every — все слова запроса (поиск человеком, как «другая строка»), иначе — чем больше слов, тем выше.
 function searchLines(query, lines, limit, every) {
@@ -122,13 +55,11 @@ function searchLines(query, lines, limit, every) {
 export default function SupplyUnplacedDialog({ items, lines, used, groups, busy, onPick, onUndo, onClose }) {
   const closeRef = useRef(null)
   const bodyRef = useRef(null)
-  const moreRef = useRef(null)
   const [query, setQuery] = useState('')
   const q = useDeferredValue(query).trim().toLowerCase()
   // Выбранное в этом окне: ключ позиции → { item, doc, line }; line null — выбор отменён. Позиция с выбором уже не «без цены», но из
   // окна не пропадает.
   const [done, setDone] = useState(() => new Map())
-  const [shown, setShown] = useState(ROWS_STEP)
   // Кандидаты по всем строкам и поиск по словам — после первого кадра, в фоне: окно открывается сразу.
   const [warm, setWarm] = useState(false)
   const ready = useDeferredValue(warm)
@@ -186,8 +117,12 @@ export default function SupplyUnplacedDialog({ items, lines, used, groups, busy,
     return out
   }, [byKey, done])
   const rows = useMemo(() => (q ? allRows.filter((r) => q.split(/\s+/).every((w) => textOf(r.item.group.name).includes(w))) : allRows), [allRows, q])
-  const visible = rows.length > shown ? rows.slice(0, shown) : rows
-  const left = items.length
+  // Разделы: сверху — не расценены (всегда раскрыт), ниже — с ценой не из счетов (раскрывается по желанию; при поиске — сам).
+  const emptyRows = useMemo(() => rows.filter((r) => r.item.empty), [rows])
+  const otherRows = useMemo(() => rows.filter((r) => !r.item.empty), [rows])
+  const [othersOpen, setOthersOpen] = useState(false)
+  const emptyLeft = items.filter((x) => x.empty).length
+  const otherLeft = items.length - emptyLeft
   const matched = [...done].filter(([k, d]) => d.line && !byKey.has(k)).length
 
   // Выбор — отметка в окне сразу; запись и пересчёт страницы — после того, как отметка нарисована, переходом.
@@ -203,17 +138,7 @@ export default function SupplyUnplacedDialog({ items, lines, used, groups, busy,
     afterPaint(() => startTransition(() => latest.current.onUndo(row.item.group, doc, line)))
   }, [])
 
-  // Дошли до конца показанных строк — следующая порция (заранее, за пол-экрана до конца).
-  const more = rows.length - visible.length
-  useEffect(() => {
-    const el = moreRef.current
-    if (!el || typeof IntersectionObserver === 'undefined') return undefined
-    const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) startTransition(() => setShown((n) => n + ROWS_STEP))
-    }, { root: bodyRef.current, rootMargin: '0px 0px 600px 0px' })
-    io.observe(el)
-    return () => io.disconnect()
-  }, [more, shown])
+  const rowProps = { pool, byGroup, used, busy, ready, onPick: pick, onUndo: undo }
 
   return (
     <div className="sp-modal-backdrop sp-tf-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
@@ -221,7 +146,7 @@ export default function SupplyUnplacedDialog({ items, lines, used, groups, busy,
         <div className="sp-tf-head">
           <h3 id="sp-un-title">Позиции ВОР без цены из счетов</h3>
           <span className="sp-td-meta ui-num" role="status">
-            {left ? `осталось: ${left}` : 'у всех позиций цена из счетов'}{matched ? ` · взято сейчас: ${matched}` : ''}
+            не расценено: {emptyLeft}{otherLeft ? ` · с ценой не из счёта: ${otherLeft}` : ''}{matched ? ` · взято сейчас: ${matched}` : ''}
           </span>
           <label className="ui-search sp-td-find sp-un-filter">
             <IconSearch size={14} />
@@ -237,29 +162,63 @@ export default function SupplyUnplacedDialog({ items, lines, used, groups, busy,
             похоже. Строку, чья цена уже стоит у другой позиции, тоже можно взять. Выбранная позиция встаёт в таблицу окна отмеченной; цена пишется,
             когда нажмёте «Применить цены».
           </p>
-          {rows.length > 0 ? (
+          {rows.length > 0 || !q ? (
             <table className="data-table sp-tf-table sp-un-table">
               <colgroup><col className="sp-un-c-line" /><col className="sp-un-c-pos" /></colgroup>
               <thead><tr><th>Позиция ВОР</th><th>Строка счёта</th></tr></thead>
-              <tbody>
-                {visible.map((r) => (
-                  <UnpricedRow key={r.key} row={r} pool={pool} offers={byGroup.get(r.key)} used={used} busy={busy} ready={ready} onPick={pick} onUndo={undo} />
-                ))}
-                {more > 0 && (
-                  <tr className="sp-un-more">
-                    <td colSpan={2}>
-                      <button ref={moreRef} type="button" className="sp-link-btn" onClick={() => setShown((n) => n + ROWS_STEP)}>
-                        Показать ещё {Math.min(more, ROWS_STEP)} из {more}
-                      </button>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
+              <Section title="Не расценены" rows={emptyRows} open rowProps={rowProps} root={bodyRef}
+                empty={q ? 'Ничего не нашли.' : 'Нерасценённых позиций нет.'} />
+              {otherRows.length > 0 && (
+                <Section title="С ценой не из счетов" hint="введена вручную или подставлена из другого тендера" rows={otherRows} open={othersOpen || !!q}
+                  onToggle={q ? null : () => setOthersOpen((v) => !v)} rowProps={rowProps} root={bodyRef} />
+              )}
             </table>
           ) : <p className="sp-td-empty">{q ? 'Ничего не нашли.' : 'Позиций без цены из счетов нет.'}</p>}
         </div>
       </div>
     </div>
+  )
+}
+
+// Раздел окна: шапка (у раскрывающегося — кнопкой со счётчиком), строки порциями — следующая, когда прокрутили к концу (заранее, за
+// пол-экрана). onToggle null — раздел не сворачивается.
+function Section({ title, hint, rows, open, onToggle = null, empty = null, rowProps, root }) {
+  const [shown, setShown] = useState(ROWS_STEP)
+  const moreRef = useRef(null)
+  const visible = rows.length > shown ? rows.slice(0, shown) : rows
+  const more = open ? rows.length - visible.length : 0
+  useEffect(() => {
+    const el = moreRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return undefined
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) startTransition(() => setShown((n) => n + ROWS_STEP))
+    }, { root: root.current, rootMargin: '0px 0px 600px 0px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [more, shown, root])
+  const head = <><span className="sp-td-block-title">{title}</span><span className="sp-td-block-count ui-num">{rows.length}</span></>
+  return (
+    <tbody className={`sp-un-section${onToggle ? ' is-fold' : ''}`}>
+      <tr className="sp-un-sec-head">
+        <td colSpan={2}>
+          {onToggle
+            ? <button type="button" className="sp-un-sec-btn" aria-expanded={open} onClick={onToggle}>{head}<span className="sp-link-btn">{open ? 'скрыть' : 'показать'}</span></button>
+            : head}
+          {hint && <span className="sp-td-block-hint">{hint}</span>}
+        </td>
+      </tr>
+      {open && visible.map((r) => <UnpricedRow key={r.key} row={r} offers={rowProps.byGroup.get(r.key)} {...rowProps} />)}
+      {open && !rows.length && empty && <tr className="sp-un-more"><td colSpan={2} className="sp-muted">{empty}</td></tr>}
+      {more > 0 && (
+        <tr className="sp-un-more">
+          <td colSpan={2}>
+            <button ref={moreRef} type="button" className="sp-link-btn" onClick={() => setShown((n) => n + ROWS_STEP)}>
+              Показать ещё {Math.min(more, ROWS_STEP)} из {more}
+            </button>
+          </td>
+        </tr>
+      )}
+    </tbody>
   )
 }
 

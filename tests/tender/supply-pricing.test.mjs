@@ -1238,7 +1238,9 @@ describe('Расценка снабжением: таблица', { skip: !launc
     await tenderDocs(page).getByRole('button', { name: 'Закрыть', exact: true }).click()
     await tenderDocs(page).waitFor({ state: 'detached' })
   }
-  const pickRow = (docs, text) => docs.locator('.sp-td-table tbody tr', { hasText: text })
+  // Строки выбора; обзор строк одного документа (tbody.sp-td-state, 01.12.2026) — отдельно.
+  const pickRow = (docs, text) => docs.locator('.sp-td-table tbody:not(.sp-td-state) tr', { hasText: text })
+  const stateRow = (docs, text) => docs.locator('.sp-td-table tbody.sp-td-state tr', { hasText: text })
   const applyBox = (row) => row.getByRole('checkbox', { name: /^Применить цену/ })
 
   it('счёт (Excel): позиция ВОР полужирным, строка счёта под ней, единицы совпадают; свежий документ заменяет свою цену; применённое больше не показывается', async () => {
@@ -1283,19 +1285,26 @@ describe('Расценка снабжением: таблица', { skip: !launc
       assert.match(await iso.locator('.sp-td-now.is-manual').innerText(), /96,00[\s\S]*введена вручную/)
       assert.equal(await applyBox(iso).isChecked(), false)
       const blocks = await docs.locator('.sp-td-group .sp-td-block-title').allInnerTexts()
-      assert.deepEqual(blocks, ['Не расценены', 'Заменят цены, введённые вручную', 'Строки документа без позиции ВОР'])
+      assert.deepEqual(blocks, ['Не расценены', 'Заменят цены, введённые вручную', 'Лишние — без позиции ВОР'])
       const manualAll = docs.getByRole('checkbox', { name: 'Отметить все: Заменят цены, введённые вручную' })
       await manualAll.check()
       assert.equal(await applyBox(iso).isChecked(), true)
       await manualAll.uncheck()
       assert.equal(await applyBox(iso).isChecked(), false)
       await applyBox(iso).check()
-      // Строки документа без позиции — последним блоком, без отметки, с похожими позициями ВОР (01.12.2026); позиции ВОР без цены из
-      // счетов — кнопкой в шапке окна (подсвечена, пока такие есть).
-      const bolt = pickRow(docs, 'Болт М12х80')
+      // Обзор документа (01.12.2026, только просмотр): болт — «лишний», позиции нет, ни отметки, ни выбора. Поиск по документу —
+      // фильтр. Позиции ВОР без цены из счетов — кнопкой в шапке окна (подсвечена, пока есть не расценённые).
+      const bolt = stateRow(docs, 'Болт М12х80')
       assert.equal(await applyBox(bolt).count(), 0)
-      await bolt.getByRole('searchbox', { name: 'Найти позицию ВОР для «Болт М12х80»' }).waitFor()
-      const unplacedBtn = docs.getByRole('button', { name: /^Позиции ВОР без цены из счетов: \d+$/ })
+      assert.equal(await bolt.locator('button:not(.sp-td-file), input').count(), 0, 'в обзоре нет выбора: только файл открыть')
+      assert.match(await bolt.innerText(), /позиции нет/)
+      const docFind = docs.getByRole('searchbox', { name: 'Найти строку документа или позицию ВОР' })
+      await docFind.fill('болт')
+      await docs.getByText('В документе ничего не нашли').waitFor({ state: 'detached' })
+      await docFind.fill('нет такого')
+      await docs.getByText('В документе ничего не нашли').waitFor()
+      await docFind.fill('')
+      const unplacedBtn = docs.getByRole('button', { name: /^Позиции ВОР без цены из счетов: не расценено \d+ из \d+$/ })
       await unplacedBtn.waitFor()
       assert.match(await unplacedBtn.getAttribute('class'), /is-attn/)
 
@@ -1324,9 +1333,10 @@ describe('Расценка снабжением: таблица', { skip: !launc
       // Цена уже стоит правильно — такой строки в окне нет.
       const again = await openTenderDocs(page)
       await again.getByText('Все цены из документов уже стоят в расценке.').waitFor()
-      // Строк с ценами нет; документ у тендера один — внизу его строка без позиции (болт).
+      // Строк выбора нет; документ у тендера один — обзор: вошедшие строки с позицией и «цена стоит», болт — лишний.
       assert.equal(await again.getByRole('checkbox', { name: /^Применить цену/ }).count(), 0)
-      assert.deepEqual(await again.locator('.sp-td-block-title').allInnerTexts(), ['Строки документа без позиции ВОР'])
+      assert.deepEqual(await again.locator('.sp-td-block-title').allInnerTexts(), ['Вошли в расценку', 'Лишние — без позиции ВОР'])
+      assert.match(await stateRow(again, 'Кран шаровой Ду 15').innerText(), /Кран шаровой Ду15[\s\S]*цена стоит/)
       assert.deepEqual(errors, [])
     } finally {
       await context.close()
@@ -1549,31 +1559,37 @@ describe('Расценка снабжением: таблица', { skip: !launc
       await pipe.getByRole('button', { name: 'другая строка' }).click()
       await pipe.getByRole('searchbox', { name: `Найти строку счёта для «${TRUBA}»` }).waitFor()
       await pipe.getByRole('button', { name: 'нет в счетах — не предлагать эту строку' }).click()
-      // Строка уходит из блоков с ценами вниз, в «Строки документа без позиции ВОР».
-      await applyBox(pipe).waitFor({ state: 'detached' })
+      // Строка уходит из выбора в обзор документа: «лишняя», позиции нет.
+      await pipe.waitFor({ state: 'detached' })
+      assert.match(await stateRow(docs, 'Труба медная 12,7').innerText(), /позиции нет/)
       // Окно позиций без цены из счетов (01.12.2026): позиция слева, строки счетов справа. Отвергнутая строка трубе не предлагается;
       // строку, чья цена уже у другой позиции, взять можно. Окно не закрывается само: «взята строка» и «отменить».
-      await docs.getByRole('button', { name: /^Позиции ВОР без цены из счетов: \d+$/ }).click()
+      await docs.getByRole('button', { name: /^Позиции ВОР без цены из счетов: не расценено \d+ из \d+$/ }).click()
       const unplaced = page.getByRole('dialog', { name: 'Позиции ВОР без цены из счетов' })
       const trubaRow = unplaced.locator('.sp-un-table > tbody > tr', { has: page.locator('td.sp-un-line', { hasText: TRUBA }) })
       await trubaRow.first().waitFor()
       assert.equal(await trubaRow.first().locator('.sp-un-opt', { hasText: 'Труба медная 12,7 мм (бухта 15 м)' }).count(), 0, 'отвергнутая строка не предлагается')
       const status = unplaced.getByRole('status')
-      const left = Number((await status.innerText()).match(/осталось: (\d+)/)[1])
+      const statusText = await status.innerText()
+      const left = Number(statusText.match(/не расценено: (\d+)/)[1])
+      const tail = statusText.replace(/^не расценено: \d+/, '')
       await trubaRow.first().getByRole('searchbox', { name: `Найти строку счёта для «${TRUBA}»` }).fill('кран')
       const kranOpt = trubaRow.first().locator('.sp-un-found .sp-td-opt', { hasText: 'Кран шаровой Ду 15' })
       await kranOpt.getByText('цена уже стоит у другой позиции').waitFor()
       await kranOpt.click()
       await trubaRow.first().getByText(/Взята строка: Кран шаровой Ду 15/).waitFor()
-      await status.getByText(`осталось: ${left - 1} · взято сейчас: 1`).waitFor()
+      await status.getByText(`не расценено: ${left - 1}${tail} · взято сейчас: 1`).waitFor()
       await trubaRow.first().getByRole('button', { name: 'отменить' }).click()
-      await status.getByText(`осталось: ${left}`, { exact: true }).waitFor()
+      await status.getByText(`не расценено: ${left}${tail}`, { exact: true }).waitFor()
+      // Строку болта (лишняя в документе) — хомуту: поиском по строкам счетов у позиции.
+      const xomutDlg = unplaced.locator('.sp-un-table > tbody > tr', { has: page.locator('td.sp-un-line', { hasText: 'Хомут монтажный' }) }).first()
+      await xomutDlg.getByRole('searchbox', { name: 'Найти строку счёта для «Хомут монтажный»' }).fill('болт')
+      await xomutDlg.locator('.sp-un-found .sp-td-opt', { hasText: 'Болт М12х80' }).click()
+      await xomutDlg.getByText(/Взята строка: Болт М12х80/).waitFor()
       await page.keyboard.press('Escape')
       await unplaced.waitFor({ state: 'detached' })
       assert.equal(await docs.isVisible(), true, 'Escape закрыл только окно позиций без цены')
-      // Строка документа без позиции — внизу таблицы окна: болт — хомуту, найденному поиском; строка встаёт в таблицу отмеченной.
-      await pickRow(docs, 'Болт М12х80').getByRole('searchbox', { name: 'Найти позицию ВОР для «Болт М12х80»' }).fill('хомут')
-      await pickRow(docs, 'Болт М12х80').locator('.sp-un-found .sp-td-opt', { hasText: 'Хомут монтажный' }).click()
+      // Хомут с болтом — в таблице выбора, отмечен.
       const xomutRow = pickRow(docs, 'Хомут монтажный')
       await xomutRow.waitFor()
       assert.match(await xomutRow.innerText(), /Болт М12х80/)
@@ -1623,23 +1639,35 @@ describe('Расценка снабжением: таблица', { skip: !launc
     const { page, context, errors } = await openPage('&bigPricing=300&bigUnplaced=60')
     try {
       const docs = await openTenderDocs(page)
-      // Документ один — его строки без позиции внизу таблицы, порциями по 40, со своими подсказками.
-      const docBlock = docs.locator('tbody.is-unplaced')
-      await docBlock.locator('.sp-td-block-title', { hasText: 'Строки документа без позиции ВОР' }).waitFor({ timeout: 120000 })
+      // Документ один — обзор: все его строки «лишние» (позиции нет), порциями по 40, без кнопок выбора.
+      const docBlock = docs.locator('tbody.sp-td-state.is-extra')
+      await docBlock.locator('.sp-td-block-title', { hasText: 'Лишние — без позиции ВОР' }).waitFor({ timeout: 120000 })
       assert.equal(await docBlock.locator('td.sp-td-cmp').count(), 40)
       await docBlock.getByRole('button', { name: 'Показать ещё 20 из 20' }).waitFor()
-      const btn = docs.getByRole('button', { name: /^Позиции ВОР без цены из счетов: \d+$/ })
+      assert.equal(await docBlock.getByRole('searchbox').count(), 0, 'в обзоре выбора нет')
+      // На кнопке — не расценённые (две трети), всего — с ценой не из счёта (треть введена вручную).
+      const btn = docs.getByRole('button', { name: /^Позиции ВОР без цены из счетов: не расценено \d+ из \d+$/ })
       await btn.waitFor()
-      const total = Number((await btn.getAttribute('aria-label')).match(/\d+$/)[0])
-      assert.equal(total, 300, 'все позиции: треть — с ручной ценой, остальные без цены')
+      const [, emptyN, total] = (await btn.getAttribute('aria-label')).match(/не расценено (\d+) из (\d+)/).map(Number)
+      assert.deepEqual([emptyN, total], [200, 300])
+      assert.equal(plain(await btn.innerText()), 'Безценыизсчетов200')
       await btn.click()
       const unplaced = page.getByRole('dialog', { name: 'Позиции ВОР без цены из счетов' })
-      const rows = unplaced.locator('.sp-un-table > tbody > tr:not(.sp-un-more)')
+      const rows = unplaced.locator('.sp-un-table > tbody > tr:not(.sp-un-more):not(.sp-un-sec-head)')
       await rows.first().waitFor()
-      // Порциями: сначала 40 и «Показать ещё»; без цены — первыми.
+      // Сверху — «Не расценены» порциями (40 и «Показать ещё»); «С ценой не из счетов» свёрнут, раскрывается по кнопке.
+      assert.deepEqual(await unplaced.locator('.sp-un-sec-head .sp-td-block-title').allInnerTexts(), ['Не расценены', 'С ценой не из счетов'])
       assert.equal(await rows.count(), 40)
-      await unplaced.getByRole('button', { name: `Показать ещё 40 из ${total - 40}` }).waitFor()
+      await unplaced.getByRole('button', { name: `Показать ещё 40 из ${emptyN - 40}` }).waitFor()
       assert.match(await rows.first().locator('td.sp-un-line').innerText(), /нет цены/)
+      const others = unplaced.getByRole('button', { name: /^С ценой не из счетов/ })
+      assert.equal(await others.getAttribute('aria-expanded'), 'false')
+      await others.click()
+      const priced = rows.filter({ has: page.locator('td.sp-un-line', { hasText: 'Материал 1.1 — ' }) })
+      await priced.getByText(/сейчас 100,00 ₽ — не из счёта/).waitFor()
+      await others.click()
+      await priced.waitFor({ state: 'detached' })
+      assert.equal(await others.getAttribute('aria-expanded'), 'false')
       // Позиция Ø59 (тот же размер, что у отводов счёта): подсказки — строки счёта, похожесть цветом.
       const pipe = rows.filter({ has: page.locator('td.sp-un-line', { hasText: 'Материал 1.3 — ' }) })
       const pos = pipe.locator('td.sp-un-line')
@@ -1664,9 +1692,9 @@ describe('Расценка снабжением: таблица', { skip: !launc
       const status = unplaced.getByRole('status')
       await opts.first().click()
       await pipe.getByText(`Взята строка: ${first}`).waitFor()
-      await status.getByText(`осталось: ${total - 1} · взято сейчас: 1`).waitFor()
+      await status.getByText(`не расценено: ${emptyN - 1} · с ценой не из счёта: 100 · взято сейчас: 1`).waitFor()
       await pipe.getByRole('button', { name: 'отменить' }).click()
-      await status.getByText(`осталось: ${total}`, { exact: true }).waitFor()
+      await status.getByText(`не расценено: ${emptyN} · с ценой не из счёта: 100`, { exact: true }).waitFor()
       await pipe.getByRole('searchbox', { name: /^Найти строку счёта для/ }).waitFor()
       assert.ok(!(await opts.locator('.sp-td-name').allInnerTexts()).map((x) => x.trim()).includes(first), 'отменённая строка не предлагается')
       // Поиск по строкам счетов — по словам; выбор остаётся и попадает в таблицу окна после закрытия; ед. изм. та же (шт) — отмечен.
@@ -1679,12 +1707,12 @@ describe('Расценка снабжением: таблица', { skip: !launc
       await unplaced.locator('.sp-tf-body').evaluate((el) => { el.scrollTop = el.scrollHeight })
       await rows.nth(79).waitFor()
       await unplaced.getByRole('searchbox', { name: 'Найти позицию ВОР среди позиций без цены' }).fill('ø96×3,5')
-      await page.waitForFunction(() => [...document.querySelectorAll('.sp-un-table > tbody > tr:not(.sp-un-more)')]
+      await page.waitForFunction(() => [...document.querySelectorAll('.sp-un-table > tbody > tr:not(.sp-un-more):not(.sp-un-sec-head)')]
         .every((tr) => /Ø96×3,5/.test(tr.querySelector('td.sp-un-line').textContent)))
       await page.keyboard.press('Escape')
       await page.keyboard.press('Escape')
       await unplaced.waitFor({ state: 'detached' })
-      const picked = docs.locator('.sp-td-table tbody:not(.is-unplaced) tr', { hasText: 'Материал 1.2 — ' })
+      const picked = docs.locator('.sp-td-table tbody:not(.sp-td-state) tr', { hasText: 'Материал 1.2 — ' })
       await picked.waitFor()
       assert.match(await picked.innerText(), /исп\. 3/)
       assert.equal(await applyBox(picked).isChecked(), true)
@@ -2067,7 +2095,7 @@ describe('Расценка снабжением: таблица', { skip: !launc
       // Галочка в шапке: снять все — применять нечего; отметить все — снова все.
       const head = docs.getByRole('checkbox', { name: 'Отметить все строки' })
       // Строки документа без позиции (блок внизу, 01.12.2026) отметок не имеют — не считаются.
-      const rows = await docs.locator('.sp-td-table tbody:not(.is-unplaced) tr:not(.sp-td-group)').count()
+      const rows = await docs.locator('.sp-td-table tbody:not(.sp-td-state) tr:not(.sp-td-group)').count()
       await head.check()
       await docs.getByRole('button', { name: `Применить цены: ${rows}` }).waitFor()
       await head.uncheck()
