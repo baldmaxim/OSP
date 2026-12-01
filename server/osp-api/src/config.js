@@ -243,7 +243,40 @@ function signalInt(raw, min, max, name, strict) {
   return undefined
 }
 
-export function parseSignal(env, { strict = false } = {}) {
+// Загрузка файла заявки в Signal (src/lib/signalUpload.js, маршруты /api/signal/requests/:id/upload). Выключена, пока не задано
+// SIGNAL_UPLOAD=1; работает только при включённой сверке (SIGNAL_SYNC=1). Ключ записи — отдельный (SIGNAL_WRITE_CLIENT_ID /
+// SIGNAL_WRITE_CLIENT_SECRET, 4 scopes на создание), хосты подписанного адреса — SIGNAL_UPLOAD_HOSTS (обязательно), предел файла —
+// SIGNAL_UPLOAD_MAX_BYTES (по умолчанию и не больше предела портала OSP_UPLOAD_MAX_BYTES). Неверная настройка выключает только
+// загрузку (upload.issues — имена и тексты без значений), сверку не трогает и службу не роняет — даже при strict.
+export const SIGNAL_UPLOAD_MIN_BYTES = 10
+export function parseSignalUpload(env, { sync = false, portalMaxBytes = 100 * 1024 * 1024 } = {}) {
+  const str = (v) => String(v ?? '').trim()
+  const upload = {
+    enabled: env.SIGNAL_UPLOAD === '1',
+    clientId: str(env.SIGNAL_WRITE_CLIENT_ID),
+    clientSecret: String(env.SIGNAL_WRITE_CLIENT_SECRET || ''),
+    hosts: str(env.SIGNAL_UPLOAD_HOSTS).split(/[\s,;]+/).filter(Boolean).map((h) => h.toLowerCase()),
+    maxBytes: portalMaxBytes,
+    issues: [],
+  }
+  if (!upload.enabled) return upload
+  const fail = (name, text) => { if (!upload.issues.some((i) => i.name === name)) upload.issues.push({ name, text }) }
+  if (!sync) fail('SIGNAL_UPLOAD', 'загрузка работает только при SIGNAL_SYNC=1')
+  if (!upload.clientId || !upload.clientSecret) fail('SIGNAL_WRITE_CLIENT_ID', 'задайте SIGNAL_WRITE_CLIENT_ID и SIGNAL_WRITE_CLIENT_SECRET')
+  else if (!/^[\x21-\x7e]{1,200}$/.test(upload.clientId)) fail('SIGNAL_WRITE_CLIENT_ID', 'печатные знаки без пробелов')
+  if (!upload.hosts.length) fail('SIGNAL_UPLOAD_HOSTS', 'нужны точные хосты подписанного адреса через запятую')
+  else if (upload.hosts.some((h) => !SIGNAL_HOST_RE.test(h))) fail('SIGNAL_UPLOAD_HOSTS', 'только имена хостов через запятую')
+  const raw = str(env.SIGNAL_UPLOAD_MAX_BYTES)
+  if (raw) {
+    const n = Number(raw)
+    if (!Number.isSafeInteger(n) || n < SIGNAL_UPLOAD_MIN_BYTES || n > portalMaxBytes) {
+      fail('SIGNAL_UPLOAD_MAX_BYTES', `целое число байт от ${SIGNAL_UPLOAD_MIN_BYTES} до предела портала OSP_UPLOAD_MAX_BYTES`)
+    } else upload.maxBytes = n
+  }
+  return upload
+}
+
+export function parseSignal(env, { strict = false, portalMaxBytes } = {}) {
   const str = (v) => String(v ?? '').trim()
   const words = (v) => str(v).split(/[\s,;]+/).filter(Boolean)
   const sync = env.SIGNAL_SYNC === '1'
@@ -287,6 +320,7 @@ export function parseSignal(env, { strict = false } = {}) {
     staleOffHours: int('SIGNAL_STALE_OFF_HOURS', 1, 720),
     configErrors: [],
     configIssues: [],
+    upload: parseSignalUpload(env, { sync, portalMaxBytes }),
   }
   if (!sync) return signal
   try { signalBaseUrl(signal.baseUrl, { hosts: signal.hosts }) } catch (err) { fail('SIGNAL_BASE_URL', err.message) }
@@ -367,6 +401,7 @@ export function parseSupplyImport(env) {
 
 export function loadConfig(env = process.env, { strictSignal = false } = {}) {
   const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean)
+  const security = parseSecurity(env)
   return {
     host: env.HOST || '127.0.0.1',
     port: Number(env.PORT) || 8787,
@@ -385,7 +420,7 @@ export function loadConfig(env = process.env, { strictSignal = false } = {}) {
     },
     anthropicApiKey: env.ANTHROPIC_API_KEY || '',
     ratesApiKeys: list(env.RATES_API_KEYS),
-    security: parseSecurity(env),
+    security,
     // Своё подключение к базе (src/lib/db.js). Пока маршруты данных не включены, может быть пустым.
     db: {
       url: env.OSP_DB_URL || '',
@@ -417,7 +452,7 @@ export function loadConfig(env = process.env, { strictSignal = false } = {}) {
     supplyImport: parseSupplyImport(env),
     larix: parseLarix(env, { dbUrl: env.OSP_DB_URL || '', supabaseUrl: env.SUPABASE_URL || '', supabaseServiceKey: env.SUPABASE_SERVICE_ROLE_KEY || '' }),
     // Сверка договоров с папками Signal: очередь и маршруты /api/signal/* — только при SIGNAL_SYNC=1 и своей базе (OSP_DB_URL).
-    signal: parseSignal(env, { strict: strictSignal }),
+    signal: parseSignal(env, { strict: strictSignal, portalMaxBytes: security.uploadMaxBytes }),
     // Вход: supabase — как раньше; both — пилот своего входа; own — только свой вход (src/lib/auth/); keycloak — единый вход СУ-10.
     authMode: parseAuthMode(env.AUTH_MODE),
     oidc: parseOidc(env),
