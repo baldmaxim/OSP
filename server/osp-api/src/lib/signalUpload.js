@@ -18,7 +18,8 @@
 //   6. journal.finish — связь, «История», снимок.
 // Конец попытки без finish (ошибка SIGNAL, file_changed, предел 170 с) снимает захват: journal.release (исход released) — кроме барьера
 // записи (К-20): тогда в базу не пишется ничего, захват истекает сам. Повтор тем же ключом проходит сценарий заново: папки — по
-// имени в живом дереве, свой файл — по id из журнала, по topVersionId созданной версии или по имени и added ≥ started_at.
+// имени в живом дереве; свой файл — по id элемента или версии из журнала, по topVersionId версии этой попытки (потерянный ответ), а по
+// имени и added ≥ started_at — только после падения процесса без записи в журнал (снятый захват без версии: элемент не создавался).
 // В SIGNAL портал ничего не удаляет: пустые папки и брошенные объекты после сбоя остаются (допущение 6 выжимки).
 import { createHash } from 'node:crypto'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
@@ -172,12 +173,16 @@ export function createSignalUpload({
   const PROBE = '00000000-0000-4000-8000-000000000001'
   const fileUrlOk = () => Boolean(o.fileUrlTemplate) && Boolean(buildSignalUrl(o.fileUrlTemplate, { projectId: PROBE, nodeId: PROBE, kind: 'item', folderId: PROBE }))
 
-  // Ошибка шага → отказ попытки. Отказы базы (SGxxx) и прочее непредвиденное уходят наверх как есть.
+  // Ошибка шага → отказ попытки. Отказы базы (SGxxx) и прочее непредвиденное уходят наверх как есть — и после 170 с тоже: предел
+  // времени не превращает «данные изменились» или «загрузка ещё идёт» в «повторите».
   function problemOf(err, step, timedOut) {
     if (err instanceof UploadProblem) {
       if (!err.step) err.step = step
       return err
     }
+    if (/^SG\d{3}$/.test(String(err?.code || ''))) return err
+    if (err?.code === 'precondition') return new UploadProblem(409, 'file_changed', { step })
+    if (err?.code === 'missing') return new UploadProblem(409, 'file_missing', { step })
     if (err instanceof SignalError) {
       if (err.code === 'aborted' || timedOut) return new UploadProblem(503, 'upload_timeout', { step })
       if (err.code === 'not_configured' || err.code === 'auth') return new UploadProblem(503, 'not_configured', { step })
@@ -186,9 +191,7 @@ export function createSignalUpload({
       if (err.code === 'http' && err.status === 404) return new UploadProblem(422, 'signal_not_found', { step })
       return new UploadProblem(503, 'signal_unavailable', { step })
     }
-    if (timedOut || err?.name === 'AbortError') return new UploadProblem(503, 'upload_timeout', { step })
-    if (err?.code === 'precondition') return new UploadProblem(409, 'file_changed', { step })
-    if (err?.code === 'missing') return new UploadProblem(409, 'file_missing', { step })
+    if (err?.name === 'AbortError' || (timedOut && (err?.$metadata || err?.name === 'S3ServiceException'))) return new UploadProblem(503, 'upload_timeout', { step })
     if (err?.$metadata || err?.name === 'S3ServiceException') return new UploadProblem(503, 'storage_unavailable', { step })
     return err
   }
@@ -210,7 +213,8 @@ export function createSignalUpload({
       if (!prev.mine || prev.fingerprint !== fingerprint) throw new UploadProblem(409, 'idempotency_mismatch')
       if (prev.status === 'done') return { ...prev.result, repeated: true }
     }
-    const prevCreated = new Set((prev?.chain || []).filter((l) => l?.created && l.nodeId).map((l) => l.nodeId))
+    const prevChain = Array.isArray(prev?.chain) ? prev.chain : []
+    const prevCreated = new Set(prevChain.filter((l) => l?.created && l.nodeId).map((l) => l.nodeId))
 
     // 1. Проверки до первой записи.
     const newPath = Array.isArray(rq.newPath) ? rq.newPath : []
@@ -259,23 +263,35 @@ export function createSignalUpload({
       const fit = same.filter((c) => c.folderType === 'Regular' && (!objects.has(c.nodeId) || objects.get(c.nodeId) === contract.objectId))
       if (!fit.length) throw new UploadProblem(409, 'folder_unusable', { index: i })
       const pick = fit.find((c) => prevCreated.has(c.nodeId)) || fit[0]
-      plan.push({ name, nodeId: pick.nodeId, created: prevCreated.has(pick.nodeId) })
+      // Создание этого звена прежняя попытка начинала, а ответ не дошёл (attempted без id): папка с тем же именем — её, «создана».
+      const before = prevChain[i]
+      const lost = Boolean(before?.attempted && !before.nodeId && nameKey(before.name) === nameKey(name))
+      plan.push({ name, nodeId: pick.nodeId, created: prevCreated.has(pick.nodeId) || lost })
       cur = pick
     }
     const targetExisted = !missing
-    const own = (it, startedAt, itemId) => it.itemType === 'File' && (it.nodeId === itemId
-      || (Boolean(it.addedAt) && Boolean(startedAt) && Date.parse(it.addedAt) >= Date.parse(startedAt) - o.ownSkewMs))
+    // Свой файл прежней попытки того же ключа (j — строка журнала): по id элемента из журнала; по версии из журнала (topVersionId);
+    // по имени и added ≥ started_at — только если попытка оборвалась без записи в журнал (падение процесса). Снятый захват с кодом ошибки
+    // без версии значит, что элемент не создавался: тогда файл с тем же именем — чужой (имя занято).
+    const ownOf = (j) => {
+      if (!j) return null
+      if (j.itemId) return { strong: true, test: (it) => it.nodeId === j.itemId }
+      if (j.versionId) return { strong: true, test: (it) => it.topVersionId === j.versionId }
+      if (j.error || !j.startedAt) return null
+      return { strong: false, test: (it) => it.itemType === 'File' && Boolean(it.addedAt) && Date.parse(it.addedAt) >= Date.parse(j.startedAt) - o.ownSkewMs }
+    }
     // Свободное имя в целевой папке, если она есть. Занято своим файлом прежней попытки (тот же ключ) — не отказ.
-    const nameCheck = async (folderId, startedAt, itemId) => {
+    const nameCheck = async (folderId, j) => {
       const listed = await readFolderItems(readApi, folderId, { signal, detail: true, pageEnd: o.pageEnd })
       if (listed.unstable) throw new UploadProblem(503, 'signal_unstable')
       const hits = listed.items.filter((it) => !it.deleted && nameKey(it.name) === nameKey(fileName))
       if (!hits.length) return null
-      const mine = startedAt ? hits.find((it) => own(it, startedAt, itemId)) : null
-      if (mine && hits.length === 1) return mine
+      const own = ownOf(j)
+      const mine = own ? hits.find(own.test) : null
+      if (mine && (own.strong || hits.length === 1)) return mine
       throw new UploadProblem(409, 'name_taken', { suggestedName: suggestName(fileName, listed.items.filter((it) => !it.deleted).map((it) => it.name)) })
     }
-    if (targetExisted) await nameCheck(cur.nodeId, prev?.startedAt, prev?.itemId)
+    if (targetExisted) await nameCheck(cur.nodeId, prev?.status === 'open' ? prev : null)
     // Противоречие с договором по виртуальным узлам (Р-9): не блокирует, итог уходит в finish.
     const verdict = input.evaluate ? await input.evaluate({ parent: live, chain: plan, fileName }) : null
 
@@ -284,8 +300,11 @@ export function createSignalUpload({
     const begun = await journal.begin({ key, fingerprint, fileName, chain: plan })
     if (begun.status === 'done') return { ...begun.result, repeated: true }
     state.claimed = true
-    const startedAt = begun.startedAt ?? prev?.startedAt ?? null
-    const knownItemId = begun.itemId ?? prev?.itemId ?? null
+    // Возобновлённая попытка: что журнал знает о прежней (до снятия её кода ошибки в begin).
+    const resumed = begun.status === 'resumed'
+      ? { startedAt: begun.startedAt ?? prev?.startedAt ?? null, itemId: begun.itemId ?? prev?.itemId ?? null,
+          versionId: begun.versionId ?? prev?.versionId ?? null, error: begun.error ?? null }
+      : null
 
     // 3. Папки цепочки сверху вниз.
     state.step = 'folders'
@@ -294,6 +313,7 @@ export function createSignalUpload({
     for (const link of plan) {
       if (!link.nodeId) {
         guardWrite()
+        link.attempted = true // ответ может не дойти: повтор найдёт папку по имени и отметит её «создана»
         link.nodeId = await writeApi.createFolder({ parentId, name: link.name }, { signal })
         link.created = true
       }
@@ -303,7 +323,7 @@ export function createSignalUpload({
 
     // 4. Повторная живая проверка имени: папка была до попытки — имя мог занять другой; свой файл прежней попытки — взять его.
     state.step = 'check'
-    let ownItem = targetExisted ? await nameCheck(targetId, begun.status === 'resumed' ? startedAt : null, knownItemId) : null
+    let ownItem = targetExisted ? await nameCheck(targetId, resumed) : null
 
     // 5. Файл: объект → байты по signedUrl → фиксация → версия → элемент.
     state.step = 'upload'

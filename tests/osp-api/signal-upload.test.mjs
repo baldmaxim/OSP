@@ -278,8 +278,77 @@ describe('Загрузка файла заявки в SIGNAL: оркестрат
     try {
       await assert.rejects(() => t2.uploader.run(t2.input({ key: k2, journal: failing, request: { newPath: ['Часы'] } })))
     } finally { fake.writeNow = null }
-    t2.journal.rows.get(k2).itemId = null // id из журнала потерян: остаётся только added
+    // журнал знает версию созданного файла — он свой, найден по topVersionId, хотя added «старый»
+    const row2 = t2.journal.rows.get(k2)
+    assert.ok(row2.versionId)
+    // падение без записи в журнал: ни id, ни версии, ни кода ошибки — остаётся только added, и «старый» файл своим не считается
+    Object.assign(row2, { itemId: null, versionId: null, error: null, step: null })
     expectProblem(await t2.uploader.run(t2.input({ key: k2, journal: j2, request: { newPath: ['Часы'] } })), 409, 'name_taken')
+  })
+
+  it('ревью-1: повтор тем же ключом после сбоя до создания элемента не берёт чужой одноимённый файл (ни после 5xx, ни после гонки имени)', async () => {
+    // (а) PUT /objects — 500, ничего не создано; коллега кладёт файл с тем же именем; «Повторить» — имя занято, а не «привязан»
+    const t = setup()
+    const k = key()
+    fake.fail('/public/v1/objects', { status: 500 })
+    expectProblem(await t.uploader.run(t.input({ key: k, request: { parentNodeId: t.contracts, fileName: 'Новый акт.pdf' }, parent: { nodeId: t.contracts, depth: 2 } })),
+      503, 'signal_unavailable')
+    fake.addItems(t.contracts, 1, { prefix: 'Новый акт' }) // «Новый акт 2.pdf» — не то имя
+    fake.setItems(t.contracts, [...fake.itemsIn(t.contracts), { id: '00000003-0000-4000-8000-00000000f0c1', name: 'Новый акт.pdf', type: 'File',
+      modified: new Date().toISOString(), added: new Date().toISOString(), deleted: false, topVersionNumber: 1 }])
+    const again = await t.uploader.run(t.input({ key: k, request: { parentNodeId: t.contracts, fileName: 'Новый акт.pdf' }, parent: { nodeId: t.contracts, depth: 2 } }))
+    assert.equal(expectProblem(again, 409, 'name_taken').suggestedName, 'Новый акт (2).pdf')
+    assert.equal(t.journal.calls.filter((c) => c[0] === 'finish').length, 0, 'чужой файл не привязан')
+    // (б) гонка имени на PUT /items/file: SIGNAL отвечает 400 — повтор тем же ключом не привязывает файл коллеги
+    const t2 = setup()
+    const k2 = key()
+    let raced = false
+    fake.beforeWrite((req) => {
+      if (req.path === '/public/v1/items/file' && !raced) {
+        raced = true
+        const target = fake.writes.filter((w) => w.op === 'folder').at(-1)?.id
+        fake.setItems(target, [{ id: '00000003-0000-4000-8000-00000000f0c2', name: 'Акт.pdf', type: 'File', modified: new Date().toISOString(),
+          added: new Date().toISOString(), deleted: false, topVersionNumber: 1 }])
+      }
+    })
+    const b = { key: k2, request: { newPath: ['Гонка имени'], fileName: 'Акт.pdf' } }
+    expectProblem(await t2.uploader.run(t2.input(b)), 422, 'signal_rejected')
+    fake.beforeWrite(null)
+    expectProblem(await t2.uploader.run(t2.input(b)), 409, 'name_taken')
+    assert.equal(t2.journal.calls.filter((c) => c[0] === 'finish').length, 0)
+  })
+
+  it('ревью-2: возобновление попытки, чей файл уже в SIGNAL, при сменившейся ссылке — uploaded_not_linked, а не stale и не дубль', async () => {
+    const t = setup()
+    const k = key()
+    const j = t.journal.journalFor('u1', { contractId: 'c1' })
+    let failOnce = true
+    const flaky = { ...j, finish: async (p) => { if (failOnce) { failOnce = false; throw Object.assign(new Error('связь с базой'), { code: '57P01' }) } return j.finish(p) } }
+    await assert.rejects(() => t.uploader.run(t.input({ key: k, journal: flaky, request: { newPath: ['Ссылка сменилась'] } })))
+    t.journal.setLink('c1', 'https://signal.example.test/projects/x/folders/другой')
+    const r = await t.uploader.run(t.input({ key: k, journal: flaky, request: { newPath: ['Ссылка сменилась'] } }))
+    assert.equal(r.ok, true, r.problem?.message)
+    assert.equal(r.result.status, 'uploaded_not_linked')
+    assert.equal(fake.writeCount('item'), 1, 'второго файла нет')
+  })
+
+  it('ревью-3: ответ на создание папки потерян — повтор берёт её по имени и отмечает в журнале «создана»', async () => {
+    const t = setup({ timeoutMs: 300 })
+    const k = key()
+    fake.fail('/public/v1/folders', { after: true, status: 502 })
+    expectProblem(await t.uploader.run(t.input({ key: k, request: { newPath: ['Потерянная папка'] } })), 503, 'signal_unavailable')
+    assert.equal([...t.journal.rows.values()].find((r) => r.key === k).chain[0].attempted, true)
+    const r = await t.uploader.run(t.input({ key: k, request: { newPath: ['Потерянная папка'] } }))
+    assert.equal(r.ok, true, r.problem?.message)
+    assert.equal(fake.writeCount('folder'), 1)
+    assert.deepEqual([...t.journal.rows.values()].find((x) => x.key === k).chain.map((l) => l.created), [true])
+  })
+
+  it('ревью-4: отказ базы после предела 170 с остаётся отказом базы, а не «повторите»', async () => {
+    const t = setup({ options: { timeoutMs: 100 } })
+    const j = t.journal.journalFor('u1', { contractId: 'c1' })
+    const slow = { ...j, begin: async () => { await new Promise((r) => setTimeout(r, 200)); throw Object.assign(new Error('stale'), { code: 'SG409' }) } }
+    await assert.rejects(() => t.uploader.run(t.input({ journal: slow })), (e) => e.code === 'SG409' && e.message === 'stale')
   })
 
   it('потерянный ответ PUT /items/file (502 после создания): свой элемент найден по topVersionId — один файл', async () => {

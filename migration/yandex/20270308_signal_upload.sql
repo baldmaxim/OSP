@@ -206,7 +206,8 @@ END
 $$;
 
 -- ── 4. Начало попытки ────────────────────────────────────────────────────────────────────────────────
--- → {status:'started'|'resumed', startedAt, itemId, chain} | {status:'done', result}; p_peek → {status:'none'|'open'|'done'|'mismatch', …}.
+-- → {status:'started'|'resumed', startedAt, itemId, versionId, step, error, chain} | {status:'done', result};
+--   p_peek → {status:'none'|'open'|'done'|'mismatch', startedAt, itemId, versionId, step, error, chain, result}.
 CREATE OR REPLACE FUNCTION osp_private.signal_upload_begin(p_key text, p_request uuid, p_document uuid, p_parent uuid, p_file_name text,
     p_chain jsonb, p_fingerprint text, p_expected_link text, p_peek boolean DEFAULT false) RETURNS jsonb
   LANGUAGE plpgsql SECURITY DEFINER
@@ -244,7 +245,7 @@ BEGIN
       RETURN jsonb_build_object('status', 'mismatch');
     END IF;
     RETURN jsonb_build_object('status', CASE WHEN u.status = 'open' THEN 'open' ELSE 'done' END, 'startedAt', u.started_at,
-      'itemId', u.item_id, 'chain', u.chain, 'result', u.result);
+      'itemId', u.item_id, 'versionId', u.version_id, 'step', u.step, 'error', u.error, 'chain', u.chain, 'result', u.result);
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM public.s3_documents d WHERE d.id = p_document AND d.owner_type = 'doc_check_request' AND d.owner_id = p_request) THEN
@@ -268,7 +269,10 @@ BEGIN
   IF EXISTS (SELECT 1 FROM osp_private.signal_uploads x WHERE x.contract_id = v_c.id AND x.status = 'open' AND x.claimed_until > now()) THEN
     RAISE EXCEPTION USING ERRCODE = 'SG409', MESSAGE = 'upload_in_progress';
   END IF;
-  IF osp_private.signal_norm_link(v_c.signal_link) <> osp_private.signal_norm_link(p_expected_link) THEN
+  -- Ссылка договора сменилась после контекста окна — stale до любой записи в SIGNAL (К-15). Исключение — возобновление попытки, чей файл
+  -- уже создан в SIGNAL (item_id в журнале): её довершает finish, CAS которого даёт uploaded_not_linked, а не новый файл с «(2)».
+  IF NOT (v_found AND u.item_id IS NOT NULL)
+     AND osp_private.signal_norm_link(v_c.signal_link) <> osp_private.signal_norm_link(p_expected_link) THEN
     RAISE EXCEPTION USING ERRCODE = 'SG409', MESSAGE = 'stale';
   END IF;
   SELECT q.dirty_revision INTO v_rev FROM osp_private.signal_queue q WHERE q.contract_id = v_c.id;
@@ -277,7 +281,9 @@ BEGIN
     UPDATE osp_private.signal_uploads x
        SET claimed_until = now() + interval '10 minutes', queue_revision = v_rev, step = NULL, error = NULL, updated_at = now()
      WHERE x.key = p_key;
-    RETURN jsonb_build_object('status', 'resumed', 'startedAt', u.started_at, 'itemId', u.item_id, 'chain', u.chain);
+    -- Что журнал знает о прежней попытке (до сброса её шага и кода): по ним osp-api ищет свой файл, а не чужой с тем же именем.
+    RETURN jsonb_build_object('status', 'resumed', 'startedAt', u.started_at, 'itemId', u.item_id, 'versionId', u.version_id,
+      'step', u.step, 'error', u.error, 'chain', u.chain);
   END IF;
   INSERT INTO osp_private.signal_uploads (key, author_id, request_id, document_id, contract_id, parent_node_id, file_name, chain, fingerprint,
                                           prev_link, queue_revision, claimed_until)

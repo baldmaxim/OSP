@@ -138,6 +138,16 @@ export function registerSignalUpload(app, h) {
     },
   })
 
+  // Звенья цепочки для журнала: имя, id, «создана», «создание начато» (ответ мог не дойти).
+  const chainOut = (chain) => chain.map(({ name, nodeId, created, attempted }) => ({ name, nodeId: nodeId ?? null, created: Boolean(created),
+    ...(attempted ? { attempted: true } : {}) }))
+  // Итог загрузки для окна (новый или сохранённый в журнале).
+  const shapeResult = (r, ctx) => ({
+    status: r.status, itemId: r.itemId ?? null, url: r.url ?? null, repeated: Boolean(r.repeated),
+    contract: { id: r.contract?.id ?? ctx.contract.id, displayId: r.contract?.displayId ?? ctx.contract.displayId ?? null },
+    conflict: r.conflict ? { reason: r.conflict, text: conflictText(r.conflict) } : null,
+  })
+
   // Узлы снимка по id (служебное чтение) → Map(nodeId → узел).
   async function snapshotNodes(ids) {
     const want = [...new Set(ids.filter(Boolean))]
@@ -186,8 +196,25 @@ export function registerSignalUpload(app, h) {
       const { requestId } = p.data
       const b = request.body
       return guard(reply, async () => {
-        // Права и договор заявки (база); родитель — папка объекта договора, видимая в последнем обходе.
+        // Права и договор заявки (база).
         const ctx = await folders(who, requestId, null, null, 1)
+        const rq = {
+          requestId, documentId: b.documentId, parentNodeId: b.parentNodeId, newPath: b.newPath, fileName: b.fileName,
+          expectedSignalLink: b.expectedSignalLink ?? null,
+        }
+        const fingerprint = uploadFingerprint(rq)
+        const beginArgs = (peek, extra = {}) => [
+          a(b.idempotencyKey, 'text'), a(requestId, 'uuid'), a(b.documentId, 'uuid'), a(b.parentNodeId, 'uuid'),
+          a(uploadName(b.fileName) ?? String(b.fileName).trim().slice(0, 255), 'text'), a(JSON.stringify(extra.chain ?? []), 'jsonb'),
+          a(fingerprint, 'text'), a(rq.expectedSignalLink, 'text'), a(peek, 'boolean'),
+        ]
+        const peekRow = () => readFn(who, 'signal_upload_begin', beginArgs(true))
+        // «Проверить» после завершённой загрузки — сохранённый итог тем же ключом, до свежих проверок папки, файла и договора: они могли
+        // измениться, а итог — нет.
+        const early = await peekRow()
+        if (early?.status === 'done' && early.result) return shapeResult({ ...early.result, repeated: true }, ctx)
+        if (early?.status === 'mismatch') return problem(reply, 409, 'idempotency_mismatch', UPLOAD_ROUTE_TEXT.mismatch)
+        // Родитель — папка объекта договора, видимая в последнем обходе.
         try {
           await folders(who, requestId, b.parentNodeId, null, 1)
         } catch (err) {
@@ -223,27 +250,18 @@ export function registerSignalUpload(app, h) {
           enabled: Boolean(parentRow.sourceEnabled && parentRow.sourceReady && parentRow.observed && !parentRow.deleted),
         }
 
-        const rq = {
-          requestId, documentId: b.documentId, parentNodeId: b.parentNodeId, newPath: b.newPath, fileName: b.fileName,
-          expectedSignalLink: b.expectedSignalLink ?? null,
-        }
-        const fingerprint = uploadFingerprint(rq)
         const call = (outcome, payload) => writeFn(who, 'signal_upload_finish', [a(b.idempotencyKey, 'text'), a(outcome, 'text'), a(JSON.stringify(payload), 'jsonb')])
-        const beginArgs = (peek, extra = {}) => [
-          a(b.idempotencyKey, 'text'), a(requestId, 'uuid'), a(b.documentId, 'uuid'), a(b.parentNodeId, 'uuid'),
-          a(uploadName(b.fileName) ?? String(b.fileName).trim().slice(0, 255), 'text'), a(JSON.stringify(extra.chain ?? []), 'jsonb'),
-          a(fingerprint, 'text'), a(rq.expectedSignalLink, 'text'), a(peek, 'boolean'),
-        ]
         const journal = {
           async peek() {
-            const r = await readFn(who, 'signal_upload_begin', beginArgs(true))
+            const r = await peekRow()
             if (r.status === 'none') return null
             if (r.status === 'mismatch') return { mine: false, fingerprint: '', status: 'open' }
-            return { mine: true, fingerprint, status: r.status, startedAt: r.startedAt, itemId: r.itemId ?? null, chain: r.chain || [], result: r.result }
+            return { mine: true, fingerprint, status: r.status, startedAt: r.startedAt, itemId: r.itemId ?? null, versionId: r.versionId ?? null,
+              error: r.error ?? null, chain: r.chain || [], result: r.result }
           },
-          begin: ({ chain }) => writeFn(who, 'signal_upload_begin', beginArgs(false, { chain: chain.map(({ name, nodeId, created }) => ({ name, nodeId, created })) })),
+          begin: ({ chain }) => writeFn(who, 'signal_upload_begin', beginArgs(false, { chain: chainOut(chain) })),
           release: ({ step, error, chain, itemId, versionId }) => call('released', {
-            step, error, itemId, versionId, ...(chain ? { chain: chain.map(({ name, nodeId, created }) => ({ name, nodeId, created })) } : {}),
+            step, error, itemId, versionId, ...(chain ? { chain: chainOut(chain) } : {}),
           }),
           async finish({ itemId, versionId, folderId, chain, fileName, url, verdict }) {
             // Строки снимка (как у обхода — rowOf с prepareNode): папки цепочки сверху вниз и файл. Путь, предков, глубину и объект
@@ -262,7 +280,7 @@ export function registerSignalUpload(app, h) {
             add('item', itemId, fileName)
             return call('done', {
               itemId, versionId, folderId, url, fingerprint: contractFingerprint({ ...contract, signalLink: url }),
-              chain: chain.map(({ name, nodeId, created }) => ({ name, nodeId, created })),
+              chain: chainOut(chain),
               verdict: verdict ? { state: verdict.state, reason: verdict.reason ?? null } : null, nodes: rows,
             })
           },
@@ -293,13 +311,7 @@ export function registerSignalUpload(app, h) {
             ...(pr.suggestedName ? { suggestedName: pr.suggestedName } : {}), ...(pr.index !== undefined ? { index: pr.index } : {}),
           })
         }
-        const r = out.result || {}
-        const conflict = r.conflict ? { reason: r.conflict, text: conflictText(r.conflict) } : null
-        return {
-          status: r.status, itemId: r.itemId ?? null, url: r.url ?? null, repeated: Boolean(r.repeated),
-          contract: { id: r.contract?.id ?? contractId, displayId: r.contract?.displayId ?? ctx.contract.displayId ?? null },
-          conflict,
-        }
+        return shapeResult(out.result || {}, ctx)
       })
     },
   })

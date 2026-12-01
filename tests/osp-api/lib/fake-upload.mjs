@@ -59,22 +59,26 @@ export function memJournal({ now = () => Date.now(), claimMs = 600_000 } = {}) {
           const r = rows.get(key)
           if (!r) return null
           return { mine: r.author === userId, fingerprint: r.fingerprint, status: r.status === 'done' ? 'done' : 'open', startedAt: r.startedAt,
-            result: r.result, chain: r.chain, itemId: r.itemId }
+            result: r.result, chain: r.chain, itemId: r.itemId, versionId: r.versionId, error: r.error, step: r.step }
         },
         async begin({ key, fingerprint }) {
           calls.push(['begin', key])
           const link = contracts.get(contractId)?.signalLink ?? null
-          if ((link ?? null) !== (expectedSignalLink ?? null)) throw sqlError('SG409', 'stale')
           const r = rows.get(key)
           if (r && (r.author !== userId || r.fingerprint !== fingerprint)) throw sqlError('SG409', 'idempotency_mismatch')
           if (r?.status === 'done') return { status: 'done', result: r.result }
           for (const other of rows.values()) if (other.contractId === contractId && live(other)) throw sqlError('SG409', 'upload_in_progress')
+          // stale — кроме возобновления попытки, чей файл уже создан (item_id в журнале): её довершает finish (uploaded_not_linked).
+          if (!(r && r.itemId) && (link ?? null) !== (expectedSignalLink ?? null)) throw sqlError('SG409', 'stale')
           if (r) {
             r.claimedUntil = now() + claimMs
-            return { status: 'resumed', startedAt: r.startedAt, itemId: r.itemId }
+            const before = { status: 'resumed', startedAt: r.startedAt, itemId: r.itemId, versionId: r.versionId, error: r.error, step: r.step, chain: r.chain }
+            r.error = null
+            r.step = null
+            return before
           }
           const row = { key, author: userId, contractId, fingerprint, status: 'open', startedAt: new Date(now()).toISOString(), claimedUntil: now() + claimMs,
-            result: null, chain: null, itemId: null, prevLink: link, error: null, step: null }
+            result: null, chain: null, itemId: null, versionId: null, prevLink: link, error: null, step: null }
           rows.set(key, row)
           return { status: 'started', startedAt: row.startedAt }
         },
@@ -93,7 +97,7 @@ export function memJournal({ now = () => Date.now(), claimMs = 600_000 } = {}) {
             conflict: payload.verdict?.state === 'conflict' ? payload.verdict.reason : null }
           return r.result
         },
-        async release({ key, step, error, chain, itemId }) {
+        async release({ key, step, error, chain, itemId, versionId }) {
           calls.push(['release', key, step, error])
           const r = rows.get(key)
           if (!r || r.author !== userId || r.status === 'done') return false
@@ -102,6 +106,7 @@ export function memJournal({ now = () => Date.now(), claimMs = 600_000 } = {}) {
           r.error = error
           if (chain) r.chain = chain
           if (itemId) r.itemId = itemId
+          if (versionId) r.versionId = versionId
           return true
         },
       }

@@ -294,6 +294,48 @@ describe('Загрузка файла заявки в SIGNAL: база и мар
     assert.deepEqual(history(s.contract), [])
   })
 
+  it('ревью-2: begin — возобновление с известным файлом (item_id) при сменившейся ссылке не stale; без файла — stale', async () => {
+    const s = scene()
+    const item = '00000003-0000-4000-8000-0000000ab001'
+    const row = (key, itemId) => db.sql(`INSERT INTO osp_private.signal_uploads (key, author_id, request_id, document_id, contract_id, parent_node_id,
+        file_name, fingerprint, prev_link, item_id, claimed_until)
+      VALUES ('${key}', '${editor}', '${s.request}', '${s.doc.id}', '${s.contract}', '${folderA}', 'Акт.pdf', 'fp-${key}', '', ${itemId ? `'${itemId}'` : 'null'},
+              now() - interval '1 second')`)
+    row('k-with-item', item)
+    row('k-no-item', null)
+    db.sql(`UPDATE public.contracts SET signal_link = 'https://signal.example.test/projects/x/folders/другая' WHERE id = '${s.contract}'`)
+    const begin = (key) => `SELECT osp_private.signal_upload_begin('${key}', '${s.request}', '${s.doc.id}', '${folderA}', 'Акт.pdf', '[]'::jsonb, 'fp-${key}', null, false)`
+    const r = db.asJson(editor, begin('k-with-item'))
+    assert.deepEqual([r.status, r.itemId], ['resumed', item])
+    db.sql("UPDATE osp_private.signal_uploads SET claimed_until = now() - interval '1 second' WHERE key = 'k-with-item'")
+    assert.deepEqual([db.asError(editor, begin('k-no-item'))?.code, db.asError(editor, begin('k-no-item'))?.message], ['SG409', 'stale'])
+    // просмотр строки отдаёт версию и код ошибки прежней попытки — по ним ищется свой файл
+    db.sql("UPDATE osp_private.signal_uploads SET version_id = '00000000-0000-4000-8000-0000000ab0f1', error = 'signal_rejected', step = 'upload' WHERE key = 'k-no-item'")
+    const peek = db.asJson(editor, begin('k-no-item').replace('false)', 'true)'))
+    assert.deepEqual([peek.status, peek.versionId, peek.error, peek.step], ['open', '00000000-0000-4000-8000-0000000ab0f1', 'signal_rejected', 'upload'])
+    db.sql("DELETE FROM osp_private.signal_uploads WHERE key IN ('k-with-item', 'k-no-item')")
+  })
+
+  it('ревью-5: «Проверить» после завершённой загрузки — сохранённый итог, даже если папка ушла из снимка', async () => {
+    const s = scene()
+    const b = body({ documentId: s.doc.id, parentNodeId: contractsF, fileName: 'Повтор итога.pdf' })
+    const first = await post(editor, s.request, b)
+    assert.equal(first.statusCode, 200, first.body)
+    db.sql(`UPDATE osp_private.signal_nodes SET seen_gen = seen_gen - 1 WHERE node_id = '${contractsF}'`)
+    try {
+      fake.resetRequests()
+      const again = await post(editor, s.request, b)
+      assert.equal(again.statusCode, 200, again.body)
+      assert.deepEqual([again.json().repeated, again.json().itemId], [true, first.json().itemId])
+      assert.equal(fake.requests.length, 0, 'в SIGNAL не ходили')
+      // другой запрос с тем же ключом — 409 до проверок
+      const other = await post(editor, s.request, { ...b, fileName: 'Другое.pdf' })
+      assert.deepEqual([other.statusCode, other.json().code], [409, 'idempotency_mismatch'])
+    } finally {
+      db.sql(`UPDATE osp_private.signal_nodes SET seen_gen = seen_gen + 1 WHERE node_id = '${contractsF}'`)
+    }
+  })
+
   it('равенство подтверждения и финализации на одной заготовке: состояние, очередь, кандидаты и «История» одного вида', async () => {
     const make = () => {
       const s = scene({ number: 'АЛИЯ-ДП-26-007' })
