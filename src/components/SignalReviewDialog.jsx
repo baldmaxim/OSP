@@ -6,7 +6,7 @@ import { useIsPhone } from '../hooks/useMediaQuery'
 import { DOC_TYPE, DOC_TYPES, DOC_TYPE_LABEL } from '../utils/contractAmendments'
 import { contractParties } from '../utils/contractCounterpartyFilter'
 import {
-  STATE_LABEL, WARN_STATES, attemptKeys, candidateFlagText, candidateReasonText, isCurrentConfirmable, reasonText, softWarningText, suggestsAlias,
+  STATE_LABEL, WARN_STATES, attemptKeys, candidateFlagText, candidateReasonText, isCurrentConfirmable, reasonText, softWarningText,
 } from '../utils/signalReview'
 import { isWebUrl, plural, ruDate, ruDateTime } from '../utils/signalPathRow'
 import './SignalReviewDialog.css'
@@ -36,13 +36,6 @@ const STALE_TEXT = 'Данные изменились — откройте св�
 const HARD_CONFLICT_TEXT = 'Папка противоречит данным договора (номер, вид документа или организация в названии) — подтвердить её нельзя. Выберите другую папку.'
 // Типы документов ДС: у ДП в root_contract_id — он сам (триггер базы), его в «ДС: N» не считаем.
 const DS_TYPES = DOC_TYPES.filter((t) => t.value !== DOC_TYPE.CONTRACT).map((t) => t.value)
-// Текст для «Запомнить как название объекта»: подсказка сервера, иначе путь папки без последнего звена (самой папки договора).
-function aliasGuess(candidate) {
-  if (candidate?.aliasText) return String(candidate.aliasText).slice(0, 120)
-  const parts = String(candidate?.path || '').split(' / ').map((s) => s.trim()).filter(Boolean)
-  return parts.slice(0, -1).join(' / ').slice(0, 120)
-}
-
 const Svg = ({ children }) => (
   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
 )
@@ -73,35 +66,38 @@ function ContractSide({ contract, dsCount }) {
   )
 }
 
-// «Другая папка…»: поиск по папкам объекта договора (сервер отдаёт только папки этого объекта и его охвата).
-function FolderSearch({ contractId, onPick, onCancel, onDirty }) {
-  const [q, setQ] = useState('')
+function useTargetPage(contractId, { q, view, parentId }) {
   const [list, setList] = useState({ items: [], next: null, loading: true, error: '' })
-  const seq = useRef(0)
-  const inputRef = useRef(null)
-  useEffect(() => { inputRef.current?.focus() }, [])
-  const run = useCallback(async (query, after) => {
-    const mine = ++seq.current
+  const request = useRef({ sequence: 0 }).current
+  const run = useCallback(async (after) => {
+    const mine = ++request.sequence
     setList((l) => ({ ...l, loading: true, error: '' }))
     try {
-      const res = await signal.folders(contractId, { q: query.trim(), after })
-      if (mine !== seq.current) return
+      const res = await signal.folders(contractId, { q, view, parentId, after })
+      if (mine !== request.sequence) return
       setList((l) => ({ items: after ? [...l.items, ...(res.items || [])] : (res.items || []), next: res.next || null, loading: false, error: '' }))
     } catch (err) {
-      if (mine !== seq.current) return
-      setList((l) => ({ ...l, loading: false, error: err.message || 'Не удалось найти папки' }))
+      if (mine !== request.sequence) return
+      setList((l) => ({ ...l, loading: false, error: err.message || 'Не удалось загрузить данные Signal' }))
     }
-  }, [contractId])
+  }, [contractId, q, view, parentId, request])
   useEffect(() => {
-    const t = setTimeout(() => run(q, null), q ? 300 : 0)
-    return () => clearTimeout(t)
-  }, [q, run])
+    const t = setTimeout(() => run(), q ? 300 : 0)
+    return () => { clearTimeout(t); request.sequence++ }
+  }, [q, run, request])
+  return { list, run }
+}
+
+function FolderSearch({ contractId, onPick, onDirty, targetPicker }) {
+  const [q, setQ] = useState('')
+  const { list, run } = useTargetPage(contractId, { q: q.trim(), view: targetPicker ? 'search' : undefined })
+  const inputRef = useRef(null)
+  useEffect(() => { inputRef.current?.focus() }, [])
   useEffect(() => { onDirty?.(!!q.trim()); return () => onDirty?.(false) }, [q, onDirty])
-  useEffect(() => () => { seq.current++ }, [])
   return (
-    <div className="srd-panel" role="group" aria-label="Другая папка">
+    <>
       <label className="srd-field">
-        <span className="srd-k">Поиск папки объекта договора</span>
+        <span className="srd-k">{targetPicker ? 'Поиск файла или папки' : 'Поиск папки объекта договора'}</span>
         <input
           ref={inputRef}
           type="text"
@@ -109,29 +105,87 @@ function FolderSearch({ contractId, onPick, onCancel, onDirty }) {
           value={q}
           maxLength={100}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="Название или путь папки"
+          placeholder={targetPicker ? 'Название или путь' : 'Название или путь папки'}
           spellCheck={false}
         />
       </label>
       {list.error && <div className="srd-msg is-error" role="alert">{list.error}</div>}
-      {!list.error && !list.loading && list.items.length === 0 && <p className="srd-muted">Папок не найдено</p>}
+      {!list.error && !list.loading && list.items.length === 0 && <p className="srd-muted">{targetPicker ? 'Файлов и папок не найдено' : 'Папок не найдено'}</p>}
       {list.items.length > 0 && (
         <ul className="srd-folders">
           {list.items.map((f) => (
             <li key={f.nodeId}>
-              <button type="button" className="srd-folder" onClick={() => onPick(f)}>
+              <button type="button" className="srd-folder" disabled={f.selectable === false} onClick={() => onPick(f)}>
                 <span className="srd-path">{f.path}</span>
-                {f.files != null && <span className="srd-muted">{f.files} {plural(f.files, 'файл', 'файла', 'файлов')}</span>}
+                {f.kind === 'item' ? <span className="srd-muted">Файл</span>
+                  : f.files != null && <span className="srd-muted">{f.files} {plural(f.files, 'файл', 'файла', 'файлов')}</span>}
               </button>
             </li>
           ))}
         </ul>
       )}
       <div className="srd-panel-actions">
-        {list.next && <button type="button" className="srd-btn" disabled={list.loading} onClick={() => run(q, list.next)}>Показать ещё</button>}
+        {list.next && <button type="button" className="srd-btn" disabled={list.loading} onClick={() => run(list.next)}>Показать ещё</button>}
         {list.loading && <span className="srd-muted" role="status">Поиск…</span>}
-        <button type="button" className="srd-btn is-quiet" onClick={onCancel}>Отмена</button>
       </div>
+    </>
+  )
+}
+
+function TargetBranch({ contractId, parentId, depth = 0, onPick }) {
+  const { list, run } = useTargetPage(contractId, { view: 'tree', parentId })
+  return (
+    <ul className={`srd-tree-branch${depth > 0 && depth <= 6 ? ' is-nested' : ''}`} aria-busy={list.loading}>
+      {list.items.map((node) => <TargetRow key={node.nodeId} contractId={contractId} node={node} depth={depth} onPick={onPick} />)}
+      {list.error && <li className="srd-tree-status"><span role="alert">{list.error}</span> <button type="button" className="srd-btn" onClick={() => run()}>Повторить</button></li>}
+      {list.loading && <li className="srd-tree-status" role="status">Загрузка…</li>}
+      {!list.loading && !list.error && list.items.length === 0 && <li className="srd-tree-status">Нет папок и файлов</li>}
+      {list.next && !list.error && (
+        <li className="srd-tree-status"><button type="button" className="srd-btn" disabled={list.loading} onClick={() => run(list.next)}>Показать ещё</button></li>
+      )}
+    </ul>
+  )
+}
+
+function TargetRow({ contractId, node, depth, onPick }) {
+  const [open, setOpen] = useState(false)
+  if (node.kind === 'item') {
+    return <li><button type="button" className="srd-tree-name" title={node.path} disabled={!node.selectable} onClick={() => onPick(node)}>
+      <Svg><path d="M6 3h8l4 4v14H6zM14 3v5h4" /></Svg><span>{node.name}</span>
+    </button></li>
+  }
+  const label = <><Svg><path d="M3 6h7l2 2h9v11H3z" /></Svg><span>{node.name}</span></>
+  return (
+    <li>
+      <div className="srd-tree-row">
+        {node.hasChildren ? (
+          <button type="button" className="srd-tree-name" title={node.path} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+            <Svg><path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} /></Svg>{label}
+          </button>
+        ) : <span className="srd-tree-name" title={node.path}>{label}</span>}
+        {node.selectable && <button type="button" className="srd-btn is-quiet" aria-label={`Выбрать папку ${node.name}`} onClick={() => onPick(node)}>Выбрать</button>}
+      </div>
+      {open && <TargetBranch contractId={contractId} parentId={node.nodeId} depth={depth + 1} onPick={onPick} />}
+    </li>
+  )
+}
+
+function SignalTargetPicker({ contractId, onPick, onCancel, onDirty, targetPicker }) {
+  const [view, setView] = useState(targetPicker ? 'tree' : 'search')
+  return (
+    <div className="srd-panel" role="group" aria-label={targetPicker ? 'Выбор в Signal' : 'Другая папка'}>
+      <div className="srd-picker-views" role="group" aria-label="Вид выбора в Signal">
+        <button type="button" className="srd-btn" aria-pressed={view === 'search'} onClick={() => setView('search')}>Поиск</button>
+        <button type="button" className="srd-btn" aria-pressed={view === 'tree'} onClick={() => setView('tree')}>Дерево</button>
+      </div>
+      {view === 'search' && <FolderSearch contractId={contractId} onPick={onPick} onDirty={onDirty} targetPicker={targetPicker} />}
+      {view === 'tree' && targetPicker && (
+        <div className="srd-tree" role="region" aria-label="Дерево папок и файлов">
+          <TargetBranch contractId={contractId} onPick={onPick} />
+        </div>
+      )}
+      {view === 'tree' && !targetPicker && <p className="srd-muted" role="status">Для дерева папок и файлов требуется обновление интеграции Signal в ОСП.</p>}
+      <button type="button" className="srd-btn is-quiet" onClick={onCancel}>Отмена</button>
     </div>
   )
 }
@@ -158,8 +212,6 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
   const [searchDirty, setSearchDirty] = useState(false)
   const [rejecting, setRejecting] = useState(false)
   const [note, setNote] = useState('')
-  const [remember, setRemember] = useState(false)
-  const [aliasText, setAliasText] = useState('')
   const [refused, setRefused] = useState(() => new Set()) // папки, на которые сервер ответил 409 hard_conflict
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState(null)
@@ -184,7 +236,6 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
       setSearching(false)
       setSearchDirty(false)
       setRejecting(false)
-      setRemember(false)
     } catch (err) {
       if (mine !== seq.current || !mounted.current) return
       setLoadError(err.message || 'Не удалось загрузить сверку')
@@ -225,27 +276,20 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
   const isCurrentChosen = !!chosen && !!current && chosen.nodeId === current.nodeId
   const needsReplace = !!chosen && !!link && !isCurrentChosen
   const canEditHere = !!data?.canEdit
-  const confirmAvailable = data?.confirmAvailable !== false
+  const targetPicker = data?.targetPicker === true
   const currentConfirmable = isCurrentConfirmable(data?.state, data?.reason)
   // Текущую папку с противоречием, не видную или удалённую подтвердить нельзя (мягкое предупреждение корпуса — можно).
   const currentBlocked = WARN_STATES.includes(data?.state) && !currentConfirmable
   // Подтверждается выбранная папка; нет выбора, но ссылка принята без номера (или с мягким предупреждением) — текущая.
   const confirmNode = chosen || (canEditHere && currentConfirmable && current ? current : null)
+  const confirmFile = confirmNode?.kind === 'item'
+  const confirmAvailable = confirmFile ? data?.fileConfirmAvailable === true : data?.confirmAvailable !== false
   const confirmIsCurrent = !!confirmNode && !!current && confirmNode.nodeId === current.nodeId
   const canConfirm = canEditHere && !!confirmNode && !needsReplace && !refused.has(confirmNode.nodeId) && !(confirmIsCurrent && currentBlocked)
   const canReplace = canEditHere && needsReplace && !refused.has(chosen.nodeId)
   // Отклоняется предложение сервера (пара «договор — папка»), а не папка, найденная поиском или текущая.
   const canReject = canEditHere && !!chosen && !picked && !isCurrentChosen && candidates.some((c) => c.nodeId === chosen.nodeId)
-  // Объект в пути папки назван иначе (у предложенной папки нет признака object_name) — предлагаем запомнить это название.
-  const showAlias = canEditHere && !!chosen && !picked && !refused.has(chosen.nodeId) && suggestsAlias(chosen)
-  const aliasOk = aliasText.trim().length >= 2
-  const objectName = contract?.objects?.name || ''
-
-  // Текст синонима — по выбранной папке.
-  const chosenNodeId = chosen?.nodeId || null
-  useEffect(() => { setAliasText(aliasGuess(chosen)); setRemember(false) }, [chosenNodeId]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const dirty = (rejecting && !!note.trim()) || (remember && aliasOk) || searchDirty
+  const dirty = (rejecting && !!note.trim()) || searchDirty
   const canClose = () => !busy && !dirty
 
   const focusTarget = () => {
@@ -303,7 +347,6 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
         res = await signal.confirm(contractId, {
           nodeId: target.nodeId,
           replace: kind === 'replace',
-          ...(remember && aliasOk && showAlias && target === chosen ? { rememberAlias: aliasText.trim().slice(0, 120) } : {}),
           expectedSignalLink: link || null,
           expectedStateVersion: data.stateVersion,
           // Ревизия очереди, какой её видело окно: сервер не удалит строку пересчёта, появившуюся позже (С-18).
@@ -331,10 +374,13 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
       if (err?.status === 409 && err.code === 'hard_conflict') {
         // Данные не устарели — папка не подходит договору: подтверждение для неё закрыто, окно и выбор остаются.
         setRefused((prev) => new Set(prev).add(target.nodeId))
-        setMessage({ kind: 'error', text: HARD_CONFLICT_TEXT })
+        setMessage({ kind: 'error', text: targetPicker ? 'Выбранный документ противоречит данным договора. Выберите другой файл или папку.' : HARD_CONFLICT_TEXT })
+      } else if (err?.code === 'choose_document') {
+        setRefused((prev) => new Set(prev).add(target.nodeId))
+        setMessage({ kind: 'error', text: err.message })
       } else if (err?.status === 409) {
         setMessage({ kind: 'error', text: err.isStale || err.code === 'stale_state' ? STALE_TEXT : (err.message || STALE_TEXT) })
-        if (err.code !== 'alias_taken') await load()
+        await load()
       } else {
         setMessage({ kind: 'error', text: err?.message || 'Не удалось сохранить решение' })
       }
@@ -391,8 +437,8 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
               <h4 className="srd-cap">Договор</h4>
               <ContractSide contract={contract} dsCount={dsCount} />
             </section>
-            <section className="srd-col" aria-label="Папка в Signal">
-              <h4 className="srd-cap">Папка в Signal</h4>
+            <section className="srd-col" aria-label={targetPicker ? 'Документ в Signal' : 'Папка в Signal'}>
+              <h4 className="srd-cap">{targetPicker ? 'Документ в Signal' : 'Папка в Signal'}</h4>
               {needsReplace ? (
                 <div className="srd-replace">
                   <div className="srd-row">
@@ -405,7 +451,7 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
                     </span>
                   </div>
                   <div className="srd-row">
-                    <span className="srd-k">Предложено</span>
+                    <span className="srd-k">{picked ? 'Выбрано' : 'Предложено'}</span>
                     <span className="srd-v"><span className="srd-path">{chosen.path}</span></span>
                   </div>
                 </div>
@@ -413,13 +459,13 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
                 <div className="srd-card">
                   <div className="srd-path srd-main">{chosen.path}</div>
                   {isCurrentChosen && filesLine && <div className="srd-sub">{filesLine}</div>}
-                  {picked && <div className="srd-sub">Выбрана вручную</div>}
+                  {picked && <div className="srd-sub">{picked.kind === 'item' ? 'Файл выбран вручную' : 'Выбрана вручную'}</div>}
                 </div>
               ) : current || link ? (
                 <div className="srd-card">
                   {current?.path
                     ? <div className="srd-path srd-main">{current.path}</div>
-                    : <div className="srd-line">Папка не найдена в данных Signal</div>}
+                    : <div className="srd-line">{targetPicker ? 'Ссылка не найдена в данных Signal' : 'Папка не найдена в данных Signal'}</div>}
                   {filesLine && <div className="srd-sub">{filesLine}</div>}
                   {link && (
                     <div className="srd-line">
@@ -431,11 +477,11 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
                   {data.dataAt && current?.observed === false && <div className="srd-sub">Не видна в последнем обходе</div>}
                 </div>
               ) : (
-                <div className="srd-card"><div className="srd-line srd-muted">Папка не выбрана</div></div>
+                <div className="srd-card"><div className="srd-line srd-muted">{targetPicker ? 'Файл или папка не выбраны' : 'Папка не выбрана'}</div></div>
               )}
               {candidates.length > 1 && (
                 <fieldset className="srd-cands">
-                  <legend className="srd-k">Предложено папок: {candidates.length}</legend>
+                  <legend className="srd-k">{targetPicker ? 'Предложения' : 'Предложено папок'}: {candidates.length}</legend>
                   {candidates.map((c) => (
                     <label key={c.nodeId} className="srd-cand">
                       <input
@@ -461,33 +507,13 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
             </ul>
           )}
 
-          {showAlias && (
-            <div className="srd-alias">
-              <label className="srd-check">
-                <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} disabled={busy} />
-                <span>Запомнить «{aliasText.trim() || '…'}» как название объекта{objectName ? ` ${objectName}` : ''}</span>
-              </label>
-              {remember && (
-                <input
-                  type="text"
-                  className="srd-input"
-                  aria-label="Название объекта в Signal"
-                  value={aliasText}
-                  maxLength={120}
-                  onChange={(e) => setAliasText(e.target.value)}
-                  disabled={busy}
-                  spellCheck={false}
-                />
-              )}
-            </div>
-          )}
-
           {searching && (
-            <FolderSearch
+            <SignalTargetPicker
               contractId={contractId}
+              targetPicker={targetPicker}
               onDirty={setSearchDirty}
               onCancel={() => setSearching(false)}
-              onPick={(f) => { setPicked({ nodeId: f.nodeId, path: f.path, reasons: [], flags: [] }); setDeclined(false); setSearching(false) }}
+              onPick={(f) => { setPicked({ nodeId: f.nodeId, path: f.path, kind: f.kind, reasons: [], flags: [] }); setDeclined(false); setSearching(false) }}
             />
           )}
 
@@ -513,14 +539,14 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
 
           {!canEditHere && <p className="srd-muted">Только просмотр: решения принимает сотрудник с правом правки «Договоров».</p>}
           {canEditHere && !confirmAvailable && (canConfirm || canReplace) && (
-            <p className="srd-muted">Подтверждение пока недоступно: на сервере не настроен адрес папок Signal.</p>
+            <p className="srd-muted">На сервере нужен шаблон адреса {confirmFile ? 'файлов' : 'папок'} Signal для подтверждения.</p>
           )}
 
           <div className="srd-actions">
             {needsReplace && canEditHere && (
               <>
                 {canReplace && (
-                  <button type="button" className="srd-btn is-primary" disabled={busy || !confirmAvailable} onClick={() => act('replace')}>Заменить на предложенную</button>
+                  <button type="button" className="srd-btn is-primary" disabled={busy || !confirmAvailable} onClick={() => act('replace')}>{picked && targetPicker ? 'Заменить ссылку' : 'Заменить на предложенную'}</button>
                 )}
                 <button type="button" className="srd-btn" disabled={busy} onClick={() => { setDeclined(true); setPicked(null) }}>Оставить текущую</button>
               </>
@@ -529,7 +555,7 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
               <button type="button" className="srd-btn is-primary" disabled={busy || !confirmAvailable} onClick={() => act('confirm')}>Подтвердить</button>
             )}
             {canEditHere && (
-              <button type="button" className="srd-btn" disabled={busy} aria-expanded={searching} onClick={() => { setSearching((v) => !v); setRejecting(false) }}>Другая папка…</button>
+              <button type="button" className="srd-btn" disabled={busy} aria-expanded={searching} onClick={() => { setSearching((v) => !v); setRejecting(false) }}>{targetPicker ? 'Выбрать в Signal…' : 'Другая папка…'}</button>
             )}
             {canReject && (
               <button type="button" className="srd-btn" disabled={busy} aria-expanded={rejecting} onClick={() => { setRejecting((v) => !v); setSearching(false) }}>Отклонить</button>

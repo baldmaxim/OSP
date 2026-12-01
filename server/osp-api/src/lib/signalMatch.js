@@ -53,6 +53,7 @@ export const REASONS = Object.freeze({
   foreign_dp: 'В названии папки номер другого договора, не корневого для этого ДС',
   ds_mismatch: 'Номер ДС не совпал с номером в названии папки',
   kind_mismatch: 'Папка относится к допсоглашению — проверьте',
+  choose_document: 'Выберите файл договора или папку, в которой он лежит',
   foreign_party: 'В названии папки ИНН другой организации',
   ambiguous: 'В названии папки несколько номеров договоров',
   pending: 'Ожидает пересчёта',
@@ -65,7 +66,7 @@ export const STATE_REASONS = Object.freeze(Object.fromEntries(Object.entries({
   verified: ['existing_url', 'confirmed'],
   accepted: ['number_not_found'],
   unverified: ['unsupported_url', 'unavailable', 'no_snapshot', 'not_observed', 'no_object', 'pending'],
-  attention: ['not_visible', 'file_not_visible', 'building_mismatch', 'kind_mismatch'],
+  attention: ['not_visible', 'file_not_visible', 'building_mismatch', 'kind_mismatch', 'choose_document'],
   missing: ['deleted'],
   conflict: ['number_mismatch', 'object_mismatch', 'ambiguous', 'foreign_dp', 'ds_mismatch', 'foreign_party'],
 }).map(([k, v]) => [k, Object.freeze(v)])))
@@ -124,6 +125,9 @@ function memo(fn, cap = 20000) {
 // ── Разбор ссылки и форматы ─────────────────────────────────────────────────────────────────────────────────────────
 // Формат — шаблон вида https://host/projects/{projectId}/docs/{folderId} (или {itemId} — ссылка на файл). Подстановки целым
 // сегментом пути, значением параметра запроса или сегментом фрагмента (#/…). Хост — точное имя, https, без userinfo и порта.
+// Ссылка на файл может нести и папку, в которой файл лежит: SIGNAL DOCS открывает файл только по полному адресу
+// https://docs.sgnl.pro/projects/{projectId}/folders/{folderId}/items/{itemId}. Тогда узел ссылки — файл ({itemId}), а
+// {folderId} — его папка: при разборе не сверяется, при сборке подставляется папка файла (buildSignalUrl, folderId).
 const MAX_URL_LENGTH = 2048
 const MAX_TEMPLATE_LENGTH = 500
 const MAX_FORMATS = 10
@@ -203,10 +207,12 @@ function compileUncached(t) {
   }
   const all = [...path.slots, ...(query || []), ...(frag ? frag.slots : [])]
   const count = (ph) => all.filter((s) => s.ph === ph).length
-  if (count('projectId') > 1 || count('folder') + count('item') > 1) return fail('duplicate_placeholder')
+  if (count('projectId') > 1 || count('folder') > 1 || count('item') > 1) return fail('duplicate_placeholder')
   if (count('projectId') !== 1) return fail('no_project')
-  if (count('folder') + count('item') !== 1) return fail('no_node')
-  return { ok: true, host, path, query, frag, kind: count('folder') ? 'folder' : 'item' }
+  if (count('folder') + count('item') === 0) return fail('no_node')
+  const kind = count('item') ? 'item' : 'folder'
+  // withFolder — шаблон файла с папкой файла: собрать такой адрес можно, только зная папку (buildSignalUrl, folderId).
+  return { ok: true, host, path, query, frag, kind, withFolder: kind === 'item' && count('folder') === 1 }
 }
 
 // Проверка одного шаблона (для настроек SIGNAL_URL_FORMATS, SIGNAL_UI_FOLDER_URL, SIGNAL_UI_FILE_URL).
@@ -266,7 +272,7 @@ function matchTemplate(t, u) {
   if (t.frag) {
     if (!u.hash || !matchSlots(t.frag.slots, urlSegments(u.hash.slice(1)), out)) return null
   }
-  const nodeId = out.folder || out.item
+  const nodeId = t.kind === 'item' ? out.item : out.folder
   if (!out.projectId || !nodeId) return null
   return { projectId: out.projectId, nodeId, kind: t.kind }
 }
@@ -296,12 +302,15 @@ export function parseSignalUrl(url, formats) {
 }
 
 // Обратная операция: шаблон + { projectId, nodeId } → адрес (для confirm и ссылок на файлы). Результат разбирается тем же
-// шаблоном. null — шаблон негоден, id не uuid или вид шаблона не тот, что запрошен в kind.
-export function buildSignalUrl(template, { projectId, nodeId, kind } = {}) {
+// шаблоном. folderId — папка файла, нужна только шаблону файла с {folderId}. null — шаблон негоден, id не uuid, вид шаблона
+// не тот, что запрошен в kind, или шаблону файла с папкой не передана папка.
+export function buildSignalUrl(template, { projectId, nodeId, kind, folderId } = {}) {
   const t = compileUrlTemplate(template)
   if (!t.ok || !isUuid(projectId) || !isUuid(nodeId)) return null
   if (kind && kind !== t.kind) return null
-  const fill = (slot) => (slot.lit !== undefined ? slot.lit : slot.ph === 'projectId' ? projectId.toLowerCase() : nodeId.toLowerCase())
+  if (t.withFolder && !isUuid(folderId)) return null
+  const value = { projectId: projectId.toLowerCase(), folder: (t.withFolder ? folderId : nodeId).toLowerCase(), item: nodeId.toLowerCase() }
+  const fill = (slot) => (slot.lit !== undefined ? slot.lit : value[slot.ph])
   let out = `https://${t.host}/${t.path.slots.map(fill).join('/')}`
   if (t.query) out += `?${t.query.map((q) => `${q.key}=${fill(q)}`).join('&')}`
   if (t.frag) out += `#${t.frag.slash ? '/' : ''}${t.frag.slots.map(fill).join('/')}`
@@ -346,12 +355,14 @@ const DASH_RE = new RegExp(`[${chars(0x2010)}-${chars(0x2015)}${chars(0x2212, 0x
 const INVISIBLE_RE = new RegExp(`[${chars(0x200b)}-${chars(0x200d)}${chars(0x2060, 0xfeff, 0xad)}]`, 'g')
 const SPACE_RE = new RegExp(`[${chars(0xa0, 0x1680)}${chars(0x2000)}-${chars(0x200a)}${chars(0x2028, 0x2029, 0x202f, 0x205f, 0x3000)}]`, 'g')
 const DATE_RE = /^\d{1,2}[./]\d{1,2}[./]\d{2,4}$/
+const CYRILLIC_NUMBER_N = /(?<![\p{L}\d])N(?=[А-ЯЁ][\p{L}\d./-]*\d)/giu
+const LABELLED_LATIN_NUMBER_N = /(?<!\p{L})(ДП|ДОГОВОР(?:А)?(?:\s+ПОДРЯДА)?|КОНТРАКТ)([\s_]+)N(?=[A-Z][./-]\d)/giu
 
 // Текст для разбора: NFC, тире и неразрывные пробелы приведены к обычным, расширение файла снято, не длиннее 1000 знаков.
 function scanText(name) {
   let s = String(name ?? '').slice(0, 1000).normalize('NFC').replace(INVISIBLE_RE, '').replace(DASH_RE, '-').replace(SPACE_RE, ' ')
   for (let i = 0; i < 2 && EXT_RE.test(s); i++) s = s.replace(EXT_RE, '')
-  return s
+  return s.replace(CYRILLIC_NUMBER_N, '№').replace(LABELLED_LATIN_NUMBER_N, '$1$2№')
 }
 
 // Название для предвыборки и сравнения (= signal_nodes.name_norm): normMatchName от NFC-текста, тире — дефисом (С-42).
@@ -855,8 +866,15 @@ const insideFolder = (node, folderId) => node.nodeId === folderId || (Array.isAr
 const hidden = (state, reason) => ({ state, reason, nodeId: null })
 
 // Узел входит в выборку signal_match_nodes для этого договора (те же условия, что и в запросе nodeQueryFor).
-function inQuery(q, node) {
+function inQuery(q, node, documentTargets) {
   if (q.nodeIds.includes(node.nodeId)) return true
+  if (documentTargets) {
+    if (node.kind !== 'item' || !q.objectIds.includes(node.objectId)) return false
+    const { names, chain } = nodeFacts(node)
+    return chain.some((level) => level.schemeKeys.some((key) => q.numberKeys.includes(key)))
+      || names.some((name) => { const norm = searchNorm(name); return q.terms.some((term) => norm.includes(term)) })
+      || q.under.some((id) => insideFolder(node, id))
+  }
   if (node.kind !== 'folder') return false
   if (q.numberKeys.length && analyzeName(String(node.name ?? '')).schemeKeys.some((k) => q.numberKeys.includes(k))) return true
   if (q.objectIds.length && q.objectIds.includes(node.objectId)) {
@@ -869,24 +887,23 @@ function inQuery(q, node) {
 // Номер договора для сверки с названиями папок: ключ по схеме и номера старого вида — целиком («ДП №12» → «ДП-12») и без
 // приставки («12»): папка, названная без приставки, тоже считается найденной.
 function numberInfo(number, key) {
-  const whole = legacyKey(number)
+  const whole = legacyKey(scanText(number))
   const cores = extractContractReferences(number).filter((r) => r.kind === 'legacy').map((r) => r.key)
   return { key: key || null, legacies: sortedUnique([whole, ...cores].filter(legacyUsable)) }
 }
 
-function buildContext(input, { formats, generation, scoped = true } = {}) {
+function buildContext(input, { formats, generation, scoped = true, documentTargets = false, fileLinks = true } = {}) {
   const c = normalizeContract(input)
   const nodes = []
   const nodesById = new Map()
   // Результат не зависит от того, какие узлы по запросам других договоров пришли в той же выборке: берём только узлы,
   // которые вернул бы запрос именно этого договора (очередь и /match дают один ответ при любой разбивке на порции).
-  const query = scoped ? nodeQueryFor(input, { formats }) : null
+  const query = scoped ? nodeQueryFor(input, { formats, documentTargets }) : null
   for (const raw of Array.isArray(input?.nodes) ? input.nodes : []) {
     if (!raw || !raw.nodeId) continue
     const node = { ...raw, nodeId: lower(raw.nodeId) }
-    if (query && !inQuery(query, node)) continue
-    nodes.push(node)
     nodesById.set(node.nodeId, node)
+    if (!query || inQuery(query, node, documentTargets)) nodes.push(node)
   }
   const objects = Array.isArray(input?.objects) ? input.objects : []
   const object = objects.find((o) => o && o.id === c.objectId) || null
@@ -900,7 +917,7 @@ function buildContext(input, { formats, generation, scoped = true } = {}) {
   const dp = !c.isDp && c.family && !c.family.cycle ? c.family.dp : null
   const prev = input?.state
   const ctx = {
-    c, formats: Array.isArray(formats) ? formats : [], generation, nodes, nodesById, objects, object, codeOwners,
+    c, formats: Array.isArray(formats) ? formats : [], generation, nodes, nodesById, objects, object, codeOwners, documentTargets, fileLinks,
     objectFeatures: object ? objectFeatures(object.name, object.code) : { building: [], queue: [], section: [] },
     objectTerms: objectTerms(object, objects), objectTermRes: [],
     ctxKey: contractContextKey(input), parties: buildParties(c.counterparties), inns: ownInns(c.counterparties),
@@ -1019,6 +1036,7 @@ function assessNode(ctx, node) {
   }
   const conflict = contradiction(ctx, node)
   if (conflict) return { state: 'conflict', reason: conflict, nodeId }
+  if (ctx.documentTargets && node.selectable === false) return { state: 'attention', reason: 'choose_document', nodeId }
   if (ctx.confirmedNode && ctx.confirmedNode === nodeId) return { state: 'verified', reason: 'confirmed', nodeId }
   if (kindMismatch(ctx, node)) return { state: 'attention', reason: 'kind_mismatch', nodeId }
   if (buildingMismatch(ctx, node)) return { state: 'attention', reason: 'building_mismatch', nodeId }
@@ -1027,8 +1045,8 @@ function assessNode(ctx, node) {
 
 // Проверка узла как выбора человека (для confirm): тот же код, что и у введённой ссылки. confirmable — verified, accepted и
 // attention:building_mismatch|kind_mismatch (warning); conflict → маршрут отвечает hard_conflict без вызова SQL; прочее — подтверждать нельзя.
-export function evaluateNode(input, nodeId, { generation } = {}) {
-  const ctx = buildContext(input, { generation, scoped: false })
+export function evaluateNode(input, nodeId, { generation, documentTargets } = {}) {
+  const ctx = buildContext(input, { generation, documentTargets, scoped: false })
   const node = ctx.nodesById.get(lower(nodeId))
   const no = (reason) => ({ ...hidden('unverified', reason), confirmable: false, warning: null })
   if (!node || ctx.c.deleted) return no(Number(generation) > 0 ? 'unavailable' : 'no_snapshot')
@@ -1086,22 +1104,47 @@ function evidenceFor(ctx, node) {
   return { reasons, flags, exact }
 }
 
+// Ищем номер в самом файле и в его ветке. Ветку ДС оставляем для сопоставления допсоглашений.
+function documentEvidence(ctx, file) {
+  const { names, chain } = nodeFacts(file)
+  const { c, num, dsKey } = ctx
+  const amendmentLevel = chain.some((level) => level.dsKeys.length > 0)
+    || names.slice(1).some((name) => /^(?:\d+[.)]\s*)?(?:дс|доп(?:олнительные|\.)?\s+соглашения)(?:$|\s)/i.test(name.trim()))
+  if (c.isDp && amendmentLevel) return null
+
+  const index = chain.findIndex((level) => c.isDp
+    ? levelMatches(level, num)
+    : dsKey && level.dsKeys.includes(dsKey))
+  if (index === -1) return null
+  const reasons = [c.isDp ? (num.key ? 'number' : 'number_legacy') : 'ds_number']
+  if (!c.isDp && ctx.dpNum && chain.some((level) => levelMatches(level, ctx.dpNum))) reasons.push('number')
+  if (c.isDp && ctx.parties.some((party) => party.whole && names.some((name) => party.whole.test(searchNorm(name))))) {
+    reasons.push('counterparty')
+  }
+  return { reasons, flags: [], exact: false, ownNumber: index === 0 }
+}
+
 function buildCandidates(ctx, excludeNodeId) {
   const { c } = ctx
   if (c.deleted || !c.objectId) return { list: [], unlinkedSuppressed: false }
   const stored = new Map(c.stored.filter((s) => s && s.nodeId).map((s) => [lower(s.nodeId), s]))
   let unlinkedSuppressed = false
   const found = []
-  for (const node of ctx.nodes) {
-    if (node.kind !== 'folder' || node.deleted === true || node.nodeId === excludeNodeId) continue
-    if (node.sourceEnabled !== true || node.sourceReady !== true || node.objectId !== c.objectId) continue
-    if (!isObserved(node, ctx.generation)) continue
-    if (contradiction(ctx, node)) continue
-    const ev = evidenceFor(ctx, node)
+  for (const source of ctx.nodes) {
+    if (source.kind !== (ctx.documentTargets ? 'item' : 'folder') || source.deleted === true) continue
+    if (ctx.documentTargets && source.selectable !== true) continue
+    if (source.sourceEnabled !== true || source.sourceReady !== true || source.objectId !== c.objectId) continue
+    if (!isObserved(source, ctx.generation) || contradiction(ctx, source)) continue
+    const node = ctx.documentTargets && !ctx.fileLinks ? ctx.nodesById.get(lower(source.parentId)) : source
+    if (!node || node.nodeId === excludeNodeId || node.objectId !== c.objectId) continue
+    if (ctx.documentTargets && node.selectable !== true) continue
+    if (node !== source && contradiction(ctx, node)) continue
+    const ev = ctx.documentTargets ? documentEvidence(ctx, source) : evidenceFor(ctx, source)
     if (!ev) continue
     const reasons = [...ev.reasons]
     const flags = [...ev.flags]
     let score = reasons.reduce((s, r) => s + WEIGHT[r], 0)
+    if (ev.ownNumber) score += 20
     if (ev.exact) score += EXACT_LEGACY_BONUS
     if (!c.isDp && ctx.dpNode && insideFolder(node, ctx.dpNode.nodeId)) score += IN_DP_FOLDER_BONUS
     // С-41: папка допсоглашения для ДП не исключается, а понижается (папка самого договора выше).
@@ -1133,8 +1176,11 @@ function buildCandidates(ctx, excludeNodeId) {
   if (!unlinkedSuppressed) {
     unlinkedSuppressed = c.stored.some((s) => s && s.status === 'unlinked' && (s.ctxKey == null || s.ctxKey === ctx.ctxKey))
   }
+  const byNode = new Map()
+  for (const candidate of pool) if (!byNode.has(candidate.nodeId)) byNode.set(candidate.nodeId, candidate)
   return {
-    list: pool.slice(0, MAX_CANDIDATES).map(({ nodeId, score, reasons, flags, nodeKey }) => ({ nodeId, score, reasons, flags, nodeKey })),
+    list: [...byNode.values()].slice(0, MAX_CANDIDATES)
+      .map(({ nodeId, score, reasons, flags, nodeKey }) => ({ nodeId, score, reasons, flags, nodeKey })),
     unlinkedSuppressed,
   }
 }
@@ -1145,8 +1191,8 @@ function buildCandidates(ctx, excludeNodeId) {
 // { state, reason, nodeId, candidates:[{nodeId, score, reasons, flags, nodeKey}], fingerprint, ctxKey }. nodeId — только узел,
 // который виден договору (в границе объекта); для unavailable, no_snapshot и т. п. он всегда null.
 // pending (очередь новее) сопоставитель не знает — его добавляет сервер.
-export function matchContract(input, { formats, generation, scoped } = {}) {
-  const ctx = buildContext(input, { formats, generation, scoped })
+export function matchContract(input, options = {}) {
+  const ctx = buildContext(input, options)
   const { c } = ctx
   const out = (state, reason, nodeId, candidates) => ({
     state, reason, nodeId: nodeId || null, candidates: candidates || [],
@@ -1194,7 +1240,7 @@ function linkResult(ctx) {
 //                       экранирует шаблон LIKE);
 //   under      — папка корневого ДП для ДС: искать в ней и её подпапках.
 const TERM_SEPS = ['-', ' ', '_', '/', '.', ' - ']
-export function nodeQueryFor(input, { formats } = {}) {
+export function nodeQueryFor(input, { formats, documentTargets } = {}) {
   const c = normalizeContract(input)
   const empty = { nodeIds: [], numberKeys: [], objectIds: [], terms: [], under: [] }
   if (c.deleted) return empty
@@ -1213,20 +1259,22 @@ export function nodeQueryFor(input, { formats } = {}) {
   }
   const terms = new Set()
   if (c.isDp) {
-    for (const p of buildParties(c.counterparties)) {
-      if (p.core) { terms.add(p.core); if (p.latin) terms.add(p.latin) }
-      if (p.inn) terms.add(p.inn)
+    const legacyNumbers = c.numberKey ? [] : numberInfo(c.number, null).legacies.filter(legacyStrong)
+    if (!documentTargets || (!c.numberKey && !legacyNumbers.length)) {
+      for (const p of buildParties(c.counterparties)) {
+        if (p.core) { terms.add(p.core); if (p.latin) terms.add(p.latin) }
+        if (p.inn) terms.add(p.inn)
+      }
     }
     if (!c.numberKey) {
       // «ДП №СУ2-ПРИМ14-0215» ищется и без приставки: берётся сам номер, а не вся запись
-      const info = numberInfo(c.number, null).legacies.filter(legacyStrong)
       const cores = extractContractReferences(c.number).filter((r) => r.kind === 'legacy' && legacyStrong(r.key)).map((r) => r.key)
-      const bases = cores.length ? cores : info
+      const bases = cores.length ? cores : legacyNumbers
       if (bases.length) terms.add(searchNorm(c.number))
       for (const legacy of bases) {
         const parts = legacy.split('-')
         for (const sep of TERM_SEPS) terms.add(parts.join(sep).toLowerCase())
-        const digits = parts.filter((x) => /^\d{3,}$/.test(x)).sort((a, b) => b.length - a.length || cmp(a, b))[0]
+        const digits = (legacy.match(/\d{3,}/g) || []).sort((a, b) => b.length - a.length || cmp(a, b))[0]
         if (digits) terms.add(digits)
       }
     }
@@ -1243,7 +1291,7 @@ export function nodeQueryFor(input, { formats } = {}) {
   return {
     nodeIds: [...nodeIds].sort(cmp),
     numberKeys: c.isDp && c.numberKey ? [c.numberKey] : [],
-    objectIds: c.objectId && clean.length ? [c.objectId] : [],
+    objectIds: c.objectId && (clean.length || (documentTargets && (c.numberKey || under.size))) ? [c.objectId] : [],
     terms: clean,
     under: [...under].sort(cmp),
   }

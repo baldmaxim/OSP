@@ -18,6 +18,7 @@ fn as (
   select p.oid, p.proname, p.prosecdef, coalesce(p.proconfig, '{}') as cfg, p.prosrc, p.provolatile, pg_get_function_identity_arguments(p.oid) as args
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   where n.nspname = 'osp_private' and p.proname like 'signal\_%'
+    and p.proname not in ('signal_document_target', 'signal_targets', 'signal_match_file_nodes', 'signal_confirm_document', 'signal_enqueue_document_targets', 'signal_document_sources')
 ),
 service(f) as (values ('signal_sync_due'), ('signal_sync_begin'), ('signal_sync_heartbeat'), ('signal_stage_put'), ('signal_sync_fail'),
                       ('signal_sync_finish'), ('signal_accept_held'), ('signal_sources_for_sync'), ('signal_enqueue_all'), ('signal_enqueue_missed'),

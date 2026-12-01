@@ -132,8 +132,8 @@ export function createSignalClient({ fetchImpl, newKey = newIdempotencyKey, getT
     // Данные окна сверки: состояние, версия, ссылка, узел, файлы, кандидаты (при правке).
     contract: (id, { nodeId } = {}) => call(contractPath(id, query({ nodeId }))),
 
-    // Поиск папки объекта договора для «Другая папка…».
-    folders: (contractId, { q, after, limit } = {}) => call(`/api/signal/folders${query({ contractId, q, after, limit })}`),
+    // Поиск и страницы дерева папок и файлов объекта договора.
+    folders: (contractId, { q, view, parentId, after, limit } = {}) => call(`/api/signal/folders${query({ contractId, q, view, parentId, after, limit })}`),
 
     // Сверка по опубликованному снимку (в SIGNAL не ходит, ссылку не меняет): порции по 200 уникальных id; timeoutMs — на
     // порцию. Не бросает: порция без ответа даёт failed (её id), error — первая ошибка. items — по одному на id.

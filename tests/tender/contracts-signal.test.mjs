@@ -3,7 +3,7 @@
 //   • значок: красный (нет ссылки) / красный + синяя точка (предложена папка) / зелёный / жёлтый «!» (противоречие, папка или
 //     файл не виден, файл удалён); «ссылка принята, номер не найден» и «папка недоступна» — зелёные, вне фильтра; подпись — в
 //     title и aria-label; «!» читается (контраст ≥ 4,5:1 в обеих темах); без метки — как раньше;
-//   • окно сверки у значка: подтвердить, заменить / оставить текущую, другая папка, отклонить, 409 на устаревшем окне, синоним;
+//   • окно сверки у значка: подтвердить, заменить / оставить текущую, поиск и дерево, отклонить, 409 на устаревшем окне;
 //     мягкое предупреждение корпуса (подтвердить можно, ответ несёт warning); 409 hard_conflict — понятный текст, кнопка пропадает;
 //     «ДС: N» без самого ДП (С-7); фокус после «Подтвердить» остаётся на значке (С-12);
 //   • полоса «данные Signal устарели» (В-7), число «Сверка Signal» с фильтрами реестра (С-8), «не сверялась» сразу после правки
@@ -253,9 +253,14 @@ describe('Реестр договоров × SIGNAL: значок, окно св
     try {
       const pop = await openReview(page, '8/26')
       await btn(pop, 'Другая папка…').click()
+      assert.equal(await btn(pop, 'Поиск').getAttribute('aria-pressed'), 'true')
+      await btn(pop, 'Дерево').click()
+      await pop.getByRole('status').filter({ hasText: 'Для дерева папок и файлов требуется обновление интеграции Signal в ОСП.' }).waitFor()
+      await btn(pop, 'Поиск').click()
       const input = pop.getByLabel('Поиск папки объекта договора')
       await input.waitFor()
       assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('placeholder')), 'Название или путь папки', 'фокус — в поле поиска')
+      await pop.locator('.srd-folder').first().waitFor()
       assert.ok(await pop.locator('.srd-folder').count() > 2, 'пустой запрос — все папки объекта')
       await input.fill('входящие')
       await page.waitForFunction(() => document.querySelectorAll('.srd-folder').length === 2)
@@ -268,6 +273,54 @@ describe('Реестр договоров × SIGNAL: значок, окно св
       await pop.waitFor({ state: 'detached' })
       const [confirm] = await calls(page, /POST .*\/confirm$/)
       assert.equal(confirm.body.nodeId, node(92))
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('выбор файла в дереве раскрывает ветки ДП и ДС и отправляет ID файла на подтверждение', async () => {
+    const { page, errors, close } = await open()
+    const [root, contract, main, ds1, ds2, file] = [401, 402, 403, 404, 405, 406].map(node)
+    const fileUrl = `https://signal.example.test/projects/${node(400)}/folders/${main}/items/${file}`
+    try {
+      await page.evaluate(({ root, contract, main, ds1, ds2, file, fileUrl }) => {
+        const api = window.__signal
+        const details = api.routes.find((r) => r.method === 'GET' && r.re.test('/api/signal/contracts/ctr-8'))
+        const original = details.run
+        details.run = async (args) => {
+          const res = await original(args)
+          const data = await res.json()
+          return Response.json({ ...data, targetPicker: true, fileConfirmAvailable: true })
+        }
+        const asFolder = (nodeId, name, hasChildren, selectable = false) => ({ nodeId, name, path: name, kind: 'folder', hasChildren, selectable })
+        const branches = {
+          '': [asFolder(root, 'Договоры подряда', true)],
+          [root]: [asFolder(contract, 'Договор № 1', true)],
+          [contract]: [asFolder(main, 'Осн. договор', true, true), asFolder(ds1, 'ДС 1', false), asFolder(ds2, 'ДС 2', false)],
+          [main]: [{ nodeId: file, name: 'Подписанный.pdf', kind: 'item', path: 'Осн. договор / Подписанный.pdf', selectable: true }],
+        }
+        api.routes.unshift(
+          { method: 'GET', re: /^\/api\/signal\/folders$/, run: ({ query }) => Response.json({ items: branches[query.get('parentId') || ''] }) },
+          { method: 'POST', re: /^\/api\/signal\/contracts\/ctr-8\/confirm$/, run: ({ body }) => Response.json({ state: 'verified', stateVersion: body.expectedStateVersion + 1, signalLink: fileUrl }) },
+        )
+      }, { root, contract, main, ds1, ds2, file, fileUrl })
+
+      const pop = await openReview(page, '8/26')
+      await btn(pop, 'Выбрать в Signal…').click()
+      assert.equal(await btn(pop, 'Дерево').getAttribute('aria-pressed'), 'true')
+      const tree = pop.getByRole('region', { name: 'Дерево папок и файлов' })
+      await btn(tree, 'Договоры подряда').click()
+      await btn(tree, 'Договор № 1').click()
+      await tree.getByText('ДС 1', { exact: true }).waitFor()
+      await tree.getByText('ДС 2', { exact: true }).waitFor()
+      assert.equal(await btn(tree, 'Выбрать папку Договор № 1').count(), 0)
+      await btn(tree, 'Осн. договор').click()
+      assert.equal(await btn(tree, 'Выбрать папку Осн. договор').count(), 1)
+      await btn(tree, 'Подписанный.pdf').click()
+      await pop.getByText('Файл выбран вручную').waitFor()
+      await btn(pop, 'Подтвердить').click()
+      await pop.waitFor({ state: 'detached' })
+      const [call] = await calls(page, /POST .*\/confirm$/)
+      assert.equal(call.body.nodeId, file)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -398,24 +451,17 @@ describe('Реестр договоров × SIGNAL: значок, окно св
     } finally { await close() }
   })
 
-  it('синоним: флажок «Запомнить … как название объекта» — когда у папки нет признака «объект назван»; текст уходит с подтверждением', async () => {
+  it('подтверждение совпадения сохраняет связь без предложения запомнить название объекта', async () => {
     const { page, errors, close } = await open()
     try {
-      let pop = await openReview(page, '8/26')
-      assert.equal(await pop.locator('.srd-alias').count(), 0, 'у папки есть object_name — объект уже узнан, флажка нет')
-      await page.keyboard.press('Escape')
-      await pop.waitFor({ state: 'detached' })
-
-      pop = await openReview(page, '2/26')
-      const check = pop.getByLabel(/Запомнить «Альфа \/ Северный квартал \/ корп\.2» как название объекта/)
-      assert.equal(await check.isChecked(), false)
-      await check.check()
-      await pop.getByLabel('Название объекта в Signal').fill('Альфа / корп.2')
+      const pop = await openReview(page, '2/26')
+      assert.equal(await pop.getByRole('checkbox', { name: /как название объекта/ }).count(), 0)
       await btn(pop, 'Подтвердить').click()
       await pop.waitFor({ state: 'detached' })
       const [confirm] = await calls(page, /POST .*\/confirm$/)
-      assert.equal(confirm.body.rememberAlias, 'Альфа / корп.2')
-      assert.deepEqual(await page.evaluate(() => window.__signal.aliases.map((a) => a.text)), ['Альфа / корп.2'])
+      assert.ok(confirm.body.nodeId)
+      assert.equal(Object.hasOwn(confirm.body, 'rememberAlias'), false)
+      assert.deepEqual(await page.evaluate(() => window.__signal.aliases), [])
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

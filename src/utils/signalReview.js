@@ -62,6 +62,7 @@ export const REASON_TEXT = {
   foreign_dp: 'папка относится к другому договору',
   ds_mismatch: 'номер ДС не совпал с номером в названии папки',
   kind_mismatch: 'папка относится к допсоглашению',
+  choose_document: 'выберите файл договора или папку, в которой он лежит',
   foreign_party: 'в названии папки ИНН другой организации',
 }
 export const reasonText = (code) => REASON_TEXT[code] || ''
@@ -72,6 +73,7 @@ const REASON_LABEL = {
   'attention:file_not_visible': 'Signal: файл не виден в Signal',
   'attention:building_mismatch': 'Signal: корпус, очередь или секция не совпали — проверьте',
   'attention:kind_mismatch': 'Signal: папка относится к допсоглашению — проверьте',
+  'attention:choose_document': 'Signal: выберите файл договора или папку, в которой он лежит',
   'unverified:unavailable': 'Signal: папка недоступна для сверки',
   'unverified:no_object': 'Signal: у договора не указан объект',
   'none:no_object': 'Signal: у договора не указан объект',
@@ -106,10 +108,6 @@ export const CANDIDATE_FLAG_TEXT = {
 }
 export const candidateReasonText = (code) => CANDIDATE_REASON_TEXT[code] || 'совпал признак'
 export const candidateFlagText = (code) => CANDIDATE_FLAG_TEXT[code] || 'нужна проверка'
-
-// Флажок «Запомнить … как название объекта»: объект в пути папки назван иначе, чем в портале (в причинах кандидата нет
-// object_name) — это название стоит запомнить как синоним. Есть object_name — объект уже узнан по названию или синониму.
-export const suggestsAlias = (candidate) => !!candidate && !(candidate.reasons || []).includes('object_name')
 
 // Мягкие предупреждения (attention): подтвердить можно, но человек должен их увидеть. Ответ confirm несёт warning с тем же кодом.
 export const SOFT_REASONS = ['building_mismatch', 'kind_mismatch']
@@ -167,7 +165,8 @@ export function matchNotice(item) {
   if (!item) return null
   if (item.state === 'suggested') {
     const path = String(item.path || '').trim()
-    return { kind: 'found', text: path ? `Найдена папка в Signal: ${path}` : 'Найдена папка в Signal' }
+    const text = item.kind === 'item' ? 'Найден файл в Signal' : 'Найдена папка в Signal'
+    return { kind: 'found', text: path ? `${text}: ${path}` : text }
   }
   if (WARN_STATES.includes(item.state)) {
     const why = reasonText(item.reason) || STATE_LABEL[item.state].replace(/^Signal: /, '')

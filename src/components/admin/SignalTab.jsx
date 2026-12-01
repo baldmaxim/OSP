@@ -477,7 +477,7 @@ export default function SignalTab({ notify, onStatus }) {
 
       <section className="sg-block" aria-label="Синонимы объектов">
         <h4 className="sg-title">Синонимы объектов</h4>
-        {aliases.length === 0 ? <p className="sg-muted">Синонимов нет. Их запоминают в окне сверки договора, когда объект найден по тексту в названии папки.</p> : (
+        {aliases.length === 0 ? <p className="sg-muted">Синонимов нет.</p> : (
           <div className="sg-table-wrap">
             <table className="sg-table sg-aliases">
               <thead>

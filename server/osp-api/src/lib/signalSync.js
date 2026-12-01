@@ -32,7 +32,7 @@ import { readFolderItems, findDeletedItems, SIGNAL_PAGE_ENDS } from './signalApi
 
 export const SIGNAL_SYNC_FUNCTIONS = Object.freeze([
   'signal_sync_due', 'signal_sources_for_sync', 'signal_sync_begin', 'signal_sync_heartbeat', 'signal_stage_put',
-  'signal_sync_fail', 'signal_sync_finish', 'signal_accept_held',
+  'signal_sync_fail', 'signal_sync_finish', 'signal_accept_held', 'signal_document_sources',
 ])
 export const SIGNAL_SYNC_DEFAULTS = Object.freeze({
   dayMode: 'full',
@@ -101,7 +101,7 @@ const short = (err) => String(err?.message || err || 'сбой').replace(/\s+/g,
 const idOf = (v) => String(v || '').toLowerCase()
 
 // Служебные функции базы: каждый вызов — отдельная короткая транзакция.
-function createStore(db, o) {
+function createStore(db, o, documentTargets) {
   const call = (mode, name, args, opts) => {
     if (!SIGNAL_SYNC_FUNCTIONS.includes(name)) throw new Error(`signal: функция ${name} не из набора синхронизации`)
     const marks = args.map((a, i) => `$${i + 1}${a.cast ? `::${a.cast}` : ''}`).join(', ')
@@ -115,7 +115,9 @@ function createStore(db, o) {
     // У корня может быть linkedItems: [{nodeId, folderId}] — файлы, на которые ссылаются договоры (их папки читаются всегда, а не
     // встреченные в прогоне ищутся среди удалённых). codes — объектные коды для сопоставителя (на уровне ответа или корня).
     sources: async (mode) => {
-      const r = await call('read', 'signal_sources_for_sync', [a(mode === 'known' ? 'known' : 'full', 'text')])
+      const r = mode === 'known' && documentTargets()
+        ? await call('read', 'signal_document_sources', [])
+        : await call('read', 'signal_sources_for_sync', [a(mode === 'known' ? 'known' : 'full', 'text')])
       return {
         sources: Array.isArray(r?.sources) ? r.sources : [],
         codes: Array.isArray(r?.codes) ? r.codes.map(String).filter(Boolean) : [],
@@ -138,7 +140,7 @@ function createStore(db, o) {
   }
 }
 
-export function createSignalSync({ db, api, isReadOnly = () => false, log = silent, config = {}, now = Date.now, prepareNode = defaultPrepare }) {
+export function createSignalSync({ db, api, isReadOnly = () => false, documentTargets = () => false, log = silent, config = {}, now = Date.now, prepareNode = defaultPrepare }) {
   if (!db || !api) throw new Error('signalSync: нужны db и api')
   const o = { ...SIGNAL_SYNC_DEFAULTS }
   for (const key of Object.keys(SIGNAL_SYNC_DEFAULTS)) if (config?.[key] !== undefined && config[key] !== null) o[key] = config[key]
@@ -146,7 +148,7 @@ export function createSignalSync({ db, api, isReadOnly = () => false, log = sile
   if (!SIGNAL_PAGE_ENDS.includes(o.pageEnd)) o.pageEnd = 'empty'
   for (const key of ['deletedLookupLimit', 'problemsMax']) if (!Number.isInteger(o[key]) || o[key] < 0) o[key] = SIGNAL_SYNC_DEFAULTS[key]
   if (!(Number(o.rootBudgetMs) > 0)) o.rootBudgetMs = SIGNAL_SYNC_DEFAULTS.rootBudgetMs
-  const store = createStore(db, o)
+  const store = createStore(db, o, documentTargets)
 
   let current = null // { controller, promise, runId } — прогон этого процесса
   let launching = false

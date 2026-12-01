@@ -55,6 +55,19 @@ describe('настройки SIGNAL_*: разбор и ошибки', () => {
     assert.equal(loadConfig({ SIGNAL_SYNC: '1' }).signal.clientId, '', 'без ключа служба запускается: очередь работает по готовому снимку')
   })
 
+  it('шаблон файла с папкой файла (SIGNAL DOCS: …/folders/{folderId}/items/{itemId}) принимается; вне SIGNAL_URL_FORMATS и шаблон папки на его месте — ошибка', () => {
+    const FI = 'https://signal.example.test/projects/{projectId}/folders/{folderId}/items/{itemId}'
+    const ok = loadConfig({ SIGNAL_SYNC: '1', SIGNAL_URL_FORMATS: `${F};${FI}`, SIGNAL_UI_FOLDER_URL: F, SIGNAL_UI_FILE_URL: FI }).signal
+    assert.deepEqual(ok.configErrors, [])
+    assert.deepEqual(ok.urlFormats, [F, FI])
+    assert.equal(ok.uiFileUrl, FI)
+    const outside = loadConfig({ SIGNAL_SYNC: '1', SIGNAL_URL_FORMATS: `${F};${I}`, SIGNAL_UI_FOLDER_URL: F, SIGNAL_UI_FILE_URL: FI }).signal
+    assert.deepEqual(outside.configErrors, ['SIGNAL_UI_FILE_URL'])
+    const folderAsFile = loadConfig({ SIGNAL_SYNC: '1', SIGNAL_URL_FORMATS: F, SIGNAL_UI_FOLDER_URL: F, SIGNAL_UI_FILE_URL: F }).signal
+    assert.deepEqual(folderAsFile.configErrors, ['SIGNAL_UI_FILE_URL'])
+    assert.match(folderAsFile.configIssues[0].text, /\{itemId\}/)
+  })
+
   it('включено с ошибкой — служба запускается, ошибка названа по имени переменной (config_invalid, В-8); значений в тексте нет; strict бросает, как раньше', () => {
     const SECRET_VALUE = 'значение-которое-не-должно-попасть-в-журнал'
     const bad = (env, name, re) => {
@@ -290,6 +303,23 @@ describe('Маршруты /api/signal/* на настоящей базе', { sk
       assert.equal(c2.files.find((f) => f.kind === 'folder').url, null)
       assert.equal(c2.confirmAvailable, true)
       assert.equal((await h.get(U.editor, '/api/signal/status')).json().fileLinks, true)
+    })
+
+    it('файлы окна по шаблону SIGNAL DOCS с папкой файла: в ссылке — папка окна, в которой лежит файл', async () => {
+      const FI = `${HOST}/projects/{projectId}/folders/{folderId}/items/{itemId}`
+      const h3 = await startSignalApp(db, { fake, signal: { urlFormats: [FOLDER_FORMAT, FI], uiFileUrl: FI } })
+      try {
+        const res = await h3.get(U.editor, `/api/signal/contracts/${C.c2}`)
+        assert.equal(res.statusCode, 200, res.body)
+        const c2 = res.json()
+        assert.equal(c2.node.nodeId, F.f2)
+        const file = c2.files.find((f) => f.nodeId === s.files.f2pdf)
+        assert.equal(file.url, `${HOST}/projects/${s.projectA}/folders/${F.f2}/items/${s.files.f2pdf}`)
+        assert.equal(c2.files.find((f) => f.kind === 'folder').url, null)
+        assert.equal((await h3.get(U.editor, '/api/signal/status')).json().fileLinks, true)
+      } finally {
+        await h3.close()
+      }
     })
 
     it('маршруты администратора — только администратор (сотрудник и просмотр — 403), а база повторяет проверку', async () => {
