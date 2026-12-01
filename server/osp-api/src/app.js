@@ -564,10 +564,12 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
       if (api.configured) syncRunner.start()
     }
     const capability = createSignalCapability({ db, log: app.log, onChange: (active) => { if (active) startSignalTimers() }, ...deps.signalCapability })
-    const jobs = createSignalJobs({ db, log: app.log, isReadOnly, isActive: capability.active, config: config.signal, now: deps.now, ...deps.signalJobs })
+    const jobs = createSignalJobs({ db, log: app.log, isReadOnly, isActive: capability.active, documentTargets: capability.documentTargets,
+      config: config.signal, now: deps.now, ...deps.signalJobs })
     // Обход не работает, пока возможность выключена (схему убрали откатом): такт пропускается как при барьере записи.
     const syncReadOnly = () => isReadOnly() || !capability.active()
-    const syncRunner = createSignalSync({ db, api, isReadOnly: syncReadOnly, log: app.log, config: config.signal, now: deps.now, ...deps.signalSync })
+    const syncRunner = createSignalSync({ db, api, isReadOnly: syncReadOnly, documentTargets: capability.documentTargets,
+      log: app.log, config: config.signal, now: deps.now, ...deps.signalSync })
     app.addHook('onReady', async () => {
       await capability.refresh()
       capability.start()

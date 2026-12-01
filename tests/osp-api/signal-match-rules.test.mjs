@@ -73,7 +73,7 @@ describe('Таблица состояний и причин (spec §1)', () => {
       verified: ['existing_url', 'confirmed'],
       accepted: ['number_not_found'],
       unverified: ['unsupported_url', 'unavailable', 'no_snapshot', 'not_observed', 'no_object', 'pending'],
-      attention: ['not_visible', 'file_not_visible', 'building_mismatch', 'kind_mismatch'],
+      attention: ['not_visible', 'file_not_visible', 'building_mismatch', 'kind_mismatch', 'choose_document'],
       missing: ['deleted'],
       conflict: ['number_mismatch', 'object_mismatch', 'ambiguous', 'foreign_dp', 'ds_mismatch', 'foreign_party'],
     })

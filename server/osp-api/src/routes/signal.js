@@ -82,6 +82,8 @@ const T = {
   hardConflict: 'Папка противоречит данным договора — подтвердить нельзя',
   confirmNo: 'Подтвердить эту папку сейчас нельзя',
   confirmNoUrl: 'Подтверждение недоступно: адрес папок Signal на сервере не настроен',
+  confirmNoFileUrl: 'Подтверждение недоступно: адрес файлов Signal на сервере не настроен',
+  chooseDocument: 'Выберите файл договора или папку, в которой он лежит',
   notConfigured: 'Подключение к Signal не настроено на сервере',
   busy: 'Обход уже идёт — дождитесь его завершения',
   noSources: 'Нет включённых корней — добавьте корень',
@@ -99,6 +101,7 @@ const SQL_ERRORS = {
   hard_conflict: [409, 'hard_conflict', T.hardConflict],
   invalid: [422, 'invalid', 'Неверные данные'],
   node_unavailable: [422, 'node_unavailable', T.outside],
+  choose_document: [422, 'choose_document', T.chooseDocument],
   object_unassigned: [422, 'object_unassigned', T.unassigned],
 }
 const SG_FALLBACK = { SG403: 'forbidden', SG404: 'not_found', SG409: 'stale_state', SG422: 'invalid' }
@@ -173,12 +176,16 @@ const ATTENTION_TIPS = {
   file_not_visible: 'Signal: файл не виден в Signal',
   building_mismatch: 'Signal: корпус, очередь или секция не совпали — проверьте',
   kind_mismatch: 'Signal: папка относится к допсоглашению — проверьте',
+  choose_document: `Signal: ${T.chooseDocument.toLowerCase()}`,
 }
-export function tipFor({ state, reason, pending, path, candidatePath, dataAt }) {
+export function tipFor({ state, reason, pending, path, candidatePath, dataAt, targets = false }) {
   const when = dataAt ? ` · данные на ${moscow(dataAt, false)}` : '' // ДД.ММ.ГГГГ по Москве
   const where = path ? ` · ${path}` : ''
   switch (state) {
-    case 'suggested': return candidatePath ? `Signal: предложена папка ${candidatePath}` : 'Signal: предложена папка'
+    case 'suggested': {
+      const label = targets ? 'Signal: предложен файл или папка' : 'Signal: предложена папка'
+      return candidatePath ? `${label} ${candidatePath}` : label
+    }
     case 'verified': return `Signal: сверено${when}${where}`
     case 'accepted': return `Signal: ссылка принята, номер в папке не найден${when}${where}`
     case 'unverified':
@@ -216,6 +223,7 @@ export function registerSignal(app, ctx) {
   const secrets = [cfg.clientSecret, cfg.clientId]
 
   const on = () => Boolean(signal && db && capability?.active())
+  const documentTargets = () => capability?.documentTargets?.() === true
   const off = (reply) => reply.code(503).send({ error: T.disabled, code: 'signal_disabled' })
   const readOnly = (reply) => (isReadOnly() ? reply.code(503).send({ error: READONLY_TEXT, code: READONLY_CODE }) : null)
   const bad = (reply) => reply.code(400).send({ error: T.invalid, code: 'invalid' })
@@ -253,7 +261,7 @@ export function registerSignal(app, ctx) {
 
   // Шаблон адреса задан и годен: проверка — пробной сборкой на синтетических идентификаторах.
   const PROBE = '00000000-0000-4000-8000-000000000001'
-  const buildTemplateOk = (template, kind) => Boolean(template) && Boolean(buildSignalUrl(template, { projectId: PROBE, nodeId: PROBE, kind }))
+  const buildTemplateOk = (template, kind) => Boolean(template) && Boolean(buildSignalUrl(template, { projectId: PROBE, nodeId: PROBE, kind, folderId: PROBE }))
 
   const parse = (schema, value) => {
     const r = schema.safeParse(value)
@@ -341,7 +349,7 @@ export function registerSignal(app, ctx) {
           const dataAt = m.dataAt ?? r.dataAt
           return {
             id: m.id, state: s.state, reason: s.reason, pending: s.pending, hasCandidate: Number(m.candidates || 0) > 0,
-            tip: tipFor({ ...s, path: m.path, candidatePath: m.candidatePath, dataAt }), dataAt: iso(dataAt),
+            tip: tipFor({ ...s, path: m.path, candidatePath: m.candidatePath, dataAt, targets: documentTargets() }), dataAt: iso(dataAt),
           }
         }),
         next: r.next ?? null,
@@ -362,6 +370,7 @@ export function registerSignal(app, ctx) {
       const hasLink = String(r.signalLink ?? '').trim() !== ''
       const s = shownState({ state: r.state, reason: r.reason, pending: r.pending, hasLink })
       const projectId = r.node?.projectId
+      const targetPicker = documentTargets()
       const out = {
         state: s.state, reason: s.reason, pending: s.pending, stateVersion: Number(r.stateVersion || 0), signalLink: r.signalLink ?? null,
         // ревизия строки очереди на момент чтения (null — строки нет): окно возвращает её в confirm / unlink как expectedRevision (С-18)
@@ -370,17 +379,27 @@ export function registerSignal(app, ctx) {
         node: r.node ? { nodeId: r.node.nodeId, kind: r.node.kind ?? null, path: r.node.path, observed: Boolean(r.node.observed), modifiedAt: iso(r.node.modifiedAt) } : null,
         files: (r.files || []).map((f) => ({
           nodeId: f.nodeId, kind: f.kind, name: f.name, version: f.version ?? null, modifiedAt: iso(f.modifiedAt), deleted: Boolean(f.deleted),
+          // Файлы окна — прямые дети показанной папки (signal_contract_view: parent_id = узел окна): она и есть папка файла.
           url: f.kind === 'item' && !f.deleted && cfg.uiFileUrl && projectId
-            ? buildSignalUrl(cfg.uiFileUrl, { projectId, nodeId: f.nodeId, kind: 'item' }) : null,
+            ? buildSignalUrl(cfg.uiFileUrl, { projectId, nodeId: f.nodeId, kind: 'item', folderId: r.node?.nodeId }) : null,
         })),
         more: Boolean(r.more),
         canEdit: Boolean(r.canEdit),
         confirmAvailable: buildTemplateOk(cfg.uiFolderUrl, 'folder'),
+        ...(targetPicker ? { targetPicker, fileConfirmAvailable: buildTemplateOk(cfg.uiFileUrl, 'item') } : {}),
       }
       if (r.canEdit) {
-        out.candidates = (r.candidates || []).map((c) => ({
+        let candidates = r.candidates || []
+        let kinds = null
+        if (targetPicker && candidates.length) {
+          const { nodes } = await jobs.store.nodes({ nodeIds: candidates.map((c) => c.nodeId) }, candidates.length)
+          kinds = new Map(nodes.filter((n) => n.selectable).map((n) => [n.nodeId, n.kind]))
+          candidates = candidates.filter((c) => kinds.has(c.nodeId))
+        }
+        out.candidates = candidates.map((c) => ({
           nodeId: c.nodeId, path: c.path, score: c.score, reasons: c.reasons || [], flags: c.flags || [], status: c.status,
           prevStatus: c.prevStatus ?? null, prevDecidedAt: iso(c.prevDecidedAt),
+          ...(kinds ? { kind: kinds.get(c.nodeId) } : {}),
         }))
       }
       return out
@@ -394,8 +413,16 @@ export function registerSignal(app, ctx) {
       if (!on()) return off(reply)
       const q = parse(z.object({
         contractId: uuid, q: z.string().max(100).optional(), after: z.string().max(8100).optional(), limit: intParam(1, 100, 50),
+        view: z.enum(['search', 'tree']).optional(), parentId: uuid.optional(),
       }), request.query || {})
-      if (!q) return bad(reply)
+      if (!q || (q.view === 'tree' && q.q !== undefined) || (q.parentId && q.view !== 'tree')) return bad(reply)
+      if (documentTargets()) {
+        return readFn(whoOf(request), 'signal_targets', [
+          a(q.contractId, 'uuid'), a(q.view === 'tree' ? null : q.q ?? '', 'text'), a(q.parentId ?? null, 'uuid'),
+          a(q.after ?? null, 'text'), a(q.limit, 'int'),
+        ])
+      }
+      if (q.view === 'tree') return problem(reply, 503, 'targets_unavailable', 'Дерево Signal пока недоступно')
       const r = await readFn(whoOf(request), 'signal_folders_search', [a(q.contractId, 'uuid'), a(q.q ?? '', 'text'), a(q.after ?? null, 'text'), a(q.limit, 'int')])
       return { items: (r.items || []).map((f) => ({ nodeId: f.nodeId, path: f.path, files: Number(f.files || 0) })), next: r.next ?? null }
     },
@@ -422,7 +449,8 @@ export function registerSignal(app, ctx) {
         items: res.results.map((r) => {
           const top = r.candidates[0]
           const node = r.nodeId ? { nodeId: r.nodeId, path: r.path } : r.state === 'suggested' && top ? { nodeId: top.nodeId, path: top.path } : null
-          return { id: r.id, state: r.state, reason: r.reason, ...(node ? { nodeId: node.nodeId, path: node.path } : {}), hasCandidate: r.candidates.length > 0 }
+          return { id: r.id, state: r.state, reason: r.reason,
+            ...(node ? { nodeId: node.nodeId, path: node.path, ...(r.kind ? { kind: r.kind } : {}) } : {}), hasCandidate: r.candidates.length > 0 }
         }),
       }
     },
@@ -456,20 +484,25 @@ export function registerSignal(app, ctx) {
       if (!p) return bad(reply)
       if (await decisionRefused(request, reply, p.id)) return reply
       const b = request.body
-      if (!buildTemplateOk(cfg.uiFolderUrl, 'folder')) return problem(reply, 409, 'confirm_unavailable', T.confirmNoUrl)
+      const targetPicker = documentTargets()
+      if (!targetPicker && !buildTemplateOk(cfg.uiFolderUrl, 'folder')) return problem(reply, 409, 'confirm_unavailable', T.confirmNoUrl)
 
       const input = await inputFor(p.id, [b.nodeId])
       if (!input) return problem(reply, 404, 'not_found', T.notFound)
       const node = input.nodes.find((n) => n.nodeId === b.nodeId)
-      if (!node || node.kind !== 'folder') return problem(reply, 422, 'node_unavailable', T.outside)
-      const verdict = evaluateNode({ ...input.contract, nodes: input.nodes, objects: input.objects }, b.nodeId, { generation: input.generation })
+      if (!node || (!targetPicker && node.kind !== 'folder')) return problem(reply, 422, 'node_unavailable', T.outside)
+      const verdict = evaluateNode({ ...input.contract, nodes: input.nodes, objects: input.objects }, b.nodeId, { generation: input.generation, documentTargets: targetPicker })
       // Жёсткое противоречие — 409 hard_conflict (то же правило повторяет база). Подтверждаемо: verified, accepted и мягкие
       // attention:building_mismatch / kind_mismatch (ответ несёт warning).
       if (verdict.state === 'conflict') return problem(reply, 409, 'hard_conflict', T.hardConflict)
+      if (verdict.reason === 'choose_document') return problem(reply, 422, 'choose_document', T.chooseDocument)
       // Скрытые причины (узел не виден договору, нет объекта…) оставляем базе: её ответ — 422 без деталей. Прочее неподтверждаемое — отказ здесь.
       if (!verdict.confirmable && !HIDDEN_REASONS.has(verdict.reason)) return problem(reply, 409, 'confirm_unavailable', T.confirmNo)
-      const built = buildSignalUrl(cfg.uiFolderUrl, { projectId: node.projectId, nodeId: b.nodeId, kind: 'folder' })
-      if (!built) return problem(reply, 409, 'confirm_unavailable', T.confirmNoUrl)
+      const isFile = node.kind === 'item'
+      const built = buildSignalUrl(isFile ? cfg.uiFileUrl : cfg.uiFolderUrl, {
+        projectId: node.projectId, nodeId: b.nodeId, kind: node.kind, folderId: node.parentId,
+      })
+      if (!built) return problem(reply, 409, 'confirm_unavailable', isFile ? T.confirmNoFileUrl : T.confirmNoUrl)
       // База сравнивает ссылки строками. Подтверждение ТЕКУЩЕЙ папки (accepted, мягкие предупреждения — без выбора кандидата): nodeId —
       // узел, разобранный из текущей ссылки договора (любой допустимый вид: другой шаблон из SIGNAL_URL_FORMATS, uuid в верхнем
       // регистре, лишние query/fragment) — это не замена: передаём ссылку как есть, она не меняется и «Заменить» не нужно. Клиент, не
@@ -478,7 +511,7 @@ export function registerSignal(app, ctx) {
       let url = built
       if (current) {
         const same = parseSignalUrl(current, formats)
-        if (same.ok && same.kind === 'folder' && same.projectId === String(node.projectId).toLowerCase() && same.nodeId === b.nodeId) url = current
+        if (same.ok && same.kind === node.kind && same.projectId === String(node.projectId).toLowerCase() && same.nodeId === b.nodeId) url = current
       }
 
       let aliasText = null
@@ -490,7 +523,7 @@ export function registerSignal(app, ctx) {
         if (clashesWithOtherObject(aliasKey, input.objects, input.contract.objectId)) return problem(reply, 409, 'alias_taken', T.aliasTaken)
       }
       const fingerprint = contractFingerprint({ ...input.contract, signalLink: url })
-      const r = await writeFn(whoOf(request), 'signal_confirm', [
+      const r = await writeFn(whoOf(request), targetPicker ? 'signal_confirm_document' : 'signal_confirm', [
         a(p.id, 'uuid'), a(b.nodeId, 'uuid'), a(url, 'text'), a(b.replace, 'boolean'), a(aliasText, 'text'), a(aliasKey, 'text'), a(fingerprint, 'text'),
         a(b.expectedSignalLink ?? null, 'text'), a(b.expectedStateVersion, 'bigint'), a(b.idempotencyKey, 'text'), a(b.expectedRevision ?? 0, 'bigint'),
       ])

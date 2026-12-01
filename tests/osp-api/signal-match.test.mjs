@@ -80,7 +80,7 @@ function assertInvariants(contract, nodes, res) {
     const n = nodes.find((x) => x.nodeId === c.nodeId)
     assert.ok(n, 'кандидат не из переданных узлов')
     assert.equal(n.objectId, contract.objectId, 'кандидат вне объекта договора')
-    assert.equal(n.kind, 'folder')
+    assert.ok(n.kind === 'folder' || (n.kind === 'item' && n.selectable === true))
     assert.ok(n.observed && n.sourceEnabled && n.sourceReady)
     for (const r of c.reasons) assert.ok(MATCH_REASONS[r], r)
     for (const f of c.flags) assert.ok(MATCH_FLAGS[f], f)
@@ -158,7 +158,7 @@ describe('signalMatch: разбор ссылок', () => {
       + 'https://u@signal.example.test/{projectId}/{folderId};https://signal.example.test:81/{projectId}/{folderId};'
       + 'https://*.example.test/{projectId}/{folderId};https://signal.example.test/{projectId}/a-{folderId};'
       + 'https://signal.example.test/{projectId}/{projectId}/{folderId};https://signal.example.test/{projectId};'
-      + 'https://signal.example.test/{folderId};https://signal.example.test/{projectId}/{folderId}/{itemId}'
+      + 'https://signal.example.test/{folderId};https://signal.example.test/{projectId}/{itemId}/{itemId}'
     const { formats, errors } = parseUrlFormats(text)
     assert.deepEqual(formats, [FOLDER_URL, FILE_URL])
     assert.deepEqual(errors.map((e) => e.reason), ['not_https', 'userinfo', 'port', 'bad_host', 'bad_placeholder', 'duplicate_placeholder', 'no_node', 'no_project', 'duplicate_placeholder'])
@@ -189,6 +189,34 @@ describe('signalMatch: разбор ссылок', () => {
     assert.equal(buildSignalUrl(FOLDER_URL, { projectId: PROJECT, nodeId: N, kind: 'item' }), null)
     assert.equal(buildSignalUrl(FILE_URL, { projectId: PROJECT, nodeId: N, kind: 'item' })?.includes('/files/'), true)
     assert.equal(buildSignalUrl(null, { projectId: PROJECT, nodeId: N }), null)
+  })
+
+  it('шаблон файла с папкой файла (SIGNAL DOCS: …/folders/{folderId}/items/{itemId}): узел — файл, папка подставляется при сборке', () => {
+    const DOCS_FOLDER = 'https://docs.sgnl.pro/projects/{projectId}/folders/{folderId}'
+    const DOCS_FILE = 'https://docs.sgnl.pro/projects/{projectId}/folders/{folderId}/items/{itemId}'
+    const DIR = id('f', 1)
+    const fileLink = `https://docs.sgnl.pro/projects/${PROJECT}/folders/${DIR}/items/${N}`
+    assert.deepEqual(validateUrlTemplate(DOCS_FILE), { ok: true, kind: 'item' })
+    assert.deepEqual(parseUrlFormats(`${DOCS_FOLDER};${DOCS_FILE}`), { formats: [DOCS_FOLDER, DOCS_FILE], errors: [] })
+    // Ссылка из браузера (с ?version=…) — файл; ссылка на папку тем же списком — папка: шаблоны разной длины не путаются.
+    for (const fmts of [[DOCS_FOLDER, DOCS_FILE], [DOCS_FILE, DOCS_FOLDER]]) {
+      assert.deepEqual(parseSignalUrl(`${fileLink}?version=1`, fmts), { ok: true, projectId: PROJECT, nodeId: N, kind: 'item' })
+      assert.deepEqual(parseSignalUrl(`https://docs.sgnl.pro/projects/${PROJECT}/folders/${DIR}?name=`, fmts), { ok: true, projectId: PROJECT, nodeId: DIR, kind: 'folder' })
+    }
+    assert.deepEqual(parseSignalUrl(fileLink, [DOCS_FOLDER]), { ok: false, reason: 'unsupported_url' }, 'без шаблона файла ссылка на файл не разбирается')
+    assert.deepEqual(parseSignalUrl(`https://docs.sgnl.pro/projects/${PROJECT}/folders/не-uuid/items/${N}`, [DOCS_FILE]), { ok: false, reason: 'unsupported_url' })
+    // Сборка: без папки файла — null (не адрес с пустым сегментом); с папкой — тот же адрес, что в браузере, и он разбирается обратно.
+    assert.equal(buildSignalUrl(DOCS_FILE, { projectId: PROJECT, nodeId: N, kind: 'item' }), null)
+    assert.equal(buildSignalUrl(DOCS_FILE, { projectId: PROJECT, nodeId: N, kind: 'item', folderId: 'x' }), null)
+    const built = buildSignalUrl(DOCS_FILE, { projectId: PROJECT.toUpperCase(), nodeId: N, kind: 'item', folderId: DIR.toUpperCase() })
+    assert.equal(built, fileLink)
+    assert.deepEqual(parseSignalUrl(built, [DOCS_FOLDER, DOCS_FILE]), { ok: true, projectId: PROJECT, nodeId: N, kind: 'item' })
+    assert.equal(buildSignalUrl(DOCS_FILE, { projectId: PROJECT, nodeId: N, kind: 'folder', folderId: DIR }), null)
+    // Шаблону папки и шаблону файла без папки folderId не нужен и не мешает.
+    assert.equal(buildSignalUrl(DOCS_FOLDER, { projectId: PROJECT, nodeId: N, folderId: DIR }), `https://docs.sgnl.pro/projects/${PROJECT}/folders/${N}`)
+    assert.equal(buildSignalUrl(FILE_URL, { projectId: PROJECT, nodeId: N, kind: 'item', folderId: DIR }), `https://signal.example.test/projects/${PROJECT}/files/${N}`)
+    // Папка и файл в одном шаблоне — по одному разу.
+    assert.deepEqual(validateUrlTemplate('https://docs.sgnl.pro/projects/{projectId}/folders/{folderId}/items/{folderId}'), { ok: false, reason: 'duplicate_placeholder' })
   })
 })
 
@@ -567,6 +595,33 @@ describe('signalMatch: введённая ссылка — verified, not_observe
     // у папок deleted не бывает: флаг игнорируется (G2)
     const folderWithFlag = node('ДП АЛИЯ-ДП-26-001', { deleted: true })
     assert.equal(run(dpContract({ signalLink: urlOf(folderWithFlag) }), [folderWithFlag]).state, 'verified')
+  })
+
+  it('ссылка на файл в виде SIGNAL DOCS (…/folders/{folderId}/items/{itemId}) сверяется как ссылка на файл', () => {
+    const FILE_IN_FOLDER = 'https://signal.example.test/projects/{projectId}/folders/{folderId}/items/{itemId}'
+    const opts = { formats: [FOLDER_URL, FILE_IN_FOLDER] }
+    const dir = node('ДП АЛИЯ-ДП-26-001')
+    const linkOf = (n) => buildSignalUrl(FILE_IN_FOLDER, { projectId: n.projectId, nodeId: n.nodeId, kind: 'item', folderId: dir.nodeId })
+    const alive = child(dir, 'ДП_АЛИЯ-ДП-26-001.pdf', { kind: 'item' })
+    const c = dpContract({ signalLink: `${linkOf(alive)}?version=1` })
+    assert.deepEqual(nodeQueryFor(c, opts).nodeIds, [alive.nodeId], 'запрашивается узел файла, а не папки')
+    const r = run(c, [dir, alive], {}, opts)
+    assert.deepEqual([r.state, r.nodeId], ['verified', alive.nodeId])
+    const gone = child(dir, 'ДП_АЛИЯ-ДП-26-001.pdf', { kind: 'item', deleted: true })
+    assert.deepEqual([run(dpContract({ signalLink: linkOf(gone) }), [dir, gone], {}, opts).state], ['missing'])
+    // Без шаблона файла та же ссылка — «формат не поддержан», как раньше.
+    assert.equal(run(c, [dir, alive]).reason, 'unsupported_url')
+  })
+
+  it('№ и слитное латинское N обозначают один номер в договоре, папке и файле', () => {
+    const number = 'СУ-2-ИНДЖ-И-Э021-14'
+    const directory = node(`Договор № ${number}`)
+    const file = child(directory, `Договор подряда N${number}.pdf`, { kind: 'item' })
+    assert.equal(run(dpContract({ number: `№ ${number}`, numberKey: null, signalLink: fileUrlOf(file) }), [directory, file]).state, 'verified')
+    assert.equal(run(dpContract({ number: `N${number}`, numberKey: null, signalLink: urlOf(directory) }), [directory]).state, 'verified')
+    const latinMarker = child(node('Договор №А-250325'), 'Договора подряда NA-250325 от 250325.pdf', { kind: 'item' })
+    assert.equal(run(dpContract({ number: 'А-250325', numberKey: null, signalLink: fileUrlOf(latinMarker) }), [latinMarker]).state, 'verified')
+    assert.equal(extractContractReferences('Договор №NA-250325')[0].key, 'NА-250325')
   })
 
   it('файл с чужим номером ДП в названии → conflict', () => {
@@ -1013,7 +1068,7 @@ describe('signalMatch: константы', () => {
     assert.deepEqual(Object.keys(STATES).sort(), ['accepted', 'attention', 'conflict', 'missing', 'none', 'suggested', 'unverified', 'verified'])
     assert.deepEqual(STATE_REASONS.conflict, ['number_mismatch', 'object_mismatch', 'ambiguous', 'foreign_dp', 'ds_mismatch', 'foreign_party'])
     assert.deepEqual(STATE_REASONS.unverified, ['unsupported_url', 'unavailable', 'no_snapshot', 'not_observed', 'no_object', 'pending'])
-    assert.deepEqual(STATE_REASONS.attention, ['not_visible', 'file_not_visible', 'building_mismatch', 'kind_mismatch'])
+    assert.deepEqual(STATE_REASONS.attention, ['not_visible', 'file_not_visible', 'building_mismatch', 'kind_mismatch', 'choose_document'])
     assert.ok(Object.isFrozen(STATES) && Object.isFrozen(REASONS) && Object.isFrozen(MATCH_REASONS) && Object.isFrozen(MATCH_FLAGS))
     for (const text of [...Object.values(REASONS), ...Object.values(STATES), ...Object.values(MATCH_REASONS), ...Object.values(MATCH_FLAGS)]) {
       assert.ok(text && !/удалена/.test(text), text)

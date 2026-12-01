@@ -474,6 +474,14 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
   пользовательских функций. Порядок — по `migration/yandex/README.md`: сначала `migrate`, затем `backend`
   (или `both`); API без схемы безопасен, миграция без API — тоже. Не запускать без запроса и согласования сессий.
 
+### Выбор файла или папки с файлом
+
+Миграция [`20270301_signal_document_targets.sql`](../../migration/yandex/20270301_signal_document_targets.sql) добавляет выбор по снимку в окне сверки. Сначала применяется миграция, затем обновляются API и портал. При первом такте нового обработчика очередь один раз пересчитает существующие предложения.
+
+- Сопоставитель ищет совпадение номера в имени файла или среди предков в границе объекта. Слитное `N` перед кириллическим номером распознаётся как знак номера. Если настроен `SIGNAL_UI_FILE_URL`, предложение ведёт на файл. При наличии только `SIGNAL_UI_FOLDER_URL` предложение ведёт в непосредственную папку файла.
+- «Выбрать в Signal…» открывает **Дерево**, сверху доступен **Поиск**. Со старым API выбор открывается в режиме поиска, а вкладка «Дерево» сообщает о требуемом обновлении. `GET /api/signal/folders?contractId=…&view=tree` возвращает корни доступных веток, `parentId` раскрывает конкретную папку, `after` продолжает страницу. Поиск (`view=search`, `q`) возвращает файлы и доступные для выбора папки. Корни и папки-группы служат навигацией. `POST …/confirm` принимает ID выбранного файла или папки и сам собирает ссылку с нужными UUID.
+- API проверяет охват и доступность узла при чтении и подтверждении. Ссылки, подтверждённые сотрудниками, сохраняются при откате миграции. Для файла в SIGNAL DOCS используются `{projectId}`, `{folderId}`, `{itemId}`.
+
 ### Включение: порядок
 
 Только по запросу пользователя и после согласования сессий проекта (`CLAUDE.md`); каждый шаг — отдельное решение.
@@ -483,6 +491,12 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
    импортируют): создание триггеров на `contracts`, `contract_counterparties`, `objects` берёт блокировки этих таблиц.
 3. **Настройки** в `secrets/osp-api.env`: `SIGNAL_SYNC=1`, `SIGNAL_CLIENT_ID`, `SIGNAL_CLIENT_SECRET` (оба), `SIGNAL_URL_FORMATS`, `SIGNAL_UI_FOLDER_URL`,
    `SIGNAL_UI_FILE_URL` (оба шаблона должны разбираться списком форматов), **`SIGNAL_DAY_MODE=known`** на первое включение; остальное — по умолчанию.
+   Для SIGNAL DOCS (адреса браузера проверены 11.2026; файл без папки в адресе не открывается):
+   ```
+   SIGNAL_URL_FORMATS=https://docs.sgnl.pro/projects/{projectId}/folders/{folderId};https://docs.sgnl.pro/projects/{projectId}/folders/{folderId}/items/{itemId}
+   SIGNAL_UI_FOLDER_URL=https://docs.sgnl.pro/projects/{projectId}/folders/{folderId}
+   SIGNAL_UI_FILE_URL=https://docs.sgnl.pro/projects/{projectId}/folders/{folderId}/items/{itemId}
+   ```
 4. **`bash /opt/portals/osp/deploy.sh api-restart`**; проверка: `/api/health` → `configured.signal: true` (`"config_invalid"` — ошибка настройки, имена
    переменных — в журнале службы и на вкладке «Signal»).
 5. **`bash /opt/portals/osp/deploy.sh signal probe`** — токен, число проектов; корней ещё нет. Первый обход — только после того, как корни добавлены.
@@ -504,8 +518,8 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 | `SIGNAL_CLIENT_ID`, `SIGNAL_CLIENT_SECRET` | пусто | ключ интеграции; **оба или ни одного**; нужны обходу и добавлению корней, очереди — нет |
 | `SIGNAL_BASE_URL`, `SIGNAL_HOSTS` | `https://api.sgnl.pro`, хост базового адреса | только `https`, без пути, порта, учётки; адрес — из списка хостов |
 | `SIGNAL_SCOPES` | `project:list docs:folder:read docs:item:list` | права ключа (знаки `A-Za-z0-9:._-`) |
-| `SIGNAL_URL_FORMATS` | пусто | шаблоны ссылок браузера SIGNAL через «;», вид `https://signal.example/…/{projectId}/…/{folderId}` (или `{itemId}`); пусто — все ссылки «не сверялась» (`unsupported_url`) |
-| `SIGNAL_UI_FOLDER_URL`, `SIGNAL_UI_FILE_URL` | пусто | шаблон адреса папки (`{projectId}`, `{folderId}`) для «Подтвердить»; файла (`{projectId}`, `{itemId}`) для «↗»; пусто — нет «Подтвердить» / нет ссылок на файлы; **оба разбираются списком `SIGNAL_URL_FORMATS`**, иначе `config_invalid` |
+| `SIGNAL_URL_FORMATS` | пусто | шаблоны ссылок браузера SIGNAL через «;», вид `https://signal.example/…/{projectId}/…/{folderId}` (или `{itemId}`); в шаблоне файла может быть и `{folderId}` — папка файла: узел ссылки тогда файл, папка при разборе не сверяется; пусто — все ссылки «не сверялась» (`unsupported_url`) |
+| `SIGNAL_UI_FOLDER_URL`, `SIGNAL_UI_FILE_URL` | пусто | шаблон адреса папки (`{projectId}`, `{folderId}`) для «Подтвердить»; файла (`{projectId}`, `{itemId}`, при необходимости `{folderId}` — подставляется папка, показанная в окне: файлы окна — её прямые дети) для «↗»; пусто — нет «Подтвердить» / нет ссылок на файлы; **оба разбираются списком `SIGNAL_URL_FORMATS`**, иначе `config_invalid` |
 | `SIGNAL_DAY_MODE` | `full` | `full` или `known` |
 | `SIGNAL_TICK_MS`, `SIGNAL_JOBS_TICK_MS` | 300000, 15000 | такт обхода (10 с – 1 ч) и очереди (1 с – 10 мин) |
 | `SIGNAL_TIMEOUT_MS`, `SIGNAL_MAX_BYTES`, `SIGNAL_RUN_BUDGET_MS` | 30000, 16 МиБ, 3000000 | ответ SIGNAL: время (1 с – 5 мин), размер (1–256 МиБ); срок прогона (1 мин – 6 ч) |
@@ -532,7 +546,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 | № | Вопрос | Пока |
 |---|---|---|
 | G1 | живой `probe` ключом: протокол взят из официальной OpenAPI. Проверить: **(1)** урезает ли SIGNAL `Take`, бывают ли короткие нефинальные страницы (`SIGNAL_PAGE_END`); **(2)** 403/404 на элементах подпапки и смысл поля `permissions` (подпапка получает `problem`, обход идёт); **(3)** порядок `Skip/Take` между запросами (стабильность сортировки; сейчас — повторное чтение первой страницы, расхождение — `unstable`); **(4)** `Retry-After`, включая `0` (сейчас не короче `SIGNAL_RETRY_AFTER_MIN_MS`); **(5)** ответ на удалённые элементы и смысл `deleted=true` (только удалённые или все; от этого зависит «файл удалён в Signal», В-10); **(6)** хост выдачи токена и срок токена | `SIGNAL_PAGE_END=empty`, один повтор перечитывания, подпапка с `problem`, пометки `TODO(G1)` в `src/lib/signalApi.js`, `signalSync.js`; `signal-cli probe` после выдачи ключа |
-| G2 | формат ссылок браузера SIGNAL на папку и файл неизвестен; глобальность uuid узлов — допущение; удаление папки неотличимо от потери видимости | без `SIGNAL_URL_FORMATS` все ссылки «не сверялась»; без `SIGNAL_UI_FOLDER_URL` нет «Подтвердить»; без `SIGNAL_UI_FILE_URL` нет ссылок на файлы |
+| G2 | формат ссылок браузера SIGNAL DOCS известен (папка `…/projects/{projectId}/folders/{folderId}`, файл `…/folders/{folderId}/items/{itemId}`, см. «Включение: порядок»); глобальность uuid узлов — допущение; удаление папки неотличимо от потери видимости | без `SIGNAL_URL_FORMATS` все ссылки «не сверялась»; без `SIGNAL_UI_FOLDER_URL` нет «Подтвердить»; без `SIGNAL_UI_FILE_URL` нет ссылок на файлы |
 | G3 | время полного обхода файлов и надёжность выборки по `modifiedFrom` (в MVP не вызывается); нагрузка адресных запросов удалённых | `SIGNAL_DAY_MODE=known` — запасной режим; `SIGNAL_DELETED_LOOKUP_LIMIT` |
 | G4 | применение миграции к целевой базе (стенд, `--dry-run`, откат, окно без правок договоров) | по `migration/yandex/README.md`, с согласованием сессий |
 | G5 | какие объекты назначить корням; структура многообъектных проектов; выборка имён папок для правила В-2; доля ссылок на корень или контейнер, ДС вне папки ДП, ссылки с неразрывным пробелом или переводом строки в конце, два ДП на одной папке | решает администратор; корень без объекта закрыт для сотрудников; правило В-2 временное |

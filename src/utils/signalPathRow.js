@@ -43,7 +43,8 @@ export function rowState(data, { canEdit = false } = {}) {
   if (!link) {
     if (canEdit && data.state === 'suggested' && open[0]) {
       const path = String(open[0].path || '').trim()
-      return { tone: 'info', text: path ? `предложена папка ${path}` : 'предложена папка', why: '' }
+      const text = open[0].kind === 'item' ? 'предложен файл' : 'предложена папка'
+      return { tone: 'info', text: path ? `${text} ${path}` : text, why: '' }
     }
     return null
   }

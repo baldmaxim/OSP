@@ -27,6 +27,7 @@ import { dbUnavailable } from './db.js'
 
 export const SIGNAL_JOBS_FUNCTIONS = Object.freeze([
   'signal_queue_claim', 'signal_queue_release', 'signal_match_load', 'signal_match_nodes', 'signal_state_write', 'signal_enqueue_missed',
+  'signal_match_file_nodes', 'signal_enqueue_document_targets',
 ])
 export const SIGNAL_JOBS_DEFAULTS = Object.freeze({
   jobsTickMs: 15_000,
@@ -61,7 +62,7 @@ class GenerationDrift extends Error {
 
 // Служебные функции базы (вход сопоставления и запись результата). Единственная точка вызова этих функций — этот файл и
 // маршрут confirm/reject/unlink через jobs.store.
-export function createSignalStore(db) {
+export function createSignalStore(db, documentTargets = () => false) {
   const call = (mode, name, args, opts) => {
     if (!SIGNAL_JOBS_FUNCTIONS.includes(name)) throw new Error(`signal: функция ${name} не из набора очереди`)
     const marks = args.map((a, i) => `$${i + 1}::${a.type}`).join(', ')
@@ -74,7 +75,7 @@ export function createSignalStore(db) {
     // → { generation, objects, contracts }
     load: (ids) => call('read', 'signal_match_load', [a(ids, 'uuid[]')]),
     // sel = { nodeIds, numberKeys, objectIds, terms, under } → { generation, truncated, nodes }
-    nodes: (sel, limit) => call('read', 'signal_match_nodes', [
+    nodes: (sel, limit) => call('read', documentTargets() ? 'signal_match_file_nodes' : 'signal_match_nodes', [
       a(sel.nodeIds || [], 'uuid[]'), a(sel.numberKeys || [], 'text[]'), a(sel.objectIds || [], 'uuid[]'), a(sel.terms || [], 'text[]'),
       a(sel.under || [], 'uuid[]'), a(limit, 'int'),
     ]),
@@ -82,6 +83,7 @@ export function createSignalStore(db) {
     write: (lease, items) => call('write', 'signal_state_write', [a(lease ?? null, 'uuid'), a(JSON.stringify(items), 'jsonb')]),
     // С-16 → число поставленных в очередь договоров (правка новее состояния, строки очереди нет).
     enqueueMissed: () => call('write', 'signal_enqueue_missed', []),
+    enqueueDocumentTargets: () => call('write', 'signal_enqueue_document_targets', []),
   })
 }
 
@@ -130,12 +132,12 @@ function createYielder(sliceMs) {
   }
 }
 
-export function createSignalJobs({ db, log = silent, isReadOnly = () => false, isActive = () => true, config = {}, now = Date.now }) {
+export function createSignalJobs({ db, log = silent, isReadOnly = () => false, isActive = () => true, documentTargets = () => false, config = {}, now = Date.now }) {
   if (!db) throw new Error('signalJobs: нужна db')
   const o = { ...SIGNAL_JOBS_DEFAULTS }
   for (const key of Object.keys(SIGNAL_JOBS_DEFAULTS)) if (config?.[key] !== undefined && config[key] !== null) o[key] = config[key]
   const formats = Array.isArray(config?.urlFormats) ? config.urlFormats : []
-  const store = createSignalStore(db)
+  const store = createSignalStore(db, documentTargets)
 
   let timer = null
   let first = null
@@ -144,13 +146,14 @@ export function createSignalJobs({ db, log = silent, isReadOnly = () => false, i
 
   // Один проход: загрузка → узлы → сопоставление. Без записи. → { generation, results, nodes } (results — по договорам загрузки)
   async function compute(ids) {
+    const useDocumentTargets = documentTargets()
     const loaded = await store.load(ids)
     const contracts = Array.isArray(loaded?.contracts) ? loaded.contracts : []
     const objects = Array.isArray(loaded?.objects) ? loaded.objects : []
     const pause = createYielder(o.sliceMs)
     const entries = []
     for (const contract of contracts) {
-      entries.push({ contract, q: nodeQueryFor(contract, { formats }) })
+      entries.push({ contract, q: nodeQueryFor(contract, { formats, documentTargets: useDocumentTargets }) })
       await pause()
     }
     const known = new Map() // nodeId → узел (все полученные, для путей в ответе)
@@ -202,11 +205,12 @@ export function createSignalJobs({ db, log = silent, isReadOnly = () => false, i
       }
       for (const n of searched.get(e.contract.id) || []) if (!seen.has(n.nodeId)) { seen.add(n.nodeId); nodes.push(n) }
       // «verified:confirmed» (решение человека) сохраняет сам сопоставитель: ему нужен state.confirmedBy из входа.
-      const r = matchContract({ ...e.contract, nodes, objects }, { formats, generation })
+      const r = matchContract({ ...e.contract, nodes, objects }, { formats, generation, documentTargets: useDocumentTargets, fileLinks: Boolean(config.uiFileUrl) })
       // Пользователю — путь от границы объекта (К-1, С-21); полный путь узла в ответы не попадает.
       const pathOf = (id) => { const n = known.get(id); return n ? (n.objectPath ?? n.path ?? null) : null }
       results.push({
         id: e.contract.id, revision: e.contract.revision ?? null, state: r.state, reason: r.reason, nodeId: r.nodeId, path: r.nodeId ? pathOf(r.nodeId) : null,
+        ...(useDocumentTargets ? { kind: known.get(r.nodeId || r.candidates[0]?.nodeId)?.kind ?? null } : {}),
         candidates: r.candidates.map((c) => ({ ...c, path: pathOf(c.nodeId) })), fingerprint: r.fingerprint, ctxKey: r.ctxKey,
         // Как их видел расчёт: база пропускает запись, если решение человека (Отвязать / Подтвердить) опередило её (С-15, С-24).
         stateVersion: Number(e.contract.stateVersion ?? 0), signalLink: e.contract.signalLink ?? null,
@@ -335,6 +339,7 @@ export function createSignalJobs({ db, log = silent, isReadOnly = () => false, i
 
   // С-16: правка договора новее состояния, а строки очереди нет (триггер не отработал) — договор ставится в очередь. Не бросает.
   let missedAt = null
+  let documentRecheckQueued = false
   async function enqueueMissed() {
     const at = now()
     if (missedAt !== null && at - missedAt < o.enqueueMissedMs) return 0
@@ -362,6 +367,10 @@ export function createSignalJobs({ db, log = silent, isReadOnly = () => false, i
       let error
       const report = (extra = {}) => ({ portions, contracts, ...(failed ? { failed } : {}), ...(error ? { error } : {}), ...extra })
       try {
+        if (documentTargets() && !documentRecheckQueued) {
+          await store.enqueueDocumentTargets()
+          documentRecheckQueued = true
+        }
         const missed = await enqueueMissed()
         while (portions < o.maxPortions && now() - started < o.tickBudgetMs && !stopping) {
           if (isReadOnly() || !isActive()) break
@@ -425,10 +434,12 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
   let stopped = false
   let retry = false // последняя проверка не получила ответа базы
   let why = 'db_error' // причина выключенного состояния: no_schema — схемы нет; db_error — проверить не удалось
+  let documentTargets = false
 
   // data_at — дата данных (наименьший last_ok_at включённых готовых корней); схема без таблицы корней сюда не доходит.
   const readMeta = () => db.read(null, async (tx) => (await tx.query(
     `select schema_version, generation::text as generation, published_at,
+            to_regprocedure('osp_private.signal_targets(uuid,text,uuid,text,integer)') is not null as document_targets,
             (select min(s.last_ok_at) from osp_private.signal_sources s where s.enabled and s.ready) as data_at
        from osp_private.signal_meta where id = 1`)).rows[0] ?? null)
 
@@ -450,6 +461,7 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
       try {
         const row = await readMeta()
         retry = false
+        documentTargets = row?.document_targets === true
         set(Boolean(row) && Number(row.schema_version) === SIGNAL_SCHEMA_VERSION, 'no_schema')
         return active
       } catch (err) {
@@ -480,6 +492,7 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
 
   return {
     active: () => active,
+    documentTargets: () => active && documentTargets,
     checked: () => checked,
     reason: () => (active ? null : why),
     refresh,

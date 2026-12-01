@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import {
   CANDIDATE_FLAG_TEXT, CANDIDATE_REASON_TEXT, REASON_TEXT, REVIEW_STATES, SIGNAL_STATES, STATE_LABEL, STATE_SHORT, WARN_STATES, candidateFlagText,
   attemptKeys, candidateReasonText, hasBuildingWarning, hasSoftWarning, isCurrentConfirmable, isSoftReason, softWarningText, markFromMatch, markLook, markTitle, matchNotice, pendingMark,
-  reasonText, signalReviewIds, staleNotice, stateLabel, suggestsAlias, summarizeMatch, summaryLine, summaryTitle,
+  reasonText, signalReviewIds, staleNotice, stateLabel, summarizeMatch, summaryLine, summaryTitle,
 } from '../../src/utils/signalReview.js'
 import { ruDateTime } from '../../src/utils/signalPathRow.js'
 import { MATCH_FLAGS, MATCH_REASONS, REASONS, STATES, STATE_REASONS } from '../../server/osp-api/src/lib/signalMatch.js'
@@ -90,11 +90,7 @@ describe('значок и подписи', () => {
     assert.equal(reasonText('none'), 'ссылки нет')
   })
 
-  it('синоним предлагается, когда в причинах кандидата нет object_name; предупреждение корпуса (В-11) не запрещает подтверждение', () => {
-    assert.equal(suggestsAlias({ reasons: ['number', 'features'] }), true)
-    assert.equal(suggestsAlias({ reasons: [] }), true)
-    assert.equal(suggestsAlias({ reasons: ['number', 'object_name'] }), false)
-    assert.equal(suggestsAlias(null), false)
+  it('мягкие предупреждения корпуса и вида документа допускают подтверждение', () => {
     assert.equal(hasBuildingWarning({ flags: ['similar', 'building_mismatch'] }), true)
     assert.equal(hasBuildingWarning({ flags: ['similar'] }), false)
     assert.equal(hasBuildingWarning({}), false)
@@ -157,7 +153,7 @@ const SPEC_STATE_REASONS = {
   verified: ['existing_url', 'confirmed'],
   accepted: ['number_not_found'],
   unverified: ['unsupported_url', 'unavailable', 'no_snapshot', 'not_observed', 'no_object', 'pending'],
-  attention: ['not_visible', 'file_not_visible', 'building_mismatch', 'kind_mismatch'],
+  attention: ['not_visible', 'file_not_visible', 'building_mismatch', 'kind_mismatch', 'choose_document'],
   missing: ['deleted'],
   conflict: ['number_mismatch', 'object_mismatch', 'ambiguous', 'foreign_dp', 'ds_mismatch', 'foreign_party'],
 }

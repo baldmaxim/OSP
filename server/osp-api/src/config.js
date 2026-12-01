@@ -232,6 +232,7 @@ const SIGNAL_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-
 // обязан разбираться тем же списком SIGNAL_URL_FORMATS, иначе подтверждённая человеком ссылка не распознается сверкой.
 const PROBE_PROJECT = '00000000-0000-4000-8000-0000000000a1'
 const PROBE_NODE = '00000000-0000-4000-8000-0000000000b2'
+const PROBE_FOLDER = '00000000-0000-4000-8000-0000000000c3' // папка файла — для шаблона файла с {folderId}
 
 // Не задано (или негодно при выключенной сверке) — undefined: значение по умолчанию подставляет сам модуль (клиент, обход, очередь).
 function signalInt(raw, min, max, name, strict) {
@@ -302,11 +303,13 @@ export function parseSignal(env, { strict = false } = {}) {
     if (!value) continue
     const t = validateUrlTemplate(value)
     if (!t.ok || t.kind !== kind) {
-      fail(name, `нужен шаблон адреса ${kind === 'folder' ? 'папки' : 'файла'} с {projectId} и ${kind === 'folder' ? '{folderId}' : '{itemId}'} (https, без порта и учётки)`)
+      fail(name, kind === 'folder'
+        ? 'нужен шаблон адреса папки с {projectId} и {folderId} (https, без порта и учётки)'
+        : 'нужен шаблон адреса файла с {projectId} и {itemId}, при необходимости и {folderId} — папкой файла (https, без порта и учётки)')
       continue
     }
     // С-49: ссылку, собранную по этому шаблону, должен разбирать SIGNAL_URL_FORMATS (тот же узел, тот же вид).
-    const built = buildSignalUrl(value, { projectId: PROBE_PROJECT, nodeId: PROBE_NODE, kind })
+    const built = buildSignalUrl(value, { projectId: PROBE_PROJECT, nodeId: PROBE_NODE, kind, folderId: PROBE_FOLDER })
     const back = built ? parseSignalUrl(built, formats.formats) : null
     if (!back?.ok || back.kind !== kind || back.projectId !== PROBE_PROJECT || back.nodeId !== PROBE_NODE) {
       fail(name, 'адрес по этому шаблону не разбирается списком SIGNAL_URL_FORMATS — добавьте тот же шаблон в SIGNAL_URL_FORMATS')
