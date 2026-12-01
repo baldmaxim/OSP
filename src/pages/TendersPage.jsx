@@ -67,7 +67,11 @@ import {
   IconObject, IconTag, IconUser, IconColumns, IconColumnsWide,
   IconJoint, IconOther, IconFolderTree, IconDocsStack, IconSearch,
 } from '../components/icons/ToolbarIcons'
-import { departmentConfig, objectDeptBadge, tenderObjectName, isConstructionTender } from '../utils/tenderDepartments'
+import { TENDER_DEPARTMENTS, departmentConfig, objectDeptBadge, tenderObjectName, isConstructionTender } from '../utils/tenderDepartments'
+import {
+  canMoveTender, departmentShort, moveNotes, moveProblem, objectsForDepartment, rowInRegistry, statusInDepartment, tenderDepartmentKey,
+} from '../utils/tenderMove'
+import { moveMaterialsWithParent } from '../services/tenderMove'
 import { mainTenderStatuses, initialMainTenderStatus, shownMainTenderStatus, isClosedMainStatus, RESTART_STATUS } from '../utils/tenderStatuses'
 import {
   RESTART_LINK_FIELD, buildRestartIndex, hasRestartLink, restartLinkDescription, restartSourceCandidates, restartSourceLabel,
@@ -465,24 +469,47 @@ ${ATTACHMENT_BLOCK}
     ? IconPackage
     : { construction: IconHardHat, warranty: IconShieldCheck, joint: IconJoint, other: IconOther }[dept.key]
   const headerTone = isMaterialsView ? 'sand' : dept.tone
+
+  // Перенос тендера в другой раздел (utils/tenderMove.js): администратор в форме правки основного тендера выбирает
+  // раздел. Пока выбран другой раздел, поле объекта и статусы формы — по правилам раздела назначения, а объекты для
+  // них — все объекты реестра (moveObjects; список страницы отобран по статусу объектов своего раздела).
+  const [deptDraft, setDeptDraft] = useState(null)
+  const [moveObjects, setMoveObjects] = useState(null)
+  const [moveObjectsError, setMoveObjectsError] = useState('')
+  const canMoveEditing = isAdmin && !isMaterialsView && canMoveTender(editingTender)
+  const moveFrom = tenderDepartmentKey(editingTender)
+  const moveTarget = canMoveEditing && deptDraft && deptDraft !== moveFrom ? deptDraft : null
+  const formDept = moveTarget ? departmentConfig(moveTarget) : dept
+  const formObjects = moveTarget ? objectsForDepartment(moveObjects || [], moveTarget) : objects
+  // Объект тендера не подходит разделу назначения (ОС ↔ ГО) — список показывает «Выберите объект», а под ним причина.
+  const moveObjectDropped = !!moveTarget && !!moveObjects && !!formData.object_id
+    && !formObjects.some(o => o.id === formData.object_id)
+  const moveObjectDroppedName = moveObjectDropped
+    ? ((moveObjects || []).find(o => o.id === formData.object_id)?.name || editingTender?.objects?.name || '—')
+    : ''
+
   // Объект обязателен везде, кроме «прочего»: там встречаются общехозяйственные
   // закупки, не привязанные к стройплощадке.
-  const objectRequired = isMaterialsView ? true : dept.requireObject
+  const objectRequired = isMaterialsView ? true : formDept.requireObject
   // Смешанный список объектов показываем с бейджем отдела — иначе одноимённые
   // объекты ОС и ГО в одном списке не различить.
   const showObjectDeptBadge = !isMaterialsView && dept.objectStatus === null
+  const formObjectDeptBadge = !isMaterialsView && formDept.objectStatus === null
   // «Прочее»: наименование объекта можно вписать руками, минуя реестр объектов.
-  const allowCustomObject = !isMaterialsView && !!dept.allowCustomObject
+  const allowCustomObject = !isMaterialsView && !!formDept.allowCustomObject
   // Введённое имя, совпавшее с объектом реестра (без учёта регистра и пробелов):
   // тогда тендер привязывается к объекту, а не хранит текст.
   const matchedObjectByName = (() => {
     const q = objectNameInput.trim().toLowerCase()
     if (!q) return null
-    return objects.find(o => (o.name || '').trim().toLowerCase() === q) || null
+    return formObjects.find(o => (o.name || '').trim().toLowerCase() === q) || null
   })()
 
   // У основного строительства «Заявки на тендер» нет: новый тендер — сразу «Подготовка ВОР».
   const statusOptions = mainTenderStatuses(department)
+  // Статусы в форме правки: при переносе — раздела назначения («Заявка на тендер» в ОС становится «Подготовкой ВОР»).
+  const formStatusOptions = moveTarget ? mainTenderStatuses(moveTarget) : statusOptions
+  const formStatusValue = moveTarget ? statusInDepartment(formData.status, moveTarget) : formData.status
   // Отдельный набор статусов для тендеров на материалы — не пересекается со статусами основного тендера.
   // «Не требуется» — финальный статус (материалы закупать не требуется), считается как завершённый.
   const materialsStatusOptions = ['Не начат', 'В работе', 'Завершён', 'Не требуется']
@@ -525,6 +552,22 @@ ${ATTACHMENT_BLOCK}
   const { connected: liveTenders } = useRealtimeTable({
     table: 'tenders',
     onUpdate: (newRow, oldRow) => {
+      // Тендер перенесли в другой раздел (utils/tenderMove.js): из этого реестра он уходит, в реестр раздела
+      // назначения — приходит перезапросом со связями. Старая строка события бывает неполной — судим по новой.
+      if (newRow && 'department' in newRow) {
+        const belongs = rowInRegistry(newRow, { tenderType, department: dept.key })
+          && (scopedObjectIds.length === 0 || scopedObjectIds.includes(newRow.object_id))
+        const known = tenderIdsRef.current.includes(newRow.id)
+        if (known && !belongs) {
+          tenderIdsRef.current = tenderIdsRef.current.filter(id => id !== newRow.id)
+          setTenders(prev => prev.filter(t => t.id !== newRow.id))
+          return
+        }
+        if (!known && belongs) {
+          fetchTenders()
+          return
+        }
+      }
       const patch = changedScalarFields(newRow, oldRow)
       if (Object.keys(patch).length === 0) return
       if ('status' in patch && !isMaterialsView) patch.status = shownMainTenderStatus(patch.status, newRow.department)
@@ -1779,6 +1822,40 @@ ${ATTACHMENT_BLOCK}
     setFormData((prev) => ({ ...prev, [name]: value }))
   }
 
+  // Все объекты реестра — для поля объекта при переносе в другой раздел; один раз за открытие страницы.
+  useEffect(() => {
+    if (!moveTarget || moveObjects) return undefined
+    let alive = true
+    setMoveObjectsError('')
+    fetchAllRows((from, to) => db
+      .from('objects')
+      .select('id, name, status')
+      .order('name', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to))
+      .then((rows) => { if (alive) setMoveObjects(rows) })
+      .catch((err) => { if (alive) setMoveObjectsError(describeSupabaseError(err)) })
+    return () => { alive = false }
+  }, [moveTarget, moveObjects])
+
+  // Смена раздела в форме. Поле объекта у «прочего» — вписанное название, у остальных — список: переносим выбранное
+  // между ними, чтобы объект не терялся при переключении. Подходит ли объект разделу, проверяет moveProblem при сохранении.
+  const handleMoveDeptChange = (next) => {
+    const willCustom = !!departmentConfig(next).allowCustomObject
+    const nameOf = (id) => ((moveObjects || []).find(o => o.id === id) || objects.find(o => o.id === id)
+      || (editingTender?.object_id === id ? editingTender.objects : null))?.name || ''
+    const norm = (v) => (v || '').trim().toLowerCase()
+    if (allowCustomObject && !willCustom) {
+      // Вписанное название → объект реестра. Не совпало (или объекты ещё грузятся), но это имя прежнего объекта — он и остаётся.
+      const keep = !!formData.object_id && norm(nameOf(formData.object_id)) === norm(objectNameInput)
+      setFormData((prev) => ({ ...prev, object_id: matchedObjectByName?.id || (keep ? prev.object_id : '') }))
+    } else if (!allowCustomObject && willCustom && formData.object_id) {
+      const name = nameOf(formData.object_id)
+      if (name) setObjectNameInput(name)
+    }
+    setDeptDraft(next)
+  }
+
   // Ответственный за план затрат в форме нового основного тендера ОС: экономист ОСП объекта подставляется сам.
   // Список экономистов читается при каждом открытии формы — назначения могли смениться.
   const costPlanAutofill = showModal && !editingTender && !materialsParentTender && !isMaterialsView
@@ -1841,8 +1918,24 @@ ${ATTACHMENT_BLOCK}
     return { object_id: null, custom_object_name: name }
   }
 
+  // Повторное нажатие «Сохранить» / «Добавить», пока идёт запись, не повторяет её: иначе двойной щелчок создавал два
+  // тендера, а перенос в ОС — два тендера на материалы.
+  const submittingRef = useRef(false)
+  const [submitting, setSubmitting] = useState(false)
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (submittingRef.current) return
+    submittingRef.current = true
+    setSubmitting(true)
+    try {
+      await submitTender()
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
+  }
+
+  const submitTender = async () => {
     // «Завершен», выбранный в форме у тендера ОС, — не запись статуса, а окно завершения: победитель и понятийное соглашение.
     // Остальное из формы сохраняется, статус остаётся прежним, пока окно не завершит тендер.
     const completeInModal = !isMaterialsView && !!editingTender && formData.status === COMPLETED_STATUS
@@ -1855,11 +1948,32 @@ ${ATTACHMENT_BLOCK}
       alert('Выберите тендер, который перезапускается, или снимите галочку «Перезапуск тендера»')
       return
     }
+    // Перенос в другой раздел: объект и статус — по правилам раздела назначения (utils/tenderMove.js).
+    if (editingTender && moveTarget) {
+      const custom = resolveCustomObject()
+      const problem = moveProblem({
+        to: moveTarget,
+        objectId: custom ? custom.object_id : (formData.object_id || null),
+        objects: moveObjects,
+        fromStatus: editingTender.status,
+        toStatus: formStatusValue,
+      })
+      if (problem) {
+        alert(problem)
+        return
+      }
+    }
     try {
       if (editingTender) {
         // Update existing tender — отправляем все поля
         const updatePayload = { ...normalizePayload(formData), ...(resolveCustomObject() || {}) }
         if (completeInModal) updatePayload.status = editingTender.status
+        if (moveTarget) {
+          updatePayload.department = moveTarget
+          updatePayload.status = formStatusValue
+          // Вписанное название объекта бывает только у «прочего».
+          if (!formDept.allowCustomObject) updatePayload.custom_object_name = null
+        }
         // Статус ушёл из «Перезапуска» — ссылка на новый тендер снимается.
         if (editingTender[RESTART_LINK_FIELD] && updatePayload.status !== RESTART_STATUS) updatePayload[RESTART_LINK_FIELD] = null
         const { error } = await db
@@ -1910,11 +2024,19 @@ ${ATTACHMENT_BLOCK}
           }
         }
         // Если статус изменился через форму — отдельно
-        if (!completeInModal && (editingTender.status || null) !== (formData.status || null)) {
+        if (!completeInModal && (editingTender.status || null) !== (updatePayload.status || null)) {
           await logTenderEvent(editingTender.id, 'status_changed', {
             oldValue: editingTender.status || null,
-            newValue: formData.status,
-            description: `Статус: ${editingTender.status || '—'} → ${formData.status}`
+            newValue: updatePayload.status,
+            description: `Статус: ${editingTender.status || '—'} → ${updatePayload.status}`
+          })
+        }
+        if (moveTarget) {
+          await logTenderEvent(editingTender.id, 'field_updated', {
+            fieldName: 'department',
+            oldValue: moveFrom,
+            newValue: moveTarget,
+            description: `Раздел: ${departmentShort(moveFrom)} → ${departmentShort(moveTarget)}`,
           })
         }
 
@@ -1982,7 +2104,9 @@ ${ATTACHMENT_BLOCK}
           //    подхватываем «осиротевшие» тендеры на материалы того же объекта
           //    (parent_tender_id IS NULL) — обновляем описание и проставляем связь,
           //    чтобы дальше работал быстрый путь.
-          if (syncedCount === 0 && editingTender.object_id) {
+          //    Не при переносе в другой раздел: подхваченные «сироты» объекта (их может быть несколько) уехали бы
+          //    следом за тендером и пропали из «Тендеров на материалы».
+          if (syncedCount === 0 && editingTender.object_id && !moveTarget) {
             const { data: adopted, error: adoptErr } = await db
               .from('tenders')
               .update({ work_description: newDesc, parent_tender_id: editingTender.id })
@@ -2002,6 +2126,37 @@ ${ATTACHMENT_BLOCK}
               '(нет тендера на материалы с parent_tender_id этого тендера и нет несвязанного ' +
               'тендера на материалы для объекта).')
           }
+        }
+
+        // Перенос: тендер на материалы — следом за основным (после синхронизации описания: она может привязать
+        // «осиротевший» тендер на материалы объекта, и тогда переедет он, а не будет создан второй).
+        if (moveTarget) {
+          let materialsNote = ''
+          try {
+            const { moved, created } = await moveMaterialsWithParent({ ...editingTender, ...updatePayload }, moveTarget)
+            for (const kid of moved) {
+              if (tenderDepartmentKey(kid) === moveTarget) continue
+              await logTenderEvent(kid.id, 'field_updated', {
+                fieldName: 'department',
+                oldValue: tenderDepartmentKey(kid),
+                newValue: moveTarget,
+                description: `Раздел: ${departmentShort(tenderDepartmentKey(kid))} → ${departmentShort(moveTarget)} (вместе с основным тендером)`,
+              })
+            }
+            if (created?.id) {
+              await logTenderEvent(created.id, 'created', {
+                newValue: { parent_tender_id: editingTender.id, department: moveTarget },
+                description: 'Тендер на материалы создан при переносе основного тендера в основное строительство',
+              })
+              materialsNote = ' Создан тендер на материалы.'
+            } else if (moved.length > 0) {
+              materialsNote = ' Тендер на материалы перенесён вместе с ним.'
+            }
+          } catch (mtErr) {
+            console.error('Тендер на материалы не перенесён:', describeSupabaseError(mtErr))
+            materialsNote = ` Тендер на материалы остался в прежнем разделе: ${describeSupabaseError(mtErr)}.`
+          }
+          alert(`Тендер № ${editingTender.public_tender_number ?? '—'} перенесён в раздел «${formDept.label}».${materialsNote}`)
         }
       } else {
         // Insert new tender — только минимальный набор для заявки от руководителя строительства.
@@ -2202,6 +2357,7 @@ ${ATTACHMENT_BLOCK}
 
   const handleEditTender = (tender) => {
     setEditingTender(tender)
+    setDeptDraft(tenderDepartmentKey(tender))
     setVorStoDraft(tender.vor_sto_user_id || '')
     if (stoEmployees.length === 0) {
       fetchStoEmployees()
@@ -5158,6 +5314,28 @@ ${ATTACHMENT_BLOCK}
                   </div>
                 )}
 
+                {/* Раздел тендера — правит только администратор (utils/tenderMove.js); номер при переносе не меняется. */}
+                {canMoveEditing && (
+                  <div className="form-group full-width">
+                    <label htmlFor="tender-move-dept">Раздел</label>
+                    <select
+                      id="tender-move-dept"
+                      name="department"
+                      value={deptDraft || moveFrom}
+                      onChange={(e) => handleMoveDeptChange(e.target.value)}
+                    >
+                      {TENDER_DEPARTMENTS.map(d => (
+                        <option key={d.key} value={d.key}>{d.label}</option>
+                      ))}
+                    </select>
+                    {moveNotes({ from: moveFrom, to: moveTarget, hasMaterials: !!editingTender?.materials_tender }).map(note => (
+                      <small key={note} className="tender-move-note" style={{ color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>
+                        {note}
+                      </small>
+                    ))}
+                  </div>
+                )}
+
                 <div className="form-group full-width">
                   <label>Наименование объекта {objectRequired ? '*' : ''}</label>
                   {allowCustomObject && !materialsParentTender ? (
@@ -5176,7 +5354,7 @@ ${ATTACHMENT_BLOCK}
                         autoComplete="off"
                       />
                       <datalist id="tender-object-names">
-                        {objects.map(obj => <option key={obj.id} value={obj.name} />)}
+                        {formObjects.map(obj => <option key={obj.id} value={obj.name} />)}
                       </datalist>
                       <small style={{ color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>
                         {matchedObjectByName
@@ -5190,25 +5368,35 @@ ${ATTACHMENT_BLOCK}
                     <>
                       <select
                         name="object_id"
-                        value={formData.object_id}
+                        value={moveObjectDropped ? '' : formData.object_id}
                         onChange={handleInputChange}
                         required={objectRequired}
-                        disabled={!!materialsParentTender}
+                        disabled={!!materialsParentTender || (!!moveTarget && !moveObjects)}
                       >
                         <option value="">{objectRequired ? 'Выберите объект' : 'Без привязки к объекту'}</option>
                         {(materialsParentTender && !objects.some(o => o.id === materialsParentTender.object_id)
                           ? [{ id: materialsParentTender.object_id, name: materialsParentTender.objects?.name || '—' }, ...objects]
-                          : objects
+                          : formObjects
                         ).map((obj) => (
                           <option key={obj.id} value={obj.id}>
                             {/* В смешанном списке (совместные / прочее) объекты ОС и ГО
                                 бывают одноимёнными — помечаем отделом. */}
-                            {showObjectDeptBadge && objectDeptBadge(obj.status)
+                            {formObjectDeptBadge && objectDeptBadge(obj.status)
                               ? `${obj.name} · ${objectDeptBadge(obj.status)}`
                               : obj.name}
                           </option>
                         ))}
                       </select>
+                      {moveTarget && !moveObjects && (
+                        <small style={{ color: moveObjectsError ? 'var(--danger-color)' : 'var(--text-tertiary)', fontSize: '0.75rem' }}>
+                          {moveObjectsError ? `Объекты не загрузились: ${moveObjectsError}` : 'Загружаю объекты реестра…'}
+                        </small>
+                      )}
+                      {moveObjectDropped && (
+                        <small style={{ color: 'var(--danger-color)', fontSize: '0.75rem' }}>
+                          {`Объект «${moveObjectDroppedName}» не относится к разделу «${formDept.label}» — выберите объект этого раздела`}
+                        </small>
+                      )}
                       {materialsParentTender && (
                         <small style={{ color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>
                           Объект унаследован от родительского тендера на работы
@@ -5240,11 +5428,11 @@ ${ATTACHMENT_BLOCK}
                     <label>Статус *</label>
                     <select
                       name="status"
-                      value={formData.status}
+                      value={formStatusValue}
                       onChange={handleInputChange}
                       required
                     >
-                      {statusOptions.map((status) => (
+                      {formStatusOptions.map((status) => (
                         <option key={status} value={status}>
                           {status}
                         </option>
@@ -5555,7 +5743,7 @@ ${ATTACHMENT_BLOCK}
                     Письмо подрядчикам
                   </button>
                 )}
-                <button type="submit" className="btn-primary">
+                <button type="submit" className="btn-primary" disabled={submitting}>
                   {editingTender ? 'Сохранить' : 'Добавить'}
                 </button>
               </div>
