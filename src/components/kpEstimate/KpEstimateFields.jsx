@@ -96,6 +96,13 @@ export function SearchSelect({ value, options, onPick, placeholder, label, disab
 export function TenderContractorFields({ draft, setDraft, pickers, disabled }) {
   const winners = tenderWinners(pickers, draft.tender_id)
   const winnerIds = new Set(winners.map((c) => c.id))
+  // Тендер выбрали раньше, чем дочитались победители (справочники грузятся при открытии окна): единственный победитель
+  // встаёт подрядчиком, как только справочник пришёл, — если подрядчика ещё не выбрали руками.
+  useEffect(() => {
+    if (!draft.tender_id || draft.counterparty_name) return
+    const w = tenderWinners(pickers, draft.tender_id)
+    if (w.length === 1) setDraft((d) => (d.tender_id === draft.tender_id && !d.counterparty_name ? { ...d, counterparty_id: w[0].id, counterparty_name: w[0].name, autoCp: true } : d))
+  }, [pickers, draft.tender_id]) // eslint-disable-line react-hooks/exhaustive-deps
   const tenderOptions = useMemo(() => (pickers?.tenders || []).map((t) => ({ id: t.id, label: tenderOptionLabel(t), value: tenderLabel(t), tender: t })), [pickers])
   const cpOptions = useMemo(() => {
     const list = (pickers?.counterparties || []).map((c) => ({

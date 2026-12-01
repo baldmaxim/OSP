@@ -1,29 +1,34 @@
 // Таблица сметы КП / ПЗ: только видимые строки (VirtualTableBody), шапка, флажок и код закреплены слева.
-//   • наименование — одной строкой и целиком (13.11.2026, просьба пользователя): ширина столбца — по самому длинному
-//     видимому наименованию; столбцы после него закреплены справа, поэтому длинное наименование уходит под них, а не
-//     уводит числа за край. Не уместилось — при наведении наименование показывается целиком одной строкой поверх чисел
-//     (подсказка не ловит мышь, ничему не мешает); ещё — прокрутка таблицы вбок (Shift + колесо). Узкое окно — без закрепления;
+//   • наименование (27.11.2026, просьба пользователя: «исправь невмещающиеся полностью наименования — можно небольшой
+//     перенос строк, но так, чтобы было удобно читать»; до этого с 13.11 — одной строкой без переносов): столбец занимает
+//     всё место между кодом и числами, текст переносится по словам до четырёх строк; длиннее — обрезается многоточием и
+//     показывается целиком при наведении (подсказка поверх, мышь не ловит) и в окне строки. Числа закреплены справа;
+//     узкое окно — без закрепления, таблица прокручивается вбок;
+//   • разделы, группы и укрупнённые позиции отличаются от позиций (27.11.2026: «более чёткое визуальное разделение
+//     заголовков и позиций»): своя заливка и полужирное начертание, у раздела — полоса слева и граница снизу;
 //   • нажатие по строке открывает окно строки; флажок слева (Shift — диапазон) выделяет строки, у группы — со всем её
 //     составом; «Ячейки» — протянуть мышью прямоугольник ячеек для заливки;
-//   • нажатие по «Актуальному» или «Примечанию» (с правом правки) — правка прямо в ячейке (Enter — сохранить, Esc — отмена).
+//   • нажатие по «Актуальному» или «Примечанию» (с правом правки) — правка прямо в ячейке (Enter — сохранить, Esc — отмена);
+//   • режим «Цены» (администратор, 27.11.2026): свои столбцы (columns.PRICE_MODE_COLUMNS) — цена позиции и сумма группы
+//     правятся в ячейке так же; пустое поле — вернуть цену файла.
+//   • прокрутка к строке (переход из истории, ↑ ↓ окна, сброс поиска) — по настоящим высотам строк (они разные из-за
+//     переносов); viewRef отдаёт Workspace положение строки на экране, чтобы после сброса отбора она осталась на месте.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import VirtualTableBody from '../VirtualTableBody'
-import { allocQty, allocationText, fmtMoney, fmtQty, hasVolume, isPosition, originalQty, parseQtyInput } from '../../utils/kpEstimate'
+import { allocQty, allocationText, fmtMoney, fmtQty, hasVolume, isPosition, originalQty, parseQtyInput, rowTotal, unitPrice } from '../../utils/kpEstimate'
+import { changePct, priceSourceText } from '../../utils/kpEstimatePrices'
 
 const SEL_W = 2.25
-const MIN_NAME_REM = 16
-const MIN_FREE_NAME_REM = 18
-
-// Ширина текста в пикселях (canvas): наименование меряется один раз на шрифт.
-let canvas = null
-function measure(text, font) {
-  canvas = canvas || document.createElement('canvas')
-  const ctx = canvas.getContext('2d')
-  ctx.font = font
-  return ctx.measureText(text).width
-}
-const WEIGHT = { section: 600, group: 500 }
+// Места под наименование между кодом и числами ≥ 22rem — числа закреплены справа, наименованию — всё это место. Меньше
+// (ноутбук с меню) — наименованию 26rem, правые столбцы уходят в прокрутку вбок: у «Алии» при 18rem в четыре строки не
+// умещалось 12 % наименований, при 26rem — меньше 1 %.
+const MIN_FREE_NAME_REM = 22
+const NARROW_NAME_REM = 26
+const HEAD_PX = 44
+// Отступ уровня — 0,55rem, не глубже четырёх уровней: у «Алии» до 8 уровней, и отступ 0,85rem на каждый съедал место
+// наименования; уровни глубже различаются начертанием строки (раздел, группа, позиция).
+const indentRem = (level) => Math.min(Math.max((level || 1) - 1, 0), 4) * 0.55
 
 function qtyCell(v, { sign = false } = {}) {
   if (v === null || v === undefined) return ''
@@ -31,9 +36,10 @@ function qtyCell(v, { sign = false } = {}) {
   return sign && v > 0 ? `+${s}` : s
 }
 
-// Что показать в ячейке. ctx: { state, sum, mark, allocs }.
+const pctText = (v) => (v === null || v === undefined ? '' : `${v > 0 ? '+' : ''}${v.toLocaleString('ru-RU', { maximumFractionDigits: 1 })}`)
+// Что показать в ячейке. ctx: { state, sum, mark, allocs, price }; price — действующая цена строки (kpEstimatePrices).
 function cellContent(col, row, ctx) {
-  const { state: s, sum, mark } = ctx
+  const { state: s, sum, mark, price } = ctx
   const pos = isPosition(row)
   const group = !!sum
   switch (col.key) {
@@ -81,10 +87,44 @@ function cellContent(col, row, ctx) {
       )
     }
     case 'note': return mark?.note ? <span className="kpe-note-text">{mark.note}</span> : ''
+    case 'current': {
+      const v = group ? sum.current : s?.current
+      if (v === null || v === undefined || (!v && !row.unit)) return ''
+      const base = group ? sum.total : (row.kp?.total ?? null)
+      const diff = base === null ? 0 : v - base
+      return <span className={Math.abs(diff) > 0.005 ? (diff > 0 ? 'kpe-up' : 'kpe-down') : ''} title={base !== null && Math.abs(diff) > 0.005 ? `Стоимость КП ${fmtMoney(base)}, разница ${diff > 0 ? '+' : ''}${fmtMoney(diff)}` : undefined}>{fmtMoney(v)}</span>
+    }
+    case 'base_unit':
+      return !group && pos && originalQty(row) ? fmtMoney(unitPrice(row)) : ''
+    case 'new_unit': {
+      if (group || !pos || !originalQty(row)) return ''
+      const base = unitPrice(row)
+      const v = price?.unit ?? base
+      const d = v - base
+      return <span className={Math.abs(d) > 0.005 ? (d > 0 ? 'kpe-up' : 'kpe-down') : 'kpe-muted'} title={Math.abs(d) > 0.005 ? `В файле ${fmtMoney(base)}` : 'Как в файле'}>{fmtMoney(v)}</span>
+    }
+    case 'new_total': {
+      const base = group ? sum.total : (pos ? rowTotal(row) : null)
+      if (base === null || (!base && !price?.total)) return ''
+      const v = price ? price.total : base
+      const d = v - base
+      return <span className={Math.abs(d) > 0.005 ? (d > 0 ? 'kpe-up' : 'kpe-down') : ''}>{fmtMoney(v)}</span>
+    }
+    case 'pct': {
+      if (!price?.changed) return ''
+      const base = group ? sum.total : rowTotal(row)
+      return <span className={price.total > base ? 'kpe-up' : 'kpe-down'}>{pctText(changePct(price.total, base))}</span>
+    }
+    case 'source': {
+      const t = priceSourceText(price)
+      const doc = price?.own?.doc_id ? ctx.docs?.get(price.own.doc_id) : null
+      return t ? <span className="kpe-muted" title={[doc && `Документ: ${doc.title}${doc.stage ? `, ${doc.stage}` : ''}`, price.own?.updated_by_name && `Изменил(а): ${price.own.updated_by_name}`].filter(Boolean).join('. ') || undefined}>{t}</span> : ''
+    }
     default: return ''
   }
 }
 
+const EDITOR_LABEL = { actual: 'Актуальный объём', price: 'Цена за единицу', group_total: 'Сумма' }
 function InlineEditor({ kind, initial, onCommit, onCancel }) {
   const [value, setValue] = useState(initial)
   const ref = useRef(null)
@@ -103,7 +143,7 @@ function InlineEditor({ kind, initial, onCommit, onCancel }) {
     )
   }
   return (
-    <input ref={ref} className="kpe-inline" value={value} inputMode="decimal" aria-label="Актуальный объём"
+    <input ref={ref} className="kpe-inline" value={value} inputMode="decimal" aria-label={EDITOR_LABEL[kind] || 'Число'}
       onChange={(e) => setValue(e.target.value)} onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === 'Escape') { e.preventDefault(); cancel() }
@@ -114,7 +154,7 @@ function InlineEditor({ kind, initial, onCommit, onCancel }) {
 
 const Row = memo(function Row({
   row, index, columns, place, ctx, level, collapsed, hasChildren, selected, active, highlighted, remote, cellSel, brush,
-  canEdit, editing, onToggle, onSelect, onOpen, onCellDown, onCellEnter, onStartEdit, onCommitEdit, onCancelEdit, onNameHover,
+  canEdit, priceEdit, editing, onToggle, onSelect, onOpen, onCellDown, onCellEnter, onStartEdit, onCommitEdit, onCancelEdit, onNameHover,
 }) {
   const mark = ctx.mark
   const rowFill = mark?.fill || null
@@ -143,7 +183,9 @@ const Row = memo(function Row({
         if (col.strong) tdCls.push('kpe-strong')
         if (fill) tdCls.push('has-cell-fill')
         if (inSel) tdCls.push('is-cell-sel')
-        const editable = canEdit && col.editable && (col.editable === 'note' || hasVolume(row))
+        const editable = col.editable === 'price' ? priceEdit && !hasChildren && isPosition(row) && !!originalQty(row)
+          : col.editable === 'group_total' ? priceEdit && (hasChildren || (isPosition(row) && !originalQty(row)))
+            : canEdit && col.editable && (col.editable === 'note' || hasVolume(row))
         if (editable) tdCls.push('is-editable')
         const style = p?.style ? { ...p.style } : {}
         if (fill) style['--kpe-cell-fill'] = fill
@@ -151,12 +193,13 @@ const Row = memo(function Row({
         if (isEditing) tdCls.push('is-editing')
         let content
         if (isEditing) {
-          const initial = col.editable === 'note' ? (mark?.note || '') : (mark?.actual_qty ?? '')
+          const initial = col.editable === 'note' ? (mark?.note || '') : col.editable === 'price' ? priceInitial(ctx.price?.own, 'unit_price')
+            : col.editable === 'group_total' ? priceInitial(ctx.price?.own, 'total') : (mark?.actual_qty ?? '')
           content = <InlineEditor kind={col.editable} initial={initial === null ? '' : String(initial).replace('.', ',')}
             onCommit={(v) => onCommitEdit(row.id, col.editable, v)} onCancel={onCancelEdit} />
         } else if (col.key === 'name') {
           content = (
-            <span className="kpe-name" style={{ paddingLeft: `${(level - 1) * 0.85}rem` }}>
+            <span className="kpe-name" style={{ paddingLeft: `${indentRem(level)}rem` }}>
               {hasChildren
                 ? <button type="button" className={`kpe-toggle${collapsed ? '' : ' is-open'}`} aria-label={collapsed ? 'Развернуть' : 'Свернуть'}
                     aria-expanded={!collapsed} onClick={(e) => { e.stopPropagation(); onToggle(row.id) }}>
@@ -175,7 +218,7 @@ const Row = memo(function Row({
             onMouseDown={brush ? (e) => { if (e.button === 0) { e.preventDefault(); onCellDown(index, ci, e.shiftKey) } } : undefined}
             onMouseEnter={brush ? () => onCellEnter(index, ci) : undefined}
             onClick={editable && !brush && !isEditing ? (e) => { e.stopPropagation(); onStartEdit(row.id, col.key) } : undefined}
-            title={editable && !isEditing ? 'Нажмите, чтобы изменить' : undefined}>
+            title={editable && !isEditing ? (col.editable === 'group_total' && hasChildren ? 'Нажмите, чтобы задать сумму: позиции внутри пересчитаются пропорционально' : 'Нажмите, чтобы изменить') : undefined}>
             {content}
           </td>
         )
@@ -184,24 +227,27 @@ const Row = memo(function Row({
   )
 })
 
+// Начальное значение правки цены: своя цена строки (пусто — цены администратора нет, будет цена файла).
+const priceInitial = (own, key) => (own && own[key] !== null && own[key] !== undefined ? Math.round(Number(own[key]) * 100) / 100 : '')
+
 export default function KpEstimateTable({
   tree, ids, columns, marks, allocsByRow, states, sums, collapsed, selection, activeId, highlight, remoteIds,
-  cellSel, setCellSel, brush, canEdit, scrollTo, onToggle, onSelect, onOpen, onEdit,
+  cellSel, setCellSel, brush, canEdit, priceEdit = false, effective = null, priceDocs = null, scrollTo, onToggle, onSelect, onOpen, onEdit,
+  viewRef = null,
 }) {
   const scrollRef = useRef(null)
   const [editing, setEditing] = useState(null)
   const dragRef = useRef(null)
-  const [box, setBox] = useState({ width: 0, rem: 16, font: '' })
+  const [box, setBox] = useState({ width: 0, rem: 16 })
   const [peek, setPeek] = useState(null)
 
-  // Ширина окна таблицы и шрифт — для ширины наименования и закрепления справа.
+  // Ширина окна таблицы — для ширины наименования и закрепления справа.
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return undefined
     const read = () => {
-      const cs = getComputedStyle(el)
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-      setBox({ width: el.clientWidth, rem, font: `${cs.fontSize} ${cs.fontFamily}` })
+      setBox({ width: el.clientWidth, rem })
     }
     read()
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(read) : null
@@ -209,32 +255,13 @@ export default function KpEstimateTable({
     return () => ro?.disconnect()
   }, [])
 
-  // Самое длинное видимое наименование (с отступом уровня, стрелкой и отметкой примечания).
-  const widthCache = useRef({ font: '', map: new Map() })
-  const nameNeed = useMemo(() => {
-    if (!box.font) return MIN_NAME_REM * box.rem
-    if (widthCache.current.font !== box.font) widthCache.current = { font: box.font, map: new Map() }
-    const cache = widthCache.current.map
-    let max = 0
-    for (const id of ids) {
-      let w = cache.get(id)
-      if (w === undefined) {
-        const r = tree.byId.get(id)
-        w = measure(r.name || '', `${r.kind === 'title' ? 'italic ' : ''}${WEIGHT[r.kind] || 400} ${box.font}`) + ((r.level || 1) - 1) * 0.85 * box.rem
-        cache.set(id, w)
-      }
-      if (w > max) max = w
-    }
-    // Стрелка, отступы ячейки, отметка примечания, запас на округление шрифта.
-    return Math.ceil(max + 2.75 * box.rem + 8)
-  }, [ids, tree, box.font, box.rem])
-
+  // Наименованию — всё место между кодом и числами или, если его мало, 26rem: длинное переносится (до четырёх строк).
   const leftRem = SEL_W + columns.filter((c) => c.left).reduce((s, c) => s + c.width, 0)
   const right = columns.filter((c) => !c.left && c.key !== 'name')
   const rightRem = right.reduce((s, c) => s + c.width, 0)
   const room = box.width - (leftRem + rightRem) * box.rem
   const pinRight = room >= MIN_FREE_NAME_REM * box.rem
-  const nameWidth = Math.max(nameNeed, MIN_NAME_REM * box.rem, pinRight ? Math.floor(room) - 1 : 0)
+  const nameWidth = pinRight ? Math.floor(room) - 1 : NARROW_NAME_REM * box.rem
   const tableWidth = (leftRem + rightRem) * box.rem + nameWidth
 
   // Где стоит столбец: закреплён слева / справа (отступ — сумма ширин соседей).
@@ -252,17 +279,14 @@ export default function KpEstimateTable({
     return out
   }, [columns, pinRight, rightRem]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Наименование не уместилось (ушло под закреплённые столбцы или за край) — показать целиком поверх таблицы.
+  // Наименование длиннее четырёх строк (обрезано) — показать целиком поверх таблицы, с переносами, у самого текста.
   const onNameHover = useCallback((el, row) => {
-    const wrap = scrollRef.current
-    if (!el || !wrap || brush) { setPeek(null); return }
+    if (!el || brush) { setPeek(null); return }
+    if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) { setPeek(null); return }
     const r = el.getBoundingClientRect()
-    const host = wrap.getBoundingClientRect()
-    const leftEdge = host.left + leftRem * box.rem
-    const rightEdge = host.left + wrap.clientWidth - (pinRight ? rightRem * box.rem : 0)
-    if (r.left >= leftEdge - 1 && r.right <= rightEdge + 1) { setPeek(null); return }
-    setPeek({ text: row.name, kind: row.kind, left: Math.max(r.left, leftEdge), top: r.top + r.height / 2 })
-  }, [brush, box.rem, leftRem, rightRem, pinRight])
+    const width = Math.min(Math.max(r.width, 24 * box.rem), window.innerWidth - r.left - 16)
+    setPeek({ text: row.name, kind: row.kind, left: r.left, top: r.top, width })
+  }, [brush, box.rem])
 
   useEffect(() => {
     const up = () => { dragRef.current = null }
@@ -290,32 +314,91 @@ export default function KpEstimateTable({
   const onCommitEdit = useCallback((id, kind, value) => {
     setEditing(null)
     if (kind === 'note') onEdit(id, { note: value })
-    else {
+    else if (kind === 'price' || kind === 'group_total') {
+      const n = parseQtyInput(value)
+      if (Number.isNaN(n)) return onEdit(id, { invalid: 'Цена — число' })
+      onEdit(id, { price: n, priceKind: kind })
+    } else {
       const n = parseQtyInput(value)
       if (Number.isNaN(n) || (n !== null && n < 0)) return onEdit(id, { invalid: 'Объём — неотрицательное число' })
       onEdit(id, { actual_qty: n })
     }
   }, [onEdit])
 
-  // Переход к строке: сначала примерно (виртуальный список), затем точно — по самой строке.
-  useLayoutEffect(() => {
-    if (!scrollTo?.id) return
-    const el = scrollRef.current
-    if (!el) return
-    const index = ids.indexOf(scrollTo.id)
-    if (index < 0) return
-    el.scrollTop = Math.max(0, index * 34 - el.clientHeight / 3)
-    let tries = 0
-    const exact = () => {
-      const tr = el.querySelector(`tr[data-id="${scrollTo.id}"]`)
-      if (tr) {
-        const r = tr.getBoundingClientRect()
-        const host = el.getBoundingClientRect()
-        if (r.top < host.top + 44 || r.bottom > host.bottom) el.scrollTop += r.top - host.top - el.clientHeight / 3
-      } else if (tries++ < 10) requestAnimationFrame(exact)
+  // Положение строк на экране — для Workspace: строка, которую держать на месте после сброса поиска / «Показать».
+  useEffect(() => {
+    if (!viewRef) return undefined
+    viewRef.current = {
+      // Отступ строки от верха области данных (под шапкой), px; строки нет на экране — null.
+      offsetOf: (id) => {
+        const el = scrollRef.current
+        const tr = el?.querySelector(`tr[data-id="${CSS.escape(String(id))}"]`)
+        if (!tr) return null
+        const top = tr.getBoundingClientRect().top - el.getBoundingClientRect().top - HEAD_PX
+        return top > -tr.offsetHeight && top < el.clientHeight ? top : null
+      },
+      // Первая строка, видимая под шапкой.
+      topRow: () => {
+        const el = scrollRef.current
+        if (!el) return null
+        const edge = el.getBoundingClientRect().top + HEAD_PX
+        for (const tr of el.querySelectorAll('tbody tr[data-id]')) {
+          const r = tr.getBoundingClientRect()
+          if (r.bottom > edge + 2) return { id: tr.getAttribute('data-id'), offset: r.top - edge }
+        }
+        return null
+      },
     }
-    requestAnimationFrame(exact)
-  }, [scrollTo, ids])
+    return () => { viewRef.current = null }
+  }, [viewRef])
+
+  // Переход к строке. Высоты строк разные (переносы наименований), поэтому место строки ищется по уже отрисованным:
+  // средняя высота видимых строк → прыжок примерно, затем, пока строки нет в окне, — шаги к ней; найдена — ставится на
+  // заданный отступ от верха (offset; без него — на треть высоты, если строка не видна целиком).
+  useLayoutEffect(() => {
+    if (!scrollTo?.id) return undefined
+    const el = scrollRef.current
+    if (!el) return undefined
+    const index = ids.indexOf(scrollTo.id)
+    if (index < 0) return undefined
+    const rendered = () => [...el.querySelectorAll('tbody tr[data-index]')]
+    const avgHeight = () => {
+      const list = rendered()
+      if (list.length < 2) return 34
+      const first = list[0].getBoundingClientRect()
+      const last = list[list.length - 1].getBoundingClientRect()
+      return Math.max(20, (last.bottom - first.top) / list.length)
+    }
+    el.scrollTop = Math.max(0, index * avgHeight() - el.clientHeight / 3)
+    let tries = 0
+    let raf = 0
+    const hasOffset = scrollTo.offset !== null && scrollTo.offset !== undefined
+    const target = () => el.querySelector(`tr[data-id="${CSS.escape(String(scrollTo.id))}"]`)
+    // Строка на экране: на заданный отступ (или на треть высоты, если не видна целиком). Высоты строк над ней могут
+    // досчитаться кадром позже — тогда поправка ещё раз (до трёх).
+    let settles = 0
+    const placeRow = (tr) => {
+      const r = tr.getBoundingClientRect()
+      const host = el.getBoundingClientRect()
+      const edge = host.top + HEAD_PX
+      if (hasOffset) el.scrollTop += r.top - edge - scrollTo.offset
+      else if (r.top < edge || r.bottom > host.bottom) el.scrollTop += r.top - edge - el.clientHeight / 3
+      if (hasOffset && settles++ < 3) raf = requestAnimationFrame(() => { const t = target(); if (t) placeRow(t) })
+    }
+    const step = () => {
+      const tr = target()
+      if (tr) { placeRow(tr); return }
+      const list = rendered()
+      if (!list.length || tries++ > 40) return
+      const first = Number(list[0].getAttribute('data-index'))
+      const last = Number(list[list.length - 1].getAttribute('data-index'))
+      const h = avgHeight()
+      el.scrollTop += index < first ? -(first - index + 2) * h : (index - last + 2) * h
+      raf = requestAnimationFrame(step)
+    }
+    raf = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(raf)
+  }, [scrollTo]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const renderRow = (index) => {
     const id = ids[index]
@@ -326,12 +409,14 @@ export default function KpEstimateTable({
       sum: hasChildren ? sums.get(id) : null,
       mark: marks.get(id),
       allocs: allocsByRow.get(id),
+      price: effective?.get(id) || null,
+      docs: priceDocs,
     }
     const rowSel = cellSel && index >= cellSel.r1 && index <= cellSel.r2 ? cellSel : null
     return (
       <Row key={id} row={row} index={index} columns={columns} place={place} ctx={ctx} level={row.level}
         collapsed={collapsed.has(id)} hasChildren={hasChildren} selected={selection.has(id)} active={activeId === id}
-        highlighted={highlight.has(id)} remote={remoteIds.has(id)} cellSel={rowSel} brush={brush} canEdit={canEdit}
+        highlighted={highlight.has(id)} remote={remoteIds.has(id)} cellSel={rowSel} brush={brush} canEdit={canEdit} priceEdit={priceEdit}
         editing={editing && editing.id === id ? editing : null}
         onToggle={onToggle} onSelect={onSelect} onOpen={onOpen} onCellDown={onCellDown} onCellEnter={onCellEnter}
         onStartEdit={onStartEdit} onCommitEdit={onCommitEdit} onCancelEdit={onCancelEdit} onNameHover={onNameHover} />
@@ -341,7 +426,7 @@ export default function KpEstimateTable({
   return (
     <div className={`kpe-table-wrap${brush ? ' is-brush' : ''}`} ref={scrollRef} onScroll={peek ? () => setPeek(null) : undefined}>
       {peek && createPortal(
-        <div className={`kpe-peek kpe-peek--${peek.kind}`} role="tooltip" style={{ left: `${peek.left}px`, top: `${peek.top}px` }}>{peek.text}</div>,
+        <div className={`kpe-peek kpe-peek--${peek.kind}`} role="tooltip" style={{ left: `${peek.left}px`, top: `${peek.top}px`, width: `${peek.width}px` }}>{peek.text}</div>,
         document.body,
       )}
       <table className="kpe-table" style={{ width: `${tableWidth}px` }}>

@@ -5,9 +5,11 @@
 // строки сметы и история вошедшим не переписать; просмотр — право «Объекты», правка — «Смета КП/ПЗ», чужой объект и
 // подрядчик — ничего; новая версия переносит отметки, распределения и историю по ключу строки, остальное — у прежней
 // (её править нельзя); действующую удаляет только администратор (с историей); откат и повтор. Второй блок — копия прода
-// как база Яндекса: настоящий migrate.sh с проверкой прав под одну учётку и те же правила от имени вошедшего.
+// как база Яндекса: настоящий migrate.sh с проверкой прав под одну учётку и те же правила от имени вошедшего (он применяет и
+// 20270308 — её проверку прав). Отдельный блок — цены администратора (20270308) на слепке Supabase.
 // Страница — kp-estimate.test.mjs. Нужны Docker и psql.
 import { describe, it, before, after } from 'node:test'
+import process from 'node:process'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -166,6 +168,93 @@ describe('Смета КП / ПЗ — база (слепок схемы прод�
   })
 })
 
+// Цены администратора (20270308, 27.11.2026): пишут только kp_estimate_price_apply / kp_estimate_price_reset — администратор по
+// объекту охвата; экономист и прямая запись — отказ; история «price»; объём документа — в отметку; перенос на новую версию.
+describe('Смета КП / ПЗ — цены администратора (20270308, слепок схемы прода)', { skip: skipReason(), timeout: 600000 }, () => {
+  const PRICES = path.join(ROOT, 'supabase', 'migrations', '20270308_kp_estimate_prices.sql')
+  const PRICES_CHECK = path.join(ROOT, 'migration', 'backup', 'checks', '20270308.sql')
+  const PRICES_ROLLBACK = path.join(ROOT, 'migration', 'rollback', '20270308_kp_estimate_prices_rollback.sql')
+  let db
+  const sql = (text) => psqlAt(db.port, text)
+  const as = (uid, text) => psqlAt(db.port, `begin;
+    set local "request.jwt.claims" = '${JSON.stringify({ sub: uid, role: 'authenticated' })}';
+    set local role authenticated;
+    ${text};
+    commit;`)
+  const apply = (uid, doc, items) => JSON.parse(as(uid, `select public.kp_estimate_price_apply('${EST}', ${doc ? `'${JSON.stringify(doc)}'::jsonb` : 'null'}, '${JSON.stringify(items)}'::jsonb)`))
+
+  before(() => {
+    db = startSnapshot()
+    for (const m of appliedAfter()) psqlAt(db.port, null, { file: path.join(ROOT, 'supabase', 'migrations', m) })
+    sql(`
+      insert into public.roles (key, label, is_system) values ('economist', 'Экономист ОСП', true), ('engineer', 'Инженер ОСП', true)
+        on conflict (key) do nothing;
+      insert into public.role_permissions (role, section, can_view, can_edit) values ('engineer', 'objects', true, false)
+        on conflict (role, section) do update set can_view = true, can_edit = false;
+      insert into public.user_roles (user_id, role, is_approved, is_blocked, full_name, email, counterparty_id, object_ids) values
+        ('${U.economist}', 'economist', true, false, 'Экономова Е. Е.', 'e@example.invalid', null, '{}'),
+        ('${U.engineer}', 'engineer', true, false, 'Инженеров И. И.', 'i@example.invalid', null, '{}'),
+        ('${U.admin}', 'admin', true, false, 'Админов А. А.', 'a@example.invalid', null, '{}');
+      insert into public.objects (id, name, address, status) values ('${OBJ}', 'ЖК Пример', 'Москва', 'main_construction');`)
+    psqlAt(db.port, null, { file: MIGRATION })
+    psqlAt(db.port, null, { file: PRICES })
+    as(U.economist, draft(EST, 'К1'))
+    as(U.economist, rowsOf(EST))
+    as(U.economist, `select public.kp_estimate_activate('${EST}')`)
+  })
+  after(() => db?.stop())
+
+  it('проверка — все OK; повтор миграции безопасен', () => {
+    psqlAt(db.port, null, { file: PRICES })
+    const out = psqlAt(db.port, null, { file: PRICES_CHECK })
+    assert.doesNotMatch(out, /^FAIL/m, out)
+    assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 6, out)
+  })
+
+  it('экономист — отказ функции и прямой записи; администратор — цена позиции и сумма раздела, с историей; читает «Объекты»', () => {
+    assert.throws(() => apply(U.economist, null, [{ row_id: R(2), unit_price: 6 }]), /kp_estimate_price_admin/)
+    assert.throws(() => as(U.economist, `insert into public.kp_estimate_prices (estimate_id, row_id, object_id, unit_price, source) values ('${EST}', '${R(2)}', '${OBJ}', 6, 'manual')`), /permission denied/)
+    assert.throws(() => as(U.admin, `insert into public.kp_estimate_prices (estimate_id, row_id, object_id, unit_price, source) values ('${EST}', '${R(2)}', '${OBJ}', 6, 'manual')`), /permission denied/)
+    const res = apply(U.admin, { title: 'ДС №4', stage: null, summary: { lines: 2 } }, [
+      { row_id: R(2), unit_materials: 2, unit_works: 4, doc_qty: 210, actual_qty: 210, actual_reason: 'По документу «ДС №4»' },
+      { row_id: R(1), total: 5000 },
+      { row_id: R(3), total: 1 },
+    ])
+    assert.equal(res.applied, 2)
+    assert.equal(res.volumes, 1)
+    assert.deepEqual(res.skipped, [R(3)], 'позиция с кол-вом — ценой за единицу, не суммой')
+    assert.equal(sql(`select unit_price || '|' || source || '|' || updated_by_name from public.kp_estimate_prices where row_id = '${R(2)}'`), '6|document|Админов А. А.')
+    assert.equal(sql(`select actual_qty || '|' || actual_reason from public.kp_estimate_marks where row_id = '${R(2)}'`), '210|По документу «ДС №4»')
+    assert.equal(sql(`select string_agg(action || ':' || coalesce(row_id::text, '-'), ',' order by id) from public.kp_estimate_log where entity = 'price'`),
+      `insert:${R(2)},insert:${R(1)},import:-`)
+    assert.equal(sql(`select summary ->> 'applied' from public.kp_estimate_price_docs`), '2')
+    assert.equal(as(U.engineer, `select count(*) from public.kp_estimate_prices`), '2', '«Объекты» — смотреть')
+    // Правка вручную с версией: устаревшая — конфликт, без записи.
+    const stale = apply(U.admin, null, [{ row_id: R(2), unit_price: 7, row_version: 0 }])
+    assert.deepEqual([stale.applied, stale.conflicts], [0, [R(2)]])
+    assert.equal(apply(U.admin, null, [{ row_id: R(2), unit_price: 7, row_version: 1 }]).applied, 1)
+  })
+
+  it('вернуть цену файла — только администратор; новая версия переносит цены и документы', () => {
+    assert.throws(() => as(U.economist, `select public.kp_estimate_price_reset('${EST}', array['${R(1)}']::uuid[])`), /kp_estimate_price_admin/)
+    assert.equal(as(U.admin, `select public.kp_estimate_price_reset('${EST}', array['${R(1)}']::uuid[])`), '1')
+    assert.equal(sql(`select count(*) from public.kp_estimate_log where entity = 'price' and action = 'delete'`), '1')
+    as(U.economist, draft(EST2, 'К1 v2'))
+    as(U.economist, rowsOf(EST2, 'Плита (новая)'))
+    const res = JSON.parse(as(U.economist, `select public.kp_estimate_activate('${EST2}')`))
+    assert.deepEqual([res.moved_prices, res.left_prices], [1, 0])
+    assert.equal(sql(`select row_id from public.kp_estimate_prices`), R(2, EST2))
+    assert.equal(sql(`select estimate_id from public.kp_estimate_price_docs`), EST2)
+  })
+
+  it('откат: права сняты, данные на месте', () => {
+    psqlAt(db.port, null, { file: PRICES_ROLLBACK })
+    assert.match(psqlAt(db.port, null, { file: PRICES_CHECK }), /^FAIL /m)
+    assert.throws(() => as(U.admin, 'select count(*) from public.kp_estimate_prices'), /permission denied/)
+    assert.equal(sql('select count(*) from public.kp_estimate_prices'), '1')
+  })
+})
+
 describe('Смета КП / ПЗ — база Яндекса (одна учётка)', { skip: skipReason({ needCopy: true }), timeout: 30 * 60 * 1000 }, () => {
   let db
   let tmp
@@ -224,5 +313,75 @@ describe('Смета КП / ПЗ — база Яндекса (одна учёт�
     assert.equal(as(U.economist, `update public.kp_estimate_rows set name = 'x' returning id`), '')
     assert.equal(as(U.contractor, 'select count(*) from public.kp_estimate_rows'), '0')
     assert.equal(as(null, 'select count(*) from public.kp_estimates'), '0')
+  })
+})
+
+// Состав позиции (20270309, 27.11.2026): kp_estimate_rows.details — список ресурсов строки. Пишется с черновиком, читается по
+// правилам строк сметы (право и охват объекта), после активации не меняется; не список — отказ; откат убирает поле.
+describe('Смета КП / ПЗ — состав позиции (20270309, слепок схемы прода)', { skip: skipReason(), timeout: 600000 }, () => {
+  const DETAILS = path.join(ROOT, 'supabase', 'migrations', '20270309_kp_estimate_row_details.sql')
+  const DETAILS_CHECK = path.join(ROOT, 'migration', 'backup', 'checks', '20270309.sql')
+  const DETAILS_ROLLBACK = path.join(ROOT, 'migration', 'rollback', '20270309_kp_estimate_row_details_rollback.sql')
+  let db
+  let checkBefore = ''
+  const sql = (text) => psqlAt(db.port, text)
+  const as = (uid, text) => psqlAt(db.port, `begin;
+    set local "request.jwt.claims" = '${JSON.stringify({ sub: uid, role: 'authenticated' })}';
+    set local role authenticated;
+    ${text};
+    commit;`)
+  const DOOR = '[{"t":"раб","n":"Монтаж двери","u":"шт","q":2,"p":5000,"s":10000},{"t":"мат","n":"Пена монтажная","u":"бал","q":3,"p":450,"s":1350,"m":"вспом"}]'
+
+  before(() => {
+    db = startSnapshot()
+    for (const m of appliedAfter()) psqlAt(db.port, null, { file: path.join(ROOT, 'supabase', 'migrations', m) })
+    sql(`
+      insert into public.roles (key, label, is_system) values ('economist', 'Экономист ОСП', true), ('engineer', 'Инженер ОСП', true)
+        on conflict (key) do nothing;
+      insert into public.role_permissions (role, section, can_view, can_edit) values ('engineer', 'objects', true, false)
+        on conflict (role, section) do update set can_view = true, can_edit = false;
+      insert into public.counterparties (id, name) values ('${CP}', 'ООО Смета');
+      insert into public.user_roles (user_id, role, is_approved, is_blocked, full_name, email, counterparty_id, object_ids) values
+        ('${U.economist}', 'economist', true, false, 'Экономова Е. Е.', 'e@example.invalid', null, '{}'),
+        ('${U.engineer}', 'engineer', true, false, 'Инженеров И. И.', 'i@example.invalid', null, '{}'),
+        ('${U.contractor}', 'contractor', true, false, 'Подрядов П. П.', 'c@example.invalid', '${CP}', '{}');
+      insert into public.objects (id, name, address, status) values ('${OBJ}', 'ЖК Пример', 'Москва', 'main_construction');`)
+    psqlAt(db.port, null, { file: MIGRATION })
+    checkBefore = psqlAt(db.port, null, { file: DETAILS_CHECK })
+    psqlAt(db.port, null, { file: DETAILS })
+  })
+  after(() => db?.stop())
+
+  it('проверка: до миграции — FAIL, а не ошибка; после — все OK; повтор безопасен', () => {
+    assert.match(checkBefore, /^FAIL /m)
+    psqlAt(db.port, null, { file: DETAILS })
+    const out = psqlAt(db.port, null, { file: DETAILS_CHECK })
+    assert.doesNotMatch(out, /^FAIL/m, out)
+    assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 3, out)
+  })
+
+  it('состав пишется с черновиком, читается по правам сметы; после активации не меняется; не список — отказ', () => {
+    as(U.economist, draft(EST, 'К1'))
+    as(U.economist, `insert into public.kp_estimate_rows (id, estimate_id, object_id, row_no, parent_row_no, level, kind, row_key, code, pos_no, name, unit, kp, pz, details) values
+      ('${R(1)}', '${EST}', '${OBJ}', 1, null, 1, 'section', 'p:1|двери', '1', '1', 'Двери', null, null, null, null),
+      ('${R(2)}', '${EST}', '${OBJ}', 2, 1, 2, 'position', 'p:2|монтаж двери', '1.1', '2', 'Монтаж двери', 'шт', '{"qty_gp": 2, "total": 15000}', '{"direct": 11350, "resources": 2}', '${DOOR}'::jsonb),
+      ('${R(3)}', '${EST}', '${OBJ}', 3, 1, 2, 'position', 'p:3|откосы', '1.2', '3', 'Откосы', 'м', '{"qty_gp": 10, "total": 3000}', '{"direct": 2000}', null)`)
+    assert.throws(() => as(U.economist, `insert into public.kp_estimate_rows (estimate_id, object_id, row_no, level, kind, row_key, name, details)
+      values ('${EST}', '${OBJ}', 9, 1, 'note', 'x', 'x', '{"t":"раб"}'::jsonb)`), /kp_estimate_rows_details_check/)
+    as(U.economist, `select public.kp_estimate_activate('${EST}')`)
+    assert.equal(as(U.engineer, `select details -> 1 ->> 'n' from public.kp_estimate_rows where id = '${R(2)}'`), 'Пена монтажная', '«Объекты» — читает состав')
+    assert.equal(as(U.engineer, `select count(*) from public.kp_estimate_rows where details is null`), '2')
+    assert.equal(as(U.contractor, `select count(*) from public.kp_estimate_rows where details is not null`), '0', 'подрядчик — ничего')
+    try { as(U.economist, `update public.kp_estimate_rows set details = '[]'::jsonb where id = '${R(2)}'`) } catch { /* отказ прав — тоже годится */ }
+    assert.equal(sql(`select jsonb_array_length(details) from public.kp_estimate_rows where id = '${R(2)}'`), '2', 'после активации состав не меняется')
+  })
+
+  it('откат убирает поле (строки и отметки целы), повтор миграции возвращает его', () => {
+    psqlAt(db.port, null, { file: DETAILS_ROLLBACK })
+    assert.equal(sql(`select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'kp_estimate_rows' and column_name = 'details'`), '0')
+    assert.equal(sql(`select count(*) from public.kp_estimate_rows where estimate_id = '${EST}'`), '3')
+    psqlAt(db.port, null, { file: DETAILS_ROLLBACK })
+    psqlAt(db.port, null, { file: DETAILS })
+    assert.doesNotMatch(psqlAt(db.port, null, { file: DETAILS_CHECK }), /^FAIL/m)
   })
 })

@@ -1,16 +1,64 @@
-// Окно строки сметы КП / ПЗ (13.11.2026 вместо панели справа): данные КП до перекидок и плана затрат одним блоком,
-// уточнённый объём и причина, распределение — тендер (может не быть) и подрядчик, который его выиграл (подставляется из
-// победителей тендера), и объём; примечание, заливка строки, история. Всё сохраняется само.
-import { useEffect, useState } from 'react'
+// Окно строки сметы КП / ПЗ (13.11.2026 вместо панели справа). 27.11.2026 переделано (пользователь: «улучши визуальное
+// оформление вкладки для внесения объёмов, она неудобная»; «не показываешь, что конкретно входит в позицию КП до
+// перекидок относительно прямых затрат… сделать детальные данные мат и раб разбивки внутри позиций доступными при
+// нажатии — окно сделай проработанным»):
+//   • сверху — сводка строки одной полосой: объём (ГП и актуальный), цена, стоимость КП (материалы / работы), прямые
+//     затраты (основные / вспомогательные материалы, работы) и наценка КП к ним, состояние распределения;
+//   • вкладка «Объём и подрядчики» — актуальный объём и причина рядом с исходным, шкала распределения, таблица
+//     распределений с объёмом и суммой, добавление (тендер, подрядчик-победитель, объём — по умолчанию весь остаток);
+//     примечание и заливка («полностью забрано» / «частично забрано»); у администратора — цена;
+//   • вкладка «Состав позиции» — ресурсы прямых затрат (мат / раб / суб-мат / суб-раб / комплекты: наименование, кол-во,
+//     ед. изм., цена, сумма, примечание, источник цены), отбор «работы / материалы» и поиск, итоги; читается по запросу
+//     (kp_estimate_rows.details, миграция 20270309);
+//   • вкладка «История» — правки строки.
+// Выбранная вкладка сохраняется при переходе ↑ ↓ к соседней строке. Всё сохраняется само.
+import { useEffect, useMemo, useState } from 'react'
 import {
-  FILL_COLORS, STATUS_LABELS, allocQty, allocationText, fmtMoney, fmtQty, hasVolume, isPosition, originalQty, pairKey,
-  parseQtyInput, unitPrice,
+  FILL_COLORS, STATUS_LABELS, allocQty, allocationText, fillLabel, fmtMoney, fmtQty, hasVolume, isPosition, originalQty, pairKey,
+  parseQtyInput, round2, rowTotal, unitPrice,
 } from '../../utils/kpEstimate'
 import { describeLogEntry, fmtLogTime } from '../../utils/kpEstimateLog'
+import { changePct, priceSourceText } from '../../utils/kpEstimatePrices'
 import { Modal, SaveOnBlur, TenderContractorFields, qtyText } from './KpEstimateFields'
 
-function Fact({ label, children, hint }) {
-  return <div className="kpe-kv"><span className="kpe-kv-k" title={hint}>{label}</span><span className="kpe-kv-v">{children}</span></div>
+// Вкладка, открытая последней, — для соседних строк (↑ ↓) и следующего открытия окна.
+let lastTab = 'main'
+
+const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+const pctText = (v) => (v === null ? '' : `${v > 0 ? '+' : ''}${v.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} %`)
+const plural = (n, one, few, many) => {
+  const a = Math.abs(n) % 100
+  const b = a % 10
+  if (a > 10 && a < 20) return many
+  if (b === 1) return one
+  if (b >= 2 && b <= 4) return few
+  return many
+}
+
+// Тип ресурса: подпись как в файлах выгрузки, полное значение — в подсказке.
+const RES_TYPE_TITLE = {
+  'раб': 'Работа (своими силами)',
+  'мат': 'Материал',
+  'суб-раб': 'Работа субподрядчика',
+  'суб-мат': 'Материал субподрядчика',
+  'раб-комп.': 'Работа — комплект',
+  'мат-комп.': 'Материал — комплект',
+  'работы': 'Работы (добавка ДС)',
+  'материалы': 'Материалы (добавка ДС)',
+}
+const typeKey = (t) => String(t || '').toLowerCase().trim()
+// Ссылка на источник цены — только http(s): состав пишется в базу и в обход разбора файлов (право правки сметы).
+const safeUrl = (u) => (typeof u === 'string' && /^https?:\/\/[^\s]+$/i.test(u.trim()) ? u.trim() : null)
+const isWorkRes = (t) => /^(суб-)?раб|^работ/.test(typeKey(t))
+
+function Stat({ label, children, sub, hint, accent = false }) {
+  return (
+    <div className={`kpe-rd-stat${accent ? ' is-accent' : ''}`} title={hint}>
+      <span className="kpe-rd-stat-k">{label}</span>
+      <span className="kpe-rd-stat-v">{children}</span>
+      {sub ? <span className="kpe-rd-stat-sub">{sub}</span> : null}
+    </div>
+  )
 }
 
 // Новое распределение: тендер, подрядчик, объём (по умолчанию — весь свободный остаток).
@@ -34,24 +82,140 @@ function AddAllocation({ pickers, freeQty, unit, existing, onAdd }) {
     if (ok) setDraft({ tender_id: null, tender_label: null, counterparty_id: null, counterparty_name: null, qty: '' })
   }
   return (
-    <div className="kpe-alloc-add">
-      <div className="kpe-alloc-add-grid">
+    <div className="kpe-rd-add">
+      <div className="kpe-rd-add-title">Добавить распределение</div>
+      <div className="kpe-rd-add-grid">
         <TenderContractorFields draft={draft} setDraft={setDraft} pickers={pickers} />
-        <label className="kpe-f">Объём{unit ? `, ${unit}` : ''}
-          <input className="kpe-field kpe-num" inputMode="decimal" aria-label="Объём" value={draft.qty}
-            onChange={(e) => setDraft((d) => ({ ...d, qty: e.target.value }))}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit() } }} />
+        <label className="kpe-f"><span>Объём{unit ? `, ${unit}` : ''}</span>
+          <span className="kpe-rd-qty-wrap">
+            <input className="kpe-field kpe-num" inputMode="decimal" aria-label="Объём" value={draft.qty}
+              onChange={(e) => setDraft((d) => ({ ...d, qty: e.target.value }))}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit() } }} />
+            {freeQty > 0 && parseQtyInput(draft.qty) !== freeQty && (
+              <button type="button" className="kpe-text-btn kpe-rd-all" title="Подставить весь свободный остаток" onClick={() => setDraft((d) => ({ ...d, qty: qtyText(freeQty) }))}>весь остаток</button>
+            )}
+          </span>
         </label>
-        <button type="button" className="kpe-btn kpe-btn--primary" disabled={busy || pickers?.loading} onClick={submit}>Добавить</button>
+        <button type="button" className="kpe-btn kpe-btn--primary kpe-rd-add-btn" disabled={busy || pickers?.loading} onClick={submit}>Добавить</button>
       </div>
       {error && <div className="kpe-error-line">{error}</div>}
     </div>
   )
 }
 
+// Состав позиции: ресурсы прямых затрат.
+function ResourcesPanel({ row, detailsState, kpTotal, direct, unit, qty }) {
+  const [kind, setKind] = useState('all')
+  const [q, setQ] = useState('')
+  useEffect(() => { setKind('all'); setQ('') }, [row.id])
+  const list = useMemo(() => (Array.isArray(detailsState?.details) ? detailsState.details : []), [detailsState])
+  const counts = useMemo(() => ({ all: list.length, works: list.filter((r) => isWorkRes(r.t)).length, materials: list.filter((r) => !isWorkRes(r.t)).length }), [list])
+  const shown = useMemo(() => {
+    const tokens = q.toLowerCase().replace(/ё/g, 'е').split(/\s+/).filter(Boolean)
+    return list.filter((r) => {
+      if (kind === 'works' && !isWorkRes(r.t)) return false
+      if (kind === 'materials' && isWorkRes(r.t)) return false
+      if (!tokens.length) return true
+      const hay = `${r.n} ${r.t} ${r.note || ''}`.toLowerCase().replace(/ё/g, 'е')
+      return tokens.every((t) => hay.includes(t))
+    })
+  }, [list, kind, q])
+  const sums = useMemo(() => {
+    const s = { works: 0, main: 0, aux: 0, unpriced: 0, shown: 0 }
+    for (const r of list) {
+      if (r.s === undefined || r.s === null) { s.unpriced++; continue }
+      if (isWorkRes(r.t)) s.works += r.s
+      else if (r.m === 'вспом') s.aux += r.s
+      else s.main += r.s
+    }
+    for (const r of shown) s.shown += r.s || 0
+    return s
+  }, [list, shown])
+
+  if (!detailsState || detailsState.loading) return <p className="kpe-muted kpe-rd-empty">Загружаем состав позиции…</p>
+  if (detailsState.error) return <div className="kpe-warn">Состав не загрузился: {detailsState.error}</div>
+  if (detailsState.missing) {
+    return <p className="kpe-muted kpe-rd-empty">Состав позиций появится после обновления базы (миграция 20270309) и повторной загрузки файлов «КП до перекидок» и «прямые затраты» — отметки и распределения перейдут на новую версию сами.</p>
+  }
+  if (!list.length) {
+    return (
+      <p className="kpe-muted kpe-rd-empty">
+        {row.pz?.resources
+          ? 'У этой версии сметы состав позиций не сохранён (загружена до 27.11.2026). Загрузите файлы заново — новой версией: отметки и распределения перейдут сами.'
+          : 'В прямых затратах у позиции нет ресурсов.'}
+      </p>
+    )
+  }
+  const materials = sums.main + sums.aux
+  const total = sums.works + materials
+  const markup = direct && kpTotal ? changePct(kpTotal, direct) : null
+  return (
+    <div className="kpe-rd-res">
+      <div className="kpe-rd-res-sum">
+        <div>
+          Прямые затраты <b>{fmtMoney(direct ?? total)} ₽</b>
+          <span className="kpe-muted"> = материалы {fmtMoney(materials)}{sums.aux ? ` (осн. ${fmtMoney(sums.main)}, вспом. ${fmtMoney(sums.aux)})` : ''} + работы {fmtMoney(sums.works)}</span>
+        </div>
+        {kpTotal ? (
+          <div>
+            КП до перекидок <b>{fmtMoney(kpTotal)} ₽</b>
+            {markup !== null && <span className="kpe-muted"> — к прямым затратам {pctText(markup)}</span>}
+            {qty ? <span className="kpe-muted"> · за {unit || 'ед.'}: КП {fmtMoney(kpTotal / qty)}, ПЗ {fmtMoney((direct ?? total) / qty)}</span> : null}
+          </div>
+        ) : null}
+        {sums.unpriced ? <div className="kpe-muted">Без цены в расчёте: {sums.unpriced} {plural(sums.unpriced, 'ресурс', 'ресурса', 'ресурсов')}</div> : null}
+      </div>
+      <div className="kpe-rd-res-tools">
+        <div className="kpe-seg" role="group" aria-label="Показать ресурсы">
+          {[['all', 'Все'], ['works', 'Работы'], ['materials', 'Материалы']].map(([k, l]) => (
+            <button key={k} type="button" className={kind === k ? 'is-on' : ''} aria-pressed={kind === k} onClick={() => setKind(k)}>{l} {counts[k]}</button>
+          ))}
+        </div>
+        {list.length > 8 && <input type="search" className="kpe-field kpe-rd-res-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Поиск в составе" aria-label="Поиск в составе позиции" />}
+      </div>
+      <div className="kpe-rd-res-wrap">
+        <table className="kpe-rd-res-table">
+          <colgroup><col className="kpe-rd-c-type" /><col /><col className="kpe-rd-c-qty" /><col className="kpe-rd-c-price" /><col className="kpe-rd-c-sum" /></colgroup>
+          <thead>
+            <tr><th>Тип</th><th>Наименование</th><th className="kpe-num">Кол-во</th><th className="kpe-num">Цена за ед., ₽</th><th className="kpe-num">Сумма, ₽</th></tr>
+          </thead>
+          <tbody>
+            {shown.map((r, i) => {
+              const work = isWorkRes(r.t)
+              return (
+                <tr key={i} className={work ? 'is-work' : 'is-mat'}>
+                  <td>
+                    <span className={`kpe-rd-tag ${work ? 'kpe-rd-tag--work' : 'kpe-rd-tag--mat'}`} title={RES_TYPE_TITLE[typeKey(r.t)] || r.t}>{r.t}</span>
+                    {r.m && <span className="kpe-rd-mkind">{r.m === 'вспом' ? 'вспом.' : 'осн.'}</span>}
+                  </td>
+                  <td className="kpe-rd-res-name">
+                    <span>{r.n}</span>
+                    {safeUrl(r.url) && <a className="kpe-rd-src" href={safeUrl(r.url)} target="_blank" rel="noopener noreferrer" title="Источник цены" onClick={(e) => e.stopPropagation()}>источник</a>}
+                    {r.note && <div className="kpe-muted kpe-rd-res-note">{r.note}</div>}
+                  </td>
+                  <td className="kpe-num" title={r.k ? `Коэффициент расхода ${String(r.k).replace('.', ',')}` : undefined}>{fmtQty(r.q)} <span className="kpe-unit">{r.u || ''}</span></td>
+                  <td className="kpe-num" title={r.dl ? `Доставка ${fmtMoney(r.dl)} ₽ за ед.` : undefined}>{r.p !== undefined && r.p !== null ? fmtMoney(r.p) : ''}{r.dl ? <span className="kpe-unit"> +дост.</span> : null}</td>
+                  <td className="kpe-num">{r.s !== undefined && r.s !== null ? fmtMoney(r.s) : <span className="kpe-muted">без цены</span>}</td>
+                </tr>
+              )
+            })}
+            {!shown.length && <tr><td colSpan={5} className="kpe-muted kpe-rd-empty">Ничего не найдено</td></tr>}
+          </tbody>
+          {shown.length > 1 && (
+            <tfoot>
+              <tr><td colSpan={4}>{shown.length === list.length ? 'Итого' : `Итого показанных (${shown.length} из ${list.length})`}</td><td className="kpe-num">{fmtMoney(sums.shown)}</td></tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </div>
+  )
+}
+
 export default function KpEstimateRowDialog({
   tree, rowId, marks, allocsByRow, states, sums, canEdit, pickers, onNeedPickers, onMark, onAllocInsert, onAllocUpdate,
-  onAllocDelete, onClose, loadRowLog, logVersion, onPrevNext,
+  onAllocDelete, onClose, loadRowLog, logVersion, onPrevNext, effPrice = null, priceDoc = null, canPrice = false, onPrice = null,
+  detailsState = null, onNeedDetails = null,
 }) {
   const row = tree.byId.get(rowId)
   const mark = marks.get(rowId)
@@ -60,8 +224,10 @@ export default function KpEstimateRowDialog({
   const sum = sums.get(rowId)
   const [log, setLog] = useState(null)
   const [actualError, setActualError] = useState('')
+  const [priceError, setPriceError] = useState('')
+  const [tab, setTab] = useState(lastTab)
 
-  useEffect(() => { setActualError('') }, [rowId])
+  useEffect(() => { setActualError(''); setPriceError('') }, [rowId])
   useEffect(() => {
     let alive = true
     setLog(null)
@@ -70,18 +236,45 @@ export default function KpEstimateRowDialog({
   }, [rowId, logVersion, loadRowLog])
   useEffect(() => { if (canEdit && isPosition(row)) onNeedPickers() }, [canEdit, row, onNeedPickers])
 
-  if (!row) return null
+  const group = tree.children.has(rowId)
   const pos = isPosition(row)
+  // Состав есть у позиции (и у группы со своими ресурсами); читается сразу при открытии — счётчик вкладки уже известен.
+  const hasResources = !!row && (pos || !!row.pz?.direct_own || !!row.pz?.resources)
+  useEffect(() => { if (hasResources && onNeedDetails) onNeedDetails(rowId) }, [hasResources, rowId, onNeedDetails])
+  const tabs = [['main', group ? 'Сводка и примечание' : hasVolume(row) ? 'Объём и подрядчики' : 'Примечание']]
+  if (hasResources) tabs.push(['res', 'Состав позиции'])
+  tabs.push(['log', 'История'])
+  const current = tabs.some(([k]) => k === tab) ? tab : 'main'
+  const pickTab = (k) => { lastTab = k; setTab(k) }
+
+  if (!row) return null
   const k = row.kp || {}
   const p = row.pz
-  const price = unitPrice(row)
+  // Деньги окна — по действующей цене (с изменениями администратора), как в таблице.
+  const filePrice = unitPrice(row)
+  const price = state?.price ?? effPrice?.unit ?? filePrice
   const orig = originalQty(row)
+  // Как задаётся цена строки: позиция с «Кол-вом (ГП)» — за единицу, группа и позиция без кол-ва — суммой.
+  const priceKind = group ? 'group_total' : pos && orig ? 'price' : pos ? 'group_total' : null
+  const fileTotal = group ? (sum?.total ?? 0) : rowTotal(row)
+  const ownKey = priceKind === 'price' ? 'unit_price' : 'total'
+  const ownValue = effPrice?.own && effPrice.own[ownKey] !== null && effPrice.own[ownKey] !== undefined ? qtyText(round2(Number(effPrice.own[ownKey]))) : ''
+  const pctOf = (next, prev) => {
+    const v = changePct(next, prev)
+    return v === null ? '' : `, ${v > 0 ? '+' : ''}${v.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} %`
+  }
   const unit = row.unit || ''
+  const kpTotal = group ? (sum?.total ?? null) : num(k.total ?? p?.comm_total)
+  const direct = group ? (sum?.direct || null) : num(p?.direct)
+  const markup = direct && kpTotal ? changePct(kpTotal, direct) : null
+  const resCount = Array.isArray(detailsState?.details) ? detailsState.details.length : (p?.resources || 0)
   const parts = (list) => list.filter(([, v]) => v !== null && v !== undefined && v !== 0).map(([l, v]) => `${l} ${fmtMoney(v)}`).join(' · ')
+  const distributedPct = state?.actual ? Math.min(100, Math.max(0, (state.distributed / state.actual) * 100)) : 0
 
   const title = (
     <span className="kpe-row-title">
-      <span className="kpe-muted">{row.code || (row.pos_no ? `№ ${row.pos_no}` : '')}</span> {row.name}
+      {(row.code || row.pos_no) && <span className="kpe-row-title-code">{row.code || `№ ${row.pos_no}`}</span>}
+      <span className="kpe-row-title-name">{row.name}</span>
     </span>
   )
   const nav = (
@@ -93,128 +286,220 @@ export default function KpEstimateRowDialog({
 
   return (
     <Modal title={title} ariaLabel="Строка сметы" onClose={onClose} wide extra={nav} className="kpe-row-dialog">
-      <section className="kpe-box">
+      {/* Сводка строки одной полосой */}
+      <div className="kpe-rd-stats">
         {row.unit ? (
-          <>
-            <Fact label="Кол-во (ГП)">{fmtQty(orig)} {unit}</Fact>
-            {price ? <Fact label="Цена за ед.">{fmtMoney(price)} ₽ / {unit}</Fact> : null}
-            <Fact label="Стоимость КП"><b>{fmtMoney(k.total ?? p?.comm_total)}</b>{!row.kp && <span className="kpe-muted"> (строка только плана затрат, в итог КП не входит)</span>}
-              {(k.materials || k.works) ? <span className="kpe-muted"> ({parts([['материалы', k.materials], ['работы', k.works]])})</span> : null}</Fact>
-            {p && <Fact label="Прямые затраты"><b>{fmtMoney(p.direct)}</b>
-              {parts([['осн. материалы', p.direct_main], ['вспом.', p.direct_aux], ['работы', p.direct_works]]) && <span className="kpe-muted"> ({parts([['осн. материалы', p.direct_main], ['вспом.', p.direct_aux], ['работы', p.direct_works]])})</span>}</Fact>}
-          </>
-        ) : sum ? (
-          <>
-            <Fact label="Стоимость КП"><b>{fmtMoney(sum.total)}</b></Fact>
-            {sum.direct ? <Fact label="Прямые затраты"><b>{fmtMoney(sum.direct)}</b></Fact> : null}
-            <Fact label="Позиций">{sum.positions}</Fact>
-            <Fact label="Распределено">{fmtMoney(sum.distributedMoney)} ₽, свободно {fmtMoney(sum.freeMoney)} ₽{sum.counts.over ? <span className="kpe-over"> · превышение у {sum.counts.over} поз.</span> : null}</Fact>
-          </>
+          <Stat label={`Объём, ${unit}`} sub={state?.changed ? <>актуальный <b className={state.diff > 0 ? 'kpe-up' : 'kpe-down'}>{fmtQty(state.actual)}</b> ({state.diff > 0 ? '+' : ''}{fmtQty(state.diff)})</> : 'по КП («Кол-во ГП»)'}>
+            {fmtQty(orig)}
+          </Stat>
+        ) : group ? <Stat label="Позиций" sub={row.kind === 'section' ? 'раздел' : 'группа'}>{sum?.positions ?? 0}</Stat> : null}
+        {row.unit && price ? <Stat label="Цена за ед." sub={unit ? `₽ / ${unit}` : '₽'}>{fmtMoney(price)}</Stat> : null}
+        <Stat label="Стоимость КП, ₽" accent sub={(k.materials || k.works) && !group ? parts([['мат.', k.materials], ['раб.', k.works]]) : (group && (sum?.materials || sum?.works) ? parts([['мат.', sum.materials], ['раб.', sum.works]]) : (!row.kp && pos ? 'только в плане затрат' : null))}>
+          {kpTotal !== null ? fmtMoney(kpTotal) : '—'}
+        </Stat>
+        {direct ? (
+          <Stat label="Прямые затраты, ₽" sub={markup !== null ? `КП к ПЗ ${pctText(markup)}` : null}>
+            {fmtMoney(direct)}
+          </Stat>
         ) : null}
-        {row.customer_note && <Fact label="Примечание заказчика">{row.customer_note}</Fact>}
-        {row.gp_note && <Fact label="Примечание ГП">{row.gp_note}</Fact>}
-        {p?.note && p.note !== row.gp_note && <Fact label="Примечание ПЗ">{p.note}</Fact>}
-      </section>
-
-      {hasVolume(row) && (
-        <section className="kpe-box">
-          <h4>Объём</h4>
-          <div className="kpe-vol-grid">
-            <label className="kpe-f">Актуальный, {unit}
-              <SaveOnBlur value={qtyText(mark?.actual_qty)} label="Актуальный объём" inputMode="decimal" disabled={!canEdit}
-                placeholder={fmtQty(orig)} invalid={!!actualError} className="kpe-num"
-                onSave={(v) => {
-                  const n = parseQtyInput(v)
-                  if (Number.isNaN(n) || (n !== null && n < 0)) { setActualError('Объём — неотрицательное число'); return }
-                  setActualError('')
-                  onMark(rowId, { actual_qty: n })
-                }} />
-            </label>
-            <label className="kpe-f">Причина изменения
-              <SaveOnBlur value={mark?.actual_reason || ''} label="Причина изменения объёма" disabled={!canEdit} maxLength={2000}
-                placeholder="Например: пересчёт по РД, ведомость от 10.11" onSave={(v) => onMark(rowId, { actual_reason: v })} />
-            </label>
-          </div>
-          {actualError && <div className="kpe-error-line">{actualError}</div>}
-          {pos && state?.changed && <p className="kpe-small">Разница: <span className={state.diff > 0 ? 'kpe-up' : 'kpe-down'}>{state.diff > 0 ? '+' : ''}{fmtQty(state.diff)} {unit}</span> <span className="kpe-muted">({fmtMoney(state.diff * price)} ₽)</span></p>}
-        </section>
+        {pos && state && state.status !== 'empty' ? (
+          <Stat label="Распределено" sub={<>свободно <b className={state.status === 'over' ? 'kpe-over' : ''}>{fmtQty(state.free)}</b></>}>
+            <span className={`kpe-status kpe-status--${state.status}`}>{STATUS_LABELS[state.status]}</span>
+          </Stat>
+        ) : group && sum ? (
+          <Stat label="Распределено, ₽" sub={`свободно ${fmtMoney(sum.freeMoney)}`}>{fmtMoney(sum.distributedMoney)}</Stat>
+        ) : null}
+      </div>
+      {!group && p && (parts([['осн. материалы', p.direct_main], ['вспом.', p.direct_aux], ['работы', p.direct_works]]) || p.unpriced || (p.coef_total !== null && p.coef_total !== undefined)) ? (
+        <div className="kpe-rd-pzline">
+          <span className="kpe-muted">Прямые затраты:</span> {parts([['осн. материалы', p.direct_main], ['вспом.', p.direct_aux], ['работы', p.direct_works]])}
+          {p.unpriced ? <span className="kpe-muted"> · известная часть: без цены {p.unpriced} из {p.resources} {plural(p.resources, 'ресурса', 'ресурсов', 'ресурсов')}</span> : null}
+          {p.coef_total !== null && p.coef_total !== undefined ? <span title="Прямые затраты известных ресурсов, умноженные на коэффициенты файла"> · ПЗ × коэфф. {fmtMoney(p.coef_total)}</span> : null}
+        </div>
+      ) : null}
+      {(row.customer_note || row.gp_note || (p?.note && p.note !== row.gp_note) || k.qty_basis === 'customer' || k.psdc_ref) && (
+        <div className="kpe-rd-notes">
+          {row.customer_note && <div><span className="kpe-muted">Примечание заказчика:</span> {row.customer_note}</div>}
+          {row.gp_note && <div><span className="kpe-muted">Примечание ГП:</span> {row.gp_note}</div>}
+          {p?.note && p.note !== row.gp_note && <div><span className="kpe-muted">Примечание ПЗ:</span> {p.note}</div>}
+          {k.qty_basis === 'customer' && <div><span className="kpe-muted">Объём:</span> по кол-ву заказчика — «Кол-во ГП» в файле пусто, сумма строки посчитана от кол-ва заказчика</div>}
+          {k.psdc_ref && <div><span className="kpe-muted">ПСДЦ:</span> {k.psdc_ref}</div>}
+        </div>
       )}
 
-      {pos && (
-        <section className="kpe-box">
-          <h4>Тендер и подрядчик</h4>
-          <div className="kpe-dist-summary">
-            <span>Распределено <b>{fmtQty(state?.distributed)}</b> из {fmtQty(state?.actual)} {unit}</span>
-            <span className={state?.status === 'over' ? 'kpe-over' : ''}>свободно <b>{fmtQty(state?.free)}</b></span>
-            {state && state.status !== 'empty' && <span className={`kpe-status kpe-status--${state.status}`}>{STATUS_LABELS[state.status]}</span>}
-          </div>
-          {state?.status === 'over' && <div className="kpe-warn">Распределено больше актуального объёма на {fmtQty(-state.free)} {unit}. Распределения сами не меняются — проверьте объёмы.</div>}
-          {allocs.length > 0 && (
-            <table className="kpe-alloc-table">
-              <tbody>
-                {allocs.map((a) => (
-                  <tr key={a.id}>
-                    <td className="kpe-alloc-who">{allocationText(a)}
-                      {a.note && <div className="kpe-muted kpe-small">{a.note}</div>}
-                      {a.contract_label && <div className="kpe-muted kpe-small">{a.contract_label}</div>}
-                    </td>
-                    <td className="kpe-alloc-qty">
-                      <SaveOnBlur value={qtyText(allocQty(a))} label={`Объём: ${allocationText(a)}`} inputMode="decimal" disabled={!canEdit} className="kpe-num"
+      <div className="kpe-rd-tabs" role="tablist" aria-label="Разделы окна строки">
+        {tabs.map(([key, label]) => (
+          <button key={key} type="button" role="tab" aria-selected={current === key} className={`kpe-rd-tab${current === key ? ' is-on' : ''}`} onClick={() => pickTab(key)}>
+            {label}
+            {key === 'res' && resCount ? <span className="kpe-rd-tab-n">{resCount}</span> : null}
+            {key === 'log' && log?.length ? <span className="kpe-rd-tab-n">{log.length}</span> : null}
+          </button>
+        ))}
+      </div>
+
+      {current === 'main' && (
+        <div className="kpe-rd-panel" role="tabpanel">
+          {hasVolume(row) && (
+            <section className="kpe-rd-block">
+              <h4>Объём{unit ? `, ${unit}` : ''}</h4>
+              <div className="kpe-rd-vol">
+                <div className="kpe-rd-vol-orig">
+                  <span className="kpe-f">По КП («Кол-во ГП»)</span>
+                  <b>{fmtQty(orig)}</b>
+                </div>
+                <label className="kpe-f"><span>Актуальный</span>
+                  <SaveOnBlur value={qtyText(mark?.actual_qty)} label="Актуальный объём" inputMode="decimal" disabled={!canEdit}
+                    placeholder={fmtQty(orig)} invalid={!!actualError} className="kpe-num"
+                    onSave={(v) => {
+                      const n = parseQtyInput(v)
+                      if (Number.isNaN(n) || (n !== null && n < 0)) { setActualError('Объём — неотрицательное число'); return }
+                      setActualError('')
+                      onMark(rowId, { actual_qty: n })
+                    }} />
+                </label>
+                <label className="kpe-f kpe-rd-vol-reason"><span>Причина изменения</span>
+                  <SaveOnBlur value={mark?.actual_reason || ''} label="Причина изменения объёма" disabled={!canEdit} maxLength={2000}
+                    placeholder="Например: пересчёт по РД, ведомость от 10.11" onSave={(v) => onMark(rowId, { actual_reason: v })} />
+                </label>
+              </div>
+              {actualError && <div className="kpe-error-line">{actualError}</div>}
+              {pos && state?.changed && <p className="kpe-small">Разница с КП: <span className={state.diff > 0 ? 'kpe-up' : 'kpe-down'}>{state.diff > 0 ? '+' : ''}{fmtQty(state.diff)} {unit}</span> <span className="kpe-muted">({state.diff > 0 ? '+' : ''}{fmtMoney(state.diff * price)} ₽)</span></p>}
+              {!pos && <p className="kpe-small kpe-muted">Укрупнённая позиция: распределяются позиции внутри неё.</p>}
+            </section>
+          )}
+
+          {pos && (
+            <section className="kpe-rd-block">
+              <div className="kpe-rd-block-head">
+                <h4>Тендер и подрядчик</h4>
+                {state && state.status !== 'empty' && <span className={`kpe-status kpe-status--${state.status}`}>{STATUS_LABELS[state.status]}</span>}
+              </div>
+              {state && state.status !== 'empty' && (
+                <div className="kpe-rd-meter-row">
+                  <div className={`kpe-rd-meter${state.status === 'over' ? ' is-over' : ''}`} role="img" aria-label={`Распределено ${fmtQty(state.distributed)} из ${fmtQty(state.actual)} ${unit}`}>
+                    <span style={{ width: `${state.status === 'over' ? 100 : distributedPct}%` }} />
+                  </div>
+                  <span>Распределено <b>{fmtQty(state.distributed)}</b> из {fmtQty(state.actual)} {unit}</span>
+                  <span className={state.status === 'over' ? 'kpe-over' : 'kpe-muted'}>свободно <b>{fmtQty(state.free)}</b>{price ? ` (${fmtMoney(state.freeMoney)} ₽)` : ''}</span>
+                </div>
+              )}
+              {state?.status === 'over' && <div className="kpe-warn">Распределено больше актуального объёма на {fmtQty(-state.free)} {unit}. Распределения сами не меняются — проверьте объёмы.</div>}
+              {allocs.length > 0 && (
+                <table className="kpe-alloc-table">
+                  <thead><tr><th>Тендер · подрядчик</th><th className="kpe-num">Объём{unit ? `, ${unit}` : ''}</th><th className="kpe-num">Сумма, ₽</th><th aria-label="Удалить" /></tr></thead>
+                  <tbody>
+                    {allocs.map((a) => (
+                      <tr key={a.id}>
+                        <td className="kpe-alloc-who">{allocationText(a)}
+                          {a.note && <div className="kpe-muted kpe-small">{a.note}</div>}
+                          {a.contract_label && <div className="kpe-muted kpe-small">{a.contract_label}</div>}
+                        </td>
+                        <td className="kpe-alloc-qty">
+                          <SaveOnBlur value={qtyText(allocQty(a))} label={`Объём: ${allocationText(a)}`} inputMode="decimal" disabled={!canEdit} className="kpe-num"
+                            onSave={(v) => {
+                              const n = parseQtyInput(v)
+                              if (!n || Number.isNaN(n) || n < 0) return
+                              onAllocUpdate(a, { pz_qty: n, ...(Number(a.contract_qty) ? { contract_qty: 0 } : {}) })
+                            }} />
+                        </td>
+                        <td className="kpe-num kpe-muted">{price ? fmtMoney(allocQty(a) * price) : ''}</td>
+                        <td className="kpe-alloc-del">
+                          {canEdit && <button type="button" className="kpe-icon-btn" aria-label={`Удалить: ${allocationText(a)}`} title="Удалить" onClick={() => onAllocDelete(a)}>✕</button>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {!allocs.length && !canEdit && <p className="kpe-small kpe-muted">Объём ещё не распределён.</p>}
+              {canEdit && <AddAllocation pickers={pickers} unit={unit} freeQty={state?.free > 0 ? state.free : 0} existing={allocs}
+                onAdd={(payload) => onAllocInsert(rowId, payload)} />}
+            </section>
+          )}
+
+          {priceKind && (effPrice?.changed || effPrice?.own || canPrice) && (
+            <section className="kpe-rd-block">
+              <h4>Цена</h4>
+              <div className="kpe-rd-line">
+                {priceKind === 'price' && <span>Действующая за ед.: <b>{fmtMoney(effPrice?.unit ?? filePrice)} ₽</b>{unit ? ` / ${unit}` : ''}
+                  {effPrice?.changed && <span className="kpe-muted"> (в файле {fmtMoney(filePrice)}{pctOf(effPrice.unit, filePrice)})</span>}</span>}
+                <span>{group ? 'Сумма по действующим ценам' : 'Стоимость по действующей цене'}: <b>{fmtMoney(effPrice ? effPrice.total : fileTotal)} ₽</b>
+                  {effPrice?.changed && <span className="kpe-muted"> (в файле {fmtMoney(fileTotal)}{pctOf(effPrice.total, fileTotal)})</span>}</span>
+              </div>
+              {effPrice?.unreached && <div className="kpe-warn">Заданная сумма {fmtMoney(effPrice.target)} ₽ не достигнута: позиции внутри со своей ценой дают {fmtMoney(effPrice.total)} ₽, пересчитывать нечего.</div>}
+              {effPrice && (effPrice.own || effPrice.scaled) && (
+                <p className="kpe-small kpe-muted">Откуда: {priceSourceText(effPrice)}{priceDoc ? ` — «${priceDoc.title}»${priceDoc.stage ? `, ${priceDoc.stage}` : ''}` : ''}
+                  {effPrice.own?.updated_by_name ? `; ${effPrice.own.updated_by_name}, ${fmtLogTime(effPrice.own.updated_at)}` : ''}</p>
+              )}
+              {canPrice && onPrice && (
+                <>
+                  <div className="kpe-rd-vol">
+                    <label className="kpe-f"><span>{priceKind === 'price' ? `Новая цена за ед., ₽${unit ? ` / ${unit}` : ''}` : group ? 'Новая сумма, ₽' : 'Новая стоимость, ₽'}</span>
+                      <SaveOnBlur value={ownValue} label={priceKind === 'price' ? 'Новая цена за единицу' : 'Новая сумма'} inputMode="decimal" className="kpe-num"
+                        placeholder={fmtMoney(priceKind === 'price' ? (effPrice?.unit ?? filePrice) : (effPrice ? effPrice.total : fileTotal))} invalid={!!priceError}
                         onSave={(v) => {
                           const n = parseQtyInput(v)
-                          if (!n || Number.isNaN(n) || n < 0) return
-                          onAllocUpdate(a, { pz_qty: n, ...(Number(a.contract_qty) ? { contract_qty: 0 } : {}) })
+                          if (Number.isNaN(n)) { setPriceError('Цена — число'); return }
+                          setPriceError('')
+                          onPrice(rowId, priceKind, n)
                         }} />
-                    </td>
-                    <td className="kpe-num kpe-muted">{price ? `${fmtMoney(allocQty(a) * price)} ₽` : ''}</td>
-                    <td className="kpe-alloc-del">
-                      {canEdit && <button type="button" className="kpe-icon-btn" aria-label={`Удалить: ${allocationText(a)}`} title="Удалить" onClick={() => onAllocDelete(a)}>✕</button>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </label>
+                    {effPrice?.own && <button type="button" className="kpe-btn kpe-rd-vol-btn" onClick={() => onPrice(rowId, priceKind, null)}>Вернуть цену файла</button>}
+                  </div>
+                  {priceError && <div className="kpe-error-line">{priceError}</div>}
+                  {group && <p className="kpe-small kpe-muted">Позиции внутри пересчитаются пропорционально (уменьшатся или увеличатся). Позиции со своей ценой остаются как есть — остаток суммы делится на остальные.</p>}
+                </>
+              )}
+            </section>
           )}
-          {!allocs.length && !canEdit && <p className="kpe-small kpe-muted">Объём ещё не распределён.</p>}
-          {canEdit && <AddAllocation pickers={pickers} unit={unit} freeQty={state?.free > 0 ? state.free : 0} existing={allocs}
-            onAdd={(payload) => onAllocInsert(rowId, payload)} />}
-        </section>
+
+          <section className="kpe-rd-block">
+            <h4>Примечание</h4>
+            <SaveOnBlur multiline value={mark?.note || ''} label="Примечание к строке" disabled={!canEdit} maxLength={4000}
+              placeholder="Видят все, кто работает со сметой" onSave={(v) => onMark(rowId, { note: v })} />
+            <div className="kpe-fill-row">
+              <span className="kpe-muted">Заливка строки</span>
+              <span className="kpe-palette" role="group" aria-label="Заливка строки">
+                {FILL_COLORS.map((c) => (
+                  <button key={c.key} type="button" className={`kpe-fill-btn${mark?.fill === c.key ? ' is-on' : ''}`} style={{ '--sw': c.key }}
+                    aria-pressed={mark?.fill === c.key} disabled={!canEdit} onClick={() => onMark(rowId, { fill: mark?.fill === c.key ? null : c.key })}>
+                    <span className="kpe-fill-dot" aria-hidden="true" />{c.label}
+                  </button>
+                ))}
+                {mark?.fill && !FILL_COLORS.some((c) => c.key === mark.fill) && (
+                  <span className="kpe-fill-btn is-on" style={{ '--sw': mark.fill }}><span className="kpe-fill-dot" aria-hidden="true" />{fillLabel(mark.fill)}</span>
+                )}
+                {mark?.fill && <button type="button" className="kpe-fill-btn kpe-fill-btn--none" disabled={!canEdit} onClick={() => onMark(rowId, { fill: null })}>Снять</button>}
+              </span>
+              {mark?.updated_by_name && <span className="kpe-muted kpe-small kpe-fill-by">Изменил(а): {mark.updated_by_name}, {fmtLogTime(mark.updated_at)}</span>}
+            </div>
+          </section>
+        </div>
       )}
 
-      <section className="kpe-box">
-        <h4>Примечание</h4>
-        <SaveOnBlur multiline value={mark?.note || ''} label="Примечание к строке" disabled={!canEdit} maxLength={4000}
-          placeholder="Видят все, кто работает со сметой" onSave={(v) => onMark(rowId, { note: v })} />
-        <div className="kpe-fill-row">
-          <span className="kpe-muted">Заливка строки</span>
-          <span className="kpe-palette" role="group" aria-label="Заливка строки">
-            {FILL_COLORS.map((c) => (
-              <button key={c.key} type="button" className={`kpe-swatch${mark?.fill === c.key ? ' is-on' : ''}`} style={{ '--sw': c.key }}
-                aria-label={c.label} title={c.label} disabled={!canEdit} onClick={() => onMark(rowId, { fill: mark?.fill === c.key ? null : c.key })} />
-            ))}
-            <button type="button" className="kpe-swatch kpe-swatch--none" aria-label="Без заливки" title="Без заливки" disabled={!canEdit || !mark?.fill}
-              onClick={() => onMark(rowId, { fill: null })} />
-          </span>
-          {mark?.updated_by_name && <span className="kpe-muted kpe-small kpe-fill-by">Изменил(а): {mark.updated_by_name}, {fmtLogTime(mark.updated_at)}</span>}
+      {current === 'res' && (
+        <div className="kpe-rd-panel" role="tabpanel">
+          <ResourcesPanel row={row} detailsState={detailsState} kpTotal={group ? null : kpTotal} direct={group ? num(p?.direct_own) : direct} unit={unit} qty={group ? 0 : orig} />
         </div>
-      </section>
+      )}
 
-      <details className="kpe-box kpe-row-log">
-        <summary>История строки{log ? ` (${log.length})` : ''}</summary>
-        {log === null ? <p className="kpe-small kpe-muted">Загрузка…</p> : !log.length ? <p className="kpe-small kpe-muted">Изменений не было.</p> : (
-          <ul className="kpe-log">
-            {log.map((e) => {
-              const d = describeLogEntry(e)
-              return (
-                <li key={e.id}>
-                  <div className="kpe-log-head"><b>{d.title}</b> <span className="kpe-muted">{e.changed_by_name || '—'} · {fmtLogTime(e.changed_at)}</span></div>
-                  {d.lines.map((l, i) => <div key={i} className="kpe-log-line">{l}</div>)}
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </details>
+      {current === 'log' && (
+        <div className="kpe-rd-panel" role="tabpanel">
+          {log === null ? <p className="kpe-small kpe-muted">Загрузка…</p> : !log.length ? <p className="kpe-small kpe-muted">Изменений не было.</p> : (
+            <ul className="kpe-log kpe-log--tab">
+              {log.map((e) => {
+                const d = describeLogEntry(e)
+                return (
+                  <li key={e.id}>
+                    <div className="kpe-log-head"><b>{d.title}</b> <span className="kpe-muted">{e.changed_by_name || '—'} · {fmtLogTime(e.changed_at)}</span></div>
+                    {d.lines.map((l, i) => <div key={i} className="kpe-log-line">{l}</div>)}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
+      )}
     </Modal>
   )
 }

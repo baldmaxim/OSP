@@ -1,21 +1,31 @@
 // Загрузка документа сметы КП / ПЗ: один файл «КП до перекидок + план затрат» (13.11.2026) или, как раньше, файл КП и
-// файл сметы ПЗ отдельно (можно оба сразу, бросить в окно). До загрузки — сводка: строки, разделы, сверка формул и
-// итогов, коэффициенты; при замене действующей версии — сколько отметок и распределений перейдёт на новую.
+// файл сметы ПЗ отдельно (можно оба сразу, бросить в окно). 27.11.2026 — пара выгрузки «X - КП до перекидок» + «X — прямые
+// затраты» (позиции с ресурсами: состав позиции в окне строки) и сводная «Смета и освоение» («Лот 33»). До загрузки —
+// сводка: строки, разделы, сверка формул и итогов, «Базовая стоимость» КП против прямых затрат, коэффициенты; при замене
+// действующей версии — сколько отметок и распределений перейдёт на новую.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { buildEstimateRows, detectEstimateWorkbook, masteringToAllocations, parseKpWorkbook, parsePzWorkbook } from '../../utils/kpEstimateImport'
+import { ESTIMATE_READ_OPTIONS, buildEstimateRows, detectEstimateWorkbook, masteringToAllocations, parseKpWorkbook, parsePzWorkbook } from '../../utils/kpEstimateImport'
 import { fmtMoney } from '../../utils/kpEstimate'
 import { insertAllocations, loadRows, uploadEstimate } from '../../services/kpEstimate'
 
 const isExcel = (f) => /\.(xlsx|xlsm|xls)$/i.test(f?.name || '')
+const NESTING_TEXT = {
+  subtotal: ', вложенность — по формулам SUBTOTAL',
+  codes: ', формул SUBTOTAL нет — вложенность по кодам',
+  outline: ', вложенность — по группировке строк файла',
+  headings: ', вложенности в файле нет (ни SUBTOTAL, ни группировки, ни кодов) — разделы по строкам-заголовкам; разделы и подразделы есть в «едином» файле с ресурсами',
+  groups: ', группы — блок, корпус / участок, система',
+}
+const n = (v) => Number(v || 0).toLocaleString('ru-RU')
 
 async function readWorkbook(file) {
   const mod = await import('xlsx')
   const XLSX = mod.utils ? mod : mod.default
   const buf = await file.arrayBuffer()
-  return { XLSX, wb: XLSX.read(buf, { type: 'array', cellFormula: true }) }
+  return { XLSX, wb: XLSX.read(buf, { type: 'array', ...ESTIMATE_READ_OPTIONS }) }
 }
 
-export default function KpEstimateImportDialog({ objectId, current, currentRows, currentMarks, currentAllocs, onClose, onDone }) {
+export default function KpEstimateImportDialog({ objectId, current, currentRows, currentMarks, currentAllocs, currentPrices = null, onClose, onDone }) {
   const [files, setFiles] = useState({ kp: null, pz: null })
   const [parsed, setParsed] = useState({ kp: null, pz: null })
   const [reading, setReading] = useState(false)
@@ -42,7 +52,7 @@ export default function KpEstimateImportDialog({ objectId, current, currentRows,
       for (const file of excel.slice(0, 2)) {
         const { XLSX, wb } = await readWorkbook(file)
         const kind = detectEstimateWorkbook(XLSX, wb)
-        if (!kind) { setProblem(`«${file.name}»: не похоже ни на КП (лист с «Номером раздела», «Номером позиции», «Коммерческой стоимостью»), ни на смету ПЗ (лист «Смета» с «Прямыми затратами»).`); continue }
+        if (!kind) { setProblem(`«${file.name}»: не похоже ни на КП (лист «Комм. затраты» с «Номером раздела», «Наименованием» и суммами КП), ни на план затрат (лист «Прямые затраты» с «Типом элемента» и «Итоговой суммой» или лист «Смета» с «Прямыми затратами»).`); continue }
         if (kind === 'both') {
           // Один файл: КП и план затрат — в одной книге (листом «Смета» или столбцами прямых затрат у строк КП).
           const kp = parseKpWorkbook(XLSX, wb)
@@ -79,11 +89,13 @@ export default function KpEstimateImportDialog({ objectId, current, currentRows,
     if (!built?.rows || !current) return null
     const keys = new Set(built.rows.map((r) => r.row_key))
     const byId = new Map((currentRows || []).map((r) => [r.id, r]))
-    let marks = 0; let marksLeft = 0; let allocs = 0; let allocsLeft = 0
+    let marks = 0; let marksLeft = 0; let allocs = 0; let allocsLeft = 0; let prices = 0; let pricesLeft = 0
     for (const m of currentMarks?.values?.() || []) (keys.has(byId.get(m.row_id)?.row_key) ? marks++ : marksLeft++)
     for (const list of currentAllocs?.values?.() || []) for (const a of list) (keys.has(byId.get(a.row_id)?.row_key) ? allocs++ : allocsLeft++)
-    return { marks, marksLeft, allocs, allocsLeft }
-  }, [built, current, currentRows, currentMarks, currentAllocs])
+    // Цены администратора (20270308) переходят так же: своя цена строки — на строку с тем же ключом.
+    for (const id of currentPrices?.keys?.() || []) (keys.has(byId.get(id)?.row_key) ? prices++ : pricesLeft++)
+    return { marks, marksLeft, allocs, allocsLeft, prices, pricesLeft }
+  }, [built, current, currentRows, currentMarks, currentAllocs, currentPrices])
 
   const upload = async () => {
     if (!built?.rows?.length) return
@@ -95,7 +107,7 @@ export default function KpEstimateImportDialog({ objectId, current, currentRows,
       let mastered = 0
       if (built.mastering?.length) {
         setProgress({ stage: 'mastering' })
-        const rows = await loadRows(res.estimate.id)
+        const rows = await loadRows(res.estimate.id, built.rows.length)
         const idByNo = new Map(rows.map((r) => [r.row_no, r.id]))
         const { allocations } = masteringToAllocations(built.mastering, built.rows)
         const items = allocations.map(({ row_no, ...a }) => ({ ...a, row_id: idByNo.get(row_no) })).filter((a) => a.row_id)
@@ -129,8 +141,8 @@ export default function KpEstimateImportDialog({ objectId, current, currentRows,
         </header>
         <div className="kpe-modal-body">
           <div className={`kpe-drop${drag ? ' is-drag' : ''}`}>
-            <p>Файл сметы: <b>КП до перекидок</b> и <b>план затрат</b> (прямые затраты, коэффициенты, паспорт) — одной книгой.</p>
-            <p className="kpe-muted">Перетащите файл сюда или выберите. Прежний вариант — КП и смета ПЗ двумя файлами — тоже принимается.</p>
+            <p><b>КП до перекидок</b> и <b>прямые затраты</b> — двумя файлами выгрузки («… - КП до перекидок», «… — прямые затраты») или одной книгой.</p>
+            <p className="kpe-muted">Перетащите файлы сюда или выберите (можно оба сразу). Принимаются и прежние варианты: КП + «Смета», лист КП с ресурсами, сводная «Смета и освоение».</p>
             <input ref={inputRef} type="file" accept=".xlsx,.xlsm,.xls" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
             <button type="button" className="kpe-btn" disabled={busy || reading} onClick={() => inputRef.current?.click()}>Выбрать файл</button>
             {(files.kp || files.pz) && (
@@ -155,18 +167,31 @@ export default function KpEstimateImportDialog({ objectId, current, currentRows,
               <h4>{meta.title}</h4>
               <dl className="kpe-dl">
                 <dt>Строк</dt><dd>{built.rows.length.toLocaleString('ru-RU')}: разделов {kinds.section || 0}, групп {kinds.group || 0}, укрупнённых позиций {kinds.aggregate || 0}, позиций {(kinds.position || 0) + (kinds.adjust || 0)}</dd>
-                {parsed.kp && <><dt>КП</dt><dd>лист «{parsed.kp.sheetName}», итог {fmtMoney(fc?.totals?.total)} ₽{parsed.kp.hasSubtotals ? ', вложенность — по формулам SUBTOTAL' : ', формул SUBTOTAL нет — вложенность по кодам'}</dd></>}
-                {(parsed.pz || parsed.kp?.hasInlinePz) && <><dt>План затрат</dt><dd>{parsed.pz ? `лист «${parsed.pz.sheetName}», ` : 'столбцами строк КП, '}позиций с прямыми затратами {st.linked.toLocaleString('ru-RU')}{st.pzOnly ? `, только в ПЗ — ${st.pzOnly}` : ''}{meta.pz_file?.totals ? `; прямые ${fmtMoney(meta.pz_file.totals.direct)} ₽` : ''}</dd></>}
-                {parsed.kp && !parsed.pz && !parsed.kp.hasInlinePz && <><dt>План затрат</dt><dd className="kpe-muted">в файле нет — столбец «Прямые затраты» будет пустым</dd></>}
+                {parsed.kp && <><dt>КП</dt><dd>лист «{parsed.kp.sheetName}», итог {fmtMoney(fc?.totals?.total)} ₽{parsed.kp.fileTotals?.label ? ` — как «${parsed.kp.fileTotals.label}» в файле` : ''}{NESTING_TEXT[parsed.kp.nesting] || ''}</dd></>}
+                {parsed.pz?.layout === 'resources' ? (
+                  <>
+                    <dt>Прямые затраты</dt>
+                    <dd>лист «{parsed.pz.sheetName}»: позиций {n(parsed.pz.positions.length)}, связано со строками КП {n(st.linked)}{st.pzCheck?.unlinked ? <span className="kpe-over">, без строки КП — {n(st.pzCheck.unlinked)}</span> : null};
+                      {' '}итог {fmtMoney(fc?.totals?.direct)} ₽{Math.abs((fc?.totals?.direct || 0) - (parsed.pz.fileTotal || 0)) <= 0.05 ? ' — как в файле' : <span className="kpe-over"> — в файле {fmtMoney(parsed.pz.fileTotal)} ₽</span>}</dd>
+                    <dt>Состав позиций</dt>
+                    <dd>ресурсов {n(parsed.pz.resources.count)}{parsed.pz.resources.unpriced ? `, без цены — ${n(parsed.pz.resources.unpriced)}` : ''} — откроются по нажатию на позицию</dd>
+                    {st.pzCheck?.base_mismatch > 0 && <><dt>Базовая стоимость</dt><dd className="kpe-over">у {n(st.pzCheck.base_mismatch)} поз. «Базовая стоимость» КП не равна прямым затратам: {st.pzCheck.base_examples.slice(0, 3).map((e) => `${e.code} ${fmtMoney(e.base)} ≠ ${fmtMoney(e.direct)}`).join('; ')}</dd></>}
+                  </>
+                ) : (parsed.pz || parsed.kp?.hasInlinePz) && <><dt>План затрат</dt><dd>{parsed.pz ? `лист «${parsed.pz.sheetName}», ` : parsed.kp.resources ? `ресурсами под строками КП (${parsed.kp.resources.count.toLocaleString('ru-RU')}${parsed.kp.resources.unpriced ? `, без цены — ${parsed.kp.resources.unpriced.toLocaleString('ru-RU')}` : ''}; состав — по нажатию на позицию), ` : 'столбцами строк КП, '}позиций с прямыми затратами {st.linked.toLocaleString('ru-RU')}{st.pzOnly ? `, только в ПЗ — ${st.pzOnly}` : ''}{meta.pz_file?.totals ? `; прямые ${fmtMoney(meta.pz_file.totals.direct)} ₽` : ''}{fc?.totals?.direct !== undefined ? `; прямые затраты ${fmtMoney(fc.totals.direct)} ₽` : ''}</dd></>}
+                {parsed.kp && !parsed.pz && !parsed.kp.hasInlinePz && <><dt>План затрат</dt><dd className="kpe-muted">в файле нет — добавьте файл «… — прямые затраты» той же выгрузки (можно сразу вторым файлом), иначе столбец «Прямые затраты» и состав позиций будут пустыми</dd></>}
+                {!parsed.kp && parsed.pz?.layout === 'resources' && <><dt>КП</dt><dd className="kpe-over">нужен файл «… - КП до перекидок» той же выгрузки</dd></>}
                 <dt>Формулы</dt><dd>{fc?.issue_count ? <span className="kpe-over">расхождений: {fc.issue_count} — список в «Паспорте» после загрузки</span> : 'сверены: кол-во × цена, суммы групп и итог совпадают'}</dd>
                 {meta.vat && <><dt>НДС</dt><dd>{meta.vat}</dd></>}
-                {meta.coefficients?.length > 0 && <><dt>Коэффициенты</dt><dd>лист «Коэффициенты» сохранён ({meta.coefficients.length} строк)</dd></>}
+                {parsed.kp?.stages?.length > 0 && <><dt>Этапы договора</dt><dd>{parsed.kp.stages.map((st) => `${st.short}: ${fmtMoney(st.totals?.total)} ₽`).join('; ')} — в паспорт; цены этапа ставит администратор: режим «Цены» → «Цены по документу…»</dd></>}
+                {parsed.kp?.qtyByCustomer > 0 && <><dt>Объём</dt><dd>у {parsed.kp.qtyByCustomer} позиций «Кол-во ГП» пусто, сумма в файле посчитана от кол-ва заказчика — объём взят тот же</dd></>}
+                {meta.coefficients?.length > 0 && <><dt>Коэффициенты</dt><dd>{parsed.kp?.layout === 'tree' ? 'таблица из контрольных расчётов файла сохранена' : `лист «Коэффициенты» сохранён (${meta.coefficients.length} строк)`}</dd></>}
                 {built.mastering?.length > 0 && <><dt>Освоение</dt><dd>{built.mastering.length} списаний станут распределениями</dd></>}
               </dl>
               {current && transfer && (
                 <div className="kpe-note-box">
                   Действующая версия «{current.title}» станет прежней (её можно открыть). На новую перейдут отметки: {transfer.marks}, распределения: {transfer.allocs}
-                  {(transfer.marksLeft || transfer.allocsLeft) ? <> — не найдётся строк для {transfer.marksLeft} отметок и {transfer.allocsLeft} распределений, они останутся у прежней версии</> : null}.
+                  {transfer.prices || transfer.pricesLeft ? <>, изменённые цены: {transfer.prices} (новая цена строки останется в силе — при необходимости верните цену файла в режиме «Цены»)</> : null}
+                  {(transfer.marksLeft || transfer.allocsLeft || transfer.pricesLeft) ? <> — не найдётся строк для {transfer.marksLeft} отметок{transfer.pricesLeft ? `, ${transfer.allocsLeft} распределений и ${transfer.pricesLeft} цен` : ` и ${transfer.allocsLeft} распределений`}, они останутся у прежней версии</> : null}.
                 </div>
               )}
             </div>

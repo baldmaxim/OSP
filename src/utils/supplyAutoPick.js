@@ -387,6 +387,52 @@ export function unplacedLines(docs, byGroup) {
   return out
 }
 
+// Строки одного документа — обзор (01.12.2026, просьба пользователя: «понимать, какие расценки из документа вошли, а какие лишние»,
+// без выбора): 'in' — цена строки стоит у позиции (своя цена совпала со строкой, файл позиции — этот документ, offerOfPrice);
+// 'out' — позиция есть, но стоит другая цена или позиция убрана из окна; 'extra' — позиции ВОР нет. pending — Set строк, которые
+// и так в таблице окна (ждут «Применить»): их здесь нет. Ответ: [{ doc, line, state, groups: [{ group, stands }] }] в порядке документа.
+export function docLineStates({ doc, offer }, byGroup, currentOf, pending = null) {
+  const byLine = new Map()
+  const mine = (o) => o.doc.id === doc.id || (o.twins || []).some((d) => d.id === doc.id)
+  for (const list of byGroup.values()) {
+    for (const o of list) {
+      if (!mine(o)) continue
+      const arr = byLine.get(o.line)
+      if (arr) arr.push(o)
+      else byLine.set(o.line, [o])
+    }
+  }
+  const out = []
+  if (offer.currency) return out
+  for (const line of offer.lines) {
+    if (line.skip || pending?.has(line)) continue
+    const groups = (byLine.get(line) || []).map((o) => ({
+      group: o.group,
+      stands: targetsOf(currentOf(o.group)).some((t) => t.kind === 'own' && !!offerOfPrice(t, [o])),
+    }))
+    const state = !groups.length ? 'extra' : groups.some((g) => g.stands) ? 'in' : 'out'
+    out.push({ doc, line, state, groups })
+  }
+  return out
+}
+
+// Позиции ВОР без цены из счетов (01.12.2026, просьба пользователя: окно «без позиции» показывает не строки счетов, а позиции, которым
+// цену из счёта ещё не поставили): хоть у одной позиции группы цены нет, она подставлена из другого тендера или введена не из документа
+// (своя цена совпала со строкой своего файла — offerOfPrice — значит, из счёта). skip — ключи групп, у которых уже есть строка в таблице
+// окна: одно и то же — один раз. Ответ: [{ group, empty, prices }] — без цены первыми; prices — цены, что стоят сейчас (не из счетов).
+export function unpricedGroups(groups, { currentOf, allByGroup = null, skip = null }) {
+  const out = []
+  for (const group of groups) {
+    if (skip?.has(group.key)) continue
+    const all = allByGroup?.get(group.key) || []
+    const loose = targetsOf(currentOf(group)).filter((t) => t.kind !== 'own' || !offerOfPrice(t, all))
+    if (!loose.length) continue
+    const prices = [...new Set(loose.filter((t) => t.price != null).map((t) => roundMoney(t.price)))]
+    out.push({ group, empty: loose.some((t) => t.kind === 'empty'), prices })
+  }
+  return out.sort((a, b) => Number(b.empty) - Number(a.empty))
+}
+
 // Цены других тендеров в другой ед. изм. — в меню похожих цен, с пометкой (решение пользователя 02.11.2026, тендер № 821: сами
 // не подставляются — правильно, но и не должны пропадать: база отбирает только ту же ед. изм., «Утеплитель толщ. 50 мм» в м2 не
 // видел ту же позицию в м3 из № 845). Расчёт в браузере, миграции нет. rates — свежие цены других тендеров.
