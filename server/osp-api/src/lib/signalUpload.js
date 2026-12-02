@@ -15,7 +15,7 @@
 //   3. папки цепочки сверху вниз (созданные и взятые существующие различаются в журнале);
 //   4. повторная живая проверка имени, если целевая папка была и до попытки;
 //   5. PUT /objects → PUT по signedUrl (поток из хранилища с IfMatch) → commit → POST /versions → PUT /items/file;
-//   6. journal.finish — связь, «История», снимок.
+//   6. journal.finish — связь, «История», снимок; без привязки (request.link === false, 20270312) — только снимок и журнал.
 // Конец попытки без finish (ошибка SIGNAL, file_changed, предел 170 с) снимает захват: journal.release (исход released) — кроме барьера
 // записи (К-20): тогда в базу не пишется ничего, захват истекает сам. Повтор тем же ключом проходит сценарий заново: папки — по
 // имени в живом дереве; свой файл — по id элемента или версии из журнала, по topVersionId версии этой попытки (потерянный ответ), а по
@@ -114,10 +114,12 @@ export function suggestName(fileName, takenNames, max = SIGNAL_UPLOAD_DEFAULTS.n
   return null
 }
 
-// Отпечаток запроса: тот же ключ с другим телом — idempotency_mismatch.
-export function uploadFingerprint({ requestId, documentId, parentNodeId, newPath = [], fileName, expectedSignalLink = null }) {
-  const body = JSON.stringify([requestId, documentId, parentNodeId, newPath.map((n) => String(n).trim()), String(fileName).trim(), expectedSignalLink ?? null])
-  return createHash('sha256').update(body).digest('hex')
+// Отпечаток запроса: тот же ключ с другим телом — idempotency_mismatch. link: false (без привязки к договору) входит в отпечаток;
+// link: true — прежний вид отпечатка (строки журнала до 20270312 повторяются тем же ключом).
+export function uploadFingerprint({ requestId, documentId, parentNodeId, newPath = [], fileName, expectedSignalLink = null, link = true }) {
+  const parts = [requestId, documentId, parentNodeId, newPath.map((n) => String(n).trim()), String(fileName).trim(), expectedSignalLink ?? null]
+  if (link === false) parts.push('no-link')
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }
 
 // Тип файла для SIGNAL: из строки файла (вид type/subtype, до 100 знаков) или application/octet-stream.
@@ -292,8 +294,9 @@ export function createSignalUpload({
       throw new UploadProblem(409, 'name_taken', { suggestedName: suggestName(fileName, listed.items.filter((it) => !it.deleted).map((it) => it.name)) })
     }
     if (targetExisted) await nameCheck(cur.nodeId, prev?.status === 'open' ? prev : null)
-    // Противоречие с договором по виртуальным узлам (Р-9): не блокирует, итог уходит в finish.
-    const verdict = input.evaluate ? await input.evaluate({ parent: live, chain: plan, fileName }) : null
+    // Противоречие с договором по виртуальным узлам (Р-9): не блокирует, итог уходит в finish. Без привязки — не считается.
+    const link = rq.link !== false
+    const verdict = link && input.evaluate ? await input.evaluate({ parent: live, chain: plan, fileName }) : null
 
     // 2. Журнал: права, захват договора, сверка ссылки (stale).
     guardWrite()
@@ -362,7 +365,7 @@ export function createSignalUpload({
     state.step = 'link'
     guardWrite()
     const url = buildSignalUrl(o.fileUrlTemplate, { projectId: parent.projectId, nodeId: itemId, kind: 'item', folderId: targetId })
-    const result = await journal.finish({ key, itemId, versionId, folderId: targetId, chain: plan, fileName, url, verdict, live })
+    const result = await journal.finish({ key, itemId, versionId, folderId: targetId, chain: plan, fileName, url, verdict, live, link })
     state.claimed = false
     return result
   }

@@ -475,6 +475,46 @@ describe('Загрузка файла заявки в SIGNAL: оркестрат
   })
 })
 
+describe('Загрузка без привязки к договору (отметка снята, 20270312)', () => {
+  let fake
+  before(async () => { fake = await startFakeSignal() })
+  after(async () => { await fake.close() })
+  it('файл загружен, finish получает link: false, противоречие не считается, ссылка договора прежняя; отпечаток отличается от загрузки с привязкой', async () => {
+    const project = fake.addProject({ name: 'Проект без привязки' })
+    const folder = fake.addFolder(project, { name: 'Объект' })
+    const storage = fakeStorage()
+    const etag = storage.put('doc-check-requests/r1/x.pdf', BYTES)
+    const read = createSignalApi({ client: createSignalClient({ baseUrl: fake.url, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, allowLoopback: true }) })
+    const write = createSignalWriteApi({ client: createSignalClient({ baseUrl: fake.url, clientId: WRITE_CLIENT_ID, clientSecret: WRITE_CLIENT_SECRET,
+      scopes: SIGNAL_WRITE_SCOPES, allow: SIGNAL_WRITE_ALLOW, retries: 0, allowLoopback: true }) })
+    const journal = memJournal()
+    journal.setLink('c1', 'https://signal.example.test/projects/x/folders/main')
+    const j = journal.journalFor('u1', { contractId: 'c1', expectedSignalLink: 'https://signal.example.test/projects/x/folders/main' })
+    let finished = null
+    const spy = { ...j, finish: async (pl) => { finished = pl; return j.finish(pl) } }
+    let evaluated = false
+    const uploader = createSignalUpload({ readApi: read, writeApi: write, s3: storage,
+      options: { uploadHosts: ['127.0.0.1'], fileUrlTemplate: FILE_URL, allowLoopback: true } })
+    const request = { requestId: 'r1', documentId: 'd1', parentNodeId: folder, newPath: ['Приложения'], fileName: 'Приложение 1.pdf',
+      expectedSignalLink: 'https://signal.example.test/projects/x/folders/main', link: false }
+    const r = await uploader.run({
+      key: '00000000-0000-7000-8000-00000000c001', request, contract: { id: 'c1', objectId: OBJ },
+      file: { id: 'd1', s3Key: 'doc-check-requests/r1/x.pdf', sizeBytes: BYTES.length, contentEtag: etag, mimeType: 'application/pdf' },
+      parent: { nodeId: folder, projectId: project, rootNodeId: fake.rootOf(project), objectId: OBJ, depth: 1, kind: 'folder', enabled: true },
+      snapshotObjects: async () => new Map(), evaluate: () => { evaluated = true; return { state: 'conflict', reason: 'number_mismatch' } }, journal: spy,
+    })
+    assert.equal(r.ok, true, r.problem?.message)
+    assert.equal(r.result.status, 'uploaded')
+    assert.equal(finished.link, false)
+    assert.equal(finished.verdict, null)
+    assert.equal(evaluated, false, 'противоречие без привязки не считается')
+    assert.equal(journal.contracts.get('c1').signalLink, 'https://signal.example.test/projects/x/folders/main', 'ссылка договора прежняя')
+    assert.equal(fake.writes.filter((w) => w.op === 'item').length, 1)
+    assert.notEqual(uploadFingerprint(request), uploadFingerprint({ ...request, link: true }))
+    assert.equal(uploadFingerprint({ ...request, link: true }), uploadFingerprint({ ...request, link: undefined }), 'с привязкой — прежний отпечаток')
+  })
+})
+
 describe('Имена и отпечаток загрузки', () => {
   it('uploadName: trim, 1–255 знаков, без управляющих, «/», «\\», «.» и «..»', () => {
     assert.equal(uploadName('  Акт.pdf '), 'Акт.pdf')

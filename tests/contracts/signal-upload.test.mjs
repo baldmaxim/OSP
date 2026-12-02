@@ -60,11 +60,17 @@ describe('ключ повтора и тексты', () => {
   })
   it('итог: привязан к договору ID N; противоречие — предупреждение; не привязан — своя фраза', () => {
     assert.deepEqual(uploadOutcome({ status: 'linked', contract: { displayId: 77 }, conflict: null }),
-      { title: 'Файл загружен в Signal и привязан к договору ID 77', warning: null, linked: true })
+      { title: 'Файл загружен в Signal и привязан к договору ID 77', warning: null, linked: true, attention: false })
     assert.equal(uploadOutcome({ status: 'linked', contract: { displayId: 77 }, conflict: { reason: 'number_mismatch', text: 'номер в названии папки не совпал с номером договора' } }).warning,
       'Связь записана, но Signal видит противоречие: номер в названии папки не совпал с номером договора')
     assert.deepEqual(uploadOutcome({ status: 'uploaded_not_linked' }),
-      { title: 'Файл загружен, но ссылка договора за это время изменилась — не привязан', warning: null, linked: false })
+      { title: 'Файл загружен, но ссылка договора за это время изменилась — не привязан', warning: null, linked: false, attention: true })
+    assert.deepEqual(uploadOutcome({ status: 'uploaded' }),
+      { title: 'Файл загружен в Signal без привязки к договору — ссылка договора прежняя', warning: null, linked: false, attention: false })
+    // отметка «Привязать» входит в тело — переключили, значит, новый ключ
+    let n = 0
+    const a = attemptKeyFor(null, { documentId: 'd', link: true }, () => `k${++n}`)
+    assert.notEqual(attemptKeyFor(a, { documentId: 'd', link: false }, () => `k${++n}`).key, a.key)
   })
   it('отказ: шаг, повтор тем же ключом, «Проверить», перечитать при stale, свободное имя', () => {
     const err = (status, body) => new SignalApiError(status, body)

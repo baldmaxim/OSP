@@ -507,15 +507,21 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 
 | Маршрут | Что делает |
 |---|---|
-| `GET /api/signal/requests/:requestId/upload` | контекст окна: `{ contract: { id, displayId, recordType }, current: { path } \| null, signalLink, dataAt }`; значок у файлов — только после него |
+| `GET /api/signal/requests/:requestId/upload` | контекст окна: `{ contract: { id, displayId, recordType }, current: { path } \| null, signalLink, dataAt, linkChoice }`; значок у файлов — только после него; `linkChoice` — база умеет загрузку без привязки (20270312) |
 | `GET /api/signal/requests/:requestId/upload/folders` | папки объекта договора из снимка: без `parentId` — верхний уровень объекта, с ним — дети; `after` — следующая страница (по 100); поля `nodeId`, `name`, `path` (от границы объекта), `hasChildren` (по подпапкам) |
-| `POST /api/signal/requests/:requestId/upload` | `{ documentId, parentNodeId, newPath[≤5], fileName, idempotencyKey, expectedSignalLink }` → `{ status: linked \| uploaded_not_linked, itemId, url, contract: { id, displayId }, conflict: { reason, text } \| null, repeated }` |
+| `POST /api/signal/requests/:requestId/upload` | `{ documentId, parentNodeId, newPath[≤5], fileName, idempotencyKey, expectedSignalLink, link? }` → `{ status: linked \| uploaded_not_linked \| uploaded, itemId, url, contract: { id, displayId }, conflict: { reason, text } \| null, repeated }` |
 
 Все три — `config.access`, zod, лимит `signalUpload` (60 в минуту на пользователя), `Cache-Control: private, no-store`. Загрузка недоступна — 503
 `upload_unavailable` (причина — в журнале службы): нет `SIGNAL_UPLOAD=1` или ошибка его настроек, нет ключа чтения или хранилища, нет функций миграции или выбора
 документов (`20270301`), нет годного `SIGNAL_UI_FILE_URL`. `status`, `signal_targets` и `contracts/:id/*` не меняются; `schema_version` прежняя (поддержка —
 `to_regprocedure` в проверке возможности).
 
+- **Привязка по отметке** (миграция `20270312_signal_upload_link_choice`, решение владельца 02.12.2026). Из окна заявки грузят и основной
+  документ, и заявления, и приложения, поэтому в окне — отметка «Привязать к договору» (по умолчанию стоит, если у договора ещё нет ссылки,
+  и снята, если ссылка есть). `link: false` — итог `uploaded`: файл и папки в SIGNAL и в снимке, журнал; ссылка, состояние сверки, кандидаты,
+  очередь и «История» договора не меняются, противоречие не считается. Нет поля `link` — с привязкой, как прежде. База без `20270312`
+  (`signal_upload_finish` без метки `link-choice:1`) — `linkChoice: false`, отметки нет, `link: false` — 503 `link_choice_unavailable`
+  (прежняя функция привязала бы файл молча).
 - **Попытка** (синхронный запрос, не дольше 170 с — `AbortController` прерывает и SIGNAL, и поток хранилища; nginx ждёт 180 с; одновременно — не больше двух на
   процесс, лишняя — 429 `upload_busy`): (1) проверки до первой записи — имена (1–255 знаков после trim, без управляющих, `/` и `\`), цепочка и глубина
   (файл не глубже `maxDepth − 1` от корня), шаблон адреса файла, граница родителя (снимок и живое дерево SIGNAL: родитель жив и под тем же корнем), файл (своя
