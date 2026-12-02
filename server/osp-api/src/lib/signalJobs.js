@@ -436,6 +436,7 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
   let why = 'db_error' // причина выключенного состояния: no_schema — схемы нет; db_error — проверить не удалось
   let documentTargets = false
   let upload = false // функции загрузки файла заявки в SIGNAL (20270308_signal_upload): есть — маршруты загрузки работают
+  let uploadLinkChoice = false // итог без привязки к договору (20270312_signal_upload_link_choice, метка link-choice:1 в функции)
 
   // data_at — дата данных (наименьший last_ok_at включённых готовых корней); схема без таблицы корней сюда не доходит.
   const readMeta = () => db.read(null, async (tx) => (await tx.query(
@@ -443,6 +444,8 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
             to_regprocedure('osp_private.signal_targets(uuid,text,uuid,text,integer)') is not null as document_targets,
             to_regprocedure('osp_private.signal_upload_begin(text,uuid,uuid,uuid,text,jsonb,text,text,boolean)') is not null
               and to_regprocedure('osp_private.signal_upload_finish(text,text,jsonb)') is not null as upload,
+            exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                     where n.nspname = 'osp_private' and p.proname = 'signal_upload_finish' and p.prosrc like '%link-choice:1%') as upload_link_choice,
             (select min(s.last_ok_at) from osp_private.signal_sources s where s.enabled and s.ready) as data_at
        from osp_private.signal_meta where id = 1`)).rows[0] ?? null)
 
@@ -466,6 +469,7 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
         retry = false
         documentTargets = row?.document_targets === true
         upload = row?.upload === true
+        uploadLinkChoice = row?.upload_link_choice === true
         set(Boolean(row) && Number(row.schema_version) === SIGNAL_SCHEMA_VERSION, 'no_schema')
         return active
       } catch (err) {
@@ -498,6 +502,7 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
     active: () => active,
     documentTargets: () => active && documentTargets,
     upload: () => active && documentTargets && upload,
+    uploadLinkChoice: () => active && documentTargets && upload && uploadLinkChoice,
     checked: () => checked,
     reason: () => (active ? null : why),
     refresh,
@@ -518,6 +523,7 @@ export function createDisabledCapability(reason) {
     active: () => false,
     documentTargets: () => false,
     upload: () => false,
+    uploadLinkChoice: () => false,
     checked: () => true,
     reason: () => reason,
     refresh: async () => false,

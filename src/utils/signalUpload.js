@@ -51,17 +51,21 @@ export const UPLOAD_STEP_TEXT = Object.freeze({
   link: 'Привязка к договору',
 })
 
-// Итог загрузки для окна: { title, warning, linked }.
+// Итог загрузки для окна: { title, warning, linked, attention }. attention — жёлтая плашка (противоречие или ссылку сменил другой).
 export function uploadOutcome(result, { displayId = null } = {}) {
   const id = result?.contract?.displayId ?? displayId
   if (result?.status === 'uploaded_not_linked') {
-    return { title: 'Файл загружен, но ссылка договора за это время изменилась — не привязан', warning: null, linked: false }
+    return { title: 'Файл загружен, но ссылка договора за это время изменилась — не привязан', warning: null, linked: false, attention: true }
+  }
+  if (result?.status === 'uploaded') {
+    return { title: 'Файл загружен в Signal без привязки к договору — ссылка договора прежняя', warning: null, linked: false, attention: false }
   }
   const conflict = result?.conflict
   return {
     title: `Файл загружен в Signal и привязан к договору${id != null ? ` ID ${id}` : ''}`,
     warning: conflict ? `Связь записана, но Signal видит противоречие: ${conflict.text || 'проверьте данные договора'}` : null,
     linked: true,
+    attention: Boolean(conflict),
   }
 }
 

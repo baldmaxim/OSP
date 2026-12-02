@@ -138,7 +138,7 @@ describe('Экспорт файла заявки в Signal в браузере',
       const [post] = await calls(page, /^POST \/api\/signal\/requests\/dcr-2\/upload$/)
       assert.deepEqual({ ...post.body, idempotencyKey: '•' }, {
         documentId: 'dcr-file-1', parentNodeId: '00000000-0000-4000-8000-000000000903', newPath: ['2026'], fileName: 'Договор СУ2-001.pdf',
-        idempotencyKey: '•', expectedSignalLink: null,
+        idempotencyKey: '•', expectedSignalLink: null, link: true,
       })
       assert.match(post.body.idempotencyKey, /^[0-9a-f-]{36}$/)
       const folderCalls = await calls(page, /^GET \/api\/signal\/requests\/dcr-2\/upload\/folders$/)
@@ -146,14 +146,20 @@ describe('Экспорт файла заявки в Signal в браузере',
       await d.getByRole('button', { name: 'Готово' }).click()
       await dialog(page).waitFor({ state: 'detached' })
       assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), `Экспортировать в Signal: ${DP_FILE}`, 'фокус — на значок')
-      // следующая загрузка из того же окна заявки: ожидаемая ссылка — новая, без повторного запроса контекста
+      // следующая загрузка из того же окна заявки: ссылка уже есть — отметка «Привязать» снята; поставили — «Сейчас: … будет заменена»
       const d2 = await openExport(page, modal, CONCEPT_FILE)
+      const choice = d2.getByRole('checkbox', { name: /Привязать к договору ID 2080/ })
+      assert.equal(await choice.isChecked(), false)
+      assert.equal(await d2.locator('.srd-up-current').count(), 0)
+      assert.match(await d2.locator('.srd-up-nolink').textContent(), /Ссылка договора не изменится/)
+      await choice.check()
       assert.match(await d2.locator('.srd-up-current').textContent(), /Сейчас: .*После загрузки ссылка будет заменена/)
       await pickFolder(d2, ['Альфа', 'Акты'])
       await d2.getByRole('button', { name: 'Загрузить файл' }).click()
       await d2.locator('.srd-notice').waitFor()
       const posts = await calls(page, /^POST \/api\/signal\/requests\/dcr-2\/upload$/)
       assert.match(posts[1].body.expectedSignalLink, /^https:\/\/signal\.su10\.ru\//)
+      assert.equal(posts[1].body.link, true)
       assert.equal((await calls(page, /^GET \/api\/signal\/requests\/[^/]+\/upload$/)).length, 1)
       assert.deepEqual(errors, [])
     } finally { await close() }
@@ -165,6 +171,7 @@ describe('Экспорт файла заявки в Signal в браузере',
       const modal = await openCard(page, 'dcr-2')
       await icons(modal).first().waitFor()
       const d = await openExport(page, modal)
+      await d.getByRole('checkbox', { name: /Привязать к договору/ }).check()
       assert.match(await d.locator('.srd-up-current').textContent(), /Сейчас: Альфа \/ Договоры \/ ДП СУ2-001\. После загрузки ссылка будет заменена/)
       await pickFolder(d, ['Альфа', 'Акты'])
       await page.evaluate(() => {
@@ -204,6 +211,41 @@ describe('Экспорт файла заявки в Signal в браузере',
       assert.equal((await calls(page, /^GET \/api\/signal\/requests\/[^/]+\/upload$/)).length, 2, 'контекст перечитан после stale')
       assert.deepEqual(errors, [])
     } finally { await close() }
+  })
+
+  it('без привязки: отметка снята — тело link: false, итог «без привязки», ссылка в окне прежняя; без поддержки в базе отметки нет', async () => {
+    const { page, errors, close } = await openPage('&signal=1&signalUpload=1&signalUploadLink=1')
+    try {
+      const modal = await openCard(page, 'dcr-2')
+      await icons(modal).first().waitFor()
+      const d = await openExport(page, modal, CONCEPT_FILE)
+      assert.equal(await d.getByRole('checkbox', { name: /Привязать к договору ID 2080 — заменить ссылку Signal/ }).isChecked(), false)
+      await pickFolder(d, ['Альфа', 'Акты'])
+      await d.getByRole('button', { name: 'Загрузить файл' }).click()
+      await d.locator('.srd-notice').waitFor()
+      assert.match(await d.locator('.srd-notice').textContent(), /Файл загружен в Signal без привязки к договору — ссылка договора прежняя/)
+      assert.doesNotMatch(await d.locator('.srd-notice').getAttribute('class'), /is-warn/)
+      const [post] = await calls(page, /^POST \/api\/signal\/requests\/dcr-2\/upload$/)
+      assert.equal(post.body.link, false)
+      await d.getByRole('button', { name: 'Готово' }).click()
+      // ссылка договора в окне заявки не сменилась: следующая загрузка ждёт прежнюю
+      const d2 = await openExport(page, modal)
+      await d2.getByRole('checkbox', { name: /Привязать к договору/ }).check()
+      assert.match(await d2.locator('.srd-up-current').textContent(), /Альфа \/ Договоры \/ ДП СУ2-001/)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+    const old = await openPage('&signal=1&signalUpload=1&signalUploadNoChoice=1')
+    try {
+      const modal = await openCard(old.page, 'dcr-2')
+      await icons(modal).first().waitFor()
+      const d = await openExport(old.page, modal)
+      assert.equal(await d.getByRole('checkbox').count(), 0, 'база без 20270312 — отметки нет')
+      await pickFolder(d, ['Альфа', 'Акты'])
+      await d.getByRole('button', { name: 'Загрузить файл' }).click()
+      await d.locator('.srd-notice').waitFor()
+      const [post] = await calls(old.page, /^POST \/api\/signal\/requests\/dcr-2\/upload$/)
+      assert.equal('link' in post.body, false)
+    } finally { await old.close() }
   })
 
   it('противоречие (Р-9) и «загружен, но не привязан»: итог с предупреждением', async () => {

@@ -13,7 +13,9 @@ import { startSignalDb, signalDbSkip } from './lib/signal-db.mjs'
 import { startSignalApp, nodeTree, FOLDER_FORMAT } from './lib/signal-app.mjs'
 import { startFakeSignal, WRITE_CLIENT_ID, WRITE_CLIENT_SECRET } from './lib/fake-signal.mjs'
 import { fakeStorage } from './lib/fake-upload.mjs'
-import { installSignalUpload, UPLOAD_CHECK, UPLOAD_BACKUP_CHECK, UPLOAD_ROLLBACK, UPLOAD_MIGRATION } from './lib/signal-upload-db.mjs'
+import {
+  installSignalUpload, UPLOAD_CHECK, UPLOAD_BACKUP_CHECK, UPLOAD_ROLLBACK, UPLOAD_MIGRATION, LINK_MIGRATION, LINK_CHECK, LINK_BACKUP_CHECK, LINK_ROLLBACK,
+} from './lib/signal-upload-db.mjs'
 
 const FILE_FORMAT = 'https://signal.example.test/projects/{projectId}/folders/{folderId}/items/{itemId}'
 const BYTES = Buffer.from('Синтетический файл заявки: акт сверки для теста загрузки в Signal.')
@@ -27,7 +29,8 @@ describe('Загрузка файла заявки в SIGNAL: база и мар
   const ctxUrl = (r) => `/api/signal/requests/${r}/upload`
   const post = (uid, r, body) => h.post(uid, ctxUrl(r), body)
   const body = (over = {}) => ({ documentId: over.documentId, parentNodeId: over.parentNodeId ?? folderA, newPath: over.newPath ?? [],
-    fileName: over.fileName ?? `Акт ${++seq}.pdf`, idempotencyKey: over.idempotencyKey ?? randomUUID(), expectedSignalLink: over.expectedSignalLink ?? null })
+    fileName: over.fileName ?? `Акт ${++seq}.pdf`, idempotencyKey: over.idempotencyKey ?? randomUUID(), expectedSignalLink: over.expectedSignalLink ?? null,
+    ...(over.link !== undefined ? { link: over.link } : {}) })
   // Заявка с договором и файлом: { request, contract, doc }.
   function scene({ assignees = [executor], number = null, signalLink = null, objectId = objA, file = {} } = {}) {
     const request = up.request({ objectId, assignees })
@@ -100,7 +103,7 @@ describe('Загрузка файла заявки в SIGNAL: база и мар
       const res = await h.get(uid, ctxUrl(s.request))
       assert.equal(res.statusCode, 200, `${uid}: ${res.body}`)
       const ctx = res.json()
-      assert.deepEqual(Object.keys(ctx).sort(), ['contract', 'current', 'dataAt', 'signalLink'])
+      assert.deepEqual(Object.keys(ctx).sort(), ['contract', 'current', 'dataAt', 'linkChoice', 'signalLink'])
       assert.equal(ctx.contract.id, s.contract)
       assert.equal(typeof ctx.contract.displayId, 'number')
       assert.equal(ctx.current, null)
@@ -334,6 +337,47 @@ describe('Загрузка файла заявки в SIGNAL: база и мар
     } finally {
       db.sql(`UPDATE osp_private.signal_nodes SET seen_gen = seen_gen + 1 WHERE node_id = '${contractsF}'`)
     }
+  })
+
+  it('без привязки (link: false): файл и папки в SIGNAL и снимке, ссылка, состояние и «История» договора прежние; журнал — uploaded', async () => {
+    const main = `https://signal.example.test/projects/${project}/folders/${folderA}`
+    const s = scene({ signalLink: main })
+    const ctx = (await h.get(executor, ctxUrl(s.request))).json()
+    assert.equal(ctx.linkChoice, true)
+    const res = await post(executor, s.request, body({ documentId: s.doc.id, newPath: ['Приложения'], fileName: 'Приложение 1.xlsx', expectedSignalLink: main, link: false }))
+    assert.equal(res.statusCode, 200, res.body)
+    assert.deepEqual([res.json().status, res.json().conflict], ['uploaded', null])
+    assert.equal(linkOf(s.contract), main, 'ссылка договора не тронута')
+    assert.deepEqual(history(s.contract), [])
+    assert.equal(stateOf(s.contract), null, 'состояние сверки не заведено')
+    const [row] = journalRows(s.contract)
+    assert.deepEqual([row.status, row.item_id], ['uploaded', res.json().itemId])
+    assert.equal(up.row(`SELECT count(*) FROM osp_private.signal_nodes WHERE node_id = '${res.json().itemId}'`), '1', 'файл в снимке')
+    assert.equal(fake.writes.filter((w) => w.op === 'item').length, 1)
+    // повтор тем же ключом — тот же итог; тот же ключ с привязкой — другой запрос
+    const again = await post(executor, s.request, { ...body({ documentId: s.doc.id }), idempotencyKey: row.key, newPath: ['Приложения'], fileName: 'Приложение 1.xlsx', expectedSignalLink: main, link: false })
+    assert.deepEqual([again.statusCode, again.json().status, again.json().repeated], [200, 'uploaded', true])
+    const other = await post(executor, s.request, { ...body({ documentId: s.doc.id }), idempotencyKey: row.key, newPath: ['Приложения'], fileName: 'Приложение 1.xlsx', expectedSignalLink: main, link: true })
+    assert.deepEqual([other.statusCode, other.json().code], [409, 'idempotency_mismatch'])
+  })
+
+  it('20270312: проверка — только OK; до миграции и после отката отметки нет, без привязки — 503, с привязкой работает; повтор миграции безопасен', async () => {
+    assert.doesNotMatch(db.sql(fs.readFileSync(LINK_CHECK, 'utf8')), /FAIL/)
+    db.sql(fs.readFileSync(LINK_ROLLBACK, 'utf8'))
+    assert.match(db.sql(fs.readFileSync(LINK_BACKUP_CHECK, 'utf8')), /^FAIL /m, 'после отката проверка видит, что итога без привязки нет')
+    await h.app.signal.capability.refresh()
+    const s = scene()
+    assert.equal((await h.get(editor, ctxUrl(s.request))).json().linkChoice, false)
+    const no = await post(editor, s.request, body({ documentId: s.doc.id, link: false }))
+    assert.deepEqual([no.statusCode, no.json().code], [503, 'link_choice_unavailable'])
+    assert.equal(fake.writes.length, 0, 'в SIGNAL не ходили')
+    const yes = await post(editor, s.request, body({ documentId: s.doc.id, fileName: 'Основной.pdf' }))
+    assert.deepEqual([yes.statusCode, yes.json().status], [200, 'linked'])
+    db.sql(fs.readFileSync(LINK_MIGRATION, 'utf8'))
+    db.sql(fs.readFileSync(LINK_MIGRATION, 'utf8'))
+    await h.app.signal.capability.refresh()
+    assert.equal((await h.get(editor, ctxUrl(s.request))).json().linkChoice, true)
+    assert.doesNotMatch(db.sql(fs.readFileSync(LINK_BACKUP_CHECK, 'utf8')), /FAIL/)
   })
 
   it('равенство подтверждения и финализации на одной заготовке: состояние, очередь, кандидаты и «История» одного вида', async () => {

@@ -3,6 +3,7 @@ import { LARIX_TARGETS } from './lib/larixSync.js'
 import { SIGNAL_DEFAULT_URL, SIGNAL_DEFAULT_SCOPES, signalBaseUrl } from './lib/signalClient.js'
 import { buildSignalUrl, parseSignalUrl, parseUrlFormats, validateUrlTemplate } from './lib/signalMatch.js'
 import { SIGNAL_SYNC_DEFAULTS } from './lib/signalSync.js'
+import { ESTIMAT_DEFAULT_URL, ESTIMAT_TOKEN_RE, estimatBaseUrl } from './lib/estimatClient.js'
 
 // Настройки osp-api — только из окружения (на VPS — файл EnvironmentFile службы, права 600).
 // Значения секретов никуда не выводятся: /api/health отдаёт лишь «задано / не задано».
@@ -361,6 +362,61 @@ export function parseSignal(env, { strict = false, portalMaxBytes } = {}) {
   return signal
 }
 
+// Подключение к EstiMat (внешний API смет, только чтение: src/lib/estimatClient.js, estimatApi.js, estimat-cli.js). Выключено, пока
+// не задано ESTIMAT_SYNC=1. Включено, но настроено с ошибкой — служба ЗАПУСКАЕТСЯ, а возможность выключена с причиной
+// config_invalid (как у Signal, В-8): имена неверных переменных — в config.estimat.configErrors, значения нигде не выводятся.
+// estimat-cli просит parseEstimat(env, { strict: true }) / loadConfig(env, { strictEstimat: true }) — первая ошибка бросается.
+// Ключ (ESTIMAT_TOKEN) — служебного сотрудника EstiMat с ролью rp: только чтение; живёт только в окружении службы.
+// Интервалы обхода (ESTIMAT_TICK_MS, ESTIMAT_INTERVAL_MIN, ESTIMAT_FULL_DAYS) читает синхронизация (этап 3 плана); не задано —
+// undefined, значение по умолчанию подставляет сам модуль.
+export const ESTIMAT_VOR_DETAIL_MODES = ['auto', 'off']
+const ESTIMAT_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/
+export function parseEstimat(env, { strict = false } = {}) {
+  const str = (v) => String(v ?? '').trim()
+  const words = (v) => str(v).split(/[\s,;]+/).filter(Boolean)
+  const sync = env.ESTIMAT_SYNC === '1'
+  const issues = []
+  const fail = (name, text) => {
+    if (strict) throw new Error(`${name}: ${text}`)
+    if (!issues.some((i) => i.name === name)) issues.push({ name, text })
+  }
+  // Как у Signal: не задано — undefined; негодное при выключенной возможности — тоже undefined (без ошибки).
+  const int = (name, min, max) => {
+    const raw = str(env[name])
+    if (!raw) return undefined
+    const n = Number(raw)
+    if (Number.isSafeInteger(n) && n >= min && n <= max) return n
+    if (sync) fail(name, `целое число от ${min} до ${max}`)
+    return undefined
+  }
+  const estimat = {
+    sync,
+    baseUrl: str(env.ESTIMAT_BASE_URL) || ESTIMAT_DEFAULT_URL,
+    hosts: words(env.ESTIMAT_HOSTS).map((h) => h.toLowerCase()),
+    token: str(env.ESTIMAT_TOKEN),
+    vorDetail: str(env.ESTIMAT_VOR_DETAIL).toLowerCase() || 'auto',
+    tickMs: int('ESTIMAT_TICK_MS', 10_000, 3_600_000),
+    intervalMin: int('ESTIMAT_INTERVAL_MIN', 5, 1_440),
+    fullDays: int('ESTIMAT_FULL_DAYS', 1, 90),
+    timeoutMs: int('ESTIMAT_TIMEOUT_MS', 1_000, 300_000),
+    maxBytes: int('ESTIMAT_MAX_BYTES', 1024 * 1024, 256 * 1024 * 1024),
+    ratePerMinute: int('ESTIMAT_RATE_PER_MIN', 1, 300),
+    configErrors: [],
+    configIssues: [],
+  }
+  if (!sync) return estimat
+  try { estimatBaseUrl(estimat.baseUrl, { hosts: estimat.hosts }) } catch (err) { fail('ESTIMAT_BASE_URL', err.message.replace(/^ESTIMAT_BASE_URL: /, '')) }
+  if (estimat.hosts.some((h) => !ESTIMAT_HOST_RE.test(h))) fail('ESTIMAT_HOSTS', 'только имена хостов через запятую')
+  if (!estimat.token) fail('ESTIMAT_TOKEN', 'задайте ключ служебного сотрудника EstiMat (роль rp)')
+  else if (!ESTIMAT_TOKEN_RE.test(estimat.token) || /^["']|["']$/.test(estimat.token)) {
+    fail('ESTIMAT_TOKEN', 'печатные знаки без пробелов и кавычек-обёрток, от 16 до 512')
+  }
+  if (!ESTIMAT_VOR_DETAIL_MODES.includes(estimat.vorDetail)) fail('ESTIMAT_VOR_DETAIL', `допустимы ${ESTIMAT_VOR_DETAIL_MODES.join(', ')}`)
+  estimat.configIssues = issues
+  estimat.configErrors = issues.map((i) => i.name)
+  return estimat
+}
+
 // Включена, но без базы или хранилища — служба не запускается (выкладка откатится), а не молчит без загрузки.
 // Безопасность доступа (11.11.2026): проверка прав разделов в шлюзе, ключи API, пределы загрузки файлов.
 //   OSP_DB_SECTIONS_WRITE — запись через шлюз: enforce (по умолчанию) | log (аварийно: пропускать и писать в журнал);
@@ -399,7 +455,7 @@ export function parseSupplyImport(env) {
   return true
 }
 
-export function loadConfig(env = process.env, { strictSignal = false } = {}) {
+export function loadConfig(env = process.env, { strictSignal = false, strictEstimat = false } = {}) {
   const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean)
   const security = parseSecurity(env)
   return {
@@ -453,6 +509,8 @@ export function loadConfig(env = process.env, { strictSignal = false } = {}) {
     larix: parseLarix(env, { dbUrl: env.OSP_DB_URL || '', supabaseUrl: env.SUPABASE_URL || '', supabaseServiceKey: env.SUPABASE_SERVICE_ROLE_KEY || '' }),
     // Сверка договоров с папками Signal: очередь и маршруты /api/signal/* — только при SIGNAL_SYNC=1 и своей базе (OSP_DB_URL).
     signal: parseSignal(env, { strict: strictSignal, portalMaxBytes: security.uploadMaxBytes }),
+    // Подключение к EstiMat (только чтение). Служба пока его не вызывает: обход и маршруты /api/estimat/* — этап 3 плана.
+    estimat: parseEstimat(env, { strict: strictEstimat }),
     // Вход: supabase — как раньше; both — пилот своего входа; own — только свой вход (src/lib/auth/); keycloak — единый вход СУ-10.
     authMode: parseAuthMode(env.AUTH_MODE),
     oidc: parseOidc(env),

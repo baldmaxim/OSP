@@ -87,6 +87,12 @@ export function memJournal({ now = () => Date.now(), claimMs = 600_000 } = {}) {
           const r = rows.get(payload.key)
           if (!r || r.author !== userId) throw sqlError('SG404', 'not_found')
           const c = contracts.get(contractId) || { signalLink: null }
+          // Без привязки (20270312): договор не трогается, статус uploaded.
+          if (payload.link === false) {
+            Object.assign(r, { status: 'done', claimedUntil: now(), itemId: payload.itemId, chain: payload.chain })
+            r.result = { status: 'uploaded', itemId: payload.itemId, folderId: payload.folderId, url: payload.url, conflict: null }
+            return r.result
+          }
           const linked = (c.signalLink ?? null) === (r.prevLink ?? null)
           if (linked) contracts.set(contractId, { signalLink: payload.url })
           r.status = 'done'

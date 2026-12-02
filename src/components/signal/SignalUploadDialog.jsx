@@ -37,6 +37,9 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState('')
   const [fileName, setFileName] = useState(doc?.file_name || '')
+  // Привязать к договору (заменить ссылку Signal): по умолчанию — если ссылки у договора ещё нет (решение владельца 02.12.2026);
+  // заявления и приложения грузят без привязки. База без 20270312 (linkChoice: false) — отметки нет, привязка всегда.
+  const [linkWanted, setLinkWanted] = useState(() => !context?.signalLink)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState(null)
   const [notice, setNotice] = useState('')
@@ -113,7 +116,7 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
     if (!folder || fileError || busy) return
     const body = {
       documentId: doc.id, parentNodeId: folder.nodeId, newPath: chain, fileName: fileName.trim(),
-      expectedSignalLink: ctx?.signalLink ?? null,
+      expectedSignalLink: ctx?.signalLink ?? null, ...(linkChoice ? { link: linkWanted } : {}),
     }
     attemptRef.current = attemptKeyFor(attemptRef.current, body, () => signal.newKey())
     setBusy(true)
@@ -136,6 +139,8 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
 
   const outcome = result ? uploadOutcome(result, { displayId: ctx?.contract?.displayId }) : null
   const displayId = ctx?.contract?.displayId
+  const linkChoice = ctx?.linkChoice === true
+  const linking = !linkChoice || linkWanted
   const current = ctx?.signalLink ? (ctx.current?.path || ctx.signalLink) : null
   const segments = pathSegments(folder, chain)
 
@@ -151,11 +156,18 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
         <span className="srd-v srd-up-name" title={doc?.file_name}>{doc?.file_name}</span>
         {displayId != null && <span className="srd-muted">· договор ID {displayId}</span>}
       </div>
-      {current && !result && (
+      {linkChoice && !result && (
+        <label className="srd-up-choice">
+          <input type="checkbox" checked={linkWanted} disabled={busy} onChange={(e) => { setLinkWanted(e.target.checked); setFailure(null) }} />
+          <span>Привязать к договору{displayId != null ? ` ID ${displayId}` : ''} — {current ? 'заменить ссылку Signal' : 'записать ссылку Signal'}</span>
+        </label>
+      )}
+      {current && !result && linking && (
         <p className="srd-up-current" role="note">
           Сейчас: <span className="srd-path">{current}</span>. После загрузки ссылка будет заменена
         </p>
       )}
+      {linkChoice && !linking && !result && <p className="srd-muted srd-up-nolink">Ссылка договора не изменится: файл только загрузится в Signal</p>}
 
       <div className="srd-up-path" aria-live="polite">
         <span className="srd-k">Путь в Signal</span>
@@ -258,7 +270,7 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
         </div>
       )}
       {outcome && (
-        <div className={`srd-notice${outcome.warning || !outcome.linked ? ' is-warn' : ''}`} role="status">
+        <div className={`srd-notice${outcome.attention ? ' is-warn' : ''}`} role="status">
           <span className="srd-notice-text">
             <span>
               {outcome.title}

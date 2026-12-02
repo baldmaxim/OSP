@@ -750,6 +750,7 @@
       "expectedSignalLink",
       "fileName",
       "idempotencyKey",
+      "link",
       "newPath",
       "parentNodeId"
     ]

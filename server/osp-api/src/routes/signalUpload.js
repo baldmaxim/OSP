@@ -6,7 +6,9 @@
 //   GET  /api/signal/requests/:requestId/upload/folders   — папки объекта договора (?parentId, ?after): {items:[{nodeId, name, path,
 //                                                            hasChildren}], next}; только папки, ни файлов, ни их числа (Р-5);
 //   POST /api/signal/requests/:requestId/upload           — загрузка: {documentId, parentNodeId, newPath[≤5], fileName, idempotencyKey,
-//                                                            expectedSignalLink} → итог или отказ с шагом (check | folders | upload | link).
+//                                                            expectedSignalLink, link?} → итог или отказ с шагом (check | folders | upload |
+//                                                            link). link: false — без привязки к договору (20270312; иначе 503).
+//                                                            Контекст несёт linkChoice — умеет ли база загрузку без привязки.
 //
 // Права решает база: osp_private.signal_upload_allowed (editor | executor) — в чтении папок, begin и finish. Маршрут: config.access
 // (сотрудник или суперадминистратор; подрядчик — 403), zod, лимит signalUpload, Cache-Control: private, no-store. Недоступна загрузка
@@ -30,6 +32,8 @@ const UPLOAD_BODY = z.object({
   fileName: z.string().max(1000),
   idempotencyKey: uuid,
   expectedSignalLink: z.string().max(2000).nullable(),
+  // Привязать файл к договору (заменить ссылку Signal). Нет поля — как прежде, с привязкой.
+  link: z.boolean().optional(),
 })
 
 export const UPLOAD_ROUTE_TEXT = Object.freeze({
@@ -41,6 +45,7 @@ export const UPLOAD_ROUTE_TEXT = Object.freeze({
   mismatch: UPLOAD_TEXT.idempotency_mismatch,
   forbidden: 'Недостаточно прав',
   nodeUnavailable: UPLOAD_TEXT.node_unavailable,
+  linkChoiceUnavailable: 'Загрузка без привязки к договору появится после обновления базы портала',
 })
 
 // Отказы функций загрузки в базе (MESSAGE — машинный код) → ответ.
@@ -114,6 +119,8 @@ export function registerSignalUpload(app, h) {
           current: r.current ? { path: r.current.path ?? null } : null,
           signalLink: r.signalLink ?? null,
           dataAt: meta.dataAt ?? meta.publishedAt ?? null,
+          // Отметка «Привязать к договору» в окне: база умеет итог без привязки (20270312). Нет — все загрузки привязываются.
+          linkChoice: Boolean(capability.uploadLinkChoice?.()),
         }
       })
     },
@@ -192,6 +199,10 @@ export function registerSignalUpload(app, h) {
       if (isReadOnly()) return reply.code(503).send({ error: READONLY_TEXT, code: READONLY_CODE })
       const p = PARAMS.safeParse(request.params)
       if (!p.success) return bad(reply)
+      // Без привязки — только если база это умеет: прежняя функция привязала бы файл молча.
+      if (request.body.link === false && !capability.uploadLinkChoice?.()) {
+        return problem(reply, 503, 'link_choice_unavailable', UPLOAD_ROUTE_TEXT.linkChoiceUnavailable)
+      }
       const who = whoOf(request)
       const { requestId } = p.data
       const b = request.body
@@ -200,7 +211,7 @@ export function registerSignalUpload(app, h) {
         const ctx = await folders(who, requestId, null, null, 1)
         const rq = {
           requestId, documentId: b.documentId, parentNodeId: b.parentNodeId, newPath: b.newPath, fileName: b.fileName,
-          expectedSignalLink: b.expectedSignalLink ?? null,
+          expectedSignalLink: b.expectedSignalLink ?? null, link: b.link !== false,
         }
         const fingerprint = uploadFingerprint(rq)
         const beginArgs = (peek, extra = {}) => [
@@ -263,7 +274,7 @@ export function registerSignalUpload(app, h) {
           release: ({ step, error, chain, itemId, versionId }) => call('released', {
             step, error, itemId, versionId, ...(chain ? { chain: chainOut(chain) } : {}),
           }),
-          async finish({ itemId, versionId, folderId, chain, fileName, url, verdict }) {
+          async finish({ itemId, versionId, folderId, chain, fileName, url, verdict, link }) {
             // Строки снимка (как у обхода — rowOf с prepareNode): папки цепочки сверху вниз и файл. Путь, предков, глубину и объект
             // база считает от родителя; уже опубликованные узлы она пропускает.
             const source = { projectId: parentRow.projectId, id: parentRow.sourceId }
@@ -278,7 +289,7 @@ export function registerSignalUpload(app, h) {
             }
             for (const link of chain) add('folder', link.nodeId, link.name)
             add('item', itemId, fileName)
-            return call('done', {
+            return call(link === false ? 'uploaded' : 'done', {
               itemId, versionId, folderId, url, fingerprint: contractFingerprint({ ...contract, signalLink: url }),
               chain: chainOut(chain),
               verdict: verdict ? { state: verdict.state, reason: verdict.reason ?? null } : null, nodes: rows,

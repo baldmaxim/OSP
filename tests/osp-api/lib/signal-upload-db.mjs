@@ -20,6 +20,11 @@ export const UPLOAD_CHECK = path.join(ROOT, 'migration', 'yandex', '20270308_sig
 export const UPLOAD_BACKUP_CHECK = path.join(ROOT, 'migration', 'backup', 'checks', '20270308_signal_upload.sql')
 export const UPLOAD_ROLLBACK = path.join(ROOT, 'migration', 'rollback', '20270308_signal_upload_rollback.sql')
 export const TARGETS_MIGRATION = path.join(ROOT, 'migration', 'yandex', '20270301_signal_document_targets.sql')
+// Привязка к договору по отметке (20270312): итог без привязки.
+export const LINK_MIGRATION = path.join(ROOT, 'migration', 'yandex', '20270312_signal_upload_link_choice.sql')
+export const LINK_CHECK = path.join(ROOT, 'migration', 'yandex', '20270312_signal_upload_link_choice.check.sql')
+export const LINK_BACKUP_CHECK = path.join(ROOT, 'migration', 'backup', 'checks', '20270312_signal_upload_link_choice.sql')
+export const LINK_ROLLBACK = path.join(ROOT, 'migration', 'rollback', '20270312_signal_upload_link_choice_rollback.sql')
 
 const lit = (v) => (v === null || v === undefined ? 'null' : `'${String(v).replace(/'/g, "''")}'`)
 const arr = (a, type) => `array[${(a || []).map(lit).join(',')}]::${type}[]`
@@ -51,10 +56,11 @@ AS $$ SELECT public.osp_object_scope() $$;
 `
 }
 
-export function installSignalUpload(db, { migrate = true, targets = true } = {}) {
+export function installSignalUpload(db, { migrate = true, targets = true, linkChoice = true } = {}) {
   db.sql(uploadPrelude())
   if (targets) db.sql(fs.readFileSync(TARGETS_MIGRATION, 'utf8'))
   if (migrate) db.sql(fs.readFileSync(UPLOAD_MIGRATION, 'utf8'))
+  if (migrate && linkChoice) db.sql(fs.readFileSync(LINK_MIGRATION, 'utf8'))
   let n = 0
   const nextId = (p) => `${p}-0000-4000-8000-${String(++n).padStart(12, '0')}`
   const up = {
