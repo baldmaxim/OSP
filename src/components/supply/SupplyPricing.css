@@ -1112,6 +1112,15 @@ s.sp-was { display: inline; }
 /* Позиция без цены: подсвечено только поле цены, вся строка заливкой мешала читать таблицу. */
 .ui-work.ui-work .sp-table > tbody > tr.is-unpriced > td.sp-price-cell .sp-money-input:not(:disabled) { border-color: var(--warning-muted); background: var(--warning-light); }
 /* Состояние — справа в строке спойлера: постоянное место, длинное сообщение с многоточием, таблица не сдвигается. */
+/* Карточка тендера: ВОРы — раскрытым деревом, как во вкладке «ВОР» (классы estimate-doc-tab* — TenderDetail.css).
+   Узел дочернего ВОР: кнопка выбора, сколько расценено, сумма и действия в строке; изменения/замечания — ниже. */
+.sp-vor-tree { font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); }
+.sp-vor-node { position: relative; }
+.sp-vor-node > .estimate-doc-tab-branch { top: 1rem; }
+.sp-vor-node.is-last::after { content: ''; position: absolute; left: -0.8125rem; top: 1rem; bottom: -1rem; width: 2px; background: var(--bg-secondary); }
+.sp-vor-node-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
+.sp-vor-node-head > .estimate-doc-tab-child { align-self: auto; }
+.sp-vor-node-notes { padding: 0.125rem 0 0.25rem 0.75rem; }
 .sp-subbar { position: relative; min-height: 1.75rem; margin: 0 0 0.25rem; }
 .sp-subbar > .sp-vors { margin: 0; }
 .sp-subbar .sp-vors > summary { min-height: 1.75rem; }

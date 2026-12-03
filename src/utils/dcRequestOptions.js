@@ -66,6 +66,27 @@ export const submissionNeedsComment = (req) => !!SUBMISSION_HINT[submissionOf(re
 // ФИО на момент назначения (submission_resp_name). Колонок нет — выбора и фильтра нет.
 export const NO_SUBMISSION_RESP = '__none__'
 export const hasSubmissionRespColumns = (requests) => (requests || []).some(r => r.submission_resp_user_id !== undefined)
+// «Статус СТО» (миграция 20270311, решение пользователя 03.12.2026): статус работы сметно-технического отдела по заявке —
+// те же варианты, что у статуса ВОР в «ВОРах и РД», — и ответственный СТО (sto_user_id / sto_name), как «Ответственный
+// СТО» там же. Колонок ещё нет в базе — столбца нет.
+export const STO_DEFAULT = 'not_started'
+export const STO_STATUS_OPTIONS = [
+  { value: 'not_started', label: 'Не начат', className: 'is-empty' },
+  { value: 'in_progress', label: 'В работе', className: 'dcr-sto-in-progress' },
+  { value: 'completed', label: 'Завершено', className: 'dcr-sto-completed' },
+  { value: 'not_required', label: 'Не требуется', className: 'dcr-sto-not-required' },
+]
+export const STO_STATUS_LABEL = Object.fromEntries(STO_STATUS_OPTIONS.map(o => [o.value, o.label]))
+export const STO_STATUS_CLASS = Object.fromEntries(STO_STATUS_OPTIONS.map(o => [o.value, o.className]))
+export const hasStoColumns = (requests) => (requests || []).some(r => r.sto_status !== undefined)
+export const stoStatusOf = (req) => req?.sto_status || STO_DEFAULT
+// Роль СТО — как её узнаёт база (list_sto_employees, правило шлюза): ключ sto… или «сметн» в названии.
+export const isStoRole = (key, label) => /^sto/i.test(key || '') || /сметн/i.test(label || '')
+// Ответственный заявки — как в тендерах: инженеры ОСП (должность «Инженер ОСП» в справочнике «Сотрудники»).
+export const OSP_ENGINEER_POSITION = 'Инженер ОСП'
+// Ключ ФИО для сравнения строк справочника — как responsibleContacts (cleanPersonName, без учёта регистра).
+export const personKey = (name) => cleanPersonName(name).toLowerCase()
+export const isOspEngineer = (c) => String(c?.position || '').trim().toLowerCase() === OSP_ENGINEER_POSITION.toLowerCase()
 export const isCostIncreaseRole = (key, label) => /^udoroj/i.test(key || '') || /удорож/i.test(label || '')
 // Сотрудники «Отдела по удорожанию» из справочника employee_directory (role — ключ роли) по алфавиту.
 export function costIncreaseEmployees(employees, roleLabels = {}) {

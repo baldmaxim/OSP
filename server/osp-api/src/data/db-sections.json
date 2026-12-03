@@ -887,11 +887,17 @@
           "role": [
             "udorojanie"
           ]
+        },
+        {
+          "rolePattern": {
+            "key": "^sto",
+            "label": "сметн"
+          }
         }
       ],
       "update": "none",
       "delete": "none",
-      "why": "Решение *_audit_log: logDcEvent/logFieldChange (правка раздела и «Отдел по удорожанию»), чтение — история заявки и отчёт."
+      "why": "Решение *_audit_log: logDcEvent/logFieldChange (правка раздела и «Отдел по удорожанию»), чтение — история заявки и отчёт. Роль СТО — запись истории смены «Статуса СТО» и ответственного СТО (миграция 20270311)."
     },
     "dc_request_tasks": {
       "read": "sensitive",
@@ -954,10 +960,22 @@
             "key": "^udoroj",
             "label": "удорож"
           }
+        },
+        {
+          "columns": [
+            "sto_status",
+            "sto_user_id",
+            "sto_name",
+            "updated_at"
+          ],
+          "rolePattern": {
+            "key": "^sto",
+            "label": "сметн"
+          }
         }
       ],
       "delete": "admin",
-      "why": "DcRequestsPage; отчёт «Заявки на ДС» (reports_full и V(dc_requests)); карточка контрагента (при canView(dc_requests)); счётчик хаба. Правка — canEditDc; «Отдел по удорожанию» (isCostIncreaseRole: ключ /^udoroj/ или «удорож» в названии роли — в правиле перечислен ключ udorojanie; другие роли с «удорож» в названии надо добавить в список) — статус ОКС, комментарий, ответственный, примечание; в базе триггер dc_requests_submission_stamp. Выход из «проверки по договору» — ещё admin/lawyer (внутри E(dc_requests), правилом раздела не выразить). Окончательное удаление — isAdmin. СПОРНО: роль задана ключом udorojanie, а страница узнаёт отдел и по названию роли (/удорож/) — роли с другим ключом надо перечислить."
+      "why": "DcRequestsPage; отчёт «Заявки на ДС» (reports_full и V(dc_requests)); карточка контрагента (при canView(dc_requests)); счётчик хаба. Правка — canEditDc; «Отдел по удорожанию» (isCostIncreaseRole: ключ /^udoroj/ или «удорож» в названии роли — в правиле перечислен ключ udorojanie; другие роли с «удорож» в названии надо добавить в список) — статус ОКС, комментарий, ответственный, примечание; в базе триггер dc_requests_submission_stamp. Выход из «проверки по договору» — ещё admin/lawyer (внутри E(dc_requests), правилом раздела не выразить). Окончательное удаление — isAdmin. СПОРНО: роль задана ключом udorojanie, а страница узнаёт отдел и по названию роли (/удорож/) — роли с другим ключом надо перечислить. Статус СТО (миграция 20270311, решение пользователя 03.12.2026): статус и ответственный СТО меняют те, кто правит заявки (E(dc_requests)), и роль СТО (как list_sto_employees: ключ sto… или «сметн» в названии) — только эти колонки; роли СТО нужно и V(dc_requests), чтобы видеть реестр."
     },
     "departments": {
       "read": "reference",
@@ -4231,11 +4249,15 @@
             [
               "vors",
               "view"
+            ],
+            [
+              "dc_requests",
+              "view"
             ]
           ]
         }
       ],
-      "why": "Ответственный СТО: форма тендера (TendersPage handleEditTender), VorsPage."
+      "why": "Ответственный СТО: форма тендера (TendersPage handleEditTender), VorsPage. «Статус СТО» заявок на ДС (DcRequestsPage, миграция 20270311) — V(dc_requests)."
     },
     "list_supply_employees": {
       "kind": "read",

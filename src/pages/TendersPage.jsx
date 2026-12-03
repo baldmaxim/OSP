@@ -5253,7 +5253,7 @@ ${ATTACHMENT_BLOCK}
 
       {showModal && (
         <div className="modal-overlay">
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className={`modal${editingTender ? ' tender-edit-modal' : ''}`} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>
                 {editingTender
@@ -5313,6 +5313,8 @@ ${ATTACHMENT_BLOCK}
                     )}
                   </div>
                 )}
+
+                {editingTender && <div className="form-group full-width te-section-title">Основное</div>}
 
                 {/* Раздел тендера — правит только администратор (utils/tenderMove.js); номер при переносе не меняется. */}
                 {canMoveEditing && (
@@ -5447,6 +5449,7 @@ ${ATTACHMENT_BLOCK}
                     поэтому правка сразу видна в обоих местах. */}
                 {editingTender && editingTender.materials_tender && (
                   <>
+                    <div className="form-group full-width te-section-title">Тендер на материалы</div>
                     <div className="form-group">
                       <label>Статус тендера на материалы</label>
                       <select
@@ -5476,6 +5479,8 @@ ${ATTACHMENT_BLOCK}
                     </div>
                   </>
                 )}
+
+                {editingTender && <div className="form-group full-width te-section-title">Сроки</div>}
 
                 <div className="form-group">
                   <label>Дата начала работ</label>
@@ -5586,7 +5591,20 @@ ${ATTACHMENT_BLOCK}
                       />
                     </div>
 
-                    <div className="form-group full-width">
+                    <div className="form-group full-width te-section-title">Ответственные и ссылки</div>
+
+                    <div className="form-group full-width te-half">
+                      <label>Ссылка на тендерный пакет</label>
+                      <input
+                        type="url"
+                        name="tender_package_link"
+                        value={formData.tender_package_link}
+                        onChange={handleInputChange}
+                        placeholder="https://example.com/tender-package.pdf"
+                      />
+                    </div>
+
+                    <div className="form-group full-width te-half">
                       <label>Ответственный сотрудник</label>
                       <select
                         name="responsible_contact_id"
@@ -5602,18 +5620,7 @@ ${ATTACHMENT_BLOCK}
                       </select>
                     </div>
 
-                    <div className="form-group full-width">
-                      <label>Ссылка на тендерный пакет</label>
-                      <input
-                        type="url"
-                        name="tender_package_link"
-                        value={formData.tender_package_link}
-                        onChange={handleInputChange}
-                        placeholder="https://example.com/tender-package.pdf"
-                      />
-                    </div>
-
-                    <div className="form-group full-width">
+                    <div className="form-group full-width te-half">
                       <label>План затрат — ссылка</label>
                       <input
                         type="url"
@@ -5624,7 +5631,7 @@ ${ATTACHMENT_BLOCK}
                       />
                     </div>
 
-                    <div className="form-group full-width">
+                    <div className="form-group full-width te-half">
                       <label>Ответственный за план затрат</label>
                       <select
                         name="cost_plan_responsible_id"
@@ -5640,7 +5647,7 @@ ${ATTACHMENT_BLOCK}
                       </select>
                     </div>
 
-                    <div className="form-group full-width">
+                    <div className="form-group full-width te-half">
                       <label>ВОРы и РД — ссылка на диск</label>
                       <input
                         type="url"
@@ -5651,7 +5658,7 @@ ${ATTACHMENT_BLOCK}
                       />
                     </div>
 
-                    <div className="form-group full-width">
+                    <div className="form-group full-width te-half">
                       <label>Ответственный СТО (ВОРы и РД)</label>
                       {/* Только сотрудники сметно-технического отдела из реестра
                           «Администрирование» (миграция 20260922). */}

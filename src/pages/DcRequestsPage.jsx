@@ -30,13 +30,15 @@ import { parseAmount, formatAmount } from '../utils/money'
 import { AMOUNT_FIELDS, AMOUNT_LABEL, NEW_AMOUNT_FIELDS, amountExportCells, hasAmountColumns } from '../utils/dcRequestAmounts'
 import DcRequestAmounts, { AMOUNT_INPUT_HINT } from '../components/DcRequestAmounts'
 import {
-  CHECK_STATUS_CLASS, CHECK_STATUS_LABEL, CHECK_STATUS_OPTIONS, CHECK_STATUS_SHORT, DS_TYPE_CLASS, DS_TYPE_LABEL,
-  DS_TYPE_OPTIONS, MATERIAL_CLASS, MATERIAL_LABEL, MATERIAL_OPTIONS, STATUS_LABEL, STATUS_OPTIONS, SUBMISSION_CLASS,
+  CHECK_STATUS_CLASS, CHECK_STATUS_LABEL, CHECK_STATUS_OPTIONS, CHECK_STATUS_SHORT, DS_TYPE_LABEL,
+  DS_TYPE_OPTIONS, MATERIAL_LABEL, MATERIAL_OPTIONS, STATUS_LABEL, STATUS_OPTIONS, SUBMISSION_CLASS,
   SUBMISSION_DEFAULT, SUBMISSION_HINT, SUBMISSION_LABEL, SUBMISSION_OPTIONS, hasSubmissionColumns, hasVerdict,
   matchesRequestNo, submissionNeedsComment, submissionOf, withRequestNumbers,
   NO_SUBMISSION_RESP, contactRepresentatives, costIncreaseEmployees, hasSubmissionRespColumns, isCostIncreaseRole,
   matchPersonOption, responsibleContacts, submissionRespKey,
+  STO_STATUS_CLASS, STO_STATUS_LABEL, STO_STATUS_OPTIONS, hasStoColumns, isOspEngineer, isStoRole, personKey, stoStatusOf,
 } from '../utils/dcRequestOptions'
+import { fetchStoEmployees } from '../services/stoEmployees'
 import { fetchEmployees } from '../services/employees'
 import { initials } from '../utils/docCheckHelpers'
 import { DC_FILE_PARAM, DOC_SECTIONS, SPECIAL_DOC_CATEGORIES, dcRequestDocRows, dcRequestFileLink } from '../utils/dcRequestDocs'
@@ -46,7 +48,7 @@ import { fetchAllRows, fetchAllRowsParallel } from '../utils/fetchAllRows'
 import { counterpartyHeads, HEAD_POSITION_FILTER } from '../utils/counterpartyHead'
 import { DC_SCROLL_KEY, groupDocsByRequest, readDcView, sessionStore, writeDcView } from '../utils/dcRequestView'
 import { DC_NOTE_MAX, hasNoteColumn, mergeNote } from '../utils/dcRequestNotes'
-import DcRequestNote from '../components/DcRequestNote'
+import DcRequestNote, { DcRequestNoteBlock } from '../components/DcRequestNote'
 import useScrollMemory from '../hooks/useScrollMemory'
 import useColumnWidths from '../hooks/useColumnWidths'
 import ColumnResizeHandle, { ColumnWidthsReset } from '../components/ColumnResizeHandle'
@@ -121,19 +123,22 @@ const folderOpenable = (path) => isFolderPath(path) && canOpenFolders()
 // DcRequestsPage.css), «Описание ДС» — то, что оставалось ему в самом узком окне без прокрутки. Человек меняет
 // ширины, перетаскивая границы в заголовке (hooks/useColumnWidths.js), — они запоминаются в браузере. Окно шире
 // суммы — растут все столбцы пропорционально (в том числе при свёрнутом меню), уже — таблица прокручивается.
-const DCR_WIDTHS_KEY = 'dcRequests:colWidths:v1'
+// 03.12.2026: статус заявки и ответственный — в столбце «Объект» (под названием), на месте прежнего «Статус и
+// ответственный» — «Статус СТО» (миграция 20270311); «Материал» и «Тип ДС» из таблицы убраны (правятся в окне заявки),
+// действия — столбиком. Набор столбцов сменился — ширины запоминаются под новым ключом (прежние свои ширины не годятся).
+const DCR_WIDTHS_KEY = 'dcRequests:colWidths:v2'
 const DCR_COLUMNS = [
-  { key: 'num', label: '№', rem: 2.25 },
-  { key: 'object', label: 'Объект', rem: 11 },              // значок + «Ориентировочный срок:» в строку
-  { key: 'cp', label: 'Контрагент', rem: 13 },              // подпись 3.875rem + «Изменение ПСДЦ» в строку
+  { key: 'num', label: '№', rem: 2.5 },                     // номер, под ним — раскрытие примечания
+  { key: 'object', label: 'Объект', rem: 9.5 },             // название, дата/автор, срок, статус, ответственный
+  { key: 'cp', label: 'Контрагент', rem: 10 },
   { key: 'contract', label: 'Договор и № ДС', rem: 8.5 },   // «№ СУ2-ЗИЛ33-СП-Э005-9 от 12.11.2025» в две строки
   { key: 'dsnum', label: '№ ДС', rem: 5.75 },               // без колонок договора (до миграции 20261109)
   { key: 'desc', label: 'Описание ДС', rem: 9.75 },
   { key: 'amount', label: 'Сумма', rem: 13.25 },            // «Было подано» и сумма до «999 999 999,99» в строку
-  { key: 'status', label: 'Статус и ответственный', rem: 10.75 }, // «Проверка по договору ▾» в строку
+  { key: 'sto', label: 'Статус СТО', rem: 10 },             // статус и ответственный СТО (миграция 20270311)
   { key: 'docs', label: 'Документы', rem: 16 },
   { key: 'sub', label: 'Статус ОКС', rem: 10 },             // «Не будет подаваться ▾» в строку
-  { key: 'actions', label: 'Действия', rem: 5, min: 5 },    // три кнопки 24px; своей границы нет, уже не сжимается
+  { key: 'actions', label: 'Действия', rem: 2.25, min: 2.25 }, // кнопки 24px столбиком; своей границы нет
 ]
 
 // Сколько заявок рисовать целиком; больше — только видимые строки (renderRequestRow).
@@ -210,6 +215,8 @@ const AUDIT_FIELD_LABEL = {
   submission_check: 'Статус ОКС',
   submission_comment: 'Комментарий к статусу ОКС',
   submission_resp_user_id: 'Ответственный за статус ОКС',
+  sto_status: 'Статус СТО',
+  sto_user_id: 'Ответственный СТО',
   notes: 'Примечание',
 }
 
@@ -546,6 +553,55 @@ function SubRespPicker({ req, staff, canEdit, loadError, onChange }) {
   )
 }
 
+// Ответственный СТО — под статусом СТО: выбор только из сотрудников сметно-технического отдела (list_sto_employees), с
+// поиском, как «Ответственный СТО» в «ВОРах и РД». Назначенный раньше и ушедший из отдела виден по сохранённому ФИО.
+function StoRespPicker({ req, staff, canEdit, loadError, onChange }) {
+  const name = req.sto_name || ''
+  const person = (full) => (
+    <span className="dcr-resp-person">
+      <span className="dcr-resp-avatar" aria-hidden>{initials(full)}</span>
+      <PersonName full={full} className="dcr-resp-name" />
+    </span>
+  )
+  if (!canEdit) {
+    return (
+      <div className="dcr-sub-resp" title={name ? `Ответственный СТО: ${name}` : 'Ответственный СТО не назначен'}>
+        {name ? person(name) : <span className="dcr-resp-empty"><IconUser size={12} />Не назначен</span>}
+      </div>
+    )
+  }
+  const options = [{ value: '', label: 'Не назначен' }, ...staff.map(e => ({ value: e.user_id, label: e.display_name }))]
+  if (req.sto_user_id && !staff.some(e => e.user_id === req.sto_user_id)) {
+    options.push({ value: req.sto_user_id, label: name || 'Сотрудник удалён', away: true })
+  }
+  return (
+    <div className="dcr-sub-resp">
+      <FilterDropdown
+        className="dcr-resp-fdrop"
+        label=""
+        searchable
+        searchPlaceholder="Поиск сотрудника СТО…"
+        allLabel="Не назначен"
+        value={req.sto_user_id || ''}
+        onChange={onChange}
+        options={options}
+        matchOption={matchPersonOption}
+        triggerTitle={name ? `Ответственный СТО: ${name}. Сменить — сотрудник СТО` : 'Назначить ответственного СТО'}
+        formatTrigger={() => (name
+          ? person(name)
+          : <span className="dcr-resp-empty"><IconUser size={12} />Ответственный</span>)}
+        renderOption={(o) => (o.value
+          ? <span className="dcr-resp-person">
+              <span className="dcr-resp-avatar" aria-hidden>{initials(o.label)}</span>
+              <span className="dcr-resp-option">{o.label}{o.away && <small> · не в отделе</small>}</span>
+            </span>
+          : <span className="dcr-resp-option is-muted">Не назначен</span>)}
+      />
+      {loadError && <div className="dcr-resp-note">{loadError}</div>}
+    </div>
+  )
+}
+
 // Фильтр «Ответственный за статус ОКС». На компьютере (inHeader) кнопка фильтра — само название столбца «Статус ОКС»
 // (решение 30.10.2026: отдельной плашки «Ответственный» нет): нажатие открывает список ответственных; выбран — название
 // акцентом, под ним — кто выбран и крестик сброса. На телефоне шапки нет — в панели фильтров. value — id сотрудников и
@@ -727,6 +783,18 @@ function DcRequestsPage() {
   // Статус ОКС, комментарий к нему и ответственного меняет только «Отдел по удорожанию» (решение 30.10.2026; база
   // проверяет то же — миграция 20261118). Его сотрудник, сменивший статус, сам становится ответственным.
   const isCostIncreaseUser = isCostIncreaseRole(role, roleLabels?.[role])
+  // «Статус СТО» (миграция 20270311): меняют те, кто правит заявки, и сотрудники СТО (решение 03.12.2026; шлюз —
+  // то же правило). Список СТО для выбора ответственного — только тем, кто может его менять.
+  const isStoUser = isStoRole(role, roleLabels?.[role])
+  const [stoStaff, setStoStaff] = useState([])
+  const [stoStaffError, setStoStaffError] = useState('')
+  // Итоговые документы заявки свёрнуты; раскрытые — по id заявки (до перезагрузки страницы).
+  const [openFinalDocs, setOpenFinalDocs] = useState(() => new Set())
+  const toggleFinalDocs = (id) => setOpenFinalDocs(prev => {
+    const next = new Set(prev)
+    if (next.has(id)) next.delete(id); else next.add(id)
+    return next
+  })
   // Договоры и ДС реестра «Договоры и ДС» для выбора договора заявки (миграция 20261109): живые документы
   // и стороны договоров с несколькими контрагентами. null — ещё не загружены (автоподстановка ждёт).
   const [contracts, setContracts] = useState(null)
@@ -966,7 +1034,7 @@ function DcRequestsPage() {
   const fetchContacts = async () => {
     const { data, error } = await db
       .from('contacts')
-      .select('id, full_name')
+      .select('id, full_name, position')
       .order('full_name', { ascending: true })
     if (!error) setContacts(data || [])
   }
@@ -1490,46 +1558,6 @@ function DcRequestsPage() {
     }
   }
 
-  // task 371: инлайн-смена типа материала прямо из таблицы.
-  const handleSaveMaterial = async (id, value) => {
-    const next = value || null
-    const prevValue = requests.find(r => r.id === id)?.material_type ?? null
-    if (prevValue === next) return
-    try {
-      const { error } = await db
-        .from('dc_requests')
-        .update({ material_type: next, updated_at: new Date().toISOString() })
-        .eq('id', id)
-      if (error) throw error
-      setRequests(prev => prev.map(r => r.id === id ? { ...r, material_type: next } : r))
-      await logFieldChange(id, 'material_type', prevValue, next)
-    } catch (err) {
-      alert('Ошибка сохранения материала: ' + (err.message || err))
-    }
-  }
-
-  // Тип ДС — инлайн-селектором под материалом, как и материал.
-  const handleSaveDsType = async (id, value) => {
-    const next = value || null
-    const prevValue = requests.find(r => r.id === id)?.ds_type ?? null
-    if (prevValue === next) return
-    try {
-      const { error } = await db
-        .from('dc_requests')
-        .update({ ds_type: next, updated_at: new Date().toISOString() })
-        .eq('id', id)
-      if (error) throw error
-      setRequests(prev => prev.map(r => r.id === id ? { ...r, ds_type: next } : r))
-      await logFieldChange(id, 'ds_type', prevValue, next)
-    } catch (err) {
-      const msg = String(err?.message || err)
-      // 23514 — старое ограничение без новых типов, PGRST204/42703 — нет колонки.
-      alert((err?.code === '23514' || err?.code === 'PGRST204' || err?.code === '42703' || /ds_type/.test(msg))
-        ? 'Не удалось сохранить тип ДС: в базе не применена миграция 20260923_dc_requests_ds_type_values.'
-        : 'Ошибка сохранения типа ДС: ' + msg)
-    }
-  }
-
   // Договор заявки из таблицы. ДС другого договора снимается; ДС нового договора с тем же номером, что «№ ДС»,
   // подставляется само. В историю — обе правки.
   const handleSaveContract = async (req, contractId) => {
@@ -1646,6 +1674,54 @@ function DcRequestsPage() {
         : err?.code === '42501'
           ? 'Ответственного за статус ОКС назначает только отдел по удорожанию.'
           : `Ошибка назначения ответственного за статус ОКС: ${err?.message || err}`)
+    }
+  }
+
+  // «Статус СТО» и ответственный СТО (миграция 20270311) — прямо в строке.
+  const stoSaveError = (err, what) => ((err?.code === 'PGRST204' || err?.code === '42703' || /sto_/.test(String(err?.message || '')))
+    ? `Не удалось сохранить ${what}: в базе не применена миграция 20270311_dc_request_sto_status.`
+    : (err?.code === '42501' || err?.status === 403)
+      ? `Нет права менять ${what}: его меняют те, кто правит заявки, и сотрудники СТО.`
+      : `Ошибка сохранения (${what}): ${err?.message || err}`)
+  const handleSaveStoStatus = async (id, value) => {
+    const req = requests.find(r => r.id === id)
+    if (!req) return
+    const prevValue = stoStatusOf(req)
+    if (prevValue === value) return
+    try {
+      const { error } = await db
+        .from('dc_requests')
+        .update({ sto_status: value, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select('id')
+        .single()
+      if (error) throw error
+      setRequests(prev => prev.map(r => r.id === id ? { ...r, sto_status: value } : r))
+      await logFieldChange(id, 'sto_status', STO_STATUS_LABEL[prevValue] || prevValue, STO_STATUS_LABEL[value] || value)
+    } catch (err) {
+      alert(stoSaveError(err, 'статус СТО'))
+    }
+  }
+  const handleSaveStoUser = async (id, userId) => {
+    const req = requests.find(r => r.id === id)
+    if (!req) return
+    const next = userId || null
+    if ((req.sto_user_id || null) === next) return
+    const emp = next ? stoStaff.find(e => e.user_id === next) : null
+    if (next && !emp) { alert('Выберите сотрудника сметно-технического отдела из списка.'); return }
+    const patch = { sto_user_id: next, sto_name: emp?.display_name || null }
+    try {
+      const { error } = await db
+        .from('dc_requests')
+        .update({ ...patch, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select('id')
+        .single()
+      if (error) throw error
+      setRequests(prev => prev.map(r => r.id === id ? { ...r, ...patch } : r))
+      await logFieldChange(id, 'sto_user_id', req.sto_name || null, patch.sto_name)
+    } catch (err) {
+      alert(stoSaveError(err, 'ответственного СТО'))
     }
   }
 
@@ -1889,6 +1965,30 @@ function DcRequestsPage() {
   // внутренние заметки, как примечание юриста в реестре договоров (hideNotes в ContractsPage). Пишут те, кто правит
   // раздел, и «Отдел по удорожанию»: он рассматривает заявки, а права правки раздела у него нет.
   const notesShown = hasNoteColumn(requests) && scopedObjectIds.length === 0
+  const stoEnabled = hasStoColumns(requests)
+  const canEditSto = (canEditDc || isStoUser) && !isDeletedTab
+  const stoStaffWanted = stoEnabled && (canEditDc || isStoUser)
+  useEffect(() => {
+    if (!stoStaffWanted) return
+    let alive = true
+    fetchStoEmployees()
+      .then((list) => { if (alive) { setStoStaff(list); setStoStaffError('') } })
+      .catch((err) => { if (alive) setStoStaffError(err.message) })
+    return () => { alive = false }
+  }, [stoStaffWanted])
+  const noteAvailable = (req) => notesShown && (((canEditDc || isCostIncreaseUser) && !req.deleted_at) || !!req.notes)
+  // На компьютере: раскрытое примечание — строкой под заявкой, блоком как «Примечание по тендеру» (карандаш — правка).
+  const renderNoteBlock = (req) => {
+    if (!noteAvailable(req) || !openNotes.has(req.id)) return null
+    return (
+      <DcRequestNoteBlock
+        value={req.notes}
+        canEdit={(canEditDc || isCostIncreaseUser) && !req.deleted_at}
+        onSave={(text) => handleSaveNote(req.id, text)}
+      />
+    )
+  }
+  // Телефон: прежняя полоса в карточке.
   const renderNote = (req) => {
     const canWrite = (canEditDc || isCostIncreaseUser) && !req.deleted_at
     if (!notesShown || (!canWrite && !req.notes)) return null
@@ -1908,8 +2008,9 @@ function DcRequestsPage() {
     c.key === 'contract' ? linkEnabled
       : c.key === 'dsnum' ? !linkEnabled
         : c.key === 'sub' ? submissionEnabled
-          : true
-  )), [linkEnabled, submissionEnabled])
+          : c.key === 'sto' ? stoEnabled
+            : true
+  )), [linkEnabled, submissionEnabled, stoEnabled])
   const colWidths = useColumnWidths(DCR_WIDTHS_KEY, tableColumns)
   const resizer = (key) => {
     const col = tableColumns.find(c => c.key === key)
@@ -2001,11 +2102,14 @@ function DcRequestsPage() {
   // (по записи на каждый объект). В UI показываем по одной строке на ФИО.
   const dedupedContacts = useMemo(() => responsibleContacts(contacts), [contacts])
   const contactRepById = useMemo(() => contactRepresentatives(contacts), [contacts])
-  // Один список на все строки реестра и форму заявки.
+  // Инженер ОСП — по ФИО: у человека бывает несколько строк справочника (по объекту), должность хоть в одной.
+  const ospEngineerNames = useMemo(() => new Set(contacts.filter(isOspEngineer).map(c => personKey(c.full_name))), [contacts])
+  // Один список на все строки реестра и форму заявки. Выбрать можно только инженеров ОСП — как ответственного тендера
+  // (03.12.2026: «лишних людей» в списке не было нужно); назначенный раньше другой сотрудник виден в строке по ФИО.
   const responsibleOptions = useMemo(() => [
     { value: '', label: 'Не назначен' },
-    ...dedupedContacts.map(c => ({ value: c.id, label: c.full_name })),
-  ], [dedupedContacts])
+    ...dedupedContacts.filter(c => ospEngineerNames.has(personKey(c.full_name))).map(c => ({ value: c.id, label: c.full_name })),
+  ], [dedupedContacts, ospEngineerNames])
 
   // Фильтр ответственных — только те сотрудники, что реально назначены хотя бы на одну заявку.
   const usedResponsibleIds = new Set(
@@ -2056,6 +2160,10 @@ function DcRequestsPage() {
         'Проверил': req.checked_by_name || '',
         'Дата проверки': formatShortDate(req.checked_at),
         'Ответственный': req.responsible?.full_name || '',
+        ...(stoEnabled ? {
+          'Статус СТО': STO_STATUS_LABEL[stoStatusOf(req)] || '',
+          'Ответственный СТО': req.sto_name || '',
+        } : {}),
         'Срок согласования': formatShortDate(req.expected_approval_date),
         'Задачи': tasks.length ? `${done}/${tasks.length}` : '',
         'Документы': generalCount || '',
@@ -2206,7 +2314,22 @@ function DcRequestsPage() {
 
       const row = (
         <tr key={req.id} className={req.deleted_at ? 'row-deleted' : ''}>
-          <td className="ui-rownum" style={{ textAlign: 'center' }}>{req.requestNo}</td>
+          <td className="ui-rownum dcr-num-cell">
+            <span className="dcr-num-value">{req.requestNo}</span>
+            {/* Примечание — раскрытием под номером, как примечание по тендеру в реестре тендеров. */}
+            {noteAvailable(req) && (
+              <button
+                type="button"
+                className={`dcr-note-expand${openNotes.has(req.id) ? ' is-expanded' : ''}${req.notes ? ' has-note' : ''}`}
+                onClick={() => toggleNoteOpen(req.id)}
+                aria-expanded={openNotes.has(req.id)}
+                aria-label={openNotes.has(req.id) ? 'Скрыть примечание' : 'Показать примечание'}
+                title={req.notes ? `Примечание: ${req.notes.length > 200 ? `${req.notes.slice(0, 200)}…` : req.notes}` : 'Примечание — добавить'}
+              >
+                <span className="dcr-note-expand-chevron" aria-hidden>›</span>
+              </button>
+            )}
+          </td>
           <td>
             <div className="dcr-object-name">
               {req.objects?.name || <span className="muted-dash">—</span>}
@@ -2225,15 +2348,14 @@ function DcRequestsPage() {
             )}
             {/* task 365: ориентировочный срок согласования + inline-edit */}
             <div className="dcr-meta-deadline">
-              <span className="dcr-meta-icon" aria-hidden><IconCalendar size={12} /></span>
-              <span className="dcr-meta-deadline-label">Ориентировочный срок:</span>
+              <span className="dcr-meta-icon" aria-hidden title="Ориентировочный срок согласования"><IconCalendar size={12} /></span>
               {req.expected_approval_date ? (
                 <button
                   type="button"
                   className="dcr-meta-deadline-value"
                   onClick={canEditDc ? (e) => openDeadlinePopover(req.id, e) : undefined}
                   disabled={!canEditDc}
-                  title={canEditDc ? 'Изменить срок' : undefined}
+                  title={canEditDc ? 'Ориентировочный срок согласования — изменить' : 'Ориентировочный срок согласования'}
                 >
                   {formatShortDate(req.expected_approval_date)}г.
                 </button>
@@ -2242,6 +2364,7 @@ function DcRequestsPage() {
                   type="button"
                   className="dcr-meta-deadline-link"
                   onClick={(e) => openDeadlinePopover(req.id, e)}
+                  title="Указать ориентировочный срок согласования"
                 >
                   Указать срок
                 </button>
@@ -2257,60 +2380,86 @@ function DcRequestsPage() {
                 />
               )}
             </div>
+            {/* Статус заявки, итог проверки и ответственный — под объектом (03.12.2026: отдельного столбца нет). */}
+            <div className="dcr-object-status">
+              <div className="dcr-status-wrap">
+                <button
+                  type="button"
+                  className={`dcr-status-chip ${statusOpt?.className || ''}${isStatusOpen ? ' is-open' : ''}`}
+                  onClick={(e) => canChangeStatus(currentStatus) && !isDeletedTab && toggleStatusPopover(e, req.id)}
+                  disabled={!canChangeStatus(currentStatus) || isDeletedTab}
+                  title={currentStatus === 'contract_check' && !canLeaveContractCheck
+                    ? 'Снять статус «Проверка по договору» может только юрист ОСП или администратор'
+                    : undefined}
+                  aria-haspopup="listbox"
+                  aria-expanded={isStatusOpen}
+                >
+                  <span>{STATUS_LABEL[currentStatus]}</span>
+                  <span className="dcr-status-chev" aria-hidden>▾</span>
+                </button>
+                {isStatusOpen && (
+                  <div className={`dcr-status-popover${statusPopoverUp ? ' is-up' : ''}`} role="listbox">
+                    {STATUS_OPTIONS.map(opt => {
+                      const isCurrent = opt.value === currentStatus
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="option"
+                          aria-selected={isCurrent}
+                          className={`dcr-status-popover-item ${opt.className}${isCurrent ? ' is-current' : ''}`}
+                          onClick={() => {
+                            if (!isCurrent) handleStatusChange(req.id, opt.value)
+                            setStatusPopoverFor(null)
+                          }}
+                        >
+                          <span className="dcr-status-popover-dot" />
+                          {opt.label}
+                          {isCurrent && <span className="dcr-status-popover-check" aria-hidden>✓</span>}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+              {/* Итог сверки с договором: чем закончилась проверка.
+                  Клик открывает окно с заключением и файлами отчёта. */}
+              {hasVerdict(req) ? (
+                <button
+                  type="button"
+                  className={`dcr-verdict-badge ${CHECK_STATUS_CLASS[req.check_status] || ''}`}
+                  onClick={() => openVerdictModal(req)}
+                  title={[
+                    CHECK_STATUS_LABEL[req.check_status],
+                    req.check_result_notes,
+                    [req.checked_by_name, formatDateTime(req.checked_at)].filter(Boolean).join(' · '),
+                  ].filter(Boolean).join('\n')}
+                >
+                  <span className="dcr-verdict-badge-text">{CHECK_STATUS_SHORT[req.check_status]}</span>
+                  {req.checked_at && (
+                    <span className="dcr-verdict-badge-date">{formatShortDate(req.checked_at)}</span>
+                  )}
+                </button>
+              ) : canEditDc && !isDeletedTab && (canLeaveContractCheck || currentStatus !== 'contract_check') ? (
+                <button
+                  type="button"
+                  className="dcr-verdict-add"
+                  onClick={() => openVerdictModal(req)}
+                  title="Зафиксировать итог проверки по договору"
+                >+ Итог проверки</button>
+              ) : null}
+              <DcResponsiblePicker
+                name={req.responsible?.full_name}
+                value={contactRepById[req.responsible_contact_id] || req.responsible_contact_id || ''}
+                options={responsibleOptions}
+                canEdit={canEditDc && !isDeletedTab}
+                onChange={(contactId) => handleSaveResponsible(req.id, contactId)}
+              />
+            </div>
           </td>
           <td>
             {req.counterparties?.name || <span className="muted-dash">—</span>}
-            {/* task 370 + 371: материал. Сотрудник меняет инлайн-селектором
-                прямо в таблице, остальные видят бейдж «Материал: …». */}
-            {canEditDc ? (
-              <div className="dcr-material-edit">
-                <span className="dcr-material-edit-label">Материал:</span>
-                <WrapSelect
-                  faceClassName={`dcr-material-select ${MATERIAL_CLASS[req.material_type] || 'is-empty'}`}
-                  label={MATERIAL_LABEL[req.material_type] || 'Не указан'}
-                  value={req.material_type || ''}
-                  onChange={(e) => handleSaveMaterial(req.id, e.target.value)}
-                  title="Тип материала"
-                  aria-label="Тип материала"
-                >
-                  <option value="">Не указан</option>
-                  {MATERIAL_OPTIONS.map(opt => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </WrapSelect>
-              </div>
-            ) : req.material_type && (
-              <div className={`dcr-material-badge ${MATERIAL_CLASS[req.material_type] || ''}`}>
-                Материал: {MATERIAL_LABEL[req.material_type]}
-              </div>
-            )}
-            {/* Тип ДС — под материалом, тем же инлайн-селектором: признак
-                самой заявки, отдельная колонка раздула бы таблицу. */}
-            {canEditDc ? (
-              <div className="dcr-material-edit">
-                <span className="dcr-material-edit-label">Тип ДС:</span>
-                <WrapSelect
-                  faceClassName={`dcr-material-select dcr-dstype-select ${DS_TYPE_CLASS[req.ds_type] || (req.ds_type ? '' : 'is-empty')}`}
-                  label={req.ds_type ? (DS_TYPE_LABEL[req.ds_type] || req.ds_type) : 'Не указан'}
-                  value={req.ds_type || ''}
-                  onChange={(e) => handleSaveDsType(req.id, e.target.value)}
-                  title="Тип ДС"
-                  aria-label="Тип ДС"
-                >
-                  <option value="">Не указан</option>
-                  {req.ds_type && !DS_TYPE_OPTIONS.some(o => o.value === req.ds_type) && (
-                    <option value={req.ds_type} disabled>{DS_TYPE_LABEL[req.ds_type] || req.ds_type}</option>
-                  )}
-                  {DS_TYPE_OPTIONS.map(opt => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </WrapSelect>
-              </div>
-            ) : req.ds_type && (
-              <div className={`dcr-tag ${DS_TYPE_CLASS[req.ds_type] || ''}`}>
-                Тип ДС: {DS_TYPE_LABEL[req.ds_type] || req.ds_type}
-              </div>
-            )}
+            {/* «Материал» и «Тип ДС» — в окне заявки (03.12.2026: в таблице не нужны). */}
           </td>
           {linkEnabled ? (
             // Договор, под ним № ДС и «в ДС» — один столбец: ДС — часть договора.
@@ -2369,81 +2518,36 @@ function DcRequestsPage() {
               onSave={(field, v) => handleSaveAmount(req.id, field, v)}
             />
           </td>
-          <td>
-            <div className="dcr-status-wrap">
-              <button
-                type="button"
-                className={`dcr-status-chip ${statusOpt?.className || ''}${isStatusOpen ? ' is-open' : ''}`}
-                onClick={(e) => canChangeStatus(currentStatus) && !isDeletedTab && toggleStatusPopover(e, req.id)}
-                disabled={!canChangeStatus(currentStatus) || isDeletedTab}
-                title={currentStatus === 'contract_check' && !canLeaveContractCheck
-                  ? 'Снять статус «Проверка по договору» может только юрист ОСП или администратор'
-                  : undefined}
-                aria-haspopup="listbox"
-                aria-expanded={isStatusOpen}
-              >
-                <span>{STATUS_LABEL[currentStatus]}</span>
-                <span className="dcr-status-chev" aria-hidden>▾</span>
-              </button>
-              {isStatusOpen && (
-                <div className={`dcr-status-popover${statusPopoverUp ? ' is-up' : ''}`} role="listbox">
-                  {STATUS_OPTIONS.map(opt => {
-                    const isCurrent = opt.value === currentStatus
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        role="option"
-                        aria-selected={isCurrent}
-                        className={`dcr-status-popover-item ${opt.className}${isCurrent ? ' is-current' : ''}`}
-                        onClick={() => {
-                          if (!isCurrent) handleStatusChange(req.id, opt.value)
-                          setStatusPopoverFor(null)
-                        }}
-                      >
-                        <span className="dcr-status-popover-dot" />
-                        {opt.label}
-                        {isCurrent && <span className="dcr-status-popover-check" aria-hidden>✓</span>}
-                      </button>
-                    )
-                  })}
-                </div>
+          {stoEnabled && (
+            // «Статус СТО» (миграция 20270311): статус работы СТО по заявке, под ним — ответственный СТО.
+            <td className="dcr-cell-sto">
+              {canEditSto ? (
+                <WrapSelect
+                  faceClassName={`dcr-material-select dcr-sub-select ${STO_STATUS_CLASS[stoStatusOf(req)] || ''}`}
+                  label={STO_STATUS_LABEL[stoStatusOf(req)] || stoStatusOf(req)}
+                  value={stoStatusOf(req)}
+                  onChange={(e) => handleSaveStoStatus(req.id, e.target.value)}
+                  title="Статус СТО"
+                  aria-label="Статус СТО"
+                >
+                  {STO_STATUS_OPTIONS.map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </WrapSelect>
+              ) : (
+                <span className={`dcr-sub-tag ${STO_STATUS_CLASS[stoStatusOf(req)] || ''}`}>
+                  {STO_STATUS_LABEL[stoStatusOf(req)] || stoStatusOf(req)}
+                </span>
               )}
-            </div>
-            {/* Итог сверки с договором: чем закончилась проверка.
-                Клик открывает окно с заключением и файлами отчёта. */}
-            {hasVerdict(req) ? (
-              <button
-                type="button"
-                className={`dcr-verdict-badge ${CHECK_STATUS_CLASS[req.check_status] || ''}`}
-                onClick={() => openVerdictModal(req)}
-                title={[
-                  CHECK_STATUS_LABEL[req.check_status],
-                  req.check_result_notes,
-                  [req.checked_by_name, formatDateTime(req.checked_at)].filter(Boolean).join(' · '),
-                ].filter(Boolean).join('\n')}
-              >
-                <span className="dcr-verdict-badge-text">{CHECK_STATUS_SHORT[req.check_status]}</span>
-                {req.checked_at && (
-                  <span className="dcr-verdict-badge-date">{formatShortDate(req.checked_at)}</span>
-                )}
-              </button>
-            ) : canEditDc && !isDeletedTab && (canLeaveContractCheck || currentStatus !== 'contract_check') ? (
-              <button
-                type="button"
-                className="dcr-verdict-add"
-                onClick={() => openVerdictModal(req)}
-                title="Зафиксировать итог проверки по договору"
-              >+ Итог проверки</button>
-            ) : null}
-            <DcResponsiblePicker
-              name={req.responsible?.full_name}
-              value={contactRepById[req.responsible_contact_id] || req.responsible_contact_id || ''}
-              options={responsibleOptions}
-              canEdit={canEditDc && !isDeletedTab}
-              onChange={(contactId) => handleSaveResponsible(req.id, contactId)}
-            />
-          </td>
+              <StoRespPicker
+                req={req}
+                staff={stoStaff}
+                canEdit={canEditSto}
+                loadError={stoStaffError}
+                onChange={(v) => handleSaveStoUser(req.id, v)}
+              />
+            </td>
+          )}
           <td className="dcr-cell-docs">
             {/* Путь к папке в хранилище — первым: с него начинают поиск
                 документов, файлы на сайте лишь дополняют его.
@@ -2592,21 +2696,29 @@ function DcRequestsPage() {
 
             {/* task 370: итоговые документы — отдельная секция,
                 подсвечивается при наличии файлов. */}
+            {/* Свёрнуты (03.12.2026): раскрываются нажатием на галочку — список файлов и «+ Итоговый документ». */}
             {(finalDocs.length > 0 || canEditDc) && (
-              <div className={`dcr-final-docs${finalDocs.length > 0 ? ' has-final' : ''}`}>
-                <div className="dcr-final-docs-title">
+              <div className={`dcr-final-docs${finalDocs.length > 0 ? ' has-final' : ''}${openFinalDocs.has(req.id) ? ' is-open' : ' is-collapsed'}`}>
+                <button
+                  type="button"
+                  className="dcr-final-docs-title dcr-final-docs-toggle"
+                  onClick={() => toggleFinalDocs(req.id)}
+                  aria-expanded={openFinalDocs.has(req.id)}
+                  title={openFinalDocs.has(req.id) ? 'Свернуть итоговые документы' : 'Показать итоговые документы'}
+                >
                   <span className="dcr-final-docs-icon" aria-hidden><IconCheckMark size={12} /></span>
                   Итоговые документы
                   {finalDocs.length > 0 && (
                     <span className="dcr-final-docs-count">{finalDocs.length}</span>
                   )}
-                </div>
-                {finalDocs.length > 0 && (
+                  <span className="dcr-final-docs-chev" aria-hidden>▾</span>
+                </button>
+                {openFinalDocs.has(req.id) && finalDocs.length > 0 && (
                   <div className="dcr-doc-chips">
                     {finalDocs.map(renderDocChip)}
                   </div>
                 )}
-                {canEditDc && (
+                {openFinalDocs.has(req.id) && canEditDc && (
                   <button
                     type="button"
                     className="dcr-doc-add dcr-doc-add-final"
@@ -2668,8 +2780,8 @@ function DcRequestsPage() {
               )}
             </td>
           )}
-          <td className="actions-cell">
-            {/* История доступна всем, кто видит заявку, — она только для чтения */}
+          <td className="actions-cell dcr-actions-cell">
+            {/* Кнопки столбиком (03.12.2026). История доступна всем, кто видит заявку, — она только для чтения */}
             <button
               className="btn-icon btn-history"
               onClick={() => openHistory(req)}
@@ -2700,7 +2812,7 @@ function DcRequestsPage() {
           </td>
         </tr>
       )
-      const note = renderNote(req)
+      const note = renderNoteBlock(req)
     return (
       <Fragment key={req.id}>
         {row}
@@ -3011,6 +3123,15 @@ function DcRequestsPage() {
                         ) : '—'}
                       </span>
                     </div>
+                    {stoEnabled && (
+                      <div className="mcard-row">
+                        <span className="mcard-label">Статус СТО</span>
+                        <span className="mcard-value">
+                          {STO_STATUS_LABEL[stoStatusOf(req)] || stoStatusOf(req)}
+                          {req.sto_name && <small className="dcr-sub-mcard-meta">{req.sto_name}</small>}
+                        </span>
+                      </div>
+                    )}
                     {/* Статус ОКС (подача заказчику) — на телефоне только просмотр, как материал и тип ДС. */}
                     {submissionEnabled && (
                       <div className="mcard-row">
@@ -3099,7 +3220,7 @@ function DcRequestsPage() {
                 {/* task 370: суммы ДС с НДС 22% перед статусом; заголовок — по левому краю, как у остальных столбцов и
                     подписей блока сумм (06.11.2026: справа над ним оставалось пустое место) */}
                 <th>Сумма, руб. с НДС 22%{resizer('amount')}</th>
-                <th>Статус и ответственный{resizer('status')}</th>
+                {stoEnabled && <th>Статус СТО{resizer('sto')}</th>}
                 <th>Документы{resizer('docs')}</th>
                 {/* Статус ОКС — подаётся ли ДС заказчику; под ним пояснение (номер письма, срок…).
                     Перед последним столбцом («Действия»). Название — кнопка фильтра по ответственному. */}
@@ -3127,7 +3248,7 @@ function DcRequestsPage() {
             {filtered.length === 0 ? (
               <tbody>
                   <tr>
-                    <td colSpan={submissionEnabled ? 10 : 9} className="no-data" style={{ textAlign: 'center' }}>
+                    <td colSpan={tableColumns.length} className="no-data" style={{ textAlign: 'center' }}>
                       {searchQuery
                         ? 'Ничего не найдено.'
                         : (activeTab === 'all'

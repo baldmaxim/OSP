@@ -538,6 +538,8 @@ export default function SupplyPricingPanel({
   const [search, setSearch] = useState('')
   // Как показать позиции: 'merged' — одинаковые позиции всех ВОР одной строкой (по умолчанию), 'byVor' — каждый ВОР своими строками.
   const [viewMode, setViewMode] = useState('merged')
+  // Дерево ВОР во вкладке карточки (как во вкладке «ВОР»): 'all' — «Объединённый ВОР», иначе — имя одного ВОР.
+  const [docSel, setDocSel] = useState('all')
   const [deliveryOpen, setDeliveryOpen] = useState(false) // колонка «Доставка», пока ни у одной цены её нет
   const [dateOpen, setDateOpen] = useState(false) // фильтр по дате цены
   const [flash, setFlash] = useState({}) // key → { kind: 'saved' | 'remote' | 'auto', by, at, from }
@@ -1323,7 +1325,10 @@ export default function SupplyPricingPanel({
   const vorGroups = useMemo(() => sourceViews.flatMap((d) => d.positions.filter((p) => p.k).map((p) => ({
     key: posKey(d.name, p.k), k: p.k, name: p.name, vorTag: d.title, targets: [{ doc: d.name, position: p }],
   }))), [sourceViews])
-  const byVor = viewMode === 'byVor' && sourceViews.length > 1
+  // Выбран один ВОР в дереве карточки — только его позиции и только «по ВОРам»: цена пишется в этот ВОР, а не во все ВОР
+  // собранной строки (иначе на экране один ВОР, а запись — в несколько).
+  const docOnly = docSel !== 'all' && sourceViews.some((d) => d.name === docSel) ? docSel : null
+  const byVor = (viewMode === 'byVor' || !!docOnly) && sourceViews.length > 1
   const rowBases = useMemo(() => (byVor ? vorGroups : tenderGroups)
     .map((group, index) => ({ group, index, p: summedPosition(group.targets) })), [byVor, vorGroups, tenderGroups])
   const allRows = useMemo(() => rowBases.map((base) => composeRow(base, base.group.targets.map((t) => {
@@ -1337,14 +1342,17 @@ export default function SupplyPricingPanel({
     }
   }))), [rowBases, ratesByKey, drafts, changesByDoc, carry])
   const counts = useMemo(() => {
+    let all = 0
     let priced = 0
     let changed = 0
     for (const r of allRows) {
+      if (docOnly && !r.targets.some((t) => t.doc === docOnly)) continue
+      all += 1
       if (r.allPriced) priced += 1
       if (r.change || r.carry || r.unitOff) changed += 1
     }
-    return { all: allRows.length, priced, unpriced: allRows.length - priced, changed }
-  }, [allRows])
+    return { all, priced, unpriced: all - priced, changed }
+  }, [allRows, docOnly])
   // «Цены подрядчику»: ключи позиций базы у каждой строки (row.key → ключи), пока столбец раскрыт и позиции подрядчика прочитаны.
   const cpItems = cp.open ? cp.items : null
   const cpRowKeys = useMemo(() => {
@@ -1373,6 +1381,7 @@ export default function SupplyPricingPanel({
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase()
     return allRows.filter((r) => {
+      if (docOnly && !r.targets.some((t) => t.doc === docOnly)) return false
       if (cpOnly && !(cpRowKeys.get(r.key) || []).some((k) => cpOnly.has(k))) return false
       if (filter === 'changed' && !r.change && !r.carry && !r.unitOff) return false
       if (q && !r.targets.some((t) => t.p.name.toLowerCase().includes(q))) return false
@@ -1384,7 +1393,7 @@ export default function SupplyPricingPanel({
       if (filter === 'priced') return r.allPriced
       return true
     }).map((r, gi) => ({ ...r, gi }))
-  }, [allRows, search, filter, dateFrom, dateTo, cpOnly, cpRowKeys])
+  }, [allRows, search, filter, dateFrom, dateTo, cpOnly, cpRowKeys, docOnly])
   const virtual = rows.length > VIRTUALIZE_FROM
   const tableWrapRef = useRef(null)
 
@@ -2743,6 +2752,69 @@ export default function SupplyPricingPanel({
     },
   } : blockStrayDrop
 
+  // Сведения об одном ВОР тендера: источник, файл, изменения версий и замечания — для спойлера (страница снабжения) и дерева (карточка).
+  const vorMeta = (d) => {
+    const s = d.source
+    // Список ещё на прежней версии файла (её нет среди текущих) — имя из самого списка (s.file_name), не «удалён».
+    const file = s.source === 'vor_file' && s.s3_document_id ? files.find((f) => f.id === s.s3_document_id) || null : null
+    const sourceText = s.source === 'vor_file'
+      ? `файл «${file?.file_name || s.file_name || 'удалён'}», лист «${s.sheet_name || 'Материалы'}»${s.column_map?.mode === 'code' ? ', строки с кодом «мат.»' : ''}`
+      : 'вкладка «ВОР» карточки тендера'
+    const loaded = s.displayOnly ? 'в расценку не загружался — позиции показаны по вкладке'
+      : `загружено ${fmtTime(s.parsed_at)}${s.parsed_by ? (nameOf(s.parsed_by) ? `, ${nameOf(s.parsed_by)}` : '') : ' автоматически'}`
+    // Имя привязки другое, чем у файла (новая версия ВОР или ручная привязка) — коротко, под каким именем ВОР в карточке.
+    const bound = normName(d.title) !== normName(d.name)
+    return {
+      s, file, bound, notes: docNotes.get(d.name) || [], revs: revByDoc.get(d.name) || [],
+      title: `${sourceText} · ${loaded}${bound ? ` · во вкладке «ВОР» карточки и «Сравнении КП» — «${d.name}»` : ''}`,
+    }
+  }
+  const renderVorActions = (d, m) => (
+    <span className="sp-vor-actions">
+      {m.s.source !== 'vor_file' && <span className="sp-muted">вкладка «ВОР» карточки</span>}
+      {m.file && <button type="button" className="sp-link-btn" onClick={() => downloadFile(m.file.id)}>скачать файл</button>}
+      {m.file && editable && <button type="button" className="sp-link-btn" onClick={() => setMappingFile(m.file)}>колонки листа</button>}
+      {excelImport && editable && (
+        <button type="button" className="sp-link-btn" onClick={() => excelImport.onImport(d.name)}><IconUpload size={14} /> загрузить цены из Excel</button>
+      )}
+      {editable && rates.some((r) => r.estimate_name === d.name) && (
+        <button type="button" className="sp-link-btn is-danger" onClick={() => clearDoc(d)}>очистить цены</button>
+      )}
+    </span>
+  )
+  const renderVorNotes = (d, m) => (
+    <>
+      {m.revs.slice(0, 3).map((r) => (
+        <div key={`rev-${r.id}`} className={`sp-vor-note sp-rev-note is-${r.kind}`}>
+          <IconRefresh size={14} />
+          <span>
+            <b>{r.kind === 'added' ? 'Новый ВОР' : r.kind === 'removed' ? 'Файл удалён' : 'ВОР обновлён'}</b> <span className="ui-num">{fmtTime(r.created_at)}</span>: {revisionTitle(r)}
+            {r.uploaded_by_name && <span className="sp-muted"> · загрузил(а) {r.uploaded_by_name}</span>}
+          </span>
+        </div>
+      ))}
+      {m.revs.length > 3 && <div className="sp-vor-note sp-rev-note"><span className="sp-muted">и ещё изменений: {m.revs.length - 3}</span></div>}
+      {m.revs.length > 0 && editable && (
+        <div className="sp-vor-note"><button type="button" className="sp-link-btn" onClick={() => reviewDocs([d.name])}>изменения просмотрены</button></div>
+      )}
+      {m.notes.map((n, i) => (
+        <div key={i} className="sp-vor-note">
+          <IconAlert size={14} /> {n.text}
+          {n.kind === 'bind' && editable && (
+            <span className="sp-bind">
+              <select value={bindTarget[d.name] || ''} onChange={(e) => setBindTarget((prev) => ({ ...prev, [d.name]: e.target.value }))}
+                aria-label={`ВОР карточки для «${d.name}»`}>
+                <option value="">ВОР карточки…</option>
+                {(estimate?.names || []).map((n2) => <option key={n2} value={n2}>{n2}</option>)}
+              </select>
+              <button type="button" className="sp-link-btn" disabled={!bindTarget[d.name]} onClick={() => bindDoc(d.name)}>Привязать</button>
+            </span>
+          )}
+        </div>
+      ))}
+    </>
+  )
+
   // ВОРы тендера — под спойлером: сколько расценено и сумма по каждому, файл и редкие действия. Открыт сам, только если есть что сказать.
   const renderVors = () => {
     const urgent = docViews.some((d) => docNotes.has(d.name) || revByDoc.has(d.name))
@@ -2754,64 +2826,16 @@ export default function SupplyPricingPanel({
         </summary>
         <ul>
           {docViews.map((d) => {
-            const s = d.source
-            // Список ещё на прежней версии файла (её нет среди текущих) — имя из самого списка (s.file_name), не «удалён».
-            const file = s.source === 'vor_file' && s.s3_document_id ? files.find((f) => f.id === s.s3_document_id) || null : null
-            const notes = docNotes.get(d.name) || []
-            const revs = revByDoc.get(d.name) || []
-            const sourceText = s.source === 'vor_file'
-              ? `файл «${file?.file_name || s.file_name || 'удалён'}», лист «${s.sheet_name || 'Материалы'}»${s.column_map?.mode === 'code' ? ', строки с кодом «мат.»' : ''}`
-              : 'вкладка «ВОР» карточки тендера'
-            const loaded = s.displayOnly ? 'в расценку не загружался — позиции показаны по вкладке'
-              : `загружено ${fmtTime(s.parsed_at)}${s.parsed_by ? (nameOf(s.parsed_by) ? `, ${nameOf(s.parsed_by)}` : '') : ' автоматически'}`
-            // Имя привязки другое, чем у файла (новая версия ВОР или ручная привязка) — коротко, под каким именем ВОР в карточке.
-            const bound = normName(d.title) !== normName(d.name)
+            const m = vorMeta(d)
             return (
               <li key={d.name}>
-                <div className="sp-vor-line" title={`${sourceText} · ${loaded}${bound ? ` · во вкладке «ВОР» карточки и «Сравнении КП» — «${d.name}»` : ''}`}>
-                  <span className="sp-vor-name">ВОР «{d.title}»{bound && <span className="sp-muted"> · в карточке «{d.name}»</span>}</span>
+                <div className="sp-vor-line" title={m.title}>
+                  <span className="sp-vor-name">ВОР «{d.title}»{m.bound && <span className="sp-muted"> · в карточке «{d.name}»</span>}</span>
                   <span className="sp-vor-count ui-num">расценено {d.priced} из {d.positions.length}</span>
                   <span className="sp-vor-sum ui-num">{formatAmount(d.total)} ₽</span>
-                  <span className="sp-vor-actions">
-                    {s.source !== 'vor_file' && <span className="sp-muted">вкладка «ВОР» карточки</span>}
-                    {file && <button type="button" className="sp-link-btn" onClick={() => downloadFile(file.id)}>скачать файл</button>}
-                    {file && editable && <button type="button" className="sp-link-btn" onClick={() => setMappingFile(file)}>колонки листа</button>}
-                    {excelImport && editable && (
-                      <button type="button" className="sp-link-btn" onClick={() => excelImport.onImport(d.name)}><IconUpload size={14} /> загрузить цены из Excel</button>
-                    )}
-                    {editable && rates.some((r) => r.estimate_name === d.name) && (
-                      <button type="button" className="sp-link-btn is-danger" onClick={() => clearDoc(d)}>очистить цены</button>
-                    )}
-                  </span>
+                  {renderVorActions(d, m)}
                 </div>
-                {revs.slice(0, 3).map((r) => (
-                  <div key={`rev-${r.id}`} className={`sp-vor-note sp-rev-note is-${r.kind}`}>
-                    <IconRefresh size={14} />
-                    <span>
-                      <b>{r.kind === 'added' ? 'Новый ВОР' : r.kind === 'removed' ? 'Файл удалён' : 'ВОР обновлён'}</b> <span className="ui-num">{fmtTime(r.created_at)}</span>: {revisionTitle(r)}
-                      {r.uploaded_by_name && <span className="sp-muted"> · загрузил(а) {r.uploaded_by_name}</span>}
-                    </span>
-                  </div>
-                ))}
-                {revs.length > 3 && <div className="sp-vor-note sp-rev-note"><span className="sp-muted">и ещё изменений: {revs.length - 3}</span></div>}
-                {revs.length > 0 && editable && (
-                  <div className="sp-vor-note"><button type="button" className="sp-link-btn" onClick={() => reviewDocs([d.name])}>изменения просмотрены</button></div>
-                )}
-                {notes.map((n, i) => (
-                  <div key={i} className="sp-vor-note">
-                    <IconAlert size={14} /> {n.text}
-                    {n.kind === 'bind' && editable && (
-                      <span className="sp-bind">
-                        <select value={bindTarget[d.name] || ''} onChange={(e) => setBindTarget((prev) => ({ ...prev, [d.name]: e.target.value }))}
-                          aria-label={`ВОР карточки для «${d.name}»`}>
-                          <option value="">ВОР карточки…</option>
-                          {(estimate?.names || []).map((n2) => <option key={n2} value={n2}>{n2}</option>)}
-                        </select>
-                        <button type="button" className="sp-link-btn" disabled={!bindTarget[d.name]} onClick={() => bindDoc(d.name)}>Привязать</button>
-                      </span>
-                    )}
-                  </div>
-                ))}
+                {renderVorNotes(d, m)}
               </li>
             )
           })}
@@ -2819,6 +2843,58 @@ export default function SupplyPricingPanel({
       </details>
     )
   }
+
+  // Карточка тендера: ВОРы — раскрытым деревом, как во вкладке «ВОР» (тот же вид): «Объединённый ВОР» и дочерние ВОРы.
+  // Выбор дочернего ВОР показывает только его позиции «по ВОРам» (цена пишется в этот ВОР); «Объединённый» — все позиции.
+  const docSelected = docOnly || 'all'
+  const selectDoc = (name) => {
+    if (name === docSelected) return
+    setDocSel(name)
+    setSelected(new Set())
+    setSuggest(null)
+  }
+  const renderVorTree = () => (
+    <div className="estimate-doc-tabs sp-vor-tree" role="tablist" aria-label="ВОРы тендера">
+      <button type="button" role="tab" aria-selected={docSelected === 'all'}
+        className={`estimate-doc-tab estimate-doc-tab-parent ${docSelected === 'all' ? 'active' : ''}`}
+        onClick={() => selectDoc('all')} title="Объединённый ВОР — позиции всех документов вместе">
+        <span className="estimate-doc-tab-parent-icon" aria-hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 7h18" /><path d="M3 12h18" /><path d="M3 17h18" />
+          </svg>
+        </span>
+        <span className="estimate-doc-tab-label">Объединённый ВОР</span>
+        <span className="estimate-doc-tab-count">{grand.positions}</span>
+        <span className="estimate-doc-tab-parent-hint">
+          расценено {grand.priced} из {grand.positions} · {formatAmount(grand.total)} ₽ · {docViews.length} {docViews.length === 1 ? 'документ' : docViews.length < 5 ? 'документа' : 'документов'}
+        </span>
+      </button>
+      <div className="estimate-doc-tabs-children">
+        {docViews.map((d, i) => {
+          const m = vorMeta(d)
+          const on = docSelected === d.name
+          return (
+            <div key={d.name} className={`sp-vor-node${i === docViews.length - 1 ? ' is-last' : ''}`}>
+              <span className="estimate-doc-tab-branch" aria-hidden />
+              <div className="sp-vor-node-head" title={m.title}>
+                <button type="button" role="tab" aria-selected={on}
+                  className={`estimate-doc-tab estimate-doc-tab-child ${on ? 'active' : ''}`}
+                  onClick={() => selectDoc(d.name)} title={`Показать позиции ВОР «${d.title}»`}>
+                  <span className="estimate-doc-tab-label">{d.title}</span>
+                  <span className="estimate-doc-tab-count">{d.positions.length}</span>
+                </button>
+                {m.bound && <span className="sp-muted">в карточке «{d.name}»</span>}
+                <span className="sp-vor-count ui-num">расценено {d.priced} из {d.positions.length}</span>
+                <span className="sp-vor-sum ui-num">{formatAmount(d.total)} ₽</span>
+                {renderVorActions(d, m)}
+              </div>
+              {(m.revs.length > 0 || m.notes.length > 0) && <div className="sp-vor-node-notes">{renderVorNotes(d, m)}</div>}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
   const linkDocOf = (link) => (link?.s3_document_id ? (linkDocs.get(link.s3_document_id) || null) : null)
   const commentOf = (row) => (commentsByKey ? row.targets.map((t) => commentsByKey.get(t.p.k)).find(Boolean) || null : null)
   const renderRow = (row) => {
@@ -2952,6 +3028,7 @@ export default function SupplyPricingPanel({
 
       {!missing && docViews.length > 0 && (
         <>
+          {variant === 'card' && renderVorTree()}
           <div className="sp-toolbar">
             <label className="ui-search sp-search">
               <IconSearch size={16} />
@@ -2963,7 +3040,7 @@ export default function SupplyPricingPanel({
                 <button key={k} type="button" className={`sp-filter-btn${filter === k ? ' active' : ''}`} aria-pressed={filter === k} onClick={() => setFilter(k)}>{label}</button>
               ))}
             </div>
-            {docViews.length > 1 && (
+            {docViews.length > 1 && !docOnly && (
               <div className="sp-filter sp-view-mode" role="group" aria-label="Как показать позиции ВОР">
                 {[['merged', 'Собранные', 'Одинаковые позиции всех ВОР — одной строкой: объём сложен, цена пишется во все ВОР'],
                   ['byVor', 'По ВОРам', 'Позиции каждого ВОР — своими строками: цена пишется только в этот ВОР']].map(([k, label, title]) => (
@@ -3010,9 +3087,9 @@ export default function SupplyPricingPanel({
           </div>
 
           {/* Строка постоянной высоты под панелью: спойлер ВОР слева, состояние справа — сообщения не сдвигают таблицу под курсором. */}
-          {(vorsShown || editable) && (
+          {((vorsShown && variant !== 'card') || editable) && (
             <div className="sp-subbar">
-              {vorsShown && renderVors()}
+              {vorsShown && variant !== 'card' && renderVors()}
               {editable && (
               <div className="sp-statusbar" role="status" aria-live="polite">
                 {selectable && selected.size > 0 ? (

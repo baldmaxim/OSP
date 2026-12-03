@@ -86,7 +86,7 @@ const PORTALS = [
 
 function GeneralInfoPage() {
   const navigate = useNavigate()
-  const { canView } = useRole()
+  const { canView, isAdmin } = useRole()
 
   const sections = [
     { path: '/general/objects', section: 'objects', label: 'Объекты', icon: <BuildingIcon />, description: 'Строительные объекты' },
@@ -94,9 +94,9 @@ function GeneralInfoPage() {
     { path: '/general/counterparties', section: 'counterparties', label: 'Контрагенты', icon: <BriefcaseIcon />, description: 'Организации-подрядчики' },
     // task 416: общие документы компании и полезные ссылки
     { path: '/general/documents', section: 'general_documents', label: 'Документы', icon: <FileTextIcon />, description: 'Общие документы, инструкции и полезные ссылки' },
-    // Отделы — справочник для всех сотрудников, без отдельного права.
-    { path: '/general/departments', section: null, label: 'Отделы', icon: <NetworkIcon />, description: 'За что отвечают отделы компании и к кому обращаться' },
-  ].filter((s) => !s.section || canView(s.section))
+    // Отделы — пока только администраторам (скрыто от остальных ролей).
+    { path: '/general/departments', adminOnly: true, label: 'Отделы', icon: <NetworkIcon />, description: 'За что отвечают отделы компании и к кому обращаться' },
+  ].filter((s) => (s.adminOnly ? isAdmin : (!s.section || canView(s.section))))
 
   return (
     <div className="general-info-page">

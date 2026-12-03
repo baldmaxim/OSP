@@ -2010,3 +2010,61 @@
 /* Обёртка «Открыть» + документы в ячейке этапа: без плотного реестра её как
    будто нет — элементы остаются прямыми детьми .phase-cell, вид прежний. */
 .tenders-page .phase-actions { display: contents; }
+
+/* Окно «Редактировать тендер»: шире, поля разбиты на разделы, шапка и кнопки закреплены при прокрутке. */
+.modal.tender-edit-modal {
+  max-width: min(1040px, 96vw);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.tender-edit-modal .modal-header {
+  flex-shrink: 0;
+  padding: 1.125rem 1.75rem;
+  border: 0;
+  border-bottom: 1px solid var(--border-color);
+}
+.modal.tender-edit-modal form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding: 0;
+}
+.tender-edit-modal .form-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.5rem 1.75rem 1.5rem;
+  gap: 1rem 1.5rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.tender-edit-modal .form-group { min-width: 0; }
+.tender-edit-modal .form-group input,
+.tender-edit-modal .form-group textarea,
+.tender-edit-modal .form-group select { width: 100%; box-sizing: border-box; }
+.tender-edit-modal .form-group.full-width.te-half { grid-column: auto; }
+.tender-edit-modal .te-section-title {
+  margin-top: 0.75rem;
+  padding-bottom: 0.375rem;
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.tender-edit-modal .te-section-title:first-child { margin-top: 0.5rem; }
+.tender-edit-modal .modal-footer {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0.875rem 1.75rem;
+  border: 0;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+@media (max-width: 768px) {
+  .modal.tender-edit-modal { max-width: none; max-height: 100vh; }
+  .tender-edit-modal .form-grid { padding: 0.5rem 1rem 1rem; }
+  .tender-edit-modal .modal-header,
+  .tender-edit-modal .modal-footer { padding: 0.75rem 1rem; }
+}

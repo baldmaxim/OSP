@@ -28,8 +28,8 @@ const loginWithReturn = (location) => {
   return back && back !== '/' ? `/login?returnUrl=${encodeURIComponent(back)}` : '/login'
 }
 
-function PermissionRoute({ section, anyOf, children }) {
-  const { authLoading, roleError, isLoggedIn, isEmployee, canView } = useRole()
+function PermissionRoute({ section, anyOf, adminOnly, children }) {
+  const { authLoading, roleError, isLoggedIn, isEmployee, canView, isAdmin } = useRole()
   const location = useLocation()
   if (authLoading) {
     return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', color: 'var(--text-tertiary)' }}>Загрузка...</div>
@@ -39,6 +39,7 @@ function PermissionRoute({ section, anyOf, children }) {
   if (!isEmployee) return <Navigate to="/contractor" replace />
   if (anyOf && anyOf.length > 0 && !anyOf.some((s) => canView(s))) return <AccessDenied />
   if (section && !canView(section)) return <AccessDenied />
+  if (adminOnly && !isAdmin) return <AccessDenied />
   return children
 }
 
@@ -148,7 +149,7 @@ function EmployeeLayout() {
             <Route path="/general/counterparties" element={<PermissionRoute section="counterparties"><CounterpartiesPage /></PermissionRoute>} />
             <Route path="/general/documents" element={<PermissionRoute section="general_documents"><GeneralDocumentsPage /></PermissionRoute>} />
             {/* Отделы компании — справочник для любого сотрудника; правит администратор (права — в базе). */}
-            <Route path="/general/departments" element={<PermissionRoute><DepartmentsPage /></PermissionRoute>} />
+            <Route path="/general/departments" element={<PermissionRoute adminOnly><DepartmentsPage /></PermissionRoute>} />
             {/* task 433: карточка задачи открывается query-параметром ?task=<id>,
                 отдельного маршрута для неё нет — ссылка из уведомления ведёт сюда. */}
             <Route path="/tasks" element={<PermissionRoute section="tasks"><TasksPage /></PermissionRoute>} />
