@@ -2,7 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import { ThemeProvider } from './contexts/ThemeContext'
 import { RoleProvider, useRole } from './contexts/RoleContext'
 import { NotificationsProvider } from './contexts/NotificationsContext'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import Sidebar from './components/Sidebar'
 import AccessError from './components/AccessError'
 import AccessDenied from './components/AccessDenied'
@@ -205,6 +205,32 @@ function EmployeeLayout() {
   )
 }
 
+// Каркас кабинета подрядчика: боковое меню в контрактном режиме + рабочая область — раскладка та же, что у
+// сотрудника, но без EmployeeLayout (уведомлений, окна заявок ДП и проверок прав разделов сотрудника).
+// tenderCount — число приглашений в тендеры для бейджа пункта «Тендеры»; страница сообщает его сама.
+function ContractorLayout({ tenderCount = 0, children }) {
+  const location = useLocation()
+  return (
+    <div className="layout layout--contractor">
+      <Sidebar contractorMode contractorNav={{ tenderCount }} />
+      <main className="main-content">
+        <ChunkErrorBoundary resetKey={location.pathname}>
+          <Suspense fallback={<PageLoader />}>{children}</Suspense>
+        </ChunkErrorBoundary>
+      </main>
+    </div>
+  )
+}
+
+function ContractorCabinetRoute() {
+  const [tenderCount, setTenderCount] = useState(0)
+  return (
+    <ContractorLayout tenderCount={tenderCount}>
+      <ContractorCabinetPage onTenderCount={setTenderCount} />
+    </ContractorLayout>
+  )
+}
+
 function AuthRoutes() {
   const { isLoggedIn, isEmployee, isContractor, authLoading } = useRole()
   const location = useLocation()
@@ -248,7 +274,7 @@ function AuthRoutes() {
         <Route path="/partner/reset" element={<ContractorSignupPage view="reset" />} />
         <Route
           path="/contractor"
-          element={isContractor ? <ContractorCabinetPage /> : <Navigate to="/partner" replace />}
+          element={isContractor ? <ContractorCabinetRoute /> : <Navigate to="/partner" replace />}
         />
         {/* Вход через СУ-10: итог входа без сессии портала и окно повторного входа (SsoScreens.jsx). */}
         <Route path="/no-access" element={<NoAccessPage />} />

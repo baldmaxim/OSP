@@ -57,9 +57,9 @@ describe('Регистрация подрядчика на сайте: стра�
     try {
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
       assert.equal(await page.getByRole('link', { name: 'Открыть тендер № 704' }).count(), 0, 'завершённых тендеров нет')
-      const tabs = await page.locator('.cab-tab').allTextContents()
-      assert.ok(tabs.some((t) => t.startsWith('Тендеры')) && tabs.includes('Моя компания'), tabs.join())
-      assert.ok(!tabs.some((t) => t.startsWith('Договоры')), 'договоров нет')
+      const navItems = await page.locator('aside.sidebar .nav-item, aside.sidebar .logout-btn').allTextContents()
+      assert.ok(navItems.some((t) => t.startsWith('Тендеры')) && navItems.some((t) => t.includes('Моя компания')), navItems.join())
+      assert.ok(!navItems.some((t) => t.startsWith('Договоры')), 'договоров нет')
 
       await page.getByRole('link', { name: 'Открыть тендер № 857' }).click()
       assert.match(await page.locator('.cab-join').textContent(), /Откроются файлы ВОР для расценки/)
@@ -101,11 +101,9 @@ describe('Регистрация подрядчика на сайте: стра�
       await page.locator('.bid-note', { hasText: 'Готовим позиции ВОР' }).waitFor()
       assert.equal(await page.locator('.cab-decline').count(), 0, 'отказа от участия у учётки с регистрации нет')
 
-      await page.locator('.cab-tab', { hasText: 'Моя компания' }).click()
+      await page.locator('aside.sidebar a', { hasText: 'Моя компания' }).click()
       const company = page.locator('.cab-org')
       await company.getByText('7707083893').waitFor()
-      // Название компании в шапке кабинета — свой класс: стили вкладки его не задевают.
-      assert.equal(await page.locator('.cab-header .cab-company').evaluate((el) => getComputedStyle(el).display), 'block')
       for (const text of ['ООО Альфа', '770701001', 'Москва, ул. Строителей, 1', 'Монолитные работы', 'Альфин А. А.', '+79161234567', 'alfin@alpha.ru', '1234', 'Директоров Д. Д.', 'dir@alpha.ru']) {
         assert.ok(await company.getByText(text, { exact: true }).count(), text)
       }
@@ -130,7 +128,7 @@ describe('Регистрация подрядчика на сайте: стра�
     const { page, errors, close } = await open()
     try {
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
-      assert.ok(!(await page.locator('.cab-tab').allTextContents()).some((t) => t.startsWith('Договоры')))
+      assert.equal(await page.locator('aside.sidebar .nav-item', { hasText: 'Договоры' }).count(), 0, 'договоров в панели нет')
       assert.equal(await page.getByRole('link', { name: 'Открыть тендер № 704' }).count(), 0)
       await page.getByRole('link', { name: 'Открыть тендер № 857' }).click()
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()

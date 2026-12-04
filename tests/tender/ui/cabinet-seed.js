@@ -1,7 +1,8 @@
 // Данные стенда кабинета подрядчика (cabinet.html) и подделки функций базы миграции 20261102: тендеры кабинета,
 // заявка, запись цен и анкеты, сводка администратора, решение инженера. Файл ВОР собирается здесь же (xlsx) и
 // лежит в «хранилище» стенда (window.__fakeFiles) — кабинет скачивает и разбирает его как настоящий.
-//   ?page=cabinet (по умолчанию) — кабинет подрядчика «ООО Альфа»; ?page=admin — реестр расценок, вкладка
+//   ?page=cabinet (по умолчанию) — кабинет подрядчика «ООО Альфа» в каркасе с боковой панелью (cabinet-main.jsx; ?route=/contractor?tab=company —
+//   прямая ссылка на раздел; «Выйти» считается в window.__loggedOut); ?page=admin — реестр расценок, вкладка
 //   «Расценки подрядчиков (актуальные тендеры)»; ?selfReg=1 — подрядчик, зарегистрировавшийся на сайте (позиции с сервера, файлов нет);
 //   ?preview=1 — администратор смотрит кабинет от имени подрядчика: функции кабинета ему отказывают, данные — из таблиц;
 //   &previewPositions=1 — миграция 20270304: bid_positions отдаёт разбор службы и ему (без проверки организации), без параметра — отказ 42501;
@@ -48,7 +49,7 @@ window.__fakeRole = PAGE === 'admin'
   : {
       role: 'contractor', isAdmin: false, isSuperAdmin: false, isEmployee: false, isContractor: true, isLoggedIn: true,
       canEdit: () => false, canView: () => false, user: { id: 'contractor-1' }, scopedObjectIds: [],
-      userProfile: { full_name: 'Альфин А. А.' }, contractorInfo: CP, logout: async () => {}, previewActive: PREVIEW,
+      userProfile: { full_name: 'Альфин А. А.' }, contractorInfo: CP, logout: async () => { window.__loggedOut = (window.__loggedOut || 0) + 1 }, previewActive: PREVIEW,
     }
 
 function vorBook() {
