@@ -23,6 +23,8 @@ import VorDocsModal from '../components/VorDocsModal'
 import VirtualTableBody from '../components/VirtualTableBody'
 import PaperclipIcon from '../components/icons/PaperclipIcon'
 import { IconTrophy } from '../components/icons/ActionIcons'
+import { isMainConstructionTender, tenderNotesAccess } from '../utils/tenderNotesAccess'
+import { LAUNCH_CHECKLIST_EVENT } from '../utils/tenderLaunchChecklist'
 import BlacklistMark from '../components/BlacklistMark'
 import { TenderRestartHeaderMark } from '../components/TenderRestartMark'
 import { vorStartDate } from '../utils/vorDates'
@@ -529,13 +531,19 @@ function AggregateTable({ items, type, ratesMap }) {
 function TenderDetailPage() {
   const { tenderId } = useParams()
   const navigate = useNavigate()
-  const { userProfile, canEdit, scopedObjectIds } = useRole()
-  // Руководитель строительства (привязан к объекту) не видит внутренние примечания.
-  const hideNotes = scopedObjectIds.length > 0
+  const { userProfile, canEdit, scopedObjectIds, role } = useRole()
   // task 333: гейт add/edit/delete для раздела «tenders»
   const canEditTenders = canEdit('tenders')
 
   const [tender, setTender] = useState(null)
+  // Примечания участников (utils/tenderNotesAccess.js): привязанный к объектам сотрудник их не видит. Руководитель
+  // строительства в тендере основного строительства видит оба примечания — тендера и участников — только для чтения
+  // (просьба пользователя 04.12.2026, как в реестре /tenders/construction).
+  const notesAccess = tenderNotesAccess({
+    role, scoped: scopedObjectIds.length > 0, canEditTenders, construction: isMainConstructionTender(tender),
+  })
+  const hideNotes = !notesAccess.visible
+  const canEditNotes = notesAccess.editable
   const [tenderCounterparties, setTenderCounterparties] = useState([])
   // Когда КП контрагента фактически попало на сайт: counterparty_id → ISO-дата.
   // Источник — загруженный файл КП, а если файла нет (кабинет подрядчика) — строки расценок.
@@ -1546,7 +1554,7 @@ function TenderDetailPage() {
   }
 
   const handleSaveNotes = async () => {
-    if (!tender) return
+    if (!tender || !canEditNotes) return
     // Служебные символы из Word/PDF/1С Postgres не принимает (22P05) — чистим до отправки.
     const oldValue = sanitizeUserText(tender.notes) || ''
     const newValue = sanitizeUserText(notesDraft) || ''
@@ -1660,6 +1668,14 @@ function TenderDetailPage() {
       case 'participant_added': return '➕'
       case 'participant_removed': return '➖'
       case 'participant_status': return '📞'
+      // Чек-лист запуска тендерной процедуры закрыт (utils/tenderLaunchChecklist.js).
+      case LAUNCH_CHECKLIST_EVENT: return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden className="launch-checklist-icon">
+          <path d="M9 6h11" /><path d="M9 12h11" /><path d="M9 18h11" />
+          <path d="m3 6 1.5 1.5L7 5" /><path d="m3 12 1.5 1.5L7 11" /><path d="m3 18 1.5 1.5L7 17" />
+        </svg>
+      )
       default: return '•'
     }
   }
@@ -1925,6 +1941,8 @@ function TenderDetailPage() {
   }
 
   const handleUpdateParticipantNotes = async (tenderCounterpartyId, notes) => {
+    // Только для чтения (руководитель строительства в ОС) — не пишем.
+    if (!canEditNotes) return
     const cleanNotes = sanitizeUserText(notes) || ''
     const tc = tenderCounterparties.find(x => x.id === tenderCounterpartyId)
     const oldNotes = sanitizeUserText(tc?.notes || '') || ''
@@ -2321,10 +2339,10 @@ function TenderDetailPage() {
             value={notesDraft}
             onChange={(e) => setNotesDraft(e.target.value)}
             onBlur={handleSaveNotes}
-            placeholder="Свободные заметки по тендеру: ход переговоров, особые условия, риски, договорённости…"
+            placeholder={canEditNotes ? 'Свободные заметки по тендеру: ход переговоров, особые условия, риски, договорённости…' : 'Примечание не заполнено'}
             rows={2}
-            readOnly={!canEditTenders}
-            disabled={!canEditTenders}
+            readOnly={!canEditNotes}
+            disabled={!canEditNotes}
           />
         </div>
       </div>
@@ -2747,9 +2765,9 @@ function TenderDetailPage() {
                                 и вторая строка текста была видна наполовину (06.11.2026). */}
                             {cpCollapsed && tc.notes && noteEditingId !== tc.id ? (
                               <div
-                                className={`tc-note-line${canEditTenders ? ' is-editable' : ''}`}
+                                className={`tc-note-line${canEditNotes ? ' is-editable' : ''}`}
                                 title={tc.notes}
-                                {...(canEditTenders ? {
+                                {...(canEditNotes ? {
                                   role: 'button',
                                   tabIndex: 0,
                                   'aria-label': 'Изменить примечание',
@@ -2792,9 +2810,9 @@ function TenderDetailPage() {
                                   el.setSelectionRange(end, end)
                                 }
                               }}
-                              placeholder="Даты обзвонов, комментарии..."
-                              readOnly={!canEditTenders}
-                              disabled={!canEditTenders}
+                              placeholder={canEditNotes ? 'Даты обзвонов, комментарии...' : ''}
+                              readOnly={!canEditNotes}
+                              disabled={!canEditNotes}
                             />
                             )}
                           </td>

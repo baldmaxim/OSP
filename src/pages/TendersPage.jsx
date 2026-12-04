@@ -72,7 +72,9 @@ import {
   canMoveTender, departmentShort, moveNotes, moveProblem, objectsForDepartment, rowInRegistry, statusInDepartment, tenderDepartmentKey,
 } from '../utils/tenderMove'
 import { moveMaterialsWithParent } from '../services/tenderMove'
-import { mainTenderStatuses, initialMainTenderStatus, shownMainTenderStatus, isClosedMainStatus, RESTART_STATUS } from '../utils/tenderStatuses'
+import {
+  mainTenderStatuses, initialMainTenderStatus, shownMainTenderStatus, isClosedMainStatus, RESTART_STATUS, TENDER_PROCEDURE_STATUS,
+} from '../utils/tenderStatuses'
 import {
   RESTART_LINK_FIELD, buildRestartIndex, hasRestartLink, restartLinkDescription, restartSourceCandidates, restartSourceLabel,
   restartTargetId,
@@ -82,6 +84,9 @@ import TenderRestartDialog from '../components/TenderRestartDialog'
 import { weekKey } from '../utils/weeks'
 import { TENDER_DUTY_NAMES, DUTY_OVERRIDE_KEY, parseDutyOverride, currentDuty } from '../utils/tenderDuty'
 import TenderCallReminder from '../components/TenderCallReminder'
+import TenderLaunchChecklist from '../components/TenderLaunchChecklist'
+import { LAUNCH_CHECKLIST_EVENT, launchChecklistLogEntry, launchChecklistRequired } from '../utils/tenderLaunchChecklist'
+import { tenderNotesAccess } from '../utils/tenderNotesAccess'
 import BidRequestsBlock from '../components/contractor/BidRequestsBlock'
 import { loadPendingRequestCounts, loadSupplyRequestCounts } from '../services/contractorBids'
 import { copyToClipboard } from '../utils/clipboard'
@@ -195,11 +200,15 @@ function TendersPage({ department = 'construction', tenderType = 'main' }) {
   const restartLinkUi = !isMaterialsView && department === 'construction'
   // Телефон: список рендерим карточками вместо широкой таблицы
   const isPhone = useIsPhone()
-  // Руководитель строительства (привязан к объекту) не видит внутренние примечания,
-  // а также элементы работы с подрядчиками: «Дежурный по тендерам», «Шаблон письма»,
-  // «Копировать email».
-  const hideNotes = scopedObjectIds.length > 0
+  // Сотрудник, привязанный к объектам, не видит элементы работы с подрядчиками: «Дежурный по тендерам», «Шаблон
+  // письма», «Копировать email» — и внутренние примечания. Исключение (04.12.2026, utils/tenderNotesAccess.js):
+  // руководитель строительства в основном строительстве видит примечания тендера и участников только для чтения.
   const isScopedManager = scopedObjectIds.length > 0
+  const notesAccess = tenderNotesAccess({
+    role, scoped: isScopedManager, canEditTenders, construction: department === 'construction' && !isMaterialsView,
+  })
+  const hideNotes = !notesAccess.visible
+  const canEditNotes = notesAccess.editable
   // Сохранение настроенных фильтров: при переходе в тендер и возврате назад
   // страница перемонтируется — читаем сохранённую выборку из localStorage, чтобы
   // она не сбрасывалась. Ключ свой на каждое представление, чтобы
@@ -320,6 +329,9 @@ function TendersPage({ department = 'construction', tenderType = 'main' }) {
   const [tenderForWinnerSelection, setTenderForWinnerSelection] = useState(null)
   // Окно «Тендер № N — перезапуск тендера»: новый тендер, у которого отмечают, какие прежние он перезапускает.
   const [restartFor, setRestartFor] = useState(null)
+  // Чек-лист запуска тендерной процедуры (utils/tenderLaunchChecklist.js): тендер ОС, которому выбрали «Идет тендерная
+  // процедура». Пока окно открыто, статус прежний.
+  const [launchChecklistFor, setLaunchChecklistFor] = useState(null)
   // Форма «Добавить новый тендер»: новый — перезапуск прежнего (решение пользователя 19.11.2026). '' — не перезапуск;
   // restartSourceId — какой прежний тендер он заменяет (обязателен, когда галочка стоит).
   const [restartOn, setRestartOn] = useState(false)
@@ -1350,6 +1362,8 @@ ${ATTACHMENT_BLOCK}
   }
 
   const handleUpdateCounterpartyNotes = async (tenderId, tenderCounterpartyId, notes, oldNotes = '', cpName = '') => {
+    // Примечание только для чтения (руководитель строительства в ОС) — не пишем, даже если поле правки осталось открытым.
+    if (!canEditNotes) return false
     // Текст, вставленный из Word/PDF/1С, приносит служебные символы, которые Postgres
     // отвергает (22P05) — снаружи это выглядело как необъяснимая «ошибка сохранения»
     // у отдельного сотрудника. Чистим до отправки.
@@ -1425,6 +1439,7 @@ ${ATTACHMENT_BLOCK}
   // форму тендера (field_name='notes', значения строками) — тогда история одна
   // и на неё же смотрит вкладка «История» в карточке тендера.
   const handleSaveTenderNotes = async (tender) => {
+    if (!canEditNotes) { setTenderNotesEdit(null); return }
     const cleanNotes = sanitizeUserText(tenderNotesEdit?.draft ?? '') || ''
     const cleanPrev = sanitizeUserText(tender.notes || '') || ''
     // Без изменений — просто выходим из режима правки, чтобы не плодить пустые
@@ -1940,6 +1955,10 @@ ${ATTACHMENT_BLOCK}
     // Остальное из формы сохраняется, статус остаётся прежним, пока окно не завершит тендер.
     const completeInModal = !isMaterialsView && !!editingTender && formData.status === COMPLETED_STATUS
       && completionNeedsConcept(editingTender)
+    // «Идет тендерная процедура» у тендера ОС — тоже не запись статуса, а чек-лист запуска (utils/tenderLaunchChecklist.js):
+    // остальное из формы сохраняется, статус меняет окно, когда чек-лист закрыт. При переносе в ОС — отказ ниже (moveProblem).
+    const launchInModal = !isMaterialsView && !!editingTender && !moveTarget && formData.status === TENDER_PROCEDURE_STATUS
+      && launchChecklistRequired(editingTender, TENDER_PROCEDURE_STATUS)
     // Новый тендер — перезапуск прежнего: прежний выбран обязательно. Его статус и ссылка пишутся после создания нового.
     const restartSource = !editingTender && !materialsParentTender && restartOnCreateUi && restartOn
       ? tenders.find(t => t.id === restartSourceId) || null
@@ -1963,11 +1982,16 @@ ${ATTACHMENT_BLOCK}
         return
       }
     }
+    // Записанные поля формы — для окна чек-листа (launchInModal), которое открывается после записи.
+    let updatePayloadForLaunch = {}
     try {
       if (editingTender) {
         // Update existing tender — отправляем все поля
         const updatePayload = { ...normalizePayload(formData), ...(resolveCustomObject() || {}) }
-        if (completeInModal) updatePayload.status = editingTender.status
+        updatePayloadForLaunch = updatePayload
+        // Примечание только для чтения — не пишем: иначе форма, открытая раньше, вернула бы прежний текст поверх правки коллеги.
+        if (!canEditNotes) delete updatePayload.notes
+        if (completeInModal || launchInModal) updatePayload.status = editingTender.status
         if (moveTarget) {
           updatePayload.department = moveTarget
           updatePayload.status = formStatusValue
@@ -2012,6 +2036,8 @@ ${ATTACHMENT_BLOCK}
           'summary_proposal_link', 'notes'
         ]
         for (const f of trackFields) {
+          // Поле не записывалось (примечание только для чтения) — не изменилось.
+          if (!(f in updatePayload)) continue
           const oldV = editingTender[f] ?? null
           const newV = updatePayload[f] ?? null
           if ((oldV || null) !== (newV || null)) {
@@ -2182,7 +2208,7 @@ ${ATTACHMENT_BLOCK}
         if (materialsParentTender) {
           insertPayload.parent_tender_id = materialsParentTender.id
         }
-        if (formData.notes) insertPayload.notes = formData.notes
+        if (formData.notes && canEditNotes) insertPayload.notes = formData.notes
         // Ответственный за план затрат — экономист ОСП объекта (подставлен формой) или выбранный вручную.
         if (costPlanAutofill && formData.cost_plan_responsible_id) {
           insertPayload.cost_plan_responsible_id = formData.cost_plan_responsible_id
@@ -2304,6 +2330,12 @@ ${ATTACHMENT_BLOCK}
       })
       fetchTenders()
       if (completeInModal) await handleStatusChange(editingTender.id, COMPLETED_STATUS)
+      // Прочие поля уже записаны — окно чек-листа получает тендер с ними и с прежним статусом.
+      if (launchInModal) {
+        await handleStatusChange(editingTender.id, TENDER_PROCEDURE_STATUS, {
+          ...editingTender, ...updatePayloadForLaunch, status: editingTender.status,
+        })
+      }
     } catch (error) {
       console.error('Ошибка сохранения тендера:', error.message)
       alert('Ошибка: ' + error.message)
@@ -2348,12 +2380,12 @@ ${ATTACHMENT_BLOCK}
   }, [editFromCardId, loading])
 
   useEffect(() => {
-    // Открыто окно завершения тендера или перезапуска (статус выбрали в этой форме) — в карточку после него.
-    if (showModal || tenderForWinnerSelection || restartFor || !returnToCardRef.current) return
+    // Открыто окно завершения тендера, перезапуска или чек-листа запуска (статус выбрали в этой форме) — в карточку после него.
+    if (showModal || tenderForWinnerSelection || restartFor || launchChecklistFor || !returnToCardRef.current) return
     const id = returnToCardRef.current
     returnToCardRef.current = null
     navigate(`/tenders/${id}`)
-  }, [showModal, tenderForWinnerSelection, restartFor, navigate])
+  }, [showModal, tenderForWinnerSelection, restartFor, launchChecklistFor, navigate])
 
   const handleEditTender = (tender) => {
     setEditingTender(tender)
@@ -2490,7 +2522,14 @@ ${ATTACHMENT_BLOCK}
 
   // Открыть форму создания дочернего тендера на материалы для конкретного родительского тендера
 
-  const handleStatusChange = async (tenderId, newStatus) => {
+  // tenderHint — тендер, которого может не быть в списке раздела (форма, открытая из карточки), с уже записанными полями формы.
+  const handleStatusChange = async (tenderId, newStatus, tenderHint = null) => {
+    // «Идет тендерная процедура» у тендера ОС — сначала чек-лист: статус пишет окно, когда чек-лист закрыт.
+    const current = tenderHint || tenders.find(t => t.id === tenderId) || (editingTender?.id === tenderId ? editingTender : null)
+    if (!isMaterialsView && launchChecklistRequired(current, newStatus)) {
+      setLaunchChecklistFor(current)
+      return
+    }
     // Для тендеров на материалы выбор победителя не требуется — статус ставится напрямую.
     // Для основных тендеров при переходе в «Завершен» открываем модал выбора победителя.
     if (!isMaterialsView && newStatus === 'Завершен') {
@@ -2519,32 +2558,56 @@ ${ATTACHMENT_BLOCK}
     }
 
     try {
-      const prev = tenders.find(t => t.id === tenderId)
-      const oldStatus = prev?.status || null
-      // Ушёл из «Перезапуска» — ссылка на новый тендер снимается вместе со статусом.
-      const patch = { status: newStatus }
-      if (prev?.[RESTART_LINK_FIELD] && newStatus !== RESTART_STATUS) patch[RESTART_LINK_FIELD] = null
-
-      const { error } = await db
-        .from('tenders')
-        .update(patch)
-        .eq('id', tenderId)
-
-      if (error) throw error
-
-      if (oldStatus !== newStatus) {
-        await logTenderEvent(tenderId, 'status_changed', {
-          oldValue: oldStatus,
-          newValue: newStatus,
-          description: `Статус: ${oldStatus || '—'} → ${newStatus}`
-        })
-      }
-
+      await writeTenderStatus(tenders.find(t => t.id === tenderId) || tenderHint || { id: tenderId }, newStatus)
       fetchTenders()
     } catch (error) {
       console.error('Ошибка изменения статуса:', error.message)
       alert('Ошибка изменения статуса: ' + error.message)
     }
+  }
+
+  // Запись статуса основного тендера и строки истории. Исключение — статус не записан.
+  const writeTenderStatus = async (prev, newStatus) => {
+    const oldStatus = prev?.status || null
+    // Ушёл из «Перезапуска» — ссылка на новый тендер снимается вместе со статусом.
+    const patch = { status: newStatus }
+    if (prev?.[RESTART_LINK_FIELD] && newStatus !== RESTART_STATUS) patch[RESTART_LINK_FIELD] = null
+
+    const { error } = await db
+      .from('tenders')
+      .update(patch)
+      .eq('id', prev.id)
+
+    if (error) throw error
+
+    if (oldStatus !== newStatus) {
+      await logTenderEvent(prev.id, 'status_changed', {
+        oldValue: oldStatus,
+        newValue: newStatus,
+        description: `Статус: ${oldStatus || '—'} → ${newStatus}`
+      })
+    }
+  }
+
+  // Чек-лист закрыт: сначала запись истории — она и есть «чек-лист закрыт», поэтому с проверкой: не записалась — статус не
+  // меняем. Затем статус. Исключение показывает окно, окно остаётся открытым.
+  const handleConfirmLaunchChecklist = async (checked) => {
+    const target = launchChecklistFor
+    if (!target) return
+    const entry = launchChecklistLogEntry(checked, { fromStatus: target.status })
+    try {
+      await insertTenderEvent(target.id, LAUNCH_CHECKLIST_EVENT, entry)
+    } catch (err) {
+      throw new Error(isAuthError(err) ? SESSION_EXPIRED_MESSAGE : `чек-лист не записан в историю, статус не изменён (${describeSupabaseError(err)})`)
+    }
+    try {
+      await writeTenderStatus(target, TENDER_PROCEDURE_STATUS)
+    } catch (err) {
+      fetchTenders()
+      throw new Error(`чек-лист записан в историю, но статус не сменился (${describeSupabaseError(err)}). Повторите или закройте окно`)
+    }
+    setLaunchChecklistFor(null)
+    fetchTenders()
   }
 
   // Окно «Перезапуск» у номера нового тендера (restartFor): отмеченным прежним — статус «Перезапуск» и ссылка на него, со снятых —
@@ -2757,26 +2820,31 @@ ${ATTACHMENT_BLOCK}
     notes: 'Примечание'
   }
 
+  // Строка истории тендера. Исключение — не записалась (запись чек-листа запуска проверяет это сама).
+  const insertTenderEvent = async (tenderId, eventType, payload = {}) => {
+    const role = localStorage.getItem('userRole') || null
+    // supabase-js не бросает исключение — без проверки { error } провал вставки
+    // исчезал бесследно, и история молча переставала писаться.
+    const { error } = await db.from('tender_audit_log').insert([{
+      tender_id: tenderId,
+      event_type: eventType,
+      field_name: payload.fieldName || null,
+      old_value: sanitizeDeep(payload.oldValue ?? null),
+      new_value: sanitizeDeep(payload.newValue ?? null),
+      description: sanitizeUserText(payload.description) || null,
+      changed_by_role: role,
+      changed_by_name: userProfile?.full_name || null
+    }])
+    if (error) throw error
+  }
+
   const logTenderEvent = async (tenderId, eventType, payload = {}) => {
     if (!tenderId || !eventType) return
     try {
-      const role = localStorage.getItem('userRole') || null
-      // supabase-js не бросает исключение — без проверки { error } провал вставки
-      // исчезал бесследно, и история молча переставала писаться.
-      const { error } = await db.from('tender_audit_log').insert([{
-        tender_id: tenderId,
-        event_type: eventType,
-        field_name: payload.fieldName || null,
-        old_value: sanitizeDeep(payload.oldValue ?? null),
-        new_value: sanitizeDeep(payload.newValue ?? null),
-        description: sanitizeUserText(payload.description) || null,
-        changed_by_role: role,
-        changed_by_name: userProfile?.full_name || null
-      }])
-      // Пользователю не показываем: основное изменение уже сохранено, история вторична.
-      if (error) console.error('Не удалось записать историю тендера:', describeSupabaseError(error), error)
+      await insertTenderEvent(tenderId, eventType, payload)
     } catch (err) {
-      console.error('Ошибка записи истории тендера:', err?.message || err)
+      // Пользователю не показываем: основное изменение уже сохранено, история вторична.
+      console.error('Не удалось записать историю тендера:', describeSupabaseError(err), err)
     }
   }
 
@@ -3490,7 +3558,7 @@ ${ATTACHMENT_BLOCK}
                 ? <span className="mat-notes-text"><ClampText text={tender.notes} /></span>
                 : <span className="mat-muted">—</span>}
               <span className="mat-notes-tools">
-                {canEditTenders && (
+                {canEditNotes && (
                   <button
                     type="button"
                     className="tc-notes-icon"
@@ -4133,7 +4201,7 @@ ${ATTACHMENT_BLOCK}
                         <div className="tender-notes-head">
                           <span className="tender-notes-title">Примечание по тендеру</span>
                           <div className="tc-notes-tools">
-                            {canEditTenders && tenderNotesEdit?.tenderId !== tender.id && (
+                            {canEditNotes && tenderNotesEdit?.tenderId !== tender.id && (
                               <button
                                 type="button"
                                 className="tc-notes-icon"
@@ -4389,7 +4457,7 @@ ${ATTACHMENT_BLOCK}
                                         {tc.notes || 'Примечание не заполнено'}
                                       </div>
                                       <div className="tc-notes-tools">
-                                        {canEditTenders && (
+                                        {canEditNotes && (
                                           <button
                                             type="button"
                                             className="tc-notes-icon"
@@ -5440,6 +5508,12 @@ ${ATTACHMENT_BLOCK}
                         </option>
                       ))}
                     </select>
+                    {!isMaterialsView && !moveTarget && formStatusValue === TENDER_PROCEDURE_STATUS
+                      && launchChecklistRequired(editingTender, TENDER_PROCEDURE_STATUS) && (
+                      <small className="tender-move-note" style={{ color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>
+                        После сохранения откроется чек-лист запуска: статус сменится, когда он будет закрыт.
+                      </small>
+                    )}
                   </div>
                 )}
 
@@ -5694,6 +5768,9 @@ ${ATTACHMENT_BLOCK}
                   </>
                 )}
 
+                {/* Руководителю строительства в ОС примечание — только для чтения: в новом тендере поля нет,
+                    в правке оно не меняется (и в запись формы не идёт). */}
+                {(canEditNotes || (editingTender && !hideNotes)) && (
                 <div className="form-group full-width">
                   <label>Примечание</label>
                   <textarea
@@ -5701,9 +5778,13 @@ ${ATTACHMENT_BLOCK}
                     value={formData.notes}
                     onChange={handleInputChange}
                     rows={3}
-                    placeholder="Свободные заметки по тендеру: ход переговоров, особые условия, риски и т.п."
+                    readOnly={!canEditNotes}
+                    disabled={!canEditNotes}
+                    title={canEditNotes ? undefined : 'Только для чтения'}
+                    placeholder={canEditNotes ? 'Свободные заметки по тендеру: ход переговоров, особые условия, риски и т.п.' : 'Примечание не заполнено'}
                   />
                 </div>
+                )}
               </div>
 
               <div className="modal-footer">
@@ -6077,6 +6158,16 @@ ${ATTACHMENT_BLOCK}
           </div>
         )
       })()}
+
+      {/* Чек-лист запуска тендерной процедуры: без него тендер ОС в «Идет тендерную процедуру» не переходит. */}
+      {launchChecklistFor && (
+        <TenderLaunchChecklist
+          key={launchChecklistFor.id}
+          tender={launchChecklistFor}
+          onConfirm={handleConfirmLaunchChecklist}
+          onCancel={() => setLaunchChecklistFor(null)}
+        />
+      )}
 
       {/* Модальное окно выбора победителя */}
       {restartFor && (
