@@ -47,18 +47,17 @@ function IconCompany() {
 
 // Один пункт меню. Активность — из текущего маршрута (NavLink), либо принудительно
 // через forceActive (раздел «Тендеры» подсвечивается на /cost-plans и /vors).
-// badge — необязательный счётчик (например, непрочитанные уведомления); badgeLabel — его подпись
-// для скринридера (по умолчанию — про непрочитанные).
+// badge — необязательный счётчик (например, непрочитанные уведомления).
 // active — явное состояние (кабинет подрядчика): маршрут одинаковый, а пункты различаются
 // параметром адреса (?tab=company), которого NavLink не учитывает; тогда пункт — обычный Link,
 // без собственной проверки маршрута. footer — вид пункта нижнего блока.
-function NavItem({ to, label, tone, Icon, forceActive, badge, badgeLabel, active, footer }) {
+function NavItem({ to, label, tone, Icon, forceActive, badge, active, footer }) {
   const content = (
     <>
       <IconContainer tone={tone}><Icon /></IconContainer>
       <span className="nav-label">{label}</span>
       {badge > 0 && (
-        <span className="nav-badge" aria-label={badgeLabel || `${badge} непрочитанных`}>
+        <span className="nav-badge" aria-label={`${badge} непрочитанных`}>
           {badge > 99 ? '99+' : badge}
         </span>
       )}
@@ -126,13 +125,14 @@ function MenuIcon() {
   )
 }
 
-// contractorMode — кабинет подрядчика (маршрут /contractor): свой короткий набор пунктов вместо меню сотрудника.
-// Включается явным признаком, роль для этого не угадывается. contractorNav = { tenderCount } — число приглашений
-// в тендеры для бейджа «Тендеры»; приходит снаружи, меню само его не запрашивает.
-function Sidebar({ contractorMode = false, contractorNav = null }) {
+// contractorMode — кабинет подрядчика (маршрут /contractor, ContractorLayout): свой короткий набор пунктов вместо меню
+// сотрудника и название организации под подписью «Кабинет подрядчика». Включается явным признаком, роль для этого не угадывается.
+// Решения пользователя 04.12.2026: счётчика у «Тендеров» нет; «Профиль» пока открывает «Мою компанию» — там учётная запись и
+// смена пароля (общий ProfilePage подрядчику не открывается: маршрут /profile — только для сотрудника, EmployeeLayout).
+function Sidebar({ contractorMode = false }) {
   const location = useLocation()
   const navigate = useNavigate()
-  const { logout, canView, isAdmin, isSuperAdmin, isEmployee, role, roleLabels, scopedObjectIds } = useRole()
+  const { logout, canView, isAdmin, isSuperAdmin, isEmployee, role, roleLabels, scopedObjectIds, contractorInfo } = useRole()
   const { unreadCount, notifications } = useNotifications()
 
   // task 433: бейдж «Задачи» — мои задачи, которые горят (просрочены или на сегодня),
@@ -160,7 +160,10 @@ function Sidebar({ contractorMode = false, contractorNav = null }) {
   }
 
   // Закрываем drawer при переходе (клик по пункту → навигация) и по Escape.
-  useEffect(() => { setOpen(false) }, [location.pathname, location.search])
+  // Подрядчик: «Профиль» и «Моя компания» ведут на один адрес — нажатие на уже открытый раздел меняет только location.key
+  // (ссылка на тот же адрес — замена записи истории), меню закрывается и тогда. У сотрудника — как было.
+  const contractorNavKey = contractorMode ? location.key : ''
+  useEffect(() => { setOpen(false) }, [location.pathname, location.search, contractorNavKey])
   useEffect(() => {
     if (!open) return
     const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
@@ -214,7 +217,8 @@ function Sidebar({ contractorMode = false, contractorNav = null }) {
   // (та же проверка, что в самой странице кабинета: любое другое значение — вкладка тендеров).
   const companyTab = new URLSearchParams(location.search).get('tab') === 'company'
   const onCabinet = location.pathname === '/contractor' || location.pathname.startsWith('/contractor/')
-  const tenderCount = Math.max(0, Number(contractorNav?.tenderCount) || 0)
+  // Организация кабинета; в просмотре от имени подрядчика RoleContext подставляет организацию просмотра.
+  const contractorOrgName = contractorMode ? String(contractorInfo?.name || '').trim() : ''
   const contractorItems = [
     {
       key: 'tenders',
@@ -223,8 +227,6 @@ function Sidebar({ contractorMode = false, contractorNav = null }) {
       tone: 'rose',
       Icon: IconTenders,
       active: onCabinet && !companyTab,
-      badge: tenderCount,
-      badgeLabel: `Приглашений: ${tenderCount}`,
     },
   ]
 
@@ -363,6 +365,10 @@ function Sidebar({ contractorMode = false, contractorNav = null }) {
           <div className="sidebar-brand-inner">
             <h1 className="sidebar-title"><BrandLogo /></h1>
             <p className="sidebar-subtitle">{contractorMode ? 'Кабинет подрядчика' : 'Тендеры'}</p>
+            {contractorOrgName && (
+              // Длинное название обрезается (Sidebar.css, .sidebar--contractor .sidebar-org) — целиком в подсказке.
+              <p className="sidebar-org" title={contractorOrgName}>{contractorOrgName}</p>
+            )}
             {role && role !== 'contractor' && (
               <span className="sidebar-role">{roleLabels?.[role] || role}</span>
             )}
@@ -392,8 +398,6 @@ function Sidebar({ contractorMode = false, contractorNav = null }) {
               tone={item.tone}
               Icon={item.Icon}
               active={item.active}
-              badge={item.badge}
-              badgeLabel={item.badgeLabel}
             />
           ))
           : navItems.filter((item) => item.visible).map((item) => (
@@ -435,10 +439,15 @@ function Sidebar({ contractorMode = false, contractorNav = null }) {
             )}
           </NavLink>
         )}
-        <NavLink to="/profile" className={({ isActive }) => `nav-item nav-item--footer ${isActive ? 'active' : ''}`} title="Профиль">
-          <IconContainer tone="slate"><IconProfile /></IconContainer>
-          <span className="nav-label">Профиль</span>
-        </NavLink>
+        {contractorMode ? (
+          // Подрядчику — «Моя компания» (решение 04.12.2026); подсвечивается только сам пункт «Моя компания».
+          <NavItem footer to="/contractor?tab=company" label="Профиль" tone="slate" Icon={IconProfile} active={false} />
+        ) : (
+          <NavLink to="/profile" className={({ isActive }) => `nav-item nav-item--footer ${isActive ? 'active' : ''}`} title="Профиль">
+            <IconContainer tone="slate"><IconProfile /></IconContainer>
+            <span className="nav-label">Профиль</span>
+          </NavLink>
+        )}
         {!contractorMode && <ThemeToggle />}
         <button
           className="logout-btn"

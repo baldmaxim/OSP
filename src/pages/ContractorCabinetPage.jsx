@@ -34,11 +34,13 @@ const ContractorCompanyTab = lazy(() => import('../components/contractor/Contrac
 // видеть нельзя: участников и КП, ВОРов и РД, плана затрат, тендера на материалы, сводной КП, примечаний. Тендер открывается
 // кнопкой «Перейти →» (адрес ?tender=<id>, назад — кнопкой браузера): его документы, расценка и анкета.
 //
-// Шапки и вкладок у страницы нет (решение пользователя 04.12.2026): название, «Тендеры» и «Моя компания», имя и «Выйти» — в боковой
-// панели каркаса (ContractorLayout; число тендеров для бейджа — свойство onTenderCount). Раздел — в адресе: ?tab=company —
-// «Моя компания», иначе тендеры; ?tender=<id> — открытый тендер.
+// Шапки и вкладок у страницы нет (решения пользователя 04.12.2026): название организации, «Тендеры» (без счётчика), «Моя компания»,
+// «Профиль» (пока ведёт в «Мою компанию») и «Выйти» — в боковой панели каркаса (components/ContractorLayout.jsx, Sidebar
+// contractorMode); номер на сайте — во вкладке «Моя компания». Раздел — в адресе: ?tab=company — «Моя компания», иначе тендеры;
+// ?tender=<id> — открытый тендер.
 // Реестр — шесть столбцов (№, Объект, Ваше участие, Приём КП, Ответственный, «Перейти →»), сортировка по любому, кроме кнопки;
 // «Участвую» — переключатель (role="switch"). Описание работ, срок работ и тендерный пакет — в окне тендера; поиск ищет и по описанию.
+// Плашка «Идёт тендерная процедура» — только в шапке открытого тендера: в реестре только идущие тендеры, в строке она одинакова у всех.
 //
 // Тендеры (миграция 20261102): открытые — как на /public/tenders — и те, где организация участник или подала заявку
 // (bid_contractor_tenders); функция отдаёт и прошлые, страница их отбрасывает (isCurrentTender). Расценивать на сайте может
@@ -183,8 +185,7 @@ function daysLeft(dateStr) {
   return Math.round((end - today) / 86400000)
 }
 
-// onTenderCount(n) — число тендеров реестра для бейджа пункта «Тендеры» боковой панели (необязательный: без него страница работает так же).
-function ContractorCabinetPage({ onTenderCount }) {
+function ContractorCabinetPage() {
   const { contractorInfo, isContractor, previewActive = false } = useRole()
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -299,7 +300,6 @@ function ContractorCabinetPage({ onTenderCount }) {
   }, [cpId, loadTenderList])
 
   useEffect(() => { loadAll() }, [loadAll])
-  useEffect(() => { onTenderCount?.(invitations.length) }, [onTenderCount, invitations.length])
   // Код расценки — вместе со списком тендеров, а не после него: иначе открытый тендер ждал бы ещё и загрузку кода. Сбой здесь молчит:
   // при открытии тендера код запрашивается снова (lazy выше).
   useEffect(() => { if (tab === 'tenders' && cpId) loadBidWorkspace().catch(() => {}) }, [tab, cpId])
@@ -782,6 +782,8 @@ function ContractorCabinetPage({ onTenderCount }) {
               type="button"
               role="switch"
               aria-checked={onlyMine}
+              aria-label="Участвую"
+              title={mineCount > 0 ? `Тендеров с вашим участием: ${mineCount}` : undefined}
               className="cab-switch"
               onClick={() => setOnlyMine((prev) => !prev)}
             >
@@ -855,7 +857,6 @@ function ContractorCabinetPage({ onTenderCount }) {
                       <td className="tender-period-cell ui-num" data-label="Приём КП">
                         {breakAfterDash(formatDateRange(t.tender_start_date, t.tender_end_date)) || '—'}
                         {left != null && left >= 0 && left <= 3 && <div className="cab-soon">осталось {left} дн.</div>}
-                        <div className="cab-status-line"><span className="cab-chip is-accent">{STATUS_LABEL}</span></div>
                       </td>
                       <td data-label="Ответственный">
                         {t.responsible_name ? <PersonName full={t.responsible_name} /> : <span className="tp-dash">—</span>}

@@ -2,7 +2,7 @@
 // заявка, запись цен и анкеты, сводка администратора, решение инженера. Файл ВОР собирается здесь же (xlsx) и
 // лежит в «хранилище» стенда (window.__fakeFiles) — кабинет скачивает и разбирает его как настоящий.
 //   ?page=cabinet (по умолчанию) — кабинет подрядчика «ООО Альфа» в каркасе с боковой панелью (cabinet-main.jsx; ?route=/contractor?tab=company —
-//   прямая ссылка на раздел; «Выйти» считается в window.__loggedOut); ?page=admin — реестр расценок, вкладка
+//   прямая ссылка на раздел; «Выйти» считается в window.__loggedOut; &orgName=… — своё название организации в боковой панели); ?page=admin — реестр расценок, вкладка
 //   «Расценки подрядчиков (актуальные тендеры)»; ?selfReg=1 — подрядчик, зарегистрировавшийся на сайте (позиции с сервера, файлов нет);
 //   ?preview=1 — администратор смотрит кабинет от имени подрядчика: функции кабинета ему отказывают, данные — из таблиц;
 //   &previewPositions=1 — миграция 20270304: bid_positions отдаёт разбор службы и ему (без проверки организации), без параметра — отказ 42501;
@@ -39,7 +39,7 @@ const FORM_LINKS = params.get('formLinks') === '1'
 const SUPPLY = params.get('supply')
 const VOR_CHANGES = params.get('vorChanges') === '1'
 const HELD_VOR = params.get('heldVor') === '1'
-const CP = { id: 'cp-alpha', name: 'ООО Альфа', ...(SELF_REGISTERED ? { selfRegistered: true } : {}) }
+const CP = { id: 'cp-alpha', name: params.get('orgName') || 'ООО Альфа', ...(SELF_REGISTERED ? { selfRegistered: true } : {}) }
 
 window.__fakeRole = PAGE === 'admin'
   ? {

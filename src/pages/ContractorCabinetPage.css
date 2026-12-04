@@ -70,9 +70,6 @@
 }
 .cab-registry .cab-chip { white-space: normal; display: inline-block; }
 .cab-registry .cab-muted { font-size: inherit; }
-.cab-status-line { margin-top: 0.25rem; }
-/* Подпись в две строки: у полного скругления плашка становится овалом. */
-.cab-status-line .cab-chip { border-radius: 6px; }
 .cab-priced { margin-top: 0.125rem; font-size: 0.6875rem; color: #15803d; }
 [data-theme='dark'] .cab-priced { color: #6ee7b7; }
 
