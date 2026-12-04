@@ -9,6 +9,8 @@ import AccessDenied from './components/AccessDenied'
 import UpdatePrompt from './components/UpdatePrompt'
 import DpRequestAlert from './components/dpRequests/DpRequestAlert'
 import ChunkErrorBoundary from './components/ChunkErrorBoundary'
+import PageLoader from './components/PageLoader'
+import ContractorLayout from './components/ContractorLayout'
 import RolePreviewBar from './components/RolePreviewBar'
 import ReloginModal from './components/ReloginModal'
 import { NoAccessPage, AccessRequestedPage, AuthDonePage } from './pages/SsoScreens'
@@ -103,12 +105,6 @@ const DcRequestsPage = lazy(() => import('./pages/DcRequestsPage'))
 const DocCheckRequestsPage = lazy(() => import('./pages/DocCheckRequestsPage'))
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'))
 const PublicTendersPage = lazy(() => import('./pages/PublicTendersPage'))
-
-const PageLoader = () => (
-  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '50vh', color: 'var(--text-tertiary)' }}>
-    Загрузка...
-  </div>
-)
 
 // Компонент для защищённых маршрутов сотрудника
 function EmployeeLayout() {
@@ -249,7 +245,7 @@ function AuthRoutes() {
         <Route path="/partner/reset" element={<ContractorSignupPage view="reset" />} />
         <Route
           path="/contractor"
-          element={isContractor ? <ContractorCabinetPage /> : <Navigate to="/partner" replace />}
+          element={isContractor ? <ContractorLayout><ContractorCabinetPage /></ContractorLayout> : <Navigate to="/partner" replace />}
         />
         {/* Вход через СУ-10: итог входа без сессии портала и окно повторного входа (SsoScreens.jsx). */}
         <Route path="/no-access" element={<NoAccessPage />} />

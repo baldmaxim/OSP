@@ -1,82 +1,13 @@
-/* Кабинет подрядчика. Живёт вне layout'а сотрудника, поэтому у него свои
-   отступы, шапка и сетка. Палитра — общие CSS-переменные приложения, так что
-   светлая и тёмная темы работают без отдельных правил. */
+/* Кабинет подрядчика. Живёт вне layout'а сотрудника (каркас — ContractorLayout: боковая панель и .main-content), поэтому
+   у него свои отступы и сетка; шапки и вкладок нет — название, разделы, имя и «Выйти» в боковой панели. Палитра — общие
+   CSS-переменные приложения, так что светлая и тёмная темы работают без отдельных правил. */
 
 .cab-page {
-  min-height: 100dvh;
+  min-height: 100%;
   background: var(--bg-primary);
   color: var(--text-primary);
   display: flex;
   flex-direction: column;
-}
-
-/* ── Шапка ─────────────────────────────────────────────────────────────── */
-.cab-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.85rem 1.5rem;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
-}
-.cab-brand { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
-.cab-logo {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 1.25rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: #b91c1c;
-}
-.cab-brand-text { display: flex; flex-direction: column; min-width: 0; }
-.cab-title { font-size: 0.75rem; color: var(--text-tertiary); text-transform: uppercase; letter-spacing: 0.05em; }
-.cab-company { font-size: 1rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cab-company-number { font-size: 0.75rem; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
-.cab-header-right { display: flex; align-items: center; gap: 0.75rem; }
-.cab-user { font-size: 0.8125rem; color: var(--text-tertiary); }
-.cab-logout {
-  padding: 0.45rem 0.85rem;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.8125rem;
-  cursor: pointer;
-}
-.cab-logout:hover { border-color: #ef4444; color: #ef4444; }
-
-/* ── Вкладки ───────────────────────────────────────────────────────────── */
-.cab-tabs {
-  display: flex;
-  gap: 0.25rem;
-  padding: 0 1.5rem;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
-}
-.cab-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.7rem 1rem;
-  border: none;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.9375rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-.cab-tab:hover { color: var(--text-primary); }
-.cab-tab.is-active { color: var(--primary-color); border-bottom-color: var(--primary-color); }
-.cab-tab-count {
-  min-width: 1.25rem;
-  padding: 0.05rem 0.35rem;
-  border-radius: 999px;
-  background: var(--bg-tertiary);
-  color: var(--text-tertiary);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  text-align: center;
 }
 
 /* ── Открытый тендер ───────────────────────────────────────────────────── */
@@ -103,52 +34,137 @@
 }
 .cab-state-error { color: #b91c1c; }
 
-/* ── Реестр тендеров: тот же плотный реестр, что у сотрудника (TendersRegistryPolish.css, .tp-dense) ── */
+/* ── Реестр тендеров: тот же плотный реестр, что у сотрудника (TendersRegistryPolish.css, .tp-dense) ──
+   Шесть столбцов: №, Объект, Ваше участие, Приём КП, Ответственный, «Перейти →». Все правила — только под .cab-registry:
+   класс .tp-dense общий с реестром сотрудника и здесь не меняется. */
 .tenders-page.cab-registry { flex: 1; min-width: 0; padding: 1rem 1.5rem 2rem; }
-/* Столбцов меньше, чем у сотрудника: своя сетка и своя ширина, с которой появляется прокрутка. */
-.ui-work.ui-work.tp-dense.cab-registry .tp-grid { min-width: 76rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-num { width: 3.5rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-object { width: 10.5rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-desc { width: 15rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-status { width: 8rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-period { width: 8rem; }
-.ui-work.ui-work.tp-dense.cab-registry .cab-c-works { width: 8rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-resp { width: 8rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-package { width: 6rem; }
-.ui-work.ui-work.tp-dense.cab-registry .cab-c-open { width: 9rem; }
+/* Общий минимум реестра сотрудника (92rem) здесь не нужен: таблица не уже суммы столбцов (≈ 55,5rem — в окне 1280px с боковой
+   панелью помещается), а при нехватке места прокручивается внутри обёртки; шире — столбцы растут пропорционально. */
+.ui-work.ui-work.tp-dense.cab-registry .tp-grid { min-width: 0; }
+.ui-work.ui-work.tp-dense.cab-registry .tp-c-num { width: 4rem; }
+.ui-work.ui-work.tp-dense.cab-registry .tp-c-object { width: 14rem; }
+.ui-work.ui-work.tp-dense.cab-registry .tp-c-status { width: 10rem; }
+.ui-work.ui-work.tp-dense.cab-registry .tp-c-period { width: 9.5rem; }
+.ui-work.ui-work.tp-dense.cab-registry .tp-c-resp { width: 10rem; }
+.ui-work.ui-work.tp-dense.cab-registry .cab-c-open { width: 8rem; }
 /* № — по центру столбца, как и его заголовок. */
 .ui-work.ui-work.tp-dense.cab-registry .tp-grid > thead > tr > th.cab-th-num,
 .ui-work.ui-work.tp-dense.cab-registry .tp-grid > tbody > tr > td.tp-num { text-align: center; }
 .cab-registry .cab-object { display: block; cursor: default; }
 .cab-registry .sortable-th { cursor: pointer; user-select: none; }
+/* Заголовок сортируемого столбца: кнопка нужна клавиатуре (Tab, Enter, пробел); нажатие всплывает к ячейке, где и сортировка. */
+.cab-registry .cab-sort-btn {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+/* Столбец, по которому отсортировано: основной цвет текста и акцентная черта снизу (фон не трогаем — его красит наведение). */
+.ui-work.ui-work.tp-dense.cab-registry .tp-grid > thead > tr > th.is-sorted {
+  color: var(--text-primary);
+  box-shadow: inset 0 -2px 0 var(--primary-color);
+}
 .cab-registry .cab-chip { white-space: normal; display: inline-block; }
 .cab-registry .cab-muted { font-size: inherit; }
-.cab-status-line { margin-top: 0.25rem; }
-/* Подпись в две строки: у полного скругления плашка становится овалом. */
-.cab-status-line .cab-chip { border-radius: 6px; }
 .cab-priced { margin-top: 0.125rem; font-size: 0.6875rem; color: #15803d; }
 [data-theme='dark'] .cab-priced { color: #6ee7b7; }
-/* «Открыть тендер» — кнопка, а не текст-ссылка: её видно в каждой строке. Селектор сильнее правил ссылок таблицы (workUi.css). */
+
+/* «Участвую» — переключатель (role="switch") в панели над таблицей; число тендеров с участием — рядом, «Показано N из M» — справа. */
+.cab-registry .cab-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  height: var(--ui-control-h);
+  padding: 0 0.625rem;
+  border: 1px solid var(--border-color-dark);
+  border-radius: var(--ui-radius);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+  font-weight: var(--ui-medium);
+  cursor: pointer;
+}
+.cab-registry .cab-switch:hover { background: var(--hover-bg); }
+.cab-registry .cab-switch[aria-checked='true'] {
+  border-color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 8%, var(--bg-secondary));
+}
+.cab-registry .cab-switch-track {
+  position: relative;
+  flex: 0 0 auto;
+  width: 1.875rem;
+  height: 1rem;
+  border-radius: 0.5rem;
+  background: var(--text-tertiary);
+  transition: background-color 0.12s ease;
+}
+.cab-registry .cab-switch-track::after {
+  content: '';
+  position: absolute;
+  top: 0.125rem;
+  left: 0.125rem;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.12s ease;
+}
+.cab-registry .cab-switch[aria-checked='true'] .cab-switch-track { background: var(--ui-link); }
+.cab-registry .cab-switch[aria-checked='true'] .cab-switch-track::after { transform: translateX(0.875rem); }
+/* В тёмной теме ползунок — цвета подложки: белый на светлом акценте (#94a8d0) не читался бы. */
+[data-theme='dark'] .cab-registry .cab-switch-track::after { background: var(--bg-secondary); }
+@media (prefers-reduced-motion: reduce) {
+  .cab-registry .cab-switch-track, .cab-registry .cab-switch-track::after { transition: none; }
+}
+.cab-registry .cab-switch-count {
+  box-sizing: border-box;
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding: 0 0.3125rem;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--ui-hint);
+  font-weight: var(--ui-medium);
+  line-height: 1.125rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.cab-registry .cab-shown {
+  order: 3;   /* на телефоне кнопки панели получают order: 2 (Tenders.css) — «Показано» остаётся последним */
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: var(--ui-hint);
+  line-height: var(--ui-hint-lh);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* «Перейти →» — контурная кнопка: рамка без заливки, цвет ссылки. Селектор сильнее правил ссылок таблицы (workUi.css). */
 .ui-work.ui-work.tp-dense.cab-registry .tp-grid a.cab-open-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
   min-height: 2rem;
-  padding: 0.25rem 0.5rem;
-  border: 1px solid var(--primary-color);
-  border-radius: 7px;
-  background: var(--primary-color);
-  color: #fff;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--border-color-dark);
+  border-radius: var(--ui-radius);
+  background: transparent;
+  color: var(--ui-link);
   font-size: 0.75rem;
-  font-weight: 600;
+  font-weight: var(--ui-medium);
   line-height: 1rem;
   text-align: center;
   text-decoration: none;
   white-space: nowrap;
   box-sizing: border-box;
 }
-.ui-work.ui-work.tp-dense.cab-registry .tp-grid a.cab-open-btn:hover { filter: brightness(1.08); text-decoration: none; }
+.ui-work.ui-work.tp-dense.cab-registry .tp-grid a.cab-open-btn:hover { background: var(--hover-bg); border-color: var(--ui-link); text-decoration: none; }
 .ui-work.ui-work.tp-dense.cab-registry .tp-grid a.cab-open-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 
 .cab-soon { color: #b45309; }
@@ -338,14 +354,9 @@ a.cab-package-btn { margin-left: auto; text-decoration: none; }
 
 /* ── Телефон ───────────────────────────────────────────────────────────── */
 @media (max-width: 640px) {
-  .cab-header { flex-direction: column; align-items: stretch; gap: 0.6rem; padding: 0.75rem 1rem; }
-  .cab-header-right { justify-content: space-between; }
-  .cab-tabs { padding: 0 0.75rem; overflow-x: auto; }
-  .cab-tab { white-space: nowrap; }
   .cab-tender { padding: 0.75rem; }
-  /* Реестр на телефоне — карточки: подпись слева, значение справа; таблица в 76rem на 390px нечитаема. */
+  /* Реестр на телефоне — карточки: подпись над значением (data-label); таблица на 390px нечитаема. */
   .tenders-page.cab-registry { padding: 0.75rem; }
-  .ui-work.ui-work.tp-dense.cab-registry .tp-grid { min-width: 0; }
   .cab-registry .tp-grid colgroup, .cab-registry .tp-grid thead { display: none; }
   .cab-registry .tp-grid, .cab-registry .tp-grid tbody { display: block; width: 100%; }
   .cab-registry .tp-grid tbody > tr {
@@ -371,8 +382,14 @@ a.cab-package-btn { margin-left: auto; text-decoration: none; }
     font-size: 0.6875rem;
     font-weight: 600;
   }
-  .cab-registry .table-container { overflow: visible; }
+  .cab-registry .table-container { overflow: visible; padding-top: 0.625rem; }
   .ui-work.ui-work.tp-dense.cab-registry .tp-grid > tbody > tr > td.tp-num { text-align: left; }
+  /* Поиск — на всю строку, переключатель и «Показано» — под ним (в одной строке поиск сжимался до иконки). !important — потому
+     что телефонные правила Tenders.css (flex: 1 1 0 у поиска панели) тоже с ним. */
+  .tenders-page.cab-registry .tp-filters .tenders-search-wrap { flex: 1 1 100% !important; }
+  /* Переключатель и «Перейти →» — под палец: не ниже 2,5rem, кнопка на всю карточку. */
+  .cab-registry .cab-switch { min-height: 2.5rem; }
+  .ui-work.ui-work.tp-dense.cab-registry .tp-grid a.cab-open-btn { width: 100%; min-height: 2.5rem; }
   .cab-kp-row { flex-direction: column; align-items: stretch; gap: 0.5rem; }
   .cab-kp-actions { justify-content: flex-start; }
   a.cab-package-btn { margin-left: 0; }
