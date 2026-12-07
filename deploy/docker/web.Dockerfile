@@ -29,7 +29,8 @@ RUN NODE_OPTIONS="--max-old-space-size=$OSP_NODE_HEAP" \
     OSP_BUILD_ID="$OSP_BUILD_ID" npm run build \
  && node scripts/precompress-dist.mjs dist
 
-FROM nginx:1.29-alpine
+# nginx — точная версия стабильной ветки (не плавающая метка): обновлять осознанно, см. README, «Версии образов».
+FROM nginx:1.30.8-alpine
 # publish.sh: bash, rsync, GNU find (-printf), node — прочитать version.json.
 RUN apk add --no-cache bash rsync findutils coreutils nodejs \
  && rm -f /etc/nginx/conf.d/default.conf \

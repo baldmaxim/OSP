@@ -125,6 +125,45 @@ bash deploy/docker/build.sh            # → deploy/docker/out/osp-release-<ко
 `sha256sum -c SHA256SUMS` в нём (то же самое делает `deploy.sh install`). Нужен, если на сервере сборка не
 проходит — например, не хватает памяти или недоступен Docker Hub.
 
+## Версии образов
+
+| Образ | Где закреплён | Версия |
+|---|---|---|
+| nginx сайта (`osp-web`) | `web.Dockerfile`, `FROM nginx:<X.Y.Z>-alpine` — точная версия, не плавающая метка; `tests/deploy/docker.test.mjs` берёт образ оттуда же | 1.30.8-alpine (стабильная ветка 1.30) |
+| PostgREST (`osp-postgrest`) | `postgrest.image` — метка и отпечаток списка образов (manifest list); `build.sh` не соберёт выпуск с другим отпечатком. Тот же номер — в `deploy/postgrest/install.sh` (сумма архива) и в тестах с настоящим PostgREST | v16.7 |
+| Node (сборка сайта, `osp-api`) | `web.Dockerfile`, `api.Dockerfile` | `node:24-alpine` |
+
+Совпадение версий PostgREST и точную метку nginx проверяет `node --test tests/deploy/images.test.mjs` (без Docker).
+
+**Обновление PostgREST.** Отпечаток — `docker pull postgrest/postgrest:v<версия>`, затем
+`docker image inspect … --format '{{join .RepoDigests "\n"}}'`. Сумма для `install.sh` — `sha256sum` архива
+`postgrest-v<версия>-linux-static-x86-64.tar.xz`, сверить с `digest` файла на странице выпуска GitHub. При смене
+старшей версии — прочитать раздел «Migration to v…» в CHANGELOG PostgREST и сверить переменные `PGRST_*`
+(`deploy/postgrest/postgrest.env.example`, `compose.yml`) с документацией настроек. Проверки: тесты с настоящим
+PostgREST на снимке схемы (`tests/db/table-polling.test.mjs`, `tests/tender/object-doc-md-db.test.mjs`,
+`tests/tender/tender-restart-doc-check-marks-db.test.mjs`), на копии прода — `npm run test:db`
+(`single-owner.test.mjs`: права через шлюз) и `npm run test:deploy`. Новый образ приходит с любым выпуском
+(`release.env`, `OSP_POSTGREST_IMAGE`); вместе с новым nginx — выпуск `both`.
+
+**v14.18 → v16.7 (2026-12-07).** Настройки портала не менялись: ни одна из переменных `PGRST_*` не удалена,
+значения по умолчанию прежние (`db-pool-max-lifetime` — 1800 с, поэтому 300 задано явно). Изменения v16, которые
+проверены для портала:
+
+- база — PostgreSQL 14 и новее (у Яндекса 17); `db-schemas` без `pg_catalog`/`information_schema` — иначе v16 не
+  запускается; `jwt-role-claim-key` не задан, `Prefer: timezone` портал не шлёт;
+- фильтр или сортировка по имени таблицы при псевдониме связи (`?select=a:t(*)&t.id=eq.1` вместо `a.id`)
+  устарели: PostgREST пишет предупреждение в журнал (уровень `warn`). В портале таких запросов нет — фильтры
+  `tenders.*` стоят у связей без псевдонима. `url-use-legacy-target-names` оставлен по умолчанию (`true`);
+- новые заголовки ответа `Vary` и `Warning` до браузера не доходят: шлюз отдаёт клиенту только заголовки из
+  списка `RESPONSE_HEADERS` (`server/osp-api/src/routes/dbGateway.js`);
+- у ошибки `PGRST205` больше нет подсказки `hint`; портал распознаёт отсутствие таблицы по коду;
+- 16.3 исправил ложные «PGRST303 JWT issued at future» (шлюз выдаёт внутренний токен с `iat` на каждый запрос),
+  16.5 — проверку длины `Prefer: timezone` для PostgreSQL до 17.11 (CVE-2026-14669).
+
+**nginx 1.29.8 → 1.30.8.** 1.30.0 — та же 1.29.8, объявленная стабильной; дальше — исправления, в том числе
+уязвимости при `resolver` (используется в `web/site.conf`), чтении тела запроса и HTTP/2 (1.30.6–1.30.8). Из
+изменённого поведения — только уровни журнала TLS и QUIC; TLS у `osp-web` нет, его обслуживает общий nginx.
+
 ## Первая установка на сервере
 
 Пользователь — владелец `/opt/portals` (на сервере corp — `corpsu`). Значения ключей на экран не выводить.

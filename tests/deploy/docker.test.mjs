@@ -21,7 +21,8 @@ import { coverMovesSql } from '../../migration/target/lib/extras.mjs'
 import crypto from 'node:crypto'
 
 const DOCKER_DIR = path.join(ROOT, 'deploy', 'docker')
-const NGINX_IMAGE = 'nginx:1.29-alpine'
+// Тот же образ nginx, на котором собирается сайт (web.Dockerfile, второй этап).
+const NGINX_IMAGE = /^FROM (nginx:\S+)$/m.exec(fs.readFileSync(path.join(DOCKER_DIR, 'web.Dockerfile'), 'utf8'))[1]
 const NODE_IMAGE = 'node:24-alpine'
 const PGRST_IMAGE = fs.readFileSync(path.join(DOCKER_DIR, 'postgrest.image'), 'utf8').split('\n').find((l) => l && !l.startsWith('#')).split('@')[0]
 const docker = (args, opts = {}) => spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts })
