@@ -69,6 +69,8 @@ function hintText(key, hint) {
 
 // { key, code, hint, text } по ошибке db.rpc / db.from (PostgREST: code, message, details, hint).
 export function gprErrorInfo(error) {
+  // Уже разобранная ошибка (GprError из функций записи): ключ, код и подробность сохранены, текст — готовый.
+  if (error?.name === 'GprError') return { key: error.key, code: error.code, hint: error.hint, text: error.message }
   const code = String(error?.code || '')
   const message = String(error?.message || '').trim()
   const hint = error?.hint ? String(error.hint) : ''

@@ -1,9 +1,12 @@
 // Окно вкладки «ГПР» (общая оболочка): заголовок, «Закрыть», Escape, возврат фокуса. Стили — GprWorkspace.css (gpr-modal*); на телефоне окно
-// занимает весь экран. Фон не закрывает окно по щелчку: в окнах правки (этап 3в) это стёрло бы набранное.
+// занимает весь экран. Фон не закрывает окно по щелчку: в окнах правки это стёрло бы набранное. busy — идёт запрос: закрыть окно (✕, кнопка,
+// Escape) нельзя, пока он не закончится; footer — кнопки действия слева от «Закрыть» (closeLabel — «Отмена» у окон правки).
 import { useEffect, useRef } from 'react'
 
-export default function GprModal({ title, onClose, children, footer = null, wide = false, className = '' }) {
+export default function GprModal({ title, onClose, children, footer = null, wide = false, className = '', busy = false, closeLabel = 'Закрыть' }) {
   const ref = useRef(null)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
   useEffect(() => {
     const previous = document.activeElement
     ref.current?.focus()
@@ -15,22 +18,22 @@ export default function GprModal({ title, onClose, children, footer = null, wide
     const onKey = (e) => {
       if (e.key !== 'Escape' || document.querySelector('.s3-doc-preview-overlay')) return
       e.stopPropagation()
-      onClose()
+      if (!busyRef.current) onClose()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [onClose])
   return (
     <div className="gpr-modal-overlay" role="presentation">
-      <div ref={ref} tabIndex={-1} className={`gpr-modal${wide ? ' gpr-modal--wide' : ''}${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={ref} tabIndex={-1} className={`gpr-modal${wide ? ' gpr-modal--wide' : ''}${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={title} aria-busy={busy || undefined}>
         <div className="gpr-modal-head">
           <h3 title={title}>{title}</h3>
-          <button type="button" className="gpr-icon-btn" onClick={onClose} aria-label="Закрыть">✕</button>
+          <button type="button" className="gpr-icon-btn" onClick={onClose} disabled={busy} aria-label="Закрыть">✕</button>
         </div>
         <div className="gpr-modal-body">{children}</div>
         <div className="gpr-modal-foot">
           {footer}
-          <button type="button" className="gpr-btn" onClick={onClose}>Закрыть</button>
+          <button type="button" className="gpr-btn" onClick={onClose} disabled={busy}>{closeLabel}</button>
         </div>
       </div>
     </div>

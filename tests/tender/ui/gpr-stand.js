@@ -16,6 +16,9 @@
 // Другие параметры стенда: noEdit=objects — без права правки «Объектов», noView=contracts&noEdit=contracts — без права «Договоры»
 // (файл договора не открывается), latency=0 — без задержки ответов, asRole=<роль> — не администратор.
 // window.__gprColleague() — коллега загрузил новую редакцию (она становится действующей, прежняя — в историю).
+import { MD_TEXT, PNG_BASE64, pdfText } from '../lib/gprFiles.mjs'
+import { fingerprintOf, installGprRpc } from './gpr-rpc-fake.js'
+
 const params = new URLSearchParams(window.location.search)
 const mode = params.get('gpr')
 
@@ -24,9 +27,12 @@ const REV1 = 'gr-1'
 const REV2 = 'gr-2'
 const hex = (c) => c.repeat(64)
 const b64 = (text) => btoa(unescape(encodeURIComponent(text)))
-const PDF = `data:application/pdf;base64,${b64('%PDF-1.1\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n')}`
-const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-const MD = `data:text/markdown;base64,${b64('# График строительных работ\n| 10 | 02.04 | Демонтаж ограждения котлована |\n')}`
+const bytesOf = (text) => new TextEncoder().encode(text)
+const PNG_BYTES = Uint8Array.from(atob(PNG_BASE64), (c) => c.charCodeAt(0))
+const sha256 = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
+const pdfUrl = (tag) => `data:application/pdf;base64,${b64(pdfText(tag))}`
+const PNG = `data:image/png;base64,${PNG_BASE64}`
+const MD = `data:text/markdown;base64,${b64(MD_TEXT)}`
 
 // Строки графика: [ключ, родитель, код, наименование, начало, окончание]. Даты — как в документе (без исправлений).
 const ROWS = [
@@ -117,30 +123,33 @@ const contract = (id, number, date, name, extra) => ({
   created_at: '2026-12-02T09:00:00Z', updated_by_name: 'Иванова Анна', updated_at: '2026-12-02T09:00:00Z', ...extra,
 })
 
-function seed() {
+async function seed() {
   const db = window.__fakeDb
   const empty = mode === 'empty'
   const history = mode === 'history'
   const src = params.get('src') || 'pdf'
 
   db.objects = [...(db.objects || []).filter((o) => o.id !== OBJECT), { id: OBJECT, name: 'ЖК Пример, корпус 1', status: 'main_construction' }]
-  const fileRow = (id, key, name, mime) => ({ id, owner_type: 'object', owner_id: OBJECT, s3_key: key, file_name: name, mime_type: mime, size_bytes: 1000, doc_category: null, created_at: '2026-12-01T08:00:00Z' })
+  const fileRow = async (id, key, name, mime, bytes, extra = {}) => ({
+    id, owner_type: 'object', owner_id: OBJECT, s3_key: key, file_name: name, mime_type: mime, size_bytes: bytes.length, sha256: await sha256(bytes), doc_category: null,
+    created_at: '2026-12-01T08:00:00Z', ...extra,
+  })
   const files = [
-    fileRow('f-dgp', `objects/${OBJECT}/dgp.pdf`, 'Договор генподряда.pdf', 'application/pdf'),
+    await fileRow('f-dgp', `objects/${OBJECT}/dgp.pdf`, 'Договор генподряда.pdf', 'application/pdf', bytesOf(pdfText('dgp'))),
     src === 'docx'
-      ? fileRow('f-app', `objects/${OBJECT}/app.docx`, 'Приложение 3.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-      : fileRow('f-app', `objects/${OBJECT}/app.pdf`, 'Приложение 3.pdf', 'application/pdf'),
-    { ...fileRow('f-md', `objects/${OBJECT}/app.md`, 'Приложение 3.md', 'text/markdown'), doc_category: 'object_doc_md' },
-    fileRow('f-ds1', `objects/${OBJECT}/ds1.pdf`, 'ДС 1.pdf', 'application/pdf'),
-    fileRow('f-sh139', `objects/${OBJECT}/sheet-139.png`, 'лист-139.png', 'image/png'),
-    fileRow('f-sh140', `objects/${OBJECT}/sheet-140.png`, 'лист-140.png', 'image/png'),
-    { ...fileRow('f-ctr', 'contracts/reg-gc-4/dogovor-demo-04.pdf', 'Договор ДЕМО-04.pdf', 'application/pdf'), owner_type: 'contract', owner_id: 'reg-gc-4' },
+      ? await fileRow('f-app', `objects/${OBJECT}/app.docx`, 'Приложение 3.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytesOf(pdfText('app-docx')))
+      : await fileRow('f-app', `objects/${OBJECT}/app.pdf`, 'Приложение 3.pdf', 'application/pdf', bytesOf(pdfText('app'))),
+    await fileRow('f-md', `objects/${OBJECT}/app.md`, 'Приложение 3.md', 'text/markdown', bytesOf(MD_TEXT), { doc_category: 'object_doc_md' }),
+    await fileRow('f-ds1', `objects/${OBJECT}/ds1.pdf`, 'ДС 1.pdf', 'application/pdf', bytesOf(pdfText('ds1'))),
+    await fileRow('f-sh139', `objects/${OBJECT}/sheet-139.png`, 'лист-139.png', 'image/png', PNG_BYTES, { doc_category: 'gpr_sheet' }),
+    await fileRow('f-sh140', `objects/${OBJECT}/sheet-140.png`, 'лист-140.png', 'image/png', PNG_BYTES, { doc_category: 'gpr_sheet' }),
+    await fileRow('f-ctr', 'contracts/reg-gc-4/dogovor-demo-04.pdf', 'Договор ДЕМО-04.pdf', 'application/pdf', bytesOf(pdfText('ctr')), { owner_type: 'contract', owner_id: 'reg-gc-4' }),
   ]
   db.s3_documents = [...(db.s3_documents || []), ...files]
   window.__fakeFiles = {
     ...(window.__fakeFiles || {}),
-    [`objects/${OBJECT}/dgp.pdf`]: PDF, [`objects/${OBJECT}/app.pdf`]: PDF, [`objects/${OBJECT}/app.docx`]: PDF, [`objects/${OBJECT}/app.md`]: MD,
-    [`objects/${OBJECT}/ds1.pdf`]: PDF, [`objects/${OBJECT}/sheet-139.png`]: PNG, [`objects/${OBJECT}/sheet-140.png`]: PNG, 'contracts/reg-gc-4/dogovor-demo-04.pdf': PDF,
+    [`objects/${OBJECT}/dgp.pdf`]: pdfUrl('dgp'), [`objects/${OBJECT}/app.pdf`]: pdfUrl('app'), [`objects/${OBJECT}/app.docx`]: pdfUrl('app-docx'), [`objects/${OBJECT}/app.md`]: MD,
+    [`objects/${OBJECT}/ds1.pdf`]: pdfUrl('ds1'), [`objects/${OBJECT}/sheet-139.png`]: PNG, [`objects/${OBJECT}/sheet-140.png`]: PNG, 'contracts/reg-gc-4/dogovor-demo-04.pdf': pdfUrl('ctr'),
   }
   const fileOf = (id) => files.find((f) => f.id === id) || null
   const docRow = (id, extra) => {
@@ -160,12 +169,60 @@ function seed() {
   ]
   db.object_documents = [...(db.object_documents || []).filter((d) => d.object_id !== OBJECT), ...docs]
 
+  // Как в базе: у документа карточки выборка встраивает файлы по колонкам связи; удалили файл — связь обнуляется (ON DELETE SET NULL).
+  const embed = (row) => {
+    const f = (id) => window.__fakeDb.s3_documents.find((x) => x.id === id) || null
+    row.signed = f(row.signed_s3_document_id)
+    row.editable = f(row.editable_s3_document_id)
+    row.md = f(row.md_s3_document_id)
+  }
+  window.__fakeTriggers = { ...(window.__fakeTriggers || {}), object_documents: embed }
+  window.__fakeAfter = {
+    ...(window.__fakeAfter || {}),
+    s3_documents: (op, _row, old) => {
+      if (op !== 'delete') return
+      for (const d of window.__fakeDb.object_documents) {
+        for (const col of ['signed_s3_document_id', 'editable_s3_document_id', 'md_s3_document_id']) if (d[col] === old.id) d[col] = null
+        embed(d)
+      }
+    },
+  }
+
+  // Реестр договоров объекта и подрядчики (для редактора договора ГПР): подряда — ДЕМО-01…05, ДС, удалённый, чужого объекта.
+  // Отпечаток каждой редакции — по её строкам (так же считает функция загрузки: повторная загрузка того же набора — «Изменений нет»).
+  const fingerprints = () => {
+    for (const r of db.gpr_revisions) {
+      const fp = fingerprintOf(db.gpr_rows.filter((x) => x.revision_id === r.id).sort((a, b) => a.sort_no - b.sort_no))
+      r.fingerprint = fp
+      r.source_fingerprint = fp
+    }
+  }
+  const registry = (id, number, cp, extra = {}) => ({
+    id, object_id: OBJECT, record_type: 'dp', contract_number: number, contract_date: '2026-11-20', counterparty_id: cp, deleted_at: null, ...extra,
+  })
+  db.counterparties = [
+    ...(db.counterparties || []).filter((c) => !String(c.id).startsWith('cpg-')),
+    ...[['cpg-1', 'ООО «Демо-Монолит»'], ['cpg-2', 'АО «Демо-Фундамент»'], ['cpg-3', 'ООО «Демо-Фасад»'], ['cpg-4', 'ООО «Демо-Отделка»'], ['cpg-5', 'ООО «Демо-Кровля»']]
+      .map(([id, name]) => ({ id, name, status: 'active', deleted_at: null })),
+  ]
+  db.contracts = [
+    ...(db.contracts || []).filter((c) => !String(c.id).startsWith('reg-')),
+    registry('reg-gc-1', 'ДЕМО-01', 'cpg-1'),
+    registry('reg-gc-2', 'ДЕМО-02', 'cpg-2', { contract_date: '2026-12-01', deleted_at: '2026-12-05T10:00:00Z' }),
+    registry('reg-gc-3', 'ДЕМО-03', 'cpg-3', { contract_date: '2026-12-03', object_id: 'obj-other' }),
+    registry('reg-gc-4', 'ДЕМО-04', 'cpg-4', { contract_date: '2026-12-05' }),
+    registry('reg-new-5', 'ДЕМО-05', 'cpg-5', { contract_date: '2026-12-06' }),
+    registry('reg-ds-6', 'ДЕМО-05/ДС-1', 'cpg-5', { record_type: 'ds', contract_date: '2026-12-07' }),
+    registry('reg-old-7', 'ДЕМО-06', 'cpg-5', { contract_date: '2026-12-02', deleted_at: '2026-12-08T10:00:00Z' }),
+    registry('reg-other-8', 'ЧУЖОЙ-1', 'cpg-5', { object_id: 'obj-other' }),
+  ]
+
   db.gpr_revisions = []
   db.gpr_revision_sheets = []
   db.gpr_rows = []
   db.gpr_contracts = []
   db.gpr_stages = []
-  window.__fakeRpc = { ...(window.__fakeRpc || {}), gpr_contract_states: () => ({ data: [], error: null }) }
+  installGprRpc({ object: OBJECT, isAdmin: () => !params.get('asRole') && params.get('canEdit') !== '0' })
   if (mode === 'missing') {
     window.__fakeErrors = { ...(window.__fakeErrors || {}), gpr_revisions: { code: 'PGRST205', message: "Could not find the table 'public.gpr_revisions' in the schema cache" } }
   }
@@ -182,7 +239,6 @@ function seed() {
       stage('gs-2', 'gc-1', 'Второй этап', '2027-01-05', '2027-03-30', 'big-120', 2),
       stage('gs-3', 'gc-1', 'Третий этап', '2028-01-05', '2028-03-30', 'big-4000', 3),
     )
-    window.__fakeRpc.gpr_contract_states = () => ({ data: [{ gpr_contract_id: 'gc-1', number: 'ДЕМО-01', date: '2026-11-20', counterparty: 'ООО «Демо-Монолит»', state: 'active' }], error: null })
     return
   }
   if (history) {
@@ -216,6 +272,7 @@ function seed() {
   }
 
   window.__gprActive = active
+  fingerprints()
   if (params.get('contracts') === '0') return
   db.gpr_contracts.push(
     contract('gc-1', 'ДЕМО-01', '2026-11-20', 'ООО «Демо-Монолит»', { basis_document_id: 'od-dgp', basis_label: 'Договор генерального подряда № ДГП-ДЕМО-1 от 01.09.2026' }),
@@ -232,13 +289,6 @@ function seed() {
     stage('gs-6', 'gc-2', 'Дренаж', '2027-06-20', '2027-07-30', 'a3-18', 4),
     stage('gs-7', 'gc-3', 'Монтаж фасадной системы', '2028-02-01', '2028-06-30', 'a3-gone', 1),
   )
-  const states = {
-    'gc-1': { gpr_contract_id: 'gc-1', number: 'ДЕМО-01', date: '2026-11-20', counterparty: 'ООО «Демо-Монолит»', state: 'active' },
-    'gc-2': { gpr_contract_id: 'gc-2', number: 'ДЕМО-02', date: '2026-12-01', counterparty: 'АО «Демо-Фундамент»', state: 'deleted' },
-    'gc-3': { gpr_contract_id: 'gc-3', number: 'ДЕМО-03', date: '2026-12-03', counterparty: 'ООО «Демо-Фасад»', state: 'moved' },
-    'gc-4': { gpr_contract_id: 'gc-4', number: 'ДЕМО-04', date: '2026-12-05', counterparty: 'ООО «Демо-Отделка»', state: 'active' },
-  }
-  window.__fakeRpc.gpr_contract_states = ({ p_object }) => ({ data: p_object === OBJECT ? Object.values(states) : [], error: null })
 }
 
 // Коллега загрузил новую редакцию: она действующая, прежняя уходит в историю (строки и этапы те же — этапы привязаны по row_key).
@@ -257,4 +307,4 @@ window.__gprColleague = () => {
   return id
 }
 
-if (mode !== null) seed()
+if (mode !== null) await seed()
