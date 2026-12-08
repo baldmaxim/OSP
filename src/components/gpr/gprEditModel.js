@@ -172,8 +172,9 @@ export function rowChoices(rows, query, { limit = 50, withMilestones = true } = 
 // Подпись строки в списке выбора: № п/п, код, наименование, лист — чтобы различать работы с одинаковым кодом.
 export const rowChoiceLabel = (r) => [r.pos_no ? `№ ${r.pos_no}` : '', r.code, r.name, r.sheet ? `(лист ${r.sheet})` : ''].filter(Boolean).join(' ')
 
-// Этапы редактора → p_stages. draft: [{ id?, name, start, end, row_key, keepsRow? }] в порядке показа; rows — строки действующей редакции;
-// keepsRow — этап не менял строку, и её нет в действующей редакции: сохранить как есть можно (база это допускает).
+// Этапы редактора → p_stages. draft: [{ id?, name, start, end, row_key, original? }] в порядке показа; rows — строки действующей редакции.
+// original — строка, наименование и сроки этапа, как они были в базе: этап с пропавшей строкой сохраняется «как есть» (база это допускает), только пока
+// не изменены ни строка, ни наименование, ни сроки; иначе нужна строка действующей редакции — это правило миграции (gpr_contract_save).
 // Результат: { stages, errors: { [индекс]: текст } } — errors пуст, если отправлять можно.
 export function buildStagesPayload(draft, rows) {
   const byKey = new Map((rows || []).map((r) => [r.row_key, r]))
@@ -182,13 +183,15 @@ export function buildStagesPayload(draft, rows) {
   draft.forEach((s, i) => {
     const name = String(s.name || '').trim()
     const row = byKey.get(s.row_key)
+    const o = s.original
+    const unchanged = Boolean(s.id && o && o.row_key === s.row_key && o.name === name && (o.start || null) === (s.start || null) && (o.end || null) === (s.end || null))
     let err = null
     if (!name) err = 'Укажите наименование этапа'
     else if (!isIsoDate(s.start) || !isIsoDate(s.end)) err = 'Укажите начало и окончание'
     else if (isoToDay(s.end) < isoToDay(s.start)) err = 'Окончание раньше начала'
     else if (!s.row_key) err = 'Выберите строку ДГП'
-    else if (!row && !s.keepsRow) err = 'Строки нет в действующей редакции: выберите другую'
-    else if (row && rowKind(row) === KIND.MILESTONE) err = 'К вехе этап привязать нельзя'
+    else if (!row && !unchanged) err = 'Строки нет в действующей редакции: выберите строку'
+    else if (row && rowKind(row) === KIND.MILESTONE && !unchanged) err = 'К вехе этап привязать нельзя'
     if (err) errors[i] = err
     stages.push({ ...(s.id ? { id: s.id } : {}), name, start: s.start || null, end: s.end || null, row_key: s.row_key || null, sort: i + 1 })
   })

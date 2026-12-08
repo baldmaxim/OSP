@@ -2,7 +2,7 @@
 // коду, № п/п и наименованию; дату можно очистить (пустая ставит «Требует уточнения», исправленная пара — снимает). Основание — ДС карточки либо новый
 // файл (создаётся документом additional_agreement тем же путём, что во вкладке «Документы»). Отказ функции документ не откатывает.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { gprErrorText, reviseDates } from '../../services/gpr'
+import { gprErrorText, isDefiniteRefusal, reviseDates } from '../../services/gpr'
 import { loadCardDocuments, loadContractChoices } from '../../services/gprEdit'
 import { useRole } from '../../contexts/RoleContext'
 import GprDocPicker, { initialBasisChoice, useChoice } from './GprDocPicker'
@@ -11,7 +11,7 @@ import { basisDocChoices, pickerProblem, revisePayload, rowChoiceLabel, rowChoic
 import { ensureDocument } from './gprFiles'
 import { formatDateRu, endOf, startOf } from './gprModel'
 
-export default function GprReviseDialog({ objectId, active, rows, onClose, onWritten }) {
+export default function GprReviseDialog({ objectId, active, rows, onClose, onWritten, onDocumentsChanged }) {
   const { canView } = useRole()
   const contractsView = canView('contracts')
   const [docs, setDocs] = useState(null)
@@ -61,18 +61,26 @@ export default function GprReviseDialog({ objectId, active, rows, onClose, onWri
     lock.current = true
     setBusy(true)
     setError('')
+    let calling = false
+    let id = null
     try {
-      const id = await ensureDocument({ objectId, kind: 'basis', choice: basis, created: created.current, slot: 'basis', onProgress: setProgress })
+      id = await ensureDocument({ objectId, kind: 'basis', choice: basis, created: created.current, slot: 'basis', onProgress: setProgress, onCreated: onDocumentsChanged })
       if (basis.mode !== 'existing') {
         setDocs(await loadCardDocuments(objectId))
         setBasis({ mode: 'existing', docId: id, file: null, dup: null })
       }
       setProgress('Записываем сроки…')
+      calling = true
       const res = await reviseDates({ objectId, expectedRevision: active.id, basis: { document_id: id }, changes })
       setResult(res)
       onWritten?.(res)
     } catch (e) {
-      setError(`${gprErrorText(e)}${created.current.basis ? '. ДС добавлен в «Документы», график не изменён.' : ''}`)
+      if (calling && !isDefiniteRefusal(e)) {
+        setError(`${gprErrorText(e)}. Ответ сервера не получен: запись могла пройти. Вкладка перечитана — проверьте график.`)
+        onWritten?.()
+      } else {
+        setError(`${gprErrorText(e)}${id && id === created.current.basis?.id ? '. ДС добавлен в «Документы», график не изменён.' : ''}`)
+      }
     } finally {
       lock.current = false
       setBusy(false)

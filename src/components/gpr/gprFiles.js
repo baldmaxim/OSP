@@ -1,18 +1,24 @@
 // Вкладка «ГПР»: поиск повторов выбранного файла (service gprEdit.js читает кандидатов, gprEditModel.js сверяет и описывает).
-import { createCardDocument, fileDigest, loadCardDocuments, loadFileUseLookups, loadSameSizeFiles } from '../../services/gprEdit'
-import { describeFileUse, newDocPlan, sameFileRows } from './gprEditModel'
+import { createCardDocument, fileDigest, loadCardDocuments, loadFileUseLookups, loadReferencedFiles, loadSameSizeFiles, removeFiles } from '../../services/gprEdit'
+import { basisDocChoices, describeFileUse, docLabel, newDocPlan, sameFileRows } from './gprEditModel'
 
 // Повторы файла среди файлов объекта и (если переданы id договоров — при праве «Договоры») файлов его договоров.
 // → { sha, items: [{ kind: 'doc'|'other', where, file, doc? }] }: doc — подписанный файл документа карточки (копию не создаём: предлагается выбрать
 // этот документ); other — «Такой файл уже есть в …», копию загрузить можно.
-export async function findDuplicates({ objectId, file, docs, contractIds = [], contractLabels = new Map() }) {
+// kind — для чего файл: 'basis' (ДС): подписанный файл документа, который не ДС и не приложение к ДС, выбрать нельзя — это «Такой файл уже есть в «…» (это не ДС)», копия разрешена.
+export async function findDuplicates({ objectId, file, docs, kind = 'sheets', contractIds = [], contractLabels = new Map() }) {
   const sha = await fileDigest(file)
   const owners = [{ type: 'object', ids: [objectId] }]
   if (contractIds.length) owners.push({ type: 'contract', ids: contractIds })
   const found = sameFileRows(await loadSameSizeFiles(owners, file.size), { sha, name: file.name, size: file.size })
   if (!found.length) return { sha, items: [] }
   const lookups = await loadFileUseLookups(objectId, found.map((m) => m.file.id))
-  return { sha, items: found.map((m) => describeFileUse(m, { docs, contractLabels, ...lookups })) }
+  const usable = new Set(basisDocChoices(docs).map((c) => c.doc.id))
+  const items = found.map((m) => {
+    const item = describeFileUse(m, { docs, contractLabels, ...lookups })
+    return kind === 'basis' && item.kind === 'doc' && !usable.has(item.doc.id) ? { kind: 'other', where: `«${docLabel(item.doc)}» (это не ДС)`, file: item.file } : item
+  })
+  return { sha, items }
 }
 
 // Повторы среди файлов одного договора (основание договора подряда).
@@ -22,16 +28,30 @@ export async function findContractDuplicates({ contractId, file }) {
   return { sha, items: found.map((m) => ({ kind: 'other', where: 'файлах этого договора', file: m.file })) }
 }
 
-// Документ карточки по выбору окна. Выбран существующий — его id. Новый — создаётся один раз (created[slot] запоминает id: повтор после
-// отказа функции графика берёт тот же документ, а не создаёт второй). kind: 'sheets' | 'basis'; choice — состояние GprDocPicker.
-export async function ensureDocument({ objectId, kind, choice, created, slot, onProgress = null }) {
+// Документ карточки по выбору окна. Выбран существующий — его id. Новый — создаётся; created[slot] = { id, file, name, number, date } запоминает созданное:
+// повторная отправка с тем же файлом и теми же реквизитами берёт этот документ, а другой файл или другой номер создаёт новый документ (молча взять прежний нельзя).
+// kind: 'sheets' | 'basis'; choice — состояние GprDocPicker; onCreated — документ появился в карточке (вкладка «Документы» перечитывается).
+export async function ensureDocument({ objectId, kind, choice, created, slot, onProgress = null, onCreated = null }) {
   if ((kind === 'basis' ? choice.mode === 'existing' : choice.mode === 'doc')) return choice.docId
-  if (created[slot]) return created[slot]
+  const prev = created[slot]
+  if (prev && prev.file === choice.file && prev.name === choice.name && prev.number === choice.number && prev.date === choice.date) return prev.id
   const documents = await loadCardDocuments(objectId)
   const plan = newDocPlan(kind, documents, choice)
   if (plan.error) throw new Error(plan.error)
   onProgress?.(kind === 'basis' ? 'Добавляем ДС в «Документы»…' : 'Добавляем документ в «Документы»…')
   const made = await createCardDocument({ objectId, documents, plan, file: choice.file })
-  created[slot] = made.id
+  created[slot] = { id: made.id, file: choice.file, name: choice.name, number: choice.number, date: choice.date }
+  onCreated?.()
   return made.id
+}
+
+// Загруженные файлы после отказа или сбоя вызова. Определённый отказ базы (unsure = false) — записи нет, файлы убираем. Результат неизвестен (обрыв сети,
+// 5xx, тайм-аут шлюза: транзакция могла завершиться) — убираем только те файлы, на которые график не ссылается; не смогли проверить — не убираем.
+export async function releaseUploads(rows, { unsure }) {
+  if (!rows?.length) return
+  if (!unsure) { await removeFiles(rows); return }
+  try {
+    const used = await loadReferencedFiles(rows.map((r) => r.id))
+    await removeFiles(rows.filter((r) => !used.has(r.id)))
+  } catch { /* в сомнении файлы остаются */ }
 }

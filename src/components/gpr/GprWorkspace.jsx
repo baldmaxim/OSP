@@ -4,6 +4,7 @@
 // onReviseDates, onNewRevision, onChangeSheetSource, onDeleteGraph } (вид обработчиков — gprView.js, GPR_EDITING). Обработчики строятся здесь
 // (состояние окна win и reload()) и один раз сводятся с правом правки «Объектов»: без права — null, и ни одна кнопка правки не выводится; с правом
 // кнопка появляется, только если есть её обработчик. Проверку прав делает база: функции записи отказывают и при выведенной кнопке.
+// onDocumentsChanged — страница карточки перечитывает «Документы», когда окно создало документ (ДС, приложение с листами): список в памяти страницы иначе устаревает.
 // Здесь — загрузка и состояния вкладки: нет таблиц (прежний портал), ошибка, график не добавлен, чтение показанной редакции.
 // Ответы запросов принимаются только последние (номер запроса): поздний ответ прежнего запроса свежий не затирает.
 // Запросы — services/gpr.js; правила графика — gprModel.js; показ — GprBoard.jsx. Право правки — canEdit('objects') (и в базе: функции записи).
@@ -16,7 +17,7 @@ import './GprWorkspace.css'
 
 const NO_VIEW = null
 
-export default function GprWorkspace({ objectId, objectName = '', editing: editingProp = null }) {
+export default function GprWorkspace({ objectId, objectName = '', editing: editingProp = null, onDocumentsChanged = null }) {
   const { canEdit } = useRole()
   const canEditGpr = canEdit('objects')
   const [info, setInfo] = useState({ loading: true, missing: false, error: '', revisions: [], active: null })
@@ -198,7 +199,7 @@ export default function GprWorkspace({ objectId, objectName = '', editing: editi
         <GprEditHost
           win={win}
           onClose={() => setWin(null)}
-          ctx={{ objectId, objectName, active: info.active, data, revisions: info.revisions, reload: () => reload({ queue: true }) }}
+          ctx={{ objectId, objectName, active: info.active, data, revisions: info.revisions, reload: () => reload({ queue: true }), onDocumentsChanged }}
         />
       )}
     </>

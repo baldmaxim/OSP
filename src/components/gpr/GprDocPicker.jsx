@@ -48,7 +48,7 @@ export default function GprDocPicker({ kind, docs, value, set, objectId, contrac
     set({ file, dup: file ? { state: 'checking' } : null })
     if (!file) return
     try {
-      const res = await findDuplicates({ objectId, file, docs, contractIds, contractLabels })
+      const res = await findDuplicates({ objectId, file, docs, kind, contractIds, contractLabels })
       if (id === seq.current) set({ dup: { state: 'done', items: res.items } })
     } catch (e) {
       if (id === seq.current) set({ dup: { state: 'error', text: e.message || 'не удалось' } })

@@ -14,21 +14,20 @@ import { contractTitle } from './gprView'
 const GprUploadDialog = lazy(() => import('./GprUploadDialog'))
 
 export default function GprEditHost({ win, onClose, ctx }) {
-  const { objectId, objectName, active, data, revisions, reload } = ctx
+  const { objectId, objectName, active, data, revisions, reload, onDocumentsChanged } = ctx
   // Правка идёт по действующей редакции: строки — только если вкладка показывает именно её.
   const rows = data && active && data.revisionId === active.id ? data.rows : []
   const written = () => { reload() }
   if (win.kind === 'upload') {
-    return <Suspense fallback={null}><GprUploadDialog objectId={objectId} objectName={objectName} active={active} rows={rows} onClose={onClose} onWritten={written} /></Suspense>
+    return <Suspense fallback={null}><GprUploadDialog objectId={objectId} objectName={objectName} active={active} rows={rows} onClose={onClose} onWritten={written} onDocumentsChanged={onDocumentsChanged} /></Suspense>
   }
   if (!active) return null
-  if (win.kind === 'revise') return <GprReviseDialog objectId={objectId} active={active} rows={rows} onClose={onClose} onWritten={written} />
-  if (win.kind === 'sheets') return <GprSheetSourceDialog objectId={objectId} active={active} rows={rows} revisions={revisions} onClose={onClose} onWritten={written} />
+  if (win.kind === 'revise') return <GprReviseDialog objectId={objectId} active={active} rows={rows} onClose={onClose} onWritten={written} onDocumentsChanged={onDocumentsChanged} />
+  if (win.kind === 'sheets') return <GprSheetSourceDialog objectId={objectId} active={active} rows={rows} revisions={revisions} onClose={onClose} onWritten={written} onDocumentsChanged={onDocumentsChanged} />
   // Договор ГПР — по id из текущих данных (row_version свежий: окно могло открыться до перечитывания).
   const gprContract = win.contractId ? (data?.contracts || []).find((c) => c.id === win.contractId) || null : null
   if (win.kind === 'contract') {
-    if (win.contractId && !gprContract) return null
-    return <GprContractDialog objectId={objectId} rows={rows} contracts={data?.contracts || []} contract={gprContract} preset={win.preset || null} onClose={onClose} onWritten={written} onStale={written} />
+    return <GprContractDialog objectId={objectId} rows={rows} contracts={data?.contracts || []} contractId={win.contractId || null} preset={win.preset || null} onClose={onClose} onWritten={written} onStale={written} />
   }
   if (win.kind === 'contract-delete') {
     if (!gprContract) return null

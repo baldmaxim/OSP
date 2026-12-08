@@ -80,25 +80,51 @@ export async function createCardDocument({ objectId, documents, plan, file, onPr
   }
 }
 
-// Листы прототипа — файлы объекта категории gpr_sheet (без строки в «Документах»). Не загрузился один — убираются и прежние.
-// sheets — [{ page, filename, mime, data }] из разбора либо [{ page, file }] (файлы, выбранные в окне). → { sheets: [{ page, s3_document_id }], files: [строки s3_documents] }.
+// Листы прототипа — файлы объекта категории gpr_sheet (без строки в «Документах»). Тот же лист (sha256 и размер) среди листов этого объекта уже есть — берётся
+// существующая строка s3_documents (владелец тот же — объект, категория та же), второй копии не будет; новая редакция из того же прототипа листы не множит.
+// Не загрузился один — убираются только что загруженные (взятые из объекта не трогаются).
+// sheets — [{ page, filename, mime, data }] из разбора либо [{ page, file }] (файлы, выбранные в окне).
+// → { sheets: [{ page, s3_document_id }], files: [строки, загруженные сейчас], reused: сколько листов уже было }.
 export async function uploadSheetFiles({ objectId, sheets, onProgress = null }) {
-  const files = []
+  const uploaded = []
+  const out = []
+  let reused = 0
   try {
     for (const [i, s] of sheets.entries()) {
       const file = s.file || new File([s.data], s.filename || `Лист ${s.page}.pdf`, { type: s.mime || 'application/octet-stream' })
       onProgress?.({ index: i + 1, total: sheets.length })
-      files.push({ page: s.page, row: await uploadFile({ file, ownerType: 'object', ownerId: objectId, category: GPR_SHEET_CATEGORY }) })
+      const sha = await fileDigest(file)
+      const same = sha ? (await loadSameSizeFiles([{ type: 'object', ids: [objectId] }], file.size)).find((r) => r.doc_category === GPR_SHEET_CATEGORY && r.sha256 === sha) : null
+      if (same) {
+        reused += 1
+        out.push({ page: s.page, s3_document_id: same.id })
+        continue
+      }
+      const row = await uploadFile({ file, ownerType: 'object', ownerId: objectId, category: GPR_SHEET_CATEGORY })
+      uploaded.push(row)
+      out.push({ page: s.page, s3_document_id: row.id })
     }
   } catch (e) {
-    await removeFiles(files.map((f) => f.row))
+    await removeFiles(uploaded)
     throw e
   }
-  return { sheets: files.map((f) => ({ page: f.page, s3_document_id: f.row.id })), files: files.map((f) => f.row) }
+  return { sheets: out, files: uploaded, reused }
 }
 
 // Убрать загруженные файлы (отказ функции графика после загрузки листов): ошибки удаления не мешают.
 export const removeFiles = (rows) => Promise.allSettled((rows || []).map((r) => deleteDocument(r)))
+
+// На какие из файлов есть ссылки графика: листы редакций и файл-основание договора. → Set id. Не смогли прочитать — исключение (вызывающий в сомнении не удаляет).
+export async function loadReferencedFiles(fileIds) {
+  const used = new Set()
+  for (const part of chunkList([...new Set(fileIds)])) {
+    const sheets = check(await db.from('gpr_revision_sheets').select('s3_document_id').in('s3_document_id', part))
+    const bases = check(await db.from('gpr_contracts').select('basis_s3_document_id').in('basis_s3_document_id', part))
+    for (const r of sheets || []) used.add(r.s3_document_id)
+    for (const r of bases || []) used.add(r.basis_s3_document_id)
+  }
+  return used
+}
 
 // ———— Договоры реестра ————
 

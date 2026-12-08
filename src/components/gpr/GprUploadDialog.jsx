@@ -9,8 +9,8 @@
 // этом прямо («ДС добавлен в «Документы», график не изменён»). Созданный документ при повторе берётся как выбранный, второй копии не будет.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRole } from '../../contexts/RoleContext'
-import { gprErrorInfo, gprErrorText, importGraph, loadContracts } from '../../services/gpr'
-import { loadCardDocuments, loadContractChoices, removeFiles, uploadSheetFiles } from '../../services/gprEdit'
+import { gprErrorInfo, gprErrorText, importGraph, isDefiniteRefusal, loadContracts } from '../../services/gpr'
+import { loadCardDocuments, loadContractChoices, uploadSheetFiles } from '../../services/gprEdit'
 import GprDocPicker, { initialBasisChoice, initialSheetChoice, useChoice } from './GprDocPicker'
 import GprMatchPanel from './GprMatchPanel'
 import GprModal from './GprModal'
@@ -18,11 +18,11 @@ import { buildPMap, matchRevision } from './gprModel'
 import { buildSourcePayload, checkAgainstObject, summarizeParsed, toRowsPayload } from './gprImport'
 import { readGraphFile } from './gprRead'
 import { basisDocChoices, contractNumbersOf, flatStages, pickerProblem, sheetSourceFields, stagesSeenOf } from './gprEditModel'
-import { ensureDocument } from './gprFiles'
+import { ensureDocument, releaseUploads } from './gprFiles'
 
 const STEP_TITLE = { file: 'Файл графика', sheets: 'Документ с листами', basis: 'Основание: ДС', match: 'Сопоставление строк', done: 'Результат' }
 
-export default function GprUploadDialog({ objectId, objectName, active, rows, onClose, onWritten }) {
+export default function GprUploadDialog({ objectId, objectName, active, rows, onClose, onWritten, onDocumentsChanged }) {
   const { canView } = useRole()
   const contractsView = canView('contracts')
   const revision = Boolean(active)
@@ -138,7 +138,7 @@ export default function GprUploadDialog({ objectId, objectName, active, rows, on
   // Документ из выбора окна: существующий — его id; новый — создаётся (однажды) тем же путём, что вкладка «Документы»; после создания выбор
   // переключается на него, а список документов обновляется.
   const documentFor = async (kind, choice, slot, setChoice) => {
-    const id = await ensureDocument({ objectId, kind, choice, created: created.current, slot, onProgress: setProgress })
+    const id = await ensureDocument({ objectId, kind, choice, created: created.current, slot, onProgress: setProgress, onCreated: onDocumentsChanged })
     const existing = kind === 'basis' ? 'existing' : 'doc'
     if (choice.mode !== existing) {
       setDocs(await loadCardDocuments(objectId))
@@ -148,37 +148,51 @@ export default function GprUploadDialog({ objectId, objectName, active, rows, on
   }
 
   // Запись графика: документ-основание (ДС) и документ с листами при необходимости создаются тут же, перед вызовом функции.
+  // Загруженные листы после определённого отказа базы убираются; если результат вызова неизвестен (обрыв сети, 5xx, тайм-аут шлюза), запись могла пройти:
+  // вкладка перечитывается, а файлы, на которые график уже ссылается, остаются.
   const write = async (withBasis) => {
-    let sheetFiles = []
+    let uploaded = []
+    let calling = false
+    let basisId = null
+    let sourceId = null
     try {
-      const basis = withBasis ? { document_id: await documentFor('basis', basisChoice, 'basis', setBasis) } : null
-      let sourceDocumentId = null
+      if (withBasis) basisId = await documentFor('basis', basisChoice, 'basis', setBasis)
       let sheets = []
+      let reused = 0
       if (sheetChoice.mode === 'doc' || sheetChoice.mode === 'new') {
-        sourceDocumentId = await documentFor('sheets', sheetChoice, 'source', setSheet)
+        sourceId = await documentFor('sheets', sheetChoice, 'source', setSheet)
       } else if (sheetChoice.mode === 'files' && parsed.sheets.length) {
         setProgress('Загружаем листы…')
         const up = await uploadSheetFiles({ objectId, sheets: parsed.sheets, onProgress: ({ index, total }) => setProgress(`Загружаем листы: ${index} из ${total}…`) })
         sheets = up.sheets
-        sheetFiles = up.files
+        uploaded = up.files
+        reused = up.reused
       }
       setProgress('Записываем график…')
+      calling = true
       const res = await importGraph({
         objectId,
         expectedRevision: active?.id ?? null,
-        source: sourcePayload({ sourceDocumentId, sheets, fields: sheetSourceFields({ ...sheetChoice, mode: sourceDocumentId ? 'doc' : 'none' }) }),
+        source: sourcePayload({ sourceDocumentId: sourceId, sheets, fields: sheetSourceFields({ ...sheetChoice, mode: sourceId ? 'doc' : 'none' }) }),
         rows: toRowsPayload(parsed),
         map: pmap?.map ?? null,
-        basis,
+        basis: basisId ? { document_id: basisId } : null,
         stagesSeen: snapshot,
       })
-      setResult({ res })
+      setResult({ res, sheets: sheetChoice.mode === 'files' ? { uploaded: uploaded.length, reused } : null })
       setStep('done')
       onWritten?.(res)
     } catch (e) {
-      await removeFiles(sheetFiles)
-      // Документы, созданные этим окном (раньше или сейчас), остаются в карточке: график не изменён — говорим об этом прямо.
-      const note = created.current.basis ? 'ДС добавлен в «Документы», график не изменён' : created.current.source ? 'Документ с листами добавлен в «Документы», график не изменён' : ''
+      const unsure = calling && !isDefiniteRefusal(e)
+      await releaseUploads(uploaded, { unsure })
+      if (unsure) {
+        setError(`${gprErrorText(e)}. Ответ сервера не получен: запись могла пройти. Вкладка перечитана — проверьте график.`)
+        onWritten?.()
+        return
+      }
+      // Документы, созданные этим окном, остаются в карточке: график не изменён — говорим об этом прямо.
+      const note = basisId && basisId === created.current.basis?.id ? 'ДС добавлен в «Документы», график не изменён'
+        : sourceId && sourceId === created.current.source?.id ? 'Документ с листами добавлен в «Документы», график не изменён' : ''
       setError(`${gprErrorText(e)}${note ? `. ${note}.` : ''}`)
     }
   }
@@ -278,7 +292,8 @@ function UploadResult({ result, active }) {
   return (
     <div role="status" data-result="done">
       <p><b>{res.revision_no === 1 ? 'График загружен' : 'Новая редакция загружена'}.</b> Редакция № {res.revision_no}: строк — {res.rows}
-        {res.revision_no > 1 ? `, сопоставлено — ${res.matched}, добавлено — ${res.added}, убрано — ${res.removed}, изменено — ${res.changed}` : ''}.</p>
+        {res.revision_no > 1 ? `, сопоставлено — ${res.matched}, добавлено — ${res.added}, убрано — ${res.removed}, изменено — ${res.changed}` : ''}.
+        {result.sheets ? ` Листы: загружено ${result.sheets.uploaded}, уже были среди листов ГПР объекта ${result.sheets.reused}.` : ''}</p>
       {missing.length > 0 && (
         <div className="gpr-note gpr-note--warn" data-missing-stages="1">
           <b>Этапы, чья строка ДГП пропала ({missing.length}):</b>

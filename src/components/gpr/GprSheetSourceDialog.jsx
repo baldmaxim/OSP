@@ -4,16 +4,16 @@
 // её листы: «Какие листы менять» выбирает редакцию (target_revision_id).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRole } from '../../contexts/RoleContext'
-import { gprErrorText, setSource } from '../../services/gpr'
-import { loadCardDocuments, loadContractChoices, removeFiles, uploadSheetFiles } from '../../services/gprEdit'
+import { gprErrorText, isDefiniteRefusal, setSource } from '../../services/gpr'
+import { loadCardDocuments, loadContractChoices, uploadSheetFiles } from '../../services/gprEdit'
 import GprDocPicker, { initialSheetChoice, useChoice } from './GprDocPicker'
 import GprModal from './GprModal'
 import { pickerProblem, sheetSourceFields } from './gprEditModel'
-import { ensureDocument } from './gprFiles'
+import { ensureDocument, releaseUploads } from './gprFiles'
 
 const pageOfName = (name) => (/(\d{1,6})(?!.*\d)/.exec(String(name || '')) || [])[1] || ''
 
-export default function GprSheetSourceDialog({ objectId, active, rows, revisions, onClose, onWritten }) {
+export default function GprSheetSourceDialog({ objectId, active, rows, revisions, onClose, onWritten, onDocumentsChanged }) {
   const { canView } = useRole()
   const contractsView = canView('contracts')
   const [docs, setDocs] = useState(null)
@@ -62,13 +62,15 @@ export default function GprSheetSourceDialog({ objectId, active, rows, revisions
     setBusy(true)
     setError('')
     let uploaded = []
+    let calling = false
+    let docId = null
     try {
       let source = { source_document_id: null, sheet_mode: 'document', first_page: null, sheets: [] }
       if (choice.mode === 'doc' || choice.mode === 'new') {
-        const id = await ensureDocument({ objectId, kind: 'sheets', choice, created: created.current, slot: 'source', onProgress: setProgress })
-        if (choice.mode !== 'doc') { setDocs(await loadCardDocuments(objectId)); set({ mode: 'doc', docId: id, file: null, dup: null }) }
+        docId = await ensureDocument({ objectId, kind: 'sheets', choice, created: created.current, slot: 'source', onProgress: setProgress, onCreated: onDocumentsChanged })
+        if (choice.mode !== 'doc') { setDocs(await loadCardDocuments(objectId)); set({ mode: 'doc', docId, file: null, dup: null }) }
         const f = sheetSourceFields({ ...choice, mode: 'doc' })
-        source = { source_document_id: id, sheet_mode: f.sheetMode, first_page: f.firstPage, sheets: [] }
+        source = { source_document_id: docId, sheet_mode: f.sheetMode, first_page: f.firstPage, sheets: [] }
       } else if (choice.mode === 'files') {
         setProgress('Загружаем листы…')
         const up = await uploadSheetFiles({ objectId, sheets: files.map((f) => ({ page: Number(f.page), file: f.file })), onProgress: ({ index, total }) => setProgress(`Загружаем листы: ${index} из ${total}…`) })
@@ -77,12 +79,19 @@ export default function GprSheetSourceDialog({ objectId, active, rows, revisions
       }
       if (target !== active.id) source.target_revision_id = target
       setProgress('Записываем источник…')
+      calling = true
       const res = await setSource({ objectId, expectedRevision: active.id, source })
       setResult(res)
       onWritten?.(res)
     } catch (e) {
-      await removeFiles(uploaded)
-      setError(`${gprErrorText(e)}${created.current.source ? '. Документ добавлен в «Документы», источник листов не изменён.' : ''}`)
+      const unsure = calling && !isDefiniteRefusal(e)
+      await releaseUploads(uploaded, { unsure })
+      if (unsure) {
+        setError(`${gprErrorText(e)}. Ответ сервера не получен: запись могла пройти. Вкладка перечитана — проверьте график.`)
+        onWritten?.()
+      } else {
+        setError(`${gprErrorText(e)}${docId && docId === created.current.source?.id ? '. Документ добавлен в «Документы», источник листов не изменён.' : ''}`)
+      }
     } finally {
       lock.current = false
       setBusy(false)

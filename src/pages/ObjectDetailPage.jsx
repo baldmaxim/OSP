@@ -2723,7 +2723,7 @@ function ObjectDetailPage() {
       {activeTab === 'gpr' && (
         <div className="tab-content gpr-content">
           <Suspense fallback={<p className="estimate-hint">Загрузка графика производства работ…</p>}>
-            <GprWorkspace objectId={objectId} objectName={object.name} />
+            <GprWorkspace objectId={objectId} objectName={object.name} onDocumentsChanged={reloadDocuments} />
           </Suspense>
         </div>
       )}

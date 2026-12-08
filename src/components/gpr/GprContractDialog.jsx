@@ -6,11 +6,11 @@
 // Запись — gpr_contract_save с row_version: «Договор изменён другим сотрудником» — текстом, вкладка перечитывается.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRole } from '../../contexts/RoleContext'
-import { gprErrorInfo, gprErrorText, saveContract } from '../../services/gpr'
-import { loadCardDocuments, loadContractChoices, loadContractFiles, removeFiles, uploadContractFile } from '../../services/gprEdit'
+import { gprErrorInfo, gprErrorText, isDefiniteRefusal, saveContract } from '../../services/gpr'
+import { loadCardDocuments, loadContractChoices, loadContractFiles, uploadContractFile } from '../../services/gprEdit'
 import GprModal from './GprModal'
 import { buildStagesPayload, rowChoiceLabel, rowChoices, sheetDocChoices } from './gprEditModel'
-import { findContractDuplicates } from './gprFiles'
+import { findContractDuplicates, releaseUploads } from './gprFiles'
 import { contractorNameOf, endOf, formatDateRu, isIsoDate, startOf } from './gprModel'
 import { canOpenContractFiles, contractStateMark, contractTitle } from './gprView'
 
@@ -18,7 +18,7 @@ let seq = 0
 const newKey = () => { seq += 1; return `n${seq}` }
 
 const draftOf = (record, preset, rows) => {
-  const stages = (record?.stages || []).map((s) => ({ key: s.id, id: s.id, name: s.name, start: s.start_date, end: s.end_date, row_key: s.row_key, original: s.row_key }))
+  const stages = (record?.stages || []).map((s) => ({ key: s.id, id: s.id, name: s.name, start: s.start_date, end: s.end_date, row_key: s.row_key, original: { row_key: s.row_key, name: s.name, start: s.start_date, end: s.end_date } }))
   if (preset) {
     const r = rows.find((x) => x.row_key === preset.row_key)
     stages.push({ key: newKey(), id: null, name: r?.name || '', start: startOf(r) || '', end: endOf(r) || '', row_key: preset.row_key, original: null })
@@ -26,12 +26,16 @@ const draftOf = (record, preset, rows) => {
   return stages
 }
 
-export default function GprContractDialog({ objectId, rows, contracts, contract = null, preset = null, onClose, onWritten, onStale }) {
+// contractId — запись gpr_contracts, открытая на правку (null — новая). Окно хранит её как была при открытии: если коллега удалил договор, окно остаётся с сообщением.
+export default function GprContractDialog({ objectId, rows, contracts, contractId: openedId = null, preset = null, onClose, onWritten, onStale }) {
   const { canView, canEdit } = useRole()
   const contractsView = canView('contracts')
   const filesRight = canOpenContractFiles({ canView, canEdit })
-  const [target, setTarget] = useState(contract?.id ?? null) // запись gpr_contracts; null — новая
+  const [contract] = useState(() => contracts.find((c) => c.id === openedId) || null) // как была при открытии
+  const [target, setTarget] = useState(openedId) // запись gpr_contracts; null — новая
   const record = useMemo(() => contracts.find((c) => c.id === target) || null, [contracts, target])
+  const gone = Boolean(target && !record) // договор записи удалил коллега, пока окно было открыто
+  const [stale, setStale] = useState(false) // отказ stale_contract: повтор в этом окне невозможен
   const [choices, setChoices] = useState(null) // { contracts, counterparties } из реестра
   const [docs, setDocs] = useState(null)
   const [cpPick, setCpPick] = useState(null) // подрядчик, выбранный руками; пока не выбран — подрядчик договора записи по реестру
@@ -111,11 +115,14 @@ export default function GprContractDialog({ objectId, rows, contracts, contract 
   }
 
   // Что мешает отправить.
-  const stagesCheck = useMemo(() => buildStagesPayload(draft.map((s) => ({ ...s, keepsRow: Boolean(s.id) && s.row_key === s.original })), rows), [draft, rows])
+  const stagesCheck = useMemo(() => buildStagesPayload(draft, rows), [draft, rows])
   const firstStageError = Object.entries(stagesCheck.errors)[0]
   let problem = null
-  if (!docs) problem = 'Загрузка документов карточки…'
+  if (gone) problem = 'Договор удалён другим сотрудником'
+  else if (stale) problem = 'Договор изменён другим сотрудником: закройте окно и откройте договор заново'
+  else if (!docs) problem = 'Загрузка документов карточки…'
   else if (!record && !contractId) problem = contractsView ? 'Выберите договор из реестра' : 'Выбрать договор из реестра может сотрудник с правом просмотра «Договоров»'
+  else if (record && !locked && contractsView && !contractId) problem = 'Выберите договор из реестра'
   else if (firstStageError) problem = `Этап ${Number(firstStageError[0]) + 1}: ${firstStageError[1]}`
   else if (basis.mode === 'doc' && !basis.docId) problem = 'Выберите документ карточки'
   else if (basis.mode === 'file' && !basis.fileId) problem = 'Выберите файл договора'
@@ -130,9 +137,10 @@ export default function GprContractDialog({ objectId, rows, contracts, contract 
     setBusy(true)
     setError('')
     let uploaded = null
+    let calling = false
     try {
       const payload = {}
-      if (!record || contractId !== record.contract_id) payload.contract_id = contractId
+      if (contractId && (!record || contractId !== record.contract_id)) payload.contract_id = contractId
       if (basis.mode === 'none') Object.assign(payload, { basis_document_id: null, basis_s3_document_id: null })
       else if (basis.mode === 'doc') Object.assign(payload, { basis_document_id: basis.docId, basis_s3_document_id: null })
       else if (basis.mode === 'file') Object.assign(payload, { basis_document_id: null, basis_s3_document_id: basis.fileId })
@@ -141,14 +149,26 @@ export default function GprContractDialog({ objectId, rows, contracts, contract 
         Object.assign(payload, { basis_document_id: null, basis_s3_document_id: uploaded.id })
       }
       if (!record || note.trim() !== (record.basis_note || '')) payload.basis_note = note.trim() || null
+      calling = true
       const res = await saveContract({ objectId, id: record?.id ?? null, expectedVersion: record ? version : null, contract: payload, stages: stagesCheck.stages })
       setResult(res)
       onWritten?.(res)
     } catch (e) {
-      if (uploaded) await removeFiles([uploaded])
-      setError(gprErrorText(e))
+      const unsure = calling && !isDefiniteRefusal(e)
+      await releaseUploads(uploaded ? [uploaded] : [], { unsure })
       const key = gprErrorInfo(e).key
-      if (key === 'stale_contract' || key === 'stale_revision') onStale?.()
+      if (unsure) {
+        setError(`${gprErrorText(e)}. Ответ сервера не получен: запись могла пройти. Вкладка перечитана — проверьте договор.`)
+        onStale?.()
+      } else if (key === 'stale_contract') {
+        // row_version намеренно не обновляется: повтор записал бы поверх правки коллеги. Вкладка перечитывается, а это окно — закрыть и открыть заново.
+        setStale(true)
+        setError('Договор изменён другим сотрудником: закройте окно и откройте договор заново (ваши правки не сохранены)')
+        onStale?.()
+      } else {
+        setError(gprErrorText(e))
+        if (key === 'stale_revision') onStale?.()
+      }
     } finally {
       lock.current = false
       setBusy(false)
@@ -165,6 +185,7 @@ export default function GprContractDialog({ objectId, rows, contracts, contract 
         <p role="status" data-result="done"><b>Договор сохранён.</b> {contractTitle(record || { number: choices?.contracts.find((c) => c.id === contractId)?.contract_number })}: этапов — {result.stages.length}.</p>
       ) : (
         <>
+          {gone && <p className="gpr-error" role="alert" data-gone="1">Договор удалён другим сотрудником. Сохранить правки нельзя: закройте окно.</p>}
           {preset && (
             <label className="gpr-field-label">К какому договору добавить этап
               <select className="gpr-field" aria-label="К какому договору добавить этап" value={target || ''} disabled={busy} onChange={(e) => changeTarget(e.target.value)}>

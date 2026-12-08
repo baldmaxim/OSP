@@ -19,10 +19,10 @@
 import { db } from '../api'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { chunkList } from '../utils/inChunks'
-import { GPR_MISSING_TEXT, GprError, gprError, gprErrorInfo, gprErrorText, isMissingColumn, isMissingTable } from './gprErrors'
+import { GPR_MISSING_TEXT, GprError, gprError, gprErrorInfo, gprErrorText, isDefiniteRefusal, isMissingColumn, isMissingTable } from './gprErrors'
 
 // Ошибки функций и признак «таблиц нет» — services/gprErrors.js (без доступа к серверу: проверяется в node).
-export { GPR_MISSING_TEXT, GprError, gprError, gprErrorInfo, gprErrorText, isMissingTable }
+export { GPR_MISSING_TEXT, GprError, gprError, gprErrorInfo, gprErrorText, isDefiniteRefusal, isMissingTable }
 
 // ———— Столбцы ————
 
@@ -165,8 +165,8 @@ export async function resolveDocumentFile(objectId, documentId) {
 // gpr_contract_delete → { deleted, id, stages }; gpr_delete → { deleted, revisions, rows, contracts, stages }.
 
 async function call(name, args) {
-  const { data, error } = await db.rpc(name, args)
-  if (error) throw gprError(error)
+  const { data, error, status } = await db.rpc(name, args)
+  if (error) throw gprError(error, status)
   return data
 }
 

@@ -12,6 +12,7 @@
 //   gpr=big     — 5000 строк (50 разделов по 99 работ; вымышленные), три договора с этапами: проверка окна видимых строк и скорости;
 //   src=docx    — (к sample) документ с листами — файл Word, а не PDF; src=deleted — документ удалён из карточки (остался слепок подписи);
 //   contracts=0 — (к sample, history) в графике нет договоров подряда.
+// window.__gprFail = '<ключ>' — следующая запись отвечает этим отказом; window.__gprGatewayTimeout = true — запись выполнена, ответ 504 (результат неизвестен).
 // У sample и history четвёртый договор — ДЕМО-04: основание — файл самого договора (owner_type = 'contract'), этапов нет.
 // Другие параметры стенда: noEdit=objects — без права правки «Объектов», noView=contracts&noEdit=contracts — без права «Договоры»
 // (файл договора не открывается), latency=0 — без задержки ответов, asRole=<роль> — не администратор.
@@ -179,7 +180,14 @@ async function seed() {
   window.__fakeTriggers = { ...(window.__fakeTriggers || {}), object_documents: embed }
   window.__fakeAfter = {
     ...(window.__fakeAfter || {}),
-    s3_documents: (op, _row, old) => {
+    s3_documents: (op, row, old) => {
+      // Новый портал пишет sha256 загруженного файла (osp-api): стенд считает его по байтам, которые «хранилище» стенда получило.
+      if (op === 'insert' && row?.s3_key && !row.sha256) {
+        Promise.resolve().then(async () => {
+          const url = window.__fakeFiles?.[row.s3_key]
+          if (url) row.sha256 = await sha256(new Uint8Array(await (await fetch(url)).arrayBuffer()))
+        }).catch(() => {})
+      }
       if (op !== 'delete') return
       for (const d of window.__fakeDb.object_documents) {
         for (const col of ['signed_s3_document_id', 'editable_s3_document_id', 'md_s3_document_id']) if (d[col] === old.id) d[col] = null

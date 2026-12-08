@@ -87,14 +87,19 @@ export function gprErrorInfo(error) {
 export const gprErrorText = (error) => gprErrorInfo(error).text
 
 export class GprError extends Error {
-  constructor(error) {
+  constructor(error, status = null) {
     const info = gprErrorInfo(error)
     super(info.text)
     this.name = 'GprError'
     this.key = info.key
     this.code = info.code
     this.hint = info.hint
+    this.status = status ?? error?.status ?? null
     this.cause = error
   }
 }
-export const gprError = (error) => (error instanceof GprError ? error : new GprError(error))
+export const gprError = (error, status = null) => (error instanceof GprError ? error : new GprError(error, status))
+
+// Определённый отказ базы: функция ответила своим кодом (GP403 / GP404 / GP409 / GP422) или шлюз — ответом 4xx. Запись не состоялась.
+// Обрыв сети, ответ 5xx и тайм-аут шлюза — результат неизвестен: транзакция могла завершиться.
+export const isDefiniteRefusal = (error) => /^GP\d{3}$/.test(String(error?.code || '')) || (Number(error?.status) >= 400 && Number(error?.status) < 500)

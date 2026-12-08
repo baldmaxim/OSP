@@ -92,14 +92,15 @@ export function installGprRpc({ object, isAdmin }) {
     const g = guard('gpr_import', a.p_object)
     if (g) return g
     const cur = active()
-    if ((cur?.id ?? null) !== (a.p_expected_revision ?? null)) return fail('stale_revision')
     const src = a.p_source || {}
-    const rows = a.p_rows
-    if (!Array.isArray(rows) || !rows.length || rows.length > 5000) return fail('invalid', 'rows_count (нужно от 1 до 5000 строк)')
+    // Порядок отказов — как в базе: паспорт Excel (объект, затем «выгрузка устарела»), потом ожидаемая редакция.
     if (src.passport) {
       if (src.passport.object_id !== object) return fail('invalid', 'passport_object (паспорт другого объекта)')
       if (cur && src.passport.revision_id !== cur.id) return fail('stale_export')
     }
+    if ((cur?.id ?? null) !== (a.p_expected_revision ?? null)) return fail('stale_revision')
+    const rows = a.p_rows
+    if (!Array.isArray(rows) || !rows.length || rows.length > 5000) return fail('invalid', 'rows_count (нужно от 1 до 5000 строк)')
     if (new Set(rows.map((r) => r.source_id)).size !== rows.length) return fail('invalid', 'source_id_duplicate')
     const bad = checkSource(src)
     if (bad) return bad
@@ -278,7 +279,9 @@ export function installGprRpc({ object, isAdmin }) {
       if (s.end < s.start) return fail('invalid', 'stages_dates (окончание раньше начала)')
       const old = s.id ? oldStages.find((x) => x.id === s.id) : null
       const row = rows.get(s.row_key)
-      if (!(old && old.row_key === s.row_key && !row)) {
+      // Как в базе: неизменённый этап (строка, наименование, сроки) сохраняется и без строки в действующей редакции; новый или изменённый — только на строку редакции, не на веху.
+      const unchanged = old && old.row_key === s.row_key && old.name === s.name && old.start_date === s.start && old.end_date === s.end
+      if (!unchanged) {
         if (!row) return fail('invalid', 'stage_row (строки нет в действующей редакции)')
         if (row.kind === 'milestone') return fail('invalid', 'stage_milestone (веху привязать нельзя)')
       }
@@ -297,7 +300,7 @@ export function installGprRpc({ object, isAdmin }) {
       if (basisFileId) {
         const f = fileOf(basisFileId)
         const contractId = c.contract_id || rec?.contract_id
-        if (!f || !(f.owner_type === 'contract' && f.owner_id === contractId)) return fail('foreign_id', 'basis_file')
+        if (!f || !((f.owner_type === 'object' && f.owner_id === object) || (f.owner_type === 'contract' && f.owner_id === contractId))) return fail('foreign_id', 'basis_file')
         basisLabel = f.file_name
       }
     }
@@ -351,9 +354,18 @@ export function installGprRpc({ object, isAdmin }) {
     }))
   }
 
+  // window.__gprGatewayTimeout = true — запись выполнена, а ответ — 504 шлюза (результат клиенту неизвестен); срабатывает один раз.
+  const lost = (fn) => (a) => {
+    const res = fn(a)
+    if (window.__gprGatewayTimeout && !res.error) {
+      window.__gprGatewayTimeout = false
+      return { data: null, error: { code: '', message: 'Gateway Timeout' }, status: 504 }
+    }
+    return res
+  }
   window.__fakeRpc = {
     ...(window.__fakeRpc || {}),
-    gpr_import: gprImport, gpr_revise: gprRevise, gpr_source_set: gprSourceSet, gpr_contract_save: gprContractSave,
-    gpr_contract_delete: gprContractDelete, gpr_delete: gprDelete, gpr_contract_states: gprContractStates,
+    gpr_import: lost(gprImport), gpr_revise: lost(gprRevise), gpr_source_set: lost(gprSourceSet), gpr_contract_save: lost(gprContractSave),
+    gpr_contract_delete: lost(gprContractDelete), gpr_delete: lost(gprDelete), gpr_contract_states: gprContractStates,
   }
 }

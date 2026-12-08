@@ -258,10 +258,15 @@ describe('вкладка «ГПР»: окна правки — документ�
     })
     const bad = buildStagesPayload([{ ...good, name: ' ' }, { ...good, end: '2027-01-01' }, { ...good, row_key: '' }, { ...good, row_key: 'zz' }, { ...good, row_key: 'm' }, { ...good, start: '' }], rows).errors
     assert.deepEqual(bad, {
-      0: 'Укажите наименование этапа', 1: 'Окончание раньше начала', 2: 'Выберите строку ДГП', 3: 'Строки нет в действующей редакции: выберите другую',
+      0: 'Укажите наименование этапа', 1: 'Окончание раньше начала', 2: 'Выберите строку ДГП', 3: 'Строки нет в действующей редакции: выберите строку',
       4: 'К вехе этап привязать нельзя', 5: 'Укажите начало и окончание',
     })
-    assert.deepEqual(buildStagesPayload([{ ...good, id: 's9', row_key: 'gone', keepsRow: true }], rows).errors, {}, 'этап с пропавшей строкой, которую не меняли, сохраняется как есть')
+    const gone = { ...good, id: 's9', row_key: 'gone', original: { row_key: 'gone', name: 'Этап', start: '2027-01-11', end: '2027-04-22' } }
+    assert.deepEqual(buildStagesPayload([gone], rows).errors, {}, 'этап с пропавшей строкой, ничего не менявшийся, сохраняется как есть')
+    for (const [what, patch] of [['срок', { end: '2027-04-23' }], ['начало', { start: '2027-01-12' }], ['наименование', { name: 'Этап 1' }], ['строка', { row_key: 'zz' }]]) {
+      assert.deepEqual(buildStagesPayload([{ ...gone, ...patch }], rows).errors, { 0: 'Строки нет в действующей редакции: выберите строку' }, `изменили ${what}: база откажет`)
+    }
+    assert.deepEqual(buildStagesPayload([{ ...gone, row_key: 'a' }], rows).errors, {}, 'выбрана строка действующей редакции — можно')
     assert.deepEqual(revisePayload({ a: { start: '2027-01-04', end: '2027-04-15' }, b: { start: '2027-02-04', end: '2027-05-20' }, m: { start: '', end: '' } }, rows),
       [{ row_key: 'b', start: '2027-02-04', end: '2027-05-20' }, { row_key: 'm', start: null, end: null }], 'без изменений — не в списке; пустая дата — null')
   })
@@ -290,7 +295,7 @@ describe('вкладка «ГПР»: границы кода', () => {
     const iAreas = page.indexOf("setActiveTab('areas')")
     assert.ok(iEstimate > 0 && iEstimate < iGpr && iGpr < iAreas, 'кнопки: Смета, ГПР, Площади')
     assert.match(page, /const GprWorkspace = lazy\(\(\) => import\('\.\.\/components\/gpr\/GprWorkspace'\)\)/)
-    assert.match(page, /<Suspense[\s\S]{0,200}<GprWorkspace objectId=\{objectId\} objectName=\{object\.name\} \/>/)
+    assert.match(page, /<Suspense[\s\S]{0,200}<GprWorkspace objectId=\{objectId\} objectName=\{object\.name\} onDocumentsChanged=\{reloadDocuments\} \/>/)
   })
 
   it('запросы — только через src/api; длинные списки — постранично и порциями; запись — семь функций, ключи и порядок как в базе', () => {
@@ -1101,6 +1106,202 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     }
   })
 
+  it('новый ДС после отказа: другой файл и другой номер — второй документ, и основанием уходит он, а не прежний; файл подписан у документа, который не ДС — копия разрешена', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const docs0 = await docCount(page)
+      const book = editWorkbook(await exportedXlsx(page), { edit: ({ code }) => (code === '02.04' ? { end: '2027-04-12' } : null) })
+      await openUpload(page, 'Загрузить новую редакцию', xlsxFile('правка.xlsx', book))
+      await nextStep(page)
+      await nextStep(page)
+      const picker = page.locator('[data-picker="basis"]')
+      await picker.getByLabel('Приложить новый файл').check()
+      // Тот же файл у приложения к ДГП (не ДС): выбрать его основанием нельзя, но и копию не запрещаем.
+      await fileInput(page).setInputFiles(pdfFile('Приложение 3 копия.pdf', 'app'))
+      const notDs = picker.locator('[data-dup="other"]')
+      await notDs.waitFor()
+      assert.match(await notDs.innerText(), /Такой файл уже есть в «Приложение № 3\. График строительных работ Прил\. 3» \(это не ДС\)\. Можно загрузить копию\./)
+      assert.equal(await picker.locator('[data-dup="doc"]').count(), 0, '«Выбрать этот документ» не предлагается: это не ДС')
+      assert.match(await page.locator('[data-problem]').innerText(), /Укажите номер ДС/, 'копия разрешена, не хватает реквизитов')
+      await fileInput(page).setInputFiles(pdfFile('ДС 2.pdf', 'ds-a'))
+      await page.waitForFunction(() => document.querySelector('[data-picker="basis"] [data-dup]') === null)
+      await picker.getByLabel('№ ДС *').fill('2')
+      await picker.getByLabel('Дата ДС *').fill('2027-03-01')
+      await nextStep(page)
+      await page.locator('[data-step="match"]').waitFor()
+      await page.evaluate(() => { window.__gprFail = 'stages_changed' })
+      await primary(page, 'Загрузить редакцию').click()
+      assert.equal(await page.locator('[data-error]').innerText(), 'Этапы изменены, проверьте сопоставление заново. ДС добавлен в «Документы», график не изменён.')
+      assert.equal(await docCount(page), docs0 + 1)
+      // Назад к ДС: выбран созданный; приложили другой файл с другим номером — создаётся второй ДС.
+      await page.locator('.gpr-modal').getByRole('button', { name: 'Назад' }).click()
+      assert.equal(await page.getByLabel('ДС из документов карточки').inputValue() !== '', true, 'после отказа выбран созданный ДС')
+      await picker.getByLabel('Приложить новый файл').check()
+      await fileInput(page).setInputFiles(pdfFile('ДС 3.pdf', 'ds-b'))
+      await page.waitForFunction(() => document.querySelector('[data-picker="basis"] [data-dup]') === null)
+      await picker.getByLabel('№ ДС *').fill('3')
+      await picker.getByLabel('Дата ДС *').fill('2027-03-05')
+      await nextStep(page)
+      await page.locator('[data-step="match"]').waitFor()
+      await primary(page, 'Загрузить редакцию').click()
+      await page.locator('[data-result="done"]').waitFor()
+      assert.equal(await docCount(page), docs0 + 2, 'создан второй ДС — не взят прежний')
+      const docsNow = await dbRows(page, 'object_documents')
+      const first = docsNow.find((d) => d.document_number === '2')
+      const second = docsNow.find((d) => d.document_number === '3')
+      const finals = (await rpcCalls(page, 'gpr_import')).filter((a) => a.p_basis)
+      assert.deepEqual(finals.map((a) => a.p_basis.document_id), [first.id, second.id], 'при отказе ушёл первый ДС, при повторе — второй')
+      assert.equal((await dbRows(page, 'gpr_revisions')).find((r) => r.status === 'active').basis_label, 'ДС № 3 от 05.03.2027')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('документ, созданный во вкладке «ГПР», сразу виден в «Документах» — и при отказе функции графика, без перезагрузки страницы', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await editBar(page).getByRole('button', { name: 'Изменить сроки по ДС' }).click()
+      const dlg = page.locator('.gpr-revise')
+      await dlg.getByLabel('Найти строку (код, № п/п, наименование)').fill('02.04')
+      await dlg.getByRole('button', { name: 'Править' }).first().click()
+      await dlg.locator('[data-row="a3-10"]').getByLabel('Окончание').fill('2027-04-10')
+      await dlg.locator('[data-picker="basis"]').getByLabel('Приложить новый файл').check()
+      await fileInput(page).setInputFiles(pdfFile('ДС 5.pdf', 'ds5'))
+      await page.waitForFunction(() => document.querySelector('[data-picker="basis"] [data-dup]') === null)
+      await dlg.getByLabel('№ ДС *').fill('5')
+      await dlg.getByLabel('Дата ДС *').fill('2027-03-10')
+      await page.evaluate(() => { window.__gprFail = 'stale_revision' })
+      await primary(page, 'Изменить сроки').click()
+      assert.equal(await dlg.locator('[data-error]').innerText(), 'График изменён другим сотрудником — обновите вкладку. ДС добавлен в «Документы», график не изменён.')
+      await dlg.getByRole('button', { name: 'Отмена' }).click()
+      await page.locator('.tabs .tab', { hasText: 'Документы' }).click()
+      const row = page.locator('[data-doc-id]', { hasText: 'ДС № 5' }).first()
+      await row.waitFor()
+      assert.match(await row.innerText(), /ДС № 5/, 'документ виден без перезагрузки страницы')
+      const created = (await dbRows(page, 'object_documents')).find((d) => d.document_number === '5')
+      assert.equal(await row.getAttribute('data-doc-id'), created.id)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Выгрузка устарела»: Excel, выгруженный до изменения графика коллегой, отклоняется раньше проверки ожидаемой редакции (stale_export)', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const raw = await exportedXlsx(page)
+      await page.evaluate(() => window.__gprColleague())
+      await openUpload(page, 'Загрузить новую редакцию', xlsxFile('старая-выгрузка.xlsx', editWorkbook(raw, { edit: ({ code }) => (code === '02.04' ? { end: '2027-04-12' } : null) })))
+      await nextStep(page)
+      await nextStep(page)
+      const error = page.locator('[data-error]')
+      await error.waitFor()
+      assert.equal(await error.innerText(), 'Выгрузка устарела: в графике есть изменения после неё. Выгрузите график заново')
+      assert.equal(await page.locator('[data-step="basis"]').count(), 0, 'дальше не идём')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('результат записи неизвестен (ответ 504 после записи): листы остаются, вкладка перечитана и показывает записанную редакцию; при определённом отказе загруженные листы убираются', async () => {
+    const { page, errors, close } = await open({ query: 'gpr=empty', state: 'empty' })
+    try {
+      const sheetFiles = async () => (await dbRows(page, 's3_documents')).filter((f) => f.doc_category === 'gpr_sheet')
+      const base = (await sheetFiles()).length
+      await page.getByRole('button', { name: 'Добавить график ДГП' }).click()
+      await fileInput(page).setInputFiles(htmlFile('график.html', protoHtml()))
+      await page.locator('[data-summary]').waitFor()
+      await nextStep(page)
+      // Определённый отказ базы: график не записан, загруженные листы убраны.
+      await page.evaluate(() => { window.__gprFail = 'stale_revision' })
+      await nextStep(page, 'Загрузить график')
+      await page.locator('[data-error]').waitFor()
+      assert.equal(await page.locator('[data-error]').innerText(), 'График изменён другим сотрудником — обновите вкладку')
+      assert.equal((await sheetFiles()).length, base, 'после определённого отказа листы убраны')
+      // Запись прошла, а ответ потерян: файлы нельзя трогать — на них ссылаются листы редакции.
+      await page.evaluate(() => { window.__gprGatewayTimeout = true })
+      await nextStep(page, 'Загрузить график')
+      await page.waitForFunction(() => document.querySelector('[data-error]')?.textContent.includes('Gateway Timeout'))
+      assert.match(await page.locator('[data-error]').innerText(), /Gateway Timeout\. Ответ сервера не получен: запись могла пройти\. Вкладка перечитана — проверьте график\./)
+      const written = await dbRows(page, 'gpr_revision_sheets')
+      assert.equal(written.length, 2)
+      assert.equal((await sheetFiles()).length, base + 2, 'листы остались')
+      assert.deepEqual(new Set((await sheetFiles()).map((f) => f.id)).has(written[0].s3_document_id), true)
+      await page.locator('.gpr-modal').getByRole('button', { name: 'Отмена' }).click()
+      await page.locator('.gpr-root[data-gpr-state="ready"]').waitFor()
+      assert.equal(await page.locator('.gpr-root').getAttribute('data-revision'), '1', 'вкладка показывает записанную редакцию')
+      assert.match(await page.locator('[aria-label="Основания"]').innerText(), /Листы приложения: Лист 139\s+Лист 140/)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+
+    // Файл-основание договора: запись прошла, ответ потерян — файл остаётся, договор виден.
+    const contract = await open({ query: 'gpr=sample&contracts=0' })
+    try {
+      await editBar(contract.page).getByRole('button', { name: 'Добавить договор подряда' }).click()
+      const dlg = contractWin(contract.page)
+      await dlg.getByLabel('Подрядчик').selectOption({ label: 'ООО «Демо-Кровля»' })
+      await dlg.getByLabel('Договор подряда из реестра').selectOption({ label: 'ДЕМО-05 от 06.12.2026' })
+      await dlg.getByLabel('Приложить новый файл').check()
+      await dlg.getByLabel('Новый файл договора').setInputFiles(pdfFile('Договор ДЕМО-05.pdf', 'ctr5'))
+      await contract.page.waitForFunction(() => !document.querySelector('.gpr-contract-dialog [data-dup]'))
+      await contract.page.evaluate(() => { window.__gprGatewayTimeout = true })
+      await primary(contract.page, 'Сохранить договор').click()
+      await dlg.locator('[data-error]').waitFor()
+      assert.match(await dlg.locator('[data-error]').innerText(), /Ответ сервера не получен/)
+      const file = (await dbRows(contract.page, 's3_documents')).find((f) => f.file_name === 'Договор ДЕМО-05.pdf')
+      assert.ok(file, 'файл договора остался')
+      const saved = (await dbRows(contract.page, 'gpr_contracts')).find((c) => c.contract_id === 'reg-new-5')
+      assert.equal(saved.basis_s3_document_id, file.id)
+      assert.equal(await contract.page.locator('[data-gpr-contract]').count(), 1, 'вкладка перечитана: договор виден')
+      assert.deepEqual(contract.errors, [])
+    } finally {
+      await contract.close()
+    }
+  })
+
+  it('листы того же прототипа в новой редакции не множатся: тот же лист (sha256) среди листов ГПР объекта берётся из объекта', async () => {
+    const { page, errors, close } = await open({ query: 'gpr=empty', state: 'empty' })
+    try {
+      const sheetFiles = async () => (await dbRows(page, 's3_documents')).filter((f) => f.doc_category === 'gpr_sheet')
+      await page.getByRole('button', { name: 'Добавить график ДГП' }).click()
+      await fileInput(page).setInputFiles(htmlFile('график.html', protoHtml()))
+      await page.locator('[data-summary]').waitFor()
+      await nextStep(page)
+      await nextStep(page, 'Загрузить график')
+      await page.locator('[data-result="done"]').waitFor()
+      assert.match(await page.locator('[data-result="done"]').innerText(), /Листы: загружено 2, уже были среди листов ГПР объекта 0/)
+      const after1 = (await sheetFiles()).length
+      await page.waitForFunction(() => window.__fakeDb.s3_documents.filter((f) => f.doc_category === 'gpr_sheet' && !f.sha256).length === 0)
+      await page.getByRole('button', { name: 'Закрыть', exact: true }).last().click()
+
+      // Новая редакция из того же прототипа с другим сроком: листы те же.
+      const changed = baseline()
+      changed.works[4].end = '2027-04-20'
+      await openUpload(page, 'Загрузить новую редакцию', htmlFile('график-2.html', protoHtml(changed)))
+      await nextStep(page)
+      await nextStep(page)
+      await page.getByLabel('ДС из документов карточки').selectOption('od-ds1')
+      await nextStep(page)
+      await page.locator('[data-step="match"]').waitFor()
+      await primary(page, 'Загрузить редакцию').click()
+      await page.locator('[data-result="done"]').waitFor()
+      assert.match(await page.locator('[data-result="done"]').innerText(), /Листы: загружено 0, уже были среди листов ГПР объекта 2/)
+      assert.equal((await sheetFiles()).length, after1, 'новых файлов листов нет')
+      const sheets = await dbRows(page, 'gpr_revision_sheets')
+      const byRevision = (id) => sheets.filter((x) => x.revision_id === id).map((x) => x.s3_document_id).sort()
+      const [r1, r2] = (await dbRows(page, 'gpr_revisions')).sort((a, b) => a.revision_no - b.revision_no)
+      assert.deepEqual(byRevision(r2.id), byRevision(r1.id), 'у редакций № 1 и № 2 листы — одни и те же файлы объекта')
+      assert.equal(byRevision(r2.id).length, 2)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   it('документ с листами: новый файл — приложение к ДГП в «Документах» (нумерация «первая страница = N»); повтор файла объекта в другом месте — сообщение и копия разрешена', async () => {
     const { page, errors, close } = await open({ query: 'gpr=empty', state: 'empty' })
     try {
@@ -1427,7 +1628,7 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     }
   })
 
-  it('основание договора: файл этого договора — выбор и новый файл со сверкой повторов среди файлов договора; примечание; отказы stale_contract и contract_taken — текстом', async () => {
+  it('основание договора: файл этого договора — выбор и новый файл со сверкой повторов среди файлов договора; примечание; отказ contract_taken — текстом', async () => {
     const { page, errors, close } = await open()
     try {
       await page.locator('[data-gpr-contract="gc-4"]').getByRole('button', { name: 'Изменить', exact: true }).click()
@@ -1442,19 +1643,104 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
       await dup.getByRole('button', { name: 'Выбрать этот файл' }).click()
       assert.equal(await dlg.getByLabel('Файл договора в основании').inputValue(), 'f-ctr')
       await dlg.getByLabel('Примечание к основанию').fill('Скан подписанного договора')
-      // Договор в графике изменили, пока окно было открыто: row_version не совпал.
-      await page.evaluate(() => { window.__fakeDb.gpr_contracts.find((c) => c.id === 'gc-4').row_version += 1 })
-      await primary(page, 'Сохранить договор').click()
-      assert.equal(await dlg.locator('[data-error]').innerText(), 'Договор изменён другим сотрудником — обновите вкладку')
       await page.evaluate(() => { window.__gprFail = 'contract_taken' })
       await primary(page, 'Сохранить договор').click()
       assert.equal(await dlg.locator('[data-error]').innerText(), 'Этот договор уже есть в графике объекта')
-      await page.evaluate(() => { window.__fakeDb.gpr_contracts.find((c) => c.id === 'gc-4').row_version -= 1 })
       await page.evaluate(() => { const b = [...document.querySelectorAll('.gpr-contract-dialog .gpr-btn--primary')][0]; b.click(); b.click() })
       await dlg.locator('[data-result="done"]').waitFor()
-      assert.equal(await page.evaluate(() => window.__gprWrites.filter((n) => n === 'gpr_contract_save').length), 3, 'отказ, отказ и один успешный запрос (двойной щелчок — один)')
-      const [, , ok] = await rpcCalls(page, 'gpr_contract_save')
+      assert.equal(await page.evaluate(() => window.__gprWrites.filter((n) => n === 'gpr_contract_save').length), 2, 'отказ и один успешный запрос (двойной щелчок — один)')
+      const [, ok] = await rpcCalls(page, 'gpr_contract_save')
       assert.deepEqual([ok.p_contract.basis_s3_document_id, ok.p_contract.basis_document_id, ok.p_contract.basis_note], ['f-ctr', null, 'Скан подписанного договора'])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('договор изменили или удалили, пока окно было открыто: «закройте окно и откройте заново», «Сохранить» отключена; удалили — «Договор удалён другим сотрудником»', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.locator('[data-gpr-contract="gc-4"]').getByRole('button', { name: 'Изменить', exact: true }).click()
+      const dlg = contractWin(page)
+      await dlg.getByLabel('Примечание к основанию').fill('Правка')
+      await page.evaluate(() => { window.__fakeDb.gpr_contracts.find((c) => c.id === 'gc-4').row_version += 1 })
+      await primary(page, 'Сохранить договор').click()
+      const text = 'Договор изменён другим сотрудником: закройте окно и откройте договор заново (ваши правки не сохранены)'
+      assert.equal(await dlg.locator('[data-error]').innerText(), text)
+      await page.waitForFunction(() => document.querySelector('.gpr-contract-dialog .gpr-btn--primary').disabled)
+      assert.match(await dlg.locator('[data-problem]').innerText(), /Договор изменён другим сотрудником: закройте окно/)
+      // Вкладка перечитана, но повтор в этом окне не проходит; новое открытие берёт свежую версию.
+      await page.waitForFunction(() => window.__supabaseStats.requests.filter((r) => r.table === 'gpr_contracts').length > 1)
+      await dlg.getByRole('button', { name: 'Отмена' }).click()
+      await page.locator('[data-gpr-contract="gc-4"]').getByRole('button', { name: 'Изменить', exact: true }).click()
+      await dlg.getByLabel('Примечание к основанию').fill('Правка после перечитывания')
+      await primary(page, 'Сохранить договор').click()
+      await dlg.locator('[data-result="done"]').waitFor()
+      assert.equal((await rpcCalls(page, 'gpr_contract_save')).at(-1).p_expected_version, 2)
+      await dlg.getByRole('button', { name: 'Закрыть', exact: true }).last().click()
+
+      // Коллега удалил договор: окно не исчезает молча.
+      await page.locator('[data-gpr-contract="gc-2"]').getByRole('button', { name: 'Изменить', exact: true }).click()
+      await page.evaluate(() => { window.__fakeDb.gpr_contracts = window.__fakeDb.gpr_contracts.filter((c) => c.id !== 'gc-2'); window.__gprFail = 'stale_contract' })
+      await dlg.getByLabel('Окончание этапа 1').fill('2027-03-24')
+      await primary(page, 'Сохранить договор').click()
+      await dlg.locator('[data-gone]').waitFor()
+      assert.match(await dlg.locator('[data-gone]').innerText(), /Договор удалён другим сотрудником/)
+      assert.equal(await primary(page, 'Сохранить договор').isDisabled(), true)
+      assert.equal(await contractWin(page).count(), 1, 'окно осталось на экране')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('этап с пропавшей строкой: неизменённый сохраняется, правка срока, наименования или строки без выбора строки редакции заблокирована с понятным текстом (как отказ базы)', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.locator('[data-gpr-contract="gc-3"]').getByRole('button', { name: 'Изменить', exact: true }).click()
+      const dlg = contractWin(page)
+      assert.match(await dlg.locator('[data-stage-edit="1"]').innerText(), /Строки нет в действующей редакции/)
+      assert.equal(await primary(page, 'Сохранить договор').isEnabled(), true, 'этап не менялся')
+      await dlg.getByLabel('Окончание этапа 1').fill('2028-07-01')
+      assert.match(await dlg.locator('[data-problem]').innerText(), /Этап 1: Строки нет в действующей редакции: выберите строку/)
+      assert.equal(await primary(page, 'Сохранить договор').isDisabled(), true)
+      await dlg.getByLabel('Окончание этапа 1').fill('2028-06-30')
+      assert.equal(await primary(page, 'Сохранить договор').isEnabled(), true, 'вернули как было')
+      await dlg.getByLabel('Наименование этапа 1').fill('Монтаж фасадной системы (новое)')
+      assert.equal(await primary(page, 'Сохранить договор').isDisabled(), true)
+      await dlg.getByLabel('Наименование этапа 1').fill('Монтаж фасадной системы')
+      await primary(page, 'Сохранить договор').click()
+      await dlg.locator('[data-result="done"]').waitFor()
+      const [saved] = await rpcCalls(page, 'gpr_contract_save')
+      assert.deepEqual([saved.p_stages[0].row_key, saved.p_stages[0].end], ['a3-gone', '2028-06-30'], 'неизменённый этап ушёл как есть')
+      await dlg.getByRole('button', { name: 'Закрыть', exact: true }).last().click()
+
+      // Выбрана строка действующей редакции — этап можно менять.
+      await page.locator('[data-gpr-contract="gc-3"]').getByRole('button', { name: 'Изменить', exact: true }).click()
+      await dlg.getByLabel('Окончание этапа 1').fill('2028-07-01')
+      await pickRow(page, 1, '05.01', 'Монтаж подсистемы')
+      assert.equal(await primary(page, 'Сохранить договор').isEnabled(), true)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('существующий договор: смена подрядчика без выбора договора — «Выберите договор из реестра», в запрос не уходит пустой contract_id', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.locator('[data-gpr-contract="gc-4"]').getByRole('button', { name: 'Изменить', exact: true }).click()
+      const dlg = contractWin(page)
+      await dlg.getByLabel('Подрядчик').selectOption({ label: 'ООО «Демо-Кровля»' })
+      assert.match(await dlg.locator('[data-problem]').innerText(), /Выберите договор из реестра/)
+      assert.equal(await primary(page, 'Сохранить договор').isDisabled(), true)
+      await dlg.getByLabel('Договор подряда из реестра').selectOption({ label: 'ДЕМО-05 от 06.12.2026' })
+      assert.match(await dlg.locator('[data-problem]').innerText(), /Файл-основание принадлежит прежнему договору: выберите основание заново/, 'файл прежнего договора новому не годится')
+      await dlg.getByLabel('Без основания').check()
+      await primary(page, 'Сохранить договор').click()
+      await dlg.locator('[data-result="done"]').waitFor()
+      const [args] = await rpcCalls(page, 'gpr_contract_save')
+      assert.equal(args.p_contract.contract_id, 'reg-new-5')
       assert.deepEqual(errors, [])
     } finally {
       await close()
