@@ -878,6 +878,31 @@
       "authenticated": [
         "select"
       ]
+    },
+    "gpr_revisions": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "gpr_revision_sheets": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "gpr_rows": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "gpr_contracts": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "gpr_stages": {
+      "authenticated": [
+        "select"
+      ]
     }
   },
   "rpc": {
@@ -1245,6 +1270,27 @@
       "authenticated"
     ],
     "kp_estimate_price_reset": [
+      "authenticated"
+    ],
+    "gpr_import": [
+      "authenticated"
+    ],
+    "gpr_revise": [
+      "authenticated"
+    ],
+    "gpr_contract_save": [
+      "authenticated"
+    ],
+    "gpr_source_set": [
+      "authenticated"
+    ],
+    "gpr_contract_delete": [
+      "authenticated"
+    ],
+    "gpr_contract_states": [
+      "authenticated"
+    ],
+    "gpr_delete": [
       "authenticated"
     ]
   }
