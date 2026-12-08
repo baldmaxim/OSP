@@ -12,6 +12,8 @@ import ObjectDocCards from '../components/ObjectDocCards'
 import { useIsPhone } from '../hooks/useMediaQuery'
 // Смета КП / ПЗ (миграция 20270215) — только во вкладке «Смета»: код, стили и библиотека Excel грузятся при её открытии.
 const KpEstimateWorkspace = lazy(() => import('../components/kpEstimate/KpEstimateWorkspace'))
+// График производства работ по ДГП (миграция 20270313, только tender.su10.ru) — только во вкладке «ГПР»: код и стили грузятся при её открытии.
+const GprWorkspace = lazy(() => import('../components/gpr/GprWorkspace'))
 import S3DocumentPreview from '../components/S3DocumentPreview'
 import WarrantyActSignModal from '../components/WarrantyActSignModal'
 import WarrantyDocSelect from '../components/WarrantyDocSelect'
@@ -47,7 +49,7 @@ const EMPTY_AREA_FORM = {
 
 // Ячейка одного файла в строке документа: имя + просмотр + скачать.
 // Вкладки карточки: ?tab= открывает нужную сразу.
-const OBJECT_TABS = ['info', 'documents', 'warranty', 'retentions', 'estimate', 'areas']
+const OBJECT_TABS = ['info', 'documents', 'warranty', 'retentions', 'estimate', 'gpr', 'areas']
 // Столбец «Действия» таблиц документов: у приложения три кнопки (＋ ✏️ 🗑️ — 3 × 28 px с отступами ячейки). При 80 px
 // (table-layout: fixed) корзина уходила за край таблицы под прокрутку рамки, и приложение к ДС нельзя было удалить
 // отдельно — только всю ДС (23.11.2026).
@@ -2019,6 +2021,9 @@ function ObjectDetailPage() {
         <button className={`tab ${activeTab === 'estimate' ? 'active' : ''}`} onClick={() => setActiveTab('estimate')}>
           Смета
         </button>
+        <button className={`tab ${activeTab === 'gpr' ? 'active' : ''}`} onClick={() => setActiveTab('gpr')}>
+          ГПР
+        </button>
         <button className={`tab ${activeTab === 'areas' ? 'active' : ''}`} onClick={() => setActiveTab('areas')}>
           Площади
         </button>
@@ -2711,6 +2716,15 @@ function ObjectDetailPage() {
                 Совместно: A — код, B — наименование, C — ед. изм., D — кол-во, E — цена, F — примечание</p>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ГПР: график производства работ по ДГП и этапы подрядчиков */}
+      {activeTab === 'gpr' && (
+        <div className="tab-content gpr-content">
+          <Suspense fallback={<p className="estimate-hint">Загрузка графика производства работ…</p>}>
+            <GprWorkspace objectId={objectId} objectName={object.name} />
+          </Suspense>
         </div>
       )}
 

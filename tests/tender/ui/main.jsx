@@ -58,7 +58,11 @@
 //             перекрывало строки — тесты реестра падали раз в неделю.
 // window.__navigate(путь) — переход между разделами без перезагрузки (данные в памяти сохраняются):
 //             так проверяется, что правка в одном разделе видна в другом (/tenders/construction ↔ /vors).
+//   gpr     — вкладка «ГПР» карточки объекта: /general/objects/obj-gpr?tab=gpr и gpr=sample | empty | missing | history (src=docx | deleted —
+//             документ с листами; список режимов и данные — gpr-stand.js).
 import './seed.js'
+// Данные вкладки «ГПР» карточки объекта — только при ?gpr=<режим> (gpr-stand.js; адрес — /general/objects/obj-gpr?tab=gpr).
+import './gpr-stand.js'
 import { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom'
