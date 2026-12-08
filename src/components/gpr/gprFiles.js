@@ -1,5 +1,6 @@
 // Вкладка «ГПР»: поиск повторов выбранного файла (service gprEdit.js читает кандидатов, gprEditModel.js сверяет и описывает).
-import { createCardDocument, fileDigest, loadCardDocuments, loadFileUseLookups, loadReferencedFiles, loadSameSizeFiles, removeFiles } from '../../services/gprEdit'
+import { gprErrorText } from '../../services/gpr'
+import { createCardDocument, fileDigest, loadCardDocuments, loadFileUseLookups, loadSameSizeFiles, removeFiles } from '../../services/gprEdit'
 import { basisDocChoices, describeFileUse, docLabel, newDocPlan, sameFileRows } from './gprEditModel'
 
 // Повторы файла среди файлов объекта и (если переданы id договоров — при праве «Договоры») файлов его договоров.
@@ -45,13 +46,13 @@ export async function ensureDocument({ objectId, kind, choice, created, slot, on
   return made.id
 }
 
-// Загруженные файлы после отказа или сбоя вызова. Определённый отказ базы (unsure = false) — записи нет, файлы убираем. Результат неизвестен (обрыв сети,
-// 5xx, тайм-аут шлюза: транзакция могла завершиться) — убираем только те файлы, на которые график не ссылается; не смогли проверить — не убираем.
-export async function releaseUploads(rows, { unsure }) {
-  if (!rows?.length) return
-  if (!unsure) { await removeFiles(rows); return }
-  try {
-    const used = await loadReferencedFiles(rows.map((r) => r.id))
-    await removeFiles(rows.filter((r) => !used.has(r.id)))
-  } catch { /* в сомнении файлы остаются */ }
+// Загруженные в окне файлы (листы, файл-основание договора) после сбоя вызова записи. Определённый отказ базы (код GP… или ответ 4xx) — записи нет, файлы убираем.
+// Результат неизвестен (обрыв сети, 5xx, тайм-аут шлюза: транзакция могла завершиться, и ссылки на файлы вот-вот появятся) — файлы НЕ удаляем вовсе, даже если
+// на них пока нет ссылок: потеря данных хуже лишнего файла. unsure — результат неизвестен.
+export async function discardUploads(rows, { unsure }) {
+  if (unsure || !rows?.length) return
+  await removeFiles(rows)
 }
+
+// Текст при неизвестном результате записи; files — в окне уже загружены файлы (они сохранены).
+export const unsureMessage = (error, { files = false } = {}) => `${gprErrorText(error)}. Ответ сервера не получен: запись могла пройти. Обновите вкладку и проверьте${files ? '; загруженные файлы сохранены' : ''}.`

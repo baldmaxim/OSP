@@ -10,7 +10,7 @@ import { gprErrorInfo, gprErrorText, isDefiniteRefusal, saveContract } from '../
 import { loadCardDocuments, loadContractChoices, loadContractFiles, uploadContractFile } from '../../services/gprEdit'
 import GprModal from './GprModal'
 import { buildStagesPayload, rowChoiceLabel, rowChoices, sheetDocChoices } from './gprEditModel'
-import { findContractDuplicates, releaseUploads } from './gprFiles'
+import { discardUploads, findContractDuplicates, unsureMessage } from './gprFiles'
 import { contractorNameOf, endOf, formatDateRu, isIsoDate, startOf } from './gprModel'
 import { canOpenContractFiles, contractStateMark, contractTitle } from './gprView'
 
@@ -155,10 +155,10 @@ export default function GprContractDialog({ objectId, rows, contracts, contractI
       onWritten?.(res)
     } catch (e) {
       const unsure = calling && !isDefiniteRefusal(e)
-      await releaseUploads(uploaded ? [uploaded] : [], { unsure })
+      await discardUploads(uploaded ? [uploaded] : [], { unsure })
       const key = gprErrorInfo(e).key
       if (unsure) {
-        setError(`${gprErrorText(e)}. Ответ сервера не получен: запись могла пройти. Вкладка перечитана — проверьте договор.`)
+        setError(unsureMessage(e, { files: Boolean(uploaded) }))
         onStale?.()
       } else if (key === 'stale_contract') {
         // row_version намеренно не обновляется: повтор записал бы поверх правки коллеги. Вкладка перечитывается, а это окно — закрыть и открыть заново.

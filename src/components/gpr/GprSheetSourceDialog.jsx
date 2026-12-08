@@ -9,7 +9,7 @@ import { loadCardDocuments, loadContractChoices, uploadSheetFiles } from '../../
 import GprDocPicker, { initialSheetChoice, useChoice } from './GprDocPicker'
 import GprModal from './GprModal'
 import { pickerProblem, sheetSourceFields } from './gprEditModel'
-import { ensureDocument, releaseUploads } from './gprFiles'
+import { discardUploads, ensureDocument, unsureMessage } from './gprFiles'
 
 const pageOfName = (name) => (/(\d{1,6})(?!.*\d)/.exec(String(name || '')) || [])[1] || ''
 
@@ -85,9 +85,9 @@ export default function GprSheetSourceDialog({ objectId, active, rows, revisions
       onWritten?.(res)
     } catch (e) {
       const unsure = calling && !isDefiniteRefusal(e)
-      await releaseUploads(uploaded, { unsure })
+      await discardUploads(uploaded, { unsure })
       if (unsure) {
-        setError(`${gprErrorText(e)}. Ответ сервера не получен: запись могла пройти. Вкладка перечитана — проверьте график.`)
+        setError(unsureMessage(e, { files: uploaded.length > 0 }))
         onWritten?.()
       } else {
         setError(`${gprErrorText(e)}${docId && docId === created.current.source?.id ? '. Документ добавлен в «Документы», источник листов не изменён.' : ''}`)

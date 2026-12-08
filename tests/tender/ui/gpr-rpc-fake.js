@@ -354,12 +354,19 @@ export function installGprRpc({ object, isAdmin }) {
     }))
   }
 
-  // window.__gprGatewayTimeout = true — запись выполнена, а ответ — 504 шлюза (результат клиенту неизвестен); срабатывает один раз.
+  // window.__gprGatewayTimeout = true — запись выполнена, а ответ — 504 шлюза (результат клиенту неизвестен); 'unwritten' — ответ 504, а записи не было
+  // (запрос не дошёл). Срабатывает один раз.
   const lost = (fn) => (a) => {
-    const res = fn(a)
-    if (window.__gprGatewayTimeout && !res.error) {
+    const mode = window.__gprGatewayTimeout
+    const timeout = { data: null, error: { code: '', message: 'Gateway Timeout' }, status: 504 }
+    if (mode === 'unwritten') {
       window.__gprGatewayTimeout = false
-      return { data: null, error: { code: '', message: 'Gateway Timeout' }, status: 504 }
+      return timeout
+    }
+    const res = fn(a)
+    if (mode && !res.error) {
+      window.__gprGatewayTimeout = false
+      return timeout
     }
     return res
   }

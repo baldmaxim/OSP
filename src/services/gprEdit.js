@@ -114,18 +114,6 @@ export async function uploadSheetFiles({ objectId, sheets, onProgress = null }) 
 // Убрать загруженные файлы (отказ функции графика после загрузки листов): ошибки удаления не мешают.
 export const removeFiles = (rows) => Promise.allSettled((rows || []).map((r) => deleteDocument(r)))
 
-// На какие из файлов есть ссылки графика: листы редакций и файл-основание договора. → Set id. Не смогли прочитать — исключение (вызывающий в сомнении не удаляет).
-export async function loadReferencedFiles(fileIds) {
-  const used = new Set()
-  for (const part of chunkList([...new Set(fileIds)])) {
-    const sheets = check(await db.from('gpr_revision_sheets').select('s3_document_id').in('s3_document_id', part))
-    const bases = check(await db.from('gpr_contracts').select('basis_s3_document_id').in('basis_s3_document_id', part))
-    for (const r of sheets || []) used.add(r.s3_document_id)
-    for (const r of bases || []) used.add(r.basis_s3_document_id)
-  }
-  return used
-}
-
 // ———— Договоры реестра ————
 
 // Договоры этого объекта для выбора: только подряда (record_type = 'dp'), не удалённые; с названиями подрядчиков.

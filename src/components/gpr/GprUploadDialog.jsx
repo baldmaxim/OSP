@@ -18,7 +18,7 @@ import { buildPMap, matchRevision } from './gprModel'
 import { buildSourcePayload, checkAgainstObject, summarizeParsed, toRowsPayload } from './gprImport'
 import { readGraphFile } from './gprRead'
 import { basisDocChoices, contractNumbersOf, flatStages, pickerProblem, sheetSourceFields, stagesSeenOf } from './gprEditModel'
-import { ensureDocument, releaseUploads } from './gprFiles'
+import { discardUploads, ensureDocument, unsureMessage } from './gprFiles'
 
 const STEP_TITLE = { file: 'Файл графика', sheets: 'Документ с листами', basis: 'Основание: ДС', match: 'Сопоставление строк', done: 'Результат' }
 
@@ -149,7 +149,7 @@ export default function GprUploadDialog({ objectId, objectName, active, rows, on
 
   // Запись графика: документ-основание (ДС) и документ с листами при необходимости создаются тут же, перед вызовом функции.
   // Загруженные листы после определённого отказа базы убираются; если результат вызова неизвестен (обрыв сети, 5xx, тайм-аут шлюза), запись могла пройти:
-  // вкладка перечитывается, а файлы, на которые график уже ссылается, остаются.
+  // вкладка перечитывается, а файлы остаются (в том числе без ссылок: потеря данных хуже лишнего файла).
   const write = async (withBasis) => {
     let uploaded = []
     let calling = false
@@ -184,9 +184,9 @@ export default function GprUploadDialog({ objectId, objectName, active, rows, on
       onWritten?.(res)
     } catch (e) {
       const unsure = calling && !isDefiniteRefusal(e)
-      await releaseUploads(uploaded, { unsure })
+      await discardUploads(uploaded, { unsure })
       if (unsure) {
-        setError(`${gprErrorText(e)}. Ответ сервера не получен: запись могла пройти. Вкладка перечитана — проверьте график.`)
+        setError(unsureMessage(e, { files: uploaded.length > 0 }))
         onWritten?.()
         return
       }

@@ -1205,11 +1205,12 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     }
   })
 
-  it('результат записи неизвестен (ответ 504 после записи): листы остаются, вкладка перечитана и показывает записанную редакцию; при определённом отказе загруженные листы убираются', async () => {
+  it('результат записи неизвестен (504): загруженные файлы не удаляются никогда — ни когда запись прошла, ни когда не дошла; при определённом отказе базы листы убираются', async () => {
     const { page, errors, close } = await open({ query: 'gpr=empty', state: 'empty' })
     try {
       const sheetFiles = async () => (await dbRows(page, 's3_documents')).filter((f) => f.doc_category === 'gpr_sheet')
       const base = (await sheetFiles()).length
+      const unsure = 'Gateway Timeout. Ответ сервера не получен: запись могла пройти. Обновите вкладку и проверьте; загруженные файлы сохранены.'
       await page.getByRole('button', { name: 'Добавить график ДГП' }).click()
       await fileInput(page).setInputFiles(htmlFile('график.html', protoHtml()))
       await page.locator('[data-summary]').waitFor()
@@ -1220,15 +1221,26 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
       await page.locator('[data-error]').waitFor()
       assert.equal(await page.locator('[data-error]').innerText(), 'График изменён другим сотрудником — обновите вкладку')
       assert.equal((await sheetFiles()).length, base, 'после определённого отказа листы убраны')
-      // Запись прошла, а ответ потерян: файлы нельзя трогать — на них ссылаются листы редакции.
-      await page.evaluate(() => { window.__gprGatewayTimeout = true })
+      // 504, а записи не было: график не появился, но листы остаются — убирать их по «нет ссылок» нельзя, это могло быть опозданием транзакции.
+      await page.evaluate(() => { window.__gprGatewayTimeout = 'unwritten' })
       await nextStep(page, 'Загрузить график')
       await page.waitForFunction(() => document.querySelector('[data-error]')?.textContent.includes('Gateway Timeout'))
-      assert.match(await page.locator('[data-error]').innerText(), /Gateway Timeout\. Ответ сервера не получен: запись могла пройти\. Вкладка перечитана — проверьте график\./)
+      assert.equal(await page.locator('[data-error]').innerText(), unsure)
+      assert.equal((await sheetFiles()).length, base + 2, 'листы остались, хотя ссылок на них нет')
+      assert.equal((await dbRows(page, 'gpr_revisions')).length, 0)
+      assert.equal((await dbRows(page, 'gpr_revision_sheets')).length, 0)
+      assert.equal(await page.locator('.gpr-root').getAttribute('data-gpr-state'), 'empty', 'на вкладке графика нет')
+      // Повтор: листы те же (sha256) — берутся уже загруженные; запись прошла, а ответ снова потерян.
+      await page.waitForFunction(() => window.__fakeDb.s3_documents.filter((f) => f.doc_category === 'gpr_sheet' && !f.sha256).length === 0)
+      await page.evaluate(() => { window.__gprGatewayTimeout = true })
+      await nextStep(page, 'Загрузить график')
+      await page.waitForFunction(() => window.__fakeDb.gpr_revisions.length === 1 && document.querySelector('[data-error]')?.textContent.includes('Gateway Timeout'))
+      assert.match(await page.locator('[data-error]').innerText(), /Gateway Timeout\. Ответ сервера не получен: запись могла пройти\. Обновите вкладку и проверьте\./)
       const written = await dbRows(page, 'gpr_revision_sheets')
       assert.equal(written.length, 2)
-      assert.equal((await sheetFiles()).length, base + 2, 'листы остались')
-      assert.deepEqual(new Set((await sheetFiles()).map((f) => f.id)).has(written[0].s3_document_id), true)
+      assert.equal((await sheetFiles()).length, base + 2, 'файлов не прибавилось и не убыло')
+      const ids = new Set((await sheetFiles()).map((f) => f.id))
+      assert.ok(written.every((w) => ids.has(w.s3_document_id)), 'листы редакции ссылаются на сохранившиеся файлы')
       await page.locator('.gpr-modal').getByRole('button', { name: 'Отмена' }).click()
       await page.locator('.gpr-root[data-gpr-state="ready"]').waitFor()
       assert.equal(await page.locator('.gpr-root').getAttribute('data-revision'), '1', 'вкладка показывает записанную редакцию')
@@ -1238,9 +1250,10 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
       await close()
     }
 
-    // Файл-основание договора: запись прошла, ответ потерян — файл остаётся, договор виден.
+    // Файл-основание договора: ответ потерян, записи не было — файл остаётся; повтор, запись прошла — оба файла остаются, договор виден.
     const contract = await open({ query: 'gpr=sample&contracts=0' })
     try {
+      const contractFiles = async () => (await dbRows(contract.page, 's3_documents')).filter((f) => f.file_name === 'Договор ДЕМО-05.pdf')
       await editBar(contract.page).getByRole('button', { name: 'Добавить договор подряда' }).click()
       const dlg = contractWin(contract.page)
       await dlg.getByLabel('Подрядчик').selectOption({ label: 'ООО «Демо-Кровля»' })
@@ -1248,15 +1261,19 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
       await dlg.getByLabel('Приложить новый файл').check()
       await dlg.getByLabel('Новый файл договора').setInputFiles(pdfFile('Договор ДЕМО-05.pdf', 'ctr5'))
       await contract.page.waitForFunction(() => !document.querySelector('.gpr-contract-dialog [data-dup]'))
-      await contract.page.evaluate(() => { window.__gprGatewayTimeout = true })
+      await contract.page.evaluate(() => { window.__gprGatewayTimeout = 'unwritten' })
       await primary(contract.page, 'Сохранить договор').click()
       await dlg.locator('[data-error]').waitFor()
-      assert.match(await dlg.locator('[data-error]').innerText(), /Ответ сервера не получен/)
-      const file = (await dbRows(contract.page, 's3_documents')).find((f) => f.file_name === 'Договор ДЕМО-05.pdf')
-      assert.ok(file, 'файл договора остался')
+      assert.equal(await dlg.locator('[data-error]').innerText(), 'Gateway Timeout. Ответ сервера не получен: запись могла пройти. Обновите вкладку и проверьте; загруженные файлы сохранены.')
+      assert.equal((await contractFiles()).length, 1, 'файл договора остался, хотя договор не записан')
+      assert.equal((await dbRows(contract.page, 'gpr_contracts')).length, 0)
+      await contract.page.evaluate(() => { window.__gprGatewayTimeout = true })
+      await primary(contract.page, 'Сохранить договор').click()
+      await contract.page.waitForFunction(() => window.__fakeDb.gpr_contracts.length === 1)
+      assert.equal((await contractFiles()).length, 2, 'оба загруженных файла остались')
       const saved = (await dbRows(contract.page, 'gpr_contracts')).find((c) => c.contract_id === 'reg-new-5')
-      assert.equal(saved.basis_s3_document_id, file.id)
-      assert.equal(await contract.page.locator('[data-gpr-contract]').count(), 1, 'вкладка перечитана: договор виден')
+      assert.ok((await contractFiles()).some((f) => f.id === saved.basis_s3_document_id))
+      await contract.page.locator('[data-gpr-contract]').waitFor()
       assert.deepEqual(contract.errors, [])
     } finally {
       await contract.close()

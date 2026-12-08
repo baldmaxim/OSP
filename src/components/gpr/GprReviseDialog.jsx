@@ -8,7 +8,7 @@ import { useRole } from '../../contexts/RoleContext'
 import GprDocPicker, { initialBasisChoice, useChoice } from './GprDocPicker'
 import GprModal from './GprModal'
 import { basisDocChoices, pickerProblem, revisePayload, rowChoiceLabel, rowChoices } from './gprEditModel'
-import { ensureDocument } from './gprFiles'
+import { ensureDocument, unsureMessage } from './gprFiles'
 import { formatDateRu, endOf, startOf } from './gprModel'
 
 export default function GprReviseDialog({ objectId, active, rows, onClose, onWritten, onDocumentsChanged }) {
@@ -76,7 +76,7 @@ export default function GprReviseDialog({ objectId, active, rows, onClose, onWri
       onWritten?.(res)
     } catch (e) {
       if (calling && !isDefiniteRefusal(e)) {
-        setError(`${gprErrorText(e)}. Ответ сервера не получен: запись могла пройти. Вкладка перечитана — проверьте график.`)
+        setError(unsureMessage(e))
         onWritten?.()
       } else {
         setError(`${gprErrorText(e)}${id && id === created.current.basis?.id ? '. ДС добавлен в «Документы», график не изменён.' : ''}`)
