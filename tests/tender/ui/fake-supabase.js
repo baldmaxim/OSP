@@ -11,8 +11,8 @@
 // что пишется (уникальность по вычисляемому ключу, как индекс базы).
 // ?maxRows=N — потолок строк на ответ, как PGRST_DB_MAX_ROWS у PostgREST (у Supabase и шлюза — 1000): выборка без
 // страниц получает первые N строк, count — по-прежнему все.
-// window.__fakeMissingColumns[таблица] — колонок ещё нет (миграция не применена): выборка, где они названы,
-// отвечает 42703, как PostgREST.
+// window.__fakeMissingColumns[таблица] — колонок ещё нет (миграция не применена): выборка, где они названы (в списке полей
+// или в условии), отвечает 42703, как PostgREST.
 // window.__fakeMissingEmbeds[таблица] — связей ещё нет (встраивание alias:таблица!колонка(*)): выборка, где колонка
 // названа, отвечает PGRST200, как PostgREST.
 // window.__fakeUnique[таблица] — колонки уникального ключа: вставка дубля отвечает 23505, как база.
@@ -260,7 +260,8 @@ async function run(q) {
   if (fakeError) return { data: null, count: null, error: fakeError }
   const missing = q.op === 'select' && window.__fakeMissingColumns?.[q.table]
   if (missing) {
-    const asked = String(q.cols || '*').split(',').map((c) => c.trim())
+    // Колонка названа в списке полей или в условии (.eq/.is/.in): у базы без неё отвечает 42703 и то, и другое.
+    const asked = [...String(q.cols || '*').split(',').map((c) => c.trim()), ...q.filters.map((f) => f.col)]
     const absent = missing.find((c) => asked.includes(c))
     if (absent) {
       // Запрос не дошёл до строк: так страница узнаёт, что миграции нет, — в счётчиках загрузок он помечен.

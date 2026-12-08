@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import * as XLSX from 'xlsx'
 import { db } from '../api'
@@ -6,38 +6,28 @@ import { fetchAllRowsParallel } from '../utils/fetchAllRows'
 import { getColumnPreviews } from '../utils/parseProposalExcel'
 import { normName, supplyKey, rateUnitPrice } from '../utils/supplyRateHelpers'
 import { isWorkItem, aggregateEstimate } from '../utils/vorMaterials'
+import { fmtMoney, concatCombinedEstimate, getHeaderKeys } from '../utils/tenderEstimateView'
 import { reorderSiblings } from '../utils/appendixTree'
 import { sanitizeUserText, sanitizeDeep } from '../utils/text'
 import { describeSupabaseError, isAuthError, SESSION_EXPIRED_MESSAGE } from '../utils/supabaseError'
-import { STAFF_TABS, toTenderView, tabSummaries, phaseSummaryText, tenderWinners } from '../utils/tenderScreenModel'
+import { STAFF_TABS, toTenderView, tabSummaries, phaseSummaryText, docSectionCounts } from '../utils/tenderScreenModel'
 import { useRole } from '../contexts/RoleContext'
 import useBodyClass from '../hooks/useBodyClass'
-import TenderCounterpartyFiles from '../components/TenderCounterpartyFiles'
-import ParticipantStatusSelect from '../components/ParticipantStatusSelect'
-import ParticipantContacts from '../components/ParticipantContacts'
-import ParticipantsCollapseToggle, { useParticipantsCollapsed } from '../components/ParticipantsCollapseToggle'
 import '../components/ParticipantsTable.css'
-import TenderFilesZipButton from '../components/TenderFilesZipButton'
-import TenderProposalsCompare from '../components/TenderProposalsCompare'
 import VorDocsModal from '../components/VorDocsModal'
-import VirtualTableBody from '../components/VirtualTableBody'
-import { IconTrophy, IconPencil, IconHistory } from '../components/icons/ActionIcons'
-import BlacklistMark from '../components/BlacklistMark'
+import { IconPencil, IconHistory } from '../components/icons/ActionIcons'
 import { TenderRestartHeaderMark } from '../components/TenderRestartMark'
 import AccessDenied from '../components/AccessDenied'
 import FilterDropdown from '../components/FilterDropdown'
-import TenderDocumentsTab from '../components/TenderDocumentsTab'
-import TenderRdCodesTab from '../components/TenderRdCodesTab'
-import TenderVorRdPanel from '../components/TenderVorRdPanel'
-import PersonName from '../components/PersonName'
-import TenderFacts from '../components/tender-screen/TenderFacts'
 import TenderScreen from '../components/tender-screen/TenderScreen'
 import useTenderTabParam from '../components/tender-screen/useTenderTabParam'
 import TenderHistoryDialog from '../components/tender-screen/staff/TenderHistoryDialog'
-import { countVorRdDocsByCategory } from '../services/tenderVorRd'
+import TenderPackageSection from '../components/tender-screen/staff/TenderPackageSection'
+import TenderAnalysisSection, { TenderMaterialsPane } from '../components/tender-screen/staff/TenderAnalysisSection'
+import TenderProposalsSection from '../components/tender-screen/staff/TenderProposalsSection'
+import TenderParticipantsSection from '../components/tender-screen/staff/TenderParticipantsSection'
+import { countVorRdDocsByCategory, RD_CATEGORY, VOR_STATEMENT_CATEGORY, LEGACY_VOR_CATEGORY } from '../services/tenderVorRd'
 import { fetchTenderDocsBrief } from '../services/tenderDocs'
-import TenderFinalDocBlock from '../components/TenderFinalDocBlock'
-import SupplyPricingPanel from '../components/supply/SupplyPricingPanel'
 // Порядок CSS важен: базовые стили таблиц (Tenders.css) → карточка (TenderDetail.css) → экран тендера (TenderScreen.css,
 // перебивает прежние правила шапки и вкладок) → шрифт и рабочий слой (workUi.css — последним).
 // Базовые стили таблиц (.data-table: ширина 100 %, шапка, выравнивание) — из реестра тендеров. Без этого
@@ -50,10 +40,6 @@ import '../components/tender-screen/TenderScreen.css'
 import '../styles/fonts.css'
 import '../styles/workUi.css'
 
-// task 410: с какого числа видимых строк включаем виртуализацию <tbody>.
-// Ниже порога — обычный рендер (поведение 1:1 как раньше, нулевой риск для мелких ВОР).
-const VIRTUALIZE_FROM = 150
-
 // Подписи статусов участника тендера — для истории и отчёта «Работа инженеров»
 // (в выпадающем списке те же значения).
 const PARTICIPANT_STATUS_LABEL = {
@@ -61,29 +47,6 @@ const PARTICIPANT_STATUS_LABEL = {
   accepted_for_work: 'Принято в работу',
   proposal_provided: 'КП предоставлено',
   declined: 'Отказ',
-}
-
-// task 261: числа выводим с округлением до сотых
-// Форматтер создаётся один раз: конструктор Intl.NumberFormat дорогой, а вызывается
-// на каждую числовую ячейку большой таблицы.
-const NUM_FMT = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
-const fmtNum = (v) => (v === null || v === undefined || v === '')
-  ? '—'
-  : NUM_FMT.format(v)
-
-// task 398: суммы стоимости материалов от снабжения — «1 234,50 ₽», пусто → «—»
-const MONEY_FMT = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const fmtMoney = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)))
-  ? '—'
-  : MONEY_FMT.format(Number(v)) + ' ₽'
-
-// Момент загрузки КП на сайт — «дд.мм.гггг, чч:мм».
-const formatKpUploadedAt = (iso) => {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return d.toLocaleDateString('ru-RU') + ', ' +
-    d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
 }
 
 // task 406/407/408: normName и supplyKey вынесены в ../utils/supplyRateHelpers
@@ -117,40 +80,6 @@ const loadSupplyColumnMap = () => {
   }
 }
 
-// task 260: КОД «Р»/«Р-» → работы, «мат.»/иное → материалы — isWorkItem в utils/vorMaterials.
-
-const sectionKey = (it, idx) => (it.id != null ? `id:${it.id}` : `idx:${idx}`)
-
-// task 349 + 350: «Объединённый ВОР» в исходном виде — конкатенация документов
-// друг за другом со специальными разделителями-заголовками между ними.
-// Каждый разделитель сворачивается + позволяет перейти к отдельной вкладке доку.
-// AggregateTable (Материалы/Работы) разделители игнорирует (_isDocDivider).
-function concatCombinedEstimate(items) {
-  if (!items || items.length === 0) return items
-  const groups = new Map()
-  for (const it of items) {
-    const name = it.estimate_name || 'Основная смета'
-    if (!groups.has(name)) groups.set(name, [])
-    groups.get(name).push(it)
-  }
-  const sortedNames = [...groups.keys()].sort((a, b) => a.localeCompare(b, 'ru'))
-  const out = []
-  for (const name of sortedNames) {
-    out.push({
-      _isDocDivider: true,
-      _docName: name,
-      _docCount: groups.get(name).length,
-      id: `__doc-divider:${name}`,
-      cost_name: name,
-      is_section: false,
-      outline_level: 0,
-    })
-    for (const it of groups.get(name)) out.push(it)
-  }
-  return out
-}
-const docDividerKey = (name) => `__doc:${name}`
-
 // task 345 + 346: сопоставление столбцов Excel — как в «Анализ ВОР/КП».
 // Объёмы только раздельные: workVolume + materialVolume. Общий объём не нужен.
 const VOR_COLUMN_FIELDS = [
@@ -175,365 +104,6 @@ function numberDepth(s) {
   return m[1].split(/[.\-)]/).filter(Boolean).length
 }
 
-// task 262/265: эффективный уровень строки.
-// 1) если есть outline_level из Excel — берём его;
-// 2) иначе уровень мог быть посчитан при импорте и сохранён в cost_type
-//    (чтобы группировка работала БЕЗ доп. миграции);
-// 3) иначе эвристика (раздел=0, позиция=1).
-function rowLevel(it) {
-  if (Number.isFinite(it.outline_level) && it.outline_level > 0) return it.outline_level
-  const ct = parseInt(it.cost_type, 10)
-  if (Number.isFinite(ct)) return ct
-  return it.is_section ? 0 : 1
-}
-
-function makeLevelOf(items) {
-  const maxLvl = items.reduce((m, x) => Math.max(m, rowLevel(x)), 0)
-  if (maxLvl > 0) return rowLevel
-  return (it) => (it.is_section ? 0 : 1)
-}
-
-// Ключи всех «свёртываемых» строк-заголовков (у кого есть вложенные строки глубже)
-function getHeaderKeys(items) {
-  const lvlOf = makeLevelOf(items)
-  const keys = []
-  for (let i = 0; i < items.length; i++) {
-    const next = items[i + 1]
-    if (next && lvlOf(next) > lvlOf(items[i])) keys.push(sectionKey(items[i], i))
-  }
-  return keys
-}
-
-// task 260/262: смета с многоуровневой группировкой/сворачиванием (как в Excel)
-// task 348/351: дерево документов ВОР — «Объединённый» + дочерние ВОРы.
-// Переиспользуется во вкладках «ВОР» и «Расценки снабжения».
-const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, selected, onSelect }) {
-  // Счётчики позиций одним проходом (раньше — отдельный filter по всем позициям на каждый ВОР).
-  const countByDoc = useMemo(() => {
-    const m = new Map()
-    for (const it of estimateItems) {
-      const name = it.estimate_name || 'Основная смета'
-      m.set(name, (m.get(name) || 0) + 1)
-    }
-    return m
-  }, [estimateItems])
-  if (!docNames || docNames.length === 0) return null
-  return (
-    <div className="estimate-doc-tabs" role="tablist" aria-label="Документы ВОР">
-      <button
-        type="button"
-        role="tab"
-        aria-selected={selected === 'all'}
-        className={`estimate-doc-tab estimate-doc-tab-parent ${selected === 'all' ? 'active' : ''}`}
-        onClick={() => onSelect('all')}
-        title="Объединённый ВОР — все документы вместе"
-      >
-        <span className="estimate-doc-tab-parent-icon" aria-hidden>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 7h18" />
-            <path d="M3 12h18" />
-            <path d="M3 17h18" />
-          </svg>
-        </span>
-        <span className="estimate-doc-tab-label">Объединённый ВОР</span>
-        <span className="estimate-doc-tab-count">{estimateItems.length}</span>
-        <span className="estimate-doc-tab-parent-hint">
-          состоит из {docNames.length}{' '}
-          {docNames.length === 1 ? 'документа' : 'документов'}
-        </span>
-      </button>
-      <div className="estimate-doc-tabs-children">
-        {docNames.map((name, i) => {
-          const count = countByDoc.get(name) || 0
-          const isLast = i === docNames.length - 1
-          return (
-            <button
-              key={name}
-              type="button"
-              role="tab"
-              aria-selected={selected === name}
-              className={`estimate-doc-tab estimate-doc-tab-child ${selected === name ? 'active' : ''} ${isLast ? 'is-last' : ''}`}
-              onClick={() => onSelect(name)}
-              title={`Открыть ВОР «${name}»`}
-            >
-              <span className="estimate-doc-tab-branch" aria-hidden />
-              <span className="estimate-doc-tab-label">{name}</span>
-              <span className="estimate-doc-tab-count">{count}</span>
-            </button>
-          )
-        })}
-      </div>
-    </div>
-  )
-})
-
-const EstimateTable = memo(function EstimateTable({ items, collapsedSections, onToggleSection, onSwitchToDoc, supplyCosts, showSupply = false, hideWorkVolume = false }) {
-  const scrollRef = useRef(null)
-  const sc = supplyCosts || { leaf: [], unitPrice: [], sectionTotals: new Map(), docTotals: new Map(), grand: 0 }
-  // colSpan «средних» колонок (КОД…Объём материалов) для строк-разделов/разделителей.
-  const midSpan = hideWorkVolume ? 4 : 5
-  const lvlOf = makeLevelOf(items)
-  const collapseStack = [] // активные свёрнутые заголовки: их уровни
-  // Фабрики строк, а не готовые <tr>: при виртуализации элементы создаются только
-  // для окна вокруг вьюпорта (на больших ВОР — десятки строк вместо тысяч).
-  const rendered = []
-  // task 347: иерархическая нумерация — работы 1, 2, 3…; материалы под ними
-  // 1.1, 1.2, 1.3… Разделы/подразделы не считаются. Счётчики инкрементятся
-  // в порядке обхода (для всех элементов, видимых или скрытых под свёрнутой
-  // секцией) — чтобы нумерация была стабильна при сворачивании.
-  let workCount = 0
-  let matCount = 0
-  // task 350: видимость разделителя документа (если он свёрнут — все items
-  // ВОРа до следующего разделителя пропускаются при рендере).
-  let docHidden = false
-  let docHiddenKey = null
-  for (let idx = 0; idx < items.length; idx++) {
-    const it = items[idx]
-
-    // task 350: разделитель документа — особая строка, не участвует в section-логике.
-    if (it._isDocDivider) {
-      // Сброс счётчиков для каждого документа — в исходном виде нумерация
-      // должна начинаться с 1 в каждом ВОРе.
-      workCount = 0
-      matCount = 0
-      const dkey = docDividerKey(it._docName)
-      docHidden = collapsedSections.has(dkey)
-      docHiddenKey = it._docName
-      const isDocHidden = docHidden
-      rendered.push(() => (
-        <tr key={`doc:${it._docName}`} className={`estimate-doc-divider-row${isDocHidden ? ' is-collapsed' : ''}`}>
-          <td className="estimate-num">
-            <button
-              type="button"
-              className="estimate-group-toggle estimate-doc-toggle"
-              onClick={() => onToggleSection(dkey)}
-              title={isDocHidden ? 'Развернуть документ' : 'Свернуть документ'}
-              aria-expanded={!isDocHidden}
-            >
-              {isDocHidden ? '▶' : '▼'}
-            </button>
-          </td>
-          <td colSpan={midSpan}>
-            <div className="estimate-doc-divider-content">
-              <span className="estimate-doc-divider-eyebrow">ВОР</span>
-              <span className="estimate-doc-divider-name">{it._docName}</span>
-              <span className="estimate-doc-divider-count">{it._docCount} позиций</span>
-              {onSwitchToDoc && (
-                <button
-                  type="button"
-                  className="estimate-doc-divider-link"
-                  onClick={() => onSwitchToDoc(it._docName)}
-                  title={`Открыть «${it._docName}» отдельно`}
-                >Открыть отдельно →</button>
-              )}
-            </div>
-          </td>
-          {showSupply && (
-            <>
-              <td className="estimate-num-cell estimate-supply-total" />
-              <td className="estimate-num-cell estimate-supply-total">
-                {sc.docTotals.get(it._docName) > 0 ? fmtMoney(sc.docTotals.get(it._docName)) : ''}
-              </td>
-            </>
-          )}
-        </tr>
-      ))
-      // Любые активные section-collapse сбрасываем на границе документа.
-      collapseStack.length = 0
-      continue
-    }
-
-    // Если активный документ свёрнут — пропускаем его items.
-    if (docHidden) continue
-
-    const L = lvlOf(it)
-    while (collapseStack.length && L <= collapseStack[collapseStack.length - 1]) collapseStack.pop()
-    const hidden = collapseStack.length > 0
-    const next = items[idx + 1]
-    // Игнорируем доку-разделитель при поиске следующего «уровня».
-    const isHeader = !!next && !next._isDocDivider && lvlOf(next) > L
-    const key = sectionKey(it, idx)
-    const collapsed = collapsedSections.has(key)
-    // task 428: «пустая» строка ВОР (без наименования) — всегда обычная строка,
-    // никогда не секция/заголовок (иначе следующий более глубокий item сделал бы её
-    // сворачиваемым заголовком с пустым названием).
-    const isEmptyItem = !it.is_section && !String(it.cost_name || '').trim()
-    const isSectionLike = !isEmptyItem && (it.is_section || isHeader)
-
-    // Считаем номер заранее — даже для скрытых, чтобы порядок не «прыгал».
-    let displayNum = ''
-    if (!isSectionLike) {
-      if (isWorkItem(it)) {
-        workCount++
-        matCount = 0
-        displayNum = String(workCount)
-      } else {
-        matCount++
-        displayNum = workCount > 0 ? `${workCount}.${matCount}` : String(matCount)
-      }
-    }
-
-    if (!hidden) {
-      const indent = { paddingLeft: `${0.625 + L * 1.1}rem` }
-      if (isSectionLike) {
-        rendered.push(() => (
-          <tr key={it.id || idx} className="estimate-section-row">
-            <td className="estimate-num">
-              {isHeader && (
-                <button
-                  type="button"
-                  className="estimate-group-toggle"
-                  onClick={() => onToggleSection(key)}
-                  title={collapsed ? 'Развернуть' : 'Свернуть'}
-                  aria-expanded={!collapsed}
-                >
-                  {collapsed ? '+' : '−'}
-                </button>
-              )}
-            </td>
-            <td colSpan={midSpan} style={indent}>{it.cost_name}</td>
-            {showSupply && (
-              <>
-                <td className="estimate-num-cell estimate-supply-total" />
-                <td className="estimate-num-cell estimate-supply-total">
-                  {sc.sectionTotals.get(key) > 0 ? fmtMoney(sc.sectionTotals.get(key)) : ''}
-                </td>
-              </>
-            )}
-          </tr>
-        ))
-      } else {
-        // task 408/409: материал без ЦЕНЫ ЗА ЕД. от снабжения = нерасценён → жёлтая подсветка.
-        // Опираемся на unitPrice (а не на итог): итог может быть null из-за отсутствия
-        // объёма ВОР, хотя цена снабжения есть — это не «нерасценено».
-        const supplyMissing = showSupply && !isWorkItem(it) && sc.unitPrice[idx] == null
-        // task 428: строка без наименования — сохранённая «пустая» строка ВОР.
-        const isEmptyRow = isEmptyItem
-        const rowClass = isEmptyRow ? 'estimate-empty-row' : (supplyMissing ? 'supply-row-missing' : undefined)
-        rendered.push(() => (
-          <tr key={it.id || idx} className={rowClass}>
-            <td className="estimate-num">{displayNum}</td>
-            <td>{it.code || '—'}</td>
-            <td style={indent}>
-              {isEmptyRow ? <span className="estimate-empty-label">(пустая строка)</span> : it.cost_name}
-            </td>
-            <td>{it.unit || '—'}</td>
-            {!hideWorkVolume && <td className="estimate-num-cell">{fmtNum(it.work_volume)}</td>}
-            <td className="estimate-num-cell">{fmtNum(it.material_consumption)}</td>
-            {showSupply && (
-              <>
-                <td className={`estimate-num-cell estimate-supply-cell${supplyMissing && !isEmptyRow ? ' supply-price-missing' : ''}`}>
-                  {fmtMoney(sc.unitPrice[idx])}
-                </td>
-                <td className={`estimate-num-cell estimate-supply-cell estimate-supply-total-cell${supplyMissing && !isEmptyRow ? ' supply-price-missing' : ''}`}>
-                  {fmtMoney(sc.leaf[idx])}
-                </td>
-              </>
-            )}
-          </tr>
-        ))
-      }
-    }
-    if (isHeader && collapsed && !hidden) collapseStack.push(L)
-  }
-  // suppress unused warning
-  void docHiddenKey
-  // task 410: при большом числе видимых строк виртуализируем <tbody> (в DOM — окно,
-  // а не тысячи <tr>). Логика построения строк выше не меняется — окном управляет
-  // только VirtualTableBody. Число колонок нужно для colSpan строк-спейсеров.
-  const totalCols = 5 + (hideWorkVolume ? 0 : 1) + (showSupply ? 2 : 0)
-  const virtualize = rendered.length > VIRTUALIZE_FROM
-  return (
-    <div ref={scrollRef} className={`table-container${virtualize ? ' table-virtual' : ''}`}>
-      <table className="data-table estimate-table">
-        <thead>
-          <tr>
-            <th style={{ width: '64px' }}>№</th>
-            <th style={{ width: '110px' }}>КОД</th>
-            <th>Наименование затрат</th>
-            <th style={{ width: '90px' }}>Ед. изм.</th>
-            {!hideWorkVolume && <th style={{ width: '130px' }}>Объём работ</th>}
-            <th style={{ width: '130px' }}>Объём материалов</th>
-            {showSupply && <th style={{ width: '150px' }}>Цена за ед. от снабжения</th>}
-            {showSupply && <th style={{ width: '150px' }}>Итого от снабжения</th>}
-          </tr>
-        </thead>
-        {virtualize
-          ? <VirtualTableBody rowCount={rendered.length} renderRow={(i) => rendered[i]()} colSpan={totalCols} scrollRef={scrollRef} rowHeight={48} />
-          : <tbody>{rendered.map((row) => row())}</tbody>}
-        {showSupply && sc.grand > 0 && (
-          <tfoot>
-            <tr className="estimate-total-row">
-              <td colSpan={hideWorkVolume ? 5 : 6}>Итого от снабжения</td>
-              <td className="estimate-num-cell estimate-supply-total" />
-              <td className="estimate-num-cell estimate-supply-total">{fmtMoney(sc.grand)}</td>
-            </tr>
-          </tfoot>
-        )}
-      </table>
-    </div>
-  )
-})
-
-// task 260: подвкладки «Материалы»/«Работы» — суммирование объёмов по наименованию
-// task 398: для «Материалы» добавляем колонку стоимости от снабжения (Σ объём×цена).
-function AggregateTable({ items, type, ratesMap }) {
-  const withSupply = type === 'materials' && !!ratesMap
-  // task 350: разделители документов в агрегации не участвуют (utils/vorMaterials).
-  const rows = aggregateEstimate(items, type, ratesMap)
-  const grandTotal = rows.reduce((s, r) => s + r.total, 0)
-  const grandCount = rows.reduce((s, r) => s + r.count, 0)
-  const grandSupply = rows.reduce((s, r) => s + (r.supplyCost || 0), 0)
-  if (rows.length === 0) {
-    return (
-      <div className="empty-state">
-        <p>{type === 'works' ? 'Позиций по работам не найдено' : 'Позиций по материалам не найдено'}</p>
-        <p className="hint">Тип определяется столбцом КОД: «Р»/«Р-» — работы, остальное — материалы.</p>
-      </div>
-    )
-  }
-  return (
-    <div className="table-container">
-      <table className="data-table estimate-table">
-        <thead>
-          <tr>
-            <th style={{ width: '52px' }}>№</th>
-            <th>Наименование</th>
-            <th style={{ width: '90px' }}>Ед. изм.</th>
-            <th style={{ width: '90px' }}>Позиций</th>
-            <th style={{ width: '150px' }}>Суммарный объём</th>
-            {withSupply && <th style={{ width: '180px' }}>Стоимость от снабжения</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={r.name + '∣' + r.unit}>
-              <td className="estimate-num">{i + 1}</td>
-              <td>{r.name}</td>
-              <td>{r.unit || '—'}</td>
-              <td className="estimate-num">{r.count}</td>
-              <td className="estimate-num-cell">{fmtNum(r.total)}</td>
-              {withSupply && (
-                <td className="estimate-num-cell estimate-supply-cell">
-                  {r.supplyCost > 0 ? fmtMoney(r.supplyCost) : '—'}
-                </td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-        <tfoot>
-          <tr className="estimate-total-row">
-            <td colSpan={3}>Итого{type === 'works' ? ' по работам' : ' по материалам'}</td>
-            <td className="estimate-num">{grandCount}</td>
-            <td className="estimate-num-cell">{fmtNum(grandTotal)}</td>
-            {withSupply && <td className="estimate-num-cell estimate-supply-total">{fmtMoney(grandSupply)}</td>}
-          </tr>
-        </tfoot>
-      </table>
-    </div>
-  )
-}
-
 function TenderDetailPage() {
   const { tenderId } = useParams()
   const navigate = useNavigate()
@@ -552,21 +122,16 @@ function TenderDetailPage() {
   // Когда КП контрагента фактически попало на сайт: counterparty_id → ISO-дата.
   // Источник — загруженный файл КП, а если файла нет (кабинет подрядчика) — строки расценок.
   const [kpUploadedAt, setKpUploadedAt] = useState({})
-  // Галочка «Свернуть всё» над участниками — общая с реестром тендеров, помнится в браузере.
-  const [cpCollapsed, setCpCollapsed] = useParticipantsCollapsed()
-  // «Свернуть всё»: примечание участника — строкой с «…»; id участника, чьё примечание раскрыто для правки.
-  const [noteEditingId, setNoteEditingId] = useState(null)
-  // task 427: DnD-перестановка участников
-  const [draggedTc, setDraggedTc] = useState(null) // { id }
-  const [tcDragOver, setTcDragOver] = useState(null) // { id, position }
   const [loading, setLoading] = useState(true)
   // task 346: число контрагентов с загруженными КП — обновляет дочерний компонент, когда вкладку «Сводные КП» открыли;
   // до этого (null) сводка карточки берёт число участников с датой загрузки КП (kpUploadedAt).
   const [proposalsCount, setProposalsCount] = useState(null)
   // Число позиций таблицы «Материалы» («Все (N)»), как только панель его сообщила; до того — материалы вкладки «ВОР».
   const [supplyPositions, setSupplyPositions] = useState(null)
-  // Карточки документов тендера (id, is_final) — число для «Прочие документы тендера (N)».
+  // Карточки документов тендера (id, section, is_final): слова и счётчики ТЗ / График / БСМ, «Прочие документы тендера (N)».
   const [tenderDocsBrief, setTenderDocsBrief] = useState([])
+  // false — столбца раздела в базе нет (миграция 20270314 не применена): подвкладки ТЗ / График / БСМ — подсказка, «Прочие» — все карточки.
+  const [docSectionsSupported, setDocSectionsSupported] = useState(null)
   // «Прочие документы тендера» (2.3): раскрыт ли блок и открывали ли его (таблицу грузим при первом раскрытии).
   const [otherDocsOpen, setOtherDocsOpen] = useState(false)
   const [otherDocsMounted, setOtherDocsMounted] = useState(false)
@@ -588,7 +153,6 @@ function TenderDetailPage() {
   const [showEstimateModal, setShowEstimateModal] = useState(false)
   const [parsedEstimate, setParsedEstimate] = useState(null) // предпросмотр до сохранения
   const [estimateSaving, setEstimateSaving] = useState(false)
-  const [estimateSubTab, setEstimateSubTab] = useState('source') // 'source' | 'materials' | 'works'
   const [collapsedSections, setCollapsedSections] = useState(new Set())
   // task 345: сопоставление столбцов Excel — persist в localStorage между сессиями.
   const [estColumnMap, setEstColumnMap] = useState(() => {
@@ -650,6 +214,8 @@ function TenderDetailPage() {
   // Файлы раздела «ВОРы и РД» по категориям: total — «Документы (N)» архива, rd — «РД k» на карточке и в подвкладке.
   const [vorRdCounts, setVorRdCounts] = useState({ total: 0, rd: 0, vor: 0 })
   const [packageDocsModalOpen, setPackageDocsModalOpen] = useState(false)
+  // Окно «Документы (N)» строки архива «ВОРы и РД»: списки РД, ВОР и прежних файлов.
+  const [vorRdDocsModalOpen, setVorRdDocsModalOpen] = useState(false)
   const [packageDocCount, setPackageDocCount] = useState(0)
 
   const refreshDocCount = async (category, setCount) => {
@@ -714,7 +280,7 @@ function TenderDetailPage() {
     if (!tenderId) return undefined
     let alive = true
     fetchTenderDocsBrief(tenderId)
-      .then((rows) => { if (alive) setTenderDocsBrief(rows) })
+      .then(({ rows, sectionsSupported }) => { if (alive) { setTenderDocsBrief(rows); setDocSectionsSupported(sectionsSupported) } })
       .catch((err) => { if (alive) { setTenderDocsBrief([]); console.error('Ошибка загрузки карточек документов тендера:', err.message) } })
     return () => { alive = false }
   }, [tenderId, tenderDocsVersion])
@@ -1335,9 +901,14 @@ function TenderDetailPage() {
   const collapseAllSections = () => setCollapsedSections(new Set(estimateSectionKeys))
   const expandAllSections = () => setCollapsedSections(new Set())
 
-  // task 352: экспорт текущего ВОР в Excel — 3 листа (Исходный / Материалы / Работы).
-  const handleExportEstimate = async () => {
-    if (!currentEstimate || currentEstimate.length === 0) {
+  // task 352: экспорт ВОР в Excel — 3 листа (Исходный / Материалы / Работы). Экран тендера (08.12.2026): значок xlsx у каждого ВОР
+  // дерева выгружает позиции этого документа ('all' — «Объединённый»), а не выбранного в таблице. Лист «Работы» — объёмы без цен
+  // работ (решение владельца).
+  const handleExportEstimate = async (docName = 'all') => {
+    const exportItems = docName === 'all'
+      ? concatCombinedEstimate(estimateItems)
+      : estimateItems.filter(it => (it.estimate_name || 'Основная смета') === docName)
+    if (!exportItems || exportItems.length === 0) {
       alert('Нечего экспортировать.')
       return
     }
@@ -1364,7 +935,7 @@ function TenderDetailPage() {
     let workCount = 0
     let matCount = 0
     let exportDoc = null // текущий ВОР-документ (для сопоставления расценок снабжения)
-    for (const it of currentEstimate) {
+    for (const it of exportItems) {
       if (it._isDocDivider) {
         sourceRows.push([`=== ВОР: ${it._docName} (${it._docCount} позиций) ===`, '', '', '', '', '', '', '', '', ''])
         workCount = 0
@@ -1410,7 +981,7 @@ function TenderDetailPage() {
 
     // ===== Листы 2 и 3: Материалы / Работы (агрегированные по name+unit) =====
     const buildAggregateRows = (type) => {
-      const rows = aggregateEstimate(currentEstimate, type, ratesMap)
+      const rows = aggregateEstimate(exportItems, type, ratesMap)
       const grandTotal = rows.reduce((s, r) => s + r.total, 0)
       const grandCount = rows.reduce((s, r) => s + r.count, 0)
       const r2 = (v) => Math.round(v * 100) / 100
@@ -1443,7 +1014,7 @@ function TenderDetailPage() {
     const tenderLabel = tender?.work_description
       ? `_${tender.work_description.slice(0, 30).replace(/[\\/:*?"<>|]/g, '')}`
       : ''
-    const docLabel = selectedDocName === 'all' ? 'Объединённый' : selectedDocName.replace(/[\\/:*?"<>|]/g, '')
+    const docLabel = docName === 'all' ? 'Объединённый' : docName.replace(/[\\/:*?"<>|]/g, '')
     XLSX.writeFile(wb, `ВОР_${docLabel}${tenderLabel}.xlsx`)
   }
 
@@ -1797,10 +1368,7 @@ function TenderDetailPage() {
 
   // task 427: перетаскивание участника внутри списка (общий порядок со страницей
   // тендеров — сохраняется в tender_counterparties.sort_order).
-  const handleReorderParticipant = async (draggedId, targetId) => {
-    const position = tcDragOver?.position || 'before'
-    setDraggedTc(null)
-    setTcDragOver(null)
+  const handleReorderParticipant = async (draggedId, targetId, position = 'before') => {
     const pairs = reorderSiblings(tenderCounterparties, draggedId, targetId, position)
     if (!pairs) return
     setTenderCounterparties(prev => prev
@@ -1931,15 +1499,16 @@ function TenderDetailPage() {
     )
   }
 
-  // task 215: несколько победителей (с откатом на одиночного winner, если миграция не применена)
-  const winnersList = tenderWinners(tender)
-  const winnerIds = new Set(winnersList.map(w => w.id))
-
   // Вид экрана — из модели (путь, сведения, отсчёт до окончания тендера, строки архива).
   const view = toTenderView(tender, { audience: 'staff', packageDocCount, vorRdDocCount: vorRdCounts.total, canEditPackage: canEditTenders })
+  // Карточки документов по разделам (одна лёгкая выборка при открытии): слова «ТЗ · График · БСМ» в сводке пакета, счётчики
+  // подвкладок и «Прочие документы тендера (N)». Итоговая карточка до «Завершен» считается в «Прочих», после — нет.
+  const tenderCompleted = tender.status === 'Завершен'
+  const docCounts = docSectionCounts(tenderDocsBrief, { includeFinal: !tenderCompleted })
   const summaries = tabSummaries({
     estimateCount: estimateItems.length,
     rdCount: vorRdCounts.rd,
+    docSections: docCounts,
     costPlanText: phaseSummaryText(view.costPlan.statusText),
     kpCount: proposalsCount ?? Object.keys(kpUploadedAt).length,
     hasSummaryLink: !!tender.summary_proposal_link,
@@ -1947,7 +1516,7 @@ function TenderDetailPage() {
   })
   const supplyShown = activeTab === 'anl' && activeSub === 'mats'
   const subCounts = {
-    pkg: { vor: estimateItems.length, rd: vorRdCounts.rd },
+    pkg: { vor: estimateItems.length, rd: vorRdCounts.rd, tz: docCounts.tz, graph: docCounts.schedule, bsm: docCounts.bsm },
     anl: { mats: supplyPositions ?? vorMaterialsCount },
   }
 
@@ -1960,499 +1529,86 @@ function TenderDetailPage() {
     }
   }
 
-  // «Документы (N)» архивной строки: файлы пакета — окном, ВОР и РД — в подвкладке «РД» (там же прежние файлы ВОР).
+  // «Документы (N)» архивной строки: файлы пакета и «ВОРы и РД» (РД, ВОР, прежние файлы) — окнами со списками файлов.
   const openArchiveDocs = (row) => {
     if (row.docs?.action === 'package') setPackageDocsModalOpen(true)
-    else if (row.docs?.action === 'vorrd') setSub('pkg', 'rd')
+    else if (row.docs?.action === 'vorrd') setVorRdDocsModalOpen(true)
   }
 
-  // ── Содержимое вкладок (прежние части без изменения поведения) ──
-  const renderEstimate = () => (
-      <div className="estimate-section">
-        <div className="section-header">
-          <h3>ВОР тендера</h3>
-          <div className="section-actions">
-            {canEditTenders && (
-              <label className="btn-primary estimate-import-label">
-                {/* task 348: всегда «Добавить ВОР» — несколько документов
-                    могут сосуществовать (каждый со своим estimate_name). */}
-                {estimateItems.length > 0 || parsedEstimate ? '+ Добавить ВОР' : 'Импорт из Excel'}
-                <input
-                  ref={estimateFileRef}
-                  type="file"
-                  accept=".xlsx,.xls"
-                  onChange={handleEstimateFileSelect}
-                  style={{ display: 'none' }}
-                />
-              </label>
-            )}
-            {canEditTenders && estimateItems.length > 0 && !parsedEstimate && (
-              <button
-                className="btn-secondary"
-                onClick={handleClearEstimate}
-                title={selectedDocName === 'all'
-                  ? 'Удалить все ВОРы тендера'
-                  : `Удалить ВОР «${selectedDocName}»`}
-              >
-                {selectedDocName === 'all' ? 'Удалить все ВОРы' : `Удалить «${selectedDocName}»`}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {parsedEstimate && (
-          <div className="estimate-verify-bar">
-            <span>
-              Распознано <strong>{parsedEstimate.length}</strong> позиций. Проверьте корректность и сохраните.
-            </span>
-            <div className="estimate-verify-actions">
-              <button
-                className="btn-secondary"
-                onClick={() => { setParsedEstimate(null); setPendingWorkbook(null) }}
-                disabled={estimateSaving}
-              >
-                Отмена
-              </button>
-              <button
-                className="btn-primary"
-                onClick={handleSaveEstimate}
-                disabled={estimateSaving}
-              >
-                {estimateSaving ? 'Сохранение…' : 'Сохранить ВОР в тендер'}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {(parsedEstimate || estimateItems.length > 0) ? (
-          <>
-            {/* task 348: документы ВОР — переключение между ними и
-                «Объединённый» (агрегированный из всех документов).
-                Скрыто во время предпросмотра (parsedEstimate) — там
-                показывается ещё не сохранённый документ. */}
-            {!parsedEstimate && (
-              <DocTabsTree
-                docNames={docNames}
-                estimateItems={estimateItems}
-                selected={selectedDocName}
-                onSelect={setSelectedDocName}
-              />
-            )}
-
-            <div className="estimate-subtabs">
-              <div className="estimate-subtabs-left">
-                <button
-                  className={`estimate-subtab ${estimateSubTab === 'source' ? 'active' : ''}`}
-                  onClick={() => setEstimateSubTab('source')}
-                >Исходный ВОР</button>
-                <button
-                  className={`estimate-subtab ${estimateSubTab === 'materials' ? 'active' : ''}`}
-                  onClick={() => setEstimateSubTab('materials')}
-                >Материалы</button>
-                <button
-                  className={`estimate-subtab ${estimateSubTab === 'works' ? 'active' : ''}`}
-                  onClick={() => setEstimateSubTab('works')}
-                >Работы</button>
-              </div>
-              {estimateSubTab === 'source' && (
-                <div className="estimate-collapse-controls">
-                  {estimateSectionKeys.length > 0 && (
-                    <>
-                      <button className="btn-secondary btn-sm" onClick={collapseAllSections}>
-                        Свернуть всё
-                      </button>
-                      <button className="btn-secondary btn-sm" onClick={expandAllSections}>
-                        Развернуть всё
-                      </button>
-                    </>
-                  )}
-                  {/* task 352: экспорт текущего вида в Excel (отдельный ВОР или объединённый) */}
-                  <button
-                    className="btn-secondary btn-sm estimate-export-btn"
-                    onClick={handleExportEstimate}
-                    title={selectedDocName === 'all'
-                      ? 'Скачать объединённый ВОР (все документы)'
-                      : `Скачать ВОР «${selectedDocName}»`}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                      <polyline points="7 10 12 15 17 10" />
-                      <line x1="12" y1="15" x2="12" y2="3" />
-                    </svg>
-                    Скачать Excel
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {estimateSubTab === 'source' && (
-              <EstimateTable
-                items={currentEstimate}
-                collapsedSections={collapsedSections}
-                onToggleSection={toggleSection}
-                onSwitchToDoc={selectedDocName === 'all' ? setSelectedDocName : undefined}
-              />
-            )}
-            {estimateSubTab === 'materials' && (
-              <AggregateTable items={currentEstimate} type="materials" />
-            )}
-            {estimateSubTab === 'works' && (
-              <AggregateTable items={currentEstimate} type="works" />
-            )}
-          </>
-        ) : (
-          <div className="empty-state">
-            <p>ВОР ещё не загружен</p>
-            <p className="hint">
-              Нажмите «Импорт из Excel» и загрузите исходный ВОР.
-              Ожидаемые столбцы: A — № п/п, B — КОД, C — Наименование затрат,
-              D — Ед. изм., E — Объём по виду работ, F — Общий расход.
-            </p>
-          </div>
-        )}
-      </div>
-  )
-
-  const renderVorRd = () => (
-    <>
-      <TenderVorRdPanel
-        tenderId={tenderId}
-        canEdit={canEditTenders}
-        onChange={refreshVorDocCount}
-      />
-      <div className="tsc-rd-codes">
-        <TenderRdCodesTab
-          tenderId={tenderId}
-          canEdit={canEditTenders}
-        />
-      </div>
-    </>
-  )
-
-  // План затрат — карточка из cost_plan_* (раньше — блок в сведениях шапки).
-  const renderCostPlan = () => {
-    const cp = view.costPlan
-    const dash = <span className="tsc-muted">—</span>
-    return (
-      <div className="tsc-pz">
-        <div className="tsc-pz-head">
-          <h3>План затрат</h3>
-          {!cp.empty && <span className={cp.tone}>{cp.statusText}</span>}
-        </div>
-        {cp.empty ? (
-          <p className="tsc-muted">План затрат не заполнен</p>
-        ) : (
-          <TenderFacts
-            className="is-inner"
-            columns={[
-              { key: 'term', label: 'Срок', width: 30, className: cp.term ? 'ui-num' : undefined, content: cp.term || dash },
-              { key: 'who', label: 'Ответственный', width: 30, content: cp.who ? <PersonName full={cp.who} /> : dash },
-              {
-                key: 'doc',
-                label: 'Документ',
-                width: 40,
-                content: cp.link
-                  ? (/^https?:\/\/\S+$/i.test(cp.link)
-                    ? <a href={cp.link} target="_blank" rel="noopener noreferrer">Открыть документ</a>
-                    : <span className="tsc-path" title={cp.link}>{cp.link}</span>)
-                  : <span className="tsc-muted">Нет ссылки</span>,
-              },
-            ]}
-          />
-        )}
-      </div>
-    )
-  }
-
-  // Таблица расценки снабжения: после первого открытия подвкладки «Материалы» остаётся смонтированной (скрытой) — return
-  // на неё не грузит всё заново и не теряет незаконченный ввод (см. keepAlive экрана).
-  const supplyNode = (
-    <div className="estimate-section">
-      <div className="section-header">
-        <h3>Расценки снабжения по материалам ВОР</h3>
-      </div>
-      <input
-        ref={supplyFileRef}
-        type="file"
-        accept=".xlsx,.xls"
-        onChange={handleSupplyRatesFileSelect}
-        style={{ display: 'none' }}
-      />
-      <SupplyPricingPanel
-        key={tenderId}
-        tenderId={tenderId}
-        estimateItems={estimateItems}
-        variant="card"
-        active={supplyShown}
-        onRatesChange={onSupplyRates}
-        onCounts={setSupplyPositions}
-        refreshToken={supplyRefreshToken}
-        excelImport={canEditTenders ? { onImport: startSupplyExcelImport } : null}
-      />
-    </div>
-  )
-
-  // «Сводные КП»: итоговый документ (при «Завершен»), прочие документы тендера свёрнуто, ссылка на сводную КП (только
-  // чтение), сравнение КП.
-  const renderProposals = () => (
-    <>
-      {tender.status === 'Завершен' && (
-        <div className="tsc-final-wrap">
-          {/* Итоговый документ (решение о выборе подрядчика) — при завершённом тендере. Взаимосвязан с «Прочими
-              документами»: одна и та же запись tender_docs (is_final). */}
-          <TenderFinalDocBlock
-            tenderId={tenderId}
-            canEdit={canEditTenders}
-            version={tenderDocsVersion}
-            onChange={bumpTenderDocs}
-          />
-        </div>
-      )}
-      <details
-        className="tsc-other"
-        open={otherDocsOpen}
-        onToggle={(e) => {
-          setOtherDocsOpen(e.currentTarget.open)
-          if (e.currentTarget.open) setOtherDocsMounted(true)
-        }}
-      >
-        <summary>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" /></svg>
-          Прочие документы тендера
-          <span className="tender-tab-count">{tenderDocsBrief.length}</span>
-        </summary>
-        {/* Таблица документов грузится при первом раскрытии блока и дальше остаётся смонтированной: число (N) в заголовке
-            берётся из лёгкой выборки tenderDocsBrief. */}
-        {otherDocsMounted && (
-          <TenderDocumentsTab
-            tenderId={tenderId}
-            canEdit={canEditTenders}
-            version={tenderDocsVersion}
-            onChange={bumpTenderDocs}
-          />
-        )}
-      </details>
-      {tender.summary_proposal_link && (
-        <p className="tsc-sumlink">
-          <span className="tsc-muted">Сводная КП:</span>{' '}
-          {/^https?:\/\/\S+$/i.test(tender.summary_proposal_link)
-            ? <a href={tender.summary_proposal_link} target="_blank" rel="noopener noreferrer">Открыть документ</a>
-            : <span className="tsc-path" title={tender.summary_proposal_link}>{tender.summary_proposal_link}</span>}
-        </p>
-      )}
-      <TenderProposalsCompare
-        tenderId={tenderId}
-        estimateItems={estimateItems}
-        docNames={docNames}
-        tenderCounterparties={tenderCounterparties}
-        canEdit={canEditTenders}
-        onCountChange={setProposalsCount}
-        supplyRatesMap={supplyRatesMap}
-      />
-    </>
-  )
-
-  const renderParticipants = () => (
-      <div className="participants-section">
-        <div className="section-header">
-          {/* «Свернуть всё» — сразу за заголовком, у всех ролей на одном месте: справа, у кнопки
-              «Пригласить», без права правки (экономист, инженер) она висела одна в углу. */}
-          <div className="tc-section-title">
-            <h3>Участники тендера</h3>
-            {tenderCounterparties.length > 0 && (
-              <ParticipantsCollapseToggle collapsed={cpCollapsed} onChange={setCpCollapsed} />
-            )}
-          </div>
-          {canEditTenders && (
-            <div className="section-actions">
-              <button
-                className="btn-primary"
-                onClick={handleOpenAddParticipantModal}
-              >
-                + Пригласить участников
-              </button>
-            </div>
-          )}
-        </div>
-
-        {tenderCounterparties.length === 0 ? (
-          <div className="empty-state">
-            <p>Участники еще не добавлены</p>
-            <p className="hint">Нажмите «Пригласить участников» чтобы добавить контрагентов</p>
-          </div>
-        ) : (
-          <div className="table-container">
-            <table className={`data-table tc-table${cpCollapsed ? ' is-compact' : ''}`} style={{ fontSize: '0.8125rem' }}>
-              <thead>
-                <tr>
-                  {canEditTenders && <th style={{ width: '26px' }}></th>}
-                  <th style={{ width: '40px' }}>№</th>
-                  {/* Как в раскрытой строке реестра (29.10.2026): статус — под названием компании,
-                      контакты — сразу за ней, затем КП и документы, примечание — справа. */}
-                  <th className="tc-col-company">Наименование компании</th>
-                  <th className="tc-col-contacts">Контакты</th>
-                  <th className="tc-col-files">
-                    <div className="tc-files-head">
-                      <TenderFilesZipButton tender={tender} participants={tenderCounterparties} />
-                      <span>КП / Документы</span>
-                    </div>
-                  </th>
-                  {!hideNotes && <th className="tc-col-notes">Примечание</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {tenderCounterparties.map((tc, idx) => {
-                  const isWinner = winnerIds.has(tc.counterparty_id)
-                  const winnerScope = winnersList.find(w => w.id === tc.counterparty_id)?.scope || ''
-                  return (
-                    <tr
-                      key={tc.id}
-                      className={`${isWinner ? 'is-winner' : ''}${draggedTc?.id === tc.id ? ' tc-dragging' : ''}${tcDragOver?.id === tc.id ? ` tc-drop-${tcDragOver.position}` : ''}`}
-                      onDragOver={!canEditTenders ? undefined : (e) => {
-                        e.preventDefault()
-                        e.dataTransfer.dropEffect = 'move'
-                        const rect = e.currentTarget.getBoundingClientRect()
-                        const position = (e.clientY - rect.top) < rect.height / 2 ? 'before' : 'after'
-                        if (tc.id === draggedTc?.id) { setTcDragOver(null); return }
-                        setTcDragOver(prev => (prev?.id === tc.id && prev?.position === position) ? prev : { id: tc.id, position })
-                      }}
-                      onDragLeave={!canEditTenders ? undefined : () => setTcDragOver(prev => prev?.id === tc.id ? null : prev)}
-                      onDrop={!canEditTenders ? undefined : (e) => {
-                        e.preventDefault()
-                        const draggedId = e.dataTransfer.getData('text/plain')
-                        handleReorderParticipant(draggedId, tc.id)
-                      }}
-                    >
-                      {canEditTenders && (
-                        <td className="tc-drag-cell">
-                          <span
-                            className="tc-drag-handle"
-                            draggable
-                            title="Перетащите, чтобы изменить порядок"
-                            onDragStart={(e) => {
-                              e.dataTransfer.effectAllowed = 'move'
-                              e.dataTransfer.setData('text/plain', tc.id)
-                              setDraggedTc({ id: tc.id })
-                            }}
-                            onDragEnd={() => { setDraggedTc(null); setTcDragOver(null) }}
-                          >⋮⋮</span>
-                        </td>
-                      )}
-                      <td style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>{idx + 1}</td>
-                      <td className="tc-company-cell">
-                        <div className="tc-company-name">
-                          {isWinner && <span className="winner-icon" title="Победитель" style={{ marginRight: '0.25rem' }}><IconTrophy size={14} /></span>}
-                          {tc.counterparties?.name}
-                          <BlacklistMark status={tc.counterparties?.status} />
-                          {isWinner && winnerScope && (
-                            <span className="tc-company-scope">— {winnerScope}</span>
-                          )}
-                        </div>
-                        {tc.counterparties?.work_type && (
-                          <div className="tc-company-sub" title={tc.counterparties.work_type}>{tc.counterparties.work_type}</div>
-                        )}
-                        {/* Когда КП загрузили на сайт — в подсказке статуса: у каждого файла КП
-                            дата и время и так видны, отдельная строка перегружала ячейку. */}
-                        <div
-                          className="tc-company-status"
-                          title={kpUploadedAt[tc.counterparty_id]
-                            ? `КП загружено ${formatKpUploadedAt(kpUploadedAt[tc.counterparty_id])}`
-                            : undefined}
-                        >
-                          <ParticipantStatusSelect
-                            value={tc.status}
-                            onChange={(v) => handleUpdateParticipantStatus(tc.id, v)}
-                            disabled={!canEditTenders}
-                          />
-                        </div>
-                      </td>
-                      <td>
-                        <ParticipantContacts contacts={tc.counterparties?.counterparty_contacts} compact={cpCollapsed} />
-                      </td>
-                      <td>
-                        <TenderCounterpartyFiles
-                          tenderId={tenderId}
-                          counterpartyId={tc.counterparty_id}
-                          canEdit={canEditTenders}
-                          tender={tender}
-                          counterpartyName={tc.counterparties?.name}
-                          collapsed={cpCollapsed}
-                        />
-                      </td>
-                      {!hideNotes && (
-                      <td>
-                        {/* «Свернуть всё»: заполненное примечание — одной строкой с «…», полностью — в подсказке;
-                            щелчок (Enter) раскрывает поле для правки. Раньше поле обрезалось по высоте 2rem
-                            и вторая строка текста была видна наполовину (06.11.2026). */}
-                        {cpCollapsed && tc.notes && noteEditingId !== tc.id ? (
-                          <div
-                            className={`tc-note-line${canEditTenders ? ' is-editable' : ''}`}
-                            title={tc.notes}
-                            {...(canEditTenders ? {
-                              role: 'button',
-                              tabIndex: 0,
-                              'aria-label': 'Изменить примечание',
-                              onClick: () => setNoteEditingId(tc.id),
-                              onKeyDown: (e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault()
-                                  setNoteEditingId(tc.id)
-                                }
-                              },
-                            } : {})}
-                          >
-                            {/* Записи с новой строки — через «·», иначе в одной строке сливаются даты. */}
-                            {tc.notes.trim().split(/\s*\n\s*/).join(' · ')}
-                          </div>
-                        ) : (
-                        <textarea
-                          className="tc-note-area"
-                          value={tc.notes || ''}
-                          onChange={(e) => {
-                            setTenderCounterparties(prev =>
-                              prev.map(item => item.id === tc.id ? { ...item, notes: e.target.value } : item)
-                            )
-                            e.target.style.height = 'auto'
-                            e.target.style.height = e.target.scrollHeight + 'px'
-                          }}
-                          onBlur={(e) => {
-                            if (noteEditingId === tc.id) setNoteEditingId(null)
-                            handleUpdateParticipantNotes(tc.id, e.target.value)
-                          }}
-                          ref={(el) => {
-                            if (el && tc.notes) {
-                              el.style.height = 'auto'
-                              el.style.height = el.scrollHeight + 'px'
-                            }
-                            // Раскрыто из строки «Свернуть всё» — сразу в поле, курсор в конце текста.
-                            if (el && noteEditingId === tc.id && document.activeElement !== el) {
-                              el.focus()
-                              const end = el.value.length
-                              el.setSelectionRange(end, end)
-                            }
-                          }}
-                          placeholder="Даты обзвонов, комментарии..."
-                          readOnly={!canEditTenders}
-                          disabled={!canEditTenders}
-                        />
-                        )}
-                      </td>
-                      )}
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-  )
-
+  // ── Содержимое вкладок: разметку рисуют разделы (tender-screen/staff), страница отдаёт данные, обработчики и права ──
+  const docsProps = { version: tenderDocsVersion, onChange: bumpTenderDocs, sectionsSupported: docSectionsSupported }
   const renderers = {
-    pkg: (sub) => (sub === 'rd' ? renderVorRd() : renderEstimate()),
-    anl: (sub) => (sub === 'mats' ? null : renderCostPlan()),
-    kp: renderProposals,
-    part: renderParticipants,
+    pkg: (sub) => (
+      <TenderPackageSection
+        sub={sub}
+        tenderId={tenderId}
+        canEdit={canEditTenders}
+        vor={{
+          items: estimateItems,
+          docNames,
+          selectedDoc: selectedDocName,
+          onSelectDoc: setSelectedDocName,
+          shown: currentEstimate,
+          preview: parsedEstimate,
+          collapsed: collapsedSections,
+          onToggleSection: toggleSection,
+          canCollapse: estimateSectionKeys.length > 0,
+          onCollapseAll: collapseAllSections,
+          onExpandAll: expandAllSections,
+          onExport: handleExportEstimate,
+          onClear: handleClearEstimate,
+          fileRef: estimateFileRef,
+          onFileSelect: handleEstimateFileSelect,
+          onCancelPreview: () => { setParsedEstimate(null); setPendingWorkbook(null) },
+          onSave: handleSaveEstimate,
+          saving: estimateSaving,
+          filesCount: vorRdCounts.vor,
+          onFilesChange: refreshVorDocCount,
+        }}
+        rd={{ onChange: refreshVorDocCount }}
+        docs={docsProps}
+      />
+    ),
+    anl: (sub) => <TenderAnalysisSection sub={sub} costPlan={view.costPlan} />,
+    kp: () => (
+      <TenderProposalsSection
+        tenderId={tenderId}
+        canEdit={canEditTenders}
+        status={tender.status}
+        summaryLink={tender.summary_proposal_link}
+        docs={{ ...docsProps, count: docCounts.other }}
+        other={{
+          open: otherDocsOpen,
+          mounted: otherDocsMounted,
+          onToggle: (open) => {
+            setOtherDocsOpen(open)
+            if (open) setOtherDocsMounted(true)
+          },
+        }}
+        compare={{
+          estimateItems,
+          docNames,
+          tenderCounterparties,
+          onCountChange: setProposalsCount,
+          supplyRatesMap,
+        }}
+      />
+    ),
+    part: () => (
+      <TenderParticipantsSection
+        participants={tenderCounterparties}
+        tender={tender}
+        tenderId={tenderId}
+        kpUploadedAt={kpUploadedAt}
+        canEdit={canEditTenders}
+        hideNotes={hideNotes}
+        onInvite={handleOpenAddParticipantModal}
+        onStatus={handleUpdateParticipantStatus}
+        onNotes={handleUpdateParticipantNotes}
+        onNotesDraft={(id, value) => setTenderCounterparties(prev => prev.map(item => item.id === id ? { ...item, notes: value } : item))}
+        onReorder={handleReorderParticipant}
+      />
+    ),
   }
   const tabs = STAFF_TABS.map((def) => ({
     key: def.key,
@@ -2465,6 +1621,22 @@ function TenderDetailPage() {
     archive: view.archive[def.key] || [],
     render: renderers[def.key],
   }))
+
+  // Таблица расценки снабжения: после первого открытия подвкладки «Материалы» остаётся смонтированной (скрытой) — возврат
+  // на неё не грузит всё заново и не теряет незаконченный ввод (см. keepAlive экрана).
+  const supplyNode = (
+    <TenderMaterialsPane
+      tenderId={tenderId}
+      estimateItems={estimateItems}
+      active={supplyShown}
+      onRatesChange={onSupplyRates}
+      onCounts={setSupplyPositions}
+      refreshToken={supplyRefreshToken}
+      excelImport={canEditTenders ? { onImport: startSupplyExcelImport } : null}
+      fileRef={supplyFileRef}
+      onFileSelect={handleSupplyRatesFileSelect}
+    />
+  )
 
   // Заметки: примечание тендера в шапке — как раньше (с «Сохранено»), без права правки — только чтение.
   const notes = (
@@ -3110,6 +2282,21 @@ function TenderDetailPage() {
         category="tender_package"
         onClose={() => setPackageDocsModalOpen(false)}
         onChange={refreshPackageDocCount}
+      />
+    )}
+
+    {/* Строка архива «ВОРы и РД»: файлы РД, ВОР и загруженные ранее — списками (загрузка — в подвкладках «РД» и «Файлы ВОР») */}
+    {vorRdDocsModalOpen && (
+      <VorDocsModal
+        tenderId={tenderId}
+        title="Документы ВОР и РД"
+        categories={[
+          { category: RD_CATEGORY, title: 'Рабочая документация (РД)' },
+          { category: VOR_STATEMENT_CATEGORY, title: 'Ведомости объёмов работ (ВОР)' },
+          ...(vorRdCounts.legacy > 0 ? [{ category: LEGACY_VOR_CATEGORY, title: 'Загружены ранее' }] : []),
+        ]}
+        onClose={() => setVorRdDocsModalOpen(false)}
+        onChange={refreshVorDocCount}
       />
     )}
 

@@ -9,11 +9,16 @@ const VOR_CATEGORIES = new Set(['vor', 'vor_statement', 'rd'])
 // task 393: модалка с документами тендера на общем S3-стеке (owner_type='tender').
 // Категория задаётся пропом `category`: 'vor' — «ВОРы и РД» (393/396),
 // 'tender_package' — «Тендерный пакет» (397). Переиспользует стили из S3DocumentList.css.
+// categories — несколько категорий в одном окне ([{ category, title }], по одному S3DocumentList на категорию): строка архива
+// «ВОРы и РД» экрана тендера (08.12.2026) — списки РД, ВОР и прежних файлов; файлы здесь смотрят, скачивают и (по праву) удаляют,
+// а загружают в подвкладке «РД» (с шифрами) и в блоке «Файлы ВОР» — поэтому загрузки в таком окне нет. Права удаления — как у
+// окна одной категории.
 // Клик по подложке и Escape окно НЕ закрывают — закрытие только крестиком, чтобы
 // случайный промах не прерывал загрузку документов.
-export default function VorDocsModal({ tenderId, title = 'Документы ВОР и РД', category = 'vor', onClose, onChange }) {
+export default function VorDocsModal({ tenderId, title = 'Документы ВОР и РД', category = 'vor', categories = null, onClose, onChange }) {
   const { canEdit } = useRole()
-  const canDelete = canEdit('tenders') || canEdit('tenders_materials') || (VOR_CATEGORIES.has(category) && canEdit('vors'))
+  const canDeleteIn = (cat) => canEdit('tenders') || canEdit('tenders_materials') || (VOR_CATEGORIES.has(cat) && canEdit('vors'))
+  const lists = categories || [{ category, title: 'Файлы' }]
   return (
     <div className="s3-doc-modal-overlay">
       <div
@@ -25,14 +30,19 @@ export default function VorDocsModal({ tenderId, title = 'Документы В�
           <button type="button" className="s3-doc-modal-close" onClick={onClose} aria-label="Закрыть">✕</button>
         </div>
         <div className="s3-doc-modal-body" style={{ display: 'block', padding: '1rem', background: 'var(--bg-secondary)' }}>
-          <S3DocumentList
-            ownerType="tender"
-            ownerId={tenderId}
-            category={category}
-            title="Файлы"
-            canDelete={canDelete}
-            onChange={onChange}
-          />
+          {lists.map((list) => (
+            <div key={list.category} className={categories ? 's3-doc-modal-group' : undefined} style={categories ? { marginBottom: '1rem' } : undefined}>
+              <S3DocumentList
+                ownerType="tender"
+                ownerId={tenderId}
+                category={list.category}
+                title={list.title}
+                canDelete={canDeleteIn(list.category)}
+                {...(categories ? { canEdit: false } : {})}
+                onChange={onChange}
+              />
+            </div>
+          ))}
         </div>
       </div>
     </div>

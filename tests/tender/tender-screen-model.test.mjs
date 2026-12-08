@@ -8,7 +8,7 @@ import path from 'node:path'
 import {
   toTenderView, tabSummaries, parseTabParam, defaultSub, tenderEndCountdown, tenderCrumbs, archiveRows, costPlanView,
   moscowDateKey, daysBetween, participantStats, pluralRu, formatTenderDate, tenderWinners, tenderResponsible, safeHttpUrl,
-  editRegistryPath, phaseSummaryText, STAFF_TABS,
+  editRegistryPath, phaseSummaryText, STAFF_TABS, DOC_SECTIONS, docSectionOfSub, docSectionCounts,
 } from '../../src/utils/tenderScreenModel.js'
 
 const REPO = path.resolve(import.meta.dirname, '..', '..')
@@ -145,6 +145,16 @@ describe('Сводки на карточках', () => {
     assert.equal(tabSummaries({}).pkg.text, 'ВОР 0 поз. · РД 0')
   })
 
+  it('пакет: слова «ТЗ», «График», «БСМ» — только при документах раздела, в этом порядке', () => {
+    const pkg = (docSections) => tabSummaries({ ...base, docSections }).pkg.text
+    assert.equal(pkg({ tz: 1, schedule: 1, bsm: 0 }), 'ВОР 90 поз. · РД 2 · ТЗ · График')
+    assert.equal(pkg({ tz: 0, schedule: 3, bsm: 2 }), 'ВОР 90 поз. · РД 2 · График · БСМ')
+    assert.equal(pkg({ tz: 1, schedule: 1, bsm: 1 }), 'ВОР 90 поз. · РД 2 · ТЗ · График · БСМ')
+    assert.equal(pkg({}), 'ВОР 90 поз. · РД 2', 'без разделов — слов нет (в том числе без столбца раздела в базе)')
+    assert.equal(pkg({ tz: 0, schedule: 0, bsm: 0 }), 'ВОР 90 поз. · РД 2')
+    assert.equal(pkg(undefined), 'ВОР 90 поз. · РД 2')
+  })
+
   it('статус ПЗ в сводке — без значков и со строчной буквы', () => {
     assert.equal(phaseSummaryText('✓ Готово'), 'готово')
     assert.equal(phaseSummaryText('⚠ Завершён без ссылки'), 'завершён без ссылки')
@@ -179,7 +189,7 @@ describe('Вкладка и подвкладка в адресе', () => {
     assert.deepEqual(parseTabParam('?tab=мусор'), { tab: 'pkg', sub: 'vor' })
     assert.deepEqual(parseTabParam('?tab=<script>&sub=x'), { tab: 'pkg', sub: 'vor' })
     assert.deepEqual(parseTabParam('?tab=anl&sub=мусор'), { tab: 'anl', sub: 'pz' })
-    assert.deepEqual(parseTabParam('?tab=pkg&sub=works'), { tab: 'pkg', sub: 'vor' }, 'подвкладки следующих этапов пока неизвестны')
+    assert.deepEqual(parseTabParam('?tab=pkg&sub=works'), { tab: 'pkg', sub: 'vor' }, '«Работы» — подвкладка «Анализа», у пакета её нет')
     assert.deepEqual(parseTabParam('?sub=rd'), { tab: 'pkg', sub: 'rd' }, 'без tab — умолчание, а sub применяется к ней')
   })
 
@@ -194,6 +204,45 @@ describe('Вкладка и подвкладка в адресе', () => {
     assert.equal(defaultSub('kp'), null)
     assert.equal(defaultSub('нет'), null)
     assert.deepEqual(STAFF_TABS.map((t) => t.key), ['pkg', 'anl', 'kp', 'part'])
+    assert.deepEqual(STAFF_TABS[0].subs.map((s) => s.key), ['vor', 'rd', 'tz', 'graph', 'bsm'])
+    assert.deepEqual(STAFF_TABS[0].subs.map((s) => s.label), ['ВОР', 'РД', 'ТЗ', 'График', 'БСМ'])
+  })
+
+  it('ТЗ, график и БСМ — в адресе: sub=tz | graph | bsm', () => {
+    assert.deepEqual(parseTabParam('?tab=pkg&sub=tz'), { tab: 'pkg', sub: 'tz' })
+    assert.deepEqual(parseTabParam('?tab=pkg&sub=graph'), { tab: 'pkg', sub: 'graph' })
+    assert.deepEqual(parseTabParam('?tab=pkg&sub=bsm'), { tab: 'pkg', sub: 'bsm' })
+    assert.deepEqual(parseTabParam('?tab=pkg&sub=schedule'), { tab: 'pkg', sub: 'vor' }, 'значение раздела в базе (schedule) в адресе не годится')
+    assert.deepEqual(parseTabParam('?tab=anl&sub=tz'), { tab: 'anl', sub: 'pz' })
+  })
+})
+
+describe('Разделы документов тендера', () => {
+  it('подвкладка → раздел в базе: график — schedule; у остальных подвкладок раздела нет', () => {
+    assert.deepEqual(DOC_SECTIONS.map((s) => [s.sub, s.key]), [['tz', 'tz'], ['graph', 'schedule'], ['bsm', 'bsm']])
+    assert.equal(docSectionOfSub('tz'), 'tz')
+    assert.equal(docSectionOfSub('graph'), 'schedule')
+    assert.equal(docSectionOfSub('bsm'), 'bsm')
+    assert.equal(docSectionOfSub('vor'), undefined)
+    assert.equal(docSectionOfSub('rd'), undefined)
+    assert.equal(docSectionOfSub(null), undefined)
+  })
+
+  it('счётчики по лёгкой выборке: разделы и «Прочие»; итоговая — в «Прочих» до «Завершен», после — нет', () => {
+    const rows = [
+      { id: 1, section: 'tz', is_final: false }, { id: 2, section: 'tz', is_final: false }, { id: 3, section: 'schedule', is_final: false },
+      { id: 4, section: null, is_final: false }, { id: 5, section: null, is_final: true },
+    ]
+    assert.deepEqual(docSectionCounts(rows), { tz: 2, schedule: 1, bsm: 0, other: 2 })
+    assert.deepEqual(docSectionCounts(rows, { includeFinal: false }), { tz: 2, schedule: 1, bsm: 0, other: 1 })
+    assert.deepEqual(docSectionCounts([]), { tz: 0, schedule: 0, bsm: 0, other: 0 })
+    assert.deepEqual(docSectionCounts(null), { tz: 0, schedule: 0, bsm: 0, other: 0 })
+  })
+
+  it('без столбца раздела (откат на id, is_final) все карточки — «Прочие»', () => {
+    const rows = [{ id: 1, is_final: false }, { id: 2, is_final: false }, { id: 3, is_final: true }]
+    assert.deepEqual(docSectionCounts(rows), { tz: 0, schedule: 0, bsm: 0, other: 3 })
+    assert.deepEqual(docSectionCounts(rows, { includeFinal: false }), { tz: 0, schedule: 0, bsm: 0, other: 2 })
   })
 })
 

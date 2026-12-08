@@ -15,13 +15,46 @@ export const COUNTDOWN_MAX_DAYS = 30
 const MATERIALS_COMPLETED = 'Завершён'
 const MATERIALS_TYPE = 'materials'
 
-// Вкладки экрана и их подвкладки. Первая подвкладка — умолчание. Перечень растёт по этапам задачи (ТЗ, График, БСМ, Работы).
+// Вкладки экрана и их подвкладки. Первая подвкладка — умолчание. Перечень растёт по этапам задачи (Работы — следующий этап).
 export const STAFF_TABS = [
-  { key: 'pkg', title: 'Тендерный пакет', subs: [{ key: 'vor', label: 'ВОР' }, { key: 'rd', label: 'РД' }] },
+  {
+    key: 'pkg',
+    title: 'Тендерный пакет',
+    subs: [
+      { key: 'vor', label: 'ВОР' }, { key: 'rd', label: 'РД' },
+      { key: 'tz', label: 'ТЗ' }, { key: 'graph', label: 'График' }, { key: 'bsm', label: 'БСМ' },
+    ],
+  },
   { key: 'anl', title: 'Анализ расценок и ПЗ', subs: [{ key: 'pz', label: 'План затрат' }, { key: 'mats', label: 'Материалы' }] },
   { key: 'kp', title: 'Сводные КП', subs: [] },
   { key: 'part', title: 'Участники', subs: [] },
 ]
+
+// ── Разделы документов тендера (tender_docs.section, миграция 20270314) ──────────────────────────────
+
+// ТЗ, график и БСМ — подвкладки «Тендерного пакета»; остальные карточки (section = null) — «Прочие документы тендера» (2.3).
+// sub — ключ подвкладки в адресе (?sub=graph), key — значение в базе (schedule).
+export const DOC_SECTIONS = [
+  { key: 'tz', sub: 'tz', label: 'ТЗ' },
+  { key: 'schedule', sub: 'graph', label: 'График' },
+  { key: 'bsm', sub: 'bsm', label: 'БСМ' },
+]
+
+// Раздел документов по подвкладке: 'tz' | 'schedule' | 'bsm'; у остальных подвкладок — undefined.
+export function docSectionOfSub(sub) {
+  return DOC_SECTIONS.find((s) => s.sub === sub)?.key
+}
+
+// Сколько карточек в каждом разделе по лёгкой выборке tender_docs (id, section, is_final). Итоговая карточка раздела не имеет
+// (запрет в базе) и в «Прочих» считается, пока includeFinal (до «Завершен»: после него итоговый документ — отдельным блоком).
+export function docSectionCounts(rows, { includeFinal = true } = {}) {
+  const counts = { tz: 0, schedule: 0, bsm: 0, other: 0 }
+  for (const r of rows || []) {
+    if (DOC_SECTIONS.some((s) => s.key === r?.section)) counts[r.section] += 1
+    else if (includeFinal || !r?.is_final) counts.other += 1
+  }
+  return counts
+}
 
 export function assertAudience(audience) {
   if (audience !== AUDIENCE_STAFF) {
@@ -147,10 +180,14 @@ const plain = (parts) => parts.map((p) => p.text).join('')
 
 // Сводки четырёх вкладок. Каждая — { text, parts }: text — одной строкой (подсказка, тесты), parts — куски для вёрстки
 // (число жирным, отказы красным). Сводки считаются без обращений к серверу из того, что страница уже загрузила.
+// docSections — { tz, schedule, bsm }: сколько карточек в разделе; слова «ТЗ», «График», «БСМ» — только при документах раздела.
 export function tabSummaries({
-  estimateCount = 0, rdCount = 0, costPlanText = '', kpCount = 0, hasSummaryLink = false, participants = [],
+  estimateCount = 0, rdCount = 0, docSections = {}, costPlanText = '', kpCount = 0, hasSummaryLink = false, participants = [],
 } = {}) {
   const pkg = [seg(`ВОР ${estimateCount} поз.`), seg(' · '), seg(`РД ${rdCount}`)]
+  for (const section of DOC_SECTIONS) {
+    if (docSections[section.key] > 0) pkg.push(seg(' · '), seg(section.label))
+  }
   const anl = [seg(`ПЗ: ${costPlanText || 'не начат'}`)]
   const kp = [seg(`КП ${kpCount}`), seg(' · '), seg(hasSummaryLink ? 'сводная есть' : 'сводной нет')]
   const { total, declined } = participantStats(participants)

@@ -142,3 +142,10 @@ export const IconPlus = ({ size }) => (
 export const IconChevronRight = ({ size }) => (
   <AiSvg size={size}><path d="m9 6 6 6-6 6" /></AiSvg>
 )
+// Файл с загнутым углом («Файлы ВОР») и стрелка вниз у раскрывающихся кнопок (поворачивается CSS при aria-expanded).
+export const IconFile = ({ size }) => (
+  <AiSvg size={size}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></AiSvg>
+)
+export const IconChevronDown = ({ size }) => (
+  <AiSvg size={size}><path d="m6 9 6 6 6-6" /></AiSvg>
+)

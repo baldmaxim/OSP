@@ -2010,7 +2010,9 @@ if (params.get('sharedLetter') === '1') {
 // окончание тендера через 2 дня (по Москве), ответственный с телефоном, объект с картой, этапы ВОР и плана затрат, тендерный
 // пакет и файлы раздела, тендер на материалы, один отказ среди участников, три записи истории; tender-5 (№ 196) «Завершен» с
 // победителем и сводной КП. Без параметра данные реестра остаются прежними (на них стоят остальные тесты).
-//   screenCreated=0 — у tender-1 нет даты создания; screenNoMap=1 — у объекта нет ссылки на карту; screenNoAddr=1 — нет адреса.
+//   screenCreated=0 — у tender-1 нет даты создания; screenNoMap=1 — у объекта нет ссылки на карту; screenNoAddr=1 — нет адреса;
+//   screenFinal=1 — у tender-1 (не «Завершен») есть итоговая карточка документов с файлом;
+//   screenNoSection=1 — столбца tender_docs.section нет (миграция не применена).
 if (params.get('screen') === '1') {
   const fdb = window.__fakeDb
   const moscowDay = (shift) => {
@@ -2053,9 +2055,42 @@ if (params.get('screen') === '1') {
     doc('doc-rd-1', 'rd', '2026-200-АР.pdf'), doc('doc-rd-2', 'rd', '2026-200-КЖ.pdf'),
     doc('doc-vor-1', 'vor_statement', 'ВОР Корпус 1.xlsx'),
   )
+  // Документы тендера: «Сводка по тендеру» — без раздела («Прочие»), ТЗ и График — по разделу (tender_docs.section, миграция 20270314),
+  // БСМ пустой. screenFinal=1 — у незавершённого tender-1 есть итоговая карточка; у завершённого tender-5 она есть всегда.
+  const card = (id, tender, title, extra = {}) => ({
+    id, tender_id: tender, title, description: null, is_final: false, section: null, sort_order: 10, created_at: '2026-09-01T09:00:00Z',
+    created_by_name: 'Архипов А. М.', tender_doc_links: [], ...extra,
+  })
   fdb.tender_docs = [
-    { id: 'td-1', tender_id: 'tender-1', title: 'Сводка по тендеру', description: null, is_final: false, sort_order: 10, created_at: '2026-09-01T09:00:00Z', tender_doc_links: [] },
+    card('td-1', 'tender-1', 'Сводка по тендеру', {
+      tender_doc_links: [{ id: 'tdl-sum', tender_doc_id: 'td-1', title: 'Сводка', url: 'https://example.invalid/summary-doc', sort_order: 0 }],
+    }),
+    card('td-tz', 'tender-1', 'Техническое задание', {
+      section: 'tz', description: 'ТЗ на фасадные работы, ред. 2', sort_order: 20, created_at: '2026-08-29T09:00:00Z',
+      tender_doc_links: [{ id: 'tdl-tz', tender_doc_id: 'td-tz', title: 'Папка ТЗ', url: 'https://example.invalid/tz', sort_order: 0 }],
+    }),
+    card('td-graph', 'tender-1', 'График выполнения работ', {
+      section: 'schedule', description: 'Директивный график, ред. 1', sort_order: 30, created_at: '2026-09-02T09:00:00Z',
+    }),
+    card('td-final-5', 'tender-5', 'Итоговый документ (решение о выборе подрядчика)', { is_final: true, created_at: '2026-09-10T09:00:00Z' }),
   ]
+  if (params.get('screenFinal') === '1') {
+    fdb.tender_docs.push(card('td-final-1', 'tender-1', 'Итоговый документ (решение о выборе подрядчика)', { is_final: true, created_at: '2026-09-05T09:00:00Z' }))
+    fdb.s3_documents.push({
+      id: 'doc-final-1', owner_type: 'tender', owner_id: 'td-final-1', doc_category: null, file_name: 'Протокол выбора подрядчика.pdf',
+      s3_key: 'tenders/td-final-1/protokol.pdf', created_at: '2026-09-05T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 244000, mime_type: null,
+    })
+  }
+  // screenNoSection=1 — миграция раздела документов не применена: столбца tender_docs.section нет (выборка с ним отвечает 42703),
+  // у карточек раздела нет — все они «Прочие».
+  if (params.get('screenNoSection') === '1') {
+    window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), tender_docs: ['section'] }
+    for (const row of fdb.tender_docs) delete row.section
+  }
+  fdb.s3_documents.push(
+    { id: 'doc-tz-1', owner_type: 'tender', owner_id: 'td-tz', doc_category: null, file_name: 'ТЗ фасад.pdf', s3_key: 'tenders/td-tz/tz-fasad.pdf',
+      created_at: '2026-08-29T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 120000, mime_type: null },
+  )
   fdb.tender_audit_log = [
     { id: 3, tender_id: 'tender-1', event_type: 'field_updated', field_name: 'end_date', old_value: '2026-11-30', new_value: '2026-12-20', description: 'Изменено поле',
       changed_at: '2026-09-03T16:20:00Z', changed_by_name: 'Архипов А. М.', changed_by_role: 'employee' },
