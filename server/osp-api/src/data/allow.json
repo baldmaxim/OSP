@@ -878,6 +878,19 @@
       "authenticated": [
         "select"
       ]
+    },
+    "responsible_pickers": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "responsible_eligibility": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
     }
   },
   "rpc": {
@@ -1245,6 +1258,9 @@
       "authenticated"
     ],
     "kp_estimate_price_reset": [
+      "authenticated"
+    ],
+    "responsible_candidates": [
       "authenticated"
     ]
   }

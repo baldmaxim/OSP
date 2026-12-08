@@ -995,6 +995,34 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     const { page, errors, context } = await open()
     await page.waitForSelector('.kpe-table tbody tr[data-id]')
     assert.match(await page.textContent('.kpe-summary'), /Превышение: 1/)
+    // Шапка (08.12.2026): вкладка открывается во весь экран; без режима «Цены» и подсказки заливки; история и загрузка версии —
+    // значками; КП, распределено и свободно — разными плашками; уровни свёртки — слева от поиска.
+    await page.waitForSelector('.kpe-root.is-fullscreen')
+    for (const sel of ['.kpe-head-actions button:has-text("Цены")', 'text=Заливка: отметьте', '.kpe-head-actions button:has-text("История")', '.kpe-head-actions button:has-text("Загрузить новую версию")']) {
+      assert.equal(await page.locator(sel).count(), 0, `нет: ${sel}`)
+    }
+    assert.equal(await page.locator('.kpe-history-btn[aria-label="История изменений сметы"]').count(), 1)
+    assert.doesNotMatch(await page.textContent('.kpe-head'), /\.xlsx|КП до перекидок/i, 'имени файла в шапке нет')
+    // Исходный файл — в «Паспорте и коэффициентах».
+    await page.click('.kpe-head-link')
+    await page.waitForSelector('.kpe-modal:has-text("Паспорт и коэффициенты") button:has-text("Скачать")')
+    assert.equal(await page.getAttribute('.kpe-modal button:has-text("Скачать")', 'title'), 'Пример К1 - КП до перекидок.xlsx')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.kpe-modal', { state: 'detached' })
+    assert.equal(await page.locator('.kpe-root.is-fullscreen').count(), 1, 'Esc закрыл паспорт, а не «во весь экран»')
+    // Esc в поле поиска не сворачивает «во весь экран».
+    await page.fill('.kpe-search', 'стена')
+    await page.press('.kpe-search', 'Escape')
+    assert.equal(await page.locator('.kpe-root.is-fullscreen').count(), 1, 'Esc в поиске не сворачивает')
+    await page.fill('.kpe-search', '')
+    await page.waitForFunction(() => !document.querySelector('.kpe-found'))
+    const sums = await page.evaluate(() => ['kp', 'dist', 'free'].map((k) => getComputedStyle(document.querySelector(`.kpe-sum--${k}`)).borderLeftColor))
+    assert.equal(new Set(sums).size, 3, `плашки итогов различаются: ${sums.join(' / ')}`)
+    assert.equal(await page.evaluate(() => {
+      const seg = document.querySelector('.kpe-toolbar .kpe-seg')
+      const search = document.querySelector('.kpe-toolbar .kpe-search')
+      return seg.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING
+    }), 4, '1 2 3 — перед поиском')
     const heads = await page.locator('.kpe-table thead th').allTextContents()
     assert.deepEqual(heads.filter(Boolean), ['Код', 'Наименование', 'Кол-во (ГП)', 'Актуальный', 'Стоимость КП, ₽', 'Прямые затраты, ₽', 'Свободно', 'Тендер и подрядчик', 'Примечание'])
     for (const sel of ['.kpe-link-btn', '.kpe-tree', '.kpe-tile', 'button:has-text("ПЗ")', 'text=Ответственный', 'text=Кол-во заказчика']) {
@@ -1029,10 +1057,11 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     assert.doesNotMatch(dlg, /заказчика|Ответственный|Показать в/)
     await page.keyboard.press('Escape')
     await page.waitForSelector('.kpe-row-dialog', { state: 'detached' })
-    await page.click('.kpe-fs-btn')
-    await page.waitForSelector('.kpe-root.is-fullscreen')
+    assert.equal(await page.locator('.kpe-root.is-fullscreen').count(), 1, 'Esc закрыл окно строки, а не «во весь экран»')
     await page.keyboard.press('Escape')
     await page.waitForSelector('.kpe-root:not(.is-fullscreen)')
+    await page.click('.kpe-fs-btn')
+    await page.waitForSelector('.kpe-root.is-fullscreen')
     assert.deepEqual(errors, [])
     await context.close()
   })
@@ -1134,8 +1163,8 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await page.waitForSelector('.kpe-rd-res-table tbody tr')
     const text = (await page.textContent('.kpe-rd-panel')).replace(/[\u00a0\u202f]/g, ' ')
     assert.match(text, /Комплект унитаза с инсталляцией/)
-    assert.match(text, /Прямые затраты 7 200,00 ₽/)
-    assert.match(text, /КП до перекидок 23 000,00 ₽/)
+    assert.match(text, /Прямые затраты\s*7 200,00 ₽/)
+    assert.match(text, /КП до перекидок\s*23 000,00 ₽/)
     assert.equal(await page.locator('.kpe-rd-res-table tbody tr').count(), 2)
     await page.click('.kpe-rd-res-tools button:has-text("Работы")')
     assert.equal(await page.locator('.kpe-rd-res-table tbody tr').count(), 1)
@@ -1234,7 +1263,11 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
 
   it('новая версия файла: отметки и распределения переходят по номеру позиции и наименованию, остальное — у прежней', async () => {
     const { page, errors, context } = await open()
-    await page.click('button:has-text("Загрузить новую версию")')
+    await page.waitForSelector('.kpe-table tbody tr[data-id]')
+    // Загрузка — значком; в его меню — действующая версия: номер, дата, кто загрузил (08.12.2026).
+    await page.click('.kpe-upload-btn')
+    assert.match(await page.textContent('.kpe-menu'), /Действующая версия № 1.*Загружена.*Загрузил\(а\)/)
+    await page.click('.kpe-menu button:has-text("Загрузить новую версию")')
     // Новая версия: стена переименована (её отметка и распределение останутся у прежней), плиты — те же.
     const files = await page.evaluate(async () => {
       const X = window.__kpeXLSX
@@ -1313,10 +1346,16 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await page.locator(`tr[data-id="${plate.id}"] td.kpe-c-name`).click()
     await page.waitForSelector('.kpe-row-dialog')
     const dlg = (await page.textContent('.kpe-row-dialog')).replace(/[\u00a0\u202f]/g, ' ')
-    assert.match(dlg, /осн\. материалы 2 900 000,00 · вспом\. 40 000,00 · работы 600 000,00/)
-    assert.match(dlg, /без цены 1 из 5 ресурсов/)
-    assert.match(dlg, /ПЗ × коэфф\./)
     assert.match(dlg, /Цена за ед\.12 000,00 ?₽ \/ м3/, 'цена — по стоимости КП, не по «ПЗ × коэфф.»')
+    // Разбивка прямых затрат (08.12.2026) — во вкладке «Состав позиции» и в подсказке карточки «Прямые затраты».
+    assert.match(await page.getAttribute('.kpe-rd-stat--pz', 'title'), /осн\. материалы/)
+    await page.click('.kpe-rd-tab:has-text("Состав позиции")')
+    await page.waitForSelector('.kpe-rd-res-sum')
+    const res = (await page.textContent('.kpe-rd-panel')).replace(/[\u00a0\u202f]/g, ' ')
+    assert.match(res, /осн\. материалы 2 900 000,00 · вспом\. 40 000,00 · работы 600 000,00/)
+    assert.match(res, /без цены 1 из 5 ресурсов/)
+    assert.match(res, /ПЗ × коэфф\./)
+    await page.click('.kpe-rd-tab:has-text("Объём")')
     await page.keyboard.press('Escape')
     const group = rows.find((r) => r.name === 'Бетонирование')
     assert.equal((await page.locator(`tr[data-id="${group.id}"] td.kpe-c-total`).textContent()).replace(/[\u00a0\u202f]/g, ' '), '4 800 000,00', 'группа — суммой строк, а не 0 из файла')
@@ -1337,37 +1376,40 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await context.close()
   })
 
-  it('режим «Цены» (администратор): цена позиции и сумма укрупнённой — в ячейке, состав пропорционально; деньги — по новой цене; вернуть цену файла', async () => {
+  it('цены (администратор) — в окне строки: цена позиции и сумма укрупнённой, состав пропорционально; деньги — по новой цене; вернуть цену файла', async () => {
     const { page, errors, context } = await open()
     await page.waitForSelector('.kpe-table tbody tr[data-id]')
     await page.click('.kpe-seg button:has-text("Все")')
-    await page.click('.kpe-head-actions button:has-text("Цены")')
-    await page.waitForSelector('.kpe-pricebar')
-    const heads = (await page.locator('.kpe-table thead th').allTextContents()).filter(Boolean)
-    assert.deepEqual(heads, ['Код', 'Наименование', 'Кол-во (ГП)', 'Стоимость КП, ₽', 'Цена КП за ед., ₽', 'Цена за ед., ₽', 'Стоимость, ₽', 'Изм., %', 'Откуда цена'])
+    // Режим «Цены» в шапке убран 08.12.2026 (владелец: «не нужен») — цена меняется в окне строки.
+    assert.equal(await page.locator('.kpe-head-actions button:has-text("Цены")').count(), 0)
+    const dlgText = async () => (await page.textContent('.kpe-row-dialog')).replace(/[\u00a0\u202f]/g, ' ')
+    const closeRow = async () => { await page.keyboard.press('Escape'); await page.waitForSelector('.kpe-row-dialog', { state: 'detached' }) }
     // Позиция: своя цена за единицу.
-    await row(page, 14).locator('td.kpe-c-new_unit').click()
-    await page.fill('.kpe-inline', '70000')
-    await page.keyboard.press('Enter')
+    await openRow(page, 14)
+    const unit = page.locator('.kpe-row-dialog input[aria-label="Новая цена за единицу"]')
+    await unit.fill('70000')
+    await unit.press('Enter')
     await page.waitForFunction(() => window.__fakeDb.kp_estimate_prices.some((x) => x.row_id === 'kr-14' && x.unit_price === 70000))
-    await page.waitForFunction(() => /14\s000\s000,00/.test(document.querySelector('tr[data-id="kr-14"] td.kpe-c-new_total')?.textContent || ''))
-    assert.match(await row(page, 14).locator('td.kpe-c-source').textContent(), /вручную/)
+    await page.waitForFunction(() => /Откуда: вручную/.test(document.querySelector('.kpe-row-dialog')?.textContent || ''))
+    await closeRow()
     // Укрупнённая позиция: новая сумма — подробные позиции пересчитаны одним множителем.
-    await row(page, 7).locator('td.kpe-c-new_total').click()
-    await page.fill('.kpe-inline', '3000000')
-    await page.keyboard.press('Enter')
+    await openRow(page, 7)
+    const groupSum = page.locator('.kpe-row-dialog input[aria-label="Новая сумма"]')
+    await groupSum.fill('3000000')
+    await groupSum.press('Enter')
     await page.waitForFunction(() => window.__fakeDb.kp_estimate_prices.some((x) => x.row_id === 'kr-7' && x.total === 3000000))
-    await page.waitForFunction(() => /356\s756,76/.test(document.querySelector('tr[data-id="kr-8"] td.kpe-c-new_total')?.textContent || ''))
-    assert.match(await row(page, 8).locator('td.kpe-c-source').textContent(), /группа ×0,85/)
+    await closeRow()
+    await openRow(page, 8)
+    await page.waitForFunction(() => /356\s756,76/.test(document.querySelector('.kpe-row-dialog')?.textContent || ''))
+    assert.match(await dlgText(), /группа ×0,85/)
+    await closeRow()
     const log = (await db(page, 'kp_estimate_log')).filter((e) => e.entity === 'price')
     assert.equal(log.length, 2)
-    // Обычный вид: «Актуальная стоимость» и деньги распределения — по новой цене (120 м3 × 70 000).
-    await page.click('.kpe-head-actions button:has-text("Цены")')
-    await page.waitForSelector('.kpe-pricebar', { state: 'detached' })
+    // «Актуальная стоимость» и деньги распределения — по новой цене (120 м3 × 70 000).
     assert.ok((await page.locator('.kpe-table thead th').allTextContents()).includes('Актуальная стоимость, ₽'))
     assert.match(await page.textContent('.kpe-summary'), /Актуальная стоимость/)
     await openRow(page, 14)
-    const dlg = (await page.textContent('.kpe-row-dialog')).replace(/[\u00a0\u202f]/g, ' ')
+    const dlg = await dlgText()
     assert.match(dlg, /Действующая за ед\.: 70 000,00 ₽ \/ м3 \(в файле 68 134,00, \+2,7 %\)/)
     assert.match(dlg, /8 400 000,00/)
     await page.click('.kpe-row-dialog button:has-text("Вернуть цену файла")')
@@ -1378,21 +1420,25 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
   })
 
   it('«Цены по документу»: файл сметы с этапами — этап ДГП, «было → станет», запись одной функцией; не администратору кнопки нет', async () => {
+    // «Цены по документу…» — в меню значка загрузки версии (08.12.2026), только администратору и базе с 20270308.
     const { page, errors, context } = await open('&kpe=noprices')
     await page.waitForSelector('.kpe-table tbody tr[data-id]')
-    assert.equal(await page.locator('.kpe-head-actions button:has-text("Цены")').isDisabled(), true, 'база без 20270308 — кнопка выключена')
+    await page.click('.kpe-upload-btn')
+    await page.waitForSelector('.kpe-menu')
+    assert.equal(await page.locator('.kpe-menu button:has-text("Цены по документу")').count(), 0, 'база без 20270308 — пункта нет')
     await context.close()
     const econ = await open('&asRole=economist&asUser=econ-1')
     await econ.page.waitForSelector('.kpe-table tbody tr[data-id]')
-    assert.equal(await econ.page.locator('.kpe-head-actions button:has-text("Цены")').count(), 0)
+    if (await econ.page.locator('.kpe-upload-btn').count()) await econ.page.click('.kpe-upload-btn')
+    assert.equal(await econ.page.locator('button:has-text("Цены по документу")').count(), 0)
     const denied = await econ.page.evaluate(() => window.__fakeRpc.kp_estimate_price_apply({ p_estimate: 'est-1', p_doc: null, p_items: [{ row_id: 'kr-14', unit_price: 1 }] }))
     assert.match(denied.error.message, /kp_estimate_price_admin/)
     await econ.context.close()
     // Документ — книга в раскладке сметы К14 (та же, что загружена): по КП цены не меняются; изменённая цена одной позиции — меняется.
     const adm = await open()
     await adm.page.waitForSelector('.kpe-table tbody tr[data-id]')
-    await adm.page.click('.kpe-head-actions button:has-text("Цены")')
-    await adm.page.click('.kpe-pricebar button:has-text("Цены по документу")')
+    await adm.page.click('.kpe-upload-btn')
+    await adm.page.click('.kpe-menu button:has-text("Цены по документу")')
     await adm.page.waitForSelector('.kpe-pd-dialog')
     const b64 = await adm.page.evaluate(() => {
       const X = window.__kpeXLSX
@@ -1425,17 +1471,36 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     assert.deepEqual(errors, [])
   })
 
+  it('название версии — без расширения файла; меню версии на телефоне — в пределах экрана', async () => {
+    const { page, errors, context } = await open('&kpeTitle=Пример_К1_КП.xlsx', { width: 390, height: 844 })
+    await page.waitForSelector('.kpe-table tbody tr[data-id]')
+    assert.equal((await page.textContent('.kpe-h-sub')).trim(), '— Пример_К1_КП')
+    await page.click('.kpe-upload-btn')
+    await page.waitForSelector('.kpe-menu')
+    const box = await page.locator('.kpe-menu').boundingBox()
+    assert.ok(box.x >= 0 && box.x + box.width <= 390, `меню: ${box.x}…${box.x + box.width}`)
+    assert.deepEqual(errors, [])
+    await context.close()
+  })
+
   it('без права правки — только просмотр; база без миграции — подсказка', async () => {
     const ro = await open('&noEdit=kp_estimate')
     await ro.page.waitForSelector('.kpe-table tbody tr[data-id]')
     assert.equal(await ro.page.locator('.kpe-selbar').count(), 0)
-    assert.equal(await ro.page.locator('button:has-text("Загрузить новую версию")').count(), 0)
+    // Значок загрузки у администратора без права правки сметы — только ради «Цен по документу», загрузки версии в меню нет.
+    if (await ro.page.locator('.kpe-upload-btn').count()) {
+      await ro.page.click('.kpe-upload-btn')
+      await ro.page.waitForSelector('.kpe-menu')
+      assert.equal(await ro.page.locator('.kpe-menu button:has-text("Загрузить новую версию")').count(), 0)
+      await ro.page.keyboard.press('Escape')
+      await ro.page.waitForSelector('.kpe-menu', { state: 'detached' })
+    }
     assert.match(await ro.page.textContent('.kpe-save'), /Только просмотр/)
     await ro.page.click('.kpe-seg button:has-text("Все")')
     await row(ro.page, 4).locator('td.kpe-c-note').click()
     assert.equal(await ro.page.locator('.kpe-inline').count(), 0)
     await ro.page.waitForSelector('.kpe-row-dialog', { timeout: 5000 })
-    assert.equal(await ro.page.locator('.kpe-alloc-add').count(), 0)
+    assert.equal(await ro.page.locator('.kpe-rd-add').count(), 0)
     assert.equal(await ro.page.locator('.kpe-row-dialog textarea[aria-label="Примечание к строке"]').isDisabled(), true)
     await ro.context.close()
     const miss = await open('&kpe=missing')

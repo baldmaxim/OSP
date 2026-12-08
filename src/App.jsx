@@ -14,6 +14,8 @@ import ContractorLayout from './components/ContractorLayout'
 import RolePreviewBar from './components/RolePreviewBar'
 import ReloginModal from './components/ReloginModal'
 import { NoAccessPage, AccessRequestedPage, AuthDonePage } from './pages/SsoScreens'
+// Старые адреса направлений тендеров — без отдельного чанка: это только переход.
+import TendersDeptRedirect from './pages/TendersDeptRedirect'
 import { CONTRACTS_REGISTRY_PATH, CONTRACT_SECTION_KEYS, contractsEntry } from './utils/contractsHub'
 import './App.css'
 // Глобальный мобильный слой — импортируется последним, чтобы перебивать базовые
@@ -150,15 +152,15 @@ function EmployeeLayout() {
                 отдельного маршрута для неё нет — ссылка из уведомления ведёт сюда. */}
             <Route path="/tasks" element={<PermissionRoute section="tasks"><TasksPage /></PermissionRoute>} />
             <Route path="/tenders" element={<PermissionRoute section="tenders"><TendersHubPage /></PermissionRoute>} />
-            {/* key обязателен: все три маршрута рендерят ОДИН И ТОТ ЖЕ компонент, и без
-                разных ключей React переиспользует его экземпляр при переходе между
-                отделами — состояние (фильтры списка, фильтры окна выбора контрагентов,
-                раскрытая строка) переезжало из основного строительства в гарантийное
-                и обратно, из-за чего часть данных «пропадала» из списков. */}
-            <Route path="/tenders/construction" element={<PermissionRoute section="tenders"><TendersPage key="tenders-construction" department="construction" tenderType="main" /></PermissionRoute>} />
-            <Route path="/tenders/warranty" element={<PermissionRoute section="tenders"><TendersPage key="tenders-warranty" department="warranty" tenderType="main" /></PermissionRoute>} />
-            <Route path="/tenders/joint" element={<PermissionRoute section="tenders"><TendersPage key="tenders-joint" department="joint" tenderType="main" /></PermissionRoute>} />
-            <Route path="/tenders/other" element={<PermissionRoute section="tenders"><TendersPage key="tenders-other" department="other" tenderType="main" /></PermissionRoute>} />
+            {/* key обязателен: реестр основных тендеров и «Тендеры на материалы» рендерят ОДИН И ТОТ ЖЕ компонент, и
+                без разных ключей React переиспользует его экземпляр при переходе — состояние (фильтры списка, фильтры
+                окна выбора контрагентов, раскрытая строка) переезжало бы из одного реестра в другой. */}
+            <Route path="/tenders/construction" element={<PermissionRoute section="tenders"><TendersPage key="tenders-construction" tenderType="main" /></PermissionRoute>} />
+            {/* ГО, совместные и прочие — направления того же реестра (08.12.2026, utils/tenderDeptSelection.js):
+                старые адреса ведут на /tenders/construction?dept=<направление> с прежними параметрами (?edit=). */}
+            <Route path="/tenders/warranty" element={<TendersDeptRedirect department="warranty" />} />
+            <Route path="/tenders/joint" element={<TendersDeptRedirect department="joint" />} />
+            <Route path="/tenders/other" element={<TendersDeptRedirect department="other" />} />
             {/* Тендеры на материалы — свой раздел прав (снабжение); кому открыты
                 тендеры, открыт и этот список. */}
             <Route path="/tenders/materials" element={<PermissionRoute anyOf={['tenders', 'tenders_materials']}><TendersPage key="tenders-materials" tenderType="materials" /></PermissionRoute>} />

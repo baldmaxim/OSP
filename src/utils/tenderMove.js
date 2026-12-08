@@ -88,10 +88,11 @@ export function moveNotes({ from, to, hasMaterials }) {
 }
 
 // Попадает ли строка (событие онлайн-обновления) в реестр раздела. Без связей: окончательно реестр «Тендеры на
-// материалы» отбирает isConstructionTender по статусу объекта уже при загрузке.
-export function rowInRegistry(row, { tenderType, department }) {
+// материалы» отбирает isConstructionTender по статусу объекта уже при загрузке. departments — направления, выбранные
+// в реестре основных тендеров (utils/tenderDeptSelection.js); без них — одно направление department.
+export function rowInRegistry(row, { tenderType, department, departments }) {
   if (!row) return false
   if ((row.tender_type || 'main') !== tenderType) return false
   if (tenderType === 'materials') return tenderDepartmentKey(row) === 'construction' && !!row.object_id
-  return tenderDepartmentKey(row) === department
+  return (departments || [department]).includes(tenderDepartmentKey(row))
 }

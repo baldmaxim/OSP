@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../../api'
 import { fetchAllRows } from '../../utils/fetchAllRows'
-import { DS_TYPE_LABEL, STATUS_LABEL } from '../../utils/dcRequestOptions'
+import { DS_TYPE_LABEL, NO_RESPONSIBLE, STATUS_LABEL, dcResponsibleOf } from '../../utils/dcRequestOptions'
 import { isMissingColumnError } from '../../utils/dcRequestAmounts'
 import { KP_GRANULARITY, formatDuration, periodStarts } from '../../utils/kpStats'
 import {
@@ -16,7 +16,8 @@ import { BarChart, ProgressBar, StatusDonut } from './ReportCharts'
 // вкладки: заявки и журнал смен статуса нужны только здесь.
 
 // Суммы ВОР (миграция 20270104) входят в «Было подано» / «Утверждено» (requestTotals); колонок ещё нет — без них.
-const selectFields = (vor) => `id, object_id, counterparty_id, responsible_contact_id, ds_number, status, check_status, checked_at,
+// Ответственный — пользователь портала (миграция 20270313, responsible_user_id / responsible_name); без колонок — прежний контакт.
+const selectFields = (vor, resp) => `id, object_id, counterparty_id, responsible_contact_id,${resp ? ' responsible_user_id, responsible_name,' : ''} ds_number, status, check_status, checked_at,
   ds_type, material_type, amount_before, amount_after,${vor ? ' vor_amount_before, vor_amount_after,' : ''} expected_approval_date, created_at, deleted_at,
   objects(id, name, status),
   counterparties(id, name),
@@ -142,13 +143,16 @@ function DcRequestStats({ scopedObjectIds = [], canOpenRegistry = false }) {
     setError(null)
     try {
       // Постранично: без .range() PostgREST отдаёт первые 1000 строк — числа отчёта врали бы.
-      const loadRequests = (vor) => fetchAllRows((from, to) => {
-        let q = db.from('dc_requests').select(selectFields(vor))
+      const loadRequests = (vor, resp) => fetchAllRows((from, to) => {
+        let q = db.from('dc_requests').select(selectFields(vor, resp))
         if (scopedObjectIds.length > 0) q = q.in('object_id', scopedObjectIds)
         return q.order('created_at', { ascending: true }).order('id', { ascending: true }).range(from, to)
       })
       const [requests, statusEvents] = await Promise.all([
-        loadRequests(true).catch((err) => (isMissingColumnError(err) ? loadRequests(false) : Promise.reject(err))),
+        // Колонки ответственного (20270313) новее сумм ВОР (20270104): нет первых — пробуем без них, затем без сумм.
+        loadRequests(true, true)
+          .catch((err) => (isMissingColumnError(err) ? loadRequests(true, false) : Promise.reject(err)))
+          .catch((err) => (isMissingColumnError(err) ? loadRequests(false, false) : Promise.reject(err))),
         // Только смены статуса: по ним — дата завершения заявки. Журнал читает тот, кто видит заявки.
         fetchAllRows((from, to) => db
           .from('dc_request_audit_log')
@@ -185,7 +189,8 @@ function DcRequestStats({ scopedObjectIds = [], canOpenRegistry = false }) {
     for (const r of rows) {
       if (r.deleted_at) continue
       if (r.object_id) objects.set(r.object_id, r.objects?.name || 'Объект')
-      if (r.responsible_contact_id) people.set(r.responsible_contact_id, r.responsible?.full_name || 'Сотрудник')
+      const resp = dcResponsibleOf(r)
+      if (resp.key !== NO_RESPONSIBLE) people.set(resp.key, resp.name)
       else unassigned = true
       if (r.ds_type) types.add(r.ds_type)
       else noType = true

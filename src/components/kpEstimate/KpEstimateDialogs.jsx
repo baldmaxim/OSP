@@ -61,7 +61,8 @@ export function HistoryDialog({ estimateId, onClose, onGoto }) {
 const cellText = (v) => (typeof v === 'number' ? v.toLocaleString('ru-RU', { maximumFractionDigits: 8 }) : (v ?? ''))
 
 // Паспорт, коэффициенты и сверка формул — как в загруженном файле.
-export function PassportDialog({ estimate, onClose }) {
+// Исходные файлы версии скачиваются отсюда (08.12.2026 убраны из шапки сметы: имя файла дублировало название версии).
+export function PassportDialog({ estimate, onClose, files = [], onDownload = null }) {
   const meta = estimate?.meta || {}
   const fc = meta.formula_check || {}
   return (
@@ -74,6 +75,11 @@ export function PassportDialog({ estimate, onClose }) {
             {estimate.kp_file_name && <tr><th>{estimate.pz_file_name && estimate.pz_file_name !== estimate.kp_file_name ? 'Файл КП' : 'Файл'}</th><td>{estimate.kp_file_name}{meta.kp_file?.sheet ? `, лист «${meta.kp_file.sheet}»` : ''}</td></tr>}
             {estimate.pz_file_name && estimate.pz_file_name !== estimate.kp_file_name && <tr><th>Файл сметы ПЗ</th><td>{estimate.pz_file_name}{meta.pz_file?.sheet ? `, лист «${meta.pz_file.sheet}»` : ''}</td></tr>}
             <tr><th>Загрузил(а)</th><td>{estimate.created_by_name || '—'}, {fmtLogTime(estimate.activated_at || estimate.created_at)}</td></tr>
+            {files.length > 0 && onDownload && (
+              <tr><th>{files.length > 1 ? 'Исходные файлы' : 'Исходный файл'}</th><td>
+                {files.map((f) => <div key={f.id}><button type="button" className="kpe-text-btn" title={f.file_name} onClick={() => onDownload(f)}>Скачать {files.length > 1 ? f.file_name.replace(/\.(xlsx|xlsm|xls)$/i, '') : ''}</button></div>)}
+              </td></tr>
+            )}
             <tr><th>Строк</th><td>{(estimate.row_count || 0).toLocaleString('ru-RU')}</td></tr>
             {meta.vat && <tr><th>НДС</th><td>{meta.vat}</td></tr>}
           </tbody>

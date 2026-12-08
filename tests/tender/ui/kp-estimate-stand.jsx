@@ -245,8 +245,10 @@ if (mode === 'sample' || mode === 'noprices') {
   const kpWb = XLSX.read(XLSX.write(sampleKpWorkbook(XLSX), { type: 'array', bookType: 'xlsx' }), { type: 'array', cellFormula: true })
   const pzWb = XLSX.read(XLSX.write(samplePzWorkbook(XLSX), { type: 'array', bookType: 'xlsx' }), { type: 'array', cellFormula: true })
   const built = buildEstimateRows({ kp: parseKpWorkbook(XLSX, kpWb), pz: parsePzWorkbook(XLSX, pzWb), kpFileName: 'Пример К1 - КП до перекидок.xlsx', pzFileName: 'Смета.xlsx' })
-  const est = { id: 'est-1', object_id: OBJECT, status: 'active', title: built.meta.title, kp_file_name: 'Пример К1 - КП до перекидок.xlsx', pz_file_name: 'Смета.xlsx',
-    kp_s3_document_id: null, pz_s3_document_id: null, meta: built.meta, row_count: built.rows.length, replaced_estimate_id: null, transfer: null,
+  // Исходный файл КП — в хранилище (скачивается из «Паспорта», 08.12.2026); kpeTitle — название версии с расширением.
+  fdb.s3_documents.push({ id: 'kpe-doc-kp', owner_type: 'object', owner_id: OBJECT, s3_key: 'objects/kpe/kp.xlsx', file_name: 'Пример К1 - КП до перекидок.xlsx' })
+  const est = { id: 'est-1', object_id: OBJECT, status: 'active', title: params.get('kpeTitle') || built.meta.title, kp_file_name: 'Пример К1 - КП до перекидок.xlsx', pz_file_name: 'Смета.xlsx',
+    kp_s3_document_id: 'kpe-doc-kp', pz_s3_document_id: null, meta: built.meta, row_count: built.rows.length, replaced_estimate_id: null, transfer: null,
     created_by: 'econ-1', created_by_name: 'Экономова Елена', created_at: '2026-11-10T08:00:00Z', activated_at: '2026-11-10T08:00:00Z', updated_at: '2026-11-10T08:00:00Z' }
   fdb.kp_estimates.push(est)
   for (const r of built.rows) fdb.kp_estimate_rows.push({ ...r, id: `kr-${r.row_no}`, estimate_id: est.id, object_id: OBJECT })

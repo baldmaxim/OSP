@@ -93,16 +93,18 @@ export default function TenderDocsModal({
   onOpenStorageStructure,
   onOpenReminderPreview,
   canPreviewReminder = false,
-  department = 'construction',
+  // Направления, выбранные в реестре (utils/tenderDeptSelection.js): вкладка совместных — когда они выбраны, контакт
+  // площадки и шаблоны договоров — когда выбрано ОС.
+  departments = ['construction'],
   initialTab,
   objects = [],
   canEditSiteContacts = false,
   initialSiteObjectId = null,
   canEditTemplates = false,
 }) {
-  const isJoint = department === 'joint'
-  const hasSiteContacts = department === 'construction'
-  const hasContractTemplates = department === 'construction'
+  const isJoint = departments.includes('joint')
+  const hasSiteContacts = departments.includes('construction')
+  const hasContractTemplates = departments.includes('construction')
   // По кнопке «Документы» окно открывается как везде — на «Материалах»; на
   // инструкцию по совместным тендерам ведёт отдельная кнопка в шапке раздела
   // (initialTab='joint'), а её вкладка в любом случае стоит первой.

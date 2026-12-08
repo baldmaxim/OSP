@@ -2116,11 +2116,10 @@ function TenderDetailPage() {
               type="button"
               className="tender-edit-btn"
               onClick={() => {
-                // Форма со всеми полями — в реестре раздела; после сохранения
-                // или отмены реестр вернёт сюда.
-                const section = tender.tender_type === 'materials'
-                  ? 'materials'
-                  : (['warranty', 'joint', 'other'].includes(tender.department) ? tender.department : 'construction')
+                // Форма со всеми полями — в реестре; после сохранения или отмены реестр вернёт сюда. Основной тендер
+                // любого направления — в общем реестре (08.12.2026), без ?dept=: выбор направлений в реестре не меняется,
+                // форма берёт правила направления самого тендера.
+                const section = tender.tender_type === 'materials' ? 'materials' : 'construction'
                 navigate(`/tenders/${section}?edit=${tender.id}`)
               }}
               title="Редактировать все данные тендера"

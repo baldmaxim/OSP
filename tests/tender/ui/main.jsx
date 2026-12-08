@@ -19,7 +19,8 @@
 //             состояние и журнал запросов — window.__signal; договору, созданному формой или импортом, сервер назначает состояние по
 //             номеру: «ПРЕД…» — предложена папка, «ПРОТ…» — противоречие, «ВНИМ…» — папка не видна, «СВЕР…» — сверено, «ПРИН…» — ссылка
 //             принята без номера, «ОЖИД…» — ждёт обработки; у ДП root_contract_id = id, как в базе), /tenders/other&tendersDept=other
-//             («Тендеры — Прочее»: плотный реестр, тендеры без объекта),
+//             («Тендеры — Прочее»: переход в общий реестр с выбором «Прочее», тендеры без объекта; /tenders/warranty и
+//             /tenders/joint — так же), /tenders (хаб), tendersDept=mixed — направления строк по кругу ОС, ГО, совместные, прочее,
 //             /dc-requests&dcStats=1 (реестр заявок на ДС с файлами; dcNumbers=1 — номера заявок из базы, миграция 20261106;
 //             dcSubmission=1 — столбцы «Статус ОКС» и «Комментарий», миграция 20261108; с dcSubResp=1 —
 //             ответственный за статус ОКС из «Отдела по удорожанию» и фильтр по нему, миграция 20261117;
@@ -66,6 +67,8 @@ import '../../../src/index.css'
 import '../../../src/App.css'
 import '../../../src/mobile.css'
 import TendersPage from '../../../src/pages/TendersPage'
+import TendersDeptRedirect from '../../../src/pages/TendersDeptRedirect'
+import TendersHubPage from '../../../src/pages/TendersHubPage'
 import TenderDetailPage from '../../../src/pages/TenderDetailPage'
 import CounterpartiesPage from '../../../src/pages/CounterpartiesPage'
 import SupplyPricingPage from '../../../src/pages/SupplyPricingPage'
@@ -135,8 +138,12 @@ const routes = (
   <Routes>
     <Route path="/vors" element={<VorsPage />} />
     <Route path="/reports" element={<ReportsPage />} />
-    <Route path="/tenders/construction" element={<TendersPage department="construction" tenderType="main" />} />
-    <Route path="/tenders/other" element={<TendersPage key="tenders-other" department="other" tenderType="main" />} />
+    <Route path="/tenders" element={<TendersHubPage />} />
+    <Route path="/tenders/construction" element={<TendersPage key="tenders-construction" tenderType="main" />} />
+    {/* Прежние реестры направлений — как в App.jsx: переход в общий реестр с ?dept= (08.12.2026). */}
+    <Route path="/tenders/warranty" element={<TendersDeptRedirect department="warranty" />} />
+    <Route path="/tenders/joint" element={<TendersDeptRedirect department="joint" />} />
+    <Route path="/tenders/other" element={<TendersDeptRedirect department="other" />} />
     <Route path="/tenders/materials" element={<TendersPage key="tenders-materials" tenderType="materials" />} />
     <Route path="/general" element={<GeneralInfoPage />} />
     <Route path="/general/departments" element={<DepartmentsPage />} />

@@ -720,6 +720,8 @@
 .page-header-tenders.hdr-tone--violet { --hdr-tone: 143, 143, 230; }
 .page-header-tenders.hdr-tone--slate  { --hdr-tone: 138, 160, 189; }
 .page-header-tenders.hdr-tone--sand   { --hdr-tone: 201, 177, 131; }
+/* Несколько направлений в реестре (08.12.2026) — тон раздела «Тендеры» бокового меню. */
+.page-header-tenders.hdr-tone--rose   { --hdr-tone: 209, 116, 140; }
 
 /* Плитка иконки в заголовке чуть меньше, чем в боковом меню. */
 .tenders-page .page-header h2 .page-icon-tile { width: 26px; height: 26px; }

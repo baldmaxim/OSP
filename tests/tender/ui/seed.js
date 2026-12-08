@@ -72,8 +72,11 @@ for (const it of items) {
 }
 
 const TENDERS = Number(params.get('tenders') || 40)
-// tendersDept=other — тендеры реестра в направлении «Прочее» (route=/tenders/other).
+// tendersDept=other — тендеры реестра в направлении «Прочее» (route=/tenders/other); mixed — направления по кругу:
+// ОС, ГО, совместные, прочее (tender-1 — ОС, tender-2 — ГО, tender-3 — совместные, tender-4 — прочее).
 const TENDERS_DEPT = params.get('tendersDept') || 'construction'
+const MIXED_DEPTS = ['construction', 'warranty', 'joint', 'other']
+const deptOfRow = (i) => (TENDERS_DEPT === 'mixed' ? MIXED_DEPTS[i % MIXED_DEPTS.length] : TENDERS_DEPT)
 const STATUSES = ['Заявка на тендер', 'Подготовка ВОР', 'Идет тендерная процедура', 'Подведение итогов', 'Завершен']
 const objects = [
   { id: 'obj-1', name: 'ЖК «Северный квартал»', status: 'main_construction', address: 'г. Алматы, ул. Сейфуллина, 512' },
@@ -89,12 +92,12 @@ const registry = Array.from({ length: TENDERS }, (_, i) => {
   return {
     id: i === 0 ? 'tender-1' : `tender-${i + 1}`,
     tender_type: 'main',
-    department: TENDERS_DEPT,
+    department: deptOfRow(i),
     public_tender_number: 200 - i,
     status: STATUSES[i % STATUSES.length],
     work_description: i % 3 === 0 ? 'Устройство вентилируемого фасада с облицовкой керамогранитом, секции 1–4' : 'Отделочные работы МОП',
     // У «Прочего» объекта в реестре может не быть — имя вписано вручную (каждый третий).
-    ...(TENDERS_DEPT === 'other' && i % 3 === 2
+    ...(deptOfRow(i) === 'other' && i % 3 === 2
       ? { object_id: null, objects: null, custom_object_name: 'Офис компании, ремонт кабинетов' }
       : { object_id: obj.id, objects: obj }),
     responsible_contact_id: contact.id,

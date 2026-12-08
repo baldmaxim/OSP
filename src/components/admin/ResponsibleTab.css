@@ -1,0 +1,151 @@
+/* «Администрирование» → «Ответственные»: таблица выборов и окно строки. Префикс rsp-. */
+.rsp-pane { display: flex; flex-direction: column; gap: 0.75rem; }
+
+.rsp-table-wrap { overflow-x: auto; }
+.rsp-table {
+  width: 100%;
+  min-width: 56rem; /* 16 + 13 + 11 + 11 + 5 + 3 */
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+.rsp-col-picker { width: 16rem; }
+.rsp-col-roles { width: 13rem; }
+.rsp-col-added { width: 11rem; }
+.rsp-col-excluded { width: 11rem; }
+.rsp-col-count { width: 5rem; }
+.rsp-col-act { width: 3rem; }
+.rsp-table thead th {
+  padding: 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  font-weight: 500;
+  text-align: left;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-color);
+}
+.rsp-table tbody td {
+  padding: 0.5rem;
+  vertical-align: top;
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--border-color);
+  overflow-wrap: anywhere;
+}
+.rsp-table tbody tr:hover td { background: var(--bg-tertiary); }
+.rsp-table tr.is-off td { color: var(--text-secondary); }
+.rsp-num { text-align: right !important; font-variant-numeric: tabular-nums; }
+.rsp-zero { color: #b91c1c; font-weight: 500; }
+.rsp-picker { font-weight: 500; }
+.rsp-sub { font-size: 0.75rem; line-height: 1rem; color: var(--text-secondary); margin-top: 0.125rem; }
+.rsp-chips, .rsp-people { display: flex; flex-wrap: wrap; gap: 0.25rem 0.375rem; }
+.rsp-person:not(:last-child)::after { content: ','; }
+.rsp-empty { color: var(--text-secondary); }
+.rsp-act { text-align: right; }
+.rsp-icon-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.rsp-icon-btn:hover { color: var(--text-primary); border-color: var(--border-color); background: var(--bg-secondary); }
+.rsp-icon-btn:focus-visible, .rsp-link:focus-visible, .rsp-role input:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+.rsp-sr-only {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.rsp-state { padding: 1rem 0; color: var(--text-secondary); }
+.rsp-state p { margin: 0 0 0.5rem; }
+.rsp-state-title { font-weight: 600; color: var(--text-primary); }
+
+/* Окно строки */
+.rsp-drawer { width: 520px; }
+.rsp-fieldset { border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.rsp-fieldset legend, .rsp-legend {
+  padding: 0;
+  margin-bottom: 0.25rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.rsp-roles { display: grid; grid-template-columns: 1fr 1fr; gap: 0.375rem; }
+.rsp-role {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-size: 0.875rem;
+  cursor: pointer;
+  min-width: 0;
+}
+.rsp-role.is-on { border-color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 7%, transparent); }
+.rsp-role input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary-color); flex: none; }
+.rsp-role-label { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.rsp-role-count { flex: none; font-size: 0.75rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.rsp-add-fdrop { display: flex; width: 100%; }
+.rsp-add-fdrop .fdrop-trigger { width: 100%; max-width: none; min-height: 36px; }
+.rsp-opt { display: flex; flex-direction: column; }
+.rsp-opt small { font-size: 0.75rem; color: var(--text-secondary); }
+.rsp-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border-color); }
+.rsp-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 0.875rem;
+}
+.rsp-item-name { min-width: 0; overflow-wrap: anywhere; }
+.rsp-item.is-excluded .rsp-item-name { color: var(--text-secondary); text-decoration: line-through; }
+.rsp-item-src { font-size: 0.75rem; color: var(--text-secondary); white-space: nowrap; }
+.rsp-link {
+  border: none;
+  background: none;
+  padding: 0.125rem 0.25rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ui-link, #0e7490);
+  cursor: pointer;
+  border-radius: 4px;
+}
+.rsp-link:hover { text-decoration: underline; }
+[data-theme="dark"] .rsp-link { color: var(--primary-color); }
+
+/* Телефон: строка таблицы — карточка, подписи из data-label. */
+@media (max-width: 720px) {
+  .rsp-table { min-width: 0; }
+  .rsp-table colgroup, .rsp-table thead { display: none; }
+  .rsp-table, .rsp-table tbody, .rsp-table tr, .rsp-table td { display: block; width: auto; }
+  .rsp-table tbody tr { position: relative; padding: 0.5rem 2.5rem 0.5rem 0; border-bottom: 1px solid var(--border-color); }
+  .rsp-table tbody td { border: none; padding: 0.25rem 0; }
+  .rsp-table tbody td[data-label]:not(:first-child)::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+  }
+  .rsp-num { text-align: left !important; }
+  .rsp-act { position: absolute; top: 0.5rem; right: 0; }
+  .rsp-drawer { width: 100vw; }
+  .rsp-roles { grid-template-columns: 1fr; }
+}

@@ -2084,6 +2084,22 @@
       "delete": "admin",
       "why": "Решение. RoleContext — права своей роли (и «посмотреть от имени роли» у админа); AccessRightsTab пишет."
     },
+    "responsible_eligibility": {
+      "read": "sensitive",
+      "select": "admin",
+      "insert": "admin",
+      "update": "admin",
+      "delete": "admin",
+      "why": "Настройка: роль или человек (добавлен / исключён) для каждого выбора. Кого можно назначать ответственным (миграция 20270313, решение владельца 08.12.2026): вкладка /admin → «Ответственные» (ResponsibleTab) — только администратор; база — то же правило (is_admin()). Страницы список не читают — функция responsible_candidates."
+    },
+    "responsible_pickers": {
+      "read": "sensitive",
+      "select": "admin",
+      "insert": "none",
+      "update": "none",
+      "delete": "none",
+      "why": "Каталог выборов ответственного — заводит миграция. Кого можно назначать ответственным (миграция 20270313, решение владельца 08.12.2026): вкладка /admin → «Ответственные» (ResponsibleTab) — только администратор; база — то же правило (is_admin()). Страницы список не читают — функция responsible_candidates."
+    },
     "roles": {
       "read": "sensitive",
       "select": "employee",
@@ -4652,6 +4668,21 @@
       "read": "sensitive",
       "call": "employee",
       "why": "Телеметрия оболочки. Подрядчик — своей картой."
+    },
+    "responsible_candidates": {
+      "kind": "read",
+      "read": "reference",
+      "call": [
+        {
+          "any": [
+            [
+              "dc_requests",
+              "view"
+            ]
+          ]
+        }
+      ],
+      "why": "Список для выбора ответственного (миграция 20270313): заявки на ДС — ответственный, статус ОКС, СТО (DcRequestsPage, useResponsibleCandidates). Администратору — всегда. База сама проверяет просмотр раздела выбора (responsible_pickers.rights_section) — этапы Б/В добавят разделы тендеров и договоров сюда и в каталог. Только id, ФИО и роль."
     },
     "supply_autofill": {
       "kind": "write",

@@ -14,7 +14,7 @@
 //
 // Периоды — как в статистике КП: «сегодня» с полуночи, «неделя» с понедельника, «месяц» с 1-го числа,
 // по местному времени браузера; у столбцов графика те же границы.
-import { DS_TYPE_LABEL, DS_TYPE_OPTIONS, MATERIAL_LABEL, MATERIAL_OPTIONS, STATUS_OPTIONS } from './dcRequestOptions.js'
+import { DS_TYPE_LABEL, DS_TYPE_OPTIONS, MATERIAL_LABEL, MATERIAL_OPTIONS, STATUS_OPTIONS, dcResponsibleOf } from './dcRequestOptions.js'
 import { KP_PERIODS, bucketStart, makeBuckets, median, periodStarts } from './kpStats.js'
 import { requestTotals } from './dcRequestAmounts.js'
 
@@ -55,7 +55,8 @@ export function filterDcRequests(rows, { dept = 'all', objectId = 'all', respId 
   return (rows || []).filter(r => {
     if (dept !== 'all' && r.objects?.status !== dept) return false
     if (objectId !== 'all' && r.object_id !== objectId) return false
-    if (respId !== 'all' && (r.responsible_contact_id || '_unassigned') !== respId) return false
+    // Ответственный — пользователь портала или прежний контакт (dcResponsibleOf, миграция 20270313).
+    if (respId !== 'all' && dcResponsibleOf(r).key !== respId) return false
     if (dsType !== 'all' && (r.ds_type || '_none') !== dsType) return false
     return true
   })
@@ -135,7 +136,7 @@ export function computeDcStats(rows, completed = new Map(), now = new Date()) {
           object: r.objects?.name || '—',
           counterparty: r.counterparties?.name || '—',
           dsNumber: r.ds_number || '',
-          responsible: r.responsible?.full_name || 'Не назначен',
+          responsible: dcResponsibleOf(r).name || 'Не назначен',
           status,
           due: r.expected_approval_date,
           days: Math.round((today - due) / DAY_MS),
@@ -155,7 +156,8 @@ export function computeDcStats(rows, completed = new Map(), now = new Date()) {
       addToGroup(map.get(id), row, overdue)
     }
     group(objects, r.object_id || '_none', r.objects?.name || 'Без объекта')
-    group(people, r.responsible_contact_id || '_unassigned', r.responsible?.full_name || 'Не назначен')
+    const resp = dcResponsibleOf(r)
+    group(people, resp.key, resp.name || 'Не назначен')
     group(counterparties, r.counterparty_id || '_none', r.counterparties?.name || 'Не указан')
     group(dsTypes, r.ds_type || '_none', r.ds_type ? (DS_TYPE_LABEL[r.ds_type] || r.ds_type) : 'Не указан')
     group(materials, r.material_type || '_none', r.material_type ? (MATERIAL_LABEL[r.material_type] || r.material_type) : 'Не указан')

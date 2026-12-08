@@ -14,6 +14,7 @@ import ContractorSignupsTab from '../components/admin/ContractorSignupsTab'
 import IdentityRequestsTab from '../components/admin/IdentityRequestsTab'
 import Su10OrgsTab from '../components/admin/Su10OrgsTab'
 import SignalTab from '../components/admin/SignalTab'
+import ResponsibleTab from '../components/admin/ResponsibleTab'
 import { alertCount, signalTabVisible } from '../utils/signalPathRow'
 import { fetchAllActiveCounterparties } from '../utils/fetchAllRows'
 import './AdminPage.css'
@@ -527,6 +528,10 @@ function AdminPage() {
         <div className="admin-tabs">
           <button className={`admin-tab ${activeTab === 'users' ? 'active' : ''}`} onClick={() => setActiveTab('users')}>Пользователи</button>
           <button className={`admin-tab ${activeTab === 'permissions' ? 'active' : ''}`} onClick={() => setActiveTab('permissions')}>Права доступа</button>
+          {/* Кого можно назначать ответственным (миграция 20270313): настройку пишет только администратор — так же база и шлюз. */}
+          {(isAdmin || isSuperAdmin) && (
+            <button className={`admin-tab ${activeTab === 'responsible' ? 'active' : ''}`} onClick={() => setActiveTab('responsible')}>Ответственные</button>
+          )}
           {ssoAuth && (isAdmin || isSuperAdmin) && (
             <button className={`admin-tab ${activeTab === 'requests' ? 'active' : ''}`} onClick={() => setActiveTab('requests')}>
               Заявки на доступ{pendingRequests > 0 && <span className="admin-tab-count">{pendingRequests}</span>}
@@ -757,6 +762,13 @@ function AdminPage() {
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* ===== Ответственные: кого можно выбрать в каждом выборе ответственного на сайте ===== */}
+        {activeTab === 'responsible' && (isAdmin || isSuperAdmin) && (
+          <div className="admin-tabpane">
+            <ResponsibleTab availableRoles={availableRoles} roleLabels={roleLabels} notify={notify} />
           </div>
         )}
 

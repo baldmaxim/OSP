@@ -97,10 +97,28 @@ export function costIncreaseEmployees(employees, roleLabels = {}) {
 // Ключ заявки для фильтра «Ответственный ОКС»: id сотрудника или «не назначен».
 export const submissionRespKey = (req) => req?.submission_resp_user_id || NO_SUBMISSION_RESP
 
+// Ответственный заявки (миграция 20270313, решение владельца 08.12.2026) — пользователь портала: responsible_user_id и ФИО
+// на момент назначения (responsible_name). Пока заявку не переназначили — прежний контакт «Сотрудников» (responsible).
+// key — для фильтра, отчёта и выбора: id пользователя; «name:<ФИО>» — прежний контакт (человек с несколькими строками
+// справочника — один ключ); NO_RESPONSIBLE — не назначен. → { key, name, userId, legacy }
+export const NO_RESPONSIBLE = '_unassigned'
+export const LEGACY_RESPONSIBLE_PREFIX = 'name:'
+export const hasResponsibleUserColumns = (requests) => (requests || []).some(r => r.responsible_user_id !== undefined)
+export function dcResponsibleOf(req) {
+  if (req?.responsible_user_id) {
+    return { key: req.responsible_user_id, name: cleanPersonName(req.responsible_name) || 'Сотрудник', userId: req.responsible_user_id, legacy: false }
+  }
+  const legacyName = cleanPersonName(req?.responsible?.full_name)
+  if (req?.responsible_contact_id) {
+    return { key: `${LEGACY_RESPONSIBLE_PREFIX}${legacyName.toLowerCase() || req.responsible_contact_id}`, name: legacyName || 'Сотрудник', userId: null, legacy: true }
+  }
+  return { key: NO_RESPONSIBLE, name: '', userId: null, legacy: false }
+}
+
 // Ответственный заявки — контакт справочника contacts. Один человек там бывает несколько раз (строка на объект), а ФИО —
 // с лишними пробелами: на копии 02.11 имя с пробелом в начале стояло в списке выше «А». В выборе — по строке на ФИО,
 // чистое имя, по алфавиту; одно ФИО представляет первая его строка справочника.
-const cleanPersonName = (name) => (name || '').replace(/\s+/g, ' ').trim()
+export const cleanPersonName = (name) => (name || '').replace(/\s+/g, ' ').trim()
 
 export function responsibleContacts(contacts) {
   const byName = new Map()

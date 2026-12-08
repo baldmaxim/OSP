@@ -10,7 +10,6 @@ import {
   IconChevronDown,
   IconArrowRight,
 } from '../components/icons/TenderHubIcons'
-import { IconJoint, IconOther } from '../components/icons/ToolbarIcons'
 import { useRole } from '../contexts/RoleContext'
 import { fetchTenderHubCounters } from '../services/tenderCounters'
 import './TendersHubPage.css'
@@ -24,26 +23,12 @@ const CONSTRUCTION_SUBSECTIONS = [
   { to: '/kp-review', Icon: IconShieldCheck, title: 'Проверка КП', desc: 'Проверка коммерческих предложений аналитиком' },
 ]
 
-// Направления, добавленные к основному строительству и гарантийному отделу.
-// Собственных подразделов у них нет — ВОРы, планы затрат и тендеры на материалы
-// остаются за основным строительством.
-const EXTRA_DIRECTIONS = [
-  {
-    to: '/tenders/joint',
-    tone: 'violet',
-    Icon: IconJoint,
-    title: 'Совместные тендеры',
-    desc: 'Тендеры с Заказчиком/Застройщиком',
-    countKey: 'jointInProgress',
-  },
-  {
-    to: '/tenders/other',
-    tone: 'slate',
-    Icon: IconOther,
-    title: 'Тендеры (прочее)',
-    desc: 'Закупки и работы без привязки к конкретному объекту',
-    countKey: 'otherInProgress',
-  },
+// Тендеры «в работе» по направлениям — подсказка счётчика карточки: сама карточка считает только ОС.
+const IN_PROGRESS_BY_DEPT = [
+  ['ОС', 'constructionInProgress'],
+  ['ГО', 'warrantyInProgress'],
+  ['Совместные', 'jointInProgress'],
+  ['Прочее', 'otherInProgress'],
 ]
 
 // Индикаторы для подраздела: что показать справа от названия.
@@ -76,9 +61,9 @@ function subsectionCounters(to, counts) {
   }
 }
 
-// task 254: страница-хаб «Тендеры» — два направления работы
-// (Основное строительство / Гарантийный отдел). У «Основного строительства» —
-// раскрывающийся блок связанных разделов; у «Гарантийного отдела» его нет.
+// task 254: страница-хаб «Тендеры». С 08.12.2026 — одна карточка «Основное строительство» с раскрывающимся блоком
+// связанных разделов: гарантийный отдел, совместные и прочие тендеры — направления того же реестра, переключатель в
+// его шапке (utils/tenderDeptSelection.js). Отдельных карточек у них больше нет.
 function TendersHubPage() {
   const { scopedObjectIds } = useRole()
   const [expanded, setExpanded] = useState(true)
@@ -102,13 +87,10 @@ function TendersHubPage() {
           <span className="thub-header-icon" aria-hidden><IconBuilding size={19} /></span>
           <h2>Тендеры</h2>
         </div>
-        <div className="thub-header-select">
-          <span>Выберите направление работы</span>
-          <IconChevronDown size={16} />
-        </div>
+        {/* «Выберите направление работы» убрана 08.12.2026: карточка одна, направления — переключателем в реестре. */}
       </header>
 
-      <div className="thub-grid">
+      <div className="thub-grid thub-grid--single">
         {/* Основное строительство */}
         <section className="thub-card thub-card--blue">
           <span className="thub-accent" aria-hidden />
@@ -117,7 +99,11 @@ function TendersHubPage() {
             <div className="thub-title-row">
               <h3 className="thub-title">Основное строительство</h3>
               {counts?.constructionInProgress > 0 && (
-                <span className="thub-count thub-count--solid" title="Тендеры в статусе «Идет тендерная процедура»">
+                <span
+                  className="thub-count thub-count--solid"
+                  title={`Тендеры основного строительства в статусе «Идет тендерная процедура». По направлениям: ${
+                    IN_PROGRESS_BY_DEPT.map(([label, key]) => `${label} — ${counts[key] ?? 0}`).join(', ')}`}
+                >
                   <strong>{counts.constructionInProgress}</strong> в работе
                 </span>
               )}
@@ -132,7 +118,10 @@ function TendersHubPage() {
                 <IconChevronDown size={20} />
               </button>
             </div>
-            <p className="thub-desc">Тендеры по основным строительно-монтажным работам</p>
+            <p className="thub-desc">
+              Тендеры по основным строительно-монтажным работам. Гарантийный отдел, совместные и прочие тендеры —
+              переключателем в шапке реестра
+            </p>
             <Link to="/tenders/construction" className="thub-btn thub-btn--blue">
               Перейти к тендерам <IconArrowRight size={16} />
             </Link>
@@ -168,45 +157,6 @@ function TendersHubPage() {
             </div>
           )}
         </section>
-
-        {/* Гарантийный отдел — отдельное самостоятельное направление, без подразделов */}
-        <section className="thub-card thub-card--green">
-          <span className="thub-accent" aria-hidden />
-          <div className="thub-card-body thub-card-body--centered">
-            <span className="thub-badge thub-badge--green" aria-hidden><IconShieldCheck size={20} /></span>
-            <h3 className="thub-title">Гарантийный отдел</h3>
-            {counts?.warrantyInProgress > 0 && (
-              <span className="thub-count thub-count--solid-green" title="Тендеры в статусе «Идет тендерная процедура»">
-                <strong>{counts.warrantyInProgress}</strong> в работе
-              </span>
-            )}
-            <p className="thub-desc">Тендеры по гарантийному обслуживанию сданных объектов</p>
-            <Link to="/tenders/warranty" className="thub-btn thub-btn--green">
-              Перейти к тендерам <IconArrowRight size={16} />
-            </Link>
-          </div>
-        </section>
-
-        {/* Совместные и прочие — такие же самостоятельные реестры, как гарантийный
-            отдел: подразделы (ВОРы, планы затрат, материалы) остаются у ОС. */}
-        {EXTRA_DIRECTIONS.map(({ to, tone, Icon, title, desc, countKey }) => (
-          <section key={to} className={`thub-card thub-card--${tone}`}>
-            <span className="thub-accent" aria-hidden />
-            <div className="thub-card-body thub-card-body--centered">
-              <span className={`thub-badge thub-badge--${tone}`} aria-hidden><Icon size={20} /></span>
-              <h3 className="thub-title">{title}</h3>
-              {counts?.[countKey] > 0 && (
-                <span className={`thub-count thub-count--solid-${tone}`} title="Тендеры в статусе «Идет тендерная процедура»">
-                  <strong>{counts[countKey]}</strong> в работе
-                </span>
-              )}
-              <p className="thub-desc">{desc}</p>
-              <Link to={to} className={`thub-btn thub-btn--${tone}`}>
-                Перейти к тендерам <IconArrowRight size={16} />
-              </Link>
-            </div>
-          </section>
-        ))}
       </div>
     </div>
   )

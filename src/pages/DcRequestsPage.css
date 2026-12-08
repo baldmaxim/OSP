@@ -3034,6 +3034,8 @@
 .fdrop-panel .dcr-resp-option { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fdrop-panel .dcr-resp-option small { color: var(--text-tertiary); }
 .fdrop-panel .dcr-resp-option.is-muted { color: var(--text-tertiary); font-style: italic; }
+/* Назначенный, но не входящий в список выбора (миграция 20270313): «· не в списке» / «· из «Сотрудников»». */
+.fdrop-panel .dcr-resp-away { font-size: 0.75rem; color: var(--text-secondary); }
 
 /* Фильтр по ответственному — само название столбца «Статус ОКС» (30.10.2026:
    отдельной плашки «Ответственный» нет). Название — кнопка в шрифте заголовка

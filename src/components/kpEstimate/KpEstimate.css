@@ -33,10 +33,25 @@
 
 /* ── Шапка ── */
 .kpe-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.5rem; }
-.kpe-head-title { min-width: 0; }
-.kpe-head-meta { margin: 0.25rem 0 0; font-size: 0.75rem; }
-.kpe-head-meta .kpe-text-btn { font-size: 0.75rem; }
+.kpe-head-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; min-width: 0; }
+.kpe-head-link { font-size: 0.75rem; color: var(--ui-link, var(--primary-hover)); }
 .kpe-head-actions { display: flex; flex-wrap: wrap; gap: 0.375rem; align-items: center; }
+/* Значки шапки (история, загрузка версии) — 2rem с рамкой, как «во весь экран». */
+.kpe-head-actions .kpe-icon-btn { width: 2rem; height: 2rem; border-color: var(--border-color); }
+.kpe-head-actions .kpe-upload-btn { color: var(--primary-hover); border-color: color-mix(in srgb, var(--primary-color) 45%, var(--border-color)); }
+.kpe-upload-btn[aria-expanded="true"] { background: var(--primary-light); }
+.kpe-menu-wrap { position: relative; display: inline-flex; }
+.kpe-menu {
+  position: absolute; z-index: 30; top: calc(100% + 0.375rem); right: 0; width: 17rem; padding: 0.75rem;
+  background: var(--bg-secondary); border: 1px solid var(--border-color-dark); border-radius: 8px; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+}
+.kpe-menu-title { margin-bottom: 0.375rem; font-weight: 600; }
+.kpe-menu-dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.1875rem 0.75rem; margin: 0 0 0.625rem; font-size: 0.75rem; }
+.kpe-menu-dl > div { display: contents; }
+.kpe-menu-dl dt { color: var(--text-secondary); }
+.kpe-menu-dl dd { margin: 0; overflow-wrap: anywhere; }
+.kpe-menu-actions { display: flex; flex-direction: column; gap: 0.375rem; }
+.kpe-menu-actions .kpe-btn { justify-content: center; }
 .kpe-fs-btn { width: 2rem; height: 2rem; margin-left: 0.125rem; border-color: var(--border-color); }
 .kpe-fs-btn[aria-pressed="true"] { color: var(--primary-color); }
 
@@ -80,8 +95,24 @@ textarea.kpe-field { resize: vertical; min-height: 3.5rem; }
 select.kpe-field.is-on { border-color: var(--primary-color); background: var(--primary-light); }
 
 /* ── Итоги одной строкой ── */
-.kpe-summary { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; align-items: baseline; margin: 0 0 0.5rem; color: var(--text-secondary); }
-.kpe-summary b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+/* 08.12.2026: суммы — плашками с цветной полосой слева (КП, прямые затраты, распределено, свободно), чтобы не сливались. */
+.kpe-summary { display: flex; flex-wrap: wrap; gap: 0.375rem; align-items: stretch; margin: 0 0 0.5rem; }
+.kpe-sum {
+  display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 0 0.375rem; padding: 0.25rem 0.625rem;
+  border: 1px solid var(--border-color); border-left: 3px solid var(--border-color-dark); border-radius: 6px;
+  background: var(--bg-secondary); color: var(--text-secondary); font: inherit; line-height: 1.5;
+}
+.kpe-sum b { color: var(--text-primary); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.kpe-sum--kp { border-left-color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 6%, var(--bg-secondary)); }
+.kpe-sum--kp b { color: var(--primary-hover); }
+.kpe-sum--pz { border-left-color: var(--info-color); }
+.kpe-sum--dist { border-left-color: var(--success-color); }
+.kpe-sum--free { border-left-color: var(--warning-color); background: color-mix(in srgb, var(--warning-light) 60%, var(--bg-secondary)); }
+.kpe-sum-pct { font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.kpe-sum-bar { align-self: center; width: 4rem; height: 0.375rem; border-radius: 999px; background: var(--bg-tertiary); overflow: hidden; }
+.kpe-sum-bar span { display: block; height: 100%; background: var(--success-color); }
+button.kpe-sum--over { border-left-color: var(--danger-color); background: var(--danger-light); color: var(--danger-color); font-weight: 600; cursor: pointer; }
+button.kpe-sum--over:hover { text-decoration: underline; }
 
 /* ── Панель инструментов ── */
 .kpe-toolbar, .kpe-selbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
@@ -314,6 +345,8 @@ select.kpe-field.is-on { border-color: var(--primary-color); background: var(--p
   .kpe-alloc-add-grid, .kpe-bulk-grid, .kpe-vol-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
+  /* Телефон: значки шапки переносятся влево — меню версии во всю ширину экрана, а не вправо от значка. */
+  .kpe-menu { position: fixed; left: 0.75rem; right: 0.75rem; top: auto; width: auto; margin-top: 2.5rem; }
   .kpe-root { padding: 0.75rem; }
   .kpe-field, .kpe-search { font-size: 16px; }
   .kpe-save { margin-left: 0; }
@@ -333,9 +366,7 @@ select.kpe-field.is-on { border-color: var(--primary-color); background: var(--p
 .kpe-peek--group { font-weight: 500; }
 .kpe-peek--title { font-style: italic; }
 
-/* Режим «Цены» (администратор, 27.11.2026) и окно «Цены по документу». */
-.kpe-pricebar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.625rem; margin-bottom: 0.5rem; padding: 0.375rem 0.5rem; border-radius: 8px; background: var(--primary-light); }
-.kpe-pricebar > .kpe-muted:first-child { flex: 1 1 22rem; }
+/* Окно «Цены по документу» (администратор, 27.11.2026; режим «Цены» в шапке убран 08.12.2026). */
 .kpe-table td.kpe-c-new_unit.is-editable, .kpe-table td.kpe-c-new_total.is-editable { cursor: text; }
 .kpe-table td.kpe-c-new_unit.is-editable:hover, .kpe-table td.kpe-c-new_total.is-editable:hover { box-shadow: inset 0 0 0 1px var(--primary-color); }
 .kpe-check { display: inline-flex; align-items: center; gap: 0.375rem; white-space: nowrap; cursor: pointer; }
@@ -382,57 +413,83 @@ select.kpe-field.is-on { border-color: var(--primary-color); background: var(--p
 .kpe-row-title { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; }
 .kpe-row-title-code { font-size: 0.75rem; font-weight: 500; color: var(--text-tertiary); }
 .kpe-row-title-name { font-weight: 600; overflow-wrap: anywhere; }
-.kpe-rd-stats {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0;
-  border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); overflow: hidden;
+/* 08.12.2026: тело окна — серое, блоки и карточки сводки — белые; у денег и распределения — цветная полоса слева. */
+.kpe-row-dialog .kpe-modal-body { background: var(--bg-primary); }
+.kpe-rd-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.5rem; }
+.kpe-rd-stat {
+  display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border-color); border-left: 3px solid var(--border-color-dark); border-radius: 8px; background: var(--bg-secondary);
 }
-.kpe-rd-stat { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; padding: 0.5rem 0.75rem; border-right: 1px solid var(--border-color); }
-.kpe-rd-stat:last-child { border-right: 0; }
-.kpe-rd-stat-k { font-size: 0.75rem; color: var(--text-tertiary); }
-.kpe-rd-stat-v { font-size: 0.9375rem; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.kpe-rd-stat.is-accent .kpe-rd-stat-v { color: var(--primary-hover); }
+.kpe-rd-stat-k { font-size: 0.75rem; color: var(--text-secondary); }
+.kpe-rd-stat-v { font-size: 1rem; line-height: 1.4; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .kpe-rd-stat-sub { font-size: 0.75rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.kpe-rd-pzline { padding: 0 0.25rem; font-size: 0.75rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.kpe-rd-notes { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.5rem 0.75rem; border-radius: 8px; background: var(--bg-primary); font-size: 0.75rem; overflow-wrap: anywhere; }
-.kpe-rd-tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--border-color); overflow-x: auto; }
+.kpe-rd-stat--kp { border-left-color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 6%, var(--bg-secondary)); }
+.kpe-rd-stat--kp .kpe-rd-stat-v { color: var(--primary-hover); }
+.kpe-rd-stat--pz { border-left-color: var(--info-color); }
+.kpe-rd-stat--dist-full { border-left-color: var(--success-color); }
+.kpe-rd-stat--dist-partial { border-left-color: var(--warning-color); }
+.kpe-rd-stat--dist-none { border-left-color: var(--text-tertiary); }
+.kpe-rd-stat--dist-over { border-left-color: var(--danger-color); }
+.kpe-rd-stat .kpe-status { font-size: 0.75rem; line-height: 1.375rem; padding: 0 0.5rem; }
+.kpe-rd-stat-warn { display: block; color: var(--warning-color); }
+/* Примечания из файла: метка слева, текст справа. */
+.kpe-rd-notes {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.3125rem 0.625rem; align-items: baseline; margin: 0;
+  padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); font-size: 0.8125rem; overflow-wrap: anywhere;
+}
+.kpe-rd-notes > div { display: contents; }
+.kpe-rd-notes dt { justify-self: start; padding: 0 0.375rem; border-radius: 4px; background: var(--bg-tertiary); color: var(--text-secondary); font-size: 0.6875rem; font-weight: 600; line-height: 1.125rem; white-space: nowrap; cursor: help; }
+.kpe-rd-notes dd { margin: 0; }
+.kpe-rd-tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--border-color-dark); overflow-x: auto; }
 .kpe-rd-tab {
-  display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.5rem 0.75rem; margin-bottom: -1px;
+  display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.5rem 0.875rem; margin-bottom: -1px;
   border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-secondary);
-  font: inherit; font-size: 0.8125rem; font-weight: 500; cursor: pointer; white-space: nowrap;
+  font: inherit; font-size: 0.875rem; font-weight: 500; cursor: pointer; white-space: nowrap;
 }
 .kpe-rd-tab:hover { color: var(--text-primary); }
 .kpe-rd-tab.is-on { color: var(--primary-hover); border-bottom-color: var(--primary-color); }
 .kpe-rd-tab-n { padding: 0 0.375rem; border-radius: 999px; background: var(--bg-tertiary); color: var(--text-secondary); font-size: 0.6875rem; line-height: 1.125rem; }
 .kpe-rd-panel { display: flex; flex-direction: column; gap: 0.75rem; min-height: 8rem; }
-.kpe-rd-block { padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; }
-.kpe-rd-block h4 { margin: 0 0 0.5rem; font-size: 0.8125rem; font-weight: 600; color: var(--text-primary); }
-.kpe-rd-block-head { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
-.kpe-rd-block-head h4 { margin: 0; }
-.kpe-rd-line { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; font-variant-numeric: tabular-nums; }
+/* Вкладка «Объём и подрядчики»: две колонки — слева объём и распределение, справа цена и примечание. */
+.kpe-rd-cols { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 0.75rem; align-items: start; }
+.kpe-rd-cols.is-single { grid-template-columns: minmax(0, 1fr); }
+.kpe-rd-col { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
+.kpe-rd-block { padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); }
+.kpe-rd-block h4 { margin: 0 0 0.625rem; font-size: 0.875rem; font-weight: 600; color: var(--text-primary); }
+.kpe-rd-block > .kpe-small:last-child { margin-bottom: 0; }
+.kpe-rd-line { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 0.5rem; font-variant-numeric: tabular-nums; }
+.kpe-rd-price { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: flex-end; }
+.kpe-rd-price .kpe-f { flex: 1 1 10rem; max-width: 14rem; font-size: 0.75rem; }
 /* Объём: исходный — рядом с актуальным и причиной. */
-.kpe-rd-vol { display: grid; grid-template-columns: 9rem 10rem minmax(0, 1fr); gap: 0.5rem 0.75rem; align-items: end; }
+.kpe-rd-vol { display: grid; grid-template-columns: 7rem 8.5rem minmax(0, 1fr); gap: 0.5rem 0.75rem; align-items: end; }
 .kpe-rd-vol .kpe-f { font-size: 0.75rem; }
 .kpe-rd-vol-orig { display: flex; flex-direction: column; gap: 0.1875rem; }
 .kpe-rd-vol-orig b { min-height: 2rem; display: flex; align-items: center; justify-content: flex-end; padding: 0 0.5rem; border-radius: 6px; background: var(--bg-tertiary); font-variant-numeric: tabular-nums; }
-.kpe-rd-vol-btn { align-self: end; }
 /* Распределение: шкала и таблица. */
-.kpe-rd-meter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.875rem; margin-bottom: 0.5rem; font-variant-numeric: tabular-nums; }
-.kpe-rd-meter { flex: 1 1 10rem; max-width: 18rem; height: 0.5rem; border-radius: 999px; background: var(--bg-tertiary); overflow: hidden; }
+.kpe-rd-meter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.75rem; margin-bottom: 0.5rem; font-variant-numeric: tabular-nums; }
+.kpe-rd-meter { flex: 1 1 8rem; max-width: 16rem; height: 0.5rem; border-radius: 999px; background: var(--bg-tertiary); overflow: hidden; }
 .kpe-rd-meter span { display: block; height: 100%; border-radius: 999px; background: var(--success-color); }
+.kpe-rd-meter.is-partial span { background: var(--warning-color); }
 .kpe-rd-meter.is-over span { background: var(--danger-color); }
-.kpe-row-dialog .kpe-alloc-table th { padding: 0.25rem 0.375rem; border-bottom: 1px solid var(--border-color); font-size: 0.75rem; font-weight: 500; color: var(--text-tertiary); text-align: left; }
+.kpe-row-dialog .kpe-alloc-table th { padding: 0.25rem 0.375rem; border-bottom: 1px solid var(--border-color); font-size: 0.75rem; font-weight: 500; color: var(--text-secondary); text-align: left; }
 .kpe-row-dialog .kpe-alloc-table th.kpe-num { text-align: right; }
 .kpe-row-dialog .kpe-alloc-table td.kpe-num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kpe-row-dialog .kpe-alloc-qty { width: 7rem; }
 .kpe-rd-add { margin-top: 0.5rem; padding: 0.625rem; border: 1px dashed var(--border-color-dark); border-radius: 8px; background: var(--bg-primary); }
-.kpe-rd-add-title { margin-bottom: 0.375rem; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); }
-.kpe-rd-add-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 9.5rem auto; gap: 0.5rem; align-items: end; }
+/* Тендер и подрядчик — первой строкой, объём и «Добавить» — второй. */
+.kpe-rd-add-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.5rem; align-items: end; }
 .kpe-rd-add-grid .kpe-f { font-size: 0.75rem; }
-.kpe-rd-qty-wrap { display: flex; flex-direction: column; gap: 0.125rem; }
-.kpe-rd-all { font-size: 0.75rem; align-self: flex-end; }
-.kpe-rd-add-btn { align-self: end; }
+.kpe-rd-qty-wrap { display: flex; align-items: center; gap: 0.375rem; }
+.kpe-rd-qty-wrap .kpe-field { flex: 1 1 auto; }
+.kpe-rd-all { flex: none; font-size: 0.75rem; }
+.kpe-rd-add-btn { align-self: end; justify-self: start; }
 /* Состав позиции. */
 .kpe-rd-res { display: flex; flex-direction: column; gap: 0.5rem; min-height: 0; }
-.kpe-rd-res-sum { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.5rem 0.75rem; border-radius: 8px; background: var(--bg-primary); font-variant-numeric: tabular-nums; }
+.kpe-rd-res-sum { display: flex; flex-direction: column; gap: 0.25rem; margin: 0; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); font-variant-numeric: tabular-nums; }
+.kpe-rd-res-sum > div { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); gap: 0.5rem; align-items: baseline; }
+.kpe-rd-res-sum dt { color: var(--text-secondary); font-size: 0.75rem; }
+.kpe-rd-res-sum dd { margin: 0; overflow-wrap: anywhere; }
+.kpe-rd-res-wrap, .kpe-log--tab { background: var(--bg-secondary); }
 .kpe-rd-res-tools { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .kpe-rd-res-tools .kpe-seg button { min-height: 1.75rem; font-size: 0.75rem; }
 .kpe-rd-res-search { flex: 1 1 14rem; max-width: 24rem; min-height: 1.75rem; }
@@ -457,10 +514,13 @@ select.kpe-field.is-on { border-color: var(--primary-color); background: var(--p
 .kpe-rd-empty { padding: 1rem 0.25rem; }
 .kpe-log--tab { max-height: min(52vh, 34rem); }
 @media (max-width: 860px) {
+  .kpe-rd-cols { grid-template-columns: minmax(0, 1fr); }
   .kpe-rd-vol { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .kpe-rd-vol-reason { grid-column: 1 / -1; }
   .kpe-rd-add-grid { grid-template-columns: minmax(0, 1fr); }
-  .kpe-rd-stat { border-right: 0; border-bottom: 1px solid var(--border-color); }
+  .kpe-rd-stats { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .kpe-rd-res-sum > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .kpe-row-dialog .kpe-alloc-qty { width: 5.5rem; }
 }
 @media (max-width: 640px) {
   .kpe-modal.kpe-row-dialog { max-height: 100vh; border-radius: 0; }
