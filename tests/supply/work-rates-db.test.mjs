@@ -244,67 +244,115 @@ function scenarios(ctx) {
       assert.deepEqual([d.price, d.total], ['80.00', null])
     })
 
-    it('import — цена целиком: источник новая цена, сумма = цена × объём; запись одного work_price без способа ввода — тоже import', () => {
+    it('import — как unit: цена = значение, сумма = цена × объём; 12,345 × 1000 = 12 345,00', () => {
       const a = tender(editor, { name: 'Демонтаж ограждения', input: 'import', value: 99.99, volume: 10 })
       assert.deepEqual([a.input, a.price, a.exact, a.total], ['import', '99.99', '99.99', '999.90'])
-      const b = tender(editor, { name: 'Только цена', price: 123.45 })
-      assert.deepEqual([b.input, b.value, b.price, b.exact, b.total, b.volume], ['import', '123.45', '123.45', '123.45', null, null])
-      const c = tender(editor, { name: 'Import только цена', input: 'import', price: 55, volume: 2 })
-      assert.deepEqual([c.input, c.value, c.price, c.total], ['import', '55.00', '55.00', '110.00'])
-      // Вставка import с ценой и со значением, которые разошлись: побеждает цена.
-      const d = tender(editor, { name: 'Import цена и значение', input: 'import', price: 60, value: 7 })
-      assert.deepEqual([d.value, d.price], ['60.00', '60.00'])
-      // Цену на строке с суммой правят напрямую — строка становится import: источник новая цена, объём ввода остаётся, сумма пересчитана.
-      const row = rateBy(`id = '${S.a}'`)
-      const direct = upd(editor, S.a, 'work_price = 77.7')
-      assert.deepEqual([direct.input, direct.value, direct.price, direct.exact, direct.volume, direct.total, direct.ver], ['import', '77.70', '77.70', '77.70', '3', '233.10', row.ver + 1])
-      const again = upd(editor, S.a, `price_input = 'total', input_value = 100000, volume_at_input = 3`)
-      assert.deepEqual([again.input, again.price, again.total, again.ver], ['total', '33333.33', '100000.00', row.ver + 2])
+      const b = tender(editor, { name: 'Отделка по импорту', input: 'import', value: 12.345, volume: 1000 })
+      assert.deepEqual([b.value, b.price, b.exact, b.total], ['12.345', '12.35', '12.345', '12345.00'])
+      const c = tender(editor, { name: 'Import без объёма', input: 'import', value: 55 })
+      assert.deepEqual([c.price, c.total], ['55.00', null])
     })
 
-    it('смена способа на import только с новой ценой: старое input_value в цену не попадает (total → import, unit → import, объём и цена вместе, upsert)', () => {
-      // total (100000 / 3) → import с ценой 150: цена 150, а не 100000; ввод и точная цена — новая цена, объём остаётся.
-      const t = tender(editor, { name: 'Импорт после суммы', input: 'total', value: 100000, volume: 3 })
-      assert.equal(t.value, '100000')
-      const toImport = upd(editor, t.id, `price_input = 'import', work_price = 150`)
-      assert.deepEqual([toImport.input, toImport.price, toImport.value, toImport.exact, toImport.volume, toImport.total], ['import', '150.00', '150.00', '150.00', '3', '450.00'])
-      // unit (80 × 2) → import с ценой 90, input_value от unit (80) приходит неизменным.
-      const u = tender(editor, { name: 'Импорт после цены', input: 'unit', value: 80, volume: 2 })
-      const fromUnit = upd(editor, u.id, `price_input = 'import', work_price = 90, input_value = 80`)
-      assert.deepEqual([fromUnit.input, fromUnit.price, fromUnit.value, fromUnit.total], ['import', '90.00', '90.00', '180.00'])
-      // import + новый объём + новая цена одной правкой.
-      const both = upd(editor, u.id, `work_price = 200, volume_at_input = 4`)
-      assert.deepEqual([both.input, both.price, both.volume, both.total], ['import', '200.00', '4', '800.00'])
-      // import + только новый input_value (цена прежняя): значение — источник.
-      const byValue = upd(editor, u.id, `input_value = 210.5`)
-      assert.deepEqual([byValue.input, byValue.price, byValue.exact, byValue.total], ['import', '210.50', '210.5', '842.00'])
-      // import + новый объём без цены: цена прежняя, сумма пересчитана.
-      const volumeOnly = upd(editor, u.id, `volume_at_input = 5`)
-      assert.deepEqual([volumeOnly.price, volumeOnly.total], ['210.50', '1052.50'])
-      // Upsert страницы с import без input_value: на строке с суммой цена — новая.
-      upd(editor, t.id, `price_input = 'total', input_value = 100000, volume_at_input = 3`)
-      const id = ctx().sql(`with u as (insert into public.tender_work_rates (tender_id, estimate_name, work_name, unit, price_input, work_price)
-          values ('${T1}', 'Основная смета', 'Импорт после суммы', 'м2', 'import', 160)
-          on conflict (tender_id, estimate_name, work_key, unit_key) do update set price_input = excluded.price_input, work_price = excluded.work_price
-          returning id) select id from u`)
-      assert.equal(id, t.id)
-      const up = rateBy(`id = '${t.id}'`)
-      assert.deepEqual([up.input, up.price, up.value, up.exact, up.total], ['import', '160.00', '160.00', '160.00', '480.00'])
-      // То же с input_value в списке обновляемых полей (excluded.input_value считает вставка из цены).
-      ctx().sql(`insert into public.tender_work_rates (tender_id, estimate_name, work_name, unit, price_input, work_price)
-          values ('${T1}', 'Основная смета', 'Импорт после суммы', 'м2', 'import', 170)
-          on conflict (tender_id, estimate_name, work_key, unit_key) do update set price_input = excluded.price_input,
-            input_value = excluded.input_value, work_price = excluded.work_price`)
-      assert.deepEqual([rateBy(`id = '${t.id}'`).price, rateBy(`id = '${t.id}'`).value], ['170.00', '170.00'])
-      // Вернуть расчёт по сумме — снова от input_value.
-      const back = upd(editor, t.id, `price_input = 'total', input_value = 600, volume_at_input = 3`)
-      assert.deepEqual([back.input, back.price, back.total], ['total', '200.00', '600.00'])
+    it('цену задаёт только значение и способ ввода: запись одного work_price, цена не равная вычисленной, смена способа без значения — отказ; строка не меняется', () => {
+      const fail = (text) => runVerbose(ctx().port(), text)
+      const tryIns = (f) => fail(`insert into public.tender_work_rates (tender_id, estimate_name, work_name, unit, price_input, input_value, volume_at_input, work_price)
+        values ('${T1}', 'Основная смета', ${lit(f.name)}, 'м2', ${lit(f.input)}, ${num(f.value)}, ${num(f.volume)}, ${num(f.price)})`)
+      const refused = (e, hint, re, label) => {
+        assert.deepEqual([e.ok, e.code, e.hint], [false, '23514', hint], label)
+        assert.match(e.message, re, label)
+      }
+      // Вставка: одна цена, цена с import без значения, значение и чужая цена.
+      refused(tryIns({ name: 'Только цена', price: 123.45 }), 'work_value', /способ ввода/, 'вставка одной цены')
+      refused(tryIns({ name: 'Import только цена', input: 'import', price: 55, volume: 2 }), 'work_value', /больше нуля/, 'import без значения')
+      refused(tryIns({ name: 'Значение и чужая цена', input: 'unit', value: 80, volume: 2, price: 79 }), 'work_value', /Цену задаёт значение ввода/, 'вставка с другой ценой')
+      assert.equal(count('tender_work_rates', `work_name in ('Только цена', 'Import только цена', 'Значение и чужая цена')`), '0')
+      const ok = tender(editor, { name: 'Значение и верная цена', input: 'unit', value: 80, volume: 2, price: 80 })
+      assert.deepEqual([ok.price, ok.total], ['80.00', '160.00'])
+      // Правка: одна цена; цена и объём вместе; смена способа без значения (в том числе вместе с ценой).
+      const t = tender(editor, { name: 'Переходы способа', input: 'total', value: 100000, volume: 3 })
+      const u = tender(editor, { name: 'Переходы способа unit', input: 'unit', value: 80, volume: 2 })
+      const i = tender(editor, { name: 'Переходы способа import', input: 'import', value: 90, volume: 2 })
+      const set = (r, text) => fail(`update public.tender_work_rates set ${text} where id = '${r.id}'`)
+      refused(set(t, 'work_price = 150'), 'work_value', /Цену задаёт значение ввода/, 'total: одна цена')
+      refused(set(u, 'work_price = 90'), 'work_value', /Цену задаёт значение ввода/, 'unit: одна цена')
+      refused(set(i, 'work_price = 95'), 'work_value', /Цену задаёт значение ввода/, 'import: одна цена')
+      refused(set(u, 'work_price = 200, volume_at_input = 4'), 'work_value', /Цену задаёт значение ввода/, 'unit: цена и объём')
+      refused(set(t, 'work_price = 200, volume_at_input = 4'), 'work_value', /Цену задаёт значение ввода/, 'total: цена и объём')
+      for (const [row, to] of [[t, 'unit'], [t, 'import'], [u, 'total'], [u, 'import'], [i, 'unit'], [i, 'total']]) {
+        refused(set(row, `price_input = '${to}'`), 'work_value', /При смене способа ввода передайте значение/, `${row.input} → ${to}`)
+        refused(set(row, `price_input = '${to}', work_price = 150`), 'work_value', /При смене способа ввода передайте значение/, `${row.input} → ${to} с ценой`)
+      }
+      assert.deepEqual([rateBy(`id = '${t.id}'`), rateBy(`id = '${u.id}'`), rateBy(`id = '${i.id}'`)], [t, u, i], 'отказы ничего не изменили')
+      // Клиент, посчитавший цену сам и верно, не мешает; тот же номер при смене способа — тоже отказ (способ меняют с новым значением).
+      assert.equal(upd(editor, u.id, 'input_value = 95, work_price = 95').price, '95.00')
+      refused(set(u, `price_input = 'total', input_value = 95`), 'work_value', /При смене способа ввода передайте значение/, 'тот же номер при смене способа')
     })
 
-    it('вычисляемые поля напрямую не пишутся: work_total и work_price_exact, версия и «кто изменил» — как были; без смены ввода запись ничего не меняет', () => {
+    it('смена способа со значением: total → unit / import и обратно — цена и сумма считаются от нового значения, старое значение в цену не попадает', () => {
+      const t = tender(editor, { name: 'Смена способа со значением', input: 'total', value: 100000, volume: 3 })
+      const toUnit = upd(editor, t.id, `price_input = 'unit', input_value = 150`)
+      assert.deepEqual([toUnit.input, toUnit.price, toUnit.exact, toUnit.total, toUnit.ver], ['unit', '150.00', '150', '450.00', 2])
+      const toImport = upd(editor, t.id, `price_input = 'import', input_value = 150.5`)
+      assert.deepEqual([toImport.input, toImport.price, toImport.exact, toImport.total, toImport.volume], ['import', '150.50', '150.5', '451.50', '3'])
+      const toTotal = upd(editor, t.id, `price_input = 'total', input_value = 600`)
+      assert.deepEqual([toTotal.input, toTotal.price, toTotal.total], ['total', '200.00', '600.00'])
+      // Значение, объём и цена вместе — цена обязана сойтись с вычисленной.
+      const both = upd(editor, t.id, `input_value = 900, volume_at_input = 4, work_price = 225`)
+      assert.deepEqual([both.price, both.total, both.volume], ['225.00', '900.00', '4'])
+    })
+
+    it('смена только объёма пересчитывает от текущего значения без потери копеек: сумма остаётся введённой, у unit и import сумма = цена × объём', () => {
+      const t = tender(editor, { name: 'Только объём total', input: 'total', value: 1000, volume: 7 })
+      const sum = (r) => ctx().sql(`select round(work_price_exact * volume_at_input, 2)::text from public.tender_work_rates where id = '${r.id}'`)
+      assert.equal(t.price, '142.86')
+      for (const [volume, price] of [[8, '125.00'], [3, '333.33'], [7, '142.86'], [13, '76.92']]) {
+        const r = upd(editor, t.id, `volume_at_input = ${volume}`)
+        assert.deepEqual([r.price, r.total, r.value], [price, '1000.00', '1000'], `объём ${volume}`)
+        assert.equal(sum(r), '1000.00', `объём ${volume}: сумма × объём`)
+      }
+      const e = runVerbose(ctx().port(), `update public.tender_work_rates set volume_at_input = 0 where id = '${t.id}'`)
+      assert.deepEqual([e.code, e.hint], ['23514', 'work_volume'])
+      const u = tender(editor, { name: 'Только объём unit', input: 'unit', value: 210.5, volume: 4 })
+      const more = upd(editor, u.id, 'volume_at_input = 5')
+      assert.deepEqual([more.price, more.exact, more.total], ['210.50', '210.5', '1052.50'])
+      const none = upd(editor, u.id, 'volume_at_input = null')
+      assert.deepEqual([none.price, none.total, none.volume], ['210.50', null, null])
+    })
+
+    it('upsert страницы: устаревшая work_price не мешает и заменяется новой, цена по новому значению; смена способа без значения и вставка одной цены — отказ', () => {
+      const r = tender(editor, { name: 'Upsert цены', input: 'unit', value: 80, volume: 2 })
+      const upsert = (f, run = (text) => ctx().as(U.tender, text)) => run(`insert into public.tender_work_rates
+          (tender_id, estimate_name, work_name, unit, price_input, input_value, volume_at_input${f.price === undefined ? '' : ', work_price'})
+        values ('${T1}', 'Основная смета', 'Upsert цены', 'м2', ${lit(f.input)}, ${num(f.value)}, ${num(f.volume)}${f.price === undefined ? '' : `, ${f.price}`})
+        on conflict (tender_id, estimate_name, work_key, unit_key) do update set price_input = excluded.price_input,
+          input_value = excluded.input_value, volume_at_input = excluded.volume_at_input${f.price === undefined ? '' : ', work_price = excluded.work_price'}`)
+      // Клиент прислал все поля, work_price — прежняя (80), значение новое (95).
+      upsert({ input: 'unit', value: 95, volume: 2, price: 80 })
+      let row = rateBy(`id = '${r.id}'`)
+      assert.deepEqual([row.price, row.value, row.total, row.ver], ['95.00', '95', '190.00', 2])
+      // Без work_price в списке полей — то же.
+      upsert({ input: 'unit', value: 100, volume: 2 })
+      assert.deepEqual([rateBy(`id = '${r.id}'`).price, rateBy(`id = '${r.id}'`).total], ['100.00', '200.00'])
+      // Со способом total: сумма новая, цена от неё.
+      upsert({ input: 'total', value: 600, volume: 3, price: 100 })
+      row = rateBy(`id = '${r.id}'`)
+      assert.deepEqual([row.input, row.price, row.total], ['total', '200.00', '600.00'])
+      // Тот же способ и значение, прежняя цена — запись без изменений.
+      const ver = rateBy(`id = '${r.id}'`).ver
+      upsert({ input: 'total', value: 600, volume: 3, price: 200 })
+      assert.equal(rateBy(`id = '${r.id}'`).ver, ver)
+      // Способ другой, значение то же — отказ; одна цена (import без значения) — отказ.
+      const fail = (f) => upsert(f, (text) => runVerbose(ctx().port(), text))
+      assert.deepEqual([fail({ input: 'unit', value: 600, volume: 3 }).ok, fail({ input: 'unit', value: 600, volume: 3 }).hint], [false, 'work_value'])
+      const onlyPrice = fail({ input: 'import', value: null, volume: 3, price: 150 })
+      assert.deepEqual([onlyPrice.ok, onlyPrice.code, onlyPrice.hint], [false, '23514', 'work_value'])
+      assert.equal(rateBy(`id = '${r.id}'`).price, '200.00', 'отказы ничего не изменили')
+    })
+
+    it('вычисляемые поля напрямую не пишутся: work_total и work_price_exact — как были; без смены ввода запись ничего не меняет; настоящая правка считается базой', () => {
       const r = tender(editor, { name: 'Прямая запись вычисляемых', input: 'total', value: 1000, volume: 7 })
       const before = rateBy(`id = '${r.id}'`)
-      for (const set of ['work_total = 1', 'work_price_exact = 5', 'work_total = 1, work_price_exact = 5', 'row_version = 99', `updated_by = '${U.view}'`, `price_input = price_input`]) {
+      for (const set of ['work_total = 1', 'work_price_exact = 5', 'work_total = 1, work_price_exact = 5', `updated_by = '${U.view}'`, 'price_input = price_input', `work_price = ${before.price}`]) {
         const after = upd((text) => ctx().as(U.admin, text), r.id, set)
         assert.deepEqual(after, before, set)
       }
@@ -313,12 +361,12 @@ function scenarios(ctx) {
       const real = upd(editor, r.id, 'input_value = 2000, work_total = 1, work_price_exact = 5')
       assert.deepEqual([real.total, real.price, real.ver], ['2000.00', '285.71', before.ver + 1])
       assert.equal(ctx().sql(`select (round(work_price_exact * 7, 2) = 2000.00)::text from public.tender_work_rates where id = '${r.id}'`), 'true')
-      const imp = upd(editor, r.id, `price_input = 'import', work_price = 100, work_total = 1, work_price_exact = 5`)
-      assert.deepEqual([imp.price, imp.exact, imp.total], ['100.00', '100.00', '700.00'])
+      const imp = upd(editor, r.id, `price_input = 'import', input_value = 100, work_total = 1, work_price_exact = 5`)
+      assert.deepEqual([imp.price, imp.exact, imp.total], ['100.00', '100', '700.00'])
       assert.equal(count('tender_work_rate_log', `rate_id = '${r.id}'`), '3', 'вставка и две настоящие правки; прямая запись вычисляемых — без записи')
     })
 
-    it('отказы: сумма при нулевом, пустом и отрицательном объёме, нулевая и отрицательная цена, меньше копейки, прямая цена нуль — строка не пишется', () => {
+    it('отказы: сумма при нулевом, пустом и отрицательном объёме, нулевое, отрицательное и пустое значение, меньше копейки, вставка одной цены — строка не пишется', () => {
       const before = count('tender_work_rates')
       const attempt = (f) => runVerbose(ctx().port(), `insert into public.tender_work_rates (tender_id, estimate_name, work_name, unit, price_input, input_value, volume_at_input, work_price)
         values ('${T1}', 'Основная смета', ${lit(f.name)}, 'м2', ${lit(f.input)}, ${num(f.value)}, ${num(f.volume)}, ${num(f.price)})`)
@@ -335,9 +383,10 @@ function scenarios(ctx) {
         const e = attempt({ name: `Меньше копейки ${f.input}`, ...f })
         assert.deepEqual([e.code, e.hint, e.message], ['23514', 'work_value', 'Цена за единицу выходит меньше копейки'], f.input)
       }
-      for (const price of [0, -1, null]) {
+      for (const price of [0, -1, null, 150]) {
         const e = attempt({ name: `Прямая цена ${price}`, price })
-        assert.deepEqual([e.code, e.hint, e.message], ['23514', 'work_value', 'Цена должна быть больше нуля'], String(price))
+        assert.deepEqual([e.code, e.hint], ['23514', 'work_value'], String(price))
+        assert.match(e.message, /Цену задаёт значение ввода/)
       }
       // Способ ввода — только unit | total | import: правка одного поля price_input другим значением не проходит.
       const bad = runVerbose(ctx().port(), `update public.tender_work_rates set price_input = 'x' where id = '${S.a}'`)
@@ -362,6 +411,39 @@ function scenarios(ctx) {
       assert.deepEqual([same.ver, same.by, same.price, same.unit, same.name], [3, U.admin, '12.00', 'м2', 'Версия строки'])
       assert.equal(ctx().sql(`select updated_at::text from public.tender_work_rates where id = '${r.id}'`), stamp)
       assert.equal(ctx().sql(`select (updated_at > created_at)::text from public.tender_work_rates where id = '${r.id}'`), 'true')
+    })
+
+    it('оптимистичная блокировка: правка и upsert с прочитанной, но не текущей row_version — 40001; с текущей (в том числе пустая) проходит; без row_version не проверяется', () => {
+      const fail = (text) => runVerbose(ctx().port(), text)
+      const r = tender(editor, { name: 'Блокировка версии', input: 'unit', value: 10, volume: 2 })
+      assert.equal(r.ver, 1)
+      // Первая правка с версией 1 проходит, база поднимает версию; вторая с той же прочитанной версией — отказ.
+      assert.equal(upd(editor, r.id, 'input_value = 11, row_version = 1').ver, 2)
+      const stale = fail(`update public.tender_work_rates set input_value = 12, row_version = 1 where id = '${r.id}'`)
+      assert.deepEqual([stale.ok, stale.code, stale.hint, stale.message], [false, '40001', 'row_version', 'Строку изменили — обновите данные'])
+      assert.equal(rateBy(`id = '${r.id}'`).price, '11.00')
+      // Пустая правка с текущей версией проходит и версию не растит; правка без версии (PATCH по id) не проверяется.
+      assert.equal(upd(editor, r.id, 'input_value = 11, row_version = 2').ver, 2)
+      assert.equal(upd(editor, r.id, 'input_value = 13').ver, 3)
+      // Upsert с версией в теле: устаревшая — отказ, текущая — проходит; без версии в теле — создание, версия не проверяется.
+      const upsert = (version, value, run = (text) => ctx().as(U.tender, text)) => run(`insert into public.tender_work_rates
+          (tender_id, estimate_name, work_name, unit, price_input, input_value, volume_at_input, row_version)
+        values ('${T1}', 'Основная смета', 'Блокировка версии', 'м2', 'unit', ${value}, 2, ${version})
+        on conflict (tender_id, estimate_name, work_key, unit_key) do update set price_input = excluded.price_input,
+          input_value = excluded.input_value, volume_at_input = excluded.volume_at_input, row_version = excluded.row_version`)
+      for (const version of [1, 2, 4]) {
+        const e = upsert(version, 20, (text) => fail(text))
+        assert.deepEqual([e.ok, e.code, e.hint], [false, '40001', 'row_version'], `upsert с версией ${version}`)
+      }
+      assert.equal(rateBy(`id = '${r.id}'`).price, '13.00')
+      upsert(3, 20)
+      assert.deepEqual([rateBy(`id = '${r.id}'`).price, rateBy(`id = '${r.id}'`).ver], ['20.00', 4])
+      upsert(4, 20)
+      assert.equal(rateBy(`id = '${r.id}'`).ver, 4, 'пустой upsert с текущей версией версию не растит')
+      // Версия у новой строки — переданная клиентом (по умолчанию 1); после первой записи растёт обычным порядком.
+      const fresh = tender(editor, { name: 'Блокировка версии 2', input: 'unit', value: 5, volume: 1 })
+      assert.equal(fresh.ver, 1)
+      assert.equal(count('tender_work_rate_log', `rate_id = '${r.id}'`), '4', 'вставка и три настоящие правки; отказы и пустые правки — без записи')
     })
   })
 
@@ -412,6 +494,37 @@ function scenarios(ctx) {
       assert.equal(ctx().sql(`select id from public.tender_work_rates where id = '${idBefore}'`), idBefore)
       assert.notEqual(ctx().sql(`select created_at::text from public.tender_work_rates where id = '${idBefore}'`).slice(0, 4), '2001')
       assert.equal(rateBy(`id = '${r.id}'`).price, '32.00')
+    })
+
+    it('ключ сверяется по текущей нормализации и только при смене написания: правка цены и удаление файла заметки проходят и после замены функции нормализации', () => {
+      const r = tender(editor, { name: 'Ключ после смены нормализации', unit: 'шт', input: 'unit', value: 10, volume: 2 })
+      const FILE = '00000000-0000-4000-8000-00000000e5a1'
+      ctx().sql(`insert into public.s3_documents (id, owner_type, owner_id, s3_key, file_name, doc_category)
+        values ('${FILE}', 'tender', '${T1}', 'tenders/${T1}/${FILE}.pdf', 'Счёт.pdf', 'work_doc')`)
+      noteUpsert(editor, T1, 'Ключ после смены нормализации', 'шт', { comment: 'С файлом', doc: FILE })
+      const original = ctx().sql(`select pg_get_functiondef('public.supply_norm_name(text)'::regprocedure)`)
+      try {
+        // Нормализация другая: ключ существующей строки (по сохранённому work_key) больше не совпадает с ключом её наименования.
+        ctx().sql(`create or replace function public.supply_norm_name(p_name text) returns text language sql immutable parallel safe
+          set search_path = pg_catalog as $$ select 'v2:' || lower(coalesce(p_name, '')) $$`)
+        assert.notEqual(ctx().sql(`select public.supply_norm_name('Ключ после смены нормализации')`), rateBy(`id = '${r.id}'`).wkey)
+        const edited = upd(editor, r.id, 'input_value = 12')
+        assert.deepEqual([edited.price, edited.total, edited.ver], ['12.00', '24.00', 2], 'правка цены проходит')
+        ctx().sql(`delete from public.s3_documents where id = '${FILE}'`)
+        const note = noteBy(`work_name = 'Ключ после смены нормализации'`)
+        assert.deepEqual([note.doc, note.comment, note.ver], [null, 'С файлом', 2], 'удаление файла (ON DELETE SET NULL) проходит')
+        // Смена написания судится по текущей нормализации: тот же ключ — можно, другая работа — отказ.
+        assert.equal(upd(editor, r.id, `work_name = upper(work_name)`).name, 'Ключ после смены нормализации')
+        const e = runVerbose(ctx().port(), `update public.tender_work_rates set work_name = 'Совсем другая работа' where id = '${r.id}'`)
+        assert.deepEqual([e.ok, e.code, e.hint], [false, '23514', 'work_key'])
+        const n = runVerbose(ctx().port(), `update public.tender_work_position_notes set work_name = 'Совсем другая работа' where id = '${note.id}'`)
+        assert.deepEqual([n.ok, n.code, n.hint], [false, '23514', 'work_key'])
+      } finally {
+        ctx().sql(original)
+      }
+      assert.equal(ctx().sql(`select public.supply_norm_name('Монтаж  откосов')`), rateBy(`id = '${S.a}'`).wkey, 'нормализация возвращена')
+      editor(`delete from public.tender_work_rates where id = '${r.id}'`)
+      editor(`delete from public.tender_work_position_notes where work_name = 'Ключ после смены нормализации'`)
     })
 
     it('upsert с другим написанием: первое остаётся; с той же ценой — журнал и версия не двигаются, с новой — запись «было / стало»', () => {
@@ -579,6 +692,34 @@ function scenarios(ctx) {
       assert.equal(count('tender_work_position_notes', `work_key = '${n.wkey}'`), '3')
     })
 
+    it('оптимистичная блокировка заметки: правка и upsert с не текущей row_version — 40001; с текущей проходит; пустая правка версию не растит', () => {
+      const fail = (text) => runVerbose(ctx().port(), text)
+      put('Блокировка заметки', 'шт', { comment: 'Первая' })
+      const n = noteBy(`work_name = 'Блокировка заметки'`)
+      assert.equal(n.ver, 1)
+      const patch = (version, comment) => `update public.tender_work_position_notes set comment = '${comment}', row_version = ${version} where id = '${n.id}'`
+      editor(patch(1, 'Вторая'))
+      assert.equal(noteBy(`id = '${n.id}'`).ver, 2)
+      const stale = fail(patch(1, 'Третья'))
+      assert.deepEqual([stale.ok, stale.code, stale.hint, stale.message], [false, '40001', 'row_version', 'Строку изменили — обновите данные'])
+      assert.equal(noteBy(`id = '${n.id}'`).comment, 'Вторая')
+      editor(patch(2, 'Вторая'))
+      assert.equal(noteBy(`id = '${n.id}'`).ver, 2, 'пустая правка с текущей версией версию не растит')
+      const upsert = (version, comment, run = editor) => run(`insert into public.tender_work_position_notes (tender_id, work_name, unit, comment, row_version)
+          values ('${T1}', 'Блокировка заметки', 'шт', '${comment}', ${version})
+        on conflict (tender_id, work_key, unit_key) do update set comment = excluded.comment, row_version = excluded.row_version`)
+      for (const version of [1, 3]) {
+        const e = upsert(version, 'Четвёртая', fail)
+        assert.deepEqual([e.ok, e.code, e.hint], [false, '40001', 'row_version'], `upsert с версией ${version}`)
+      }
+      assert.equal(noteBy(`id = '${n.id}'`).comment, 'Вторая')
+      upsert(2, 'Четвёртая')
+      assert.deepEqual([noteBy(`id = '${n.id}'`).comment, noteBy(`id = '${n.id}'`).ver], ['Четвёртая', 3])
+      // Без row_version в теле (PATCH по id или upsert без версии) блокировка не действует.
+      put('Блокировка заметки', 'шт', { comment: 'Пятая' })
+      assert.deepEqual([noteBy(`id = '${n.id}'`).comment, noteBy(`id = '${n.id}'`).ver], ['Пятая', 4])
+    })
+
     it('комментарий до 2000 знаков; длиннее — отказ; пустой и из пробелов хранится как пусто', () => {
       put('Позиция с длинным комментарием', 'шт', { comment: 'я'.repeat(2000) })
       assert.equal(noteBy(`work_name = 'Позиция с длинным комментарием'`).comment.length, 2000)
@@ -733,7 +874,7 @@ describe('Цены работ: база (Supabase)', { skip, timeout: 1800000 },
       values ('${T1}', 'Основная смета', 'После отката', 'м2', 'total', 100, 3) returning *) select ${RATE} from i`))
     assert.deepEqual([r.price, r.total, r.ver, r.by], ['33.33', '100.00', 1, U.tender])
     assert.equal(Number(sql('select count(*) from public.tender_work_rate_log')), log + 1)
-    assert.throws(() => as(U.view, `insert into public.tender_work_rates (tender_id, estimate_name, work_name, price_input, work_price) values ('${T1}', 'x', 'y', 'import', 1)`), /row-level security/)
+    assert.throws(() => as(U.view, `insert into public.tender_work_rates (tender_id, estimate_name, work_name, price_input, input_value) values ('${T1}', 'x', 'y', 'import', 1)`), /row-level security/)
   })
 })
 
@@ -838,6 +979,6 @@ describe('Цены работ: база Яндекса (одна учётка, �
       values ('${T1}', 'Основная смета', 'После отката', 'м2', 'total', 100, 3) returning *) select ${RATE} from i`))
     assert.deepEqual([r.price, r.total, r.ver, r.by], ['33.33', '100.00', 1, U.tender])
     assert.equal(Number(sql('select count(*) from public.tender_work_rate_log')), log + 1)
-    assert.throws(() => as(U.view, `insert into public.tender_work_rates (tender_id, estimate_name, work_name, price_input, work_price) values ('${T1}', 'x', 'y', 'import', 1)`), /row-level security/)
+    assert.throws(() => as(U.view, `insert into public.tender_work_rates (tender_id, estimate_name, work_name, price_input, input_value) values ('${T1}', 'x', 'y', 'import', 1)`), /row-level security/)
   })
 })

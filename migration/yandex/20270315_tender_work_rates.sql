@@ -61,24 +61,30 @@ COMMENT ON COLUMN public.tender_work_rates.work_name IS 'Первое напис
 COMMENT ON COLUMN public.tender_work_rates.work_key IS 'supply_norm_name(work_name) — ключ сопоставления с позициями ВОР';
 COMMENT ON COLUMN public.tender_work_rates.unit_key IS 'kp_norm_unit(unit) — единица измерения в едином виде: «м2» = «м²»';
 COMMENT ON COLUMN public.tender_work_rates.price_input IS
-  'Как ввели: unit — цена за единицу, total — итоговая сумма, import — цена записана целиком (импорт или прямая запись work_price): источник — новая цена, сумма = цена × объём';
-COMMENT ON COLUMN public.tender_work_rates.input_value IS 'Введённое значение: цена за единицу или сумма — по price_input';
-COMMENT ON COLUMN public.tender_work_rates.volume_at_input IS 'Объём позиции ВОР, по которому считали сумму';
-COMMENT ON COLUMN public.tender_work_rates.work_price IS 'Цена за единицу в копейках — главная цена строки';
+  'Как ввели: unit — цена за единицу, total — итоговая сумма, import — цена из импорта; считается как unit (цена за единицу = input_value). Обязателен';
+COMMENT ON COLUMN public.tender_work_rates.input_value IS 'Введённое значение (больше нуля): цена за единицу (unit, import) или итоговая сумма (total) — по price_input. Единственный источник цены';
+COMMENT ON COLUMN public.tender_work_rates.volume_at_input IS 'Объём позиции ВОР, по которому считали сумму; при total обязателен и больше нуля';
+COMMENT ON COLUMN public.tender_work_rates.work_price IS
+  'Цена за единицу в копейках — главная цена строки. Вычисляется базой из price_input, input_value и volume_at_input; прямая запись другой цены — отказ';
 COMMENT ON COLUMN public.tender_work_rates.work_price_exact IS
   'Цена без округления: сумма / объём при вводе суммы (сумма × объём даёт введённую сумму), введённая цена при вводе цены';
 COMMENT ON COLUMN public.tender_work_rates.work_total IS 'Сумма по позиции: введённая или цена × объём (пусто, если объёма нет)';
-COMMENT ON COLUMN public.tender_work_rates.row_version IS 'Растёт при каждом изменении: правка со старой версией не должна проходить (проверяет клиент)';
+COMMENT ON COLUMN public.tender_work_rates.row_version IS
+  'Растёт при каждом изменении. Правка (в том числе upsert) с row_version, не равным текущему, — отказ 40001; без row_version версия не проверяется';
 
 -- ── 3. Расчёт, версия строки и неизменность ключа ──────────────────────────────────────────────────
--- Запись задаёт price_input (unit | total | import) и значение: input_value (unit, total, import) или work_price (import).
---   • unit / total — расчёт от input_value, work_price при этом не читается;
---   • import — источник новая цена: изменилась work_price (или вставка с ней) — берётся она, иначе новый input_value; запись одного
---     work_price без способа ввода (вставка) или на строке unit / total при неизменном вводе — тоже import;
---   • правка без изменения способа, значения, объёма и цены вычисляемые поля (точная цена, сумма), версию и «кто изменил» не трогает:
---     прямая запись work_total или work_price_exact пропадает.
--- Позиция — это тендер, ВОР и ключ наименования и единицы: менять их правкой нельзя (другая работа — другая строка); при том же
--- ключе другое написание не принимается — остаётся первое.
+-- Контракт записи: вычисляемые поля ВСЕГДА = f(price_input, input_value, volume_at_input); триггер не угадывает намерение по тому,
+-- какие поля изменились.
+--   • total: сумма = round(input_value, 2), точная цена = сумма / объём (объём больше нуля, иначе work_volume), цена = round(точная, 2);
+--   • unit и import: точная цена = input_value, цена = round(input_value, 2), сумма = round(точная × объём, 2) при объёме больше нуля;
+--   • price_input и input_value (больше нуля) обязательны; запись одного work_price (вставка или правка) — отказ work_value: цену
+--     задаёт значение ввода; work_price, отличная от вычисленной, — тоже отказ (устаревшая, равная прежней, — не мешает: upsert
+--     передаёт все поля); work_price_exact и work_total из запроса молча заменяются вычисленными;
+--   • смена price_input без нового input_value — отказ work_value; смена только объёма — пересчёт от текущего input_value;
+--   • запись, в которой способ, значение, объём и цена не менялись, ничего не меняет (в том числе версию и «кто изменил»);
+--   • правка с row_version, не равным текущему, — 40001 (upsert и PATCH передают прочитанную версию; без неё версия не проверяется);
+--   • позицию (тендер, ВОР, ключ наименования и единицы) правкой не меняют; написание — первое. Ключ сверяется только когда
+--     написание изменено, по текущей функции нормализации (а не по сохранённому ключу).
 CREATE OR REPLACE FUNCTION public.tender_work_rates_compute() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = public, pg_temp
@@ -87,16 +93,22 @@ DECLARE
   v_mode boolean;
   v_value boolean;
   v_volume boolean;
-  v_price boolean;
-  v_in numeric;
+  v_exact numeric;
+  v_total numeric;
+  v_price numeric;
+  v_stale boolean;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
+    IF NEW.row_version IS DISTINCT FROM OLD.row_version THEN
+      RAISE EXCEPTION 'Строку изменили — обновите данные' USING ERRCODE = '40001', HINT = 'row_version';
+    END IF;
     IF NEW.tender_id IS DISTINCT FROM OLD.tender_id OR NEW.estimate_name IS DISTINCT FROM OLD.estimate_name THEN
       RAISE EXCEPTION 'Цену работы нельзя перенести на другой тендер или другой ВОР: удалите её и введите заново'
         USING ERRCODE = '23514', HINT = 'work_key';
     END IF;
-    IF public.supply_norm_name(NEW.work_name) IS DISTINCT FROM OLD.work_key
-       OR public.kp_norm_unit(NEW.unit) IS DISTINCT FROM OLD.unit_key THEN
+    IF (NEW.work_name IS DISTINCT FROM OLD.work_name OR NEW.unit IS DISTINCT FROM OLD.unit)
+       AND (public.supply_norm_name(NEW.work_name) IS DISTINCT FROM public.supply_norm_name(OLD.work_name)
+            OR public.kp_norm_unit(NEW.unit) IS DISTINCT FROM public.kp_norm_unit(OLD.unit)) THEN
       RAISE EXCEPTION 'Наименование и единица измерения определяют позицию: другая работа или другая единица — это другая строка'
         USING ERRCODE = '23514', HINT = 'work_key';
     END IF;
@@ -104,11 +116,13 @@ BEGIN
     NEW.work_name := OLD.work_name;
     NEW.unit := OLD.unit;
     NEW.created_at := OLD.created_at;
+    IF NEW.price_input IS NOT NULL AND NEW.price_input NOT IN ('unit', 'total', 'import') THEN
+      RETURN NEW;
+    END IF;
     v_mode := NEW.price_input IS DISTINCT FROM OLD.price_input;
     v_value := NEW.input_value IS DISTINCT FROM OLD.input_value;
     v_volume := NEW.volume_at_input IS DISTINCT FROM OLD.volume_at_input;
-    v_price := NEW.work_price IS DISTINCT FROM OLD.work_price;
-    IF NOT (v_mode OR v_value OR v_volume OR v_price) THEN
+    IF NOT (v_mode OR v_value OR v_volume OR NEW.work_price IS DISTINCT FROM OLD.work_price) THEN
       NEW.work_price_exact := OLD.work_price_exact;
       NEW.work_total := OLD.work_total;
       NEW.row_version := OLD.row_version;
@@ -116,51 +130,55 @@ BEGIN
       NEW.updated_at := OLD.updated_at;
       RETURN NEW;
     END IF;
+    IF v_mode AND NOT v_value THEN
+      RAISE EXCEPTION 'При смене способа ввода передайте значение' USING ERRCODE = '23514', HINT = 'work_value';
+    END IF;
     NEW.row_version := OLD.row_version + 1;
   ELSE
-    NEW.row_version := 1;
-    v_mode := true;
-    v_value := NEW.input_value IS NOT NULL;
-    v_volume := NEW.volume_at_input IS NOT NULL;
-    v_price := NEW.work_price IS NOT NULL;
+    NEW.row_version := CASE WHEN NEW.row_version IS NULL OR NEW.row_version < 1 THEN 1 ELSE NEW.row_version END;
   END IF;
   NEW.updated_by := auth.uid();
   NEW.updated_at := now();
 
-  IF NEW.price_input IS NOT NULL AND NEW.price_input NOT IN ('unit', 'total', 'import') THEN
+  IF NEW.price_input IS NULL THEN
+    RAISE EXCEPTION 'Цену задаёт значение ввода (input_value) и способ ввода (price_input)' USING ERRCODE = '23514', HINT = 'work_value';
+  END IF;
+  IF NEW.price_input NOT IN ('unit', 'total', 'import') THEN
     RETURN NEW;
   END IF;
-
-  IF NEW.price_input IN ('unit', 'total') AND (v_mode OR v_value OR v_volume) THEN
-    IF NEW.input_value IS NULL OR NEW.input_value <= 0 THEN
-      RAISE EXCEPTION 'Цена и сумма должны быть больше нуля' USING ERRCODE = '23514', HINT = 'work_value';
-    END IF;
-    IF NEW.price_input = 'total' THEN
-      IF NEW.volume_at_input IS NULL OR NEW.volume_at_input <= 0 THEN
-        RAISE EXCEPTION 'Сумму можно ввести только у позиции с объёмом' USING ERRCODE = '23514', HINT = 'work_volume';
-      END IF;
-      NEW.work_total := round(NEW.input_value, 2);
-      NEW.work_price_exact := NEW.work_total / NEW.volume_at_input;
-      NEW.work_price := round(NEW.work_price_exact, 2);
-    ELSE
-      NEW.work_price_exact := NEW.input_value;
-      NEW.work_price := round(NEW.input_value, 2);
-      NEW.work_total := CASE WHEN NEW.volume_at_input > 0 THEN round(NEW.work_price_exact * NEW.volume_at_input, 2) END;
-    END IF;
-  ELSE
-    NEW.price_input := 'import';
-    v_in := CASE WHEN v_price THEN NEW.work_price WHEN v_value THEN NEW.input_value ELSE NEW.work_price END;
-    IF v_in IS NULL OR v_in <= 0 THEN
-      RAISE EXCEPTION 'Цена должна быть больше нуля' USING ERRCODE = '23514', HINT = 'work_value';
-    END IF;
-    NEW.input_value := v_in;
-    NEW.work_price_exact := v_in;
-    NEW.work_price := round(v_in, 2);
-    NEW.work_total := CASE WHEN NEW.volume_at_input > 0 THEN round(NEW.work_price_exact * NEW.volume_at_input, 2) END;
+  IF NEW.input_value IS NULL OR NEW.input_value <= 0 THEN
+    RAISE EXCEPTION 'Цена и сумма должны быть больше нуля' USING ERRCODE = '23514', HINT = 'work_value';
   END IF;
-  IF NEW.work_price <= 0 THEN
+  IF NEW.price_input = 'total' THEN
+    IF NEW.volume_at_input IS NULL OR NEW.volume_at_input <= 0 THEN
+      RAISE EXCEPTION 'Сумму можно ввести только у позиции с объёмом' USING ERRCODE = '23514', HINT = 'work_volume';
+    END IF;
+    v_total := round(NEW.input_value, 2);
+    v_exact := v_total / NEW.volume_at_input;
+  ELSE
+    v_exact := NEW.input_value;
+    v_total := CASE WHEN NEW.volume_at_input > 0 THEN round(v_exact * NEW.volume_at_input, 2) END;
+  END IF;
+  v_price := round(v_exact, 2);
+  IF v_price <= 0 THEN
     RAISE EXCEPTION 'Цена за единицу выходит меньше копейки' USING ERRCODE = '23514', HINT = 'work_value';
   END IF;
+
+  IF NEW.work_price IS NOT NULL AND NEW.work_price IS DISTINCT FROM v_price THEN
+    IF TG_OP = 'UPDATE' THEN
+      v_stale := NEW.work_price IS NOT DISTINCT FROM OLD.work_price;
+    ELSE
+      v_stale := EXISTS (SELECT 1 FROM public.tender_work_rates r
+                         WHERE r.tender_id = NEW.tender_id AND r.estimate_name = NEW.estimate_name
+                           AND r.work_key = public.supply_norm_name(NEW.work_name) AND r.unit_key = public.kp_norm_unit(NEW.unit));
+    END IF;
+    IF NOT v_stale THEN
+      RAISE EXCEPTION 'Цену задаёт значение ввода (input_value) и способ ввода (price_input)' USING ERRCODE = '23514', HINT = 'work_value';
+    END IF;
+  END IF;
+  NEW.work_price := v_price;
+  NEW.work_price_exact := v_exact;
+  NEW.work_total := v_total;
   RETURN NEW;
 END
 $$;
@@ -265,9 +283,12 @@ CREATE INDEX IF NOT EXISTS tender_work_position_notes_doc_idx ON public.tender_w
 COMMENT ON TABLE public.tender_work_position_notes IS
   'Комментарий и документ позиции работ тендера (экран тендера, «План затрат» → «Работы»): основной тендер, ключ наименования и ключ единицы';
 COMMENT ON COLUMN public.tender_work_position_notes.url IS 'Адрес http(s) или сетевой путь \\сервер\папка';
+COMMENT ON COLUMN public.tender_work_position_notes.row_version IS
+  'Растёт при каждом изменении. Правка (в том числе upsert) с row_version, не равным текущему, — отказ 40001; без row_version версия не проверяется';
 COMMENT ON COLUMN public.tender_work_position_notes.s3_document_id IS 'Файл позиции (s3_documents, категория work_doc); файл удалили — поле обнуляется';
 
--- Позиция (тендер и ключ наименования и единицы) не меняется, написание — первое; правка без изменения комментария, адреса и файла
+-- Позиция (тендер и ключ наименования и единицы) не меняется, написание — первое (ключ сверяется только когда написание изменено, по
+-- текущей функции нормализации); правка с row_version, не равным текущему, — 40001; правка без изменения комментария, адреса и файла
 -- версию и «кто изменил» не трогает.
 CREATE OR REPLACE FUNCTION public.tender_work_position_notes_touch() RETURNS trigger
   LANGUAGE plpgsql
@@ -277,12 +298,16 @@ BEGIN
   NEW.comment := nullif(btrim(NEW.comment), '');
   NEW.url := nullif(btrim(NEW.url), '');
   IF TG_OP = 'UPDATE' THEN
+    IF NEW.row_version IS DISTINCT FROM OLD.row_version THEN
+      RAISE EXCEPTION 'Строку изменили — обновите данные' USING ERRCODE = '40001', HINT = 'row_version';
+    END IF;
     IF NEW.tender_id IS DISTINCT FROM OLD.tender_id THEN
       RAISE EXCEPTION 'Комментарий и документ позиции нельзя перенести на другой тендер'
         USING ERRCODE = '23514', HINT = 'work_key';
     END IF;
-    IF public.supply_norm_name(NEW.work_name) IS DISTINCT FROM OLD.work_key
-       OR public.kp_norm_unit(NEW.unit) IS DISTINCT FROM OLD.unit_key THEN
+    IF (NEW.work_name IS DISTINCT FROM OLD.work_name OR NEW.unit IS DISTINCT FROM OLD.unit)
+       AND (public.supply_norm_name(NEW.work_name) IS DISTINCT FROM public.supply_norm_name(OLD.work_name)
+            OR public.kp_norm_unit(NEW.unit) IS DISTINCT FROM public.kp_norm_unit(OLD.unit)) THEN
       RAISE EXCEPTION 'Наименование и единица измерения определяют позицию: другая работа или другая единица — это другая строка'
         USING ERRCODE = '23514', HINT = 'work_key';
     END IF;
@@ -299,7 +324,7 @@ BEGIN
     END IF;
     NEW.row_version := OLD.row_version + 1;
   ELSE
-    NEW.row_version := 1;
+    NEW.row_version := CASE WHEN NEW.row_version IS NULL OR NEW.row_version < 1 THEN 1 ELSE NEW.row_version END;
   END IF;
   NEW.updated_by := auth.uid();
   NEW.updated_at := now();
