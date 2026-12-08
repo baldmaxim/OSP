@@ -21,7 +21,9 @@
 -- DELETE нет, пишут только служебные функции пропуском (osp_private.bypass()). Через шлюз открыто чтение пяти таблиц и вызов
 -- семи функций вошедшему (строки «-- osp:allow» в файле). Спискам подрядчика (allow-contractor.json, allow-self-contractor.json) ничего не выдано.
 -- Номер и дату договора подряда и название подрядчика видит каждый с просмотром «Объектов» в охвате объекта, даже без права
--- «Договоры» (решение владельца 2026-12-08); других полей договора ГПР не отдаёт.
+-- «Договоры» (решение владельца 2026-12-08); других полей договора ГПР не отдаёт. Поэтому подпись основания-файла договора (basis_label)
+-- нейтральная — «Файл договора»: имя файла договора читают только с правом «Договоры» (из s3_documents); для файла объекта и документа
+-- карточки подпись — их название.
 --
 -- Ссылки. Все таблицы: object_id → objects ON DELETE CASCADE (объект удалили — график уходит с ним). Ссылки на документы
 -- карточки, файлы, договоры и между редакциями — ON DELETE SET NULL: карточка сначала удаляет файлы, заменённый файл удаляет
@@ -1196,7 +1198,7 @@ BEGIN
     IF NOT FOUND THEN
       PERFORM osp_private.gpr_fail('GP422', 'foreign_id', 'basis_file');
     END IF;
-    IF v_bchanged THEN v_blabel := left(f.file_name, 500); END IF;
+    IF v_bchanged THEN v_blabel := CASE WHEN f.owner_type = 'contract' THEN 'Файл договора' ELSE left(f.file_name, 500) END; END IF;
   END IF;
   IF p_contract ? 'basis_note' THEN
     v_bnote := osp_private.gpr_text(p_contract -> 'basis_note', 2000, 'basis_note');

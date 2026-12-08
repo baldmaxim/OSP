@@ -310,6 +310,32 @@ describe('ГПР: миграция на слепке схемы прода', { s
       sheet: r.sheet, md_line: r.md_line, md_text: r.md_text, name_clarified: r.name_clarified }))
   }
 
+  // Таблицы и функции ГПР — у учётки без прав суперпользователя и без обхода правил (на проде одна такая учётка, FORCE RLS действует и
+  // на неё): записи функций проходят только через пропуск application_name = 'osp:internal'. Остальным таблицам, которые читают функции,
+  // как на проде, выдано правило пропуска. Вызывается после каждого применения миграции (создание функций выдаёт владельца заново).
+  const handOver = () => psqlAt(db.port, `
+    DO $o$ DECLARE t text; f record; BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gpr_owner') THEN
+        CREATE ROLE gpr_owner NOLOGIN NOSUPERUSER NOBYPASSRLS;
+        GRANT USAGE, CREATE ON SCHEMA public, osp_private TO gpr_owner;
+        GRANT USAGE ON SCHEMA auth, osp_meta TO gpr_owner;
+      END IF;
+      FOREACH t IN ARRAY ARRAY['user_roles', 'objects', 'contracts', 'counterparties', 'object_documents', 's3_documents'] LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+        EXECUTE format('DROP POLICY IF EXISTS osp_internal ON public.%I', t);
+        EXECUTE format('CREATE POLICY osp_internal ON public.%I FOR ALL TO PUBLIC USING ((SELECT osp_private.bypass())) WITH CHECK ((SELECT osp_private.bypass()))', t);
+      END LOOP;
+      GRANT SELECT ON ALL TABLES IN SCHEMA public TO gpr_owner;
+      GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public, auth, osp_private TO gpr_owner;
+      FOR f IN SELECT c.oid::regclass AS tbl FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'gpr\_%' AND c.relkind = 'r' LOOP
+        EXECUTE format('ALTER TABLE %s OWNER TO gpr_owner', f.tbl);
+      END LOOP;
+      FOR f IN SELECT p.oid::regprocedure AS sig FROM pg_proc p
+               WHERE p.pronamespace IN ('public'::regnamespace, 'osp_private'::regnamespace) AND p.proname LIKE 'gpr\_%' LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO gpr_owner', f.sig);
+      END LOOP;
+    END $o$;`)
+
   before(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'osp-gpr-db-'))
     db = startSnapshot()
@@ -333,6 +359,7 @@ describe('ГПР: миграция на слепке схемы прода', { s
     backupBefore = psqlAt(db.port, null, { file: BACKUP_CHECK })
     checkBefore = psqlAt(db.port, null, { file: CHECK })
     psqlAt(db.port, null, { file: MIGRATION })
+    handOver()
     // Учётка без прав суперпользователя: на ней правила по строкам действуют (как на вошедшем через шлюз).
     psqlAt(db.port, `
       CREATE ROLE gpr_probe NOLOGIN IN ROLE authenticated;
@@ -388,6 +415,13 @@ describe('ГПР: миграция на слепке схемы прода', { s
   })
 
   it('правила по строкам: у всех таблиц — пропуск и чтение, правил записи нет; запись под токеном (в том числе администратора) — отказ', () => {
+    // Таблицы и все функции ГПР (обе схемы) принадлежат учётке без прав суперпользователя и без обхода правил; FORCE RLS действует на неё.
+    assert.equal(sql(`select count(*) from pg_class c join pg_roles r on r.oid = c.relowner where c.relname like 'gpr\\_%' and c.relkind = 'r'
+      and c.relnamespace = 'public'::regnamespace and (r.rolsuper or r.rolbypassrls or not c.relforcerowsecurity)`), '0')
+    assert.equal(sql(`select count(*) from pg_class c where c.relname like 'gpr\\_%' and c.relkind = 'r' and c.relnamespace = 'public'::regnamespace`), '5')
+    assert.equal(sql(`select count(*) from pg_proc p join pg_roles r on r.oid = p.proowner where p.proname like 'gpr\\_%'
+      and p.pronamespace in ('public'::regnamespace, 'osp_private'::regnamespace) and (r.rolsuper or r.rolbypassrls)`), '0')
+    assert.equal(sql(`select count(*) from pg_proc p where p.proname like 'gpr\\_%' and p.pronamespace in ('public'::regnamespace, 'osp_private'::regnamespace)`), '26')
     for (const t of TABLES) {
       assert.equal(sql(`select relrowsecurity::text || relforcerowsecurity::text || (select string_agg(polname || ':' || polcmd::text, ',' order by polname) from pg_policy where polrelid = c.oid)
         from pg_class c where oid = 'public.${t}'::regclass`), `truetrue${t}_read:r,osp_internal:*`, t)
@@ -934,7 +968,7 @@ describe('ГПР: миграция на слепке схемы прода', { s
     assert.deepEqual(pick(asErr(P.editC, upd(null, { basis_s3_document_id: fObj }))), { code: 'GP409', message: 'stale_contract' })
     const v2 = asJson(P.editC, upd(1, { basis_s3_document_id: fD2 }))
     assert.deepEqual([v2.row_version], [2])
-    assert.deepEqual(internalJson(`select jsonb_build_array(basis_document_id, basis_s3_document_id, basis_label) from public.gpr_contracts where id = ${lit(S.gc2)}`), [null, fD2, 'договор Т-2.pdf'])
+    assert.deepEqual(internalJson(`select jsonb_build_array(basis_document_id, basis_s3_document_id, basis_label) from public.gpr_contracts where id = ${lit(S.gc2)}`), [null, fD2, 'Файл договора'])
     // Правка без права «Договоры» — этапы и основание можно, договор не меняют; версия растёт.
     const v3 = asJson(P.editA, upd(2, { basis_s3_document_id: fObj, basis_note: 'правит сотрудник без «Договоров»' }))
     assert.equal(v3.row_version, 3)
@@ -975,7 +1009,10 @@ describe('ГПР: миграция на слепке схемы прода', { s
     const cA = mkRec('С-1')
     const cB = mkRec('С-2')
     const recA = asJson(P.editC, saveSql(O.a, null, null, { contract_id: cA.id, basis_s3_document_id: cA.file }, []))
-    assert.equal(internal(`select basis_label from public.gpr_contracts where id = ${lit(recA.id)}`), 'файл С-1.pdf')
+    assert.equal(internal(`select basis_label from public.gpr_contracts where id = ${lit(recA.id)}`), 'Файл договора')
+    // Имя файла договора без права «Договоры» не видно: в подписи основания (её читают все с просмотром «Объектов») — нейтральный текст.
+    assert.equal(probe(P.viewA, `select basis_label from public.gpr_contracts where id = ${lit(recA.id)}`).split('\n').at(-1), 'Файл договора')
+    assert.doesNotMatch(probe(P.viewA, `select to_jsonb(g) from public.gpr_contracts g where id = ${lit(recA.id)}`), /файл С-1|\.pdf/)
     const basisFile = (e) => [e.code, e.message, e.hint]
     // Смена договора, основание не присылали (остался файл прежнего договора) — отказ; явно присланный файл прежнего договора — тоже.
     assert.deepEqual(basisFile(asErr(P.editC, saveSql(O.a, recA.id, 1, { contract_id: cB.id }, []))), ['GP422', 'foreign_id', 'basis_file'])
@@ -989,7 +1026,7 @@ describe('ГПР: миграция на слепке схемы прода', { s
     assert.deepEqual(internalJson(`select jsonb_build_array(contract_id, basis_document_id, basis_s3_document_id, basis_label) from public.gpr_contracts where id = ${lit(recA.id)}`),
       [cB.id, S.app, null, 'Приложение к ДГП № 3'])
     assert.equal(asJson(P.editC, saveSql(O.a, recA.id, 2, { basis_s3_document_id: cB.file }, [])).row_version, 3)
-    assert.equal(internal(`select basis_label from public.gpr_contracts where id = ${lit(recA.id)}`), 'файл С-2.pdf')
+    assert.equal(internal(`select basis_label from public.gpr_contracts where id = ${lit(recA.id)}`), 'Файл договора')
     // Смена договора с файлом объекта в основании — проходит (файл объекта подходит любому договору).
     const cC = mkRec('С-3')
     assert.equal(asJson(P.editC, saveSql(O.a, recA.id, 3, { contract_id: cC.id, basis_s3_document_id: fObj }, [])).row_version, 4)
@@ -1266,6 +1303,7 @@ describe('ГПР: миграция на слепке схемы прода', { s
     assert.match(out, /^FAIL /m, 'проверка для прода видит, что миграции нет')
     // Повторное применение.
     psqlAt(db.port, null, { file: MIGRATION })
+    handOver()
     assert.doesNotMatch(psqlAt(db.port, null, { file: BACKUP_CHECK }), /^FAIL/m)
     assert.equal(count(P.viewA, 'gpr_rows', `object_id = ${lit(O.a)}`), Number(internal(`select count(*) from public.gpr_rows where object_id = ${lit(O.a)}`)), 'после повторного применения данные снова читаются')
     assert.ok(count(P.editA, 'gpr_revisions') > 0)
