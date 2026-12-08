@@ -1109,6 +1109,54 @@ describe('osp-api: маршруты вместо Edge Functions', { skip }, () =
       })
     })
 
+    describe('work_doc: скачивание — просмотр «Тендеров»; загрузка к карточке документов тендера — правка «Тендеров»', () => {
+      const put = async (who, body) => {
+        const up = await fn('s3-presign', who, { action: 'upload', ...body })
+        if (up.statusCode !== 200) return up
+        await fetch(up.json().presigned_url, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: 'hello' })
+        return fn('s3-presign', who, { action: 'confirm', ...body })
+      }
+      const get = (who, s3Key) => fn('s3-presign', who, { action: 'download', s3_key: s3Key })
+
+      it('скачивают просмотр «Тендеров» и администратор; правка только «Тендеров на материалы» — нет; обычные файлы тендера ей по-прежнему доступны', async () => {
+        const work = (await put(U.emp, fileBody({ operation_id: OP(60), category: 'work_doc' }))).json().document.s3_key
+        const plain = (await put(U.emp, fileBody({ operation_id: OP(61), category: 'tender_package' }))).json().document.s3_key
+        for (const who of [U.emp, U.viewer, U.admin]) {
+          const res = await get(who, work)
+          assert.equal(res.statusCode, 200, `${who.token}: ${res.body}`)
+          assert.ok(res.json().presigned_url)
+        }
+        const denied = await get(U.materials, work)
+        assert.equal(denied.statusCode, 404, 'без права чтения категории файл «не найден», как у чужого файла')
+        assert.equal((await get(U.materials, plain)).statusCode, 200, 'прочие файлы тендера — по общему правилу')
+        assert.equal((await get(U.viewer, plain)).statusCode, 200)
+        // Подрядчик work_doc не скачивает ни при какой организации (его список категорий — пакет, ВОР, РД, ведомость).
+        assert.equal((await get(U.contractor, work)).statusCode, 404)
+      })
+
+      it('файл к карточке документов тендера (tender_docs) с категорией work_doc — тоже только правка «Тендеров» (загрузка, удаление, скачивание)', async () => {
+        const body = (op) => fileBody({ operation_id: OP(op), owner_id: TDOC_1, category: 'work_doc' })
+        for (const who of [U.materials, U.viewer]) {
+          const denied = await fn('s3-presign', who, { action: 'upload', ...body(62) })
+          assert.equal(denied.statusCode, 403, who.token)
+          assert.deepEqual(denied.json(), { error: 'Нет права на файлы этого раздела' })
+        }
+        const ok = await put(U.emp, body(63))
+        assert.equal(ok.statusCode, 200, ok.body)
+        assert.equal(ok.json().document.doc_category, 'work_doc')
+        const key = ok.json().document.s3_key
+        assert.equal((await get(U.materials, key)).statusCode, 404)
+        assert.equal((await get(U.viewer, key)).statusCode, 200)
+        assert.equal((await fn('s3-presign', U.materials, { action: 'delete', s3_key: key })).statusCode, 403)
+        assert.ok(state.docs[key], 'строка на месте')
+        // Обычная карточка документов тендера — как прежде: «Тендеры на материалы» грузит и скачивает.
+        const plain = await put(U.materials, fileBody({ operation_id: OP(64), owner_id: TDOC_1, category: 'tender_package' }))
+        assert.equal(plain.statusCode, 200, plain.body)
+        assert.equal((await get(U.materials, plain.json().document.s3_key)).statusCode, 200)
+        assert.deepEqual((await fn('s3-presign', U.emp, { action: 'delete', s3_key: key })).json(), { ok: true })
+      })
+    })
+
     it('задача — тому, кому она видна, без права раздела', async () => {
       assert.equal((await up(U.viewer, 'task', TASK_1)).statusCode, 200)
       assert.equal((await up(U.emp, 'task', TASK_1)).statusCode, 404, 'задача не видна')

@@ -191,9 +191,14 @@ export const CATEGORY_RULES = {
   },
   // Файл «+ документ» у цены работы позиции ВОР (экран тендера, «План затрат» → «Работы», 20270315): владелец — тендер, категория
   // work_doc. Загружает и удаляет только правка «Тендеров»: правка «Тендеров на материалы» и просмотр цен работ не меняют — это
-  // сужение общего правила файлов тендера (TENDER_PAGES / TENDER_CHANGE), а не расширение. Читают файл, как прочие файлы тендера.
+  // сужение общего правила файлов тендера (TENDER_PAGES / TENDER_CHANGE), а не расширение. Скачивает файл просмотр «Тендеров»
+  // (CATEGORY_READ_RULES ниже).
   // Строка комментария и документа позиции — tender_work_position_notes, её пишет та же правка «Тендеров» (правила базы).
   tenders: {
+    work_doc: [['tenders', 'edit']],
+  },
+  // Файл work_doc, прикреплённый к строке tender_docs (владелец 'tender' с id карточки документов): то же право, а не общее правило карточки.
+  tender_docs: {
     work_doc: [['tenders', 'edit']],
   },
   // Файл сообщения в обсуждении заявки на проверку ДП/ДС (20270216): прикладывает, кто видит раздел, — как пишет сообщение.
@@ -202,6 +207,18 @@ export const CATEGORY_RULES = {
   doc_check_requests: {
     doc_check_chat: [['doc_check_requests', 'view'], ['doc_check_requests', 'edit']],
   },
+}
+// Скачивание файлов с категорией, у которой своё право чтения (таблица владельца → doc_category → правила). work_doc («+ документ» у
+// цены работы, 20270315): цены работ читает только просмотр «Тендеров» (решение владельца 2026-12-08), поэтому файл к ним не открывает
+// «Тендеры на материалы» и «ВОРы и РД», которым общее правило файлов тендера (READ_RULES) скачивание разрешает. Видимость самой строки
+// s3_documents (имя файла) определяют правила базы — принятый риск, не расширение. Прочие категории читаются по READ_RULES.
+export const CATEGORY_READ_RULES = {
+  tenders: { work_doc: [['tenders', 'view']] },
+  tender_docs: { work_doc: [['tenders', 'view']] },
+}
+const readRulesFor = (table, category) => {
+  const own = CATEGORY_READ_RULES[table]
+  return own && Object.hasOwn(own, category || '') ? own[category] : READ_RULES[table] || UNKNOWN_OWNER_RULES
 }
 const rulesFor = (table, category) => {
   const own = CATEGORY_RULES[table]
@@ -540,7 +557,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
       if (!isContractor) {
         const table = await ownerTable(data.owner_type, data.owner_id)
         if (!table) return false
-        return allowed(READ_RULES[table] || UNKNOWN_OWNER_RULES)
+        return allowed(readRulesFor(table, data.doc_category))
       }
       // Подрядчик: строку файла тендера правила базы уже показали только ему; категории — вторым замком.
       return data.owner_type === 'tender' && CONTRACTOR_TENDER_CATEGORIES.has(data.doc_category)
