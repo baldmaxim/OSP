@@ -116,7 +116,7 @@ describe('Лента файлов участника: карточка тенд�
   const openCard = async (query = '') => {
     const opened = await openPage('/tenders/tender-1', query)
     const { page } = opened
-    await page.locator('.tender-tab', { hasText: 'Участники' }).click({ timeout: 120000 })
+    await page.getByRole('tab', { name: /^Участники/ }).click({ timeout: 120000 })
     for (let i = 0; i < 4; i++) {
       await page.locator('.participants-section tbody tr').nth(i).locator('.tcpf[aria-busy="false"]').waitFor({ timeout: 30000 })
     }

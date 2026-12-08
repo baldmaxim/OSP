@@ -135,7 +135,7 @@ describe('Перезапуск, «ЧС», № тендера, счётчики L
   it('карточка тендера: «ЧС» у участника, «Перезапуск» — своим цветом', async () => {
     const { page, errors, close } = await open('route=/tenders/tender-1&items=20&cps=4&restartBl=1')
     try {
-      await page.locator('.tender-tab', { hasText: 'Участники' }).click({ timeout: 120000 })
+      await page.getByRole('tab', { name: /^Участники/ }).click({ timeout: 120000 })
       const row = page.locator('.participants-section tbody tr').filter({ hasText: 'Подрядчик 02' })
       await row.waitFor({ timeout: 30000 })
       assert.equal(await row.locator('.tc-company-name .bl-mark').innerText(), 'ЧС')
@@ -446,16 +446,16 @@ describe('Перезапуск: какой тендер заменил — ст�
   it('карточка тендера: у нового — «перезапуск № 197», номер ведёт в прежний; у прежнего — «заменён № 200»', async () => {
     const card = await open('route=/tenders/tender-1&items=20&cps=4&restartLink=1&restartPair=1')
     try {
-      const mark = card.page.locator('.tender-detail-header .trs-marks--header .trs-mark--from')
+      const mark = card.page.locator('.tsc-head .trs-marks--header .trs-mark--from')
       await mark.waitFor({ timeout: 120000 })
       assert.equal(text(await mark.innerText()), 'перезапуск № 197')
-      assert.equal(await card.page.locator('.tender-detail-header .trs-edit, .tender-detail-header .trs-add').count(), 0, 'в карточке — только показ')
+      assert.equal(await card.page.locator('.tsc-head .trs-edit, .tsc-head .trs-add').count(), 0, 'в карточке — только показ')
       await mark.locator('a.trs-num').click()
       // Карточка прежнего (№ 197): «заменён № 200» под названием (не столбец «№» — там отметки у прежнего нет).
-      const back = card.page.locator('.tender-detail-header .trs-mark--to')
+      const back = card.page.locator('.tsc-head .trs-mark--to')
       await back.waitFor({ timeout: 30000 })
       assert.equal(text(await back.innerText()), 'заменён № 200')
-      assert.equal(await card.page.locator('.tender-detail-header .trs-mark--from').count(), 0)
+      assert.equal(await card.page.locator('.tsc-head .trs-mark--from').count(), 0)
       assert.deepEqual(card.errors, [])
     } finally {
       await card.close()

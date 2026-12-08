@@ -2005,3 +2005,63 @@ if (params.get('sharedLetter') === '1') {
     updated_at: '2026-11-17T09:00:00.000Z',
   })
 }
+
+// screen=1 (08.12.2026) — экран тендера сотрудника (tests/tender/tender-screen.test.mjs): тендер tender-1 (№ 200) как в прототипе —
+// окончание тендера через 2 дня (по Москве), ответственный с телефоном, объект с картой, этапы ВОР и плана затрат, тендерный
+// пакет и файлы раздела, тендер на материалы, один отказ среди участников, три записи истории; tender-5 (№ 196) «Завершен» с
+// победителем и сводной КП. Без параметра данные реестра остаются прежними (на них стоят остальные тесты).
+//   screenCreated=0 — у tender-1 нет даты создания; screenNoMap=1 — у объекта нет ссылки на карту; screenNoAddr=1 — нет адреса.
+if (params.get('screen') === '1') {
+  const fdb = window.__fakeDb
+  const moscowDay = (shift) => {
+    const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
+    const get = (type) => Number(parts.find((p) => p.type === type).value)
+    return new Date(Date.UTC(get('year'), get('month') - 1, get('day') + shift)).toISOString().slice(0, 10)
+  }
+  window.__moscowDay = moscowDay
+  contacts[0].phone = '+7 701 000-00-01'
+  if (params.get('screenNoMap') !== '1') objects[0].map_link = 'https://yandex.ru/maps/?text=%D0%90%D0%BB%D0%BC%D0%B0%D1%82%D1%8B'
+  if (params.get('screenNoAddr') === '1') objects[0].address = null
+  const t1 = fdb.tenders.find((t) => t.id === 'tender-1')
+  Object.assign(t1, {
+    status: 'Идет тендерная процедура',
+    created_at: params.get('screenCreated') === '0' ? null : '2026-08-01T12:00:00Z',
+    start_date: '2026-01-10', end_date: '2026-12-20', tender_end_date: moscowDay(2),
+    tender_package_link: 'https://example.invalid/package-200',
+    vor_status: 'in_progress', vor_end_date: '2026-08-25', vor_responsible: { id: 'ct-3', full_name: 'Сметова Елена Андреевна' }, vor_link: null,
+    cost_plan_status: 'awaiting_kp', cost_plan_start_date: '2026-09-01', cost_plan_end_date: '2026-10-25',
+    cost_plan_responsible: { id: 'ct-4', full_name: 'Экономова Ирина Петровна' }, cost_plan_link: null,
+    summary_proposal_link: null,
+    materials_tender: {
+      id: 'mat-screen', status: 'В работе', materials_proposal_deadline: '2026-10-30', materials_proposal_link: 'https://example.invalid/kp-materials',
+      responsible_contact: { full_name: 'Снабженцев Сергей Сергеевич' },
+    },
+  })
+  const t5 = fdb.tenders.find((t) => t.id === 'tender-5')
+  Object.assign(t5, {
+    status: 'Завершен', tender_end_date: moscowDay(3), summary_proposal_link: 'https://example.invalid/summary-196',
+    tender_winners: [{ counterparty_id: 'cp-1', scope_note: 'Корпус 1', counterparties: { id: 'cp-1', name: counterparties[0].name, status: 'active' } }],
+  })
+  const declined = fdb.tender_counterparties.find((tc) => tc.id === 'tc-2')
+  if (declined) declined.status = 'declined'
+  const doc = (id, category, name) => ({
+    id, owner_type: 'tender', owner_id: 'tender-1', doc_category: category, file_name: name, s3_key: `tenders/tender-1/${id}-${name}`,
+    created_at: '2026-08-02T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 12000, mime_type: null,
+  })
+  fdb.s3_documents.push(
+    doc('doc-pkg-1', 'tender_package', 'Тендерный пакет № 200.pdf'),
+    doc('doc-rd-1', 'rd', '2026-200-АР.pdf'), doc('doc-rd-2', 'rd', '2026-200-КЖ.pdf'),
+    doc('doc-vor-1', 'vor_statement', 'ВОР Корпус 1.xlsx'),
+  )
+  fdb.tender_docs = [
+    { id: 'td-1', tender_id: 'tender-1', title: 'Сводка по тендеру', description: null, is_final: false, sort_order: 10, created_at: '2026-09-01T09:00:00Z', tender_doc_links: [] },
+  ]
+  fdb.tender_audit_log = [
+    { id: 3, tender_id: 'tender-1', event_type: 'field_updated', field_name: 'end_date', old_value: '2026-11-30', new_value: '2026-12-20', description: 'Изменено поле',
+      changed_at: '2026-09-03T16:20:00Z', changed_by_name: 'Архипов А. М.', changed_by_role: 'employee' },
+    { id: 2, tender_id: 'tender-1', event_type: 'status_changed', field_name: 'status', old_value: 'Подготовка ВОР', new_value: 'Идет тендерная процедура', description: 'Изменён статус',
+      changed_at: '2026-09-01T13:00:00Z', changed_by_name: 'Архипов А. М.', changed_by_role: 'employee' },
+    { id: 1, tender_id: 'tender-1', event_type: 'created', field_name: null, old_value: null, new_value: null, description: 'Тендер создан',
+      changed_at: '2026-08-01T14:30:00Z', changed_by_name: 'Архипов А. М.', changed_by_role: 'employee' },
+  ]
+}

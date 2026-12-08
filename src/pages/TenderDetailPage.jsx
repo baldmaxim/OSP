@@ -7,11 +7,11 @@ import { getColumnPreviews } from '../utils/parseProposalExcel'
 import { normName, supplyKey, rateUnitPrice } from '../utils/supplyRateHelpers'
 import { isWorkItem, aggregateEstimate } from '../utils/vorMaterials'
 import { reorderSiblings } from '../utils/appendixTree'
-import { tenderObjectName } from '../utils/tenderDepartments'
-import { shownMainTenderStatus } from '../utils/tenderStatuses'
 import { sanitizeUserText, sanitizeDeep } from '../utils/text'
 import { describeSupabaseError, isAuthError, SESSION_EXPIRED_MESSAGE } from '../utils/supabaseError'
+import { STAFF_TABS, toTenderView, tabSummaries, phaseSummaryText, tenderWinners } from '../utils/tenderScreenModel'
 import { useRole } from '../contexts/RoleContext'
+import useBodyClass from '../hooks/useBodyClass'
 import TenderCounterpartyFiles from '../components/TenderCounterpartyFiles'
 import ParticipantStatusSelect from '../components/ParticipantStatusSelect'
 import ParticipantContacts from '../components/ParticipantContacts'
@@ -21,26 +21,34 @@ import TenderFilesZipButton from '../components/TenderFilesZipButton'
 import TenderProposalsCompare from '../components/TenderProposalsCompare'
 import VorDocsModal from '../components/VorDocsModal'
 import VirtualTableBody from '../components/VirtualTableBody'
-import PaperclipIcon from '../components/icons/PaperclipIcon'
-import { IconTrophy } from '../components/icons/ActionIcons'
+import { IconTrophy, IconPencil, IconHistory } from '../components/icons/ActionIcons'
 import BlacklistMark from '../components/BlacklistMark'
 import { TenderRestartHeaderMark } from '../components/TenderRestartMark'
-import { vorStartDate } from '../utils/vorDates'
 import AccessDenied from '../components/AccessDenied'
 import FilterDropdown from '../components/FilterDropdown'
 import TenderDocumentsTab from '../components/TenderDocumentsTab'
 import TenderRdCodesTab from '../components/TenderRdCodesTab'
 import TenderVorRdPanel from '../components/TenderVorRdPanel'
-import { countVorRdDocs } from '../services/tenderVorRd'
-import { vorResponsibleName } from '../services/stoEmployees'
+import PersonName from '../components/PersonName'
+import TenderFacts from '../components/tender-screen/TenderFacts'
+import TenderScreen from '../components/tender-screen/TenderScreen'
+import useTenderTabParam from '../components/tender-screen/useTenderTabParam'
+import TenderHistoryDialog from '../components/tender-screen/staff/TenderHistoryDialog'
+import { countVorRdDocsByCategory } from '../services/tenderVorRd'
+import { fetchTenderDocsBrief } from '../services/tenderDocs'
 import TenderFinalDocBlock from '../components/TenderFinalDocBlock'
 import SupplyPricingPanel from '../components/supply/SupplyPricingPanel'
+// Порядок CSS важен: базовые стили таблиц (Tenders.css) → карточка (TenderDetail.css) → экран тендера (TenderScreen.css,
+// перебивает прежние правила шапки и вкладок) → шрифт и рабочий слой (workUi.css — последним).
 // Базовые стили таблиц (.data-table: ширина 100 %, шапка, выравнивание) — из реестра тендеров. Без этого
 // импорта они были только у того, кто сначала открыл реестр: экономист приходит в тендер из «Планов
 // затрат» и «Проверки КП», и таблица участников сжималась до минимальной ширины, справа — пусто
 // (30.10.2026).
 import '../components/Tenders.css'
 import '../components/TenderDetail.css'
+import '../components/tender-screen/TenderScreen.css'
+import '../styles/fonts.css'
+import '../styles/workUi.css'
 
 // task 410: с какого числа видимых строк включаем виртуализацию <tbody>.
 // Ниже порога — обычный рендер (поведение 1:1 как раньше, нулевой риск для мелких ВОР).
@@ -530,6 +538,10 @@ function TenderDetailPage() {
   const { tenderId } = useParams()
   const navigate = useNavigate()
   const { userProfile, canEdit, scopedObjectIds } = useRole()
+  // Рабочий слой экрана: окна и меню, вынесенные в <body>, оформляются под ui-work (workUi.css).
+  useBodyClass('ui-work-portal')
+  // Вкладка и подвкладка — в адресе (?tab=…&sub=…): F5 и прямая ссылка открывают то же место.
+  const { tab: activeTab, sub: activeSub, setTab, setSub } = useTenderTabParam()
   // Руководитель строительства (привязан к объекту) не видит внутренние примечания.
   const hideNotes = scopedObjectIds.length > 0
   // task 333: гейт add/edit/delete для раздела «tenders»
@@ -548,15 +560,13 @@ function TenderDetailPage() {
   const [draggedTc, setDraggedTc] = useState(null) // { id }
   const [tcDragOver, setTcDragOver] = useState(null) // { id, position }
   const [loading, setLoading] = useState(true)
-  const [activeTab, setActiveTab] = useState('estimate') // 'estimate' | 'supply' | 'proposals' | 'participants' | 'vor_rd' | 'rd' | 'documents' | 'history'
-  // Счётчик шифров РД для бейджа на вкладке; сами строки грузит сама вкладка.
-  const [rdCodesCount, setRdCodesCount] = useState(0)
-  // Версия документов тендера: любое изменение (во вкладке «Документы» или в блоке
-  // «Итоговый документ» победителя) поднимает счётчик и синхронизирует оба места.
-  const [tenderDocsVersion, setTenderDocsVersion] = useState(0)
-  const bumpTenderDocs = () => setTenderDocsVersion((v) => v + 1)
-  // task 346: число контрагентов с загруженными КП — обновляет дочерний компонент.
-  const [proposalsCount, setProposalsCount] = useState(0)
+  // task 346: число контрагентов с загруженными КП — обновляет дочерний компонент, когда вкладку «Сводные КП» открыли;
+  // до этого (null) сводка карточки берёт число участников с датой загрузки КП (kpUploadedAt).
+  const [proposalsCount, setProposalsCount] = useState(null)
+  // Число позиций таблицы «Материалы» («Все (N)»), как только панель его сообщила; до того — материалы вкладки «ВОР».
+  const [supplyPositions, setSupplyPositions] = useState(null)
+  // Карточки документов тендера (id, is_final) — число для «Прочие документы тендера (N)».
+  const [tenderDocsBrief, setTenderDocsBrief] = useState([])
 
   // task 259: смета тендера (импорт из Excel → проверка → сохранение)
   const [estimateItems, setEstimateItems] = useState([])
@@ -602,10 +612,6 @@ function TenderDetailPage() {
 
   // task 398: расценки от снабжения по материалам ВОР (отдельная вкладка)
   const [supplyRates, setSupplyRates] = useState([])
-  // task 410: лёгкие счётчики для бейджей вкладок (грузятся на открытии тендера
-  // через count head — без выгрузки полного массива; сами массивы грузятся лениво).
-  const [supplyRatesCount, setSupplyRatesCount] = useState(0)
-  const [auditLogCount, setAuditLogCount] = useState(0)
   const supplyFileRef = useRef(null)
   const [supplyImportReport, setSupplyImportReport] = useState(null)
   const [supplyConflictDecisions, setSupplyConflictDecisions] = useState({})
@@ -638,7 +644,8 @@ function TenderDetailPage() {
 
   // task 396/397: документы тендера внутри карточки (S3, owner_type='tender')
   // категория 'vor' — «ВОРы и РД», 'tender_package' — «Тендерный пакет»
-  const [vorDocCount, setVorDocCount] = useState(0)
+  // Файлы раздела «ВОРы и РД» по категориям: total — «Документы (N)» архива, rd — «РД k» на карточке и в подвкладке.
+  const [vorRdCounts, setVorRdCounts] = useState({ total: 0, rd: 0, vor: 0 })
   const [packageDocsModalOpen, setPackageDocsModalOpen] = useState(false)
   const [packageDocCount, setPackageDocCount] = useState(0)
 
@@ -657,53 +664,60 @@ function TenderDetailPage() {
     }
   }
   // «ВОРы и РД» считаем по всем категориям раздела: РД (PDF), ВОР и файлы,
-  // загруженные до разделения (миграция 20260918).
+  // загруженные до разделения (миграция 20260918); тем же запросом — отдельно РД.
   const refreshVorDocCount = async () => {
     try {
-      setVorDocCount(await countVorRdDocs(tenderId))
+      setVorRdCounts(await countVorRdDocsByCategory(tenderId))
     } catch (err) {
       console.error('Ошибка загрузки счётчика ВОРов и РД:', err.message)
     }
   }
   const refreshPackageDocCount = () => refreshDocCount('tender_package', setPackageDocCount)
 
-  // task 410: лёгкие счётчики для бейджей «Расценки снабжения» и «История».
-  const refreshTabCounts = async () => {
-    try {
-      const [supply, audit] = await Promise.all([
-        db.from('tender_vor_supply_rates').select('id', { count: 'exact', head: true }).eq('tender_id', tenderId),
-        db.from('tender_audit_log').select('id', { count: 'exact', head: true }).eq('tender_id', tenderId),
-      ])
-      setSupplyRatesCount(supply.count || 0)
-      setAuditLogCount(audit.count || 0)
-    } catch (err) {
-      console.error('Ошибка загрузки счётчиков вкладок:', err.message)
-    }
-  }
-
-  // task 410: какие «тяжёлые» вкладки уже подгрузили — чтобы не грузить повторно
+  // task 410: какие «тяжёлые» части уже подгрузили — чтобы не грузить повторно
   // при переключении и не грузить всё сразу при открытии тендера.
   const loadedTabsRef = useRef(new Set())
+  // История — окном: грузится при первом открытии (loadAuditLog), после действий страницы перечитывается, только если
+  // окно уже открывалось. historyBtnRef — значок «История»: на него возвращается фокус при закрытии окна.
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const historyLoadedRef = useRef(false)
+  const historyBtnRef = useRef(null)
 
   useEffect(() => {
     if (tenderId) {
       // На открытии — только то, что нужно для карточки и вкладки «ВОР» по умолчанию.
-      // История и расценки снабжения грузятся лениво при первом открытии их вкладок.
+      // История и расценки снабжения грузятся лениво при первом открытии окна и подвкладки.
       loadedTabsRef.current = new Set()
+      historyLoadedRef.current = false
+      setHistoryOpen(false)
+      setAuditLog([])
+      setAuditLogError(null)
+      setProposalsCount(null)
+      setSupplyPositions(null)
       fetchTenderData()
       fetchEstimateItems()
       refreshVorDocCount()
       refreshPackageDocCount()
-      refreshTabCounts()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenderId])
 
-  // task 410: ленивые загрузки по вкладкам (один раз на тендер).
-  //  • «История» → loadAuditLog;
-  //  • «Расценки снабжения» / «Сравнение КП» → fetchSupplyRates (нужны для колонок снабжения).
-  // Таблица расценки снабжения: после первого открытия вкладки остаётся смонтированной (скрытой), чтобы
-  // возврат на вкладку не грузил всё заново и не терял незаконченный ввод.
+  // Число карточек документов («Прочие документы тендера (N)»): одна короткая выборка на открытие и после правок документов.
+  const [tenderDocsVersion, setTenderDocsVersion] = useState(0)
+  const bumpTenderDocs = () => setTenderDocsVersion((v) => v + 1)
+  useEffect(() => {
+    if (!tenderId) return undefined
+    let alive = true
+    fetchTenderDocsBrief(tenderId)
+      .then((rows) => { if (alive) setTenderDocsBrief(rows) })
+      .catch((err) => { if (alive) { setTenderDocsBrief([]); console.error('Ошибка загрузки карточек документов тендера:', err.message) } })
+    return () => { alive = false }
+  }, [tenderId, tenderDocsVersion])
+
+  // task 410: ленивые загрузки (один раз на тендер).
+  //  • «Сводные КП» → fetchSupplyRates (нужны для колонок снабжения).
+  // Таблица расценки снабжения: после первого открытия подвкладки «Материалы» остаётся смонтированной (скрытой), чтобы
+  // возврат не грузил всё заново и не терял незаконченный ввод.
   const [supplyOpenedFor, setSupplyOpenedFor] = useState(null)
   const onSupplyRates = useCallback((rows) => {
     loadedTabsRef.current.add('supply')
@@ -713,19 +727,14 @@ function TenderDetailPage() {
   useEffect(() => {
     if (!tenderId) return
     const loaded = loadedTabsRef.current
-    if (activeTab === 'history' && !loaded.has('history')) {
-      loaded.add('history')
-      loadAuditLog()
-    }
-    // Во вкладке «Расценки снабжения» цены грузит её таблица и отдаёт карточке (onSupplyRates) — второй
-    // загрузки тех же цен не нужно.
-    if (activeTab === 'proposals' && !loaded.has('supply')) {
+    // В подвкладке «Материалы» цены грузит её таблица и отдаёт карточке (onSupplyRates) — второй загрузки тех же цен не нужно.
+    if (activeTab === 'kp' && !loaded.has('supply')) {
       loaded.add('supply')
       fetchSupplyRates()
     }
-    if (activeTab === 'supply') setSupplyOpenedFor(tenderId)
+    if (activeTab === 'anl' && activeSub === 'mats') setSupplyOpenedFor(tenderId)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, tenderId])
+  }, [activeTab, activeSub, tenderId])
 
 
   // task 259: загрузка сохранённой сметы тендера
@@ -1273,6 +1282,10 @@ function TenderDetailPage() {
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'))
   }, [estimateItems])
 
+  // Материалов во вкладке «ВОР» (по наименованию и ед. изм., как собирает таблица расценки) — счётчик подвкладки «Материалы»,
+  // пока сама таблица не открыта и не сообщила своё число.
+  const vorMaterialsCount = useMemo(() => aggregateEstimate(estimateItems, 'materials').length, [estimateItems])
+
   const currentEstimate = useMemo(() => {
     if (parsedEstimate) return parsedEstimate
     if (selectedDocName === 'all') return concatCombinedEstimate(estimateItems)
@@ -1545,6 +1558,9 @@ function TenderDetailPage() {
     }
   }
 
+  // История вторична: после действий страницы перечитываем её, только если окно уже открывалось.
+  const refreshHistory = () => { if (historyLoadedRef.current) loadAuditLog() }
+
   const handleSaveNotes = async () => {
     if (!tender) return
     // Служебные символы из Word/PDF/1С Postgres не принимает (22P05) — чистим до отправки.
@@ -1591,7 +1607,7 @@ function TenderDetailPage() {
       setTender(prev => prev ? { ...prev, notes: newValue } : prev)
       setNotesDraft(newValue)
       setNotesSavedAt(Date.now())
-      loadAuditLog()
+      refreshHistory()
     } catch (err) {
       // Только исключения фронта — не выдаём их за отказ базы.
       console.error('Непредвиденная ошибка при сохранении примечания:', err)
@@ -1599,96 +1615,6 @@ function TenderDetailPage() {
     } finally {
       setNotesSaving(false)
     }
-  }
-
-  const formatDateTime = (dt) => {
-    if (!dt) return ''
-    const d = new Date(dt)
-    const dd = String(d.getDate()).padStart(2, '0')
-    const mm = String(d.getMonth() + 1).padStart(2, '0')
-    const yyyy = d.getFullYear()
-    const hh = String(d.getHours()).padStart(2, '0')
-    const mi = String(d.getMinutes()).padStart(2, '0')
-    return `${dd}.${mm}.${yyyy} ${hh}:${mi}`
-  }
-
-  const ROLE_LABEL = {
-    employee: 'Сотрудник',
-    contractor: 'Подрядчик',
-    admin: 'Администратор'
-  }
-
-  const HISTORY_FIELD_LABELS = {
-    work_description: 'Описание работ',
-    supply_prices_access: 'Цены снабжения подрядчику',
-    start_date: 'Дата начала',
-    end_date: 'Дата окончания',
-    tender_package_link: 'Ссылка на тендерный пакет',
-    summary_proposal_link: 'Ссылка на сводную КП',
-    responsible_contact_id: 'Ответственный по тендеру',
-    cost_plan_responsible_id: 'Ответственный за план затрат',
-    vor_responsible_id: 'Ответственный за ВОРы и РД',
-    vor_sto_user_id: 'Ответственный СТО',
-    object_id: 'Объект',
-    notes: 'Примечание',
-    participant_notes: 'Примечание участника',
-    completion_letter_sent: 'Письмо о завершении',
-    materials_proposal_link: 'Ссылка на КП по материалам',
-    folder_path: 'Путь к папке'
-  }
-
-  const formatHistoryValue = (val) => {
-    if (val === null || val === undefined) return '—'
-    if (typeof val === 'string' || typeof val === 'number') return String(val)
-    if (typeof val === 'object') {
-      // Примечание участника хранится как { tc_id, cp_name, text } — показываем
-      // сам текст. Проверка text должна идти раньше name, иначе вместо примечания
-      // отобразилось бы имя контрагента.
-      if (val.text !== undefined) return val.text || '—'
-      if (val.name) return val.name
-      return JSON.stringify(val)
-    }
-    return String(val)
-  }
-
-  const renderEventIcon = (eventType) => {
-    switch (eventType) {
-      case 'created': return '🟢'
-      case 'status_changed': return '🔄'
-      case 'winner_assigned': return <span className="winner-icon"><IconTrophy size={14} /></span>
-      case 'field_updated': return '📝'
-      case 'participant_added': return '➕'
-      case 'participant_removed': return '➖'
-      case 'participant_status': return '📞'
-      default: return '•'
-    }
-  }
-
-  const formatDate = (dateString) => {
-    if (!dateString) return '-'
-    return new Date(dateString).toLocaleDateString('ru-RU')
-  }
-
-  const formatDateRangeOrDash = (start, end) => {
-    if (!start && !end) return '—'
-    if (start && end) return `${formatDate(start)} — ${formatDate(end)}`
-    return formatDate(start || end)
-  }
-
-  const getStatusBadgeClass = (status) => {
-    const classes = {
-      'Заявка на тендер': 'status-not-started',
-      'Подготовка ВОР': 'status-waiting-vor',
-      'Идет тендерная процедура': 'status-in-progress',
-      'Подведение итогов': 'status-summarizing',
-      'Завершен': 'status-completed',
-      'Приостановка тендера': 'status-suspended',
-      'Перезапуск': 'status-restarted',
-      'Не начат': 'status-not-started',
-      'Ожидание ВОР': 'status-waiting-vor',
-      'Принято в работу': 'status-completed'
-    }
-    return classes[status] || ''
   }
 
   // Запись в журнал по действию с участником тендера (примечание, смена статуса).
@@ -1856,7 +1782,7 @@ function TenderDetailPage() {
       setSelectedParticipants(new Set())
       setParticipantSearchQuery('')
       fetchTenderData()
-      loadAuditLog()
+      refreshHistory()
       alert(`Добавлено ${participantsToAdd.length} участников`)
     } catch (error) {
       console.error('Ошибка добавления участников:', error)
@@ -1917,7 +1843,7 @@ function TenderDetailPage() {
             : tc
         )
       )
-      loadAuditLog()
+      refreshHistory()
     } catch (error) {
       console.error('Ошибка обновления статуса:', error)
       alert('Ошибка обновления статуса: ' + error.message)
@@ -1966,7 +1892,7 @@ function TenderDetailPage() {
           tc.id === tenderCounterpartyId ? { ...tc, notes: cleanNotes } : tc
         )
       )
-      loadAuditLog()
+      refreshHistory()
     } catch (err) {
       console.error('Непредвиденная ошибка при сохранении примечания участника:', err)
       alert('Непредвиденная ошибка при сохранении примечания: ' + (err?.message || err))
@@ -2001,1453 +1927,1185 @@ function TenderDetailPage() {
   }
 
   // task 215: несколько победителей (с откатом на одиночного winner, если миграция не применена)
-  const winnersList = (tender.tender_winners && tender.tender_winners.length > 0)
-    ? tender.tender_winners.map(w => ({
-        id: w.counterparty_id,
-        name: w.counterparties?.name || '—',
-        scope: w.scope_note || '',
-        status: w.counterparties?.status || null
-      }))
-    : (tender.winner ? [{ id: tender.winner.id, name: tender.winner.name, scope: '', status: tender.winner.status || null }] : [])
+  const winnersList = tenderWinners(tender)
   const winnerIds = new Set(winnersList.map(w => w.id))
 
-  // task 245: блок статусов/сроков/ответственных показываем для основного строительства
-  const isMainConstruction = tender.objects?.status === 'main_construction'
-    && (tender.tender_type === 'main' || !tender.tender_type)
+  // Вид экрана — из модели (путь, сведения, отсчёт до окончания тендера, строки архива).
+  const view = toTenderView(tender, { audience: 'staff', packageDocCount, vorRdDocCount: vorRdCounts.total })
+  const summaries = tabSummaries({
+    estimateCount: estimateItems.length,
+    rdCount: vorRdCounts.rd,
+    costPlanText: phaseSummaryText(view.costPlan.statusText),
+    kpCount: proposalsCount ?? Object.keys(kpUploadedAt).length,
+    hasSummaryLink: !!tender.summary_proposal_link,
+    participants: tenderCounterparties,
+  })
+  const supplyShown = activeTab === 'anl' && activeSub === 'mats'
+  const subCounts = {
+    pkg: { vor: estimateItems.length, rd: vorRdCounts.rd },
+    anl: { mats: supplyPositions ?? vorMaterialsCount },
+  }
 
-  const vorPhaseText = (() => {
-    const s = tender.vor_status || 'not_started'
-    if (s === 'not_required') return '— Не требуется'
-    if (s === 'completed') return tender.vor_link ? '✓ Готово' : '⚠ Завершён без ссылки'
-    if (s === 'in_progress') return 'В работе'
-    return 'Не начат'
-  })()
-  const costPlanPhaseText = (() => {
-    const s = tender.cost_plan_status || 'not_started'
-    if (s === 'not_required') return '— Не требуется'
-    if (s === 'completed') return tender.cost_plan_link ? '✓ Готово' : '⚠ Завершён без ссылки'
-    if (s === 'awaiting_kp') return 'Ожидание КП'
-    if (s === 'in_progress') return 'В работе'
-    return 'Не начат'
-  })()
+  // История — окном: при первом открытии грузится, после действий страницы перечитывается, если окно уже открывалось.
+  const openHistory = () => {
+    setHistoryOpen(true)
+    if (!historyLoadedRef.current) {
+      historyLoadedRef.current = true
+      loadAuditLog()
+    }
+  }
 
-  return (
-    <div className="tender-detail-page">
-      {/* Шапка */}
-      <div className="tender-detail-header">
-        <button className="btn-back" onClick={() => navigate(-1)} title="Назад к списку">
-          ←
-        </button>
-        <div className="tender-detail-title">
-          {/* У «прочего» объекта в реестре может не быть — тогда показываем
-              наименование, вписанное вручную (миграция 20260825). */}
-          <h2>
-            {tender.public_tender_number != null && (
-              <span className="tender-number-badge">Тендер № {tender.public_tender_number}</span>
+  // «Документы (N)» архивной строки: файлы пакета — окном, ВОР и РД — в подвкладке «РД» (там же прежние файлы ВОР).
+  const openArchiveDocs = (row) => {
+    if (row.docs?.action === 'package') setPackageDocsModalOpen(true)
+    else if (row.docs?.action === 'vorrd') setSub('pkg', 'rd')
+  }
+
+  // ── Содержимое вкладок (прежние части без изменения поведения) ──
+  const renderEstimate = () => (
+      <div className="estimate-section">
+        <div className="section-header">
+          <h3>ВОР тендера</h3>
+          <div className="section-actions">
+            {canEditTenders && (
+              <label className="btn-primary estimate-import-label">
+                {/* task 348: всегда «Добавить ВОР» — несколько документов
+                    могут сосуществовать (каждый со своим estimate_name). */}
+                {estimateItems.length > 0 || parsedEstimate ? '+ Добавить ВОР' : 'Импорт из Excel'}
+                <input
+                  ref={estimateFileRef}
+                  type="file"
+                  accept=".xlsx,.xls"
+                  onChange={handleEstimateFileSelect}
+                  style={{ display: 'none' }}
+                />
+              </label>
             )}
-            {tenderObjectName(tender, 'Тендер')}
-          </h2>
-          {/* «Перезапуск»: у нового — «перезапуск № 40», у прежнего — «заменён № 984» (мельче номера). */}
-          <TenderRestartHeaderMark tender={tender} />
-          {tender.objects?.address && (
-            <p className="tender-object-address" style={{ margin: '0.25rem 0 0', color: 'var(--text-tertiary)', fontSize: '0.875rem' }}>
-              {tender.objects.address}
-            </p>
-          )}
-          {tender.objects?.map_link && (
-            <div style={{ marginTop: '0.25rem' }}>
-              <a
-                href={tender.objects.map_link}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="Открыть в Яндекс.Картах"
-                className="yandex-map-link"
-              >
-                <span aria-hidden>🗺️</span>
-                <span>Месторасположение</span>
-              </a>
-            </div>
-          )}
-          {tender.work_description && (
-            <p className="tender-work-description">
-              <span className="tender-work-label">Выполняемые работы:</span> {tender.work_description}
-            </p>
-          )}
-          {/* Ответственный по тендеру. У тендера на материалы — сотрудник снабжения
-              из реестра (materials_resp_name), пока он не назначен — прежний контакт. */}
-          {(() => {
-            const name = (tender.tender_type === 'materials' && tender.materials_resp_name)
-              || tender.responsible_contact?.full_name
-            const contact = !(tender.tender_type === 'materials' && tender.materials_resp_name) ? tender.responsible_contact : null
-            return (
-              <p className="tender-work-description tender-responsible-line">
-                <span className="tender-work-label">Ответственный по тендеру:</span>{' '}
-                {name
-                  ? <span className="tender-responsible-name" title={contact?.position || undefined}>{name}</span>
-                  : <span className="tender-responsible-empty">не назначен</span>}
-                {contact?.phone && (
-                  <a className="tender-responsible-phone" href={`tel:${contact.phone.replace(/[^\d+]/g, '')}`}>{contact.phone}</a>
-                )}
-              </p>
-            )
-          })()}
-        </div>
-        <div className="tender-header-right">
-          {canEditTenders && !tender.deleted_at && (
-            <button
-              type="button"
-              className="tender-edit-btn"
-              onClick={() => {
-                // Форма со всеми полями — в реестре раздела; после сохранения
-                // или отмены реестр вернёт сюда.
-                const section = tender.tender_type === 'materials'
-                  ? 'materials'
-                  : (['warranty', 'joint', 'other'].includes(tender.department) ? tender.department : 'construction')
-                navigate(`/tenders/${section}?edit=${tender.id}`)
-              }}
-              title="Редактировать все данные тендера"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="M12 20h9" />
-                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
-              </svg>
-              Редактировать
-            </button>
-          )}
-          {tender.created_at && (
-            <span className="tender-created-at">Создан {formatDate(tender.created_at)}</span>
-          )}
-          {(() => {
-            // У ОС прежняя «Заявка на тендер» — «Подготовка ВОР», как в реестре (utils/tenderStatuses.js).
-            const shownStatus = tender.tender_type === 'materials' ? tender.status : shownMainTenderStatus(tender.status, tender.department)
-            return <span className={`status-badge ${getStatusBadgeClass(shownStatus)}`}>{shownStatus}</span>
-          })()}
-        </div>
-      </div>
-
-      {/* Информация о тендере */}
-      <div className="tender-info-card">
-        <div className="tender-info-grid">
-          <div className="info-item">
-            <span className="info-label">Дата начала работ</span>
-            <span className="info-value">{formatDate(tender.start_date)}</span>
-          </div>
-          <div className="info-item">
-            <span className="info-label">Дата окончания работ</span>
-            <span className="info-value">{formatDate(tender.end_date)}</span>
-          </div>
-          <div className="info-item">
-            <span className="info-label">Участников</span>
-            <span className="info-value">{tenderCounterparties.length}</span>
-          </div>
-          {winnersList.length > 0 && (
-            <div className="info-item winner">
-              <span className="info-label">{winnersList.length > 1 ? 'Победители' : 'Победитель'}</span>
-              <span className="info-value winner-name">
-                {winnersList.map((w) => (
-                  <span key={w.id} style={{ display: 'block' }}>
-                    <span className="winner-icon" aria-hidden><IconTrophy size={14} /></span> {w.name}<BlacklistMark status={w.status} />{w.scope ? ` — ${w.scope}` : ''}
-                  </span>
-                ))}
-              </span>
-            </div>
-          )}
-          <div className="info-item">
-            <span className="info-label">Тендерный пакет</span>
-            <span className="info-value info-stack">
-              {tender.tender_package_link && (
-                <a href={tender.tender_package_link} target="_blank" rel="noopener noreferrer" className="info-link">
-                  Открыть документ
-                </a>
-              )}
+            {canEditTenders && estimateItems.length > 0 && !parsedEstimate && (
               <button
-                type="button"
-                onClick={() => setPackageDocsModalOpen(true)}
-                style={{
-                  alignSelf: 'flex-start',
-                  background: 'none',
-                  border: '1px dashed var(--border-color)',
-                  borderRadius: '4px',
-                  padding: '0.125rem 0.5rem',
-                  marginTop: '0.25rem',
-                  color: 'var(--text-tertiary)',
-                  cursor: 'pointer',
-                  fontSize: '0.75rem'
-                }}
-                title="Документы тендерного пакета"
+                className="btn-secondary"
+                onClick={handleClearEstimate}
+                title={selectedDocName === 'all'
+                  ? 'Удалить все ВОРы тендера'
+                  : `Удалить ВОР «${selectedDocName}»`}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
-                  <PaperclipIcon size={12} />
-                  Документы{packageDocCount ? ` (${packageDocCount})` : ''}
-                </span>
+                {selectedDocName === 'all' ? 'Удалить все ВОРы' : `Удалить «${selectedDocName}»`}
               </button>
-            </span>
+            )}
           </div>
-          {!isMainConstruction && (tender.cost_plan_start_date || tender.cost_plan_end_date || tender.cost_plan_responsible) && (
-            <div className="info-item">
-              <span className="info-label">Срок выполнения плана затрат</span>
-              <span className="info-value">
-                {formatDateRangeOrDash(tender.cost_plan_start_date, tender.cost_plan_end_date)}
-                {tender.cost_plan_responsible?.full_name && (
-                  <span className="info-sub"> · {tender.cost_plan_responsible.full_name}</span>
-                )}
-              </span>
-            </div>
-          )}
-          {!isMainConstruction && (tender.vor_end_date || vorResponsibleName(tender)) && (
-            <div className="info-item">
-              <span className="info-label">Срок подготовки ВОР</span>
-              <span className="info-value">
-                {formatDateRangeOrDash(tender.vor_end_date ? vorStartDate(tender) : null, tender.vor_end_date)}
-                {vorResponsibleName(tender) && (
-                  <span className="info-sub"> · {vorResponsibleName(tender)}</span>
-                )}
-              </span>
-            </div>
-          )}
-
-          {/* task 245/249/250: этапы — статус / срок (+ответственный) / ссылка по строкам */}
-          {isMainConstruction && (
-            <>
-              <div className="info-item">
-                <span className="info-label">ВОРы и РД</span>
-                <span className="info-value info-stack">
-                  <span>{vorPhaseText}</span>
-                  {(tender.vor_end_date || vorResponsibleName(tender)) && (
-                    <span className="info-sub">
-                      {formatDateRangeOrDash(tender.vor_end_date ? vorStartDate(tender) : null, tender.vor_end_date)}
-                      {vorResponsibleName(tender) && ` · ${vorResponsibleName(tender)}`}
-                    </span>
-                  )}
-                  {tender.vor_link && (
-                    <a href={tender.vor_link} target="_blank" rel="noopener noreferrer" className="info-link">Открыть документ</a>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('vor_rd')}
-                    style={{
-                      alignSelf: 'flex-start',
-                      background: 'none',
-                      border: '1px dashed var(--border-color)',
-                      borderRadius: '4px',
-                      padding: '0.125rem 0.5rem',
-                      marginTop: '0.25rem',
-                      color: 'var(--text-tertiary)',
-                      cursor: 'pointer',
-                      fontSize: '0.75rem'
-                    }}
-                    title="Документы ВОР и РД"
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
-                      <PaperclipIcon size={12} />
-                      Документы{vorDocCount ? ` (${vorDocCount})` : ''}
-                    </span>
-                  </button>
-                </span>
-              </div>
-              <div className="info-item">
-                <span className="info-label">План затрат</span>
-                <span className="info-value info-stack">
-                  <span>{costPlanPhaseText}</span>
-                  {((tender.cost_plan_start_date || tender.cost_plan_end_date) || tender.cost_plan_responsible?.full_name) && (
-                    <span className="info-sub">
-                      {formatDateRangeOrDash(tender.cost_plan_start_date, tender.cost_plan_end_date)}
-                      {tender.cost_plan_responsible?.full_name && ` · ${tender.cost_plan_responsible.full_name}`}
-                    </span>
-                  )}
-                  {tender.cost_plan_link && (
-                    <a href={tender.cost_plan_link} target="_blank" rel="noopener noreferrer" className="info-link">Открыть документ</a>
-                  )}
-                </span>
-              </div>
-              <div className="info-item">
-                <span className="info-label">Тендер на материалы</span>
-                <span className="info-value info-stack">
-                  {tender.materials_tender ? (
-                    <>
-                      <span>{tender.materials_tender.status || 'Не начат'}</span>
-                      {(tender.materials_tender.materials_proposal_deadline || tender.materials_tender.responsible_contact?.full_name) && (
-                        <span className="info-sub">
-                          {tender.materials_tender.materials_proposal_deadline
-                            ? `срок КП: ${formatDate(tender.materials_tender.materials_proposal_deadline)}`
-                            : ''}
-                          {tender.materials_tender.responsible_contact?.full_name
-                            ? `${tender.materials_tender.materials_proposal_deadline ? ' · ' : ''}${tender.materials_tender.responsible_contact.full_name}`
-                            : ''}
-                        </span>
-                      )}
-                      {tender.materials_tender.materials_proposal_link && (
-                        <a href={tender.materials_tender.materials_proposal_link} target="_blank" rel="noopener noreferrer" className="info-link">Открыть КП</a>
-                      )}
-                    </>
-                  ) : (
-                    <span className="info-sub">— не создан</span>
-                  )}
-                </span>
-              </div>
-              <div className="info-item">
-                <span className="info-label">Сводная КП</span>
-                <span className="info-value info-stack">
-                  {tender.summary_proposal_link
-                    ? <a href={tender.summary_proposal_link} target="_blank" rel="noopener noreferrer" className="info-link">Открыть документ</a>
-                    : <span className="info-sub">—</span>}
-                </span>
-              </div>
-            </>
-          )}
         </div>
 
-        {/* Итоговый документ (решение о выборе подрядчика) — при завершённом тендере.
-            Взаимосвязан со вкладкой «Документы»: одна и та же запись tender_docs (is_final). */}
-        {tender.status === 'Завершен' && (
+        {parsedEstimate && (
+          <div className="estimate-verify-bar">
+            <span>
+              Распознано <strong>{parsedEstimate.length}</strong> позиций. Проверьте корректность и сохраните.
+            </span>
+            <div className="estimate-verify-actions">
+              <button
+                className="btn-secondary"
+                onClick={() => { setParsedEstimate(null); setPendingWorkbook(null) }}
+                disabled={estimateSaving}
+              >
+                Отмена
+              </button>
+              <button
+                className="btn-primary"
+                onClick={handleSaveEstimate}
+                disabled={estimateSaving}
+              >
+                {estimateSaving ? 'Сохранение…' : 'Сохранить ВОР в тендер'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(parsedEstimate || estimateItems.length > 0) ? (
+          <>
+            {/* task 348: документы ВОР — переключение между ними и
+                «Объединённый» (агрегированный из всех документов).
+                Скрыто во время предпросмотра (parsedEstimate) — там
+                показывается ещё не сохранённый документ. */}
+            {!parsedEstimate && (
+              <DocTabsTree
+                docNames={docNames}
+                estimateItems={estimateItems}
+                selected={selectedDocName}
+                onSelect={setSelectedDocName}
+              />
+            )}
+
+            <div className="estimate-subtabs">
+              <div className="estimate-subtabs-left">
+                <button
+                  className={`estimate-subtab ${estimateSubTab === 'source' ? 'active' : ''}`}
+                  onClick={() => setEstimateSubTab('source')}
+                >Исходный ВОР</button>
+                <button
+                  className={`estimate-subtab ${estimateSubTab === 'materials' ? 'active' : ''}`}
+                  onClick={() => setEstimateSubTab('materials')}
+                >Материалы</button>
+                <button
+                  className={`estimate-subtab ${estimateSubTab === 'works' ? 'active' : ''}`}
+                  onClick={() => setEstimateSubTab('works')}
+                >Работы</button>
+              </div>
+              {estimateSubTab === 'source' && (
+                <div className="estimate-collapse-controls">
+                  {estimateSectionKeys.length > 0 && (
+                    <>
+                      <button className="btn-secondary btn-sm" onClick={collapseAllSections}>
+                        Свернуть всё
+                      </button>
+                      <button className="btn-secondary btn-sm" onClick={expandAllSections}>
+                        Развернуть всё
+                      </button>
+                    </>
+                  )}
+                  {/* task 352: экспорт текущего вида в Excel (отдельный ВОР или объединённый) */}
+                  <button
+                    className="btn-secondary btn-sm estimate-export-btn"
+                    onClick={handleExportEstimate}
+                    title={selectedDocName === 'all'
+                      ? 'Скачать объединённый ВОР (все документы)'
+                      : `Скачать ВОР «${selectedDocName}»`}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    Скачать Excel
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {estimateSubTab === 'source' && (
+              <EstimateTable
+                items={currentEstimate}
+                collapsedSections={collapsedSections}
+                onToggleSection={toggleSection}
+                onSwitchToDoc={selectedDocName === 'all' ? setSelectedDocName : undefined}
+              />
+            )}
+            {estimateSubTab === 'materials' && (
+              <AggregateTable items={currentEstimate} type="materials" />
+            )}
+            {estimateSubTab === 'works' && (
+              <AggregateTable items={currentEstimate} type="works" />
+            )}
+          </>
+        ) : (
+          <div className="empty-state">
+            <p>ВОР ещё не загружен</p>
+            <p className="hint">
+              Нажмите «Импорт из Excel» и загрузите исходный ВОР.
+              Ожидаемые столбцы: A — № п/п, B — КОД, C — Наименование затрат,
+              D — Ед. изм., E — Объём по виду работ, F — Общий расход.
+            </p>
+          </div>
+        )}
+      </div>
+  )
+
+  const renderVorRd = () => (
+    <>
+      <TenderVorRdPanel
+        tenderId={tenderId}
+        canEdit={canEditTenders}
+        onChange={refreshVorDocCount}
+      />
+      <div className="tsc-rd-codes">
+        <TenderRdCodesTab
+          tenderId={tenderId}
+          canEdit={canEditTenders}
+        />
+      </div>
+    </>
+  )
+
+  // План затрат — карточка из cost_plan_* (раньше — блок в сведениях шапки).
+  const renderCostPlan = () => {
+    const cp = view.costPlan
+    const dash = <span className="tsc-muted">—</span>
+    return (
+      <div className="tsc-pz">
+        <div className="tsc-pz-head">
+          <h3>План затрат</h3>
+          {!cp.empty && <span className={cp.tone}>{cp.statusText}</span>}
+        </div>
+        {cp.empty ? (
+          <p className="tsc-muted">План затрат не заполнен</p>
+        ) : (
+          <TenderFacts
+            className="is-inner"
+            columns={[
+              { key: 'term', label: 'Срок', width: 30, className: cp.term ? 'ui-num' : undefined, content: cp.term || dash },
+              { key: 'who', label: 'Ответственный', width: 30, content: cp.who ? <PersonName full={cp.who} /> : dash },
+              {
+                key: 'doc',
+                label: 'Документ',
+                width: 40,
+                content: cp.link
+                  ? (/^https?:\/\/\S+$/i.test(cp.link)
+                    ? <a href={cp.link} target="_blank" rel="noopener noreferrer">Открыть документ</a>
+                    : <span className="tsc-path" title={cp.link}>{cp.link}</span>)
+                  : <span className="tsc-muted">Нет ссылки</span>,
+              },
+            ]}
+          />
+        )}
+      </div>
+    )
+  }
+
+  // Таблица расценки снабжения: после первого открытия подвкладки «Материалы» остаётся смонтированной (скрытой) — return
+  // на неё не грузит всё заново и не теряет незаконченный ввод (см. keepAlive экрана).
+  const supplyNode = (
+    <div className="estimate-section">
+      <div className="section-header">
+        <h3>Расценки снабжения по материалам ВОР</h3>
+      </div>
+      <input
+        ref={supplyFileRef}
+        type="file"
+        accept=".xlsx,.xls"
+        onChange={handleSupplyRatesFileSelect}
+        style={{ display: 'none' }}
+      />
+      <SupplyPricingPanel
+        key={tenderId}
+        tenderId={tenderId}
+        estimateItems={estimateItems}
+        variant="card"
+        active={supplyShown}
+        onRatesChange={onSupplyRates}
+        onCounts={setSupplyPositions}
+        refreshToken={supplyRefreshToken}
+        excelImport={canEditTenders ? { onImport: startSupplyExcelImport } : null}
+      />
+    </div>
+  )
+
+  // «Сводные КП»: итоговый документ (при «Завершен»), прочие документы тендера свёрнуто, ссылка на сводную КП (только
+  // чтение), сравнение КП.
+  const renderProposals = () => (
+    <>
+      {tender.status === 'Завершен' && (
+        <div className="tsc-final-wrap">
+          {/* Итоговый документ (решение о выборе подрядчика) — при завершённом тендере. Взаимосвязан с «Прочими
+              документами»: одна и та же запись tender_docs (is_final). */}
           <TenderFinalDocBlock
             tenderId={tenderId}
             canEdit={canEditTenders}
             version={tenderDocsVersion}
             onChange={bumpTenderDocs}
           />
-        )}
-
-        <div className="tender-notes">
-          <div className="tender-notes-header">
-            <span className="info-label">Примечание</span>
-            {notesSaving && <span className="tender-notes-status">Сохранение…</span>}
-            {!notesSaving && notesSavedAt && (Date.now() - notesSavedAt < 2500) && (
-              <span className="tender-notes-status saved">Сохранено</span>
-            )}
-          </div>
-          <textarea
-            className="tender-notes-textarea"
-            value={notesDraft}
-            onChange={(e) => setNotesDraft(e.target.value)}
-            onBlur={handleSaveNotes}
-            placeholder="Свободные заметки по тендеру: ход переговоров, особые условия, риски, договорённости…"
-            rows={2}
-            readOnly={!canEditTenders}
-            disabled={!canEditTenders}
-          />
-        </div>
-      </div>
-
-      {/* Вкладки */}
-      <div className="tender-tabs">
-        <button
-          className={`tender-tab ${activeTab === 'estimate' ? 'active' : ''}`}
-          onClick={() => setActiveTab('estimate')}
-        >
-          ВОР
-          {estimateItems.length > 0 && <span className="tab-count">{estimateItems.length}</span>}
-        </button>
-        {/* task 398: Расценки снабжения — между ВОР и Сравнение КП */}
-        <button
-          className={`tender-tab ${activeTab === 'supply' ? 'active' : ''}`}
-          onClick={() => setActiveTab('supply')}
-        >
-          Расценки снабжения
-          {(supplyRates.length || supplyRatesCount) > 0 && (
-            <span className="tab-count">{supplyRates.length || supplyRatesCount}</span>
-          )}
-        </button>
-        {/* task 346: Сравнение КП — между ВОР и Участники */}
-        <button
-          className={`tender-tab ${activeTab === 'proposals' ? 'active' : ''}`}
-          onClick={() => setActiveTab('proposals')}
-        >
-          Сравнение КП
-          {proposalsCount > 0 && <span className="tab-count">{proposalsCount}</span>}
-        </button>
-        <button
-          className={`tender-tab ${activeTab === 'participants' ? 'active' : ''}`}
-          onClick={() => setActiveTab('participants')}
-        >
-          Участники
-          {tenderCounterparties.length > 0 && <span className="tab-count">{tenderCounterparties.length}</span>}
-        </button>
-        {/* ВОРы и РД: рабочая документация (PDF) с шифрами и ведомости объёмов работ. */}
-        <button
-          className={`tender-tab ${activeTab === 'vor_rd' ? 'active' : ''}`}
-          onClick={() => setActiveTab('vor_rd')}
-        >
-          ВОРы и РД
-          {vorDocCount > 0 && <span className="tab-count">{vorDocCount}</span>}
-        </button>
-        {/* Шифры РД — рядом с документами: это тоже про документацию тендера. */}
-        <button
-          className={`tender-tab ${activeTab === 'rd' ? 'active' : ''}`}
-          onClick={() => setActiveTab('rd')}
-        >
-          Шифр РД
-          {rdCodesCount > 0 && <span className="tab-count">{rdCodesCount}</span>}
-        </button>
-        <button
-          className={`tender-tab ${activeTab === 'documents' ? 'active' : ''}`}
-          onClick={() => setActiveTab('documents')}
-        >
-          Документы
-        </button>
-        <button
-          className={`tender-tab ${activeTab === 'history' ? 'active' : ''}`}
-          onClick={() => setActiveTab('history')}
-        >
-          История
-          {(auditLog.length || auditLogCount) > 0 && (
-            <span className="tab-count">{auditLog.length || auditLogCount}</span>
-          )}
-        </button>
-      </div>
-
-      {/* Контент вкладок */}
-      <div className="tender-tab-content">
-        {/* Шифры рабочей документации по тендеру (миграция 20260901). Данные
-            грузит сама вкладка при открытии — на других вкладках лишний запрос
-            не нужен. */}
-        {activeTab === 'vor_rd' && (
-          <TenderVorRdPanel
-            tenderId={tenderId}
-            canEdit={canEditTenders}
-            onChange={refreshVorDocCount}
-          />
-        )}
-        {activeTab === 'rd' && (
-          <TenderRdCodesTab
-            tenderId={tenderId}
-            canEdit={canEditTenders}
-            onCountChange={setRdCodesCount}
-          />
-        )}
-        {/* Вкладка «Документы» тендера (согласования, ТЗ, сводки, итоговый документ) */}
-        {activeTab === 'documents' && (
-          <TenderDocumentsTab
-            tenderId={tenderId}
-            canEdit={canEditTenders}
-            version={tenderDocsVersion}
-            onChange={bumpTenderDocs}
-          />
-        )}
-        {/* task 259: Вкладка Смета */}
-        {activeTab === 'estimate' && (
-          <div className="estimate-section">
-            <div className="section-header">
-              <h3>ВОР тендера</h3>
-              <div className="section-actions">
-                {canEditTenders && (
-                  <label className="btn-primary estimate-import-label">
-                    {/* task 348: всегда «Добавить ВОР» — несколько документов
-                        могут сосуществовать (каждый со своим estimate_name). */}
-                    {estimateItems.length > 0 || parsedEstimate ? '+ Добавить ВОР' : 'Импорт из Excel'}
-                    <input
-                      ref={estimateFileRef}
-                      type="file"
-                      accept=".xlsx,.xls"
-                      onChange={handleEstimateFileSelect}
-                      style={{ display: 'none' }}
-                    />
-                  </label>
-                )}
-                {canEditTenders && estimateItems.length > 0 && !parsedEstimate && (
-                  <button
-                    className="btn-secondary"
-                    onClick={handleClearEstimate}
-                    title={selectedDocName === 'all'
-                      ? 'Удалить все ВОРы тендера'
-                      : `Удалить ВОР «${selectedDocName}»`}
-                  >
-                    {selectedDocName === 'all' ? 'Удалить все ВОРы' : `Удалить «${selectedDocName}»`}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {parsedEstimate && (
-              <div className="estimate-verify-bar">
-                <span>
-                  Распознано <strong>{parsedEstimate.length}</strong> позиций. Проверьте корректность и сохраните.
-                </span>
-                <div className="estimate-verify-actions">
-                  <button
-                    className="btn-secondary"
-                    onClick={() => { setParsedEstimate(null); setPendingWorkbook(null) }}
-                    disabled={estimateSaving}
-                  >
-                    Отмена
-                  </button>
-                  <button
-                    className="btn-primary"
-                    onClick={handleSaveEstimate}
-                    disabled={estimateSaving}
-                  >
-                    {estimateSaving ? 'Сохранение…' : 'Сохранить ВОР в тендер'}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {(parsedEstimate || estimateItems.length > 0) ? (
-              <>
-                {/* task 348: документы ВОР — переключение между ними и
-                    «Объединённый» (агрегированный из всех документов).
-                    Скрыто во время предпросмотра (parsedEstimate) — там
-                    показывается ещё не сохранённый документ. */}
-                {!parsedEstimate && (
-                  <DocTabsTree
-                    docNames={docNames}
-                    estimateItems={estimateItems}
-                    selected={selectedDocName}
-                    onSelect={setSelectedDocName}
-                  />
-                )}
-
-                <div className="estimate-subtabs">
-                  <div className="estimate-subtabs-left">
-                    <button
-                      className={`estimate-subtab ${estimateSubTab === 'source' ? 'active' : ''}`}
-                      onClick={() => setEstimateSubTab('source')}
-                    >Исходный ВОР</button>
-                    <button
-                      className={`estimate-subtab ${estimateSubTab === 'materials' ? 'active' : ''}`}
-                      onClick={() => setEstimateSubTab('materials')}
-                    >Материалы</button>
-                    <button
-                      className={`estimate-subtab ${estimateSubTab === 'works' ? 'active' : ''}`}
-                      onClick={() => setEstimateSubTab('works')}
-                    >Работы</button>
-                  </div>
-                  {estimateSubTab === 'source' && (
-                    <div className="estimate-collapse-controls">
-                      {estimateSectionKeys.length > 0 && (
-                        <>
-                          <button className="btn-secondary btn-sm" onClick={collapseAllSections}>
-                            Свернуть всё
-                          </button>
-                          <button className="btn-secondary btn-sm" onClick={expandAllSections}>
-                            Развернуть всё
-                          </button>
-                        </>
-                      )}
-                      {/* task 352: экспорт текущего вида в Excel (отдельный ВОР или объединённый) */}
-                      <button
-                        className="btn-secondary btn-sm estimate-export-btn"
-                        onClick={handleExportEstimate}
-                        title={selectedDocName === 'all'
-                          ? 'Скачать объединённый ВОР (все документы)'
-                          : `Скачать ВОР «${selectedDocName}»`}
-                      >
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                          <polyline points="7 10 12 15 17 10" />
-                          <line x1="12" y1="15" x2="12" y2="3" />
-                        </svg>
-                        Скачать Excel
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {estimateSubTab === 'source' && (
-                  <EstimateTable
-                    items={currentEstimate}
-                    collapsedSections={collapsedSections}
-                    onToggleSection={toggleSection}
-                    onSwitchToDoc={selectedDocName === 'all' ? setSelectedDocName : undefined}
-                  />
-                )}
-                {estimateSubTab === 'materials' && (
-                  <AggregateTable items={currentEstimate} type="materials" />
-                )}
-                {estimateSubTab === 'works' && (
-                  <AggregateTable items={currentEstimate} type="works" />
-                )}
-              </>
-            ) : (
-              <div className="empty-state">
-                <p>ВОР ещё не загружен</p>
-                <p className="hint">
-                  Нажмите «Импорт из Excel» и загрузите исходный ВОР.
-                  Ожидаемые столбцы: A — № п/п, B — КОД, C — Наименование затрат,
-                  D — Ед. изм., E — Объём по виду работ, F — Общий расход.
-                </p>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Вкладка «Расценки снабжения» (task 398 → миграция 20261020): таблица расценки по позициям ВОР — та же,
-            что у снабжения на его странице. Позиции загружаются сами (файлы «ВОРов и РД», иначе вкладка «ВОР»),
-            цены вводятся в таблице или загружаются из Excel по ВОР (прежний разбор файла ниже). */}
-        {(activeTab === 'supply' || supplyOpenedFor === tenderId) && (
-          <div className="estimate-section" style={activeTab !== 'supply' ? { display: 'none' } : undefined}>
-            <div className="section-header">
-              <h3>Расценки снабжения по материалам ВОР</h3>
-            </div>
-            <input
-              ref={supplyFileRef}
-              type="file"
-              accept=".xlsx,.xls"
-              onChange={handleSupplyRatesFileSelect}
-              style={{ display: 'none' }}
-            />
-            <SupplyPricingPanel
-              key={tenderId}
-              tenderId={tenderId}
-              estimateItems={estimateItems}
-              variant="card"
-              active={activeTab === 'supply'}
-              onRatesChange={onSupplyRates}
-              refreshToken={supplyRefreshToken}
-              excelImport={canEditTenders ? { onImport: startSupplyExcelImport } : null}
-            />
-          </div>
-        )}
-
-        {/* task 346: Вкладка Сравнение КП */}
-        {activeTab === 'proposals' && (
-          <TenderProposalsCompare
-            tenderId={tenderId}
-            estimateItems={estimateItems}
-            docNames={docNames}
-            tenderCounterparties={tenderCounterparties}
-            canEdit={canEditTenders}
-            onCountChange={setProposalsCount}
-            supplyRatesMap={supplyRatesMap}
-          />
-        )}
-
-        {/* Вкладка Участники */}
-        {activeTab === 'participants' && (
-          <div className="participants-section">
-            <div className="section-header">
-              {/* «Свернуть всё» — сразу за заголовком, у всех ролей на одном месте: справа, у кнопки
-                  «Пригласить», без права правки (экономист, инженер) она висела одна в углу. */}
-              <div className="tc-section-title">
-                <h3>Участники тендера</h3>
-                {tenderCounterparties.length > 0 && (
-                  <ParticipantsCollapseToggle collapsed={cpCollapsed} onChange={setCpCollapsed} />
-                )}
-              </div>
-              {canEditTenders && (
-                <div className="section-actions">
-                  <button
-                    className="btn-primary"
-                    onClick={handleOpenAddParticipantModal}
-                  >
-                    + Пригласить участников
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {tenderCounterparties.length === 0 ? (
-              <div className="empty-state">
-                <p>Участники еще не добавлены</p>
-                <p className="hint">Нажмите «Пригласить участников» чтобы добавить контрагентов</p>
-              </div>
-            ) : (
-              <div className="table-container">
-                <table className={`data-table tc-table${cpCollapsed ? ' is-compact' : ''}`} style={{ fontSize: '0.8125rem' }}>
-                  <thead>
-                    <tr>
-                      {canEditTenders && <th style={{ width: '26px' }}></th>}
-                      <th style={{ width: '40px' }}>№</th>
-                      {/* Как в раскрытой строке реестра (29.10.2026): статус — под названием компании,
-                          контакты — сразу за ней, затем КП и документы, примечание — справа. */}
-                      <th className="tc-col-company">Наименование компании</th>
-                      <th className="tc-col-contacts">Контакты</th>
-                      <th className="tc-col-files">
-                        <div className="tc-files-head">
-                          <TenderFilesZipButton tender={tender} participants={tenderCounterparties} />
-                          <span>КП / Документы</span>
-                        </div>
-                      </th>
-                      {!hideNotes && <th className="tc-col-notes">Примечание</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {tenderCounterparties.map((tc, idx) => {
-                      const isWinner = winnerIds.has(tc.counterparty_id)
-                      const winnerScope = winnersList.find(w => w.id === tc.counterparty_id)?.scope || ''
-                      return (
-                        <tr
-                          key={tc.id}
-                          className={`${isWinner ? 'is-winner' : ''}${draggedTc?.id === tc.id ? ' tc-dragging' : ''}${tcDragOver?.id === tc.id ? ` tc-drop-${tcDragOver.position}` : ''}`}
-                          onDragOver={!canEditTenders ? undefined : (e) => {
-                            e.preventDefault()
-                            e.dataTransfer.dropEffect = 'move'
-                            const rect = e.currentTarget.getBoundingClientRect()
-                            const position = (e.clientY - rect.top) < rect.height / 2 ? 'before' : 'after'
-                            if (tc.id === draggedTc?.id) { setTcDragOver(null); return }
-                            setTcDragOver(prev => (prev?.id === tc.id && prev?.position === position) ? prev : { id: tc.id, position })
-                          }}
-                          onDragLeave={!canEditTenders ? undefined : () => setTcDragOver(prev => prev?.id === tc.id ? null : prev)}
-                          onDrop={!canEditTenders ? undefined : (e) => {
-                            e.preventDefault()
-                            const draggedId = e.dataTransfer.getData('text/plain')
-                            handleReorderParticipant(draggedId, tc.id)
-                          }}
-                        >
-                          {canEditTenders && (
-                            <td className="tc-drag-cell">
-                              <span
-                                className="tc-drag-handle"
-                                draggable
-                                title="Перетащите, чтобы изменить порядок"
-                                onDragStart={(e) => {
-                                  e.dataTransfer.effectAllowed = 'move'
-                                  e.dataTransfer.setData('text/plain', tc.id)
-                                  setDraggedTc({ id: tc.id })
-                                }}
-                                onDragEnd={() => { setDraggedTc(null); setTcDragOver(null) }}
-                              >⋮⋮</span>
-                            </td>
-                          )}
-                          <td style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>{idx + 1}</td>
-                          <td className="tc-company-cell">
-                            <div className="tc-company-name">
-                              {isWinner && <span className="winner-icon" title="Победитель" style={{ marginRight: '0.25rem' }}><IconTrophy size={14} /></span>}
-                              {tc.counterparties?.name}
-                              <BlacklistMark status={tc.counterparties?.status} />
-                              {isWinner && winnerScope && (
-                                <span className="tc-company-scope">— {winnerScope}</span>
-                              )}
-                            </div>
-                            {tc.counterparties?.work_type && (
-                              <div className="tc-company-sub" title={tc.counterparties.work_type}>{tc.counterparties.work_type}</div>
-                            )}
-                            {/* Когда КП загрузили на сайт — в подсказке статуса: у каждого файла КП
-                                дата и время и так видны, отдельная строка перегружала ячейку. */}
-                            <div
-                              className="tc-company-status"
-                              title={kpUploadedAt[tc.counterparty_id]
-                                ? `КП загружено ${formatKpUploadedAt(kpUploadedAt[tc.counterparty_id])}`
-                                : undefined}
-                            >
-                              <ParticipantStatusSelect
-                                value={tc.status}
-                                onChange={(v) => handleUpdateParticipantStatus(tc.id, v)}
-                                disabled={!canEditTenders}
-                              />
-                            </div>
-                          </td>
-                          <td>
-                            <ParticipantContacts contacts={tc.counterparties?.counterparty_contacts} compact={cpCollapsed} />
-                          </td>
-                          <td>
-                            <TenderCounterpartyFiles
-                              tenderId={tenderId}
-                              counterpartyId={tc.counterparty_id}
-                              canEdit={canEditTenders}
-                              tender={tender}
-                              counterpartyName={tc.counterparties?.name}
-                              collapsed={cpCollapsed}
-                            />
-                          </td>
-                          {!hideNotes && (
-                          <td>
-                            {/* «Свернуть всё»: заполненное примечание — одной строкой с «…», полностью — в подсказке;
-                                щелчок (Enter) раскрывает поле для правки. Раньше поле обрезалось по высоте 2rem
-                                и вторая строка текста была видна наполовину (06.11.2026). */}
-                            {cpCollapsed && tc.notes && noteEditingId !== tc.id ? (
-                              <div
-                                className={`tc-note-line${canEditTenders ? ' is-editable' : ''}`}
-                                title={tc.notes}
-                                {...(canEditTenders ? {
-                                  role: 'button',
-                                  tabIndex: 0,
-                                  'aria-label': 'Изменить примечание',
-                                  onClick: () => setNoteEditingId(tc.id),
-                                  onKeyDown: (e) => {
-                                    if (e.key === 'Enter' || e.key === ' ') {
-                                      e.preventDefault()
-                                      setNoteEditingId(tc.id)
-                                    }
-                                  },
-                                } : {})}
-                              >
-                                {/* Записи с новой строки — через «·», иначе в одной строке сливаются даты. */}
-                                {tc.notes.trim().split(/\s*\n\s*/).join(' · ')}
-                              </div>
-                            ) : (
-                            <textarea
-                              className="tc-note-area"
-                              value={tc.notes || ''}
-                              onChange={(e) => {
-                                setTenderCounterparties(prev =>
-                                  prev.map(item => item.id === tc.id ? { ...item, notes: e.target.value } : item)
-                                )
-                                e.target.style.height = 'auto'
-                                e.target.style.height = e.target.scrollHeight + 'px'
-                              }}
-                              onBlur={(e) => {
-                                if (noteEditingId === tc.id) setNoteEditingId(null)
-                                handleUpdateParticipantNotes(tc.id, e.target.value)
-                              }}
-                              ref={(el) => {
-                                if (el && tc.notes) {
-                                  el.style.height = 'auto'
-                                  el.style.height = el.scrollHeight + 'px'
-                                }
-                                // Раскрыто из строки «Свернуть всё» — сразу в поле, курсор в конце текста.
-                                if (el && noteEditingId === tc.id && document.activeElement !== el) {
-                                  el.focus()
-                                  const end = el.value.length
-                                  el.setSelectionRange(end, end)
-                                }
-                              }}
-                              placeholder="Даты обзвонов, комментарии..."
-                              readOnly={!canEditTenders}
-                              disabled={!canEditTenders}
-                            />
-                            )}
-                          </td>
-                          )}
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Вкладка История */}
-        {activeTab === 'history' && (
-          <div className="history-section">
-            <div className="section-header">
-              <h3>История изменений</h3>
-            </div>
-            {loadingAuditLog ? (
-              <div className="empty-state">Загрузка истории...</div>
-            ) : auditLogError ? (
-              <div className="empty-state">
-                <p>Не удалось загрузить историю</p>
-                <p className="hint">Ошибка: {auditLogError}</p>
-                <p className="hint">Проверьте, что таблица <code>tender_audit_log</code> создана (миграция <code>20260506_tender_audit_log.sql</code>) и доступна для текущего пользователя.</p>
-              </div>
-            ) : auditLog.length === 0 ? (
-              <div className="empty-state">
-                <p>Записей пока нет</p>
-                <p className="hint">События будут появляться при создании тендера и изменении его данных</p>
-              </div>
-            ) : (
-              <ul className="tender-history-timeline">
-                {auditLog.map((event) => {
-                  const fieldLabel = event.field_name ? (HISTORY_FIELD_LABELS[event.field_name] || event.field_name) : null
-                  const oldStr = formatHistoryValue(event.old_value)
-                  const newStr = formatHistoryValue(event.new_value)
-                  const author = event.changed_by_name || ROLE_LABEL[event.changed_by_role] || event.changed_by_role || null
-                  return (
-                    <li key={event.id} className={`history-event history-event-${event.event_type}`}>
-                      <div className="history-event-marker" aria-hidden>{renderEventIcon(event.event_type)}</div>
-                      <div className="history-event-body">
-                        <div className="history-event-title">
-                          {event.description || event.event_type}
-                        </div>
-                        {(event.event_type === 'status_changed' || event.event_type === 'field_updated') && (
-                          <div className="history-event-diff">
-                            {event.event_type === 'field_updated' && fieldLabel && (
-                              <span className="history-field-name">{fieldLabel}: </span>
-                            )}
-                            <span className="history-old">{oldStr}</span>
-                            <span className="history-arrow">→</span>
-                            <span className="history-new">{newStr}</span>
-                          </div>
-                        )}
-                        <div className="history-event-meta">
-                          <span>{formatDateTime(event.changed_at)}</span>
-                          {author && <span> · автор: {author}</span>}
-                        </div>
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Modal: добавление участников */}
-      {showAddParticipantModal && (
-        <div className="modal-overlay">
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '900px', maxHeight: '85vh' }}>
-            <div className="modal-header">
-              <h3>Выбрать контрагентов для приглашения в тендер</h3>
-              <button className="modal-close" onClick={closeAddParticipantModal}>×</button>
-            </div>
-
-            <div style={{ padding: '1.5rem' }}>
-              {loadingCounterparties ? (
-                <p style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '3rem' }}>
-                  Загрузка списка контрагентов...
-                </p>
-              ) : (
-                <>
-                  <div style={{ marginBottom: '1rem' }}>
-                    <input
-                      type="text"
-                      placeholder="🔍 Поиск по названию, виду работ, ИНН..."
-                      value={participantSearchQuery}
-                      onChange={(e) => setParticipantSearchQuery(e.target.value)}
-                      style={{
-                        width: '100%',
-                        padding: '0.75rem 1rem',
-                        fontSize: '1rem',
-                        border: '1px solid var(--border-color)',
-                        borderRadius: '6px',
-                        backgroundColor: 'var(--bg-color)',
-                        color: 'var(--text-color)',
-                        marginBottom: '0.75rem'
-                      }}
-                    />
-
-                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      {uniqueAvailableWorkTypes.length > 0 && (
-                        <FilterDropdown
-                          label="Вид работ"
-                          value={participantWorkTypeFilter}
-                          onChange={(v) => setParticipantWorkTypeFilter(v)}
-                          options={[
-                            { value: '', label: 'Все виды работ' },
-                            ...uniqueAvailableWorkTypes.map(wt => ({ value: wt, label: wt })),
-                          ]}
-                          searchable
-                          searchPlaceholder="Поиск вида работ…"
-                          allLabel="Все виды работ"
-                        />
-                      )}
-                    </div>
-                  </div>
-
-                  {availableCounterparties.length === 0 ? (
-                    <p style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '3rem' }}>
-                      Нет активных контрагентов
-                    </p>
-                  ) : filteredAvailableCounterparties.length === 0 ? (
-                    <p style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '3rem' }}>
-                      Контрагенты не найдены по заданным критериям
-                    </p>
-                  ) : (
-                    <>
-                      <div style={{
-                        maxHeight: '400px',
-                        overflowY: 'auto',
-                        border: '1px solid var(--border-color)',
-                        borderRadius: '8px',
-                        marginBottom: '1rem'
-                      }}>
-                        <table className="data-table" style={{ margin: 0 }}>
-                          <thead>
-                            <tr>
-                              <th style={{
-                                width: '50px',
-                                position: 'sticky',
-                                top: 0,
-                                backgroundColor: 'var(--card-bg)',
-                                backdropFilter: 'blur(10px)',
-                                zIndex: 11,
-                                borderBottom: '2px solid var(--border-color)',
-                                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.15)',
-                                padding: '0.75rem'
-                              }}>
-                                <input
-                                  type="checkbox"
-                                  checked={selectableAvailableCounterparties.length > 0 && selectableAvailableCounterparties.every(cp => selectedParticipants.has(cp.id))}
-                                  disabled={selectableAvailableCounterparties.length === 0}
-                                  onChange={(e) => {
-                                    setSelectedParticipants(prev => {
-                                      const newSet = new Set(prev)
-                                      if (e.target.checked) {
-                                        selectableAvailableCounterparties.forEach(cp => newSet.add(cp.id))
-                                      } else {
-                                        selectableAvailableCounterparties.forEach(cp => newSet.delete(cp.id))
-                                      }
-                                      return newSet
-                                    })
-                                  }}
-                                  style={{ cursor: 'pointer' }}
-                                />
-                              </th>
-                              <th style={{
-                                position: 'sticky',
-                                top: 0,
-                                backgroundColor: 'var(--card-bg)',
-                                backdropFilter: 'blur(10px)',
-                                zIndex: 11,
-                                borderBottom: '2px solid var(--border-color)',
-                                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.15)',
-                                padding: '0.75rem'
-                              }}>Наименование</th>
-                              <th style={{
-                                position: 'sticky',
-                                top: 0,
-                                backgroundColor: 'var(--card-bg)',
-                                zIndex: 11,
-                                borderBottom: '2px solid var(--border-color)',
-                                padding: '0.75rem'
-                              }}>Вид работ</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {filteredAvailableCounterparties.map((cp) => {
-                              const isAdded = participantAddedIds.has(cp.id)
-                              return (
-                              <tr
-                                key={cp.id}
-                                style={{
-                                  cursor: isAdded ? 'default' : 'pointer',
-                                  opacity: isAdded ? 0.55 : 1,
-                                  backgroundColor: !isAdded && selectedParticipants.has(cp.id) ? 'var(--hover-bg, #f0f9ff)' : ''
-                                }}
-                                onClick={() => { if (!isAdded) handleToggleParticipant(cp.id) }}
-                                onMouseEnter={(e) => {
-                                  if (!isAdded && !selectedParticipants.has(cp.id)) {
-                                    e.currentTarget.style.backgroundColor = 'var(--hover-bg, #f9fafb)'
-                                  }
-                                }}
-                                onMouseLeave={(e) => {
-                                  if (!isAdded && !selectedParticipants.has(cp.id)) {
-                                    e.currentTarget.style.backgroundColor = ''
-                                  }
-                                }}
-                              >
-                                <td onClick={(e) => e.stopPropagation()}>
-                                  <input
-                                    type="checkbox"
-                                    checked={!isAdded && selectedParticipants.has(cp.id)}
-                                    disabled={isAdded}
-                                    onChange={() => { if (!isAdded) handleToggleParticipant(cp.id) }}
-                                    style={{ cursor: isAdded ? 'default' : 'pointer' }}
-                                  />
-                                </td>
-                                <td style={{ fontWeight: 500 }}>
-                                  {cp.name}
-                                  {isAdded && (
-                                    <span style={{
-                                      marginLeft: '0.5rem',
-                                      padding: '0.0625rem 0.4375rem',
-                                      fontSize: '0.6875rem',
-                                      fontWeight: 600,
-                                      color: 'var(--text-tertiary)',
-                                      background: 'var(--bg-tertiary)',
-                                      border: '1px solid var(--border-color)',
-                                      borderRadius: '999px',
-                                      whiteSpace: 'nowrap'
-                                    }}>уже в тендере</span>
-                                  )}
-                                </td>
-                                <td>
-                                  {cp.work_type ? (
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
-                                      {cp.work_type.split(',').map((wt, i) => (
-                                        <span key={i} style={{
-                                          display: 'block',
-                                          padding: '0.1rem 0.35rem',
-                                          fontSize: '0.75rem',
-                                          background: 'var(--bg-tertiary)',
-                                          borderRadius: '3px',
-                                          borderLeft: '2px solid var(--primary-color)',
-                                          color: 'var(--text-secondary)',
-                                        }}>{wt.trim()}</span>
-                                      ))}
-                                    </div>
-                                  ) : '-'}
-                                </td>
-                              </tr>
-                              )
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
-                          {selectedParticipants.size > 0 && (
-                            <span>Выбрано: <strong>{selectedParticipants.size}</strong></span>
-                          )}
-                        </div>
-                        <button
-                          onClick={handleAddParticipants}
-                          disabled={selectedParticipants.size === 0}
-                          style={{
-                            backgroundColor: selectedParticipants.size > 0 ? 'var(--primary-color)' : '#9ca3af',
-                            color: 'white',
-                            border: 'none',
-                            borderRadius: '8px',
-                            padding: '0.75rem 2rem',
-                            cursor: selectedParticipants.size > 0 ? 'pointer' : 'not-allowed',
-                            fontSize: '1rem',
-                            fontWeight: '600',
-                            transition: 'all 0.2s',
-                            boxShadow: selectedParticipants.size > 0 ? '0 4px 6px rgba(0, 0, 0, 0.1)' : 'none'
-                          }}
-                          onMouseEnter={(e) => {
-                            if (selectedParticipants.size > 0) {
-                              e.target.style.transform = 'scale(1.05)'
-                              e.target.style.boxShadow = '0 6px 8px rgba(0, 0, 0, 0.15)'
-                            }
-                          }}
-                          onMouseLeave={(e) => {
-                            e.target.style.transform = 'scale(1)'
-                            if (selectedParticipants.size > 0) {
-                              e.target.style.boxShadow = '0 4px 6px rgba(0, 0, 0, 0.1)'
-                            }
-                          }}
-                        >
-                          ✓ Пригласить выбранных ({selectedParticipants.size})
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
         </div>
       )}
+      <details className="tsc-other">
+        <summary>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" /></svg>
+          Прочие документы тендера
+          <span className="tender-tab-count">{tenderDocsBrief.length}</span>
+        </summary>
+        <TenderDocumentsTab
+          tenderId={tenderId}
+          canEdit={canEditTenders}
+          version={tenderDocsVersion}
+          onChange={bumpTenderDocs}
+        />
+      </details>
+      {tender.summary_proposal_link && (
+        <p className="tsc-sumlink">
+          <span className="tsc-muted">Сводная КП:</span>{' '}
+          {/^https?:\/\/\S+$/i.test(tender.summary_proposal_link)
+            ? <a href={tender.summary_proposal_link} target="_blank" rel="noopener noreferrer">Открыть документ</a>
+            : <span className="tsc-path" title={tender.summary_proposal_link}>{tender.summary_proposal_link}</span>}
+        </p>
+      )}
+      <TenderProposalsCompare
+        tenderId={tenderId}
+        estimateItems={estimateItems}
+        docNames={docNames}
+        tenderCounterparties={tenderCounterparties}
+        canEdit={canEditTenders}
+        onCountChange={setProposalsCount}
+        supplyRatesMap={supplyRatesMap}
+      />
+    </>
+  )
 
-      {/* task 259: модал параметров импорта сметы */}
-      {showEstimateModal && (
-        <div className="modal-overlay">
-          <div className="modal vor-import-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Импорт ВОР</h3>
+  const renderParticipants = () => (
+      <div className="participants-section">
+        <div className="section-header">
+          {/* «Свернуть всё» — сразу за заголовком, у всех ролей на одном месте: справа, у кнопки
+              «Пригласить», без права правки (экономист, инженер) она висела одна в углу. */}
+          <div className="tc-section-title">
+            <h3>Участники тендера</h3>
+            {tenderCounterparties.length > 0 && (
+              <ParticipantsCollapseToggle collapsed={cpCollapsed} onChange={setCpCollapsed} />
+            )}
+          </div>
+          {canEditTenders && (
+            <div className="section-actions">
               <button
-                className="modal-close"
-                onClick={() => { setShowEstimateModal(false); setPendingWorkbook(null) }}
-              >×</button>
+                className="btn-primary"
+                onClick={handleOpenAddParticipantModal}
+              >
+                + Пригласить участников
+              </button>
             </div>
-            <form
-              onSubmit={(e) => { e.preventDefault(); handleParseEstimate() }}
-              className="vor-import-form"
-            >
-              {/* task 348: имя ВОРа — обязательное. На один тендер можно
-                  загрузить несколько документов (Электрика, ОВ, ВК и т.п.). */}
-              <div className="vor-import-field">
-                <label>Название документа (системы) <span style={{ color: '#dc2626' }}>*</span></label>
-                <input
-                  type="text"
-                  value={estDocName}
-                  onChange={(e) => setEstDocName(e.target.value)}
-                  placeholder="Например: Электрика, ОВ, ВК, Слаботочные системы"
-                  required
-                />
-                {docNames.includes((estDocName || '').trim()) && (
-                  <small style={{ color: '#dc2626', fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                    ⚠ ВОР с таким названием уже есть — будет перезаписан.
-                  </small>
-                )}
-              </div>
+          )}
+        </div>
 
-              {/* Лист + диапазон строк — в одну линию */}
-              <div className="vor-import-row">
-                {estSheetNames.length > 1 && (
-                  <div className="vor-import-field" style={{ flex: 2 }}>
-                    <label>Лист Excel</label>
-                    <select
-                      value={estSelectedSheet}
-                      onChange={(e) => {
-                        const name = e.target.value
-                        setEstSelectedSheet(name)
-                        const autoEnd = detectEstimateEndRow(pendingWorkbook?.Sheets?.[name])
-                        setEstEndRow(autoEnd)
-                        setEstEndAuto(!!autoEnd)
+        {tenderCounterparties.length === 0 ? (
+          <div className="empty-state">
+            <p>Участники еще не добавлены</p>
+            <p className="hint">Нажмите «Пригласить участников» чтобы добавить контрагентов</p>
+          </div>
+        ) : (
+          <div className="table-container">
+            <table className={`data-table tc-table${cpCollapsed ? ' is-compact' : ''}`} style={{ fontSize: '0.8125rem' }}>
+              <thead>
+                <tr>
+                  {canEditTenders && <th style={{ width: '26px' }}></th>}
+                  <th style={{ width: '40px' }}>№</th>
+                  {/* Как в раскрытой строке реестра (29.10.2026): статус — под названием компании,
+                      контакты — сразу за ней, затем КП и документы, примечание — справа. */}
+                  <th className="tc-col-company">Наименование компании</th>
+                  <th className="tc-col-contacts">Контакты</th>
+                  <th className="tc-col-files">
+                    <div className="tc-files-head">
+                      <TenderFilesZipButton tender={tender} participants={tenderCounterparties} />
+                      <span>КП / Документы</span>
+                    </div>
+                  </th>
+                  {!hideNotes && <th className="tc-col-notes">Примечание</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {tenderCounterparties.map((tc, idx) => {
+                  const isWinner = winnerIds.has(tc.counterparty_id)
+                  const winnerScope = winnersList.find(w => w.id === tc.counterparty_id)?.scope || ''
+                  return (
+                    <tr
+                      key={tc.id}
+                      className={`${isWinner ? 'is-winner' : ''}${draggedTc?.id === tc.id ? ' tc-dragging' : ''}${tcDragOver?.id === tc.id ? ` tc-drop-${tcDragOver.position}` : ''}`}
+                      onDragOver={!canEditTenders ? undefined : (e) => {
+                        e.preventDefault()
+                        e.dataTransfer.dropEffect = 'move'
+                        const rect = e.currentTarget.getBoundingClientRect()
+                        const position = (e.clientY - rect.top) < rect.height / 2 ? 'before' : 'after'
+                        if (tc.id === draggedTc?.id) { setTcDragOver(null); return }
+                        setTcDragOver(prev => (prev?.id === tc.id && prev?.position === position) ? prev : { id: tc.id, position })
+                      }}
+                      onDragLeave={!canEditTenders ? undefined : () => setTcDragOver(prev => prev?.id === tc.id ? null : prev)}
+                      onDrop={!canEditTenders ? undefined : (e) => {
+                        e.preventDefault()
+                        const draggedId = e.dataTransfer.getData('text/plain')
+                        handleReorderParticipant(draggedId, tc.id)
                       }}
                     >
-                      {estSheetNames.map(n => <option key={n} value={n}>{n}</option>)}
-                    </select>
-                  </div>
-                )}
-                <div className="vor-import-field">
-                  <label>Со строки</label>
-                  <input
-                    type="number" min="1" value={estStartRow}
-                    onChange={(e) => setEstStartRow(e.target.value)}
-                    placeholder="2"
-                  />
-                </div>
-                <div className="vor-import-field">
-                  <label>По строку</label>
-                  <input
-                    type="number" min="1" value={estEndRow}
-                    onChange={(e) => { setEstEndRow(e.target.value); setEstEndAuto(false) }}
-                    placeholder="Все"
-                  />
-                  {estEndAuto && (
-                    <small style={{ color: 'var(--primary-color)', fontSize: '0.7rem', marginTop: '0.25rem', display: 'block' }}>
-                      авто: до строки «Итого»
-                    </small>
-                  )}
-                </div>
-              </div>
-
-              {/* task 345: сопоставление полей со столбцами Excel */}
-              <div className="vor-import-section">
-                <div className="vor-import-section-head">
-                  <span className="vor-import-section-title">Сопоставление столбцов</span>
-                  <button
-                    type="button"
-                    className="vor-import-reset"
-                    onClick={resetEstColumnMap}
-                    title="Сбросить к A/B/C/D/E/F"
-                  >Сбросить</button>
-                </div>
-                <p className="vor-import-hint">
-                  Выберите, из какого столбца Excel брать значение для каждого поля.
-                  Если задан общий «Объём» вместо раздельных — тип позиции определяется по
-                  коду (Р → работа, иначе материал).
-                </p>
-                <div className="vor-column-map-grid">
-                  {VOR_COLUMN_FIELDS.map(f => (
-                    <label key={f.key} className="vor-column-map-row">
-                      <span className="vor-column-map-label">{f.label}</span>
-                      <select
-                        className="vor-column-map-select"
-                        value={estColumnMap[f.key] ?? ''}
-                        onChange={(e) => updateEstColumnMap(f.key, e.target.value)}
-                      >
-                        <option value="">— не использовать</option>
-                        {Array.from({ length: VOR_COLUMN_CHOICES_COUNT }, (_, idx) => {
-                          const letter = XLSX.utils.encode_col(idx)
-                          const preview = estColumnPreviews[idx]
-                          return (
-                            <option key={idx} value={idx}>
-                              {letter}{preview ? ` — ${preview}` : ''}
-                            </option>
-                          )
-                        })}
-                      </select>
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              <div className="vor-import-actions">
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => { setShowEstimateModal(false); setPendingWorkbook(null) }}
-                >
-                  Отмена
-                </button>
-                <button type="submit" className="btn-primary">Распознать</button>
-              </div>
-            </form>
+                      {canEditTenders && (
+                        <td className="tc-drag-cell">
+                          <span
+                            className="tc-drag-handle"
+                            draggable
+                            title="Перетащите, чтобы изменить порядок"
+                            onDragStart={(e) => {
+                              e.dataTransfer.effectAllowed = 'move'
+                              e.dataTransfer.setData('text/plain', tc.id)
+                              setDraggedTc({ id: tc.id })
+                            }}
+                            onDragEnd={() => { setDraggedTc(null); setTcDragOver(null) }}
+                          >⋮⋮</span>
+                        </td>
+                      )}
+                      <td style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>{idx + 1}</td>
+                      <td className="tc-company-cell">
+                        <div className="tc-company-name">
+                          {isWinner && <span className="winner-icon" title="Победитель" style={{ marginRight: '0.25rem' }}><IconTrophy size={14} /></span>}
+                          {tc.counterparties?.name}
+                          <BlacklistMark status={tc.counterparties?.status} />
+                          {isWinner && winnerScope && (
+                            <span className="tc-company-scope">— {winnerScope}</span>
+                          )}
+                        </div>
+                        {tc.counterparties?.work_type && (
+                          <div className="tc-company-sub" title={tc.counterparties.work_type}>{tc.counterparties.work_type}</div>
+                        )}
+                        {/* Когда КП загрузили на сайт — в подсказке статуса: у каждого файла КП
+                            дата и время и так видны, отдельная строка перегружала ячейку. */}
+                        <div
+                          className="tc-company-status"
+                          title={kpUploadedAt[tc.counterparty_id]
+                            ? `КП загружено ${formatKpUploadedAt(kpUploadedAt[tc.counterparty_id])}`
+                            : undefined}
+                        >
+                          <ParticipantStatusSelect
+                            value={tc.status}
+                            onChange={(v) => handleUpdateParticipantStatus(tc.id, v)}
+                            disabled={!canEditTenders}
+                          />
+                        </div>
+                      </td>
+                      <td>
+                        <ParticipantContacts contacts={tc.counterparties?.counterparty_contacts} compact={cpCollapsed} />
+                      </td>
+                      <td>
+                        <TenderCounterpartyFiles
+                          tenderId={tenderId}
+                          counterpartyId={tc.counterparty_id}
+                          canEdit={canEditTenders}
+                          tender={tender}
+                          counterpartyName={tc.counterparties?.name}
+                          collapsed={cpCollapsed}
+                        />
+                      </td>
+                      {!hideNotes && (
+                      <td>
+                        {/* «Свернуть всё»: заполненное примечание — одной строкой с «…», полностью — в подсказке;
+                            щелчок (Enter) раскрывает поле для правки. Раньше поле обрезалось по высоте 2rem
+                            и вторая строка текста была видна наполовину (06.11.2026). */}
+                        {cpCollapsed && tc.notes && noteEditingId !== tc.id ? (
+                          <div
+                            className={`tc-note-line${canEditTenders ? ' is-editable' : ''}`}
+                            title={tc.notes}
+                            {...(canEditTenders ? {
+                              role: 'button',
+                              tabIndex: 0,
+                              'aria-label': 'Изменить примечание',
+                              onClick: () => setNoteEditingId(tc.id),
+                              onKeyDown: (e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  setNoteEditingId(tc.id)
+                                }
+                              },
+                            } : {})}
+                          >
+                            {/* Записи с новой строки — через «·», иначе в одной строке сливаются даты. */}
+                            {tc.notes.trim().split(/\s*\n\s*/).join(' · ')}
+                          </div>
+                        ) : (
+                        <textarea
+                          className="tc-note-area"
+                          value={tc.notes || ''}
+                          onChange={(e) => {
+                            setTenderCounterparties(prev =>
+                              prev.map(item => item.id === tc.id ? { ...item, notes: e.target.value } : item)
+                            )
+                            e.target.style.height = 'auto'
+                            e.target.style.height = e.target.scrollHeight + 'px'
+                          }}
+                          onBlur={(e) => {
+                            if (noteEditingId === tc.id) setNoteEditingId(null)
+                            handleUpdateParticipantNotes(tc.id, e.target.value)
+                          }}
+                          ref={(el) => {
+                            if (el && tc.notes) {
+                              el.style.height = 'auto'
+                              el.style.height = el.scrollHeight + 'px'
+                            }
+                            // Раскрыто из строки «Свернуть всё» — сразу в поле, курсор в конце текста.
+                            if (el && noteEditingId === tc.id && document.activeElement !== el) {
+                              el.focus()
+                              const end = el.value.length
+                              el.setSelectionRange(end, end)
+                            }
+                          }}
+                          placeholder="Даты обзвонов, комментарии..."
+                          readOnly={!canEditTenders}
+                          disabled={!canEditTenders}
+                        />
+                        )}
+                      </td>
+                      )}
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
           </div>
-        </div>
+        )}
+      </div>
+  )
+
+  const renderers = {
+    pkg: (sub) => (sub === 'rd' ? renderVorRd() : renderEstimate()),
+    anl: (sub) => (sub === 'mats' ? null : renderCostPlan()),
+    kp: renderProposals,
+    part: renderParticipants,
+  }
+  const tabs = STAFF_TABS.map((def) => ({
+    key: def.key,
+    title: def.title,
+    summary: summaries[def.key],
+    subs: def.subs.map((sub) => {
+      const count = subCounts[def.key]?.[sub.key]
+      return { ...sub, count: count > 0 ? count : '' }
+    }),
+    archive: view.archive[def.key] || [],
+    render: renderers[def.key],
+  }))
+
+  // Заметки: примечание тендера в шапке — как раньше (с «Сохранено»), без права правки — только чтение.
+  const notes = (
+    <div className="tender-notes">
+      <div className="tender-notes-header">
+        <span className="info-label">Примечание</span>
+        {notesSaving && <span className="tender-notes-status">Сохранение…</span>}
+        {!notesSaving && notesSavedAt && (Date.now() - notesSavedAt < 2500) && (
+          <span className="tender-notes-status saved">Сохранено</span>
+        )}
+      </div>
+      <textarea
+        className="tender-notes-textarea"
+        value={notesDraft}
+        onChange={(e) => setNotesDraft(e.target.value)}
+        onBlur={handleSaveNotes}
+        placeholder="Свободные заметки по тендеру: ход переговоров, особые условия, риски, договорённости…"
+        aria-label="Примечание"
+        rows={2}
+        readOnly={!canEditTenders}
+        disabled={!canEditTenders}
+      />
+    </div>
+  )
+
+  const actions = (
+    <>
+      {canEditTenders && !tender.deleted_at && (
+        <button
+          type="button"
+          className="tsc-ibtn"
+          // Форма со всеми полями — в реестре раздела; после сохранения или отмены реестр вернёт сюда.
+          onClick={() => navigate(view.editPath)}
+          title="Редактировать все данные тендера"
+          aria-label="Редактировать"
+        >
+          <IconPencil size={16} />
+        </button>
       )}
+      <button
+        ref={historyBtnRef}
+        type="button"
+        className="tsc-ibtn"
+        onClick={openHistory}
+        title="История изменений"
+        aria-label="История"
+        aria-haspopup="dialog"
+      >
+        <IconHistory size={16} />
+      </button>
+    </>
+  )
 
-      {/* task 405: конфиг-модалка — выбор листа, диапазона и столбцов перед распознаванием */}
-      {supplyConfig && (
-        // Клик по подложке НЕ закрывает окно — только крестик/«Отмена»/импорт.
-        <div className="modal-overlay">
-          <div className="modal supply-import-modal">
-            <div className="modal-header">
-              <h3>Импорт расценок снабжения — «{supplyConfig.docName}»</h3>
-              <button className="modal-close" onClick={() => setSupplyConfig(null)}>×</button>
-            </div>
-            <div className="supply-import-body">
-              <p className="supply-import-file">
-                Файл: <strong>{supplyConfig.fileName}</strong> · листов: {supplyConfig.sheetNames.length}
-              </p>
-
-              {supplyConfig.sheetNames.length > 1 && (
-                <div className="vor-import-field">
-                  <label>Лист Excel</label>
-                  <select
-                    value={supplyConfig.sheetName}
-                    onChange={(e) => setSupplyConfig(prev => ({ ...prev, sheetName: e.target.value }))}
-                  >
-                    {supplyConfig.sheetNames.map(n => <option key={n} value={n}>{n}</option>)}
-                  </select>
-                </div>
-              )}
-
-              <div className="vor-import-row">
-                <div className="vor-import-field">
-                  <label>Со строки</label>
-                  <input
-                    type="number" min="1" value={supplyConfig.startRow}
-                    onChange={(e) => setSupplyConfig(prev => ({ ...prev, startRow: e.target.value }))}
-                    placeholder="1"
-                  />
-                </div>
-                <div className="vor-import-field">
-                  <label>По строку</label>
-                  <input
-                    type="number" min="1" value={supplyConfig.endRow}
-                    onChange={(e) => setSupplyConfig(prev => ({ ...prev, endRow: e.target.value }))}
-                    placeholder="Все"
-                  />
-                </div>
-              </div>
-
-              <div className="vor-import-section">
-                <div className="vor-import-section-head">
-                  <span className="vor-import-section-title">Сопоставление столбцов</span>
-                  <button
-                    type="button"
-                    className="vor-import-reset"
-                    onClick={() => setSupplyConfig(prev => ({ ...prev, columnMap: { ...SUPPLY_COLUMN_DEFAULTS } }))}
-                  >Сбросить</button>
-                </div>
-                <div className="vor-column-map-grid">
-                  {SUPPLY_COLUMN_FIELDS.map(f => (
-                    <label key={f.key} className="vor-column-map-row">
-                      <span className="vor-column-map-label">
-                        {f.label} {f.required && <span style={{ color: '#dc2626' }}>*</span>}
-                      </span>
-                      <select
-                        className="vor-column-map-select"
-                        value={supplyConfig.columnMap[f.key] ?? ''}
-                        onChange={(e) => {
-                          const v = e.target.value === '' ? null : Number(e.target.value)
-                          setSupplyConfig(prev => ({ ...prev, columnMap: { ...prev.columnMap, [f.key]: v } }))
-                        }}
-                      >
-                        {!f.required && <option value="">— не использовать</option>}
-                        {Array.from({ length: SUPPLY_COLUMN_COUNT }, (_, idx) => {
-                          const letter = XLSX.utils.encode_col(idx)
-                          const prev = supplyColumnPreviews[idx]
-                          return (
-                            <option key={idx} value={idx}>
-                              {letter}{prev ? ` — ${prev}` : ''}
-                            </option>
-                          )
-                        })}
-                      </select>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            </div>
-            <div className="supply-import-actions">
-              <button className="btn-secondary" onClick={() => setSupplyConfig(null)}>Отмена</button>
-              <button className="btn-primary" onClick={buildSupplyImportReport}>Распознать</button>
-            </div>
+  return (
+    <TenderScreen
+      view={view}
+      marks={<TenderRestartHeaderMark tender={tender} />}
+      actions={actions}
+      notes={notes}
+      tabs={tabs}
+      active={{ tab: activeTab, sub: activeSub }}
+      onTab={setTab}
+      onSub={setSub}
+      keepAlive={[{ tab: 'anl', sub: 'mats', mounted: supplyOpenedFor === tenderId || supplyShown, node: supplyNode }]}
+      onArchiveDocs={openArchiveDocs}
+    >
+    {/* Modal: добавление участников */}
+    {showAddParticipantModal && (
+      <div className="modal-overlay">
+        <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '900px', maxHeight: '85vh' }}>
+          <div className="modal-header">
+            <h3>Выбрать контрагентов для приглашения в тендер</h3>
+            <button className="modal-close" onClick={closeAddParticipantModal}>×</button>
           </div>
-        </div>
-      )}
 
-      {/* task 398: отчёт по импорту расценок снабжения с разрешением конфликтов */}
-      {supplyImportReport && (
-        <div className="modal-overlay">
-          <div className="modal supply-import-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Расценки снабжения — «{supplyImportReport.docName}»</h3>
-              <button className="modal-close" onClick={cancelSupplyImport}>×</button>
-            </div>
-            <div className="supply-import-body">
-              <p className="supply-import-file">
-                Файл: <strong>{supplyImportReport.fileName}</strong> · найдено позиций: {supplyImportReport.totalParsed}
+          <div style={{ padding: '1.5rem' }}>
+            {loadingCounterparties ? (
+              <p style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '3rem' }}>
+                Загрузка списка контрагентов...
               </p>
-              <div className="supply-import-stats">
-                <div className="supply-stat new">
-                  <span className="supply-stat-value">{supplyImportReport.newItems.length}</span>
-                  <span className="supply-stat-label">Новых</span>
-                </div>
-                <div className="supply-stat same">
-                  <span className="supply-stat-value">{supplyImportReport.sameItems.length}</span>
-                  <span className="supply-stat-label">Без изменений</span>
-                </div>
-                <div className="supply-stat conflict">
-                  <span className="supply-stat-value">{supplyImportReport.conflictItems.length}</span>
-                  <span className="supply-stat-label">Требуют решения</span>
-                </div>
-              </div>
+            ) : (
+              <>
+                <div style={{ marginBottom: '1rem' }}>
+                  <input
+                    type="text"
+                    placeholder="🔍 Поиск по названию, виду работ, ИНН..."
+                    value={participantSearchQuery}
+                    onChange={(e) => setParticipantSearchQuery(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '0.75rem 1rem',
+                      fontSize: '1rem',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '6px',
+                      backgroundColor: 'var(--bg-color)',
+                      color: 'var(--text-color)',
+                      marginBottom: '0.75rem'
+                    }}
+                  />
 
-              {supplyImportReport.newItems.length > 0 && (
-                <div className="supply-import-section">
-                  <h4>Новые расценки ({supplyImportReport.newItems.length})</h4>
-                  <p className="supply-import-hint">Будут добавлены автоматически.</p>
-                  <div className="supply-new-list">
-                    {supplyImportReport.newItems.slice(0, 6).map((it, idx) => (
-                      <div key={idx} className="supply-new-row">
-                        <span className="supply-new-name" title={it.material_name}>{it.material_name}</span>
-                        <span className="supply-new-price">{fmtMoney(it.supply_price)}</span>
-                      </div>
-                    ))}
-                    {supplyImportReport.newItems.length > 6 && (
-                      <div className="supply-more">…и ещё {supplyImportReport.newItems.length - 6}</div>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    {uniqueAvailableWorkTypes.length > 0 && (
+                      <FilterDropdown
+                        label="Вид работ"
+                        value={participantWorkTypeFilter}
+                        onChange={(v) => setParticipantWorkTypeFilter(v)}
+                        options={[
+                          { value: '', label: 'Все виды работ' },
+                          ...uniqueAvailableWorkTypes.map(wt => ({ value: wt, label: wt })),
+                        ]}
+                        searchable
+                        searchPlaceholder="Поиск вида работ…"
+                        allLabel="Все виды работ"
+                      />
                     )}
                   </div>
                 </div>
-              )}
 
-              {supplyImportReport.conflictItems.length > 0 && (
-                <div className="supply-import-section">
-                  <h4>Изменение цены ({supplyImportReport.conflictItems.length})</h4>
-                  <div className="supply-conflict-bulk">
-                    <button className="btn-secondary btn-sm" onClick={() => supplyDecideAll('update')}>
-                      Обновить все
-                    </button>
-                    <button className="btn-secondary btn-sm" onClick={() => supplyDecideAll('keep')}>
-                      Оставить все
-                    </button>
-                  </div>
-                  <div className="supply-conflict-list">
-                    <div className="supply-conflict-row supply-conflict-head">
-                      <span className="sc-name">Наименование</span>
-                      <span className="sc-old">Текущая</span>
-                      <span className="sc-new">Новая</span>
-                      <span className="sc-diff">Разница</span>
-                      <span className="sc-act">Действие</span>
+                {availableCounterparties.length === 0 ? (
+                  <p style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '3rem' }}>
+                    Нет активных контрагентов
+                  </p>
+                ) : filteredAvailableCounterparties.length === 0 ? (
+                  <p style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '3rem' }}>
+                    Контрагенты не найдены по заданным критериям
+                  </p>
+                ) : (
+                  <>
+                    <div style={{
+                      maxHeight: '400px',
+                      overflowY: 'auto',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '8px',
+                      marginBottom: '1rem'
+                    }}>
+                      <table className="data-table" style={{ margin: 0 }}>
+                        <thead>
+                          <tr>
+                            <th style={{
+                              width: '50px',
+                              position: 'sticky',
+                              top: 0,
+                              backgroundColor: 'var(--card-bg)',
+                              backdropFilter: 'blur(10px)',
+                              zIndex: 11,
+                              borderBottom: '2px solid var(--border-color)',
+                              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.15)',
+                              padding: '0.75rem'
+                            }}>
+                              <input
+                                type="checkbox"
+                                checked={selectableAvailableCounterparties.length > 0 && selectableAvailableCounterparties.every(cp => selectedParticipants.has(cp.id))}
+                                disabled={selectableAvailableCounterparties.length === 0}
+                                onChange={(e) => {
+                                  setSelectedParticipants(prev => {
+                                    const newSet = new Set(prev)
+                                    if (e.target.checked) {
+                                      selectableAvailableCounterparties.forEach(cp => newSet.add(cp.id))
+                                    } else {
+                                      selectableAvailableCounterparties.forEach(cp => newSet.delete(cp.id))
+                                    }
+                                    return newSet
+                                  })
+                                }}
+                                style={{ cursor: 'pointer' }}
+                              />
+                            </th>
+                            <th style={{
+                              position: 'sticky',
+                              top: 0,
+                              backgroundColor: 'var(--card-bg)',
+                              backdropFilter: 'blur(10px)',
+                              zIndex: 11,
+                              borderBottom: '2px solid var(--border-color)',
+                              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.15)',
+                              padding: '0.75rem'
+                            }}>Наименование</th>
+                            <th style={{
+                              position: 'sticky',
+                              top: 0,
+                              backgroundColor: 'var(--card-bg)',
+                              zIndex: 11,
+                              borderBottom: '2px solid var(--border-color)',
+                              padding: '0.75rem'
+                            }}>Вид работ</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredAvailableCounterparties.map((cp) => {
+                            const isAdded = participantAddedIds.has(cp.id)
+                            return (
+                            <tr
+                              key={cp.id}
+                              style={{
+                                cursor: isAdded ? 'default' : 'pointer',
+                                opacity: isAdded ? 0.55 : 1,
+                                backgroundColor: !isAdded && selectedParticipants.has(cp.id) ? 'var(--hover-bg, #f0f9ff)' : ''
+                              }}
+                              onClick={() => { if (!isAdded) handleToggleParticipant(cp.id) }}
+                              onMouseEnter={(e) => {
+                                if (!isAdded && !selectedParticipants.has(cp.id)) {
+                                  e.currentTarget.style.backgroundColor = 'var(--hover-bg, #f9fafb)'
+                                }
+                              }}
+                              onMouseLeave={(e) => {
+                                if (!isAdded && !selectedParticipants.has(cp.id)) {
+                                  e.currentTarget.style.backgroundColor = ''
+                                }
+                              }}
+                            >
+                              <td onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="checkbox"
+                                  checked={!isAdded && selectedParticipants.has(cp.id)}
+                                  disabled={isAdded}
+                                  onChange={() => { if (!isAdded) handleToggleParticipant(cp.id) }}
+                                  style={{ cursor: isAdded ? 'default' : 'pointer' }}
+                                />
+                              </td>
+                              <td style={{ fontWeight: 500 }}>
+                                {cp.name}
+                                {isAdded && (
+                                  <span style={{
+                                    marginLeft: '0.5rem',
+                                    padding: '0.0625rem 0.4375rem',
+                                    fontSize: '0.6875rem',
+                                    fontWeight: 600,
+                                    color: 'var(--text-tertiary)',
+                                    background: 'var(--bg-tertiary)',
+                                    border: '1px solid var(--border-color)',
+                                    borderRadius: '999px',
+                                    whiteSpace: 'nowrap'
+                                  }}>уже в тендере</span>
+                                )}
+                              </td>
+                              <td>
+                                {cp.work_type ? (
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                                    {cp.work_type.split(',').map((wt, i) => (
+                                      <span key={i} style={{
+                                        display: 'block',
+                                        padding: '0.1rem 0.35rem',
+                                        fontSize: '0.75rem',
+                                        background: 'var(--bg-tertiary)',
+                                        borderRadius: '3px',
+                                        borderLeft: '2px solid var(--primary-color)',
+                                        color: 'var(--text-secondary)',
+                                      }}>{wt.trim()}</span>
+                                    ))}
+                                  </div>
+                                ) : '-'}
+                              </td>
+                            </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
                     </div>
-                    {supplyImportReport.conflictItems.map((it, idx) => (
-                      <div key={idx} className={`supply-conflict-row ${supplyConflictDecisions[idx]}`}>
-                        <span className="sc-name" title={it.material_name}>{it.material_name}</span>
-                        <span className="sc-old">{fmtMoney(it.existingPrice)}</span>
-                        <span className="sc-new">{fmtMoney(it.newPrice)}</span>
-                        <span className={`sc-diff ${it.difference > 0 ? 'up' : 'down'}`}>
-                          {it.difference > 0 ? '+' : ''}{fmtMoney(it.difference)}
-                          <small> ({it.percentDiff > 0 ? '+' : ''}{it.percentDiff.toFixed(1)}%)</small>
-                        </span>
-                        <span className="sc-act">
-                          <label className={supplyConflictDecisions[idx] === 'keep' ? 'selected' : ''}>
-                            <input
-                              type="radio"
-                              name={`sc-${idx}`}
-                              checked={supplyConflictDecisions[idx] === 'keep'}
-                              onChange={() => setSupplyDecision(idx, 'keep')}
-                            />Оставить
-                          </label>
-                          <label className={supplyConflictDecisions[idx] === 'update' ? 'selected' : ''}>
-                            <input
-                              type="radio"
-                              name={`sc-${idx}`}
-                              checked={supplyConflictDecisions[idx] === 'update'}
-                              onChange={() => setSupplyDecision(idx, 'update')}
-                            />Обновить
-                          </label>
-                        </span>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
+                        {selectedParticipants.size > 0 && (
+                          <span>Выбрано: <strong>{selectedParticipants.size}</strong></span>
+                        )}
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-            <div className="supply-import-actions">
-              <button className="btn-secondary" onClick={cancelSupplyImport} disabled={supplyImporting}>
-                Отмена
-              </button>
-              <button className="btn-primary" onClick={handleConfirmSupplyImport} disabled={supplyImporting}>
-                {supplyImporting ? 'Применение…' : 'Применить'}
-              </button>
-            </div>
+                      <button
+                        onClick={handleAddParticipants}
+                        disabled={selectedParticipants.size === 0}
+                        style={{
+                          backgroundColor: selectedParticipants.size > 0 ? 'var(--primary-color)' : '#9ca3af',
+                          color: 'white',
+                          border: 'none',
+                          borderRadius: '8px',
+                          padding: '0.75rem 2rem',
+                          cursor: selectedParticipants.size > 0 ? 'pointer' : 'not-allowed',
+                          fontSize: '1rem',
+                          fontWeight: '600',
+                          transition: 'all 0.2s',
+                          boxShadow: selectedParticipants.size > 0 ? '0 4px 6px rgba(0, 0, 0, 0.1)' : 'none'
+                        }}
+                        onMouseEnter={(e) => {
+                          if (selectedParticipants.size > 0) {
+                            e.target.style.transform = 'scale(1.05)'
+                            e.target.style.boxShadow = '0 6px 8px rgba(0, 0, 0, 0.15)'
+                          }
+                        }}
+                        onMouseLeave={(e) => {
+                          e.target.style.transform = 'scale(1)'
+                          if (selectedParticipants.size > 0) {
+                            e.target.style.boxShadow = '0 4px 6px rgba(0, 0, 0, 0.1)'
+                          }
+                        }}
+                      >
+                        ✓ Пригласить выбранных ({selectedParticipants.size})
+                      </button>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
           </div>
         </div>
-      )}
+      </div>
+    )}
 
-      {/* task 397: документы «Тендерный пакет» */}
-      {packageDocsModalOpen && (
-        <VorDocsModal
-          tenderId={tenderId}
-          title="Документы тендерного пакета"
-          category="tender_package"
-          onClose={() => setPackageDocsModalOpen(false)}
-          onChange={refreshPackageDocCount}
-        />
-      )}
-    </div>
+    {/* task 259: модал параметров импорта сметы */}
+    {showEstimateModal && (
+      <div className="modal-overlay">
+        <div className="modal vor-import-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-header">
+            <h3>Импорт ВОР</h3>
+            <button
+              className="modal-close"
+              onClick={() => { setShowEstimateModal(false); setPendingWorkbook(null) }}
+            >×</button>
+          </div>
+          <form
+            onSubmit={(e) => { e.preventDefault(); handleParseEstimate() }}
+            className="vor-import-form"
+          >
+            {/* task 348: имя ВОРа — обязательное. На один тендер можно
+                загрузить несколько документов (Электрика, ОВ, ВК и т.п.). */}
+            <div className="vor-import-field">
+              <label>Название документа (системы) <span style={{ color: '#dc2626' }}>*</span></label>
+              <input
+                type="text"
+                value={estDocName}
+                onChange={(e) => setEstDocName(e.target.value)}
+                placeholder="Например: Электрика, ОВ, ВК, Слаботочные системы"
+                required
+              />
+              {docNames.includes((estDocName || '').trim()) && (
+                <small style={{ color: '#dc2626', fontSize: '0.75rem', marginTop: '0.25rem' }}>
+                  ⚠ ВОР с таким названием уже есть — будет перезаписан.
+                </small>
+              )}
+            </div>
+
+            {/* Лист + диапазон строк — в одну линию */}
+            <div className="vor-import-row">
+              {estSheetNames.length > 1 && (
+                <div className="vor-import-field" style={{ flex: 2 }}>
+                  <label>Лист Excel</label>
+                  <select
+                    value={estSelectedSheet}
+                    onChange={(e) => {
+                      const name = e.target.value
+                      setEstSelectedSheet(name)
+                      const autoEnd = detectEstimateEndRow(pendingWorkbook?.Sheets?.[name])
+                      setEstEndRow(autoEnd)
+                      setEstEndAuto(!!autoEnd)
+                    }}
+                  >
+                    {estSheetNames.map(n => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </div>
+              )}
+              <div className="vor-import-field">
+                <label>Со строки</label>
+                <input
+                  type="number" min="1" value={estStartRow}
+                  onChange={(e) => setEstStartRow(e.target.value)}
+                  placeholder="2"
+                />
+              </div>
+              <div className="vor-import-field">
+                <label>По строку</label>
+                <input
+                  type="number" min="1" value={estEndRow}
+                  onChange={(e) => { setEstEndRow(e.target.value); setEstEndAuto(false) }}
+                  placeholder="Все"
+                />
+                {estEndAuto && (
+                  <small style={{ color: 'var(--primary-color)', fontSize: '0.7rem', marginTop: '0.25rem', display: 'block' }}>
+                    авто: до строки «Итого»
+                  </small>
+                )}
+              </div>
+            </div>
+
+            {/* task 345: сопоставление полей со столбцами Excel */}
+            <div className="vor-import-section">
+              <div className="vor-import-section-head">
+                <span className="vor-import-section-title">Сопоставление столбцов</span>
+                <button
+                  type="button"
+                  className="vor-import-reset"
+                  onClick={resetEstColumnMap}
+                  title="Сбросить к A/B/C/D/E/F"
+                >Сбросить</button>
+              </div>
+              <p className="vor-import-hint">
+                Выберите, из какого столбца Excel брать значение для каждого поля.
+                Если задан общий «Объём» вместо раздельных — тип позиции определяется по
+                коду (Р → работа, иначе материал).
+              </p>
+              <div className="vor-column-map-grid">
+                {VOR_COLUMN_FIELDS.map(f => (
+                  <label key={f.key} className="vor-column-map-row">
+                    <span className="vor-column-map-label">{f.label}</span>
+                    <select
+                      className="vor-column-map-select"
+                      value={estColumnMap[f.key] ?? ''}
+                      onChange={(e) => updateEstColumnMap(f.key, e.target.value)}
+                    >
+                      <option value="">— не использовать</option>
+                      {Array.from({ length: VOR_COLUMN_CHOICES_COUNT }, (_, idx) => {
+                        const letter = XLSX.utils.encode_col(idx)
+                        const preview = estColumnPreviews[idx]
+                        return (
+                          <option key={idx} value={idx}>
+                            {letter}{preview ? ` — ${preview}` : ''}
+                          </option>
+                        )
+                      })}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="vor-import-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => { setShowEstimateModal(false); setPendingWorkbook(null) }}
+              >
+                Отмена
+              </button>
+              <button type="submit" className="btn-primary">Распознать</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    )}
+
+    {/* task 405: конфиг-модалка — выбор листа, диапазона и столбцов перед распознаванием */}
+    {supplyConfig && (
+      // Клик по подложке НЕ закрывает окно — только крестик/«Отмена»/импорт.
+      <div className="modal-overlay">
+        <div className="modal supply-import-modal">
+          <div className="modal-header">
+            <h3>Импорт расценок снабжения — «{supplyConfig.docName}»</h3>
+            <button className="modal-close" onClick={() => setSupplyConfig(null)}>×</button>
+          </div>
+          <div className="supply-import-body">
+            <p className="supply-import-file">
+              Файл: <strong>{supplyConfig.fileName}</strong> · листов: {supplyConfig.sheetNames.length}
+            </p>
+
+            {supplyConfig.sheetNames.length > 1 && (
+              <div className="vor-import-field">
+                <label>Лист Excel</label>
+                <select
+                  value={supplyConfig.sheetName}
+                  onChange={(e) => setSupplyConfig(prev => ({ ...prev, sheetName: e.target.value }))}
+                >
+                  {supplyConfig.sheetNames.map(n => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </div>
+            )}
+
+            <div className="vor-import-row">
+              <div className="vor-import-field">
+                <label>Со строки</label>
+                <input
+                  type="number" min="1" value={supplyConfig.startRow}
+                  onChange={(e) => setSupplyConfig(prev => ({ ...prev, startRow: e.target.value }))}
+                  placeholder="1"
+                />
+              </div>
+              <div className="vor-import-field">
+                <label>По строку</label>
+                <input
+                  type="number" min="1" value={supplyConfig.endRow}
+                  onChange={(e) => setSupplyConfig(prev => ({ ...prev, endRow: e.target.value }))}
+                  placeholder="Все"
+                />
+              </div>
+            </div>
+
+            <div className="vor-import-section">
+              <div className="vor-import-section-head">
+                <span className="vor-import-section-title">Сопоставление столбцов</span>
+                <button
+                  type="button"
+                  className="vor-import-reset"
+                  onClick={() => setSupplyConfig(prev => ({ ...prev, columnMap: { ...SUPPLY_COLUMN_DEFAULTS } }))}
+                >Сбросить</button>
+              </div>
+              <div className="vor-column-map-grid">
+                {SUPPLY_COLUMN_FIELDS.map(f => (
+                  <label key={f.key} className="vor-column-map-row">
+                    <span className="vor-column-map-label">
+                      {f.label} {f.required && <span style={{ color: '#dc2626' }}>*</span>}
+                    </span>
+                    <select
+                      className="vor-column-map-select"
+                      value={supplyConfig.columnMap[f.key] ?? ''}
+                      onChange={(e) => {
+                        const v = e.target.value === '' ? null : Number(e.target.value)
+                        setSupplyConfig(prev => ({ ...prev, columnMap: { ...prev.columnMap, [f.key]: v } }))
+                      }}
+                    >
+                      {!f.required && <option value="">— не использовать</option>}
+                      {Array.from({ length: SUPPLY_COLUMN_COUNT }, (_, idx) => {
+                        const letter = XLSX.utils.encode_col(idx)
+                        const prev = supplyColumnPreviews[idx]
+                        return (
+                          <option key={idx} value={idx}>
+                            {letter}{prev ? ` — ${prev}` : ''}
+                          </option>
+                        )
+                      })}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="supply-import-actions">
+            <button className="btn-secondary" onClick={() => setSupplyConfig(null)}>Отмена</button>
+            <button className="btn-primary" onClick={buildSupplyImportReport}>Распознать</button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {/* task 398: отчёт по импорту расценок снабжения с разрешением конфликтов */}
+    {supplyImportReport && (
+      <div className="modal-overlay">
+        <div className="modal supply-import-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-header">
+            <h3>Расценки снабжения — «{supplyImportReport.docName}»</h3>
+            <button className="modal-close" onClick={cancelSupplyImport}>×</button>
+          </div>
+          <div className="supply-import-body">
+            <p className="supply-import-file">
+              Файл: <strong>{supplyImportReport.fileName}</strong> · найдено позиций: {supplyImportReport.totalParsed}
+            </p>
+            <div className="supply-import-stats">
+              <div className="supply-stat new">
+                <span className="supply-stat-value">{supplyImportReport.newItems.length}</span>
+                <span className="supply-stat-label">Новых</span>
+              </div>
+              <div className="supply-stat same">
+                <span className="supply-stat-value">{supplyImportReport.sameItems.length}</span>
+                <span className="supply-stat-label">Без изменений</span>
+              </div>
+              <div className="supply-stat conflict">
+                <span className="supply-stat-value">{supplyImportReport.conflictItems.length}</span>
+                <span className="supply-stat-label">Требуют решения</span>
+              </div>
+            </div>
+
+            {supplyImportReport.newItems.length > 0 && (
+              <div className="supply-import-section">
+                <h4>Новые расценки ({supplyImportReport.newItems.length})</h4>
+                <p className="supply-import-hint">Будут добавлены автоматически.</p>
+                <div className="supply-new-list">
+                  {supplyImportReport.newItems.slice(0, 6).map((it, idx) => (
+                    <div key={idx} className="supply-new-row">
+                      <span className="supply-new-name" title={it.material_name}>{it.material_name}</span>
+                      <span className="supply-new-price">{fmtMoney(it.supply_price)}</span>
+                    </div>
+                  ))}
+                  {supplyImportReport.newItems.length > 6 && (
+                    <div className="supply-more">…и ещё {supplyImportReport.newItems.length - 6}</div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {supplyImportReport.conflictItems.length > 0 && (
+              <div className="supply-import-section">
+                <h4>Изменение цены ({supplyImportReport.conflictItems.length})</h4>
+                <div className="supply-conflict-bulk">
+                  <button className="btn-secondary btn-sm" onClick={() => supplyDecideAll('update')}>
+                    Обновить все
+                  </button>
+                  <button className="btn-secondary btn-sm" onClick={() => supplyDecideAll('keep')}>
+                    Оставить все
+                  </button>
+                </div>
+                <div className="supply-conflict-list">
+                  <div className="supply-conflict-row supply-conflict-head">
+                    <span className="sc-name">Наименование</span>
+                    <span className="sc-old">Текущая</span>
+                    <span className="sc-new">Новая</span>
+                    <span className="sc-diff">Разница</span>
+                    <span className="sc-act">Действие</span>
+                  </div>
+                  {supplyImportReport.conflictItems.map((it, idx) => (
+                    <div key={idx} className={`supply-conflict-row ${supplyConflictDecisions[idx]}`}>
+                      <span className="sc-name" title={it.material_name}>{it.material_name}</span>
+                      <span className="sc-old">{fmtMoney(it.existingPrice)}</span>
+                      <span className="sc-new">{fmtMoney(it.newPrice)}</span>
+                      <span className={`sc-diff ${it.difference > 0 ? 'up' : 'down'}`}>
+                        {it.difference > 0 ? '+' : ''}{fmtMoney(it.difference)}
+                        <small> ({it.percentDiff > 0 ? '+' : ''}{it.percentDiff.toFixed(1)}%)</small>
+                      </span>
+                      <span className="sc-act">
+                        <label className={supplyConflictDecisions[idx] === 'keep' ? 'selected' : ''}>
+                          <input
+                            type="radio"
+                            name={`sc-${idx}`}
+                            checked={supplyConflictDecisions[idx] === 'keep'}
+                            onChange={() => setSupplyDecision(idx, 'keep')}
+                          />Оставить
+                        </label>
+                        <label className={supplyConflictDecisions[idx] === 'update' ? 'selected' : ''}>
+                          <input
+                            type="radio"
+                            name={`sc-${idx}`}
+                            checked={supplyConflictDecisions[idx] === 'update'}
+                            onChange={() => setSupplyDecision(idx, 'update')}
+                          />Обновить
+                        </label>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="supply-import-actions">
+            <button className="btn-secondary" onClick={cancelSupplyImport} disabled={supplyImporting}>
+              Отмена
+            </button>
+            <button className="btn-primary" onClick={handleConfirmSupplyImport} disabled={supplyImporting}>
+              {supplyImporting ? 'Применение…' : 'Применить'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {/* task 397: документы «Тендерный пакет» */}
+    {packageDocsModalOpen && (
+      <VorDocsModal
+        tenderId={tenderId}
+        title="Документы тендерного пакета"
+        category="tender_package"
+        onClose={() => setPackageDocsModalOpen(false)}
+        onChange={refreshPackageDocCount}
+      />
+    )}
+
+      <TenderHistoryDialog
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        anchorRef={historyBtnRef}
+        events={auditLog}
+        loading={loadingAuditLog}
+        error={auditLogError}
+      />
+    </TenderScreen>
   )
 }
 

@@ -70,3 +70,46 @@
   ручной выбор ОС/ГО он перепишет; совместные и «Прочее» не трогает.
 - Тесты — `tests/tender/tender-department-move.test.mjs` (правила), `tender-department-move-ui.test.mjs` (стенд, нужен Chromium),
   `tender-department-move-db.test.mjs` (слепок и копия под одной учёткой).
+
+## Экран тендера: путь, вкладки-карточки, адрес, история окном (08.12.2026, этап (б), без миграции)
+
+Карточка `/tenders/:tenderId` сотрудника переделана по прототипу r2 (`.local/tender-screen-plan-2026-12-08.md`). Решения владельца и
+план этапов — там; здесь — устройство кода. Вид и размеры — `docs/UI_GUIDELINES.md` («Плотный вариант: карточка тендера»).
+
+- **Устройство.** `src/pages/TenderDetailPage.jsx` остаётся страницей данных: загрузки, обработчики, права (`canEdit('tenders')`,
+  `hideNotes` по охвату объекта — прежние). Разметку каркаса отдаёт `src/components/tender-screen/TenderScreen.jsx`:
+  `TenderCrumbs`, `TenderHead` (заголовок, статус, значки, адрес), `TenderFacts` (таблица сведений по конфигу столбцов),
+  `TenderTabCards` (вкладки-карточки), `TenderSubTabs`, `TenderArchive`, `TenderPopover`, `useTenderTabParam`. Раздел сотрудника —
+  `tender-screen/staff/TenderHistoryDialog.jsx`. Общие файлы верхнего уровня **не импортируют** `src/api`, `src/services`, `staff/` и
+  роль (статический тест в `tests/tender/tender-screen-model.test.mjs`): экран подрядчика возьмёт их позже. Строку выборки
+  `.from('tenders').select('*, objects(name, status, address, map_link)…')` из страницы **не переносить и не менять** — её ищет
+  регулярка `tender-restart-doc-check-marks-db.test.mjs`.
+- **Модель** `src/utils/tenderScreenModel.js` — чистые функции: `toTenderView(tender, { audience: 'staff', now, packageDocCount,
+  vorRdDocCount })` (путь, заголовок, сведения, отсчёт, строки архива, план затрат; `audience` ≠ `'staff'` — ошибка, подрядчик
+  здесь не угадывается), `tabSummaries`, `parseTabParam(raw, tabs, { fallback })`, `tenderEndCountdown` (московская дата,
+  «сегодня» / «через N дн.» до 30 суток), `archiveRows`, `costPlanView`, `participantStats` (отказ — статус `declined`).
+- **Адрес.** `?tab=pkg|anl|kp|part&sub=…`: у `pkg` — `vor|rd`, у `anl` — `pz|mats`; у `kp` и `part` подвкладок нет. Неизвестное или
+  недоступное значение молча заменяется умолчанием (`pkg`/`vor`, `anl`/`pz`); `/tenders/<id>` открывает «Тендерный пакет» / «ВОР».
+  Переключение — `setSearchParams(…, { replace: true })`, остальные параметры сохраняются, подвкладка вкладки помнится на сеанс.
+  Подвкладки ТЗ/График/БСМ и «Работы» появятся в следующих этапах (список — в `STAFF_TABS`).
+- **Вкладки-карточки** со сводкой без новых выборок: «ВОР n поз. · РД k» (число РД — `countVorRdDocsByCategory`, тот же запрос, что
+  `countVorRdDocs`, плюс `doc_category`), «ПЗ: статус» (`cost_plan_status`), «КП n · сводная есть/сводной нет» (до открытия вкладки —
+  число участников с датой КП `kpUploadedAt`, потом `proposalsCount`), «N всего · M отказ/отказа/отказов» (пересчёт при смене
+  статуса). При открытии добавилась одна лёгкая выборка `tender_docs` (`id, is_final`, `fetchTenderDocsBrief`) — число карточек для
+  «Прочие документы тендера (N)»; **убраны** две head-выборки счётчиков (`tender_vor_supply_rates`, `tender_audit_log`).
+- **Раскладка прежнего.** 2.1 «ВОР» — прежняя вкладка целиком (с переключателем «Исходный / Материалы / Работы»), «РД» —
+  `TenderVorRdPanel` целиком и `TenderRdCodesTab` под ним; 2.2 «План затрат» — карточка из `cost_plan_*`, «Материалы» —
+  `SupplyPricingPanel` + импорт Excel карточки (после первого открытия остаётся смонтированной скрытой — `keepAlive` экрана;
+  новый необязательный колбэк `onCounts` панели даёт «Все (N)» для счётчика подвкладки); 2.3 — «Прочие документы тендера»
+  (`TenderDocumentsTab`, свёрнуто), при «Завершен» — `TenderFinalDocBlock`, ссылка на сводную КП (только чтение),
+  `TenderProposalsCompare`; 2.4 — участники, разметка без изменений. Блоки прежней шапки «Тендерный пакет», «ВОРы и РД» и «Тендер на
+  материалы» — строки `TenderArchive` (строка — только при данных); у не-ОС сроки ПЗ и ВОР — в «План затрат» и строке «ВОРы и РД».
+- **История.** Значок ⟲ открывает `TenderHistoryDialog`; `loadAuditLog` вызывается при первом открытии, после действий страницы
+  (`refreshHistory`) история перечитывается, только если окно уже открывалось.
+- **Недоступные вкладки** (для будущего экрана подрядчика): элемент `tabs` с `disabled` / `disabledReason` — `aria-disabled`,
+  подсказка, щелчок вызывает `onDisabledSelect`, стрелки и Home/End их пропускают, `parseTabParam` отдаёт `fallback` или первую
+  доступную. У сотрудника `disabled` не передаётся. Проверка без страницы — стенд `/stand/tab-cards` (`tests/tender/ui/tab-cards-stand.jsx`).
+- **Граница для подрядчика.** Кабинет подрядчика (`ContractorCabinet`) не менялся: он не рисует `[role="tablist"]`/`.tender-tabs`
+  (`contractor-cabinet.test.mjs`). Модель принимает `audience`, ветка `'contractor'` не реализована.
+- **Тесты.** `tests/tender/tender-screen-model.test.mjs` (модель, граница импортов), `tests/tender/tender-screen.test.mjs` (стенд,
+  данные `?screen=1` в `tests/tender/ui/seed.js`); вкладки карточки в других файлах переведены на `getByRole('tab')` и `.tsc-*`.

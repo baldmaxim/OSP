@@ -508,10 +508,11 @@ const yieldToPage = () => new Promise((resolve) => {
 // странице для шапки. estimateItems — строки вкладки «ВОР», если они уже есть у карточки. onRatesChange —
 // карточке, чтобы «Сравнение КП» и выгрузка видели новые цены. excelImport — { onImport(estimateName) }:
 // загрузка цен из Excel (есть только в карточке). refreshToken — карточка увеличивает его после своей записи
-// (Excel, удаление). active — вкладка карточки открыта (скрытая не опрашивает сервер).
+// (Excel, удаление). active — вкладка карточки открыта (скрытая не опрашивает сервер). onCounts(N) — карточке: сколько позиций
+// в таблице («Все (N)»), для счётчика подвкладки.
 export default function SupplyPricingPanel({
   ctx: ctxProp = null, tenderId = null, estimateItems: itemsProp = null, onRatesChange, onContext, excelImport = null,
-  refreshToken = 0, variant = 'page', active = true, contractorPrices = false,
+  refreshToken = 0, variant = 'page', active = true, contractorPrices = false, onCounts,
 }) {
   const { canEdit, canView, user, isAdmin, isSuperAdmin } = useRole()
   const canEditRole = canEdit('tenders') || canEdit('tenders_materials')
@@ -1345,6 +1346,10 @@ export default function SupplyPricingPanel({
     }
     return { all: allRows.length, priced, unpriced: allRows.length - priced, changed }
   }, [allRows])
+  // Экрану тендера — число позиций («Все (N)») для счётчика подвкладки «Материалы»; пока таблица грузится, не сообщаем.
+  const onCountsRef = useRef(onCounts)
+  onCountsRef.current = onCounts
+  useEffect(() => { if (!loading && !missing) onCountsRef.current?.(counts.all) }, [counts.all, loading, missing])
   // «Цены подрядчику»: ключи позиций базы у каждой строки (row.key → ключи), пока столбец раскрыт и позиции подрядчика прочитаны.
   const cpItems = cp.open ? cp.items : null
   const cpRowKeys = useMemo(() => {

@@ -41,6 +41,7 @@
 //             /stand/add-user («Администрирование» → «Добавить пользователя»; addUserNoGuest=1 — роли «Гость» нет),
 //             /stand/access-rights («Администрирование» → «Права доступа»: роли, права, просмотр от имени роли),
 //             /stand/file-list&dcStats=1 (список файлов с окном просмотра: переименование; canEdit=0 — без права правки),
+//             /stand/tab-cards (вкладки-карточки экрана тендера с недоступными вкладками и окошко под кнопкой, без страницы),
 //             /rates-registry (реестр расценок, вкладка КП: ручные расценки, «Документ (ВОР)», проверка по файлу;
 //             kpRegistryLegacy=1 — колонок миграции 20261122 ещё нет);
 //             /notifications (уведомления; с asRole=construction_manager&scope=… — вид рукстроя: свои тендеры и заявки;
@@ -105,6 +106,8 @@ const AddUserStand = lazy(() => import('./add-user-stand.jsx'))
 const AdminStand = lazy(() => import('./admin-stand.jsx'))
 const AccessRightsStand = lazy(() => import('./access-rights-stand.jsx'))
 const FileListStand = lazy(() => import('./file-list-stand.jsx'))
+// Общие части экрана тендера без страницы: вкладки-карточки с недоступными вкладками и окошко под кнопкой (tab-cards-stand.jsx).
+const TabCardsStand = lazy(() => import('./tab-cards-stand.jsx'))
 // Боковое меню — так же (Sidebar.css: .nav-item и др. глобальные), с темой (переключатель темы в меню).
 const SidebarStand = lazy(() => import('./sidebar-stand.jsx'))
 // Карточка объекта — так же (ObjectDetailPage.css): переход по ссылке на подтверждающий ДС из «Расчёта ПЗ».
@@ -152,6 +155,7 @@ const routes = (
     <Route path="/admin" element={<Suspense fallback={null}><AdminStand /></Suspense>} />
     <Route path="/stand/access-rights" element={<Suspense fallback={null}><AccessRightsStand /></Suspense>} />
     <Route path="/stand/file-list" element={<Suspense fallback={null}><FileListStand /></Suspense>} />
+    <Route path="/stand/tab-cards" element={<Suspense fallback={null}><TabCardsStand /></Suspense>} />
     <Route path="/public/tenders" element={<PublicTendersPage />} />
     <Route path="/general/counterparties" element={<CounterpartiesPage />} />
     <Route path="/general/objects" element={<Suspense fallback={null}><ObjectsPage /></Suspense>} />

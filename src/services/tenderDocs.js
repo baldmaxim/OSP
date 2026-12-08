@@ -47,6 +47,18 @@ export async function fetchTenderDocs(tenderId) {
   return attachFiles(data || [])
 }
 
+// Лёгкая выборка для экрана тендера — число карточек документов и признак итоговой (без ссылок и файлов): «Прочие документы
+// тендера (N)» во вкладке «Сводные КП». Одна короткая выборка на открытие, перечитывается после правок документов.
+export async function fetchTenderDocsBrief(tenderId) {
+  const { data, error } = await db
+    .from('tender_docs')
+    .select('id, is_final')
+    .eq('tender_id', tenderId)
+    .order('id', { ascending: true })
+  if (error) throw error
+  return data || []
+}
+
 // Итоговая карточка (is_final) с ссылками и файлами, либо null.
 export async function fetchTenderFinalDoc(tenderId) {
   const { data, error } = await db

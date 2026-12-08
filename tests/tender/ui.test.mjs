@@ -49,15 +49,15 @@ describe('Карточка тендера: производительность 
       }))
       try {
         await page.goto(`${stand.url}?items=2500&cps=4&tenders=2&latency=5${rpc ? '' : '&compareRpc=0'}`)
-        await page.getByRole('button', { name: /Сравнение КП/ }).click({ timeout: 120000 })
+        await page.getByRole('tab', { name: /^Сводные КП/ }).click({ timeout: 120000 })
         await page.locator('.proposals-table tbody tr').first().waitFor({ timeout: 60000 })
         totals[rpc] = await page.locator('.proposals-summary-matrix-table tfoot').textContent()
         const first = await requests()
         // 2 500 позиций × 4 подрядчика ≈ 9 600 строк КП — 10 страниц по 1000.
         assert.deepEqual(first, rpc ? { rpc: 1, pages: 0 } : { rpc: 1, pages: 10 })
         // Уход и возврат: КП перечитываются в фоне, функцию без неё уже не спрашивают.
-        await page.locator('.tender-tab', { hasText: 'ВОР' }).first().click()
-        await page.locator('.tender-tab', { hasText: 'Сравнение КП' }).click()
+        await page.getByRole('tab', { name: /^Тендерный пакет/ }).click()
+        await page.getByRole('tab', { name: /^Сводные КП/ }).click()
         await page.locator('.proposals-table tbody tr').first().waitFor()
         await page.waitForFunction((n) => window.__supabaseStats.requests
           .filter((r) => r.table === 'rpc:tender_compare_proposals' || (r.table === 'tender_counterparty_proposals' && r.range)).length > n,
@@ -89,7 +89,7 @@ describe('Карточка тендера: производительность 
       page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
       try {
         await page.goto(`${stand.url}?items=300&cps=3&tenders=2&latency=5`)
-        await page.getByRole('button', { name: /Сравнение КП/ }).click({ timeout: 120000 })
+        await page.getByRole('tab', { name: /^Сводные КП/ }).click({ timeout: 120000 })
         await page.locator('.proposals-subtab').first().waitFor({ timeout: 60000 })
         assert.equal(await page.getByText('ещё не загружено ни одного КП', { exact: false }).count(), 0)
         await page.getByText('Подрядчик 03', { exact: false }).first().waitFor()

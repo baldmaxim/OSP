@@ -156,8 +156,9 @@ describe('Окно завершения тендера', { skip: !launch && 'Н�
 
   const chooseParticipant = (page, name = 'Подрядчик 01') => modal(page).locator('div[style*="cursor: pointer"]', { hasText: name }).click()
   const templateReady = (page) => modal(page).locator('.cas-step[data-state="ready"]').waitFor({ timeout: 20000 })
-  // Вкладка «Документы» есть только в карточке (у реестра свои button.tender-tab). Стенд на MemoryRouter: адрес страницы не меняется.
-  const cardDocsTab = (page) => page.locator('button.tender-tab', { hasText: 'Документы' })
+  // Документы тендера — в карточке: вкладка «Сводные КП», блок «Прочие документы тендера» (свёрнут). Таких вкладок нет у реестра
+  // (там свои button.tender-tab). Стенд на MemoryRouter: адрес страницы не меняется.
+  const cardDocsTab = (page) => page.locator('.tsc-tab', { hasText: 'Сводные КП' })
   const onTenderCard = (page) => cardDocsTab(page).waitFor({ timeout: 10000 })
   const until = async (check, what) => {
     const deadline = Date.now() + 10000
@@ -494,7 +495,7 @@ describe('Окно завершения тендера', { skip: !launch && 'Н�
     }
   })
 
-  it('вкладка «Документы»: отметки шаблона и подписанного; файл в карточке соглашения считается подписанным, в другой — нет', async () => {
+  it('«Прочие документы тендера»: отметки шаблона и подписанного; файл в карточке соглашения считается подписанным, в другой — нет', async () => {
     const { page, errors, close } = await open()
     try {
       await page.evaluate(() => {
@@ -504,6 +505,7 @@ describe('Окно завершения тендера', { skip: !launch && 'Н�
       })
       await onTenderCard(page)
       await cardDocsTab(page).click()
+      await page.locator('.tsc-other > summary').click()
       const row = page.locator('.tender-docs-tab tbody tr', { hasText: 'Понятийное соглашение' })
       await row.waitFor({ timeout: 10000 })
       assert.match(await row.locator('.gd-material-file', { hasText: 'Шаблон.docx' }).innerText(), /шаблон/)
