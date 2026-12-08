@@ -2053,7 +2053,9 @@ if (params.get('screen') === '1') {
   fdb.s3_documents.push(
     doc('doc-pkg-1', 'tender_package', 'Тендерный пакет № 200.pdf'),
     doc('doc-rd-1', 'rd', '2026-200-АР.pdf'), doc('doc-rd-2', 'rd', '2026-200-КЖ.pdf'),
-    doc('doc-vor-1', 'vor_statement', 'ВОР Корпус 1.xlsx'),
+    // Ведомость — в двух версиях одного файла (version_group_id, миграция 20270307): текущая и прежняя, в счётчиках это один файл.
+    { ...doc('doc-vor-0', 'vor_statement', 'ВОР Корпус 1 до правок.xlsx'), created_at: '2026-07-20T09:00:00Z', version_group_id: 'vg-vor-1' },
+    { ...doc('doc-vor-1', 'vor_statement', 'ВОР Корпус 1.xlsx'), version_group_id: 'vg-vor-1' },
   )
   // Документы тендера: «Сводка по тендеру» — без раздела («Прочие»), ТЗ и График — по разделу (tender_docs.section, миграция 20270314),
   // БСМ пустой. screenFinal=1 — у незавершённого tender-1 есть итоговая карточка; у завершённого tender-5 она есть всегда.

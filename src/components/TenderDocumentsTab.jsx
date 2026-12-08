@@ -3,7 +3,7 @@ import { db } from '../api'
 import { useRole } from '../contexts/RoleContext'
 import { uploadFile, deleteDocument } from '../services/s3'
 import { downloadS3File } from './FileDownload'
-import { loadTenderDocs, deleteTenderDoc } from '../services/tenderDocs'
+import { loadTenderDocs, deleteTenderDoc, isMissingSectionColumn } from '../services/tenderDocs'
 import { DOC_SECTIONS } from '../utils/tenderScreenModel'
 import { CONCEPT_SIGNED_CATEGORY, CONCEPT_TEMPLATE_CATEGORY, isConceptCard, isConceptTitle } from '../utils/tenderConceptAgreement'
 import AutoGrowTextarea from './AutoGrowTextarea'
@@ -85,6 +85,10 @@ const TrashIcon = () => (
   <svg {...iconProps}><path d="M3 6h18" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /></svg>
 )
 
+// База не знает раздела (миграция 20270314 не применена или кэш схемы PostgREST ещё старый): запись в раздел невозможна. Без раздела не
+// пишем — иначе карточка тихо ушла бы в «Прочие».
+const SECTION_MISSING_MESSAGE = 'Разделы документов появятся после обновления базы — документ не сохранён.'
+
 const EMPTY_FORM = { title: '', description: '', links: [], newFiles: [], section: '' }
 
 export default function TenderDocumentsTab({
@@ -111,16 +115,18 @@ export default function TenderDocumentsTab({
   const [dragActive, setDragActive] = useState(false)
   const fileInputRef = useRef(null)
 
-  // Карточки своей области (раздел или «Прочие»). Страница уже знает, что столбца нет, — запрос с разделом не делаем.
+  // Карточки своей области (раздел или «Прочие»). Страница уже знает, что столбца нет, — запрос с разделом не делаем. От ответа
+  // страницы зависит только «нет» (false): когда она узнала «есть» (null → true), список заново не читаем.
+  const missingKnown = sectionsSupported === false
   const fetchScoped = useCallback(async () => {
     const hasSection = typeof section === 'string'
-    if (hasSection && sectionsSupported === false) return []
+    if (hasSection && missingKnown) return []
     const { docs, sectionsSupported: supported } = await loadTenderDocs(tenderId, {
-      section: section === null && sectionsSupported === false ? undefined : section,
+      section: section === null && missingKnown ? undefined : section,
     })
     if (supported === false) setSectionsMissing(true)
     return docs
-  }, [tenderId, section, sectionsSupported])
+  }, [tenderId, section, missingKnown])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -218,6 +224,10 @@ export default function TenderDocumentsTab({
       setFormError('Добавьте хотя бы одну ссылку или файл'); return
     }
 
+    // Раздел уже известен как недоступный (ответ базы на запись), а карточку просят положить в раздел — не сохраняем без него.
+    const wantsSection = editing ? form.section !== (editing.section || '') : !!form.section
+    if (sectionsMissing && wantsSection) { setFormError(SECTION_MISSING_MESSAGE); return }
+
     setSaving(true)
     const problems = []
     try {
@@ -286,7 +296,13 @@ export default function TenderDocumentsTab({
       }
       closeModal()
     } catch (err) {
-      setFormError('Не удалось сохранить документ: ' + err.message)
+      if (isMissingSectionColumn(err)) {
+        // 42703 / PGRST204 на записи раздела: запись не прошла целиком (раздел пишется первой операцией), повтора без раздела нет.
+        setSectionsMissing(true)
+        setFormError(SECTION_MISSING_MESSAGE)
+      } else {
+        setFormError('Не удалось сохранить документ: ' + err.message)
+      }
     } finally {
       setSaving(false)
     }

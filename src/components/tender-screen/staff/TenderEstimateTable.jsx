@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef } from 'react'
+import { memo, useId, useMemo, useRef } from 'react'
 import { isWorkItem } from '../../../utils/vorMaterials'
 import {
   VIRTUALIZE_FROM, fmtNum, fmtMoney, sectionKey, docDividerKey, makeLevelOf,
@@ -21,7 +21,10 @@ export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, 
     }
     return m
   }, [estimateItems])
+  const baseId = useId()
   if (!docNames || docNames.length === 0) return null
+  // Идентификаторы плашек: список вкладок «владеет» ими через aria-owns, а значки xlsx лежат рядом с плашками и в список не входят.
+  const tabId = (i) => `${baseId}-doc-${i}` // 0 — «Объединённый», дальше — документы по порядку
   // Значок xlsx рядом с плашкой (не внутри неё): выгружает позиции именно этого ВОР, а не выбранного в таблице.
   const xlsx = (doc, label) => onExport && (
     <button
@@ -35,10 +38,14 @@ export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, 
     </button>
   )
   return (
-    <div className="estimate-doc-tabs" role="tablist" aria-label="Документы ВОР">
-      <div className="tsc-docrow is-parent" role="presentation">
+    <div className="estimate-doc-tabs">
+      {/* Вкладки документов (role="tab") — только они входят в tablist: значки xlsx стоят рядом с плашками, внутри списка кнопок
+          быть не должно (ARIA). Пустой элемент владеет плашками через aria-owns; визуально плашки идут парами «плашка + значок». */}
+      <div className="estimate-doc-tablist" role="tablist" aria-label="Документы ВОР" aria-owns={Array.from({ length: docNames.length + 1 }, (_, i) => tabId(i)).join(' ')} />
+      <div className="tsc-docrow is-parent">
         <button
           type="button"
+          id={tabId(0)}
           role="tab"
           aria-selected={selected === 'all'}
           className={`estimate-doc-tab estimate-doc-tab-parent ${selected === 'all' ? 'active' : ''}`}
@@ -66,9 +73,10 @@ export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, 
           const count = countByDoc.get(name) || 0
           const isLast = i === docNames.length - 1
           return (
-            <div key={name} className="tsc-docrow" role="presentation">
+            <div key={name} className="tsc-docrow">
               <button
                 type="button"
+                id={tabId(i + 1)}
                 role="tab"
                 aria-selected={selected === name}
                 className={`estimate-doc-tab estimate-doc-tab-child ${selected === name ? 'active' : ''} ${isLast ? 'is-last' : ''}`}

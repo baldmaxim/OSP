@@ -12,8 +12,8 @@ import { DOC_SECTIONS } from '../../../utils/tenderScreenModel'
 //   vor — состояние ВОР: items (все позиции), docNames, selectedDoc / onSelectDoc, shown (позиции таблицы), preview (распознанные,
 //     но не сохранённые позиции или null), collapsed / onToggleSection / canCollapse / onCollapseAll / onExpandAll (разделы таблицы),
 //     onExport(doc) — xlsx выбранного ВОР ('all' — «Объединённый»), onClear, fileRef / onFileSelect (импорт Excel), onCancelPreview,
-//     onSave / saving, filesCount / onFilesChange (файлы ВОР);
-//   rd — { onChange } после правки файлов РД;
+//     onSave / saving, filesCount / onFilesChange (файлы ВОР), filesToken — счётчик «файлы изменили снаружи» (окно «Документы (N)»);
+//   rd — { onChange, refreshToken } после правки файлов РД / то же для панели «РД»;
 //   docs — { version, onChange, sectionsSupported } для таблиц ТЗ / График / БСМ.
 // Файлы ВОР («Файлы ВОР ▾») и РД — на общей панели TenderVorRdPanel (part), «Шифр РД» — под файлами РД.
 
@@ -104,7 +104,7 @@ function VorView({ tenderId, canEdit, vor }) {
 
       {filesMounted && (
         <div className="tsc-files" id={filesId} hidden={!filesOpen}>
-          <TenderVorRdPanel tenderId={tenderId} canEdit={canEdit} part="vor" onChange={vor.onFilesChange} />
+          <TenderVorRdPanel tenderId={tenderId} canEdit={canEdit} part="vor" onChange={vor.onFilesChange} refreshToken={vor.filesToken} />
         </div>
       )}
 
@@ -133,7 +133,7 @@ export default function TenderPackageSection({ sub, tenderId, canEdit, vor, rd, 
   if (sub === 'rd') {
     return (
       <>
-        <TenderVorRdPanel tenderId={tenderId} canEdit={canEdit} part="rd" onChange={rd.onChange} />
+        <TenderVorRdPanel tenderId={tenderId} canEdit={canEdit} part="rd" onChange={rd.onChange} refreshToken={rd.refreshToken} />
         <div className="tsc-rd-codes">
           <TenderRdCodesTab tenderId={tenderId} canEdit={canEdit} />
         </div>

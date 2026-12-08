@@ -29,9 +29,11 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
   })
 
   // route — адрес внутри стенда (MemoryRouter: адрес браузера не меняется, поэтому «F5» — это открытие с тем же route).
-  const open = async (query = '', route = '/tenders/tender-1', { width = 1280, height = 900, ready = '.tsc-head', ...ctxOpts } = {}) => {
+  // init — скрипт, который выполняется в странице до загрузки приложения (подмена ответов базы с самого начала).
+  const open = async (query = '', route = '/tenders/tender-1', { width = 1280, height = 900, ready = '.tsc-head', init = null, ...ctxOpts } = {}) => {
     const context = await browser.newContext({ locale: 'ru-RU', timezoneId: 'Europe/Moscow', viewport: { width, height }, ...ctxOpts })
     const page = await context.newPage()
+    if (init) await page.addInitScript(init)
     const errors = []
     const dialogs = []
     page.on('pageerror', (e) => errors.push(e.message))
@@ -495,6 +497,8 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     return { name: download.suggestedFilename(), book: readBook(await download.path()) }
   }
   const TENDER_WORKS = 'Устройство вентилируемого фасада с облицовкой керамогранитом, секции 1–4'
+  // Имена файлов в списках окна: у списка с версиями имя — в .s3-ver-file, у простого — сама ячейка.
+  const FILE_NAMES = '.s3-ver-file, td.s3-doc-name:not(:has(.s3-ver-name))'
 
   it('«ВОР»: счётчики подвкладок; дерево ВОР строкой, у «Объединённого» и у каждого ВОР — значок xlsx; строка инструментов; старого переключателя и «Скачать Excel» нет', async () => {
     const { page, errors, close } = await open()
@@ -517,6 +521,44 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
         assert.equal(await page.locator('.estimate-subtab').filter({ hasText: gone }).count(), 0, `переключателя «${gone}» нет`)
       }
       assert.equal(await page.getByRole('button', { name: 'Исходный ВОР', exact: true }).count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('ARIA дерева ВОР: в списке вкладок только вкладки (role="tab"), значки xlsx лежат рядом с плашками и в него не входят', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.locator('.estimate-table').waitFor()
+      const tree = await page.evaluate(() => {
+        const list = document.querySelector('.estimate-doc-tabs [role="tablist"]')
+        const owned = list.getAttribute('aria-owns').split(' ').map((id) => document.getElementById(id))
+        return {
+          label: list.getAttribute('aria-label'),
+          children: list.children.length,
+          ownedRoles: owned.map((el) => el?.getAttribute('role')),
+          ownedSelected: owned.map((el) => el?.getAttribute('aria-selected')),
+          ownedNames: owned.map((el) => el?.querySelector('.estimate-doc-tab-label')?.textContent),
+          // Значок xlsx — следующий сосед своей плашки и ни у одной плашки/значка нет предка tablist.
+          xlsxAfterTab: owned.map((el) => el?.nextElementSibling?.className),
+          xlsxInList: document.querySelectorAll('[role="tablist"] .tsc-xlsx').length,
+          buttonsInList: list.querySelectorAll('button').length,
+        }
+      })
+      assert.equal(tree.label, 'Документы ВОР')
+      assert.equal(tree.children, 0, 'список вкладок пуст в разметке и владеет плашками через aria-owns')
+      assert.deepEqual(tree.ownedRoles, ['tab', 'tab', 'tab', 'tab'])
+      assert.deepEqual(tree.ownedSelected, ['true', 'false', 'false', 'false'])
+      assert.deepEqual(tree.ownedNames, ['Объединённый ВОР', 'Корпус 1', 'Корпус 2', 'Паркинг'])
+      assert.deepEqual(tree.xlsxAfterTab, ['tsc-xlsx', 'tsc-xlsx', 'tsc-xlsx', 'tsc-xlsx'])
+      assert.equal(tree.xlsxInList, 0)
+      assert.equal(tree.buttonsInList, 0)
+      // Для читалок и тестов вкладки по-прежнему вкладки: выбор переключает документ.
+      assert.equal(await page.getByRole('tablist', { name: 'Документы ВОР' }).count(), 1)
+      await page.getByRole('tab', { name: /^Корпус 2/ }).click()
+      assert.equal(await page.getByRole('tab', { name: /^Корпус 2/ }).getAttribute('aria-selected'), 'true')
+      assert.equal(await page.getByRole('tab', { name: /^Объединённый ВОР/ }).getAttribute('aria-selected'), 'false')
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -766,6 +808,79 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
+  it('прямая ссылка на «ТЗ»: ответ сводки «раздел есть» таблицу не перечитывает; карточки раздела читаются один раз', async () => {
+    // Ответ лёгкой выборки сводки приходит позже таблицы: страница узнаёт «раздел есть» после первой загрузки таблицы.
+    const { page, errors, close } = await open('', '/tenders/tender-1?tab=pkg&sub=tz', {
+      init: () => { window.__fakeHold = ({ table, op, filters }) => (table === 'tender_docs' && op === 'select' && filters.length === 1 ? { delay: 1200 } : {}) },
+    })
+    try {
+      await page.locator('.tender-docs-tab tbody tr').first().waitFor()
+      await page.getByRole('tab', { name: /^Тендерный пакет ВОР 90 поз\. · РД 2 · ТЗ · График$/ }).waitFor({ timeout: 10000 })
+      await settle(page)
+      await page.waitForTimeout(400)
+      const docs = await selects(page, 'tender_docs')
+      assert.equal(docs.length, 2, 'сводка и таблица раздела — по одной выборке, без повторной')
+      assert.deepEqual(docs.map((r) => r.missing || null), [null, null])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  // База отвечает PGRST204 на запись раздела (миграция применена, а кэш схемы PostgREST ещё старый), чтение проходит.
+  const writeRefused = () => {
+    window.__fakeHold = ({ table, op }) => (table === 'tender_docs' && (op === 'insert' || op === 'update')
+      ? { error: { code: 'PGRST204', message: "Could not find the 'section' column of 'tender_docs' in the schema cache" } }
+      : {})
+  }
+  const SECTION_REFUSED = 'Разделы документов появятся после обновления базы — документ не сохранён.'
+
+  it('запись раздела отвечена PGRST204 (кэш схемы старый): понятный текст в форме, карточка не создаётся и не уходит в «Прочие», повтора без раздела нет', async () => {
+    const { page, errors, close } = await open('', '/tenders/tender-1?tab=pkg&sub=bsm', { init: writeRefused })
+    try {
+      await page.getByRole('button', { name: '+ Добавить БСМ' }).click()
+      const form = await fillDocForm(page, 'Бюджет строительных материалов')
+      await form.getByRole('button', { name: 'Сохранить' }).click()
+      await form.getByText(SECTION_REFUSED).waitFor()
+      assert.equal(await form.getByText(/Не удалось сохранить документ/).count(), 0, 'сырой ошибки нет')
+      assert.equal((await fakeRows(page, 'tender_docs')).some((d) => d.title === 'Бюджет строительных материалов'), false, 'карточка не создана')
+      // Раздел признан недоступным: за формой — подсказка, поля «Раздел» нет.
+      await page.locator('.tender-docs-tab > .tsc-empty', { hasText: 'Разделы документов появятся после обновления базы' }).waitFor()
+      assert.equal(await form.getByLabel('Раздел').count(), 0)
+      // Ещё одно нажатие «Сохранить» не кладёт карточку в «Прочие» молча.
+      const writes = async () => (await requests(page, 'tender_docs')).filter((r) => r.op === 'insert').length
+      const before = await writes()
+      await form.getByRole('button', { name: 'Сохранить' }).click()
+      await form.getByText(SECTION_REFUSED).waitFor()
+      assert.equal(await writes(), before, 'повторной записи без раздела не было')
+      assert.equal((await fakeRows(page, 'tender_docs')).some((d) => d.title === 'Бюджет строительных материалов'), false)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('смена раздела при ответе PGRST204: карточка остаётся на месте, форма говорит почему', async () => {
+    const { page, errors, close } = await open('', '/tenders/tender-1?tab=kp', { init: writeRefused })
+    try {
+      const other = page.locator('details.tsc-other')
+      await other.locator('summary').click()
+      const row = other.locator('.tender-docs-tab tbody tr', { hasText: 'Сводка по тендеру' })
+      await row.getByRole('button', { name: 'Редактировать документ' }).click()
+      const form = page.locator('.gd-modal')
+      await form.getByLabel('Раздел').selectOption('tz')
+      await form.getByRole('button', { name: 'Сохранить' }).click()
+      await form.getByText(SECTION_REFUSED).waitFor()
+      assert.equal((await fakeRows(page, 'tender_docs')).find((d) => d.id === 'td-1').section, null, 'раздел не менялся')
+      await form.getByRole('button', { name: 'Отмена' }).click()
+      await form.waitFor({ state: 'detached' })
+      assert.equal(await other.locator('.gd-title-text', { hasText: 'Сводка по тендеру' }).count(), 1, 'карточка на месте')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   it('без столбца раздела (миграция не применена): подвкладки ТЗ / График / БСМ — подсказка без кнопок, «Прочие» — все карточки, сводка без слов, ошибок нет', async () => {
     const { page, errors, close } = await open('screenNoSection=1', '/tenders/tender-1?tab=pkg&sub=tz')
     try {
@@ -837,7 +952,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       await modal.getByText('ВОР Корпус 1.xlsx').waitFor()
       assert.deepEqual(await modal.locator('.s3-doc-title').allInnerTexts(), ['Рабочая документация (РД)', 'Ведомости объёмов работ (ВОР)'], 'по списку на категорию')
       assert.equal(await modal.getByText('Загружены ранее').count(), 0, 'прежних файлов нет — списка нет')
-      assert.deepEqual(await modal.locator('.s3-doc-name').allInnerTexts().then((t) => t.map(text).sort()), ['2026-200-АР.pdf', '2026-200-КЖ.pdf', 'ВОР Корпус 1.xlsx'])
+      assert.deepEqual(await modal.locator(FILE_NAMES).allInnerTexts().then((t) => t.map(text).sort()), ['2026-200-АР.pdf', '2026-200-КЖ.pdf', 'ВОР Корпус 1.xlsx'], 'текущие файлы; прежняя версия ведомости свёрнута')
       // В таком окне только смотрят, скачивают и удаляют: РД грузят в подвкладке (с шифрами), ВОР — в «Файлы ВОР».
       assert.equal(await modal.getByRole('button', { name: /Загрузить/ }).count(), 0)
       assert.ok((await modal.locator('.s3-doc-btn-danger').count()) >= 3, 'удаление — у редактора')
@@ -848,6 +963,76 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.deepEqual(errors, [])
     } finally {
       await close()
+    }
+  })
+
+  it('окно «Документы (N)»: версии ведомости — один файл с отметкой «Версия 2», прежняя под «Все версии»; N архива равно числу файлов окна', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.locator('.tsc-arch-btn').click()
+      const vor = page.locator('.tsc-arch tr[data-archive="vorrd"]')
+      assert.match(await seen(vor), /Документы \(3\)$/, '2 РД + одна ведомость (две версии одного файла)')
+      await vor.getByRole('button', { name: /Документы/ }).click()
+      const modal = page.locator('.s3-doc-modal')
+      await modal.getByText('ВОР Корпус 1.xlsx').waitFor()
+      // Список ведомостей — с версиями: одна строка с отметкой, прежняя версия не показана.
+      const vorList = modal.locator('.s3-doc-list', { has: page.locator('.s3-doc-title', { hasText: 'Ведомости' }) })
+      assert.equal(await vorList.locator('tbody tr').count(), 1)
+      assert.equal(text(await vorList.locator('.s3-ver-chip').innerText()), 'Версия 2')
+      assert.equal(await modal.getByText('ВОР Корпус 1 до правок.xlsx').count(), 0)
+      // N архива — число файлов в окне (версии одного файла считаются один раз).
+      assert.equal(await modal.locator(FILE_NAMES).count(), 3)
+      // Прежняя версия — под подписью версий, как в панели «Файлы ВОР».
+      await vorList.getByRole('button', { name: /Все 2 версии/ }).click()
+      await vorList.getByText('ВОР Корпус 1 до правок.xlsx').waitFor()
+      assert.deepEqual(await vorList.locator('.s3-ver-chip').allInnerTexts().then((t) => t.map(text)), ['Версия 2', 'Версия 1'])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('удаление файла в окне «Документы (N)»: смонтированные панели «Файлы ВОР» и «РД» не остаются со старым списком', async () => {
+    const vorTab = await open()
+    try {
+      await vorTab.page.locator('.estimate-table').waitFor()
+      await vorTab.page.locator('.tsc-files-btn').click()
+      const panel = vorTab.page.locator('.tsc-files')
+      await panel.getByText('ВОР Корпус 1.xlsx').waitFor()
+      // Панель скрыта (но смонтирована), окно удаляет текущую версию ведомости.
+      await vorTab.page.locator('.tsc-files-btn').click()
+      await vorTab.page.locator('.tsc-arch-btn').click()
+      await vorTab.page.locator('.tsc-arch tr[data-archive="vorrd"]').getByRole('button', { name: /Документы/ }).click()
+      const modal = vorTab.page.locator('.s3-doc-modal')
+      await modal.getByText('ВОР Корпус 1.xlsx').waitFor()
+      await modal.locator('tr', { hasText: 'ВОР Корпус 1.xlsx' }).locator('.s3-doc-btn-danger').click()
+      await modal.getByText('ВОР Корпус 1.xlsx').waitFor({ state: 'detached' })
+      await vorTab.page.locator('.s3-doc-modal-close').click()
+      await vorTab.page.locator('.tsc-files-btn').click()
+      await panel.getByText('ВОР Корпус 1 до правок.xlsx').waitFor()
+      assert.equal(await panel.getByText('ВОР Корпус 1.xlsx').count(), 0, 'удалённого файла в панели нет')
+      assert.equal(text(await vorTab.page.locator('.tsc-files-btn').innerText()), 'Файлы ВОР 1')
+      assert.deepEqual(vorTab.errors, [])
+    } finally {
+      await vorTab.close()
+    }
+    const rdTab = await open('', '/tenders/tender-1?tab=pkg&sub=rd')
+    try {
+      await rdTab.page.locator('.tvr-table').getByText('2026-200-АР.pdf').waitFor()
+      await rdTab.page.locator('.tsc-arch-btn').click()
+      await rdTab.page.locator('.tsc-arch tr[data-archive="vorrd"]').getByRole('button', { name: /Документы/ }).click()
+      const modal = rdTab.page.locator('.s3-doc-modal')
+      await modal.getByText('2026-200-АР.pdf').waitFor()
+      await modal.locator('tr', { hasText: '2026-200-АР.pdf' }).locator('.s3-doc-btn-danger').click()
+      await modal.getByText('2026-200-АР.pdf').waitFor({ state: 'detached' })
+      await rdTab.page.locator('.s3-doc-modal-close').click()
+      await rdTab.page.locator('.tvr-table').getByText('2026-200-КЖ.pdf').waitFor()
+      assert.equal(await rdTab.page.locator('.tvr-table').getByText('2026-200-АР.pdf').count(), 0, 'удалённого файла РД в панели нет')
+      await rdTab.page.getByRole('tab', { name: /^Тендерный пакет/ }).waitFor()
+      assert.match(text(await rdTab.page.locator('.tsc-arch tr[data-archive="vorrd"]').innerText()), /Документы \(2\)$/)
+      assert.deepEqual(rdTab.errors, [])
+    } finally {
+      await rdTab.close()
     }
   })
 
@@ -867,7 +1052,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       const modal = page.locator('.s3-doc-modal')
       await modal.getByText('Старый ВОР.xlsx').waitFor()
       assert.deepEqual(await modal.locator('.s3-doc-title').allInnerTexts(), ['Рабочая документация (РД)', 'Ведомости объёмов работ (ВОР)', 'Загружены ранее'])
-      assert.deepEqual(await modal.locator('.s3-doc-name').allInnerTexts().then((t) => t.map(text).sort()), ['2026-200-АР.pdf', '2026-200-КЖ.pdf', 'ВОР Корпус 1.xlsx', 'Старый ВОР.xlsx'])
+      assert.deepEqual(await modal.locator(FILE_NAMES).allInnerTexts().then((t) => t.map(text).sort()), ['2026-200-АР.pdf', '2026-200-КЖ.pdf', 'ВОР Корпус 1.xlsx', 'Старый ВОР.xlsx'])
       assert.equal(await modal.getByRole('button', { name: /Загрузить/ }).count(), 0)
       assert.equal(await modal.locator('.s3-doc-btn-danger').count(), 0, 'без права правки удалять нельзя')
       assert.deepEqual(errors, [])

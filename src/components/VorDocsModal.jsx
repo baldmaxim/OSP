@@ -9,10 +9,11 @@ const VOR_CATEGORIES = new Set(['vor', 'vor_statement', 'rd'])
 // task 393: модалка с документами тендера на общем S3-стеке (owner_type='tender').
 // Категория задаётся пропом `category`: 'vor' — «ВОРы и РД» (393/396),
 // 'tender_package' — «Тендерный пакет» (397). Переиспользует стили из S3DocumentList.css.
-// categories — несколько категорий в одном окне ([{ category, title }], по одному S3DocumentList на категорию): строка архива
+// categories — несколько категорий в одном окне ([{ category, title, versions }], по одному S3DocumentList на категорию): строка архива
 // «ВОРы и РД» экрана тендера (08.12.2026) — списки РД, ВОР и прежних файлов; файлы здесь смотрят, скачивают и (по праву) удаляют,
 // а загружают в подвкладке «РД» (с шифрами) и в блоке «Файлы ВОР» — поэтому загрузки в таком окне нет. Права удаления — как у
-// окна одной категории.
+// окна одной категории. versions у категории — как у панели «ВОРов и РД»: версии файла (ведомости объёмов, миграция 20270307) —
+// один файл с отметкой «Версия N», прежние раскрываются под ним; число «Документы (N)» в архиве считает так же — группами.
 // Клик по подложке и Escape окно НЕ закрывают — закрытие только крестиком, чтобы
 // случайный промах не прерывал загрузку документов.
 export default function VorDocsModal({ tenderId, title = 'Документы ВОР и РД', category = 'vor', categories = null, onClose, onChange }) {
@@ -37,6 +38,7 @@ export default function VorDocsModal({ tenderId, title = 'Документы В�
                 ownerId={tenderId}
                 category={list.category}
                 title={list.title}
+                versions={!!list.versions}
                 canDelete={canDeleteIn(list.category)}
                 {...(categories ? { canEdit: false } : {})}
                 onChange={onChange}

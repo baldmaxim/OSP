@@ -216,6 +216,8 @@ function TenderDetailPage() {
   const [packageDocsModalOpen, setPackageDocsModalOpen] = useState(false)
   // Окно «Документы (N)» строки архива «ВОРы и РД»: списки РД, ВОР и прежних файлов.
   const [vorRdDocsModalOpen, setVorRdDocsModalOpen] = useState(false)
+  // Файлы ВОР и РД изменили в окне «Документы (N)»: растёт — смонтированные панели («Файлы ВОР», «РД») перечитывают список.
+  const [vorRdFilesVersion, setVorRdFilesVersion] = useState(0)
   const [packageDocCount, setPackageDocCount] = useState(0)
 
   const refreshDocCount = async (category, setCount) => {
@@ -1018,6 +1020,11 @@ function TenderDetailPage() {
     XLSX.writeFile(wb, `ВОР_${docLabel}${tenderLabel}.xlsx`)
   }
 
+  // Дереву ВОР нужна стабильная ссылка: handleExportEstimate пересоздаётся на каждый рендер страницы, а memo дерева — нет.
+  const exportEstimateRef = useRef(handleExportEstimate)
+  exportEstimateRef.current = handleExportEstimate
+  const exportEstimateDoc = useCallback((docName) => exportEstimateRef.current(docName), [])
+
   // Даты загрузки КП по каждому участнику. Сначала файлы КП (одним запросом),
   // затем — только для участников без файла — самая свежая строка расценок.
   // Ошибки глушим: подпись «загружено …» вспомогательная и не должна ронять вкладку.
@@ -1555,7 +1562,7 @@ function TenderDetailPage() {
           canCollapse: estimateSectionKeys.length > 0,
           onCollapseAll: collapseAllSections,
           onExpandAll: expandAllSections,
-          onExport: handleExportEstimate,
+          onExport: exportEstimateDoc,
           onClear: handleClearEstimate,
           fileRef: estimateFileRef,
           onFileSelect: handleEstimateFileSelect,
@@ -1564,8 +1571,9 @@ function TenderDetailPage() {
           saving: estimateSaving,
           filesCount: vorRdCounts.vor,
           onFilesChange: refreshVorDocCount,
+          filesToken: vorRdFilesVersion,
         }}
-        rd={{ onChange: refreshVorDocCount }}
+        rd={{ onChange: refreshVorDocCount, refreshToken: vorRdFilesVersion }}
         docs={docsProps}
       />
     ),
@@ -2292,11 +2300,11 @@ function TenderDetailPage() {
         title="Документы ВОР и РД"
         categories={[
           { category: RD_CATEGORY, title: 'Рабочая документация (РД)' },
-          { category: VOR_STATEMENT_CATEGORY, title: 'Ведомости объёмов работ (ВОР)' },
+          { category: VOR_STATEMENT_CATEGORY, title: 'Ведомости объёмов работ (ВОР)', versions: true },
           ...(vorRdCounts.legacy > 0 ? [{ category: LEGACY_VOR_CATEGORY, title: 'Загружены ранее' }] : []),
         ]}
         onClose={() => setVorRdDocsModalOpen(false)}
-        onChange={refreshVorDocCount}
+        onChange={() => { refreshVorDocCount(); setVorRdFilesVersion((v) => v + 1) }}
       />
     )}
 

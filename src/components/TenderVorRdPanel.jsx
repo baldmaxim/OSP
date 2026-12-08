@@ -16,7 +16,7 @@ import './TenderVorRdPanel.css'
 // «ВОРы и РД» тендера — одна панель для карточки тендера и для окна на странице «ВОРы и РД» (VorRdModal).
 // part — какую часть показать: 'rd' — рабочая документация (подвкладка «РД» экрана тендера), 'vor' — файлы ВОР и «Загружены ранее»
 // (раскрывающийся блок «Файлы ВОР» подвкладки «ВОР»), 'all' (по умолчанию) — всё вместе, как в окне «ВОРы и РД».
-// Номеров шагов у разделов нет (08.12.2026).
+// Номеров шагов у разделов нет (08.12.2026). refreshToken — счётчик «файлы изменили снаружи»: рост перечитывает список без перезагрузки панели.
 //
 //   • Рабочая документация — только PDF, при загрузке обязательно указываются
 //      шифры РД. Шифры — общий список тендера (вкладка «Шифр РД», таблица
@@ -57,7 +57,7 @@ function formatDateTime(iso) {
   return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
-export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange, part = 'all' }) {
+export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange, part = 'all', refreshToken = 0 }) {
   const showRd = part !== 'vor'
   const showVor = part !== 'rd'
   const { userProfile } = useRole()
@@ -92,6 +92,15 @@ export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange, 
   }, [tenderId])
 
   useEffect(() => { setLoading(true); reload() }, [reload])
+
+  // Файлы поменяли в другом месте экрана (окно «Документы (N)» архива): родитель растит refreshToken, панель перечитывает список,
+  // не пересоздаваясь и не теряя раскрытого состояния. Первое значение — загрузка выше, повторно не читаем.
+  const seenToken = useRef(refreshToken)
+  useEffect(() => {
+    if (seenToken.current === refreshToken) return
+    seenToken.current = refreshToken
+    reload()
+  }, [refreshToken, reload])
 
   // Шифры не загрузились (сеть/таймаут) — файлы показываем, но загрузку РД и правку
   // шифров закрываем: без списка шифров их не выбрать, а сохранение перезаписало бы
