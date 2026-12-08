@@ -3,6 +3,9 @@
 // Escape) нельзя, пока он не закончится; footer — кнопки действия слева от «Закрыть» (closeLabel — «Отмена» у окон правки).
 import { useEffect, useRef } from 'react'
 
+// Открытые окна по порядку открытия: Escape закрывает только верхнее (редактор договора поверх окна работы).
+const stack = []
+
 export default function GprModal({ title, onClose, children, footer = null, wide = false, className = '', busy = false, closeLabel = 'Закрыть' }) {
   const ref = useRef(null)
   const busyRef = useRef(busy)
@@ -12,11 +15,17 @@ export default function GprModal({ title, onClose, children, footer = null, wide
     ref.current?.focus()
     return () => { if (previous instanceof HTMLElement && document.contains(previous)) previous.focus() }
   }, [])
+  const token = useRef({})
+  useEffect(() => {
+    const mine = token.current
+    stack.push(mine)
+    return () => { stack.splice(stack.indexOf(mine), 1) }
+  }, [])
   useEffect(() => {
     // Поверх окна открыт предпросмотр файла — Escape закрывает только его. Обработчик предпросмотра (document) убирает окно из страницы
     // до того, как событие дойдёт до window, поэтому здесь слушаем на перехвате: предпросмотр ещё на месте.
     const onKey = (e) => {
-      if (e.key !== 'Escape' || document.querySelector('.s3-doc-preview-overlay')) return
+      if (e.key !== 'Escape' || document.querySelector('.s3-doc-preview-overlay') || stack[stack.length - 1] !== token.current) return
       e.stopPropagation()
       if (!busyRef.current) onClose()
     }

@@ -115,3 +115,10 @@ export async function loadContractChoices(objectId) {
   }
   return { contracts, counterparties }
 }
+
+// Файлы самого договора реестра (основание договора подряда может быть файлом этого договора). Нет права на файлы договоров — список пуст.
+export const loadContractFiles = (contractId) => fetchAllRows((from, to) => db.from('s3_documents').select(FILE_ROW_COLUMNS_NO_SHA)
+  .eq('owner_type', 'contract').eq('owner_id', contractId).order('created_at', { ascending: false }).order('id', { ascending: true }).range(from, to))
+
+// Новый файл-основание — файлом этого договора (не документом карточки объекта).
+export const uploadContractFile = ({ contractId, file, onProgress = null }) => uploadFile({ file, ownerType: 'contract', ownerId: contractId, onProgress })

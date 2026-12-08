@@ -15,6 +15,13 @@ export async function findDuplicates({ objectId, file, docs, contractIds = [], c
   return { sha, items: found.map((m) => describeFileUse(m, { docs, contractLabels, ...lookups })) }
 }
 
+// Повторы среди файлов одного договора (основание договора подряда).
+export async function findContractDuplicates({ contractId, file }) {
+  const sha = await fileDigest(file)
+  const found = sameFileRows(await loadSameSizeFiles([{ type: 'contract', ids: [contractId] }], file.size), { sha, name: file.name, size: file.size })
+  return { sha, items: found.map((m) => ({ kind: 'other', where: 'файлах этого договора', file: m.file })) }
+}
+
 // Документ карточки по выбору окна. Выбран существующий — его id. Новый — создаётся один раз (created[slot] запоминает id: повтор после
 // отказа функции графика берёт тот же документ, а не создаёт второй). kind: 'sheets' | 'basis'; choice — состояние GprDocPicker.
 export async function ensureDocument({ objectId, kind, choice, created, slot, onProgress = null }) {

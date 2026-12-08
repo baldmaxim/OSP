@@ -122,6 +122,10 @@ export default function GprWorkspace({ objectId, objectName = '', editing: editi
     onReviseDates: () => setWin({ kind: 'revise' }),
     onChangeSheetSource: () => setWin({ kind: 'sheets' }),
     onDeleteGraph: () => setWin({ kind: 'delete' }),
+    onAddContract: () => setWin({ kind: 'contract' }),
+    onEditContract: (c) => setWin({ kind: 'contract', contractId: c.id }),
+    onDeleteContract: (c) => setWin({ kind: 'contract-delete', contractId: c.id }),
+    onAddStage: (info) => setWin({ kind: 'contract', preset: { row_key: info.row.row_key } }),
   }), [])
   const editing = canEditGpr ? (editingProp || builtIn) : null
 

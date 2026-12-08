@@ -2,10 +2,13 @@
 // (сроки по ДС), 'sheets' (документ листов), 'delete' (удалить график); договоры подряда — 'contract' и 'contract-delete'. После записи окно остаётся
 // на экране с результатом, а вкладка читает данные заново (ctx.reload).
 import { Suspense, lazy } from 'react'
-import { deleteGraph } from '../../services/gpr'
+import { deleteContract, deleteGraph } from '../../services/gpr'
 import GprConfirmDialog from './GprConfirmDialog'
+import GprContractDialog from './GprContractDialog'
 import GprReviseDialog from './GprReviseDialog'
 import GprSheetSourceDialog from './GprSheetSourceDialog'
+import { contractorNameOf } from './gprModel'
+import { contractTitle } from './gprView'
 
 // Окно загрузки тянет разбор файлов (xlsx): грузится при открытии окна, а не вместе с вкладкой.
 const GprUploadDialog = lazy(() => import('./GprUploadDialog'))
@@ -21,6 +24,27 @@ export default function GprEditHost({ win, onClose, ctx }) {
   if (!active) return null
   if (win.kind === 'revise') return <GprReviseDialog objectId={objectId} active={active} rows={rows} onClose={onClose} onWritten={written} />
   if (win.kind === 'sheets') return <GprSheetSourceDialog objectId={objectId} active={active} rows={rows} revisions={revisions} onClose={onClose} onWritten={written} />
+  // Договор ГПР — по id из текущих данных (row_version свежий: окно могло открыться до перечитывания).
+  const gprContract = win.contractId ? (data?.contracts || []).find((c) => c.id === win.contractId) || null : null
+  if (win.kind === 'contract') {
+    if (win.contractId && !gprContract) return null
+    return <GprContractDialog objectId={objectId} rows={rows} contracts={data?.contracts || []} contract={gprContract} preset={win.preset || null} onClose={onClose} onWritten={written} onStale={written} />
+  }
+  if (win.kind === 'contract-delete') {
+    if (!gprContract) return null
+    return (
+      <GprConfirmDialog
+        title="Удалить договор подряда"
+        confirmLabel="Удалить договор"
+        onClose={onClose}
+        onConfirm={() => deleteContract({ id: gprContract.id, expectedVersion: gprContract.row_version })}
+        onDone={() => { onClose(); reload() }}
+      >
+        <p><b>{contractTitle(gprContract)}</b> · {contractorNameOf(gprContract) || 'подрядчик не указан'} будет удалён из графика вместе с этапами ({gprContract.stages.length}).</p>
+        <p className="gpr-muted">Договор в реестре не удаляется.</p>
+      </GprConfirmDialog>
+    )
+  }
   if (win.kind === 'delete') {
     const contracts = data?.contracts?.length || 0
     return (

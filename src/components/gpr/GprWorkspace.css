@@ -270,6 +270,15 @@ button.gpr-stage-name:hover { color: var(--gpr-link); text-decoration: underline
 .gpr-pick-row--edit .gpr-field-label { margin: 0; }
 .gpr-sheet-files { margin-left: 1.5rem; }
 
+/* ── Редактор договора подряда ── */
+.gpr-stage-edit { margin: 0 0 0.5rem; padding: 0; list-style: none; }
+.gpr-stage-edit > li { padding: 0.5rem 0; border-bottom: 1px solid var(--border-color); }
+.gpr-stage-edit > li.has-error { background: color-mix(in srgb, var(--danger-color) 6%, transparent); }
+.gpr-stage-edit .gpr-form-grid { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); }
+.gpr-stage-tools { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.gpr-row-picker { margin-top: 0.375rem; padding: 0.5rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); }
+.gpr-row-picker .gpr-match-list { max-height: 12rem; overflow: auto; }
+
 /* ── Планшет и телефон ── */
 /* Верхняя полоса меню (.mobile-topbar, z-index 1250) действует до 768px: окно выше неё, предпросмотр файла (1260) — выше окна. */
 @media (max-width: 768px) {
@@ -287,4 +296,5 @@ button.gpr-stage-name:hover { color: var(--gpr-link); text-decoration: underline
   .gpr-modal { width: 100%; height: 100vh; height: 100dvh; max-height: 100vh; max-height: 100dvh; border-radius: 0; }
   .gpr-modal--wide { width: 100%; }
   .gpr-dl > div { grid-template-columns: minmax(0, 1fr); gap: 0.125rem; }
+  .gpr-stage-edit .gpr-form-grid { grid-template-columns: minmax(0, 1fr); }
 }

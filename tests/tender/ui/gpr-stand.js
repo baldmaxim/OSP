@@ -118,7 +118,7 @@ const revision = (extra) => ({
 
 const stage = (id, contractId, name, start, end, rowKey, sortNo) => ({ id, object_id: OBJECT, gpr_contract_id: contractId, name, start_date: start, end_date: end, row_key: rowKey, sort_no: sortNo })
 const contract = (id, number, date, name, extra) => ({
-  id, object_id: OBJECT, contract_id: `reg-${id}`, counterparty_id: `cp-${id}`, contract_number: number, contract_date: date, counterparty_name: name,
+  id, object_id: OBJECT, contract_id: `reg-${id}`, counterparty_id: `cpg-${id.slice(-1)}`, contract_number: number, contract_date: date, counterparty_name: name,
   basis_document_id: null, basis_s3_document_id: null, basis_label: null, basis_note: null, row_version: 1, created_by_name: 'Иванова Анна',
   created_at: '2026-12-02T09:00:00Z', updated_by_name: 'Иванова Анна', updated_at: '2026-12-02T09:00:00Z', ...extra,
 })
