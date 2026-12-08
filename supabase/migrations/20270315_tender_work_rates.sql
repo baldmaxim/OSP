@@ -9,7 +9,7 @@
 --    (20261020), но со строгим контрактом: work_price, work_price_exact и work_total ВСЕГДА вычисляются из price_input, input_value и
 --    volume_at_input — total: сумма → точная цена = сумма / объём (сумма × объём даёт введённую сумму; объём нуль или нет — отказ),
 --    unit и import: цена = input_value, сумма = round(цена × объём, 2). Запись одного work_price, work_price не равная вычисленной,
---    и смена способа без нового значения — отказ; правка без изменения ввода ничего не меняет. Позиция (тендер, ВОР, ключи) правкой не
+--    — отказ; смена способа считается от значения в новом смысле; правка без изменения ввода ничего не меняет. Позиция (тендер, ВОР, ключи) правкой не
 --    меняется, написание остаётся первым. row_version растёт при каждом изменении, правка с не текущей версией — 40001.
 --  • tender_work_rate_log — журнал каждой правки цены: было / стало, кто, когда; пишет только триггер (SECURITY DEFINER), прямой
 --    записи нет ни у кого; без внешних ключей — не мешает удалению тендера.
@@ -96,7 +96,8 @@ COMMENT ON COLUMN public.tender_work_rates.row_version IS
 --   • price_input и input_value (больше нуля) обязательны; запись одного work_price (вставка или правка) — отказ work_value: цену
 --     задаёт значение ввода; work_price, отличная от вычисленной, — тоже отказ (устаревшая, равная прежней, — не мешает: upsert
 --     передаёт все поля); work_price_exact и work_total из запроса молча заменяются вычисленными;
---   • смена price_input без нового input_value — отказ work_value; смена только объёма — пересчёт от текущего input_value;
+--   • смена price_input считается от текущего input_value в новом смысле (клиент при смене способа передаёт значение, которое ввёл
+--     пользователь; то же число — законный ввод); смена только объёма — пересчёт от текущего input_value;
 --   • запись, в которой способ, значение, объём и цена не менялись, ничего не меняет (в том числе версию и «кто изменил»);
 --   • правка с row_version, не равным текущему, — 40001 (upsert и PATCH передают прочитанную версию; без неё версия не проверяется);
 --   • позицию (тендер, ВОР, ключ наименования и единицы) правкой не меняют; написание — первое. Ключ сверяется только когда
@@ -106,9 +107,6 @@ CREATE OR REPLACE FUNCTION public.tender_work_rates_compute() RETURNS trigger
   SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_mode boolean;
-  v_value boolean;
-  v_volume boolean;
   v_exact numeric;
   v_total numeric;
   v_price numeric;
@@ -135,19 +133,14 @@ BEGIN
     IF NEW.price_input IS NOT NULL AND NEW.price_input NOT IN ('unit', 'total', 'import') THEN
       RETURN NEW;
     END IF;
-    v_mode := NEW.price_input IS DISTINCT FROM OLD.price_input;
-    v_value := NEW.input_value IS DISTINCT FROM OLD.input_value;
-    v_volume := NEW.volume_at_input IS DISTINCT FROM OLD.volume_at_input;
-    IF NOT (v_mode OR v_value OR v_volume OR NEW.work_price IS DISTINCT FROM OLD.work_price) THEN
+    IF NEW.price_input IS NOT DISTINCT FROM OLD.price_input AND NEW.input_value IS NOT DISTINCT FROM OLD.input_value
+       AND NEW.volume_at_input IS NOT DISTINCT FROM OLD.volume_at_input AND NEW.work_price IS NOT DISTINCT FROM OLD.work_price THEN
       NEW.work_price_exact := OLD.work_price_exact;
       NEW.work_total := OLD.work_total;
       NEW.row_version := OLD.row_version;
       NEW.updated_by := OLD.updated_by;
       NEW.updated_at := OLD.updated_at;
       RETURN NEW;
-    END IF;
-    IF v_mode AND NOT v_value THEN
-      RAISE EXCEPTION 'При смене способа ввода передайте значение' USING ERRCODE = '23514', HINT = 'work_value';
     END IF;
     NEW.row_version := OLD.row_version + 1;
   ELSE
