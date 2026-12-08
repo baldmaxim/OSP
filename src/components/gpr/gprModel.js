@@ -584,7 +584,8 @@ const groupBy = (list, keyFn) => {
 //   pairs        — [{ source_id, row_key, step, similarity }] в порядке строк файла;
 //   counts       — { prevTotal, newTotal, step0, step1, step2, matched, added, removed };
 //   added        — новые строки файла без пары; removed — прежние строки без пары;
-//   step2        — пары ступени 2: [{ source_id, row_key, similarity, prevName, newName, prevCode, stages, needsConfirm }];
+//   step2        — пары ступени 2: [{ source_id, row_key, similarity, prevName, newName, prevCode, stages, needsConfirm, keepsPrevName }];
+//                  keepsPrevName — база сохранит прежнее наименование (MD и HTML, у прежней строки name_clarified), а не newName;
 //   confirm      — пары ступени 2, к прежней строке которых привязаны этапы (требуют подтверждения «было → станет»);
 //   orphans      — прежние строки без пары с этапами: [{ row_key, code, name, pos_no, stages, suggestions }] — выбор пары вручную
 //                  из несопоставленных новых строк (suggestions — строки с тем же кодом) или «Строка пропала»;
@@ -665,9 +666,10 @@ export function matchRevision(prevRows, newRows, opts = {}) {
     const ps = prevGroups.get(key)
     if (!ps) continue
     const avg = (list) => list.reduce((sum, e) => sum + e.nn.length, 0) / list.length
-    jobs.push({ ps, ns, cost: ps.length * ns.length * pairCost(Math.round((avg(ps) + avg(ns)) / 2)) })
+    jobs.push({ key, ps, ns, cost: ps.length * ns.length * pairCost(Math.round((avg(ps) + avg(ns)) / 2)) })
   }
-  jobs.sort((a, b) => a.cost - b.cost)
+  // Порядок не зависит от порядка строк файла: при равной стоимости — по ключу группы («код + числа»).
+  jobs.sort((a, b) => a.cost - b.cost || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
   let spent = 0
   for (const { ps, ns, cost } of jobs) {
     if (cost > STEP2_MAX_GROUP_COST || spent + cost > STEP2_MAX_COST) { step2Skipped += ps.length + ns.length; continue }
@@ -713,7 +715,10 @@ export function matchRevision(prevRows, newRows, opts = {}) {
     const pr = prevByKey.get(p.row_key)
     const nw = newByKey.get(p.source_id)
     const st = stagesOf(p.row_key)
-    return { source_id: p.source_id, row_key: p.row_key, similarity: p.similarity, prevName: pr.name, newName: nw.name, prevCode: pr.code, stages: st, needsConfirm: st.length > 0 }
+    // Для MD и HTML база оставляет прежнее наименование у строки с уточнённым по подписанному листу наименованием
+    // (name_clarified) — окно «было → станет» должно показать это, а не наименование из файла.
+    const keepsPrevName = format !== 'xlsx' && Boolean(pr.name_clarified)
+    return { source_id: p.source_id, row_key: p.row_key, similarity: p.similarity, prevName: pr.name, newName: nw.name, prevCode: pr.code, stages: st, needsConfirm: st.length > 0, keepsPrevName }
   })
   const orphans = removed.filter((r) => stagesOf(r.row_key).length).map((r) => ({
     row_key: r.row_key,

@@ -12,6 +12,7 @@
 //     milestones: [{ no, label, date }], source_lines: { '<строка MD>': 'текст' },
 //     sheets: [{ page, filename, mime, data: Uint8Array }]  — листы подписанного приложения (HTML прототипа),
 //     sheet_numbers: [номера листов строк], sheet_groups: число листов по разрывам (MD),
+//     skipped_lines: [{ line, reason }] — строки таблицы MD, пропущенные с предупреждением (подписи, «Итого», колонтитулы),
 //     passport: {...} | null, file_keys: { source_id: ID строки из файла } | null }.
 // line в ошибках — номер строки MD, строки Excel либо порядковый номер строки в baseline-data; null — ошибка файла целиком.
 // Строка контракта: { source_id, parent_source_id, sort_no, pos_no, code, work_type, name, start, end, sheet, md_line, md_text,
@@ -72,6 +73,7 @@ function newResult(format) {
     sheets: [],
     sheet_numbers: [],
     sheet_groups: 0,
+    skipped_lines: [],
     passport: null,
     file_keys: null,
   }
@@ -345,86 +347,139 @@ function splitMdRow(line) {
   return cells
 }
 
-// Расстояние между строками таблицы в MD (в строках файла) больше этого — таблица графика закончилась. Таблица заканчивается
-// и на чужом заголовке раздела («#…», не «График строительных работ»), если после него нет повторной шапки таблицы графика:
-// на каждом листе шапка повторяется, а таблицы следующих приложений её не имеют.
+// Расстояние между строками графика в MD (в строках файла) больше этого — зона графика закончилась.
 const MD_ZONE_GAP = 40
 
 const POS_RE = /^\d+(?:\.\d+)*\.?$/
+// Дата «ДД.ММ.ГГГГ» в начале ячейки (и несуществующая, вроде 31.02.2026: такая строка — работа с ошибкой даты, а не мусор).
+const DATE_SHAPE_RE = /^\d{1,2}\.\d{1,2}\.\d{4}(?!\d)/
+// Ячейка, где вместо пустого значения стоит прочерк («—», «–», «-»).
+const DASH_RE = /^[—–−-]+$/
+const cleanCell = (c) => { const t = stripMark(c); return DASH_RE.test(t) ? '' : t }
+// Слова шапки таблицы: ячейки продолжения шапки состоят только из них.
+const HEAD_WORD_RE = /^(?:№|№ ?п\/?п|п\/?п|вид(?: работ)?|код|шифр|наименование(?: работ)?|срок(?:и| выполнения)?|дата|начало(?: работ)?|окончание(?: работ)?|с|по|ед\.? ?изм\.?|единица измерения|объ[её]м|этап|раздел|ответственный|примечание)[.:]?$/
+const TOTAL_RE = /^(?:итого|всего)\s*:?$/i
+const TOTAL_PO_RE = /^(?:итого|всего)\s+по(?![\p{L}\p{N}])/iu
 
-// Дата по виду «ДД.ММ.ГГГГ» в начале ячейки (в том числе несуществующая, вроде 31.02.2026: такая строка — строка работы с ошибкой).
-const DATE_SHAPE_RE = /^\d{1,2}\.\d{1,2}\.\d{2,4}/
+const normCell = (c) => stripMark(c).toLowerCase().replace(/ё/g, 'е')
+// Подпись шапки: число ячеек и их нормализованные тексты.
+const headerSig = (cells) => `${cells.length}\u0001${cells.map(normCell).join('\u0001')}`
 
-// Вид строки MD внутри зоны графика (рядом с графиком лежат подписи сторон, колонтитулы листов, примечания — не всё с «|»
-// работа, поэтому ошибкой считается только строка, ПОХОЖАЯ НА РАБОТУ):
-//   'text'      — не строка таблицы (пустая, абзац, метка страницы) либо строка таблицы короче пяти ячеек (подписи, колонтитул);
-//                 разрыв; у строки таблицы есть предупреждение warn с номером строки;
-//   'ignore'    — разделитель, пустая строка таблицы и строка нумерации столбцов «| 1 | 2 | 3 | … |»;
-//   'header'    — шапка: «начал…» и «окончан…» где угодно в строке (включая «Дата начала», «Начало работ»), без № п/п и дат;
-//   'headcont'  — продолжение шапки: пять и больше ячеек, без дат и без № п/п вида 12 или 1.1 (вторая строка двухстрочной шапки);
-//   'candidate' — строка работы: от пяти ячеек и № п/п вида POS_RE, либо дата в одной из двух последних ячеек, либо код работы
-//                 при пустом № п/п (строка без дат — «Требует уточнения»); обязаны разобрать (не удалось — ошибка с номером строки).
-function classifyMdLine(line) {
-  const cells = splitMdRow(line)
-  if (!cells) return { kind: 'text' }
-  const clean = cells.map(stripMark)
-  if (clean.every((c) => c === '' || /^:?-{2,}:?$/.test(c))) return { kind: 'ignore' }
-  const filled = clean.filter((c) => c !== '')
-  if (filled.length >= 4 && filled.every((c) => /^\d+$/.test(c))) return { kind: 'ignore' }
-  const n = clean.length
-  const posLike = clean[0] !== '' && POS_RE.test(clean[0])
-  const dateLike = clean.slice(-2).some((c) => DATE_SHAPE_RE.test(c))
-  const low = clean.join(' ').toLowerCase()
-  if (!posLike && !dateLike && /начал/.test(low) && /окончан/.test(low)) return { kind: 'header' }
-  if (n < 5) return { kind: 'text', warn: `Строка таблицы вне графика пропущена (ячеек: ${n}, нужно не меньше 5)` }
-  // строка без № п/п и без дат, но с кодом работы («| | | 09.04. | | Отделка квартир | | |») — тоже работа («Требует уточнения»)
-  const codeLike = clean[0] === '' && /^[^\s]{1,40}$/.test(clean[2]) && /\d/.test(clean[2])
-  if (posLike || dateLike || codeLike) return { kind: 'candidate' }
-  return { kind: 'headcont' }
+// Шапка таблицы графика (П5): в строке есть «начал» и «окончан», нет дат, первая ячейка не № п/п вида 12 или 1.1.
+function isHeaderLike(cells) {
+  if (cells.length < 3) return false
+  const cl = cells.map(cleanCell)
+  const low = cl.join(' ').toLowerCase()
+  return /начал/.test(low) && /окончан/.test(low) && !cl.some((c) => DATE_SHAPE_RE.test(c)) && !(cl[0] !== '' && POS_RE.test(cl[0]))
 }
 
-// Зона графика после заголовка h: строки работ, их листы, ошибки и предупреждения. Лист меняется на разрыве: между двумя
-// разобранными строками стоит хотя бы одна строка НЕ из таблицы (пустая, метка страницы, заголовок, подпись) либо повторная
-// шапка таблицы; строки, которые не удалось разобрать (они дают ошибку), и разделители лист не начинают — иначе одна плохая
-// строка сдвинула бы листы всех следующих. Строка «Итого / Всего» в график не входит (предупреждение).
-// Результат: { rows, groups (номер листа по порядку у каждой строки), errs, warns }.
+// Строка таблицы внутри зоны графика → её роль. Принципы (проверяются tests/tender/gpr-model.test.mjs):
+//  П1  строка таблицы не пропадает молча: она либо служебная, либо шапка, либо работа (ошибка разбора — тоже след, с номером
+//      строки), либо пропущена с предупреждением и причиной;
+//  П3  от 5 ячеек и непустая ячейка наименования (третья с конца), не шапка — строка работы; без дат это «Требует уточнения»
+//      (разделы без № и кода, коды без цифр, прочерки вместо пустых № и дат);
+//  П4  № п/п вида 12 или 1.1 либо дата ДД.ММ.ГГГГ в любой ячейке при любом числе ячеек — работа: не разобралась (меньше 6 ячеек,
+//      склеенные ячейки) — ошибка с номером строки;
+//  П5  шапка — строка со словами «начал» и «окончан» без дат и № п/п; первая такая строка зоны — шапка зоны, следующие — шапка
+//      только с той же подписью (число и тексты ячеек), иначе это обычная строка («Начало и окончание работ…» — работа);
+//  П6  «Итого / Всего» — только если наименование или первая непустая ячейка целиком «Итого» / «Всего» (с двоеточием или
+//      без) либо начинается с «Итого по» / «Всего по»; проверяется раньше № п/п.
+// Виды: 'service' (разделитель, пустая строка, нумерация столбцов «| 1 | 2 | 3 |» — без следа), 'header' (шапка зоны),
+// 'header-repeat' (повторная шапка с той же подписью), 'cont' (ячейки из слов шапки: продолжение шапки только вплотную к ней),
+// 'work', 'total', 'skip' (с причиной reason). state.firstSig — подпись первой шапки зоны.
+function classifyTableRow(cells, state) {
+  const cl = cells.map(cleanCell)
+  if (cells.map(stripMark).every((c) => c === '' || /^:?-{2,}:?$/.test(c)) || cl.every((c) => c === '')) return { kind: 'service' }
+  const filled = cl.filter((c) => c !== '')
+  if (filled.length >= 4 && filled.every((c) => /^\d+$/.test(c))) return { kind: 'service' }
+  const n = cl.length
+  const nameCell = n >= 5 ? cl[n - 3] : ''
+  if ([filled[0], nameCell].some((c) => c && (TOTAL_RE.test(c) || TOTAL_PO_RE.test(c)))) return { kind: 'total', reason: 'строка «Итого / Всего» не входит в график' }
+  if (isHeaderLike(cells)) {
+    const sig = headerSig(cells)
+    if (!state.firstSig) { state.firstSig = sig; return { kind: 'header' } }
+    if (sig === state.firstSig) return { kind: 'header-repeat' }
+  }
+  if ((cl[0] !== '' && POS_RE.test(cl[0])) || cl.some((c) => DATE_SHAPE_RE.test(c))) return { kind: 'work' }
+  if (n >= 5 && filled.every((c) => HEAD_WORD_RE.test(c.toLowerCase().replace(/ё/g, 'е')))) return { kind: 'cont', named: nameCell !== '' }
+  if (n >= 5 && nameCell !== '') return { kind: 'work' }
+  return {
+    kind: 'skip',
+    reason: n < 5 ? `ячеек: ${n}, для строки работы нужно не меньше 5` : 'нет наименования, № п/п и дат — не похоже на строку работы',
+  }
+}
+
+// Зона графика после заголовка h. Результат: { rows, groups (номер листа по порядку у каждой строки), errs, warns, skipped }.
+// Лист (П2) меняется на разрыве: между двумя разобранными строками стоит строка НЕ из таблицы (пустая, метка страницы, абзац,
+// заголовок) либо повторная шапка с подписью первой шапки зоны. Никакая строка таблицы — разобранная, ошибочная, пропущенная,
+// короткая, «Итого» — лист не начинает: одна плохая строка не сдвигает листы остальных.
+// Зона заканчивается через MD_ZONE_GAP строк после последней строки работы либо на чужом заголовке «#…» (П7), если сразу за ним
+// (через пустые строки и заголовки «График строительных работ») нет шапки с подписью первой шапки зоны. Продолжение шапки
+// (многострочная шапка) признаётся только вплотную к шапке — до или после неё без строк работ между, иначе это обычная строка.
 function scanScheduleZone(lines, h) {
+  const recs = []
+  const state = { firstSig: null }
+  let last = h
+  for (let n = h + 1; n <= lines.length; n += 1) {
+    if (n - last > MD_ZONE_GAP) break
+    const t = lines[n - 1]
+    if (/^\s*#{1,6}\s/.test(t)) {
+      if (!HEADING_RE.test(t.trim())) {
+        let m = n + 1
+        while (m <= lines.length && (lines[m - 1].trim() === '' || HEADING_RE.test(lines[m - 1].trim()))) m += 1
+        const next = m <= lines.length ? splitMdRow(lines[m - 1]) : null
+        if (!state.firstSig || !next || !isHeaderLike(next) || headerSig(next) !== state.firstSig) break
+      }
+      recs.push({ n, kind: 'text' })
+      continue
+    }
+    const cells = splitMdRow(t)
+    if (!cells) { recs.push({ n, kind: 'text' }); continue }
+    const c = classifyTableRow(cells, state)
+    recs.push({ n, ...c })
+    if (c.kind === 'work' || c.kind === 'total') last = n
+  }
+
+  // Продолжение шапки — вплотную к шапке: идя от строки к шапке, можно проходить служебные и не табличные строки и другие
+  // продолжения, но не строки работы.
+  const isHead = (r) => r.kind === 'header' || r.kind === 'header-repeat'
+  const passable = new Set(['service', 'text', 'cont'])
+  recs.forEach((r, i) => {
+    if (r.kind !== 'cont') return
+    const reach = (step) => {
+      for (let j = i + step; j >= 0 && j < recs.length; j += step) {
+        if (isHead(recs[j])) return true
+        if (!passable.has(recs[j].kind)) return false
+      }
+      return false
+    }
+    r.adjacent = reach(-1) || reach(1)
+  })
+
   const rows = []
   const groups = []
   const errs = []
   const warns = []
-  let last = h
-  let foreign = false // после чужого заголовка строки принимаются, только если до них снова встретилась шапка таблицы графика
-  let broken = false // со времени последней разобранной строки встретился разрыв
+  const skipped = []
+  const skip = (n, reason) => { skipped.push({ line: n, reason }); warns.push({ line: n, message: `Строка таблицы пропущена: ${reason}` }) }
+  let broken = false
   let group = 0
-  for (let n = h + 1; n <= lines.length; n += 1) {
-    if (n - last > MD_ZONE_GAP) break
-    const t = lines[n - 1]
-    if (/^\s*#{1,6}\s/.test(t)) { foreign = !HEADING_RE.test(t.trim()); broken = true; continue }
-    const { kind, warn } = classifyMdLine(t)
-    if (kind === 'text') {
-      broken = true
-      if (warn) warns.push({ line: n, message: warn })
-      continue
+  for (const r of recs) {
+    if (r.kind === 'text' || r.kind === 'header-repeat' || r.kind === 'header') { broken = true; continue }
+    if (r.kind === 'service') continue
+    if (r.kind === 'total' || r.kind === 'skip') { skip(r.n, r.reason); continue }
+    if (r.kind === 'cont') {
+      if (r.adjacent) continue
+      if (!r.named) { skip(r.n, 'похоже на продолжение шапки, но шапки рядом нет'); continue }
     }
-    if (kind === 'header') { foreign = false; broken = true; continue }
-    if (kind === 'headcont') { broken = true; continue }
-    if (kind === 'ignore') continue
-    if (foreign) break
-    last = n
-    const row = parseMdRow(t, n, errs)
+    const row = parseMdRow(lines[r.n - 1], r.n, errs)
     if (!row) continue
-    if (/^(?:итого|всего)(?![\p{L}\p{N}])/iu.test(row.name)) {
-      warns.push({ line: n, message: 'Строка «Итого» не входит в график и пропущена' })
-      broken = true
-      continue
-    }
     if (rows.length && broken) group += 1
     rows.push(row)
     groups.push(group)
     broken = false
   }
-  return { rows, groups, errs, warns }
+  return { rows, groups, errs, warns, skipped }
 }
 
 // Родитель строки — ближайшая строка выше, чей код является началом кода строки ПО ЧАСТЯМ: за совпавшим началом в коде
@@ -493,6 +548,7 @@ export function parseGprMarkdown(text, { firstSheet = null } = {}) {
   const { rows, groups } = chosen || { rows: [], groups: [], errs: [], warns: [] }
   res.errors.push(...(chosen || { errs: [] }).errs)
   res.warnings.push(...(chosen || { warns: [] }).warns)
+  res.skipped_lines = (chosen || { skipped: [] }).skipped
   if (!rows.length) {
     if (!chosen) addError(res, heading, 'После заголовка «График строительных работ» нет строк таблицы')
     return finish(res)
@@ -519,26 +575,26 @@ export function parseGprMarkdown(text, { firstSheet = null } = {}) {
 
 // Строка работы в таблице графика → строка контракта. Не удалось разобрать (число ячеек, № п/п) — null и ошибка в errs с номером
 // строки MD; ошибка даты оставляет строку (дата null) и тоже даёт ошибку. Наименование и две даты — последние три ячейки;
-// № п/п, вид работ и код — первые три.
+// № п/п, вид работ и код — первые три. Прочерк вместо значения («—») — пустое значение.
 function parseMdRow(line, lineNo, errs) {
   const fail = (message) => { errs.push({ line: lineNo, message }); return null }
   const cells = splitMdRow(line)
   if (cells.length < 6 || cells.length > 12) {
     return fail(`Строка таблицы не разобрана: ожидается от 6 до 12 ячеек («№ п/п», вид работ, код, наименование, начало, окончание), найдено ${cells.length}`)
   }
-  const pos = stripMark(cells[0])
+  const pos = cleanCell(cells[0])
   if (pos !== '' && !POS_RE.test(pos)) return fail(`Строка таблицы не разобрана: № п/п «${pos}» должен быть числом вида 12 или 1.1`)
   const n = cells.length
-  const startText = stripMark(cells[n - 2])
-  const endText = stripMark(cells[n - 1])
+  const startText = cleanCell(cells[n - 2])
+  const endText = cleanCell(cells[n - 1])
   const row = {
     source_id: `a3-${lineNo}`,
     parent_source_id: null,
     sort_no: 0,
     pos_no: pos,
-    code: stripMark(cells[2]),
-    work_type: stripMark(cells[1]),
-    name: stripMark(cells[n - 3]),
+    code: cleanCell(cells[2]),
+    work_type: cleanCell(cells[1]),
+    name: cleanCell(cells[n - 3]),
     start: null,
     end: null,
     sheet: null,
