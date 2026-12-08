@@ -70,7 +70,7 @@ COMMENT ON COLUMN public.tender_work_rates.work_price_exact IS
   'Цена без округления: сумма / объём при вводе суммы (сумма × объём даёт введённую сумму), введённая цена при вводе цены';
 COMMENT ON COLUMN public.tender_work_rates.work_total IS 'Сумма по позиции: введённая или цена × объём (пусто, если объёма нет)';
 COMMENT ON COLUMN public.tender_work_rates.row_version IS
-  'Растёт при каждом изменении. Правка (в том числе upsert) с row_version, не равным текущему, — отказ 40001; без row_version версия не проверяется';
+  'Растёт при каждом изменении. Правка (в том числе upsert) с row_version, не равным текущему, — отказ 40001; новая позиция — row_version NULL (если позиция уже есть — 40001)';
 
 -- ── 3. Расчёт, версия строки и неизменность ключа ──────────────────────────────────────────────────
 -- Контракт записи: вычисляемые поля ВСЕГДА = f(price_input, input_value, volume_at_input); триггер не угадывает намерение по тому,
@@ -78,12 +78,15 @@ COMMENT ON COLUMN public.tender_work_rates.row_version IS
 --   • total: сумма = round(input_value, 2), точная цена = сумма / объём (объём больше нуля, иначе work_volume), цена = round(точная, 2);
 --   • unit и import: точная цена = input_value, цена = round(input_value, 2), сумма = round(точная × объём, 2) при объёме больше нуля;
 --   • price_input и input_value (больше нуля) обязательны; запись одного work_price (вставка или правка) — отказ work_value: цену
---     задаёт значение ввода; work_price, отличная от вычисленной, — тоже отказ (устаревшая, равная прежней, — не мешает: upsert
---     передаёт все поля); work_price_exact и work_total из запроса молча заменяются вычисленными;
+--     задаёт значение ввода; work_price, отличная от вычисленной, — тоже отказ (устаревшая, равная сохранённой цене строки, — не
+--     мешает: upsert передаёт все поля); work_price_exact и work_total из запроса молча заменяются вычисленными;
 --   • смена price_input считается от текущего input_value в новом смысле (клиент при смене способа передаёт значение, которое ввёл
 --     пользователь; то же число — законный ввод); смена только объёма — пересчёт от текущего input_value;
 --   • запись, в которой способ, значение, объём и цена не менялись, ничего не меняет (в том числе версию и «кто изменил»);
 --   • правка с row_version, не равным текущему, — 40001 (upsert и PATCH передают прочитанную версию; без неё версия не проверяется);
+--     вставка с row_version NULL (или меньше 1) — «новая позиция»: если позиция с этим ключом уже есть (её создал другой) — 40001;
+--     вставка существующей позиции с work_price, не равной вычисленной: равная сохранённой (устаревшая) не мешает, иначе — отказ
+--     work_value, а версия тела больше 1 и не текущая — 40001 раньше этого отказа (версию 1 нельзя отличить от DEFAULT 1);
 --   • позицию (тендер, ВОР, ключ наименования и единицы) правкой не меняют; написание — первое. Ключ сверяется только когда
 --     написание изменено, по текущей функции нормализации (а не по сохранённому ключу).
 CREATE OR REPLACE FUNCTION public.tender_work_rates_compute() RETURNS trigger
@@ -95,6 +98,9 @@ DECLARE
   v_total numeric;
   v_price numeric;
   v_stale boolean;
+  v_found boolean := false;
+  v_exist_version integer;
+  v_exist_price numeric;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF NEW.row_version IS DISTINCT FROM OLD.row_version THEN
@@ -128,7 +134,16 @@ BEGIN
     END IF;
     NEW.row_version := OLD.row_version + 1;
   ELSE
-    NEW.row_version := CASE WHEN NEW.row_version IS NULL OR NEW.row_version < 1 THEN 1 ELSE NEW.row_version END;
+    SELECT r.row_version, r.work_price INTO v_exist_version, v_exist_price FROM public.tender_work_rates r
+     WHERE r.tender_id = NEW.tender_id AND r.estimate_name = NEW.estimate_name
+       AND r.work_key = public.supply_norm_name(NEW.work_name) AND r.unit_key = public.kp_norm_unit(NEW.unit);
+    v_found := FOUND;
+    IF NEW.row_version IS NULL OR NEW.row_version < 1 THEN
+      IF v_found THEN
+        RAISE EXCEPTION 'Позицию уже создал другой сотрудник — обновите данные' USING ERRCODE = '40001', HINT = 'row_version';
+      END IF;
+      NEW.row_version := 1;
+    END IF;
   END IF;
   NEW.updated_by := auth.uid();
   NEW.updated_at := now();
@@ -160,10 +175,13 @@ BEGIN
   IF NEW.work_price IS NOT NULL AND NEW.work_price IS DISTINCT FROM v_price THEN
     IF TG_OP = 'UPDATE' THEN
       v_stale := NEW.work_price IS NOT DISTINCT FROM OLD.work_price;
+    ELSIF v_found THEN
+      IF NEW.row_version > 1 AND NEW.row_version IS DISTINCT FROM v_exist_version THEN
+        RAISE EXCEPTION 'Строку изменили — обновите данные' USING ERRCODE = '40001', HINT = 'row_version';
+      END IF;
+      v_stale := v_exist_price = NEW.work_price;
     ELSE
-      v_stale := EXISTS (SELECT 1 FROM public.tender_work_rates r
-                         WHERE r.tender_id = NEW.tender_id AND r.estimate_name = NEW.estimate_name
-                           AND r.work_key = public.supply_norm_name(NEW.work_name) AND r.unit_key = public.kp_norm_unit(NEW.unit));
+      v_stale := false;
     END IF;
     IF NOT v_stale THEN
       RAISE EXCEPTION 'Цену задаёт значение ввода (input_value) и способ ввода (price_input)' USING ERRCODE = '23514', HINT = 'work_value';
@@ -277,12 +295,12 @@ COMMENT ON TABLE public.tender_work_position_notes IS
   'Комментарий и документ позиции работ тендера (экран тендера, «План затрат» → «Работы»): основной тендер, ключ наименования и ключ единицы';
 COMMENT ON COLUMN public.tender_work_position_notes.url IS 'Адрес http(s) или сетевой путь \\сервер\папка';
 COMMENT ON COLUMN public.tender_work_position_notes.row_version IS
-  'Растёт при каждом изменении. Правка (в том числе upsert) с row_version, не равным текущему, — отказ 40001; без row_version версия не проверяется';
+  'Растёт при каждом изменении. Правка (в том числе upsert) с row_version, не равным текущему, — отказ 40001; новая позиция — row_version NULL (если позиция уже есть — 40001)';
 COMMENT ON COLUMN public.tender_work_position_notes.s3_document_id IS 'Файл позиции (s3_documents, категория work_doc); файл удалили — поле обнуляется';
 
 -- Позиция (тендер и ключ наименования и единицы) не меняется, написание — первое (ключ сверяется только когда написание изменено, по
--- текущей функции нормализации); правка с row_version, не равным текущему, — 40001; правка без изменения комментария, адреса и файла
--- версию и «кто изменил» не трогает.
+-- текущей функции нормализации); правка с row_version, не равным текущему, — 40001; вставка с row_version NULL (новая позиция), когда
+-- позиция уже есть, — 40001; правка без изменения комментария, адреса и файла версию и «кто изменил» не трогает.
 CREATE OR REPLACE FUNCTION public.tender_work_position_notes_touch() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = public, pg_temp
@@ -317,7 +335,14 @@ BEGIN
     END IF;
     NEW.row_version := OLD.row_version + 1;
   ELSE
-    NEW.row_version := CASE WHEN NEW.row_version IS NULL OR NEW.row_version < 1 THEN 1 ELSE NEW.row_version END;
+    IF NEW.row_version IS NULL OR NEW.row_version < 1 THEN
+      IF EXISTS (SELECT 1 FROM public.tender_work_position_notes n
+                 WHERE n.tender_id = NEW.tender_id AND n.work_key = public.supply_norm_name(NEW.work_name)
+                   AND n.unit_key = public.kp_norm_unit(NEW.unit)) THEN
+        RAISE EXCEPTION 'Позицию уже создал другой сотрудник — обновите данные' USING ERRCODE = '40001', HINT = 'row_version';
+      END IF;
+      NEW.row_version := 1;
+    END IF;
   END IF;
   NEW.updated_by := auth.uid();
   NEW.updated_at := now();

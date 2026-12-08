@@ -465,6 +465,58 @@ function scenarios(ctx) {
     })
   })
 
+  describe('upsert существующей позиции и одновременное создание', () => {
+    it('upsert существующей позиции: цена, не равная ни вычисленной, ни сохранённой, — 23514; не текущая версия (больше 1) при такой цене — 40001; цена, равная сохранённой, не мешает', () => {
+      const fail = (text) => runVerbose(ctx().port(), text)
+      const r = tender(editor, { name: 'Upsert чужой цены', input: 'unit', value: 80, volume: 2 })
+      upd(editor, r.id, 'input_value = 90')
+      upd(editor, r.id, 'input_value = 100')
+      assert.deepEqual([rateBy(`id = '${r.id}'`).price, rateBy(`id = '${r.id}'`).ver], ['100.00', 3])
+      const upsert = ({ price, version }, run = (text) => ctx().as(U.tender, text)) => run(`insert into public.tender_work_rates
+          (tender_id, estimate_name, work_name, unit, price_input, input_value, volume_at_input, work_price, row_version)
+        values ('${T1}', 'Основная смета', 'Upsert чужой цены', 'м2', 'unit', 110, 2, ${price}, ${version})
+        on conflict (tender_id, estimate_name, work_key, unit_key) do update set price_input = excluded.price_input, input_value = excluded.input_value,
+          volume_at_input = excluded.volume_at_input, work_price = excluded.work_price, row_version = excluded.row_version`)
+      // Цена 999 не равна ни вычисленной (110), ни сохранённой (100): как у PATCH — 23514.
+      const wrong = upsert({ price: 999, version: 3 }, fail)
+      assert.deepEqual([wrong.ok, wrong.code, wrong.hint], [false, '23514', 'work_value'])
+      assert.match(wrong.message, /Цену задаёт значение ввода/)
+      // Версия тела 2 (больше 1) не равна текущей 3 — 40001 раньше отказа по цене; версия 1 неотличима от DEFAULT и до обновления не проверяется.
+      const stale = upsert({ price: 999, version: 2 }, fail)
+      assert.deepEqual([stale.ok, stale.code, stale.hint, stale.message], [false, '40001', 'row_version', 'Строку изменили — обновите данные'])
+      assert.equal(upsert({ price: 999, version: 1 }, fail).code, '23514')
+      assert.deepEqual([rateBy(`id = '${r.id}'`).price, rateBy(`id = '${r.id}'`).ver], ['100.00', 3], 'отказы ничего не изменили')
+      // Устаревшая, но равная сохранённой цена и текущая версия — новая цена по значению.
+      upsert({ price: 100, version: 3 })
+      assert.deepEqual([rateBy(`id = '${r.id}'`).price, rateBy(`id = '${r.id}'`).total, rateBy(`id = '${r.id}'`).ver], ['110.00', '220.00', 4])
+      // Цена, равная вычисленной, но версия не текущая: проверка версии на обновлении.
+      assert.equal(upsert({ price: 110, version: 3 }, fail).code, '40001')
+    })
+
+    it('одновременное создание: новая позиция — row_version null; если её уже создал другой, upsert с null — 40001 и цена не меняется; создание новой позиции с null проходит', () => {
+      const fail = (text) => runVerbose(ctx().port(), text)
+      const create = (name, value, run = editor) => run(`insert into public.tender_work_rates
+          (tender_id, estimate_name, work_name, unit, price_input, input_value, volume_at_input, row_version)
+        values ('${T1}', 'Основная смета', ${lit(name)}, 'м2', 'unit', ${value}, 2, null)
+        on conflict (tender_id, estimate_name, work_key, unit_key) do update set price_input = excluded.price_input,
+          input_value = excluded.input_value, volume_at_input = excluded.volume_at_input, row_version = excluded.row_version`)
+      create('Гонка создания', 50)
+      const first = rateBy(`work_name = 'Гонка создания'`)
+      assert.deepEqual([first.price, first.ver, first.by], ['50.00', 1, U.tender])
+      for (const name of ['Гонка создания', 'ГОНКА  создания']) {
+        const second = create(name, 70, fail)
+        assert.deepEqual([second.ok, second.code, second.hint, second.message], [false, '40001', 'row_version', 'Позицию уже создал другой сотрудник — обновите данные'], name)
+      }
+      assert.deepEqual(rateBy(`work_name = 'Гонка создания'`), first, 'цена и версия не изменились')
+      create('Гонка создания 2', 10)
+      assert.deepEqual([rateBy(`work_name = 'Гонка создания 2'`).price, rateBy(`work_name = 'Гонка создания 2'`).ver], ['10.00', 1])
+      // Другая единица — другая позиция: тоже новая.
+      ctx().as(U.tender, `insert into public.tender_work_rates (tender_id, estimate_name, work_name, unit, price_input, input_value, row_version)
+        values ('${T1}', 'Основная смета', 'Гонка создания', 'шт', 'unit', 5, null)`)
+      assert.equal(count('tender_work_rates', `work_name = 'Гонка создания' and tender_id = '${T1}'`), '2')
+    })
+  })
+
   describe('ключ позиции и журнал', () => {
     it('«Монтаж  откосов» = «монтаж откосов», «м2» = «м²»: одна цена на позицию ВОР; другая единица, ВОР или тендер — другая позиция', () => {
       const a = rateBy(`id = '${S.a}'`)
@@ -736,6 +788,23 @@ function scenarios(ctx) {
       // Без row_version в теле (PATCH по id или upsert без версии) блокировка не действует.
       put('Блокировка заметки', 'шт', { comment: 'Пятая' })
       assert.deepEqual([noteBy(`id = '${n.id}'`).comment, noteBy(`id = '${n.id}'`).ver], ['Пятая', 4])
+    })
+
+    it('одновременное создание заметки: upsert новой позиции (row_version null), когда её уже создал другой, — 40001 и комментарий не меняется; новая позиция проходит', () => {
+      const fail = (text) => runVerbose(ctx().port(), text)
+      const create = (name, comment, run = editor) => run(`insert into public.tender_work_position_notes (tender_id, work_name, unit, comment, row_version)
+          values ('${T1}', ${lit(name)}, 'шт', ${lit(comment)}, null)
+        on conflict (tender_id, work_key, unit_key) do update set comment = excluded.comment, row_version = excluded.row_version`)
+      create('Гонка заметки', 'Первая')
+      const first = noteBy(`work_name = 'Гонка заметки'`)
+      assert.deepEqual([first.comment, first.ver], ['Первая', 1])
+      for (const name of ['Гонка заметки', 'ГОНКА  заметки']) {
+        const e = create(name, 'Вторая', fail)
+        assert.deepEqual([e.ok, e.code, e.hint, e.message], [false, '40001', 'row_version', 'Позицию уже создал другой сотрудник — обновите данные'], name)
+      }
+      assert.deepEqual(noteBy(`work_name = 'Гонка заметки'`), first)
+      create('Гонка заметки 2', 'Новая')
+      assert.deepEqual([noteBy(`work_name = 'Гонка заметки 2'`).comment, noteBy(`work_name = 'Гонка заметки 2'`).ver], ['Новая', 1])
     })
 
     it('комментарий до 2000 знаков; длиннее — отказ; пустой и из пробелов хранится как пусто', () => {
