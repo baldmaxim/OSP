@@ -30,6 +30,31 @@ export const GPR_FILTERS = [
 // Предел строк в одной загрузке (тот же предел проверяет gpr_import).
 export const GPR_MAX_ROWS = 5000
 
+// Пределы полей загрузки — те же, что проверяет gpr_import (migration/yandex/20270313_object_gpr.sql: gpr_norm_row, gpr_norm_rows,
+// gpr_norm_source). Длины — в символах после обрезки пробелов. Разбор файлов (gprImport.js) отклоняет превышение с номером
+// строки файла раньше базы; интерфейс берёт пределы отсюда, а не держит свои числа.
+export const GPR_LIMITS = {
+  sourceId: 100, // source_id и parent_source_id; без пробелов
+  name: 1000,
+  code: 100,
+  posNo: 50,
+  workType: 300,
+  mdText: 4000,
+  sheet: 100000, // лист: целое от 1
+  mdLine: 100000000, // строка MD: целое от 1
+  sortNo: 1000000,
+  depth: 50, // уровней вложенности
+  dateMin: '2000-01-01',
+  dateMax: '2100-12-31',
+  milestones: 50, // контрольных сроков
+  milestoneNo: 20,
+  milestoneLabel: 1000,
+  sourceLines: 300, // строк договора-основания
+  sourceLineKey: 20,
+  sourceLineText: 4000,
+  contractNo: 100,
+}
+
 // ———— Даты ————
 
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/
@@ -488,6 +513,48 @@ export function similarity(a, b) {
 
 export const SIMILARITY_MIN = 0.9
 
+// Предел числа пар «строка файла × прежняя строка» в одной группе ступени 2 (2000 × 2000).
+export const STEP2_MAX_PAIRS = 4000000
+
+// Расстояние правки с порогом k (полоса шириной 2k+1, выход, как только вся строка таблицы дороже k): точное расстояние,
+// если оно не больше k, иначе k + 1. Рабочие строки переиспользуются между вызовами.
+let rowA = new Int32Array(512)
+let rowB = new Int32Array(512)
+function boundedEdits(a, b, k) {
+  const n = a.length
+  const m = b.length
+  if (Math.abs(n - m) > k) return k + 1
+  if (m + 2 > rowA.length) { rowA = new Int32Array(m + 66); rowB = new Int32Array(m + 66) }
+  const inf = k + 1
+  let prev = rowA
+  let cur = rowB
+  for (let j = 0; j <= k && j <= m; j += 1) prev[j] = j
+  if (k + 1 <= m) prev[k + 1] = inf
+  for (let i = 1; i <= n; i += 1) {
+    const lo = Math.max(1, i - k)
+    const hi = Math.min(m, i + k)
+    cur[lo - 1] = lo === 1 ? Math.min(i, inf) : inf
+    let rowMin = cur[lo - 1]
+    const ai = a.charCodeAt(i - 1)
+    for (let j = lo; j <= hi; j += 1) {
+      let v = prev[j - 1] + (ai === b.charCodeAt(j - 1) ? 0 : 1)
+      const up = prev[j] + 1
+      if (up < v) v = up
+      const left = cur[j - 1] + 1
+      if (left < v) v = left
+      if (v > inf) v = inf
+      cur[j] = v
+      if (v < rowMin) rowMin = v
+    }
+    if (hi < m) cur[hi + 1] = inf
+    if (rowMin > k) return inf
+    const t = prev
+    prev = cur
+    cur = t
+  }
+  return prev[m] > k ? inf : prev[m]
+}
+
 const groupBy = (list, keyFn) => {
   const m = new Map()
   for (const x of list) {
@@ -514,12 +581,24 @@ const groupBy = (list, keyFn) => {
 //   confirm      — пары ступени 2, к прежней строке которых привязаны этапы (требуют подтверждения «было → станет»);
 //   orphans      — прежние строки без пары с этапами: [{ row_key, code, name, pos_no, stages, suggestions }] — выбор пары вручную
 //                  из несопоставленных новых строк (suggestions — строки с тем же кодом) или «Строка пропала»;
-//   passportStatus — 'none' | 'ok' | 'mismatch', passportProblems — что не совпало: 'объект' | 'редакция' | 'отпечаток'.
+//   passportStatus — 'none' | 'ok' | 'mismatch', passportProblems — что не совпало: 'объект' | 'редакция' | 'отпечаток';
+//   step2Skipped — число строк в группах, слишком больших для ступени 2 (они остались в added и removed).
 export function matchRevision(prevRows, newRows, opts = {}) {
   const { stages = [], format = null, fileKeys = null, passport = null, objectId = null, activeRevisionId = null, activeFingerprint = null } = opts
   const prev = (prevRows || []).filter((r) => r.row_key != null)
   const next = (newRows || []).filter((r) => r.source_id != null)
   const prevByKey = new Map(prev.map((r) => [r.row_key, r]))
+  // Нормализация — один раз на строку (регулярные выражения с Unicode дорогие, а строк до 5000 с каждой стороны).
+  const norm = new Map()
+  const normOf = (r) => {
+    let v = norm.get(r)
+    if (!v) {
+      const nn = normalizeName(r.name)
+      v = { code: normalizeCode(r.code), nn, nums: nn.match(/\d+/g) || [] }
+      norm.set(r, v)
+    }
+    return v
+  }
   const stagesByKey = groupBy(stages.filter((s) => s.row_key != null), (s) => s.row_key)
   const usedPrev = new Set()
   const usedNew = new Set()
@@ -540,14 +619,21 @@ export function matchRevision(prevRows, newRows, opts = {}) {
     passportStatus = passportProblems.length ? 'mismatch' : 'ok'
   }
   if (passportStatus === 'ok' && fileKeys) {
+    // Пара должна быть единственной с обеих сторон: ключ, на который указывают две строки файла, не берёт ни одна из них.
+    const uses = new Map()
     for (const n of next) {
-      const p = prevByKey.get(fileKeys[n.source_id])
+      const k = fileKeys[n.source_id]
+      if (k != null) uses.set(k, (uses.get(k) || 0) + 1)
+    }
+    for (const n of next) {
+      const k = fileKeys[n.source_id]
+      const p = k != null && uses.get(k) === 1 ? prevByKey.get(k) : null
       if (p && !usedPrev.has(p.row_key)) link(n, p, 0, 1)
     }
   }
 
   // Ступень 1: код + наименование.
-  const k1 = (r) => `${normalizeCode(r.code)}\u0001${normalizeName(r.name)}`
+  const k1 = (r) => `${normOf(r).code}\u0001${normOf(r).nn}`
   const p1 = groupBy(prev.filter((r) => !usedPrev.has(r.row_key)), k1)
   const n1 = groupBy(next.filter((r) => !usedNew.has(r.source_id)), k1)
   for (const n of next) {
@@ -557,30 +643,49 @@ export function matchRevision(prevRows, newRows, opts = {}) {
     if (ps && ns && ps.length === 1 && ns.length === 1) link(n, ps[0], 1, 1)
   }
 
-  // Ступень 2: тот же непустой код, похожие наименования, одинаковые числа.
-  const restPrev = prev.filter((r) => !usedPrev.has(r.row_key) && normalizeCode(r.code))
-  const restNew = next.filter((r) => !usedNew.has(r.source_id) && normalizeCode(r.code))
-  const prevByCode = groupBy(restPrev, (r) => normalizeCode(r.code))
-  const candidates = new Map() // source_id → [{ p, sim }]
-  const reverse = new Map() // row_key → [source_id]
-  for (const n of restNew) {
-    const nn = normalizeName(n.name)
-    const nNums = nameNumbers(n.name).join(',')
-    for (const p of prevByCode.get(normalizeCode(n.code)) || []) {
-      if (nameNumbers(p.name).join(',') !== nNums) continue
-      const sim = similarity(nn, normalizeName(p.name))
-      if (sim < SIMILARITY_MIN) continue
-      if (!candidates.has(n.source_id)) candidates.set(n.source_id, [])
-      candidates.get(n.source_id).push({ p, sim })
-      if (!reverse.has(p.row_key)) reverse.set(p.row_key, [])
-      reverse.get(p.row_key).push(n.source_id)
-    }
-  }
-  for (const n of restNew) {
-    const c = candidates.get(n.source_id)
-    if (!c || c.length !== 1) continue
-    if ((reverse.get(c[0].p.row_key) || []).length !== 1) continue
-    link(n, c[0].p, 2, c[0].sim)
+  // Ступень 2: тот же непустой код, одинаковые числа, похожие наименования. Строки делятся на группы «код + числа»; внутри группы
+  // наименования сравниваются с отсечкой по длине и порогом правок (стоимость — O(пар × порог), а не O(пар × длина²)); пара
+  // засчитывается, если у строки файла ровно один кандидат и у прежней строки ровно один кандидат (третий кандидат ничего не
+  // меняет, поэтому счётчики ограничены двойкой). Слишком большая группа (STEP2_MAX_PAIRS) не сопоставляется: её строки идут
+  // в «новые» и «пропавшие» — это безопасно.
+  let step2Skipped = 0
+  const entry = (r) => ({ row: r, nn: normOf(r).nn, key: `${normOf(r).code}\u0001${normOf(r).nums.join(',')}` })
+  const groupsOf = (list) => groupBy(list.filter((r) => normOf(r).code).map(entry), (e) => e.key)
+  const prevGroups = groupsOf(prev.filter((r) => !usedPrev.has(r.row_key)))
+  const newGroups = groupsOf(next.filter((r) => !usedNew.has(r.source_id)))
+  for (const [key, ns] of newGroups) {
+    const ps = prevGroups.get(key)
+    if (!ps) continue
+    if (ps.length * ns.length > STEP2_MAX_PAIRS) { step2Skipped += ps.length + ns.length; continue }
+    const sp = [...ps].sort((a, b) => a.nn.length - b.nn.length)
+    const lens = sp.map((e) => e.nn.length)
+    const cn = new Uint8Array(ns.length)
+    const cp = new Uint8Array(sp.length)
+    const firstP = new Int32Array(ns.length).fill(-1)
+    const firstSim = new Float64Array(ns.length)
+    ns.forEach((n, ni) => {
+      const len = n.nn.length
+      const maxLen = Math.ceil(len / SIMILARITY_MIN) + 1
+      let lo = 0
+      let hi = lens.length
+      const minLen = Math.floor(len * SIMILARITY_MIN) - 1
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (lens[mid] < minLen) lo = mid + 1; else hi = mid }
+      for (let pi = lo; pi < sp.length && lens[pi] <= maxLen; pi += 1) {
+        if (cn[ni] >= 2 && cp[pi] >= 2) continue
+        const mx = Math.max(len, lens[pi])
+        const k = Math.floor(mx * (1 - SIMILARITY_MIN) + 1e-9)
+        const d = boundedEdits(n.nn, sp[pi].nn, k)
+        if (d > k) continue
+        const sim = mx ? 1 - d / mx : 1
+        if (sim < SIMILARITY_MIN - 1e-12) continue
+        if (cn[ni] === 0) { firstP[ni] = pi; firstSim[ni] = sim }
+        if (cn[ni] < 2) cn[ni] += 1
+        if (cp[pi] < 2) cp[pi] += 1
+      }
+    })
+    ns.forEach((n, ni) => {
+      if (cn[ni] === 1 && cp[firstP[ni]] === 1) link(n.row, sp[firstP[ni]].row, 2, firstSim[ni])
+    })
   }
 
   const order = new Map(next.map((r, i) => [r.source_id, i]))
@@ -601,7 +706,7 @@ export function matchRevision(prevRows, newRows, opts = {}) {
     name: r.name,
     pos_no: r.pos_no,
     stages: stagesOf(r.row_key),
-    suggestions: normalizeCode(r.code) ? added.filter((n) => normalizeCode(n.code) === normalizeCode(r.code)) : [],
+    suggestions: normOf(r).code ? added.filter((n) => normOf(n).code === normOf(r).code) : [],
   }))
   const step = (s) => pairs.filter((p) => p.step === s).length
   return {
@@ -614,6 +719,7 @@ export function matchRevision(prevRows, newRows, opts = {}) {
     orphans,
     passportStatus,
     passportProblems,
+    step2Skipped,
   }
 }
 

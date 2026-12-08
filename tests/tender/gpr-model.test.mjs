@@ -692,8 +692,21 @@ describe('Excel по шаблону', () => {
     assert.equal(r.ok, false)
     assert.equal(r.rows.length, 0)
     assert.match(r.errors[0].message, /другого объекта «Тестовый квартал Ромашка»/)
-    // без objectId (окно не знает объект) отказа нет
-    assert.equal(I.parseGprExcel(bytes).ok, true)
+    // без objectId файл сверить не с чем — отказ, а не молчаливый пропуск
+    const none = I.parseGprExcel(bytes)
+    assert.equal(none.ok, false)
+    assert.match(none.errors[0].message, /Не указан объект/)
+    assert.equal(none.rows.length, 0)
+  })
+
+  it('паспорт без ID объекта — отказ', () => {
+    const bytes = book({
+      График: [['ID строки', 'Наименование', 'Начало', 'Окончание'], ['a', 'Работа', '01.01.2027', '02.01.2027']],
+      Паспорт: [['Поле', 'Значение'], ['ID редакции', 'rev-1'], ['Отпечаток выгрузки', 'fp']],
+    })
+    const r = I.parseGprExcel(bytes, { objectId: 'obj-1' })
+    assert.equal(r.ok, false)
+    assert.match(r.errors[0].message, /нет ID объекта/)
   })
 
   it('файл без паспорта: даты — и Excel, и текст «ДД.ММ.ГГГГ»; пустой ID → сгенерированный source_id', () => {
@@ -725,7 +738,7 @@ describe('Excel по шаблону', () => {
 
   it('ID вида r<число>-… (ключи портала) не становятся source_id, но остаются в file_keys для ступени 0', () => {
     const head = ['ID строки', 'Родитель', 'Наименование', 'Начало', 'Окончание']
-    const r = I.parseGprExcel(book({ График: [head, ['r2-1', '', 'Раздел', '01.01.2027', '31.12.2027'], ['r2-2', 'r2-1', 'Работа', '01.02.2027', '01.03.2027']] }))
+    const r = I.parseGprExcel(book({ График: [head, ['r2-1', '', 'Раздел', '01.01.2027', '31.12.2027'], ['r2-2', 'r2-1', 'Работа', '01.02.2027', '01.03.2027']] }), { objectId: 'o' })
     assert.deepEqual(r.errors, [])
     assert.deepEqual(r.rows.map((x) => x.source_id), ['xl-2', 'xl-3'])
     assert.equal(r.rows[1].parent_source_id, 'xl-2')
@@ -742,7 +755,7 @@ describe('Excel по шаблону', () => {
         ['a', '', '3', '03', '', 'Работа В', '01.01.2027', '01.02.2027', 'x', ''],
         ['d', '', '4', '04', '', '', '01.01.2027', '01.02.2027', '', ''],
       ],
-    }))
+    }), { objectId: 'o' })
     assert.equal(r.ok, false)
     const by = (line) => r.errors.filter((e) => e.line === line).map((e) => e.message).join(' | ')
     assert.match(by(2), /32\.13\.2027/)
@@ -750,14 +763,15 @@ describe('Excel по шаблону', () => {
     assert.match(by(4), /Повторяющийся/)
     assert.match(by(4), /Лист/)
     assert.match(by(5), /Пустое наименование/)
-    const noHead = I.parseGprExcel(book({ График: [['что-то', 'другое'], ['1', '2']] }))
+    const opts = { objectId: 'o' }
+    const noHead = I.parseGprExcel(book({ График: [['что-то', 'другое'], ['1', '2']] }), opts)
     assert.match(noHead.errors[0].message, /заголовки/)
-    assert.match(I.parseGprExcel(new Uint8Array([1, 2, 3])).errors[0].message, /Excel/)
-    assert.match(I.parseGprExcel(book({ Лист1: [['a']], Лист2: [['b']] })).errors[0].message, /«График»/)
+    assert.match(I.parseGprExcel(new Uint8Array([1, 2, 3]), opts).errors[0].message, /Excel/)
+    assert.match(I.parseGprExcel(book({ Лист1: [['a']], Лист2: [['b']] }), opts).errors[0].message, /«График»/)
   })
 
   it('заголовок не в первой строке и единственный лист с другим именем читаются', () => {
-    const r = I.parseGprExcel(book({ Sheet1: [['Приложение к ДГП'], [], ['Наименование', 'Начало', 'Окончание'], ['Работа', '01.01.2027', '02.01.2027']] }))
+    const r = I.parseGprExcel(book({ Sheet1: [['Приложение к ДГП'], [], ['Наименование', 'Начало', 'Окончание'], ['Работа', '01.01.2027', '02.01.2027']] }), { objectId: 'o' })
     assert.deepEqual(r.errors, [])
     assert.equal(r.rows[0].name, 'Работа')
     assert.equal(r.rows[0].source_id, 'xl-4')
@@ -775,7 +789,7 @@ describe('Сводка и сверка «Это график другого об
 
   it('совпали номер ДГП и название — подтверждение не нужно', () => {
     const r = I.checkAgainstObject(parsed, { objectName: 'тестовый  квартал «Ромашка»', contractNumbers: ['ТГ 100200'] })
-    assert.deepEqual(r, { needsConfirm: false, reasons: [] })
+    assert.deepEqual(r, { needsConfirm: false, reject: false, reasons: [] })
   })
 
   it('номер ДГП не совпал ни с одним документом карточки — нужно подтверждение', () => {
@@ -1005,14 +1019,383 @@ describe('matchRevision: несопоставленные строки с эта
     assert.deepEqual(rejected.map, {})
     assert.deepEqual(M.buildPMap(mm, { manual: { k1: 'n2' } }).map, { n2: 'k1' })
   })
+})
 
-  it('большой набор: 5000 строк сопоставляются без перебора всех пар', () => {
-    const big = Array.from({ length: 5000 }, (_, i) => ({ code: `K-${i % 700}`, name: `Работа номер ${i} вид ${i % 13}` }))
-    const prevBig = big.map((r, i) => P(`k${i}`, String(i), r.code, r.name))
-    const nextBig = big.map((r, i) => N(`n${i}`, String(i + 1), r.code, r.name))
+// ———— Разбор по судейству, раунд 1 ————
+
+// Детерминированный генератор для крупных наборов (без Math.random: тест должен повторяться).
+const seeded = (seed) => () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff }
+
+describe('Excel: повтор ID строки, в том числе ключа портала r<N>-…', () => {
+  const head = ['ID строки', 'Родитель', '№ п/п', 'Код', 'Вид работ', 'Наименование', 'Начало', 'Окончание']
+
+  it('повтор ключа портала r2-5 — ошибка с номером строки Excel (раньше обе копии молча получали свои xl-<строка>)', () => {
+    const r = I.parseGprExcel(book({
+      График: [
+        head,
+        ['r2-5', '', '1', 'A', '', 'Работа А', '01.01.2027', '02.01.2027'],
+        ['r2-6', '', '2', 'B', '', 'Работа Б', '01.01.2027', '02.01.2027'],
+        ['r2-5', '', '3', 'C', '', 'Работа В', '01.01.2027', '02.01.2027'],
+        ['', 'r2-5', '4', 'D', '', 'Дочерняя', '01.01.2027', '02.01.2027'],
+      ],
+    }), { objectId: 'o' })
+    assert.equal(r.ok, false)
+    assert.equal(r.errors.length, 1)
+    assert.equal(r.errors[0].line, 4)
+    assert.match(r.errors[0].message, /Повторяющийся ID строки «r2-5».*первый раз — в строке 2/)
+    // ссылка на родителя по повторённому ID идёт к первой копии и не маскирует ошибку
+    assert.equal(r.rows[3].parent_source_id, r.rows[0].source_id)
+    assert.ok(!r.file_keys[r.rows[2].source_id], 'вторая копия не попадает в file_keys')
+  })
+
+  it('повтор обычного ID — одна ошибка (не две) с номерами строк', () => {
+    const r = I.parseGprExcel(book({
+      График: [head, ['a', '', '1', '', '', 'Работа А', '01.01.2027', '02.01.2027'], ['a', '', '2', '', '', 'Работа Б', '01.01.2027', '02.01.2027']],
+    }), { objectId: 'o' })
+    assert.equal(r.ok, false)
+    assert.deepEqual(r.errors.map((e) => e.line), [3])
+  })
+
+  it('ступень 0: ключ файла, на который указывают две строки, не берёт ни одна из них', () => {
+    const prev = [P('k1', '1', 'A', 'Работа один'), P('k2', '2', 'B', 'Работа два')]
+    const next = [N('x1', '1', 'A', 'Работа один изменена'), N('x2', '2', 'A', 'Другое наименование'), N('x3', '3', 'B', 'Работа два')]
+    const base = { format: 'xlsx', passport: { object_id: 'o1', revision_id: 'rev9', fingerprint: 'fp' }, objectId: 'o1', activeRevisionId: 'rev9', activeFingerprint: 'fp' }
+    const dup = M.matchRevision(prev, next, { ...base, fileKeys: { x1: 'k1', x2: 'k1', x3: 'k2' } })
+    assert.equal(dup.passportStatus, 'ok')
+    assert.equal(dup.counts.step0, 1)
+    assert.deepEqual(pairMap(dup), { x3: 'k2' })
+    assert.deepEqual(dup.added.map((r) => r.source_id), ['x1', 'x2'])
+    // без повтора обе пары по ID на месте
+    assert.equal(M.matchRevision(prev, next, { ...base, fileKeys: { x1: 'k1', x3: 'k2' } }).counts.step0, 2)
+  })
+})
+
+describe('MD: строка таблицы графика не выпадает молча', () => {
+  const at = specLines()
+  const clean = I.parseGprMarkdown(buildMd(), { firstSheet: 21 })
+
+  // Заменяет строку MD с номером line; остальные номера строк не меняются.
+  const withLine = (line, text) => {
+    const lines = buildMd().split('\n')
+    lines[line - 1] = text
+    return lines.join('\n')
+  }
+
+  it('«2а» в № п/п и строка из 5 ячеек — ошибки с номером строки MD; листы остальных строк не сдвигаются', () => {
+    const bad = buildMd().split('\n')
+    bad[at[3] - 1] = '| 2а |  | 05 |  | Фасадные работы | 01.02.2027 | 30.09.2027 |' // № п/п не вида 12 или 1.1, 7 ячеек
+    bad[at[5] - 1] = '| 5 |  | 05-10 | Монтаж утеплителя | 16.03.2027 |' // 5 ячеек
+    bad[at[8] - 1] = '| 8 |  | 06.02-15 | Монтаж облицовки | 01.09.2027 | 15.09.2027 | лишнее | ещё | ещё | ещё | ещё | ещё | ещё |' // 13 ячеек
+    const r = I.parseGprMarkdown(bad.join('\n'), { firstSheet: 21 })
+    assert.equal(r.ok, false)
+    assert.deepEqual(r.errors.map((e) => e.line), [at[3], at[5], at[8]])
+    assert.match(r.errors[0].message, /№ п\/п «2а»/)
+    assert.match(r.errors[1].message, /найдено 5/)
+    assert.match(r.errors[2].message, /найдено 13/)
+    // остальные строки на своих листах: отвергнутая строка новый лист не начинает
+    const dropped = new Set([at[3], at[5], at[8]])
+    const want = new Map(clean.rows.map((x) => [x.md_line, x.sheet]))
+    for (const x of r.rows) assert.equal(x.sheet, want.get(x.md_line), `строка MD ${x.md_line}`)
+    assert.deepEqual(r.rows.map((x) => x.md_line), clean.rows.map((x) => x.md_line).filter((l) => !dropped.has(l)))
+    assert.deepEqual(r.sheet_numbers, [21, 22, 23])
+    assert.equal(r.sheet_groups, 3)
+  })
+
+  it('плохая строка последней на листе или первой на следующем не меняет листов других строк', () => {
+    for (const idx of [6, 7, 12, 13]) { // границы листов: 6/7 и 12/13
+      const r = I.parseGprMarkdown(withLine(at[idx], '| 2а | 1 | 2 | 3 | 4 | 5 |'), { firstSheet: 21 })
+      assert.equal(r.ok, false, `строка ${idx}`)
+      assert.deepEqual(r.errors.map((e) => e.line), [at[idx]])
+      for (const x of r.rows) assert.equal(x.sheet, clean.rows.find((c) => c.md_line === x.md_line).sheet, `строка ${idx}: ${x.md_line}`)
+    }
+  })
+
+  it('число ячеек вне 6…12 у строки с обычным № п/п — ошибка, а не пропуск', () => {
+    const r = I.parseGprMarkdown(withLine(at[4], '| 4 | | 05-1 | Монтаж каркаса | 01.02.2027 |'), { firstSheet: 21 })
+    assert.equal(r.ok, false)
+    assert.equal(r.errors[0].line, at[4])
+    assert.equal(r.rows.length, SPEC.length - 1)
+  })
+
+  it('разделитель, строка нумерации столбцов и пустая строка таблицы посреди листа — не ошибки и лист не начинают', () => {
+    const lines = buildMd().split('\n')
+    lines[at[3] - 1] = '| --- | :---: | --- | --- | --- | --- | --- |'
+    lines[at[4] - 1] = '|  |  |  |  |  |  |  |'
+    lines[at[5] - 1] = '| 1 | 2 | 3 | 4 | 5 | 6 | 7 |'
+    const r = I.parseGprMarkdown(lines.join('\n'), { firstSheet: 21 })
+    assert.deepEqual(r.errors, [])
+    assert.equal(r.rows.length, SPEC.length - 3)
+    for (const x of r.rows) assert.equal(x.sheet, clean.rows.find((c) => c.md_line === x.md_line).sheet)
+  })
+
+  it('повторная шапка таблицы графика внутри листа — не строка работы и не ошибка', () => {
+    for (const head of [HEAD_ROW, '|  | вид работ | код |  | наименование | начало | окончание |']) {
+      const r = I.parseGprMarkdown(withLine(at[3], head), { firstSheet: 21 })
+      assert.deepEqual(r.errors, [])
+      assert.equal(r.rows.length, SPEC.length - 1)
+    }
+  })
+
+  it('лист начинает разрыв со строкой не из таблицы (пустая, метка страницы) либо повторной шапкой, а не пропуск номеров строк', () => {
+    // пустая строка внутри листа между двумя строками таблицы начинает новый лист
+    const lines = buildMd().split('\n')
+    lines.splice(at[2], 0, '')
+    const r = I.parseGprMarkdown(lines.join('\n'), { firstSheet: 21 })
+    assert.equal(r.sheet_groups, 4)
+    assert.equal(r.rows[3].sheet, 22)
+    // между листами только таблица: повторная шапка и разделитель без пустых строк — всё равно новый лист
+    const only = buildMd().split('\n')
+    for (let n = at[6] + 1; n < at[7]; n += 1) only[n - 1] = ''
+    only[at[6]] = HEAD_ROW
+    only[at[6] + 1] = '| --- | --- | --- | --- | --- | --- | --- |'
+    const r2 = I.parseGprMarkdown(only.join('\n'), { firstSheet: 21 })
+    assert.equal(r2.sheet_groups, 3)
+    // а разделители и строки нумерации одни разрыва не дают
+    const sep = buildMd().split('\n')
+    for (let n = at[6] + 1; n < at[7]; n += 1) sep[n - 1] = '| --- | --- | --- | --- | --- | --- | --- |'
+    assert.equal(I.parseGprMarkdown(sep.join('\n'), { firstSheet: 21 }).sheet_groups, 2)
+  })
+
+  it('строка таблицы без крайних «|» (OCR потерял черту) тоже строка таблицы', () => {
+    const r = I.parseGprMarkdown(withLine(at[4], '4 |  | 05-1 | Монтаж каркаса | 01.02.2027 | 15.03.2027'), { firstSheet: 21 })
+    assert.deepEqual(r.errors, [])
+    assert.equal(r.rows.length, SPEC.length)
+    assert.equal(r.rows[4].name, 'Монтаж каркаса')
+  })
+})
+
+describe('Пределы gpr_import при разборе', () => {
+  const L = M.GPR_LIMITS
+
+  it('пределы экспортированы рядом с GPR_MAX_ROWS и совпадают с базой', () => {
+    assert.equal(M.GPR_MAX_ROWS, 5000)
+    assert.deepEqual(
+      [L.sourceId, L.name, L.code, L.posNo, L.workType, L.mdText, L.sheet, L.mdLine, L.sortNo, L.depth, L.dateMin, L.dateMax],
+      [100, 1000, 100, 50, 300, 4000, 100000, 100000000, 1000000, 50, '2000-01-01', '2100-12-31'],
+    )
+    assert.deepEqual([L.milestones, L.milestoneNo, L.milestoneLabel, L.sourceLines, L.sourceLineKey, L.sourceLineText, L.contractNo], [50, 20, 1000, 300, 20, 4000, 100])
+  })
+
+  // Прототип с одной испорченной строкой: ошибка должна быть именно у неё, с её порядковым номером.
+  const broken = (idx, patch) => {
+    const b = buildBaseline()
+    Object.assign(b.works[idx], patch)
+    return I.parsePrototypeJson(b)
+  }
+  const long = (n) => 'я'.repeat(n)
+
+  it('длины полей: наименование, код, № п/п, вид работ, текст строки MD, ID — граница проходит, на единицу больше — ошибка со строкой', () => {
+    for (const [patch, field, max] of [
+      [(n) => ({ name: long(n) }), 'Наименование', L.name],
+      [(n) => ({ code: long(n) }), 'Код', L.code],
+      [(n) => ({ no: long(n) }), '№ п/п', L.posNo],
+      [(n) => ({ workType: long(n) }), 'Вид работ', L.workType],
+      [(n) => ({ mdSource: long(n) }), 'Текст строки MD', L.mdText],
+    ]) {
+      assert.deepEqual(broken(4, patch(max)).errors, [], `${field}: ровно ${max}`)
+      const r = broken(4, patch(max + 1))
+      assert.equal(r.ok, false, field)
+      assert.deepEqual(r.errors.map((e) => e.line), [5], field)
+      assert.match(r.errors[0].message, new RegExp(`«${field.replace(/[№/]/g, '.')}».*длиннее ${max}`))
+    }
+    const base = buildBaseline()
+    const id = `a${'1'.repeat(L.sourceId - 1)}`
+    base.works[4].id = id
+    base.works[5].parentId = id
+    assert.deepEqual(I.parsePrototypeJson(base).errors, [])
+    base.works[4].id = `${id}1`
+    base.works[5].parentId = `${id}1`
+    const r = I.parsePrototypeJson(base)
+    assert.ok(r.errors.every((e) => e.line === 5 || e.line === 6))
+    assert.ok(r.errors.some((e) => /ID строки.*длиннее 100/.test(e.message)))
+  })
+
+  it('длина считается в символах, а не в единицах UTF-16', () => {
+    const emoji = '😀'.repeat(L.code)
+    assert.equal(emoji.length, L.code * 2)
+    assert.deepEqual(broken(4, { code: emoji }).errors, [])
+    assert.equal(broken(4, { code: `${emoji}😀` }).ok, false)
+  })
+
+  it('ID без пробелов; лист, строка MD и порядок — целые в пределах', () => {
+    assert.match(broken(3, { id: 'a3 77', parentId: null }).errors.map((e) => e.message).join(' '), /не должен содержать пробелов/)
+    for (const [patch, label] of [[{ page: 0 }, 'Лист'], [{ page: L.sheet + 1 }, 'Лист'], [{ line: 0 }, 'Строка MD'], [{ line: L.mdLine + 1 }, 'Строка MD']]) {
+      const r = broken(4, patch)
+      assert.equal(r.ok, false, JSON.stringify(patch))
+      assert.deepEqual(r.errors.map((e) => e.line), [5])
+      assert.match(r.errors[0].message, new RegExp(`«${label}»`))
+    }
+    assert.deepEqual(broken(4, { page: L.sheet, line: L.mdLine }).errors, [])
+  })
+
+  it('даты вне 2000…2100 отклоняются с номером строки, граничные принимаются', () => {
+    for (const bad of ['1999-12-31', '2101-01-01']) {
+      const r = broken(4, { start: bad, end: null })
+      assert.equal(r.ok, false, bad)
+      assert.deepEqual(r.errors.map((e) => e.line), [5])
+      assert.match(r.errors[0].message, /2000…2100/)
+    }
+    assert.deepEqual(broken(4, { start: '2000-01-01', end: '2100-12-31' }).errors, [])
+  })
+
+  it('вложенность глубже 50 уровней — ошибка; ровно 50 — можно', () => {
+    const chain = (depth) => {
+      const b = buildBaseline()
+      b.works = Array.from({ length: depth }, (_, i) => ({ id: `n${i}`, no: String(i), code: '', workType: '', name: `Уровень ${i}`, start: '2027-01-01', end: '2027-02-01', page: 1, line: 100 + i, parentId: i ? `n${i - 1}` : null, mdSource: '| |' }))
+      return I.parsePrototypeJson(b)
+    }
+    assert.deepEqual(chain(L.depth).errors, [])
+    const r = chain(L.depth + 1)
+    assert.equal(r.ok, false)
+    assert.match(r.errors[0].message, /глубже 50/)
+  })
+
+  it('те же пределы действуют для MD (строка MD) и Excel (строка Excel)', () => {
+    const at = specLines()
+    const lines = buildMd().split('\n')
+    lines[at[4] - 1] = `| 4 |  | 05-1 | ${long(L.name + 1)} | 01.02.2027 | 15.03.2027 |`
+    const md = I.parseGprMarkdown(lines.join('\n'), { firstSheet: 21 })
+    assert.equal(md.ok, false)
+    assert.deepEqual(md.errors.map((e) => e.line), [at[4]])
+    const head = ['ID строки', 'Наименование', 'Начало', 'Окончание']
+    const xl = I.parseGprExcel(book({ График: [head, ['a b', 'Работа', '01.01.2027', '02.01.2027'], ['c', long(L.name + 1), '01.01.2027', '02.01.2027'], ['d', 'Работа', '01.01.1999', '02.01.2027']] }), { objectId: 'o' })
+    assert.deepEqual(xl.errors.map((e) => e.line), [2, 3, 4])
+  })
+})
+
+describe('Паспорт другого объекта отклоняется всегда', () => {
+  const rows = dbRowsOf(I.parsePrototypeJson(buildBaseline()).rows)
+  const passport = { object_id: 'obj-1', object_name: 'Тестовый квартал Ромашка', contract_no: 'ТГ-100200', revision_id: 'rev-1', revision_no: '1', fingerprint: 'abc' }
+  const bytes = I.exportGprExcel({ rows, passport })
+
+  it('checkAgainstObject: паспорт чужого объекта — жёсткий отказ reject, а не подтверждение', () => {
+    const parsed = I.parseGprExcel(bytes, { objectId: 'obj-1' })
+    const mine = I.checkAgainstObject(parsed, { objectId: 'obj-1', objectName: 'Не то имя', contractNumbers: ['Х-1'] })
+    assert.deepEqual(mine, { needsConfirm: false, reject: false, reasons: [] })
+    const foreign = I.checkAgainstObject(parsed, { objectId: 'obj-2', objectName: 'Тестовый квартал Ромашка', contractNumbers: ['ТГ-100200'] })
+    assert.equal(foreign.reject, true)
+    assert.equal(foreign.needsConfirm, false)
+    assert.match(foreign.reasons[0], /другого объекта «Тестовый квартал Ромашка»/)
+    // объект карточки не указан — сверить паспорт не с чем
+    assert.equal(I.checkAgainstObject(parsed, { objectName: 'Тестовый квартал Ромашка' }).reject, true)
+  })
+
+  it('у файлов без паспорта reject не бывает: сверка по номеру и названию, как раньше', () => {
+    const md = I.parseGprMarkdown(buildMd(), { firstSheet: 21 })
+    const r = I.checkAgainstObject(md, { objectId: 'obj-2', contractNumbers: ['ТГ-1'] })
+    assert.equal(r.reject, false)
+    assert.equal(r.needsConfirm, true)
+  })
+})
+
+describe('Мелкие исправления разбора и выгрузки', () => {
+  it('строка baseline-data не объект — ошибка с номером, а не исключение', () => {
+    for (const works of [[null], [1], ['x'], [[]], [{ id: 'a', name: 'Работа' }, null]]) {
+      const r = I.parsePrototypeJson(JSON.stringify({ works }))
+      assert.equal(r.ok, false, JSON.stringify(works))
+      assert.equal(r.errors[0].line, works.findIndex((w) => !w || typeof w !== 'object' || Array.isArray(w)) + 1)
+      assert.match(r.errors[0].message, /не является объектом/)
+      assert.deepEqual(r.rows, [])
+    }
+    assert.doesNotThrow(() => I.parsePrototypeHtml('<script id="baseline-data">{"works":[null]}</script>'))
+  })
+
+  it('выгрузка сортирует строки по sort_no: порядок на входе на файл не влияет', () => {
+    const rows = dbRowsOf(I.parsePrototypeJson(buildBaseline()).rows)
+    const shuffled = [...rows].reverse()
+    const passport = { object_id: 'o', revision_id: 'r', fingerprint: 'f' }
+    const back = I.parseGprExcel(I.exportGprExcel({ rows: shuffled, passport }), { objectId: 'o' })
+    assert.deepEqual(back.errors, [])
+    assert.deepEqual(back.rows.map((r) => r.source_id), rows.map((r) => r.source_id))
+    assert.equal(M.canonicalRows(back.rows), M.canonicalRows(rows))
+    assert.equal(rows.length, 20)
+  })
+
+  it('книга с системой дат 1904: серийные даты читаются со сдвигом 1462 дня', () => {
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['ID строки', 'Наименование', 'Начало', 'Окончание'],
+      ['a', 'Работа', M.isoToDay('2027-01-04') + 25569 - 1462, M.isoToDay('2027-04-15') + 25569 - 1462],
+    ]), 'График')
+    wb.Workbook = { WBProps: { date1904: true } }
+    const bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
+    const r = I.parseGprExcel(bytes, { objectId: 'o' })
+    assert.deepEqual(r.errors, [])
+    assert.deepEqual([r.rows[0].start, r.rows[0].end], ['2027-01-04', '2027-04-15'])
+    // та же книга без признака 1904 читается по обычной системе
+    const plain = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(plain, XLSX.utils.aoa_to_sheet([
+      ['ID строки', 'Наименование', 'Начало', 'Окончание'], ['a', 'Работа', M.isoToDay('2027-01-04') + 25569, M.isoToDay('2027-04-15') + 25569],
+    ]), 'График')
+    const r2 = I.parseGprExcel(new Uint8Array(XLSX.write(plain, { type: 'array', bookType: 'xlsx' })), { objectId: 'o' })
+    assert.deepEqual([r2.rows[0].start, r2.rows[0].end], ['2027-01-04', '2027-04-15'])
+  })
+})
+
+describe('matchRevision: ступень 2 на крупных группах', () => {
+  const letters = 'абвгдежзиклмнопрстуфхцчшэюя'
+  const makeBase = (codes, per) => {
+    const rnd = seeded(7)
+    const word = () => Array.from({ length: 8 }, () => letters[Math.floor(rnd() * letters.length)]).join('')
+    const vocab = [0, 1, 2].map(() => Array.from({ length: 10 }, word))
+    const out = []
+    for (let c = 0; c < codes; c++) {
+      for (let i = 0; i < per; i++) out.push({ code: `K-${c}`, name: `${vocab[0][i % 10]} ${vocab[1][Math.floor(i / 10) % 10]} ${vocab[2][Math.floor(i / 100) % 10]}` })
+    }
+    return out
+  }
+  // В наименовании файла опечатка во втором слове: ступени 1 нечего сопоставлять, вся работа — на ступени 2.
+  const withTypo = (name) => `${name.slice(0, 9)}я${name.slice(10)}`
+
+  it('5 кодов × 1000 строк: все 5000 пар ступени 2 находятся быстро (раньше — минуты)', () => {
+    const base = makeBase(5, 1000)
+    const prev = base.map((r, i) => P(`k${i}`, String(i), r.code, r.name))
+    const next = base.map((r, i) => N(`n${i}`, String(i), r.code, withTypo(r.name)))
     const t = Date.now()
-    const mm = M.matchRevision(prevBig, nextBig, { stages: [] })
-    assert.equal(mm.counts.matched, 5000)
-    assert.ok(Date.now() - t < 5000)
+    const m = M.matchRevision(prev, next, { stages: [] })
+    const ms = Date.now() - t
+    assert.equal(m.counts.step1, 0)
+    assert.equal(m.counts.step2, 5000)
+    assert.equal(m.counts.added + m.counts.removed, 0)
+    assert.equal(m.step2Skipped, 0)
+    m.pairs.forEach((p) => assert.equal(p.row_key, `k${p.source_id.slice(1)}`))
+    assert.ok(ms < 3000, `ступень 2 заняла ${ms} мс`)
+  })
+
+  it('50 кодов × 100 и 700 кодов × 7 строк тоже сопоставляются целиком', () => {
+    for (const [codes, per] of [[50, 100], [700, 7]]) {
+      const base = makeBase(codes, per)
+      const m = M.matchRevision(base.map((r, i) => P(`k${i}`, '', r.code, r.name)), base.map((r, i) => N(`n${i}`, '', r.code, withTypo(r.name))))
+      assert.equal(m.counts.step2, codes * per)
+    }
+  })
+
+  it('результат совпадает с полным перебором: кандидаты считаются с обеих сторон, строка с тремя кандидатами гасит чужие пары', () => {
+    // n1 похожа на k1, k2 и k3 (по три правки); n2 — только на k3. По полному перебору пары нет ни у кого: у k3 два кандидата.
+    // Усечение подсчёта, при котором n1 перестаёт считаться у k3, дало бы ложную пару n2 — k3.
+    const base = 'абвгдежзиклмнопрстуфхцчшэюяабвгдежзиклмноп'.slice(0, 40)
+    const sub = (str, at) => at.reduce((a, i) => `${a.slice(0, i)}ъ${a.slice(i + 1)}`, str)
+    const k3 = sub(base, [20, 21, 22])
+    const prev = [P('k1', '1', 'C', sub(base, [0, 1, 2])), P('k2', '2', 'C', sub(base, [10, 11, 12])), P('k3', '3', 'C', k3), P('k4', '4', 'C', 'Окраска стен огнезащитным составом')]
+    const next = [N('n1', '1', 'C', base), N('n2', '2', 'C', sub(k3, [30])), N('n4', '4', 'C', 'Окраска стен огнезащитным составов')]
+    const m = M.matchRevision(prev, next)
+    assert.deepEqual(pairMap(m), { n4: 'k4' })
+    assert.deepEqual(m.added.map((r) => r.source_id), ['n1', 'n2'])
+    // без третьего кандидата пара появляется: n1 — только k1
+    const m2 = M.matchRevision(prev.filter((r) => r.row_key !== 'k2' && r.row_key !== 'k3'), next.filter((r) => r.source_id !== 'n2'))
+    assert.deepEqual(pairMap(m2), { n1: 'k1', n4: 'k4' })
+  })
+
+  it('слишком большая группа не сопоставляется и не тормозит: строки идут в «новые» и «пропавшие»', () => {
+    const size = Math.floor(Math.sqrt(M.STEP2_MAX_PAIRS)) + 1
+    const prev = Array.from({ length: size }, (_, i) => P(`k${i}`, '', 'BIG', `Работа ${'а'.repeat(i % 7)} тип ${i}`.replace(/\d+/g, 'х')))
+    const next = prev.map((r, i) => N(`n${i}`, '', 'BIG', `${r.name}я`))
+    const t = Date.now()
+    const m = M.matchRevision(prev, next)
+    assert.equal(m.counts.step2, 0)
+    assert.equal(m.step2Skipped, size * 2)
+    assert.equal(m.counts.added, size)
+    assert.equal(m.counts.removed, size)
+    assert.ok(Date.now() - t < 3000)
   })
 })

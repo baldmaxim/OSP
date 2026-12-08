@@ -4,7 +4,7 @@
 // Три источника (окно «Добавить график ДГП» предлагает их в этом порядке):
 //   1. MD документа карточки — parseGprMarkdown(text, { firstSheet });
 //   2. HTML или JSON прототипа (baseline-data, original-pages) — parsePrototypeHtml(html), parsePrototypeJson(json);
-//   3. Excel по шаблону — parseGprExcel(bytes, { objectId }) и выгрузка действующей редакции exportGprExcel({ rows, passport }).
+//   3. Excel по шаблону — parseGprExcel(bytes, { objectId }) (objectId обязателен) и выгрузка действующей редакции exportGprExcel({ rows, passport }).
 //
 // Каждый разборщик возвращает один и тот же вид результата (не бросает исключений на содержимом файла):
 //   { format: 'md'|'prototype'|'xlsx', ok, errors: [{ line, message }], warnings: [{ line, message }],
@@ -18,7 +18,7 @@
 // name_clarified } — ровно эти поля.
 
 import * as XLSX from 'xlsx'
-import { GPR_MAX_ROWS, rowKind, needsClarification, parseRuDate, isoToDay, dayToIso, formatDateRu, startOf, endOf } from './gprModel.js'
+import { GPR_MAX_ROWS, GPR_LIMITS, rowKind, needsClarification, parseRuDate, isoToDay, dayToIso, formatDateRu, startOf, endOf } from './gprModel.js'
 
 export const GPR_SHEET_MAIN = 'График'
 export const GPR_SHEET_PASSPORT = 'Паспорт'
@@ -81,19 +81,49 @@ function finish(res) {
 const addError = (res, line, message) => res.errors.push({ line: line ?? null, message })
 const addWarning = (res, line, message) => res.warnings.push({ line: line ?? null, message })
 
-// Проверки набора строк, общие для всех источников: от 1 до GPR_MAX_ROWS, уникальные source_id, родители существуют и без
-// циклов, календарные даты, непустое наименование. lineOf(row, index) — номер строки для сообщения.
+// Длина в символах (кодовых точках), как её считает база; строка короче предела по UTF-16 заведомо проходит.
+const charLen = (s, max) => (s.length <= max ? s.length : Array.from(s).length)
+
+// Проверки набора строк, общие для всех источников, — те же, что у gpr_import (пределы — GPR_LIMITS в gprModel.js): от 1 до
+// GPR_MAX_ROWS строк; source_id без пробелов, уникальный, не длиннее предела; длины наименования, кода, № п/п, вида работ и текста
+// строки MD; лист, строка MD и порядок — целые в пределах; даты календарные и в пределах 2000…2100; родители существуют, без
+// циклов и не глубже предела. lineOf(row, index) — номер строки файла для сообщения.
 function checkRows(res, lineOf) {
   const rows = res.rows
+  const L = GPR_LIMITS
   if (!rows.length) addError(res, null, 'В файле нет строк графика')
   if (rows.length > GPR_MAX_ROWS) addError(res, null, `В файле больше ${GPR_MAX_ROWS} строк: столько за одну загрузку принять нельзя`)
   const byId = new Map()
+  const tooLong = (r, i, label, value, max) => {
+    if (typeof value === 'string' && charLen(value, max) > max) addError(res, lineOf(r, i), `«${label}» длиннее ${max} символов (${charLen(value, max)})`)
+  }
+  const outOfRange = (r, i, label, value, min, max) => {
+    if (value != null && !(Number.isInteger(value) && value >= min && value <= max)) {
+      addError(res, lineOf(r, i), `«${label}»: ${value} вне допустимых значений (целое от ${min} до ${max})`)
+    }
+  }
   rows.forEach((r, i) => {
     if (byId.has(r.source_id)) addError(res, lineOf(r, i), `Повторяющийся идентификатор строки «${r.source_id}»`)
     else byId.set(r.source_id, r)
+    if (!r.source_id) addError(res, lineOf(r, i), 'У строки нет идентификатора')
+    else if (/\s/.test(r.source_id)) addError(res, lineOf(r, i), `Идентификатор строки «${r.source_id}» не должен содержать пробелов`)
+    tooLong(r, i, 'ID строки', r.source_id, L.sourceId)
+    tooLong(r, i, 'Родитель', r.parent_source_id, L.sourceId)
     if (!r.name) addError(res, lineOf(r, i), 'Пустое наименование')
+    tooLong(r, i, 'Наименование', r.name, L.name)
+    tooLong(r, i, 'Код', r.code, L.code)
+    tooLong(r, i, '№ п/п', r.pos_no, L.posNo)
+    tooLong(r, i, 'Вид работ', r.work_type, L.workType)
+    tooLong(r, i, 'Текст строки MD', r.md_text, L.mdText)
+    outOfRange(r, i, 'Лист', r.sheet, 1, L.sheet)
+    outOfRange(r, i, 'Строка MD', r.md_line, 1, L.mdLine)
+    outOfRange(r, i, 'Порядок', r.sort_no, 1, L.sortNo)
     for (const [field, value] of [['начало', r.start], ['окончание', r.end]]) {
-      if (value != null && Number.isNaN(isoToDay(value))) addError(res, lineOf(r, i), `Дата ${field} «${value}» не календарная`)
+      if (value == null) continue
+      if (Number.isNaN(isoToDay(value))) addError(res, lineOf(r, i), `Дата ${field} «${value}» не календарная`)
+      else if (value < L.dateMin || value > L.dateMax) {
+        addError(res, lineOf(r, i), `Дата ${field} ${formatDateRu(value)} вне допустимых лет (2000…2100)`)
+      }
     }
   })
   rows.forEach((r, i) => {
@@ -104,12 +134,35 @@ function checkRows(res, lineOf) {
   if (!res.errors.length) {
     for (const [i, r] of rows.entries()) {
       const seen = new Set([r.source_id])
+      let depth = 1
       for (let p = r.parent_source_id; p != null; p = byId.get(p)?.parent_source_id) {
         if (seen.has(p)) { addError(res, lineOf(r, i), 'Родители строк образуют цикл'); break }
         seen.add(p)
+        depth += 1
+        if (depth > L.depth) { addError(res, lineOf(r, i), `Вложенность строк глубже ${L.depth} уровней`); break }
       }
     }
   }
+}
+
+// Сведения источника (не строки): контрольные сроки, строки договора-основания, номер ДГП — в пределах gpr_import.
+// Слишком длинный текст строки договора обрезается с предупреждением (он только поясняет), остальное — ошибка.
+function checkSource(res) {
+  const L = GPR_LIMITS
+  if (res.milestones.length > L.milestones) addError(res, null, `Контрольных сроков больше ${L.milestones}`)
+  for (const m of res.milestones) {
+    if (charLen(m.label, L.milestoneLabel) > L.milestoneLabel) addError(res, null, `Подпись контрольного срока ${m.no} длиннее ${L.milestoneLabel} символов`)
+    if (m.date < L.dateMin || m.date > L.dateMax) addError(res, null, `Дата контрольного срока ${m.no} вне допустимых лет (2000…2100)`)
+  }
+  const keys = Object.keys(res.source_lines)
+  if (keys.length > L.sourceLines) addError(res, null, `Строк договора-основания больше ${L.sourceLines}`)
+  for (const k of keys) {
+    if (charLen(res.source_lines[k], L.sourceLineText) > L.sourceLineText) {
+      res.source_lines[k] = Array.from(res.source_lines[k]).slice(0, L.sourceLineText).join('')
+      addWarning(res, Number(k) || null, `Строка договора обрезана до ${L.sourceLineText} символов`)
+    }
+  }
+  if (res.meta.contract_no && charLen(res.meta.contract_no, L.contractNo) > L.contractNo) addError(res, null, `Номер ДГП длиннее ${L.contractNo} символов`)
 }
 
 // ———— Сводка и сверка с объектом ————
@@ -139,12 +192,20 @@ const normId = (s) => String(s ?? '').toLowerCase().replace(/ё/g, 'е').replace
 
 // Сверка с карточкой: требуется ли подтверждение «Это график другого объекта?». Причины — если номер ДГП из файла не совпадает
 // ни с одним номером ДГП из документов карточки или название проекта из файла не совпадает с названием карточки (после
-// нормализации). Паспорт Excel с id этого объекта доказывает объект сам — сверка не нужна. Пустое сравнение (в файле нет
+// нормализации). Паспорт Excel с id этого объекта доказывает объект сам — сверка не нужна; паспорт ДРУГОГО объекта (или без id
+// объекта, или при неизвестном объекте карточки) — жёсткий отказ reject, а не подтверждение. Пустое сравнение (в файле нет
 // номера или названия, в карточке нет ДГП с номером) причиной не считается.
 // opts: { objectId, objectName, contractNumbers: [номера ДГП документов карточки], contractNo: номер, введённый в окне }.
-// Результат: { needsConfirm, reasons: [текст] }.
+// Результат: { needsConfirm, reject, reasons: [текст] }.
 export function checkAgainstObject(parsed, { objectId = null, objectName = '', contractNumbers = [], contractNo = null } = {}) {
-  if (parsed.passport?.object_id && objectId && parsed.passport.object_id === objectId) return { needsConfirm: false, reasons: [] }
+  if (parsed.passport) {
+    if (!objectId) return { needsConfirm: false, reject: true, reasons: ['Не указан объект карточки: паспорт файла нельзя сверить'] }
+    if (parsed.passport.object_id !== objectId) {
+      const who = parsed.passport.object_name ? ` «${parsed.passport.object_name}»` : ''
+      return { needsConfirm: false, reject: true, reasons: [`Файл выгружен из графика другого объекта${who}. Выгрузите график этого объекта и загрузите его`] }
+    }
+    return { needsConfirm: false, reject: false, reasons: [] }
+  }
   const reasons = []
   const fileNo = contractNo || parsed.meta.contract_no
   const known = (contractNumbers || []).map(normId).filter(Boolean)
@@ -155,7 +216,7 @@ export function checkAgainstObject(parsed, { objectId = null, objectName = '', c
   if (project && objectName && normId(project) !== normId(objectName)) {
     reasons.push(`Название проекта в файле («${project}») не совпадает с названием карточки («${objectName}»)`)
   }
-  return { needsConfirm: reasons.length > 0, reasons }
+  return { needsConfirm: reasons.length > 0, reject: false, reasons }
 }
 
 // ———— Строки договора-основания, контрольные сроки ————
@@ -246,10 +307,14 @@ function pickGroundLines(entries, lastRowLine) {
 
 // ———— MD ————
 
-// Разбивает строку таблицы MD на ячейки: «\|» — не граница; крайние «|» отбрасываются. Не строка таблицы — null.
+// Разбивает строку таблицы MD на ячейки: «\|» — не граница; крайние «|» отбрасываются. Строка таблицы — начинающаяся с «|»
+// либо с тремя и более «|» (OCR иногда теряет крайнюю черту); иначе null.
 function splitMdRow(line) {
-  const s = line.trim()
-  if (!s.startsWith('|')) return null
+  let s = line.trim()
+  if (!s.startsWith('|')) {
+    if ((s.match(/\|/g) || []).length < 3) return null
+    s = `|${s}`
+  }
   const cells = []
   let cur = ''
   for (let i = 1; i < s.length; i += 1) {
@@ -264,6 +329,54 @@ function splitMdRow(line) {
 // и на чужом заголовке раздела («#…», не «График строительных работ»), если после него нет повторной шапки таблицы графика:
 // на каждом листе шапка повторяется, а таблицы следующих приложений её не имеют.
 const MD_ZONE_GAP = 40
+
+const POS_RE = /^\d+(?:\.\d+)*\.?$/
+
+// Вид строки MD внутри зоны графика: 'text' — не строка таблицы (пустая, абзац, метка страницы); 'ignore' — разделитель,
+// пустая строка таблицы и строка нумерации столбцов «| 1 | 2 | 3 | … |»; 'header' — шапка («начало», «окончание» в ячейках);
+// 'candidate' — всё остальное: строка работы, которую обязаны разобрать (не удалось — ошибка с номером строки).
+function classifyMdLine(line) {
+  const cells = splitMdRow(line)
+  if (!cells) return 'text'
+  if (cells.every((c) => c === '' || /^:?-{2,}:?$/.test(c))) return 'ignore'
+  const filled = cells.map(stripMark).filter((c) => c !== '')
+  if (filled.length >= 4 && filled.every((c) => /^\d+$/.test(c))) return 'ignore'
+  const first = stripMark(cells[0])
+  if (!POS_RE.test(first) && cells.some((c) => /^начал/i.test(stripMark(c))) && cells.some((c) => /^окончан/i.test(stripMark(c)))) return 'header'
+  return 'candidate'
+}
+
+// Зона графика после заголовка h: строки работ, их листы и ошибки. Лист меняется на разрыве: между двумя разобранными строками
+// стоит хотя бы одна строка НЕ из таблицы (пустая, метка страницы, заголовок) либо повторная шапка таблицы; строки таблицы,
+// которые не удалось разобрать (они дают ошибку), и разделители лист не начинают — иначе одна плохая строка сдвинула бы листы
+// всех следующих. Результат: { rows, groups (номер листа по порядку у каждой строки), errs }.
+function scanScheduleZone(lines, h) {
+  const rows = []
+  const groups = []
+  const errs = []
+  let last = h
+  let foreign = false // после чужого заголовка строки принимаются, только если до них снова встретилась шапка таблицы графика
+  let broken = false // со времени последней разобранной строки встретился разрыв
+  let group = 0
+  for (let n = h + 1; n <= lines.length; n += 1) {
+    if (n - last > MD_ZONE_GAP) break
+    const t = lines[n - 1]
+    if (/^\s*#{1,6}\s/.test(t)) { foreign = !HEADING_RE.test(t.trim()); broken = true; continue }
+    const kind = classifyMdLine(t)
+    if (kind === 'text') { broken = true; continue }
+    if (kind === 'header') { foreign = false; broken = true; continue }
+    if (kind === 'ignore') continue
+    if (foreign) break
+    last = n
+    const row = parseMdRow(t, n, errs)
+    if (!row) continue
+    if (rows.length && broken) group += 1
+    rows.push(row)
+    groups.push(group)
+    broken = false
+  }
+  return { rows, groups, errs }
+}
 
 // Родитель строки — ближайшая строка выше, чей код является началом кода строки ПО ЧАСТЯМ: за совпавшим началом в коде
 // строки идёт «.» или «-» («05-10» относится к «05», а не к «05-1»; «09.04-00» — к «09.04.»). Точки в конце кода не в счёт.
@@ -291,11 +404,13 @@ function assignParentsByCode(rows) {
 // номер и текст строки MD. Родители — по коду (assignParentsByCode).
 //
 // Листы. Настоящих меток страниц в MD нет (вид меток неизвестен), поэтому запасной путь: пользователь задаёт первый лист
-// (firstSheet), новый лист начинается на РАЗРЫВЕ номеров строк MD между соседними строками таблицы: у соседних строк одного листа
-// номера идут подряд (разность 1), а между листами лежат метка страницы и повторная шапка таблицы (в данных пилота — по 11
-// строк: 4606 → 4617, 4679 → 4690, 4741 → 4752, 4815 → 4826). Правило: line[i] − line[i−1] > 1 → следующий лист. Без firstSheet
-// лист строк null, а число листов по разрывам — в sheet_groups (окно подсказывает «найдено листов: N, укажите первый»).
-// Ошибки — с номером строки MD.
+// (firstSheet), новый лист начинается на РАЗРЫВЕ между соседними строками таблицы: внутри листа строки идут подряд (номера строк
+// MD различаются на 1), а между листами лежат метка страницы и повторная шапка таблицы (в данных пилота — по 11 строк:
+// 4606 → 4617, 4679 → 4690, 4741 → 4752, 4815 → 4826). Разрыв — это не просто пропуск номеров строк: между строками должна стоять
+// строка НЕ из таблицы (пустая, метка страницы, заголовок) либо повторная шапка. Строка таблицы, которую не удалось разобрать
+// (число ячеек вне 6…12, № п/п не вида «12» или «1.1», дата не ДД.ММ.ГГГГ), даёт ошибку с номером строки MD и лист не начинает.
+// Без firstSheet лист строк null, а число листов по разрывам — в sheet_groups (окно подсказывает «найдено листов: N, укажите
+// первый»). Ошибки — с номером строки MD.
 export function parseGprMarkdown(text, { firstSheet = null } = {}) {
   const res = newResult('md')
   const lines = String(text ?? '').split(/\r\n|\n|\r/)
@@ -308,35 +423,23 @@ export function parseGprMarkdown(text, { firstSheet = null } = {}) {
   }
 
   const firstPage = Number.isInteger(Number(firstSheet)) && Number(firstSheet) > 0 ? Number(firstSheet) : null
-  let rows = []
+  let zone = { rows: [], groups: [], errs: [] }
   let heading = headings[0]
   for (const h of headings) {
-    const got = []
-    const errs = []
-    let last = h
-    let foreign = false // после чужого заголовка строки принимаются, только если до них снова встретилась шапка таблицы графика
-    for (let n = h + 1; n <= lines.length; n += 1) {
-      if (n - last > MD_ZONE_GAP) break
-      const t = lines[n - 1]
-      if (/^\s*#{1,6}\s/.test(t)) { foreign = !HEADING_RE.test(t.trim()); continue }
-      if (isScheduleHeaderRow(t)) { foreign = false; continue }
-      const row = parseMdRow(t, n, errs)
-      if (row && foreign) break
-      if (row) { got.push(row); last = n }
-    }
-    if (got.length) { rows = got; heading = h; res.errors.push(...errs); break }
+    const got = scanScheduleZone(lines, h)
+    if (got.rows.length || got.errs.length) { zone = got; heading = h; break }
   }
+  const { rows, groups } = zone
+  res.errors.push(...zone.errs)
   if (!rows.length) {
     addError(res, heading, 'После заголовка «График строительных работ» нет строк таблицы')
     return finish(res)
   }
-
-  let group = 0
   rows.forEach((row, i) => {
-    if (i > 0 && row.md_line - rows[i - 1].md_line > 1) group += 1
-    row.sheet = firstPage ? firstPage + group : null
+    row.sheet = firstPage ? firstPage + groups[i] : null
     row.sort_no = i + 1
   })
+  const group = groups[groups.length - 1]
   res.sheet_groups = group + 1
   assignParentsByCode(rows)
   res.rows = rows
@@ -347,24 +450,23 @@ export function parseGprMarkdown(text, { firstSheet = null } = {}) {
   res.meta.contract_no = picked.contract_no
   res.meta.contract_date = picked.contract_date
   res.milestones = milestonesFromLines(entries)
+  checkSource(res)
   if (!firstPage) addWarning(res, null, `Листы по разрывам строк: найдено ${group + 1}. Укажите номер первого листа`)
   return finish(res)
 }
 
-// Шапка таблицы графика: строка таблицы со словами «начало» и «окончание» (повторяется на каждом листе).
-const isScheduleHeaderRow = (line) => /^\s*\|/.test(line) && /начал/i.test(line) && /окончан/i.test(line)
-
-// Строка таблицы графика → строка контракта или null (шапка, разделитель, пустая строка, чужая таблица). Ошибка в строке графика
-// (пустое наименование, дата не распознана) идёт в errs с номером строки.
+// Строка работы в таблице графика → строка контракта. Не удалось разобрать (число ячеек, № п/п) — null и ошибка в errs с номером
+// строки MD; ошибка даты оставляет строку (дата null) и тоже даёт ошибку. Наименование и две даты — последние три ячейки;
+// № п/п, вид работ и код — первые три.
 function parseMdRow(line, lineNo, errs) {
+  const fail = (message) => { errs.push({ line: lineNo, message }); return null }
   const cells = splitMdRow(line)
-  if (!cells || cells.length < 6 || cells.length > 12) return null
-  if (cells.every((c) => c === '' || /^:?-{2,}:?$/.test(c))) return null
+  if (cells.length < 6 || cells.length > 12) {
+    return fail(`Строка таблицы не разобрана: ожидается от 6 до 12 ячеек («№ п/п», вид работ, код, наименование, начало, окончание), найдено ${cells.length}`)
+  }
   const pos = stripMark(cells[0])
-  if (pos !== '' && !/^\d+(?:\.\d+)*\.?$/.test(pos)) return null
+  if (pos !== '' && !POS_RE.test(pos)) return fail(`Строка таблицы не разобрана: № п/п «${pos}» должен быть числом вида 12 или 1.1`)
   const n = cells.length
-  const name = stripMark(cells[n - 3])
-  if (/^\d+$/.test(name)) return null // строка нумерации столбцов «| 1 | 2 | 3 | … |»
   const startText = stripMark(cells[n - 2])
   const endText = stripMark(cells[n - 1])
   const row = {
@@ -374,7 +476,7 @@ function parseMdRow(line, lineNo, errs) {
     pos_no: pos,
     code: stripMark(cells[2]),
     work_type: stripMark(cells[1]),
-    name,
+    name: stripMark(cells[n - 3]),
     start: null,
     end: null,
     sheet: null,
@@ -450,13 +552,18 @@ function fromBaseline(baseline, pages) {
     addError(res, null, 'В данных нет списка строк «works» (ожидается baseline-data прототипа)')
     return finish(res)
   }
+  const notObject = baseline.works.map((w, i) => (w && typeof w === 'object' && !Array.isArray(w) ? -1 : i)).filter((i) => i >= 0)
+  if (notObject.length) {
+    for (const i of notObject) addError(res, i + 1, 'Строка не является объектом (ожидается запись строки графика)')
+    return finish(res)
+  }
   res.rows = baseline.works.map((w, i) => ({
     source_id: String(w.id ?? ''),
     parent_source_id: w.parentId == null || w.parentId === '' ? null : String(w.parentId),
     sort_no: i + 1,
-    pos_no: String(w.no ?? ''),
-    code: String(w.code ?? ''),
-    work_type: String(w.workType ?? ''),
+    pos_no: String(w.no ?? '').trim(),
+    code: String(w.code ?? '').trim(),
+    work_type: String(w.workType ?? '').trim(),
     name: String(w.name ?? '').trim(),
     start: w.start || null,
     end: w.end || null,
@@ -484,6 +591,7 @@ function fromBaseline(baseline, pages) {
     revision_label: revision,
   }
   if (!res.meta.contract_date && revision) res.meta.contract_date = parseRuDate((/\bот\s+(\d{1,2}\.\d{1,2}\.\d{4})/.exec(revision) || [])[1])
+  checkSource(res)
   res.sheets = parsePages(pages, res)
   const have = new Set(res.sheets.map((s) => s.page))
   const used = [...new Set(res.rows.map((r) => r.sheet).filter((s) => s != null))].sort((a, b) => a - b)
@@ -544,12 +652,17 @@ const EXCEL_EPOCH_SERIAL = 25569 // 1970-01-01 в серийных датах Ex
 // Формат даты в выгрузке: «дд.мм.гггг»; точки экранированы, как их пишет сам Excel (без этого SheetJS не форматирует такие даты).
 const DATE_FORMAT = 'dd\\.mm\\.yyyy'
 
-// Значение ячейки Excel → { iso } либо { error }. Читает серийные даты (число), текст «ДД.ММ.ГГГГ» и «ГГГГ-ММ-ДД»; пусто — null.
-function excelDate(v) {
+// В книге с системой дат 1904 (Excel для Mac, старые книги) отсчёт серийных дат смещён на 1462 дня.
+const EXCEL_1904_SHIFT = 1462
+
+// Значение ячейки Excel → { iso } либо { error }. Читает серийные даты (число; date1904 — система дат книги), текст «ДД.ММ.ГГГГ»
+// и «ГГГГ-ММ-ДД»; пусто — null.
+function excelDate(v, date1904 = false) {
   if (v == null || v === '') return { iso: null }
   if (v instanceof Date) return { iso: dayToIso(Math.round(Date.UTC(v.getFullYear(), v.getMonth(), v.getDate()) / 86400000)) }
   if (typeof v === 'number') {
-    if (v >= 20000 && v < 80000) return { iso: dayToIso(Math.floor(v) - EXCEL_EPOCH_SERIAL) }
+    const serial = date1904 ? v + EXCEL_1904_SHIFT : v
+    if (serial >= 20000 && serial < 80000) return { iso: dayToIso(Math.floor(serial) - EXCEL_EPOCH_SERIAL) }
     return { error: true }
   }
   const s = String(v).trim()
@@ -578,12 +691,17 @@ function readPassport(wb) {
 }
 
 // Excel по шаблону: лист «График» (столбцы ID строки, Родитель, № п/п, Код, Вид работ, Наименование, Начало, Окончание, Лист,
-// Строка MD, Текст строки MD) и необязательный лист «Паспорт». opts.objectId — id объекта карточки: паспорт другого объекта —
-// отказ разбора с понятным текстом. Ошибки — с номером строки Excel.
+// Строка MD, Текст строки MD) и необязательный лист «Паспорт». opts.objectId — id объекта карточки — ОБЯЗАТЕЛЕН: без него файл
+// нельзя сверить с объектом, и разбор отказывает; паспорт другого объекта (или без id объекта) — тоже отказ с понятным текстом.
+// Ошибки — с номером строки Excel. Повтор любого непустого ID строки (в том числе ключа портала вида «r2-5») — ошибка.
 // source_id строки — её ID из файла; пустой ID, а также ключ портала вида «r<число>-…» (его назначает только база) заменяются
 // сгенерированным «xl-<строка Excel>». Исходный ID каждой строки — в file_keys (ступень 0 сопоставления, если паспорт совпал).
 export function parseGprExcel(bytes, { objectId = null } = {}) {
   const res = newResult('xlsx')
+  if (!objectId) {
+    addError(res, null, 'Не указан объект карточки: файл нельзя сверить с объектом')
+    return finish(res)
+  }
   let wb
   try {
     wb = XLSX.read(bytes, { type: 'array' })
@@ -592,11 +710,16 @@ export function parseGprExcel(bytes, { objectId = null } = {}) {
     return finish(res)
   }
   const passport = readPassport(wb)
-  if (passport && objectId && passport.object_id && passport.object_id !== objectId) {
+  if (passport && !passport.object_id) {
+    addError(res, null, 'В паспорте файла нет ID объекта: выгрузите график заново («Выгрузить в Excel»)')
+    return finish(res)
+  }
+  if (passport && passport.object_id !== objectId) {
     const who = passport.object_name ? ` «${passport.object_name}»` : ''
     addError(res, null, `Файл выгружен из графика другого объекта${who}. Выгрузите график этого объекта и загрузите его`)
     return finish(res)
   }
+  const date1904 = Boolean(wb.Workbook?.WBProps?.date1904)
   res.passport = passport
   res.meta.contract_no = passport?.contract_no || null
   res.meta.project = passport?.object_name || null
@@ -641,19 +764,24 @@ export function parseGprExcel(bytes, { objectId = null } = {}) {
   }
 
   const taken = new Set(rawIds.filter((id) => id && !PORTAL_KEY_RE.test(id)))
-  const idMap = new Map() // ID из файла → source_id
+  const idMap = new Map() // ID из файла → source_id (первого вхождения)
+  const firstLine = new Map() // ID из файла → строка Excel первого вхождения
   const rows = []
   const fileKeys = {}
   raw.forEach(({ xlRow, get }, k) => {
     const fileId = rawIds[k]
+    const duplicate = Boolean(fileId) && firstLine.has(fileId)
     let sourceId = fileId
-    if (!sourceId || PORTAL_KEY_RE.test(sourceId)) {
+    if (!sourceId || PORTAL_KEY_RE.test(sourceId) || duplicate) {
       sourceId = `xl-${xlRow}`
       for (let n = 2; taken.has(sourceId); n += 1) sourceId = `xl-${xlRow}-${n}`
       taken.add(sourceId)
     }
-    if (fileId) {
-      if (!idMap.has(fileId)) idMap.set(fileId, sourceId)
+    if (duplicate) {
+      addError(res, xlRow, `Повторяющийся ID строки «${fileId}» (первый раз — в строке ${firstLine.get(fileId)}); ID должен быть уникальным`)
+    } else if (fileId) {
+      firstLine.set(fileId, xlRow)
+      idMap.set(fileId, sourceId)
       fileKeys[sourceId] = fileId
     }
     const row = {
@@ -672,7 +800,7 @@ export function parseGprExcel(bytes, { objectId = null } = {}) {
       name_clarified: false,
     }
     for (const [field, label] of [['start', 'начала'], ['end', 'окончания']]) {
-      const d = excelDate(get(field))
+      const d = excelDate(get(field), date1904)
       if (d.error) addError(res, xlRow, `Дата ${label} «${cellText(get(field))}» не распознана (ожидается ДД.ММ.ГГГГ)`)
       else row[field] = d.iso
     }
@@ -694,16 +822,19 @@ export function parseGprExcel(bytes, { objectId = null } = {}) {
   res.rows = rows
   res.file_keys = fileKeys
   checkRows(res, (r, i) => excelLines[i])
+  checkSource(res)
   return finish(res)
 }
 
 // Выгрузка действующей редакции в шаблон Excel. rows — строки БД (row_key, parent_key, pos_no, code, work_type, name, start|
-// start_date, end|end_date, sheet, md_line, md_text) в порядке sort_no; passport — { object_id, object_name, contract_no,
+// start_date, end|end_date, sheet, md_line, md_text, sort_no; функция сама сортирует их по sort_no); passport — { object_id, object_name, contract_no,
 // revision_id, revision_no, fingerprint }. Даты пишутся серийными числами с форматом «дд.мм.гггг» (без часовых поясов), чтение
 // возвращает те же даты. Столбец «Текст строки MD» скрыт. Результат — байты книги .xlsx (Uint8Array).
-export function exportGprExcel({ rows, passport = null }) {
+export function exportGprExcel({ rows: given, passport = null }) {
+  // Порядок выгрузки — sort_no (порядок строк в файле определяет отпечаток набора), а не порядок, в котором строки пришли.
+  const rows = [...(given || [])].map((r, i) => [r, i]).sort((a, b) => (a[0].sort_no ?? 0) - (b[0].sort_no ?? 0) || a[1] - b[1]).map(([r]) => r)
   const aoa = [COLUMNS.map((c) => c.title)]
-  for (const r of rows || []) {
+  for (const r of rows) {
     aoa.push([
       r.row_key ?? r.source_id ?? '', r.parent_key ?? r.parent_source_id ?? '', r.pos_no ?? '', r.code ?? '', r.work_type ?? '', r.name ?? '',
       null, null, r.sheet ?? '', r.md_line ?? '', r.md_text ?? '',
@@ -712,7 +843,7 @@ export function exportGprExcel({ rows, passport = null }) {
   const ws = XLSX.utils.aoa_to_sheet(aoa)
   const colStart = COLUMNS.findIndex((c) => c.key === 'start')
   const colEnd = COLUMNS.findIndex((c) => c.key === 'end')
-  ;(rows || []).forEach((r, i) => {
+  rows.forEach((r, i) => {
     for (const [col, iso] of [[colStart, startOf(r)], [colEnd, endOf(r)]]) {
       if (iso) ws[XLSX.utils.encode_cell({ r: i + 1, c: col })] = { t: 'n', v: isoToDay(iso) + EXCEL_EPOCH_SERIAL, z: DATE_FORMAT }
     }
