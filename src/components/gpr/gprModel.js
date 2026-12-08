@@ -53,6 +53,8 @@ export const GPR_LIMITS = {
   sourceLineKey: 20,
   sourceLineText: 4000,
   contractNo: 100,
+  title: 500, // заголовок редакции
+  basisLabel: 500, // основание редакции
 }
 
 // ———— Даты ————
@@ -513,8 +515,13 @@ export function similarity(a, b) {
 
 export const SIMILARITY_MIN = 0.9
 
-// Предел числа пар «строка файла × прежняя строка» в одной группе ступени 2 (2000 × 2000).
-export const STEP2_MAX_PAIRS = 4000000
+// Бюджет ступени 2 в условных единицах стоимости: пара наименований стоит L·k + 20, где L — средняя длина нормализованного
+// наименования группы, k — порог правок (десятая часть L). Группа дороже STEP2_MAX_GROUP_COST не сопоставляется, а когда сумма
+// по уже взятым группам превысит STEP2_MAX_COST, не берутся и оставшиеся (дешёвые группы идут первыми). Строки пропущенных
+// групп остаются «новыми» и «пропавшими» — это безопасно. В единицах 2·10⁸ ≈ 0,2–1 с на этом коде.
+export const STEP2_MAX_GROUP_COST = 200000000
+export const STEP2_MAX_COST = 1000000000
+const pairCost = (len) => len * Math.max(1, Math.floor(len * (1 - SIMILARITY_MIN))) + 20
 
 // Расстояние правки с порогом k (полоса шириной 2k+1, выход, как только вся строка таблицы дороже k): точное расстояние,
 // если оно не больше k, иначе k + 1. Рабочие строки переиспользуются между вызовами.
@@ -582,7 +589,7 @@ const groupBy = (list, keyFn) => {
 //   orphans      — прежние строки без пары с этапами: [{ row_key, code, name, pos_no, stages, suggestions }] — выбор пары вручную
 //                  из несопоставленных новых строк (suggestions — строки с тем же кодом) или «Строка пропала»;
 //   passportStatus — 'none' | 'ok' | 'mismatch', passportProblems — что не совпало: 'объект' | 'редакция' | 'отпечаток';
-//   step2Skipped — число строк в группах, слишком больших для ступени 2 (они остались в added и removed).
+//   step2Skipped — число строк в группах, слишком дорогих для ступени 2 по бюджету (они остались в added и removed).
 export function matchRevision(prevRows, newRows, opts = {}) {
   const { stages = [], format = null, fileKeys = null, passport = null, objectId = null, activeRevisionId = null, activeFingerprint = null } = opts
   const prev = (prevRows || []).filter((r) => r.row_key != null)
@@ -646,17 +653,25 @@ export function matchRevision(prevRows, newRows, opts = {}) {
   // Ступень 2: тот же непустой код, одинаковые числа, похожие наименования. Строки делятся на группы «код + числа»; внутри группы
   // наименования сравниваются с отсечкой по длине и порогом правок (стоимость — O(пар × порог), а не O(пар × длина²)); пара
   // засчитывается, если у строки файла ровно один кандидат и у прежней строки ровно один кандидат (третий кандидат ничего не
-  // меняет, поэтому счётчики ограничены двойкой). Слишком большая группа (STEP2_MAX_PAIRS) не сопоставляется: её строки идут
+  // меняет, поэтому счётчики ограничены двойкой). Слишком дорогие группы (бюджет STEP2_MAX_*) не сопоставляются: их строки идут
   // в «новые» и «пропавшие» — это безопасно.
   let step2Skipped = 0
   const entry = (r) => ({ row: r, nn: normOf(r).nn, key: `${normOf(r).code}\u0001${normOf(r).nums.join(',')}` })
   const groupsOf = (list) => groupBy(list.filter((r) => normOf(r).code).map(entry), (e) => e.key)
   const prevGroups = groupsOf(prev.filter((r) => !usedPrev.has(r.row_key)))
   const newGroups = groupsOf(next.filter((r) => !usedNew.has(r.source_id)))
+  const jobs = []
   for (const [key, ns] of newGroups) {
     const ps = prevGroups.get(key)
     if (!ps) continue
-    if (ps.length * ns.length > STEP2_MAX_PAIRS) { step2Skipped += ps.length + ns.length; continue }
+    const avg = (list) => list.reduce((sum, e) => sum + e.nn.length, 0) / list.length
+    jobs.push({ ps, ns, cost: ps.length * ns.length * pairCost(Math.round((avg(ps) + avg(ns)) / 2)) })
+  }
+  jobs.sort((a, b) => a.cost - b.cost)
+  let spent = 0
+  for (const { ps, ns, cost } of jobs) {
+    if (cost > STEP2_MAX_GROUP_COST || spent + cost > STEP2_MAX_COST) { step2Skipped += ps.length + ns.length; continue }
+    spent += cost
     const sp = [...ps].sort((a, b) => a.nn.length - b.nn.length)
     const lens = sp.map((e) => e.nn.length)
     const cn = new Uint8Array(ns.length)

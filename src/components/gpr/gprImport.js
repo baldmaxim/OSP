@@ -52,6 +52,11 @@ const normHeader = (s) => String(s ?? '').toLowerCase().replace(/ё/g, 'е').rep
 // Ключ строки в пространстве портала (r<номер редакции>-<n>): файл с таким ID не может сам назначать ключи строк.
 const PORTAL_KEY_RE = /^r\d+-/i
 
+// Текстовые поля строки (№ п/п, код, вид работ, наименование) во всех источниках приводятся к одному виду: любые пробельные
+// символы, в том числе переводы строк и «\r», — один пробел, края обрезаны. Иначе выгрузка в Excel меняла бы переводы строк
+// («А\r\nБ» → «А\nБ»), а отпечаток базы берёт наименование как есть: неизменённая выгрузка потребовала бы основание ДС.
+const cleanText = (s) => String(s ?? '').replace(/\s+/g, ' ').trim()
+
 // ———— Общее ————
 
 function newResult(format) {
@@ -107,6 +112,7 @@ function checkRows(res, lineOf) {
     else byId.set(r.source_id, r)
     if (!r.source_id) addError(res, lineOf(r, i), 'У строки нет идентификатора')
     else if (/\s/.test(r.source_id)) addError(res, lineOf(r, i), `Идентификатор строки «${r.source_id}» не должен содержать пробелов`)
+    else if (PORTAL_KEY_RE.test(r.source_id)) addError(res, lineOf(r, i), `Идентификатор строки «${r.source_id}» занят порталом (вид r<число>-…)`)
     tooLong(r, i, 'ID строки', r.source_id, L.sourceId)
     tooLong(r, i, 'Родитель', r.parent_source_id, L.sourceId)
     if (!r.name) addError(res, lineOf(r, i), 'Пустое наименование')
@@ -145,18 +151,31 @@ function checkRows(res, lineOf) {
   }
 }
 
-// Сведения источника (не строки): контрольные сроки, строки договора-основания, номер ДГП — в пределах gpr_import.
-// Слишком длинный текст строки договора обрезается с предупреждением (он только поясняет), остальное — ошибка.
+// Сведения источника (не строки): номер и дата ДГП, основание, контрольные сроки, строки договора-основания — в пределах
+// gpr_norm_source. Справочное (дата ДГП вне 2000…2100, слишком длинные основание и текст строки договора) обрезается или
+// сбрасывается с предупреждением: окно загрузки подставит свои значения; остальное — ошибка.
 function checkSource(res) {
   const L = GPR_LIMITS
+  const clip = (text, max, what) => {
+    if (charLen(text, max) <= max) return text
+    addWarning(res, null, `${what} обрезан до ${max} символов`)
+    return Array.from(text).slice(0, max).join('')
+  }
+  if (res.meta.contract_date && (res.meta.contract_date < L.dateMin || res.meta.contract_date > L.dateMax)) {
+    addWarning(res, null, `Дата ДГП ${formatDateRu(res.meta.contract_date)} вне допустимых лет (2000…2100) и не используется: укажите её в окне загрузки`)
+    res.meta.contract_date = null
+  }
+  if (res.meta.revision_label) res.meta.revision_label = clip(res.meta.revision_label, L.basisLabel, 'Основание редакции')
   if (res.milestones.length > L.milestones) addError(res, null, `Контрольных сроков больше ${L.milestones}`)
   for (const m of res.milestones) {
+    if (charLen(m.no, L.milestoneNo) > L.milestoneNo) addError(res, null, `Номер контрольного срока «${m.no}» длиннее ${L.milestoneNo} символов`)
     if (charLen(m.label, L.milestoneLabel) > L.milestoneLabel) addError(res, null, `Подпись контрольного срока ${m.no} длиннее ${L.milestoneLabel} символов`)
     if (m.date < L.dateMin || m.date > L.dateMax) addError(res, null, `Дата контрольного срока ${m.no} вне допустимых лет (2000…2100)`)
   }
   const keys = Object.keys(res.source_lines)
   if (keys.length > L.sourceLines) addError(res, null, `Строк договора-основания больше ${L.sourceLines}`)
   for (const k of keys) {
+    if (k.length > L.sourceLineKey) addError(res, null, `Номер строки договора «${k}» длиннее ${L.sourceLineKey} символов`)
     if (charLen(res.source_lines[k], L.sourceLineText) > L.sourceLineText) {
       res.source_lines[k] = Array.from(res.source_lines[k]).slice(0, L.sourceLineText).join('')
       addWarning(res, Number(k) || null, `Строка договора обрезана до ${L.sourceLineText} символов`)
@@ -308,11 +327,12 @@ function pickGroundLines(entries, lastRowLine) {
 // ———— MD ————
 
 // Разбивает строку таблицы MD на ячейки: «\|» — не граница; крайние «|» отбрасываются. Строка таблицы — начинающаяся с «|»
-// либо с тремя и более «|» (OCR иногда теряет крайнюю черту); иначе null.
+// либо строка с тремя и более «|», у которой первая ячейка — № п/п вида 12 или 1.1 (OCR иногда теряет крайнюю черту; абзац
+// «Примечание: сроки | указаны | в днях» таблицей не считается); иначе null.
 function splitMdRow(line) {
   let s = line.trim()
   if (!s.startsWith('|')) {
-    if ((s.match(/\|/g) || []).length < 3) return null
+    if ((s.match(/\|/g) || []).length < 3 || !POS_RE.test(stripMark(s.slice(0, s.indexOf('|'))))) return null
     s = `|${s}`
   }
   const cells = []
@@ -332,28 +352,47 @@ const MD_ZONE_GAP = 40
 
 const POS_RE = /^\d+(?:\.\d+)*\.?$/
 
-// Вид строки MD внутри зоны графика: 'text' — не строка таблицы (пустая, абзац, метка страницы); 'ignore' — разделитель,
-// пустая строка таблицы и строка нумерации столбцов «| 1 | 2 | 3 | … |»; 'header' — шапка («начало», «окончание» в ячейках);
-// 'candidate' — всё остальное: строка работы, которую обязаны разобрать (не удалось — ошибка с номером строки).
+// Дата по виду «ДД.ММ.ГГГГ» в начале ячейки (в том числе несуществующая, вроде 31.02.2026: такая строка — строка работы с ошибкой).
+const DATE_SHAPE_RE = /^\d{1,2}\.\d{1,2}\.\d{2,4}/
+
+// Вид строки MD внутри зоны графика (рядом с графиком лежат подписи сторон, колонтитулы листов, примечания — не всё с «|»
+// работа, поэтому ошибкой считается только строка, ПОХОЖАЯ НА РАБОТУ):
+//   'text'      — не строка таблицы (пустая, абзац, метка страницы) либо строка таблицы короче пяти ячеек (подписи, колонтитул);
+//                 разрыв; у строки таблицы есть предупреждение warn с номером строки;
+//   'ignore'    — разделитель, пустая строка таблицы и строка нумерации столбцов «| 1 | 2 | 3 | … |»;
+//   'header'    — шапка: «начал…» и «окончан…» где угодно в строке (включая «Дата начала», «Начало работ»), без № п/п и дат;
+//   'headcont'  — продолжение шапки: пять и больше ячеек, без дат и без № п/п вида 12 или 1.1 (вторая строка двухстрочной шапки);
+//   'candidate' — строка работы: от пяти ячеек и № п/п вида POS_RE, либо дата в одной из двух последних ячеек, либо код работы
+//                 при пустом № п/п (строка без дат — «Требует уточнения»); обязаны разобрать (не удалось — ошибка с номером строки).
 function classifyMdLine(line) {
   const cells = splitMdRow(line)
-  if (!cells) return 'text'
-  if (cells.every((c) => c === '' || /^:?-{2,}:?$/.test(c))) return 'ignore'
-  const filled = cells.map(stripMark).filter((c) => c !== '')
-  if (filled.length >= 4 && filled.every((c) => /^\d+$/.test(c))) return 'ignore'
-  const first = stripMark(cells[0])
-  if (!POS_RE.test(first) && cells.some((c) => /^начал/i.test(stripMark(c))) && cells.some((c) => /^окончан/i.test(stripMark(c)))) return 'header'
-  return 'candidate'
+  if (!cells) return { kind: 'text' }
+  const clean = cells.map(stripMark)
+  if (clean.every((c) => c === '' || /^:?-{2,}:?$/.test(c))) return { kind: 'ignore' }
+  const filled = clean.filter((c) => c !== '')
+  if (filled.length >= 4 && filled.every((c) => /^\d+$/.test(c))) return { kind: 'ignore' }
+  const n = clean.length
+  const posLike = clean[0] !== '' && POS_RE.test(clean[0])
+  const dateLike = clean.slice(-2).some((c) => DATE_SHAPE_RE.test(c))
+  const low = clean.join(' ').toLowerCase()
+  if (!posLike && !dateLike && /начал/.test(low) && /окончан/.test(low)) return { kind: 'header' }
+  if (n < 5) return { kind: 'text', warn: `Строка таблицы вне графика пропущена (ячеек: ${n}, нужно не меньше 5)` }
+  // строка без № п/п и без дат, но с кодом работы («| | | 09.04. | | Отделка квартир | | |») — тоже работа («Требует уточнения»)
+  const codeLike = clean[0] === '' && /^[^\s]{1,40}$/.test(clean[2]) && /\d/.test(clean[2])
+  if (posLike || dateLike || codeLike) return { kind: 'candidate' }
+  return { kind: 'headcont' }
 }
 
-// Зона графика после заголовка h: строки работ, их листы и ошибки. Лист меняется на разрыве: между двумя разобранными строками
-// стоит хотя бы одна строка НЕ из таблицы (пустая, метка страницы, заголовок) либо повторная шапка таблицы; строки таблицы,
-// которые не удалось разобрать (они дают ошибку), и разделители лист не начинают — иначе одна плохая строка сдвинула бы листы
-// всех следующих. Результат: { rows, groups (номер листа по порядку у каждой строки), errs }.
+// Зона графика после заголовка h: строки работ, их листы, ошибки и предупреждения. Лист меняется на разрыве: между двумя
+// разобранными строками стоит хотя бы одна строка НЕ из таблицы (пустая, метка страницы, заголовок, подпись) либо повторная
+// шапка таблицы; строки, которые не удалось разобрать (они дают ошибку), и разделители лист не начинают — иначе одна плохая
+// строка сдвинула бы листы всех следующих. Строка «Итого / Всего» в график не входит (предупреждение).
+// Результат: { rows, groups (номер листа по порядку у каждой строки), errs, warns }.
 function scanScheduleZone(lines, h) {
   const rows = []
   const groups = []
   const errs = []
+  const warns = []
   let last = h
   let foreign = false // после чужого заголовка строки принимаются, только если до них снова встретилась шапка таблицы графика
   let broken = false // со времени последней разобранной строки встретился разрыв
@@ -362,20 +401,30 @@ function scanScheduleZone(lines, h) {
     if (n - last > MD_ZONE_GAP) break
     const t = lines[n - 1]
     if (/^\s*#{1,6}\s/.test(t)) { foreign = !HEADING_RE.test(t.trim()); broken = true; continue }
-    const kind = classifyMdLine(t)
-    if (kind === 'text') { broken = true; continue }
+    const { kind, warn } = classifyMdLine(t)
+    if (kind === 'text') {
+      broken = true
+      if (warn) warns.push({ line: n, message: warn })
+      continue
+    }
     if (kind === 'header') { foreign = false; broken = true; continue }
+    if (kind === 'headcont') { broken = true; continue }
     if (kind === 'ignore') continue
     if (foreign) break
     last = n
     const row = parseMdRow(t, n, errs)
     if (!row) continue
+    if (/^(?:итого|всего)(?![\p{L}\p{N}])/iu.test(row.name)) {
+      warns.push({ line: n, message: 'Строка «Итого» не входит в график и пропущена' })
+      broken = true
+      continue
+    }
     if (rows.length && broken) group += 1
     rows.push(row)
     groups.push(group)
     broken = false
   }
-  return { rows, groups, errs }
+  return { rows, groups, errs, warns }
 }
 
 // Родитель строки — ближайшая строка выше, чей код является началом кода строки ПО ЧАСТЯМ: за совпавшим началом в коде
@@ -423,16 +472,29 @@ export function parseGprMarkdown(text, { firstSheet = null } = {}) {
   }
 
   const firstPage = Number.isInteger(Number(firstSheet)) && Number(firstSheet) > 0 ? Number(firstSheet) : null
-  let zone = { rows: [], groups: [], errs: [] }
+  // Настоящая зона графика — первая, где разобраны строки без ошибок (перечень приложений тоже может содержать строку «График
+  // строительных работ»); ошибки и предупреждения берутся только из выбранной зоны. Таких нет — первая зона со строками (с
+  // ошибками дат), затем первая зона, где есть ошибки.
+  let zone = null
+  let weak = null
+  let withErrors = null
   let heading = headings[0]
+  const headingOf = new Map()
   for (const h of headings) {
     const got = scanScheduleZone(lines, h)
-    if (got.rows.length || got.errs.length) { zone = got; heading = h; break }
+    headingOf.set(got, h)
+    const bad = new Set(got.errs.map((e) => e.line))
+    if (got.rows.some((r) => !bad.has(r.md_line))) { zone = got; break }
+    if (!weak && got.rows.length) weak = got
+    if (!withErrors && got.errs.length) withErrors = got
   }
-  const { rows, groups } = zone
-  res.errors.push(...zone.errs)
+  const chosen = zone || weak || withErrors
+  if (chosen) heading = headingOf.get(chosen)
+  const { rows, groups } = chosen || { rows: [], groups: [], errs: [], warns: [] }
+  res.errors.push(...(chosen || { errs: [] }).errs)
+  res.warnings.push(...(chosen || { warns: [] }).warns)
   if (!rows.length) {
-    addError(res, heading, 'После заголовка «График строительных работ» нет строк таблицы')
+    if (!chosen) addError(res, heading, 'После заголовка «График строительных работ» нет строк таблицы')
     return finish(res)
   }
   rows.forEach((row, i) => {
@@ -561,10 +623,10 @@ function fromBaseline(baseline, pages) {
     source_id: String(w.id ?? ''),
     parent_source_id: w.parentId == null || w.parentId === '' ? null : String(w.parentId),
     sort_no: i + 1,
-    pos_no: String(w.no ?? '').trim(),
-    code: String(w.code ?? '').trim(),
-    work_type: String(w.workType ?? '').trim(),
-    name: String(w.name ?? '').trim(),
+    pos_no: cleanText(w.no),
+    code: cleanText(w.code),
+    work_type: cleanText(w.workType),
+    name: cleanText(w.name),
     start: w.start || null,
     end: w.end || null,
     sheet: Number.isInteger(w.page) ? w.page : null,
@@ -788,10 +850,10 @@ export function parseGprExcel(bytes, { objectId = null } = {}) {
       source_id: sourceId,
       parent_source_id: null,
       sort_no: k + 1,
-      pos_no: cellText(get('pos_no')),
-      code: cellText(get('code')),
-      work_type: cellText(get('work_type')),
-      name: cellText(get('name')),
+      pos_no: cleanText(get('pos_no')),
+      code: cleanText(get('code')),
+      work_type: cleanText(get('work_type')),
+      name: cleanText(get('name')),
       start: null,
       end: null,
       sheet: null,
@@ -875,14 +937,16 @@ export function detectGprSource(fileName) {
 // p_source для gpr_import (контракт этапов 2 и 3а). opts: { title, contractNo, contractDate, basisLabel, sourceDocumentId,
 // sheetMode: 'document'|'offset', firstPage, sheets: [{ page, s3_document_id }] } — значения окна переопределяют файл.
 export function buildSourcePayload(parsed, opts = {}) {
+  const L = GPR_LIMITS
   const no = opts.contractNo ?? parsed.meta.contract_no ?? null
   const date = opts.contractDate ?? parsed.meta.contract_date ?? null
   const title = opts.title ?? `График строительных работ${no ? ` к ДГП № ${no}` : ''}${date ? ` от ${formatDateRu(date)}` : ''}`
+  const clip = (text, max) => (typeof text === 'string' && charLen(text, max) > max ? Array.from(text).slice(0, max).join('') : text)
   return {
-    title,
-    contract_no: no,
+    title: clip(title, L.title),
+    contract_no: clip(no, L.contractNo),
     contract_date: date,
-    basis_label: opts.basisLabel ?? parsed.meta.revision_label ?? null,
+    basis_label: clip(opts.basisLabel ?? parsed.meta.revision_label ?? null, L.basisLabel),
     format: parsed.format,
     source_document_id: opts.sourceDocumentId ?? null,
     sheet_mode: opts.sheetMode ?? 'document',
