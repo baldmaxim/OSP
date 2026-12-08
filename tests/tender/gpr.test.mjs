@@ -1,5 +1,7 @@
 // Вкладка «ГПР» карточки объекта, этап 3б — просмотр (миграция 20270313, только tender.su10.ru). Окна правки (загрузка графика, ДС,
-// редактор договора, смена документа листов, удаление) — этап 3в: здесь проверяется, что кнопок правки пока нет ни у кого.
+// редактор договора, смена документа листов, удаление) — этап 3в: на настоящей карточке кнопок правки пока нет ни у кого, а свойство
+// editing (обработчики окон) проверяется на стенде /stand/gpr с заглушками: с правом «Объекты» кнопки есть и вызывают обработчик, без права — нет.
+// Окно видимых строк (5000 строк: gpr=big), гонки загрузки (latency=400), файл-основание договора без права «Договоры».
 // Без браузера: страница PDF для листа («первая страница = N»), источник листов, подписи изменений, разбор отказов функций
 // (GP403 / GP404 / GP409 / GP422 → русский текст), границы кода (вкладка между «Смета» и «Площади», только src/api).
 // В Chromium на стенде (tests/tender/ui/gpr-stand.js, вымышленные данные): вкладка и ?tab=gpr, пустое состояние, прежний портал,
@@ -14,8 +16,8 @@ import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import { parseGprExcel } from '../../src/components/gpr/gprImport.js'
 import { GPR_FILTERS } from '../../src/components/gpr/gprModel.js'
-import { contractStateMark, contractTitle, describeChange, exportFileName, revisionSourceKind, sheetPage } from '../../src/components/gpr/gprView.js'
-import { GPR_MISSING_TEXT, gprErrorInfo } from '../../src/services/gprErrors.js'
+import { GPR_EDITING, canDeleteGraph, canOpenContractFiles, contractStateMark, contractTitle, describeChange, exportFileName, revisionSourceKind, sheetPage } from '../../src/components/gpr/gprView.js'
+import { GPR_MISSING_TEXT, gprErrorInfo, isMissingTable } from '../../src/services/gprErrors.js'
 
 const read = (f) => fs.readFileSync(path.join(REPO, f), 'utf8')
 const OBJECT = 'obj-gpr'
@@ -104,6 +106,50 @@ describe('вкладка «ГПР»: отказы функций → понят�
   })
 })
 
+describe('вкладка «ГПР»: права, «таблиц нет» только по признакам прежнего портала', () => {
+  it('файл договора — при просмотре или правке «Договоров»; «Удалить график» — по условиям gpr_delete', () => {
+    const role = (view, edit) => ({ canView: (x) => view.includes(x), canEdit: (x) => edit.includes(x) })
+    assert.equal(canOpenContractFiles(role(['contracts'], [])), true)
+    assert.equal(canOpenContractFiles(role([], ['contracts'])), true)
+    assert.equal(canOpenContractFiles(role(['objects'], ['objects'])), false, 'права «Объекты» на файлы договоров не хватает')
+    assert.equal(canDeleteGraph({ revisionsCount: 1, contractsCount: 0, isAdmin: false }), true)
+    assert.equal(canDeleteGraph({ revisionsCount: 2, contractsCount: 0, isAdmin: false }), false, 'несколько редакций — только администратор')
+    assert.equal(canDeleteGraph({ revisionsCount: 1, contractsCount: 1, isAdmin: false }), false, 'есть договоры — только администратор')
+    assert.equal(canDeleteGraph({ revisionsCount: 3, contractsCount: 4, isAdmin: true }), true)
+    assert.deepEqual(Object.keys(GPR_EDITING), ['onAddGraph', 'onAddContract', 'onReviseDates', 'onNewRevision', 'onChangeSheetSource', 'onDeleteGraph', 'onEditContract', 'onDeleteContract', 'onAddStage'])
+    assert.deepEqual(Object.values(GPR_EDITING).map((h) => h.label), [
+      'Добавить график ДГП', 'Добавить договор подряда', 'Изменить сроки по ДС', 'Загрузить новую редакцию', 'Сменить документ листов', 'Удалить график',
+      'Изменить', 'Удалить', 'Добавить этап подрядчика',
+    ])
+  })
+
+  it('ошибка запроса не выдаётся за прежний портал: колонки или оператора нет — это не «таблиц нет»', () => {
+    for (const e of [
+      { code: '42703', message: 'column gpr_rows.md_texts does not exist' },
+      { code: '42883', message: 'operator does not exist: uuid = text' },
+      { code: '42883', message: 'function foo(uuid) does not exist' },
+      { code: 'PGRST204', message: "Could not find the 'md_text' column of 'gpr_rows' in the schema cache" },
+    ]) {
+      assert.equal(isMissingTable(e), false, e.message)
+      assert.notEqual(gprErrorInfo(e).key, 'missing', e.message)
+      assert.equal(gprErrorInfo(e).text, e.message)
+    }
+    for (const e of [
+      { code: 'PGRST205', message: "Could not find the table 'public.gpr_revisions' in the schema cache" },
+      { code: '42P01', message: 'relation "gpr_revisions" does not exist' },
+      { code: 'PGRST202', message: 'Could not find the function public.gpr_import(p_object) in the schema cache' },
+      { message: 'relation "public.gpr_rows" does not exist' },
+    ]) assert.equal(isMissingTable(e), true, e.message)
+  })
+
+  it('листы редакции читаются постранично: до 500 листов на редакцию, а PostgREST отдаёт 1000 строк', () => {
+    const svc = read('src/services/gpr.js')
+    const body = svc.slice(svc.indexOf('export async function loadSheets'), svc.indexOf('// Состояние договоров ГПР'))
+    assert.match(body, /fetchAllRows\(/)
+    assert.match(body, /\.order\('revision_id', \{ ascending: true \}\)\.order\('page', \{ ascending: true \}\)\.order\('id', \{ ascending: true \}\)/)
+  })
+})
+
 describe('вкладка «ГПР»: границы кода', () => {
   it('вкладка между «Смета» и «Площади»; ?tab=gpr открывает её; код вкладки грузится лениво', () => {
     const page = read('src/pages/ObjectDetailPage.jsx')
@@ -146,7 +192,7 @@ describe('вкладка «ГПР»: границы кода', () => {
 })
 
 const launch = browserLaunchOptions()
-const EDIT_BUTTONS = /^(Изменить|Удалить|Добавить|Загрузить|Сменить|Изменить сроки)/
+const EDIT_BUTTONS = /^(Изменить|Удалить|Добавить|Загрузить|Сменить)/
 
 describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 900000 }, () => {
   let stand
@@ -167,12 +213,36 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()) })
-    await page.goto(`${stand.url}?route=${encodeURIComponent(route)}&latency=0&${query}`)
-    if (state) await page.locator(`.gpr-root[data-gpr-state="${state}"]`).waitFor({ timeout: 120000 })
+    await page.goto(`${stand.url}?route=${encodeURIComponent(route)}${/(^|&)latency=/.test(query) ? '' : '&latency=0'}&${query}`)
+    if (state) {
+      const ready = (timeout) => page.locator(`.gpr-root[data-gpr-state="${state}"]`).waitFor({ timeout })
+      try {
+        try {
+          await ready(40000)
+        } catch {
+          // Сервер разработки Vite на загруженной машине иногда не отдаёт модуль страницы («Failed to fetch dynamically imported module»,
+          // устаревшие предсобранные зависимости): страница остаётся пустой. Один раз перезагружаем; настоящая ошибка вкладки повторится.
+          errors.length = 0
+          await page.reload()
+          await ready(80000)
+        }
+      } catch (e) {
+        // Не дождались «ready» и после перезагрузки: что было на странице — отличает зависший сервер (страница пуста) от ошибки вкладки.
+        const body = await page.evaluate(() => document.body?.innerText?.replace(/\s+/g, ' ').slice(0, 300)).catch(() => 'страница недоступна')
+        throw new Error(`${e.message.split('\n')[0]}; на странице: «${body}»; ошибки: ${errors.join(' | ') || 'нет'}`)
+      }
+    }
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
   const rowKeys = (page) => page.locator('.gpr-row--work').evaluateAll((els) => els.map((e) => e.dataset.row))
-  const search = async (page, text) => { await page.fill('.gpr-search', text) }
+  // Поиск считается с отставанием (useDeferredValue): ждём, пока применён именно этот запрос.
+  const search = async (page, text) => {
+    await page.fill('.gpr-search', text)
+    await page.waitForFunction((t) => document.querySelector('.gpr-toolbar')?.dataset.appliedQuery === t, text)
+  }
+  // Сколько работ в списке: в разметке только видимая часть, поэтому счёт — по атрибуту области прокрутки.
+  const workTotal = (page) => page.locator('.gpr-scroll').getAttribute('data-work-total').then(Number)
+  const rendered = (page) => page.locator('.gpr-scroll').getAttribute('data-rendered').then(Number)
   const workName = (page, text) => page.locator('.gpr-work-name', { hasText: text }).first()
   const dialog = (page) => page.locator('.gpr-modal[role="dialog"]')
   // Работа ДГП 02.04 найдена поиском и открыта окном.
@@ -256,7 +326,7 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
   it('поиск по коду, работе, договору и подрядчику; «Ничего не найдено»; раскрыть и свернуть все', async () => {
     const { page, errors, close } = await open()
     try {
-      assert.equal((await rowKeys(page)).length, 29, 'по умолчанию раскрыты корни: 8 корней и 21 строка первого уровня; 03.02.01 и 03.02.02 свёрнуты')
+      assert.equal(await workTotal(page), 29, 'по умолчанию раскрыты корни: 8 корней и 21 строка первого уровня; 03.02.01 и 03.02.02 свёрнуты')
       await search(page, '02.04')
       assert.deepEqual(await rowKeys(page), ['a3-6', 'a3-10'], 'по коду: строка и её предок')
       await search(page, 'демонтаж ограждения')
@@ -270,7 +340,7 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
       assert.match(await page.locator('.gpr-nothing').innerText(), /Ничего не найдено/)
       await search(page, '')
       await page.getByRole('button', { name: 'Раскрыть все' }).click()
-      assert.equal((await rowKeys(page)).length, 31)
+      assert.equal(await workTotal(page), 31)
       await page.getByRole('button', { name: 'Свернуть все' }).click()
       assert.deepEqual(await rowKeys(page), ['a3-1', 'a3-6', 'a3-12', 'a3-19', 'a3-23', 'a3-26', 'a3-30', 'a3-31'], 'остались только корни')
       await page.getByRole('button', { name: 'Раскрыть: Фундаменты' }).click()
@@ -302,7 +372,7 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
       assert.deepEqual(await rowKeys(page), ['a3-12', 'a3-18'], 'фильтр и поиск вместе')
       await filter('Все работы').click()
       await search(page, '')
-      assert.equal((await rowKeys(page)).length, 29)
+      assert.equal(await workTotal(page), 29)
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -429,7 +499,7 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     const { page, errors, close } = await open()
     try {
       const cards = page.locator('.gpr-contract')
-      assert.equal(await cards.count(), 3)
+      assert.equal(await cards.count(), 4)
       const c1 = page.locator('[data-gpr-contract="gc-1"]')
       assert.match(await c1.locator('h4').innerText(), /^Договор № ДЕМО-01 от 20\.11\.2026$/)
       assert.match(await c1.innerText(), /ООО «Демо-Монолит»/)
@@ -506,7 +576,7 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
       await banner.getByRole('button', { name: 'Открыть действующую' }).click()
       await page.locator('.gpr-root[data-revision="2"]').waitFor()
       assert.equal(await page.locator('[data-gpr-banner="archived"]').count(), 0)
-      assert.equal(await page.locator('.gpr-contract').count(), 3)
+      assert.equal(await page.locator('.gpr-contract').count(), 4)
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -569,25 +639,259 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     }
   })
 
-  it('без права правки «Объектов»: вкладка, шкала, история и выгрузка доступны, кнопок правки нет; с правом — пока тоже (этап 3в)', async () => {
-    const view = await open({ query: 'gpr=sample&noEdit=objects' })
+  it('кнопки правки (editing, этап 3в): с правом «Объекты» есть и вызывают обработчик; без права, у прежней редакции и на настоящей карточке — нет', async () => {
+    const calls = (page) => page.evaluate(() => window.__gprCalls)
+    const head = ['Добавить договор подряда', 'Изменить сроки по ДС', 'Загрузить новую редакцию', 'Сменить документ листов', 'Удалить график']
+    const group = (page) => page.getByRole('group', { name: 'Правка графика' })
+    const admin = await open({ route: '/stand/gpr' })
     try {
-      assert.equal(await view.page.locator('.gpr-root').getAttribute('data-can-edit'), '0')
-      assert.equal(await view.page.getByRole('button', { name: EDIT_BUTTONS }).count(), 0)
-      assert.equal(await view.page.getByRole('button', { name: 'Выгрузить в Excel' }).count(), 1)
-      assert.equal(await view.page.getByRole('button', { name: /История редакций/ }).count(), 1)
-      await openRow(view.page, '02.04', 'Демонтаж ограждения котлована')
-      assert.equal(await dialog(view.page).getByRole('button', { name: /Добавить этап/ }).count(), 0)
-      assert.deepEqual(view.errors, [])
+      assert.equal(await admin.page.locator('.gpr-root').getAttribute('data-can-edit'), '1')
+      assert.deepEqual(await group(admin.page).getByRole('button').allInnerTexts(), head)
+      for (const name of head) await group(admin.page).getByRole('button', { name }).click()
+      assert.deepEqual((await calls(admin.page)).map((c) => c.name), ['onAddContract', 'onReviseDates', 'onNewRevision', 'onChangeSheetSource', 'onDeleteGraph'])
+      assert.equal(await admin.page.getByRole('button', { name: 'Изменить', exact: true }).count(), 4, 'у каждого договора «Изменить»')
+      assert.equal(await admin.page.getByRole('button', { name: 'Удалить', exact: true }).count(), 4, 'и «Удалить»')
+      await admin.page.locator('[data-gpr-contract="gc-1"]').getByRole('button', { name: 'Изменить', exact: true }).click()
+      await admin.page.locator('[data-gpr-contract="gc-3"]').getByRole('button', { name: 'Удалить', exact: true }).click()
+      await openRow(admin.page, '02.04', 'Демонтаж ограждения котлована')
+      await dialog(admin.page).getByRole('button', { name: 'Добавить этап подрядчика' }).click()
+      assert.deepEqual((await calls(admin.page)).slice(5), [{ name: 'onEditContract', arg: 'gc-1' }, { name: 'onDeleteContract', arg: 'gc-3' }, { name: 'onAddStage', arg: 'a3-10' }])
+      assert.deepEqual(admin.errors, [])
     } finally {
-      await view.close()
+      await admin.close()
     }
-    const edit = await open()
+
+    // «Удалить график» — по условиям gpr_delete: одна редакция и нет договоров — правка «Объектов»; иначе только администратор.
+    for (const [query, expectDelete, why] of [
+      ['gpr=sample&asRole=engineer', false, 'есть договоры'],
+      ['gpr=sample&contracts=0&asRole=engineer', true, 'одна редакция, договоров нет'],
+      ['gpr=history&contracts=0&asRole=engineer', false, 'две редакции'],
+      ['gpr=history&contracts=0', true, 'администратор — всегда'],
+    ]) {
+      const one = await open({ route: '/stand/gpr', query })
+      try {
+        const names = await group(one.page).getByRole('button').allInnerTexts()
+        assert.equal(names.includes('Удалить график'), expectDelete, `${query}: ${why}`)
+        assert.deepEqual(names.filter((n) => n !== 'Удалить график'), head.slice(0, 4))
+      } finally {
+        await one.close()
+      }
+    }
+
+    const viewer = await open({ route: '/stand/gpr', query: 'gpr=sample&noEdit=objects' })
     try {
-      assert.equal(await edit.page.locator('.gpr-root').getAttribute('data-can-edit'), '1')
-      assert.equal(await edit.page.getByRole('button', { name: EDIT_BUTTONS }).count(), 0)
+      assert.equal(await viewer.page.locator('.gpr-root').getAttribute('data-can-edit'), '0')
+      assert.equal(await viewer.page.getByRole('group', { name: 'Правка графика' }).count(), 0)
+      assert.equal(await viewer.page.getByRole('button', { name: EDIT_BUTTONS }).count(), 0, 'ни в шапке, ни у договоров')
+      await openRow(viewer.page, '02.04', 'Демонтаж ограждения котлована')
+      assert.equal(await dialog(viewer.page).getByRole('button', { name: /Добавить этап/ }).count(), 0)
+      assert.equal(await viewer.page.getByRole('button', { name: 'Выгрузить в Excel' }).count(), 1, 'выгрузка и история — всем')
+      assert.equal(await viewer.page.getByRole('button', { name: /История редакций/ }).count(), 1)
+      assert.deepEqual(await calls(viewer.page), [])
+      assert.deepEqual(viewer.errors, [])
     } finally {
-      await edit.close()
+      await viewer.close()
+    }
+
+    const empty = await open({ route: '/stand/gpr', query: 'gpr=empty', state: 'empty' })
+    try {
+      await empty.page.getByRole('button', { name: 'Добавить график ДГП' }).click()
+      assert.deepEqual(await calls(empty.page), [{ name: 'onAddGraph', arg: null }])
+    } finally {
+      await empty.close()
+    }
+    const emptyViewer = await open({ route: '/stand/gpr', query: 'gpr=empty&noEdit=objects', state: 'empty' })
+    try {
+      assert.equal(await emptyViewer.page.getByRole('button', { name: /Добавить/ }).count(), 0)
+    } finally {
+      await emptyViewer.close()
+    }
+
+    const history = await open({ route: '/stand/gpr', query: 'gpr=history' })
+    try {
+      await history.page.getByRole('button', { name: /История редакций/ }).click()
+      await history.page.locator('.gpr-history-item[data-status="archived"]').getByRole('button', { name: 'Открыть для просмотра' }).click()
+      await history.page.locator('[data-gpr-banner="archived"]').waitFor()
+      assert.equal(await history.page.getByRole('group', { name: 'Правка графика' }).count(), 0, 'прежняя редакция — только просмотр')
+      assert.equal(await history.page.getByRole('button', { name: EDIT_BUTTONS }).count(), 0)
+    } finally {
+      await history.close()
+    }
+
+    // На настоящей карточке (этап 3б) обработчиков нет: даже с правом правки кнопок нет.
+    const card = await open()
+    try {
+      assert.equal(await card.page.locator('.gpr-root').getAttribute('data-can-edit'), '1')
+      assert.equal(await card.page.getByRole('group', { name: 'Правка графика' }).count(), 0)
+      assert.equal(await card.page.getByRole('button', { name: EDIT_BUTTONS }).count(), 0)
+    } finally {
+      await card.close()
+    }
+  })
+
+  it('файл-основание договора: ссылка — только с правом «Договоры»; без права — подпись без ссылки, а номер, дата и подрядчик видны', async () => {
+    const none = await open({ query: 'gpr=sample&noView=contracts&noEdit=contracts' })
+    try {
+      const card = none.page.locator('[data-gpr-contract="gc-4"]')
+      assert.match(await card.innerText(), /Договор № ДЕМО-04 от 05\.12\.2026\s+ООО «Демо-Отделка»/)
+      assert.match(await card.locator('.gpr-contract-basis').innerText(), /^Основание: Договор ДЕМО-04 \(скан\)$/)
+      assert.equal(await card.locator('[data-basis="no-access"]').count(), 1)
+      assert.equal(await card.getByRole('button').count(), 0, 'у файла договора нет ни ссылки, ни кнопки')
+      assert.equal(await none.page.locator('[data-gpr-contract="gc-1"]').getByRole('button', { name: /Договор генерального подряда/ }).count(), 1, 'документ карточки объекта — по-прежнему ссылкой')
+      assert.deepEqual(none.errors, [])
+    } finally {
+      await none.close()
+    }
+    for (const query of ['gpr=sample', 'gpr=sample&noEdit=contracts', 'gpr=sample&noView=contracts']) {
+      const some = await open({ query })
+      try {
+        await some.page.locator('[data-gpr-contract="gc-4"]').getByRole('button', { name: 'Договор ДЕМО-04 (скан)' }).click()
+        await some.page.locator('.s3-doc-modal-frame').waitFor()
+        assert.equal(await some.page.locator('.s3-doc-modal-title').innerText(), 'Договор ДЕМО-04.pdf', query)
+        assert.deepEqual(some.errors, [])
+      } finally {
+        await some.close()
+      }
+    }
+  })
+
+  it('5000 строк (gpr=big): в разметке только видимая часть; «Раскрыть все», поиск и прокрутка до конца укладываются во время', async () => {
+    const warm = await open() // модули стенда компилируются при первом открытии — в замер не входят
+    await warm.close()
+    const t0 = Date.now()
+    const { page, errors, close } = await open({ query: 'gpr=big' })
+    try {
+      const ready = Date.now() - t0
+      assert.ok(ready < 8000, `до «ready» ${ready} мс`)
+      assert.equal(await workTotal(page), 50, 'больше 600 строк — по умолчанию раскрыты только 50 разделов')
+      assert.ok(await rendered(page) <= 60)
+      const t1 = Date.now()
+      await page.getByRole('button', { name: 'Раскрыть все' }).click()
+      await page.waitForFunction(() => document.querySelector('.gpr-scroll').dataset.workTotal === '5000')
+      const expandMs = Date.now() - t1
+      assert.ok(expandMs < 6000, `«Раскрыть все»: ${expandMs} мс`)
+      assert.ok(await rendered(page) < 100, `в разметке ${await rendered(page)} строк из 5000`)
+      const nodes = await page.evaluate(() => document.querySelectorAll('.gpr-root *').length)
+      assert.ok(nodes < 6000, `элементов в разметке: ${nodes}`)
+      assert.ok(await page.locator('.gpr-row--work').count() < 100)
+      await page.locator('.gpr-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight })
+      await page.locator('[data-row="big-5000"]').waitFor({ timeout: 5000 })
+      assert.equal(await page.locator('[data-row="big-1"]').count(), 0, 'верх списка из разметки ушёл')
+      const t2 = Date.now()
+      await search(page, 'котлована')
+      const searchMs = Date.now() - t2
+      assert.ok(searchMs < 6000, `поиск: ${searchMs} мс`)
+      assert.match(await page.locator('.gpr-found').innerText(), /Найдено работ: 500/)
+      assert.equal(await workTotal(page), 550, '500 найденных и 50 разделов-предков')
+      assert.ok(await rendered(page) < 100)
+      await page.waitForFunction(() => document.querySelector('.gpr-scroll').scrollTop === 0) // новый поиск возвращает список наверх
+      await page.locator('.gpr-work-name', { hasText: 'элемента 1-3' }).first().click()
+      assert.match(await dialog(page).locator('h3').innerText(), /^S01\.03 Разработка котлована под элемента 1-3$/)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('гонки загрузки (latency=400): двойное «Обновить» читает один раз; новая действующая редакция — строки один раз; закрытое окно предпросмотр не открывает', async () => {
+    const count = (page, table) => page.evaluate((t) => window.__supabaseStats.requests.filter((r) => r.table === t && r.op === 'select').length, table)
+    const refreshBtn = (page) => page.locator('.gpr-head-actions button').first()
+    const idle = (page) => page.waitForFunction(() => document.querySelector('.gpr-head-actions button')?.textContent === 'Обновить')
+
+    const dbl = await open({ query: 'gpr=sample&latency=400' })
+    try {
+      const [rows0, revs0] = await Promise.all([count(dbl.page, 'gpr_rows'), count(dbl.page, 'gpr_revisions')])
+      await dbl.page.evaluate(() => { const b = document.querySelector('.gpr-head-actions button'); b.click(); b.click() })
+      await dbl.page.waitForFunction(() => document.querySelector('.gpr-head-actions button').disabled)
+      assert.equal(await refreshBtn(dbl.page).innerText(), 'Обновляем…', 'на время загрузки кнопка выключена')
+      await idle(dbl.page)
+      assert.equal(await count(dbl.page, 'gpr_rows') - rows0, 1, 'строки читались один раз')
+      assert.equal(await count(dbl.page, 'gpr_revisions') - revs0, 2, 'редакции и строки MD — по одному запросу')
+      assert.deepEqual(dbl.errors, [])
+    } finally {
+      await dbl.close()
+    }
+
+    const swap = await open({ query: 'gpr=sample&latency=400' })
+    try {
+      await swap.page.evaluate(() => window.__gprColleague())
+      const rows0 = await count(swap.page, 'gpr_rows')
+      await refreshBtn(swap.page).click()
+      await swap.page.locator('.gpr-root[data-revision="2"]').waitFor()
+      await idle(swap.page)
+      await swap.page.waitForTimeout(1200)
+      assert.equal(await count(swap.page, 'gpr_rows') - rows0, 1, 'действующая редакция сменилась — строки новой читаются один раз, а не дважды')
+      assert.match(await swap.page.locator('.gpr-head-meta').innerText(), /Редакция № 2 · Основание: ДС № 1 от 01\.03\.2027 · Сидорова Мария/)
+      assert.deepEqual(swap.errors, [])
+    } finally {
+      await swap.close()
+    }
+
+    const closed = await open({ query: 'gpr=history&latency=400' })
+    try {
+      await openRow(closed.page, '02.04', 'Демонтаж ограждения котлована')
+      await dialog(closed.page).getByRole('button', { name: 'Открыть ДС' }).click()
+      await closed.page.keyboard.press('Escape')
+      await dialog(closed.page).waitFor({ state: 'detached' })
+      await closed.page.waitForTimeout(2000)
+      assert.equal(await closed.page.locator('.s3-doc-modal-overlay').count(), 0, 'окно закрыли до ответа — предпросмотр не открылся')
+      assert.deepEqual(closed.errors, [])
+    } finally {
+      await closed.close()
+    }
+  })
+
+  it('«Выгрузить» при просмотре прежней редакции отдаёт действующую (паспорт прежней загрузка отклонила бы как устаревший)', async () => {
+    const { page, errors, close } = await open({ query: 'gpr=history' })
+    try {
+      assert.equal(await page.getByRole('button', { name: 'Выгрузить в Excel' }).count(), 1, 'у действующей — обычная подпись')
+      await page.getByRole('button', { name: /История редакций/ }).click()
+      await page.locator('.gpr-history-item[data-status="archived"]').getByRole('button', { name: 'Открыть для просмотра' }).click()
+      await page.locator('[data-gpr-banner="archived"]').waitFor()
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Выгрузить действующую в Excel' }).click()])
+      assert.match(download.suggestedFilename(), /редакция 2 —/)
+      const parsed = parseGprExcel(new Uint8Array(fs.readFileSync(await download.path())), { objectId: OBJECT })
+      assert.equal(parsed.ok, true)
+      assert.equal(parsed.passport.revision_id, 'gr-2')
+      assert.equal(parsed.passport.revision_no, '2')
+      assert.equal(parsed.rows.find((r) => r.code === '02.04').end, '2027-04-15', 'сроки действующей редакции')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('стили: окна выше полосы меню на 641–768 px и на телефоне, ниже предпросмотра файла; подписи на подсвеченных строках — --text-secondary', async () => {
+    const zOf = async (viewport) => {
+      const { page, errors, close } = await open({ viewport })
+      try {
+        await page.getByRole('button', { name: /История редакций/ }).click()
+        const z = await page.locator('.gpr-modal-overlay').evaluate((el) => getComputedStyle(el).zIndex)
+        assert.deepEqual(errors, [])
+        return z
+      } finally {
+        await close()
+      }
+    }
+    assert.equal(await zOf({ width: 700, height: 900 }), '1255', 'планшет: .mobile-topbar (1250) действует до 768 px')
+    assert.equal(await zOf({ width: 390, height: 900 }), '1255')
+    assert.equal(await zOf({ width: 1400, height: 1000 }), '1000')
+
+    const { page, errors, close } = await open()
+    try {
+      await search(page, 'дренаж')
+      const [got, want] = await page.evaluate(() => {
+        const probe = document.createElement('i')
+        probe.style.color = 'var(--text-secondary)'
+        document.body.append(probe)
+        const expected = getComputedStyle(probe).color
+        probe.remove()
+        return [getComputedStyle(document.querySelector('.gpr-row--conflict .gpr-work-meta')).color, expected]
+      })
+      assert.equal(got, want, 'на подсвеченной строке «Требует уточнения» — --text-secondary, не --text-tertiary')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
     }
   })
 })

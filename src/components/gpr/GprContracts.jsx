@@ -1,23 +1,26 @@
 // Вкладка «ГПР»: список «Договоры подряда» — карточки с номером, датой, подрядчиком, основанием и этапами (сроки, строка ДГП, отклонение).
 // Отметки по реестру: «Договор удалён из реестра», «Перенесён на другой объект» (gpr_contract_states) и «Строка ДГП отсутствует в
-// действующей редакции». Этап 3в: «Изменить» и «Удалить» появляются, только когда вкладка передала onEdit / onDelete (и есть право правки).
+// действующей редакции». Этап 3в: «Изменить» и «Удалить» появляются, только когда вкладка передала onEdit / onDelete (а их — только при праве правки).
+// Файл-основание договора (owner_type = 'contract') — ссылкой только при contractFiles (право «Договоры»: просмотр или правка): сервер скрывает
+// такие файлы от остальных, и ссылка вела бы в «файл недоступен». Номер, дата и подрядчик видны всем.
 import { useState } from 'react'
 import { GPR_TEXT } from './gprModel'
 import { contractStateMark, contractTitle, datesText, deviationLabel } from './gprView'
 
-function ContractBasis({ contract, run, onOpenDocument, onOpenFile }) {
+function ContractBasis({ contract, contractFiles, run, onOpenDocument, onOpenFile }) {
   const label = contract.basis_label || ''
   if (contract.basis_document_id) {
     return <button type="button" className="gpr-link" onClick={() => run(() => onOpenDocument(contract.basis_document_id))}>{label || 'Открыть основание'}</button>
   }
   if (contract.basis_s3_document_id) {
+    if (!contractFiles) return <span data-basis="no-access" title="Файлы договоров открывает сотрудник с правом «Договоры»">{label || 'Файл договора'}</span>
     return <button type="button" className="gpr-link" onClick={() => run(() => onOpenFile(contract.basis_s3_document_id))}>{label || 'Открыть основание'}</button>
   }
   if (label) return <span className="gpr-muted">Документ-основание удалён: {label}</span>
   return <span className="gpr-muted">не указано</span>
 }
 
-export default function GprContracts({ contracts, stageInfo, onOpenRow, onOpenDocument, onOpenFile, onEdit = null, onDelete = null }) {
+export default function GprContracts({ contracts, stageInfo, contractFiles = false, onOpenRow, onOpenDocument, onOpenFile, onEdit = null, onDelete = null }) {
   const [error, setError] = useState('')
   const run = async (action) => {
     setError('')
@@ -45,7 +48,7 @@ export default function GprContracts({ contracts, stageInfo, onOpenRow, onOpenDo
                 </div>
               )}
             </header>
-            <p className="gpr-contract-basis">Основание: <ContractBasis contract={c} run={run} onOpenDocument={onOpenDocument} onOpenFile={onOpenFile} />
+            <p className="gpr-contract-basis">Основание: <ContractBasis contract={c} contractFiles={contractFiles} run={run} onOpenDocument={onOpenDocument} onOpenFile={onOpenFile} />
               {c.basis_note ? <span className="gpr-muted"> · {c.basis_note}</span> : null}</p>
             {c.stages.length ? (
               <div className="gpr-table-wrap">

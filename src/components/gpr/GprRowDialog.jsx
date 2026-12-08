@@ -2,7 +2,7 @@
 // «Открыть лист N» (предпросмотр PDF на нужной странице), «Файл MD», этапы подрядчиков по этой строке. Откуда лист — по редакции,
 // на которую указывает sheet_revision_id строки; файл документа читается при открытии окна (замена файла в карточке ссылку не ломает).
 // Этап 3в: «Добавить этап подрядчика» — через onAddStage (без обработчика кнопки нет).
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { downloadS3File } from '../FileDownload'
 import { previewKind } from '../../utils/filePreview'
 import { loadFilesByIds, loadRowMdText, resolveDocumentFile } from '../../services/gpr'
@@ -63,6 +63,12 @@ export default function GprRowDialog({ objectId, info, revisionsById, sheetsByRe
   const [sheet, setSheet] = useState({ status: 'loading' })
   const [mdText, setMdText] = useState(null)
   const [actionError, setActionError] = useState('')
+  // Окно закрыли, пока шёл запрос документа ДС, — предпросмотр поверх страницы уже не нужен (GprBoard.openDocument проверяет isAlive).
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => { aliveRef.current = false }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -113,7 +119,7 @@ export default function GprRowDialog({ objectId, info, revisionsById, sheetsByRe
         <p className="gpr-note" data-changed-by="ds">
           Сроки изменены {changedRev ? (changedRev.basis_label || 'дополнительным соглашением') : 'дополнительным соглашением'}.{' '}
           {changedRev?.basis_document_id
-            ? <button type="button" className="gpr-link" onClick={() => guard(() => onOpenDocument(changedRev.basis_document_id))}>Открыть ДС</button>
+            ? <button type="button" className="gpr-link" onClick={() => guard(() => onOpenDocument(changedRev.basis_document_id, () => aliveRef.current))}>Открыть ДС</button>
             : <span className="gpr-muted">{DELETED_DOC_TEXT}{changedRev?.basis_label ? `: ${changedRev.basis_label}` : ''}</span>}
         </p>
       )}

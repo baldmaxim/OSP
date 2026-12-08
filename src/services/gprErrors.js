@@ -1,9 +1,11 @@
 // Вкладка «ГПР»: разбор отказов базы и признак «таблиц нет». Модуль без доступа к серверу (проверяется tests/tender/gpr.test.mjs под node);
 // запросы — services/gpr.js, который переэкспортирует отсюда нужное.
 
-// Таблиц ещё нет (прежний портал, база раньше миграции) или шлюз их не знает — как isMissingTable в services/kpEstimate.js.
-export const isMissingTable = (error) => ['PGRST205', '42P01', 'PGRST202', '42883'].includes(error?.code)
-  || /does not exist|could not find the (table|function)/i.test(String(error?.message || ''))
+// Таблиц или функций ещё нет (прежний портал, база раньше миграции) или шлюз их не знает. Только эти признаки: PGRST205 (нет таблицы),
+// 42P01 (нет отношения), PGRST202 (нет функции) и их тексты. «column … does not exist» (42703) и «operator does not exist» (42883) —
+// это ошибки запроса, а не прежний портал: подсказка «ГПР ведётся на tender.su10.ru» на них была бы ложной.
+export const isMissingTable = (error) => ['PGRST205', '42P01', 'PGRST202'].includes(error?.code)
+  || /could not find the (table|function)|relation .* does not exist/i.test(String(error?.message || ''))
 export const isMissingColumn = (error) => ['42703', 'PGRST204'].includes(error?.code) || /column .* does not exist/i.test(String(error?.message || ''))
 
 export const GPR_MISSING_TEXT = 'ГПР ведётся на tender.su10.ru'

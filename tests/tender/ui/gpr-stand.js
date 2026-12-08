@@ -9,8 +9,13 @@
 //   gpr=missing — таблиц ещё нет (прежний портал): запросы к gpr_* отвечают PGRST205;
 //   gpr=history — две редакции: прежняя (основание «Первоначальное подписание», листы 139 и 140 файлами-картинками) и действующая
 //                 (ДС № 1 от 10.02.2027: срок 02.04 изменён, листы строк остались у прежней редакции);
-//   src=docx    — (к sample) документ с листами — файл Word, а не PDF; src=deleted — документ удалён из карточки (остался слепок подписи).
-// Другие параметры стенда: noEdit=objects — без права правки «Объектов», latency=0 — без задержки ответов.
+//   gpr=big     — 5000 строк (50 разделов по 99 работ; вымышленные), три договора с этапами: проверка окна видимых строк и скорости;
+//   src=docx    — (к sample) документ с листами — файл Word, а не PDF; src=deleted — документ удалён из карточки (остался слепок подписи);
+//   contracts=0 — (к sample, history) в графике нет договоров подряда.
+// У sample и history четвёртый договор — ДЕМО-04: основание — файл самого договора (owner_type = 'contract'), этапов нет.
+// Другие параметры стенда: noEdit=objects — без права правки «Объектов», noView=contracts&noEdit=contracts — без права «Договоры»
+// (файл договора не открывается), latency=0 — без задержки ответов, asRole=<роль> — не администратор.
+// window.__gprColleague() — коллега загрузил новую редакцию (она становится действующей, прежняя — в историю).
 const params = new URLSearchParams(window.location.search)
 const mode = params.get('gpr')
 
@@ -57,11 +62,27 @@ const ROWS = [
   ['a3-30', null, '', 'Сдача корпуса в эксплуатацию', null, '2028-12-20'], // веха
   ['a3-31', null, '09.04.', 'Отделка квартир', null, null], // без дат
 ]
+// 5000 строк: 50 разделов (корень + 99 работ). Названия и даты вымышлены; в каждой десятой работе — «котлован» (поиск находит 500 строк).
+function bigRows() {
+  const out = []
+  const kinds = ['Монтаж', 'Устройство', 'Демонтаж', 'Разработка котлована под', 'Бетонирование', 'Армирование', 'Гидроизоляция', 'Отделка', 'Прокладка', 'Испытание']
+  const addDays = (iso, n) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10)
+  for (let sec = 1; sec <= 50; sec += 1) {
+    const rootKey = `big-${out.length + 1}`
+    const start = addDays('2026-12-01', (sec - 1) * 15)
+    out.push([rootKey, null, `S${String(sec).padStart(2, '0')}`, `Раздел ${sec}. Строительные работы корпуса ${sec}`, start, addDays(start, 420)])
+    for (let i = 1; i <= 99; i += 1) {
+      const from = addDays(start, i * 3)
+      out.push([`big-${out.length + 1}`, rootKey, `S${String(sec).padStart(2, '0')}.${String(i).padStart(2, '0')}`, `${kinds[i % 10]} элемента ${sec}-${i}`, from, addDays(from, 20 + (i % 7) * 10)])
+    }
+  }
+  return out
+}
 const kindOf = (s, e) => (s && e ? (e < s ? 'conflict' : 'period') : (!s && !e ? 'undated' : 'milestone'))
 
 // Строки редакции. sheetOf — лист строки по её номеру, sheetRev — редакция, чьи листы у строки; patch — {row_key: правки} (ДС).
-function buildRows(revisionId, { sheetOf, sheetRev, patch = {}, changedRev = null }) {
-  return ROWS.map(([key, parent, code, name, start, end], i) => {
+function buildRows(revisionId, { sheetOf, sheetRev, patch = {}, changedRev = null, rows = ROWS }) {
+  return rows.map(([key, parent, code, name, start, end], i) => {
     const sortNo = i + 1
     const p = patch[key] || {}
     const s = 'start' in p ? p.start : start
@@ -113,12 +134,13 @@ function seed() {
     fileRow('f-ds1', `objects/${OBJECT}/ds1.pdf`, 'ДС 1.pdf', 'application/pdf'),
     fileRow('f-sh139', `objects/${OBJECT}/sheet-139.png`, 'лист-139.png', 'image/png'),
     fileRow('f-sh140', `objects/${OBJECT}/sheet-140.png`, 'лист-140.png', 'image/png'),
+    { ...fileRow('f-ctr', 'contracts/reg-gc-4/dogovor-demo-04.pdf', 'Договор ДЕМО-04.pdf', 'application/pdf'), owner_type: 'contract', owner_id: 'reg-gc-4' },
   ]
   db.s3_documents = [...(db.s3_documents || []), ...files]
   window.__fakeFiles = {
     ...(window.__fakeFiles || {}),
     [`objects/${OBJECT}/dgp.pdf`]: PDF, [`objects/${OBJECT}/app.pdf`]: PDF, [`objects/${OBJECT}/app.docx`]: PDF, [`objects/${OBJECT}/app.md`]: MD,
-    [`objects/${OBJECT}/ds1.pdf`]: PDF, [`objects/${OBJECT}/sheet-139.png`]: PNG, [`objects/${OBJECT}/sheet-140.png`]: PNG,
+    [`objects/${OBJECT}/ds1.pdf`]: PDF, [`objects/${OBJECT}/sheet-139.png`]: PNG, [`objects/${OBJECT}/sheet-140.png`]: PNG, 'contracts/reg-gc-4/dogovor-demo-04.pdf': PDF,
   }
   const fileOf = (id) => files.find((f) => f.id === id) || null
   const docRow = (id, extra) => {
@@ -150,6 +172,19 @@ function seed() {
   if (empty || mode === 'missing') return
 
   let active
+  if (mode === 'big') {
+    const rows = bigRows()
+    db.gpr_revisions.push(revision({ id: REV1, revision_no: 1, source_document_id: 'od-app', source_label: 'Приложение № 3, Прил. 3', sheet_mode: 'offset', first_page: 139, row_count: rows.length }))
+    db.gpr_rows.push(...buildRows(REV1, { sheetOf: (n) => 139 + (n % 5), sheetRev: REV1, rows }))
+    db.gpr_contracts.push(contract('gc-1', 'ДЕМО-01', '2026-11-20', 'ООО «Демо-Монолит»', { basis_document_id: 'od-dgp', basis_label: 'Договор генерального подряда' }))
+    db.gpr_stages.push(
+      stage('gs-1', 'gc-1', 'Первый этап', '2026-12-10', '2027-01-20', 'big-3', 1),
+      stage('gs-2', 'gc-1', 'Второй этап', '2027-01-05', '2027-03-30', 'big-120', 2),
+      stage('gs-3', 'gc-1', 'Третий этап', '2028-01-05', '2028-03-30', 'big-4000', 3),
+    )
+    window.__fakeRpc.gpr_contract_states = () => ({ data: [{ gpr_contract_id: 'gc-1', number: 'ДЕМО-01', date: '2026-11-20', counterparty: 'ООО «Демо-Монолит»', state: 'active' }], error: null })
+    return
+  }
   if (history) {
     // Прежняя редакция: листы 139 и 140 — файлы объекта; сроки 02.04 были до 08.04.2027. Действующая: ДС № 1 перенёс окончание на 15.04.2027.
     const sheetOf = (n) => Math.min(140, 139 + Math.floor((n - 1) / 8))
@@ -180,10 +215,13 @@ function seed() {
     active = REV1
   }
 
+  window.__gprActive = active
+  if (params.get('contracts') === '0') return
   db.gpr_contracts.push(
     contract('gc-1', 'ДЕМО-01', '2026-11-20', 'ООО «Демо-Монолит»', { basis_document_id: 'od-dgp', basis_label: 'Договор генерального подряда № ДГП-ДЕМО-1 от 01.09.2026' }),
     contract('gc-2', 'ДЕМО-02', '2026-12-01', 'АО «Демо-Фундамент»', { basis_label: 'Протокол согласования' }),
     contract('gc-3', 'ДЕМО-03', '2026-12-03', 'ООО «Демо-Фасад»', { basis_note: 'Договор перенесён' }),
+    contract('gc-4', 'ДЕМО-04', '2026-12-05', 'ООО «Демо-Отделка»', { basis_s3_document_id: 'f-ctr', basis_label: 'Договор ДЕМО-04 (скан)' }),
   )
   db.gpr_stages.push(
     stage('gs-1', 'gc-1', 'Демонтаж ограждения (этап 1)', '2027-01-11', '2027-04-22', 'a3-10', 1),
@@ -198,9 +236,25 @@ function seed() {
     'gc-1': { gpr_contract_id: 'gc-1', number: 'ДЕМО-01', date: '2026-11-20', counterparty: 'ООО «Демо-Монолит»', state: 'active' },
     'gc-2': { gpr_contract_id: 'gc-2', number: 'ДЕМО-02', date: '2026-12-01', counterparty: 'АО «Демо-Фундамент»', state: 'deleted' },
     'gc-3': { gpr_contract_id: 'gc-3', number: 'ДЕМО-03', date: '2026-12-03', counterparty: 'ООО «Демо-Фасад»', state: 'moved' },
+    'gc-4': { gpr_contract_id: 'gc-4', number: 'ДЕМО-04', date: '2026-12-05', counterparty: 'ООО «Демо-Отделка»', state: 'active' },
   }
   window.__fakeRpc.gpr_contract_states = ({ p_object }) => ({ data: p_object === OBJECT ? Object.values(states) : [], error: null })
-  window.__gprActive = active
+}
+
+// Коллега загрузил новую редакцию: она действующая, прежняя уходит в историю (строки и этапы те же — этапы привязаны по row_key).
+window.__gprColleague = () => {
+  const db = window.__fakeDb
+  const cur = db.gpr_revisions.find((r) => r.status === 'active')
+  const id = `gr-${db.gpr_revisions.length + 1}`
+  const no = Math.max(...db.gpr_revisions.map((r) => r.revision_no)) + 1
+  cur.status = 'archived'
+  db.gpr_revisions.push(revision({
+    id, revision_no: no, basis_label: `ДС № ${no - 1} от 01.03.2027`, replaced_revision_id: cur.id, created_by_name: 'Сидорова Мария', created_at: '2027-03-01T08:00:00Z', fingerprint: hex('d'), source_fingerprint: hex('d'),
+  }))
+  db.gpr_rows.push(...db.gpr_rows.filter((r) => r.revision_id === cur.id).map((r) => ({ ...r, id: `${id}-${r.sort_no}`, revision_id: id })))
+  window.__fakeTouch('gpr_revisions')
+  window.__fakeTouch('gpr_rows')
+  return id
 }
 
 if (mode !== null) seed()

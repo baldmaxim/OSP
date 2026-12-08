@@ -77,13 +77,14 @@ export async function loadRowMdText(rowId) {
   return data?.[0]?.md_text ?? null
 }
 
-// Листы подписанного приложения отдельными файлами: Map<revisionId, [лист по возрастанию страницы]>.
+// Листы подписанного приложения отдельными файлами: Map<revisionId, [лист по возрастанию страницы]>. До 500 листов на редакцию, поэтому
+// каждая порция id редакций читается постранично (порядок revision_id, page, id).
 export async function loadSheets(revisionIds) {
   const out = new Map()
   for (const part of chunkList([...new Set((revisionIds || []).filter(Boolean))])) {
-    const data = check(await db.from('gpr_revision_sheets').select(SHEET_COLUMNS).in('revision_id', part)
-      .order('page', { ascending: true }).order('id', { ascending: true }))
-    for (const s of data || []) {
+    const sheets = await fetchAllRows((from, to) => db.from('gpr_revision_sheets').select(SHEET_COLUMNS).in('revision_id', part)
+      .order('revision_id', { ascending: true }).order('page', { ascending: true }).order('id', { ascending: true }).range(from, to))
+    for (const s of sheets) {
       if (!out.has(s.revision_id)) out.set(s.revision_id, [])
       out.get(s.revision_id).push(s)
     }

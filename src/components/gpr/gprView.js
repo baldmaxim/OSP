@@ -2,6 +2,29 @@
 // запросы — services/gpr.js. Здесь: страница PDF для листа, источник листов редакции, подписи изменений, состояния договоров.
 import { KIND, formatDateRu, isIsoDate, rowKind, startOf, endOf } from './gprModel.js'
 
+// ———— Права и кнопки правки ————
+
+// Свойство editing вкладки (GprWorkspace → GprBoard): обработчики окон правки этапа 3в. Подпись кнопки — по плану; аргумент обработчика —
+// то, что нужно окну: договор ГПР (c) или работа (info из analyzeRows: info.row, info.items). Без права «Объекты» editing равно null.
+export const GPR_EDITING = {
+  onAddGraph: { label: 'Добавить график ДГП', where: 'пустое состояние' },
+  onAddContract: { label: 'Добавить договор подряда', where: 'шапка' },
+  onReviseDates: { label: 'Изменить сроки по ДС', where: 'шапка' },
+  onNewRevision: { label: 'Загрузить новую редакцию', where: 'шапка' },
+  onChangeSheetSource: { label: 'Сменить документ листов', where: 'шапка' },
+  onDeleteGraph: { label: 'Удалить график', where: 'шапка; только по условиям gpr_delete (canDeleteGraph)' },
+  onEditContract: { label: 'Изменить', where: 'карточка договора; аргумент — договор ГПР' },
+  onDeleteContract: { label: 'Удалить', where: 'карточка договора; аргумент — договор ГПР' },
+  onAddStage: { label: 'Добавить этап подрядчика', where: 'окно работы; аргумент — работа (info)' },
+}
+
+// «Удалить график» (gpr_delete): сотрудник с правкой «Объектов» — только если редакция одна и договоров ГПР нет; иначе администратор.
+export const canDeleteGraph = ({ revisionsCount, contractsCount, isAdmin }) => Boolean(isAdmin) || (revisionsCount <= 1 && contractsCount === 0)
+
+// Файл-основание договора подряда (s3_documents, owner_type = 'contract') открывает только тот, кому сервер даёт право на файлы договоров
+// (просмотр или правка «Договоров»). Остальные видят подпись основания без ссылки. Номер, дата и подрядчик видны всем (решение владельца).
+export const canOpenContractFiles = ({ canView, canEdit }) => Boolean(canView('contracts') || canEdit('contracts'))
+
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 // ———— Листы ————

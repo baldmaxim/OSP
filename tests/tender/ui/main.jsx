@@ -58,8 +58,8 @@
 //             перекрывало строки — тесты реестра падали раз в неделю.
 // window.__navigate(путь) — переход между разделами без перезагрузки (данные в памяти сохраняются):
 //             так проверяется, что правка в одном разделе видна в другом (/tenders/construction ↔ /vors).
-//   gpr     — вкладка «ГПР» карточки объекта: /general/objects/obj-gpr?tab=gpr и gpr=sample | empty | missing | history (src=docx | deleted —
-//             документ с листами; список режимов и данные — gpr-stand.js).
+//   gpr     — вкладка «ГПР» карточки объекта: /general/objects/obj-gpr?tab=gpr и gpr=sample | empty | missing | history | big (src=docx | deleted —
+//             документ с листами; список режимов и данные — gpr-stand.js); /stand/gpr — та же вкладка с заглушками кнопок правки (gpr-edit-stand.jsx).
 import './seed.js'
 // Данные вкладки «ГПР» карточки объекта — только при ?gpr=<режим> (gpr-stand.js; адрес — /general/objects/obj-gpr?tab=gpr).
 import './gpr-stand.js'
@@ -82,6 +82,8 @@ import TasksPage from '../../../src/pages/TasksPage'
 // «Смета КП / ПЗ» вкладки «Смета» объекта — по требованию и со своими данными (kp-estimate-stand.jsx): стили карточки
 // объекта (ObjectDetailPage.css) не должны задеть другие стенды.
 const KpEstimateStand = lazy(() => import('./kp-estimate-stand.jsx'))
+// Вкладка «ГПР» с заглушками обработчиков правки (gpr-edit-stand.jsx; данные — gpr-stand.js, ?gpr=…): кнопки правки этапа 3в.
+const GprEditStand = lazy(() => import('./gpr-edit-stand.jsx'))
 // Реестр договоров — так же: его стили (ContractRegistry*.css, MobileCards.css) глобальные.
 const ObjectsPage = lazy(() => import('../../../src/pages/ObjectsPage'))
 const ContractsPage = lazy(() => import('../../../src/pages/ContractsPage'))
@@ -146,6 +148,7 @@ const routes = (
     <Route path="/general/departments" element={<DepartmentsPage />} />
     <Route path="/tasks" element={<TasksPage />} />
     <Route path="/stand/kp-estimate" element={<Suspense fallback={null}><KpEstimateStand /></Suspense>} />
+    <Route path="/stand/gpr" element={<Suspense fallback={null}><GprEditStand /></Suspense>} />
     <Route path="/stand/api-keys" element={<Suspense fallback={null}><ApiKeysStand /></Suspense>} />
     <Route path="/stand/su10-orgs" element={<Suspense fallback={null}><Su10OrgsStand /></Suspense>} />
     <Route path="/stand/add-user" element={<Suspense fallback={null}><AddUserStand /></Suspense>} />
