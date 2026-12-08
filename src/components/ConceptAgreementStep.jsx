@@ -138,7 +138,7 @@ export default function ConceptAgreementStep({ tenderId, onSignedChange }) {
       onDrop={onDrop}
     >
       <p className="cas-question">Понятийное соглашение подписано?</p>
-      <p className="cas-muted">Без подписанного соглашения тендер не завершить. Файлы сохраняются во вкладке «Документы» тендера.</p>
+      <p className="cas-muted">Без подписанного соглашения тендер не завершить. Файлы сохраняются в карточке тендера: «Сводные КП» → «Прочие документы тендера».</p>
 
       <div className="cas-row">
         <span className="cas-label">Шаблон</span>

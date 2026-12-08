@@ -270,12 +270,14 @@ export function tenderCrumbs(tender) {
 
 // Строки архива 2.1 («Тендерный пакет», «ВОРы и РД») и 2.2 («Тендер на материалы»). Строка есть только при данных:
 // без данных нет строки, а без строк нет и кнопки «Архив». docs.action — что открывает «Документы (N)» (решает страница).
-export function archiveRows(tender, { packageDocCount = 0, vorRdDocCount = 0 } = {}) {
+// Исключение — «Тендерный пакет» у того, кто правит тендер (canEditPackage, неудалённый тендер): строка есть всегда, чтобы
+// загрузить первые файлы пакета из карточки (их видит подрядчик); без права и у удалённого тендера — только при данных.
+export function archiveRows(tender, { packageDocCount = 0, vorRdDocCount = 0, canEditPackage = false } = {}) {
   const pkg = []
   const anl = []
   if (!tender) return { pkg, anl }
 
-  if (tender.tender_package_link || packageDocCount > 0) {
+  if (tender.tender_package_link || packageDocCount > 0 || (canEditPackage && !tender.deleted_at)) {
     pkg.push({
       key: 'package',
       title: 'Тендерный пакет',
@@ -354,7 +356,7 @@ export function tenderResponsible(tender) {
 }
 
 // Вид экрана из строки тендера: всё, что рисуют общие части, — готовыми значениями.
-// opts: audience (обязателен), now (для отсчёта), packageDocCount / vorRdDocCount (для архива).
+// opts: audience (обязателен), now (для отсчёта), packageDocCount / vorRdDocCount / canEditPackage (для архива).
 export function toTenderView(tender, opts = {}) {
   assertAudience(opts.audience)
   if (!tender) throw new Error('Экран тендера: нет данных тендера')

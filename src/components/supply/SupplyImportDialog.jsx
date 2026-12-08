@@ -221,7 +221,7 @@ export default function SupplyImportDialog({ mainId, files, sources, onClose, on
                         />
                       </label>
                       <span className="sp-muted">
-                        {cardMatch ? 'совпадает с ВОР карточки — цены будут видны во вкладке «Расценки снабжения»' : 'такого ВОР в карточке нет — выберите из списка, чтобы карточка увидела цены'}
+                        {cardMatch ? 'совпадает с ВОР карточки — цены будут видны в карточке тендера: «Анализ расценок и ПЗ» → «Материалы»' : 'такого ВОР в карточке нет — выберите из списка, чтобы карточка увидела цены'}
                       </span>
                       {diff && (
                         <span className="sp-import-diff ui-num">

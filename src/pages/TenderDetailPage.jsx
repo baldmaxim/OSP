@@ -567,6 +567,9 @@ function TenderDetailPage() {
   const [supplyPositions, setSupplyPositions] = useState(null)
   // Карточки документов тендера (id, is_final) — число для «Прочие документы тендера (N)».
   const [tenderDocsBrief, setTenderDocsBrief] = useState([])
+  // «Прочие документы тендера» (2.3): раскрыт ли блок и открывали ли его (таблицу грузим при первом раскрытии).
+  const [otherDocsOpen, setOtherDocsOpen] = useState(false)
+  const [otherDocsMounted, setOtherDocsMounted] = useState(false)
 
   // task 259: смета тендера (импорт из Excel → проверка → сохранение)
   const [estimateItems, setEstimateItems] = useState([])
@@ -694,6 +697,8 @@ function TenderDetailPage() {
       setAuditLogError(null)
       setProposalsCount(null)
       setSupplyPositions(null)
+      setOtherDocsOpen(false)
+      setOtherDocsMounted(false)
       fetchTenderData()
       fetchEstimateItems()
       refreshVorDocCount()
@@ -1931,7 +1936,7 @@ function TenderDetailPage() {
   const winnerIds = new Set(winnersList.map(w => w.id))
 
   // Вид экрана — из модели (путь, сведения, отсчёт до окончания тендера, строки архива).
-  const view = toTenderView(tender, { audience: 'staff', packageDocCount, vorRdDocCount: vorRdCounts.total })
+  const view = toTenderView(tender, { audience: 'staff', packageDocCount, vorRdDocCount: vorRdCounts.total, canEditPackage: canEditTenders })
   const summaries = tabSummaries({
     estimateCount: estimateItems.length,
     rdCount: vorRdCounts.rd,
@@ -2203,18 +2208,29 @@ function TenderDetailPage() {
           />
         </div>
       )}
-      <details className="tsc-other">
+      <details
+        className="tsc-other"
+        open={otherDocsOpen}
+        onToggle={(e) => {
+          setOtherDocsOpen(e.currentTarget.open)
+          if (e.currentTarget.open) setOtherDocsMounted(true)
+        }}
+      >
         <summary>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" /></svg>
           Прочие документы тендера
           <span className="tender-tab-count">{tenderDocsBrief.length}</span>
         </summary>
-        <TenderDocumentsTab
-          tenderId={tenderId}
-          canEdit={canEditTenders}
-          version={tenderDocsVersion}
-          onChange={bumpTenderDocs}
-        />
+        {/* Таблица документов грузится при первом раскрытии блока и дальше остаётся смонтированной: число (N) в заголовке
+            берётся из лёгкой выборки tenderDocsBrief. */}
+        {otherDocsMounted && (
+          <TenderDocumentsTab
+            tenderId={tenderId}
+            canEdit={canEditTenders}
+            version={tenderDocsVersion}
+            onChange={bumpTenderDocs}
+          />
+        )}
       </details>
       {tender.summary_proposal_link && (
         <p className="tsc-sumlink">

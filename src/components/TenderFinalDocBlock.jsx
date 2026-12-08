@@ -118,7 +118,7 @@ export default function TenderFinalDocBlock({ tenderId, canEdit = false, version
           <span className="tfd-badge">о выборе подрядчика</span>
         </span>
       </div>
-      <p className="tfd-subtitle">Протокол/решение о выборе подрядчика. Отображается и во вкладке «Документы» тендера.</p>
+      <p className="tfd-subtitle">Протокол/решение о выборе подрядчика. Отображается и в «Прочих документах тендера» (вкладка «Сводные КП»).</p>
 
       {hasMaterials ? (
         <div className="tfd-materials">

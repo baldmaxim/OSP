@@ -30,6 +30,7 @@ export default function TenderSubTabs({ tabKey, subs, active, onSelect, label })
             role="tab"
             id={`tsc-sub-${tabKey}-${s.key}`}
             aria-selected={selected}
+            aria-controls={selected ? `tsc-pane-${tabKey}-${s.key}` : undefined}
             tabIndex={selected ? 0 : -1}
             className={`btn-view-toggle${selected ? ' active' : ''}`}
             data-sub={s.key}

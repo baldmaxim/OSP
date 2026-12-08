@@ -58,7 +58,7 @@ export default function TenderArchive({ id, rows, open, onToggle, onDocs }) {
                     {row.docs && onDocs && (
                       <button type="button" className="tsc-docs-btn" title={row.docs.label} onClick={() => onDocs(row)}>
                         <PaperclipIcon size={12} />
-                        Документы{row.docs.count ? ` (${row.docs.count})` : ''}
+                        Документы ({row.docs.count || 0})
                       </button>
                     )}
                     {!row.link && !(row.docs && onDocs) && <span className="tsc-muted">—</span>}

@@ -36,7 +36,7 @@ function factColumns(facts) {
       content: responsible.name
         ? (
           <>
-            <PersonName full={responsible.name} />
+            <PersonName full={responsible.name} titlePrefix={responsible.position} />
             {responsible.phone && <> <a className="tsc-phone ui-num" href={`tel:${responsible.tel}`}>{responsible.phone}</a></>}
           </>
         )
@@ -115,9 +115,24 @@ export default function TenderScreen({
             />
           </div>
         )}
-        {content != null && !(subs.length && isKept(active.sub)) && <div className="tsc-pane" data-sub={active.sub || undefined}>{content}</div>}
+        {/* Панель подвкладки: у вкладок с подвкладками — role="tabpanel", связанная с выбранной подвкладкой (aria-labelledby). */}
+        {content != null && !(subs.length && isKept(active.sub)) && (
+          <div
+            className="tsc-pane"
+            data-sub={active.sub || undefined}
+            {...(subs.length ? { id: `tsc-pane-${tab.key}-${active.sub}`, role: 'tabpanel', 'aria-labelledby': `tsc-sub-${tab.key}-${active.sub}` } : {})}
+          >{content}</div>
+        )}
         {keepAlive.filter((k) => k.mounted).map((k) => (
-          <div key={`${k.tab}:${k.sub}`} className="tsc-pane" data-sub={k.sub} hidden={!(k.tab === tab.key && k.sub === active.sub)}>{k.node}</div>
+          <div
+            key={`${k.tab}:${k.sub}`}
+            className="tsc-pane"
+            data-sub={k.sub}
+            id={`tsc-pane-${k.tab}-${k.sub}`}
+            role="tabpanel"
+            aria-labelledby={`tsc-sub-${k.tab}-${k.sub}`}
+            hidden={!(k.tab === tab.key && k.sub === active.sub)}
+          >{k.node}</div>
         ))}
       </section>
 

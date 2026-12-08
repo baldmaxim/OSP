@@ -258,6 +258,29 @@ describe('Строки архива', () => {
     assert.deepEqual(withFiles[0].docs, { count: 2, action: 'package', label: 'Документы тендерного пакета' })
   })
 
+  it('«Тендерный пакет» у редактора — всегда (загрузить первые файлы из карточки); без права и у удалённого тендера — только при данных', () => {
+    const bare = (extra) => tender({ vor_status: 'not_started', ...extra })
+    // Редактор без данных: строка есть, «Документы (0)» ведёт в окно пакета.
+    const editor = archiveRows(bare(), { canEditPackage: true }).pkg
+    assert.equal(editor.length, 1)
+    assert.equal(editor[0].key, 'package')
+    assert.equal(editor[0].link, null)
+    assert.deepEqual(editor[0].docs, { count: 0, action: 'package', label: 'Документы тендерного пакета' })
+    // Без права и без данных — строки нет.
+    assert.deepEqual(archiveRows(bare(), { canEditPackage: false }).pkg, [])
+    assert.deepEqual(archiveRows(bare()).pkg, [])
+    // Удалённый тендер — как без права: только при данных.
+    assert.deepEqual(archiveRows(bare({ deleted_at: '2026-11-01T00:00:00Z' }), { canEditPackage: true }).pkg, [])
+    assert.equal(archiveRows(bare({ deleted_at: '2026-11-01T00:00:00Z', tender_package_link: 'https://example.invalid/p' }), { canEditPackage: true }).pkg.length, 1)
+    // С данными у редактора строка одна, а не две.
+    assert.equal(archiveRows(bare({ tender_package_link: 'https://example.invalid/p' }), { canEditPackage: true, packageDocCount: 2 }).pkg.length, 1)
+    // Строку «ВОРы и РД» право на пакет не создаёт.
+    assert.deepEqual(archiveRows(bare(), { canEditPackage: true }).pkg.map((r) => r.key), ['package'])
+    // Через toTenderView: те же правила.
+    assert.equal(toTenderView(bare(), { audience: 'staff', canEditPackage: true }).archive.pkg.length, 1)
+    assert.equal(toTenderView(bare(), { audience: 'staff' }).archive.pkg.length, 0)
+  })
+
   it('«ВОРы и РД» — при любом из: статус, срок, ответственный, ссылка, файлы', () => {
     const rows = (extra, counts) => archiveRows(tender({ vor_status: 'not_started', ...extra }), counts).pkg
     assert.equal(rows({}).length, 0)
@@ -395,26 +418,59 @@ describe('Вид тендера', () => {
   })
 })
 
-// Общие части экрана подрядчик возьмёт потом: серверу и разделам сотрудника они не принадлежат.
+// Общие части экрана подрядчик возьмёт потом: серверу и разделам сотрудника они не принадлежат. Проверка идёт по всей цепочке
+// локальных импортов: файл читается целиком (многострочные import { … } from, динамические import('…'), side-effect import '…',
+// export … from, require), комментарии не считаются, каждый локальный импорт (./, ../) обходится рекурсивно.
 describe('Граница общих частей экрана тендера', () => {
   const dir = path.join(REPO, 'src', 'components', 'tender-screen')
-  const importsOf = (file) => [...fs.readFileSync(file, 'utf8').matchAll(/(?:^|\n)\s*(?:import|export)\b[^'"\n]*?from\s*['"]([^'"]+)['"]|(?:^|\n)\s*import\s*['"]([^'"]+)['"]/g)]
-    .map((m) => m[1] || m[2])
-  const FORBIDDEN = /(^|\/)(api|services|staff)(\/|$)/
+  // Запрещено на любой глубине цепочки: сервер (src/api), сервисы, разделы сотрудника, роль и клиент Supabase.
+  const FORBIDDEN_PATH = [/^\/src\/api(\/|\.|$)/, /^\/src\/services\//, /^\/src\/components\/tender-screen\/staff\//, /^\/src\/contexts\/RoleContext/]
+  const FORBIDDEN_SPEC = /(^|\/)@supabase\/|^@supabase\//
+  const CODE_EXT = /\.(jsx?|mjs|cjs)$/
 
-  it('общие файлы src/components/tender-screen/*.jsx|js не берут src/api, services и staff/', () => {
+  const stripComments = (src) => src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1')
+  const specsOf = (src) => {
+    const code = stripComments(src)
+    const out = []
+    for (const re of [/\bfrom\s*['"]([^'"]+)['"]/g, /\bimport\s*\(?\s*['"]([^'"]+)['"]/g, /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g]) {
+      for (const m of code.matchAll(re)) out.push(m[1])
+    }
+    return [...new Set(out)]
+  }
+  const resolveFile = (base) => [base, ...['.js', '.jsx', '.mjs'].map((e) => base + e), path.join(base, 'index.js'), path.join(base, 'index.jsx')]
+    .find((c) => fs.existsSync(c) && fs.statSync(c).isFile()) || null
+
+  // → список нарушений вида «A.jsx → ../shared.js → ../api».
+  const violations = (entry, root, chain = [], seen = new Set()) => {
+    if (seen.has(entry)) return []
+    seen.add(entry)
+    const found = []
+    const rel = (f) => path.relative(root, f).split(path.sep).join('/')
+    for (const spec of specsOf(fs.readFileSync(entry, 'utf8'))) {
+      const here = [...chain, rel(entry)]
+      if (FORBIDDEN_SPEC.test(spec)) { found.push(`${here.join(' → ')} → ${spec}`); continue }
+      if (!spec.startsWith('.')) continue
+      const base = path.resolve(path.dirname(entry), spec)
+      const asPath = `/${rel(base)}`
+      if (FORBIDDEN_PATH.some((re) => re.test(asPath))) { found.push(`${here.join(' → ')} → ${spec}`); continue }
+      const file = resolveFile(base)
+      if (file && CODE_EXT.test(file)) found.push(...violations(file, root, here, seen))
+    }
+    return found
+  }
+
+  it('общие файлы src/components/tender-screen/*.jsx|js не тянут src/api, services, staff/, роль и Supabase — ни прямо, ни через цепочку импортов', () => {
     const files = fs.readdirSync(dir).filter((n) => /\.(jsx|js)$/.test(n))
     assert.ok(files.length >= 9, `общих файлов экрана: ${files.length}`)
-    for (const name of files) {
-      const bad = importsOf(path.join(dir, name)).filter((spec) => FORBIDDEN.test(spec) || /contexts\/RoleContext/.test(spec))
-      assert.deepEqual(bad, [], `${name} не должен импортировать ${bad.join(', ')}`)
-    }
+    for (const name of files) assert.deepEqual(violations(path.join(dir, name), REPO), [], name)
   })
 
-  it('модель не импортирует src/api, services, staff/, React и роль', () => {
-    const bad = importsOf(path.join(REPO, 'src', 'utils', 'tenderScreenModel.js'))
-      .filter((spec) => FORBIDDEN.test(spec) || /^react/.test(spec) || /RoleContext/.test(spec) || /supabase/i.test(spec))
-    assert.deepEqual(bad, [])
+  it('модель не тянет src/api, services, staff/, роль, Supabase и React — ни прямо, ни через цепочку', () => {
+    const model = path.join(REPO, 'src', 'utils', 'tenderScreenModel.js')
+    assert.deepEqual(violations(model, REPO), [])
+    assert.deepEqual(specsOf(fs.readFileSync(model, 'utf8')).filter((spec) => /^react/.test(spec)), [])
   })
 
   it('все ожидаемые части на месте', () => {
@@ -424,14 +480,49 @@ describe('Граница общих частей экрана тендера', (
     }
   })
 
-  it('разбор импортов видит запрещённые пути (проверка самой проверки)', () => {
-    const tmp = path.join(os.tmpdir(), `tender-screen-imports-${process.pid}.tmp`)
-    fs.writeFileSync(tmp, "import { db } from '../../api'\nimport x from './staff/Foo'\nimport './a.css'\nimport { y } from '../../services/s3'\n")
+  // Проверка самой проверки: известно плохие образцы во временном дереве.
+  it('самопроверка: многострочный, динамический, side-effect, транзитивный, Supabase, staff и RoleContext находятся; комментарии и чистый файл — нет', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tender-screen-boundary-'))
     try {
-      const specs = importsOf(tmp)
-      assert.deepEqual(specs.filter((s) => FORBIDDEN.test(s)), ['../../api', './staff/Foo', '../../services/s3'])
+      const write = (rel, text) => {
+        const f = path.join(root, rel)
+        fs.mkdirSync(path.dirname(f), { recursive: true })
+        fs.writeFileSync(f, text)
+        return f
+      }
+      const ts = 'src/components/tender-screen'
+      write('src/api/index.js', 'export const db = {}\n')
+      write('src/services/s3.js', 'export const uploadFile = () => {}\n')
+      write(`${ts}/staff/Foo.jsx`, 'export default () => null\n')
+      write('src/contexts/RoleContext.jsx', 'export const useRole = () => ({})\n')
+      write('src/utils/clean.js', "import './x.css'\nexport const ok = 1\n")
+      write('src/utils/x.css', '.x {}\n')
+      write('src/components/viaApi.js', "import { db } from '../api'\nexport default db\n")
+      write('src/components/deep.js', "import viaApi from './viaApi'\nexport default viaApi\n")
+      const bad = {
+        multiline: write(`${ts}/Multi.jsx`, "import {\n  db,\n  other,\n} from '../../api'\nexport default db\n"),
+        dynamic: write(`${ts}/Dyn.jsx`, "export const load = () => import('../../services/s3')\n"),
+        sideEffect: write(`${ts}/Side.jsx`, "import '../../api'\n"),
+        exportFrom: write(`${ts}/Reexp.jsx`, "export { db } from '../../api/index.js'\n"),
+        transitive: write(`${ts}/Trans.jsx`, "import deep from '../deep'\nexport default deep\n"),
+        supabase: write(`${ts}/Supa.jsx`, "import { createClient } from '@supabase/supabase-js'\n"),
+        staff: write(`${ts}/Staff.jsx`, "import Foo from './staff/Foo'\n"),
+        role: write(`${ts}/Role.jsx`, "import { useRole } from '../../contexts/RoleContext'\n"),
+        require: write(`${ts}/Req.jsx`, "const s = require('../../services/s3')\n"),
+      }
+      for (const [kind, file] of Object.entries(bad)) assert.ok(violations(file, root).length > 0, `не найден образец: ${kind}`)
+      assert.match(violations(bad.transitive, root)[0], /Trans\.jsx → src\/components\/deep\.js → src\/components\/viaApi\.js → \.\.\/api/)
+      const good = write(`${ts}/Good.jsx`, [
+        "// import { db } from '../../api'   — комментарий",
+        "/* import x from '../../services/s3' */",
+        "import clean from '../../utils/clean'",
+        "import './Good.css'",
+        "export default clean",
+      ].join('\n'))
+      write(`${ts}/Good.css`, '.g {}\n')
+      assert.deepEqual(violations(good, root), [])
     } finally {
-      fs.rmSync(tmp, { force: true })
+      fs.rmSync(root, { recursive: true, force: true })
     }
   })
 })

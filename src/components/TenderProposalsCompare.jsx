@@ -243,7 +243,9 @@ function TenderProposalsCompare({
     const set = new Set(proposals.map(p => p.counterparty_id))
     return set.size
   }, [proposals])
-  useEffect(() => { onCountChange?.(proposalsCount) }, [proposalsCount, onCountChange])
+  // Число сообщаем, когда КП загружены: пока идёт первая загрузка (нет кэша), 0 — не число КП, а «ещё не знаем»
+  // (сводка карточки «Сводные КП» иначе мигала нулём при открытии вкладки).
+  useEffect(() => { if (!loading) onCountChange?.(proposalsCount) }, [proposalsCount, loading, onCountChange])
 
   // Позиции выбранного scope (без секций). 'all' = все ВОРы.
   const itemsOfScope = useMemo(() => estimateItems.filter(it => {

@@ -64,9 +64,9 @@
 import './seed.js'
 // Данные вкладки «ГПР» карточки объекта — только при ?gpr=<режим> (gpr-stand.js; адрес — /general/objects/obj-gpr?tab=gpr).
 import './gpr-stand.js'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Routes, Route, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import '../../../src/index.css'
 import '../../../src/App.css'
 import '../../../src/mobile.css'
@@ -127,8 +127,18 @@ if (params.get('callReminder') !== '1') {
   } catch { /* приватный режим */ }
 }
 
+// window.__location — текущий адрес стенда ({ pathname, search, hash }), window.__historyIdx — номер записи истории MemoryRouter
+// (PUSH — на единицу больше, REPLACE — тот же): так проверяется, что вкладки карточки тендера переключаются без записи в историю
+// и что открытие стенда с тем же адресом (F5) возвращает на то же место.
 function NavBridge() {
   window.__navigate = useNavigate()
+  const location = useLocation()
+  const type = useNavigationType()
+  useEffect(() => {
+    window.__location = { pathname: location.pathname, search: location.search, hash: location.hash }
+    if (window.__historyIdx == null) window.__historyIdx = 0
+    else if (type === 'PUSH') window.__historyIdx += 1
+  }, [location, type])
   return null
 }
 

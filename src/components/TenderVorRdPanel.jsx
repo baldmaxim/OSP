@@ -413,7 +413,7 @@ function CodePicker({ tenderId, codes, selected, onToggle, byName, onCodeAdded }
         <button type="button" className="tvr-link-btn" onClick={() => setShowNew(true)}>+ Новый шифр</button>
       )}
       {codes.length === 0 && (
-        <p className="tvr-hint">У тендера ещё нет шифров РД — добавьте первый. Он появится и во вкладке «Шифр РД».</p>
+        <p className="tvr-hint">У тендера ещё нет шифров РД — добавьте первый. Он появится и в списке «Шифр РД» ниже.</p>
       )}
     </div>
   )

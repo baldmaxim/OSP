@@ -128,7 +128,7 @@ export default function TenderRdCodesTab({ tenderId, canEdit = false, onCountCha
   const remove = async (row) => {
     const linked = docCounts?.[row.id] || 0
     const question = linked > 0
-      ? `К шифру «${row.code}» привязано PDF рабочей документации: ${linked}. Файлы останутся во вкладке «ВОРы и РД», но потеряют этот шифр. Удалить шифр?`
+      ? `К шифру «${row.code}» привязано PDF рабочей документации: ${linked}. Файлы останутся в разделе «Тендерный пакет» → «РД», но потеряют этот шифр. Удалить шифр?`
       : `Удалить шифр «${row.code}»?`
     if (!window.confirm(question)) return
     try {
@@ -194,7 +194,7 @@ export default function TenderRdCodesTab({ tenderId, canEdit = false, onCountCha
                 <th className="trd-col-code">Шифр</th>
                 <th>Наименование раздела</th>
                 <th>Примечание</th>
-                {docCounts && <th className="trd-col-docs" title="PDF рабочей документации во вкладке «ВОРы и РД»">Файлы РД</th>}
+                {docCounts && <th className="trd-col-docs" title="PDF рабочей документации: «Тендерный пакет» → «РД»">Файлы РД</th>}
                 <th className="trd-col-meta">Добавлено</th>
                 {canEdit && <th className="trd-col-actions"></th>}
               </tr>
