@@ -63,6 +63,14 @@
 -- файла (отличается, если при загрузке сохранилось уточнённое наименование). Набор, совпавший с любым из них у действующей редакции,
 -- — gpr_import ничего не меняет и отвечает created = false, и это раньше любых требований к основанию.
 --
+-- Подпись основания (basis_label): у первой редакции — p_source.basis_label, а если его нет, «Первоначальное подписание»; у следующих —
+-- «ДС № N от ДД.ММ.ГГГГ» по номеру и дате документа-основания (метку из файла база не берёт).
+--
+-- Порядок отказов gpr_import: вход и права, объект, паспорт Excel (объект, затем revision_id против действующей — stale_export), потом
+-- ожидаемая редакция (stale_revision; это редакция, открытая на вкладке), состав и сведения, отпечаток (created = false), основание,
+-- этапы коллег, сопоставление. Паспорт сверяется с объектом и при первой загрузке; revision_id — только если действующая редакция есть
+-- (после gpr_delete выгрузка удалённой редакции законна для первой загрузки).
+--
 -- Новая редакция (gpr_import с действующей редакцией, содержимое другое; gpr_revise): прежняя уходит в архив, номер = наибольший + 1.
 -- Сопоставленные строки сохраняют row_key; у gpr_import новые получают r<номер>-<порядок>. Excel: лист, строка MD, текст MD и
 -- sheet_revision_id сопоставленных строк берутся из прежних (у новых листа нет). MD и прототип: всё из нового файла,
@@ -89,7 +97,7 @@
 --   GP422 contract_not_dp       выбран не договор подряда (record_type <> 'dp')
 --   GP422 contract_deleted      выбранный договор помечен удалённым
 --
--- Нужны 20261010 (osp_can, is_admin), 20270120 (охват по объектам), 20261202 (md_s3_document_id). Повтор безопасен. Проверка —
+-- Нужны 20261010 (osp_can, is_admin) и 20270120 (охват по объектам). Повтор безопасен. Проверка —
 -- 20270313_object_gpr.check.sql, для прода — migration/backup/checks/20270313_object_gpr.sql, откат — migration/rollback/
 -- 20270313_object_gpr_rollback.sql (функции и правила чтения убираются, данные графиков остаются).
 
@@ -197,6 +205,9 @@ CREATE TABLE IF NOT EXISTS public.gpr_rows (
     ELSE 'period' END)
 );
 CREATE INDEX IF NOT EXISTS gpr_rows_object_idx ON public.gpr_rows (object_id);
+-- Удаление редакции, объекта или документа идёт по связям: без этих индексов — полный просмотр таблицы строк.
+CREATE INDEX IF NOT EXISTS gpr_rows_sheet_revision_idx ON public.gpr_rows (sheet_revision_id) WHERE sheet_revision_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS gpr_rows_changed_revision_idx ON public.gpr_rows (changed_revision_id) WHERE changed_revision_id IS NOT NULL;
 COMMENT ON TABLE public.gpr_rows IS
   'Строки редакции графика ДГП. row_key сохраняется между редакциями; kind (period, milestone, conflict, undated) считает база';
 
@@ -223,6 +234,7 @@ CREATE TABLE IF NOT EXISTS public.gpr_contracts (
   CONSTRAINT gpr_contracts_basis CHECK (basis_document_id IS NULL OR basis_s3_document_id IS NULL)
 );
 CREATE INDEX IF NOT EXISTS gpr_contracts_object_idx ON public.gpr_contracts (object_id);
+CREATE INDEX IF NOT EXISTS gpr_contracts_contract_idx ON public.gpr_contracts (contract_id) WHERE contract_id IS NOT NULL;
 COMMENT ON TABLE public.gpr_contracts IS
   'Договор подряда в графике ДГП: договор реестра, слепок номера, даты и подрядчика, основание, row_version. Пишут только функции gpr_*';
 
@@ -682,6 +694,7 @@ DECLARE
   v_id uuid;
   d public.object_documents%ROWTYPE;
   par public.object_documents%ROWTYPE;
+  v_steps integer := 0;
 BEGIN
   IF p_basis IS NULL OR jsonb_typeof(p_basis) = 'null' THEN
     PERFORM osp_private.gpr_fail('GP409', 'basis_required');
@@ -700,10 +713,14 @@ BEGIN
   IF NOT FOUND OR d.object_id IS DISTINCT FROM p_object THEN
     PERFORM osp_private.gpr_fail('GP422', 'foreign_id', 'basis_document');
   END IF;
-  IF d.document_type = 'attachment' AND d.parent_document_id IS NOT NULL THEN
+  -- Приложение (в карточке допустимы приложения второго уровня) берёт номер и дату у документа, к которому приложено: поднимаемся по
+  -- parent_document_id не больше чем на три шага, документы только этого объекта; останавливаемся на первом не приложении.
+  WHILE d.document_type = 'attachment' AND d.parent_document_id IS NOT NULL AND v_steps < 3 LOOP
     SELECT * INTO par FROM public.object_documents x WHERE x.id = d.parent_document_id AND x.object_id = p_object;
-    IF FOUND AND par.document_type = 'additional_agreement' THEN d := par; END IF;
-  END IF;
+    EXIT WHEN NOT FOUND;
+    d := par;
+    v_steps := v_steps + 1;
+  END LOOP;
   IF d.document_type <> 'additional_agreement' THEN
     PERFORM osp_private.gpr_fail('GP422', 'basis_not_ds', 'basis_document');
   END IF;
@@ -795,12 +812,23 @@ BEGIN
   PERFORM osp_private.gpr_lock(p_object);
   SELECT * INTO v_cur FROM public.gpr_revisions r WHERE r.object_id = p_object AND r.status = 'active';
   v_first := v_cur.id IS NULL;
+
+  v_src := osp_private.gpr_norm_source(p_object, p_source);
+  v_fmt := v_src ->> 'format';
+  -- Excel с паспортом: паспорт того же объекта; выгрузка сделана с действующей редакции (раньше проверки ожидаемой редакции:
+  -- человеку нужна новая выгрузка, а не «обновите вкладку»). Графика нет — revision_id паспорта не сверяется.
+  IF v_fmt = 'xlsx' AND jsonb_typeof(v_src -> 'passport') = 'object' THEN
+    IF (v_src #>> '{passport,object_id}')::uuid IS DISTINCT FROM p_object THEN
+      PERFORM osp_private.gpr_fail('GP422', 'invalid', 'passport_object (паспорт другого объекта)');
+    END IF;
+    IF NOT v_first AND (v_src #>> '{passport,revision_id}')::uuid IS DISTINCT FROM v_cur.id THEN
+      PERFORM osp_private.gpr_fail('GP409', 'stale_export');
+    END IF;
+  END IF;
   IF p_expected_revision IS DISTINCT FROM v_cur.id THEN
     PERFORM osp_private.gpr_fail('GP409', 'stale_revision');
   END IF;
 
-  v_src := osp_private.gpr_norm_source(p_object, p_source);
-  v_fmt := v_src ->> 'format';
   v_rows := osp_private.gpr_norm_rows(p_rows);
   v_n := jsonb_array_length(v_rows);
   v_fp := osp_private.gpr_fingerprint(v_rows);
@@ -814,15 +842,6 @@ BEGIN
       PERFORM osp_private.gpr_fail('GP422', 'invalid', 'reserved_key (идентификатор вида r<число>-… занят порталом)');
     END IF;
   ELSE
-    -- Excel с паспортом: выгрузка должна быть сделана с действующей редакции.
-    IF v_fmt = 'xlsx' AND v_src -> 'passport' IS NOT NULL AND jsonb_typeof(v_src -> 'passport') = 'object' THEN
-      IF (v_src #>> '{passport,object_id}')::uuid IS DISTINCT FROM p_object THEN
-        PERFORM osp_private.gpr_fail('GP422', 'invalid', 'passport_object (паспорт другого объекта)');
-      END IF;
-      IF (v_src #>> '{passport,revision_id}')::uuid IS DISTINCT FROM v_cur.id THEN
-        PERFORM osp_private.gpr_fail('GP409', 'stale_export');
-      END IF;
-    END IF;
     -- Отпечаток сверяется раньше требований к основанию: тот же график — «Изменений нет», ДС не нужен.
     IF v_fp IN (v_cur.fingerprint, v_cur.source_fingerprint) THEN
       RETURN jsonb_build_object('created', false, 'revision_id', v_cur.id, 'revision_no', v_cur.revision_no, 'rows', v_cur.row_count,
@@ -1144,7 +1163,9 @@ BEGIN
     SELECT cp.name INTO v_cp_name FROM public.counterparties cp WHERE cp.id = c.counterparty_id;
   END IF;
 
-  -- Основание: документ карточки этого объекта или файл объекта либо этого договора. Не изменилось — слепок подписи остаётся.
+  -- Основание: документ карточки этого объекта или файл объекта либо этого договора (договор итоговый, этого объекта). Файл
+  -- перепроверяется при смене основания и при смене договора (файл прежнего договора новому не подходит); не изменилось ни то, ни
+  -- другое — слепок подписи остаётся (запись с удалённым или перенесённым договором правится без него).
   v_bdoc := g.basis_document_id;
   v_bs3 := g.basis_s3_document_id;
   v_blabel := g.basis_label;
@@ -1164,15 +1185,18 @@ BEGIN
           PERFORM osp_private.gpr_fail('GP422', 'foreign_id', 'basis_document');
         END IF;
         v_blabel := osp_private.gpr_doc_label(d.name, d.document_number, d.document_date);
-      ELSIF v_bs3 IS NOT NULL THEN
-        SELECT * INTO f FROM public.s3_documents x WHERE x.id = v_bs3
-          AND ((x.owner_type = 'object' AND x.owner_id = p_object) OR (x.owner_type = 'contract' AND v_cid IS NOT NULL AND x.owner_id = v_cid));
-        IF NOT FOUND THEN
-          PERFORM osp_private.gpr_fail('GP422', 'foreign_id', 'basis_file');
-        END IF;
-        v_blabel := left(f.file_name, 500);
       END IF;
     END IF;
+  END IF;
+  IF v_bs3 IS NOT NULL AND (v_bchanged OR v_cid IS DISTINCT FROM g.contract_id) THEN
+    SELECT * INTO f FROM public.s3_documents x WHERE x.id = v_bs3
+      AND ((x.owner_type = 'object' AND x.owner_id = p_object)
+           OR (x.owner_type = 'contract' AND v_cid IS NOT NULL AND x.owner_id = v_cid
+               AND EXISTS (SELECT 1 FROM public.contracts k WHERE k.id = v_cid AND k.object_id = p_object)));
+    IF NOT FOUND THEN
+      PERFORM osp_private.gpr_fail('GP422', 'foreign_id', 'basis_file');
+    END IF;
+    IF v_bchanged THEN v_blabel := left(f.file_name, 500); END IF;
   END IF;
   IF p_contract ? 'basis_note' THEN
     v_bnote := osp_private.gpr_text(p_contract -> 'basis_note', 2000, 'basis_note');

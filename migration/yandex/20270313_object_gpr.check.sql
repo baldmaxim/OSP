@@ -49,8 +49,10 @@ checks(n, ok, what) as (
   select 6, exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'gpr_revisions_one_active' and indexdef like '%UNIQUE%WHERE%active%')
             and (select count(*) from pg_constraint where contype = 'u' and conname in ('gpr_revisions_object_no', 'gpr_rows_revision_key',
                    'gpr_rows_revision_sort', 'gpr_contracts_object_contract', 'gpr_revision_sheets_page')) = 5
-            and exists (select 1 from pg_constraint where conname = 'gpr_stages_dates' and conrelid = to_regclass('public.gpr_stages') and contype = 'c'),
-         'одна действующая редакция на объект; ключ и порядок строки, договор, лист и окончание этапа не раньше начала'
+            and exists (select 1 from pg_constraint where conname = 'gpr_stages_dates' and conrelid = to_regclass('public.gpr_stages') and contype = 'c')
+            and (select count(*) from pg_indexes where schemaname = 'public'
+                   and indexname in ('gpr_rows_sheet_revision_idx', 'gpr_rows_changed_revision_idx', 'gpr_contracts_contract_idx')) = 3,
+         'одна действующая редакция на объект; ключ и порядок строки, договор, лист и окончание этапа не раньше начала; индексы связей'
   union all
   select 7, (select count(*) from fns join pg_proc p on p.oid = to_regprocedure('public.' || fns.name || '(' || fns.args || ')')
              where p.prosecdef and p.proconfig @> array['application_name=osp:internal'] and p.proconfig::text like '%search_path=public, pg_temp%') = 7,

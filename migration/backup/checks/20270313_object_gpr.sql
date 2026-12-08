@@ -31,7 +31,9 @@ checks(n, ok, what) as (
   union all
   select 5, coalesce(exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'gpr_revisions_one_active' and indexdef like '%UNIQUE%WHERE%active%'), false)
             and to_regclass('public.gpr_stages') is not null
-            and (select count(*) from pg_constraint where conrelid = to_regclass('public.gpr_stages') and conname = 'gpr_stages_dates') = 1,
-         'ГПР: одна действующая редакция на объект, окончание этапа не раньше начала'
+            and (select count(*) from pg_constraint where conrelid = to_regclass('public.gpr_stages') and conname = 'gpr_stages_dates') = 1
+            and (select count(*) from pg_indexes where schemaname = 'public'
+                   and indexname in ('gpr_rows_sheet_revision_idx', 'gpr_rows_changed_revision_idx', 'gpr_contracts_contract_idx')) = 3,
+         'ГПР: одна действующая редакция на объект, окончание этапа не раньше начала, индексы связей'
 )
 select case when ok is true then 'OK' else 'FAIL' end || ' ' || what from checks order by n;

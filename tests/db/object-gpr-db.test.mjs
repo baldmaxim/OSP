@@ -377,6 +377,10 @@ describe('ГПР: миграция на слепке схемы прода', { s
       assert.doesNotMatch(out, /^FAIL/m, out)
       assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 9, out)
     }
+    // Индексы связей (удаление редакции, объекта, договора идёт без полного просмотра): частичные, по ссылкам с обнулением.
+    const idx = sql(`select string_agg(indexname || ':' || (indexdef like '%WHERE%IS NOT NULL%')::text, ',' order by indexname) from pg_indexes
+      where schemaname = 'public' and indexname in ('gpr_rows_sheet_revision_idx', 'gpr_rows_changed_revision_idx', 'gpr_contracts_contract_idx')`)
+    assert.equal(idx, 'gpr_contracts_contract_idx:true,gpr_rows_changed_revision_idx:true,gpr_rows_sheet_revision_idx:true')
     // Повторное применение ничего не ломает.
     psqlAt(db.port, null, { file: MIGRATION })
     assert.doesNotMatch(psqlAt(db.port, null, { file: BACKUP_CHECK }), /^FAIL/m)
@@ -593,16 +597,16 @@ describe('ГПР: миграция на слепке схемы прода', { s
     assert.equal(asJson(P.editAll, importSql(objF, null, protoSource(), chain(50))).rows, 50, 'глубина 50 допустима')
     const rev0 = revOf(objF)
     asJson(P.admin, deleteSql(objF, rev0))
-    const t0 = Date.now()
-    const r1 = asJson(P.editAll, importSql(objF, null, protoSource(), big))
+    // Шлюз обрывает запрос через 30 с (на одной учётке работа в 2,5–3 раза медленнее): каждый вызов отдельно — не дольше 10 с.
+    const timed = (name, fn) => { const t0 = Date.now(); const res = fn(); const ms = Date.now() - t0; assert.ok(ms < 10000, `${name}: ${ms} мс`); return res }
+    const r1 = timed('загрузка 5000 строк', () => asJson(P.editAll, importSql(objF, null, protoSource(), big)))
     assert.deepEqual([r1.created, r1.rows, r1.added], [true, 5000, 5000])
     const ds = seed.doc(objF, 'additional_agreement', 'Дополнительное соглашение', { number: '1', date: '2027-03-01' })
     const next = big.map((r) => ({ ...r, source_id: `n${r.source_id}`, parent_source_id: r.parent_source_id && `n${r.parent_source_id}` }))
     next[7].end = '2027-03-01'
     const map = Object.fromEntries(big.map((r) => [`n${r.source_id}`, r.source_id]))
-    const r2 = asJson(P.editAll, importSql(objF, r1.revision_id, protoSource(), next, { map, basis: ds }))
+    const r2 = timed('новая редакция на 5000 строк с сопоставлением', () => asJson(P.editAll, importSql(objF, r1.revision_id, protoSource(), next, { map, basis: ds })))
     assert.deepEqual([r2.revision_no, r2.rows, r2.matched, r2.added, r2.removed, r2.changed], [2, 5000, 5000, 0, 0, 1])
-    assert.ok(Date.now() - t0 < 60000, `две загрузки по 5000 строк заняли ${Date.now() - t0} мс`)
     assert.equal(internal(`select count(*) from public.gpr_rows where object_id = ${lit(objF)}`), '10000')
     assert.equal(internal(`select count(distinct row_key) from public.gpr_rows where revision_id = ${lit(r2.revision_id)}`), '5000')
   })
@@ -612,6 +616,7 @@ describe('ГПР: миграция на слепке схемы прода', { s
     S.app = seed.doc(O.a, 'attachment', 'Приложение к ДГП', { number: '3', parent: S.dgp })
     S.ds1 = seed.doc(O.a, 'additional_agreement', 'Дополнительное соглашение', { number: '1', date: '2027-03-01' })
     S.ds1att = seed.doc(O.a, 'attachment', 'Приложение к ДС', { number: '1', parent: S.ds1 })
+    S.ds1att2 = seed.doc(O.a, 'attachment', 'Приложение к приложению ДС', { number: '1', parent: S.ds1att }) // второй уровень, как позволяет карточка
     const dsNoNum = seed.doc(O.a, 'additional_agreement', 'ДС без номера', { date: '2027-03-01' })
     const dsNoDate = seed.doc(O.a, 'additional_agreement', 'ДС без даты', { number: '9' })
     const dsOther = seed.doc(O.b, 'additional_agreement', 'ДС другого объекта', { number: '2', date: '2027-03-02' })
@@ -627,7 +632,20 @@ describe('ГПР: миграция на слепке схемы прода', { s
     assert.deepEqual(pick(call(P.editA, null)), { code: 'GP409', message: 'basis_required' })
     assert.deepEqual(pick(call(P.editA, { document_id: S.app })), { code: 'GP422', message: 'basis_not_ds' }, 'приложение к ДГП в роли ДС')
     assert.deepEqual(pick(call(P.editA, S.dgp)), { code: 'GP422', message: 'basis_not_ds' }, 'ДГП в роли ДС, id строкой')
+    const app2 = seed.doc(O.a, 'attachment', 'Приложение к приложению ДГП', { number: '2', parent: S.app })
+    assert.deepEqual(pick(call(P.editA, { document_id: app2 })), { code: 'GP422', message: 'basis_not_ds' }, 'приложение второго уровня к ДГП')
+    const deep = [seed.doc(O.a, 'additional_agreement', 'Дополнительное соглашение', { number: '8', date: '2027-03-08' })]
+    for (let i = 1; i <= 4; i++) deep.push(seed.doc(O.a, 'attachment', `Приложение глубины ${i}`, { number: String(i), parent: deep[i - 1] }))
+    assert.deepEqual(pick(call(P.editA, { document_id: deep[4] })), { code: 'GP422', message: 'basis_not_ds' }, 'до ДС больше трёх шагов')
+    const orphan = seed.doc(O.a, 'attachment', 'Приложение к ДС другого объекта', { number: '5', parent: dsOther })
+    assert.deepEqual(pick(call(P.editA, { document_id: orphan })), { code: 'GP422', message: 'basis_not_ds' }, 'родитель — документ другого объекта')
     assert.deepEqual(pick(call(P.editA, { document_id: dsNoNum })), { code: 'GP422', message: 'basis_incomplete' })
+    // Основание принято (до ДС один, два и три шага) — отказ уже по составу правок, а не по основанию.
+    const dupChanges = [{ row_key: k(2), start: '2027-01-01', end: '2027-01-02' }, { row_key: k(2), start: '2027-01-03', end: '2027-01-04' }]
+    for (const i of [0, 1, 2, 3]) {
+      const e = call(P.editA, { document_id: deep[i] }, S.rev1, dupChanges)
+      assert.deepEqual([e.code, e.message, e.hint], ['GP422', 'invalid', 'changes_duplicate'], `глубина ${i}`)
+    }
     assert.deepEqual(pick(call(P.editA, { document_id: dsNoDate })), { code: 'GP422', message: 'basis_incomplete' })
     assert.deepEqual(pick(call(P.editA, { document_id: dsOther })), { code: 'GP422', message: 'foreign_id' }, 'ДС другого объекта')
     assert.deepEqual(pick(call(P.editA, { document_id: newId('nodoc') })), { code: 'GP422', message: 'foreign_id' })
@@ -676,8 +694,8 @@ describe('ГПР: миграция на слепке схемы прода', { s
     assert.equal(count(P.viewA, 'gpr_rows', `object_id = ${lit(O.a)}`), 530)
     assert.equal(probe(P.viewA, `select s.end_date - r.end_date from public.gpr_stages s join public.gpr_rows r on r.row_key = s.row_key and r.revision_id = ${lit(S.rev2)}`).split('\n').at(-1), '0')
 
-    // Второй ДС — приложение к ДС принимается; ДС приложением берётся родитель; changed_revision_id прежних правок сохраняется.
-    const r3 = asJson(P.editA, reviseSql(O.a, S.rev2, { document_id: S.ds1att }, [{ row_key: k(5), start: '2027-02-01', end: '2027-02-15' }]))
+    // Второй ДС — приложение второго уровня к ДС принимается; основанием записывается сам ДС; changed_revision_id прежних правок сохраняется.
+    const r3 = asJson(P.editA, reviseSql(O.a, S.rev2, { document_id: S.ds1att2 }, [{ row_key: k(5), start: '2027-02-01', end: '2027-02-15' }]))
     S.rev3 = r3.revision_id
     assert.deepEqual([r3.revision_no, r3.changed], [3, 1])
     assert.equal(internal(`select basis_document_id from public.gpr_revisions where id = ${lit(S.rev3)}`), S.ds1, 'вместо приложения записан сам ДС')
@@ -795,14 +813,16 @@ describe('ГПР: миграция на слепке схемы прода', { s
   it('прототип с листами в новой редакции и Excel с паспортом: листы прежние, у новых строк листа нет; старая выгрузка и чужой паспорт — отказ; пропавшая строка с этапом — в ответе', () => {
     // 5. Прототип/HTML: листы — файлы новой редакции; номер листа из файла.
     S.ds3 = seed.doc(O.a, 'additional_agreement', 'Дополнительное соглашение', { number: '3', date: '2027-05-01' })
+    const ds3att = seed.doc(O.a, 'attachment', 'Приложение к ДС № 3', { number: '3', parent: S.ds3 })
     const sheets5 = [139, 140].map((page) => ({ page, s3_document_id: seed.file('object', O.a, `лист-ред5-${page}.pdf`, 'gpr_sheet') }))
     const f5 = fileOf(S.rev4).map((r) => ({ ...r, sheet: 139 }))
     f5[7] = { ...f5[7], end: addDays(f5[7].end, 5) }
     const map5 = Object.fromEntries(rowsOf(S.rev4).map((r) => [r.row_key, r.row_key]))
     const seen = seenOf(O.a)
     const r5 = asJson(P.editA, importSql(O.a, S.rev4, protoSource({ sheets: sheets5, milestones: [{ no: '3.2.1', label: 'Новое начало', date: '2027-02-01' }], source_lines: { 4854: 'Новое примечание' } }), f5,
-      { map: map5, basis: S.ds3, seen: msOf(seen) }))
+      { map: map5, basis: ds3att, seen: msOf(seen) }))
     S.rev5 = r5.revision_id
+    assert.equal(internal(`select basis_document_id from public.gpr_revisions where id = ${lit(S.rev5)}`), S.ds3, 'приложение к ДС в роли основания: записан сам ДС')
     assert.deepEqual([r5.revision_no, r5.matched, r5.added, r5.removed, r5.changed], [5, f5.length, 0, 0, 1])
     assert.equal(internal(`select count(*) from public.gpr_revision_sheets where revision_id = ${lit(S.rev5)} and file_name like 'лист-ред5-%'`), '2')
     assert.equal(internal(`select count(*) from public.gpr_revision_sheets where revision_id = ${lit(S.rev1)}`), '5', 'листы прежней редакции на месте')
@@ -826,6 +846,10 @@ describe('ГПР: миграция на слепке схемы прода', { s
     const xcall = (o = {}) => importSql(O.a, o.expected ?? S.rev5, o.source ?? xs(), o.rows ?? x, { map: o.map ?? mapX, basis: o.basis ?? S.ds4, seen: seenX })
     assert.deepEqual(pick(asErr(P.editA, xcall({ source: xs({ passport: { ...passport, revision_id: S.rev4 } }) }))), { code: 'GP409', message: 'stale_export' }, 'выгрузка старой редакции')
     assert.deepEqual(pick(asErr(P.editA, xcall({ source: xs({ passport: { ...passport, revision_id: newId('rev') } }) }))), { code: 'GP409', message: 'stale_export' })
+    // Старая выгрузка — «Выгрузка устарела» при любой ожидаемой редакции: паспорт сверяется раньше неё.
+    for (const expected of [S.rev4, S.rev5, null, newId('rev')]) {
+      assert.deepEqual(pick(asErr(P.editA, xcall({ expected, source: xs({ passport: { ...passport, revision_id: S.rev4 } }) }))), { code: 'GP409', message: 'stale_export' }, `ожидаемая ${expected}`)
+    }
     assert.deepEqual(pick(asErr(P.editA, xcall({ source: xs({ passport: { ...passport, object_id: O.b } }) }))), { code: 'GP422', message: 'invalid' }, 'паспорт другого объекта')
     assert.deepEqual(pick(asErr(P.editA, xcall({ expected: S.rev4 }))), { code: 'GP409', message: 'stale_revision' })
     const r6 = asJson(P.editA, xcall())
@@ -941,6 +965,43 @@ describe('ГПР: миграция на слепке схемы прода', { s
     assert.equal(asJson(P.editA, saveSql(O.a, S.gc1, demoV + 1, {}, [{ ...same, row_key: okKey }])).stages[0].row_key, okKey, 'перепривязка на строку действующей редакции')
     // Слепок ДЕМО-01 жив: договор в реестре активен — номер свежий.
     assert.equal(internal(`select contract_number from public.gpr_contracts where id = ${lit(S.gc1)}`), 'ДЕМО-01')
+
+    // Основание-файл перепроверяется по итоговому договору: при смене договора файл прежнего договора не подходит; у перенесённого на
+    // другой объект договора его файл основанием не выбрать (имя файла уходит в подпись, которую видят все с просмотром «Объектов»).
+    const mkRec = (number) => {
+      const id = seed.contract({ objectId: O.a, number, date: '2027-05-05', counterparty: cp2 })
+      return { id, file: seed.file('contract', id, `файл ${number}.pdf`) }
+    }
+    const cA = mkRec('С-1')
+    const cB = mkRec('С-2')
+    const recA = asJson(P.editC, saveSql(O.a, null, null, { contract_id: cA.id, basis_s3_document_id: cA.file }, []))
+    assert.equal(internal(`select basis_label from public.gpr_contracts where id = ${lit(recA.id)}`), 'файл С-1.pdf')
+    const basisFile = (e) => [e.code, e.message, e.hint]
+    // Смена договора, основание не присылали (остался файл прежнего договора) — отказ; явно присланный файл прежнего договора — тоже.
+    assert.deepEqual(basisFile(asErr(P.editC, saveSql(O.a, recA.id, 1, { contract_id: cB.id }, []))), ['GP422', 'foreign_id', 'basis_file'])
+    assert.deepEqual(basisFile(asErr(P.editC, saveSql(O.a, recA.id, 1, { contract_id: cB.id, basis_s3_document_id: cA.file }, []))), ['GP422', 'foreign_id', 'basis_file'])
+    // Тот же файл для новой записи другого договора — отказ (как и раньше).
+    assert.deepEqual(basisFile(asErr(P.editC, saveSql(O.a, null, null, { contract_id: cB.id, basis_s3_document_id: cA.file }, []))), ['GP422', 'foreign_id', 'basis_file'])
+    assert.equal(internal(`select contract_id || '|' || basis_s3_document_id from public.gpr_contracts where id = ${lit(recA.id)}`), `${cA.id}|${cA.file}`, 'отказы ничего не записали')
+    // Основание — документ карточки или файл нового договора: при смене договора проходит.
+    const swapped = asJson(P.editC, saveSql(O.a, recA.id, 1, { contract_id: cB.id, basis_document_id: S.app }, []))
+    assert.equal(swapped.contract_number, 'С-2')
+    assert.deepEqual(internalJson(`select jsonb_build_array(contract_id, basis_document_id, basis_s3_document_id, basis_label) from public.gpr_contracts where id = ${lit(recA.id)}`),
+      [cB.id, S.app, null, 'Приложение к ДГП № 3'])
+    assert.equal(asJson(P.editC, saveSql(O.a, recA.id, 2, { basis_s3_document_id: cB.file }, [])).row_version, 3)
+    assert.equal(internal(`select basis_label from public.gpr_contracts where id = ${lit(recA.id)}`), 'файл С-2.pdf')
+    // Смена договора с файлом объекта в основании — проходит (файл объекта подходит любому договору).
+    const cC = mkRec('С-3')
+    assert.equal(asJson(P.editC, saveSql(O.a, recA.id, 3, { contract_id: cC.id, basis_s3_document_id: fObj }, [])).row_version, 4)
+    // Договор перенесли на другой объект: его файл основанием не выбрать, файл объекта — можно; этапы правятся без смены договора.
+    internal(`UPDATE public.contracts SET object_id = ${lit(O.b)} WHERE id = ${lit(cC.id)}`)
+    assert.deepEqual(basisFile(asErr(P.editC, saveSql(O.a, recA.id, 4, { basis_s3_document_id: cC.file }, []))), ['GP422', 'foreign_id', 'basis_file'], 'файл перенесённого договора')
+    const movedEdit = asJson(P.editA, saveSql(O.a, recA.id, 4, { basis_note: 'правка этапов перенесённого договора' }, [st({ name: 'Этап перенесённого' })]))
+    assert.equal(movedEdit.row_version, 5)
+    assert.equal(internal(`select basis_label from public.gpr_contracts where id = ${lit(recA.id)}`), 'основание.pdf', 'слепок основания остался')
+    // Прибираем: записи этого сценария не нужны следующим проверкам.
+    asJson(P.editA, delContractSql(recA.id, 5))
+    assert.equal(internal(`select count(*) from public.gpr_contracts where object_id = ${lit(O.a)}`), '2')
   })
 
   it('состояния договоров: active — свежие данные, deleted — помечен удалённым, moved — перенесён (слепок, чужие данные не отдаются), missing — удалён из реестра; правка этапов такой записи', () => {
@@ -1072,6 +1133,17 @@ describe('ГПР: миграция на слепке схемы прода', { s
     assert.deepEqual([del.deleted, del.revisions, del.rows, del.contracts, del.stages], [true, 2, 6, 0, 0])
     for (const t of TABLES) assert.equal(internal(`select count(*) from public.${t} where object_id = ${lit(O.c)}`), '0', t)
     assert.deepEqual(pick(asErr(P.admin, deleteSql(O.c, S.revC2))), { code: 'GP404', message: 'not_found' }, 'графика уже нет')
+    // Первая загрузка Excel: паспорт сверяется с объектом, revision_id удалённой редакции своего объекта — законный.
+    const xRows = [{ source_id: 'xl-1', parent_source_id: null, sort_no: 1, pos_no: '1', code: '01', work_type: 'СМР', name: 'Работа из Excel', start: '2027-01-01', end: '2027-02-01' }]
+    const xSrc = (passport) => ({ format: 'xlsx', title: 'Приложение из Excel', passport })
+    for (const passport of [{ object_id: O.b, revision_id: S.revC2 }, { object_id: O.b, revision_id: null }, { object_id: null, revision_id: S.revC2 }]) {
+      const e = asErr(P.editA, importSql(O.c, null, xSrc(passport), xRows))
+      assert.deepEqual([e.code, e.message, e.hint.split(' ')[0]], ['GP422', 'invalid', 'passport_object'], JSON.stringify(passport))
+    }
+    assert.equal(internal(`select count(*) from public.gpr_revisions where object_id = ${lit(O.c)}`), '0', 'чужой паспорт ничего не записал')
+    const first = asJson(P.editA, importSql(O.c, null, xSrc({ object_id: O.c, revision_id: S.revC2 }), xRows))
+    assert.deepEqual([first.created, first.revision_no, first.rows], [true, 1, 1], 'выгрузка удалённой редакции этого объекта — первая загрузка')
+    asJson(P.admin, deleteSql(O.c, first.revision_id))
     // Объект D: одна редакция, договоров нет — удаляет сотрудник с правкой.
     assert.equal(asJson(P.editA, deleteSql(O.d, S.revD1)).deleted, true)
     assert.equal(internal(`select count(*) from public.gpr_revisions where object_id = ${lit(O.d)}`), '0')
