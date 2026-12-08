@@ -26,6 +26,7 @@ const U = {
   viewer: { token: 'tok-viewer', id: '77777777-7777-4777-8777-777777777777' },
   blocked: { token: 'tok-blocked', id: '88888888-8888-4888-8888-888888888888' },
   economist: { token: 'tok-economist', id: '99999999-9999-4999-8999-999999999999' },
+  materials: { token: 'tok-materials', id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
 }
 const CONTRACT_MINE = 'c0000000-0000-4000-8000-000000000001'
 const CONTRACT_OTHER = 'c0000000-0000-4000-8000-000000000002'
@@ -61,6 +62,7 @@ function supabaseState() {
       [U.viewer.id]: { role: 'viewer', counterparty_id: null, is_approved: true, is_blocked: false, full_name: 'Зритель' },
       [U.blocked.id]: { role: 'engineer', counterparty_id: null, is_approved: true, is_blocked: true },
       [U.economist.id]: { role: 'economist', counterparty_id: null, is_approved: true, is_blocked: false, full_name: 'Экономист Тестовый' },
+      [U.materials.id]: { role: 'supply', counterparty_id: null, is_approved: true, is_blocked: false, full_name: 'Снабженец Тестовый' },
     },
     docs: {
       [KEY_T1]: { row: { id: 'd1', owner_type: 'tender', owner_id: TENDER_1 }, visibleTo: [U.emp.id, U.admin.id, U.viewer.id] },
@@ -79,10 +81,12 @@ function supabaseState() {
       [U.viewer.id]: ['tenders:view', 'contracts:view'],
       // Право на документы «Расчёта ПЗ» — и никаких других: без правки «Объектов» проверка видна точнее.
       [U.economist.id]: ['cost_plan_docs:edit'],
+      // Снабжение: правка «Тендеров на материалы» и больше ничего (проверка категории work_doc — правка «Тендеров»).
+      [U.materials.id]: ['tenders_materials:view', 'tenders_materials:edit'],
     },
     myContracts: { [U.contractor.id]: [CONTRACT_MINE] },
     owners: {
-      tenders: { [TENDER_1]: [U.emp.id, U.admin.id, U.viewer.id], [TENDER_HIDDEN]: [U.admin.id] },
+      tenders: { [TENDER_1]: [U.emp.id, U.admin.id, U.viewer.id, U.materials.id], [TENDER_HIDDEN]: [U.admin.id] },
       tender_docs: { [TDOC_1]: 'all' },
       general_documents: { [GDOC_1]: 'all' },
       dc_requests: { [DC_REQUEST_1]: 'all' },
@@ -1038,6 +1042,70 @@ describe('osp-api: маршруты вместо Edge Functions', { skip }, () =
         const dgp = (await put(U.admin, objectFile(32, 'dgp'))).json().document.s3_key
         assert.equal((await del(U.economist, dgp)).statusCode, 403, 'ДГП объекта — правка «Объектов»')
         assert.ok(state.docs[dgp], 'строка на месте')
+      })
+    })
+
+    describe('«+ документ» у цены работы (work_doc) — только правка «Тендеров»', () => {
+      const workFile = (op, over = {}) => fileBody({ operation_id: OP(op), category: 'work_doc', ...over })
+      const put = async (who, body) => {
+        const up = await fn('s3-presign', who, { action: 'upload', ...body })
+        if (up.statusCode !== 200) return up
+        await fetch(up.json().presigned_url, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: 'hello' })
+        return fn('s3-presign', who, { action: 'confirm', ...body })
+      }
+      const del = (who, s3Key) => fn('s3-presign', who, { action: 'delete', s3_key: s3Key })
+      const hasRow = (op) => Object.values(state.docs).some((d) => d.row.id === OP(op))
+
+      it('загружает и удаляет обладатель правки «Тендеров» и администратор; строка — с категорией work_doc и владельцем-тендером', async () => {
+        const res = await put(U.emp, workFile(40))
+        assert.equal(res.statusCode, 200, res.body)
+        assert.equal(res.json().document.doc_category, 'work_doc')
+        assert.equal(res.json().document.owner_type, 'tender')
+        assert.equal(res.json().document.owner_id, TENDER_1)
+        const key = res.json().document.s3_key
+        assert.match(key, new RegExp(`^tenders/${TENDER_1}/`))
+        assert.deepEqual((await del(U.emp, key)).json(), { ok: true })
+        assert.equal(state.docs[key], undefined, 'строки нет')
+
+        const adm = await put(U.admin, workFile(41))
+        assert.equal(adm.statusCode, 200, adm.body)
+        assert.deepEqual((await del(U.admin, adm.json().document.s3_key)).json(), { ok: true })
+      })
+
+      it('правка только «Тендеров на материалы» и просмотр «Тендеров» — отказ на ссылке, подтверждении и удалении; обычные файлы тендера — как прежде', async () => {
+        for (const who of [U.materials, U.viewer]) {
+          for (const action of ['upload', 'confirm']) {
+            const denied = await fn('s3-presign', who, { action, ...workFile(42) })
+            assert.equal(denied.statusCode, 403, `${who.token}: ${action}`)
+            assert.deepEqual(denied.json(), { error: 'Нет права на файлы этого раздела' })
+          }
+        }
+        assert.equal(hasRow(42), false, 'строки нет')
+
+        // Файл уже есть (его загрузила правка «Тендеров») — другие его не удаляют, строка остаётся.
+        const mine = (await put(U.emp, workFile(43))).json().document.s3_key
+        for (const who of [U.materials, U.viewer]) assert.equal((await del(who, mine)).statusCode, 403, who.token)
+        assert.ok(state.docs[mine], 'строка на месте')
+
+        // Сужение только для work_doc: прочие файлы тендера правка «Тендеров на материалы» меняет, а просмотр «Тендеров» грузит в пакет.
+        const plain = (await put(U.emp, fileBody({ operation_id: OP(44), category: 'tender_package' }))).json().document.s3_key
+        assert.equal((await put(U.materials, fileBody({ operation_id: OP(45), category: 'tender_package' }))).statusCode, 200, 'снабжение — пакет тендера')
+        assert.equal((await put(U.viewer, fileBody({ operation_id: OP(46), category: 'tender_package' }))).statusCode, 200, 'зритель — пакет тендера')
+        assert.deepEqual((await del(U.materials, plain)).json(), { ok: true }, 'снабжение удаляет обычный файл тендера')
+      })
+
+      it('сужение — только для категории work_doc: похожее имя и подтверждение без категории дают обычный файл тендера, а не work_doc', async () => {
+        const body = workFile(47)
+        const up = await fn('s3-presign', U.emp, { action: 'upload', ...body })
+        assert.equal(up.statusCode, 200, up.body)
+        await fetch(up.json().presigned_url, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: 'hello' })
+        const { category: _category, ...withoutCategory } = body
+        const plain = await fn('s3-presign', U.materials, { action: 'confirm', ...withoutCategory })
+        assert.equal(plain.statusCode, 200, plain.body)
+        assert.equal(plain.json().document.doc_category, 'general', 'строка без категории — общий файл тендера, не work_doc')
+        const similar = await put(U.materials, workFile(48, { category: 'work_doc_x' }))
+        assert.equal(similar.statusCode, 200, similar.body)
+        assert.equal(similar.json().document.doc_category, 'work_doc_x')
       })
     })
 

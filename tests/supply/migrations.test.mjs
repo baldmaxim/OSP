@@ -28,6 +28,10 @@ const PAIRS = [
   // Комментарий к расценке позиции: таблица и триггер «кто изменил».
   { name: '20270105_supply_rate_comments', functions: 1, revoke: /REVOKE ALL ON TABLE public\.tender_supply_comments FROM PUBLIC, anon, authenticated;/ },  // След удалённого файла счёта / КП: таблица и триггер «кто и когда».
   { name: '20270223_supply_removed_docs', functions: 1, revoke: /REVOKE ALL ON TABLE public\.tender_supply_removed_docs FROM PUBLIC, anon, authenticated;/ },
+  // Экран тендера: раздел карточки документа тендера (столбец, два ограничения, индекс; прав и функций нет) и цены работ по позициям
+  // ВОР (таблицы, расчёт цены, журнал, комментарий позиции, право правки «Тендеров»).
+  { name: '20270314_tender_docs_section', functions: 0, revoke: null },
+  { name: '20270315_tender_work_rates', functions: 4, revoke: /REVOKE ALL ON TABLE public\.tender_work_rates, public\.tender_work_rate_log, public\.tender_work_position_notes\s+FROM PUBLIC, anon, authenticated;/ },
 ]
 
 // Без комментариев и с одинаковыми пробелами — сравниваются только сами команды.
@@ -70,6 +74,7 @@ for (const pair of PAIRS) {
     for (const re of [
       /ALTER TABLE public\.tender_vor_supply_rates ADD COLUMN[^;]*;/g,
       /ALTER TABLE public\.tender_supply_sources ADD COLUMN[^;]*;/g,
+      /ALTER TABLE public\.tender_docs ADD COLUMN[^;]*;/g,
       /CREATE TABLE IF NOT EXISTS public\.\w+ \([^;]*;/g,
       /CREATE OR REPLACE VIEW[^;]*;/g,
       /CREATE (UNIQUE )?INDEX[^;]*;/g,

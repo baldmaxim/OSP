@@ -3894,6 +3894,108 @@
       "update": "none",
       "delete": "none",
       "why": "Вкладка «ГПР» карточки объекта (миграция 20270313_object_gpr, только база Яндекса): читают просмотр или правка «Объектов» по объектам своего охвата — правило базы; писать через шлюз нельзя (только функции gpr_*). Этапы договоров подряда: сроки и строка ДГП."
+    },
+    "tender_work_rates": {
+      "read": "sensitive",
+      "select": [
+        {
+          "any": [
+            [
+              "tenders",
+              "view"
+            ]
+          ]
+        }
+      ],
+      "insert": [
+        {
+          "any": [
+            [
+              "tenders",
+              "edit"
+            ]
+          ]
+        }
+      ],
+      "update": [
+        {
+          "any": [
+            [
+              "tenders",
+              "edit"
+            ]
+          ]
+        }
+      ],
+      "delete": [
+        {
+          "any": [
+            [
+              "tenders",
+              "edit"
+            ]
+          ]
+        }
+      ],
+      "why": "WorkPricingPanel (экран тендера, «План затрат» → «Работы»): цены работ СУ-10 по позициям ВОР. Читает просмотр «Тендеров», пишет только правка «Тендеров» (в базе tender_work_can_edit); правка «Тендеров на материалы» цен работ не открывает. Подрядчику — ничего."
+    },
+    "tender_work_rate_log": {
+      "read": "sensitive",
+      "select": [
+        {
+          "any": [
+            [
+              "tenders",
+              "view"
+            ]
+          ]
+        }
+      ],
+      "why": "WorkPricingPanel: история цены работы и опрос чужих правок (по образцу SupplyRateHistory). Пишет только триггер tender_work_rates_log."
+    },
+    "tender_work_position_notes": {
+      "read": "sensitive",
+      "select": [
+        {
+          "any": [
+            [
+              "tenders",
+              "view"
+            ]
+          ]
+        }
+      ],
+      "insert": [
+        {
+          "any": [
+            [
+              "tenders",
+              "edit"
+            ]
+          ]
+        }
+      ],
+      "update": [
+        {
+          "any": [
+            [
+              "tenders",
+              "edit"
+            ]
+          ]
+        }
+      ],
+      "delete": [
+        {
+          "any": [
+            [
+              "tenders",
+              "edit"
+            ]
+          ]
+        }
+      ],
+      "why": "WorkPricingPanel: комментарий и документ позиции работ (upsert по ключу позиции + delete пустой строки). Читает просмотр «Тендеров», пишет только правка «Тендеров»; файл — категория work_doc (s3Presign, правка «Тендеров»)."
     }
   },
   "rpc": {

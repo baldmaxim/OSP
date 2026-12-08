@@ -536,3 +536,61 @@
   счетов / КП — `tests/supply/supplier-doc.test.mjs` (PDF печатает Chromium, читает pdf.js), окно распознавания — в
   `tests/tender/supply-pricing.test.mjs`.
 
+
+## Цены работ СУ-10 по позициям ВОР (миграции 20270314, 20270315)
+
+Экран тендера, «План затрат» → «Работы» (`WorkPricingPanel`, этап (г) задачи «Экран тендера (сотрудник)»). До этой миграции цен работ
+СУ-10 по позициям ВОР в базе не было — только цены подрядчиков (`tender_counterparty_proposals`, `tender_bid_rates`) и реестры.
+**Отдельные таблицы, а не «тип позиции» в таблицах снабжения** (решение владельца 2026-12-08): у снабжения свой замок по тендеру на
+материалы, свои права («Тендеры на материалы»), версии ВОР, подбор цен и реестр СУ-10 — их инварианты работы не задевают, а подбор
+цен снабжения и реестр работ не видят.
+
+- **`tender_work_rates`** — цена позиции. `tender_id` (CASCADE), `estimate_name` (подпись ВОР; без подписи — «Основная смета»),
+  `work_name` (первое написание), `unit`, **создаваемые** `work_key = supply_norm_name(work_name)` и `unit_key = kp_norm_unit(unit)`,
+  `price_input` (`unit` | `total` | `import`, не пусто), `input_value`, `volume_at_input`, `work_price numeric(15,2)` (копейки — главная
+  цена), `work_price_exact` (без округления), `work_total`, `row_version`, `updated_by`, `updated_at`, `created_at`.
+  **`UNIQUE(tender_id, estimate_name, work_key, unit_key)`**: «Монтаж  откосов» = «монтаж откосов», «м2» = «м²» — одна позиция. Ключи
+  клиент не передаёт (столбцы создаваемые): при upsert PostgREST — `on_conflict=tender_id,estimate_name,work_key,unit_key`.
+- **Расчёт — в базе**, триггер `tender_work_rates_compute` (по образцу расценки снабжения, `20261020_supply_pricing`):
+  - `total`: `work_total = round(сумма, 2)`, `work_price_exact = work_total / объём`, `work_price = round(exact, 2)` — сумма × объём даёт
+    введённую сумму, а цена в копейках × объём — нет (1000 / 7: цена 142,86, 142,86 × 7 = 1000,02). Объём пуст или ≤ 0 — отказ
+    `23514`, подсказка `work_volume`, «Сумму можно ввести только у позиции с объёмом»;
+  - `unit`: `work_price_exact = input_value`, `work_price = round(input_value, 2)`, `work_total = round(exact × объём, 2)` при объёме > 0;
+  - `import`: как `unit` (`input_value` не задан — берётся `work_price`);
+  - запись одного `work_price` без способа ввода (или правка цены на строке с суммой) — тоже `import`: `input_value = work_price`, объём,
+    точная цена и сумма сбрасываются — карточка не покажет устаревшее;
+  - ввод ≤ 0, цена меньше копейки, пустая цена — `23514`, подсказка `work_value`; `row_version` растёт при каждой записи; `updated_by`
+    — вошедший (`auth.uid()`). Правка со старой версией отсекается клиентом (`update … where row_version = …`).
+- **`tender_work_rate_log`** — журнал каждого изменения цены (вставка, правка, удаление): было / стало (цена, точная цена, сумма, способ
+  ввода), `input_value`, `volume_at_input`, кто (`changed_by`, ФИО слепком), когда; перенос на другое имя ВОР — `old_estimate_name`.
+  Пишет **только триггер** `tender_work_rates_log` (SECURITY DEFINER); правка без изменения цены записи не даёт; без внешних ключей —
+  переживает удаление цены и тендера. Прямой записи нет ни у кого (шлюз: только `select`).
+- **`tender_work_position_notes`** — комментарий и документ позиции, одна строка на позицию тендера (все ВОР вместе): `work_name`,
+  `unit`, **создаваемые** `work_key`, `unit_key`, `comment` (≤ 2000, без пробелов по краям, пустой — NULL), `url` (`http(s)://…` или
+  `\\сервер\папка`, ≤ 2000), `s3_document_id` → `s3_documents` (**ON DELETE SET NULL**: файл удалили — комментарий остаётся, строка
+  получает новую версию), `row_version`, `updated_by`, `updated_at`; `UNIQUE(tender_id, work_key, unit_key)`. Ссылка и файл не исключают
+  друг друга; пустую строку (ни комментария, ни ссылки, ни файла) убирает клиент — база её не запрещает.
+- **Права.** Читают три таблицы — просмотр «Тендеров» (`osp_can('tenders','view')`); пишут цены и комментарии — **только правка «Тендеров»**
+  (`tender_work_can_edit() = osp_can('tenders','edit')`); журнал только читается. Правка «Тендеров на материалы» цен работ **не открывает и
+  их не читает** (в отличие от `supply_can_edit`); подрядчик, заблокированный, роль без разделов — ничего. Охвата по объекту у таблиц
+  тендера в базе нет (как у цен материалов); замка по статусу «Завершен» нет (решение владельца 2026-12-08). Функция `tender_work_can_edit`
+  интерфейсом не вызывается (право — `canEdit('tenders')`) и в список шлюза не входит.
+- **Файл «+ документ»**: `owner_type = 'tender'`, `owner_id` — тендер, `doc_category = 'work_doc'`; загружает и удаляет только правка «Тендеров»
+  (`CATEGORY_RULES.tenders.work_doc` в `server/osp-api/src/routes/s3Presign.js`) — сужение общего правила файлов тендера, читают как прочие.
+- **Шлюз**: `allow.json` — `tender_work_rates` и `tender_work_position_notes` (`delete, insert, select, update`), `tender_work_rate_log`
+  (`select`); `db-sections.json` — чтение `[tenders, view]`, запись `[tenders, edit]`, `read: sensitive`; `allow-contractor.json` и
+  `allow-self-contractor.json` не менялись. Без копии прода `allow.json` собран не `build-db-allow.mjs`, а дописан по строкам
+  `-- osp:allow` миграции Яндекса (как в ГПР).
+- **Раздел документов тендера** (`20270314_tender_docs_section`): `tender_docs.section` — `tz` | `schedule` | `bsm`, пусто — «Прочие»;
+  итоговая карточка (`is_final`) раздела не имеет (два CHECK: `tender_docs_section_check`, `tender_docs_final_section_check`), индекс
+  `(tender_id, section)`. Данные не переносятся — прежние карточки остаются в «Прочих». Откат удаляет столбец (карточки остаются,
+  раздел теряется). `allow.json` и `db-sections.json` не менялись.
+- **Применение.** Миграция работ требует `supply_norm_name` (`20261020`) и `kp_norm_unit`: нет любого — падает на первой проверке, ничего не
+  создавая (на Яндексе проверяется, что `20261020…` применены, до `migrate`). Прежний портал (Supabase) в `candidate-migrations.txt` не вносится (как `20270307–20270310`).
+  Откаты (`migration/rollback/20270314_…`, `20270315_…`) убирают политики, триггеры и функции, таблицы с данными сохраняют; повторное
+  применение работает. Файлы: `supabase/migrations/` и `migration/yandex/` (+ `.check.sql`), проверки для прода —
+  `migration/backup/checks/20270314_tender_docs_section.sql`, `…/20270315_tender_work_rates.sql`. Пара тел функций сторожится в
+  `tests/supply/migrations.test.mjs`.
+- **Тесты**: `tests/supply/work-rates-db.test.mjs` (обе базы на слепке: расчёт, журнал, права, комментарий и документ, каскад, проверка,
+  откат), `tests/tender/tender-docs-section-db.test.mjs`, `work_doc` — `tests/osp-api/server.test.mjs`. Настоящий `migrate.sh` на копии прода
+  (`tests/db/yandex-migrations.test.mjs`, правила прав под одну учётку) идёт только при проверенной копии в `migration/dumps`.

@@ -903,6 +903,27 @@
       "authenticated": [
         "select"
       ]
+    },
+    "tender_work_rates": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
+    },
+    "tender_work_rate_log": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "tender_work_position_notes": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
     }
   },
   "rpc": {
