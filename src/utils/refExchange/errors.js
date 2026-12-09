@@ -6,25 +6,37 @@
 //   22023 «ref_exchange_limit: …» — строк больше предела;
 //   P0002 — загрузка не найдена, 55000 — состояние не позволяет (уже отменена, к загрузке уже привязан файл);
 //   57014 — база не уложилась в срок;
-//   42883 / PGRST202 / 42P01 / PGRST205 — функции или таблицы нет: прежний портал, миграции не применены.
+//   42883 / PGRST202 / 42P01 / PGRST205 — функции или таблицы обмена нет: прежний портал, миграции не применены (только если в сообщении
+//   названа функция или таблица обмена: «нет другой функции» — не признак прежнего портала);
+//   PGRST000–PGRST003, OSP_* и ответ без кода (обрыв, 502/503/504 шлюза) — до базы не дошло или ответа нет: исход неизвестен.
 import { fileRowOfServerError } from './plan.js'
 
-// Функции или таблицы обмена нет в базе: прежний портал (Supabase) или миграция 20270316 ещё не применена.
+// Функции или таблицы обмена нет в базе: прежний портал (Supabase) или миграция 20270316 ещё не применена. Признак — код «нет функции /
+// таблицы» И название функции или таблицы обмена в сообщении: иначе это другая ошибка базы (её текст и показываем), а не «прежний портал».
 export const MISSING_CODES = ['42883', 'PGRST202', 'PGRST205', '42P01']
+const EXCHANGE_NAMES_RE = /ref_exchange_(apply|revert|attach_file|imports)/
 export function isMissingRefExchange(err) {
   if (!err) return false
-  if (MISSING_CODES.includes(String(err.code || ''))) return true
-  const msg = String(err.message || '')
-  return /ref_exchange/.test(msg) && /does not exist|schema cache|could not find/i.test(msg)
+  return MISSING_CODES.includes(String(err.code || '')) && EXCHANGE_NAMES_RE.test(String(err.message || err.details || ''))
 }
 
-// Ответа базы нет: обрыв связи, отмена запроса, страница ошибки шлюза (у ответа базы всегда есть код ошибки).
+// Исход операции неизвестен: ответа нет (обрыв, отмена запроса, страница ошибки шлюза без кода) или он пришёл не от функции — шлюз не
+// дошёл до базы либо оборвал ожидание (PGRST000 — «Сервис данных недоступен», 125 с; PGRST001–003 — соединение, кэш схемы, пул; OSP_* —
+// шлюз: права недоступны, запись остановлена, лимит запросов). Запись могла выполниться — повтор безопасен только с тем же operation_id.
 const NETWORK_RE = /failed to fetch|networkerror|network error|load failed|network request failed|aborted|timed? ?out|gateway|bad gateway|service unavailable/i
+const UNKNOWN_CODE_RE = /^(PGRST00[0-3]|OSP_.+)$/
 export function isNetworkFailure(err, status = null) {
-  if (!err || String(err.code || '')) return false
+  if (!err) return false
+  const code = String(err.code || '')
+  if (code) return UNKNOWN_CODE_RE.test(code)
   if (status === 0 || (Number(status) >= 500 && Number(status) < 600)) return true
   return NETWORK_RE.test(String(err.message || err.details || ''))
 }
+
+// Окончательные ответы функции записи: она отказала и ничего не записала — номер попытки (operation_id) больше не нужен. Всё прочее
+// (обрыв, 5xx шлюза, незнакомая ошибка) — исход неизвестен: номер попытки сохраняется для повтора.
+export const DEFINITE_APPLY_KINDS = ['row', 'stale', 'limit', 'forbidden', 'legacy', 'invalid', 'timeout']
+export const isDefiniteApplyFailure = (kind) => DEFINITE_APPLY_KINDS.includes(kind)
 
 const messageOf = (err) => String(err?.message || err?.details || err || '')
 // Причина без служебного префикса «ref_exchange…: »
@@ -79,7 +91,15 @@ export function explainServerError(err, { payload = null, action = 'apply', stat
     }[action] || 'Связь прервалась — повторите действие.'
     return { kind: 'network', text, fileRow: null }
   }
-  const label = { apply: 'Загрузка не записана', revert: 'Загрузка не отменена', attach: 'Файл книги не привязан к загрузке' }[action] || 'Запрос не выполнен'
+  // Незнакомый отказ записи: исход неизвестен (kind остаётся other, номер попытки сохраняется — isDefiniteApplyFailure), повтор безопасен.
+  if (action === 'apply') {
+    return {
+      kind: 'other',
+      text: `Загрузка не подтверждена сервером${msg ? `: ${msg}` : ''}. Нажмите «Проверить журнал и повторить»: повтор не создаст вторую загрузку.`,
+      fileRow: null,
+    }
+  }
+  const label = { revert: 'Загрузка не отменена', attach: 'Файл книги не привязан к загрузке' }[action] || 'Запрос не выполнен'
   return { kind: 'other', text: msg ? `${label}: ${msg}` : label, fileRow: null }
 }
 

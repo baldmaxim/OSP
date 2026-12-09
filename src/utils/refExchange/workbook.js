@@ -119,7 +119,9 @@ export function buildReportBook(XLSX, plan) {
   return wb
 }
 
-export const bookToBytes = (XLSX, wb) => new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
+// Байты книги xlsx. compression: true — без неё библиотека кладёт листы в архив несжатыми, и книга на 25 000 строк выходит в разы больше
+// (скачивание, файл в журнале, отправка в хранилище).
+export const bookToBytes = (XLSX, wb) => new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true }))
 
 // Имена файлов для скачивания.
 const safeName = (s) => String(s ?? '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim()

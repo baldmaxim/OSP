@@ -93,6 +93,15 @@ describe('«Обмен справочников» в администриров�
   }
   const saveButton = (page) => dialog(page).getByRole('button', { name: 'Записать', exact: true })
   const summaryOf = (page) => dialog(page).locator('[data-testid="rx-summary"]').innerText()
+  // План догоняет флажки и выбор отложенно (useDeferredValue): итог и «Записать» обновляются чуть позже самого щелчка — ждём их.
+  const waitSummary = async (page, expected) => {
+    await page.waitForFunction((t) => document.querySelector('[data-testid="rx-summary"]')?.textContent === t, expected)
+    assert.equal(await summaryOf(page), expected)
+  }
+  const waitSave = (page, enabled) => page.waitForFunction((on) => {
+    const b = [...document.querySelectorAll('.rx-dialog-foot button')].find((x) => x.textContent.trim() === 'Записать')
+    return !!b && b.disabled === !on
+  }, enabled)
 
   // Страница не шире экрана, внутри окна и блоков прокрутки нет горизонтального переполнения.
   const overflow = (page) => page.evaluate(() => {
@@ -247,7 +256,7 @@ describe('«Обмен справочников» в администриров�
         await map.getByRole('searchbox').fill('Бета')
         await map.getByRole('combobox').selectOption({ label: 'ООО «Бета-Монтаж» (ИНН 5002000002)' })
         await page.waitForFunction(() => !document.querySelector('[data-testid="rx-blockers"]'))
-        assert.equal(await saveButton(page).isEnabled(), true)
+        await waitSave(page, true)
         await saveButton(page).click()
         await dialog(page).locator('[data-testid="rx-done"]').waitFor()
         assert.match(await dialog(page).locator('[data-testid="rx-done"]').innerText(), /добавлено 2, изменено 1, без изменений 0/)
@@ -356,10 +365,10 @@ describe('«Обмен справочников» в администриров�
         assert.equal(await saveButton(page).isDisabled(), true)
         await rowOf(page, 3).getByLabel('не загружать').check()
         await rowOf(page, 4).getByLabel('не добавлять').check()
-        assert.equal(await summaryOf(page), 'новых 1 · изменится 0 · без изменений 0 · ошибок 0 · похожих 1 · исключено 2')
+        await waitSummary(page, 'новых 1 · изменится 0 · без изменений 0 · ошибок 0 · похожих 1 · исключено 2')
         assert.equal(await rowOf(page, 3).getAttribute('data-status'), 'excluded')
         assert.equal(await rowOf(page, 4).getAttribute('data-status'), 'excluded')
-        assert.equal(await saveButton(page).isEnabled(), true)
+        await waitSave(page, true)
         await saveButton(page).click()
         await dialog(page).locator('[data-testid="rx-done"]').waitFor()
         const [call] = (await calls(page)).apply
@@ -415,8 +424,18 @@ describe('«Обмен справочников» в администриров�
         await err.waitFor()
         assert.match(await err.innerText(), /Связь прервалась — неизвестно, записалась ли загрузка/)
         assert.equal(await dialog(page).locator('[data-testid="rx-done"]').count(), 0)
-        const retry = err.getByRole('button', { name: 'Проверить журнал и повторить' })
-        await retry.click()
+        // Запись прошла, а ответ потерялся: после перечитывания журнала окно показывает загрузку и спрашивает, повторять ли.
+        await err.getByRole('button', { name: 'Проверить журнал и повторить' }).click()
+        const hit = dialog(page).locator('[data-testid="rx-journal-hit"]')
+        await hit.waitFor()
+        assert.match(await hit.innerText(), /В журнале уже есть загрузка этого файла: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}, Петрова Анна Сергеевна — добавлено 1 · изменено 0 · без изменений 0/)
+        assert.equal(await dialog(page).locator('[data-testid="rx-done"]').count(), 0, 'без ответа пользователя повтор не уходит')
+        assert.equal((await calls(page)).apply.length, 1)
+        await hit.getByRole('button', { name: 'Не повторять' }).click()
+        await hit.waitFor({ state: 'detached' })
+        await err.getByRole('button', { name: 'Проверить журнал и повторить' }).click()
+        await hit.waitFor()
+        await hit.getByRole('button', { name: 'Повторить запись' }).click()
         await dialog(page).locator('[data-testid="rx-done"]').waitFor()
         const { apply } = await calls(page)
         assert.equal(apply.length, 2)
@@ -494,7 +513,7 @@ describe('«Обмен справочников» в администриров�
         assert.equal(await saveButton(page).isDisabled(), true)
         await map.getByRole('searchbox').fill('Отделоч')
         await map.getByRole('combobox').selectOption({ label: 'Отделочные работы' })
-        assert.equal(await saveButton(page).isEnabled(), true)
+        await waitSave(page, true)
         await saveButton(page).click()
         await dialog(page).locator('[data-testid="rx-done"]').waitFor()
         const [call] = (await calls(page)).apply
@@ -698,6 +717,218 @@ describe('«Обмен справочников» в администриров�
     })
   })
 
+  describe('исправления по судейству этапа 3', () => {
+    const closeButton = (page) => dialog(page).locator('.rx-dialog-foot').getByRole('button', { name: 'Закрыть', exact: true })
+    const inside = (page) => page.evaluate(() => !!document.activeElement?.closest('.rx-dialog'))
+
+    it('503 PGRST000 и незнакомая ошибка записи — исход неизвестен: номер попытки сохраняется, повтор идёт с тем же operation_id', async () => {
+      const { page, errors, close } = await open()
+      try {
+        await upload(page, 'kp_rates', book('kp_rates', [KP_NEW]))
+        await page.evaluate(() => { window.__rxApplyError = { code: 'PGRST000', details: null, hint: null, message: 'Сервис данных временно недоступен, повторите запрос' } })
+        await saveButton(page).click()
+        const err = dialog(page).locator('[data-testid="rx-save-error"]')
+        await err.waitFor()
+        assert.match(await err.innerText(), /Связь прервалась — неизвестно, записалась ли загрузка/)
+        // Повтор: журнал не показывает такой загрузки — запись уходит сразу; ответ снова неокончательный.
+        await page.evaluate(() => { window.__rxApplyError = { code: 'XX000', message: 'странная ошибка' } })
+        await err.getByRole('button', { name: 'Проверить журнал и повторить' }).click()
+        await page.waitForFunction(() => /не подтверждена сервером/.test(document.querySelector('[data-testid="rx-save-error"]')?.textContent || ''))
+        assert.match(await err.innerText(), /Загрузка не подтверждена сервером: странная ошибка/)
+        await page.evaluate(() => { window.__rxApplyError = null })
+        await err.getByRole('button', { name: 'Проверить журнал и повторить' }).click()
+        await dialog(page).locator('[data-testid="rx-done"]').waitFor()
+        const ids = (await calls(page)).apply.map((c) => c.p_file.operation_id)
+        assert.equal(ids.length, 3)
+        assert.match(ids[0], UUID_RE)
+        assert.equal(new Set(ids).size, 1, 'три попытки — один operation_id')
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    })
+
+    it('файл, выбранный во время чтения другого, не подменяет его: принят первый, имя и книга для плана, журнала и хранилища — его', async () => {
+      const { page, errors, close } = await open()
+      try {
+        const a = book('kp_rates', [KP_NEW], { name: 'a.xlsx' })
+        const b = book('kp_rates', [KP_UNKNOWN, KP_UPDATE], { name: 'b.xlsx' })
+        await card(page, 'kp_rates').getByRole('button', { name: 'Загрузить…' }).click()
+        await dialog(page).waitFor()
+        // Два файла в одном такте (перетаскивание поверх чтения): второй игнорируется.
+        await page.evaluate(({ first, second }) => {
+          const file = (x) => new File([Uint8Array.from(atob(x.b64), (c) => c.charCodeAt(0))], x.name)
+          const drop = (x) => {
+            const dt = new DataTransfer()
+            dt.items.add(file(x))
+            document.querySelector('.rx-drop').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+          }
+          drop(first)
+          drop(second)
+        }, { first: { name: a.name, b64: a.buffer.toString('base64') }, second: { name: b.name, b64: b.buffer.toString('base64') } })
+        await dialog(page).locator('[data-testid="rx-summary"]').waitFor()
+        assert.equal(await dialog(page).locator('[data-testid="rx-file-name"]').innerText(), 'a.xlsx')
+        assert.equal(await summaryOf(page), 'новых 1 · изменится 0 · без изменений 0 · ошибок 0 · похожих 0 · исключено 0')
+        await saveButton(page).click()
+        await dialog(page).locator('[data-testid="rx-done"]').waitFor()
+        await dialog(page).getByText('Файл книги сохранён в журнале').waitFor()
+        const { apply, attach } = await calls(page)
+        assert.equal(apply[0].p_file.name, 'a.xlsx')
+        assert.equal(apply[0].p_file.rows_total, 1)
+        assert.equal(apply[0].p_rows.length, 1)
+        const doc = await page.evaluate((id) => window.__fakeDb.s3_documents.find((d) => d.id === id), attach[0].p_doc)
+        assert.equal(doc.file_name, 'a.xlsx', 'в хранилище ушла та же книга, что разобрана')
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    })
+
+    it('номер попытки переживает закрытие окна: после неизвестного исхода закрытие — с вопросом (кнопка, ×, Esc), повторное открытие с тем же файлом шлёт тот же operation_id', async () => {
+      const { page, errors, close } = await open()
+      try {
+        await upload(page, 'kp_rates', book('kp_rates', [KP_NEW]))
+        await page.evaluate(() => { window.__rxApplyError = { code: 'PGRST000', message: 'Сервис данных временно недоступен, повторите запрос' } })
+        await saveButton(page).click()
+        await dialog(page).locator('[data-testid="rx-save-error"]').waitFor()
+        const ask = dialog(page).locator('[data-testid="rx-close-ask"]')
+
+        await closeButton(page).click()
+        await ask.waitFor()
+        assert.match(await ask.innerText(), /Неизвестно, записалась ли загрузка — закрыть\?/)
+        await ask.getByRole('button', { name: 'Остаться' }).click()
+        await ask.waitFor({ state: 'detached' })
+        // Esc спрашивает так же, второй Esc — «Остаться».
+        await page.keyboard.press('Escape')
+        await ask.waitFor()
+        await page.keyboard.press('Escape')
+        await ask.waitFor({ state: 'detached' })
+        assert.equal(await dialog(page).count(), 1)
+        // «×» — тот же вопрос; подтверждение закрывает окно, фокус возвращается на «Загрузить…».
+        await dialog(page).getByRole('button', { name: 'Закрыть', exact: true }).first().click()
+        await ask.waitFor()
+        await ask.getByRole('button', { name: 'Закрыть окно' }).click()
+        await dialog(page).waitFor({ state: 'detached' })
+        await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Загрузить…' && document.activeElement.closest('.rx-card')?.dataset.kind === 'kp_rates')
+
+        await page.evaluate(() => { window.__rxApplyError = null })
+        await upload(page, 'kp_rates', book('kp_rates', [KP_NEW]))
+        await saveButton(page).click()
+        await dialog(page).locator('[data-testid="rx-done"]').waitFor()
+        const ids = (await calls(page)).apply.map((c) => c.p_file.operation_id)
+        assert.equal(ids.length, 2)
+        assert.equal(ids[1], ids[0], 'тот же файл и тот же план — тот же номер попытки')
+        // Другой план (другая цена) — новая попытка, а не чужой номер.
+        await dialog(page).getByRole('button', { name: 'Готово' }).click()
+        await page.evaluate(() => { window.__rxApplyError = { code: 'PGRST000', message: 'x' } })
+        await upload(page, 'kp_rates', book('kp_rates', [{ ...KP_NEW, price: 1300 }]))
+        await saveButton(page).click()
+        await dialog(page).locator('[data-testid="rx-save-error"]').waitFor()
+        assert.notEqual((await calls(page)).apply[2].p_file.operation_id, ids[0])
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    })
+
+    it('во время записи заблокированы флажки, сопоставление и поиск, выбор другого файла и закрытие', async () => {
+      const { page, errors, close } = await open()
+      try {
+        await upload(page, 'kp_rates', book('kp_rates', [KP_NEW, KP_UNKNOWN, KP_SIMILAR]))
+        const map = dialog(page).locator('.rx-map')
+        await map.getByRole('searchbox').fill('Бета')
+        await map.getByRole('combobox').selectOption({ label: 'ООО «Бета-Монтаж» (ИНН 5002000002)' })
+        await waitSave(page, true)
+        await page.evaluate(() => { window.__rxApplyDelay = 1500 })
+        await saveButton(page).click()
+        await dialog(page).getByRole('button', { name: 'Записываем…' }).waitFor()
+        const state = await page.evaluate(() => {
+          const controls = [...document.querySelectorAll('.rx-dialog input[type=checkbox], .rx-dialog select, .rx-dialog input[type=search]')]
+          return { total: controls.length, enabled: controls.filter((el) => !el.disabled).length }
+        })
+        assert.ok(state.total >= 4, `элементов предпросмотра: ${state.total}`)
+        assert.equal(state.enabled, 0, 'все элементы предпросмотра заблокированы')
+        assert.equal(await dialog(page).getByRole('button', { name: 'Выбрать другой файл' }).isDisabled(), true)
+        assert.equal(await closeButton(page).isDisabled(), true)
+        assert.equal(await dialog(page).getByRole('button', { name: 'Закрыть', exact: true }).first().isDisabled(), true)
+        await page.keyboard.press('Escape')
+        assert.equal(await dialog(page).count(), 1, 'Esc во время записи не закрывает окно')
+        await dialog(page).locator('[data-testid="rx-done"]').waitFor()
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    })
+
+    it('фокус: Tab и Shift+Tab ходят по кругу внутри окна; Esc в непустом поле поиска очищает поле, а не закрывает окно; Esc в предпросмотре — с вопросом; после закрытия фокус на «Загрузить…»', async () => {
+      const { page, errors, close } = await open()
+      try {
+        await upload(page, 'kp_rates', book('kp_rates', [KP_NEW, KP_UNKNOWN]))
+        assert.equal(await inside(page), true)
+        for (let i = 0; i < 30; i++) {
+          await page.keyboard.press('Tab')
+          assert.equal(await inside(page), true, `Tab ${i + 1}: фокус ушёл из окна`)
+        }
+        for (let i = 0; i < 12; i++) {
+          await page.keyboard.press('Shift+Tab')
+          assert.equal(await inside(page), true, `Shift+Tab ${i + 1}: фокус ушёл из окна`)
+        }
+        const search = dialog(page).getByRole('searchbox').first()
+        await search.fill('Бет')
+        await search.press('Escape')
+        assert.equal(await dialog(page).count(), 1, 'Esc в поле поиска окно не закрывает')
+        assert.equal(await dialog(page).locator('[data-testid="rx-close-ask"]').count(), 0)
+        assert.equal(await search.inputValue(), '', 'Esc очистил поле поиска')
+        // Поле пусто — Esc обычный: вопрос о закрытии предпросмотра.
+        await search.press('Escape')
+        const ask = dialog(page).locator('[data-testid="rx-close-ask"]')
+        await ask.waitFor()
+        assert.match(await ask.innerText(), /Выбор значений и отметки в этой загрузке не сохранятся/)
+        await ask.getByRole('button', { name: 'Закрыть окно' }).click()
+        await dialog(page).waitFor({ state: 'detached' })
+        await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Загрузить…' && document.activeElement.closest('.rx-card')?.dataset.kind === 'kp_rates')
+
+        // До выбора файла и после записи закрытие — без вопроса.
+        await card(page, 'objects').getByRole('button', { name: 'Загрузить…' }).click()
+        await dialog(page).waitFor()
+        await page.keyboard.press('Escape')
+        await dialog(page).waitFor({ state: 'detached' })
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    })
+
+    it('«прежний портал» — только если функция или таблица обмена названа в ответе: прочие 42883 / 42P01 — ошибка с текстом базы', async () => {
+      const { page, errors, close } = await open()
+      try {
+        await upload(page, 'kp_rates', book('kp_rates', [KP_NEW]))
+        await page.evaluate(() => { window.__rxApplyError = { code: '42883', message: 'function public.other_function(integer) does not exist' } })
+        await saveButton(page).click()
+        const err = dialog(page).locator('[data-testid="rx-save-error"]')
+        await err.waitFor()
+        assert.match(await err.innerText(), /function public\.other_function\(integer\) does not exist/)
+        assert.doesNotMatch(await err.innerText(), /только в новом портале/)
+        assert.equal(await page.locator('[data-testid="rx-legacy"]').count(), 0)
+        assert.equal(await card(page, 'kp_rates').getByRole('button', { name: 'Загрузить…' }).isDisabled(), false)
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+      const other = await open({ query: '&rxJournalError=1' })
+      try {
+        const alert = other.page.locator('.rx-journal .rx-error[role=alert]')
+        await alert.waitFor()
+        assert.match(await alert.innerText(), /Журнал не прочитан: relation "public\.audit_log" does not exist/)
+        assert.equal(await other.page.locator('[data-testid="rx-legacy"]').count(), 0)
+        assert.equal(await card(other.page, 'kp_rates').getByRole('button', { name: 'Загрузить…' }).isDisabled(), false)
+        assert.deepEqual(other.errors, [])
+      } finally {
+        await other.close()
+      }
+    })
+  })
+
   describe('телефон 390 px', () => {
     it('вкладка, журнал и окно загрузки не шире экрана, таблицы — карточками, без прокрутки вбок', async () => {
       const { page, errors, close } = await open({ viewport: PHONE })
@@ -722,6 +953,12 @@ describe('«Обмен справочников» в администриров�
         assert.ok(box.width <= PHONE.width && box.x >= 0, JSON.stringify(box))
         const foot = await dialog(page).locator('.rx-dialog-foot').boundingBox()
         assert.ok(foot.y + foot.height <= PHONE.height + 1, 'подвал окна в пределах экрана')
+        // Кнопки и «×» — не ниже 40 px (как в «Экспорт в Signal», UI_GUIDELINES).
+        const small = await page.evaluate(() => [...document.querySelectorAll('.rx-dialog .rx-btn, .rx-dialog .rx-close')]
+          .filter((el) => el.getBoundingClientRect().height < 39.5).map((el) => el.textContent.trim() || el.className))
+        assert.deepEqual(small, [])
+        const smallTab = await page.evaluate(() => [...document.querySelectorAll('.rx-tab .rx-btn')].filter((el) => el.getBoundingClientRect().height < 39.5).map((el) => el.textContent.trim()))
+        assert.deepEqual(smallTab, [])
         assert.deepEqual(errors, [])
       } finally {
         await close()

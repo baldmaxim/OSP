@@ -556,9 +556,19 @@ export function planRefImport(input) {
     summary,
     canApply,
     blockers,
-    payload: null,
   }
-  if (canApply) plan.payload = buildApplyPayload(plan, fileName)
+  // Готовый вызов ref_exchange_apply собирается при первом обращении (окно — при нажатии «Записать»): план пересчитывается при каждом
+  // флажке и выборе, а p_rows на 25 000 строк пересобирать на каждый пересчёт незачем. Нельзя записать — null.
+  let payload
+  Object.defineProperty(plan, 'payload', {
+    enumerable: true,
+    configurable: true,
+    get: () => {
+      if (!canApply) return null
+      if (payload === undefined) payload = buildApplyPayload(plan, fileName)
+      return payload
+    },
+  })
   return plan
 }
 

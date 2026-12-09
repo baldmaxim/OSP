@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { saveAs } from 'file-saver'
 import { applyImport, attachImportFile, loadRefContext } from '../../services/refExchange'
@@ -8,7 +8,10 @@ import { tenderText } from '../../utils/refExchange/refs'
 import { REF_SCHEMAS, REF_ROWS_MAX } from '../../utils/refExchange/schemas'
 import { bookToBytes, buildReportBook, reportFileName } from '../../utils/refExchange/workbook'
 import { groupInt } from '../../utils/refExchange/normalize'
-import { generateUUID } from '../../utils/uuid'
+import { createAttemptStore, fingerprintOf } from '../../utils/refExchange/attempts'
+import { isDefiniteApplyFailure } from '../../utils/refExchange/errors'
+import { findRecentImport, importSummary } from '../../utils/refExchange/journal'
+import { ruDateTime } from '../../utils/signalPathRow'
 import './RefExchangeTab.css'
 
 // «Обмен справочников» → «Загрузить…»: файл → разбор → итог → сопоставление ссылок → таблица строк со статусом и причиной →
@@ -25,13 +28,42 @@ const TITLE_KEY = { kp_rates: 'item_name', supply_rates: 'item_name', counterpar
 
 const lowRu = (s) => String(s ?? '').toLowerCase().replace(/ё/g, 'е')
 
-// Окно поверх страницы, в <body>: Escape закрывает (пока не идёт запрос), прокрутка страницы под ним — выключена.
-export function RxModal({ title, onClose, busy = false, wide = false, footer = null, children }) {
+const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+
+// Окно поверх страницы, в <body>: Escape закрывает (пока не идёт запрос; в непустом поле поиска Escape очищает поле — окно остаётся),
+// Tab ходит по кругу внутри окна, после закрытия фокус возвращается на кнопку, которой окно открыли; прокрутка страницы под ним выключена.
+export function RxModal({ title, onClose, busy = false, wide = false, footer = null, opener = null, children }) {
   const titleId = useId()
   const ref = useRef(null)
-  useEffect(() => { ref.current?.focus({ preventScroll: true }) }, [])
+  const openerRef = useRef(opener || (typeof document !== 'undefined' ? document.activeElement : null))
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape' && !busy) { e.stopPropagation(); onClose() } }
+    const node = ref.current
+    const back = openerRef.current
+    node?.focus({ preventScroll: true })
+    // Окно убрано из страницы (а не просто перемонтировано, как в StrictMode) — фокус возвращается на кнопку-открыватель.
+    return () => { setTimeout(() => { if (!node?.isConnected && back?.isConnected) back.focus() }, 0) }
+  }, [])
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        const t = e.target
+        if (t instanceof Element && t.matches('input[type=search]') && t.value !== '') return
+        if (busy) return
+        e.stopPropagation()
+        onClose()
+        return
+      }
+      if (e.key !== 'Tab' || !ref.current) return
+      const items = [...ref.current.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent !== null || el === document.activeElement)
+      if (!items.length) { e.preventDefault(); return }
+      const first = items[0]
+      const last = items[items.length - 1]
+      const active = document.activeElement
+      const inside = ref.current.contains(active)
+      if (!inside) { e.preventDefault(); first.focus() }
+      else if (e.shiftKey && (active === first || active === ref.current)) { e.preventDefault(); last.focus() }
+      else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus() }
+    }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
   }, [busy, onClose])
@@ -71,7 +103,7 @@ const choiceValue = (choice) => (!choice ? '' : choice.exclude ? 'exclude' : cho
 
 // Одно значение из файла: что это, сколько строк, выбор записи портала (подходящие + поиск по справочнику),
 // «оставить текстом» (цены СУ-10) и «не загружать все такие строки».
-function MapRow({ group, items, onChoose }) {
+function MapRow({ group, items, selected, locked, onChoose }) {
   const [query, setQuery] = useState('')
   const found = useMemo(() => {
     const q = lowRu(query).trim()
@@ -81,10 +113,10 @@ function MapRow({ group, items, onChoose }) {
   const candidateIds = new Set(group.candidates.map((c) => c.id))
   const extra = found.filter((it) => !candidateIds.has(it.id))
   // Выбранная запись, которой нет ни среди подходящих, ни в поиске, остаётся в списке (иначе select покажет пустое значение).
-  const chosenId = group.choice?.id
+  const chosenId = selected?.id
   const chosenItem = chosenId != null && !candidateIds.has(chosenId) && !extra.some((it) => it.id === chosenId)
     ? (items[group.type] || []).find((it) => it.id === chosenId) : null
-  const value = choiceValue(group.choice)
+  const value = choiceValue(selected)
   const onSelect = (e) => {
     const v = e.target.value
     if (!v) onChoose(group.key, null)
@@ -106,9 +138,9 @@ function MapRow({ group, items, onChoose }) {
       <div className="rx-map-pick">
         <input
           className="rx-input" type="search" value={query} onChange={(e) => setQuery(e.target.value)}
-          placeholder="Найти запись в портале (от 2 знаков)" aria-label={`Найти запись для «${group.text}»`}
+          placeholder="Найти запись в портале (от 2 знаков)" aria-label={`Найти запись для «${group.text}»`} disabled={locked}
         />
-        <select className="rx-select" value={value} onChange={onSelect} aria-label={`Запись портала для «${group.text}»`}>
+        <select className="rx-select" value={value} onChange={onSelect} disabled={locked} aria-label={`Запись портала для «${group.text}»`}>
           <option value="">— выберите —</option>
           {group.candidates.length > 0 && (
             <optgroup label="Подходящие">
@@ -179,29 +211,44 @@ function WarningBlock({ warning }) {
 }
 
 // Окно загрузки справочника. onImported({ import_id, added, updated, unchanged, fileSaved }) — после записи и сохранения файла книги;
-// onLegacy() — сервер ответил, что функций обмена нет (прежний портал); onCheckJournal() — обновить журнал (перед повтором после обрыва связи).
-// Запись — одной попыткой с operation_id (p_file.operation_id): после обрыва связи повтор идёт с тем же номером, пока план тот же, —
-// сервер на повтор отвечает прежним ответом и вторую загрузку не пишет.
-export default function RefExchangeImportDialog({ kind, onClose, onImported, onLegacy, onCheckJournal }) {
+// onLegacy() — сервер ответил, что функций обмена нет (прежний портал); onCheckJournal() — перечитать первую страницу журнала и вернуть её
+// строки (перед повтором записи после обрыва связи); attempts — хранилище номеров попыток записи (utils/refExchange/attempts.js) выше окна;
+// opener — кнопка, которой окно открыли (фокус вернётся на неё).
+// Запись — одной попыткой с operation_id (p_file.operation_id): после обрыва связи или любого неокончательного ответа повтор идёт с тем же
+// номером, пока план тот же (и после закрытия окна — номер лежит в attempts), — сервер на повтор отвечает прежним ответом и вторую
+// загрузку не пишет. Окончательный отказ функции (строка, stale, права…) номер сбрасывает.
+export default function RefExchangeImportDialog({ kind, attempts = null, opener = null, onClose, onImported, onLegacy, onCheckJournal }) {
   const schema = REF_SCHEMAS[kind]
   const [ctx, setCtx] = useState({ status: 'loading' })
   const [ctxToken, setCtxToken] = useState(0)
   const [phase, setPhase] = useState('pick') // pick | reading | review | saving | done
-  const [file, setFile] = useState(null)
-  const [parsed, setParsed] = useState(null)
+  // Файл хранится вместе с разобранной книгой: имя и книга для плана, журнала и хранилища берутся отсюда, а не из «последнего выбранного».
+  const [book, setBook] = useState(null) // { file, parsed }
   const [parseError, setParseError] = useState(null) // { text, items }
   const [mappings, setMappings] = useState({})
   const [excluded, setExcluded] = useState([])
   const [skipSimilar, setSkipSimilar] = useState([])
   const [filter, setFilter] = useState(null)
   const [shown, setShown] = useState(ROWS_STEP)
-  const [saveError, setSaveError] = useState(null) // { text, kind }
+  const [saveError, setSaveError] = useState(null) // { text, kind, fileRow }
   const [reportError, setReportError] = useState('')
   const [result, setResult] = useState(null)
   const [over, setOver] = useState(false)
+  const [closeAsk, setCloseAsk] = useState(null) // 'unknown' | 'preview'
+  const [checking, setChecking] = useState(false)
+  const [journalHit, setJournalHit] = useState(null)
   const fileInput = useRef(null)
-  const attempt = useRef({ key: '', id: '' })
-  const busy = phase === 'reading' || phase === 'saving' || (phase === 'done' && result?.fileState === 'pending')
+  const reading = useRef(false)
+  const readSeq = useRef(0)
+  const fallbackAttempts = useRef(null)
+  const attemptStore = attempts || (fallbackAttempts.current ||= createAttemptStore())
+  const parsed = book?.parsed || null
+  const fileName = book?.file.name || ''
+  const saving = phase === 'saving'
+  const busy = phase === 'reading' || saving || (phase === 'done' && result?.fileState === 'pending')
+
+  // Закрыли окно во время чтения — результат чтения отбрасывается.
+  useEffect(() => () => { readSeq.current += 1 }, [])
 
   // Данные для предпросмотра: текущие строки справочника и справочники ссылок (и число учёток для предупреждения о ЧС).
   useEffect(() => {
@@ -213,35 +260,46 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
     return () => { alive = false }
   }, [kind, ctxToken])
 
-  const fileName = file?.name || ''
+  // План пересчитывается при каждом флажке и выборе — на больших файлах это ощутимо: ввод и отметки отзываются сразу, план догоняет
+  // отложенно (useDeferredValue); пока он не догнал, «Записать» недоступна (запись шла бы по плану без последней отметки).
+  const choices = useMemo(() => ({ mappings, excluded, skipSimilar }), [mappings, excluded, skipSimilar])
+  const deferredChoices = useDeferredValue(choices)
+  const planPending = deferredChoices !== choices
   const plan = useMemo(() => {
     if (!parsed || ctx.status !== 'ready') return null
     return planRefImport({
-      kind, parsed, current: ctx.current, refs: ctx.refs, accountCounts: ctx.accountCounts, fileName,
-      choices: { mappings, excluded, skipSimilar },
+      kind, parsed, current: ctx.current, refs: ctx.refs, accountCounts: ctx.accountCounts, fileName, choices: deferredChoices,
     })
-  }, [kind, parsed, ctx, fileName, mappings, excluded, skipSimilar])
+  }, [kind, parsed, ctx, fileName, deferredChoices])
   const items = useMemo(() => (ctx.status === 'ready' ? refItems(ctx.refs) : {}), [ctx])
+  const canSave = !!plan?.canApply && !planPending && phase === 'review'
 
+  // Файл принимается, только пока другой не читается; чтения нумеруются: устаревший результат (закрыли окно, выбрали заново) отбрасывается.
   const readFile = useCallback(async (f) => {
-    if (!f) return
-    setFile(f)
+    if (!f || reading.current) return
+    reading.current = true
+    readSeq.current += 1
+    const seq = readSeq.current
     setParseError(null)
     setSaveError(null)
+    setJournalHit(null)
     if (f.size > PARSE_MAX_BYTES) {
+      reading.current = false
       setParseError({ text: 'Файл больше 30 МБ — разделите его.', items: [] })
       return
     }
     setPhase('reading')
     try {
       const XLSX = await import('xlsx')
-      const res = parseRefWorkbook(XLSX, new Uint8Array(await f.arrayBuffer()), f.name, kind)
+      const bytes = new Uint8Array(await f.arrayBuffer())
+      const res = parseRefWorkbook(XLSX, bytes, f.name, kind)
+      if (seq !== readSeq.current) return
       if (!res.ok) {
         setParseError({ text: res.error.message, items: (res.headerErrors || []).map((e) => `${e.message[0].toUpperCase()}${e.message.slice(1)}.`) })
         setPhase('pick')
         return
       }
-      setParsed(res)
+      setBook({ file: f, parsed: res })
       setMappings({})
       setExcluded([])
       setSkipSimilar([])
@@ -249,17 +307,23 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
       setShown(ROWS_STEP)
       setPhase('review')
     } catch (e) {
+      if (seq !== readSeq.current) return
       console.error('Обмен справочников: файл не прочитан', e)
       setParseError({ text: 'Файл не читается — это точно книга Excel (.xlsx) или CSV?', items: [] })
       setPhase('pick')
+    } finally {
+      if (seq === readSeq.current) reading.current = false
     }
   }, [kind])
 
   const resetFile = () => {
-    setParsed(null)
-    setFile(null)
+    readSeq.current += 1
+    reading.current = false
+    setBook(null)
     setParseError(null)
     setSaveError(null)
+    setJournalHit(null)
+    setCloseAsk(null)
     setPhase('pick')
     if (fileInput.current) fileInput.current.value = ''
   }
@@ -283,20 +347,28 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
     }
   }
 
+  // Исход записи неизвестен (обрыв связи, 5xx шлюза, незнакомый ответ): запись могла пройти. Номер попытки лежит в attempts.
+  const unknownOutcome = !!saveError && !isDefiniteApplyFailure(saveError.kind)
+
   const save = async () => {
-    if (!plan?.canApply || phase === 'saving') return
+    if (!canSave || !book) return
+    const { file } = book
     setSaveError(null)
+    setJournalHit(null)
+    setCloseAsk(null)
     setPhase('saving')
-    // Номер попытки привязан к содержимому запроса: тот же запрос — тот же номер, изменённый план — новая попытка.
-    const key = JSON.stringify(plan.payload.rpcArgs)
-    if (attempt.current.key !== key) attempt.current = { key, id: generateUUID() }
+    // p_rows собираются здесь, а не при каждом пересчёте плана. Номер попытки привязан к содержимому запроса (отпечаток): тот же запрос —
+    // тот же номер (и после закрытия окна), изменённый план — новая попытка.
+    const { payload } = plan
+    const key = fingerprintOf(payload.rpcArgs)
+    const operationId = attemptStore.idFor(key)
     let res
     try {
-      res = await applyImport(plan.payload, attempt.current.id)
-      attempt.current = { key: '', id: '' }
+      res = await applyImport(payload, operationId)
+      attemptStore.forget(key)
     } catch (e) {
-      // Ответ получен (отказ сервера) — попытка закончена; обрыв связи — исход неизвестен, номер остаётся для повтора.
-      if (e.kind !== 'network') attempt.current = { key: '', id: '' }
+      // Окончательный ответ функции — попытка закончена; всё прочее (обрыв, 5xx шлюза, незнакомая ошибка) — исход неизвестен, номер остаётся.
+      if (isDefiniteApplyFailure(e.kind)) attemptStore.forget(key)
       setPhase('review')
       setSaveError({ text: e.message || String(e), kind: e.kind || 'other', fileRow: e.fileRow ?? null })
       if (e.legacy) onLegacy?.()
@@ -312,6 +384,27 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
     onImported?.({ import_id: res.import_id, added: res.added, updated: res.updated, unchanged: res.unchanged, fileSaved: att.ok })
   }
 
+  // «Проверить журнал и повторить»: сначала перечитываем журнал; есть загрузка того же вида и с тем же именем файла за последние 15 минут —
+  // показываем её итоги и спрашиваем, повторять ли; нет — повторяем сразу (с тем же номером попытки).
+  const checkAndRetry = async () => {
+    setChecking(true)
+    let rows = []
+    try { rows = (await onCheckJournal?.()) || [] } catch { rows = [] }
+    setChecking(false)
+    const hit = findRecentImport(rows, { kind, fileName })
+    if (hit) setJournalHit(hit)
+    else save()
+  }
+
+  // Закрытие окна (кнопка, «×», Esc): после неизвестного исхода записи и на этапе предпросмотра — с вопросом.
+  const requestClose = () => {
+    if (busy) return
+    if (closeAsk) { setCloseAsk(null); return }
+    if (phase === 'review' && unknownOutcome) setCloseAsk('unknown')
+    else if (phase === 'review' && plan) setCloseAsk('preview')
+    else onClose()
+  }
+
   const activeFilter = filter ?? (plan?.summary.error ? 'error' : 'all')
   const filtered = useMemo(() => {
     const rows = plan?.rows || []
@@ -325,7 +418,19 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
     return key === 'all' ? s.total : key === 'similar' ? s.similar : s[key]
   }
 
-  const footer = (
+  const footer = closeAsk ? (
+    <div className="rx-confirm" role="alert" data-testid="rx-close-ask">
+      <p className="rx-confirm-text">
+        {closeAsk === 'unknown'
+          ? 'Неизвестно, записалась ли загрузка — закрыть? Загрузка могла записаться: проверьте журнал. Если снова откроете окно с тем же файлом и тем же выбором, повтор уйдёт с тем же номером попытки.'
+          : 'Закрыть окно? Выбор значений и отметки в этой загрузке не сохранятся.'}
+      </p>
+      <div className="rx-foot-group">
+        <button type="button" className="rx-btn" autoFocus onClick={() => setCloseAsk(null)}>Остаться</button>
+        <button type="button" className="rx-btn rx-btn-primary" onClick={onClose}>Закрыть окно</button>
+      </div>
+    </div>
+  ) : (
     <>
       <div className="rx-foot-group">
         {phase === 'review' && (
@@ -337,13 +442,13 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
           <button type="button" className="rx-btn rx-btn-primary" onClick={onClose} disabled={busy}>Готово</button>
         ) : (
           <>
-            <button type="button" className="rx-btn" onClick={onClose} disabled={busy}>Закрыть</button>
+            <button type="button" className="rx-btn" onClick={requestClose} disabled={busy}>Закрыть</button>
             {phase !== 'pick' && phase !== 'reading' && (
               <button
-                type="button" className="rx-btn rx-btn-primary" onClick={save} disabled={!plan?.canApply || phase === 'saving'}
+                type="button" className="rx-btn rx-btn-primary" onClick={save} disabled={!canSave}
                 title={plan && !plan.canApply ? `Записать нельзя: ${plan.blockers.join('; ')}` : undefined}
               >
-                {phase === 'saving' ? 'Записываем…' : 'Записать'}
+                {saving ? 'Записываем…' : 'Записать'}
               </button>
             )}
           </>
@@ -353,7 +458,7 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
   )
 
   return (
-    <RxModal title={`Загрузка: ${schema.title}`} onClose={onClose} busy={busy} wide footer={footer}>
+    <RxModal title={`Загрузка: ${schema.title}`} onClose={requestClose} busy={busy} wide footer={footer} opener={opener}>
       {ctx.status === 'error' && (
         <div className="rx-error" role="alert">
           {ctx.error}{' '}
@@ -391,13 +496,13 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
         </div>
       )}
 
-      {(phase === 'review' || phase === 'saving') && parsed && (
+      {(phase === 'review' || saving) && parsed && (
         <>
           <div className="rx-file-line">
-            <span>Файл: <span className="rx-file-name">{fileName}</span></span>
+            <span>Файл: <span className="rx-file-name" data-testid="rx-file-name">{fileName}</span></span>
             <span>лист «{parsed.sheetName}»</span>
             <span>строк: {groupInt(parsed.total)}</span>
-            <button type="button" className="rx-btn" onClick={resetFile} disabled={phase === 'saving'}>Выбрать другой файл</button>
+            <button type="button" className="rx-btn" onClick={resetFile} disabled={saving}>Выбрать другой файл</button>
           </div>
 
           {ctx.status === 'loading' && <p className="rx-muted" role="status">Читаем справочники портала…</p>}
@@ -415,7 +520,7 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
                   <h4>Сопоставить значения из файла ({plan.unmatched.filter((g) => g.open).length} из {plan.unmatched.length} ждут выбора)</h4>
                   <p className="rx-hint">Выбор записи портала применяется ко всем строкам файла с этим значением.</p>
                   <ul className="rx-maps">
-                    {plan.unmatched.map((g) => <MapRow key={g.key} group={g} items={items} onChoose={choose} />)}
+                    {plan.unmatched.map((g) => <MapRow key={g.key} group={g} items={items} selected={mappings[g.key] || null} locked={saving} onChoose={choose} />)}
                   </ul>
                 </section>
               )}
@@ -452,13 +557,13 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
                           <td data-label="Действие">
                             {r.canExclude && (
                               <label className="rx-check">
-                                <input type="checkbox" checked={excluded.includes(r.rowNo)} onChange={() => toggle(setExcluded)(r.rowNo)} />
+                                <input type="checkbox" checked={excluded.includes(r.rowNo)} disabled={saving} onChange={() => toggle(setExcluded)(r.rowNo)} />
                                 <span>не загружать</span>
                               </label>
                             )}
                             {r.canSkipSimilar && (
                               <label className="rx-check">
-                                <input type="checkbox" checked={skipSimilar.includes(r.rowNo)} onChange={() => toggle(setSkipSimilar)(r.rowNo)} />
+                                <input type="checkbox" checked={skipSimilar.includes(r.rowNo)} disabled={saving} onChange={() => toggle(setSkipSimilar)(r.rowNo)} />
                                 <span>не добавлять</span>
                               </label>
                             )}
@@ -485,14 +590,11 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
           {saveError && (
             <div className="rx-error" role="alert" data-testid="rx-save-error">
               {saveError.text}
-              {saveError.kind === 'network' && (
+              {unknownOutcome && (
                 <>
                   {' '}
-                  <button
-                    type="button" className="rx-link" disabled={phase === 'saving'}
-                    onClick={async () => { await onCheckJournal?.(); save() }}
-                  >
-                    Проверить журнал и повторить
+                  <button type="button" className="rx-link" disabled={saving || checking || !!journalHit} onClick={checkAndRetry}>
+                    {checking ? 'Читаем журнал…' : 'Проверить журнал и повторить'}
                   </button>
                 </>
               )}
@@ -502,6 +604,19 @@ export default function RefExchangeImportDialog({ kind, onClose, onImported, onL
                   <button type="button" className="rx-link" onClick={() => { setSaveError(null); setCtxToken((t) => t + 1) }}>Проверить файл заново</button>
                 </>
               )}
+            </div>
+          )}
+          {journalHit && (
+            <div className="rx-warn" role="alert" data-testid="rx-journal-hit">
+              <p style={{ margin: 0 }}>
+                В журнале уже есть загрузка этого файла: {ruDateTime(journalHit.created_at)}{journalHit.created_by_name ? `, ${journalHit.created_by_name}` : ''} —
+                {' '}{importSummary(journalHit)}{journalHit.status === 'reverted' ? ' (отменена)' : ''}. Возможно, это и есть та запись, исход которой неизвестен.
+                Повторить запись? Повтор уйдёт с тем же номером попытки: если загрузка уже записана, сервер вернёт её же, вторая не появится.
+              </p>
+              <div className="rx-foot-group" style={{ marginTop: '0.5rem' }}>
+                <button type="button" className="rx-btn rx-btn-primary" onClick={save} disabled={!canSave}>Повторить запись</button>
+                <button type="button" className="rx-btn" onClick={() => setJournalHit(null)}>Не повторять</button>
+              </div>
             </div>
           )}
         </>

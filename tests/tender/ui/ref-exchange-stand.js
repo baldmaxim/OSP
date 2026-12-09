@@ -5,9 +5,10 @@
 //   refExchange=1     — новый портал: журнал из трёх загрузок (записана с файлом, записана без файла, отменена);
 //   rxJournal=N       — ещё N старых загрузок в журнале (постраничное чтение, «Показать ещё»);
 //   rxLegacy=1        — прежний портал: журнала и функций нет (42P01 / PGRST202), выгрузка и шаблон работают;
+//   rxJournalError=1  — журнал не читается по другой причине (нет какой-то другой таблицы, 42P01): это не «прежний портал»;
 // Переопределения (задаёт тест перед действием): window.__rxApplyError — ответ записи ошибкой ({ code, message });
 // window.__rxApplyLostAnswer = true — следующая запись выполнится, а ответ потеряется (обрыв связи; повтор с тем же operation_id вернёт прежний ответ);
-// window.__rxAttachError — привязка файла отвечает ошибкой; window.__rxRevertResult — ответ отмены (например, { ok: false, conflicts });
+// window.__rxApplyDelay — запись отвечает через N мс (окно в это время заблокировано); window.__rxAttachError — привязка файла отвечает ошибкой; window.__rxRevertResult — ответ отмены (например, { ok: false, conflicts });
 // window.__rxRevertError — отмена отвечает ошибкой; window.__rxCalls = { apply, revert, attach } — что ушло на сервер.
 import {
   BOOK_KEY, COUNTERPARTIES, DOC, IMP, KP_RATES, OBJECTS, SUPPLY_ROWS, TENDERS, WORK_TYPES,
@@ -57,6 +58,10 @@ if (params.get('refExchange') === '1') {
   const clone = (v) => JSON.parse(JSON.stringify(v))
   const done = new Map() // operation_id → ответ записи
 
+  if (params.get('rxJournalError') === '1') {
+    window.__fakeErrors = { ...(window.__fakeErrors || {}), ref_exchange_imports: { code: '42P01', message: 'relation "public.audit_log" does not exist' } }
+  }
+
   if (legacy) {
     window.__fakeErrors = { ...(window.__fakeErrors || {}), ref_exchange_imports: { code: '42P01', message: 'relation "public.ref_exchange_imports" does not exist' } }
     window.__fakeRpc = {
@@ -70,6 +75,7 @@ if (params.get('refExchange') === '1') {
       ...(window.__fakeRpc || {}),
       ref_exchange_apply: async (args) => {
         window.__rxCalls.apply.push(clone(args))
+        if (window.__rxApplyDelay) await new Promise((r) => setTimeout(r, window.__rxApplyDelay))
         if (window.__rxApplyError) return { data: null, error: window.__rxApplyError }
         // Повтор с тем же operation_id — прежний ответ, вторая загрузка не пишется (как у сервера).
         const op = args.p_file?.operation_id

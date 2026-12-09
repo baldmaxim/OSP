@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  conflictLines, explainServerError, isMissingRefExchange, isNetworkFailure,
+  conflictLines, explainServerError, isDefiniteApplyFailure, isMissingRefExchange, isNetworkFailure,
 } from '../../src/utils/refExchange/errors.js'
 
 // Запрос, у которого строки Excel — 5, 7 и 9: сервер называет строку номером в p_rows (с 1).
@@ -28,15 +28,39 @@ describe('Обмен справочников: ответы сервера', () 
     assert.equal(limit.text, 'в файле 25001 строк — за один раз не больше 25000')
   })
 
-  it('прежний портал: нет функций или таблицы (42883, PGRST202, 42P01, PGRST205) — «только в новом портале»', () => {
-    for (const code of ['42883', 'PGRST202', '42P01', 'PGRST205']) {
-      assert.equal(isMissingRefExchange({ code, message: 'x' }), true, code)
-      assert.equal(explainServerError({ code, message: 'x' }).kind, 'legacy', code)
+  it('прежний портал: нет функций или таблицы обмена (42883, PGRST202, 42P01, PGRST205 и название в сообщении) — «только в новом портале»', () => {
+    const messages = {
+      42883: 'function public.ref_exchange_apply(jsonb, text, jsonb) does not exist',
+      PGRST202: 'Could not find the function public.ref_exchange_revert(p_import) in the schema cache',
+      '42P01': 'relation "public.ref_exchange_imports" does not exist',
+      PGRST205: "Could not find the table 'public.ref_exchange_imports' in the schema cache",
     }
-    assert.equal(isMissingRefExchange({ code: '', message: 'Could not find the function public.ref_exchange_apply in the schema cache' }), true)
+    for (const [code, message] of Object.entries(messages)) {
+      assert.equal(isMissingRefExchange({ code, message }), true, code)
+      assert.equal(explainServerError({ code, message }).kind, 'legacy', code)
+    }
+    assert.equal(isMissingRefExchange({ code: 'PGRST202', message: 'Could not find the function public.ref_exchange_attach_file in the schema cache' }), true)
     assert.equal(isMissingRefExchange({ code: '22023', message: 'ref_exchange_row: 1: …' }), false)
     assert.equal(isMissingRefExchange(null), false)
-    assert.match(explainServerError({ code: '42883', message: 'x' }).text, /только в новом портале/)
+    assert.match(explainServerError({ code: '42883', message: messages[42883] }).text, /только в новом портале/)
+  })
+
+  it('ложный «прежний портал» исключён: код «нет функции или таблицы» без названия обмена — другая ошибка, с текстом базы', () => {
+    for (const [code, message] of [
+      ['42883', 'function public.other_function(integer) does not exist'],
+      ['42P01', 'relation "public.audit_log" does not exist'],
+      ['PGRST202', 'Could not find the function public.something_else in the schema cache'],
+      ['PGRST205', "Could not find the table 'public.s3_documents' in the schema cache"],
+      ['42883', 'x'],
+    ]) {
+      assert.equal(isMissingRefExchange({ code, message }), false, `${code}: ${message}`)
+      const r = explainServerError({ code, message }, { action: 'apply' })
+      assert.notEqual(r.kind, 'legacy')
+      assert.ok(r.text.includes(message), `текст базы виден: ${r.text}`)
+    }
+    // Одно название без кода — тоже не признак (ответ мог быть любым).
+    assert.equal(isMissingRefExchange({ code: '', message: 'Could not find the function public.ref_exchange_apply in the schema cache' }), false)
+    assert.equal(isMissingRefExchange({ code: '', message: 'ref_exchange_imports does not exist' }), false)
   })
 
   it('обрыв связи и ошибки шлюза без ответа базы — «неизвестно, записалась ли загрузка», с повтором по operation_id', () => {
@@ -59,12 +83,51 @@ describe('Обмен справочников: ответы сервера', () 
     assert.equal(isNetworkFailure({ message: 'permission denied', code: '42501' }, 403), false)
   })
 
+  it('шлюз не дошёл до базы или оборвал ожидание (503 PGRST000, PGRST001–003, OSP_*) — исход неизвестен, как обрыв связи', () => {
+    const gateway = { code: 'PGRST000', details: null, hint: null, message: 'Сервис данных временно недоступен, повторите запрос' }
+    assert.equal(isNetworkFailure(gateway, 503), true)
+    assert.equal(isNetworkFailure(gateway), true)
+    for (const code of ['PGRST001', 'PGRST002', 'PGRST003', 'OSP_RIGHTS_UNAVAILABLE', 'OSP_GATEWAY_OFF', 'OSP_READONLY', 'OSP_RATE_LIMIT']) {
+      assert.equal(isNetworkFailure({ code, message: 'x' }, 503), true, code)
+    }
+    const r = explainServerError(gateway, { action: 'apply', status: 503 })
+    assert.equal(r.kind, 'network')
+    assert.match(r.text, /неизвестно, записалась ли загрузка/)
+    assert.equal(isDefiniteApplyFailure(r.kind), false, 'номер попытки сохраняется')
+    // Прочие коды PostgREST (запрос неверен, нет права, не найдено) — ответ, а не обрыв.
+    for (const code of ['PGRST100', 'PGRST301', 'PGRST116', '42501']) assert.equal(isNetworkFailure({ code, message: 'x' }, 400), false, code)
+  })
+
+  it('номер попытки (operation_id) сбрасывается только после окончательного ответа функции; незнакомая ошибка записи — «не подтверждена», номер сохраняется', () => {
+    const final = {
+      row: { code: '22023', message: 'ref_exchange_row: 1: «Цена»: не заполнено' },
+      stale: { code: '40001', message: 'ref_exchange_stale: x: запись изменена после проверки' },
+      limit: { code: '22023', message: 'ref_exchange_limit: много' },
+      forbidden: { code: '42501', message: 'x' },
+      legacy: { code: '42883', message: 'function public.ref_exchange_apply() does not exist' },
+      invalid: { code: '22023', message: 'ref_exchange: неизвестный справочник' },
+      timeout: { code: '57014', message: 'canceling statement due to statement timeout' },
+    }
+    for (const [kind, err] of Object.entries(final)) {
+      const r = explainServerError(err, { action: 'apply', payload })
+      assert.equal(r.kind, kind)
+      assert.equal(isDefiniteApplyFailure(r.kind), true, kind)
+    }
+    for (const err of [{ message: 'Failed to fetch', code: '' }, { code: 'PGRST000', message: 'x' }, { code: 'XX000', message: 'что-то странное' }, { code: '23505', message: 'duplicate key' }]) {
+      const r = explainServerError(err, { action: 'apply', status: 0 })
+      assert.equal(isDefiniteApplyFailure(r.kind), false, JSON.stringify(err))
+    }
+    const odd = explainServerError({ code: 'XX000', message: 'что-то странное' }, { action: 'apply' })
+    assert.equal(odd.kind, 'other')
+    assert.match(odd.text, /Загрузка не подтверждена сервером: что-то странное/)
+    assert.match(odd.text, /Проверить журнал и повторить/)
+  })
+
   it('отмена: загрузка уже отменена и не найдена — по-русски; прочее — с названием действия', () => {
     assert.equal(explainServerError({ code: '55000', message: 'ref_exchange: загрузка уже отменена' }, { action: 'revert' }).text, 'Загрузка уже отменена — обновите журнал.')
     assert.equal(explainServerError({ code: 'P0002', message: 'ref_exchange: загрузка не найдена' }, { action: 'revert' }).text, 'Загрузка не найдена — обновите журнал.')
     assert.equal(explainServerError({ code: '55000', message: 'ref_exchange: к загрузке уже привязан файл' }, { action: 'attach' }).text, 'Сервер отклонил запрос: к загрузке уже привязан файл')
     assert.equal(explainServerError({ code: 'XX000', message: 'что-то странное' }, { action: 'revert' }).text, 'Загрузка не отменена: что-то странное')
-    assert.equal(explainServerError({ code: 'XX000', message: 'что-то странное' }, { action: 'apply' }).text, 'Загрузка не записана: что-то странное')
   })
 
   it('конфликты отмены: код записи и причина; пустая причина — «причина не названа»', () => {

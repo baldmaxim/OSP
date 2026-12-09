@@ -563,6 +563,23 @@ describe('План загрузки: итог и p_rows', () => {
     assert.deepEqual(Object.keys(ok.rows[4].expect), schemaOf('kp_rates').tracked)
   })
 
+  it('p_rows собираются при первом обращении к payload (окно — при нажатии «Записать»), а не при каждом пересчёте плана; результат запоминается', () => {
+    const p = plan('kp_rates', [kp(KP_NEW)])
+    const desc = Object.getOwnPropertyDescriptor(p, 'payload')
+    assert.equal(typeof desc.get, 'function', 'payload — ленивое свойство: пересчёт плана p_rows не строит')
+    assert.equal(desc.enumerable, true)
+    const first = p.payload
+    assert.equal(p.payload, first, 'второй вызов отдаёт тот же объект')
+    assert.deepEqual(first.rpcArgs.p_rows, [{ op: 'insert', values: first.rows[0].values }])
+    assert.deepEqual(buildApplyPayload(p, 'файл.xlsx'), first)
+    // Нельзя записать — null, строить нечего.
+    const blocked = plan('kp_rates', [kp({ ...KP_NEW, price: 0 })])
+    assert.equal(blocked.canApply, false)
+    assert.equal(blocked.payload, null)
+    // Новый план (другой выбор) — новый payload.
+    assert.notEqual(plan('kp_rates', [kp(KP_NEW)]).payload, first)
+  })
+
   it('«без изменений» в p_rows не входят, а их число — в p_file.unchanged (дополнение контракта)', () => {
     const p = plan('kp_rates', [kp(KP_SAME), kp(KP_NEW)])
     assert.equal(p.summary.same, 1)

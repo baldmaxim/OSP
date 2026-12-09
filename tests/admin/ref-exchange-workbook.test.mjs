@@ -22,6 +22,22 @@ const roundTrip = (kind, current = CURRENT_BY_KIND[kind], refs = REFS) => {
 }
 const sheetRows = (wb, name) => XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '' })
 
+describe('Книги обмена: размер файла', () => {
+  it('bookToBytes сжимает архив (compression): книга на много строк заметно меньше несжатой и читается как прежде', () => {
+    const row = (i) => ({ ...CURRENT_BY_KIND.kp_rates[0], id: uid(5000 + i), item_name: `Труба стальная электросварная прямошовная ${i % 7}`, note: 'Цена с доставкой на объект, без разгрузки' })
+    const current = Array.from({ length: 3000 }, (_, i) => row(i))
+    const wb = buildExportBook(XLSX, 'kp_rates', current, REFS)
+    const packed = bookToBytes(XLSX, wb)
+    const plain = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
+    assert.ok(packed.length < plain.length / 3, `сжатая ${packed.length} Б, несжатая ${plain.length} Б`)
+    const parsed = parseRefWorkbook(XLSX, packed, 'выгрузка.xlsx', 'kp_rates', { today: TODAY })
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.total, 3000)
+    // Шаблон и отчёт идут тем же путём.
+    assert.ok(bookToBytes(XLSX, buildTemplateBook(XLSX, 'objects')).length > 0)
+  })
+})
+
 describe('Книги обмена: выгрузка', () => {
   it('два листа — данные и «Правила»; заголовки — столбцы справочника, первый — «Код записи»', () => {
     for (const kind of REF_KINDS) {

@@ -113,6 +113,10 @@
 .rx-reason { overflow-wrap: anywhere; }
 .rx-reason.is-bad { color: #b91c1c; }
 
+/* Вопрос при закрытии окна загрузки (в подвале окна) */
+.rx-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; width: 100%; }
+.rx-confirm-text { margin: 0; flex: 1 1 18rem; min-width: 0; font-size: 0.8125rem; line-height: 1.45; color: var(--text-primary); }
+
 /* Итог записи и отмена */
 .rx-conflicts { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.25rem; max-height: 16rem; overflow: auto; border: 1px solid var(--border-color); border-radius: 8px; padding: 0.375rem 0.625rem; background: var(--bg-primary); }
 .rx-conflicts li { font-size: 0.8125rem; overflow-wrap: anywhere; }
@@ -145,6 +149,8 @@
   .rx-dialog-foot { padding: 0.625rem 0.75rem; }
   .rx-map { grid-template-columns: minmax(0, 1fr); }
   .rx-input, .rx-select, .rx-check { font-size: 1rem; }
+  .rx-btn, .rx-close { min-height: 40px; }
+  .rx-close { min-width: 40px; }
   .rx-dialog-foot .rx-btn, .rx-foot-group { flex: 1 1 auto; }
   .rx-dialog-foot .rx-btn { white-space: normal; }
 }

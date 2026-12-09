@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { saveAs } from 'file-saver'
 import { downloadS3File } from '../FileDownload'
 import {
   JOURNAL_PAGE, isMissingRefExchange, loadImportDocument, loadImports, loadRefContext, loadRefCounts, revertImport,
 } from '../../services/refExchange'
+import { createAttemptStore } from '../../utils/refExchange/attempts'
 import { conflictLines } from '../../utils/refExchange/errors'
+import { importSummary } from '../../utils/refExchange/journal'
 import { buildGptPrompt } from '../../utils/refExchange/prompt'
 import { REF_KINDS, REF_SCHEMAS, rulesText } from '../../utils/refExchange/schemas'
 import {
@@ -43,12 +45,13 @@ const REVERT_WARNINGS = {
   ],
 }
 
-const importSummary = (r) => [
-  `добавлено ${r.added}`, `изменено ${r.updated}`, `без изменений ${r.unchanged}`, ...(r.excluded ? [`исключено ${r.excluded}`] : []),
-].join(' · ')
+// Номера попыток записи живут выше окна загрузки: sessionStorage браузера, нет доступа — память вкладки.
+const sessionStore = () => {
+  try { return window.sessionStorage } catch { return null }
+}
 
 // Окно подтверждения отмены загрузки: постоянные предупреждения по виду, затем отмена; ответ с конфликтами — перечнем.
-function RevertDialog({ row, onClose, onReverted, onLegacy }) {
+function RevertDialog({ row, opener, onClose, onReverted, onLegacy }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflicts, setConflicts] = useState(null)
@@ -82,7 +85,7 @@ function RevertDialog({ row, onClose, onReverted, onLegacy }) {
     </>
   )
   return (
-    <RxModal title="Отменить загрузку?" onClose={onClose} busy={busy} footer={footer}>
+    <RxModal title="Отменить загрузку?" onClose={onClose} busy={busy} footer={footer} opener={opener}>
       <p className="rx-note" style={{ color: 'var(--text-primary)' }}>
         «{row.file_name}» — {title}, {ruDateTime(row.created_at)}{row.created_by_name ? `, ${row.created_by_name}` : ''}: {importSummary(row)}.
       </p>
@@ -147,7 +150,7 @@ function RefCard({ kind, count, legacy, busyWhat, onExport, onTemplate, onUpload
         <button type="button" className="rx-btn" onClick={onExport} disabled={!!busyWhat}>{busyWhat === 'export' ? 'Готовим…' : 'Выгрузить'}</button>
         <button type="button" className="rx-btn" onClick={onTemplate} disabled={!!busyWhat}>Шаблон</button>
         <button
-          type="button" className="rx-btn rx-btn-primary" onClick={onUpload} disabled={legacy || !!busyWhat}
+          type="button" className="rx-btn rx-btn-primary" onClick={(e) => onUpload(e.currentTarget)} disabled={legacy || !!busyWhat}
           title={legacy ? 'Загрузка доступна только в новом портале' : undefined}
         >
           Загрузить…
@@ -171,6 +174,8 @@ export default function RefExchangeTab({ notify }) {
   const [exportError, setExportError] = useState('')
   const [importKind, setImportKind] = useState(null)
   const [revertRow, setRevertRow] = useState(null)
+  const [opener, setOpener] = useState(null) // кнопка, которой открыли окно: на неё вернётся фокус
+  const attempts = useMemo(() => createAttemptStore({ storage: sessionStore() }), [])
   const [moreBusy, setMoreBusy] = useState(false)
   const [downloading, setDownloading] = useState(null)
   const alive = useRef(true)
@@ -179,18 +184,21 @@ export default function RefExchangeTab({ notify }) {
   const markLegacy = useCallback(() => setLegacy(true), [])
 
   // Журнал: первая страница (после записи и отмены — заново).
+  // Возвращает строки первой страницы (окно загрузки по ним ищет недавнюю загрузку перед повтором записи); не прочиталось — [].
   const reloadJournal = useCallback(async () => {
     try {
       const page = await loadImports(0)
       if (alive.current) setJournal({ status: 'ready', rows: page.rows, hasMore: page.hasMore, error: '' })
+      return page.rows
     } catch (e) {
-      if (!alive.current) return
+      if (!alive.current) return []
       if (e.legacy || isMissingRefExchange(e)) {
         setLegacy(true)
         setJournal({ status: 'legacy', rows: [], hasMore: false, error: '' })
       } else {
         setJournal({ status: 'error', rows: [], hasMore: false, error: e.message || String(e) })
       }
+      return []
     }
   }, [])
   const reloadCounts = useCallback(() => {
@@ -281,7 +289,7 @@ export default function RefExchangeTab({ notify }) {
         {REF_KINDS.map((kind) => (
           <RefCard
             key={kind} kind={kind} count={counts[kind]} legacy={legacy} busyWhat={busy?.kind === kind ? busy.what : (busy ? 'other' : '')}
-            onExport={() => exportBook(kind, 'export')} onTemplate={() => exportBook(kind, 'template')} onUpload={() => setImportKind(kind)}
+            onExport={() => exportBook(kind, 'export')} onTemplate={() => exportBook(kind, 'template')} onUpload={(el) => { setOpener(el); setImportKind(kind) }}
           />
         ))}
       </div>
@@ -334,7 +342,7 @@ export default function RefExchangeTab({ notify }) {
                     </td>
                     <td>
                       {r.status === 'applied' && (
-                        <button type="button" className="rx-btn" onClick={() => setRevertRow(r)}>Отменить</button>
+                        <button type="button" className="rx-btn" onClick={(e) => { setOpener(e.currentTarget); setRevertRow(r) }}>Отменить</button>
                       )}
                     </td>
                   </tr>
@@ -352,10 +360,11 @@ export default function RefExchangeTab({ notify }) {
 
       {importKind && (
         <RefExchangeImportDialog
-          kind={importKind} onClose={() => setImportKind(null)} onImported={onImported} onLegacy={markLegacy} onCheckJournal={reloadJournal}
+          kind={importKind} attempts={attempts} opener={opener} onClose={() => setImportKind(null)} onImported={onImported} onLegacy={markLegacy}
+          onCheckJournal={reloadJournal}
         />
       )}
-      {revertRow && <RevertDialog row={revertRow} onClose={() => setRevertRow(null)} onReverted={onReverted} onLegacy={markLegacy} />}
+      {revertRow && <RevertDialog row={revertRow} opener={opener} onClose={() => setRevertRow(null)} onReverted={onReverted} onLegacy={markLegacy} />}
     </div>
   )
 }
