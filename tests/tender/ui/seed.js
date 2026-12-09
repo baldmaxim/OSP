@@ -2123,6 +2123,7 @@ if (params.get('screen') === '1') {
 //                   нет объёма; строки материалов в расценку работ не попадают;
 //   worksPriced=1 — (с works=1) цены, комментарий, документ (ссылка и файл) и журнал уже есть; worksMissingDoc=1 — ещё и документ-файл,
 //                   которого нет в s3_documents;
+//   worksImport=1 — (с works=1) работа «Огрунтовка основания» (1000 м2) с ценой из импорта 12,345 (цена 12,35, сумма 12 345,00);
 // Чужая правка и одновременное создание проверяет work-pricing.test.mjs: строку меняют прямо в window.__fakeDb (+ __fakeTouch), как
 // коллега в другом окне, а триггер отвечает 40001.
 {
@@ -2198,6 +2199,7 @@ if (params.get('screen') === '1') {
     fdb.tender_work_rate_log.push({
       id: logSeq, tender_id: at.tender_id, rate_id: at.id, op, estimate_name: at.estimate_name, work_name: at.work_name, unit: at.unit,
       old_price: op === 'insert' ? null : old.work_price, new_price: op === 'delete' ? null : row.work_price,
+      old_price_exact: op === 'insert' ? null : old.work_price_exact, new_price_exact: op === 'delete' ? null : row.work_price_exact,
       old_total: op === 'insert' ? null : old.work_total, new_total: op === 'delete' ? null : row.work_total,
       old_input: op === 'insert' ? null : old.price_input, new_input: op === 'delete' ? null : row.price_input,
       input_value: op === 'delete' ? null : row.input_value, volume_at_input: op === 'delete' ? null : row.volume_at_input,
@@ -2266,6 +2268,15 @@ if (params.get('screen') === '1') {
     )
     // worksThree=1 — «монтаж откосов» есть и в третьем ВОР «ПТ» (строка из трёх ВОР: ВК, ОВ, ПТ).
     if (wparams.get('worksThree') === '1') fdb.tender_estimate_items.push(work('ПТ', 1, 'монтаж откосов', 'м2', 4))
+    // worksImport=1 — в ОВ работа «Огрунтовка основания» (1000 м2) с ценой из импорта 12,345 (цена 12,35, сумма 12 345,00).
+    if (wparams.get('worksImport') === '1') {
+      fdb.tender_estimate_items.push(work('ОВ', 9, 'Огрунтовка основания', 'м2', 1000))
+      fdb.tender_work_rates.push({
+        id: 'wr-imp', tender_id: 'tender-p', estimate_name: 'ОВ', work_name: 'Огрунтовка основания', unit: 'м2', ...keysOf({ work_name: 'Огрунтовка основания', unit: 'м2' }),
+        price_input: 'import', input_value: 12.345, volume_at_input: 1000, work_price: 12.35, work_price_exact: 12.345, work_total: 12345, row_version: 1, updated_by: 'user-2',
+        created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-01T09:00:00Z',
+      })
+    }
     // worksOddName=1 — в ОВ работа с «"», «,», скобками и «\\» в наименовании; у неё цена и журнал (в том числе прежней, удалённой строки).
     if (wparams.get('worksOddName') === '1') {
       const odd = 'Устройство гидроизоляции "Техноэласт" (2 слоя), \\ узел'

@@ -40,7 +40,7 @@ const PriceSheetConfigDialog = lazy(() => import('./PriceSheetConfigDialog'))
 //   tenderId, estimateItems — тендер и строки его вкладки «ВОР» (позиции — работы, isWorkItem);
 //   editable — можно править (право правки «Тендеров» и тендер не удалён); без права цены, комментарии и документы только читаются;
 //   tender — { public_tender_number, work_description } для имени файла выгрузки; active — подвкладка открыта: возврат на неё и возврат
-//   на вкладку браузера (дольше минуты) перечитывают цены и заметки — чужие правки видны без перезагрузки, ввод на странице не теряется.
+//   на вкладку браузера после перерыва дольше минуты перечитывают цены и заметки — чужие правки видны без перезагрузки, ввод на странице не теряется.
 // Панель монтируется при первом открытии подвкладки и остаётся смонтированной (скрытой): до первого открытия выборок цен нет, ввод не теряется.
 const SAVED_FLASH_MS = 1600
 const RETRY_DELAYS = [5000, 15000, 30000, 60000]
@@ -189,7 +189,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
       .catch(() => { for (const id of missing) docsAsked.current.delete(id) })
   }, [notes])
 
-  // Чужие правки: цены и заметки перечитываются при возврате на подвкладку и на вкладку браузера (если прошло больше минуты).
+  // Чужие правки: цены и заметки перечитываются при возврате на подвкладку и на вкладку браузера, если с прошлого чтения прошло больше минуты.
   // Снимок с сервера может быть старше записи, закончившейся, пока он шёл: на старте запоминается номер записи, и свои строки,
   // записанные после него, при слиянии остаются (mergeFreshRates / mergeFreshNotes). Строки в записи, ошибки и конфликты не трогаются.
   // Успешное чтение снимает и ошибку первой загрузки, и «таблиц нет» (миграцию успели применить).
@@ -217,7 +217,9 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
   }, [tenderId, setRates, setNotes])
   const wasActive = useRef(active)
   useEffect(() => {
-    if (active && !wasActive.current && !loading) reload()
+    // Возврат на подвкладку — как возврат на вкладку браузера: перечитываем, если с прошлого чтения прошло больше минуты (быстрые переходы
+    // между подвкладками выборок не делают); ошибка первой загрузки (lastReadRef = 0) перечитывается сразу.
+    if (active && !wasActive.current && !loading && Date.now() - lastReadRef.current > REREAD_AFTER_MS) reload()
     wasActive.current = active
   }, [active, loading, reload])
   useEffect(() => {
@@ -1090,10 +1092,12 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
             setHistoryFor(null)
             const t = h.row.targets.find((x) => x.estimateName === v.estimateName)
             if (!t) { setNotice({ kind: 'warn', text: `В этой строке нет ВОР «${v.estimateName}» — вернуть цену некуда.` }); return }
+            // Способ ввода записи сохраняется: сумма — суммой, импорт — импортом (база считает его как цену), прочее — ценой; значение — то, что
+            // вводили (точная цена, без округления до копеек: импорт 12,345 возвращается как 12,345, а не 12,35).
             const sum = Number(v.inputValue ?? v.total)
             const asTotal = v.input === 'total' && sum > 0 && t.volume > 0
             const value = asTotal ? sum : Number(v.input === 'total' ? v.price : (v.inputValue ?? v.price))
-            runSave(targetKey(t), { estimateName: t.estimateName, position: t, mode: asTotal ? 'total' : 'unit', value })
+            runSave(targetKey(t), { estimateName: t.estimateName, position: t, mode: asTotal ? 'total' : v.input === 'import' ? 'import' : 'unit', value })
           }}
         />
       )}

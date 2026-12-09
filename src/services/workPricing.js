@@ -26,7 +26,7 @@ import { normalizeLinkUrl } from './supplyPricing'
 export const WORK_RATE_COLUMNS = 'id, tender_id, estimate_name, work_name, unit, work_key, unit_key, price_input, input_value, volume_at_input, '
   + 'work_price, work_price_exact, work_total, row_version, updated_by, updated_at, created_at'
 export const WORK_NOTE_COLUMNS = 'id, tender_id, work_name, unit, work_key, unit_key, comment, url, s3_document_id, row_version, updated_by, updated_at, created_at'
-export const WORK_LOG_COLUMNS = 'id, op, estimate_name, work_name, unit, old_price, new_price, old_total, new_total, old_input, new_input, '
+export const WORK_LOG_COLUMNS = 'id, op, estimate_name, work_name, unit, old_price, new_price, old_price_exact, new_price_exact, old_total, new_total, old_input, new_input, '
   + 'input_value, volume_at_input, changed_by_name, changed_at'
 export const WORK_DOC_CATEGORY = 'work_doc'
 export const WORK_COMMENT_MAX = 2000 // ограничение в базе

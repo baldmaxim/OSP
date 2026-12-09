@@ -69,6 +69,12 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
   async function open(query = '', route = '/tenders/tender-p?tab=anl&sub=works', { width = 1280, height = 900, items = 30, ready = '[data-wp-table]', init = null, ctxOpts = {} } = {}) {
     const context = await browser.newContext({ locale: 'ru-RU', timezoneId: 'Europe/Moscow', viewport: { width, height }, acceptDownloads: true, ...ctxOpts })
     const page = await context.newPage()
+    // Часы страницы со сдвигом (window.__timeShift, мс): «прошло больше минуты» без ожидания; таймеры не затрагиваются.
+    await page.addInitScript(() => {
+      window.__timeShift = 0
+      const real = Date.now.bind(Date)
+      Date.now = () => real() + window.__timeShift
+    })
     if (init) await page.addInitScript(init)
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
@@ -93,6 +99,8 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
   const rowOf = (page, name, vor) => page.locator('[data-wp-table] tbody tr', { has: priceField(page, name, vor) })
   const tableRows = (page) => page.locator('[data-wp-table] tbody tr:not(.vt-spacer)')
   const filterButton = (page, label) => page.getByRole('button', { name: label, exact: true })
+  // Прошло больше минуты (порог перечитывания REREAD_AFTER_MS = 60 с).
+  const later = (page, ms = 61000) => page.evaluate((m) => { window.__timeShift += m }, ms)
   const subTab = (page, name) => page.getByRole('tab', { name: new RegExp(`^${name}`) })
   const book = async (page, button) => {
     const [download] = await Promise.all([page.waitForEvent('download'), button.click()])
@@ -106,7 +114,7 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
     return { name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })) }
   }
 
-  it('до первого открытия «Работ» выборок цен работ нет; счётчик подвкладки — по ВОР; после открытия — по одной на таблицу; возврат — перечитывание без пересоздания панели', async () => {
+  it('до первого открытия «Работ» выборок цен работ нет; счётчик подвкладки — по ВОР; после открытия — по одной на таблицу; быстрый возврат — без выборок, возврат после минуты — перечитывание без пересоздания панели', async () => {
     const { page, errors, close } = await open('', '/tenders/tender-p', { ready: '.tsc-head' })
     try {
       await settle(page)
@@ -124,15 +132,22 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       assert.equal((await selects(page, 'tender_work_position_notes')).length, 1)
       assert.equal((await selects(page, 'tender_work_rate_log')).length, 0, 'журнал — только окном истории')
       assert.deepEqual((await selects(page, 'tender_work_rates')).map((r) => r.range), [[0, 999]])
-      // Переход на другую подвкладку и обратно: панель остаётся (скрытой), цены не перечитываются.
+      // Быстрый переход на другую подвкладку и обратно (меньше минуты): панель остаётся (скрытой), выборок нет.
       await subTab(page, 'План затрат').click()
       assert.equal(await page.locator('[data-wp-table]').count(), 1, 'панель смонтирована')
       assert.equal(await page.locator('[data-wp-table]').isVisible(), false)
       await subTab(page, 'Работы').click()
       await page.locator('[data-wp-table]').waitFor({ state: 'visible' })
       await settle(page)
-      // Возврат на подвкладку перечитывает цены и заметки (чужие правки видны без перезагрузки): ещё по одной выборке на таблицу;
-      // панель при этом не пересоздаётся — «Загрузка…» нет, ввод цел.
+      assert.equal((await selects(page, 'tender_work_rates')).length, 1, 'быстрый возврат — без выборок')
+      assert.equal((await selects(page, 'tender_work_position_notes')).length, 1)
+      // Возврат после перерыва больше минуты перечитывает цены и заметки (чужие правки видны без перезагрузки): ещё по одной выборке
+      // на таблицу; панель при этом не пересоздаётся — «Загрузка…» нет, ввод цел.
+      await subTab(page, 'План затрат').click()
+      await later(page)
+      await subTab(page, 'Работы').click()
+      await page.waitForFunction(() => window.__supabaseStats.requests.filter((r) => r.table === 'tender_work_rates' && r.op === 'select').length === 2)
+      await settle(page)
       assert.equal((await selects(page, 'tender_work_rates')).length, 2)
       assert.equal((await selects(page, 'tender_work_position_notes')).length, 2)
       assert.equal(await page.getByText('Загрузка цен работ…').count(), 0)
@@ -988,13 +1003,10 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
     }
   })
 
-  it('чужие правки видны без перезагрузки: возврат на «Работы» и возврат на вкладку браузера (дольше минуты) перечитывают цены; ввод и ошибки в строках целы', async () => {
+  it('чужие правки видны без перезагрузки: возврат на «Работы» и на вкладку браузера после минуты перечитывает цены, быстрый возврат — нет; ввод и ошибки в строках целы', async () => {
     const { page, errors, close } = await open('worksPriced=1', '/tenders/tender-p?tab=anl&sub=works', {
       init: () => {
         window.__deny = true
-        window.__timeShift = 0
-        const real = Date.now.bind(Date)
-        Date.now = () => real() + window.__timeShift
         window.__fakeHold = ({ table, op }) => (window.__deny && table === 'tender_work_rates' && ['insert', 'update'].includes(op)
           ? { error: { code: '42501', message: 'new row violates row-level security policy' } } : {})
       },
@@ -1016,7 +1028,15 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       }, price)
       await colleague(1300)
       assert.equal(await value(INSULATION, 'ВОР «ОВ»'), '1190,48', 'пока страница не перечитала — прежняя')
+      // Быстрый возврат (меньше минуты) выборок не делает: прежняя цена остаётся.
       await subTab(page, 'План затрат').click()
+      await subTab(page, 'Работы').click()
+      await page.waitForTimeout(400)
+      assert.equal(await reads(), 1, 'быстрый возврат — без выборок')
+      assert.equal(await value(INSULATION, 'ВОР «ОВ»'), '1190,48')
+      // Вернулись после перерыва больше минуты — новая цена видна.
+      await subTab(page, 'План затрат').click()
+      await later(page)
       await subTab(page, 'Работы').click()
       await page.waitForFunction((l) => document.querySelector(`[aria-label="${l}"]`).value.replace(/\s/g, '') === '1300,00', price(INSULATION, 'ВОР «ОВ»'))
       assert.equal(await reads(), 2)
@@ -1027,7 +1047,8 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
       await page.waitForTimeout(400)
       assert.equal(await reads(), 2, 'прошло меньше минуты')
-      await page.evaluate(() => { window.__timeShift = 61000; document.dispatchEvent(new Event('visibilitychange')) })
+      await later(page)
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
       await page.waitForFunction((l) => document.querySelector(`[aria-label="${l}"]`).value.replace(/\s/g, '') === '1400,00', price(INSULATION, 'ВОР «ОВ»'))
       assert.equal(await reads(), 3)
       assert.equal(await value(CABLE, 'ВОР «ВК»'), '777,00')
@@ -1261,13 +1282,7 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
   // ── Судейство (г), раунд 2 ────────────────────────────────────────────────────────────────────────
 
   it('комментарий коллеги, который страница успела перечитать, пока ячейка в фокусе, не затирается без конфликта версий: в базе оба текста', async () => {
-    const { page, errors, close } = await open('worksPriced=1', '/tenders/tender-p?tab=anl&sub=works', {
-      init: () => {
-        window.__timeShift = 0
-        const real = Date.now.bind(Date)
-        Date.now = () => real() + window.__timeShift
-      },
-    })
+    const { page, errors, close } = await open('worksPriced=1')
     try {
       await filterButton(page, 'Все (6)').waitFor()
       const field = page.getByLabel(`Комментарий: ${lab(INSULATION)} (ВОР «ОВ»)`, { exact: true })
@@ -1312,6 +1327,7 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       const value = (name, vor) => priceField(page, name, vor).inputValue().then((v) => Number(plain(v).replace(',', '.'))) // поле в фокусе показывает «1200» без «,00»
       await page.evaluate(() => { window.__holdReads = true })
       await subTab(page, 'План затрат').click()
+      await later(page)
       await subTab(page, 'Работы').click()
       await page.waitForFunction(() => window.__supabaseStats.requests.filter((r) => r.table === 'tender_work_rates' && r.op === 'select').length === 2)
       // Пока снимок в пути: меняю цену утепления, пишу новую цену кабеля (новая строка) и комментарий пусконаладке (новая заметка).
@@ -1568,6 +1584,7 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       // 2. Отказ (нет права), потом та же доля дописана вводом «По ВОРам»: сообщения нет и в «Собранных».
       await page.evaluate(() => { window.__fakeDb.tender_work_rates.splice(0); window.__fakeTouch('tender_work_rates') })
       await subTab(page, 'План затрат').click()
+      await later(page)
       await subTab(page, 'Работы').click()
       await page.waitForFunction((l) => document.querySelector(`[aria-label="${l}"]`).value === '', price(SLOPE, TWO))
       await deny('ВК', '42501')
@@ -1583,6 +1600,7 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       // 3. «Повторить» дописывает долю: сообщения нет (то же правило — любая успешная запись доли, в том числе импорт и «Вернуть» из журнала).
       await page.evaluate(() => { window.__fakeDb.tender_work_rates.splice(0); window.__fakeTouch('tender_work_rates') })
       await subTab(page, 'План затрат').click()
+      await later(page)
       await subTab(page, 'Работы').click()
       await page.waitForFunction((l) => document.querySelector(`[aria-label="${l}"]`).value === '', price(SLOPE, TWO))
       await deny('ВК', '42501')
@@ -1692,6 +1710,33 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       await partial.getByRole('button', { name: 'Вернуть записанные' }).click()
       await page.waitForFunction(() => window.__fakeDb.tender_work_rates.length === 0)
       await partial.waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  // ── Перекрёстное судейство ────────────────────────────────────────────────────────────────────────
+
+  it('«Вернуть» удалённую цену возвращает точное значение и способ ввода: импорт 12,345 при объёме 1000 — цена 12,35, сумма 12 345,00', async () => {
+    const { page, errors, close } = await open('worksImport=1')
+    try {
+      await filterButton(page, 'Все (7)').waitFor()
+      const NAME = 'Огрунтовка основания, м2'
+      assert.equal(await sumField(page, NAME, 'ВОР «ОВ»').inputValue().then(plain), '12345,00')
+      // Цену удалили: в журнале запись об удалении с точной ценой (old_price_exact 12,345) и способом «импорт».
+      await enter(priceField(page, NAME, 'ВОР «ОВ»'), '')
+      await page.waitForFunction(() => !window.__fakeDb.tender_work_rates.some((r) => r.id === 'wr-imp'))
+      const del = (await rows(page, 'tender_work_rate_log')).at(-1)
+      assert.deepEqual([del.op, del.old_price, del.old_price_exact, del.old_total, del.old_input], ['delete', 12.35, 12.345, 12345, 'import'])
+      const dialog = page.getByRole('dialog', { name: 'История цены' })
+      await rowOf(page, NAME, 'ВОР «ОВ»').getByRole('button', { name: `История цены: ${NAME}` }).click()
+      await dialog.getByText(/Цена удалена \(была 12,35 ₽ за ед\.\)/).waitFor()
+      await dialog.getByRole('button', { name: /^Вернуть цену 12,35 ₽$/ }).first().click()
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.some((r) => r.work_name === 'Огрунтовка основания'))
+      const back = (await rates(page)).find((r) => r.work_name === 'Огрунтовка основания')
+      assert.deepEqual([back.price_input, back.input_value, back.work_price, back.work_total], ['import', 12.345, 12.35, 12345], 'без округления до копеек: сумма 12 345,00, а не 12 350,00')
+      await page.waitForFunction((l) => document.querySelector(`[aria-label="${l}"]`).value.replace(/\s/g, '') === '12345,00', sum(NAME, 'ВОР «ОВ»'))
       assert.deepEqual(errors, [])
     } finally {
       await close()
