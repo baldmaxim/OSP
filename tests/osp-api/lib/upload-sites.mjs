@@ -27,6 +27,11 @@ export const UPLOAD_SITES = [
   { file: 'src/components/WarrantyActSignModal.jsx', calls: 1, owner: 'object', table: 'objects' },
   // Исходные файлы сметы КП / ПЗ во вкладке «Смета» (20270215; право kp_estimate — osp-api CATEGORY_RULES).
   { file: 'src/services/kpEstimate.js', calls: 1, owner: 'object', table: 'objects' },
+  // Вкладка «ГПР» карточки объекта (20270313; миграция migration/yandex/20270313_object_gpr.sql). Записи одного файла — в порядке вызовов
+  // в нём: документ карточки (ДГП, приложение, ДС — тот же путь, что у вкладки «Документы», правка «Объектов») и листы графика
+  // (категория gpr_sheet — особого правила нет, действует правило объекта); затем файл-основание договора подряда (право просмотра «Договоров»).
+  { file: 'src/services/gprEdit.js', calls: 2, owner: 'object', table: 'objects' },
+  { file: 'src/services/gprEdit.js', calls: 1, owner: 'contract', table: 'contracts' },
   { file: 'src/components/CounterpartyCardChip.jsx', calls: 1, owner: 'counterparty', table: 'counterparties' },
   { file: 'src/pages/DcRequestsPage.jsx', calls: 1, owner: 'dc_request', table: 'dc_requests' },
   // Файлы новой заявки на проверку ДП/ДС от того, у кого право только создавать (20270102), и новой заявки на заключение ДП
