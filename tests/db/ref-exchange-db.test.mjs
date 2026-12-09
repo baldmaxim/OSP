@@ -1303,6 +1303,43 @@ describe('Обмен справочников: миграция на слепк�
       assert.deepEqual(revert(P.admin, r.import_id), { ok: true, removed: 8, restored: 0, already_gone: 0 })
     })
 
+    it('ссылка без ключа (файл объекта, охват сотрудника) появилась между проверкой и удалением — отмена отказывает перечнем, ничего не удалено', () => {
+      seed.role('rx_late', { objects: 'edit' })
+      const r = apply(P.admin, 'objects', [ins(objValues({ name: 'Тест: ЖК поздний файл' })), ins(objValues({ name: 'Тест: ЖК поздний охват' })), ins(objValues({ name: 'Тест: ЖК без поздней ссылки' }))])
+      const [fileObj, scopeObj, clean] = journalOf(r.import_id).map((x) => x.row_id)
+      // Проверка отмены к этому моменту прошла; «чужой» сеанс успевает добавить ссылки в момент удаления: вставка — прямо из триггера удаления
+      // (в этой же транзакции, до повторного поиска). Триггер — только на время теста.
+      internal(`create function public.rx_test_late_ref() returns trigger language plpgsql as $f$
+        begin
+          if old.name = 'Тест: ЖК поздний файл' then
+            insert into public.s3_documents (owner_type, owner_id, s3_key, file_name, doc_category) values ('object', old.id, 'test/late-' || old.id, 'поздний.pdf', 'general');
+          elsif old.name = 'Тест: ЖК поздний охват' then
+            insert into public.user_roles (user_id, role, is_approved, object_ids) values (gen_random_uuid(), 'rx_late', true, array[old.id]);
+          end if;
+          return old;
+        end $f$;
+        create trigger rx_test_late_ref before delete on public.objects for each row execute function public.rx_test_late_ref()`)
+      try {
+        const w = world()
+        const res = revert(P.admin, r.import_id)
+        assert.equal(res.ok, false)
+        assert.equal(res.total, 2)
+        const byId = Object.fromEntries(res.conflicts.map((c) => [c.row_id, c.reason]))
+        assert.deepEqual(Object.keys(byId).sort(), [fileObj, scopeObj].sort(), 'чистый объект в перечень не попал')
+        assert.equal(byId[fileObj], 'используется: s3_documents 1 (появилось во время отмены)')
+        assert.equal(byId[scopeObj], 'используется: user_roles 1 (появилось во время отмены)')
+        assert.equal(world(), w, 'ничего не удалено (блок откатился вместе с поздними вставками)')
+        assert.equal(count('public.objects', `id = any (array[${[fileObj, scopeObj, clean].map(lit).join(',')}]::uuid[])`), 3)
+        assert.equal(count('public.s3_documents', `owner_type = 'object' and owner_id = ${lit(fileObj)}`), 0, 'поздняя вставка откатилась')
+        assert.equal(count('public.user_roles', `role = 'rx_late'`), 0, 'поздняя вставка охвата откатилась')
+        assert.equal(importOf(r.import_id).status, 'applied')
+      } finally {
+        internal(`drop trigger rx_test_late_ref on public.objects; drop function public.rx_test_late_ref()`)
+      }
+      // Без поздних ссылок (триггера нет) та же отмена проходит.
+      assert.deepEqual(revert(P.admin, r.import_id), { ok: true, removed: 3, restored: 0, already_gone: 0 })
+    })
+
     it('список конфликтов длиннее 1000 обрезан итоговой строкой; когда все записи уже удалены — «уже удалена», не конфликт', () => {
       const r = apply(P.admin, 'kp_rates', Array.from({ length: 1005 }, (_, i) => ins(kpValues({ item_name: `Массовая позиция ${i + 1}`, price: 10 }))), { name: 'массовая.xlsx' })
       internal(`update public.kp_manual_rates set price = 11 where item_name like 'Массовая позиция %'`)

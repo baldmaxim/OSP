@@ -733,6 +733,8 @@ DECLARE
   v_ins_ids text[];
   v_upd_ids text[];
   v_parts text[] := ARRAY[]::text[];
+  v_nokey text[] := ARRAY[]::text[];
+  v_late jsonb := '{}'::jsonb;
   v_hits jsonb := '{}'::jsonb;
   v_fk record;
   v_q text;
@@ -816,20 +818,21 @@ BEGIN
     END LOOP;
     -- Ссылки без внешнего ключа: охват сотрудника (массив объектов и прежний одиночный объект), узлы Signal, файлы владельца.
     IF v_imp.kind = 'objects' THEN
-      v_parts := v_parts || 'SELECT x::text AS rid, ''user_roles'' AS what, count(*) AS n FROM public.user_roles u, unnest(u.object_ids) AS x WHERE x = ANY ($1::uuid[]) GROUP BY 1'::text;
+      v_nokey := v_nokey || 'SELECT x::text AS rid, ''user_roles'' AS what, count(*) AS n FROM public.user_roles u, unnest(u.object_ids) AS x WHERE x = ANY ($1::uuid[]) GROUP BY 1'::text;
       IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.user_roles'::regclass AND attname = 'object_id' AND NOT attisdropped)
          AND NOT EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
                           WHERE c.contype = 'f' AND c.conrelid = 'public.user_roles'::regclass AND a.attname = 'object_id') THEN
-        v_parts := v_parts || 'SELECT u.object_id::text AS rid, ''user_roles'' AS what, count(*) AS n FROM public.user_roles u WHERE u.object_id = ANY ($1::uuid[]) GROUP BY 1'::text;
+        v_nokey := v_nokey || 'SELECT u.object_id::text AS rid, ''user_roles'' AS what, count(*) AS n FROM public.user_roles u WHERE u.object_id = ANY ($1::uuid[]) GROUP BY 1'::text;
       END IF;
       IF to_regclass('osp_private.signal_nodes') IS NOT NULL THEN
-        v_parts := v_parts || 'SELECT s.object_id::text AS rid, ''signal_nodes'' AS what, count(*) AS n FROM osp_private.signal_nodes s WHERE s.object_id = ANY ($1::uuid[]) GROUP BY 1'::text;
+        v_nokey := v_nokey || 'SELECT s.object_id::text AS rid, ''signal_nodes'' AS what, count(*) AS n FROM osp_private.signal_nodes s WHERE s.object_id = ANY ($1::uuid[]) GROUP BY 1'::text;
       END IF;
     END IF;
     v_ref := CASE v_imp.kind WHEN 'objects' THEN 'object' WHEN 'counterparties' THEN 'counterparty' WHEN 'kp_rates' THEN 'general' END;
     IF v_ref IS NOT NULL THEN
-      v_parts := v_parts || format('SELECT s.owner_id::text AS rid, ''s3_documents'' AS what, count(*) AS n FROM public.s3_documents s WHERE s.owner_type = %L AND s.owner_id = ANY ($1::uuid[]) GROUP BY 1', v_ref);
+      v_nokey := v_nokey || format('SELECT s.owner_id::text AS rid, ''s3_documents'' AS what, count(*) AS n FROM public.s3_documents s WHERE s.owner_type = %L AND s.owner_id = ANY ($1::uuid[]) GROUP BY 1', v_ref);
     END IF;
+    v_parts := v_parts || v_nokey;
     IF cardinality(v_parts) > 0 THEN
       -- Без вложенных циклов (на этот запрос): при устаревшей статистике (запись «одна строка») планировщик выбрал бы просмотр
       -- таблицы-ссылки на каждую из 25 000 записей.
@@ -913,6 +916,16 @@ BEGIN
       EXECUTE format('DELETE FROM %s WHERE %I = $1::%s', v_tbl, v_keycol, v_keytype) USING v_row.row_id;
       v_removed := v_removed + 1;
     END LOOP;
+    -- Ссылки без внешнего ключа проверены до изменений; файл или охват сотрудника могли появиться за время отмены (база их не держит).
+    -- После удалений поиск повторяется — только по этой части и по кодам добавленных записей; нашлись — своё исключение, блок
+    -- откатывается целиком, ответ тот же: перечень записей без изменений.
+    IF cardinality(v_nokey) > 0 AND cardinality(v_ins_ids) > 0 THEN
+      EXECUTE 'SELECT coalesce(jsonb_object_agg(g.rid, g.list), ''{}''::jsonb) FROM (SELECT u.rid, string_agg(u.what || '' '' || u.n, ''; '' ORDER BY u.what) AS list FROM ('
+              || array_to_string(v_nokey, ' UNION ALL ') || ') u GROUP BY u.rid) g' INTO v_late USING v_ins_ids;
+      IF v_late <> '{}'::jsonb THEN
+        RAISE EXCEPTION 'ref_exchange: на добавленные записи появились ссылки во время отмены' USING ERRCODE = 'RX409';
+      END IF;
+    END IF;
     -- Изменённые возвращаются в обратном порядке строк файла: цепочку правок (строка заняла ключ, который освободила предыдущая)
     -- откатывать надо с конца.
     FOR v_row IN EXECUTE format(v_sel, v_tbl, v_keycol, v_keytype, 'DESC') USING p_import LOOP
@@ -936,7 +949,13 @@ BEGIN
       END IF;
       v_restored := v_restored + 1;
     END LOOP;
-  EXCEPTION WHEN foreign_key_violation OR unique_violation THEN
+  EXCEPTION WHEN foreign_key_violation OR unique_violation OR SQLSTATE 'RX409' THEN
+    IF SQLSTATE = 'RX409' THEN
+      SELECT count(*) INTO v_nconf FROM jsonb_object_keys(v_late);
+      RETURN jsonb_build_object('ok', false, 'total', v_nconf, 'conflicts', (
+        SELECT coalesce(jsonb_agg(jsonb_build_object('row_id', e.key, 'reason', 'используется: ' || e.value || ' (появилось во время отмены)') ORDER BY e.key), '[]'::jsonb)
+          FROM (SELECT l.key, l.value FROM jsonb_each_text(v_late) l ORDER BY l.key LIMIT 1000) e));
+    END IF;
     GET STACKED DIAGNOSTICS v_cname = CONSTRAINT_NAME, v_detail = PG_EXCEPTION_DETAIL;
     RETURN jsonb_build_object('ok', false, 'total', 1, 'conflicts', jsonb_build_array(jsonb_build_object('row_id', v_cur_id, 'reason',
       CASE WHEN v_cname = 'org_links_counterparty_fkey'
