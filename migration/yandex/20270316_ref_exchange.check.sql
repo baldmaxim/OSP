@@ -35,13 +35,13 @@ checks(n, ok, what) as (
   union all
   select 4, (select count(*) from fns join pg_proc p on p.oid = to_regprocedure('public.' || fns.name || '(' || fns.args || ')')
              where p.prosecdef and p.proconfig @> array['application_name=osp:internal'] and p.proconfig::text like '%search_path=public, pg_temp%') = 3
-            and (select count(*) from pg_proc p where p.oid in (to_regprocedure('public.ref_exchange_apply(text, jsonb, jsonb)'),
-                   to_regprocedure('public.ref_exchange_revert(uuid)')) and p.proconfig @> array['statement_timeout=120s']) = 2,
-         'три служебные функции: с отметкой пропуска, фиксированным search_path; запись и отмена — с пределом времени'
+            and not exists (select 1 from pg_proc p where p.oid in (to_regprocedure('public.ref_exchange_apply(text, jsonb, jsonb)'),
+                   to_regprocedure('public.ref_exchange_revert(uuid)')) and coalesce(p.proconfig::text, '') like '%statement_timeout%'),
+         'три служебные функции: с отметкой пропуска и фиксированным search_path; предела времени у них нет (вызов шлюза — 30 с, функция его не продлевает)'
   union all
   select 5, (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
              where n.nspname = 'osp_private' and p.proname like 'rx\_%' and not p.prosecdef
-               and coalesce(p.proconfig::text, '') not like '%osp:internal%') = 11
+               and coalesce(p.proconfig::text, '') not like '%osp:internal%') = 12
             and (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                  where n.nspname = 'osp_private' and p.proname like 'rx\_%' and (p.prosecdef or coalesce(p.proconfig::text, '') like '%osp:internal%')) = 0,
          'помощники обмена — в закрытой схеме, без прав владельца и без отметки пропуска'
@@ -64,7 +64,9 @@ checks(n, ok, what) as (
                       and c.confrelid = to_regclass('public.ref_exchange_imports') and c.confdeltype = 'c')
             and exists (select 1 from pg_constraint c where c.conrelid = to_regclass('public.ref_exchange_imports') and c.contype = 'f'
                           and c.confrelid = to_regclass('public.s3_documents') and c.confdeltype = 'n')
-            and exists (select 1 from pg_constraint c where c.conrelid = to_regclass('public.ref_exchange_imports') and c.conname = 'ref_exchange_imports_reverted' and c.contype = 'c'),
-         'связи: строки загрузки — каскадом; файл книги — с обнулением ссылки; отмена — с временем и автором'
+            and exists (select 1 from pg_constraint c where c.conrelid = to_regclass('public.ref_exchange_imports') and c.conname = 'ref_exchange_imports_reverted' and c.contype = 'c')
+            and exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'ref_exchange_imports_operation_idx'
+                        and indexdef like '%UNIQUE%(operation_id)%WHERE%operation_id IS NOT NULL%'),
+         'связи: строки загрузки — каскадом; файл книги — с обнулением ссылки; отмена — с временем и автором; ключ операции — уникальный'
 )
 select case when ok is true then 'OK' else 'FAIL' end || ' ' || what from checks order by n;

@@ -1028,6 +1028,23 @@ describe('osp-api: маршруты вместо Edge Functions', { skip }, () =
         assert.equal(done.json().document.uploaded_by, U.admin.id)
       })
 
+      it('прежний портал (таблицы ref_exchange_imports нет): загрузка и удаление файлов других общих владельцев — как раньше, без 500', async () => {
+        state.missingTables = ['ref_exchange_imports']
+        const GONE = 'e3000000-0000-4000-8000-0000000000ff' // владелец общего файла, которого уже нет ни в одной таблице
+        // Владелец не найден ни в одной таблице: 404, а не ошибка из-за отсутствующей таблицы.
+        const none = await fn('s3-presign', U.emp, { action: 'upload', ...fileBody({ owner_type: 'general', owner_id: GONE }) })
+        assert.equal(none.statusCode, 404, none.body)
+        assert.deepEqual(none.json(), { error: 'Владелец файла не найден' })
+        assert.equal((await fn('s3-presign', U.emp, { action: 'upload', ...fileBody({ owner_type: 'general', owner_id: PSDC_1 }) })).statusCode, 200)
+        // Файл общего владельца, которого уже нет: удаляет тот, у кого есть право по прежним владельцам (ownerExists не считает «владелец есть»).
+        const key = `general/${GONE}/old.pdf`
+        state.docs[key] = { row: { id: 'dgone', owner_type: 'general', owner_id: GONE, file_name: 'old.pdf' }, visibleTo: 'all' }
+        const del = await fn('s3-presign', U.emp, { action: 'delete', s3_key: key })
+        assert.equal(del.statusCode, 200, del.body)
+        assert.equal(state.docs[key], undefined)
+        state.missingTables = []
+      })
+
       it('другие владельцы общих файлов этой категории не требуют: ПСДЦ и расценка КП грузят как раньше', async () => {
         assert.equal((await fn('s3-presign', U.emp, { action: 'upload', ...fileBody({ owner_type: 'general', owner_id: PSDC_1 }) })).statusCode, 200)
         assert.equal((await fn('s3-presign', U.admin, { action: 'upload', ...fileBody({ owner_type: 'general', owner_id: KPM_1, category: 'kp_manual_rate' }) })).statusCode, 200)

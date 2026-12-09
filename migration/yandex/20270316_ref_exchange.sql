@@ -7,7 +7,8 @@
 --    снятые из самой строки: «было» — SELECT … FOR UPDATE до записи, «стало» — RETURNING после записи, то есть с учётом триггеров).
 --    Закрытая схема: шлюзу недоступна, правил для пользователей нет.
 --  • public.ref_exchange_apply(вид, файл, строки) — запись; файл — {name, rows_total, excluded, unchanged?}: unchanged — число строк
---    файла без изменений (в строки они не попадают). Администратор (42501 иначе), не больше 25 000 строк, каждая строка
+--    файла без изменений (в строки они не попадают); operation_id — необязательный ключ операции: повтор вызова с уже записанным
+--    ключом возвращает прежний ответ и ничего не пишет. Администратор (42501 иначе), не больше 25 000 строк, каждая строка
 --    проверяется заново (обязательность, длины, перечни, даты, точность чисел, ссылки). Обновляемая строка берётся FOR UPDATE и
 --    сверяется с expect — значениями, которые видел предпросмотр: запись изменили после проверки — 40001 «ref_exchange_stale».
 --    Ошибка строки — 22023 «ref_exchange_row: <номер>: <причина>»; любая ошибка откатывает файл целиком.
@@ -34,6 +35,7 @@
 --    страховкой по имени ограничения; ссылку регистрации подрядчика без ключа база из функции не видит — известное ограничение.
 --  • Данные портала не меняются. Повтор безопасен. Нужны 20270120 (охват, закрытая схема), 20270224 и 20270227 (реестр СУ-10).
 --    Проверка — 20270316_ref_exchange.check.sql, откат — migration/rollback/20270316_ref_exchange_rollback.sql.
+--  • Предел времени вызова — 30 с (pre_request роли authenticated), функции его не продлевают; см. п. 4.
 --    Версия PostgreSQL — 16 и новее (pg_input_is_valid); у Яндекса 17.
 
 -- ── 1. Журнал загрузок ───────────────────────────────────────────────────────────────────────────────
@@ -54,10 +56,15 @@ CREATE TABLE IF NOT EXISTS public.ref_exchange_imports (
   reverted_by uuid,
   reverted_by_name text,
   reverted_at timestamptz,
+  operation_id uuid,
   CONSTRAINT ref_exchange_imports_reverted CHECK ((status = 'reverted') = (reverted_at IS NOT NULL))
 );
+-- Ключ операции (p_file.operation_id): повтор того же вызова (потеряли ответ, нажали дважды) не записывает загрузку второй раз.
+CREATE UNIQUE INDEX IF NOT EXISTS ref_exchange_imports_operation_idx ON public.ref_exchange_imports (operation_id) WHERE operation_id IS NOT NULL;
 COMMENT ON TABLE public.ref_exchange_imports IS
   'Журнал загрузок «Обмена справочников» (Администрирование): одна строка — один записанный файл; строки загрузки — osp_private.ref_exchange_rows';
+COMMENT ON COLUMN public.ref_exchange_imports.operation_id IS
+  'Ключ операции от клиента (p_file.operation_id): повтор вызова с ним возвращает ответ первой записи';
 COMMENT ON COLUMN public.ref_exchange_imports.s3_document_id IS
   'Загруженная книга: s3_documents, owner_type general, owner_id — эта строка, doc_category ref_exchange (пусто — файл не сохранился)';
 CREATE INDEX IF NOT EXISTS ref_exchange_imports_created_idx ON public.ref_exchange_imports (created_at DESC, id);
@@ -185,6 +192,17 @@ SELECT CASE p_kind WHEN 'kp_rates' THEN 'public.kp_manual_rates' WHEN 'supply_ra
                    WHEN 'counterparties' THEN 'public.counterparties' WHEN 'objects' THEN 'public.objects' END,
        CASE p_kind WHEN 'supply_rates' THEN 'reg_id' ELSE 'id' END,
        CASE p_kind WHEN 'supply_rates' THEN 'text' ELSE 'uuid' END
+$$;
+
+-- Код записи в каноническом виде: uuid — строчными с дефисами (любая допустимая запись uuid — в скобках, без дефисов — приводится),
+-- reg_id СУ-10 — 32 знака строчными; неверный код — NULL.
+CREATE OR REPLACE FUNCTION osp_private.rx_key(p_keytype text, p_id text) RETURNS text
+  LANGUAGE sql IMMUTABLE
+  SET search_path = pg_catalog, pg_temp
+AS $$
+SELECT CASE WHEN p_id IS NULL THEN NULL
+            WHEN p_keytype = 'uuid' THEN CASE WHEN pg_input_is_valid(p_id, 'uuid') THEN (p_id::uuid)::text END
+            WHEN lower(p_id) ~ '^[0-9a-f]{32}$' THEN lower(p_id) END
 $$;
 
 -- Дополнительные проверки текста по имени.
@@ -455,11 +473,14 @@ END
 $$;
 
 -- ── 4. Запись ────────────────────────────────────────────────────────────────────────────────────────
+-- Предел времени. Через шлюз вызов идёт под ролью authenticated, и osp_private.pre_request() (load-single-owner.sql) отдельной
+-- командой до вызова ставит statement_timeout = 30 с. Таймер вызова взводится в начале команды и по нему уже не меняется:
+-- SET statement_timeout в определении функции его не продлевает (проверено), поэтому его у функций нет. Запись и отмена
+-- обязаны укладываться в 30 с с запасом — замер 25 000 строк по каждому виду: tests/db/ref-exchange-db.test.mjs.
 CREATE OR REPLACE FUNCTION public.ref_exchange_apply(p_kind text, p_file jsonb, p_rows jsonb) RETURNS jsonb
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = public, pg_temp
   SET application_name = 'osp:internal'
-  SET statement_timeout = '120s'
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
@@ -470,6 +491,8 @@ DECLARE
   v_name text;
   v_total integer;
   v_excluded integer;
+  v_op_id uuid;
+  v_prev public.ref_exchange_imports%ROWTYPE;
   v_file_unchanged integer := 0;
   v_import uuid;
   v_actor_name text;
@@ -491,7 +514,6 @@ DECLARE
   v_oid uuid;
   v_tid uuid;
   v_dup integer;
-  v_ok boolean;
   v_added integer := 0;
   v_updated integer := 0;
   v_unchanged integer := 0;
@@ -530,6 +552,17 @@ BEGIN
     END IF;
     v_file_unchanged := (p_file ->> 'unchanged')::integer;
   END IF;
+  -- Ключ операции (необязательный): запись с ним уже есть — прежний ответ, ничего не пишется.
+  IF p_file ? 'operation_id' AND jsonb_typeof(p_file -> 'operation_id') <> 'null' THEN
+    IF jsonb_typeof(p_file -> 'operation_id') <> 'string' OR NOT pg_input_is_valid(p_file ->> 'operation_id', 'uuid') THEN
+      RAISE EXCEPTION 'ref_exchange: operation_id — uuid' USING ERRCODE = '22023';
+    END IF;
+    v_op_id := (p_file ->> 'operation_id')::uuid;
+    SELECT * INTO v_prev FROM public.ref_exchange_imports i WHERE i.operation_id = v_op_id;
+    IF FOUND THEN
+      RETURN jsonb_build_object('import_id', v_prev.id, 'added', v_prev.added, 'updated', v_prev.updated, 'unchanged', v_prev.unchanged);
+    END IF;
+  END IF;
 
   v_spec := osp_private.rx_spec(p_kind);
   SELECT m.tbl, m.keycol, m.keytype INTO v_tbl, v_keycol, v_keytype FROM osp_private.rx_meta(p_kind) m;
@@ -540,15 +573,22 @@ BEGIN
   -- Код записи не повторяется в файле: вторая такая строка — ошибка (иначе одна запись менялась бы дважды за одну загрузку).
   SELECT t.n INTO v_dup
     FROM (SELECT e.ordinality::integer AS n,
-                 row_number() OVER (PARTITION BY lower(e.value ->> 'id') ORDER BY e.ordinality) AS rn
+                 row_number() OVER (PARTITION BY osp_private.rx_key(v_keytype, e.value ->> 'id') ORDER BY e.ordinality) AS rn
             FROM jsonb_array_elements(p_rows) WITH ORDINALITY AS e
-           WHERE jsonb_typeof(e.value) = 'object' AND e.value ->> 'op' = 'update' AND e.value ->> 'id' IS NOT NULL) t
+           WHERE jsonb_typeof(e.value) = 'object' AND e.value ->> 'op' = 'update'
+             AND osp_private.rx_key(v_keytype, e.value ->> 'id') IS NOT NULL) t
    WHERE t.rn > 1 ORDER BY t.n LIMIT 1;
   IF v_dup IS NOT NULL THEN PERFORM osp_private.rx_fail(v_dup, 'код записи повторяется в файле'); END IF;
 
-  INSERT INTO public.ref_exchange_imports (kind, file_name, rows_total, excluded, unchanged, created_by, created_by_name)
-  VALUES (p_kind, v_name, v_total, v_excluded, v_file_unchanged, v_uid, v_actor_name)
+  INSERT INTO public.ref_exchange_imports (kind, file_name, rows_total, excluded, unchanged, created_by, created_by_name, operation_id)
+  VALUES (p_kind, v_name, v_total, v_excluded, v_file_unchanged, v_uid, v_actor_name, v_op_id)
+  ON CONFLICT (operation_id) WHERE operation_id IS NOT NULL DO NOTHING
   RETURNING id INTO v_import;
+  IF v_import IS NULL THEN
+    -- Тот же ключ записал параллельный вызов (дождались его конца): отвечаем его итогом.
+    SELECT * INTO v_prev FROM public.ref_exchange_imports i WHERE i.operation_id = v_op_id;
+    RETURN jsonb_build_object('import_id', v_prev.id, 'added', v_prev.added, 'updated', v_prev.updated, 'unchanged', v_prev.unchanged);
+  END IF;
 
   FOR v_el, v_n IN SELECT e.value, e.ordinality::integer FROM jsonb_array_elements(p_rows) WITH ORDINALITY AS e LOOP
     IF jsonb_typeof(v_el) <> 'object' THEN PERFORM osp_private.rx_fail(v_n, 'строка — объектом'); END IF;
@@ -590,9 +630,8 @@ BEGIN
       v_added := v_added + 1;
 
     ELSIF v_op = 'update' THEN
-      v_id := lower(v_el ->> 'id');
-      v_ok := v_id IS NOT NULL AND CASE v_keytype WHEN 'uuid' THEN pg_input_is_valid(v_id, 'uuid') ELSE v_id ~ '^[0-9a-f]{32}$' END;
-      IF NOT v_ok THEN
+      v_id := osp_private.rx_key(v_keytype, v_el ->> 'id');
+      IF v_id IS NULL THEN
         PERFORM osp_private.rx_fail(v_n, 'запись с таким кодом не найдена');
       END IF;
       EXECUTE format('SELECT to_jsonb(t) FROM %s t WHERE t.%I = $1::%s FOR UPDATE', v_tbl, v_keycol, v_keytype) INTO v_cur USING v_id;
@@ -668,7 +707,6 @@ CREATE OR REPLACE FUNCTION public.ref_exchange_revert(p_import uuid) RETURNS jso
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = public, pg_temp
   SET application_name = 'osp:internal'
-  SET statement_timeout = '120s'
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
@@ -937,22 +975,23 @@ DO $ref_s3$
 DECLARE
   v_qual text;
   v_check text;
-  v_norm text;
-  v_anchor constant text := $a$WHEN 'kp_manual_rate'::text THEN$a$;
-  v_branch constant text := $b$WHEN 'ref_exchange'::text THEN ( SELECT public.is_admin() AS is_admin) $b$;
+  -- Опорный фрагмент и ветка ищутся с любыми пробелами и переводами строк между словами (так pg_get_expr печатает длинные CASE);
+  -- текст правила при замене не пересобирается — вставляется ровно одна ветка.
+  v_anchor constant text := $a$(WHEN\s+'kp_manual_rate'::text\s+THEN)$a$;
+  v_have constant text := $h$WHEN\s+'ref_exchange'::text\s+THEN$h$;
   v_found integer;
 BEGIN
   SELECT p.qual, p.with_check INTO v_qual, v_check FROM pg_policies p
    WHERE p.schemaname = 'public' AND p.tablename = 's3_documents' AND p.policyname = 'portal_employee_all';
   IF NOT FOUND OR v_qual IS NULL THEN RAISE EXCEPTION 's3_documents: нет правила portal_employee_all'; END IF;
-  v_norm := regexp_replace(v_qual, '\s+', ' ', 'g');
-  IF position('WHEN ''ref_exchange''::text THEN' IN v_norm) > 0 THEN RETURN; END IF;   -- ветка уже есть
-  v_found := (length(v_norm) - length(replace(v_norm, v_anchor, ''))) / length(v_anchor);
+  IF v_qual ~ v_have THEN RETURN; END IF;   -- ветка уже есть
+  SELECT count(*) INTO v_found FROM regexp_matches(v_qual, v_anchor, 'g');
   IF v_found <> 1 THEN
     RAISE EXCEPTION 's3_documents: в правиле portal_employee_all опорный фрагмент встречается % раз (нужен один) — правило не изменено', v_found;
   END IF;
   INSERT INTO osp_private.policy_backup_20270316 (table_name, policy_name, qual, with_check)
   VALUES ('s3_documents', 'portal_employee_all', v_qual, v_check) ON CONFLICT (table_name, policy_name) DO NOTHING;
-  EXECUTE format('ALTER POLICY portal_employee_all ON public.s3_documents USING (%s)', replace(v_norm, v_anchor, v_branch || v_anchor));
+  EXECUTE format('ALTER POLICY portal_employee_all ON public.s3_documents USING (%s)',
+                 regexp_replace(v_qual, v_anchor, $r$WHEN 'ref_exchange'::text THEN ( SELECT public.is_admin() AS is_admin) \1$r$));
 END
 $ref_s3$;

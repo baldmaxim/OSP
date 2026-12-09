@@ -286,6 +286,9 @@ export function readFolderDate(value, now = Date.now()) {
 const FINGERPRINT = ['owner_type', 'owner_id', 'file_name', 'mime_type', 'size_bytes', 'sha256']
 // Ошибки PostgREST «функции нет»: osp_can появляется с миграцией Р2a.
 const MISSING_FUNCTION = new Set(['PGRST202', '42883'])
+// Таблицы владельца нет в базе (прежний портал: ref_exchange_imports — только база Яндекса): таблицу пропускаем, ищем дальше.
+const MISSING_TABLE = new Set(['42P01', 'PGRST205'])
+const isMissingTable = (err) => MISSING_TABLE.has(err?.code) || /Could not find the table/i.test(String(err?.message || ''))
 // «Колонки нет» (content_etag — миграция 20270216): чтение — 42703, запись — PGRST204.
 const MISSING_COLUMN = new Set(['42703', 'PGRST204'])
 // Чьи файлы при скачивании сверяются с отпечатком подтверждённой загрузки: заявки на проверку ДП/ДС — документы и файлы
@@ -395,6 +398,8 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
         return await db.read(null, async (tx) => {
           await tx.mark('internal')
           for (const t of tables) {
+            // Нет таблицы (прежний портал) — не владелец и не ошибка: запрос к ней оборвал бы транзакцию.
+            if (!(await tx.query('select to_regclass($1) is not null as ok', [`public.${t}`])).rows[0]?.ok) continue
             if ((await tx.query(`select 1 from public.${t} where id = $1`, [ownerId])).rows.length) return true
           }
           return false
@@ -404,6 +409,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
       if (service) {
         for (const t of tables) {
           const { data, error } = await service.from(t).select('id').eq('id', ownerId).maybeSingle()
+          if (error && isMissingTable(error)) continue
           if (error) throw error
           if (data) return true
         }
@@ -451,6 +457,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
     const ownerTable = async (ownerType, ownerId) => {
       for (const table of OWNER_TABLES[ownerType]) {
         const { data, error } = await supabase.from(table).select('id').eq('id', ownerId).maybeSingle()
+        if (error && isMissingTable(error)) continue
         if (error) throw error
         if (data) return table
       }

@@ -12,9 +12,11 @@
 -- строка в osp_meta.schema_migrations остаётся):
 --   delete from osp_meta.schema_migrations where name = '20270316_ref_exchange';
 -- Сам файл миграции при повторном применении безопасен и после отката (всё создаётся заново или заменяется, данные не затрагиваются).
+-- Отметка служебной операции нужна: под FORCE RLS без неё копия правила и строки файлов читаются пустыми (как в откате 20270120).
 -- Одной транзакцией, повтор безопасен.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
+SET LOCAL application_name = 'osp:internal';
 
 DROP POLICY IF EXISTS ref_exchange_imports_read ON public.ref_exchange_imports;
 DELETE FROM osp_meta.policy_roles WHERE schema_name = 'public' AND table_name = 'ref_exchange_imports' AND policy_name = 'ref_exchange_imports_read';

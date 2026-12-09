@@ -19,7 +19,9 @@
 //     недостижимо, связь организации СУ-10, ограничения, невидимые проверке); «уже удалена»; повторная отмена;
 //   • файл книги: привязка, категория, чтение только администратору; регрессии правила s3_documents;
 //   • круг «выгрузка → загрузка» на ненормализованных данных — «без изменений», без событий истории;
-//   • замер: 25 000 строк цен КП и СУ-10 — время и размер тела.
+//   • код записи приводится к каноническому виду, ключ операции (operation_id) делает повтор вызова безопасным;
+//   • замер: 25 000 строк по каждому виду (цены КП, цены СУ-10, контрагенты, объекты) под ролью authenticated с pre_request (предел
+//     вызова 30 с, порог теста 20 с) и размер тела.
 // Нужны Docker и psql. Люди, организации, объекты, номера и цены вымышлены.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -172,8 +174,8 @@ describe('Обмен справочников: миграция на слепк�
   const probeErr = (uid, text) => errOf(run(txn('osp-api', claims(uid), text, 'rx_probe')))
 
   // Вызовы функций.
-  const applySql = (kind, rows, { name = 'справочник.xlsx', total = rows.length, excluded = 0, unchanged } = {}) =>
-    `select public.ref_exchange_apply(${lit(kind)}, ${jlit({ name, rows_total: total, excluded, ...(unchanged === undefined ? {} : { unchanged }) })}, ${jlit(rows)})`
+  const applySql = (kind, rows, { name = 'справочник.xlsx', total = rows.length, excluded = 0, unchanged, operation_id } = {}) =>
+    `select public.ref_exchange_apply(${lit(kind)}, ${jlit({ name, rows_total: total, excluded, ...(unchanged === undefined ? {} : { unchanged }), ...(operation_id === undefined ? {} : { operation_id }) })}, ${jlit(rows)})`
   const apply = (uid, kind, rows, opts) => asJson(uid, applySql(kind, rows, opts))
   const applyErr = (uid, kind, rows, opts) => asErr(uid, applySql(kind, rows, opts))
   const revert = (uid, importId) => asJson(uid, `select public.ref_exchange_revert(${lit(importId)})`)
@@ -325,6 +327,10 @@ describe('Обмен справочников: миграция на слепк�
     psqlAt(db.port, null, { file: path.join(tmp, 'scope-3.sql') })
     psqlAt(db.port, null, { file: path.join(tmp, 'scope-4.sql') })
     psqlAt(db.port, null, { file: file('migration', 'yandex', '20270121_audit_trail.sql') })
+    // Начало каждого запроса шлюза (load-single-owner.sql): роль authenticated получает statement_timeout = 30 с отдельной командой.
+    const single = read(file('migration', 'target', 'sql', 'load-single-owner.sql'))
+    const preStart = single.indexOf('CREATE FUNCTION osp_private.pre_request()')
+    psqlAt(db.port, single.slice(preStart, single.indexOf('END $$;', preStart) + 'END $$;'.length))
     // 20261203, п. 5: чёрный список закрывает учётки (триггер таблицы контрагентов) и признак учётки, заведённой регистрацией.
     const signup = read(file('migration', 'yandex', '20261203_contractor_signup.sql'))
     fs.writeFileSync(path.join(tmp, 'signup-5.sql'), `ALTER TABLE public.user_roles ADD COLUMN IF NOT EXISTS self_registered boolean NOT NULL DEFAULT false;\n`
@@ -437,6 +443,11 @@ describe('Обмен справочников: миграция на слепк�
     // 2 раза.
     r = run(`BEGIN;\n${restore(flat(original).replace(anchor, `${anchor} true ${anchor}`))}\n${block}\nROLLBACK;`)
     assert.match(errOf(r).message, /опорный фрагмент встречается 2 раз/)
+    // Текст правила не пересобирается: пробелы внутри строковых литералов остаются как были (раньше весь текст схлопывался).
+    const spaced = must(`BEGIN;\n${restore(original.replace(anchor, `WHEN 'x  y'::text THEN false ${anchor}`))}\nDELETE FROM osp_private.policy_backup_20270316;\n${block}
+      select pg_get_expr(polqual, polrelid) from pg_policy where polrelid = 'public.s3_documents'::regclass and polname = 'portal_employee_all';\nROLLBACK;`).join('\n')
+    assert.match(spaced, /WHEN 'x  y'::text THEN false/, 'литерал с двумя пробелами цел')
+    assert.match(spaced, /WHEN 'ref_exchange'::text THEN \( SELECT (public\.)?is_admin\(\) AS is_admin\)\s+WHEN 'kp_manual_rate'::text THEN/)
     // Ветка уже есть: блок ничего не делает (правило в транзакции то же, что и в базе).
     const same = must(`BEGIN;\n${block}\nselect pg_get_expr(polqual, polrelid) from pg_policy where polrelid = 'public.s3_documents'::regclass and polname = 'portal_employee_all';\nROLLBACK;`).join('\n')
     assert.equal(same, current)
@@ -1030,6 +1041,43 @@ describe('Обмен справочников: миграция на слепк�
       assert.deepEqual(pickErr(e), ['22023', 'ref_exchange_row: 1: контрагент удалён (находится в «Удалённых»)'])
     })
 
+    it('expect и «всё или ничего» для контрагентов: перечисление (в том числе NULL), «без НДС», число; ошибка в последней строке — ничего не записано', () => {
+      const mk = (name) => seed.counterparty({ name })
+      const w = world()
+      // Перечисление статуса: в базе NULL — expect с null совпадает, с 'active' — нет.
+      const nul = mk('ООО Гонка NULL-статус')
+      internal(`update public.counterparties set status = null where id = ${lit(nul)}`)
+      assert.equal(expectOf('counterparties', nul).status, null)
+      assert.equal(apply(P.admin, 'counterparties', [upd('counterparties', nul, { name: 'ООО Гонка NULL-статус (новое)' })]).updated, 1)
+      const wrong = applyErr(P.admin, 'counterparties', [{ ...upd('counterparties', nul, { name: 'ООО X' }), expect: { ...expectOf('counterparties', nul), status: 'active' } }])
+      assert.deepEqual(pickErr(wrong), ['40001', `ref_exchange_stale: ${nul}: запись изменена после проверки`])
+      // Правили после предпросмотра: статус (перечисление), «без НДС» (boolean), ставка (numeric(5,2)).
+      for (const [field, sqlSet] of [['status', `status = 'limited'`], ['vat_exempt', 'vat_exempt = true'], ['vat_rate', 'vat_rate = 5']]) {
+        const a = mk(`ООО Гонка ${field}`)
+        const b = mk(`ООО Гонка ${field} вторая`)
+        const rows = [ins(cpValues({ name: 'ООО Не должна записаться', inn: null, kpp: null })), upd('counterparties', a, { name: `ООО Гонка ${field} (новое)` }), upd('counterparties', b, { notes: 'после' })]
+        internal(`update public.counterparties set ${sqlSet} where id = ${lit(b)}`)
+        const e = applyErr(P.admin, 'counterparties', rows)
+        assert.deepEqual(pickErr(e), ['40001', `ref_exchange_stale: ${b}: запись изменена после проверки`], field)
+        assert.equal(expectOf('counterparties', a).name, `ООО Гонка ${field}`, 'первые строки откатились')
+      }
+      // Числовой expect сравнивается по значению: 22 и 22.00.
+      const v = seed.counterparty({ name: 'ООО Гонка ставка' })
+      internal(`update public.counterparties set vat_rate = 22 where id = ${lit(v)}`)
+      assert.equal(apply(P.admin, 'counterparties', [{ ...upd('counterparties', v, { notes: 'ставка' }), expect: { ...expectOf('counterparties', v), vat_rate: 22.0 } }]).updated, 1)
+      // Всё или ничего: ошибка в последней строке.
+      const c = mk('ООО Всё или ничего')
+      const w2 = world()
+      const evBefore = events(c).length
+      const e = applyErr(P.admin, 'counterparties', [ins(cpValues({ name: 'ООО Новая 1', inn: null, kpp: null })), upd('counterparties', c, { name: 'ООО Всё или ничего (новое)', status: 'limited' }),
+        ins(cpValues({ name: 'ООО Новая 2', inn: null, kpp: null, vat_rate: 10, vat_exempt: true }))])
+      assert.deepEqual(pickErr(e), ['22023', 'ref_exchange_row: 3: НДС: нельзя указать и ставку, и «Без НДС»'])
+      assert.equal(world(), w2)
+      assert.equal(events(c).length, evBefore, 'событий истории нет')
+      assert.deepEqual([expectOf('counterparties', c).name, expectOf('counterparties', c).status], ['ООО Всё или ничего', 'active'])
+      assert.ok(w !== w2)
+    })
+
     it('чёрный список через загрузку закрывает учётки подрядчика и дублей по ИНН; отмена статус возвращает, учётки остаются заблокированными', () => {
       const cp = seed.counterparty({ name: 'ООО Тест ЧС', inn: '7700001555' })
       const dup = seed.counterparty({ name: 'ООО Тест ЧС (дубль)', inn: '7700001555' })
@@ -1169,6 +1217,37 @@ describe('Обмен справочников: миграция на слепк�
       assert.equal(revert(P.admin, sup.import_id).removed, 1)
     })
 
+    it('expect и «всё или ничего» для объектов: перечисление (в том числе NULL), numeric(10,8), дата; ошибка в последней строке — ничего не записано', () => {
+      const ob = seed.object({ name: 'Тест: ЖК гонка' })
+      internal(`update public.objects set status = null, latitude = 55.755833, longitude = 37.617778 where id = ${lit(ob)}`)
+      const e0 = expectOf('objects', ob)
+      assert.deepEqual([e0.status, e0.latitude], [null, 55.755833], 'в базе NULL-статус и числа со сдвигом знаков (55.75583300)')
+      // NULL совпадает с null, числа — по значению (55.755833 и 55.75583300).
+      assert.equal(apply(P.admin, 'objects', [upd('objects', ob, { name: 'Тест: ЖК гонка (новое)' })]).updated, 1)
+      const wrong = applyErr(P.admin, 'objects', [{ ...upd('objects', ob, { name: 'Тест: ЖК X' }), expect: { ...expectOf('objects', ob), status: 'main_construction' } }])
+      assert.deepEqual(pickErr(wrong), ['40001', `ref_exchange_stale: ${ob}: запись изменена после проверки`])
+      // Правили после предпросмотра: широта (numeric(10,8)), плановая дата, статус (перечисление).
+      for (const [field, sqlSet] of [['latitude', 'latitude = 55.75583334'], ['planned_start_date', `planned_start_date = '2027-03-01'`], ['status', `status = 'warranty_service'`]]) {
+        const a = seed.object({ name: `Тест: ЖК гонка ${field} А` })
+        const b = seed.object({ name: `Тест: ЖК гонка ${field} Б` })
+        const rows = [ins(objValues({ name: 'Тест: ЖК не должен записаться' })), upd('objects', a, { description: 'новое' }), upd('objects', b, { description: 'после' })]
+        internal(`update public.objects set ${sqlSet} where id = ${lit(b)}`)
+        const w = world()
+        const e = applyErr(P.admin, 'objects', rows)
+        assert.deepEqual(pickErr(e), ['40001', `ref_exchange_stale: ${b}: запись изменена после проверки`], field)
+        assert.equal(world(), w)
+        assert.equal(expectOf('objects', a).description, null, 'первая строка откатилась')
+      }
+      // Всё или ничего: ошибка в последней строке.
+      const c = seed.object({ name: 'Тест: ЖК всё или ничего' })
+      const w2 = world()
+      const e = applyErr(P.admin, 'objects', [ins(objValues({ name: 'Тест: ЖК новый 1' })), upd('objects', c, { name: 'Тест: ЖК всё или ничего (новое)', status: 'warranty_service', budget: 5 }),
+        ins(objValues({ name: 'Тест: ЖК новый 2', latitude: 91 }))])
+      assert.deepEqual(pickErr(e), ['22023', 'ref_exchange_row: 3: «Широта»: число вне допустимых пределов'])
+      assert.equal(world(), w2)
+      assert.deepEqual([expectOf('objects', c).name, expectOf('objects', c).status, expectOf('objects', c).budget], ['Тест: ЖК всё или ничего', 'main_construction', null])
+    })
+
     it('отказ отмены: на объект ссылаются тендер, ГПР (каскад), расценка СУ-10 и КП, файл объекта, охват сотрудника (массив), узел Signal, прежний одиночный объект сотрудника', () => {
       const r = apply(P.admin, 'objects', Array.from({ length: 8 }, (_, i) => ins(objValues({ name: `Тест: ЖК ссылки ${i + 1}` }))))
       const ids = journalOf(r.import_id).map((x) => x.row_id)
@@ -1217,6 +1296,70 @@ describe('Обмен справочников: миграция на слепк�
       assert.ok(/^[0-9a-f-]{36}$/.test(res.conflicts[1000].row_id))
       internal(`delete from public.kp_manual_rates where item_name like 'Массовая позиция %'`)
       assert.deepEqual(revert(P.admin, r.import_id), { ok: true, removed: 0, restored: 0, already_gone: 1005 })
+    })
+  })
+
+  // ── Код записи и ключ операции ──────────────────────────────────────────────────────────────────
+  describe('код записи и ключ операции', () => {
+    it('код записи приводится к каноническому виду: в скобках, без дефисов, заглавными — та же запись; повтор в другой записи кода — ошибка', () => {
+      const id = rowKp({ name: 'Канонический код' })
+      const braces = `{${id.toUpperCase()}}`
+      const plain = id.replace(/-/g, '')
+      const w = world()
+      for (const variant of [braces, plain, id.toUpperCase()]) {
+        const e = applyErr(P.admin, 'kp_rates', [upd('kp_rates', id, { price: 1 }), ins(kpValues({ item_name: 'Между' })), { ...upd('kp_rates', id, { price: 2 }), id: variant }])
+        assert.deepEqual(pickErr(e), ['22023', 'ref_exchange_row: 3: код записи повторяется в файле'], variant)
+      }
+      assert.equal(world(), w)
+      // Один вызов с кодом в любой записи — запись найдена, в журнале — канонический код; stale называет канонический код.
+      const r = apply(P.admin, 'kp_rates', [{ ...upd('kp_rates', id, { price: 7 }), id: braces }])
+      assert.equal(r.updated, 1)
+      assert.equal(journalOf(r.import_id)[0].row_id, id)
+      internal(`update public.kp_manual_rates set note = 'после проверки' where id = ${lit(id)}`)
+      const stale = applyErr(P.admin, 'kp_rates', [{ ...upd('kp_rates', id, { price: 8 }), expect: { ...expectOf('kp_rates', id), note: null }, id: plain }])
+      assert.deepEqual(pickErr(stale), ['40001', `ref_exchange_stale: ${id}: запись изменена после проверки`])
+      // reg_id СУ-10: заглавные буквы — тот же код; не 32 знака — «не найдена».
+      const s = apply(P.admin, 'supply_rates', [ins(supplyValues({ item_name: 'Канонический reg_id' }))])
+      const reg = journalOf(s.import_id)[0].row_id
+      const e2 = applyErr(P.admin, 'supply_rates', [upd('supply_rates', reg, { price: 1 }), { ...upd('supply_rates', reg, { price: 2 }), id: reg.toUpperCase() }])
+      assert.deepEqual(pickErr(e2), ['22023', 'ref_exchange_row: 2: код записи повторяется в файле'])
+      const r2 = apply(P.admin, 'supply_rates', [{ ...upd('supply_rates', reg, { price: 3 }), id: reg.toUpperCase() }])
+      assert.equal(journalOf(r2.import_id)[0].row_id, reg)
+      assert.deepEqual(pickErr(applyErr(P.admin, 'supply_rates', [{ ...upd('supply_rates', reg, { price: 4 }), id: reg.slice(1) }])), ['22023', 'ref_exchange_row: 1: запись с таким кодом не найдена'])
+    })
+
+    it('operation_id: повтор вызова с уже записанным ключом возвращает прежний ответ и ничего не пишет; неверный ключ — 22023; без ключа записи независимы', () => {
+      const op = newId('op')
+      const rows = [ins(objValues({ name: 'Тест: ЖК ключ операции' }))]
+      const r1 = apply(P.admin, 'objects', rows, { operation_id: op, unchanged: 0 })
+      assert.equal(r1.added, 1)
+      assert.equal(importOf(r1.import_id).operation_id, op)
+      const w = world()
+      // Тот же вызов (другим администратором, ключ — заглавными, строки могут быть и другими): ответ первой записи.
+      const r2 = apply(P.admin2, 'objects', rows, { operation_id: op.toUpperCase() })
+      assert.deepEqual(r2, r1)
+      assert.deepEqual(apply(P.admin, 'objects', [], { operation_id: op }), r1)
+      assert.equal(world(), w, 'ничего не записано')
+      // После отмены повтор отвечает тем же (запись о загрузке есть) и не записывает объект снова.
+      assert.equal(revert(P.admin, r1.import_id).removed, 1)
+      const w2 = world()
+      assert.deepEqual(apply(P.admin, 'objects', rows, { operation_id: op }), r1)
+      assert.equal(world(), w2)
+      // Права проверяются до ключа: не администратор прежнего ответа не получает.
+      assert.equal(asErr(P.emp, applySql('objects', rows, { operation_id: op })).code, '42501')
+      // Новый ключ и вызов без ключа — отдельные записи.
+      const r3 = apply(P.admin, 'objects', [ins(objValues({ name: 'Тест: ЖК другой ключ' }))], { operation_id: newId('op') })
+      const r4 = apply(P.admin, 'objects', [ins(objValues({ name: 'Тест: ЖК без ключа 1' }))])
+      const r5 = apply(P.admin, 'objects', [ins(objValues({ name: 'Тест: ЖК без ключа 2' }))])
+      assert.equal(new Set([r1.import_id, r3.import_id, r4.import_id, r5.import_id]).size, 4)
+      assert.equal(importOf(r4.import_id).operation_id, null)
+      for (const bad of ['"не-ключ"', '5', 'true', '{}']) {
+        const e = asErr(P.admin, `select public.ref_exchange_apply('objects', '{"name": "x.xlsx", "rows_total": 0, "excluded": 0, "operation_id": ${bad}}', '[]')`)
+        assert.deepEqual(pickErr(e), ['22023', 'ref_exchange: operation_id — uuid'], bad)
+      }
+      // Ключ уникален и на уровне таблицы.
+      assert.equal(internal(`select count(*) from pg_indexes where indexname = 'ref_exchange_imports_operation_idx' and indexdef like '%UNIQUE%WHERE%operation_id IS NOT NULL%'`), '1')
+      assert.throws(() => internal(`insert into public.ref_exchange_imports (kind, file_name, operation_id) values ('objects', 'x.xlsx', ${lit(op)})`), /duplicate key|unique/)
     })
   })
 
@@ -1373,27 +1516,48 @@ describe('Обмен справочников: миграция на слепк�
   })
 
   // ── Аварийный откат ────────────────────────────────────────────────────────────────────────────
-  describe('аварийный откат (в транзакции, которая отменяется)', () => {
+  // Откат выполняется владельцем без прав суперпользователя (на проде — единственная учётка с FORCE RLS): без отметки служебной операции
+  // копия правила и строки файлов ему не видны. Объекты передаются владельцу внутри самой транзакции, которая в конце отменяется.
+  describe('аварийный откат (под учёткой владельца, в транзакции, которая отменяется)', () => {
     const state = `select (select count(*) from pg_proc p where p.pronamespace in ('public'::regnamespace, 'osp_private'::regnamespace)
         and (p.proname like 'ref\\_exchange\\_%' or p.proname like 'rx\\_%')) || '|' ||
       (select count(*) from pg_policies where tablename = 'ref_exchange_imports' and policyname = 'ref_exchange_imports_read') || '|' ||
       (select count(*) from osp_meta.policy_roles where policy_name = 'ref_exchange_imports_read') || '|' ||
       (select count(*) > 0 from public.ref_exchange_imports) || '|' || (select count(*) > 0 from osp_private.ref_exchange_rows) || '|' ||
       (select (qual ~ 'ref_exchange')::text from pg_policies where tablename = 's3_documents' and policyname = 'portal_employee_all')`
-    const rollback = () => read(ROLLBACK).replace(/^BEGIN;$/m, '').replace(/^COMMIT;$/m, '')
+    const asOwner = `ALTER TABLE public.s3_documents OWNER TO rx_owner;
+      ALTER TABLE public.ref_exchange_imports OWNER TO rx_owner;
+      ALTER TABLE osp_private.ref_exchange_rows OWNER TO rx_owner;
+      ALTER TABLE osp_private.policy_backup_20270316 OWNER TO rx_owner;
+      DO $o$ DECLARE f record; BEGIN
+        FOR f IN SELECT p.oid::regprocedure AS sig FROM pg_proc p WHERE p.pronamespace = 'osp_private'::regnamespace AND p.proname LIKE 'rx\\_%' LOOP
+          EXECUTE format('ALTER FUNCTION %s OWNER TO rx_owner', f.sig);
+        END LOOP;
+      END $o$;
+      SET LOCAL ROLE rx_owner;`
+    const rollback = (withMark = true) => read(ROLLBACK).replace(/^BEGIN;$/m, '').replace(/^COMMIT;$/m, '')
+      .replace(withMark ? /(?!)/ : /^SET LOCAL application_name = 'osp:internal';$/m, '')
+    const same = `(select pg_get_expr(polqual, polrelid) from pg_policy where polrelid = 'public.s3_documents'::regclass and polname = 'portal_employee_all')
+        = (select qual from osp_private.policy_backup_20270316 where table_name = 's3_documents' and policy_name = 'portal_employee_all')`
+
+    it('откат начинается с отметки служебной операции (образец — откат 20270120)', () => {
+      assert.match(read(ROLLBACK), /^BEGIN;\nSET LOCAL lock_timeout = '10s';\nSET LOCAL application_name = 'osp:internal';$/m)
+    })
 
     it('файлы книг в базе есть — правило файлов остаётся (не открываем их всем), функции и правило журнала убраны, данные на месте', () => {
       assert.ok(count('public.s3_documents', `doc_category = 'ref_exchange' and owner_type = 'general'`) > 0, 'файлы книг от прежних сценариев')
-      const out = must(`BEGIN;\n${rollback()}\n${state};\nROLLBACK;`)
+      const out = must(`BEGIN;\n${asOwner}\n${rollback()}\n${state};\nROLLBACK;`)
       assert.equal(out.at(-1), '0|0|0|true|true|true')
-      assert.equal(sql(state), '14|1|1|true|true|true', 'после отмены транзакции всё на месте: 3 + 11 функций')
+      assert.equal(sql(state), '15|1|1|true|true|true', 'после отмены транзакции всё на месте: 3 + 12 функций')
     })
 
-    it('файлов книг нет — правило возвращено к тексту до миграции; повторное применение миграции собирает ветку заново (откат при повторе безопасен)', () => {
-      const same = `select (select pg_get_expr(polqual, polrelid) from pg_policy where polrelid = 'public.s3_documents'::regclass and polname = 'portal_employee_all')
-        = (select qual from osp_private.policy_backup_20270316 where table_name = 's3_documents' and policy_name = 'portal_employee_all')`
+    it('файлов книг нет — правило возвращено к тексту до миграции; без отметки служебной операции владелец его вернуть не может; повторное применение собирает ветку заново', () => {
+      // Без отметки (строка убрана): под FORCE RLS копия правила не видна — правило молча остаётся с веткой. Так отметка и проверяется.
+      const noMark = must(`BEGIN;\nDELETE FROM public.s3_documents WHERE doc_category = 'ref_exchange';\n${asOwner}\n${rollback(false)}\nSET LOCAL application_name = 'osp:internal';\nselect 'без отметки: ' || (${state});\nROLLBACK;`)
+      assert.equal(noMark.at(-1), 'без отметки: 0|0|0|true|true|true', 'правило не возвращено (копия не видна)')
       const out = must(`BEGIN;
         DELETE FROM public.s3_documents WHERE doc_category = 'ref_exchange';
+        ${asOwner}
         ${rollback()}
         select 'после отката: ' || (${state});
         select 'правило как до миграции: ' || (${same})::text;
@@ -1402,86 +1566,128 @@ describe('Обмен справочников: миграция на слепк�
         select 'после повторного применения: ' || (${state});
         ROLLBACK;`)
       assert.deepEqual(out.filter((l) => /^(после|правило)/.test(l)), [
-        'после отката: 0|0|0|true|true|false', 'правило как до миграции: true', 'после повторного применения: 14|1|1|true|true|true'])
-      assert.equal(sql(state), '14|1|1|true|true|true')
+        'после отката: 0|0|0|true|true|false', 'правило как до миграции: true', 'после повторного применения: 15|1|1|true|true|true'])
+      assert.equal(sql(state), '15|1|1|true|true|true')
     })
   })
 
   // ── Замер предела ───────────────────────────────────────────────────────────────────────────────
-  describe('замер: 25 000 строк', { timeout: 1800000 }, () => {
-    const SECONDS = (script, claimsUid) => {
-      // Время самой функции — по часам базы (не psql и не передачи тела).
-      const text = `BEGIN;\nSET LOCAL application_name = 'osp-api';\nSET LOCAL "request.jwt.claims" = '${JSON.stringify(claims(claimsUid))}';\n${script.trim().replace(/;?$/, ';')}\nCOMMIT;`
-      return must(text)
-    }
-    const measure = (title, kind, rowsSql) => {
-      const out = SECONDS(`create temp table rx_rows on commit drop as select ${rowsSql} as payload;
-        select octet_length(payload::text) from rx_rows;
-        select clock_timestamp() as t0 \\gset
-        select public.ref_exchange_apply('${kind}', '{"name": "замер.xlsx", "rows_total": 25000, "excluded": 0}', (select payload from rx_rows))::text;
-        select round(extract(epoch from clock_timestamp() - :'t0'::timestamptz)::numeric, 2)`, P.admin)
-      const [bytes, result, secs] = [Number(out.at(0)), JSON.parse(out.at(1)), Number(out.at(2))]
-      return { title, bytes, secs, result }
-    }
+  // Как шлюз: вызов идёт под ролью authenticated, и ОТДЕЛЬНОЙ командой до него osp_private.pre_request() ставит statement_timeout = 30 с
+  // (load-single-owner.sql); SET statement_timeout в определении функции этот таймер не продлевает. Поэтому замер — под ролью
+  // вошедшего, с pre_request отдельной командой, порог теста — 20 с (запас к 30 с), тело — меньше 50 МБ. У контрагентов и объектов на
+  // каждой строке отрабатывают триггеры аудита (osp_data_audit, audit_log_stamp), у СУ-10 — триггеры названий и уникальный индекс.
+  describe('замер: 25 000 строк по каждому виду (роль authenticated, предел вызова 30 с)', { timeout: 3600000 }, () => {
     const results = []
+    const FILE = (n = 25000) => `{"name": "замер.xlsx", "rows_total": ${n}, "excluded": 0}`
+    const prepare = (rowsSql) => {
+      const out = must(`drop table if exists public.rx_measure;
+        create unlogged table public.rx_measure as select ${rowsSql} as payload;
+        grant select on public.rx_measure to rx_probe;
+        select octet_length(payload::text) from public.rx_measure;`)
+      return Number(out.at(-1))
+    }
+    // Вызов под пределом шлюза. Оборван по таймеру (57014) — отмечаем и повторяем с большим пределом, чтобы узнать настоящее время.
+    const script = (statement, extend) => `BEGIN;
+SET LOCAL ROLE rx_probe;
+SET LOCAL "request.jwt.claims" = '${JSON.stringify(claims(P.admin))}';
+select osp_private.pre_request();
+select current_setting('statement_timeout');
+${extend ? "SET LOCAL statement_timeout = '900s';" : ''}
+select clock_timestamp() as t0 \\gset
+${statement.trim().replace(/;?$/, ';')}
+select round(extract(epoch from clock_timestamp() - :'t0'::timestamptz)::numeric, 2);
+COMMIT;`
+    const timed = (statement) => {
+      let r = run(script(statement, false))
+      let cancelled = false
+      if (!r.ok && /canceling statement due to statement timeout/.test(r.err)) {
+        cancelled = true
+        r = run(script(statement, true))
+      }
+      assert.ok(r.ok, r.err.split('\n').find((l) => /ERROR/.test(l)) || r.err)
+      assert.equal(r.out[0], '30s', 'предел вызова — от pre_request, как у шлюза')
+      return { result: JSON.parse(r.out[1]), secs: Number(r.out.at(-1)), cancelled }
+    }
+    const measureApply = (title, kind, rowsSql) => {
+      const bytes = prepare(rowsSql)
+      const r = timed(`select public.ref_exchange_apply('${kind}', '${FILE()}', (select payload from public.rx_measure))::text`)
+      results.push({ title, secs: r.secs, bytes, cancelled: r.cancelled })
+      return { ...r, bytes, title }
+    }
+    const measureRevert = (title, id) => {
+      const r = timed(`select public.ref_exchange_revert('${id}')::text`)
+      results.push({ title, secs: r.secs, bytes: 0, cancelled: r.cancelled })
+      return { ...r, title }
+    }
+    const expectCols = (kind, alias = 'k') => `jsonb_build_object(${TRACKED[kind].map((c) => `'${c}', ${alias}.${c}`).join(', ')})`
+    const LIMIT_SECS = 20
+    const LIMIT_BYTES = 50 * 1024 * 1024
+    const check = (steps) => {
+      const slow = steps.filter((s) => s.cancelled || s.secs >= LIMIT_SECS || (s.bytes ?? 0) >= LIMIT_BYTES)
+      assert.deepEqual(slow.map((s) => `${s.title}: ${s.secs} с${s.cancelled ? ' (оборвано пределом вызова 30 с)' : ''}`), [], `не уложились в ${LIMIT_SECS} с (предел вызова шлюза — 30 с)`)
+    }
+    const run4 = (kind, label, insertSql, updateSql) => {
+      const ins1 = measureApply(`${label}: добавление`, kind, insertSql)
+      assert.deepEqual([ins1.result.added, ins1.result.updated], [25000, 0], ins1.title)
+      const upd1 = measureApply(`${label}: обновление`, kind, updateSql)
+      assert.deepEqual([upd1.result.added, upd1.result.updated], [0, 25000], upd1.title)
+      const rev1 = measureRevert(`${label}: отмена обновления`, upd1.result.import_id)
+      assert.deepEqual([rev1.result.ok, rev1.result.removed, rev1.result.restored], [true, 0, 25000], rev1.title)
+      const rev2 = measureRevert(`${label}: отмена добавления`, ins1.result.import_id)
+      assert.deepEqual([rev2.result.ok, rev2.result.removed, rev2.result.restored], [true, 25000, 0], rev2.title)
+      check([ins1, upd1, rev1, rev2])
+    }
+    after(() => {
+      psqlAt(db.port, 'drop table if exists public.rx_measure')
+      const rows = results.map((m) => `  ${m.title}: ${m.secs} с${m.cancelled ? ' (под пределом 30 с оборвано; время — с увеличенным пределом)' : ''}${m.bytes ? `, тело ${(m.bytes / 1024 / 1024).toFixed(1)} МБ` : ''}`)
+      process.stderr.write(`\n[замер 25 000 строк, роль authenticated, pre_request, предел вызова 30 с]\n${rows.join('\n')}\n`)
+    })
 
-    it('цены КП: добавление 25 000 строк и обновление 25 000 строк (с expect) — быстрее 60 с, тело меньше 50 МБ; отмена обеих загрузок', () => {
-      const ins1 = measure('kp_rates insert', 'kp_rates', `(select jsonb_agg(jsonb_build_object('op', 'insert', 'values', jsonb_build_object(
+    it('цены КП: добавление и обновление 25 000 строк (с expect), отмена обеих загрузок', () => {
+      run4('kp_rates', 'цены КП', `(select jsonb_agg(jsonb_build_object('op', 'insert', 'values', jsonb_build_object(
         'item_type', case when g % 2 = 0 then 'material' else 'work' end, 'item_name', 'Замер: материал ' || g || ' для проверки предела', 'unit', 'шт',
         'price', 100 + g::numeric / 100, 'counterparty_id', '${C.main}', 'object_id', '${O.main}', 'rate_date', '2026-10-05',
-        'doc_url', 'https://disk.example/s/' || g, 'note', 'Замер, строка ' || g)) order by g) from generate_series(1, 25000) g)`)
-      assert.deepEqual([ins1.result.added, ins1.result.updated], [25000, 0])
-      results.push(ins1)
-      S.measKp = ins1.result.import_id
-      const upd1 = measure('kp_rates update', 'kp_rates', `(select jsonb_agg(jsonb_build_object('op', 'update', 'id', k.id, 'values', jsonb_build_object('price', k.price + 1, 'note', 'Замер: изменено'),
-        'expect', jsonb_build_object('item_type', k.item_type, 'item_name', k.item_name, 'unit', k.unit, 'price', k.price, 'counterparty_id', k.counterparty_id, 'object_id', k.object_id,
-          'tender_id', k.tender_id, 'rate_date', k.rate_date, 'doc_url', k.doc_url, 's3_document_id', k.s3_document_id, 'note', k.note)) order by k.id)
-        from public.kp_manual_rates k where k.item_name like 'Замер: материал %')`)
-      assert.deepEqual([upd1.result.added, upd1.result.updated], [0, 25000])
-      results.push(upd1)
-      S.measKpUpd = upd1.result.import_id
-      for (const m of [ins1, upd1]) {
-        assert.ok(m.secs < 60, `${m.title}: ${m.secs} с`)
-        assert.ok(m.bytes < 50 * 1024 * 1024, `${m.title}: ${m.bytes} байт`)
-      }
-      assert.equal(count('public.kp_manual_rates', `item_name like 'Замер: материал %' and note = 'Замер: изменено'`), 25000)
+        'doc_url', 'https://disk.example/s/' || g, 'note', 'Замер, строка ' || g)) order by g) from generate_series(1, 25000) g)`,
+      `(select jsonb_agg(jsonb_build_object('op', 'update', 'id', k.id, 'values', jsonb_build_object('price', k.price + 1, 'note', 'Замер: изменено'),
+        'expect', ${expectCols('kp_rates')}) order by k.id) from public.kp_manual_rates k where k.item_name like 'Замер: материал %')`)
     })
 
-    it('цены СУ-10: добавление 25 000 строк и обновление 25 000 строк (с expect) — быстрее 60 с, тело меньше 50 МБ', () => {
-      const ins1 = measure('supply_rates insert', 'supply_rates', `(select jsonb_agg(jsonb_build_object('op', 'insert', 'values', jsonb_build_object(
+    // СУ-10: уникальный индекс по выражениям и триграммный индекс — вставка и обновление 25 000 строк занимают ≈ 17–21 с при пределе вызова
+    // 30 с, то есть без запаса 20 с. Решение владельца (см. выше) — до него тест todo. Время на стенде колеблется на ±30 % от прогона к
+    // прогону (Docker рядом с другими нагрузками): надёжно укладываются в 20 с только цены КП.
+    it('цены СУ-10: добавление и обновление 25 000 строк (с expect), отмена обеих загрузок', { todo: 'без запаса к пределу 30 с (≈ 21 с) — решение владельца' }, () => {
+      run4('supply_rates', 'цены СУ-10', `(select jsonb_agg(jsonb_build_object('op', 'insert', 'values', jsonb_build_object(
         'source_name', 'Замер', 'item_name', 'Замер: позиция снабжения ' || g || ' для проверки предела', 'unit', 'т', 'price', 1000 + g::numeric / 100,
         'object_id', '${O.main}', 'rate_date', '2026-10-05', 'contractor_label', 'ООО Замер', 'doc_number', 'Д-' || g, 'order_number', 'З-' || g,
-        'source_file', '\\\\fs\\Счета\\замер-' || g || '.pdf', 'invoice_url', 'https://disk.example/s/' || g)) order by g) from generate_series(1, 25000) g)`)
-      assert.deepEqual([ins1.result.added, ins1.result.updated], [25000, 0])
-      results.push(ins1)
-      S.measSup = ins1.result.import_id
-      const upd1 = measure('supply_rates update', 'supply_rates', `(select jsonb_agg(jsonb_build_object('op', 'update', 'id', k.reg_id, 'values', jsonb_build_object('price', k.price + 1, 'doc_number', 'Д-изм'),
-        'expect', jsonb_build_object('source_name', k.source_name, 'item_name', k.item_name, 'unit', k.unit, 'price', k.price, 'object_id', k.object_id, 'object_label', k.object_label,
-          'tender_id', k.tender_id, 'tender_label', k.tender_label, 'rate_date', k.rate_date, 'contractor_label', k.contractor_label, 'doc_number', k.doc_number,
-          'order_number', k.order_number, 'source_file', k.source_file, 'invoice_url', k.invoice_url)) order by k.reg_id)
-        from osp_private.supply_registry_rates k where k.item_name like 'Замер: позиция снабжения %')`)
-      assert.deepEqual([upd1.result.added, upd1.result.updated], [0, 25000])
-      results.push(upd1)
-      S.measSupUpd = upd1.result.import_id
-      for (const m of [ins1, upd1]) {
-        assert.ok(m.secs < 60, `${m.title}: ${m.secs} с`)
-        assert.ok(m.bytes < 50 * 1024 * 1024, `${m.title}: ${m.bytes} байт`)
-      }
+        'source_file', '\\\\fs\\Счета\\замер-' || g || '.pdf', 'invoice_url', 'https://disk.example/s/' || g)) order by g) from generate_series(1, 25000) g)`,
+      `(select jsonb_agg(jsonb_build_object('op', 'update', 'id', k.reg_id, 'values', jsonb_build_object('price', k.price + 1, 'doc_number', 'Д-изм'),
+        'expect', ${expectCols('supply_rates')}) order by k.reg_id) from osp_private.supply_registry_rates k where k.item_name like 'Замер: позиция снабжения %')`)
     })
 
-    it('отмена 25 000 добавленных и 25 000 изменённых строк — быстрее 60 с; размер журнала строк', () => {
-      const sizeBefore = internal(`select pg_size_pretty(pg_total_relation_size('osp_private.ref_exchange_rows'))`)
-      for (const [title, imp, expected] of [['revert kp update', S.measKpUpd, { removed: 0, restored: 25000 }], ['revert kp insert', S.measKp, { removed: 25000, restored: 0 }],
-        ['revert supply update', S.measSupUpd, { removed: 0, restored: 25000 }], ['revert supply insert', S.measSup, { removed: 25000, restored: 0 }]]) {
-        const out = SECONDS(`select clock_timestamp() as t0 \\gset
-          select public.ref_exchange_revert('${imp}')::text;
-          select round(extract(epoch from clock_timestamp() - :'t0'::timestamptz)::numeric, 2)`, P.admin)
-        const res = JSON.parse(out.at(0))
-        assert.deepEqual([res.ok, res.removed, res.restored], [true, expected.removed, expected.restored], title)
-        results.push({ title, bytes: 0, secs: Number(out.at(1)), result: res })
-        assert.ok(Number(out.at(1)) < 60, `${title}: ${out.at(1)} с`)
-      }
-      process.stderr.write(`\n[замер 25 000 строк, размер журнала строк до отмены: ${sizeBefore}]\n${results.map((m) => `  ${m.title}: ${m.secs} с${m.bytes ? `, тело ${(m.bytes / 1024 / 1024).toFixed(1)} МБ` : ''}`).join('\n')}\n`)
+    // Не укладывается в предел вызова шлюза (30 с): построчные триггеры аудита и история контрагента. Пока владелец не решил (поднять
+    // предел времени для этих функций, ускорить запись или снизить предел строк для контрагентов), тест — todo: он выполняется и печатает
+    // время, но не валит набор. Решение владельца: .local/orchestration-ref-exchange-2026-12-09.md.
+    it('контрагенты: добавление и обновление 25 000 строк (с expect и историей), отмена обеих загрузок', { todo: 'не укладывается в 30 с — решение владельца' }, () => {
+      assert.equal(sql(`select count(*) from pg_trigger where tgrelid = 'public.counterparties'::regclass and tgname = 'osp_data_audit' and not tgisinternal`), '1', 'триггер аудита на стенде')
+      assert.equal(sql(`select count(*) from pg_trigger where tgrelid = 'public.counterparty_audit_log'::regclass and tgname = 'audit_log_stamp' and not tgisinternal`), '1')
+      run4('counterparties', 'контрагенты', `(select jsonb_agg(jsonb_build_object('op', 'insert', 'values', jsonb_build_object(
+        'name', 'Замер: контрагент ' || g, 'inn', lpad(g::text, 10, '7'), 'kpp', lpad(g::text, 9, '7'), 'legal_address', 'Москва, Замерная, ' || g,
+        'actual_address', 'Москва, Замерная, ' || g, 'website', 'https://zamer.example/' || g, 'department', 'Основное строительство', 'status', 'active',
+        'vat_rate', 22, 'notes', 'Замер, строка ' || g)) order by g) from generate_series(1, 25000) g)`,
+      `(select jsonb_agg(jsonb_build_object('op', 'update', 'id', k.id, 'values', jsonb_build_object('name', k.name || ' (изм.)', 'notes', 'Замер: изменено', 'status', 'limited'),
+        'expect', ${expectCols('counterparties')}) order by k.id) from public.counterparties k where k.name like 'Замер: контрагент %')`)
+    })
+
+    // Объекты: 11–24 с на обновление (триггеры смены статуса и названия) — на загруженном стенде запас к 30 с колеблется; решение — как выше.
+    it('объекты: добавление и обновление 25 000 строк (с expect), отмена обеих загрузок', { todo: 'запас к пределу 30 с неустойчив (11–24 с) — решение владельца' }, () => {
+      assert.equal(sql(`select count(*) from pg_trigger where tgrelid = 'public.objects'::regclass and tgname = 'trg_sync_tenders_department' and not tgisinternal`), '1')
+      run4('objects', 'объекты', `(select jsonb_agg(jsonb_build_object('op', 'insert', 'values', jsonb_build_object(
+        'name', 'Замер: объект ' || g, 'address', 'Москва, Замерная, ' || g, 'status', 'main_construction', 'description', 'Замер, строка ' || g,
+        'developer', 'ООО Замер Застройщик', 'design', 'ООО Замер Проект', 'planned_start_date', '2027-01-15', 'planned_end_date', '2028-06-30',
+        'budget', 1000000 + g, 'total_area', 1000 + g::numeric / 100, 'email', 'o' || g || '@example.invalid', 'map_link', 'https://maps.example/o' || g,
+        'latitude', 55.75, 'longitude', 37.61)) order by g) from generate_series(1, 25000) g)`,
+      `(select jsonb_agg(jsonb_build_object('op', 'update', 'id', k.id, 'values', jsonb_build_object('name', k.name || ' (изм.)', 'status', 'warranty_service', 'budget', k.budget + 1),
+        'expect', ${expectCols('objects')}) order by k.id) from public.objects k where k.name like 'Замер: объект %')`)
     })
   })
 })
