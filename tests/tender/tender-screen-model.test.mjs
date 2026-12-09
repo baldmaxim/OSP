@@ -180,6 +180,7 @@ describe('Вкладка и подвкладка в адресе', () => {
 
   it('известные значения разбираются из строки, URLSearchParams и объекта', () => {
     assert.deepEqual(parseTabParam('?tab=anl&sub=mats'), { tab: 'anl', sub: 'mats' })
+    assert.deepEqual(parseTabParam('?tab=anl&sub=works'), { tab: 'anl', sub: 'works' }, '«Работы» — подвкладка «Анализа расценок и ПЗ»')
     assert.deepEqual(parseTabParam(new URLSearchParams('tab=pkg&sub=rd')), { tab: 'pkg', sub: 'rd' })
     assert.deepEqual(parseTabParam({ tab: 'kp' }), { tab: 'kp', sub: null })
     assert.deepEqual(parseTabParam('tab=part'), { tab: 'part', sub: null })
@@ -206,6 +207,8 @@ describe('Вкладка и подвкладка в адресе', () => {
     assert.deepEqual(STAFF_TABS.map((t) => t.key), ['pkg', 'anl', 'kp', 'part'])
     assert.deepEqual(STAFF_TABS[0].subs.map((s) => s.key), ['vor', 'rd', 'tz', 'graph', 'bsm'])
     assert.deepEqual(STAFF_TABS[0].subs.map((s) => s.label), ['ВОР', 'РД', 'ТЗ', 'График', 'БСМ'])
+    assert.deepEqual(STAFF_TABS[1].subs.map((s) => s.key), ['pz', 'works', 'mats'])
+    assert.deepEqual(STAFF_TABS[1].subs.map((s) => s.label), ['План затрат', 'Работы', 'Материалы'])
   })
 
   it('ТЗ, график и БСМ — в адресе: sub=tz | graph | bsm', () => {

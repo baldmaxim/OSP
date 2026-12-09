@@ -284,6 +284,9 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.equal((await selects(page, 'tender_docs')).length, 1, 'карточки документов: одна выборка')
       assert.equal((await selects(page, 'tender_audit_log')).length, 0, 'история — только окном')
       assert.equal((await selects(page, 'tender_vor_supply_rates')).length, 0, 'цены снабжения — только в «Материалах»')
+      for (const table of ['tender_work_rates', 'tender_work_position_notes', 'tender_work_rate_log']) {
+        assert.equal((await selects(page, table)).length, 0, `${table}: цены работ — только в «Работах»`)
+      }
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -297,6 +300,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       ['/tenders/tender-1?tab=kp', 'kp', null],
       ['/tenders/tender-1?tab=anl', 'anl', 'pz'],
       ['/tenders/tender-1?tab=anl&sub=mats', 'anl', 'mats'],
+      ['/tenders/tender-1?tab=anl&sub=works', 'anl', 'works'],
       ['/tenders/tender-1?tab=pkg&sub=rd', 'pkg', 'rd'],
       ['/tenders/tender-1?tab=pkg&sub=tz', 'pkg', 'tz'],
       ['/tenders/tender-1?tab=pkg&sub=graph', 'pkg', 'graph'],
@@ -477,9 +481,13 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     try {
       await page.getByRole('tab', { name: /^План затрат/ }).focus()
       await page.keyboard.press('ArrowRight')
+      await page.locator('.tsc-seg .btn-view-toggle.active[data-sub="works"]').waitFor({ timeout: 5000 })
+      await page.keyboard.press('ArrowRight')
       await page.locator('.tsc-seg .btn-view-toggle.active[data-sub="mats"]').waitFor({ timeout: 5000 })
       await page.keyboard.press('Home')
       await page.locator('.tsc-seg .btn-view-toggle.active[data-sub="pz"]').waitFor({ timeout: 5000 })
+      await page.keyboard.press('End')
+      await page.locator('.tsc-seg .btn-view-toggle.active[data-sub="mats"]').waitFor({ timeout: 5000 })
       assert.deepEqual(errors, [])
     } finally {
       await close()

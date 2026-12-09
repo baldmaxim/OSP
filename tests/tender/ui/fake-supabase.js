@@ -4,7 +4,9 @@
 // insert/upsert/update/delete с .select(). Встраивания (objects(name)…) не
 // разбираются — нужные поля заранее лежат в данных. Каждый запрос ждёт
 // искусственную «сетевую» задержку и учитывается в window.__supabaseStats.
-// window.__fakeTriggers[таблица](строка, прежняя) — подмена триггера «до записи» (расчёт в базе);
+// window.__fakeTriggers[таблица](строка, прежняя) — подмена триггера «до записи» (расчёт в базе); триггер может отклонить запись, бросив
+// ошибку с кодом (new Error + { code, hint }): ответ — { data: null, error: { code, message, hint } }, строка остаётся прежней (как RAISE
+// EXCEPTION в базе: 40001 «строку изменили», 23514 «проверка»);
 // window.__fakeErrors[таблица] — ответ ошибкой на любой запрос к таблице (например, «таблицы нет»).
 // window.__fakeHold({ table, op, filters, payload, patch }) → { delay?, error?, stale? } — задержать или уронить отдельный запрос
 // (например, одну из двух частей очереди «Проверки КП»); stale — выборка со строками на момент запроса; payload / patch —
@@ -244,6 +246,17 @@ function written(q, affected) {
   return { data, error: null }
 }
 
+// Триггер «до записи» отклонил запись (бросил ошибку с кодом) — ответ с ошибкой, как у PostgREST; прочие исключения — как были.
+function guard(fn) {
+  try {
+    fn()
+    return null
+  } catch (e) {
+    if (!e?.code) throw e
+    return { data: null, error: { code: e.code, message: e.message, hint: e.hint || null, details: null } }
+  }
+}
+
 async function run(q) {
   stats.active++
   stats.maxActive = Math.max(stats.maxActive, stats.active)
@@ -314,8 +327,10 @@ async function run(q) {
       const existing = keys ? rows.find((r) => keys.every((k) => String(r[k]) === String(input[k]))) : null
       if (existing) {
         const old = { ...existing }
-        Object.assign(existing, input, { updated_at: now })
-        trigger?.(existing, old)
+        const next = { ...existing, ...input, updated_at: now }
+        const rejected = guard(() => trigger?.(next, old))
+        if (rejected) return rejected
+        Object.assign(existing, next)
         after?.('update', existing, old)
         affected.push(existing)
       } else {
@@ -324,7 +339,8 @@ async function run(q) {
           return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint (${unique.join(', ')})` } }
         }
         const row = { id: uuid(), created_at: now, updated_at: now, ...input }
-        trigger?.(row, null)
+        const rejected = guard(() => trigger?.(row, null))
+        if (rejected) return rejected
         rows.push(row)
         after?.('insert', row, null)
         affected.push(row)
@@ -337,8 +353,10 @@ async function run(q) {
     const affected = applyFilters(rows, q.filters)
     for (const r of affected) {
       const old = { ...r }
-      Object.assign(r, q.patch, { updated_at: now })
-      trigger?.(r, old)
+      const next = { ...r, ...q.patch, updated_at: now }
+      const rejected = guard(() => trigger?.(next, old))
+      if (rejected) return rejected
+      Object.assign(r, next)
       after?.('update', r, old)
     }
     return written(q, affected)

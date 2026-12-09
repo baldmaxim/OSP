@@ -15,7 +15,7 @@ export const COUNTDOWN_MAX_DAYS = 30
 const MATERIALS_COMPLETED = 'Завершён'
 const MATERIALS_TYPE = 'materials'
 
-// Вкладки экрана и их подвкладки. Первая подвкладка — умолчание. Перечень растёт по этапам задачи (Работы — следующий этап).
+// Вкладки экрана и их подвкладки. Первая подвкладка — умолчание.
 export const STAFF_TABS = [
   {
     key: 'pkg',
@@ -25,7 +25,11 @@ export const STAFF_TABS = [
       { key: 'tz', label: 'ТЗ' }, { key: 'graph', label: 'График' }, { key: 'bsm', label: 'БСМ' },
     ],
   },
-  { key: 'anl', title: 'Анализ расценок и ПЗ', subs: [{ key: 'pz', label: 'План затрат' }, { key: 'mats', label: 'Материалы' }] },
+  {
+    key: 'anl',
+    title: 'Анализ расценок и ПЗ',
+    subs: [{ key: 'pz', label: 'План затрат' }, { key: 'works', label: 'Работы' }, { key: 'mats', label: 'Материалы' }],
+  },
   { key: 'kp', title: 'Сводные КП', subs: [] },
   { key: 'part', title: 'Участники', subs: [] },
 ]

@@ -1,5 +1,6 @@
 // Данные крупного тендера для стенда (выполняется до импорта страницы).
 import { normName } from '../../../src/utils/supplyRateHelpers.js'
+import { normUnit } from '../../../src/utils/supplySimilarity.js'
 import { codeKey, numberKey, parseContractNumber } from '../../../src/utils/contractNumbering.js'
 // Сервер сверки с SIGNAL (/api/signal/*): подменяет fetch только при ?signal=… (см. signal-fake.js).
 import './signal-fake.js'
@@ -2101,4 +2102,172 @@ if (params.get('screen') === '1') {
     { id: 1, tender_id: 'tender-1', event_type: 'created', field_name: null, old_value: null, new_value: null, description: 'Тендер создан',
       changed_at: '2026-08-01T14:30:00Z', changed_by_name: 'Архипов А. М.', changed_by_role: 'employee' },
   ]
+}
+
+// ── Цены работ ВОР (миграция 20270315): tender_work_rates, tender_work_position_notes, tender_work_rate_log ──────────────────
+// Триггеры базы подменены той же логикой (расчёт цены и суммы, версия строки, 40001 на чужую версию и на одновременное создание, 23514
+// на отказ проверки, журнал); ключи work_key и unit_key создаёт «база» (normName и normUnit — их совпадение со SQL проверяет
+// tests/supply/norm-name.test.mjs). Таблицы есть всегда и пусты; данные — по параметрам:
+//   works=1       — у tender-p (гарантийный отдел, № 291) во вкладке «ВОР» два ВОР с работами: «ОВ» и «ВК»; одинаковые работы разных ВОР
+//                   (с другим написанием и «м2» / «м²») собираются в одну строку, у работы с разной ед. изм. — своя строка, у одной работы
+//                   нет объёма; строки материалов в расценку работ не попадают;
+//   worksPriced=1 — (с works=1) цены, комментарий, документ (ссылка и файл) и журнал уже есть;
+// Чужая правка и одновременное создание проверяет work-pricing.test.mjs: строку меняют прямо в window.__fakeDb (+ __fakeTouch), как
+// коллега в другом окне, а триггер отвечает 40001.
+{
+  const fdb = window.__fakeDb
+  const wparams = new URLSearchParams(window.location.search)
+  const roundTo2 = (v) => Math.round((v + Number.EPSILON) * 100) / 100
+  const reject = (code, hint, message) => Object.assign(new Error(message), { code, hint })
+  fdb.tender_work_rates ||= []
+  fdb.tender_work_position_notes ||= []
+  fdb.tender_work_rate_log ||= []
+  window.__fakeTriggers ||= {}
+  window.__fakeGenerated ||= {}
+  window.__fakeAfter ||= {}
+  const keysOf = (r) => ({ work_key: normName(r.work_name), unit_key: normUnit(r.unit) })
+  window.__fakeGenerated.tender_work_rates = keysOf
+  window.__fakeGenerated.tender_work_position_notes = keysOf
+  const samePosition = (a, b) => a.tender_id === b.tender_id && a.work_key === b.work_key && a.unit_key === b.unit_key
+
+  // tender_work_rates_compute: вычисляемые поля — всегда функция способа ввода, значения и объёма; версия и одновременное создание.
+  window.__fakeTriggers.tender_work_rates = (row, old) => {
+    if (old) {
+      if (row.row_version !== old.row_version) throw reject('40001', 'row_version', 'Строку изменили — обновите данные')
+      if (row.tender_id !== old.tender_id || row.estimate_name !== old.estimate_name) throw reject('23514', 'work_key', 'Цену работы нельзя перенести на другой тендер или другой ВОР')
+      row.work_name = old.work_name
+      row.unit = old.unit
+      row.id = old.id
+      row.created_at = old.created_at
+      if (row.price_input === old.price_input && row.input_value === old.input_value && row.volume_at_input === old.volume_at_input) {
+        Object.assign(row, { work_price: old.work_price, work_price_exact: old.work_price_exact, work_total: old.work_total,
+          row_version: old.row_version, updated_by: old.updated_by, updated_at: old.updated_at })
+        return
+      }
+      row.row_version = old.row_version + 1
+    } else {
+      const found = fdb.tender_work_rates.some((r) => r.estimate_name === row.estimate_name && samePosition(r, row))
+      if (row.row_version == null || row.row_version < 1) {
+        if (found) throw reject('40001', 'row_version', 'Позицию уже создал другой сотрудник — обновите данные')
+        row.row_version = 1
+      } else if (found) {
+        throw reject('23505', null, 'duplicate key value violates unique constraint')
+      }
+    }
+    row.updated_by = 'user-1'
+    if (!['unit', 'total', 'import'].includes(row.price_input)) throw reject('23514', 'work_value', 'Цену задаёт значение ввода (input_value) и способ ввода (price_input)')
+    if (!(row.input_value > 0)) throw reject('23514', 'work_value', 'Цена и сумма должны быть больше нуля')
+    let exact
+    let total
+    if (row.price_input === 'total') {
+      if (!(row.volume_at_input > 0)) throw reject('23514', 'work_volume', 'Сумму можно ввести только у позиции с объёмом')
+      total = roundTo2(row.input_value)
+      exact = total / row.volume_at_input
+    } else {
+      exact = row.input_value
+      total = row.volume_at_input > 0 ? roundTo2(exact * row.volume_at_input) : null
+    }
+    const price = roundTo2(exact)
+    if (!(price > 0)) throw reject('23514', 'work_value', 'Цена за единицу выходит меньше копейки')
+    Object.assign(row, { work_price: price, work_price_exact: exact, work_total: total })
+  }
+  // tender_work_rates_log: пишет только триггер, когда что-то изменилось.
+  let logSeq = fdb.tender_work_rate_log.length
+  window.__fakeAfter.tender_work_rates = (op, row, old) => {
+    if (op === 'update' && ['work_price', 'work_price_exact', 'work_total', 'price_input', 'input_value', 'volume_at_input'].every((k) => row[k] === old[k])) return
+    const at = op === 'delete' ? old : row
+    logSeq += 1
+    fdb.tender_work_rate_log.push({
+      id: logSeq, tender_id: at.tender_id, rate_id: at.id, op, estimate_name: at.estimate_name, work_name: at.work_name, unit: at.unit,
+      old_price: op === 'insert' ? null : old.work_price, new_price: op === 'delete' ? null : row.work_price,
+      old_total: op === 'insert' ? null : old.work_total, new_total: op === 'delete' ? null : row.work_total,
+      old_input: op === 'insert' ? null : old.price_input, new_input: op === 'delete' ? null : row.price_input,
+      input_value: op === 'delete' ? null : row.input_value, volume_at_input: op === 'delete' ? null : row.volume_at_input,
+      changed_by: 'user-1', changed_by_name: 'Тест', changed_at: new Date(Date.now() + logSeq).toISOString(),
+    })
+  }
+  // tender_work_position_notes_touch: версия, одновременное создание, повтор тех же значений ничего не меняет.
+  window.__fakeTriggers.tender_work_position_notes = (row, old) => {
+    row.comment = String(row.comment ?? '').trim() || null
+    row.url = String(row.url ?? '').trim() || null
+    if (old) {
+      if (row.row_version !== old.row_version) throw reject('40001', 'row_version', 'Строку изменили — обновите данные')
+      row.work_name = old.work_name
+      row.unit = old.unit
+      row.id = old.id
+      row.created_at = old.created_at
+      if (row.comment === old.comment && row.url === old.url && (row.s3_document_id || null) === (old.s3_document_id || null)) {
+        Object.assign(row, { row_version: old.row_version, updated_by: old.updated_by, updated_at: old.updated_at })
+        return
+      }
+      row.row_version += 1
+    } else {
+      const found = fdb.tender_work_position_notes.some((r) => samePosition(r, row))
+      if (row.row_version == null || row.row_version < 1) {
+        if (found) throw reject('40001', 'row_version', 'Позицию уже создал другой сотрудник — обновите данные')
+        row.row_version = 1
+      } else if (found) {
+        throw reject('23505', null, 'duplicate key value violates unique constraint')
+      }
+    }
+    row.s3_document_id ||= null
+    row.updated_by = 'user-1'
+  }
+
+  if (wparams.get('works') === '1') {
+    // ВОР «ОВ» и «ВК» тендера tender-p. Код «Р» — работа; «мат.» — материал (в расценку работ не входит).
+    const work = (doc, n, name, unit, volume) => ({
+      id: `wk-${doc}-${n}`, tender_id: 'tender-p', estimate_name: doc, row_number: n, code: 'Р', cost_name: name, unit, work_volume: volume,
+      material_consumption: null, is_section: false, outline_level: 1,
+    })
+    fdb.tender_estimate_items.push(
+      { id: 'wk-ov-s', tender_id: 'tender-p', estimate_name: 'ОВ', row_number: 1, code: null, cost_name: 'Раздел 1', unit: null, work_volume: null, material_consumption: null, is_section: true, outline_level: 0 },
+      work('ОВ', 2, 'Монтаж  откосов', 'м2', 10),
+      work('ОВ', 3, 'Устройство утепления стен', 'м2', 42),
+      work('ОВ', 4, 'Герметизация швов', 'м', 3),
+      work('ОВ', 5, 'Монтаж откосов', 'пог. м', 8),
+      work('ОВ', 6, 'Пусконаладочные работы', 'компл', null),
+      { id: 'wk-ov-m', tender_id: 'tender-p', estimate_name: 'ОВ', row_number: 7, code: 'мат.', cost_name: 'Утеплитель минераловатный', unit: 'м3', work_volume: null, material_consumption: 12, is_section: false, outline_level: 1 },
+      work('ВК', 1, 'монтаж откосов', 'м²', 5),
+      work('ВК', 2, 'Герметизация швов', 'м', 4),
+      work('ВК', 3, 'Прокладка кабельной трассы', 'м', 7.5),
+    )
+    if (wparams.get('worksPriced') === '1') {
+      const rate = (id, doc, name, unit, mode, value, volume, extra = {}) => {
+        const row = { id, tender_id: 'tender-p', estimate_name: doc, work_name: name, unit, ...keysOf({ work_name: name, unit }), price_input: mode, input_value: value, volume_at_input: volume,
+          row_version: 1, updated_by: 'user-2', created_at: '2026-12-01T09:00:00Z', ...extra }
+        const exact = mode === 'total' ? value / volume : value
+        Object.assign(row, { work_price: roundTo2(exact), work_price_exact: exact, work_total: mode === 'total' ? roundTo2(value) : volume > 0 ? roundTo2(exact * volume) : null,
+          updated_at: extra.updated_at || '2026-12-01T09:00:00Z' })
+        return row
+      }
+      fdb.tender_work_rates.push(
+        rate('wr-1', 'ОВ', 'Устройство утепления стен', 'м2', 'unit', 1190.48, 42),
+        rate('wr-2', 'ОВ', 'Герметизация швов', 'м', 'total', 1000, 3, { row_version: 2 }),
+        rate('wr-orphan', 'ОВ', 'Демонтаж старых откосов', 'м2', 'unit', 300, null),
+      )
+      fdb.tender_work_position_notes.push(
+        { id: 'wn-1', tender_id: 'tender-p', work_name: 'Устройство утепления стен', unit: 'м2', ...keysOf({ work_name: 'Устройство утепления стен', unit: 'м2' }),
+          comment: 'Цена по КП подрядчика от 01.12', url: 'https://disk.example.ru/d/kp-utep', s3_document_id: null, row_version: 1, updated_by: 'user-2',
+          created_at: '2026-12-01T09:05:00Z', updated_at: '2026-12-01T09:05:00Z' },
+        { id: 'wn-2', tender_id: 'tender-p', work_name: 'Герметизация швов', unit: 'м', ...keysOf({ work_name: 'Герметизация швов', unit: 'м' }),
+          comment: null, url: null, s3_document_id: 'doc-work-1', row_version: 1, updated_by: 'user-2',
+          created_at: '2026-12-01T09:06:00Z', updated_at: '2026-12-01T09:06:00Z' },
+      )
+      fdb.s3_documents.push({
+        id: 'doc-work-1', owner_type: 'tender', owner_id: 'tender-p', doc_category: 'work_doc', file_name: 'КП на герметизацию.pdf',
+        s3_key: 'tenders/tender-p/work-doc-1.pdf', created_at: '2026-12-01T09:06:00Z', uploaded_by_name: 'Сметов С. С.', size_bytes: 20000, mime_type: 'application/pdf',
+      })
+      // Содержимое файла документа (хранилище стенда отдаёт его по ссылке на скачивание).
+      window.__fakeFiles = { ...(window.__fakeFiles || {}), 'tenders/tender-p/work-doc-1.pdf': 'data:application/pdf;base64,JVBERi0xLjQKJSVFT0YK' }
+      // Журнал: цена утепления поставлена вводом 1000 за единицу, затем поменяна на 1190,48.
+      fdb.tender_work_rate_log.push(
+        { id: 1, tender_id: 'tender-p', rate_id: 'wr-1', op: 'insert', estimate_name: 'ОВ', work_name: 'Устройство утепления стен', unit: 'м2', old_price: null, new_price: 1000, old_total: null, new_total: 42000,
+          old_input: null, new_input: 'unit', input_value: 1000, volume_at_input: 42, changed_by: 'user-2', changed_by_name: 'Сметов С. С.', changed_at: '2026-11-30T09:00:00Z' },
+        { id: 2, tender_id: 'tender-p', rate_id: 'wr-1', op: 'update', estimate_name: 'ОВ', work_name: 'Устройство утепления стен', unit: 'м2', old_price: 1000, new_price: 1190.48, old_total: 42000, new_total: 50000.16,
+          old_input: 'unit', new_input: 'unit', input_value: 1190.48, volume_at_input: 42, changed_by: 'user-2', changed_by_name: 'Сметов С. С.', changed_at: '2026-12-01T09:00:00Z' },
+      )
+      logSeq = 2
+    }
+  }
 }

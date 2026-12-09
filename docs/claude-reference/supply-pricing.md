@@ -625,6 +625,28 @@
   заново не накатит. Файлы: `supabase/migrations/` и `migration/yandex/` (+ `.check.sql`), проверки для прода —
   `migration/backup/checks/20270314_tender_docs_section.sql`, `…/20270315_tender_work_rates.sql`. Пара тел функций сторожится в
   `tests/supply/migrations.test.mjs`.
+- **Интерфейс «Работы»** (этап (г), `src/components/pricing/WorkPricingPanel.jsx`, `src/services/workPricing.js`, `src/utils/workPricingModel.js`):
+  подвкладка `?tab=anl&sub=works` монтируется при первом открытии и остаётся смонтированной (keepAlive, `TenderWorksPane`): до открытия
+  выборок `tender_work_*` нет, счётчик подвкладки — число собранных работ по `buildWorkPositions(estimateItems)`. Позиции — строки ВОР с
+  `isWorkItem` (без разделов, без наименования), ключ `normName(имя) + '|' + normUnit(ед.)` = `work_key|unit_key` базы (совпадение — тест
+  `tests/supply/norm-name.test.mjs`, нужен PostgreSQL; İ и подобные в единицах не бывают — у JS и PostgreSQL разный перевод в нижний регистр).
+  Строка «Собранные» — работа всех ВОР (объём сложен); «По ВОРам» — позиции каждого ВОР. Ввод цены — каждому ВОР строки (`price_input='unit'`);
+  ввод суммы на строку из нескольких ВОР — доли по объёму методом наибольших остатков (`splitTotal`: сумма долей = введённая до копейки,
+  у каждой доли точная цена отличается от общей меньше, чем на копейку итога; `price_input='total'` у каждого, у ВОР без объёма — цена
+  сумма ÷ общий объём). «Разные» — когда цены ВОР различаются (посчитанные из суммы — с допуском на округление долей, `samePrice`).
+  Запись (`saveWorkRate`): существующая — правка по `id` с `row_version` в теле, новая — вставка с `row_version: null`; `40001` (подсказка
+  `row_version`) — окно `SupplyConflictDialog` (`priceOf`/`totalOf`) и перечитанная строка; `23514` — ошибка строки с текстом базы; отказ
+  (нет права, сеть) — строка «Не сохранено» с «Повторить» / «Отменить ввод», значение остаётся. Комментарий и документ — `saveWorkNote`
+  (при конфликте версий комментарии склеиваются `mergeNote`, пустая строка удаляется клиентом); окна — `SupplyLinkDialog` (`loadDocs`,
+  `texts`) и `SupplyRateHistory` (`load`, журнал `tender_work_rate_log`, «Вернуть» — обычная правка с версией). Файл документа —
+  `uploadWorkDoc` (`work_doc`, строка в `tests/osp-api/lib/upload-sites.mjs`), скачивание — `downloadS3File`. Excel по ВОР: разбор —
+  `src/utils/priceExcelImport.js` (общий со снабжением), окно листа и столбцов — `PriceSheetConfigDialog` (общее), отчёт — `WorkImportReport`
+  (ручная цена без согласия не меняется; «Итого…» пропускается; не найденные в ВОР — списком); записанное — `price_input='import'`. «Нет в
+  ВОР» — цены без позиции, удаление по одной и «Удалить все» с подтверждением. Права: `editable = canEdit('tenders') && !deleted_at`; без
+  права и без таблиц (`42P01`/`PGRST205`, плашка «Цены работ появятся после обновления базы») полей ввода нет, «Скачать Excel» (лист на ВОР
+  и «нерасценённые») и журнал доступны. Кнопок «Цены из файла», «Версии ВОР» и подбора из прошлых тендеров нет (решение владельца).
+  Тесты: `tests/tender/work-pricing-model.test.mjs`, `tests/tender/work-pricing.test.mjs` (стенд `?works=1[&worksPriced=1]`, триггеры
+  базы в `tests/tender/ui/seed.js`, ошибки триггеров — `guard` в `tests/tender/ui/fake-supabase.js`).
 - **Тесты**: `tests/supply/work-rates-db.test.mjs` (обе базы на слепке: расчёт, журнал, права, комментарий и документ, каскад, проверка,
   откат), `tests/tender/tender-docs-section-db.test.mjs`, `work_doc` — `tests/osp-api/server.test.mjs`. Настоящий `migrate.sh` на копии прода
   (`tests/db/yandex-migrations.test.mjs`, правила прав под одну учётку) идёт только при проверенной копии в `migration/dumps`.

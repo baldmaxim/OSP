@@ -12,22 +12,27 @@ const SOURCE = { unit: 'цена за ед.', total: 'итоговая сумм�
 
 // Что было с ценой позиции: журнал tender_supply_rate_log (пишет база на каждое изменение, откуда бы оно ни шло).
 // «Вернуть» — записать прежнее значение тем же способом, каким его вводили.
-export default function SupplyRateHistory({ mainId, target, canRestore, onRestore, onClose }) {
+// load(target) → Promise<строки журнала> — откуда читать (по умолчанию журнал расценки снабжения; расценка работ ВОР,
+// WorkPricingPanel, подставляет журнал tender_work_rate_log). Столбцы строки те же: op, old_/new_ price, total, input, changed_at.
+export default function SupplyRateHistory({ mainId, target, canRestore, onRestore, onClose, load = null }) {
   const [rows, setRows] = useState(null)
   const [error, setError] = useState('')
   const closeRef = useRef(null)
   useEffect(() => {
     let alive = true
-    loadRateHistory(mainId, target.rate
-      ? { rateId: target.rate.id }
-      : { estimateName: target.estimateName, materialName: target.position.name })
+    const read = load
+      ? load(target)
+      : loadRateHistory(mainId, target.rate
+        ? { rateId: target.rate.id }
+        : { estimateName: target.estimateName, materialName: target.position.name })
+    read
       .then((data) => { if (alive) setRows(data) })
       .catch((e) => { if (alive) setError(e.message || 'Не удалось загрузить историю') })
     closeRef.current?.focus()
     const onKey = (e) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
     return () => { alive = false; window.removeEventListener('keydown', onKey) }
-  }, [mainId, target, onClose])
+  }, [mainId, target, onClose, load])
 
   // Значение, к которому можно вернуться: после изменения (или до удаления).
   const valueOf = (r) => (r.op === 'delete'
@@ -54,6 +59,7 @@ export default function SupplyRateHistory({ mainId, target, canRestore, onRestor
                     <div className="sp-history-head">
                       <span className="ui-num">{fmtTime(r.changed_at)}</span>
                       <span>{r.changed_by_name || 'Пользователь'}</span>
+                      {target.showVor && r.estimate_name && <span className="sp-muted">ВОР «{r.estimate_name}»</span>}
                     </div>
                     <div className="sp-history-what">
                       {r.op === 'delete' && <>Цена удалена (была {money(r.old_price)} за ед.)</>}

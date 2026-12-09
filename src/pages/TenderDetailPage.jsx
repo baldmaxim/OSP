@@ -3,9 +3,12 @@ import { useParams, useNavigate } from 'react-router-dom'
 import * as XLSX from 'xlsx'
 import { db } from '../api'
 import { fetchAllRowsParallel } from '../utils/fetchAllRows'
-import { getColumnPreviews } from '../utils/parseProposalExcel'
+import {
+  loadPriceColumnMap, savePriceColumnMap, cleanNumericValue, detectStartRow, readPriceWorkbook, sheetRows, parsePriceRows,
+} from '../utils/priceExcelImport'
 import { normName, supplyKey, rateUnitPrice } from '../utils/supplyRateHelpers'
 import { isWorkItem, aggregateEstimate } from '../utils/vorMaterials'
+import { buildWorkPositions } from '../utils/workPricingModel'
 import { fmtMoney, concatCombinedEstimate, getHeaderKeys } from '../utils/tenderEstimateView'
 import { reorderSiblings } from '../utils/appendixTree'
 import { sanitizeUserText, sanitizeDeep } from '../utils/text'
@@ -23,7 +26,8 @@ import TenderScreen from '../components/tender-screen/TenderScreen'
 import useTenderTabParam from '../components/tender-screen/useTenderTabParam'
 import TenderHistoryDialog from '../components/tender-screen/staff/TenderHistoryDialog'
 import TenderPackageSection from '../components/tender-screen/staff/TenderPackageSection'
-import TenderAnalysisSection, { TenderMaterialsPane } from '../components/tender-screen/staff/TenderAnalysisSection'
+import TenderAnalysisSection, { TenderMaterialsPane, TenderWorksPane } from '../components/tender-screen/staff/TenderAnalysisSection'
+import PriceSheetConfigDialog from '../components/pricing/PriceSheetConfigDialog'
 import TenderProposalsSection from '../components/tender-screen/staff/TenderProposalsSection'
 import TenderParticipantsSection from '../components/tender-screen/staff/TenderParticipantsSection'
 import { countVorRdDocsByCategory, RD_CATEGORY, VOR_STATEMENT_CATEGORY, LEGACY_VOR_CATEGORY } from '../services/tenderVorRd'
@@ -52,33 +56,9 @@ const PARTICIPANT_STATUS_LABEL = {
 // task 406/407/408: normName и supplyKey вынесены в ../utils/supplyRateHelpers
 // (переиспользуются в TenderProposalsCompare для колонки «Цена от снабжения»).
 
-// task 405: выбор листа/столбцов при импорте расценок снабжения
-const SUPPLY_COLUMN_COUNT = 26
-const SUPPLY_COLUMN_FIELDS = [
-  { key: 'name',  label: 'Наименование', default: 0, required: true },
-  { key: 'unit',  label: 'Ед. изм.',     default: 1, required: false },
-  { key: 'price', label: 'Цена',         default: 2, required: true },
-]
-const SUPPLY_COLUMN_DEFAULTS = Object.fromEntries(SUPPLY_COLUMN_FIELDS.map(f => [f.key, f.default]))
+// task 405: выбор листа/столбцов при импорте расценок снабжения (поля, разбор и окно — общие с расценкой работ:
+// utils/priceExcelImport.js, components/pricing/PriceSheetConfigDialog.jsx)
 const SUPPLY_COLS_LS_KEY = 'supply-rates-cols'
-
-// Загрузка сохранённого маппинга столбцов с фолбэком на дефолты (паттерн из TenderProposalUploadModal).
-const loadSupplyColumnMap = () => {
-  try {
-    const raw = localStorage.getItem(SUPPLY_COLS_LS_KEY)
-    if (!raw) return { ...SUPPLY_COLUMN_DEFAULTS }
-    const parsed = JSON.parse(raw)
-    const out = { ...SUPPLY_COLUMN_DEFAULTS }
-    for (const k of Object.keys(SUPPLY_COLUMN_DEFAULTS)) {
-      const v = parsed[k]
-      if (v === null) out[k] = null
-      else if (Number.isInteger(v) && v >= 0 && v < SUPPLY_COLUMN_COUNT) out[k] = v
-    }
-    return out
-  } catch {
-    return { ...SUPPLY_COLUMN_DEFAULTS }
-  }
-}
 
 // task 345 + 346: сопоставление столбцов Excel — как в «Анализ ВОР/КП».
 // Объёмы только раздельные: workVolume + materialVolume. Общий объём не нужен.
@@ -292,6 +272,8 @@ function TenderDetailPage() {
   // Таблица расценки снабжения: после первого открытия подвкладки «Материалы» остаётся смонтированной (скрытой), чтобы
   // возврат не грузил всё заново и не терял незаконченный ввод.
   const [supplyOpenedFor, setSupplyOpenedFor] = useState(null)
+  // То же для «Работ»: цены работ грузятся при первом открытии подвкладки и после него остаются на странице.
+  const [worksOpenedFor, setWorksOpenedFor] = useState(null)
   const onSupplyRates = useCallback((rows) => {
     loadedTabsRef.current.add('supply')
     setSupplyRates(rows)
@@ -306,6 +288,7 @@ function TenderDetailPage() {
       fetchSupplyRates()
     }
     if (activeTab === 'anl' && activeSub === 'mats') setSupplyOpenedFor(tenderId)
+    if (activeTab === 'anl' && activeSub === 'works') setWorksOpenedFor(tenderId)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, activeSub, tenderId])
 
@@ -351,20 +334,6 @@ function TenderDetailPage() {
       setSupplyRates([])
       return []
     }
-  }
-
-  // Очистка числовых значений из Excel (валюта, пробелы, запятая → точка)
-  const cleanNumericValue = (value) => {
-    if (value === null || value === undefined || value === '') return null
-    if (typeof value === 'number') return Math.round(value * 100) / 100
-    let str = String(value)
-    str = str.replace(/[₽$€¥£]/g, '')
-    str = str.replace(/\s/g, '')
-    str = str.replace(',', '.')
-    str = str.replace(/[^\d.-]/g, '')
-    const n = parseFloat(str)
-    // task 261: округляем до сотых (2 знака после запятой)
-    return isNaN(n) ? null : Math.round(n * 100) / 100
   }
 
   // Авто-граница таблицы ВОР: последняя строка, где в любом столбце значение начинается
@@ -633,28 +602,18 @@ function TenderDetailPage() {
     const docName = supplySelectedDoc
     try {
       const data = new Uint8Array(await file.arrayBuffer())
-      const workbook = XLSX.read(data, { type: 'array' })
+      const workbook = readPriceWorkbook(data)
       const sheetNames = workbook.SheetNames
       const sheetName = sheetNames[0]
       // Авто-определение строки-заголовка для дефолтного значения «Со строки».
-      const sheet = workbook.Sheets[sheetName]
-      const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 })
-      let headerIdx = -1
-      for (let i = 0; i < Math.min(10, rows.length); i++) {
-        const row = rows[i]
-        if (row && row.some(c => c && typeof c === 'string' &&
-          (c.toLowerCase().includes('наименование') || c.toLowerCase().includes('материал')))) {
-          headerIdx = i
-          break
-        }
-      }
+      const rows = sheetRows(workbook, sheetName)
       setSupplyConfig({
         workbook,
         sheetNames,
         sheetName,
-        startRow: String(headerIdx >= 0 ? headerIdx + 2 : 1),
+        startRow: detectStartRow(rows),
         endRow: '',
-        columnMap: loadSupplyColumnMap(),
+        columnMap: loadPriceColumnMap(SUPPLY_COLS_LS_KEY),
         fileName: file.name,
         docName,
       })
@@ -674,34 +633,19 @@ function TenderDetailPage() {
       return
     }
     try {
-      const sheet = workbook.Sheets[sheetName]
-      const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 })
-      const from = Math.max(0, (parseInt(startRow, 10) || 1) - 1)
-      const endParsed = parseInt(endRow, 10)
-      const to = endParsed ? Math.min(rows.length, endParsed) : rows.length
+      const rows = sheetRows(workbook, sheetName)
       const existingMap = new Map()
       for (const r of supplyRates) {
         if ((r.estimate_name || 'Основная смета') === docName) {
           existingMap.set(normName(r.material_name), r) // task 406: тот же ключ, что при сопоставлении
         }
       }
-      const seen = new Set()
       const newItems = [], sameItems = [], conflictItems = []
-      for (let i = from; i < to; i++) {
-        const row = rows[i]
-        if (!row) continue
-        const nameCell = row[columnMap.name]
-        if (nameCell == null || nameCell === '') continue
-        const materialName = String(nameCell).trim()
-        const unit = (columnMap.unit != null && row[columnMap.unit] != null)
-          ? String(row[columnMap.unit]).trim() : ''
-        const price = cleanNumericValue(row[columnMap.price])
-        if (!materialName || !price || price <= 0) continue
-        const lk = normName(materialName) // task 406: согласовано с ключом сопоставления
-        if (seen.has(lk)) continue // дубликат в файле — берём первое вхождение
-        seen.add(lk)
-        const rate = { material_name: materialName, unit, supply_price: price }
-        const existing = existingMap.get(lk)
+      // Разбор строк — общий с расценкой работ (utils/priceExcelImport.js): ключ — normName наименования (task 406), повтор в файле — первое вхождение.
+      for (const it of parsePriceRows(rows, { startRow, endRow, columnMap }).items) {
+        const price = it.price
+        const rate = { material_name: it.name, unit: it.unit, supply_price: price }
+        const existing = existingMap.get(it.key)
         if (!existing) {
           newItems.push(rate)
         } else {
@@ -724,7 +668,7 @@ function TenderDetailPage() {
         alert('Не найдено расценок для импорта. Проверьте выбранный лист, диапазон строк и столбцы.')
         return
       }
-      try { localStorage.setItem(SUPPLY_COLS_LS_KEY, JSON.stringify(columnMap)) } catch { /* localStorage недоступен — игнорируем */ }
+      savePriceColumnMap(SUPPLY_COLS_LS_KEY, columnMap)
       const decisions = {}
       conflictItems.forEach((_, idx) => { decisions[idx] = 'keep' })
       setSupplyImportReport({
@@ -858,6 +802,8 @@ function TenderDetailPage() {
   // Материалов во вкладке «ВОР» (по наименованию и ед. изм., как собирает таблица расценки) — счётчик подвкладки «Материалы»,
   // пока сама таблица не открыта и не сообщила своё число.
   const vorMaterialsCount = useMemo(() => aggregateEstimate(estimateItems, 'materials').length, [estimateItems])
+  // Собранных работ ВОР (по наименованию и ед. изм., ключ расценки работ) — счётчик подвкладки «Работы», пока таблица не открыта.
+  const vorWorksCount = useMemo(() => buildWorkPositions(estimateItems).count, [estimateItems])
 
   const currentEstimate = useMemo(() => {
     if (parsedEstimate) return parsedEstimate
@@ -874,12 +820,6 @@ function TenderDetailPage() {
     }
     return m
   }, [supplyRates])
-
-  // task 405: превью столбцов для конфиг-модалки импорта расценок снабжения
-  const supplyColumnPreviews = useMemo(
-    () => getColumnPreviews(supplyConfig?.workbook, supplyConfig?.sheetName, SUPPLY_COLUMN_COUNT),
-    [supplyConfig?.workbook, supplyConfig?.sheetName]
-  )
 
   // Если активный документ удалён или ещё не выбран — переключаемся на 'all'.
   useEffect(() => {
@@ -1522,9 +1462,10 @@ function TenderDetailPage() {
     participants: tenderCounterparties,
   })
   const supplyShown = activeTab === 'anl' && activeSub === 'mats'
+  const worksShown = activeTab === 'anl' && activeSub === 'works'
   const subCounts = {
     pkg: { vor: estimateItems.length, rd: vorRdCounts.rd, tz: docCounts.tz, graph: docCounts.schedule, bsm: docCounts.bsm },
-    anl: { mats: supplyPositions ?? vorMaterialsCount },
+    anl: { works: vorWorksCount, mats: supplyPositions ?? vorMaterialsCount },
   }
 
   // История — окном: при первом открытии грузится, после действий страницы перечитывается, если окно уже открывалось.
@@ -1646,6 +1587,12 @@ function TenderDetailPage() {
     />
   )
 
+  // Расценка работ: после первого открытия подвкладки «Работы» остаётся смонтированной (скрытой), как «Материалы». Правка — только
+  // «Тендеры» с правом правки и неудалённый тендер; «Тендеры на материалы» цен работ не дают.
+  const worksNode = (
+    <TenderWorksPane tenderId={tenderId} estimateItems={estimateItems} tender={tender} editable={canEditTenders && !tender.deleted_at} />
+  )
+
   // Заметки: примечание тендера в шапке — как раньше (с «Сохранено»), без права правки — только чтение.
   const notes = (
     <div className="tender-notes">
@@ -1708,7 +1655,10 @@ function TenderDetailPage() {
       active={{ tab: activeTab, sub: activeSub }}
       onTab={setTab}
       onSub={setSub}
-      keepAlive={[{ tab: 'anl', sub: 'mats', mounted: supplyOpenedFor === tenderId || supplyShown, node: supplyNode }]}
+      keepAlive={[
+        { tab: 'anl', sub: 'works', mounted: worksOpenedFor === tenderId || worksShown, node: worksNode },
+        { tab: 'anl', sub: 'mats', mounted: supplyOpenedFor === tenderId || supplyShown, node: supplyNode },
+      ]}
       onArchiveDocs={openArchiveDocs}
     >
     {/* Modal: добавление участников */}
@@ -2081,96 +2031,15 @@ function TenderDetailPage() {
       </div>
     )}
 
-    {/* task 405: конфиг-модалка — выбор листа, диапазона и столбцов перед распознаванием */}
+    {/* task 405: конфиг-модалка — выбор листа, диапазона и столбцов перед распознаванием (общее окно с расценкой работ) */}
     {supplyConfig && (
-      // Клик по подложке НЕ закрывает окно — только крестик/«Отмена»/импорт.
-      <div className="modal-overlay">
-        <div className="modal supply-import-modal">
-          <div className="modal-header">
-            <h3>Импорт расценок снабжения — «{supplyConfig.docName}»</h3>
-            <button className="modal-close" onClick={() => setSupplyConfig(null)}>×</button>
-          </div>
-          <div className="supply-import-body">
-            <p className="supply-import-file">
-              Файл: <strong>{supplyConfig.fileName}</strong> · листов: {supplyConfig.sheetNames.length}
-            </p>
-
-            {supplyConfig.sheetNames.length > 1 && (
-              <div className="vor-import-field">
-                <label>Лист Excel</label>
-                <select
-                  value={supplyConfig.sheetName}
-                  onChange={(e) => setSupplyConfig(prev => ({ ...prev, sheetName: e.target.value }))}
-                >
-                  {supplyConfig.sheetNames.map(n => <option key={n} value={n}>{n}</option>)}
-                </select>
-              </div>
-            )}
-
-            <div className="vor-import-row">
-              <div className="vor-import-field">
-                <label>Со строки</label>
-                <input
-                  type="number" min="1" value={supplyConfig.startRow}
-                  onChange={(e) => setSupplyConfig(prev => ({ ...prev, startRow: e.target.value }))}
-                  placeholder="1"
-                />
-              </div>
-              <div className="vor-import-field">
-                <label>По строку</label>
-                <input
-                  type="number" min="1" value={supplyConfig.endRow}
-                  onChange={(e) => setSupplyConfig(prev => ({ ...prev, endRow: e.target.value }))}
-                  placeholder="Все"
-                />
-              </div>
-            </div>
-
-            <div className="vor-import-section">
-              <div className="vor-import-section-head">
-                <span className="vor-import-section-title">Сопоставление столбцов</span>
-                <button
-                  type="button"
-                  className="vor-import-reset"
-                  onClick={() => setSupplyConfig(prev => ({ ...prev, columnMap: { ...SUPPLY_COLUMN_DEFAULTS } }))}
-                >Сбросить</button>
-              </div>
-              <div className="vor-column-map-grid">
-                {SUPPLY_COLUMN_FIELDS.map(f => (
-                  <label key={f.key} className="vor-column-map-row">
-                    <span className="vor-column-map-label">
-                      {f.label} {f.required && <span style={{ color: '#dc2626' }}>*</span>}
-                    </span>
-                    <select
-                      className="vor-column-map-select"
-                      value={supplyConfig.columnMap[f.key] ?? ''}
-                      onChange={(e) => {
-                        const v = e.target.value === '' ? null : Number(e.target.value)
-                        setSupplyConfig(prev => ({ ...prev, columnMap: { ...prev.columnMap, [f.key]: v } }))
-                      }}
-                    >
-                      {!f.required && <option value="">— не использовать</option>}
-                      {Array.from({ length: SUPPLY_COLUMN_COUNT }, (_, idx) => {
-                        const letter = XLSX.utils.encode_col(idx)
-                        const prev = supplyColumnPreviews[idx]
-                        return (
-                          <option key={idx} value={idx}>
-                            {letter}{prev ? ` — ${prev}` : ''}
-                          </option>
-                        )
-                      })}
-                    </select>
-                  </label>
-                ))}
-              </div>
-            </div>
-          </div>
-          <div className="supply-import-actions">
-            <button className="btn-secondary" onClick={() => setSupplyConfig(null)}>Отмена</button>
-            <button className="btn-primary" onClick={buildSupplyImportReport}>Распознать</button>
-          </div>
-        </div>
-      </div>
+      <PriceSheetConfigDialog
+        title={`Импорт расценок снабжения — «${supplyConfig.docName}»`}
+        config={supplyConfig}
+        onChange={setSupplyConfig}
+        onCancel={() => setSupplyConfig(null)}
+        onConfirm={buildSupplyImportReport}
+      />
     )}
 
     {/* task 398: отчёт по импорту расценок снабжения с разрешением конфликтов */}

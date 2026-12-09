@@ -1,9 +1,11 @@
 import PersonName from '../../PersonName'
 import SupplyPricingPanel from '../../supply/SupplyPricingPanel'
+import WorkPricingPanel from '../../pricing/WorkPricingPanel'
 import TenderFacts from '../TenderFacts'
 
 // Вкладка «Анализ расценок и ПЗ» (2.2) экрана тендера сотрудника. Разметка перенесена из TenderDetailPage; данные и права — у
-// страницы (props). Подвкладки: «План затрат» (карточка из cost_plan_*), «Материалы» (расценка снабжения; «Работы» — следующий этап).
+// страницы (props). Подвкладки: «План затрат» (карточка из cost_plan_*), «Работы» (расценка работ ВОР, WorkPricingPanel) и «Материалы»
+// (расценка снабжения): обе таблицы после первого открытия остаются смонтированными (keepAlive экрана).
 // «Тендер на материалы» — строка архива вкладки (TenderArchive, строки считает модель).
 
 // План затрат — карточка: статус-капсула, срок, ответственный, документ. Без данных — «План затрат не заполнен».
@@ -66,6 +68,21 @@ export function TenderMaterialsPane({
         refreshToken={refreshToken}
         excelImport={excelImport}
       />
+    </div>
+  )
+}
+
+// Подвкладка «Работы»: расценка работ СУ-10 по позициям ВОР. Монтируется при первом открытии подвкладки (до того выборок цен работ нет)
+// и дальше остаётся смонтированной, скрытой (keepAlive экрана): возврат не грузит всё заново и не теряет незаконченный ввод.
+//   editable — право правки «Тендеров» и тендер не удалён: цены, суммы, комментарии, документы, загрузка из Excel и удаление;
+//   без него таблица только читается; «Скачать Excel» и журнал доступны всем, кто видит тендер.
+export function TenderWorksPane({ tenderId, estimateItems, tender, editable }) {
+  return (
+    <div className="estimate-section">
+      <div className="section-header">
+        <h3>Расценки по работам ВОР</h3>
+      </div>
+      <WorkPricingPanel key={tenderId} tenderId={tenderId} estimateItems={estimateItems} tender={tender} editable={editable} />
     </div>
   )
 }

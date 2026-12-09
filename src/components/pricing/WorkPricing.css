@@ -1,0 +1,12 @@
+/* Расценка работ ВОР (WorkPricingPanel): таблица и окна — стили расценки снабжения (sp-*, SupplyPricing.css) внутри рабочего слоя
+   ui-work; здесь только то, чего у снабжения нет. */
+
+/* Без права правки значения цены и суммы — просто числа (полей ввода нет), как «Итого» у снабжения. */
+.ui-work .sp-input-cell .wp-money-text {
+  display: block;
+  padding: 0.3125rem 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+.ui-work .wp-panel .sp-orphans .sp-link-btn { margin-left: 0.5rem; }

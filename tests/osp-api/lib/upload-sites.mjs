@@ -12,6 +12,7 @@ export const UPLOAD_SITES = [
   { file: 'src/services/tenderProposalFiles.js', calls: 2, owner: 'tender', table: 'tenders' }, // КП и файл замечаний
   { file: 'src/services/tenderVorRd.js', calls: 1, owner: 'tender', table: 'tenders' },
   { file: 'src/services/supplyPricing.js', calls: 1, owner: 'tender', table: 'tenders' }, // счёт / КП поставщика к позициям расценки (основной тендер)
+  { file: 'src/services/workPricing.js', calls: 1, owner: 'tender', table: 'tenders' }, // документ к работе ВОР (категория work_doc, 20270315; право — правка «Тендеров»)
   { file: 'src/services/psdc.js', calls: 1, owner: 'general', table: 'psdc' },
   { file: 'src/services/sectionTemplates.js', calls: 1, owner: 'general', table: 'section_templates' }, // шаблон раздела (миграция 20261107)
   // «Расчёт ПЗ» планов затрат: инструкции (якорь section_templates, 20261116), затем документы объекта по расчёту

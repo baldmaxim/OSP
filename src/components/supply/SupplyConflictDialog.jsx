@@ -15,8 +15,11 @@ const describe = ({ mode, value, delivery }) => {
 }
 
 // Цену позиции изменили, пока вы её вводили: значение не записано. Выбор — оставить их или записать своё.
-// current — строка в базе сейчас (null — цену удалили).
-export default function SupplyConflictDialog({ conflict, nameOf, onKeepTheirs, onWriteMine, onClose }) {
+// current — строка в базе сейчас (null — цену удалили). priceOf / totalOf — как читать цену за единицу и сумму строки (по умолчанию —
+// строка расценки снабжения; расценка работ ВОР, WorkPricingPanel, подставляет свои: work_price_exact, work_total).
+export default function SupplyConflictDialog({
+  conflict, nameOf, onKeepTheirs, onWriteMine, onClose, priceOf = rateUnitPrice, totalOf = (row) => row.supply_total,
+}) {
   const firstRef = useRef(null)
   useEffect(() => {
     firstRef.current?.focus()
@@ -36,8 +39,8 @@ export default function SupplyConflictDialog({ conflict, nameOf, onKeepTheirs, o
           {current ? (
             <p>
               {who || 'Другой пользователь'}{current.updated_at ? ` в ${fmtTime(current.updated_at)}` : ''} записал(а):{' '}
-              <b className="ui-num">{formatAmount(rateUnitPrice(current))} ₽ за ед.</b>
-              {current.supply_total != null && <> · сумма <b className="ui-num">{formatAmount(Number(current.supply_total))} ₽</b></>}
+              <b className="ui-num">{formatAmount(priceOf(current))} ₽ за ед.</b>
+              {totalOf(current) != null && <> · сумма <b className="ui-num">{formatAmount(Number(totalOf(current)))} ₽</b></>}
             </p>
           ) : (
             <p>Цену этой позиции удалил другой пользователь.</p>
