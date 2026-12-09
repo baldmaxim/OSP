@@ -301,7 +301,8 @@ export function installGprRpc({ object, isAdmin }) {
         const f = fileOf(basisFileId)
         const contractId = c.contract_id || rec?.contract_id
         if (!f || !((f.owner_type === 'object' && f.owner_id === object) || (f.owner_type === 'contract' && f.owner_id === contractId))) return fail('foreign_id', 'basis_file')
-        basisLabel = f.file_name
+        // Как в базе: имя файла договора в графике не хранится (его читают только с правом «Договоры»), у файла объекта подпись — имя файла.
+        basisLabel = f.owner_type === 'contract' ? 'Файл договора' : f.file_name
       }
     }
     const k = registry(c.contract_id || rec?.contract_id)

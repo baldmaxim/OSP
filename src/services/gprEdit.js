@@ -80,11 +80,23 @@ export async function createCardDocument({ objectId, documents, plan, file, onPr
   }
 }
 
-// Листы прототипа — файлы объекта категории gpr_sheet (без строки в «Документах»). Тот же лист (sha256 и размер) среди листов этого объекта уже есть — берётся
-// существующая строка s3_documents (владелец тот же — объект, категория та же), второй копии не будет; новая редакция из того же прототипа листы не множит.
+// Листы прототипа — файлы объекта категории gpr_sheet (без строки в «Документах»). Тот же лист (sha256 и размер) уже есть среди листов ГПР этого объекта, то есть на него
+// ссылается gpr_revision_sheets, — берётся существующая строка s3_documents (владелец тот же — объект, категория та же), второй копии не будет; новая редакция из
+// того же прототипа листы не множит. Файл gpr_sheet без ссылки не берётся: это может быть загрузка другой сессии, чей вызов ещё идёт, а при её определённом отказе
+// файл был бы удалён из-под нашей редакции (у каждой сессии удаляются только её собственные загрузки).
 // Не загрузился один — убираются только что загруженные (взятые из объекта не трогаются).
 // sheets — [{ page, filename, mime, data }] из разбора либо [{ page, file }] (файлы, выбранные в окне).
 // → { sheets: [{ page, s3_document_id }], files: [строки, загруженные сейчас], reused: сколько листов уже было }.
+async function findBoundSheet(objectId, file, sha) {
+  const candidates = (await loadSameSizeFiles([{ type: 'object', ids: [objectId] }], file.size)).filter((r) => r.doc_category === GPR_SHEET_CATEGORY && r.sha256 === sha)
+  if (!candidates.length) return null
+  const used = new Set()
+  for (const part of chunkList(candidates.map((r) => r.id))) {
+    for (const r of check(await db.from('gpr_revision_sheets').select('s3_document_id').eq('object_id', objectId).in('s3_document_id', part)) || []) used.add(r.s3_document_id)
+  }
+  return candidates.find((r) => used.has(r.id)) || null
+}
+
 export async function uploadSheetFiles({ objectId, sheets, onProgress = null }) {
   const uploaded = []
   const out = []
@@ -94,7 +106,7 @@ export async function uploadSheetFiles({ objectId, sheets, onProgress = null }) 
       const file = s.file || new File([s.data], s.filename || `Лист ${s.page}.pdf`, { type: s.mime || 'application/octet-stream' })
       onProgress?.({ index: i + 1, total: sheets.length })
       const sha = await fileDigest(file)
-      const same = sha ? (await loadSameSizeFiles([{ type: 'object', ids: [objectId] }], file.size)).find((r) => r.doc_category === GPR_SHEET_CATEGORY && r.sha256 === sha) : null
+      const same = sha ? await findBoundSheet(objectId, file, sha) : null
       if (same) {
         reused += 1
         out.push({ page: s.page, s3_document_id: same.id })

@@ -1209,7 +1209,8 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     const { page, errors, close } = await open({ query: 'gpr=empty', state: 'empty' })
     try {
       const sheetFiles = async () => (await dbRows(page, 's3_documents')).filter((f) => f.doc_category === 'gpr_sheet')
-      const base = (await sheetFiles()).length
+      const baseIds = new Set((await sheetFiles()).map((f) => f.id))
+      const base = baseIds.size
       const unsure = 'Gateway Timeout. Ответ сервера не получен: запись могла пройти. Обновите вкладку и проверьте; загруженные файлы сохранены.'
       await page.getByRole('button', { name: 'Добавить график ДГП' }).click()
       await fileInput(page).setInputFiles(htmlFile('график.html', protoHtml()))
@@ -1230,17 +1231,19 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
       assert.equal((await dbRows(page, 'gpr_revisions')).length, 0)
       assert.equal((await dbRows(page, 'gpr_revision_sheets')).length, 0)
       assert.equal(await page.locator('.gpr-root').getAttribute('data-gpr-state'), 'empty', 'на вкладке графика нет')
-      // Повтор: листы те же (sha256) — берутся уже загруженные; запись прошла, а ответ снова потерян.
+      const unbound = new Set((await sheetFiles()).map((f) => f.id).filter((id) => !baseIds.has(id)))
+      // Повтор: листы те же, но на загруженные в прошлый раз график не ссылается — это могла быть незавершённая загрузка другой сессии, её не берём: загружаем свои.
+      // Запись прошла, а ответ снова потерян.
       await page.waitForFunction(() => window.__fakeDb.s3_documents.filter((f) => f.doc_category === 'gpr_sheet' && !f.sha256).length === 0)
       await page.evaluate(() => { window.__gprGatewayTimeout = true })
       await nextStep(page, 'Загрузить график')
       await page.waitForFunction(() => window.__fakeDb.gpr_revisions.length === 1 && document.querySelector('[data-error]')?.textContent.includes('Gateway Timeout'))
-      assert.match(await page.locator('[data-error]').innerText(), /Gateway Timeout\. Ответ сервера не получен: запись могла пройти\. Обновите вкладку и проверьте\./)
+      assert.equal(await page.locator('[data-error]').innerText(), unsure)
       const written = await dbRows(page, 'gpr_revision_sheets')
       assert.equal(written.length, 2)
-      assert.equal((await sheetFiles()).length, base + 2, 'файлов не прибавилось и не убыло')
+      assert.equal((await sheetFiles()).length, base + 4, 'прежние неподвязанные листы остались, свежие загружены заново: ни одного файла не удалено')
       const ids = new Set((await sheetFiles()).map((f) => f.id))
-      assert.ok(written.every((w) => ids.has(w.s3_document_id)), 'листы редакции ссылаются на сохранившиеся файлы')
+      assert.ok(written.every((w) => ids.has(w.s3_document_id) && !unbound.has(w.s3_document_id)), 'листы редакции ссылаются на свои файлы, а не на неподвязанные')
       await page.locator('.gpr-modal').getByRole('button', { name: 'Отмена' }).click()
       await page.locator('.gpr-root[data-gpr-state="ready"]').waitFor()
       assert.equal(await page.locator('.gpr-root').getAttribute('data-revision'), '1', 'вкладка показывает записанную редакцию')
@@ -1277,6 +1280,51 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
       assert.deepEqual(contract.errors, [])
     } finally {
       await contract.close()
+    }
+  })
+
+  it('листы по sha256: лист, на который не ссылается ни одна редакция (чужая незавершённая загрузка), не переиспользуется; привязанный к редакции — переиспользуется', async () => {
+    const pages = { 139: PNG_BASE64, 140: PNG_BASE64 } // те же байты, что у листов стенда (файлы объекта gpr_sheet)
+    const sheetFiles = (page) => dbRows(page, 's3_documents').then((rows) => rows.filter((f) => f.doc_category === 'gpr_sheet'))
+    // В графике листов нет: файлы стенда лежат сами по себе, как загрузка другой сессии, у которой gpr_import ещё идёт.
+    const lone = await open({ query: 'gpr=empty', state: 'empty' })
+    try {
+      const before = await sheetFiles(lone.page)
+      await lone.page.getByRole('button', { name: 'Добавить график ДГП' }).click()
+      await fileInput(lone.page).setInputFiles(htmlFile('график.html', protoHtml(baseline(), pages)))
+      await lone.page.locator('[data-summary]').waitFor()
+      await nextStep(lone.page)
+      await nextStep(lone.page, 'Загрузить график')
+      await lone.page.locator('[data-result="done"]').waitFor()
+      assert.match(await lone.page.locator('[data-result="done"]').innerText(), /Листы: загружено 2, уже были среди листов ГПР объекта 0/)
+      assert.equal((await sheetFiles(lone.page)).length, before.length + 2, 'неподвязанные файлы не взяты — загружены свои')
+      const refs = (await dbRows(lone.page, 'gpr_revision_sheets')).map((x) => x.s3_document_id)
+      assert.equal(refs.some((id) => before.some((f) => f.id === id)), false, 'на чужие незавершённые файлы редакция не ссылается')
+      assert.deepEqual(lone.errors, [])
+    } finally {
+      await lone.close()
+    }
+    // Те же файлы, но на них ссылается прежняя редакция (листы 139 и 140 у редакции № 1): берутся они.
+    const bound = await open({ query: 'gpr=history&contracts=0' })
+    try {
+      const before = await sheetFiles(bound.page)
+      await openUpload(bound.page, 'Загрузить новую редакцию', htmlFile('график.html', protoHtml(baseline(), pages)))
+      await nextStep(bound.page)
+      await nextStep(bound.page)
+      await bound.page.getByLabel('ДС из документов карточки').selectOption('od-ds1')
+      await nextStep(bound.page)
+      await bound.page.locator('[data-step="match"]').waitFor()
+      await primary(bound.page, 'Загрузить редакцию').click()
+      await bound.page.locator('[data-result="done"]').waitFor()
+      assert.match(await bound.page.locator('[data-result="done"]').innerText(), /Листы: загружено 0, уже были среди листов ГПР объекта 2/)
+      assert.equal((await sheetFiles(bound.page)).length, before.length, 'новых файлов листов нет')
+      const active = (await dbRows(bound.page, 'gpr_revisions')).find((r) => r.status === 'active')
+      const refs = (await dbRows(bound.page, 'gpr_revision_sheets')).filter((x) => x.revision_id === active.id).map((x) => x.s3_document_id)
+      assert.equal(refs.length, 2)
+      assert.ok(refs.every((id) => ['f-sh139', 'f-sh140'].includes(id)), 'листы новой редакции — файлы, на которые уже ссылалась прежняя')
+      assert.deepEqual(bound.errors, [])
+    } finally {
+      await bound.close()
     }
   })
 
@@ -1650,7 +1698,7 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     try {
       await page.locator('[data-gpr-contract="gc-4"]').getByRole('button', { name: 'Изменить', exact: true }).click()
       const dlg = contractWin(page)
-      assert.match(await dlg.locator('[data-section="basis"]').innerText(), /Оставить как есть: Договор ДЕМО-04 \(скан\)/)
+      assert.match(await dlg.locator('[data-section="basis"]').innerText(), /Оставить как есть: Договор ДЕМО-04\.pdf/)
       await dlg.getByLabel('Приложить новый файл').check()
       await dlg.getByLabel('Новый файл договора').setInputFiles(pdfFile('Договор ДЕМО-04.pdf', 'ctr'))
       const dup = dlg.locator('[data-dup="contract"]')
@@ -1868,12 +1916,14 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     }
   })
 
-  it('файл-основание договора: ссылка — только с правом «Договоры»; без права — подпись без ссылки, а номер, дата и подрядчик видны', async () => {
+  it('файл-основание договора: с правом «Договоры» — имя файла ссылкой-предпросмотром; без права — «Файл договора» без ссылки и без имени, а номер, дата и подрядчик видны', async () => {
     const none = await open({ query: 'gpr=sample&noView=contracts&noEdit=contracts' })
     try {
       const card = none.page.locator('[data-gpr-contract="gc-4"]')
       assert.match(await card.innerText(), /Договор № ДЕМО-04 от 05\.12\.2026\s+ООО «Демо-Отделка»/)
-      assert.match(await card.locator('.gpr-contract-basis').innerText(), /^Основание: Договор ДЕМО-04 \(скан\)$/)
+      assert.match(await card.locator('.gpr-contract-basis').innerText(), /^Основание: Файл договора$/, 'в графике — нейтральная подпись')
+      assert.doesNotMatch(await none.page.locator('.gpr-root').innerText(), /Договор ДЕМО-04\.pdf/, 'имени файла договора на странице нет')
+      assert.equal(await none.page.evaluate(() => document.body.innerHTML.includes('Договор ДЕМО-04.pdf')), false, 'и в разметке')
       assert.equal(await card.locator('[data-basis="no-access"]').count(), 1)
       assert.equal(await card.locator('.gpr-contract-basis').getByRole('button').count(), 0, 'у файла договора нет ни ссылки, ни кнопки')
       assert.equal(await none.page.locator('[data-gpr-contract="gc-1"]').getByRole('button', { name: /Договор генерального подряда/ }).count(), 1, 'документ карточки объекта — по-прежнему ссылкой')
@@ -1884,7 +1934,8 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     for (const query of ['gpr=sample', 'gpr=sample&noEdit=contracts', 'gpr=sample&noView=contracts']) {
       const some = await open({ query })
       try {
-        await some.page.locator('[data-gpr-contract="gc-4"]').getByRole('button', { name: 'Договор ДЕМО-04 (скан)' }).click()
+        // С правом на файлы договоров — имя файла (читается из s3_documents), ссылкой-предпросмотром.
+        await some.page.locator('[data-gpr-contract="gc-4"]').getByRole('button', { name: 'Договор ДЕМО-04.pdf' }).click()
         await some.page.locator('.s3-doc-modal-frame').waitFor()
         assert.equal(await some.page.locator('.s3-doc-modal-title').innerText(), 'Договор ДЕМО-04.pdf', query)
         assert.deepEqual(some.errors, [])

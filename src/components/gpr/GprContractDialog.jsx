@@ -72,6 +72,9 @@ export default function GprContractDialog({ objectId, rows, contracts, contractI
 
   const cpId = cpPick ?? (choices?.contracts.find((c) => c.id === contractId)?.counterparty_id || record?.counterparty_id || '')
   const mark = record ? contractStateMark(record.state) : null
+  // Основание «как есть»: имя файла договора в графике не хранится — с правом на файлы оно читается из списка файлов договора.
+  const keepFile = filesRight && record?.basis_s3_document_id ? contractFiles.find((f) => f.id === record.basis_s3_document_id) : null
+  const keepLabel = keepFile?.owner_type === 'contract' ? keepFile.file_name : (record?.basis_label || 'основание не указано')
   const takenIds = useMemo(() => new Set(contracts.filter((c) => c.id !== record?.id).map((c) => c.contract_id).filter(Boolean)), [contracts, record])
   const cpOptions = useMemo(() => {
     if (!choices) return []
@@ -230,7 +233,7 @@ export default function GprContractDialog({ objectId, rows, contracts, contractI
           <fieldset className="gpr-fieldset" disabled={busy} data-section="basis">
             <legend>Документ-основание</legend>
             {record && (
-              <label className="gpr-radio"><input type="radio" name="basis" checked={basis.mode === 'keep'} onChange={() => setBasis((b) => ({ ...b, mode: 'keep' }))} /> Оставить как есть: {record.basis_label || 'основание не указано'}</label>
+              <label className="gpr-radio"><input type="radio" name="basis" checked={basis.mode === 'keep'} onChange={() => setBasis((b) => ({ ...b, mode: 'keep' }))} /> Оставить как есть: {keepLabel}</label>
             )}
             <label className="gpr-radio"><input type="radio" name="basis" checked={basis.mode === 'none'} onChange={() => setBasis((b) => ({ ...b, mode: 'none' }))} /> Без основания</label>
             <label className="gpr-radio"><input type="radio" name="basis" checked={basis.mode === 'doc'} onChange={() => setBasis((b) => ({ ...b, mode: 'doc' }))} /> Документ карточки</label>
