@@ -475,6 +475,13 @@ END
 $$;
 
 -- ── 4. Запись ────────────────────────────────────────────────────────────────────────────────────────
+-- Устойчивое время. Запись и отмена строят планы для наборов до 25 000 строк, а план зависит от статистики таблиц (свежая таблица без
+-- ANALYZE и таблица после ANALYZE получают разные планы; ANALYZE на опустевшей таблице — «строк нет» — самый опасный случай). Поэтому:
+-- параллельные планы выключены у обеих функций
+-- (SET max_parallel_workers_per_gather = 0: параллельное соединение с хешем берёт до сотни МБ общей памяти и при малом /dev/shm
+-- падает, а выбор параллельного плана от статистики зависит); запрос ссылок на добавленные записи (отмена, п. 5) идёт без
+-- вложенных циклов — по таблице-ссылке один просмотр и хеш-соединение вместо просмотра на каждую запись; остальные запросы к
+-- большим наборам — по индексу ключа в типе столбца (сравнение uuid с uuid, без приведения к тексту).
 -- Предел времени. Через шлюз вызов идёт под ролью authenticated, и osp_private.pre_request() (load-single-owner.sql) отдельной
 -- командой до вызова ставит statement_timeout. Таймер вызова взводится в начале команды и по нему уже не меняется: SET
 -- statement_timeout в определении функции его не продлевает (проверено), поэтому его у функций нет, а предел для записи и отмены
@@ -483,6 +490,7 @@ CREATE OR REPLACE FUNCTION public.ref_exchange_apply(p_kind text, p_file jsonb, 
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = public, pg_temp
   SET application_name = 'osp:internal'
+  SET max_parallel_workers_per_gather = 0
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
@@ -709,6 +717,7 @@ CREATE OR REPLACE FUNCTION public.ref_exchange_revert(p_import uuid) RETURNS jso
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = public, pg_temp
   SET application_name = 'osp:internal'
+  SET max_parallel_workers_per_gather = 0
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
@@ -738,6 +747,7 @@ DECLARE
   v_oid uuid;
   v_tid uuid;
   v_ref text;
+  v_nl text;
   v_removed integer := 0;
   v_restored integer := 0;
   v_gone integer := 0;
@@ -745,8 +755,15 @@ DECLARE
   v_ok boolean;
   v_cname text;
   v_detail text;
-  v_sel constant text := 'SELECT j.row_n, j.row_id, j.action, j.before, j.after, to_jsonb(t) AS cur FROM osp_private.ref_exchange_rows j '
-                         || 'LEFT JOIN %s t ON t.%I = j.row_id::%s WHERE j.import_id = $1 ORDER BY j.row_n %s';
+  -- Строки загрузки с текущей записью (cur — NULL, если записи нет). Текущая запись — подзапросом по ключу на каждую строку (LATERAL … OFFSET 0 не
+  -- даёт планировщику слить его в соединение), а ключ приводится к типу столбца в подзапросе строк загрузки, а не в условии запроса к таблице.
+  -- Причина: правила по строкам (FORCE RLS) обязывают проверять свои условия раньше пользовательских, и пользовательское условие с
+  -- приведением типа (text → uuid не герметично, leakproof) не может стать условием индекса: при устаревшей статистике («в таблице
+  -- одна строка») планировщик выбирал просмотр всей таблицы на каждую из 25 000 строк — отмена шла 90 с вместо 7. Условие
+  -- «ключ = значение того же типа» — герметичное, идёт по индексу при любой статистике.
+  v_sel constant text := 'SELECT j.row_n, j.row_id, j.action, j.before, j.after, c.cur FROM '
+                         || '(SELECT x.row_n, x.row_id, x.action, x.before, x.after, x.row_id::%3$s AS rid FROM osp_private.ref_exchange_rows x WHERE x.import_id = $1 OFFSET 0) j '
+                         || 'LEFT JOIN LATERAL (SELECT to_jsonb(t) AS cur FROM %1$s t WHERE t.%2$I = j.rid OFFSET 0) c ON true ORDER BY j.row_n %4$s';
 BEGIN
   IF v_uid IS NULL THEN RAISE EXCEPTION 'Нужен вход' USING ERRCODE = '42501'; END IF;
   IF NOT public.is_admin() THEN
@@ -803,8 +820,13 @@ BEGIN
       v_parts := v_parts || format('SELECT s.owner_id::text AS rid, ''s3_documents'' AS what, count(*) AS n FROM public.s3_documents s WHERE s.owner_type = %L AND s.owner_id = ANY ($1::uuid[]) GROUP BY 1', v_ref);
     END IF;
     IF cardinality(v_parts) > 0 THEN
+      -- Без вложенных циклов (на этот запрос): при устаревшей статистике (запись «одна строка») планировщик выбрал бы просмотр
+      -- таблицы-ссылки на каждую из 25 000 записей.
+      v_nl := current_setting('enable_nestloop');
+      PERFORM set_config('enable_nestloop', 'off', true);
       EXECUTE 'SELECT coalesce(jsonb_object_agg(g.rid, g.list), ''{}''::jsonb) FROM (SELECT u.rid, string_agg(u.what || '' '' || u.n, ''; '' ORDER BY u.what) AS list FROM ('
               || array_to_string(v_parts, ' UNION ALL ') || ') u GROUP BY u.rid) g' INTO v_hits USING v_ins_ids;
+      PERFORM set_config('enable_nestloop', v_nl, true);
     END IF;
   END IF;
 
@@ -842,7 +864,9 @@ BEGIN
       END LOOP;
       IF v_imp.kind = 'supply_rates' THEN
         IF EXISTS (SELECT 1 FROM osp_private.supply_registry_rates o
-                    WHERE o.id <> (v_cur ->> 'id')::uuid AND NOT (o.reg_id = ANY (v_ids))
+                    WHERE o.id <> (v_cur ->> 'id')::uuid
+                      -- строки этой же загрузки в счёт не идут (их ключи освободятся при отмене): по ключу журнала, а не просмотром массива из 25 000 кодов
+                      AND NOT EXISTS (SELECT 1 FROM osp_private.ref_exchange_rows jj WHERE jj.import_id = p_import AND jj.row_id = o.reg_id)
                       AND public.kp_norm_name(o.item_name) = public.kp_norm_name(v_row.before ->> 'item_name')
                       AND public.kp_norm_unit(o.unit) = public.kp_norm_unit(v_row.before ->> 'unit')
                       AND o.price = (v_row.before ->> 'price')::numeric AND o.rate_date = (v_row.before ->> 'rate_date')::date

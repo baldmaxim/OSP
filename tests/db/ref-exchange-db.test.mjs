@@ -1678,16 +1678,18 @@ COMMIT;`
       assert.equal(r.out[0], '2min', 'предел вызова записи и отмены — 120 с, от pre_request, как у шлюза')
       return { result: JSON.parse(r.out[1]), secs: Number(r.out.at(-1)), cancelled }
     }
-    const measureApply = (title, kind, rowsSql) => {
+    // step — «вид: операция», round — «без ANALYZE» / «после ANALYZE»: обе цифры печатаются в таблице.
+    let round = ''
+    const measureApply = (step, kind, rowsSql) => {
       const bytes = prepare(rowsSql)
       const r = timed('ref_exchange_apply', `select public.ref_exchange_apply('${kind}', '${FILE()}', (select payload from public.rx_measure))::text`)
-      results.push({ title, secs: r.secs, bytes, cancelled: r.cancelled })
-      return { ...r, bytes, title }
+      results.push({ step, round, secs: r.secs, bytes, cancelled: r.cancelled })
+      return { ...r, bytes, title: `${step} [${round}]` }
     }
-    const measureRevert = (title, id) => {
+    const measureRevert = (step, id) => {
       const r = timed('ref_exchange_revert', `select public.ref_exchange_revert('${id}')::text`)
-      results.push({ title, secs: r.secs, bytes: 0, cancelled: r.cancelled })
-      return { ...r, title }
+      results.push({ step, round, secs: r.secs, bytes: 0, cancelled: r.cancelled })
+      return { ...r, title: `${step} [${round}]` }
     }
     const expectCols = (kind, alias = 'k') => `jsonb_build_object(${TRACKED[kind].map((c) => `'${c}', ${alias}.${c}`).join(', ')})`
     const LIMIT_SECS = 60 // половина предела вызова (120 с)
@@ -1696,21 +1698,35 @@ COMMIT;`
       const slow = steps.filter((s) => s.cancelled || s.secs >= LIMIT_SECS || (s.bytes ?? 0) >= LIMIT_BYTES)
       assert.deepEqual(slow.map((s) => `${s.title}: ${s.secs} с${s.cancelled ? ' (оборвано пределом вызова 120 с)' : ''}`), [], `не уложились в ${LIMIT_SECS} с (предел вызова записи и отмены — 120 с)`)
     }
+    // Таблицы, которым после записи нужен свежий ANALYZE (план запросов к ним зависит от статистики).
+    const ANALYZED = {
+      kp_rates: ['public.kp_manual_rates'], supply_rates: ['osp_private.supply_registry_rates', 'public.supply_registry_imports'],
+      counterparties: ['public.counterparties', 'public.counterparty_audit_log'], objects: ['public.objects'],
+    }
+    // Каждая операция — дважды подряд: первый круг — как после записи (статистики свежих строк нет или она устарела), второй — после
+    // ANALYZE затронутых таблиц, журналов и загрузок. Плана, зависящего от статистики, время «до» и «после» не должно отличаться вдвое.
     const run4 = (kind, label, insertSql, updateSql) => {
-      const ins1 = measureApply(`${label}: добавление`, kind, insertSql)
-      assert.deepEqual([ins1.result.added, ins1.result.updated], [25000, 0], ins1.title)
-      const upd1 = measureApply(`${label}: обновление`, kind, updateSql)
-      assert.deepEqual([upd1.result.added, upd1.result.updated], [0, 25000], upd1.title)
-      const rev1 = measureRevert(`${label}: отмена обновления`, upd1.result.import_id)
-      assert.deepEqual([rev1.result.ok, rev1.result.removed, rev1.result.restored], [true, 0, 25000], rev1.title)
-      const rev2 = measureRevert(`${label}: отмена добавления`, ins1.result.import_id)
-      assert.deepEqual([rev2.result.ok, rev2.result.removed, rev2.result.restored], [true, 25000, 0], rev2.title)
-      check([ins1, upd1, rev1, rev2])
+      const steps = []
+      for (round of ['без ANALYZE', 'после ANALYZE']) {
+        if (round === 'после ANALYZE') must([...ANALYZED[kind], 'osp_private.ref_exchange_rows', 'public.ref_exchange_imports'].map((tb) => `analyze ${tb};`).join('\n'))
+        const ins1 = measureApply(`${label}: добавление`, kind, insertSql)
+        assert.deepEqual([ins1.result.added, ins1.result.updated], [25000, 0], ins1.title)
+        const upd1 = measureApply(`${label}: обновление`, kind, updateSql)
+        assert.deepEqual([upd1.result.added, upd1.result.updated], [0, 25000], upd1.title)
+        const rev1 = measureRevert(`${label}: отмена обновления`, upd1.result.import_id)
+        assert.deepEqual([rev1.result.ok, rev1.result.removed, rev1.result.restored], [true, 0, 25000], rev1.title)
+        const rev2 = measureRevert(`${label}: отмена добавления`, ins1.result.import_id)
+        assert.deepEqual([rev2.result.ok, rev2.result.removed, rev2.result.restored], [true, 25000, 0], rev2.title)
+        steps.push(ins1, upd1, rev1, rev2)
+      }
+      check(steps)
     }
     after(() => {
       psqlAt(db.port, 'drop table if exists public.rx_measure')
-      const rows = results.map((m) => `  ${m.title}: ${m.secs} с${m.cancelled ? ' (под пределом 120 с оборвано; время — с увеличенным пределом)' : ''}${m.bytes ? `, тело ${(m.bytes / 1024 / 1024).toFixed(1)} МБ` : ''}`)
-      process.stderr.write(`\n[замер 25 000 строк, роль authenticated, pre_request из миграции, предел записи и отмены 120 с, порог теста 60 с]\n${rows.join('\n')}\n`)
+      const byStep = new Map()
+      for (const m of results) byStep.set(m.step, [...(byStep.get(m.step) || []), m])
+      const rows = [...byStep].map(([step, ms]) => `  ${step}: ${ms.map((m) => `${m.secs} с${m.cancelled ? ' (оборвано)' : ''}`).join(' / ')}${ms[0].bytes ? `, тело ${(ms[0].bytes / 1024 / 1024).toFixed(1)} МБ` : ''}`)
+      process.stderr.write(`\n[замер 25 000 строк, роль authenticated, pre_request из миграции, предел записи и отмены 120 с, порог теста 60 с; без ANALYZE / после ANALYZE]\n${rows.join('\n')}\n`)
     })
 
     it('цены КП: добавление и обновление 25 000 строк (с expect), отмена обеих загрузок', () => {

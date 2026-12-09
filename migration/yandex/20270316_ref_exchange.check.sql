@@ -36,7 +36,9 @@ checks(n, ok, what) as (
   select 4, (select count(*) from fns join pg_proc p on p.oid = to_regprocedure('public.' || fns.name || '(' || fns.args || ')')
              where p.prosecdef and p.proconfig @> array['application_name=osp:internal'] and p.proconfig::text like '%search_path=public, pg_temp%') = 3
             and not exists (select 1 from pg_proc p where p.oid in (to_regprocedure('public.ref_exchange_apply(text, jsonb, jsonb)'),
-                   to_regprocedure('public.ref_exchange_revert(uuid)')) and coalesce(p.proconfig::text, '') like '%statement_timeout%'),
+                   to_regprocedure('public.ref_exchange_revert(uuid)')) and coalesce(p.proconfig::text, '') like '%statement_timeout%')
+            and (select count(*) from pg_proc p where p.oid in (to_regprocedure('public.ref_exchange_apply(text, jsonb, jsonb)'),
+                   to_regprocedure('public.ref_exchange_revert(uuid)')) and p.proconfig @> array['max_parallel_workers_per_gather=0']) = 2,
          'три служебные функции: с отметкой пропуска и фиксированным search_path; предела времени у них нет (вызов шлюза — 30 с, функция его не продлевает)'
   union all
   select 5, (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
