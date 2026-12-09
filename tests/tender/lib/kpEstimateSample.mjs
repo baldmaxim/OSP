@@ -444,6 +444,95 @@ export function stagesSampleExpect() {
   }
 }
 
+// ── КП с «забрано» по тендерам (раскладка «Событие_6_2_КП_ДГП_ДС 02.12», 09.12.2026) ────────────────────────────────────
+// Лист «Комм. затраты» как у этапов, но после «КП до перекидок Итого» — «Забрано материалы / работы / итого», «Остаток М / Р
+// / И», «№ тендера», «Примечание»; ДГП — дальше (в смету не идёт). Вымышленные позиции; есть всё, что встретилось в файле:
+// позиция забрана целиком одним тендером; частично — и продолжение «… (2)» без сумм КП на другой тендер; два номера в
+// ячейке («225, 480»); позиция без объёма (сумма есть, «Кол-во ГП» пусто) — суммой; продолжение тем же кодом без пометки и
+// без сумм («Забран полностью в 772?») — пояснением.
+export const TAKEN_ROWS = [
+  // [код, наименование, кол-во ГП, ед., за ед. мат., за ед. раб., забрано мат., забрано раб., № тендера, примечание, мат. (без формулы)]
+  ['01.01.01', 'Временная дорога из плит ПДП', 100, 'м2', 2000, 500, 200000, 50000, '501', 'Дорога\n \nЗабран полностью\n'],
+  ['01.01.02', 'Временное ограждение площадки', 50, 'м.п.', 1000, 1000, 30000, 10000, '502', 'Ограждение, частично'],
+  ['01.01.02 (2)', 'Временное ограждение площадки', null, null, null, null, 0, 20000, '503', 'Остаток ограждения'],
+  ['01.01.03', 'Освещение площадки', 10, 'шт', 2000, 1000, 20000, 10000, '225, 480', 'Освещение'],
+  ['02.01.01', 'Водопонижение на период котлована', null, 'к-с', null, null, 50000, 0, '601', 'Водопонижение', 50000],
+  ['02.01.02', 'Демонтаж распорной системы', 30, 'тн', 0, 1000, 0, 30000, '601', ''],
+  ['02.01.02', 'Демонтаж распорной системы', null, null, null, null, null, null, '772', 'Забран полностью в 772?'],
+]
+export function sampleTakenWorkbook(XLSX) {
+  const aoa = []
+  const formulas = []
+  const put = (cells) => { aoa.push(cells); return aoa.length }
+  const setF = (r, c, f) => formulas.push([r, c, f])
+  const h1 = []
+  h1[0] = 'Коммерческие затраты '
+  h1[20] = 'ДГП  '
+  put(h1)
+  put(['Номер раздела', 'Наименование', 'Кол-во заказчика', 'Кол-во ГП', 'Ед. изм.', 'Цена за ед. мат-ал в КП', 'Цена за ед. раб', 'Итого материалы',
+    'Итого работы', 'Примечание ГП', 'КП до перекидок\nИтого материалы + работы', 'Забрано материалы', 'Забрано работы ', 'Забрано итого',
+    'Остаток М', 'Остаток Р', 'Остаток И', '№ тендера', 'Примечание', null, 'ДГП 12.01.2026\nМатериалы, руб.', 'ДГП 12.01.2026\nРаботы, руб.',
+    'ДГП 12.01.2026\nИтого, руб.'])
+  const kpOf = (p) => {
+    if (p[10] !== undefined) return { h: p[10], i: 0 }
+    if (p[2] === null) return null
+    return { h: p[2] * p[4], i: p[2] * p[5] }
+  }
+  const rowOf = (p) => {
+    const kp = kpOf(p)
+    const taken = p[6] === null && p[7] === null ? null : { m: p[6], w: p[7] }
+    const cells = [p[0], p[1], p[2], p[2], p[3], p[4], p[5], kp?.h ?? null, kp?.i ?? null, null, kp ? kp.h + kp.i : null,
+      taken?.m ?? null, taken?.w ?? null, taken ? taken.m + taken.w : null, kp ? kp.h - (taken?.m || 0) : null, kp ? kp.i - (taken?.w || 0) : null,
+      kp ? kp.h + kp.i - (taken ? taken.m + taken.w : 0) : null, p[8], p[9], null, kp ? Math.round(kp.h * 0.9) : null, kp ? Math.round(kp.i * 0.9) : null,
+      kp ? Math.round(kp.h * 0.9) + Math.round(kp.i * 0.9) : null]
+    const R = put(cells)
+    if (kp && p[10] === undefined) { setF(R, 7, `D${R}*F${R}`); setF(R, 8, `D${R}*G${R}`) }
+    if (kp) setF(R, 10, `SUM(H${R}:I${R})`)
+    if (taken) setF(R, 13, `L${R}+M${R}`)
+    return R
+  }
+  const sections = [
+    { code: '01', name: 'Подготовительный период', kids: TAKEN_ROWS.slice(0, 4) },
+    { code: '02', name: 'Устройство котлована', kids: TAKEN_ROWS.slice(4) },
+  ]
+  for (const s of sections) {
+    const R = put([s.code, s.name])
+    const first = R + 1
+    let last = R
+    for (const p of s.kids) last = rowOf(p)
+    const sum = (col) => s.kids.reduce((acc, p) => { const k = kpOf(p); return acc + (k ? (col === 'H' ? k.h : k.i) : 0) }, 0)
+    aoa[R - 1] = [s.code, s.name, null, null, null, null, null, sum('H'), sum('I'), null, sum('H') + sum('I')]
+    for (const [c, col] of [[7, 'H'], [8, 'I']]) setF(R, c, `SUBTOTAL(9,${col}${first}:${col}${last})`)
+    setF(R, 10, `SUM(H${R}:I${R})`)
+  }
+  const T = aoa.length
+  const exp = takenSampleExpect()
+  const R = put([null, 'ИТОГО:', null, null, null, null, null, exp.kpMaterials, exp.kpWorks, null, exp.kp, exp.takenMaterials, exp.takenWorks, exp.taken])
+  setF(R, 7, `SUBTOTAL(9,H3:H${T})`); setF(R, 8, `SUBTOTAL(9,I3:I${T})`); setF(R, 10, `SUM(H${R}:I${R})`)
+  setF(R, 11, `SUM(L3:L${T})`); setF(R, 12, `SUM(M3:M${T})`); setF(R, 13, `L${R}+M${R}`)
+  const sheet = XLSX.utils.aoa_to_sheet(aoa)
+  for (const [r, c, f] of formulas) {
+    const ref = XLSX.utils.encode_cell({ r: r - 1, c })
+    sheet[ref] = { ...(sheet[ref] || { t: 'n', v: 0 }), f }
+  }
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, sheet, 'Комм. затраты')
+  return wb
+}
+export function takenSampleExpect() {
+  let kpMaterials = 0
+  let kpWorks = 0
+  let takenMaterials = 0
+  let takenWorks = 0
+  for (const p of TAKEN_ROWS) {
+    if (p[10] !== undefined) kpMaterials += p[10]
+    else if (p[2] !== null) { kpMaterials += p[2] * p[4]; kpWorks += p[2] * p[5] }
+    takenMaterials += p[6] || 0
+    takenWorks += p[7] || 0
+  }
+  return { kpMaterials, kpWorks, kp: kpMaterials + kpWorks, takenMaterials, takenWorks, taken: takenMaterials + takenWorks }
+}
+
 // ── Пара выгрузки «X - КП до перекидок» + «X — прямые затраты» (27.11.2026, «Событие 6.1» и др.) ─────────────────────────
 // Вымышленные позиции. КП — лист «Комм. затраты» без номера позиции и без столбца итога (итог строки = материалы + работы),
 // группа — SUBTOTAL, внизу «ИТОГО:». Прямые затраты — лист «Прямые затраты»: строка позиции (номер, № п/п, наименование,

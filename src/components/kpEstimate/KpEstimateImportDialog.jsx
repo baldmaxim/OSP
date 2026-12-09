@@ -2,11 +2,16 @@
 // файл сметы ПЗ отдельно (можно оба сразу, бросить в окно). 27.11.2026 — пара выгрузки «X - КП до перекидок» + «X — прямые
 // затраты» (позиции с ресурсами: состав позиции в окне строки) и сводная «Смета и освоение» («Лот 33»). До загрузки —
 // сводка: строки, разделы, сверка формул и итогов, «Базовая стоимость» КП против прямых затрат, коэффициенты; при замене
-// действующей версии — сколько отметок и распределений перейдёт на новую.
+// действующей версии — сколько отметок и распределений перейдёт на новую. 09.12.2026 — «забрано» по тендерам из файла КП
+// («Событие_6_2_КП_ДГП_ДС 02.12»: «Забрано», «№ тендера», «Примечание») после загрузки становится распределениями; этапы
+// договора (ДГП, ДС) в смету не идут («ДГП не нужен»).
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ESTIMATE_READ_OPTIONS, buildEstimateRows, detectEstimateWorkbook, masteringToAllocations, parseKpWorkbook, parsePzWorkbook } from '../../utils/kpEstimateImport'
+import {
+  ESTIMATE_READ_OPTIONS, buildEstimateRows, detectEstimateWorkbook, masteringToAllocations, parseKpWorkbook, parsePzWorkbook,
+  takenToAllocations,
+} from '../../utils/kpEstimateImport'
 import { fmtMoney } from '../../utils/kpEstimate'
-import { insertAllocations, loadRows, uploadEstimate } from '../../services/kpEstimate'
+import { NO_AMOUNT, allocAmountReady, insertAllocations, loadAllocations, loadPickers, loadRows, uploadEstimate } from '../../services/kpEstimate'
 
 const isExcel = (f) => /\.(xlsx|xlsm|xls)$/i.test(f?.name || '')
 const NESTING_TEXT = {
@@ -17,6 +22,48 @@ const NESTING_TEXT = {
   groups: ', группы — блок, корпус / участок, система',
 }
 const n = (v) => Number(v || 0).toLocaleString('ru-RU')
+const labelKey = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim()
+
+// «Забрано» файла → распределения новой версии. Прежние распределения уже перенесены (kp_estimate_activate): тот же тендер у
+// позиции второй раз не пишется (повторная загрузка того же файла ничего не удваивает). Ошибка здесь не отменяет загрузку —
+// версия уже действующая; она возвращается в отчёт.
+async function applyTaken({ estimateId, objectId, built, idByNo }) {
+  const [pickers, existing] = await Promise.all([
+    loadPickers(objectId).catch(() => ({ tenders: [], counterparties: [], winners: [] })),
+    loadAllocations(estimateId),
+  ])
+  const have = new Map()
+  for (const a of existing) {
+    if (!have.has(a.row_id)) have.set(a.row_id, new Set())
+    const set = have.get(a.row_id)
+    if (a.tender_id) set.add(`t:${a.tender_id}`)
+    if (a.tender_label) set.add(`l:${labelKey(a.tender_label)}`)
+  }
+  const plan = (amounts) => {
+    const res = takenToAllocations(built.taken, built.rows, pickers, { amounts })
+    let dup = 0
+    const items = []
+    for (const { row_no: rowNo, ...a } of res.allocations) {
+      const rowId = idByNo.get(rowNo)
+      if (!rowId) continue
+      const set = have.get(rowId)
+      if (set && ((a.tender_id && set.has(`t:${a.tender_id}`)) || set.has(`l:${labelKey(a.tender_label)}`))) { dup++; continue }
+      items.push({ ...a, row_id: rowId })
+    }
+    return { res, items, dup }
+  }
+  let p = plan(allocAmountReady())
+  let inserted
+  try {
+    inserted = p.items.length ? (await insertAllocations(estimateId, objectId, p.items)).length : 0
+  } catch (e) {
+    if (e?.code !== NO_AMOUNT) throw e
+    // База без поля суммы (раньше 20270314): только объёмом, суммой — после обновления базы.
+    p = plan(false)
+    inserted = p.items.length ? (await insertAllocations(estimateId, objectId, p.items)).length : 0
+  }
+  return { inserted, dup: p.dup, moneySkipped: p.res.stats.moneySkipped, missing: p.res.stats.tendersMissing }
+}
 
 async function readWorkbook(file) {
   const mod = await import('xlsx')
@@ -105,15 +152,24 @@ export default function KpEstimateImportDialog({ objectId, current, currentRows,
       const res = await uploadEstimate({ objectId, built, files, onProgress: setProgress })
       // Списания листа «Освоение» — распределениями (объём = сумма / цена позиции).
       let mastered = 0
+      let taken = null
+      const rows = built.mastering?.length || built.taken?.length ? await loadRows(res.estimate.id, built.rows.length) : []
+      const idByNo = new Map(rows.map((r) => [r.row_no, r.id]))
       if (built.mastering?.length) {
         setProgress({ stage: 'mastering' })
-        const rows = await loadRows(res.estimate.id, built.rows.length)
-        const idByNo = new Map(rows.map((r) => [r.row_no, r.id]))
         const { allocations } = masteringToAllocations(built.mastering, built.rows)
         const items = allocations.map(({ row_no, ...a }) => ({ ...a, row_id: idByNo.get(row_no) })).filter((a) => a.row_id)
         if (items.length) mastered = (await insertAllocations(res.estimate.id, objectId, items)).length
       }
-      onDone({ ...res, mastered })
+      if (built.taken?.length) {
+        setProgress({ stage: 'taken' })
+        try {
+          taken = await applyTaken({ estimateId: res.estimate.id, objectId, built, idByNo })
+        } catch (e) {
+          taken = { error: e.message || String(e) }
+        }
+      }
+      onDone({ ...res, mastered, taken })
     } catch (e) {
       setProblem(e.message || String(e))
       setBusy(false)
@@ -129,6 +185,18 @@ export default function KpEstimateImportDialog({ objectId, current, currentRows,
     return out
   }, [built])
   const fc = meta?.formula_check
+  // «Забрано» файла — сколько станет распределениями (тендеры объекта сопоставятся при загрузке).
+  const takenPlan = useMemo(() => {
+    if (!built?.taken?.length) return null
+    const res = takenToAllocations(built.taken, built.rows, null, { amounts: true })
+    return {
+      stats: res.stats,
+      positions: new Set(built.taken.map((t) => t.row_no)).size,
+      sum: built.taken.reduce((s, t) => s + (t.total || 0), 0),
+      tenders: new Set(built.taken.map((t) => t.tender).filter(Boolean)).size,
+      unsummed: res.skipped.filter((x) => x.reason === 'no_sum').length,
+    }
+  }, [built])
 
   return (
     <div className="kpe-modal-overlay" role="presentation">
@@ -178,11 +246,11 @@ export default function KpEstimateImportDialog({ objectId, current, currentRows,
                     {st.pzCheck?.base_mismatch > 0 && <><dt>Базовая стоимость</dt><dd className="kpe-over">у {n(st.pzCheck.base_mismatch)} поз. «Базовая стоимость» КП не равна прямым затратам: {st.pzCheck.base_examples.slice(0, 3).map((e) => `${e.code} ${fmtMoney(e.base)} ≠ ${fmtMoney(e.direct)}`).join('; ')}</dd></>}
                   </>
                 ) : (parsed.pz || parsed.kp?.hasInlinePz) && <><dt>План затрат</dt><dd>{parsed.pz ? `лист «${parsed.pz.sheetName}», ` : parsed.kp.resources ? `ресурсами под строками КП (${parsed.kp.resources.count.toLocaleString('ru-RU')}${parsed.kp.resources.unpriced ? `, без цены — ${parsed.kp.resources.unpriced.toLocaleString('ru-RU')}` : ''}; состав — по нажатию на позицию), ` : 'столбцами строк КП, '}позиций с прямыми затратами {st.linked.toLocaleString('ru-RU')}{st.pzOnly ? `, только в ПЗ — ${st.pzOnly}` : ''}{meta.pz_file?.totals ? `; прямые ${fmtMoney(meta.pz_file.totals.direct)} ₽` : ''}{fc?.totals?.direct !== undefined ? `; прямые затраты ${fmtMoney(fc.totals.direct)} ₽` : ''}</dd></>}
-                {parsed.kp && !parsed.pz && !parsed.kp.hasInlinePz && <><dt>План затрат</dt><dd className="kpe-muted">в файле нет — добавьте файл «… — прямые затраты» той же выгрузки (можно сразу вторым файлом), иначе столбец «Прямые затраты» и состав позиций будут пустыми</dd></>}
+                {parsed.kp && !parsed.pz && !parsed.kp.hasInlinePz && <><dt>План затрат</dt><dd className="kpe-muted">в файле нет — добавьте файл «… — прямые затраты» той же выгрузки (можно сразу вторым файлом), иначе прямые затраты и состав позиций будут пустыми</dd></>}
                 {!parsed.kp && parsed.pz?.layout === 'resources' && <><dt>КП</dt><dd className="kpe-over">нужен файл «… - КП до перекидок» той же выгрузки</dd></>}
                 <dt>Формулы</dt><dd>{fc?.issue_count ? <span className="kpe-over">расхождений: {fc.issue_count} — список в «Паспорте» после загрузки</span> : 'сверены: кол-во × цена, суммы групп и итог совпадают'}</dd>
                 {meta.vat && <><dt>НДС</dt><dd>{meta.vat}</dd></>}
-                {parsed.kp?.stages?.length > 0 && <><dt>Этапы договора</dt><dd>{parsed.kp.stages.map((st) => `${st.short}: ${fmtMoney(st.totals?.total)} ₽`).join('; ')} — в паспорт; цены этапа ставит администратор: режим «Цены» → «Цены по документу…»</dd></>}
+                {takenPlan && <><dt>Забрано по тендерам</dt><dd>{n(takenPlan.positions)} поз. на {fmtMoney(takenPlan.sum)} ₽ — станут распределениями: целиком забранные — всем объёмом ({n(takenPlan.stats.volume)}), частично или двумя тендерами — суммой без объёма ({n(takenPlan.stats.money)}); тендеров {n(takenPlan.tenders)}, подрядчик — победитель тендера объекта{takenPlan.unsummed ? `; без суммы в файле — ${n(takenPlan.unsummed)} (не распределяются)` : ''}</dd></>}
                 {parsed.kp?.qtyByCustomer > 0 && <><dt>Объём</dt><dd>у {parsed.kp.qtyByCustomer} позиций «Кол-во ГП» пусто, сумма в файле посчитана от кол-ва заказчика — объём взят тот же</dd></>}
                 {meta.coefficients?.length > 0 && <><dt>Коэффициенты</dt><dd>{parsed.kp?.layout === 'tree' ? 'таблица из контрольных расчётов файла сохранена' : `лист «Коэффициенты» сохранён (${meta.coefficients.length} строк)`}</dd></>}
                 {built.mastering?.length > 0 && <><dt>Освоение</dt><dd>{built.mastering.length} списаний станут распределениями</dd></>}
@@ -204,6 +272,7 @@ export default function KpEstimateImportDialog({ objectId, current, currentRows,
               {progress.stage === 'file' && <>Сохраняем исходный файл…</>}
               {progress.stage === 'activate' && <>Делаем версию действующей{current ? ' и переносим отметки' : ''}…</>}
               {progress.stage === 'mastering' && <>Переносим списания листа «Освоение»…</>}
+              {progress.stage === 'taken' && <>Записываем «забрано» по тендерам…</>}
             </div>
           )}
         </div>

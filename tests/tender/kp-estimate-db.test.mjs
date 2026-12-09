@@ -385,3 +385,91 @@ describe('Смета КП / ПЗ — состав позиции (20270309, сл
     assert.doesNotMatch(psqlAt(db.port, null, { file: DETAILS_CHECK }), /^FAIL/m)
   })
 })
+
+// 20270314 (09.12.2026): распределение суммой без объёма — поле amount, история «было / стало» суммы, перенос на новую
+// версию, откат. Права — табличные: поле читается и пишется по правилам строк.
+describe('Смета КП / ПЗ — распределение суммой (20270314, слепок схемы прода)', { skip: skipReason(), timeout: 600000 }, () => {
+  const AMOUNT = path.join(ROOT, 'supabase', 'migrations', '20270314_kp_estimate_alloc_amount.sql')
+  const AMOUNT_CHECK = path.join(ROOT, 'migration', 'backup', 'checks', '20270314.sql')
+  const AMOUNT_ROLLBACK = path.join(ROOT, 'migration', 'rollback', '20270314_kp_estimate_alloc_amount_rollback.sql')
+  let db
+  let checkBefore = ''
+  const sql = (text) => psqlAt(db.port, text)
+  const as = (uid, text) => psqlAt(db.port, `begin;
+    set local "request.jwt.claims" = '${JSON.stringify({ sub: uid, role: 'authenticated' })}';
+    set local role authenticated;
+    ${text};
+    commit;`)
+  const rows = (est, slab = 'Плита') => `insert into public.kp_estimate_rows (id, estimate_id, object_id, row_no, parent_row_no, level, kind, row_key, code, pos_no, name, unit, kp, pz) values
+    ('${R(1, est)}', '${est}', '${OBJ}', 1, null, 1, 'section', 'p:1|раздел', '1', '1', 'Раздел', null, null, null),
+    ('${R(2, est)}', '${est}', '${OBJ}', 2, 1, 2, 'position', 'p:2|ограждение', '1.1', '2', 'Ограждение', 'м', '{"qty_gp": 50, "total": 100000}', null),
+    ('${R(3, est)}', '${est}', '${OBJ}', 3, 1, 2, 'position', 'p:3|${slab.toLowerCase()}', '1.2', '3', '${slab}', 'м3', '{"qty_gp": 10, "total": 30000}', null)`
+
+  before(() => {
+    db = startSnapshot()
+    for (const m of appliedAfter()) psqlAt(db.port, null, { file: path.join(ROOT, 'supabase', 'migrations', m) })
+    sql(`
+      insert into public.roles (key, label, is_system) values ('economist', 'Экономист ОСП', true), ('engineer', 'Инженер ОСП', true)
+        on conflict (key) do nothing;
+      insert into public.role_permissions (role, section, can_view, can_edit) values ('engineer', 'objects', true, false)
+        on conflict (role, section) do update set can_view = true, can_edit = false;
+      insert into public.counterparties (id, name) values ('${CP}', 'ООО Смета');
+      insert into public.user_roles (user_id, role, is_approved, is_blocked, full_name, email, counterparty_id, object_ids) values
+        ('${U.economist}', 'economist', true, false, 'Экономова Е. Е.', 'e@example.invalid', null, '{}'),
+        ('${U.engineer}', 'engineer', true, false, 'Инженеров И. И.', 'i@example.invalid', null, '{}'),
+        ('${U.contractor}', 'contractor', true, false, 'Подрядов П. П.', 'c@example.invalid', '${CP}', '{}');
+      insert into public.objects (id, name, address, status) values ('${OBJ}', 'ЖК Пример', 'Москва', 'main_construction');`)
+    psqlAt(db.port, null, { file: MIGRATION })
+    checkBefore = psqlAt(db.port, null, { file: AMOUNT_CHECK })
+    psqlAt(db.port, null, { file: AMOUNT })
+  })
+  after(() => db?.stop())
+
+  it('проверка: до миграции — FAIL, а не ошибка; после — все OK; повтор безопасен', () => {
+    assert.match(checkBefore, /^FAIL /m)
+    psqlAt(db.port, null, { file: AMOUNT })
+    const out = psqlAt(db.port, null, { file: AMOUNT_CHECK })
+    assert.doesNotMatch(out, /^FAIL/m, out)
+    assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 4, out)
+  })
+
+  it('сумма без объёма: пишет право правки сметы, история «было / стало», не меньше нуля; инженер читает, подрядчик — ничего', () => {
+    as(U.economist, draft(EST, 'К1'))
+    as(U.economist, rows(EST))
+    as(U.economist, `select public.kp_estimate_activate('${EST}')`)
+    as(U.economist, `insert into public.kp_estimate_allocations (row_id, tender_label, pz_qty, amount, note) values
+      ('${R(2)}', '№ 502', 0, 40000, 'частично'), ('${R(2)}', '№ 503', 0, 20000, null), ('${R(3)}', '№ 225, 480', 10, null, null)`)
+    assert.equal(sql(`select string_agg(tender_label || '=' || coalesce(amount::text, '-') || '/' || pz_qty, '; ' order by tender_label)
+      from public.kp_estimate_allocations where estimate_id = '${EST}'`), '№ 225, 480=-/10; № 502=40000/0; № 503=20000/0')
+    as(U.economist, `update public.kp_estimate_allocations set amount = 55000.5 where row_id = '${R(2)}' and tender_label = '№ 502'`)
+    assert.equal(sql(`select changes -> 'amount' ->> 'old' || ' → ' || (changes -> 'amount' ->> 'new') from public.kp_estimate_log
+      where entity = 'allocation' and action = 'update' and row_id = '${R(2)}' order by id desc limit 1`), '40000 → 55000.5')
+    assert.equal(sql(`select changes -> 'amount' ->> 'new' from public.kp_estimate_log
+      where entity = 'allocation' and action = 'insert' and row_id = '${R(2)}' and changes -> 'tender_label' ->> 'new' = '№ 503'`), '20000')
+    assert.throws(() => as(U.economist, `update public.kp_estimate_allocations set amount = -1 where row_id = '${R(2)}' and tender_label = '№ 503'`),
+      /kp_estimate_allocations_amount_check/)
+    assert.equal(as(U.engineer, `select sum(amount) from public.kp_estimate_allocations where estimate_id = '${EST}'`), '75000.5', '«Объекты» — читает')
+    try { as(U.engineer, `update public.kp_estimate_allocations set amount = 1 where row_id = '${R(2)}' and tender_label = '№ 503'`) } catch { /* отказ прав — тоже годится */ }
+    assert.equal(sql(`select amount from public.kp_estimate_allocations where row_id = '${R(2)}' and tender_label = '№ 503'`), '20000', 'инженер не меняет')
+    assert.equal(as(U.contractor, `select count(*) from public.kp_estimate_allocations where amount is not null`), '0', 'подрядчик — ничего')
+  })
+
+  it('новая версия переносит сумму вместе с распределением', () => {
+    as(U.economist, draft(EST2, 'К1, версия 2'))
+    as(U.economist, rows(EST2, 'Плита (новая)'))
+    as(U.economist, `select public.kp_estimate_activate('${EST2}')`)
+    assert.equal(sql(`select string_agg(tender_label || '=' || amount, '; ' order by tender_label) from public.kp_estimate_allocations
+      where estimate_id = '${EST2}' and amount is not null`), '№ 502=55000.5; № 503=20000')
+    assert.equal(sql(`select count(*) from public.kp_estimate_allocations where estimate_id = '${EST}'`), '1', 'позиции нет в новой версии — у прежней')
+  })
+
+  it('откат: поля нет, распределения целы, история — как в 20270215; повтор миграции возвращает', () => {
+    psqlAt(db.port, null, { file: AMOUNT_ROLLBACK })
+    assert.equal(sql(`select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'kp_estimate_allocations' and column_name = 'amount'`), '0')
+    assert.equal(sql(`select count(*) from public.kp_estimate_allocations`), '3')
+    assert.equal(sql(`select pg_get_functiondef('public.kp_estimate_log_write()'::regprocedure) like '%''amount''%'`), 'f')
+    psqlAt(db.port, null, { file: AMOUNT_ROLLBACK })
+    psqlAt(db.port, null, { file: AMOUNT })
+    assert.doesNotMatch(psqlAt(db.port, null, { file: AMOUNT_CHECK }), /^FAIL/m)
+  })
+})

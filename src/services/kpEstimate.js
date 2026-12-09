@@ -18,7 +18,13 @@ export const ESTIMATE_COLUMNS = `${ESTIMATE_LIST_COLUMNS.replace('row_count', 'm
 export const ROW_COLUMNS = 'id, estimate_id, row_no, parent_row_no, level, kind, code, pos_no, name, unit, customer_note, gp_note, kp, pz'
 export const ROW_FULL_COLUMNS = 'id, estimate_id, row_no, parent_row_no, level, kind, row_key, code, pos_no, name, unit, customer_note, gp_note, kp, pz'
 export const MARK_COLUMNS = 'id, estimate_id, row_id, note, fill, cell_fills, actual_qty, actual_reason, responsible_id, responsible_name, row_version, updated_at, updated_by, updated_by_name'
-export const ALLOC_COLUMNS = 'id, estimate_id, row_id, tender_id, tender_label, pz_qty, counterparty_id, counterparty_name, contract_id, contract_label, contract_qty, note, row_version, created_by_name, created_at, updated_at, updated_by, updated_by_name'
+const ALLOC_BASE_COLUMNS = 'id, estimate_id, row_id, tender_id, tender_label, pz_qty, counterparty_id, counterparty_name, contract_id, contract_label, contract_qty, note, row_version, created_by_name, created_at, updated_at, updated_by, updated_by_name'
+// amount — распределение суммой без объёма (миграция 20270314). База раньше неё: поле не читается, суммой не пишется
+// (allocAmountReady() === false — окно строки предлагает только объём, загрузка «забрано» пишет только объёмом).
+export const ALLOC_COLUMNS = `${ALLOC_BASE_COLUMNS}, amount`
+let amountColumn = true
+export const allocAmountReady = () => amountColumn
+const allocColumns = () => (amountColumn ? ALLOC_COLUMNS : ALLOC_BASE_COLUMNS)
 export const LOG_COLUMNS = 'id, estimate_id, row_id, row_label, entity, action, changes, changed_by, changed_by_name, changed_at'
 
 // Таблиц ещё нет (база раньше миграции) или шлюз их не знает.
@@ -84,6 +90,18 @@ export async function loadRowKeys(estimateId, rowCount = null) {
   return new Map(list.map((r) => [r.id, r.row_key]))
 }
 
+// Состав всех строк — только для выгрузки в Excel (09.12.2026: прямые затраты вложенными строками под позициями КП):
+// Map(id → ресурсы) или null, если поля ещё нет (база раньше 20270309). В общую загрузку таблицы не входит.
+export async function loadAllDetails(estimateId, rowCount = null) {
+  try {
+    const list = await loadRows(estimateId, rowCount, 'id, row_no, details')
+    return new Map(list.filter((r) => Array.isArray(r.details) && r.details.length).map((r) => [r.id, r.details]))
+  } catch (e) {
+    if (isMissingColumn(e)) return null
+    throw e
+  }
+}
+
 // Состав строки (ресурсы прямых затрат, миграция 20270309): { details, missing }. Поля ещё нет — missing.
 export async function loadRowDetails(rowId) {
   const { data, error } = await db.from('kp_estimate_rows').select('id, details').eq('id', rowId).limit(1)
@@ -94,13 +112,24 @@ export async function loadRowDetails(rowId) {
   return { details: data?.[0]?.details || null, missing: false }
 }
 export const isMissingColumn = (error) => ['42703', 'PGRST204'].includes(error?.code)
-  || /column .*details.* does not exist|could not find the 'details' column/i.test(String(error?.message || ''))
+  || /column .*(details|amount).* does not exist|could not find the '(details|amount)' column/i.test(String(error?.message || ''))
+
+// Запрос распределений: нет поля amount (база раньше 20270314) — тот же запрос без него, дальше — без него.
+async function withAllocColumns(run) {
+  try {
+    return await run(allocColumns())
+  } catch (e) {
+    if (!amountColumn || !isMissingColumn(e)) throw e
+    amountColumn = false
+    return run(allocColumns())
+  }
+}
 
 export const loadMarks = (estimateId) => fetchAllRows((from, to) => db.from('kp_estimate_marks')
   .select(MARK_COLUMNS).eq('estimate_id', estimateId).order('id', { ascending: true }).range(from, to))
 
-export const loadAllocations = (estimateId) => fetchAllRows((from, to) => db.from('kp_estimate_allocations')
-  .select(ALLOC_COLUMNS).eq('estimate_id', estimateId).order('created_at', { ascending: true }).order('id', { ascending: true }).range(from, to))
+export const loadAllocations = (estimateId) => withAllocColumns((cols) => fetchAllRows((from, to) => db.from('kp_estimate_allocations')
+  .select(cols).eq('estimate_id', estimateId).order('created_at', { ascending: true }).order('id', { ascending: true }).range(from, to)))
 
 // Отметки и распределения строк — после правки коллеги (по истории).
 export async function reloadForRows(rowIds) {
@@ -109,10 +138,11 @@ export async function reloadForRows(rowIds) {
   for (const part of chunkList([...new Set(rowIds)], 100)) {
     const [m, a] = await Promise.all([
       db.from('kp_estimate_marks').select(MARK_COLUMNS).in('row_id', part),
-      db.from('kp_estimate_allocations').select(ALLOC_COLUMNS).in('row_id', part).order('created_at', { ascending: true }).order('id', { ascending: true }),
+      withAllocColumns(async (cols) => check(await db.from('kp_estimate_allocations').select(cols).in('row_id', part)
+        .order('created_at', { ascending: true }).order('id', { ascending: true }))),
     ])
     marks.push(...check(m) || [])
-    allocs.push(...check(a) || [])
+    allocs.push(...a || [])
   }
   return { marks, allocs }
 }
@@ -161,19 +191,42 @@ export async function fetchMark(rowId) {
   return data?.[0] || null
 }
 
+// Ошибка «суммой нельзя»: в базе нет поля amount (раньше 20270314).
+export const NO_AMOUNT = 'kp_alloc_no_amount'
+const noAmountError = () => Object.assign(new Error('Распределение суммой без объёма заработает после обновления базы (миграция 20270314). Пока укажите объём.'), { code: NO_AMOUNT })
+const hasAmount = (a) => a && a.amount !== null && a.amount !== undefined
+// Без поля в базе ключа amount в записи быть не должно и пустым: PostgREST отклонит всю порцию (PGRST204), и объёмом тоже
+// ничего не запишется (так у «забрано» файла: объёмные записи идут с amount: null).
+const withoutAmount = (a) => {
+  const out = { ...a }
+  delete out.amount
+  return out
+}
+
 export async function insertAllocations(estimateId, objectId, items) {
+  if (!amountColumn && items.some(hasAmount)) throw noAmountError()
   const out = []
+  // Набор полей у всех записей порции один: запись объёмом — amount: null (как details у строк).
+  const shape = (a) => (!amountColumn ? withoutAmount(a) : items.some(hasAmount) ? { amount: null, ...a } : a)
   for (const part of chunkList(items, 200)) {
-    const data = check(await db.from('kp_estimate_allocations')
-      .insert(part.map((a) => ({ estimate_id: estimateId, object_id: objectId, ...a }))).select(ALLOC_COLUMNS))
-    out.push(...(data || []))
+    const res = await db.from('kp_estimate_allocations')
+      .insert(part.map((a) => ({ estimate_id: estimateId, object_id: objectId, ...shape(a) }))).select(allocColumns())
+    if (res.error && amountColumn && isMissingColumn(res.error)) {
+      amountColumn = false
+      if (items.some(hasAmount)) throw noAmountError()
+      out.push(...(check(await db.from('kp_estimate_allocations')
+        .insert(part.map((a) => ({ estimate_id: estimateId, object_id: objectId, ...withoutAmount(a) }))).select(allocColumns())) || []))
+      continue
+    }
+    out.push(...(check(res) || []))
   }
   return out
 }
 
 export async function updateAllocation(alloc, patch) {
-  const { data, error } = await db.from('kp_estimate_allocations').update(patch)
-    .eq('id', alloc.id).eq('row_version', alloc.row_version).select(ALLOC_COLUMNS)
+  if (!amountColumn && hasAmount(patch)) throw noAmountError()
+  const { data, error } = await db.from('kp_estimate_allocations').update(amountColumn ? patch : withoutAmount(patch))
+    .eq('id', alloc.id).eq('row_version', alloc.row_version).select(allocColumns())
   if (error) throw error
   if (!data?.length) return { conflict: true }
   return { allocation: data[0] }

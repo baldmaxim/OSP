@@ -1,14 +1,20 @@
 // Выгрузка сметы КП / ПЗ в Excel (13.11.2026 — как на экране, одной таблицей): выбранные строки (или найденные, или
 // вся смета) с формулами и заливкой.
-//   • «Смета» — КП до перекидок и план затрат в одной строке: стоимость = материалы + работы (=F+G), цена = стоимость /
-//     кол-во ГП, группа — SUBTOTAL(9, …) по своим выгруженным строкам, ИТОГО — SUBTOTAL; справа — актуальный объём,
-//     причина, распределено, свободно (=N−P), тендер и подрядчик, примечание;
-//   • «Распределение» — каждая строка «тендер + подрядчик + объём», сумма = объём × цена;
+//   • «Смета» — КП до перекидок и план затрат в одной строке: стоимость = материалы + работы, цена = стоимость / кол-во ГП,
+//     группа — SUBTOTAL(9, …) по своим выгруженным строкам, ИТОГО — SUBTOTAL; справа — актуальный объём, причина,
+//     распределено, свободно (= актуальный − распределено), тендер и подрядчик, примечание;
+//   • прямые затраты (09.12.2026, владелец: «в выгрузке ПЗ должны быть внутри позиций КП до перекидок вложены, и отмечены
+//     так, чтобы не суммировались второй раз»): под позицией — её ресурсы ПЗ, свёрнутой группировкой Excel (уровень 2),
+//     «Строка» = «ПЗ: …», серым курсивом. Сумма ресурса — в своём столбце «Ресурс ПЗ: сумма», который ни в какие итоги не
+//     входит; «Прямые затраты, ₽» — только у позиции (как в файле и на экране), поэтому ПЗ не считаются дважды ни
+//     SUBTOTAL групп, ни суммой столбца;
+//   • «Распределение» — каждая строка «тендер + подрядчик + объём» (сумма = объём × цена) или «+ сумма» без объёма;
 //   • «Коэффициенты» и «Паспорт» — как в загруженном файле.
 // Заливка строки и ячеек переносится; xlsx-js-style грузится лениво. Сборка — чистая (tests/tender/kp-estimate.test.mjs).
 // Цены администратора (20270308, ctx.effective): справа — действующая цена за ед., стоимость по ней и актуальная стоимость;
 // «Распределение» — по действующей цене; документы цен — в «Паспорт». Без изменённых цен лист — как раньше.
-import { allocQty, allocationText, ancestorsOf, hasVolume, isPosition, originalQty, unitPrice } from './kpEstimate.js'
+// ctx.details — Map(id строки → ресурсы ПЗ) (services/kpEstimate.loadAllDetails); нет — без вложенных строк.
+import { allocAmount, allocQty, allocValueText, allocationText, ancestorsOf, hasVolume, isMoneyAlloc, isPosition, originalQty, unitPrice } from './kpEstimate.js'
 
 const hex = (c) => `FF${String(c || '').replace('#', '').toUpperCase()}`
 const border = { style: 'thin', color: { rgb: 'FFD0D5DD' } }
@@ -36,7 +42,7 @@ function cell(v, f) {
 }
 
 // Таблица листа: [[ячейки]], заливки по строкам, жирные строки, ширины.
-function sheetFrom(XLSX, { headers, rows, widths, fills = [], bold = [], numFmt = {}, red = [], wrap = [] }) {
+function sheetFrom(XLSX, { headers, rows, widths, fills = [], bold = [], numFmt = {}, red = [], wrap = [], levels = null, muted = [], freeze = 3 }) {
   const ws = {}
   const put = (r, c, value) => {
     const ref = XLSX.utils.encode_cell({ r, c })
@@ -53,6 +59,7 @@ function sheetFrom(XLSX, { headers, rows, widths, fills = [], bold = [], numFmt 
       const fill = fills[i]?.cells?.[c] || fills[i]?.row
       if (fill) style.fill = { fgColor: { rgb: hex(fill) } }
       if (bold[i]) style.font = { bold: true }
+      if (muted[i]) style.font = { italic: true, color: { rgb: 'FF667085' } }
       if (red[i]?.includes(c)) style.font = { ...(style.font || {}), color: { rgb: 'FFC62828' } }
       ref.s = style
     }
@@ -60,7 +67,12 @@ function sheetFrom(XLSX, { headers, rows, widths, fills = [], bold = [], numFmt 
   ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(rows.length, 1), c: headers.length - 1 } })
   ws['!cols'] = widths.map((w) => ({ wch: w }))
   ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: headers.length - 1 } }) }
-  ws['!freeze'] = { xSplit: 3, ySplit: 1 }
+  ws['!freeze'] = { xSplit: freeze, ySplit: 1 }
+  // Вложенные строки (ресурсы ПЗ под позицией): уровень группировки, свёрнуты; кнопка «+» — у позиции над ними.
+  if (levels?.some(Boolean)) {
+    ws['!rows'] = [{}, ...rows.map((_, i) => (levels[i] ? { level: levels[i], hidden: true } : {}))]
+    ws['!outline'] = { above: true }
+  }
   return ws
 }
 
@@ -68,33 +80,68 @@ const MONEY = '#,##0.00'
 const QTY = '#,##0.####'
 
 // ── Смета ───────────────────────────────────────────────────────────────────
-export const ESTIMATE_HEAD = ['Код', '№ п/п', 'Наименование', 'Ед.', 'Кол-во (ГП)', 'Материалы, ₽', 'Работы, ₽', 'Стоимость КП, ₽',
-  'Цена за ед., ₽', 'Прямые затраты, ₽', 'Прямые: осн. материалы', 'Прямые: вспом. материалы', 'Прямые: работы',
-  'Актуальный объём', 'Причина изменения', 'Распределено', 'Свободно', 'Тендер и подрядчик', 'Примечание',
-  'Примечание заказчика', 'Примечание ГП']
-// Столбец таблицы портала → столбец листа (для заливки ячеек).
-const CELL = { code: 0, name: 2, qty_gp: 4, total: 7, direct: 9, actual: 13, free: 16, alloc: 17, note: 18 }
-const SUM_COLS = [['F', 5, 'materials'], ['G', 6, 'works'], ['H', 7, 'total'], ['J', 9, 'direct'], ['K', 10, 'directMain'], ['L', 11, 'directAux'], ['M', 12, 'directWorks']]
+// Столбцы листа по ключам: [ключ, заголовок, ширина, формат]; буквы формул — от номера столбца. 09.12.2026: «Строка» (тип
+// строки — фильтр «позиция» оставляет КП, «ПЗ: …» — состав) и три столбца ресурса ПЗ вместо разбивки ПЗ осн./вспом./работы
+// (разбивка — фильтром по «Строке» вложенных ресурсов).
+const EST_COLS = [
+  ['code', 'Код', 10], ['pos', '№ п/п', 8], ['name', 'Наименование', 80], ['kind', 'Строка', 16], ['unit', 'Ед.', 7],
+  ['qty', 'Кол-во (ГП)', 12, QTY], ['materials', 'Материалы, ₽', 16, MONEY], ['works', 'Работы, ₽', 16, MONEY],
+  ['total', 'Стоимость КП, ₽', 18, MONEY], ['price', 'Цена за ед., ₽', 13, MONEY], ['direct', 'Прямые затраты, ₽', 18, MONEY],
+  ['resQty', 'Ресурс ПЗ: кол-во', 12, QTY], ['resPrice', 'Ресурс ПЗ: цена за ед., ₽', 14, MONEY],
+  ['resSum', 'Ресурс ПЗ: сумма, ₽ (уже в «Прямые затраты» позиции, не суммировать)', 20, MONEY],
+  ['actual', 'Актуальный объём', 12, QTY], ['reason', 'Причина изменения', 26], ['distributed', 'Распределено', 12, QTY],
+  ['free', 'Свободно', 12, QTY], ['alloc', 'Тендер и подрядчик', 34], ['note', 'Примечание', 34],
+  ['customer', 'Примечание заказчика', 24], ['gp', 'Примечание ГП', 24],
+]
+export const EST_COL = Object.fromEntries(EST_COLS.map(([k], i) => [k, i]))
+const C = EST_COL
+const letter = (i) => (i < 26 ? String.fromCharCode(65 + i) : String.fromCharCode(64 + Math.floor(i / 26)) + String.fromCharCode(65 + (i % 26)))
+const L = (key) => letter(C[key])
+export const ESTIMATE_HEAD = EST_COLS.map(([, h]) => h)
+// Столбец таблицы портала → столбец листа (для заливки ячеек; «direct» — заливки, сделанные до 09.12.2026).
+const CELL = { code: C.code, name: C.name, qty_gp: C.qty, total: C.total, direct: C.direct, actual: C.actual, free: C.free, alloc: C.alloc, note: C.note }
+// Суммируемые столбцы (SUBTOTAL групп и ИТОГО): ключ свода computeStates. Ресурсы ПЗ сюда не входят.
+const SUM_COLS = [['materials', 'materials'], ['works', 'works'], ['total', 'total'], ['direct', 'direct']]
 
 // Столбцы действующих цен (только если цены менялись): номер столбца листа.
 export const PRICE_HEAD = ['Действующая цена за ед., ₽', 'Стоимость по действующей цене, ₽', 'Актуальная стоимость, ₽']
 const PRICE_COL = ESTIMATE_HEAD.length
-const allocText = (allocs) => (allocs || []).map((a) => `${allocationText(a)}: ${allocQty(a)}`).join('; ')
+const allocText = (allocs) => (allocs || []).map((a) => `${allocationText(a)}: ${allocValueText(a)}`).join('; ')
+
+// Подпись вложенной строки ресурса: «ПЗ: мат, осн.» — тип из файла ПЗ, осн./вспом. — у материалов.
+const resKind = (r) => `ПЗ: ${String(r.t || 'ресурс').trim()}${r.m ? (r.m === 'вспом' ? ', вспом.' : ', осн.') : ''}`
+const fmtK = (v) => String(v).replace('.', ',')
+const resNote = (r) => [r.note, r.k ? `коэфф. расхода ${fmtK(r.k)}` : null, r.dl ? `доставка ${fmtK(r.dl)} ₽ за ед.` : null].filter(Boolean).join('; ')
 
 function estimateSheetRows(ctx, ids) {
   const { tree, marks, allocsByRow, states, sums } = ctx
+  const details = ctx.details instanceof Map ? ctx.details : null
+  const resOf = (id) => {
+    const list = details?.get(id)
+    return Array.isArray(list) ? list : []
+  }
   const rowsOut = []
   const fills = []
   const bold = []
   const red = []
-  // Строки листа: строки сметы и (27.11.2026) под группой с собственными ресурсами прямых затрат («Событие 6.1»: ресурсы
-  // прямо под разделом, до его позиций) — строка с их суммой. Она обычная (не SUBTOTAL), поэтому входит в SUBTOTAL группы,
-  // её предков и ИТОГО — как на экране; формулой «SUBTOTAL(…)+свои» у группы её бы потеряли предки (Excel пропускает ячейки
-  // с SUBTOTAL целиком).
+  const levels = []
+  const muted = []
+  // Строки листа: строки сметы; под позицией — её ресурсы ПЗ; (27.11.2026) под группой с собственными ресурсами прямых затрат
+  // («Событие 6.1»: ресурсы прямо под разделом, до его позиций) — строка с их суммой (и её ресурсы под ней). Строка суммы
+  // обычная (не SUBTOTAL), поэтому входит в SUBTOTAL группы, её предков и ИТОГО — как на экране; формулой «SUBTOTAL(…)+свои»
+  // у группы её бы потеряли предки (Excel пропускает ячейки с SUBTOTAL целиком).
   const entries = []
   for (const id of ids) {
     entries.push({ id })
-    if (tree.children.has(id) && Number(tree.byId.get(id)?.pz?.direct_own)) entries.push({ id, own: true })
+    const r = tree.byId.get(id)
+    if (tree.children.has(id)) {
+      if (Number(r?.pz?.direct_own)) {
+        entries.push({ id, own: true })
+        for (const res of resOf(id)) entries.push({ id, res })
+      }
+    } else if (isPosition(r)) {
+      for (const res of resOf(id)) entries.push({ id, res })
+    }
   }
   // Последняя строка ветки в выгрузке — для SUBTOTAL группы.
   const lastOf = new Map()
@@ -103,14 +150,31 @@ function estimateSheetRows(ctx, ids) {
     if (!lastOf.has(id)) lastOf.set(id, i + 2)
     for (const a of ancestorsOf(tree, id)) if (!lastOf.has(a)) lastOf.set(a, i + 2)
   }
-  entries.forEach(({ id, own }, i) => {
+  entries.forEach(({ id, own, res }, i) => {
+    fills[i] = { row: null, cells: {} }
+    bold[i] = false
+    if (res) {
+      const out = []
+      out[C.code] = cell(tree.byId.get(id).code)
+      out[C.name] = cell(res.n)
+      out[C.kind] = cell(resKind(res))
+      out[C.unit] = cell(res.u)
+      out[C.resQty] = cell(n(res.q))
+      out[C.resPrice] = cell(n(res.p))
+      out[C.resSum] = cell(n(res.s) ?? 'без цены')
+      out[C.note] = cell(resNote(res))
+      rowsOut.push(out)
+      levels[i] = 1
+      muted[i] = true
+      return
+    }
     if (own) {
       const out = []
-      out[2] = cell('Собственные ресурсы прямых затрат (вне позиций)')
-      out[9] = cell(n(tree.byId.get(id).pz.direct_own))
+      out[C.code] = cell(tree.byId.get(id).code)
+      out[C.name] = cell('Собственные ресурсы прямых затрат (вне позиций)')
+      out[C.kind] = cell('ПЗ группы')
+      out[C.direct] = cell(n(tree.byId.get(id).pz.direct_own))
       rowsOut.push(out)
-      fills[i] = { row: null, cells: {} }
-      bold[i] = false
       return
     }
     const r = tree.byId.get(id)
@@ -121,40 +185,38 @@ function estimateSheetRows(ctx, ids) {
     const s = states.get(id)
     const group = tree.children.has(id)
     const out = []
-    out[0] = cell(r.code)
-    out[1] = cell(r.pos_no && Number.isFinite(Number(r.pos_no)) ? Number(r.pos_no) : r.pos_no)
-    out[2] = cell(r.name)
-    out[3] = cell(r.unit)
-    out[4] = r.unit ? cell(originalQty(r)) : null
+    out[C.code] = cell(r.code)
+    out[C.pos] = cell(r.pos_no && Number.isFinite(Number(r.pos_no)) ? Number(r.pos_no) : r.pos_no)
+    out[C.name] = cell(r.name)
+    out[C.kind] = cell(group ? 'группа' : isPosition(r) ? 'позиция' : 'строка')
+    out[C.unit] = cell(r.unit)
+    out[C.qty] = r.unit ? cell(originalQty(r)) : null
     if (group) {
       const last = lastOf.get(id)
       const sum = sums.get(id) || {}
-      for (const [col, c, key] of SUM_COLS) out[c] = last > R ? cell(sum[key], `SUBTOTAL(9,${col}${R + 1}:${col}${last})`) : null
+      for (const [key, sumKey] of SUM_COLS) out[C[key]] = last > R ? cell(sum[sumKey], `SUBTOTAL(9,${L(key)}${R + 1}:${L(key)}${last})`) : null
     } else {
-      out[5] = cell(n(k.materials))
-      out[6] = cell(n(k.works))
+      out[C.materials] = cell(n(k.materials))
+      out[C.works] = cell(n(k.works))
       const totalV = n(k.total)
-      out[7] = r.unit && (out[5] || out[6]) ? cell(totalV, `F${R}+G${R}`) : cell(totalV)
-      out[9] = cell(n(p.direct))
-      out[10] = cell(n(p.direct_main))
-      out[11] = cell(n(p.direct_aux))
-      out[12] = cell(n(p.direct_works))
+      out[C.total] = r.unit && (out[C.materials] || out[C.works]) ? cell(totalV, `${L('materials')}${R}+${L('works')}${R}`) : cell(totalV)
+      out[C.direct] = cell(n(p.direct))
     }
-    if (r.unit) out[8] = cell(unitPrice(r) || null, `IF(E${R}<>0,H${R}/E${R},"")`)
+    if (r.unit) out[C.price] = cell(unitPrice(r) || null, `IF(${L('qty')}${R}<>0,${L('total')}${R}/${L('qty')}${R},"")`)
     if (isPosition(r) && s) {
-      out[13] = cell(s.actual)
-      out[14] = cell(mark?.actual_reason)
-      out[15] = cell(s.distributed)
-      out[16] = cell(s.free, `N${R}-P${R}`)
-      out[17] = cell(allocText(allocsByRow.get(id)))
-      if (s.status === 'over') red[i] = [16]
+      out[C.actual] = cell(s.actual)
+      out[C.reason] = cell(mark?.actual_reason)
+      out[C.distributed] = cell(s.distributed)
+      out[C.free] = cell(s.free, `${L('actual')}${R}-${L('distributed')}${R}`)
+      out[C.alloc] = cell(allocText(allocsByRow.get(id)))
+      if (s.status === 'over') red[i] = [C.free]
     } else if (hasVolume(r) && mark?.actual_qty !== null && mark?.actual_qty !== undefined) {
-      out[13] = cell(Number(mark.actual_qty))
-      out[14] = cell(mark?.actual_reason)
+      out[C.actual] = cell(Number(mark.actual_qty))
+      out[C.reason] = cell(mark?.actual_reason)
     }
-    out[18] = cell(mark?.note)
-    out[19] = cell(r.customer_note)
-    out[20] = cell(r.gp_note || p.note)
+    out[C.note] = cell(mark?.note)
+    out[C.customer] = cell(r.customer_note)
+    out[C.gp] = cell(r.gp_note || p.note)
     if (ctx.effective?.size) {
       const eff = ctx.effective.get(id)
       if (!group && isPosition(r) && r.unit && eff?.unit !== undefined) out[PRICE_COL] = cell(eff.unit)
@@ -169,12 +231,12 @@ function estimateSheetRows(ctx, ids) {
   })
   const T = entries.length + 2
   const total = []
-  total[2] = cell('ИТОГО')
-  for (const [col, c, key] of SUM_COLS) total[c] = cell(ctx.total?.[key], `SUBTOTAL(9,${col}2:${col}${T - 1})`)
+  total[C.name] = cell('ИТОГО')
+  for (const [key, sumKey] of SUM_COLS) total[C[key]] = cell(ctx.total?.[sumKey], `SUBTOTAL(9,${L(key)}2:${L(key)}${T - 1})`)
   if (ctx.effective?.size) total[PRICE_COL + 2] = cell(ctx.total?.current)
   rowsOut.push(total)
   bold[entries.length] = true
-  return { rows: rowsOut, fills, bold, red }
+  return { rows: rowsOut, fills, bold, red, levels, muted, resources: entries.filter((e) => e.res).length }
 }
 
 function mapCellFills(cf, map) {
@@ -194,11 +256,14 @@ export function buildWith(XLSX, ctx, { ids, scopeLabel = '' }) {
   const wb = XLSX.utils.book_new()
   const e = estimateSheetRows(ctx, ids)
   const withPrices = !!ctx.effective?.size
+  const numFmt = {}
+  EST_COLS.forEach(([, , , fmt], i) => { if (fmt) numFmt[i] = fmt })
+  if (withPrices) Object.assign(numFmt, { [PRICE_COL]: MONEY, [PRICE_COL + 1]: MONEY, [PRICE_COL + 2]: MONEY })
   XLSX.utils.book_append_sheet(wb, sheetFrom(XLSX, {
-    headers: withPrices ? [...ESTIMATE_HEAD, ...PRICE_HEAD] : ESTIMATE_HEAD, rows: e.rows, fills: e.fills, bold: e.bold, red: e.red, wrap: [14, 17, 18, 19, 20],
-    numFmt: { 4: QTY, 5: MONEY, 6: MONEY, 7: MONEY, 8: MONEY, 9: MONEY, 10: MONEY, 11: MONEY, 12: MONEY, 13: QTY, 15: QTY, 16: QTY,
-      ...(withPrices ? { [PRICE_COL]: MONEY, [PRICE_COL + 1]: MONEY, [PRICE_COL + 2]: MONEY } : {}) },
-    widths: [10, 8, 80, 7, 12, 16, 16, 18, 13, 18, 16, 16, 16, 12, 26, 12, 12, 34, 34, 24, 24, ...(withPrices ? [16, 18, 18] : [])],
+    headers: withPrices ? [...ESTIMATE_HEAD, ...PRICE_HEAD] : ESTIMATE_HEAD, rows: e.rows, fills: e.fills, bold: e.bold, red: e.red,
+    levels: e.levels, muted: e.muted, freeze: C.kind + 1,
+    wrap: [C.reason, C.alloc, C.note, C.customer, C.gp], numFmt,
+    widths: [...EST_COLS.map(([, , w]) => w), ...(withPrices ? [16, 18, 18] : [])],
   }), 'Смета')
 
   const rows = []
@@ -209,8 +274,10 @@ export function buildWith(XLSX, ctx, { ids, scopeLabel = '' }) {
     for (const a of ctx.allocsByRow.get(id) || []) {
       const R = rows.length + 2
       const q = allocQty(a)
-      rows.push([cell(r.code || r.pos_no), cell(r.name), cell(r.unit), cell(a.tender_label), cell(a.counterparty_name), cell(q),
-        cell(price || null), cell(q * price, `F${R}*G${R}`), cell([a.note, a.contract_label].filter(Boolean).join('; ')),
+      // Суммой без объёма (20270314): объёма нет, сумма — как задана.
+      const money = isMoneyAlloc(a)
+      rows.push([cell(r.code || r.pos_no), cell(r.name), cell(r.unit), cell(a.tender_label), cell(a.counterparty_name), money ? cell('—') : cell(q),
+        cell(price || null), money ? cell(allocAmount(a)) : cell(q * price, `F${R}*G${R}`), cell([money ? 'суммой, без объёма' : null, a.note, a.contract_label].filter(Boolean).join('; ')),
         cell(a.updated_by_name || a.created_by_name), cell(a.updated_at ? new Date(a.updated_at).toLocaleString('ru-RU') : '')])
     }
   }
@@ -229,7 +296,10 @@ export function buildWith(XLSX, ctx, { ids, scopeLabel = '' }) {
   lines.push([], ['Портал: версия загружена', [est.created_by_name, est.activated_at || est.created_at ? new Date(est.activated_at || est.created_at).toLocaleString('ru-RU') : ''].filter(Boolean).join(', ')],
     ['Портал: файлы', [...new Set([est.kp_file_name, est.pz_file_name].filter(Boolean))].join('; ')],
     ['Портал: выгрузка', `${new Date().toLocaleString('ru-RU')}${scopeLabel ? `, ${scopeLabel}` : ''}`],
-    ['Как считается остаток', 'Объём — «Количество (ГП)» КП до перекидок (уточнённый — «Актуальный объём»). Свободно = актуальный объём − сумма распределений «тендер + подрядчик».'])
+    ['Как считается остаток', 'Объём — «Количество (ГП)» КП до перекидок (уточнённый — «Актуальный объём»). Свободно = актуальный объём − сумма распределений «тендер + подрядчик»; распределение суммой без объёма — долей объёма по цене за единицу.'])
+  if (e.resources) {
+    lines.push(['Прямые затраты в составе позиций', `Под позициями — ${e.resources} строк ресурсов ПЗ, свёрнуты группировкой (кнопки «1 / 2» слева). «Строка» = «ПЗ: …», серым курсивом. Их сумма — только в столбце «Ресурс ПЗ: сумма» и уже входит в «Прямые затраты» позиции: в итоги не включайте. Фильтр «Строка» = «позиция» оставляет КП до перекидок.`])
+  }
   if (withPrices) {
     lines.push(['Цены', 'Действующая цена — с изменениями администратора: своя цена позиции или новая сумма группы (позиции внутри пересчитаны пропорционально). Стоимость КП — из файла.'])
     for (const d of ctx.priceDocs || []) {
@@ -239,5 +309,6 @@ export function buildWith(XLSX, ctx, { ids, scopeLabel = '' }) {
   const ws = XLSX.utils.aoa_to_sheet(lines)
   ws['!cols'] = [{ wch: 34 }, { wch: 110 }]
   XLSX.utils.book_append_sheet(wb, ws, 'Паспорт')
-  return XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+  // Сжатие: со вложенными ресурсами ПЗ лист — тысячи строк (смета «Событие 6.2»: 8,6 тыс.), без него файл ~9 МБ.
+  return XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true })
 }

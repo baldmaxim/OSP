@@ -256,6 +256,8 @@ button.kpe-sum--over:hover { text-decoration: underline; }
 .kpe-ok { color: var(--success-color); }
 .kpe-chips { display: inline-flex; gap: 0.25rem; overflow: hidden; }
 .kpe-chip { flex: none; padding: 0 0.375rem; border-radius: 4px; background: var(--bg-tertiary); font-size: 0.6875rem; line-height: 1.25rem; }
+/* Распределение суммой без объёма — пунктирная рамка: в чипе деньги, не объём. */
+.kpe-chip--money { box-shadow: inset 0 0 0 1px var(--border-color-dark); background: transparent; }
 .kpe-status { display: inline-block; padding: 0 0.375rem; border-radius: 999px; font-size: 0.6875rem; line-height: 1.25rem; background: var(--bg-tertiary); color: var(--text-secondary); white-space: nowrap; }
 .kpe-status--full { background: var(--success-light); color: var(--success-color); }
 .kpe-status--partial { background: var(--warning-light); color: var(--warning-color); }
@@ -425,7 +427,6 @@ button.kpe-sum--over:hover { text-decoration: underline; }
 .kpe-rd-stat-sub { font-size: 0.75rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .kpe-rd-stat--kp { border-left-color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 6%, var(--bg-secondary)); }
 .kpe-rd-stat--kp .kpe-rd-stat-v { color: var(--primary-hover); }
-.kpe-rd-stat--pz { border-left-color: var(--info-color); }
 .kpe-rd-stat--dist-full { border-left-color: var(--success-color); }
 .kpe-rd-stat--dist-partial { border-left-color: var(--warning-color); }
 .kpe-rd-stat--dist-none { border-left-color: var(--text-tertiary); }
@@ -483,6 +484,11 @@ button.kpe-sum--over:hover { text-decoration: underline; }
 .kpe-rd-qty-wrap .kpe-field { flex: 1 1 auto; }
 .kpe-rd-all { flex: none; font-size: 0.75rem; }
 .kpe-rd-add-btn { align-self: end; justify-self: start; }
+/* Подпись поля «Объём / Сумма» — переключатель: той же высоты, что подписи тендера и подрядчика, поля не прыгают. */
+.kpe-rd-add-head { display: flex; align-items: center; min-height: 1.375rem; }
+.kpe-rd-mode button { min-height: 1.375rem; padding: 0 0.5rem; font-size: 0.75rem; }
+.kpe-row-dialog .kpe-alloc-table tr.is-money td:nth-child(2) { text-align: right; }
+.kpe-row-dialog .kpe-alloc-table tr.is-money .kpe-alloc-qty { width: 8.5rem; }
 /* Состав позиции. */
 .kpe-rd-res { display: flex; flex-direction: column; gap: 0.5rem; min-height: 0; }
 .kpe-rd-res-sum { display: flex; flex-direction: column; gap: 0.25rem; margin: 0; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); font-variant-numeric: tabular-nums; }
@@ -521,9 +527,11 @@ button.kpe-sum--over:hover { text-decoration: underline; }
   .kpe-rd-stats { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .kpe-rd-res-sum > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .kpe-row-dialog .kpe-alloc-qty { width: 5.5rem; }
+  .kpe-row-dialog .kpe-alloc-table tr.is-money .kpe-alloc-qty { width: 7.25rem; }
 }
 @media (max-width: 640px) {
   .kpe-modal.kpe-row-dialog { max-height: 100vh; border-radius: 0; }
   .kpe-rd-res-table { min-width: 46rem; }
   .kpe-rd-res-wrap { max-height: none; }
+  .kpe-rd-mode button { min-height: 2rem; padding: 0 0.75rem; }
 }

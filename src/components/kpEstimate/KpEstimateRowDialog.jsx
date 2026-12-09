@@ -14,8 +14,8 @@
 // Выбранная вкладка сохраняется при переходе ↑ ↓ к соседней строке. Всё сохраняется само.
 import { useEffect, useMemo, useState } from 'react'
 import {
-  FILL_COLORS, STATUS_LABELS, allocQty, allocationText, fillLabel, fmtMoney, fmtQty, hasVolume, isPosition, originalQty, pairKey,
-  parseQtyInput, round2, rowTotal, unitPrice,
+  FILL_COLORS, STATUS_LABELS, allocAmount, allocQty, allocationText, fillLabel, fmtMoney, fmtQty, hasVolume, isMoneyAlloc, isPosition,
+  originalQty, pairKey, parseQtyInput, round2, rowTotal, unitPrice,
 } from '../../utils/kpEstimate'
 import { describeLogEntry, fmtLogTime } from '../../utils/kpEstimateLog'
 import { changePct, priceSourceText } from '../../utils/kpEstimatePrices'
@@ -66,40 +66,58 @@ function Stat({ label, children, sub, hint, tone = '' }) {
   )
 }
 
-// Новое распределение: тендер, подрядчик, объём (по умолчанию — весь свободный остаток).
-function AddAllocation({ pickers, freeQty, unit, existing, onAdd }) {
-  const [draft, setDraft] = useState({ tender_id: null, tender_label: null, counterparty_id: null, counterparty_name: null, qty: freeQty > 0 ? qtyText(freeQty) : '' })
+// Новое распределение: тендер, подрядчик и объём (по умолчанию — весь свободный остаток) или сумма без объёма (09.12.2026,
+// «добавь возможность забирать деньги без указания объёма»; по умолчанию — деньги остатка). Позиция без объёма — сразу
+// суммой. Сумма — после миграции 20270314 (amountReady), без неё — только объём.
+function AddAllocation({ pickers, freeQty, freeMoney, unit, existing, onAdd, amountReady, moneyFirst }) {
+  const defQty = freeQty > 0 ? qtyText(freeQty) : ''
+  const defMoney = freeMoney > 0 ? qtyText(round2(freeMoney)) : ''
+  const [mode, setMode] = useState(amountReady && moneyFirst ? 'money' : 'qty')
+  const [draft, setDraft] = useState({ tender_id: null, tender_label: null, counterparty_id: null, counterparty_name: null, qty: defQty, amount: defMoney })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  useEffect(() => { setDraft((d) => ({ ...d, qty: freeQty > 0 ? qtyText(freeQty) : '' })) }, [freeQty])
+  useEffect(() => { setDraft((d) => ({ ...d, qty: defQty, amount: defMoney })) }, [defQty, defMoney])
+  const money = mode === 'money'
   const submit = async () => {
-    const qty = parseQtyInput(draft.qty)
+    const value = parseQtyInput(money ? draft.amount : draft.qty)
     if (!draft.tender_id && !(draft.tender_label || '').trim() && !draft.counterparty_id && !(draft.counterparty_name || '').trim()) { setError('Укажите тендер или подрядчика'); return }
-    if (!qty || Number.isNaN(qty) || qty < 0) { setError('Объём — положительное число'); return }
-    if (existing.some((a) => pairKey(a) === pairKey(draft))) { setError('Этот тендер с этим подрядчиком у позиции уже есть — поправьте объём в его строке'); return }
+    if (!value || Number.isNaN(value) || value < 0) { setError(money ? 'Сумма — положительное число' : 'Объём — положительное число'); return }
+    if (existing.some((a) => pairKey(a) === pairKey(draft))) { setError(`Этот тендер с этим подрядчиком у позиции уже есть — поправьте ${money ? 'сумму' : 'объём'} в его строке`); return }
     setBusy(true)
     setError('')
     const ok = await onAdd({
       tender_id: draft.tender_id || null, tender_label: draft.tender_label || null,
-      counterparty_id: draft.counterparty_id || null, counterparty_name: draft.counterparty_name || null, pz_qty: qty,
+      counterparty_id: draft.counterparty_id || null, counterparty_name: draft.counterparty_name || null,
+      ...(money ? { pz_qty: 0, amount: round2(value) } : { pz_qty: value }),
     })
     setBusy(false)
-    if (ok) setDraft({ tender_id: null, tender_label: null, counterparty_id: null, counterparty_name: null, qty: '' })
+    if (ok) setDraft({ tender_id: null, tender_label: null, counterparty_id: null, counterparty_name: null, qty: '', amount: '' })
   }
+  const field = money ? 'amount' : 'qty'
+  const preset = money ? defMoney : defQty
   return (
     <div className="kpe-rd-add" role="group" aria-label="Добавить распределение">
       <div className="kpe-rd-add-grid">
         <TenderContractorFields draft={draft} setDraft={setDraft} pickers={pickers} />
-        <label className="kpe-f"><span>Объём{unit ? `, ${unit}` : ''}</span>
+        <div className="kpe-f">
+          <span className="kpe-rd-add-head">
+            {amountReady ? (
+              <span className="kpe-seg kpe-rd-mode" role="group" aria-label="Чем распределить">
+                <button type="button" className={money ? '' : 'is-on'} aria-pressed={!money} onClick={() => setMode('qty')}>Объём{unit ? `, ${unit}` : ''}</button>
+                <button type="button" className={money ? 'is-on' : ''} aria-pressed={money} onClick={() => setMode('money')} title="Забрать деньги без указания объёма">Сумма, ₽</button>
+              </span>
+            ) : <>Объём{unit ? `, ${unit}` : ''}</>}
+          </span>
           <span className="kpe-rd-qty-wrap">
-            <input className="kpe-field kpe-num" inputMode="decimal" aria-label="Объём" value={draft.qty}
-              onChange={(e) => setDraft((d) => ({ ...d, qty: e.target.value }))}
+            <input className="kpe-field kpe-num" inputMode="decimal" aria-label={money ? 'Сумма, ₽' : 'Объём'} value={draft[field]}
+              onChange={(e) => setDraft((d) => ({ ...d, [field]: e.target.value }))}
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit() } }} />
-            {freeQty > 0 && parseQtyInput(draft.qty) !== freeQty && (
-              <button type="button" className="kpe-text-btn kpe-rd-all" title="Подставить весь свободный остаток" onClick={() => setDraft((d) => ({ ...d, qty: qtyText(freeQty) }))}>весь остаток</button>
+            {preset && draft[field] !== preset && (
+              <button type="button" className="kpe-text-btn kpe-rd-all" title={money ? 'Подставить деньги свободного остатка' : 'Подставить весь свободный остаток'}
+                onClick={() => setDraft((d) => ({ ...d, [field]: preset }))}>весь остаток</button>
             )}
           </span>
-        </label>
+        </div>
         <button type="button" className="kpe-btn kpe-btn--primary kpe-rd-add-btn" disabled={busy || pickers?.loading} onClick={submit}>Добавить</button>
       </div>
       {error && <div className="kpe-error-line">{error}</div>}
@@ -107,8 +125,10 @@ function AddAllocation({ pickers, freeQty, unit, existing, onAdd }) {
   )
 }
 
-// Состав позиции: ресурсы прямых затрат.
-function ResourcesPanel({ row, detailsState, kpTotal, direct, unit, qty }) {
+// Вкладка «Прямые затраты» (09.12.2026 вместо столбца таблицы и карточки сводки, владелец: «столбец прямых затрат из сметы
+// убрать и засунуть их внутрь каждой позиции в отдельную вкладку»): свод прямых затрат, наценка КП к ним и ресурсы. У группы —
+// сумма её позиций (group) и её собственные ресурсы, если они есть в файле («Событие 6.1»).
+function ResourcesPanel({ row, detailsState, kpTotal, direct, unit, qty, group = null }) {
   const [kind, setKind] = useState('all')
   const [q, setQ] = useState('')
   useEffect(() => { setKind('all'); setQ('') }, [row.id])
@@ -141,10 +161,12 @@ function ResourcesPanel({ row, detailsState, kpTotal, direct, unit, qty }) {
   const p = row.pz || {}
   const materials = sums.main + sums.aux
   const total = sums.works + materials
-  const directShown = direct ?? (list.length ? total : null)
+  const directShown = direct ?? (list.length && !group ? total : null)
   const markup = directShown && kpTotal ? changePct(kpTotal, directShown) : null
-  const fileParts = moneyParts([['осн. материалы', p.direct_main], ['вспом.', p.direct_aux], ['работы', p.direct_works]])
-  const listParts = list.length ? `материалы ${fmtMoney(materials)}${sums.aux ? ` (осн. ${fmtMoney(sums.main)}, вспом. ${fmtMoney(sums.aux)})` : ''} + работы ${fmtMoney(sums.works)}` : ''
+  const fileParts = group
+    ? moneyParts([['осн. материалы', group.directMain], ['вспом.', group.directAux], ['работы', group.directWorks]])
+    : moneyParts([['осн. материалы', p.direct_main], ['вспом.', p.direct_aux], ['работы', p.direct_works]])
+  const listParts = list.length && !group ? `материалы ${fmtMoney(materials)}${sums.aux ? ` (осн. ${fmtMoney(sums.main)}, вспом. ${fmtMoney(sums.aux)})` : ''} + работы ${fmtMoney(sums.works)}` : ''
   const extra = [
     p.unpriced ? `без цены ${p.unpriced} из ${p.resources} ${plural(p.resources, 'ресурса', 'ресурсов', 'ресурсов')}`
       : sums.unpriced ? `без цены в расчёте: ${sums.unpriced} ${plural(sums.unpriced, 'ресурс', 'ресурса', 'ресурсов')}` : null,
@@ -153,7 +175,8 @@ function ResourcesPanel({ row, detailsState, kpTotal, direct, unit, qty }) {
   const summary = directShown || kpTotal || fileParts ? (
     <dl className="kpe-rd-res-sum">
       {directShown ? (
-        <div><dt>Прямые затраты</dt><dd><b>{fmtMoney(directShown)} ₽</b>{fileParts || listParts ? <span className="kpe-muted"> {fileParts || `= ${listParts}`}</span> : null}</dd></div>
+        <div><dt>{group ? 'Прямые затраты группы' : 'Прямые затраты'}</dt><dd><b>{fmtMoney(directShown)} ₽</b>{fileParts || listParts ? <span className="kpe-muted"> {fileParts || `= ${listParts}`}</span> : null}
+          {group ? <span className="kpe-muted"> · позиций {group.positions}{group.directOwn ? `, в т. ч. собственные ресурсы ${fmtMoney(group.directOwn)}` : ''}</span> : null}</dd></div>
       ) : null}
       {kpTotal ? (
         <div><dt>КП до перекидок</dt><dd><b>{fmtMoney(kpTotal)} ₽</b>
@@ -166,6 +189,8 @@ function ResourcesPanel({ row, detailsState, kpTotal, direct, unit, qty }) {
   ) : null
 
   const note = (text) => <div className="kpe-rd-res">{summary}<p className="kpe-muted kpe-rd-empty">{text}</p></div>
+  // Группа без собственных ресурсов: состав — у её позиций.
+  if (group && !p.direct_own && !p.resources) return note('Состав прямых затрат — во вкладке «Прямые затраты» каждой позиции группы.')
   if (!detailsState || detailsState.loading) return note('Загружаем состав позиции…')
   if (detailsState.error) return <div className="kpe-rd-res">{summary}<div className="kpe-warn">Состав не загрузился: {detailsState.error}</div></div>
   if (detailsState.missing) {
@@ -229,7 +254,7 @@ function ResourcesPanel({ row, detailsState, kpTotal, direct, unit, qty }) {
 export default function KpEstimateRowDialog({
   tree, rowId, marks, allocsByRow, states, sums, canEdit, pickers, onNeedPickers, onMark, onAllocInsert, onAllocUpdate,
   onAllocDelete, onClose, loadRowLog, logVersion, onPrevNext, effPrice = null, priceDoc = null, canPrice = false, onPrice = null,
-  detailsState = null, onNeedDetails = null,
+  detailsState = null, onNeedDetails = null, amountReady = false,
 }) {
   const row = tree.byId.get(rowId)
   const mark = marks.get(rowId)
@@ -252,11 +277,13 @@ export default function KpEstimateRowDialog({
 
   const group = tree.children.has(rowId)
   const pos = isPosition(row)
-  // Состав есть у позиции (и у группы со своими ресурсами); читается сразу при открытии — счётчик вкладки уже известен.
-  const hasResources = !!row && (pos || !!row.pz?.direct_own || !!row.pz?.resources)
-  useEffect(() => { if (hasResources && onNeedDetails) onNeedDetails(rowId) }, [hasResources, rowId, onNeedDetails])
+  // Вкладка «Прямые затраты» — у позиции с планом затрат и у группы с прямыми затратами внутри. Состав (ресурсы) — у позиции и
+  // у группы со своими ресурсами; читается сразу при открытии — счётчик вкладки уже известен.
+  const ownDetails = !!row && (pos ? !!row.pz : !!(row.pz?.direct_own || row.pz?.resources))
+  useEffect(() => { if (ownDetails && onNeedDetails) onNeedDetails(rowId) }, [ownDetails, rowId, onNeedDetails])
+  const hasDirect = ownDetails || (group && (sum?.direct || 0) > 0)
   const tabs = [['main', group ? 'Сводка и примечание' : hasVolume(row) ? 'Объём и подрядчики' : 'Примечание']]
-  if (hasResources) tabs.push(['res', 'Состав позиции'])
+  if (hasDirect) tabs.push(['res', 'Прямые затраты'])
   tabs.push(['log', 'История'])
   const current = tabs.some(([k]) => k === tab) ? tab : 'main'
   const pickTab = (k) => { lastTab = k; setTab(k) }
@@ -280,14 +307,7 @@ export default function KpEstimateRowDialog({
   const unit = row.unit || ''
   const kpTotal = group ? (sum?.total ?? null) : num(k.total ?? p?.comm_total)
   const direct = group ? (sum?.direct || null) : num(p?.direct)
-  const markup = direct && kpTotal ? changePct(kpTotal, direct) : null
-  const resCount = Array.isArray(detailsState?.details) ? detailsState.details.length : (p?.resources || 0)
-  // Разбивка прямых затрат из файла — подсказкой карточки «Прямые затраты» (целиком — во вкладке «Состав позиции»).
-  const pzHint = !group && p ? [
-    moneyParts([['осн. материалы', p.direct_main], ['вспом.', p.direct_aux], ['работы', p.direct_works]]),
-    p.unpriced ? `без цены ${p.unpriced} из ${p.resources} ${plural(p.resources, 'ресурса', 'ресурсов', 'ресурсов')}` : '',
-    p.coef_total !== null && p.coef_total !== undefined ? `ПЗ × коэфф. ${fmtMoney(p.coef_total)}` : '',
-  ].filter(Boolean).join(' · ') : ''
+  const resCount = ownDetails ? (Array.isArray(detailsState?.details) ? detailsState.details.length : (p?.resources || 0)) : 0
   // Примечания из файла: короткая метка слева, полное название — в подсказке.
   const fileNotes = [
     ['Заказчик', 'Примечание заказчика', row.customer_note],
@@ -296,7 +316,9 @@ export default function KpEstimateRowDialog({
     ['Объём', 'Основание объёма', k.qty_basis === 'customer' ? 'по кол-ву заказчика: «Кол-во ГП» в файле пусто, сумма строки — от кол-ва заказчика' : null],
     ['ПСДЦ', 'Ссылка ПСДЦ', k.psdc_ref],
   ].filter(([, , text]) => text)
-  const distributedPct = state?.actual ? Math.min(100, Math.max(0, (state.distributed / state.actual) * 100)) : 0
+  // Доля распределённого: по объёму (суммы без объёма — долей по цене), у позиции без объёма — по деньгам.
+  const distributedPct = state?.byMoney ? Math.min(100, Math.max(0, (state.amount / (state.budget || 1)) * 100))
+    : state?.actual ? Math.min(100, Math.max(0, (state.distributed / state.actual) * 100)) : 0
 
   const title = (
     <span className="kpe-row-title">
@@ -313,8 +335,8 @@ export default function KpEstimateRowDialog({
 
   return (
     <Modal title={title} ariaLabel="Строка сметы" onClose={onClose} wide extra={nav} className="kpe-row-dialog">
-      {/* Сводка строки (08.12.2026: отдельными карточками, у денег и распределения — свой цвет; разбивка прямых затрат —
-          во вкладке «Состав позиции» и в подсказке карточки) */}
+      {/* Сводка строки (08.12.2026: отдельными карточками, у денег и распределения — свой цвет). Прямых затрат здесь нет
+          (09.12.2026) — они во вкладке «Прямые затраты». */}
       <div className="kpe-rd-stats">
         {row.unit ? (
           <Stat label={`Объём, ${unit}`} sub={state?.changed ? <>актуальный <b className={state.diff > 0 ? 'kpe-up' : 'kpe-down'}>{fmtQty(state.actual)}</b> ({state.diff > 0 ? '+' : ''}{fmtQty(state.diff)})</> : 'по КП'}
@@ -326,18 +348,10 @@ export default function KpEstimateRowDialog({
         <Stat label="Стоимость КП, ₽" tone="kp" sub={(k.materials || k.works) && !group ? moneyParts([['мат.', k.materials], ['раб.', k.works]]) : (group && (sum?.materials || sum?.works) ? moneyParts([['мат.', sum.materials], ['раб.', sum.works]]) : (!row.kp && pos ? 'только в плане затрат' : null))}>
           {kpTotal !== null ? fmtMoney(kpTotal) : '—'}
         </Stat>
-        {direct ? (
-          <Stat label="Прямые затраты, ₽" tone="pz" hint={pzHint || undefined}
-            sub={markup !== null || (!group && p?.unpriced) ? <>
-              {markup !== null ? `КП к ПЗ ${pctText(markup)}` : null}
-              {/* Сумма ПЗ — только по ресурсам с ценой: оговорка видна сразу, не только в подсказке. */}
-              {!group && p?.unpriced ? <span className="kpe-rd-stat-warn">без цены {p.unpriced} из {p.resources} {plural(p.resources, 'ресурса', 'ресурсов', 'ресурсов')}</span> : null}
-            </> : null}>
-            {fmtMoney(direct)}
-          </Stat>
-        ) : null}
         {pos && state && state.status !== 'empty' ? (
-          <Stat label="Распределено" tone={`dist-${state.status}`} sub={<>свободно <b className={state.status === 'over' ? 'kpe-over' : ''}>{fmtQty(state.free)}</b>{unit ? ` ${unit}` : ''}</>}>
+          <Stat label="Распределено" tone={`dist-${state.status}`} sub={state.byMoney
+            ? <>свободно <b className={state.status === 'over' ? 'kpe-over' : ''}>{fmtMoney(state.freeMoney)}</b> ₽</>
+            : <>свободно <b className={state.status === 'over' ? 'kpe-over' : ''}>{fmtQty(state.free)}</b>{unit ? ` ${unit}` : ''}</>}>
             <span className={`kpe-status kpe-status--${state.status}`}>{STATUS_LABELS[state.status]}</span>
           </Stat>
         ) : group && sum ? (
@@ -400,33 +414,52 @@ export default function KpEstimateRowDialog({
                   <h4>Тендер и подрядчик</h4>
                   {state && state.status !== 'empty' && (
                     <div className="kpe-rd-meter-row">
-                      <div className={`kpe-rd-meter is-${state.status}`} role="img" aria-label={`Распределено ${fmtQty(state.distributed)} из ${fmtQty(state.actual)} ${unit}`}>
+                      <div className={`kpe-rd-meter is-${state.status}`} role="img" aria-label={state.byMoney ? `Распределено ${fmtMoney(state.amount)} из ${fmtMoney(state.budget)} ₽` : `Распределено ${fmtQty(state.distributed)} из ${fmtQty(state.actual)} ${unit}`}>
                         <span style={{ width: `${state.status === 'over' ? 100 : distributedPct}%` }} />
                       </div>
-                      <span className="kpe-rd-meter-txt"><b>{fmtQty(state.distributed)}</b> из {fmtQty(state.actual)} {unit}</span>
-                      <span className={state.status === 'over' ? 'kpe-over' : 'kpe-muted'}>свободно <b>{fmtQty(state.free)}</b>{price ? ` · ${fmtMoney(state.freeMoney)} ₽` : ''}</span>
+                      {state.byMoney ? <>
+                        <span className="kpe-rd-meter-txt"><b>{fmtMoney(state.amount)}</b> из {fmtMoney(state.budget)} ₽</span>
+                        <span className={state.status === 'over' ? 'kpe-over' : 'kpe-muted'}>свободно <b>{fmtMoney(state.freeMoney)}</b> ₽</span>
+                      </> : <>
+                        <span className="kpe-rd-meter-txt"><b>{fmtQty(state.distributed)}</b> из {fmtQty(state.actual)} {unit}
+                          {state.amount > 0 && <span className="kpe-muted" title="Распределения суммой без объёма — долей объёма по цене за единицу"> (в т. ч. суммой {fmtMoney(state.amount)} ₽)</span>}</span>
+                        <span className={state.status === 'over' ? 'kpe-over' : 'kpe-muted'}>свободно <b>{fmtQty(state.free)}</b>{price ? ` · ${fmtMoney(state.freeMoney)} ₽` : ''}</span>
+                      </>}
                     </div>
                   )}
-                  {state?.status === 'over' && <div className="kpe-warn">Распределено больше актуального объёма на {fmtQty(-state.free)} {unit}. Распределения сами не меняются — проверьте объёмы.</div>}
+                  {state?.status === 'over' && <div className="kpe-warn">{state.byMoney ? `Распределено больше стоимости на ${fmtMoney(-state.freeMoney)} ₽.` : `Распределено больше актуального объёма на ${fmtQty(-state.free)} ${unit}.`} Распределения сами не меняются — проверьте {state.byMoney ? 'суммы' : 'объёмы'}.</div>}
                   {allocs.length > 0 && (
                     <table className="kpe-alloc-table">
                       <thead><tr><th>Тендер · подрядчик</th><th className="kpe-num">Объём{unit ? `, ${unit}` : ''}</th><th className="kpe-num">Сумма, ₽</th><th aria-label="Удалить" /></tr></thead>
                       <tbody>
                         {allocs.map((a) => (
-                          <tr key={a.id}>
+                          <tr key={a.id} className={isMoneyAlloc(a) ? 'is-money' : undefined}>
                             <td className="kpe-alloc-who">{allocationText(a)}
                               {a.note && <div className="kpe-muted kpe-small">{a.note}</div>}
                               {a.contract_label && <div className="kpe-muted kpe-small">{a.contract_label}</div>}
                             </td>
-                            <td className="kpe-alloc-qty">
-                              <SaveOnBlur value={qtyText(allocQty(a))} label={`Объём: ${allocationText(a)}`} inputMode="decimal" disabled={!canEdit} className="kpe-num"
-                                onSave={(v) => {
-                                  const n = parseQtyInput(v)
-                                  if (!n || Number.isNaN(n) || n < 0) return
-                                  onAllocUpdate(a, { pz_qty: n, ...(Number(a.contract_qty) ? { contract_qty: 0 } : {}) })
-                                }} />
-                            </td>
-                            <td className="kpe-num kpe-muted">{price ? fmtMoney(allocQty(a) * price) : ''}</td>
+                            {isMoneyAlloc(a) ? <>
+                              {/* Суммой без объёма (09.12.2026): объём не задан, правится сумма. */}
+                              <td className="kpe-num kpe-muted" title={price ? `Суммой, без объёма; в объёме ≈ ${fmtQty(allocAmount(a) / price)} ${unit}` : 'Суммой, без объёма'}>—</td>
+                              <td className="kpe-alloc-qty">
+                                <SaveOnBlur value={fmtMoney(allocAmount(a))} label={`Сумма: ${allocationText(a)}`} inputMode="decimal" disabled={!canEdit} className="kpe-num"
+                                  onSave={(v) => {
+                                    const n = parseQtyInput(v)
+                                    if (!n || Number.isNaN(n) || n < 0) return
+                                    onAllocUpdate(a, { amount: round2(n) })
+                                  }} />
+                              </td>
+                            </> : <>
+                              <td className="kpe-alloc-qty">
+                                <SaveOnBlur value={qtyText(allocQty(a))} label={`Объём: ${allocationText(a)}`} inputMode="decimal" disabled={!canEdit} className="kpe-num"
+                                  onSave={(v) => {
+                                    const n = parseQtyInput(v)
+                                    if (!n || Number.isNaN(n) || n < 0) return
+                                    onAllocUpdate(a, { pz_qty: n, ...(Number(a.contract_qty) ? { contract_qty: 0 } : {}) })
+                                  }} />
+                              </td>
+                              <td className="kpe-num kpe-muted">{price ? fmtMoney(allocQty(a) * price) : ''}</td>
+                            </>}
                             <td className="kpe-alloc-del">
                               {canEdit && <button type="button" className="kpe-icon-btn" aria-label={`Удалить: ${allocationText(a)}`} title="Удалить" onClick={() => onAllocDelete(a)}>✕</button>}
                             </td>
@@ -436,8 +469,9 @@ export default function KpEstimateRowDialog({
                     </table>
                   )}
                   {!allocs.length && !canEdit && <p className="kpe-small kpe-muted">Объём ещё не распределён.</p>}
-                  {canEdit && <AddAllocation pickers={pickers} unit={unit} freeQty={state?.free > 0 ? state.free : 0} existing={allocs}
-                    onAdd={(payload) => onAllocInsert(rowId, payload)} />}
+                  {canEdit && <AddAllocation key={rowId} pickers={pickers} unit={unit} freeQty={state?.free > 0 ? state.free : 0}
+                    freeMoney={state?.freeMoney > 0 ? state.freeMoney : 0} existing={allocs} amountReady={amountReady}
+                    moneyFirst={!orig && rowTotal(row) > 0} onAdd={(payload) => onAllocInsert(rowId, payload)} />}
                 </section>
               )}
             </div>
@@ -509,7 +543,7 @@ export default function KpEstimateRowDialog({
 
       {current === 'res' && (
         <div className="kpe-rd-panel" role="tabpanel">
-          <ResourcesPanel row={row} detailsState={detailsState} kpTotal={group ? null : kpTotal} direct={group ? num(p?.direct_own) : direct} unit={unit} qty={group ? 0 : orig} />
+          <ResourcesPanel row={row} detailsState={detailsState} kpTotal={kpTotal} direct={direct} unit={unit} qty={group ? 0 : orig} group={group ? sum : null} />
         </div>
       )}
 

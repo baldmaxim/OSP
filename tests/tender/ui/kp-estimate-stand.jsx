@@ -8,6 +8,7 @@
 //   kpe=noprices — база без 20270308 (таблиц цен нет: кнопка «Цены» выключена, смета по ценам файла);
 //   asUser=econ-1 — экономист (не администратор): кнопки «Цены» нет, подделка kp_estimate_price_apply отказывает, как база.
 //   kpe=pair — смета из пары выгрузки «КП до перекидок» + «прямые затраты» (27.11.2026): у строк — состав (details).
+//   noAmount=1 — база без 20270314 (у распределений нет поля amount): выборка с ним отвечает 42703, суммой не распределить.
 // Цены администратора (20270308): kp_estimate_price_apply / kp_estimate_price_reset — подделками с той же проверкой
 // администратора, правилом «позиция — за единицу, группа и позиция без кол-ва — суммой» и записью в историю.
 // window.__kpeColleague(rowNo, patch, name) — правка коллеги: отметка строки меняется в «базе» и попадает в историю.
@@ -16,11 +17,11 @@ import * as XLSXNs from 'xlsx'
 import '../../../src/pages/ObjectDetailPage.css'
 import KpEstimateWorkspace from '../../../src/components/kpEstimate/KpEstimateWorkspace'
 import { buildEstimateRows, parseKpWorkbook, parsePzWorkbook } from '../../../src/utils/kpEstimateImport'
-import { sampleKpWorkbook, samplePairWorkbooks, samplePzWorkbook, sampleTreeWorkbook } from '../lib/kpEstimateSample.mjs'
+import { sampleKpWorkbook, samplePairWorkbooks, samplePzWorkbook, sampleTakenWorkbook, sampleTreeWorkbook } from '../lib/kpEstimateSample.mjs'
 
 const XLSX = XLSXNs.utils ? XLSXNs : XLSXNs.default
 window.__kpeXLSX = XLSX
-window.__kpeSample = { sampleKpWorkbook, samplePzWorkbook, sampleTreeWorkbook }
+window.__kpeSample = { sampleKpWorkbook, samplePzWorkbook, sampleTakenWorkbook, sampleTreeWorkbook }
 const params = new URLSearchParams(window.location.search)
 const mode = params.get('kpe') || 'sample'
 const OBJECT = 'obj-k1'
@@ -59,7 +60,7 @@ const nameOf = (uid) => fdb.employee_directory.find((e) => e.user_id === uid)?.f
 
 // ── Подделки триггеров ──────────────────────────────────────────────────────
 const MARK_FIELDS = ['note', 'fill', 'cell_fills', 'actual_qty', 'actual_reason', 'responsible_id', 'responsible_name']
-const ALLOC_FIELDS = ['tender_id', 'tender_label', 'pz_qty', 'counterparty_id', 'counterparty_name', 'contract_id', 'contract_label', 'contract_qty', 'note']
+const ALLOC_FIELDS = ['tender_id', 'tender_label', 'pz_qty', 'counterparty_id', 'counterparty_name', 'contract_id', 'contract_label', 'contract_qty', 'note', 'amount']
 const rowOf = (rowId) => fdb.kp_estimate_rows.find((r) => r.id === rowId)
 const estOf = (eid) => fdb.kp_estimates.find((e) => e.id === eid)
 let transfer = false
@@ -236,6 +237,11 @@ if (mode === 'noprices') {
   window.__fakeErrors = { ...(window.__fakeErrors || {}), kp_estimate_prices: missingTable('kp_estimate_prices'), kp_estimate_price_docs: missingTable('kp_estimate_price_docs') }
 }
 
+if (params.get('noAmount')) {
+  window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), kp_estimate_allocations: ['amount'] }
+  window.__fakeMissingWrites = [...(window.__fakeMissingWrites || []), 'kp_estimate_allocations']
+}
+
 if (mode === 'missing') {
   window.__fakeErrors = { ...(window.__fakeErrors || {}), kp_estimates: { code: 'PGRST205', message: "Could not find the table 'public.kp_estimates' in the schema cache" } }
 }
@@ -261,7 +267,7 @@ if (mode === 'sample' || mode === 'noprices') {
       responsible_id: 'econ-2', responsible_name: 'Сметов Сергей', row_version: 2, updated_by: 'econ-2', updated_by_name: 'Сметов Сергей', updated_at: '2026-11-11T10:00:00Z', created_at: '2026-11-11T10:00:00Z' },
   )
   const alloc = (aid, no, extra) => ({ id: aid, estimate_id: est.id, object_id: OBJECT, row_id: row(no), tender_id: null, tender_label: null, pz_qty: 0, counterparty_id: null,
-    counterparty_name: null, contract_id: null, contract_label: null, contract_qty: 0, note: null, row_version: 1, created_by_name: 'Экономова Елена', created_at: '2026-11-11T09:00:00Z',
+    counterparty_name: null, contract_id: null, contract_label: null, contract_qty: 0, note: null, amount: null, row_version: 1, created_by_name: 'Экономова Елена', created_at: '2026-11-11T09:00:00Z',
     updated_at: '2026-11-11T09:00:00Z', updated_by_name: 'Экономова Елена', ...extra })
   fdb.kp_estimate_allocations.push(
     alloc('ka-1', 14, { tender_id: 'kt-501', tender_label: '№ 501', pz_qty: 120, counterparty_id: 'kc-1', counterparty_name: 'ООО «Монолит-Строй»', contract_id: 'kk-1', contract_label: 'Договор № ПК-ДП-26-001 от 20.10.2026', contract_qty: 100 }),

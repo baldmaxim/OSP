@@ -76,76 +76,133 @@
   color: var(--text-secondary);
 }
 
-/* Наши порталы: название — ссылка, при наведении выделяется */
+/* Наши порталы: группы по назначению, карточка целиком — ссылка */
 .portals {
   padding: 2rem;
   border-top: 1px solid var(--border-color);
 }
 
 .portals-title {
-  max-width: 56rem;
-  margin: 0 auto 1rem;
+  margin: 0;
   font-size: 1rem;
+  line-height: 1.5rem;
   font-weight: 600;
   color: var(--text-primary);
 }
 
+.portals-hint {
+  margin: 0.25rem 0 0;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--text-secondary);
+}
+
+.portal-group {
+  margin-top: 1.5rem;
+}
+
+.portal-group-title {
+  margin: 0 0 0.75rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
 .portals-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
-  max-width: 56rem;
-  margin: 0 auto;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: 0.75rem;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .portal-item {
   display: flex;
-  flex-direction: column;
+  min-width: 0;
+}
+
+.portal-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.875rem 1rem;
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 12px;
-  overflow: hidden;
-}
-
-/* Название — шапка карточки на своей подложке; при наведении заливается основным цветом */
-.portal-name {
-  display: block;
-  padding: 0.875rem 1rem;
-  background: color-mix(in srgb, var(--primary-color) 12%, var(--bg-primary));
-  border-bottom: 1px solid color-mix(in srgb, var(--primary-color) 22%, var(--border-color));
-  font-size: 1.25rem;
-  line-height: 1.75rem;
-  font-weight: 600;
-  text-align: center;
-  color: var(--text-primary);
+  border-radius: 10px;
+  color: inherit;
   text-decoration: none;
-  transition: color 0.15s, background-color 0.15s;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
 }
 
-.portal-name:hover,
-.portal-name:focus-visible {
-  background: var(--primary-color);
-  color: var(--bg-primary);
+.portal-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary-color) 10%, var(--bg-primary));
+  color: var(--primary-color);
+  font-size: 1rem;
+  font-weight: 600;
+  transition: background-color 0.15s, color 0.15s;
 }
 
-.portal-name:focus-visible {
-  outline: 2px solid var(--primary-color);
-  outline-offset: -2px;
-  box-shadow: inset 0 0 0 4px var(--bg-primary);
+.portal-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.portal-name {
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  transition: color 0.15s;
 }
 
 .portal-description {
-  flex: 1;
-  padding: 0.875rem 1.25rem 1rem;
   font-size: 0.875rem;
   line-height: 1.25rem;
-  text-align: center;
   color: var(--text-secondary);
 }
 
+.portal-card:hover,
+.portal-card:focus-visible {
+  border-color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 4%, var(--bg-primary));
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+}
+
+.portal-card:hover .portal-name,
+.portal-card:focus-visible .portal-name {
+  color: var(--primary-color);
+}
+
+.portal-card:hover .portal-mark,
+.portal-card:focus-visible .portal-mark {
+  background: color-mix(in srgb, var(--primary-color) 22%, var(--bg-primary));
+}
+
+.portal-card:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+
 /* Dark theme */
+[data-theme='dark'] .portal-card:hover .portal-name,
+[data-theme='dark'] .portal-card:focus-visible .portal-name {
+  color: color-mix(in srgb, var(--primary-color) 55%, #fff);
+}
+
 [data-theme='dark'] .section-card {
   background: var(--bg-tertiary);
   border-color: var(--border-color-dark);
@@ -177,5 +234,6 @@
   .section-selection .selection-label { font-size: 1rem; margin-bottom: 1.25rem; }
   .section-card { max-width: none; padding: 1.25rem 1rem; }
   .portals { padding: 1.25rem 1rem 1.5rem; }
-  .portals-list { gap: 0.75rem; }
+  .portal-group { margin-top: 1.25rem; }
+  .portals-list { gap: 0.5rem; }
 }

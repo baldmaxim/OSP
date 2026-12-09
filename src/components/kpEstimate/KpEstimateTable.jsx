@@ -16,7 +16,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import VirtualTableBody from '../VirtualTableBody'
-import { allocQty, allocationText, fmtMoney, fmtQty, hasVolume, isPosition, originalQty, parseQtyInput, rowTotal, unitPrice } from '../../utils/kpEstimate'
+import { allocQty, allocValueText, allocationText, fmtMoney, fmtQty, hasVolume, isMoneyAlloc, isPosition, originalQty, parseQtyInput, rowTotal, unitPrice } from '../../utils/kpEstimate'
 import { changePct, priceSourceText } from '../../utils/kpEstimatePrices'
 
 const SEL_W = 2.25
@@ -60,10 +60,6 @@ function cellContent(col, row, ctx) {
       const v = group ? sum.total : row.kp?.total
       return v || v === 0 ? (v === 0 && !row.unit ? '' : fmtMoney(v)) : ''
     }
-    case 'direct': {
-      const v = group ? sum.direct : row.pz?.direct
-      return v ? fmtMoney(v) : ''
-    }
     case 'free':
       if (pos) {
         if (!s || s.status === 'empty' || s.status === 'none') return ''
@@ -79,8 +75,9 @@ function cellContent(col, row, ctx) {
       return (
         <span className="kpe-chips">
           {list.map((a) => (
-            <span key={a.id} className="kpe-chip" title={`${allocationText(a)}: ${fmtQty(allocQty(a))} ${row.unit || ''}`.trim()}>
-              {allocationText(a)} · {fmtQty(allocQty(a))}
+            <span key={a.id} className={`kpe-chip${isMoneyAlloc(a) ? ' kpe-chip--money' : ''}`}
+              title={`${allocationText(a)}: ${isMoneyAlloc(a) ? `${allocValueText(a)} (суммой, без объёма)` : `${fmtQty(allocQty(a))} ${row.unit || ''}`}`.trim()}>
+              {allocationText(a)} · {allocValueText(a)}
             </span>
           ))}
         </span>

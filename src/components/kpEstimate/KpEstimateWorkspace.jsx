@@ -21,7 +21,7 @@ import {
 } from '../../utils/kpEstimate'
 import { mergeNote } from '../../utils/dcRequestNotes'
 import {
-  deleteAllocation, deleteEstimate, fetchMark, insertAllocations, loadAllocations, loadEstimateInfo, loadEstimateMeta, loadLatestLogId, loadLog,
+  allocAmountReady, deleteAllocation, deleteEstimate, fetchMark, insertAllocations, loadAllDetails, loadAllocations, loadEstimateInfo, loadEstimateMeta, loadLatestLogId, loadLog,
   loadLogSince, loadMarks, loadPickers, loadPrices, loadRowDetails, loadRowKeys, loadRows, loadSourceFiles, reloadForRows, saveMark,
   updateAllocation, applyPrices, resetPrices,
 } from '../../services/kpEstimate'
@@ -52,7 +52,7 @@ const groupAllocs = (list) => {
 const errText = (e) => {
   const msg = String(e?.message || e || '')
   if (/kp_estimate_not_active/.test(msg)) return 'Смета заменена новой версией — правка закрыта. Обновите страницу.'
-  if (/kp_estimate_allocations_pair|duplicate key/.test(msg)) return 'Этот тендер с этим подрядчиком у позиции уже есть — поправьте объём в его строке.'
+  if (/kp_estimate_allocations_pair|duplicate key/.test(msg)) return 'Этот тендер с этим подрядчиком у позиции уже есть — поправьте объём или сумму в его строке.'
   if (/kp_estimate_price_admin/.test(msg)) return 'Цены сметы меняет только администратор.'
   if (e?.code === '42501' || /row-level security|permission/i.test(msg)) return 'Нет права менять смету (раздел «Объекты: смета КП/ПЗ»).'
   return msg || 'Не удалось сохранить'
@@ -126,6 +126,8 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
   const viewRef = useRef(null)
   const lastTouched = useRef(null)
   const pendingAnchor = useRef(null)
+  // Состав всех строк для выгрузки (ресурсы ПЗ под позициями): читается при первой выгрузке версии, потом из памяти.
+  const exportDetails = useRef({ id: null, map: null })
 
   const shown = useMemo(() => {
     if (viewEstimateId) return info.versions.find((v) => v.id === viewEstimateId) || null
@@ -623,9 +625,13 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
     setExporting(true)
     try {
       const { exportRowIds, buildEstimateWorkbook } = await import('../../utils/kpEstimateExport')
+      if (exportDetails.current.id !== estimateId) {
+        exportDetails.current = { id: estimateId, map: await loadAllDetails(estimateId, shown.row_count) }
+      }
+      const details = exportDetails.current.map
       const picked = exportScope === 'selected' ? [...selection] : (exportScope === 'found' ? [...match] : null)
       const label = exportScope === 'selected' ? `выделенные строки (${selection.size})` : (exportScope === 'found' ? `найденные (${match.size})` : 'вся смета')
-      const buf = await buildEstimateWorkbook({ tree, marks, allocsByRow, states: computed.states, sums: computed.sums, total: computed.total, meta: shownFull.meta, estimate: shownFull, effective, priceDocs },
+      const buf = await buildEstimateWorkbook({ tree, marks, allocsByRow, states: computed.states, sums: computed.sums, total: computed.total, meta: shownFull.meta, estimate: shownFull, effective, priceDocs, details },
         { ids: exportRowIds(tree, picked), scopeLabel: label })
       const day = new Date().toLocaleDateString('ru-RU')
       const name = `Смета КП-ПЗ — ${(shown.title || objectName || 'объект').replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} — ${day}.xlsx`
@@ -643,7 +649,8 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
     const updated = []
     for (const u of plan.updates) {
       const alloc = (allocsByRow.get(u.row_id) || []).find((a) => a.id === u.id)
-      const res = await updateAllocation(alloc, { pz_qty: u.pz_qty, ...(Number(alloc?.contract_qty) ? { contract_qty: 0 } : {}) })
+      const patch = u.amount !== undefined ? { amount: u.amount } : { pz_qty: u.pz_qty, ...(Number(alloc?.contract_qty) ? { contract_qty: 0 } : {}) }
+      const res = await updateAllocation(alloc, patch)
       if (res.allocation) updated.push(res.allocation)
     }
     putAllocs([...created, ...updated])
@@ -872,7 +879,7 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
           onNeedPickers={ensurePickers} onMark={editMark} onAllocInsert={onAllocInsert} onAllocUpdate={onAllocUpdate}
           onAllocDelete={onAllocDelete} onClose={() => setActiveId(null)}
           loadRowLog={loadRowLog} logVersion={logVersion} onPrevNext={onPrevNext}
-          detailsState={detailsById.get(activeId)} onNeedDetails={ensureDetails} />
+          detailsState={detailsById.get(activeId)} onNeedDetails={ensureDetails} amountReady={allocAmountReady()} />
       )}
       {dialog === 'import' && (
         <Suspense fallback={<DialogFallback />}>
@@ -885,6 +892,13 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
               if (t.previous_id) parts.push(`Перенесено отметок ${t.moved_marks || 0}, распределений ${t.moved_allocations || 0}${t.moved_prices ? `, изменённых цен ${t.moved_prices}` : ''}.`)
               if (t.left_marks || t.left_allocations || t.left_prices) parts.push(`У прежней версии остались (позиций нет в новом файле): отметок ${t.left_marks || 0}, распределений ${t.left_allocations || 0}${t.left_prices ? `, изменённых цен ${t.left_prices}` : ''}.`)
               if (res.mastered) parts.push(`Списания листа «Освоение» — распределениями: ${res.mastered}.`)
+              const tk = res.taken
+              if (tk?.error) parts.push(`«Забрано» из файла не записано: ${tk.error} — смета при этом загружена, распределения можно внести в окне позиции.`)
+              else if (tk) {
+                parts.push(`«Забрано» из файла — распределениями: ${tk.inserted}${tk.dup ? `; уже были у позиций (тот же тендер) — ${tk.dup}` : ''}.`)
+                if (tk.missing?.length) parts.push(`Тендеры без карточки у объекта (записаны номером, подрядчика выберите в окне позиции): ${tk.missing.map((x) => `№ ${x}`).join(', ')}.`)
+                if (tk.moneySkipped) parts.push(`Частично забранные (${tk.moneySkipped}) не записаны: сумма без объёма заработает после обновления базы (миграция 20270314) — затем загрузите файл заново.`)
+              }
               if (res.fileErrors?.length) parts.push(`Исходные файлы не сохранились: ${res.fileErrors.join('; ')} — смета при этом рабочая.`)
               if (res.detailsSkipped) parts.push('Состав позиций (ресурсы) не сохранён: база ещё без миграции 20270309 — после её применения загрузите файлы заново.')
               setTransferNote(parts.join(' '))

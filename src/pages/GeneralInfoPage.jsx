@@ -70,18 +70,33 @@ const NetworkIcon = () => (
   </svg>
 )
 
-// Порталы компании: название — ссылка в новой вкладке, адрес на странице не показываем.
-const PORTALS = [
-  { name: 'FOT', url: 'https://fot.su10.ru', description: 'Внутренняя система организации рабочих процессов сотрудника (учёт времени, заявления, контактная информация)' },
-  { name: 'Signal', url: 'https://docs.sgnl.pro', description: 'Централизованное хранение документов' },
-  { name: 'Larix', url: 'https://cpm.su10.larix.ru', description: 'Договоры с подрядчиками, контроль АВР и документации' },
-  { name: 'Обработка РД (web)', url: 'https://vibe.cloud-ip.cc', description: 'ИИ-ассистент для визуальной обработки рабочей документации' },
-  { name: 'BillHub', url: 'https://www.ravek.link', description: 'Заявки на оплату материалов' },
-  { name: 'Estimat', url: 'https://estimat.su10.ru', description: 'Сметный портал' },
-  { name: 'Payhub', url: 'https://payhub.su10.ru', description: 'Письма, приказы, доверенности, центр печати' },
-  { name: 'Финансовый портал', url: 'https://fin.su10.ru', description: 'КС-6; в планах — КС-2 / КС-3, оплата СМР, авансы, чек-листы' },
-  { name: 'АВТО', url: 'https://auto.su10.ru', description: 'Заявки на транспорт, вывоз мусора' },
-  { name: 'Garanthub', url: 'https://garant.su10.ru', description: 'Гарантийные объекты: документы, акты осмотра и ремонта, сдача квартир' },
+// Порталы компании по назначению: вся карточка — ссылка в новой вкладке, адрес на странице не показываем.
+const PORTAL_GROUPS = [
+  {
+    title: 'Сотрудникам и документообороту',
+    portals: [
+      { name: 'FOT', url: 'https://fot.su10.ru', description: 'Внутренняя система организации рабочих процессов сотрудника (учёт времени, заявления, контактная информация)' },
+      { name: 'Signal', url: 'https://docs.sgnl.pro', description: 'Централизованное хранение документов' },
+      { name: 'Payhub', url: 'https://payhub.su10.ru', description: 'Письма, приказы, доверенности, центр печати' },
+      { name: 'АВТО', url: 'https://auto.su10.ru', description: 'Заявки на транспорт, вывоз мусора' },
+    ],
+  },
+  {
+    title: 'Договоры и финансы',
+    portals: [
+      { name: 'Larix', url: 'https://cpm.su10.larix.ru', description: 'Договоры с подрядчиками, контроль АВР и документации' },
+      { name: 'BillHub', url: 'https://rp.su10.ru', description: 'Заявки на оплату материалов' },
+      { name: 'Финансовый портал', url: 'https://fin.su10.ru', description: 'КС-6; в планах — КС-2 / КС-3, оплата СМР, авансы, чек-листы' },
+    ],
+  },
+  {
+    title: 'Сметы, документация и гарантия',
+    portals: [
+      { name: 'Estimat', url: 'https://estimat.su10.ru', description: 'Сметный портал' },
+      { name: 'Обработка РД (web)', url: 'https://vibe.cloud-ip.cc', description: 'ИИ-ассистент для визуальной обработки рабочей документации' },
+      { name: 'Garanthub', url: 'https://garant.su10.ru', description: 'Гарантийные объекты: документы, акты осмотра и ремонта, сдача квартир' },
+    ],
+  },
 ]
 
 function GeneralInfoPage() {
@@ -123,16 +138,25 @@ function GeneralInfoPage() {
 
       <nav className="portals" aria-labelledby="portals-title">
         <h3 id="portals-title" className="portals-title">Наши порталы</h3>
-        <ul className="portals-list">
-          {PORTALS.map((portal) => (
-            <li key={portal.url} className="portal-item">
-              <a className="portal-name" href={portal.url} target="_blank" rel="noopener noreferrer">
-                {portal.name}
-              </a>
-              <span className="portal-description">{portal.description}</span>
-            </li>
-          ))}
-        </ul>
+        <p className="portals-hint">Открываются в новой вкладке</p>
+        {PORTAL_GROUPS.map((group) => (
+          <section key={group.title} className="portal-group" aria-label={group.title}>
+            <h4 className="portal-group-title">{group.title}</h4>
+            <ul className="portals-list">
+              {group.portals.map((portal) => (
+                <li key={portal.url} className="portal-item">
+                  <a className="portal-card" href={portal.url} target="_blank" rel="noopener noreferrer">
+                    <span className="portal-mark" aria-hidden="true">{portal.name.charAt(0)}</span>
+                    <span className="portal-text">
+                      <span className="portal-name">{portal.name}</span>
+                      <span className="portal-description">{portal.description}</span>
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
       </nav>
     </div>
   )

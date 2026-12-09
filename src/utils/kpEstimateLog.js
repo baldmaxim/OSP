@@ -12,6 +12,7 @@ const MARK_FIELDS = {
 const ALLOC_FIELDS = {
   tender_label: 'Тендер',
   pz_qty: 'Объём',
+  amount: 'Сумма без объёма', // 20270314: распределение деньгами, без объёма
   counterparty_name: 'Подрядчик',
   contract_label: 'Договор', // до 13.11.2026: договор и закреплённый объём — в старых записях истории
   contract_qty: 'Закреплённый объём',
@@ -26,7 +27,7 @@ const PRICE_FIELDS = {
   note: 'Примечание к цене',
 }
 const QTY = new Set(['actual_qty', 'pz_qty', 'contract_qty'])
-const MONEY = new Set(['unit_price', 'unit_materials', 'unit_works', 'total'])
+const MONEY = new Set(['unit_price', 'unit_materials', 'unit_works', 'total', 'amount'])
 // Заливка словами: «полностью забрано» / «частично забрано»; прежние цвета (до 27.11.2026) — их прежними названиями.
 const LEGACY_COLOR_NAMES = { '#d0ebff': 'голубой', '#ffe3e3': 'красный', '#ffe8cc': 'оранжевый', '#e5dbff': 'сиреневый', '#e9ecef': 'серый' }
 const colorName = (c) => FILL_COLORS.find((x) => x.key === c)?.label.toLowerCase() || LEGACY_COLOR_NAMES[c] || c
