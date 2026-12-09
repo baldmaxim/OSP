@@ -8,7 +8,8 @@
 // ошибку с кодом (new Error + { code, hint }): ответ — { data: null, error: { code, message, hint } }, строка остаётся прежней (как RAISE
 // EXCEPTION в базе: 40001 «строку изменили», 23514 «проверка»);
 // window.__fakeErrors[таблица] — ответ ошибкой на любой запрос к таблице (например, «таблицы нет»).
-// window.__fakeHold({ table, op, filters, payload, patch }) → { delay?, error?, stale? } — задержать или уронить отдельный запрос
+// window.__fakeHold({ table, op, filters, payload, patch }) → { delay?, wait?, error?, stale? } — задержать (wait — обещание теста: ответ ждёт его,
+// без фиксированных пауз) или уронить отдельный запрос
 // (например, одну из двух частей очереди «Проверки КП»); stale — выборка со строками на момент запроса; payload / patch —
 // что пишется (уникальность по вычисляемому ключу, как индекс базы).
 // ?maxRows=N — потолок строк на ответ, как PGRST_DB_MAX_ROWS у PostgREST (у Supabase и шлюза — 1000): выборка без
@@ -270,6 +271,8 @@ async function run(q) {
   // за время задержки в ответ не попадёт.
   const snapshot = hold.stale && q.op === 'select' ? tableRows(q.table).map((r) => ({ ...r })) : null
   await new Promise((r) => setTimeout(r, LATENCY_MS + (hold.delay || 0)))
+  // hold.wait — обещание теста: ответ ждёт, пока тест его не выполнит; запрос всё это время числится активным (stats.active).
+  if (hold.wait) await hold.wait
   stats.active--
   const fakeError = hold.error || window.__fakeErrors?.[q.table]
   if (fakeError) return { data: null, count: null, error: fakeError }

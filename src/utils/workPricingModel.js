@@ -6,6 +6,7 @@ import { normName } from './supplyRateHelpers.js'
 import { normUnit } from './supplySimilarity.js'
 import { isWorkItem } from './vorMaterials.js'
 import { roundMoney } from './money.js'
+import { mergeNote } from './dcRequestNotes.js'
 
 // ВОР без подписи — «Основная смета», как docNames карточки и estimate_name в базе.
 export const DEFAULT_ESTIMATE = 'Основная смета'
@@ -391,3 +392,22 @@ export function matchImport(items, positions, rateIndex, estimateName) {
 
 // Комментарий и документ позиции: пустая строка (ни комментария, ни адреса, ни файла) базе не нужна — её убирает клиент.
 export const noteIsEmpty = (note) => !String(note?.comment ?? '').trim() && !note?.url && !note?.s3_document_id
+
+// Итоговая строка заметки позиции: за основу — base (то, что в базе или что страница знает о ней), поверх — только изменённые поля patch
+// (комментарий — из ячейки, адрес и файл — из окна документа). Комментарий склеивается с текстом в base (mergeNote), когда известно, что
+// человек видел, начиная писать (seen): текст коллеги, который страница успела перечитать, пока ячейка была в фокусе, не затирается и
+// без конфликта версий. Мой текст, начинающийся с того, что уже в базе, — мой как есть (ответ прежней записи потерялся, человек дописал:
+// склейка добавила бы продолжение второй раз). Совпал с seen или с моим — мой текст.
+const cleanText = (v) => String(v ?? '').trim() || null
+export function applyNotePatch(base, patch, { seen = null } = {}) {
+  const out = { comment: cleanText(base?.comment), url: cleanText(base?.url), s3_document_id: base?.s3_document_id || null }
+  if ('comment' in patch) {
+    const mine = cleanText(patch.comment)
+    out.comment = seen != null && !(mine && out.comment && mine.startsWith(out.comment))
+      ? (cleanText(mergeNote(seen, mine || '', out.comment || '')) ?? null)
+      : mine
+  }
+  if ('url' in patch) out.url = cleanText(patch.url)
+  if ('s3_document_id' in patch) out.s3_document_id = patch.s3_document_id || null
+  return out
+}

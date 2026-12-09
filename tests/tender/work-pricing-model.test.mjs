@@ -6,7 +6,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import {
-  DEFAULT_ESTIMATE, buildRows, buildWorkPositions, composeRow, countRows, exactPrice, exportSheets, filterRows, grandTotal, indexNotes,
+  DEFAULT_ESTIMATE, applyNotePatch, buildRows, buildWorkPositions, composeRow, countRows, exactPrice, exportSheets, filterRows, grandTotal, indexNotes,
   indexRates, keyOfRow, matchImport, mergeFreshNotes, mergeFreshRates, noteIsEmpty, orphanRates, planCommit, posKey, samePrice, splitTotal, targetView, vorSummaries, workKey,
 } from '../../src/utils/workPricingModel.js'
 import {
@@ -478,4 +478,39 @@ describe('Перечитывание цен и заметок при возвр�
     assert.deepEqual(mergeFreshNotes([note('y', 'Работа Я', 'т')], []), [])
     assert.deepEqual(mergeFreshNotes(null, null), [])
   })
+
+  it('удаление файла во время перечитывания: снимок до удаления не возвращает пустые заметки и не откатывает обнулённое поле', () => {
+    const withFile = (id, name, comment) => note(id, name, comment, { s3_document_id: 'doc-1', row_version: 1 })
+    // Снимок (старше удаления): три заметки с файлом. После удаления у меня: пустая (b) убрана, с комментарием (a) — файла нет, версия 2.
+    const snapshot = [withFile('a', 'Работа А', 'коммент'), withFile('b', 'Работа Б', null), withFile('c', 'Работа В', null)]
+    const mine = [note('a', 'Работа А', 'коммент', { s3_document_id: null, row_version: 2 }), note('c', 'Работа В', 'дописали', { s3_document_id: null, row_version: 2 })]
+    // Ключи заметок, у которых был файл, получили номер записи при удалении (a, b, c) — снимок ничего из них не возвращает.
+    const stamped = new Set(['Работа А', 'Работа Б', 'Работа В'].map((n) => workKey(n, 'м')))
+    const out = mergeFreshNotes(mine, snapshot, { written: stamped })
+    assert.deepEqual(out.map((n) => [n.id, n.s3_document_id, n.comment]).sort(), [['a', null, 'коммент'], ['c', null, 'дописали']], 'b не вернулась, у a и c файла нет')
+    // Без номера записи пустая b вернулась бы (чужая запись из снимка).
+    assert.ok(mergeFreshNotes(mine, snapshot).some((n) => n.id === 'b'))
+  })
 })
+
+describe('Заметка позиции: склейка комментария', () => {
+  it('мой текст, начинающийся с того, что уже в базе, — мой как есть (ответ записи потерян, человек дописал): без двойного продолжения', () => {
+    const base = { comment: 'A B', url: null, s3_document_id: null } // в базе уже «A B»
+    assert.equal(applyNotePatch(base, { comment: 'A B C' }, { seen: 'A' }).comment, 'A B C')
+    // Коллега дописал своё, а я — своё от прежнего текста: склейка, как была.
+    assert.equal(applyNotePatch({ comment: 'A X', url: null }, { comment: 'A B' }, { seen: 'A' }).comment, 'A X\nB')
+    // Совпало с seen — мой текст; seen неизвестен — мой текст.
+    assert.equal(applyNotePatch({ comment: 'A', url: null }, { comment: 'A B' }, { seen: 'A' }).comment, 'A B')
+    assert.equal(applyNotePatch({ comment: 'A X', url: null }, { comment: 'A B' }, {}).comment, 'A B')
+  })
+
+  it('очистка комментария, который изменил коллега, не применяется — остаётся его текст; адрес и файл — как в базе, если не менялись', () => {
+    const base = { comment: 'Коллега: новое', url: 'https://x.example/a', s3_document_id: 'doc-1' }
+    const out = applyNotePatch(base, { comment: '' }, { seen: 'Было' })
+    assert.deepEqual([out.comment, out.url, out.s3_document_id], ['Коллега: новое', 'https://x.example/a', 'doc-1'])
+    assert.equal(applyNotePatch({ comment: 'Было', url: null }, { comment: '' }, { seen: 'Было' }).comment, null, 'комментарий не менялся — очистка применяется')
+    const doc = applyNotePatch(base, { url: null, s3_document_id: 'doc-2' })
+    assert.deepEqual([doc.comment, doc.url, doc.s3_document_id], ['Коллега: новое', null, 'doc-2'], 'окно документа не трогает комментарий')
+  })
+})
+

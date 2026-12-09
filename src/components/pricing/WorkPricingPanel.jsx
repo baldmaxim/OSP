@@ -55,8 +55,8 @@ const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('ru-RU', { day: '2-
 const fmtClock = (iso) => (iso ? new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '')
 const rowLabel = (row) => (row.vorTag ? `ВОР «${row.vorTag}»` : row.targets.length === 1 ? `ВОР «${row.targets[0].estimateName}»` : `ВОР: ${row.targets.length}`)
 const targetKey = (t) => posKey(t.estimateName, t.key)
-// Тот же файл при повторном выборе (новый объект File с теми же именем, размером и типом).
-const sameFile = (a, b) => a === b || (a.name === b.name && a.size === b.size && a.type === b.type)
+// Тот же файл при повторном выборе (новый объект File с теми же именем, размером, типом и временем изменения).
+const sameFile = (a, b) => a === b || (a.name === b.name && a.size === b.size && a.type === b.type && a.lastModified === b.lastModified)
 // Подпись строки для экранного диктора и подсказок: наименование и ед. изм. — одно наименование бывает в разных единицах («Монтаж откосов», м2 и пог. м).
 const titleOf = (row) => (row.unit ? `${row.name}, ${row.unit}` : row.name)
 
@@ -121,6 +121,27 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
   const activeRef = useRef(active)
   activeRef.current = active
   const [partial, setPartial] = useState({}) // id строки → { written, failed, total }: часть долей записалась, часть — нет
+  // Убрать сообщение «Записано в k из n ВОР» строки (rowId).
+  const dropPartial = useCallback((rowId) => setPartial((prev) => {
+    if (!(rowId in prev)) return prev
+    const next = { ...prev }
+    delete next[rowId]
+    return next
+  }), [])
+  // Незаписанная доля key записалась (автоповтор, «Повторить», ввод «По ВОРам», «Вернуть» из журнала, импорт) или решена в окне конфликта:
+  // её ключ уходит из failed всех сообщений, а когда failed пуст — сообщение снимается (иначе «Вернуть записанные» откатило бы ввод,
+  // записанный целиком).
+  const resolveFailedKey = useCallback((key) => setPartial((prev) => {
+    let changed = false
+    const next = {}
+    for (const [id, info] of Object.entries(prev)) {
+      if (!info.failed.some((f) => f.key === key)) { next[id] = info; continue }
+      changed = true
+      const failed = info.failed.filter((f) => f.key !== key)
+      if (failed.length) next[id] = { ...info, failed }
+    }
+    return changed ? next : prev
+  }), [])
 
   const editable = editableProp && !missing
 
@@ -306,6 +327,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
         if (row) applyRow(null, row)
         else if (rate) applyRow(rate, null)
         if (!queued.current.has(key)) setDraft(key, null)
+        resolveFailedKey(key)
         flashRow(key, SAVED_FLASH_MS)
         if (!bulk.current) setLastSavedAt(new Date().toISOString())
       } else {
@@ -342,23 +364,8 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
       }
     }
     return outcome
-  }, [tenderId, rateAt, draftsRef, applyRow, setDraft, flashRow])
+  }, [tenderId, rateAt, draftsRef, applyRow, setDraft, flashRow, resolveFailedKey])
   runSaveRef.current = runSave
-
-  // Убрать сообщение «Записано в k из n ВОР» строки (rowId) или всех строк, у которых незаписанной была доля key.
-  const dropPartial = useCallback((rowId) => setPartial((prev) => {
-    if (!(rowId in prev)) return prev
-    const next = { ...prev }
-    delete next[rowId]
-    return next
-  }), [])
-  const dropPartialByKey = useCallback((key) => setPartial((prev) => {
-    const hit = Object.entries(prev).filter(([, info]) => info.failed.some((f) => f.key === key)).map(([id]) => id)
-    if (!hit.length) return prev
-    const next = { ...prev }
-    for (const id of hit) delete next[id]
-    return next
-  }), [])
 
   // Цена или сумма одной цели строки (позиция в одном ВОР). Строка и черновик — последние известные, а не с прошлой отрисовки.
   // Ответ: { status: 'same' | 'invalid' | 'write', promise } — promise у записи (ok | conflict | error | queued).
@@ -547,6 +554,8 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
       pendingDoc.current = null
       setLinkDialog(null)
     } catch (e) {
+      // Файл документа удалён (внешний ключ, 23503): запомненный загруженный файл уже не годится — повторный выбор загрузит заново.
+      if (e.cause?.code === '23503') pendingDoc.current = null
       if (uploaded && !attachedKeys.size) {
         pendingDoc.current = null
         try {
@@ -598,8 +607,12 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
       setLinkError(`Файл не удалился: ${e.message}`)
       return false
     }
+    if (pendingDoc.current?.doc.id === doc.id) pendingDoc.current = null
     setDocs((prev) => { const next = new Map(prev); next.delete(doc.id); return next })
     setLinkDialog((prev) => (prev ? { ...prev, targets: prev.targets.map((t) => (t.link?.s3_document_id === doc.id ? { ...t, link: null } : t)) } : prev))
+    // Заметки с этим файлом меняются на сервере (поле обнулилось, пустые уйдут общим DELETE). Перечитывание, начатое раньше, принесёт
+    // снимок до удаления: ключи этих заметок получают номер записи — снимок их не вернёт и не откатит.
+    for (const n of notesRef.current || []) { if (n.s3_document_id === doc.id) noteStamp.current.set(keyOfRow(n), (writeSeq.current += 1)) }
     const startSeq = writeSeq.current
     try {
       const fresh = await dropEmptyNotes(tenderId)
@@ -795,8 +808,10 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
       setConflict({ key: row.keys[i], intent: { mode: d.mode, value: d.value, estimateName: d.estimateName, position: d.position }, current: row.rateList[i], position: d.position })
     },
     // Журнал позиции: по тендеру и ВОРам строки, отбор по ключу — на клиенте (видны и записи прежних, удалённых строк цены).
+    // Журнал позиции: записи текущих строк цены (по rate_id) и прежних, удалённых строк (по ВОРам и написаниям наименования), отбор — по ключу.
     history: (row) => setHistoryFor({
       position: { name: row.name }, rate: row.rateList.find(Boolean) || null, estimateNames: row.targets.map((t) => t.estimateName),
+      rateIds: row.rateList.filter(Boolean).map((r) => r.id), names: [...row.targets.map((t) => t.name), ...row.rateList.filter(Boolean).map((r) => r.work_name)],
       rowKey: row.key, showVor: row.targets.length > 1, key: row.id, row,
     }),
     revertWritten,
@@ -805,7 +820,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
   const act = useCallback((name, ...args) => actionsRef.current[name](...args), [])
   // Загрузчик журнала и закрытие окна — стабильные ссылки: окно перечитывает журнал при смене любой из них.
   const loadHistory = useCallback((t) => loadWorkRateHistory(tenderId, {
-    estimateNames: t.estimateNames, matches: (r) => workKey(r.work_name, r.unit) === t.rowKey,
+    rateIds: t.rateIds, estimateNames: t.estimateNames, names: t.names, matches: (r) => workKey(r.work_name, r.unit) === t.rowKey,
   }), [tenderId])
   const closeHistory = useCallback(() => setHistoryFor(null), [])
 
@@ -1054,8 +1069,8 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
           priceOf={exactPrice}
           totalOf={(r) => r.work_total}
           onClose={() => setConflict(null)}
-          onKeepTheirs={() => { setDraft(conflict.key, null); dropPartialByKey(conflict.key); setConflict(null) }}
-          onWriteMine={() => { const c = conflict; setConflict(null); dropPartialByKey(c.key); runSave(c.key, c.intent) }}
+          onKeepTheirs={() => { setDraft(conflict.key, null); resolveFailedKey(conflict.key); setConflict(null) }}
+          onWriteMine={() => { const c = conflict; setConflict(null); runSave(c.key, c.intent) }}
         />
       )}
       {historyFor && (
@@ -1327,7 +1342,8 @@ function WorkCommentCell({ row, note, editable, label, act }) {
     const res = await actRef.current('saveComment', rowRef.current, { seen: seen.current, text })
     if (res.ok) {
       setUnsaved(null)
-      setStatus(res.text !== text.trim() ? 'merged' : null)
+      // Очистка, которую не приняли: комментарий успел изменить коллега — его текст остался. Иначе, если текст не мой, — склейка.
+      setStatus(!text.trim() && res.text ? 'cleared' : res.text !== text.trim() ? 'merged' : null)
     } else {
       setStatus({ error: res.message })
     }
@@ -1357,7 +1373,7 @@ function WorkCommentCell({ row, note, editable, label, act }) {
         data-sp-cell={`comment-${row.gi}`}
         onFocus={() => {
           if (unsaved == null) seen.current = value
-          if (status === 'merged') setStatus(null)
+          if (status === 'merged' || status === 'cleared') setStatus(null)
           const text = unsaved ?? value
           live.current = { draft: text, dirty: false }
           setDraft(text)
@@ -1399,6 +1415,7 @@ function WorkCommentCell({ row, note, editable, label, act }) {
       {status === 'saving' && <span className="sp-comment-note">Сохраняем…</span>}
       {error && <span className="sp-comment-note is-error">Не сохранено: {error}</span>}
       {status === 'merged' && <span className="sp-comment-note is-warn">Коллега изменил комментарий, пока вы писали: сохранены оба текста</span>}
+      {status === 'cleared' && <span className="sp-comment-note is-warn">Комментарий изменил коллега — очистка не применена</span>}
     </>
   )
 }

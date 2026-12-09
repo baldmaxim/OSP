@@ -17,7 +17,8 @@
 import { db } from '../api'
 import { fetchAllRowsParallel } from '../utils/fetchAllRows'
 import { isAuthError, SESSION_EXPIRED_MESSAGE } from '../utils/supabaseError'
-import { mergeNote } from '../utils/dcRequestNotes'
+import { chunkList } from '../utils/inChunks'
+import { applyNotePatch } from '../utils/workPricingModel'
 import { isNetworkError } from './tenderVorRd'
 import { deleteDocument, uploadFile } from './s3'
 import { normalizeLinkUrl } from './supplyPricing'
@@ -50,6 +51,7 @@ export function classifyWorkError(err) {
     return { kind: 'forbidden', message: 'Нет права менять цены работ: нужна правка раздела «Тендеры».' }
   }
   if (code === '23514' || code === '22023') return { kind: 'invalid', message: msg || 'Значение не принято' }
+  if (code === '23503') return { kind: 'invalid', message: 'Файл документа удалён — выберите другой файл или загрузите заново.' }
   if (isAuthError(err)) return { kind: 'auth', message: SESSION_EXPIRED_MESSAGE }
   if (code === 'OSP_READONLY') return { kind: 'retry', message: 'Идёт перенос данных — сохраним, как только запись снова будет доступна.' }
   if (isNetworkError(err) || ['40001', '57014', 'PGRST003', '503', '504'].includes(code) || err.status >= 500) {
@@ -106,25 +108,42 @@ const keyParts = (key) => {
 // Строка цены по id или по позиции — что сейчас в базе (null — удалена).
 export const currentWorkRate = (where) => currentRow('tender_work_rates', WORK_RATE_COLUMNS, where)
 
-// Журнал изменений цен позиции, новые сверху. Читается по тендеру и ВОРам позиции (estimateNames), отбор по ключу — на клиенте
-// (matches(строка журнала) → ключ позиции совпал): в журнале нет столбцов ключа, есть наименование и единица. Так видны и записи
-// удалённых и созданных заново строк цены, и записи ВОР собранной строки, где цены сейчас нет. Листание — по ключу id (.lt('id', последний)),
-// а не по смещению: новые записи между страницами не дублируют строки. Страницы по 500, не больше 10: журнал всего тендера целиком не читается.
-export async function loadWorkRateHistory(tenderId, { estimateNames = [], matches = null, limit = 30 } = {}) {
-  const out = []
-  const page = 500
-  let last = null
-  for (let n = 0; n < 10 && out.length < limit; n += 1) {
-    let q = db.from('tender_work_rate_log').select(WORK_LOG_COLUMNS).eq('tender_id', tenderId)
-    if (estimateNames.length) q = estimateNames.length === 1 ? q.eq('estimate_name', estimateNames[0]) : q.in('estimate_name', estimateNames)
-    if (last != null) q = q.lt('id', last)
-    const { data, error } = await q.order('id', { ascending: false }).limit(page)
+// Журнал изменений цен позиции, новые сверху: объединение двух чтений.
+//  • Точное — по строкам цены позиции (rateIds, по индексу rate_id, порциями chunkList): записи текущих строк, как бы глубоко в журнале
+//    тендера они ни лежали.
+//  • Узкое — для прежних, удалённых строк той же позиции: по тендеру, ВОРам (estimateNames) и написаниям наименования (names —
+//    наименования позиций строки и work_name её текущих строк: в журнале хранится первое написание строки цены). Сервер отдаёт только
+//    записи этих работ, а не весь журнал ВОР; ключ позиции всё равно сверяется на клиенте (matches(строка журнала)). Листание — по
+//    ключу id (.lt('id', последний)): новые записи между страницами не дублируют строки; страницы по 500, не больше 10.
+// Дубли по id убираются, порядок — от новых к старым. Индексы журнала — (tender_id, id DESC) и (rate_id, id DESC): точное чтение идёт по
+// второму, узкое — по первому с отбором по estimate_name и work_name (отдельного индекса под него нет — только описание, не миграция).
+export async function loadWorkRateHistory(tenderId, { rateIds = [], estimateNames = [], names = [], matches = null, limit = 30 } = {}) {
+  const byId = new Map()
+  const add = (rows) => { for (const r of rows || []) { if (!byId.has(r.id) && (!matches || matches(r))) byId.set(r.id, r) } }
+  for (const chunk of chunkList([...new Set(rateIds)])) {
+    const { data, error } = await db.from('tender_work_rate_log').select(WORK_LOG_COLUMNS).eq('tender_id', tenderId)
+      .in('rate_id', chunk).order('id', { ascending: false }).limit(limit)
     if (error) fail(error)
-    for (const r of data || []) { if (!matches || matches(r)) out.push(r) }
-    if (!data || data.length < page) break
-    last = data[data.length - 1].id
+    add(data)
   }
-  return out.slice(0, limit)
+  const spellings = [...new Set(names.filter(Boolean))]
+  if (estimateNames.length && spellings.length) {
+    const page = 500
+    let last = null
+    let found = 0
+    for (let n = 0; n < 10 && found < limit; n += 1) {
+      let q = db.from('tender_work_rate_log').select(WORK_LOG_COLUMNS).eq('tender_id', tenderId)
+        .in('estimate_name', estimateNames).in('work_name', spellings)
+      if (last != null) q = q.lt('id', last)
+      const { data, error } = await q.order('id', { ascending: false }).limit(page)
+      if (error) fail(error)
+      add(data)
+      found += (data || []).filter((r) => !matches || matches(r)).length
+      if (!data || data.length < page) break
+      last = data[data.length - 1].id
+    }
+  }
+  return [...byId.values()].sort((a, b) => b.id - a.id).slice(0, limit)
 }
 
 // ── Цены ────────────────────────────────────────────────────────────────────────────────────────────
@@ -192,20 +211,6 @@ export async function clearWorkRate(rate) {
 
 const clean = (v) => String(v ?? '').trim() || null
 
-// Итоговая строка заметки: за основу — base (то, что в базе или что страница знает о ней), поверх — только изменённые поля patch
-// (комментарий — из ячейки, адрес и файл — из окна документа). Комментарий склеивается с текстом в base (mergeNote), когда известно, что
-// человек видел, начиная писать (seen): текст коллеги, который страница успела перечитать, пока ячейка была в фокусе, не затирается и
-// без конфликта версий. Совпал с seen или с моим — мой текст как есть.
-function applyPatch(base, patch, { seen }) {
-  const out = { comment: clean(base?.comment), url: clean(base?.url), s3_document_id: base?.s3_document_id || null }
-  if ('comment' in patch) {
-    const mine = clean(patch.comment)
-    out.comment = seen != null ? (clean(mergeNote(seen, mine || '', out.comment || '')) ?? null) : mine
-  }
-  if ('url' in patch) out.url = clean(patch.url)
-  if ('s3_document_id' in patch) out.s3_document_id = patch.s3_document_id || null
-  return out
-}
 const noteEmpty = (f) => !f.comment && !f.url && !f.s3_document_id
 
 // Записать комментарий и документ позиции тендера. note — строка, как её видит страница (или null); position — { key, name, unit };
@@ -247,7 +252,7 @@ export async function saveWorkNote({ note, tenderId, position, patch, seen = nul
   }
   let base = note
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const done = await write(base, applyPatch(base, patch, { seen }))
+    const done = await write(base, applyNotePatch(base, patch, { seen }))
     if (done) return done
     base = await currentRow('tender_work_position_notes', WORK_NOTE_COLUMNS, { tender_id: tenderId, ...keyParts(position.key) })
   }

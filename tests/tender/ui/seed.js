@@ -2219,6 +2219,10 @@ if (params.get('screen') === '1') {
       }
     }
     row.s3_document_id ||= null
+    // Внешний ключ на s3_documents: файла нет (удалён) — 23503.
+    if (row.s3_document_id && !fdb.s3_documents.some((d) => d.id === row.s3_document_id)) {
+      throw reject('23503', null, 'insert or update on table "tender_work_position_notes" violates foreign key constraint "tender_work_position_notes_s3_document_id_fkey"')
+    }
     row.updated_by = 'user-1'
   }
 
