@@ -4,6 +4,8 @@ import { useEffect, useRef } from 'react'
 // Esc закрывает и возвращает фокус на якорь; щелчок вне окошка и вне якоря закрывает без возврата фокуса (человек уже
 // щёлкнул в другое место). Одновременно открыто одно окошко — за этим следит родитель (open у каждого свой).
 // anchorRef — кнопка, открывшая окошко; её aria-controls указывает на id.
+// onClose({ returnFocus }) может отказать в закрытии, вернув false (идёт запись или загрузка — ответ нельзя потерять): тогда
+// окошко остаётся, а фокус на якорь не переносится. Любой другой результат (в том числе undefined) — окошко закрыто.
 export default function TenderPopover({ id, open, onClose, anchorRef, label, className = '', children }) {
   const boxRef = useRef(null)
   const onCloseRef = useRef(onClose)
@@ -14,7 +16,7 @@ export default function TenderPopover({ id, open, onClose, anchorRef, label, cla
     const onKey = (e) => {
       if (e.key !== 'Escape') return
       e.stopPropagation()
-      onCloseRef.current({ returnFocus: true })
+      if (onCloseRef.current({ returnFocus: true }) === false) return
       anchorRef?.current?.focus()
     }
     const onDown = (e) => {

@@ -133,7 +133,8 @@
     сохранение примечания, реестр пишет то же событие; ноль строк — «сессия истекла или нет права», окошко остаётся открытым;
     проверка — `parseSummaryLinkInput` модели) и «Итоговый документ · N ▾» (`staff/KpFinalDocControl`, только при «Завершен»: окошко с
     `TenderFinalDocBlock variant="popover"`, число — отдельная короткая выборка `fetchTenderFinalDoc`; до «Завершен» итоговая карточка
-    видна строкой в «Прочих»). Какое окошко открыто, помнит `KpToolbarActions` (одно за раз; `TenderPopover`). Права обеих кнопок —
+    видна строкой в «Прочих»). Какое окошко открыто, помнит `KpToolbarActions` (одно за раз; `TenderPopover`); пока владелец окошка занят (запись ссылки,
+    загрузка файла — `onBusyChange`), окошки не закрываются и не переключаются: `onOpenChange` и `onClose` отвечают `false`. Права обеих кнопок —
     правка «Тендеров» у неудалённого тендера. Скрепка — `PaperclipIcon` (📎 в `TenderFinalDocBlock`, `TenderDocumentsTab` и
     `tender-screen/**` нет — статический тест модели). На стенде: `?screenDone=1` (tender-1 «Завершен»), `?screenFinal=1|2`,
     `?screenSummary=<значение>`.

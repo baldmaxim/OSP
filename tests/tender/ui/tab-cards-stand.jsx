@@ -27,15 +27,29 @@ const PLAIN = [
   { key: 'c', title: 'Третья', summary: summary('три') },
 ]
 
+// busy — «идёт запись»: окошко отказывается закрываться (onClose возвращает false), фокус на кнопку не переносится.
 function PopoverDemo() {
   const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
   const anchor = useRef(null)
   return (
     <div className="tsc-popdemo" style={{ position: 'relative', marginTop: '1rem', display: 'flex', gap: '0.5rem' }}>
-      <button ref={anchor} type="button" id="pop-anchor" aria-expanded={open} aria-controls="pop-box" onClick={() => setOpen((v) => !v)}>Окошко</button>
+      <button ref={anchor} type="button" id="pop-anchor" aria-expanded={open} aria-controls="pop-box" onClick={() => { if (!busy) setOpen((v) => !v) }}>Окошко</button>
       <button type="button" id="pop-other">Другая кнопка</button>
-      <TenderPopover id="pop-box" open={open} anchorRef={anchor} label="Тестовое окошко" onClose={(how) => { log({ close: how }); setOpen(false) }}>
+      <TenderPopover
+        id="pop-box"
+        open={open}
+        anchorRef={anchor}
+        label="Тестовое окошко"
+        onClose={(how) => {
+          if (busy) { log({ refused: how }); return false }
+          log({ close: how })
+          setOpen(false)
+          return true
+        }}
+      >
         <label>Ссылка <input id="pop-input" type="text" /></label>
+        <label><input type="checkbox" id="pop-busy" checked={busy} onChange={(e) => setBusy(e.target.checked)} /> занято</label>
       </TenderPopover>
     </div>
   )

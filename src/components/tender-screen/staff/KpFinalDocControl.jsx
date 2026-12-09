@@ -8,10 +8,15 @@ import { fetchTenderFinalDoc } from '../../../services/tenderDocs'
 // (решает родитель). В окошке — TenderFinalDocBlock variant="popover": файлы и ссылки итоговой карточки, «Добавить файл», × у файла.
 // N — число файлов и ссылок итоговой карточки; кнопка янтарная, когда они есть. Данные и права — прежние (одна запись tender_docs
 // с is_final, общая с «Прочими документами» до «Завершен»); docs.version / docs.onChange связывают окошко и страницу.
-// Какое окошко открыто, решает родитель (open / onOpenChange): одновременно открыто одно.
-export default function KpFinalDocControl({ tenderId, canEdit, docs, open, onOpenChange }) {
+// Какое окошко открыто, решает родитель (open / onOpenChange): одновременно открыто одно. Пока идёт загрузка файла, окошко не
+// закрывается и не переключается (блок сообщает занятость через onBusyChange): иначе он размонтируется вместе с ошибкой загрузки,
+// а повторное открытие позволило бы начать вторую загрузку параллельно.
+export default function KpFinalDocControl({ tenderId, canEdit, docs, open, onOpenChange, onBusyChange }) {
   const anchorRef = useRef(null)
   const [count, setCount] = useState(0)
+  const busyRef = useRef(onBusyChange)
+  busyRef.current = onBusyChange
+  useEffect(() => () => { busyRef.current?.(false) }, [])
 
   // Число — отдельной короткой выборкой: окошко (и его выборка) монтируется только при открытии.
   useEffect(() => {
@@ -44,7 +49,14 @@ export default function KpFinalDocControl({ tenderId, canEdit, docs, open, onOpe
         label="Итоговый документ"
         className="is-final"
       >
-        <TenderFinalDocBlock variant="popover" tenderId={tenderId} canEdit={canEdit} version={docs.version} onChange={docs.onChange} />
+        <TenderFinalDocBlock
+          variant="popover"
+          tenderId={tenderId}
+          canEdit={canEdit}
+          version={docs.version}
+          onChange={docs.onChange}
+          onBusyChange={onBusyChange}
+        />
       </TenderPopover>
     </>
   )

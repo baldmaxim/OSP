@@ -17,9 +17,11 @@ function ExternalIcon({ size = 12 }) {
 //   прежнее значение, не http(s) (реестр сохранял ссылку как есть: путь `\\сервер\папка`, текст) — показывается текстом с подсказкой,
 //                           без <a>; ✎ у редактора; сохранить из окошка можно только http(s) или пустое поле.
 // Записи в базу здесь нет: onSave(value | null) → Promise<{ ok, message }> — запись, журнал и обновление сводки делает страница.
-// Какое окошко открыто, решает родитель (open / onOpenChange): одновременно открыто одно.
+// Какое окошко открыто, решает родитель (open / onOpenChange): одновременно открыто одно. onOpenChange(open) возвращает false,
+// если родитель отказал (занято другое окошко). Пока идёт запись, окошко не закрывается и не переключается — ни щелчком по кнопке,
+// ни Esc, ни щелчком мимо: ответ сервера (в том числе ошибка) должен остаться перед глазами; занятость сообщает onBusyChange.
 //   link — tenders.summary_proposal_link; canEdit — правка «Тендеров» у неудалённого тендера.
-export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange, onSave }) {
+export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange, onSave, onBusyChange }) {
   // Одна кнопка на экране: id постоянные (aria-controls, подпись поля).
   const inputId = 'tsc-summary-url'
   const popId = 'tsc-pop-summary'
@@ -30,6 +32,12 @@ export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
+  // После неудачной записи фокус возвращается в поле (оно на время записи недоступно): счётчик запускает эффект уже после перерисовки.
+  const [refocus, setRefocus] = useState(0)
+  const busyRef = useRef(onBusyChange)
+  busyRef.current = onBusyChange
+  // Контрол ушёл с экрана посреди записи — занятость снимаем: иначе родитель так и не откроет другие окошки.
+  useEffect(() => () => { busyRef.current?.(false) }, [])
 
   const current = String(link || '').trim()
   const isLink = !!safeHttpUrl(current)
@@ -43,9 +51,13 @@ export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
+  useEffect(() => {
+    if (refocus) inputRef.current?.focus()
+  }, [refocus])
+
   const close = () => onOpenChange(false)
-  // Пока запись идёт, окошко не закрывается: ответ (в том числе ошибка) должен остаться перед глазами.
-  const onPopClose = () => { if (!savingRef.current) close() }
+  // Пока запись идёт, окошко не закрывается (false — отказ: TenderPopover не переносит фокус на кнопку).
+  const onPopClose = () => (savingRef.current ? false : close())
 
   const submit = async (e) => {
     e.preventDefault()
@@ -56,6 +68,7 @@ export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange
     savingRef.current = true
     setSaving(true)
     setError('')
+    onBusyChange?.(true)
     let result
     try {
       result = await onSave(parsed.value)
@@ -63,6 +76,7 @@ export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange
       result = { ok: false, message: 'Не удалось сохранить: ' + (err?.message || err) }
     }
     savingRef.current = false
+    onBusyChange?.(false) // до close(): занятое окошко родитель не закрывает
     setSaving(false)
     if (result?.ok) {
       close()
@@ -70,10 +84,12 @@ export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange
       requestAnimationFrame(() => anchorRef.current?.focus())
     } else {
       setError(result?.message || 'Не удалось сохранить ссылку')
+      setRefocus((n) => n + 1)
     }
   }
 
-  const toggle = () => onOpenChange(!open)
+  // Пока идёт запись, щелчок по кнопке-якорю окошко не закрывает.
+  const toggle = () => { if (!savingRef.current) onOpenChange(!open) }
 
   const popover = canEdit && (
     <TenderPopover id={popId} open={open} onClose={onPopClose} anchorRef={anchorRef} label="Ссылка на сводную КП">

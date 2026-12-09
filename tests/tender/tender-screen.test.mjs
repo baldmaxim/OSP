@@ -1679,6 +1679,121 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
+  // Ответ фейковой базы задерживается до команды теста: window.__release() отпускает запрос, error — ответ отказом.
+  const holdRequest = (page, table, op, error = null) => page.evaluate(([t, o, err]) => {
+    const gate = new Promise((resolve) => { window.__release = resolve })
+    window.__fakeHold = (q) => (q.table === t && q.op === o ? { wait: gate, ...(err ? { error: err } : {}) } : {})
+  }, [table, op, error])
+  const release = (page) => page.evaluate(() => { window.__release(); window.__fakeHold = null })
+  const focusIsAnchor = (page, controls) => page.evaluate((c) => document.activeElement?.getAttribute('aria-controls') === c, controls)
+
+  it('«Сводная КП»: пока идёт запись, окошко не закрывается ни щелчком по кнопке, по «Итоговому документу» и мимо, ни Esc; ошибка и результат остаются на виду, фокус возвращается в поле', async () => {
+    const { page, errors, close } = await open('screenFinal=1&screenDone=1', '/tenders/tender-1?tab=kp')
+    try {
+      await finalBtn(page).waitFor({ timeout: 60000 })
+      await summaryBtn(page).click()
+      const pop = summaryPop(page)
+      const input = pop.getByRole('textbox')
+      await input.fill('https://example.invalid/slow')
+      await holdRequest(page, 'tenders', 'update', { code: '42501', message: 'permission denied for table tenders' })
+      await pop.getByRole('button', { name: 'Сохранить' }).click()
+      await pop.getByRole('button', { name: 'Сохранение…' }).waitFor()
+      const stays = async (what) => {
+        assert.equal(await page.locator('.tsc-pop').count(), 1, `${what}: окошко одно и на месте`)
+        assert.equal(await summaryPop(page).count(), 1, what)
+        assert.equal(await finalPop(page).count(), 0, `${what}: окошко итогового документа не открылось`)
+        assert.equal(await page.locator('.proposals-toolbar button[aria-controls="tsc-pop-summary"]').getAttribute('aria-expanded'), 'true', what)
+      }
+      // Во время записи: якорь, «Итоговый документ», щелчок мимо, Esc.
+      await page.locator('.proposals-toolbar button[aria-controls="tsc-pop-summary"]').click()
+      await stays('щелчок по кнопке «Сводная КП»')
+      await finalBtn(page).click()
+      await stays('щелчок по «Итоговому документу»')
+      await page.locator('.proposals-title').click()
+      await stays('щелчок мимо')
+      await page.keyboard.press('Escape')
+      await stays('Esc')
+      assert.equal(await focusIsAnchor(page, 'tsc-pop-summary'), false, 'Esc не перенёс фокус на кнопку при открытом окошке')
+      assert.equal((await writes(page, 'tenders', 'update')).length, 1, 'щелчки запись не повторили')
+      // Отказ сервера: сообщение видно, окошко открыто, фокус — в поле, повтор возможен.
+      await release(page)
+      await pop.getByRole('alert').waitFor()
+      assert.match(text(await pop.getByRole('alert').innerText()), /permission denied for table tenders.*код 42501/)
+      await stays('после отказа сервера')
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'tsc-summary-url', 'после неудачи фокус — в поле')
+      assert.equal(await input.inputValue(), 'https://example.invalid/slow', 'набранное осталось')
+      assert.equal(await input.isDisabled(), false)
+      // Повтор: на этот раз запись проходит, но ответ задержан — и снова окошко не закрывается раньше результата.
+      await holdRequest(page, 'tenders', 'update')
+      await pop.getByRole('button', { name: 'Сохранить' }).click()
+      await pop.getByRole('button', { name: 'Сохранение…' }).waitFor()
+      await page.locator('.proposals-toolbar button[aria-controls="tsc-pop-summary"]').click()
+      await finalBtn(page).click()
+      await stays('второй раз, до ответа')
+      await release(page)
+      await pop.waitFor({ state: 'detached' })
+      assert.equal((await tenderRow(page)).summary_proposal_link, 'https://example.invalid/slow')
+      assert.equal(await finalPop(page).count(), 0, 'окошко итогового документа само не открылось')
+      assert.match(await card(page, 'Сводные КП').innerText(), /сводная есть/)
+      // Запись закончилась — окошки снова переключаются.
+      await finalBtn(page).click()
+      await finalPop(page).waitFor()
+      assert.deepEqual(errors.filter((e) => !/Ошибка сохранения ссылки на сводную КП/.test(e)), [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Итоговый документ»: пока идёт загрузка файла, окошко не закрывается и не переключается, ошибки загрузки остаются на виду, вторую загрузку не начать', async () => {
+    const { page, errors, close } = await open('screenFinal=1&screenDone=1', '/tenders/tender-1?tab=kp')
+    try {
+      await finalBtn(page).waitFor({ timeout: 60000 })
+      await finalBtn(page).click()
+      const block = finalPop(page).locator('.tender-final-doc')
+      await block.getByText('Протокол выбора подрядчика.pdf').waitFor()
+      // Запись загруженного файла в базу задержана и закончится отказом; вторым файлом — запрещённый тип (не дойдёт до загрузки).
+      await holdRequest(page, 's3_documents', 'insert', { code: '42501', message: 'permission denied for table s3_documents' })
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), block.getByRole('button', { name: 'Добавить файл' }).click()])
+      await chooser.setFiles([
+        { name: 'Приложение.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 app') },
+        { name: 'вредонос.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('MZ') },
+      ])
+      await block.getByRole('button', { name: 'Загрузка…' }).waitFor()
+      const stays = async (what) => {
+        assert.equal(await page.locator('.tsc-pop').count(), 1, `${what}: окошко одно и на месте`)
+        assert.equal(await finalPop(page).count(), 1, what)
+        assert.equal(await summaryPop(page).count(), 0, `${what}: окошко сводной КП не открылось`)
+        assert.equal(await finalBtn(page).getAttribute('aria-expanded'), 'true', what)
+        assert.equal(await block.getByRole('button', { name: 'Загрузка…' }).isDisabled(), true, `${what}: загрузка идёт, кнопка занята`)
+      }
+      await finalBtn(page).click()
+      await stays('щелчок по «Итоговому документу»')
+      await summaryBtn(page).click()
+      await stays('щелчок по «Сводной КП»')
+      await page.locator('.proposals-title').click()
+      await stays('щелчок мимо')
+      await page.keyboard.press('Escape')
+      await stays('Esc')
+      assert.equal(await focusIsAnchor(page, 'tsc-pop-final'), false, 'Esc не перенёс фокус на кнопку при открытом окошке')
+      await release(page)
+      // Ошибки загрузки — на месте (окошко не размонтировалось), кнопка снова доступна.
+      const err = block.locator('.tfd-error')
+      await err.waitFor()
+      assert.match(text(await err.innerText()), /вредонос\.exe — исполняемые файлы запрещены/)
+      assert.match(text(await err.innerText()), /Приложение\.pdf — не удалось загрузить/)
+      assert.equal(await block.getByRole('button', { name: 'Добавить файл' }).isEnabled(), true)
+      assert.equal(await finalPop(page).count(), 1)
+      assert.equal((await fakeRows(page, 's3_documents')).filter((r) => r.owner_id === 'td-final-1').length, 1, 'новой записи нет, вторая загрузка не стартовала')
+      // Загрузка закончилась: Esc закрывает окошко и возвращает фокус на кнопку.
+      await page.keyboard.press('Escape')
+      await finalPop(page).waitFor({ state: 'detached' })
+      assert.equal(await focusIsAnchor(page, 'tsc-pop-final'), true, 'фокус вернулся на кнопку')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   it('без ВОР строка «Сравнение КП» с кнопками есть; «+ Загрузить КП» без ВОР нет; у незавершённого тендера — только «Сводная КП»', async () => {
     const done = await open('', '/tenders/tender-5?tab=kp')
     try {
@@ -2442,6 +2557,33 @@ describe('Вкладки-карточки: недоступные вкладки
       await box.waitFor()
       await anchor.click()
       await box.waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+  it('окошко, которому onClose отказал (вернул false): Esc и щелчок мимо его не закрывают, фокус на кнопку не переносится; после снятия отказа закрывается как обычно', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const anchor = page.locator('#pop-anchor')
+      const box = page.locator('#pop-box')
+      await anchor.click()
+      await box.waitFor()
+      await page.locator('#pop-busy').check() // «идёт запись»
+      await page.locator('#pop-input').focus()
+      await page.keyboard.press('Escape')
+      assert.equal(await box.count(), 1, 'Esc окошко не закрыл')
+      assert.equal(await focused(page), 'pop-input', 'и фокус с поля не унёс')
+      await page.locator('#pop-other').click()
+      assert.equal(await box.count(), 1, 'щелчок мимо окошко не закрыл')
+      assert.deepEqual(await page.evaluate(() => window.__tabLog.filter((e) => e.refused)), [{ refused: { returnFocus: true } }, { refused: { returnFocus: false } }])
+      assert.equal(await page.evaluate(() => window.__tabLog.some((e) => e.close)), false, 'закрытия не было')
+      // Отказ снят — окошко закрывается как раньше, Esc возвращает фокус на кнопку.
+      await page.locator('#pop-busy').uncheck()
+      await page.locator('#pop-input').focus()
+      await page.keyboard.press('Escape')
+      await box.waitFor({ state: 'detached' })
+      assert.equal(await focused(page), 'pop-anchor')
       assert.deepEqual(errors, [])
     } finally {
       await close()

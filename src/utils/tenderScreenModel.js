@@ -289,23 +289,28 @@ export function safeHttpUrl(value) {
 }
 
 // Ссылка на сводную КП из поля окошка (2.3): пустое поле стирает ссылку (value: null); адрес без схемы получает https://
-// (как в «Документах тендера»); принимается только http(s) без пробелов и обратных косых — то, что сохранено, экран потом
-// показывает ссылкой (safeHttpUrl). Прежние значения реестра (путь `\\сервер\папка`, текст) здесь не проверяются: их показывают
-// текстом, а при правке из окошка требуется корректная ссылка или пустое поле.
+// (как в «Документах тендера»); принимается только http(s) без пробелов и обратных косых, с настоящим адресом сервера — доменом
+// с точкой (в том числе кириллическим), IP (v4 или v6) или localhost: одно слово («нет», «abc») ссылкой не считается. То, что
+// сохранено, экран потом показывает ссылкой (safeHttpUrl). Прежние значения реестра (путь `\\сервер\папка`, текст) здесь не
+// проверяются: их показывают текстом, а при правке из окошка требуется корректная ссылка или пустое поле.
+const LINK_ERROR = 'Укажите корректную ссылку, например https://disk.example.com/kp'
+
 export function parseSummaryLinkInput(raw) {
   const text = String(raw ?? '').trim()
   if (!text) return { value: null }
   const hasScheme = /^https?:\/\//i.test(text)
+  // Без https?:// начало вида «схема:» — не адрес: http:/x.com, ftp://…, mailto:…, javascript:…, C:\…; исключение — порт
+  // («example.com:8080/kp», «localhost:3000»).
+  if (!hasScheme && /^[a-z][a-z0-9+.-]*:/i.test(text) && !/^[^:/?#]*:\d+(?:[/?#]|$)/.test(text)) return { value: null, error: LINK_ERROR }
   const value = hasScheme ? text : `https://${text}`
-  // Чужая схема (ftp://, file://) и адрес с учётной записью (mailto:a@b.c после «https://») — не ссылка на документ.
-  let valid = !/[\s\\]/.test(value) && (hasScheme || !/^[a-z][a-z0-9+.-]*:\/\//i.test(text))
-  if (valid) {
-    try {
-      const u = new URL(value)
-      valid = (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password
-    } catch { valid = false }
-  }
-  return valid ? { value } : { value: null, error: 'Укажите корректную ссылку, например https://disk.example.com/kp' }
+  if (/[\s\\]/.test(value)) return { value: null, error: LINK_ERROR }
+  let url
+  try { url = new URL(value) } catch { return { value: null, error: LINK_ERROR } }
+  // Учётная запись в адресе (mailto:a@b.c после «https://») — не ссылка на документ.
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return { value: null, error: LINK_ERROR }
+  const host = url.hostname
+  const isAddress = host.startsWith('[') || host === 'localhost' || /^[^.\s]+(\.[^.\s]+)+\.?$/.test(host)
+  return isAddress ? { value } : { value: null, error: LINK_ERROR }
 }
 
 // ── Путь ──────────────────────────────────────────────────────────────────────────────────────────────

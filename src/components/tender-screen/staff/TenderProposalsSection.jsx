@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import TenderDocumentsTab from '../../TenderDocumentsTab'
 import TenderProposalsCompare from '../../TenderProposalsCompare'
 import { IconChevronDown } from '../../icons/ActionIcons'
@@ -7,17 +7,30 @@ import KpFinalDocControl from './KpFinalDocControl'
 
 // Кнопки строки «Сравнение КП»: «Сводная КП» (окошко со ссылкой) и «Итоговый документ · N ▾» (при «Завершен»). Какое окошко
 // открыто, помнит этот компонент, а не раздел: открытие и закрытие окошка не перерисовывает таблицы сравнения.
+// Пока владелец открытого окошка занят (идёт запись ссылки или загрузка файла), окошки не закрываются и не переключаются:
+// контрол сообщает занятость через onBusyChange, а запрос onOpenChange получает false — и ответ сервера не теряется.
 function KpToolbarActions({ tenderId, canEdit, completed, summary, docs }) {
   const [openPop, setOpenPop] = useState(null)
-  // Закрыть можно только своё окошко: запоздалое закрытие прежнего не гасит уже открытое другое.
-  const bind = (name) => (open) => setOpenPop((cur) => (open ? name : (cur === name ? null : cur)))
+  const openRef = useRef(null) // то же значение для проверок «прямо сейчас»: запрос может прийти раньше перерисовки
+  const busyRef = useRef({})
+  const request = (name) => (open) => {
+    const cur = openRef.current
+    if (cur && busyRef.current[cur] && !(open && cur === name)) return false
+    // Закрыть можно только своё окошко: запоздалое закрытие прежнего не гасит уже открытое другое.
+    const next = open ? name : (cur === name ? null : cur)
+    openRef.current = next
+    setOpenPop(next)
+    return true
+  }
+  const busy = (name) => (value) => { busyRef.current[name] = !!value }
   return (
     <>
       <KpSummaryLinkControl
         link={summary.link}
         canEdit={canEdit}
         open={openPop === 'summary'}
-        onOpenChange={bind('summary')}
+        onOpenChange={request('summary')}
+        onBusyChange={busy('summary')}
         onSave={summary.onSave}
       />
       {completed && (
@@ -26,7 +39,8 @@ function KpToolbarActions({ tenderId, canEdit, completed, summary, docs }) {
           canEdit={canEdit}
           docs={docs}
           open={openPop === 'final'}
-          onOpenChange={bind('final')}
+          onOpenChange={request('final')}
+          onBusyChange={busy('final')}
         />
       )}
     </>

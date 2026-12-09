@@ -12,6 +12,8 @@ import './TenderDocumentsTab.css'
 // и наоборот. version/onChange синхронизируют оба места.
 // variant="popover" — содержимое окошка под кнопкой «Итоговый документ» в строке «Сравнение КП» (экран тендера): без поясняющей
 // строки, без внешних отступов; данные, права и загрузка (uploadFile) те же.
+// onBusyChange(true|false) — идёт ли загрузка: окошко с блоком на это время не закрывают (ошибки загрузки не пропадают, вторая
+// загрузка не стартует). Не задан — блок ведёт себя как прежде.
 
 const MAX_FILE_SIZE_MB = 50
 const MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
@@ -31,7 +33,7 @@ function validateFile(file) {
   return null
 }
 
-export default function TenderFinalDocBlock({ tenderId, canEdit = false, version = 0, onChange, variant = 'block' }) {
+export default function TenderFinalDocBlock({ tenderId, canEdit = false, version = 0, onChange, onBusyChange, variant = 'block' }) {
   const { user, userProfile } = useRole()
   const currentUserName = userProfile?.full_name || user?.email || null
 
@@ -50,6 +52,13 @@ export default function TenderFinalDocBlock({ tenderId, canEdit = false, version
   }, [tenderId])
 
   useEffect(() => { load() }, [load, version])
+
+  const busyRef = useRef(onBusyChange)
+  busyRef.current = onBusyChange
+  useEffect(() => {
+    busyRef.current?.(uploading)
+    return () => busyRef.current?.(false) // блок ушёл с экрана посреди загрузки — занятость не остаётся висеть
+  }, [uploading])
 
   const materials = [
     ...((doc?.links) || []).map((l) => ({ kind: 'link', id: `l-${l.id}`, title: l.title, url: l.url })),

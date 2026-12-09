@@ -591,7 +591,9 @@ describe('Ссылка на сводную КП из окошка (2.3)', () => 
   })
 
   it('принимает только http(s) без пробелов и обратных косых: путь, текст, чужие схемы — ошибка', () => {
-    for (const bad of ['не ссылка', '\\\\server\\folder\\kp.xlsx', 'C:\\kp\\summary.xlsx', 'javascript:alert(1)', 'ftp://host/kp', 'file:///etc/passwd', 'https://', 'http://', 'https://a b.example.com', 'data:text/html,<b>x</b>', 'mailto:a@b.c']) {
+    for (const bad of ['не ссылка', '\\\\server\\folder\\kp.xlsx', 'C:\\kp\\summary.xlsx', 'javascript:alert(1)', 'ftp://host/kp', 'file:///etc/passwd', 'https://', 'http://', 'https://a b.example.com', 'data:text/html,<b>x</b>', 'mailto:a@b.c',
+      // Одно слово без точки и кривая схема (раунд 1 судейства (д)).
+      'нет', 'abc', 'https://abc', 'https://нет', 'http:/x.com', 'https:/x.com', 'http:x.com', 'HTTP:/x.com', 'hhtp://x.com']) {
       const r = parseSummaryLinkInput(bad)
       assert.ok(r.error, `должна быть ошибка: ${bad}`)
       assert.match(r.error, /Укажите корректную ссылку/)
@@ -600,7 +602,10 @@ describe('Ссылка на сводную КП из окошка (2.3)', () => 
   })
 
   it('принятое значение экран потом показывает ссылкой (safeHttpUrl его принимает)', () => {
-    for (const ok of ['https://disk.example.com/kp', 'disk.yandex.ru/d/abc123', 'http://10.0.0.5:8080/kp.xlsx', 'https://example.invalid/путь/файл.xlsx']) {
+    for (const ok of ['https://disk.example.com/kp', 'disk.yandex.ru/d/abc123', 'http://10.0.0.5:8080/kp.xlsx', 'https://example.invalid/путь/файл.xlsx',
+      // Кириллический домен, порт, %, #, ?, IPv6, localhost, SharePoint с «/:x:/» в пути.
+      'https://пример.рф/путь', 'пример.рф/путь?x=1#a', 'example.com:8080/kp', 'https://example.com:8443/a%20b?x=1#h', 'https://[::1]:8080/x',
+      'https://[2001:db8::1]/kp', 'localhost', 'localhost:3000/kp', 'http://localhost/kp', 'https://contoso.sharepoint.com/:x:/s/team/EabC-d?e=abc123']) {
       const r = parseSummaryLinkInput(ok)
       assert.equal(r.error, undefined, ok)
       assert.equal(safeHttpUrl(r.value), r.value, ok)
