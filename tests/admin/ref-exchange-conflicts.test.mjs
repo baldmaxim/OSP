@@ -35,6 +35,8 @@ describe('Конфликты отмены: служебные имена → р�
       `прежнее значение занято другой записью: ${CONSTRAINT_LABELS.supply_registry_rates_uniq}`)
     assert.equal(explainConflictReason('на запись есть ссылка (ограничение tender_winners_counterparty_id_fkey)'), 'на запись есть ссылка: «победители тендеров»')
     assert.equal(explainConflictReason('на запись есть ссылка (ограничение gpr_contracts_object_id_fkey)'), 'на запись есть ссылка: «договоры ГПР»')
+    assert.equal(explainConflictReason('на запись есть ссылка (ограничение object_gsr_contractors_counterparty_id_fkey)'), 'на запись есть ссылка: «подрядчики позиций ГСР»')
+    assert.equal(explainConflictReason('используется: object_gsr_items 3; tender_work_rates 1'), 'на запись ссылаются: позиции ГСР объектов — 3, цены работ тендеров — 1')
     assert.equal(explainConflictReason('прежнее значение занято другой записью (ограничение какое_то_новое)'), 'прежнее значение занято другой записью: какое_то_новое')
     assert.equal(explainConflictReason('на запись есть ссылка (ограничение базы)'), 'на запись есть ссылка', 'имя ограничения неизвестно — скобка убирается')
     assert.equal(constraintLabel('org_links_counterparty_fkey'), CONSTRAINT_LABELS.org_links_counterparty_fkey)
@@ -63,7 +65,8 @@ describe('Конфликты отмены: служебные имена → р�
       assert.ok(!/[a-z]_[a-z]/.test(label), `${name}: в подписи служебное имя «${label}»`)
     }
     // Таблицы, которые отмена называет: FK из каталога базы (список — по миграциям) и ссылки без ключа (user_roles, signal_nodes, s3_documents).
-    for (const name of ['user_roles', 'signal_nodes', 's3_documents', 'kp_manual_rates', 'supply_registry_rates', 'tender_winners', 'tenders', 'contracts', 'gpr_contracts', 'org_links']) {
+    for (const name of ['user_roles', 'signal_nodes', 's3_documents', 'kp_manual_rates', 'supply_registry_rates', 'tender_winners', 'tenders', 'contracts', 'gpr_contracts', 'org_links',
+      'object_gsr_items', 'object_gsr_contractors', 'object_gsr_log', 'tender_work_rates', 'tender_work_position_notes']) {
       assert.ok(TABLE_LABELS[name], name)
     }
   })
