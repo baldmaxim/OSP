@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  conflictLines, explainServerError, isDefiniteApplyFailure, isMissingRefExchange, isNetworkFailure,
+  conflictLines, conflictTotal, explainServerError, isDefiniteApplyFailure, isMissingRefExchange, isNetworkFailure,
 } from '../../src/utils/refExchange/errors.js'
 
 // Запрос, у которого строки Excel — 5, 7 и 9: сервер называет строку номером в p_rows (с 1).
@@ -113,7 +113,7 @@ describe('Обмен справочников: ответы сервера', () 
       assert.equal(r.kind, kind)
       assert.equal(isDefiniteApplyFailure(r.kind), true, kind)
     }
-    for (const err of [{ message: 'Failed to fetch', code: '' }, { code: 'PGRST000', message: 'x' }, { code: 'XX000', message: 'что-то странное' }, { code: '23505', message: 'duplicate key' }]) {
+    for (const err of [{ message: 'Failed to fetch', code: '' }, { code: 'PGRST000', message: 'x' }, { code: 'XX000', message: 'что-то странное' }]) {
       const r = explainServerError(err, { action: 'apply', status: 0 })
       assert.equal(isDefiniteApplyFailure(r.kind), false, JSON.stringify(err))
     }
@@ -123,6 +123,33 @@ describe('Обмен справочников: ответы сервера', () 
     assert.match(odd.text, /Проверить журнал и повторить/)
   })
 
+  it('коды PostgreSQL классов 22, 23, 40, 42 и P0 — окончательный отказ базы: текст базы, номер попытки сбрасывается, повтор не предлагается', () => {
+    for (const code of ['22003', '22P02', '23502', '23503', '23505', '23514', '40001', '40P01', '42P01', '42703', '42804', '42883', 'P0001', 'P0003']) {
+      const message = `ответ базы ${code}`
+      const r = explainServerError({ code, message }, { action: 'apply' })
+      assert.equal(r.kind, 'rejected', code)
+      assert.equal(r.text, `Сервер отклонил запись: ${message}`, code)
+      assert.equal(isDefiniteApplyFailure(r.kind), true, `${code}: номер попытки сбрасывается`)
+      assert.doesNotMatch(r.text, /Проверить журнал и повторить/, code)
+    }
+    // P0001 с префиксом ref_exchange — отказ функции, а не «чужой» RAISE: разбирается по префиксу.
+    assert.equal(explainServerError({ code: 'P0001', message: 'ref_exchange_row: 2: «Цена»: не заполнено' }, { payload }).kind, 'row')
+    assert.equal(explainServerError({ code: 'P0001', message: 'ref_exchange: загрузка уже отменена' }, { action: 'revert' }).kind, 'invalid')
+    // 40001 без названия ref_exchange_stale — обычный откат транзакции, а не «запись изменена после проверки».
+    assert.equal(explainServerError({ code: '40001', message: 'could not serialize access due to concurrent update' }).kind, 'rejected')
+    assert.equal(explainServerError({ code: '40001', message: 'ref_exchange_stale: x: запись изменена после проверки' }).kind, 'stale')
+    // Отмена и привязка файла: тот же отказ, с названием действия.
+    assert.equal(explainServerError({ code: '23503', message: 'fk' }, { action: 'revert' }).text, 'Сервер отклонил отмену: fk')
+    assert.equal(explainServerError({ code: '23503', message: 'fk' }, { action: 'attach' }).text, 'Файл книги не привязан к загрузке: fk')
+    assert.equal(explainServerError({ code: '23505', message: '' }, { action: 'apply' }).text, 'Сервер отклонил запись.')
+    // Обрыв связи (кода нет) и коды шлюза — по-прежнему неизвестный исход, не отказ.
+    assert.equal(explainServerError({ code: '', message: 'Failed to fetch' }, { action: 'apply', status: 0 }).kind, 'network')
+    assert.equal(explainServerError({ code: 'PGRST000', message: 'x' }, { action: 'apply', status: 503 }).kind, 'network')
+    // Прочее (не классы 22/23/40/42/P0) остаётся «не подтверждено».
+    assert.equal(explainServerError({ code: '53200', message: 'out of memory' }, { action: 'apply' }).kind, 'other')
+    assert.equal(explainServerError({ code: '55P03', message: 'lock' }, { action: 'apply' }).kind, 'other')
+  })
+
   it('отмена: загрузка уже отменена и не найдена — по-русски; прочее — с названием действия', () => {
     assert.equal(explainServerError({ code: '55000', message: 'ref_exchange: загрузка уже отменена' }, { action: 'revert' }).text, 'Загрузка уже отменена — обновите журнал.')
     assert.equal(explainServerError({ code: 'P0002', message: 'ref_exchange: загрузка не найдена' }, { action: 'revert' }).text, 'Загрузка не найдена — обновите журнал.')
@@ -130,12 +157,28 @@ describe('Обмен справочников: ответы сервера', () 
     assert.equal(explainServerError({ code: 'XX000', message: 'что-то странное' }, { action: 'revert' }).text, 'Загрузка не отменена: что-то странное')
   })
 
-  it('конфликты отмены: код записи и причина; пустая причина — «причина не названа»', () => {
+  it('конфликты отмены: код записи и причина по-русски; пустая причина — «причина не названа»; строка «и ещё N» помечена', () => {
     assert.deepEqual(conflictLines([{ row_id: 'a', reason: 'изменена после загрузки' }, { row_id: 'b' }, null]), [
-      { rowId: 'a', reason: 'изменена после загрузки' },
-      { rowId: 'b', reason: 'причина не названа' },
-      { rowId: '', reason: 'причина не названа' },
+      { rowId: 'a', reason: 'изменена после загрузки', truncated: false },
+      { rowId: 'b', reason: 'причина не названа', truncated: false },
+      { rowId: '', reason: 'причина не названа', truncated: false },
     ])
     assert.deepEqual(conflictLines(undefined), [])
+    const lines = conflictLines([
+      { row_id: 'a', reason: 'используется: tender_winners 2; osp_private.signal_nodes 1' },
+      { row_id: 'z', reason: 'и ещё 234 записей с конфликтами (список обрезан)' },
+    ])
+    assert.equal(lines[0].reason, 'на запись ссылаются: победители тендеров — 2, узлы Signal — 1')
+    assert.equal(lines[1].truncated, true)
+  })
+
+  it('число записей с конфликтами — из поля total ответа (перечень до 1000), без него — перечень и «и ещё N»', () => {
+    const lines = conflictLines([{ row_id: 'a', reason: 'x' }, { row_id: 'b', reason: 'y' }])
+    assert.equal(conflictTotal({ ok: false, conflicts: [], total: 1234 }, lines), 1234, 'total больше перечня — берётся total')
+    assert.equal(conflictTotal({ ok: false }, lines), 2, 'нет поля — число записей перечня')
+    assert.equal(conflictTotal({ total: 1 }, lines), 2, 'total меньше перечня — не верим')
+    const cut = conflictLines([{ row_id: 'a', reason: 'x' }, { row_id: 'z', reason: 'и ещё 15 записей с конфликтами (список обрезан)' }])
+    assert.equal(conflictTotal({}, cut), 16, 'старый сервер: перечень и «и ещё N» из его последней строки')
+    assert.equal(conflictTotal({ total: 1015 }, cut), 1015)
   })
 })

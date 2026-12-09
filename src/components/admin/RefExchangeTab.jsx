@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { saveAs } from 'file-saver'
 import { downloadS3File } from '../FileDownload'
 import {
-  JOURNAL_PAGE, isMissingRefExchange, loadImportDocument, loadImports, loadRefContext, loadRefCounts, revertImport,
+  JOURNAL_PAGE, isMissingRefExchange, loadImportDocument, loadImports, loadRecordTitles, loadRefContext, loadRefCounts, revertImport,
 } from '../../services/refExchange'
 import { createAttemptStore } from '../../utils/refExchange/attempts'
-import { conflictLines } from '../../utils/refExchange/errors'
+import { conflictLines, conflictTotal } from '../../utils/refExchange/errors'
 import { importSummary } from '../../utils/refExchange/journal'
 import { buildGptPrompt } from '../../utils/refExchange/prompt'
 import { REF_KINDS, REF_SCHEMAS, rulesText } from '../../utils/refExchange/schemas'
@@ -51,10 +51,15 @@ const sessionStore = () => {
 }
 
 // Окно подтверждения отмены загрузки: постоянные предупреждения по виду, затем отмена; ответ с конфликтами — перечнем.
+// Сколько записей перечня конфликтов показываем в окне (остальные — числом).
+const CONFLICTS_SHOWN = 100
+
 function RevertDialog({ row, opener, onClose, onReverted, onLegacy }) {
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [conflicts, setConflicts] = useState(null)
+  const [conflicts, setConflicts] = useState(null) // { lines, total, titles }
   const title = REF_SCHEMAS[row.kind]?.title || row.kind
 
   const run = async () => {
@@ -63,7 +68,15 @@ function RevertDialog({ row, opener, onClose, onReverted, onLegacy }) {
     try {
       const res = await revertImport(row.id)
       if (res?.ok) onReverted(row, res)
-      else setConflicts(conflictLines(res?.conflicts))
+      else {
+        // Отказ: перечень записей и причин по-русски; полное число — из поля total (перечень сервера обрезан на 1000).
+        const lines = conflictLines(res?.conflicts)
+        const total = conflictTotal(res, lines)
+        setConflicts({ lines, total, titles: new Map() })
+        // Названия записей — из справочника вида (коду одному ничего не скажешь); не прочиталось — остаются коды.
+        const codes = lines.filter((l) => !l.truncated).slice(0, CONFLICTS_SHOWN).map((l) => l.rowId)
+        loadRecordTitles(row.kind, codes).then((titles) => { if (alive.current) setConflicts((c) => (c ? { ...c, titles } : c)) })
+      }
     } catch (e) {
       setError(e.message || String(e))
       if (e.legacy) onLegacy()
@@ -72,7 +85,8 @@ function RevertDialog({ row, opener, onClose, onReverted, onLegacy }) {
     }
   }
 
-  const shown = (conflicts || []).slice(0, 100)
+  const listed = (conflicts?.lines || []).filter((l) => !l.truncated)
+  const shown = listed.slice(0, CONFLICTS_SHOWN)
   const footer = (
     <>
       <span />
@@ -101,10 +115,18 @@ function RevertDialog({ row, opener, onClose, onReverted, onLegacy }) {
       {error && <p className="rx-error" role="alert">{error}</p>}
       {conflicts && (
         <div className="rx-error" role="alert" data-testid="rx-conflicts">
-          <p style={{ margin: 0 }}>Отмена не выполнена, ничего не изменено. Записей с конфликтами: {groupInt(conflicts.length)}.</p>
+          <p style={{ margin: 0 }}>Отмена не выполнена, ничего не изменено. Записей с конфликтами: {groupInt(conflicts.total)}.</p>
           <ul className="rx-conflicts">
-            {shown.map((c, i) => <li key={`${c.rowId}-${i}`}><code>{c.rowId}</code> — {c.reason}</li>)}
-            {conflicts.length > shown.length && <li>и ещё {groupInt(conflicts.length - shown.length)}</li>}
+            {shown.map((c, i) => {
+              const title = conflicts.titles.get(c.rowId.toLowerCase())
+              return (
+                <li key={`${c.rowId}-${i}`}>
+                  {title && <b>{title} </b>}
+                  <code>{c.rowId}</code> — {c.reason}
+                </li>
+              )
+            })}
+            {conflicts.total > shown.length && <li>и ещё {groupInt(conflicts.total - shown.length)} (полный перечень не показан)</li>}
           </ul>
         </div>
       )}

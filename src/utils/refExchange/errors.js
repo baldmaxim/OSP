@@ -8,7 +8,10 @@
 //   57014 — база не уложилась в срок;
 //   42883 / PGRST202 / 42P01 / PGRST205 — функции или таблицы обмена нет: прежний портал, миграции не применены (только если в сообщении
 //   названа функция или таблица обмена: «нет другой функции» — не признак прежнего портала);
-//   PGRST000–PGRST003, OSP_* и ответ без кода (обрыв, 502/503/504 шлюза) — до базы не дошло или ответа нет: исход неизвестен.
+//   PGRST000–PGRST003, OSP_* и ответ без кода (обрыв, 502/503/504 шлюза) — до базы не дошло или ответа нет: исход неизвестен;
+//   прочие коды PostgreSQL классов 22 (данные), 23 (ограничения), 40 (откат транзакции), 42 (синтаксис и права), P0 (PL/pgSQL, в том числе
+//   P0001 без префикса ref_exchange) — окончательный отказ базы: показываем её текст, номер попытки сбрасывается, повтор не предлагается.
+import { TRUNCATED_RE, explainConflictReason } from './conflicts.js'
 import { fileRowOfServerError } from './plan.js'
 
 // Функции или таблицы обмена нет в базе: прежний портал (Supabase) или миграция 20270316 ещё не применена. Признак — код «нет функции /
@@ -35,14 +38,17 @@ export function isNetworkFailure(err, status = null) {
 
 // Окончательные ответы функции записи: она отказала и ничего не записала — номер попытки (operation_id) больше не нужен. Всё прочее
 // (обрыв, 5xx шлюза, незнакомая ошибка) — исход неизвестен: номер попытки сохраняется для повтора.
-export const DEFINITE_APPLY_KINDS = ['row', 'stale', 'limit', 'forbidden', 'legacy', 'invalid', 'timeout']
+export const DEFINITE_APPLY_KINDS = ['row', 'stale', 'limit', 'forbidden', 'legacy', 'invalid', 'timeout', 'rejected']
 export const isDefiniteApplyFailure = (kind) => DEFINITE_APPLY_KINDS.includes(kind)
 
-const messageOf = (err) => String(err?.message || err?.details || err || '')
+const messageOf = (err) => String(err?.message || err?.details || (typeof err === 'string' ? err : '') || '')
 // Причина без служебного префикса «ref_exchange…: »
 const afterPrefix = (msg, prefix) => msg.replace(new RegExp(`^.*?${prefix}[^:]*:\\s*`), '').trim()
 
-// Ответ сервера → { kind, text, fileRow }. kind: legacy | forbidden | row | stale | limit | timeout | invalid | network | other.
+// Окончательный отказ базы по коду PostgreSQL (класс 22, 23, 40, 42 или P0): ответ дала база, а не обрыв связи (у обрыва кода нет).
+const DB_REFUSAL_RE = /^(22|23|40|42|P0)[0-9A-Z]{3}$/
+
+// Ответ сервера → { kind, text, fileRow }. kind: legacy | forbidden | row | stale | limit | timeout | invalid | rejected | network | other.
 // network — ответа нет или он пришёл не от базы (обрыв связи, 502/503/504 шлюза): неизвестно, выполнилась ли операция.
 // payload — то, что отправлено (rowNos связывает номер строки сервера с номером строки Excel); action — что делали: apply | revert | attach;
 // status — код ответа HTTP, если он известен (0 — до сервера не дошло).
@@ -67,7 +73,8 @@ export function explainServerError(err, { payload = null, action = 'apply', stat
         : `Строка ${serverRow ?? '?'} в отправленном списке: ${reason}`,
     }
   }
-  if (/ref_exchange_stale/.test(msg) || code === '40001') {
+  // 40001 без названия ref_exchange_stale — обычный откат транзакции (сериализация, взаимная блокировка): текст базы, ниже («rejected»).
+  if (/ref_exchange_stale/.test(msg)) {
     return { kind: 'stale', text: 'Запись изменена после проверки — проверьте файл заново.', fileRow: null }
   }
   if (/ref_exchange_limit/.test(msg)) {
@@ -83,6 +90,10 @@ export function explainServerError(err, { payload = null, action = 'apply', stat
     const reason = afterPrefix(msg, 'ref_exchange')
     if (action === 'revert' && /уже отменена/.test(reason)) return { kind: 'invalid', text: 'Загрузка уже отменена — обновите журнал.', fileRow: null }
     return { kind: 'invalid', text: reason ? `Сервер отклонил запрос: ${reason}` : 'Сервер отклонил запрос.', fileRow: null }
+  }
+  if (DB_REFUSAL_RE.test(code) && !isNetworkFailure(err, status)) {
+    const label = { apply: 'Сервер отклонил запись', revert: 'Сервер отклонил отмену', attach: 'Файл книги не привязан к загрузке' }[action] || 'Сервер отклонил запрос'
+    return { kind: 'rejected', text: msg ? `${label}: ${msg}` : `${label}.`, fileRow: null }
   }
   if (isNetworkFailure(err, status)) {
     const text = {
@@ -103,10 +114,25 @@ export function explainServerError(err, { payload = null, action = 'apply', stat
   return { kind: 'other', text: msg ? `${label}: ${msg}` : label, fileRow: null }
 }
 
-// Ответ отмены с конфликтами → строки для списка: «<код>: <причина>». Сервер обрезает список на 1000 записях и сам пишет «и ещё N».
+// Ответ отмены с конфликтами → строки перечня: код записи и причина по-русски (conflicts.js). Сервер обрезает перечень на 1000 записях и
+// добавляет в конец строку «и ещё N записей с конфликтами»: у неё truncated = true, это не запись.
 export function conflictLines(conflicts) {
-  return (Array.isArray(conflicts) ? conflicts : []).map((c) => ({
-    rowId: String(c?.row_id ?? ''),
-    reason: String(c?.reason ?? '').trim() || 'причина не названа',
-  }))
+  return (Array.isArray(conflicts) ? conflicts : []).map((c) => {
+    const raw = String(c?.reason ?? '').trim()
+    return {
+      rowId: String(c?.row_id ?? ''),
+      reason: raw ? explainConflictReason(raw) : 'причина не названа',
+      truncated: TRUNCATED_RE.test(raw),
+    }
+  })
+}
+
+// Сколько всего записей с конфликтами: поле total ответа (дополнение контракта: перечень — до 1000, число — полное); нет поля (прежний
+// сервер) — число записей перечня плюс «и ещё N» из его последней строки.
+export function conflictTotal(res, lines) {
+  const total = Number(res?.total)
+  const listed = lines.filter((l) => !l.truncated).length
+  if (Number.isFinite(total) && total >= listed) return total
+  const more = lines.filter((l) => l.truncated).reduce((n, l) => n + Number((TRUNCATED_RE.exec(l.reason) || [])[1] || 0), 0)
+  return listed + more
 }

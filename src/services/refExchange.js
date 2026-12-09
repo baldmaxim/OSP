@@ -7,6 +7,7 @@ import { db } from '../api'
 import { uploadFile, deleteDocument } from './s3'
 import { fetchAllRows, fetchAllRowsParallel } from '../utils/fetchAllRows'
 import { explainServerError, isMissingRefExchange } from '../utils/refExchange/errors'
+import { chunkList } from '../utils/inChunks'
 import { schemaOf } from '../utils/refExchange/schemas'
 
 export { isMissingRefExchange }
@@ -202,4 +203,31 @@ export async function loadImportDocument(documentId) {
   const { data, error } = await db.from('s3_documents').select('id, file_name, s3_key').eq('id', documentId).maybeSingle()
   if (error) throw new Error(`Файл не найден: ${error.message || error}`)
   return data
+}
+
+// Названия записей по кодам — для перечня конфликтов отмены (код сам по себе ничего не говорит). Берутся из справочника вида: цены — наименование,
+// контрагенты и объекты — название; удалённой записи в справочнике нет — её покажут по коду. Ответ — Map «код (строчными) → название»;
+// не прочиталось — пустая (перечень остаётся с кодами). Коды — порциями (длинный .in() не проходит через шлюз).
+const TITLE_SOURCES = {
+  kp_rates: ['kp_manual_rates', 'item_name'],
+  supply_rates: ['supply_rates_registry', 'item_name'],
+  counterparties: ['counterparties', 'name'],
+  objects: ['objects', 'name'],
+}
+export async function loadRecordTitles(kind, codes) {
+  const out = new Map()
+  const source = TITLE_SOURCES[kind]
+  const unique = [...new Set((codes || []).map((c) => String(c || '').toLowerCase()).filter(Boolean))]
+  if (!source || !unique.length) return out
+  const [table, col] = source
+  try {
+    for (const part of chunkList(unique)) {
+      const { data, error } = await db.from(table).select(`id, ${col}`).in('id', part)
+      if (error) throw error
+      for (const r of data || []) if (r[col]) out.set(String(r.id).toLowerCase(), String(r[col]))
+    }
+  } catch {
+    return new Map()
+  }
+  return out
 }

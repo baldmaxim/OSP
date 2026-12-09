@@ -8,7 +8,7 @@
 //   rxJournalError=1  — журнал не читается по другой причине (нет какой-то другой таблицы, 42P01): это не «прежний портал»;
 // Переопределения (задаёт тест перед действием): window.__rxApplyError — ответ записи ошибкой ({ code, message });
 // window.__rxApplyLostAnswer = true — следующая запись выполнится, а ответ потеряется (обрыв связи; повтор с тем же operation_id вернёт прежний ответ);
-// window.__rxApplyDelay — запись отвечает через N мс (окно в это время заблокировано); window.__rxAttachError — привязка файла отвечает ошибкой; window.__rxRevertResult — ответ отмены (например, { ok: false, conflicts });
+// window.__rxApplyDelay — запись отвечает через N мс (окно в это время заблокировано); window.__rxAttachError — привязка файла отвечает ошибкой; window.__rxRevertResult — ответ отмены (например, { ok: false, conflicts: [{ row_id, reason }], total });
 // window.__rxRevertError — отмена отвечает ошибкой; window.__rxCalls = { apply, revert, attach } — что ушло на сервер.
 import {
   BOOK_KEY, COUNTERPARTIES, DOC, IMP, KP_RATES, OBJECTS, SUPPLY_ROWS, TENDERS, WORK_TYPES,

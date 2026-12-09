@@ -622,11 +622,15 @@ describe('«Обмен справочников» в администриров�
       const { page, errors, close } = await open()
       try {
         await page.evaluate(() => {
+          // Ответ сервера: перечень до 1000 записей, полное число — total, в конце — строка «и ещё N» (ключи и причины — как у ref_exchange_revert).
           window.__rxRevertResult = {
             ok: false,
+            total: 1234,
             conflicts: [
               { row_id: '00000000-0000-4000-8000-000000000001', reason: 'запись изменена после загрузки' },
-              { row_id: '00000000-0000-4000-8000-000000000002', reason: 'используется: kp_manual_rates 3' },
+              { row_id: '00000000-0000-4000-8000-000000000002', reason: 'используется: tender_winners 2; osp_private.signal_nodes 1' },
+              { row_id: '00000000-0000-4000-8000-000000000777', reason: 'прежнее значение занято другой записью (ограничение supply_registry_rates_uniq)' },
+              { row_id: '00000000-0000-4000-8000-000000000888', reason: 'и ещё 1231 записей с конфликтами (список обрезан)' },
             ],
           }
         })
@@ -639,9 +643,23 @@ describe('«Обмен справочников» в администриров�
         await dialog(page).getByRole('button', { name: 'Отменить загрузку' }).click()
         const list = dialog(page).locator('[data-testid="rx-conflicts"]')
         await list.waitFor()
-        assert.match(await list.innerText(), /Отмена не выполнена, ничего не изменено\. Записей с конфликтами: 2/)
-        assert.match(await list.innerText(), /запись изменена после загрузки/)
-        assert.match(await list.innerText(), /используется: kp_manual_rates 3/)
+        const text = await list.innerText()
+        // Число — из поля total (перечень обрезан), а не длина перечня.
+        assert.match(text, /Отмена не выполнена, ничего не изменено\. Записей с конфликтами: 1 234\./)
+        assert.match(text, /запись изменена после загрузки/)
+        // Служебные имена — русскими подписями; название записи — из справочника вида (удалённой записи нет — только код).
+        assert.match(text, /на запись ссылаются: победители тендеров — 2, узлы Signal — 1/)
+        assert.match(text, /прежнее значение занято другой записью: такая цена СУ-10 уже есть/)
+        assert.doesNotMatch(text, /tender_winners|signal_nodes|supply_registry_rates_uniq|osp_private/)
+        await page.waitForFunction(() => /Альфа-Снаб/.test(document.querySelector('[data-testid="rx-conflicts"]')?.textContent || ''))
+        const items = await list.locator('li').allInnerTexts()
+        assert.match(items[0], /^ООО «Альфа-Снаб» 00000000-0000-4000-8000-000000000001 — запись изменена после загрузки$/)
+        assert.match(items[1], /^ООО «Бета-Монтаж» 00000000-0000-4000-8000-000000000002 — на запись ссылаются/)
+        assert.match(items[2], /^00000000-0000-4000-8000-000000000777 — прежнее значение занято/, 'названия нет — код')
+        // Строка «и ещё N» сервера — не запись: остаток считается от total.
+        assert.equal(items.length, 4)
+        assert.equal(items[3], 'и ещё 1 231 (полный перечень не показан)')
+        assert.ok(!text.includes('000000000888'))
         assert.equal(await dialog(page).getByRole('button', { name: 'Отменить загрузку' }).count(), 0, 'повторять нечего')
         await dialog(page).getByRole('button', { name: 'Закрыть', exact: true }).last().click()
         await dialog(page).waitFor({ state: 'detached' })
@@ -899,6 +917,42 @@ describe('«Обмен справочников» в администриров�
       }
     })
 
+    it('окончательный отказ базы (23505, P0001 без ref_exchange): текст базы, повтор не предлагается, закрытие — как у предпросмотра, номер попытки сбрасывается', async () => {
+      const { page, errors, close } = await open()
+      try {
+        await upload(page, 'kp_rates', book('kp_rates', [KP_NEW]))
+        const err = dialog(page).locator('[data-testid="rx-save-error"]')
+        await page.evaluate(() => { window.__rxApplyError = { code: '23505', message: 'duplicate key value violates unique constraint "kp_manual_rates_pkey"' } })
+        await saveButton(page).click()
+        await err.waitFor()
+        assert.equal(await err.innerText(), 'Сервер отклонил запись: duplicate key value violates unique constraint "kp_manual_rates_pkey"')
+        assert.equal(await err.getByRole('button').count(), 0, 'ни «Проверить журнал и повторить», ни другой кнопки')
+        // Исход известен — вопроса «неизвестно, записалась ли» при закрытии нет, только обычный про предпросмотр.
+        await closeButton(page).click()
+        const ask = dialog(page).locator('[data-testid="rx-close-ask"]')
+        await ask.waitFor()
+        assert.doesNotMatch(await ask.innerText(), /Неизвестно/)
+        assert.match(await ask.innerText(), /Выбор значений и отметки в этой загрузке не сохранятся/)
+        await ask.getByRole('button', { name: 'Остаться' }).click()
+
+        await page.evaluate(() => { window.__rxApplyError = { code: 'P0001', message: 'что-то сломалось в триггере таблицы' } })
+        await saveButton(page).click()
+        await page.waitForFunction(() => /триггере таблицы/.test(document.querySelector('[data-testid="rx-save-error"]')?.textContent || ''))
+        assert.equal(await err.innerText(), 'Сервер отклонил запись: что-то сломалось в триггере таблицы')
+        assert.equal(await err.getByRole('button').count(), 0)
+
+        await page.evaluate(() => { window.__rxApplyError = null })
+        await saveButton(page).click()
+        await dialog(page).locator('[data-testid="rx-done"]').waitFor()
+        const ids = (await calls(page)).apply.map((c) => c.p_file.operation_id)
+        assert.equal(ids.length, 3)
+        assert.equal(new Set(ids).size, 3, 'после каждого окончательного отказа — новая попытка')
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    })
+
     it('«прежний портал» — только если функция или таблица обмена названа в ответе: прочие 42883 / 42P01 — ошибка с текстом базы', async () => {
       const { page, errors, close } = await open()
       try {
@@ -909,6 +963,7 @@ describe('«Обмен справочников» в администриров�
         await err.waitFor()
         assert.match(await err.innerText(), /function public\.other_function\(integer\) does not exist/)
         assert.doesNotMatch(await err.innerText(), /только в новом портале/)
+        assert.equal(await err.getByRole('button', { name: 'Проверить журнал и повторить' }).count(), 0, '42883 — окончательный отказ базы: повтор не предлагается')
         assert.equal(await page.locator('[data-testid="rx-legacy"]').count(), 0)
         assert.equal(await card(page, 'kp_rates').getByRole('button', { name: 'Загрузить…' }).isDisabled(), false)
         assert.deepEqual(errors, [])
