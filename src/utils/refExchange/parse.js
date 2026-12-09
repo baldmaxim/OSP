@@ -23,6 +23,7 @@ export const PARSE_ERROR_TEXT = {
   headers: 'Заголовки столбцов не подходят к этому справочнику.',
   empty: 'В таблице нет строк с данными.',
   too_many: `Слишком много строк — не больше ${groupInt(REF_ROWS_MAX)}. Разделите файл.`,
+  merged: 'В книге есть объединённые ячейки — разъедините их (в Excel: «Главная» → «Объединить и поместить в центр» → «Отменить объединение ячеек»).',
 }
 const failure = (code, extra = {}) => ({ ok: false, error: { code, message: PARSE_ERROR_TEXT[code] }, ...extra })
 
@@ -298,7 +299,20 @@ export function parseRefWorkbook(XLSX, bytes, fileName, kind, opts = {}) {
   }
   const sheet = pickDataSheet(wb, schema.sheetName)
   if (!sheet) return failure('no_sheet')
-  const res = parseRefGrid(kind, gridFromSheet(XLSX, wb.Sheets[sheet]), opts)
+  const ws = wb.Sheets[sheet]
+  const grid = gridFromSheet(XLSX, ws)
+  // Объединённые ячейки ниже строки заголовков сдвигают значения (библиотека оставляет их только в левой верхней ячейке):
+  // такую книгу не читаем, чтобы не потерять данные молча.
+  const headerAt = grid.findIndex((row) => (row || []).some((v) => !isBlankCell(v)))
+  const merged = headerAt < 0 ? [] : (ws['!merges'] || []).filter((m) => m.e.r > headerAt)
+  if (merged.length) {
+    const ranges = merged.slice(0, 5).map((m) => XLSX.utils.encode_range(m))
+    return {
+      ...failure('merged'), ranges, count: merged.length, sheetName: sheet,
+      error: { code: 'merged', message: `${PARSE_ERROR_TEXT.merged} Диапазоны: ${ranges.join(', ')}${merged.length > ranges.length ? ` и ещё ${merged.length - ranges.length}` : ''}.` },
+    }
+  }
+  const res = parseRefGrid(kind, grid, opts)
   return { ...res, sheetName: sheet }
 }
 

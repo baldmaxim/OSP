@@ -87,6 +87,17 @@ function similarMatches(kind, final, simIdx) {
   return []
 }
 
+// Ключ «похожей» записи среди строк одного файла: контрагент — ИНН, без ИНН — нормализованное название; объект — название.
+function fileSimilarKey(kind, final) {
+  if (kind === 'counterparties') {
+    const inn = digitsOf(final.inn)
+    if (inn) return `inn:${inn}`
+    return final.name ? `name:${searchKey(final.name)}` : null
+  }
+  if (kind === 'objects') return final.name ? `name:${searchKey(final.name)}` : null
+  return null
+}
+
 function matchLabel(kind, cur, idx) {
   const d = cur.db
   if (kind === 'kp_rates') {
@@ -99,14 +110,19 @@ function matchLabel(kind, cur, idx) {
 
 // ── Одна строка ───────────────────────────────────────────────────────────────────────────────────────
 const sameList = (a, b) => (a || []).length === (b || []).length && (a || []).every((x, i) => x === b[i])
-// Столбцы базы сравниваются как значения; виды работ — как списки (в базе их пишут и «А,Б», и «А, Б»).
-const sameDb = (col, a, b) => (col === 'work_type' ? sameList(splitWorkTypes(a), splitWorkTypes(b)) : sameValue(a, b))
+// Виды работ так, как их нормализует сервер (rx_norm): разрез по запятой, края обрезаны, точные повторы убраны. В базе их
+// пишут и «А,Б», и «А, Б».
+const wtList = (s) => [...new Set(splitWorkTypes(s))]
+// Столбцы базы сравниваются как значения; виды работ — как нормализованные списки.
+const sameDb = (col, a, b) => (col === 'work_type' ? sameList(wtList(a), wtList(b)) : sameValue(a, b))
 const rowError = (col, message) => ({ key: col?.key ?? null, header: col?.header ?? '', message })
 
 // Ячейку не меняли: её текст равен тому, что выгрузка пишет для текущего значения записи.
 function cellUnchanged(kind, col, prow, live, idx) {
-  if (col.type === 'list') return sameList(prow.values[col.key], splitWorkTypes(live.db.work_type))
   const text = prow.cells[col.key]
+  // Виды работ: текст ячейки равен тексту из базы (в том числе с «;» и повторами, как лежат в базе) либо после разбора и
+  // нормализации тот же список, что сервер получит из базы.
+  if (col.type === 'list') return text === normText(live.db.work_type ?? '') || sameList(prow.values[col.key] || [], wtList(live.db.work_type))
   const exported = (col.type === 'longtext' ? normMultiline : normText)(String(cellValue(kind, col, live.db, idx, live.hints)))
   if (col.ref === 'counterparty') {
     const innCell = prow.values.counterparty_inn
@@ -115,7 +131,7 @@ function cellUnchanged(kind, col, prow, live, idx) {
   return text === exported
 }
 
-function groupFor(env, type, text, extra, rowNo) {
+function groupFor(env, type, text, extra, res) {
   const key = [type, lowRu(text), extra.inn || ''].join('|')
   let g = env.groups.get(key)
   if (!g) {
@@ -127,7 +143,8 @@ function groupFor(env, type, text, extra, rowNo) {
     if (ch) g.choice = ch
     env.groups.set(key, g)
   }
-  if (!g.rowNos.includes(rowNo)) g.rowNos.push(rowNo)
+  if (!g.rowNos.includes(res.rowNo)) g.rowNos.push(res.rowNo)
+  if (!res.groupKeys.includes(g.key)) res.groupKeys.push(g.key)
   return g
 }
 
@@ -143,7 +160,10 @@ function usableChoice(g, env) {
     return cp && !cp.deleted_at ? { id: ch.id } : null
   }
   if (g.type === 'object') return env.idx.objById.has(ch.id) ? { id: ch.id } : null
-  if (g.type === 'tender') return env.idx.tenderById.has(ch.id) ? { id: ch.id } : null
+  if (g.type === 'tender') {
+    const t = env.idx.tenderById.get(ch.id)
+    return t && !t.deleted_at ? { id: ch.id } : null
+  }
   return env.idx.wtById.has(ch.id) ? { id: ch.id } : null
 }
 
@@ -153,7 +173,8 @@ function evaluateRow(prow, env) {
   } = env
   const res = {
     rowNo: prow.rowNo, code: prow.code, op: null, id: null, status: 'new', reason: '', errors: [], changes: [], values: {}, expect: null,
-    similar: null, excludedBy: null, excludedText: '', pending: [], cells: prow.cells, raws: prow.raws,
+    similar: null, excludedBy: null, excludedText: '', pending: [], groupKeys: [], canExclude: false, canSkipSimilar: false,
+    cells: prow.cells, raws: prow.raws,
   }
   const cur = prow.code ? byCode.get(prow.code) : null
   const errors = []
@@ -270,7 +291,7 @@ function resolveRefCell(col, text, prow, live, next, res, env) {
   }
   const g = groupFor(env, col.ref, text, {
     ...extra, reason: rec.status === 'many' ? 'найдено несколько подходящих' : 'не найдено в портале', candidates: rec.candidates,
-  }, prow.rowNo)
+  }, res)
   const ch = usableChoice(g, env)
   if (!ch) {
     res.pending.push(g.key)
@@ -294,7 +315,7 @@ function resolveWorkTypes(col, items, prow, next, res, env) {
       names.push(rec.item.name)
       continue
     }
-    const g = groupFor(env, 'workType', item, { reason: 'нет в справочнике видов работ', candidates: rec.candidates }, prow.rowNo)
+    const g = groupFor(env, 'workType', item, { reason: 'нет в справочнике видов работ', candidates: rec.candidates }, res)
     const ch = usableChoice(g, env)
     if (!ch) {
       blocked = true
@@ -373,18 +394,60 @@ function buildWarnings(kind, rows, env, accountCounts) {
   return out
 }
 
+// Цены СУ-10: ключ уникального индекса (supplyKey) — точный повтор уже имеющейся цены без кода исключается принудительно
+// («уже в реестре»); повтор внутри файла и коллизия обновления с другой строкой — ошибка. Ключ, который освобождает изменяемая
+// строка, другим строкам файла не отдаётся: сервер идёт по порядку строк, и вставка с этим ключом упала бы на индексе.
+function supplyKeyPass(rows, currentList, idx, eligible) {
+  const moving = rows.filter((r) => r.op === 'update' && eligible(r) && Object.keys(r.values).length)
+  const movingCodes = new Set(moving.map((r) => r.id))
+  const claimed = new Map()
+  for (const cur of currentList) {
+    if (!movingCodes.has(cur.code) && cur.db.price != null) claimed.set(supplyKey(cur.db), { code: cur.code, label: matchLabel('supply_rates', cur, idx) })
+  }
+  const byCode = new Map(currentList.map((c) => [c.code, c]))
+  for (const r of moving) {
+    const oldKey = supplyKey(byCode.get(r.id).db)
+    if (!claimed.has(oldKey)) claimed.set(oldKey, { code: r.id, rowNo: r.rowNo, released: true })
+  }
+  const busy = (owner) => rowError(null, `ключ занят строкой ${owner.rowNo} этого файла — загрузите изменения в два приёма`)
+  for (const r of moving) {
+    const key = supplyKey(r.final)
+    const owner = claimed.get(key)
+    if (owner && owner.code !== r.id) {
+      if (owner.released) r.errors.push(busy(owner))
+      else r.errors.push(rowError(null, owner.rowNo ? `такая же цена уже в строке ${owner.rowNo} файла` : `такая цена уже есть в реестре: ${owner.label}`))
+    } else claimed.set(key, { code: r.id, rowNo: r.rowNo })
+  }
+  for (const r of rows) {
+    if (r.op !== 'insert' || !eligible(r)) continue
+    const key = supplyKey(r.final)
+    const owner = claimed.get(key)
+    if (!owner) {
+      claimed.set(key, { rowNo: r.rowNo })
+    } else if (owner.released) {
+      r.errors.push(busy(owner))
+    } else if (owner.rowNo) {
+      r.errors.push(rowError(null, `повтор строки ${owner.rowNo} файла: то же наименование, единица, цена, дата, объект и источник`))
+    } else {
+      r.similar = { matches: [{ code: owner.code, label: owner.label, deleted: false }], forced: true }
+      r.excludedBy = 'exists'
+      r.excludedText = `уже в реестре: ${owner.label}`
+    }
+  }
+}
+
 // ── План целиком ──────────────────────────────────────────────────────────────────────────────────────
-// input: { kind, parsed (результат parseRefWorkbook), current (строки справочника из базы), refs, choices, accountCounts,
-// fileName, includeUnchanged }.
-// choices: { mappings: { [ключ значения]: { id } | { text: true } | { exclude: true } }, excluded: [номера строк] («не загружать»),
-// skipSimilar: [номера строк] («не добавлять») }. accountCounts — { id контрагента: число учёток } (необязательно).
+// input: { kind, parsed (результат parseRefWorkbook), current (строки справочника из базы), refs, choices, accountCounts, fileName }.
+// choices: { mappings: { [ключ значения]: { id } | { text: true } | { exclude: true } }, excluded: [номера строк] («не загружать» —
+// только у строк с несопоставленным значением и без ошибок: row.canExclude), skipSimilar: [номера строк] («не добавлять» —
+// row.canSkipSimilar) }. accountCounts — { id контрагента: число учёток } (необязательно).
 export function planRefImport(input) {
   const {
-    kind, parsed, current = [], refs = {}, choices = {}, accountCounts = null, fileName = '', includeUnchanged = false,
+    kind, parsed, current = [], refs = {}, choices = {}, accountCounts = null, fileName = '',
   } = input
   const schema = schemaOf(kind)
   const idx = buildRefIndex(refs)
-  const currentList = current.map((raw) => readCurrent(kind, raw)).filter((c) => c.code)
+  const currentList = current.map((raw) => readCurrent(kind, raw)).filter((c) => c && c.code)
   const byCode = new Map(currentList.map((c) => [c.code, c]))
   const env = {
     kind, schema, idx, byCode, present: new Set(parsed.present), mappings: choices.mappings || {}, groups: new Map(), seenCodes: new Map(),
@@ -395,67 +458,54 @@ export function planRefImport(input) {
 
   const rows = parsed.rows.map((prow) => evaluateRow(prow, env))
 
-  // Выбор «не загружать» у строки.
+  // «Не загружать» — только у строки с несопоставленным значением ссылки (решение владельца) и без ошибок: ошибка блокирует
+  // запись, пока файл не исправят («всё или ничего»).
   for (const r of rows) {
-    if (excludedRows.has(r.rowNo)) {
+    r.canExclude = r.groupKeys.length > 0 && !r.errors.length
+    if (r.canExclude && excludedRows.has(r.rowNo)) {
       r.excludedBy = 'row'
       r.excludedText = 'не загружать (отмечено в окне)'
     }
   }
   const eligible = (r) => !r.excludedBy && !r.errors.length && !r.pending.length
 
-  // Цены СУ-10: ключ уникального индекса — повторы внутри файла и коллизии обновлений ошибки, точный повтор без кода —
-  // принудительное исключение «уже в реестре».
   if (kind === 'supply_rates') {
-    const moving = rows.filter((r) => r.op === 'update' && eligible(r) && Object.keys(r.values).length)
-    const movingCodes = new Set(moving.map((r) => r.id))
-    const claimed = new Map()
-    for (const cur of currentList) if (!movingCodes.has(cur.code) && cur.db.price != null) claimed.set(supplyKey(cur.db), { code: cur.code, label: matchLabel(kind, cur, idx) })
-    for (const r of moving) {
-      const key = supplyKey(r.final)
-      const owner = claimed.get(key)
-      if (owner && owner.code !== r.id) {
-        r.errors.push(rowError(null, owner.rowNo ? `такая же цена уже в строке ${owner.rowNo} файла` : `такая цена уже есть в реестре: ${owner.label}`))
-      } else claimed.set(key, { code: r.id, rowNo: r.rowNo })
-    }
-    for (const r of rows) {
-      if (r.op !== 'insert' || !eligible(r)) continue
-      const key = supplyKey(r.final)
-      const owner = claimed.get(key)
-      if (!owner) {
-        claimed.set(key, { rowNo: r.rowNo })
-      } else if (owner.rowNo) {
-        r.errors.push(rowError(null, `повтор строки ${owner.rowNo} файла: то же наименование, единица, цена, дата, объект и источник`))
-      } else {
-        r.similar = { matches: [{ code: owner.code, label: owner.label, deleted: false }], forced: true }
-        r.excludedBy = 'exists'
-        r.excludedText = `уже в реестре: ${owner.label}`
-      }
-    }
+    supplyKeyPass(rows, currentList, idx, eligible)
   } else {
-    // Похожие записи — только для новых строк (без кода).
+    // Похожие записи — только для новых строк (без кода): в базе и среди строк этого же файла.
     const simIdx = similarIndex(kind, currentList)
+    const fileKeys = new Map()
     for (const r of rows) {
-      if (r.op !== 'insert' || !eligible(r)) continue
-      const matches = similarMatches(kind, r.final, simIdx)
-      if (!matches.length) continue
-      r.similar = { matches: matches.slice(0, 5).map((m) => ({ code: m.code, label: matchLabel(kind, m, idx), deleted: !!m.deleted })), forced: false }
-      if (skipSimilar.has(r.rowNo)) {
+      if (!eligible(r)) continue
+      const fileKey = fileSimilarKey(kind, r.final)
+      if (r.op !== 'insert') {
+        if (fileKey && !fileKeys.has(fileKey)) fileKeys.set(fileKey, r.rowNo)
+        continue
+      }
+      const matches = similarMatches(kind, r.final, simIdx).slice(0, 5)
+        .map((m) => ({ code: m.code, label: matchLabel(kind, m, idx), deleted: !!m.deleted }))
+      const earlier = fileKey ? fileKeys.get(fileKey) : null
+      if (earlier) matches.push({ code: null, rowNo: earlier, label: `в строке ${earlier} файла`, deleted: false })
+      if (matches.length) {
+        r.similar = { matches, forced: false }
+        r.canSkipSimilar = true
+      }
+      if (r.similar && skipSimilar.has(r.rowNo)) {
         r.excludedBy = 'similar'
         r.excludedText = 'не добавлять: похожее уже есть'
-      }
+      } else if (fileKey && !earlier) fileKeys.set(fileKey, r.rowNo)
     }
   }
 
-  // Статусы и причины.
+  // Статусы и причины. Ошибка важнее исключения: исключённая значением ссылки строка с ошибкой остаётся ошибкой.
   for (const r of rows) {
     const errText = r.errors.map((e) => `${e.header ? `${e.header}: ` : ''}${e.message}`).join('; ')
-    if (r.excludedBy) {
-      r.status = 'excluded'
-      r.reason = r.excludedText + (r.errors.length ? ` (ошибка: ${errText})` : '')
-    } else if (r.errors.length) {
+    if (r.errors.length) {
       r.status = 'error'
       r.reason = errText
+    } else if (r.excludedBy) {
+      r.status = 'excluded'
+      r.reason = r.excludedText
     } else if (r.op === 'update') {
       r.status = Object.keys(r.values).length || r.pending.length ? 'update' : 'same'
       if (r.status === 'update') {
@@ -508,7 +558,7 @@ export function planRefImport(input) {
     blockers,
     payload: null,
   }
-  if (canApply) plan.payload = buildApplyPayload(plan, fileName, { includeUnchanged })
+  if (canApply) plan.payload = buildApplyPayload(plan, fileName)
   return plan
 }
 
@@ -517,18 +567,19 @@ export const summaryText = (s) => `новых ${s.new} · изменится ${s
 
 // Готовый вызов ref_exchange_apply: p_kind, p_file, p_rows по контракту этапов 1 и 2.
 // rowNos[i] — номер строки Excel для p_rows[i] (сервер называет строку номером в p_rows, с 1: ref_exchange_row: <№>: …).
-// Строки «без изменений» в p_rows не входят (includeUnchanged: true — войдут как update с пустыми values).
-export function buildApplyPayload(plan, fileName = '', opts = {}) {
+// Строки «без изменений» в p_rows не входят: их число сервер берёт из p_file.unchanged (дополнение контракта этапов 1 и 2).
+export function buildApplyPayload(plan, fileName = '') {
   const rows = []
   const rowNos = []
   for (const r of plan.rows) {
     if (r.status === 'new') rows.push({ op: 'insert', values: r.values })
     else if (r.status === 'update') rows.push({ op: 'update', id: r.id, values: r.values, expect: r.expect })
-    else if (r.status === 'same' && opts.includeUnchanged) rows.push({ op: 'update', id: r.id, values: {}, expect: r.expect })
     else continue
     rowNos.push(r.rowNo)
   }
-  const file = { name: String(fileName || 'файл').slice(0, 500), rows_total: plan.summary.total, excluded: plan.summary.excluded }
+  const file = {
+    name: String(fileName || 'файл').slice(0, 500), rows_total: plan.summary.total, excluded: plan.summary.excluded, unchanged: plan.summary.same,
+  }
   return {
     kind: plan.kind,
     file,

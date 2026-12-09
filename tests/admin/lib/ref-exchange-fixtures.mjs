@@ -11,7 +11,7 @@ export const CP = {
   alfa: uid(1), beta: uid(2), gamma: uid(3), delta: uid(4), deltaPlus: uid(5), noInn: uid(6),
 }
 export const OB = { b1: uid(11), b2: uid(12), romashka: uid(13) }
-export const TD = { t1: uid(21), t2: uid(22), noNumber: uid(23) }
+export const TD = { t1: uid(21), t2: uid(22), noNumber: uid(23), gone: uid(24) }
 export const WT = { roof: uid(31), finish: uid(32), electric: uid(33) }
 
 export const REFS = {
@@ -32,6 +32,8 @@ export const REFS = {
     { id: TD.t1, public_tender_number: 9001, work_description: 'Отделка корпуса 1', object_id: OB.b1, tender_type: 'main' },
     { id: TD.t2, public_tender_number: 9002, work_description: 'Кровля корпуса 2', object_id: OB.b2, tender_type: 'main' },
     { id: TD.noNumber, public_tender_number: null, work_description: 'Благоустройство двора', object_id: OB.b1, tender_type: 'main' },
+    // удалён: в подписях выгрузки и неизменённых ячейках остаётся, а распознаваться и выбираться не должен
+    { id: TD.gone, public_tender_number: 9003, work_description: 'Снесённый тендер', object_id: OB.romashka, tender_type: 'main', deleted_at: '2026-05-01T00:00:00Z' },
   ],
   workTypes: [
     { id: WT.roof, name: 'Кровельные работы' },

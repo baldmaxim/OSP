@@ -10,8 +10,8 @@ import { parseRefGrid, parseRefWorkbook } from '../../src/utils/refExchange/pars
 import { planRefImport } from '../../src/utils/refExchange/plan.js'
 import { REF_KINDS, REPORT_HEADERS, RULES_SHEET, rulesLines, rulesText, schemaOf } from '../../src/utils/refExchange/schemas.js'
 import {
-  REPORT_SHEET, bookToBytes, buildExportBook, buildReportBook, buildTemplateBook, exportFileName, exportTable, reportFileName, reportTable,
-  templateFileName, templateTable,
+  CELL_LIMIT, REPORT_SHEET, RefExportError, bookToBytes, buildExportBook, buildReportBook, buildTemplateBook, exportFileName, exportTable, reportFileName,
+  reportTable, templateFileName, templateTable,
 } from '../../src/utils/refExchange/workbook.js'
 
 const roundTrip = (kind, current = CURRENT_BY_KIND[kind], refs = REFS) => {
@@ -166,6 +166,58 @@ describe('Книги обмена: круг «выгрузка → разбор 
     const plan = planRefImport({ kind: 'kp_rates', parsed, current: CURRENT_BY_KIND.kp_rates, refs: refsWithoutAlfa })
     assert.equal(plan.rows[0].status, 'same')
     assert.deepEqual(plan.unmatched, [])
+  })
+})
+
+describe('Книги обмена: виды работ и длинные тексты', () => {
+  const cpRow = (id, work_type) => ({
+    id, name: `ООО «Тест ${id.slice(-3)}»`, inn: null, kpp: null, legal_address: null, actual_address: null, website: null, department: null,
+    work_type, status: 'active', vat_rate: null, vat_exempt: false, notes: null, deleted_at: null,
+  })
+
+  it('выгрузка → загрузка: виды работ с «;», повторами и регистром, как лежат в базе, — «без изменений»', () => {
+    const current = [
+      cpRow(uid(301), 'Электромонтаж; Кровельные работы'), cpRow(uid(302), 'Электромонтаж, Электромонтаж'),
+      cpRow(uid(303), 'Электромонтаж, электромонтаж'), cpRow(uid(304), 'Электромонтаж,Кровельные работы'),
+    ]
+    const { plan } = roundTrip('counterparties', current)
+    assert.deepEqual(plan.rows.map((r) => r.status), ['same', 'same', 'same', 'same'])
+    assert.deepEqual(plan.unmatched, [])
+  })
+
+  it('текст длиннее предела ячейки Excel не обрезается и не роняет SheetJS: понятная ошибка с кодами записей', () => {
+    const long = { ...CURRENT_BY_KIND.kp_rates[0], note: 'я'.repeat(CELL_LIMIT + 1) }
+    const fits = { ...CURRENT_BY_KIND.kp_rates[1], id: uid(310), note: 'я'.repeat(CELL_LIMIT) }
+    const other = { ...CURRENT_BY_KIND.kp_rates[2], id: uid(311), item_name: 'ы'.repeat(CELL_LIMIT + 5) }
+    const table = exportTable('kp_rates', [long, fits, other], REFS)
+    assert.deepEqual(table.tooLong, [
+      { code: long.id, header: 'Примечание', length: CELL_LIMIT + 1 },
+      { code: other.id, header: 'Наименование', length: CELL_LIMIT + 5 },
+    ])
+    assert.equal(table.rows.length, 3)
+    assert.equal(table.rows[1][table.headers.indexOf('Примечание')].length, CELL_LIMIT)
+    let error
+    try {
+      buildExportBook(XLSX, 'kp_rates', [long, fits, other], REFS)
+    } catch (e) {
+      error = e
+    }
+    assert.ok(error instanceof RefExportError)
+    assert.equal(error.code, 'cell_too_long')
+    assert.equal(error.items.length, 2)
+    assert.match(error.message, /не больше 32 767 знаков/)
+    assert.ok(error.message.includes(long.id) && error.message.includes(other.id))
+    assert.ok(!error.message.includes(fits.id))
+    assert.match(error.message, /Сократите текст в портале/)
+    // без таких записей выгрузка собирается
+    assert.doesNotThrow(() => bookToBytes(XLSX, buildExportBook(XLSX, 'kp_rates', [fits], REFS)))
+  })
+
+  it('в сообщении об ошибке — не больше десяти записей, остальные числом', () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ ...CURRENT_BY_KIND.kp_rates[0], id: uid(400 + i), note: 'я'.repeat(CELL_LIMIT + 1) }))
+    const error = (() => { try { buildExportBook(XLSX, 'kp_rates', many, REFS) } catch (e) { return e } return null })()
+    assert.equal(error.items.length, 12)
+    assert.match(error.message, /и ещё 2\./)
   })
 })
 

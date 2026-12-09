@@ -9,6 +9,8 @@ import {
 } from './lib/ref-exchange-fixtures.mjs'
 import { parseRefGrid } from '../../src/utils/refExchange/parse.js'
 import { buildApplyPayload, fileRowOfServerError, planRefImport } from '../../src/utils/refExchange/plan.js'
+import { readCurrent } from '../../src/utils/refExchange/records.js'
+import { exportTable } from '../../src/utils/refExchange/workbook.js'
 import { schemaOf } from '../../src/utils/refExchange/schemas.js'
 
 const headersOf = (kind) => schemaOf(kind).columns.map((c) => c.header)
@@ -529,39 +531,46 @@ describe('План загрузки: контрагенты и объекты', 
 })
 
 describe('План загрузки: итог и p_rows', () => {
-  it('итог по статусам, похожие и исключённые; p_rows — по контракту, file — rows_total и excluded', () => {
+  const KP_SAME = { code: uid(101), item_type: 'Материал', item_name: 'Плитка керамическая', unit: 'м2', price: 1250.5, counterparty: 'ООО «Альфа-Снаб»', counterparty_inn: '5001000001', object: 'ЖК Берёзка 1', tender: '№ 9001', rate_date: '05.10.2026', doc: 'https://example.com/kp/1', note: 'С доставкой' }
+
+  it('итог по статусам, похожие и исключённые; p_rows — по контракту, file — rows_total, excluded и unchanged', () => {
+    const similar = { item_type: 'Материал', item_name: 'Плитка керамическая', unit: 'м2', price: 1250.5, counterparty: 'ООО «Альфа-Снаб»', rate_date: '05.10.2026' }
+    const update = { code: uid(102), item_type: 'Работа', item_name: 'Укладка плитки', unit: 'м2', price: 490, counterparty: 'ООО «Бета-Монтаж»', counterparty_inn: '5002000002', rate_date: '06.10.2026', note: 'Цена\nс работой' }
     const rows = [
-      kp({ ...KP_NEW, item_name: 'Новая 1' }),
-      kp({ item_type: 'Материал', item_name: 'Плитка керамическая', unit: 'м2', price: 1250.5, counterparty: 'ООО «Альфа-Снаб»', rate_date: '05.10.2026' }),
-      kp({ ...KP_NEW, item_name: '', price: 'x' }),
-      kp({ code: uid(101), item_type: 'Материал', item_name: 'Плитка керамическая', unit: 'м2', price: 1250.5, counterparty: 'ООО «Альфа-Снаб»', counterparty_inn: '5001000001', object: 'ЖК Берёзка 1', tender: '№ 9001', rate_date: '05.10.2026', doc: 'https://example.com/kp/1', note: 'С доставкой' }),
-      kp({ code: uid(102), item_type: 'Работа', item_name: 'Укладка плитки', unit: 'м2', price: 490, counterparty: 'ООО «Бета-Монтаж»', counterparty_inn: '5002000002', rate_date: '06.10.2026', note: 'Цена\nс работой' }),
+      kp({ ...KP_NEW, item_name: 'Новая 1' }), // 2
+      kp(similar), // 3: похожая на имеющуюся
+      kp({ ...KP_NEW, item_name: '', price: 'x' }), // 4: ошибка
+      kp({ ...KP_NEW, item_name: 'Со значением', object: 'Неведомый дом' }), // 5: несопоставленный объект
+      kp(KP_SAME), // 6: без изменений
+      kp(update), // 7: изменится
     ]
-    const p = plan('kp_rates', rows, { choices: { excluded: [5] } })
-    assert.deepEqual(p.rows.map((r) => r.status), ['new', 'new', 'error', 'excluded', 'update'])
-    assert.deepEqual(p.summary, { total: 5, new: 2, update: 1, same: 0, error: 1, similar: 1, excluded: 1 })
+    const p = plan('kp_rates', rows, { choices: { skipSimilar: [3], excluded: [4, 5] } })
+    assert.deepEqual(p.rows.map((r) => r.status), ['new', 'excluded', 'error', 'excluded', 'same', 'update'])
+    assert.deepEqual(p.summary, { total: 6, new: 1, update: 1, same: 1, error: 1, similar: 1, excluded: 2 })
     assert.equal(p.canApply, false)
+    assert.deepEqual(p.blockers, ['ошибок: 1'])
+
     // без ошибочной строки запись разрешена
-    const ok = plan('kp_rates', rows, { choices: { excluded: [4] }, fileName: 'цены.xlsx' })
+    const ok = plan('kp_rates', rows.filter((_, i) => i !== 2), { choices: { skipSimilar: [3], excluded: [4] }, fileName: 'цены.xlsx' })
     assert.equal(ok.canApply, true)
-    assert.deepEqual(ok.payload.file, { name: 'цены.xlsx', rows_total: 5, excluded: 1 })
-    assert.deepEqual(ok.payload.rows.map((r) => r.op), ['insert', 'insert', 'update'])
-    assert.deepEqual(ok.payload.rows[2], {
-      op: 'update', id: uid(102), values: { price: 490 }, expect: ok.rows[4].expect,
-    })
-    assert.deepEqual(ok.payload.rowNos, [2, 3, 6])
+    assert.deepEqual(ok.payload.file, { name: 'цены.xlsx', rows_total: 5, excluded: 2, unchanged: 1 })
+    assert.deepEqual(ok.payload.rows.map((r) => r.op), ['insert', 'update'])
+    assert.deepEqual(ok.payload.rows[1], { op: 'update', id: uid(102), values: { price: 490 }, expect: ok.rows[4].expect })
+    assert.deepEqual(ok.payload.rowNos, [2, 6])
     assert.deepEqual(ok.payload.rpcArgs, { p_kind: 'kp_rates', p_file: ok.payload.file, p_rows: ok.payload.rows })
     assert.deepEqual(Object.keys(ok.rows[4].expect), schemaOf('kp_rates').tracked)
   })
 
-  it('«без изменений» в p_rows не входят; при includeUnchanged — update с пустыми values', () => {
-    const rows = [kp({ code: uid(101), item_type: 'Материал', item_name: 'Плитка керамическая', unit: 'м2', price: 1250.5, counterparty: 'ООО «Альфа-Снаб»', counterparty_inn: '5001000001', object: 'ЖК Берёзка 1', tender: '№ 9001', rate_date: '05.10.2026', doc: 'https://example.com/kp/1', note: 'С доставкой' }), kp(KP_NEW)]
-    const p = plan('kp_rates', rows)
+  it('«без изменений» в p_rows не входят, а их число — в p_file.unchanged (дополнение контракта)', () => {
+    const p = plan('kp_rates', [kp(KP_SAME), kp(KP_NEW)])
     assert.equal(p.summary.same, 1)
     assert.equal(p.payload.rows.length, 1)
-    const withSame = buildApplyPayload(p, 'f.xlsx', { includeUnchanged: true })
-    assert.deepEqual(withSame.rows.map((r) => [r.op, Object.keys(r.values).length]), [['update', 0], ['insert', 10]])
-    assert.deepEqual(withSame.rowNos, [2, 3])
+    assert.equal(p.payload.rows[0].op, 'insert')
+    assert.deepEqual(p.payload.rowNos, [3])
+    assert.deepEqual(p.payload.file, { name: 'файл.xlsx', rows_total: 2, excluded: 0, unchanged: 1 })
+    assert.equal(p.payload.unchanged, 1)
+    // параметр, который включал такие строки в p_rows, убран
+    assert.deepEqual(buildApplyPayload(p, 'f.xlsx', { includeUnchanged: true }).rows, p.payload.rows)
   })
 
   it('«Записать» недоступна: есть ошибка, есть несопоставленное, нечего писать; payload тогда нет', () => {
@@ -573,8 +582,9 @@ describe('План загрузки: итог и p_rows', () => {
   })
 
   it('номер строки Excel по сообщению сервера «ref_exchange_row: <№ в p_rows>»', () => {
-    const p = plan('kp_rates', [kp({ ...KP_NEW, item_name: 'Первая' }), kp({ ...KP_NEW, item_name: '' }), kp({ ...KP_NEW, item_name: 'Третья' })], { choices: { excluded: [3] } })
+    const p = plan('kp_rates', [kp({ ...KP_NEW, item_name: 'Первая' }), kp({ ...KP_NEW, object: 'Неведомый дом' }), kp({ ...KP_NEW, item_name: 'Третья' })], { choices: { excluded: [3] } })
     assert.equal(p.canApply, true)
+    assert.deepEqual(p.payload.rowNos, [2, 4])
     assert.equal(fileRowOfServerError(p.payload, 'ref_exchange_row: 2: цена слишком большая'), 4)
     assert.equal(fileRowOfServerError(p.payload, 'ref_exchange_row: 9: что-то'), null)
     assert.equal(fileRowOfServerError(p.payload, 'другая ошибка'), null)
@@ -584,5 +594,257 @@ describe('План загрузки: итог и p_rows', () => {
     const p = plan('kp_rates', [kp({ ...KP_NEW, counterparty: 'Альфа' })], { refs: {} })
     assert.equal(p.unmatched.length, 1)
     assert.deepEqual(p.unmatched[0].candidates, [])
+  })
+})
+
+describe('План загрузки: ошибка не снимается флажком «не загружать» («всё или ничего»)', () => {
+  it('строка с ошибкой остаётся ошибкой и блокирует запись; исключить можно только строку с несопоставленным значением', () => {
+    const bad = kp({ ...KP_NEW, price: 'дорого' })
+    const p = plan('kp_rates', [bad], { choices: { excluded: [2] } })
+    assert.equal(p.rows[0].status, 'error')
+    assert.equal(p.rows[0].canExclude, false)
+    assert.equal(p.canApply, false)
+    assert.deepEqual(p.blockers, ['ошибок: 1'])
+    assert.equal(p.summary.excluded, 0)
+  })
+
+  it('строка и с ошибкой, и с несопоставленным значением: флажок не помогает; исключение значения целиком — тоже', () => {
+    const rows = [kp({ ...KP_NEW, price: 'дорого', object: 'Неведомый дом' }), kp({ ...KP_NEW, item_name: 'Хорошая', object: 'Неведомый дом' })]
+    const open = plan('kp_rates', rows)
+    assert.deepEqual(open.rows.map((r) => r.canExclude), [false, true])
+    const byFlag = plan('kp_rates', rows, { choices: { excluded: [2, 3] } })
+    assert.deepEqual(byFlag.rows.map((r) => r.status), ['error', 'excluded'])
+    assert.equal(byFlag.canApply, false)
+    const byValue = plan('kp_rates', rows, { choices: { mappings: { [open.unmatched[0].key]: { exclude: true } } } })
+    assert.deepEqual(byValue.rows.map((r) => r.status), ['error', 'excluded'])
+    assert.match(byValue.rows[0].reason, /не число: «дорого»/)
+    assert.equal(byValue.canApply, false)
+  })
+
+  it('«не загружать» у чистой строки без несопоставленных значений не действует; «не добавлять» — только у похожих', () => {
+    const p = plan('kp_rates', [kp(KP_NEW)], { choices: { excluded: [2], skipSimilar: [2] } })
+    assert.equal(p.rows[0].status, 'new')
+    assert.equal(p.rows[0].canExclude, false)
+    assert.equal(p.rows[0].canSkipSimilar, false)
+    const similar = plan('kp_rates', [kp({ item_type: 'Материал', item_name: 'Плитка керамическая', unit: 'м2', price: 1250.5, counterparty: 'ООО «Альфа-Снаб»', rate_date: '05.10.2026' })])
+    assert.equal(similar.rows[0].canSkipSimilar, true)
+  })
+
+  it('повтор строки СУ-10 внутри файла — ошибка, и флажок «не загружать» её не снимает', () => {
+    const sp = (obj) => rowOf('supply_rates', obj)
+    const rows = [sp({ item_name: 'Гвозди', unit: 'кг', price: 5, rate_date: '01.12.2026' }), sp({ item_name: 'Гвозди', unit: 'кг', price: 5, rate_date: '01.12.2026' })]
+    const p = plan('supply_rates', rows, { choices: { excluded: [3] } })
+    assert.deepEqual(p.rows.map((r) => r.status), ['new', 'error'])
+    assert.equal(p.canApply, false)
+  })
+})
+
+describe('План загрузки: виды работ — как их нормализует сервер', () => {
+  const wtRow = (id, work_type) => ({
+    id, name: `ООО «Тест ${id.slice(-3)}»`, inn: null, kpp: null, legal_address: null, actual_address: null, website: null, department: null,
+    work_type, status: 'active', vat_rate: null, vat_exempt: false, notes: null, deleted_at: null,
+  })
+  const LEGACY = [wtRow(uid(201), 'Электромонтаж; Кровельные работы'), wtRow(uid(202), 'Электромонтаж, Электромонтаж'), wtRow(uid(203), 'Электромонтаж, электромонтаж'), wtRow(uid(204), 'Электромонтаж,Кровельные работы')]
+  const fileRow = (id, work_type) => rowOf('counterparties', { code: id, name: `ООО «Тест ${id.slice(-3)}»`, work_type, status: 'Действующий' })
+
+  it('значения базы с «;», повторами и регистром после выгрузки не дают «изменится»', () => {
+    const p = plan('counterparties', LEGACY.map((r) => fileRow(r.id, r.work_type)), { current: LEGACY })
+    assert.deepEqual(p.rows.map((r) => r.status), ['same', 'same', 'same', 'same'])
+    assert.deepEqual(p.unmatched, [])
+  })
+
+  it('«;» вместо запятой, лишние пробелы и повтор в файле — тот же список, что в базе, — «без изменений»', () => {
+    const cur = [wtRow(uid(204), 'Электромонтаж,Кровельные работы'), wtRow(uid(205), 'Электромонтаж, Кровельные работы'), wtRow(uid(206), 'Электромонтаж,Электромонтаж')]
+    const p = plan('counterparties', [
+      fileRow(uid(204), 'Электромонтаж; Кровельные работы'),
+      fileRow(uid(205), ' Электромонтаж ,  Кровельные работы,Электромонтаж'),
+      fileRow(uid(206), 'Электромонтаж'),
+    ], { current: cur })
+    assert.deepEqual(p.rows.map((r) => r.status), ['same', 'same', 'same'])
+  })
+
+  it('регистр в файле приводится к названию справочника; настоящая правка списка — «изменится»', () => {
+    const cur = [wtRow(uid(207), 'Электромонтаж'), wtRow(uid(208), 'Электромонтаж')]
+    const p = plan('counterparties', [fileRow(uid(207), 'электромонтаж'), fileRow(uid(208), 'Электромонтаж; кровельные работы')], { current: cur })
+    assert.deepEqual(p.rows.map((r) => r.status), ['same', 'update'])
+    assert.deepEqual(p.rows[1].values, { work_type: 'Электромонтаж, Кровельные работы' })
+  })
+})
+
+describe('План загрузки: цены СУ-10 — ключ, который освобождает изменяемая строка, другим строкам не отдаётся', () => {
+  const sp = (obj) => rowOf('supply_rates', obj)
+  const A = {
+    source_name: 'СУ-10', object: 'ЖК Берёзка 1', item_name: 'Провод ПВС 2х1,5', unit: 'м', price: 95.5, tender: '№ 9001', rate_date: '05.10.2026',
+    contractor_label: 'Альфа', doc_number: '101', source_file: 'счета/101.pdf', invoice_url: 'https://example.com/i/101',
+  }
+  const BUSY = /ключ занят строкой 2 этого файла — загрузите изменения в два приёма/
+
+  it('вставка с прежним ключом строки A и правка цены A в том же файле — ошибка вставки', () => {
+    const p = plan('supply_rates', [sp({ code: 'a'.repeat(32), ...A, price: 99 }), sp({ ...A })])
+    assert.deepEqual(p.rows.map((r) => r.status), ['update', 'error'])
+    assert.match(p.rows[1].reason, BUSY)
+    assert.equal(p.canApply, false)
+  })
+
+  it('то же при другом порядке строк: вставка раньше правки', () => {
+    const p = plan('supply_rates', [sp({ ...A }), sp({ code: 'a'.repeat(32), ...A, price: 99 })])
+    assert.deepEqual(p.rows.map((r) => r.status), ['error', 'update'])
+    assert.match(p.rows[0].reason, /ключ занят строкой 3 этого файла/)
+  })
+
+  it('другая изменяемая строка не может занять ключ, который освободила строка A', () => {
+    const existing = [...SUPPLY_CURRENT, { ...SUPPLY_CURRENT[0], id: 'd'.repeat(32), price: 100 }]
+    const p = plan('supply_rates', [
+      sp({ code: 'a'.repeat(32), ...A, price: 99 }),
+      sp({ code: 'd'.repeat(32), ...A, price: 95.5 }),
+    ], { current: existing })
+    assert.deepEqual(p.rows.map((r) => r.status), ['update', 'error'])
+    assert.match(p.rows[1].reason, BUSY)
+  })
+
+  it('если ключ строки A не меняется, повтор этого ключа — прежняя ошибка «повтор строки», а не «два приёма»', () => {
+    const p = plan('supply_rates', [sp({ code: 'a'.repeat(32), ...A, doc_number: '102' }), sp({ ...A })])
+    assert.deepEqual(p.rows.map((r) => r.status), ['update', 'error'])
+    assert.match(p.rows[1].reason, /повтор строки 2 файла/)
+  })
+})
+
+describe('План загрузки: удалённые тендеры', () => {
+  const del = { ...KP_CURRENT[0], tender_id: TD.gone }
+
+  it('не распознаются по номеру и описанию и не предлагаются кандидатами', () => {
+    for (const tender of ['№ 9003', 'Снесённый тендер', '9003']) {
+      const p = plan('kp_rates', [kp({ ...KP_NEW, tender })])
+      assert.equal(p.unmatched.length, 1, tender)
+      assert.equal(p.unmatched[0].type, 'tender')
+      assert.ok(!p.unmatched[0].candidates.some((c) => c.id === TD.gone), tender)
+      assert.equal(p.canApply, false)
+    }
+  })
+
+  it('выбор удалённого тендера в окне не засчитывается; живого — засчитывается', () => {
+    const rows = [kp({ ...KP_NEW, tender: '№ 9003' })]
+    const key = plan('kp_rates', rows).unmatched[0].key
+    assert.equal(plan('kp_rates', rows, { choices: { mappings: { [key]: { id: TD.gone } } } }).canApply, false)
+    const ok = plan('kp_rates', rows, { choices: { mappings: { [key]: { id: TD.t1 } } } })
+    assert.equal(ok.canApply, true)
+    assert.equal(ok.rows[0].values.tender_id, TD.t1)
+  })
+
+  it('у существующей строки подпись удалённого тендера сохраняется: круг «выгрузка → загрузка» даёт «без изменений», окна нет', () => {
+    const { headers, rows } = exportTable('kp_rates', [del], REFS)
+    assert.equal(rows[0][headers.indexOf('Тендер')], '№ 9003')
+    const parsed = parseRefGrid('kp_rates', [headers, ...rows], { today: TODAY })
+    const p = planRefImport({ kind: 'kp_rates', parsed, current: [del], refs: REFS })
+    assert.deepEqual(p.rows.map((r) => r.status), ['same'])
+    assert.deepEqual(p.unmatched, [])
+    // цена поменялась, ячейка тендера нет — тендер сохраняется
+    const edited = rows.map((r) => [...r])
+    edited[0][headers.indexOf('Цена за ед. с НДС, ₽')] = 1
+    const p2 = planRefImport({ kind: 'kp_rates', parsed: parseRefGrid('kp_rates', [headers, ...edited], { today: TODAY }), current: [del], refs: REFS })
+    assert.deepEqual(p2.rows[0].values, { price: 1 })
+  })
+
+  it('число тендеров объекта для предупреждения о смене статуса считает и удалённые: триггер базы их тоже перепишет', () => {
+    const p = plan('objects', [rowOf('objects', { code: OB.romashka, name: 'Корпус Ромашка', address: 'г. Тестоград, ул. Цветочная, 2', status: 'Гарантийное обслуживание', planned_start_date: '15.01.2030', budget: 0 })])
+    assert.equal(p.warnings.find((w) => w.code === 'object_status').tenders, 1)
+  })
+})
+
+describe('План загрузки: цены СУ-10 — только загруженные из файла', () => {
+  const foreign = { ...SUPPLY_CURRENT[0], id: 'e'.repeat(32), source_type: 'supply_doc', price: 777 }
+  const tenderRow = { ...SUPPLY_CURRENT[0], id: 'f'.repeat(32), source_type: 'supply_tender', item_name: 'Цена из тендера' }
+  const own = SUPPLY_CURRENT.map((r) => ({ ...r, source_type: 'supply_import' }))
+  const mixed = [foreign, ...own, tenderRow]
+
+  it('код чужой строки представления — «запись с таким кодом не найдена»', () => {
+    const p = plan('supply_rates', [rowOf('supply_rates', { code: 'e'.repeat(32), item_name: 'Что угодно', price: 1, rate_date: '01.12.2026' })], { current: mixed })
+    assert.equal(p.rows[0].status, 'error')
+    assert.equal(p.rows[0].reason, 'запись с таким кодом не найдена')
+  })
+
+  it('чужие строки не занимают ключ индекса: такая же строка без кода — новая, а не «уже в реестре»', () => {
+    const f = foreign
+    const p = plan('supply_rates', [rowOf('supply_rates', {
+      source_name: f.source_name, object: 'ЖК Берёзка 1', item_name: f.item_name, unit: f.unit, price: 777, tender: '№ 9001', rate_date: '05.10.2026',
+    })], { current: mixed })
+    assert.equal(p.rows[0].status, 'new')
+    assert.equal(p.rows[0].similar, null)
+  })
+
+  it('круг «выгрузка → загрузка» на смеси строк: выгружены и обновляются только свои', () => {
+    const { rows } = exportTable('supply_rates', mixed, REFS)
+    assert.deepEqual(rows.map((r) => r[0]), own.map((r) => r.id))
+    const parsed = parseRefGrid('supply_rates', [schemaOf('supply_rates').columns.map((c) => c.header), ...rows], { today: TODAY })
+    const p = planRefImport({ kind: 'supply_rates', parsed, current: mixed, refs: REFS })
+    assert.deepEqual(p.rows.map((r) => r.status), ['same', 'same', 'same'])
+  })
+
+  it('строки без source_type (не из представления) считаются своими', () => {
+    assert.equal(readCurrent('supply_rates', SUPPLY_CURRENT[0]).code, 'a'.repeat(32))
+    assert.equal(readCurrent('supply_rates', foreign), null)
+    assert.equal(readCurrent('supply_rates', tenderRow), null)
+    assert.equal(readCurrent('supply_rates', { ...SUPPLY_CURRENT[0], source_type: 'supply_import' }).code, 'a'.repeat(32))
+  })
+})
+
+describe('План загрузки: дубли внутри файла у контрагентов и объектов', () => {
+  const cp = (obj) => rowOf('counterparties', obj)
+  const ob = (obj) => rowOf('objects', obj)
+
+  it('контрагенты с одним ИНН: у второй и дальше строк — «похожее уже есть в строке N файла»; «не добавлять» исключает только их', () => {
+    const rows = [
+      cp({ name: 'ООО «Новая-1»', inn: '7700000011' }),
+      cp({ name: 'ООО «Новая-1 дубль»', inn: '7700000011' }),
+      cp({ name: 'ООО «Новая-1 ещё дубль»', inn: '7700000011' }),
+    ]
+    const p = plan('counterparties', rows)
+    assert.deepEqual(p.rows.map((r) => r.status), ['new', 'new', 'new'])
+    assert.equal(p.rows[0].similar, null)
+    assert.deepEqual(p.rows[1].similar.matches.map((m) => m.label), ['в строке 2 файла'])
+    assert.deepEqual(p.rows[2].similar.matches.map((m) => m.label), ['в строке 2 файла'])
+    assert.match(p.rows[1].reason, /Похожее уже есть: в строке 2 файла/)
+    assert.equal(p.summary.similar, 2)
+    assert.equal(p.canApply, true)
+    const skipped = plan('counterparties', rows, { choices: { skipSimilar: [3, 4] } })
+    assert.deepEqual(skipped.rows.map((r) => r.status), ['new', 'excluded', 'excluded'])
+    assert.equal(skipped.summary.excluded, 2)
+    // пропущенная строка не становится «первой» для следующей
+    const onlySecond = plan('counterparties', rows, { choices: { skipSimilar: [3] } })
+    assert.deepEqual(onlySecond.rows.map((r) => r.status), ['new', 'excluded', 'new'])
+  })
+
+  it('без ИНН — по нормализованному названию; ИНН и название — разные ключи; изменяемая строка с тем же ИНН — тоже «первая»', () => {
+    const p = plan('counterparties', [
+      cp({ name: 'ООО «Фиалка»' }),
+      cp({ name: 'ооо  фиалка' }),
+      cp({ name: 'ООО «Фиалка»', inn: '7700000012' }),
+      cp({ code: CP.beta, name: 'ООО «Бета-Монтаж»', inn: '7700000013', work_type: 'Электромонтаж', status: 'Чёрный список' }),
+      cp({ name: 'ООО «Новая-4»', inn: '7700000013' }),
+    ])
+    assert.deepEqual(p.rows.map((r) => !!r.similar), [false, true, false, false, true])
+    assert.deepEqual(p.rows[1].similar.matches.map((m) => m.label), ['в строке 2 файла'])
+    assert.deepEqual(p.rows[4].similar.matches.map((m) => m.label), ['в строке 5 файла'])
+  })
+
+  it('и в базе, и в файле: в «похожих» оба источника', () => {
+    const p = plan('counterparties', [cp({ name: 'Х', inn: '7700000014' }), cp({ name: 'ООО «Альфа-Снаб»', inn: '5001000001' }), cp({ name: 'Альфа ещё раз', inn: '5001000001' })])
+    assert.equal(p.rows[1].similar.matches.length, 1)
+    assert.deepEqual(p.rows[2].similar.matches.map((m) => m.label), [p.rows[2].similar.matches[0].label, 'в строке 3 файла'])
+    assert.equal(p.rows[2].similar.matches[0].code, CP.alfa)
+  })
+
+  it('объекты: то же нормализованное название в файле', () => {
+    const rows = [ob({ name: 'ЖК Тополь', address: 'А' }), ob({ name: 'жк   ТОПОЛЬ!', address: 'Б' }), ob({ name: 'ЖК Ясень', address: 'В' })]
+    const p = plan('objects', rows)
+    assert.deepEqual(p.rows.map((r) => !!r.similar), [false, true, false])
+    assert.deepEqual(p.rows[1].similar.matches.map((m) => m.label), ['в строке 2 файла'])
+    const skipped = plan('objects', rows, { choices: { skipSimilar: [3] } })
+    assert.deepEqual(skipped.rows.map((r) => r.status), ['new', 'excluded', 'new'])
+  })
+
+  it('цены КП правило файла не затрагивает', () => {
+    const p = plan('kp_rates', [kp(KP_NEW), kp(KP_NEW)])
+    assert.deepEqual(p.rows.map((r) => r.similar), [null, null])
   })
 })

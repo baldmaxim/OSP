@@ -3,6 +3,7 @@
 // Библиотеку xlsx передаёт вызывающий (как в utils/supplyRegistryImport): модуль не тянет её сам.
 // Ссылки выгрузка пишет так, как их узнаёт plan.js: тендер — «№ <номер>» (нет номера — описание), подрядчик — название и
 // отдельный столбец ИНН, цена КП с файлом — «(файл в портале)».
+import { groupInt } from './normalize.js'
 import { readCurrent } from './records.js'
 import { buildRefIndex, cellValue } from './refs.js'
 import { ROW_STATUS_LABEL } from './plan.js'
@@ -42,22 +43,41 @@ export function rulesSheet(XLSX, kind) {
 // Строки листа данных выгрузки: [заголовки, строки]. current — строки справочника как прочитаны из базы; refs — справочники
 // ссылок (подрядчики с ИНН, объекты, тендеры): по ним пишутся подписи. Удалённые контрагенты не выгружаются (их по коду
 // обновить нельзя).
+// tooLong — ячейки длиннее предела Excel (32 767 знаков): [{ code, header, length }]; buildExportBook с ними не собирается.
 export function exportTable(kind, current, refs) {
   const schema = schemaOf(kind)
   const idx = buildRefIndex(refs)
   const rows = []
+  const tooLong = []
   for (const raw of current || []) {
     const cur = readCurrent(kind, raw)
-    if (!cur.code || cur.deleted) continue
-    rows.push(schema.columns.map((col) => emptyToNull(col.key === 'code' ? cur.code : cellValue(kind, col, cur.db, idx, cur.hints))))
+    if (!cur || !cur.code || cur.deleted) continue
+    rows.push(schema.columns.map((col) => {
+      const v = emptyToNull(col.key === 'code' ? cur.code : cellValue(kind, col, cur.db, idx, cur.hints))
+      if (typeof v === 'string' && v.length > CELL_LIMIT) tooLong.push({ code: cur.code, header: col.header, length: v.length })
+      return v
+    }))
   }
-  return { headers: schema.columns.map((c) => c.header), rows }
+  return { headers: schema.columns.map((c) => c.header), rows, tooLong }
+}
+
+// Предел знаков в ячейке Excel. Длиннее не обрезаем: выгрузка не собирается, а ошибка называет записи.
+export const CELL_LIMIT = 32767
+export class RefExportError extends Error {
+  constructor(items) {
+    const shown = items.slice(0, 10).map((i) => `${i.code} («${i.header}», ${groupInt(i.length)} знаков)`).join('; ')
+    super(`Выгрузка невозможна: в ячейке Excel не больше ${groupInt(CELL_LIMIT)} знаков, а у записей длиннее — ${shown}${items.length > 10 ? ` и ещё ${items.length - 10}` : ''}. Сократите текст в портале и повторите.`)
+    this.name = 'RefExportError'
+    this.code = 'cell_too_long'
+    this.items = items
+  }
 }
 
 // Книга-выгрузка: лист данных и лист «Правила».
 export function buildExportBook(XLSX, kind, current, refs) {
   const schema = schemaOf(kind)
-  const { headers, rows } = exportTable(kind, current, refs)
+  const { headers, rows, tooLong } = exportTable(kind, current, refs)
+  if (tooLong.length) throw new RefExportError(tooLong)
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(wb, sheetOf(XLSX, headers, rows, schema.columns.map(widthOf)), schema.sheetName)
   XLSX.utils.book_append_sheet(wb, rulesSheet(XLSX, kind), RULES_SHEET)

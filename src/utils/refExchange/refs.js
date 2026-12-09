@@ -23,7 +23,8 @@ export const workTypeKey = (s) => lowRu(normText(s))
 
 // Справочники ссылок → индексы (строятся один раз на загрузку файла).
 // refs: { counterparties: [{ id, name, inn, deleted_at }], objects: [{ id, name }], tenders: [{ id, public_tender_number,
-// work_description, object_id, tender_type }], workTypes: [{ id, name }] }.
+// work_description, object_id, tender_type, deleted_at }], workTypes: [{ id, name }] }. Удалённые подрядчики и тендеры
+// остаются для подписей выгрузки и неизменённых ячеек, но не распознаются и не предлагаются в окне.
 export function buildRefIndex(refs = {}) {
   const counterparties = refs.counterparties || []
   const objects = refs.objects || []
@@ -48,6 +49,7 @@ export function buildRefIndex(refs = {}) {
   const objByKey = new Map()
   for (const o of objects) push(objByKey, searchKey(o.name), o)
   const tenderById = new Map(tenders.map((t) => [t.id, t]))
+  const activeTenders = tenders.filter((t) => !t.deleted_at)
   const wtByKey = new Map()
   const wtById = new Map()
   for (const wt of workTypes) {
@@ -57,7 +59,7 @@ export function buildRefIndex(refs = {}) {
   const tendersByObject = new Map()
   for (const t of tenders) if (t.object_id) tendersByObject.set(t.object_id, (tendersByObject.get(t.object_id) || 0) + 1)
   return {
-    counterparties, objects, tenders, workTypes,
+    counterparties, objects, tenders, activeTenders, workTypes,
     cpById, cpByInn, cpByFull, cpByCore, cpKeys, objById, objByKey, objectIndex: objectIndex(objects), tenderById, wtByKey, wtById,
     tendersByObject,
   }
@@ -187,19 +189,19 @@ const TENDER_NUMBER_RE = /^(?:тендер\s*)?№?\s*(\d{1,7})$/
 export function recognizeTender(idx, text, objectId = null) {
   const t = normText(text)
   if (!t) return { status: 'empty', item: null, candidates: [] }
-  const found = resolveTender(t, idx.tenders, objectId)
+  const found = resolveTender(t, idx.activeTenders, objectId)
   const label = (x) => normText(`${tenderText(x)}${x.public_tender_number && x.work_description ? ` · ${x.work_description}` : ''}`)
   if (found) return { status: 'found', item: found, candidates: [{ id: found.id, label: label(found) }] }
   const num = TENDER_NUMBER_RE.exec(lowRu(t))
   let near = []
   if (num) {
-    near = idx.tenders.filter((x) => Number(x.public_tender_number) === Number(num[1]))
+    near = idx.activeTenders.filter((x) => Number(x.public_tender_number) === Number(num[1]))
   } else {
     const key = normName(t)
     if (key) {
-      near = idx.tenders.filter((x) => x.work_description && normName(x.work_description) === key)
+      near = idx.activeTenders.filter((x) => x.work_description && normName(x.work_description) === key)
       if (!near.length && key.length >= 5) {
-        near = idx.tenders.filter((x) => {
+        near = idx.activeTenders.filter((x) => {
           const k = normName(x.work_description || '')
           return k && (k.includes(key) || key.includes(k)) && k.length >= 5
         })

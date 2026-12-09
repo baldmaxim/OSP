@@ -290,6 +290,28 @@ describe('Обмен справочников: книга', () => {
     assert.equal(v.counterparty_inn, '0278123456')
   })
 
+  it('объединённые ячейки ниже строки заголовков — отказ с понятной ошибкой и диапазонами', () => {
+    const ws = XLSX.utils.aoa_to_sheet([KP, kpRow({ name: 'Первая' }), kpRow({ name: 'Вторая' }), kpRow({ name: 'Третья' })])
+    ws['!merges'] = [{ s: { r: 2, c: 2 }, e: { r: 3, c: 2 } }, { s: { r: 1, c: 10 }, e: { r: 1, c: 11 } }]
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, 'Цены КП подрядчиков')
+    const res = parseRefWorkbook(XLSX, new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), 'x.xlsx', 'kp_rates', { today: TODAY })
+    assert.equal(res.ok, false)
+    assert.equal(res.error.code, 'merged')
+    assert.match(res.error.message, /В книге есть объединённые ячейки — разъедините их/)
+    assert.match(res.error.message, /Диапазоны: C3:C4, K2:L2\./)
+    assert.equal(res.count, 2)
+    assert.equal(parseFailureText(res), res.error.message)
+  })
+
+  it('объединение только в строке заголовков и книга без объединений читаются', () => {
+    const ws = XLSX.utils.aoa_to_sheet([KP, kpRow()])
+    ws['!merges'] = [{ s: { r: 0, c: 11 }, e: { r: 0, c: 11 } }]
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, 'Цены КП подрядчиков')
+    assert.equal(parseRefWorkbook(XLSX, new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), 'x.xlsx', 'kp_rates', { today: TODAY }).ok, true)
+  })
+
   it('файл не книга — отказ с понятным текстом; пустая книга — нет шапки', () => {
     const garbage = parseRefWorkbook(XLSX, new Uint8Array([1, 2, 3, 4, 5]), 'мусор.xlsx', 'kp_rates')
     assert.equal(garbage.ok, false)

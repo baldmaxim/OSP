@@ -62,10 +62,15 @@ export const codeOf = (kind, raw) => {
   return v == null || v === '' ? null : String(v).toLowerCase()
 }
 
-// Строка справочника из базы → { code, db (нормализованные столбцы), deleted, hints, raw }.
-// hints — подписи, которые читают вместе со строкой (название объекта и описание тендера у цен СУ-10): запасной вариант,
-// если объекта или тендера нет в справочниках ссылок.
+// Строка принадлежит обмену. Представление supply_rates_registry отдаёт и цены тендеров, и цены из документов; обмен правит
+// только загруженные из файла (source_type = 'supply_import'). Поля нет — строка не из представления, берём её.
+export const isExchangeRow = (kind, raw) => kind !== 'supply_rates' || raw?.source_type === undefined || raw.source_type === 'supply_import'
+
+// Строка справочника из базы → { code, db (нормализованные столбцы), deleted, hints, raw }; null — строка не принадлежит обмену
+// (цены СУ-10 не из загрузки). hints — подписи, которые читают вместе со строкой (название объекта и описание тендера у цен
+// СУ-10): запасной вариант, если объекта или тендера нет в справочниках ссылок.
 export function readCurrent(kind, raw) {
+  if (!isExchangeRow(kind, raw)) return null
   const schema = schemaOf(kind)
   const db = {}
   for (const col of schema.tracked) db[col] = normalizeDb(schema.dbTypes[col], raw?.[col])
