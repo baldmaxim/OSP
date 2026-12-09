@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import {
   DEFAULT_ESTIMATE, buildRows, buildWorkPositions, composeRow, countRows, exactPrice, exportSheets, filterRows, grandTotal, indexNotes,
-  indexRates, keyOfRow, matchImport, mergeFreshRates, noteIsEmpty, orphanRates, planCommit, posKey, samePrice, splitTotal, targetView, vorSummaries, workKey,
+  indexRates, keyOfRow, matchImport, mergeFreshNotes, mergeFreshRates, noteIsEmpty, orphanRates, planCommit, posKey, samePrice, splitTotal, targetView, vorSummaries, workKey,
 } from '../../src/utils/workPricingModel.js'
 import {
   cleanNumericValue, detectStartRow, isTotalsRowName, loadPriceColumnMap, parsePriceRows, priceColumnDefaults, readPriceWorkbook, sheetRows,
@@ -426,23 +426,56 @@ describe('Загрузка цен из Excel по ВОР: сопоставлен
   })
 })
 
-describe('Перечитывание цен при возврате на подвкладку', () => {
-  const rate = (id, doc, name, price, extra = {}) => ({ id, estimate_name: doc, work_name: name, unit: 'м', work_key: workKey(name, 'м').split('|')[0], unit_key: 'м', price_input: 'unit', input_value: price, work_price: price, ...extra })
+describe('Перечитывание цен и заметок при возврате на подвкладку', () => {
+  const rate = (id, doc, name, price, extra = {}) => ({ id, estimate_name: doc, work_name: name, unit: 'м', work_key: workKey(name, 'м').split('|')[0], unit_key: 'м', price_input: 'unit', input_value: price, work_price: price, row_version: 1, ...extra })
+  const note = (id, name, comment, extra = {}) => ({ id, work_name: name, unit: 'м', work_key: workKey(name, 'м').split('|')[0], unit_key: 'м', comment, url: null, s3_document_id: null, row_version: 1, ...extra })
+  const k = (doc, name) => posKey(doc, workKey(name, 'м'))
 
-  it('свежие строки поверх своих: чужая правка видна, новая появляется, удалённая коллегой пропадает', () => {
+  it('свежие строки поверх своих: чужая правка видна, новая появляется, удалённая коллегой (не моя) пропадает', () => {
     const mine = [rate('1', 'ОВ', 'Работа А', 100), rate('2', 'ОВ', 'Работа Б', 200), rate('3', 'ВК', 'Работа А', 300)]
-    const fresh = [rate('1', 'ОВ', 'Работа А', 150), rate('3', 'ВК', 'Работа А', 300), rate('4', 'ОВ', 'Работа В', 50)]
+    const fresh = [rate('1', 'ОВ', 'Работа А', 150, { row_version: 2 }), rate('3', 'ВК', 'Работа А', 300), rate('4', 'ОВ', 'Работа В', 50)]
     const out = mergeFreshRates(mine, fresh)
     assert.deepEqual(out.map((r) => [r.id, r.input_value]), [['1', 150], ['3', 300], ['4', 50]])
   })
 
-  it('цена, которая записывается сейчас, остаётся своей: ответ записи новее перечитанного; новая своя строка не теряется', () => {
-    const k = (doc, name) => posKey(doc, workKey(name, 'м'))
-    const mine = [rate('1', 'ОВ', 'Работа А', 120, { row_version: 2 }), rate('9', 'ВК', 'Работа Г', 10, { row_version: 1 })]
+  it('гонка: снимок старше моей записи — побеждает запись (ключ писали после начала чтения), по версии и по ключу записи', () => {
+    const mine = [rate('1', 'ОВ', 'Работа А', 120, { row_version: 2 })]
     const fresh = [rate('1', 'ОВ', 'Работа А', 100, { row_version: 1 })]
-    const out = mergeFreshRates(mine, fresh, new Set([k('ОВ', 'Работа А'), k('ВК', 'Работа Г')]))
-    assert.deepEqual(out.map((r) => [r.id, r.input_value]), [['1', 120], ['9', 10]])
-    assert.deepEqual(mergeFreshRates(mine, [], new Set()), [], 'на сервере ничего нет — и здесь ничего')
+    assert.equal(mergeFreshRates(mine, fresh)[0].input_value, 120, 'версия своей больше — своя, даже без отметки записи')
+    // Версия в снимке такая же (запись пришла ответом того же состояния): по отметке записи остаётся своя.
+    assert.equal(mergeFreshRates([rate('1', 'ОВ', 'Работа А', 120, { row_version: 1 })], fresh, { written: new Set([k('ОВ', 'Работа А')]) })[0].input_value, 120)
+    assert.equal(mergeFreshRates([rate('1', 'ОВ', 'Работа А', 120, { row_version: 1 })], fresh)[0].input_value, 100, 'без отметки и без большей версии — снимок')
+  })
+
+  it('гонка: строка, созданная после начала чтения и которой нет в снимке, остаётся; строка, удалённая мной после начала, не возвращается', () => {
+    const created = rate('9', 'ВК', 'Работа Г', 10)
+    const mine = [created]
+    const fresh = [rate('5', 'ОВ', 'Работа Д', 5)]
+    const out = mergeFreshRates(mine, fresh, { written: new Set([k('ВК', 'Работа Г')]) })
+    assert.deepEqual(out.map((r) => r.id).sort(), ['5', '9'])
+    // Я удалил цену после начала чтения, а в снимке она ещё есть.
+    const stale = [rate('7', 'ОВ', 'Работа Е', 70)]
+    assert.deepEqual(mergeFreshRates([], stale, { written: new Set([k('ОВ', 'Работа Е')]) }), [], 'удалённая мной не возвращается')
+    assert.deepEqual(mergeFreshRates([], stale).map((r) => r.id), ['7'], 'чужая — появляется')
+  })
+
+  it('строку удалил коллега до старта и она не моя — уходит; записываемая сейчас остаётся своей', () => {
+    const mine = [rate('1', 'ОВ', 'Работа А', 100), rate('2', 'ВК', 'Работа Б', 20, { row_version: 3 })]
+    assert.deepEqual(mergeFreshRates(mine, []).map((r) => r.id), [], 'на сервере ничего нет — и здесь ничего')
+    const out = mergeFreshRates(mine, [rate('2', 'ВК', 'Работа Б', 99, { row_version: 1 })], { keep: new Set([k('ВК', 'Работа Б')]) })
+    assert.deepEqual(out.map((r) => [r.id, r.input_value]), [['2', 20]], 'в записи — своя; не записываемая (1) пропала')
     assert.deepEqual(mergeFreshRates(null, null), [])
+  })
+
+  it('заметки: по ключу позиции с тем же правилом — запись новее снимка остаётся, созданная после старта не пропадает, чужая правка видна', () => {
+    const mine = [note('a', 'Работа А', 'мой текст', { row_version: 2 }), note('b', 'Работа Б', 'новая', {}), note('c', 'Работа В', 'старая')]
+    const fresh = [note('a', 'Работа А', 'старый снимок', { row_version: 1 }), note('c', 'Работа В', 'правка коллеги', { row_version: 2 }), note('d', 'Работа Г', 'чужая')]
+    const wroteB = new Set([workKey('Работа Б', 'м')])
+    const out = mergeFreshNotes(mine, fresh, { written: wroteB })
+    assert.deepEqual(out.map((n) => [n.id, n.comment]).sort(), [['a', 'мой текст'], ['b', 'новая'], ['c', 'правка коллеги'], ['d', 'чужая']])
+    // Заметку удалил я после начала чтения (в снимке она есть) — не возвращается; удалил коллега — уходит.
+    assert.deepEqual(mergeFreshNotes([], [note('x', 'Работа Х', 'т')], { written: new Set([workKey('Работа Х', 'м')]) }), [])
+    assert.deepEqual(mergeFreshNotes([note('y', 'Работа Я', 'т')], []), [])
+    assert.deepEqual(mergeFreshNotes(null, null), [])
   })
 })

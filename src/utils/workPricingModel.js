@@ -104,19 +104,44 @@ export function indexRates(rates) {
   return index
 }
 
-// Свежие строки цен с сервера (перечитывание при возврате на подвкладку) поверх тех, что уже на странице. Цена, которая сейчас
-// записывается или стоит в очереди (keep — её ключи «ВОР∣ключ»), остаётся своей: ответ записи новее перечитанного. Строки, которых на
-// сервере больше нет, пропадают (их удалил коллега), новые — появляются. Незаписанный ввод (черновики) хранится отдельно и не трогается.
-export function mergeFreshRates(prev, fresh, keep = new Set()) {
+// Свежие строки цен с сервера (перечитывание при возврате на подвкладку) поверх тех, что уже на странице. Снимок с сервера мог быть
+// снят до записи, которая закончилась, пока он шёл, — своя запись новее. Поэтому своя строка остаётся, если:
+//   • её ключ писали после начала чтения (written — ключи «ВОР∣ключ»; ответ записи, в том числе удаление, новее снимка);
+//   • она записывается сейчас (keep — ключи в записи и в очереди);
+//   • у неё тот же id и версия больше, чем в снимке.
+// Строка, созданная после начала чтения и которой нет в снимке, не выбрасывается; удалённая мной после начала — не возвращается. Строки,
+// которых нет на сервере и которые я не писал (их удалил коллега), пропадают; новые чужие — появляются. Незаписанный ввод (черновики)
+// хранится отдельно и не трогается.
+export function mergeFreshRates(prev, fresh, { keep = new Set(), written = new Set() } = {}) {
   const own = new Map((prev || []).map((r) => [posKey(r.estimate_name, keyOfRow(r)), r]))
   const out = []
   const seen = new Set()
   for (const r of fresh || []) {
     const k = posKey(r.estimate_name, keyOfRow(r))
     seen.add(k)
-    out.push(keep.has(k) && own.has(k) ? own.get(k) : r)
+    const mine = own.get(k)
+    if (written.has(k)) { if (mine) out.push(mine); continue }
+    if (mine && (keep.has(k) || (mine.id === r.id && Number(mine.row_version) > Number(r.row_version)))) out.push(mine)
+    else out.push(r)
   }
-  for (const k of keep) if (!seen.has(k) && own.has(k)) out.push(own.get(k))
+  for (const [k, mine] of own) if (!seen.has(k) && (written.has(k) || keep.has(k))) out.push(mine)
+  return out
+}
+
+// То же для комментариев и документов позиций (ключ — позиция, tender_work_position_notes): своя запись новее снимка — остаётся своя.
+// written — ключи позиций, записанные (в том числе удалённые) после начала чтения.
+export function mergeFreshNotes(prev, fresh, { written = new Set() } = {}) {
+  const own = new Map((prev || []).map((n) => [keyOfRow(n), n]))
+  const out = []
+  const seen = new Set()
+  for (const n of fresh || []) {
+    const k = keyOfRow(n)
+    seen.add(k)
+    const mine = own.get(k)
+    if (written.has(k)) { if (mine) out.push(mine); continue }
+    out.push(mine && mine.id === n.id && Number(mine.row_version) > Number(n.row_version) ? mine : n)
+  }
+  for (const [k, mine] of own) if (!seen.has(k) && written.has(k)) out.push(mine)
   return out
 }
 

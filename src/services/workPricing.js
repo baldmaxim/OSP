@@ -106,27 +106,23 @@ const keyParts = (key) => {
 // Строка цены по id или по позиции — что сейчас в базе (null — удалена).
 export const currentWorkRate = (where) => currentRow('tender_work_rates', WORK_RATE_COLUMNS, where)
 
-// Журнал изменений цен, новые сверху. Есть строки цен позиции (rateIds) — по ним (у собранной работы — всех её ВОР). Строк нет
-// (цену удалили, строку удалил коллега) — по тендеру и ВОРам с отбором по ключу позиции на клиенте: в журнале нет столбцов ключа,
-// есть наименование и единица (matches(строка журнала) → ключ позиции совпал). Страницами по 500 строк, не больше 10: хватает записей
-// этой позиции, а журнал всего тендера не читается целиком.
-export async function loadWorkRateHistory(tenderId, { rateIds = [], estimateNames = [], matches = null, limit = 30 } = {}) {
-  if (rateIds.length) {
-    let q = db.from('tender_work_rate_log').select(WORK_LOG_COLUMNS).eq('tender_id', tenderId)
-    q = rateIds.length === 1 ? q.eq('rate_id', rateIds[0]) : q.in('rate_id', rateIds)
-    const { data, error } = await q.order('id', { ascending: false }).limit(limit)
-    if (error) fail(error)
-    return data || []
-  }
+// Журнал изменений цен позиции, новые сверху. Читается по тендеру и ВОРам позиции (estimateNames), отбор по ключу — на клиенте
+// (matches(строка журнала) → ключ позиции совпал): в журнале нет столбцов ключа, есть наименование и единица. Так видны и записи
+// удалённых и созданных заново строк цены, и записи ВОР собранной строки, где цены сейчас нет. Листание — по ключу id (.lt('id', последний)),
+// а не по смещению: новые записи между страницами не дублируют строки. Страницы по 500, не больше 10: журнал всего тендера целиком не читается.
+export async function loadWorkRateHistory(tenderId, { estimateNames = [], matches = null, limit = 30 } = {}) {
   const out = []
   const page = 500
-  for (let from = 0; from < page * 10 && out.length < limit; from += page) {
+  let last = null
+  for (let n = 0; n < 10 && out.length < limit; n += 1) {
     let q = db.from('tender_work_rate_log').select(WORK_LOG_COLUMNS).eq('tender_id', tenderId)
     if (estimateNames.length) q = estimateNames.length === 1 ? q.eq('estimate_name', estimateNames[0]) : q.in('estimate_name', estimateNames)
-    const { data, error } = await q.order('id', { ascending: false }).range(from, from + page - 1)
+    if (last != null) q = q.lt('id', last)
+    const { data, error } = await q.order('id', { ascending: false }).limit(page)
     if (error) fail(error)
     for (const r of data || []) { if (!matches || matches(r)) out.push(r) }
     if (!data || data.length < page) break
+    last = data[data.length - 1].id
   }
   return out.slice(0, limit)
 }
@@ -196,14 +192,15 @@ export async function clearWorkRate(rate) {
 
 const clean = (v) => String(v ?? '').trim() || null
 
-// Итоговая строка заметки: за основу — base (то, что в базе или что человек видел), поверх — только изменённые поля patch
-// (комментарий — из ячейки, адрес и файл — из окна документа). merge — на основе свежей строки из базы: комментарий склеивается с
-// текстом коллеги (mergeNote), если человек менял комментарий.
-function applyPatch(base, patch, { seen, merge }) {
+// Итоговая строка заметки: за основу — base (то, что в базе или что страница знает о ней), поверх — только изменённые поля patch
+// (комментарий — из ячейки, адрес и файл — из окна документа). Комментарий склеивается с текстом в base (mergeNote), когда известно, что
+// человек видел, начиная писать (seen): текст коллеги, который страница успела перечитать, пока ячейка была в фокусе, не затирается и
+// без конфликта версий. Совпал с seen или с моим — мой текст как есть.
+function applyPatch(base, patch, { seen }) {
   const out = { comment: clean(base?.comment), url: clean(base?.url), s3_document_id: base?.s3_document_id || null }
   if ('comment' in patch) {
     const mine = clean(patch.comment)
-    out.comment = merge && seen != null ? (clean(mergeNote(seen, mine || '', out.comment || '')) ?? null) : mine
+    out.comment = seen != null ? (clean(mergeNote(seen, mine || '', out.comment || '')) ?? null) : mine
   }
   if ('url' in patch) out.url = clean(patch.url)
   if ('s3_document_id' in patch) out.s3_document_id = patch.s3_document_id || null
@@ -250,27 +247,21 @@ export async function saveWorkNote({ note, tenderId, position, patch, seen = nul
   }
   let base = note
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const done = await write(base, applyPatch(base, patch, { seen, merge: attempt > 0 }))
+    const done = await write(base, applyPatch(base, patch, { seen }))
     if (done) return done
     base = await currentRow('tender_work_position_notes', WORK_NOTE_COLUMNS, { tender_id: tenderId, ...keyParts(position.key) })
   }
   fail({ code: '40001', hint: 'row_version', message: 'Строку изменили — обновите данные' })
 }
 
-// Строки заметок без комментария, адреса и файла — после удаления файла (ON DELETE SET NULL) они пусты. Убираются с проверкой версии
-// (кто-то успел дописать — строка остаётся). Ответ — актуальные заметки тендера (null — таблицы нет).
+// Строки заметок без комментария, адреса и файла — после удаления файла (ON DELETE SET NULL) они пусты. Одним DELETE по тендеру с
+// условием «всё пусто»: строку, которую успели дописать, условие не пропустит (проверка — в самом запросе, а не по прочитанной версии).
+// Ответ — актуальные заметки тендера (null — таблицы нет).
 export async function dropEmptyNotes(tenderId) {
-  const list = await loadWorkNotes(tenderId)
-  if (!list) return null
-  const keep = []
-  for (const n of list) {
-    if (!noteEmpty(n)) { keep.push(n); continue }
-    const { data, error } = await db.from('tender_work_position_notes').delete()
-      .eq('id', n.id).eq('row_version', n.row_version).select('id')
-    if (error) fail(error)
-    if (!data?.length) keep.push(n)
-  }
-  return keep
+  const { error } = await db.from('tender_work_position_notes').delete()
+    .eq('tender_id', tenderId).is('comment', null).is('url', null).is('s3_document_id', null)
+  if (error) fail(error)
+  return loadWorkNotes(tenderId)
 }
 
 // ── Документ позиции: файлы категории work_doc ──────────────────────────────────────────────────────
