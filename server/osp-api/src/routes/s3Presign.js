@@ -81,7 +81,8 @@ export const FOLDER_BY_OWNER = {
 // Где искать владельца файла (uuid-сущность). 'tender' — и сам тендер, и документ вкладки «Документы»
 // тендера (tender_docs: TenderDocumentsTab, TenderFinalDocBlock). 'general' — ПСДЦ, заявка на ВОР, шаблон
 // раздела (section_templates: «Понятийное соглашение» тендеров, «Шаблон Было-Стало» заявок на ДС) или расценка
-// реестра КП, добавленная вручную (kp_manual_rates, 20261122: документ, откуда взята расценка).
+// реестра КП, добавленная вручную (kp_manual_rates, 20261122: документ, откуда взята расценка) или загрузка «Обмена справочников»
+// (ref_exchange_imports, 20270316: загруженная книга xlsx, категория ref_exchange обязательна — REQUIRED_CATEGORY).
 // 'customer' из функции Supabase нигде не используется — не поддерживается.
 export const OWNER_TABLES = {
   tender: ['tenders', 'tender_docs'],
@@ -91,7 +92,7 @@ export const OWNER_TABLES = {
   dc_request: ['dc_requests'],
   dp_request: ['dp_requests'],
   doc_check_request: ['doc_check_requests'],
-  general: ['psdc', 'vor_requests', 'section_templates', 'kp_manual_rates'],
+  general: ['psdc', 'vor_requests', 'section_templates', 'kp_manual_rates', 'ref_exchange_imports'],
   general_document: ['general_documents'],
   task: ['tasks'],
 }
@@ -105,6 +106,7 @@ export const OWNER_TABLES = {
 //   • ПСДЦ — правка договоров (как у psdc_create); заявка на ВОР — правка тендеров или ВОР;
 //   • шаблон раздела — только администратор (osp_can('admin', …) = is_admin()): файл скачивают все разделы;
 //   • документ ручной расценки реестра КП — правка «Реестра расценок» (как сама строка);
+//   • книга загрузки «Обмена справочников» — только администратор (на загрузку, изменение и скачивание);
 //   • задача — тому, кому она видна (RLS задач), без права раздела.
 const TENDER_PAGES = [['tenders', 'view'], ['tenders_materials', 'view'], ['vors', 'view']]
 export const WRITE_RULES = {
@@ -127,6 +129,8 @@ export const WRITE_RULES = {
   section_templates: [['admin', 'edit']],
   // Документ расценки, добавленной в реестр вручную (20261122): как сама строка — право правки «Реестра расценок».
   kp_manual_rates: [['rates_registry', 'edit']],
+  // Книга загрузки «Обмена справочников» (20270316): только администратор.
+  ref_exchange_imports: [['admin', 'edit']],
 }
 // Изменение и удаление существующего файла (delete, rename, describe) — правка раздела, а не просмотр. По таблице владельца и
 // категории; чего нет здесь — как WRITE_RULES (там уже правка). Файлы тендера: ВОР и РД — ещё и правка «ВОРов и РД»
@@ -139,6 +143,7 @@ export const CHANGE_RULES = {
   tender_docs: { default: TENDER_CHANGE },
   contracts: { default: [['contracts', 'edit']] },
   vor_requests: { default: [['tenders', 'edit'], ['vors', 'edit']] },
+  ref_exchange_imports: { default: [['admin', 'edit']] },
 }
 // Скачивание: право чтения раздела владельца (вторым замком к правилу базы по строкам s3_documents, 20270120). Пустой
 // список — достаточно видеть владельца (задача, заявки: их строки режут свои правила; объект — справочник).
@@ -157,6 +162,13 @@ export const READ_RULES = {
   vor_requests: [['tenders', 'view'], ['vors', 'view']],
   section_templates: [],
   kp_manual_rates: [['rates_registry', 'view']],
+  ref_exchange_imports: [['admin', 'view']],
+}
+// Категория, обязательная для файлов владельца (таблица владельца → doc_category): книга обмена справочников хранится с категорией
+// ref_exchange — по ней правило чтения s3_documents в базе (20270316) открывает файл только администратору; без категории (её
+// присылает браузер, и сервер её не подставляет) общий файл ушёл бы в «видно всем сотрудникам». Иначе — 400 на загрузке и подтверждении.
+export const REQUIRED_CATEGORY = {
+  ref_exchange_imports: 'ref_exchange',
 }
 // Предел размера (решение 11.11.2026): РД, ВОР и тендерный пакет — больше (PDF чертежей), остальное — общий.
 export const LARGE_CATEGORIES = new Set(['vor', 'vor_statement', 'rd', 'tender_package', 'vor_request_rd', 'vor_request_vor'])
@@ -489,6 +501,8 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
     const uploadDenied = async (file, category) => {
       const table = await ownerTable(file.owner_type, file.owner_id)
       if (!table) return [404, { error: 'Владелец файла не найден' }]
+      const need = REQUIRED_CATEGORY[table]
+      if (need && category !== need) return [400, { error: `Для файла этого владельца нужна категория ${need}` }]
       if (!await allowed(rulesFor(table, category))) return [403, { error: NO_RIGHT }]
       return null
     }

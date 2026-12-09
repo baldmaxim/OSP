@@ -958,6 +958,11 @@
       "authenticated": [
         "select"
       ]
+    },
+    "ref_exchange_imports": {
+      "authenticated": [
+        "select"
+      ]
     }
   },
   "rpc": {
@@ -1352,6 +1357,15 @@
       "authenticated"
     ],
     "object_gsr_import": [
+      "authenticated"
+    ],
+    "ref_exchange_apply": [
+      "authenticated"
+    ],
+    "ref_exchange_revert": [
+      "authenticated"
+    ],
+    "ref_exchange_attach_file": [
       "authenticated"
     ]
   }
