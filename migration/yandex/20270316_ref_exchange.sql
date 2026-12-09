@@ -35,8 +35,10 @@
 --    страховкой по имени ограничения; ссылку регистрации подрядчика без ключа база из функции не видит — известное ограничение.
 --  • Данные портала не меняются. Повтор безопасен. Нужны 20270120 (охват, закрытая схема), 20270224 и 20270227 (реестр СУ-10).
 --    Проверка — 20270316_ref_exchange.check.sql, откат — migration/rollback/20270316_ref_exchange_rollback.sql.
---  • Предел времени вызова — 30 с (pre_request роли authenticated), функции его не продлевают; см. п. 4.
 --    Версия PostgreSQL — 16 и новее (pg_input_is_valid); у Яндекса 17.
+--  • Предел времени. Через шлюз вызов идёт под ролью authenticated, и osp_private.pre_request() до вызова ставит statement_timeout = 30 с;
+--    у записи и отмены обмена (пути /rpc/ref_exchange_apply и /rpc/ref_exchange_revert) он 120 с — только они (п. 8, решение владельца
+--    09.12.2026). SET statement_timeout в определении функции таймер вызова не продлевает, поэтому предел поднимает pre_request.
 
 -- ── 1. Журнал загрузок ───────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.ref_exchange_imports (
@@ -474,9 +476,9 @@ $$;
 
 -- ── 4. Запись ────────────────────────────────────────────────────────────────────────────────────────
 -- Предел времени. Через шлюз вызов идёт под ролью authenticated, и osp_private.pre_request() (load-single-owner.sql) отдельной
--- командой до вызова ставит statement_timeout = 30 с. Таймер вызова взводится в начале команды и по нему уже не меняется:
--- SET statement_timeout в определении функции его не продлевает (проверено), поэтому его у функций нет. Запись и отмена
--- обязаны укладываться в 30 с с запасом — замер 25 000 строк по каждому виду: tests/db/ref-exchange-db.test.mjs.
+-- командой до вызова ставит statement_timeout. Таймер вызова взводится в начале команды и по нему уже не меняется: SET
+-- statement_timeout в определении функции его не продлевает (проверено), поэтому его у функций нет, а предел для записи и отмены
+-- поднимает сама pre_request (п. 8). Замер 25 000 строк по каждому виду: tests/db/ref-exchange-db.test.mjs.
 CREATE OR REPLACE FUNCTION public.ref_exchange_apply(p_kind text, p_file jsonb, p_rows jsonb) RETURNS jsonb
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = public, pg_temp
@@ -995,3 +997,50 @@ BEGIN
                  regexp_replace(v_qual, v_anchor, $r$WHEN 'ref_exchange'::text THEN ( SELECT public.is_admin() AS is_admin) \1$r$));
 END
 $ref_s3$;
+
+-- ── 8. Предел времени записи и отмены — 120 с ────────────────────────────────────────────────────────
+-- Решение владельца 09.12.2026: «поднять до 120 с только для функций обмена». Запись и отмена 25 000 строк контрагентов не
+-- укладываются в 30 с роли authenticated (замер: tests/db/ref-exchange-db.test.mjs), цены СУ-10 и объекты — на грани.
+-- osp_private.pre_request() — начало каждого запроса PostgREST (db-pre-request, load-single-owner.sql): прежнее тело без изменений
+-- по смыслу (UTC, application_name osp-postgrest, проверка роли и идентификатора, 3 с анониму, 30 с вошедшему, 120 с служебным),
+-- кроме одного: вошедшему на путях /rpc/ref_exchange_apply и /rpc/ref_exchange_revert — 120 с. Путь берётся из request.path, который
+-- PostgREST v16.7 ставит перед pre-request (проверено на образе из deploy/docker/postgrest.image: «/rpc/<функция>», без параметров
+-- запроса); на любом другом пути (в том числе записанном иначе: со слэшем на конце, другим регистром) остаётся 30 с. Предел шлюза
+-- osp-api — 125 с, так что отказ базы приходит раньше. Выбор предела по роли и пути вынесен в чистую osp_private.rx_timeout():
+-- проверка миграции вызывает её, не трогая настройки своей транзакции. Прежнее тело pre_request сохранено в
+-- osp_private.policy_backup_20270316 (table_name 'osp_private.pre_request()'), откат возвращает его до удаления помощника.
+CREATE OR REPLACE FUNCTION osp_private.rx_timeout(p_role text, p_path text) RETURNS text
+  LANGUAGE sql IMMUTABLE
+  SET search_path = pg_catalog, pg_temp
+AS $$
+SELECT CASE p_role
+  WHEN 'anon' THEN '3s'
+  WHEN 'authenticated' THEN CASE WHEN p_path IN ('/rpc/ref_exchange_apply', '/rpc/ref_exchange_revert') THEN '120s' ELSE '30s' END
+  ELSE '120s' END
+$$;
+
+DO $ref_pre$
+BEGIN
+  IF to_regprocedure('osp_private.pre_request()') IS NULL THEN
+    RAISE EXCEPTION 'osp_private.pre_request() нет: база загружена не инструментами переноса (load-single-owner.sql)';
+  END IF;
+  -- Копия только при первом применении: повтор прежнее тело не перезаписывает.
+  INSERT INTO osp_private.policy_backup_20270316 (table_name, policy_name, qual)
+  SELECT 'osp_private.pre_request()', 'function', pg_get_functiondef(to_regprocedure('osp_private.pre_request()'))
+  ON CONFLICT (table_name, policy_name) DO NOTHING;
+END
+$ref_pre$;
+
+CREATE OR REPLACE FUNCTION osp_private.pre_request() RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  v_role text := coalesce(auth.role(), '');
+BEGIN
+  PERFORM set_config('TimeZone', 'UTC', true), set_config('application_name', 'osp-postgrest', true);
+  IF v_role NOT IN ('anon', 'authenticated', 'service_role') THEN
+    RAISE EXCEPTION 'запрос не от шлюза: в токене нет роли пользователя' USING ERRCODE = '42501';
+  END IF;
+  IF v_role = 'authenticated' AND auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'запрос не от шлюза: у вошедшего нет идентификатора' USING ERRCODE = '42501';
+  END IF;
+  PERFORM set_config('statement_timeout', osp_private.rx_timeout(v_role, current_setting('request.path', true)), true);
+END $$;

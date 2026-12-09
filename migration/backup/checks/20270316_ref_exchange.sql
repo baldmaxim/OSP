@@ -29,5 +29,12 @@ checks(n, ok, what) as (
   select 4, exists (select 1 from s3 where qual like '%WHEN ''ref_exchange''::text THEN%is_admin%')
             and exists (select 1 from s3 where qual like '%WHEN ''kp_manual_rate''::text THEN%' and qual like '%osp_contract_in_scope%'),
          'обмен справочников: файл книги читает только администратор, прежние ветки правила файлов на месте'
+  union all
+  select 5, to_regprocedure('osp_private.rx_timeout(text, text)') is not null
+            and coalesce((select p.prosrc like '%osp_private.rx_timeout(v_role, current_setting(''request.path'', true))%'
+                          from pg_proc p where p.oid = to_regprocedure('osp_private.pre_request()')), false)
+            and coalesce((select p.prosrc like '%/rpc/ref_exchange_apply%' and p.prosrc like '%/rpc/ref_exchange_revert%' and p.prosrc like '%120s%'
+                          from pg_proc p where p.oid = to_regprocedure('osp_private.rx_timeout(text, text)')), false),
+         'обмен справочников: предел времени 120 с для записи и отмены задаёт pre_request (через osp_private.rx_timeout)'
 )
 select case when ok is true then 'OK' else 'FAIL' end || ' ' || what from checks order by n;

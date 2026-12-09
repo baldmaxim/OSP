@@ -20,8 +20,10 @@
 //   • файл книги: привязка, категория, чтение только администратору; регрессии правила s3_documents;
 //   • круг «выгрузка → загрузка» на ненормализованных данных — «без изменений», без событий истории;
 //   • код записи приводится к каноническому виду, ключ операции (operation_id) делает повтор вызова безопасным;
-//   • замер: 25 000 строк по каждому виду (цены КП, цены СУ-10, контрагенты, объекты) под ролью authenticated с pre_request (предел
-//     вызова 30 с, порог теста 20 с) и размер тела.
+//   • предел времени: pre_request из миграции — 120 с вошедшему только на путях записи и отмены обмена, 30 с на любом другом пути,
+//     3 с анониму, 120 с служебным; прежнее тело возвращает откат;
+//   • замер: 25 000 строк по каждому виду (цены КП, цены СУ-10, контрагенты, объекты) под ролью authenticated, с request.path и
+//     pre_request из миграции (предел 120 с, порог теста 60 с) и размер тела.
 // Нужны Docker и psql. Люди, организации, объекты, номера и цены вымышлены.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -85,7 +87,11 @@ describe('Обмен справочников: файлы миграции, пр
     const chunks = text.split(/^(?=CREATE OR REPLACE FUNCTION )/m).filter((c) => c.startsWith('CREATE OR REPLACE FUNCTION '))
     const defs = chunks.map((c) => [c, /^CREATE OR REPLACE FUNCTION ((?:public|osp_private)\.\w+)\(/.exec(c)?.[1]])
     assert.equal(defs.filter(([, fn]) => fn?.startsWith('public.')).length, 3)
-    for (const [body, fn] of defs) {
+    // Начало запроса шлюза (osp_private.pre_request) — прежнее тело без SET и отметки пропуска: правит только выбор предела времени.
+    const pre = defs.find(([, fn]) => fn === 'osp_private.pre_request')
+    assert.ok(pre, 'pre_request в миграции')
+    assert.doesNotMatch(pre[0].slice(0, pre[0].indexOf('$$')), /SECURITY DEFINER|SET /)
+    for (const [body, fn] of defs.filter(([, f]) => f !== 'osp_private.pre_request')) {
       const definer = /\bSECURITY DEFINER\b/.test(body)
       assert.equal(/SET application_name = 'osp:internal'/.test(body), definer, `${fn}: отметка пропуска у SECURITY DEFINER и только у него`)
       assert.equal(definer, fn.startsWith('public.'), `${fn}: служебные — в public, помощники — в закрытой схеме`)
@@ -141,6 +147,8 @@ describe('Обмен справочников: миграция на слепк�
   let checkBefore = ''
   let backupBefore = ''
   let policyBefore = ''
+  let preBefore = ''
+  let preMd5 = ''
   let checkAfter = ''
   let backupAfter = ''
   const env = () => ({ ...process.env, PGPASSWORD: '', PGSSLMODE: 'disable' })
@@ -327,7 +335,7 @@ describe('Обмен справочников: миграция на слепк�
     psqlAt(db.port, null, { file: path.join(tmp, 'scope-3.sql') })
     psqlAt(db.port, null, { file: path.join(tmp, 'scope-4.sql') })
     psqlAt(db.port, null, { file: file('migration', 'yandex', '20270121_audit_trail.sql') })
-    // Начало каждого запроса шлюза (load-single-owner.sql): роль authenticated получает statement_timeout = 30 с отдельной командой.
+    // Начало каждого запроса шлюза (load-single-owner.sql): прежнее тело pre_request; миграция заменит его своим (предел записи и отмены).
     const single = read(file('migration', 'target', 'sql', 'load-single-owner.sql'))
     const preStart = single.indexOf('CREATE FUNCTION osp_private.pre_request()')
     psqlAt(db.port, single.slice(preStart, single.indexOf('END $$;', preStart) + 'END $$;'.length))
@@ -354,6 +362,8 @@ describe('Обмен справочников: миграция на слепк�
     for (const m of ['20270224_supply_registry_import', '20270227_supply_registry_rate_details', '20270306_supply_registry_doc_lines', '20270313_object_gpr']) {
       psqlAt(db.port, null, { file: file('migration', 'yandex', `${m}.sql`) })
     }
+    preBefore = psqlAt(db.port, `select pg_get_functiondef('osp_private.pre_request()'::regprocedure)`)
+    preMd5 = psqlAt(db.port, `select md5(pg_get_functiondef('osp_private.pre_request()'::regprocedure))`)
     policyBefore = psqlAt(db.port, `select pg_get_expr(polqual, polrelid) from pg_policy where polrelid = 'public.s3_documents'::regclass and polname = 'portal_employee_all'`)
     backupBefore = psqlAt(db.port, null, { file: BACKUP_CHECK })
     checkBefore = psqlAt(db.port, null, { file: CHECK })
@@ -398,16 +408,16 @@ describe('Обмен справочников: миграция на слепк�
       assert.ok(out.split('\n').every((l) => /^(OK|FAIL) /.test(l)), out)
     }
     assert.doesNotMatch(backupAfter, /^FAIL/m, backupAfter)
-    assert.equal(backupAfter.split('\n').filter((l) => l.startsWith('OK ')).length, 4, backupAfter)
+    assert.equal(backupAfter.split('\n').filter((l) => l.startsWith('OK ')).length, 5, backupAfter)
     assert.doesNotMatch(checkAfter, /^FAIL/m, checkAfter)
-    assert.equal(checkAfter.split('\n').filter((l) => l.startsWith('OK ')).length, 16, checkAfter)
+    assert.equal(checkAfter.split('\n').filter((l) => l.startsWith('OK ')).length, 18, checkAfter)
     const policyAfter = sql(`select pg_get_expr(polqual, polrelid) from pg_policy where polrelid = 'public.s3_documents'::regclass and polname = 'portal_employee_all'`)
     psqlAt(db.port, null, { file: MIGRATION })
     assert.doesNotMatch(psqlAt(db.port, null, { file: BACKUP_CHECK }), /^FAIL/m)
     handOver()
     assert.equal(sql(`select pg_get_expr(polqual, polrelid) from pg_policy where polrelid = 'public.s3_documents'::regclass and polname = 'portal_employee_all'`), policyAfter, 'правило при повторе не меняется')
     // Прежний текст правила сохранён один раз и равен тексту до миграции (повтор копию не перезаписывает).
-    assert.equal(sql(`select count(*) from osp_private.policy_backup_20270316`), '1')
+    assert.equal(sql(`select count(*) from osp_private.policy_backup_20270316`), '2', 'копии: правило файлов и тело pre_request — по одной')
     assert.equal(sql(`select qual from osp_private.policy_backup_20270316 where table_name = 's3_documents' and policy_name = 'portal_employee_all'`), policyBefore)
   })
 
@@ -454,7 +464,7 @@ describe('Обмен справочников: миграция на слепк�
     // Исходный текст из копии: блок собирает ту же ветку заново (откат правила и повторное применение).
     const rebuilt = must(`BEGIN;\n${restore(original)}\nDELETE FROM osp_private.policy_backup_20270316;\n${block}\nselect pg_get_expr(polqual, polrelid) from pg_policy where polrelid = 'public.s3_documents'::regclass and polname = 'portal_employee_all';\nROLLBACK;`).join('\n')
     assert.equal(flat(rebuilt), flat(current))
-    assert.equal(sql(`select count(*) from osp_private.policy_backup_20270316`), '1', 'откат транзакции — копия на месте')
+    assert.equal(sql(`select count(*) from osp_private.policy_backup_20270316`), '2', 'откат транзакции — копии на месте')
   })
 
   it('права: не администратор, подрядчик, заблокированный, неодобренный, без строки ролей, без входа — 42501; администратор и суперадминистратор проходят', () => {
@@ -1515,6 +1525,51 @@ describe('Обмен справочников: миграция на слепк�
     })
   })
 
+  // ── Предел времени ──────────────────────────────────────────────────────────────────────────────
+  describe('предел времени вызова (osp_private.pre_request из миграции)', () => {
+    // Как PostgREST: claims и путь запроса — настройками транзакции, затем pre_request отдельной командой; смотрим, что она поставила.
+    const limit = (claimObj, path) => must(`BEGIN;
+      SET LOCAL "request.jwt.claims" = '${JSON.stringify(claimObj)}';
+      ${path === undefined ? '' : `SET LOCAL "request.path" = '${path}';`}
+      select osp_private.pre_request();
+      select current_setting('statement_timeout') || '|' || current_setting('application_name') || '|' || current_setting('TimeZone');
+      ROLLBACK;`).at(-1)
+    it('вошедший: 120 с — только на путях записи и отмены обмена; на другом пути, без пути, на похожих путях — 30 с; прежняя проверка роли и идентификатора на месте', () => {
+      const me = { sub: P.admin, role: 'authenticated' }
+      for (const path of ['/rpc/ref_exchange_apply', '/rpc/ref_exchange_revert']) assert.equal(limit(me, path), '2min|osp-postgrest|UTC', path)
+      for (const path of ['/rpc/ref_exchange_attach_file', '/rpc/tenders', '/tenders', '/rpc/ref_exchange_apply/', '/rpc/REF_EXCHANGE_APPLY', '/rpc/ref_exchange_apply2', '/', '']) {
+        assert.equal(limit(me, path), '30s|osp-postgrest|UTC', `путь «${path}»`)
+      }
+      assert.equal(limit(me, undefined), '30s|osp-postgrest|UTC', 'путь не передан')
+      // Анониму — 3 с на любом пути (в том числе записи и отмены), служебным — 120 с.
+      for (const path of ['/rpc/ref_exchange_apply', '/rpc/tenders', undefined]) {
+        assert.equal(limit({ role: 'anon' }, path), '3s|osp-postgrest|UTC', `anon ${path}`)
+        assert.equal(limit({ role: 'service_role' }, path), '2min|osp-postgrest|UTC', `service_role ${path}`)
+      }
+      // Роль не из списка и вошедший без идентификатора — отказ, как раньше.
+      assert.equal(errOf(run(txn('osp-api', { role: 'osp_runtime', sub: P.admin }, 'select osp_private.pre_request()'))).code, '42501')
+      assert.match(errOf(run(txn('osp-api', { role: 'authenticated' }, 'select osp_private.pre_request()'))).message, /у вошедшего нет идентификатора/)
+    })
+
+    it('выбор предела — чистая функция rx_timeout; тело pre_request — прежнее плюс вызов её; прежнее тело сохранено для отката', () => {
+      assert.equal(sql(`select string_agg(osp_private.rx_timeout(r, p), ' ' order by r, p) from (values ('anon', '/rpc/ref_exchange_apply'), ('authenticated', '/rpc/ref_exchange_apply'),
+        ('authenticated', '/rpc/x'), ('authenticated', NULL), ('service_role', '/rpc/x')) v(r, p)`), '3s 120s 30s 30s 120s')
+      const now = sql(`select pg_get_functiondef('osp_private.pre_request()'::regprocedure)`)
+      const flat = (text) => text.replace(/\s+/g, ' ')
+      // Прежнее тело: тот же набор команд, кроме выбора предела (прежде — CASE по роли, теперь — rx_timeout по роли и пути).
+      for (const part of ["set_config('TimeZone', 'UTC', true)", "set_config('application_name', 'osp-postgrest', true)", "v_role NOT IN ('anon', 'authenticated', 'service_role')",
+        "'запрос не от шлюза: в токене нет роли пользователя'", "v_role = 'authenticated' AND auth.uid() IS NULL", "'запрос не от шлюза: у вошедшего нет идентификатора'"]) {
+        assert.ok(flat(preBefore).includes(part) && flat(now).includes(part), part)
+      }
+      assert.ok(flat(preBefore).includes("WHEN 'anon' THEN '3s' WHEN 'authenticated' THEN '30s' ELSE '120s'"))
+      assert.ok(flat(now).includes("osp_private.rx_timeout(v_role, current_setting('request.path', true))"))
+      assert.equal(sql(`select md5(qual) from osp_private.policy_backup_20270316 where table_name = 'osp_private.pre_request()' and policy_name = 'function'`), preMd5, 'копия — тело до миграции, повтор миграции её не перезаписал')
+      // Проверка прав 9: pre_request на месте, закрытая схема «всем» недоступна.
+      const rights = must(`BEGIN;\n${read(file('migration', 'target', 'sql', 'rights-check-body.sql'))}\nROLLBACK;`).filter((l) => /^(OK|FAIL) /.test(l))
+      assert.ok(rights.includes('OK закрытая схема: проверка начала запроса на месте, «всем» схема недоступна'), rights.join('\n'))
+    })
+  })
+
   // ── Аварийный откат ────────────────────────────────────────────────────────────────────────────
   // Откат выполняется владельцем без прав суперпользователя (на проде — единственная учётка с FORCE RLS): без отметки служебной операции
   // копия правила и строки файлов ему не видны. Объекты передаются владельцу внутри самой транзакции, которая в конце отменяется.
@@ -1529,6 +1584,7 @@ describe('Обмен справочников: миграция на слепк�
       ALTER TABLE public.ref_exchange_imports OWNER TO rx_owner;
       ALTER TABLE osp_private.ref_exchange_rows OWNER TO rx_owner;
       ALTER TABLE osp_private.policy_backup_20270316 OWNER TO rx_owner;
+      ALTER FUNCTION osp_private.pre_request() OWNER TO rx_owner;
       DO $o$ DECLARE f record; BEGIN
         FOR f IN SELECT p.oid::regprocedure AS sig FROM pg_proc p WHERE p.pronamespace = 'osp_private'::regnamespace AND p.proname LIKE 'rx\\_%' LOOP
           EXECUTE format('ALTER FUNCTION %s OWNER TO rx_owner', f.sig);
@@ -1537,6 +1593,8 @@ describe('Обмен справочников: миграция на слепк�
       SET LOCAL ROLE rx_owner;`
     const rollback = (withMark = true) => read(ROLLBACK).replace(/^BEGIN;$/m, '').replace(/^COMMIT;$/m, '')
       .replace(withMark ? /(?!)/ : /^SET LOCAL application_name = 'osp:internal';$/m, '')
+    // Тело pre_request равно прежнему (загрузка инструментами переноса): сравнение по md5 определения.
+    const preIsOld = () => `select 'pre_request: ' || (md5(pg_get_functiondef('osp_private.pre_request()'::regprocedure)) = '${preMd5}')::text`
     const same = `(select pg_get_expr(polqual, polrelid) from pg_policy where polrelid = 'public.s3_documents'::regclass and polname = 'portal_employee_all')
         = (select qual from osp_private.policy_backup_20270316 where table_name = 's3_documents' and policy_name = 'portal_employee_all')`
 
@@ -1546,37 +1604,46 @@ describe('Обмен справочников: миграция на слепк�
 
     it('файлы книг в базе есть — правило файлов остаётся (не открываем их всем), функции и правило журнала убраны, данные на месте', () => {
       assert.ok(count('public.s3_documents', `doc_category = 'ref_exchange' and owner_type = 'general'`) > 0, 'файлы книг от прежних сценариев')
-      const out = must(`BEGIN;\n${asOwner}\n${rollback()}\n${state};\nROLLBACK;`)
+      const out = must(`BEGIN;\n${asOwner}\n${rollback()}\n${preIsOld()};\n${state};\nROLLBACK;`)
       assert.equal(out.at(-1), '0|0|0|true|true|true')
-      assert.equal(sql(state), '15|1|1|true|true|true', 'после отмены транзакции всё на месте: 3 + 12 функций')
+      assert.ok(out.includes('pre_request: true'), 'прежнее тело pre_request возвращено (предел времени вошедшему — 30 с на любом пути)')
+      assert.equal(sql(preIsOld()), 'pre_request: false', 'после отмены транзакции — новое тело')
+      assert.equal(sql(state), '16|1|1|true|true|true', 'после отмены транзакции всё на месте: 3 + 13 функций')
     })
 
-    it('файлов книг нет — правило возвращено к тексту до миграции; без отметки служебной операции владелец его вернуть не может; повторное применение собирает ветку заново', () => {
-      // Без отметки (строка убрана): под FORCE RLS копия правила не видна — правило молча остаётся с веткой. Так отметка и проверяется.
-      const noMark = must(`BEGIN;\nDELETE FROM public.s3_documents WHERE doc_category = 'ref_exchange';\n${asOwner}\n${rollback(false)}\nSET LOCAL application_name = 'osp:internal';\nselect 'без отметки: ' || (${state});\nROLLBACK;`)
-      assert.equal(noMark.at(-1), 'без отметки: 0|0|0|true|true|true', 'правило не возвращено (копия не видна)')
+    it('файлов книг нет — правило возвращено к тексту до миграции; без отметки служебной операции откат останавливается; повторное применение собирает ветку заново', () => {
+      // Без отметки (строка убрана): под FORCE RLS копия тела pre_request не видна — откат останавливается, а не ломает запросы шлюза
+      // (иначе pre_request осталась бы без помощника, который удаляется следом).
+      const noMark = errOf(run(`BEGIN;\nDELETE FROM public.s3_documents WHERE doc_category = 'ref_exchange';\n${asOwner}\n${rollback(false)}\nROLLBACK;`))
+      assert.equal(noMark.code, 'P0001')
+      assert.match(noMark.message, /нет копии прежнего тела osp_private\.pre_request\(\)/)
+      assert.equal(sql(`select pg_get_functiondef('osp_private.pre_request()'::regprocedure) like '%rx_timeout%'`), 't', 'остановленный откат ничего не изменил')
       const out = must(`BEGIN;
         DELETE FROM public.s3_documents WHERE doc_category = 'ref_exchange';
         ${asOwner}
         ${rollback()}
         select 'после отката: ' || (${state});
         select 'правило как до миграции: ' || (${same})::text;
+        ${preIsOld()};
         ${rollback()}
         ${read(MIGRATION)}
         select 'после повторного применения: ' || (${state});
+        ${preIsOld()};
         ROLLBACK;`)
-      assert.deepEqual(out.filter((l) => /^(после|правило)/.test(l)), [
-        'после отката: 0|0|0|true|true|false', 'правило как до миграции: true', 'после повторного применения: 15|1|1|true|true|true'])
-      assert.equal(sql(state), '15|1|1|true|true|true')
+      assert.deepEqual(out.filter((l) => /^(после|правило|pre_request)/.test(l)), [
+        'после отката: 0|0|0|true|true|false', 'правило как до миграции: true', 'pre_request: true',
+        'после повторного применения: 16|1|1|true|true|true', 'pre_request: false'])
+      assert.equal(sql(state), '16|1|1|true|true|true')
     })
   })
 
   // ── Замер предела ───────────────────────────────────────────────────────────────────────────────
-  // Как шлюз: вызов идёт под ролью authenticated, и ОТДЕЛЬНОЙ командой до него osp_private.pre_request() ставит statement_timeout = 30 с
-  // (load-single-owner.sql); SET statement_timeout в определении функции этот таймер не продлевает. Поэтому замер — под ролью
-  // вошедшего, с pre_request отдельной командой, порог теста — 20 с (запас к 30 с), тело — меньше 50 МБ. У контрагентов и объектов на
-  // каждой строке отрабатывают триггеры аудита (osp_data_audit, audit_log_stamp), у СУ-10 — триггеры названий и уникальный индекс.
-  describe('замер: 25 000 строк по каждому виду (роль authenticated, предел вызова 30 с)', { timeout: 3600000 }, () => {
+  // Как шлюз: вызов идёт под ролью authenticated, и ОТДЕЛЬНОЙ командой до него osp_private.pre_request() (миграция, п. 8) ставит
+  // statement_timeout: 120 с на путях записи и отмены обмена (request.path, как у PostgREST), 30 с на других; SET statement_timeout в
+  // определении функции таймер вызова не продлевает. Замер — под ролью вошедшего, порог теста — 60 с (половина предела), тело — меньше
+  // 50 МБ. У контрагентов и объектов на каждой строке отрабатывают триггеры аудита (osp_data_audit, audit_log_stamp), у СУ-10 —
+  // триггеры названий и уникальный индекс.
+  describe('замер: 25 000 строк по каждому виду (роль authenticated, pre_request из миграции: предел записи и отмены 120 с)', { timeout: 3600000 }, () => {
     const results = []
     const FILE = (n = 25000) => `{"name": "замер.xlsx", "rows_total": ${n}, "excluded": 0}`
     const prepare = (rowsSql) => {
@@ -1586,10 +1653,12 @@ describe('Обмен справочников: миграция на слепк�
         select octet_length(payload::text) from public.rx_measure;`)
       return Number(out.at(-1))
     }
-    // Вызов под пределом шлюза. Оборван по таймеру (57014) — отмечаем и повторяем с большим пределом, чтобы узнать настоящее время.
-    const script = (statement, extend) => `BEGIN;
+    // Вызов под пределом шлюза. Путь запроса, как у PostgREST, — в request.path (его читает pre_request из миграции). Оборван по таймеру
+    // (57014) — отмечаем и повторяем с большим пределом, чтобы узнать настоящее время.
+    const script = (path, statement, extend) => `BEGIN;
 SET LOCAL ROLE rx_probe;
 SET LOCAL "request.jwt.claims" = '${JSON.stringify(claims(P.admin))}';
+SET LOCAL "request.path" = '${path}';
 select osp_private.pre_request();
 select current_setting('statement_timeout');
 ${extend ? "SET LOCAL statement_timeout = '900s';" : ''}
@@ -1597,34 +1666,35 @@ select clock_timestamp() as t0 \\gset
 ${statement.trim().replace(/;?$/, ';')}
 select round(extract(epoch from clock_timestamp() - :'t0'::timestamptz)::numeric, 2);
 COMMIT;`
-    const timed = (statement) => {
-      let r = run(script(statement, false))
+    const timed = (fn, statement) => {
+      const path = `/rpc/${fn}`
+      let r = run(script(path, statement, false))
       let cancelled = false
       if (!r.ok && /canceling statement due to statement timeout/.test(r.err)) {
         cancelled = true
-        r = run(script(statement, true))
+        r = run(script(path, statement, true))
       }
       assert.ok(r.ok, r.err.split('\n').find((l) => /ERROR/.test(l)) || r.err)
-      assert.equal(r.out[0], '30s', 'предел вызова — от pre_request, как у шлюза')
+      assert.equal(r.out[0], '2min', 'предел вызова записи и отмены — 120 с, от pre_request, как у шлюза')
       return { result: JSON.parse(r.out[1]), secs: Number(r.out.at(-1)), cancelled }
     }
     const measureApply = (title, kind, rowsSql) => {
       const bytes = prepare(rowsSql)
-      const r = timed(`select public.ref_exchange_apply('${kind}', '${FILE()}', (select payload from public.rx_measure))::text`)
+      const r = timed('ref_exchange_apply', `select public.ref_exchange_apply('${kind}', '${FILE()}', (select payload from public.rx_measure))::text`)
       results.push({ title, secs: r.secs, bytes, cancelled: r.cancelled })
       return { ...r, bytes, title }
     }
     const measureRevert = (title, id) => {
-      const r = timed(`select public.ref_exchange_revert('${id}')::text`)
+      const r = timed('ref_exchange_revert', `select public.ref_exchange_revert('${id}')::text`)
       results.push({ title, secs: r.secs, bytes: 0, cancelled: r.cancelled })
       return { ...r, title }
     }
     const expectCols = (kind, alias = 'k') => `jsonb_build_object(${TRACKED[kind].map((c) => `'${c}', ${alias}.${c}`).join(', ')})`
-    const LIMIT_SECS = 20
+    const LIMIT_SECS = 60 // половина предела вызова (120 с)
     const LIMIT_BYTES = 50 * 1024 * 1024
     const check = (steps) => {
       const slow = steps.filter((s) => s.cancelled || s.secs >= LIMIT_SECS || (s.bytes ?? 0) >= LIMIT_BYTES)
-      assert.deepEqual(slow.map((s) => `${s.title}: ${s.secs} с${s.cancelled ? ' (оборвано пределом вызова 30 с)' : ''}`), [], `не уложились в ${LIMIT_SECS} с (предел вызова шлюза — 30 с)`)
+      assert.deepEqual(slow.map((s) => `${s.title}: ${s.secs} с${s.cancelled ? ' (оборвано пределом вызова 120 с)' : ''}`), [], `не уложились в ${LIMIT_SECS} с (предел вызова записи и отмены — 120 с)`)
     }
     const run4 = (kind, label, insertSql, updateSql) => {
       const ins1 = measureApply(`${label}: добавление`, kind, insertSql)
@@ -1639,8 +1709,8 @@ COMMIT;`
     }
     after(() => {
       psqlAt(db.port, 'drop table if exists public.rx_measure')
-      const rows = results.map((m) => `  ${m.title}: ${m.secs} с${m.cancelled ? ' (под пределом 30 с оборвано; время — с увеличенным пределом)' : ''}${m.bytes ? `, тело ${(m.bytes / 1024 / 1024).toFixed(1)} МБ` : ''}`)
-      process.stderr.write(`\n[замер 25 000 строк, роль authenticated, pre_request, предел вызова 30 с]\n${rows.join('\n')}\n`)
+      const rows = results.map((m) => `  ${m.title}: ${m.secs} с${m.cancelled ? ' (под пределом 120 с оборвано; время — с увеличенным пределом)' : ''}${m.bytes ? `, тело ${(m.bytes / 1024 / 1024).toFixed(1)} МБ` : ''}`)
+      process.stderr.write(`\n[замер 25 000 строк, роль authenticated, pre_request из миграции, предел записи и отмены 120 с, порог теста 60 с]\n${rows.join('\n')}\n`)
     })
 
     it('цены КП: добавление и обновление 25 000 строк (с expect), отмена обеих загрузок', () => {
@@ -1652,10 +1722,7 @@ COMMIT;`
         'expect', ${expectCols('kp_rates')}) order by k.id) from public.kp_manual_rates k where k.item_name like 'Замер: материал %')`)
     })
 
-    // СУ-10: уникальный индекс по выражениям и триграммный индекс — вставка и обновление 25 000 строк занимают ≈ 17–21 с при пределе вызова
-    // 30 с, то есть без запаса 20 с. Решение владельца (см. выше) — до него тест todo. Время на стенде колеблется на ±30 % от прогона к
-    // прогону (Docker рядом с другими нагрузками): надёжно укладываются в 20 с только цены КП.
-    it('цены СУ-10: добавление и обновление 25 000 строк (с expect), отмена обеих загрузок', { todo: 'без запаса к пределу 30 с (≈ 21 с) — решение владельца' }, () => {
+    it('цены СУ-10: добавление и обновление 25 000 строк (с expect), отмена обеих загрузок', () => {
       run4('supply_rates', 'цены СУ-10', `(select jsonb_agg(jsonb_build_object('op', 'insert', 'values', jsonb_build_object(
         'source_name', 'Замер', 'item_name', 'Замер: позиция снабжения ' || g || ' для проверки предела', 'unit', 'т', 'price', 1000 + g::numeric / 100,
         'object_id', '${O.main}', 'rate_date', '2026-10-05', 'contractor_label', 'ООО Замер', 'doc_number', 'Д-' || g, 'order_number', 'З-' || g,
@@ -1664,10 +1731,7 @@ COMMIT;`
         'expect', ${expectCols('supply_rates')}) order by k.reg_id) from osp_private.supply_registry_rates k where k.item_name like 'Замер: позиция снабжения %')`)
     })
 
-    // Не укладывается в предел вызова шлюза (30 с): построчные триггеры аудита и история контрагента. Пока владелец не решил (поднять
-    // предел времени для этих функций, ускорить запись или снизить предел строк для контрагентов), тест — todo: он выполняется и печатает
-    // время, но не валит набор. Решение владельца: .local/orchestration-ref-exchange-2026-12-09.md.
-    it('контрагенты: добавление и обновление 25 000 строк (с expect и историей), отмена обеих загрузок', { todo: 'не укладывается в 30 с — решение владельца' }, () => {
+    it('контрагенты: добавление и обновление 25 000 строк (с expect и историей), отмена обеих загрузок', () => {
       assert.equal(sql(`select count(*) from pg_trigger where tgrelid = 'public.counterparties'::regclass and tgname = 'osp_data_audit' and not tgisinternal`), '1', 'триггер аудита на стенде')
       assert.equal(sql(`select count(*) from pg_trigger where tgrelid = 'public.counterparty_audit_log'::regclass and tgname = 'audit_log_stamp' and not tgisinternal`), '1')
       run4('counterparties', 'контрагенты', `(select jsonb_agg(jsonb_build_object('op', 'insert', 'values', jsonb_build_object(
@@ -1678,8 +1742,7 @@ COMMIT;`
         'expect', ${expectCols('counterparties')}) order by k.id) from public.counterparties k where k.name like 'Замер: контрагент %')`)
     })
 
-    // Объекты: 11–24 с на обновление (триггеры смены статуса и названия) — на загруженном стенде запас к 30 с колеблется; решение — как выше.
-    it('объекты: добавление и обновление 25 000 строк (с expect), отмена обеих загрузок', { todo: 'запас к пределу 30 с неустойчив (11–24 с) — решение владельца' }, () => {
+    it('объекты: добавление и обновление 25 000 строк (с expect), отмена обеих загрузок', () => {
       assert.equal(sql(`select count(*) from pg_trigger where tgrelid = 'public.objects'::regclass and tgname = 'trg_sync_tenders_department' and not tgisinternal`), '1')
       run4('objects', 'объекты', `(select jsonb_agg(jsonb_build_object('op', 'insert', 'values', jsonb_build_object(
         'name', 'Замер: объект ' || g, 'address', 'Москва, Замерная, ' || g, 'status', 'main_construction', 'description', 'Замер, строка ' || g,

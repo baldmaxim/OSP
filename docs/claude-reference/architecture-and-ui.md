@@ -143,7 +143,7 @@ CSS variables defined for `[data-theme="light"]` and `[data-theme="dark"]` in `i
   `tests/db/ref-exchange-db.test.mjs` (база).
 - **База и шлюз.** Миграция `migration/yandex/20270316_ref_exchange.sql` (только база Яндекса): журнал `public.ref_exchange_imports` (читает администратор, шлюз: `select: admin`),
   строки загрузок `osp_private.ref_exchange_rows` (шлюзу закрыты), функции `ref_exchange_apply(p_kind, p_file, p_rows)`, `ref_exchange_revert(p_import)`,
-  `ref_exchange_attach_file(p_import, p_doc)` (`call: admin` в `db-sections.json`; администратора проверяет и сама функция). Клиент шлёт в `p_file` ещё `operation_id` —
+  `ref_exchange_attach_file(p_import, p_doc)` (`call: admin` в `db-sections.json`; администратора проверяет и сама функция). Предел времени вызова записи и отмены — 120 с (решение владельца 2026-12-09): его ставит `osp_private.pre_request()` по `request.path` (`/rpc/ref_exchange_apply`, `/rpc/ref_exchange_revert`), у остальных путей вошедшего — прежние 30 с; `SET statement_timeout` в определении функции таймер вызова не продлевает. Клиент шлёт в `p_file` ещё `operation_id` —
   один на попытку «Записать» для данного плана и тот же при повторе (сервер на повтор отвечает прежним ответом). Пара «отпечаток запроса → номер» хранится выше окна (`attempts.js`:
   вкладка и `sessionStorage`), поэтому закрытие окна и повторное открытие с тем же файлом и тем же выбором шлёт тот же номер. Номер сбрасывается только после окончательного ответа функции
   (ошибка строки, «запись изменена после проверки», предел строк, нет прав, нет функций, 57014) или успеха; обрыв связи, 503 шлюза (`PGRST000`–`PGRST003`, `OSP_*`) и любая незнакомая

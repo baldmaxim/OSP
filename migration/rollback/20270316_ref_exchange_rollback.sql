@@ -8,6 +8,7 @@
 -- только если файлов книг обмена (owner_type general, doc_category ref_exchange) в базе нет: иначе прежнее правило («общие файлы с
 -- незнакомой категорией видны всем сотрудникам») открыло бы их всем, поэтому правило остаётся как есть (ветка «только
 -- администратор» вреда не делает), об этом — уведомление.
+-- Предел времени записи и отмены (120 с) снимается: pre_request возвращается к прежнему телу (30 с вошедшему на любом пути).
 -- Для повторной выкладки через migrate.sh удалите запись миграции (иначе она будет считаться применённой; как у других откатов
 -- строка в osp_meta.schema_migrations остаётся):
 --   delete from osp_meta.schema_migrations where name = '20270316_ref_exchange';
@@ -20,6 +21,20 @@ SET LOCAL application_name = 'osp:internal';
 
 DROP POLICY IF EXISTS ref_exchange_imports_read ON public.ref_exchange_imports;
 DELETE FROM osp_meta.policy_roles WHERE schema_name = 'public' AND table_name = 'ref_exchange_imports' AND policy_name = 'ref_exchange_imports_read';
+
+-- Прежнее тело osp_private.pre_request() (начало каждого запроса шлюза) — до удаления помощника: иначе первый же запрос шлюза упал бы.
+-- Копии нет — откат останавливается (pre_request без помощника сломала бы все запросы).
+DO $$
+DECLARE
+  v_def text;
+BEGIN
+  SELECT b.qual INTO v_def FROM osp_private.policy_backup_20270316 b WHERE b.table_name = 'osp_private.pre_request()' AND b.policy_name = 'function';
+  IF v_def IS NULL THEN
+    RAISE EXCEPTION 'нет копии прежнего тела osp_private.pre_request() в osp_private.policy_backup_20270316 — откат остановлен';
+  END IF;
+  EXECUTE v_def;
+END
+$$;
 
 -- Функции обмена по именам (все перегрузки): три в public и помощники в закрытой схеме.
 DO $$

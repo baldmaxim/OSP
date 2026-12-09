@@ -41,7 +41,7 @@ checks(n, ok, what) as (
   union all
   select 5, (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
              where n.nspname = 'osp_private' and p.proname like 'rx\_%' and not p.prosecdef
-               and coalesce(p.proconfig::text, '') not like '%osp:internal%') = 12
+               and coalesce(p.proconfig::text, '') not like '%osp:internal%') = 13
             and (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                  where n.nspname = 'osp_private' and p.proname like 'rx\_%' and (p.prosecdef or coalesce(p.proconfig::text, '') like '%osp:internal%')) = 0,
          'помощники обмена — в закрытой схеме, без прав владельца и без отметки пропуска'
@@ -68,5 +68,23 @@ checks(n, ok, what) as (
             and exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'ref_exchange_imports_operation_idx'
                         and indexdef like '%UNIQUE%(operation_id)%WHERE%operation_id IS NOT NULL%'),
          'связи: строки загрузки — каскадом; файл книги — с обнулением ссылки; отмена — с временем и автором; ключ операции — уникальный'
+  union all
+  -- Предел времени: выбор по роли и пути — чистая функция (вызов pre_request менял бы настройки транзакции миграции); pre_request её
+  -- вызывает; прежнее тело pre_request сохранено для отката. Функция может ещё не существовать — вызывается запросом из строки.
+  select 9, to_regprocedure('osp_private.rx_timeout(text, text)') is not null
+            and coalesce((select p.prosrc like '%osp_private.rx_timeout(v_role, current_setting(''request.path'', true))%'
+                                 and p.prosrc like '%set_config(''TimeZone'', ''UTC'', true)%'
+                                 and p.prosrc like '%set_config(''application_name'', ''osp-postgrest'', true)%'
+                          from pg_proc p where p.oid = to_regprocedure('osp_private.pre_request()')), false)
+            and case when to_regprocedure('osp_private.rx_timeout(text, text)') is null then false
+                     else (xpath('/row/c/text()', query_to_xml($q$select concat_ws('|',
+                            osp_private.rx_timeout('authenticated', '/rpc/ref_exchange_apply'), osp_private.rx_timeout('authenticated', '/rpc/ref_exchange_revert'),
+                            osp_private.rx_timeout('authenticated', '/rpc/ref_exchange_attach_file'), osp_private.rx_timeout('authenticated', '/rpc/tenders'),
+                            osp_private.rx_timeout('authenticated', NULL), osp_private.rx_timeout('authenticated', '/rpc/ref_exchange_apply/'),
+                            osp_private.rx_timeout('anon', '/rpc/ref_exchange_apply'), osp_private.rx_timeout('service_role', '/rpc/tenders')) as c $q$, false, true, '')))[1]::text
+                          = '120s|120s|30s|30s|30s|30s|3s|120s' end
+            and case when to_regclass('osp_private.policy_backup_20270316') is null then false
+                     else (xpath('/row/c/text()', query_to_xml('select count(*) as c from osp_private.policy_backup_20270316 where table_name = ''osp_private.pre_request()'' and policy_name = ''function'' and qual like ''CREATE OR REPLACE FUNCTION osp_private.pre_request()%''', false, true, '')))[1]::text::integer = 1 end,
+         'предел времени: 120 с вошедшему только на путях записи и отмены обмена, на прочих — 30 с, анониму — 3 с, служебным — 120 с; прежнее тело pre_request сохранено'
 )
 select case when ok is true then 'OK' else 'FAIL' end || ' ' || what from checks order by n;
