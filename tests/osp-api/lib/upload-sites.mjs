@@ -21,6 +21,9 @@ export const UPLOAD_SITES = [
   { file: 'src/services/costPlanCalc.js', calls: 1, owner: 'object', table: 'objects' },
   // Документ расценки реестра КП, добавленной вручную (20261122): у первой строки, если файл один на несколько.
   { file: 'src/services/kpManualRates.js', calls: 1, owner: 'general', table: 'kp_manual_rates' },
+  // Книга загрузки «Обмена справочников» (20270316, вкладка в «Администрировании»): владелец — строка журнала ref_exchange_imports,
+  // категория ref_exchange обязательна, файл видит и меняет только администратор (s3Presign.js: WRITE_RULES / CHANGE_RULES / READ_RULES).
+  { file: 'src/services/refExchange.js', calls: 1, owner: 'general', table: 'ref_exchange_imports', category: 'ref_exchange' },
   { file: 'src/pages/GeneralDocumentsPage.jsx', calls: 1, owner: 'general_document', table: 'general_documents' },
   { file: 'src/pages/ObjectDetailPage.jsx', calls: 1, owner: 'object', table: 'objects' },
   { file: 'src/components/ObjectDocumentFileSlot.jsx', calls: 1, owner: 'object', table: 'objects' },
@@ -59,7 +62,7 @@ export const LIST_SITES = [
 // Сам S3DocumentList: uploadFile с типом из props.
 export const GENERIC_UPLOADERS = ['src/components/S3DocumentList.jsx']
 
-// Различные пары «тип владельца → таблица».
+// Различные пары «тип владельца → таблица»; category — если сервер требует её от файлов этого владельца (иначе загрузка — 400).
 export const UPLOAD_PAIRS = [...new Map(
-  [...UPLOAD_SITES, ...LIST_SITES].map(({ owner, table }) => [`${owner}:${table}`, { owner, table }]),
+  [...UPLOAD_SITES, ...LIST_SITES].map(({ owner, table, category }) => [`${owner}:${table}`, { owner, table, ...(category ? { category } : {}) }]),
 ).values()]

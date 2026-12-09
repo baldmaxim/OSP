@@ -300,6 +300,8 @@ describe('План загрузки: цены КП, обновление по к
     const p = plan('kp_rates', [kp({ ...KP_NEW, rate_date: '31.12.2026' })])
     assert.equal(p.rows[0].status, 'error')
     assert.match(p.rows[0].reason, /Дата расценки: дата из будущего/)
+    // Завтра (по Москве) сервер ещё принимает.
+    assert.equal(plan('kp_rates', [kp({ ...KP_NEW, rate_date: '10.12.2026' })]).rows[0].status, 'new')
   })
 })
 

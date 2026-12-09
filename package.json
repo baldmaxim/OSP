@@ -18,6 +18,7 @@
     "test:tender": "node --test --test-concurrency=1 \"tests/tender/*.test.mjs\"",
     "test:supply": "node --test --test-concurrency=1 \"tests/supply/*.test.mjs\"",
     "test:contracts": "node --test \"tests/contracts/*.test.mjs\"",
+    "test:admin": "node --test \"tests/admin/*.test.mjs\"",
     "bench:tender": "node tests/tender/bench-ui.mjs",
     "test:release": "node --test --test-concurrency=1 \"tests/release/*.test.mjs\"",
     "test:deploy": "node --test --test-concurrency=1 \"tests/deploy/*.test.mjs\"",

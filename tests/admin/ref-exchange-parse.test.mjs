@@ -126,14 +126,21 @@ describe('Обмен справочников: значения ячеек', () 
     assert.equal(cell('kp_rates', 'rate_date', '46300').value, '2026-10-05')
     assert.match(cell('kp_rates', 'rate_date', 'вчера').error, /дата не распознана: «вчера»/)
     assert.match(cell('kp_rates', 'rate_date', '31.02.2026').error, /дата не распознана/)
-    assert.match(cell('kp_rates', 'rate_date', '01.01.1999').error, /раньше 2000/)
+    // Пределы — как у сервера: у цен КП нижней границы нет, у цен СУ-10 — не раньше 01.01.2000.
+    assert.equal(cell('kp_rates', 'rate_date', '01.01.1999').value, '1999-01-01')
+    assert.match(cell('supply_rates', 'rate_date', '31.12.1999').error, /дата раньше 01\.01\.2000/)
+    assert.equal(cell('supply_rates', 'rate_date', '01.01.2000').value, '2000-01-01')
     assert.match(cell('kp_rates', 'rate_date', '').error, /обязательное поле/)
   })
 
-  it('дата из будущего — ошибка только у «Даты расценки»; плановые даты объекта могут быть из будущего', () => {
+  it('дата из будущего — ошибка только у «Даты расценки» (позже завтрашнего дня по Москве, как у сервера); плановые даты объекта могут быть из будущего', () => {
     assert.equal(cell('kp_rates', 'rate_date', '09.12.2026').error, undefined)
-    assert.match(cell('kp_rates', 'rate_date', '10.12.2026').error, /из будущего/)
+    assert.equal(cell('kp_rates', 'rate_date', '10.12.2026').error, undefined, 'завтра — ещё можно')
+    assert.match(cell('kp_rates', 'rate_date', '11.12.2026').error, /из будущего/)
     assert.match(cell('supply_rates', 'rate_date', '2027-01-01').error, /из будущего/)
+    // Граница месяца и года: завтра от 31.12 — 01.01.
+    assert.equal(cell('kp_rates', 'rate_date', '01.01.2027', '2026-12-31').error, undefined)
+    assert.match(cell('kp_rates', 'rate_date', '02.01.2027', '2026-12-31').error, /из будущего/)
     assert.equal(cell('objects', 'planned_start_date', '01.03.2030').value, '2030-03-01')
     assert.equal(cell('objects', 'planned_end_date', '').value, null)
   })
@@ -146,6 +153,51 @@ describe('Обмен справочников: значения ячеек', () 
     assert.equal(cell('kp_rates', 'item_name', 'x'.repeat(1000)).error, undefined)
     assert.match(cell('kp_rates', 'unit', 'x'.repeat(51)).error, /длиннее 50/)
     assert.match(cell('objects', 'name', 'x'.repeat(256)).error, /длиннее 255/)
+  })
+
+  it('пределы длины — те же, что у сервера (osp_private.rx_spec): адреса и ссылка на карту — 2000, названия и сайт — 1000, примечание и описание — 10 000', () => {
+    const over = (kind, key, max) => {
+      assert.match(cell(kind, key, 'x'.repeat(max + 1)).error, new RegExp(`длиннее ${String(max).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} знаков`), `${kind}.${key} > ${max}`)
+      assert.equal(cell(kind, key, 'x'.repeat(max)).error, undefined, `${kind}.${key} = ${max}`)
+    }
+    over('counterparties', 'name', 1000)
+    over('counterparties', 'legal_address', 2000)
+    over('counterparties', 'actual_address', 2000)
+    over('counterparties', 'website', 1000)
+    over('counterparties', 'department', 1000)
+    over('counterparties', 'notes', 10000)
+    over('objects', 'address', 2000)
+    over('objects', 'description', 10000)
+    over('objects', 'developer', 255)
+    over('objects', 'design', 255)
+    over('objects', 'email', 255)
+    over('kp_rates', 'note', 2000)
+    over('supply_rates', 'source_file', 2000)
+    over('supply_rates', 'contractor_label', 500)
+    over('supply_rates', 'doc_number', 200)
+    // Ссылки: https://… и сетевой путь, предел 2000 (ссылка на карту и на счёт — только адрес сайта).
+    const link = (n) => `https://example.com/${'a'.repeat(n - 20)}`
+    assert.equal(link(2000).length, 2000)
+    assert.equal(cell('objects', 'map_link', link(2000)).error, undefined)
+    assert.match(cell('objects', 'map_link', link(2001)).error, /длиннее 2 000/)
+    assert.equal(cell('supply_rates', 'invoice_url', link(2000)).error, undefined)
+    assert.match(cell('supply_rates', 'invoice_url', link(2001)).error, /длиннее 2 000/)
+    // Виды работ: предел — на строку «А, Б, В» целиком.
+    const types = Array.from({ length: 300 }, (_, i) => `Вид работ ${i}`).join(', ')
+    assert.ok(types.length > 2000)
+    assert.match(cell('counterparties', 'work_type', types).error, /длиннее 2 000 знаков/)
+    assert.equal(cell('counterparties', 'work_type', 'Кровля, Отделка').error, undefined)
+  })
+
+  it('числа объекта — те же пределы, что у сервера: бюджет и площадь не меньше 0, широта ±90, долгота ±180', () => {
+    assert.match(cell('objects', 'budget', -0.01).error, /не меньше 0/)
+    assert.equal(cell('objects', 'budget', 0).error, undefined)
+    assert.match(cell('objects', 'total_area', -1).error, /не меньше 0/)
+    assert.equal(cell('objects', 'latitude', 90).error, undefined)
+    assert.match(cell('objects', 'latitude', 90.1).error, /не больше 90/)
+    assert.match(cell('objects', 'latitude', -90.1).error, /не меньше -90/)
+    assert.equal(cell('objects', 'longitude', -180).error, undefined)
+    assert.match(cell('objects', 'longitude', 180.1).error, /не больше 180/)
   })
 
   it('перечни: подпись и значение базы, регистр не важен; другое значение — ошибка с перечнем', () => {

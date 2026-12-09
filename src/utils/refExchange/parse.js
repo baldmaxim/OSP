@@ -1,14 +1,14 @@
 // Обмен справочников: чтение книги — байты → строки с разобранными значениями (без запросов к серверу и без React).
 // Заголовки — по именам, в любом порядке; лишний столбец — ошибка «неизвестный столбец» с ближайшим именем; пустые строки
 // пропускаются; числа — parseNum («18 450,00»), даты — ДД.ММ.ГГГГ, число дня Excel или ГГГГ-ММ-ДД; дата из будущего — ошибка
-// только у столбцов с noFuture («Дата расценки»); текст обрезается по краям. Ошибки строк — с номером строки Excel.
+// только у столбцов с noFuture («Дата расценки»: не позже завтрашнего дня по Москве, как у сервера); текст обрезается по краям. Ошибки строк — с номером строки Excel.
 // Что строка значит для базы (новая, изменится, ссылки на записи портала) — plan.js.
 import { parseNum } from '../supplierDoc.js'
 import { gridFromSheet, readWorkbookBytes } from '../supplierDocRead.js'
 import { parseRateDate } from '../supplyRegistryImport.js'
 import { moscowToday, normalizeDocUrl } from '../kpRegistrySources.js'
 import {
-  cellString, editDistance, emptyToNull, groupInt, headerKey, normMultiline, normText, roundScale, withinScale,
+  cellString, editDistance, emptyToNull, groupInt, headerKey, normMultiline, normText, roundScale, ruDay, withinScale,
 } from './normalize.js'
 import {
   FILE_MARK, REF_ROWS_MAX, REPORT_HEADERS, RULES_SHEET, isValidCode, schemaOf,
@@ -28,8 +28,6 @@ export const PARSE_ERROR_TEXT = {
 const failure = (code, extra = {}) => ({ ok: false, error: { code, message: PARSE_ERROR_TEXT[code] }, ...extra })
 
 const lowRu = (s) => String(s ?? '').toLowerCase().replace(/ё/g, 'е')
-const MIN_DAY = '2000-01-01'
-const MAX_DAY = '2100-12-31'
 const DOC_FILE_KEY = lowRu(FILE_MARK)
 const WEB_LINK_RE = /^https?:\/\/\S+$/i
 
@@ -46,6 +44,9 @@ export function parseVat(text) {
 }
 
 const fmtBound = groupInt
+
+// Следующий день 'ГГГГ-ММ-ДД' (граница «не из будущего»: сервер пускает дату не позже завтрашнего дня по Москве).
+const nextDay = (iso) => new Date(Date.parse(`${iso}T00:00:00Z`) + 86400000).toISOString().slice(0, 10)
 
 // Одна ячейка → { text, value, error }. text — нормализованный текст ячейки (для сравнения с тем, что пишет выгрузка);
 // value — разобранное значение (пусто — null); error — что не так (строкой).
@@ -92,9 +93,10 @@ export function parseCell(kind, col, raw, ctx = {}) {
     case 'date': {
       const day = parseRateDate(typeof raw === 'number' ? raw : text)
       if (day == null) return fail(`дата не распознана: «${text}» (нужна ДД.ММ.ГГГГ)`)
-      if (day < MIN_DAY) return fail('дата раньше 2000 года')
-      if (day > MAX_DAY) return fail('дата позже 2100 года')
-      if (col.noFuture && ctx.today && day > ctx.today) return fail('дата из будущего')
+      // Пределы — как у сервера (osp_private.rx_spec): «Дата расценки» не позже завтрашнего дня по Москве, у цен СУ-10 — не раньше
+      // 01.01.2000; у прочих дат (плановые даты объекта) пределов нет.
+      if (col.minDay && day < col.minDay) return fail(`дата раньше ${ruDay(col.minDay)}`)
+      if (col.noFuture && ctx.today && day > nextDay(ctx.today)) return fail('дата из будущего (позже завтрашнего дня)')
       return { text, value: day }
     }
     case 'inn':
@@ -120,6 +122,9 @@ export function parseCell(kind, col, raw, ctx = {}) {
         seen.add(lowRu(item))
         items.push(item)
       }
+      // Сервер хранит виды работ одной строкой через запятую: длина — по ней.
+      const joined = items.join(', ')
+      if (col.max && joined.length > col.max) return fail(`длиннее ${fmtBound(col.max)} знаков (в ячейке ${fmtBound(joined.length)})`)
       return { text, value: items.length ? items : null }
     }
     case 'vat': {

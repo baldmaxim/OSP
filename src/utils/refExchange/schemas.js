@@ -4,7 +4,7 @@
 // План — .local/ref-exchange-plan-2026-12-09.md (разделы 3 и 6); столбцы базы и форма p_rows — контракт этапов 1 и 2.
 // Модуль чистый: ни запросов, ни React, ни данных портала — примеры вымышлены.
 import { CP_LIMITED_LABEL } from '../counterpartyStatus.js'
-import { groupInt } from './normalize.js'
+import { groupInt, ruDay } from './normalize.js'
 
 export const REF_KINDS = ['kp_rates', 'supply_rates', 'counterparties', 'objects']
 // Больше строк в книге не принимаем (решение владельца 2026-12-09; подтверждается замером на копии базы, этап 1).
@@ -29,7 +29,7 @@ const CODE_GPT = 'Всегда оставляй пустым: загружают
 // запятую), vat (ставка НДС), doc (ссылка на документ КП или отметка о файле).
 // Поля: key (ключ в разобранной строке), header (заголовок в книге), aliases (допустимые прежние написания), type,
 // required, db (столбец или столбцы базы, которые пишет этот столбец книги; нет — не пишется), max/min*, scale, gt/gte/lt/lte,
-// values (перечень: подпись → значение базы), noFuture (дата не из будущего), emptyKeeps + defaultValue (пустая ячейка у
+// values (перечень: подпись → значение базы), noFuture (дата не позже завтрашнего дня по Москве — как у сервера), minDay (дата не раньше), emptyKeeps + defaultValue (пустая ячейка у
 // новой записи — значение по умолчанию, у существующей — не менять), ref (вид ссылки), allowText (ссылку можно оставить
 // текстом — только СУ-10), hint (что писать).
 const KP_COLUMNS = [
@@ -85,7 +85,7 @@ const SUPPLY_COLUMNS = [
     hint: 'Тендер: «№ 1157» (номер в портале) или описание работ. Пусто — без тендера.',
     gpt: 'Номер тендера («№ 1157») или описание работ, как в документе. Нет в документе — пусто.',
   },
-  { key: 'rate_date', header: 'Дата расценки', type: 'date', required: true, noFuture: true, db: 'rate_date', hint: 'День, на который действует цена.' },
+  { key: 'rate_date', header: 'Дата расценки', type: 'date', required: true, noFuture: true, minDay: '2000-01-01', db: 'rate_date', hint: 'День, на который действует цена.' },
   { key: 'contractor_label', header: 'Подрядчик по папке', type: 'text', db: 'contractor_label', max: 500, hint: 'Подрядчик или поставщик, как назван в папке счетов.' },
   { key: 'doc_number', header: '№ документа', aliases: ['№ документа из имени файла'], type: 'text', db: 'doc_number', max: 200, hint: 'Номер счёта или документа.' },
   { key: 'order_number', header: '№ заявки / заказа', type: 'text', db: 'order_number', max: 200, hint: 'Номер заявки или заказа.' },
@@ -101,15 +101,15 @@ const CP_STATUS_VALUES = [
 
 const CP_COLUMNS = [
   { key: 'code', header: CODE_HEADER, type: 'code', db: null, codeKind: 'uuid', hint: CODE_HINT, gpt: CODE_GPT },
-  { key: 'name', header: 'Наименование', aliases: ['Наименование организации'], type: 'text', required: true, db: 'name', max: 500, hint: 'Название организации, как в ЕГРЮЛ: ООО «Ромашка».' },
+  { key: 'name', header: 'Наименование', aliases: ['Наименование организации'], type: 'text', required: true, db: 'name', max: 1000, hint: 'Название организации, как в ЕГРЮЛ: ООО «Ромашка».' },
   { key: 'inn', header: 'ИНН', type: 'inn', db: 'inn', digits: [10, 12], hint: 'ИНН: 10 цифр у организации, 12 у предпринимателя. Лучше задать ячейке текстовый формат: Excel отбрасывает ведущий ноль.', gpt: 'ИНН: 10 цифр у организации, 12 у предпринимателя; записывай текстом, чтобы не потерять ведущий ноль. Нет в документе — пусто.' },
   { key: 'kpp', header: 'КПП', type: 'kpp', db: 'kpp', digits: [9], hint: 'КПП: 9 цифр. Лучше задать ячейке текстовый формат: Excel отбрасывает ведущий ноль.', gpt: 'КПП: 9 цифр; записывай текстом, чтобы не потерять ведущий ноль. Нет в документе — пусто.' },
-  { key: 'legal_address', header: 'Юридический адрес', type: 'text', db: 'legal_address', max: 1000, hint: 'Адрес из ЕГРЮЛ.' },
-  { key: 'actual_address', header: 'Фактический адрес', type: 'text', db: 'actual_address', max: 1000, hint: 'Адрес, по которому организация работает.' },
-  { key: 'website', header: 'Сайт', aliases: ['Ссылка на сайт'], type: 'text', db: 'website', max: 500, hint: 'Адрес сайта: https://…' },
-  { key: 'department', header: 'Категория работ', type: 'text', db: 'department', max: 500, hint: 'Свободный текст: Основное строительство, Гарантийный отдел.' },
+  { key: 'legal_address', header: 'Юридический адрес', type: 'text', db: 'legal_address', max: 2000, hint: 'Адрес из ЕГРЮЛ.' },
+  { key: 'actual_address', header: 'Фактический адрес', type: 'text', db: 'actual_address', max: 2000, hint: 'Адрес, по которому организация работает.' },
+  { key: 'website', header: 'Сайт', aliases: ['Ссылка на сайт'], type: 'text', db: 'website', max: 1000, hint: 'Адрес сайта: https://…' },
+  { key: 'department', header: 'Категория работ', type: 'text', db: 'department', max: 1000, hint: 'Свободный текст: Основное строительство, Гарантийный отдел.' },
   {
-    key: 'work_type', header: 'Виды работ', aliases: ['Вид работ'], type: 'list', ref: 'workType', db: 'work_type',
+    key: 'work_type', header: 'Виды работ', aliases: ['Вид работ'], type: 'list', ref: 'workType', db: 'work_type', max: 2000,
     hint: 'Названия видов работ через запятую. Каждый вид должен быть в справочнике видов работ портала; нет такого — вы выберете вид при загрузке.',
     gpt: 'Виды работ организации через запятую, как названы в документах. Нет — пусто.',
   },
@@ -119,7 +119,7 @@ const CP_COLUMNS = [
     gpt: 'Заполняй, только если статус прямо назван в документах; иначе оставь пустым.',
   },
   { key: 'vat', header: 'Ставка НДС', type: 'vat', db: ['vat_rate', 'vat_exempt'], hint: 'Ставка в процентах (22, 7, 5, 0) или «Без НДС». Пусто — не указана.' },
-  { key: 'notes', header: 'Примечание', type: 'longtext', db: 'notes', max: 5000, hint: 'Любое пояснение. Контактные лица (ФИО, телефоны) в обмен не входят.' },
+  { key: 'notes', header: 'Примечание', type: 'longtext', db: 'notes', max: 10000, hint: 'Любое пояснение. Контактные лица (ФИО, телефоны) в обмен не входят.' },
 ]
 
 const OBJECT_STATUS_VALUES = [
@@ -130,13 +130,13 @@ const OBJECT_STATUS_VALUES = [
 const OBJECT_COLUMNS = [
   { key: 'code', header: CODE_HEADER, type: 'code', db: null, codeKind: 'uuid', hint: CODE_HINT, gpt: CODE_GPT },
   { key: 'name', header: 'Название', type: 'text', required: true, db: 'name', max: 255, hint: 'Название объекта: ЖК «Образец».' },
-  { key: 'address', header: 'Адрес', type: 'text', required: true, db: 'address', max: 1000, hint: 'Адрес объекта.' },
+  { key: 'address', header: 'Адрес', type: 'text', required: true, db: 'address', max: 2000, hint: 'Адрес объекта.' },
   {
     key: 'status', header: 'Статус', type: 'enum', db: 'status', values: OBJECT_STATUS_VALUES, emptyKeeps: true, defaultValue: 'main_construction',
     hint: 'Пусто у новой записи — «Основное строительство»; у существующей — не менять. Смена статуса переписывает отдел у всех тендеров объекта; отмена загрузки статус вернёт, а отделы — нет.',
     gpt: 'Заполняй, только если статус прямо назван в документах; иначе оставь пустым.',
   },
-  { key: 'description', header: 'Описание', type: 'longtext', db: 'description', max: 5000, hint: 'Краткое описание объекта.' },
+  { key: 'description', header: 'Описание', type: 'longtext', db: 'description', max: 10000, hint: 'Краткое описание объекта.' },
   { key: 'developer', header: 'Застройщик', type: 'text', db: 'developer', max: 255, hint: 'Застройщик.' },
   { key: 'design', header: 'Проектирование', type: 'text', db: 'design', max: 255, hint: 'Проектная организация.' },
   { key: 'planned_start_date', header: 'Начало работ (план)', type: 'date', db: 'planned_start_date', hint: 'Плановая дата начала работ.' },
@@ -325,7 +325,7 @@ const plural = (n, one, few, many) => {
 // Ограничения столбца словами: длина, знаки после запятой, границы.
 export function limitsText(col) {
   const parts = []
-  if (col.max && ['text', 'longtext', 'url', 'ref'].includes(col.type)) parts.push(`не длиннее ${groupInt(col.max)} ${plural(col.max, 'знака', 'знаков', 'знаков')}`)
+  if (col.max && ['text', 'longtext', 'url', 'ref', 'list'].includes(col.type)) parts.push(`не длиннее ${groupInt(col.max)} ${plural(col.max, 'знака', 'знаков', 'знаков')}`)
   if (col.type === 'number') {
     if (col.gt != null) parts.push(`больше ${groupInt(col.gt)}`)
     if (col.gte != null) parts.push(col.gte === 0 ? 'не меньше 0' : `не меньше ${col.gte}`)
@@ -335,7 +335,8 @@ export function limitsText(col) {
   }
   if (col.type === 'date') {
     parts.push('ДД.ММ.ГГГГ (допустимы также число даты Excel и ГГГГ-ММ-ДД)')
-    if (col.noFuture) parts.push('не из будущего')
+    if (col.minDay) parts.push(`не раньше ${ruDay(col.minDay)}`)
+    if (col.noFuture) parts.push('не позже завтрашнего дня по Москве')
   }
   if (col.digits) parts.push(col.digits.length === 1 ? `${col.digits[0]} цифр` : `${col.digits.join(' или ')} цифр`)
   return parts.join('; ')

@@ -1269,14 +1269,14 @@ describe('osp-api: маршруты вместо Edge Functions', { skip }, () =
       const { UPLOAD_PAIRS } = await import('./lib/upload-sites.mjs')
       const { WRITE_RULES } = await import(path.join(SERVER, 'src', 'routes', 's3Presign.js'))
       let n = 0
-      for (const { owner, table } of UPLOAD_PAIRS) {
+      for (const { owner, table, category } of UPLOAD_PAIRS) {
         n += 1
         const id = `c1000000-0000-4000-8000-${String(n).padStart(12, '0')}`
         state.owners[table] = { ...(state.owners[table] || {}), [id]: [U.viewer.id] }
         const rules = WRITE_RULES[table]
         assert.ok(rules, `правило для ${table}`)
         state.can[U.viewer.id] = rules.length ? [rules[0].join(':')] : []
-        const body = { action: 'upload', ...fileBody({ owner_type: owner, owner_id: id, operation_id: OP(100 + n) }) }
+        const body = { action: 'upload', ...fileBody({ owner_type: owner, owner_id: id, operation_id: OP(100 + n), ...(category ? { category } : {}) }) }
         const ok = await fn('s3-presign', U.viewer, body)
         assert.equal(ok.statusCode, 200, `${owner} → ${table}: ${ok.body}`)
         if (rules.length) {

@@ -15,6 +15,7 @@ import IdentityRequestsTab from '../components/admin/IdentityRequestsTab'
 import Su10OrgsTab from '../components/admin/Su10OrgsTab'
 import SignalTab from '../components/admin/SignalTab'
 import ResponsibleTab from '../components/admin/ResponsibleTab'
+import RefExchangeTab from '../components/admin/RefExchangeTab'
 import { alertCount, signalTabVisible } from '../utils/signalPathRow'
 import { fetchAllActiveCounterparties } from '../utils/fetchAllRows'
 import './AdminPage.css'
@@ -528,6 +529,10 @@ function AdminPage() {
         <div className="admin-tabs">
           <button className={`admin-tab ${activeTab === 'users' ? 'active' : ''}`} onClick={() => setActiveTab('users')}>Пользователи</button>
           <button className={`admin-tab ${activeTab === 'permissions' ? 'active' : ''}`} onClick={() => setActiveTab('permissions')}>Права доступа</button>
+          {/* Обмен справочников: загрузка книг xlsx — только администратор (права проверяют сервер и база: функции ref_exchange_*). */}
+          {(isAdmin || isSuperAdmin) && (
+            <button className={`admin-tab ${activeTab === 'refexchange' ? 'active' : ''}`} onClick={() => setActiveTab('refexchange')}>Обмен справочников</button>
+          )}
           {/* Кого можно назначать ответственным (миграция 20270313): настройку пишет только администратор — так же база и шлюз. */}
           {(isAdmin || isSuperAdmin) && (
             <button className={`admin-tab ${activeTab === 'responsible' ? 'active' : ''}`} onClick={() => setActiveTab('responsible')}>Ответственные</button>
@@ -565,6 +570,13 @@ function AdminPage() {
               onNeedCounterparties={ensureCounterparties} users={userRoles} isSuperAdmin={isSuperAdmin} notify={notify}
               onChanged={() => { fetchUsers({ silent: true }); loadSsoLinks() }} onPendingCount={setPendingRequests}
             />
+          </div>
+        )}
+
+        {/* ===== Обмен справочников ===== */}
+        {activeTab === 'refexchange' && (isAdmin || isSuperAdmin) && (
+          <div className="admin-tabpane">
+            <RefExchangeTab notify={notify} />
           </div>
         )}
 
