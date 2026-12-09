@@ -4,27 +4,28 @@
 //     всё место между кодом и числами, текст переносится по словам до четырёх строк; длиннее — обрезается многоточием и
 //     показывается целиком при наведении (подсказка поверх, мышь не ловит) и в окне строки. Числа закреплены справа;
 //     узкое окно — без закрепления, таблица прокручивается вбок;
+//   • ширины столбцов (09.12.2026, как в /dc-requests) человек меняет сам — граница у правого края ячейки шапки
+//     (useEstimateColumnWidths: пока тянут, React таблицу не перерисовывает); отступы закреплённых справа — CSS-переменные
+//     --kpe-r-<ключ> у таблицы;
 //   • разделы, группы и укрупнённые позиции отличаются от позиций (27.11.2026: «более чёткое визуальное разделение
 //     заголовков и позиций»): своя заливка и полужирное начертание, у раздела — полоса слева и граница снизу;
 //   • нажатие по строке открывает окно строки; флажок слева (Shift — диапазон) выделяет строки, у группы — со всем её
 //     составом; «Ячейки» — протянуть мышью прямоугольник ячеек для заливки;
-//   • нажатие по «Актуальному» или «Примечанию» (с правом правки) — правка прямо в ячейке (Enter — сохранить, Esc — отмена);
-//   • режим «Цены» (администратор, 27.11.2026): свои столбцы (columns.PRICE_MODE_COLUMNS) — цена позиции и сумма группы
-//     правятся в ячейке так же; пустое поле — вернуть цену файла.
+//   • «Объём» (09.12.2026 вместо «Кол-ва (ГП)» и «Актуального») — изменённый в окне позиции объём, выделен цветом, было — в
+//     подсказке; «Свободно» у раздела и группы — деньги нераспределённого остатка их позиций (единицы позиций разные);
+//   • нажатие по «Примечанию» (с правом правки) — правка прямо в ячейке (Enter — сохранить, Esc — отмена);
+//   • режим «Цены» (администратор, 27.11.2026; с 08.12 не включается): свои столбцы (columns.PRICE_MODE_COLUMNS) — цена
+//     позиции и сумма группы правятся в ячейке так же; пустое поле — вернуть цену файла.
 //   • прокрутка к строке (переход из истории, ↑ ↓ окна, сброс поиска) — по настоящим высотам строк (они разные из-за
 //     переносов); viewRef отдаёт Workspace положение строки на экране, чтобы после сброса отбора она осталась на месте.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import VirtualTableBody from '../VirtualTableBody'
-import { allocQty, allocValueText, allocationText, fmtMoney, fmtQty, hasVolume, isMoneyAlloc, isPosition, originalQty, parseQtyInput, rowTotal, unitPrice } from '../../utils/kpEstimate'
+import ColumnResizeHandle from '../ColumnResizeHandle'
+import { allocQty, allocValueText, allocationText, fmtMoney, fmtQty, hasVolume, isMoneyAlloc, isPosition, originalQty, parseQtyInput, round6, rowTotal, unitPrice } from '../../utils/kpEstimate'
 import { changePct, priceSourceText } from '../../utils/kpEstimatePrices'
+import { SEL_W, boundaryTarget, dragBoundary, estimateLayout, stepWidth } from './useEstimateColumnWidths'
 
-const SEL_W = 2.25
-// Места под наименование между кодом и числами ≥ 22rem — числа закреплены справа, наименованию — всё это место. Меньше
-// (ноутбук с меню) — наименованию 26rem, правые столбцы уходят в прокрутку вбок: у «Алии» при 18rem в четыре строки не
-// умещалось 12 % наименований, при 26rem — меньше 1 %.
-const MIN_FREE_NAME_REM = 22
-const NARROW_NAME_REM = 26
 const HEAD_PX = 44
 // Отступ уровня — 0,55rem, не глубже четырёх уровней: у «Алии» до 8 уровней, и отступ 0,85rem на каждый съедал место
 // наименования; уровни глубже различаются начертанием строки (раздел, группа, позиция).
@@ -36,6 +37,29 @@ function qtyCell(v, { sign = false } = {}) {
   return sign && v > 0 ? `+${s}` : s
 }
 
+// Целые рубли без знака: «1 234 568».
+const wholeRub = (v) => {
+  const n = Math.round(Number(v) || 0)
+  return (Object.is(n, -0) ? 0 : n).toLocaleString('ru-RU')
+}
+
+// «Свободно» раздела и группы (09.12.2026, владелец: «в столбце свободно в такой же стилистике как сейчас должно отображаться
+// сколько осталось именно по разделам, и подразделам и так далее»). Единицы позиций разные (м2, м3, шт) — поэтому деньги:
+// сумма нераспределённых остатков позиций по действующей цене (те же, что у плашки «Свободно» над таблицей: итог разделов
+// первого уровня сходится с ней). Цвет — как у позиции: всё распределено — зелёный 0; внутри ещё ничего не распределено —
+// серым (свободна вся стоимость); превышение у позиций внутри — ячейка красным (has-over), сколько каких позиций — в подсказке.
+function groupFree(sum, row) {
+  if (!sum?.positions) return ''
+  const budget = sum.freeMoney + sum.distributedMoney - sum.overMoney
+  if (budget <= 0.005 && sum.distributedMoney <= 0.005) return ''
+  const c = sum.counts
+  const parts = [`распределено ${c.full}`, `частично ${c.partial}`, `не распределено ${c.none}`]
+  if (c.over) parts.push(`превышение ${c.over}`)
+  const title = `Свободно ${fmtMoney(sum.freeMoney)} ₽ из ${fmtMoney(budget)} ₽. Позиций ${row.kind === 'section' ? 'раздела' : 'группы'}: ${parts.join(', ')}`
+  const cls = c.over ? '' : sum.freeMoney <= 0.5 ? 'kpe-ok' : sum.distributedMoney <= 0.005 ? 'kpe-muted' : ''
+  return <span className={cls} title={title}>{wholeRub(sum.freeMoney)} <span className="kpe-unit">₽</span></span>
+}
+
 const pctText = (v) => (v === null || v === undefined ? '' : `${v > 0 ? '+' : ''}${v.toLocaleString('ru-RU', { maximumFractionDigits: 1 })}`)
 // Что показать в ячейке. ctx: { state, sum, mark, allocs, price }; price — действующая цена строки (kpEstimatePrices).
 function cellContent(col, row, ctx) {
@@ -45,16 +69,15 @@ function cellContent(col, row, ctx) {
   switch (col.key) {
     case 'code': return row.code || (row.pos_no ? <span className="kpe-muted">№ {row.pos_no}</span> : '')
     case 'qty_gp': {
+      // Объём (09.12.2026): изменённый в окне позиции — вместо «Кол-ва (ГП)», цветом (больше — оранжевый, меньше — зелёный);
+      // по КП и причина — в подсказке. Отметка, а не состояние: у укрупнённой позиции состояния нет.
       if (!row.unit) return ''
-      return <>{fmtQty(originalQty(row))} <span className="kpe-unit">{row.unit}</span></>
-    }
-    case 'actual': {
-      if (!hasVolume(row)) return ''
-      const set = mark?.actual_qty !== null && mark?.actual_qty !== undefined
-      if (!set) return ''
-      const diff = Number(mark.actual_qty) - originalQty(row)
-      const title = `Было ${fmtQty(originalQty(row))}, разница ${qtyCell(diff, { sign: true })}${mark.actual_reason ? `. Причина: ${mark.actual_reason}` : ''}`
-      return <span className={diff > 0 ? 'kpe-up' : diff < 0 ? 'kpe-down' : ''} title={title}>{fmtQty(mark.actual_qty)}</span>
+      const orig = originalQty(row)
+      const set = hasVolume(row) && mark?.actual_qty !== null && mark?.actual_qty !== undefined && mark?.actual_qty !== ''
+      if (!set) return <>{fmtQty(orig)} <span className="kpe-unit">{row.unit}</span></>
+      const diff = round6(Number(mark.actual_qty) - orig)
+      const title = `Объём изменён. По КП ${fmtQty(orig)} ${row.unit}, разница ${qtyCell(diff, { sign: true })}${mark.actual_reason ? `. Причина: ${mark.actual_reason}` : ''}`
+      return <span className={diff > 0 ? 'kpe-up' : diff < 0 ? 'kpe-down' : ''} title={title}>{fmtQty(mark.actual_qty)} <span className="kpe-unit">{row.unit}</span></span>
     }
     case 'total': {
       const v = group ? sum.total : row.kp?.total
@@ -63,12 +86,16 @@ function cellContent(col, row, ctx) {
     case 'free':
       if (pos) {
         if (!s || s.status === 'empty' || s.status === 'none') return ''
+        // Позиция без объёма (только деньги) — остаток деньгами, как у раздела.
+        if (s.byMoney) {
+          const title = `Распределено ${fmtMoney(s.amount)} из ${fmtMoney(s.budget)} ₽`
+          return <span className={s.status === 'over' ? 'kpe-over' : s.status === 'full' ? 'kpe-ok' : ''} title={title}>{wholeRub(s.freeMoney)} <span className="kpe-unit">₽</span></span>
+        }
         const title = `Распределено ${fmtQty(s.distributed)} из ${fmtQty(s.actual)}`
         if (s.status === 'over') return <span className="kpe-over" title={title}>{qtyCell(s.free)}</span>
         return <span className={s.status === 'full' ? 'kpe-ok' : ''} title={title}>{fmtQty(s.free)}</span>
       }
-      if (sum?.counts?.over) return <span className="kpe-over" title="Позиций с превышением внутри">⚠ {sum.counts.over} поз.</span>
-      return ''
+      return group ? groupFree(sum, row) : ''
     case 'alloc': {
       const list = ctx.allocs || []
       if (!pos || !list.length) return ''
@@ -163,6 +190,7 @@ const Row = memo(function Row({
   if (remote) cls.push('is-remote')
   if (rowFill) cls.push('has-fill')
   if (ctx.state?.status === 'over') cls.push('is-over')
+  else if (ctx.sum?.counts?.over) cls.push('has-over')
   return (
     <tr className={cls.join(' ')} data-id={row.id} data-index={index} style={rowFill ? { '--kpe-fill': rowFill } : undefined}
       onClick={(e) => { if (!brush && !e.target.closest('button, input, textarea, a, .kpe-inline')) onOpen(row.id) }}>
@@ -230,51 +258,83 @@ const priceInitial = (own, key) => (own && own[key] !== null && own[key] !== und
 export default function KpEstimateTable({
   tree, ids, columns, marks, allocsByRow, states, sums, collapsed, selection, activeId, highlight, remoteIds,
   cellSel, setCellSel, brush, canEdit, priceEdit = false, effective = null, priceDocs = null, scrollTo, onToggle, onSelect, onOpen, onEdit,
-  viewRef = null,
+  viewRef = null, widths,
 }) {
   const scrollRef = useRef(null)
+  const tableRef = useRef(null)
   const [editing, setEditing] = useState(null)
   const dragRef = useRef(null)
   const [box, setBox] = useState({ width: 0, rem: 16 })
   const [peek, setPeek] = useState(null)
+  // Пока тянут границу столбца, размер окна таблицы в состояние не пишется: перерисовка посреди перетаскивания вернула бы
+  // в DOM прежние ширины (новые React узнает по отпусканию). Замер — после.
+  const resizing = useRef(false)
+  const boxStale = useRef(false)
+  const readBox = useRef(null)
 
   // Ширина окна таблицы — для ширины наименования и закрепления справа.
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return undefined
     const read = () => {
+      if (resizing.current) { boxStale.current = true; return }
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-      setBox({ width: el.clientWidth, rem })
+      setBox((b) => (b.width === el.clientWidth && b.rem === rem ? b : { width: el.clientWidth, rem }))
     }
+    readBox.current = read
     read()
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(read) : null
     ro?.observe(el)
     return () => ro?.disconnect()
   }, [])
 
-  // Наименованию — всё место между кодом и числами или, если его мало, 26rem: длинное переносится (до четырёх строк).
-  const leftRem = SEL_W + columns.filter((c) => c.left).reduce((s, c) => s + c.width, 0)
-  const right = columns.filter((c) => !c.left && c.key !== 'name')
-  const rightRem = right.reduce((s, c) => s + c.width, 0)
-  const room = box.width - (leftRem + rightRem) * box.rem
-  const pinRight = room >= MIN_FREE_NAME_REM * box.rem
-  const nameWidth = pinRight ? Math.floor(room) - 1 : NARROW_NAME_REM * box.rem
-  const tableWidth = (leftRem + rightRem) * box.rem + nameWidth
+  // Наименованию — всё место между кодом и числами или, если его мало, 26rem (своя ширина, если её задали): длинное
+  // переносится (до четырёх строк). Ширины столбцов — свои (useEstimateColumnWidths) или по умолчанию (columns.js).
+  const widthOf = widths.widthOf
+  const lay = estimateLayout(columns, widthOf, box.width, box.rem)
+  const { pinRight } = lay
 
-  // Где стоит столбец: закреплён слева / справа (отступ — сумма ширин соседей).
+  // Где стоит столбец: закреплён слева / справа. Отступ справа — переменная таблицы --kpe-r-<ключ> (её же меняет
+  // перетаскивание границы, не трогая ячейки).
   const place = useMemo(() => {
     const out = {}
     let acc = SEL_W
-    for (const c of columns) if (c.left) { out[c.key] = { cls: 'kpe-pin-l', style: { left: `${acc}rem` } }; acc += c.width }
+    for (const c of columns) if (c.left) { out[c.key] = { cls: 'kpe-pin-l', style: { left: `${acc}rem` } }; acc += widthOf(c.key) }
     if (pinRight) {
-      let r = rightRem
-      right.forEach((c, i) => {
-        r -= c.width
-        out[c.key] = { cls: `kpe-pin-r${i === 0 ? ' kpe-pin-edge' : ''}`, style: { right: `${r}rem` } }
+      columns.filter((c) => !c.left && c.key !== 'name').forEach((c, i) => {
+        out[c.key] = { cls: `kpe-pin-r${i === 0 ? ' kpe-pin-edge' : ''}`, style: { right: `var(--kpe-r-${c.key})` } }
       })
     }
     return out
-  }, [columns, pinRight, rightRem]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [columns, pinRight, widthOf, widths.version]) // eslint-disable-line react-hooks/exhaustive-deps
+  const tableStyle = { width: `${lay.tableWidth}px` }
+  for (const [k, v] of Object.entries(lay.offsets)) tableStyle[`--kpe-r-${k}`] = `${v}rem`
+
+  // Граница у правого края столбца key: что меняет (boundaryTarget), перетаскивание, шаг клавишами, сброс.
+  const handleProps = (key) => {
+    const target = boundaryTarget(columns, key, pinRight)
+    if (!target) return null
+    const label = columns.find((c) => c.key === target.key)?.label || ''
+    return {
+      label,
+      subscribe: widths.subscribe,
+      getWidth: () => widthOf(target.key),
+      onStart: (e) => {
+        resizing.current = true
+        const ok = dragBoundary({
+          event: e, table: tableRef.current, wrap: scrollRef.current, columns, widthOf, lay, boxPx: box.width, rem: box.rem, target,
+          onCommit: (k, w) => widths.save(k, w),
+          onEnd: () => {
+            resizing.current = false
+            if (boxStale.current) { boxStale.current = false; readBox.current?.() }
+          },
+        })
+        if (!ok) resizing.current = false
+      },
+      onStep: (delta) => widths.save(target.key, stepWidth(target, lay, box.rem, widthOf, delta)),
+      onReset: () => widths.save(target.key, null),
+    }
+  }
 
   // Наименование длиннее четырёх строк (обрезано) — показать целиком поверх таблицы, с переносами, у самого текста.
   const onNameHover = useCallback((el, row) => {
@@ -426,18 +486,24 @@ export default function KpEstimateTable({
         <div className={`kpe-peek kpe-peek--${peek.kind}`} role="tooltip" style={{ left: `${peek.left}px`, top: `${peek.top}px`, width: `${peek.width}px` }}>{peek.text}</div>,
         document.body,
       )}
-      <table className="kpe-table" style={{ width: `${tableWidth}px` }}>
+      <table className="kpe-table" ref={tableRef} style={tableStyle}>
         <colgroup>
           <col style={{ width: `${SEL_W}rem` }} />
-          {columns.map((c) => <col key={c.key} style={{ width: c.key === 'name' ? `${nameWidth}px` : `${c.width}rem` }} />)}
+          {columns.map((c) => <col key={c.key} data-col={c.key} style={{ width: c.key === 'name' ? `${lay.nameWidth}px` : `${widthOf(c.key)}rem` }} />)}
         </colgroup>
         <thead>
           <tr>
             <th className="kpe-c-sel kpe-pin-l" style={{ left: 0 }} aria-label="Выделение" />
-            {columns.map((c) => (
-              <th key={c.key} className={`kpe-c-${c.key}${c.num ? ' kpe-num' : ''}${place[c.key]?.cls ? ` ${place[c.key].cls}` : ''}`}
-                style={place[c.key]?.style} title={c.hint || undefined}>{c.label}</th>
-            ))}
+            {columns.map((c) => {
+              const hp = handleProps(c.key)
+              return (
+                <th key={c.key} className={`kpe-c-${c.key}${c.num ? ' kpe-num' : ''}${place[c.key]?.cls ? ` ${place[c.key].cls}` : ''}`}
+                  style={place[c.key]?.style} title={c.hint || undefined}>
+                  {c.label}
+                  {hp && <ColumnResizeHandle {...hp} />}
+                </th>
+              )
+            })}
           </tr>
         </thead>
         {ids.length ? (

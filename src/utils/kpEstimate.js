@@ -270,11 +270,13 @@ export function rowHaystack(row, mark, allocations) {
   return fold(parts.filter(Boolean).join(' \u0001 '))
 }
 
-// «Показать»: один выбор вместо панели фильтров и плиток-счётчиков.
+// «Показать»: один выбор вместо панели фильтров и плиток-счётчиков. В списке (menu) с 09.12.2026 — только «не распределено»
+// и «частично распределено» (владелец: «оставь только не распределено, частично распределено»); прочие пункты работают, но
+// в списке видны, лишь пока выбраны (плашка «Превышение: N» над таблицей включает «превышение»).
 export const SHOW_OPTIONS = [
-  { key: 'all', label: 'Все строки' },
-  { key: 'none', label: 'Не распределено', count: (t) => t.counts.none },
-  { key: 'partial', label: 'Частично', count: (t) => t.counts.partial },
+  { key: 'all', label: 'Все строки', menu: true },
+  { key: 'none', label: 'Не распределено', count: (t) => t.counts.none, menu: true },
+  { key: 'partial', label: 'Частично распределено', count: (t) => t.counts.partial, menu: true },
   { key: 'full', label: 'Распределено', count: (t) => t.counts.full },
   { key: 'over', label: 'Превышение', count: (t) => t.counts.over },
   { key: 'changed', label: 'Объём изменён', count: (t) => t.changed },
@@ -282,8 +284,7 @@ export const SHOW_OPTIONS = [
   { key: 'note', label: 'С примечанием', count: (t) => t.notes },
   { key: 'fill_full', label: 'Залито: полностью забрано', count: (t) => t.fillFull },
   { key: 'fill_partial', label: 'Залито: частично забрано', count: (t) => t.fillPartial },
-  // Прежние цвета — пункт виден, только пока такие строки есть (Workspace).
-  { key: 'fill', label: 'Прежняя заливка', count: (t) => t.fillOther, legacy: true },
+  { key: 'fill', label: 'Прежняя заливка', count: (t) => t.fillOther },
 ]
 export const showActive = (show) => !!show && show !== 'all'
 

@@ -113,11 +113,30 @@ select.kpe-field.is-on { border-color: var(--primary-color); background: var(--p
 .kpe-sum-bar span { display: block; height: 100%; background: var(--success-color); }
 button.kpe-sum--over { border-left-color: var(--danger-color); background: var(--danger-light); color: var(--danger-color); font-weight: 600; cursor: pointer; }
 button.kpe-sum--over:hover { text-decoration: underline; }
+/* «Стоимость КП» — кнопка (09.12.2026): нажатие — материалы и работы под плашкой. */
+.kpe-sum-wrap { align-items: stretch; }
+button.kpe-sum--btn { align-items: center; cursor: pointer; text-align: left; }
+button.kpe-sum--btn:hover { border-color: color-mix(in srgb, var(--primary-color) 45%, var(--border-color)); border-left-color: var(--primary-color); }
+button.kpe-sum--btn[aria-expanded="true"] { background: color-mix(in srgb, var(--primary-color) 12%, var(--bg-secondary)); }
+.kpe-sum-caret { flex: none; color: var(--text-tertiary); transition: transform 0.12s; }
+button.kpe-sum--btn[aria-expanded="true"] .kpe-sum-caret { transform: rotate(180deg); }
+.kpe-menu.kpe-kp-split { left: 0; right: auto; width: 19rem; padding: 0.625rem 0.75rem; }
+.kpe-split { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; gap: 0.3125rem 0.625rem; align-items: baseline; margin: 0; font-variant-numeric: tabular-nums; }
+.kpe-split > div { display: contents; }
+.kpe-split dt { display: flex; align-items: center; gap: 0.375rem; color: var(--text-secondary); font-size: 0.75rem; }
+.kpe-split dd { display: contents; }
+.kpe-split dd b { text-align: right; color: var(--text-primary); }
+.kpe-split dd .kpe-muted { text-align: right; font-size: 0.75rem; }
+.kpe-split .kpe-rd-tag { min-width: 2.5rem; text-align: center; }
+.kpe-split-total dt, .kpe-split-total dd b { padding-top: 0.3125rem; border-top: 1px solid var(--border-color); }
+.kpe-split-total dt { grid-column: 1 / 3; color: var(--text-primary); font-weight: 600; }
+.kpe-split-total dd b { grid-column: 3; color: var(--primary-hover); }
 
 /* ── Панель инструментов ── */
 .kpe-toolbar, .kpe-selbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
 .kpe-selbar { padding: 0.25rem 0.5rem; border-radius: 8px; background: var(--bg-primary); gap: 0.375rem; }
 .kpe-search { flex: 1 1 18rem; max-width: 34rem; }
+.kpe-widths-reset { font-size: 0.75rem; white-space: nowrap; }
 .kpe-found { font-size: 0.75rem; display: inline-flex; gap: 0.375rem; align-items: baseline; }
 .kpe-seg { display: inline-flex; border: 1px solid var(--border-color-dark); border-radius: 6px; overflow: hidden; }
 .kpe-seg button {
@@ -226,7 +245,7 @@ button.kpe-sum--over:hover { text-decoration: underline; }
 .kpe-row.is-active td { box-shadow: inset 0 0 0 9999px var(--kpe-active); }
 .kpe-row.is-highlight td { box-shadow: inset 0 0 0 9999px var(--kpe-hl); transition: box-shadow 0.4s; }
 .kpe-row.is-remote td { box-shadow: inset 0 0 0 9999px var(--kpe-remote); }
-.kpe-row.is-over td.kpe-c-free { background: var(--danger-light); }
+.kpe-row.is-over td.kpe-c-free, .kpe-row.has-over td.kpe-c-free { background: var(--danger-light); }
 .kpe-table td.is-cell-sel { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 .kpe-table td.is-editable { cursor: text; }
 .kpe-table td.is-editable:hover { outline: 1px dashed var(--border-color-dark); outline-offset: -3px; }
@@ -462,10 +481,22 @@ button.kpe-sum--over:hover { text-decoration: underline; }
 .kpe-rd-price { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: flex-end; }
 .kpe-rd-price .kpe-f { flex: 1 1 10rem; max-width: 14rem; font-size: 0.75rem; }
 /* Объём: исходный — рядом с актуальным и причиной. */
-.kpe-rd-vol { display: grid; grid-template-columns: 7rem 8.5rem minmax(0, 1fr); gap: 0.5rem 0.75rem; align-items: end; }
+.kpe-rd-vol { display: grid; grid-template-columns: 8.5rem 10rem minmax(0, 1fr); gap: 0.5rem 0.75rem; align-items: end; }
 .kpe-rd-vol .kpe-f { font-size: 0.75rem; }
 .kpe-rd-vol-orig { display: flex; flex-direction: column; gap: 0.1875rem; }
 .kpe-rd-vol-orig b { min-height: 2rem; display: flex; align-items: center; justify-content: flex-end; padding: 0 0.5rem; border-radius: 6px; background: var(--bg-tertiary); font-variant-numeric: tabular-nums; }
+/* Единица — сразу за числом (09.12.2026): «2 570 м2», «2 778,88 ₽/м2»; у поля — справа от него. */
+.kpe-rd-u { margin-left: 0.25rem; font-size: 0.8125rem; font-weight: 500; color: var(--text-secondary); white-space: nowrap; }
+.kpe-rd-unit-in { display: flex; align-items: center; gap: 0.375rem; }
+.kpe-rd-unit-in .kpe-field { flex: 1 1 auto; min-width: 0; }
+.kpe-rd-unit-in .kpe-rd-u, .kpe-rd-qty-wrap .kpe-rd-u { margin-left: 0; font-size: 0.75rem; }
+/* Стоимость КП: материалы и работы — двумя строками, метки тех же цветов, что «мат» / «раб» в составе. */
+.kpe-rd-mw { display: flex; flex-direction: column; gap: 0.1875rem; margin-top: 0.125rem; }
+.kpe-rd-mw-line { display: flex; align-items: center; gap: 0.375rem; }
+.kpe-rd-mw .kpe-rd-tag { min-width: 2.375rem; text-align: center; }
+.kpe-rd-mw-v { color: var(--text-primary); font-weight: 500; }
+/* Паспорт и коэффициенты сметы — ссылкой во вкладке «Прямые затраты». */
+.kpe-rd-passport { display: flex; justify-content: flex-end; font-size: 0.75rem; }
 /* Распределение: шкала и таблица. */
 .kpe-rd-meter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.75rem; margin-bottom: 0.5rem; font-variant-numeric: tabular-nums; }
 .kpe-rd-meter { flex: 1 1 8rem; max-width: 16rem; height: 0.5rem; border-radius: 999px; background: var(--bg-tertiary); overflow: hidden; }

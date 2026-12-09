@@ -1233,10 +1233,19 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     }
     assert.equal(await page.locator('.kpe-history-btn[aria-label="История изменений сметы"]').count(), 1)
     assert.doesNotMatch(await page.textContent('.kpe-head'), /\.xlsx|КП до перекидок/i, 'имени файла в шапке нет')
-    // Исходный файл — в «Паспорте и коэффициентах».
-    await page.click('.kpe-head-link')
+    // Исходный файл — в «Паспорте и коэффициентах»; с 09.12.2026 у сметы с планом затрат они во вкладке «Прямые затраты»
+    // окна позиции (в шапке ссылки нет). Esc закрывает паспорт, окно позиции остаётся; второй Esc — окно позиции.
+    assert.equal(await page.locator('.kpe-head-link').count(), 0, 'паспорта в шапке нет')
+    await page.click('.kpe-seg button:has-text("Все")')
+    await openRow(page, 14)
+    await page.click('.kpe-rd-tab:has-text("Прямые затраты")')
+    await page.click('.kpe-rd-passport button:has-text("Паспорт и коэффициенты")')
     await page.waitForSelector('.kpe-modal:has-text("Паспорт и коэффициенты") button:has-text("Скачать")')
     assert.equal(await page.getAttribute('.kpe-modal button:has-text("Скачать")', 'title'), 'Пример К1 - КП до перекидок.xlsx')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.kpe-modal button:has-text("Скачать")', { state: 'detached' })
+    assert.equal(await page.locator('.kpe-row-dialog').count(), 1, 'Esc закрыл паспорт, окно позиции осталось')
+    await page.click('.kpe-rd-tab:has-text("Объём и подрядчики")') // вкладка запоминается для следующих окон
     await page.keyboard.press('Escape')
     await page.waitForSelector('.kpe-modal', { state: 'detached' })
     assert.equal(await page.locator('.kpe-root.is-fullscreen').count(), 1, 'Esc закрыл паспорт, а не «во весь экран»')
@@ -1254,8 +1263,9 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
       return seg.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING
     }), 4, '1 2 3 — перед поиском')
     const heads = await page.locator('.kpe-table thead th').allTextContents()
-    // 09.12.2026: столбца «Прямые затраты» нет — они во вкладке окна строки, итог — плашкой.
-    assert.deepEqual(heads.filter(Boolean), ['Код', 'Наименование', 'Кол-во (ГП)', 'Актуальный', 'Стоимость КП, ₽', 'Свободно', 'Тендер и подрядчик', 'Примечание'])
+    // 09.12.2026: столбца «Прямые затраты» нет — они во вкладке окна строки, итог — плашкой; «Актуального» нет — объём
+    // меняется в окне позиции и виден в «Объёме» (прежний «Кол-во (ГП)»).
+    assert.deepEqual(heads.filter(Boolean), ['Код', 'Наименование', 'Объём', 'Стоимость КП, ₽', 'Свободно', 'Тендер и подрядчик', 'Примечание'])
     for (const sel of ['.kpe-link-btn', '.kpe-tree', '.kpe-tile', 'button:has-text("ПЗ")', 'text=Ответственный', 'text=Кол-во заказчика']) {
       assert.equal(await page.locator(sel).count(), 0, `нет: ${sel}`)
     }
@@ -1282,8 +1292,9 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await page.setViewportSize({ width: 1600, height: 1000 })
     await openRow(page, 14)
     const dlg = (await page.textContent('.kpe-row-dialog')).replace(/[\u00a0\u202f]/g, ' ')
-    assert.match(dlg, /Объём, м3200/)
-    assert.match(dlg, /Стоимость КП, ₽13 626 800,00/)
+    // 09.12.2026: единица — сразу за числом, в подписи её нет.
+    assert.match(dlg, /Объём200\s?м3/)
+    assert.match(dlg, /Стоимость КП13 626 800,00\s?₽/)
     assert.doesNotMatch(dlg, /Прямые затраты, ₽/, 'карточки ПЗ в сводке окна нет')
     assert.doesNotMatch(dlg, /заказчика|Ответственный|Показать в/)
     // Прямые затраты — своей вкладкой: свод и наценка КП к ним.
@@ -1325,7 +1336,8 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await page.click('.kpe-rd-tab:has-text("История")')
     await page.waitForSelector('.kpe-rd-panel .kpe-log li')
     assert.match(await page.textContent('.kpe-rd-panel'), /Актуальный объём: — → 100/)
-    assert.equal(await row(page, 14).locator('td.kpe-c-actual').textContent(), '100')
+    // Изменённый объём — в столбце «Объём» (09.12.2026 вместо столбца «Актуальный»).
+    assert.match(await row(page, 14).locator('td.kpe-c-qty_gp').textContent(), /^100\s/)
     assert.deepEqual(errors, [])
     await context.close()
   })
@@ -1393,7 +1405,7 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await page.click('.kpe-seg button:has-text("Все")')
     await openRow(page, 4)
     const add = page.locator('.kpe-rd-add')
-    await add.locator('button:has-text("Сумма, ₽")').click()
+    await add.locator('.kpe-rd-mode button:has-text("Сумма")').click()
     assert.equal(await add.locator('input[aria-label="Сумма, ₽"]').inputValue(), '2000000', 'по умолчанию — деньги свободного остатка')
     await add.locator('input[aria-label="Тендер"]').fill('501')
     await page.click('.kpe-options li:has-text("№ 501")')
@@ -1437,7 +1449,7 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await openRow(page, 4)
     const add = page.locator('.kpe-rd-add')
     await add.locator('input[aria-label="Объём"]').waitFor()
-    assert.equal(await add.locator('button:has-text("Сумма, ₽")').count(), 0)
+    assert.equal(await add.locator('.kpe-rd-mode button:has-text("Сумма")').count(), 0)
     await add.locator('input[aria-label="Подрядчик"]').fill('Полы')
     await page.click('.kpe-options li:has-text("АО «Полы и кровли»")')
     await add.locator('input[aria-label="Объём"]').fill('100')
@@ -1551,8 +1563,11 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     const shown = await page.locator('.kpe-table tbody tr[data-id]').evaluateAll((trs) => trs.map((t) => t.dataset.id))
     assert.deepEqual(shown, ['kr-12', 'kr-13', 'kr-15'])
     await page.fill('.kpe-search', '')
-    await page.selectOption('select[aria-label="Показать"]', 'over')
+    // 09.12.2026: в «Показать» — только «не распределено» и «частично распределено»; «превышение» — плашкой над таблицей.
+    assert.deepEqual(await page.locator('select[aria-label="Показать"] option').evaluateAll((os) => os.map((o) => o.value)), ['all', 'none', 'partial'])
+    await page.click('button.kpe-sum--over')
     await page.waitForSelector('.kpe-found')
+    assert.equal(await page.inputValue('select[aria-label="Показать"]'), 'over', 'выбранный пункт виден в списке')
     assert.deepEqual(await page.locator('.kpe-table tbody tr[data-id]').evaluateAll((trs) => trs.map((t) => t.dataset.id)), ['kr-12', 'kr-13', 'kr-15'])
     await page.click('.kpe-found .kpe-text-btn:has-text("сбросить")')
     await page.waitForSelector('.kpe-found', { state: 'detached' })
