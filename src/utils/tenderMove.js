@@ -62,6 +62,10 @@ export function moveProblem({ to, objectId, objects, fromStatus, toStatus }) {
   if (toStatus === 'Завершен' && fromStatus !== 'Завершен') {
     return 'Перенос и завершение — по очереди: сохраните перенос, затем завершите тендер уже в новом разделе'
   }
+  // Вход в тендерную процедуру у ОС — через чек-лист (utils/tenderLaunchChecklist.js), окно открывается в разделе тендера.
+  if (to === 'construction' && toStatus === 'Идет тендерная процедура' && fromStatus !== 'Идет тендерная процедура') {
+    return 'Перенос и запуск тендерной процедуры — по очереди: сохраните перенос, затем смените статус — откроется чек-лист'
+  }
   return null
 }
 
@@ -84,10 +88,11 @@ export function moveNotes({ from, to, hasMaterials }) {
 }
 
 // Попадает ли строка (событие онлайн-обновления) в реестр раздела. Без связей: окончательно реестр «Тендеры на
-// материалы» отбирает isConstructionTender по статусу объекта уже при загрузке.
-export function rowInRegistry(row, { tenderType, department }) {
+// материалы» отбирает isConstructionTender по статусу объекта уже при загрузке. departments — направления, выбранные
+// в реестре основных тендеров (utils/tenderDeptSelection.js); без них — одно направление department.
+export function rowInRegistry(row, { tenderType, department, departments }) {
   if (!row) return false
   if ((row.tender_type || 'main') !== tenderType) return false
   if (tenderType === 'materials') return tenderDepartmentKey(row) === 'construction' && !!row.object_id
-  return tenderDepartmentKey(row) === department
+  return (departments || [department]).includes(tenderDepartmentKey(row))
 }

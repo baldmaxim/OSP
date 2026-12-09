@@ -21,9 +21,9 @@ COPY scripts/precompress-dist.mjs ./scripts/precompress-dist.mjs
 ARG VITE_SUPABASE_URL=
 ARG VITE_SUPABASE_ANON_KEY=
 ARG OSP_BUILD_ID=
-# Куча Node при сборке сайта — с запасом к замеру (пик сборки ~0,85 ГБ вместе с файловым кэшем): на общем
-# сервере сборка идёт в сборщике с потолком памяти (scripts/deploy-server.sh), и куча не должна в него упереться.
-ARG OSP_NODE_HEAP=768
+# Куча Node при сборке сайта. 768 МБ уже не хватает: процесс обрывается с кодом 134.
+# 1400 МБ помещается в потолок сборщика 2048m (scripts/deploy-server.sh).
+ARG OSP_NODE_HEAP=1400
 RUN NODE_OPTIONS="--max-old-space-size=$OSP_NODE_HEAP" \
     VITE_SUPABASE_URL="$VITE_SUPABASE_URL" VITE_SUPABASE_ANON_KEY="$VITE_SUPABASE_ANON_KEY" \
     OSP_BUILD_ID="$OSP_BUILD_ID" npm run build \

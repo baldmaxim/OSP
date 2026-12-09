@@ -20,12 +20,13 @@ const formatKpUploadedAt = (iso) => {
 // Вкладка «Участники» (2.4) экрана тендера сотрудника: статус, контакты, файлы КП, «Скачать всё», «Свернуть всё», «+ Пригласить»,
 // перетаскивание, примечания. Разметка перенесена из TenderDetailPage без изменения поведения; данные и обработчики — у страницы:
 //   participants — tender_counterparties с контрагентами; tender — тендер (победители, «Скачать всё»); kpUploadedAt — карта
-//   «контрагент → дата КП»; canEdit — правка «Тендеров»; hideNotes — примечания участников скрыты (руководитель строительства);
+//   «контрагент → дата КП»; canEdit — правка «Тендеров»; hideNotes — примечания участников скрыты (привязан к объектам);
+//   canEditNotes — примечания можно править (utils/tenderNotesAccess.js: руководитель строительства в ОС — только чтение);
 //   onInvite() — окно приглашения; onStatus(id, статус); onNotes(id, текст) — сохранение при уходе из поля; onNotesDraft(id, текст) —
 //   набор текста; onReorder(draggedId, targetId, position) — новый порядок (position — 'before' | 'after').
 // Свои состояния раздела — «Свернуть всё» (общее с реестром, помнится в браузере), перетаскивание и раскрытое примечание.
 export default function TenderParticipantsSection({
-  participants, tender, tenderId, kpUploadedAt, canEdit: canEditTenders, hideNotes, onInvite, onStatus, onNotes, onNotesDraft, onReorder,
+  participants, tender, tenderId, kpUploadedAt, canEdit: canEditTenders, hideNotes, canEditNotes, onInvite, onStatus, onNotes, onNotesDraft, onReorder,
 }) {
   const tenderCounterparties = participants
   const [collapsed, setCollapsed] = useParticipantsCollapsed()
@@ -178,9 +179,9 @@ export default function TenderParticipantsSection({
                           и вторая строка текста была видна наполовину (06.11.2026). */}
                       {collapsed && tc.notes && noteEditingId !== tc.id ? (
                         <div
-                          className={`tc-note-line${canEditTenders ? ' is-editable' : ''}`}
+                          className={`tc-note-line${canEditNotes ? ' is-editable' : ''}`}
                           title={tc.notes}
-                          {...(canEditTenders ? {
+                          {...(canEditNotes ? {
                             role: 'button',
                             tabIndex: 0,
                             'aria-label': 'Изменить примечание',
@@ -221,9 +222,9 @@ export default function TenderParticipantsSection({
                             el.setSelectionRange(end, end)
                           }
                         }}
-                        placeholder="Даты обзвонов, комментарии..."
-                        readOnly={!canEditTenders}
-                        disabled={!canEditTenders}
+                        placeholder={canEditNotes ? 'Даты обзвонов, комментарии...' : ''}
+                        readOnly={!canEditNotes}
+                        disabled={!canEditNotes}
                       />
                       )}
                     </td>

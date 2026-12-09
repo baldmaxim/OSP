@@ -21,15 +21,17 @@ import {
 } from '../../utils/kpEstimate'
 import { mergeNote } from '../../utils/dcRequestNotes'
 import {
-  deleteAllocation, deleteEstimate, fetchMark, insertAllocations, loadAllocations, loadEstimateInfo, loadEstimateMeta, loadLatestLogId, loadLog,
+  allocAmountReady, deleteAllocation, deleteEstimate, fetchMark, insertAllocations, loadAllDetails, loadAllocations, loadEstimateInfo, loadEstimateMeta, loadLatestLogId, loadLog,
   loadLogSince, loadMarks, loadPickers, loadPrices, loadRowDetails, loadRowKeys, loadRows, loadSourceFiles, reloadForRows, saveMark,
   updateAllocation, applyPrices, resetPrices,
 } from '../../services/kpEstimate'
 import { effectivePrices } from '../../utils/kpEstimatePrices'
-import { COLUMNS, FILLABLE, PRICE_MODE_COLUMNS } from './columns'
+import { COLUMNS, FILLABLE } from './columns'
 import KpEstimateTable from './KpEstimateTable'
 import KpEstimateRowDialog from './KpEstimateRowDialog'
 import { HistoryDialog, PassportDialog, TenderBulkDialog } from './KpEstimateDialogs'
+import useEstimateColumnWidths from './useEstimateColumnWidths'
+import { ColumnWidthsReset } from '../ColumnResizeHandle'
 import './KpEstimate.css'
 
 // Окно документа цен — только администратору и только по нажатию: разбор файлов и сопоставление грузятся с ним.
@@ -39,6 +41,8 @@ const KpEstimateImportDialog = lazy(() => import('./KpEstimateImportDialog'))
 const DialogFallback = () => <div className="kpe-modal-overlay" role="presentation"><div className="kpe-modal"><div className="kpe-modal-body"><p className="kpe-muted">Открываем окно…</p></div></div></div>
 
 const POLL_MS = 10_000
+// Свои ширины столбцов таблицы (09.12.2026, как в /dc-requests) — в браузере, под этим ключом.
+const WIDTHS_KEY = 'kpEstimate:colWidths:v1'
 const byRowId = (list) => new Map((list || []).map((p) => [p.row_id, p]))
 
 const groupAllocs = (list) => {
@@ -52,11 +56,25 @@ const groupAllocs = (list) => {
 const errText = (e) => {
   const msg = String(e?.message || e || '')
   if (/kp_estimate_not_active/.test(msg)) return 'Смета заменена новой версией — правка закрыта. Обновите страницу.'
-  if (/kp_estimate_allocations_pair|duplicate key/.test(msg)) return 'Этот тендер с этим подрядчиком у позиции уже есть — поправьте объём в его строке.'
+  if (/kp_estimate_allocations_pair|duplicate key/.test(msg)) return 'Этот тендер с этим подрядчиком у позиции уже есть — поправьте объём или сумму в его строке.'
   if (/kp_estimate_price_admin/.test(msg)) return 'Цены сметы меняет только администратор.'
   if (e?.code === '42501' || /row-level security|permission/i.test(msg)) return 'Нет права менять смету (раздел «Объекты: смета КП/ПЗ»).'
   return msg || 'Не удалось сохранить'
 }
+
+// История — значок «часы со стрелкой назад», как у заявок на ДС; загрузка версии — стрелка вверх в лоток.
+const HistoryIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 3v5h5" /><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8" /><path d="M12 7v5l3 2" />
+  </svg>
+)
+const UploadIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 15V3" /><path d="m7 8 5-5 5 5" /><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" />
+  </svg>
+)
+// Название версии без расширения файла (у старых версий оно могло остаться в названии).
+const cleanTitle = (t) => String(t || '').replace(/\.(xlsx|xlsm|xls)$/i, '')
 
 const ExpandIcon = ({ on }) => (
   <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -65,6 +83,23 @@ const ExpandIcon = ({ on }) => (
       : <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />}
   </svg>
 )
+
+// Разбивка «Стоимости КП» сметы: материалы и работы позиций КП (то, что без разбивки в файле, — отдельной строкой).
+function KpSplit({ total }) {
+  const all = total.total || 0
+  const pct = (v) => (all ? `${(Math.round((v / all) * 1000) / 10).toLocaleString('ru-RU')} %` : '')
+  const rest = Math.round((all - (total.materials || 0) - (total.works || 0)) * 100) / 100
+  return (
+    <div className="kpe-menu kpe-kp-split" role="dialog" aria-label="Стоимость КП: материалы и работы">
+      <dl className="kpe-split">
+        <div><dt><span className="kpe-rd-tag kpe-rd-tag--mat">мат.</span> Материалы</dt><dd><b>{fmtMoneyWhole(total.materials)}</b><span className="kpe-muted">{pct(total.materials)}</span></dd></div>
+        <div><dt><span className="kpe-rd-tag kpe-rd-tag--work">раб.</span> Работы</dt><dd><b>{fmtMoneyWhole(total.works)}</b><span className="kpe-muted">{pct(total.works)}</span></dd></div>
+        {Math.abs(rest) >= 1 && <div><dt>Без разбивки</dt><dd><b>{fmtMoneyWhole(rest)}</b><span className="kpe-muted">{pct(rest)}</span></dd></div>}
+        <div className="kpe-split-total"><dt>Стоимость КП</dt><dd><b title={`${fmtMoney(all)} ₽`}>{fmtMoneyWhole(all)}</b></dd></div>
+      </dl>
+    </div>
+  )
+}
 
 export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
   const { canEdit, isAdmin, isSuperAdmin, user } = useRole()
@@ -91,7 +126,15 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
   const [remoteIds, setRemoteIds] = useState(() => new Set())
   const [notice, setNotice] = useState(null)
   const [dialog, setDialog] = useState(null)
-  const [fullscreen, setFullscreen] = useState(false)
+  // Вкладка «Смета» открывается во весь экран (08.12.2026); «Свернуть» — значок справа сверху или Esc.
+  const [fullscreen, setFullscreen] = useState(true)
+  // Меню значка «Загрузить новую версию»: действующая версия (номер, дата, кто загрузил) и загрузка.
+  const [versionMenu, setVersionMenu] = useState(false)
+  const versionMenuRef = useRef(null)
+  // Разбивка «Стоимости КП» на материалы и работы — по нажатию на плашку итога (09.12.2026).
+  const [kpSplit, setKpSplit] = useState(false)
+  const kpSplitRef = useRef(null)
+  const colWidths = useEstimateColumnWidths(WIDTHS_KEY, COLUMNS)
   const [pickers, setPickers] = useState(null)
   const [saveState, setSaveState] = useState({ pending: 0, errors: 0, message: '' })
   const [logVersion, setLogVersion] = useState(0)
@@ -102,13 +145,14 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
   const [prices, setPrices] = useState(() => new Map())
   const [priceDocs, setPriceDocs] = useState([])
   const [pricesMissing, setPricesMissing] = useState(false)
-  const [priceMode, setPriceMode] = useState(false)
   const [meta, setMeta] = useState(null)
   const [detailsById, setDetailsById] = useState(() => new Map())
   const [opening, setOpening] = useState('')
   const viewRef = useRef(null)
   const lastTouched = useRef(null)
   const pendingAnchor = useRef(null)
+  // Состав всех строк для выгрузки (ресурсы ПЗ под позициями): читается при первой выгрузке версии, потом из памяти.
+  const exportDetails = useRef({ id: null, map: null })
 
   const shown = useMemo(() => {
     if (viewEstimateId) return info.versions.find((v) => v.id === viewEstimateId) || null
@@ -186,9 +230,12 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
   const effective = useMemo(() => (tree ? effectivePrices(tree, prices) : new Map()), [tree, prices])
   const computed = useMemo(() => (tree ? computeStates(tree, marks, allocsByRow, effective) : null), [tree, marks, allocsByRow, effective])
   const priceDocById = useMemo(() => new Map(priceDocs.map((d) => [d.id, d])), [priceDocs])
-  useEffect(() => { if (!canPrice) setPriceMode(false) }, [canPrice])
-  // Столбцы: режим «Цены» — свои; «Актуальная стоимость» — только когда цены менялись.
-  const columns = useMemo(() => (priceMode ? PRICE_MODE_COLUMNS : prices.size ? COLUMNS : COLUMNS.filter((c) => !c.priceOnly)), [priceMode, prices.size])
+  // Столбцы: «Актуальная стоимость» — только когда цены менялись.
+  // Режим «Цены» убран 08.12.2026 (владелец: «не нужен»): цену позиции или сумму группы администратор меняет в окне строки.
+  const columns = useMemo(() => (prices.size ? COLUMNS : COLUMNS.filter((c) => !c.priceOnly)), [prices.size])
+  // «Паспорт и коэффициенты» (09.12.2026, владелец: «перенеси в Прямые затраты») — во вкладке «Прямые затраты» окна позиции;
+  // у сметы без плана затрат такой вкладки нет — тогда, как прежде, в шапке. Одно место у каждой сметы.
+  const hasPz = useMemo(() => !!tree?.rows.some((r) => r.pz), [tree])
 
   // ── Поиск и «Показать» ──────────────────────────────────────────────────
   useEffect(() => {
@@ -596,6 +643,8 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
     editMark(id, patch)
   }, [editMark, savePrice])
 
+  const openPassport = useCallback(() => setDialog('passport'), [])
+
   const loadRowLog = useCallback((rowId) => (estimateId ? loadLog(estimateId, { rowId, limit: 30 }) : Promise.resolve([])), [estimateId])
 
   // ── Выгрузка: выделенное, иначе найденное, иначе вся смета ──────────────
@@ -606,9 +655,13 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
     setExporting(true)
     try {
       const { exportRowIds, buildEstimateWorkbook } = await import('../../utils/kpEstimateExport')
+      if (exportDetails.current.id !== estimateId) {
+        exportDetails.current = { id: estimateId, map: await loadAllDetails(estimateId, shown.row_count) }
+      }
+      const details = exportDetails.current.map
       const picked = exportScope === 'selected' ? [...selection] : (exportScope === 'found' ? [...match] : null)
       const label = exportScope === 'selected' ? `выделенные строки (${selection.size})` : (exportScope === 'found' ? `найденные (${match.size})` : 'вся смета')
-      const buf = await buildEstimateWorkbook({ tree, marks, allocsByRow, states: computed.states, sums: computed.sums, total: computed.total, meta: shownFull.meta, estimate: shownFull, effective, priceDocs },
+      const buf = await buildEstimateWorkbook({ tree, marks, allocsByRow, states: computed.states, sums: computed.sums, total: computed.total, meta: shownFull.meta, estimate: shownFull, effective, priceDocs, details },
         { ids: exportRowIds(tree, picked), scopeLabel: label })
       const day = new Date().toLocaleDateString('ru-RU')
       const name = `Смета КП-ПЗ — ${(shown.title || objectName || 'объект').replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 80)} — ${day}.xlsx`
@@ -626,7 +679,8 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
     const updated = []
     for (const u of plan.updates) {
       const alloc = (allocsByRow.get(u.row_id) || []).find((a) => a.id === u.id)
-      const res = await updateAllocation(alloc, { pz_qty: u.pz_qty, ...(Number(alloc?.contract_qty) ? { contract_qty: 0 } : {}) })
+      const patch = u.amount !== undefined ? { amount: u.amount } : { pz_qty: u.pz_qty, ...(Number(alloc?.contract_qty) ? { contract_qty: 0 } : {}) }
+      const res = await updateAllocation(alloc, patch)
       if (res.allocation) updated.push(res.allocation)
     }
     putAllocs([...created, ...updated])
@@ -637,13 +691,30 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== 'Escape' || dialog || activeId) return
+      if (versionMenu) { setVersionMenu(false); return }
+      if (kpSplit) { setKpSplit(false); return }
+      // Esc в поле (поиск, правка ячейки) относится к полю: «во весь экран» по умолчанию — не сворачивать случайно.
+      if (e.target instanceof Element && e.target.closest('input, textarea, select')) return
       if (cellSel || selection.size) { setCellSel(null); setSelection(new Set()); return }
       if (brush) { setBrush(false); return }
       if (fullscreen) setFullscreen(false)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dialog, activeId, cellSel, selection, brush, fullscreen])
+  }, [dialog, activeId, cellSel, selection, brush, fullscreen, versionMenu, kpSplit])
+  // Меню версии и разбивка «Стоимости КП» закрываются щелчком мимо.
+  useEffect(() => {
+    if (!versionMenu) return undefined
+    const onDown = (e) => { if (!versionMenuRef.current?.contains(e.target)) setVersionMenu(false) }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [versionMenu])
+  useEffect(() => {
+    if (!kpSplit) return undefined
+    const onDown = (e) => { if (!kpSplitRef.current?.contains(e.target)) setKpSplit(false) }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [kpSplit])
 
   // ── Отрисовка ───────────────────────────────────────────────────────────
   if (info.loading) return <section className="kpe-root kpe-root--empty"><p className="kpe-muted">Загрузка сметы КП / ПЗ…</p></section>
@@ -656,27 +727,21 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
     )
   }
   const versions = info.versions.filter((v) => v.status !== 'draft')
+  // Номер действующей версии — по порядку загрузки (список версий — последние 50).
+  const activeNo = info.estimate ? versions.filter((v) => new Date(v.created_at) <= new Date(info.estimate.created_at)).length : 0
+  // «Во весь экран» — только когда строки уже есть: до них нет и значка «Свернуть».
+  const fsOn = fullscreen && !!tree
   const total = computed?.total
   const share = total?.total ? Math.round((total.distributedMoney / total.total) * 1000) / 10 : 0
 
   return (
-    <section className={`kpe-root${fullscreen ? ' is-fullscreen' : ''}`} aria-label="Смета КП / ПЗ">
+    <section className={`kpe-root${fsOn ? ' is-fullscreen' : ''}`} aria-label="Смета КП / ПЗ">
+      {/* Шапка (08.12.2026): название версии без расширения и без повтора имени файла; история и загрузка версии —
+          значками; номер версии, дата и кто загрузил — в меню значка загрузки; режима «Цены» нет. */}
       <header className="kpe-head">
         <div className="kpe-head-title">
-          <h3 className="kpe-h">Смета КП / ПЗ{shown ? <span className="kpe-h-sub"> — {shown.title}</span> : null}</h3>
-          {shown && (
-            <p className="kpe-muted kpe-head-meta">
-              {shown.status === 'archived' ? 'Прежняя версия' : 'Версия'} от {new Date(shown.activated_at || shown.created_at).toLocaleDateString('ru-RU')}
-              {shown.created_by_name ? `, ${shown.created_by_name}` : ''}
-              {sourceFiles.map((f) => (
-                <button key={f.id} type="button" className="kpe-text-btn" title="Скачать исходный файл"
-                  onClick={() => downloadS3File(f.s3_key, f.file_name).catch((e) => setNotice({ kind: 'error', text: e.message || String(e) }))}>
-                  · {f.file_name}
-                </button>
-              ))}
-              <button type="button" className="kpe-text-btn" onClick={() => setDialog('passport')}>· Паспорт и коэффициенты</button>
-            </p>
-          )}
+          <h3 className="kpe-h">Смета КП / ПЗ{shown ? <span className="kpe-h-sub"> — {cleanTitle(shown.title)}</span> : null}</h3>
+          {shown && tree && !hasPz && <button type="button" className="kpe-text-btn kpe-head-link" onClick={() => setDialog('passport')}>Паспорт и коэффициенты</button>}
         </div>
         <div className="kpe-head-actions">
           {versions.length > 1 && (
@@ -684,18 +749,44 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
               onChange={(e) => setViewEstimateId(e.target.value || null)}>
               <option value="">Действующая версия</option>
               {versions.filter((v) => v.status === 'archived').map((v) => (
-                <option key={v.id} value={v.id}>Прежняя от {new Date(v.activated_at || v.created_at).toLocaleDateString('ru-RU')} — {v.title}</option>
+                <option key={v.id} value={v.id}>Прежняя от {new Date(v.activated_at || v.created_at).toLocaleDateString('ru-RU')} — {cleanTitle(v.title)}</option>
               ))}
             </select>
           )}
-          {shown && adminUser && shown.status === 'active' && tree && (
-            <button type="button" className={`kpe-btn${priceMode ? ' is-on' : ''}`} aria-pressed={priceMode} disabled={pricesMissing}
-              title={pricesMissing ? 'Цены появятся после обновления базы (миграция 20270308)' : 'Режим цен: менять цену позиции или сумму группы (только администратор)'}
-              onClick={() => { setPriceMode((m) => !m); setBrush(false); setCellSel(null) }}>Цены</button>
+          {shown && (
+            <button type="button" className="kpe-icon-btn kpe-head-icon kpe-history-btn" aria-label="История изменений сметы" title="История изменений"
+              onClick={() => setDialog('history')}><HistoryIcon /></button>
           )}
-          {shown && <button type="button" className="kpe-btn" onClick={() => setDialog('history')}>История</button>}
           {shown && tree && <button type="button" className="kpe-btn" title={exportTitle} disabled={exporting} onClick={doExport}>{exporting ? 'Excel…' : 'Excel'}</button>}
-          {editRight && !viewEstimateId && <button type="button" className="kpe-btn kpe-btn--primary" disabled={opening === 'import'} onClick={() => openWithKeys('import')}>{opening === 'import' ? 'Готовим…' : info.estimate ? 'Загрузить новую версию' : 'Загрузить смету'}</button>}
+          {editRight && !viewEstimateId && !info.estimate && (
+            <button type="button" className="kpe-btn kpe-btn--primary" disabled={opening === 'import'} onClick={() => openWithKeys('import')}>{opening === 'import' ? 'Готовим…' : 'Загрузить смету'}</button>
+          )}
+          {info.estimate && !viewEstimateId && (editRight || (canPrice && tree)) && (
+            <span className="kpe-menu-wrap" ref={versionMenuRef}>
+              <button type="button" className="kpe-icon-btn kpe-head-icon kpe-upload-btn" aria-haspopup="dialog" aria-expanded={versionMenu}
+                aria-label={editRight ? 'Загрузить новую версию' : 'Версия сметы и цены по документу'} title={editRight ? 'Загрузить новую версию' : 'Версия сметы и цены по документу'}
+                onClick={() => setVersionMenu((v) => !v)}><UploadIcon /></button>
+              {versionMenu && (
+                <div className="kpe-menu" role="dialog" aria-label="Версия сметы">
+                  <div className="kpe-menu-title">Действующая версия{activeNo ? ` № ${activeNo}` : ''}</div>
+                  <dl className="kpe-menu-dl">
+                    <div><dt>Загружена</dt><dd>{new Date(info.estimate.activated_at || info.estimate.created_at).toLocaleDateString('ru-RU')}</dd></div>
+                    {info.estimate.created_by_name && <div><dt>Загрузил(а)</dt><dd>{info.estimate.created_by_name}</dd></div>}
+                  </dl>
+                  <div className="kpe-menu-actions">
+                    {editRight && (
+                      <button type="button" className="kpe-btn kpe-btn--primary" disabled={opening === 'import'}
+                        onClick={() => { setVersionMenu(false); openWithKeys('import') }}>{opening === 'import' ? 'Готовим…' : 'Загрузить новую версию'}</button>
+                    )}
+                    {canPrice && tree && (
+                      <button type="button" className="kpe-btn" disabled={opening === 'prices'} title="Изменить цены позиций по документу (только администратор)"
+                        onClick={() => { setVersionMenu(false); openWithKeys('prices') }}>{opening === 'prices' ? 'Готовим…' : 'Цены по документу…'}</button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </span>
+          )}
           {shown && (isAdmin || isSuperAdmin) && shown.status === 'archived' && (
             <button type="button" className="kpe-btn kpe-btn--danger-ghost" onClick={async () => {
               if (!window.confirm('Удалить прежнюю версию вместе с её отметками и историей?')) return
@@ -703,9 +794,9 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
             }}>Удалить версию</button>
           )}
           {tree && (
-            <button type="button" className="kpe-icon-btn kpe-fs-btn" aria-pressed={fullscreen} onClick={() => setFullscreen((f) => !f)}
-              aria-label={fullscreen ? 'Свернуть (Esc)' : 'Во весь экран'} title={fullscreen ? 'Свернуть (Esc)' : 'Во весь экран'}>
-              <ExpandIcon on={fullscreen} />
+            <button type="button" className="kpe-icon-btn kpe-fs-btn" aria-pressed={fsOn} onClick={() => setFullscreen((f) => !f)}
+              aria-label={fsOn ? 'Свернуть (Esc)' : 'Во весь экран'} title={fsOn ? 'Свернуть (Esc)' : 'Во весь экран'}>
+              <ExpandIcon on={fsOn} />
             </button>
           )}
         </div>
@@ -744,30 +835,47 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
 
       {tree && computed && (
         <>
-          <p className="kpe-summary" aria-label="Итоги">
-            <span>Стоимость КП <b title={`${fmtMoney(total.total)} ₽`}>{fmtMoneyWhole(total.total)}</b></span>
-            {prices.size ? <span title="Актуальный объём × действующая цена (с изменениями цен администратором)">Актуальная стоимость <b title={`${fmtMoney(total.current)} ₽`}>{fmtMoneyWhole(total.current)}</b></span> : null}
-            {total.direct ? <span>Прямые затраты <b title={`${fmtMoney(total.direct)} ₽`}>{fmtMoneyWhole(total.direct)}</b></span> : null}
-            <span>Распределено <b title={`${fmtMoney(total.distributedMoney)} ₽`}>{fmtMoneyWhole(total.distributedMoney)}</b> ({share.toLocaleString('ru-RU')} %)</span>
-            <span>Свободно <b title={`${fmtMoney(total.freeMoney)} ₽`}>{fmtMoneyWhole(total.freeMoney)}</b></span>
-            {total.counts.over ? <button type="button" className="kpe-text-btn kpe-over" onClick={() => setShow('over')}>Превышение: {total.counts.over}</button> : null}
-          </p>
+          {/* Итоги (08.12.2026): КП, распределено и свободно — разным цветом полосы, у распределённого — шкала доли. */}
+          <div className="kpe-summary" role="group" aria-label="Итоги">
+            {/* Стоимость КП — нажатием: сколько в ней материалов и сколько работ (09.12.2026). */}
+            <span className="kpe-menu-wrap kpe-sum-wrap" ref={kpSplitRef}>
+              <button type="button" className="kpe-sum kpe-sum--kp kpe-sum--btn" aria-expanded={kpSplit} aria-haspopup="dialog"
+                title="Материалы и работы" onClick={() => setKpSplit((v) => !v)}>
+                <span className="kpe-sum-k">Стоимость КП</span> <b title={`${fmtMoney(total.total)} ₽`}>{fmtMoneyWhole(total.total)}</b>
+                <svg className="kpe-sum-caret" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </button>
+              {kpSplit && <KpSplit total={total} />}
+            </span>
+            {prices.size ? <span className="kpe-sum kpe-sum--cur" title="Актуальный объём × действующая цена (с изменениями цен администратором)"><span className="kpe-sum-k">Актуальная стоимость</span> <b title={`${fmtMoney(total.current)} ₽`}>{fmtMoneyWhole(total.current)}</b></span> : null}
+            {total.direct ? <span className="kpe-sum kpe-sum--pz"><span className="kpe-sum-k">Прямые затраты</span> <b title={`${fmtMoney(total.direct)} ₽`}>{fmtMoneyWhole(total.direct)}</b></span> : null}
+            <span className="kpe-sum kpe-sum--dist"><span className="kpe-sum-k">Распределено</span> <b title={`${fmtMoney(total.distributedMoney)} ₽`}>{fmtMoneyWhole(total.distributedMoney)}</b>
+              <span className="kpe-sum-pct">{share.toLocaleString('ru-RU')} %</span>
+              <span className="kpe-sum-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.max(0, share))}%` }} /></span>
+            </span>
+            <span className="kpe-sum kpe-sum--free"><span className="kpe-sum-k">Свободно</span> <b title={`${fmtMoney(total.freeMoney)} ₽`}>{fmtMoneyWhole(total.freeMoney)}</b></span>
+            {total.counts.over ? <button type="button" className="kpe-sum kpe-sum--over" onClick={() => setShow('over')}>Превышение: {total.counts.over}</button> : null}
+          </div>
 
           <div className="kpe-toolbar">
+            {/* Уровни свёртки — слева, перед поиском (просьба владельца 08.12.2026). */}
+            <div className="kpe-seg" role="group" aria-label="Свернуть до уровня" title="Свернуть до уровня">
+              {[1, 2, 3].map((lv) => <button key={lv} type="button" title={`Свернуть до уровня ${lv}`} onClick={() => setCollapsed(collapseToLevel(tree, lv))}>{lv}</button>)}
+              <button type="button" title="Развернуть всё" onClick={() => setCollapsed(new Set())}>Все</button>
+            </div>
             <input type="search" className="kpe-field kpe-search" value={query}
               onChange={(e) => { if (!e.target.value && query && !showActive(show)) resetFilters(); else setQuery(e.target.value) }}
               placeholder="Поиск: код, наименование, примечание, тендер, подрядчик" aria-label="Поиск по смете" />
             <select className={`kpe-field kpe-field--compact${showActive(show) ? ' is-on' : ''}`} value={show} aria-label="Показать"
               onChange={(e) => { if (e.target.value === 'all' && !search) resetFilters({ keepQuery: true }); else setShow(e.target.value) }}>
-              {SHOW_OPTIONS.filter((o) => (o.key !== 'price' || total.priceChanged || show === 'price') && (!o.legacy || o.count(total) || show === o.key))
+              {SHOW_OPTIONS.filter((o) => o.menu || show === o.key)
                 .map((o) => <option key={o.key} value={o.key}>{o.key === 'all' ? 'Показать: все строки' : `${o.label} (${o.count(total)})`}</option>)}
             </select>
             {match && <span className="kpe-muted kpe-found">Найдено: {[...match].filter((id) => isPosition(tree.byId.get(id))).length} поз.
               <button type="button" className="kpe-text-btn" onClick={() => resetFilters()}>сбросить</button></span>}
-            <div className="kpe-seg" role="group" aria-label="Свернуть до уровня" title="Свернуть до уровня">
-              {[1, 2, 3].map((lv) => <button key={lv} type="button" title={`Свернуть до уровня ${lv}`} onClick={() => setCollapsed(collapseToLevel(tree, lv))}>{lv}</button>)}
-              <button type="button" title="Развернуть всё" onClick={() => setCollapsed(new Set())}>Все</button>
-            </div>
+            {/* Ширины столбцов, выставленные перетаскиванием границ, — вернуть как было (как в /dc-requests). */}
+            <ColumnWidthsReset widths={colWidths} className="kpe-text-btn kpe-widths-reset" title="Вернуть ширины столбцов по умолчанию">
+              Ширина столбцов по умолчанию
+            </ColumnWidthsReset>
             <span className={`kpe-save${saveState.errors ? ' is-error' : ''}`} role="status" aria-live="polite">
               {!writable ? (shown.status === 'archived' ? 'Только просмотр' : 'Только просмотр: нет права правки сметы')
                 : saveState.errors ? <>Не сохранено: {saveState.errors}{saveState.message ? ` — ${saveState.message}` : ''} <button type="button" className="kpe-text-btn" onClick={retryFailed}>Повторить</button></>
@@ -775,26 +883,13 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
             </span>
           </div>
 
-          {priceMode && (
-            <div className="kpe-pricebar" role="toolbar" aria-label="Режим цен">
-              <span className="kpe-muted">Режим цен: нажмите цену позиции или стоимость группы, чтобы изменить (позиции внутри группы пересчитаются пропорционально); пустое поле — цена файла.{prices.size ? ` Изменено строк: ${prices.size}.` : ''}</span>
-              <button type="button" className="kpe-btn kpe-btn--sm kpe-btn--primary" disabled={opening === 'prices'} onClick={() => openWithKeys('prices')}>{opening === 'prices' ? 'Готовим…' : 'Цены по документу…'}</button>
-              {selection.size > 0 && <button type="button" className="kpe-btn kpe-btn--sm" onClick={resetSelectedPrices}>Вернуть цены файла у выделенных</button>}
-              {priceDocs.length > 0 && (
-                <span className="kpe-muted kpe-small" title={priceDocs.map((d) => `${d.title}${d.stage ? ` (${d.stage})` : ''} — ${d.applied_by_name || ''}, ${new Date(d.applied_at).toLocaleString('ru-RU')}`).join('\n')}>
-                  Документов цен: {priceDocs.length}, последний — «{priceDocs[0].title}»{priceDocs[0].stage ? `, ${priceDocs[0].stage}` : ''}
-                </span>
-              )}
-            </div>
-          )}
-
           {writable && (
             <div className="kpe-selbar" role="toolbar" aria-label="Выделенное">
-              <span className="kpe-muted">
-                {cellSel ? `Ячеек: ${(cellSel.r2 - cellSel.r1 + 1) * (cellSel.c2 - cellSel.c1 + 1)}` : selection.size ? `Выделено строк: ${selection.size}` : 'Заливка: отметьте строки флажками (Shift — диапазон) или'}
-              </span>
+              {(cellSel || selection.size > 0) && (
+                <span className="kpe-muted">{cellSel ? `Ячеек: ${(cellSel.r2 - cellSel.r1 + 1) * (cellSel.c2 - cellSel.c1 + 1)}` : `Выделено строк: ${selection.size}`}</span>
+              )}
               <button type="button" className={`kpe-btn kpe-btn--sm${brush ? ' is-on' : ''}`} aria-pressed={brush} onClick={() => { setBrush((b) => !b); setCellSel(null) }}
-                title="Протяните мышью по ячейкам, затем выберите цвет">ячейки</button>
+                title="Заливка ячеек: протяните мышью по ячейкам, затем выберите цвет (строки — флажками, Shift — диапазон)">Ячейки</button>
               <span className="kpe-palette" role="group" aria-label="Заливка">
                 {FILL_COLORS.map((c) => (
                   <button key={c.key} type="button" className="kpe-fill-btn" style={{ '--sw': c.key }} aria-label={`Залить: ${c.label}`}
@@ -803,6 +898,8 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
                 <button type="button" className="kpe-fill-btn kpe-fill-btn--none" aria-label="Снять заливку" disabled={!cellSel && !selection.size} onClick={() => applyFill(null)}>Снять</button>
               </span>
               {selection.size > 0 && <button type="button" className="kpe-btn kpe-btn--sm" onClick={() => { ensurePickers(); setDialog('bulk') }}>Тендер и подрядчик…</button>}
+              {/* Вернуть цены файла выделенным — администратору (раньше было в режиме «Цены»). */}
+              {canPrice && [...selection].some((id) => prices.has(id)) && <button type="button" className="kpe-btn kpe-btn--sm" onClick={resetSelectedPrices}>Вернуть цены файла</button>}
               {(selection.size > 0 || cellSel) && <button type="button" className="kpe-text-btn" onClick={clearSelection}>Снять выделение</button>}
             </div>
           )}
@@ -816,10 +913,10 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
 
           <div className="kpe-main">
             <KpEstimateTable tree={tree} ids={ids} columns={columns} marks={marks} allocsByRow={allocsByRow}
-              priceEdit={priceMode && canPrice} effective={effective} priceDocs={priceDocById}
+              priceEdit={false} effective={effective} priceDocs={priceDocById}
               states={computed.states} sums={computed.sums} collapsed={collapsed} selection={selection} activeId={activeId}
               highlight={highlight} remoteIds={remoteIds} cellSel={cellSel} setCellSel={setCellSel} brush={brush} canEdit={writable}
-              scrollTo={scrollTo} onToggle={toggle} onSelect={onSelectRow} onOpen={onOpenRow} onEdit={onEditCell} viewRef={viewRef} />
+              scrollTo={scrollTo} onToggle={toggle} onSelect={onSelectRow} onOpen={onOpenRow} onEdit={onEditCell} viewRef={viewRef} widths={colWidths} />
           </div>
         </>
       )}
@@ -831,7 +928,8 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
           onNeedPickers={ensurePickers} onMark={editMark} onAllocInsert={onAllocInsert} onAllocUpdate={onAllocUpdate}
           onAllocDelete={onAllocDelete} onClose={() => setActiveId(null)}
           loadRowLog={loadRowLog} logVersion={logVersion} onPrevNext={onPrevNext}
-          detailsState={detailsById.get(activeId)} onNeedDetails={ensureDetails} />
+          detailsState={detailsById.get(activeId)} onNeedDetails={ensureDetails} amountReady={allocAmountReady()}
+          onPassport={hasPz ? openPassport : null} paused={dialog === 'passport'} />
       )}
       {dialog === 'import' && (
         <Suspense fallback={<DialogFallback />}>
@@ -844,6 +942,13 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
               if (t.previous_id) parts.push(`Перенесено отметок ${t.moved_marks || 0}, распределений ${t.moved_allocations || 0}${t.moved_prices ? `, изменённых цен ${t.moved_prices}` : ''}.`)
               if (t.left_marks || t.left_allocations || t.left_prices) parts.push(`У прежней версии остались (позиций нет в новом файле): отметок ${t.left_marks || 0}, распределений ${t.left_allocations || 0}${t.left_prices ? `, изменённых цен ${t.left_prices}` : ''}.`)
               if (res.mastered) parts.push(`Списания листа «Освоение» — распределениями: ${res.mastered}.`)
+              const tk = res.taken
+              if (tk?.error) parts.push(`«Забрано» из файла не записано: ${tk.error} — смета при этом загружена, распределения можно внести в окне позиции.`)
+              else if (tk) {
+                parts.push(`«Забрано» из файла — распределениями: ${tk.inserted}${tk.dup ? `; уже были у позиций (тот же тендер) — ${tk.dup}` : ''}.`)
+                if (tk.missing?.length) parts.push(`Тендеры без карточки у объекта (записаны номером, подрядчика выберите в окне позиции): ${tk.missing.map((x) => `№ ${x}`).join(', ')}.`)
+                if (tk.moneySkipped) parts.push(`Частично забранные (${tk.moneySkipped}) не записаны: сумма без объёма заработает после обновления базы (миграция 20270314) — затем загрузите файл заново.`)
+              }
               if (res.fileErrors?.length) parts.push(`Исходные файлы не сохранились: ${res.fileErrors.join('; ')} — смета при этом рабочая.`)
               if (res.detailsSkipped) parts.push('Состав позиций (ресурсы) не сохранён: база ещё без миграции 20270309 — после её применения загрузите файлы заново.')
               setTransferNote(parts.join(' '))
@@ -853,7 +958,8 @@ export default function KpEstimateWorkspace({ objectId, objectName = '' }) {
         </Suspense>
       )}
       {dialog === 'history' && shown && <HistoryDialog estimateId={shown.id} onClose={() => setDialog(null)} onGoto={(rowId) => { setDialog(null); goTo(rowId) }} />}
-      {dialog === 'passport' && shown && <PassportDialog estimate={shownFull} onClose={() => setDialog(null)} />}
+      {dialog === 'passport' && shown && <PassportDialog estimate={shownFull} onClose={() => setDialog(null)} files={sourceFiles}
+        onDownload={(f) => downloadS3File(f.s3_key, f.file_name).catch((e) => setNotice({ kind: 'error', text: e.message || String(e) }))} />}
       {dialog === 'prices' && canPrice && tree && (
         <Suspense fallback={<DialogFallback />}>
           <KpEstimatePriceDocDialog tree={tree} estimate={shownFull} effective={effective} prices={prices} states={computed.states} marks={marks}

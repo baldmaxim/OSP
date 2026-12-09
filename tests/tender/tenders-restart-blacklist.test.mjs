@@ -382,7 +382,13 @@ describe('Перезапуск: какой тендер заменил — ст�
       await page.waitForFunction(() => /перезапуск\s*№ 198$/.test((document.querySelector('.trs-mark--from')?.innerText || '').trim()))
 
       // Статус прежнего ушёл из «Перезапуска» — связь снимается, у нового снова «+ перезапуск».
+      // У ОС вход в «Идет тендерная процедура» — через чек-лист запуска (tender-launch-checklist.test.mjs).
       await pickStatus(page, 198, 'Идет тендерная процедура')
+      const checklist = page.locator('.modal.tlc-modal')
+      await checklist.waitFor()
+      await checklist.getByRole('checkbox', { name: 'Отметить все' }).check()
+      await checklist.getByRole('button', { name: /Чек-лист закрыт/ }).click()
+      await checklist.waitFor({ state: 'detached' })
       await page.waitForFunction(() => window.__fakeDb.tenders.find((r) => r.id === 'tender-3').status === 'Идет тендерная процедура')
       assert.deepEqual(await fakeTender(page, 'tender-3'), { status: 'Идет тендерная процедура', link: null })
       await registryRow(page, 194).locator('.trs-mark').waitFor({ state: 'detached' })

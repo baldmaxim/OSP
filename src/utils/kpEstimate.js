@@ -9,7 +9,10 @@
 //   • распределение (kp_estimate_allocations) — одно окно: тендер (может не быть) + подрядчик, который его выиграл, +
 //     объём. Объём строки — pz_qty; у строк, записанных до 13.11 (тендер и договор с двумя объёмами), — больший из
 //     pz_qty и contract_qty. Строки складываются: тендер с двумя победителями — две строки;
-//   • свободно = актуальный − распределённый. Меньше нуля — превышение (подсвечивается, не запрещается).
+//   • свободно = актуальный − распределённый. Меньше нуля — превышение (подсвечивается, не запрещается);
+//   • распределение суммой без объёма (09.12.2026, «добавь возможность забирать деньги без указания объёма»; поле amount,
+//     миграция 20270314): деньги — в рублях, в объёме они — сумма / действующая цена за единицу; у позиции без объёма
+//     (деньги есть, «Кол-ва (ГП)» нет) состояние считается по деньгам.
 // Изменение актуального объёма распределений не трогает: превышение станет видно, решает человек.
 
 // Заливка — только два значения (27.11.2026, пользователь: «Заливки только два цвета — полностью забрано, частично
@@ -110,6 +113,11 @@ export function descendantsOf(tree, id) {
 // ── Распределения ───────────────────────────────────────────────────────────
 // Объём строки распределения (строки до 13.11 — тендер и договор с двумя объёмами — по большему).
 export const allocQty = (a) => round6(Math.max(num(a?.pz_qty) || 0, num(a?.contract_qty) || 0))
+// Сумма распределения «деньгами» (amount, ₽; без миграции 20270314 поля нет — 0).
+export const allocAmount = (a) => Math.max(num(a?.amount) || 0, 0)
+export const isMoneyAlloc = (a) => num(a?.amount) !== null
+// Объём или сумма распределения для подписи: «12,5» или «1 406 800,21 ₽».
+export const allocValueText = (a) => (isMoneyAlloc(a) ? `${fmtMoney(allocAmount(a))} ₽` : fmtQty(allocQty(a)))
 
 // Пара «тендер + подрядчик» — как уникальный индекс базы kp_estimate_allocations_pair.
 const labelKey = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim()
@@ -127,21 +135,29 @@ export function positionState(row, mark, allocations, eff = null) {
   const actualSet = mark?.actual_qty !== null && mark?.actual_qty !== undefined && mark?.actual_qty !== ''
   const actual = actualSet ? Number(mark.actual_qty) : original
   const diff = round6(actual - original)
-  const distributed = round6((allocations || []).reduce((s, a) => s + allocQty(a), 0))
-  const free = round6(actual - distributed)
   const price = eff?.unit ?? unitPrice(row)
+  const byQty = round6((allocations || []).reduce((s, a) => s + allocQty(a), 0))
+  const amount = round2((allocations || []).reduce((s, a) => s + allocAmount(a), 0))
+  // Деньги без объёма — долей объёма по цене за единицу; цены нет (у позиции нет «Кол-ва (ГП)») — состояние по деньгам.
+  const distributed = round6(byQty + (price ? amount / price : 0))
+  const free = round6(actual - distributed)
+  const budget = eff ? eff.total : rowTotal(row)
+  // Позиция с деньгами, но без цены за единицу (нет «Кол-ва (ГП)»), — по деньгам и до первой суммы: свободна её стоимость.
+  const byMoney = !price && (amount > 0 || budget > 0)
+  const freeMoney = byMoney ? round2(budget - amount) : round2(free * price)
   let status
-  if (!actual && !distributed) status = 'empty'
+  if (byMoney) status = freeMoney < -0.005 ? 'over' : amount <= 0.005 ? 'none' : Math.abs(freeMoney) <= 0.005 ? 'full' : 'partial'
+  else if (!actual && !distributed) status = 'empty'
   else if (free < -eps(actual)) status = 'over'
   else if (distributed <= eps(actual)) status = 'none'
   else if (Math.abs(free) <= eps(actual)) status = 'full'
   else status = 'partial'
   return {
     original, actual, actualSet, diff, changed: actualSet && Math.abs(diff) > eps(original),
-    distributed, free, status, price,
-    budget: rowTotal(row),
-    distributedMoney: round2(distributed * price),
-    freeMoney: round2(free * price),
+    distributed, free, status, price, amount, byMoney,
+    budget, // стоимость строки по действующей цене: от неё — «свободно» позиции без объёма
+    distributedMoney: round2(byQty * price + amount),
+    freeMoney,
     actualMoney: round2(actual * price),
     // Актуальная стоимость: актуальный объём × действующая цена; без объёма — стоимость строки (у позиции с деньгами, но без
     // «Кол-ва (ГП)», цены за единицу нет).
@@ -254,11 +270,13 @@ export function rowHaystack(row, mark, allocations) {
   return fold(parts.filter(Boolean).join(' \u0001 '))
 }
 
-// «Показать»: один выбор вместо панели фильтров и плиток-счётчиков.
+// «Показать»: один выбор вместо панели фильтров и плиток-счётчиков. В списке (menu) с 09.12.2026 — только «не распределено»
+// и «частично распределено» (владелец: «оставь только не распределено, частично распределено»); прочие пункты работают, но
+// в списке видны, лишь пока выбраны (плашка «Превышение: N» над таблицей включает «превышение»).
 export const SHOW_OPTIONS = [
-  { key: 'all', label: 'Все строки' },
-  { key: 'none', label: 'Не распределено', count: (t) => t.counts.none },
-  { key: 'partial', label: 'Частично', count: (t) => t.counts.partial },
+  { key: 'all', label: 'Все строки', menu: true },
+  { key: 'none', label: 'Не распределено', count: (t) => t.counts.none, menu: true },
+  { key: 'partial', label: 'Частично распределено', count: (t) => t.counts.partial, menu: true },
   { key: 'full', label: 'Распределено', count: (t) => t.counts.full },
   { key: 'over', label: 'Превышение', count: (t) => t.counts.over },
   { key: 'changed', label: 'Объём изменён', count: (t) => t.changed },
@@ -266,8 +284,7 @@ export const SHOW_OPTIONS = [
   { key: 'note', label: 'С примечанием', count: (t) => t.notes },
   { key: 'fill_full', label: 'Залито: полностью забрано', count: (t) => t.fillFull },
   { key: 'fill_partial', label: 'Залито: частично забрано', count: (t) => t.fillPartial },
-  // Прежние цвета — пункт виден, только пока такие строки есть (Workspace).
-  { key: 'fill', label: 'Прежняя заливка', count: (t) => t.fillOther, legacy: true },
+  { key: 'fill', label: 'Прежняя заливка', count: (t) => t.fillOther },
 ]
 export const showActive = (show) => !!show && show !== 'all'
 
@@ -376,7 +393,10 @@ export function planTenderAllocation({ rowIds, tree, states, allocsByRow, target
     const s = states.get(id)
     if (!s || s.free <= eps(s.actual)) { skipped.push(id); continue }
     const existing = (allocsByRow.get(id) || []).find((a) => pairKey(a) === key)
-    if (existing) {
+    if (existing && isMoneyAlloc(existing)) {
+      // Пара записана суммой — растёт сумма (на деньги остатка).
+      updates.push({ id: existing.id, row_id: id, row_version: existing.row_version, amount: round2(allocAmount(existing) + s.freeMoney) })
+    } else if (existing) {
       updates.push({ id: existing.id, row_id: id, row_version: existing.row_version, pz_qty: round6(allocQty(existing) + s.free) })
     } else {
       inserts.push({

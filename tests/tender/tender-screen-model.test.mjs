@@ -52,7 +52,7 @@ describe('Путь экрана тендера', () => {
 
   it('«Редактировать» ведёт в форму реестра своего раздела', () => {
     assert.equal(editRegistryPath(tender()), '/tenders/construction?edit=t-1')
-    assert.equal(editRegistryPath(tender({ department: 'joint' })), '/tenders/joint?edit=t-1')
+    assert.equal(editRegistryPath(tender({ department: 'joint' })), '/tenders/construction?edit=t-1')
     assert.equal(editRegistryPath(tender({ tender_type: 'materials' })), '/tenders/materials?edit=t-1')
   })
 })

@@ -19,6 +19,7 @@ import useBodyClass from '../hooks/useBodyClass'
 import '../components/ParticipantsTable.css'
 import VorDocsModal from '../components/VorDocsModal'
 import { IconPencil, IconHistory } from '../components/icons/ActionIcons'
+import { isMainConstructionTender, tenderNotesAccess } from '../utils/tenderNotesAccess'
 import { TenderRestartHeaderMark } from '../components/TenderRestartMark'
 import AccessDenied from '../components/AccessDenied'
 import FilterDropdown from '../components/FilterDropdown'
@@ -87,17 +88,23 @@ function numberDepth(s) {
 function TenderDetailPage() {
   const { tenderId } = useParams()
   const navigate = useNavigate()
-  const { userProfile, canEdit, scopedObjectIds } = useRole()
+  const { userProfile, canEdit, scopedObjectIds, role } = useRole()
   // Рабочий слой экрана: окна и меню, вынесенные в <body>, оформляются под ui-work (workUi.css).
   useBodyClass('ui-work-portal')
   // Вкладка и подвкладка — в адресе (?tab=…&sub=…): F5 и прямая ссылка открывают то же место.
   const { tab: activeTab, sub: activeSub, setTab, setSub } = useTenderTabParam()
-  // Руководитель строительства (привязан к объекту) не видит внутренние примечания.
-  const hideNotes = scopedObjectIds.length > 0
   // task 333: гейт add/edit/delete для раздела «tenders»
   const canEditTenders = canEdit('tenders')
 
   const [tender, setTender] = useState(null)
+  // Примечания участников (utils/tenderNotesAccess.js): привязанный к объектам сотрудник их не видит. Руководитель
+  // строительства в тендере основного строительства видит оба примечания — тендера и участников — только для чтения
+  // (просьба пользователя 04.12.2026, как в реестре /tenders/construction).
+  const notesAccess = tenderNotesAccess({
+    role, scoped: scopedObjectIds.length > 0, canEditTenders, construction: isMainConstructionTender(tender),
+  })
+  const hideNotes = !notesAccess.visible
+  const canEditNotes = notesAccess.editable
   const [tenderCounterparties, setTenderCounterparties] = useState([])
   // Когда КП контрагента фактически попало на сайт: counterparty_id → ISO-дата.
   // Источник — загруженный файл КП, а если файла нет (кабинет подрядчика) — строки расценок.
@@ -1085,7 +1092,7 @@ function TenderDetailPage() {
   const refreshHistory = () => { if (historyLoadedRef.current) loadAuditLog() }
 
   const handleSaveNotes = async () => {
-    if (!tender) return
+    if (!tender || !canEditNotes) return
     // Служебные символы из Word/PDF/1С Postgres не принимает (22P05) — чистим до отправки.
     const oldValue = sanitizeUserText(tender.notes) || ''
     const newValue = sanitizeUserText(notesDraft) || ''
@@ -1418,6 +1425,8 @@ function TenderDetailPage() {
   }
 
   const handleUpdateParticipantNotes = async (tenderCounterpartyId, notes) => {
+    // Только для чтения (руководитель строительства в ОС) — не пишем.
+    if (!canEditNotes) return
     const cleanNotes = sanitizeUserText(notes) || ''
     const tc = tenderCounterparties.find(x => x.id === tenderCounterpartyId)
     const oldNotes = sanitizeUserText(tc?.notes || '') || ''
@@ -1603,6 +1612,7 @@ function TenderDetailPage() {
         kpUploadedAt={kpUploadedAt}
         canEdit={canEditTenders}
         hideNotes={hideNotes}
+        canEditNotes={canEditNotes}
         onInvite={handleOpenAddParticipantModal}
         onStatus={handleUpdateParticipantStatus}
         onNotes={handleUpdateParticipantNotes}
@@ -1660,11 +1670,11 @@ function TenderDetailPage() {
         value={notesDraft}
         onChange={(e) => setNotesDraft(e.target.value)}
         onBlur={handleSaveNotes}
-        placeholder="Свободные заметки по тендеру: ход переговоров, особые условия, риски, договорённости…"
+        placeholder={canEditNotes ? 'Свободные заметки по тендеру: ход переговоров, особые условия, риски, договорённости…' : 'Примечание не заполнено'}
         aria-label="Примечание"
         rows={2}
-        readOnly={!canEditTenders}
-        disabled={!canEditTenders}
+        readOnly={!canEditNotes}
+        disabled={!canEditNotes}
       />
     </div>
   )

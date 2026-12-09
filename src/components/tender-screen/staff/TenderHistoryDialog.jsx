@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { IconTrophy } from '../../icons/ActionIcons'
+import { LAUNCH_CHECKLIST_EVENT } from '../../../utils/tenderLaunchChecklist'
 
 // Окно «История изменений» тендера (раньше — вкладка «История»). Грузит и хранит историю страница (loadAuditLog при первом
 // открытии окна): окно только показывает events / loading / error.
@@ -63,6 +64,14 @@ function eventIcon(eventType) {
     case 'participant_added': return '➕'
     case 'participant_removed': return '➖'
     case 'participant_status': return '📞'
+    // Чек-лист запуска тендерной процедуры закрыт (utils/tenderLaunchChecklist.js).
+    case LAUNCH_CHECKLIST_EVENT: return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+        strokeLinecap="round" strokeLinejoin="round" aria-hidden className="launch-checklist-icon">
+        <path d="M9 6h11" /><path d="M9 12h11" /><path d="M9 18h11" />
+        <path d="m3 6 1.5 1.5L7 5" /><path d="m3 12 1.5 1.5L7 11" /><path d="m3 18 1.5 1.5L7 17" />
+      </svg>
+    )
     default: return '•'
   }
 }

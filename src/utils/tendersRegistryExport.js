@@ -4,6 +4,8 @@
 // счётчиков строит заголовки и строки таблицы. Её проверяет тест; сама книга
 // собирается в buildTendersRegistryWorkbook (xlsx-js-style грузится лениво).
 
+import { departmentConfig } from './tenderDepartments.js'
+
 const PHASE_LABEL = {
   not_started: 'Не начат',
   in_progress: 'В работе',
@@ -38,12 +40,16 @@ export function rdCodesText(codes = []) {
     .join('\n')
 }
 
-// options: { isMaterialsView, withConstructionPhases, withVorPhase, hideNotes, today }
+// options: { isMaterialsView, withConstructionPhases, withVorPhase, hideNotes, today, withDepartment, rowPhases }
 // withVorPhase — только колонки «ВОРы и РД» (совместные тендеры: плана затрат и
 // тендера на материалы у них нет).
+// withDepartment — столбец «Направление» (в реестре выбрано несколько направлений, 08.12.2026).
+// rowPhases(t) → { construction, vor } — какие этапы есть у направления строки: ячейки остальных пустые (у ГО нет ни
+// ВОР, ни плана затрат; у совместных — только ВОР). Без него — все этапы у всех строк, как раньше.
 // supplyProgress — Map(основной тендер → { positions, priced }): расценка снабжением на сайте (тендеры на материалы).
 export function buildTendersRegistryRows(tenders, { rdCodesByTender = new Map(), proposalCounts = {}, docCounts = {}, supplyProgress = new Map(), options = {} } = {}) {
   const { isMaterialsView = false, withConstructionPhases = true, withVorPhase = false, hideNotes = false, today = new Date().toISOString().slice(0, 10) } = options
+  const { withDepartment = false, rowPhases = () => ({ construction: true, vor: true }) } = options
 
   if (isMaterialsView) {
     // № — номер основного тендера (как в интерфейсе); у самой записи на материалы
@@ -78,7 +84,7 @@ export function buildTendersRegistryRows(tenders, { rdCodesByTender = new Map(),
     return { headers, rows }
   }
 
-  const headers = ['№ тендера', 'Объект', 'Адрес объекта', 'Описание работ', 'Шифр РД', 'Статус',
+  const headers = ['№ тендера', ...(withDepartment ? ['Направление'] : []), 'Объект', 'Адрес объекта', 'Описание работ', 'Шифр РД', 'Статус',
     'Начало тендерных процедур', 'Окончание тендерных процедур', 'Срок истёк', 'Ответственный по тендеру',
     'Участников', 'КП предоставлено', 'Победитель', 'Тендерный пакет', 'Документов тендерного пакета']
   if (withConstructionPhases) {
@@ -94,8 +100,12 @@ export function buildTendersRegistryRows(tenders, { rdCodesByTender = new Map(),
   const rows = tenders.map((t) => {
     const counts = proposalCounts[t.id] || { total: 0, proposalProvided: 0 }
     const done = t.status === 'Завершен'
+    const phases = rowPhases(t)
+    // Ячейка этапа, которого у направления строки нет, — пустая.
+    const phase = (has, value) => (has ? value : '')
     const row = [
       t.public_tender_number ?? '',
+      ...(withDepartment ? [departmentConfig(t.department || 'construction').label] : []),
       objectNameOf(t),
       t.objects?.address || '',
       t.work_description || '',
@@ -113,23 +123,23 @@ export function buildTendersRegistryRows(tenders, { rdCodesByTender = new Map(),
     ]
     if (withConstructionPhases) {
       row.push(
-        t.rd_checked ? `Да${t.rd_checked_at ? `, ${fmtDate(t.rd_checked_at)}` : ''}${t.rd_checked_by ? `, ${t.rd_checked_by}` : ''}` : '',
-        PHASE_LABEL[t.vor_status || 'not_started'] || t.vor_status,
-        t.vor_sto_name || t.vor_responsible?.full_name || '',
-        t.vor_link || '',
-        docCounts.vor?.[t.id] || 0,
-        PHASE_LABEL[t.cost_plan_status || 'not_started'] || t.cost_plan_status,
-        t.cost_plan_responsible?.full_name || '',
-        t.cost_plan_link || '',
-        t.materials_tender ? (t.materials_tender.status || 'Не начат') : '',
+        phase(phases.construction, t.rd_checked ? `Да${t.rd_checked_at ? `, ${fmtDate(t.rd_checked_at)}` : ''}${t.rd_checked_by ? `, ${t.rd_checked_by}` : ''}` : ''),
+        phase(phases.vor, PHASE_LABEL[t.vor_status || 'not_started'] || t.vor_status),
+        phase(phases.vor, t.vor_sto_name || t.vor_responsible?.full_name || ''),
+        phase(phases.vor, t.vor_link || ''),
+        phase(phases.vor, docCounts.vor?.[t.id] || 0),
+        phase(phases.construction, PHASE_LABEL[t.cost_plan_status || 'not_started'] || t.cost_plan_status),
+        phase(phases.construction, t.cost_plan_responsible?.full_name || ''),
+        phase(phases.construction, t.cost_plan_link || ''),
+        phase(phases.construction, t.materials_tender ? (t.materials_tender.status || 'Не начат') : ''),
       )
     } else if (withVorPhase) {
       row.push(
-        PHASE_LABEL[t.vor_status || 'not_started'] || t.vor_status,
-        t.vor_sto_name || t.vor_responsible?.full_name || '',
-        fmtDate(t.vor_end_date),
-        t.vor_link || '',
-        docCounts.vor?.[t.id] || 0,
+        phase(phases.vor, PHASE_LABEL[t.vor_status || 'not_started'] || t.vor_status),
+        phase(phases.vor, t.vor_sto_name || t.vor_responsible?.full_name || ''),
+        phase(phases.vor, fmtDate(t.vor_end_date)),
+        phase(phases.vor, t.vor_link || ''),
+        phase(phases.vor, docCounts.vor?.[t.id] || 0),
       )
     }
     row.push(
@@ -149,7 +159,7 @@ export function buildTendersRegistryRows(tenders, { rdCodesByTender = new Map(),
 const COL_WIDTH = {
   '№ тендера': 10, 'Основной тендер №': 12, 'Объект': 28, 'Адрес объекта': 30, 'Описание работ': 44, 'Шифр РД': 34,
   'Статус': 22, 'Ответственный по тендеру': 26, 'Ответственный': 26, 'Ответственный (снабжение)': 26, 'Победитель': 30, 'Примечание': 40,
-  'Путь к папке': 40,
+  'Путь к папке': 40, 'Направление': 22,
 }
 
 export async function buildTendersRegistryWorkbook({ headers, rows, sheetName = 'Реестр тендеров' }) {

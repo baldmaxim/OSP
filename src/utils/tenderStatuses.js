@@ -12,9 +12,11 @@ export const VOR_PREP_STATUS = 'Подготовка ВОР'
 // migration/data/20261106_tenders_restart_status.sql. Каким тендером перезапущен — utils/tenderRestart.js (18.11.2026).
 export const RESTART_STATUS = 'Перезапуск'
 export const COMPLETED_MAIN_STATUS = 'Завершен'
+// Вход в тендерную процедуру у основного строительства — только через чек-лист (utils/tenderLaunchChecklist.js, 04.12.2026).
+export const TENDER_PROCEDURE_STATUS = 'Идет тендерная процедура'
 
 const MAIN_STATUSES = [
-  TENDER_REQUEST_STATUS, VOR_PREP_STATUS, 'Идет тендерная процедура', 'Подведение итогов', COMPLETED_MAIN_STATUS,
+  TENDER_REQUEST_STATUS, VOR_PREP_STATUS, TENDER_PROCEDURE_STATUS, 'Подведение итогов', COMPLETED_MAIN_STATUS,
   'Приостановка тендера', RESTART_STATUS,
 ]
 

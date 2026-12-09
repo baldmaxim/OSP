@@ -924,6 +924,40 @@
         "select",
         "update"
       ]
+    },
+    "responsible_pickers": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "responsible_eligibility": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
+    },
+    "object_gsr_items": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
+    },
+    "object_gsr_contractors": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
+    },
+    "object_gsr_log": {
+      "authenticated": [
+        "select"
+      ]
     }
   },
   "rpc": {
@@ -1312,6 +1346,12 @@
       "authenticated"
     ],
     "gpr_delete": [
+      "authenticated"
+    ],
+    "responsible_candidates": [
+      "authenticated"
+    ],
+    "object_gsr_import": [
       "authenticated"
     ]
   }

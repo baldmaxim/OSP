@@ -66,6 +66,27 @@ export const submissionNeedsComment = (req) => !!SUBMISSION_HINT[submissionOf(re
 // ФИО на момент назначения (submission_resp_name). Колонок нет — выбора и фильтра нет.
 export const NO_SUBMISSION_RESP = '__none__'
 export const hasSubmissionRespColumns = (requests) => (requests || []).some(r => r.submission_resp_user_id !== undefined)
+// «Статус СТО» (миграция 20270311, решение пользователя 03.12.2026): статус работы сметно-технического отдела по заявке —
+// те же варианты, что у статуса ВОР в «ВОРах и РД», — и ответственный СТО (sto_user_id / sto_name), как «Ответственный
+// СТО» там же. Колонок ещё нет в базе — столбца нет.
+export const STO_DEFAULT = 'not_started'
+export const STO_STATUS_OPTIONS = [
+  { value: 'not_started', label: 'Не начат', className: 'is-empty' },
+  { value: 'in_progress', label: 'В работе', className: 'dcr-sto-in-progress' },
+  { value: 'completed', label: 'Завершено', className: 'dcr-sto-completed' },
+  { value: 'not_required', label: 'Не требуется', className: 'dcr-sto-not-required' },
+]
+export const STO_STATUS_LABEL = Object.fromEntries(STO_STATUS_OPTIONS.map(o => [o.value, o.label]))
+export const STO_STATUS_CLASS = Object.fromEntries(STO_STATUS_OPTIONS.map(o => [o.value, o.className]))
+export const hasStoColumns = (requests) => (requests || []).some(r => r.sto_status !== undefined)
+export const stoStatusOf = (req) => req?.sto_status || STO_DEFAULT
+// Роль СТО — как её узнаёт база (list_sto_employees, правило шлюза): ключ sto… или «сметн» в названии.
+export const isStoRole = (key, label) => /^sto/i.test(key || '') || /сметн/i.test(label || '')
+// Ответственный заявки — как в тендерах: инженеры ОСП (должность «Инженер ОСП» в справочнике «Сотрудники»).
+export const OSP_ENGINEER_POSITION = 'Инженер ОСП'
+// Ключ ФИО для сравнения строк справочника — как responsibleContacts (cleanPersonName, без учёта регистра).
+export const personKey = (name) => cleanPersonName(name).toLowerCase()
+export const isOspEngineer = (c) => String(c?.position || '').trim().toLowerCase() === OSP_ENGINEER_POSITION.toLowerCase()
 export const isCostIncreaseRole = (key, label) => /^udoroj/i.test(key || '') || /удорож/i.test(label || '')
 // Сотрудники «Отдела по удорожанию» из справочника employee_directory (role — ключ роли) по алфавиту.
 export function costIncreaseEmployees(employees, roleLabels = {}) {
@@ -76,10 +97,28 @@ export function costIncreaseEmployees(employees, roleLabels = {}) {
 // Ключ заявки для фильтра «Ответственный ОКС»: id сотрудника или «не назначен».
 export const submissionRespKey = (req) => req?.submission_resp_user_id || NO_SUBMISSION_RESP
 
+// Ответственный заявки (миграция 20270313, решение владельца 08.12.2026) — пользователь портала: responsible_user_id и ФИО
+// на момент назначения (responsible_name). Пока заявку не переназначили — прежний контакт «Сотрудников» (responsible).
+// key — для фильтра, отчёта и выбора: id пользователя; «name:<ФИО>» — прежний контакт (человек с несколькими строками
+// справочника — один ключ); NO_RESPONSIBLE — не назначен. → { key, name, userId, legacy }
+export const NO_RESPONSIBLE = '_unassigned'
+export const LEGACY_RESPONSIBLE_PREFIX = 'name:'
+export const hasResponsibleUserColumns = (requests) => (requests || []).some(r => r.responsible_user_id !== undefined)
+export function dcResponsibleOf(req) {
+  if (req?.responsible_user_id) {
+    return { key: req.responsible_user_id, name: cleanPersonName(req.responsible_name) || 'Сотрудник', userId: req.responsible_user_id, legacy: false }
+  }
+  const legacyName = cleanPersonName(req?.responsible?.full_name)
+  if (req?.responsible_contact_id) {
+    return { key: `${LEGACY_RESPONSIBLE_PREFIX}${legacyName.toLowerCase() || req.responsible_contact_id}`, name: legacyName || 'Сотрудник', userId: null, legacy: true }
+  }
+  return { key: NO_RESPONSIBLE, name: '', userId: null, legacy: false }
+}
+
 // Ответственный заявки — контакт справочника contacts. Один человек там бывает несколько раз (строка на объект), а ФИО —
 // с лишними пробелами: на копии 02.11 имя с пробелом в начале стояло в списке выше «А». В выборе — по строке на ФИО,
 // чистое имя, по алфавиту; одно ФИО представляет первая его строка справочника.
-const cleanPersonName = (name) => (name || '').replace(/\s+/g, ' ').trim()
+export const cleanPersonName = (name) => (name || '').replace(/\s+/g, ' ').trim()
 
 export function responsibleContacts(contacts) {
   const byName = new Map()

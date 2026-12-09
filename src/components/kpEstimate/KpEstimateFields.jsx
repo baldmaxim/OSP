@@ -2,12 +2,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { tenderLabel, tenderOptionLabel, tenderWinners } from '../../utils/kpEstimate'
 
-export function Modal({ title, ariaLabel, onClose, children, footer, wide = false, extra = null, className = '' }) {
+// paused — поверх открыто другое окно (паспорт из окна строки, 09.12.2026): Esc закрывает только верхнее.
+export function Modal({ title, ariaLabel, onClose, children, footer, wide = false, extra = null, className = '', paused = false }) {
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  const pausedRef = useRef(paused)
+  pausedRef.current = paused
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    const onKey = (e) => { if (e.key === 'Escape' && !pausedRef.current) closeRef.current() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [])
   return (
     <div className="kpe-modal-overlay" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <div className={`kpe-modal${wide ? ' kpe-modal--wide' : ''}${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true"
@@ -112,7 +117,7 @@ export function TenderContractorFields({ draft, setDraft, pickers, disabled }) {
   }, [pickers, draft.tender_id]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
-      <label className="kpe-f"><span>Тендер <span className="kpe-f-opt">(если есть)</span></span>
+      <label className="kpe-f"><span>Тендер</span>
         <SearchSelect value={draft.tender_label || ''} options={tenderOptions} label="Тендер" placeholder="№ тендера или работы" disabled={disabled}
           onPick={(o) => {
             if (o.tender) {

@@ -84,3 +84,95 @@ export default function DcRequestNote({ value, open, onToggle, canEdit, onSave }
     </div>
   )
 }
+
+// Примечание заявки на компьютере (03.12.2026: «как в тендерах») — раскрывается кнопкой под номером заявки, блоком как
+// «Примечание по тендеру»: заголовок и карандаш, правка — поле с «Сохранить» / «Отмена» (Ctrl+Enter — сохранить,
+// Esc — отмена). Не сохранилось — поле остаётся открытым с написанным. onSave(text) → { saved, text }.
+export function DcRequestNoteBlock({ value, canEdit, onSave }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [merged, setMerged] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const typedRef = useRef('')
+  const note = value || ''
+
+  const startEdit = () => {
+    typedRef.current = note
+    setDraft(note)
+    setFailed(false)
+    setMerged(false)
+    setEditing(true)
+  }
+  const cancel = () => { if (!saving) { setEditing(false); setFailed(false) } }
+  const save = async () => {
+    const typed = typedRef.current
+    if (typed.trim() === note) { setEditing(false); setFailed(false); return }
+    setSaving(true)
+    setFailed(false)
+    const result = await onSave(typed)
+    setSaving(false)
+    if (result.saved) {
+      setEditing(false)
+      setMerged((result.text || '') !== typed.trim())
+    } else {
+      setDraft(typed)
+      setFailed(true)
+    }
+  }
+
+  return (
+    <div className="dcr-note-block">
+      <div className="dcr-note-block-head">
+        <span className="dcr-note-block-title">Примечание</span>
+        {saving ? <span className="dcr-note-status">Сохранение…</span>
+          : failed ? <span className="dcr-note-status is-error">Не сохранено</span>
+            : merged ? <span className="dcr-note-status is-warn">Коллега изменил примечание, пока вы писали: сохранены оба текста</span>
+              : null}
+        {canEdit && !editing && (
+          <button
+            type="button"
+            className="dcr-note-block-icon"
+            onClick={startEdit}
+            title={note ? 'Редактировать примечание' : 'Добавить примечание'}
+            aria-label={note ? 'Редактировать примечание' : 'Добавить примечание'}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+            </svg>
+          </button>
+        )}
+      </div>
+      {editing ? (
+        <div className="dcr-note-block-edit">
+          <AutoGrowTextarea
+            key={draft}
+            className="dcr-note-block-input"
+            minHeight={72}
+            rows={3}
+            maxLength={DC_NOTE_MAX}
+            defaultValue={draft}
+            readOnly={saving}
+            autoFocus
+            placeholder="Заметки по ходу рассмотрения ДС"
+            aria-label="Примечание к заявке"
+            onInput={(e) => { typedRef.current = e.target.value }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') cancel()
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save() }
+            }}
+          />
+          <div className="dcr-note-block-actions">
+            <button type="button" className="dcr-note-block-btn is-save" onClick={save} disabled={saving}>
+              {saving ? 'Сохранение…' : 'Сохранить'}
+            </button>
+            <button type="button" className="dcr-note-block-btn" onClick={cancel} disabled={saving}>Отмена</button>
+          </div>
+        </div>
+      ) : (
+        <div className={`dcr-note-block-text${note ? '' : ' is-empty'}`}>{note || 'Примечание не заполнено'}</div>
+      )}
+    </div>
+  )
+}

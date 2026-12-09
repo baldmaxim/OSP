@@ -274,11 +274,10 @@ export function isMainConstruction(tender) {
   return tender?.objects?.status === 'main_construction' && (tender.tender_type === 'main' || !tender.tender_type)
 }
 
-// Куда ведёт «Редактировать»: форма со всеми полями — в реестре раздела.
+// Куда ведёт «Редактировать»: форма со всеми полями — в реестре. Основной тендер любого направления — в общем реестре
+// (08.12.2026), без ?dept=: выбор направлений в реестре не меняется, форма берёт правила направления самого тендера.
 export function editRegistryPath(tender) {
-  const section = tender?.tender_type === MATERIALS_TYPE
-    ? 'materials'
-    : (['warranty', 'joint', 'other'].includes(tender?.department) ? tender.department : 'construction')
+  const section = tender?.tender_type === MATERIALS_TYPE ? 'materials' : 'construction'
   return `/tenders/${section}?edit=${tender.id}`
 }
 

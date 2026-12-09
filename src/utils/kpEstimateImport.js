@@ -298,8 +298,20 @@ const STAGE_COLUMNS = {
   gpNote: ['примечание гп'],
   total: [/^кп до перекидок.*итого/],
   psdcRef: [/^сопоставление с .*псдц/],
+  // Что уже забрано тендерами (09.12.2026, «Событие_6_2_КП_ДГП_ДС 02.12»): суммы по позиции, номер тендера (бывает два
+  // через запятую — «225, 480») и примечание; «Остаток» = КП − забрано (на портале — «Свободно», не читается).
+  takenMaterials: ['забрано материалы'],
+  takenWorks: ['забрано работы'],
+  takenTotal: ['забрано итого'],
+  restMaterials: ['остаток м'],
+  restWorks: ['остаток р'],
+  restTotal: ['остаток и'],
+  tender: ['№ тендера', 'номер тендера'],
+  takenNote: ['примечание'],
 }
 const STAGE_REQUIRED = ['code', 'name', 'unit', 'materials', 'works']
+// Лист с этапами шире 40 столбцов: у «02.12» сверка с ПСДЦ — в AO.
+const STAGE_COLS = 48
 
 // Сводная «Укрупненная смета» книги «Смета и освоение» (27.11.2026, «ЛОТ33_Смета_и_освоение»: у «Лота 33» нет пары
 // «КП до перекидок» + «прямые затраты», только расчёты «Коробки» и «ВИС + фасад + благоустройство + отделка», сведённые
@@ -356,8 +368,10 @@ export function findKpSheet(XLSX, wb) {
       const tree = findHeader(rows, layout.cols, layout.required)
       if (tree) return { sheetName: name, rows, header: tree, layout: 'tree' }
     }
-    const stages = findHeader(rows, STAGE_COLUMNS, STAGE_REQUIRED)
-    if (stages) return { sheetName: name, rows, header: stages, layout: 'stages' }
+    if (findHeader(rows, STAGE_COLUMNS, STAGE_REQUIRED)) {
+      const wide = sheetRows(XLSX, wb.Sheets[name], STAGE_COLS)
+      return { sheetName: name, rows: wide, header: findHeader(wide, STAGE_COLUMNS, STAGE_REQUIRED), layout: 'stages' }
+    }
     const header = findHeader(rows, KP_COLUMNS, KP_REQUIRED)
     // «Смета» тоже содержит «Код», «Наименование», «Ед. изм.» — но не «Номер позиции» + «Коммерческая стоимость».
     if (header && norm(val(rows.find((r) => r.r === header.headerRow), header.cols.total)) !== 'коммерция итого') {
@@ -535,6 +549,28 @@ function stageTotal(row, c) {
   return m === null && w === null ? null : (m || 0) + (w || 0)
 }
 
+// «Забрано» строки: номер тендера, суммы и примечание (09.12.2026). Нет ни номера, ни сумм — null.
+const cleanNote = (v) => text(v).split(/\n+/).map((s) => s.replace(/[\s\u00a0]+/g, ' ').trim()).filter(Boolean).join(' · ')
+function takenOf(row, c) {
+  if (c.tender === undefined && c.takenTotal === undefined && c.takenMaterials === undefined) return null
+  const tender = text(val(row, c.tender)).replace(/\s+/g, ' ')
+  const m = cellNumber(val(row, c.takenMaterials))
+  const w = cellNumber(val(row, c.takenWorks))
+  const t = c.takenTotal !== undefined ? cellNumber(val(row, c.takenTotal)) : null
+  const total = t ?? (m === null && w === null ? null : (m || 0) + (w || 0))
+  if (!tender && total === null) return null
+  return { tender, materials: m, works: w, total, note: cleanNote(val(row, c.takenNote)), sheetRow: row.r }
+}
+// Строка-продолжение «забрано» (у «02.12»: «06.02.01.09 (2)», у 07.04.01 — тот же код без пометки): та же позиция ещё раз,
+// без сумм КП, с другим тендером на остаток. Это не позиция сметы — её «забрано» относится к позиции над ней.
+const baseCode = (code) => code.replace(/\s*\(\d+\)\s*$/, '')
+function isTakenContinuation(row, c, prev, code, name) {
+  if (!prev || prev.range) return false
+  if ([c.materials, c.works, c.total].some((i) => i !== undefined && val(row, i) !== null && val(row, i) !== '')) return false
+  if (!text(val(row, c.tender))) return false
+  return nameKey(name) === nameKey(prev.name) || (!!code && baseCode(code) === baseCode(prev.code))
+}
+
 function parseKpStagesSheet({ sheetName, rows, header }) {
   const c = header.cols
   const stages = stageColumns(rows, header)
@@ -543,9 +579,11 @@ function parseKpStagesSheet({ sheetName, rows, header }) {
   const after = []
   let fileTotals = null
   let fileStages = null
+  let fileTaken = null
   let ended = false
   let hasSubtotals = false
   let byCustomer = 0
+  let continuations = 0
   for (const row of rows) {
     if (row.r <= header.headerRow) continue
     const name = text(val(row, c.name))
@@ -562,10 +600,27 @@ function parseKpStagesSheet({ sheetName, rows, header }) {
     if (!code && /^итого/i.test(name)) {
       fileTotals = { materials: cellNumber(val(row, c.materials)), works: cellNumber(val(row, c.works)), total: stageTotal(row, c) }
       fileStages = stageValues(row, stages)
+      const t = takenOf(row, c)
+      if (t && t.total !== null) fileTaken = { materials: t.materials, works: t.works, total: t.total }
       ended = true
       continue
     }
     if (!name && !code) continue
+    const prev = items[items.length - 1]
+    if (isTakenContinuation(row, c, prev, code, name)) {
+      continuations++
+      const t = takenOf(row, c)
+      prev.taken = prev.taken || []
+      if (t.total !== null) prev.taken.push(t)
+      else {
+        // Без сумм («Забран полностью в 772?») — вопрос в файле: пояснением к «забрано» позиции, отдельной строкой не
+        // распределяется (иначе позиция ушла бы в превышение).
+        const extra = [`ещё № ${t.tender}`, t.note].filter(Boolean).join(': ')
+        if (prev.taken.length) prev.taken[prev.taken.length - 1].note = [prev.taken[prev.taken.length - 1].note, extra].filter(Boolean).join('; ')
+        else prev.taken.push({ ...t, note: extra })
+      }
+      continue
+    }
     const sub = subtotalOf(row, c)
     if (sub) hasSubtotals = true
     const qtyGpFile = cellNumber(val(row, c.qtyGp))
@@ -575,7 +630,10 @@ function parseKpStagesSheet({ sheetName, rows, header }) {
     const customerBasis = QTY_BY_CUSTOMER_FORMULA && !!qf && qf[1].toUpperCase() === custCol && !qtyGpFile && !!total && !!qtyCustomer
     if (customerBasis) byCustomer++
     const psdcRef = text(val(row, c.psdcRef))
+    // «Забрано» группы (если в файле там SUBTOTAL позиций) — сумма её позиций, не своё: распределяются только позиции.
+    const taken = sub ? null : takenOf(row, c)
     items.push({
+      ...(taken ? { taken: [taken] } : {}),
       sheetRow: row.r,
       code, pos: '', name,
       unit: text(val(row, c.unit)),
@@ -606,9 +664,15 @@ function parseKpStagesSheet({ sheetName, rows, header }) {
   items.forEach((it, index) => { it.index = index })
 
   const money = (t) => (t ? `${fmtRub(t.total || 0)}${t.materials !== null || t.works !== null ? ` (материалы ${fmtRub(t.materials || 0)}, работы ${fmtRub(t.works || 0)})` : ''}` : '—')
+  // Этапы договора (ДГП, ДС) в смету и паспорт не идут (09.12.2026: «ДГП не нужен»); их читает только окно «Цены по
+  // документу» администратора — по своему файлу (stages ниже).
   const passport = []
   if (fileTotals) passport.push(['КП до перекидок', `итог ${money(fileTotals)}`])
-  stages.forEach((s, i) => passport.push([s.label, [`итог ${money(fileStages?.[i])}`, s.note].filter(Boolean).join(' — ')]))
+  const takenItems = items.filter((it) => it.taken?.length)
+  if (takenItems.length) {
+    const tenders = [...new Set(takenItems.flatMap((it) => it.taken.map((t) => t.tender)).filter(Boolean))]
+    passport.push(['Забрано по тендерам (файл)', `${takenItems.length} поз., ${money(fileTaken)}; тендеры ${tenders.map((t) => `№ ${t}`).join('; ')} — распределениями`])
+  }
   if (byCustomer) passport.push(['Объём по кол-ву заказчика', `${byCustomer} поз.: «Кол-во ГП» пусто, сумма в файле посчитана от кол-ва заказчика — объём позиции взят тот же`])
   if (after.length) passport.push(['Ниже итога файла (в смету не вошло)', `${after[0]}${after.length > 1 ? ` и ещё строк: ${after.length - 1}` : ''}`])
   return {
@@ -616,6 +680,7 @@ function parseKpStagesSheet({ sheetName, rows, header }) {
     layout: 'stages', nesting, passport,
     stages: stages.map((s, i) => ({ label: s.label, short: s.short, totals: fileStages?.[i] || null, note: s.note || null })),
     qtyByCustomer: byCustomer,
+    taken: takenItems.length ? { positions: takenItems.length, continuations, file: fileTaken } : null,
   }
 }
 
@@ -1410,6 +1475,8 @@ export function buildEstimateRows({ kp = null, pz = null, kpFileName = '', pzFil
   if (!kp && !pz) return { error: 'no_files', message: 'Нужен файл КП, файл сметы ПЗ или оба.' }
   if (!kp && pz?.layout === 'resources') return { error: 'pz_without_kp', message: 'Файл «прямые затраты» загружается вместе с файлом «КП до перекидок» той же выгрузки: позиции сметы берутся из КП.' }
   const rows = []
+  // «Забрано» по тендерам из файла КП (09.12.2026) — после загрузки становится распределениями (takenToAllocations).
+  const taken = []
   const stats = { kpRows: 0, pzPositions: pz?.positions?.length || 0, linked: 0, pzOnly: 0, kpLeavesWithoutPz: 0 }
   let formulaCheck = { issues: [], totals: null }
 
@@ -1501,6 +1568,7 @@ export function buildEstimateRows({ kp = null, pz = null, kpFileName = '', pzFil
         pz: p ? (p.direct ? p.pz : slimPz(p, it)) : null,
         ...(details?.length ? { details } : {}),
       })
+      for (const t of it.taken || []) taken.push({ row_no: rows.length, ...t })
     }
     stats.kpRows = kp.items.length
     if (resLink) {
@@ -1574,7 +1642,7 @@ export function buildEstimateRows({ kp = null, pz = null, kpFileName = '', pzFil
       name: kpFileName, sheet: kp.sheetName, header_row: kp.headerRow, has_subtotals: kp.hasSubtotals, totals: kp.fileTotals,
       inline_pz: !pz && !!kp.hasInlinePz,
       ...(kp.layout ? { layout: kp.layout, nesting: kp.nesting, resources: kp.resources } : {}),
-      ...(kp.stages?.length ? { stages: kp.stages } : {}),
+      ...(kp.taken ? { taken: kp.taken } : {}),
     } : null,
     pz_file: pz ? {
       name: pzFileName, sheet: pz.sheetName, header_row: pz.headerRow, totals: pz.summaryTotals,
@@ -1597,7 +1665,7 @@ export function buildEstimateRows({ kp = null, pz = null, kpFileName = '', pzFil
     if (r.kp) r.kp = compactObject(r.kp)
     if (r.pz) r.pz = compactObject(r.pz)
   }
-  return { rows, meta, stats, mastering: pz?.mastering || [] }
+  return { rows, meta, stats, mastering: pz?.mastering || [], taken }
 }
 
 const compactObject = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && v !== ''))
@@ -1686,6 +1754,93 @@ export function masteringToAllocations(mastering, rows) {
   return { allocations: out, skipped }
 }
 
+// «Забрано» файла КП → распределения (09.12.2026, «Событие_6_2_КП_ДГП_ДС 02.12»: «тендеры, из которых забиралось, и сколько
+// забиралось, указать на сайте, как уже можно вручную»).
+//   • тендер — по «№» тендеров объекта (pickers.tenders, public_tender_number), подрядчик — его единственный победитель;
+//     нет такого номера у объекта — подписью «№ …» без карточки тендера; два номера в ячейке («225, 480») — одной строкой
+//     «№ 225, 480» на всю сумму (решение владельца 09.12.2026), подрядчик — общий единственный победитель обоих, если есть;
+//   • позиция забрана целиком одним тендером (сумма = стоимость КП) — всем объёмом; частично, несколькими тендерами или у
+//     позиции нет объёма — суммой без объёма (amount, 09.12.2026: «добавь возможность забирать деньги без указания объёма»;
+//     миграция 20270314 — без неё amounts = false, такие записи не пишутся и считаются в moneySkipped);
+//   • позиция без стоимости КП, «забранная полностью», — всем объёмом; запись без суммы (вопрос в файле) — не пишется.
+// Примечание распределения — «Примечание» файла и забранные суммы.
+const sameMoney = (a, b) => Math.abs((a || 0) - (b || 0)) <= Math.max(0.01, Math.abs(b || 0) * 1e-9)
+export const tenderNumbers = (s) => String(s || '').split(/[,;]+|\s+и\s+/).map((x) => x.replace(/^№\s*/, '').trim()).filter(Boolean)
+export function takenToAllocations(taken, rows, pickers = null, { amounts = true } = {}) {
+  const byNo = new Map(rows.map((r) => [r.row_no, r]))
+  const tenderByNo = new Map()
+  for (const t of pickers?.tenders || []) {
+    const k = t.public_tender_number === null || t.public_tender_number === undefined ? '' : String(t.public_tender_number).trim()
+    if (k && !tenderByNo.has(k)) tenderByNo.set(k, t)
+  }
+  const cpById = new Map((pickers?.counterparties || []).map((c) => [c.id, c]))
+  const winnersOf = (id) => new Set((pickers?.winners || []).filter((w) => w.tender_id === id).map((w) => w.counterparty_id).filter((x) => cpById.has(x)))
+  const perRow = new Map()
+  for (const t of taken || []) {
+    if (!perRow.has(t.row_no)) perRow.set(t.row_no, [])
+    perRow.get(t.row_no).push(t)
+  }
+  const allocations = []
+  const skipped = []
+  const found = new Set()
+  const missing = new Set()
+  const stats = { volume: 0, money: 0, moneySum: 0, moneySkipped: 0 }
+  for (const [rowNo, list] of perRow) {
+    const row = byNo.get(rowNo)
+    if (!row || !(row.kind === 'position' || row.kind === 'adjust')) { skipped.push({ row_no: rowNo, reason: 'not_position' }); continue }
+    const qty = rowQuantity(row)
+    const total = Number(row.kp?.total) || 0
+    const priced = list.filter((t) => t.total !== null && t.total !== undefined)
+    const whole = priced.length === 1 && qty > 0 && sameMoney(priced[0].total, total)
+    const byPair = new Map()
+    for (const t of list) {
+      if (t.total === null || t.total === undefined) { skipped.push({ row_no: rowNo, code: row.code, reason: 'no_sum', tender: t.tender }); continue }
+      let part
+      if (whole) part = { pz_qty: qty, amount: null }
+      else if (t.total > 0) {
+        if (!amounts) { stats.moneySkipped++; skipped.push({ row_no: rowNo, code: row.code, reason: 'no_amount_column', tender: t.tender }); continue }
+        part = { pz_qty: 0, amount: roundTo(t.total, 2) }
+      } else { skipped.push({ row_no: rowNo, code: row.code, reason: 'zero', tender: t.tender }); continue }
+      const nums = tenderNumbers(t.tender)
+      const tenders = nums.map((x) => tenderByNo.get(x) || null)
+      nums.forEach((x, i) => (tenders[i] ? found : missing).add(x))
+      const single = nums.length === 1 ? tenders[0] : null
+      let cp = null
+      if (tenders.length && tenders.every(Boolean)) {
+        const sets = tenders.map((x) => winnersOf(x.id))
+        const common = [...sets[0]].filter((id) => sets.every((s) => s.has(id)))
+        if (common.length === 1) cp = cpById.get(common[0])
+      }
+      const target = {
+        tender_id: single?.id || null,
+        tender_label: nums.length ? `№ ${nums.join(', ')}` : null,
+        counterparty_id: cp?.id || null,
+        counterparty_name: cp?.name || null,
+      }
+      if (!target.tender_label) { skipped.push({ row_no: rowNo, code: row.code, reason: 'no_tender' }); continue }
+      const sums = t.materials !== null || t.works !== null
+        ? `${fmtRub(t.total)} (материалы ${fmtRub(t.materials || 0)}, работы ${fmtRub(t.works || 0)})` : fmtRub(t.total)
+      const note = [t.note, `в файле забрано ${sums}`].filter(Boolean).join('; ').slice(0, 2000)
+      const key = `${target.tender_id || target.tender_label.toLowerCase()}|${target.counterparty_id || ''}`
+      const same = byPair.get(key)
+      if (same) {
+        // Тот же тендер второй строкой у позиции — одна запись (пара «тендер + подрядчик» у позиции одна).
+        if (part.amount !== null) same.amount = roundTo((same.amount || 0) + part.amount, 2)
+        else same.pz_qty = qty
+        same.note = [same.note, note].join('; ').slice(0, 2000)
+        continue
+      }
+      const alloc = { row_no: rowNo, ...target, ...part, note }
+      byPair.set(key, alloc)
+      allocations.push(alloc)
+    }
+  }
+  for (const a of allocations) {
+    if (a.amount !== null) { stats.money++; stats.moneySum += a.amount } else stats.volume++
+  }
+  stats.moneySum = roundTo(stats.moneySum, 2)
+  return { allocations, skipped, stats: { ...stats, tendersFound: [...found], tendersMissing: [...missing] } }
+}
 // Объём позиции, по которому считана её цена: только «Количество (ГП)» (13.11.2026: кол-во заказчика — другое, у К14
 // позиции без ГП — с нулевой стоимостью).
 export function rowQuantity(row) {

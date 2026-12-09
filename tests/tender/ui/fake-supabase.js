@@ -15,7 +15,9 @@
 // ?maxRows=N — потолок строк на ответ, как PGRST_DB_MAX_ROWS у PostgREST (у Supabase и шлюза — 1000): выборка без
 // страниц получает первые N строк, count — по-прежнему все.
 // window.__fakeMissingColumns[таблица] — колонок ещё нет (миграция не применена): выборка, где они названы (в списке полей
-// или в условии), отвечает 42703, как PostgREST.
+// или в условии), отвечает 42703, как PostgREST. window.__fakeMissingWrites — таблицы, у которых и запись (insert / upsert / update),
+// где названа такая колонка (даже со значением null), отвечает PGRST204 целиком, как PostgREST (09.12.2026, смета КП / ПЗ;
+// у остальных стендов запись не проверяется, как раньше).
 // window.__fakeMissingEmbeds[таблица] — связей ещё нет (встраивание alias:таблица!колонка(*)): выборка, где колонка
 // названа, отвечает PGRST200, как PostgREST.
 // window.__fakeUnique[таблица] — колонки уникального ключа: вставка дубля отвечает 23505, как база.
@@ -323,6 +325,12 @@ async function run(q) {
       stats.requests.findLast((r) => r.table === q.table && r.op === 'select').missing = absent
       return { data: null, count: null, error: { code: '42703', message: `column ${q.table}.${absent} does not exist` } }
     }
+  }
+  const missingWrite = q.op !== 'select' && q.op !== 'delete' && window.__fakeMissingWrites?.includes(q.table) && window.__fakeMissingColumns?.[q.table]
+  if (missingWrite) {
+    const named = new Set((q.payload || [q.patch || {}]).flatMap((r) => Object.keys(r || {})))
+    const absent = missingWrite.find((c) => named.has(c))
+    if (absent) return { data: null, count: null, error: { code: 'PGRST204', message: `Could not find the '${absent}' column of '${q.table}' in the schema cache` } }
   }
   const missingEmbed = q.op === 'select' && window.__fakeMissingEmbeds?.[q.table]?.find((c) => String(q.cols || '').includes(`!${c}(`))
   if (missingEmbed) {

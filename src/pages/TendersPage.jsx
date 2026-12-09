@@ -62,17 +62,25 @@ import {
 import PaperclipIcon from '../components/icons/PaperclipIcon'
 import FilterDropdown from '../components/FilterDropdown'
 import IconTile from '../components/IconTile'
-import { IconHardHat, IconShieldCheck, IconPackage, IconChevronDown } from '../components/icons/TenderHubIcons'
+import { IconHardHat, IconShieldCheck, IconPackage, IconChevronDown, IconBuilding } from '../components/icons/TenderHubIcons'
 import {
   IconObject, IconTag, IconUser, IconColumns, IconColumnsWide,
   IconJoint, IconOther, IconFolderTree, IconDocsStack, IconSearch,
 } from '../components/icons/ToolbarIcons'
 import { TENDER_DEPARTMENTS, departmentConfig, objectDeptBadge, tenderObjectName, isConstructionTender } from '../utils/tenderDepartments'
 import {
-  canMoveTender, departmentShort, moveNotes, moveProblem, objectsForDepartment, rowInRegistry, statusInDepartment, tenderDepartmentKey,
+  DEPARTMENT_KEYS, canMoveTender, departmentShort, moveNotes, moveProblem, objectsForDepartment, rowInRegistry, statusInDepartment,
+  tenderDepartmentKey,
 } from '../utils/tenderMove'
+import {
+  LEGACY_COMPACT_KEY, LEGACY_FILTERS_KEY, REGISTRY_COMPACT_KEY, REGISTRY_FILTERS_KEY, allDeptsSelected, deptFromParam,
+  deptsColumns, deptsQueryFilter, deptsStatuses, deptsTitle, loadDepts, readWithLegacy, rowHasVorPhase, rowIsConstruction,
+  saveDepts, statusesForDepts, tabForDepts, tenderInDepts, toggleDept,
+} from '../utils/tenderDeptSelection'
 import { moveMaterialsWithParent } from '../services/tenderMove'
-import { mainTenderStatuses, initialMainTenderStatus, shownMainTenderStatus, isClosedMainStatus, RESTART_STATUS } from '../utils/tenderStatuses'
+import {
+  mainTenderStatuses, initialMainTenderStatus, shownMainTenderStatus, isClosedMainStatus, RESTART_STATUS, TENDER_PROCEDURE_STATUS,
+} from '../utils/tenderStatuses'
 import {
   RESTART_LINK_FIELD, buildRestartIndex, hasRestartLink, restartLinkDescription, restartSourceCandidates, restartSourceLabel,
   restartTargetId,
@@ -82,6 +90,9 @@ import TenderRestartDialog from '../components/TenderRestartDialog'
 import { weekKey } from '../utils/weeks'
 import { TENDER_DUTY_NAMES, DUTY_OVERRIDE_KEY, parseDutyOverride, currentDuty } from '../utils/tenderDuty'
 import TenderCallReminder from '../components/TenderCallReminder'
+import TenderLaunchChecklist from '../components/TenderLaunchChecklist'
+import { LAUNCH_CHECKLIST_EVENT, launchChecklistLogEntry, launchChecklistRequired } from '../utils/tenderLaunchChecklist'
+import { tenderNotesAccess } from '../utils/tenderNotesAccess'
 import BidRequestsBlock from '../components/contractor/BidRequestsBlock'
 import { loadPendingRequestCounts, loadSupplyRequestCounts } from '../services/contractorBids'
 import { copyToClipboard } from '../utils/clipboard'
@@ -95,7 +106,7 @@ import ClampText from '../components/ClampText'
 import PersonName from '../components/PersonName'
 import { tenderWinnersOf } from '../utils/tenderWinners'
 import BlacklistMark from '../components/BlacklistMark'
-import { IconPencil, IconTrash, IconRestore, IconLetter, IconDownload, IconTrophy } from '../components/icons/ActionIcons'
+import { IconPencil, IconTrash, IconRestore, IconLetter, IconDownload, IconTrophy, IconCheck } from '../components/icons/ActionIcons'
 import '../components/Tenders.css'
 import '../components/TendersRegistryPolish.css'
 // Общий рабочий стиль разделов (docs/UI_GUIDELINES.md) — после стилей страницы.
@@ -158,19 +169,34 @@ const HistoryIcon = () => (
 // Поля тендера для реестра и формы редактирования.
 const TENDER_LIST_SELECT = '*, objects(name, status, address, map_link), winner:counterparties!winner_counterparty_id(id, name, status), tender_winners(counterparty_id, scope_note, counterparties(id, name, status)), responsible_contact:contacts!responsible_contact_id(id, full_name), cost_plan_responsible:contacts!cost_plan_responsible_id(id, full_name), vor_responsible:contacts!vor_responsible_id(id, full_name), materials_tender:tenders!parent_tender_id(id, status, summary_proposal_link, cost_plan_status, cost_plan_link, materials_proposal_deadline, materials_proposal_link)'
 
-function TendersPage({ department = 'construction', tenderType = 'main' }) {
+function TendersPage({ tenderType = 'main' }) {
   const isMaterialsView = tenderType === 'materials'
-  // Общий рабочий стиль (workUi.css) — «Основное строительство», «Прочее» (с 29.10.2026, по образцу
-  // ОС) и «Тендеры на материалы». Гарантийный отдел и совместные тендеры рендерит этот же
-  // компонент, их вид не меняется.
-  const uiWork = isMaterialsView || department === 'construction' || department === 'other'
+  // Направления реестра основных тендеров (08.12.2026, utils/tenderDeptSelection.js): ОС, ГО, совместные и прочие — в одном
+  // реестре, выбор — переключателем в шапке, хранится в браузере (при первом входе — только ОС). ?dept=<направление>
+  // (старый адрес /tenders/warranty|joint|other) выбирает только его. У «Тендеров на материалы» выбора нет — они ведутся
+  // только по основному строительству.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [depts, setDepts] = useState(() => (isMaterialsView
+    ? ['construction']
+    : deptFromParam(searchParams.get('dept')) || loadDepts()))
+  const deptsKey = depts.join(',')
+  const deptCols = deptsColumns(depts)
+  const hasConstruction = !isMaterialsView && depts.includes('construction')
+  const multiDept = !isMaterialsView && depts.length > 1
+  // Направление шапки (общая папка) и нового тендера по умолчанию: ОС, если оно выбрано, иначе первое выбранное.
+  const primaryDept = depts.includes('construction') ? 'construction' : depts[0]
+  // Направление нового тендера — поле «Направление» формы.
+  const [newDeptDraft, setNewDeptDraft] = useState(primaryDept)
+  // Общий рабочий стиль (workUi.css) — у всего реестра (с 08.12.2026 и у ГО с совместными: один реестр) и у «Тендеров на
+  // материалы». Ветки без него (uiWork = false) остаются для отката.
+  const uiWork = true
   useBodyClass('ui-work-portal', uiWork)
-  // Плотный вариант рабочего стиля — реестры «Основное строительство» и «Прочее»
-  // (TendersRegistryPolish.css, .tp-dense): 13/18 в таблице, шапка в одну строку.
+  // Плотный вариант рабочего стиля — реестр основных тендеров (TendersRegistryPolish.css, .tp-dense): 13/18 в таблице,
+  // шапка в одну строку.
   const denseRegistry = uiWork && !isMaterialsView
-  // Подразделение ВОР (плашка под описанием и фильтр в заголовке) — только у ОС: в «ВОРах и РД»
-  // есть только тендеры основного строительства.
-  const divisionUi = denseRegistry && department === 'construction'
+  // Подразделение ВОР (плашка под описанием и фильтр в заголовке) — когда выбрано ОС: в «ВОРах и РД» только тендеры
+  // основного строительства (плашка в строке — только у них, isConstructionTender).
+  const divisionUi = denseRegistry && hasConstruction
   const { scopedObjectIds, userProfile, isAdmin, canEdit, canView, role } = useRole()
   // Цены снабжения подрядчикам на сайте открывает инженер ОСП или администратор — в «Тендерах на материалы», по позициям (решение
   // пользователя 25.11.2026, миграция 20270303; база других не пускает). Снабжению и остальным кнопки нет.
@@ -192,22 +218,31 @@ function TendersPage({ department = 'construction', tenderType = 'main' }) {
   // «Перезапуск»: какой прежний тендер перезапущен каким новым (решение пользователя 18.11.2026) — в «Основном строительстве».
   // С 19.11.2026 связь указывают у номера НОВОГО тендера («+ перезапуск») и в форме нового тендера; статус «Перезапуск» у
   // прежнего ставится сразу, без окна. Колонки tenders.restarted_by_tender_id ещё нет (миграция 20270217) — связей нет.
-  const restartLinkUi = !isMaterialsView && department === 'construction'
+  const restartLinkUi = hasConstruction
   // Телефон: список рендерим карточками вместо широкой таблицы
   const isPhone = useIsPhone()
-  // Руководитель строительства (привязан к объекту) не видит внутренние примечания,
-  // а также элементы работы с подрядчиками: «Дежурный по тендерам», «Шаблон письма»,
-  // «Копировать email».
-  const hideNotes = scopedObjectIds.length > 0
+  // Сотрудник, привязанный к объектам, не видит элементы работы с подрядчиками: «Дежурный по тендерам», «Шаблон
+  // письма», «Копировать email» — и внутренние примечания. Исключение (04.12.2026, utils/tenderNotesAccess.js):
+  // руководитель строительства в основном строительстве видит примечания тендера и участников только для чтения.
   const isScopedManager = scopedObjectIds.length > 0
+  // Примечания — по направлению строки: в реестре бывают выбраны несколько направлений, а исключение для руководителя
+  // строительства действует только у основных тендеров ОС. «Тендеры на материалы» — не основные тендеры ОС.
+  const notesFor = (tender) => tenderNotesAccess({
+    role, scoped: isScopedManager, canEditTenders, construction: !isMaterialsView && rowIsConstruction(tender),
+  })
+  const matNotes = notesFor(null)
+  const matHideNotes = !matNotes.visible
+  const matCanEditNotes = matNotes.editable
   // Сохранение настроенных фильтров: при переходе в тендер и возврате назад
   // страница перемонтируется — читаем сохранённую выборку из localStorage, чтобы
-  // она не сбрасывалась. Ключ свой на каждое представление, чтобы
-  // construction/warranty/materials не мешали друг другу.
-  const filtersStorageKey = `tenders-filters:${tenderType}:${department}`
+  // она не сбрасывалась. Ключ один на реестр основных тендеров (все направления; при первом входе — перенос из прежнего
+  // ключа ОС) и свой у «Тендеров на материалы».
+  const filtersStorageKey = isMaterialsView ? `tenders-filters:${tenderType}:construction` : REGISTRY_FILTERS_KEY
   const [savedFilters] = useState(() => {
     try {
-      const raw = localStorage.getItem(filtersStorageKey)
+      const raw = isMaterialsView
+        ? localStorage.getItem(filtersStorageKey)
+        : readWithLegacy(REGISTRY_FILTERS_KEY, LEGACY_FILTERS_KEY)
       const parsed = raw ? JSON.parse(raw) : null
       return parsed && typeof parsed === 'object' ? parsed : {}
     } catch { return {} }
@@ -217,7 +252,7 @@ function TendersPage({ department = 'construction', tenderType = 'main' }) {
   const restartIndex = useMemo(() => buildRestartIndex(tenders), [tenders])
   // «Перезапуск» в форме нового тендера: в «Основном строительстве», у кого правка тендеров (прежнему ставится статус), и когда
   // колонка ссылки есть (20270217: реестр читает tenders через «*», в строке её видно). Иначе блока в форме нет.
-  const restartOnCreateUi = restartLinkUi && canEditTenders && tenders.some(hasRestartLink)
+  const restartOnCreateUi = restartLinkUi && canEditTenders && newDeptDraft === 'construction' && tenders.some(hasRestartLink)
   const [objects, setObjects] = useState([])
   const [counterparties, setCounterparties] = useState([])
   const [responsibleContacts, setResponsibleContacts] = useState([])
@@ -262,9 +297,10 @@ function TendersPage({ department = 'construction', tenderType = 'main' }) {
   // Вкладку «Шаблон письма» не восстанавливаем — это режим редактирования, а не
   // выборка тендеров; в остальных случаях возвращаем сохранённую вкладку.
   // У ОС сохранённая вкладка или фильтр «Заявка на тендер» — теперь «Подготовка ВОР» (utils/tenderStatuses.js).
+  // Вкладка статуса, которого нет у выбранных направлений, — «Все тендеры» (tabForDepts).
   const [activeTab, setActiveTab] = useState(() => (
     typeof savedFilters.activeTab === 'string' && savedFilters.activeTab !== 'template'
-      ? (isMaterialsView ? savedFilters.activeTab : shownMainTenderStatus(savedFilters.activeTab, department))
+      ? (isMaterialsView ? savedFilters.activeTab : tabForDepts(savedFilters.activeTab, depts))
       : 'all'
   ))
   // task 232/233: статус-вкладки скрыты под кнопкой «Статусы тендеров»
@@ -320,6 +356,9 @@ function TendersPage({ department = 'construction', tenderType = 'main' }) {
   const [tenderForWinnerSelection, setTenderForWinnerSelection] = useState(null)
   // Окно «Тендер № N — перезапуск тендера»: новый тендер, у которого отмечают, какие прежние он перезапускает.
   const [restartFor, setRestartFor] = useState(null)
+  // Чек-лист запуска тендерной процедуры (utils/tenderLaunchChecklist.js): тендер ОС, которому выбрали «Идет тендерная
+  // процедура». Пока окно открыто, статус прежний.
+  const [launchChecklistFor, setLaunchChecklistFor] = useState(null)
   // Форма «Добавить новый тендер»: новый — перезапуск прежнего (решение пользователя 19.11.2026). '' — не перезапуск;
   // restartSourceId — какой прежний тендер он заменяет (обязателен, когда галочка стоит).
   const [restartOn, setRestartOn] = useState(false)
@@ -335,7 +374,9 @@ function TendersPage({ department = 'construction', tenderType = 'main' }) {
   // Окно письма ОС (30.10.2026): вместо «Закрыть» — «Скачать ДП», файл по ссылке «Шаблон ДП» из «Документов
   // раздела» → «Материалы» (app_settings, та же ссылка, что в «Договорах и ДС»). Ссылка читается при каждом
   // открытии окна. state — loading | ready | error; error — почему файл не скачался.
-  const letterDpShown = department === 'construction' && !isMaterialsView
+  // Направление тендера, для которого открыто окно письма: «Скачать ДП» и общий шаблон — только у ОС.
+  const [letterDept, setLetterDept] = useState('construction')
+  const letterDpShown = !isMaterialsView && letterDept === 'construction'
   const [letterDp, setLetterDp] = useState({ state: 'loading', link: '', busy: false, error: '' })
 
   const DEFAULT_LETTER_TEMPLATE = `Тема письма: Объект {object_name} / Тендер № {tender_number} / Приглашение на участие в тендере на выполнение работ {work_description}
@@ -378,8 +419,8 @@ ${ATTACHMENT_BLOCK}
   const [templateSaved, setTemplateSaved] = useState(false)
   // Общий шаблон письма ОС (18.11.2026): один на всех, в app_settings, меняет администратор. Остальные
   // направления и ОС, пока общий не сохранён, — как раньше: свой шаблон в браузере (letterTemplate).
-  // Страница одна на все направления (без key), поэтому что применять — считаем от department, а не храним.
-  const sharedTemplateOn = department === 'construction' && !isMaterialsView
+  // Вкладка «Шаблон письма» — общий шаблон, когда выбрано ОС; письмо — по направлению своего тендера (currentLetterTemplate).
+  const sharedTemplateOn = hasConstruction
   // state: loading | ready | error; text = null — общий шаблон не задан.
   const [sharedTemplate, setSharedTemplate] = useState({ state: 'loading', text: null, updatedAt: null, error: '' })
   const sharedTemplateRef = useRef(null)
@@ -392,7 +433,7 @@ ${ATTACHMENT_BLOCK}
   const [objectFilter, setObjectFilter] = useState(() => Array.isArray(savedFilters.objectFilter) ? savedFilters.objectFilter : [])
   const [responsibleFilter, setResponsibleFilter] = useState(() => Array.isArray(savedFilters.responsibleFilter) ? savedFilters.responsibleFilter : [])
   const [statusFilter, setStatusFilter] = useState(() => (Array.isArray(savedFilters.statusFilter)
-    ? (isMaterialsView ? savedFilters.statusFilter : [...new Set(savedFilters.statusFilter.map(s => shownMainTenderStatus(s, department)))])
+    ? (isMaterialsView ? savedFilters.statusFilter : statusesForDepts(savedFilters.statusFilter, depts))
     : []))
   // Тендеры на материалы: фильтр по приоритету ('high' | 'medium' | 'low' | '__none__').
   const [priorityFilter, setPriorityFilter] = useState(() => Array.isArray(savedFilters.priorityFilter) ? savedFilters.priorityFilter : [])
@@ -402,10 +443,14 @@ ${ATTACHMENT_BLOCK}
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState(() => typeof savedFilters.searchQuery === 'string' ? savedFilters.searchQuery : '')
   // Компактный вид: скрывает столбцы «ВОРы и РД», «План затрат», «Тендер на материалы», «Сводная КП»
-  // и сохраняется в localStorage отдельно для каждого представления (construction/warranty/materials).
-  const compactStorageKey = `tenders-compact-view:${tenderType}:${department}`
+  // и сохраняется в localStorage: один ключ на реестр основных тендеров (перенос из прежнего ключа ОС), свой — у материалов.
+  const compactStorageKey = isMaterialsView ? `tenders-compact-view:${tenderType}:construction` : REGISTRY_COMPACT_KEY
   const [compactView, setCompactView] = useState(() => {
-    try { return localStorage.getItem(compactStorageKey) === '1' } catch { return false }
+    try {
+      return (isMaterialsView
+        ? localStorage.getItem(compactStorageKey)
+        : readWithLegacy(REGISTRY_COMPACT_KEY, LEGACY_COMPACT_KEY)) === '1'
+    } catch { return false }
   })
   useEffect(() => {
     try { localStorage.setItem(compactStorageKey, compactView ? '1' : '0') } catch { /* noop */ }
@@ -433,7 +478,7 @@ ${ATTACHMENT_BLOCK}
   const [formData, setFormData] = useState({
     object_id: '',
     work_description: '',
-    status: isMaterialsView ? 'Не начат' : initialMainTenderStatus(department),
+    status: isMaterialsView ? 'Не начат' : initialMainTenderStatus(primaryDept),
     start_date: '',
     end_date: '',
     tender_package_link: '',
@@ -454,21 +499,20 @@ ${ATTACHMENT_BLOCK}
   // (если совпал с объектом реестра), либо в custom_object_name.
   const [objectNameInput, setObjectNameInput] = useState('')
 
-  // Настройки направления: какие объекты доступны, обязателен ли объект, заголовок,
-  // тон плитки-иконки. Единый справочник — src/utils/tenderDepartments.js.
-  const dept = departmentConfig(department)
-  // Статус объектов для формы: null = объекты обоих отделов (совместные / прочее).
-  const objectStatus = dept.objectStatus
-  const pageTitle = isMaterialsView ? 'Тендеры на материалы' : dept.title
-  // Общая папка хранилища — своя у каждого направления: у ОС, ГО, совместных,
-  // прочего и материалов разные папки в сети. Проверяем isMaterialsView первым:
-  // на маршруте материалов `department` не передаётся и равен 'construction'.
-  const rootFolderKey = `tenders_root_folder_path:${isMaterialsView ? 'materials' : department}`
+  // Шапка по выбранным направлениям (utils/tenderDeptSelection.js): одно — его заголовок, плитка и тон, как у прежнего
+  // раздела; несколько — «Тендеры — …» с плиткой раздела «Тендеры». Справочник направлений — utils/tenderDepartments.js.
+  const pageTitle = isMaterialsView ? 'Тендеры на материалы' : deptsTitle(depts)
+  // Общая папка хранилища — своя у каждого направления: у ОС, ГО, совместных, прочего и материалов разные папки в сети.
+  // Выбрано несколько — папка ОС (если оно выбрано) или первого выбранного.
+  const rootFolderKey = `tenders_root_folder_path:${isMaterialsView ? 'materials' : primaryDept}`
+  const rootFolderTitle = (isMaterialsView ? pageTitle : departmentConfig(primaryDept).title).replace(/^Тендеры\s*—\s*/, '')
   // Иконка в шапке — своя на каждое направление, как у пунктов бокового меню.
   const HeaderIcon = isMaterialsView
     ? IconPackage
-    : { construction: IconHardHat, warranty: IconShieldCheck, joint: IconJoint, other: IconOther }[dept.key]
-  const headerTone = isMaterialsView ? 'sand' : dept.tone
+    : multiDept
+      ? IconBuilding
+      : { construction: IconHardHat, warranty: IconShieldCheck, joint: IconJoint, other: IconOther }[depts[0]]
+  const headerTone = isMaterialsView ? 'sand' : multiDept ? 'rose' : departmentConfig(depts[0]).tone
 
   // Перенос тендера в другой раздел (utils/tenderMove.js): администратор в форме правки основного тендера выбирает
   // раздел. Пока выбран другой раздел, поле объекта и статусы формы — по правилам раздела назначения, а объекты для
@@ -479,8 +523,15 @@ ${ATTACHMENT_BLOCK}
   const canMoveEditing = isAdmin && !isMaterialsView && canMoveTender(editingTender)
   const moveFrom = tenderDepartmentKey(editingTender)
   const moveTarget = canMoveEditing && deptDraft && deptDraft !== moveFrom ? deptDraft : null
-  const formDept = moveTarget ? departmentConfig(moveTarget) : dept
-  const formObjects = moveTarget ? objectsForDepartment(moveObjects || [], moveTarget) : objects
+  // Направление формы — тендера, а не страницы: правка — направление тендера (или раздел переноса), новый тендер — поле
+  // «Направление». Форма из карточки (?edit=) открывает тендер любого направления, в реестре — несколько направлений.
+  const formDeptKey = isMaterialsView ? 'construction' : editingTender ? (moveTarget || moveFrom) : newDeptDraft
+  const formDept = departmentConfig(formDeptKey)
+  const formObjects = isMaterialsView
+    ? objects
+    : objectsForDepartment(moveTarget ? (moveObjects || []) : objects, formDeptKey)
+  // Примечание в форме — по направлению её тендера.
+  const formNotes = notesFor({ department: formDeptKey })
   // Объект тендера не подходит разделу назначения (ОС ↔ ГО) — список показывает «Выберите объект», а под ним причина.
   const moveObjectDropped = !!moveTarget && !!moveObjects && !!formData.object_id
     && !formObjects.some(o => o.id === formData.object_id)
@@ -493,7 +544,7 @@ ${ATTACHMENT_BLOCK}
   const objectRequired = isMaterialsView ? true : formDept.requireObject
   // Смешанный список объектов показываем с бейджем отдела — иначе одноимённые
   // объекты ОС и ГО в одном списке не различить.
-  const showObjectDeptBadge = !isMaterialsView && dept.objectStatus === null
+  const showObjectDeptBadge = !isMaterialsView && (multiDept || departmentConfig(depts[0]).objectStatus === null)
   const formObjectDeptBadge = !isMaterialsView && formDept.objectStatus === null
   // «Прочее»: наименование объекта можно вписать руками, минуя реестр объектов.
   const allowCustomObject = !isMaterialsView && !!formDept.allowCustomObject
@@ -505,10 +556,10 @@ ${ATTACHMENT_BLOCK}
     return formObjects.find(o => (o.name || '').trim().toLowerCase() === q) || null
   })()
 
-  // У основного строительства «Заявки на тендер» нет: новый тендер — сразу «Подготовка ВОР».
-  const statusOptions = mainTenderStatuses(department)
+  // У основного строительства «Заявки на тендер» нет: новый тендер — сразу «Подготовка ВОР». Статусы строки — по её
+  // направлению; вкладки и фильтр — объединение по выбранным направлениям (deptsStatuses).
   // Статусы в форме правки: при переносе — раздела назначения («Заявка на тендер» в ОС становится «Подготовкой ВОР»).
-  const formStatusOptions = moveTarget ? mainTenderStatuses(moveTarget) : statusOptions
+  const formStatusOptions = mainTenderStatuses(formDeptKey)
   const formStatusValue = moveTarget ? statusInDepartment(formData.status, moveTarget) : formData.status
   // Отдельный набор статусов для тендеров на материалы — не пересекается со статусами основного тендера.
   // «Не требуется» — финальный статус (материалы закупать не требуется), считается как завершённый.
@@ -518,14 +569,15 @@ ${ATTACHMENT_BLOCK}
   // поэтому правка отсюда видна и там — синхронизировать нечего.
   const [materialsStatusDraft, setMaterialsStatusDraft] = useState('Не начат')
   const [materialsLinkDraft, setMaterialsLinkDraft] = useState('')
-  const currentStatusOptions = isMaterialsView ? materialsStatusOptions : statusOptions
+  const currentStatusOptions = isMaterialsView ? materialsStatusOptions : deptsStatuses(depts)
   // Для тендеров на материалы «завершённые» — это «Завершён» и «Не требуется»
   // (а также старое значение «Не нужно» — для обратной совместимости).
   // Для основных тендеров — «Завершен» и «Перезапуск» (процедура закончена, тендер перезапущен другим).
   const isCompletedStatus = (status) => isMaterialsView
     ? (status === 'Завершён' || status === 'Не требуется' || status === 'Не нужно')
     : isClosedMainStatus(status)
-  const initialStatusValue = isMaterialsView ? 'Не начат' : initialMainTenderStatus(department)
+  // Статус нового тендера направления.
+  const initialStatusFor = (deptKey) => (isMaterialsView ? 'Не начат' : initialMainTenderStatus(deptKey))
 
   const getCounterpartyStatusLabel = participantStatusLabel
 
@@ -534,12 +586,43 @@ ${ATTACHMENT_BLOCK}
     // тендеров и только по ним (fetchTenders), а справочник контрагентов (тысячи
     // строк) — при первом открытии окна «Добавить контрагента».
     Promise.all([
-      fetchTenders(),
       fetchObjects(),
       fetchResponsibleContacts(),
     ])
+  }, [tenderType])
+  // Тендеры — при каждой смене выбранных направлений: запрос отбирает их в базе.
+  useEffect(() => {
+    fetchTenders()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [department, tenderType])
+  }, [deptsKey, tenderType])
+
+  // Выбор направлений: хранится в браузере; ?dept= в адресе — только это направление (параметр убирается, остальные —
+  // ?edit=<id> из карточки — остаются). Смена выбора: вкладка и фильтр статусов, которых нет у выбранных направлений,
+  // сбрасываются, объекты фильтра без тендеров в новом списке — убираются после загрузки (иначе пустая таблица без видимой
+  // причины).
+  const deptParam = isMaterialsView ? null : searchParams.get('dept')
+  useEffect(() => {
+    if (!deptParam) return
+    const picked = deptFromParam(deptParam)
+    if (picked) setDepts(prev => (prev.join(',') === picked.join(',') ? prev : picked))
+    setSearchParams(prev => { const next = new URLSearchParams(prev); next.delete('dept'); return next }, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deptParam])
+  const deptsSeenRef = useRef(deptsKey)
+  const pruneObjectFilterRef = useRef(false)
+  const [deptsSwitching, setDeptsSwitching] = useState(false)
+  useEffect(() => {
+    if (isMaterialsView) return
+    saveDepts(depts)
+    if (deptsSeenRef.current === deptsKey) return
+    deptsSeenRef.current = deptsKey
+    setActiveTab(prev => tabForDepts(prev, depts))
+    setStatusFilter(prev => statusesForDepts(prev, depts))
+    pruneObjectFilterRef.current = true
+    setDeptsSwitching(true)
+    setNewDeptDraft(primaryDept)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deptsKey])
 
   // id тендеров текущего реестра — для счётчиков, которые обновляются после действий.
   const tenderIdsRef = useRef([])
@@ -555,7 +638,7 @@ ${ATTACHMENT_BLOCK}
       // Тендер перенесли в другой раздел (utils/tenderMove.js): из этого реестра он уходит, в реестр раздела
       // назначения — приходит перезапросом со связями. Старая строка события бывает неполной — судим по новой.
       if (newRow && 'department' in newRow) {
-        const belongs = rowInRegistry(newRow, { tenderType, department: dept.key })
+        const belongs = rowInRegistry(newRow, { tenderType, departments: depts })
           && (scopedObjectIds.length === 0 || scopedObjectIds.includes(newRow.object_id))
         const known = tenderIdsRef.current.includes(newRow.id)
         if (known && !belongs) {
@@ -686,7 +769,32 @@ ${ATTACHMENT_BLOCK}
     if (supplyParentKey) fetchSupplyRequestCountsRef.current(supplyParentKey.split(','))
   }, [supplyParentKey])
 
+  // Счётчики галочек направлений: живые тендеры каждого направления (с охватом объектов руководителя). У выбранных —
+  // по загруженному списку (deptChipCount), у остальных — этим запросом, после каждой загрузки реестра.
+  const [deptCounts, setDeptCounts] = useState({})
+  const fetchDeptCounts = async () => {
+    try {
+      const entries = await Promise.all(DEPARTMENT_KEYS.map(async (key) => {
+        const f = deptsQueryFilter([key])
+        let q = db.from('tenders').select('id', { count: 'exact', head: true }).eq('tender_type', 'main').is('deleted_at', null)
+        q = f.or ? q.or(f.or) : q.in('department', f.in)
+        if (scopedObjectIds.length > 0) q = q.in('object_id', scopedObjectIds)
+        const { count, error } = await q
+        if (error) throw error
+        return [key, count ?? 0]
+      }))
+      setDeptCounts(Object.fromEntries(entries))
+    } catch (err) {
+      console.error('Счётчики направлений тендеров:', err?.message || err)
+    }
+  }
+
+  // Загрузки идут по очереди номеров: ответ, пришедший после смены выбора направлений (быстрые щелчки по галочкам), не
+  // перезаписывает список новой выборки.
+  const fetchSeqRef = useRef(0)
   const fetchTenders = async () => {
+    const seq = ++fetchSeqRef.current
+    const reqDepts = depts
     try {
       // «Загрузка...» — только при первом открытии (loading изначально true). Перечитывание после сохранения или правки
       // коллеги (онлайн-событие) раньше снова ставило заглушку: страница разбиралась и строилась заново — подвисание,
@@ -702,15 +810,20 @@ ${ATTACHMENT_BLOCK}
           .eq('tender_type', tenderType)
         // Тендеры на материалы ведутся только по основному строительству —
         // отбор направления и для них (окончательно — isConstructionTender ниже).
-        query = isMaterialsView || dept.key === 'construction'
-          ? query.or('department.eq.construction,department.is.null')
-          : query.eq('department', dept.key)
+        // Реестр основных — выбранные направления (пустое направление — старые записи ОС).
+        if (isMaterialsView) {
+          query = query.or('department.eq.construction,department.is.null')
+        } else {
+          const f = deptsQueryFilter(reqDepts)
+          query = f.or ? query.or(f.or) : query.in('department', f.in)
+        }
         if (scopedObjectIds.length > 0) query = query.in('object_id', scopedObjectIds)
         return query
           .order('start_date', { ascending: false })
           .order('id', { ascending: true })
           .range(from, to)
       })
+      if (seq !== fetchSeqRef.current) return
       // Reverse FK tenders!parent_tender_id возвращается массивом (UNIQUE на parent_tender_id нет).
       // Сводим к одному объекту или null, чтобы дальше обращаться как tender.materials_tender.status.
       // Прежняя «Заявка на тендер» у ОС — «Подготовка ВОР» (в базе не переписывалась).
@@ -729,7 +842,7 @@ ${ATTACHMENT_BLOCK}
       // тендеров гарантийного отдела и «прочего» (isConstructionTender).
       let filteredTenders = isMaterialsView
         ? normalized.filter(isConstructionTender)
-        : normalized.filter(tender => (tender.department || 'construction') === dept.key)
+        : normalized.filter(tender => tenderInDepts(tender, reqDepts))
       if (scopedObjectIds.length > 0) {
         filteredTenders = filteredTenders.filter(t => scopedObjectIds.includes(t.object_id))
       }
@@ -779,8 +892,16 @@ ${ATTACHMENT_BLOCK}
         }
       }
 
+      if (seq !== fetchSeqRef.current) return
       setTenders(filteredTenders)
       tenderIdsRef.current = filteredTenders.map(t => t.id)
+      // Сменили направления — объекты фильтра, которых в новом списке нет, снимаются.
+      if (pruneObjectFilterRef.current) {
+        pruneObjectFilterRef.current = false
+        const present = new Set(filteredTenders.map(t => t.object_id).filter(Boolean))
+        setObjectFilter(prev => (prev.every(id => present.has(id)) ? prev : prev.filter(id => present.has(id))))
+      }
+      if (!isMaterialsView) fetchDeptCounts()
       fetchVorDocCounts(tenderIdsRef.current)
       if (isMaterialsView) {
         loadSupplyProgress(filteredTenders.map(t => t.parent_tender_id || t.id))
@@ -792,7 +913,10 @@ ${ATTACHMENT_BLOCK}
     } catch (error) {
       console.error('Ошибка загрузки тендеров:', error.message)
     } finally {
-      setLoading(false)
+      if (seq === fetchSeqRef.current) {
+        setLoading(false)
+        setDeptsSwitching(false)
+      }
     }
   }
 
@@ -857,16 +981,12 @@ ${ATTACHMENT_BLOCK}
 
   const fetchObjects = async () => {
     try {
-      let query = db
+      // Объекты всех отделов: форма отбирает их по направлению своего тендера (objectsForDepartment) — в реестре бывают
+      // выбраны несколько направлений, а форма из карточки открывает тендер любого направления.
+      const { data, error } = await db
         .from('objects')
         .select('*')
         .order('name', { ascending: true })
-      // Объекты любого отдела — для тендеров на материалы и для направлений
-      // «совместные» / «прочее» (objectStatus = null).
-      if (!isMaterialsView && objectStatus) {
-        query = query.eq('status', objectStatus)
-      }
-      const { data, error } = await query
 
       if (error) throw error
       setObjects(data || [])
@@ -954,6 +1074,70 @@ ${ATTACHMENT_BLOCK}
     </a>
   )
 
+  // Счётчик галочки направления: у выбранных — по загруженному списку (совпадает с «Все тендеры»), у остальных — запрос
+  // fetchDeptCounts; ещё не загружен — без числа.
+  const deptChipCount = (key) => {
+    if (depts.includes(key)) return tenders.filter(t => !t.deleted_at && tenderDepartmentKey(t) === key).length
+    return deptCounts[key]
+  }
+  // Переключатель направлений в шапке (как в «Проверке КП»): «Все» — четыре направления сразу; галочки — любые сочетания,
+  // последнее выбранное не снимается. У каждого направления свой цвет, «Все» отделён чертой.
+  const renderDeptSwitch = () => {
+    const allOn = allDeptsSelected(depts)
+    const counts = DEPARTMENT_KEYS.map(deptChipCount)
+    const total = counts.every(c => typeof c === 'number') ? counts.reduce((a, c) => a + c, 0) : null
+    return (
+      <div className={`tp-depts${deptsSwitching ? ' is-busy' : ''}`} role="group" aria-label="Направления тендеров">
+        <button
+          type="button"
+          className={`tp-dept-all${allOn ? ' is-on' : ''}`}
+          aria-pressed={allOn}
+          onClick={() => setDepts([...DEPARTMENT_KEYS])}
+          title="Тендеры всех направлений"
+        >
+          Все
+          {total !== null && <span className="tp-dept-chip-count">{total}</span>}
+        </button>
+        <span className="tp-depts-sep" aria-hidden />
+        {TENDER_DEPARTMENTS.map((d, i) => {
+          const on = depts.includes(d.key)
+          const count = counts[i]
+          const only = on && depts.length === 1
+          return (
+            <label
+              key={d.key}
+              className={`tp-dept-chip tp-dept-chip--${d.key}${on ? ' is-on' : ''}`}
+              data-dept={d.key}
+              title={only ? `${d.label} — единственное выбранное направление` : d.label}
+            >
+              <input
+                type="checkbox"
+                checked={on}
+                onChange={() => setDepts(prev => toggleDept(prev, d.key))}
+                aria-label={`${d.label}${typeof count === 'number' ? `: ${count}` : ''}`}
+              />
+              <span className="tp-dept-chip-box" aria-hidden><IconCheck size={11} /></span>
+              <span className="tp-dept-chip-label" aria-hidden>{departmentShort(d.key)}</span>
+              {typeof count === 'number' && (
+                <span className={`tp-dept-chip-count${count ? '' : ' is-zero'}`} aria-hidden>{count}</span>
+              )}
+            </label>
+          )
+        })}
+      </div>
+    )
+  }
+  // Направление строки — когда выбрано несколько: метка в столбце «№» (на телефоне — среди отметок карточки).
+  const renderDeptBadge = (tender) => {
+    if (!multiDept) return null
+    const key = tenderDepartmentKey(tender)
+    return (
+      <span className={`tp-dept-badge tp-dept-badge--${key}`} title={departmentConfig(key).label}>
+        {departmentShort(key)}
+      </span>
+    )
+  }
+
   // Кнопка раскрытия участников и счётчик КП строки реестра.
   const renderExpandToggle = (tender) => (
     <button
@@ -976,7 +1160,7 @@ ${ATTACHMENT_BLOCK}
       index={restartIndex}
       canOpen={canOpenTenderCard}
       part={part}
-      onEdit={restartLinkUi && canEditTenders && activeTab !== 'deleted' ? setRestartFor : null}
+      onEdit={restartLinkUi && rowIsConstruction(tender) && canEditTenders && activeTab !== 'deleted' ? setRestartFor : null}
     />
   ))
 
@@ -1350,6 +1534,8 @@ ${ATTACHMENT_BLOCK}
   }
 
   const handleUpdateCounterpartyNotes = async (tenderId, tenderCounterpartyId, notes, oldNotes = '', cpName = '') => {
+    // Примечание только для чтения (руководитель строительства в ОС) — не пишем, даже если поле правки осталось открытым.
+    if (!notesFor(tenders.find(t => t.id === tenderId)).editable) return false
     // Текст, вставленный из Word/PDF/1С, приносит служебные символы, которые Postgres
     // отвергает (22P05) — снаружи это выглядело как необъяснимая «ошибка сохранения»
     // у отдельного сотрудника. Чистим до отправки.
@@ -1425,6 +1611,7 @@ ${ATTACHMENT_BLOCK}
   // форму тендера (field_name='notes', значения строками) — тогда история одна
   // и на неё же смотрит вкладка «История» в карточке тендера.
   const handleSaveTenderNotes = async (tender) => {
+    if (!notesFor(tender).editable) { setTenderNotesEdit(null); return }
     const cleanNotes = sanitizeUserText(tenderNotesEdit?.draft ?? '') || ''
     const cleanPrev = sanitizeUserText(tender.notes || '') || ''
     // Без изменений — просто выходим из режима правки, чтобы не плодить пустые
@@ -1728,12 +1915,14 @@ ${ATTACHMENT_BLOCK}
       alert('Сначала назначьте ответственного по тендеру — без него нельзя сформировать письмо.')
       return
     }
-    const [site, template] = await Promise.all([resolveSiteContact(tender), currentLetterTemplate()])
+    const letterDeptKey = tenderDepartmentKey(tender)
+    const [site, template] = await Promise.all([resolveSiteContact(tender), currentLetterTemplate(letterDeptKey)])
     const objectName = tenderObjectName(tender, '[Объект не указан]')
     const employee = responsibleContacts.find(c => c.id === tender.responsible_contact_id)
     const letter = generateRequestLetter(tender, objectName, employee, site.text, template)
     setGeneratedLetter(letter)
     setLetterNotice(site.notice)
+    setLetterDept(letterDeptKey)
     setShowLetterModal(true)
   }
 
@@ -1838,8 +2027,10 @@ ${ATTACHMENT_BLOCK}
     return () => { alive = false }
   }, [moveTarget, moveObjects])
 
-  // Смена раздела в форме. Поле объекта у «прочего» — вписанное название, у остальных — список: переносим выбранное
-  // между ними, чтобы объект не терялся при переключении. Подходит ли объект разделу, проверяет moveProblem при сохранении.
+  // Смена раздела в форме: перенос при правке (администратор) и поле «Направление» нового тендера. Поле объекта у
+  // «прочего» — вписанное название, у остальных — список: переносим выбранное между ними, чтобы объект не терялся при
+  // переключении. Подходит ли объект разделу при переносе, проверяет moveProblem при сохранении; у нового тендера объект,
+  // который направлению не подходит, снимается, а статус — начальный статус направления.
   const handleMoveDeptChange = (next) => {
     const willCustom = !!departmentConfig(next).allowCustomObject
     const nameOf = (id) => ((moveObjects || []).find(o => o.id === id) || objects.find(o => o.id === id)
@@ -1853,13 +2044,24 @@ ${ATTACHMENT_BLOCK}
       const name = nameOf(formData.object_id)
       if (name) setObjectNameInput(name)
     }
-    setDeptDraft(next)
+    if (editingTender) {
+      setDeptDraft(next)
+      return
+    }
+    const fits = new Set(objectsForDepartment(objects, next).map(o => o.id))
+    setFormData((prev) => ({
+      ...prev,
+      status: initialStatusFor(next),
+      object_id: prev.object_id && !fits.has(prev.object_id) ? '' : prev.object_id,
+    }))
+    if (next !== 'construction') { setRestartOn(false); setRestartSourceId('') }
+    setNewDeptDraft(next)
   }
 
   // Ответственный за план затрат в форме нового основного тендера ОС: экономист ОСП объекта подставляется сам.
   // Список экономистов читается при каждом открытии формы — назначения могли смениться.
   const costPlanAutofill = showModal && !editingTender && !materialsParentTender && !isMaterialsView
-    && department === 'construction'
+    && formDeptKey === 'construction'
   useEffect(() => {
     if (!costPlanAutofill) return undefined
     let alive = true
@@ -1940,6 +2142,10 @@ ${ATTACHMENT_BLOCK}
     // Остальное из формы сохраняется, статус остаётся прежним, пока окно не завершит тендер.
     const completeInModal = !isMaterialsView && !!editingTender && formData.status === COMPLETED_STATUS
       && completionNeedsConcept(editingTender)
+    // «Идет тендерная процедура» у тендера ОС — тоже не запись статуса, а чек-лист запуска (utils/tenderLaunchChecklist.js):
+    // остальное из формы сохраняется, статус меняет окно, когда чек-лист закрыт. При переносе в ОС — отказ ниже (moveProblem).
+    const launchInModal = !isMaterialsView && !!editingTender && !moveTarget && formData.status === TENDER_PROCEDURE_STATUS
+      && launchChecklistRequired(editingTender, TENDER_PROCEDURE_STATUS)
     // Новый тендер — перезапуск прежнего: прежний выбран обязательно. Его статус и ссылка пишутся после создания нового.
     const restartSource = !editingTender && !materialsParentTender && restartOnCreateUi && restartOn
       ? tenders.find(t => t.id === restartSourceId) || null
@@ -1963,11 +2169,16 @@ ${ATTACHMENT_BLOCK}
         return
       }
     }
+    // Записанные поля формы — для окна чек-листа (launchInModal), которое открывается после записи.
+    let updatePayloadForLaunch = {}
     try {
       if (editingTender) {
         // Update existing tender — отправляем все поля
         const updatePayload = { ...normalizePayload(formData), ...(resolveCustomObject() || {}) }
-        if (completeInModal) updatePayload.status = editingTender.status
+        updatePayloadForLaunch = updatePayload
+        // Примечание только для чтения — не пишем: иначе форма, открытая раньше, вернула бы прежний текст поверх правки коллеги.
+        if (!formNotes.editable) delete updatePayload.notes
+        if (completeInModal || launchInModal) updatePayload.status = editingTender.status
         if (moveTarget) {
           updatePayload.department = moveTarget
           updatePayload.status = formStatusValue
@@ -2012,6 +2223,8 @@ ${ATTACHMENT_BLOCK}
           'summary_proposal_link', 'notes'
         ]
         for (const f of trackFields) {
+          // Поле не записывалось (примечание только для чтения) — не изменилось.
+          if (!(f in updatePayload)) continue
           const oldV = editingTender[f] ?? null
           const newV = updatePayload[f] ?? null
           if ((oldV || null) !== (newV || null)) {
@@ -2168,21 +2381,20 @@ ${ATTACHMENT_BLOCK}
           object_id: custom ? custom.object_id : (formData.object_id || null),
           ...(custom?.custom_object_name ? { custom_object_name: custom.custom_object_name } : {}),
           work_description: formData.work_description,
-          status: formData.status || initialStatusValue,
+          status: formData.status || initialStatusFor(formDeptKey),
           // task 270: даты работ необязательны — пустое значение сохраняем как NULL
           start_date: formData.start_date || null,
           end_date: formData.end_date || null,
           tender_type: newTenderType,
-          // Направление задаётся разделом, в котором создают тендер; дочерний
-          // тендер на материалы наследует направление родителя.
+          // Направление — поле «Направление» формы; дочерний тендер на материалы наследует направление родителя.
           department: materialsParentTender
             ? (materialsParentTender.department || 'construction')
-            : dept.key,
+            : formDeptKey,
         }
         if (materialsParentTender) {
           insertPayload.parent_tender_id = materialsParentTender.id
         }
-        if (formData.notes) insertPayload.notes = formData.notes
+        if (formData.notes && formNotes.editable) insertPayload.notes = formData.notes
         // Ответственный за план затрат — экономист ОСП объекта (подставлен формой) или выбранный вручную.
         if (costPlanAutofill && formData.cost_plan_responsible_id) {
           insertPayload.cost_plan_responsible_id = formData.cost_plan_responsible_id
@@ -2245,7 +2457,7 @@ ${ATTACHMENT_BLOCK}
 
         // Автоматически создаём связанный тендер на материалы только для тендеров основного строительства.
         // В гарантийном отделе тендеры на материалы не нужны.
-        if (createdMainId && newTenderType === 'main' && department === 'construction') {
+        if (createdMainId && newTenderType === 'main' && insertPayload.department === 'construction') {
           // Если retry основной вставки удалил tender_type / parent_tender_id — миграция не применена,
           // создание дочернего тендера невозможно. Сообщаем пользователю явно.
           if (mainFinalPayload.tender_type === undefined) {
@@ -2286,7 +2498,7 @@ ${ATTACHMENT_BLOCK}
       setFormData({
         object_id: '',
         work_description: '',
-        status: initialStatusValue,
+        status: initialStatusFor(primaryDept),
         start_date: '',
         end_date: '',
         tender_package_link: '',
@@ -2302,8 +2514,15 @@ ${ATTACHMENT_BLOCK}
         summary_proposal_link: '',
         notes: '',
       })
+      setNewDeptDraft(primaryDept)
       fetchTenders()
       if (completeInModal) await handleStatusChange(editingTender.id, COMPLETED_STATUS)
+      // Прочие поля уже записаны — окно чек-листа получает тендер с ними и с прежним статусом.
+      if (launchInModal) {
+        await handleStatusChange(editingTender.id, TENDER_PROCEDURE_STATUS, {
+          ...editingTender, ...updatePayloadForLaunch, status: editingTender.status,
+        })
+      }
     } catch (error) {
       console.error('Ошибка сохранения тендера:', error.message)
       alert('Ошибка: ' + error.message)
@@ -2314,7 +2533,6 @@ ${ATTACHMENT_BLOCK}
   // Форма со всеми полями живёт здесь; карточка присылает сюда, а после
   // сохранения или отмены возвращаем пользователя обратно в карточку.
   const navigate = useNavigate()
-  const [searchParams, setSearchParams] = useSearchParams()
   const editFromCardId = searchParams.get('edit')
   const returnToCardRef = useRef(null)
 
@@ -2348,12 +2566,12 @@ ${ATTACHMENT_BLOCK}
   }, [editFromCardId, loading])
 
   useEffect(() => {
-    // Открыто окно завершения тендера или перезапуска (статус выбрали в этой форме) — в карточку после него.
-    if (showModal || tenderForWinnerSelection || restartFor || !returnToCardRef.current) return
+    // Открыто окно завершения тендера, перезапуска или чек-листа запуска (статус выбрали в этой форме) — в карточку после него.
+    if (showModal || tenderForWinnerSelection || restartFor || launchChecklistFor || !returnToCardRef.current) return
     const id = returnToCardRef.current
     returnToCardRef.current = null
     navigate(`/tenders/${id}`)
-  }, [showModal, tenderForWinnerSelection, restartFor, navigate])
+  }, [showModal, tenderForWinnerSelection, restartFor, launchChecklistFor, navigate])
 
   const handleEditTender = (tender) => {
     setEditingTender(tender)
@@ -2465,10 +2683,11 @@ ${ATTACHMENT_BLOCK}
     setMaterialsParentTender(null)
     setRestartOn(false)
     setRestartSourceId('')
+    setNewDeptDraft(primaryDept)
     setFormData({
       object_id: '',
       work_description: '',
-      status: initialStatusValue,
+      status: initialStatusFor(primaryDept),
       start_date: '',
       end_date: '',
       tender_package_link: '',
@@ -2490,7 +2709,14 @@ ${ATTACHMENT_BLOCK}
 
   // Открыть форму создания дочернего тендера на материалы для конкретного родительского тендера
 
-  const handleStatusChange = async (tenderId, newStatus) => {
+  // tenderHint — тендер, которого может не быть в списке раздела (форма, открытая из карточки), с уже записанными полями формы.
+  const handleStatusChange = async (tenderId, newStatus, tenderHint = null) => {
+    // «Идет тендерная процедура» у тендера ОС — сначала чек-лист: статус пишет окно, когда чек-лист закрыт.
+    const current = tenderHint || tenders.find(t => t.id === tenderId) || (editingTender?.id === tenderId ? editingTender : null)
+    if (!isMaterialsView && launchChecklistRequired(current, newStatus)) {
+      setLaunchChecklistFor(current)
+      return
+    }
     // Для тендеров на материалы выбор победителя не требуется — статус ставится напрямую.
     // Для основных тендеров при переходе в «Завершен» открываем модал выбора победителя.
     if (!isMaterialsView && newStatus === 'Завершен') {
@@ -2519,32 +2745,56 @@ ${ATTACHMENT_BLOCK}
     }
 
     try {
-      const prev = tenders.find(t => t.id === tenderId)
-      const oldStatus = prev?.status || null
-      // Ушёл из «Перезапуска» — ссылка на новый тендер снимается вместе со статусом.
-      const patch = { status: newStatus }
-      if (prev?.[RESTART_LINK_FIELD] && newStatus !== RESTART_STATUS) patch[RESTART_LINK_FIELD] = null
-
-      const { error } = await db
-        .from('tenders')
-        .update(patch)
-        .eq('id', tenderId)
-
-      if (error) throw error
-
-      if (oldStatus !== newStatus) {
-        await logTenderEvent(tenderId, 'status_changed', {
-          oldValue: oldStatus,
-          newValue: newStatus,
-          description: `Статус: ${oldStatus || '—'} → ${newStatus}`
-        })
-      }
-
+      await writeTenderStatus(tenders.find(t => t.id === tenderId) || tenderHint || { id: tenderId }, newStatus)
       fetchTenders()
     } catch (error) {
       console.error('Ошибка изменения статуса:', error.message)
       alert('Ошибка изменения статуса: ' + error.message)
     }
+  }
+
+  // Запись статуса основного тендера и строки истории. Исключение — статус не записан.
+  const writeTenderStatus = async (prev, newStatus) => {
+    const oldStatus = prev?.status || null
+    // Ушёл из «Перезапуска» — ссылка на новый тендер снимается вместе со статусом.
+    const patch = { status: newStatus }
+    if (prev?.[RESTART_LINK_FIELD] && newStatus !== RESTART_STATUS) patch[RESTART_LINK_FIELD] = null
+
+    const { error } = await db
+      .from('tenders')
+      .update(patch)
+      .eq('id', prev.id)
+
+    if (error) throw error
+
+    if (oldStatus !== newStatus) {
+      await logTenderEvent(prev.id, 'status_changed', {
+        oldValue: oldStatus,
+        newValue: newStatus,
+        description: `Статус: ${oldStatus || '—'} → ${newStatus}`
+      })
+    }
+  }
+
+  // Чек-лист закрыт: сначала запись истории — она и есть «чек-лист закрыт», поэтому с проверкой: не записалась — статус не
+  // меняем. Затем статус. Исключение показывает окно, окно остаётся открытым.
+  const handleConfirmLaunchChecklist = async (checked) => {
+    const target = launchChecklistFor
+    if (!target) return
+    const entry = launchChecklistLogEntry(checked, { fromStatus: target.status })
+    try {
+      await insertTenderEvent(target.id, LAUNCH_CHECKLIST_EVENT, entry)
+    } catch (err) {
+      throw new Error(isAuthError(err) ? SESSION_EXPIRED_MESSAGE : `чек-лист не записан в историю, статус не изменён (${describeSupabaseError(err)})`)
+    }
+    try {
+      await writeTenderStatus(target, TENDER_PROCEDURE_STATUS)
+    } catch (err) {
+      fetchTenders()
+      throw new Error(`чек-лист записан в историю, но статус не сменился (${describeSupabaseError(err)}). Повторите или закройте окно`)
+    }
+    setLaunchChecklistFor(null)
+    fetchTenders()
   }
 
   // Окно «Перезапуск» у номера нового тендера (restartFor): отмеченным прежним — статус «Перезапуск» и ссылка на него, со снятых —
@@ -2614,7 +2864,7 @@ ${ATTACHMENT_BLOCK}
     }))
   }
   const restartSourceOptions = useMemo(() => (showModal && !editingTender && restartOn
-    ? restartSourceCandidates(tenders, formData.object_id).map(t => ({
+    ? restartSourceCandidates(tenders.filter(rowIsConstruction), formData.object_id).map(t => ({
       value: t.id, label: restartSourceLabel(t, tenderObjectName(t, '')),
     }))
     : []), [showModal, editingTender, restartOn, tenders, formData.object_id])
@@ -2757,26 +3007,31 @@ ${ATTACHMENT_BLOCK}
     notes: 'Примечание'
   }
 
+  // Строка истории тендера. Исключение — не записалась (запись чек-листа запуска проверяет это сама).
+  const insertTenderEvent = async (tenderId, eventType, payload = {}) => {
+    const role = localStorage.getItem('userRole') || null
+    // supabase-js не бросает исключение — без проверки { error } провал вставки
+    // исчезал бесследно, и история молча переставала писаться.
+    const { error } = await db.from('tender_audit_log').insert([{
+      tender_id: tenderId,
+      event_type: eventType,
+      field_name: payload.fieldName || null,
+      old_value: sanitizeDeep(payload.oldValue ?? null),
+      new_value: sanitizeDeep(payload.newValue ?? null),
+      description: sanitizeUserText(payload.description) || null,
+      changed_by_role: role,
+      changed_by_name: userProfile?.full_name || null
+    }])
+    if (error) throw error
+  }
+
   const logTenderEvent = async (tenderId, eventType, payload = {}) => {
     if (!tenderId || !eventType) return
     try {
-      const role = localStorage.getItem('userRole') || null
-      // supabase-js не бросает исключение — без проверки { error } провал вставки
-      // исчезал бесследно, и история молча переставала писаться.
-      const { error } = await db.from('tender_audit_log').insert([{
-        tender_id: tenderId,
-        event_type: eventType,
-        field_name: payload.fieldName || null,
-        old_value: sanitizeDeep(payload.oldValue ?? null),
-        new_value: sanitizeDeep(payload.newValue ?? null),
-        description: sanitizeUserText(payload.description) || null,
-        changed_by_role: role,
-        changed_by_name: userProfile?.full_name || null
-      }])
-      // Пользователю не показываем: основное изменение уже сохранено, история вторична.
-      if (error) console.error('Не удалось записать историю тендера:', describeSupabaseError(error), error)
+      await insertTenderEvent(tenderId, eventType, payload)
     } catch (err) {
-      console.error('Ошибка записи истории тендера:', err?.message || err)
+      // Пользователю не показываем: основное изменение уже сохранено, история вторична.
+      console.error('Не удалось записать историю тендера:', describeSupabaseError(err), err)
     }
   }
 
@@ -2833,10 +3088,10 @@ ${ATTACHMENT_BLOCK}
     if (sharedTemplateOn) loadSharedTemplate()
   }, [sharedTemplateOn])
 
-  // Шаблон для письма. В ОС общий перечитывается при каждом письме: правку администратора коллеги
-  // получают без обновления страницы. Общего нет — свой из браузера, как раньше.
-  const currentLetterTemplate = async () => {
-    if (!sharedTemplateOn) return letterTemplate
+  // Шаблон для письма по тендеру направления deptKey. В ОС общий перечитывается при каждом письме: правку администратора
+  // коллеги получают без обновления страницы. Общего нет или тендер другого направления — свой из браузера, как раньше.
+  const currentLetterTemplate = async (deptKey) => {
+    if (isMaterialsView || deptKey !== 'construction') return letterTemplate
     return (await loadSharedTemplate()) || letterTemplate
   }
 
@@ -3192,8 +3447,11 @@ ${ATTACHMENT_BLOCK}
   // раскрытый блок участников должны растягиваться ровно на всю ширину, иначе
   // справа остаётся пустая клетка под «Действиями».
   // «ВОРы и РД» — у основного строительства и у совместных тендеров; «План затрат»
-  // и «Тендер на материалы» — только у основного строительства.
-  const showVorColumn = !compactView && !isMaterialsView && (department === 'construction' || department === 'joint')
+  // и «Тендер на материалы» — только у основного строительства. Столбец есть, когда выбрано такое направление; у строк
+  // других направлений в нём «—» (rowHasVorPhase, rowIsConstruction).
+  const showVorColumn = !compactView && !isMaterialsView && deptCols.vor
+  const showPlanColumn = !compactView && !isMaterialsView && deptCols.construction && !isCompletedTab
+  const showMatColumn = !compactView && !isMaterialsView && deptCols.construction
   // Плотный реестр: № и счётчик участников — одна колонка (на одну меньше).
   const mainTableColSpan = (compactView
     ? 9
@@ -3201,9 +3459,13 @@ ${ATTACHMENT_BLOCK}
       ? 10
       : 10
         + (showVorColumn ? 1 : 0)
-        + (department === 'construction' && !isCompletedTab ? 1 : 0)
-        + (department === 'construction' ? 1 : 0)
+        + (showPlanColumn ? 1 : 0)
+        + (showMatColumn ? 1 : 0)
   ) - (denseRegistry ? 1 : 0)
+  // Ячейка этапа, которого у направления строки нет.
+  const noPhaseCell = (what) => (
+    <td><span className="ui-empty" title={`${what} — нет у этого направления`}>—</span></td>
+  )
 
   // Проверка просроченности
   const today = new Date().toISOString().split('T')[0]
@@ -3254,12 +3516,23 @@ ${ATTACHMENT_BLOCK}
         if (!rdCodesByTender.has(code.tender_id)) rdCodesByTender.set(code.tender_id, [])
         rdCodesByTender.get(code.tender_id).push(code)
       }
-      const { headers, rows } = buildTendersRegistryRows(list, {
+      // Примечания — по направлению строки (руководителю строительства — только у ОС): скрытые — пустые ячейки.
+      const exportList = isMaterialsView ? list : list.map(t => (notesFor(t).visible ? t : { ...t, notes: '' }))
+      const exportHideNotes = isMaterialsView ? matHideNotes : !depts.some(k => notesFor({ department: k }).visible)
+      const { headers, rows } = buildTendersRegistryRows(exportList, {
         rdCodesByTender,
         proposalCounts: tenderProposalCounts,
         docCounts: { vor: vorDocCounts, package: packageDocCounts },
         supplyProgress,
-        options: { isMaterialsView, withConstructionPhases: department === 'construction', withVorPhase: department === 'joint', hideNotes },
+        options: {
+          isMaterialsView,
+          withConstructionPhases: deptCols.construction,
+          withVorPhase: !deptCols.construction && deptCols.vor,
+          hideNotes: exportHideNotes,
+          // Несколько направлений — столбец «Направление»; этапы, которых у направления строки нет, пустые.
+          withDepartment: multiDept,
+          rowPhases: (t) => ({ construction: rowIsConstruction(t), vor: rowHasVorPhase(t) }),
+        },
       })
       const bytes = await buildTendersRegistryWorkbook({ headers, rows })
       const fileTitle = pageTitle.replace(/[\\/:*?"<>|]+/g, ' ').trim()
@@ -3449,7 +3722,7 @@ ${ATTACHMENT_BLOCK}
           />
         )}
       </td>
-      {!hideNotes && (
+      {!matHideNotes && (
         <td className="mat-notes-cell">
           {tenderNotesEdit?.tenderId === tender.id ? (
             <div className="tc-notes-edit">
@@ -3490,7 +3763,7 @@ ${ATTACHMENT_BLOCK}
                 ? <span className="mat-notes-text"><ClampText text={tender.notes} /></span>
                 : <span className="mat-muted">—</span>}
               <span className="mat-notes-tools">
-                {canEditTenders && (
+                {matCanEditNotes && (
                   <button
                     type="button"
                     className="tc-notes-icon"
@@ -3592,6 +3865,7 @@ ${ATTACHMENT_BLOCK}
                     </div>
                     {renderRestartMark(tender)}
                     {renderKpCounter(tender)}
+                    {renderDeptBadge(tender)}
                   </td>
                 ) : (
                   <>
@@ -3722,7 +3996,7 @@ ${ATTACHMENT_BLOCK}
                     {canEditTenders ? (
                       <StatusDropdown
                         value={tender.status}
-                        options={statusOptions}
+                        options={mainTenderStatuses(tender.department)}
                         onChange={(next) => handleStatusChange(tender.id, next)}
                         getBadgeClass={getStatusBadgeClass}
                         getDisplay={(s) =>
@@ -3814,7 +4088,8 @@ ${ATTACHMENT_BLOCK}
                   )}
                 </td>
                 {/* ВОРы и РД */}
-                {showVorColumn && (
+                {showVorColumn && !rowHasVorPhase(tender) && noPhaseCell('ВОРы и РД')}
+                {showVorColumn && rowHasVorPhase(tender) && (
                   <td>
                     <div className="phase-cell">
                       {(() => {
@@ -3934,14 +4209,15 @@ ${ATTACHMENT_BLOCK}
                     )}
                     </div>
                     {/* Проверка РД — только основное строительство. */}
-                    {department === 'construction' && (
+                    {rowIsConstruction(tender) && (
                       <div className="tender-rd-check">
                         <RdCheckToggle tender={tender} canEdit={canEditTenders} onToggle={handleToggleRdChecked} />
                       </div>
                     )}
                   </td>
                 {/* План затрат */}
-                {!compactView && department === 'construction' && !isCompletedTab && (
+                {showPlanColumn && !rowIsConstruction(tender) && noPhaseCell('План затрат')}
+                {showPlanColumn && rowIsConstruction(tender) && (
                   <td>
                     <div className="phase-cell">
                       {(() => {
@@ -3983,7 +4259,8 @@ ${ATTACHMENT_BLOCK}
                   </td>
                 )}
                 {/* Тендер на материалы (дочерний) — только в основном строительстве */}
-                {!compactView && !isMaterialsView && department === 'construction' && (
+                {showMatColumn && !rowIsConstruction(tender) && noPhaseCell('Тендер на материалы')}
+                {showMatColumn && rowIsConstruction(tender) && (
                   <td>
                     {tender.materials_tender ? (
                       <div className="phase-cell">
@@ -4128,12 +4405,12 @@ ${ATTACHMENT_BLOCK}
                   <td colSpan={mainTableColSpan} className="expanded-cp-row">
                     {/* Примечание по тендеру — первым, до списка участников:
                         это общий контекст, с которым читают всю таблицу. */}
-                    {!hideNotes && (
+                    {notesFor(tender).visible && (
                       <div className="tender-notes-block">
                         <div className="tender-notes-head">
                           <span className="tender-notes-title">Примечание по тендеру</span>
                           <div className="tc-notes-tools">
-                            {canEditTenders && tenderNotesEdit?.tenderId !== tender.id && (
+                            {notesFor(tender).editable && tenderNotesEdit?.tenderId !== tender.id && (
                               <button
                                 type="button"
                                 className="tc-notes-icon"
@@ -4262,7 +4539,7 @@ ${ATTACHMENT_BLOCK}
                               <th className="tc-col-company">Наименование компании</th>
                               <th className="tc-col-contacts">Контакты</th>
                               <th className="tc-col-files">КП / Документы</th>
-                              {!hideNotes && <th className="tc-col-notes">Примечание</th>}
+                              {notesFor(tender).visible && <th className="tc-col-notes">Примечание</th>}
                               {/* Удалить участника — только с правом правки: без него колонка
                                   стояла пустой справа (экономист, инженер, 30.10.2026). */}
                               {canEditTenders && <th style={{ width: '48px' }}></th>}
@@ -4338,7 +4615,7 @@ ${ATTACHMENT_BLOCK}
                                     collapsed={cpCollapsed}
                                   />
                                 </td>
-                                {!hideNotes && (
+                                {notesFor(tender).visible && (
                                 <td className="tc-notes-cell">
                                   {notesEdit?.tcId === tc.id ? (
                                     <div className="tc-notes-edit">
@@ -4389,7 +4666,7 @@ ${ATTACHMENT_BLOCK}
                                         {tc.notes || 'Примечание не заполнено'}
                                       </div>
                                       <div className="tc-notes-tools">
-                                        {canEditTenders && (
+                                        {notesFor(tender).editable && (
                                           <button
                                             type="button"
                                             className="tc-notes-icon"
@@ -4450,13 +4727,14 @@ ${ATTACHMENT_BLOCK}
   )
 
   return (
-    <div className={`tenders-page${uiWork ? ' ui-work' : ''}${denseRegistry ? ' tp-dense' : ''}${denseRegistry && department === 'other' ? ' tp-dept-other' : ''}${isMaterialsView ? ' tp-dense-mat' : ''}`}>
+    <div className={`tenders-page${uiWork ? ' ui-work' : ''}${denseRegistry ? ' tp-dense' : ''}${denseRegistry && !deptCols.vor ? ' tp-dept-other' : ''}${denseRegistry && deptCols.vor && !deptCols.construction ? ' tp-dept-vor' : ''}${deptsSwitching ? ' tp-switching' : ''}${isMaterialsView ? ' tp-dense-mat' : ''}`}>
       {/* Акцент шапки — тон направления: разделы отличаются с одного взгляда. */}
       <div className={`page-header page-header-tenders hdr-tone--${headerTone}`}>
         <h2>
           <IconTile tone={headerTone} className="page-icon-tile"><HeaderIcon size={17} /></IconTile>
           {pageTitle}
         </h2>
+        {!isMaterialsView && renderDeptSwitch()}
         <div className="tp-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
           {/* Признак живого соединения: пока горит, правки коллег приезжают сами
               и обновлять страницу не нужно. */}
@@ -4484,12 +4762,12 @@ ${ATTACHMENT_BLOCK}
           <RootFolderPathButton
             settingKey={rootFolderKey}
             fallbackKey="tenders_root_folder_path"
-            title={`Общая папка — ${pageTitle.replace(/^Тендеры\s*—\s*/, '')}`}
+            title={`Общая папка — ${rootFolderTitle}`}
             canEdit={canEditTenders}
             placeholder="\\192.168.5.55\SharA_Tender\Отдел Субподряда\4. Тендеры"
             onValueChange={setRootFolderPath}
             // Ссылка на общую папку в Google Drive — пока только у основного строительства.
-            driveLinkKey={!isMaterialsView && department === 'construction' ? 'tenders_drive_folder_link:construction' : undefined}
+            driveLinkKey={!isMaterialsView && primaryDept === 'construction' ? 'tenders_drive_folder_link:construction' : undefined}
           />
           {/* task 435: сотрудники СТО переехали внутрь окна «Документы» —
               отдельной кнопке в шапке там было тесно. */}
@@ -4510,7 +4788,7 @@ ${ATTACHMENT_BLOCK}
               Заказчиком и Застройщиком, комиссия, переторжка, ДС к ДГП) —
               инструкция по нему вынесена отдельной кнопкой, чтобы её не искали
               во вкладках. Общих тендеров эти правила не касаются. */}
-          {!isMaterialsView && department === 'joint' && (
+          {!isMaterialsView && depts.includes('joint') && (
             <button
               type="button"
               className="btn-view-toggle"
@@ -4534,7 +4812,7 @@ ${ATTACHMENT_BLOCK}
               <IconFolderTree size={16} />
             </button>
           )}
-          {!isMaterialsView && department === 'construction' && !isScopedManager && (
+          {hasConstruction && !isScopedManager && (
             <div className="tender-resp-chip-wrap">
               <button
                 type="button"
@@ -4895,9 +5173,10 @@ ${ATTACHMENT_BLOCK}
                     {renderRestartMark(tender, 'all')}
                     <TgPublishToggle tender={tender} canEdit={canToggleTgPublished} onToggle={handleToggleTgPublished} short />
                     <CompletionLetterToggle tender={tender} canEdit={canEditTenders} onToggle={handleToggleCompletionLetter} iconOnly />
-                    {department === 'construction' && (
+                    {rowIsConstruction(tender) && (
                       <RdCheckToggle tender={tender} canEdit={canEditTenders} onToggle={handleToggleRdChecked} short />
                     )}
+                    {renderDeptBadge(tender)}
                     {(tender.folder_path || canEditTenders) && (
                       <FolderPathCell
                         compact
@@ -4936,7 +5215,7 @@ ${ATTACHMENT_BLOCK}
                 <col className="tp-mc-date" />
                 <col className="tp-mc-date" />
                 <col className="tp-mc-status" />
-                {!hideNotes && <col className="tp-mc-notes" />}
+                {!matHideNotes && <col className="tp-mc-notes" />}
                 <col className="tp-mc-actions" />
               </colgroup>
               <thead>
@@ -4975,14 +5254,14 @@ ${ATTACHMENT_BLOCK}
                     Срок предоставления<br />КП на материалы{sortIndicator('materials_proposal_deadline')}
                   </th>
                   <th>Статус</th>
-                  {!hideNotes && <th>Примечание</th>}
+                  {!matHideNotes && <th>Примечание</th>}
                   <th className="actions-column"><span className="ui-sr-only">Действия</span></th>
                 </tr>
               </thead>
               {sortedTenders.length === 0 ? (
                 <tbody>
                   <tr>
-                    <td colSpan={hideNotes ? 10 : 11} className="no-data">
+                    <td colSpan={matHideNotes ? 10 : 11} className="no-data">
                       {activeTab === 'deleted'
                         ? 'В корзине нет тендеров на материалы'
                         : activeTab === 'all'
@@ -4993,7 +5272,7 @@ ${ATTACHMENT_BLOCK}
                 </tbody>
               ) : virtualMaterials ? (
                 <VirtualTableBody viewport rowCount={sortedTenders.length} renderRow={(i) => cachedMaterialsRow(sortedTenders[i])}
-                  colSpan={hideNotes ? 10 : 11} rowHeight={96} />
+                  colSpan={matHideNotes ? 10 : 11} rowHeight={96} />
               ) : (
                 <tbody>{sortedTenders.map(renderMaterialsRow)}</tbody>
               )}
@@ -5013,8 +5292,8 @@ ${ATTACHMENT_BLOCK}
               <col className="tp-c-resp" />
               {showVorColumn && <col className="tp-c-vor" />}
               <col className="tp-c-package" />
-              {!compactView && department === 'construction' && !isCompletedTab && <col className="tp-c-plan" />}
-              {!compactView && !isMaterialsView && department === 'construction' && <col className="tp-c-mat" />}
+              {showPlanColumn && <col className="tp-c-plan" />}
+              {showMatColumn && <col className="tp-c-mat" />}
               {!compactView && <col className="tp-c-summary" />}
               <col className="tp-c-actions" />
             </colgroup>
@@ -5060,10 +5339,10 @@ ${ATTACHMENT_BLOCK}
                 <th style={{ width: '90px' }}>ВОРы<br />и&nbsp;РД</th>
               )}
               <th style={{ width: '105px' }}>Тендерный<br />пакет</th>
-              {!compactView && department === 'construction' && !isCompletedTab && (
+              {showPlanColumn && (
                 <th style={{ width: '95px' }}>План<br />затрат</th>
               )}
-              {!compactView && !isMaterialsView && department === 'construction' && (
+              {showMatColumn && (
                 <th style={{ width: '105px' }}>Тендер<br />на&nbsp;материалы</th>
               )}
               {!compactView && <th style={{ width: '105px' }}>Сводная<br />КП</th>}
@@ -5101,9 +5380,9 @@ ${ATTACHMENT_BLOCK}
       {showDocsMenu && !isMaterialsView && (
         <TenderDocsModal
           onClose={() => setShowDocsMenu(false)}
-          department={department}
+          departments={depts}
           initialTab={docsInitialTab || undefined}
-          objects={objects}
+          objects={objectsForDepartment(objects, 'construction')}
           canEditSiteContacts={isAdmin}
           canEditTemplates={isAdmin}
           initialSiteObjectId={docsSiteObjectId}
@@ -5253,7 +5532,7 @@ ${ATTACHMENT_BLOCK}
 
       {showModal && (
         <div className="modal-overlay">
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className={`modal${editingTender ? ' tender-edit-modal' : ''}`} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>
                 {editingTender
@@ -5311,6 +5590,26 @@ ${ATTACHMENT_BLOCK}
                         </small>
                       </>
                     )}
+                  </div>
+                )}
+
+                {editingTender && <div className="form-group full-width te-section-title">Основное</div>}
+
+                {/* Направление нового тендера (08.12.2026): по умолчанию ОС, если оно выбрано в реестре, иначе первое
+                    выбранное. От него — объекты, обязательность объекта и начальный статус. */}
+                {!editingTender && !materialsParentTender && !isMaterialsView && (
+                  <div className="form-group full-width">
+                    <label htmlFor="tender-new-dept">Направление</label>
+                    <select
+                      id="tender-new-dept"
+                      name="new_department"
+                      value={newDeptDraft}
+                      onChange={(e) => handleMoveDeptChange(e.target.value)}
+                    >
+                      {TENDER_DEPARTMENTS.map(d => (
+                        <option key={d.key} value={d.key}>{d.label}</option>
+                      ))}
+                    </select>
                   </div>
                 )}
 
@@ -5438,6 +5737,12 @@ ${ATTACHMENT_BLOCK}
                         </option>
                       ))}
                     </select>
+                    {!isMaterialsView && !moveTarget && formStatusValue === TENDER_PROCEDURE_STATUS
+                      && launchChecklistRequired(editingTender, TENDER_PROCEDURE_STATUS) && (
+                      <small className="tender-move-note" style={{ color: 'var(--text-tertiary)', fontSize: '0.75rem' }}>
+                        После сохранения откроется чек-лист запуска: статус сменится, когда он будет закрыт.
+                      </small>
+                    )}
                   </div>
                 )}
 
@@ -5447,6 +5752,7 @@ ${ATTACHMENT_BLOCK}
                     поэтому правка сразу видна в обоих местах. */}
                 {editingTender && editingTender.materials_tender && (
                   <>
+                    <div className="form-group full-width te-section-title">Тендер на материалы</div>
                     <div className="form-group">
                       <label>Статус тендера на материалы</label>
                       <select
@@ -5476,6 +5782,8 @@ ${ATTACHMENT_BLOCK}
                     </div>
                   </>
                 )}
+
+                {editingTender && <div className="form-group full-width te-section-title">Сроки</div>}
 
                 <div className="form-group">
                   <label>Дата начала работ</label>
@@ -5586,7 +5894,20 @@ ${ATTACHMENT_BLOCK}
                       />
                     </div>
 
-                    <div className="form-group full-width">
+                    <div className="form-group full-width te-section-title">Ответственные и ссылки</div>
+
+                    <div className="form-group full-width te-half">
+                      <label>Ссылка на тендерный пакет</label>
+                      <input
+                        type="url"
+                        name="tender_package_link"
+                        value={formData.tender_package_link}
+                        onChange={handleInputChange}
+                        placeholder="https://example.com/tender-package.pdf"
+                      />
+                    </div>
+
+                    <div className="form-group full-width te-half">
                       <label>Ответственный сотрудник</label>
                       <select
                         name="responsible_contact_id"
@@ -5602,18 +5923,7 @@ ${ATTACHMENT_BLOCK}
                       </select>
                     </div>
 
-                    <div className="form-group full-width">
-                      <label>Ссылка на тендерный пакет</label>
-                      <input
-                        type="url"
-                        name="tender_package_link"
-                        value={formData.tender_package_link}
-                        onChange={handleInputChange}
-                        placeholder="https://example.com/tender-package.pdf"
-                      />
-                    </div>
-
-                    <div className="form-group full-width">
+                    <div className="form-group full-width te-half">
                       <label>План затрат — ссылка</label>
                       <input
                         type="url"
@@ -5624,7 +5934,7 @@ ${ATTACHMENT_BLOCK}
                       />
                     </div>
 
-                    <div className="form-group full-width">
+                    <div className="form-group full-width te-half">
                       <label>Ответственный за план затрат</label>
                       <select
                         name="cost_plan_responsible_id"
@@ -5640,7 +5950,7 @@ ${ATTACHMENT_BLOCK}
                       </select>
                     </div>
 
-                    <div className="form-group full-width">
+                    <div className="form-group full-width te-half">
                       <label>ВОРы и РД — ссылка на диск</label>
                       <input
                         type="url"
@@ -5651,7 +5961,7 @@ ${ATTACHMENT_BLOCK}
                       />
                     </div>
 
-                    <div className="form-group full-width">
+                    <div className="form-group full-width te-half">
                       <label>Ответственный СТО (ВОРы и РД)</label>
                       {/* Только сотрудники сметно-технического отдела из реестра
                           «Администрирование» (миграция 20260922). */}
@@ -5687,6 +5997,9 @@ ${ATTACHMENT_BLOCK}
                   </>
                 )}
 
+                {/* Руководителю строительства в ОС примечание — только для чтения: в новом тендере поля нет,
+                    в правке оно не меняется (и в запись формы не идёт). */}
+                {(formNotes.editable || (editingTender && formNotes.visible)) && (
                 <div className="form-group full-width">
                   <label>Примечание</label>
                   <textarea
@@ -5694,9 +6007,13 @@ ${ATTACHMENT_BLOCK}
                     value={formData.notes}
                     onChange={handleInputChange}
                     rows={3}
-                    placeholder="Свободные заметки по тендеру: ход переговоров, особые условия, риски и т.п."
+                    readOnly={!formNotes.editable}
+                    disabled={!formNotes.editable}
+                    title={formNotes.editable ? undefined : 'Только для чтения'}
+                    placeholder={formNotes.editable ? 'Свободные заметки по тендеру: ход переговоров, особые условия, риски и т.п.' : 'Примечание не заполнено'}
                   />
                 </div>
+                )}
               </div>
 
               <div className="modal-footer">
@@ -5724,7 +6041,7 @@ ${ATTACHMENT_BLOCK}
                         resolveSiteContact({
                           ...editingTender, ...formData, objects: selectedObject || editingTender?.objects,
                         }),
-                        currentLetterTemplate(),
+                        currentLetterTemplate(formDeptKey),
                       ])
                       // Номера в форме нет — он присваивается базой, берём из редактируемого тендера.
                       const letter = generateRequestLetter(
@@ -5736,6 +6053,7 @@ ${ATTACHMENT_BLOCK}
                       )
                       setGeneratedLetter(letter)
                       setLetterNotice(site.notice)
+                      setLetterDept(formDeptKey)
                       setShowLetterModal(true)
                     }}
                     title="Сгенерировать письмо для подрядчиков"
@@ -6071,6 +6389,16 @@ ${ATTACHMENT_BLOCK}
         )
       })()}
 
+      {/* Чек-лист запуска тендерной процедуры: без него тендер ОС в «Идет тендерную процедуру» не переходит. */}
+      {launchChecklistFor && (
+        <TenderLaunchChecklist
+          key={launchChecklistFor.id}
+          tender={launchChecklistFor}
+          onConfirm={handleConfirmLaunchChecklist}
+          onCancel={() => setLaunchChecklistFor(null)}
+        />
+      )}
+
       {/* Модальное окно выбора победителя */}
       {restartFor && (
         <TenderRestartDialog
@@ -6299,9 +6627,10 @@ ${ATTACHMENT_BLOCK}
       {/* Вторничное напоминание об обзвоне объектов по тендерам, которые ждут
           результата. Только на списках основных тендеров: у тендеров на
           материалы своя шкала статусов, «Подведения итогов» там нет. */}
+      {/* Отметка «закрыто на неделю» — прежняя, ОС: окно одно на весь реестр. */}
       <TenderCallReminder
         tenders={tenders}
-        department={department}
+        department="construction"
         enabled={!isMaterialsView && canEditTenders}
         forceOpen={reminderPreview}
         onCloseForced={() => setReminderPreview(false)}
