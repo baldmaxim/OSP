@@ -403,11 +403,23 @@ export function applyNotePatch(base, patch, { seen = null } = {}) {
   const out = { comment: cleanText(base?.comment), url: cleanText(base?.url), s3_document_id: base?.s3_document_id || null }
   if ('comment' in patch) {
     const mine = cleanText(patch.comment)
-    out.comment = seen != null && !(mine && out.comment && mine.startsWith(out.comment))
+    // Короткий путь — только когда в базе то же, что человек видел, плюс продолжение (ответ прежней записи потерян) и мой текст
+    // продолжает его: коллега мог и сократить текст (current не начинается с seen) — тогда его хвост не возвращается, работает mergeNote.
+    const continues = !!mine && !!out.comment && mine.startsWith(out.comment) && out.comment.startsWith(seen ?? '')
+    out.comment = seen != null && !continues
       ? (cleanText(mergeNote(seen, mine || '', out.comment || '')) ?? null)
       : mine
   }
   if ('url' in patch) out.url = cleanText(patch.url)
   if ('s3_document_id' in patch) out.s3_document_id = patch.s3_document_id || null
   return out
+}
+
+// Список значений для фильтра in PostgREST: ("а","б,в","г\"д"). Свободный текст (наименование, подпись ВОР) берётся в кавычки целиком и
+// экранируется по правилам PostgREST: \ → \\, " → \". supabase-js (.in) кавычит значение только при [,()] и не экранирует внутренние
+// кавычки и обратную косую черту — запрос с такой работой отвечает 400 или меняет значение; поэтому список строится здесь и передаётся
+// через .filter(столбец, 'in', список). Повторы убираются.
+export function postgrestList(values) {
+  const quoted = [...new Set((values || []).map((v) => String(v)))].map((v) => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+  return `(${quoted.join(',')})`
 }

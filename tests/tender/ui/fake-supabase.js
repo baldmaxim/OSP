@@ -199,6 +199,36 @@ function applyOrder(rows, orders) {
   })
 }
 
+// Список in PostgREST: (a,"b,c","d\"e","f\\g") → ['a', 'b,c', 'd"e', 'f\\g']. Значение без кавычек кончается запятой, с кавычками — закрывающей
+// кавычкой; внутри кавычек \ экранирует следующий знак. Кривой список (как у несмотрящего на кавычки клиента) — ошибка, как 400 у PostgREST.
+function parsePostgrestList(text) {
+  const t = text.trim()
+  if (!t.startsWith('(') || !t.endsWith(')')) throw Object.assign(new Error(`bad in list: ${text}`), { code: 'PGRST100' })
+  const body = t.slice(1, -1)
+  const out = []
+  let i = 0
+  while (i <= body.length) {
+    let value = ''
+    if (body[i] === '"') {
+      i += 1
+      for (;;) {
+        if (i >= body.length) throw Object.assign(new Error(`unterminated quote: ${text}`), { code: 'PGRST100' })
+        const ch = body[i]
+        if (ch === '\\') { value += body[i + 1] ?? ''; i += 2; continue }
+        if (ch === '"') { i += 1; break }
+        value += ch
+        i += 1
+      }
+      if (i < body.length && body[i] !== ',') throw Object.assign(new Error(`junk after quote: ${text}`), { code: 'PGRST100' })
+    } else {
+      while (i < body.length && body[i] !== ',') { value += body[i]; i += 1 }
+    }
+    out.push(value)
+    i += 1
+  }
+  return out
+}
+
 function builder(table) {
   const q = { table, filters: [], orders: [], op: 'select', count: null, head: false }
   const self = {
@@ -213,6 +243,13 @@ function builder(table) {
     gte(col, val) { q.filters.push({ op: 'gte', col, val }); return self },
     lt(col, val) { q.filters.push({ op: 'lt', col, val }); return self },
     lte(col, val) { q.filters.push({ op: 'lte', col, val }); return self },
+    // .filter(столбец, 'in', '("а","б,в","г\\"д")') — список in в записи PostgREST: значения в кавычках, внутри \\ и \" (parsePostgrestList).
+    // Прочие операторы стенду не нужны.
+    filter(col, op, val) {
+      if (op === 'in') q.filters.push({ op: 'in', col, val: parsePostgrestList(String(val)) })
+      else if (op === 'eq') q.filters.push({ op: 'eq', col, val })
+      return self
+    },
     ilike(col, val) { q.filters.push({ op: 'ilike', col, val }); return self },
     neq() { return self },
     not(col, op, val) {

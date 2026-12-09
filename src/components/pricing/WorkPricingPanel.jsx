@@ -129,16 +129,20 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     return next
   }), [])
   // Незаписанная доля key записалась (автоповтор, «Повторить», ввод «По ВОРам», «Вернуть» из журнала, импорт) или решена в окне конфликта:
-  // её ключ уходит из failed всех сообщений, а когда failed пуст — сообщение снимается (иначе «Вернуть записанные» откатило бы ввод,
-  // записанный целиком).
-  const resolveFailedKey = useCallback((key) => setPartial((prev) => {
+  // её ключ уходит из failed всех сообщений. Записалась мной (after — { id, version } строки после записи) — переходит в written вместе
+  // с id и версией (счётчик «k из n» растёт, «Вернуть записанные» откатывает и её); решена без моей записи (after не передан) — просто
+  // уходит. Когда failed пуст — сообщение снимается (иначе «Вернуть записанные» откатило бы ввод, записанный целиком).
+  const resolveFailedKey = useCallback((key, after) => setPartial((prev) => {
     let changed = false
     const next = {}
     for (const [id, info] of Object.entries(prev)) {
-      if (!info.failed.some((f) => f.key === key)) { next[id] = info; continue }
+      const hit = info.failed.find((f) => f.key === key)
+      if (!hit) { next[id] = info; continue }
       changed = true
       const failed = info.failed.filter((f) => f.key !== key)
-      if (failed.length) next[id] = { ...info, failed }
+      if (!failed.length) continue
+      const written = after ? [...info.written, { key, target: hit.target, before: hit.before, afterId: after.id, afterVersion: after.version }] : info.written
+      next[id] = { ...info, failed, written }
     }
     return changed ? next : prev
   }), [])
@@ -327,7 +331,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
         if (row) applyRow(null, row)
         else if (rate) applyRow(rate, null)
         if (!queued.current.has(key)) setDraft(key, null)
-        resolveFailedKey(key)
+        resolveFailedKey(key, { id: row?.id || null, version: row?.row_version ?? null })
         flashRow(key, SAVED_FLASH_MS)
         if (!bulk.current) setLastSavedAt(new Date().toISOString())
       } else {
@@ -420,7 +424,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
           const after = rateAt(targetKey(b.step.target))
           return { key: targetKey(b.step.target), target: b.step.target, before: b.before, afterId: after?.id || null, afterVersion: after?.row_version ?? null }
         }),
-        failed: failed.map((b) => ({ key: targetKey(b.step.target), target: b.step.target, mode: b.step.mode, value: b.step.value })),
+        failed: failed.map((b) => ({ key: targetKey(b.step.target), target: b.step.target, mode: b.step.mode, value: b.step.value, before: b.before })),
       } }))
     })
   }, [commitTarget, rateAt, dropPartial])

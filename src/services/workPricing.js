@@ -18,7 +18,7 @@ import { db } from '../api'
 import { fetchAllRowsParallel } from '../utils/fetchAllRows'
 import { isAuthError, SESSION_EXPIRED_MESSAGE } from '../utils/supabaseError'
 import { chunkList } from '../utils/inChunks'
-import { applyNotePatch } from '../utils/workPricingModel'
+import { applyNotePatch, postgrestList } from '../utils/workPricingModel'
 import { isNetworkError } from './tenderVorRd'
 import { deleteDocument, uploadFile } from './s3'
 import { normalizeLinkUrl } from './supplyPricing'
@@ -128,19 +128,25 @@ export async function loadWorkRateHistory(tenderId, { rateIds = [], estimateName
   }
   const spellings = [...new Set(names.filter(Boolean))]
   if (estimateNames.length && spellings.length) {
-    const page = 500
-    let last = null
-    let found = 0
-    for (let n = 0; n < 10 && found < limit; n += 1) {
-      let q = db.from('tender_work_rate_log').select(WORK_LOG_COLUMNS).eq('tender_id', tenderId)
-        .in('estimate_name', estimateNames).in('work_name', spellings)
-      if (last != null) q = q.lt('id', last)
-      const { data, error } = await q.order('id', { ascending: false }).limit(page)
-      if (error) fail(error)
-      add(data)
-      found += (data || []).filter((r) => !matches || matches(r)).length
-      if (!data || data.length < page) break
-      last = data[data.length - 1].id
+    // Узкое чтение — дополнение: не вышло (400 от значений, сеть) — точное чтение не теряется. Свободный текст в списках in — только через
+    // postgrestList (кавычки и экранирование): .in() supabase-js не экранирует «"» и «\».
+    try {
+      const page = 500
+      let last = null
+      let found = 0
+      for (let n = 0; n < 10 && found < limit; n += 1) {
+        let q = db.from('tender_work_rate_log').select(WORK_LOG_COLUMNS).eq('tender_id', tenderId)
+          .filter('estimate_name', 'in', postgrestList(estimateNames)).filter('work_name', 'in', postgrestList(spellings))
+        if (last != null) q = q.lt('id', last)
+        const { data, error } = await q.order('id', { ascending: false }).limit(page)
+        if (error) throw error
+        add(data)
+        found += (data || []).filter((r) => !matches || matches(r)).length
+        if (!data || data.length < page) break
+        last = data[data.length - 1].id
+      }
+    } catch (e) {
+      if (!byId.size) fail(e) // точное чтение пусто — показывать нечего, ошибка видна в окне
     }
   }
   return [...byId.values()].sort((a, b) => b.id - a.id).slice(0, limit)

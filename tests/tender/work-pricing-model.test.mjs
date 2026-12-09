@@ -5,9 +5,10 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
+import { PostgrestClient } from '@supabase/postgrest-js'
 import {
   DEFAULT_ESTIMATE, applyNotePatch, buildRows, buildWorkPositions, composeRow, countRows, exactPrice, exportSheets, filterRows, grandTotal, indexNotes,
-  indexRates, keyOfRow, matchImport, mergeFreshNotes, mergeFreshRates, noteIsEmpty, orphanRates, planCommit, posKey, samePrice, splitTotal, targetView, vorSummaries, workKey,
+  indexRates, keyOfRow, matchImport, mergeFreshNotes, mergeFreshRates, noteIsEmpty, orphanRates, planCommit, posKey, postgrestList, samePrice, splitTotal, targetView, vorSummaries, workKey,
 } from '../../src/utils/workPricingModel.js'
 import {
   cleanNumericValue, detectStartRow, isTotalsRowName, loadPriceColumnMap, parsePriceRows, priceColumnDefaults, readPriceWorkbook, sheetRows,
@@ -504,6 +505,16 @@ describe('Заметка позиции: склейка комментария',
     assert.equal(applyNotePatch({ comment: 'A X', url: null }, { comment: 'A B' }, {}).comment, 'A B')
   })
 
+  it('коллега сократил комментарий: короткий путь не возвращает его хвост — результат по mergeNote', () => {
+    const seen = 'Цена по КП от 01.12, уточнить' // видел
+    const mine = `${seen} — согласовано` // дописал
+    const out = applyNotePatch({ comment: 'Цена по КП', url: null }, { comment: mine }, { seen }) // коллега сократил до «Цена по КП»
+    assert.equal(out.comment, 'Цена по КП\n— согласовано', 'в базе — сокращённый текст коллеги и только моя добавка')
+    assert.ok(!out.comment.includes('уточнить'), 'хвост «, уточнить» не вернулся')
+    // Короткий путь остаётся там, где в базе то, что видел человек, плюс продолжение (ответ записи потерян).
+    assert.equal(applyNotePatch({ comment: `${seen} — согл.`, url: null }, { comment: `${seen} — согл. и подписано` }, { seen }).comment, `${seen} — согл. и подписано`)
+  })
+
   it('очистка комментария, который изменил коллега, не применяется — остаётся его текст; адрес и файл — как в базе, если не менялись', () => {
     const base = { comment: 'Коллега: новое', url: 'https://x.example/a', s3_document_id: 'doc-1' }
     const out = applyNotePatch(base, { comment: '' }, { seen: 'Было' })
@@ -511,6 +522,57 @@ describe('Заметка позиции: склейка комментария',
     assert.equal(applyNotePatch({ comment: 'Было', url: null }, { comment: '' }, { seen: 'Было' }).comment, null, 'комментарий не менялся — очистка применяется')
     const doc = applyNotePatch(base, { url: null, s3_document_id: 'doc-2' })
     assert.deepEqual([doc.comment, doc.url, doc.s3_document_id], ['Коллега: новое', null, 'doc-2'], 'окно документа не трогает комментарий')
+  })
+})
+
+describe('Список in для PostgREST: свободный текст', () => {
+  // Разбор списка так, как его читает PostgREST: значение в кавычках — до закрывающей, внутри \ экранирует следующий знак.
+  const parse = (text) => {
+    const body = text.slice(1, -1)
+    const out = []
+    let i = 0
+    while (i <= body.length) {
+      let value = ''
+      if (body[i] === '"') {
+        i += 1
+        while (body[i] !== '"') { if (body[i] === '\\') i += 1; value += body[i]; i += 1 }
+        i += 1
+        assert.ok(i >= body.length || body[i] === ',', `после кавычки — запятая или конец: ${text}`)
+      } else {
+        while (i < body.length && body[i] !== ',') { value += body[i]; i += 1 }
+      }
+      out.push(value)
+      i += 1
+    }
+    return out
+  }
+
+  it('кавычки, запятая, скобки, обратная косая черта и кириллица: каждое значение в кавычках с экранированием, разбор возвращает то же', () => {
+    const values = [
+      'Устройство гидроизоляции "Техноэласт" (2 слоя)', 'Монтаж, демонтаж', 'узел (А)', 'путь \\сервер\\папка', 'a\\"b', 'ВК', 'Корпус "1", секция (2)\\', 'просто',
+    ]
+    const list = postgrestList(values)
+    assert.equal(list, '("Устройство гидроизоляции \\"Техноэласт\\" (2 слоя)","Монтаж, демонтаж","узел (А)","путь \\\\сервер\\\\папка","a\\\\\\"b","ВК","Корпус \\"1\\", секция (2)\\\\","просто")')
+    assert.deepEqual(parse(list), values, 'значения не изменились и не склеились')
+  })
+
+  it('повторы убираются; пустой список — «()»; значения не строки приводятся к строке', () => {
+    assert.equal(postgrestList(['ВК', 'ВК', 'ОВ']), '("ВК","ОВ")')
+    assert.equal(postgrestList([]), '()')
+    assert.equal(postgrestList(null), '()')
+    assert.equal(postgrestList([5]), '("5")')
+  })
+
+  it('построитель supabase-js передаёт список через .filter в адрес как есть (а .in() не экранирует кавычки и косую черту)', () => {
+    const client = new PostgrestClient('http://localhost:3000')
+    const name = 'Устройство гидроизоляции "Техноэласт" (2 слоя), \\ узел'
+    const viaFilter = client.from('tender_work_rate_log').select('*').filter('work_name', 'in', postgrestList([name])).url.searchParams.get('work_name')
+    assert.equal(viaFilter, `in.${postgrestList([name])}`)
+    assert.deepEqual(parse(viaFilter.slice(3)), [name])
+    // .in() кавычит значение целиком, но «"» и «\» внутри не экранирует: PostgREST прочтёт его неверно (400) — поэтому он здесь не используется.
+    const viaIn = client.from('tender_work_rate_log').select('*').in('work_name', [name]).url.searchParams.get('work_name')
+    assert.equal(viaIn, `in.("${name}")`)
+    assert.notEqual(viaIn, viaFilter)
   })
 })
 

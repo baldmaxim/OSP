@@ -22,9 +22,10 @@ const text = (s) => String(s ?? '').replace(/\s+/g, ' ').trim()
 async function enterAgain(locator, value) {
   await locator.focus()
   await locator.page().waitForTimeout(60)
-  // Выделить всё и набрать поверх по символам: пустого промежуточного значения (и его автосохранения через секунду) не бывает.
-  await locator.press('Control+A')
-  await locator.pressSequentially(value)
+  // Поле показывает это же значение, а набор тем же текстом React за ввод не считает: набираем его с лишним нулём («100» → «100,00»,
+  // «142,86» → «142,860»), поле усекает до копеек. Одним действием — без пустых и неполных промежуточных значений, которые успели бы
+  // автосохраниться через секунду на загруженной машине.
+  await locator.fill(value.includes(',') ? `${value}0` : `${value},00`)
   await locator.press('Enter')
   // Enter переводит фокус в поле строки ниже в следующем кадре: ждём его, иначе он отнимет фокус у следующего ввода теста.
   await locator.page().waitForTimeout(80)
@@ -1110,8 +1111,7 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       const typeAgain = async (field, value) => {
         await field.focus()
         await page.waitForTimeout(60)
-        await field.press('Control+A')
-        await field.pressSequentially(value)
+        await field.fill(value.includes(',') ? `${value}0` : `${value},00`) // см. enterAgain: то же значение с лишним нулём
         await field.press('Enter')
       }
       await typeAgain(priceField(page, SEAM, TWO), '142,86')
@@ -1636,6 +1636,62 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       await dialog.getByRole('button', { name: 'Сохранить' }).click()
       await dialog.getByText('Файл документа удалён — выберите другой файл или загрузите заново.').waitFor()
       assert.equal((await rows(page, 'tender_work_position_notes')).some((n) => n.work_name === CABLE), false)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  // ── Судейство (г), раунд 4 ────────────────────────────────────────────────────────────────────────
+
+  it('журнал открывается у работы с «"», «,», скобками и «\\» в наименовании: список in строится с экранированием, записи прежней строки видны', async () => {
+    const { page, errors, close } = await open('worksOddName=1')
+    try {
+      const odd = 'Устройство гидроизоляции "Техноэласт" (2 слоя), \\ узел'
+      await filterButton(page, 'Все (7)').waitFor()
+      const dialog = page.getByRole('dialog', { name: 'История цены' })
+      // подпись у такого наименования уже с единицей: «…, \\ узел, м2» (lab берёт подпись с запятой как есть)
+      await rowOf(page, `${odd}, м2`, 'ВОР «ОВ»').getByRole('button', { name: `История цены: ${odd}, м2` }).click()
+      await dialog.locator('.sp-history > li').nth(2).waitFor()
+      // Точное чтение даёт запись текущей строки (rate_id), узкое — две записи прежней, удалённой: все три на месте, ошибки нет.
+      assert.equal(await dialog.locator('.sp-history > li').count(), 3)
+      assert.equal(await dialog.locator('.sp-error-text').count(), 0)
+      await dialog.getByText(/Цена удалена \(была 400,00 ₽ за ед\.\)/).waitFor()
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Записано в k из n ВОР» из трёх ВОР: две доли отказали, одна дописана — «2 из 3», «Вернуть записанные» откатывает обе записанные', async () => {
+    const { page, errors, close } = await open('worksThree=1', '/tenders/tender-p?tab=anl&sub=works', {
+      init: () => {
+        window.__denyVors = []
+        window.__fakeHold = ({ table, op, payload }) => (table === 'tender_work_rates' && op === 'insert' && (payload || []).some((r) => window.__denyVors.includes(r.estimate_name))
+          ? { error: { code: '42501', message: 'new row violates row-level security policy' } } : {})
+      },
+    })
+    try {
+      await filterButton(page, 'Все (6)').waitFor()
+      const THREE = 'ВОР: 3'
+      const row = rowOf(page, SLOPE, THREE)
+      const partial = row.locator('[data-wp-partial]')
+      const deny = (list) => page.evaluate((l) => { window.__denyVors = l }, list)
+      await deny(['ВК', 'ПТ'])
+      await enter(priceField(page, SLOPE, THREE), '100') // ВК, ОВ, ПТ: пишется только ОВ
+      await partial.getByText('Записано в 1 из 3 ВОР').waitFor()
+      assert.deepEqual((await rates(page)).map((r) => r.estimate_name), ['ОВ'])
+      // Одну из отказавших долей (ВК) дописали вводом «По ВОРам»: k растёт, сообщение остаётся (ПТ не записана).
+      await deny(['ПТ'])
+      await page.getByRole('button', { name: 'По ВОРам' }).click()
+      await enterAgain(priceField(page, SLOPE, 'ВОР «ВК»'), '100')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.some((r) => r.estimate_name === 'ВК'))
+      await page.getByRole('button', { name: 'Собранные' }).click()
+      await partial.getByText('Записано в 2 из 3 ВОР').waitFor()
+      // «Вернуть записанные» откатывает обе записанные доли (новые цены удаляются); незаписанная (ПТ) остаётся ошибкой строки.
+      await partial.getByRole('button', { name: 'Вернуть записанные' }).click()
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.length === 0)
+      await partial.waitFor({ state: 'detached' })
       assert.deepEqual(errors, [])
     } finally {
       await close()

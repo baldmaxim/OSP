@@ -2254,6 +2254,24 @@ if (params.get('screen') === '1') {
       work('ВК', 2, 'Герметизация швов', 'м', 4),
       work('ВК', 3, 'Прокладка кабельной трассы', 'м', 7.5),
     )
+    // worksThree=1 — «монтаж откосов» есть и в третьем ВОР «ПТ» (строка из трёх ВОР: ВК, ОВ, ПТ).
+    if (wparams.get('worksThree') === '1') fdb.tender_estimate_items.push(work('ПТ', 1, 'монтаж откосов', 'м2', 4))
+    // worksOddName=1 — в ОВ работа с «"», «,», скобками и «\\» в наименовании; у неё цена и журнал (в том числе прежней, удалённой строки).
+    if (wparams.get('worksOddName') === '1') {
+      const odd = 'Устройство гидроизоляции "Техноэласт" (2 слоя), \\ узел'
+      fdb.tender_estimate_items.push(work('ОВ', 8, odd, 'м2', 5))
+      fdb.tender_work_rates.push({
+        id: 'wr-odd', tender_id: 'tender-p', estimate_name: 'ОВ', work_name: odd, unit: 'м2', ...keysOf({ work_name: odd, unit: 'м2' }), price_input: 'unit', input_value: 500, volume_at_input: 5,
+        work_price: 500, work_price_exact: 500, work_total: 2500, row_version: 1, updated_by: 'user-2', created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-01T09:00:00Z',
+      })
+      const log = (id, rate, op, extra) => ({ id, tender_id: 'tender-p', rate_id: rate, op, estimate_name: 'ОВ', work_name: odd, unit: 'м2', old_price: null, new_price: null, old_total: null, new_total: null,
+        old_input: null, new_input: null, input_value: null, volume_at_input: null, changed_by: 'user-2', changed_by_name: 'Сметов С. С.', changed_at: `2026-12-01T09:0${id - 100}:00Z`, ...extra })
+      fdb.tender_work_rate_log.push(
+        log(101, 'wr-old', 'insert', { new_price: 400, new_total: 2000, new_input: 'unit', input_value: 400, volume_at_input: 5 }),
+        log(102, 'wr-old', 'delete', { old_price: 400, old_total: 2000, old_input: 'unit' }),
+        log(103, 'wr-odd', 'insert', { new_price: 500, new_total: 2500, new_input: 'unit', input_value: 500, volume_at_input: 5 }),
+      )
+    }
     if (wparams.get('worksPriced') === '1') {
       const rate = (id, doc, name, unit, mode, value, volume, extra = {}) => {
         const row = { id, tender_id: 'tender-p', estimate_name: doc, work_name: name, unit, ...keysOf({ work_name: name, unit }), price_input: mode, input_value: value, volume_at_input: volume,
