@@ -19,7 +19,7 @@ import { fetchAllRowsParallel } from '../utils/fetchAllRows'
 import { isAuthError, SESSION_EXPIRED_MESSAGE } from '../utils/supabaseError'
 import { mergeNote } from '../utils/dcRequestNotes'
 import { isNetworkError } from './tenderVorRd'
-import { uploadFile } from './s3'
+import { deleteDocument, uploadFile } from './s3'
 import { normalizeLinkUrl } from './supplyPricing'
 
 export const WORK_RATE_COLUMNS = 'id, tender_id, estimate_name, work_name, unit, work_key, unit_key, price_input, input_value, volume_at_input, '
@@ -106,13 +106,29 @@ const keyParts = (key) => {
 // Строка цены по id или по позиции — что сейчас в базе (null — удалена).
 export const currentWorkRate = (where) => currentRow('tender_work_rates', WORK_RATE_COLUMNS, where)
 
-// Журнал изменений цен — по строкам цен (у собранной работы — всех её ВОР), новые сверху.
-export async function loadWorkRateHistory(tenderId, rateIds) {
-  let q = db.from('tender_work_rate_log').select(WORK_LOG_COLUMNS).eq('tender_id', tenderId)
-  q = rateIds.length === 1 ? q.eq('rate_id', rateIds[0]) : q.in('rate_id', rateIds)
-  const { data, error } = await q.order('id', { ascending: false }).limit(30)
-  if (error) fail(error)
-  return data || []
+// Журнал изменений цен, новые сверху. Есть строки цен позиции (rateIds) — по ним (у собранной работы — всех её ВОР). Строк нет
+// (цену удалили, строку удалил коллега) — по тендеру и ВОРам с отбором по ключу позиции на клиенте: в журнале нет столбцов ключа,
+// есть наименование и единица (matches(строка журнала) → ключ позиции совпал). Страницами по 500 строк, не больше 10: хватает записей
+// этой позиции, а журнал всего тендера не читается целиком.
+export async function loadWorkRateHistory(tenderId, { rateIds = [], estimateNames = [], matches = null, limit = 30 } = {}) {
+  if (rateIds.length) {
+    let q = db.from('tender_work_rate_log').select(WORK_LOG_COLUMNS).eq('tender_id', tenderId)
+    q = rateIds.length === 1 ? q.eq('rate_id', rateIds[0]) : q.in('rate_id', rateIds)
+    const { data, error } = await q.order('id', { ascending: false }).limit(limit)
+    if (error) fail(error)
+    return data || []
+  }
+  const out = []
+  const page = 500
+  for (let from = 0; from < page * 10 && out.length < limit; from += page) {
+    let q = db.from('tender_work_rate_log').select(WORK_LOG_COLUMNS).eq('tender_id', tenderId)
+    if (estimateNames.length) q = estimateNames.length === 1 ? q.eq('estimate_name', estimateNames[0]) : q.in('estimate_name', estimateNames)
+    const { data, error } = await q.order('id', { ascending: false }).range(from, from + page - 1)
+    if (error) fail(error)
+    for (const r of data || []) { if (!matches || matches(r)) out.push(r) }
+    if (!data || data.length < page) break
+  }
+  return out.slice(0, limit)
 }
 
 // ── Цены ────────────────────────────────────────────────────────────────────────────────────────────
@@ -178,41 +194,53 @@ export async function clearWorkRate(rate) {
 
 // ── Комментарий и документ позиции ──────────────────────────────────────────────────────────────────
 
-const cleanNote = (fields) => ({
-  comment: String(fields.comment ?? '').trim() || null,
-  url: String(fields.url ?? '').trim() || null,
-  s3_document_id: fields.s3_document_id || null,
-})
+const clean = (v) => String(v ?? '').trim() || null
 
-// Записать комментарий и документ позиции тендера. note — текущая строка или null; position — { key, name, unit }; fields — итоговые
-// { comment, url, s3_document_id }. Пустая строка (ни комментария, ни адреса, ни файла) удаляется. seen — текст комментария, который
-// человек видел, когда начал писать: коллега мог успеть записать своё — при конфликте версии сохраняются оба текста (mergeNote),
-// адрес и файл — как ввёл человек. Ответ: { row | null }.
-export async function saveWorkNote({ note, tenderId, position, fields, seen = null }) {
-  const want = cleanNote(fields)
-  if (want.comment && want.comment.length > WORK_COMMENT_MAX) {
+// Итоговая строка заметки: за основу — base (то, что в базе или что человек видел), поверх — только изменённые поля patch
+// (комментарий — из ячейки, адрес и файл — из окна документа). merge — на основе свежей строки из базы: комментарий склеивается с
+// текстом коллеги (mergeNote), если человек менял комментарий.
+function applyPatch(base, patch, { seen, merge }) {
+  const out = { comment: clean(base?.comment), url: clean(base?.url), s3_document_id: base?.s3_document_id || null }
+  if ('comment' in patch) {
+    const mine = clean(patch.comment)
+    out.comment = merge && seen != null ? (clean(mergeNote(seen, mine || '', out.comment || '')) ?? null) : mine
+  }
+  if ('url' in patch) out.url = clean(patch.url)
+  if ('s3_document_id' in patch) out.s3_document_id = patch.s3_document_id || null
+  return out
+}
+const noteEmpty = (f) => !f.comment && !f.url && !f.s3_document_id
+
+// Записать комментарий и документ позиции тендера. note — строка, как её видит страница (или null); position — { key, name, unit };
+// patch — ТОЛЬКО то, что человек изменил: { comment } из ячейки, { url, s3_document_id } из окна документа; остальные поля остаются
+// такими, какими они в базе. seen — текст комментария, который человек видел, когда начал писать.
+// Запись — с row_version (правка) или row_version: null (новая). Строку изменили или создали, пока вы вводили (40001): берётся то, что
+// в базе сейчас, и изменённые поля накладываются на неё — комментарий склеивается с текстом коллеги (mergeNote), его адрес и файл
+// остаются, если вы их не меняли. Пустота строки (ни комментария, ни адреса, ни файла) считается по итоговой строке перед каждой
+// попыткой; удаление пустой — тоже с проверкой версии, а не по id. Ответ: { row | null }.
+export async function saveWorkNote({ note, tenderId, position, patch, seen = null }) {
+  if ('comment' in patch && clean(patch.comment) && clean(patch.comment).length > WORK_COMMENT_MAX) {
     fail({ code: '23514', message: `Комментарий длиннее ${WORK_COMMENT_MAX} знаков — сократите его` })
   }
-  const empty = !want.comment && !want.url && !want.s3_document_id
-  const write = async (current, mine) => {
-    if (current) {
-      if (empty) {
+  const write = async (base, want) => {
+    if (base) {
+      if (noteEmpty(want)) {
         const { data, error } = await db.from('tender_work_position_notes').delete()
-          .eq('id', current.id).eq('row_version', current.row_version).select('id')
+          .eq('id', base.id).eq('row_version', base.row_version).select('id')
         if (error) fail(error)
         return data?.length ? { row: null } : null
       }
       const { data, error } = await db.from('tender_work_position_notes')
-        .update({ ...mine, row_version: current.row_version }).eq('id', current.id).select(WORK_NOTE_COLUMNS)
+        .update({ ...want, row_version: base.row_version }).eq('id', base.id).select(WORK_NOTE_COLUMNS)
       if (error) {
         if (classifyWorkError(error)?.kind === 'conflict') return null
         fail(error)
       }
       return data?.length ? { row: data[0] } : null
     }
-    if (empty) return { row: null }
+    if (noteEmpty(want)) return { row: null }
     const { data, error } = await db.from('tender_work_position_notes')
-      .insert({ tender_id: tenderId, work_name: position.name, unit: position.unit || null, ...mine, row_version: null })
+      .insert({ tender_id: tenderId, work_name: position.name, unit: position.unit || null, ...want, row_version: null })
       .select(WORK_NOTE_COLUMNS)
     if (error) {
       if (classifyWorkError(error)?.kind === 'conflict') return null
@@ -220,14 +248,29 @@ export async function saveWorkNote({ note, tenderId, position, fields, seen = nu
     }
     return { row: data[0] }
   }
-  const first = await write(note, want)
-  if (first) return first
-  // Строку изменили или создали, пока вы вводили: берём то, что в базе, и пишем поверх — комментарии склеиваются, адрес и файл — ваши.
-  const current = await currentRow('tender_work_position_notes', WORK_NOTE_COLUMNS, { tender_id: tenderId, ...keyParts(position.key) })
-  const merged = seen == null ? want.comment : (String(mergeNote(seen, want.comment || '', current?.comment || '') ?? '').trim() || null)
-  const second = await write(current, { ...want, comment: merged })
-  if (second) return second
+  let base = note
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const done = await write(base, applyPatch(base, patch, { seen, merge: attempt > 0 }))
+    if (done) return done
+    base = await currentRow('tender_work_position_notes', WORK_NOTE_COLUMNS, { tender_id: tenderId, ...keyParts(position.key) })
+  }
   fail({ code: '40001', hint: 'row_version', message: 'Строку изменили — обновите данные' })
+}
+
+// Строки заметок без комментария, адреса и файла — после удаления файла (ON DELETE SET NULL) они пусты. Убираются с проверкой версии
+// (кто-то успел дописать — строка остаётся). Ответ — актуальные заметки тендера (null — таблицы нет).
+export async function dropEmptyNotes(tenderId) {
+  const list = await loadWorkNotes(tenderId)
+  if (!list) return null
+  const keep = []
+  for (const n of list) {
+    if (!noteEmpty(n)) { keep.push(n); continue }
+    const { data, error } = await db.from('tender_work_position_notes').delete()
+      .eq('id', n.id).eq('row_version', n.row_version).select('id')
+    if (error) fail(error)
+    if (!data?.length) keep.push(n)
+  }
+  return keep
 }
 
 // ── Документ позиции: файлы категории work_doc ──────────────────────────────────────────────────────
@@ -246,4 +289,10 @@ export async function loadWorkDocs(tenderId) {
 // Файл «+ документ»: владелец — тендер, категория work_doc; загружает только правка «Тендеров» (проверяет сервер).
 export async function uploadWorkDoc(tenderId, file) {
   return uploadFile({ file, ownerType: 'tender', ownerId: tenderId, category: WORK_DOC_CATEGORY })
+}
+
+// Удалить файл документа (только правка «Тендеров» — проверяет сервер): строка s3_documents и объект в хранилище. У заметок, где он
+// был документом, поле обнуляется само (ON DELETE SET NULL).
+export async function deleteWorkDoc(doc) {
+  await deleteDocument(doc)
 }

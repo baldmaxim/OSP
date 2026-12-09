@@ -35,9 +35,11 @@ export default function SupplyRateHistory({ mainId, target, canRestore, onRestor
   }, [mainId, target, onClose, load])
 
   // Значение, к которому можно вернуться: после изменения (или до удаления).
+  // estimateName и inputValue — для расценки работ (WorkPricingPanel): вернуть цену только в ВОР записи и тем значением, что вводили
+  // (у удаления значения ввода в журнале нет — тогда по способу: сумма или цена).
   const valueOf = (r) => (r.op === 'delete'
-    ? { price: r.old_price, total: r.old_total, input: r.old_input }
-    : { price: r.new_price, total: r.new_total, input: r.new_input })
+    ? { price: r.old_price, total: r.old_total, input: r.old_input, estimateName: r.estimate_name, inputValue: r.old_input === 'total' ? r.old_total : r.old_price }
+    : { price: r.new_price, total: r.new_total, input: r.new_input, estimateName: r.estimate_name, inputValue: r.input_value })
 
   return (
     <div className="sp-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>

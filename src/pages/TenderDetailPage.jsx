@@ -1590,7 +1590,7 @@ function TenderDetailPage() {
   // Расценка работ: после первого открытия подвкладки «Работы» остаётся смонтированной (скрытой), как «Материалы». Правка — только
   // «Тендеры» с правом правки и неудалённый тендер; «Тендеры на материалы» цен работ не дают.
   const worksNode = (
-    <TenderWorksPane tenderId={tenderId} estimateItems={estimateItems} tender={tender} editable={canEditTenders && !tender.deleted_at} />
+    <TenderWorksPane tenderId={tenderId} estimateItems={estimateItems} tender={tender} editable={canEditTenders && !tender.deleted_at} active={worksShown} />
   )
 
   // Заметки: примечание тендера в шапке — как раньше (с «Сохранено»), без права правки — только чтение.

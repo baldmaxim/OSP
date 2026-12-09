@@ -2111,7 +2111,8 @@ if (params.get('screen') === '1') {
 //   works=1       — у tender-p (гарантийный отдел, № 291) во вкладке «ВОР» два ВОР с работами: «ОВ» и «ВК»; одинаковые работы разных ВОР
 //                   (с другим написанием и «м2» / «м²») собираются в одну строку, у работы с разной ед. изм. — своя строка, у одной работы
 //                   нет объёма; строки материалов в расценку работ не попадают;
-//   worksPriced=1 — (с works=1) цены, комментарий, документ (ссылка и файл) и журнал уже есть;
+//   worksPriced=1 — (с works=1) цены, комментарий, документ (ссылка и файл) и журнал уже есть; worksMissingDoc=1 — ещё и документ-файл,
+//                   которого нет в s3_documents;
 // Чужая правка и одновременное создание проверяет work-pricing.test.mjs: строку меняют прямо в window.__fakeDb (+ __fakeTouch), как
 // коллега в другом окне, а триггер отвечает 40001.
 {
@@ -2128,6 +2129,8 @@ if (params.get('screen') === '1') {
   const keysOf = (r) => ({ work_key: normName(r.work_name), unit_key: normUnit(r.unit) })
   window.__fakeGenerated.tender_work_rates = keysOf
   window.__fakeGenerated.tender_work_position_notes = keysOf
+  // DEFAULT 1 у row_version: вставка без ключа — версия 1 (так PostgREST отличает «ключа нет» от явного null — «новая позиция»).
+  window.__fakeDefaults = { ...(window.__fakeDefaults || {}), tender_work_rates: { row_version: 1 }, tender_work_position_notes: { row_version: 1 } }
   const samePosition = (a, b) => a.tender_id === b.tender_id && a.work_key === b.work_key && a.unit_key === b.unit_key
 
   // tender_work_rates_compute: вычисляемые поля — всегда функция способа ввода, значения и объёма; версия и одновременное создание.
@@ -2139,7 +2142,7 @@ if (params.get('screen') === '1') {
       row.unit = old.unit
       row.id = old.id
       row.created_at = old.created_at
-      if (row.price_input === old.price_input && row.input_value === old.input_value && row.volume_at_input === old.volume_at_input) {
+      if (row.price_input === old.price_input && row.input_value === old.input_value && row.volume_at_input === old.volume_at_input && row.work_price === old.work_price) {
         Object.assign(row, { work_price: old.work_price, work_price_exact: old.work_price_exact, work_total: old.work_total,
           row_version: old.row_version, updated_by: old.updated_by, updated_at: old.updated_at })
         return
@@ -2169,6 +2172,11 @@ if (params.get('screen') === '1') {
     }
     const price = roundTo2(exact)
     if (!(price > 0)) throw reject('23514', 'work_value', 'Цена за единицу выходит меньше копейки')
+    // Запись одной work_price — отказ: цену задаёт значение ввода. Устаревшая (равная сохранённой цене строки) не мешает: правка по id
+    // передаёт все поля, а upsert существующей позиции — тоже. Цена, не равная ни вычисленной, ни сохранённой, — отказ.
+    if (row.work_price != null && row.work_price !== price && !(old && row.work_price === old.work_price)) {
+      throw reject('23514', 'work_value', 'Цену задаёт значение ввода (input_value) и способ ввода (price_input)')
+    }
     Object.assign(row, { work_price: price, work_price_exact: exact, work_total: total })
   }
   // tender_work_rates_log: пишет только триггер, когда что-то изменилось.
@@ -2212,6 +2220,16 @@ if (params.get('screen') === '1') {
     }
     row.s3_document_id ||= null
     row.updated_by = 'user-1'
+  }
+
+  // Файл документа удалён — у заметок поле s3_document_id обнуляется само (ON DELETE SET NULL), строка получает новую версию.
+  const afterDoc = window.__fakeAfter.s3_documents
+  window.__fakeAfter.s3_documents = (op, row, old) => {
+    afterDoc?.(op, row, old)
+    if (op !== 'delete') return
+    for (const n of fdb.tender_work_position_notes) {
+      if (n.s3_document_id === old.id) Object.assign(n, { s3_document_id: null, row_version: n.row_version + 1, updated_at: new Date().toISOString() })
+    }
   }
 
   if (wparams.get('works') === '1') {
@@ -2258,6 +2276,14 @@ if (params.get('screen') === '1') {
         id: 'doc-work-1', owner_type: 'tender', owner_id: 'tender-p', doc_category: 'work_doc', file_name: 'КП на герметизацию.pdf',
         s3_key: 'tenders/tender-p/work-doc-1.pdf', created_at: '2026-12-01T09:06:00Z', uploaded_by_name: 'Сметов С. С.', size_bytes: 20000, mime_type: 'application/pdf',
       })
+      // worksMissingDoc=1 — у прокладки кабеля документ — файл, которого в s3_documents нет (удалён, нет прав на строку): панель не должна
+      // спрашивать о нём без конца.
+      if (wparams.get('worksMissingDoc') === '1') {
+        fdb.tender_work_position_notes.push({
+          id: 'wn-gone', tender_id: 'tender-p', work_name: 'Прокладка кабельной трассы', unit: 'м', ...keysOf({ work_name: 'Прокладка кабельной трассы', unit: 'м' }),
+          comment: null, url: null, s3_document_id: 'doc-gone', row_version: 1, updated_by: 'user-2', created_at: '2026-12-01T09:07:00Z', updated_at: '2026-12-01T09:07:00Z',
+        })
+      }
       // Содержимое файла документа (хранилище стенда отдаёт его по ссылке на скачивание).
       window.__fakeFiles = { ...(window.__fakeFiles || {}), 'tenders/tender-p/work-doc-1.pdf': 'data:application/pdf;base64,JVBERi0xLjQKJSVFT0YK' }
       // Журнал: цена утепления поставлена вводом 1000 за единицу, затем поменяна на 1190,48.

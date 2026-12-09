@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import {
   DEFAULT_ESTIMATE, buildRows, buildWorkPositions, composeRow, countRows, exactPrice, exportSheets, filterRows, grandTotal, indexNotes,
-  indexRates, keyOfRow, matchImport, noteIsEmpty, orphanRates, planCommit, posKey, samePrice, splitTotal, targetView, vorSummaries, workKey,
+  indexRates, keyOfRow, matchImport, mergeFreshRates, noteIsEmpty, orphanRates, planCommit, posKey, samePrice, splitTotal, targetView, vorSummaries, workKey,
 } from '../../src/utils/workPricingModel.js'
 import {
   cleanNumericValue, detectStartRow, isTotalsRowName, loadPriceColumnMap, parsePriceRows, priceColumnDefaults, readPriceWorkbook, sheetRows,
@@ -423,5 +423,26 @@ describe('Загрузка цен из Excel по ВОР: сопоставлен
   it('одна позиция берётся из файла один раз', () => {
     const res = matchImport([item('Пусконаладочные работы', 'компл', 1), item('пусконаладочные  работы', 'компл', 2)], positions, index, 'ОВ')
     assert.deepEqual(res.newItems.map((x) => x.price), [1])
+  })
+})
+
+describe('Перечитывание цен при возврате на подвкладку', () => {
+  const rate = (id, doc, name, price, extra = {}) => ({ id, estimate_name: doc, work_name: name, unit: 'м', work_key: workKey(name, 'м').split('|')[0], unit_key: 'м', price_input: 'unit', input_value: price, work_price: price, ...extra })
+
+  it('свежие строки поверх своих: чужая правка видна, новая появляется, удалённая коллегой пропадает', () => {
+    const mine = [rate('1', 'ОВ', 'Работа А', 100), rate('2', 'ОВ', 'Работа Б', 200), rate('3', 'ВК', 'Работа А', 300)]
+    const fresh = [rate('1', 'ОВ', 'Работа А', 150), rate('3', 'ВК', 'Работа А', 300), rate('4', 'ОВ', 'Работа В', 50)]
+    const out = mergeFreshRates(mine, fresh)
+    assert.deepEqual(out.map((r) => [r.id, r.input_value]), [['1', 150], ['3', 300], ['4', 50]])
+  })
+
+  it('цена, которая записывается сейчас, остаётся своей: ответ записи новее перечитанного; новая своя строка не теряется', () => {
+    const k = (doc, name) => posKey(doc, workKey(name, 'м'))
+    const mine = [rate('1', 'ОВ', 'Работа А', 120, { row_version: 2 }), rate('9', 'ВК', 'Работа Г', 10, { row_version: 1 })]
+    const fresh = [rate('1', 'ОВ', 'Работа А', 100, { row_version: 1 })]
+    const out = mergeFreshRates(mine, fresh, new Set([k('ОВ', 'Работа А'), k('ВК', 'Работа Г')]))
+    assert.deepEqual(out.map((r) => [r.id, r.input_value]), [['1', 120], ['9', 10]])
+    assert.deepEqual(mergeFreshRates(mine, [], new Set()), [], 'на сервере ничего нет — и здесь ничего')
+    assert.deepEqual(mergeFreshRates(null, null), [])
   })
 })

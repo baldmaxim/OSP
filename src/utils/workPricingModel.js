@@ -104,6 +104,22 @@ export function indexRates(rates) {
   return index
 }
 
+// Свежие строки цен с сервера (перечитывание при возврате на подвкладку) поверх тех, что уже на странице. Цена, которая сейчас
+// записывается или стоит в очереди (keep — её ключи «ВОР∣ключ»), остаётся своей: ответ записи новее перечитанного. Строки, которых на
+// сервере больше нет, пропадают (их удалил коллега), новые — появляются. Незаписанный ввод (черновики) хранится отдельно и не трогается.
+export function mergeFreshRates(prev, fresh, keep = new Set()) {
+  const own = new Map((prev || []).map((r) => [posKey(r.estimate_name, keyOfRow(r)), r]))
+  const out = []
+  const seen = new Set()
+  for (const r of fresh || []) {
+    const k = posKey(r.estimate_name, keyOfRow(r))
+    seen.add(k)
+    out.push(keep.has(k) && own.has(k) ? own.get(k) : r)
+  }
+  for (const k of keep) if (!seen.has(k) && own.has(k)) out.push(own.get(k))
+  return out
+}
+
 // Указатель комментариев и документов: ключ позиции → строка tender_work_position_notes.
 export function indexNotes(notes) {
   const index = new Map()

@@ -74,15 +74,16 @@ export function TenderMaterialsPane({
 
 // Подвкладка «Работы»: расценка работ СУ-10 по позициям ВОР. Монтируется при первом открытии подвкладки (до того выборок цен работ нет)
 // и дальше остаётся смонтированной, скрытой (keepAlive экрана): возврат не грузит всё заново и не теряет незаконченный ввод.
+//   active — подвкладка открыта (возврат на неё перечитывает цены и заметки);
 //   editable — право правки «Тендеров» и тендер не удалён: цены, суммы, комментарии, документы, загрузка из Excel и удаление;
 //   без него таблица только читается; «Скачать Excel» и журнал доступны всем, кто видит тендер.
-export function TenderWorksPane({ tenderId, estimateItems, tender, editable }) {
+export function TenderWorksPane({ tenderId, estimateItems, tender, editable, active }) {
   return (
     <div className="estimate-section">
       <div className="section-header">
         <h3>Расценки по работам ВОР</h3>
       </div>
-      <WorkPricingPanel key={tenderId} tenderId={tenderId} estimateItems={estimateItems} tender={tender} editable={editable} />
+      <WorkPricingPanel key={tenderId} tenderId={tenderId} estimateItems={estimateItems} tender={tender} editable={editable} active={active} />
     </div>
   )
 }

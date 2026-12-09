@@ -91,7 +91,7 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
     return { name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })) }
   }
 
-  it('до первого открытия «Работ» выборок цен работ нет; счётчик подвкладки — по ВОР; после открытия — по одной на таблицу; возврат — без выборок', async () => {
+  it('до первого открытия «Работ» выборок цен работ нет; счётчик подвкладки — по ВОР; после открытия — по одной на таблицу; возврат — перечитывание без пересоздания панели', async () => {
     const { page, errors, close } = await open('', '/tenders/tender-p', { ready: '.tsc-head' })
     try {
       await settle(page)
@@ -116,7 +116,11 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       await subTab(page, 'Работы').click()
       await page.locator('[data-wp-table]').waitFor({ state: 'visible' })
       await settle(page)
-      assert.equal((await selects(page, 'tender_work_rates')).length, 1)
+      // Возврат на подвкладку перечитывает цены и заметки (чужие правки видны без перезагрузки): ещё по одной выборке на таблицу;
+      // панель при этом не пересоздаётся — «Загрузка…» нет, ввод цел.
+      assert.equal((await selects(page, 'tender_work_rates')).length, 2)
+      assert.equal((await selects(page, 'tender_work_position_notes')).length, 2)
+      assert.equal(await page.getByText('Загрузка цен работ…').count(), 0)
       assert.match(text(await subTab(page, 'Работы').innerText()), /^Работы 6$/)
       assert.deepEqual(errors, [])
     } finally {
@@ -836,6 +840,406 @@ describe('Расценка работ ВОР', { skip: !launch && 'Нет Chromi
       await dialog.waitFor()
       const modal = await dialog.evaluate((el) => { const [r, g, b] = getComputedStyle(el).backgroundColor.match(/\d+/g).map(Number); return (r + g + b) / 3 })
       assert.ok(modal < 120, `окно тёмное: ${modal}`)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  // ── Судейство (г), раунд 1 ────────────────────────────────────────────────────────────────────────
+
+  it('чужая правка заметки не затирается: коллега поменял ссылку, пока я писал комментарий; коллега написал комментарий, пока я менял документ; я очистил комментарий, а он добавил ссылку — строка остаётся', async () => {
+    const { page, errors, close } = await open('worksPriced=1')
+    try {
+      await filterButton(page, 'Все (6)').waitFor()
+      const note = (name) => rows(page, 'tender_work_position_notes').then((l) => l.find((n) => n.work_name === name))
+      const comment = (name, vor) => page.getByLabel(`Комментарий: ${lab(name)} (${vor})`, { exact: true })
+      const colleague = (id, patch) => page.evaluate(([i, p]) => {
+        const n = window.__fakeDb.tender_work_position_notes.find((x) => x.id === i)
+        Object.assign(n, p, { row_version: n.row_version + 1, updated_by: 'user-2' })
+        window.__fakeTouch('tender_work_position_notes')
+      }, [id, patch])
+
+      // 1. Я пишу комментарий, коллега меняет ссылку: его ссылка остаётся, мой комментарий записан.
+      const ins = comment(INSULATION, 'ВОР «ОВ»')
+      await ins.focus()
+      await ins.fill('Цена по КП подрядчика от 01.12, уточнить объём')
+      await colleague('wn-1', { url: 'https://colleague.example/new-kp' })
+      await ins.press('Enter')
+      await page.waitForFunction(() => /уточнить объём/.test(window.__fakeDb.tender_work_position_notes.find((n) => n.id === 'wn-1').comment))
+      let wn1 = await note(INSULATION)
+      assert.deepEqual([wn1.url, wn1.comment, wn1.row_version], ['https://colleague.example/new-kp', 'Цена по КП подрядчика от 01.12, уточнить объём', 3], 'ссылка коллеги цела, мой текст записан')
+
+      // 2. Я меняю документ (файл → ссылка), коллега пишет комментарий: его комментарий остаётся.
+      const seamRow = rowOf(page, SEAM, TWO)
+      await seamRow.getByRole('button', { name: /^Изменить документ/ }).click()
+      const dialog = page.getByRole('dialog', { name: 'Документ к позиции' })
+      await dialog.getByRole('tab', { name: 'Ссылка' }).click()
+      await dialog.getByPlaceholder('https://').fill('https://me.example/seam')
+      await colleague('wn-2', { comment: 'Коллега: швы по 3 мм' })
+      await dialog.getByRole('button', { name: 'Сохранить' }).click()
+      await dialog.waitFor({ state: 'detached' })
+      const wn2 = await note(SEAM)
+      assert.deepEqual([wn2.url, wn2.s3_document_id, wn2.comment, wn2.row_version], ['https://me.example/seam', null, 'Коллега: швы по 3 мм', 3], 'мой документ записан, комментарий коллеги цел')
+
+      // 3. Я очищаю свой комментарий, пока коллега добавил ссылку: строка не удаляется.
+      const pnr = comment(COMMISSIONING, 'ВОР «ОВ»')
+      await pnr.focus()
+      await pnr.fill('Только по договору')
+      await pnr.press('Enter')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_position_notes.some((n) => n.work_name === 'Пусконаладочные работы'))
+      const mine = (await note(COMMISSIONING)).id
+      await pnr.focus()
+      await pnr.fill('')
+      await colleague(mine, { url: 'https://colleague.example/pnr' })
+      await pnr.press('Enter')
+      await page.waitForFunction((id) => window.__fakeDb.tender_work_position_notes.find((n) => n.id === id)?.comment === null, mine)
+      const kept = await note(COMMISSIONING)
+      assert.ok(kept, 'строка не удалена')
+      assert.deepEqual([kept.comment, kept.url], [null, 'https://colleague.example/pnr'])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('файлы документов спрашиваются один раз: заметка с файлом, которого нет в s3_documents, не вызывает бесконечных запросов', async () => {
+    const { page, errors, close } = await open('worksPriced=1&worksMissingDoc=1')
+    try {
+      await filterButton(page, 'Все (6)').waitFor()
+      await settle(page)
+      const asked = () => page.evaluate(() => window.__supabaseStats.requests.filter((r) => r.table === 's3_documents' && r.op === 'select' && r.ids?.includes('doc-gone')).length)
+      assert.equal(await asked(), 1, 'один запрос за открытие')
+      // Дальше панель перерисовывается (ввод цены, комментарий) — файл по-прежнему не спрашивается.
+      await enter(priceField(page, CABLE, 'ВОР «ВК»'), '50')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.some((r) => r.work_name === 'Прокладка кабельной трассы'))
+      await page.waitForTimeout(800)
+      assert.equal(await asked(), 1)
+      // doc-work-1 есть — он тоже запрошен один раз (вместе с doc-gone или отдельно).
+      assert.equal(await rowOf(page, SEAM, TWO).getByRole('button', { name: /^Скачать файл документа «КП на герметизацию\.pdf»/ }).count(), 1)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('тело запроса: вставка — row_version: null и без work_price, work_key, unit_key; правка — с прочитанной версией и без work_price; то же у заметок', async () => {
+    const { page, errors, close } = await open('', '/tenders/tender-p?tab=anl&sub=works', {
+      init: () => {
+        window.__bodies = []
+        window.__fakeHold = ({ table, op, payload, patch }) => {
+          if (['tender_work_rates', 'tender_work_position_notes'].includes(table) && ['insert', 'update'].includes(op)) {
+            for (const r of payload || [patch]) window.__bodies.push({ table, op, keys: Object.keys(r), row_version: 'row_version' in r ? r.row_version : '__нет__' })
+          }
+          return {}
+        }
+      },
+    })
+    try {
+      await filterButton(page, 'Все (6)').waitFor()
+      const bodies = (table) => page.evaluate((t) => window.__bodies.filter((b) => b.table === t), table)
+      const forbidden = ['work_price', 'work_price_exact', 'work_total', 'work_key', 'unit_key', 'id']
+      await enter(priceField(page, INSULATION, 'ВОР «ОВ»'), '100')
+      await page.waitForFunction(() => window.__bodies.length === 1)
+      let [ins] = await bodies('tender_work_rates')
+      assert.equal(ins.op, 'insert')
+      assert.ok(ins.keys.includes('row_version'), 'ключ row_version в теле есть')
+      assert.equal(ins.row_version, null, 'и он null — «новая позиция» (пропущенный ключ база читает как версию 1)')
+      assert.deepEqual(forbidden.filter((k) => ins.keys.includes(k)), [], 'цену, ключи и id клиент не шлёт')
+      assert.deepEqual(ins.keys.filter((k) => !['row_version', 'tender_id', 'estimate_name', 'work_name', 'unit', 'price_input', 'input_value', 'volume_at_input'].includes(k)), [])
+      await enter(priceField(page, INSULATION, 'ВОР «ОВ»'), '120')
+      await page.waitForFunction(() => window.__bodies.length === 2)
+      const upd = (await bodies('tender_work_rates')).at(-1)
+      assert.equal(upd.op, 'update')
+      assert.equal(upd.row_version, 1, 'правка несёт прочитанную версию')
+      assert.deepEqual(forbidden.filter((k) => upd.keys.includes(k)), [])
+      assert.deepEqual([...upd.keys].sort(), ['input_value', 'price_input', 'row_version', 'volume_at_input'])
+      // Заметка: новая — row_version: null, существующая — прочитанная версия.
+      const field = page.getByLabel(`Комментарий: ${lab(INSULATION)} (ВОР «ОВ»)`, { exact: true })
+      await field.focus()
+      await field.fill('Цена по КП')
+      await field.press('Enter')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_position_notes.length === 1)
+      await field.focus()
+      await field.fill('Цена по КП, ред. 2')
+      await field.press('Enter')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_position_notes[0].row_version === 2)
+      const [ni, nu] = await bodies('tender_work_position_notes')
+      assert.deepEqual([ni.op, ni.row_version, nu.op, nu.row_version], ['insert', null, 'update', 1])
+      assert.deepEqual(forbidden.filter((k) => [...ni.keys, ...nu.keys].includes(k)), [])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('чужие правки видны без перезагрузки: возврат на «Работы» и возврат на вкладку браузера (дольше минуты) перечитывают цены; ввод и ошибки в строках целы', async () => {
+    const { page, errors, close } = await open('worksPriced=1', '/tenders/tender-p?tab=anl&sub=works', {
+      init: () => {
+        window.__deny = true
+        window.__timeShift = 0
+        const real = Date.now.bind(Date)
+        Date.now = () => real() + window.__timeShift
+        window.__fakeHold = ({ table, op }) => (window.__deny && table === 'tender_work_rates' && ['insert', 'update'].includes(op)
+          ? { error: { code: '42501', message: 'new row violates row-level security policy' } } : {})
+      },
+    })
+    try {
+      await filterButton(page, 'Все (6)').waitFor()
+      const reads = () => selects(page, 'tender_work_rates').then((l) => l.length)
+      const value = (name, vor) => priceField(page, name, vor).inputValue().then(plain)
+      // Мой незаписанный ввод — строка в ошибке (записи запрещены).
+      await enter(priceField(page, CABLE, 'ВОР «ВК»'), '777')
+      await rowOf(page, CABLE, 'ВОР «ВК»').getByRole('button', { name: /^Не сохранено.*Повторить$/ }).waitFor()
+      await page.evaluate(() => { window.__deny = false })
+      assert.equal(await reads(), 1)
+      // Коллега поменял цену утепления в другом окне.
+      const colleague = (price) => page.evaluate((p) => {
+        const r = window.__fakeDb.tender_work_rates.find((x) => x.id === 'wr-1')
+        Object.assign(r, { input_value: p, work_price: p, work_price_exact: p, work_total: Math.round(p * 42 * 100) / 100, row_version: r.row_version + 1, updated_by: 'user-2' })
+        window.__fakeTouch('tender_work_rates')
+      }, price)
+      await colleague(1300)
+      assert.equal(await value(INSULATION, 'ВОР «ОВ»'), '1190,48', 'пока страница не перечитала — прежняя')
+      await subTab(page, 'План затрат').click()
+      await subTab(page, 'Работы').click()
+      await page.waitForFunction((l) => document.querySelector(`[aria-label="${l}"]`).value.replace(/\s/g, '') === '1300,00', price(INSULATION, 'ВОР «ОВ»'))
+      assert.equal(await reads(), 2)
+      assert.equal(await value(CABLE, 'ВОР «ВК»'), '777,00', 'мой ввод цел')
+      await rowOf(page, CABLE, 'ВОР «ВК»').getByRole('button', { name: /^Не сохранено.*Повторить$/ }).waitFor()
+      // Вернулись на вкладку браузера: меньше минуты — не перечитываем, больше — перечитываем.
+      await colleague(1400)
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await page.waitForTimeout(400)
+      assert.equal(await reads(), 2, 'прошло меньше минуты')
+      await page.evaluate(() => { window.__timeShift = 61000; document.dispatchEvent(new Event('visibilitychange')) })
+      await page.waitForFunction((l) => document.querySelector(`[aria-label="${l}"]`).value.replace(/\s/g, '') === '1400,00', price(INSULATION, 'ВОР «ОВ»'))
+      assert.equal(await reads(), 3)
+      assert.equal(await value(CABLE, 'ВОР «ВК»'), '777,00')
+      // Повтор после перечитывания — записывает мой ввод.
+      await rowOf(page, CABLE, 'ВОР «ВК»').getByRole('button', { name: /^Не сохранено.*Повторить$/ }).click()
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.some((r) => r.work_name === 'Прокладка кабельной трассы' && r.work_price === 777))
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('удаление файла из окна «Документ»: подтверждение с числом работ, у заметок поле обнулилось, ставшие пустыми удалены; сбой записи заметки после загрузки — загруженный файл удалён', async () => {
+    const { page, errors, dialogs, close } = await open('worksPriced=1', '/tenders/tender-p?tab=anl&sub=works', {
+      init: () => {
+        window.__denyNotes = false
+        window.__fakeHold = ({ table, op }) => (window.__denyNotes && table === 'tender_work_position_notes' && ['insert', 'update'].includes(op)
+          ? { error: { code: '42501', message: 'new row violates row-level security policy' } } : {})
+      },
+    })
+    try {
+      await filterButton(page, 'Все (6)').waitFor()
+      const dialog = page.getByRole('dialog', { name: 'Документ к позиции' })
+      const files = () => rows(page, 's3_documents').then((l) => l.filter((d) => d.doc_category === 'work_doc').map((d) => d.file_name))
+      const comment = (name, vor) => page.getByLabel(`Комментарий: ${lab(name)} (${vor})`, { exact: true })
+      // У герметизации — комментарий, чтобы после удаления файла её строка осталась; тот же файл — документ ещё и у пусконаладки.
+      await comment(SEAM, TWO).fill('Швы по 3 мм')
+      await comment(SEAM, TWO).press('Enter')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_position_notes.find((n) => n.id === 'wn-2').comment === 'Швы по 3 мм')
+      const pnrRow = rowOf(page, COMMISSIONING, 'ВОР «ОВ»')
+      await pnrRow.getByRole('button', { name: /^Прикрепить документ/ }).click()
+      await dialog.getByRole('tab', { name: 'Файл' }).click()
+      await dialog.getByText('КП на герметизацию.pdf').click()
+      await dialog.getByRole('button', { name: 'Сохранить' }).click()
+      await dialog.waitFor({ state: 'detached' })
+      await page.waitForFunction(() => window.__fakeDb.tender_work_position_notes.filter((n) => n.s3_document_id === 'doc-work-1').length === 2)
+
+      // Удаление: подтверждение — у скольких работ файл, после — заметки пересчитаны.
+      await pnrRow.getByRole('button', { name: /^Изменить документ/ }).click()
+      await dialog.getByRole('tab', { name: 'Файл' }).click()
+      await dialog.getByRole('button', { name: 'Удалить файл «КП на герметизацию.pdf»' }).click()
+      await page.waitForFunction(() => !window.__fakeDb.s3_documents.some((d) => d.id === 'doc-work-1'))
+      assert.match(dialogs.at(-1), /Удалить файл «КП на герметизацию\.pdf»\?[\s\S]*Он документ у работ: 2/)
+      assert.equal(await page.evaluate(() => 'tenders/tender-p/work-doc-1.pdf' in (window.__fakeFiles || {})), false, 'объект удалён и из хранилища')
+      await dialog.getByText('Файлов документов к работам у тендера пока нет.').waitFor()
+      await page.keyboard.press('Escape')
+      const notes = await rows(page, 'tender_work_position_notes')
+      const seam = notes.find((n) => n.id === 'wn-2')
+      assert.deepEqual([seam.s3_document_id, seam.comment], [null, 'Швы по 3 мм'], 'комментарий остался, файла нет')
+      assert.equal(notes.some((n) => n.work_name === COMMISSIONING), false, 'заметка только с файлом ушла вместе с ним')
+      await pnrRow.getByRole('button', { name: /^Прикрепить документ/ }).waitFor()
+      await rowOf(page, SEAM, TWO).getByRole('button', { name: /^Прикрепить документ/ }).waitFor()
+
+      // Загрузили файл, запись заметки отказала — файл не остаётся в хранилище и в списке «уже загруженных».
+      await page.evaluate(() => { window.__denyNotes = true })
+      await pnrRow.getByRole('button', { name: /^Прикрепить документ/ }).click()
+      await dialog.getByRole('tab', { name: 'Файл' }).click()
+      await dialog.locator('input[type="file"]').setInputFiles({ name: 'Сирота.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 x') })
+      await dialog.getByText(/Нет права менять цены работ/).waitFor()
+      assert.equal(await page.evaluate(() => window.__fakeUploads.length), 1, 'файл загружали')
+      await page.waitForFunction(() => !window.__fakeDb.s3_documents.some((d) => d.file_name === 'Сирота.pdf'))
+      assert.deepEqual(await files(), [])
+      assert.equal(await page.evaluate(() => Object.keys(window.__fakeFiles || {}).some((k) => /Сирота/.test(k))), false)
+      await dialog.getByText('Файлов документов к работам у тендера пока нет.').waitFor({ timeout: 5000 }).catch(() => {})
+      assert.equal(await dialog.getByText('Сирота.pdf').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('то же число другим способом ввода записывается: сумма 1000 при объёме 7, затем цена 142,86 — способ «цена», сумма 1000,02', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await filterButton(page, 'Все (6)').waitFor()
+      await enter(sumField(page, SEAM, TWO), '1000')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.filter((r) => r.work_name === 'Герметизация швов').length === 2)
+      await page.waitForFunction((l) => document.querySelector(`[aria-label="${l}"]`).value === '142,86', price(SEAM, TWO))
+      // Цена 142,86 уже показана — но введена она теперь как цена, а не как сумма. Как у человека: стёр число и набрал снова (поле с тем же
+      // значением на «ввод» не отвечает — onChange у React не срабатывает).
+      const typeAgain = async (field, value) => {
+        await field.focus()
+        await page.waitForTimeout(60)
+        await field.fill('')
+        await field.fill(value)
+        await field.press('Enter')
+      }
+      await typeAgain(priceField(page, SEAM, TWO), '142,86')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.filter((r) => r.work_name === 'Герметизация швов').every((r) => r.price_input === 'unit'))
+      const seam = (await rates(page)).filter((r) => r.work_name === SEAM)
+      assert.deepEqual(seam.map((r) => [r.input_value, r.row_version]), [[142.86, 2], [142.86, 2]])
+      assert.equal(Math.round(seam.reduce((acc, r) => acc + r.work_total, 0) * 100), 100002)
+      await page.waitForFunction((l) => document.querySelector(`[aria-label="${l}"]`).value.replace(/\s/g, '') === '1000,02', sum(SEAM, TWO))
+      // То же число тем же способом — ничего не пишет.
+      const before = (await rows(page, 'tender_work_rate_log')).length
+      await typeAgain(priceField(page, SEAM, TWO), '142,86')
+      await page.waitForTimeout(400)
+      assert.equal((await rows(page, 'tender_work_rate_log')).length, before)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Вернуть» в собранной строке — только в ВОР записи журнала, способом и значением записи', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await filterButton(page, 'Все (6)').waitFor()
+      await enter(priceField(page, SLOPE, TWO), '100') // обоим ВОР
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.length === 2)
+      await page.getByRole('button', { name: 'По ВОРам' }).click()
+      await enter(priceField(page, SLOPE, 'ВОР «ВК»'), '120')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.some((r) => r.estimate_name === 'ВК' && r.work_price === 120))
+      await enter(sumField(page, 'Монтаж откосов, м2', 'ВОР «ОВ»'), '1500') // сумма: 150 за единицу при объёме 10
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.some((r) => r.estimate_name === 'ОВ' && r.work_price === 150))
+      await page.getByRole('button', { name: 'Собранные' }).click()
+      await rowOf(page, SLOPE, TWO).getByRole('button', { name: `История цены: ${lab(SLOPE)}` }).click()
+      const dialog = page.getByRole('dialog', { name: 'История цены' })
+      await dialog.locator('.sp-history > li').nth(3).waitFor()
+      assert.equal(await dialog.locator('.sp-history > li').count(), 4, 'журнал обоих ВОР, у записи — подпись ВОР')
+      await dialog.getByText('ВОР «ОВ»').first().waitFor()
+      // Запись ОВ «цена 100» (первая вставка): возвращается только в ОВ и ценой 100; ВК остаётся 120.
+      const ovInsert = dialog.locator('.sp-history > li', { hasText: 'ВОР «ОВ»' }).filter({ hasText: /^.*Цена 100,00 ₽ за ед\./ })
+      await ovInsert.getByRole('button', { name: /^Вернуть цену 100,00 ₽$/ }).click()
+      await dialog.waitFor({ state: 'detached' })
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.find((r) => r.estimate_name === 'ОВ' && r.unit === 'м2').work_price === 100)
+      const [ov, vk] = [await rateOf(page, SLOPE, 'ОВ'), await rateOf(page, SLOPE, 'ВК')]
+      assert.deepEqual([ov.price_input, ov.input_value, ov.work_total], ['unit', 100, 1000])
+      assert.deepEqual([vk.work_price, vk.row_version], [120, 2], 'ВК не тронут')
+      // Запись «сумма 1500»: сумма возвращается суммой (ОВ).
+      await rowOf(page, SLOPE, TWO).getByRole('button', { name: `История цены: ${lab(SLOPE)}` }).click()
+      await dialog.locator('.sp-history > li', { hasText: /сумма 1\s?500,00 ₽ · итоговая сумма/ }).getByRole('button', { name: /^Вернуть сумму 1\s?500,00 ₽$/ }).click()
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.find((r) => r.estimate_name === 'ОВ' && r.unit === 'м2').price_input === 'total')
+      const ov2 = await rateOf(page, SLOPE, 'ОВ')
+      assert.deepEqual([ov2.price_input, ov2.input_value, ov2.work_price], ['total', 1500, 150])
+      assert.equal((await rateOf(page, SLOPE, 'ВК')).work_price, 120)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('журнал без строки цены: после удаления цены значок остаётся и записи читаются по ВОРу с отбором по позиции; конфликт с удалённой строкой — значок открывает журнал', async () => {
+    const { page, errors, close } = await open('worksPriced=1')
+    try {
+      await filterButton(page, 'Все (6)').waitFor()
+      const historyButton = (name, vor) => rowOf(page, name, vor).getByRole('button', { name: `История цены: ${lab(name)}` })
+      // Цену удалили: строки цены нет, журнал (вставка, правка, удаление) — по тендеру и ВОРам, отбор по ключу — на клиенте.
+      await enter(priceField(page, INSULATION, 'ВОР «ОВ»'), '')
+      await page.waitForFunction(() => !window.__fakeDb.tender_work_rates.some((r) => r.id === 'wr-1'))
+      await historyButton(INSULATION, 'ВОР «ОВ»').click()
+      const dialog = page.getByRole('dialog', { name: 'История цены' })
+      await dialog.locator('.sp-history > li').nth(2).waitFor()
+      assert.match(text(await dialog.locator('.sp-history > li').first().innerText()), /Цена удалена \(была 1\s?190,48 ₽ за ед\.\)/)
+      assert.equal(await dialog.locator('.sp-history > li').count(), 3)
+      assert.ok((await selects(page, 'tender_work_rate_log')).length >= 1)
+      // Вернуть удалённую: цена записывается заново (новая строка).
+      await dialog.getByRole('button', { name: /^Вернуть цену 1\s?190,48 ₽$/ }).first().click()
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.some((r) => r.work_name === 'Устройство утепления стен' && r.work_price === 1190.48))
+      assert.equal((await rates(page)).filter((r) => r.work_name === INSULATION).length, 1)
+      // Коллега удалил строку цены, пока я вводил: окно «Цену удалил другой пользователь», значок журнала работает.
+      await page.evaluate(() => {
+        const r = window.__fakeDb.tender_work_rates.find((x) => x.work_name === 'Устройство утепления стен')
+        window.__fakeDb.tender_work_rates = window.__fakeDb.tender_work_rates.filter((x) => x !== r)
+        window.__fakeDb.tender_work_rate_log.push({ id: 900, tender_id: 'tender-p', rate_id: r.id, op: 'delete', estimate_name: 'ОВ', work_name: r.work_name, unit: r.unit, old_price: r.work_price,
+          new_price: null, old_total: null, new_total: null, old_input: 'unit', new_input: null, changed_by_name: 'Коллега', changed_at: new Date().toISOString() })
+        window.__fakeTouch('tender_work_rates')
+      })
+      await enter(priceField(page, INSULATION, 'ВОР «ОВ»'), '1400')
+      const alert = page.getByRole('alertdialog', { name: 'Цену уже изменили' })
+      await alert.getByText('Цену этой позиции удалил другой пользователь.').waitFor()
+      await page.keyboard.press('Escape')
+      await historyButton(INSULATION, 'ВОР «ОВ»').click()
+      await dialog.getByText('Коллега').first().waitFor()
+      assert.ok(await dialog.locator('.sp-history > li').count() >= 4)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('частичная запись собранной строки: «Записано в 1 из 2 ВОР», «Вернуть записанные» — к прежним значениям (новая цена удаляется, прежняя возвращается)', async () => {
+    const { page, errors, close } = await open('', '/tenders/tender-p?tab=anl&sub=works', {
+      init: () => {
+        window.__denyVor = null
+        window.__fakeHold = ({ table, op, payload, patch, filters }) => {
+          if (table !== 'tender_work_rates' || !window.__denyVor) return {}
+          const hits = op === 'insert' ? (payload || []).some((r) => r.estimate_name === window.__denyVor)
+            : op === 'update' ? filters.some((f) => f.col === 'id' && String(f.val) === window.__denyId) : false
+          return hits ? { error: { code: '42501', message: 'new row violates row-level security policy' } } : {}
+        }
+      },
+    })
+    try {
+      await filterButton(page, 'Все (6)').waitFor()
+      const row = rowOf(page, SLOPE, TWO)
+      const partial = row.locator('[data-wp-partial]')
+      // Новая цена: ОВ записался, ВК — отказ. «Вернуть записанные» удаляет то, что записали.
+      await page.evaluate(() => { window.__denyVor = 'ВК' })
+      await enter(priceField(page, SLOPE, TWO), '100')
+      await partial.getByText('Записано в 1 из 2 ВОР').waitFor()
+      assert.deepEqual((await rates(page)).map((r) => r.estimate_name), ['ОВ'])
+      await row.getByRole('button', { name: 'Отменить ввод' }).click()
+      await partial.waitFor() // «Отменить ввод» снимает только незаписанное, сообщение остаётся
+      await partial.getByRole('button', { name: 'Вернуть записанные' }).click()
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.length === 0)
+      await partial.waitFor({ state: 'detached' })
+
+      // Есть прежние цены: обе по 100; ввод 150 — ОВ записался, ВК отказал; откат возвращает ОВ к 100 (версии растут: 1 → 2 → 3).
+      await page.evaluate(() => { window.__denyVor = null })
+      await enter(priceField(page, SLOPE, TWO), '100')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.length === 2)
+      await page.evaluate(() => { window.__denyVor = 'ВК'; window.__denyId = window.__fakeDb.tender_work_rates.find((r) => r.estimate_name === 'ВК').id })
+      await enter(priceField(page, SLOPE, TWO), '150')
+      await partial.getByText('Записано в 1 из 2 ВОР').waitFor()
+      assert.deepEqual((await rates(page)).map((r) => [r.estimate_name, r.work_price]).sort(), [['ВК', 100], ['ОВ', 150]])
+      await partial.getByRole('button', { name: 'Вернуть записанные' }).click()
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.find((r) => r.estimate_name === 'ОВ').work_price === 100)
+      const ov = await rateOf(page, SLOPE, 'ОВ')
+      assert.deepEqual([ov.work_price, ov.row_version], [100, 3])
+      await partial.waitFor({ state: 'detached' })
+      assert.equal((await rateOf(page, SLOPE, 'ВК')).row_version, 1, 'у ВК ничего не менялось')
+      // Отказ снят: новый ввод проходит у обоих ВОР, сообщения о частичной записи нет.
+      await page.evaluate(() => { window.__denyVor = null })
+      await enter(priceField(page, SLOPE, TWO), '120')
+      await page.waitForFunction(() => window.__fakeDb.tender_work_rates.every((r) => r.work_price === 120))
+      assert.equal(await partial.count(), 0)
       assert.deepEqual(errors, [])
     } finally {
       await close()

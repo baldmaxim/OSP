@@ -13,14 +13,14 @@ import { downloadS3File } from '../FileDownload'
 import { fetchEmployees, employeesById } from '../../services/employees'
 import { loadDocsByIds, isWebLink } from '../../services/supplyPricing'
 import {
-  WORK_COMMENT_MAX, classifyWorkError, clearWorkRate, insertWorkRates, loadWorkDocs, loadWorkNotes, loadWorkRateHistory, loadWorkRates,
-  saveWorkNote, saveWorkRate, uploadWorkDoc,
+  WORK_COMMENT_MAX, classifyWorkError, clearWorkRate, deleteWorkDoc, dropEmptyNotes, insertWorkRates, loadWorkDocs, loadWorkNotes,
+  loadWorkRateHistory, loadWorkRates, saveWorkNote, saveWorkRate, uploadWorkDoc,
 } from '../../services/workPricing'
 import { chunkList } from '../../utils/inChunks'
 import { formatAmount, parseAmount, roundMoney } from '../../utils/money'
 import {
   buildRows, buildWorkPositions, composeRow, countRows, exactPrice, exportSheets, filterRows, grandTotal, indexNotes, indexRates,
-  keyOfRow, matchImport, noteIsEmpty, orphanRates, planCommit, posKey, targetView, vorSummaries, workKey,
+  keyOfRow, matchImport, mergeFreshRates, noteIsEmpty, orphanRates, planCommit, posKey, targetView, vorSummaries, workKey,
 } from '../../utils/workPricingModel'
 import {
   detectStartRow, loadPriceColumnMap, parsePriceRows, readPriceWorkbook, savePriceColumnMap, sheetRows,
@@ -39,11 +39,13 @@ const PriceSheetConfigDialog = lazy(() => import('./PriceSheetConfigDialog'))
 // правка «Тендеров», позиции — работы строк ВОР карточки (без отдельной загрузки), цену и сумму считает база.
 //   tenderId, estimateItems — тендер и строки его вкладки «ВОР» (позиции — работы, isWorkItem);
 //   editable — можно править (право правки «Тендеров» и тендер не удалён); без права цены, комментарии и документы только читаются;
-//   tender — { public_tender_number, work_description } для имени файла выгрузки.
+//   tender — { public_tender_number, work_description } для имени файла выгрузки; active — подвкладка открыта: возврат на неё и возврат
+//   на вкладку браузера (дольше минуты) перечитывают цены и заметки — чужие правки видны без перезагрузки, ввод на странице не теряется.
 // Панель монтируется при первом открытии подвкладки и остаётся смонтированной (скрытой): до первого открытия выборок цен нет, ввод не теряется.
 const SAVED_FLASH_MS = 1600
 const RETRY_DELAYS = [5000, 15000, 30000, 60000]
 const VIRTUALIZE_FROM = 150
+const REREAD_AFTER_MS = 60 * 1000
 const WORK_COLS_LS_KEY = 'work-rates-cols'
 const WORK_HEADER_WORDS = ['наименование', 'вид работ', 'работа']
 const ACTIVE_STATUSES = new Set(['saving', 'queued', 'error', 'conflict'])
@@ -74,7 +76,7 @@ function reached(current, intent) {
   return !!current && current.price_input === intent.mode && Number(current.input_value) === Number(intent.value)
 }
 
-export default function WorkPricingPanel({ tenderId, estimateItems, editable: editableProp = false, tender = null }) {
+export default function WorkPricingPanel({ tenderId, estimateItems, editable: editableProp = false, tender = null, active = true }) {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [missing, setMissing] = useState(false)
@@ -105,6 +107,14 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
   const queued = useRef(new Map())
   const retryTimers = useRef(new Map())
   const bulk = useRef(0) // идёт импорт: вспышки «сохранено» у строк не нужны
+  const docsAsked = useRef(new Set()) // файлы документов, о которых уже спросили сервер (каждый — один раз)
+  const everRated = useRef(new Set()) // ключи «ВОР∣позиция», у которых цена была: журнал доступен и после удаления цены
+  const lastReadRef = useRef(0) // когда цены и заметки читали с сервера последний раз
+  const reloadingRef = useRef(false)
+  const noteBusy = useRef(0) // идёт запись комментария или документа: перечитанные заметки её не затирают
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const [partial, setPartial] = useState({}) // id строки → { written, failed, total }: часть долей записалась, часть — нет
 
   const editable = editableProp && !missing
 
@@ -120,6 +130,8 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
         setMissing(r === null)
         setRates(r || [])
         setNotes(r === null ? null : n)
+        lastReadRef.current = Date.now()
+        for (const row of r || []) everRated.current.add(posKey(row.estimate_name, keyOfRow(row)))
       })
       .catch((e) => { if (alive) setLoadError(e.message || 'Не удалось загрузить цены работ') })
       .finally(() => { if (alive) setLoading(false) })
@@ -136,16 +148,46 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     return e?.display_name || e?.full_name || null
   }, [employees])
 
-  // Файлы документов позиций — подгружаются по мере появления ссылок на них.
+  // Файлы документов позиций — подгружаются по мере появления ссылок на них, каждый файл спрашиваем один раз (нет такого файла в
+  // ответе — второй раз не спрашиваем: иначе пустой ответ перерисовывал бы панель и запрос повторялся бы без конца).
   useEffect(() => {
-    const ids = [...new Set((notes || []).map((n) => n.s3_document_id).filter(Boolean))].filter((id) => !docs.has(id))
-    if (!ids.length) return undefined
-    let alive = true
-    loadDocsByIds(ids).then((list) => {
-      if (alive) setDocs((prev) => new Map([...prev, ...list.map((d) => [d.id, d])]))
-    }).catch(() => {})
-    return () => { alive = false }
-  }, [notes, docs])
+    const missing = [...new Set((notes || []).map((n) => n.s3_document_id).filter((id) => id && !docsAsked.current.has(id)))]
+    if (!missing.length) return
+    for (const id of missing) docsAsked.current.add(id)
+    loadDocsByIds(missing)
+      .then((list) => { if (list.length) setDocs((prev) => new Map([...prev, ...list.map((d) => [d.id, d])])) })
+      .catch(() => { for (const id of missing) docsAsked.current.delete(id) })
+  }, [notes])
+
+  // Чужие правки: цены и заметки перечитываются при возврате на подвкладку и на вкладку браузера (если прошло больше минуты).
+  // Строки, которые сейчас записываются, остаются своими; незаписанный ввод, ошибки и конфликты (drafts) не трогаются.
+  const reload = useCallback(async () => {
+    if (reloadingRef.current || !tenderId) return
+    reloadingRef.current = true
+    try {
+      const [r, n] = await Promise.all([loadWorkRates(tenderId), loadWorkNotes(tenderId)])
+      if (r === null) return
+      lastReadRef.current = Date.now()
+      const keep = new Set([...inflight.current, ...queued.current.keys()])
+      for (const row of r) everRated.current.add(posKey(row.estimate_name, keyOfRow(row)))
+      setRates((prev) => mergeFreshRates(prev, r, keep))
+      if (n !== null && !noteBusy.current) setNotes(n)
+    } catch { /* сервер не ответил — остаются прежние данные */ } finally {
+      reloadingRef.current = false
+    }
+  }, [tenderId, setRates, setNotes])
+  const wasActive = useRef(active)
+  useEffect(() => {
+    if (active && !wasActive.current && !loading) reload()
+    wasActive.current = active
+  }, [active, loading, reload])
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && activeRef.current && Date.now() - lastReadRef.current > REREAD_AFTER_MS) reload()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [reload])
 
   useEffect(() => {
     const onBeforeUnload = (e) => {
@@ -170,8 +212,18 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     const rateList = keys.map((k) => rateIndex.get(k) || null)
     const draftList = keys.map((k) => drafts[k] || null)
     const views = row.targets.map((t, i) => targetView(t, rateList[i], draftList[i]))
-    return { ...row, index, gi: index, keys, rateList, draftList, views, view: composeRow(row, views, draftList) }
-  }), [baseRows, rateIndex, drafts])
+    // «Записано в k из n ВОР» — пока незаписанные доли так и не записаны (иначе повтор уже всё довёл).
+    const info = partial[row.id] || null
+    const resolved = info && info.failed.every((f) => {
+      const r = rateIndex.get(f.key) || null
+      return f.mode === 'clear' ? !r : !!r && r.price_input === f.mode && Number(r.input_value) === Number(f.value)
+    })
+    return {
+      ...row, index, gi: index, keys, rateList, draftList, views, view: composeRow(row, views, draftList),
+      partialInfo: info && !resolved ? info : null, hasHistory: keys.some((k) => everRated.current.has(k)),
+    }
+  // everRated — ref: обновляется вместе с rates (его ответ нужен только при их смене)
+  }), [baseRows, rateIndex, drafts, partial])
   const counts = useMemo(() => countRows(allRows.map((r) => r.view)), [allRows])
   // gi — место в показанном списке (по нему Enter находит поле строки ниже), index — номер позиции в ВОР (не меняется от фильтра).
   const rows = useMemo(() => filterRows(allRows, { query: search, filter }).map((r, gi) => (r.gi === gi ? r : { ...r, gi })), [allRows, search, filter])
@@ -208,6 +260,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     setRates((prev) => {
       if (oldRate && !row) return prev.filter((r) => r.id !== oldRate.id)
       if (!row) return prev
+      everRated.current.add(posKey(row.estimate_name, keyOfRow(row)))
       const i = prev.findIndex((r) => r.id === row.id)
       return i === -1 ? [...prev, row] : prev.map((r) => (r.id === row.id ? row : r))
     })
@@ -226,7 +279,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     if (inflight.current.has(key)) {
       queued.current.set(key, intent)
       setDraft(key, { ...intent, status: 'queued' })
-      return
+      return 'queued'
     }
     const timer = retryTimers.current.get(key)
     if (timer) { clearTimeout(timer); retryTimers.current.delete(key) }
@@ -234,6 +287,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     setDraft(key, { ...intent, status: 'saving' })
     // Последняя версия строки — из ratesRef: он обновлён ответом предыдущей записи ещё до отрисовки.
     const rate = rateAt(key)
+    let outcome = 'ok' // что вышло с этой записью: ok | conflict | error (для сообщения «записано в k из n ВОР»)
     try {
       const res = intent.mode === 'clear'
         ? (rate ? await clearWorkRate(rate) : { status: 'ok', row: null })
@@ -254,8 +308,10 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
         else if (rate) applyRow(rate, null)
         setDraft(key, { ...mine, status: 'conflict' })
         setConflict({ key, intent: mine, current: res.current, position: mine.position })
+        outcome = 'conflict'
       }
     } catch (e) {
+      outcome = 'error'
       const kind = e.kind || classifyWorkError(e)?.kind || 'error'
       const attempts = (draftsRef.current[key]?.attempts || 0) + 1
       setDraft(key, { ...intent, status: 'error', kind, message: e.message, attempts })
@@ -277,10 +333,12 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
         runSaveRef.current(key, next)
       }
     }
+    return outcome
   }, [tenderId, rateAt, draftsRef, applyRow, setDraft, flashRow])
   runSaveRef.current = runSave
 
   // Цена или сумма одной цели строки (позиция в одном ВОР). Строка и черновик — последние известные, а не с прошлой отрисовки.
+  // Ответ: { status: 'same' | 'invalid' | 'write', promise } — promise у записи (ok | conflict | error | queued).
   const commitTarget = useCallback((t, mode, value) => {
     const key = targetKey(t)
     const rate = rateAt(key)
@@ -290,27 +348,65 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     if (mode === 'clear') {
       if (!rate && !inflight.current.has(key) && !queued.current.has(key)) {
         if (draft) setDraft(key, null)
-        return
+        return { status: 'same' }
       }
-      runSave(key, { ...base, mode: 'clear', value: null })
-      return
+      return { status: 'write', promise: runSave(key, { ...base, mode: 'clear', value: null }) }
     }
-    const fail = (message) => setDraft(key, { ...base, mode, value, status: 'error', kind: 'invalid', message })
-    if (!(value > 0)) { fail('Цена и сумма должны быть больше нуля'); return }
-    if (mode === 'total' && !view.hasVolume) { fail('Сумму можно ввести только у позиции с объёмом'); return }
-    // То же, что уже сохранено или сохраняется, — не писать ещё раз.
+    const fail = (message) => { setDraft(key, { ...base, mode, value, status: 'error', kind: 'invalid', message }); return { status: 'invalid' } }
+    if (!(value > 0)) return fail('Цена и сумма должны быть больше нуля')
+    if (mode === 'total' && !view.hasVolume) return fail('Сумму можно ввести только у позиции с объёмом')
+    // То же, что уже сохранено или сохраняется, — не писать ещё раз. Но то же число другим способом ввода — это другая запись: поле
+    // «производное» (сумма у цены, цена у суммы) или способ в базе другой (импорт → цена) — способ ввода меняется, база пересчитает
+    // от введённого: цена 142,86 при объёме 7 даёт сумму 1000,02, а не прежние 1000.
     const pending = !!draft && (draft.status === 'saving' || draft.status === 'queued')
     const shown = mode === 'total' ? view.total : view.unitPrice
-    if (shown != null && roundMoney(value) === roundMoney(shown) && (!draft || pending) && !view.volumeChanged) return
-    runSave(key, { ...base, mode, value })
+    const sameMode = mode === view.primary && (!rate || draft || rate.price_input === mode)
+    if (shown != null && roundMoney(value) === roundMoney(shown) && (!draft || pending) && !view.volumeChanged && sameMode) return { status: 'same' }
+    return { status: 'write', promise: runSave(key, { ...base, mode, value }) }
   }, [rateAt, draftsRef, runSave, setDraft])
 
   // Ячейка отдала набранное (через секунду после ввода, при уходе из поля): цена — всем ВОР строки; сумма на строку из нескольких
-  // ВОР делится по объёму (planCommit): цена за единицу одна, суммы ВОР складываются в введённую до копейки.
+  // ВОР делится по объёму (planCommit): цена за единицу одна, суммы ВОР складываются в введённую до копейки. Строка из нескольких ВОР
+  // пишется по ВОРам отдельными записями: часть долей может записаться, часть — нет. Тогда рядом со строкой — «Записано в k из n ВОР»
+  // и «Вернуть записанные» (откат записанных к прежним значениям), а «Отменить ввод» снимает только незаписанное.
   const commit = useCallback((row, field, raw) => {
     const value = parseAmount(raw)
-    for (const step of planCommit(row, field, value)) commitTarget(step.target, step.mode, step.value)
-  }, [commitTarget])
+    const plan = planCommit(row, field, value)
+    if (plan.length === 1) {
+      commitTarget(plan[0].target, plan[0].mode, plan[0].value)
+      return
+    }
+    const batch = plan.map((step) => ({ step, before: rateAt(targetKey(step.target)), res: commitTarget(step.target, step.mode, step.value) }))
+    Promise.all(batch.map((b) => (b.res.promise ? b.res.promise : Promise.resolve(b.res.status === 'invalid' ? 'error' : 'same')))).then((outcomes) => {
+      const written = batch.filter((b, i) => outcomes[i] === 'ok' && b.res.status === 'write')
+      const failed = batch.filter((b, i) => ['error', 'conflict'].includes(outcomes[i]))
+      if (!written.length || !failed.length) return
+      setPartial((prev) => ({ ...prev, [row.id]: {
+        total: batch.length,
+        written: written.map((b) => ({ key: targetKey(b.step.target), target: b.step.target, before: b.before })),
+        failed: failed.map((b) => ({ key: targetKey(b.step.target), target: b.step.target, mode: b.step.mode, value: b.step.value })),
+      } }))
+    })
+  }, [commitTarget, rateAt])
+
+  // «Вернуть записанные»: записанные доли — к значениям до ввода (у новой цены — удалить её). Запись идёт с текущей версией строки,
+  // уже новой после записи; незаписанное (ошибки, конфликты) остаётся как есть — «Повторить» и «Отменить ввод» у его строки.
+  const keepPartial = (rowId) => setPartial((prev) => { const next = { ...prev }; delete next[rowId]; return next })
+  const revertWritten = (rowId) => {
+    const info = partial[rowId]
+    if (!info) return
+    for (const w of info.written) {
+      const b = w.before
+      if (!b) { runSave(w.key, { estimateName: w.target.estimateName, position: w.target, mode: 'clear', value: null }); continue }
+      const wasTotal = b.price_input === 'total'
+      const asTotal = wasTotal && w.target.volume > 0
+      runSave(w.key, {
+        estimateName: w.target.estimateName, position: w.target, mode: asTotal ? 'total' : 'unit',
+        value: asTotal ? Number(b.input_value) : Number(wasTotal ? exactPrice(b) : b.input_value),
+      })
+    }
+    keepPartial(rowId)
+  }
 
   const retryRow = (row) => {
     for (const t of row.targets) {
@@ -349,20 +445,29 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     })
   }, [setNotes])
 
-  const saveRowComment = useCallback(async (row, { seen, text }) => {
-    const position = { key: row.key, name: row.name, unit: row.unit }
-    const note = notesRef.current && indexNotes(notesRef.current).get(row.key) || null
+  // Запись комментария или документа: заметки, пришедшие с перечитыванием, пока она идёт, её ответ не затирают (noteBusy).
+  const withNoteBusy = async (fn) => {
+    noteBusy.current += 1
     try {
-      const res = await saveWorkNote({
-        note, tenderId, position, seen,
-        fields: { comment: text, url: note?.url, s3_document_id: note?.s3_document_id },
-      })
+      return await fn()
+    } finally {
+      noteBusy.current -= 1
+    }
+  }
+  const noteOf = (key) => (notesRef.current ? indexNotes(notesRef.current).get(key) || null : null)
+
+  // Комментарий — в ячейке; записывается только он (адрес и файл позиции — как в базе, коллега мог их поменять).
+  const saveRowComment = useCallback((row, { seen, text }) => withNoteBusy(async () => {
+    const position = { key: row.key, name: row.name, unit: row.unit }
+    try {
+      const res = await saveWorkNote({ note: noteOf(row.key), tenderId, position, seen, patch: { comment: text } })
       applyNote(row.key, res.row && !noteIsEmpty(res.row) ? res.row : null)
       return { ok: true, text: res.row?.comment || '' }
     } catch (e) {
       return { ok: false, message: e.message || 'Комментарий не сохранился' }
     }
-  }, [tenderId, notesRef, applyNote])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- withNoteBusy и noteOf читают только ref
+  }), [tenderId, notesRef, applyNote])
 
   // «+ документ» / карандаш / отмеченные строки: цели окна — позиция в каждом ВОР, где она есть (документ — на позицию тендера).
   const openLinkDialog = (list) => {
@@ -372,49 +477,55 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     setLinkError('')
     setLinkDialog({ targets, rowCount: list.length, title: list[0]?.name || '', rows: list })
   }
-  const saveLink = async (doc) => {
+  // Документ: записываются только адрес и файл (комментарий коллеги остаётся как в базе). Загрузили файл, а запись заметки не
+  // удалась ни у одной позиции — только что загруженный файл удаляется: «сироты» в хранилище и в списке выбора не остаётся.
+  const saveLink = (doc) => withNoteBusy(async () => {
     const { rows: list, rowCount } = linkDialog
     setLinkBusy(true)
     setLinkError('')
+    let uploaded = null
+    let attached = 0
     try {
-      let fields
+      let patch
       if (doc.file) {
-        const uploaded = await uploadWorkDoc(tenderId, doc.file)
+        uploaded = await uploadWorkDoc(tenderId, doc.file)
+        docsAsked.current.add(uploaded.id)
         setDocs((prev) => new Map(prev).set(uploaded.id, uploaded))
-        fields = { url: null, s3_document_id: uploaded.id }
+        patch = { url: null, s3_document_id: uploaded.id }
       } else if (doc.docId) {
-        fields = { url: null, s3_document_id: doc.docId }
-        if (doc.doc) setDocs((prev) => new Map(prev).set(doc.doc.id, doc.doc))
+        patch = { url: null, s3_document_id: doc.docId }
+        if (doc.doc) { docsAsked.current.add(doc.doc.id); setDocs((prev) => new Map(prev).set(doc.doc.id, doc.doc)) }
       } else {
-        fields = { url: doc.url, s3_document_id: null }
+        patch = { url: doc.url, s3_document_id: null }
       }
       for (const r of list) {
-        const note = noteIndex.get(r.key) || null
-        const res = await saveWorkNote({
-          note: notesRef.current && indexNotes(notesRef.current).get(r.key) || note, tenderId,
-          position: { key: r.key, name: r.name, unit: r.unit }, fields: { comment: note?.comment, ...fields },
-        })
+        const res = await saveWorkNote({ note: noteOf(r.key), tenderId, position: { key: r.key, name: r.name, unit: r.unit }, patch })
         applyNote(r.key, res.row)
+        attached += 1
       }
       if (rowCount > 1) setSelected(new Set())
       setLinkDialog(null)
     } catch (e) {
       setLinkError(e.message)
+      if (uploaded && !attached) {
+        try {
+          await deleteWorkDoc(uploaded)
+          setDocs((prev) => { const next = new Map(prev); next.delete(uploaded.id); return next })
+        } catch { /* файл остался в хранилище — его видно в списке «уже загруженных» и можно удалить оттуда */ }
+      }
     } finally {
       setLinkBusy(false)
     }
-  }
-  const removeLink = async () => {
+  })
+  const removeLink = () => withNoteBusy(async () => {
     const { rows: list, rowCount } = linkDialog
     setLinkBusy(true)
     setLinkError('')
     try {
       for (const r of list) {
-        const note = notesRef.current && indexNotes(notesRef.current).get(r.key) || null
+        const note = noteOf(r.key)
         if (!note) continue
-        const res = await saveWorkNote({
-          note, tenderId, position: { key: r.key, name: r.name, unit: r.unit }, fields: { comment: note.comment, url: null, s3_document_id: null },
-        })
+        const res = await saveWorkNote({ note, tenderId, position: { key: r.key, name: r.name, unit: r.unit }, patch: { url: null, s3_document_id: null } })
         applyNote(r.key, res.row)
       }
       if (rowCount > 1) setSelected(new Set())
@@ -424,6 +535,27 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     } finally {
       setLinkBusy(false)
     }
+  })
+  // Удалить файл из окна «Документ» (корзина у файла): с подтверждением; у скольких работ он документ — в тексте. Файл удалён — у заметок
+  // поле обнулилось само (ON DELETE SET NULL): заметки перечитываются, ставшие пустыми — удаляются с проверкой версии.
+  const deleteFile = async (doc) => {
+    const used = (notesRef.current || []).filter((n) => n.s3_document_id === doc.id).length
+    if (!window.confirm(`Удалить файл «${doc.file_name}»?${used ? `\n\nОн документ у работ: ${used} — у них документа не станет.` : ''}\nФайл удаляется из хранилища, вернуть его нельзя.`)) return false
+    try {
+      await deleteWorkDoc(doc)
+    } catch (e) {
+      setLinkError(`Файл не удалился: ${e.message}`)
+      return false
+    }
+    setDocs((prev) => { const next = new Map(prev); next.delete(doc.id); return next })
+    setLinkDialog((prev) => (prev ? { ...prev, targets: prev.targets.map((t) => (t.link?.s3_document_id === doc.id ? { ...t, link: null } : t)) } : prev))
+    try {
+      const fresh = await dropEmptyNotes(tenderId)
+      if (fresh) setNotes(fresh)
+    } catch (e) {
+      setNotice({ kind: 'warn', text: `Файл удалён, но заметки не обновились: ${e.message}` })
+    }
+    return true
   }
   const openFile = async (doc) => {
     try {
@@ -607,12 +739,23 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
       const d = row.draftList[i]
       setConflict({ key: row.keys[i], intent: { mode: d.mode, value: d.value, estimateName: d.estimateName, position: d.position }, current: row.rateList[i], position: d.position })
     },
+    // Журнал: по строкам цен позиции; цены нет (удалили, коллега удалил строку при конфликте) — по ВОРам с отбором по ключу.
     history: (row) => {
       const rateIds = row.rateList.filter(Boolean).map((r) => r.id)
-      if (rateIds.length) setHistoryFor({ position: { name: row.name }, rate: row.rateList.find(Boolean), rateIds, showVor: rateIds.length > 1, key: row.id, row })
+      setHistoryFor({
+        position: { name: row.name }, rate: row.rateList.find(Boolean) || null, rateIds, estimateNames: row.targets.map((t) => t.estimateName),
+        rowKey: row.key, showVor: row.targets.length > 1, key: row.id, row,
+      })
     },
+    revertWritten,
+    keepPartial,
   }
   const act = useCallback((name, ...args) => actionsRef.current[name](...args), [])
+  // Загрузчик журнала и закрытие окна — стабильные ссылки: окно перечитывает журнал при смене любой из них.
+  const loadHistory = useCallback((t) => loadWorkRateHistory(tenderId, {
+    rateIds: t.rateIds, estimateNames: t.estimateNames, matches: (r) => workKey(r.work_name, r.unit) === t.rowKey,
+  }), [tenderId])
+  const closeHistory = useCallback(() => setHistoryFor(null), [])
 
   // ── Отрисовка ─────────────────────────────────────────────────────────────────────────────────────
   if (loading) return <div className="sp-loading">Загрузка цен работ…</div>
@@ -848,6 +991,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
           texts={WORK_LINK_TEXTS}
           onSave={saveLink}
           onRemove={removeLink}
+          onDeleteFile={deleteFile}
           onClose={() => { if (!linkBusy) setLinkDialog(null) }}
         />
       )}
@@ -866,19 +1010,19 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
         <SupplyRateHistory
           mainId={tenderId}
           target={historyFor}
-          load={(t) => loadWorkRateHistory(tenderId, t.rateIds)}
+          load={loadHistory}
           canRestore={editable}
-          onClose={() => setHistoryFor(null)}
+          onClose={closeHistory}
+          // «Вернуть» — только в ВОР этой записи журнала, тем способом и значением, что вводили (сумма — суммой; импорт — ценой).
           onRestore={(v) => {
             const h = historyFor
             setHistoryFor(null)
-            // Строка из нескольких ВОР — та же цена всем; одна — как её вводили.
-            for (const t of h.row.targets) {
-              const intent = h.row.targets.length === 1 && v.input === 'total' && v.total != null && t.volume > 0
-                ? { mode: 'total', value: Number(v.total) }
-                : { mode: 'unit', value: Number(v.price) }
-              runSave(targetKey(t), { ...intent, estimateName: t.estimateName, position: t })
-            }
+            const t = h.row.targets.find((x) => x.estimateName === v.estimateName)
+            if (!t) { setNotice({ kind: 'warn', text: `В этой строке нет ВОР «${v.estimateName}» — вернуть цену некуда.` }); return }
+            const sum = Number(v.inputValue ?? v.total)
+            const asTotal = v.input === 'total' && sum > 0 && t.volume > 0
+            const value = asTotal ? sum : Number(v.input === 'total' ? v.price : (v.inputValue ?? v.price))
+            runSave(targetKey(t), { estimateName: t.estimateName, position: t, mode: asTotal ? 'total' : 'unit', value })
           }}
         />
       )}
@@ -908,6 +1052,7 @@ const sameWorkRow = (a, b) => a.row.id === b.row.id && a.row.gi === b.row.gi && 
   && sameList(a.row.draftList, b.row.draftList) && sameList(a.row.targets, b.row.targets)
   && a.flash === b.flash && a.editable === b.editable && a.notesOn === b.notesOn && a.note === b.note && a.noteDoc === b.noteDoc
   && a.selectable === b.selectable && a.selected === b.selected && a.nameOf === b.nameOf && a.act === b.act
+  && a.row.partialInfo === b.row.partialInfo && a.row.hasHistory === b.row.hasHistory
 
 const WorkRow = memo(function WorkRow({ row, flash, editable, notesOn, note, noteDoc, selectable, selected, nameOf, act }) {
   const { view, gi, index } = row
@@ -943,6 +1088,17 @@ const WorkRow = memo(function WorkRow({ row, flash, editable, notesOn, note, not
           </span>
         )}
         {view.partial && !view.mixed && !draft && <span className="sp-hint is-warn" title={vorsTitle}>цена не во всех ВОР</span>}
+        {row.partialInfo && (
+          <span className="sp-hint is-warn" role="status" data-wp-partial>
+            Записано в {row.partialInfo.written.length} из {row.partialInfo.total} ВОР
+            {editable && (
+              <>
+                <button type="button" className="sp-link-btn" onClick={() => act('revertWritten', row.id)}>Вернуть записанные</button>
+                <button type="button" className="sp-link-btn" onClick={() => act('keepPartial', row.id)}>Оставить</button>
+              </>
+            )}
+          </span>
+        )}
       </td>
       <td data-label="Ед. изм.">{unit || '—'}</td>
       <td className="ui-money" data-label="Объём" title={vorsTitle}>
@@ -1035,7 +1191,7 @@ function WorkRowState({ row, flash, editable, nameOf, act }) {
       ? <button type="button" className="sp-icon-btn is-warn" onClick={() => act('acceptVolume', row)} aria-label={`${text}. Принять`} title={`${text}. Нажмите, чтобы принять`}><IconAlert size={16} /></button>
       : <span className="sp-st is-warn" role="img" title={text} aria-label={text}><IconAlert size={16} /></span>
   }
-  const history = (rate || draft?.status === 'conflict') && (
+  const history = (rate || row.hasHistory || draft?.status === 'conflict') && (
     <button type="button" className="sp-icon-btn" onClick={() => act('history', row)} aria-label={`История цены: ${titleOf(row)}`} title="История цены">
       <IconHistory size={16} />
     </button>

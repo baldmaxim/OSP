@@ -19,6 +19,8 @@
 // названа, отвечает PGRST200, как PostgREST.
 // window.__fakeUnique[таблица] — колонки уникального ключа: вставка дубля отвечает 23505, как база.
 // window.__fakeAfter[таблица](op, строка, прежняя) — триггер «после записи» (журнал расценок).
+// window.__fakeDefaults[таблица] — значения по умолчанию столбцов (DEFAULT базы): вставка без ключа получает значение, вставка с явным
+// null — остаётся null (так PostgREST отличает «ключа нет» от null; так у tender_work_* версия строки).
 // window.__fakeNotNull — таблицы, у которых .not(колонка, 'is', null) отбирает строки (у остальных .not() по-прежнему
 // пропускается: от этого зависят другие стенды); нужно подвкладкам «Договорных расценок (Larix)».
 // window.__fakeTouch(таблица) — строки таблицы тест поменял прямо в __fakeDb после того, как страница её уже читала
@@ -338,7 +340,8 @@ async function run(q) {
         if (unique && rows.some((r) => unique.every((k) => String(r[k]) === String(input[k])))) {
           return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint (${unique.join(', ')})` } }
         }
-        const row = { id: uuid(), created_at: now, updated_at: now, ...input }
+        // Значения по умолчанию столбцов (DEFAULT базы): ключа в теле нет — подставляется, явный null (как row_version: null) остаётся null.
+        const row = { id: uuid(), created_at: now, updated_at: now, ...window.__fakeDefaults?.[q.table], ...input }
         const rejected = guard(() => trigger?.(row, null))
         if (rejected) return rejected
         rows.push(row)
