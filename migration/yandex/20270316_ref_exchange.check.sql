@@ -39,7 +39,7 @@ checks(n, ok, what) as (
                    to_regprocedure('public.ref_exchange_revert(uuid)')) and coalesce(p.proconfig::text, '') like '%statement_timeout%')
             and (select count(*) from pg_proc p where p.oid in (to_regprocedure('public.ref_exchange_apply(text, jsonb, jsonb)'),
                    to_regprocedure('public.ref_exchange_revert(uuid)')) and p.proconfig @> array['max_parallel_workers_per_gather=0']) = 2,
-         'три служебные функции: с отметкой пропуска и фиксированным search_path; предела времени у них нет (вызов шлюза — 30 с, функция его не продлевает)'
+         'три служебные функции: с отметкой пропуска и фиксированным search_path; запись и отмена — без параллельных планов и без предела времени в определении (его ставит pre_request: 120 с этим двум путям)'
   union all
   select 5, (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
              where n.nspname = 'osp_private' and p.proname like 'rx\_%' and not p.prosecdef

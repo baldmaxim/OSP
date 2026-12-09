@@ -27,7 +27,7 @@
 // Нужны Docker и psql. Люди, организации, объекты, номера и цены вымышлены.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -90,6 +90,13 @@ describe('Обмен справочников: файлы миграции, пр
     // Начало запроса шлюза (osp_private.pre_request) — прежнее тело без SET и отметки пропуска: правит только выбор предела времени.
     const pre = defs.find(([, fn]) => fn === 'osp_private.pre_request')
     assert.ok(pre, 'pre_request в миграции')
+    // Сверка тела перед заменой: прежнее — из load-single-owner.sql, новое — то, что ставит CREATE OR REPLACE ниже (без учёта пробелов).
+    const flatText = (s) => s.replace(/\s+/g, ' ').trim()
+    const loader = read(file('migration', 'target', 'sql', 'load-single-owner.sql'))
+    const loaderStart = loader.indexOf('CREATE FUNCTION osp_private.pre_request() RETURNS void LANGUAGE plpgsql AS $$') + 'CREATE FUNCTION osp_private.pre_request() RETURNS void LANGUAGE plpgsql AS $$'.length
+    assert.equal(flatText(/v_old constant text := \$o\$([\s\S]*?)\$o\$;/.exec(text)[1]), flatText(loader.slice(loaderStart, loader.indexOf('$$;', loaderStart))), 'v_old — тело из load-single-owner.sql')
+    assert.equal(flatText(/v_new constant text := \$n\$([\s\S]*?)\$n\$;/.exec(text)[1]),
+      flatText(/CREATE OR REPLACE FUNCTION osp_private\.pre_request\(\) RETURNS void LANGUAGE plpgsql AS \$\$([\s\S]*?)\$\$;/.exec(text)[1]), 'v_new — тело нового CREATE OR REPLACE')
     assert.doesNotMatch(pre[0].slice(0, pre[0].indexOf('$$')), /SECURITY DEFINER|SET /)
     for (const [body, fn] of defs.filter(([, f]) => f !== 'osp_private.pre_request')) {
       const definer = /\bSECURITY DEFINER\b/.test(body)
@@ -738,6 +745,7 @@ describe('Обмен справочников: миграция на слепк�
       const w = world()
       const res = revert(P.admin, r.import_id)
       assert.equal(res.ok, false)
+      assert.equal(res.total, 3)
       assert.deepEqual(res.conflicts.map((c) => c.row_id).sort(), [j[0].row_id, j[1].row_id, a].sort())
       for (const c of res.conflicts) assert.match(c.reason, /запись изменена после загрузки/)
       const byId = Object.fromEntries(res.conflicts.map((c) => [c.row_id, c.reason]))
@@ -1154,7 +1162,7 @@ describe('Обмен справочников: миграция на слепк�
       internal(`update public.counterparties set notes = null where id = ${lit(a)}; update public.counterparties set deleted_at = null where id = ${lit(b)};
         delete from public.kp_manual_rates where counterparty_id = ${lit(c)}; delete from public.counterparty_contacts where counterparty_id = ${lit(d)}`)
       const res2 = revert(P.admin, r.import_id)
-      assert.deepEqual(res2, { ok: false, conflicts: [{ row_id: e, reason: 'контрагент связан с организацией СУ-10: снимите связь во вкладке «Организации СУ-10» и повторите отмену' }] })
+      assert.deepEqual(res2, { ok: false, total: 1, conflicts: [{ row_id: e, reason: 'контрагент связан с организацией СУ-10: снимите связь во вкладке «Организации СУ-10» и повторите отмену' }] })
       assert.equal(count('public.counterparties', `id = ${lit(a)}`), 1, 'блок отменён целиком: прочие контрагенты на месте')
       assert.equal(importOf(r.import_id).status, 'applied')
       internal(`delete from osp_auth.org_links where counterparty_id = ${lit(e)}`)
@@ -1301,6 +1309,7 @@ describe('Обмен справочников: миграция на слепк�
       const res = revert(P.admin, r.import_id)
       assert.equal(res.ok, false)
       assert.equal(res.conflicts.length, 1001)
+      assert.equal(res.total, 1005, 'total — полное число записей с конфликтами, перечень обрезан')
       assert.ok(res.conflicts.slice(0, 1000).every((c) => c.reason === 'запись изменена после загрузки'))
       assert.match(res.conflicts[1000].reason, /^и ещё 5 записей с конфликтами/)
       assert.ok(/^[0-9a-f-]{36}$/.test(res.conflicts[1000].row_id))
@@ -1370,6 +1379,120 @@ describe('Обмен справочников: миграция на слепк�
       // Ключ уникален и на уровне таблицы.
       assert.equal(internal(`select count(*) from pg_indexes where indexname = 'ref_exchange_imports_operation_idx' and indexdef like '%UNIQUE%WHERE%operation_id IS NOT NULL%'`), '1')
       assert.throws(() => internal(`insert into public.ref_exchange_imports (kind, file_name, operation_id) values ('objects', 'x.xlsx', ${lit(op)})`), /duplicate key|unique/)
+    })
+  })
+
+  // ── Блокировки ──────────────────────────────────────────────────────────────────────────────────
+  // Запись и отмена идут до 120 с; пока транзакция открыта, строки, которые она меняет, не должны останавливать чужие вставки со ссылкой на
+  // них (проверка внешнего ключа берёт FOR KEY SHARE): запись и возврат изменённых — FOR NO KEY UPDATE, а не FOR UPDATE.
+  describe('блокировки: чужая вставка со ссылкой на изменяемую запись не ждёт', () => {
+    // Сеанс держит транзакцию открытой (пауза после вызова), пока идёт проверка в другом соединении.
+    const holding = (statement, seconds = 4) => new Promise((resolve) => {
+      const child = spawn('psql', [...psqlArgs(), '-f', '-'], { env: env() })
+      let err = ''
+      child.stderr.on('data', (d) => { err += d })
+      child.on('close', (code) => resolve({ code, err }))
+      child.stdin.end(`\\set VERBOSITY verbose\nSET client_min_messages = warning;\nBEGIN;\nSET LOCAL "request.jwt.claims" = '${JSON.stringify(claims(P.admin))}';\n`
+        + `${statement.trim().replace(/;?$/, ';')}\nselect pg_sleep(${seconds});\nCOMMIT;\n`)
+    })
+    const sleeping = async (seconds = 4) => {
+      for (let i = 0; i < 150; i++) {
+        if (sql(`select count(*) from pg_stat_activity where state = 'active' and query like 'select pg_sleep(${seconds})%'`) !== '0') return
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      throw new Error('сеанс не дошёл до паузы')
+    }
+    // Вставка расценки КП ссылается на контрагента и объект (внешние ключи) — проверка берёт FOR KEY SHARE; ждать больше 300 мс не будет.
+    const insertRate = (cp, ob) => run(`SET lock_timeout = '300ms';\ninsert into public.kp_manual_rates (item_type, item_name, price, counterparty_id, object_id, rate_date)
+      values ('work', 'Ссылка во время загрузки', 1, ${lit(cp)}, ${lit(ob)}, '2026-10-05')`)
+
+    it('контрагенты: загрузка с обновлением открыта — вставка со ссылкой на того же контрагента проходит; контроль: FOR UPDATE её останавливает', async () => {
+      const cp = seed.counterparty({ name: 'ООО Блокировки А' })
+      const ob = seed.object({ name: 'Тест: ЖК блокировки А' })
+      const rows = [upd('counterparties', cp, { name: 'ООО Блокировки А (новое)', status: 'limited' })]
+      const hold = holding(applySql('counterparties', rows))
+      await sleeping()
+      const r = insertRate(cp, ob)
+      assert.ok(r.ok, `вставка не должна ждать: ${r.err.split('\n').find((l) => /ERROR/.test(l)) || r.err}`)
+      const done = await hold
+      assert.equal(done.code, 0, done.err)
+      assert.equal(expectOf('counterparties', cp).name, 'ООО Блокировки А (новое)')
+      assert.equal(count('public.kp_manual_rates', `item_name = 'Ссылка во время загрузки' and counterparty_id = ${lit(cp)}`), 1)
+      // Контроль: тот же сценарий с FOR UPDATE (старое поведение) — вставка упирается в lock_timeout.
+      const hold2 = holding(`select 1 from public.counterparties where id = ${lit(cp)} for update`)
+      await sleeping()
+      const blocked = insertRate(cp, ob)
+      assert.equal(errOf(blocked).code, '55P03', 'FOR UPDATE останавливает проверку внешнего ключа')
+      assert.equal((await hold2).code, 0)
+    })
+
+    it('объекты: загрузка с обновлением открыта — вставка со ссылкой на тот же объект проходит', async () => {
+      const cp = seed.counterparty({ name: 'ООО Блокировки Б' })
+      const ob = seed.object({ name: 'Тест: ЖК блокировки Б' })
+      const hold = holding(applySql('objects', [upd('objects', ob, { name: 'Тест: ЖК блокировки Б (новое)', status: 'warranty_service', budget: 7 })]))
+      await sleeping()
+      const r = insertRate(cp, ob)
+      assert.ok(r.ok, `вставка не должна ждать: ${r.err.split('\n').find((l) => /ERROR/.test(l)) || r.err}`)
+      assert.equal((await hold).code, 0)
+      assert.equal(expectOf('objects', ob).name, 'Тест: ЖК блокировки Б (новое)')
+    })
+
+    it('отмена: изменённые записи возвращаются с FOR NO KEY UPDATE — вставка со ссылкой на них проходит; добавленные (будут удалены) блокируются FOR UPDATE', async () => {
+      const cp = seed.counterparty({ name: 'ООО Блокировки В' })
+      const ob = seed.object({ name: 'Тест: ЖК блокировки В' })
+      const cpAdd = apply(P.admin, 'counterparties', [ins(cpValues({ name: 'ООО Блокировки В добавленный', inn: null, kpp: null }))])
+      const upd1 = apply(P.admin, 'counterparties', [upd('counterparties', cp, { name: 'ООО Блокировки В (новое)' })])
+      const hold = holding(`select public.ref_exchange_revert(${lit(upd1.import_id)})`)
+      await sleeping()
+      const r = insertRate(cp, ob)
+      assert.ok(r.ok, `вставка не должна ждать: ${r.err.split('\n').find((l) => /ERROR/.test(l)) || r.err}`)
+      assert.equal((await hold).code, 0)
+      assert.equal(expectOf('counterparties', cp).name, 'ООО Блокировки В')
+      // Добавленный контрагент перед удалением блокируется целиком: ссылающаяся вставка ждёт и уходит в lock_timeout.
+      const addedId = journalOf(cpAdd.import_id)[0].row_id
+      const hold2 = holding(`select public.ref_exchange_revert(${lit(cpAdd.import_id)})`)
+      await sleeping()
+      assert.equal(errOf(insertRate(addedId, ob)).code, '55P03')
+      assert.equal((await hold2).code, 0)
+      assert.equal(count('public.counterparties', `id = ${lit(addedId)}`), 0)
+    })
+  })
+
+  // ── Замена pre_request ──────────────────────────────────────────────────────────────────────────
+  describe('замена pre_request: тело сверяется перед заменой', () => {
+    const migrationText = () => read(MIGRATION)
+    const hasBackup = () => sql(`select count(*) from osp_private.policy_backup_20270316 where table_name = 'osp_private.pre_request()'`)
+
+    it('тело изменено вручную — миграция отказывает, функция и копия не меняются', () => {
+      const changed = `CREATE OR REPLACE FUNCTION osp_private.pre_request() RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM set_config('statement_timeout', '5s', true); END $$;`
+      const r = run(`BEGIN;\n${changed}\n${migrationText()}\nROLLBACK;`)
+      const e = errOf(r)
+      assert.equal(e.code, 'P0001')
+      assert.match(e.message, /osp_private\.pre_request\(\): тело отличается от того, что ставит загрузка базы/)
+      // Такую замену миграция не затрагивает ни в одной транзакции: тело базы по-прежнему новое.
+      assert.equal(sql(`select pg_get_functiondef('osp_private.pre_request()'::regprocedure) like '%rx_timeout%'`), 't')
+    })
+
+    it('прежнее тело с другими пробелами и переводами строк принимается и копируется; новое тело (повтор) принимается, копию не трогает', () => {
+      const reformatted = preBefore.replace(/\n/g, '\n\n  ').replace(/ \(/g, '  (')
+      const out = must(`BEGIN;
+        DELETE FROM osp_private.policy_backup_20270316 WHERE table_name = 'osp_private.pre_request()';
+        ${reformatted};
+        ${migrationText()}
+        select 'копия: ' || count(*) || ' ' || bool_and(qual not like '%rx_timeout%' and qual like '%CASE v_role WHEN%')::text from osp_private.policy_backup_20270316 where table_name = 'osp_private.pre_request()';
+        select 'тело новое: ' || (pg_get_functiondef('osp_private.pre_request()'::regprocedure) like '%rx_timeout%')::text;
+        ROLLBACK;`)
+      assert.ok(out.includes('тело новое: true'))
+      // Копия сохранена с прежним телом (на момент копирования — оно прежнее, а не новое).
+      assert.ok(out.includes('копия: 1 true'), out.join('\n'))
+      // Повтор на новом теле без копии (копию кто-то удалил): миграция проходит, подставной копии не создаёт.
+      const again = must(`BEGIN;
+        DELETE FROM osp_private.policy_backup_20270316 WHERE table_name = 'osp_private.pre_request()';
+        ${migrationText()}
+        select 'копий: ' || count(*) from osp_private.policy_backup_20270316 where table_name = 'osp_private.pre_request()';
+        ROLLBACK;`)
+      assert.ok(again.includes('копий: 0'), again.join('\n'))
+      assert.equal(hasBackup(), '1', 'в базе копия на месте (транзакции отменены)')
     })
   })
 

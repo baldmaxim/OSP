@@ -482,6 +482,8 @@ $$;
 -- падает, а выбор параллельного плана от статистики зависит); запрос ссылок на добавленные записи (отмена, п. 5) идёт без
 -- вложенных циклов — по таблице-ссылке один просмотр и хеш-соединение вместо просмотра на каждую запись; остальные запросы к
 -- большим наборам — по индексу ключа в типе столбца (сравнение uuid с uuid, без приведения к тексту).
+-- Блокировки строк при записи: SELECT … FOR NO KEY UPDATE (а затем сам UPDATE) не конфликтует с FOR KEY SHARE проверок внешних ключей
+-- — пока идёт загрузка (до 120 с), другие пользователи могут добавлять строки со ссылкой на те же контрагентов и объекты.
 -- Предел времени. Через шлюз вызов идёт под ролью authenticated, и osp_private.pre_request() (load-single-owner.sql) отдельной
 -- командой до вызова ставит statement_timeout. Таймер вызова взводится в начале команды и по нему уже не меняется: SET
 -- statement_timeout в определении функции его не продлевает (проверено), поэтому его у функций нет, а предел для записи и отмены
@@ -644,7 +646,7 @@ BEGIN
       IF v_id IS NULL THEN
         PERFORM osp_private.rx_fail(v_n, 'запись с таким кодом не найдена');
       END IF;
-      EXECUTE format('SELECT to_jsonb(t) FROM %s t WHERE t.%I = $1::%s FOR UPDATE', v_tbl, v_keycol, v_keytype) INTO v_cur USING v_id;
+      EXECUTE format('SELECT to_jsonb(t) FROM %s t WHERE t.%I = $1::%s FOR NO KEY UPDATE', v_tbl, v_keycol, v_keytype) INTO v_cur USING v_id;
       IF v_cur IS NULL THEN PERFORM osp_private.rx_fail(v_n, 'запись с таким кодом не найдена'); END IF;
       IF p_kind = 'counterparties' AND (v_cur ->> 'deleted_at') IS NOT NULL THEN
         PERFORM osp_private.rx_fail(v_n, 'контрагент удалён (находится в «Удалённых»)');
@@ -728,8 +730,8 @@ DECLARE
   v_keytype text;
   v_actor_name text;
   v_actor_role text;
-  v_ids text[];
   v_ins_ids text[];
+  v_upd_ids text[];
   v_parts text[] := ARRAY[]::text[];
   v_hits jsonb := '{}'::jsonb;
   v_fk record;
@@ -779,12 +781,21 @@ BEGIN
   v_actor_name := coalesce(v_actor_name, nullif(auth.email(), ''), 'Администратор');
   v_actor_role := coalesce(v_actor_role, 'admin');
 
-  SELECT coalesce(array_agg(j.row_id), ARRAY[]::text[]), coalesce(array_agg(j.row_id) FILTER (WHERE j.action = 'insert'), ARRAY[]::text[])
-    INTO v_ids, v_ins_ids FROM osp_private.ref_exchange_rows j WHERE j.import_id = p_import;
+  SELECT coalesce(array_agg(j.row_id) FILTER (WHERE j.action = 'insert'), ARRAY[]::text[]),
+         coalesce(array_agg(j.row_id) FILTER (WHERE j.action = 'update'), ARRAY[]::text[])
+    INTO v_ins_ids, v_upd_ids FROM osp_private.ref_exchange_rows j WHERE j.import_id = p_import;
 
-  -- Строки блокируются до проверки (в порядке кода): после проверки их уже никто не изменит до конца отмены.
-  EXECUTE format('SELECT count(*) FROM (SELECT 1 FROM %s t WHERE t.%I = ANY ($1::%s[]) ORDER BY t.%I FOR UPDATE) x', v_tbl, v_keycol, v_keytype, v_keycol)
-    USING v_ids;
+  -- Строки блокируются до проверки (в порядке кода): после проверки их уже никто не изменит до конца отмены. Добавленные, которые
+  -- будут удалены, — FOR UPDATE; изменённые — FOR NO KEY UPDATE: он не конфликтует с FOR KEY SHARE проверок внешних ключей, и пока
+  -- отмена идёт (до 120 с), другие пользователи могут добавлять строки со ссылкой на эти записи.
+  IF cardinality(v_upd_ids) > 0 THEN
+    EXECUTE format('SELECT count(*) FROM (SELECT 1 FROM %s t WHERE t.%I = ANY ($1::%s[]) ORDER BY t.%I FOR NO KEY UPDATE) x', v_tbl, v_keycol, v_keytype, v_keycol)
+      USING v_upd_ids;
+  END IF;
+  IF cardinality(v_ins_ids) > 0 THEN
+    EXECUTE format('SELECT count(*) FROM (SELECT 1 FROM %s t WHERE t.%I = ANY ($1::%s[]) ORDER BY t.%I FOR UPDATE) x', v_tbl, v_keycol, v_keytype, v_keycol)
+      USING v_ins_ids;
+  END IF;
 
   -- Ссылки на добавленные записи. По внешним ключам из каталога базы: любое ON DELETE (почти все — CASCADE и SET NULL, и удаление
   -- молча снесло бы расценки, победителей, КП, графики), многостолбцовые тоже; запросом на ключ, = ANY(коды). Своя история
@@ -890,7 +901,7 @@ BEGIN
     IF v_first_omitted IS NOT NULL THEN
       v_conf := v_conf || jsonb_build_object('row_id', v_first_omitted, 'reason', format('и ещё %s записей с конфликтами (список обрезан)', v_nconf - 1000));
     END IF;
-    RETURN jsonb_build_object('ok', false, 'conflicts', v_conf);
+    RETURN jsonb_build_object('ok', false, 'conflicts', v_conf, 'total', v_nconf);
   END IF;
 
   -- Изменения. Ограничения, невидимые проверке (в том числе связь организации СУ-10 с контрагентом), откатывают блок целиком:
@@ -927,7 +938,7 @@ BEGIN
     END LOOP;
   EXCEPTION WHEN foreign_key_violation OR unique_violation THEN
     GET STACKED DIAGNOSTICS v_cname = CONSTRAINT_NAME, v_detail = PG_EXCEPTION_DETAIL;
-    RETURN jsonb_build_object('ok', false, 'conflicts', jsonb_build_array(jsonb_build_object('row_id', v_cur_id, 'reason',
+    RETURN jsonb_build_object('ok', false, 'total', 1, 'conflicts', jsonb_build_array(jsonb_build_object('row_id', v_cur_id, 'reason',
       CASE WHEN v_cname = 'org_links_counterparty_fkey'
            THEN 'контрагент связан с организацией СУ-10: снимите связь во вкладке «Организации СУ-10» и повторите отмену'
            WHEN SQLSTATE = '23503' THEN 'на запись есть ссылка (ограничение ' || coalesce(v_cname, 'базы') || ')'
@@ -1044,14 +1055,51 @@ SELECT CASE p_role
 $$;
 
 DO $ref_pre$
+DECLARE
+  v_src text;
+  -- Тело, которым загрузка (load-single-owner.sql) ставит pre_request, и тело этой миграции; сравнение — без учёта пробелов.
+  v_old constant text := $o$
+DECLARE
+  v_role text := coalesce(auth.role(), '');
+BEGIN
+  PERFORM set_config('TimeZone', 'UTC', true), set_config('application_name', 'osp-postgrest', true);
+  IF v_role NOT IN ('anon', 'authenticated', 'service_role') THEN
+    RAISE EXCEPTION 'запрос не от шлюза: в токене нет роли пользователя' USING ERRCODE = '42501';
+  END IF;
+  IF v_role = 'authenticated' AND auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'запрос не от шлюза: у вошедшего нет идентификатора' USING ERRCODE = '42501';
+  END IF;
+  PERFORM set_config('statement_timeout', CASE v_role WHEN 'anon' THEN '3s' WHEN 'authenticated' THEN '30s' ELSE '120s' END, true);
+END $o$;
+  v_new constant text := $n$
+DECLARE
+  v_role text := coalesce(auth.role(), '');
+BEGIN
+  PERFORM set_config('TimeZone', 'UTC', true), set_config('application_name', 'osp-postgrest', true);
+  IF v_role NOT IN ('anon', 'authenticated', 'service_role') THEN
+    RAISE EXCEPTION 'запрос не от шлюза: в токене нет роли пользователя' USING ERRCODE = '42501';
+  END IF;
+  IF v_role = 'authenticated' AND auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'запрос не от шлюза: у вошедшего нет идентификатора' USING ERRCODE = '42501';
+  END IF;
+  PERFORM set_config('statement_timeout', osp_private.rx_timeout(v_role, current_setting('request.path', true)), true);
+END $n$;
+  v_norm text;
 BEGIN
   IF to_regprocedure('osp_private.pre_request()') IS NULL THEN
     RAISE EXCEPTION 'osp_private.pre_request() нет: база загружена не инструментами переноса (load-single-owner.sql)';
   END IF;
-  -- Копия только при первом применении: повтор прежнее тело не перезаписывает.
-  INSERT INTO osp_private.policy_backup_20270316 (table_name, policy_name, qual)
-  SELECT 'osp_private.pre_request()', 'function', pg_get_functiondef(to_regprocedure('osp_private.pre_request()'))
-  ON CONFLICT (table_name, policy_name) DO NOTHING;
+  SELECT p.prosrc INTO v_src FROM pg_proc p WHERE p.oid = to_regprocedure('osp_private.pre_request()');
+  v_norm := btrim(regexp_replace(v_src, '\s+', ' ', 'g'));
+  IF v_norm NOT IN (btrim(regexp_replace(v_old, '\s+', ' ', 'g')), btrim(regexp_replace(v_new, '\s+', ' ', 'g'))) THEN
+    RAISE EXCEPTION 'osp_private.pre_request(): тело отличается от того, что ставит загрузка базы (load-single-owner.sql) и эта миграция — функция не заменена; сверьте тело и повторите';
+  END IF;
+  -- Копия — только прежнего тела и только при первом применении: на повторе (тело уже новое) она остаётся прежней.
+  IF v_norm = btrim(regexp_replace(v_old, '\s+', ' ', 'g')) THEN
+    INSERT INTO osp_private.policy_backup_20270316 (table_name, policy_name, qual)
+    SELECT 'osp_private.pre_request()', 'function', pg_get_functiondef(to_regprocedure('osp_private.pre_request()'))
+    ON CONFLICT (table_name, policy_name) DO NOTHING;
+  END IF;
 END
 $ref_pre$;
 
