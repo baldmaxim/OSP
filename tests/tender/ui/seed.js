@@ -2012,7 +2012,9 @@ if (params.get('sharedLetter') === '1') {
 // пакет и файлы раздела, тендер на материалы, один отказ среди участников, три записи истории; tender-5 (№ 196) «Завершен» с
 // победителем и сводной КП. Без параметра данные реестра остаются прежними (на них стоят остальные тесты).
 //   screenCreated=0 — у tender-1 нет даты создания; screenNoMap=1 — у объекта нет ссылки на карту; screenNoAddr=1 — нет адреса;
-//   screenFinal=1 — у tender-1 (не «Завершен») есть итоговая карточка документов с файлом;
+//   screenFinal=1 — у tender-1 есть итоговая карточка документов с файлом; screenFinal=2 — с двумя файлами;
+//   screenDone=1 — tender-1 «Завершен» (у него есть ВОР: в строке «Сравнение КП» видны и «Итоговый документ», и «+ Загрузить КП»);
+//   screenSummary=<значение> — у tender-1 уже есть «ссылка на сводную КП» (прежнее значение реестра: путь, текст);
 //   screenNoSection=1 — столбца tender_docs.section нет (миграция не применена).
 if (params.get('screen') === '1') {
   const fdb = window.__fakeDb
@@ -2077,13 +2079,21 @@ if (params.get('screen') === '1') {
     }),
     card('td-final-5', 'tender-5', 'Итоговый документ (решение о выборе подрядчика)', { is_final: true, created_at: '2026-09-10T09:00:00Z' }),
   ]
-  if (params.get('screenFinal') === '1') {
+  if (params.get('screenFinal') === '1' || params.get('screenFinal') === '2') {
     fdb.tender_docs.push(card('td-final-1', 'tender-1', 'Итоговый документ (решение о выборе подрядчика)', { is_final: true, created_at: '2026-09-05T09:00:00Z' }))
     fdb.s3_documents.push({
       id: 'doc-final-1', owner_type: 'tender', owner_id: 'td-final-1', doc_category: null, file_name: 'Протокол выбора подрядчика.pdf',
       s3_key: 'tenders/td-final-1/protokol.pdf', created_at: '2026-09-05T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 244000, mime_type: null,
     })
+    if (params.get('screenFinal') === '2') {
+      fdb.s3_documents.push({
+        id: 'doc-final-2', owner_type: 'tender', owner_id: 'td-final-1', doc_category: null, file_name: 'Протокол № 2.pdf',
+        s3_key: 'tenders/td-final-1/protokol-2.pdf', created_at: '2026-09-06T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 1200, mime_type: null,
+      })
+    }
   }
+  if (params.get('screenDone') === '1') t1.status = 'Завершен'
+  if (params.get('screenSummary')) t1.summary_proposal_link = params.get('screenSummary')
   // screenNoSection=1 — миграция раздела документов не применена: столбца tender_docs.section нет (выборка с ним отвечает 42703),
   // у карточек раздела нет — все они «Прочие».
   if (params.get('screenNoSection') === '1') {

@@ -288,6 +288,26 @@ export function safeHttpUrl(value) {
   return /^https?:\/\/\S+$/i.test(s) ? s : ''
 }
 
+// Ссылка на сводную КП из поля окошка (2.3): пустое поле стирает ссылку (value: null); адрес без схемы получает https://
+// (как в «Документах тендера»); принимается только http(s) без пробелов и обратных косых — то, что сохранено, экран потом
+// показывает ссылкой (safeHttpUrl). Прежние значения реестра (путь `\\сервер\папка`, текст) здесь не проверяются: их показывают
+// текстом, а при правке из окошка требуется корректная ссылка или пустое поле.
+export function parseSummaryLinkInput(raw) {
+  const text = String(raw ?? '').trim()
+  if (!text) return { value: null }
+  const hasScheme = /^https?:\/\//i.test(text)
+  const value = hasScheme ? text : `https://${text}`
+  // Чужая схема (ftp://, file://) и адрес с учётной записью (mailto:a@b.c после «https://») — не ссылка на документ.
+  let valid = !/[\s\\]/.test(value) && (hasScheme || !/^[a-z][a-z0-9+.-]*:\/\//i.test(text))
+  if (valid) {
+    try {
+      const u = new URL(value)
+      valid = (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password
+    } catch { valid = false }
+  }
+  return valid ? { value } : { value: null, error: 'Укажите корректную ссылку, например https://disk.example.com/kp' }
+}
+
 // ── Путь ──────────────────────────────────────────────────────────────────────────────────────────────
 
 // «Тендеры / Основное строительство / № 200»; у тендера на материалы — «Тендеры на материалы»; без номера — «Тендер».

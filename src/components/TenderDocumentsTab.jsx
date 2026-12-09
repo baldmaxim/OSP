@@ -7,18 +7,19 @@ import { loadTenderDocs, deleteTenderDoc, isMissingSectionColumn } from '../serv
 import { DOC_SECTIONS } from '../utils/tenderScreenModel'
 import { CONCEPT_SIGNED_CATEGORY, CONCEPT_TEMPLATE_CATEGORY, isConceptCard, isConceptTitle } from '../utils/tenderConceptAgreement'
 import AutoGrowTextarea from './AutoGrowTextarea'
+import PaperclipIcon from './icons/PaperclipIcon'
 import '../pages/GeneralDocumentsPage.css'
 import './TenderDocumentsTab.css'
 
 // task: документы внутри тендера. Таблица как в «Общая информация → Документы»:
 // № · Наименование документа · Документы и ссылки · Дата загрузки (+ кто загрузил).
 // Итоговый документ (is_final) закреплён сверху и визуально выделен — он же управляется
-// из блока победителя тендера, обе точки работают с одной записью.
+// из окошка «Итоговый документ» (TenderFinalDocBlock), обе точки работают с одной записью.
 //
 // Экран тендера (08.12.2026): карточки делятся на разделы (tender_docs.section, миграция 20270314) — подвкладки «Тендерного пакета»
 // «ТЗ», «График», «БСМ» и «Прочие документы тендера» во вкладке «Сводные КП».
 //   section — 'tz' | 'schedule' | 'bsm': карточки раздела; null: «Прочие» (section IS NULL); не задан: все карточки;
-//   includeFinal — показывать итоговую карточку (до «Завершен»; после него итоговый документ — отдельным блоком);
+//   includeFinal — показывать итоговую карточку (до «Завершен»; после него итоговый документ — кнопкой в строке «Сравнение КП»);
 //   addLabel — подпись кнопки добавления («Добавить ТЗ»); новая карточка создаётся в разделе подвкладки, в форме раздел меняется
 //   (у итоговой карточки поля нет: база не даёт — CHECK (NOT is_final OR section IS NULL));
 //   sectionsSupported — false: страница уже знает, что столбца раздела нет (миграция не применена): разделы показывают подсказку
@@ -338,7 +339,7 @@ export default function TenderDocumentsTab({
       : m.s3.doc_category === CONCEPT_TEMPLATE_CATEGORY ? 'шаблон' : null
     return (
       <button key={m.id} className="gd-material gd-material-file" onClick={() => handleDownload(m.s3)} title={`Скачать ${m.s3.file_name}`}>
-        <span className="gd-mat-icon" aria-hidden>📎</span>
+        <span className="gd-mat-icon" aria-hidden><PaperclipIcon size={14} /></span>
         <span className="gd-mat-text">{m.s3.file_name}</span>
         {conceptMark && <span className="tdoc-concept-mark">{conceptMark}</span>}
         {m.s3.size_bytes != null && <span className="gd-mat-size">{formatSize(m.s3.size_bytes)}</span>}
@@ -505,7 +506,7 @@ export default function TenderDocumentsTab({
                 <section className="gd-section">
                   <h4 className="gd-section-title">Файлы</h4>
                   <div className={`gd-dropzone ${dragActive ? 'is-drag' : ''}`} onClick={openFileDialog} onDragOver={onDropOver} onDragLeave={onDropLeave} onDrop={onDrop}>
-                    <span className="gd-dropzone-icon" aria-hidden>📎</span>
+                    <span className="gd-dropzone-icon" aria-hidden><PaperclipIcon size={20} /></span>
                     <div className="gd-dropzone-main">Перетащите файлы сюда</div>
                     <div className="gd-dropzone-sub">или выберите их на компьютере</div>
                     <button type="button" className="gd-dropzone-btn" onClick={(e) => { e.stopPropagation(); openFileDialog() }}>Выбрать файлы</button>

@@ -350,13 +350,18 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       now = await where()
       assert.deepEqual(now.params, { foo: '1', tab: 'anl', sub: 'mats' })
       assert.equal(now.idx, start.idx)
-      // Подвкладка вкладки помнится: на «Участники» и обратно.
+      // Подвкладка вкладки помнится: на «Участники» и обратно. Переключение вкладки — переход роутера: после щелчка ждём
+      // результат, а не читаем сразу.
+      const waitSub = (sub) => page.waitForFunction((s) => document.querySelector('.tsc-seg .btn-view-toggle.active')?.getAttribute('data-sub') === s, sub)
       await card(page, 'Участники').click()
+      await page.locator('.tsc-seg').waitFor({ state: 'detached' })
       assert.equal(await page.locator('.tsc-seg').count(), 0)
       await card(page, 'Анализ расценок').click()
+      await waitSub('mats')
       assert.equal(await page.locator('.tsc-seg .btn-view-toggle.active').getAttribute('data-sub'), 'mats', 'возврат — на ту же подвкладку')
       assert.deepEqual((await where()).params, { foo: '1', tab: 'anl', sub: 'mats' })
       await card(page, 'Тендерный пакет').click()
+      await waitSub('vor')
       assert.equal(await page.locator('.tsc-seg .btn-view-toggle.active').getAttribute('data-sub'), 'vor')
       await page.getByRole('tab', { name: /^РД/ }).click()
       await page.locator('.tvr-panel, .tvr-section').first().waitFor({ timeout: 60000 })
@@ -415,6 +420,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.deepEqual(mats, { role: 'tabpanel', label: 'tsc-sub-anl-mats', hidden: false })
       // Вкладки без подвкладок: одна панель — сама вкладка-карточка.
       await card(page, 'Участники').click()
+      await page.locator('#tsc-panel-part').waitFor() // переключение вкладки — переход роутера: ждём его, а не читаем сразу
       assert.equal(await page.locator('.tsc-panel [role="tabpanel"]:not([hidden])').count(), 0, 'вложенной панели нет')
       assert.equal(await page.locator('#tsc-panel-part[role="tabpanel"]').count(), 1)
       assert.deepEqual(errors, [])
@@ -1185,7 +1191,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('«Сводные КП»: прочие документы тендера свёрнуты со счётчиком, ниже — сравнение КП; ссылка на сводную КП — только чтение', async () => {
+  it('«Сводные КП»: прочие документы тендера свёрнуты со счётчиком, ниже — сравнение КП; в его строке «Сводная КП», итогового документа до «Завершен» нет', async () => {
     const { page, errors, close } = await open('', '/tenders/tender-1?tab=kp')
     try {
       const other = page.locator('details.tsc-other')
@@ -1194,16 +1200,30 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       await other.locator('summary').click()
       await other.locator('.tender-docs-tab tbody tr', { hasText: 'Сводка по тендеру' }).waitFor()
       await page.locator('.proposals-toolbar').waitFor({ timeout: 60000 })
-      assert.equal(await page.locator('.tsc-sumlink').count(), 0, 'ссылки нет — строки нет')
-      assert.equal(await page.locator('.tender-final-doc').count(), 0, 'итоговый документ — только при «Завершен»')
+      const toolbar = page.locator('.proposals-toolbar')
+      assert.equal(text(await toolbar.locator('.proposals-title').innerText()), 'Сравнение КП')
+      assert.equal(text(await toolbar.getByRole('button', { name: /^Сводная КП/ }).innerText()), 'Сводная КП нет ссылки')
+      assert.equal(await toolbar.getByRole('button', { name: /^Итоговый документ/ }).count(), 0, 'итоговый документ — только при «Завершен»')
+      assert.equal(await page.locator('.tender-final-doc').count(), 0)
+      assert.equal(await page.locator('.tsc-sumlink').count(), 0, 'строки «Сводная КП» под блоком нет — кнопка в строке сравнения')
+      assert.equal(text(await toolbar.locator('.btn-primary').innerText()), '+ Загрузить КП')
+      // Порядок слева направо: заголовок, «Сводная КП», «+ Загрузить КП».
+      const xs = await toolbar.evaluate((el) => ['.proposals-title', '.tsc-kpd-btn', '.btn-primary'].map((q) => el.querySelector(q).getBoundingClientRect().left))
+      assert.ok(xs[0] < xs[1] && xs[1] < xs[2], `порядок кнопок: ${xs}`)
       assert.deepEqual(errors, [])
     } finally {
       await close()
     }
     const done = await open('', '/tenders/tender-5?tab=kp')
     try {
-      await done.page.locator('.tender-final-doc').waitFor({ timeout: 60000 })
-      assert.equal(await done.page.locator('.tsc-sumlink a').getAttribute('href'), 'https://example.invalid/summary-196')
+      const toolbar = done.page.locator('.proposals-toolbar')
+      await toolbar.waitFor({ timeout: 60000 })
+      const link = toolbar.getByRole('link', { name: 'Сводная КП' })
+      assert.equal(await link.getAttribute('href'), 'https://example.invalid/summary-196')
+      assert.equal(await link.getAttribute('target'), '_blank')
+      assert.match(await link.getAttribute('rel'), /noopener/)
+      assert.match(await link.getAttribute('rel'), /noreferrer/)
+      assert.equal(await toolbar.getByRole('button', { name: /^Итоговый документ/ }).count(), 1, 'при «Завершен» кнопка есть')
       assert.deepEqual(done.errors, [])
     } finally {
       await done.close()
@@ -1235,7 +1255,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('итоговая карточка: до «Завершен» — строкой в «Прочих» с отметкой; после — только блоком «Итоговый документ», в «Прочих» её нет', async () => {
+  it('итоговая карточка: до «Завершен» — строкой в «Прочих» с отметкой; после — только в окошке «Итоговый документ», в «Прочих» её нет', async () => {
     const before = await open('screenFinal=1', '/tenders/tender-1?tab=kp')
     try {
       const other = before.page.locator('details.tsc-other')
@@ -1247,22 +1267,598 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.equal(text(await rows.first().locator('.tdoc-final-badge').innerText()), 'Итоговый документ')
       assert.match(text(await rows.first().innerText()), /Протокол выбора подрядчика\.pdf/)
       assert.equal(await before.page.locator('.tender-final-doc').count(), 0, 'отдельного блока до «Завершен» нет')
+      assert.equal(await before.page.getByRole('button', { name: /^Итоговый документ/ }).count(), 0, 'и кнопки нет')
       assert.deepEqual(before.errors, [])
     } finally {
       await before.close()
     }
-    const done = await open('', '/tenders/tender-5?tab=kp')
+    // Тот же тендер со статусом «Завершен» и итоговой карточкой с файлом: в «Прочих» её нет, число — без неё, файл — в окошке.
+    const done = await open('screenFinal=1&screenDone=1', '/tenders/tender-1?tab=kp')
     try {
-      await done.page.locator('.tender-final-doc').waitFor({ timeout: 60000 })
       const other = done.page.locator('details.tsc-other')
-      assert.equal(text(await other.locator('summary').innerText()), 'Прочие документы тендера 0', 'после «Завершен» итоговая в «Прочих» не считается')
+      const button = done.page.locator('.proposals-toolbar').getByRole('button', { name: /^Итоговый документ/ })
+      await button.waitFor({ timeout: 60000 })
+      assert.equal(text(await other.locator('summary').innerText()), 'Прочие документы тендера 1', 'после «Завершен» итоговая в «Прочих» не считается')
+      await other.locator('summary').click()
+      await other.locator('.tender-docs-tab tbody tr', { hasText: 'Сводка по тендеру' }).waitFor()
+      assert.equal(await other.locator('.tdoc-final-row').count(), 0)
+      assert.equal(await other.locator('.tender-docs-tab tbody tr').count(), 1, 'в «Прочих» только «Сводка по тендеру»')
+      await button.click()
+      const pop = done.page.getByRole('group', { name: 'Итоговый документ' })
+      await pop.getByText('Протокол выбора подрядчика.pdf').waitFor()
+      assert.deepEqual(done.errors, [])
+    } finally {
+      await done.close()
+    }
+    const bare = await open('', '/tenders/tender-5?tab=kp')
+    try {
+      const other = bare.page.locator('details.tsc-other')
+      await bare.page.locator('.proposals-toolbar').waitFor({ timeout: 60000 })
+      assert.equal(text(await other.locator('summary').innerText()), 'Прочие документы тендера 0', 'у завершённого итоговая карточка (без файлов) в «Прочих» не считается')
       await other.locator('summary').click()
       await other.locator('.tender-docs-tab .tsc-empty').waitFor()
       assert.equal(await other.locator('.tdoc-final-row').count(), 0)
       assert.equal(text(await other.locator('.tsc-empty').innerText()), 'Документов нет')
+      assert.deepEqual(bare.errors, [])
+    } finally {
+      await bare.close()
+    }
+  })
+
+  // ── 2.3 «Сравнение КП»: «Сводная КП» и «Итоговый документ» кнопками в строке инструментов (этап (д)) ───────────────────────────
+  const kpToolbar = (page) => page.locator('.proposals-toolbar')
+  const summaryBtn = (page) => kpToolbar(page).getByRole('button', { name: /^Сводная КП/ })
+  const finalBtn = (page) => kpToolbar(page).getByRole('button', { name: /^Итоговый документ/ })
+  const summaryPop = (page) => page.getByRole('group', { name: 'Ссылка на сводную КП' })
+  const finalPop = (page) => page.getByRole('group', { name: 'Итоговый документ' })
+  const tenderRow = (page, id = 'tender-1') => page.evaluate((i) => window.__fakeDb.tenders.find((t) => t.id === i), id)
+  const writes = async (page, table, op) => (await requests(page, table)).filter((r) => r.op === op)
+  const activeLabel = (page) => page.evaluate(() => (document.activeElement?.getAttribute('aria-label') || document.activeElement?.innerText || '').replace(/\s+/g, ' ').trim())
+  // Число на кнопке «Итоговый документ»: n = 0 — без числа.
+  const waitFinalCount = (page, n) => page.waitForFunction((k) => {
+    const b = document.querySelector('[aria-controls="tsc-pop-final"]')
+    return !!b && b.innerText.replace(/\s+/g, ' ').trim() === (k ? `Итоговый документ ${k}` : 'Итоговый документ')
+  }, n)
+
+  it('«Сводная КП»: нет ссылки → окошко → сохранение: запись tenders.summary_proposal_link, запись в историю, сводка «сводная есть», ссылка ↗ и ✎, история перечитывается', async () => {
+    const { page, errors, dialogs, close } = await open('', '/tenders/tender-1?tab=kp')
+    try {
+      await kpToolbar(page).waitFor({ timeout: 60000 })
+      assert.match(await card(page, 'Сводные КП').innerText(), /сводной нет/)
+      // Окно истории уже открывали: после записи оно перечитывается.
+      await page.getByRole('button', { name: 'История' }).click()
+      await page.getByRole('dialog').locator('.tender-history-timeline').waitFor()
+      await page.getByRole('dialog').getByRole('button', { name: 'Закрыть' }).click()
+      assert.equal((await selects(page, 'tender_audit_log')).length, 1)
+
+      const btn = summaryBtn(page)
+      assert.equal(await btn.getAttribute('aria-expanded'), 'false')
+      assert.equal(await summaryPop(page).count(), 0, 'окошко закрыто')
+      await btn.click()
+      const pop = summaryPop(page)
+      await pop.waitFor()
+      assert.equal(await btn.getAttribute('aria-expanded'), 'true')
+      assert.equal(await btn.getAttribute('aria-controls'), await pop.getAttribute('id'))
+      const input = pop.getByRole('textbox', { name: 'Ссылка на сводную КП' })
+      assert.equal(await input.inputValue(), '')
+      assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'INPUT', 'фокус — в поле')
+      // Адрес без схемы получает https://.
+      await input.fill('disk.example.com/kp-200')
+      await pop.getByRole('button', { name: 'Сохранить' }).click()
+      await pop.waitFor({ state: 'detached' })
+      assert.equal((await tenderRow(page)).summary_proposal_link, 'https://disk.example.com/kp-200')
+      const log = (await fakeRows(page, 'tender_audit_log')).filter((r) => r.tender_id === 'tender-1' && r.field_name === 'summary_proposal_link')
+      assert.equal(log.length, 1, 'одна запись истории')
+      assert.deepEqual(
+        { type: log[0].event_type, old: log[0].old_value, next: log[0].new_value, desc: log[0].description },
+        { type: 'field_updated', old: null, next: 'https://disk.example.com/kp-200', desc: 'Изменено: Ссылка на сводную КП' },
+      )
+      assert.equal(log[0].changed_by_name, 'Тест', 'кто изменил — как у остальных записей истории')
+      assert.ok('changed_by_role' in log[0])
+      // Сводка карточки — без перезагрузки страницы.
+      assert.match(await card(page, 'Сводные КП').innerText(), /сводная есть/)
+      const link = kpToolbar(page).getByRole('link', { name: 'Сводная КП' })
+      assert.equal(await link.getAttribute('href'), 'https://disk.example.com/kp-200')
+      assert.equal(await link.getAttribute('target'), '_blank')
+      assert.match(await link.getAttribute('rel'), /noopener/)
+      const edit = kpToolbar(page).getByRole('button', { name: 'Изменить ссылку на сводную КП' })
+      await edit.waitFor()
+      assert.equal(await activeLabel(page), 'Изменить ссылку на сводную КП', 'фокус — на ✎, появившемся вместо кнопки')
+      // История перечитана (окно открывали) и показывает событие.
+      await page.waitForFunction(() => window.__supabaseStats.requests.filter((r) => r.table === 'tender_audit_log' && r.op === 'select').length === 2)
+      await page.getByRole('button', { name: 'История' }).click()
+      await page.getByRole('dialog').getByText('Ссылка на сводную КП').first().waitFor()
+      assert.deepEqual(dialogs, [])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Сводная КП»: ✎ открывает окошко с текущим значением; новое значение пишется со старым в истории; пустое поле стирает ссылку; без изменений ничего не пишется', async () => {
+    const { page, errors, close } = await open('', '/tenders/tender-5?tab=kp')
+    try {
+      await kpToolbar(page).waitFor({ timeout: 60000 })
+      const edit = kpToolbar(page).getByRole('button', { name: 'Изменить ссылку на сводную КП' })
+      await edit.click()
+      const pop = summaryPop(page)
+      const input = pop.getByRole('textbox')
+      assert.equal(await input.inputValue(), 'https://example.invalid/summary-196')
+      // Без изменений — окошко закрывается, в базу не пишем.
+      await pop.getByRole('button', { name: 'Сохранить' }).click()
+      await pop.waitFor({ state: 'detached' })
+      assert.equal((await writes(page, 'tenders', 'update')).length, 0)
+      assert.equal(await activeLabel(page), 'Изменить ссылку на сводную КП')
+      // Новое значение.
+      await edit.click()
+      await input.fill('  https://example.invalid/summary-196-v2  ')
+      await pop.getByRole('button', { name: 'Сохранить' }).click()
+      await pop.waitFor({ state: 'detached' })
+      assert.equal((await tenderRow(page, 'tender-5')).summary_proposal_link, 'https://example.invalid/summary-196-v2')
+      let log = (await fakeRows(page, 'tender_audit_log')).filter((r) => r.field_name === 'summary_proposal_link')
+      assert.equal(log.length, 1)
+      assert.equal(log[0].old_value, 'https://example.invalid/summary-196')
+      assert.equal(log[0].new_value, 'https://example.invalid/summary-196-v2')
+      assert.equal(log[0].tender_id, 'tender-5')
+      assert.equal(await kpToolbar(page).getByRole('link', { name: 'Сводная КП' }).getAttribute('href'), 'https://example.invalid/summary-196-v2')
+      // «Отмена» закрывает без записи.
+      await edit.click()
+      await input.fill('https://example.invalid/cancel')
+      await pop.getByRole('button', { name: 'Отмена' }).click()
+      await pop.waitFor({ state: 'detached' })
+      assert.equal((await writes(page, 'tenders', 'update')).length, 1)
+      // Пустое поле стирает ссылку: кнопка «нет ссылки», сводка «сводной нет», в истории новое значение пусто.
+      await edit.click()
+      assert.equal(await input.inputValue(), 'https://example.invalid/summary-196-v2', 'отмена не оставила набранное')
+      await input.fill('   ')
+      await pop.getByRole('button', { name: 'Сохранить' }).click()
+      await pop.waitFor({ state: 'detached' })
+      assert.equal((await tenderRow(page, 'tender-5')).summary_proposal_link, null)
+      log = (await fakeRows(page, 'tender_audit_log')).filter((r) => r.field_name === 'summary_proposal_link')
+      assert.equal(log.length, 2)
+      assert.equal(log[1].old_value, 'https://example.invalid/summary-196-v2')
+      assert.equal(log[1].new_value, null)
+      assert.equal(text(await summaryBtn(page).innerText()), 'Сводная КП нет ссылки')
+      assert.equal(await kpToolbar(page).getByRole('button', { name: 'Изменить ссылку на сводную КП' }).count(), 0)
+      assert.match(await card(page, 'Сводные КП').innerText(), /сводной нет/)
+      assert.equal(await activeLabel(page), 'Сводная КП нет ссылки', 'фокус — на кнопке «Сводная КП»')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Сводная КП»: неверный адрес — ошибка в окошке, запись не уходит; ноль строк в ответе, отказ сервера и истёкшая сессия — сообщение, окошко остаётся открытым; повтор проходит', async () => {
+    const { page, errors, close } = await open('', '/tenders/tender-1?tab=kp')
+    try {
+      await kpToolbar(page).waitFor({ timeout: 60000 })
+      await summaryBtn(page).click()
+      const pop = summaryPop(page)
+      const input = pop.getByRole('textbox')
+      const save = pop.getByRole('button', { name: 'Сохранить' })
+      for (const bad of ['не ссылка', 'javascript:alert(1)', 'https://', '\\\\server\\folder']) {
+        await input.fill(bad)
+        await save.click()
+        const alert = pop.getByRole('alert')
+        await alert.waitFor()
+        assert.match(text(await alert.innerText()), /Укажите корректную ссылку/, bad)
+        assert.equal(await input.getAttribute('aria-invalid'), 'true')
+        assert.equal(await pop.count(), 1, 'окошко открыто')
+      }
+      assert.equal((await writes(page, 'tenders', 'update')).length, 0, 'неверный адрес в базу не уходит')
+      // Правка поля убирает ошибку.
+      await input.fill('https://example.invalid/ok')
+      assert.equal(await pop.getByRole('alert').count(), 0)
+
+      // Ноль строк: тендера «для сессии» нет (RLS молча отсекает строку).
+      const row = await tenderRow(page)
+      await page.evaluate(() => { window.__fakeDb.tenders = window.__fakeDb.tenders.filter((t) => t.id !== 'tender-1'); window.__fakeTouch?.('tenders') })
+      await save.click()
+      await pop.getByRole('alert').waitFor()
+      assert.match(text(await pop.getByRole('alert').innerText()), /Ссылка не сохранена: сессия истекла или нет права/)
+      assert.equal(await pop.count(), 1)
+      assert.equal(text(await summaryBtn(page).innerText()), 'Сводная КП нет ссылки', 'ссылка на экране не появилась')
+      assert.equal((await fakeRows(page, 'tender_audit_log')).filter((r) => r.field_name === 'summary_proposal_link').length, 0, 'истории нет')
+      await page.evaluate((r) => { window.__fakeDb.tenders.push(r); window.__fakeTouch?.('tenders') }, row)
+
+      // Истёкшая сессия.
+      await page.evaluate(() => { window.__fakeErrors = { ...(window.__fakeErrors || {}), tenders: { code: 'PGRST301', message: 'JWT expired' } } })
+      await save.click()
+      await page.waitForFunction(() => /Сессия истекла/.test(document.querySelector('.tsc-pop .tsc-kpd-error')?.textContent || ''))
+      assert.equal(await pop.count(), 1)
+      // Отказ сервера.
+      await page.evaluate(() => { window.__fakeErrors = { ...(window.__fakeErrors || {}), tenders: { code: '42501', message: 'permission denied for table tenders' } } })
+      await save.click()
+      await page.waitForFunction(() => /Не удалось сохранить ссылку: permission denied/.test(document.querySelector('.tsc-pop .tsc-kpd-error')?.textContent || ''))
+      assert.match(text(await pop.getByRole('alert').innerText()), /код 42501/)
+      assert.equal(await pop.count(), 1)
+      // Повтор после восстановления: проходит из того же окошка.
+      await page.evaluate(() => { window.__fakeErrors = { ...(window.__fakeErrors || {}), tenders: null } })
+      await save.click()
+      await pop.waitFor({ state: 'detached' })
+      assert.equal((await tenderRow(page)).summary_proposal_link, 'https://example.invalid/ok')
+      assert.equal((await fakeRows(page, 'tender_audit_log')).filter((r) => r.field_name === 'summary_proposal_link').length, 1)
+      assert.deepEqual(errors.filter((e) => !/Ошибка сохранения ссылки на сводную КП/.test(e)), [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Сводная КП»: ошибка записи истории ссылку не отменяет — пишется только в консоль', async () => {
+    const { page, errors, dialogs, close } = await open('', '/tenders/tender-1?tab=kp')
+    try {
+      await kpToolbar(page).waitFor({ timeout: 60000 })
+      await page.evaluate(() => { window.__fakeErrors = { ...(window.__fakeErrors || {}), tender_audit_log: { code: '42P01', message: 'relation "tender_audit_log" does not exist' } } })
+      await summaryBtn(page).click()
+      await summaryPop(page).getByRole('textbox').fill('https://example.invalid/no-log')
+      await summaryPop(page).getByRole('button', { name: 'Сохранить' }).click()
+      await summaryPop(page).waitFor({ state: 'detached' })
+      assert.equal((await tenderRow(page)).summary_proposal_link, 'https://example.invalid/no-log')
+      assert.match(await card(page, 'Сводные КП').innerText(), /сводная есть/)
+      assert.deepEqual(dialogs, [], 'пользователя ошибка истории не тревожит')
+      assert.equal(errors.length, 1)
+      assert.match(errors[0], /Не удалось записать историю ссылки на сводную КП/)
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Сводная КП»: прежнее значение, не http(s), показывается текстом без ссылки; ✎ открывает его в поле; сохранить можно только http(s) или пусто', async () => {
+    const legacy = '\\\\fileserver\\Тендеры\\200\\Сводная КП.xlsx'
+    const { page, errors, close } = await open(`screenSummary=${encodeURIComponent(legacy)}`, '/tenders/tender-1?tab=kp')
+    try {
+      await kpToolbar(page).waitFor({ timeout: 60000 })
+      const shown = kpToolbar(page).locator('.tsc-kpd-text')
+      assert.equal(await shown.getAttribute('title'), legacy, 'полное значение — в подсказке')
+      assert.match(text(await shown.innerText()), /Сводная КП:/)
+      assert.equal(await kpToolbar(page).locator('a[href]').count(), 0, 'открыть путь нельзя — это не ссылка')
+      assert.match(await card(page, 'Сводные КП').innerText(), /сводная есть/, 'сводка — как раньше')
+      await kpToolbar(page).getByRole('button', { name: 'Изменить ссылку на сводную КП' }).click()
+      const pop = summaryPop(page)
+      const input = pop.getByRole('textbox')
+      assert.equal(await input.inputValue(), legacy)
+      // Сохранить прежний путь как есть нельзя (он не ссылка), записи нет.
+      await pop.getByRole('button', { name: 'Сохранить' }).click()
+      await pop.getByRole('alert').waitFor()
+      assert.equal((await writes(page, 'tenders', 'update')).length, 0)
+      await input.fill('https://example.invalid/new-summary')
+      await pop.getByRole('button', { name: 'Сохранить' }).click()
+      await pop.waitFor({ state: 'detached' })
+      const log = (await fakeRows(page, 'tender_audit_log')).filter((r) => r.field_name === 'summary_proposal_link')
+      assert.equal(log.length, 1)
+      assert.equal(log[0].old_value, legacy, 'в истории — прежнее значение как было')
+      assert.equal(log[0].new_value, 'https://example.invalid/new-summary')
+      assert.equal(await kpToolbar(page).getByRole('link', { name: 'Сводная КП' }).getAttribute('href'), 'https://example.invalid/new-summary')
+      assert.equal(await kpToolbar(page).locator('.tsc-kpd-text').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+    // Без права правки — тот же текст, но без ✎.
+    const ro = await open(`canEdit=0&screenSummary=${encodeURIComponent(legacy)}`, '/tenders/tender-1?tab=kp')
+    try {
+      await kpToolbar(ro.page).waitFor({ timeout: 60000 })
+      assert.equal(await kpToolbar(ro.page).locator('.tsc-kpd-text').getAttribute('title'), legacy)
+      assert.equal(await kpToolbar(ro.page).getByRole('button', { name: /Изменить ссылку/ }).count(), 0)
+      assert.deepEqual(ro.errors, [])
+    } finally {
+      await ro.close()
+    }
+  })
+
+  it('«Итоговый документ»: только при «Завершен»; число и янтарный цвет при файлах; окошко с файлами, «Добавить файл», × у файла; без поясняющей строки', async () => {
+    const { page, errors, dialogs, close } = await open('screenFinal=2&screenDone=1', '/tenders/tender-1?tab=kp')
+    try {
+      await finalBtn(page).waitFor({ timeout: 60000 })
+      await waitFinalCount(page, 2)
+      assert.equal(text(await finalBtn(page).innerText()), 'Итоговый документ 2')
+      assert.match(await finalBtn(page).getAttribute('class'), /has-files/, 'янтарная при файлах')
+      assert.equal(await finalBtn(page).getAttribute('aria-expanded'), 'false')
+      assert.equal(await page.locator('.tender-final-doc').count(), 0, 'окошко закрыто — блока нет')
+      assert.equal(await page.getByRole('link', { name: /Протокол/ }).count(), 0)
+      await finalBtn(page).click()
+      const pop = finalPop(page)
+      await pop.waitFor()
+      assert.equal(await finalBtn(page).getAttribute('aria-expanded'), 'true')
+      assert.equal(await finalBtn(page).getAttribute('aria-controls'), await pop.getAttribute('id'))
+      const block = pop.locator('.tender-final-doc')
+      await block.getByText('Протокол № 2.pdf').waitFor()
+      assert.equal(text(await block.locator('.tfd-title').innerText()).toLowerCase(), 'итоговый документ о выборе подрядчика')
+      assert.equal(await block.locator('.tfd-subtitle').count(), 0, 'без подзаголовка')
+      assert.deepEqual((await block.locator('.tfd-mat-name').allInnerTexts()).map(text), ['Протокол выбора подрядчика.pdf', 'Протокол № 2.pdf'])
+      assert.equal(await block.locator('.tfd-material .tfd-mat-size').first().innerText(), '238 КБ')
+      assert.equal(await block.getByRole('button', { name: 'Удалить файл' }).count(), 2)
+      assert.equal(await block.getByRole('button', { name: 'Добавить файл' }).count(), 1)
+      assert.equal(await block.getByText('Итоговый документ ещё не прикреплён.').count(), 0)
+
+      // Добавить файл: запись s3_documents у итоговой карточки, число растёт, окошко остаётся открытым.
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), block.getByRole('button', { name: 'Добавить файл' }).click()])
+      await chooser.setFiles({ name: 'Приложение к протоколу.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 final') })
+      await block.getByText('Приложение к протоколу.pdf').waitFor()
+      const added = (await fakeRows(page, 's3_documents')).find((r) => r.file_name === 'Приложение к протоколу.pdf')
+      assert.equal(added.owner_type, 'tender')
+      assert.equal(added.owner_id, 'td-final-1', 'файл — у итоговой карточки')
+      await waitFinalCount(page, 3)
+      assert.equal(await pop.count(), 1)
+
+      // Удалить файл: confirm → запись удалена, число уменьшается; в «Прочих» итоговой карточки по-прежнему нет.
+      await block.locator('.tfd-material', { hasText: 'Протокол № 2.pdf' }).getByRole('button', { name: 'Удалить файл' }).click()
+      await block.getByText('Протокол № 2.pdf').waitFor({ state: 'detached' })
+      assert.deepEqual(dialogs, ['Удалить файл «Протокол № 2.pdf»?'])
+      assert.equal((await fakeRows(page, 's3_documents')).some((r) => r.file_name === 'Протокол № 2.pdf'), false)
+      await waitFinalCount(page, 2)
+      const other = page.locator('details.tsc-other')
+      assert.equal(text(await other.locator('summary').innerText()), 'Прочие документы тендера 1')
+      await other.locator('summary').click()
+      await other.locator('.tender-docs-tab tbody tr', { hasText: 'Сводка по тендеру' }).waitFor()
+      assert.equal(await other.locator('.tdoc-final-row').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Итоговый документ»: пустое состояние, загрузка первого файла и удаление последнего (карточка уходит) у завершённого тендера без ВОР', async () => {
+    const { page, errors, dialogs, close } = await open('', '/tenders/tender-5?tab=kp')
+    try {
+      await finalBtn(page).waitFor({ timeout: 60000 })
+      await settle(page)
+      assert.equal(text(await finalBtn(page).innerText()), 'Итоговый документ', 'без файлов числа нет')
+      assert.doesNotMatch(await finalBtn(page).getAttribute('class'), /has-files/, 'и янтарного цвета нет')
+      await finalBtn(page).click()
+      const block = finalPop(page).locator('.tender-final-doc')
+      await block.getByText('Итоговый документ ещё не прикреплён.').waitFor()
+      assert.equal(await block.getByRole('button', { name: 'Добавить файл' }).count(), 0, 'пока файлов нет — подпись «Загрузить итоговый документ»')
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), block.getByRole('button', { name: 'Загрузить итоговый документ' }).click()])
+      await chooser.setFiles({ name: 'Решение.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 решение') })
+      await block.getByText('Решение.pdf').waitFor()
+      assert.equal((await fakeRows(page, 's3_documents')).find((r) => r.file_name === 'Решение.pdf').owner_id, 'td-final-5', 'в существующую итоговую карточку')
+      assert.equal((await fakeRows(page, 'tender_docs')).filter((r) => r.is_final && r.tender_id === 'tender-5').length, 1, 'карточка одна')
+      await waitFinalCount(page, 1)
+      assert.match(await finalBtn(page).getAttribute('class'), /has-files/)
+      // Последний файл удалён — карточка уходит, блок возвращается к «ещё не прикреплён».
+      await block.getByRole('button', { name: 'Удалить файл' }).click()
+      await block.getByText('Итоговый документ ещё не прикреплён.').waitFor()
+      assert.equal(dialogs.length, 1)
+      assert.equal((await fakeRows(page, 'tender_docs')).some((r) => r.is_final && r.tender_id === 'tender-5'), false)
+      await waitFinalCount(page, 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('окошки строки «Сравнение КП»: одно за раз, Esc и щелчок мимо закрывают, щелчок по кнопке — переключатель, фокус возвращается на кнопку', async () => {
+    const { page, errors, close } = await open('screenFinal=1&screenDone=1', '/tenders/tender-1?tab=kp')
+    try {
+      await finalBtn(page).waitFor({ timeout: 60000 })
+      const pops = page.locator('.tsc-pop')
+      assert.equal(await pops.count(), 0)
+      await summaryBtn(page).click()
+      await summaryPop(page).waitFor()
+      assert.equal(await pops.count(), 1)
+      // Второе окошко открывается — первое закрывается.
+      await finalBtn(page).click()
+      await finalPop(page).waitFor()
+      await summaryPop(page).waitFor({ state: 'detached' })
+      assert.equal(await pops.count(), 1)
+      assert.equal(await summaryBtn(page).getAttribute('aria-expanded'), 'false')
+      assert.equal(await finalBtn(page).getAttribute('aria-expanded'), 'true')
+      await summaryBtn(page).click()
+      await summaryPop(page).waitFor()
+      await finalPop(page).waitFor({ state: 'detached' })
+      assert.equal(await pops.count(), 1)
+      // Esc из поля: закрывает и возвращает фокус на кнопку.
+      await page.keyboard.press('Escape')
+      await summaryPop(page).waitFor({ state: 'detached' })
+      assert.equal(await activeLabel(page), 'Сводная КП нет ссылки')
+      // Esc из окошка итогового документа.
+      await finalBtn(page).click()
+      await finalPop(page).waitFor()
+      await finalPop(page).getByRole('button', { name: /Добавить файл/ }).focus()
+      await page.keyboard.press('Escape')
+      await finalPop(page).waitFor({ state: 'detached' })
+      assert.equal(await activeLabel(page), 'Итоговый документ 1')
+      // Щелчок мимо закрывает без возврата фокуса.
+      await summaryBtn(page).click()
+      await summaryPop(page).waitFor()
+      await summaryPop(page).getByRole('textbox').click()
+      assert.equal(await pops.count(), 1, 'щелчок внутри не закрывает')
+      await page.locator('.proposals-title').click()
+      await summaryPop(page).waitFor({ state: 'detached' })
+      assert.notEqual(await activeLabel(page), 'Сводная КП нет ссылки', 'фокус остался там, куда щёлкнули')
+      // Щелчок по той же кнопке — переключатель.
+      await finalBtn(page).click()
+      await finalPop(page).waitFor()
+      await finalBtn(page).click()
+      await finalPop(page).waitFor({ state: 'detached' })
+      assert.equal(await finalBtn(page).getAttribute('aria-expanded'), 'false')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('без ВОР строка «Сравнение КП» с кнопками есть; «+ Загрузить КП» без ВОР нет; у незавершённого тендера — только «Сводная КП»', async () => {
+    const done = await open('', '/tenders/tender-5?tab=kp')
+    try {
+      await kpToolbar(done.page).waitFor({ timeout: 60000 })
+      assert.equal(text(await kpToolbar(done.page).locator('.proposals-title').innerText()), 'Сравнение КП')
+      assert.equal(await kpToolbar(done.page).getByRole('link', { name: 'Сводная КП' }).count(), 1)
+      assert.equal(await finalBtn(done.page).count(), 1)
+      assert.equal(await kpToolbar(done.page).getByRole('button', { name: /Загрузить КП/ }).count(), 0)
+      assert.match(text(await done.page.locator('.proposals-empty').innerText()), /В тендере нет ни одного ВОРа/)
+      // Кнопки в пустом состоянии работают: окошко открывается под строкой.
+      await finalBtn(done.page).click()
+      const box = await finalPop(done.page).boundingBox()
+      const bar = await kpToolbar(done.page).boundingBox()
+      assert.ok(box.y >= bar.y + bar.height - 1, 'окошко — под строкой')
       assert.deepEqual(done.errors, [])
     } finally {
       await done.close()
+    }
+    const running = await open('', '/tenders/tender-2?tab=kp')
+    try {
+      await kpToolbar(running.page).waitFor({ timeout: 60000 })
+      assert.equal(text(await summaryBtn(running.page).innerText()), 'Сводная КП нет ссылки')
+      assert.equal(await finalBtn(running.page).count(), 0)
+      assert.equal(await running.page.locator('.proposals-empty').count(), 1)
+      assert.deepEqual(running.errors, [])
+    } finally {
+      await running.close()
+    }
+  })
+
+  it('дерево КП столбиком: «Объединённый КП» сверху, ВОРы под ним друг под другом (З-3)', async () => {
+    const { page, errors, close } = await open('', '/tenders/tender-1?tab=kp')
+    try {
+      await page.locator('.proposals-doc-tree').waitFor({ timeout: 60000 })
+      const boxes = await page.evaluate(() => {
+        const r = (el) => { const b = el.getBoundingClientRect(); return { x: Math.round(b.left), y: Math.round(b.top), h: Math.round(b.height) } }
+        return {
+          parent: r(document.querySelector('.proposals-doc-tab-parent')),
+          children: [...document.querySelectorAll('.proposals-doc-tab-child')].map(r),
+        }
+      })
+      assert.ok(boxes.children.length >= 3, `ВОРов: ${boxes.children.length}`)
+      let above = boxes.parent
+      for (const child of boxes.children) {
+        assert.ok(child.y >= above.y + above.h, `ВОР под предыдущим: ${JSON.stringify({ above, child })}`)
+        above = child
+      }
+      assert.equal(new Set(boxes.children.map((c) => c.x)).size, 1, 'ВОРы выровнены по одной вертикали')
+      assert.ok(boxes.children[0].x > boxes.parent.x, 'ВОРы со сдвигом вправо от «Объединённого»')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('canEdit=0: у «Сводной КП» нет ✎ и окошка (без ссылки — неактивная подпись), у итогового документа нет «Добавить файл» и ×, «+ Загрузить КП» нет', async () => {
+    const empty = await open('canEdit=0&screenFinal=2&screenDone=1', '/tenders/tender-1?tab=kp')
+    try {
+      await finalBtn(empty.page).waitFor({ timeout: 60000 })
+      assert.equal(await summaryBtn(empty.page).count(), 0, 'без ссылки кнопки нет')
+      assert.equal(text(await kpToolbar(empty.page).locator('.tsc-kpd-note').innerText()), 'Сводная КП: нет ссылки')
+      assert.equal(await kpToolbar(empty.page).getByRole('button', { name: /Загрузить КП/ }).count(), 0)
+      await finalBtn(empty.page).click()
+      const block = finalPop(empty.page).locator('.tender-final-doc')
+      await block.getByText('Протокол № 2.pdf').waitFor()
+      assert.equal(await block.getByRole('button', { name: /Добавить|Загрузить|Удалить/ }).count(), 0)
+      assert.equal(await block.locator('input[type="file"]').count(), 0)
+      assert.deepEqual(empty.errors, [])
+    } finally {
+      await empty.close()
+    }
+    const linked = await open('canEdit=0', '/tenders/tender-5?tab=kp')
+    try {
+      await kpToolbar(linked.page).waitFor({ timeout: 60000 })
+      assert.equal(await kpToolbar(linked.page).getByRole('link', { name: 'Сводная КП' }).getAttribute('href'), 'https://example.invalid/summary-196')
+      assert.equal(await kpToolbar(linked.page).getByRole('button', { name: /Изменить ссылку/ }).count(), 0)
+      await finalBtn(linked.page).click()
+      await finalPop(linked.page).getByText('Итоговый документ ещё не прикреплён.').waitFor()
+      assert.equal(await finalPop(linked.page).getByRole('button').count(), 0, 'пустой итоговый документ без права правки — без кнопок')
+      assert.equal((await writes(linked.page, 'tenders', 'update')).length, 0)
+      assert.deepEqual(linked.errors, [])
+    } finally {
+      await linked.close()
+    }
+  })
+
+  it('удалённый тендер у редактора: ссылку и итоговый документ можно смотреть, править нельзя', async () => {
+    const { page, errors, close } = await open('screenFinal=2&screenDone=1&screenSummary=https%3A%2F%2Fexample.invalid%2Fdeleted', '/tenders/tender-1?tab=kp')
+    try {
+      await finalBtn(page).waitFor({ timeout: 60000 })
+      assert.equal(await kpToolbar(page).getByRole('button', { name: 'Изменить ссылку на сводную КП' }).count(), 1, 'у неудалённого ✎ есть')
+      // Тендер удаляют «в другом окне»: помечаем строку и открываем его заново.
+      await page.evaluate(async () => {
+        window.__fakeDb.tenders.find((t) => t.id === 'tender-1').deleted_at = '2026-12-01T10:00:00Z'
+        window.__fakeTouch?.('tenders')
+        window.__navigate('/tenders/tender-2?tab=kp')
+        await new Promise((r) => setTimeout(r, 150))
+        window.__navigate('/tenders/tender-1?tab=kp')
+      })
+      await page.waitForFunction(() => !document.querySelector('[aria-label="Изменить ссылку на сводную КП"]') && document.querySelector('.proposals-toolbar a[href="https://example.invalid/deleted"]'))
+      assert.equal(await kpToolbar(page).getByRole('button', { name: /Изменить ссылку/ }).count(), 0)
+      await finalBtn(page).click()
+      const block = finalPop(page).locator('.tender-final-doc')
+      await block.getByText('Протокол № 2.pdf').waitFor()
+      assert.equal(await block.getByRole('button', { name: /Добавить|Загрузить|Удалить/ }).count(), 0, 'без «Добавить файл» и ×')
+      assert.equal(await block.locator('input[type="file"]').count(), 0)
+      assert.equal(await block.getByRole('button').count(), 2, 'файлы можно скачать')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('телефон 390: кнопки строки «Сравнение КП» во всю ширину, окошки в пределах экрана, лишней ширины нет (в том числе с длинным прежним значением ссылки)', async () => {
+    const legacy = '\\\\fileserver-with-a-very-long-name\\Тендеры\\Основное строительство\\ЖК Северный квартал\\200\\Сводная КП итоговая версия 3 (подписано).xlsx'
+    const { page, errors, close } = await open(`shell=1&screenFinal=2&screenDone=1&screenSummary=${encodeURIComponent(legacy)}`, '/tenders/tender-1?tab=kp', { width: 390, height: 844 })
+    try {
+      await finalBtn(page).waitFor({ timeout: 60000 })
+      const overflow = () => page.evaluate(() => ({
+        doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        main: (() => { const m = document.querySelector('.main-content'); return m ? m.scrollWidth - m.clientWidth : 0 })(),
+      }))
+      assert.deepEqual(await overflow(), { doc: 0, main: 0 }, 'без окошек')
+      const geo = await page.evaluate(() => {
+        const bar = document.querySelector('.proposals-toolbar').getBoundingClientRect()
+        const w = (el) => Math.round(el.getBoundingClientRect().width)
+        const items = [...document.querySelectorAll('.proposals-actions > .tsc-kpd-sum, .proposals-actions > button')]
+        return { bar: Math.round(bar.width), items: items.map((el) => ({ cls: el.className.split(' ')[0], w: w(el), left: Math.round(el.getBoundingClientRect().left - bar.left) })) }
+      })
+      assert.equal(geo.items.length, 3, JSON.stringify(geo))
+      for (const it of geo.items) assert.ok(Math.abs(it.w - geo.bar) <= 2 && it.left === 0, `кнопка во всю ширину строки: ${JSON.stringify({ it, bar: geo.bar })}`)
+      for (const name of ['summary', 'final']) {
+        if (name === 'summary') await kpToolbar(page).getByRole('button', { name: 'Изменить ссылку на сводную КП' }).click()
+        else await finalBtn(page).click()
+        const pop = page.locator('.tsc-pop')
+        await pop.waitFor()
+        const box = await pop.boundingBox()
+        assert.ok(box.x >= 0 && box.x + box.width <= 390 + 0.5, `окошко «${name}» в пределах экрана: ${JSON.stringify(box)}`)
+        assert.ok(box.width <= geo.bar + 1, 'окошко не шире строки')
+        assert.deepEqual(await overflow(), { doc: 0, main: 0 }, `окошко «${name}»`)
+        await page.keyboard.press('Escape')
+        await pop.waitFor({ state: 'detached' })
+      }
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('тёмная тема: кнопки строки «Сравнение КП» и окошки читаются, янтарная кнопка — тёмная подложка, ошибок нет', async () => {
+    const { page, errors, close } = await open('shell=1&sidebar=1&screenFinal=1&screenDone=1', '/tenders/tender-1?tab=kp')
+    try {
+      await page.locator('.theme-toggle').first().click()
+      await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark')
+      await finalBtn(page).waitFor({ timeout: 60000 })
+      await waitFinalCount(page, 1)
+      const lum = (css) => { const [r, g, b] = css.match(/[\d.]+/g).slice(0, 3).map(Number); return (r + g + b) / 3 }
+      const colors = await page.evaluate(() => {
+        const cs = (el) => getComputedStyle(el)
+        const sum = document.querySelector('.proposals-toolbar .tsc-kpd-btn')
+        const fin = [...document.querySelectorAll('.proposals-toolbar button')].find((b) => /Итоговый документ/.test(b.textContent))
+        return { sumBg: cs(sum).backgroundColor, sumText: cs(sum).color, finText: cs(fin).color, finIcon: cs(fin.querySelector('svg')).color }
+      })
+      assert.ok(lum(colors.sumBg) < 90, `подложка «Сводной КП» тёмная: ${colors.sumBg}`)
+      assert.ok(lum(colors.sumText) > 150, `текст «Сводной КП» светлый: ${colors.sumText}`)
+      assert.ok(lum(colors.finText) > 150, `текст «Итогового документа» светлый: ${colors.finText}`)
+      assert.equal(colors.finIcon, 'rgb(224, 176, 99)', 'значок янтарной кнопки — янтарный тёмной темы')
+      await finalBtn(page).click()
+      const popBg = await finalPop(page).evaluate((el) => getComputedStyle(el).backgroundColor)
+      assert.ok(lum(popBg) < 90, `окошко тёмное: ${popBg}`)
+      const nameColor = await finalPop(page).locator('.tfd-mat-name').first().evaluate((el) => getComputedStyle(el).color)
+      assert.ok(lum(nameColor) > 150, `имя файла светлое: ${nameColor}`)
+      await summaryBtn(page).click()
+      await summaryPop(page).getByRole('textbox').fill('не ссылка')
+      await summaryPop(page).getByRole('button', { name: 'Сохранить' }).click()
+      const err = await summaryPop(page).getByRole('alert').evaluate((el) => getComputedStyle(el).color)
+      assert.ok(lum(err) > 150, `ошибка читается на тёмном: ${err}`)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
     }
   })
 

@@ -8,7 +8,7 @@ import path from 'node:path'
 import {
   toTenderView, tabSummaries, parseTabParam, defaultSub, tenderEndCountdown, tenderCrumbs, archiveRows, costPlanView,
   moscowDateKey, daysBetween, participantStats, pluralRu, formatTenderDate, tenderWinners, tenderResponsible, safeHttpUrl,
-  editRegistryPath, phaseSummaryText, STAFF_TABS, DOC_SECTIONS, docSectionOfSub, docSectionCounts,
+  editRegistryPath, phaseSummaryText, STAFF_TABS, DOC_SECTIONS, docSectionOfSub, docSectionCounts, parseSummaryLinkInput,
 } from '../../src/utils/tenderScreenModel.js'
 
 const REPO = path.resolve(import.meta.dirname, '..', '..')
@@ -576,5 +576,55 @@ describe('Граница общих частей экрана тендера', (
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe('Ссылка на сводную КП из окошка (2.3)', () => {
+  it('пустое поле стирает ссылку; пробелы по краям срезаются; адрес без схемы получает https://', () => {
+    assert.deepEqual(parseSummaryLinkInput(''), { value: null })
+    assert.deepEqual(parseSummaryLinkInput('   '), { value: null })
+    assert.deepEqual(parseSummaryLinkInput(null), { value: null })
+    assert.deepEqual(parseSummaryLinkInput(undefined), { value: null })
+    assert.deepEqual(parseSummaryLinkInput('  https://disk.example.com/kp  '), { value: 'https://disk.example.com/kp' })
+    assert.deepEqual(parseSummaryLinkInput('HTTP://disk.example.com/kp'), { value: 'HTTP://disk.example.com/kp' })
+    assert.deepEqual(parseSummaryLinkInput('disk.example.com/kp?id=1&x=2#a'), { value: 'https://disk.example.com/kp?id=1&x=2#a' })
+  })
+
+  it('принимает только http(s) без пробелов и обратных косых: путь, текст, чужие схемы — ошибка', () => {
+    for (const bad of ['не ссылка', '\\\\server\\folder\\kp.xlsx', 'C:\\kp\\summary.xlsx', 'javascript:alert(1)', 'ftp://host/kp', 'file:///etc/passwd', 'https://', 'http://', 'https://a b.example.com', 'data:text/html,<b>x</b>', 'mailto:a@b.c']) {
+      const r = parseSummaryLinkInput(bad)
+      assert.ok(r.error, `должна быть ошибка: ${bad}`)
+      assert.match(r.error, /Укажите корректную ссылку/)
+      assert.equal(r.value, null)
+    }
+  })
+
+  it('принятое значение экран потом показывает ссылкой (safeHttpUrl его принимает)', () => {
+    for (const ok of ['https://disk.example.com/kp', 'disk.yandex.ru/d/abc123', 'http://10.0.0.5:8080/kp.xlsx', 'https://example.invalid/путь/файл.xlsx']) {
+      const r = parseSummaryLinkInput(ok)
+      assert.equal(r.error, undefined, ok)
+      assert.equal(safeHttpUrl(r.value), r.value, ok)
+    }
+  })
+})
+
+describe('Скрепка вместо эмодзи 📎 на экране тендера (З-4)', () => {
+  const listFiles = (dir) => fs.readdirSync(dir, { withFileTypes: true })
+    .flatMap((e) => (e.isDirectory() ? listFiles(path.join(dir, e.name)) : [path.join(dir, e.name)]))
+  it('в TenderFinalDocBlock, TenderDocumentsTab и src/components/tender-screen/** эмодзи 📎 нет; значок — PaperclipIcon', () => {
+    const files = [
+      path.join(REPO, 'src/components/TenderFinalDocBlock.jsx'),
+      path.join(REPO, 'src/components/TenderDocumentsTab.jsx'),
+      ...listFiles(path.join(REPO, 'src/components/tender-screen')).filter((f) => /\.(jsx?|css)$/.test(f)),
+    ]
+    assert.ok(files.length > 10, 'список файлов экрана собран')
+    for (const file of files) assert.equal(fs.readFileSync(file, 'utf8').includes('\u{1F4CE}'), false, `📎 в ${path.relative(REPO, file)}`)
+    for (const name of ['TenderFinalDocBlock', 'TenderDocumentsTab']) {
+      const src = fs.readFileSync(path.join(REPO, `src/components/${name}.jsx`), 'utf8')
+      assert.match(src, /import PaperclipIcon from '\.\/icons\/PaperclipIcon'/, name)
+      assert.match(src, /<PaperclipIcon /, name)
+    }
+    // 🔗 остаются: в TenderFinalDocBlock ссылки итогового документа по-прежнему с этим значком (как в прототипе r2).
+    assert.ok(fs.readFileSync(path.join(REPO, 'src/components/TenderFinalDocBlock.jsx'), 'utf8').includes('\u{1F517}'))
   })
 })

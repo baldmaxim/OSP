@@ -1140,6 +1140,53 @@ function TenderDetailPage() {
     }
   }
 
+  // Сводная КП (2.3): ссылка из окошка в строке «Сравнение КП». Запись и история — здесь, окошко (staff/KpSummaryLinkControl) в базу
+  // не ходит. Как у примечания: .select('id') отличает запись от «0 строк» (истёкшая сессия: RLS молча отсекает строку), ошибка
+  // авторизации — SESSION_EXPIRED_MESSAGE, история вторична (ошибка — в консоль). Реестр, меняя эту ссылку, пишет то же событие
+  // (TendersPage: handleUpdateTenderLink). Возвращает { ok, message } — текст показывает окошко, оно остаётся открытым.
+  const handleSaveSummaryLink = async (next) => {
+    if (!tender) return { ok: false, message: 'Тендер ещё не загружен' }
+    const oldValue = sanitizeUserText(tender.summary_proposal_link) || null
+    const newValue = sanitizeUserText(next) || null
+    if (oldValue === newValue) return { ok: true }
+    try {
+      const { data, error } = await db
+        .from('tenders')
+        .update({ summary_proposal_link: newValue })
+        .eq('id', tender.id)
+        .select('id')
+      if (error) {
+        console.error('Ошибка сохранения ссылки на сводную КП:', error)
+        return {
+          ok: false,
+          message: isAuthError(error) ? SESSION_EXPIRED_MESSAGE : 'Не удалось сохранить ссылку: ' + describeSupabaseError(error),
+        }
+      }
+      if (!data || data.length === 0) {
+        console.warn('Сводная КП: UPDATE не затронул ни одной строки', { tenderId: tender.id })
+        return { ok: false, message: 'Ссылка не сохранена: сессия истекла или нет права на правку тендера. Обновите страницу (F5) и повторите.' }
+      }
+      const role = localStorage.getItem('userRole') || null
+      const { error: logError } = await db.from('tender_audit_log').insert([{
+        tender_id: tender.id,
+        event_type: 'field_updated',
+        field_name: 'summary_proposal_link',
+        old_value: sanitizeDeep(oldValue),
+        new_value: sanitizeDeep(newValue),
+        description: 'Изменено: Ссылка на сводную КП',
+        changed_by_role: role,
+        changed_by_name: userProfile?.full_name || null,
+      }])
+      if (logError) console.error('Не удалось записать историю ссылки на сводную КП:', describeSupabaseError(logError), logError)
+      setTender((prev) => (prev ? { ...prev, summary_proposal_link: newValue } : prev))
+      refreshHistory()
+      return { ok: true }
+    } catch (err) {
+      console.error('Непредвиденная ошибка при сохранении ссылки на сводную КП:', err)
+      return { ok: false, message: 'Непредвиденная ошибка при сохранении ссылки: ' + (err?.message || err) }
+    }
+  }
+
   // Запись в журнал по действию с участником тендера (примечание, смена статуса).
   // Привязка к участнику — внутри JSONB (tc_id), как на странице списка тендеров:
   // отдельной колонки в tender_audit_log нет. История вторична, поэтому ошибку
@@ -1524,7 +1571,12 @@ function TenderDetailPage() {
         tenderId={tenderId}
         canEdit={canEditTenders}
         status={tender.status}
-        summaryLink={tender.summary_proposal_link}
+        summary={{
+          link: tender.summary_proposal_link,
+          // Ссылка и итоговый документ правятся с правом «Тендеров»; удалённый тендер — только чтение, как кнопки правки экрана.
+          canEdit: canEditTenders && !tender.deleted_at,
+          onSave: handleSaveSummaryLink,
+        }}
         docs={{ ...docsProps, count: docCounts.other }}
         other={{
           open: otherDocsOpen,

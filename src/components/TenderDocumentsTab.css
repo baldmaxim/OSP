@@ -132,6 +132,7 @@
   white-space: nowrap;
 }
 .tfd-material .tfd-mat-size { color: var(--text-tertiary); font-size: 0.75rem; }
+.tfd-material .tfd-clip { flex: none; color: var(--text-tertiary); }
 
 .tfd-mat-remove {
   border: none;

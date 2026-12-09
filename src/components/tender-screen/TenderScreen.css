@@ -103,14 +103,41 @@
 .tsc-other > summary > svg { transform: rotate(-90deg); transition: transform 0.12s; }
 .tsc-other[open] > summary > svg { transform: none; }
 .tsc-other .tender-docs-tab { margin-top: 0.5rem; }
-.tsc-other + .tsc-pane, .tsc-other + .tender-final-doc { margin-top: 0.75rem; }
-.tsc-final-wrap { margin-top: 0.75rem; }
-.tsc-final-wrap .tender-final-doc { margin-top: 0; }
 
 /* ── Окошко под строкой (TenderPopover) ───────────────────────────────────── */
 .tsc-pop { position: absolute; top: calc(100% + 0.25rem); right: 0; z-index: 40; width: min(27rem, 100%); padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 10px;
   background: var(--bg-secondary); box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16); }
 [data-theme='dark'] .tsc-pop { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); }
+/* Окошко «Итоговый документ»: рамка и подложка — у самой карточки TenderFinalDocBlock. */
+.tsc-pop.is-final { padding: 0; border: 0; }
+.tsc-pop .tender-final-doc { margin: 0; }
+
+/* ── 2.3 Строка «Сравнение КП»: «Сводная КП» и «Итоговый документ» кнопками слева от «+ Загрузить КП» ───────────────────── */
+.tsc-kpd-sum { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
+.tsc-kpd-none { color: var(--text-tertiary); font-weight: var(--ui-regular); }
+.tsc-kpd-note { color: var(--text-secondary); white-space: nowrap; }
+.tsc.ui-work .tsc-kpd-sum > .tsc-kpd-btn:not(:last-child) { border-radius: var(--ui-radius) 0 0 var(--ui-radius); }
+.tsc.ui-work .tsc-kpd-sum > a.tsc-kpd-btn { color: var(--text-primary); text-decoration: none; }
+.tsc.ui-work .tsc-kpd-sum > a.tsc-kpd-btn:hover { text-decoration: none; }
+.tsc.ui-work .tsc-kpd-sum > .tsc-kpd-edit { width: var(--ui-control-h); margin-left: -1px; padding: 0; border-radius: 0 var(--ui-radius) var(--ui-radius) 0; }
+.tsc.ui-work .tsc-kpd-btn[aria-expanded="true"], .tsc.ui-work .tsc-kpd-edit[aria-expanded="true"] { border-color: var(--border-color-dark); background: var(--hover-bg); }
+/* Прежнее значение ссылки — не http(s): текст с многоточием, на телефоне не шире строки. */
+.tsc.ui-work .tsc-kpd-text { min-width: 0; max-width: 100%; overflow: hidden; cursor: default; }
+.tsc-kpd-textlabel { flex: none; }
+.tsc-kpd-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
+.tsc-kpd-final { --tdoc-gold: #c98a2e; --tdoc-gold-soft: rgba(201, 138, 46, 0.10); --tdoc-gold-border: rgba(201, 138, 46, 0.40); }
+[data-theme='dark'] .tsc-kpd-final { --tdoc-gold: #e0b063; --tdoc-gold-soft: rgba(224, 176, 99, 0.12); --tdoc-gold-border: rgba(224, 176, 99, 0.40); }
+.tsc.ui-work .tsc-kpd-final.has-files { border-color: var(--tdoc-gold-border); background: var(--tdoc-gold-soft); }
+.tsc.ui-work .tsc-kpd-final.has-files > svg:first-child { color: var(--tdoc-gold); }
+.tsc-kpd-final .tender-tab-count { margin: 0; }
+.tsc-kpd-final[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+.tsc-link-form { display: flex; flex-wrap: wrap; gap: 0.5rem; width: 100%; }
+.tsc-link-form input { flex: 1 1 12rem; min-width: 0; height: var(--ui-control-h); padding: 0 0.625rem; border: 1px solid var(--border-color-dark); border-radius: var(--ui-radius);
+  background: var(--bg-primary); color: var(--text-primary); }
+.tsc-link-form input[aria-invalid="true"] { border-color: #dc2626; }
+.tsc-kpd-label { flex: 1 0 100%; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); font-weight: var(--ui-medium); color: var(--text-secondary); }
+.tsc-kpd-error { flex: 1 0 100%; margin: 0; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: #b91c1c; }
+[data-theme='dark'] .tsc-kpd-error { color: #fca5a5; }
 
 /* ── Окно «История изменений» ─────────────────────────────────────────────── */
 .tsc .modal-overlay { position: fixed; }
@@ -145,11 +172,13 @@
   .tsc-arch-t td:not(:first-child)::before { content: attr(data-label); display: block; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-tertiary); }
   .tsc-hist-body { padding: 0 1rem 1rem; }
   .tsc .tsc-hist-modal .modal-header { padding: 0.75rem 1rem; }
+  /* Строка «Сравнение КП»: кнопки во всю ширину (ряд делает .proposals-actions), ссылка с ✎ — тянется первая часть. */
+  .tsc-kpd-sum { flex: 1 1 auto; }
+  .tsc-kpd-sum > .tsc-kpd-btn { flex: 1 1 auto; min-width: 0; }
 }
 
 /* ── Мелочи содержимого вкладок ───────────────────────────────────────────── */
 .tsc-rd-codes { margin-top: 1rem; }
-.tsc-sumlink { margin: 0.5rem 0 0; }
 .tsc-other:not(:first-child) { margin-top: 0.75rem; }
 
 /* ── 2.1 Тендерный пакет: дерево ВОР строкой со значком xlsx, строка инструментов, «Файлы ВОР», таблицы документов ─────────── */
