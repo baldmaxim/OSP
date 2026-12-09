@@ -891,6 +891,27 @@
         "select",
         "update"
       ]
+    },
+    "object_gsr_items": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
+    },
+    "object_gsr_contractors": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
+    },
+    "object_gsr_log": {
+      "authenticated": [
+        "select"
+      ]
     }
   },
   "rpc": {
@@ -1261,6 +1282,9 @@
       "authenticated"
     ],
     "responsible_candidates": [
+      "authenticated"
+    ],
+    "object_gsr_import": [
       "authenticated"
     ]
   }
