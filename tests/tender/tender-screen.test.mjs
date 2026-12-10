@@ -72,6 +72,37 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     return copy.textContent.replace(/\s+/g, ' ').trim()
   })
 
+  // Геометрия дерева документов (DocTree): «Объединённый» и части, сдвиг частей, рамка и цвет выбранной плашки.
+  const treeShape = (page, sel) => page.locator(sel).first().evaluate((tree) => {
+    const r = (el) => { const b = el.getBoundingClientRect(); return { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height) } }
+    const inner = tree.getBoundingClientRect()
+    const cs = getComputedStyle(tree)
+    const parent = tree.querySelector('.doc-tree-row.is-parent > .doc-tree-plate')
+    const children = [...tree.querySelectorAll('.doc-tree-child')]
+    const active = tree.querySelector('.doc-tree-tab.active')
+    return {
+      parent: r(parent),
+      treeInner: Math.round(inner.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth)),
+      children: children.map(r),
+      indent: children.length ? Math.round(children[0].getBoundingClientRect().left - parent.getBoundingClientRect().left) : null,
+      parentLabel: tree.querySelector('.doc-tree-parent .doc-tree-label').textContent,
+      childLabels: children.map((el) => el.querySelector('.doc-tree-label').textContent),
+      activeBg: active ? getComputedStyle(active).backgroundColor : null,
+      border: `${cs.borderTopWidth} ${cs.borderTopStyle}`,
+    }
+  })
+  const assertTreeColumn = (shape, name) => {
+    assert.ok(shape.children.length >= 3, `${name}: частей ${shape.children.length}`)
+    assert.ok(Math.abs(shape.parent.w - shape.treeInner) <= 1, `${name}: «Объединённый» на всю ширину (${shape.parent.w} из ${shape.treeInner})`)
+    let above = shape.parent
+    for (const child of shape.children) {
+      assert.ok(child.y >= above.y + above.h, `${name}: часть под предыдущей: ${JSON.stringify({ above, child })}`)
+      above = child
+    }
+    assert.equal(new Set(shape.children.map((c) => c.x)).size, 1, `${name}: части по одной вертикали`)
+    assert.ok(shape.indent > 0, `${name}: части со сдвигом вправо от «Объединённого»`)
+  }
+
   it('путь «Тендеры / Основное строительство / № 200»: ссылки на разделы, последний — текущая страница; создан, заголовок, статус', async () => {
     const { page, errors, close } = await open()
     try {
@@ -118,24 +149,41 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('таблица сведений: работы, начало и окончание работ, окончание тендера с отсчётом, ответственный «Фамилия И. О.» с телефоном', async () => {
+  it('шапка: «Выполняемые работы» строкой над таблицей; в таблице начало и окончание работ, окончание тендера с отсчётом, ответственный «Фамилия И. О.», телефон и почта — тремя строками', async () => {
     const { page, errors, close } = await open()
     try {
+      // «Выполняемые работы» — своя выделенная строка над таблицей сведений, в таблице их нет.
+      const works = page.locator('.tsc-head .tsc-works')
+      assert.equal(text(await works.locator('.tsc-works-label').innerText()), 'Выполняемые работы')
+      assert.match(text(await works.locator('.tsc-works-text').innerText()), /^Устройство вентилируемого фасада с облицовкой керамогранитом, секции 1.4$/)
       const facts = page.locator('.tsc-facts')
+      const order = await page.evaluate(() => {
+        const w = document.querySelector('.tsc-works').getBoundingClientRect()
+        const f = document.querySelector('.tsc-facts').getBoundingClientRect()
+        const t = document.querySelector('.tsc-title').getBoundingClientRect()
+        return { belowTitle: w.top >= t.bottom, aboveFacts: w.bottom <= f.top }
+      })
+      assert.deepEqual(order, { belowTitle: true, aboveFacts: true }, 'строка работ — между заголовком и таблицей')
+      assert.notEqual(await works.evaluate((el) => getComputedStyle(el).backgroundColor), await page.locator('.tsc-head').evaluate((el) => getComputedStyle(el).backgroundColor), 'строка работ выделена подложкой')
       assert.deepEqual((await facts.locator('th').allInnerTexts()).map(text),
-        ['Выполняемые работы', 'Начало работ', 'Окончание работ', 'Окончание тендера', 'Ответственный по тендеру'])
+        ['Начало работ', 'Окончание работ', 'Окончание тендера', 'Ответственный по тендеру'])
+      assert.equal(await facts.locator('td[data-col="works"]').count(), 0)
       const cell = (key) => facts.locator(`td[data-col="${key}"]`)
-      assert.match(text(await cell('works').innerText()), /^Устройство вентилируемого фасада с облицовкой керамогранитом, секции 1.4$/)
       assert.equal(text(await cell('start').innerText()), '10.01.2026')
       assert.equal(text(await cell('end').innerText()), '20.12.2026')
       const day = await page.evaluate(() => window.__moscowDay(2))
       const [y, m, d] = day.split('-')
       assert.equal(text(await cell('tenderEnd').innerText()), `${d}.${m}.${y} через 2 дн.`)
       const who = cell('responsible')
-      assert.equal(await seen(who), 'Архипов А. М. +7 701 000-00-01')
+      assert.equal(await seen(who), 'Архипов А. М. +7 701 000-00-01 tender.osp@su10.ru')
       assert.equal(await who.locator('[title]').first().getAttribute('title'), 'Инженер ОСП: Архипов Антон Михайлович', 'должность и полное имя — в подсказке')
       assert.equal(await who.locator('.ui-sr-only').innerText(), 'Архипов Антон Михайлович', 'и для экранного диктора')
-      assert.equal(await who.locator('a').getAttribute('href'), 'tel:+77010000001')
+      assert.equal(await who.locator('a.tsc-phone').getAttribute('href'), 'tel:+77010000001')
+      assert.equal(await who.locator('a.tsc-mail').getAttribute('href'), 'mailto:tender.osp@su10.ru')
+      // Три строки: имя, телефон, почта — друг под другом.
+      const lines = await who.evaluate((td) => ['.tsc-person', '.tsc-phone', '.tsc-mail'].map((q) => { const r = td.querySelector(q).getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left) } }))
+      assert.ok(lines[1].top >= lines[0].bottom - 1 && lines[2].top >= lines[1].bottom - 1, `строки друг под другом: ${JSON.stringify(lines)}`)
+      assert.equal(new Set(lines.map((l) => l.left)).size, 1, 'с одного края')
       assert.equal(await facts.locator('td[data-col="winners"]').count(), 0, 'без победителя столбца «Победитель» нет')
       assert.equal(await page.locator('.tsc-title h1').evaluate((el) => getComputedStyle(el).color), await facts.locator('td').first().evaluate((el) => getComputedStyle(el).color))
       assert.deepEqual(errors, [])
@@ -514,19 +562,19 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
   // Имена файлов в списках окна: у списка с версиями имя — в .s3-ver-file, у простого — сама ячейка.
   const FILE_NAMES = '.s3-ver-file, td.s3-doc-name:not(:has(.s3-ver-name))'
 
-  it('«ВОР»: счётчики подвкладок; дерево ВОР строкой, у «Объединённого» и у каждого ВОР — значок xlsx; строка инструментов; старого переключателя и «Скачать Excel» нет', async () => {
+  it('«ВОР»: счётчики подвкладок; дерево ВОР столбиком (общий вид с «Материалами» и «Сводными КП»), у «Объединённого» и у каждого ВОР — значок xlsx; строка инструментов; старого переключателя и «Скачать Excel» нет', async () => {
     const { page, errors, close } = await open()
     try {
       assert.deepEqual((await page.locator('.tsc-seg [role="tab"]').allInnerTexts()).map(text), ['ВОР 90', 'РД 2', 'ТЗ 1', 'График 1', 'БСМ'])
       await page.locator('.estimate-table').waitFor()
-      assert.equal(await page.locator('.estimate-doc-tab').count(), 4, 'Объединённый + три документа')
+      assert.equal(await page.locator('.doc-tree-tab').count(), 4, 'Объединённый + три документа')
       assert.deepEqual(await page.locator('.tsc-xlsx').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label'))), [
         'Скачать ВОР «Объединённый ВОР», xlsx', 'Скачать ВОР «Корпус 1», xlsx', 'Скачать ВОР «Корпус 2», xlsx', 'Скачать ВОР «Паркинг», xlsx',
       ])
       assert.equal(await page.locator('.tsc-xlsx').first().getAttribute('title'), 'Скачать ВОР «Объединённый ВОР» (xlsx)')
-      // Строкой: плашки ВОР стоят в один ряд, а не столбиком.
-      const tops = await page.locator('.estimate-doc-tabs-children .estimate-doc-tab').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)))
-      assert.equal(new Set(tops).size, 1, `дерево ВОР — строкой: ${tops}`)
+      // Столбиком: «Объединённый» на всю ширину дерева, ВОРы под ним друг под другом (решение владельца 2026-12-10).
+      const shape = await treeShape(page, '.tsc-pane .doc-tree')
+      assertTreeColumn(shape, 'ВОР')
       // Строка инструментов: «Свернуть всё», «Развернуть всё», «Файлы ВОР», справа «Удалить все ВОРы» и «+ Добавить ВОР».
       const tools = page.locator('.tsc-tools-row')
       assert.deepEqual((await tools.locator('button, label').allInnerTexts()).map(text), ['Свернуть всё', 'Развернуть всё', 'Файлы ВОР 1', 'Удалить все ВОРы', '+ Добавить ВОР'])
@@ -546,14 +594,14 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     try {
       await page.locator('.estimate-table').waitFor()
       const tree = await page.evaluate(() => {
-        const list = document.querySelector('.estimate-doc-tabs [role="tablist"]')
+        const list = document.querySelector('.doc-tree [role="tablist"]')
         const owned = list.getAttribute('aria-owns').split(' ').map((id) => document.getElementById(id))
         return {
           label: list.getAttribute('aria-label'),
           children: list.children.length,
           ownedRoles: owned.map((el) => el?.getAttribute('role')),
           ownedSelected: owned.map((el) => el?.getAttribute('aria-selected')),
-          ownedNames: owned.map((el) => el?.querySelector('.estimate-doc-tab-label')?.textContent),
+          ownedNames: owned.map((el) => el?.querySelector('.doc-tree-label')?.textContent),
           // Значок xlsx — следующий сосед своей плашки и ни у одной плашки/значка нет предка tablist.
           xlsxAfterTab: owned.map((el) => el?.nextElementSibling?.className),
           xlsxInList: document.querySelectorAll('[role="tablist"] .tsc-xlsx').length,
@@ -565,7 +613,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.deepEqual(tree.ownedRoles, ['tab', 'tab', 'tab', 'tab'])
       assert.deepEqual(tree.ownedSelected, ['true', 'false', 'false', 'false'])
       assert.deepEqual(tree.ownedNames, ['Объединённый ВОР', 'Корпус 1', 'Корпус 2', 'Паркинг'])
-      assert.deepEqual(tree.xlsxAfterTab, ['tsc-xlsx', 'tsc-xlsx', 'tsc-xlsx', 'tsc-xlsx'])
+      assert.deepEqual(tree.xlsxAfterTab, Array(4).fill('doc-tree-addon tsc-xlsx'))
       assert.equal(tree.xlsxInList, 0)
       assert.equal(tree.buttonsInList, 0)
       // Для читалок и тестов вкладки по-прежнему вкладки: выбор переключает документ.
@@ -601,7 +649,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.deepEqual(c2.book.rows('Исходный ВОР')[0].slice(0, 9), ['№ п/п', 'КОД', 'Наименование затрат', 'Ед. изм.', 'Объём работ', 'Объём материалов', 'Стоимость материалов от снабжения', 'Цена материалов, ₽', 'Цена работ, ₽'])
 
       // Паркинг — не выбранный в таблице ВОР: значок выгружает именно его, а не «Объединённый».
-      assert.equal(await page.locator('.estimate-doc-tab.active .estimate-doc-tab-label').innerText(), 'Объединённый ВОР')
+      assert.equal(await page.locator('.doc-tree-tab.active .doc-tree-label').innerText(), 'Объединённый ВОР')
       const park = await downloadOf(page, () => page.getByRole('button', { name: 'Скачать ВОР «Паркинг», xlsx' }).click())
       assert.equal(park.name, `ВОР_Паркинг_${label}.xlsx`)
       assert.deepEqual(anchors(park.book).sort(), own('Паркинг').map((it) => it.id).sort())
@@ -1824,25 +1872,34 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('дерево КП столбиком: «Объединённый КП» сверху, ВОРы под ним друг под другом (З-3)', async () => {
+  it('одно дерево документов в трёх вкладках: «ВОР», «Материалы» и «Сводные КП» — «Объединённый» на всю ширину, ВОРы столбиком (З-3, решение 2026-12-10)', async () => {
     const { page, errors, close } = await open('', '/tenders/tender-1?tab=kp')
     try {
-      await page.locator('.proposals-doc-tree').waitFor({ timeout: 60000 })
-      const boxes = await page.evaluate(() => {
-        const r = (el) => { const b = el.getBoundingClientRect(); return { x: Math.round(b.left), y: Math.round(b.top), h: Math.round(b.height) } }
-        return {
-          parent: r(document.querySelector('.proposals-doc-tab-parent')),
-          children: [...document.querySelectorAll('.proposals-doc-tab-child')].map(r),
-        }
-      })
-      assert.ok(boxes.children.length >= 3, `ВОРов: ${boxes.children.length}`)
-      let above = boxes.parent
-      for (const child of boxes.children) {
-        assert.ok(child.y >= above.y + above.h, `ВОР под предыдущим: ${JSON.stringify({ above, child })}`)
-        above = child
-      }
-      assert.equal(new Set(boxes.children.map((c) => c.x)).size, 1, 'ВОРы выровнены по одной вертикали')
-      assert.ok(boxes.children[0].x > boxes.parent.x, 'ВОРы со сдвигом вправо от «Объединённого»')
+      const shapes = {}
+      await page.locator('.proposals-section .doc-tree').waitFor({ timeout: 60000 })
+      shapes.kp = await treeShape(page, '.proposals-section .doc-tree')
+      await card(page, 'Анализ расценок').click()
+      await page.getByRole('tab', { name: /^Материалы/ }).click()
+      await page.locator('.sp-vor-tree.doc-tree').waitFor({ timeout: 60000 })
+      shapes.mats = await treeShape(page, '.sp-vor-tree.doc-tree')
+      await card(page, 'Тендерный пакет').click()
+      await page.locator('.estimate-table').waitFor()
+      shapes.vor = await treeShape(page, '.tsc-pane:not([hidden]) .doc-tree')
+      for (const [name, shape] of Object.entries(shapes)) assertTreeColumn(shape, name)
+      assert.deepEqual(Object.values(shapes).map((s) => s.parentLabel), ['Объединённый КП', 'Объединённый ВОР', 'Объединённый ВОР'])
+      assert.deepEqual(Object.values(shapes).map((s) => s.childLabels), Array(3).fill(['Корпус 1', 'Корпус 2', 'Паркинг']))
+      // Вид один: те же отступ части от «Объединённого», рамка и цвет выбранной плашки.
+      assert.equal(new Set(Object.values(shapes).map((s) => s.indent)).size, 1, `сдвиг ВОР одинаков: ${JSON.stringify(Object.values(shapes).map((s) => s.indent))}`)
+      assert.equal(new Set(Object.values(shapes).map((s) => s.activeBg)).size, 1, 'выбранная плашка одного цвета')
+      assert.equal(new Set(Object.values(shapes).map((s) => s.border)).size, 1, 'рамка дерева одна')
+      // У каждого дерева — свой список вкладок для читалок, выбор работает.
+      assert.deepEqual(await page.getByRole('tablist', { name: 'Документы ВОР' }).count(), 1)
+      await card(page, 'Сводные КП').click()
+      const kpList = page.getByRole('tablist', { name: 'ВОРы сравнения КП' })
+      await kpList.waitFor({ state: 'attached' })
+      await page.getByRole('tab', { name: /^Паркинг/ }).click()
+      assert.equal(await page.getByRole('tab', { name: /^Паркинг/ }).getAttribute('aria-selected'), 'true')
+      assert.equal(await page.getByRole('tab', { name: /^Объединённый КП/ }).getAttribute('aria-selected'), 'false')
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -2315,14 +2372,18 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
         return {
           scrolls: tabs.scrollWidth > tabs.clientWidth,
           theadHidden: getComputedStyle(facts.querySelector('thead')).display === 'none',
-          labels: [label('works'), label('start'), label('responsible')],
+          labels: [label('start'), label('responsible')],
+          works: document.querySelector('.tsc-works-label').textContent,
+          pair: (() => { const a = document.querySelector('.tsc-facts td[data-col="start"]').getBoundingClientRect(); const b = document.querySelector('.tsc-facts td[data-col="end"]').getBoundingClientRect(); return Math.round(a.top) === Math.round(b.top) && a.right <= b.left })(),
           createdHidden: getComputedStyle(document.querySelector('.tsc-created')).display === 'none',
           toolsInside: tools.right <= window.innerWidth && tools.left >= 0,
         }
       })
       assert.equal(m.scrolls, true, 'карточки прокручиваются')
       assert.equal(m.theadHidden, true)
-      assert.deepEqual(m.labels, ['"Выполняемые работы"', '"Начало работ"', '"Ответственный по тендеру"'])
+      assert.deepEqual(m.labels, ['"Начало работ"', '"Ответственный по тендеру"'])
+      assert.equal(m.works, 'Выполняемые работы', 'работы — своей строкой и на телефоне')
+      assert.equal(m.pair, true, 'начало и окончание работ — парой в ряд')
       assert.equal(m.createdHidden, true)
       assert.equal(m.toolsInside, true)
       for (const tab of ['Анализ расценок', 'Сводные КП', 'Участники', 'Тендерный пакет']) {
@@ -2366,10 +2427,11 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark')
       const colors = await page.evaluate(() => {
         const rgb = (el) => getComputedStyle(el).color
-        return { h1: rgb(document.querySelector('.tsc-title h1')), cell: rgb(document.querySelector('.tsc-facts td[data-col="works"]')), primary: (() => { const s = document.createElement('span'); s.style.color = 'var(--text-primary)'; document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c })() }
+        return { h1: rgb(document.querySelector('.tsc-title h1')), cell: rgb(document.querySelector('.tsc-facts td[data-col="start"]')), works: rgb(document.querySelector('.tsc-works-text')), primary: (() => { const s = document.createElement('span'); s.style.color = 'var(--text-primary)'; document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c })() }
       })
       assert.equal(colors.h1, colors.primary)
       assert.equal(colors.cell, colors.primary)
+      assert.equal(colors.works, colors.primary, 'строка работ читается в тёмной теме')
       const luminance = (c) => { const [r, g, b] = c.match(/\d+/g).map(Number); return (0.299 * r + 0.587 * g + 0.114 * b) / 255 }
       assert.ok(luminance(colors.h1) > 0.6, `заголовок светлый на тёмном фоне (${colors.h1})`)
       for (const tab of ['Анализ расценок', 'Сводные КП', 'Участники', 'Тендерный пакет']) await card(page, tab).click()

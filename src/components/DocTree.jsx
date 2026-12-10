@@ -1,0 +1,83 @@
+import { useId } from 'react'
+import './DocTree.css'
+
+// Дерево документов «Объединённый + части» — один вид во всех вкладках экрана тендера: ВОР («Тендерный пакет» → «ВОР»), расценка
+// снабжения («Анализ расценок и ПЗ» → «Материалы») и «Сравнение КП» («Сводные КП»). Строка «Объединённого» — на всю ширину, части —
+// столбиком под ней с линиями дерева (├─ └─). Образец — прежнее дерево «Объединённый КП» (решение владельца 2026-12-10).
+//
+//   label    — подпись списка вкладок для экранного диктора (aria-label);
+//   selected — 'all' («Объединённый») или key части; onSelect(key);
+//   parent   — { label, count, hint, title, addon }: hint — сводка справа в строке «Объединённого»;
+//   items    — [{ key, label, count, title, addon, meta, below, rowTitle }]:
+//              addon — кнопка вплотную справа от плашки (значок xlsx), класс doc-tree-addon ставит вызывающий;
+//              meta  — сведения в той же строке после плашки; below — строки под плашкой (изменения, замечания);
+//              rowTitle — подсказка всей строки части (title плашки поверх неё);
+//   className — дополнительный класс корня (размер шрифта сведений и т. п.).
+//
+// ARIA: рядом с плашками стоят свои кнопки (xlsx, действия), а внутри tablist допустимы только вкладки. Поэтому список вкладок — пустой
+// элемент, который владеет плашками через aria-owns; плашки стоят в разметке на своих местах.
+export default function DocTree({ label, selected, onSelect, parent, items, className = '' }) {
+  const baseId = useId()
+  if (!items || items.length === 0) return null
+  const tabId = (i) => `${baseId}-tab-${i}` // 0 — «Объединённый», дальше — части по порядку
+  const owns = Array.from({ length: items.length + 1 }, (_, i) => tabId(i)).join(' ')
+  const plate = (tab, addon) => <span className={`doc-tree-plate${addon ? ' has-addon' : ''}`}>{tab}{addon || null}</span>
+  const allOn = selected === 'all'
+
+  return (
+    <div className={`doc-tree ${className}`.trim()}>
+      <div className="doc-tree-tablist" role="tablist" aria-label={label} aria-orientation="vertical" aria-owns={owns} />
+      <div className="doc-tree-row is-parent">
+        {plate(
+          <button
+            type="button"
+            id={tabId(0)}
+            role="tab"
+            aria-selected={allOn}
+            className={`doc-tree-tab doc-tree-parent${allOn ? ' active' : ''}`}
+            onClick={() => onSelect('all')}
+            title={parent.title}
+          >
+            <span className="doc-tree-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 7h18" /><path d="M3 12h18" /><path d="M3 17h18" />
+              </svg>
+            </span>
+            <span className="doc-tree-label">{parent.label}</span>
+            {parent.count != null && <span className="doc-tree-count">{parent.count}</span>}
+            {parent.hint && <span className="doc-tree-hint">{parent.hint}</span>}
+          </button>,
+          parent.addon,
+        )}
+      </div>
+      <div className="doc-tree-children">
+        {items.map((it, i) => {
+          const on = selected === it.key
+          return (
+            <div key={it.key} className={`doc-tree-node${i === items.length - 1 ? ' is-last' : ''}`}>
+              <div className="doc-tree-row" title={it.rowTitle}>
+                {plate(
+                  <button
+                    type="button"
+                    id={tabId(i + 1)}
+                    role="tab"
+                    aria-selected={on}
+                    className={`doc-tree-tab doc-tree-child${on ? ' active' : ''}`}
+                    onClick={() => onSelect(it.key)}
+                    title={it.title}
+                  >
+                    <span className="doc-tree-label">{it.label}</span>
+                    {it.count != null && <span className="doc-tree-count">{it.count}</span>}
+                  </button>,
+                  it.addon,
+                )}
+                {it.meta && <div className="doc-tree-meta">{it.meta}</div>}
+              </div>
+              {it.below && <div className="doc-tree-below">{it.below}</div>}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}

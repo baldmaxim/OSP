@@ -18,6 +18,7 @@ import PaperclipIcon from '../icons/PaperclipIcon'
 import { fetchEmployees, employeesById } from '../../services/employees'
 import { chunkList } from '../../utils/inChunks'
 import { downloadS3File } from '../FileDownload'
+import DocTree from '../DocTree'
 import {
   adoptVersion, autofillFromOtherTenders, carryRate, classifyError, clearRate, confirmRateUnit, deleteSource, deleteSupplyDoc,
   deliveryEnabled, downloadVorFile, estimateSignatures, loadChangeMarker, loadChangedRateIds, isWebLink, linkFilesEnabled, loadDocsByIds,
@@ -2861,46 +2862,37 @@ export default function SupplyPricingPanel({
     setSuggest(null)
   }
   const renderVorTree = () => (
-    <div className="estimate-doc-tabs sp-vor-tree" role="tablist" aria-label="ВОРы тендера">
-      <button type="button" role="tab" aria-selected={docSelected === 'all'}
-        className={`estimate-doc-tab estimate-doc-tab-parent ${docSelected === 'all' ? 'active' : ''}`}
-        onClick={() => selectDoc('all')} title="Объединённый ВОР — позиции всех документов вместе">
-        <span className="estimate-doc-tab-parent-icon" aria-hidden>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 7h18" /><path d="M3 12h18" /><path d="M3 17h18" />
-          </svg>
-        </span>
-        <span className="estimate-doc-tab-label">Объединённый ВОР</span>
-        <span className="estimate-doc-tab-count">{grand.positions}</span>
-        <span className="estimate-doc-tab-parent-hint">
-          расценено {grand.priced} из {grand.positions} · {formatAmount(grand.total)} ₽ · {docViews.length} {docViews.length === 1 ? 'документ' : docViews.length < 5 ? 'документа' : 'документов'}
-        </span>
-      </button>
-      <div className="estimate-doc-tabs-children">
-        {docViews.map((d, i) => {
-          const m = vorMeta(d)
-          const on = docSelected === d.name
-          return (
-            <div key={d.name} className={`sp-vor-node${i === docViews.length - 1 ? ' is-last' : ''}`}>
-              <span className="estimate-doc-tab-branch" aria-hidden />
-              <div className="sp-vor-node-head" title={m.title}>
-                <button type="button" role="tab" aria-selected={on}
-                  className={`estimate-doc-tab estimate-doc-tab-child ${on ? 'active' : ''}`}
-                  onClick={() => selectDoc(d.name)} title={`Показать позиции ВОР «${d.title}»`}>
-                  <span className="estimate-doc-tab-label">{d.title}</span>
-                  <span className="estimate-doc-tab-count">{d.positions.length}</span>
-                </button>
-                {m.bound && <span className="sp-muted">в карточке «{d.name}»</span>}
-                <span className="sp-vor-count ui-num">расценено {d.priced} из {d.positions.length}</span>
-                <span className="sp-vor-sum ui-num">{formatAmount(d.total)} ₽</span>
-                {renderVorActions(d, m)}
-              </div>
-              {(m.revs.length > 0 || m.notes.length > 0) && <div className="sp-vor-node-notes">{renderVorNotes(d, m)}</div>}
-            </div>
-          )
-        })}
-      </div>
-    </div>
+    <DocTree
+      className="sp-vor-tree"
+      label="ВОРы тендера"
+      selected={docSelected}
+      onSelect={selectDoc}
+      parent={{
+        label: 'Объединённый ВОР',
+        count: grand.positions,
+        hint: `расценено ${grand.priced} из ${grand.positions} · ${formatAmount(grand.total)} ₽ · ${docViews.length} ${docViews.length === 1 ? 'документ' : docViews.length < 5 ? 'документа' : 'документов'}`,
+        title: 'Объединённый ВОР — позиции всех документов вместе',
+      }}
+      items={docViews.map((d) => {
+        const m = vorMeta(d)
+        return {
+          key: d.name,
+          label: d.title,
+          count: d.positions.length,
+          title: `Показать позиции ВОР «${d.title}»`,
+          rowTitle: m.title,
+          meta: (
+            <>
+              {m.bound && <span className="sp-muted">в карточке «{d.name}»</span>}
+              <span className="sp-vor-count ui-num">расценено {d.priced} из {d.positions.length}</span>
+              <span className="sp-vor-sum ui-num">{formatAmount(d.total)} ₽</span>
+              {renderVorActions(d, m)}
+            </>
+          ),
+          below: m.revs.length > 0 || m.notes.length > 0 ? renderVorNotes(d, m) : null,
+        }
+      })}
+    />
   )
   const linkDocOf = (link) => (link?.s3_document_id ? (linkDocs.get(link.s3_document_id) || null) : null)
   const commentOf = (row) => (commentsByKey ? row.targets.map((t) => commentsByKey.get(t.p.k)).find(Boolean) || null : null)

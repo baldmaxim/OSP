@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   toTenderView, tabSummaries, parseTabParam, defaultSub, tenderEndCountdown, tenderCrumbs, archiveRows, costPlanView,
-  moscowDateKey, daysBetween, participantStats, pluralRu, formatTenderDate, tenderWinners, tenderResponsible, safeHttpUrl,
+  moscowDateKey, daysBetween, participantStats, pluralRu, formatTenderDate, tenderWinners, tenderResponsible, TENDER_RESPONSIBLE_EMAIL, safeHttpUrl,
   editRegistryPath, phaseSummaryText, STAFF_TABS, DOC_SECTIONS, docSectionOfSub, docSectionCounts, parseSummaryLinkInput,
 } from '../../src/utils/tenderScreenModel.js'
 
@@ -400,7 +400,7 @@ describe('Вид тендера', () => {
     assert.equal(v.mapLink, 'https://yandex.ru/maps/?pt=1,2')
     assert.deepEqual([v.facts.start, v.facts.end, v.facts.tenderEnd], ['10.01.2026', '20.12.2026', '10.12.2026'])
     assert.equal(v.facts.countdown.text, 'через 2 дн.')
-    assert.deepEqual(v.facts.responsible, { name: 'Архипов Антон Михайлович', position: 'Инженер ОСП', phone: '+7 (701) 000-00-01', tel: '+77010000001' })
+    assert.deepEqual(v.facts.responsible, { name: 'Архипов Антон Михайлович', position: 'Инженер ОСП', phone: '+7 (701) 000-00-01', tel: '+77010000001', email: 'tender.osp@su10.ru' })
     assert.equal(v.facts.works, 'Устройство вентилируемого фасада')
     assert.equal(v.editPath, '/tenders/construction?edit=t-1')
     assert.equal(v.isMainConstruction, true)
@@ -435,11 +435,12 @@ describe('Вид тендера', () => {
     assert.equal(formatTenderDate('мусор'), '')
   })
 
-  it('ответственный тендера на материалы — из снабжения, без телефона; пустые значения — пустые строки', () => {
+  it('ответственный тендера на материалы — из снабжения, без телефона; почта общая — только при ответственном; пустые значения — пустые строки', () => {
     const r = tenderResponsible(tender({ tender_type: 'materials', materials_resp_name: 'Снабженцев С. С.' }))
-    assert.deepEqual(r, { name: 'Снабженцев С. С.', position: '', phone: '', tel: '' })
+    assert.deepEqual(r, { name: 'Снабженцев С. С.', position: '', phone: '', tel: '', email: TENDER_RESPONSIBLE_EMAIL })
+    assert.equal(TENDER_RESPONSIBLE_EMAIL, 'tender.osp@su10.ru')
     assert.equal(tenderResponsible(tender({ materials_resp_name: 'Снабженцев С. С.' })).name, 'Архипов Антон Михайлович', 'у основного тендера — прежний контакт')
-    assert.deepEqual(tenderResponsible(tender({ responsible_contact: null })), { name: '', position: '', phone: '', tel: '' })
+    assert.deepEqual(tenderResponsible(tender({ responsible_contact: null })), { name: '', position: '', phone: '', tel: '', email: '' }, 'без ответственного почты нет')
   })
 
   it('победители: несколько через tender_winners, откат на одного', () => {

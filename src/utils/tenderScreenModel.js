@@ -405,8 +405,12 @@ export function costPlanView(tender) {
   }
 }
 
+// Почта ответственного по тендеру в шапке — пока одна общая для всех тендеров и ответственных (решение владельца 2026-12-10:
+// «на данном этапе везде хардкодом»). Своё поле почты у контакта — позже; тогда заменить здесь, разметка не меняется.
+export const TENDER_RESPONSIBLE_EMAIL = 'tender.osp@su10.ru'
+
 // Ответственный по тендеру. У тендера на материалы — сотрудник снабжения из реестра (materials_resp_name), пока он не
-// назначен — прежний контакт; телефон есть только у контакта.
+// назначен — прежний контакт; телефон есть только у контакта. Почта — только при назначенном ответственном.
 export function tenderResponsible(tender) {
   const fromSupply = tender?.tender_type === MATERIALS_TYPE && tender.materials_resp_name
   const name = fromSupply || tender?.responsible_contact?.full_name || ''
@@ -417,6 +421,7 @@ export function tenderResponsible(tender) {
     position: contact?.position || '',
     phone,
     tel: phone ? phone.replace(/[^\d+]/g, '') : '',
+    email: name ? TENDER_RESPONSIBLE_EMAIL : '',
   }
 }
 

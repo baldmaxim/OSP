@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from '
 import { db } from '../api'
 import TenderProposalUploadModal from './TenderProposalUploadModal'
 import VirtualTableBody from './VirtualTableBody'
+import DocTree from './DocTree'
 import { normalizeKey, normalizeUnit } from '../utils/parseProposalExcel'
 import { supplyUnitPrice, supplyTotal } from '../utils/supplyRateHelpers'
 import { fetchAllRowsParallel } from '../utils/fetchAllRows'
@@ -720,43 +721,24 @@ function TenderProposalsCompare({
         )}
       </div>
 
-      {/* Tree-tabs: Объединённый + дочерние ВОРы (как во вкладке ВОР) */}
-      <div className="proposals-doc-tree">
-        <button
-          type="button"
-          className={`proposals-doc-tab proposals-doc-tab-parent ${selectedDoc === 'all' ? 'active' : ''}`}
-          onClick={() => setSelectedDoc('all')}
-        >
-          <span className="proposals-doc-tab-parent-icon" aria-hidden>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M3 7h18" /><path d="M3 12h18" /><path d="M3 17h18" />
-            </svg>
-          </span>
-          <span className="proposals-doc-tab-label">Объединённый КП</span>
-          <span className="proposals-doc-tab-count">{proposalsCount}</span>
-          <span className="proposals-doc-tab-parent-hint">
-            по {docNames.length}{' '}
-            {docNames.length === 1 ? 'ВОРу' : docNames.length < 5 ? 'ВОРам' : 'ВОРам'}
-          </span>
-        </button>
-        <div className="proposals-doc-tabs-children">
-          {docNames.map((name, i) => {
-            const isLast = i === docNames.length - 1
-            return (
-              <button
-                key={name}
-                type="button"
-                className={`proposals-doc-tab proposals-doc-tab-child ${selectedDoc === name ? 'active' : ''} ${isLast ? 'is-last' : ''}`}
-                onClick={() => setSelectedDoc(name)}
-              >
-                <span className="proposals-doc-tab-branch" aria-hidden />
-                <span className="proposals-doc-tab-label">{name}</span>
-                <span className="proposals-doc-tab-count">{cpCountByDoc.get(name) || 0}</span>
-              </button>
-            )
-          })}
-        </div>
-      </div>
+      {/* Дерево: «Объединённый КП» + ВОРы столбиком (общий вид DocTree, как во вкладках «ВОР» и «Материалы»). */}
+      <DocTree
+        label="ВОРы сравнения КП"
+        selected={selectedDoc}
+        onSelect={setSelectedDoc}
+        parent={{
+          label: 'Объединённый КП',
+          count: proposalsCount,
+          hint: `по ${docNames.length} ${docNames.length === 1 ? 'ВОРу' : 'ВОРам'}`,
+          title: 'Объединённый КП — все ВОРы вместе',
+        }}
+        items={docNames.map((name) => ({
+          key: name,
+          label: name,
+          count: cpCountByDoc.get(name) || 0,
+          title: `КП по ВОР «${name}»`,
+        }))}
+      />
 
       {loading ? (
         <div className="proposals-empty"><p>Загрузка…</p></div>

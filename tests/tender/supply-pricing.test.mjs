@@ -321,9 +321,12 @@ describe('Расценка снабжением: таблица', { skip: !launc
     const { page, context, errors } = await open('', '/tenders/tender-p')
     try {
       await openCardMaterials(page)
-      await vors(page, 'ВОРы тендера: 2').waitFor()
-      await openVors(page)
-      assert.ok(await page.getByRole('button', { name: /загрузить цены из Excel/ }).count() >= 2)
+      // В карточке ВОРы — общим деревом (DocTree, как во вкладках «ВОР» и «Сводные КП»), спойлера «ВОРы тендера» нет.
+      const tree = page.locator('.sp-vor-tree.doc-tree')
+      await tree.waitFor()
+      assert.equal(await tree.locator('.doc-tree-child').count(), 2)
+      assert.equal(await page.locator('.sp-vors').count(), 0)
+      assert.equal(await tree.locator('.doc-tree-meta').getByRole('button', { name: /загрузить цены из Excel/ }).count(), 2, 'у каждого ВОР — своя загрузка цен')
       assert.equal(await page.getByText('Расценка снабжения на сайте').count(), 0)
       await enter(page.getByLabel(price('Кран шаровой Ду15', 'ВК')), '700')
       await page.waitForFunction(() => window.__fakeDb.tender_vor_supply_rates.some((r) => r.estimate_name === 'ВК' && r.supply_price === 700))

@@ -136,7 +136,7 @@
 
   /* ── Вкладки → горизонтальная прокрутка вместо переноса ──── */
   .contract-tabs, .admin-tabs, .bsm-tabs-main, .bsm-tabs-sub,
-  .contacts-tabs, .estimate-doc-tabs, .status-tabs,
+  .contacts-tabs, .status-tabs,
   .tender-tabs, .rr-top-tabs,
   .cost-plans-tabs, .gd-tabs, .tasks-tabs, .cp-detail-tabs {
     flex-wrap: nowrap;
@@ -146,7 +146,7 @@
   }
   .contract-tabs::-webkit-scrollbar, .admin-tabs::-webkit-scrollbar,
   .bsm-tabs-main::-webkit-scrollbar, .bsm-tabs-sub::-webkit-scrollbar,
-  .contacts-tabs::-webkit-scrollbar, .estimate-doc-tabs::-webkit-scrollbar,
+  .contacts-tabs::-webkit-scrollbar,
   .status-tabs::-webkit-scrollbar, .tender-tabs::-webkit-scrollbar,
   .rr-top-tabs::-webkit-scrollbar,
   .cost-plans-tabs::-webkit-scrollbar, .gd-tabs::-webkit-scrollbar,

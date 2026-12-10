@@ -1,0 +1,128 @@
+/* ══ Дерево документов «Объединённый + части» (DocTree.jsx) ══════════════════════════════════════════════════════════════
+   Один вид для ВОР («Тендерный пакет»), расценки снабжения («Анализ расценок и ПЗ» → «Материалы») и «Сравнения КП»: рамка, строка
+   «Объединённого» на всю ширину со сводкой справа, части — столбиком под ней с пунктирными линиями дерева (├─ └─). Вид — прежнее
+   дерево «Объединённый КП» (решение владельца 2026-12-10). Выбранная плашка — спокойный slate-600 (в тёмной теме — slate-500). */
+
+.doc-tree {
+  --doc-tree-mid: calc(0.4375rem + 0.5625rem + 1px); /* середина плашки части по высоте: отступ + половина строки + рамка */
+  --doc-tree-gap: 0.25rem;
+  --doc-tree-active: #475569;
+  display: flex;
+  flex-direction: column;
+  gap: var(--doc-tree-gap);
+  margin: 0 0 0.75rem;
+  padding: 0.75rem 0.875rem 0.875rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+}
+[data-theme='dark'] .doc-tree { --doc-tree-active: #64748b; }
+
+/* Пустой список вкладок (владеет плашками через aria-owns): в раскладку не входит. */
+.doc-tree-tablist { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+/* Строка: плашка (с кнопкой вплотную) и сведения; на узком экране сведения уходят под плашку. */
+.doc-tree-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-width: 0; }
+.doc-tree-plate { display: inline-flex; align-items: stretch; min-width: 0; max-width: 100%; }
+.doc-tree-row.is-parent > .doc-tree-plate { flex: 1 1 100%; }
+.doc-tree-row.is-parent .doc-tree-tab { flex: 1 1 auto; }
+
+.doc-tree-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 0.4375rem 0.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  font-weight: 500;
+  font-style: normal;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+.doc-tree-tab:hover { border-color: var(--doc-tree-active); color: var(--text-primary); }
+.doc-tree-tab.active { border-color: var(--doc-tree-active); background: var(--doc-tree-active); color: #fff; }
+.doc-tree-tab:focus-visible { z-index: 1; outline: 2px solid var(--primary-color); outline-offset: 1px; }
+
+.doc-tree-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-tree-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 0.4375rem;
+  border-radius: 9px;
+  background: var(--bg-tertiary);
+  color: var(--text-tertiary);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.doc-tree-tab.active .doc-tree-count { background: rgba(255, 255, 255, 0.22); color: #fff; }
+
+/* «Объединённый»: крупнее, со значком и сводкой справа (на узком экране сводка переносится под название). */
+.doc-tree-parent { flex-wrap: wrap; row-gap: 0.125rem; padding: 0.5625rem 0.875rem; font-size: 0.875rem; font-weight: 600; }
+.doc-tree-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: #475569;
+}
+[data-theme='dark'] .doc-tree-icon { color: #cbd5e1; }
+.doc-tree-parent.active .doc-tree-icon { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.doc-tree-hint { margin-left: auto; color: var(--text-tertiary); font-size: 0.75rem; font-style: italic; font-weight: 500; }
+.doc-tree-parent.active .doc-tree-hint { color: rgba(255, 255, 255, 0.78); }
+
+/* Кнопка вплотную справа от плашки (значок xlsx): общая рамка, у выбранной плашки — её цвет. */
+.doc-tree-plate.has-addon > .doc-tree-tab { border-radius: 4px 0 0 4px; }
+.doc-tree-plate > .doc-tree-addon { flex: none; align-self: stretch; height: auto; margin-left: -1px; border-radius: 0 4px 4px 0; }
+.doc-tree-plate > .doc-tree-tab.active + .doc-tree-addon { border-color: var(--doc-tree-active); }
+
+/* Части — столбиком со сдвигом вправо; линии дерева рисует каждый узел сам (без заливки фоном — не зависит от подложки). */
+.doc-tree-children { display: flex; flex-direction: column; gap: var(--doc-tree-gap); padding-left: 1.5rem; }
+.doc-tree-node { position: relative; min-width: 0; }
+.doc-tree-node::before {
+  content: '';
+  position: absolute;
+  top: calc(-1 * var(--doc-tree-gap));
+  bottom: 0;
+  left: -0.8125rem;
+  border-left: 1px dashed var(--border-color);
+}
+.doc-tree-node.is-last::before { bottom: auto; height: calc(var(--doc-tree-gap) + var(--doc-tree-mid)); }
+.doc-tree-node::after {
+  content: '';
+  position: absolute;
+  top: var(--doc-tree-mid);
+  left: -0.8125rem;
+  width: 0.8125rem;
+  border-top: 1px dashed var(--border-color);
+}
+.doc-tree-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.125rem 0.75rem; min-width: 0; }
+.doc-tree-below { padding: 0.125rem 0 0.25rem 0.75rem; }
+
+/* Телефон: длинные имена переносятся, а не обрезаются (подсказки при наведении там нет). */
+@media (max-width: 768px) {
+  .doc-tree { padding: 0.625rem 0.625rem 0.75rem; }
+  .doc-tree-children { padding-left: 1.25rem; }
+  .doc-tree-node::before, .doc-tree-node::after { left: -0.6875rem; }
+  .doc-tree-node::after { width: 0.6875rem; }
+  .doc-tree-label { white-space: normal; overflow-wrap: anywhere; }
+}
