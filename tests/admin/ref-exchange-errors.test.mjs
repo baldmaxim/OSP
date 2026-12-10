@@ -123,7 +123,7 @@ describe('Обмен справочников: ответы сервера', () 
     assert.match(odd.text, /Проверить журнал и повторить/)
   })
 
-  it('коды PostgreSQL классов 22, 23, 40, 42 и P0 — окончательный отказ базы: текст базы, номер попытки сбрасывается, повтор не предлагается', () => {
+  it('коды PostgreSQL классов 22, 23, 42, P0 и 40001, 40002, 40P01 — окончательный отказ базы: текст базы, номер попытки сбрасывается, повтор не предлагается', () => {
     for (const code of ['22003', '22P02', '23502', '23503', '23505', '23514', '40001', '40P01', '42P01', '42703', '42804', '42883', 'P0001', 'P0003']) {
       const message = `ответ базы ${code}`
       const r = explainServerError({ code, message }, { action: 'apply' })
@@ -148,6 +148,33 @@ describe('Обмен справочников: ответы сервера', () 
     // Прочее (не классы 22/23/40/42/P0) остаётся «не подтверждено».
     assert.equal(explainServerError({ code: '53200', message: 'out of memory' }, { action: 'apply' }).kind, 'other')
     assert.equal(explainServerError({ code: '55P03', message: 'lock' }, { action: 'apply' }).kind, 'other')
+  })
+
+  it('класс 40: окончательны только 40001, 40002, 40P01; 40003 (итог фиксации неизвестен) и прочие — неизвестный исход, как обрыв связи', () => {
+    // Окончательный отказ: номер попытки сбрасывается, повтор не предлагается. 40001 без ref_exchange_stale — обычный откат («rejected»).
+    for (const code of ['40001', '40002', '40P01']) {
+      const message = `откат транзакции ${code}`
+      const r = explainServerError({ code, message }, { action: 'apply' })
+      assert.equal(r.kind, 'rejected', code)
+      assert.equal(r.text, `Сервер отклонил запись: ${message}`, code)
+      assert.equal(isNetworkFailure({ code, message }), false, code)
+      assert.equal(isDefiniteApplyFailure(r.kind), true, `${code}: номер попытки сбрасывается`)
+      assert.doesNotMatch(r.text, /Проверить журнал и повторить/, code)
+    }
+    // 40003 (statement_completion_unknown) и прочие коды класса 40: тот же вид, что у обрыва связи, номер попытки сохраняется.
+    for (const code of ['40003', '40000', '40004', '40P02']) {
+      const err = { code, message: 'statement completion unknown' }
+      assert.equal(isNetworkFailure(err), true, code)
+      const apply = explainServerError(err, { action: 'apply', payload })
+      assert.equal(apply.kind, 'network', code)
+      assert.equal(apply.kind, explainServerError({ code: '', message: 'Failed to fetch' }, { action: 'apply', status: 0 }).kind, `${code}: тот же вид, что обрыв`)
+      assert.equal(isDefiniteApplyFailure(apply.kind), false, `${code}: номер попытки сохраняется`)
+      assert.match(apply.text, /неизвестно, записалась ли загрузка/, code)
+      assert.match(apply.text, /Проверить журнал и повторить/, code)
+      assert.match(explainServerError(err, { action: 'revert' }).text, /неизвестно, отменена ли загрузка/, code)
+    }
+    // Класс 40 с названием ref_exchange_stale остаётся «stale» (разбор по тексту идёт раньше кода) — не меняется.
+    assert.equal(explainServerError({ code: '40001', message: 'ref_exchange_stale: x: запись изменена после проверки' }).kind, 'stale')
   })
 
   it('отмена: загрузка уже отменена и не найдена — по-русски; прочее — с названием действия', () => {
