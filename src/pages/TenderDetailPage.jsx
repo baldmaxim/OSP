@@ -33,6 +33,8 @@ import TenderProposalsSection from '../components/tender-screen/staff/TenderProp
 import TenderParticipantsSection from '../components/tender-screen/staff/TenderParticipantsSection'
 import { countVorRdDocsByCategory, RD_CATEGORY, VOR_STATEMENT_CATEGORY, LEGACY_VOR_CATEGORY } from '../services/tenderVorRd'
 import { fetchTenderDocsBrief } from '../services/tenderDocs'
+import { replaceTenderEstimate, replaceSummary } from '../services/tenderEstimate'
+import { currentEstimateDocs, currentEstimateVersionId, isCurrentEstimateRow } from '../utils/tenderEstimateVersions'
 // Порядок CSS важен: базовые стили таблиц (Tenders.css) → карточка (TenderDetail.css) → экран тендера (TenderScreen.css,
 // перебивает прежние правила шапки и вкладок) → шрифт и рабочий слой (workUi.css — последним).
 // Базовые стили таблиц (.data-table: ширина 100 %, шапка, выравнивание) — из реестра тендеров. Без этого
@@ -305,6 +307,7 @@ function TenderDetailPage() {
   // Страницы грузятся параллельно. Сортировка с тай-брейком по id обязательна:
   // row_number уникален только внутри одного ВОРа, и при нескольких ВОРах порядок
   // по нему одному неоднозначен — на границах страниц строки терялись/дублировались.
+  // Версии ВОР (миграция 20270317): на экране — только текущие строки; прежние версии (на них есть КП) остаются в базе.
   const fetchEstimateItems = async () => {
     try {
       const all = await fetchAllRowsParallel((from, to, withCount) => db
@@ -314,7 +317,7 @@ function TenderDetailPage() {
         .order('row_number', { ascending: true })
         .order('id', { ascending: true })
         .range(from, to))
-      setEstimateItems(all)
+      setEstimateItems(all.filter(isCurrentEstimateRow))
     } catch (err) {
       console.error('Ошибка загрузки сметы:', err.message)
     }
@@ -508,90 +511,61 @@ function TenderDetailPage() {
   }
 
   // Сохранение проверенной сметы в тендер.
-  // task 348: каждый ВОР сохраняется со своим estimate_name → несколько
-  // документов сосуществуют. Перезаписываем только items с этим же именем.
-  // task 366: batched insert to handle 2000+ row estimates safely.
+  // task 348: каждый ВОР сохраняется со своим estimate_name → несколько документов сосуществуют; заменяется только ВОР с этим
+  // именем. Версии ВОР (миграция 20270317): замена — одной функцией базы; на прежний состав есть КП — он остаётся прежней
+  // версией вместе с КП. Версия, которую видел пользователь, — из загруженных строк: ВОР успели изменить — отказ, страницу
+  // перечитываем.
   const handleSaveEstimate = async () => {
     if (!parsedEstimate || parsedEstimate.length === 0) return
     const docName = (estDocName || '').trim() || 'Основная смета'
     setEstimateSaving(true)
     try {
-      const { error: delErr } = await db
-        .from('tender_estimate_items')
-        .delete()
-        .eq('tender_id', tenderId)
-        .eq('estimate_name', docName)
-      if (delErr) throw delErr
-      const payload = parsedEstimate.map(it => ({
-        ...it,
-        tender_id: tenderId,
-        estimate_name: docName,
-      }))
-      // task 366: chunk insert into 500-row batches
-      const CHUNK = 500
-      let insErr = null
-      for (let i = 0; i < payload.length; i += CHUNK) {
-        const chunk = payload.slice(i, i + CHUNK)
-        let { error: chunkErr } = await db
-          .from('tender_estimate_items')
-          .insert(chunk)
-        // Подстраховка: миграция outline_level ещё не применена — сохраняем без него
-        if (chunkErr && /outline_level/i.test(chunkErr.message || '')) {
-          const stripped = chunk.map(({ outline_level, ...rest }) => rest) // eslint-disable-line no-unused-vars
-          const retry = await db.from('tender_estimate_items').insert(stripped)
-          chunkErr = retry.error
-        }
-        // task 348: подстраховка для миграции original_row_number VARCHAR(20) → TEXT.
-        // Если ещё не применена, обрезаем длинные значения до 20 символов и пробуем снова.
-        if (chunkErr && /character varying\(20\)|value too long/i.test(chunkErr.message || '')) {
-          const truncated = chunk.map(it => ({
-            ...it,
-            original_row_number: it.original_row_number
-              ? String(it.original_row_number).slice(0, 20)
-              : it.original_row_number,
-          }))
-          const retry = await db.from('tender_estimate_items').insert(truncated)
-          chunkErr = retry.error
-        }
-        if (chunkErr) {
-          insErr = chunkErr
-          break
-        }
-      }
-      if (insErr) throw insErr
+      const result = await replaceTenderEstimate({
+        tenderId,
+        estimateName: docName,
+        rows: parsedEstimate,
+        expectedVersion: currentEstimateVersionId(estimateItems, docName),
+      })
       setParsedEstimate(null)
       setPendingWorkbook(null)
       await fetchEstimateItems()
       setSelectedDocName(docName) // показать только что сохранённый документ
-      alert(`ВОР «${docName}» сохранён: ${payload.length} позиций`)
+      alert(replaceSummary(docName, result) || `ВОР «${docName}» сохранён`)
     } catch (error) {
       console.error('Ошибка сохранения ВОР:', error.message)
       alert('Ошибка сохранения ВОР: ' + error.message)
+      if (error.kind === 'conflict') await fetchEstimateItems()
     } finally {
       setEstimateSaving(false)
     }
   }
 
-  // task 348: удаляем либо выбранный документ, либо все ВОРы тендера.
+  // task 348: удаляем либо выбранный документ, либо все ВОРы тендера — той же функцией замены с пустым составом: на ВОР
+  // с КП прежняя версия и КП остаются.
   const handleClearEstimate = async () => {
     const isAll = selectedDocName === 'all'
     const msg = isAll
-      ? 'Удалить ВСЕ ВОРы тендера? Это действие нельзя отменить.'
-      : `Удалить ВОР «${selectedDocName}»? Остальные документы останутся.`
+      ? 'Удалить ВСЕ ВОРы тендера? Это действие нельзя отменить. Версии, на которые есть КП, сохранятся вместе с КП.'
+      : `Удалить ВОР «${selectedDocName}»? Остальные документы останутся. Если на него есть КП, он сохранится прежней версией вместе с КП.`
     if (!window.confirm(msg)) return
+    const docs = isAll
+      ? currentEstimateDocs(estimateItems)
+      : [{ name: selectedDocName, versionId: currentEstimateVersionId(estimateItems, selectedDocName) }]
+    const done = []
     try {
-      let q = db.from('tender_estimate_items').delete().eq('tender_id', tenderId)
-      if (!isAll) q = q.eq('estimate_name', selectedDocName)
-      const { error } = await q
-      if (error) throw error
-      if (isAll) {
-        setEstimateItems([])
-      } else {
-        setEstimateItems(prev => prev.filter(it => it.estimate_name !== selectedDocName))
-        setSelectedDocName('all')
+      for (const doc of docs) {
+        done.push(replaceSummary(doc.name, await replaceTenderEstimate({
+          tenderId, estimateName: doc.name, rows: [], expectedVersion: doc.versionId,
+        })))
       }
+      setSelectedDocName('all')
+      // Итог показываем, только если прежняя версия осталась (на неё есть КП) — обычное удаление видно по таблице.
+      const kept = done.filter((line) => /сохранена/.test(line))
+      if (kept.length) alert(kept.join('\n'))
     } catch (error) {
-      alert('Ошибка удаления ВОР: ' + error.message)
+      alert('Ошибка удаления ВОР: ' + error.message + (done.length ? `\n\nУже выполнено:\n${done.join('\n')}` : ''))
+    } finally {
+      await fetchEstimateItems()
     }
   }
 
@@ -1990,7 +1964,7 @@ function TenderDetailPage() {
               />
               {docNames.includes((estDocName || '').trim()) && (
                 <small style={{ color: '#dc2626', fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                  ⚠ ВОР с таким названием уже есть — будет перезаписан.
+                  ⚠ ВОР с таким названием уже есть — будет заменён. Если на него есть КП, прежний состав сохранится версией вместе с КП.
                 </small>
               )}
             </div>
