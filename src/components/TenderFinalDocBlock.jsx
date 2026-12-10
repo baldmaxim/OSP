@@ -2,13 +2,18 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useRole } from '../contexts/RoleContext'
 import { uploadFile, deleteDocument } from '../services/s3'
 import { downloadS3File } from './FileDownload'
+import PaperclipIcon from './icons/PaperclipIcon'
 import { fetchTenderFinalDoc, ensureTenderFinalDoc, deleteTenderDoc } from '../services/tenderDocs'
 import './TenderDocumentsTab.css'
 
-// Блок «Итоговый документ» в зоне победителя (статус тендера «Завершен»).
+// Блок «Итоговый документ» (статус тендера «Завершен»).
 // Это документ о выборе подрядчика. Взаимосвязан с вкладкой «Документы»: работает с той же
 // записью tender_docs (is_final=true), поэтому загруженное здесь видно во вкладке (выделено),
 // и наоборот. version/onChange синхронизируют оба места.
+// variant="popover" — содержимое окошка под кнопкой «Итоговый документ» в строке «Сравнение КП» (экран тендера): без поясняющей
+// строки, без внешних отступов; данные, права и загрузка (uploadFile) те же.
+// onBusyChange(true|false) — идёт ли загрузка: окошко с блоком на это время не закрывают (ошибки загрузки не пропадают, вторая
+// загрузка не стартует). Не задан — блок ведёт себя как прежде.
 
 const MAX_FILE_SIZE_MB = 50
 const MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
@@ -28,7 +33,7 @@ function validateFile(file) {
   return null
 }
 
-export default function TenderFinalDocBlock({ tenderId, canEdit = false, version = 0, onChange }) {
+export default function TenderFinalDocBlock({ tenderId, canEdit = false, version = 0, onChange, onBusyChange, variant = 'block' }) {
   const { user, userProfile } = useRole()
   const currentUserName = userProfile?.full_name || user?.email || null
 
@@ -47,6 +52,13 @@ export default function TenderFinalDocBlock({ tenderId, canEdit = false, version
   }, [tenderId])
 
   useEffect(() => { load() }, [load, version])
+
+  const busyRef = useRef(onBusyChange)
+  busyRef.current = onBusyChange
+  useEffect(() => {
+    busyRef.current?.(uploading)
+    return () => busyRef.current?.(false) // блок ушёл с экрана посреди загрузки — занятость не остаётся висеть
+  }, [uploading])
 
   const materials = [
     ...((doc?.links) || []).map((l) => ({ kind: 'link', id: `l-${l.id}`, title: l.title, url: l.url })),
@@ -109,16 +121,17 @@ export default function TenderFinalDocBlock({ tenderId, canEdit = false, version
   }
 
   const hasMaterials = materials.length > 0
+  const popover = variant === 'popover'
 
   return (
-    <div className="tender-final-doc">
+    <div className={`tender-final-doc${popover ? ' is-popover' : ''}`}>
       <div className="tfd-head">
         <span className="tfd-title">
           Итоговый документ
           <span className="tfd-badge">о выборе подрядчика</span>
         </span>
       </div>
-      <p className="tfd-subtitle">Протокол/решение о выборе подрядчика. Отображается и во вкладке «Документы» тендера.</p>
+      {!popover && <p className="tfd-subtitle">Протокол/решение о выборе подрядчика. Отображается и в «Прочих документах тендера» (вкладка «Сводные КП»).</p>}
 
       {hasMaterials ? (
         <div className="tfd-materials">
@@ -130,7 +143,7 @@ export default function TenderFinalDocBlock({ tenderId, canEdit = false, version
           ) : (
             <div key={m.id} className="tfd-material" style={{ cursor: 'default' }}>
               <button type="button" className="tfd-material" style={{ border: 'none', background: 'transparent', padding: 0, flex: 1 }} onClick={() => handleDownload(m.s3)} title={`Скачать ${m.s3.file_name}`}>
-                <span aria-hidden>📎</span>
+                <PaperclipIcon size={14} className="tfd-clip" />
                 <span className="tfd-mat-name">{m.s3.file_name}</span>
                 {m.s3.size_bytes != null && <span className="tfd-mat-size">{formatSize(m.s3.size_bytes)}</span>}
               </button>

@@ -13,16 +13,18 @@ import { currentVersions } from '../utils/docVersions'
 import './S3DocumentList.css'
 import './TenderVorRdPanel.css'
 
-// «ВОРы и РД» тендера — одна панель для вкладки карточки тендера и для окна на
-// странице «ВОРы и РД» (VorRdModal).
+// «ВОРы и РД» тендера — одна панель для карточки тендера и для окна на странице «ВОРы и РД» (VorRdModal).
+// part — какую часть показать: 'rd' — рабочая документация (подвкладка «РД» экрана тендера), 'vor' — файлы ВОР и «Загружены ранее»
+// (раскрывающийся блок «Файлы ВОР» подвкладки «ВОР»), 'all' (по умолчанию) — всё вместе, как в окне «ВОРы и РД».
+// Номеров шагов у разделов нет (08.12.2026). refreshToken — счётчик «файлы изменили снаружи»: рост перечитывает список без перезагрузки панели.
 //
-//   1. Рабочая документация — только PDF, при загрузке обязательно указываются
+//   • Рабочая документация — только PDF, при загрузке обязательно указываются
 //      шифры РД. Шифры — общий список тендера (вкладка «Шифр РД», таблица
 //      tender_rd_codes): здесь их выбирают, а недостающий можно добавить прямо в
 //      форме — он появится и во вкладке «Шифр РД».
-//   2. Ведомость объёмов работ — файлы ВОР, с версиями (миграция 20270307, решение пользователя 26.11.2026): новая
+//   • Ведомость объёмов работ — файлы ВОР, с версиями (миграция 20270307, решение пользователя 26.11.2026): новая
 //      версия ведомости прикрепляется к прежней, номера — по дате загрузки (S3DocumentList versions, utils/docVersions.js).
-//   3. «Загружены ранее» — файлы прежней общей категории «ВОРы и РД», чтобы
+//   • «Загружены ранее» — файлы прежней общей категории «ВОРы и РД», чтобы
 //      ничего из уже загруженного не пропало. Блок виден, только если такие есть.
 // Файлы всех разделов читаются одним запросом (loadVorRd) и передаются спискам — свой запрос списки не делают.
 
@@ -55,7 +57,9 @@ function formatDateTime(iso) {
   return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
-export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange }) {
+export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange, part = 'all', refreshToken = 0 }) {
+  const showRd = part !== 'vor'
+  const showVor = part !== 'rd'
   const { userProfile } = useRole()
   const byName = userProfile?.full_name || null
 
@@ -88,6 +92,15 @@ export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange }
   }, [tenderId])
 
   useEffect(() => { setLoading(true); reload() }, [reload])
+
+  // Файлы поменяли в другом месте экрана (окно «Документы (N)» архива): родитель растит refreshToken, панель перечитывает список,
+  // не пересоздаваясь и не теряя раскрытого состояния. Первое значение — загрузка выше, повторно не читаем.
+  const seenToken = useRef(refreshToken)
+  useEffect(() => {
+    if (seenToken.current === refreshToken) return
+    seenToken.current = refreshToken
+    reload()
+  }, [refreshToken, reload])
 
   // Шифры не загрузились (сеть/таймаут) — файлы показываем, но загрузку РД и правку
   // шифров закрываем: без списка шифров их не выбрать, а сохранение перезаписало бы
@@ -144,11 +157,12 @@ export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange }
   return (
     <div className="tvr-panel">
       {/* «Скачать всё» — в шапке каждого раздела: архив только его файлов (у РД — без фильтра по шифру). */}
-      {/* ── 1. Рабочая документация ── */}
+      {/* ── Рабочая документация ── */}
+      {showRd && (
       <section className="tvr-section">
         <div className="tvr-section-head">
           <div>
-            <h3 className="tvr-title"><span className="tvr-step">1</span>Рабочая документация</h3>
+            <h3 className="tvr-title">Рабочая документация</h3>
             <p className="tvr-hint">PDF-файлы РД. У каждого файла указываются шифры — из списка «Шифр РД» этого тендера.</p>
           </div>
           <div className="tvr-head-actions">
@@ -288,12 +302,14 @@ export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange }
           </div>
         )}
       </section>
+      )}
 
-      {/* ── 2. Ведомость объёмов работ ── */}
+      {/* ── Ведомость объёмов работ ── */}
+      {showVor && (
       <section className="tvr-section">
         <div className="tvr-section-head">
           <div>
-            <h3 className="tvr-title"><span className="tvr-step">2</span>Ведомость объёмов работ</h3>
+            <h3 className="tvr-title">Ведомость объёмов работ</h3>
             <p className="tvr-hint">Файлы ВОР (Excel, PDF).</p>
           </div>
           {data.vorDocs.length > 0 && (
@@ -314,16 +330,17 @@ export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange }
           onChange={() => reload({ notify: true })}
         />
       </section>
+      )}
 
-      {/* ── 3. Загружены ранее ── */}
-      {data.legacyDocs.length > 0 && (
+      {/* ── Загружены ранее ── */}
+      {showVor && data.legacyDocs.length > 0 && (
         <section className="tvr-section tvr-section--legacy">
           <div className="tvr-section-head">
             <div>
               <h3 className="tvr-title">Загружены ранее</h3>
               <p className="tvr-hint">
                 Файлы, загруженные до разделения на РД и ВОР. Их можно скачать или удалить;
-                новые файлы добавляйте в разделы выше.
+                новые файлы добавляйте в «Рабочую документацию» и «Ведомость объёмов работ».
               </p>
             </div>
             <div className="tvr-head-actions">
@@ -413,7 +430,7 @@ function CodePicker({ tenderId, codes, selected, onToggle, byName, onCodeAdded }
         <button type="button" className="tvr-link-btn" onClick={() => setShowNew(true)}>+ Новый шифр</button>
       )}
       {codes.length === 0 && (
-        <p className="tvr-hint">У тендера ещё нет шифров РД — добавьте первый. Он появится и во вкладке «Шифр РД».</p>
+        <p className="tvr-hint">У тендера ещё нет шифров РД — добавьте первый. Он появится и в списке «Шифр РД» ниже.</p>
       )}
     </div>
   )

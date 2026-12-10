@@ -26,6 +26,7 @@ const U = {
   viewer: { token: 'tok-viewer', id: '77777777-7777-4777-8777-777777777777' },
   blocked: { token: 'tok-blocked', id: '88888888-8888-4888-8888-888888888888' },
   economist: { token: 'tok-economist', id: '99999999-9999-4999-8999-999999999999' },
+  materials: { token: 'tok-materials', id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
 }
 const CONTRACT_MINE = 'c0000000-0000-4000-8000-000000000001'
 const CONTRACT_OTHER = 'c0000000-0000-4000-8000-000000000002'
@@ -37,6 +38,8 @@ const PSDC_1 = 'd0000000-0000-4000-8000-000000000001'
 const VOR_1 = 'e0000000-0000-4000-8000-000000000001'
 const TPL_1 = 'e1000000-0000-4000-8000-000000000001' // шаблон раздела (section_templates)
 const KPM_1 = 'e2000000-0000-4000-8000-000000000001' // расценка реестра КП, добавленная вручную (kp_manual_rates, 20261122)
+const REF_1 = 'e3000000-0000-4000-8000-000000000001' // загрузка «Обмена справочников» (ref_exchange_imports, 20270316): строку видит только администратор
+const REF_2 = 'e3000000-0000-4000-8000-000000000002' // она же, но строка видна всем (проверка права сервера отдельно от правила базы)
 const TDOC_1 = 'a1000000-0000-4000-8000-000000000001' // строка tender_docs (вкладка «Документы» тендера)
 const OBJECT_1 = 'f0000000-0000-4000-8000-000000000001'
 const TASK_1 = 'f1000000-0000-4000-8000-000000000001'
@@ -61,6 +64,7 @@ function supabaseState() {
       [U.viewer.id]: { role: 'viewer', counterparty_id: null, is_approved: true, is_blocked: false, full_name: 'Зритель' },
       [U.blocked.id]: { role: 'engineer', counterparty_id: null, is_approved: true, is_blocked: true },
       [U.economist.id]: { role: 'economist', counterparty_id: null, is_approved: true, is_blocked: false, full_name: 'Экономист Тестовый' },
+      [U.materials.id]: { role: 'supply', counterparty_id: null, is_approved: true, is_blocked: false, full_name: 'Снабженец Тестовый' },
     },
     docs: {
       [KEY_T1]: { row: { id: 'd1', owner_type: 'tender', owner_id: TENDER_1 }, visibleTo: [U.emp.id, U.admin.id, U.viewer.id] },
@@ -79,10 +83,12 @@ function supabaseState() {
       [U.viewer.id]: ['tenders:view', 'contracts:view'],
       // Право на документы «Расчёта ПЗ» — и никаких других: без правки «Объектов» проверка видна точнее.
       [U.economist.id]: ['cost_plan_docs:edit'],
+      // Снабжение: правка «Тендеров на материалы» и больше ничего (проверка категории work_doc — правка «Тендеров»).
+      [U.materials.id]: ['tenders_materials:view', 'tenders_materials:edit'],
     },
     myContracts: { [U.contractor.id]: [CONTRACT_MINE] },
     owners: {
-      tenders: { [TENDER_1]: [U.emp.id, U.admin.id, U.viewer.id], [TENDER_HIDDEN]: [U.admin.id] },
+      tenders: { [TENDER_1]: [U.emp.id, U.admin.id, U.viewer.id, U.materials.id], [TENDER_HIDDEN]: [U.admin.id] },
       tender_docs: { [TDOC_1]: 'all' },
       general_documents: { [GDOC_1]: 'all' },
       dc_requests: { [DC_REQUEST_1]: 'all' },
@@ -90,6 +96,7 @@ function supabaseState() {
       vor_requests: { [VOR_1]: [U.emp.id] },
       section_templates: { [TPL_1]: 'all' },
       kp_manual_rates: { [KPM_1]: 'all' },
+      ref_exchange_imports: { [REF_1]: [U.admin.id], [REF_2]: 'all' },
       contracts: { [CONTRACT_MINE]: 'all' },
       objects: { [OBJECT_1]: 'all' },
       tasks: { [TASK_1]: [U.viewer.id] },
@@ -959,6 +966,91 @@ describe('osp-api: маршруты вместо Edge Functions', { skip }, () =
       assert.deepEqual((await up(U.emp, 'customer', GDOC_1)).json(), { error: 'Unsupported owner_type: customer' })
     })
 
+    describe('«Обмен справочников» — книга загрузки (ref_exchange_imports, 20270316)', () => {
+      const body = (ownerId, over = {}) => fileBody({ owner_type: 'general', owner_id: ownerId, operation_id: OP(70), category: 'ref_exchange', ...over })
+      const send = (who, action, ownerId, over) => fn('s3-presign', who, { action, ...body(ownerId, over) })
+      const hasRow = (op) => Object.values(state.docs).some((d) => d.row.id === OP(op))
+
+      it('строка журнала видна только администратору: сотруднику владелец не найден (404), администратору — 200', async () => {
+        const denied = await send(U.emp, 'upload', REF_1)
+        assert.equal(denied.statusCode, 404)
+        assert.deepEqual(denied.json(), { error: 'Владелец файла не найден' })
+        const ok = await send(U.admin, 'upload', REF_1)
+        assert.equal(ok.statusCode, 200, ok.body)
+        assert.match(ok.json().s3_key, new RegExp(`^general/${REF_1}/`))
+      })
+
+      it('право — администратор (правка раздела «admin»): загрузка, подтверждение, изменение и скачивание; сотрудник видит строку — отказ', async () => {
+        for (const action of ['upload', 'confirm']) {
+          const res = await send(U.emp, action, REF_2)
+          assert.equal(res.statusCode, 403, action)
+          assert.deepEqual(res.json(), { error: 'Нет права на файлы этого раздела' })
+        }
+        assert.equal(hasRow(70), false, 'строки нет')
+        const asked = supa.requests.filter((r) => r.path === '/rest/v1/rpc/osp_can').map((r) => JSON.parse(r.body))
+        assert.ok(asked.some((c) => c.p_section === 'admin' && c.p_kind === 'edit'))
+        // Файл книги уже лежит: скачивает и меняет только администратор.
+        const key = `general/${REF_2}/book.xlsx`
+        state.docs[key] = { row: { id: 'dref', owner_type: 'general', owner_id: REF_2, file_name: 'book.xlsx', doc_category: 'ref_exchange' }, visibleTo: 'all' }
+        const get = (who, action, extra = {}) => fn('s3-presign', who, { action, s3_key: key, ...extra })
+        assert.equal((await get(U.emp, 'download')).statusCode, 404, 'скачивание — право чтения раздела (администратор)')
+        assert.equal((await get(U.emp, 'delete')).statusCode, 403)
+        assert.equal((await get(U.emp, 'rename', { file_name: 'other.xlsx' })).statusCode, 403)
+        assert.ok(state.docs[key], 'строка на месте')
+        assert.equal((await get(U.admin, 'download')).statusCode, 200)
+        assert.equal((await get(U.admin, 'rename', { file_name: 'other.xlsx' })).statusCode, 200)
+        assert.equal((await get(U.admin, 'delete')).statusCode, 200)
+      })
+
+      it('категория ref_exchange обязательна на загрузке и подтверждении: без неё и с чужой — 400, строка не создаётся', async () => {
+        for (const category of [undefined, null, '', 'general', 'kp_manual_rate']) {
+          for (const action of ['upload', 'confirm']) {
+            const res = await send(U.admin, action, REF_1, { category })
+            assert.equal(res.statusCode, 400, `${action}: ${String(category)}`)
+            assert.deepEqual(res.json(), { error: 'Для файла этого владельца нужна категория ref_exchange' })
+          }
+        }
+        for (const action of ['upload', 'confirm']) {
+          assert.equal((await send(U.admin, action, REF_1, { category: 'Ref_Exchange' })).statusCode, 400, 'неверный вид категории')
+        }
+        assert.equal(hasRow(70), false, 'строки нет')
+      })
+
+      it('полный путь администратора: ссылка на PUT, PUT, подтверждение — строка с категорией ref_exchange и автором', async () => {
+        const up = await send(U.admin, 'upload', REF_1)
+        assert.equal(up.statusCode, 200, up.body)
+        assert.equal((await fetch(up.json().presigned_url, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: 'hello' })).status, 200)
+        const done = await send(U.admin, 'confirm', REF_1)
+        assert.equal(done.statusCode, 200, done.body)
+        assert.equal(done.json().document.doc_category, 'ref_exchange')
+        assert.equal(done.json().document.owner_type, 'general')
+        assert.equal(done.json().document.owner_id, REF_1)
+        assert.equal(done.json().document.uploaded_by, U.admin.id)
+      })
+
+      it('прежний портал (таблицы ref_exchange_imports нет): загрузка и удаление файлов других общих владельцев — как раньше, без 500', async () => {
+        state.missingTables = ['ref_exchange_imports']
+        const GONE = 'e3000000-0000-4000-8000-0000000000ff' // владелец общего файла, которого уже нет ни в одной таблице
+        // Владелец не найден ни в одной таблице: 404, а не ошибка из-за отсутствующей таблицы.
+        const none = await fn('s3-presign', U.emp, { action: 'upload', ...fileBody({ owner_type: 'general', owner_id: GONE }) })
+        assert.equal(none.statusCode, 404, none.body)
+        assert.deepEqual(none.json(), { error: 'Владелец файла не найден' })
+        assert.equal((await fn('s3-presign', U.emp, { action: 'upload', ...fileBody({ owner_type: 'general', owner_id: PSDC_1 }) })).statusCode, 200)
+        // Файл общего владельца, которого уже нет: удаляет тот, у кого есть право по прежним владельцам (ownerExists не считает «владелец есть»).
+        const key = `general/${GONE}/old.pdf`
+        state.docs[key] = { row: { id: 'dgone', owner_type: 'general', owner_id: GONE, file_name: 'old.pdf' }, visibleTo: 'all' }
+        const del = await fn('s3-presign', U.emp, { action: 'delete', s3_key: key })
+        assert.equal(del.statusCode, 200, del.body)
+        assert.equal(state.docs[key], undefined)
+        state.missingTables = []
+      })
+
+      it('другие владельцы общих файлов этой категории не требуют: ПСДЦ и расценка КП грузят как раньше', async () => {
+        assert.equal((await fn('s3-presign', U.emp, { action: 'upload', ...fileBody({ owner_type: 'general', owner_id: PSDC_1 }) })).statusCode, 200)
+        assert.equal((await fn('s3-presign', U.admin, { action: 'upload', ...fileBody({ owner_type: 'general', owner_id: KPM_1, category: 'kp_manual_rate' }) })).statusCode, 200)
+      })
+    })
+
     it('право раздела: зритель тендеров грузит в пакет тендера, но не в разделы, где нужна правка', async () => {
       assert.equal((await up(U.viewer, 'tender', TENDER_1)).statusCode, 200, 'тендер — достаточно видеть раздел')
       for (const [type, id] of [['general_document', GDOC_1], ['object', OBJECT_1]]) {
@@ -1041,6 +1133,118 @@ describe('osp-api: маршруты вместо Edge Functions', { skip }, () =
       })
     })
 
+    describe('«+ документ» у цены работы (work_doc) — только правка «Тендеров»', () => {
+      const workFile = (op, over = {}) => fileBody({ operation_id: OP(op), category: 'work_doc', ...over })
+      const put = async (who, body) => {
+        const up = await fn('s3-presign', who, { action: 'upload', ...body })
+        if (up.statusCode !== 200) return up
+        await fetch(up.json().presigned_url, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: 'hello' })
+        return fn('s3-presign', who, { action: 'confirm', ...body })
+      }
+      const del = (who, s3Key) => fn('s3-presign', who, { action: 'delete', s3_key: s3Key })
+      const hasRow = (op) => Object.values(state.docs).some((d) => d.row.id === OP(op))
+
+      it('загружает и удаляет обладатель правки «Тендеров» и администратор; строка — с категорией work_doc и владельцем-тендером', async () => {
+        const res = await put(U.emp, workFile(40))
+        assert.equal(res.statusCode, 200, res.body)
+        assert.equal(res.json().document.doc_category, 'work_doc')
+        assert.equal(res.json().document.owner_type, 'tender')
+        assert.equal(res.json().document.owner_id, TENDER_1)
+        const key = res.json().document.s3_key
+        assert.match(key, new RegExp(`^tenders/${TENDER_1}/`))
+        assert.deepEqual((await del(U.emp, key)).json(), { ok: true })
+        assert.equal(state.docs[key], undefined, 'строки нет')
+
+        const adm = await put(U.admin, workFile(41))
+        assert.equal(adm.statusCode, 200, adm.body)
+        assert.deepEqual((await del(U.admin, adm.json().document.s3_key)).json(), { ok: true })
+      })
+
+      it('правка только «Тендеров на материалы» и просмотр «Тендеров» — отказ на ссылке, подтверждении и удалении; обычные файлы тендера — как прежде', async () => {
+        for (const who of [U.materials, U.viewer]) {
+          for (const action of ['upload', 'confirm']) {
+            const denied = await fn('s3-presign', who, { action, ...workFile(42) })
+            assert.equal(denied.statusCode, 403, `${who.token}: ${action}`)
+            assert.deepEqual(denied.json(), { error: 'Нет права на файлы этого раздела' })
+          }
+        }
+        assert.equal(hasRow(42), false, 'строки нет')
+
+        // Файл уже есть (его загрузила правка «Тендеров») — другие его не удаляют, строка остаётся.
+        const mine = (await put(U.emp, workFile(43))).json().document.s3_key
+        for (const who of [U.materials, U.viewer]) assert.equal((await del(who, mine)).statusCode, 403, who.token)
+        assert.ok(state.docs[mine], 'строка на месте')
+
+        // Сужение только для work_doc: прочие файлы тендера правка «Тендеров на материалы» меняет, а просмотр «Тендеров» грузит в пакет.
+        const plain = (await put(U.emp, fileBody({ operation_id: OP(44), category: 'tender_package' }))).json().document.s3_key
+        assert.equal((await put(U.materials, fileBody({ operation_id: OP(45), category: 'tender_package' }))).statusCode, 200, 'снабжение — пакет тендера')
+        assert.equal((await put(U.viewer, fileBody({ operation_id: OP(46), category: 'tender_package' }))).statusCode, 200, 'зритель — пакет тендера')
+        assert.deepEqual((await del(U.materials, plain)).json(), { ok: true }, 'снабжение удаляет обычный файл тендера')
+      })
+
+      it('сужение — только для категории work_doc: похожее имя и подтверждение без категории дают обычный файл тендера, а не work_doc', async () => {
+        const body = workFile(47)
+        const up = await fn('s3-presign', U.emp, { action: 'upload', ...body })
+        assert.equal(up.statusCode, 200, up.body)
+        await fetch(up.json().presigned_url, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: 'hello' })
+        const { category: _category, ...withoutCategory } = body
+        const plain = await fn('s3-presign', U.materials, { action: 'confirm', ...withoutCategory })
+        assert.equal(plain.statusCode, 200, plain.body)
+        assert.equal(plain.json().document.doc_category, 'general', 'строка без категории — общий файл тендера, не work_doc')
+        const similar = await put(U.materials, workFile(48, { category: 'work_doc_x' }))
+        assert.equal(similar.statusCode, 200, similar.body)
+        assert.equal(similar.json().document.doc_category, 'work_doc_x')
+      })
+    })
+
+    describe('work_doc: скачивание — просмотр «Тендеров»; загрузка к карточке документов тендера — правка «Тендеров»', () => {
+      const put = async (who, body) => {
+        const up = await fn('s3-presign', who, { action: 'upload', ...body })
+        if (up.statusCode !== 200) return up
+        await fetch(up.json().presigned_url, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: 'hello' })
+        return fn('s3-presign', who, { action: 'confirm', ...body })
+      }
+      const get = (who, s3Key) => fn('s3-presign', who, { action: 'download', s3_key: s3Key })
+
+      it('скачивают просмотр «Тендеров» и администратор; правка только «Тендеров на материалы» — нет; обычные файлы тендера ей по-прежнему доступны', async () => {
+        const work = (await put(U.emp, fileBody({ operation_id: OP(60), category: 'work_doc' }))).json().document.s3_key
+        const plain = (await put(U.emp, fileBody({ operation_id: OP(61), category: 'tender_package' }))).json().document.s3_key
+        for (const who of [U.emp, U.viewer, U.admin]) {
+          const res = await get(who, work)
+          assert.equal(res.statusCode, 200, `${who.token}: ${res.body}`)
+          assert.ok(res.json().presigned_url)
+        }
+        const denied = await get(U.materials, work)
+        assert.equal(denied.statusCode, 404, 'без права чтения категории файл «не найден», как у чужого файла')
+        assert.equal((await get(U.materials, plain)).statusCode, 200, 'прочие файлы тендера — по общему правилу')
+        assert.equal((await get(U.viewer, plain)).statusCode, 200)
+        // Подрядчик work_doc не скачивает ни при какой организации (его список категорий — пакет, ВОР, РД, ведомость).
+        assert.equal((await get(U.contractor, work)).statusCode, 404)
+      })
+
+      it('файл к карточке документов тендера (tender_docs) с категорией work_doc — тоже только правка «Тендеров» (загрузка, удаление, скачивание)', async () => {
+        const body = (op) => fileBody({ operation_id: OP(op), owner_id: TDOC_1, category: 'work_doc' })
+        for (const who of [U.materials, U.viewer]) {
+          const denied = await fn('s3-presign', who, { action: 'upload', ...body(62) })
+          assert.equal(denied.statusCode, 403, who.token)
+          assert.deepEqual(denied.json(), { error: 'Нет права на файлы этого раздела' })
+        }
+        const ok = await put(U.emp, body(63))
+        assert.equal(ok.statusCode, 200, ok.body)
+        assert.equal(ok.json().document.doc_category, 'work_doc')
+        const key = ok.json().document.s3_key
+        assert.equal((await get(U.materials, key)).statusCode, 404)
+        assert.equal((await get(U.viewer, key)).statusCode, 200)
+        assert.equal((await fn('s3-presign', U.materials, { action: 'delete', s3_key: key })).statusCode, 403)
+        assert.ok(state.docs[key], 'строка на месте')
+        // Обычная карточка документов тендера — как прежде: «Тендеры на материалы» грузит и скачивает.
+        const plain = await put(U.materials, fileBody({ operation_id: OP(64), owner_id: TDOC_1, category: 'tender_package' }))
+        assert.equal(plain.statusCode, 200, plain.body)
+        assert.equal((await get(U.materials, plain.json().document.s3_key)).statusCode, 200)
+        assert.deepEqual((await fn('s3-presign', U.emp, { action: 'delete', s3_key: key })).json(), { ok: true })
+      })
+    })
+
     it('задача — тому, кому она видна, без права раздела', async () => {
       assert.equal((await up(U.viewer, 'task', TASK_1)).statusCode, 200)
       assert.equal((await up(U.emp, 'task', TASK_1)).statusCode, 404, 'задача не видна')
@@ -1065,14 +1269,14 @@ describe('osp-api: маршруты вместо Edge Functions', { skip }, () =
       const { UPLOAD_PAIRS } = await import('./lib/upload-sites.mjs')
       const { WRITE_RULES } = await import(path.join(SERVER, 'src', 'routes', 's3Presign.js'))
       let n = 0
-      for (const { owner, table } of UPLOAD_PAIRS) {
+      for (const { owner, table, category } of UPLOAD_PAIRS) {
         n += 1
         const id = `c1000000-0000-4000-8000-${String(n).padStart(12, '0')}`
         state.owners[table] = { ...(state.owners[table] || {}), [id]: [U.viewer.id] }
         const rules = WRITE_RULES[table]
         assert.ok(rules, `правило для ${table}`)
         state.can[U.viewer.id] = rules.length ? [rules[0].join(':')] : []
-        const body = { action: 'upload', ...fileBody({ owner_type: owner, owner_id: id, operation_id: OP(100 + n) }) }
+        const body = { action: 'upload', ...fileBody({ owner_type: owner, owner_id: id, operation_id: OP(100 + n), ...(category ? { category } : {}) }) }
         const ok = await fn('s3-presign', U.viewer, body)
         assert.equal(ok.statusCode, 200, `${owner} → ${table}: ${ok.body}`)
         if (rules.length) {

@@ -1,6 +1,6 @@
 // Расценка материалов снабжением в настоящем браузере на стенде тендеров: данные в памяти
 // (tests/tender/ui/seed.js), триггеры базы подменены той же логикой. Одна таблица в двух местах — страница
-// снабжения (/tenders/materials/:id/pricing) и вкладка «Расценки снабжения» карточки тендера.
+// снабжения (/tenders/materials/:id/pricing) и подвкладка «Материалы» вкладки «Анализ расценок и ПЗ» карточки тендера.
 // Проверяется: цена → сумма и сумма → цена, запись с версией строки, одна строка на позицию (одинаковые позиции всех ВОР сложены,
 // цена пишется всем ВОР строки, сумма делится по объёму), автозагрузка позиций из вкладки «ВОР», когда файлов нет, причина, если файл
 // ВОР не загрузился (и что она запоминается), сохранение без Enter и постоянная галочка, гонки записи на медленном сервере (Tab через
@@ -69,6 +69,11 @@ describe('Расценка снабжением: таблица', { skip: !launc
   const pricedCount = (page, n, all) => page.getByRole('button', { name: `Расценены (${n})`, exact: true }).waitFor().then(() => page.getByRole('button', { name: `Все (${all})`, exact: true }).waitFor())
   const vors = (page, text) => page.locator('.sp-vors > summary', { hasText: text })
   const openVors = async (page) => { const d = page.locator('.sp-vors'); if (!(await d.evaluate((el) => el.open))) await d.locator('summary').click(); return d }
+  // Таблица расценки в карточке тендера: вкладка-карточка «Анализ расценок и ПЗ» → подвкладка «Материалы».
+  const openCardMaterials = async (page, timeout = 120000) => {
+    await page.getByRole('tab', { name: /^Анализ расценок/ }).click({ timeout })
+    await page.getByRole('tab', { name: /^Материалы/ }).click({ timeout })
+  }
   const rowOf = (page, name, vor) => page.locator('.sp-table tbody tr', { has: page.getByLabel(price(name, vor)) })
   const ratesNamed = (page, name) => page.evaluate((n) => window.__fakeDb.tender_vor_supply_rates.filter((r) => r.material_name === n), name)
   const rateOf = (page, name, vor) => page.evaluate(([n, v]) => window.__fakeDb.tender_vor_supply_rates
@@ -312,10 +317,10 @@ describe('Расценка снабжением: таблица', { skip: !launc
     }
   })
 
-  it('во вкладке «Расценки снабжения» карточки — та же таблица и загрузка цен из Excel, без отдельной кнопки', async () => {
+  it('в подвкладке «Материалы» карточки — та же таблица и загрузка цен из Excel, без отдельной кнопки', async () => {
     const { page, context, errors } = await open('', '/tenders/tender-p')
     try {
-      await page.getByRole('button', { name: /Расценки снабжения/ }).first().click({ timeout: 120000 })
+      await openCardMaterials(page)
       await vors(page, 'ВОРы тендера: 2').waitFor()
       await openVors(page)
       assert.ok(await page.getByRole('button', { name: /загрузить цены из Excel/ }).count() >= 2)
@@ -358,12 +363,13 @@ describe('Расценка снабжением: таблица', { skip: !launc
 
     const card = await open('&bigPricing=2000', '/tenders/tender-p')
     try {
-      const tab = card.page.getByRole('button', { name: /Расценки снабжения/ }).first()
+      const tab = card.page.getByRole('tab', { name: /^Анализ расценок/ })
       await tab.waitFor({ timeout: 120000 })
       await settle(card.page)
       assert.deepEqual(rowRequests(await requests(card.page)), [], 'карточка до открытия вкладки цены не грузит')
       const before = (await requests(card.page)).length
       await tab.click()
+      await card.page.getByRole('tab', { name: /^Материалы/ }).click()
       await card.page.locator('.sp-table').waitFor({ timeout: 120000 })
       await settle(card.page)
       const opened = (await requests(card.page)).slice(before)
@@ -963,7 +969,7 @@ describe('Расценка снабжением: таблица', { skip: !launc
           window.__fakeDb.tender_supply_links.push({ id: 'link-o-homut', tender_id: 'tender-o', estimate_name: 'ОВ-2', material_name: 'Хомут монтажный', material_key: k,
             url: null, s3_document_id: 'doc-o-homut', updated_at: '2026-07-01T09:00:00Z', created_at: '2026-07-01T09:00:00Z' })
         }, normName('Хомут монтажный'))
-        if (route === '/tenders/tender-p') await page.getByRole('button', { name: /Расценки снабжения/ }).first().click({ timeout: 120000 })
+        if (route === '/tenders/tender-p') await openCardMaterials(page)
         const btn = rowOf(page, 'Хомут монтажный', 'ОВ').locator('.sp-similar-btn')
         await btn.waitFor({ timeout: 120000 })
         await btn.click()

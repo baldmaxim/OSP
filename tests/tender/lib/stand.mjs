@@ -60,6 +60,12 @@ export async function startStand(srcRoot) {
   return { server, url: `http://127.0.0.1:${port}/index.html` }
 }
 
+// Вкладки карточки: вид с 08.12.2026 — вкладки-карточки («Тендерный пакет», «Сводные КП») и подвкладка «ВОР»; прежний —
+// «ВОР» и «Сравнение КП» рядом. Сценарий идёт и по исходной версии (bench-ui.mjs), поэтому селекторы покрывают оба вида.
+const TAB_VOR = '.tsc-tab:has-text("Тендерный пакет"), .tender-tab:has-text("ВОР")'
+const TAB_KP = '.tsc-tab:has-text("Сводные КП"), .tender-tab:has-text("Сравнение КП")'
+const VOR_COUNT = '.tsc-seg [data-sub="vor"] .tender-tab-count, .tender-tab:has-text("ВОР") .tab-count'
+
 // Сценарий пользователя. Возвращает метрики в мс и счётчики запросов.
 // tolerant: шаг, не уложившийся в stepTimeout, записывается как «не дождались», сценарий
 // на этом останавливается (нужно для замера исходной версии, где вкладка могла зависнуть).
@@ -103,16 +109,15 @@ async function runScenarioSteps(browser, url, { items = 5000, cps = 10, latency 
 
     m.vorLoadMs = await step('загрузка ВОР', async () => {
       await page.goto(`${url}?items=${items}&cps=${cps}&latency=${latency}`)
-      // ВОР загружен целиком: счётчик на вкладке показывает все позиции.
-      await page.locator('.tender-tab', { hasText: 'ВОР' }).first()
-        .locator('.tab-count', { hasText: new RegExp(`^${items}$`) }).waitFor({ timeout: stepTimeout })
+      // ВОР загружен целиком: счётчик подвкладки «ВОР» показывает все позиции.
+      await page.locator(VOR_COUNT, { hasText: new RegExp(`^${items}$`) }).first().waitFor({ timeout: stepTimeout })
       await page.locator('.estimate-table tbody tr').first().waitFor({ timeout: stepTimeout })
     })
     m.vorDomRows = await page.locator('.estimate-table tbody tr').count()
 
     const beforeCompare = await stats()
     m.compareLoadMs = await step('открытие Сравнения КП', async () => {
-      await page.locator('.tender-tab', { hasText: 'Сравнение КП' }).click()
+      await page.locator(TAB_KP).first().click()
       await page.locator('.proposals-table tbody tr').first().waitFor({ timeout: stepTimeout })
     })
     m.compareDomRows = await page.locator('.proposals-table tbody tr').count()
@@ -134,7 +139,7 @@ async function runScenarioSteps(browser, url, { items = 5000, cps = 10, latency 
     }
 
     // Уход на ВОР и возврат.
-    await page.locator('.tender-tab', { hasText: 'ВОР' }).first().click({ timeout: stepTimeout })
+    await page.locator(TAB_VOR).first().click({ timeout: stepTimeout })
     await page.locator('.estimate-table').waitFor({ timeout: stepTimeout })
     // Возврат показывает КП из памяти вкладки сразу, свежие — в фоне: «Загрузка…» не должна мелькнуть ни разу.
     await page.evaluate(() => {
@@ -144,7 +149,7 @@ async function runScenarioSteps(browser, url, { items = 5000, cps = 10, latency 
       window.__compareLoadingObserver.observe(document.body, { childList: true, subtree: true, characterData: true })
     })
     m.compareReturnMs = await step('возврат на Сравнение КП', async () => {
-      await page.locator('.tender-tab', { hasText: 'Сравнение КП' }).click({ timeout: stepTimeout })
+      await page.locator(TAB_KP).first().click({ timeout: stepTimeout })
       await page.locator('.proposals-table tbody tr').first().waitFor({ timeout: stepTimeout })
     })
     m.compareReturnShowedLoading = await page.evaluate(() => {

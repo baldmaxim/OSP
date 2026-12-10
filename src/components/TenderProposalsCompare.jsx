@@ -130,6 +130,9 @@ function TenderProposalsCompare({
   // Используется только для отображения колонки «Цена от снабжения»; в расчёты
   // КП подрядчиков, выбор минимума/победителя и итоги НЕ входит.
   supplyRatesMap = new Map(),
+  // Узел кнопок в строке «Сравнение КП», слева от «+ Загрузить КП» (экран тендера: «Сводная КП», «Итоговый документ»).
+  // Окошки кнопок — position: absolute под строкой (у .proposals-toolbar position: relative).
+  toolbarActions = null,
 }) {
   const cached = tenderId ? proposalsCache.get(tenderId) : null
   const [proposals, setProposalsState] = useState(() => cached?.rows || [])
@@ -243,7 +246,9 @@ function TenderProposalsCompare({
     const set = new Set(proposals.map(p => p.counterparty_id))
     return set.size
   }, [proposals])
-  useEffect(() => { onCountChange?.(proposalsCount) }, [proposalsCount, onCountChange])
+  // Число сообщаем, когда КП загружены: пока идёт первая загрузка (нет кэша), 0 — не число КП, а «ещё не знаем»
+  // (сводка карточки «Сводные КП» иначе мигала нулём при открытии вкладки).
+  useEffect(() => { if (!loading) onCountChange?.(proposalsCount) }, [proposalsCount, loading, onCountChange])
 
   // Позиции выбранного scope (без секций). 'all' = все ВОРы.
   const itemsOfScope = useMemo(() => estimateItems.filter(it => {
@@ -681,11 +686,19 @@ function TenderProposalsCompare({
     return out
   }, [docNames, estimateItems, proposals])
 
+  // Без ВОР строка «Сравнение КП» остаётся: сводная КП и итоговый документ от ВОР не зависят. «+ Загрузить КП» без ВОР нет —
+  // загружать не к чему.
   if (docNames.length === 0) {
     return (
-      <div className="proposals-empty">
-        <p>В тендере нет ни одного ВОРа.</p>
-        <p className="hint">Сначала загрузите ВОР во вкладке «ВОР», затем сравнивайте КП.</p>
+      <div className="proposals-section">
+        <div className="proposals-toolbar">
+          <h3 className="proposals-title">Сравнение КП</h3>
+          {toolbarActions && <div className="proposals-actions">{toolbarActions}</div>}
+        </div>
+        <div className="proposals-empty">
+          <p>В тендере нет ни одного ВОРа.</p>
+          <p className="hint">Сначала загрузите ВОР во вкладке «ВОР», затем сравнивайте КП.</p>
+        </div>
       </div>
     )
   }
@@ -695,10 +708,15 @@ function TenderProposalsCompare({
       {/* Toolbar */}
       <div className="proposals-toolbar">
         <h3 className="proposals-title">Сравнение КП</h3>
-        {canEdit && (
-          <button className="btn-primary" onClick={() => setShowUploadModal(true)}>
-            + Загрузить КП
-          </button>
+        {(toolbarActions || canEdit) && (
+          <div className="proposals-actions">
+            {toolbarActions}
+            {canEdit && (
+              <button className="btn-primary" onClick={() => setShowUploadModal(true)}>
+                + Загрузить КП
+              </button>
+            )}
+          </div>
         )}
       </div>
 

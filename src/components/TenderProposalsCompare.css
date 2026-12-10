@@ -5,11 +5,31 @@
 }
 
 .proposals-toolbar {
+  position: relative; /* окошки кнопок строки (toolbarActions) открываются под строкой */
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.5rem 1rem;
   margin-bottom: 0.875rem;
+}
+/* Кнопки строки: «+ Загрузить КП» и узел toolbarActions. Сам блок не позиционирован — окошки привязаны к строке. */
+.proposals-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-left: auto;
+  min-width: 0;
+}
+@media (max-width: 768px) {
+  .proposals-actions { width: 100%; margin-left: 0; justify-content: stretch; }
+  .proposals-actions > * { flex: 1 1 auto; }
+}
+/* Телефон: каждая кнопка — во всю ширину строки. */
+@media (max-width: 480px) {
+  .proposals-actions > * { flex-basis: 100%; }
 }
 
 .proposals-title {

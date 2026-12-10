@@ -5,7 +5,7 @@
 | При работе с… | Открыть |
 |---|---|
 | Общие команды, среда, старые шаблоны React | [`project-basics.md`](project-basics.md) |
-| Страницы, маршруты, оформление и локальные UI-решения | [`architecture-and-ui.md`](architecture-and-ui.md) |
+| Страницы, маршруты, оформление и локальные UI-решения; «Администрирование» → «Обмен справочников» | [`architecture-and-ui.md`](architecture-and-ui.md) |
 | Заявки ДП, проверки, реестр договоров, номера, пути; ответственные по настройке из /admin | [`contracts-and-requests.md`](contracts-and-requests.md) |
 | Завершение тендера и письмо подрядчикам | [`tenders.md`](tenders.md) |
 | Кабинет подрядчика, ВОР, анкета и цены | [`contractors.md`](contractors.md) |

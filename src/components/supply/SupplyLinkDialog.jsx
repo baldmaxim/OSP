@@ -15,8 +15,17 @@ const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('ru-RU') : '')
 // тот же — подставлен. rowCount — сколько строк таблицы, title — наименование первой. onSave({ url } | { docId, doc } | { file }):
 // файл с компьютера (кнопкой или перетащить в окно) не ждёт подтверждения — сразу открывается окно всех расценок. «Убрать» — у тех, у
 // кого документ есть. Удалить файл можно здесь же: он пропадёт у всех позиций, где он документ.
+// loadDocs(mainId) — откуда брать уже загруженные файлы (по умолчанию — документы поставщиков расценки; расценка работ ВОР подставляет
+// свои); texts — подписи, которые у расценки работ другие: { link, hint, empty }; список файлов у неё свой, поэтому слова про «окно расценок» не нужны.
+const SUPPLY_TEXTS = {
+  link: 'Чек, счёт или КП поставщика — ссылка https://… или сетевой путь \\\\сервер\\папка',
+  hint: 'Сразу откроется окно расценок: цены из счёта подберутся к позициям сами.',
+  empty: 'Файлов документов поставщиков у тендера пока нет.',
+  drop: 'или перетащите файл сюда · счёт, КП, чек — PDF, Excel, фото; до',
+}
 export default function SupplyLinkDialog({
   mainId, targets, rowCount = targets.length, title = targets[0]?.name, busy, error, filesOn = false, onSave, onRemove, onDeleteFile, onClose,
+  loadDocs = loadSupplyDocs, texts = SUPPLY_TEXTS,
 }) {
   const first = targets[0]?.link
   const sameLink = targets.length > 0 && targets.every((t) => t.link && (t.link.url || null) === (first?.url || null)
@@ -46,11 +55,11 @@ export default function SupplyLinkDialog({
   useEffect(() => {
     if (mode !== 'file' || docs) return
     let alive = true
-    loadSupplyDocs(mainId)
+    loadDocs(mainId)
       .then((list) => { if (alive) setDocs(list) })
       .catch((e) => { if (alive) { setDocs([]); setDocsError(e.message) } })
     return () => { alive = false }
-  }, [mode, docs, mainId])
+  }, [mode, docs, mainId, loadDocs])
 
   const withLink = targets.filter((t) => t.link)
   const vors = [...new Set(targets.map((t) => t.estimateName))]
@@ -122,7 +131,7 @@ export default function SupplyLinkDialog({
 
           {mode === 'link' ? (
             <label className="sp-link-field">
-              <span>Чек, счёт или КП поставщика — ссылка https://… или сетевой путь \\сервер\папка</span>
+              <span>{texts.link}</span>
               <input
                 ref={inputRef}
                 type="text"
@@ -142,13 +151,13 @@ export default function SupplyLinkDialog({
                 <button type="button" className="btn-secondary" onClick={() => fileRef.current?.click()} disabled={busy}>
                   <IconUpload size={16} /> Загрузить с компьютера
                 </button>
-                <span className="sp-muted">или перетащите файл сюда · счёт, КП, чек — PDF, Excel, фото; до {fmtSize(SUPPLY_DOC_MAX_BYTES)}</span>
+                <span className="sp-muted">{texts.drop} {fmtSize(SUPPLY_DOC_MAX_BYTES)}</span>
               </div>
-              <p className="sp-muted sp-doc-hint">Сразу откроется окно расценок: цены из счёта подберутся к позициям сами.</p>
+              <p className="sp-muted sp-doc-hint">{texts.hint}</p>
               <p className="sp-doc-list-title">или уже загруженный к этому тендеру:</p>
               {docs == null && <p className="sp-muted">Загружаем список файлов…</p>}
               {docsError && <p className="sp-error-text">Список файлов не загрузился: {docsError}</p>}
-              {docs?.length === 0 && !docsError && <p className="sp-muted">Файлов документов поставщиков у тендера пока нет.</p>}
+              {docs?.length === 0 && !docsError && <p className="sp-muted">{texts.empty}</p>}
               {docs?.length > 0 && (
                 <ul className="sp-doc-list" role="radiogroup" aria-label="Загруженные файлы">
                   {docs.map((d) => (

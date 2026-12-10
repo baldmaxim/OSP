@@ -69,4 +69,4 @@
 - Тесты: `tests/osp-api/api-keys.test.mjs` (настоящий PostgreSQL), права маршрутов — `tests/osp-api/access.test.mjs`
   (эталоны `tests/osp-api/baseline`), вкладка — `tests/tender/api-keys.test.mjs` (стенд `route=/stand/api-keys`,
   «сервер» в памяти — `tests/tender/ui/api-keys-stand.jsx`; `apiKeys=missing`, `apiKeysMany=N`).
-
+- **Предел времени запроса шлюза** (`osp_private.pre_request`, база Яндекса): аноним 3 с, вошедший 30 с, служебный 120 с. Миграция 20270316 («Обмен справочников») заменяет тело `pre_request`: вошедшему на путях `/rpc/ref_exchange_apply` и `/rpc/ref_exchange_revert` — 120 с (путь — `request.path`, который PostgREST v16.7 ставит перед pre-request), на остальных путях по-прежнему 30 с. Таймер вызова взводится в начале команды: `SET statement_timeout` в определении функции его не продлевает. Миграция сверяет текущее тело с тем, что ставит `load-single-owner.sql` (или уже новым), иначе отказывает; прежнее тело — в `osp_private.policy_backup_20270316`, откат возвращает его. Тест — `tests/db/ref-exchange-db.test.mjs` («предел времени вызова»).

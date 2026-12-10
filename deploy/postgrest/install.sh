@@ -9,8 +9,8 @@
 # Скрипт можно запускать повторно. Секреты не трогает: файл /etc/osp-api/postgrest.env заполняется вручную.
 set -euo pipefail
 
-VERSION=14.18
-SHA256=98de1c0be7787aea5f5e11a25f303ea0077634d6fc1000b687bfa825fd27d299
+VERSION=16.7
+SHA256=c1c292f547fba55bf42f1328124d317f56116242382375ed069eee0d9216805e
 URL="https://github.com/PostgREST/postgrest/releases/download/v${VERSION}/postgrest-v${VERSION}-linux-static-x86-64.tar.xz"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

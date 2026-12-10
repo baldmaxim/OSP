@@ -34,17 +34,50 @@ function sortLinks(d) {
   return [...(d.tender_doc_links || [])].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
 }
 
-// Все карточки документов тендера (итоговый — первым), с ссылками и файлами.
-export async function fetchTenderDocs(tenderId) {
-  const { data, error } = await db
+// Ответ базы «столбца раздела нет» (миграция 20270314_tender_docs_section не применена): чтение — 42703, запись — PGRST204.
+export const isMissingSectionColumn = (err) => (err?.code === '42703' || err?.code === 'PGRST204')
+  && /section/.test(String(err?.message || ''))
+
+// Карточки документов тендера (итоговая — первой), с ссылками и файлами.
+// opts.section: не задан — все карточки; 'tz' | 'schedule' | 'bsm' — карточки раздела; null — «Прочие» (section IS NULL; итоговая
+// карточка раздела не имеет, поэтому она здесь). Без столбца раздела (миграции нет): для раздела — пусто и sectionsSupported: false,
+// для «Прочих» — все карточки (раздела у них нет). sectionsSupported: true — база отдала раздел, null — выборка без раздела.
+export async function loadTenderDocs(tenderId, { section } = {}) {
+  let query = db
     .from('tender_docs')
     .select('*, tender_doc_links(*)')
     .eq('tender_id', tenderId)
+  if (section === null) query = query.is('section', null)
+  else if (typeof section === 'string') query = query.eq('section', section)
+  const { data, error } = await query
     .order('is_final', { ascending: false })
     .order('sort_order', { ascending: true, nullsFirst: false })
     .order('created_at', { ascending: true })
-  if (error) throw error
-  return attachFiles(data || [])
+  if (error) {
+    if (section !== undefined && isMissingSectionColumn(error)) {
+      if (section !== null) return { docs: [], sectionsSupported: false }
+      return { docs: (await loadTenderDocs(tenderId)).docs, sectionsSupported: false }
+    }
+    throw error
+  }
+  return { docs: await attachFiles(data || []), sectionsSupported: section === undefined ? null : true }
+}
+
+export async function fetchTenderDocs(tenderId, opts) {
+  return (await loadTenderDocs(tenderId, opts)).docs
+}
+
+// Лёгкая выборка для экрана тендера — разделы карточек и признак итоговой (без ссылок и файлов): сводка «Тендерного пакета»
+// (слова ТЗ / График / БСМ), счётчики подвкладок и «Прочие документы тендера (N)». Одна короткая выборка на открытие, перечитывается
+// после правок документов. Без столбца раздела — прежняя выборка (id, is_final) и sectionsSupported: false.
+export async function fetchTenderDocsBrief(tenderId) {
+  const read = (cols) => db.from('tender_docs').select(cols).eq('tender_id', tenderId).order('id', { ascending: true })
+  const first = await read('id, section, is_final')
+  if (!first.error) return { rows: first.data || [], sectionsSupported: true }
+  if (!isMissingSectionColumn(first.error)) throw first.error
+  const legacy = await read('id, is_final')
+  if (legacy.error) throw legacy.error
+  return { rows: legacy.data || [], sectionsSupported: false }
 }
 
 // Итоговая карточка (is_final) с ссылками и файлами, либо null.

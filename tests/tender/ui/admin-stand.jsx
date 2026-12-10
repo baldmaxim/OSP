@@ -1,6 +1,8 @@
 // «Администрирование» целиком (route=/admin): пользователи — из памяти (user_roles + get_auth_users), остальные вкладки —
 // как есть на стенде. Люди вымышленные.
 //   adminUsers=N — сколько пользователей (по умолчанию 1: один найденный поиском — меню «Ещё» у нижнего края таблицы).
+//   refExchange=1 — данные и «сервер» вкладки «Обмен справочников» (ref-exchange-stand.js: rxLegacy=1 — прежний портал, rxJournal=N — длинный журнал).
+import './ref-exchange-stand.js'
 import AdminPage from '../../../src/pages/AdminPage'
 
 const params = new URLSearchParams(window.location.search)

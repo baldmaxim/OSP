@@ -195,7 +195,7 @@ export default function SupplyRateDetailsDialog({ row, hasDetails = true, onClos
           {infoError && <p className="kpr-error" role="alert">{infoError}</p>}
           {!imported && !fromDoc && (
             <p className="kpr-muted">
-              Цена снабжения из тендера: документы и цены поставщиков — в карточке тендера, вкладка «Расценки снабжения».
+              Цена снабжения из тендера: документы и цены поставщиков — в карточке тендера: «Анализ расценок и ПЗ» → «Материалы».
             </p>
           )}
           {fromDoc && (

@@ -1,5 +1,6 @@
 // Данные крупного тендера для стенда (выполняется до импорта страницы).
 import { normName } from '../../../src/utils/supplyRateHelpers.js'
+import { normUnit } from '../../../src/utils/supplySimilarity.js'
 import { codeKey, numberKey, parseContractNumber } from '../../../src/utils/contractNumbering.js'
 // Сервер сверки с SIGNAL (/api/signal/*): подменяет fetch только при ?signal=… (см. signal-fake.js).
 import './signal-fake.js'
@@ -2007,4 +2008,338 @@ if (params.get('sharedLetter') === '1') {
     value: 'Общий шаблон. Тендер № {tender_number}, объект «{object_name}».\nВопросы — по телефону {employee_phone}.',
     updated_at: '2026-11-17T09:00:00.000Z',
   })
+}
+
+// screen=1 (08.12.2026) — экран тендера сотрудника (tests/tender/tender-screen.test.mjs): тендер tender-1 (№ 200) как в прототипе —
+// окончание тендера через 2 дня (по Москве), ответственный с телефоном, объект с картой, этапы ВОР и плана затрат, тендерный
+// пакет и файлы раздела, тендер на материалы, один отказ среди участников, три записи истории; tender-5 (№ 196) «Завершен» с
+// победителем и сводной КП. Без параметра данные реестра остаются прежними (на них стоят остальные тесты).
+//   screenCreated=0 — у tender-1 нет даты создания; screenNoMap=1 — у объекта нет ссылки на карту; screenNoAddr=1 — нет адреса;
+//   screenFinal=1 — у tender-1 есть итоговая карточка документов с файлом; screenFinal=2 — с двумя файлами;
+//   screenDone=1 — tender-1 «Завершен» (у него есть ВОР: в строке «Сравнение КП» видны и «Итоговый документ», и «+ Загрузить КП»);
+//   screenSummary=<значение> — у tender-1 уже есть «ссылка на сводную КП» (прежнее значение реестра: путь, текст);
+//   screenNoSection=1 — столбца tender_docs.section нет (миграция не применена).
+if (params.get('screen') === '1') {
+  const fdb = window.__fakeDb
+  const moscowDay = (shift) => {
+    const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
+    const get = (type) => Number(parts.find((p) => p.type === type).value)
+    return new Date(Date.UTC(get('year'), get('month') - 1, get('day') + shift)).toISOString().slice(0, 10)
+  }
+  window.__moscowDay = moscowDay
+  contacts[0].phone = '+7 701 000-00-01'
+  if (params.get('screenNoMap') !== '1') objects[0].map_link = 'https://yandex.ru/maps/?text=%D0%90%D0%BB%D0%BC%D0%B0%D1%82%D1%8B'
+  if (params.get('screenNoAddr') === '1') objects[0].address = null
+  const t1 = fdb.tenders.find((t) => t.id === 'tender-1')
+  Object.assign(t1, {
+    status: 'Идет тендерная процедура',
+    created_at: params.get('screenCreated') === '0' ? null : '2026-08-01T12:00:00Z',
+    start_date: '2026-01-10', end_date: '2026-12-20', tender_end_date: moscowDay(2),
+    tender_package_link: 'https://example.invalid/package-200',
+    vor_status: 'in_progress', vor_end_date: '2026-08-25', vor_responsible: { id: 'ct-3', full_name: 'Сметова Елена Андреевна' }, vor_link: null,
+    cost_plan_status: 'awaiting_kp', cost_plan_start_date: '2026-09-01', cost_plan_end_date: '2026-10-25',
+    cost_plan_responsible: { id: 'ct-4', full_name: 'Экономова Ирина Петровна' }, cost_plan_link: null,
+    summary_proposal_link: null,
+    materials_tender: {
+      id: 'mat-screen', status: 'В работе', materials_proposal_deadline: '2026-10-30', materials_proposal_link: 'https://example.invalid/kp-materials',
+      responsible_contact: { full_name: 'Снабженцев Сергей Сергеевич' },
+    },
+  })
+  const t5 = fdb.tenders.find((t) => t.id === 'tender-5')
+  Object.assign(t5, {
+    status: 'Завершен', tender_end_date: moscowDay(3), summary_proposal_link: 'https://example.invalid/summary-196',
+    tender_winners: [{ counterparty_id: 'cp-1', scope_note: 'Корпус 1', counterparties: { id: 'cp-1', name: counterparties[0].name, status: 'active' } }],
+  })
+  const declined = fdb.tender_counterparties.find((tc) => tc.id === 'tc-2')
+  if (declined) declined.status = 'declined'
+  const doc = (id, category, name) => ({
+    id, owner_type: 'tender', owner_id: 'tender-1', doc_category: category, file_name: name, s3_key: `tenders/tender-1/${id}-${name}`,
+    created_at: '2026-08-02T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 12000, mime_type: null,
+  })
+  fdb.s3_documents.push(
+    doc('doc-pkg-1', 'tender_package', 'Тендерный пакет № 200.pdf'),
+    doc('doc-rd-1', 'rd', '2026-200-АР.pdf'), doc('doc-rd-2', 'rd', '2026-200-КЖ.pdf'),
+    // Ведомость — в двух версиях одного файла (version_group_id, миграция 20270307): текущая и прежняя, в счётчиках это один файл.
+    { ...doc('doc-vor-0', 'vor_statement', 'ВОР Корпус 1 до правок.xlsx'), created_at: '2026-07-20T09:00:00Z', version_group_id: 'vg-vor-1' },
+    { ...doc('doc-vor-1', 'vor_statement', 'ВОР Корпус 1.xlsx'), version_group_id: 'vg-vor-1' },
+  )
+  // Документы тендера: «Сводка по тендеру» — без раздела («Прочие»), ТЗ и График — по разделу (tender_docs.section, миграция 20270314),
+  // БСМ пустой. screenFinal=1 — у незавершённого tender-1 есть итоговая карточка; у завершённого tender-5 она есть всегда.
+  const card = (id, tender, title, extra = {}) => ({
+    id, tender_id: tender, title, description: null, is_final: false, section: null, sort_order: 10, created_at: '2026-09-01T09:00:00Z',
+    created_by_name: 'Архипов А. М.', tender_doc_links: [], ...extra,
+  })
+  fdb.tender_docs = [
+    card('td-1', 'tender-1', 'Сводка по тендеру', {
+      tender_doc_links: [{ id: 'tdl-sum', tender_doc_id: 'td-1', title: 'Сводка', url: 'https://example.invalid/summary-doc', sort_order: 0 }],
+    }),
+    card('td-tz', 'tender-1', 'Техническое задание', {
+      section: 'tz', description: 'ТЗ на фасадные работы, ред. 2', sort_order: 20, created_at: '2026-08-29T09:00:00Z',
+      tender_doc_links: [{ id: 'tdl-tz', tender_doc_id: 'td-tz', title: 'Папка ТЗ', url: 'https://example.invalid/tz', sort_order: 0 }],
+    }),
+    card('td-graph', 'tender-1', 'График выполнения работ', {
+      section: 'schedule', description: 'Директивный график, ред. 1', sort_order: 30, created_at: '2026-09-02T09:00:00Z',
+    }),
+    card('td-final-5', 'tender-5', 'Итоговый документ (решение о выборе подрядчика)', { is_final: true, created_at: '2026-09-10T09:00:00Z' }),
+  ]
+  if (params.get('screenFinal') === '1' || params.get('screenFinal') === '2') {
+    fdb.tender_docs.push(card('td-final-1', 'tender-1', 'Итоговый документ (решение о выборе подрядчика)', { is_final: true, created_at: '2026-09-05T09:00:00Z' }))
+    fdb.s3_documents.push({
+      id: 'doc-final-1', owner_type: 'tender', owner_id: 'td-final-1', doc_category: null, file_name: 'Протокол выбора подрядчика.pdf',
+      s3_key: 'tenders/td-final-1/protokol.pdf', created_at: '2026-09-05T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 244000, mime_type: null,
+    })
+    if (params.get('screenFinal') === '2') {
+      fdb.s3_documents.push({
+        id: 'doc-final-2', owner_type: 'tender', owner_id: 'td-final-1', doc_category: null, file_name: 'Протокол № 2.pdf',
+        s3_key: 'tenders/td-final-1/protokol-2.pdf', created_at: '2026-09-06T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 1200, mime_type: null,
+      })
+    }
+  }
+  if (params.get('screenDone') === '1') t1.status = 'Завершен'
+  if (params.get('screenSummary')) t1.summary_proposal_link = params.get('screenSummary')
+  // screenNoSection=1 — миграция раздела документов не применена: столбца tender_docs.section нет (выборка с ним отвечает 42703),
+  // у карточек раздела нет — все они «Прочие».
+  if (params.get('screenNoSection') === '1') {
+    window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), tender_docs: ['section'] }
+    for (const row of fdb.tender_docs) delete row.section
+  }
+  fdb.s3_documents.push(
+    { id: 'doc-tz-1', owner_type: 'tender', owner_id: 'td-tz', doc_category: null, file_name: 'ТЗ фасад.pdf', s3_key: 'tenders/td-tz/tz-fasad.pdf',
+      created_at: '2026-08-29T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 120000, mime_type: null },
+  )
+  fdb.tender_audit_log = [
+    { id: 3, tender_id: 'tender-1', event_type: 'field_updated', field_name: 'end_date', old_value: '2026-11-30', new_value: '2026-12-20', description: 'Изменено поле',
+      changed_at: '2026-09-03T16:20:00Z', changed_by_name: 'Архипов А. М.', changed_by_role: 'employee' },
+    { id: 2, tender_id: 'tender-1', event_type: 'status_changed', field_name: 'status', old_value: 'Подготовка ВОР', new_value: 'Идет тендерная процедура', description: 'Изменён статус',
+      changed_at: '2026-09-01T13:00:00Z', changed_by_name: 'Архипов А. М.', changed_by_role: 'employee' },
+    { id: 1, tender_id: 'tender-1', event_type: 'created', field_name: null, old_value: null, new_value: null, description: 'Тендер создан',
+      changed_at: '2026-08-01T14:30:00Z', changed_by_name: 'Архипов А. М.', changed_by_role: 'employee' },
+  ]
+}
+
+// ── Цены работ ВОР (миграция 20270315): tender_work_rates, tender_work_position_notes, tender_work_rate_log ──────────────────
+// Триггеры базы подменены той же логикой (расчёт цены и суммы, версия строки, 40001 на чужую версию и на одновременное создание, 23514
+// на отказ проверки, журнал); ключи work_key и unit_key создаёт «база» (normName и normUnit — их совпадение со SQL проверяет
+// tests/supply/norm-name.test.mjs). Таблицы есть всегда и пусты; данные — по параметрам:
+//   works=1       — у tender-p (гарантийный отдел, № 291) во вкладке «ВОР» два ВОР с работами: «ОВ» и «ВК»; одинаковые работы разных ВОР
+//                   (с другим написанием и «м2» / «м²») собираются в одну строку, у работы с разной ед. изм. — своя строка, у одной работы
+//                   нет объёма; строки материалов в расценку работ не попадают;
+//   worksPriced=1 — (с works=1) цены, комментарий, документ (ссылка и файл) и журнал уже есть; worksMissingDoc=1 — ещё и документ-файл,
+//                   которого нет в s3_documents;
+//   worksImport=1 — (с works=1) работа «Огрунтовка основания» (1000 м2) с ценой из импорта 12,345 (цена 12,35, сумма 12 345,00);
+// Чужая правка и одновременное создание проверяет work-pricing.test.mjs: строку меняют прямо в window.__fakeDb (+ __fakeTouch), как
+// коллега в другом окне, а триггер отвечает 40001.
+{
+  const fdb = window.__fakeDb
+  const wparams = new URLSearchParams(window.location.search)
+  const roundTo2 = (v) => Math.round((v + Number.EPSILON) * 100) / 100
+  const reject = (code, hint, message) => Object.assign(new Error(message), { code, hint })
+  fdb.tender_work_rates ||= []
+  fdb.tender_work_position_notes ||= []
+  fdb.tender_work_rate_log ||= []
+  window.__fakeTriggers ||= {}
+  window.__fakeGenerated ||= {}
+  window.__fakeAfter ||= {}
+  const keysOf = (r) => ({ work_key: normName(r.work_name), unit_key: normUnit(r.unit) })
+  window.__fakeGenerated.tender_work_rates = keysOf
+  window.__fakeGenerated.tender_work_position_notes = keysOf
+  // DEFAULT 1 у row_version: вставка без ключа — версия 1 (так PostgREST отличает «ключа нет» от явного null — «новая позиция»).
+  window.__fakeDefaults = { ...(window.__fakeDefaults || {}), tender_work_rates: { row_version: 1 }, tender_work_position_notes: { row_version: 1 } }
+  const samePosition = (a, b) => a.tender_id === b.tender_id && a.work_key === b.work_key && a.unit_key === b.unit_key
+
+  // tender_work_rates_compute: вычисляемые поля — всегда функция способа ввода, значения и объёма; версия и одновременное создание.
+  window.__fakeTriggers.tender_work_rates = (row, old) => {
+    if (old) {
+      if (row.row_version !== old.row_version) throw reject('40001', 'row_version', 'Строку изменили — обновите данные')
+      if (row.tender_id !== old.tender_id || row.estimate_name !== old.estimate_name) throw reject('23514', 'work_key', 'Цену работы нельзя перенести на другой тендер или другой ВОР')
+      row.work_name = old.work_name
+      row.unit = old.unit
+      row.id = old.id
+      row.created_at = old.created_at
+      if (row.price_input === old.price_input && row.input_value === old.input_value && row.volume_at_input === old.volume_at_input && row.work_price === old.work_price) {
+        Object.assign(row, { work_price: old.work_price, work_price_exact: old.work_price_exact, work_total: old.work_total,
+          row_version: old.row_version, updated_by: old.updated_by, updated_at: old.updated_at })
+        return
+      }
+      row.row_version = old.row_version + 1
+    } else {
+      const found = fdb.tender_work_rates.some((r) => r.estimate_name === row.estimate_name && samePosition(r, row))
+      if (row.row_version == null || row.row_version < 1) {
+        if (found) throw reject('40001', 'row_version', 'Позицию уже создал другой сотрудник — обновите данные')
+        row.row_version = 1
+      } else if (found) {
+        throw reject('23505', null, 'duplicate key value violates unique constraint')
+      }
+    }
+    row.updated_by = 'user-1'
+    if (!['unit', 'total', 'import'].includes(row.price_input)) throw reject('23514', 'work_value', 'Цену задаёт значение ввода (input_value) и способ ввода (price_input)')
+    if (!(row.input_value > 0)) throw reject('23514', 'work_value', 'Цена и сумма должны быть больше нуля')
+    let exact
+    let total
+    if (row.price_input === 'total') {
+      if (!(row.volume_at_input > 0)) throw reject('23514', 'work_volume', 'Сумму можно ввести только у позиции с объёмом')
+      total = roundTo2(row.input_value)
+      exact = total / row.volume_at_input
+    } else {
+      exact = row.input_value
+      total = row.volume_at_input > 0 ? roundTo2(exact * row.volume_at_input) : null
+    }
+    const price = roundTo2(exact)
+    if (!(price > 0)) throw reject('23514', 'work_value', 'Цена за единицу выходит меньше копейки')
+    // Запись одной work_price — отказ: цену задаёт значение ввода. Устаревшая (равная сохранённой цене строки) не мешает: правка по id
+    // передаёт все поля, а upsert существующей позиции — тоже. Цена, не равная ни вычисленной, ни сохранённой, — отказ.
+    if (row.work_price != null && row.work_price !== price && !(old && row.work_price === old.work_price)) {
+      throw reject('23514', 'work_value', 'Цену задаёт значение ввода (input_value) и способ ввода (price_input)')
+    }
+    Object.assign(row, { work_price: price, work_price_exact: exact, work_total: total })
+  }
+  // tender_work_rates_log: пишет только триггер, когда что-то изменилось.
+  let logSeq = fdb.tender_work_rate_log.length
+  window.__fakeAfter.tender_work_rates = (op, row, old) => {
+    if (op === 'update' && ['work_price', 'work_price_exact', 'work_total', 'price_input', 'input_value', 'volume_at_input'].every((k) => row[k] === old[k])) return
+    const at = op === 'delete' ? old : row
+    logSeq += 1
+    fdb.tender_work_rate_log.push({
+      id: logSeq, tender_id: at.tender_id, rate_id: at.id, op, estimate_name: at.estimate_name, work_name: at.work_name, unit: at.unit,
+      old_price: op === 'insert' ? null : old.work_price, new_price: op === 'delete' ? null : row.work_price,
+      old_price_exact: op === 'insert' ? null : old.work_price_exact, new_price_exact: op === 'delete' ? null : row.work_price_exact,
+      old_total: op === 'insert' ? null : old.work_total, new_total: op === 'delete' ? null : row.work_total,
+      old_input: op === 'insert' ? null : old.price_input, new_input: op === 'delete' ? null : row.price_input,
+      input_value: op === 'delete' ? null : row.input_value, volume_at_input: op === 'delete' ? null : row.volume_at_input,
+      changed_by: 'user-1', changed_by_name: 'Тест', changed_at: new Date(Date.now() + logSeq).toISOString(),
+    })
+  }
+  // tender_work_position_notes_touch: версия, одновременное создание, повтор тех же значений ничего не меняет.
+  window.__fakeTriggers.tender_work_position_notes = (row, old) => {
+    row.comment = String(row.comment ?? '').trim() || null
+    row.url = String(row.url ?? '').trim() || null
+    if (old) {
+      if (row.row_version !== old.row_version) throw reject('40001', 'row_version', 'Строку изменили — обновите данные')
+      row.work_name = old.work_name
+      row.unit = old.unit
+      row.id = old.id
+      row.created_at = old.created_at
+      if (row.comment === old.comment && row.url === old.url && (row.s3_document_id || null) === (old.s3_document_id || null)) {
+        Object.assign(row, { row_version: old.row_version, updated_by: old.updated_by, updated_at: old.updated_at })
+        return
+      }
+      row.row_version += 1
+    } else {
+      const found = fdb.tender_work_position_notes.some((r) => samePosition(r, row))
+      if (row.row_version == null || row.row_version < 1) {
+        if (found) throw reject('40001', 'row_version', 'Позицию уже создал другой сотрудник — обновите данные')
+        row.row_version = 1
+      } else if (found) {
+        throw reject('23505', null, 'duplicate key value violates unique constraint')
+      }
+    }
+    row.s3_document_id ||= null
+    // Внешний ключ на s3_documents: файла нет (удалён) — 23503.
+    if (row.s3_document_id && !fdb.s3_documents.some((d) => d.id === row.s3_document_id)) {
+      throw reject('23503', null, 'insert or update on table "tender_work_position_notes" violates foreign key constraint "tender_work_position_notes_s3_document_id_fkey"')
+    }
+    row.updated_by = 'user-1'
+  }
+
+  // Файл документа удалён — у заметок поле s3_document_id обнуляется само (ON DELETE SET NULL), строка получает новую версию.
+  const afterDoc = window.__fakeAfter.s3_documents
+  window.__fakeAfter.s3_documents = (op, row, old) => {
+    afterDoc?.(op, row, old)
+    if (op !== 'delete') return
+    for (const n of fdb.tender_work_position_notes) {
+      if (n.s3_document_id === old.id) Object.assign(n, { s3_document_id: null, row_version: n.row_version + 1, updated_at: new Date().toISOString() })
+    }
+  }
+
+  if (wparams.get('works') === '1') {
+    // ВОР «ОВ» и «ВК» тендера tender-p. Код «Р» — работа; «мат.» — материал (в расценку работ не входит).
+    const work = (doc, n, name, unit, volume) => ({
+      id: `wk-${doc}-${n}`, tender_id: 'tender-p', estimate_name: doc, row_number: n, code: 'Р', cost_name: name, unit, work_volume: volume,
+      material_consumption: null, is_section: false, outline_level: 1,
+    })
+    fdb.tender_estimate_items.push(
+      { id: 'wk-ov-s', tender_id: 'tender-p', estimate_name: 'ОВ', row_number: 1, code: null, cost_name: 'Раздел 1', unit: null, work_volume: null, material_consumption: null, is_section: true, outline_level: 0 },
+      work('ОВ', 2, 'Монтаж  откосов', 'м2', 10),
+      work('ОВ', 3, 'Устройство утепления стен', 'м2', 42),
+      work('ОВ', 4, 'Герметизация швов', 'м', 3),
+      work('ОВ', 5, 'Монтаж откосов', 'пог. м', 8),
+      work('ОВ', 6, 'Пусконаладочные работы', 'компл', null),
+      { id: 'wk-ov-m', tender_id: 'tender-p', estimate_name: 'ОВ', row_number: 7, code: 'мат.', cost_name: 'Утеплитель минераловатный', unit: 'м3', work_volume: null, material_consumption: 12, is_section: false, outline_level: 1 },
+      work('ВК', 1, 'монтаж откосов', 'м²', 5),
+      work('ВК', 2, 'Герметизация швов', 'м', 4),
+      work('ВК', 3, 'Прокладка кабельной трассы', 'м', 7.5),
+    )
+    // worksThree=1 — «монтаж откосов» есть и в третьем ВОР «ПТ» (строка из трёх ВОР: ВК, ОВ, ПТ).
+    if (wparams.get('worksThree') === '1') fdb.tender_estimate_items.push(work('ПТ', 1, 'монтаж откосов', 'м2', 4))
+    // worksImport=1 — в ОВ работа «Огрунтовка основания» (1000 м2) с ценой из импорта 12,345 (цена 12,35, сумма 12 345,00).
+    if (wparams.get('worksImport') === '1') {
+      fdb.tender_estimate_items.push(work('ОВ', 9, 'Огрунтовка основания', 'м2', 1000))
+      fdb.tender_work_rates.push({
+        id: 'wr-imp', tender_id: 'tender-p', estimate_name: 'ОВ', work_name: 'Огрунтовка основания', unit: 'м2', ...keysOf({ work_name: 'Огрунтовка основания', unit: 'м2' }),
+        price_input: 'import', input_value: 12.345, volume_at_input: 1000, work_price: 12.35, work_price_exact: 12.345, work_total: 12345, row_version: 1, updated_by: 'user-2',
+        created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-01T09:00:00Z',
+      })
+    }
+    // worksOddName=1 — в ОВ работа с «"», «,», скобками и «\\» в наименовании; у неё цена и журнал (в том числе прежней, удалённой строки).
+    if (wparams.get('worksOddName') === '1') {
+      const odd = 'Устройство гидроизоляции "Техноэласт" (2 слоя), \\ узел'
+      fdb.tender_estimate_items.push(work('ОВ', 8, odd, 'м2', 5))
+      fdb.tender_work_rates.push({
+        id: 'wr-odd', tender_id: 'tender-p', estimate_name: 'ОВ', work_name: odd, unit: 'м2', ...keysOf({ work_name: odd, unit: 'м2' }), price_input: 'unit', input_value: 500, volume_at_input: 5,
+        work_price: 500, work_price_exact: 500, work_total: 2500, row_version: 1, updated_by: 'user-2', created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-01T09:00:00Z',
+      })
+      const log = (id, rate, op, extra) => ({ id, tender_id: 'tender-p', rate_id: rate, op, estimate_name: 'ОВ', work_name: odd, unit: 'м2', old_price: null, new_price: null, old_total: null, new_total: null,
+        old_input: null, new_input: null, input_value: null, volume_at_input: null, changed_by: 'user-2', changed_by_name: 'Сметов С. С.', changed_at: `2026-12-01T09:0${id - 100}:00Z`, ...extra })
+      fdb.tender_work_rate_log.push(
+        log(101, 'wr-old', 'insert', { new_price: 400, new_total: 2000, new_input: 'unit', input_value: 400, volume_at_input: 5 }),
+        log(102, 'wr-old', 'delete', { old_price: 400, old_total: 2000, old_input: 'unit' }),
+        log(103, 'wr-odd', 'insert', { new_price: 500, new_total: 2500, new_input: 'unit', input_value: 500, volume_at_input: 5 }),
+      )
+    }
+    if (wparams.get('worksPriced') === '1') {
+      const rate = (id, doc, name, unit, mode, value, volume, extra = {}) => {
+        const row = { id, tender_id: 'tender-p', estimate_name: doc, work_name: name, unit, ...keysOf({ work_name: name, unit }), price_input: mode, input_value: value, volume_at_input: volume,
+          row_version: 1, updated_by: 'user-2', created_at: '2026-12-01T09:00:00Z', ...extra }
+        const exact = mode === 'total' ? value / volume : value
+        Object.assign(row, { work_price: roundTo2(exact), work_price_exact: exact, work_total: mode === 'total' ? roundTo2(value) : volume > 0 ? roundTo2(exact * volume) : null,
+          updated_at: extra.updated_at || '2026-12-01T09:00:00Z' })
+        return row
+      }
+      fdb.tender_work_rates.push(
+        rate('wr-1', 'ОВ', 'Устройство утепления стен', 'м2', 'unit', 1190.48, 42),
+        rate('wr-2', 'ОВ', 'Герметизация швов', 'м', 'total', 1000, 3, { row_version: 2 }),
+        rate('wr-orphan', 'ОВ', 'Демонтаж старых откосов', 'м2', 'unit', 300, null),
+      )
+      fdb.tender_work_position_notes.push(
+        { id: 'wn-1', tender_id: 'tender-p', work_name: 'Устройство утепления стен', unit: 'м2', ...keysOf({ work_name: 'Устройство утепления стен', unit: 'м2' }),
+          comment: 'Цена по КП подрядчика от 01.12', url: 'https://disk.example.ru/d/kp-utep', s3_document_id: null, row_version: 1, updated_by: 'user-2',
+          created_at: '2026-12-01T09:05:00Z', updated_at: '2026-12-01T09:05:00Z' },
+        { id: 'wn-2', tender_id: 'tender-p', work_name: 'Герметизация швов', unit: 'м', ...keysOf({ work_name: 'Герметизация швов', unit: 'м' }),
+          comment: null, url: null, s3_document_id: 'doc-work-1', row_version: 1, updated_by: 'user-2',
+          created_at: '2026-12-01T09:06:00Z', updated_at: '2026-12-01T09:06:00Z' },
+      )
+      fdb.s3_documents.push({
+        id: 'doc-work-1', owner_type: 'tender', owner_id: 'tender-p', doc_category: 'work_doc', file_name: 'КП на герметизацию.pdf',
+        s3_key: 'tenders/tender-p/work-doc-1.pdf', created_at: '2026-12-01T09:06:00Z', uploaded_by_name: 'Сметов С. С.', size_bytes: 20000, mime_type: 'application/pdf',
+      })
+      // worksMissingDoc=1 — у прокладки кабеля документ — файл, которого в s3_documents нет (удалён, нет прав на строку): панель не должна
+      // спрашивать о нём без конца.
+      if (wparams.get('worksMissingDoc') === '1') {
+        fdb.tender_work_position_notes.push({
+          id: 'wn-gone', tender_id: 'tender-p', work_name: 'Прокладка кабельной трассы', unit: 'м', ...keysOf({ work_name: 'Прокладка кабельной трассы', unit: 'м' }),
+          comment: null, url: null, s3_document_id: 'doc-gone', row_version: 1, updated_by: 'user-2', created_at: '2026-12-01T09:07:00Z', updated_at: '2026-12-01T09:07:00Z',
+        })
+      }
+      // Содержимое файла документа (хранилище стенда отдаёт его по ссылке на скачивание).
+      window.__fakeFiles = { ...(window.__fakeFiles || {}), 'tenders/tender-p/work-doc-1.pdf': 'data:application/pdf;base64,JVBERi0xLjQKJSVFT0YK' }
+      // Журнал: цена утепления поставлена вводом 1000 за единицу, затем поменяна на 1190,48.
+      fdb.tender_work_rate_log.push(
+        { id: 1, tender_id: 'tender-p', rate_id: 'wr-1', op: 'insert', estimate_name: 'ОВ', work_name: 'Устройство утепления стен', unit: 'м2', old_price: null, new_price: 1000, old_total: null, new_total: 42000,
+          old_input: null, new_input: 'unit', input_value: 1000, volume_at_input: 42, changed_by: 'user-2', changed_by_name: 'Сметов С. С.', changed_at: '2026-11-30T09:00:00Z' },
+        { id: 2, tender_id: 'tender-p', rate_id: 'wr-1', op: 'update', estimate_name: 'ОВ', work_name: 'Устройство утепления стен', unit: 'м2', old_price: 1000, new_price: 1190.48, old_total: 42000, new_total: 50000.16,
+          old_input: 'unit', new_input: 'unit', input_value: 1190.48, volume_at_input: 42, changed_by: 'user-2', changed_by_name: 'Сметов С. С.', changed_at: '2026-12-01T09:00:00Z' },
+      )
+      logSeq = 2
+    }
+  }
 }

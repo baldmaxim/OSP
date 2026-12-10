@@ -17,8 +17,10 @@ const SheetPreview = lazy(() => import('./SheetPreview'))
 // можно было использовать независимо от S3DocumentList.
 // onRenamed(строка s3_documents) — передаёт родитель тому, кому можно менять файлы этого списка: есть — в шапке кнопка
 // «Переименовать», и родитель обновляет имя у себя. Меняется только подпись файла, просмотр не перезагружается.
+// page — необязательный номер страницы PDF (с 1): окно открывается сразу на ней (#page=N в ссылке; вкладка «ГПР» — «Открыть лист N»).
+// У прочих файлов и без page ссылка прежняя.
 
-export default function S3DocumentPreview({ doc, onClose, onRenamed }) {
+export default function S3DocumentPreview({ doc, onClose, onRenamed, page = null }) {
   const [url, setUrl] = useState(null)
   const [error, setError] = useState(null)
   const [fileName, setFileName] = useState(doc.file_name)
@@ -33,6 +35,7 @@ export default function S3DocumentPreview({ doc, onClose, onRenamed }) {
   // Word и Excel файл читают сами (по ключу), ссылка окну не нужна.
   const office = kind === 'docx' || kind === 'sheet'
   const { ext } = splitFileName(fileName)
+  const frameSrc = url && pdf && Number.isInteger(page) && page > 0 ? `${url}#page=${page}` : url
 
   // Без предпросмотра ссылка — на скачивание под именем файла (иначе браузер сохранит ключ хранилища «uuid-имя»).
   // Ссылка PDF и картинки от имени не зависит: переименование не перезагружает просмотр.
@@ -178,7 +181,7 @@ export default function S3DocumentPreview({ doc, onClose, onRenamed }) {
           )}
           {!office && !url && !error && <div className="s3-doc-empty" style={{ margin: 'auto' }}>Получение ссылки…</div>}
           {url && pdf && (
-            <iframe src={url} className="s3-doc-modal-frame" title={fileName} />
+            <iframe src={frameSrc} className="s3-doc-modal-frame" title={fileName} />
           )}
           {url && !pdf && img && (
             <img src={url} className="s3-doc-modal-img" alt={fileName} />

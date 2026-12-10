@@ -879,6 +879,52 @@
         "select"
       ]
     },
+    "gpr_revisions": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "gpr_revision_sheets": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "gpr_rows": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "gpr_contracts": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "gpr_stages": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "tender_work_rates": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
+    },
+    "tender_work_rate_log": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "tender_work_position_notes": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
+    },
     "responsible_pickers": {
       "authenticated": [
         "select"
@@ -909,6 +955,11 @@
       ]
     },
     "object_gsr_log": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "ref_exchange_imports": {
       "authenticated": [
         "select"
       ]
@@ -1281,10 +1332,40 @@
     "kp_estimate_price_reset": [
       "authenticated"
     ],
+    "gpr_import": [
+      "authenticated"
+    ],
+    "gpr_revise": [
+      "authenticated"
+    ],
+    "gpr_contract_save": [
+      "authenticated"
+    ],
+    "gpr_source_set": [
+      "authenticated"
+    ],
+    "gpr_contract_delete": [
+      "authenticated"
+    ],
+    "gpr_contract_states": [
+      "authenticated"
+    ],
+    "gpr_delete": [
+      "authenticated"
+    ],
     "responsible_candidates": [
       "authenticated"
     ],
     "object_gsr_import": [
+      "authenticated"
+    ],
+    "ref_exchange_apply": [
+      "authenticated"
+    ],
+    "ref_exchange_revert": [
+      "authenticated"
+    ],
+    "ref_exchange_attach_file": [
       "authenticated"
     ]
   }

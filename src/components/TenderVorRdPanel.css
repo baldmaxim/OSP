@@ -64,18 +64,6 @@
   font-weight: 700;
   color: var(--text-primary);
 }
-.tvr-step {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--primary-color) 14%, transparent);
-  color: var(--primary-color);
-  font-size: 0.6875rem;
-  font-weight: 700;
-}
 .tvr-hint {
   margin: 0.25rem 0 0;
   font-size: 0.75rem;

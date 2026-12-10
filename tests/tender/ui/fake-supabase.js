@@ -4,21 +4,26 @@
 // insert/upsert/update/delete с .select(). Встраивания (objects(name)…) не
 // разбираются — нужные поля заранее лежат в данных. Каждый запрос ждёт
 // искусственную «сетевую» задержку и учитывается в window.__supabaseStats.
-// window.__fakeTriggers[таблица](строка, прежняя) — подмена триггера «до записи» (расчёт в базе);
+// window.__fakeTriggers[таблица](строка, прежняя) — подмена триггера «до записи» (расчёт в базе); триггер может отклонить запись, бросив
+// ошибку с кодом (new Error + { code, hint }): ответ — { data: null, error: { code, message, hint } }, строка остаётся прежней (как RAISE
+// EXCEPTION в базе: 40001 «строку изменили», 23514 «проверка»);
 // window.__fakeErrors[таблица] — ответ ошибкой на любой запрос к таблице (например, «таблицы нет»).
-// window.__fakeHold({ table, op, filters, payload, patch }) → { delay?, error?, stale? } — задержать или уронить отдельный запрос
+// window.__fakeHold({ table, op, filters, payload, patch }) → { delay?, wait?, error?, stale? } — задержать (wait — обещание теста: ответ ждёт его,
+// без фиксированных пауз) или уронить отдельный запрос
 // (например, одну из двух частей очереди «Проверки КП»); stale — выборка со строками на момент запроса; payload / patch —
 // что пишется (уникальность по вычисляемому ключу, как индекс базы).
 // ?maxRows=N — потолок строк на ответ, как PGRST_DB_MAX_ROWS у PostgREST (у Supabase и шлюза — 1000): выборка без
 // страниц получает первые N строк, count — по-прежнему все.
-// window.__fakeMissingColumns[таблица] — колонок ещё нет (миграция не применена): выборка, где они названы,
-// отвечает 42703, как PostgREST. window.__fakeMissingWrites — таблицы, у которых и запись (insert / upsert / update),
+// window.__fakeMissingColumns[таблица] — колонок ещё нет (миграция не применена): выборка, где они названы (в списке полей
+// или в условии), отвечает 42703, как PostgREST. window.__fakeMissingWrites — таблицы, у которых и запись (insert / upsert / update),
 // где названа такая колонка (даже со значением null), отвечает PGRST204 целиком, как PostgREST (09.12.2026, смета КП / ПЗ;
 // у остальных стендов запись не проверяется, как раньше).
 // window.__fakeMissingEmbeds[таблица] — связей ещё нет (встраивание alias:таблица!колонка(*)): выборка, где колонка
 // названа, отвечает PGRST200, как PostgREST.
 // window.__fakeUnique[таблица] — колонки уникального ключа: вставка дубля отвечает 23505, как база.
 // window.__fakeAfter[таблица](op, строка, прежняя) — триггер «после записи» (журнал расценок).
+// window.__fakeDefaults[таблица] — значения по умолчанию столбцов (DEFAULT базы): вставка без ключа получает значение, вставка с явным
+// null — остаётся null (так PostgREST отличает «ключа нет» от null; так у tender_work_* версия строки).
 // window.__fakeNotNull — таблицы, у которых .not(колонка, 'is', null) отбирает строки (у остальных .not() по-прежнему
 // пропускается: от этого зависят другие стенды); нужно подвкладкам «Договорных расценок (Larix)».
 // window.__fakeTouch(таблица) — строки таблицы тест поменял прямо в __fakeDb после того, как страница её уже читала
@@ -196,6 +201,36 @@ function applyOrder(rows, orders) {
   })
 }
 
+// Список in PostgREST: (a,"b,c","d\"e","f\\g") → ['a', 'b,c', 'd"e', 'f\\g']. Значение без кавычек кончается запятой, с кавычками — закрывающей
+// кавычкой; внутри кавычек \ экранирует следующий знак. Кривой список (как у несмотрящего на кавычки клиента) — ошибка, как 400 у PostgREST.
+function parsePostgrestList(text) {
+  const t = text.trim()
+  if (!t.startsWith('(') || !t.endsWith(')')) throw Object.assign(new Error(`bad in list: ${text}`), { code: 'PGRST100' })
+  const body = t.slice(1, -1)
+  const out = []
+  let i = 0
+  while (i <= body.length) {
+    let value = ''
+    if (body[i] === '"') {
+      i += 1
+      for (;;) {
+        if (i >= body.length) throw Object.assign(new Error(`unterminated quote: ${text}`), { code: 'PGRST100' })
+        const ch = body[i]
+        if (ch === '\\') { value += body[i + 1] ?? ''; i += 2; continue }
+        if (ch === '"') { i += 1; break }
+        value += ch
+        i += 1
+      }
+      if (i < body.length && body[i] !== ',') throw Object.assign(new Error(`junk after quote: ${text}`), { code: 'PGRST100' })
+    } else {
+      while (i < body.length && body[i] !== ',') { value += body[i]; i += 1 }
+    }
+    out.push(value)
+    i += 1
+  }
+  return out
+}
+
 function builder(table) {
   const q = { table, filters: [], orders: [], op: 'select', count: null, head: false }
   const self = {
@@ -210,6 +245,13 @@ function builder(table) {
     gte(col, val) { q.filters.push({ op: 'gte', col, val }); return self },
     lt(col, val) { q.filters.push({ op: 'lt', col, val }); return self },
     lte(col, val) { q.filters.push({ op: 'lte', col, val }); return self },
+    // .filter(столбец, 'in', '("а","б,в","г\\"д")') — список in в записи PostgREST: значения в кавычках, внутри \\ и \" (parsePostgrestList).
+    // Прочие операторы стенду не нужны.
+    filter(col, op, val) {
+      if (op === 'in') q.filters.push({ op: 'in', col, val: parsePostgrestList(String(val)) })
+      else if (op === 'eq') q.filters.push({ op: 'eq', col, val })
+      return self
+    },
     ilike(col, val) { q.filters.push({ op: 'ilike', col, val }); return self },
     neq() { return self },
     not(col, op, val) {
@@ -246,6 +288,17 @@ function written(q, affected) {
   return { data, error: null }
 }
 
+// Триггер «до записи» отклонил запись (бросил ошибку с кодом) — ответ с ошибкой, как у PostgREST; прочие исключения — как были.
+function guard(fn) {
+  try {
+    fn()
+    return null
+  } catch (e) {
+    if (!e?.code) throw e
+    return { data: null, error: { code: e.code, message: e.message, hint: e.hint || null, details: null } }
+  }
+}
+
 async function run(q) {
   stats.active++
   stats.maxActive = Math.max(stats.maxActive, stats.active)
@@ -257,12 +310,15 @@ async function run(q) {
   // за время задержки в ответ не попадёт.
   const snapshot = hold.stale && q.op === 'select' ? tableRows(q.table).map((r) => ({ ...r })) : null
   await new Promise((r) => setTimeout(r, LATENCY_MS + (hold.delay || 0)))
+  // hold.wait — обещание теста: ответ ждёт, пока тест его не выполнит; запрос всё это время числится активным (stats.active).
+  if (hold.wait) await hold.wait
   stats.active--
   const fakeError = hold.error || window.__fakeErrors?.[q.table]
   if (fakeError) return { data: null, count: null, error: fakeError }
   const missing = q.op === 'select' && window.__fakeMissingColumns?.[q.table]
   if (missing) {
-    const asked = String(q.cols || '*').split(',').map((c) => c.trim())
+    // Колонка названа в списке полей или в условии (.eq/.is/.in): у базы без неё отвечает 42703 и то, и другое.
+    const asked = [...String(q.cols || '*').split(',').map((c) => c.trim()), ...q.filters.map((f) => f.col)]
     const absent = missing.find((c) => asked.includes(c))
     if (absent) {
       // Запрос не дошёл до строк: так страница узнаёт, что миграции нет, — в счётчиках загрузок он помечен.
@@ -321,8 +377,10 @@ async function run(q) {
       const existing = keys ? rows.find((r) => keys.every((k) => String(r[k]) === String(input[k]))) : null
       if (existing) {
         const old = { ...existing }
-        Object.assign(existing, input, { updated_at: now })
-        trigger?.(existing, old)
+        const next = { ...existing, ...input, updated_at: now }
+        const rejected = guard(() => trigger?.(next, old))
+        if (rejected) return rejected
+        Object.assign(existing, next)
         after?.('update', existing, old)
         affected.push(existing)
       } else {
@@ -330,8 +388,10 @@ async function run(q) {
         if (unique && rows.some((r) => unique.every((k) => String(r[k]) === String(input[k])))) {
           return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint (${unique.join(', ')})` } }
         }
-        const row = { id: uuid(), created_at: now, updated_at: now, ...input }
-        trigger?.(row, null)
+        // Значения по умолчанию столбцов (DEFAULT базы): ключа в теле нет — подставляется, явный null (как row_version: null) остаётся null.
+        const row = { id: uuid(), created_at: now, updated_at: now, ...window.__fakeDefaults?.[q.table], ...input }
+        const rejected = guard(() => trigger?.(row, null))
+        if (rejected) return rejected
         rows.push(row)
         after?.('insert', row, null)
         affected.push(row)
@@ -344,8 +404,10 @@ async function run(q) {
     const affected = applyFilters(rows, q.filters)
     for (const r of affected) {
       const old = { ...r }
-      Object.assign(r, q.patch, { updated_at: now })
-      trigger?.(r, old)
+      const next = { ...r, ...q.patch, updated_at: now }
+      const rejected = guard(() => trigger?.(next, old))
+      if (rejected) return rejected
+      Object.assign(r, next)
       after?.('update', r, old)
     }
     return written(q, affected)

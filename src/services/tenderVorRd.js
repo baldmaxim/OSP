@@ -257,6 +257,27 @@ export async function fetchVorRdDocCounts(tenderIds) {
   return countVorRdFiles(rows)
 }
 
+// Те же файлы раздела, но с делением по категориям — для сводки на карточке экрана тендера («РД k»): один запрос, как у общего
+// счёта, плюс doc_category. total — как countVorRdDocs; rd — рабочая документация; vor — ведомости объёмов вместе с прежней
+// общей категорией 'vor' (файлы, загруженные до разделения), legacy — только эти прежние файлы («Загружены ранее»).
+export async function countVorRdDocsByCategory(tenderId) {
+  const rows = await readCountRows((cols) => fetchAllRows((from, to) => db
+    .from('s3_documents')
+    .select(`${cols}, doc_category`)
+    .eq('owner_type', 'tender')
+    .eq('owner_id', tenderId)
+    .in('doc_category', VOR_RD_CATEGORIES)
+    .order('id', { ascending: true })
+    .range(from, to)))
+  const count = (list) => countVorRdFiles(list)[tenderId] || 0
+  return {
+    total: count(rows),
+    rd: count(rows.filter((r) => r.doc_category === RD_CATEGORY)),
+    vor: count(rows.filter((r) => r.doc_category !== RD_CATEGORY)),
+    legacy: count(rows.filter((r) => r.doc_category === LEGACY_VOR_CATEGORY)),
+  }
+}
+
 export async function countVorRdDocs(tenderId) {
   const rows = await readCountRows((cols) => fetchAllRows((from, to) => db
     .from('s3_documents')

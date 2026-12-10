@@ -3,16 +3,27 @@ import { db } from '../api'
 import { useRole } from '../contexts/RoleContext'
 import { uploadFile, deleteDocument } from '../services/s3'
 import { downloadS3File } from './FileDownload'
-import { fetchTenderDocs, deleteTenderDoc } from '../services/tenderDocs'
+import { loadTenderDocs, deleteTenderDoc, isMissingSectionColumn } from '../services/tenderDocs'
+import { DOC_SECTIONS } from '../utils/tenderScreenModel'
 import { CONCEPT_SIGNED_CATEGORY, CONCEPT_TEMPLATE_CATEGORY, isConceptCard, isConceptTitle } from '../utils/tenderConceptAgreement'
 import AutoGrowTextarea from './AutoGrowTextarea'
+import PaperclipIcon from './icons/PaperclipIcon'
 import '../pages/GeneralDocumentsPage.css'
 import './TenderDocumentsTab.css'
 
-// task: вкладка «Документы» внутри тендера. Таблица как в «Общая информация → Документы»:
+// task: документы внутри тендера. Таблица как в «Общая информация → Документы»:
 // № · Наименование документа · Документы и ссылки · Дата загрузки (+ кто загрузил).
 // Итоговый документ (is_final) закреплён сверху и визуально выделен — он же управляется
-// из блока победителя тендера, обе точки работают с одной записью.
+// из окошка «Итоговый документ» (TenderFinalDocBlock), обе точки работают с одной записью.
+//
+// Экран тендера (08.12.2026): карточки делятся на разделы (tender_docs.section, миграция 20270314) — подвкладки «Тендерного пакета»
+// «ТЗ», «График», «БСМ» и «Прочие документы тендера» во вкладке «Сводные КП».
+//   section — 'tz' | 'schedule' | 'bsm': карточки раздела; null: «Прочие» (section IS NULL); не задан: все карточки;
+//   includeFinal — показывать итоговую карточку (до «Завершен»; после него итоговый документ — кнопкой в строке «Сравнение КП»);
+//   addLabel — подпись кнопки добавления («Добавить ТЗ»); новая карточка создаётся в разделе подвкладки, в форме раздел меняется
+//   (у итоговой карточки поля нет: база не даёт — CHECK (NOT is_final OR section IS NULL));
+//   sectionsSupported — false: страница уже знает, что столбца раздела нет (миграция не применена): разделы показывают подсказку
+//   без кнопок добавления, «Прочие» — все карточки; не задан — вкладка узнаёт сама по ответу базы (42703).
 
 const MATERIALS_PREVIEW = 4
 const MAX_FILE_SIZE_MB = 50
@@ -75,14 +86,23 @@ const TrashIcon = () => (
   <svg {...iconProps}><path d="M3 6h18" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /></svg>
 )
 
-const EMPTY_FORM = { title: '', description: '', links: [], newFiles: [] }
+// База не знает раздела (миграция 20270314 не применена или кэш схемы PostgREST ещё старый): запись в раздел невозможна. Без раздела не
+// пишем — иначе карточка тихо ушла бы в «Прочие».
+const SECTION_MISSING_MESSAGE = 'Разделы документов появятся после обновления базы — документ не сохранён.'
 
-export default function TenderDocumentsTab({ tenderId, canEdit = false, version = 0, onChange }) {
+const EMPTY_FORM = { title: '', description: '', links: [], newFiles: [], section: '' }
+
+export default function TenderDocumentsTab({
+  tenderId, canEdit = false, version = 0, onChange, section, includeFinal = true, addLabel = 'Добавить документ', sectionsSupported,
+}) {
   const { user, userProfile } = useRole()
   const currentUserName = userProfile?.full_name || user?.email || null
 
   const [documents, setDocuments] = useState([])
   const [loading, setLoading] = useState(false)
+  // Столбца раздела в базе нет: подсказка вместо раздела, «Прочие» — все карточки, поля «Раздел» в форме нет.
+  const [sectionsMissing, setSectionsMissing] = useState(sectionsSupported === false)
+  useEffect(() => { if (sectionsSupported === false) setSectionsMissing(true) }, [sectionsSupported])
   const [expanded, setExpanded] = useState(() => new Set())
 
   const [showModal, setShowModal] = useState(false)
@@ -96,10 +116,23 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
   const [dragActive, setDragActive] = useState(false)
   const fileInputRef = useRef(null)
 
+  // Карточки своей области (раздел или «Прочие»). Страница уже знает, что столбца нет, — запрос с разделом не делаем. От ответа
+  // страницы зависит только «нет» (false): когда она узнала «есть» (null → true), список заново не читаем.
+  const missingKnown = sectionsSupported === false
+  const fetchScoped = useCallback(async () => {
+    const hasSection = typeof section === 'string'
+    if (hasSection && missingKnown) return []
+    const { docs, sectionsSupported: supported } = await loadTenderDocs(tenderId, {
+      section: section === null && missingKnown ? undefined : section,
+    })
+    if (supported === false) setSectionsMissing(true)
+    return docs
+  }, [tenderId, section, missingKnown])
+
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const docs = await fetchTenderDocs(tenderId)
+      const docs = await fetchScoped()
       setDocuments(docs)
       return docs
     } catch (err) {
@@ -108,7 +141,7 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
     } finally {
       setLoading(false)
     }
-  }, [tenderId])
+  }, [fetchScoped])
 
   // Перезагрузка при монтировании и при внешнем изменении (version меняет блок победителя).
   useEffect(() => { load() }, [load, version])
@@ -121,7 +154,8 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
 
   const clearErrors = () => { setFormError(''); setLinkError(''); setFileErrors([]) }
   const openAdd = () => {
-    setEditing(null); setForm({ ...EMPTY_FORM, links: [] }); setRemoveFileIds(new Set()); clearErrors(); setShowModal(true)
+    setEditing(null); setForm({ ...EMPTY_FORM, links: [], section: typeof section === 'string' ? section : '' })
+    setRemoveFileIds(new Set()); clearErrors(); setShowModal(true)
   }
   const openEdit = (doc) => {
     setEditing(doc)
@@ -130,6 +164,7 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
       description: doc.description || '',
       links: (doc.links || []).map((l) => ({ title: l.title || '', url: l.url || '' })),
       newFiles: [],
+      section: doc.section || '',
     })
     setRemoveFileIds(new Set()); clearErrors(); setShowModal(true)
   }
@@ -190,13 +225,19 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
       setFormError('Добавьте хотя бы одну ссылку или файл'); return
     }
 
+    // Раздел уже известен как недоступный (ответ базы на запись), а карточку просят положить в раздел — не сохраняем без него.
+    const wantsSection = editing ? form.section !== (editing.section || '') : !!form.section
+    if (sectionsMissing && wantsSection) { setFormError(SECTION_MISSING_MESSAGE); return }
+
     setSaving(true)
     const problems = []
     try {
       let docId
       if (editing) {
+        // Раздел пишем, только если его поменяли: без столбца (миграция не применена) обычная правка карточки не ломается.
+        const sectionPatch = sectionField && form.section !== (editing.section || '') ? { section: form.section || null } : {}
         const { error } = await db.from('tender_docs')
-          .update({ title, description: form.description.trim() || null, updated_at: new Date().toISOString(), updated_by: user?.id || null, updated_by_name: currentUserName })
+          .update({ title, description: form.description.trim() || null, updated_at: new Date().toISOString(), updated_by: user?.id || null, updated_by_name: currentUserName, ...sectionPatch })
           .eq('id', editing.id)
         if (error) throw error
         docId = editing.id
@@ -221,7 +262,7 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
         }
       } else {
         const { data: created, error } = await db.from('tender_docs')
-          .insert({ tender_id: tenderId, title, description: form.description.trim() || null, is_final: false, created_by: user?.id || null, created_by_name: currentUserName, updated_by: user?.id || null, updated_by_name: currentUserName })
+          .insert({ tender_id: tenderId, title, description: form.description.trim() || null, is_final: false, created_by: user?.id || null, created_by_name: currentUserName, updated_by: user?.id || null, updated_by_name: currentUserName, ...(sectionField && form.section ? { section: form.section } : {}) })
           .select('id').single()
         if (error) throw error
         docId = created.id
@@ -249,14 +290,20 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
         setFileErrors(problems)
         setFormError('Документ сохранён, но часть операций не выполнена. Проверьте список ниже.')
         // Обновляем editing, чтобы повторное сохранение не плодило дубли ссылок.
-        const fresh = await fetchTenderDocs(tenderId)
+        const fresh = await fetchScoped()
         const saved = fresh.find((d) => d.id === docId)
         if (saved) { setEditing(saved); setForm((f) => ({ ...f, links: (saved.links || []).map((l) => ({ title: l.title || '', url: l.url || '' })), newFiles: [] })); setRemoveFileIds(new Set()) }
         return
       }
       closeModal()
     } catch (err) {
-      setFormError('Не удалось сохранить документ: ' + err.message)
+      if (isMissingSectionColumn(err)) {
+        // 42703 / PGRST204 на записи раздела: запись не прошла целиком (раздел пишется первой операцией), повтора без раздела нет.
+        setSectionsMissing(true)
+        setFormError(SECTION_MISSING_MESSAGE)
+      } else {
+        setFormError('Не удалось сохранить документ: ' + err.message)
+      }
     } finally {
       setSaving(false)
     }
@@ -292,7 +339,7 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
       : m.s3.doc_category === CONCEPT_TEMPLATE_CATEGORY ? 'шаблон' : null
     return (
       <button key={m.id} className="gd-material gd-material-file" onClick={() => handleDownload(m.s3)} title={`Скачать ${m.s3.file_name}`}>
-        <span className="gd-mat-icon" aria-hidden>📎</span>
+        <span className="gd-mat-icon" aria-hidden><PaperclipIcon size={14} /></span>
         <span className="gd-mat-text">{m.s3.file_name}</span>
         {conceptMark && <span className="tdoc-concept-mark">{conceptMark}</span>}
         {m.s3.size_bytes != null && <span className="gd-mat-size">{formatSize(m.s3.size_bytes)}</span>}
@@ -300,25 +347,35 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
     )
   }
 
+  // Итоговая карточка — до «Завершен» в «Прочих», после — отдельным блоком (includeFinal = false).
+  const shown = includeFinal ? documents : documents.filter((d) => !d.is_final)
+  // Поле «Раздел» в форме: только когда база знает раздел; у итоговой карточки его нет (база не даёт перенести её в раздел).
+  const sectionField = section !== undefined && !sectionsMissing && !editing?.is_final
   const colCount = canEdit ? 6 : 5
+  const sectionMissingHere = typeof section === 'string' && sectionsMissing
 
   return (
     <div className="tender-docs-tab">
-      <div className="tdoc-toolbar">
-        <p className="tdoc-hint">Согласования, понятийные соглашения, технические задания, сводки и прочие документы по тендеру.</p>
-        {canEdit && <button className="btn-primary" onClick={openAdd}>+ Добавить документ</button>}
-      </div>
+      {sectionMissingHere ? (
+        <div className="empty-state tsc-empty">
+          <p>Разделы документов появятся после обновления базы</p>
+        </div>
+      ) : (
+      <>
+      {canEdit && (
+        <div className="tdoc-toolbar">
+          <button type="button" className="btn-secondary" onClick={openAdd}>+ {addLabel}</button>
+        </div>
+      )}
 
+      {loading ? (
+        <div className="gd-card"><div className="gd-loading">Загрузка...</div></div>
+      ) : shown.length === 0 ? (
+        <div className="empty-state tsc-empty">
+          <p>Документов нет</p>
+        </div>
+      ) : (
       <div className="gd-card">
-        {loading ? (
-          <div className="gd-loading">Загрузка...</div>
-        ) : documents.length === 0 ? (
-          <div className="gd-empty">
-            <p className="gd-empty-title">Документы пока не добавлены</p>
-            <p className="gd-empty-hint">Прикрепите согласования, ТЗ, сводку по тендеру и другие документы</p>
-            {canEdit && <button className="btn-primary" onClick={openAdd} style={{ marginTop: '0.75rem' }}>+ Добавить документ</button>}
-          </div>
-        ) : (
           <div className="gd-table-container">
             <table className="gd-table">
               <colgroup>
@@ -340,11 +397,11 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
                 </tr>
               </thead>
               <tbody>
-                {documents.map((doc, index) => {
+                {shown.map((doc, index) => {
                   const materials = buildMaterials(doc)
                   const isExp = expanded.has(doc.id)
-                  const shown = isExp ? materials : materials.slice(0, MATERIALS_PREVIEW)
-                  const hiddenCount = materials.length - shown.length
+                  const visible = isExp ? materials : materials.slice(0, MATERIALS_PREVIEW)
+                  const hiddenCount = materials.length - visible.length
                   return (
                     <tr key={doc.id} className={doc.is_final ? 'tdoc-final-row' : ''}>
                       <td className="gd-col-num">{index + 1}</td>
@@ -369,7 +426,7 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
                           <span className="gd-missing">—</span>
                         ) : (
                           <div className="gd-materials">
-                            {shown.map(renderMaterial)}
+                            {visible.map(renderMaterial)}
                             {hiddenCount > 0 && <button className="gd-more-btn" onClick={() => toggleExpand(doc.id)}>Ещё {hiddenCount}</button>}
                             {isExp && materials.length > MATERIALS_PREVIEW && <button className="gd-more-btn" onClick={() => toggleExpand(doc.id)}>Свернуть</button>}
                           </div>
@@ -388,13 +445,15 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
               </tbody>
               <tfoot>
                 <tr>
-                  <td colSpan={colCount} className="gd-tfoot">Всего: {documents.length}</td>
+                  <td colSpan={colCount} className="gd-tfoot">Всего: {shown.length}</td>
                 </tr>
               </tfoot>
             </table>
           </div>
-        )}
       </div>
+      )}
+      </>
+      )}
 
       {showModal && (
         <div className="gd-modal-overlay">
@@ -419,6 +478,15 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
                     <label htmlFor="tdoc-desc">Описание / примечание</label>
                     <AutoGrowTextarea id="tdoc-desc" className="gd-textarea" minHeight={90} defaultValue={form.description} onInput={(e) => setForm((f) => ({ ...f, description: e.target.value }))} placeholder="Краткое описание (необязательно)" />
                   </div>
+                  {sectionField && (
+                    <div className="gd-form-group">
+                      <label htmlFor="tdoc-section">Раздел</label>
+                      <select id="tdoc-section" className="gd-select" value={form.section} onChange={(e) => setForm((f) => ({ ...f, section: e.target.value }))}>
+                        {DOC_SECTIONS.map((sec) => <option key={sec.key} value={sec.key}>{sec.label}</option>)}
+                        <option value="">Прочие</option>
+                      </select>
+                    </div>
+                  )}
                 </section>
 
                 <section className="gd-section">
@@ -438,7 +506,7 @@ export default function TenderDocumentsTab({ tenderId, canEdit = false, version 
                 <section className="gd-section">
                   <h4 className="gd-section-title">Файлы</h4>
                   <div className={`gd-dropzone ${dragActive ? 'is-drag' : ''}`} onClick={openFileDialog} onDragOver={onDropOver} onDragLeave={onDropLeave} onDrop={onDrop}>
-                    <span className="gd-dropzone-icon" aria-hidden>📎</span>
+                    <span className="gd-dropzone-icon" aria-hidden><PaperclipIcon size={20} /></span>
                     <div className="gd-dropzone-main">Перетащите файлы сюда</div>
                     <div className="gd-dropzone-sub">или выберите их на компьютере</div>
                     <button type="button" className="gd-dropzone-btn" onClick={(e) => { e.stopPropagation(); openFileDialog() }}>Выбрать файлы</button>

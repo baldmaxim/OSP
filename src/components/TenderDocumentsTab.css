@@ -22,13 +22,6 @@
   margin-bottom: 0.75rem;
 }
 
-.tdoc-hint {
-  margin: 0;
-  font-size: 0.8125rem;
-  color: var(--text-tertiary);
-  max-width: 640px;
-}
-
 /* Итоговый документ в таблице — закреплён сверху и выделен тёплым акцентом. */
 .tdoc-final-row td {
   background: var(--tdoc-gold-soft);
@@ -139,6 +132,7 @@
   white-space: nowrap;
 }
 .tfd-material .tfd-mat-size { color: var(--text-tertiary); font-size: 0.75rem; }
+.tfd-material .tfd-clip { flex: none; color: var(--text-tertiary); }
 
 .tfd-mat-remove {
   border: none;

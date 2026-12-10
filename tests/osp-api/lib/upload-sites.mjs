@@ -12,6 +12,7 @@ export const UPLOAD_SITES = [
   { file: 'src/services/tenderProposalFiles.js', calls: 2, owner: 'tender', table: 'tenders' }, // КП и файл замечаний
   { file: 'src/services/tenderVorRd.js', calls: 1, owner: 'tender', table: 'tenders' },
   { file: 'src/services/supplyPricing.js', calls: 1, owner: 'tender', table: 'tenders' }, // счёт / КП поставщика к позициям расценки (основной тендер)
+  { file: 'src/services/workPricing.js', calls: 1, owner: 'tender', table: 'tenders' }, // документ к работе ВОР (категория work_doc, 20270315; право — правка «Тендеров»)
   { file: 'src/services/psdc.js', calls: 1, owner: 'general', table: 'psdc' },
   { file: 'src/services/sectionTemplates.js', calls: 1, owner: 'general', table: 'section_templates' }, // шаблон раздела (миграция 20261107)
   // «Расчёт ПЗ» планов затрат: инструкции (якорь section_templates, 20261116), затем документы объекта по расчёту
@@ -20,6 +21,9 @@ export const UPLOAD_SITES = [
   { file: 'src/services/costPlanCalc.js', calls: 1, owner: 'object', table: 'objects' },
   // Документ расценки реестра КП, добавленной вручную (20261122): у первой строки, если файл один на несколько.
   { file: 'src/services/kpManualRates.js', calls: 1, owner: 'general', table: 'kp_manual_rates' },
+  // Книга загрузки «Обмена справочников» (20270316, вкладка в «Администрировании»): владелец — строка журнала ref_exchange_imports,
+  // категория ref_exchange обязательна, файл видит и меняет только администратор (s3Presign.js: WRITE_RULES / CHANGE_RULES / READ_RULES).
+  { file: 'src/services/refExchange.js', calls: 1, owner: 'general', table: 'ref_exchange_imports', category: 'ref_exchange' },
   { file: 'src/pages/GeneralDocumentsPage.jsx', calls: 1, owner: 'general_document', table: 'general_documents' },
   { file: 'src/pages/ObjectDetailPage.jsx', calls: 1, owner: 'object', table: 'objects' },
   { file: 'src/components/ObjectDocumentFileSlot.jsx', calls: 1, owner: 'object', table: 'objects' },
@@ -27,6 +31,11 @@ export const UPLOAD_SITES = [
   { file: 'src/components/WarrantyActSignModal.jsx', calls: 1, owner: 'object', table: 'objects' },
   // Исходные файлы сметы КП / ПЗ во вкладке «Смета» (20270215; право kp_estimate — osp-api CATEGORY_RULES).
   { file: 'src/services/kpEstimate.js', calls: 1, owner: 'object', table: 'objects' },
+  // Вкладка «ГПР» карточки объекта (20270313; миграция migration/yandex/20270313_object_gpr.sql). Записи одного файла — в порядке вызовов
+  // в нём: документ карточки (ДГП, приложение, ДС — тот же путь, что у вкладки «Документы», правка «Объектов») и листы графика
+  // (категория gpr_sheet — особого правила нет, действует правило объекта); затем файл-основание договора подряда (право просмотра «Договоров»).
+  { file: 'src/services/gprEdit.js', calls: 2, owner: 'object', table: 'objects' },
+  { file: 'src/services/gprEdit.js', calls: 1, owner: 'contract', table: 'contracts' },
   { file: 'src/components/CounterpartyCardChip.jsx', calls: 1, owner: 'counterparty', table: 'counterparties' },
   { file: 'src/pages/DcRequestsPage.jsx', calls: 1, owner: 'dc_request', table: 'dc_requests' },
   // Файлы новой заявки на проверку ДП/ДС от того, у кого право только создавать (20270102), и новой заявки на заключение ДП
@@ -53,7 +62,7 @@ export const LIST_SITES = [
 // Сам S3DocumentList: uploadFile с типом из props.
 export const GENERIC_UPLOADERS = ['src/components/S3DocumentList.jsx']
 
-// Различные пары «тип владельца → таблица».
+// Различные пары «тип владельца → таблица»; category — если сервер требует её от файлов этого владельца (иначе загрузка — 400).
 export const UPLOAD_PAIRS = [...new Map(
-  [...UPLOAD_SITES, ...LIST_SITES].map(({ owner, table }) => [`${owner}:${table}`, { owner, table }]),
+  [...UPLOAD_SITES, ...LIST_SITES].map(({ owner, table, category }) => [`${owner}:${table}`, { owner, table, ...(category ? { category } : {}) }]),
 ).values()]

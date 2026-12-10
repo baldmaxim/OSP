@@ -155,6 +155,10 @@ export async function startFakeSupabase(state) {
     }
     // Таблицы владельцев файлов: { owners: { tenders: { <id>: 'all' | [userId] } } } — «видна ли строка».
     const ownerTable = url.pathname.replace('/rest/v1/', '')
+    // Таблицы нет в базе (прежний портал): { missingTables: ['ref_exchange_imports'] } — как отвечает PostgREST.
+    if (state.missingTables?.includes(ownerTable)) {
+      return send(404, { code: 'PGRST205', details: null, hint: null, message: `Could not find the table 'public.${ownerTable}' in the schema cache` })
+    }
     if (state.owners && Object.hasOwn(state.owners, ownerTable)) {
       const id = eqParam(url, 'id')
       const vis = state.owners[ownerTable][id]

@@ -3,16 +3,6 @@
 }
 
 /* Header */
-.tender-detail-header {
-  display: flex;
-  align-items: flex-start;
-  gap: 1.5rem;
-  padding: 1.5rem 2rem;
-  background: var(--bg-secondary);
-  border-radius: 12px;
-  margin-bottom: 1.5rem;
-  border: 1px solid var(--border-color);
-}
 
 .btn-back {
   display: inline-flex;
@@ -36,35 +26,6 @@
   color: white;
 }
 
-.tender-detail-title {
-  flex: 1;
-}
-
-.tender-detail-title h2 {
-  margin: 0 0 0.5rem;
-  font-size: 1.5rem;
-  color: var(--text-primary);
-}
-
-.tender-number-badge {
-  display: inline-block;
-  margin-right: 0.5rem;
-  padding: 0.0625rem 0.5rem;
-  border-radius: 6px;
-  background: var(--bg-tertiary, rgba(0, 0, 0, 0.06));
-  color: var(--text-secondary);
-  font-size: 0.8em;
-  font-weight: 600;
-  vertical-align: middle;
-  white-space: nowrap;
-}
-
-.tender-work-description {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 0.9375rem;
-}
-
 .yandex-map-link {
   display: inline-flex;
   align-items: center;
@@ -85,20 +46,6 @@
   background: var(--hover-bg, var(--bg-secondary));
   color: var(--text-primary);
   border-color: var(--text-tertiary);
-}
-
-.tender-work-label {
-  font-weight: 600;
-  color: var(--text-primary);
-  margin-right: 0.25rem;
-}
-
-.tender-header-right {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  margin-left: auto;
-  flex-shrink: 0;
 }
 
 .tender-created-at {
@@ -156,19 +103,6 @@
 }
 
 /* Info Card */
-.tender-info-card {
-  background: var(--bg-secondary);
-  border-radius: 12px;
-  padding: 1.5rem 2rem;
-  margin-bottom: 1.5rem;
-  border: 1px solid var(--border-color);
-}
-
-.tender-info-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 1.5rem;
-}
 
 .info-item {
   display: flex;
@@ -189,19 +123,7 @@
   font-weight: 500;
 }
 
-.info-sub {
-  font-size: 0.8125rem;
-  color: var(--text-tertiary);
-  font-weight: 400;
-}
-
 /* task 249: статус / срок / ссылка — каждое на своей строке */
-.info-value.info-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.15rem;
-}
 
 .info-item.winner .info-value {
   color: #166534;
@@ -209,15 +131,6 @@
   padding: 0.375rem 0.75rem;
   border-radius: 6px;
   display: inline-block;
-}
-
-.info-link {
-  color: var(--primary-color);
-  text-decoration: none;
-}
-
-.info-link:hover {
-  text-decoration: underline;
 }
 
 /* Tabs */
@@ -277,12 +190,6 @@
 }
 
 /* Tab Content */
-.tender-tab-content {
-  background: var(--bg-secondary);
-  border-radius: 12px;
-  border: 1px solid var(--border-color);
-  min-height: 400px;
-}
 
 /* Section Header */
 .section-header {
@@ -1575,14 +1482,6 @@
 
 /* Responsive */
 @media (max-width: 768px) {
-  .tender-detail-header {
-    flex-direction: column;
-    padding: 1rem;
-  }
-
-  .tender-info-grid {
-    grid-template-columns: 1fr 1fr;
-  }
 
   .tender-tabs {
     overflow-x: auto;
@@ -2823,12 +2722,6 @@
 }
 
 /* ===== Compact / minimal layout, scoped to tender detail page ===== */
-.tender-detail-page .tender-detail-header {
-  padding: 0.875rem 1.25rem;
-  margin-bottom: 1rem;
-  border-radius: 8px;
-  gap: 0.875rem;
-}
 
 .tender-detail-page .btn-back {
   width: 32px;
@@ -2837,30 +2730,10 @@
   border-radius: 6px;
 }
 
-.tender-detail-page .tender-detail-title h2 {
-  font-size: 1.0625rem;
-  margin-bottom: 0.25rem;
-}
-
-.tender-detail-page .tender-work-description {
-  font-size: 0.8125rem;
-}
-
 .tender-detail-page .status-badge {
   padding: 0.25rem 0.625rem;
   font-size: 0.75rem;
   border-radius: 6px;
-}
-
-.tender-detail-page .tender-info-card {
-  padding: 0.875rem 1.25rem;
-  margin-bottom: 1rem;
-  border-radius: 8px;
-}
-
-.tender-detail-page .tender-info-grid {
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 0.875rem;
 }
 
 .tender-detail-page .info-label {
@@ -2890,11 +2763,6 @@
 .tender-detail-page .tab-count {
   padding: 0.0625rem 0.4375rem;
   font-size: 0.6875rem;
-}
-
-.tender-detail-page .tender-tab-content {
-  border-radius: 8px;
-  min-height: 280px;
 }
 
 .tender-detail-page .section-header {
@@ -3157,55 +3025,7 @@
   color: var(--text-primary);
 }
 
-/* task 260: подвкладки сметы + группировка/сворачивание */
-.tender-detail-page .estimate-subtabs {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  flex-wrap: wrap;
-  margin-bottom: 0.75rem;
-}
-
-.tender-detail-page .estimate-subtabs-left {
-  display: flex;
-  gap: 0.375rem;
-}
-
-.tender-detail-page .estimate-subtab {
-  padding: 0.4rem 0.9rem;
-  border: 1px solid var(--border-color);
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  border-radius: 999px;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-
-.tender-detail-page .estimate-subtab:hover {
-  color: var(--text-primary);
-  border-color: var(--text-tertiary);
-}
-
-/* task 352: единая палитра с табами документов — slate-600 вместо primary blue */
-.tender-detail-page .estimate-subtab.active {
-  background: #475569;
-  border-color: #475569;
-  color: #fff;
-  font-weight: 600;
-}
-[data-theme='dark'] .tender-detail-page .estimate-subtab.active {
-  background: #64748b;
-  border-color: #64748b;
-}
-
-.tender-detail-page .estimate-collapse-controls {
-  display: flex;
-  gap: 0.5rem;
-}
-
+/* task 260: группировка/сворачивание сметы (подвкладки «Исходный / Материалы / Работы» с 08.12.2026 убраны) */
 .tender-detail-page .btn-sm {
   padding: 0.35rem 0.7rem;
   font-size: 0.8125rem;
@@ -3666,13 +3486,6 @@
   color: #94a3b8;
 }
 
-/* task 352: кнопка «Скачать Excel» в правом блоке управления */
-.estimate-export-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-
 /* task 398: колонка «Стоимость материалов от снабжения» */
 .tender-detail-page .estimate-table .estimate-supply-cell {
   text-align: right;
@@ -3926,13 +3739,8 @@
    ОСТАЮТСЯ с горизонтальной прокруткой внутри своего .table-container —
    это десктопные представления, пользователь выбрал «просмотр». */
 @media (max-width: 640px) {
-  .tender-info-grid {
-    grid-template-columns: 1fr;
-  }
-  .tender-detail-title h1,
-  .tender-detail-title h2 {
-    font-size: 1.125rem;
-  }
+
+  
   .tender-notes {
     padding: 0.75rem 1rem;
   }
@@ -3992,36 +3800,8 @@
 }
 
 /* Ответственный по тендеру — строкой под «Выполняемыми работами» */
-.tender-responsible-line { margin-top: 0.15rem; }
-.tender-responsible-name { font-weight: 600; color: var(--text-primary); }
-.tender-responsible-empty { color: var(--text-tertiary); font-style: italic; }
-.tender-responsible-phone {
-  margin-left: 0.5rem;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-  text-decoration: none;
-}
-.tender-responsible-phone:hover { color: var(--primary-color); text-decoration: underline; }
 
 /* Кнопка «Редактировать» в шапке карточки тендера */
-.tender-edit-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  height: 32px;
-  padding: 0 0.75rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: border-color 0.12s ease, color 0.12s ease;
-}
-.tender-edit-btn:hover { border-color: var(--primary-color); color: var(--primary-color); }
 
 /* «Скачать всё» над колонкой «КП / Документы» раздела «Участники» */
 .tc-files-head {

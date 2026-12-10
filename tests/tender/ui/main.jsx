@@ -39,9 +39,12 @@
 //             apiKeysMany=N — ещё N ключей),
 //             /stand/su10-orgs («Администрирование» → «Организации СУ-10», заявки, карточка контрагента, карточка пользователя;
 //             su10View=tab|requests|card|drawer, su10Mode=own, su10Super=1, su10Down=1, su10Off=1),
+//             /admin («Администрирование» целиком; adminUsers=N — пользователей; refExchange=1 — вкладка «Обмен справочников»: данные, журнал и функции
+//             базы в ref-exchange-stand.js; rxLegacy=1 — прежний портал, rxJournal=N — длинный журнал),
 //             /stand/add-user («Администрирование» → «Добавить пользователя»; addUserNoGuest=1 — роли «Гость» нет),
 //             /stand/access-rights («Администрирование» → «Права доступа»: роли, права, просмотр от имени роли),
 //             /stand/file-list&dcStats=1 (список файлов с окном просмотра: переименование; canEdit=0 — без права правки),
+//             /stand/tab-cards (вкладки-карточки экрана тендера с недоступными вкладками и окошко под кнопкой, без страницы),
 //             /rates-registry (реестр расценок, вкладка КП: ручные расценки, «Документ (ВОР)», проверка по файлу;
 //             kpRegistryLegacy=1 — колонок миграции 20261122 ещё нет);
 //             /notifications (уведомления; с asRole=construction_manager&scope=… — вид рукстроя: свои тендеры и заявки;
@@ -59,10 +62,14 @@
 //             перекрывало строки — тесты реестра падали раз в неделю.
 // window.__navigate(путь) — переход между разделами без перезагрузки (данные в памяти сохраняются):
 //             так проверяется, что правка в одном разделе видна в другом (/tenders/construction ↔ /vors).
+//   gpr     — вкладка «ГПР» карточки объекта: /general/objects/obj-gpr?tab=gpr и gpr=sample | empty | missing | history | big (src=docx | deleted —
+//             документ с листами; список режимов и данные — gpr-stand.js).
 import './seed.js'
-import { lazy, Suspense } from 'react'
+// Данные вкладки «ГПР» карточки объекта — только при ?gpr=<режим> (gpr-stand.js; адрес — /general/objects/obj-gpr?tab=gpr).
+import './gpr-stand.js'
+import { lazy, Suspense, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Routes, Route, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import '../../../src/index.css'
 import '../../../src/App.css'
 import '../../../src/mobile.css'
@@ -104,6 +111,8 @@ const AddUserStand = lazy(() => import('./add-user-stand.jsx'))
 const AdminStand = lazy(() => import('./admin-stand.jsx'))
 const AccessRightsStand = lazy(() => import('./access-rights-stand.jsx'))
 const FileListStand = lazy(() => import('./file-list-stand.jsx'))
+// Общие части экрана тендера без страницы: вкладки-карточки с недоступными вкладками и окошко под кнопкой (tab-cards-stand.jsx).
+const TabCardsStand = lazy(() => import('./tab-cards-stand.jsx'))
 // Боковое меню — так же (Sidebar.css: .nav-item и др. глобальные), с темой (переключатель темы в меню).
 const SidebarStand = lazy(() => import('./sidebar-stand.jsx'))
 // Карточка объекта — так же (ObjectDetailPage.css): переход по ссылке на подтверждающий ДС из «Расчёта ПЗ».
@@ -123,8 +132,18 @@ if (params.get('callReminder') !== '1') {
   } catch { /* приватный режим */ }
 }
 
+// window.__location — текущий адрес стенда ({ pathname, search, hash }), window.__historyIdx — номер записи истории MemoryRouter
+// (PUSH — на единицу больше, REPLACE — тот же): так проверяется, что вкладки карточки тендера переключаются без записи в историю
+// и что открытие стенда с тем же адресом (F5) возвращает на то же место.
 function NavBridge() {
   window.__navigate = useNavigate()
+  const location = useLocation()
+  const type = useNavigationType()
+  useEffect(() => {
+    window.__location = { pathname: location.pathname, search: location.search, hash: location.hash }
+    if (window.__historyIdx == null) window.__historyIdx = 0
+    else if (type === 'PUSH') window.__historyIdx += 1
+  }, [location, type])
   return null
 }
 
@@ -155,6 +174,7 @@ const routes = (
     <Route path="/admin" element={<Suspense fallback={null}><AdminStand /></Suspense>} />
     <Route path="/stand/access-rights" element={<Suspense fallback={null}><AccessRightsStand /></Suspense>} />
     <Route path="/stand/file-list" element={<Suspense fallback={null}><FileListStand /></Suspense>} />
+    <Route path="/stand/tab-cards" element={<Suspense fallback={null}><TabCardsStand /></Suspense>} />
     <Route path="/public/tenders" element={<PublicTendersPage />} />
     <Route path="/general/counterparties" element={<CounterpartiesPage />} />
     <Route path="/general/objects" element={<Suspense fallback={null}><ObjectsPage /></Suspense>} />

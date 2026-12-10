@@ -12,27 +12,35 @@ const SOURCE = { unit: 'цена за ед.', total: 'итоговая сумм�
 
 // Что было с ценой позиции: журнал tender_supply_rate_log (пишет база на каждое изменение, откуда бы оно ни шло).
 // «Вернуть» — записать прежнее значение тем же способом, каким его вводили.
-export default function SupplyRateHistory({ mainId, target, canRestore, onRestore, onClose }) {
+// load(target) → Promise<строки журнала> — откуда читать (по умолчанию журнал расценки снабжения; расценка работ ВОР,
+// WorkPricingPanel, подставляет журнал tender_work_rate_log). Столбцы строки те же: op, old_/new_ price, total, input, changed_at.
+export default function SupplyRateHistory({ mainId, target, canRestore, onRestore, onClose, load = null }) {
   const [rows, setRows] = useState(null)
   const [error, setError] = useState('')
   const closeRef = useRef(null)
   useEffect(() => {
     let alive = true
-    loadRateHistory(mainId, target.rate
-      ? { rateId: target.rate.id }
-      : { estimateName: target.estimateName, materialName: target.position.name })
+    const read = load
+      ? load(target)
+      : loadRateHistory(mainId, target.rate
+        ? { rateId: target.rate.id }
+        : { estimateName: target.estimateName, materialName: target.position.name })
+    read
       .then((data) => { if (alive) setRows(data) })
       .catch((e) => { if (alive) setError(e.message || 'Не удалось загрузить историю') })
     closeRef.current?.focus()
     const onKey = (e) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
     return () => { alive = false; window.removeEventListener('keydown', onKey) }
-  }, [mainId, target, onClose])
+  }, [mainId, target, onClose, load])
 
   // Значение, к которому можно вернуться: после изменения (или до удаления).
+  // estimateName и inputValue — для расценки работ (WorkPricingPanel): вернуть цену только в ВОР записи и тем значением, что вводили.
+  // У удаления значения ввода в журнале нет — оно по способу: сумма (old_total) или точная цена (old_price_exact, без округления до копеек;
+  // у расценки снабжения такого столбца нет — тогда old_price).
   const valueOf = (r) => (r.op === 'delete'
-    ? { price: r.old_price, total: r.old_total, input: r.old_input }
-    : { price: r.new_price, total: r.new_total, input: r.new_input })
+    ? { price: r.old_price, total: r.old_total, input: r.old_input, estimateName: r.estimate_name, inputValue: r.old_input === 'total' ? r.old_total : (r.old_price_exact ?? r.old_price) }
+    : { price: r.new_price, total: r.new_total, input: r.new_input, estimateName: r.estimate_name, inputValue: r.input_value })
 
   return (
     <div className="sp-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
@@ -54,6 +62,7 @@ export default function SupplyRateHistory({ mainId, target, canRestore, onRestor
                     <div className="sp-history-head">
                       <span className="ui-num">{fmtTime(r.changed_at)}</span>
                       <span>{r.changed_by_name || 'Пользователь'}</span>
+                      {target.showVor && r.estimate_name && <span className="sp-muted">ВОР «{r.estimate_name}»</span>}
                     </div>
                     <div className="sp-history-what">
                       {r.op === 'delete' && <>Цена удалена (была {money(r.old_price)} за ед.)</>}

@@ -249,7 +249,7 @@ describe('Скачать всё у участника: карточка тенд
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
     page.on('dialog', (d) => { errors.push(`окно: ${d.message()}`); d.accept() })
     await page.goto(`${stand.url}?route=/tenders/tender-1&items=20&cps=3&latency=0&tcFiles=1${query}`)
-    await page.locator('.tender-tab', { hasText: 'Участники' }).click({ timeout: 120000 })
+    await page.getByRole('tab', { name: /^Участники/ }).click({ timeout: 120000 })
     await page.locator('.participants-section tbody tr').nth(2).locator('.tcpf[aria-busy="false"]').waitFor({ timeout: 30000 })
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
