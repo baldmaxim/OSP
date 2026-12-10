@@ -485,7 +485,7 @@ describe('План загрузки: контрагенты и объекты', 
     const p = plan('counterparties', [
       cp({ code: CP.delta, name: 'ООО «Дельта»', inn: '5004000004', status: 'Чёрный список', vat: 'Без НДС' }),
       cp({ name: 'ООО «Новая»', inn: '7700000002', status: 'Чёрный список' }),
-      cp({ code: CP.alfa, name: 'ООО «Альфа-Снаб»', inn: '5001000001', status: 'Малые суммы', kpp: '500101001', legal_address: 'г. Тестоград, ул. Ленина, 1', website: 'https://alfa.example.com', department: 'Основное строительство', work_type: 'Кровельные работы, Несуществующий вид', vat: '22 %', notes: 'Надёжный\nпартнёр' }),
+      cp({ code: CP.alfa, name: 'ООО «Альфа-Снаб»', inn: '5001000001', status: 'Неактивна', kpp: '500101001', legal_address: 'г. Тестоград, ул. Ленина, 1', website: 'https://alfa.example.com', department: 'Основное строительство', work_type: 'Кровельные работы, Несуществующий вид', vat: '22 %', notes: 'Надёжный\nпартнёр' }),
     ], { accountCounts })
     const upd = p.warnings.find((w) => w.code === 'blacklist_update')
     assert.deepEqual(upd.items, [{ rowNo: 2, code: CP.delta, name: 'ООО «Дельта»', inn: '5004000004', accounts: 5 }])

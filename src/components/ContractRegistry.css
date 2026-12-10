@@ -1061,7 +1061,7 @@
 .contracts-table-compact col.cg-object { width: 8.5%; }
 .contracts-table-compact col.cg-ds { width: 13%; }
 .contracts-table-compact col.cg-counterparty { width: 10.5%; }
-.contracts-table-compact col.cg-work { width: 14%; }
+.contracts-table-compact col.cg-work { width: 21.5%; }
 /* Только в представлении «Дополнительные соглашения» — изменяемый документ. */
 .contracts-table-compact col.cg-parent { width: 9%; }
 /* Суммы бывают миллиардные («1 960 000 000,00 ₽») — колонке нужен запас, иначе ₽ вылезает */
@@ -1069,7 +1069,6 @@
 .contracts-table-compact col.cg-status { width: 9%; }
 .contracts-table-compact col.cg-lawyer { width: 9%; }
 .contracts-table-compact col.cg-accepted { width: 7.5%; }
-.contracts-table-compact col.cg-planned { width: 7.5%; }
 /* Три иконки по 30px + зазоры ≈ 100px: колонке нужен запас, иначе кнопки вылезают
    за ячейку и контейнер (overflow-x: auto) показывает горизонтальный ползунок. */
 .contracts-table-compact col.cg-actions { width: 8.5%; }

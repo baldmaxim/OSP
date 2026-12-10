@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import PaperclipIcon from '../icons/PaperclipIcon'
 import { IconAlert } from '../icons/ActionIcons'
-import { IconClose, IconSearch } from '../icons/ToolbarIcons'
+import { IconClose } from '../icons/ToolbarIcons'
 import { isImageFile, isPdfFile, isSheetFile } from '../../utils/supplierDocRead'
 import { DOC_ERROR_TEXT, readBidPriceDoc } from '../../utils/bidImport'
 import { searchGroups } from '../../utils/supplyDocMatch'
@@ -473,7 +473,6 @@ function RegistryFind({ item, index, onPick, onClose }) {
   return (
     <div className="kpr-find">
       <label className="kpr-find-input">
-        <IconSearch size={14} />
         <input type="search" value={query} autoFocus onChange={(e) => setQuery(e.target.value)} placeholder="Найти в реестре"
           aria-label={`Найти позицию реестра для «${item.name}»`}
           onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); if (query) setQuery(''); else onClose() } }} />

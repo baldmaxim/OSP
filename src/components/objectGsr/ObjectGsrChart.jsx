@@ -1,0 +1,317 @@
+// ГСР объекта — диаграмма: закреплённые столбцы «Наименование / Начало / Окончание / Откл.» (узкая вкладка — «Позиция /
+// Откл.», даты строкой под наименованием) и шкала времени с прокруткой внутри. Полосы — в px от шкалы (utils/objectGsr.js:
+// customerSegments, contractorSegments, gsrScale). Строки — React.memo: наведение их не перерисовывает, подсказка —
+// один общий узел (GsrTip), события — на всей сетке.
+import { forwardRef, memo, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { contractorSegments, customerSegments, daysWord, fmtDay, plural, signedDays } from '../../utils/objectGsr'
+import { IconArrowUpRight, IconChevronRight, IconComment, IconShift } from '../icons/ActionIcons'
+
+const LANE_CUST = 12
+const LANE_TOP = 16
+const LANE_STEP = 10
+const MAX_LINES = 3
+
+// Линии подрядчиков позиции с датами (без дат линии нет), не больше трёх — остальные «+N».
+function contractorLines(n) {
+  const lines = []
+  for (const k of n.ctrs) {
+    const segs = contractorSegments(n, k)
+    if (segs.length) lines.push({ k, segs })
+  }
+  return lines
+}
+
+function lanesHeight(lineCount) {
+  return LANE_CUST + (lineCount ? 4 + lineCount * 7 + (lineCount - 1) * 3 : 0)
+}
+
+function GroupBars({ n, sc }) {
+  const E = n.E ?? n.S
+  const segs = n.KS !== null || n.KE !== null ? contractorSegments({ due: E }, { s: n.KS, e: n.KE }) : []
+  const hasLate = segs.some((s) => s.kind === 'late')
+  return (
+    <div className="gsr-lanes" style={{ height: segs.length ? 18 : 12 }}>
+      <div className="gsr-b is-grp" data-tip={n.id} style={{ left: sc.x(n.S), width: sc.width(n.S, E), top: 0 }} />
+      {segs.map((s) => (
+        <div
+          key={s.kind}
+          className={s.kind === 'late' ? `gsr-b is-grplate${segs.length === 1 ? ' is-whole' : ''}` : `gsr-b is-grpctr${hasLate ? ' has-late' : ''}`}
+          data-tip={n.id}
+          style={{ left: sc.x(s.a), width: sc.width(s.a, s.b), top: 13 }}
+        />
+      ))}
+    </div>
+  )
+}
+
+function MilestoneBar({ n, sc }) {
+  const left = sc.x(n.msDay)
+  return (
+    <div className="gsr-lanes" style={{ height: 12 }}>
+      <div className="gsr-b is-ms" data-tip={n.id} style={{ left: left - 6, top: 0 }} />
+      <span className={`gsr-mslbl gsr-num${left + 96 > sc.W ? ' is-flip' : ''}`} style={{ left, top: 6 }}>{fmtDay(n.msDay)}</span>
+    </div>
+  )
+}
+
+function ItemBars({ n, sc, lines }) {
+  const shown = lines.slice(0, MAX_LINES)
+  const h = lanesHeight(shown.length)
+  return (
+    <div className="gsr-lanes" style={{ height: h }}>
+      {shown.length > 0 && (
+        <div className="gsr-b is-win" style={{ left: sc.x(n.cs), width: sc.width(n.cs, n.ce), top: 0, height: h }} />
+      )}
+      {customerSegments(n).map((s) => (
+        <div key={`${s.kind}${s.a}`} className={`gsr-b is-${s.kind}`} data-tip={n.id} style={{ left: sc.x(s.a), width: sc.width(s.a, s.b), top: 0 }} />
+      ))}
+      {shown.map(({ k, segs }, i) => {
+        const top = LANE_TOP + i * LANE_STEP
+        const late = segs.find((s) => s.kind === 'late')
+        return (
+          <span key={k.id}>
+            {segs.map((s) => (
+              <div
+                key={s.kind}
+                className={s.kind === 'late' ? `gsr-b is-late${segs.length === 1 ? ' is-whole' : ''}` : `gsr-b is-ctr${late ? ' has-late' : ''}`}
+                data-tip={n.id}
+                style={{ left: sc.x(s.a), width: sc.width(s.a, s.b), top }}
+              />
+            ))}
+            {late && <span className="gsr-blbl gsr-num" style={{ left: sc.x(late.b + 1), top }}>+{late.days}</span>}
+          </span>
+        )
+      })}
+      {lines.length > MAX_LINES && (
+        <span className="gsr-more gsr-num" style={{ left: sc.x(n.ce + 1), top: LANE_TOP + (MAX_LINES - 1) * LANE_STEP }}>+{lines.length - MAX_LINES}</span>
+      )}
+    </div>
+  )
+}
+
+function DevCell({ n }) {
+  if (n.dev === null || n.dev === undefined) return <div className="gsr-dev is-mut gsr-num" title="Подрядчик не назначен">—</div>
+  if (n.dev > 0) {
+    return (
+      <div className="gsr-dev is-late gsr-num" title={`Подрядчик закончит на ${n.dev} ${daysWord(n.dev)} позже срока заказчика`}>
+        <IconArrowUpRight size={14} />+{n.dev}
+      </div>
+    )
+  }
+  if (n.dev < 0) return <div className="gsr-dev is-early gsr-num" title={`Подрядчик закончит на ${-n.dev} ${daysWord(-n.dev)} раньше срока заказчика`}>{signedDays(n.dev)}</div>
+  return <div className="gsr-dev is-mut gsr-num" title="Окончание подрядчика совпадает со сроком заказчика">0</div>
+}
+
+function ShiftMark({ days, base }) {
+  if (!days) return null
+  return (
+    <span className="gsr-sh" title={`Сдвинуто на ${signedDays(days)} ${daysWord(days)} от исходного графика (было ${fmtDay(base)})`}>
+      <IconShift size={13} />
+    </span>
+  )
+}
+
+function subLine(n) {
+  if (n.S === null) return 'Сроки не заданы'
+  if (n.isMilestone) return `Веха · ${fmtDay(n.msDay)}`
+  return `${fmtDay(n.S)} — ${fmtDay(n.E ?? n.S)}`
+}
+
+const GsrRow = memo(function GsrRow({ n, open, sc, compact, isSel, selectMode, checked, lateOnly, onToggle, onOpen, onCheck }) {
+  const lines = !n.isGroup && !n.isMilestone && n.S !== null ? contractorLines(n) : []
+  const trackH = lanesHeight(Math.min(lines.length, MAX_LINES)) + 16
+  const cls = ['gsr-row']
+  if (n.isGroup) cls.push('is-group')
+  if (n.isGroup && n.level === 0) cls.push('is-top')
+  if (isSel) cls.push('is-sel')
+  if (checked) cls.push('is-checked')
+  let bars
+  if (n.S === null) bars = <span className="gsr-nodates">Сроки не заданы</span>
+  else if (n.isMilestone) bars = <MilestoneBar n={n} sc={sc} />
+  else if (n.isGroup) bars = <GroupBars n={n} sc={sc} />
+  else bars = <ItemBars n={n} sc={sc} lines={lines} />
+  const endText = n.isMilestone ? 'веха' : fmtDay(n.E)
+  return (
+    <div
+      className={cls.join(' ')}
+      data-id={n.id}
+      tabIndex={0}
+      onClick={() => (selectMode ? onCheck(n.id) : onOpen(n.id))}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); if (selectMode) onCheck(n.id); else onOpen(n.id) }
+        if (n.isGroup && !lateOnly && e.target === e.currentTarget && ((e.key === 'ArrowRight' && !open) || (e.key === 'ArrowLeft' && open))) {
+          e.preventDefault(); onToggle(n.id)
+        }
+      }}
+    >
+      <div className="gsr-l">
+        <div className="gsr-name" style={{ paddingLeft: 8 + n.level * 16 }}>
+          {selectMode && (
+            <input
+              type="checkbox" className="gsr-check" checked={checked} aria-label={`Выбрать «${n.name}»`}
+              onClick={(e) => e.stopPropagation()} onChange={() => onCheck(n.id)}
+            />
+          )}
+          <button
+            type="button"
+            className={`gsr-tw${n.isGroup ? '' : ' is-ph'}${open ? ' is-open' : ''}`}
+            aria-label={open ? 'Свернуть' : 'Развернуть'}
+            aria-expanded={n.isGroup ? open : undefined}
+            tabIndex={n.isGroup ? 0 : -1}
+            disabled={n.isGroup && lateOnly}
+            title={n.isGroup && lateOnly ? 'При «Позже срока» раскрыто всё' : undefined}
+            onClick={(e) => { e.stopPropagation(); if (n.isGroup) onToggle(n.id) }}
+          >
+            <IconChevronRight size={16} />
+          </button>
+          <div className="gsr-name-body">
+            <span className="gsr-nm" title={n.name}>
+              {n.name}
+              {n.isGroup && !open && <span className="gsr-cnt gsr-num" title={`${n.leafN} ${plural(n.leafN, 'позиция', 'позиции', 'позиций')}`}>{n.leafN}</span>}
+            </span>
+            {compact && <span className="gsr-sub gsr-num">{subLine(n)}</span>}
+          </div>
+          {n.caption && <span className="gsr-cap" title="Есть подпись"><IconComment size={14} /></span>}
+        </div>
+        {!compact && (
+          <>
+            <div className={`gsr-d gsr-num${n.S === null ? ' is-mut' : ''}`}>
+              {fmtDay(n.S)}{!n.isGroup && <ShiftMark days={n.shiftS} base={n.bs} />}
+            </div>
+            <div className={`gsr-d gsr-num${n.E === null || n.isMilestone ? ' is-mut' : ''}`}>
+              {endText}{!n.isGroup && !n.isMilestone && <ShiftMark days={n.shiftE} base={n.be} />}
+            </div>
+          </>
+        )}
+        <DevCell n={n} />
+      </div>
+      <div className="gsr-t" style={{ width: sc.W, minHeight: trackH }}>{bars}</div>
+    </div>
+  )
+})
+
+// Подсказка по полосе — один узел; содержимое — по позиции под курсором.
+function TipBody({ n }) {
+  if (n.isMilestone) {
+    return <><b>{n.name}</b><div className="gsr-tip-row">Веха · {fmtDay(n.msDay)}</div></>
+  }
+  if (n.isGroup) {
+    return (
+      <>
+        <b>{n.name}</b>
+        <div className="gsr-tip-row"><i className="gsr-tip-sw is-grp" />Заказчик: {fmtDay(n.S)} — {fmtDay(n.E ?? n.S)}</div>
+        {(n.KS !== null || n.KE !== null) && (
+          <div className="gsr-tip-row"><i className="gsr-tip-sw is-ctr" />Подрядчики: {fmtDay(n.KS ?? n.KE)} — {fmtDay(n.KE ?? n.KS)}</div>
+        )}
+        {n.lateN > 0 && (
+          <div className="gsr-tip-row gsr-tip-late">
+            Позже срока: {n.lateN} {plural(n.lateN, 'позиция', 'позиции', 'позиций')}{n.dev > 0 ? `, до +${n.dev} ${daysWord(n.dev)}` : ''}
+          </div>
+        )}
+      </>
+    )
+  }
+  return (
+    <>
+      <b>{n.name}</b>
+      <div className="gsr-tip-row"><i className="gsr-tip-sw is-cust" />Заказчик: {fmtDay(n.cs)} — {fmtDay(n.ce)}</div>
+      {(n.shiftS || n.shiftE) ? (
+        <div className="gsr-tip-row"><i className="gsr-tip-sw is-base" />Исходный: {fmtDay(n.bs)} — {fmtDay(n.be)}</div>
+      ) : null}
+      {n.ctrs.map((k) => {
+        const late = k.e !== null && n.due !== null ? k.e - n.due : 0
+        return (
+          <div key={k.id} className="gsr-tip-row">
+            <i className="gsr-tip-sw is-ctr" />
+            <span>
+              {[k.name, k.tender && `тендер ${k.tender}`].filter(Boolean).join(' · ') || 'Подрядчик'}: {fmtDay(k.s)} — {fmtDay(k.e)}
+              {late > 0 && <span className="gsr-tip-late"> +{late} {daysWord(late)}</span>}
+            </span>
+          </div>
+        )
+      })}
+    </>
+  )
+}
+
+export const GsrTip = forwardRef(function GsrTip(_props, ref) {
+  const [tip, setTip] = useState(null)
+  const el = useRef(null)
+  const [pos, setPos] = useState({ left: -9999, top: -9999 })
+  useImperativeHandle(ref, () => ({
+    show: (node, x, y) => setTip((t) => (t && t.node === node && t.x === x && t.y === y ? t : { node, x, y })),
+    hide: () => setTip((t) => (t ? null : t)),
+  }), [])
+  useLayoutEffect(() => {
+    if (!tip || !el.current) return
+    const r = el.current.getBoundingClientRect()
+    const left = Math.max(8, Math.min(tip.x + 14, window.innerWidth - r.width - 8))
+    const top = tip.y + 18 + r.height > window.innerHeight ? Math.max(8, tip.y - r.height - 10) : tip.y + 18
+    setPos((p) => (p.left === left && p.top === top ? p : { left, top }))
+  }, [tip])
+  if (!tip) return null
+  return (
+    <div ref={el} className="gsr-tip gsr-num" role="tooltip" style={{ left: pos.left, top: pos.top }}>
+      <TipBody n={tip.node} />
+    </div>
+  )
+})
+
+export default function ObjectGsrChart({
+  tree, rows, sc, layout, view, isOpen, today, selectedId, selectMode, checked, scrollRef, tipRef, onToggle, onOpen, onCheck,
+}) {
+  const { lw, cols, compact } = layout
+  const onMove = (e) => {
+    const t = e.target.closest?.('[data-tip]')
+    const node = t ? tree.byId.get(t.getAttribute('data-tip')) : null
+    if (node) tipRef.current?.show(node, e.clientX, e.clientY)
+    else tipRef.current?.hide()
+  }
+  const showToday = today >= sc.start && today <= sc.end
+  return (
+    <div className="gsr-scroll" ref={scrollRef} onMouseMove={onMove} onMouseLeave={() => tipRef.current?.hide()} onScroll={() => tipRef.current?.hide()}>
+      <div className="gsr-grid" style={{ '--gsr-lw': `${lw}px`, '--gsr-cols': cols }}>
+        <div className="gsr-head">
+          <div className="gsr-l">
+            {compact ? (
+              <><div>Позиция</div><div className="is-r" title="Окончание подрядчика против окончания заказчика, дней">Откл.</div></>
+            ) : (
+              <>
+                <div>Наименование</div>
+                <div className="is-r">Начало</div>
+                <div className="is-r">Окончание</div>
+                <div className="is-r" title="Окончание подрядчика против окончания заказчика, дней">Откл.</div>
+              </>
+            )}
+          </div>
+          <div className="gsr-scale gsr-num" style={{ width: sc.W }} aria-hidden="true">
+            {sc.years.map((y) => <div key={y.label} className="gsr-yr" style={{ left: y.left, width: y.width }}>{y.label}</div>)}
+            {sc.ticks.map((t) => <div key={t.left} className="gsr-mo" style={{ left: t.left, width: t.width }}>{t.label}</div>)}
+            {showToday && <div className="gsr-today-mk" style={{ left: sc.x(today) }} title={`Сегодня, ${fmtDay(today)}`} />}
+          </div>
+        </div>
+        <div className="gsr-gridlines" style={{ left: lw, width: sc.W }} aria-hidden="true">
+          {sc.ticks.map((t) => <div key={t.left} className={`gsr-gl${t.yearStart ? ' is-y' : ''}`} style={{ left: t.left }} />)}
+          {showToday && <div className="gsr-today" style={{ left: sc.x(today) }} />}
+        </div>
+        {rows.map((n) => (
+          <GsrRow
+            key={n.id}
+            n={n}
+            open={isOpen(n)}
+            sc={sc}
+            compact={compact}
+            isSel={selectedId === n.id}
+            selectMode={selectMode}
+            checked={selectMode && checked.has(n.id)}
+            lateOnly={!!view.lateOnly}
+            onToggle={onToggle}
+            onOpen={onOpen}
+            onCheck={onCheck}
+          />
+        ))}
+        {rows.length === 0 && <div className="gsr-empty-filter">Нет позиций, где подрядчик позже срока.</div>}
+      </div>
+    </div>
+  )
+}

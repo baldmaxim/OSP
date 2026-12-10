@@ -17,6 +17,7 @@
 | «Реестр по договорам» | `/contracts/registry` | `ContractsPage.jsx`: корень `contract-registry contracts-page-v2 ui-work` (+ `cr-dense` на компьютере), с 29.10.2026 |
 | «ВОРы и РД» | `/vors` | этап 1, свой файл `VorsTypography.css` (те же токены, см. ниже) |
 | «Карточка тендера» (сотрудник) | `/tenders/:tenderId` | `TenderDetailPage.jsx` → `components/tender-screen/TenderScreen.jsx`: корень `tender-detail-page tsc ui-work`, `useBodyClass('ui-work-portal')`, стили — `tender-screen/TenderScreen.css` (см. «Плотный вариант: карточка тендера») |
+| «ГСР» карточки объекта | `/general/objects/:id?tab=gsr` | `ObjectGsrTab.jsx`: корень `gsr-tab ui-work`, свои классы `gsr-*` и цвета `--gsr-*` (светлая/тёмная) — `ObjectGsr.css`; узкая вкладка — контейнерный запрос `@container gsr` (≤ 900 / ≤ 640), окна — `.gsr-ov` внутри корня, не внутри контейнера |
 
 Остальные страницы — на прежней типографике. Гарантийный отдел и совместные тендеры до 08.12.2026 были отдельными
 реестрами без рабочего стиля; теперь это направления одного реестра `/tenders/construction` (старые адреса ведут туда) —

@@ -6,7 +6,11 @@ import { matchesDivisions, splitWorkTypes } from './workTypeDivisions.js'
 const collator = new Intl.Collator('ru')
 
 // Вкладка, на которой показан контрагент. Удаление важнее статуса: удалённый из чёрного списка — в «Удалённых».
-export const counterpartyTab = (cp) => (cp.deleted_at ? 'deleted' : cp.status === 'blacklist' ? 'blacklist' : 'active')
+// «Неактивна» (10.12.2026) — своя вкладка «Неактивные».
+export const counterpartyTab = (cp) => (cp.deleted_at ? 'deleted'
+  : cp.status === 'blacklist' ? 'blacklist'
+    : cp.status === 'inactive' ? 'inactive'
+      : 'active')
 
 // Порядок, которым расставлены номера (миграция 20261225): удалённые внизу, в каждой части чёрный список ниже остальных,
 // внутри — по названию. Строки реестра идут не им, а по номеру (compareByNumber).
@@ -37,7 +41,7 @@ export function isMissingSiteAccounts(err) {
 }
 
 // Фильтры страницы:
-//   tab — 'active' | 'blacklist' | 'deleted'; workType — вид работ или ''; divisions — коды подразделений (пусто — все),
+//   tab — 'active' | 'blacklist' | 'inactive' | 'deleted'; workType — вид работ или ''; divisions — коды подразделений (пусто — все),
 //   divisionsById — Map(id → подразделения); onlyContract / contractCounts и onlySite / siteAccounts — кнопка и Map(id → число).
 // skip — какой фильтр не применять: так считается, что он может предложить при всех остальных.
 export function filterCounterparties(list, filters, skip = null) {

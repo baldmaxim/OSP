@@ -27,7 +27,6 @@ import { TENDER_WINNERS_SELECT, tenderWinnersOf, isMissingWinnersError } from '.
 import { shortPersonName } from '../utils/personName'
 import { vorStartDate } from '../utils/vorDates'
 import { useClampOverflow } from '../utils/clampMeasure'
-import { DUTY_OVERRIDE_KEY, parseDutyOverride, currentDuty } from '../utils/tenderDuty'
 import {
   VOR_DIVISIONS, VOR_DIVISION_LABEL, NO_VOR_DIVISION, DIVISION_MIGRATION_HINT, isMissingDivisionColumnError, vorDivisionLogPayload, vorDivisionSaveError,
 } from '../utils/vorDivisions'
@@ -226,8 +225,6 @@ function VorsPage() {
   const [objectFilterIds, setObjectFilterIds] = useState([]) // task 239: фильтр по объектам
   const [divisionFilter, setDivisionFilter] = useState([]) // подразделения; NO_DIVISION — не указано
   const [divisionSupported, setDivisionSupported] = useState(true)
-  // Ручная замена дежурного по тендерам (app_settings); сам дежурный — по расписанию.
-  const [dutyOverride, setDutyOverride] = useState(null)
   const [searchQuery, setSearchQuery] = useState('') // task 239: поиск
   // Сотрудники СТО из реестра «Администрирование» — варианты «Ответственного СТО».
   const [stoEmployees, setStoEmployees] = useState([])
@@ -433,13 +430,6 @@ function VorsPage() {
     return () => document.body.classList.remove('vors-typography')
   }, [])
 
-  useEffect(() => {
-    let alive = true
-    db.from('app_settings').select('value').eq('key', DUTY_OVERRIDE_KEY).maybeSingle()
-      .then(({ data }) => { if (alive) setDutyOverride(parseDutyOverride(data?.value)) })
-    return () => { alive = false }
-  }, [])
-
   // Поля ВОР у заявки названы так же, как у тендера, — отличается только таблица.
   const tableOf = (id) => (tendersRef.current.find(t => t.id === id)?._kind === 'request' ? VOR_REQUESTS_TABLE : 'tenders')
 
@@ -638,7 +628,6 @@ function VorsPage() {
   const deletedRows = filtered.filter(t => t.deleted_at)
   const liveRows = filtered.filter(t => !t.deleted_at)
   const hasActiveFilters = responsibleFilters.length > 0 || objectFilterIds.length > 0 || divisionFilter.length > 0 || searchQuery.trim() !== ''
-  const duty = currentDuty(dutyOverride)
   const unassignedCount = tenders.filter(t => responsibleKeyOf(t) === UNASSIGNED).length
 
   // task 241: разбивка по статусам ВОР (не начат / в работе / завершён)
@@ -987,15 +976,7 @@ function VorsPage() {
             </button>
           ))}
         </div>
-        <div className="cp-header-right">
-          {/* Тот же дежурный, что в шапке «Тендеров»; меняется там (админ). */}
-          <div className="vor-duty-chip" title={`Дежурный по тендерам на этой неделе: ${duty.name}${duty.overridden ? ' (ручная замена)' : ''}`}>
-            <IconUser size={15} />
-            <span className="vor-duty-label">Дежурный по тендерам:</span>
-            <span className="vor-duty-name"><PersonName full={duty.name} /></span>
-            {duty.overridden && <span className="vor-duty-dot" aria-hidden />}
-          </div>
-        </div>
+        {/* Дежурного по тендерам в шапке нет (10.12.2026, владелец): он задаётся в /admin → «Ответственные». */}
       </div>
 
       <div className="cost-plans-tabs">

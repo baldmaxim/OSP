@@ -9,8 +9,6 @@ import CounterpartyDocBadges from '../components/CounterpartyDocBadges'
 import ConceptAgreementCell from '../components/ConceptAgreementCell'
 import DocLinkMarks from '../components/DocLinkMarks'
 import SignalReviewDialog from '../components/SignalReviewDialog'
-import EstimatToggle from '../components/EstimatToggle'
-import { estimatEvent, estimatPatch, estimatState } from '../utils/contractEstimat'
 import VorDivisionChip from '../components/VorDivisionChip'
 import VorDivisionFilter from '../components/VorDivisionFilter'
 import DocStorageStructureModal from '../components/DocStorageStructureModal'
@@ -1579,7 +1577,6 @@ function ContractRegistry() {
         case 'amount': return effectiveDocumentAmount(c) || 0
         case 'status': return c.status || ''
         case 'accepted': return c.accepted_date || ''
-        case 'planned': return c.signed_date || ''
         case 'object':
         default: return (c.objects?.name || '').toLowerCase()
       }
@@ -2176,21 +2173,7 @@ function ContractRegistry() {
     [LARIX_LINK_FIELD]: LARIX_LINK_LABEL,
     division: 'Подразделение',
   }
-  // Плашка «Estimat»: не загружено → загружено → не загружать (utils/contractEstimat.js). Цвет меняется только
-  // после записи: запись, не задевшая строку (нет права, документ удалён), — ошибка, а не ложная отметка.
-  const handleEstimatChange = async (doc, next) => {
-    const patch = estimatPatch(next, userProfile?.full_name || 'Сотрудник')
-    try {
-      const { data, error } = await db.from('contracts').update(patch).eq('id', doc.id).select('id')
-      if (error) throw error
-      if (!data?.length) throw new Error('отметка не сохранена: нет права правки или документ уже удалён')
-      setContracts(prev => prev.map(c => c.id === doc.id ? { ...c, ...patch } : c))
-      await logContractEvent(doc.id, 'field_updated', estimatEvent(estimatState(doc), next))
-    } catch (error) {
-      console.error('Ошибка отметки Estimat:', error.message)
-      alert('Ошибка: ' + error.message)
-    }
-  }
+  // Плашки «Estimat» в реестре нет (10.12.2026, владелец): отметка в базе (миграция 20261211) не тронута.
   // Пути документа (папка — миграция 20260904, Signal — 20260919, Larix.CPM — по нему же «внесён в Larix»,
   // utils/contractLarix.js) пишутся тоже здесь, из окна значков путей (DocLinkMarks). Возвращает false, если не
   // сохранилось (сообщение уже показано) — окно правки остаётся открытым.
@@ -2264,8 +2247,8 @@ function ContractRegistry() {
   // Пока не измерили (первый кадр) — полный набор, чтобы на широком экране не
   // мигало.
   const narrowView = useElementNarrowerThan(tableAreaRef, 1240)
-  // Кнопка «Скрыть столбцы» в шапке: убирает «Юрист», «Принят в работу» и
-  // «План. подписания» — место отдаётся договору, контрагенту и работам.
+  // Кнопка «Скрыть столбцы» в шапке: убирает «Юрист» и «Принят в работу» — место
+  // отдаётся договору, контрагенту и работам.
   // Выбор запоминается в браузере.
   const [hideTailColumns, setHideTailColumns] = useState(() => {
     try { return localStorage.getItem('contracts-hide-tail-columns') === '1' } catch { return false }
@@ -2276,12 +2259,11 @@ function ContractRegistry() {
   const showRowNumber = !narrowView
   const showLawyer = !hideTailColumns
   const showAcceptedDate = !narrowView && !hideTailColumns
-  const showPlannedDate = !hideTailColumns
-  const tableColCount = (isAmendmentsView ? 12 : 11)
+  // Столбца «План. подписания» нет (10.12.2026, владелец): плановая дата и «Просрочено» — в раскрытой строке.
+  const tableColCount = (isAmendmentsView ? 11 : 10)
     - (showRowNumber ? 0 : 1)
     - (showLawyer ? 0 : 1)
     - (showAcceptedDate ? 0 : 1)
-    - (showPlannedDate ? 0 : 1)
 
   // ── Состояние формы документа ─────────────────────────────────────────────
   const isDsForm = formData.record_type !== DOC_TYPE.CONTRACT
@@ -2364,9 +2346,8 @@ function ContractRegistry() {
 
   // Отметки документа одной строкой (11.11.2026, решение пользователя: реестр разгружен): пути — значками (папка и Signal —
   // зелёный значок, если указан, красный, если нет; Larix — код карточки или «нет», DocLinkMarks) и понятийное соглашение —
-  // короткой отметкой «ПС». Полные пути — в подсказках, правка — в окне у значков. «Estimat» — здесь только у ДС в списке
-  // раскрытого договора; у строки таблицы он рядом с номером (решение 03.11). У удалённых документов отметок нет.
-  const renderDocMarks = (doc, { estimat = true } = {}) => {
+  // короткой отметкой «ПС». Полные пути — в подсказках, правка — в окне у значков. У удалённых документов отметок нет.
+  const renderDocMarks = (doc) => {
     const docLabel = `${isAmendment(doc) ? 'ДС' : 'договора'}${doc.contract_number ? ` № ${doc.contract_number}` : ''}`
     return (
       <div className="cmarks">
@@ -2380,7 +2361,6 @@ function ContractRegistry() {
           onSignalChanged={handleSignalChanged}
           focusFallback={focusRegistryToolbar}
         />
-        {estimat && <EstimatToggle doc={doc} canEdit={canEditContracts} onChange={handleEstimatChange} />}
         <ConceptAgreementCell
           files={conceptDocsByContract[doc.id] || []}
           contractId={doc.id}
@@ -2817,7 +2797,7 @@ function ContractRegistry() {
       shown.email && ['Email', shown.email],
       shown.bsm && ['БСМ', shown.bsm],
     ].filter(Boolean)
-    const inRow = { lawyer: showLawyer, accepted: showAcceptedDate, planned: showPlannedDate }
+    const inRow = { lawyer: showLawyer, accepted: showAcceptedDate, planned: false }
     return (
       <tr className="contract-expanded-row" onClick={(e) => e.stopPropagation()}>
         <td colSpan={tableColCount}>
@@ -2915,8 +2895,8 @@ function ContractRegistry() {
             <IconDocsStack size={15} />
             <span>Документы</span>
           </button>
-          {/* Компактный вид — без «Юриста», «Принят в работу», «План. подписания» (они есть в раскрытой
-              строке). Как «Компактный вид» у тендеров; на телефоне таблицы нет — переключать нечего. */}
+          {/* Компактный вид — без «Юриста» и «Принят в работу» (они есть в раскрытой строке; столбца «План. подписания»
+              нет с 10.12.2026). Как «Компактный вид» у тендеров; на телефоне таблицы нет — переключать нечего. */}
           {!isPhone && (
             <button
               type="button"
@@ -2924,8 +2904,8 @@ function ContractRegistry() {
               className={`btn-view-toggle${hideTailColumns ? ' active' : ''}`}
               aria-pressed={hideTailColumns}
               title={hideTailColumns
-                ? 'Показать столбцы «Юрист», «Принят в работу», «План. подписания»'
-                : 'Скрыть столбцы «Юрист», «Принят в работу», «План. подписания»'}
+                ? 'Показать столбцы «Юрист» и «Принят в работу»'
+                : 'Скрыть столбцы «Юрист» и «Принят в работу»'}
             >
               {hideTailColumns ? <IconColumnsWide size={15} /> : <IconColumns size={15} />}
               <span>{hideTailColumns ? 'Все столбцы' : 'Компактный вид'}</span>
@@ -3173,9 +3153,6 @@ function ContractRegistry() {
                     {isWarrantyObject(contract.objects?.status) && <ObjectDeptBadge status={contract.objects?.status} />}
                   </div>
                   {workName && <div className="mcard-desc">{workName}</div>}
-                  {!docDeleted && (
-                    <EstimatToggle doc={contract} canEdit={canEditContracts} onChange={handleEstimatChange} className="is-mcard" />
-                  )}
                   {!docDeleted && signalCanEdit && isReviewState(signalMarks?.get(contract.id)?.state) && (
                     <button
                       type="button"
@@ -3265,7 +3242,6 @@ function ContractRegistry() {
             <col className="cg-status" />
             {showLawyer && <col className="cg-lawyer" />}
             {showAcceptedDate && <col className="cg-accepted" />}
-            {showPlannedDate && <col className="cg-planned" />}
             <col className="cg-actions" />
           </colgroup>
           <thead>
@@ -3287,7 +3263,6 @@ function ContractRegistry() {
               {sortableTh('status', 'Статус')}
               {showLawyer && <th title="Ответственный юрист">Юрист</th>}
               {showAcceptedDate && sortableTh('accepted', <>Принят<br />в работу</>)}
-              {showPlannedDate && sortableTh('planned', <>План.<br />подписания</>)}
               <th className="actions-column" title="Действия"> </th>
             </tr>
           </thead>
@@ -3314,7 +3289,6 @@ function ContractRegistry() {
                 // Удалён ли сам документ, а не вкладка: в «Договорах и ДС» на вкладке бывает
                 // договор в другом состоянии, показанный ради своих ДС.
                 const docDeleted = !!contract.deleted_at
-                const overdue = !docDeleted && isOverdue(contract)
                 const dsNum = contract.contract_number
                 const dsDate = formatDateRu(contract.contract_date)
                 // Договор можно завести без номера/даты — подсвечиваем такие в реестре.
@@ -3388,7 +3362,6 @@ function ContractRegistry() {
                       </Link>
                       {(!docDeleted || isAmendment(contract) || dsCount > 0) && (
                         <span className="cnum-side">
-                          {!docDeleted && <EstimatToggle doc={contract} canEdit={canEditContracts} onChange={handleEstimatChange} />}
                           {isAmendment(contract) && (
                             <span className={`ds-type-badge is-${contract.record_type}`} title={DOC_TYPE_LABEL[contract.record_type]}>
                               {DOC_TYPE_SHORT[contract.record_type]}
@@ -3411,7 +3384,7 @@ function ContractRegistry() {
                         </span>
                       )}
                     </div>
-                    {!docDeleted && renderDocMarks(contract, { estimat: false })}
+                    {!docDeleted && renderDocMarks(contract)}
                   </td>
                   {isAmendmentsView && (
                     <td className="cell-parent" onClick={(e) => e.stopPropagation()}>
@@ -3494,17 +3467,6 @@ function ContractRegistry() {
                         disabled={!canEditContracts || docDeleted}
                       />
                     </td>
-                  )}
-                  {showPlannedDate && (
-                  <td className={`cell-date date-cell ${overdue ? 'date-overdue' : ''}`} onClick={(e) => e.stopPropagation()}>
-                    <InlineDateCell
-                      value={contract.signed_date}
-                      onChange={(v) => handleInlineField(contract.id, 'signed_date', v)}
-                      disabled={!canEditContracts || docDeleted}
-                      overdue={overdue}
-                    />
-                    {overdue && <span className="overdue-note">Просрочено</span>}
-                  </td>
                   )}
                   <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
                     <div className="actions-inner">

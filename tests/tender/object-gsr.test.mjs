@@ -5,11 +5,20 @@
 // разбор загрузки из Excel (группа — по шифру-предку через «.» и «-», повтор шифра, нет предка, без дат, веха,
 // нераспознанная дата, окончание раньше начала), порядок ↑/↓, «Сгруппировать» / «Разгруппировать»; файлы миграций и
 // шлюза. Данные вымышленные. База — object-gsr-db.test.mjs.
-import { describe, it } from 'node:test'
+// Вкладка: границы кода (без браузера) и стенд в Chromium (tests/tender/ui/object-gsr-stand.js, ?gsr=…): место вкладки, ?tab=gsr и F5,
+// нет таблиц / нет доступа / пусто, 1440 (столбцы, уровни и их запоминание, стрелка, «Позже срока» — фильтр, «Откл.»), 390 (узкие
+// столбцы, «Месяцы», окно во весь экран), только просмотр, правка дат черновиком с записью в историю, «Сгруппировать», загрузка из
+// Excel с предпросмотром. GSR_SHOTS=<папка> — снимки экрана туда. Без Chromium (PSDC_BROWSER) стенд пропускается — это не успех.
+import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { Buffer } from 'node:buffer'
+import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+import * as XLSX from 'xlsx'
+import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
   dayOf, isoOf, fmtDay, plural, signedDays, buildGsrTree, contractorDeviation, nodePath, gsrSummary, customerSegments,
   contractorSegments, gsrRange, gsrScale, isGroupOpen, visibleGsrRows, headerLevels, describeGsrLog, parseCellDate,
@@ -320,6 +329,303 @@ describe('ГСР объекта — миграции и шлюз', () => {
     for (const f of ['allow-contractor.json', 'allow-self-contractor.json']) {
       const p = path.join(ROOT, 'server/osp-api/src/data', f)
       if (fs.existsSync(p)) assert.doesNotMatch(fs.readFileSync(p, 'utf8'), /object_gsr/, f)
+    }
+  })
+})
+
+// ── Вкладка (этап «вкладка», 10.12.2026) ─────────────────────────────────────────────────────────────
+describe('ГСР объекта — вкладка: границы кода', () => {
+  it('вкладка «ГСР» после «Площадей»; ?tab=gsr; код вкладки — своим чанком, Excel — только в окне загрузки', () => {
+    const page = read('src/pages/ObjectDetailPage.jsx')
+    assert.match(page, /const OBJECT_TABS = \[[^\]]*'areas', 'gsr'\]/)
+    const iAreas = page.indexOf("setActiveTab('areas')")
+    const iGsr = page.indexOf("setActiveTab('gsr')")
+    assert.ok(iAreas > 0 && iAreas < iGsr, 'кнопки: Площади, ГСР')
+    assert.match(page, /const ObjectGsrTab = lazy\(\(\) => import\('\.\.\/components\/objectGsr\/ObjectGsrTab'\)\)/)
+    assert.match(page, /<Suspense[\s\S]{0,200}<ObjectGsrTab objectId=\{objectId\} \/>/)
+    assert.doesNotMatch(page, /from '\.\.\/components\/objectGsr\//, 'статического импорта вкладки нет')
+    const dir = path.join(ROOT, 'src/components/objectGsr')
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsx'))) {
+      const src = fs.readFileSync(path.join(dir, f), 'utf8')
+      assert.doesNotMatch(src, /@supabase|supabaseClient|window\.open/, f)
+      if (f !== 'ObjectGsrImportDialog.jsx') assert.doesNotMatch(src, /from 'xlsx'|import\('xlsx'\)/, `${f}: xlsx — только в окне загрузки`)
+    }
+    assert.match(read('src/components/objectGsr/ObjectGsrImportDialog.jsx'), /await import\('xlsx'\)/)
+    assert.match(read('src/components/objectGsr/ObjectGsrTab.jsx'), /lazy\(\(\) => import\('\.\/ObjectGsrImportDialog'\)\)/)
+    assert.match(read('src/components/objectGsr/ObjectGsrItemDialog.jsx'), /lazy\(\(\) => import\('\.\/ObjectGsrContractorForm'\)\)/)
+  })
+
+  it('значки — SVG из ActionIcons, без эмодзи; даты в окнах — черновиком (запись по «Сохранить»)', () => {
+    const dir = path.join(ROOT, 'src/components/objectGsr')
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsx'))) {
+      assert.doesNotMatch(fs.readFileSync(path.join(dir, f), 'utf8'), /\p{Extended_Pictographic}/u, `${f}: эмодзи`)
+    }
+    const item = read('src/components/objectGsr/ObjectGsrItemDialog.jsx')
+    assert.doesNotMatch(item, /type="date"[^>]*onChange=\{\(e\) => update/, 'дата не пишется в базу из onChange')
+    assert.match(item, /setVal\('customer_end', e\.target\.value\)/)
+  })
+})
+
+const launch = browserLaunchOptions()
+const OBJECT = 'obj-gsr'
+const SHOTS = process.env.GSR_SHOTS || ''
+const serial = (iso) => Date.parse(`${iso}T00:00:00Z`) / 86400000 + 25569
+
+function gsrWorkbook(rows) {
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['ГСР (вымышленный)'], [], ['Шифр', 'Наименование работ', 'Начало', 'Окончание'], ...rows]), 'ГСР')
+  return { name: 'ГСР пример.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })) }
+}
+
+describe('ГСР объекта — вкладка (стенд)', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
+  let stand
+  let browser
+  before(async () => {
+    stand = await startStand(REPO)
+    browser = await chromium.launch({ ...launch, headless: true })
+  })
+  after(async () => {
+    await browser?.close()
+    await stand?.server.close()
+  })
+
+  // route — адрес внутри приложения (прямая ссылка), query — режим стенда; ждём состояние вкладки (data-gsr-state).
+  async function open({ query = 'gsr=sample', route = `/general/objects/${OBJECT}?tab=gsr`, viewport = { width: 1440, height: 1000 }, state = 'ready' } = {}) {
+    const context = await browser.newContext({ locale: 'ru-RU', timezoneId: 'Europe/Moscow', viewport })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()) })
+    await page.goto(`${stand.url}?route=${encodeURIComponent(route)}&latency=0&${query}`)
+    if (state) {
+      const ready = (timeout) => page.locator(`.gsr-tab[data-gsr-state="${state}"]`).waitFor({ timeout })
+      try {
+        await ready(60000)
+      } catch {
+        // Vite на загруженной машине иногда не отдаёт модуль страницы — одна перезагрузка; настоящая ошибка вкладки повторится.
+        errors.length = 0
+        await page.reload()
+        await ready(90000)
+      }
+    }
+    return { page, errors, close: () => context.close().catch(() => {}) }
+  }
+  const names = (page) => page.locator('.gsr-row .gsr-nm').evaluateAll((els) => els.map((e) => e.firstChild?.textContent?.trim() || ''))
+  const rowCount = (page, n) => page.waitForFunction((k) => document.querySelectorAll('.gsr-row').length === k, n)
+  const dialog = (page) => page.locator('.gsr-modal[role="dialog"]').last()
+  const level = (page, label) => page.locator('.gsr-seg[aria-label="Уровни заголовков"] button', { hasText: new RegExp(`^${label}$`) }).click()
+  const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }) }
+
+  it('вкладка «ГСР» последней; кнопка, прямая ссылка ?tab=gsr и F5', async () => {
+    const { page, errors, close } = await open({ route: `/general/objects/${OBJECT}`, state: null })
+    try {
+      await page.locator('.tabs .tab').first().waitFor({ timeout: 120000 })
+      const tabs = await page.locator('.tabs .tab').allTextContents().then((t) => t.map((s) => s.trim()))
+      assert.equal(tabs[tabs.length - 1], 'ГСР')
+      assert.ok(tabs.includes('ГПР'), 'вкладка «ГПР» осталась')
+      assert.equal(await page.locator('.gsr-tab').count(), 0, 'без ?tab=gsr вкладка не грузится')
+      await page.locator('.tabs .tab', { hasText: /^ГСР$/ }).click()
+      await page.locator('.gsr-tab[data-gsr-state="ready"]').waitFor()
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+    const direct = await open()
+    try {
+      assert.match(await direct.page.locator('.tabs .tab.active').innerText(), /ГСР/)
+      await direct.page.reload()
+      await direct.page.locator('.gsr-tab[data-gsr-state="ready"]').waitFor({ timeout: 120000 })
+      assert.match(await direct.page.locator('.tabs .tab.active').innerText(), /ГСР/, 'после F5')
+      assert.deepEqual(direct.errors, [])
+    } finally {
+      await direct.close()
+    }
+  })
+
+  it('нет таблиц — «появится после обновления базы»; нет доступа — «Нет доступа к ГСР»; пустой — «не заполнен»', async () => {
+    for (const [query, state, text] of [
+      ['gsr=missing', 'missing', /ГСР появится после обновления базы/],
+      ['gsr=denied', 'denied', /Нет доступа к ГСР/],
+      ['gsr=empty&canEdit=0', 'empty', /ГСР не заполнен[\s\S]*ещё не загружен/],
+    ]) {
+      const { page, errors, close } = await open({ query, state })
+      try {
+        assert.match(await page.locator('.gsr-tab').innerText(), text, query)
+        assert.equal(await page.locator('.gsr-tab button', { hasText: 'Загрузить из Excel' }).count(), 0, `${query}: без загрузки`)
+        assert.deepEqual(errors, [], query)
+      } finally {
+        await close()
+      }
+    }
+  })
+
+  it('компьютер 1440: столбцы, уровни «1 2 Все» (запоминаются), «Позже срока: 3» — фильтр, «Откл.» +21; страница вбок не едет', async () => {
+    const { page, errors, close } = await open()
+    try {
+      assert.deepEqual(await page.locator('.gsr-head .gsr-l > div').allTextContents(), ['Наименование', 'Начало', 'Окончание', 'Откл.'])
+      assert.deepEqual(await names(page), ['Подготовительные работы', 'Подземная часть', 'Надземная часть', 'Инженерные системы', 'Ввод в эксплуатацию', 'Благоустройство'],
+        'первый экран — уровень 1')
+      assert.deepEqual(await page.locator('.gsr-seg[aria-label="Уровни заголовков"] button').allTextContents(), ['1', '2', 'Все'])
+      await level(page, '2')
+      await rowCount(page, 15)
+      await level(page, 'Все')
+      await rowCount(page, 17)
+      await page.reload()
+      await page.locator('.gsr-tab[data-gsr-state="ready"]').waitFor({ timeout: 120000 })
+      await rowCount(page, 17)
+      assert.match(await page.locator('.gsr-row[data-id="gi-g2-1-1"] .gsr-dev').innerText(), /\+21/)
+      assert.equal(await page.locator('.gsr-row[data-id="gi-g2-1-1"] .gsr-b.is-late').count(), 1, 'хвост подрядчика позже срока')
+      assert.equal(await page.locator('.gsr-row[data-id="gi-m1"] .gsr-b.is-ms').count(), 1, 'веха — ромб')
+      assert.ok(await page.locator('.gsr-row[data-id="gi-g2-2"] .gsr-sh').count() > 0, 'сдвиг от исходного — значок у даты')
+      // Стрелка у заголовка сильнее уровня.
+      await page.locator('.gsr-row[data-id="gi-g3"] .gsr-tw').click()
+      await rowCount(page, 14)
+      const chip = page.locator('.gsr-chip.is-late')
+      assert.match(await chip.innerText(), /Позже срока:\s*3/)
+      await chip.click()
+      await rowCount(page, 7)
+      assert.deepEqual(await names(page), ['Подземная часть', 'Котлован', 'Шпунтовое ограждение', 'Надземная часть', 'Каркас, этажи 1–10', 'Инженерные системы', 'Электроснабжение и освещение'])
+      await chip.click()
+      const sizes = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, win: window.innerWidth }))
+      assert.ok(sizes.doc <= sizes.win, `страница не шире окна: ${sizes.doc} > ${sizes.win}`)
+      await shot(page, 'gsr-1440')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('телефон 390: «Позиция / Откл.», даты строкой, «Месяцы»; окно позиции во весь экран; страница вбок не едет', async () => {
+    const { page, errors, close } = await open({ viewport: { width: 390, height: 844 } })
+    try {
+      assert.deepEqual(await page.locator('.gsr-head .gsr-l > div').allTextContents(), ['Позиция', 'Откл.'])
+      assert.equal(await page.locator('.gsr-seg[aria-label="Масштаб"] button[aria-pressed="true"]').getAttribute('aria-label'), 'Месяцы')
+      await level(page, 'Все')
+      await rowCount(page, 17)
+      assert.match(await page.locator('.gsr-row[data-id="gi-g1-1"] .gsr-sub').innerText(), /01\.09\.2026 — 27\.11\.2026/)
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= 390, 'страница не шире телефона')
+      await page.locator('.gsr-row[data-id="gi-g2-2"] .gsr-nm').click()
+      await dialog(page).waitFor()
+      const fits = await page.evaluate(() => {
+        const m = document.querySelector('.gsr-modal')
+        return { w: Math.round(m.getBoundingClientRect().width), doc: document.documentElement.scrollWidth }
+      })
+      assert.ok(fits.w >= 388 && fits.doc <= 390, JSON.stringify(fits))
+      await shot(page, 'gsr-390-dialog')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('только просмотр: ни «Позиция», ни «Выбрать», в окне — без полей и «Сохранить»; подрядчик с тендером ссылкой, подпись', async () => {
+    const { page, errors, close } = await open({ query: 'gsr=sample&canEdit=0' })
+    try {
+      assert.equal(await page.locator('.gsr-bar button[aria-label="Позиция"]').count(), 0)
+      assert.equal(await page.locator('.gsr-bar button[aria-label="Выбрать"]').count(), 0)
+      await level(page, 'Все')
+      await page.locator('.gsr-row[data-id="gi-g2-2"] .gsr-nm').click()
+      const dlg = dialog(page)
+      await dlg.waitFor()
+      assert.equal(await dlg.locator('input, textarea').count(), 0)
+      assert.equal(await dlg.locator('button', { hasText: 'Сохранить' }).count(), 0)
+      const text = await dlg.innerText()
+      assert.match(text, /Фундаментная плита/)
+      assert.match(text, /сдвинуто на \+21/)
+      assert.match(text, /Окончание сдвинуто на \+21 дн\. дополнительным соглашением\./)
+      assert.equal(await dlg.locator('a.gsr-tender[href="/tenders/gt-9403"]').count(), 1, 'тендер — ссылкой на карточку')
+      await page.keyboard.press('Escape')
+      await dlg.waitFor({ state: 'detached' })
+      await page.locator('.gsr-row[data-id="gi-g4-2"] .gsr-nm').click()
+      await dialog(page).waitFor()
+      assert.match(await dialog(page).innerText(), /Тендер № 9399/, 'удалённый тендер — номером')
+      assert.equal(await dialog(page).locator('a.gsr-tender').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('администратор: даты черновиком, «Сохранить» пишет только изменённое; запись — в истории позиции и ГСР', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await level(page, 'Все')
+      await page.locator('.gsr-row[data-id="gi-g2-2"] .gsr-nm').click()
+      const dlg = dialog(page)
+      await dlg.waitFor()
+      const before = await page.evaluate(() => window.__gsrDb().log.length)
+      await dlg.locator('input[aria-label="Окончание заказчика"]').fill('2027-05-14')
+      assert.equal(await page.evaluate(() => window.__gsrDb().log.length), before, 'до «Сохранить» в базу ничего не ушло')
+      await dlg.locator('button', { hasText: 'Сохранить' }).click()
+      await page.locator('.gsr-toast', { hasText: 'Сохранено' }).waitFor()
+      await dlg.waitFor({ state: 'detached' })
+      const last = await page.evaluate(() => window.__gsrDb().log.at(-1))
+      assert.equal(last.entity, 'item')
+      assert.deepEqual(Object.keys(last.changes), ['customer_end'], 'только изменённое поле')
+      assert.deepEqual(last.changes.customer_end, { old: '2027-04-30', new: '2027-05-14' })
+      await page.locator('.gsr-bar button[aria-label="История ГСР"]').click()
+      const hist = dialog(page)
+      await hist.locator('.gsr-hist li').first().waitFor()
+      assert.match(await hist.locator('.gsr-hist li').first().innerText(), /Окончание заказчика: 30\.04\.2027 → 14\.05\.2027/)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('администратор: «Выбрать» → «Сгруппировать» — новая группа на месте первой, позиции в ней по порядку', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await level(page, 'Все')
+      await page.locator('.gsr-bar button[aria-label="Выбрать"]').click()
+      await page.locator('.gsr-row[data-id="gi-g1-1"] .gsr-check').check()
+      await page.locator('.gsr-row[data-id="gi-g1-2"] .gsr-check').check()
+      await page.locator('.gsr-sel-bar button', { hasText: 'Сгруппировать' }).click()
+      const dlg = dialog(page)
+      await dlg.locator('input').fill('Дороги и ограждение')
+      await dlg.locator('button[type="submit"]').click()
+      await page.locator('.gsr-toast', { hasText: 'Группа создана' }).waitFor()
+      const items = await page.evaluate(() => window.__gsrDb().items)
+      const group = items.find((i) => i.name === 'Дороги и ограждение')
+      assert.equal(group.parent_id, 'gi-g1')
+      assert.deepEqual(items.filter((i) => i.parent_id === group.id).sort((a, b) => a.sort_order - b.sort_order).map((i) => i.id), ['gi-g1-1', 'gi-g1-2'])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('пустой ГСР: загрузка из Excel — предпросмотр (группы по шифру, веха), ошибка запрещает загрузку, одна запись истории', async () => {
+    const { page, errors, close } = await open({ query: 'gsr=empty', state: 'empty' })
+    try {
+      await page.locator('.gsr-tab button', { hasText: 'Загрузить из Excel' }).click()
+      const dlg = dialog(page)
+      await dlg.waitFor()
+      // Окончание раньше начала — загрузка недоступна.
+      await dlg.locator('input[type="file"]').setInputFiles(gsrWorkbook([['1', 'Подготовка', serial('2027-03-31'), serial('2027-01-11')]]))
+      await dlg.locator('.gsr-imp-list.is-error').waitFor()
+      assert.ok(await dlg.locator('.gsr-dlg-f button.is-primary').isDisabled())
+      await dlg.locator('input[type="file"]').setInputFiles(gsrWorkbook([
+        ['1', 'Подготовка', serial('2027-01-11'), serial('2027-03-31')],
+        ['1.1', 'Ограждение', serial('2027-01-11'), serial('2027-02-15')],
+        ['1.2', 'Дороги', serial('2027-02-01'), serial('2027-03-31')],
+        ['2', 'Сдача объекта', '', '20.12.2027'],
+      ]))
+      await dlg.locator('.gsr-imp-stats').waitFor()
+      assert.match(await dlg.locator('.gsr-imp-stats').innerText(), /Позиций:\s*4[\s\S]*групп:\s*1[\s\S]*вех:\s*1/)
+      const go = dlg.locator('.gsr-dlg-f button.is-primary')
+      assert.match(await go.innerText(), /Загрузить 4 позиции/)
+      await go.click()
+      await page.locator('.gsr-toast', { hasText: 'Загружено 4 позиции' }).waitFor()
+      await page.locator('.gsr-tab[data-gsr-state="ready"]').waitFor()
+      const db = await page.evaluate(() => window.__gsrDb())
+      assert.equal(db.items.length, 4)
+      assert.equal(db.items.find((i) => i.code === '1.1').parent_id, db.items.find((i) => i.code === '1').id)
+      assert.deepEqual(db.items.find((i) => i.code === '2'), { ...db.items.find((i) => i.code === '2'), customer_start: null, customer_end: '2027-12-20', baseline_end: '2027-12-20' })
+      assert.deepEqual(db.log.map((e) => e.entity), ['import'], 'одна запись истории')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
     }
   })
 })

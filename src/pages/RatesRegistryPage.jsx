@@ -35,9 +35,10 @@ const SupplyRateCheckDialog = lazy(() => import('../components/rates/SupplyRateC
 //   2) Снабжение СУ-10 — supply_rates_registry (вкладка «ДП и ДС» — заглушка — убрана 10.11.2026).
 //   3) Договорные расценки (Larix) — представление larix_rates_registry, загрузка из Larix.CPM раз в день
 //      (server/osp-api/src/lib/larixSync.js), вкладка — LarixRegistrySection.
-//   4) Расценки подрядчиков (актуальные тендеры) — цены из кабинета подрядчика по тендерам, которые ещё идут
-//      (tender_bid_rates), только администратору — ContractorBidsSection. После завершения тендера они попадают
-//      в «От подрядчиков (КП)» (миграция 20261103). Ссылка на вкладку — /rates-registry?tab=bids.
+//   4) Цены подрядчиков по тендерам, которые ещё идут (tender_bid_rates), — переключатель «Актуальные тендеры» во вкладке
+//      «От подрядчиков (КП)» (10.12.2026: прежняя отдельная вкладка администратора объединена с КП, видят все с правом
+//      «Реестр расценок», миграция 20270320) — ContractorBidsSection. После завершения тендера цены попадают в «Завершённые
+//      тендеры» (миграция 20261103). Ссылка — /rates-registry?tab=bids (откроет «Актуальные тендеры»).
 //
 // task 411: всё серверное — пагинация (.range + count), фильтры (.eq/.gte/.lte),
 // поиск (.ilike по триграммному индексу), сортировка (.order). В браузер грузится
@@ -296,8 +297,8 @@ function SupplyRegistrySection({ canEdit = false }) {
       })
       if (rowsAll.length === 0) { alert('Нет строк для выгрузки под текущие фильтры.'); return }
       // Подробности — теми же заголовками, что в файле загрузки: выгрузку можно загрузить обратно (такие же расценки
-      // пропустятся, utils/supplyRegistryImport).
-      const headers = ['№ п/п', 'Источник', 'Объект', 'Наименование', 'Ед. изм.', 'Цена, ₽', 'Тендер', 'Дата расценки',
+      // пропустятся, utils/supplyRegistryImport). «Поставщик» — до 10.12.2026 «Источник» (загрузка принимает обе шапки).
+      const headers = ['№ п/п', 'Поставщик', 'Объект', 'Наименование', 'Ед. изм.', 'Цена, ₽', 'Тендер', 'Дата расценки',
         ...(withDetails ? ['Подрядчик по папке', '№ документа из имени файла', '№ заявки / заказа', 'Файл-источник', 'Ссылка на счёт'] : [])]
       const dataRows = rowsAll.map((r, i) => [
         i + 1,
@@ -361,7 +362,7 @@ function SupplyRegistrySection({ canEdit = false }) {
         <div className={`rr-filter-group rr-filter-group-search ${search ? 'is-active' : ''}`}>
           <label className="rr-filter-label">Поиск по наименованию материала</label>
           <input type="search" className={`rr-filter-search ${search ? 'is-active' : ''}`}
-            placeholder="🔍 Например: труба медная" value={search} onChange={(e) => setSearch(e.target.value)} />
+            placeholder="Например: труба медная" value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
         <div className={`rr-filter-group ${tenderIds.length ? 'is-active' : ''}`}>
           <label className="rr-filter-label">Тендер</label>
@@ -459,7 +460,7 @@ function SupplyRegistrySection({ canEdit = false }) {
               <thead>
                 <tr>
                   <th className="rr-th-num">№ п/п</th>
-                  <th className="rr-th-source">Источник</th>
+                  <th className="rr-th-source">Поставщик</th>
                   <th className="rr-th-object">Объект</th>
                   <th className="rr-th-name rr-th-sortable" onClick={() => toggleSort('name')}>
                     Наименование материала{sortIndicator('name')}
@@ -593,16 +594,20 @@ function SupplyRegistrySection({ canEdit = false }) {
   )
 }
 
-const TOP_TABS = ['kp', 'bids', 'supply', 'larix']
+const TOP_TABS = ['kp', 'supply', 'larix']
 
 function RatesRegistryPage() {
-  const { isAdmin, canEdit } = useRole()
+  const { canEdit } = useRole()
   const canEditRegistry = canEdit('rates_registry')
   const [searchParams] = useSearchParams()
   const [topTab, setTopTab] = useState(() => {
     const t = searchParams.get('tab')
-    return TOP_TABS.includes(t) && (t !== 'bids' || isAdmin) ? t : 'kp'
-  })                                                   // 'kp' | 'bids' | 'supply' | 'larix'
+    return TOP_TABS.includes(t) ? t : 'kp'
+  })                                                   // 'kp' | 'supply' | 'larix'
+  // Во вкладке КП: завершённые тендеры (реестр КП) или те, что ещё идут (цены из кабинета подрядчика). ?tab=bids — прежняя
+  // ссылка на отдельную вкладку — открывает «Актуальные тендеры».
+  const [kpScope, setKpScope] = useState(() => (searchParams.get('tab') === 'bids' ? 'current' : 'done'))
+  const view = topTab === 'kp' && kpScope === 'current' ? 'bids' : topTab // 'kp' | 'bids' | 'supply' | 'larix'
   const [kindTab, setKindTab] = useState('materials') // 'materials' | 'works'
 
   // Фильтры. Объект/Подрядчик/Тендер — множественный выбор (пустой массив = не применён).
@@ -695,7 +700,7 @@ function RatesRegistryPage() {
   // Справочники фильтров — один раз и только на вкладке КП: на других вкладках они не
   // нужны, а запросы уходили всё равно.
   useEffect(() => {
-    if (topTab !== 'kp') return
+    if (view !== 'kp') return
     let cancelled = false
     const loadRefs = async () => {
       try {
@@ -725,7 +730,7 @@ function RatesRegistryPage() {
     }
     loadRefs()
     return () => { cancelled = true }
-  }, [topTab])
+  }, [view])
 
   // Любое изменение фильтров/сортировки/вкладки/размера страницы → на первую страницу.
   useEffect(() => {
@@ -734,7 +739,7 @@ function RatesRegistryPage() {
 
   // Загрузка текущей страницы (серверная пагинация + фильтры + сортировка).
   useEffect(() => {
-    if (topTab !== 'kp') return
+    if (view !== 'kp') return
     let cancelled = false
     const run = async () => {
       setLoading(true)
@@ -780,14 +785,14 @@ function RatesRegistryPage() {
     }
     run()
     return () => { cancelled = true }
-  }, [topTab, kindTab, page, pageSize, sortBy, sortDir, applyFilters, reloadToken])
+  }, [view, kindTab, page, pageSize, sortBy, sortDir, applyFilters, reloadToken])
 
   // Счётчики обеих подвкладок с учётом фильтров. Раньше на каждую загрузку
   // страницы приходилось ТРИ полных подсчёта по дедуп-вью (материалы, работы и
   // отдельный count для пагинации) — на большой базе это и давало минуту.
   // Теперь два, и только при смене фильтров, а не при листании.
   useEffect(() => {
-    if (topTab !== 'kp') return
+    if (view !== 'kp') return
     let cancelled = false
     const run = async () => {
       try {
@@ -807,18 +812,18 @@ function RatesRegistryPage() {
     }
     run()
     return () => { cancelled = true }
-  }, [topTab, applyFilters, reloadToken])
+  }, [view, applyFilters, reloadToken])
 
   // Итог для пагинации: точный счётчик активной подвкладки, а если подсчёт не
   // прошёл — оценка, при которой «Вперёд» работает до реального конца данных.
   useEffect(() => {
-    if (topTab !== 'kp') return
+    if (view !== 'kp') return
     if (countsFailed) {
       setTotalCount(page * pageSize + lastPageSize + (lastPageSize === pageSize ? pageSize : 0))
       return
     }
     setTotalCount(kindTab === 'materials' ? counts.materials : counts.works)
-  }, [topTab, kindTab, counts, countsFailed, page, pageSize, lastPageSize])
+  }, [view, kindTab, counts, countsFailed, page, pageSize, lastPageSize])
 
   const resetFilters = () => {
     setSearch('')
@@ -946,7 +951,7 @@ function RatesRegistryPage() {
             20260902) и обновляется по расписанию. Кнопка — чтобы не ждать
             расписания после загрузки новых КП. У вкладки Larix свои данные и своя
             отметка свежести (загрузка раз в день) — там этот блок не показываем. */}
-        {topTab !== 'larix' && topTab !== 'bids' && (
+        {view !== 'larix' && view !== 'bids' && (
           <>
             <div className="rr-refresh">
               <span className="rr-refresh-stamp">
@@ -974,13 +979,6 @@ function RatesRegistryPage() {
           onClick={() => setTopTab('kp')}>
           Расценки от подрядчиков (КП)
         </button>
-        {isAdmin && (
-          <button type="button" role="tab" aria-selected={topTab === 'bids'}
-            className={`rr-top-tab ${topTab === 'bids' ? 'active' : ''}`}
-            onClick={() => setTopTab('bids')}>
-            Расценки подрядчиков (актуальные тендеры)
-          </button>
-        )}
         <button type="button" role="tab" aria-selected={topTab === 'supply'}
           className={`rr-top-tab ${topTab === 'supply' ? 'active' : ''}`}
           onClick={() => setTopTab('supply')}>
@@ -993,11 +991,26 @@ function RatesRegistryPage() {
         </button>
       </div>
 
+      {topTab === 'kp' && (
+        <div className="rr-scope" role="tablist" aria-label="Какие тендеры">
+          <button type="button" role="tab" aria-selected={kpScope === 'done'}
+            className={`rr-scope-btn ${kpScope === 'done' ? 'active' : ''}`}
+            onClick={() => setKpScope('done')}>
+            Завершённые тендеры
+          </button>
+          <button type="button" role="tab" aria-selected={kpScope === 'current'}
+            className={`rr-scope-btn ${kpScope === 'current' ? 'active' : ''}`}
+            onClick={() => setKpScope('current')}>
+            Актуальные тендеры
+          </button>
+        </div>
+      )}
+
       {topTab === 'supply' ? (
         <SupplyRegistrySection canEdit={canEditRegistry} />
       ) : topTab === 'larix' ? (
         <LarixRegistrySection />
-      ) : topTab === 'bids' ? (
+      ) : view === 'bids' ? (
         <Suspense fallback={<div className="rr-stub-hint">Загрузка…</div>}>
           <ContractorBidsSection />
         </Suspense>
@@ -1010,7 +1023,7 @@ function RatesRegistryPage() {
               <input
                 type="search"
                 className={`rr-filter-search ${search ? 'is-active' : ''}`}
-                placeholder="🔍 Например: грунтовка"
+                placeholder="Например: грунтовка"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />

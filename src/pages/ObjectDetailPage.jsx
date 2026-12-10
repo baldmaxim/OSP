@@ -14,6 +14,8 @@ import { useIsPhone } from '../hooks/useMediaQuery'
 const KpEstimateWorkspace = lazy(() => import('../components/kpEstimate/KpEstimateWorkspace'))
 // График производства работ по ДГП (миграция 20270313, только tender.su10.ru) — только во вкладке «ГПР»: код и стили грузятся при её открытии.
 const GprWorkspace = lazy(() => import('../components/gpr/GprWorkspace'))
+// ГСР объекта (миграция 20270315) — только во вкладке «ГСР»: диаграмма, окна и стили — своим чанком при её открытии.
+const ObjectGsrTab = lazy(() => import('../components/objectGsr/ObjectGsrTab'))
 import S3DocumentPreview from '../components/S3DocumentPreview'
 import WarrantyActSignModal from '../components/WarrantyActSignModal'
 import WarrantyDocSelect from '../components/WarrantyDocSelect'
@@ -49,7 +51,7 @@ const EMPTY_AREA_FORM = {
 
 // Ячейка одного файла в строке документа: имя + просмотр + скачать.
 // Вкладки карточки: ?tab= открывает нужную сразу.
-const OBJECT_TABS = ['info', 'documents', 'warranty', 'retentions', 'estimate', 'gpr', 'areas']
+const OBJECT_TABS = ['info', 'documents', 'warranty', 'retentions', 'estimate', 'gpr', 'areas', 'gsr']
 // Столбец «Действия» таблиц документов: у приложения три кнопки (＋ ✏️ 🗑️ — 3 × 28 px с отступами ячейки). При 80 px
 // (table-layout: fixed) корзина уходила за край таблицы под прокрутку рамки, и приложение к ДС нельзя было удалить
 // отдельно — только всю ДС (23.11.2026).
@@ -2027,6 +2029,9 @@ function ObjectDetailPage() {
         <button className={`tab ${activeTab === 'areas' ? 'active' : ''}`} onClick={() => setActiveTab('areas')}>
           Площади
         </button>
+        <button className={`tab ${activeTab === 'gsr' ? 'active' : ''}`} onClick={() => setActiveTab('gsr')} title="График строительных работ">
+          ГСР
+        </button>
       </div>
 
       {/* Информация об объекте */}
@@ -2531,6 +2536,15 @@ function ObjectDetailPage() {
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* ГСР — график строительных работ: заказчик и подрядчики по позициям */}
+      {activeTab === 'gsr' && (
+        <div className="tab-content gsr-content">
+          <Suspense fallback={<p className="estimate-hint">Загрузка ГСР…</p>}>
+            <ObjectGsrTab objectId={objectId} />
+          </Suspense>
         </div>
       )}
 

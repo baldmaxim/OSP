@@ -302,7 +302,6 @@
 .compact-table td.col-name,
 .compact-table td.col-worktype,
 .compact-table td.col-inn,
-.compact-table td.col-vat,
 .compact-table td.col-num,
 .compact-table td.col-checkbox,
 .compact-table td.col-website,
@@ -354,10 +353,12 @@
 
 /* Column sizing */
 .compact-table { table-layout: fixed; }
-/* Реестр контрагентов. Столбцы в rem (все со статусом и НДС) — 54,25rem, остаток делят столбцы в процентах пропорционально
-   22 : 18 : 19 : 14. Без предела таблица сжималась вместе с окном: при 1280 px и развёрнутом меню «Виду работ» оставалось
-   50 px, слова рвались по буквам, а заголовки заезжали на соседние столбцы. 93rem — «Виду работ» не меньше 9,5rem;
-   окно уже — прокручивается таблица (.table-wrapper). Добавили столбец в rem — прибавьте его ширину. */
+/* Реестр контрагентов. Столбцы в rem (все со статусом, «Вид работ» — 15rem) — 63,25rem, остаток делят столбцы в процентах
+   пропорционально 22 : 19 : 14. Без предела таблица сжималась вместе с окном: при 1280 px и развёрнутом меню «Виду работ»
+   оставалось 50 px, слова рвались по буквам, а заголовки заезжали на соседние столбцы. 93rem — наименованию не меньше
+   ~12rem; окно уже — прокручивается таблица (.table-wrapper). Добавили столбец в rem — прибавьте его ширину.
+   10.12.2026: столбца «НДС» нет (НДС — в карточке, «Общая информация»); «Вид работ» — в rem, а не долей остатка: доля
+   зависела от ширины окна и масштаба, и на части компьютеров заголовок с фильтром не помещался и наезжал на «ИНН». */
 .cp-registry-table { min-width: 93rem; }
 /* task 199: № — крупнее и в кружочке-плашке */
 .col-num {
@@ -370,12 +371,10 @@
 }
 .col-checkbox { width: 36px; text-align: center; }
 .col-name { width: 22%; }
-.col-worktype { width: 18%; }
+.col-worktype { width: 15rem; }
 /* Узкие колонки — в rem по содержимому, остаток делят наименование, виды работ, контакты и email:
    в процентах ИНН и статус резались многоточием, как только окно уже ~1700px. */
 .col-inn { width: 7rem; font-size: 0.75rem; }          /* 12 цифр ИНН моноширинным 13px — 94px */
-/* НДС: «не указан» / «Без НДС» / «22 %» — список в строку, без многоточия (78px) */
-.col-vat { width: 6rem; font-size: 0.75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .col-contact-name { width: 19%; }
 /* task 202: телефон фикс. минимальной ширины — формат +7(000)000-00-00 (16 симв.) */
 .col-contact-phone { width: 132px; font-size: 0.75rem; }
@@ -448,12 +447,10 @@
   margin-top: 0.25rem;
 }
 
-.col-worktype td,
+/* Виды работ — перенос по словам внутри своей ширины; плашки подразделений не обрезаются построчным nowrap. */
 .compact-table td.col-worktype {
-  max-width: 160px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .inn-value {
@@ -474,16 +471,24 @@
   gap: 0.25rem;
   margin-top: 0.375rem;
 }
-/* Заголовок «Вид работ» с фильтром по подразделению (VorDivisionFilter inHeader): подпись и фильтр в строку,
-   фильтр — без прописных; выбран — акцентная черта у заголовка. */
+/* Заголовок «Вид работ» с фильтром по подразделению (VorDivisionFilter inHeader): подпись и фильтр в строку, не влезают —
+   фильтр под подписью; фильтр — без прописных; выбран — акцентная черта у заголовка. 10.12.2026: блочный flex на всю ширину
+   ячейки (у вложенных inline-flex доля max-width не считалась, и плашка фильтра вылезала на «ИНН»), ячейка обрезает лишнее —
+   меню фильтра выносится в <body> и обрезке не подвержено. */
+.compact-table thead th.col-worktype { overflow: hidden; }
 .cp-th-worktype {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem 0.375rem;
-  max-width: 100%;
+  width: 100%;
+  min-width: 0;
 }
-.cp-th-worktype .vdivf { text-transform: none; letter-spacing: normal; }
+.cp-th-worktype > span:first-child { flex: none; }
+.cp-th-worktype .vdivf { flex: 0 1 auto; min-width: 0; max-width: 100%; text-transform: none; letter-spacing: normal; }
+.cp-th-worktype .fdrop.vdivf-fdrop { min-width: 0; max-width: 100%; }
+.cp-th-worktype .fdrop.fdrop.vdivf-fdrop .fdrop-trigger { min-width: 0; max-width: 100%; }
+.cp-divs .vdiv { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .compact-table thead th.col-worktype.th-filtered { box-shadow: inset 0 -2px 0 var(--primary-color); }
 
 /* task 199: длинные виды работ — переносим текст на следующую строчку */
@@ -496,8 +501,9 @@
   border-radius: 3px;
   color: var(--text-secondary);
   white-space: normal;
-  word-break: break-word;
-  overflow-wrap: anywhere;
+  /* По словам, длинное слово — с переносом по слогам (lang="ru"), а не по буквам. */
+  overflow-wrap: break-word;
+  hyphens: auto;
   border-left: 2px solid var(--primary-color);
 }
 
@@ -589,26 +595,27 @@
   color: #fca5a5;
 }
 
-/* «Малые суммы» — жёлтый: привлекать можно, но только на небольшие суммы (миграция 20261114) */
-.status-select-mini.limited {
-  background-color: #fef3c7;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 24 24' fill='none' stroke='%2392400e' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
-  color: #92400e;
+/* «Неактивна» — чёрный (10.12.2026, владелец; миграция 20270317): с компанией не работают. «Малые суммы» убраны. */
+.status-select-mini.inactive {
+  background-color: #1f2937;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 24 24' fill='none' stroke='%23f9fafb' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  color: #f9fafb;
 }
 
-[data-theme='dark'] .status-select-mini.limited {
-  background-color: #451a03;
-  color: #fcd34d;
+[data-theme='dark'] .status-select-mini.inactive {
+  background-color: #000;
+  color: #e5e7eb;
+  box-shadow: inset 0 0 0 1px #4b5563;
 }
 
 /* Пункты раскрытого списка статуса — теми же цветами, что плашка (30.10: были белыми);
    Chrome и Edge на Windows красят пункты, наведённый — системным выделением */
 :is(.status-select-mini, .cp-status-select) option { font-weight: 600; }
 :is(.status-select-mini, .cp-status-select) option[value='active'] { background-color: #d1fae5; color: #047857; }
-:is(.status-select-mini, .cp-status-select) option[value='limited'] { background-color: #fef3c7; color: #92400e; }
+:is(.status-select-mini, .cp-status-select) option[value='inactive'] { background-color: #1f2937; color: #f9fafb; }
 :is(.status-select-mini, .cp-status-select) option[value='blacklist'] { background-color: #fee2e2; color: #b91c1c; }
 [data-theme='dark'] :is(.status-select-mini, .cp-status-select) option[value='active'] { background-color: #064e3b; color: #a7f3d0; }
-[data-theme='dark'] :is(.status-select-mini, .cp-status-select) option[value='limited'] { background-color: #451a03; color: #fcd34d; }
+[data-theme='dark'] :is(.status-select-mini, .cp-status-select) option[value='inactive'] { background-color: #000; color: #e5e7eb; }
 [data-theme='dark'] :is(.status-select-mini, .cp-status-select) option[value='blacklist'] { background-color: #450a0a; color: #fca5a5; }
 
 /* Подсказка под статусом в форме контрагента */
@@ -618,27 +625,6 @@
   color: #92400e;
 }
 [data-theme='dark'] .cp-status-hint { color: #fcd34d; }
-
-/* НДС в реестре — тот же список, что во «Общей информации» карточки; нейтральный, чтобы не спорить со статусом */
-.vat-select-mini {
-  width: 100%;
-  padding: 0.125rem 1rem 0.125rem 0.375rem;
-  font-size: 0.75rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-  background-color: var(--bg-secondary);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.3125rem center;
-  background-size: 8px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  cursor: pointer;
-  appearance: none;
-}
-.vat-select-mini.is-empty { color: var(--text-tertiary); }
-.vat-select-mini:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
-.vat-select-mini:disabled { opacity: 0.6; cursor: progress; }
 
 /* Actions */
 .actions-group {
@@ -1059,6 +1045,13 @@
 .cp-tab-blacklist.active .cp-tab-count { background: #475569; }
 [data-theme='dark'] .cp-tab-blacklist { color: #cbd5e1; }
 [data-theme='dark'] .cp-tab-blacklist.active { color: #f1f5f9; border-bottom-color: #94a3b8; }
+/* «Неактивные» (10.12.2026) — чёрный акцент, как статус «Неактивна». */
+.cp-tab-inactive { color: #111827; }
+.cp-tab-inactive.active { color: #111827; border-bottom-color: #111827; }
+.cp-tab-inactive.active .cp-tab-count { background: #111827; }
+[data-theme='dark'] .cp-tab-inactive { color: #e5e7eb; }
+[data-theme='dark'] .cp-tab-inactive.active { color: #f9fafb; border-bottom-color: #e5e7eb; }
+[data-theme='dark'] .cp-tab-inactive.active .cp-tab-count { background: #4b5563; }
 
 /* «Удалённые» прижата к правому краю */
 .cp-tab-deleted { margin-left: auto; color: #b91c1c; }
@@ -1749,7 +1742,7 @@
   }
   .cp-mrow:has(.cp-mrow-open:active) { background: var(--bg-tertiary); }
   .cp-mrow.is-blacklist { box-shadow: inset 3px 0 0 #dc2626; }
-  .cp-mrow.is-limited { box-shadow: inset 3px 0 0 #f59e0b; }
+  .cp-mrow.is-inactive { box-shadow: inset 3px 0 0 #111827; }
   .cp-mrow-top { display: flex; align-items: flex-start; gap: 0.375rem; min-width: 0; }
   /* Кнопка-название открывает карточку; ::after растягивает её на всю строку. */
   .cp-mrow-open {
@@ -1782,18 +1775,18 @@
     font-weight: 700;
   }
   [data-theme='dark'] .cp-mrow-bl { color: #fca5a5; }
-  .cp-mrow-limited {
+  .cp-mrow-inactive {
     flex-shrink: 0;
     padding: 0 0.375rem;
     border-radius: 5px;
-    background: #fef3c7;
-    color: #92400e;
+    background: #1f2937;
+    color: #f9fafb;
     font-size: 0.6875rem;
     line-height: 1.25rem;
     font-weight: 700;
     white-space: nowrap;
   }
-  [data-theme='dark'] .cp-mrow-limited { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+  [data-theme='dark'] .cp-mrow-inactive { background: #000; color: #e5e7eb; box-shadow: inset 0 0 0 1px #4b5563; }
   .cp-mrow-top .cp-doc-badges { flex-shrink: 0; margin-top: 0.0625rem; }
   .cp-mrow-wt {
     display: -webkit-box;

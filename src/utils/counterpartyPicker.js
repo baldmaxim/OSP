@@ -11,7 +11,7 @@
 import { searchKey } from './counterpartySearch.js'
 import { counterpartyTab } from './counterpartyFilters.js'
 
-// Кого предлагать выбрать: как вкладка «Активные» реестра — действующие и «Малые суммы», без чёрного списка и удалённых.
+// Кого предлагать выбрать: как вкладка «Активные» реестра — действующие, без «Неактивных», чёрного списка и удалённых.
 export const isPickableCounterparty = (cp) => counterpartyTab(cp) === 'active'
 
 // Опции списка: value — id, label — название (его же показывает выбранное значение), inn — цифры ИНН, no — постоянный номер.

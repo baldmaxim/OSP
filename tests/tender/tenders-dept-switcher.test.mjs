@@ -33,10 +33,10 @@ describe('Выбор направлений реестра: правила бе�
     assert.deepEqual(loadDepts(memoryStorage({ [DEPTS_STORAGE_KEY]: '["joint","construction"]' })), ['construction', 'joint'])
   })
 
-  it('галочки: любые сочетания, последнее выбранное не снимается; «все» — четыре', () => {
+  it('галочки: любые сочетания, повтор по единственному выбранному — все четыре', () => {
     assert.deepEqual(toggleDept(['construction'], 'warranty'), ['construction', 'warranty'])
     assert.deepEqual(toggleDept(['construction', 'warranty'], 'construction'), ['warranty'])
-    assert.deepEqual(toggleDept(['warranty'], 'warranty'), ['warranty'])
+    assert.deepEqual(toggleDept(['warranty'], 'warranty'), ['construction', 'warranty', 'joint', 'other'])
     assert.equal(allDeptsSelected(['construction', 'warranty', 'joint', 'other']), true)
     assert.equal(allDeptsSelected(['construction', 'warranty', 'joint']), false)
   })
@@ -172,18 +172,25 @@ describe('Тендеры: направления переключателем в
       assert.equal(await rowOf(page, 199).locator('.tp-dept-badge').innerText(), 'ГО')
       assert.equal(JSON.parse(await page.evaluate((k) => localStorage.getItem(k), DEPTS_STORAGE_KEY)).join(','), 'construction,warranty')
 
-      // Последнее выбранное направление не снимается.
+      // Повтор по единственному выбранному направлению (10.12.2026) — выбраны все.
       await chip(page, 'construction').click()
       await waitDepts(page, ['warranty'])
       await chip(page, 'warranty').click()
-      await page.waitForTimeout(300)
-      assert.deepEqual(await selected(page), ['warranty'], 'последняя галочка осталась')
-
-      await page.locator('.tp-dept-all').click()
       await waitDepts(page, ['construction', 'warranty', 'joint', 'other'])
       assert.deepEqual(await selected(page), ['construction', 'warranty', 'joint', 'other'])
       assert.equal(await page.locator('.tp-dept-all').getAttribute('aria-pressed'), 'true')
       assert.equal(await title(page), 'Тендеры — все направления')
+
+      // Повтор по «Все» снимает выбор: галочек нет, под шапкой пусто; галочка — только её направление.
+      await page.locator('.tp-dept-all').click()
+      await page.waitForTimeout(300)
+      assert.deepEqual(await selected(page), [])
+      assert.equal(await page.locator('.tp-dept-all').getAttribute('aria-pressed'), 'false')
+      assert.equal(await page.locator('table.tenders-registry').count(), 0, 'реестр скрыт')
+      await chip(page, 'joint').click()
+      await waitDepts(page, ['joint'])
+      await page.locator('.tp-dept-all').click()
+      await waitDepts(page, ['construction', 'warranty', 'joint', 'other'])
 
       // Поиск и выбор — после обновления страницы те же.
       await chip(page, 'joint').click()
@@ -417,15 +424,26 @@ describe('Тендеры: направления переключателем в
     }
   })
 
-  it('хаб /tenders — одна карточка ОС, без ГО, совместных и прочих', async () => {
+  it('хаб /tenders — плитка «Тендеры» во всю ширину и разделы под ней разными цветами; без ГО, совместных, прочих и описаний', async () => {
     const { page, errors, close } = await open(`route=/tenders&${MIXED}`, { wait: 'none' })
     try {
-      await page.locator('.tenders-hub .thub-card').first().waitFor({ timeout: 120000 })
-      assert.deepEqual(await page.locator('.tenders-hub .thub-card .thub-title').allInnerTexts(), ['Основное строительство'])
+      const main = page.locator('.tenders-home .thm-main')
+      await main.waitFor({ timeout: 120000 })
+      assert.equal(await main.locator('.thm-main-title').innerText(), 'Тендеры')
+      assert.equal(await main.getAttribute('href'), '/tenders/construction')
+      assert.match(await main.getAttribute('title'), /переключателем/, 'где теперь ГО и прочие — в подсказке')
+      assert.deepEqual(await page.locator('.tenders-home .thm-tile-title').allInnerTexts(),
+        ['ВОРы и РД', 'Тендеры на материалы', 'Планы затрат', 'Проверка КП'])
+      const tones = await page.locator('.tenders-home .thm-tile').evaluateAll((els) => els.map((e) => getComputedStyle(e).getPropertyValue('--thm-tone').trim()))
+      assert.equal(new Set(tones).size, 4, 'у каждого раздела свой цвет')
+      assert.equal(await page.locator('.tenders-home p, .tenders-home small').count(), 0, 'без описаний')
+      // Во всю ширину рабочей области: плитка «Тендеры» и ряд разделов одной ширины со страницей.
+      const [hub, mainBox, grid] = await Promise.all(['.tenders-home', '.tenders-home .thm-main', '.tenders-home .thm-grid']
+        .map((sel) => page.locator(sel).evaluate((e) => e.getBoundingClientRect().width)))
+      assert.ok(Math.abs(mainBox - hub) < 1 && Math.abs(grid - hub) < 1, `${mainBox} / ${grid} / ${hub}`)
       for (const gone of ['warranty', 'joint', 'other']) {
-        assert.equal(await page.locator(`.tenders-hub a[href$="/tenders/${gone}"]`).count(), 0, `${gone} — ссылки-карточки нет`)
+        assert.equal(await page.locator(`.tenders-home a[href$="/tenders/${gone}"]`).count(), 0, `${gone} — ссылки-карточки нет`)
       }
-      assert.match(await page.locator('.tenders-hub .thub-desc').first().innerText(), /переключателем/, 'где теперь ГО и прочие')
       assert.deepEqual(errors, [])
     } finally {
       await close()

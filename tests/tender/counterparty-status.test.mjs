@@ -1,37 +1,40 @@
-// Реестр контрагентов (/general/counterparties): жёлтый статус «Малые суммы» (limited, миграция 20261114) и
-// фильтр «Виды работ» в панели.
-//   • «Малые суммы» — привлекать можно, но только на небольшие суммы: жёлтый список статуса в строке, контрагент во
-//     вкладке «Активные», запись в базу и в журнал «Изменения»; в карточке — жёлтая подпись, у аффилированной
-//     компании — плашка; на телефоне — плашка и жёлтая черта слева; импорт Excel понимает «Малые суммы»;
-//   • база без значения limited (миграция не применена) — понятное сообщение, статус в строке прежний;
+// Реестр контрагентов (/general/counterparties): чёрный статус «Неактивна» (inactive, миграции 20270317–20270318; «Малые суммы»
+// убраны 10.12.2026 — их контрагенты переведены в «Активный») и фильтр «Виды работ» в панели.
+//   • «Неактивна» — с компанией не работают: чёрный список статуса в строке, своя вкладка «Неактивные», запись в базу и в
+//     журнал «Изменения»; в карточке — чёрная подпись, у аффилированной компании — плашка; на телефоне — плашка и чёрная черта
+//     слева; импорт Excel понимает «Неактивна», а прежние «Малые суммы» читает как действующий;
+//   • база без значения inactive (миграция не применена) — понятное сообщение, статус в строке прежний;
 //   • список фильтра «Виды работ» шире поля (длинные названия не ломаются), на телефоне — в пределах экрана.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
-import { cpStatusFromText, cpStatusLabel, isLimitedStatusMissing } from '../../src/utils/counterpartyStatus.js'
+import { cpStatusFromText, cpStatusLabel, cpStatusValue, isStatusValueMissing } from '../../src/utils/counterpartyStatus.js'
 
 const launch = browserLaunchOptions()
-const BASE = 'route=/general/counterparties&cps=6&cpContacts=1&cpCard=1&cpLimited=1&items=20&latency=0'
+const BASE = 'route=/general/counterparties&cps=6&cpContacts=1&cpCard=1&cpInactive=1&items=20&latency=0'
 
-describe('Статус контрагента «Малые суммы»: подписи и разбор', () => {
+describe('Статус контрагента «Неактивна»: подписи и разбор', () => {
   it('подписи, импорт из Excel и ошибка базы без значения', () => {
-    assert.equal(cpStatusLabel('limited'), 'Малые суммы')
+    assert.equal(cpStatusLabel('inactive'), 'Неактивна')
+    assert.equal(cpStatusLabel('limited'), 'Активный', 'прежние «Малые суммы» — активный')
+    assert.equal(cpStatusValue('limited'), 'active')
     assert.equal(cpStatusLabel('blacklist'), 'Чёрный список')
     assert.equal(cpStatusLabel(null), 'Активный')
-    assert.equal(cpStatusFromText('Малые суммы'), 'limited')
-    assert.equal(cpStatusFromText(' малые суммы '), 'limited')
+    assert.equal(cpStatusFromText('Неактивна'), 'inactive')
+    assert.equal(cpStatusFromText(' неактивен '), 'inactive')
+    assert.equal(cpStatusFromText('Малые суммы'), 'active')
     assert.equal(cpStatusFromText('Черный список'), 'blacklist')
     assert.equal(cpStatusFromText('Чёрный список'), 'blacklist')
     assert.equal(cpStatusFromText('Действующий'), 'active')
     assert.equal(cpStatusFromText(undefined), 'active')
-    assert.ok(isLimitedStatusMissing({ code: '22P02', message: 'invalid input value for enum counterparty_status: "limited"' }))
-    assert.ok(!isLimitedStatusMissing({ code: '22P02', message: 'invalid input syntax for type uuid' }))
-    assert.ok(!isLimitedStatusMissing(null))
+    assert.ok(isStatusValueMissing({ code: '22P02', message: 'invalid input value for enum counterparty_status: "inactive"' }))
+    assert.ok(!isStatusValueMissing({ code: '22P02', message: 'invalid input syntax for type uuid' }))
+    assert.ok(!isStatusValueMissing(null))
   })
 })
 
-describe('Реестр контрагентов: «Малые суммы» и фильтр видов работ', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
+describe('Реестр контрагентов: «Неактивна» и фильтр видов работ', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
   let stand
   let browser
 
@@ -63,84 +66,87 @@ describe('Реестр контрагентов: «Малые суммы» и ф
   const row = (page, name) => page.locator('table.compact-table tbody tr.table-row', { hasText: name })
   const statusOf = (page, id) => page.evaluate((cpId) => window.__fakeDb.counterparties.find(c => c.id === cpId).status, id)
 
-  it('жёлтый статус в строке, во вкладке «Активные»; смена пишется в базу и журнал', async () => {
+  const inactiveTab = (page) => page.locator('.cp-tab-inactive')
+
+  it('чёрный статус в строке, своя вкладка «Неактивные»; смена пишется в базу и журнал', async () => {
     const { page, errors, close } = await openPage(BASE)
     try {
-      const sel = row(page, 'Подрядчик 02').locator('select.status-select-mini')
-      assert.equal(await sel.inputValue(), 'limited')
-      assert.match(await sel.getAttribute('class'), /\blimited\b/)
-      assert.match(await sel.getAttribute('title'), /небольшие суммы/)
-      const look = await sel.evaluate((el) => ({ bg: getComputedStyle(el).backgroundColor, cut: el.scrollWidth - el.clientWidth }))
-      assert.equal(look.bg, 'rgb(254, 243, 199)', 'жёлтая заливка')
-      assert.ok(look.cut <= 1, `подпись «Малые суммы» не помещается: ${look.cut}px`)
-      const options = await sel.locator('option').allInnerTexts()
-      assert.deepEqual(options, ['Активный', 'Малые суммы', 'ЧС'])
-      // Пункты раскрытого списка — своими цветами: «Малые суммы» жёлтым, «ЧС» красным.
-      const optionBg = await sel.locator('option').evaluateAll((els) => els.map(el => getComputedStyle(el).backgroundColor))
-      assert.deepEqual(optionBg, ['rgb(209, 250, 229)', 'rgb(254, 243, 199)', 'rgb(254, 226, 226)'])
-
-      // «Малые суммы» — в «Активных» (6 контрагентов, из них один в чёрном списке), в «Чёрном списке» — нет.
-      assert.match(await page.locator('.cp-tab', { hasText: 'Активные' }).innerText(), /5/)
-      await page.locator('.cp-tab-blacklist').click()
-      await page.locator('table.compact-table tbody tr.table-row').first().waitFor()
+      // 6 контрагентов: один в чёрном списке, один неактивный — в «Активных» четыре, неактивного там нет.
+      assert.match(await page.locator('.cp-tab', { hasText: /^Активные/ }).innerText(), /4/)
       assert.equal(await row(page, 'Подрядчик 02').count(), 0)
-      await page.locator('.cp-tab', { hasText: 'Активные' }).click()
+      assert.match(await inactiveTab(page).innerText(), /1/)
+      await inactiveTab(page).click()
+      await row(page, 'Подрядчик 02').waitFor()
+      const sel = row(page, 'Подрядчик 02').locator('select.status-select-mini')
+      assert.equal(await sel.inputValue(), 'inactive')
+      assert.match(await sel.getAttribute('class'), /\binactive\b/)
+      assert.match(await sel.getAttribute('title'), /не ведётся/)
+      const look = await sel.evaluate((el) => ({ bg: getComputedStyle(el).backgroundColor, cut: el.scrollWidth - el.clientWidth }))
+      assert.equal(look.bg, 'rgb(31, 41, 55)', 'чёрная заливка')
+      assert.ok(look.cut <= 1, `подпись «Неактивна» не помещается: ${look.cut}px`)
+      assert.deepEqual(await sel.locator('option').allInnerTexts(), ['Активный', 'Неактивна', 'ЧС'])
+      const optionBg = await sel.locator('option').evaluateAll((els) => els.map(el => getComputedStyle(el).backgroundColor))
+      assert.deepEqual(optionBg, ['rgb(209, 250, 229)', 'rgb(31, 41, 55)', 'rgb(254, 226, 226)'])
 
-      await row(page, 'Подрядчик 01').locator('select.status-select-mini').selectOption('limited')
-      await page.waitForFunction(() => window.__fakeDb.counterparties.find(c => c.id === 'cp-1').status === 'limited')
+      await page.locator('.cp-tab', { hasText: /^Активные/ }).click()
+      await row(page, 'Подрядчик 01').locator('select.status-select-mini').selectOption('inactive')
+      await page.waitForFunction(() => window.__fakeDb.counterparties.find(c => c.id === 'cp-1').status === 'inactive')
       await page.waitForFunction(() => window.__fakeDb.counterparty_audit_log.some(r => r.counterparty_id === 'cp-1'))
       const log = await page.evaluate(() => window.__fakeDb.counterparty_audit_log.filter(r => r.counterparty_id === 'cp-1').map(r => r.description))
-      assert.ok(log.some(d => /Статус: Действующий → Малые суммы/.test(d)), log.join(' | '))
-      assert.match(await row(page, 'Подрядчик 01').locator('select.status-select-mini').getAttribute('class'), /\blimited\b/)
+      assert.ok(log.some(d => /Статус: Действующий → Неактивна/.test(d)), log.join(' | '))
+      await inactiveTab(page).click()
+      await row(page, 'Подрядчик 01').waitFor()
+      assert.match(await row(page, 'Подрядчик 01').locator('select.status-select-mini').getAttribute('class'), /\binactive\b/)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('база без значения limited — сообщение про миграцию, статус прежний', async () => {
+  it('база без значения inactive — сообщение про миграцию, статус прежний', async () => {
     const { page, dialogs, close } = await openPage(BASE)
     try {
       await page.evaluate(() => {
         window.__fakeHold = ({ table, op }) => (table === 'counterparties' && op === 'update'
-          ? { error: { code: '22P02', message: 'invalid input value for enum counterparty_status: "limited"' } }
+          ? { error: { code: '22P02', message: 'invalid input value for enum counterparty_status: "inactive"' } }
           : {})
       })
       const sel = row(page, 'Подрядчик 04').locator('select.status-select-mini')
-      await sel.selectOption('limited')
+      await sel.selectOption('inactive')
       for (let i = 0; i < 60 && !dialogs.length; i++) await page.waitForTimeout(50)
-      assert.ok(dialogs.some(m => /Малые суммы.*20261114/.test(m)), dialogs.join(' | '))
+      assert.ok(dialogs.some(m => /Неактивна.*20270317/.test(m)), dialogs.join(' | '))
       assert.equal(await statusOf(page, 'cp-4'), 'active')
       assert.equal(await sel.inputValue(), 'active')
     } finally { await close() }
   })
 
-  it('карточка: жёлтая подпись статуса, у аффилированной компании — плашка', async () => {
+  it('карточка: чёрная подпись статуса, у аффилированной компании — плашка', async () => {
     const { page, errors, close } = await openPage(BASE)
     try {
+      await inactiveTab(page).click()
       await row(page, 'Подрядчик 02').locator('.company-name').click()
       await page.locator('.cp-detail-modal').waitFor()
-      const status = page.locator('.cpg-limited')
-      assert.equal(await status.innerText(), 'Малые суммы')
+      assert.equal(await page.locator('.cpg-inactive').innerText(), 'Неактивна')
       await page.locator('.cp-detail-modal .modal-close').click()
 
+      await page.locator('.cp-tab', { hasText: /^Активные/ }).click()
       await row(page, 'Подрядчик 01').locator('.company-name').click()
       await page.locator('.cp-detail-modal').waitFor()
       const affiliate = page.locator('.cpg-affiliate', { hasText: 'Подрядчик 02' })
       await affiliate.waitFor()
-      assert.equal(await affiliate.locator('.cpg-limited-badge').innerText(), 'Малые суммы')
+      assert.equal(await affiliate.locator('.cpg-inactive-badge').innerText(), 'Неактивна')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('форма контрагента: «Малые суммы» в выборе статуса и подсказка под ним', async () => {
+  it('форма контрагента: «Неактивна» в выборе статуса и подсказка под ним', async () => {
     const { page, close } = await openPage(BASE)
     try {
       await page.locator('button.btn-add', { hasText: /^\+ Добавить$/ }).first().click()
       const form = page.locator('.modal-overlay .modal form')
       const select = form.locator('.form-group', { has: page.locator('label', { hasText: /^Статус$/ }) }).locator('select')
-      assert.deepEqual(await select.locator('option').allInnerTexts(), ['Действующий', 'Малые суммы', 'Черный список'])
+      assert.deepEqual(await select.locator('option').allInnerTexts(), ['Действующий', 'Неактивна', 'Черный список'])
       assert.equal(await form.locator('.cp-status-hint').count(), 0)
-      await select.selectOption('limited')
-      assert.match(await form.locator('.cp-status-hint').innerText(), /только на небольшие суммы/)
+      await select.selectOption('inactive')
+      assert.match(await form.locator('.cp-status-hint').innerText(), /не ведётся/)
     } finally { await close() }
   })
 
@@ -173,13 +179,15 @@ describe('Реестр контрагентов: «Малые суммы» и ф
     } finally { await close() }
   })
 
-  it('телефон: плашка «Малые суммы» и жёлтая черта; список видов работ в пределах экрана', async () => {
+  it('телефон: плашка «Неактивна» и чёрная черта; список видов работ в пределах экрана', async () => {
     const { page, errors, close } = await openPage(`${BASE}&shell=1`, { width: 390, height: 844 }, { isMobile: true, hasTouch: true })
     try {
+      await inactiveTab(page).click()
       const mrow = page.locator('.cp-mrow', { hasText: 'Подрядчик 02' })
       await mrow.waitFor()
-      assert.match(await mrow.getAttribute('class'), /\bis-limited\b/)
-      assert.equal(await mrow.locator('.cp-mrow-limited').innerText(), 'Малые суммы')
+      assert.match(await mrow.getAttribute('class'), /\bis-inactive\b/)
+      assert.equal(await mrow.locator('.cp-mrow-inactive').innerText(), 'Неактивна')
+      await page.locator('.cp-tab', { hasText: /^Активные/ }).click()
 
       await page.locator('.wt-filter-input').click()
       await page.locator('.wt-filter-dropdown').waitFor()

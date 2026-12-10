@@ -289,7 +289,8 @@ describe('вкладка «ГПР»: окна правки — документ�
 describe('вкладка «ГПР»: границы кода', () => {
   it('вкладка между «Смета» и «Площади»; ?tab=gpr открывает её; код вкладки грузится лениво', () => {
     const page = read('src/pages/ObjectDetailPage.jsx')
-    assert.match(page, /const OBJECT_TABS = \['info', 'documents', 'warranty', 'retentions', 'estimate', 'gpr', 'areas'\]/)
+    // После «Площадей» — «ГСР» (график строительных работ, components/objectGsr, тест — object-gsr.test.mjs).
+    assert.match(page, /const OBJECT_TABS = \['info', 'documents', 'warranty', 'retentions', 'estimate', 'gpr', 'areas', 'gsr'\]/)
     const iEstimate = page.indexOf("setActiveTab('estimate')")
     const iGpr = page.indexOf("setActiveTab('gpr')")
     const iAreas = page.indexOf("setActiveTab('areas')")
@@ -393,7 +394,7 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     try {
       await page.locator('.tabs .tab').first().waitFor({ timeout: 120000 })
       assert.deepEqual(await page.locator('.tabs .tab').allTextContents().then((t) => t.map((s) => s.trim())),
-        ['Информация', 'Документы', 'Гарантия', 'Гарантийные удержания', 'Смета', 'ГПР', 'Площади'])
+        ['Информация', 'Документы', 'Гарантия', 'Гарантийные удержания', 'Смета', 'ГПР', 'Площади', 'ГСР'])
       assert.equal(await page.locator('.gpr-root').count(), 0, 'без ?tab=gpr вкладка не открыта и не грузится')
       await page.locator('.tabs .tab', { hasText: 'ГПР' }).click()
       await page.locator('.gpr-root[data-gpr-state="ready"]').waitFor()

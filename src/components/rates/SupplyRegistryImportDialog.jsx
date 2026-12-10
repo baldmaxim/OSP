@@ -30,7 +30,7 @@ const fmtStamp = (iso) => {
   return isNaN(d.getTime()) ? '—' : d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-// Реестр расценок → «Расценки от снабжения СУ-10» → «Загрузить из Excel». Файл — как выгрузка вкладки (№ п/п, Источник,
+// Реестр расценок → «Расценки от снабжения СУ-10» → «Загрузить из Excel». Файл — как выгрузка вкладки (№ п/п, Поставщик (или Источник),
 // Объект, Наименование, Ед. изм., Цена, Тендер, Дата расценки); строки распознаются как «Счета и КП» расценки снабжения
 // (utils/supplyRegistryImport), объект — по неочевидному названию, нераспознанный выбирается здесь же. Записывается только
 // по кнопке; такие же расценки (уже в реестре, повтор в файле) не пишутся. Внизу — прежние загрузки с удалением.
@@ -213,7 +213,7 @@ export default function SupplyRegistryImportDialog({ onClose, onImported, onChan
           {!inReview && (
             <>
               <p className="kpr-muted">
-                Файл — как выгрузка этой вкладки кнопкой «Excel»: <b>№ п/п, Источник, Объект, Наименование, Ед. изм., Цена, Тендер,
+                Файл — как выгрузка этой вкладки кнопкой «Excel»: <b>№ п/п, Поставщик (или Источник), Объект, Наименование, Ед. изм., Цена, Тендер,
                 Дата расценки</b>; можно и с колонками <b>Подрядчик по папке, № документа из имени файла, № заявки / заказа,
                 Файл-источник</b> — они видны по нажатию на строку реестра. Колонки могут идти в другом порядке, обязательны
                 наименование и цена. Объект узнаётся и по короткому названию («Зил33», «injoy», «18 19 27»), неузнанный выберете
@@ -308,7 +308,7 @@ export default function SupplyRegistryImportDialog({ onClose, onImported, onChan
                 <div className="kpr-settings">
                   {hasEmptySource && (
                     <label className="sri-default">
-                      Источник, где в файле пусто
+                      Поставщик, где в файле пусто
                       <input type="text" value={defaults.source} maxLength={200} disabled={busy}
                         onChange={(e) => setDefaults((d) => ({ ...d, source: e.target.value }))} />
                     </label>
@@ -340,7 +340,7 @@ export default function SupplyRegistryImportDialog({ onClose, onImported, onChan
                   <thead>
                     <tr>
                       <th className="sri-c-row">Строка</th>
-                      <th className="sri-c-src">Источник</th>
+                      <th className="sri-c-src">Поставщик</th>
                       <th className="sri-c-obj">Объект</th>
                       <th>Наименование</th>
                       <th className="sri-c-unit">Ед. изм.</th>

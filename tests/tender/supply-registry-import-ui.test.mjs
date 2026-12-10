@@ -1,5 +1,5 @@
 // Реестр расценок → «Расценки от снабжения СУ-10» → «Загрузить из Excel» (миграция 20270224) в Chromium (стенд tests/tender/ui,
-// маршрут /rates-registry?tab=supply, данные — kp-registry-stand.jsx): колонка «Источник»; файл в виде выгрузки вкладки →
+// маршрут /rates-registry?tab=supply, данные — kp-registry-stand.jsx): колонка «Поставщик» (до 10.12.2026 «Источник»); файл в виде выгрузки вкладки →
 // объекты файла (распознан / несколько — выбрать / разово «Primavera = к14»), строки с итогом (уже в реестре, повтор, ошибка);
 // запись только по кнопке, порцией в базу; новые строки — в таблице сразу, тендер без ссылки — текстом; разовое правило после
 // загрузки не предлагается; удаление загрузки; без права правки и без миграции — кнопки нет.
@@ -73,11 +73,11 @@ describe('Реестр СУ-10: загрузка расценок из Excel —
   }
   const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
-  it('колонка «Источник», загрузка: объекты файла, разово «Primavera = к14», итог строк; запись по кнопке; строки — в таблице', async () => {
+  it('колонка «Поставщик», загрузка: объекты файла, разово «Primavera = к14», итог строк; запись по кнопке; строки — в таблице', async () => {
     const { page, errors, dialogs, close } = await open()
     try {
       const heads = await page.locator('.rr-table thead th').allTextContents()
-      assert.equal(heads[1], 'Источник')
+      assert.equal(heads[1], 'Поставщик')
       assert.equal(await page.locator('.rr-table tbody tr').count(), 2)
       const dialog = await upload(page, FILE_ROWS)
 

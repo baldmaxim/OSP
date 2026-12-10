@@ -16,8 +16,8 @@ const PHONE_EXT = params.get('phoneExt') === '1'
 // примечание, ставка 22 %, связь с «Подрядчиком 02», договор с двумя ДС, договор, где он вторая сторона, и чужой договор;
 // у «Подрядчика 04» записан «Без НДС», у «Подрядчика 05» — 20 % (из выбора убраны 23.10.2026, но видны как есть).
 const CP_CARD = params.get('cpCard') === '1'
-// ?cpLimited=1 — «Подрядчик 02» со статусом «Малые суммы» (limited, миграция 20261114).
-const CP_LIMITED = params.get('cpLimited') === '1'
+// ?cpInactive=1 — «Подрядчик 02» со статусом «Неактивна» (inactive, миграция 20270317; «Малые суммы» убраны 10.12.2026).
+const CP_INACTIVE = params.get('cpInactive') === '1'
 // ?cpDivisions=1 — справочник видов работ с подразделениями (миграция 20261115): у «Подрядчика 04» — «Монолитные работы»,
 // у «Подрядчика 05» — «Клининг» (без подразделения); =legacy — справочник без колонки division.
 const CP_DIVISIONS = params.get('cpDivisions')
@@ -152,7 +152,7 @@ window.__fakeDb = {
   // &phoneExt=1 — у первого номера добавочный («… доб. 123»).
   counterparties: counterparties.map((cp, i) => ({
     ...cp,
-    status: CP_CONTACTS && i === 2 ? 'blacklist' : CP_LIMITED && i === 1 ? 'limited' : 'active',
+    status: CP_CONTACTS && i === 2 ? 'blacklist' : CP_INACTIVE && i === 1 ? 'inactive' : 'active',
     inn: '123456789012',
     work_type: CP_CONTACTS && i % 4 === 1 ? 'Фасадные работы, Кровельные работы, Устройство вентилируемых фасадов, Остекление, Благоустройство территории'
       : CP_DIVISIONS && i === 3 ? 'Монолитные работы' : CP_DIVISIONS && i === 4 ? 'Клининг' : 'Фасадные работы',

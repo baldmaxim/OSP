@@ -1,29 +1,30 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  IconBuilding,
   IconHardHat,
   IconShieldCheck,
   IconDocument,
   IconPackage,
   IconCalculator,
-  IconChevronDown,
   IconArrowRight,
 } from '../components/icons/TenderHubIcons'
 import { useRole } from '../contexts/RoleContext'
 import { fetchTenderHubCounters } from '../services/tenderCounters'
-import './TendersHubPage.css'
+import './TendersHome.css'
 
-// Связанные разделы принадлежат только «Основному строительству».
-const CONSTRUCTION_SUBSECTIONS = [
-  { to: '/vors', Icon: IconDocument, title: 'ВОРы и РД', desc: 'Ведомости объёмов работ и рабочая документация' },
-  { to: '/tenders/materials', Icon: IconPackage, title: 'Тендеры на материалы', desc: 'Закупка материалов по объектам' },
-  { to: '/cost-plans', Icon: IconCalculator, title: 'Планы затрат', desc: 'Планирование стоимости по тендерам' },
+// task 254: страница-хаб «Тендеры». 10.12.2026 (владелец): во всю ширину; сверху — плитка «Тендеры» (реестр; гарантийный
+// отдел, совместные и прочие — переключателем в его шапке, utils/tenderDeptSelection.js), под ней — разделы, каждый своим
+// цветом, без описаний. Стили — TendersHome.css (TendersHubPage.css общий с хабом «Договоры и ДС», его не трогаем).
+// tone — тона плиток меню (IconTile); соседние разделы различаются цветом.
+const SUBSECTIONS = [
+  { to: '/vors', Icon: IconDocument, title: 'ВОРы и РД', tone: 'amber' },
+  { to: '/tenders/materials', Icon: IconPackage, title: 'Тендеры на материалы', tone: 'teal' },
+  { to: '/cost-plans', Icon: IconCalculator, title: 'Планы затрат', tone: 'violet' },
   // task 431: очередь проверки КП аналитиком-экономистом.
-  { to: '/kp-review', Icon: IconShieldCheck, title: 'Проверка КП', desc: 'Проверка коммерческих предложений аналитиком' },
+  { to: '/kp-review', Icon: IconShieldCheck, title: 'Проверка КП', tone: 'green' },
 ]
 
-// Тендеры «в работе» по направлениям — подсказка счётчика карточки: сама карточка считает только ОС.
+// Тендеры «в работе» по направлениям — подсказка счётчика: сама плитка считает только основное строительство.
 const IN_PROGRESS_BY_DEPT = [
   ['ОС', 'constructionInProgress'],
   ['ГО', 'warrantyInProgress'],
@@ -31,133 +32,89 @@ const IN_PROGRESS_BY_DEPT = [
   ['Прочее', 'otherInProgress'],
 ]
 
-// Индикаторы для подраздела: что показать справа от названия.
-// tone задаёт цвет: warn — требует внимания, blue — в работе, muted — ещё не начато.
-// Нули не прячем: одинаковый набор бейджей во всех строках держит колонки ровными,
-// а «0 на проверке» — такая же полезная информация, как и «22».
+// Счётчики раздела. warn — требует внимания. Нули не прячем (одинаковый набор у плитки), а приглушаем.
 function subsectionCounters(to, counts) {
   if (!counts) return []
   switch (to) {
     case '/vors':
       return [
-        { label: 'не начат', value: counts.vorNotStarted, tone: 'muted' },
-        { label: 'в работе', value: counts.vorInProgress, tone: 'blue' },
+        { label: 'в работе', value: counts.vorInProgress },
+        { label: 'не начат', value: counts.vorNotStarted },
       ]
     case '/tenders/materials':
       return [
-        { label: 'не начат', value: counts.materialsNotStarted, tone: 'muted' },
-        { label: 'в работе', value: counts.materialsInProgress, tone: 'blue' },
+        { label: 'в работе', value: counts.materialsInProgress },
+        { label: 'не начат', value: counts.materialsNotStarted },
       ]
     case '/cost-plans':
       return [
-        { label: 'не начат', value: counts.costPlanNotStarted, tone: 'muted' },
-        { label: 'в работе', value: counts.costPlanInProgress, tone: 'blue' },
-        { label: 'ожидание КП', value: counts.costPlanAwaitingKp, tone: 'warn' },
+        { label: 'в работе', value: counts.costPlanInProgress },
+        { label: 'не начат', value: counts.costPlanNotStarted },
+        { label: 'ожидание КП', value: counts.costPlanAwaitingKp, warn: true },
       ]
     case '/kp-review':
-      return [{ label: 'на проверке', value: counts.kpPending, tone: 'warn' }]
+      return [{ label: 'на проверке', value: counts.kpPending, warn: true }]
     default:
       return []
   }
 }
 
-// task 254: страница-хаб «Тендеры». С 08.12.2026 — одна карточка «Основное строительство» с раскрывающимся блоком
-// связанных разделов: гарантийный отдел, совместные и прочие тендеры — направления того же реестра, переключатель в
-// его шапке (utils/tenderDeptSelection.js). Отдельных карточек у них больше нет.
 function TendersHubPage() {
   const { scopedObjectIds } = useRole()
-  const [expanded, setExpanded] = useState(true)
-  // Счётчики «сколько сейчас в работе». null = ещё не загружены: пока их нет,
-  // бейджи не рисуем, чтобы карточки не «прыгали» от подстановки чисел.
+  // Счётчики. null — ещё не загружены: пока их нет, чисел не рисуем, место под них занято.
   const [counts, setCounts] = useState(null)
 
   useEffect(() => {
     let cancelled = false
     fetchTenderHubCounters(scopedObjectIds)
       .then((data) => { if (!cancelled) setCounts(data) })
-      // Индикаторы декоративные: молча остаёмся без них, страница работает как раньше.
+      // Счётчики вспомогательные: молча остаёмся без них, страница работает.
       .catch((err) => console.error('Не удалось загрузить счётчики тендеров:', err?.message || err))
     return () => { cancelled = true }
   }, [scopedObjectIds])
 
+  const inWork = counts?.constructionInProgress
   return (
-    <div className="tenders-hub">
-      <header className="thub-header">
-        <div className="thub-header-title">
-          <span className="thub-header-icon" aria-hidden><IconBuilding size={19} /></span>
-          <h2>Тендеры</h2>
-        </div>
-        {/* «Выберите направление работы» убрана 08.12.2026: карточка одна, направления — переключателем в реестре. */}
-      </header>
+    <div className="tenders-home">
+      <Link
+        to="/tenders/construction"
+        className="thm-main thm-tone--rose"
+        title="Реестр тендеров. Гарантийный отдел, совместные и прочие — переключателем в шапке реестра"
+      >
+        <span className="thm-main-icon" aria-hidden><IconHardHat size={26} /></span>
+        <h2 className="thm-main-title">Тендеры</h2>
+        {inWork > 0 && (
+          <span
+            className="thm-main-count"
+            title={`В статусе «Идет тендерная процедура». По направлениям: ${
+              IN_PROGRESS_BY_DEPT.map(([label, key]) => `${label} — ${counts[key] ?? 0}`).join(', ')}`}
+          >
+            <strong>{inWork}</strong> в работе
+          </span>
+        )}
+        <span className="thm-main-go">
+          Перейти <IconArrowRight size={18} />
+        </span>
+      </Link>
 
-      <div className="thub-grid thub-grid--single">
-        {/* Основное строительство */}
-        <section className="thub-card thub-card--blue">
-          <span className="thub-accent" aria-hidden />
-          <div className="thub-card-body">
-            <span className="thub-badge thub-badge--blue" aria-hidden><IconHardHat size={20} /></span>
-            <div className="thub-title-row">
-              <h3 className="thub-title">Основное строительство</h3>
-              {counts?.constructionInProgress > 0 && (
-                <span
-                  className="thub-count thub-count--solid"
-                  title={`Тендеры основного строительства в статусе «Идет тендерная процедура». По направлениям: ${
-                    IN_PROGRESS_BY_DEPT.map(([label, key]) => `${label} — ${counts[key] ?? 0}`).join(', ')}`}
-                >
-                  <strong>{counts.constructionInProgress}</strong> в работе
+      <nav className="thm-grid" aria-label="Разделы тендеров">
+        {SUBSECTIONS.map(({ to, Icon, title, tone }) => (
+          <Link key={to} to={to} className={`thm-tile thm-tone--${tone}`}>
+            <span className="thm-tile-head">
+              <span className="thm-tile-icon" aria-hidden><Icon size={20} /></span>
+              <span className="thm-tile-arrow" aria-hidden><IconArrowRight size={18} /></span>
+            </span>
+            <strong className="thm-tile-title">{title}</strong>
+            <span className="thm-counts">
+              {subsectionCounters(to, counts).map((c) => (
+                <span key={c.label} className={`thm-count${c.warn ? ' is-warn' : ''}${c.value ? '' : ' is-zero'}`}>
+                  <strong>{c.value ?? 0}</strong> {c.label}
                 </span>
-              )}
-              <button
-                type="button"
-                className={`thub-toggle ${expanded ? 'is-open' : ''}`}
-                onClick={() => setExpanded((v) => !v)}
-                aria-expanded={expanded}
-                aria-controls="thub-construction-sub"
-                title={expanded ? 'Свернуть связанные разделы' : 'Развернуть связанные разделы'}
-              >
-                <IconChevronDown size={20} />
-              </button>
-            </div>
-            <p className="thub-desc">
-              Тендеры по основным строительно-монтажным работам. Гарантийный отдел, совместные и прочие тендеры —
-              переключателем в шапке реестра
-            </p>
-            <Link to="/tenders/construction" className="thub-btn thub-btn--blue">
-              Перейти к тендерам <IconArrowRight size={16} />
-            </Link>
-          </div>
-
-          {expanded && (
-            <div className="thub-sub" id="thub-construction-sub">
-              {CONSTRUCTION_SUBSECTIONS.map(({ to, Icon, title, desc }) => {
-                const counters = subsectionCounters(to, counts)
-                return (
-                  <Link key={to} to={to} className="thub-sub-item">
-                    <span className="thub-sub-icon" aria-hidden><Icon size={17} /></span>
-                    <span className="thub-sub-text">
-                      <strong>{title}</strong>
-                      <small>{desc}</small>
-                    </span>
-                    {/* Колонка фиксированной ширины — бейджи и стрелки выстраиваются
-                        по одной вертикали во всех строках, даже если счётчиков нет. */}
-                    <span className="thub-sub-counts">
-                      {counters.map(c => (
-                        <span
-                          key={c.label}
-                          className={`thub-count thub-count--${c.tone}${c.value ? '' : ' is-zero'}`}
-                        >
-                          <strong>{c.value}</strong> {c.label}
-                        </span>
-                      ))}
-                    </span>
-                    <span className="thub-sub-arrow" aria-hidden><IconArrowRight size={16} /></span>
-                  </Link>
-                )
-              })}
-            </div>
-          )}
-        </section>
-      </div>
+              ))}
+            </span>
+          </Link>
+        ))}
+      </nav>
     </div>
   )
 }

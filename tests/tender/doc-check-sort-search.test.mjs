@@ -24,11 +24,12 @@ const CPS = [
   { id: 'd', name: 'ООО Чёрный', inn: '7708999999', counterparty_number: 13, status: 'blacklist' },
   { id: 'e', name: 'ООО Удалённый', inn: '7708555555', counterparty_number: 14, status: 'active', deleted_at: '2026-10-01' },
   { id: 'f', name: 'СУ-12 Монтаж', inn: null, counterparty_number: 300, status: 'active' },
+  { id: 'g', name: 'ООО Упразднённое', inn: '7708666666', counterparty_number: 15, status: 'inactive' },
 ]
 const names = (list) => list.map(o => o.label)
 
 describe('Поиск контрагента и порядок колонок: правила без браузера', () => {
-  it('предлагаются как вкладка «Активные» реестра: действующие и «Малые суммы», без чёрного списка и удалённых', () => {
+  it('предлагаются как вкладка «Активные» реестра: действующие (и прежние «Малые суммы»), без «Неактивных», чёрного списка и удалённых', () => {
     assert.deepEqual(CPS.filter(isPickableCounterparty).map(c => c.id), ['a', 'b', 'c', 'f'])
   })
 

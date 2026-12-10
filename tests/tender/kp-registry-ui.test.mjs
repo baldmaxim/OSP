@@ -1,5 +1,5 @@
 // Реестр расценок → «Расценки от подрядчиков (КП)» (миграция 20261122) в Chromium (стенд tests/tender/ui, маршрут
-// /rates-registry): колонка «Документ (ВОР)» рядом с описанием тендера — файл КП и ВОР, кабинет подрядчика, ручная
+// /rates-registry): колонка «Документ (ВОР)» рядом с описанием тендера — скрепка файла КП (имя и ВОР в подсказке), кабинет подрядчика, ручная
 // расценка со ссылкой; фильтр по источнику; «Добавить расценку» (подрядчик обязателен, ссылка или файл); «Проверить
 // по файлу» — распознанный счёт против реестра (дороже / в рынке / нет аналогов), добавление отмеченных строк в
 // реестр с файлом документом; удаление ручной расценки; без права правки — только проверка; база раньше миграции —
@@ -67,10 +67,14 @@ describe('Реестр КП: документ строки, ручные рас�
       const heads = await page.locator('.rr-table thead th').allTextContents()
       const at = heads.findIndex((h) => h.startsWith('Описание работ (тендер)'))
       assert.equal(heads[at + 1], 'Документ (ВОР)')
-      const kp = rowOf(page, 'КП Стенд-Электро.xlsx').first()
+      // В ячейке — только скрепка (10.12.2026); имя файла и ВОР — в подсказке и названии кнопки.
+      const kp = page.locator('.rr-table tbody tr', { has: page.locator('.kpr-doc-file[title*="КП Стенд-Электро.xlsx"]') }).first()
       await assert.doesNotReject(kp.waitFor())
-      assert.match(await kp.locator('.rr-td-doc').innerText(), /КП Стенд-Электро\.xlsx\s*ВОР: ВОР ЭОМ/)
-      assert.match(await rowOf(page, 'ООО Кабельщик').filter({ hasText: 'ВВГнг' }).locator('.rr-td-doc').innerText(), /файл КП не найден\s*ВОР: ВОР ЭОМ/)
+      assert.equal((await kp.locator('.rr-td-doc').innerText()).trim(), '')
+      assert.match(await kp.locator('.kpr-doc-file').getAttribute('title'), /^Открыть: КП Стенд-Электро\.xlsx\nВОР: ВОР ЭОМ$/)
+      const noFile = rowOf(page, 'ООО Кабельщик').filter({ hasText: 'ВВГнг' }).locator('.rr-td-doc')
+      assert.equal((await noFile.innerText()).trim(), '—')
+      assert.match(await noFile.locator('.kpr-doc-muted').getAttribute('title'), /Файла КП нет[\s\S]*ВОР: ВОР ЭОМ/)
       const site = rowOf(page, 'кабинет подрядчика')
       assert.equal(await site.count(), 1)
       const manual = rowOf(page, 'добавлено вручную')
@@ -187,7 +191,7 @@ describe('Реестр КП: документ строки, ручные рас�
         return { price: m.price, url: m.doc_url, file: doc?.file_name, by: m.created_by_name }
       })
       assert.deepEqual(r, { price: 415, url: null, file: 'КП лоток.pdf', by: 'Инженер Стендов' })
-      await rowOf(page, 'КП лоток.pdf').waitFor()
+      await page.locator('.rr-table .kpr-doc-file[title*="КП лоток.pdf"]').waitFor()
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

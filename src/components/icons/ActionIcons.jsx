@@ -149,3 +149,38 @@ export const IconFile = ({ size }) => (
 export const IconChevronDown = ({ size }) => (
   <AiSvg size={size}><path d="m6 9 6 6 6-6" /></AiSvg>
 )
+// ГСР объекта (вкладка «ГСР», 09.12.2026): закрыть окно, загрузить файл, выбрать строки, позже срока, сдвиг от исходного
+// графика, весь срок в ширину, исходный график, выше/ниже, в группу, подпозиция.
+export const IconClose = ({ size }) => (
+  <AiSvg size={size}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></AiSvg>
+)
+export const IconUpload = ({ size }) => (
+  <AiSvg size={size}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m17 8-5-5-5 5" /><path d="M12 3v12" /></AiSvg>
+)
+export const IconSelect = ({ size }) => (
+  <AiSvg size={size}><rect x="3" y="3" width="18" height="18" rx="3" /><path d="m8 12 3 3 5-6" /></AiSvg>
+)
+export const IconArrowUpRight = ({ size }) => (
+  <AiSvg size={size}><path d="M7 17 17 7" /><path d="M8 7h9v9" /></AiSvg>
+)
+export const IconShift = ({ size }) => (
+  <AiSvg size={size}><path d="M4 12h12" /><path d="m12 8 4 4-4 4" /><path d="M20 5v14" /></AiSvg>
+)
+export const IconFitWidth = ({ size }) => (
+  <AiSvg size={size}><path d="M3 12h18" /><path d="m7 8-4 4 4 4" /><path d="m17 8 4 4-4 4" /></AiSvg>
+)
+export const IconBaseline = ({ size }) => (
+  <AiSvg size={size}><path d="M12 3v12" /><path d="m8 11 4 4 4-4" /><path d="M4 21h16" /></AiSvg>
+)
+export const IconArrowUp = ({ size }) => (
+  <AiSvg size={size}><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></AiSvg>
+)
+export const IconArrowDown = ({ size }) => (
+  <AiSvg size={size}><path d="M12 5v14" /><path d="m19 12-7 7-7-7" /></AiSvg>
+)
+export const IconFolder = ({ size }) => (
+  <AiSvg size={size}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></AiSvg>
+)
+export const IconSubItem = ({ size }) => (
+  <AiSvg size={size}><path d="M6 4v10a2 2 0 0 0 2 2h10" /><path d="m14 12 4 4-4 4" /></AiSvg>
+)

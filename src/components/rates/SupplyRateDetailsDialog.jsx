@@ -113,7 +113,7 @@ export default function SupplyRateDetailsDialog({ row, hasDetails = true, onClos
           </div>
 
           <dl className="srd-list">
-            <Field label="Источник">
+            <Field label="Поставщик">
               {fromDoc && row.doc_deleted_at ? (
                 <span className="srd-deleted">
                   {row.source_name} — файл удалён из тендера {fmtMoscowDate(row.doc_deleted_at)}

@@ -350,12 +350,11 @@
 .contracts-table-compact col.cg-object { width: 9%; }
 .contracts-table-compact col.cg-ds { width: 15%; }
 .contracts-table-compact col.cg-counterparty { width: 11.5%; }
-.contracts-table-compact col.cg-work { width: 12.5%; }
+.contracts-table-compact col.cg-work { width: 20%; } /* + 7,5 % от убранного «План. подписания» (10.12.2026) */
 .contracts-table-compact col.cg-amount { width: 10.5%; }
 .contracts-table-compact col.cg-status { width: 9%; }
 .contracts-table-compact col.cg-lawyer { width: 9%; }
 .contracts-table-compact col.cg-accepted { width: 7.5%; }
-.contracts-table-compact col.cg-planned { width: 7.5%; }
 .contracts-table-compact col.cg-actions { width: 5.5%; }
 
 /* ── Панель фильтров и вкладки ──────────────────────────────────────────────
@@ -398,17 +397,15 @@
    содержимое, но <col> остаётся — шапка и данные разъезжаются на одну колонку.
    Поэтому лишние колонки не рендерятся вовсе (ContractsPage: narrowView), а
    ширины ниже подстраиваются под получившийся набор. */
-/* Девять колонок вместо одиннадцати — доли пересчитаны под новый набор,
-   в сумме 100%. Иначе браузер растягивал первые колонки, а «План. подписания»
-   и «Действия» обрезались у правого края. */
+/* Восемь колонок (без №, «Принят в работу»; «План. подписания» убран 10.12.2026) — доли пересчитаны под новый набор,
+   в сумме 100%. Иначе браузер растягивал первые колонки, а «Действия» обрезались у правого края. */
 .contracts-table-compact.is-narrow col.cg-object { width: 12%; }
 .contracts-table-compact.is-narrow col.cg-ds { width: 15.5%; }
 .contracts-table-compact.is-narrow col.cg-counterparty { width: 12.5%; }
-.contracts-table-compact.is-narrow col.cg-work { width: 12%; }
+.contracts-table-compact.is-narrow col.cg-work { width: 21%; }
 .contracts-table-compact.is-narrow col.cg-amount { width: 13%; }
 .contracts-table-compact.is-narrow col.cg-status { width: 9.5%; }
 .contracts-table-compact.is-narrow col.cg-lawyer { width: 8.5%; }
-.contracts-table-compact.is-narrow col.cg-planned { width: 9%; }
 .contracts-table-compact.is-narrow col.cg-actions { width: 8%; }
 /* Кнопки действий чуть компактнее: три по 28px в 79px колонки не помещаются. */
 .contracts-table-compact.is-narrow .actions-cell .btn-icon { width: 24px; height: 24px; }

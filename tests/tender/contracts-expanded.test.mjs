@@ -77,8 +77,9 @@ describe('Договоры и ДС: раскрытый договор и под�
         }
       })
       assert.deepEqual(areas, { lawyerFull: true, dsBelow: true, dsFull: true, dsOneLine: true })
-      // Повторов строки нет: юрист и даты — столбцами в строке, карточка — номером, правка и «+ ДС» — действиями строки.
-      assert.deepEqual(await expanded.locator('.ce2-area-lawyer > .ce2-fields .ce2-label').allInnerTexts(), ['ПРИМЕЧАНИЕ ЮРИСТА'])
+      // Повторов строки нет: юрист и «Принят в работу» — столбцами в строке, карточка — номером, правка и «+ ДС» — действиями
+      // строки. Столбца «План. подписания» нет с 10.12.2026 — плановая дата здесь.
+      assert.deepEqual(await expanded.locator('.ce2-area-lawyer > .ce2-fields .ce2-label').allInnerTexts(), ['ПЛАН. ПОДПИСАНИЯ', 'ПРИМЕЧАНИЕ ЮРИСТА'])
       assert.equal(await expanded.locator('.ce2-area-lawyer .ce2-area-head button').count(), 0)
       assert.equal(await expanded.getByRole('button', { name: /Создать ДС|Редактировать договор|Открыть карточку/ }).count(), 0)
       assert.equal(await expanded.locator('.ce2-info').count(), 0, 'сведений сверх строки у договора нет — блока нет')

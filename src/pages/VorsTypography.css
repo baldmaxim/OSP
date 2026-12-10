@@ -58,26 +58,20 @@ body.vors-typography :is(.fdrop-panel, .drc-pop) :is(a, button, select, input, t
   line-height: var(--vr-title-lh);
   font-weight: var(--vr-semibold);
 }
-.cost-plans-page.vors-page .vor-duty-chip { font-size: var(--vr-text); line-height: var(--vr-text-lh); }
-.cost-plans-page.vors-page .vor-duty-name { font-weight: var(--vr-medium); }
 .cost-plans-page.vors-page .vor-scope-btn {
   font-size: var(--vr-text);
   line-height: var(--vr-text-lh);
   font-weight: var(--vr-medium);
 }
 
-/* Раскладка шапки: одна строка — слева заголовок и переключатель направления
-   (он относится к заголовку и меняет то, что показано ниже), справа дежурный.
-   Задаём явно: общий .page-header из Tenders.css ставит space-between, из-за
-   чего переключатель улетал к правому краю, а дежурный — на вторую строку.
-   Высота переключателя и чипа одна (34px — как у чипа дежурного в «Тендерах»),
-   чтобы они читались одной линией, а не двумя блоками разного роста. */
+/* Раскладка шапки: одна строка — заголовок и переключатель направления (он относится к заголовку и меняет то, что
+   показано ниже). Задаём явно: общий .page-header из Tenders.css ставит space-between, из-за чего переключатель улетал
+   к правому краю. Дежурного в шапке нет с 10.12.2026 (задаётся в /admin → «Ответственные»). Высота переключателя — 34px. */
 .cost-plans-page.vors-page .page-header-vors {
   justify-content: flex-start;
   gap: 0.5rem 1rem;
   padding: 0.75rem 1.25rem;
 }
-.cost-plans-page.vors-page .page-header-vors .cp-header-right { gap: 0.5rem; }
 .cost-plans-page.vors-page .vor-scope-switch {
   margin-left: 0;   /* расстояние до заголовка задаёт gap шапки */
   padding: 0.1875rem;
@@ -90,8 +84,7 @@ body.vors-typography :is(.fdrop-panel, .drc-pop) :is(a, button, select, input, t
 }
 
 /* Телефон: «Основное строительство | Совместные тендеры» в строку не влезают и
-   раздвигали шапку шире экрана — правый край уезжал за границу вместе с чипом
-   дежурного. Переключатель занимает всю ширину, половины равные. */
+   раздвигали шапку шире экрана. Переключатель занимает всю ширину, половины равные. */
 @media (max-width: 640px) {
   .cost-plans-page.vors-page .vor-scope-switch { width: 100%; }
   .cost-plans-page.vors-page .vor-scope-btn {
@@ -107,8 +100,6 @@ body.vors-typography :is(.fdrop-panel, .drc-pop) :is(a, button, select, input, t
     white-space: normal;
     text-align: center;
   }
-  .cost-plans-page.vors-page .page-header-vors .cp-header-right { max-width: 100%; }
-  .cost-plans-page.vors-page .vor-duty-chip { max-width: 100%; }
 }
 
 /* ── Вкладки ─────────────────────────────────────────────────────────────── */

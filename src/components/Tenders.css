@@ -1352,7 +1352,6 @@
   color: var(--primary-color);
 }
 
-/* Независимая сводка «Ответственный по тендерам на неделе» — чип в шапке слева от «Шаблон письма» */
 /* Фильтры тендеров: подпись + FilterDropdown (множественный выбор с поиском) */
 .tender-filter-item {
   display: flex;
@@ -1369,94 +1368,6 @@
   min-height: 32px;
   padding: 0.25rem 0.5rem;
   font-size: 0.8125rem;
-}
-
-.tender-resp-chip-wrap {
-  position: relative;
-  display: inline-flex;
-}
-.tender-resp-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  height: 34px;
-  padding: 0 0.625rem;
-  font-size: 0.8125rem;
-  font-family: inherit;
-  color: var(--text-secondary);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  cursor: default;
-  /* Влезает «Дежурный по тендерам: Савостенко Владислав Андреевич» целиком */
-  max-width: min(560px, 100%);
-  white-space: nowrap;
-}
-.tender-resp-chip.is-clickable { cursor: pointer; }
-.tender-resp-chip.is-clickable:hover { border-color: var(--primary-color); color: var(--text-primary); }
-.tender-resp-chip.is-open { border-color: var(--primary-color); color: var(--text-primary); }
-.tender-resp-chip-icon { flex-shrink: 0; color: var(--text-tertiary); }
-.tender-resp-chip-label { flex-shrink: 0; color: var(--text-secondary); }
-.tender-resp-chip-name {
-  font-weight: 600;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tender-resp-chip-dot {
-  flex-shrink: 0;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--primary-color);
-}
-.tender-resp-chip-caret { flex-shrink: 0; font-size: 0.625rem; color: var(--text-tertiary); }
-
-.tender-resp-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 1300;
-  min-width: 260px;
-  max-width: min(340px, calc(100vw - 24px));
-  padding: 0.375rem;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.16);
-}
-.tender-resp-menu-head {
-  padding: 0.25rem 0.5rem 0.375rem;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-  color: var(--text-tertiary);
-}
-.tender-resp-menu-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.5rem 0.5rem;
-  font-size: 0.8125rem;
-  font-family: inherit;
-  color: var(--text-primary);
-  text-align: left;
-  background: transparent;
-  border: none;
-  border-radius: 8px;
-  cursor: pointer;
-}
-.tender-resp-menu-item:hover { background: var(--hover-bg); }
-.tender-resp-menu-item.is-current { background: var(--primary-light); color: var(--primary-color); font-weight: 600; }
-.tender-resp-menu-check { color: var(--primary-color); }
-.tender-resp-menu-hint {
-  padding: 0.375rem 0.5rem 0.25rem;
-  font-size: 0.6875rem;
-  color: var(--text-tertiary);
 }
 
 /* Контакты участника тендера (ФИО, телефон, почта одной колонкой) — ParticipantContacts.css. */
@@ -1661,10 +1572,6 @@
   .tenders-page .tender-filter-item > .fdrop {
     width: 100%;
   }
-  /* Чип «Дежурный по тендерам» не должен распирать шапку */
-  .tenders-page .tender-resp-chip {
-    max-width: 100%;
-  }
   /* Вложенная таблица участников (в карточке тендера на детальной странице
      раскрытие не используется, но на планшете 641–768 остаётся таблица) —
      дать ей собственный горизонтальный скролл вместо overflow:hidden. */
@@ -1688,7 +1595,6 @@
   }
   .tenders-page .tp-header-actions::-webkit-scrollbar { display: none; }
   .tenders-page .tp-header-actions > * { flex: 0 0 auto; }
-  .tenders-page .tender-resp-chip-label { display: none; }
 
   /* Вкладки — одна строка со скроллом */
   .tenders-page .tender-tabs {
@@ -1918,29 +1824,6 @@
 .expanded-cp-table-wrap tr.tc-dragging td { opacity: 0.5; }
 .expanded-cp-table-wrap tr.tc-drop-before td { box-shadow: inset 0 2px 0 var(--primary-color); }
 .expanded-cp-table-wrap tr.tc-drop-after td { box-shadow: inset 0 -2px 0 var(--primary-color); }
-
-/* Индикатор онлайн-обновлений в шапке реестра тендеров. */
-.tp-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.3rem 0.55rem;
-  border: 1px solid var(--border-color);
-  border-radius: 999px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
-.tp-live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
-}
-.tp-live.is-on { color: #15803d; border-color: color-mix(in srgb, #16a34a 35%, transparent); }
-.tp-live.is-on .tp-live-dot { background: #16a34a; }
-[data-theme='dark'] .tp-live.is-on { color: #6ee7b7; }
 
 /* Счётчик участников: «не загрузилось» и «участников нет» больше не выглядят
    одинаково — раньше оба состояния были просто пустым местом в колонке. */

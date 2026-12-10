@@ -64,9 +64,13 @@
 //             так проверяется, что правка в одном разделе видна в другом (/tenders/construction ↔ /vors).
 //   gpr     — вкладка «ГПР» карточки объекта: /general/objects/obj-gpr?tab=gpr и gpr=sample | empty | missing | history | big (src=docx | deleted —
 //             документ с листами; список режимов и данные — gpr-stand.js).
+//   gsr     — вкладка «ГСР» карточки объекта: /general/objects/obj-gsr?tab=gsr и gsr=sample | empty | missing | denied (asRole=<роль> или
+//             canEdit=0 — не администратор, только просмотр; режимы и данные — object-gsr-stand.js).
 import './seed.js'
 // Данные вкладки «ГПР» карточки объекта — только при ?gpr=<режим> (gpr-stand.js; адрес — /general/objects/obj-gpr?tab=gpr).
 import './gpr-stand.js'
+// Данные вкладки «ГСР» карточки объекта — только при ?gsr=<режим> (object-gsr-stand.js; адрес — /general/objects/obj-gsr?tab=gsr).
+import './object-gsr-stand.js'
 import { lazy, Suspense, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Routes, Route, useLocation, useNavigate, useNavigationType } from 'react-router-dom'

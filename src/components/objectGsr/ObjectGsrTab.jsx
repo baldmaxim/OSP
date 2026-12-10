@@ -1,0 +1,446 @@
+// ГСР объекта — вкладка «ГСР» карточки объекта (/general/objects/:id?tab=gsr, миграция 20270315; план
+// .local/plan-object-gsr-2026-12-09.md, вид — по макету этапа 1). Диаграмма «заказчик / подрядчик» по позициям: у позиции
+// линия заказчика и тонкие линии подрядчиков на одной шкале, позже срока — красным с «+N», столбец «Откл.», сдвиг от
+// исходного графика — значком и светлым участком полосы. Сворачивание — уровнями «1 2 3 Все» (запоминается по объекту) и
+// стрелкой у заголовка; «Позже срока: N» — она же фильтр. Нажатие на строку — окно позиции (ObjectGsrItemDialog).
+// Читает право «Объекты» (и охват объекта), правит только администратор — проверяет база. Расчёты — utils/objectGsr.js,
+// запросы — services/objectGsr.js (2 запроса при открытии). Загрузка из Excel — своим чанком по нажатию.
+// data-gsr-state у корня (loading | missing | denied | error | empty | ready) — по нему стенд ждёт вкладку.
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useRole } from '../../contexts/RoleContext'
+import useBodyClass from '../../hooks/useBodyClass'
+import {
+  MONTH_PX, buildGsrTree, fmtDay, groupPlan, gsrRange, gsrScale, gsrSummary, headerLevels, isGroupOpen, nodePath, plural, todayDay,
+  ungroupPlan, visibleGsrRows,
+} from '../../utils/objectGsr'
+import { applyGsrPlacement, deleteGsrItem, groupGsrItems, loadGsr } from '../../services/objectGsr'
+import {
+  IconArrowUpRight, IconCalendar, IconClose, IconFitWidth, IconHistory, IconPlus, IconSelect, IconUpload,
+} from '../icons/ActionIcons'
+import ObjectGsrChart, { GsrTip } from './ObjectGsrChart'
+import ObjectGsrItemDialog from './ObjectGsrItemDialog'
+import { GsrConfirmDialog, GsrLogDialog, GsrModal, GsrNameDialog, GsrNewItemDialog } from './ObjectGsrDialogs'
+import './ObjectGsr.css'
+import '../../styles/fonts.css'
+import '../../styles/workUi.css'
+
+const ObjectGsrImportDialog = lazy(() => import('./ObjectGsrImportDialog'))
+
+const PHONE_W = 640
+const COMPACT_W = 900
+
+// Уровень сворачивания — в браузере, по объекту: 1–3 или 'all'. Первый экран — уровень 1 (только разделы).
+const levelKey = (objectId) => `osp:gsr-level:${objectId}`
+function readLevel(objectId) {
+  try {
+    const v = window.localStorage.getItem(levelKey(objectId))
+    if (v === 'all') return null
+    const n = Number(v)
+    return n >= 1 && n <= 3 ? n : 1
+  } catch {
+    return 1
+  }
+}
+function saveLevel(objectId, level) {
+  try { window.localStorage.setItem(levelKey(objectId), level === null ? 'all' : String(level)) } catch { /* приватный режим */ }
+}
+
+const EMPTY = { loading: true, loaded: false, available: false, reason: null, items: [], contractors: [], error: '' }
+
+function Legend() {
+  return (
+    <div className="gsr-legend">
+      <span><i className="gsr-lg is-cust" />Заказчик</span>
+      <span><i className="gsr-lg is-ctr" />Подрядчик</span>
+      <span><i className="gsr-lg is-late" />Подрядчик позже срока заказчика</span>
+      <span><i className="gsr-lg is-base" />Сдвиг сроков заказчика от исходного графика</span>
+      <span><i className="gsr-lg is-ms" />Веха</span>
+      <span><i className="gsr-lg is-today" />Сегодня</span>
+    </div>
+  )
+}
+
+const DialogFallback = ({ onClose }) => (
+  <GsrModal title="Загрузка ГСР из Excel" size="narrow" onClose={onClose}><p className="gsr-hint">Открываем окно…</p></GsrModal>
+)
+
+export default function ObjectGsrTab({ objectId }) {
+  useBodyClass('ui-work-portal')
+  const { isAdmin, isSuperAdmin } = useRole()
+  const admin = !!(isAdmin || isSuperAdmin)
+
+  // ── Данные ──
+  const [data, setData] = useState(EMPTY)
+  const seq = useRef(0)
+  const load = useCallback(async () => {
+    const my = ++seq.current
+    try {
+      const res = await loadGsr(objectId)
+      if (my === seq.current) setData({ loading: false, loaded: true, error: '', ...res })
+    } catch (e) {
+      if (my === seq.current) setData((d) => ({ ...d, loading: false, error: e?.message || String(e) }))
+    }
+  }, [objectId])
+  useEffect(() => {
+    setData(EMPTY)
+    load()
+  }, [load])
+
+  const tree = useMemo(() => buildGsrTree(data.items, data.contractors), [data.items, data.contractors])
+  const summary = useMemo(() => gsrSummary(tree), [tree])
+  const levelsN = useMemo(() => headerLevels(tree), [tree])
+  const today = useMemo(() => todayDay(), [])
+
+  // ── Сворачивание и фильтр ──
+  const [level, setLevelState] = useState(() => readLevel(objectId))
+  const [openSet, setOpenSet] = useState(() => new Set())
+  const [closedSet, setClosedSet] = useState(() => new Set())
+  const [lateOnly, setLateOnly] = useState(false)
+  useEffect(() => {
+    setLevelState(readLevel(objectId))
+    setOpenSet(new Set())
+    setClosedSet(new Set())
+    setLateOnly(false)
+  }, [objectId])
+  useEffect(() => { if (lateOnly && summary.lateN === 0) setLateOnly(false) }, [lateOnly, summary.lateN])
+  const view = useMemo(() => ({ level, open: openSet, closed: closedSet, lateOnly }), [level, openSet, closedSet, lateOnly])
+  const rows = useMemo(() => visibleGsrRows(tree, view), [tree, view])
+  const isOpen = useCallback((n) => isGroupOpen(n, view), [view])
+  const treeRef = useRef(tree)
+  treeRef.current = tree
+  const viewRef = useRef(view)
+  viewRef.current = view
+
+  const setLevel = (l) => {
+    setLevelState(l)
+    setOpenSet(new Set())
+    setClosedSet(new Set())
+    saveLevel(objectId, l)
+  }
+  const onToggle = useCallback((id) => {
+    const n = treeRef.current.byId.get(id)
+    if (!n || !n.isGroup) return
+    const wasOpen = isGroupOpen(n, viewRef.current)
+    setOpenSet((s) => { const x = new Set(s); if (wasOpen) x.delete(id); else x.add(id); return x })
+    setClosedSet((s) => { const x = new Set(s); if (wasOpen) x.add(id); else x.delete(id); return x })
+  }, [])
+  // Раскрыть путь к позиции (после добавления подпозиции).
+  const reveal = useCallback((ids) => {
+    setOpenSet((s) => { const x = new Set(s); ids.forEach((i) => x.add(i)); return x })
+    setClosedSet((s) => { const x = new Set(s); ids.forEach((i) => x.delete(i)); return x })
+  }, [])
+
+  // ── Ширина: вкладка (узкая / телефон) и область прокрутки (дорожка «Весь срок») ──
+  const gsrRef = useRef(null)
+  const scrollRef = useRef(null)
+  const [boxW, setBoxW] = useState(0)
+  const [scrollW, setScrollW] = useState(0)
+  const measure = useCallback(() => {
+    const g = gsrRef.current
+    const s = scrollRef.current
+    if (g) setBoxW((w) => (w === g.clientWidth ? w : g.clientWidth))
+    if (s) setScrollW((w) => (w === s.clientWidth ? w : s.clientWidth))
+  }, [])
+  // Каждый проход: после отрисовки строк появляется вертикальная прокрутка — ширина дорожки меньше (второй проход «Весь срок»).
+  useLayoutEffect(() => { measure() })
+  const hasChart = data.available && tree.list.length > 0
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const ro = new ResizeObserver(() => measure())
+    if (gsrRef.current) ro.observe(gsrRef.current)
+    if (scrollRef.current) ro.observe(scrollRef.current)
+    return () => ro.disconnect()
+  }, [measure, hasChart, data.available])
+
+  const phone = boxW > 0 && boxW <= PHONE_W
+  const compact = boxW > 0 && boxW <= COMPACT_W
+  const layout = useMemo(() => ({
+    lw: phone ? 216 : compact ? 300 : 552,
+    cols: compact ? '1fr 3.25rem' : '1fr 6.25rem 6.25rem 4rem',
+    compact,
+  }), [phone, compact])
+  const [scaleMode, setScaleMode] = useState(null) // null — по ширине: телефон — «Месяцы», иначе «Весь срок»
+  const mode = scaleMode || (phone ? 'months' : 'fit')
+  const range = useMemo(() => gsrRange(tree) || { lo: today - 15, hi: today + 75 }, [tree, today])
+  const trackWidth = Math.max(120, scrollW - layout.lw - 2)
+  const sc = useMemo(() => gsrScale(range, { mode, trackWidth }), [range, mode, trackWidth])
+
+  // «Месяцы» — прокрутить к «сегодня» (один раз на переключение).
+  const scrolledFor = useRef(null)
+  useEffect(() => {
+    if (!hasChart || mode !== 'months' || !scrollRef.current) return
+    const key = `${objectId}:${mode}`
+    if (scrolledFor.current === key) return
+    scrolledFor.current = key
+    if (today >= sc.start && today <= sc.end) scrollRef.current.scrollLeft = Math.max(0, sc.x(today) - 3 * MONTH_PX)
+  }, [hasChart, mode, objectId, sc, today])
+  const pickScale = (m) => {
+    if (m !== mode) scrolledFor.current = null
+    setScaleMode(m)
+  }
+
+  // ── Окна, выбор, уведомления ──
+  const [dialog, setDialog] = useState(null)
+  const closeDialog = useCallback(() => setDialog(null), [])
+  const onOpen = useCallback((id) => setDialog({ kind: 'item', id }), [])
+  const [selectMode, setSelectMode] = useState(false)
+  const [checked, setChecked] = useState(() => new Set())
+  const onCheck = useCallback((id) => setChecked((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x }), [])
+  const exitSelect = () => { setSelectMode(false); setChecked(new Set()) }
+  // Выбранные строки, которых больше нет (удалены, другой загрузкой), из выбора уходят.
+  useEffect(() => {
+    setChecked((s) => {
+      let changed = false
+      const x = new Set()
+      s.forEach((id) => { if (tree.byId.has(id)) x.add(id); else changed = true })
+      return changed ? x : s
+    })
+  }, [tree])
+
+  const [toast, setToast] = useState('')
+  const toastTimer = useRef(null)
+  const notify = useCallback((text) => {
+    setToast(text)
+    clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(''), 2600)
+  }, [])
+  useEffect(() => () => clearTimeout(toastTimer.current), [])
+  const [notice, setNotice] = useState('')
+  const tipRef = useRef(null)
+
+  const checkedGroups = useMemo(() => [...checked].filter((id) => tree.byId.get(id)?.isGroup), [checked, tree])
+  const startGroup = () => {
+    const plan = groupPlan(tree, [...checked])
+    if (plan.error) { setNotice(plan.error); return }
+    setNotice('')
+    setDialog({ kind: 'group', plan })
+  }
+
+  // ── Состояния без диаграммы ──
+  if (data.loading && !data.loaded) {
+    return <div className="gsr-tab ui-work" data-gsr-state="loading"><p className="gsr-state">Загрузка ГСР…</p></div>
+  }
+  if (data.loaded && !data.available) {
+    return (
+      <div className="gsr-tab ui-work" data-gsr-state={data.reason === 'denied' ? 'denied' : 'missing'}>
+        {data.reason === 'denied'
+          ? <div className="gsr-state"><p className="gsr-state-title">Нет доступа к ГСР</p><p>Нужен просмотр раздела «Объекты» для этого объекта.</p></div>
+          : <div className="gsr-state"><p>ГСР появится после обновления базы.</p></div>}
+      </div>
+    )
+  }
+  if (!data.loaded) {
+    return (
+      <div className="gsr-tab ui-work" data-gsr-state="error">
+        <div className="gsr-state is-error">
+          <p>ГСР не загрузился: {data.error}</p>
+          <button type="button" className="gsr-btn" onClick={() => { setData(EMPTY); load() }}>Повторить</button>
+        </div>
+      </div>
+    )
+  }
+
+  const empty = tree.list.length === 0
+  const levelOn = (l) => (l === null ? (level === null || level > levelsN) : level === l)
+  const dialogItem = dialog?.kind === 'item' ? dialog.id : null
+
+  const bar = (
+    <div className="gsr-bar">
+      <div className="gsr-term">
+        <span className="gsr-term-lbl">Срок по графику заказчика</span>
+        <span className="gsr-term-val gsr-num">{summary.start !== null ? `${fmtDay(summary.start)} — ${fmtDay(summary.end)}` : 'не задан'}</span>
+      </div>
+      {summary.lateN > 0 ? (
+        <button
+          type="button" className={`gsr-chip is-late${lateOnly ? ' is-on' : ''}`} aria-pressed={lateOnly}
+          title={lateOnly ? 'Показать все позиции' : 'Показать только позиции, где подрядчик позже срока'}
+          onClick={() => setLateOnly((v) => !v)}
+        >
+          <IconArrowUpRight size={16} />Позже срока: <span className="gsr-num">{summary.lateN}</span>
+        </button>
+      ) : (
+        <span className="gsr-chip is-muted">{summary.contractorsN ? 'Все подрядчики в сроке' : 'Подрядчики не назначены'}</span>
+      )}
+      {levelsN > 0 && (
+        <span className="gsr-seg" role="group" aria-label="Уровни заголовков">
+          {Array.from({ length: levelsN }, (_, i) => i + 1).map((l) => (
+            <button
+              key={l} type="button" className={levelOn(l) ? 'is-on' : ''} aria-pressed={levelOn(l)} disabled={lateOnly}
+              title={l === 1 ? 'Только разделы' : `Заголовки до ${l}-го уровня`} onClick={() => setLevel(l)}
+            >{l}</button>
+          ))}
+          <button type="button" className={levelOn(null) ? 'is-on' : ''} aria-pressed={levelOn(null)} disabled={lateOnly} title="Развернуть всё" onClick={() => setLevel(null)}>Все</button>
+        </span>
+      )}
+      <span className="gsr-seg" role="group" aria-label="Масштаб">
+        <button type="button" className={mode === 'fit' ? 'is-on' : ''} aria-pressed={mode === 'fit'} title="Весь срок на экране" aria-label="Весь срок" onClick={() => pickScale('fit')}>
+          <IconFitWidth size={16} /><span className="gsr-tx">Весь срок</span>
+        </button>
+        <button type="button" className={mode === 'months' ? 'is-on' : ''} aria-pressed={mode === 'months'} title="По месяцам" aria-label="Месяцы" onClick={() => pickScale('months')}>
+          <IconCalendar size={16} /><span className="gsr-tx">Месяцы</span>
+        </button>
+      </span>
+      <button type="button" className="gsr-ibtn" title="История ГСР" aria-label="История ГСР" onClick={() => setDialog({ kind: 'log' })}>
+        <IconHistory size={16} />
+      </button>
+      {admin && (
+        <>
+          <button
+            type="button" className="gsr-btn" aria-pressed={selectMode} aria-label="Выбрать" title="Выбрать позиции, чтобы сгруппировать или разгруппировать"
+            onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
+          >
+            <IconSelect size={16} /><span className="gsr-tx">Выбрать</span>
+          </button>
+          <button type="button" className="gsr-btn is-primary" title="Новая позиция верхнего уровня" aria-label="Позиция" onClick={() => setDialog({ kind: 'new', parentId: null })}>
+            <IconPlus size={16} /><span className="gsr-tx">Позиция</span>
+          </button>
+        </>
+      )}
+    </div>
+  )
+
+  return (
+    <div className="gsr-tab ui-work" data-gsr-state={empty ? 'empty' : 'ready'}>
+      <section className="gsr" ref={gsrRef} aria-label="ГСР объекта">
+        {empty ? (
+          <div className="gsr-state">
+            <p className="gsr-state-title">ГСР не заполнен</p>
+            {admin ? (
+              <>
+                <p>Загрузите график из Excel или добавьте позиции вручную.</p>
+                <div className="gsr-state-acts">
+                  <button type="button" className="gsr-btn is-primary keep-tx" onClick={() => setDialog({ kind: 'import' })}>
+                    <IconUpload size={16} /><span className="gsr-tx">Загрузить из Excel</span>
+                  </button>
+                  <button type="button" className="gsr-btn keep-tx" onClick={() => setDialog({ kind: 'new', parentId: null })}>
+                    <IconPlus size={16} /><span className="gsr-tx">Позиция</span>
+                  </button>
+                  <button type="button" className="gsr-ibtn" title="История ГСР" aria-label="История ГСР" onClick={() => setDialog({ kind: 'log' })}>
+                    <IconHistory size={16} />
+                  </button>
+                </div>
+              </>
+            ) : <p>График строительных работ по этому объекту ещё не загружен.</p>}
+          </div>
+        ) : (
+          <>
+            {bar}
+            {selectMode && (
+              <div className="gsr-sel-bar">
+                <span className="gsr-sel-n gsr-num">
+                  {checked.size ? `Выбрано: ${checked.size}` : 'Отметьте позиции галочками'}
+                </span>
+                <button type="button" className="gsr-btn" disabled={!checked.size} onClick={startGroup}>Сгруппировать</button>
+                <button type="button" className="gsr-btn" disabled={!checkedGroups.length} onClick={() => setDialog({ kind: 'ungroup', ids: checkedGroups })}>
+                  Разгруппировать{checkedGroups.length > 1 ? ` (${checkedGroups.length})` : ''}
+                </button>
+                <button type="button" className="gsr-btn" onClick={exitSelect}>Готово</button>
+              </div>
+            )}
+            <Legend />
+            {(notice || (data.error && data.loaded)) && (
+              <div className="gsr-notice is-error" role="alert">
+                <span>{notice || `ГСР не обновился: ${data.error}`}</span>
+                <button type="button" className="gsr-ibtn gsr-notice-x" aria-label="Скрыть" onClick={() => { setNotice(''); setData((d) => ({ ...d, error: '' })) }}>
+                  <IconClose size={14} />
+                </button>
+              </div>
+            )}
+            <ObjectGsrChart
+              tree={tree} rows={rows} sc={sc} layout={layout} view={view} isOpen={isOpen} today={today}
+              selectedId={dialogItem} selectMode={selectMode} checked={checked}
+              scrollRef={scrollRef} tipRef={tipRef} onToggle={onToggle} onOpen={onOpen} onCheck={onCheck}
+            />
+          </>
+        )}
+      </section>
+      <GsrTip ref={tipRef} />
+
+      {dialog?.kind === 'item' && (
+        <ObjectGsrItemDialog
+          key={dialog.id} objectId={objectId} tree={tree} nodeId={dialog.id} admin={admin}
+          onClose={closeDialog} reload={load} notify={notify}
+          onAddChild={(parentId) => setDialog({ kind: 'new', parentId })}
+        />
+      )}
+      {dialog?.kind === 'log' && (
+        <GsrLogDialog objectId={objectId} tree={tree} onClose={closeDialog} onOpenItem={(id) => setDialog({ kind: 'item', id })} />
+      )}
+      {dialog?.kind === 'new' && (
+        <GsrNewItemDialog
+          objectId={objectId} tree={tree} parentId={dialog.parentId} onClose={closeDialog}
+          onCreated={async (row) => {
+            const parent = row?.parent_id ? tree.byId.get(row.parent_id) : null
+            await load()
+            if (parent) reveal([parent.id, ...nodePath(parent).map((p) => p.id)])
+            setDialog(null)
+            notify(parent ? 'Подпозиция добавлена' : 'Позиция добавлена')
+          }}
+        />
+      )}
+      {dialog?.kind === 'group' && (
+        <GsrNameDialog
+          title="Новая группа" count={dialog.plan.ids.length} onClose={closeDialog}
+          onSubmit={async (name) => {
+            // Не атомарно: группа создаётся, потом позиции переносятся по одной — при ошибке ГСР перечитывается.
+            let group
+            try {
+              group = await groupGsrItems(objectId, dialog.plan, name)
+            } catch (e) {
+              await load()
+              throw e
+            }
+            await load()
+            const parent = dialog.plan.parentId ? tree.byId.get(dialog.plan.parentId) : null
+            reveal([group.id, ...(parent ? [parent.id, ...nodePath(parent).map((p) => p.id)] : [])])
+            exitSelect()
+            setDialog(null)
+            notify('Группа создана')
+          }}
+        />
+      )}
+      {dialog?.kind === 'ungroup' && (
+        <GsrConfirmDialog
+          title="Разгруппировать"
+          text={dialog.ids.length === 1
+            ? `«${tree.byId.get(dialog.ids[0])?.name || ''}»: подпозиции встанут на место группы, сама группа удалится.`
+            : `${dialog.ids.length} ${plural(dialog.ids.length, 'группа', 'группы', 'групп')}: подпозиции встанут на их место, сами группы удалятся.`}
+          confirmLabel="Разгруппировать" danger={false}
+          onClose={closeDialog}
+          onConfirm={async () => {
+            let fresh = tree
+            try {
+              for (const id of dialog.ids) {
+                if (!fresh.byId.get(id)?.isGroup) continue
+                await applyGsrPlacement(ungroupPlan(fresh, id))
+                await deleteGsrItem(id)
+                const res = await loadGsr(objectId)
+                fresh = buildGsrTree(res.items, res.contractors)
+              }
+            } catch (e) {
+              await load()
+              throw e
+            }
+            await load()
+            exitSelect()
+            setDialog(null)
+            notify(dialog.ids.length === 1 ? 'Группа разгруппирована' : 'Группы разгруппированы')
+          }}
+        />
+      )}
+      {dialog?.kind === 'import' && (
+        <Suspense fallback={<DialogFallback onClose={closeDialog} />}>
+          <ObjectGsrImportDialog
+            objectId={objectId} onClose={closeDialog}
+            onDone={async (n) => {
+              await load()
+              setDialog(null)
+              notify(`Загружено ${n} ${plural(n, 'позиция', 'позиции', 'позиций')}`)
+            }}
+          />
+        </Suspense>
+      )}
+      {toast && <div className="gsr-toast" role="status">{toast}</div>}
+    </div>
+  )
+}

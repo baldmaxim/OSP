@@ -149,3 +149,14 @@
   .rsp-drawer { width: 100vw; }
   .rsp-roles { grid-template-columns: 1fr; }
 }
+
+/* Строка «Дежурный по тендерам» (10.12.2026): один человек вместо списка — ФИО и пометка «по умолчанию». */
+.rsp-duty-name { font-weight: 500; }
+.rsp-duty-default {
+  margin-left: 0.5rem;
+  padding: 0 0.375rem;
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
