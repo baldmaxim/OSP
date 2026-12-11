@@ -395,13 +395,59 @@ export function isGeneratedEstimatVorBook(wb) {
   if (title?.f != null || title?.F != null || title?.t !== 's' || typeof title?.v !== 'string' || !/^ВОР EstiMat № -?[0-9]+$/.test(title.v)
       || !literal(vor, 1, 0, 'Состояние источника')
       || !['В архиве', 'Действует'].some(v => literal(vor, 1, 1, v))) return false
-  return [VOR_HEADER, WORK_HEADER, MATERIAL_HEADER].every((header, i) => {
-    const ws = wb.Sheets?.[SHEETS[i]]
-    if (!ws?.['!ref']) return false
-    const range = XLSX.utils.decode_range(ws['!ref'])
-    return range.s.r === 0 && range.s.c === 0 && range.e.c === header.length - 1
-      && header.every((value, c) => literal(ws, i === 0 ? 2 : 0, c, value))
-  })
+  try {
+    if (![VOR_HEADER, WORK_HEADER, MATERIAL_HEADER].every((header, i) => {
+      const ws = wb.Sheets?.[SHEETS[i]]
+      if (!ws?.['!ref']) return false
+      const range = XLSX.utils.decode_range(ws['!ref'])
+      return range.s.r === 0 && range.s.c === 0 && range.e.c === header.length - 1
+        && header.every((value, c) => literal(ws, i === 0 ? 2 : 0, c, value))
+    })) return false
+
+    // Шапки не делают книгу неизменённым выпуском: сотрудник мог добавить
+    // настоящую анкету после исходных строк. Только тело формы генератора
+    // (разделы, нумерованные работы и материалы с ID исходной позиции)
+    // не подлежит поиску полей анкеты. Лишняя строка возвращает штатный
+    // сценарий ручной ВОР.
+    const read = (r, c) => cell(vor, r, c)?.v
+    const blank = v => v == null || v === ''
+    const isUuid = v => typeof v === 'string' && v.length === 36 && UUID.test(v)
+    const range = XLSX.utils.decode_range(vor['!ref'])
+    let category = 0, type = 0, work = 0, parent = null, pending = null
+    const items = new Set(), materials = new Set()
+    for (let r = 3; r <= range.e.r; r++) {
+      const num = read(r, 0), code = read(r, 1), name = read(r, 2)
+      if (typeof name !== 'string' || !name.trim()) return false
+      if (blank(code)) {
+        if (Array.from({ length: VOR_HEADER.length - 3 }, (_, i) => read(r, i + 3)).some(v => !blank(v))) return false
+        if (name.startsWith('Категория: ') && !pending && num === String(category + 1)) {
+          category += 1
+          type = 0
+          pending = 'type'
+        } else if (name.startsWith('Вид: ') && category && pending !== 'work' && num === `${category}.${type + 1}`) {
+          type += 1
+          pending = 'work'
+        } else return false
+        parent = null
+      } else if (code === 'Р') {
+        const item = read(r, 13)
+        if (!category || !type || pending === 'type' || num !== work + 1 || !isUuid(item)
+            || items.has(item.toLowerCase()) || !blank(read(r, 14)) || !blank(read(r, 15))) return false
+        work += 1
+        parent = item.toLowerCase()
+        items.add(parent)
+        pending = null
+      } else if (code === 'мат.') {
+        const item = read(r, 13), material = read(r, 14), catalog = read(r, 15)
+        if (!parent || pending || !blank(num) || !isUuid(item) || item.toLowerCase() !== parent
+            || !isUuid(material) || materials.has(material.toLowerCase()) || (!blank(catalog) && !isUuid(catalog))) return false
+        materials.add(material.toLowerCase())
+      } else return false
+    }
+    return !pending
+  } catch {
+    return false
+  }
 }
 
 const widths = [

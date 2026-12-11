@@ -265,6 +265,25 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     assert.deepEqual(readBidFileBytes(filled.bytes),parsed)
   })
 
+  it('настоящая анкета, добавленная сотрудником после исходной ВОР, остаётся ручной формой', () => {
+    const snapshot=createEstimatReleaseSnapshot(sample('regular'))
+    const wb=read(buildEstimatVorBook(snapshot))
+    XLSX.utils.sheet_add_aoa(wb.Sheets['ВОР'],[
+      ['Квалификационная и контактная информация'],
+      ['ИНН', ''],
+    ],{origin:-1})
+    assert.equal(isGeneratedEstimatVorBook(wb),false)
+    const bytes=write(wb), parsed=readBidFileBytes(bytes)
+    const rates=new Map([...parsed.works,...parsed.materials].map(p=>[p.key,{price:12}]))
+    const filled=fillBidVorBytes(bytes,{rates,fields:[{id:'inn',label:'ИНН'}],answers:{inn:'7701234567'}})
+    assert.ok(filled.bytes)
+    assert.equal(filled.stats.answers,1)
+    assert.equal(filled.stats.prices,5)
+    const after=read(filled.bytes).Sheets['ВОР']
+    const range=XLSX.utils.decode_range(after['!ref'])
+    assert.equal(value(after,range.e.r,1),'7701234567')
+  })
+
   it('пустая единица — штатный ключ и объём, работает кабинет, заполнение и снабжение', () => {
     const d=sample('regular')
     d.rows[0].unit=''
