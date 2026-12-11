@@ -179,7 +179,7 @@
 .ak-unavailable-text { margin: 0 auto 0.75rem; max-width: 36rem; font-size: 0.875rem; color: var(--text-secondary); }
 
 /* Окно выпуска и правки — шире окна пользователя: подсказки прав в одну-две строки. */
-.adm-drawer.ak-drawer { width: 520px; }
+.adm-drawer.ak-drawer { width: 520px; box-sizing: border-box; }
 .ak-req { color: var(--danger-color); font-weight: 700; }
 .ak-scopes { margin: 0; padding: 0; border: none; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
 .ak-scopes legend {
@@ -202,7 +202,7 @@
   cursor: pointer;
 }
 .ak-scope.is-on { border-color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 6%, var(--bg-primary)); }
-.ak-scopes:disabled .ak-scope { cursor: not-allowed; opacity: 0.7; }
+.ak-scopes:disabled .ak-scope, .ak-scope.is-disabled { cursor: not-allowed; opacity: 0.7; }
 .ak-scope input { margin: 0.1875rem 0 0; flex: none; width: 16px; height: 16px; accent-color: var(--primary-color); }
 .ak-scope-text { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; }
 .ak-scope-title { font-size: 0.875rem; font-weight: 600; color: var(--text-primary); }

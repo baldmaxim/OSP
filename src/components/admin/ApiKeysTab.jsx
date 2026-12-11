@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiKeys } from '../../api'
 import {
-  KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, curlExample, formatDate, formatDateTime, keyFormError,
-  keyPatch, resourceLabel, usageText,
+  ESTIMAT_SCOPE, KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, curlExample, formatDate, formatDateTime, hasEstimatScope, keyFormError,
+  keyPatch, resourceLabel, scopeChoiceAllowed, usageText,
 } from '../../utils/apiKeys'
 import './ApiKeysTab.css'
 
-// «Администрирование» → «Доступ к API»: ключи для смежных систем (реестр расценок /api/rates/*). Выпуск, права,
+// «Администрирование» → «Доступ к API»: ключи для реестра расценок и отдельный ключ EstiMat. Выпуск, права,
 // срок, отзыв, журнал вызовов. Сам ключ виден один раз — в окне после выпуска; в списке — только первые знаки.
 // Ключи из настроек сервера (RATES_API_KEYS) тоже здесь: их можно переименовать и отозвать, права — строкой на сервере.
 
@@ -61,11 +61,16 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
-  const toggleScope = (code) => set({ scopes: form.scopes.includes(code) ? form.scopes.filter((c) => c !== code) : [...form.scopes, code] })
+  const toggleScope = (code) => setForm((f) => {
+    if (!scopeChoiceAllowed(f.scopes, code, keyRow)) return f
+    return { ...f, scopes: f.scopes.includes(code) ? f.scopes.filter((c) => c !== code) : [...f.scopes, code] }
+  })
+  const estimat = hasEstimatScope(form.scopes)
+  const canIssueEstimat = resources.some((r) => r.code === ESTIMAT_SCOPE)
 
   const submit = async (e) => {
     e.preventDefault()
-    const problem = keyFormError(form, today, { scopesRequired: editableAccess })
+    const problem = keyFormError(form, today, { scopesRequired: editableAccess, originalScopes: keyRow?.scopes })
     if (problem) { setError(problem); return }
     setError('')
     setSaving(true)
@@ -106,8 +111,9 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
           <fieldset className="ak-scopes" disabled={!editableAccess}>
             <legend>Права <b className="ak-req">*</b></legend>
             {resources.map((r) => (
-              <label key={r.code} className={`ak-scope ${form.scopes.includes(r.code) ? 'is-on' : ''}`}>
-                <input type="checkbox" checked={form.scopes.includes(r.code)} onChange={() => toggleScope(r.code)} />
+              <label key={r.code} className={`ak-scope ${form.scopes.includes(r.code) ? 'is-on' : ''} ${scopeChoiceAllowed(form.scopes, r.code, keyRow) ? '' : 'is-disabled'}`}>
+                <input type="checkbox" checked={form.scopes.includes(r.code)} disabled={!scopeChoiceAllowed(form.scopes, r.code, keyRow)}
+                  onChange={() => toggleScope(r.code)} />
                 <span className="ak-scope-text">
                   <span className="ak-scope-title">{r.label}</span>
                   <span className="ak-scope-hint">{r.hint} · <code>{r.path}</code></span>
@@ -115,9 +121,15 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
               </label>
             ))}
             <p className="adm-drawer-note">
-              Только чтение: записать или изменить что-либо через API нельзя. Не отмеченный раздел ключ получить не
-              сможет (ответ 403).
+              {estimat
+                ? 'Отдельный ключ только для интеграции живых ВОР. Расценки ему недоступны. Входящий API и пилотный объект включаются владельцем отдельно.'
+                : 'Расценки — только чтение. Не отмеченный ресурс ключ получить не сможет (ответ 403).'}
             </p>
+            {canIssueEstimat && <p className="adm-drawer-note">
+              {editing
+                ? 'Тип уже выданного ключа нельзя менять. Для другого типа отзовите ключ и выпустите новый.'
+                : 'Выберите либо права расценок, либо EstiMat. Для интеграции нужен отдельный ключ.'}
+            </p>}
           </fieldset>
 
           <label className="adm-drawer-field">
@@ -166,6 +178,7 @@ function SecretDialog({ issued, onClose }) {
     }
   }
   const resource = issued.key.scopes[0] || 'health'
+  const estimat = hasEstimatScope(issued.key.scopes)
   return (
     <div className="ak-modal-overlay">
       <div className="ak-modal" role="dialog" aria-modal="true" aria-label="Ключ выпущен">
@@ -184,8 +197,11 @@ function SecretDialog({ issued, onClose }) {
           </button>
         </div>
         <p className="adm-drawer-note">
-          Передайте ключ получателю лично или защищённым каналом — не в общем чате и не открытым письмом. Он передаёт его
-          в заголовке <code>X-API-Key</code>; проверка — <code>{origin}/api/rates/health</code>.
+          Передайте ключ получателю лично или защищённым каналом — не в общем чате и не открытым письмом.
+          {estimat ? <> Это ключ EstiMat в ОСП, передаётся в заголовке <code>Authorization: Bearer</code>. Пример обращения:
+            {' '}<code>{origin}/api/integration/v1/tenders</code> с заполнителями ключа, UUID пользователя и проекта.
+            {' '}Включение входящего API и пилотного объекта — отдельные действия владельца. API расценок этому ключу недоступен.</>
+            : <> Он передаёт его в заголовке <code>X-API-Key</code>; проверка — <code>{origin}/api/rates/health</code>.</>}
         </p>
         <div className="ak-modal-actions">
           <button type="button" className="btn-primary" onClick={onClose}>Я сохранил ключ</button>
@@ -407,12 +423,18 @@ export default function ApiKeysTab({ notify = () => {} }) {
           <div className="ak-help-body">
             <p className="ak-help-title">Как пользоваться ключом</p>
             <p>
-              Ключ передаётся в заголовке <code>X-API-Key</code> (если программа не умеет заголовки — параметром
-              {' '}<code>?key=</code>). Адреса: {resources.map((r, i) => (
+              Ключ расценок передаётся в заголовке <code>X-API-Key</code> (если программа не умеет заголовки — параметром
+              {' '}<code>?key=</code>). Адреса: {resources.filter((r) => r.code !== ESTIMAT_SCOPE).map((r, i) => (
                 <span key={r.code}>{i ? ', ' : ''}<code>{origin}{r.path}</code></span>
               ))}; проверка ключа — <code>{origin}/api/rates/health</code>. Не чаще 60 запросов в минуту на ключ, до 1000
               строк на страницу. Ключ показывается один раз при выпуске — восстановить его нельзя, только выпустить новый.
             </p>
+            {resources.some((r) => r.code === ESTIMAT_SCOPE) && <p>
+              Для EstiMat нужен отдельный ключ с правом «Интеграция EstiMat (живые ВОР)».
+              Передаётся сервером в <code>Authorization: Bearer</code>, адрес по контракту:
+              {' '}<code>{origin}/api/integration/v1/tenders</code>. Входящий API и пилот включаются отдельно;
+              {' '}этот ключ не работает в API расценок и не задаётся через RATES_API_KEYS.
+            </p>}
           </div>
           <button type="button" className="adm-drawer-close ak-help-close" onClick={hideHelp} aria-label="Скрыть подсказку">×</button>
         </div>

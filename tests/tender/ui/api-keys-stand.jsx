@@ -12,6 +12,7 @@ const RESOURCES = [
   { code: 'kp', label: 'Расценки от подрядчиков (КП)', path: '/api/rates/kp', hint: 'Цены подрядчиков из КП по тендерам ОСП: материалы и работы' },
   { code: 'supply', label: 'Расценки от снабжения СУ-10', path: '/api/rates/supply', hint: 'Цены снабжения по материалам ВОР тендеров' },
   { code: 'larix', label: 'Договорные расценки (Larix)', path: '/api/rates/larix', hint: 'Цены материалов и работ из ВОР договоров Larix.CPM' },
+  { code: 'estimat', label: 'Интеграция EstiMat (живые ВОР)', path: '/api/integration/v1/tenders', hint: 'Отдельный ключ только для интеграции; входящий API и пилот включаются отдельно' },
 ]
 const TODAY = '2026-10-29'
 const at = (min) => new Date(Date.UTC(2026, 9, 29, 7, 0) - min * 60_000).toISOString()
@@ -61,10 +62,12 @@ async function handle(url, init) {
     return json(200, { calls: rows.slice(0, limit), hasMore: rows.length > limit })
   }
   if (method === 'POST' && path === '') {
+    if (body.scopes?.includes('estimat') && body.scopes.length !== 1) return json(400, { error: 'Ключ EstiMat должен быть отдельным' })
     if (body.expiresOn && body.expiresOn < TODAY) return json(400, { error: 'Срок действия — сегодня или позже', code: 'OSP_API_KEY_DATE' })
     issued += 1
-    const secret = `osp_StandSecret${issued}xxxxxxxxxxxxxxxxxxxxxxxxxxxx`
-    const key = base({ id: `k-new-${issued}`, name: body.name, prefix: secret.slice(0, 12), scopes: RESOURCES.map((r) => r.code).filter((c) => body.scopes.includes(c)),
+    const estimat = body.scopes.includes('estimat')
+    const secret = estimat ? `osp_est_${`StandSecret${issued}`.padEnd(43, 'x')}` : `osp_StandSecret${issued}xxxxxxxxxxxxxxxxxxxxxxxxxxxx`
+    const key = base({ id: `k-new-${issued}`, name: body.name, prefix: secret.slice(0, estimat ? 16 : 12), scopes: RESOURCES.map((r) => r.code).filter((c) => body.scopes.includes(c)),
       expiresOn: body.expiresOn || null, note: body.note || '', createdAt: new Date().toISOString() })
     state.keys.unshift(key)
     return json(200, { key, secret })
@@ -82,6 +85,9 @@ async function handle(url, init) {
   }
   if ((body.scopes || body.expiresOn !== undefined) && key.source === 'env') {
     return json(409, { error: 'Права ключа из настроек сервера задаёт строка RATES_API_KEYS', code: 'OSP_API_KEY_ENV' })
+  }
+  if (body.scopes && (body.scopes.includes('estimat') !== key.scopes.includes('estimat'))) {
+    return json(409, { error: 'Тип ключа API нельзя менять', code: 'OSP_API_KEY_SCOPE_FAMILY' })
   }
   Object.assign(key, body, { note: body.note === null ? '' : body.note ?? key.note, updatedAt: new Date().toISOString(), updatedByName: 'Админов А. А.' })
   return json(200, { key })

@@ -18,17 +18,36 @@
 // код ошибки базы: в тексте бывают значения (отпечаток ключа в сообщении о нарушении уникальности).
 import { createHash, randomBytes } from 'node:crypto'
 
+export const ESTIMAT_SCOPE = 'estimat'
+export const RATE_RESOURCE_CODES = Object.freeze(['kp', 'supply', 'larix'])
 export const API_RESOURCES = [
   { code: 'kp', label: 'Расценки от подрядчиков (КП)', path: '/api/rates/kp', hint: 'Цены подрядчиков из КП по тендерам ОСП: материалы и работы' },
   { code: 'supply', label: 'Расценки от снабжения СУ-10', path: '/api/rates/supply', hint: 'Цены снабжения по материалам ВОР тендеров' },
   { code: 'larix', label: 'Договорные расценки (Larix)', path: '/api/rates/larix', hint: 'Цены материалов и работ из ВОР договоров Larix.CPM' },
+  { code: ESTIMAT_SCOPE, label: 'Интеграция EstiMat (живые ВОР)', path: '/api/integration/v1/tenders', hint: 'Отдельный ключ только для интеграции; входящий API и пилот включаются отдельно' },
 ]
-export const RESOURCE_CODES = API_RESOURCES.map((r) => r.code)
+export const RESOURCE_CODES = Object.freeze(API_RESOURCES.map((r) => r.code))
+
+// Семейство ключа определяется сохранёнными правами, не префиксом. Никаких смешанных scopes.
+export function scopeFamily(scopes) {
+  if (!Array.isArray(scopes) || !scopes.length) return null
+  if (scopes.length === 1 && scopes[0] === ESTIMAT_SCOPE) return ESTIMAT_SCOPE
+  return [...scopes].every((s) => RATE_RESOURCE_CODES.includes(s)) ? 'rates' : null
+}
+const validScopes = (scopes) => {
+  if (!scopeFamily(scopes)) throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Ключ EstiMat должен быть отдельным от ключей расценок')
+  return RESOURCE_CODES.filter((s) => scopes.includes(s))
+}
 
 export const KEY_PREFIX = 'osp_'
+export const ESTIMAT_KEY_PREFIX = 'osp_est_'
+// Точная форма нового ключа. Старый ключ расценок может случайно начинаться так же,
+// но у него другая длина. Назначение сохранённого ключа решает запись БД.
+export const isDedicatedEstimatKey = (key) => typeof key === 'string' && key.length === ESTIMAT_KEY_PREFIX.length + 43 && /^osp_est_[A-Za-z0-9_-]{43}$/.test(key)
 // Сколько первых знаков ключа видно в списке: у выпущенного — «osp_» и 8 знаков (48 бит из 256), у ключа из
 // настроек сервера — 4 знака (строку на сервере мог задать человек, и ключ бывает короче).
 const SHOWN_PORTAL = KEY_PREFIX.length + 8
+const SHOWN_ESTIMAT = ESTIMAT_KEY_PREFIX.length + 8
 const SHOWN_ENV = 4
 export const CALLS_KEEP_DAYS = 90
 // Отказы сохраняются кодом, текст — у интерфейса и в ответе API.
@@ -36,6 +55,7 @@ export const REFUSALS = {
   revoked: 'Ключ отозван администратором портала — запросите новый',
   expired: 'Срок действия ключа истёк — запросите новый',
   removed: 'Ключ отключён на сервере — запросите новый',
+  forbidden_resource: 'Этому ключу ресурс не открыт',
 }
 // Нет таблиц (миграция не применена): проверяем снова не раньше чем через 5 минут, без перезапуска.
 const MISSING_CODES = new Set(['42P01', '3F000'])
@@ -47,6 +67,7 @@ const MAX_PENDING = 20
 
 export const hashKey = (key) => createHash('sha256').update(String(key), 'utf8').digest('hex')
 export const newKey = () => KEY_PREFIX + randomBytes(32).toString('base64url')
+const newEstimatKey = () => ESTIMAT_KEY_PREFIX + randomBytes(32).toString('base64url')
 
 export class ApiKeyError extends Error {
   constructor(status, code, message) {
@@ -127,6 +148,10 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   const dbOnly = source === 'db'
   const env = new Map() // отпечаток → { index, resources, prefix }
   envEntries.forEach((k, i) => {
+    if (isDedicatedEstimatKey(k.key) || scopeFamily(k.resources) !== 'rates') {
+      log?.error?.({ entry: i + 1 }, 'RATES_API_KEYS: запись пропущена — ключ или права не для расценок')
+      return
+    }
     const hash = hashKey(k.key)
     if (!env.has(hash)) env.set(hash, { index: i + 1, resources: k.resources, prefix: String(k.key).slice(0, SHOWN_ENV) })
   })
@@ -155,7 +180,7 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   async function resolve(provided) {
     const hash = hashKey(provided)
     const fromEnv = envKey(hash)
-    const fallback = fromEnv ? { ok: true, key: fromEnv } : null
+    const fallback = fromEnv && !isDedicatedEstimatKey(provided) ? { ok: true, key: fromEnv } : null
     if (dbOnly && !db) throw NO_DB()
     if (!dbOnly && (!db || tableMissing())) return fallback
     const missAt = misses.get(hash)
@@ -192,7 +217,28 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
       return { ok: true, key: { ...key, resources: fromEnv.resources } }
     }
     if (row.expired) return { ok: false, key, reason: 'expired' }
+    if (row.source !== 'portal' || !scopeFamily(row.scopes)) return { ok: false, key, reason: 'forbidden_resource' }
     return { ok: true, key: { ...key, resources: RESOURCE_CODES.filter((r) => row.scopes.includes(r)) } }
+  }
+
+  // Будущий входящий API EstiMat (Э6): только сохранённый ключ портала ровно с estimat.
+  // Даже при OSP_API_KEYS_SOURCE=env не доверяем строке окружения, нет допуска без базы.
+  // id — обязательный для журнала/идемпотентности; префикс ключа не является правом.
+  async function resolveEstimat(provided) {
+    if (!db) throw NO_DB()
+    let row
+    try {
+      row = await db.read(null, async (tx) => (await tx.query(LOOKUP_SQL, [hashKey(provided)])).rows[0] || null)
+    } catch (err) {
+      if (MISSING_CODES.has(String(err?.code || ''))) throw NO_TABLE()
+      throw err
+    }
+    if (!row || typeof row.id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row.id)) return null
+    const key = { id: row.id, limitKey: row.id, name: row.name, source: row.source }
+    if (row.revoked) return { ok: false, key, reason: 'revoked' }
+    if (row.expired) return { ok: false, key, reason: 'expired' }
+    if (row.source !== 'portal' || scopeFamily(row.scopes) !== ESTIMAT_SCOPE) return { ok: false, key, reason: 'forbidden_resource' }
+    return { ok: true, key: { ...key, resources: [ESTIMAT_SCOPE] } }
   }
 
   // Запись журнала — после ответа, без ожидания. Ключа нет в базе (только в настройках сервера) — не пишется.
@@ -264,20 +310,32 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
 
   // Новый ключ: сам ключ — только в ответе этого вызова.
   async function issue({ actor, name, scopes, expiresOn = null, note = null }) {
-    const secret = newKey()
-    const key = await admin('write', async (tx) => {
-      const { rows } = await tx.query(`insert into osp_private.api_keys (name, key_prefix, key_hash, scopes, source, note, expires_on,
-          created_by, created_by_name) values ($1, $2, $3, $4::text[], 'portal', $5, $6::date, $7, $8) returning id`,
-      [name, secret.slice(0, SHOWN_PORTAL), hashKey(secret), scopes, note || null, expiresOn || null, actor.id, actor.name])
-      return readKey(tx, rows[0].id)
-    })
+    const chosen = validScopes(scopes)
+    const estimat = scopeFamily(chosen) === ESTIMAT_SCOPE
+    const secret = estimat ? newEstimatKey() : newKey()
+    let key
+    try {
+      key = await admin('write', async (tx) => {
+        const { rows } = await tx.query(`insert into osp_private.api_keys (name, key_prefix, key_hash, scopes, source, note, expires_on,
+            created_by, created_by_name) values ($1, $2, $3, $4::text[], 'portal', $5, $6::date, $7, $8) returning id`,
+        [name, secret.slice(0, estimat ? SHOWN_ESTIMAT : SHOWN_PORTAL), hashKey(secret), chosen, note || null, expiresOn || null, actor.id, actor.name])
+        return readKey(tx, rows[0].id)
+      })
+    } catch (err) {
+      // До отдельной миграции прежний CHECK ключи EstiMat не пропускает.
+      if (estimat && err?.code === '23514' && err?.constraint === 'api_keys_scopes_check') {
+        throw new ApiKeyError(503, 'OSP_API_KEY_SCOPE_MISSING', 'Ключи EstiMat ещё не настроены: не применена миграция 20270320_estimat_api_key_scope')
+      }
+      throw err
+    }
     return { key, secret }
   }
 
   // Правка: название и примечание — у любого ключа; права и срок — только у выпущенного в портале и действующего.
   async function update(id, patch, actor) {
+    const chosen = patch.scopes === undefined ? undefined : validScopes(patch.scopes)
     return admin('write', async (tx) => {
-      const { rows } = await tx.query('select source, revoked_at from osp_private.api_keys where id = $1 and deleted_at is null for update', [id])
+      const { rows } = await tx.query('select source, scopes, revoked_at from osp_private.api_keys where id = $1 and deleted_at is null for update', [id])
       if (!rows[0]) throw NOT_FOUND()
       const touchesAccess = patch.scopes !== undefined || patch.expiresOn !== undefined
       if (touchesAccess && rows[0].source === 'env') {
@@ -286,12 +344,15 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
       if (touchesAccess && rows[0].revoked_at) {
         throw new ApiKeyError(409, 'OSP_API_KEY_REVOKED', 'Ключ отозван: права и срок не меняются — выпустите новый')
       }
+      if (chosen !== undefined && scopeFamily(rows[0].scopes) !== scopeFamily(chosen)) {
+        throw new ApiKeyError(409, 'OSP_API_KEY_SCOPE_FAMILY', 'Тип ключа API нельзя менять: отзовите прежний и выпустите новый')
+      }
       const sets = []
       const args = [id]
       const set = (column, value, cast = '') => { args.push(value); sets.push(`${column} = $${args.length}${cast}`) }
       if (patch.name !== undefined) set('name', patch.name)
       if (patch.note !== undefined) set('note', patch.note || null)
-      if (patch.scopes !== undefined) set('scopes', patch.scopes, '::text[]')
+      if (chosen !== undefined) set('scopes', chosen, '::text[]')
       if (patch.expiresOn !== undefined) set('expires_on', patch.expiresOn || null, '::date')
       if (sets.length) {
         set('updated_by', actor.id)
@@ -337,7 +398,7 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   }
 
   return {
-    resolve, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
+    resolve, resolveEstimat, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
     // Дождаться записей журнала (тесты, остановка службы).
     idle: () => Promise.allSettled([...pending]),
   }

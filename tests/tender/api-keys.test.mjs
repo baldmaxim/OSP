@@ -9,7 +9,7 @@ import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
-import { accessEditable, callReasonText, formatDate, keyFormError, keyPatch, usageText } from '../../src/utils/apiKeys.js'
+import { accessEditable, callReasonText, curlExample, formatDate, keyFormError, keyPatch, scopeChoiceAllowed, usageText } from '../../src/utils/apiKeys.js'
 import { createApiKeysClient } from '../../src/api/apiKeysClient.js'
 
 describe('Доступ к API: помощники и адаптер', () => {
@@ -34,6 +34,29 @@ describe('Доступ к API: помощники и адаптер', () => {
     assert.equal(accessEditable({ ...key, source: 'env' }), false)
     assert.equal(accessEditable({ ...key, status: 'revoked' }), false)
     assert.equal(accessEditable({ ...key, status: 'expired' }), true, 'истёкший можно продлить')
+  })
+
+  it('отдельное право EstiMat: исключающий выбор, неизменяемый тип и пример только с заполнителями', () => {
+    const form = { name: 'Интеграция', scopes: ['estimat'], expiresOn: '', note: '' }
+    assert.equal(keyFormError(form, '2026-12-11'), '')
+    assert.match(keyFormError({ ...form, scopes: ['kp','estimat'] }, '2026-12-11'), /отдельным/)
+    assert.equal(scopeChoiceAllowed([], 'estimat'), true)
+    assert.equal(scopeChoiceAllowed(['kp'], 'estimat'), false)
+    assert.equal(scopeChoiceAllowed(['estimat'], 'kp'), false)
+    assert.equal(scopeChoiceAllowed(['estimat'], 'estimat'), true, 'при выпуске можно снять выбор')
+    const est = { ...form, source: 'portal', status: 'active' }
+    const rate = { ...est, scopes: ['kp'] }
+    assert.equal(scopeChoiceAllowed(['estimat'], 'estimat', est), false, 'при правке право фиксировано')
+    assert.equal(scopeChoiceAllowed(['kp'], 'estimat', rate), false)
+    assert.match(keyFormError(form, '2026-12-11', { originalScopes: ['kp'] }), /Тип ключа/)
+    assert.throws(() => keyPatch(rate, form, { accessEditable: true }), /Тип ключа/)
+    assert.deepEqual(keyPatch(est, { ...form, expiresOn: '2027-01-01' }, { accessEditable: true }), { expiresOn: '2027-01-01' })
+    const example = curlExample('https://portal.example.invalid', 'estimat', 'синтетический-секрет')
+    assert.match(example, /Authorization: Bearer <ключ>/)
+    assert.match(example, /X-Actor-Kc-Sub: <UUID-пользователя>/)
+    assert.match(example, /\/api\/integration\/v1\/tenders\?estimatProjectId=<UUID-проекта>&active=true/)
+    assert.doesNotMatch(example, /синтетический-секрет|\/api\/rates/)
+    assert.equal(curlExample('https://portal.example.invalid', 'kp', 'synthetic'), 'curl -H "X-API-Key: synthetic" "https://portal.example.invalid/api/rates/kp?limit=10"')
   })
 
   it('подписи: дата, использование, причина отказа', () => {
@@ -180,6 +203,49 @@ describe('Доступ к API: вкладка', { skip: !launch && 'Нет Chrom
     }
   })
 
+  it('EstiMat: новый отдельный ключ без расценок, подсказка и закрытая смена типа', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.getByRole('button', { name: /Выпустить ключ/ }).click()
+      const drawer = page.getByRole('dialog', { name: 'Выпустить ключ доступа' })
+      await drawer.getByLabel(/Название/).fill('Пилот EstiMat')
+      const rate = drawer.getByLabel(/Расценки от подрядчиков/)
+      const est = drawer.getByLabel(/Интеграция EstiMat/)
+      await rate.check()
+      assert.equal(await est.isDisabled(), true)
+      await rate.uncheck()
+      await est.check()
+      for (const label of [/Расценки от подрядчиков/, /Расценки от снабжения/, /Договорные расценки/]) {
+        assert.equal(await drawer.getByLabel(label).isDisabled(), true)
+      }
+      await drawer.getByRole('button', { name: 'Выпустить ключ' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Ключ выпущен' })
+      await dialog.waitFor()
+      assert.match(await dialog.getByTestId('api-key-secret').innerText(), /^osp_est_/)
+      assert.match(await dialog.innerText(), /Authorization: Bearer[\s\S]*\/api\/integration\/v1\/tenders/)
+      assert.doesNotMatch(await dialog.innerText(), /\/api\/rates/)
+      const issue = (await requests(page)).find((r) => r.method === 'POST' && r.path === '/api/admin/api-keys')
+      assert.deepEqual(issue.body.scopes, ['estimat'])
+      await dialog.getByRole('button', { name: 'Я сохранил ключ' }).click()
+      await rowOf(page, 'Пилот EstiMat').getByRole('button', { name: /Изменить/ }).click()
+      const own = page.getByRole('dialog', { name: 'Изменить ключ' })
+      assert.equal(await own.getByLabel(/Интеграция EstiMat/).isChecked(), true)
+      assert.equal(await own.getByLabel(/Интеграция EstiMat/).isDisabled(), true)
+      assert.equal(await own.getByLabel(/Расценки от подрядчиков/).isDisabled(), true)
+      await own.getByLabel('Примечание').fill('Отдельная учётка интеграции')
+      await own.getByRole('button', { name: 'Сохранить' }).click()
+      await own.waitFor({ state: 'detached' })
+      assert.deepEqual((await requests(page)).find((r) => r.path === '/api/admin/api-keys/k-new-1').body,
+        { note: 'Отдельная учётка интеграции' })
+      await rowOf(page, 'Тендерный отдел').first().getByRole('button', { name: /Изменить: Тендерный отдел$/ }).click()
+      const old = page.getByRole('dialog', { name: 'Изменить ключ' })
+      assert.equal(await old.getByLabel(/Интеграция EstiMat/).isDisabled(), true)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   it('правка: у ключа из настроек сервера права и срок закрыты; уходят только изменённые поля', async () => {
     const { page, errors, close } = await open()
     try {
@@ -269,7 +335,9 @@ describe('Доступ к API: вкладка', { skip: !launch && 'Нет Chrom
       assert.ok(tableScrolls, 'таблица прокручивается в своём блоке')
       await phone.page.getByRole('button', { name: /Выпустить ключ/ }).click()
       const box = await phone.page.getByRole('dialog', { name: 'Выпустить ключ доступа' }).boundingBox()
-      assert.ok(box.width <= 390, 'окно выпуска помещается в экран')
+      // Chromium иногда возвращает ширину 390.000004 во время анимации. Допуск
+      // меньше сотой пикселя не скрывает даже однопиксельное переполнение.
+      assert.ok(box.width <= 390.01, `окно выпуска помещается в экран: ${box.width} px`)
       assert.deepEqual(phone.errors, [])
     } finally {
       await phone.close()

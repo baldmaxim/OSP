@@ -68,6 +68,64 @@ describe('ключ API из настроек сервера при сбое пр
     assert.throws(() => createApiKeyStore({ db: null, source: 'other' }), /источник/)
   })
 
+  it('новый ресурс не становится ресурсом расценок или ключом из RATES_API_KEYS', async () => {
+    const { createApiKeyStore, isDedicatedEstimatKey, RATE_RESOURCE_CODES, RESOURCE_CODES } = await import(path.join(SERVER, 'src/lib/apiKeys.js'))
+    const { parseRatesKeys, RESOURCES } = await import(path.join(SERVER, 'src/routes/rates.js'))
+    const est = 'osp_est_' + 'E'.repeat(43)
+    const oldSimilar = 'osp_est_' + 'R'.repeat(39) // 47 знаков, прежний формат osp_ + 43
+    assert.equal(isDedicatedEstimatKey(est), true)
+    assert.equal(isDedicatedEstimatKey(oldSimilar), false)
+    assert.deepEqual(RESOURCES, RATE_RESOURCE_CODES)
+    assert.deepEqual(RESOURCE_CODES, ['kp','supply','larix','estimat'])
+    const logs = []
+    const parsed = parseRatesKeys([est, est + ':kp', 'legacy:estimat', 'legacy:kp+estimat', oldSimilar + ':kp', ENV_KEY],
+      { error: (...args) => logs.push(args) })
+    assert.deepEqual(parsed, [{ key: oldSimilar, resources: ['kp'] }, { key: ENV_KEY, resources: ['kp','supply'] }])
+    assert.ok(!JSON.stringify(logs).includes(est), 'ключа нет в журнале')
+    // Даже ошибочная прямая передача envEntries (минуя парсер) не открывает EstiMat.
+    const badEnv = [{ key: est, resources: ['kp'] }, { key: ENV_KEY, resources: ['estimat'] }]
+    const noDb = createApiKeyStore({ db: null, source: 'env', envEntries: badEnv })
+    assert.equal(await noDb.resolve(est), null)
+    assert.equal(await noDb.resolve(ENV_KEY), null)
+    const legacy = createApiKeyStore({ db: null, source: 'env', envEntries: parsed })
+    assert.equal((await legacy.resolve(oldSimilar)).ok, true)
+    const verifiedRate = createApiKeyStore({ db: fakeDb({ lookup: envRow({ source: 'portal', scopes: ['kp'] }) }), source: 'env' })
+    assert.deepEqual((await verifiedRate.resolve(est)).key.resources, ['kp'], 'права существующей строки определяет БД, не префикс')
+  })
+
+  it('resolveEstimat: даже при legacy source=env только persisted portal id, точный scope, срок и отзыв', async () => {
+    const { createApiKeyStore, ApiKeyError } = await import(path.join(SERVER, 'src/lib/apiKeys.js'))
+    const est = 'osp_est_' + 'Z'.repeat(43)
+    const envEntries = [{ key: ENV_KEY, resources: ['kp'] }, { key: est, resources: ['estimat'] }]
+    for (const lookup of ['missing', 'down']) {
+      const s = createApiKeyStore({ db: fakeDb({ lookup }), source: 'env', envEntries })
+      await assert.rejects(s.resolveEstimat(est), (e) => e instanceof ApiKeyError || e.code === '57P01')
+      await assert.rejects(s.resolveEstimat(ENV_KEY), (e) => e instanceof ApiKeyError || e.code === '57P01')
+    }
+    await assert.rejects(createApiKeyStore({ db: null, source: 'env', envEntries }).resolveEstimat(est), /Ключи API/)
+    assert.equal(await createApiKeyStore({ db: fakeDb({ lookup: null }), source: 'env', envEntries }).resolveEstimat(est), null)
+    const valid = envRow({ source: 'portal', scopes: ['estimat'] })
+    const store = (lookup) => createApiKeyStore({ db: fakeDb({ lookup }), source: 'env', envEntries })
+    assert.equal((await store(valid).resolveEstimat(est)).ok, true)
+    assert.equal((await store(valid).resolveEstimat(est)).key.id, valid.id)
+    assert.equal((await store(valid).resolveEstimat('synthetic-older-format')).ok, true, 'проверяем запись, не префикс')
+    for (const [extra, reason] of [
+      [{ source: 'env' },'forbidden_resource'], [{ scopes: ['kp'] },'forbidden_resource'],
+      [{ scopes: ['estimat','kp'] },'forbidden_resource'], [{ scopes: ['estimat','estimat'] },'forbidden_resource'],
+      [{ revoked: true },'revoked'], [{ expired: true },'expired'],
+    ]) assert.equal((await store({ ...valid, ...extra }).resolveEstimat(est)).reason, reason)
+    assert.equal(await store({ ...valid, id: null }).resolveEstimat(est), null)
+  })
+
+  it('store до обращения к БД также отвергает смешанный или дублированный scope', async () => {
+    const { createApiKeyStore } = await import(path.join(SERVER, 'src/lib/apiKeys.js'))
+    const store = createApiKeyStore({ db: null })
+    for (const scopes of [['kp','estimat'], ['estimat','estimat'], [], ['unknown']]) {
+      await assert.rejects(store.issue({ scopes }), (err) => err.status === 400 && err.code === 'OSP_API_KEY_SCOPES')
+      await assert.rejects(store.update('synthetic', { scopes }), (err) => err.status === 400 && err.code === 'OSP_API_KEY_SCOPES')
+    }
+  })
+
   it('маршрут /api/rates: база не ответила — 503 и запрос не идёт дальше; режим по умолчанию — db', async () => {
     const { buildApp } = await import(path.join(SERVER, 'src', 'app.js'))
     const supa = await startFakeSupabase({ users: {}, roles: {} })
