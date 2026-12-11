@@ -16,6 +16,13 @@ BEGIN
 END
 $$;
 
+-- Снимок после обнаруженной порчи хранится как история, но условный GET запрещён до
+-- следующего принятого 200. Код очередного сбоя не должен снимать этот флаг.
+ALTER TABLE osp_private.estimat_live_sources ADD COLUMN IF NOT EXISTS force_full boolean NOT NULL DEFAULT false;
+COMMENT ON COLUMN osp_private.estimat_live_sources.force_full IS 'Нужен безусловный GET content; сбрасывает только принятый 200';
+UPDATE osp_private.estimat_live_sources SET force_full = true
+  WHERE NOT force_full AND error_code IN ('cache_corrupt','too_large','source_too_large');
+
 -- Представления с правами вызывающего. Без служебной отметки RLS скрывает строки даже от владельца.
 -- Опрос, запись результата и пользовательские чтения пользуются одним определением актуальности связи.
 CREATE OR REPLACE VIEW osp_private.estimat_live_current_links WITH (security_invoker = true) AS
@@ -122,8 +129,11 @@ BEGIN
 END
 $$;
 
-CREATE OR REPLACE FUNCTION osp_private.estimat_live_read_link(p_link uuid, p_baseline text)
-  RETURNS TABLE(meta jsonb, payload bytea, payload_sha256 text, payload_price_token text)
+-- Ограничиваем bytea ДО передачи драйверу. Длина отдельно отличает слишком большой снимок
+-- от отсутствующего; верхняя граница — 64 МиБ JSON + ограниченный запас для gzip.
+DROP FUNCTION IF EXISTS osp_private.estimat_live_read_link(uuid,text);
+CREATE OR REPLACE FUNCTION osp_private.estimat_live_read_link(p_link uuid, p_baseline text, p_max_payload integer)
+  RETURNS TABLE(meta jsonb, payload bytea, payload_sha256 text, payload_price_token text, payload_length integer)
   LANGUAGE plpgsql STABLE SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
   SET application_name = 'osp:internal'
@@ -133,7 +143,8 @@ DECLARE
   v_context jsonb;
   v_scope uuid[];
 BEGIN
-  IF p_baseline IS NULL OR p_baseline NOT IN ('ack','release') THEN
+  IF p_baseline IS NULL OR p_baseline NOT IN ('ack','release')
+     OR p_max_payload IS NULL OR p_max_payload NOT BETWEEN 1 AND 67174400 THEN
     RAISE EXCEPTION USING ERRCODE = 'EM422', MESSAGE = 'invalid';
   END IF;
   BEGIN
@@ -156,7 +167,8 @@ BEGIN
       'sourceName', a.source_name, 'sourceArchived', a.source_archived,
       'sourceDeletionMarked', a.source_deletion_marked, 'filters', a.filters, 'rows', a.rows,
       'reviewedBy', a.reviewed_by, 'createdAt', a.created_at) ELSE NULL END),
-    x.payload, x.payload_sha256, x.price_token
+    CASE WHEN octet_length(x.payload) <= p_max_payload THEN x.payload ELSE NULL END,
+    x.payload_sha256, x.price_token, octet_length(x.payload)
     FROM osp_private.estimat_vor_links l
     JOIN osp_private.tender_vor_slots s ON s.id = l.slot_id AND s.tender_id = l.tender_id
     JOIN osp_private.estimat_live_link_meta m ON m.link_id = l.id
@@ -168,6 +180,51 @@ BEGIN
       AND a.id = CASE p_baseline WHEN 'ack' THEN coalesce(l.ack_basis_id, l.start_basis_id)
         ELSE coalesce(r.basis_id, l.start_basis_id) END
     WHERE l.id = p_link;
+END
+$$;
+
+-- Обнаружение порчи при авторизованном чтении: тот же пользователь, конкретная
+-- действующая связь, наблюдавшийся отпечаток и checked_at. После ожидания источника
+-- перепроверяем охват/связь и CAS: нельзя испортить более новый 200 или чужой снимок.
+-- Это не проверка EstiMat: checked_at/ok_at, payload, токены, ETag и fail_count не меняем.
+CREATE OR REPLACE FUNCTION osp_private.estimat_live_flag_corrupt(
+  p_link uuid, p_payload_sha256 text, p_checked_at timestamptz, p_now timestamptz, p_error_code text
+) RETURNS boolean
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  SET application_name = 'osp:internal'
+AS $$
+DECLARE
+  v_source uuid;
+  v_project uuid;
+  v_estimate uuid;
+BEGIN
+  IF p_now IS NULL OR p_error_code IS NULL OR p_error_code NOT IN ('cache_corrupt','too_large') THEN
+    RAISE EXCEPTION USING ERRCODE = 'EM422', MESSAGE = 'invalid';
+  END IF;
+  SELECT x.source_vor_id, x.project_id, x.estimate_id INTO v_source, v_project, v_estimate
+    FROM osp_private.estimat_live_sources x
+    JOIN osp_private.estimat_live_current_links c ON c.source_vor_id = x.source_vor_id
+      AND c.project_id = x.project_id AND c.estimate_id = x.estimate_id
+    CROSS JOIN (SELECT public.osp_object_scope() AS ids) sc
+    WHERE c.link_id = p_link AND (osp_private.estimat_user_flags()->>'canView')::boolean
+      AND (sc.ids IS NULL OR c.object_id = ANY(sc.ids))
+      AND NOT x.force_full AND x.payload IS NOT NULL AND x.payload_sha256 IS NOT DISTINCT FROM p_payload_sha256
+      AND x.checked_at IS NOT DISTINCT FROM p_checked_at
+    FOR UPDATE OF x;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE osp_private.estimat_live_sources x SET force_full = true, status = 'error', error_code = p_error_code,
+    next_due_at = greatest(coalesce(x.retry_after_until, p_now), least(x.next_due_at, p_now))
+    WHERE x.source_vor_id = v_source AND x.project_id = v_project AND x.estimate_id = v_estimate
+      AND NOT x.force_full AND x.payload IS NOT NULL AND x.payload_sha256 IS NOT DISTINCT FROM p_payload_sha256
+      AND x.checked_at IS NOT DISTINCT FROM p_checked_at
+      AND EXISTS (SELECT 1 FROM osp_private.estimat_live_current_links c
+        CROSS JOIN (SELECT public.osp_object_scope() AS ids) sc
+        WHERE c.link_id = p_link AND c.source_vor_id = x.source_vor_id
+          AND c.project_id = x.project_id AND c.estimate_id = x.estimate_id
+          AND (osp_private.estimat_user_flags()->>'canView')::boolean
+          AND (sc.ids IS NULL OR c.object_id = ANY(sc.ids)));
+  RETURN FOUND;
 END
 $$;
 

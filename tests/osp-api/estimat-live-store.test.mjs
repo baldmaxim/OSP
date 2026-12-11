@@ -55,12 +55,35 @@ describe('Живые ВОР: кодек gzip и статический карк�
     assert.doesNotMatch(sql, /^--\s*osp:allow\b/m)
     assert.doesNotMatch(code(sql), /CREATE (TABLE|FUNCTION public\.|VIEW public\.)/i)
     assert.equal((sql.match(/WITH \(security_invoker = true\)/g) ?? []).length, 2)
-    assert.match(sql, /RETURNS TABLE\(meta jsonb, payload bytea, payload_sha256 text, payload_price_token text\)/)
+    assert.match(sql, /RETURNS TABLE\(meta jsonb, payload bytea, payload_sha256 text, payload_price_token text, payload_length integer\)/)
+    assert.match(sql, /CASE WHEN octet_length\(x.payload\) <= p_max_payload THEN x.payload ELSE NULL END/)
     assert.equal(read(check), read(backup))
     assert.doesNotMatch(code(read(rollback)), /DROP TABLE|DELETE FROM|CASCADE|TRUNCATE/i)
     for (const n of ['allow.json','db-sections.json','allow-contractor.json','allow-self-contractor.json']) {
-      assert.doesNotMatch(read(path.join(ROOT,'server','osp-api','src','data',n)), /estimat_live_(current_links|link_meta|read_|refresh_|tender_context)/)
+      assert.doesNotMatch(read(path.join(ROOT,'server','osp-api','src','data',n)), /estimat_live_(current_links|link_meta|read_|refresh_|tender_context|flag_corrupt)/)
     }
+  })
+  it('каждая запись требует валидное время начала проверки — без подстановки времени ответа', async () => {
+    const store=createEstimatLiveStore({db:{}})
+    const target={sourceVorId:dto.vorId,projectId:dto.projectId,estimateId:dto.estimateId,etag:'"snapshot"',hasPayload:true}
+    for (const checkedAt of [undefined,null,new Date(NaN),true,'не дата']) {
+      const opts={checkedAt,intervalSec:60}
+      for (const call of [
+        ()=>store.writeContent({},dto,opts),()=>store.saveContent(target,dto,opts),
+        ()=>store.markNotModified(target,opts),()=>store.markFailure(target,{...opts,status:'error',errorCode:'timeout'}),
+      ]) await assert.rejects(call(),{code:'invalid'})
+    }
+  })
+  it('отмена до начала записи не вызывает ни SQL, ни кодирование снимка', async () => {
+    const controller=new AbortController()
+    controller.abort()
+    const store=createEstimatLiveStore({db:{write:()=>assert.fail('запись после остановки')}})
+    const target={sourceVorId:dto.vorId,projectId:dto.projectId,estimateId:dto.estimateId,etag:'"snapshot"',hasPayload:true}
+    const opts={signal:controller.signal,checkedAt:new Date(),intervalSec:60}
+    assert.equal(await store.writeContent({},dto,opts),false)
+    assert.equal(await store.saveContent(target,dto,opts),false)
+    assert.equal(await store.markNotModified(target,opts),false)
+    assert.equal(await store.markFailure(target,{...opts,status:'error',errorCode:'timeout'}),false)
   })
 })
 
@@ -85,6 +108,8 @@ const skip = process.env.ESTIMAT_LIVE_STATIC_ONLY === '1' ? 'только быс
 describe('Живые ВОР: настоящий store и права владелец/DEFINER', { skip, timeout:900000 }, () => {
   let fixture, db, store
   let time=E0
+  let readOnly=false
+  const deferred=()=>{ let resolve; const promise=new Promise(r=>{resolve=r}); return {promise,resolve} }
   const setTime = n => { time=n }
   const readSql = (sql,values=[]) => db.read(null, async tx => (await tx.query(sql,values)).rows)
   const writeSql = (sql,values=[]) => db.write(null, async tx => (await tx.query(sql,values)).rows)
@@ -100,7 +125,7 @@ describe('Живые ВОР: настоящий store и права владел
     assert.fail('опрос не дошёл до ожидаемой блокировки источника')
   }
   const readSource = async v => one(`select source_vor_id as id,status,error_code,etag,checked_at,ok_at,next_due_at,fail_count,
-    retry_after_until,content_token,price_token,name,payload,payload_sha256 from osp_private.estimat_live_sources where source_vor_id=$1`,[v])
+    retry_after_until,content_token,price_token,name,payload,payload_sha256,force_full from osp_private.estimat_live_sources where source_vor_id=$1`,[v])
   const sourceView = v => readSource(v).then(x => x && ({ ...x, payload:x.payload?.toString('hex') }))
   const setStatus = (t,status) => writeSql('update public.tenders set status=$2 where id=$1',[t,status])
   const setDue = (v,n) => writeSql('update osp_private.estimat_live_sources set next_due_at=$2 where source_vor_id=$1',[v,new Date(n)])
@@ -145,7 +170,7 @@ describe('Живые ВОР: настоящий store и права владел
     fixture.applyFile(ya(E5)); fixture.applyFile(ya(E5))
     assert.doesNotMatch(fixture.sql(read(check)), /FAIL/)
     db=await fixture.serverDb({ max:4 })
-    store=createEstimatLiveStore({db,now:()=>time})
+    store=createEstimatLiveStore({db,now:()=>time,isReadOnly:()=>readOnly})
     fixture.sql(`insert into public.objects(id,name,address) values(${q(O.a)},'Тест А','А'),(${q(O.b)},'Тест Б','Б');
       insert into public.roles(key,label,object_scoped) values('admin','Администратор',false),('view','Просмотр',true),
         ('edit','Правка',true),('contractor','Подрядчик',false) on conflict(key) do nothing;
@@ -306,6 +331,30 @@ describe('Живые ВОР: настоящий store и права владел
     assert.equal(await changed(other,time),true)
   })
 
+  it('один HTTP entity-tag, слабое сравнение для 304, несовпадающий ответ не меняет кэш',async () => {
+    setTime(time+1000)
+    const t=target(regular)
+    for (const etag of ['*','"one","two"','unquoted','W/"a b"','W/"snapshot"\n','W/"snapshot"\r']) {
+      await assertReject(store.saveContent(t,regular,{checkedAt:time,intervalSec:60,etag}),'invalid')
+      await assertReject(store.writeContent({},regular,{checkedAt:time,intervalSec:60,etag}),'invalid')
+      await assertReject(store.markNotModified(t,{checkedAt:time,intervalSec:60,etag}),'cache_corrupt')
+    }
+    assert.equal(await store.markNotModified(t,{checkedAt:time,intervalSec:60,etag:'"snapshot"'}),true)
+    const strong=await sourceView(V.a)
+    assert.equal(strong.etag,'"snapshot"')
+    setTime(time+1000)
+    await assertReject(store.markNotModified(t,{checkedAt:time,intervalSec:60,etag:'W/"other"'}),'cache_corrupt')
+    assert.deepEqual(await sourceView(V.a),strong)
+    assert.equal(await store.markNotModified(t,{checkedAt:time,intervalSec:60}),true,'нет ETag ответа, сравнение с кэшем слабое')
+    assert.equal((await readSource(V.a)).etag,'"snapshot"')
+    // У старых данных мог быть некорректный тег. Не передаём wildcard/список наружу.
+    await writeSql("update osp_private.estimat_live_sources set etag='*' where source_vor_id=$1",[V.a])
+    await setDue(V.a,time-1)
+    assert.equal((await due()).find(x=>x.sourceVorId===V.a).etag,null)
+    setTime(time+1000)
+    assert.equal(await changed(regular,time),true)
+  })
+
   it('refresh только источники своего тендера, проверка старше 60 с; Retry-After и чужие источники не трогаются',async () => {
     setTime(time+61000)
     await setDue(V.a,time+100000); await setDue(V.b,time+100000)
@@ -368,21 +417,78 @@ describe('Живые ВОР: настоящий store и права владел
     assert.equal((await store.readLink(who(U.viewA),L.a2)).link.current,true)
   })
 
+  it('SQL не передаёт oversized bytea даже перед проверкой кодеком; длина отличает от пустого кэша',async () => {
+    // Небольшой тестовый буфер больше малого настроенного предела, не десятки МиБ памяти.
+    const oversized=Buffer.alloc(70000,42)
+    await writeSql('update osp_private.estimat_live_sources set payload=$2,payload_sha256=$3 where source_vor_id=$1',
+      [V.a,oversized,digest(oversized)])
+    const row=await db.read(who(U.viewA),async tx=>(await tx.query('select * from osp_private.estimat_live_read_link($1,$2,$3)',
+      [L.a2,'ack',65636])).rows[0])
+    assert.equal(row.payload,null)
+    assert.equal(row.payload_length,oversized.length)
+    assert.equal(row.meta.link.source.hasPayload,true)
+    await assertReject(db.read(who(U.viewA),tx=>tx.query('select * from osp_private.estimat_live_read_link($1,$2,$3)',
+      [L.a2,'ack',67174401])),'EM422')
+    let checkedBound=false
+    const observedDb={...db,write:(actor,fn)=>db.write(actor,tx=>fn({...tx,query:async(sql,args)=>{
+      const result=await tx.query(sql,args)
+      if (sql.includes('as "payloadLength"') && sql.includes('for update')) {
+        checkedBound=true
+        assert.equal(args[4],65636)
+        assert.equal(result.rows[0].payload,null)
+        assert.equal(result.rows[0].payloadLength,oversized.length)
+      }
+      return result
+    }}))}
+    const small=createEstimatLiveStore({db:observedDb,now:()=>time,maxBytes:100})
+    await assertReject(small.readLink(who(U.viewA),L.a2),'too_large')
+    assert.equal((await readSource(V.a)).force_full,false,'без hook чтение не пишет')
+    setTime(time+1000)
+    await assertReject(small.markNotModified(target(regular),{checkedAt:time,intervalSec:60}),'too_large')
+    assert.equal(checkedBound,true)
+    assert.equal(await changed(regular,time),true)
+  })
+
   it('невалидный checksum или метаданные не становятся свежими по 304; readLink отказ безопасный, 200 восстанавливает',async () => {
     await writeSql("update osp_private.estimat_live_sources set payload_sha256=$2 where source_vor_id=$1",[V.a,'0'.repeat(64)])
+    const corrupt=await sourceView(V.a)
+    readOnly=true
+    try {
+      await assertReject(store.readLink(who(U.viewA),L.a2),'cache_corrupt')
+      assert.deepEqual(await sourceView(V.a),corrupt,'read-only barrier')
+    } finally { readOnly=false }
+    await assertReject(store.readLink(who(U.viewB),L.a2),'EM404')
+    const denied=await db.write(who(U.viewB),async tx=>(await tx.query('select osp_private.estimat_live_flag_corrupt($1,$2,$3,$4,$5) as ok',
+      [L.a2,corrupt.payload_sha256,corrupt.checked_at,new Date(time),'cache_corrupt'])).rows[0].ok)
+    assert.equal(denied,false)
+    assert.deepEqual(await sourceView(V.a),corrupt)
     await assertReject(store.readLink(who(U.viewA),L.a2),'cache_corrupt')
+    const invalidated=await sourceView(V.a)
+    assert.equal(invalidated.force_full,true)
+    assert.equal(invalidated.status,'error')
+    assert.equal(invalidated.checked_at.toISOString(),corrupt.checked_at.toISOString(),'чтение не является внешней проверкой')
+    assert.equal(invalidated.ok_at.toISOString(),corrupt.ok_at.toISOString())
+    assert.equal(invalidated.payload,corrupt.payload)
+    assert.equal(invalidated.content_token,corrupt.content_token)
     setTime(time+1000)
     await assertReject(store.markNotModified(target(regular),{checkedAt:time,intervalSec:60}),'cache_corrupt')
     assert.equal(await store.markFailure(target(regular),{checkedAt:time,intervalSec:60,status:'error',errorCode:'cache_corrupt'}),true)
     assert.equal((await readSource(V.a)).etag,ETAG,'старый снимок не меняем даже после ошибки checksum')
-    setTime(time+60001)
+    setTime(time+61000)
+    assert.equal(await store.markFailure(target(regular),{checkedAt:time,intervalSec:60,status:'error',errorCode:'database_busy'}),true)
+    const busy=await readSource(V.a)
+    assert.equal(busy.error_code,'database_busy'); assert.equal(busy.force_full,true)
+    setTime(busy.next_due_at.getTime()+1)
     const retry=(await due()).find(x=>x.sourceVorId===V.a)
-    assert.equal(retry.etag,null,'после ошибки кэша нужен безусловный GET 200')
+    assert.equal(retry.etag,null,'после ошибки кэша нужен безусловный GET 200, даже после другого сбоя')
+    await assertReject(store.markNotModified(target(regular),{checkedAt:time,intervalSec:60}),'cache_corrupt')
     assert.equal(await store.saveContent(retry,regular,{etag:ETAG,checkedAt:time,intervalSec:60}),true)
+    assert.equal((await readSource(V.a)).force_full,false)
     await writeSql("update osp_private.estimat_live_sources set name='Метаданные расходятся' where source_vor_id=$1",[V.a])
-    await assertReject(store.readLink(who(U.viewA),L.a2),'cache_corrupt')
+    // Сначала 304, чтобы отказ доказал именно сверку метаданных, а не уже установленный flag.
     setTime(time+1000)
     await assertReject(store.markNotModified(target(regular),{checkedAt:time,intervalSec:60}),'cache_corrupt')
+    await assertReject(store.readLink(who(U.viewA),L.a2),'cache_corrupt')
     assert.equal(await changed(regular,time),true)
     assert.deepEqual((await store.readLink(who(U.viewA),L.a2)).data,regular)
     // Первый сбой не притворяется успешным снимком; получить 304 без payload нельзя.
@@ -398,6 +504,92 @@ describe('Живые ВОР: настоящий store и права владел
     await assertReject(store.markNotModified(miss,{checkedAt:time+1,intervalSec:60}),'cache_corrupt')
     assert.equal(await store.markFailure(miss,{status:'selection_unknown',errorCode:'vor_selection_unknown',checkedAt:time+1,intervalSec:60}),true)
     await writeSql('delete from public.tenders where id=$1',[T.empty])
+  })
+
+  it('CAS порчи наблюдавшегося снимка не инвалидирует более новый 200',async () => {
+    // Порча только метаданных; новый 200 того же DTO имеет тот же gzip/hash, но более новый checked_at.
+    await writeSql("update osp_private.estimat_live_sources set name='Старая повреждённая шапка' where source_vor_id=$1",[V.a])
+    const oldHash=(await readSource(V.a)).payload_sha256
+    const observed=deferred(), release=deferred()
+    const gatedDb={...db,read:async(actor,fn)=>{
+      const row=await db.read(actor,fn)
+      observed.resolve()
+      await release.promise
+      return row
+    }}
+    const gated=createEstimatLiveStore({db:gatedDb,now:()=>time,isReadOnly:()=>false})
+    const pending=gated.readLink(who(U.viewA),L.a2)
+    try {
+      await Promise.race([observed.promise,pending.then(()=>{throw new Error('операция завершилась до контрольной точки')})])
+      setTime(time+1000)
+      assert.equal(await changed(regular,time),true)
+      const newer=await sourceView(V.a)
+      assert.equal(newer.payload_sha256,oldHash)
+      release.resolve()
+      await assertReject(pending,'cache_corrupt')
+      assert.deepEqual(await sourceView(V.a),newer)
+      assert.equal(newer.force_full,false)
+    } finally { release.resolve(); await pending.catch(()=>{}) }
+  })
+
+  it('после SELECT eligibility перед самой записью связь заморожена: 200/304/failure ничего не меняют',async () => {
+    const t=target(regular)
+    for (const operation of [
+      (s,opts)=>s.saveContent(t,change(regular,'5'),opts),
+      (s,opts)=>s.markNotModified(t,opts),
+      (s,opts)=>s.markFailure(t,{...opts,status:'error',errorCode:'timeout'}),
+    ]) {
+      await setStatus(T.a2,'Подготовка ВОР')
+      setTime(time+1000)
+      const before=await sourceView(V.a)
+      const observed=deferred(), release=deferred()
+      const gatedDb={...db,write:(actor,fn)=>db.write(actor,tx=>fn({...tx,query:async(sql,args)=>{
+        const r=await tx.query(sql,args)
+        if (sql.includes('having count(*)>0') && sql.includes('estimat_live_current_links')) {
+          observed.resolve()
+          await release.promise
+        }
+        return r
+      }}))}
+      const gated=createEstimatLiveStore({db:gatedDb,now:()=>time})
+      const pending=operation(gated,{checkedAt:time,intervalSec:60,etag:ETAG})
+      try {
+        await Promise.race([observed.promise,pending.then(()=>{throw new Error('операция завершилась до контрольной точки')})])
+        await setStatus(T.a2,'Завершен')
+        release.resolve()
+        assert.equal(await pending,false)
+        assert.deepEqual(await sourceView(V.a),before)
+      } finally { release.resolve(); await pending.catch(()=>{}) }
+    }
+    await setStatus(T.a2,'Подготовка ВОР')
+  })
+
+  it('остановка опроса после eligibility не начинает UPDATE снимка/срока',async () => {
+    for (const operation of [
+      (s,t,o)=>s.saveContent(t,regular,o),(s,t,o)=>s.markNotModified(t,o),
+      (s,t,o)=>s.markFailure(t,{...o,status:'error',errorCode:'timeout'}),
+    ]) {
+      const controller=new AbortController()
+      setTime(time+1000)
+      const before=await sourceView(V.a), observed=deferred(), release=deferred()
+      const gatedDb={...db,write:(actor,fn)=>db.write(actor,tx=>fn({...tx,query:async(sql,args)=>{
+        const r=await tx.query(sql,args)
+        if (sql.includes('having count(*)>0') && sql.includes('estimat_live_current_links')) {
+          observed.resolve()
+          await release.promise
+        }
+        return r
+      }}))}
+      const gated=createEstimatLiveStore({db:gatedDb,now:()=>time})
+      const pending=operation(gated,target(regular),{checkedAt:time,intervalSec:60,signal:controller.signal})
+      try {
+        await Promise.race([observed.promise,pending.then(()=>{throw new Error('операция завершилась до контрольной точки')})])
+        controller.abort()
+        release.resolve()
+        assert.equal(await pending,false)
+        assert.deepEqual(await sourceView(V.a),before)
+      } finally { release.resolve(); await pending.catch(()=>{}) }
+    }
   })
 
   it('ответ опроса после закрытия/отвязки или физического удаления не записывается и не воссоздаёт источник',async () => {
@@ -429,7 +621,10 @@ describe('Живые ВОР: настоящий store и права владел
   })
 
   it('откат чтения сохраняет данные, старые схемы отказывают, повторная миграция возвращает чтение',async () => {
+    setTime(time+1000)
+    assert.equal(await store.markFailure(target(other),{checkedAt:time,intervalSec:60,status:'error',errorCode:'cache_corrupt'}),true)
     const remaining=await sourceView(V.b)
+    assert.equal(remaining.force_full,true)
     assert.doesNotMatch(fixture.sql(read(backup)),/FAIL/m)
     fixture.pgdb.exec(`SET ROLE ${OWNER};\n${read(rollback)}`)
     fixture.pgdb.exec(`SET ROLE ${OWNER};\n${read(rollback)}`)
