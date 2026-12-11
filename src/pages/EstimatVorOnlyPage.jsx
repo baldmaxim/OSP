@@ -49,7 +49,7 @@ export default function EstimatVorOnlyPage() {
     {inScope&&<>
       <DocTree label="Живые ВОР" selected={selected||'all'} onSelect={select} parent={{label:'Живые ВОР',count:summary.slots?.length||0}}
         items={(summary.slots||[]).map(s=>{const link=displayLinkOf(s);return {key:s.slotId,label:s.name,meta:<span className="lv-tree-meta"><LiveBadge link={link}/>{link?.current&&link.priceChanged&&<span className="lv-badge lv-warn">Сметные цены изменились</span>}</span>}})}/>
-      <LiveVorBatch key={accessKey} summary={summary} allowed={canEdit('vors')&&!resource.loading&&!resource.error} reload={resource.reload}
+      <LiveVorBatch key={accessKey} summary={summary} summaryError={resource.error} allowed={canEdit('vors')&&!resource.loading&&!resource.error} reload={resource.reload}
         blocked={cardBusy} onBusyChange={setBatchBusy} onPointerResult={onPointerResult} accessKey={accessKey}/>
       {selected&&!slot&&!resource.loading&&<div className="lv-note">Связь не найдена в этом тендере</div>}
       {slot&&<LiveVorCard key={slot.slotId+accessKey} summary={summary} summaryLoading={resource.loading||!!resource.error} slot={slot}

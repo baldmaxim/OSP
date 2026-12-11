@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { estimat } from '../../../api/estimat'
 import { ESTIMAT_ERROR_TEXT } from '../../../api/estimatClient'
 import { useEstimatLiveDetail } from '../../../hooks/useEstimatLive'
-import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
+import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
 import { downloadSignedFile } from '../../FileDownload'
 import VirtualTableBody from '../../VirtualTableBody'
 import './LiveVor.css'
@@ -197,9 +197,11 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
       const text={ack:'Изменения приняты',release:'Выпуск сформирован',publish:'Выпуск опубликован',load:'Выпуск загружен',unlink:'Связь отвязана',
         refresh:result?.refreshedCount>0?'Проверка поставлена в очередь':'Проверка уже выполнена или не поставлена в очередь'}[name]
       const actual=await onReload()
-      if(name==='release'&&actual&&!releasePointerMatches(actual,link.linkId,result?.releaseId)) {
+      if(name==='release'&&actual&&!releasePointerMatches(actual,slot.slotId,link.linkId,result?.releaseId)) {
         onPointerResult?.(link.linkId,false)
-        notify({ok:false,text:'Выпуск сохранён, но текущий выпуск уже изменился. Сформируйте нужный состав заново.'})
+        const actualLink=currentReleaseLink(actual,slot.slotId)
+        if(actualLink&&actualLink.linkId!==link.linkId)onPointerResult?.(actualLink.linkId,false)
+        notify({ok:false,text:releasePointerNotice(actual,slot.slotId,link.linkId)})
       } else {
         if(name==='release'&&actual)onPointerResult?.(link.linkId,true)
         notify({ok:!!actual&&!readError,text:text+(actual&&!readError?'.':'. Не удалось перечитать состояние. Повторите чтение.')})

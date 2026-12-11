@@ -103,7 +103,7 @@ describe('Модель живого слота',()=>{
     const memory=new Map(),storage={getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v)}
     let n=0
     const options={storage,makeId:()=>`11111111-1111-4111-8111-${String(++n).padStart(12,'0')}`}
-    const base={linkId:'id',lastReleaseId:'base',releasedToken:'base-token'}
+    const base={linkId:'id',current:true,state:'active',lastReleaseId:'base',releasedToken:'base-token'}
     const begin=(token,link=base,batchId=null)=>beginReleaseIntent({accessKey:'actor',token,link,batchId},options)
     const observe=link=>observeReleaseIntents({slots:[{links:[link]}]},'actor',options)
     const a=begin('A');assert.equal(begin('A'),a)
@@ -119,8 +119,46 @@ describe('Модель живого слота',()=>{
     const batch=begin('A',pointerA,'batch');assert.notEqual(batch,again)
     assert.equal(begin('A',pointerA,'batch'),batch)
     assert.notEqual(begin('A',pointerA),batch,'одиночная команда заменяет пакетную')
-    assert.equal(releasePointerMatches({slots:[{links:[pointerB]}]},base.linkId,'release-A'),false)
-    assert.equal(releasePointerMatches({slots:[{links:[pointerB]}]},base.linkId,'release-B'),true)
+    const summaryOf=links=>({slots:[{slotId:'slot',links}]})
+    assert.equal(releasePointerMatches(summaryOf([pointerB]),'slot',base.linkId,'release-A'),false)
+    assert.equal(releasePointerMatches(summaryOf([pointerB]),'slot',base.linkId,'release-B'),true)
+    assert.equal(releasePointerMatches(summaryOf([pointerB]),'other-slot',base.linkId,'release-B'),false)
+    assert.equal(releasePointerMatches(summaryOf([{...pointerB,current:false,state:'ended'},{...pointerA,linkId:'replacement'}]),'slot',base.linkId,'release-B'),false)
+  })
+  it('quota и отказ getter: память после сбоя важнее устаревшего sessionStorage у выпуска и пакета',async()=>{
+    const persisted=new Map();let quota=false,n=700
+    const storage={getItem:k=>persisted.get(k),setItem:(k,v)=>{if(quota)throw new Error('QuotaExceeded');persisted.set(k,v)}}
+    const makeId=()=>`11111111-1111-4111-8111-${String(++n).padStart(12,'0')}`
+    const opts={storage,makeId}, link={linkId:'quota-link',lastReleaseId:'r',releasedToken:'base'}
+    const begin=token=>beginReleaseIntent({link,accessKey:'user',token},opts)
+    const a=begin('A'),batch=releaseRequestKey('quota-batch',opts)
+    quota=true
+    const b=begin('B');assert.notEqual(a,b);assert.equal(begin('B'),b)
+    finishReleaseIntent(link.linkId,b,opts);assert.notEqual(begin('B'),b)
+    assert.notEqual(begin('A'),a,'старый сохранённый ключ не возвращается')
+    assert.equal(releaseRequestKey('quota-batch',opts),batch)
+    finishReleaseRequest('quota-batch',batch,opts)
+    const next=releaseRequestKey('quota-batch',opts);assert.notEqual(next,batch);assert.equal(releaseRequestKey('quota-batch',opts),next)
+    const descriptor=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage')
+    Object.defineProperty(globalThis,'sessionStorage',{configurable:true,get(){throw new Error('Access denied')}})
+    try{
+      const pending=()=>beginReleaseIntent({link:{...link,linkId:'getter-link'},accessKey:'user',token:'start'},{makeId})
+      const key=pending();assert.equal(pending(),key)
+      finishReleaseIntent('getter-link',key);assert.notEqual(pending(),key)
+      const batchKey=releaseRequestKey('getter-batch',{makeId});assert.equal(releaseRequestKey('getter-batch',{makeId}),batchKey)
+      finishReleaseRequest('getter-batch',batchKey);assert.notEqual(releaseRequestKey('getter-batch',{makeId}),batchKey)
+    }finally{if(descriptor)Object.defineProperty(globalThis,'sessionStorage',descriptor);else delete globalThis.sessionStorage}
+    // Новый экземпляр модуля имитирует страницу: getter сначала доступен,
+    // затем storage теряет право/квоту. Уже начатая попытка остаётся в памяти.
+    const fresh=await import('../../src/utils/estimatLiveUiModel.js?late-getter-test')
+    let getterDenied=false
+    quota=false
+    Object.defineProperty(globalThis,'sessionStorage',{configurable:true,get(){if(getterDenied)throw new Error('Access denied');return storage}})
+    try{
+      const beginLate=()=>fresh.beginReleaseIntent({link:{...link,linkId:'late-getter'},accessKey:'user',token:'same'},{makeId})
+      const key=beginLate();getterDenied=true;quota=true
+      assert.equal(beginLate(),key);fresh.finishReleaseIntent('late-getter',key);assert.notEqual(beginLate(),key)
+    }finally{if(descriptor)Object.defineProperty(globalThis,'sessionStorage',descriptor);else delete globalThis.sessionStorage}
   })
   it('отметка принятия только при подтверждённом ACK, без новых отличий',()=>{
     const acknowledged={...link,acknowledgedAt:'now',acknowledgedToken:'t',releasedToken:'old'}

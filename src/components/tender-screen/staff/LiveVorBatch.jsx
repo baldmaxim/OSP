@@ -1,16 +1,20 @@
 import { useEffect,useRef,useState } from 'react'
 import { estimat } from '../../../api/estimat'
-import { currentLinkOf, releaseRequestKey, finishReleaseRequest, beginReleaseIntent, finishReleaseIntent, releasePointerMatches } from '../../../utils/estimatLiveUiModel'
+import { currentLinkOf, releaseRequestKey, finishReleaseRequest, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, liveScopeDenied } from '../../../utils/estimatLiveUiModel'
 
-export default function LiveVorBatch({summary,allowed,reload,blocked=false,onBusyChange,accessKey,onPointerResult}){
+export default function LiveVorBatch({summary,summaryError,allowed,reload,blocked=false,onBusyChange,accessKey,onPointerResult}){
   const [busy,setBusy]=useState(false),[result,setResult]=useState([]),[readError,setReadError]=useState(false)
   const batch=useRef(null),controller=useRef(null),running=useRef(false),mounted=useRef(true)
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;controller.current?.abort()}},[accessKey])
   useEffect(()=>{onBusyChange?.(busy);return()=>onBusyChange?.(false)},[busy,onBusyChange])
+  const scopeDenied=liveScopeDenied(summaryError)
+  // При отказе охвата имена ранее обработанных слотов больше не доступны;
+  // убираем их синхронно из рендера, затем сбрасываем и прерываем попытку.
+  useEffect(()=>{if(scopeDenied){controller.current?.abort();batch.current=null;setResult([]);setReadError(false);setBusy(false)}},[scopeDenied])
   const slots=summary?.slots||[]
   const targets=slots.filter(s=>!s.archivedAt&&currentLinkOf(s)?.fresh&&currentLinkOf(s)?.source?.contentToken)
-    .map(s=>({name:s.name,link:currentLinkOf(s),token:currentLinkOf(s).source.contentToken}))
-  const canBatch=allowed&&summary?.enabled&&summary.canEdit&&!summary.readOnly&&!summary.deletedAt&&
+    .map(s=>({name:s.name,slotId:s.slotId,link:currentLinkOf(s),token:currentLinkOf(s).source.contentToken}))
+  const canBatch=!scopeDenied&&allowed&&summary?.enabled&&summary.canEdit&&!summary.readOnly&&!summary.deletedAt&&
     ['Заявка на тендер','Подготовка ВОР','Идет тендерная процедура','Подведение итогов'].includes(summary.status)&&targets.length>0
   const createAll=async()=>{
     if(!canBatch||blocked||running.current)return
@@ -30,7 +34,7 @@ export default function LiveVorBatch({summary,allowed,reload,blocked=false,onBus
         const previous=attempt.done.get(linkId)
         // Ранее выполненный слот допустимо пропустить только пока его
         // указатель совпадает с выпуском этой частично завершённой команды.
-        if(previous&&target.link.lastReleaseId===previous){report({name:target.name,linkId,releaseId:previous,text:'Выпуск сформирован',ok:true});continue}
+        if(previous&&target.link.lastReleaseId===previous){report({name:target.name,slotId:target.slotId,linkId,releaseId:previous,text:'Выпуск сформирован',ok:true});continue}
         attempt.done.delete(linkId)
         const key=beginReleaseIntent({accessKey,link:target.link,token:target.token,batchId:attempt.batchId})
         try{
@@ -38,29 +42,32 @@ export default function LiveVorBatch({summary,allowed,reload,blocked=false,onBus
             {signal:ac.signal,idempotencyKey:key})
           finishReleaseIntent(linkId,key)
           if(response?.releaseId)attempt.done.set(linkId,response.releaseId)
-          report({name:target.name,linkId,releaseId:response?.releaseId,text:'Выпуск сформирован',ok:true})
+          report({name:target.name,slotId:target.slotId,linkId,releaseId:response?.releaseId,text:'Выпуск сформирован',ok:true})
         }catch(err){
           allSucceeded=false
           if(ac.signal.aborted)break
-          report({name:target.name,linkId,text:err.message,ok:false})
+          report({name:target.name,slotId:target.slotId,linkId,text:err.message,ok:false})
         }
       }
       if(ac.signal.aborted)return
       const actual=await reload()
+      if(ac.signal.aborted)return
       if(!actual){allSucceeded=false;if(mounted.current)setReadError(true)}
       else for(const row of outcomes){
         if(!row.ok)continue
-        const matches=releasePointerMatches(actual,row.linkId,row.releaseId)
+        const matches=releasePointerMatches(actual,row.slotId,row.linkId,row.releaseId)
         onPointerResult?.(row.linkId,matches)
         if(matches)continue
         attempt.done.delete(row.linkId);allSucceeded=false
-        row.ok=false;row.text='Выпуск сохранён, но текущий выпуск уже изменился. Сформируйте нужный состав заново.'
+        const actualLink=currentReleaseLink(actual,row.slotId)
+        if(actualLink&&actualLink.linkId!==row.linkId)onPointerResult?.(actualLink.linkId,false)
+        row.ok=false;row.text=releasePointerNotice(actual,row.slotId,row.linkId)
       }
       if(mounted.current&&!ac.signal.aborted)setResult([...outcomes])
       if(allSucceeded&&!ac.signal.aborted){finishReleaseRequest(batchFingerprint,attempt.batchId);batch.current=null}
     }finally{running.current=false;if(mounted.current)setBusy(false)}
   }
-  if(!slots.length&&!result.length)return null
+  if(scopeDenied||!slots.length&&!result.length)return null
   return <>
     {!!slots.length&&<div className="lv-batch"><button className="btn-secondary btn-sm" disabled={!canBatch||busy||blocked} onClick={createAll}>{busy?'Формирование…':'Сформировать все'}</button>
       <span className="lv-note">Связь с источником задаётся в EstiMat.</span></div>}

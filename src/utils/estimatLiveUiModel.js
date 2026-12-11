@@ -128,46 +128,58 @@ export function liveNotifications(items, scopeIds = []) {
 // Сессионный ключ повторной команды нужен и после F5/перехода на другой
 // слот. Только непрозрачный contentToken, никакой priceToken.
 const RELEASE_KEYS = 'estimat-release-requests'
-const transientKeys = new Map()
-export function releaseRequestKey(fingerprint, { storage = typeof sessionStorage !== 'undefined' ? sessionStorage : null,
-  makeId = () => crypto.randomUUID() } = {}) {
-  let entries = []
-  try { entries = JSON.parse(storage?.getItem(RELEASE_KEYS) || '[]') } catch { /* приватный режим */ }
-  if (!Array.isArray(entries)) entries=[]
-  const found=entries.find(e=>Array.isArray(e)&&e[0]===fingerprint&&typeof e[1]==='string'&&LIVE_HASH.test('#vor-'+e[1]))
-  const key=found?.[1]||transientKeys.get(fingerprint)||makeId()
-  transientKeys.set(fingerprint,key)
-  while(transientKeys.size>64)transientKeys.delete(transientKeys.keys().next().value)
-  try { storage?.setItem(RELEASE_KEYS,JSON.stringify([...entries.filter(e=>Array.isArray(e)&&e[0]!==fingerprint).slice(-63),[fingerprint,key]])) } catch { /* локальный ключ на сеанс */ }
+const INTENTS_KEY='estimat-release-intents-v2'
+// Даже когда чтение доступно, quota может запретить запись. После первой
+// ошибки хранилище для этого ключа больше не авторитетно до конца страницы.
+// Иначе успешное завершение попытки снова прочитает её старый UUID.
+const storageStates=new WeakMap(), fallbackStates=new Map()
+let storageResolved=false, resolvedStorage=null
+function defaultStorage() {
+  // Один безопасный getter на страницу: дальнейший отказ getter не
+  // переключит уже начатую попытку в другой, пустой карман памяти.
+  if(!storageResolved){storageResolved=true;try{resolvedStorage=globalThis.sessionStorage||null}catch{resolvedStorage=null}}
+  return resolvedStorage
+}
+function storageState(storage,key) {
+  let bucket=fallbackStates
+  if(storage){
+    bucket=storageStates.get(storage)
+    if(!bucket){bucket=new Map();storageStates.set(storage,bucket)}
+  }
+  if(!bucket.has(key))bucket.set(key,{entries:[],failed:!storage})
+  return bucket.get(key)
+}
+function readEntries(storage,key) {
+  const state=storageState(storage,key)
+  if(!state.failed)try{
+    const stored=JSON.parse(storage.getItem(key)||'[]')
+    state.entries=Array.isArray(stored)?stored:[]
+  }catch{state.failed=true}
+  return state.entries
+}
+function saveEntries(storage,key,entries) {
+  const state=storageState(storage,key)
+  state.entries=entries.slice(-64)
+  if(!state.failed)try{storage.setItem(key,JSON.stringify(state.entries))}catch{state.failed=true}
+}
+export function releaseRequestKey(fingerprint, { storage=defaultStorage(),makeId=()=>crypto.randomUUID() } = {}) {
+  const entries=readEntries(storage,RELEASE_KEYS).filter(Array.isArray)
+  const found=entries.find(e=>e[0]===fingerprint&&typeof e[1]==='string'&&LIVE_HASH.test('#vor-'+e[1]))
+  const key=found?.[1]||makeId()
+  saveEntries(storage,RELEASE_KEYS,[...entries.filter(e=>e[0]!==fingerprint),[fingerprint,key]])
   return key
 }
-
-// Успешный ответ завершает попытку; следующий явный выпуск того же токена
-// должен стать новой командой, а не replay старого указателя.
-export function finishReleaseRequest(fingerprint,key,{storage=typeof sessionStorage!=='undefined'?sessionStorage:null}={}) {
-  if (transientKeys.get(fingerprint)===key) transientKeys.delete(fingerprint)
-  try {
-    const entries=JSON.parse(storage?.getItem(RELEASE_KEYS)||'[]')
-    if(Array.isArray(entries))storage?.setItem(RELEASE_KEYS,JSON.stringify(entries.filter(e=>!(Array.isArray(e)&&e[0]===fingerprint&&e[1]===key))))
-  } catch { /* приватный режим */ }
+export function finishReleaseRequest(fingerprint,key,{storage=defaultStorage()}={}) {
+  saveEntries(storage,RELEASE_KEYS,readEntries(storage,RELEASE_KEYS).filter(e=>!(Array.isArray(e)&&e[0]===fingerprint&&e[1]===key)))
 }
 
 // У связи только одна незавершённая команда, общая для одиночного и
 // пакетного выпуска. Сохраняем её основание на случай потери ответа/F5.
 // Старый ключ с другим токеном/пакетом никогда не возвращается в работу.
-const INTENTS_KEY='estimat-release-intents-v2'
-let localIntents=[]
-const defaultStorage=()=>typeof sessionStorage!=='undefined'?sessionStorage:null
 const pointerOf=link=>[link?.lastReleaseId??null,link?.releasedToken??null]
 const samePointer=(a,b)=>a?.[0]===b?.[0]&&a?.[1]===b?.[1]
-function readIntents(storage) {
-  if(storage)try { const entries=JSON.parse(storage.getItem(INTENTS_KEY)||'[]');return Array.isArray(entries)?entries:[] } catch { /* приватный режим */ }
-  return localIntents
-}
-function saveIntents(entries,storage) {
-  localIntents=entries.slice(-64)
-  try {storage?.setItem(INTENTS_KEY,JSON.stringify(localIntents))}catch { /* приватный режим */ }
-}
+const readIntents=storage=>readEntries(storage,INTENTS_KEY).filter(e=>e&&typeof e.linkId==='string'&&typeof e.key==='string'&&Array.isArray(e.baseline))
+const saveIntents=(entries,storage)=>saveEntries(storage,INTENTS_KEY,entries)
 function observeIntent(intent,accessKey,link) {
   if(intent.accessKey!==accessKey)return null
   const pointer=pointerOf(link)
@@ -200,9 +212,23 @@ export function finishReleaseIntent(linkId,key,{storage=defaultStorage()}={}) {
   // Запоздалый ответ не удалит более новую, уже явно выбранную попытку.
   saveIntents(readIntents(storage).filter(e=>!(e.linkId===linkId&&e.key===key)),storage)
 }
-export function releasePointerMatches(summary,linkId,releaseId) {
-  return !!releaseId&&(summary?.slots||[]).some(s=>(s.links||[]).some(l=>l.linkId===linkId&&l.lastReleaseId===releaseId))
+// Релиз старой/завершённой связи остаётся в истории, но не становится
+// текущим выпуском заменившей её связи даже при совпадении lastReleaseId.
+export function currentReleaseLink(summary,slotId) {
+  const slot=summary?.slots?.find(s=>s.slotId===slotId)
+  return slot&&!slot.archivedAt?currentLinkOf(slot):null
 }
+export function releasePointerMatches(summary,slotId,linkId,releaseId) {
+  const current=currentReleaseLink(summary,slotId)
+  return !!releaseId&&current?.linkId===linkId&&current.lastReleaseId===releaseId
+}
+export function releasePointerNotice(summary,slotId,linkId) {
+  return currentReleaseLink(summary,slotId)?.linkId===linkId
+    ? 'Выпуск сохранён, но текущий выпуск уже изменился. Сформируйте нужный состав заново.'
+    : 'Выпуск сохранён для исходной связи, которая уже не текущая. Сформируйте нужный состав текущей связи.'
+}
+export const liveScopeDenied=error=>[401,403,404].includes(error?.status)
+
 export function confirmedAcknowledgement(summary,slot,link,detail) {
   return !!(freshLiveDetail(summary,slot,link,detail)&&link.acknowledgedAt&&detail.link.acknowledgedAt&&
     detail.baseline==='ack'&&detail.basis&&detail.diff&&!hasAcknowledgementChange(detail)&&

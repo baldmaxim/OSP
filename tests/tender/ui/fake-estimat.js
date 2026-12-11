@@ -100,6 +100,16 @@ state.externalPointer=(id,releaseId)=>{
   link.actuality=link.source?.contentToken===r.contentToken?'actual':'changed'
   releaseBases.set(id,snapshotByRelease.get(releaseId));bump(slot)
 }
+state.replaceLink=id=>{
+  const {slot,link:old}=lookup(id)
+  old.state='ended';old.current=false;old.source=null;old.fresh=false;old.endReason='replaced'
+  const d={...structuredClone(data2),name:'Новый источник замены'},newId=uuid(seq++),r=release(uuid(seq++),1,d.contentToken)
+  const next=link(newId,slot.slotId,d,{actuality:'actual',releasedToken:d.contentToken,lastReleaseId:r.releaseId,releases:[r]})
+  currentData.set(newId,d);ack.set(newId,buildEstimatBasis(d));releaseBases.set(newId,buildEstimatBasis(d));snapshotByRelease.set(r.releaseId,buildEstimatBasis(d))
+  knownContents.set(newId,new Map([[d.contentToken,structuredClone(d)]]))
+  slot.links.unshift(next);slot.currentPublication=null;bump(slot)
+  return newId
+}
 // Опциональный снимок поддельного сервера для реального F5 в регрессии.
 // В обычных тестах перезагрузка по-прежнему создаёт исходную фикстуру.
 const persistenceKey='fake-estimat-persist'

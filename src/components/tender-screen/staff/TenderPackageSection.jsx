@@ -77,7 +77,7 @@ function VorView({ tenderId, canEdit, vor, live }) {
         />
       )}
 
-      {!vor.preview && <LiveVorBatch key={live?.accessKey||'no-access'} summary={live?.summary} allowed={live?.canEdit&&!live.loading&&!live.error}
+      {!vor.preview && <LiveVorBatch key={live?.accessKey||'no-access'} summary={live?.summary} summaryError={live?.error} allowed={live?.canEdit&&!live.loading&&!live.error}
         reload={live?.reload} blocked={cardBusy} onBusyChange={setBatchBusy} onPointerResult={onPointerResult} accessKey={live?.accessKey}/>}
       {live?.error && (!live.error.unavailable || live.selectedSlotId || slots.length>0) && <div className="lv-alert" role="alert">{live.error.message} <button className="btn-secondary btn-sm" onClick={()=>live.reload()}>Повторить</button></div>}
       {!slot&&actionMessage&&<div className={actionMessage.ok?'lv-note':'lv-alert'} role={actionMessage.ok?'status':'alert'}>{actionMessage.text}</div>}

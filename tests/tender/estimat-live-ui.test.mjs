@@ -507,6 +507,46 @@ describe('Живые ВОР: настоящий экран сотрудника'
     }finally{await close()}
   })
 
+  it('EstiMat заменил связь между выпуском и summary: сохранённая история не является текущим выпуском',async()=>{
+    for(const batch of [false,true]){
+      const {page,errors,close}=await open()
+      try{
+        await waitCard(page)
+        await page.evaluate(()=>{const s=window.__estimatState;s.afterRelease=({link})=>{if(link.linkId===s.linkId){s.afterRelease=null;s.replacementLink=s.replaceLink(s.linkId)}}})
+        if(batch)await page.getByRole('button',{name:'Сформировать все',exact:true}).click()
+        else await btn(page,'Сформировать выпуск').click()
+        await page.getByText(/Выпуск сохранён для исходной связи, которая уже не текущая/).waitFor()
+        const found=await page.evaluate(()=>{const s=window.__estimatState,l=s.summary.slots[0].links;return {ended:l.find(x=>x.linkId===s.linkId),current:l.find(x=>x.current)}})
+        assert.equal(found.ended.state,'ended');assert.ok(found.ended.lastReleaseId);assert.notEqual(found.ended.lastReleaseId,found.current.lastReleaseId)
+        await card(page).locator('.lv-meta').getByText(/Новый источник замены/).waitFor()
+        assert.equal(await btn(page,'Опубликовать участникам').isDisabled(),true)
+        assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isDisabled(),true)
+        await btn(page,'Сформировать выпуск').click();await card(page).getByText('Выпуск сформирован.',{exact:true}).waitFor()
+        await page.waitForFunction(()=>[...document.querySelectorAll('.lv-card button')].some(b=>b.textContent==='Опубликовать участникам'&&!b.disabled))
+        assert.deepEqual(errors,[])
+      }finally{await close()}
+    }
+  })
+
+  it('отказ прав summary скрывает и забывает имена результатов пакета, временный сбой не теряет результат',async()=>{
+    for(const status of [401,403,404,503]){
+      const {page,errors,close}=await open()
+      try{
+        await waitCard(page)
+        await page.getByRole('button',{name:'Сформировать все',exact:true}).click()
+        const result=page.getByText('Новая живая ВОР: Выпуск сформирован',{exact:true})
+        await result.waitFor()
+        await page.evaluate(status=>{const s=window.__estimatState;s.fail=c=>c.path.endsWith('/tender-1/live')&&c.method==='GET'?{status,code:status===404?'not_found':status===503?'estimat_unavailable':'forbidden'}:null},status)
+        await btn(page,'Проверить сейчас').click();await card(page).waitFor({state:'detached'})
+        if(status===503)await result.waitFor();else assert.equal(await result.count(),0)
+        await page.evaluate(()=>{window.__estimatState.fail=null})
+        await page.getByRole('button',{name:'Повторить',exact:true}).click();await waitCard(page)
+        if(status!==503)assert.equal(await result.count(),0,'после восстановления охвата старых результатов нет')
+        assert.deepEqual(errors,[])
+      }finally{await close()}
+    }
+  })
+
   it('администрирование: только привязка объекта, занятый проект недоступен, пилот отдельно',async()=>{
     const {page,errors,close}=await open({route:'/admin'})
     try{
