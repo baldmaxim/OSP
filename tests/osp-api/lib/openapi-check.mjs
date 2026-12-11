@@ -1,10 +1,11 @@
 // Проверка значения по схеме OpenAPI 3.0 — ровно то подмножество, которым пользуется выжимка EstiMat
 // (tests/osp-api/fixtures/estimat-openapi-*.json): $ref на components.schemas, type, nullable, enum, properties, required,
 // additionalProperties: false, items, format uuid, minimum, minLength, maxLength. Схема без type ({}) — любое значение.
+// default — описание значения по умолчанию, не подстановка значения при проверке.
 // Незнакомое ключевое слово схемы — ошибка проверки, а не пропуск: выжимка не должна молча проверять меньше, чем обещает.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const KNOWN = new Set(['type', 'nullable', 'enum', 'properties', 'required', 'additionalProperties', 'items', 'format', 'minimum',
-  'minLength', 'maxLength', 'description', '$ref'])
+  'minLength', 'maxLength', 'description', '$ref', 'default'])
 
 const kindOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v)
 

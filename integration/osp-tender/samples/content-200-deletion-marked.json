@@ -1,0 +1,97 @@
+{
+  "about": "ВОР, помеченная «на удаление» (deletionMarked: true): как архивная — 409 source_archived при записи связи (§3.3).",
+  "request": {
+    "method": "GET",
+    "url": "/api/external/v1/vors/d0000000-0000-4000-8000-000000000004/content",
+    "headers": {
+      "Authorization": "Bearer <ключ служебной учётки EstiMat>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "ETag": "W/\"HBGfhjUCv59feDksnNRsXlh_t38\"",
+      "Cache-Control": "private, max-age=60, must-revalidate"
+    },
+    "body": {
+      "data": {
+        "projectId": "10000000-0000-4000-8000-000000000001",
+        "estimateId": "90000000-0000-4000-8000-000000000004",
+        "vorId": "d0000000-0000-4000-8000-000000000004",
+        "vorNo": 4,
+        "name": "Грунтование, корпус 2",
+        "archived": false,
+        "deletionMarked": true,
+        "currentRevision": {
+          "id": "e0000000-0000-4000-8000-000000000004",
+          "seq": 1,
+          "mode": "initial",
+          "createdAt": "2026-12-04T07:00:00.000Z"
+        },
+        "filters": {
+          "categories": [
+            {
+              "id": "40000000-0000-4000-8000-000000000001",
+              "name": "Отделочные работы"
+            }
+          ],
+          "types": [],
+          "zones": [],
+          "floorsText": "",
+          "locationTypes": [],
+          "volumeType": "all",
+          "onlyUnreconciled": false,
+          "source": "all",
+          "locationTags": []
+        },
+        "hashSchemaVersion": 4,
+        "contentToken": "sha256:29ecbb0c932b47bc03e2b6e6663f4466c64cdbe0ff16148432662a11a9f27549",
+        "priceToken": "sha256:5fbbbac67d9a36589c44d51eddf6af2782b16c052d229d6633da2a35764fef06",
+        "rows": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000008",
+            "costTypeId": "50000000-0000-4000-8000-000000000002",
+            "costCategoryId": "40000000-0000-4000-8000-000000000001",
+            "rateId": null,
+            "description": "Грунтование стен",
+            "unit": "м2",
+            "unitId": null,
+            "quantity": 520,
+            "unitPrice": 35,
+            "total": 18200,
+            "sortOrder": 1,
+            "locations": [
+              {
+                "floors": [
+                  6
+                ],
+                "zoneId": "20000000-0000-4000-8000-000000000002"
+              }
+            ],
+            "locationTypeName": null,
+            "locationTagName": null,
+            "volumeType": "main",
+            "source": "manual",
+            "needsReview": false,
+            "externalRef": null,
+            "version": 1,
+            "materials": [],
+            "rdCiphers": [],
+            "printed": {
+              "costCategoryName": "Отделочные работы",
+              "costTypeName": "Малярные работы",
+              "locationLabel": "Корпус 2 · эт. 6",
+              "typeName": null,
+              "notes": null,
+              "files": [],
+              "composition": null
+            },
+            "rowHash": "sha256:b2fe3cf4f0d090b1dd78711bb5c2c46b361dd9d9cf29a0521651c2f01a1ca6f8"
+          }
+        ],
+        "removed": []
+      }
+    }
+  }
+}

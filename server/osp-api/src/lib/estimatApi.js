@@ -46,6 +46,9 @@ export const ESTIMAT_OPERATIONS = Object.freeze([
 // Волна EstiMat (а)+(б): карточка ВОР и её текущий состав. Пути предварительные (утверждены по смыслу, адреса сообщит
 // EstiMat вместе с версией API — этап 6 плана); пока их нет в openapi.json, карточка и состав недоступны с причиной not_in_api.
 export const ESTIMAT_VOR_DETAIL_OPERATIONS = Object.freeze(['GET /vors/{}', 'GET /vors/{}/items'])
+// Контракт живых ВОР (ред. 4): операция для новой выжимки, не требование прежнего адаптера или CLI.
+// Чтение содержимого подключается отдельно, на этапе Э5.
+export const ESTIMAT_VOR_CONTENT_OPERATIONS = Object.freeze(['GET /vors/{}/content'])
 export const ESTIMAT_API_LIMITS = Object.freeze({ nameChars: 1_000, textChars: 20_000, pages: 10_000, locations: 500, floors: 500 })
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

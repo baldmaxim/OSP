@@ -1,5 +1,6 @@
 // Выжимка спецификации внешнего API EstiMat — только операции, которыми пользуется ОСП (ESTIMAT_OPERATIONS и, если они уже есть
-// в спецификации, ESTIMAT_VOR_DETAIL_OPERATIONS из server/osp-api/src/lib/estimatApi.js), и схемы, на которые они ссылаются.
+// в спецификации, ESTIMAT_VOR_DETAIL_OPERATIONS и ESTIMAT_VOR_CONTENT_OPERATIONS из server/osp-api/src/lib/estimatApi.js),
+// и схемы, на которые они ссылаются.
 // По выжимке тест сверяет поддельный EstiMat (tests/osp-api/lib/fake-estimat.mjs) и пути адаптера.
 //
 //   node scripts/estimat-openapi-digest.mjs <путь к openapi.snapshot.json или openapi.json> [файл выжимки]
@@ -10,7 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { ESTIMAT_OPERATIONS, ESTIMAT_VOR_DETAIL_OPERATIONS } from '../server/osp-api/src/lib/estimatApi.js'
+import { ESTIMAT_OPERATIONS, ESTIMAT_VOR_DETAIL_OPERATIONS, ESTIMAT_VOR_CONTENT_OPERATIONS } from '../server/osp-api/src/lib/estimatApi.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCHEMA_REF = '#/components/schemas/'
@@ -34,7 +35,8 @@ export function buildDigest(spec, { source = 'EstiMat server/openapi.snapshot.js
   }
   const missing = ESTIMAT_OPERATIONS.filter((k) => !byTemplate.has(k))
   if (missing.length) throw new Error(`в спецификации нет операций ОСП: ${missing.join(', ')}`)
-  const wanted = [...ESTIMAT_OPERATIONS, ...ESTIMAT_VOR_DETAIL_OPERATIONS.filter((k) => byTemplate.has(k))]
+  const optional = [...ESTIMAT_VOR_DETAIL_OPERATIONS, ...ESTIMAT_VOR_CONTENT_OPERATIONS]
+  const wanted = [...ESTIMAT_OPERATIONS, ...optional.filter((k) => byTemplate.has(k))]
   const responses = spec.components?.responses || {}
   const operations = {}
   for (const key of wanted) {

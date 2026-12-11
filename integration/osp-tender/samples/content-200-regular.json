@@ -1,0 +1,219 @@
+{
+  "about": "Обычная ВОР: строка с двумя местами, расценкой (composition), типом и шифрами РД (с датой версии и без); материал из справочника (materialId) и вне его (materialId: null); строка с примечанием и файлом. Кровля той же сметы — вне отбора ВОР.",
+  "request": {
+    "method": "GET",
+    "url": "/api/external/v1/vors/d0000000-0000-4000-8000-000000000001/content",
+    "headers": {
+      "Authorization": "Bearer <ключ служебной учётки EstiMat>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "ETag": "W/\"Ypga_SJhVJnATwUS8Kiesvr-8hC\"",
+      "Cache-Control": "private, max-age=60, must-revalidate"
+    },
+    "body": {
+      "data": {
+        "projectId": "10000000-0000-4000-8000-000000000001",
+        "estimateId": "90000000-0000-4000-8000-000000000001",
+        "vorId": "d0000000-0000-4000-8000-000000000001",
+        "vorNo": 1,
+        "name": "Отделка, корпуса 1–2",
+        "archived": false,
+        "deletionMarked": false,
+        "currentRevision": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "seq": 1,
+          "mode": "initial",
+          "createdAt": "2026-12-01T07:00:00.000Z"
+        },
+        "filters": {
+          "categories": [
+            {
+              "id": "40000000-0000-4000-8000-000000000001",
+              "name": "Отделочные работы"
+            }
+          ],
+          "types": [],
+          "zones": [],
+          "floorsText": "",
+          "locationTypes": [],
+          "volumeType": "all",
+          "onlyUnreconciled": false,
+          "source": "all",
+          "locationTags": []
+        },
+        "hashSchemaVersion": 4,
+        "contentToken": "sha256:57eeb0dca639cf68bdaa52fbc2b2e71d2b9660f3e6fd2c1a7af2ca84efce6608",
+        "priceToken": "sha256:74b51e01f091f3ff78bc1f05da9d775ee783f81d22f7c83de9c4eb4ec1700802",
+        "rows": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "costTypeId": "50000000-0000-4000-8000-000000000001",
+            "costCategoryId": "40000000-0000-4000-8000-000000000001",
+            "rateId": "60000000-0000-4000-8000-000000000001",
+            "description": "Штукатурка стен гипсовой смесью по сетке",
+            "unit": "м2",
+            "unitId": null,
+            "quantity": 1250.5,
+            "unitPrice": 610,
+            "total": 762805,
+            "sortOrder": 1,
+            "locations": [
+              {
+                "floors": [
+                  2,
+                  3
+                ],
+                "zoneId": "20000000-0000-4000-8000-000000000001"
+              },
+              {
+                "floors": [
+                  2
+                ],
+                "zoneId": "20000000-0000-4000-8000-000000000002"
+              }
+            ],
+            "locationTypeName": "Квартиры",
+            "locationTagName": null,
+            "volumeType": "main",
+            "source": "manual",
+            "needsReview": false,
+            "externalRef": null,
+            "version": 1,
+            "materials": [
+              {
+                "id": "b0000000-0000-4000-8000-000000000001",
+                "itemId": "a0000000-0000-4000-8000-000000000001",
+                "materialId": "70000000-0000-4000-8000-000000000001",
+                "description": "Смесь штукатурная гипсовая",
+                "unit": "кг",
+                "unitId": null,
+                "quantity": 15006,
+                "unitPrice": 14.2,
+                "total": 213085.2,
+                "qtyRatio": 12,
+                "qtyBase": null,
+                "isBase": false,
+                "acquirer": "gc",
+                "status": "confirmed",
+                "needsReview": false,
+                "sortOrder": 1,
+                "externalRef": null,
+                "version": 1
+              },
+              {
+                "id": "b0000000-0000-4000-8000-000000000002",
+                "itemId": "a0000000-0000-4000-8000-000000000001",
+                "materialId": null,
+                "description": "Сетка штукатурная стеклотканевая",
+                "unit": "м2",
+                "unitId": null,
+                "quantity": 1313.03,
+                "unitPrice": 48.5,
+                "total": 63681.955,
+                "qtyRatio": 1.05,
+                "qtyBase": null,
+                "isBase": false,
+                "acquirer": "contractor",
+                "status": "confirmed",
+                "needsReview": false,
+                "sortOrder": 2,
+                "externalRef": null,
+                "version": 1
+              }
+            ],
+            "rdCiphers": [
+              {
+                "id": "80000000-0000-4000-8000-000000000002",
+                "code": "АР-1",
+                "latestDate": null
+              },
+              {
+                "id": "80000000-0000-4000-8000-000000000001",
+                "code": "КЖ-2.1",
+                "latestDate": "2026-11-02"
+              }
+            ],
+            "printed": {
+              "costCategoryName": "Отделочные работы",
+              "costTypeName": "Штукатурные работы",
+              "locationLabel": "Корпус 1, Корпус 2 · эт. 2-3",
+              "typeName": "Квартиры",
+              "notes": null,
+              "files": [],
+              "composition": "Огрунтовка основания, установка маяков, штукатурка в один слой по сетке"
+            },
+            "rowHash": "sha256:c9fd2a3c27b779cdda6bd1be53125bdd4861b4b14e47698a5d99628629ef78d7"
+          },
+          {
+            "id": "a0000000-0000-4000-8000-000000000002",
+            "costTypeId": "50000000-0000-4000-8000-000000000002",
+            "costCategoryId": "40000000-0000-4000-8000-000000000001",
+            "rateId": null,
+            "description": "Окраска стен водоэмульсионной краской за 2 раза",
+            "unit": "м2",
+            "unitId": null,
+            "quantity": 980,
+            "unitPrice": 185.4,
+            "total": 181692,
+            "sortOrder": 2,
+            "locations": [
+              {
+                "floors": [
+                  2
+                ],
+                "zoneId": "20000000-0000-4000-8000-000000000001"
+              }
+            ],
+            "locationTypeName": null,
+            "locationTagName": null,
+            "volumeType": "main",
+            "source": "manual",
+            "needsReview": false,
+            "externalRef": null,
+            "version": 1,
+            "materials": [
+              {
+                "id": "b0000000-0000-4000-8000-000000000003",
+                "itemId": "a0000000-0000-4000-8000-000000000002",
+                "materialId": null,
+                "description": "Краска водоэмульсионная интерьерная",
+                "unit": "л",
+                "unitId": null,
+                "quantity": 294,
+                "unitPrice": 312,
+                "total": 91728,
+                "qtyRatio": 0.3,
+                "qtyBase": null,
+                "isBase": false,
+                "acquirer": null,
+                "status": "confirmed",
+                "needsReview": false,
+                "sortOrder": 1,
+                "externalRef": null,
+                "version": 1
+              }
+            ],
+            "rdCiphers": [],
+            "printed": {
+              "costCategoryName": "Отделочные работы",
+              "costTypeName": "Малярные работы",
+              "locationLabel": "Корпус 1 · эт. 2",
+              "typeName": null,
+              "notes": "Цвет — по паспорту отделки, лист 3",
+              "files": [
+                "паспорт-отделки-л3.pdf"
+              ],
+              "composition": null
+            },
+            "rowHash": "sha256:bb16e0e9a4ae5efa79cbf9e601404a45f56996923bad29c9afee235d4e99c3bb"
+          }
+        ],
+        "removed": []
+      }
+    }
+  }
+}

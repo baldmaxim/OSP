@@ -1,0 +1,30 @@
+{
+  "about": "Проверка перед записью связи: expectedToken не совпал с текущим contentToken — текущий в details.contentToken.",
+  "request": {
+    "method": "GET",
+    "url": "/api/external/v1/vors/d0000000-0000-4000-8000-000000000001/content?expectedToken=sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "headers": {
+      "Authorization": "Bearer <ключ служебной учётки EstiMat>"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "state_conflict",
+      "message": "Содержимое ВОР изменилось: токен не совпал с текущим",
+      "failureClass": "business_rule",
+      "recovery": {
+        "strategy": "reread_then_retry",
+        "sameIdempotencyKey": false
+      },
+      "requestId": "00000000-0000-4000-8000-000000000000",
+      "details": {
+        "reason": "content_changed",
+        "contentToken": "sha256:57eeb0dca639cf68bdaa52fbc2b2e71d2b9660f3e6fd2c1a7af2ca84efce6608"
+      }
+    }
+  }
+}

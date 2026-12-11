@@ -1,0 +1,18 @@
+{
+  "about": "Повтор с If-None-Match = ETag прошлого ответа: состав не изменился — 304 без тела.",
+  "request": {
+    "method": "GET",
+    "url": "/api/external/v1/vors/d0000000-0000-4000-8000-000000000001/content",
+    "headers": {
+      "Authorization": "Bearer <ключ служебной учётки EstiMat>",
+      "If-None-Match": "W/\"Ypga_SJhVJnATwUS8Kiesvr-8hC\""
+    }
+  },
+  "response": {
+    "status": 304,
+    "headers": {
+      "ETag": "W/\"Ypga_SJhVJnATwUS8Kiesvr-8hC\"",
+      "Cache-Control": "private, max-age=60, must-revalidate"
+    }
+  }
+}
