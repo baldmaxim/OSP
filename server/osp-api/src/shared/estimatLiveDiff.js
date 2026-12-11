@@ -8,9 +8,13 @@
 const invalid = () => { throw new TypeError('Некорректная структура состава или базиса ВОР EstiMat') }
 const object = value => value && typeof value === 'object' && !Array.isArray(value) ? value : invalid()
 const string = value => typeof value === 'string' ? value : invalid()
-const nonempty = value => typeof value === 'string' && value.length > 0 ? value : invalid()
+// DTO ред. 4 использует z.guid(): не ограничиваем версию UUID, но не
+// допускаем произвольную строку в полях идентичности. Написание сохраняем
+// для отображения; в ключах сопоставления регистр незначим.
+const uuid = value => typeof value === 'string' && value.length === 36 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ? value : invalid()
+const nullableUuid = value => value === null ? null : uuid(value)
 // Только формат контракта, никаких вычислений или толкования токенов.
-const isToken = value => typeof value === 'string' && /^sha256:[0-9a-f]{64}$/.test(value)
+const isToken = value => typeof value === 'string' && value.length === 71 && /^sha256:[0-9a-f]{64}$/.test(value)
 const token = value => isToken(value) ? value : invalid()
 const nullableString = value => value === null ? null : string(value)
 const number = value => typeof value === 'number' && Number.isFinite(value) ? value : invalid()
@@ -31,7 +35,7 @@ const compareText = (a, b) => a === b ? 0 : a < b ? -1 : 1
 // необработанный объект: лишнее игнорируем, неправильный тип — отказ.
 function namedId(value) {
   const row = object(value)
-  return { id: nonempty(row.id), name: string(row.name) }
+  return { id: uuid(row.id), name: string(row.name) }
 }
 function projectFilters(value) {
   const f = object(value)
@@ -62,7 +66,7 @@ function projectPrinted(value) {
 function projectLocations(values) {
   return list(values).map(value => {
     const r = object(value)
-    return { zoneId: nullableString(r.zoneId), floors: list(r.floors).map(integer) }
+    return { zoneId: nullableUuid(r.zoneId), floors: list(r.floors).map(integer) }
   })
 }
 function projectCiphers(values) {
@@ -78,10 +82,10 @@ function projectMaterial(value, order, itemId, fromBasis) {
   const m = object(value)
   if (fromBasis) {
     if (m.order !== order) invalid()
-  } else if (identity(nonempty(m.itemId)) !== identity(itemId)) invalid()
+  } else if (identity(uuid(m.itemId)) !== identity(itemId)) invalid()
   return {
-    id: nonempty(m.id), order,
-    materialId: nullableString(m.materialId),
+    id: uuid(m.id), order,
+    materialId: nullableUuid(m.materialId),
     description: string(m.description), unit: string(m.unit),
     quantity: number(m.quantity), qtyRatio: nullableNumber(m.qtyRatio),
   }
@@ -90,14 +94,14 @@ function projectRows(values, fromBasis = false) {
   const items = new Set(), materials = new Set()
   return list(values).map((value, order) => {
     const r = object(value)
-    const itemId = nonempty(fromBasis ? r.itemId : r.id)
+    const itemId = uuid(fromBasis ? r.itemId : r.id)
     if (fromBasis && r.order !== order) invalid()
     if (items.has(identity(itemId))) invalid()
     items.add(identity(itemId))
     return {
       itemId, order, rowHash: token(r.rowHash),
       description: string(r.description), unit: string(r.unit), quantity: number(r.quantity),
-      costCategoryId: nullableString(r.costCategoryId), costTypeId: nullableString(r.costTypeId),
+      costCategoryId: nullableUuid(r.costCategoryId), costTypeId: nullableUuid(r.costTypeId),
       printed: projectPrinted(r.printed),
       locations: projectLocations(r.locations),
       locationTypeName: nullableString(r.locationTypeName), locationTagName: nullableString(r.locationTagName),
@@ -115,13 +119,13 @@ function projectRows(values, fromBasis = false) {
 function projectRevision(value) {
   if (value === null) return null
   const r = object(value)
-  return { id: nonempty(r.id), seq: integer(r.seq), mode: string(r.mode), createdAt: string(r.createdAt) }
+  return { id: uuid(r.id), seq: integer(r.seq), mode: string(r.mode), createdAt: string(r.createdAt) }
 }
 function projectRemoved(values, rows) {
   const ids = new Set(rows.map(r => identity(r.itemId)))
   return list(values).map(value => {
     const r = object(value)
-    const itemId = nonempty(r.itemId), id = identity(itemId)
+    const itemId = uuid(r.itemId), id = identity(itemId)
     if (ids.has(id) || (r.mark !== 'dropped' && r.mark !== 'deleted')) invalid()
     ids.add(id)
     return { itemId, mark: r.mark, description: string(r.description) }
@@ -134,8 +138,8 @@ export function projectEstimatContent(data) {
   const d = object(data)
   const rows = projectRows(d.rows)
   return {
-    projectId: nonempty(d.projectId), estimateId: nonempty(d.estimateId),
-    vorId: nonempty(d.vorId), vorNo: integer(d.vorNo), name: string(d.name),
+    projectId: uuid(d.projectId), estimateId: uuid(d.estimateId),
+    vorId: uuid(d.vorId), vorNo: integer(d.vorNo), name: string(d.name),
     archived: boolean(d.archived), deletionMarked: boolean(d.deletionMarked),
     currentRevision: projectRevision(d.currentRevision),
     contentToken: token(d.contentToken), hashSchemaVersion: positiveInteger(d.hashSchemaVersion),
@@ -198,10 +202,26 @@ function reorderedIds(previous, current, key) {
   for (let i = 0; i < newCommon.length; i++) if (oldCommon[i] !== newCommon[i]) result.add(newCommon[i])
   return result
 }
+// normalizeLocations EstiMat (vor-content.ts, ред. 4): порядок зон и
+// этажей в массиве не часть местоположения. Сортируем копии для сравнения;
+// printed.locationLabel и сами массивы в публичном DTO остаются как есть.
+function compareLocationsValue(locations) {
+  return locations.map(l => ({
+    zoneId: l.zoneId === null ? null : identity(l.zoneId),
+    floors: [...l.floors].sort((a, b) => a - b),
+  })).sort((a, b) => compareText(a.zoneId ?? '', b.zoneId ?? ''))
+}
+function comparableField(value, field) {
+  if (field === 'locations') return compareLocationsValue(value)
+  if (['costCategoryId', 'costTypeId', 'materialId'].includes(field)) {
+    return value === null ? null : identity(value)
+  }
+  return value
+}
 function changedFields(before, after, fields, prefix = '') {
   const changes = []
   for (const k of fields) {
-    if (!equal(before[k], after[k])) changes.push({ field: prefix + k, before: before[k], after: after[k] })
+    if (!equal(comparableField(before[k], prefix + k), comparableField(after[k], prefix + k))) changes.push({ field: prefix + k, before: before[k], after: after[k] })
   }
   return changes
 }
@@ -211,13 +231,17 @@ function compareMaterials(current, previous = []) {
   const oldById = new Map(previous.map(m => [key(m), m]))
   const newIds = new Set(current.map(key))
   const moved = reorderedIds(previous, current, key)
-  const out = current.map(m => {
+  const out = []
+  for (const m of current) {
     const old = oldById.get(key(m))
-    if (!old) return { id: m.id, state: 'added', reordered: false, changes: [] }
+    if (!old) {
+      out.push({ id: m.id, state: 'added', reordered: false, changes: [] })
+      continue
+    }
     const reordered = moved.has(key(m))
     const changes = changedFields(old, m, MATERIAL_FIELDS)
-    return { id: m.id, state: changes.length ? 'changed' : reordered ? 'reordered' : 'unchanged', reordered, changes }
-  })
+    if (changes.length || reordered) out.push({ id: m.id, state: changes.length ? 'changed' : 'reordered', reordered, changes })
+  }
   for (const m of previous) {
     if (!newIds.has(key(m))) out.push({ id: m.id, state: 'excluded', reordered: false, changes: [], row: m })
   }
@@ -232,7 +256,7 @@ function compareRow(row, old, reordered, schemaChanged) {
     ...changedFields(old.printed, row.printed, PRINTED_FIELDS, 'printed.'),
   ]
   const materials = compareMaterials(row.materials, old.materials)
-  const materialsChanged = materials.some(m => m.state !== 'unchanged')
+  const materialsChanged = materials.length > 0
   // rowHash покрывает печатное содержание, но не шифры. Изменение токена
   // неизвестного поля не скрываем даже при одинаковых сравнимых значениях.
   // При смене схемы сравниваем только значения (schemaChanged отдельно).
@@ -240,24 +264,32 @@ function compareRow(row, old, reordered, schemaChanged) {
   if (!schemaChanged && old.rowHash !== row.rowHash && !knownHashChange) {
     changes.push({ field: 'rowHash', before: old.rowHash, after: row.rowHash })
   }
+  if (!changes.length && !materialsChanged && !reordered) return null
   return {
-    itemId: row.itemId, state: changes.length || materialsChanged ? 'changed' : reordered ? 'reordered' : 'unchanged',
+    itemId: row.itemId, state: changes.length || materialsChanged ? 'changed' : 'reordered',
     reordered, changes, materials,
   }
 }
 
-// Отбор — множества именованных справочников: порядок элементов выбора
-// не изменение фильтра. Текст/объём/признаки сравниваются без преобразований.
+// Сравнение самого отбора, не его подписей: правила EstiMat
+// vor-identity.ts / canonicalFloorsText. Диапазон 2-4 намеренно НЕ
+// раскрываем в 2,3,4 — для идентичности ВОР это разные отборы. Не
+// пересчитываем filtersKey, contentToken или хэши; только сравниваем
+// значения по каноническим правилам, сохраняя исходные подписи и текст.
 function compareFilterValue(filters) {
-  const sort = rows => [...rows].sort((a, b) => compareText(a.id, b.id) || compareText(a.name, b.name))
+  const ids = rows => [...new Set(rows.map(r => identity(r.id)))].sort()
+  const floors = filters.floorsText.replace(/[^0-9,-]/g, '').split(',').filter(Boolean)
   return {
-    ...filters, categories: sort(filters.categories), types: sort(filters.types), zones: sort(filters.zones),
-    locationTypes: sort(filters.locationTypes), locationTags: sort(filters.locationTags),
+    categories: ids(filters.categories), types: ids(filters.types), zones: ids(filters.zones),
+    locationTypes: ids(filters.locationTypes), locationTags: ids(filters.locationTags),
+    floorsText: [...new Set(floors)].sort().join(','),
+    volumeType: filters.volumeType, onlyUnreconciled: filters.onlyUnreconciled, source: filters.source,
   }
 }
 
 // Diff содержит только id, признаки и значения изменённых полей; полные
 // текущие строки живут в content ровно один раз, исключённые — из safe basis.
+// Дифф разреженный: отсутствие id работы/материала означает без изменений.
 // Состояние reordered может сочетаться с changed; counts.reordered включает
 // оба случая, а associated state показывает главный тип изменения.
 export function compareEstimatContent(data, basis = null) {
@@ -270,7 +302,11 @@ export function compareEstimatContent(data, basis = null) {
   const currentIds = new Set(content.rows.map(key))
   const moved = reorderedIds(previous, content.rows, key)
   const schemaChanged = !!old && old.hashSchemaVersion !== content.hashSchemaVersion
-  const rows = content.rows.map(row => compareRow(row, oldById.get(key(row)), moved.has(key(row)), schemaChanged))
+  const rows = []
+  for (const row of content.rows) {
+    const entry = compareRow(row, oldById.get(key(row)), moved.has(key(row)), schemaChanged)
+    if (entry) rows.push(entry)
+  }
   const reasons = new Map(content.removed.map(row => [identity(row.itemId), row.mark]))
   const excludedRows = previous.filter(row => !currentIds.has(key(row)))
     .map(row => ({ row, reason: reasons.get(key(row)) || 'unknown' }))

@@ -81,7 +81,7 @@ describe('Э5a: только разрешённые сравнимые поля'
     assert.equal(result.diff.priceChanged, true)
     assert.equal(result.diff.schemaChanged, false)
     assert.deepEqual(result.content, projectEstimatContent(before))
-    assert.ok(result.diff.rows.every(r => r.state === 'unchanged'))
+    assert.deepEqual(result.diff.rows, [])
     noPrices(result)
     assert.doesNotMatch(JSON.stringify(result), /999999999[1-4]|sha256:e{64}/)
   })
@@ -121,6 +121,53 @@ describe('Э5a: только разрешённые сравнимые поля'
     assert.equal(Object.hasOwn(history, 'priceToken'), false)
   })
 
+  it('все сравнимые UUID проходят формат guid; испорченный базис не выдаёт значения и не превращается в добавление/исключение', () => {
+    const actual = sample('regular')
+    const corruptions = [
+      d => { d.projectId = 'SECRET' }, d => { d.estimateId = 'SECRET' }, d => { d.vorId = 'SECRET' },
+      d => { d.currentRevision.id = 'SECRET' }, d => { d.rows[0].id = 'SECRET' },
+      d => { d.rows[0].id += '\n' },
+      d => { d.rows[0].costCategoryId = 'SECRET' }, d => { d.rows[0].costTypeId = 'SECRET' },
+      d => { d.rows[0].locations[0].zoneId = 'SECRET' },
+      d => { d.rows[0].materials[0].id = 'SECRET' }, d => { d.rows[0].materials[0].itemId = 'SECRET' },
+      d => { d.rows[0].materials[0].materialId = 'SECRET' },
+      d => { d.removed.push({ itemId: 'SECRET', mark: 'dropped', description: '' }) },
+      ...['categories', 'types', 'zones', 'locationTypes', 'locationTags'].map(k => d => { d.filters[k] = [{id: 'SECRET', name: 'Подпись'}] }),
+    ]
+    for (const corrupt of corruptions) {
+      const raw = clone(actual); corrupt(raw)
+      assert.throws(() => projectEstimatContent(raw), e => e instanceof TypeError && !/SECRET/.test(e.message))
+    }
+    for (const corrupt of [
+      b => { b.rows[0].itemId = 'SECRET' }, b => { b.rows[0].costCategoryId = 'SECRET' },
+      b => { b.rows[0].costTypeId = 'SECRET' }, b => { b.rows[0].locations[0].zoneId = 'SECRET' },
+      b => { b.rows[0].materials[0].id = 'SECRET' }, b => { b.rows[0].materials[0].materialId = 'SECRET' },
+      b => { b.filters.categories[0].id = 'SECRET' },
+    ]) {
+      const basis = buildEstimatBasis(actual); corrupt(basis)
+      assert.throws(() => projectEstimatBasis(basis), e => e instanceof TypeError && !/SECRET/.test(e.message))
+      assert.throws(() => compareEstimatContent(actual, basis), e => e instanceof TypeError && !/SECRET/.test(e.message))
+    }
+  })
+
+  it('регистр UUID не меняет идентичность работ, материалов, разделов, зон или фильтров', () => {
+    const before = sample('regular')
+    const r = before.rows[0]
+    r.costCategoryId = id(85); r.costTypeId = id(86); r.locations[0].zoneId = id(87)
+    r.materials[0].materialId = id(88)
+    before.filters.zones = [{ id: id(87), name: 'Корпус' }]
+    const after = clone(before), row = after.rows[0]
+    row.id = row.id.toUpperCase(); row.costCategoryId = row.costCategoryId.toUpperCase(); row.costTypeId = row.costTypeId.toUpperCase()
+    row.locations[0].zoneId = row.locations[0].zoneId.toUpperCase()
+    for (const m of row.materials) { m.id = m.id.toUpperCase(); m.itemId = row.id; if (m.materialId) m.materialId = m.materialId.toUpperCase() }
+    after.filters.zones[0].id = after.filters.zones[0].id.toUpperCase()
+    const result = compare(before, after)
+    assert.deepEqual(result.diff.counts, zero)
+    assert.deepEqual(result.diff.rows, [])
+    assert.equal(result.diff.filterChanged, false)
+    assert.equal(result.content.rows[0].itemId, row.id, 'исходное написание в отображаемом DTO сохраняется')
+  })
+
   it('испорченный тип сравнимого поля, повтор id или чужой родитель материала — отказ без значений ответа', () => {
     const actual = sample('regular')
     for (const corrupt of [
@@ -130,6 +177,7 @@ describe('Э5a: только разрешённые сравнимые поля'
       d => { d.filters.categories[0].name = { total: 'SECRET' } },
       d => { d.rows[0].quantity = NaN },
       d => { d.rows[0].rowHash = 'SECRET_NO_HASH' },
+      d => { d.rows[0].rowHash += '\n' },
       d => { delete d.filters.categories[0] },
       d => { d.rows[0].materials[0].itemId = d.rows[1].id },
       d => { d.rows.push(clone(d.rows[0])) },
@@ -191,6 +239,27 @@ describe('Э5a: сравнение состава, структуры, мате�
     noPrices(result)
   })
 
+  it('порядок зон и этажей не меняет местоположение; проекция хранит исходные массивы, новый этаж виден', () => {
+    const before = sample('regular'), after = clone(before)
+    before.rows[0].locations.push({ zoneId: null, floors: [-2, 1] })
+    after.rows[0].locations = clone(before.rows[0].locations).reverse()
+    for (const l of after.rows[0].locations) l.floors.reverse()
+    let result = compare(before, after)
+    assert.deepEqual(result.diff.counts, zero)
+    assert.deepEqual(result.diff.rows, [])
+    assert.deepEqual(result.content.rows[0].locations, after.rows[0].locations)
+    assert.notDeepEqual(result.content.rows[0].locations, before.rows[0].locations)
+    after.rows[0].locations[0].floors.push(9)
+    result = compare(before, after)
+    assert.equal(result.diff.rows[0].state, 'changed')
+    assert.deepEqual(changed(result.diff.rows[0], 'locations').before, before.rows[0].locations)
+    assert.deepEqual(changed(result.diff.rows[0], 'locations').after, after.rows[0].locations)
+    after.rows[0].locations = clone(before.rows[0].locations)
+    after.rows[0].printed.locationLabel += ' (уточнено)'
+    result = compare(before, after)
+    assert.deepEqual(result.diff.rows[0].changes.map(c => c.field), ['printed.locationLabel'])
+  })
+
   it('материал с одинаковым materialId, но новым id экземпляра — добавлен; удаление и изменения подсвечивают работу', () => {
     const before = sample('regular'), after = clone(before)
     const old = before.rows[0].materials
@@ -227,9 +296,8 @@ describe('Э5a: сравнение состава, структуры, мате�
     const added = { ...clone(old[0]), id: id(95) }
     after.rows[0].materials = [added, ...old]
     let result = compare(before, after)
-    assert.deepEqual(result.diff.rows[0].materials.map(m => [m.state, m.reordered]), [
-      ['added', false], ['unchanged', false], ['unchanged', false],
-    ])
+    assert.deepEqual(result.diff.rows[0].materials.map(m => [m.state, m.reordered]), [['added', false]])
+    assert.equal(result.content.rows[0].materials.length, 3)
     after.rows[0].materials = [old[1], added, old[0]]
     result = compare(before, after)
     assert.deepEqual(result.diff.rows[0].materials.map(m => [m.state, m.reordered]), [
@@ -247,7 +315,7 @@ describe('Э5a: сравнение состава, структуры, мате�
     after.contentToken = token('9')
     let result = compare(before, after)
     assert.deepEqual(result.diff.counts, { added: 1, changed: 0, excluded: 1, reordered: 0 })
-    assert.deepEqual(result.diff.rows.map(r => r.state), ['added', 'unchanged', 'unchanged'])
+    assert.deepEqual(result.diff.rows.map(r => r.state), ['added'])
     assert.equal(result.diff.excludedRows[0].reason, 'dropped')
     assert.equal(result.diff.excludedRows[0].row.quantity, b.quantity)
     const reordered = withRows(data, [c, { ...a, quantity: 5 }, d])
@@ -299,7 +367,7 @@ describe('Э5a: сравнение состава, структуры, мате�
     assert.equal(result.diff.schemaChanged, true, 'нужно обычное принятие на новом базисе')
     assert.equal(result.diff.tokenChanged, true)
     assert.deepEqual(result.diff.counts, zero)
-    assert.deepEqual(result.diff.rows[0].changes, [])
+    assert.deepEqual(result.diff.rows, [])
     after.rows[0].quantity += 1
     result = compare(before, after)
     assert.equal(result.diff.rows[0].state, 'changed')
@@ -325,6 +393,67 @@ describe('Э5a: сравнение состава, структуры, мате�
     after.filters.onlyUnreconciled = !before.filters.onlyUnreconciled
     after.contentToken = token('6')
     assert.equal(compare(before, after).diff.filterChanged, true)
+  })
+
+  it('фильтры сравнивают канон отбора EstiMat: UUID-множества, подписи не часть отбора, диапазоны этажей не раскрываем', () => {
+    const before = sample('regular')
+    before.filters.floorsText = '1, 2'
+    for (const k of ['categories', 'types', 'zones', 'locationTypes', 'locationTags']) {
+      before.filters[k] = [{ id: id(101), name: 'Подпись 1' }, { id: id(102), name: 'Подпись 2' }]
+    }
+    const after = clone(before)
+    after.filters.floorsText = '2,1'
+    for (const k of ['categories', 'types', 'zones', 'locationTypes', 'locationTags']) {
+      after.filters[k].reverse()
+      after.filters[k][0].id = after.filters[k][0].id.toUpperCase()
+      after.filters[k][0].name = 'Переименовано'
+      after.filters[k].push(clone(after.filters[k][0]))
+    }
+    let result = compare(before, after)
+    assert.equal(result.diff.filterChanged, false)
+    assert.deepEqual(result.content.filters, after.filters, 'подписи/порядок/текст не канонизируются в проекции')
+    after.filters.categories = [{ id: id(103), name: 'Фактически новый выбор' }]
+    assert.equal(compare(before, after).diff.filterChanged, true)
+    const a = clone(before), b = clone(before)
+    a.filters.floorsText = ' -3--1, 2-4, 6, \ufeff 6 '
+    b.filters.floorsText = '6,2-4,-3--1'
+    assert.equal(compare(a, b).diff.filterChanged, false)
+    b.filters.floorsText = '-3,-2,-1,2,3,4,6'
+    assert.equal(compare(a, b).diff.filterChanged, true, '2-4 не равняется 2,3,4 по канону EstiMat')
+    a.filters.floorsText = '2–4, 6' // whitelist EstiMat удаляет длинное тире, не превращает его в дефис.
+    b.filters.floorsText = '6,24'
+    assert.equal(compare(a, b).diff.filterChanged, false)
+    for (const [key, value] of [['volumeType','additional'], ['source','api'], ['onlyUnreconciled',true]]) {
+      const c = clone(before); c.filters[key] = value
+      assert.equal(compare(before, c).diff.filterChanged, true, key)
+    }
+  })
+
+  it('крупный ВОР 6000×4: неизменный дифф пуст, полный current только один раз, одно изменение даёт одну запись', () => {
+    const data = sample('regular'), mat = data.rows[0].materials[0]
+    const rowTemplate = data.rows[0]
+    data.rows = Array.from({ length: 6000 }, (_, i) => {
+      const row = simpleRow(rowTemplate, i + 1)
+      row.materials = Array.from({ length: 4 }, (_, j) => ({
+        ...clone(mat), id: id(100000 + i * 4 + j), itemId: row.id, sortOrder: j,
+      }))
+      return row
+    })
+    const basis = buildEstimatBasis(data)
+    let result = compareEstimatContent(data, basis)
+    assert.equal(result.content.rows.length, 6000)
+    assert.equal(result.content.rows.reduce((n, r) => n + r.materials.length, 0), 24000)
+    assert.deepEqual(result.diff.rows, [])
+    assert.deepEqual(result.diff.excludedRows, [])
+    assert.deepEqual(result.diff.counts, zero)
+    data.rows.at(-1).materials[2].quantity += 1
+    data.rows.at(-1).rowHash = token('5')
+    data.contentToken = token('6')
+    result = compareEstimatContent(data, basis)
+    assert.equal(result.diff.rows.length, 1)
+    assert.equal(result.diff.rows[0].itemId, data.rows.at(-1).id)
+    assert.equal(result.diff.rows[0].materials.length, 1)
+    assert.deepEqual(result.diff.counts, { ...zero, changed: 1 })
   })
 
   it('отсутствие базиса: новые позиции без выдуманного сравнения токенов и цены', () => {
