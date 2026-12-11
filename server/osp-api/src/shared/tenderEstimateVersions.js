@@ -30,6 +30,30 @@ export function currentEstimateDocs(rows) {
   return [...seen].map(([name, versionId]) => ({ name, versionId }))
 }
 
+// Сотрудник читает метаданные до и после согласованного чтения строк.
+// Проверяем полный набор текущих редакций, в том числе пустые маркеры.
+export function editorEstimateBasis(rows, before, after) {
+  const key = v => JSON.stringify([v.id,v.estimate_name,v.seq,v.superseded_at,v.rows_count,v.created_at])
+  const a = new Set(before.map(key)), b = new Set(after.map(key))
+  if (a.size !== before.length || b.size !== after.length || a.size !== b.size || [...a].some(k=>!b.has(k))) return null
+  const versions = new Map(), counts = new Map(), names = new Set()
+  for (const v of after) {
+    if (!v.id || !v.estimate_name || !Number.isSafeInteger(v.rows_count) || v.rows_count<0 || versions.has(v.id)) return null
+    versions.set(v.id,v)
+    if (v.superseded_at==null) {
+      if (names.has(v.estimate_name)) return null
+      names.add(v.estimate_name)
+    }
+  }
+  for (const r of rows) {
+    const v=versions.get(r.version_id)
+    if (!v || v.estimate_name!==estimateDocName(r) || (v.superseded_at==null)!==isCurrentEstimateRow(r)) return null
+    counts.set(v.id,(counts.get(v.id)||0)+1)
+  }
+  if (after.some(v=>(counts.get(v.id)||0)!==v.rows_count)) return null
+  return after.filter(v=>v.superseded_at==null).map(v=>({name:v.estimate_name,versionId:v.id,seq:v.seq,rowsCount:v.rows_count}))
+}
+
 // Группа прежней версии: только её строки, даже если текущий ВОР уже удалён.
 // Метаданные читаются из таблицы версий (не считаем номер по числу оставшихся ВОР).
 export function historicalEstimateVersions(rows, versions) {

@@ -30,6 +30,8 @@ export default function EstimatVorOnlyPage() {
   const selected=liveSlotFromHash(location.hash)
   const slot=inScope?summary.slots?.find(s=>s.slotId===selected):null
   const [batchBusy,setBatchBusy]=useState(false),[cardBusy,setCardBusy]=useState(false)
+  const [actionMessage,setActionMessage]=useState(null)
+  useEffect(()=>{setActionMessage(null)},[tenderId,accessKey])
   const [files,setFiles]=useState(null),[filesToken,setFilesToken]=useState(0)
   const select=id=>{
     const search=new URLSearchParams(location.search);search.set('tab','package')
@@ -40,6 +42,7 @@ export default function EstimatVorOnlyPage() {
     <div className="lv-title-row"><h2>ВОРы и РД тендера</h2><button className="btn-secondary" onClick={()=>navigate('/vors')}>К реестру ВОР и РД</button></div>
     <p className="lv-note">Живые ВОР · связь с источником задаётся в EstiMat. Полная карточка тендера недоступна вашей роли.</p>
     {resource.loading&&!summary&&<div className="lv-note">Загрузка…</div>}
+    {!slot&&actionMessage&&<div className={actionMessage.ok?'lv-note':'lv-alert'} role={actionMessage.ok?'status':'alert'}>{actionMessage.text}</div>}
     {resource.error&&<div className="lv-alert" role="alert">{resource.error.message}<button className="btn-secondary btn-sm" onClick={()=>resource.reload()}>Повторить</button></div>}
     {inScope&&<>
       <DocTree label="Живые ВОР" selected={selected||'all'} onSelect={select} parent={{label:'Живые ВОР',count:summary.slots?.length||0}}
@@ -49,7 +52,7 @@ export default function EstimatVorOnlyPage() {
       {selected&&!slot&&!resource.loading&&<div className="lv-note">Связь не найдена в этом тендере</div>}
       {slot&&<LiveVorCard key={slot.slotId+accessKey} summary={{...summary,enabled:summary.enabled&&!resource.loading&&!resource.error}} slot={slot}
         accessKey={accessKey} canEdit={canEdit('vors')&&!batchBusy} canLoad={false} allowLoadedView={false} canPrices={canPrices}
-        onReload={resource.reload} onBusyChange={setCardBusy} onPublished={()=>setFilesToken(v=>v+1)}/>}
+        onReload={resource.reload} onActionMessage={setActionMessage} onBusyChange={setCardBusy} onPublished={()=>setFilesToken(v=>v+1)}/>}
       <div className="lv-actions"><button className="btn-secondary btn-sm" onClick={()=>setFiles(v=>v==='vor'?null:'vor')}>Файлы ВОР</button>
         <button className="btn-secondary btn-sm" onClick={()=>setFiles(v=>v==='rd'?null:'rd')}>РД</button></div>
       {files&&<TenderVorRdPanel tenderId={tenderId} part={files} canEdit={canEdit('vors')} refreshToken={filesToken}/>}

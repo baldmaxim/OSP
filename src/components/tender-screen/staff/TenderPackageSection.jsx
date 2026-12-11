@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useState, useEffect } from 'react'
 import { IconChevronDown, IconFile } from '../../icons/ActionIcons'
 import TenderVorRdPanel from '../../TenderVorRdPanel'
 import TenderRdCodesTab from '../../TenderRdCodesTab'
@@ -33,6 +33,8 @@ function VorView({ tenderId, canEdit, vor, live }) {
   const slot = slots.find(s => s.slotId === live?.selectedSlotId)
   const [batchBusy, setBatchBusy] = useState(false)
   const [cardBusy, setCardBusy] = useState(false)
+  const [actionMessage,setActionMessage]=useState(null)
+  useEffect(()=>{setActionMessage(null)},[tenderId,live?.accessKey])
 
   const toggleFiles = () => {
     setFilesMounted(true)
@@ -50,7 +52,7 @@ function VorView({ tenderId, canEdit, vor, live }) {
             <button type="button" className="btn-secondary" onClick={vor.onCancelPreview} disabled={vor.saving}>
               Отмена
             </button>
-            <button type="button" className="btn-primary" onClick={vor.onSave} disabled={vor.saving}>
+            <button type="button" className="btn-primary" onClick={vor.onSave} disabled={vor.saving||!vor.confirmed}>
               {vor.saving ? 'Сохранение…' : 'Сохранить ВОР в тендер'}
             </button>
           </div>
@@ -59,7 +61,7 @@ function VorView({ tenderId, canEdit, vor, live }) {
 
       {/* task 348: документы ВОР — переключение между ними и «Объединённый» (агрегированный из всех документов); у каждого —
           значок xlsx. Скрыто во время предпросмотра: там показывается ещё не сохранённый документ. */}
-      {!vor.preview && (vor.items.length > 0 || slots.length > 0) && (
+      {!vor.preview && (vor.hasVersions || slots.length > 0) && (
         <DocTabsTree
           docNames={vor.docNames}
           estimateItems={vor.items}
@@ -76,6 +78,7 @@ function VorView({ tenderId, canEdit, vor, live }) {
       {!vor.preview && <LiveVorBatch summary={live?.summary} allowed={live?.canEdit&&!live.loading&&!live.error}
         reload={live?.reload} blocked={cardBusy} onBusyChange={setBatchBusy} accessKey={live?.accessKey}/>}
       {live?.error && (!live.error.unavailable || live.selectedSlotId || slots.length>0) && <div className="lv-alert" role="alert">{live.error.message} <button className="btn-secondary btn-sm" onClick={()=>live.reload()}>Повторить</button></div>}
+      {!slot&&actionMessage&&<div className={actionMessage.ok?'lv-note':'lv-alert'} role={actionMessage.ok?'status':'alert'}>{actionMessage.text}</div>}
       {live?.selectedSlotId && !slot && !live?.error && <div className="lv-note">{live.loading?'Загрузка связи…':'Связь не найдена в этом тендере'}</div>}
       <div className="tsc-tools-row">
         {!slot && vor.canCollapse && (
@@ -97,21 +100,22 @@ function VorView({ tenderId, canEdit, vor, live }) {
           <IconChevronDown size={14} />
         </button>
         <span className="tsc-spacer" />
-        {canEdit && !slot && vor.items.length > 0 && !vor.preview && (
+        {canEdit && !slot && vor.confirmed && vor.hasVersions && !vor.preview && (
           <button
             type="button"
             className="btn-secondary"
             onClick={vor.onClear}
+            disabled={vor.saving}
             title={selectedAll ? 'Удалить все ВОРы тендера' : `Удалить ВОР «${vor.selectedDoc}»`}
           >
             {selectedAll ? 'Удалить все ВОРы' : `Удалить «${vor.selectedDoc}»`}
           </button>
         )}
-        {canEdit && !slot && (
+        {canEdit && !slot && vor.confirmed && (
           <label className="btn-primary estimate-import-label">
             {/* task 348: всегда «Добавить ВОР» — несколько документов могут сосуществовать (каждый со своим estimate_name). */}
             {vor.items.length > 0 || vor.preview ? '+ Добавить ВОР' : 'Импорт из Excel'}
-            <input ref={vor.fileRef} type="file" accept=".xlsx,.xls" onChange={vor.onFileSelect} style={{ display: 'none' }} />
+            <input ref={vor.fileRef} type="file" accept=".xlsx,.xls" onChange={vor.onFileSelect} disabled={vor.saving} style={{ display: 'none' }} />
           </label>
         )}
       </div>
@@ -123,14 +127,14 @@ function VorView({ tenderId, canEdit, vor, live }) {
       )}
 
       {!vor.preview && slot ? <LiveVorCard key={`${slot.slotId}:${live.accessKey}`} summary={{...live.summary,enabled:live.summary.enabled&&!live.error&&!live.loading}}
-        slot={slot} onBusyChange={setCardBusy} accessKey={live.accessKey} canEdit={live.canEdit&&!batchBusy} canLoad={live.canLoad&&!batchBusy} canPrices={live.canPrices}
-        onReload={live.reload} loadVersions={live.loadVersions} onLoaded={live.onLoaded} onPublished={live.onPublished}
+        slot={slot} onActionMessage={setActionMessage} onBusyChange={setCardBusy} allowLoadedView={slot.links?.some(l=>l.state!=='ended')} accessKey={live.accessKey} canEdit={live.canEdit&&!batchBusy} canLoad={live.canLoad&&!batchBusy} canPrices={live.canPrices}
+        onReload={live.reload} loadVersions={live.loadVersions} onLoadPending={live.onLoadPending} onLoadFailed={live.onLoadFailed} onLoaded={live.onLoaded} onPublished={live.onPublished}
         loadedVersionSeq={live.loadedVersions?.get(slot.estimateName)}
-        loadedCount={slot.estimateName ? vor.items.filter(r=>(r.estimate_name||'Основная смета')===slot.estimateName).length : null}
-        loadedContent={slot.estimateName && vor.items.some(r=>(r.estimate_name||'Основная смета')===slot.estimateName) ?
+        loadedCount={vor.confirmed&&slot.estimateName ? vor.items.filter(r=>(r.estimate_name||'Основная смета')===slot.estimateName).length : null}
+        loadedContent={!vor.confirmed ? <div className="lv-note">Загруженный состав не подтверждён.</div> : slot.estimateName && vor.items.some(r=>(r.estimate_name||'Основная смета')===slot.estimateName) ?
           <EstimateTable items={vor.items.filter(r=>(r.estimate_name||'Основная смета')===slot.estimateName)} collapsedSections={vor.collapsed} onToggleSection={vor.onToggleSection}/> :
           <div className="lv-note">Выпуск в текущий состав не загружен или текущий состав пуст.</div>}
-      /> : hasData ? (
+      /> : !vor.confirmed ? <div className="lv-note">Текущий состав ВОР не подтверждён.</div> : hasData ? (
         <EstimateTable
           items={vor.shown}
           collapsedSections={vor.collapsed}

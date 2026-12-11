@@ -2,7 +2,7 @@ import { describe,it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createEstimatClient } from '../../src/api/estimatClient.js'
 import { mergeLiveVorTree, liveCounts, liveActions, liveSlotFromHash, liveVorHref, lastReleaseOf, canViewLivePrices,
-  liveNotifications, estimateVersionFor, releaseRequestKey } from '../../src/utils/estimatLiveUiModel.js'
+  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices } from '../../src/utils/estimatLiveUiModel.js'
 import { loadEstimatNotifications } from '../../src/services/estimatLive.js'
 import { parseTabParam, tabSummaries } from '../../src/utils/tenderScreenModel.js'
 
@@ -46,10 +46,10 @@ describe('Внутренний клиент EstiMat',()=>{
 })
 describe('Модель живого слота',()=>{
   const release={releaseId:'latest',publicationChecked:true,publicationError:null,empty:false,publishedAt:'old'}
-  const link={linkId:'l',current:true,state:'active',fresh:true,actuality:'changed',source:{hasPayload:true,contentToken:'t'},lastReleaseId:'latest',releases:[{releaseId:'higher',seq:99},release]}
+  const link={linkId:'l',tenderId:'t',objectId:'o',current:true,state:'active',fresh:true,actuality:'changed',source:{status:'ok',hasPayload:true,contentToken:'t'},lastReleaseId:'latest',releases:[{releaseId:'higher',seq:99},release]}
   const slot={slotId:id,name:'Корпус',estimateName:'А',targetVersion:'3',currentPublication:{publicationId:'pub',releaseId:'other',s3DocumentId:'doc',publishedAt:'now'},links:[link]}
-  const summary={enabled:true,canEdit:true,readOnly:false,status:'Подготовка ВОР',binding:{liveEnabled:true},slots:[slot]}
-  const detail={slot,link,content:{contentToken:'t'}}
+  const summary={tenderId:'t',objectId:'o',enabled:true,canEdit:true,readOnly:false,status:'Подготовка ВОР',binding:{liveEnabled:true},slots:[slot]}
+  const detail={enabled:true,tender:summary,slot,link,baseline:'ack',diff:{tokenChanged:true},content:{contentToken:'t'}}
   it('состав загруженных документов один раз, pointer не max seq, ссылка после F5',()=>{
     assert.deepEqual(mergeLiveVorTree(['А','Б'],[{estimate_name:'А'},{estimate_name:'Б'}],[slot,{slotId:'x',name:'Новая',links:[]}]).map(r=>[r.key,r.count]),[['live:'+id,1],['Б',1],['live:x',null]])
     assert.equal(lastReleaseOf(link),release)
@@ -72,6 +72,13 @@ describe('Модель живого слота',()=>{
     assert.equal(get({link:{...link,state:'frozen',current:false}}).release,false)
     const empty={...link,releases:[{...release,empty:true,publicationError:'empty'}]}
     assert.equal(get({link:empty}).publish,false);assert.equal(get({link:empty}).load,true)
+    assert.equal(get({detail:{...detail,baseline:'release'}}).acknowledge,false)
+    assert.equal(get({detail:{...detail,diff:{},link:{...link,acknowledgedToken:'t'}}}).acknowledge,false)
+    assert.equal(canShowLivePrices(summary,slot,link,detail),true)
+    assert.equal(canShowLivePrices(summary,slot,{...link,fresh:false},detail),false)
+    assert.equal(canShowLivePrices(summary,slot,link,{...detail,content:{contentToken:'other'}}),false)
+    assert.equal(canShowLivePrices(summary,slot,link,{...detail,content:{contentToken:'t',archived:true}}),false)
+    assert.deepEqual(mergeLiveVorTree(['А'],[{estimate_name:'А'}],[{...slot,links:[{...link,state:'ended',current:false}]}]).map(r=>[r.key,r.count]),[['А',1],['live:'+id,null]])
     assert.equal(get({canEdit:false}).refresh,true);assert.equal(get({canEdit:false}).release,false)
   })
   it('цену скрываем при предпросмотре и чужом объекте, версия из метаданных включая пустую',()=>{
@@ -89,6 +96,8 @@ describe('Модель живого слота',()=>{
     const first=releaseRequestKey('actor:link:token',options)
     assert.equal(releaseRequestKey('actor:link:token',options),first)
     assert.notEqual(releaseRequestKey('actor:link:other-token',options),first)
+    finishReleaseRequest('actor:link:token',first,{storage:adapter})
+    assert.notEqual(releaseRequestKey('actor:link:token',options),first)
   })
   it('уведомления одним курсором, scope/read key, никаких цен',async()=>{
     const rows=[{linkId:id,slotId:id,tenderId:'t',objectId:'o',contentToken:'t',changeKey:'meta',slotName:'ВОР',prices:{secret:1}}]

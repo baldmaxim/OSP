@@ -54,6 +54,7 @@ function seedVersioned() {
     kp('e2-old-work', 'cp-1', 1000, 0), kp('e2-old-mat', 'cp-1', 0, 750),
     kp('e2-gone', 'cp-2', 500, 0),
   ]
+  for(const table of ['tender_estimate_items','tender_estimate_versions','tender_counterparty_proposals']) window.__fakeTouch(table)
   window.__fakeRpc.tender_proposal_replace = (args) => {
     const current = db.tender_estimate_items.filter(r => r.tender_id === args.p_tender && !r.superseded_at &&
       (!args.p_estimate_name || r.estimate_name === args.p_estimate_name))
@@ -291,6 +292,7 @@ describe('Э2: сравнение и загрузка КП по версиям',
         const db = window.__fakeDb
         for (const r of db.tender_estimate_items.filter(r => r.version_id === 'e2-v2')) r.superseded_at = '2026-12-11T10:00:00Z'
         db.tender_estimate_versions.find(v => v.id === 'e2-v2').superseded_at = '2026-12-11T10:00:00Z'
+        window.__fakeTouch('tender_estimate_items');window.__fakeTouch('tender_estimate_versions')
         window.__navigate('/tenders/tender-2')
         await new Promise(r => setTimeout(r, 120))
         window.__navigate('/tenders/tender-1?tab=kp')
@@ -321,6 +323,9 @@ describe('Э2: сравнение и загрузка КП по версиям',
         for (const r of db.tender_estimate_items.filter(r => r.version_id === 'e2-v2')) r.superseded_at = replaced
         db.tender_estimate_items.push({ ...db.tender_estimate_items.find(r => r.id === 'e2-new-work'),
           id: 'e2-v3-work', version_id: 'e2-v3', superseded_at: null, work_volume: 9 })
+        db.tender_estimate_versions.find(v=>v.id==='e2-v2').superseded_at=replaced
+        db.tender_estimate_versions.push({id:'e2-v3',tender_id:'tender-1',estimate_name:'ОВ',seq:3,rows_count:1,created_at:replaced,superseded_at:null})
+        window.__fakeTouch('tender_estimate_items');window.__fakeTouch('tender_estimate_versions')
       }, { replaced: REPLACED })
       await modal.getByRole('button', { name: 'Сохранить КП', exact: true }).click()
       await settle(page)
@@ -337,6 +342,8 @@ describe('Э2: сравнение и загрузка КП по версиям',
       await page.evaluate(async () => {
         const db = window.__fakeDb
         for (const r of db.tender_estimate_items.filter(r => r.tender_id === 'tender-1')) r.superseded_at = '2026-12-11T10:00:00Z'
+        for (const v of db.tender_estimate_versions.filter(v=>v.tender_id==='tender-1')) v.superseded_at='2026-12-11T10:00:00Z'
+        window.__fakeTouch('tender_estimate_items');window.__fakeTouch('tender_estimate_versions')
         db.tender_supply_sources.push({
           id: 'e2-old-source', tender_id: 'tender-1', estimate_name: 'ОВ', source: 'vor_tab',
           source_version: 'vor2:2:2026-12-10', row_version: 1, positions_count: 1,

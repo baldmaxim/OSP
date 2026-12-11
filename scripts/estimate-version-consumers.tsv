@@ -230,6 +230,7 @@ current	src/services/tenderEstimate.js	const { error: delErr } = await db.from('
 current	src/services/tenderEstimate.js	let { error } = await db.from('tender_estimate_items').insert(chunk)
 current	src/services/tenderEstimate.js	;({ error } = await db.from('tender_estimate_items').insert(stripped))
 current	src/services/tenderEstimate.js	;({ error } = await db.from('tender_estimate_items').insert(truncated))
+all	src/services/tenderEstimate.js	const probe=await db.from('tender_estimate_items').select('version_id, superseded_at').eq('tender_id',tenderId).range(0,0)
 
 # src/utils/tenderEstimateVersions.js
 all	src/utils/tenderEstimateVersions.js	// Строка ВОР (tender_estimate_items) принадлежит версии (version_id). Текущая строка — superseded_at пусто; прежняя версия остаётся,

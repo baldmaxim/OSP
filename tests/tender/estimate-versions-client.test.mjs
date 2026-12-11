@@ -14,7 +14,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import {
-  ESTIMATE_DEFAULT_NAME, classifyEstimateError, currentEstimateDocs, currentEstimateVersionId, estimateDocName, estimateReplaceRows,
+  ESTIMATE_DEFAULT_NAME, classifyEstimateError, currentEstimateDocs, currentEstimateVersionId, estimateDocName, editorEstimateBasis, estimateReplaceRows,
   isCurrentEstimateRow,
 } from '../../src/utils/tenderEstimateVersions.js'
 
@@ -82,10 +82,11 @@ describe('Версии ВОР: помощники', () => {
 // ── Сервис на поддельной базе ─────────────────────────────────────────────────────────────────────────
 function fakeDb() {
   const calls = []
-  const state = { rpc: () => ({ data: null, error: null }), del: () => ({ error: null }), insert: () => ({ error: null }) }
+  const state = { read:()=>({data:[],error:null,count:0}), rpc: () => ({ data: null, error: null }), del: () => ({ error: null }), insert: () => ({ error: null }) }
   const db = {
     rpc: async (name, args) => { calls.push({ op: 'rpc', name, args }); return state.rpc(name, args) },
     from: (table) => ({
+      select:(cols)=>{const q={eq:()=>q,order:()=>q,is:()=>q,range:async(from,to)=>{calls.push({op:'select',table});const r=state.read(table,cols);return {...r,data:r.data?.slice(from,to+1),count:r.error?null:r.data?.length}}};return q},
       delete: () => {
         const filters = []
         const q = {
@@ -124,11 +125,40 @@ describe('Версии ВОР: сервис записи (поддельная �
   after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const reset = () => {
     fake.calls.length = 0
+    fake.state.read=()=>({data:[],error:null})
     fake.state.rpc = () => ({ data: null, error: null })
     fake.state.del = () => ({ error: null })
     fake.state.insert = () => ({ error: null })
   }
   const parsed = (n) => Array.from({ length: n }, (_, i) => ({ row_number: i + 1, cost_name: `Позиция ${i + 1}`, unit: 'м2', work_volume: i, outline_level: 1, original_row_number: String(i + 1) }))
+
+  it('снимок редактора включает пустую редакцию; изменение между метаданными и строками повторяет чтение',async()=>{
+    reset()
+    const meta=[{id:'va',estimate_name:'А',seq:2,rows_count:0,superseded_at:null},{id:'vb',estimate_name:'Б',seq:3,rows_count:1,superseded_at:null}]
+    const rows=[{id:'r',estimate_name:'Б',version_id:'vb',superseded_at:null}]
+    assert.deepEqual(editorEstimateBasis(rows,meta,meta).map(v=>[v.name,v.versionId,v.rowsCount]),[['А','va',0],['Б','vb',1]])
+    assert.equal(editorEstimateBasis(rows,meta,[...meta.slice(1)]),null)
+    let n=0
+    fake.state.read=table=>({data:table==='tender_estimate_versions'?(n++===0?[{...meta[0],id:'old'},meta[1]]:meta):rows,error:null})
+    const snapshot=await svc.loadEditorEstimateSnapshot('t1')
+    assert.equal(snapshot.versioned,true);assert.equal(snapshot.docs[0].versionId,'va');assert.equal(n,4)
+  })
+  it('отсутствие таблицы доказано дважды; версия или запрет доступа исключают legacy',async()=>{
+    reset()
+    const missing={code:'42P01',message:'relation tender_estimate_versions does not exist'}
+    fake.state.read=(table,cols)=>table==='tender_estimate_versions'?{data:null,error:missing}:cols==='version_id, superseded_at'?{data:null,error:{code:'42703',message:'column version_id does not exist'}}:{data:[{id:'r',estimate_name:'А'}],error:null}
+    assert.equal((await svc.loadEditorEstimateSnapshot('t1')).versioned,false)
+    fake.state.read=table=>table==='tender_estimate_versions'?{data:null,error:missing}:{data:[],error:null}
+    await assert.rejects(svc.loadEditorEstimateSnapshot('t1'),/метаданные/,'нулевые строки не доказывают отсутствие столбцов')
+    fake.state.read=table=>table==='tender_estimate_versions'?{data:null,error:missing}:{data:[{id:'r',estimate_name:'А',version_id:'v',superseded_at:null}],error:null}
+    await assert.rejects(svc.loadEditorEstimateSnapshot('t1'),/метаданные/)
+    fake.state.read=()=>({data:null,error:{code:'42501',message:'permission denied'}})
+    await assert.rejects(svc.loadEditorEstimateSnapshot('t1'),{code:'42501'})
+    fake.state.rpc=()=>({data:null,error:{code:'PGRST202',message:'Could not find the function public.tender_estimate_replace'}})
+    fake.calls.length=0
+    await assert.rejects(svc.replaceTenderEstimate({tenderId:'t1',estimateName:'А',rows:[],expectedVersion:null,versioned:true}),e=>e.kind==='missing')
+    assert.deepEqual(fake.calls.map(c=>c.op),['rpc'])
+  })
 
   it('функция есть: пишет только она — тендер, ВОР, состав и видимая версия; строк напрямую не трогаем', async () => {
     reset()
@@ -165,7 +195,7 @@ describe('Версии ВОР: сервис записи (поддельная �
   it('функции нет (база до миграции): прежняя запись — удалить строки этого ВОР и вставить порциями по 500', async () => {
     reset()
     fake.state.rpc = () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.tender_estimate_replace' } })
-    const res = await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(1201), expectedVersion: null })
+    const res = await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(1201), expectedVersion: null, versioned: false })
     assert.deepEqual(res, { legacy: true, rows: 1201 })
     assert.deepEqual(fake.calls.map((c) => c.op), ['rpc', 'delete', 'insert', 'insert', 'insert'])
     assert.deepEqual(fake.calls[1].filters, [['tender_id', 't1'], ['estimate_name', 'ОВ']])
@@ -174,7 +204,7 @@ describe('Версии ВОР: сервис записи (поддельная �
     // «Удалить ВОР» по-старому — только удаление.
     reset()
     fake.state.rpc = () => ({ data: null, error: { code: '42883', message: 'function public.tender_estimate_replace does not exist' } })
-    assert.deepEqual(await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: [] }), { legacy: true, rows: 0 })
+    assert.deepEqual(await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: [], versioned: false }), { legacy: true, rows: 0 })
     assert.deepEqual(fake.calls.map((c) => c.op), ['rpc', 'delete'])
   })
 
@@ -189,7 +219,7 @@ describe('Версии ВОР: сервис записи (поддельная �
       return { error: null }
     }
     const rows = parsed(2).map((r) => ({ ...r, original_row_number: '10.03Б.02.01.07.01.01.' }))
-    await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows })
+    await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows, versioned: false })
     const inserts = fake.calls.filter((c) => c.op === 'insert')
     assert.equal(inserts.length, 3)
     assert.ok('outline_level' in inserts[0].chunk[0])
@@ -201,7 +231,7 @@ describe('Версии ВОР: сервис записи (поддельная �
     reset()
     fake.state.rpc = () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.tender_estimate_replace in the schema cache' } })
     fake.state.del = () => ({ error: { code: '42501', hint: 'tender_estimate_replace', message: 'tender_estimate_locked: строки ВОР удаляются только заменой или удалением ВОР целиком — обновите страницу' } })
-    await assert.rejects(svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(3) }),
+    await assert.rejects(svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(3), versioned: false }),
       (e) => e.kind === 'locked' && /обновите страницу/.test(e.message))
     assert.deepEqual(fake.calls.map((c) => c.op), ['rpc', 'delete'])
   })

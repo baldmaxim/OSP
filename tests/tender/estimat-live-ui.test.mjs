@@ -2,6 +2,7 @@ import { describe,it,before,after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import * as XLSX from 'xlsx'
 import { chromium } from 'playwright'
 import { startStand,browserLaunchOptions,REPO } from './lib/stand.mjs'
 
@@ -138,7 +139,8 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await page.waitForFunction(()=>window.__fakeDb.tender_estimate_versions.some(v=>v.estimate_name==='Корпус 1'&&v.superseded_at==null&&v.rows_count===0))
       assert.equal(await page.evaluate(()=>window.__fakeDb.tender_counterparty_proposals.length),before)
       await btn(page,'Сформировать выпуск').waitFor()
-      await page.evaluate(()=>{window.__estimatState.nextRelease={empty:false,publicationError:'too_many'}})
+      await page.evaluate(()=>{const s=window.__estimatState;s.nextRelease={empty:false,publicationError:'too_many'};s.setContent(s.linkId,5)})
+      await btn(page,'Проверить сейчас').click()
       await btn(page,'Сформировать выпуск').click()
       await card(page).getByText('Слишком много позиций для публикации').waitFor()
       assert.equal(await btn(page,'Опубликовать участникам').isDisabled(),true)
@@ -175,7 +177,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
   })
 
   it('цены только при эффективном праве и охвате; просмотр роли без объектов и подрядчик не запрашивают живой состав',async()=>{
-    for(const extra of ['&noView=estimat_prices','&rolePreview=1&scope=obj-1','&canEdit=0&noView=estimat_prices','&noEdit=tenders&noView=estimat_prices']){
+    for(const extra of ['&noView=estimat_prices','&canEdit=0&noView=estimat_prices','&noEdit=tenders&noView=estimat_prices']){
       const {page,errors,close}=await open({extra})
       try{await waitCard(page);assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
         if(extra.includes('canEdit=0')){assert.equal(await btn(page,'Сформировать выпуск').isDisabled(),true);assert.equal(await btn(page,'Проверить сейчас').isEnabled(),true)}
@@ -183,7 +185,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
         assert.deepEqual(errors,[])
       }finally{await close()}
     }
-    for(const extra of ['&rolePreview=1','&scope=obj-2','&asRole=contractor']){
+    for(const extra of ['&rolePreview=1','&rolePreview=1&scope=obj-1','&scope=obj-2','&asRole=contractor']){
       const {page,errors,close}=await open({extra})
       try{await page.waitForFunction(()=>document.querySelector('.tender-detail-page')||document.querySelector('.tsc')||document.body.innerText.includes('Тендер недоступен')||document.body.innerText.includes('Доступ ограничен')||document.body.innerText.includes('Недостаточно прав')||document.body.innerText.includes('Нет прав для просмотра раздела'))
         assert.equal((await calls(page)).filter(c=>c.path.includes('/tenders/')||c.path.includes('/links/')).length,0)
@@ -232,6 +234,132 @@ describe('Живые ВОР: настоящий экран сотрудника'
     }finally{await close()}
   })
 
+  it('возврат A→B→A: новая команда при том же токене; потерянный ответ повторяет незавершённый ключ',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      const point=()=>page.evaluate(()=>window.__estimatState.summary.slots[0].links[0].lastReleaseId)
+      const change=async n=>{await page.evaluate(n=>{const s=window.__estimatState;s.setContent(s.linkId,n)},n);await btn(page,'Проверить сейчас').click();await page.waitForFunction(()=>document.querySelector('.lv-card .lv-title-row')?.textContent.includes('Есть изменения'));await btn(page,'Сформировать выпуск').waitFor()}
+      await page.evaluate(()=>{window.__estimatState.loseNextRelease=true})
+      await btn(page,'Сформировать выпуск').click();await card(page).getByRole('alert').filter({hasText:'Не удалось связаться с сервером'}).waitFor()
+      const first=await point();await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases',2)
+      await card(page).getByText('Выпуск сформирован.',{exact:false}).waitFor()
+      await change(5);await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases',3)
+      await card(page).getByText('Выпуск №3',{exact:false}).waitFor()
+      assert.notEqual(await point(),first)
+      await change(2);await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases',4)
+      await page.waitForFunction(id=>window.__estimatState.summary.slots[0].links[0].lastReleaseId===id,first)
+      const keys=(await calls(page)).filter(c=>c.path.endsWith('/releases')).map(c=>c.idempotencyKey)
+      assert.equal(keys[0],keys[1]);assert.notEqual(keys[0],keys[3]);assert.equal(await page.evaluate(()=>window.__estimatState.summary.slots[0].links[0].releases.length),3)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('пустая редакция: ручной импорт использует её UUID; очистка всех не теряет прежние КП',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      await page.evaluate(()=>{window.__estimatState.nextRelease={empty:true,publicationError:'empty'}})
+      await btn(page,'Сформировать выпуск').click();await btn(page,'Очистить загруженный состав').waitFor()
+      await btn(page,'Очистить загруженный состав').click();await card(page).getByRole('dialog').getByRole('button',{name:'Подтвердить'}).click()
+      await page.waitForFunction(()=>window.__fakeDb.tender_estimate_versions.some(v=>v.estimate_name==='Корпус 1'&&v.superseded_at==null&&v.rows_count===0))
+      const marker=await page.evaluate(()=>window.__fakeDb.tender_estimate_versions.find(v=>v.estimate_name==='Корпус 1'&&v.superseded_at==null).id)
+      const old=await page.evaluate(()=>window.__fakeDb.tender_counterparty_proposals.map(p=>p.id))
+      await page.getByRole('tab',{name:/^Объединённый ВОР/}).click();await card(page).waitFor({state:'detached'})
+      const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['№','Код','Наименование','Ед. изм.','Объём работ','Объём материалов'],[1,'Р','Ручная новая работа','м2',7]]),'ВОР')
+      await page.locator('label',{hasText:'+ Добавить ВОР'}).locator('input[type=file]').setInputFiles({name:'Корпус 1.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:XLSX.write(wb,{type:'buffer',bookType:'xlsx'})})
+      await page.getByRole('button',{name:'Распознать'}).click();await page.getByRole('button',{name:'Сохранить ВОР в тендер'}).click()
+      await page.waitForFunction(()=>window.__estimatState.manualCalls?.length===1)
+      assert.equal(await page.evaluate(()=>window.__estimatState.manualCalls[0].p_expected_version),marker)
+      // Ещё раз загрузим пустой выпуск: общая очистка обязана учесть и нулевой маркер.
+      await page.getByRole('tab',{name:/^Корпус 1/}).click();await waitCard(page)
+      await btn(page,'Очистить загруженный состав').click();await card(page).getByRole('dialog').getByRole('button',{name:'Подтвердить'}).click()
+      await page.waitForFunction(()=>window.__fakeDb.tender_estimate_versions.some(v=>v.estimate_name==='Корпус 1'&&v.superseded_at==null&&v.rows_count===0))
+      const newMarker=await page.evaluate(()=>window.__fakeDb.tender_estimate_versions.find(v=>v.estimate_name==='Корпус 1'&&v.superseded_at==null).id)
+      assert.notEqual(newMarker,marker)
+      await page.getByRole('tab',{name:/^Объединённый ВОР/}).click()
+      await page.getByRole('button',{name:'Удалить все ВОРы'}).click()
+      await page.waitForFunction(()=>window.__fakeDb.tender_estimate_versions.every(v=>v.superseded_at!=null))
+      assert.ok(await page.evaluate(id=>window.__estimatState.manualCalls.some(c=>c.p_expected_version===id&&c.p_rows.length===0),newMarker))
+      assert.deepEqual(await page.evaluate(()=>window.__fakeDb.tender_counterparty_proposals.map(p=>p.id)),old)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('после подтверждённой загрузки отказ чтения скрывает старый состав, экспорт и сравнение до Retry',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      await btn(page,'Загрузить выпуск во вкладку ВОР').click()
+      const dialog=card(page).getByRole('dialog');await dialog.waitFor()
+      await page.evaluate(()=>{window.__fakeErrors={...window.__fakeErrors,tender_estimate_items:{code:'503',message:'Отказ чтения'}}})
+      await dialog.getByRole('button',{name:'Подтвердить'}).click()
+      await page.getByRole('alert').filter({hasText:'Текущий состав ВОР не подтверждён'}).waitFor()
+      await page.getByRole('tab',{name:/^Объединённый ВОР/}).click();await card(page).waitFor({state:'detached'})
+      assert.equal(await page.getByRole('button',{name:/Скачать ВОР/}).count(),0)
+      assert.equal(await page.locator('.estimate-table').count(),0)
+      await page.getByRole('tab',{name:/^Сводные КП/}).click()
+      await page.getByText('Состав ВОР не подтверждён. Сравнение КП недоступно до повторного чтения.').waitFor()
+      await page.evaluate(()=>{delete window.__fakeErrors.tender_estimate_items})
+      await page.getByRole('button',{name:'Повторить чтение'}).click()
+      await page.getByRole('alert').filter({hasText:'Текущий состав ВОР не подтверждён'}).waitFor({state:'detached'})
+      await page.getByRole('tab',{name:/^Тендерный пакет/}).click()
+      await page.locator('.estimate-table').getByText('Живая штукатурка').waitFor()
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('отвязка возвращает ручной ВОР; история отдельно, ошибка скачивания видна',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page);await btn(page,'Отвязать').click();await waitAction(page,'/unlink')
+      await page.getByRole('tab',{name:/Корпус 1 · история связи/}).waitFor()
+      await page.getByRole('tab',{name:/^Корпус 1 \d+$/}).click();await card(page).waitFor({state:'detached'})
+      await page.getByRole('button',{name:'Удалить «Корпус 1»'}).waitFor()
+      await page.getByRole('tab',{name:/Корпус 1 · история связи/}).click()
+      await card(page).getByRole('button',{name:/История выпусков/}).click()
+      await page.evaluate(()=>{window.__estimatState.fail=c=>c.path.endsWith('/download')?{status:404,code:'not_found'}:null})
+      await card(page).getByRole('button',{name:'Скачать',exact:true}).click();await card(page).getByRole('alert').filter({hasText:'Не удалось скачать выпуск'}).waitFor()
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('устаревший/выключенный снимок и несовпадение токена не показывают цены; ACK только по принятому базису',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      await card(page).getByLabel('Базис сравнения').selectOption('release');await card(page).getByText('Живая штукатурка',{exact:false}).first().waitFor()
+      assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
+      await card(page).getByLabel('Базис сравнения').selectOption('ack');await btn(page,'Принять изменения').click()
+      await card(page).getByText(/Изменения приняты; состав отличается/).waitFor();assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
+      await page.evaluate(()=>{const s=window.__estimatState;s.transformDetail=d=>({...d,content:{...d.content,contentToken:'несовпадение'}});s.refreshCount=0})
+      await btn(page,'Проверить сейчас').click();await card(page).getByText(/Проверка уже выполнена или не поставлена/).waitFor()
+      await card(page).getByText(/Последний успешный снимок от/).waitFor();assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
+      assert.equal(await card(page).getByText(/В текущем составе:/).count(),0)
+      await page.evaluate(()=>{const s=window.__estimatState;s.transformDetail=null;s.summary.enabled=false})
+      await btn(page,'Проверить сейчас').click();await card(page).getByText(/Интеграция недоступна/).waitFor();assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('успешная команда отдельно от ошибки перечитывания summary/detail',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      await page.evaluate(()=>{const s=window.__estimatState;s.fail=c=>c.path.endsWith('/live')&&c.method==='GET'&&s.calls.some(x=>x.path.endsWith('/releases'))?{status:503,code:'estimat_unavailable'}:null})
+      await btn(page,'Сформировать выпуск').click();await page.getByRole('alert').filter({hasText:'Выпуск сформирован. Не удалось перечитать состояние'}).waitFor()
+      assert.equal(await page.getByText('Данные обновлены',{exact:true}).count(),0)
+      assert.equal(await card(page).count(),0)
+      await page.evaluate(()=>{window.__estimatState.fail=null})
+      await page.getByRole('button',{name:'Повторить',exact:true}).click();await waitCard(page)
+      await page.evaluate(()=>{window.__estimatState.fail=c=>/\/links\/[^/]+\/live$/.test(c.path)?{status:503,code:'estimat_unavailable'}:null})
+      await btn(page,'Проверить сейчас').click();await card(page).getByRole('alert').filter({hasText:'EstiMat временно недоступен'}).waitFor()
+      assert.equal(await card(page).getByText('Данные обновлены',{exact:true}).count(),0)
+      assert.equal(await btn(page,'Сформировать выпуск').isDisabled(),true)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
   it('пакетный выпуск: последовательные текущие слоты с общим batch, частичный отказ без публикации',async()=>{
     const {page,errors,close}=await open({route:'/tenders/tender-1?tab=pkg&sub=vor'})
     try{
@@ -243,7 +371,26 @@ describe('Живые ВОР: настоящий экран сотрудника'
       const rows=(await calls(page)).filter(c=>c.path.endsWith('/releases'))
       assert.equal(rows.length,2);assert.equal(rows[0].body.batchId,rows[1].body.batchId);assert.notEqual(rows[0].idempotencyKey,rows[1].idempotencyKey)
       assert.equal((await calls(page)).filter(c=>c.path.endsWith('/publish')).length,0)
+      const batchButton=page.getByRole('button',{name:'Сформировать все',exact:true})
+      await page.evaluate(()=>{window.__estimatState.fail=null})
+      await batchButton.click();await waitAction(page,'/releases',3)
+      await page.getByText('Новая живая ВОР: Выпуск сформирован').waitFor()
+      const retry=(await calls(page)).filter(c=>c.path.endsWith('/releases'))[2]
+      assert.equal(retry.idempotencyKey,rows[1].idempotencyKey);assert.equal(retry.body.batchId,rows[1].body.batchId)
+      const first=await page.evaluate(()=>window.__estimatState.summary.slots[0].links[0].lastReleaseId)
+      await page.getByRole('tab',{name:/^Корпус 1/}).click();await waitCard(page)
+      for (const [n,count] of [[5,5],[2,7]]) {
+        await page.evaluate(n=>{const s=window.__estimatState;s.setContent(s.linkId,n)},n)
+        await btn(page,'Проверить сейчас').click()
+        await page.waitForFunction(()=>document.querySelector('.lv-card .lv-title-row')?.textContent.includes('Есть изменения'))
+        await batchButton.click();await waitAction(page,'/releases',count)
+        await page.getByText('Корпус 1: Выпуск сформирован').waitFor()
+      }
+      await page.waitForFunction(id=>window.__estimatState.summary.slots[0].links[0].lastReleaseId===id,first)
+      const final=(await calls(page)).filter(c=>c.path.endsWith('/releases'))
+      assert.notEqual(final[5].body.batchId,rows[0].body.batchId);assert.notEqual(final[5].idempotencyKey,rows[0].idempotencyKey)
       await page.getByRole('tab',{name:/Новая живая ВОР/}).click()
+      await page.waitForFunction(id=>window.__location.hash==='#vor-'+id,second)
       await card(page).waitFor();assert.equal(await page.evaluate(()=>window.__location.hash),'#vor-'+second)
       assert.deepEqual(errors,[])
     }finally{await close()}

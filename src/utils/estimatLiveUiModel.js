@@ -6,6 +6,7 @@ const identity = value => String(value ?? '').toLowerCase()
 export const liveSlotFromHash = hash => LIVE_HASH.exec(hash || '')?.[1]?.toLowerCase() ?? null
 export const liveVorHref = (tenderId, slotId) => `/tenders/${encodeURIComponent(tenderId)}?tab=package#vor-${encodeURIComponent(slotId)}`
 export const liveTreeKey = slotId => `live:${slotId}`
+export const hasNonEndedLink = slot => !!slot?.links?.some(l=>l.state!=='ended')
 export const currentLinkOf = slot => slot?.links?.find(l => l.current && l.state === 'active') ?? null
 export const displayLinkOf = slot => currentLinkOf(slot) || slot?.links?.find(l => l.state === 'frozen') || slot?.links?.[0] || null
 export const lastReleaseOf = link => link?.releases?.find(r => r.releaseId === link.lastReleaseId) ?? null
@@ -35,7 +36,7 @@ export function mergeLiveVorTree(docNames = [], items = [], slots = []) {
   }
   const used = new Set()
   const live = slots.map(slot => {
-    const docName = slot.estimateName && docNames.includes(slot.estimateName) && !used.has(slot.estimateName)
+    const docName = hasNonEndedLink(slot) && slot.estimateName && docNames.includes(slot.estimateName) && !used.has(slot.estimateName)
       ? slot.estimateName : null
     if (docName) used.add(docName)
     return { key: liveTreeKey(slot.slotId), slot, docName, count: docName ? count.get(docName) || 0 : null }
@@ -48,14 +49,36 @@ export function mergeLiveVorTree(docNames = [], items = [], slots = []) {
 export function canViewLivePrices({ allowed, previewActive, scopeIds = [], objectId }) {
   return !!allowed && !previewActive && !!objectId && (!scopeIds.length || scopeIds.some(id => identity(id) === identity(objectId)))
 }
+// Свежесть проверяем по обеим проекциям и точному контексту. Кэш
+// допустим для показа последнего снимка, не для цен и принятия.
+export function sameLiveDetailContext(summary,slot,link,detail) {
+  return !!(detail && link && detail.tender?.tenderId===summary.tenderId && detail.tender?.objectId===summary.objectId &&
+    detail.link?.linkId===link.linkId && detail.link.tenderId===summary.tenderId && detail.link.objectId===link.objectId &&
+    (!link.current || link.objectId===summary.objectId) &&
+    detail.slot?.slotId===slot?.slotId && detail.slot?.targetVersion===slot?.targetVersion)
+}
+export function freshLiveDetail(summary,slot,link,detail) {
+  const s=link?.source, d=detail?.link?.source
+  return !!(sameLiveDetailContext(summary,slot,link,detail) && summary.enabled===true && detail.enabled===true && !summary.readOnly && !detail.readOnly && !summary.deletedAt && !detail.tender.deletedAt && !slot.archivedAt &&
+    link.current===true && link.state==='active' && detail.link.current===true && detail.link.state==='active' &&
+    link.fresh===true && detail.link.fresh===true && s?.status==='ok' && s?.hasPayload===true && d?.status==='ok' && d?.hasPayload===true &&
+    d.contentToken && d.contentToken===s.contentToken && detail.content?.contentToken===d.contentToken)
+}
+export function canShowLivePrices(summary,slot,link,detail) {
+  return freshLiveDetail(summary,slot,link,detail) && !link.source.archived && !link.source.deletionMarked &&
+    !detail.link.source.archived && !detail.link.source.deletionMarked && !detail.content.archived && !detail.content.deletionMarked
+}
+export function hasAcknowledgementChange(detail) {
+  if (detail?.baseline!=='ack' || !detail.diff) return false
+  const d=detail.diff
+  return !!(d.tokenChanged||d.filterChanged||d.filterLabelsChanged||d.schemaChanged||d.priceChanged||d.headerChanges?.length||
+    d.rows?.length||d.excludedRows?.length||Object.values(d.counts||{}).some(Boolean)||detail.link?.acknowledgedToken!==detail.content?.contentToken)
+}
 export function liveActions({ summary, slot, link, detail, canEdit, canLoad = canEdit, busy = false }) {
   const enabled = summary?.enabled === true && !summary.readOnly && !summary.deletedAt
   const baseWrite = enabled && summary.canEdit === true && canEdit && editableStatus(summary.status) && !slot?.archivedAt && !busy
   const writable = baseWrite && link?.state === 'active' && link.current === true
-  const source = detail?.link?.source
-  const currentDetail = detail?.link?.linkId === link?.linkId && detail?.slot?.targetVersion === slot?.targetVersion
-  const fresh = currentDetail && link?.fresh === true && detail?.link?.fresh === true && source?.hasPayload && source?.contentToken &&
-    source.contentToken === link?.source?.contentToken && detail?.content?.contentToken === source.contentToken
+  const fresh = freshLiveDetail(summary,slot,link,detail)
   const release = lastReleaseOf(link)
   const publication = slot?.currentPublication
   const publicationStateKnown = publication === null || (publication && typeof publication.releaseId === 'string' &&
@@ -66,7 +89,7 @@ export function liveActions({ summary, slot, link, detail, canEdit, canLoad = ca
   return {
     refresh: !!(enabled && isLiveTenderOpen(summary?.status) && !busy),
     unlink: !!(baseWrite && link && link.state !== 'ended' && summary.binding?.liveEnabled === true),
-    acknowledge: !!(writable && fresh),
+    acknowledge: !!(writable && fresh && hasAcknowledgementChange(detail)),
     release: !!(writable && fresh),
     publish: !!(writable && publicationKnown && !samePublication),
     load: !!(writable && canLoad && release),
@@ -117,4 +140,14 @@ export function releaseRequestKey(fingerprint, { storage = typeof sessionStorage
   while(transientKeys.size>64)transientKeys.delete(transientKeys.keys().next().value)
   try { storage?.setItem(RELEASE_KEYS,JSON.stringify([...entries.filter(e=>Array.isArray(e)&&e[0]!==fingerprint).slice(-63),[fingerprint,key]])) } catch { /* локальный ключ на сеанс */ }
   return key
+}
+
+// Успешный ответ завершает попытку; следующий явный выпуск того же токена
+// должен стать новой командой, а не replay старого указателя.
+export function finishReleaseRequest(fingerprint,key,{storage=typeof sessionStorage!=='undefined'?sessionStorage:null}={}) {
+  if (transientKeys.get(fingerprint)===key) transientKeys.delete(fingerprint)
+  try {
+    const entries=JSON.parse(storage?.getItem(RELEASE_KEYS)||'[]')
+    if(Array.isArray(entries))storage?.setItem(RELEASE_KEYS,JSON.stringify(entries.filter(e=>!(Array.isArray(e)&&e[0]===fingerprint&&e[1]===key))))
+  } catch { /* приватный режим */ }
 }

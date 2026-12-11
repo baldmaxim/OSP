@@ -26,14 +26,19 @@ function installFakeReplace() {
     const all = window.__fakeDb.tender_estimate_items
     const name = args.p_estimate_name
     const cur = all.filter((r) => r.tender_id === args.p_tender && (r.estimate_name || 'Основная смета') === name && !r.superseded_at)
-    const curV = cur[0]?.version_id || null
+    const meta=window.__fakeDb.tender_estimate_versions||[]
+    const mv=meta.find(v=>v.tender_id===args.p_tender&&v.estimate_name===name&&v.superseded_at==null)
+    const curV = mv?.id || null
     if (curV !== args.p_expected_version) {
       return { data: null, error: { code: '40001', hint: 'expected_version', message: `tender_estimate_stale: ВОР «${name}» уже изменили — обновите страницу и загрузите файл снова` } }
     }
     const kept = !!window.__estimateKp[curV]
     if (kept) for (const r of cur) r.superseded_at = '2026-12-10T12:00:00+03:00'
     else for (const r of cur) all.splice(all.indexOf(r), 1)
+    if(mv){if(kept)mv.superseded_at='2026-12-10T12:00:00+03:00';else meta.splice(meta.indexOf(mv),1)}
     const v = args.p_rows.length ? `ver-${++n}` : null
+    if(v)meta.push({id:v,tender_id:args.p_tender,estimate_name:name,seq:kept?2:1,rows_count:args.p_rows.length,created_at:'2026-12-10T12:00:00+03:00',superseded_at:null})
+    window.__fakeTouch('tender_estimate_versions');window.__fakeTouch('tender_estimate_items')
     args.p_rows.forEach((r, i) => all.push({ ...r, id: `${v}-${i}`, tender_id: args.p_tender, estimate_name: name, version_id: v, superseded_at: null }))
     return { data: { version_id: v, seq: v ? (kept ? 2 : 1) : null, rows: args.p_rows.length, previous_version_id: curV, previous_seq: curV ? 1 : null,
       previous_kept: kept, kp_counterparties: kept ? 1 : 0 }, error: null }
@@ -101,6 +106,9 @@ describe('Версии вкладки «ВОР» на экране тендер�
         all.push({ id: `old-${i}`, tender_id: 'tender-1', estimate_name: 'Корпус 1', row_number: i, cost_name: `Прежняя позиция ${i}`, unit: 'м2',
           work_volume: 1, is_section: false, outline_level: 1, version_id: 'v-old', superseded_at: '2026-12-01T10:00:00+03:00' })
       }
+      const groups=new Map()
+      for(const r of all.filter(r=>r.tender_id==='tender-1')){if(!groups.has(r.version_id))groups.set(r.version_id,{id:r.version_id,tender_id:r.tender_id,estimate_name:r.estimate_name,seq:1,rows_count:0,superseded_at:r.superseded_at,created_at:'2026-12-01T10:00:00+03:00'});groups.get(r.version_id).rows_count++}
+      window.__fakeDb.tender_estimate_versions=[...groups.values()];window.__fakeTouch('tender_estimate_versions');window.__fakeTouch('tender_estimate_items')
     })
     await renav(page)
   }

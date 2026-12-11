@@ -36,11 +36,11 @@ export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, 
     addon: estimateItems.length > 0 ? xlsx('all', 'Объединённый ВОР') : null,
   }} items={rows.map(row => {
     const link = displayLinkOf(row.slot)
-    const name = row.slot?.name || row.docName
+    const name = row.slot ? (row.slot.links?.every(l=>l.state==='ended') ? `${row.slot.name} · история связи` : row.slot.name) : row.docName
     return {
       key: row.key, label: name, count: row.count, title: `Открыть ВОР «${name}»`,
       addon: row.docName ? xlsx(row.docName, row.docName) : null,
-      meta: row.slot ? <span className="lv-tree-meta"><span>Живая ВОР</span>{loadedVersions?.has(row.slot.estimateName) && <span>Вкладка ВОР v{loadedVersions.get(row.slot.estimateName)}</span>}<LiveBadge link={link}/>{link?.current && link.priceChanged && <span className="lv-badge lv-warn">Сметные цены изменились</span>}</span> : null,
+      meta: row.slot ? <span className="lv-tree-meta"><span>{row.slot.links?.some(l=>l.state!=='ended')?'Живая ВОР':'История связи'}</span>{loadedVersions?.has(row.slot.estimateName) && <span>Вкладка ВОР v{loadedVersions.get(row.slot.estimateName)}</span>}<LiveBadge link={link}/>{link?.current && link.priceChanged && <span className="lv-badge lv-warn">Сметные цены изменились</span>}</span> : null,
       below: row.slot && link ? <div className="lv-tree-below">EstiMat №{link.sourceVorNo} · {link.source?.name || link.sourceName}
         {link.source?.checkedAt && ` · проверено ${new Date(link.source.checkedAt).toLocaleString('ru-RU')}`}</div> : null,
     }

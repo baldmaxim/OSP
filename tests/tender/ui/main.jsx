@@ -65,6 +65,7 @@
 //   gpr     — вкладка «ГПР» карточки объекта: /general/objects/obj-gpr?tab=gpr и gpr=sample | empty | missing | history | big (src=docx | deleted —
 //             документ с листами; список режимов и данные — gpr-stand.js).
 import './seed.js'
+import { seedVersions as seedLiveVersions } from './fake-estimat.js'
 // Данные вкладки «ГПР» карточки объекта — только при ?gpr=<режим> (gpr-stand.js; адрес — /general/objects/obj-gpr?tab=gpr).
 import './gpr-stand.js'
 import { lazy, Suspense, useEffect } from 'react'
@@ -201,6 +202,7 @@ const phoneTopbar = (
   <div style={{ position: 'fixed', top: 0, left: 0, right: 0, height: 52, zIndex: 1250, background: '#0f172a' }} />
 )
 
+seedLiveVersions()
 createRoot(document.getElementById('root')).render(
   <MemoryRouter initialEntries={[route]}>
     <NavBridge />

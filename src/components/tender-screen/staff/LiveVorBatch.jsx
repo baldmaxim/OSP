@@ -1,6 +1,6 @@
 import { useEffect,useRef,useState } from 'react'
 import { estimat } from '../../../api/estimat'
-import { currentLinkOf, releaseRequestKey } from '../../../utils/estimatLiveUiModel'
+import { currentLinkOf, releaseRequestKey, finishReleaseRequest } from '../../../utils/estimatLiveUiModel'
 
 export default function LiveVorBatch({summary,allowed,reload,blocked=false,onBusyChange,accessKey}){
   const [busy,setBusy]=useState(false),[result,setResult]=useState([])
@@ -16,21 +16,29 @@ export default function LiveVorBatch({summary,allowed,reload,blocked=false,onBus
     if(!canBatch||blocked||running.current)return
     running.current=true;setBusy(true);setResult([])
     const fingerprint=JSON.stringify(targets.map(t=>[t.linkId,t.token]))
-    if(batch.current?.fingerprint!==fingerprint)batch.current={fingerprint,batchId:releaseRequestKey('batch:'+accessKey+':'+fingerprint)}
+    const batchFingerprint='batch:'+accessKey+':'+fingerprint
+    if(batch.current?.fingerprint!==fingerprint)batch.current={fingerprint,batchId:releaseRequestKey(batchFingerprint),done:new Set()}
+    const attempt=batch.current
+    let allSucceeded=true
     const ac=new AbortController();controller.current=ac
     try{
       for(const target of targets){
-        if(ac.signal.aborted)break
-        const key=releaseRequestKey('batch-slot:'+batch.current.batchId+':'+target.linkId+':'+target.token)
+        if(ac.signal.aborted){allSucceeded=false;break}
+        const fp='batch-slot:'+attempt.batchId+':'+target.linkId+':'+target.token
+        if(attempt.done.has(fp))continue
+        const key=releaseRequestKey(fp)
         try{
-          await estimat.createRelease(target.linkId,{expectedContentToken:target.token,batchId:batch.current.batchId},
+          await estimat.createRelease(target.linkId,{expectedContentToken:target.token,batchId:attempt.batchId},
             {signal:ac.signal,idempotencyKey:key})
+          finishReleaseRequest(fp,key);attempt.done.add(fp)
           if(mounted.current&&!ac.signal.aborted)setResult(rows=>[...rows,{name:target.name,text:'Выпуск сформирован',ok:true}])
         }catch(err){
+          allSucceeded=false
           if(ac.signal.aborted)break
           if(mounted.current)setResult(rows=>[...rows,{name:target.name,text:err.message,ok:false}])
         }
       }
+      if(allSucceeded&&!ac.signal.aborted){finishReleaseRequest(batchFingerprint,attempt.batchId);batch.current=null}
       if(!ac.signal.aborted)await reload()
     }finally{running.current=false;if(mounted.current)setBusy(false)}
   }

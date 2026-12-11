@@ -55,14 +55,39 @@ const state={summary,adminStatus,projects,calls:[],slotId,linkId,slot2,link2,fro
   nextRelease:{},fail:null,delay:null}
 window.__estimatState=state
 let seeded=false, seq=200
-function seedVersions(){
+export function seedVersions(){
   if(seeded||!enabled||!window.__fakeDb)return
   seeded=true
   const db=window.__fakeDb
-  const rows=db.tender_estimate_items.filter(r=>r.tender_id==='tender-1'&&r.estimate_name==='Корпус 1')
-  for(const r of rows){r.version_id=oldVersion;r.superseded_at=null}
-  db.tender_estimate_versions=[{id:oldVersion,tender_id:'tender-1',estimate_name:'Корпус 1',seq:1,created_at:now,superseded_at:null,rows_count:rows.length}]
+  const rows=db.tender_estimate_items.filter(r=>r.tender_id==='tender-1')
+  const names=[...new Set(rows.map(r=>r.estimate_name))]
+  db.tender_estimate_versions=names.map((name,i)=>{
+    const version=name==='Корпус 1'?oldVersion:uuid(300+i)
+    const group=rows.filter(r=>r.estimate_name===name)
+    for(const r of group){r.version_id=version;r.superseded_at=null}
+    return{id:version,tender_id:'tender-1',estimate_name:name,seq:1,created_at:now,superseded_at:null,rows_count:group.length}
+  })
+  window.__fakeRpc.tender_estimate_replace=args=>{
+    const v=db.tender_estimate_versions.find(x=>x.tender_id===args.p_tender&&x.estimate_name===args.p_estimate_name&&x.superseded_at==null)
+    if((v?.id||null)!==args.p_expected_version)return {data:null,error:{code:'40001',hint:'expected_version',message:'tender_estimate_stale'}}
+    if(v){v.superseded_at=now;for(const r of db.tender_estimate_items.filter(r=>r.version_id===v.id))r.superseded_at=now}
+    const versionId=args.p_rows.length?uuid(seq++):null
+    if(versionId){db.tender_estimate_versions.push({id:versionId,tender_id:args.p_tender,estimate_name:args.p_estimate_name,seq:(v?.seq||0)+1,created_at:now,superseded_at:null,rows_count:args.p_rows.length});db.tender_estimate_items.push(...args.p_rows.map((r,i)=>({...r,id:uuid(seq++),tender_id:args.p_tender,estimate_name:args.p_estimate_name,version_id:versionId,superseded_at:null,row_number:i+1})))}
+    window.__fakeTouch('tender_estimate_items');window.__fakeTouch('tender_estimate_versions')
+    ;(state.manualCalls ||= []).push(args)
+    return {data:{version_id:versionId,rows:args.p_rows.length,seq:(v?.seq||0)+1,previous_kept:!!v,previous_seq:v?.seq||null,kp_counterparties:1},error:null}
+  }
 }
+const releaseRequests=new Map()
+const snapshotByRelease=new Map([[releaseId,buildEstimatBasis(original)]])
+const knownContents=new Map([...currentData].map(([id,d])=>[id,new Map([[d.contentToken,structuredClone(d)]])]))
+state.setContent=(id,n)=>{
+  const known=knownContents.get(id),token=tok(n)
+  let d=known.get(token)
+  if(!d){d=structuredClone(currentData.get(id));d.contentToken=token;if(d.rows.length)d.rows[0].quantity=n;known.set(token,d)}
+  currentData.set(id,structuredClone(d));const {link}=lookup(id);link.source.contentToken=d.contentToken;link.actuality=link.releasedToken===d.contentToken?'actual':'changed'
+}
+
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})
 const err=(status,code)=>json({code,error:'Синтетический отказ'},status)
 const lookup=id=>{for(const slot of summary.slots){const link=slot.links.find(l=>l.linkId===id);if(link)return {slot,link}}return {}}
@@ -81,7 +106,7 @@ async function fakeFetch(url,init={}){
   if(state.delay){const delay=state.delay(call);if(delay)await delay}
   if(state.fail){const failure=state.fail(call);if(failure)return err(failure.status||503,failure.code||'estimat_unavailable')}
   if(path.pathname==='/api/estimat/tenders/tender-1/live')return json(summary)
-  if(path.pathname.endsWith('/live/refresh'))return json({refreshedCount:1})
+  if(path.pathname.endsWith('/live/refresh'))return json({refreshedCount:state.refreshCount??1})
   if(path.pathname==='/api/estimat/status')return json(adminStatus)
   if(path.pathname==='/api/estimat/admin/projects'){
     const objectId=path.searchParams.get('objectId'),q=(path.searchParams.get('q')||'').toLowerCase()
@@ -103,17 +128,24 @@ async function fakeFetch(url,init={}){
     const data=currentData.get(link.linkId),baseline=path.searchParams.get('baseline')||'ack',basis=(baseline==='release'?releaseBases:ack).get(link.linkId)||ack.get(link.linkId)
     if(lm[2]==='live'){
       const diff=link.current?compareEstimatContent(data,basis):null
-      return json({...context(),tender:context(),slot,link,baseline,basis:projectEstimatBasis(basis),content:diff?.content||null,diff:diff?.diff||null,...(link.current?{prices:safePrices(data)}:{})})
+      const detail={...context(),tender:context(),slot,link,baseline,basis:projectEstimatBasis(basis),content:diff?.content||null,diff:diff?.diff||null,...(link.current?{prices:safePrices(data)}:{})}
+      return json(state.transformDetail?state.transformDetail(structuredClone(detail)):detail)
     }
     if(lm[2]==='acknowledge'){
       if(call.body.expectedContentToken!==data.contentToken)return err(409,'conflict')
       ack.set(link.linkId,buildEstimatBasis(data));link.acknowledgedToken=data.contentToken;link.acknowledgedAt=now;bump(slot);return json({acknowledged:true})
     }
     if(lm[2]==='releases'){
+      // Replay подтверждённой попытки возвращает прежний ответ и НЕ меняет указатель.
+      if(releaseRequests.has(call.idempotencyKey))return json(releaseRequests.get(call.idempotencyKey),200)
       if(call.body.expectedContentToken!==data.contentToken)return err(409,'conflict')
-      const r=release(uuid(seq++),Math.max(0,...link.releases.map(r=>r.seq))+1,data.contentToken,state.nextRelease);state.nextRelease={}
-      link.releases.unshift(r);link.lastReleaseId=r.releaseId;link.releasedToken=data.contentToken;link.acknowledgedToken=data.contentToken;link.actuality='actual'
-      releaseBases.set(link.linkId,buildEstimatBasis(data));ack.set(link.linkId,buildEstimatBasis(data));bump(slot);return json(r,201)
+      let r=link.releases.find(x=>x.contentToken===data.contentToken)
+      if(!r){r=release(uuid(seq++),Math.max(0,...link.releases.map(r=>r.seq))+1,data.contentToken,state.nextRelease);state.nextRelease={};link.releases.unshift(r);snapshotByRelease.set(r.releaseId,buildEstimatBasis(data))}
+      link.lastReleaseId=r.releaseId;link.releasedToken=data.contentToken;link.acknowledgedToken=data.contentToken;link.actuality='actual'
+      releaseBases.set(link.linkId,snapshotByRelease.get(r.releaseId)||buildEstimatBasis(data));ack.set(link.linkId,buildEstimatBasis(data));bump(slot)
+      releaseRequests.set(call.idempotencyKey,structuredClone(r))
+      if(state.loseNextRelease){state.loseNextRelease=false;throw new TypeError('Потерян ответ')}
+      return json(r,201)
     }
     if(lm[2]==='unlink'){
       link.state='ended';link.current=false;link.source=null;link.fresh=false;link.endReason='unlinked';bump(slot);return json({unlinked:true})
@@ -135,7 +167,7 @@ async function fakeFetch(url,init={}){
       if(found)found.superseded_at=now
       for(const row of db.tender_estimate_items.filter(x=>x.estimate_name===name&&x.superseded_at==null))row.superseded_at=now
       const versionId=uuid(seq++),data=currentData.get(link.linkId),rows=r.empty?[]:data.rows.map((x,i)=>({id:uuid(seq++),tender_id:'tender-1',estimate_name:name,version_id:versionId,superseded_at:null,row_number:i+1,code:'Р',cost_name:x.description,unit:x.unit,work_volume:x.quantity,is_section:false}))
-      db.tender_estimate_items.push(...rows);db.tender_estimate_versions.push({id:versionId,tender_id:'tender-1',estimate_name:name,seq:2,created_at:now,superseded_at:null,rows_count:rows.length})
+      db.tender_estimate_items.push(...rows);db.tender_estimate_versions.push({id:versionId,tender_id:'tender-1',estimate_name:name,seq:(found?.seq||0)+1,created_at:now,superseded_at:null,rows_count:rows.length})
       window.__fakeTouch('tender_estimate_items');window.__fakeTouch('tender_estimate_versions');slot.estimateName=name;bump(slot);return json({versionId})
     }
   }

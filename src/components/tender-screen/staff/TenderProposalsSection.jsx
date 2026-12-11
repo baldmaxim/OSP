@@ -86,7 +86,7 @@ export default function TenderProposalsSection({ tenderId, canEdit, status, summ
           />
         )}
       </details>
-      <TenderProposalsCompare
+      {compare.confirmed===false ? <div className="proposals-section"><div className="proposals-toolbar"><h3 className="proposals-title">Сравнение КП</h3><div className="proposals-actions"><KpToolbarActions tenderId={tenderId} canEdit={summary.canEdit} completed={completed} summary={summary} docs={docs}/></div></div><div className="lv-note">Состав ВОР не подтверждён. Сравнение КП недоступно до повторного чтения.</div></div> : <TenderProposalsCompare
         tenderId={tenderId}
         canEdit={canEdit}
         estimateItems={compare.estimateItems}
@@ -98,7 +98,7 @@ export default function TenderProposalsSection({ tenderId, canEdit, status, summ
         toolbarActions={(
           <KpToolbarActions tenderId={tenderId} canEdit={summary.canEdit} completed={completed} summary={summary} docs={docs} />
         )}
-      />
+      />}
     </>
   )
 }

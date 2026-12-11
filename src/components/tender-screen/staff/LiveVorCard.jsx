@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { estimat } from '../../../api/estimat'
 import { ESTIMAT_ERROR_TEXT } from '../../../api/estimatClient'
 import { useEstimatLiveDetail } from '../../../hooks/useEstimatLive'
-import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, releaseRequestKey } from '../../../utils/estimatLiveUiModel'
+import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, releaseRequestKey, finishReleaseRequest, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
 import { downloadSignedFile } from '../../FileDownload'
 import VirtualTableBody from '../../VirtualTableBody'
 import './LiveVor.css'
@@ -79,7 +79,7 @@ function tableRows(content, diff, onlyChanges) {
   return rows
 }
 
-export function LiveVorTable({ content, diff, onlyChanges, prices, isBasis = false }) {
+export function LiveVorTable({ content, diff, onlyChanges, prices, isBasis = false, isStale = false }) {
   const scrollRef = useRef(null)
   const rows = useMemo(() => tableRows(content, diff, onlyChanges), [content, diff, onlyChanges])
   const priceMap = useMemo(() => {
@@ -112,7 +112,7 @@ export function LiveVorTable({ content, diff, onlyChanges, prices, isBasis = fal
     </tr>
   }
   return <>
-    <div className="lv-note">{isBasis?'В сохранённом базисе':'В текущем составе'}: <b>{workCount}</b> {plural(workCount,['работа','работы','работ'])} · <b>{materialCount}</b> {plural(materialCount,['материал','материала','материалов'])}. Разные единицы измерения не складываются.</div>
+    <div className="lv-note">{isBasis?'В сохранённом базисе':isStale?'В последнем успешном снимке':'В текущем составе'}: <b>{workCount}</b> {plural(workCount,['работа','работы','работ'])} · <b>{materialCount}</b> {plural(materialCount,['материал','материала','материалов'])}. Разные единицы измерения не складываются.</div>
     {!rows.length ? <div className="lv-note">{onlyChanges ? 'Изменений строк нет.' : 'Текущий состав пуст.'}</div> : <div ref={scrollRef} className="lv-table-scroll">
     <table className={`lv-table ${priceMap ? 'lv-with-prices' : ''}`}><thead><tr>
       <th>№</th><th>Наименование</th><th>Ед. изм.</th><th>Объём</th><th>Шифр РД</th><th>Изменения</th>
@@ -147,15 +147,17 @@ function DiffSummary({ detail }) {
 function download(release) {
   return downloadSignedFile(`estimat-release:${release.releaseId}`, `ВОР выпуск №${release.seq}.xlsx`, () => estimat.downloadRelease(release.releaseId))
 }
-export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad, canPrices, onReload, loadVersions, onLoaded, onPublished, loadedContent, loadedCount, loadedVersionSeq, onBusyChange, allowLoadedView = true }) {
-  const [baseline, setBaseline] = useState('ack')
+export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad, canPrices, onReload, loadVersions, onLoadPending, onLoadFailed, onLoaded, onPublished, onActionMessage, loadedContent, loadedCount, loadedVersionSeq, onBusyChange, allowLoadedView = true }) {
+  const [baselineChoice,setBaselineChoice]=useState(null)
+  const [refreshNonce,setRefreshNonce]=useState(0)
   const [mode, setMode] = useState('live')
   const [onlyChanges, setOnlyChanges] = useState(false)
   const [historyLinkId, setHistoryLinkId] = useState(null)
   const link = slot.links?.find(x => x.linkId === historyLinkId) || displayLinkOf(slot)
   const current = currentLinkOf(slot)
+  const baseline=baselineChoice?.linkId===link?.linkId&&lastReleaseOf(link)?baselineChoice.value:'ack'
   const detail = useEstimatLiveDetail({ linkId: link?.linkId, baseline, allowed: !!link,
-    accessKey: `${accessKey}:${slot.targetVersion}:${link?.source?.checkedAt}:${link?.source?.contentToken}:${link?.fresh}:${link?.acknowledgedToken}:${link?.releasedToken}` })
+    accessKey: `${accessKey}:${refreshNonce}:${summary.enabled}:${slot.targetVersion}:${link?.source?.checkedAt}:${link?.source?.contentToken}:${link?.fresh}:${link?.acknowledgedToken}:${link?.releasedToken}` })
   const [busy, setBusy] = useState(null)
   const busyRef = useRef(false)
   const actionAbort = useRef(null)
@@ -165,43 +167,53 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
   useEffect(() => { alive.current = true; return () => { alive.current = false; actionAbort.current?.abort() } }, [])
   const [historyOpen, setHistoryOpen] = useState(false)
   useEffect(() => { onBusyChange?.(!!busy); return () => onBusyChange?.(false) }, [busy, onBusyChange])
-  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit: canEdit && !detail.error && !detail.loading, canLoad: canLoad && !detail.error && !detail.loading, busy: !!busy })
+  const contextValid=sameLiveDetailContext(summary,slot,link,detail.data)
+  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit: canEdit && contextValid && !detail.error && !detail.loading, canLoad: canLoad && contextValid && !detail.error && !detail.loading, busy: !!busy })
   const release = actions.releaseRecord
-  const currentContent = detail.data?.content
-  const shownPrices = canPrices && !detail.loading && !detail.error && link?.current && currentContent && detail.data?.link?.current
-    && lower(detail.data.link.objectId)===lower(summary.objectId) && lower(detail.data.link.linkId)===lower(link.linkId)
-    && detail.data?.prices ? detail.data.prices : null
+  const currentContent = contextValid?detail.data?.content:null
+  const freshContent=!detail.loading&&!detail.error&&freshLiveDetail(summary,slot,link,detail.data)
+  const shownPrices = canPrices && freshContent && canShowLivePrices(summary,slot,link,detail.data) ? detail.data.prices : null
+  const notify=(value)=>{if(alive.current)setMessage(value);onActionMessage?.(value)}
   const run = async (name, operation, after) => {
     if (busyRef.current) return
     busyRef.current = true
-    setBusy(name); setMessage(null)
+    setBusy(name); notify(null)
     const ac = new AbortController(); actionAbort.current = ac
     try {
-      await operation(ac.signal)
-      if (!alive.current || ac.signal.aborted) return
-      await after?.()
-      const actual = await onReload()
-      await detail.reload()
-      if (alive.current && !ac.signal.aborted) setMessage(actual
-        ? { ok: true, text: name === 'refresh' ? 'Проверка запланирована' : 'Данные обновлены' }
-        : { ok: false, text: 'Операция завершилась, но состояние не удалось перечитать. Повторите чтение.' })
-    } catch (err) {
-      if (ac.signal.aborted || !alive.current) return
-      // В том числе конфликт и неизвестный исход сети: перечитываем, не
-      // повторяем мутацию автоматически.
-      await onReload()
-      await detail.reload()
-      if (alive.current) setMessage({ ok: false, text: err.message || 'Операция не выполнена' })
-    } finally {
-      busyRef.current = false
-      if (alive.current) setBusy(null)
-    }
+      let result
+      try { result=await operation(ac.signal) }
+      catch(err) {
+        if(name==='load')await onLoadFailed?.(err)
+        if(!ac.signal.aborted&&alive.current){
+          await onReload();setRefreshNonce(n=>n+1)
+          notify({ok:false,text:err.message||'Операция не выполнена'})
+        }
+        return
+      }
+      // Успех команды и результат перечитывания — разные факты.
+      let readError=false
+      try { await after?.() } catch { readError=true }
+      if(!alive.current||ac.signal.aborted)return
+      const text={ack:'Изменения приняты',release:'Выпуск сформирован',publish:'Выпуск опубликован',load:'Выпуск загружен',unlink:'Связь отвязана',
+        refresh:result?.refreshedCount>0?'Проверка поставлена в очередь':'Проверка уже выполнена или не поставлена в очередь'}[name]
+      const actual=await onReload()
+      if(alive.current)setRefreshNonce(n=>n+1)
+      notify({ok:!!actual&&!readError,text:text+(actual&&!readError?'. Состояние перечитывается.':'. Не удалось перечитать состояние. Повторите чтение.')})
+    } finally { busyRef.current=false;if(alive.current)setBusy(null) }
   }
   const create = () => {
     const token = detail.data.link.source.contentToken
     const fingerprint = `${accessKey}:${link.linkId}:${token}`
     const idempotencyKey = releaseRequestKey(fingerprint)
-    run('release', signal => estimat.createRelease(link.linkId, { expectedContentToken: token }, { signal, idempotencyKey }))
+    run('release', async signal => {
+      const result=await estimat.createRelease(link.linkId,{expectedContentToken:token},{signal,idempotencyKey})
+      finishReleaseRequest(fingerprint,idempotencyKey)
+      return result
+    })
+  }
+  const downloadRelease = async r => {
+    try { await download(r) }
+    catch { notify({ok:false,text:'Не удалось скачать выпуск. Повторите скачивание.'}) }
   }
   const prepareLoad = async () => {
     if (busyRef.current || !actions.load) return
@@ -219,6 +231,7 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
     try { expected = estimateVersionFor(loadDialog.versions, name) } catch (err) { setMessage({ ok: false, text: err.message }); return }
     const chosen = loadDialog
     setLoadDialog(null)
+    onLoadPending?.()
     run('load', signal => estimat.loadEstimate(chosen.release.releaseId, {
       expectedTargetVersion: chosen.targetVersion, estimateName: slot.estimateName ? undefined : name, expectedEstimateVersion: expected,
     }, { signal }), () => onLoaded(name))
@@ -232,6 +245,7 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
       <div><b>Связь получена:</b> {dt(link.linkedAt)}{link.linkedByName && ` · ${link.linkedByName}`}</div>
       <div><b>Проверено:</b> {dt(link.source?.checkedAt)} · <b>Успешно:</b> {dt(link.source?.okAt)}</div>
       <div><b>Принято:</b> {link.acknowledgedAt ? dt(link.acknowledgedAt) : '—'}{link.acknowledgedByName && ` · ${link.acknowledgedByName}`}</div>
+      {link.current && link.source?.contentToken && link.acknowledgedToken===link.source.contentToken && link.releasedToken!==link.source.contentToken && <div className="lv-note">Изменения приняты; состав отличается от последнего выпуска (или ещё не выпущен).</div>}
       {link.priceChanged && <div className="lv-warn">Сметные цены изменились</div>}
     </div>}
     <div className="lv-actions">
@@ -245,7 +259,7 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
         {actions.samePublication ? <span className="lv-badge lv-ok">Опубликован</span> : release.publishedAt ? <span className="lv-badge lv-muted">Ранее опубликован</span> : <span className="lv-badge lv-warn">Не опубликован</span>}</div>
       {publicationReason(release) && <div className="lv-warn">{publicationReason(release)}</div>}
       <div className="lv-actions">
-        <button className="btn-secondary btn-sm" onClick={()=>download(release)}>Скачать выпуск</button>
+        <button className="btn-secondary btn-sm" onClick={()=>downloadRelease(release)}>Скачать выпуск</button>
         <button className="btn-secondary btn-sm" disabled={!actions.publish} onClick={()=>window.confirm('Опубликовать этот выпуск участникам? Файл станет новой версией документа сразу; позиции появятся после штатного разбора (до очередного такта, около 10 минут). Прежние файлы и КП сохранятся.') && run('publish',signal=>estimat.publish(release.releaseId,slot.targetVersion,{signal}),onPublished)}>{release.publishedAt && !actions.samePublication ? 'Повторно опубликовать' : 'Опубликовать участникам'}</button>
         {allowLoadedView && <button className="btn-secondary btn-sm" disabled={!actions.load} onClick={prepareLoad}>{release.empty ? 'Очистить загруженный состав' : 'Загрузить выпуск во вкладку ВОР'}</button>}
       </div>
@@ -268,19 +282,21 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
       {slot.links?.length>1 && <label className="lv-select">Связь <select value={link?.linkId || ''} onChange={e=>setHistoryLinkId(e.target.value===current?.linkId?null:e.target.value)} disabled={!!busy}>
         {slot.links.map(l=><option key={l.linkId} value={l.linkId}>{l.sourceName} · {l.state==='active'?'текущая':l.state==='frozen'?'заморожена':'история'}</option>)}
       </select></label>}
-      <div className="lv-compare"><label>Сравнение <select aria-label="Базис сравнения" value={baseline} onChange={e=>setBaseline(e.target.value)} disabled={!!busy}>
-        <option value="ack">С принятыми изменениями</option><option value="release">С последним выпуском</option></select></label>
+      <div className="lv-compare"><label>Сравнение <select aria-label="Базис сравнения" value={baseline} onChange={e=>setBaselineChoice({linkId:link.linkId,value:e.target.value})} disabled={!!busy}>
+        <option value="ack">С принятыми изменениями</option><option value="release" disabled={!lastReleaseOf(link)}>С последним выпуском</option></select></label>
         <label><input type="checkbox" checked={onlyChanges} onChange={e=>setOnlyChanges(e.target.checked)}/> Только изменения</label></div>
       {detail.loading && !detail.data && <div className="lv-note">Загрузка состава…</div>}
-      {detail.data && <>
+      {detail.data&&!contextValid&&<div role="alert" className="lv-alert">Контекст связи изменился. Повторите чтение. <button className="btn-secondary btn-sm" onClick={()=>onReload()}>Повторить</button></div>}
+      {detail.data && contextValid && <>
+        {currentContent&&!freshContent&&<div className="lv-alert">Последний успешный снимок от {dt(detail.data?.link?.source?.okAt)} · данные не актуализированы.</div>}
         {!currentContent && <div className="lv-note">Сохранённый базис. Текущий состав недоступен.</div>}
         <DiffSummary detail={detail.data}/>
-        <LiveVorTable content={currentContent || detail.data.basis} diff={currentContent ? detail.data.diff : null} onlyChanges={currentContent ? onlyChanges : false} prices={shownPrices} isBasis={!currentContent}/>
+        <LiveVorTable content={currentContent || detail.data.basis} diff={currentContent ? detail.data.diff : null} onlyChanges={currentContent ? onlyChanges : false} prices={shownPrices} isBasis={!currentContent} isStale={!!currentContent&&!freshContent}/>
       </>}
     </>}
     {history.length>0 && <div className="lv-history"><button className="btn-secondary btn-sm" aria-expanded={historyOpen} onClick={()=>setHistoryOpen(v=>!v)}>История выпусков ({history.length})</button>
       {historyOpen && history.map(r=><div className="lv-history-row" key={r.releaseId}><span>№{r.seq} · {r.sourceName} · {dt(r.createdAt)}{r.publishedAt && ` · опубликован ${dt(r.publishedAt)}`}</span>
-        <button className="btn-secondary btn-sm" onClick={()=>download(r)}>Скачать</button>
+        <button className="btn-secondary btn-sm" onClick={()=>downloadRelease(r)}>Скачать</button>
         {Array.isArray(r.publications)&&r.publications.length>0&&<div className="lv-note">Публикации: {r.publications.map(p=>dt(p.publishedAt)+(p.publicationId===slot.currentPublication?.publicationId?' (текущая)':'')).join('; ')}</div>}
         </div>)}</div> }
   </section>

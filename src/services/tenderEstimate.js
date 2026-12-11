@@ -7,7 +7,7 @@
 // вставить новые порциями (КП на удалённые строки уходят каскадом — так было до версий). Где миграция применена, прежний путь
 // закрыт сторожем базы — до него дело не доходит.
 import { db } from '../api'
-import { classifyEstimateError, estimateReplaceRows, isCurrentEstimateRow, estimateDocName } from '../utils/tenderEstimateVersions'
+import { classifyEstimateError, estimateReplaceRows, isCurrentEstimateRow, estimateDocName, editorEstimateBasis, currentEstimateDocs } from '../utils/tenderEstimateVersions'
 import { fetchAllRowsParallel } from '../utils/fetchAllRows'
 
 // Пагинация — разные транзакции HTTP, стабильный порядок сам по себе не
@@ -80,14 +80,50 @@ export function loadAllEstimateItems(tenderId) {
   return readEstimateSnapshot(tenderId, '*', { order: 'row_number', current: false })
 }
 
-// Только сотрудник на вкладке «Сводные КП»; подрядчик эту таблицу не читает.
+// Только сотрудник; подрядчик эту таблицу не читает.
 // У старого портала версий нет, поэтому вызываем лишь когда у строк есть version_id.
-export function loadEstimateVersions(tenderId) {
-  return fetchAllRowsParallel((from, to, withCount) => db.from('tender_estimate_versions')
-    .select('id, estimate_name, seq, created_at, superseded_at, rows_count', withCount ? { count: 'exact' } : undefined)
-    .eq('tender_id', tenderId)
-    .order('id', { ascending: true })
-    .range(from, to))
+export async function loadEstimateVersions(tenderId) {
+  const counts=[]
+  const rows=await fetchAllRowsParallel(async(from,to,withCount)=>{
+    const result=await db.from('tender_estimate_versions')
+      .select('id, estimate_name, seq, created_at, superseded_at, rows_count', withCount ? { count: 'exact' } : undefined)
+      .eq('tender_id',tenderId).order('id',{ascending:true}).range(from,to)
+    if (Number.isFinite(result.count)) counts.push(result.count)
+    return result
+  })
+  if(new Set(rows.map(r=>r.id)).size!==rows.length || counts.some(n=>n!==rows.length)) throw new Error('Не удалось подтвердить метаданные версий ВОР')
+  return rows
+}
+
+// Снимок редактора сотрудника: метаданные обрамляют стабильный снимок
+// строк. Пустая текущая редакция имеет id даже при отсутствии строк.
+const missingVersionTable = err => ['42P01','PGRST205'].includes(String(err?.code)) && /tender_estimate_versions/i.test(err?.message||'')
+export async function loadEditorEstimateSnapshot(tenderId) {
+  for (let n=0;n<3;n++) {
+    let before
+    try { before=await loadEstimateVersions(tenderId) }
+    catch (err) {
+      if (!missingVersionTable(err)) throw err
+      const rows=await loadAllEstimateItems(tenderId)
+      if (rows.some(r=>'version_id' in r || 'superseded_at' in r)) throw new Error('Не удалось подтвердить метаданные версий ВОР')
+      // При нуле строк SELECT * не доказывает старую схему: проверяем и
+      // сами колонки. Если они есть, отсутствие таблицы у шлюза — отказ.
+      const probe=await db.from('tender_estimate_items').select('version_id, superseded_at').eq('tender_id',tenderId).range(0,0)
+      if(!probe.error)throw new Error('Не удалось подтвердить метаданные версий ВОР')
+      if(!missingVersionColumns(probe.error))throw probe.error
+      // Повторная проверка отсутствия схемы, в том числе переход на Э1 между чтениями.
+      try { await loadEstimateVersions(tenderId) } catch (again) {
+        if (missingVersionTable(again)) return {rows,versions:[],docs:currentEstimateDocs(rows),versioned:false}
+        throw again
+      }
+      continue
+    }
+    const rows=await loadAllEstimateItems(tenderId)
+    const after=await loadEstimateVersions(tenderId)
+    const docs=editorEstimateBasis(rows,before,after)
+    if (docs) return {rows,versions:after,docs,versioned:true}
+  }
+  throw new Error('ВОР изменили во время загрузки. Повторите чтение.')
 }
 
 // Перед заменой КП убеждаемся, что распознан именно текущий состав, а не ВОР, изменённый
@@ -184,7 +220,7 @@ const fail = (error) => {
 // Заменить состав ВОР. rows — строки разбора Excel (пустой список — удалить ВОР). expectedVersion — текущая версия этого ВОР
 // из загруженных строк (null — ВОР ещё нет). Ответ функции: { version_id, seq, rows, previous_version_id, previous_seq,
 // previous_kept, kp_counterparties }; по-старому — { legacy: true, rows }.
-export async function replaceTenderEstimate({ tenderId, estimateName, rows, expectedVersion }) {
+export async function replaceTenderEstimate({ tenderId, estimateName, rows, expectedVersion, versioned = true }) {
   const { data, error } = await db.rpc('tender_estimate_replace', {
     p_tender: tenderId,
     p_estimate_name: estimateName,
@@ -192,7 +228,7 @@ export async function replaceTenderEstimate({ tenderId, estimateName, rows, expe
     p_expected_version: expectedVersion || null,
   })
   if (!error) return data
-  if (classifyEstimateError(error)?.kind !== 'missing') fail(error)
+  if (versioned || classifyEstimateError(error)?.kind !== 'missing') fail(error)
   return legacyReplaceEstimate({ tenderId, estimateName, rows })
 }
 

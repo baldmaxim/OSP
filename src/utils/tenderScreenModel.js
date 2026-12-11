@@ -189,7 +189,7 @@ const plain = (parts) => parts.map((p) => p.text).join('')
 export function tabSummaries({
   estimateCount = 0, live = null, rdCount = 0, docSections = {}, costPlanText = '', kpCount = 0, hasSummaryLink = false, participants = [],
 } = {}) {
-  const pkg = [seg(`ВОР ${estimateCount} поз.`), seg(' · '), seg(`РД ${rdCount}`)]
+  const pkg = [seg(estimateCount==null?'ВОР: не подтверждено':`ВОР ${estimateCount} поз.`), seg(' · '), seg(`РД ${rdCount}`)]
   if (live?.live > 0) pkg.push(seg(' · '), seg(`живых ${live.live}`), seg(' · '), seg(`требуют внимания ${live.attention}`, { bad: live.attention > 0 }))
   for (const section of DOC_SECTIONS) {
     if (docSections[section.key] > 0) pkg.push(seg(' · '), seg(section.label))
