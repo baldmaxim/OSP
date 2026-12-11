@@ -1174,6 +1174,10 @@ DECLARE
   v_context jsonb := osp_private.estimat_live_tender_context(p_tender);
   v_scope uuid[] := public.osp_object_scope();
 BEGIN
+  -- Отдельное право загрузки W: тот же STABLE снимок прав и охвата,
+  -- не внешний ключ EstiMat. canEdit остаётся исходным OR tenders/vors.
+  v_context := v_context || jsonb_build_object('canLoad', coalesce((v_context->>'canEdit')::boolean,false)
+    AND coalesce(public.osp_can('tenders','edit'),false));
   RETURN v_context || jsonb_build_object('slots', coalesce((
     SELECT jsonb_agg(jsonb_build_object('slotId', s.id, 'name', s.name, 'targetVersion', s.row_version::text,
       'versionGroupId', s.version_group_id, 'estimateName', s.estimate_name, 'archivedAt', s.archived_at,
@@ -1216,6 +1220,8 @@ BEGIN
     RAISE EXCEPTION USING ERRCODE = 'EM404', MESSAGE = 'tender_not_found';
   END IF;
   v_context := osp_private.estimat_live_tender_context(v_link.tender_id);
+  v_context := v_context || jsonb_build_object('canLoad', coalesce((v_context->>'canEdit')::boolean,false)
+    AND coalesce(public.osp_can('tenders','edit'),false));
   RETURN QUERY SELECT jsonb_build_object('tender', v_context,
     'slot', jsonb_build_object('slotId', s.id, 'name', s.name, 'targetVersion', s.row_version::text,
       'versionGroupId', s.version_group_id, 'estimateName', s.estimate_name, 'archivedAt', s.archived_at,

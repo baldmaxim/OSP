@@ -30,7 +30,7 @@ function refusal(reply,err){
   return problem(reply,known.code,known.status,known.message,details)
 }
 
-export function registerEstimatPublication(app,{estimat,db,isReadOnly,operationMs=170_000}){
+export function registerEstimatPublication(app,{estimat,db,isReadOnly,legacyPortal=false,operationMs=170_000}){
   const {capability,publication,abortSignal,config}=estimat
   const alive=({signal,deadlineAt})=>!signal.aborted&&performance.now()<deadlineAt
   const writable=()=>!abortSignal.aborted&&!isReadOnly()&&config.live===true&&capability.publicationSchemaReady()
@@ -85,10 +85,15 @@ export function registerEstimatPublication(app,{estimat,db,isReadOnly,operationM
   }})
   route({method:'GET',url:'/api/estimat/tenders/:id/supply-mapping',mapping:true,handler:async({reply,who,id,dbOptions})=>{
     if(!alive(dbOptions))throw fail('publication_unavailable')
-    if(!db)return missing(reply) // старый портал: нет частной функции Яндекса
-    await capability.refresh({external:false,dbOptions})
-    if(!alive(dbOptions)||!capability.mappingSchemaKnown()||capability.schemaReason()==='db_error')throw fail('publication_unavailable')
-    if(!capability.mappingSchemaReady())return missing(reply)
+    if(!db){
+      // Подлинный старый портал не использует шлюз Яндекса. На новом
+      // отсутствие direct DB — сбой, а не разрешение на прежнюю эвристику.
+      if(legacyPortal===true)return missing(reply)
+      throw fail('publication_unavailable')
+    }
+    // Не используем общий снимок capability: неподтверждённый/просроченный
+    // epoch не является доказательством отсутствия функции. Реальные права
+    // проверяет сама функция в транзакции сотрудника.
     let raw
     try{raw=await db.read(who,async tx=>(await tx.query('select osp_private.estimat_supply_mapping($1) as r',[id])).rows[0].r,dbOptions)}
     catch(err){
@@ -98,9 +103,9 @@ export function registerEstimatPublication(app,{estimat,db,isReadOnly,operationM
       if(noSchema(err)){
         // Fallback только при достоверном отсутствии именно helper. Сбой
         // зависимой таблицы/сети/права нельзя превратить в угадывание имени.
-        capability.mappingSchemaFailed()
-        await capability.refresh({external:false,dbOptions})
-        if(alive(dbOptions)&&capability.mappingSchemaKnown()&&capability.schemaReason()!=='db_error'&&!capability.mappingSchemaReady())return missing(reply)
+        if(!alive(dbOptions))throw fail('publication_unavailable')
+        const row=await db.read(null,async tx=>(await tx.query("select to_regprocedure('osp_private.estimat_supply_mapping(uuid)') is not null as \"exists\"")).rows[0],dbOptions)
+        if(alive(dbOptions)&&row?.exists===false)return missing(reply)
       }
       throw err
     }

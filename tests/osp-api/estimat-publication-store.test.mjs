@@ -853,6 +853,22 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
       await app.ready();await rt.capability.refresh({external:false})
       assert.equal(rt.capability.active(),false);assert.equal(rt.capability.publicationSchemaReady(),true);assert.equal(rt.capability.mappingSchemaReady(),true)
       const x=await newLink({legacy:true,name:'Смета через HTTP'}),before=copies,headBefore=heads
+      const summaryFor=async user=>{
+        const r=await req('GET','/api/estimat/tenders/'+x.tender+'/live',undefined,user);assert.equal(r.statusCode,200,r.body);return r.json()
+      }
+      // Тот же scoped SQL снимок, но локальные действия не зависят от
+      // неработающего ключа и свежести. W только tenders edit.
+      const vorsMeta=await summaryFor(U.vors)
+      assert.equal(vorsMeta.enabled,false);assert.equal(vorsMeta.canEdit,false);assert.equal(vorsMeta.publicationReady,true);assert.equal(vorsMeta.publicationEnabled,true)
+      assert.equal(vorsMeta.canPublish,true);assert.equal(vorsMeta.canLoad,false)
+      const editMeta=await summaryFor(U.edit);assert.equal(editMeta.canPublish,true);assert.equal(editMeta.canLoad,true)
+      const viewMeta=await summaryFor(U.view);assert.equal(viewMeta.canPublish,false);assert.equal(viewMeta.canLoad,false)
+      const detailRights=await req('GET','/api/estimat/links/'+x.link+'/live',undefined,U.edit)
+      assert.equal(detailRights.statusCode,200,detailRights.body);assert.equal(detailRights.json().publicationEnabled,true);assert.equal(detailRights.json().tender.canPublish,true);assert.equal(detailRights.json().tender.canLoad,true)
+      assert.equal((await req('GET','/api/estimat/tenders/'+x.tender+'/live',undefined,U.foreign)).statusCode,404)
+      await sql("update public.tenders set status='Приостановка тендера' where id=$1",[x.tender])
+      try{const paused=await summaryFor(U.edit);assert.equal(paused.canPublish,false);assert.equal(paused.canLoad,false)}
+      finally{await sql("update public.tenders set status='Идет тендерная процедура' where id=$1",[x.tender])}
       // Раздельные права: vors edit может публиковать, но не загружать W.
       const p=await req('POST',pubUrl(x),await expected(x),U.vors);assert.equal(p.statusCode,200,p.body)
       const first=p.json();assert.equal(first.already,false);assert.equal(copies,before+1);assert.equal(heads,headBefore+2)
@@ -865,6 +881,7 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
       const manualV=await manual(x,x.name),[work]=await rows(manualV.version_id),group=await cp(x,x.name,manualV.version_id,[{i:work.id,m:0,w:11}])
       const oldCapture=await capture(group);assert.equal(oldCapture[0].publication_id,first.publicationId)
       storageReady=false
+      const noS3=await summaryFor(U.edit);assert.equal(noS3.publicationStorageReady,false);assert.equal(noS3.canPublish,false);assert.equal(noS3.canLoad,true)
       const loaded=await req('POST',loadUrl(x),await wBody(x,{estimateName:x.name,expectedEstimateVersion:manualV.version_id}));assert.equal(loaded.statusCode,200,loaded.body)
       const w=loaded.json();assert.equal(w.version.previous_kept,true);assert.equal(w.version.previous_version_id,manualV.version_id)
       assert.equal((await one('select total_works from public.tender_counterparty_proposals where estimate_item_id=$1',[work.id])).total_works,'33.00')
@@ -881,11 +898,15 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
       mapping=(await req('GET',mappingUrl(x),undefined,U.view)).json()
       assert.ok(mapping.mappings.some(m=>m.documentId===first.s3DocumentId&&m.boundSourceId===source.id))
       assert.ok(mapping.mappings.every(m=>m.boundSourceId===source.id))
+      // Известное false при общем epoch не доказывает отсутствия helper.
+      rt.capability.mappingSchemaFailed();assert.equal(rt.capability.mappingSchemaReady(),false)
       assert.deepEqual((await req('GET',mappingUrl(x),undefined,U.materials)).json(),mapping,'отдельное право снабжения')
+      assert.equal(rt.capability.mappingSchemaReady(),false,'mapping не зависит от общего capability refresh')
       assert.equal((await req('GET',mappingUrl(x),undefined,U.foreign)).statusCode,404)
       assert.equal((await req('GET',mappingUrl(x),undefined,U.vors)).statusCode,403)
       assert.equal((await req('GET',mappingUrl(x),undefined,U.contractor)).statusCode,403)
       rt.config.live=false;readOnly=true
+      const offMeta=await summaryFor(U.edit);assert.equal(offMeta.publicationReady,true);assert.equal(offMeta.publicationEnabled,false);assert.equal(offMeta.canPublish,false);assert.equal(offMeta.canLoad,false)
       assert.deepEqual((await req('GET',mappingUrl(x),undefined,U.view)).json(),mapping)
       assert.equal((await req('POST',loadUrl(x),await wBody(x))).statusCode,503)
       readOnly=false;rt.config.live=true;storageReady=true
@@ -941,6 +962,8 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
       // Обратная миграция намеренно сохраняет mapping обычных файлов.
       fixture.sql(read(rollback));await rt.capability.refresh({external:false})
       assert.equal(rt.capability.publicationSchemaReady(),false);assert.equal(rt.capability.mappingSchemaReady(),true)
+      const rollbackMeta=await summaryFor(U.edit);assert.equal(rollbackMeta.publicationReady,false);assert.equal(rollbackMeta.publicationEnabled,false);assert.equal(rollbackMeta.canPublish,false);assert.equal(rollbackMeta.canLoad,false)
+      assert.equal(Object.hasOwn(rollbackMeta.slots[0],'currentPublication'),false)
       const afterRollback=await req('GET',mappingUrl(x),undefined,U.view);assert.equal(afterRollback.statusCode,200,afterRollback.body);assert.ok(afterRollback.json().mappings.some(m=>m.documentId===republished.s3DocumentId))
       assert.equal((await req('POST',pubUrl(x),await expected(x))).statusCode,503)
       fixture.sql('drop function osp_private.estimat_supply_mapping(uuid)')

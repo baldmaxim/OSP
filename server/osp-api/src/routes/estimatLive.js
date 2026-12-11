@@ -115,6 +115,11 @@ function tenderOf(raw, availability) {
   return {
     tenderId: guid(raw.tenderId), objectId: guid(raw.objectId), status: str(raw.status), deletedAt: nullable(timestamp, raw.deletedAt),
     canEdit: bool(raw.canEdit) && availability.enabled,
+    // Готовая неизменяемая книга — локальная операция, не проверка EstiMat.
+    // Отдельные флаги не наследуют внешний key и право редактирования ВОР
+    // не даёт права загрузить смету тендера. Raw canLoad проверен в SQL25.
+    canPublish: availability.publicationEnabled && availability.publicationStorageReady && raw.canEdit === true,
+    canLoad: availability.publicationEnabled && raw.canLoad === true,
     binding: raw.binding == null ? null : { projectId: guid(raw.binding.projectId), liveEnabled: bool(raw.binding.liveEnabled) },
   }
 }
@@ -136,9 +141,12 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now, 
   const availability = () => {
     const readOnly = Boolean(isReadOnly())
     const enabled = !readOnly && !abortSignal.aborted && capability.active()
+    const publicationReady = capability.publicationSchemaReady?.() === true
+    const publicationEnabled = !readOnly && !abortSignal.aborted && config.live === true && publicationReady
     return {
       enabled, disabledReason: enabled ? null : readOnly ? 'read_only' : abortSignal.aborted ? 'estimat_stopping' : capability.reason() || 'estimat_unavailable',
-      readOnly, intervalSec: config.liveIntervalSec, publicationReady: capability.publicationSchemaReady?.() === true,
+      readOnly, intervalSec: config.liveIntervalSec, publicationReady, publicationEnabled,
+      publicationStorageReady: estimat.publicationStorageReady?.() === true,
     }
   }
   async function requireSchema(reply) {

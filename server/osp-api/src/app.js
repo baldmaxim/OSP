@@ -982,7 +982,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerEstimat(app, ctx)
   registerEstimatLive(app, { estimat: estimatCtx, isReadOnly, now: deps.now })
   registerEstimatRelease(app, { estimat: estimatCtx, db: estimatDb, isReadOnly, now: deps.now })
-  registerEstimatPublication(app, { estimat: estimatCtx, db: estimatDb, isReadOnly })
+  registerEstimatPublication(app, { estimat: estimatCtx, db: estimatDb, isReadOnly, legacyPortal: !gatewayOn })
   registerEstimatIntegration(app, { estimat: estimatCtx, identity, issuer: o.issuer, publicOrigin: config.auth?.publicOrigin,
     apiKeys, limiters, isReadOnly, newPortal: Boolean(estimatDb) })
   registerSignup(app, ctx)

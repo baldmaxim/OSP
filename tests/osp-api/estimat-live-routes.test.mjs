@@ -57,7 +57,7 @@ const linkOf = (extra = {}) => ({
 })
 const slotOf = () => ({ slotId: S, targetVersion: '1', name: 'ВОР тест', versionGroupId: S, estimateName: 'Смета', archivedAt: null, unitPrice: 42 })
 const tenderOf = user => ({ tenderId: T, objectId: O, status: 'Подготовка ВОР', deletedAt: null,
-  canEdit: [U.editor, U.admin].includes(user), binding: { projectId: dto.projectId, liveEnabled: true, priceToken: dto.priceToken } })
+  canEdit: [U.editor, U.admin].includes(user), canLoad: user===U.admin, binding: { projectId: dto.projectId, liveEnabled: true, priceToken: dto.priceToken } })
 const noPrices = obj => {
   if (obj === null || typeof obj !== 'object') return
   for (const [key, value] of Object.entries(obj)) {
@@ -123,6 +123,7 @@ async function harness(t, { live = true, schema = true, activate = true, refresh
       return state.refreshedCount
     },
   }
+  runtime.publicationStorageReady = () => state.publicationStorage === true
   runtime.jobs = { wake: () => { state.wake++ } }
   const app = Fastify({ logger: false })
   installAccess(app, { authenticate: async (request, reply) => {
@@ -198,6 +199,24 @@ describe('Э5: просмотр и refresh под реальным who', () => {
     assert.equal(s.slots[0].links[0].releases[0].s3DocumentId,id(73),'первый прежний факт неизменяем')
     const d=(await f.request('GET',detailUrl)).json();assert.deepEqual(d.slot.currentPublication,s.slots[0].currentPublication);noPrices(d);noPrices(s)
     f.state.slotExtra={currentPublication:null};assert.equal((await f.request('GET',summaryUrl)).json().slots[0].currentPublication,null)
+  })
+  it('Э8: готовый локальный выпуск не зависит от внешнего ключа или свежести; права W и S3 раздельны',async t=>{
+    const f=await harness(t);f.state.releaseReady=true;f.state.publicationReady=true;f.state.publicationStorage=true
+    f.runtime.capability.keyFailed();f.advance(600_001)
+    const a=(await f.request('GET',summaryUrl,{user:U.editor})).json()
+    assert.equal(a.enabled,false);assert.equal(a.canEdit,false);assert.equal(a.publicationReady,true);assert.equal(a.publicationEnabled,true)
+    assert.equal(a.canPublish,true);assert.equal(a.canLoad,false);assert.equal(a.slots[0].links[0].fresh,false)
+    const b=(await f.request('GET',summaryUrl,{user:U.admin})).json();assert.equal(b.canPublish,true);assert.equal(b.canLoad,true)
+    const view=(await f.request('GET',summaryUrl,{user:U.viewer})).json();assert.equal(view.canPublish,false);assert.equal(view.canLoad,false)
+    const detail=(await f.request('GET',detailUrl,{user:U.admin})).json();assert.equal(detail.publicationEnabled,true);assert.equal(detail.tender.canPublish,true);assert.equal(detail.tender.canLoad,true)
+    f.state.publicationStorage=false;const noS3=(await f.request('GET',summaryUrl,{user:U.admin})).json()
+    assert.equal(noS3.publicationStorageReady,false);assert.equal(noS3.canPublish,false);assert.equal(noS3.canLoad,true)
+    f.state.readOnly=true;const ro=(await f.request('GET',summaryUrl,{user:U.admin})).json()
+    assert.equal(ro.publicationReady,true);assert.equal(ro.publicationEnabled,false);assert.equal(ro.canLoad,false)
+    f.state.readOnly=false;f.runtime.config.live=false
+    const off=(await f.request('GET',summaryUrl,{user:U.admin})).json();assert.equal(off.publicationEnabled,false);assert.equal(off.canLoad,false)
+    f.runtime.config.live=true;f.state.publicationReady=false
+    const old=(await f.request('GET',summaryUrl,{user:U.admin})).json();assert.equal(old.publicationReady,false);assert.equal(old.canLoad,false)
   })
   it('detail: текущий безопасный состав, разреженный diff, безопасный basis; выбор ack/release', async t => {
     const f=await harness(t)
