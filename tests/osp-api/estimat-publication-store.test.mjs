@@ -11,8 +11,8 @@ import { createEstimatPublicationStore,createEstimatPublicationStorage } from '.
 import { createEstimatLiveStore } from '../../server/osp-api/src/lib/estimatLiveStore.js'
 import { buildEstimatBasis } from '../../server/osp-api/src/shared/estimatLiveDiff.js'
 import * as book from '../../server/osp-api/src/shared/estimatVorBook.js'
-import { vorFilesForImport,planFileImports } from '../../server/osp-api/src/shared/supplyAutoImport.js'
-import { parseInChild } from '../../server/osp-api/src/lib/supplyImport.js'
+import { vorFilesForImport,planFileImports,shadowedTabNames,currentSourceViews } from '../../server/osp-api/src/shared/supplyAutoImport.js'
+import { parseInChild,createSupplyImport } from '../../server/osp-api/src/lib/supplyImport.js'
 
 const MIG='20270325_estimat_publications'
 const ya=n=>path.join(ROOT,'migration','yandex',n+'.sql')
@@ -22,7 +22,7 @@ const dto=JSON.parse(read(path.join(ROOT,'integration','osp-tender','samples','c
 const id=n=>uuid('e8',n),q=v=>v==null?'null':"'"+String(v).replaceAll("'","''")+"'"
 const who=userId=>({userId,email:''})
 const TOKEN=c=>'sha256:'+c.repeat(64)
-const O={a:id(1),b:id(2)},U={admin:id(3),edit:id(4),view:id(5),foreign:id(6),contractor:id(7),vors:id(8)}
+const O={a:id(1),b:id(2)},U={admin:id(3),edit:id(4),view:id(5),foreign:id(6),contractor:id(7),vors:id(8),materials:id(11)}
 const CP=id(9),P={a:dto.projectId,b:id(10)}
 const ETAG='"fixture"',DAY=86400000
 const sha=v=>createHash('sha256').update(v).digest('hex')
@@ -152,19 +152,27 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     await sql("insert into public.s3_documents(id,owner_type,owner_id,s3_key,file_name,doc_category,version_group_id,created_at) values($1,'tender',$2,$3,'Ручная новая.xlsx',$4,$5,clock_timestamp())",[d,owner,'manual/'+d+'.xlsx',category,group])
     return d
   }
-  let backfill,backfillDoc
+  let backfill,backfillDoc,contractorFixture,contractorManual,retainedMapping
   before(async()=>{
     fixture=await startSignalDb({migrate:false})
     fixture.sql(`create schema if not exists osp_meta;
       create table if not exists osp_meta.policy_roles(schema_name text,table_name text,policy_name text,roles text[],primary key(schema_name,table_name,policy_name));
       create table public.tenders(id uuid primary key,object_id uuid references public.objects(id) on delete set null,
       work_description text not null,status text not null,tender_type text not null default 'main',deleted_at timestamptz,
-      department text not null default 'construction',public_tender_number integer,created_at timestamptz default now());
+      department text not null default 'construction',public_tender_number integer,created_at timestamptz default now(),parent_tender_id uuid);
       create table public.s3_documents(id uuid primary key,owner_type text not null,owner_id uuid not null,s3_key text not null,
         file_name text not null,doc_category text,version_group_id uuid,created_at timestamptz not null default now(),
         mime_type text,size_bytes bigint,uploaded_by uuid,uploaded_by_name text,sha256 text,content_etag text);
-      create table public.tender_supply_sources(id uuid primary key default gen_random_uuid(),tender_id uuid,s3_document_id uuid,
-        prior_document_ids uuid[] default '{}',updated_at timestamptz default now());
+      create table public.tender_supply_sources(id uuid primary key default gen_random_uuid(),
+        tender_id uuid not null references public.tenders on delete cascade,estimate_name text not null,source text not null,
+        s3_document_id uuid references public.s3_documents on delete set null, file_name text,sheet_name text,column_map jsonb,
+        source_version text,positions jsonb not null default '[]',positions_count integer not null default 0,row_version integer not null default 1,
+        parsed_by uuid,parsed_at timestamptz default now(),created_at timestamptz default now(),updated_at timestamptz default now(),
+        prior_document_ids uuid[] not null default '{}',separate_at timestamptz,separate_by uuid,unique(tender_id,estimate_name));
+      create table public.tender_vor_supply_rates(id uuid primary key default gen_random_uuid(),tender_id uuid,estimate_name text,material_name text,supply_price numeric);
+      create table public.tender_supply_import_state(tender_id uuid primary key,status text,files_sig text,tab_sig text,parser_version integer,
+        issues jsonb,positions_count integer,checked_at timestamptz);
+      create function public.supply_rates_locked(uuid) returns boolean language sql stable as $$ select false $$;
       create table public.tender_audit_log(id uuid primary key default gen_random_uuid(),tender_id uuid not null,event_type text not null,
         old_value jsonb,new_value jsonb,description text,changed_by_name text,changed_by_role text);
       create table public.tender_counterparties(id uuid primary key default gen_random_uuid(),tender_id uuid references public.tenders on delete cascade,
@@ -178,13 +186,24 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
         unit_price_materials numeric(15,2),unit_price_works numeric(15,2),total_unit_price numeric(15,2),total_materials numeric(15,2),
         total_works numeric(15,2),total_cost numeric(15,2),participant_note text,proposal_date date,proposal_group_id uuid);
       do $$ declare n text; begin foreach n in array array['tenders','s3_documents','tender_supply_sources','tender_audit_log',
-        'tender_counterparties','tender_estimate_items','tender_counterparty_proposals'] loop
+        'tender_counterparties','tender_estimate_items','tender_counterparty_proposals','tender_vor_supply_rates','tender_supply_import_state'] loop
         execute format('alter table public.%I enable row level security',n);
         execute format('alter table public.%I force row level security',n);
         execute format('create policy osp_internal on public.%I for all using ((select osp_private.bypass())) with check ((select osp_private.bypass()))',n);
       end loop; end $$;`)
     fixture.sql(fnText(path.join(ROOT,'supabase','migrations','20261010_r2ab_employee_only.sql'),'public.osp_is_employee'))
-    fixture.sql(`create function public.bid_access(uuid) returns text language sql stable as $$ select case when auth.uid()=${q(U.contractor)}::uuid then 'open'::text end $$;
+    fixture.sql(fnText(ya('20261020_supply_pricing'),'public.supply_norm_name'))
+    fixture.sql(fnText(ya('20261029_supply_vor_versions'),'public.tender_supply_sources_compute')+
+      '\ncreate trigger tender_supply_sources_compute before insert or update on public.tender_supply_sources for each row execute function public.tender_supply_sources_compute();')
+    // Реальные политики SQL18/20261201/20270301 над синтетическим
+    // участником managed кабинета; роль-владелец не superuser и FORCE RLS.
+    fixture.sql(`create function public.current_counterparty_id() returns uuid language sql stable security definer set application_name='osp:internal'
+      as $$ select counterparty_id from public.user_roles where user_id=auth.uid() and is_approved and not is_blocked $$;
+      create function public.osp_counterparty_id() returns uuid language sql stable as $$ select public.current_counterparty_id() $$;
+      create function public.osp_self_registered() returns boolean language sql stable as $$ select false $$;
+      create function public.is_my_tender(p_tender uuid) returns boolean language sql stable security definer set application_name='osp:internal'
+        as $$ select exists(select 1 from public.tender_counterparties where tender_id=p_tender and counterparty_id=public.current_counterparty_id()) $$;
+      create function public.bid_access(uuid) returns text language sql stable as $$ select case when auth.uid()=${q(U.contractor)}::uuid then 'open'::text end $$;
       create function public.bid_tender_open(uuid) returns boolean language sql stable as $$ select true $$;`)
     fixture.sql(fnText(ya('20270307_s3_document_versions'),'public.bid_vor_superseded'))
     fixture.sql(fnText(ya('20270307_s3_document_versions'),'public.s3_documents_version_guard')+
@@ -194,7 +213,13 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     assert.match(fixture.sqlError(read(ya(MIG))).message,/Э8 требует/)
     fixture.applyFile(ya('20270317_tender_estimate_versions'))
     const e2=ya('20270318_tender_estimate_consumers')
-    for(const n of ['tender_estimate_archive_guard','tender_proposal_current_guard','tender_estimate_replace','tender_proposal_replace'])fixture.sql(fnText(e2,'public.'+n))
+    for(const n of ['tender_estimate_archive_guard','tender_proposal_current_guard','tender_estimate_replace','tender_proposal_replace','contractor_kp_item_open'])fixture.sql(fnText(e2,'public.'+n))
+    const priorPolicy=read(e2),policyStart=priorPolicy.indexOf('DROP POLICY IF EXISTS portal_contractor_select ON public.tender_estimate_items;')
+    fixture.sql(priorPolicy.slice(policyStart,priorPolicy.indexOf('-- Реализация Э1',policyStart)))
+    const insertPolicy=read(ya('20261201_contractor_access')),insertStart=insertPolicy.indexOf('DROP POLICY IF EXISTS portal_contractor_insert ON public.tender_counterparty_proposals;')
+    fixture.sql(insertPolicy.slice(insertStart,insertPolicy.indexOf('DROP POLICY IF EXISTS portal_contractor_delete',insertStart)))
+    const docPolicy=read(ya('20270301_bid_site_pricing')),docStart=docPolicy.indexOf('DROP POLICY IF EXISTS portal_contractor_select ON public.s3_documents;')
+    fixture.sql(docPolicy.slice(docStart,docPolicy.indexOf('COMMENT ON POLICY portal_contractor_select ON public.s3_documents',docStart)))
     fixture.sql(`create trigger tender_estimate_archive_guard before update on public.tender_estimate_items for each row execute function public.tender_estimate_archive_guard();
       create trigger tender_proposal_current_guard before insert or update or delete on public.tender_counterparty_proposals for each row execute function public.tender_proposal_current_guard();`)
     for(const n of ['20261111_api_keys','20270319_estimat_live_vor','20270320_estimat_api_key_scope',
@@ -203,14 +228,15 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     liveStore=createEstimatLiveStore({db,now:()=>time,isReadOnly:()=>readOnly})
     store=makeStore()
     fixture.sql(`insert into public.objects(id,name,address) values(${q(O.a)},'А','А'),(${q(O.b)},'Б','Б');
-      insert into public.roles(key,label,object_scoped) values('admin','Администратор',false),('edit','Правка',true),('view','Просмотр',true),('vors','ВОР',true),('contractor','Подрядчик',false);
+      insert into public.roles(key,label,object_scoped) values('admin','Администратор',false),('edit','Правка',true),('view','Просмотр',true),('vors','ВОР',true),('materials','Материалы',true),('contractor','Подрядчик',false);
       insert into public.role_permissions(role,section,can_view,can_edit) values('edit','tenders',true,true),('view','tenders',true,false),
-        ('vors','vors',true,true),('contractor','tenders',true,true);
+        ('vors','vors',true,true),('materials','tenders_materials',true,false),('contractor','tenders',true,true);
       insert into public.counterparties(id,name) values(${q(CP)},'Синтетический подрядчик');
       insert into public.user_roles(user_id,role,full_name,is_approved,is_blocked,counterparty_id,object_ids) values
         (${q(U.admin)},'admin','Администратор',true,false,null,'{}'),(${q(U.edit)},'edit','Автор',true,false,null,array[${q(O.a)}]::uuid[]),
         (${q(U.view)},'view','Просмотр А',true,false,null,array[${q(O.a)}]::uuid[]),(${q(U.foreign)},'edit','Сотрудник Б',true,false,null,array[${q(O.b)}]::uuid[]),
         (${q(U.vors)},'vors','Правка ВОР',true,false,null,array[${q(O.a)}]::uuid[]),
+        (${q(U.materials)},'materials','Снабжение',true,false,null,array[${q(O.a)}]::uuid[]),
         (${q(U.contractor)},'contractor','Подрядчик',true,false,${q(CP)},'{}');`)
     binding(O.a,P.a);enabled(O.a,true);binding(O.b,P.b);enabled(O.b,true)
     // Старый факт опубликования до Э8, обычный документ уже удалён.
@@ -230,6 +256,44 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     assert.equal(fixture.as(U.view,'select count(*) from osp_private.estimat_vor_publications').split('\n')[0],'0')
     await assert.rejects(sql('update osp_private.estimat_vor_publications set published_by=$2 where id=$1',[p.id,U.admin]),{code:'23514'})
     await assert.rejects(sql('delete from osp_private.estimat_vor_publications where id=$1',[p.id]),{code:'23514'})
+  })
+  it('managed contractor SELECT * и собственное КП: только ручная W, даже после публикации живого файла',async()=>{
+    const x=await newLink({name:'Живая ВОР'}),manualV=await manual(x,'Ручная ВОР'),[mw]=await rows(manualV.version_id)
+    contractorFixture=x;contractorManual=mw.id
+    const live=await load(x),lw=(await rows(live.version.version_id)).find(r=>r.code==='Р')
+    await cp(x,'Ручная ВОР',manualV.version_id,[{i:mw.id,m:0,w:6}])
+    await cp(x,'Живая ВОР',live.version.version_id,[{i:lw.id,m:0,w:9}])
+    const visible=async()=>{
+      const w=await as(U.contractor,'select * from public.tender_estimate_items where tender_id=$1',[x.tender])
+      assert.deepEqual(w.map(r=>r.id),[mw.id])
+      assert.ok(w.every(r=>r.source_item_id==null&&r.source_material_id==null))
+      const kp=await as(U.contractor,'select * from public.tender_counterparty_proposals where tender_id=$1',[x.tender])
+      assert.deepEqual(kp.map(r=>r.estimate_item_id),[mw.id])
+    }
+    await visible()
+    const allowed=await as(U.contractor,'select public.contractor_kp_item_open($1,$2) as manual,public.contractor_kp_item_open($1,$3) as live',[x.tender,mw.id,lw.id])
+    assert.deepEqual(allowed[0],{manual:true,live:false})
+    await assert.rejects(as(U.contractor,'insert into public.tender_counterparty_proposals(tender_id,counterparty_id,estimate_item_id) values($1,$2,$3)',[x.tender,CP,lw.id]),{code:'42501'})
+    assert.equal((await as(U.contractor,'delete from public.tender_counterparty_proposals where estimate_item_id=$1 returning id',[lw.id])).length,0)
+    const p=await publish(x)
+    assert.deepEqual((await as(U.contractor,'select id from public.s3_documents where owner_id=$1',[x.tender])).map(r=>r.id),[p.s3DocumentId])
+    await visible()
+    assert.equal((await as(U.contractor,'select count(*)::int n from osp_private.estimat_vor_releases')).at(0).n,0)
+  })
+  it('служебная и пользовательская mapping: только doc id/имя, оба staff права+охват, forceFull сохраняется',async()=>{
+    const x=await newLink(),pub=await publish(x)
+    const empty=await as(U.materials,'select osp_private.estimat_supply_mapping($1) as r',[x.tender])
+    assert.deepEqual(empty[0].r,{mappings:[]})
+    await load(x)
+    const expected={mappings:[{documentId:pub.s3DocumentId,estimateName:x.name}]}
+    retainedMapping={x,expected}
+    for(const user of [U.edit,U.view,U.materials])assert.deepEqual((await as(user,'select osp_private.estimat_supply_mapping($1) as r',[x.tender]))[0].r,expected)
+    await assert.rejects(as(U.foreign,'select osp_private.estimat_supply_mapping($1)',[x.tender]),{code:'EM404'})
+    await assert.rejects(as(U.contractor,'select osp_private.estimat_supply_mapping($1)',[x.tender]),{code:'EM403'})
+    await assert.rejects(as(U.vors,'select osp_private.estimat_supply_mapping($1)',[x.tender]),{code:'EM403'})
+    assert.deepEqual(await sql('select document_id,estimate_name from osp_private.estimat_supply_file_mapping where tender_id=$1',[x.tender]),[{document_id:pub.s3DocumentId,estimate_name:x.name}])
+    await sql('update osp_private.estimat_live_sources set force_full=true where source_vor_id=$1',[x.data.vorId])
+    assert.equal((await liveStore.readTender(who(U.edit),x.tender)).slots[0].links[0].source.forceFull,true)
   })
   let f,first,initialRelease,latest
   it('публикация в legacy vor, обычный файл становится текущим у кабинета и снабжения; повтор без копии',async()=>{
@@ -510,9 +574,75 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     files.set(ledger.s3_key,delayed);tick(DAY+1000);await store.cleanupPublicationObjects()
     assert.equal(files.has(ledger.s3_key),false);assert.ok(files.has(doc.s3_key))
   })
+  const supplySources=x=>sql('select * from public.tender_supply_sources where tender_id=$1 order by estimate_name',[x.tender])
+  const supplyRates=x=>sql('select * from public.tender_vor_supply_rates where tender_id=$1 order by estimate_name',[x.tender])
+  const materialsChild=x=>sql("insert into public.tenders(id,object_id,work_description,status,tender_type,parent_tender_id) values($1,$2,'Материалы','В работе','materials',$3)",[id(++serial),O.a,x.tender])
+  const supplyPrice=(x,name)=>sql("insert into public.tender_vor_supply_rates(tender_id,estimate_name,material_name,supply_price) values($1,$2,'Материал',77)",[x.tender,name])
+  const supplyJob=()=>createSupplyImport({db,bucket:'synth',log:{warn(){}},s3:{async send(command){
+    const file=files.get(command.input.Key);if(!file)throw Object.assign(Error('нет объекта'),{name:'NotFound'})
+    if(command.constructor.name==='HeadObjectCommand')return {ContentLength:file.bytes.length}
+    return {Body:{transformToByteArray:async()=>file.bytes}}
+  }}})
+  it('реальная служба снабжения: W A с ценой → первая публикация → вторая версия, один прежний список и ставка',async()=>{
+    const x=await newLink({name:'Смета A'});await materialsChild(x);await load(x)
+    const job=supplyJob()
+    await job.runOnce()
+    const [a]=await supplySources(x)
+    assert.equal(a.source,'vor_tab');assert.equal(a.estimate_name,x.name);assert.ok(a.positions_count>0)
+    await supplyPrice(x,x.name);const prices=await supplyRates(x)
+    const p1=await publish(x);await job.runOnce()
+    const [p]=await supplySources(x)
+    assert.equal(p.id,a.id);assert.equal(p.estimate_name,x.name);assert.equal(p.source,'vor_file');assert.equal(p.s3_document_id,p1.s3DocumentId)
+    assert.equal((await supplySources(x)).length,1);assert.deepEqual(await supplyRates(x),prices)
+    await newRelease(x,{...x.data,contentToken:TOKEN('c')})
+    const p2=await publish(x);await job.runOnce()
+    const [next]=await supplySources(x)
+    assert.equal(next.id,a.id);assert.equal(next.s3_document_id,p2.s3DocumentId);assert.equal((await supplySources(x)).length,1)
+    assert.deepEqual(await supplyRates(x),prices)
+    await assert.rejects(sql("insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id) values($1,'Неверное имя','vor_file',$2)",[x.tender,p2.s3DocumentId]),{code:'23514'})
+  })
+  it('обратная линия H с ценой сохраняется, W A гасится по доказательству; удалён файл — H без объёмов, A восстановлена',async()=>{
+    const x=await newLink({name:'Смета обратная'});await materialsChild(x)
+    // До закрепления W у слота обычный файл имеет прежнее независимое имя H.
+    const v=await manual(x,x.name),w=(await rows(v.version_id))[0]
+    await sql("update public.tender_estimate_items set code='мат.',material_consumption=5,work_volume=null where id=$1",[w.id])
+    const job=supplyJob();await job.runOnce()
+    const [a]=await supplySources(x);assert.equal(a.source,'vor_tab');await supplyPrice(x,x.name)
+    const p=await publish(x);await job.runOnce()
+    let sources=await supplySources(x)
+    const h=sources.find(s=>s.source==='vor_file')
+    assert.ok(h&&h.estimate_name!==x.name);await supplyPrice(x,h.estimate_name)
+    const prices=await supplyRates(x)
+    await load(x,x.release,{estimateName:x.name,expectedEstimateVersion:v.version_id})
+    await job.runOnce()
+    sources=await supplySources(x)
+    const shadow=sources.find(s=>s.id===a.id)
+    assert.equal(shadow.positions_count,0);assert.equal(shadow.source_version,'vor2-shadow:'+h.id+':'+p.s3DocumentId)
+    assert.ok(sources.find(s=>s.id===h.id).positions_count>0)
+    assert.deepEqual(await supplyRates(x),prices)
+    // Следующий обычный файл той же группы сохраняет H и обновляет
+    // точное доказательство на A, а не создаёт третий список.
+    await newRelease(x,{...x.data,contentToken:TOKEN('c')})
+    const p2=await publish(x);await job.runOnce()
+    sources=await supplySources(x)
+    assert.equal(sources.find(s=>s.id===h.id).s3_document_id,p2.s3DocumentId)
+    assert.equal(sources.find(s=>s.id===a.id).source_version,'vor2-shadow:'+h.id+':'+p2.s3DocumentId)
+    assert.equal(sources.length,2);assert.deepEqual(await supplyRates(x),prices)
+    await sql('delete from public.s3_documents where id in ($1,$2)',[p.s3DocumentId,p2.s3DocumentId])
+    assert.equal((await supplySources(x)).find(s=>s.id===h.id).s3_document_id,null)
+    await job.runOnce()
+    sources=await supplySources(x)
+    assert.equal(sources.find(s=>s.id===h.id).positions_count,0)
+    assert.ok(sources.find(s=>s.id===a.id).positions_count>0)
+    assert.match(sources.find(s=>s.id===a.id).source_version,/^vor2:/)
+    assert.deepEqual(await supplyRates(x),prices)
+  })
   it('откат оставляет историю, обычные документы, W/КП и guard; повтор восстанавливает метаданные',async()=>{
     const oldEvents=await events(f),oldDocs=await docs(f),oldKp=await sql('select * from osp_private.estimat_kp_basis where tender_id=$1',[f.tender])
     fixture.sql(read(rollback));assert.match(fixture.sql(read(check)),/FAIL/)
+    // Полезные охранные правила/сопоставление нужны и после отката UI.
+    assert.deepEqual((await as(U.contractor,'select id from public.tender_estimate_items where tender_id=$1',[contractorFixture.tender])).map(r=>r.id),[contractorManual])
+    assert.deepEqual((await as(U.materials,'select osp_private.estimat_supply_mapping($1) as r',[retainedMapping.x.tender]))[0].r,retainedMapping.expected)
     assert.deepEqual(await events(f),oldEvents);assert.deepEqual(await docs(f),oldDocs)
     assert.deepEqual(await sql('select * from osp_private.estimat_kp_basis where tender_id=$1',[f.tender]),oldKp)
     await assert.rejects(manual(f,'Чужая',null,U.foreign),{code:'42501'})

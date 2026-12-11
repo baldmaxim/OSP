@@ -24,7 +24,7 @@ import {
   deliveryEnabled, downloadVorFile, estimateSignatures, loadChangeMarker, loadChangedRateIds, isWebLink, linkFilesEnabled, loadDocsByIds,
   loadEstimateItems, loadLinks, loadLinksMarker, loadPricingBundle, loadPricingContext, loadPricingData, loadRateOrigins, loadRates,
   loadRatesByIds, loadRevisions, loadRevisionsMarker, loadSources, loadVorFiles, markSeparate, removeLinks,
-  fetchSupplyDocBytes, insertRates, loadOtherTenderRates, loadSupplyOffers, readSupplyDocBytes, renameEstimate, reviewRevisions, saveLinks, saveRate, saveSource,
+  fetchSupplyDocBytes, insertRates, loadOtherTenderRates, loadSupplyOffers, readSupplyDocBytes, renameEstimate, reviewRevisions, saveLinks, saveRate, saveSource, clearShadowedFilePositions,
   saveSupplyDocNotes,
   sourcesSignature, uploadSupplyDoc, loadCommentsMarker, loadComments, saveComment, SUPPLY_COMMENT_MAX,
   dropRemovedDocs, loadRemovedDocs, saveRemovedDocs,
@@ -38,7 +38,7 @@ import { baseTotalFromFull, composePrice, rateBasePrice, rateDelivery, ratePrice
 import { positionsFromEstimate } from '../../utils/vorMaterials'
 import { VOR_PARSER_VERSION } from '../../utils/vorFiles'
 import {
-  estimateVersion, fileVersion, planCleanup, planFileImports, planTabImports, currentSourceViews,
+  estimateVersion, fileVersion, planCleanup, planFileImports, planTabImports, currentSourceViews, shadowedTabNames, planShadowRecovery,
 } from '../../utils/supplyAutoImport'
 import { mergeSamePositions, offerMatches, offerPrice, positionGroups, primeOfferLine, sharedMatchIndex } from '../../utils/supplyDocMatch'
 import {
@@ -203,7 +203,9 @@ const otherOffers = (offers, rate) => {
 }
 
 // Почему ВОР не загрузился и что сделать.
+const mappingFailure=e=>e?.code==='mapping_unavailable'||e?.code==='mapping_forbidden'
 const PROBLEM_TEXT = {
+  mapping_conflict: (p) => p.message || 'имя сметы занято другой линией файла; проверка нужна до загрузки',
   no_sheet: (p) => `в файле нет листа «Материалы»${p.sheetNames?.length ? ` (листы: ${p.sheetNames.join(', ')})` : ''}`
     + `${p.codeTried ? ' и нет листа ВОР с колонкой «КОД» и строками «мат.»' : ''}. `
     + 'Добавьте лист «Материалы» с колонками «Наименование», «Ед. изм.», «Объём» и загрузите файл в «ВОРы и РД» заново — или укажите лист вручную.',
@@ -527,6 +529,8 @@ export default function SupplyPricingPanel({
   const [ctx, setCtx] = useState(ctxProp)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [mappingError,setMappingError] = useState('')
+  const [mappingPending,setMappingPending] = useState(false)
   const [missing, setMissing] = useState(false)
   const [files, setFiles] = useState([])
   const [sources, setSourcesState] = useState([])
@@ -650,6 +654,7 @@ export default function SupplyPricingPanel({
 
   // ── Загрузка ──────────────────────────────────────────────────────────────────────────────────────
   const applyData = useCallback((d) => {
+    setMappingError('')
     logIdRef.current = d.logId
     setFiles(d.files)
     setSources(d.sources)
@@ -665,7 +670,18 @@ export default function SupplyPricingPanel({
     if (d.items) setLoadedItems(d.items)
   }, [setRates, setSources, setImportState])
 
-  const reloadData = useCallback(async (id) => applyData(await loadPricingData(id)), [applyData])
+  const reloadData = useCallback(async (id) => {
+    setMappingPending(true)
+    try { applyData(await loadPricingData(id)) }
+    catch(e) { if(mappingFailure(e))setMappingError(e.message);throw e }
+    finally {setMappingPending(false)}
+  }, [applyData])
+  const refreshFiles=useCallback(async id=>{
+    setMappingPending(true)
+    try {setFiles(await loadVorFiles(id));setMappingError('')}
+    catch(e){if(mappingFailure(e))setMappingError(e.message)}
+    finally{setMappingPending(false)}
+  },[])
 
   const wantItems = useRef(itemsProp == null)
   useEffect(() => {
@@ -751,7 +767,7 @@ export default function SupplyPricingPanel({
 
   // ── Автозагрузка позиций ВОР ──────────────────────────────────────────────────────────────────────
   const runAutoImport = useCallback(async () => {
-    if (autoBusy.current || !mainId || !estimate) return
+    if (autoBusy.current || mappingPending || mappingError || !mainId || !estimate) return
     autoBusy.current = true
     const found = []
     let changed = false
@@ -762,7 +778,8 @@ export default function SupplyPricingPanel({
     }
     try {
       const cardNames = estimate.names
-      const { jobs, skipped } = planFileImports(files, sources, cardNames)
+      const { jobs, skipped, conflicts } = planFileImports(files, sources, cardNames)
+      for (const conflict of conflicts) found.push({ ...conflict, kind: 'mapping_conflict' })
       const fresh = []
       for (const j of jobs) {
         const known = failedFiles.current.get(j.doc.id) || readFailure(j.doc)
@@ -805,13 +822,29 @@ export default function SupplyPricingPanel({
       // Учитываем итоговый источник после загрузки файла: не перезаписываем
       // файл позицией вкладки, но гасим объёмы пропавших ВОР.
       let current = changed ? await loadSources(mainId) : sources
-      let tabJobs = planTabImports(current, estimate.docs, estimate.signatures)
+      let shadowNames = shadowedTabNames(files, current)
+      const recovery = planShadowRecovery(current, estimate.signatures, shadowNames)
+      for (const conflict of recovery.conflicts) found.push({ ...conflict, kind: 'mapping_conflict' })
+      for (const job of recovery.jobs) {
+        try {
+          await clearShadowedFilePositions(mainId,job.existing)
+          changed=true
+        } catch (e) {
+          if(e.kind!=='conflict')found.push({doc:null,name:job.name,kind:'mapping_conflict',message:e.message})
+          changed=true
+        }
+      }
+      if(recovery.jobs.length) {
+        current=await loadSources(mainId)
+        shadowNames=shadowedTabNames(files,current)
+      }
+      let tabJobs = planTabImports(current, estimate.docs, estimate.signatures, shadowNames)
       if (tabJobs.length) {
         // Открытая карточка могла устареть, пока служба уже обновила список.
         // Перед записью сверяем состав ещё раз; при ошибке старые позиции не трогаем.
         const freshItems = await loadEstimateItems(mainId)
         const signatures = estimateSignatures(freshItems)
-        tabJobs = planTabImports(current, positionsFromEstimate(freshItems), signatures)
+        tabJobs = planTabImports(current, positionsFromEstimate(freshItems), signatures, shadowNames)
         if (wantItems.current) setLoadedItems(freshItems)
       }
       for (const [i, job] of tabJobs.entries()) {
@@ -843,17 +876,17 @@ export default function SupplyPricingPanel({
         setAutoTick((t) => t + 1)
       }
     }
-  }, [mainId, estimate, files, sources, ratesRef, setSources, importStateRef])
+  }, [mainId, estimate, files, sources, ratesRef, setSources, importStateRef, mappingPending, mappingError])
 
   // Запуск — когда изменились файлы, списки позиций или ВОР карточки; без права правки — не пишем.
   useEffect(() => {
-    if (loading || missing || !editable || !estimate) return
-    const key = JSON.stringify([files.map((f) => f.id), sources.map((s) => `${s.id}:${s.row_version}`), [...estimate.signatures.entries()]])
+    if (loading || missing || mappingPending || mappingError || !editable || !estimate) return
+    const key = JSON.stringify([files.map((f) => [f.id,f.estimate_name_hint ?? null]), sources.map((s) => `${s.id}:${s.row_version}`), [...estimate.signatures.entries()]])
     if (autoKey.current === key) return
     if (autoBusy.current) { autoRerun.current = true; return }
     autoKey.current = key
     runAutoImport()
-  }, [loading, missing, editable, estimate, files, sources, runAutoImport, autoTick])
+  }, [loading, missing, mappingPending, mappingError, editable, estimate, files, sources, runAutoImport, autoTick])
 
   const retryFile = (doc) => {
     failedFiles.current.delete(doc.id)
@@ -986,23 +1019,24 @@ export default function SupplyPricingPanel({
   // автозагрузки: есть списки из файлов ВОР — вкладка не нужна. Зависит от набора ВОР с ценами, а не от самих цен.
   // Ключ позиции k в базе ставит триггер (supply_norm_name), здесь — его порт normName.
   const pricedDocs = useMemo(() => [...new Set(rates.map((r) => r.estimate_name))].sort().join('\n'), [rates])
+  const shadowNames = useMemo(() => shadowedTabNames(files,sources), [files,sources])
   const tabFallback = useMemo(() => {
     if (editable || !estimate || !pricedDocs) return NO_SOURCES
     const priced = new Set(pricedDocs.split('\n'))
-    const list = planTabImports(sources, estimate.docs, estimate.signatures)
+    const list = planTabImports(sources, estimate.docs, estimate.signatures, shadowNames)
       .filter((j) => !j.existing && j.positions.length && priced.has(j.name))
       .map((j) => ({
         id: null, estimate_name: j.name, source: 'vor_tab', source_version: j.version, displayOnly: true,
         positions: j.positions.map((p) => ({ ...p, k: normName(p.name) })),
       }))
     return list.length ? list : NO_SOURCES
-  }, [editable, estimate, pricedDocs, sources])
+  }, [editable, estimate, pricedDocs, sources, shadowNames])
 
   // Позиции — только от списков (не пересобираются при каждой цене: строки таблицы не перерисовываются зря).
   // name — ключ цен и связь с вкладкой «ВОР» карточки; title — что видит человек: имя файла, который скачивается (после «новой
   // версии» ключ остаётся прежним, «… V1», а файл — «… v2»; utils/supplyVorVersions.vorTitle).
-  const sourceViews = useMemo(() => [...currentSourceViews(sources, estimate?.signatures, estimate?.docs), ...tabFallback]
-    .map((s) => ({ source: s, name: s.estimate_name, title: vorTitle(s), positions: mergePositions(s.positions) })), [sources, tabFallback, estimate])
+  const sourceViews = useMemo(() => [...currentSourceViews(sources, estimate?.signatures, estimate?.docs, shadowNames), ...tabFallback]
+    .map((s) => ({ source: s, name: s.estimate_name, title: vorTitle(s), positions: mergePositions(s.positions) })), [sources, tabFallback, estimate, shadowNames])
   const titleOf = useMemo(() => {
     const m = new Map(sourceViews.map((d) => [d.name, d.title]))
     return (name) => m.get(name) || name
@@ -1321,11 +1355,16 @@ export default function SupplyPricingPanel({
 
   // Без права правки автозагрузки нет: какие файлы ещё не загружены, и почему не загрузились (если служба osp-api
   // уже пробовала) — те же плашки, без кнопок.
-  const viewerJobs = useMemo(() => {
-    if (editable || !estimate) return []
-    return planFileImports(files, sources, estimate.names).jobs
+  const viewerPlan = useMemo(() => {
+    if (editable || !estimate) return { jobs: [], conflicts: [] }
+    return planFileImports(files, sources, estimate.names)
   }, [editable, estimate, files, sources])
-  const viewerProblems = useMemo(() => viewerJobs.map((j) => serverFailure(importState, j.doc)).filter(Boolean), [viewerJobs, importState])
+  const viewerJobs = viewerPlan.jobs
+  const viewerProblems = useMemo(() => [
+    ...viewerPlan.conflicts.map(c => ({ ...c, kind: 'mapping_conflict' })),
+    ...(!editable?planShadowRecovery(sources,estimate?.signatures,shadowNames).conflicts.map(c=>({...c,kind:'mapping_conflict'})):[]),
+    ...viewerJobs.map((j) => serverFailure(importState, j.doc)).filter(Boolean),
+  ], [viewerPlan, viewerJobs, importState, editable, sources, estimate, shadowNames])
   const pendingForViewer = useMemo(() => viewerJobs.filter((j) => !viewerProblems.some((p) => p.doc.id === j.doc.id)), [viewerJobs, viewerProblems])
 
   // Строки таблицы. «Собранные» (по умолчанию) — одна на позицию (tenderGroups): цена пишется всем ВОР строки. «По ВОРам» — позиции
@@ -1762,7 +1801,7 @@ export default function SupplyPricingPanel({
     const onVisible = () => {
       if (document.visibilityState !== 'visible' || !activeRef.current) return
       tick()
-      loadVorFiles(mainId).then(setFiles).catch(() => {})
+      refreshFiles(mainId)
       reloadOffersRef.current?.(true)
     }
     document.addEventListener('visibilitychange', onVisible)
@@ -1773,16 +1812,16 @@ export default function SupplyPricingPanel({
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
     }
-  }, [mainId, missing, syncRates, setSources])
+  }, [mainId, missing, syncRates, setSources, refreshFiles])
   // Снова открыли вкладку карточки — сразу проверить, что изменилось, пока её не было видно.
   const wasActive = useRef(active)
   useEffect(() => {
     if (active && !wasActive.current) {
       tickRef.current?.()
-      if (mainId) loadVorFiles(mainId).then(setFiles).catch(() => {})
+      if (mainId) refreshFiles(mainId)
     }
     wasActive.current = active
-  }, [active, mainId])
+  }, [active, mainId, refreshFiles])
 
   // ── Цены из других тендеров ───────────────────────────────────────────────────────────────────────
   const turnReuseOff = useCallback(() => {
@@ -2736,6 +2775,9 @@ export default function SupplyPricingPanel({
   // ── Отрисовка ─────────────────────────────────────────────────────────────────────────────────────
   if (loading) return <div className="sp-loading">Загрузка расценки…</div>
   if (loadError) return <p className="sp-error-text">{loadError}</p>
+  if (mappingError) return <div role="alert" className="sp-error-text">{mappingError}{' '}
+    <button type="button" className="sp-link-btn" disabled={mappingPending}
+      onClick={()=>reloadData(mainId).catch(()=>{})}>Повторить загрузку</button></div>
   if (!ctx) return <p className="sp-error-text">Тендер не найден.</p>
 
   const draftList = Object.values(drafts)
@@ -3236,6 +3278,7 @@ export default function SupplyPricingPanel({
           <SupplyImportDialog
             mainId={mainId}
             files={[mappingFile]}
+            allFiles={files}
             sources={sources}
             onClose={() => setMappingFile(null)}
             onSaved={async ({ close }) => {

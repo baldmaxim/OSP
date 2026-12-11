@@ -9,6 +9,7 @@
 // Отсюда — только чтение и запись с проверкой версии: правка со старой версией не проходит, и чужая цена
 // не перетирается молча.
 import { db } from '../api'
+import { loadEstimatSupplyMapping, applyEstimatSupplyMapping } from '../api/estimatSupplyMapping'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { chunkList } from '../utils/inChunks'
 import { isAuthError, SESSION_EXPIRED_MESSAGE } from '../utils/supabaseError'
@@ -183,7 +184,11 @@ export async function loadVorFiles(mainId) {
   let { data, error } = await read(`${VOR_FILE_COLUMNS}, version_group_id`)
   if (error && isMissingVersionColumn(error)) ({ data, error } = await read(VOR_FILE_COLUMNS))
   if (error) fail(error)
-  return vorFilesForImport((data || []).filter((d) => isWorkbookFileName(d.file_name)))
+  const books=(data || []).filter((d) => isWorkbookFileName(d.file_name))
+  // Один защищённый запрос на весь набор. Если чтение сопоставления
+  // не удалось, не запускаем импорт по эвристическим именам.
+  const mappings=books.length?await loadEstimatSupplyMapping(mainId):[]
+  return vorFilesForImport(applyEstimatSupplyMapping(books,mappings))
 }
 
 // Вся книга — для окна «Указать лист и колонки» (выбор листа).
@@ -250,6 +255,16 @@ export async function saveSource({ existing, mainId, estimateName, source, doc, 
     .insert({ tender_id: mainId, estimate_name: estimateName, ...payload }).select(cols))
   if (error) fail(error)
   return data[0]
+}
+
+// При восстановлении подтверждённой W после удаления mapped файла:
+ // только позиции прежнего orphan, цена/история/имя остаются.
+export async function clearShadowedFilePositions(mainId, existing) {
+  const {data,error}=await db.from('tender_supply_sources').update({positions:[]})
+    .eq('tender_id',mainId).eq('id',existing.id).eq('row_version',existing.row_version)
+    .eq('source','vor_file').is('s3_document_id',null).eq('source_version',existing.source_version).select('id')
+  if(error)fail(error)
+  if(!data?.length)fail({code:'23505',message:'Список позиций изменился — перечитайте ВОР'})
 }
 
 export async function deleteSource(src) {

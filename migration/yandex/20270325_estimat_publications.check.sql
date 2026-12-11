@@ -1,7 +1,8 @@
 WITH tbl(name) AS (VALUES ('estimat_vor_publications'),('estimat_publication_objects')),
 fns(sig) AS (VALUES('estimat_publication_lock(uuid,text,text)'),('estimat_load_release(uuid,text,text,uuid)'),
  ('estimat_publication_guard()'),('estimat_vor_doc_insert_scope()'),('estimat_slot_estimate_name_guard()'),
- ('estimat_lock_estimate_scope(uuid)'),('tender_estimate_replace_impl(uuid,text,jsonb,uuid,text,uuid,uuid)')),
+ ('estimat_lock_estimate_scope(uuid)'),('tender_estimate_replace_impl(uuid,text,jsonb,uuid,text,uuid,uuid)'),
+ ('estimat_contractor_manual_version(uuid,uuid)'),('estimat_supply_mapping(uuid)'),('estimat_supply_source_mapping_guard()')),
 checks(n,ok,what) AS (
  SELECT 1,(SELECT count(*) FROM tbl JOIN pg_class c ON c.oid=to_regclass('osp_private.'||name)
    WHERE c.relrowsecurity AND c.relforcerowsecurity
@@ -10,7 +11,7 @@ checks(n,ok,what) AS (
    'факты публикации и журнал копирования закрыты FORCE RLS'
  UNION ALL
  SELECT 2,(SELECT count(*) FROM fns JOIN pg_proc p ON p.oid=to_regprocedure('osp_private.'||sig)
-   WHERE p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp','application_name=osp:internal'])=7
+   WHERE p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp','application_name=osp:internal'])=10
    AND NOT EXISTS(SELECT 1 FROM fns WHERE to_regprocedure('public.'||sig) IS NOT NULL),
    'закрытые функции с фиксированными правами и search_path'
  UNION ALL
@@ -50,5 +51,19 @@ checks(n,ok,what) AS (
             and p.published_at=r.published_at and p.published_by=r.published_by)) as ok',
        false,true,'')))[1]::text='true' END,
    'сохранён каждый первый факт опубликования, в том числе без обычного документа'
+ UNION ALL
+ SELECT 8,EXISTS(SELECT 1 FROM pg_policies WHERE schemaname='public' AND tablename='tender_estimate_items'
+       AND policyname='portal_contractor_select' AND qual LIKE '%estimat_contractor_manual_version%')
+   AND EXISTS(SELECT 1 FROM pg_policies WHERE schemaname='public' AND tablename='tender_counterparty_proposals'
+       AND policyname='portal_contractor_select' AND qual LIKE '%estimat_contractor_manual_version%')
+   AND coalesce(pg_get_functiondef(to_regprocedure('public.contractor_kp_item_open(uuid,uuid)')) LIKE '%estimat_contractor_manual_version%',false),
+   'подрядчик не получает строки W или КП живого выпуска даже после публикации'
+ UNION ALL
+ SELECT 9,EXISTS(SELECT 1 FROM pg_class WHERE oid=to_regclass('osp_private.estimat_supply_file_mapping')
+     AND reloptions @> ARRAY['security_invoker=true'])
+   AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('public.tender_supply_sources')
+     AND tgname='estimat_supply_source_mapping_guard' AND tgenabled<>'D')
+   AND coalesce(pg_get_viewdef(to_regclass('osp_private.estimat_live_link_meta'),true) LIKE '%forceFull%',false),
+   'авторитетное имя обычной группы для снабжения и признак повреждённого кэша'
 )
 SELECT CASE WHEN ok IS TRUE THEN 'OK' ELSE 'FAIL' END||' '||what FROM checks ORDER BY n;

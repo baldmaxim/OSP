@@ -24,7 +24,7 @@ import { fork } from 'node:child_process'
 import { withWorkbookResource } from './workbookResource.js'
 import { fileURLToPath } from 'node:url'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
-import { estimateVersion, fileVersion, planCleanup, planFileImports, planTabImports, vorFilesForImport } from '../shared/supplyAutoImport.js'
+import { estimateVersion, fileVersion, planCleanup, planFileImports, planTabImports, shadowedTabNames, planShadowRecovery, vorFilesForImport } from '../shared/supplyAutoImport.js'
 import { positionsFromEstimate } from '../shared/vorMaterials.js'
 import { VOR_PARSER_VERSION, isWorkbookFileName } from '../shared/vorFiles.js'
 
@@ -109,7 +109,7 @@ const VOLUME_GAPS = `(s.source = 'vor_file' and exists (select 1 from jsonb_arra
 // Основные тендеры с тендером на материалы (у тендера на материалы без основного — он сам): файлы ВОР, списки
 // позиций, прежнее состояние, закрыт ли. Всё — json из базы: время в том же виде, что отдаёт PostgREST
 // странице, иначе версии файлов (file:<id>:<время>) у службы и страницы не совпали бы.
-const CANDIDATES_SQL = `
+const CANDIDATES_SQL = (mapped = false) => `
 with mains as (
   select distinct coalesce(m.parent_tender_id, m.id) as id
   from public.tenders m
@@ -119,7 +119,7 @@ select json_build_object(
   'id', t.id,
   'locked', public.supply_rates_locked(t.id),
   'files', (select coalesce(json_agg(json_build_object('id', d.id, 'file_name', d.file_name, 's3_key', d.s3_key, 'created_at', d.created_at,
-                'version_group_id', to_jsonb(d)->'version_group_id')), '[]'::json)
+                'version_group_id', to_jsonb(d)->'version_group_id'${mapped ? ", 'estimate_name_hint', (select m.estimate_name from osp_private.estimat_supply_file_mapping m where m.document_id=d.id and m.tender_id=t.id)" : ""})), '[]'::json)
             from public.s3_documents d
             where d.owner_type = 'tender' and d.owner_id = t.id and d.doc_category = any($1::text[])),
   'sources', (select coalesce(json_agg(json_build_object('id', s.id, 'estimate_name', s.estimate_name, 'source', s.source,
@@ -145,7 +145,8 @@ order by x.tender_id, x.name`
 const WATCHED_TABLES = ['tenders', 's3_documents', 'tender_supply_sources', 'tender_estimate_items', 'tender_vor_supply_rates']
 const ACTIVITY_SQL = `
 select coalesce(string_agg(relid::text || ':' || n_tup_ins || ':' || n_tup_upd || ':' || n_tup_del, ',' order by relid), '') as signature
-from pg_catalog.pg_stat_user_tables where schemaname = 'public' and relname = any($1::text[])`
+from pg_catalog.pg_stat_user_tables where (schemaname = 'public' and relname = any($1::text[]))
+  or (schemaname = 'osp_private' and relname = 'tender_vor_slots')`
 
 const ITEMS_SQL = `
 select coalesce(json_agg(json_build_object('estimate_name', i.estimate_name, 'code', i.code, 'cost_name', i.cost_name, 'unit', i.unit,
@@ -158,7 +159,7 @@ const SOURCE_COLUMNS = `id, estimate_name, source, s3_document_id, file_name, so
   to_jsonb(s)->'prior_document_ids' as prior_document_ids, ${VOLUME_GAPS} as volume_gaps`
 
 // Подпись файлов и вкладки — признак «с прошлого прохода ничего не менялось».
-const filesSignature = (files) => files.map(fileVersion).sort().join(',')
+const filesSignature = (files) => files.map(f => fileVersion(f) + (f.estimate_name_hint ? ':mapped:' + JSON.stringify(f.estimate_name_hint) : '')).sort().join(',')
 const tabSignature = (sigs) => sigs.map((s) => `${s.name}=${estimateVersion(s)}`).join('|')
 
 export function createSupplyImport({ db, s3, bucket, log = console, parse = parseInChild, options = {} }) {
@@ -260,6 +261,11 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
     let changed = false
     // Новые и заменённые файлы, затем загруженные до расчёта формул и оставшиеся без объёмов (один раз).
     const planned = planFileImports(files, sources, cardNames)
+    for (const conflict of planned.conflicts) {
+      issues.push({doc_id:conflict.doc.id,file_name:conflict.doc.file_name,version:fileVersion(conflict.doc),
+        parser:VOR_PARSER_VERSION,kind:'mapping_conflict',name:conflict.name,message:conflict.message})
+      stats.failed += 1
+    }
     for (const job of [...planned.jobs, ...planned.recalc]) {
       const known = fileIssueFor(job.doc)
       if (known) { issues.push(known); continue }
@@ -307,13 +313,29 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
       const signatures = new Map(sigs.map((s) => [s.name, s]))
       // Не полагаемся только на подпись прошлого прохода: список мог остаться от
       // удалённого ВОР (включая последний), даже если tab_sig уже пуст.
-      const stale = sources.some(s => s.source === 'vor_tab' && s.source_version !==
+      let shadowNames = shadowedTabNames(files, sources)
+      const recovery=planShadowRecovery(sources,signatures,shadowNames)
+      for (const conflict of recovery.conflicts) issues.push({kind:'mapping_conflict',name:conflict.name,message:conflict.message})
+      for (const job of recovery.jobs) {
+        // Только объём прежнего orphan H, строго CAS и та же версия.
+        // Нет переименования, переноса цен, удаления списка или истории.
+        const res=await db.write(null,tx=>tx.query(`update public.tender_supply_sources set positions='[]'::jsonb
+          where id=$1 and tender_id=$2 and row_version=$3 and source='vor_file' and s3_document_id is null
+            and source_version=$4`,[job.existing.id,t.id,job.existing.row_version,job.existing.source_version]))
+        if(res.rowCount)stats.imported+=1
+        else pending=true
+      }
+      if(recovery.jobs.length) {
+        sources=await reloadSources(t.id)
+        shadowNames=shadowedTabNames(files,sources)
+      }
+      const stale = sources.some(s => s.source === 'vor_tab' && !shadowNames.has(s.estimate_name) && s.source_version !==
         estimateVersion(signatures.get(s.estimate_name) || { count: 0 }))
       const needsItems = stale || (!hasFileSource && (tabSig !== prev?.tab_sig || prev?.parser_version !== VOR_PARSER_VERSION))
       const items = needsItems && sigs.length
         ? await db.read(null, async (tx) => (await tx.query(ITEMS_SQL, [t.id])).rows[0].items, { statementTimeoutMs: 60_000 }) : []
       const docs = positionsFromEstimate(items)
-      for (const job of planTabImports(sources, docs, signatures)) {
+      for (const job of planTabImports(sources, docs, signatures, shadowNames)) {
         try {
           await saveSource(t.id, { existing: job.existing, name: job.name, source: 'vor_tab', doc: null, version: job.version, positions: job.positions })
           changed = true
@@ -352,8 +374,12 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
     running = true
     const stats = { tenders: 0, imported: 0, failed: 0, states: 0, errors: 0, retry: 0 }
     try {
-      const list = await db.read(null, async (tx) => (await tx.query(CANDIDATES_SQL, [VOR_CATEGORIES])).rows.map((r) => r.tender),
-        { statementTimeoutMs: 60_000 })
+      const list = await db.read(null, async (tx) => {
+        // Старые базы действительно не имеют view — прежний путь. Если view
+        // есть, любой сбой чтения прерывает проход, не угадываем имя файла.
+        const mapped=(await tx.query("select to_regclass('osp_private.estimat_supply_file_mapping') is not null as ready")).rows[0]?.ready===true
+        return (await tx.query(CANDIDATES_SQL(mapped), [VOR_CATEGORIES])).rows.map((r) => r.tender)
+      }, { statementTimeoutMs: 60_000 })
       // Сначала тендеры без состояния (их ещё не смотрели) и без позиций, затем остальные.
       list.sort((a, b) => Number(!!a.state) - Number(!!b.state) || Number((a.sources || []).length > 0) - Number((b.sources || []).length > 0))
       const signatures = await loadSignatures(list)

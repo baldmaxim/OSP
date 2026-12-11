@@ -12,6 +12,45 @@ BEGIN
 END
 $$;
 
+-- Яндекс: внутренняя загрузка выпуска во вкладку ВОР не является
+-- публикацией участнику. Даже после публикации подрядчик получает только
+-- обычный опубликованный файл, а не live W строки/UUID и КП на них.
+CREATE OR REPLACE FUNCTION osp_private.estimat_contractor_manual_version(p_version uuid,p_tender uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,pg_temp SET application_name='osp:internal'
+AS $$
+  SELECT EXISTS(SELECT 1 FROM public.tender_estimate_versions v
+    WHERE v.id=p_version AND v.tender_id=p_tender AND v.source IN ('legacy','manual_import'))
+$$;
+CREATE OR REPLACE FUNCTION public.contractor_kp_item_open(p_tender uuid,p_item uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=public,pg_temp SET application_name='osp:internal'
+AS $$
+  SELECT public.bid_tender_open(p_tender) AND EXISTS(
+    SELECT 1 FROM public.tender_estimate_items i
+    WHERE i.id=p_item AND i.tender_id=p_tender AND i.superseded_at IS NULL
+      AND osp_private.estimat_contractor_manual_version(i.version_id,i.tender_id))
+$$;
+DROP POLICY IF EXISTS portal_contractor_select ON public.tender_estimate_items;
+CREATE POLICY portal_contractor_select ON public.tender_estimate_items FOR SELECT TO PUBLIC
+  USING (CASE WHEN (SELECT osp_private.bypass()) THEN true
+    ELSE ((SELECT osp_private.role_in('authenticated')) AND superseded_at IS NULL AND public.is_my_tender(tender_id)
+      AND osp_private.estimat_contractor_manual_version(version_id,tender_id)) END);
+DROP POLICY IF EXISTS portal_contractor_select ON public.tender_counterparty_proposals;
+CREATE POLICY portal_contractor_select ON public.tender_counterparty_proposals FOR SELECT TO PUBLIC
+  USING (CASE WHEN (SELECT osp_private.bypass()) THEN true
+    ELSE ((SELECT osp_private.role_in('authenticated')) AND counterparty_id=(SELECT public.current_counterparty_id())
+      AND EXISTS(SELECT 1 FROM public.tender_estimate_items i
+        WHERE i.id=tender_counterparty_proposals.estimate_item_id AND i.tender_id=tender_counterparty_proposals.tender_id
+          AND i.superseded_at IS NULL AND osp_private.estimat_contractor_manual_version(i.version_id,i.tender_id))) END);
+-- Вставка/удаление прежнего КП используют тот же helper, не расширяем
+-- шлюз и не меняем старый Supabase. Политика вставки остаётся прежней.
+DROP POLICY IF EXISTS portal_contractor_delete ON public.tender_counterparty_proposals;
+CREATE POLICY portal_contractor_delete ON public.tender_counterparty_proposals FOR DELETE TO PUBLIC
+  USING (CASE WHEN (SELECT osp_private.bypass()) THEN true
+    ELSE ((SELECT osp_private.role_in('authenticated')) AND counterparty_id=(SELECT public.current_counterparty_id())
+      AND public.contractor_kp_item_open(tender_id,estimate_item_id)) END);
+
 CREATE TABLE IF NOT EXISTS osp_private.estimat_vor_publications (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tender_id uuid NOT NULL,
@@ -155,6 +194,93 @@ LEFT JOIN LATERAL (
     AND x.file_name ~* '\.(xlsx|xlsm|xls)$' ORDER BY x.created_at DESC,x.id DESC LIMIT 1
 ) d ON true
 LEFT JOIN osp_private.estimat_vor_publications p ON p.s3_document_id=d.id AND p.slot_id=s.id;
+
+-- Авторитетная связь обычной линии файлов и имени ВОР вкладки для
+-- снабжения. Никаких ключей источника/цен/состава; действует и при
+-- выключенной интеграции, пока обычные документы и закреплённое имя живы.
+CREATE OR REPLACE VIEW osp_private.estimat_supply_file_mapping WITH (security_invoker=true) AS
+SELECT s.tender_id,d.id AS document_id,s.estimate_name
+FROM osp_private.tender_vor_slots s JOIN public.s3_documents d
+  ON d.owner_type='tender' AND d.owner_id=s.tender_id AND d.version_group_id=s.version_group_id
+WHERE s.version_group_id=s.id AND s.estimate_name IS NOT NULL
+  AND d.doc_category IN ('vor','vor_statement') AND d.file_name ~* '\.(xlsx|xlsm|xls)$';
+
+CREATE OR REPLACE FUNCTION osp_private.estimat_supply_mapping(p_tender uuid) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path=pg_catalog,pg_temp SET application_name='osp:internal'
+AS $$
+DECLARE v_scope uuid[];
+BEGIN
+  IF auth.uid() IS NULL OR NOT EXISTS(SELECT 1 FROM public.user_roles ur WHERE ur.user_id=auth.uid()
+    AND ur.is_approved AND NOT ur.is_blocked AND ur.counterparty_id IS NULL AND ur.role<>'contractor')
+    OR NOT (coalesce(public.osp_can('tenders','view'),false) OR coalesce(public.osp_can('tenders_materials','view'),false)) THEN
+    RAISE EXCEPTION USING ERRCODE='EM403',MESSAGE='actor_forbidden';
+  END IF;
+  v_scope:=public.osp_object_scope();
+  IF NOT EXISTS(SELECT 1 FROM public.tenders t WHERE t.id=p_tender
+    AND (v_scope IS NULL OR t.object_id=ANY(v_scope))) THEN
+    RAISE EXCEPTION USING ERRCODE='EM404',MESSAGE='tender_not_found';
+  END IF;
+  RETURN jsonb_build_object('mappings',coalesce((SELECT jsonb_agg(jsonb_build_object(
+    'documentId',m.document_id,'estimateName',m.estimate_name) ORDER BY m.document_id)
+    FROM osp_private.estimat_supply_file_mapping m WHERE m.tender_id=p_tender),'[]'::jsonb));
+END
+$$;
+
+-- Последний замок от устаревшего клиента/фонового снимка: для mapped
+-- обычного файла новый список получает точное имя W. Уже привязанный к
+-- этой группе список сохраняет своё имя и цены. Не берём общего advisory
+-- после ряда supply_source: W сама эти ряды не меняет; запись до появления
+-- mapping допустима и затем учитывается как существующая группа.
+CREATE OR REPLACE FUNCTION osp_private.estimat_supply_source_mapping_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,pg_temp SET application_name='osp:internal'
+AS $$
+DECLARE hint record; old_bound boolean:=false;
+BEGIN
+  IF NEW.source IS DISTINCT FROM 'vor_file' OR NEW.s3_document_id IS NULL THEN RETURN NEW; END IF;
+  SELECT m.tender_id,m.estimate_name,d.version_group_id INTO hint
+    FROM osp_private.estimat_supply_file_mapping m JOIN public.s3_documents d ON d.id=m.document_id
+    WHERE m.document_id=NEW.s3_document_id;
+  IF NOT FOUND THEN RETURN NEW; END IF;
+  IF NEW.tender_id IS DISTINCT FROM hint.tender_id THEN
+    RAISE EXCEPTION 'Файл ВОР принадлежит другому тендеру' USING ERRCODE='23514';
+  END IF;
+  IF TG_OP='UPDATE' THEN
+    IF OLD.estimate_name IS DISTINCT FROM NEW.estimate_name OR OLD.tender_id IS DISTINCT FROM NEW.tender_id THEN
+      RAISE EXCEPTION 'Не меняем имя уже сохранённого списка расценки' USING ERRCODE='23514';
+    END IF;
+    old_bound:=EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=OLD.s3_document_id
+        AND d.owner_type='tender' AND d.owner_id=hint.tender_id AND d.version_group_id=hint.version_group_id
+        AND d.doc_category IN ('vor','vor_statement'))
+        OR (NOT EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=OLD.s3_document_id)
+          AND EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=ANY(OLD.prior_document_ids)
+            AND d.owner_type='tender' AND d.owner_id=hint.tender_id AND d.version_group_id=hint.version_group_id
+            AND d.doc_category IN ('vor','vor_statement')));
+    IF OLD.source='vor_file' AND NOT old_bound THEN
+      RAISE EXCEPTION 'Имя расценки занято другой линией ВОР' USING ERRCODE='23514';
+    END IF;
+  END IF;
+  IF NOT old_bound AND NEW.estimate_name IS DISTINCT FROM hint.estimate_name THEN
+    RAISE EXCEPTION 'Имя списка ВОР изменилось — перечитайте файлы и сметы' USING ERRCODE='23514';
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.tender_supply_sources other WHERE other.tender_id=hint.tender_id
+    AND other.id<>NEW.id AND (
+      EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=other.s3_document_id
+        AND d.owner_type='tender' AND d.owner_id=hint.tender_id AND d.version_group_id=hint.version_group_id
+        AND d.doc_category IN ('vor','vor_statement'))
+      OR (NOT EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=other.s3_document_id)
+        AND EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=ANY(other.prior_document_ids)
+          AND d.owner_type='tender' AND d.owner_id=hint.tender_id AND d.version_group_id=hint.version_group_id
+          AND d.doc_category IN ('vor','vor_statement'))))) THEN
+    RAISE EXCEPTION 'У линии файла уже есть другой список расценки' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS estimat_supply_source_mapping_guard ON public.tender_supply_sources;
+CREATE TRIGGER estimat_supply_source_mapping_guard BEFORE INSERT OR UPDATE ON public.tender_supply_sources
+FOR EACH ROW EXECUTE FUNCTION osp_private.estimat_supply_source_mapping_guard();
 
 -- Сохраняем прежнюю защиту основания КП; новая группа требует фактического текущего события.
 CREATE OR REPLACE FUNCTION osp_private.estimat_kp_basis_guard() RETURNS trigger
@@ -778,7 +904,7 @@ SELECT l.id AS link_id, l.slot_id, l.tender_id, l.object_id, l.linked_at,
     'current', c.link_id IS NOT NULL, 'linkedAt', l.linked_at, 'endedAt', l.ended_at, 'endReason', l.end_reason,
     'linkedByName', l.linked_by_name,
     'source', CASE WHEN x.source_vor_id IS NOT NULL THEN jsonb_build_object(
-      'status', x.status, 'errorCode', x.error_code, 'checkedAt', x.checked_at, 'okAt', x.ok_at,
+      'status', x.status, 'errorCode', x.error_code, 'forceFull', x.force_full, 'checkedAt', x.checked_at, 'okAt', x.ok_at,
       'nextDueAt', x.next_due_at, 'contentToken', x.content_token, 'hashSchemaVersion', x.hash_schema_version,
       'currentRevisionId', x.current_revision_id, 'name', x.name, 'archived', x.archived,
       'deletionMarked', x.deletion_marked, 'hasPayload', x.payload IS NOT NULL,
