@@ -245,7 +245,11 @@ describe('Версии ВОР: файлы миграции, проверок, о
     assert.doesNotMatch(page, /from\('tender_estimate_items'\)\s*\.(delete|insert|upsert|update)\(/)
     assert.match(page, /replaceTenderEstimate\(\{/)
     assert.match(page, /allEstimateItems\.filter\(isCurrentEstimateRow\)/)
-    assert.match(page, /setAllEstimateItems\(all\)/)
+    // Редактор Э9 хранит согласованный снимок строк и версий вместе,
+    // включая пустую текущую редакцию; непроверенный снимок не показываем.
+    assert.match(page, /const snapshot = await loadEditorEstimateSnapshot\(tenderId\)/)
+    assert.match(page, /setEditor\(\{tenderId,status:'ready',snapshot\}\)/)
+    assert.match(page, /allEstimateItems=useMemo\(\(\)=>editorReady\?editor\.snapshot\.rows:\[\]/)
     // Прямую запись строк ВОР в src/ делает только прежний путь сервиса (до миграции).
     const writers = spawnSync('grep', ['-rlE', "from\\('tender_estimate_items'\\)\\s*\\.(delete|insert|upsert|update)\\(", file('src')], { encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean)
     assert.deepEqual(writers.map((w) => path.relative(ROOT, w)), [path.join('src', 'services', 'tenderEstimate.js')])
