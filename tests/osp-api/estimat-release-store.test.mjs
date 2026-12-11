@@ -4,11 +4,19 @@ import { describe,it,before,after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
+import { setTimeout as pause } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { ROOT,signalDbSkip,startSignalDb,uuid } from './lib/signal-db.mjs'
 import { createEstimatLiveStore } from '../../server/osp-api/src/lib/estimatLiveStore.js'
 import { createEstimatReleaseStore,createEstimatReleaseStorage,releaseBookOptions } from '../../server/osp-api/src/lib/estimatReleaseStore.js'
 import { buildEstimatBasis } from '../../server/osp-api/src/shared/estimatLiveDiff.js'
+import { createEstimatRuntime } from '../../server/osp-api/src/lib/estimatRuntime.js'
+import { ESTIMAT_LIVE_SCOPES, ESTIMAT_SCHEMA_QUERY } from '../../server/osp-api/src/lib/estimatCapability.js'
+import { parseInChild } from '../../server/osp-api/src/lib/supplyImport.js'
+import { withWorkbookResource } from '../../server/osp-api/src/lib/workbookResource.js'
+import { parseVorFileBytes } from '../../server/osp-api/src/shared/vorMaterialsSheet.js'
+import * as book from '../../server/osp-api/src/shared/estimatVorBook.js'
 
 const MIG='20270324_estimat_releases'
 const ya=n=>path.join(ROOT,'migration','yandex',n+'.sql')
@@ -23,6 +31,13 @@ const CP=id(9), P={a:dto.projectId,b:id(10)}
 const ETAG='"fixture"',MiB=1024*1024,DAY=86400000
 const sha=v=>createHash('sha256').update(v).digest('hex')
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve}}
+async function waitUntil(predicate,timeout=5000){
+  const end=performance.now()+timeout
+  while(!await predicate()){
+    if(performance.now()>=end)throw Error('Не дождались синтетической готовности')
+    await pause(10)
+  }
+}
 const skip=process.env.ESTIMAT_RELEASE_STATIC_ONLY==='1'?'только быстрые проверки':signalDbSkip
 const snapshotOf=data=>{
   const b=buildEstimatBasis(data)
@@ -77,8 +92,27 @@ describe('Э7б: быстрые проверки предела и закрыт�
     assert.equal(commands[0].options.abortSignal,signal)
     await assert.rejects(storage.delete({key:'documents/чужой.xlsx',signal}),{code:'storage_unavailable'})
   })
+  it('общая FIFO снимает отменённого и просроченного ожидающего, не пускает его позже',async()=>{
+    const entered=deferred(),resume=deferred()
+    const first=withWorkbookResource(async()=>{entered.resolve();await resume.promise})
+    await entered.promise
+    try{
+      const ac=new AbortController()
+      const aborted=withWorkbookResource(()=>assert.fail('отменённый вошёл'),{signal:ac.signal,waitMs:1000})
+      ac.abort()
+      await assert.rejects(aborted,{code:'aborted'})
+      await assert.rejects(withWorkbookResource(()=>assert.fail('просроченный вошёл'),{waitMs:5}),{code:'busy'})
+    }finally{resume.resolve();await first}
+    assert.equal(await withWorkbookResource(()=>42),42)
+  })
+  it('настоящий дочерний разборщик сохраняет прежний результат и таймаут',async()=>{
+    const snapshot=book.createEstimatReleaseSnapshot(dto),bytes=book.buildEstimatVorBook(snapshot)
+    assert.deepEqual(await parseInChild(bytes,null),parseVorFileBytes(bytes))
+    assert.equal((await parseInChild(bytes,null,{timeoutMs:1})).error,'timeout')
+  })
   it('миграция закрытая, проверка и backup совпадают, откат не удаляет историю и след уборки',()=>{
     assert.doesNotMatch(read(ya(MIG)),/^--\s*osp:allow/m)
+    assert.match(read(ya(MIG)),/'empty', CASE WHEN r\.publication_checked THEN r\.publication_error IS NOT DISTINCT FROM 'empty'/)
     assert.equal(read(check),read(path.join(ROOT,'migration','backup','checks',MIG+'.sql')))
     assert.doesNotMatch(read(rollback).replace(/--.*$/gm,''),/DROP TABLE|DROP COLUMN|DELETE FROM|CASCADE|TRUNCATE/i)
     assert.ok(!fs.existsSync(path.join(ROOT,'supabase','migrations',MIG+'.sql')))
@@ -87,7 +121,7 @@ describe('Э7б: быстрые проверки предела и закрыт�
 
 describe('Э7б: PostgreSQL 17, проверка прав и атомарный выпуск', {skip},()=>{
   let fixture,db,liveStore,store,time=Date.now(),serial=100,readOnly=false,held=false,reads=0
-  let putHook,headHook,afterRead,delHook
+  let putHook,headHook,afterRead,delHook,signs=0
   const files=new Map(),contents=new Map()
   const tick=(ms=1000)=>{time+=ms;return new Date(time)}
   const sql=(query,args=[])=>db.write(null,async tx=>(await tx.query(query,args)).rows)
@@ -98,7 +132,7 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
     async put({key,bytes,sha256}) {assert.equal(sha(bytes),sha256);files.set(key,{bytes:Buffer.from(bytes),sha256});await putHook?.(key)},
     async head({key}) {if(headHook)return headHook(key);const f=files.get(key);return {size:f.bytes.length,sha256:f.sha256}},
     async delete({key}) {await delHook?.(key);files.delete(key)},
-    async sign({key,fileName,expiresIn}) {assert.ok(files.has(key));assert.equal(expiresIn,300);assert.match(fileName,/\.xlsx$/);return 'https://test.invalid/signed'},
+    async sign({key,fileName,expiresIn}) {signs++;assert.ok(files.has(key));assert.equal(expiresIn,300);assert.match(fileName,/\.xlsx$/);return 'https://test.invalid/signed'},
   }
   const runtime={
     async withContent(fn,{signal}={}) {
@@ -332,12 +366,22 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
     await assert.rejects(sql("update osp_private.estimat_vor_releases set publication_error=null where id=$1",[r.id]),{code:'23514'})
     await assert.rejects(sql("update osp_private.estimat_vor_releases set published_at=now(),published_by=$2,s3_document_id=$3 where id=$1",[r.id,U.edit,id(++serial)]),{code:'23514'})
     assert.deepEqual(await store.downloadRelease(who(U.view),r.id),{presigned_url:'https://test.invalid/signed',expires_in:300,file_name:'ВОР — выпуск 1.xlsx'})
-    await assert.rejects(store.downloadRelease(who(U.foreign),r.id),{code:'tender_not_found'})
+    const beforeSigns=signs,pending=id(++serial)
+    await sql(`insert into osp_private.estimat_vor_releases(id,slot_id,link_id,seq,content_token,generator_version,created_by)
+      values($1,$2,$3,2,$4,'тест',$5)`,[pending,f.slot,f.link,f.data.contentToken,U.edit])
+    let missing
+    try{await store.downloadRelease(who(U.view),id(++serial))}catch(err){missing={code:err.code,status:err.status,message:err.message}}
+    assert.deepEqual(missing,{code:'release_not_found',status:404,message:'Готовый выпуск не найден'})
+    for(const [user,releaseId] of [[U.view,pending],[U.foreign,pending],[U.foreign,r.id]]) {
+      await assert.rejects(store.downloadRelease(who(user),releaseId),err=>{assert.deepEqual({code:err.code,status:err.status,message:err.message},missing);return true})
+    }
+    assert.equal(signs,beforeSigns)
+    await assert.rejects(store.downloadRelease(who(U.foreign),r.id),{code:'release_not_found'})
     await assert.rejects(store.downloadRelease(who(U.contractor),r.id),{code:'forbidden'})
     await assert.rejects(store.downloadRelease(who(U.blocked),r.id),{code:'forbidden'})
     await sql('update public.tenders set object_id=$2 where id=$1',[f.tender,O.b])
-    await assert.rejects(store.downloadRelease(who(U.foreign),r.id),{code:'tender_not_found'})
-    await assert.rejects(store.downloadRelease(who(U.edit),r.id),{code:'tender_not_found'})
+    await assert.rejects(store.downloadRelease(who(U.foreign),r.id),{code:'release_not_found'})
+    await assert.rejects(store.downloadRelease(who(U.edit),r.id),{code:'release_not_found'})
     assert.equal((await store.downloadRelease(who(U.admin),r.id)).expires_in,300)
     assert.equal(fixture.as(U.view,'select count(*) from osp_private.estimat_release_requests').split('\n').at(0),'0')
     assert.equal(fixture.as(U.view,'select count(*) from osp_private.estimat_release_orphans').split('\n').at(0),'0')
@@ -361,6 +405,107 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
     await assert.rejects(form(f,opts,U.edit,makeStore({generator:g})),{code:'source_too_large'})
     assert.equal(called,0);assert.equal(files.size,size);assert.deepEqual(await pointers(f),old);assert.equal((await releases(f))[0].status,'failed')
     assert.equal((await form(f,opts)).httpStatus,201)
+  })
+  it('реальный runtime rate=1: добровольное ожидание вне 12-секундного FIFO, ровно два свежих GET',async()=>{
+    const f=await newLink(),requests=[],limiterWaits=[],pacing=[]
+    let discovery=true
+    const specSha='a'.repeat(64),response=(data,headers={})=>new Response(JSON.stringify(data),{headers:{'content-type':'application/json',...headers}})
+    const actual=createEstimatRuntime({
+      db:{read:async(_who,fn)=>fn({query:async(query)=>{assert.equal(query,ESTIMAT_SCHEMA_QUERY);return{rows:[{ready:true,liveReady:true}]}}})},
+      config:{live:true,liveRatePerMinute:1,baseUrl:'https://estimat.example.invalid',token:'estm_example.synthetic-release-key',timeoutMs:10_000},
+      deps:{now:()=>time,estimatClient:{
+        sleep:async ms=>{if(!discovery){limiterWaits.push(ms);assert.ok(ms<=12_000,'12-секундный expected GET не ждёт минуту')};tick(ms)},
+        fetch:async(url,opts)=>{
+          const u=new URL(url)
+          if(u.pathname.endsWith('/capabilities'))return response({data:{role:'engineer',scopes:ESTIMAT_LIVE_SCOPES,projectId:null,expiresAt:null,apiVersion:'1.32.0',contractSha256:specSha}})
+          if(u.pathname.endsWith('/openapi.json'))return response({info:{version:'1.32.0'},paths:{'/vors/{vorId}/content':{get:{}}}},{'x-contract-sha256':specSha,etag:'"spec"'})
+          assert.ok(u.pathname.endsWith('/content'))
+          assert.equal(u.searchParams.get('expectedToken'),f.data.contentToken)
+          assert.ok(!opts.headers['if-none-match'])
+          requests.push(time)
+          return response({data:f.data},{etag:ETAG,'x-contract-sha256':specSha})
+        },
+      }},
+    })
+    try{
+      await actual.capability.refresh();assert.equal(actual.capability.active(),true)
+      discovery=false;tick(60_000) // общий ограничитель после проверки спецификации свободен
+      const paced=makeStore({runtime:actual,sleep:async(ms,signal)=>{assert.equal(signal.aborted,false);pacing.push(ms);tick(ms)}})
+      const result=await form(f,params(f),U.edit,paced)
+      assert.equal(result.httpStatus,201)
+      assert.equal(requests.length,2);assert.ok(requests[1]-requests[0]>=60_000)
+      assert.equal(pacing.length,1);assert.ok(pacing[0]>0&&pacing[0]<=60_000)
+      assert.deepEqual(limiterWaits,[])
+    }finally{await actual.stop()}
+  })
+  it('активный настоящий дочерний процесс удерживает очередь выпуска; второй разбор ждёт до финального COMMIT',async()=>{
+    const f=await newLink(),opts=params(f),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'estimat-worker-'))
+    const child=path.join(tmp,'child.mjs')
+    fs.writeFileSync(child,`import fs from 'node:fs'
+      process.on('message',({saved})=>{
+        fs.writeFileSync(saved.start,String(process.pid))
+        const timer=setInterval(()=>{if(fs.existsSync(saved.resume)){clearInterval(timer);process.send({positions:[]})}},5)
+      })`)
+    const filesFor=n=>({start:path.join(tmp,'start'+n),resume:path.join(tmp,'resume'+n)})
+    const oneChild=filesFor(1),twoChild=filesFor(2)
+    const started=deferred(),released=deferred()
+    let a,b,r
+    const n=reads
+    try {
+      a=parseInChild(Buffer.from('тест'),oneChild,{childFile:child,timeoutMs:10000})
+      await waitUntil(()=>fs.existsSync(oneChild.start))
+      putHook=async()=>{started.resolve();await released.promise}
+      r=form(f,opts)
+      await waitUntil(async()=>Boolean(await one('select idempotency_key from osp_private.estimat_release_requests where actor_id=$1 and idempotency_key=$2',[U.edit,opts.idempotencyKey])))
+      await pause(30)
+      assert.equal(reads,n,'первый GET ещё не начался')
+      b=parseInChild(Buffer.from('тест'),twoChild,{childFile:child,timeoutMs:10000})
+      fs.writeFileSync(oneChild.resume,'да')
+      assert.deepEqual(await a,{positions:[]})
+      await Promise.race([started.promise,r.then(()=>assert.fail('выпуск завершился прежде PUT'))])
+      assert.equal(reads,n+1);assert.equal(fs.existsSync(twoChild.start),false)
+      released.resolve()
+      assert.equal((await r).httpStatus,201)
+      await waitUntil(()=>fs.existsSync(twoChild.start))
+      assert.equal(reads,n+2)
+      fs.writeFileSync(twoChild.resume,'да')
+      assert.deepEqual(await b,{positions:[]})
+    }finally{
+      putHook=null;released.resolve()
+      for(const child of [oneChild,twoChild])fs.writeFileSync(child.resume,'да')
+      await Promise.allSettled([a,b,r])
+      fs.rmSync(tmp,{recursive:true,force:true})
+    }
+  })
+  it('после writer резервируем реальную стоимость verify, а после HEAD — полный новый DTO',async()=>{
+    const f=await newLink(),old=await pointers(f)
+    let phase='before',verified=0
+    const memoryInfo=()=>({memoryLimit:1024*MiB,rss:100*MiB,aggregateBytes:(phase==='afterWriter'?850:phase==='afterHead'?800:100)*MiB})
+    const g={...fakeGenerator,estimateEstimatVorBookLoad:()=>({cells:50,textBytes:250,rows:15,estimatedExtraBytes:96*MiB}),
+      buildEstimatVorBook:snapshot=>{const bytes=fakeGenerator.buildEstimatVorBook(snapshot);phase='afterWriter';return bytes},
+      verifyEstimatVorBook:(...args)=>{verified++;return fakeGenerator.verifyEstimatVorBook(...args)}}
+    const n=files.size
+    await assert.rejects(form(f,params(f),U.edit,makeStore({generator:g,memoryInfo})),{code:'source_too_large'})
+    assert.equal(verified,0);assert.equal(files.size,n);assert.deepEqual(await pointers(f),old)
+    phase='before'
+    const before=reads
+    headHook=key=>{phase='afterHead';const f=files.get(key);return{size:f.bytes.length,sha256:f.sha256}}
+    try{await assert.rejects(form(f,params(f),U.edit,makeStore({memoryInfo})),{code:'source_too_large'})}finally{headHook=null}
+    assert.equal(reads,before+1,'нет второго HTTP при недостатке бюджета')
+    assert.deepEqual(await pointers(f),old);assert.ok((await releases(f)).every(r=>r.status==='failed'))
+  })
+  it('отмена клиента после PUT освобождает собственную аренду сразу, повтор с тем же ключом готовит новый выпуск',async()=>{
+    const f=await newLink(),opts=params(f),old=await pointers(f),ac=new AbortController()
+    putHook=()=>ac.abort()
+    try{await assert.rejects(form(f,{...opts,signal:ac.signal}),{code:'integration_disabled'})}finally{putHook=null}
+    assert.deepEqual(await pointers(f),old)
+    const [failed]=await releases(f)
+    assert.equal(failed.status,'failed');assert.ok(files.has(failed.s3_key))
+    const lease=await one('select lease_until from osp_private.estimat_release_requests where actor_id=$1 and idempotency_key=$2',[U.edit,opts.idempotencyKey])
+    assert.ok(lease.lease_until.getTime()<=time)
+    const retry=await form(f,opts)
+    assert.equal(retry.httpStatus,201);assert.notEqual(retry.body.releaseId,failed.id)
+    assert.equal((await pointers(f)).release,retry.body.releaseId)
   })
   it('уборка не удаляет ready, повторяет поздний PUT, переживает физическое удаление тендера',async()=>{
     const f=await newLink(),opts=params(f)

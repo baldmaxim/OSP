@@ -21,6 +21,7 @@
 // разбора; вкладка «ВОР» читается, только если сменилась её подпись. Запись — служебная операция (osp:internal)
 // с проверкой версии строки: одновременная загрузка в браузере не перетирается.
 import { fork } from 'node:child_process'
+import { withWorkbookResource } from './workbookResource.js'
 import { fileURLToPath } from 'node:url'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { estimateVersion, fileVersion, planCleanup, planFileImports, planTabImports, vorFilesForImport } from '../shared/supplyAutoImport.js'
@@ -54,15 +55,11 @@ const isNotFound = (e) => e?.name === 'NoSuchKey' || e?.name === 'NotFound' || e
 
 const CHILD = fileURLToPath(new URL('./supplyParseChild.js', import.meta.url))
 
-// Один файл — один процесс-разборщик. Ответ — как parseVorFileBytes; свои причины: timeout, memory, parser.
-// Разборщики всех служб (снабжение и кабинет подрядчика, src/lib/bidPositions.js) — строго по одному: у контейнера osp-api 384 МБ, два
-// процесса по 192 МБ сразу его бы переполнили. Ожидание в очереди в таймаут разбора не входит (таймер — с запуска процесса).
-let parseQueue = Promise.resolve()
+// Разборщики снабжения и кабинета подрядчика, а также формирование выпуска
+// используют общую очередь памяти. Таймер разбора начинается с запуска
+// дочернего процесса; его старые пределы и результат не меняются.
 export function parseInChild(bytes, saved, options = {}) {
-  const run = () => parseInChildNow(bytes, saved, options)
-  const job = parseQueue.then(run, run)
-  parseQueue = job.catch(() => {})
-  return job
+  return withWorkbookResource(() => parseInChildNow(bytes, saved, options))
 }
 
 function parseInChildNow(bytes, saved, { timeoutMs = SUPPLY_IMPORT_DEFAULTS.parseTimeoutMs, heapMb = SUPPLY_IMPORT_DEFAULTS.parseHeapMb, childFile = CHILD } = {}) {
@@ -72,14 +69,16 @@ function parseInChildNow(bytes, saved, { timeoutMs = SUPPLY_IMPORT_DEFAULTS.pars
       serialization: 'advanced',
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     })
-    let done = false
+    let result = null
     let stderr = ''
     const finish = (out) => {
-      if (done) return
-      done = true
+      if (result) return
+      result = out
       clearTimeout(timer)
       child.kill('SIGKILL')
-      resolve(out)
+      // Ответ IPC/таймер не означает, что процесс уже освободил RSS.
+      // Очередь освобождаем только после close, в том числе при ошибке spawn.
+
     }
     const timer = setTimeout(() => finish({ error: 'timeout', message: `разбор дольше ${Math.round(timeoutMs / 1000)} с` }), timeoutMs)
     child.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d })
@@ -89,6 +88,10 @@ function parseInChildNow(bytes, saved, { timeoutMs = SUPPLY_IMPORT_DEFAULTS.pars
     child.once('exit', (code, signal) => finish(signal === 'SIGKILL' || /heap|out of memory/i.test(stderr)
       ? { error: 'memory', message: 'не хватило памяти на разбор' }
       : { error: 'parser', message: `разборщик завершился (${code ?? signal})` }))
+    child.once('close', () => {
+      clearTimeout(timer)
+      resolve(result || { error: 'parser', message: 'разборщик завершился без ответа' })
+    })
     try {
       child.send({ bytes, saved: saved || null })
     } catch (e) {

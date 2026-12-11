@@ -9,6 +9,8 @@ import { isEstimatContentToken, validateVorContent } from './estimatVorContract.
 import { decodeEstimatContent } from './estimatLiveStore.js'
 import { buildEstimatBasis, estimatActuality } from '../shared/estimatLiveDiff.js'
 import * as defaultGenerator from '../shared/estimatVorBook.js'
+import { sleepAbortable } from './estimatClient.js'
+import { WorkbookResourceError, withWorkbookResource } from './workbookResource.js'
 
 const MiB=1024*1024
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -70,6 +72,7 @@ const keyOf=(t,s,r)=>'estimat-releases/'+uuid(t)+'/'+uuid(s)+'/'+uuid(r)+'.xlsx'
 const changed=value=>fail('source_changed',isEstimatContentToken(value)?{currentContentToken:value}:undefined)
 function safeError(err) {
   if (err instanceof EstimatReleaseError) return err
+  if (err instanceof WorkbookResourceError) return fail(err.code==='busy'?'release_busy':'integration_disabled')
   if (['EM403','EM404','EM409','EM422'].includes(err?.code)&&Object.hasOwn(ERRORS,err.message)) return fail(err.message)
   if (err?.tenderError==='source_changed'||err?.code==='source_changed') return changed(err.contentToken)
   if (['source_not_found','source_selection_unknown','source_archived','project_mismatch','integration_disabled','source_too_large'].includes(err?.tenderError)) {
@@ -183,7 +186,8 @@ const READY=`select r.id as "releaseId",r.seq,r.content_token as "contentToken",
   r.file_size as "fileSize",r.created_at as "createdAt",r.published_at as "publishedAt",r.published_by as "publishedBy",
   r.s3_document_id as "s3DocumentId",r.basis_id as "basisId",r.s3_key as "s3Key",
   r.file_sha256 as "fileSha256",r.snapshot_sha256 as "snapshotSha256",r.publication_checked as "publicationChecked",
-  r.publication_error as "publicationError",jsonb_array_length(b.rows)=0 as empty
+  r.publication_error as "publicationError",case when r.publication_checked then r.publication_error is not distinct from 'empty'
+    else jsonb_array_length(b.rows)=0 end as empty
   from osp_private.estimat_vor_releases r join osp_private.estimat_vor_bases b
   on b.id=r.basis_id and b.link_id=r.link_id and b.content_token=r.content_token and b.kind='release'
   where r.link_id=$1 and r.slot_id=$2 and r.content_token=$3 and r.generator_version=$4 and r.status='ready'`
@@ -225,13 +229,17 @@ function replayOf(result) {
 }
 
 export function createEstimatReleaseStore({db,liveStore,runtime,storage,generator=defaultGenerator,now=Date.now,isReadOnly=()=>true,
-  intervalSec=300,maxBytes=32*MiB,memoryInfo=releaseMemoryInfo}) {
+  intervalSec=300,maxBytes=32*MiB,memoryInfo=releaseMemoryInfo,sleep=sleepAbortable}) {
   if (!db||!liveStore||!runtime||!storage||!generator||typeof now!=='function'||typeof isReadOnly!=='function'
       ||!Number.isInteger(intervalSec)||intervalSec<60||intervalSec>1800||!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>64*MiB) throw fail('invalid_request')
   const gen=generator.ESTIMAT_VOR_GENERATOR_VERSION
   if (typeof gen!=='string'||gen.length<1||gen.length>100) throw fail('invalid_request')
   const maxPayload=maxBytes+65536
-  const reserveCheck=()=>releaseBookOptions({cells:0,textBytes:0,rows:0,estimatedExtraBytes:0},memoryInfo())
+  const reserveCheck=(cost=0)=>releaseBookOptions({cells:0,textBytes:0,rows:0,estimatedExtraBytes:cost},memoryInfo())
+  // До чтения не знаем размер JSON: 32 MiB wire по измерениям требует
+  // ~176 MiB RSS. 6× верхний предел включает разбор/валидацию/кодек;
+  // retained snapshot и остальные аллокации уже входят в aggregate/RSS.
+  const reserveRaw=()=>reserveCheck(6*maxBytes)
   const at=()=>date(now())
   const future=(ms)=>new Date(at().getTime()+ms)
   const blocked=signal=>{try{return Boolean(signal?.aborted||runtime.abortSignal?.aborted||isReadOnly())}catch{return true}}
@@ -239,6 +247,34 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
   const guarded=async fn=>{try{return await fn()}catch(err){throw safeError(err)}}
   const alive=signal=>{if(signal?.aborted||runtime.abortSignal?.aborted) throw fail('integration_disabled')}
   let forming=false // даже между двумя свежими чтениями один большой снимок выпуска в процессе
+  const operationSignal=(signal,timeout)=>AbortSignal.any([
+    ...(signal?[signal]:[]),...(runtime.abortSignal?[runtime.abortSignal]:[]),
+    ...(timeout!==undefined?[AbortSignal.timeout(Math.max(1,timeout))]:[]),
+  ])
+  const checkLease=(claim,signal)=>{
+    writable(signal)
+    if(at()>=date(claim.lease))throw fail('idempotency_in_progress')
+    if(runtime.capability?.active&&!runtime.capability.active())throw fail('integration_disabled')
+  }
+  async function paceSecond(claim,firstCheckedAt,signal) {
+    checkLease(claim,signal)
+    const rate=runtime.config?.ratePerMinute
+    if(Number.isInteger(rate)&&rate>=1&&rate<=60) {
+      const interval=Math.ceil(60_000/rate)
+      const elapsed=Math.max(0,at()-date(firstCheckedAt))
+      const wait=Math.max(0,interval-elapsed)
+      if(wait) {
+        if(at().getTime()+wait>=date(claim.lease).getTime())throw fail('idempotency_in_progress')
+        // Не занимаем FIFO content на добровольном ожидании: следующий
+        // expected GET по-прежнему имеет общие 12 с, в том числе очередь
+        // и настоящий rate limiter. Чужая активность может дать busy.
+        await sleep(wait,signal)
+      }
+    }
+    checkLease(claim,signal)
+  }
+  const cleanupSignal=()=>operationSignal(undefined,5_000)
+
 
   async function context(tx,link,signal) {
     writable(signal)
@@ -413,6 +449,7 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
 
   async function failClaim(c,signal) {
     if(blocked(signal))return
+    const opts={statementTimeoutMs:3000,queryWatchdogMs:5000,deadlineAt:performance.now()+5000,signal}
     // Только собственная аренда. Новый владелец после takeover не пострадает.
     const id=await db.write(null,async tx=>{
       if(blocked(signal))return null
@@ -420,7 +457,7 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
         returning release_id as "releaseId"`,[...claimArgs(c),at()])).rows[0]
       writable(signal)
       return r?.releaseId??null
-    })
+    },opts)
     // Отдельная короткая транзакция: не держим request при ожидании release,
     // иначе каскад физического удаления тендера (release -> request) мог
     // вступить в дедлок. Аренда уже снята; новый claim не использует старый id.
@@ -428,18 +465,22 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
       writable(signal)
       await tx.query("update osp_private.estimat_vor_releases set status='failed' where id=$1 and status='pending'",[id])
       writable(signal)
-    })
+    },opts)
   }
   async function storageCall(fn,signal) {
     alive(signal)
     const combined=AbortSignal.any([AbortSignal.timeout(PUT_MS),...(signal?[signal]:[]),...(runtime.abortSignal?[runtime.abortSignal]:[])])
     try{const result=await fn(combined);if(combined.aborted)throw fail('storage_unavailable');return result}catch{alive(signal);throw fail('storage_unavailable')}
   }
-  const readFresh=(c,expected,signal,consume)=>runtime.readContent(c.sourceVorId,
-    {expectedToken:expected,etag:null,deadlineMs:12_000,signal,canStart:()=>!blocked(signal)},async(result,request)=>{
+  const readFresh=(claim,expected,signal,consume)=>runtime.readContent(claim.context.sourceVorId,
+    {expectedToken:expected,etag:null,deadlineMs:12_000,signal,canStart:()=>{
+      checkLease(claim,signal)
+      reserveRaw() // повторяем после FIFO и непосредственно перед HTTP
+      return true
+    }},async(result,request)=>{
       writable(request.signal)
       if(result.notModified||!result.data)throw fail('estimat_unavailable')
-      sourceCheck(result.data,c,expected)
+      sourceCheck(result.data,claim.context,expected)
       return consume(result,request)
     })
 
@@ -447,7 +488,8 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
     async acknowledge(who,linkId,{expectedContentToken,signal}={}) {
       return guarded(async()=>{
         const link=uuid(linkId),expected=token(expectedContentToken)
-        return runtime.withContent(async (fullSignal,endDeadline)=>{
+        const operation=operationSignal(signal)
+        return withWorkbookResource(()=>runtime.withContent(async (fullSignal,endDeadline)=>{
           endDeadline() // предел ожидания семафора, не таймер после COMMIT
           return db.write(who,async tx=>{
           const c=await context(tx,link,fullSignal)
@@ -459,7 +501,7 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
           writable(fullSignal)
           return {linkId:link,acknowledgedToken:expected,acknowledgedAt:date(b.createdAt).toISOString()}
           })
-        },{signal,deadlineMs:15_000})
+        },{signal:operation,deadlineMs:15_000}),{signal:operation,waitMs:15_000})
       })
     },
     async formRelease(who,linkId,{expectedContentToken,idempotencyKey,batchId=null,signal}={}) {
@@ -469,12 +511,18 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
         const c=await claim(who,link,key,fingerprint,signal)
         if(c.replay)return c.replay
         if(forming) {
-          await failClaim(c,signal)
+          await failClaim(c,cleanupSignal())
           throw fail('release_busy')
         }
         forming=true
         try {
-          const prepared=await readFresh(c.context,expected,signal,async(result,request)=>{
+          const remaining=date(c.lease)-at()
+          if(remaining<=0)throw fail('idempotency_in_progress')
+          const operation=operationSignal(signal,remaining)
+          return await withWorkbookResource(async()=>{
+          checkLease(c,operation)
+          reserveRaw()
+          const prepared=await readFresh(c,expected,operation,async(result,request)=>{
             const pending=await prepare(who,c,expected,batch,result,request,request.signal)
             if(pending.done)return pending
             const priceToken=result.data.priceToken
@@ -482,33 +530,43 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
             const snapshot=generator.createEstimatReleaseSnapshot(result.data)
             result.data=null // убираем исходный DTO из удерживаемого runtime результата до XLSX
             writable(request.signal)
-            const options=releaseBookOptions(generator.estimateEstimatVorBookLoad(snapshot),memoryInfo())
+            const load=generator.estimateEstimatVorBookLoad(snapshot)
+            const options=releaseBookOptions(load,memoryInfo())
             const snapshotSha256=sha(JSON.stringify(snapshot))
             let bytes=generator.buildEstimatVorBook(snapshot,options)
             try {
               writable(request.signal)
               if(!(bytes instanceof Uint8Array)||!bytes.byteLength||bytes.byteLength>30*MiB)throw fail('source_too_large')
-              reserveCheck() // суммарная память после writer; новый XLSX вне gate невозможен
+              // Reader разбирает листы по одному. Для 6000×4 замер отдельно:
+              // peak 361 MiB при baseline 106 MiB. С запасом: 96 MiB + 500
+              // на ячейку + 6× текст + 256 на строку (~352 MiB в том замере).
+              // Уже удерживаемая книга/RSS учтена cgroup; не обещаем вместимость.
+              const verifyExtra=Math.min(load.estimatedExtraBytes,96*MiB+load.cells*500+load.textBytes*6+load.rows*256)
+              reserveCheck(verifyExtra)
               const verified=generator.verifyEstimatVorBook(bytes,snapshot,options)
               reserveCheck()
               if(verified.empty!==(snapshot.rows.length===0)||!PUBLICATION_ERRORS.has(verified.publicationError)
                 ||verified.empty!==(verified.publicationError==='empty'))throw fail('verification_failed')
               const fileSha256=sha(bytes),fileSize=bytes.byteLength
               writable(request.signal)
-              if(at()>=date(c.lease))throw fail('idempotency_in_progress')
+              checkLease(c,request.signal)
               await storageCall(s=>storage.put({key:pending.key,bytes,sha256:fileSha256,signal:s}),request.signal)
               writable(request.signal)
-              if(at()>=date(c.lease))throw fail('idempotency_in_progress')
+              checkLease(c,request.signal)
               const head=await storageCall(s=>storage.head({key:pending.key,signal:s}),request.signal)
               if(head?.size!==fileSize||head.sha256!==fileSha256)throw fail('storage_unavailable')
               writable(request.signal)
-              return {...pending,snapshot,priceToken,snapshotSha256,fileSha256,fileSize,empty:verified.empty,publicationError:verified.publicationError}
+              return {...pending,snapshot,priceToken,snapshotSha256,fileSha256,fileSize,firstCheckedAt:date(request.checkedAt),empty:verified.empty,publicationError:verified.publicationError}
             } finally {bytes=null}
           })
           if(prepared.done)return prepared.done
           // Второе чтение после генерации и HEAD. Не держим книгу и не входим
           // рекурсивно в семафор. Только проверенный первый снимок остаётся для базиса.
-          return await readFresh(c.context,expected,signal,async(result,request)=>db.write(who,async tx=>{
+          reserveRaw()
+          await paceSecond(c,prepared.firstCheckedAt,operation)
+          reserveRaw()
+          return await readFresh(c,expected,operation,async(result,request)=>db.write(who,async tx=>{
+            checkLease(c,request.signal)
             const current=await context(tx,link,request.signal)
             if(!same(current,c.context))throw fail('target_version_conflict')
             const lease=await lockClaim(tx,c,request.signal)
@@ -536,9 +594,12 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
             const version=await pointToRelease(tx,current,updated,request.signal)
             return finish(tx,c,response({...updated,empty:prepared.empty},current,version,201),request.signal)
           }))
+          },{signal:operation,waitMs:Math.min(45_000,remaining)})
         } catch(err) {
-          // Не заменяем исходный безопасный отказ вторичной ошибкой уборки.
-          try{await failClaim(c,signal)}catch{/* запись останется для фоновой уборки */}
+          // Отмена клиента не отменяет короткое снятие собственной аренды.
+          // Реальная остановка/барьер блокируют и эту запись; ledger остаётся.
+          // Не заменяем исходный отказ вторичной ошибкой уборки.
+          try{await failClaim(c,cleanupSignal())}catch{/* запись останется для фоновой уборки */}
           throw err
         } finally {forming=false}
       })

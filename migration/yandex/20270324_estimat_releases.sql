@@ -160,7 +160,12 @@ BEGIN
     FROM osp_private.estimat_vor_releases x JOIN osp_private.estimat_vor_links l ON l.id=x.link_id
     WHERE x.id=p_release AND x.status='ready';
   IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='EM404',MESSAGE='release_not_found'; END IF;
-  PERFORM osp_private.estimat_inbound_replay_allowed(r.tender_id,r.link_id);
+  BEGIN
+    PERFORM osp_private.estimat_inbound_replay_allowed(r.tender_id,r.link_id);
+  EXCEPTION WHEN SQLSTATE 'EM404' THEN
+    -- Не отличаем чужой готовый выпуск от отсутствующего/неготового.
+    RAISE EXCEPTION USING ERRCODE='EM404',MESSAGE='release_not_found';
+  END;
   RETURN jsonb_build_object('releaseId',r.id,'seq',r.seq,'s3Key',r.s3_key,'tenderId',r.tender_id,'slotId',r.slot_id);
 END
 $$;
@@ -221,7 +226,7 @@ LEFT JOIN LATERAL (
   SELECT jsonb_agg(jsonb_build_object('releaseId', r.id, 'seq', r.seq,
     'contentToken', r.content_token, 'generatorVersion', r.generator_version, 'fileSize', r.file_size,
     'createdAt', r.created_at, 'publishedAt', r.published_at, 'publishedBy', r.published_by,
-    's3DocumentId', r.s3_document_id, 'empty', jsonb_array_length(rb.rows)=0,
+    's3DocumentId', r.s3_document_id, 'empty', CASE WHEN r.publication_checked THEN r.publication_error IS NOT DISTINCT FROM 'empty' ELSE jsonb_array_length(rb.rows)=0 END,
     'publicationChecked', r.publication_checked, 'publicationError', r.publication_error,
     'createdByName', ru.full_name) ORDER BY r.seq DESC) AS items
   FROM osp_private.estimat_vor_releases r JOIN osp_private.estimat_vor_bases rb ON rb.id=r.basis_id AND rb.link_id=r.link_id
