@@ -23,6 +23,7 @@
 // посреди обхода — обход начинается заново (один раз), onRestart сообщает об этом. limit больше 100 EstiMat урезает и пишет limit_clamped в meta.warnings —
 // предупреждения собираются и возвращаются вызвавшему. Повтор курсора и бесконечный обход — invalid.
 import { EstimatError } from './estimatClient.js'
+import { ESTIMAT_VOR_CONTENT_REFUSALS, isEstimatContentToken, validateVorContent } from './estimatVorContract.js'
 
 export const ESTIMAT_PAGE_MAX = 100
 export const ESTIMAT_REQUIRED_SCOPES = Object.freeze(['estimates:read', 'vor:read', 'catalog:read'])
@@ -46,8 +47,7 @@ export const ESTIMAT_OPERATIONS = Object.freeze([
 // Волна EstiMat (а)+(б): карточка ВОР и её текущий состав. Пути предварительные (утверждены по смыслу, адреса сообщит
 // EstiMat вместе с версией API — этап 6 плана); пока их нет в openapi.json, карточка и состав недоступны с причиной not_in_api.
 export const ESTIMAT_VOR_DETAIL_OPERATIONS = Object.freeze(['GET /vors/{}', 'GET /vors/{}/items'])
-// Контракт живых ВОР (ред. 4): операция для новой выжимки, не требование прежнего адаптера или CLI.
-// Чтение содержимого подключается отдельно, на этапе Э5.
+// Контракт живых ВОР (ред. 4): не требование прежнего адаптера или CLI.
 export const ESTIMAT_VOR_CONTENT_OPERATIONS = Object.freeze(['GET /vors/{}/content'])
 export const ESTIMAT_API_LIMITS = Object.freeze({ nameChars: 1_000, textChars: 20_000, pages: 10_000, locations: 500, floors: 500 })
 
@@ -68,6 +68,26 @@ const optUuid = (v, what) => (v === null || v === undefined ? null : uuidOf(v, w
 function argUuid(v, what) {
   if (typeof v !== 'string' || !UUID.test(v)) throw new EstimatError('invalid', `EstiMat: ${what} — не uuid`)
   return v.toLowerCase()
+}
+
+// Один непрозрачный HTTP-валидатор. Wildcard/списки не подтверждают конкретный снимок.
+export const isEstimatContentEtag = (v) => typeof v === 'string' && v.length <= 200
+  && /^(?:W\/)?"[\x21\x23-\x7e]*"$/.exec(v)?.[0] === v
+const weakEtag = (v) => v.replace(/^W\//, '')
+const contentFault = (code, message, extra) => new EstimatError(code, message, extra)
+
+function contentRefusal(err) {
+  if (!(err instanceof EstimatError)) return err
+  const known = Object.hasOwn(ESTIMAT_VOR_CONTENT_REFUSALS, err.apiError) && ESTIMAT_VOR_CONTENT_REFUSALS[err.apiError]
+  const match = known && known.status === err.status && (!known.reason
+    || (err.reason === known.reason && isEstimatContentToken(err.contentToken)))
+  err.tenderError = err.code === 'too_large' ? 'source_too_large' : err.code === 'source_changed' ? 'source_changed'
+    : match ? known.tenderError : 'estimat_unavailable'
+  if (err.tenderError !== 'source_changed') {
+    delete err.contentToken
+    if (err.reason === 'content_changed') delete err.reason
+  }
+  return err
 }
 
 // Текст: непарные суррогаты заменяются, NUL (база его не примет) убирается, длиннее предела — усечение без разрыва пары.
@@ -500,6 +520,32 @@ export function createEstimatApi({ client, strictCapabilities = false }) {
       const { data, meta } = envelope(await get(`/estimates/${id}/vors`, { limit: pageLimit(limit), cursor: cursor || undefined }, signal), 'реестр ВОР', { array: true })
       if (data.length > ESTIMAT_PAGE_MAX) throw invalid('страница длиннее предела')
       return { rows: data.map(normalizeVor), nextCursor: cursorOf(meta), warnings: warningsOf(meta) }
+    },
+    // Живой снимок. Не пересчитываем токены и не нормализуем содержимое.
+    // expectedToken — проверка конкретного состава перед записью, никогда не 304.
+    async getVorContent(vorId, { etag = null, expectedToken = null, signal, onRequest } = {}) {
+      try {
+        const id = argUuid(vorId, 'id ВОР')
+        if (expectedToken !== null && (!isEstimatContentToken(expectedToken) || etag !== null)) {
+          throw invalid('условия чтения содержимого')
+        }
+        if (etag !== null && !isEstimatContentEtag(etag)) throw invalid('ETag содержимого')
+        const res = await client.get(`/vors/${id}/content`, { query: { expectedToken }, ifNoneMatch: etag }, { signal, content: true, onRequest })
+        const sha = typeof res.contractSha256 === 'string' && /^[0-9a-f]{64}$/.exec(res.contractSha256)?.[0] === res.contractSha256 ? res.contractSha256 : null
+        if (res.status === 304) {
+          if (etag === null || (res.etag != null && (!isEstimatContentEtag(res.etag) || weakEtag(res.etag) !== weakEtag(etag)))) {
+            throw contentFault('cache_corrupt', 'EstiMat: ответ 304 не подтверждает снимок', { status: 304 })
+          }
+          return { notModified: true, etag: res.etag ?? etag, data: null, contractSha256: sha }
+        }
+        if (res.status !== 200 || (res.etag != null && !isEstimatContentEtag(res.etag))) throw invalid('метаданные содержимого')
+        const data = validateVorContent(res.data)
+        if (data.vorId.toLowerCase() !== id) throw invalid('id ВОР в содержимом')
+        if (expectedToken !== null && expectedToken !== data.contentToken) {
+          throw contentFault('source_changed', 'EstiMat: содержимое ВОР изменилось', { reason: 'content_changed', contentToken: data.contentToken })
+        }
+        return { notModified: false, etag: res.etag ?? null, data, contractSha256: sha }
+      } catch (err) { throw contentRefusal(err) }
     },
     // Реестр ВОР сметы целиком (десятки записей): в памяти. → { vors, warnings, restarts }
     async readAllVors(estimateId, { signal } = {}) {

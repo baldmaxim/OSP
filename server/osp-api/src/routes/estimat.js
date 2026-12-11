@@ -143,7 +143,7 @@ export function registerEstimat(app, { db, isReadOnly, estimat }) {
     return readState(whoOf(request))
   }
   async function requireConnection(reply) {
-    await capability.refresh({ external: true })
+    await capability.refresh({ external: true, admin: true })
     if (stopping(reply)) return false
     if (!capability.schemaReady()) { schemaProblem(reply); return false }
     if (capability.keyReady()) return true

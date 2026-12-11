@@ -62,7 +62,8 @@ export class EstimatError extends Error {
     super(message)
     this.name = 'EstimatError'
     this.code = code
-    for (const key of ['status', 'apiError', 'failureClass', 'strategy', 'requestId', 'missing']) {
+    if (extra.reason === 'content_changed') this.reason = extra.reason
+    for (const key of ['status', 'apiError', 'failureClass', 'strategy', 'requestId', 'missing', 'contentToken', 'retryAfterMs', 'limitBytes']) {
       if (extra[key] !== undefined) this[key] = extra[key]
     }
   }
@@ -136,26 +137,68 @@ export function createRateLimiter({ ratePerMinute = ESTIMAT_CLIENT_DEFAULTS.rate
   const cap = Number.isInteger(burst) && burst >= 1 ? burst : ESTIMAT_CLIENT_DEFAULTS.burst
   let tokens = cap
   let last = now()
-  let chain = Promise.resolve()
+  const queue = []
+  let running = false
+  let deferredUntil = 0
   const refill = () => {
     const t = now()
     tokens = Math.min(cap, tokens + Math.max(0, t - last) * perMs)
     last = t
   }
-  return {
-    take(signal) {
-      const run = chain.then(async () => {
-        if (signal?.aborted) throw abortedError(signal)
-        refill()
-        if (tokens < 1) {
-          await sleep(Math.ceil((1 - tokens) / perMs), signal)
+  async function waitDeferred(signal) {
+    // Общая для интеграции отсрочка. Длинный Retry-After не превращается
+    // в переполненный setTimeout с задержкой 1 мс.
+    while (deferredUntil > now()) {
+      await sleep(Math.min(2_147_483_647, deferredUntil - now()), signal)
+      if (signal?.aborted) throw abortedError(signal)
+    }
+  }
+  async function pump() {
+    if (running) return
+    running = true
+    try {
+      while (queue.length) {
+        const entry = queue.shift()
+        const { signal } = entry
+        try {
+          if (signal?.aborted) throw abortedError(signal)
+          await waitDeferred(signal)
+          if (signal?.aborted) throw abortedError(signal)
           refill()
-          tokens = Math.max(tokens, 1)
+          if (tokens < 1) {
+            await sleep(Math.ceil((1 - tokens) / perMs), signal)
+            if (signal?.aborted) throw abortedError(signal)
+            await waitDeferred(signal)
+            if (signal?.aborted) throw abortedError(signal)
+            refill()
+            tokens = Math.max(tokens, 1)
+          }
+          tokens -= 1
+          entry.resolve()
+        } catch (err) {
+          entry.reject(err)
+        } finally {
+          signal?.removeEventListener('abort', entry.abort)
         }
-        tokens -= 1
+      }
+    } finally { running = false }
+  }
+  return {
+    defer(ms) {
+      if (Number.isSafeInteger(ms) && ms > 0) deferredUntil = Math.max(deferredUntil, now() + ms)
+    },
+    take(signal) {
+      return new Promise((resolve, reject) => {
+        if (signal?.aborted) { reject(abortedError(signal)); return }
+        const entry = { signal, resolve, reject, abort: () => {
+          const i = queue.indexOf(entry)
+          if (i >= 0) queue.splice(i, 1)
+          reject(abortedError(signal))
+        } }
+        signal?.addEventListener('abort', entry.abort, { once: true })
+        queue.push(entry)
+        void pump()
       })
-      chain = run.catch(() => {})
-      return run
     },
   }
 }
@@ -168,10 +211,14 @@ async function drain(res) {
 }
 
 // Тело ответа с пределом размера: объявленный размер проверяется сразу, фактический — по мере чтения.
-async function readText(res, maxBytes) {
-  const tooLarge = () => new EstimatError('too_large', `Ответ EstiMat больше предела ${maxBytes} байт (ESTIMAT_MAX_BYTES)`)
+async function readText(res, maxBytes, content = false) {
+  const setting = content ? 'ESTIMAT_CONTENT_MAX_BYTES' : 'ESTIMAT_MAX_BYTES'
+  const tooLarge = () => new EstimatError('too_large', `Ответ EstiMat больше предела ${maxBytes} байт (${setting})`, { limitBytes: maxBytes })
   const declared = Number(res.headers.get('content-length'))
-  if (Number.isFinite(declared) && declared > maxBytes) {
+  // fetch прозрачно распаковывает gzip/deflate; Content-Length относится
+  // к переданному, а не распакованному телу. Ниже считаем фактические байты.
+  if ((!content || !res.headers.get('content-encoding') || res.headers.get('content-encoding') === 'identity')
+    && Number.isFinite(declared) && declared > maxBytes) {
     await drain(res)
     throw tooLarge()
   }
@@ -190,7 +237,13 @@ async function readText(res, maxBytes) {
       chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
     }
   }
-  return Buffer.concat(chunks).toString('utf8')
+  const bytes = Buffer.concat(chunks, total)
+  if (content) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch {
+      throw new EstimatError('invalid', 'EstiMat: содержимое не в UTF-8')
+    }
+  }
+  return bytes.toString('utf8')
 }
 
 // Тело ошибки EstiMat: { error, message, failureClass, recovery: { strategy, retryAfterSec?, maxAttempts? }, requestId, details? }.
@@ -202,7 +255,12 @@ function parseApiError(text) {
   const word = (v) => (typeof v === 'string' && /^[a-z0-9_:-]{1,60}$/.test(v) ? v : undefined)
   const recovery = body.recovery && typeof body.recovery === 'object' ? body.recovery : {}
   const missing = Array.isArray(body.details?.missing) ? body.details.missing.map(word).filter(Boolean).slice(0, 40) : undefined
+  const contentToken = body.error === 'state_conflict' && body.details?.reason === 'content_changed'
+    && typeof body.details.contentToken === 'string' && body.details.contentToken.length === 71
+    && /^sha256:[0-9a-f]{64}$/.test(body.details.contentToken) ? body.details.contentToken : undefined
   return {
+    contentToken,
+    reason: contentToken ? 'content_changed' : undefined,
     apiError: word(body.error) ?? 'unknown',
     failureClass: word(body.failureClass),
     strategy: word(recovery.strategy),
@@ -214,8 +272,8 @@ function parseApiError(text) {
 }
 
 // Отказ без повтора: код по статусу и машинному коду EstiMat.
-function refusal(status, info) {
-  const extra = { status, ...(info || {}) }
+function refusal(status, info, retryAfterMs) {
+  const extra = { status, ...(info || {}), retryAfterMs }
   delete extra.retryAfterSec
   delete extra.maxAttempts
   const tag = info?.apiError ? `, ${info.apiError}` : ''
@@ -278,7 +336,7 @@ export function createEstimatClient({
   }
 
   // Один GET с повторами по правилам EstiMat. → { status, text, etag, contractSha256 }
-  async function exchange(path, { query, ifNoneMatch }, signal) {
+  async function exchange(path, { query, ifNoneMatch, content, onRequest }, signal) {
     const url = buildUrl(path, query)
     if (ifNoneMatch !== undefined && ifNoneMatch !== null && !HEADER_VALUE_RE.test(String(ifNoneMatch).replace(/ /g, '_'))) {
       throw new EstimatError('invalid', 'EstiMat: недопустимый ETag')
@@ -288,7 +346,9 @@ export function createEstimatClient({
     for (;;) {
       if (signal?.aborted) throw abortedError(signal)
       await gate.take(signal)
+      if (signal?.aborted) throw abortedError(signal)
       const headers = { accept: 'application/json', authorization: `Bearer ${key}` }
+      if (content) headers['accept-encoding'] = 'gzip, deflate'
       if (ifNoneMatch) headers['if-none-match'] = String(ifNoneMatch)
       const timer = AbortSignal.timeout(timeout)
       const attemptSignal = signal ? AbortSignal.any([signal, timer]) : timer
@@ -307,10 +367,11 @@ export function createEstimatClient({
       }
       let res
       try {
+        onRequest?.()
         res = await fetchImpl(url, { method: 'GET', headers, redirect: 'error', signal: attemptSignal })
       } catch (err) {
         const e = fail(err)
-        if (e.code === 'http' && !e.redirect && attempts < maxRetries) {
+        if (e.code === 'http' && !e.redirect && !content && attempts < maxRetries) {
           attempts += 1
           note('warn', { code: e.code, attempt: attempts }, 'estimat retry')
           await sleep(backoff(attempts), signal)
@@ -320,13 +381,21 @@ export function createEstimatClient({
       }
       const status = res.status
       const meta = { etag: res.headers.get('etag') || null, contractSha256: res.headers.get('x-contract-sha256') || null }
+      if (content && status === 304 && !ifNoneMatch) {
+        await drain(res)
+        throw new EstimatError('cache_corrupt', 'EstiMat: неожиданный ответ 304', { status })
+      }
       if (status === 304 && ifNoneMatch) { await drain(res); return { status, text: '', ...meta } }
       if (status >= 200 && status < 300) {
         try {
-          return { status, text: await readText(res, limit), ...meta }
+          if (content && status !== 200) {
+            await drain(res)
+            throw new EstimatError('invalid', 'EstiMat: неожиданный успешный статус содержимого', { status })
+          }
+          return { status, text: await readText(res, limit, content), ...meta }
         } catch (err) {
           const e = fail(err)
-          if (e.code === 'http' && attempts < maxRetries) {
+          if (e.code === 'http' && !content && attempts < maxRetries) {
             attempts += 1
             note('warn', { code: 'body', attempt: attempts }, 'estimat retry')
             await sleep(backoff(attempts), signal)
@@ -341,7 +410,17 @@ export function createEstimatClient({
       }
       let info = null
       try { info = parseApiError(await readText(res, ESTIMAT_CLIENT_DEFAULTS.errorBytes)) } catch { info = null }
+      if (signal?.aborted || timer.aborted) throw fail()
       const retryHeader = res.headers.get('retry-after')
+      if (content) {
+        // Срок ожидания передаём планировщику без ограничения локальным backoff.
+        // При неизвестном заголовке используем recovery.
+        const explicit = parseRetryAfter(retryHeader, { now: now(), maxMs: Number.MAX_SAFE_INTEGER, defaultMs: NaN })
+        const body = info?.retryAfterSec <= 999_999_999 ? info.retryAfterSec * 1000 : NaN
+        const retryAfterMs = Number.isSafeInteger(explicit) ? explicit : Number.isSafeInteger(body) ? body : undefined
+        if (status === 429 || status === 503) gate.defer?.(retryAfterMs ?? ESTIMAT_CLIENT_DEFAULTS.defaultRetryAfterMs)
+        throw refusal(status, info, retryAfterMs)
+      }
       const waitFor = (fallbackMs) => parseRetryAfter(retryHeader ?? (info?.retryAfterSec !== undefined ? String(info.retryAfterSec) : null), {
         now: now(), minMs: retryMinMs, maxMs: retryMaxMs, defaultMs: fallbackMs,
       })
@@ -370,7 +449,7 @@ export function createEstimatClient({
   }
 
   // Поля ошибки из ответа сервера (requestId, missing …) — тоже через redact: сервер мог вернуть в них что угодно.
-  const scrub = (err) => Object.fromEntries(['status', 'apiError', 'failureClass', 'strategy', 'requestId', 'missing'].map((k) => {
+  const scrub = (err) => Object.fromEntries(['status', 'apiError', 'failureClass', 'strategy', 'requestId', 'missing', 'contentToken', 'retryAfterMs', 'limitBytes'].map((k) => {
     const v = err[k]
     if (typeof v === 'string') return [k, redact(v, secrets)]
     if (Array.isArray(v)) return [k, v.map((x) => redact(x, secrets))]
@@ -384,7 +463,10 @@ export function createEstimatClient({
     } catch (err) {
       if (err instanceof EstimatError) {
         const out = new EstimatError(err.code, clean(err.message), scrub(err))
-        if (err.reason !== undefined) out.reason = err.reason
+        if (err.code === 'aborted') out.reason = err.reason
+        else if (err.reason === 'content_changed' && typeof out.contentToken === 'string'
+          && out.contentToken.length === 71 && /^sha256:[0-9a-f]{64}$/.test(out.contentToken)) out.reason = err.reason
+        else delete out.contentToken
         throw out
       }
       throw new EstimatError('http', clean(err?.message || 'EstiMat: сбой'))
@@ -396,9 +478,9 @@ export function createEstimatClient({
     origin,
     // GET известного пути (без префикса /api/external/v1) → { status, data, etag, contractSha256 }.
     // ifNoneMatch — ETag прежнего ответа: 304 даёт { status: 304, data: null }.
-    get: (path, { query, ifNoneMatch } = {}, { signal } = {}) => guarded(async () => {
+    get: (path, { query, ifNoneMatch } = {}, { signal, content = false, onRequest } = {}) => guarded(async () => {
       if (!configured) throw new EstimatError('not_configured', 'EstiMat не настроен: нужен ESTIMAT_TOKEN')
-      const out = await exchange(path, { query, ifNoneMatch }, signal)
+      const out = await exchange(path, { query, ifNoneMatch, content, onRequest }, signal)
       if (out.status === 304) return { status: 304, data: null, etag: out.etag, contractSha256: out.contractSha256 }
       let data
       try { data = JSON.parse(out.text) } catch { throw new EstimatError('invalid', 'EstiMat: ответ — не JSON') }

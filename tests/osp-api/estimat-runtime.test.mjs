@@ -81,7 +81,7 @@ function discovery({ live = true, dbReady = true, apiConfigured = true } = {}) {
       assert.ok(args[1].includes('osp_private.estimat_admin_state()'))
       state.calls.push('schema')
       if (state.dbError) throw state.dbError
-      return { rows: [{ ready: state.dbReady }] }
+      return { rows: [{ ready: state.dbReady, liveReady: state.liveReady ?? state.dbReady }] }
     } })
   } }
   const api = { configured: apiConfigured,
@@ -337,7 +337,7 @@ function fakeDb(state) {
       if (sql === ESTIMAT_SCHEMA_QUERY) {
         assert.equal(who, null)
         state.calls.push(['schema'])
-        return { rows: [{ ready: state.schemaReady }] }
+        return { rows: [{ ready: state.schemaReady, liveReady: state.schemaReady }] }
       }
       state.calls.push(['read', who?.userId, sql])
       assert.equal(sql, 'select osp_private.estimat_admin_state() as r')
@@ -730,7 +730,7 @@ describe('Подключение к приложению: старый порт�
     const started = new Promise((resolve) => { enter = resolve })
     const db = {
       read: async (_who, run) => run({ query: async (sql) => {
-        if (sql === ESTIMAT_SCHEMA_QUERY) return { rows: [{ ready: true }] }
+        if (sql === ESTIMAT_SCHEMA_QUERY) return { rows: [{ ready: true, liveReady: true }] }
         throw dbErr('42P01')
       } }),
       write: async () => { throw dbErr('42P01') },

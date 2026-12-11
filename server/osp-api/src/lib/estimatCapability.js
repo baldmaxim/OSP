@@ -9,7 +9,8 @@ export const ESTIMAT_NO_SCHEMA_CODES = Object.freeze(['42P01', '42883', '3F000',
 const noSchema = (err) => ESTIMAT_NO_SCHEMA_CODES.includes(err?.code) || ESTIMAT_NO_SCHEMA_CODES.includes(err?.cause?.code)
 const silent = { warn() {} }
 
-// Проверка не читает данные/цены и не зависит от прежнего estimat_meta. Только точный набор Э4а.
+// Проверка не читает данные/цены и не зависит от прежнего estimat_meta. Э4а —
+// административная привязка, Э5b — отдельная готовность живого чтения.
 export const ESTIMAT_SCHEMA_QUERY = `
   select
     not exists (select 1 from unnest($1::text[]) as names(name) where to_regclass(name) is null)
@@ -17,10 +18,22 @@ export const ESTIMAT_SCHEMA_QUERY = `
     and exists (select 1 from pg_catalog.pg_attribute
       where attrelid = to_regclass('osp_private.estimat_bindings')
         and attname = 'live_enabled' and atttypid = 'boolean'::regtype and not attisdropped)
-    as ready`
+    as ready,
+    not exists (select 1 from unnest($3::text[]) as names(name) where to_regclass(name) is null)
+    and not exists (select 1 from unnest($4::text[]) as names(name) where to_regprocedure(name) is null)
+    and exists (select 1 from pg_catalog.pg_attribute
+      where attrelid = to_regclass('osp_private.estimat_live_sources')
+        and attname = 'force_full' and atttypid = 'boolean'::regtype and not attisdropped)
+    as "liveReady"`
 const tables = Object.freeze([
   'estimat_bindings', 'tender_vor_slots', 'estimat_vor_links', 'estimat_live_sources',
   'estimat_vor_bases', 'estimat_vor_releases', 'estimat_kp_basis', 'integration_requests',
+].map((n) => `osp_private.${n}`))
+const liveTables = Object.freeze(['estimat_live_current_links', 'estimat_live_link_meta'].map((n) => `osp_private.${n}`))
+const liveFunctions = Object.freeze([
+  'estimat_live_read_tender(uuid)', 'estimat_live_read_link(uuid,text,integer)',
+  'estimat_live_refresh_tender(uuid,timestamp with time zone)',
+  'estimat_live_flag_corrupt(uuid,text,timestamp with time zone,timestamp with time zone,text)',
 ].map((n) => `osp_private.${n}`))
 const functions = Object.freeze([
   'estimat_admin_state()', 'estimat_binding_set(uuid,uuid,text,text)', 'estimat_binding_delete(uuid)',
@@ -38,12 +51,14 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   const o = { ...ESTIMAT_CAPABILITY_DEFAULTS, ...options }
   const configInvalid = Boolean(config.configErrors?.length)
   let schemaReady = false
+  let liveSchemaReady = false
   let schemaReason = db ? 'no_schema' : 'no_db'
   let key = { ok: false, reason: configInvalid ? 'config_invalid' : api?.configured ? 'not_checked' : 'not_configured' }
   let specState = 'unknown'
   let cachedSpec = null
   let schemaChecking = null
   let externalChecking = null
+  let externalAdminRequested = false
   let timer = null
   let generation = 0 // не восстановить готовность устаревшим ответом после отказа ключа/отката схемы
   const controller = new AbortController()
@@ -55,16 +70,19 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   function checkSchema() {
     if (!db || signal.aborted) return Promise.resolve(false)
     schemaChecking ??= (async () => {
+      const wasLiveReady = liveSchemaReady
       try {
-        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions])).rows[0])
+        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions, liveTables, liveFunctions])).rows[0])
         schemaReady = row?.ready === true
+        liveSchemaReady = schemaReady && row?.liveReady === true
         schemaReason = schemaReady ? null : 'no_schema'
       } catch (err) {
         schemaReady = false
+        liveSchemaReady = false
         schemaReason = noSchema(err) ? 'no_schema' : 'db_error'
         log.warn({ reason: schemaReason }, 'estimat: не удалось подтвердить схему живых ВОР')
       }
-      if (!schemaReady) {
+      if (!schemaReady || (wasLiveReady && !liveSchemaReady)) {
         invalidate(configInvalid ? 'config_invalid' : api?.configured ? 'not_checked' : 'not_configured', false)
       }
       return schemaReady
@@ -139,22 +157,24 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
 
   // Явная команда администратора может проверить подключение при выключенном live. Без неё
   // фон при live=off не вызывает даже capabilities/OpenAPI. Проверки соединения объединяются.
-  function refresh({ external = config.live === true } = {}) {
+  function refresh({ external = config.live === true, admin = false } = {}) {
     if (!external) return checkSchema()
     if (signal.aborted) return Promise.resolve(false)
+    if (admin) externalAdminRequested = true
     externalChecking ??= (async () => {
-      if (!(await checkSchema()) || signal.aborted) return false
+      if (!(await checkSchema()) || signal.aborted || (!externalAdminRequested && !liveSchemaReady)) return false
       const attempt = generation
       if (await checkKey(attempt) && !signal.aborted) await checkSpec(attempt)
       return active()
-    })().finally(() => { externalChecking = null })
+    })().finally(() => { externalChecking = null; externalAdminRequested = false })
     return externalChecking
   }
   const keyReady = () => Boolean(!signal.aborted && key.ok && (key.expiresAt == null || Date.parse(key.expiresAt) > now()))
-  const liveVor = () => !config.live ? 'off' : specState
-  const active = () => !signal.aborted && schemaReady && !configInvalid && config.live === true && keyReady() && specState === 'available'
+  const liveVor = () => !config.live ? 'off' : liveSchemaReady ? specState : 'unknown'
+  const active = () => !signal.aborted && schemaReady && liveSchemaReady && !configInvalid && config.live === true && keyReady() && specState === 'available'
   const reason = () => {
     if (!schemaReady) return schemaReason
+    if (!liveSchemaReady) return 'no_schema'
     if (configInvalid) return 'config_invalid'
     if (!config.live) return 'off'
     if (!keyReady()) return key.ok ? 'key_expired' : key.reason
@@ -172,6 +192,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   return {
     abortSignal: signal,
     schemaReady: () => schemaReady,
+    liveSchemaReady: () => liveSchemaReady,
     schemaReason: () => schemaReason,
     active,
     reason,
@@ -187,7 +208,8 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     // У Э5 отказ авторизации при чтении источника сразу снимает готовность до следующей проверки.
     keyFailed: (err) => invalidate(failReason(err)),
     // Между проверкой наличия схемы и функцией администратора мог состояться откат миграции.
-    schemaFailed() { schemaReady = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
+    schemaFailed() { schemaReady = false; liveSchemaReady = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
+    liveSchemaFailed() { liveSchemaReady = false; invalidate('not_checked', false) },
     start() { if (!timer) schedule(0) },
     async stop() {
       controller.abort()
