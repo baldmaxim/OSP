@@ -141,8 +141,11 @@ function templateAnchorHeader(rows) {
   }
   return null
 }
-function validateTemplateAnchors(workbook, items) {
-  const ids = new Set(items.map(it => String(it.id)))
+function validateTemplateAnchors(workbook, estimateItems) {
+  // В штатной выгрузке «Объединённый ВОР» есть позиции других текущих
+  // документов. Они допустимы вне выбранного диапазона; архивные и чужие
+  // ID недопустимы нигде в книге. Матчинг ниже ограничивается выбранным ВОР.
+  const ids = new Set(estimateItems.filter(it => isCurrentEstimateRow(it) && !it.is_section).map(it => String(it.id)))
   const unmatched = []
   for (const sheetName of workbook.SheetNames || []) {
     const sheet = workbook.Sheets[sheetName]
@@ -197,7 +200,7 @@ export function parseByPosition({
   const itemsOfVor = estimateItems.filter(
     it => isCurrentEstimateRow(it) && estimateDocName(it) === docName && !it.is_section
   )
-  const invalidTemplate = validateTemplateAnchors(workbook, itemsOfVor)
+  const invalidTemplate = validateTemplateAnchors(workbook, estimateItems)
   if (invalidTemplate.length) return rejectedTemplate(invalidTemplate)
   const canonicalAnchor = templateAnchorHeader(rows)
   const itemsByDisplay = buildDisplayNumberMap(itemsOfVor)
@@ -359,8 +362,17 @@ export function parseByAggregate({
   const itemsOfVor = estimateItems.filter(
     it => isCurrentEstimateRow(it) && estimateDocName(it) === docName && !it.is_section
   )
-  const invalidTemplate = validateTemplateAnchors(workbook, itemsOfVor)
+  const invalidTemplate = validateTemplateAnchors(workbook, estimateItems)
   if (invalidTemplate.length) return rejectedTemplate(invalidTemplate)
+  const canonicalAnchor = templateAnchorHeader(rows)
+  if (canonicalAnchor) {
+    const ids = new Set(itemsOfVor.map(it => String(it.id)))
+    for (let i = Math.max(start, canonicalAnchor.row + 1); i < end; i++) {
+      const id = String(rows[i]?.[canonicalAnchor.column] ?? '').trim()
+      if (id && !ids.has(id)) unmatched.push({ row: i + 1, reason: 'ID позиции относится к другому ВОР, а не к выбранному' })
+    }
+    if (unmatched.length) return rejectedTemplate(unmatched)
+  }
   // Группируем позиции по (normalizedName + normalizedUnit) — одна цена может
   // примениться ко множеству строк ВОР с тем же name/unit.
   const itemsByKey = new Map()

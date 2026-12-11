@@ -96,6 +96,37 @@ describe('Э2: охват версий ВОР', () => {
       assert.deepEqual(result.records, [])
     }
   })
+  it('объединённая книга A+B: текущий B допустим вне выбранного диапазона A, но не в импортируемых строках', () => {
+    const b = item('b-current', 'Р', 'Монтаж', 30, 'b-version', null, 'ВК')
+    const data = [
+      ['№', 'Наименование', 'Ед.', 'Цена', 'ID (не изменять)'],
+      ['=== ВОР: ОВ ==='],
+      [1, 'Монтаж', 'м', 20, 'new-work'],
+      ['=== ВОР: ВК ==='],
+      [1, 'Монтаж', 'м', 99, b.id],
+    ]
+    const base = { sheetName: 'Работы', estimateItems: [...rows, b], docName: 'ОВ' }
+    const parse = (workbook, rowRange) => [
+      parseByPosition({ ...base, workbook, rowRange, columnMap: { num: 0, name: 1, priceWork: 3, anchor: 5 } }),
+      parseByAggregate({ ...base, workbook, rowRange, columnMap: { name: 1, unit: 2, price: 3 }, kindHint: 'works' }),
+    ]
+    const selected = { start: '3', end: '3' }
+    for (const got of parse(book(data), selected)) {
+      assert.deepEqual(got.records.map(r => [r.estimate_item_id, r.total_works]), [['new-work', 140]])
+      assert.equal(got.invalidAnchors || 0, 0)
+    }
+    for (const got of parse(book(data), { start: '3', end: '5' })) {
+      assert.equal(got.invalidAnchors, 1)
+      assert.deepEqual(got.records, [], 'B не переносится на совпадающее наименование/номер A')
+    }
+    for (const wrong of ['old-work', 'unknown-id']) {
+      const invalidBook = book([...data, [2, 'Монтаж', 'м', 1, wrong]])
+      for (const got of parse(invalidBook, selected)) {
+        assert.equal(got.invalidAnchors, 1)
+        assert.deepEqual(got.records, [], 'архивный/неизвестный ID вне диапазона тоже отклоняет книгу')
+      }
+    }
+  })
   it('новое КП: цена агрегата применяется только к текущим строкам', () => {
     const result = parseByAggregate({
       workbook: book([['Наименование', 'Ед.', 'Цена'], ['Монтаж', 'м', 20]]),
