@@ -12,6 +12,13 @@ db.roles = [
   { key: 'smetno', label: 'Сметно-технический отдел', is_system: false },
 ]
 db.role_permissions = [{ id: 'rp-1', role: 'engineer', section: 'tenders', can_view: true, can_edit: false }]
+// Синтетический большой реестр: право инженера лежит на второй странице.
+if (new URLSearchParams(location.search).has('rightsWide')) {
+  db.role_permissions.push(...Array.from({ length: 1005 }, (_, i) => ({
+    id: `rp-wide-${String(i).padStart(4, '0')}`, role: 'smetno', section: `synthetic_${i}`,
+    can_view: true, can_edit: false,
+  })), { id: 'zz-price', role: 'engineer', section: 'estimat_prices', can_view: true, can_edit: false })
+}
 db.user_roles = db.user_roles || []
 window.__fakeUnique = { ...(window.__fakeUnique || {}), roles: ['key'] }
 

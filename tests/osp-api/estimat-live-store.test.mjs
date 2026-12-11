@@ -276,7 +276,7 @@ describe('Живые ВОР: настоящий store и права владел
     assert.deepEqual(detail.data,regular)
 
     // Повтор сохраняет выданные права; откат при наличии выдачи не удаляет их.
-    const grants = () => fixture.sqlJson("select jsonb_agg(to_jsonb(p) order by role) from public.role_permissions p where section='estimat_prices'")
+    const grants = () => fixture.sqlJson("select jsonb_agg(to_jsonb(p) - 'estimat_price_role' order by role) from public.role_permissions p where section='estimat_prices'")
     const original = grants()
     fixture.applyFile(ya(PRICE)); assert.deepEqual(grants(),original)
     assert.match(fixture.sqlError(read(priceRollback)).message,/Откат запрещён/)
@@ -296,6 +296,78 @@ describe('Живые ВОР: настоящий store и права владел
     // должны отказать даже этому сотруднику, а не только из-за отсутствия права.
     fixture.sql("update public.role_permissions set can_view=true where section='estimat_prices' and role='view'")
     assert.equal((await store.readLink(who(U.viewA),L.a)).canViewPrices,true)
+  })
+
+  it('Э5d: выдача цен принадлежит существующей роли, повтор ключа не наследует право, гонки FK без сирот', async () => {
+    const key = 'temp_price_role'
+    const grant = `insert into public.role_permissions(role,section,can_view,can_edit) values('${key}','estimat_prices',true,false)`
+    const create = `insert into public.roles(key,label,object_scoped) values ('${key}','Синтетическая роль',false)`
+    const remove = `delete from public.roles where key='${key}'`
+    const grants = () => fixture.sqlJson(`select count(*) from public.role_permissions where role='${key}' and section='estimat_prices'`)
+    assert.equal(fixture.sqlError(grant).code,'23503','выдача несуществующей роли запрещена')
+    // Для остальных разделов FK не вводится, даже старому ключу без роли.
+    fixture.sql(`insert into public.role_permissions(role,section,can_view,can_edit) values('${key}','tenders',true,false)`)
+    fixture.sql(create)
+    assert.equal(grants(),0)
+    fixture.sql(grant)
+    const uid=id(83)
+    fixture.sql(`insert into public.user_roles(user_id,role,is_approved,is_blocked,object_ids) values(${q(uid)},'${key}',true,false,'{}')`)
+    assert.equal((await store.readLink(who(uid),L.a)).canViewPrices,true)
+    assert.equal(fixture.sqlError(`update public.roles set key='temp_price_renamed' where key='${key}'`).code,'23503','выдача не переносится')
+    // Как в админке, перед удалением роли её сотрудников переводят на другую.
+    fixture.sql(`update public.user_roles set role='view' where user_id=${q(uid)}`)
+    fixture.sql(remove)
+    assert.equal(grants(),0)
+    assert.equal(fixture.sqlJson(`select count(*) from public.role_permissions where role='${key}' and section='tenders'`),1)
+    fixture.sql(create)
+    fixture.sql(`update public.user_roles set role='${key}' where user_id=${q(uid)}`)
+    assert.equal((await store.readLink(who(uid),L.a)).canViewPrices,false,'тот же ключ не наследует цену')
+    fixture.sql(`delete from public.user_roles where user_id=${q(uid)}`)
+
+    // Конкурентные транзакции реальные: выдача первой держит key share, DELETE
+    // ждёт её commit и каскадно удаляет выдачу. При DELETE первым выдача ждёт и
+    // после commit удаления получает FK отказ. Оба порядка проверяются по факту блокировки.
+    const a=await fixture.connect(), b=await fixture.connect()
+    const begin=c=>c.query("begin; set local application_name='osp:internal'")
+    const waitBlocked=async (waiter,holder)=>{
+      for (let attempt=0;attempt<100;attempt++) {
+        const row=await one('select $2::int = any(pg_blocking_pids($1)) as blocked',[waiter.processID,holder.processID])
+        if (row.blocked) return
+        await new Promise(resolve=>setTimeout(resolve,10))
+      }
+      assert.fail('ожидаемая блокировка выдачи/удаления не наблюдалась')
+    }
+    let waiting
+    try {
+      await begin(a); await a.query(grant)
+      await begin(b)
+      waiting=b.query(remove).then(()=>({ok:true}),error=>({ok:false,error}))
+      await waitBlocked(b,a)
+      await a.query('commit')
+      assert.equal((await waiting).ok,true)
+      await b.query('commit')
+      assert.equal(grants(),0)
+      fixture.sql(create)
+      assert.equal(grants(),0)
+
+      await begin(a); await a.query(remove)
+      await begin(b)
+      waiting=b.query(grant).then(()=>({ok:true}),error=>({ok:false,error}))
+      await waitBlocked(b,a)
+      await a.query('commit')
+      const failed=await waiting
+      assert.equal(failed.ok,false)
+      assert.equal(failed.error.code,'23503')
+      await b.query('rollback')
+      assert.equal(grants(),0)
+      fixture.sql(create)
+      assert.equal(grants(),0)
+    } finally {
+      await a.query('rollback').catch(()=>{})
+      if (waiting) await waiting.catch(()=>{})
+      await b.query('rollback').catch(()=>{})
+      fixture.sql(`delete from public.roles where key='${key}'; delete from public.role_permissions where role='${key}'`)
+    }
   })
 
   it('due дедуплицирован, стабилен, только реальные действующие связи; ×3 только если все приостановлены',async () => {

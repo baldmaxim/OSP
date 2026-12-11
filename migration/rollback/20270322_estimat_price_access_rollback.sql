@@ -17,4 +17,6 @@ END
 $$;
 DROP FUNCTION IF EXISTS osp_private.estimat_price_view_allowed(uuid);
 ALTER TABLE public.role_permissions DROP CONSTRAINT IF EXISTS estimat_price_view_only;
+ALTER TABLE public.role_permissions DROP CONSTRAINT IF EXISTS estimat_price_role_fk;
+ALTER TABLE public.role_permissions DROP COLUMN IF EXISTS estimat_price_role;
 COMMIT;

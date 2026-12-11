@@ -78,3 +78,14 @@ export const RETIRED_SECTIONS = new Set(['dp_requests', 'dp_requests_create'])
 
 // Разделы, где право означает только просмотр, а не изменение данных.
 export const VIEW_ONLY_SECTIONS = new Set(['estimat_prices'])
+
+// Проверка для фактического контекста и контекста просмотра от имени роли.
+// В этом режиме сервер остаётся под реальным администратором: не показываем
+// сметные цены даже в предварительном просмотре роли с галочкой.
+export function hasSectionPermission({ role, permissions, isSuperAdmin, previewActive }, section, kind) {
+  if (VIEW_ONLY_SECTIONS.has(section)) {
+    if (kind === 'edit' || previewActive || !role || role === ROLES.CONTRACTOR) return false
+  }
+  if (role === ROLES.ADMIN || (section === 'admin' && isSuperAdmin)) return true
+  return permissions?.[section]?.[kind === 'edit' ? 'can_edit' : 'can_view'] ?? false
+}

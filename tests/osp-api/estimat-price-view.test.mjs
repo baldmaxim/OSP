@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { projectEstimatPriceView } from '../../server/osp-api/src/lib/estimatPriceView.js'
 import { validateVorContent } from '../../server/osp-api/src/lib/estimatVorContract.js'
-import { SECTIONS, VIEW_ONLY_SECTIONS } from '../../src/contexts/roleConstants.js'
+import { SECTIONS, VIEW_ONLY_SECTIONS, hasSectionPermission } from '../../src/contexts/roleConstants.js'
 
 const read = path => fs.readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
 const sample = name => validateVorContent(JSON.parse(read('integration/osp-tender/samples/content-200-' + name + '.json')).response.body)
@@ -60,6 +60,26 @@ describe('Э5d: сметные цены EstiMat', () => {
       assert.throws(() => projectEstimatPriceView(data), { message: 'Некорректные данные сметных цен EstiMat' })
     }
   })
+  it('фактический helper RoleContext: просмотр выдаётся явно, редактирования цены нет даже у администратора', () => {
+    const ctx = (role, over = {}) => ({ role, permissions: {}, isSuperAdmin: false, previewActive: false, ...over })
+    const grant = { estimat_prices: { can_view: true, can_edit: true } }
+    const price = (context, kind = 'view') => hasSectionPermission(context, 'estimat_prices', kind)
+    assert.equal(price(ctx('admin')), true)
+    assert.equal(price(ctx('admin'), 'edit'), false)
+    assert.equal(price(ctx('engineer')), false)
+    assert.equal(price(ctx('engineer', { permissions: { tenders: { can_view: true, can_edit: true } } })), false)
+    assert.equal(price(ctx('engineer', { permissions: grant })), true)
+    assert.equal(price(ctx('engineer', { permissions: grant }), 'edit'), false)
+    for (const role of ['contractor', null]) assert.equal(price(ctx(role, { permissions: grant })), false)
+    for (const role of ['admin', 'engineer', 'contractor']) {
+      assert.equal(price(ctx(role, { permissions: grant, previewActive: true })), false)
+      assert.equal(price(ctx(role, { permissions: grant, previewActive: true }), 'edit'), false)
+    }
+    // Не меняем обычные права, в том числе просмотр от имени роли.
+    assert.equal(hasSectionPermission(ctx('admin'), 'tenders', 'edit'), true)
+    assert.equal(hasSectionPermission(ctx('engineer', { previewActive: true, permissions: { tenders: { can_view: true, can_edit: false } } }), 'tenders', 'view'), true)
+    assert.equal(hasSectionPermission(ctx('engineer', { isSuperAdmin: true }), 'admin', 'edit'), true)
+  })
   it('право только просмотра, миграция без выдач и без расширения шлюза, откат сохраняет выдачи', () => {
     assert.equal(SECTIONS.estimat_prices, 'Сметные цены EstiMat')
     assert.ok(VIEW_ONLY_SECTIONS.has('estimat_prices'))
@@ -67,7 +87,8 @@ describe('Э5d: сметные цены EstiMat', () => {
     assert.equal(check, read('migration/backup/checks/' + name + '.sql'))
     assert.doesNotMatch(code(sql), /^\s*(begin|commit|rollback)\s*;|^\s*\\/im)
     assert.doesNotMatch(sql, /^--\s*osp:allow\b/m)
-    assert.doesNotMatch(code(sql), /\b(INSERT|UPDATE|DELETE|GRANT)\b/i)
+    assert.doesNotMatch(code(sql), /^\s*(INSERT INTO|UPDATE|DELETE FROM|GRANT)\b/im)
+    assert.match(sql, /REFERENCES public\.roles\(key\) ON UPDATE NO ACTION ON DELETE CASCADE/)
     assert.match(sql, /SECURITY DEFINER\s+SET search_path = pg_catalog, pg_temp/)
     assert.match(sql, /REVOKE ALL ON FUNCTION osp_private\.estimat_price_view_allowed\(uuid\) FROM PUBLIC/)
     assert.doesNotMatch(code(rollback), /\b(DELETE|UPDATE|TRUNCATE|CASCADE)\b/i)

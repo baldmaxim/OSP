@@ -4,6 +4,7 @@ import { db } from '../../api'
 import { useRole, SECTIONS } from '../../contexts/RoleContext'
 import { RETIRED_SECTIONS, VIEW_ONLY_SECTIONS } from '../../contexts/roleConstants'
 import FilterDropdown from '../FilterDropdown'
+import { fetchAllRows } from '../../utils/fetchAllRows'
 import { IconPencil, IconTrash } from '../icons/ActionIcons'
 import { IconObject, IconUser } from '../icons/ToolbarIcons'
 import { roleKeyFromLabel, sameRoleLabel } from '../../utils/roleKey'
@@ -20,6 +21,7 @@ const ADMIN = 'admin'
 const CONTRACTOR = 'contractor'
 // Без разделов, которых в интерфейсе нет (RETIRED_SECTIONS: их галочки ничего не открывают).
 const sectionKeys = Object.keys(SECTIONS).filter((s) => !RETIRED_SECTIONS.has(s))
+const permissionColumns = 'id, role, section, can_view, can_edit'
 
 export default function AccessRightsTab({ objects, counterparties, onNeedCounterparties }) {
   const navigate = useNavigate()
@@ -30,6 +32,9 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
 
   const [permissions, setPermissions] = useState([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
+  const [loadRevision, setLoadRevision] = useState(0)
+  const [roleDeleting, setRoleDeleting] = useState(false)
   const [selected, setSelected] = useState('engineer')
   const [feedback, setFeedback] = useState(null)
   // Открытая строка под выбором роли: добавление или переименование — { mode: 'add' | 'rename', value }.
@@ -53,18 +58,33 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
     let cancelled = false
     const load = async () => {
       try {
-        const { data, error } = await db.from('role_permissions').select('*').order('role')
-        if (error) throw error
-        if (!cancelled) setPermissions(data || [])
-      } catch (err) {
-        console.error('Ошибка загрузки прав:', err.message)
+        // Потолок шлюза/PostgREST — 1000. Не показываем частичный набор как
+        // отсутствие выдачи: иначе ранее выданное право нельзя отозвать.
+        const data = await fetchAllRows((from, to) => db.from('role_permissions')
+          .select(permissionColumns).order('id').range(from, to))
+        if (!cancelled) {
+          setPermissions(data)
+          setLoadError(false)
+        }
+      } catch {
+        if (!cancelled) {
+          setPermissions([])
+          setLoadError(true)
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
     }
     load()
     return () => { cancelled = true }
-  }, [])
+  }, [loadRevision])
+
+  const reloadPermissions = () => {
+    setLoading(true)
+    setLoadError(false)
+    setPermissions([])
+    setLoadRevision(n => n + 1)
+  }
 
   // Контрагентов — тысячи: только когда выбрали подрядчика.
   useEffect(() => { if (isContractor) onNeedCounterparties() }, [isContractor, onNeedCounterparties])
@@ -111,10 +131,14 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
   }
 
   const deleteRole = async () => {
+    if (loading || loadError || roleDeleting) return
     if (!window.confirm(`Удалить роль «${label}»? Её права удалятся, пользователи с этой ролью станут «Инженером ОСП».`)) return
+    setRoleDeleting(true)
     try {
-      await db.from('role_permissions').delete().eq('role', selected)
-      await db.from('user_roles').update({ role: 'engineer' }).eq('role', selected)
+      const permissionsResult = await db.from('role_permissions').delete().eq('role', selected)
+      if (permissionsResult.error) throw permissionsResult.error
+      const usersResult = await db.from('user_roles').update({ role: 'engineer' }).eq('role', selected)
+      if (usersResult.error) throw usersResult.error
       const { error } = await db.from('roles').delete().eq('key', selected).eq('is_system', false)
       if (error) throw error
       await refreshAvailableRoles()
@@ -122,13 +146,19 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
       selectRole('engineer')
       show('ok', 'Роль удалена')
     } catch (err) {
-      show('err', 'Ошибка: ' + err.message)
+      // Операции могли завершиться частично. Останавливаемся на первой
+      // ошибке и перечитываем сервер, не изображая прежний набор прав.
+      reloadPermissions()
+      try { await refreshAvailableRoles() } catch { /* остаётся ошибка операции */ }
+      show('err', 'Не удалось удалить роль: ' + err.message)
+    } finally {
+      setRoleDeleting(false)
     }
   }
 
   // ── Права ───────────────────────────────────────────────────────────────
   const togglePermission = async (section, field) => {
-    if (selected === ADMIN || isContractor) return
+    if (selected === ADMIN || isContractor || loading || loadError || roleDeleting) return
     const viewOnly = VIEW_ONLY_SECTIONS.has(section)
     if (viewOnly && field !== 'can_view') return
     const existing = permissions.find(p => p.role === selected && p.section === section)
@@ -143,7 +173,7 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
         if (error) throw error
         setPermissions(prev => prev.map(p => (p.id === existing.id ? { ...p, ...next } : p)))
       } else {
-        const { data, error } = await db.from('role_permissions').insert([{ role: selected, section, ...next }]).select().single()
+        const { data, error } = await db.from('role_permissions').insert([{ role: selected, section, ...next }]).select(permissionColumns).single()
         if (error) throw error
         if (data) setPermissions(prev => [...prev, data])
       }
@@ -181,7 +211,7 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
     <div className="permissions-pane">
       <div className="perm-bar">
         <label htmlFor="perm-role-select">Роль</label>
-        <select id="perm-role-select" value={selected} onChange={(e) => selectRole(e.target.value)}>
+        <select id="perm-role-select" value={selected} disabled={roleDeleting} onChange={(e) => selectRole(e.target.value)}>
           <optgroup label="Сотрудники">
             {employeeRoles.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}
           </optgroup>
@@ -196,18 +226,18 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
               className="adm-iconbtn"
               title="Переименовать роль"
               aria-label={`Переименовать роль «${label}»`}
-              onClick={() => setEditor({ mode: 'rename', value: role.label })}
+              disabled={roleDeleting} onClick={() => setEditor({ mode: 'rename', value: role.label })}
             ><IconPencil size={15} /></button>
             <button
               type="button"
               className="adm-iconbtn adm-iconbtn-danger"
               title="Удалить роль"
               aria-label={`Удалить роль «${label}»`}
-              onClick={deleteRole}
+              onClick={deleteRole} disabled={loading || loadError || roleDeleting}
             ><IconTrash size={15} /></button>
           </>
         )}
-        <button type="button" className="btn-soft" onClick={() => setEditor({ mode: 'add', value: '' })}>+ Добавить роль</button>
+        <button type="button" className="btn-soft" disabled={roleDeleting} onClick={() => setEditor({ mode: 'add', value: '' })}>+ Добавить роль</button>
         {feedback && <span className={`perm-feedback ${feedback.kind}`} role="status">{feedback.text}</span>}
         {canPreviewRoles && !isContractor && !previewActive && (
           <button
@@ -302,7 +332,12 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
       {selected === ADMIN ? (
         <div className="perm-admin-notice">Права администратора изменять нельзя — у роли «Администратор» полный доступ ко всем разделам.</div>
       ) : !isContractor && (
-        loading ? <div className="admin-loading">Загрузка...</div> : (
+        loading ? <div className="admin-loading">Загрузка...</div> : loadError ? (
+          <div className="perm-admin-notice" role="alert">
+            Не удалось загрузить все права доступа. Изменение прав недоступно.
+            {' '}<button className="btn-soft" type="button" onClick={reloadPermissions}>Повторить</button>
+          </div>
+        ) : (
           <>
             <table className="admin-table permissions-list-table">
               <thead><tr><th className="section-header">Раздел</th><th className="perm-col">Просмотр</th><th className="perm-col">Редактирование</th></tr></thead>
@@ -313,8 +348,8 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
                   return (
                     <tr key={section}>
                       <td className="section-name">{SECTIONS[section]}</td>
-                      <td className="perm-cell"><input type="checkbox" aria-label={`${SECTIONS[section]}: просмотр`} checked={perm?.can_view ?? false} onChange={() => togglePermission(section, 'can_view')} /></td>
-                      <td className="perm-cell"><input type="checkbox" aria-label={`${SECTIONS[section]}: редактирование`} checked={!viewOnly && (perm?.can_edit ?? false)} disabled={viewOnly} title={viewOnly ? 'Только просмотр, изменение цен недоступно' : undefined} onChange={() => togglePermission(section, 'can_edit')} /></td>
+                      <td className="perm-cell"><input type="checkbox" aria-label={`${SECTIONS[section]}: просмотр`} checked={perm?.can_view ?? false} disabled={roleDeleting} onChange={() => togglePermission(section, 'can_view')} /></td>
+                      <td className="perm-cell"><input type="checkbox" aria-label={`${SECTIONS[section]}: редактирование`} checked={!viewOnly && (perm?.can_edit ?? false)} disabled={viewOnly || roleDeleting} title={viewOnly ? 'Только просмотр, изменение цен недоступно' : undefined} onChange={() => togglePermission(section, 'can_edit')} /></td>
                     </tr>
                   )
                 })}

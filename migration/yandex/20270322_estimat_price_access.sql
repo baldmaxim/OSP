@@ -16,6 +16,19 @@ ALTER TABLE public.role_permissions ADD CONSTRAINT estimat_price_view_only CHECK
   section <> 'estimat_prices' OR (NOT can_edit AND (role <> 'contractor' OR NOT can_view))
 );
 
+-- Только выдача цен привязана к существующей роли. У остальных разделов
+-- вычисляемое поле NULL, прежние данные и правила сохраняются. При удалении
+-- роли RI-триггер удаляет строку права в той же транзакции; повторное создание
+-- того же ключа не наследует выдачу. FK также упорядочивает конкурентные выдачу
+-- и удаление, переименование ключа при существующем праве запрещено.
+ALTER TABLE public.role_permissions ADD COLUMN IF NOT EXISTS estimat_price_role text
+  GENERATED ALWAYS AS (CASE WHEN section = 'estimat_prices' THEN role ELSE NULL END) STORED;
+ALTER TABLE public.role_permissions DROP CONSTRAINT IF EXISTS estimat_price_role_fk;
+ALTER TABLE public.role_permissions ADD CONSTRAINT estimat_price_role_fk FOREIGN KEY (estimat_price_role)
+  REFERENCES public.roles(key) ON UPDATE NO ACTION ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS estimat_price_role_idx ON public.role_permissions(estimat_price_role)
+  WHERE estimat_price_role IS NOT NULL;
+
 -- Служебная проверка для SELECT вместе с read_link: общий снимок прав, связи и текущего payload.
 -- Не читает содержимое gzip. estimat_object_ok проверяет реального auth.uid, активного сотрудника
 -- (включая администратора), общее право ВОР/тендеров и охват объекта. Связи из истории не проходят.
