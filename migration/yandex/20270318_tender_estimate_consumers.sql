@@ -12,6 +12,7 @@ DO $$
 BEGIN
   IF to_regclass('public.tender_estimate_versions') IS NULL
      OR to_regprocedure('public.tender_estimate_replace(uuid,text,jsonb,uuid,text,uuid,uuid)') IS NULL
+     OR to_regprocedure('public.osp_object_scope()') IS NULL
      OR to_regclass('osp_private.kp_rates_registry_mv') IS NULL
      OR to_regprocedure('public.contractor_kp_item_open(uuid,uuid)') IS NULL
      OR to_regprocedure('public.kp_rates_lookup(text[],text)') IS NULL THEN
@@ -124,6 +125,8 @@ CREATE OR REPLACE FUNCTION public.tender_estimate_replace(p_tender uuid, p_estim
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
+  v_object uuid;
+  v_scope uuid[];
   v_cur public.tender_estimate_versions%ROWTYPE;
   v_kept boolean := false;
   v_kp integer := 0;
@@ -138,7 +141,7 @@ BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'Нужен вход' USING ERRCODE = '42501';
   END IF;
-  IF NOT public.osp_can('tenders', 'edit') THEN
+  IF NOT coalesce(public.osp_can('tenders', 'edit'), false) THEN
     RAISE EXCEPTION 'tender_estimate_forbidden: менять ВОР может только сотрудник с правкой раздела «Тендеры»' USING ERRCODE = '42501';
   END IF;
   IF p_estimate_name IS NULL OR btrim(p_estimate_name) = '' OR length(p_estimate_name) > 500 THEN
@@ -159,8 +162,16 @@ BEGIN
   IF (SELECT count(DISTINCT r.row_number) <> count(*) FROM jsonb_to_recordset(p_rows) AS r(row_number integer)) THEN
     RAISE EXCEPTION 'tender_estimate_rows: номера строк ВОР повторяются' USING ERRCODE = '22023';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.tenders t WHERE t.id = p_tender) THEN
+  -- Одна очередь с записью КП: фактический объект проверяем под
+  -- блокировкой тендера и строки, до чтения версий/состава и файла.
+  PERFORM pg_advisory_xact_lock(hashtextextended('tender_estimate_scope:' || p_tender::text, 0));
+  SELECT t.object_id INTO v_object FROM public.tenders t WHERE t.id = p_tender FOR SHARE;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'Тендер не найден' USING ERRCODE = 'P0002';
+  END IF;
+  v_scope := public.osp_object_scope();
+  IF v_scope IS NOT NULL AND NOT coalesce(v_object = ANY(v_scope), false) THEN
+    RAISE EXCEPTION 'tender_estimate_forbidden: нет доступа к объекту тендера' USING ERRCODE = '42501';
   END IF;
   IF p_document IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.s3_documents d
                                              WHERE d.id = p_document AND d.owner_type = 'tender' AND d.owner_id = p_tender) THEN
@@ -169,7 +180,6 @@ BEGIN
 
   -- Две замены одного ВОР — по очереди: вторая увидит версию первой и получит отказ.
   -- Сначала общий замок (тот же, что у tender_proposal_replace), затем замок имени.
-  PERFORM pg_advisory_xact_lock(hashtextextended('tender_estimate_scope:' || p_tender::text, 0));
   PERFORM pg_advisory_xact_lock(hashtextextended('tender_estimate:' || p_tender::text || ':' || p_estimate_name, 0));
   SELECT * INTO v_cur FROM public.tender_estimate_versions v
    WHERE v.tender_id = p_tender AND v.estimate_name = p_estimate_name AND v.superseded_at IS NULL
@@ -278,6 +288,8 @@ CREATE OR REPLACE FUNCTION public.tender_proposal_replace(p_tender uuid, p_count
 AS $$
 DECLARE
   v_staff boolean := coalesce(public.osp_can('tenders', 'edit'), false);
+  v_object uuid;
+  v_scope uuid[];
   v_versions uuid[];
   v_expected uuid[];
   v_group uuid := gen_random_uuid();
@@ -311,8 +323,16 @@ BEGIN
 
   PERFORM pg_advisory_xact_lock(hashtextextended('tender_estimate_scope:' || p_tender::text, 0));
   -- Под тем же замком проверяем тендер/участника и блокируем изменение их статуса.
-  PERFORM 1 FROM public.tenders t WHERE t.id = p_tender AND t.deleted_at IS NULL FOR SHARE;
+  SELECT t.object_id INTO v_object FROM public.tenders t WHERE t.id = p_tender AND t.deleted_at IS NULL FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Нет права загрузки КП' USING ERRCODE = '42501'; END IF;
+  -- Старое право собственного КП подрядчика не связано с охватом
+  -- сотрудника. Сотрудник проверяется по фактическому объекту тендера.
+  IF v_staff THEN
+    v_scope := public.osp_object_scope();
+    IF v_scope IS NOT NULL AND NOT coalesce(v_object = ANY(v_scope), false) THEN
+      RAISE EXCEPTION 'Нет права загрузки КП на объект тендера' USING ERRCODE = '42501';
+    END IF;
+  END IF;
   SELECT tc.status::text INTO v_participant_status FROM public.tender_counterparties tc
     WHERE tc.tender_id = p_tender AND tc.counterparty_id = p_counterparty FOR UPDATE;
   IF NOT p_clear AND (v_participant_status IS NULL OR v_participant_status = 'declined') THEN

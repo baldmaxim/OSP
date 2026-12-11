@@ -22,8 +22,8 @@ END
 $rollback$;
 
 -- Аддитивные proposal_group_id/import_source не стираем (это связь уже загруженных КП).
--- Общий замок функции Э1 безобиден: усиливает сериализацию до штатного
--- отката Э1, который удалит функцию полностью.
+-- Общий замок и проверка фактического объекта функции Э1 остаются
+-- до штатного отката Э1, который удалит функцию полностью.
 DROP FUNCTION IF EXISTS public.tender_proposal_replace(uuid,uuid,text,uuid[],jsonb,date,boolean);
 
 DROP TRIGGER IF EXISTS tender_estimate_archive_guard ON public.tender_estimate_items;

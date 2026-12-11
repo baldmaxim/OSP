@@ -13,7 +13,7 @@ pol as (
   where schemaname = 'public' and tablename = 'tender_estimate_versions'
 ),
 fn as (
-  select p.proname, p.prosecdef, coalesce(p.proconfig::text, '') ~ 'application_name=osp:internal' as marked
+  select p.proname, p.prosecdef, p.prosrc as body, coalesce(p.proconfig::text, '') ~ 'application_name=osp:internal' as marked
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   where n.nspname = 'public' and p.proname in ('tender_estimate_items_guard', 'tender_estimate_replace')
 ),
@@ -50,7 +50,11 @@ checks(n, ok, what) as (
                and policy_name = 'estimate_versions_read' and roles = array['authenticated']) = 1,
          'запись о ролях политики чтения'
   union all
-  select 4, (select count(*) from fn) = 2 and coalesce((select bool_and(prosecdef and marked) from fn), false),
+  select 4, (select count(*) from fn) = 2 and coalesce((select bool_and(prosecdef and marked) from fn), false)
+            and (exists (select 1 from fn where proname = 'tender_estimate_replace' and body like '%osp_object_scope()%' and body like '%tender_estimate_scope:%' and body like '%FOR SHARE%')
+              or (exists (select 1 from fn where proname = 'tender_estimate_replace' and body like '%osp_private.tender_estimate_replace_impl%')
+                and exists (select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+                  where n.nspname='osp_private' and p.proname='tender_estimate_replace_impl' and p.prosrc like '%osp_object_scope()%'))),
          'сторож строк ВОР и функция замены — служебные (SECURITY DEFINER) с отметкой osp:internal'
   union all
   -- tgtype: 1 — на строку, 2 — BEFORE, 4 — INSERT, 8 — DELETE, 16 — UPDATE.

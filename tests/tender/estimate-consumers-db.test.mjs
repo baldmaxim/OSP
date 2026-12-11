@@ -126,6 +126,9 @@ for (const y of [false, true]) describe(`Э2: ${y ? 'Яндекс, загото�
         create role e2_probe nologin in role authenticated;
         grant usage on schema public, auth, osp_private to e2_probe;
       `)
+      const scopeSql=fs.readFileSync(ya('20270120_object_scope_files'),'utf8')
+      const scopeStart=scopeSql.indexOf('CREATE OR REPLACE FUNCTION public.osp_object_scope()')
+      sql("ALTER TABLE public.roles ADD COLUMN IF NOT EXISTS object_scoped boolean NOT NULL DEFAULT false; "+scopeSql.slice(scopeStart,scopeSql.indexOf('$$;',scopeStart)+3))
       const manual = fs.readFileSync(ya('20261122_kp_registry_manual_sources'), 'utf8')
       const a = manual.indexOf('CREATE OR REPLACE FUNCTION osp_private.view_kp_manual_rates()')
       sql(manual.slice(a, manual.indexOf('$$;', a) + 3))
@@ -166,6 +169,45 @@ for (const y of [false, true]) describe(`Э2: ${y ? 'Яндекс, загото�
     assert.equal(count('tender_counterparty_proposals'), n)
     apply()
     assert.doesNotMatch(check(), /^FAIL /m)
+  })
+
+  it('Э2: scoped редактор меняет только свой ВОР и КП, чужой состав и КП не затрагиваются',()=>{
+    const scoped=id('ab04'),unbound=id('ab05'),objectB=id('ad02'),a=id('ae04'),b=id('ae05'),role='e2_staff_scope'
+    sql(`insert into public.roles(key,label,is_system) values ('${role}','Проверка охвата',false);
+      insert into public.role_permissions(role,section,can_view,can_edit) values ('${role}','tenders',true,true);
+      insert into public.user_roles(user_id,role,is_approved,is_blocked,full_name,object_ids) values
+        ('${scoped}','${role}',true,false,'Редактор A',array['${OBJ}']::uuid[]),
+        ('${unbound}','${role}',true,false,'Без привязки','{}'::uuid[]);
+      update public.user_roles set object_ids=array['${OBJ}']::uuid[] where user_id='${STAFF}';
+      insert into public.objects(id,name,address,status) values ('${objectB}','Объект B','Москва','main_construction');
+      insert into public.tenders(id,work_description,object_id,status) values
+        ('${a}','A','${OBJ}','Идет тендерная процедура'),('${b}','B','${objectB}','Идет тендерная процедура');
+      insert into public.tender_counterparties(tender_id,counterparty_id,status) values
+        ('${a}','${CP}','request_sent'),('${b}','${CP}','request_sent')`)
+    const w=(uid,t,name,expected=null)=>JSON.parse(as(uid,`select public.tender_estimate_replace('${t}','${name}','${values}'::jsonb,${expected?"'"+expected+"'":'null'})`)).version_id
+    const items=version=>JSON.parse(sql(`select json_agg(id order by row_number) from public.tender_estimate_items where version_id='${version}'`))
+    const kp=(uid,t,version,list,clear=false)=>as(uid,`select public.tender_proposal_replace('${t}','${CP}','ВОР',array['${version}']::uuid[],'${JSON.stringify(list)}'::jsonb,${clear?'null':"'2026-12-11'"},${clear})`)
+    const proposals=t=>sql(`select json_agg(p order by id) from public.tender_counterparty_proposals p where tender_id='${t}'`)
+    try{
+      const av=w(scoped,a,'ВОР'),bv=w(STAFF,b,'ВОР')
+      const list=v=>items(v).map(i=>({i,m:3,w:4}))
+      kp(scoped,a,av,list(av));kp(STAFF,b,bv,list(bv))
+      const before=proposals(b),bItems=items(bv)
+      assert.throws(()=>w(scoped,b,'ВОР',bv),/нет доступа к объекту тендера/)
+      assert.throws(()=>w(scoped,b,'Новая ВОР'),/нет доступа к объекту тендера/)
+      assert.throws(()=>kp(scoped,b,bv,list(bv)),/Нет права загрузки КП на объект тендера/)
+      assert.throws(()=>kp(scoped,b,bv,[],true),/Нет права загрузки КП на объект тендера/)
+      assert.equal(proposals(b),before);assert.deepEqual(items(bv),bItems)
+      assert.equal(count('tender_estimate_versions',`tender_id='${b}'`),'1')
+      assert.ok(w(unbound,b,'Без привязки'))
+      assert.match(kp(unbound,b,bv,list(bv)),/^[0-9a-f-]{36}$/)
+      assert.match(kp(STAFF,b,bv,list(bv)),/^[0-9a-f-]{36}$/,'admin с назначением A может менять B')
+    }finally{
+      sql(`update public.user_roles set object_ids='{}'::uuid[] where user_id='${STAFF}';
+        delete from public.tenders where id in ('${a}','${b}');delete from public.objects where id='${objectB}';
+        delete from public.user_roles where user_id in ('${scoped}','${unbound}');
+        delete from public.role_permissions where role='${role}';delete from public.roles where key='${role}'`)
+    }
   })
 
   it('замена сохраняет прежнее КП, новое на текущих строках; клиенты не складывают объёмы', () => {

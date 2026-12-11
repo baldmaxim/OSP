@@ -178,12 +178,19 @@ describe('Версии ВОР: файлы миграции, проверок, о
     assert.deepEqual(Object.keys(b).sort(), FUNCTIONS)
     for (const f of FUNCTIONS) {
       assert.equal(b[f].args, a[f].args, f)
-      assert.equal(b[f].body, a[f].body, `тело ${f}`)
+      assert.equal(b[f].body.replace(/public\.osp_object_scope/g,'public.doc_check_scope'), a[f].body, `тело ${f}`)
       assert.doesNotMatch(a[f].header, /application_name/, `в Supabase без отметки: ${f}`)
     }
-    // Всё до раздела прав совпадает дословно (кроме транзакции и отметки служебных функций).
+    // Отличаются только транзакция, служебная отметка и штатный helper охвата каждой базы.
+    assert.match(a.tender_estimate_replace.body,/public\.doc_check_scope\(\)/)
+    assert.match(b.tender_estimate_replace.body,/public\.osp_object_scope\(\)/)
+    for(const body of [a.tender_estimate_replace.body,b.tender_estimate_replace.body]){
+      assert.ok(body.indexOf('tender_estimate_scope:')<body.indexOf('FOR SHARE'))
+      assert.ok(body.indexOf('FOR SHARE')<body.indexOf('v_scope := public.'))
+      assert.ok(body.indexOf('v_scope := public.')<body.indexOf("hashtextextended('tender_estimate:'"))
+    }
     const upToRights = (sql) => plain(sql.slice(0, sql.indexOf('-- ── 6. Права')))
-      .replace(/BEGIN; SET LOCAL lock_timeout = '10s'; /, '').replace(/ SET application_name = 'osp:internal'/g, '')
+      .replace(/BEGIN; SET LOCAL lock_timeout = '10s'; /, '').replace(/ SET application_name = 'osp:internal'/g, '').replace(/public\.osp_object_scope/g,'public.doc_check_scope')
     assert.equal(upToRights(read(YANDEX)), upToRights(read(MIGRATION)))
     const supa = read(MIGRATION)
     assert.match(supa, /^BEGIN;/m)
@@ -475,6 +482,34 @@ function scenarios(ctx, state) {
       assert.equal(current(T3, 'Админ').id, cur.id, 'отказы ничего не изменили')
     })
 
+    it('редактор объекта A не заменяет имеющуюся или новую ВОР объекта B; прежнее КП и версия неизменны',()=>{
+      const objectB='00000000-0000-4000-8000-00000000b709',a='00000000-0000-4000-8000-00000000c709',b='00000000-0000-4000-8000-00000000c710'
+      ctx().internal(`insert into public.objects(id,name,address) values ('${objectB}','Объект B','Москва');
+        insert into public.tenders(id,work_description,object_id,status) values
+          ('${a}','A','${OBJ}','Идет тендерная процедура'),('${b}','B','${objectB}','Идет тендерная процедура');
+        update public.user_roles set object_ids=array['${OBJ}']::uuid[] where user_id in ('${U.tender}','${U.admin}')`)
+      try{
+        const initial=call(U.admin,b,'B',rows(['Старый состав B']),null)
+        ctx().internal(`insert into public.tender_counterparty_proposals(tender_id,counterparty_id,estimate_item_id,unit_price_works,total_works)
+          select '${b}','${CP1}',id,7,70 from public.tender_estimate_items where version_id='${initial.version_id}'`)
+        const old=kpOn(b),v=current(b,'B')
+        assert.equal(old.length,1)
+        assert.equal(call(U.tender,a,'A',rows(['Своя ВОР']),null).rows,1)
+        for(const [name,expected] of [['B',v.id],['Новая B',null]]){
+          const denied=attempt(U.tender,b,name,rows(['Чужая ВОР']),expected)
+          assert.deepEqual([denied.ok,denied.code],[false,'42501'])
+          assert.match(denied.message,/нет доступа к объекту тендера/)
+        }
+        assert.deepEqual(current(b,'B'),v);assert.deepEqual(kpOn(b),old);assert.equal(current(b,'Новая B'),null)
+        assert.equal(call(U.admin,b,'Админ B',rows(['Администратор']),null).rows,1,'администратор не ограничен привязкой')
+        ctx().internal(`update public.user_roles set object_ids='{}'::uuid[] where user_id='${U.tender}'`)
+        assert.equal(call(U.tender,b,'Без привязки B',rows(['Без привязки']),null).rows,1)
+      }finally{
+        ctx().internal(`update public.user_roles set object_ids='{}'::uuid[] where user_id in ('${U.tender}','${U.admin}');
+          delete from public.tenders where id in ('${a}','${b}');delete from public.objects where id='${objectB}'`)
+      }
+    })
+
     it('таблицу версий читают просмотр «Тендеров» и «Тендеров на материалы»; без разделов, подрядчик, заблокированный, чужая учётка — ничего; записи нет ни у кого', () => {
       const all = count('tender_estimate_versions')
       for (const uid of [U.tender, U.view, U.materials, U.admin]) assert.equal(ctx().as(uid, 'select count(*) from public.tender_estimate_versions'), all, uid)
@@ -698,6 +733,9 @@ describe('Версии ВОР: база Яндекса (одна учётка, �
         AS $$ SELECT coalesce(pg_catalog.current_setting('application_name', true), '') = 'osp:internal' OR coalesce(auth.role(), '') = 'service_role' $$;
       CREATE OR REPLACE FUNCTION osp_private.role_in(VARIADIC p_roles text[]) RETURNS boolean LANGUAGE sql STABLE
         AS $$ SELECT coalesce(nullif(auth.role(), ''), 'anon') = ANY (p_roles) $$;`)
+    const scopeSql=read(file('migration','yandex','20270120_object_scope_files.sql'))
+    const scopeStart=scopeSql.indexOf('CREATE OR REPLACE FUNCTION public.osp_object_scope()')
+    sql("ALTER TABLE public.roles ADD COLUMN IF NOT EXISTS object_scoped boolean NOT NULL DEFAULT false; "+scopeSql.slice(scopeStart,scopeSql.indexOf('$$;',scopeStart)+3))
     sql(SEED)
     state.itemsBefore = sql(ITEMS_DIGEST)
     checkBefore = psqlAt(db.port, null, { file: YANDEX_CHECK })

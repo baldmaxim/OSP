@@ -11,7 +11,7 @@ pol as (
   where schemaname = 'public' and tablename = 'tender_estimate_versions'
 ),
 fn as (
-  select p.oid, p.proname, p.prosecdef from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  select p.oid, p.proname, p.prosecdef, p.prosrc as body from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   where n.nspname = 'public' and p.proname in ('tender_estimate_items_guard', 'tender_estimate_replace')
 ),
 trg as (
@@ -49,7 +49,9 @@ checks(n, ok, what) as (
   union all
   select 4, (select count(*) from fn) = 2 and coalesce((select bool_and(prosecdef) from fn), false)
             and coalesce((select has_function_privilege('authenticated', oid, 'execute') and not has_function_privilege('anon', oid, 'execute')
-                            from fn where proname = 'tender_estimate_replace'), false),
+                            from fn where proname = 'tender_estimate_replace'), false)
+            and exists (select 1 from fn where proname = 'tender_estimate_replace' and body like '%doc_check_scope()%'
+              and body like '%tender_estimate_scope:%' and body like '%FOR SHARE%'),
          'сторож строк ВОР и функция замены — SECURITY DEFINER; замену вызывает вошедший, гость — нет'
   union all
   -- tgtype: 1 — на строку, 2 — BEFORE, 4 — INSERT, 8 — DELETE, 16 — UPDATE.

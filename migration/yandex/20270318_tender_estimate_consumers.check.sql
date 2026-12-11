@@ -43,9 +43,10 @@ with fn as (
   union all
   select 9, exists (select 1 from fn where proname = 'tender_proposal_replace' and prosecdef
                        and body like '%tender_estimate_scope:%' and body like '%p_expected_versions%'
+                       and body like '%osp_object_scope()%' and body like '%FOR SHARE%'
                        and body like '%IF p_clear THEN%' and body like '%request_sent%')
       and exists (select 1 from fn where proname = 'tender_estimate_replace' and prosecdef
-                       and body like '%tender_estimate_scope:%')
+                       and body like '%tender_estimate_scope:%' and body like '%osp_object_scope()%' and body like '%FOR SHARE%')
       and exists (select 1 from pg_attribute where attrelid = to_regclass('public.tender_counterparty_proposals')
                     and attname = 'proposal_group_id' and not attisdropped)
       and exists (select 1 from pg_attribute where attrelid = to_regclass('public.tender_proposal_files')

@@ -1,11 +1,11 @@
 -- Версии вкладки «ВОР» тендера (tender_estimate_items): повторная загрузка ВОР больше не удаляет КП. Тело
 -- supabase/migrations/20270317_tender_estimate_versions.sql: те же таблица, столбцы, бэкфилл, триггер и функции (тексты совпадают —
--- сторожит tests/tender/estimate-versions-db.test.mjs), иначе — только права под одну учётку:
+-- сторожит tests/tender/estimate-versions-db.test.mjs), кроме штатной функции охвата объекта и прав под одну учётку:
 --  • у таблицы версий правила по строкам включены и действуют на владельца, служебные операции — пропуском (osp_internal);
 --    читает просмотр «Тендеров» или «Тендеров на материалы», пишет только функция замены; подрядчику — ничего;
 --  • служебные функции (SECURITY DEFINER: сторож строк ВОР и замена состава) — с отметкой osp:internal;
 --  • шлюз (строки osp:allow внизу, решение владельца 2026-12-10, В-доп. 6): таблица версий — только чтение, функция замены —
---    вошедшему (право правки «Тендеров» проверяет она сама), строки ВОР — только чтение: прямую вставку и удаление
+--    вошедшему (право правки «Тендеров» и охват объекта проверяет она сама), строки ВОР — только чтение: прямую вставку и удаление
 --    закрывает и база (сторож), и шлюз.
 -- Что меняется и почему — шапка Supabase-варианта и план .local/estimat-live-vor-plan-2026-12-10.md, §7.5. Потребители строк ВОР
 -- переводятся на текущую версию на этапе Э2 — выкладывать вместе с ним.
@@ -18,13 +18,14 @@
 DO $$
 BEGIN
   IF to_regprocedure('public.osp_can(text, text)') IS NULL
+     OR to_regprocedure('public.osp_object_scope()') IS NULL
      OR to_regclass('public.tender_counterparty_proposals') IS NULL
      OR to_regclass('public.tender_audit_log') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.tender_estimate_items')
                       AND attname = 'outline_level' AND NOT attisdropped)
      OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.tender_estimate_items')
                       AND attname = 'original_row_number' AND atttypid = 'text'::regtype AND NOT attisdropped) THEN
-    RAISE EXCEPTION 'Версии ВОР требуют osp_can (20261010), КП, истории тендера и столбцов outline_level / original_row_number text у строк ВОР — чего-то нет, миграция не применяется'
+    RAISE EXCEPTION 'Версии ВОР требуют osp_can (20261010), штатный охват объектов, КП, истории тендера и столбцов outline_level / original_row_number text у строк ВОР — чего-то нет, миграция не применяется'
       USING ERRCODE = '42883';
   END IF;
 END
@@ -178,6 +179,8 @@ CREATE OR REPLACE FUNCTION public.tender_estimate_replace(p_tender uuid, p_estim
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
+  v_object uuid;
+  v_scope uuid[];
   v_cur public.tender_estimate_versions%ROWTYPE;
   v_kept boolean := false;
   v_kp integer := 0;
@@ -192,7 +195,7 @@ BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'Нужен вход' USING ERRCODE = '42501';
   END IF;
-  IF NOT public.osp_can('tenders', 'edit') THEN
+  IF NOT coalesce(public.osp_can('tenders', 'edit'), false) THEN
     RAISE EXCEPTION 'tender_estimate_forbidden: менять ВОР может только сотрудник с правкой раздела «Тендеры»' USING ERRCODE = '42501';
   END IF;
   IF p_estimate_name IS NULL OR btrim(p_estimate_name) = '' OR length(p_estimate_name) > 500 THEN
@@ -213,8 +216,16 @@ BEGIN
   IF (SELECT count(DISTINCT r.row_number) <> count(*) FROM jsonb_to_recordset(p_rows) AS r(row_number integer)) THEN
     RAISE EXCEPTION 'tender_estimate_rows: номера строк ВОР повторяются' USING ERRCODE = '22023';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.tenders t WHERE t.id = p_tender) THEN
+  -- Одна очередь с записью КП: фактический объект проверяем под
+  -- блокировкой тендера и строки, до чтения версий/состава и файла.
+  PERFORM pg_advisory_xact_lock(hashtextextended('tender_estimate_scope:' || p_tender::text, 0));
+  SELECT t.object_id INTO v_object FROM public.tenders t WHERE t.id = p_tender FOR SHARE;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'Тендер не найден' USING ERRCODE = 'P0002';
+  END IF;
+  v_scope := public.osp_object_scope();
+  IF v_scope IS NOT NULL AND NOT coalesce(v_object = ANY(v_scope), false) THEN
+    RAISE EXCEPTION 'tender_estimate_forbidden: нет доступа к объекту тендера' USING ERRCODE = '42501';
   END IF;
   IF p_document IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.s3_documents d
                                              WHERE d.id = p_document AND d.owner_type = 'tender' AND d.owner_id = p_tender) THEN
