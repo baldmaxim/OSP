@@ -1,0 +1,500 @@
+// Э8а: временная PostgreSQL, настоящий общий генератор, обычные
+// версии документов/КП и поддельное закрытое хранилище. Никаких сетевых ключей.
+import { describe,it,before,after } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createHash } from 'node:crypto'
+import { setTimeout as pause } from 'node:timers/promises'
+import { ROOT,signalDbSkip,startSignalDb,uuid } from './lib/signal-db.mjs'
+import { createEstimatPublicationStore,createEstimatPublicationStorage } from '../../server/osp-api/src/lib/estimatPublicationStore.js'
+import { createEstimatLiveStore } from '../../server/osp-api/src/lib/estimatLiveStore.js'
+import { buildEstimatBasis } from '../../server/osp-api/src/shared/estimatLiveDiff.js'
+import * as book from '../../server/osp-api/src/shared/estimatVorBook.js'
+import { vorFilesForImport,planFileImports } from '../../server/osp-api/src/shared/supplyAutoImport.js'
+import { parseInChild } from '../../server/osp-api/src/lib/supplyImport.js'
+
+const MIG='20270325_estimat_publications'
+const ya=n=>path.join(ROOT,'migration','yandex',n+'.sql')
+const read=f=>fs.readFileSync(f,'utf8')
+const check=ya(MIG+'.check'),rollback=path.join(ROOT,'migration','rollback',MIG+'_rollback.sql')
+const dto=JSON.parse(read(path.join(ROOT,'integration','osp-tender','samples','content-200-regular.json'))).response.body.data
+const id=n=>uuid('e8',n),q=v=>v==null?'null':"'"+String(v).replaceAll("'","''")+"'"
+const who=userId=>({userId,email:''})
+const TOKEN=c=>'sha256:'+c.repeat(64)
+const O={a:id(1),b:id(2)},U={admin:id(3),edit:id(4),view:id(5),foreign:id(6),contractor:id(7),vors:id(8)}
+const CP=id(9),P={a:dto.projectId,b:id(10)}
+const ETAG='"fixture"',DAY=86400000
+const sha=v=>createHash('sha256').update(v).digest('hex')
+const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve}}
+const skip=process.env.ESTIMAT_PUBLICATION_STATIC_ONLY==='1'?'только быстрые проверки':signalDbSkip
+function fnText(file,name) {
+  const text=read(file),start=text.indexOf('CREATE OR REPLACE FUNCTION '+name+'('),end=text.indexOf('\n$$;',start)
+  assert.ok(start>=0&&end>start,name)
+  return text.slice(start,end+4)
+}
+
+describe('Э8а: закрытая схема и S3 адаптер',()=>{
+  it('CopyObject с If-Match и COPY метаданными; удалить можно только зарезервированный обычный ключ',async()=>{
+    const src='estimat-releases/'+id(20)+'/'+id(21)+'/'+id(22)+'.xlsx'
+    const dst='tenders/'+id(20)+'/'+id(23)+'-VOR.xlsx',calls=[]
+    const hash='a'.repeat(64),s=createEstimatPublicationStorage({bucket:'synthetic',s3:{async send(cmd,opts){
+      calls.push({name:cmd.constructor.name,input:cmd.input,opts})
+      if(cmd.constructor.name==='HeadObjectCommand')return{ContentLength:30,Metadata:{sha256:hash},ETag:ETAG}
+    }}})
+    const signal=new AbortController().signal
+    assert.deepEqual(await s.head({key:src,signal}),{size:30,sha256:hash,etag:ETAG})
+    await s.copy({sourceKey:src,key:dst,sourceEtag:ETAG,signal});await s.delete({key:dst,signal})
+    assert.deepEqual(calls.map(c=>c.name),['HeadObjectCommand','CopyObjectCommand','DeleteObjectCommand'])
+    assert.equal(calls[1].input.CopySource,'synthetic/'+src);assert.equal(calls[1].input.CopySourceIfMatch,ETAG)
+    assert.equal(calls[1].input.MetadataDirective,'COPY');assert.equal(calls[1].input.ACL,undefined)
+    assert.equal(calls[1].opts.abortSignal,signal)
+    await assert.rejects(s.delete({key:src,signal}),{code:'storage_unavailable'})
+    await assert.rejects(s.copy({sourceKey:src,key:dst,sourceEtag:'*',signal}),{code:'storage_unavailable'})
+    assert.equal(calls.length,3)
+  })
+  it('только Яндекс, явный закрытый loader; откат сохраняет данные и исправления охвата',()=>{
+    const sql=read(ya(MIG))
+    assert.doesNotMatch(sql,/^--\s*osp:allow/m)
+    assert.match(sql,/CREATE OR REPLACE FUNCTION osp_private\.estimat_load_release/)
+    assert.match(sql,/ручная загрузка не принимает выпуск EstiMat/)
+    assert.equal(read(check),read(path.join(ROOT,'migration','backup','checks',MIG+'.sql')))
+    assert.doesNotMatch(read(rollback).replace(/--.*$/gm,''),/DROP TABLE|DROP COLUMN|DELETE FROM|CASCADE|TRUNCATE/i)
+    assert.ok(!fs.existsSync(path.join(ROOT,'supabase','migrations',MIG+'.sql')))
+  })
+})
+
+describe('Э8а: PostgreSQL 17, публикации, W и атомарный КП', {skip},()=>{
+  let fixture,db,liveStore,store,time=Date.now(),serial=100,readOnly=false,copies=0,heads=0
+  let onCopy,onHead,onDelete
+  const files=new Map()
+  const tick=(ms=1000)=>{time+=ms;return new Date(time)}
+  const sql=(query,args=[])=>db.write(null,async tx=>(await tx.query(query,args)).rows)
+  const one=async(query,args=[]) => (await sql(query,args))[0]
+  const as=(user,query,args=[])=>db.write(who(user),async tx=>(await tx.query(query,args)).rows)
+  const binding=(o,p)=>fixture.asJson(U.admin,`select osp_private.estimat_binding_set(${q(o)},${q(p)},null,null)`)
+  const enabled=(o,v)=>fixture.asJson(U.admin,`select osp_private.estimat_binding_live_set(${q(o)},${v})`)
+  const storage={
+    async head({key}) {heads++;if(onHead)return onHead(key);const f=files.get(key);if(!f)throw Error('нет объекта');return{size:f.bytes.length,sha256:f.sha256,etag:f.etag}},
+    async copy({sourceKey,key,sourceEtag}) {copies++;const f=files.get(sourceKey);assert.equal(sourceEtag,f.etag);files.set(key,{...f,etag:'"copied-'+copies+'"'});await onCopy?.(key)},
+    async delete({key}) {await onDelete?.(key);files.delete(key)},
+  }
+  const makeStore=(over={})=>createEstimatPublicationStore({db,storage,now:()=>time,isReadOnly:()=>readOnly,...over})
+  const current=f=>one('select row_version::text as version,version_group_id,estimate_name from osp_private.tender_vor_slots where id=$1',[f.slot])
+  const publish=async(f,release=f.release,opts={},user=U.edit,s=store)=>s.publish(who(user),release,{expectedTargetVersion:(await current(f)).version,...opts})
+  const load=async(f,release=f.release,opts={},user=U.edit,s=store)=>s.loadEstimate(who(user),release,{expectedTargetVersion:(await current(f)).version,expectedEstimateVersion:null,...opts})
+  const events=f=>sql('select * from osp_private.estimat_vor_publications where slot_id=$1 order by published_at,id',[f.slot])
+  const docs=f=>sql("select * from public.s3_documents where owner_type='tender' and owner_id=$1 order by created_at,id",[f.tender])
+  const rows=version=>sql('select * from public.tender_estimate_items where version_id=$1 order by row_number',[version])
+  const releaseRow=r=>one('select * from osp_private.estimat_vor_releases where id=$1',[r])
+  const manualRows=[{row_number:1,code:'Р',cost_name:'Ручная позиция',unit:'м',work_volume:3}]
+  const manual=(f,name,expected=null,user=U.edit)=>as(user,'select public.tender_estimate_replace($1,$2,$3,$4) as r',[f.tender,name,JSON.stringify(manualRows),expected]).then(r=>r[0].r)
+  const cp=(f,name,version,items,user=U.edit,clear=false)=>as(user,`select public.tender_proposal_replace($1,$2,$3,$4::uuid[],$5::jsonb,$6::date,$7) as g`,
+    [f.tender,CP,name,[version],JSON.stringify(items),clear?null:'2026-12-11',clear]).then(r=>r[0].g)
+  const capture=g=>sql('select * from osp_private.estimat_kp_basis where proposal_group_id=$1 order by slot_id',[g])
+  const target=f=>({sourceVorId:f.data.vorId,projectId:f.data.projectId,estimateId:f.data.estimateId})
+  async function newRelease(f,data=f.data,publicationError) {
+    if(data!==f.data) {await liveStore.saveContent(target(f),data,{checkedAt:tick(),etag:ETAG,intervalSec:60});f.data=data}
+    const r=id(++serial),basisId=id(++serial),b=buildEstimatBasis(data),snapshot=book.createEstimatReleaseSnapshot(data)
+    const bytes=book.buildEstimatVorBook(snapshot),verified=book.verifyEstimatVorBook(bytes,snapshot)
+    const key='estimat-releases/'+f.tender+'/'+f.slot+'/'+r+'.xlsx'
+    files.set(key,{bytes:Buffer.from(bytes),sha256:sha(bytes),etag:ETAG})
+    await db.write(null,async tx=>{
+      await tx.query(`insert into osp_private.estimat_vor_bases(id,link_id,kind,content_token,price_token,hash_schema_version,
+        source_name,source_archived,source_deletion_marked,filters,rows,reviewed_by)
+        values($1,$2,'release',$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11)`,
+      [basisId,f.link,b.contentToken,b.priceToken,b.hashSchemaVersion,b.sourceName,b.sourceArchived,b.sourceDeletionMarked,
+        JSON.stringify(b.filters),JSON.stringify(b.rows),U.edit])
+      await tx.query(`insert into osp_private.estimat_vor_releases(id,slot_id,link_id,seq,content_token,generator_version,s3_key,created_by)
+        values($1,$2,$3,(select coalesce(max(seq),0)+1 from osp_private.estimat_vor_releases where slot_id=$2),$4,$5,$6,$7)`,
+      [r,f.slot,f.link,data.contentToken,book.ESTIMAT_VOR_GENERATOR_VERSION,key,U.edit])
+      await tx.query(`update osp_private.estimat_vor_releases set status='ready',basis_id=$2,file_sha256=$3,file_size=$4,snapshot_sha256=$5,
+        publication_checked=true,publication_error=$6 where id=$1`,[r,basisId,sha(bytes),bytes.length,sha(JSON.stringify(snapshot)),publicationError??verified.publicationError])
+      await tx.query('update osp_private.estimat_vor_links set last_release_id=$2,ack_basis_id=$3 where id=$1',[f.link,r,basisId])
+      await tx.query('update osp_private.tender_vor_slots set row_version=row_version+1 where id=$1',[f.slot])
+    })
+    f.release=r;return r
+  }
+  async function newLink({legacy=false,empty=false,name='ВОР Э8',object=O.a,project=P.a,dataPatch={},existingTender=null}={}) {
+    const tender=existingTender??id(++serial),slot=id(++serial),link=id(++serial),source=id(++serial),start=id(++serial)
+    const data={...structuredClone(dto),vorId:source,projectId:project,vorNo:1,contentToken:TOKEN('a'),priceToken:TOKEN('b'),
+      name:'Синтетическая ВОР',rows:empty?[]:structuredClone(dto.rows),removed:[],...dataPatch}
+    await db.write(null,async tx=>{
+      if(!existingTender) {
+        await tx.query("insert into public.tenders(id,object_id,work_description,status) values($1,$2,'Синтетический тендер','Идет тендерная процедура')",[tender,object])
+        await tx.query("insert into public.tender_counterparties(tender_id,counterparty_id,status) values($1,$2,'request_sent')",[tender,CP])
+      }
+      await tx.query("insert into osp_private.tender_vor_slots(id,tender_id,name,version_group_id,created_via,created_by) values($1,$2,$3,$4,'tender',$5)",[slot,tender,name,legacy?slot:null,U.edit])
+      if(legacy)await tx.query("insert into public.s3_documents(id,owner_type,owner_id,s3_key,file_name,doc_category,version_group_id) values($1,'tender',$2,'old/legacy.xlsx','Старая.xlsx','vor',$1)",[slot,tender])
+      assert.equal(await liveStore.writeContent(tx,data,{etag:ETAG,checkedAt:tick(),intervalSec:60}),true)
+      await tx.query(`insert into osp_private.estimat_vor_links(id,slot_id,tender_id,object_id,project_id,estimate_id,source_vor_id,
+        source_vor_no,source_name,linked_by,linked_via) values($1,$2,$3,$4,$5,$6,$7,1,'История',$8,'tender')`,
+      [link,slot,tender,object,data.projectId,data.estimateId,source,U.edit])
+      const b=buildEstimatBasis(data)
+      await tx.query(`insert into osp_private.estimat_vor_bases(id,link_id,kind,content_token,price_token,hash_schema_version,
+        source_name,source_archived,source_deletion_marked,filters,rows,reviewed_by)
+        values($1,$2,'start',$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11)`,
+      [start,link,b.contentToken,b.priceToken,b.hashSchemaVersion,b.sourceName,b.sourceArchived,b.sourceDeletionMarked,
+        JSON.stringify(b.filters),JSON.stringify(b.rows),U.edit])
+      await tx.query('update osp_private.estimat_vor_links set start_basis_id=$2,ack_basis_id=$2 where id=$1',[link,start])
+    })
+    const f={tender,slot,link,data,start,name}
+    await newRelease(f);return f
+  }
+  async function point(f,r) {
+    const release=await releaseRow(r)
+    await sql('update osp_private.estimat_vor_links set last_release_id=$2,ack_basis_id=$3 where id=$1',[f.link,r,release.basis_id])
+    await sql('update osp_private.tender_vor_slots set row_version=row_version+1 where id=$1',[f.slot])
+    f.release=r
+  }
+  const ordinary=async(f,category='vor_statement',group=f.slot,owner=f.tender)=>{
+    const d=id(++serial)
+    await sql("insert into public.s3_documents(id,owner_type,owner_id,s3_key,file_name,doc_category,version_group_id,created_at) values($1,'tender',$2,$3,'Ручная новая.xlsx',$4,$5,clock_timestamp())",[d,owner,'manual/'+d+'.xlsx',category,group])
+    return d
+  }
+  let backfill,backfillDoc
+  before(async()=>{
+    fixture=await startSignalDb({migrate:false})
+    fixture.sql(`create schema if not exists osp_meta;
+      create table if not exists osp_meta.policy_roles(schema_name text,table_name text,policy_name text,roles text[],primary key(schema_name,table_name,policy_name));
+      create table public.tenders(id uuid primary key,object_id uuid references public.objects(id) on delete set null,
+      work_description text not null,status text not null,tender_type text not null default 'main',deleted_at timestamptz,
+      department text not null default 'construction',public_tender_number integer,created_at timestamptz default now());
+      create table public.s3_documents(id uuid primary key,owner_type text not null,owner_id uuid not null,s3_key text not null,
+        file_name text not null,doc_category text,version_group_id uuid,created_at timestamptz not null default now(),
+        mime_type text,size_bytes bigint,uploaded_by uuid,uploaded_by_name text,sha256 text,content_etag text);
+      create table public.tender_supply_sources(id uuid primary key default gen_random_uuid(),tender_id uuid,s3_document_id uuid,
+        prior_document_ids uuid[] default '{}',updated_at timestamptz default now());
+      create table public.tender_audit_log(id uuid primary key default gen_random_uuid(),tender_id uuid not null,event_type text not null,
+        old_value jsonb,new_value jsonb,description text,changed_by_name text,changed_by_role text);
+      create table public.tender_counterparties(id uuid primary key default gen_random_uuid(),tender_id uuid references public.tenders on delete cascade,
+        counterparty_id uuid references public.counterparties on delete cascade,status text,unique(tender_id,counterparty_id));
+      create table public.tender_estimate_items(id uuid primary key default gen_random_uuid(),tender_id uuid not null references public.tenders on delete cascade,
+        row_number integer not null,code varchar(50),cost_type varchar(255),cost_name text not null,calculation_note text,unit varchar(50),
+        work_volume numeric(15,4),material_consumption numeric(15,4),created_at timestamptz default now(),updated_at timestamptz default now(),
+        estimate_name text default 'Основная смета',is_section boolean default false,original_row_number text,outline_level integer default 0 not null);
+      create table public.tender_counterparty_proposals(id uuid primary key default gen_random_uuid(),tender_id uuid not null references public.tenders on delete cascade,
+        counterparty_id uuid not null references public.counterparties on delete cascade,estimate_item_id uuid not null references public.tender_estimate_items on delete cascade,
+        unit_price_materials numeric(15,2),unit_price_works numeric(15,2),total_unit_price numeric(15,2),total_materials numeric(15,2),
+        total_works numeric(15,2),total_cost numeric(15,2),participant_note text,proposal_date date,proposal_group_id uuid);
+      do $$ declare n text; begin foreach n in array array['tenders','s3_documents','tender_supply_sources','tender_audit_log',
+        'tender_counterparties','tender_estimate_items','tender_counterparty_proposals'] loop
+        execute format('alter table public.%I enable row level security',n);
+        execute format('alter table public.%I force row level security',n);
+        execute format('create policy osp_internal on public.%I for all using ((select osp_private.bypass())) with check ((select osp_private.bypass()))',n);
+      end loop; end $$;`)
+    fixture.sql(fnText(path.join(ROOT,'supabase','migrations','20261010_r2ab_employee_only.sql'),'public.osp_is_employee'))
+    fixture.sql(`create function public.bid_access(uuid) returns text language sql stable as $$ select case when auth.uid()=${q(U.contractor)}::uuid then 'open'::text end $$;
+      create function public.bid_tender_open(uuid) returns boolean language sql stable as $$ select true $$;`)
+    fixture.sql(fnText(ya('20270307_s3_document_versions'),'public.bid_vor_superseded'))
+    fixture.sql(fnText(ya('20270307_s3_document_versions'),'public.s3_documents_version_guard')+
+      `\ncreate trigger s3_documents_version_guard before insert or update of version_group_id,owner_type,owner_id,doc_category
+      on public.s3_documents for each row when (new.version_group_id is not null) execute function public.s3_documents_version_guard();`)
+    assert.match(fixture.sql(read(check)),/^FAIL/m)
+    assert.match(fixture.sqlError(read(ya(MIG))).message,/Э8 требует/)
+    fixture.applyFile(ya('20270317_tender_estimate_versions'))
+    const e2=ya('20270318_tender_estimate_consumers')
+    for(const n of ['tender_estimate_archive_guard','tender_proposal_current_guard','tender_estimate_replace','tender_proposal_replace'])fixture.sql(fnText(e2,'public.'+n))
+    fixture.sql(`create trigger tender_estimate_archive_guard before update on public.tender_estimate_items for each row execute function public.tender_estimate_archive_guard();
+      create trigger tender_proposal_current_guard before insert or update or delete on public.tender_counterparty_proposals for each row execute function public.tender_proposal_current_guard();`)
+    for(const n of ['20261111_api_keys','20270319_estimat_live_vor','20270320_estimat_api_key_scope',
+      '20270321_estimat_live_read','20270323_estimat_inbound_links','20270324_estimat_releases'])fixture.applyFile(ya(n))
+    db=await fixture.serverDb({max:8})
+    liveStore=createEstimatLiveStore({db,now:()=>time,isReadOnly:()=>readOnly})
+    store=makeStore()
+    fixture.sql(`insert into public.objects(id,name,address) values(${q(O.a)},'А','А'),(${q(O.b)},'Б','Б');
+      insert into public.roles(key,label,object_scoped) values('admin','Администратор',false),('edit','Правка',true),('view','Просмотр',true),('vors','ВОР',true),('contractor','Подрядчик',false);
+      insert into public.role_permissions(role,section,can_view,can_edit) values('edit','tenders',true,true),('view','tenders',true,false),
+        ('vors','vors',true,true),('contractor','tenders',true,true);
+      insert into public.counterparties(id,name) values(${q(CP)},'Синтетический подрядчик');
+      insert into public.user_roles(user_id,role,full_name,is_approved,is_blocked,counterparty_id,object_ids) values
+        (${q(U.admin)},'admin','Администратор',true,false,null,'{}'),(${q(U.edit)},'edit','Автор',true,false,null,array[${q(O.a)}]::uuid[]),
+        (${q(U.view)},'view','Просмотр А',true,false,null,array[${q(O.a)}]::uuid[]),(${q(U.foreign)},'edit','Сотрудник Б',true,false,null,array[${q(O.b)}]::uuid[]),
+        (${q(U.vors)},'vors','Правка ВОР',true,false,null,array[${q(O.a)}]::uuid[]),
+        (${q(U.contractor)},'contractor','Подрядчик',true,false,${q(CP)},'{}');`)
+    binding(O.a,P.a);enabled(O.a,true);binding(O.b,P.b);enabled(O.b,true)
+    // Старый факт опубликования до Э8, обычный документ уже удалён.
+    backfill=await newLink()
+    await sql('update osp_private.tender_vor_slots set version_group_id=id where id=$1',[backfill.slot])
+    backfillDoc=await ordinary(backfill)
+    await sql('update osp_private.estimat_vor_releases set published_at=clock_timestamp(),published_by=$2,s3_document_id=$3 where id=$1',[backfill.release,U.edit,backfillDoc])
+    await sql('delete from public.s3_documents where id=$1',[backfillDoc])
+    fixture.applyFile(ya(MIG));fixture.applyFile(ya(MIG))
+    assert.doesNotMatch(fixture.sql(read(check)),/FAIL/)
+  })
+  after(async()=>{await db?.close();await fixture?.stop()})
+
+  it('бэкфилл первого факта даже без файла; закрытость таблиц, запрет отдельной правки/удаления',async()=>{
+    const [p]=await events(backfill)
+    assert.equal(p.s3_document_id,backfillDoc);assert.equal((await docs(backfill)).length,0)
+    assert.equal(fixture.as(U.view,'select count(*) from osp_private.estimat_vor_publications').split('\n')[0],'0')
+    await assert.rejects(sql('update osp_private.estimat_vor_publications set published_by=$2 where id=$1',[p.id,U.admin]),{code:'23514'})
+    await assert.rejects(sql('delete from osp_private.estimat_vor_publications where id=$1',[p.id]),{code:'23514'})
+  })
+  let f,first,initialRelease,latest
+  it('публикация в legacy vor, обычный файл становится текущим у кабинета и снабжения; повтор без копии',async()=>{
+    f=await newLink({legacy:true});initialRelease=f.release
+    const old=(await docs(f))[0],before=copies
+    first=await publish(f)
+    assert.equal(first.already,false);assert.equal(copies,before+1)
+    const all=await docs(f),d=all.find(x=>x.id===first.s3DocumentId)
+    assert.deepEqual(all.find(x=>x.id===old.id),old);assert.equal(d.doc_category,'vor_statement');assert.equal(d.version_group_id,f.slot)
+    assert.equal(d.sha256,(await releaseRow(initialRelease)).file_sha256);assert.equal(d.content_etag,files.get(d.s3_key).etag)
+    assert.deepEqual(await as(U.contractor,'select * from public.bid_vor_superseded($1)',[f.tender]),[{file_id:old.id,current_file_id:d.id}])
+    const supply=vorFilesForImport(all.map(x=>({...x,created_at:x.created_at.toISOString()})))
+    assert.deepEqual(supply.map(x=>x.id),[d.id]);assert.ok((await parseInChild(files.get(d.s3_key).bytes,null)).positions.length>0)
+    assert.equal((await publish(f)).already,true);assert.equal(copies,before+1)
+    const summary=await liveStore.readTender(who(U.view),f.tender)
+    assert.equal(summary.slots[0].currentPublication.publicationId,first.publicationId)
+    assert.equal(summary.slots[0].links[0].releases[0].publications.length,1)
+    await assert.rejects(ordinary(f,'rd'),{code:'23514'})
+    const other=await newLink({object:O.b,project:P.b})
+    await assert.rejects(ordinary(f,'vor_statement',f.slot,other.tender),{code:'23514'})
+  })
+  it('два слота с одинаковой подписью дают два списка снабжения, название файла стабильно по линии',async()=>{
+    const a=await newLink({name:'Одинаковая ВОР'}),b=await newLink({name:'Одинаковая ВОР',existingTender:a.tender})
+    const a1=await publish(a),b1=await publish(b)
+    const oldName=(await docs(a)).find(d=>d.id===a1.s3DocumentId).file_name
+    const currentDocs=()=>docs(a).then(all=>vorFilesForImport(all.map(x=>({...x,created_at:x.created_at.toISOString()}))))
+    let plan=planFileImports(await currentDocs(),[],[])
+    assert.equal(plan.jobs.length,2);assert.equal(plan.skipped.length,0)
+    assert.notEqual(plan.jobs[0].name,plan.jobs[1].name)
+    await newRelease(a,{...a.data,contentToken:TOKEN('c')})
+    const a2=await publish(a)
+    assert.equal((await docs(a)).find(d=>d.id===a2.s3DocumentId).file_name,oldName)
+    plan=planFileImports(await currentDocs(),[],[])
+    assert.deepEqual(plan.jobs.map(j=>j.doc.id).sort(),[a2.s3DocumentId,b1.s3DocumentId].sort())
+    assert.equal(plan.skipped.length,0)
+  })
+  it('новый выпуск и возврат прежнего токена: повторная публикация новой обычной версией, первый факт неизменен',async()=>{
+    const old=structuredClone(await releaseRow(initialRelease))
+    const data={...f.data,contentToken:TOKEN('c')}
+    const r2=await newRelease(f,data),second=await publish(f)
+    assert.notEqual(second.releaseId,initialRelease)
+    await point(f,initialRelease)
+    latest=await publish(f)
+    assert.notEqual(latest.publicationId,first.publicationId);assert.notEqual(latest.s3DocumentId,first.s3DocumentId)
+    assert.equal(latest.releaseId,initialRelease);assert.deepEqual(await releaseRow(initialRelease),old)
+    assert.equal((await events(f)).length,3)
+    assert.equal((await docs(f)).length,4)
+    assert.equal((await one('select count(*)::int n from osp_private.estimat_vor_releases where slot_id=$1',[f.slot])).n,2)
+    const m=await liveStore.readTender(who(U.edit),f.tender)
+    assert.equal(m.slots[0].currentPublication.publicationId,latest.publicationId)
+    assert.deepEqual(m.slots[0].links[0].releases.find(r=>r.releaseId===initialRelease).publications.map(p=>p.publicationId).sort(),[first.publicationId,latest.publicationId].sort())
+    await assert.rejects(publish(f,r2),{code:'release_not_current'})
+  })
+  it('W: явный выбор ручной сметы, точные строки/ID/объёмы, КП прежней версии и основание публикации сохранены',async()=>{
+    const manualV=await manual(f,f.name),[work]=await rows(manualV.version_id)
+    const group=await cp(f,f.name,manualV.version_id,[{i:work.id,m:0,w:17}])
+    const [basis]=await capture(group)
+    assert.equal(basis.publication_id,latest.publicationId);assert.equal(basis.s3_document_id,latest.s3DocumentId)
+    await assert.rejects(load(f,f.release,{expectedEstimateVersion:manualV.version_id}),{code:'estimate_name_conflict'})
+    const loaded=await load(f,f.release,{estimateName:f.name,expectedEstimateVersion:manualV.version_id})
+    assert.equal(loaded.version.previous_kept,true);assert.equal(loaded.version.previous_version_id,manualV.version_id)
+    assert.equal((await one('select total_works from public.tender_counterparty_proposals where estimate_item_id=$1',[work.id])).total_works,'51.00')
+    const vr=await one('select * from public.tender_estimate_versions where id=$1',[loaded.version.version_id])
+    assert.equal(vr.source,'estimat_release');assert.equal(vr.release_id,initialRelease)
+    const position=await rows(vr.id),release=await releaseRow(initialRelease)
+    const expected=await one(`select rows,filters,content_token as "contentToken",hash_schema_version as "hashSchemaVersion",
+      source_name as "sourceName",source_archived as "sourceArchived",source_deletion_marked as "sourceDeletionMarked"
+      from osp_private.estimat_vor_bases where id=$1`,[release.basis_id])
+    const snapshot=book.releaseSnapshotFromBasis(expected,{projectId:f.data.projectId,estimateId:f.data.estimateId,sourceVorId:f.data.vorId,sourceVorNo:f.data.vorNo})
+    assert.equal(sha(JSON.stringify(snapshot)),release.snapshot_sha256)
+    const works=position.filter(x=>x.code==='Р'),materials=position.filter(x=>x.code==='мат.')
+    assert.deepEqual(works.map(x=>x.source_item_id),expected.rows.map(x=>x.itemId.toLowerCase()))
+    assert.deepEqual(works.map(x=>Number(x.work_volume)),expected.rows.map(x=>x.quantity))
+    assert.deepEqual(materials.map(x=>x.source_material_id),expected.rows.flatMap(x=>x.materials.map(m=>m.id.toLowerCase())))
+    assert.deepEqual(materials.map(x=>Number(x.material_consumption)),expected.rows.flatMap(x=>x.materials.map(m=>m.quantity)))
+    assert.ok(position.some(x=>x.is_section))
+    assert.ok(works.every(x=>x.source_material_id===null&&x.material_consumption===null))
+    assert.ok(materials.every(x=>x.work_volume===null&&x.source_item_id))
+    const noOp=await load(f,f.release,{expectedEstimateVersion:vr.id})
+    assert.equal(noOp.already,true);assert.equal(noOp.version.version_id,vr.id)
+    await assert.rejects(load(f,f.release,{expectedEstimateVersion:manualV.version_id}),{code:'estimate_version_conflict'})
+    await assert.rejects(load(f,f.release,{estimateName:'Чужое имя',expectedEstimateVersion:vr.id}),{code:'estimate_name_conflict'})
+    await sql('update public.tender_estimate_items set work_volume=1 where id=$1',[works[0].id])
+    const reloaded=await load(f,f.release,{expectedEstimateVersion:vr.id})
+    assert.equal(reloaded.already,false)
+    assert.equal(Number((await rows(reloaded.version.version_id)).find(x=>x.code==='Р').work_volume),expected.rows[0].quantity)
+    assert.deepEqual((await capture(group))[0],basis)
+    // Пустой архив — явная пустая версия, прежнее КП остаётся на своих строках.
+    const currentWork=(await rows(reloaded.version.version_id)).find(x=>x.code==='Р')
+    const cp2=await cp(f,f.name,reloaded.version.version_id,[{i:currentWork.id,m:0,w:3}])
+    const empty=await newRelease(f,{...f.data,contentToken:TOKEN('d'),rows:[]})
+    await assert.rejects(publish(f,empty),{code:'publication_incompatible',details:{publicationError:'empty'}})
+    const emptyLoad=await load(f,empty,{expectedEstimateVersion:reloaded.version.version_id})
+    assert.equal(emptyLoad.version.rows,0);assert.equal(emptyLoad.version.previous_kept,true)
+    assert.equal((await one('select release_id from public.tender_estimate_versions where id=$1',[emptyLoad.version.version_id])).release_id,empty)
+    assert.equal((await rows(emptyLoad.version.version_id)).length,0);assert.equal((await capture(cp2))[0].publication_id,latest.publicationId)
+    assert.equal((await events(f)).length,3)
+  })
+  it('права, текущий указатель, несовместимый архив, точная точность numeric; forged public RPC не загружает выпуск',async()=>{
+    const x=await newLink(),n=heads
+    await assert.rejects(publish(x,x.release,{},U.foreign),{code:'release_not_found'})
+    await assert.rejects(publish(x,x.release,{},U.contractor),{code:'forbidden'})
+    await assert.rejects(load(x,x.release,{},U.vors),{code:'actor_forbidden'})
+    await assert.rejects(manual(x,'Чужая ВОР',null,U.foreign),{code:'42501'})
+    await assert.rejects(as(U.edit,'select public.tender_estimate_replace($1,$2,$3,$4,$5,$6)',[x.tender,x.name,'[]',null,'estimat_release',x.release]),{code:'22023'})
+    await assert.rejects(as(U.edit,'select public.tender_estimate_replace($1,$2,$3,$4)',[x.tender,x.name,JSON.stringify([{...manualRows[0],source_item_id:id(++serial)}]),null]),{code:'22023'})
+    const manualV=await manual(x,'Ручная')
+    const [w]=await rows(manualV.version_id)
+    await assert.rejects(cp(x,'Ручная',manualV.version_id,[{i:w.id,m:0,w:1}],U.foreign),{code:'42501'})
+    assert.equal(heads,n)
+    assert.equal((await publish(x,x.release,{},U.vors)).already,false)
+    const incompatible=await newLink();await newRelease(incompatible,{...incompatible.data,contentToken:TOKEN('c')},'too_many')
+    const h=heads;await assert.rejects(publish(incompatible),{code:'publication_incompatible',details:{publicationError:'too_many'}});assert.equal(heads,h)
+    const precise=await newLink(),data=structuredClone(precise.data);data.rows[0].quantity=1.23456;data.contentToken=TOKEN('c')
+    await newRelease(precise,data)
+    const before=await current(precise)
+    await assert.rejects(load(precise),{code:'estimate_unsupported'})
+    assert.deepEqual(await current(precise),before)
+    const named=await newLink(),loaded=await load(named)
+    await assert.rejects(sql("update osp_private.tender_vor_slots set estimate_name='Другое имя' where id=$1",[named.slot]),{code:'23514'})
+    await assert.rejects(sql(`insert into osp_private.tender_vor_slots(id,tender_id,name,estimate_name,created_via,created_by)
+      values($1,$2,'Другой слот',$3,'tender',$4)`,[id(++serial),named.tender,loaded.estimateName,U.edit]),{code:'23505'})
+  })
+  it('ошибка HEAD, CAS обычного файла, SQL rollback и readOnly не меняют опубликованные версии/КП',async()=>{
+    const x=await newLink({legacy:true}),old=await docs(x)
+    onHead=()=>({size:1,sha256:'неверно',etag:ETAG})
+    try{await assert.rejects(publish(x),{code:'storage_unavailable'})}finally{onHead=null}
+    assert.deepEqual(await docs(x),old);assert.equal((await events(x)).length,0)
+    onCopy=key=>{files.get(key).sha256='0'.repeat(64)}
+    try{await assert.rejects(publish(x),{code:'storage_unavailable'})}finally{onCopy=null}
+    assert.deepEqual(await docs(x),old);assert.equal((await events(x)).length,0)
+    onCopy=()=>sql("update public.tenders set status='Приостановка тендера' where id=$1",[x.tender])
+    try{await assert.rejects(publish(x),{code:'tender_not_active'})}finally{onCopy=null}
+    assert.deepEqual(await docs(x),old)
+    await sql("update public.tenders set status='Идет тендерная процедура' where id=$1",[x.tender])
+    onCopy=()=>ordinary(x)
+    try{await assert.rejects(publish(x),{code:'target_version_conflict'})}finally{onCopy=null}
+    assert.equal((await docs(x)).length,2);assert.equal((await events(x)).length,0)
+    const docs2=await docs(x)
+    const brokenDb={...db,write:(w,fn,opts)=>db.write(w,tx=>fn({...tx,query:(s,args)=>{
+      if(s.includes('insert into public.tender_audit_log'))throw Error('синтетическая ошибка')
+      return tx.query(s,args)
+    }}),opts)}
+    await assert.rejects(publish(x,x.release,{},U.edit,makeStore({db:brokenDb})),{code:'publication_unavailable'})
+    assert.deepEqual(await docs(x),docs2);assert.equal((await events(x)).length,0)
+    const blockedDb={...db,write:(w,fn,opts)=>db.write(w,tx=>fn({...tx,query:async(s,args)=>{
+      const result=await tx.query(s,args);if(s.includes('delete from osp_private.estimat_publication_objects'))readOnly=true;return result
+    }}),opts)}
+    try{await assert.rejects(publish(x,x.release,{},U.edit,makeStore({db:blockedDb})),{code:'integration_disabled'})}finally{readOnly=false}
+    assert.deepEqual(await docs(x),docs2);assert.equal((await events(x)).length,0)
+    assert.equal((await releaseRow(x.release)).published_at,null)
+  })
+  it('две публикации одной версии: одна обычная книга; отказ W на последнем awaited SQL откатывает и имя',async()=>{
+    const x=await newLink(),expected=(await current(x)).version
+    const both=deferred(),resume=deferred()
+    let copying=0
+    onCopy=async()=>{if(++copying===2)both.resolve();await resume.promise}
+    const a=publish(x,x.release,{expectedTargetVersion:expected}),b=publish(x,x.release,{expectedTargetVersion:expected})
+    try{await Promise.race([both.promise,a.then(()=>assert.fail('ранний COMMIT')),b.then(()=>assert.fail('ранний COMMIT'))])}
+    finally{resume.resolve();onCopy=null}
+    const results=await Promise.allSettled([a,b])
+    assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
+    assert.equal(results.find(r=>r.status==='rejected').reason.code,'target_version_conflict')
+    assert.equal((await events(x)).length,1);assert.equal((await docs(x)).length,1)
+    const before=await current(x)
+    const barrierDb={...db,write:(who,fn,opts)=>db.write(who,tx=>fn({...tx,query:async(q,args)=>{
+      const value=await tx.query(q,args);if(q.includes('select osp_private.estimat_load_release('))readOnly=true;return value
+    }}),opts)}
+    try{await assert.rejects(load(x,x.release,{},U.edit,makeStore({db:barrierDb})),{code:'integration_disabled'})}
+    finally{readOnly=false}
+    assert.deepEqual(await current(x),before)
+    assert.equal((await one('select count(*)::int n from public.tender_estimate_versions where tender_id=$1',[x.tender])).n,0)
+  })
+  it('КП во время Copy фиксирует старый файл, затем КП под общим замком фиксирует новый; обычная загрузка сериализована',async()=>{
+    const x=await newLink(),older=await publish(x),v=await manual(x,'Ручная'),[w]=await rows(v.version_id)
+    const next=await newRelease(x,{...x.data,contentToken:TOKEN('c')})
+    const copied=deferred(),resume=deferred()
+    onCopy=async()=>{copied.resolve();await resume.promise}
+    const publishing=publish(x,next)
+    let group
+    try{await copied.promise;group=await cp(x,'Ручная',v.version_id,[{i:w.id,m:0,w:5}]);assert.equal((await capture(group))[0].publication_id,older.publicationId)}
+    finally{resume.resolve();onCopy=null}
+    const newer=await publishing
+    assert.notEqual(newer.publicationId,older.publicationId)
+    const r3=await newRelease(x,{...x.data,contentToken:TOKEN('d')})
+    const inserted=deferred(),finish=deferred()
+    const gated={...db,write:(w,fn,opts)=>db.write(w,tx=>fn({...tx,query:async(s,args)=>{
+      const result=await tx.query(s,args)
+      if(s.includes('insert into public.s3_documents')){inserted.resolve();await finish.promise}
+      return result
+    }}),opts)}
+    const p3=publish(x,r3,{},U.edit,makeStore({db:gated}))
+    let c3,m3,cpDone=false,manualDone=false
+    try{
+      await Promise.race([inserted.promise,p3.then(()=>assert.fail('нет INSERT обычного файла'))])
+      c3=cp(x,'Ручная',v.version_id,[{i:w.id,m:0,w:7}]).then(value=>{cpDone=true;return value})
+      await pause(35)
+      m3=ordinary(x).then(value=>{manualDone=true;return value})
+      await pause(35)
+      assert.equal(cpDone,false);assert.equal(manualDone,false)
+    }finally{finish.resolve()}
+    const newest=await p3,g3=await c3;await m3
+    assert.equal((await capture(g3))[0].publication_id,newest.publicationId)
+    assert.equal((await capture(group))[0].publication_id,older.publicationId)
+    assert.equal((await liveStore.readTender(who(U.edit),x.tender)).slots[0].currentPublication,null)
+    await cp(x,'Ручная',v.version_id,[],U.edit,true)
+    assert.equal((await capture(g3))[0].publication_id,newest.publicationId)
+  })
+  it('после переноса объекта текущая мета скрывает захваченную чужую связь; обычный документ остаётся',async()=>{
+    const x=await newLink(),p=await publish(x)
+    await sql('update public.tenders set object_id=$2 where id=$1',[x.tender,O.b])
+    const hidden=await liveStore.readTender(who(U.foreign),x.tender)
+    assert.equal(hidden.slots.length,0);assert.ok((await docs(x)).some(d=>d.id===p.s3DocumentId))
+    const admin=await liveStore.readTender(who(U.admin),x.tender)
+    assert.equal(admin.slots[0].currentPublication.publicationId,p.publicationId)
+    // Новый видимый link в том же слоте не открывает old captured event.
+    const newLinkId=id(++serial),data={...x.data,vorId:id(++serial),projectId:P.b}
+    await db.write(null,async tx=>{
+      assert.equal(await liveStore.writeContent(tx,data,{etag:ETAG,checkedAt:tick(),intervalSec:60}),true)
+      await tx.query("update osp_private.estimat_vor_links set state='ended',end_reason='replaced',ended_at=clock_timestamp(),ended_by=$2 where id=$1",[x.link,U.foreign])
+      await tx.query(`insert into osp_private.estimat_vor_links(id,slot_id,tender_id,object_id,project_id,estimate_id,source_vor_id,
+        source_vor_no,source_name,linked_by,linked_via) values($1,$2,$3,$4,$5,$6,$7,1,'Новый проект',$8,'tender')`,
+      [newLinkId,x.slot,x.tender,O.b,P.b,data.estimateId,data.vorId,U.foreign])
+    })
+    const visible=await liveStore.readTender(who(U.foreign),x.tender)
+    assert.equal(visible.slots.length,1)
+    assert.equal(visible.slots[0].currentPublication,null)
+    assert.deepEqual(visible.slots[0].links.map(l=>l.linkId),[newLinkId])
+  })
+  it('удаление обычного документа оставляет историю события/КП; физический родитель удаляет свои факты',async()=>{
+    const x=await newLink(),p=await publish(x),v=await manual(x,'Ручная'),[w]=await rows(v.version_id)
+    const g=await cp(x,'Ручная',v.version_id,[{i:w.id,m:0,w:3}])
+    await sql('delete from public.s3_documents where id=$1',[p.s3DocumentId])
+    assert.equal((await events(x))[0].id,p.publicationId)
+    assert.equal((await capture(g))[0].publication_id,p.publicationId)
+    assert.equal((await liveStore.readTender(who(U.edit),x.tender)).slots[0].currentPublication,null)
+    await sql('delete from public.tenders where id=$1',[x.tender])
+    assert.equal((await events(x)).length,0);assert.equal((await capture(g)).length,0)
+  })
+  it('уборка поздних unconfirmed копий, никогда confirmed doc или private release',async()=>{
+    const x=await newLink(),before=await current(x)
+    onCopy=()=>{throw Error('ответ Copy потерян')}
+    try{await assert.rejects(publish(x),{code:'storage_unavailable'})}finally{onCopy=null}
+    assert.deepEqual(await current(x),before)
+    const ledger=await one('select * from osp_private.estimat_publication_objects where tender_id=$1',[x.tender])
+    const delayed=files.get(ledger.s3_key);assert.ok(delayed)
+    const committed=await publish(x),doc=(await docs(x)).find(d=>d.id===committed.s3DocumentId),release=await releaseRow(x.release)
+    // Даже ошибочно сохранившийся след подтверждённого документа не удалит его.
+    await sql(`insert into osp_private.estimat_publication_objects(document_id,tender_id,slot_id,release_id,actor_id,safe_file_name,s3_key,
+      lease_until,next_due_at,retain_until) values($1,$2,$3,$4,$5,$6,$7,now()-interval '2 hours',now()-interval '1 hour',now()+interval '7 days')`,
+    [doc.id,x.tender,x.slot,x.release,U.edit,doc.s3_key.split(doc.id+'-')[1],doc.s3_key])
+    tick(2*3600000);await store.cleanupPublicationObjects()
+    assert.equal(files.has(ledger.s3_key),false);assert.ok(files.has(doc.s3_key));assert.ok(files.has(release.s3_key))
+    await assert.rejects(sql(`insert into public.s3_documents(id,owner_type,owner_id,s3_key,file_name,doc_category)
+      values($1,'tender',$2,$3,'Запоздавший.xlsx','vor_statement')`,[ledger.document_id,x.tender,ledger.s3_key]),{code:'23514'})
+    files.set(ledger.s3_key,delayed);tick(DAY+1000);await store.cleanupPublicationObjects()
+    assert.equal(files.has(ledger.s3_key),false);assert.ok(files.has(doc.s3_key))
+  })
+  it('откат оставляет историю, обычные документы, W/КП и guard; повтор восстанавливает метаданные',async()=>{
+    const oldEvents=await events(f),oldDocs=await docs(f),oldKp=await sql('select * from osp_private.estimat_kp_basis where tender_id=$1',[f.tender])
+    fixture.sql(read(rollback));assert.match(fixture.sql(read(check)),/FAIL/)
+    assert.deepEqual(await events(f),oldEvents);assert.deepEqual(await docs(f),oldDocs)
+    assert.deepEqual(await sql('select * from osp_private.estimat_kp_basis where tender_id=$1',[f.tender]),oldKp)
+    await assert.rejects(manual(f,'Чужая',null,U.foreign),{code:'42501'})
+    fixture.applyFile(ya(MIG));assert.doesNotMatch(fixture.sql(read(check)),/FAIL/)
+    assert.deepEqual(await events(f),oldEvents)
+  })
+})

@@ -377,3 +377,17 @@ all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_item
 all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.unit IS 'Единица измерения';
 all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.work_volume IS 'Объем по виду работ';
 all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.material_consumption IS 'Общий расход по материалу';
+
+# Э8: общая замена текущей версии, проверка точного no-op и текущая загрузка КП.
+current	migration/yandex/20270325_estimat_publications.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.version_id = v_cur.id FOR UPDATE;
+current	migration/yandex/20270325_estimat_publications.sql	JOIN public.tender_estimate_items i ON i.id = p.estimate_item_id
+current	migration/yandex/20270325_estimat_publications.sql	UPDATE public.tender_estimate_items SET superseded_at = v_now WHERE version_id = v_cur.id;
+current	migration/yandex/20270325_estimat_publications.sql	DELETE FROM public.tender_estimate_items WHERE version_id = v_cur.id;
+current	migration/yandex/20270325_estimat_publications.sql	INSERT INTO public.tender_estimate_items (tender_id, estimate_name, version_id, row_number, code, cost_type, cost_name,
+current	migration/yandex/20270325_estimat_publications.sql	PERFORM 1 FROM public.tender_estimate_items WHERE version_id=cur.id FOR UPDATE;
+current	migration/yandex/20270325_estimat_publications.sql	INTO v_actual FROM public.tender_estimate_items i WHERE i.version_id=cur.id;
+current	migration/yandex/20270325_estimat_publications.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
+current	migration/yandex/20270325_estimat_publications.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	migration/yandex/20270325_estimat_publications.sql	FROM prices r JOIN public.tender_estimate_items i ON i.id = r.i
+current	migration/yandex/20270325_estimat_publications.sql	SELECT count(*) FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
+current	migration/yandex/20270325_estimat_publications.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i

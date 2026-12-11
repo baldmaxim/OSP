@@ -801,7 +801,7 @@ describe('osp-api: маршруты вместо Edge Functions', { skip }, () =
       const res = await upload(U.emp, { version_of: VID(1) })
       assert.equal(res.statusCode, 200, res.body)
       const group = groupOf(1)
-      assert.match(group, /^[0-9a-f-]{36}$/)
+      assert.equal(group, VID(1), 'одиночная ВОР тендера сохраняет id цели живого слота')
       assert.equal(res.json().document.version_group_id, group)
       const next = await upload(U.emp, { operation_id: OP(2), version_of: OP(1) })
       assert.equal(next.statusCode, 200, next.body)
