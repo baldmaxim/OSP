@@ -72,8 +72,9 @@ async function harness(t, { live = true, schema = true, activate = true, refresh
   const state = { schema, readOnly: false, requests: [], dbCalls: [], storeCalls: [], wake: 0, link: linkOf(), basis: basisOf(),
     data: structuredClone(dto), refreshedCount: 1, canViewPrices: false }
   const runtime = createEstimatRuntime({
-    db: { read: async (_who, run) => run({ query: async sql => {
+    db: { read: async (_who, run) => run({ query: async (sql, args) => {
       assert.equal(sql, ESTIMAT_SCHEMA_QUERY)
+      assert.ok(args[3].includes('osp_private.estimat_price_view_allowed(uuid)'))
       state.dbCalls.push('schema')
       return { rows: [{ ready: state.schema, liveReady: state.schema }] }
     } }) },
@@ -196,6 +197,31 @@ describe('Э5: просмотр и refresh под реальным who', () => {
       noPrices(d)
       assert.doesNotMatch(r.body,/999999/)
     }
+  })
+  it('только текущий detail с точным scoped canViewPrices=true содержит отдельную проекцию цен', async t => {
+    const f=await harness(t)
+    for (const allowed of [false, undefined, 'true']) {
+      f.state.canViewPrices=allowed
+      const r=await f.request('GET',detailUrl,{user:U.admin})
+      assert.equal(r.statusCode,200,r.body)
+      noPrices(r.json())
+    }
+    f.state.canViewPrices=true
+    const r=await f.request('GET',detailUrl)
+    assert.equal(r.statusCode,200,r.body)
+    const {prices,...safe}=r.json()
+    assert.deepEqual(prices,{
+      works:dto.rows.map(row=>({itemId:row.id,unitPrice:row.unitPrice,total:row.total})),
+      materials:dto.rows.flatMap(row=>row.materials.map(m=>({itemId:row.id,materialId:m.id,unitPrice:m.unitPrice,total:m.total}))),
+    })
+    noPrices(safe)
+    assert.doesNotMatch(r.body,/priceToken/)
+    noPrices((await f.request('GET',summaryUrl,{user:U.admin})).json())
+    // Даже ошибочный true в store не открывает замороженный снимок или базис.
+    f.state.link=linkOf({state:'frozen',current:false})
+    noPrices((await f.request('GET',detailUrl,{user:U.admin})).json())
+    f.state.link=linkOf();f.state.data=null
+    noPrices((await f.request('GET',detailUrl,{user:U.admin})).json())
   })
   it('off/недоступный ключ/устаревший кэш: история видна, но нет свежести и действий; без новых HTTP', async t => {
     const f=await harness(t)

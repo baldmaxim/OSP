@@ -6,6 +6,7 @@ import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import { ESTIMAT_NO_SCHEMA_CODES } from '../lib/estimatCapability.js'
 import { isEstimatContentToken } from '../lib/estimatVorContract.js'
 import { EstimatLiveStoreError } from '../lib/estimatLiveStore.js'
+import { projectEstimatPriceView } from '../lib/estimatPriceView.js'
 import { compareEstimatContent, projectEstimatBasis, estimatActuality } from '../shared/estimatLiveDiff.js'
 
 const EMPLOYEE = { require: 'employee', deny: 'Только сотрудники' }
@@ -197,14 +198,23 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now }
         const avail = availability(), link = linkOf(result.link, avail, now())
         const tender = tenderOf(result.tender, avail), slot = slotOf(result.slot)
         if (link.linkId !== p.id || link.tenderId !== tender.tenderId || link.slotId !== slot.slotId) badShape()
-        let compared, basis
+        let compared, basis, prices
         try {
-          compared = link.current && result.data ? compareEstimatContent(result.data, result.basis) : null
+          const data = link.current ? result.data : null
+          if (data && (guid(data.vorId).toLowerCase() !== link.sourceVorId.toLowerCase()
+              || guid(data.projectId).toLowerCase() !== link.projectId.toLowerCase()
+              || guid(data.estimateId).toLowerCase() !== link.estimateId.toLowerCase())) badShape()
+          compared = data ? compareEstimatContent(data, result.basis) : null
           basis = result.basis == null ? null : projectEstimatBasis(result.basis)
+          // Единственное место выдачи цен: тот же SQL-снимок уже проверил
+          // право estimat_prices на конкретную текущую связь. Никаких цен
+          // из basis, истории или полей запроса, даже у администратора.
+          if (data && result.canViewPrices === true) prices = projectEstimatPriceView(data)
         } catch { badShape() }
         return {
           ...avail, tender, slot, link, baseline: q.baseline, basis,
           content: compared?.content ?? null, diff: compared?.diff ?? null,
+          ...(prices ? { prices } : {}),
         }
       }, { signal: client.signal }) } finally {
         request.raw.removeListener('aborted', disconnected)

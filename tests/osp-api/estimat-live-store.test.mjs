@@ -9,6 +9,13 @@ import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { ROOT, OWNER, signalDbSkip, startSignalDb, uuid } from './lib/signal-db.mjs'
 import { createEstimatLiveStore, encodeEstimatContent, decodeEstimatContent } from '../../server/osp-api/src/lib/estimatLiveStore.js'
+import Fastify from '../../server/osp-api/node_modules/fastify/fastify.js'
+import { installAccess } from '../../server/osp-api/src/lib/access.js'
+import { createRateLimit } from '../../server/osp-api/src/lib/limits.js'
+import { createEstimatRuntime } from '../../server/osp-api/src/lib/estimatRuntime.js'
+import { ESTIMAT_LIVE_SCOPES } from '../../server/osp-api/src/lib/estimatCapability.js'
+import { registerEstimatLive } from '../../server/osp-api/src/routes/estimatLive.js'
+import { buildEstimatBasis } from '../../server/osp-api/src/shared/estimatLiveDiff.js'
 
 const E4 = '20270319_estimat_live_vor'
 const E5 = '20270321_estimat_live_read'
@@ -144,7 +151,7 @@ describe('Живые ВОР: настоящий store и права владел
     source_name,source_archived,source_deletion_marked,filters,rows,reviewed_by)
     values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12)`,
   [b,l,kind,data.contentToken,data.priceToken,data.hashSchemaVersion,data.name,data.archived,data.deletionMarked,
-    JSON.stringify(data.filters),JSON.stringify([{itemId:data.rows[0].id,description:'Старый состав'}]),U.editA])
+    JSON.stringify(data.filters),JSON.stringify(buildEstimatBasis(data).rows),U.editA])
   const attach = (t,s,l,b,data,user,time) => db.write(who(user),async tx => {
     const object = (await tx.query('select osp_private.estimat_tender_require($1,$2,$3) as object',[t,'edit',data.projectId])).rows[0].object
     await tx.mark('internal')
@@ -229,6 +236,54 @@ describe('Живые ВОР: настоящий store и права владел
     await assertReject(store.readLink(who(U.admin),id(999)),'EM404')
     await assertReject(store.readLink(who(U.admin),L.a,{baseline:'invalid'}),'invalid')
     assert.equal(flags(U.viewA,`select osp_private.estimat_live_refresh_tender(${q(T.b)},now())`).code,'EM404')
+  })
+
+  it('Э5c: HTTP detail с реальными SQL-правами цен и охватом; summary и базис без цен', async () => {
+    let runtimeTime=time
+    const hash='a'.repeat(64)
+    const runtime=createEstimatRuntime({db,config:{live:true,token:'estm_example.synthetic-pg-route',baseUrl:'https://estimat.example.invalid'},
+      deps:{now:()=>runtimeTime,estimatClient:{sleep:async ms=>{runtimeTime+=ms},fetch:async url=>{
+        if(url.endsWith('/capabilities'))return new Response(JSON.stringify({data:{role:'engineer',scopes:ESTIMAT_LIVE_SCOPES,
+          projectId:null,expiresAt:null,apiVersion:'1.32.0',contractSha256:hash}}))
+        if(url.endsWith('/openapi.json'))return new Response(JSON.stringify({info:{version:'1.32.0'},paths:{'/vors/{id}/content':{get:{}}}}),
+          {headers:{'x-contract-sha256':hash}})
+        assert.fail('Внутренние маршруты не читают внешнюю систему')
+      }}}})
+    runtime.store=store
+    const app=Fastify({logger:false})
+    installAccess(app,{authenticate:async(req,reply)=>{
+      const uid=req.headers.authorization?.replace(/^Bearer /,'')
+      if(!Object.values(U).includes(uid)){reply.code(401).send({error:'Войдите'});return null}
+      return {user:{id:uid},who:who(uid)}
+    },limiters:{estimatRefresh:createRateLimit({max:10,windowMs:60_000})},openRoutes:[],userStatus:{get:async uid=>({
+      role:uid===U.admin?'admin':uid===U.contractor?'contractor':'view',is_approved:true,is_blocked:false,
+      counterparty_id:uid===U.contractor?CP:null,
+    })}})
+    registerEstimatLive(app,{estimat:runtime,isReadOnly:()=>readOnly,now:()=>runtimeTime})
+    const request=(url,uid)=>app.inject({method:'GET',url,...(uid?{headers:{authorization:'Bearer '+uid}}:{})})
+    const summary='/api/estimat/tenders/'+T.a+'/live',detail='/api/estimat/links/'+L.a+'/live'
+    const noPrices=value=>assert.doesNotMatch(JSON.stringify(value), /"(?:prices|unitPrice|total|priceToken|canViewPrices)"\s*:/)
+    try{
+      await app.ready()
+      await runtime.capability.refresh()
+      assert.equal(runtime.capability.active(),true,'метаданные реальных миграций 19/21/22 подтверждены')
+      for(const uid of [U.viewA,U.admin]){
+        const result=await request(summary,uid)
+        assert.equal(result.statusCode,200,result.body);noPrices(result.json())
+      }
+      const viewer=await request(detail,U.viewA)
+      assert.equal(viewer.statusCode,200,viewer.body);noPrices(viewer.json())
+      const admin=await request(detail,U.admin)
+      assert.equal(admin.statusCode,200,admin.body)
+      const {prices,...safe}=admin.json()
+      noPrices(safe)
+      assert.deepEqual(prices.works,regular.rows.map(row=>({itemId:row.id,unitPrice:row.unitPrice,total:row.total})))
+      assert.deepEqual(prices.materials,regular.rows.flatMap(row=>row.materials.map(m=>({itemId:row.id,materialId:m.id,unitPrice:m.unitPrice,total:m.total}))))
+      for(const [uid,status] of [[undefined,401],[U.contractor,403],[U.viewB,404]]){
+        const result=await request(detail,uid)
+        assert.equal(result.statusCode,status,result.body);noPrices(result.json())
+      }
+    }finally{await runtime.stop();await app.close()}
   })
 
   it('Э5d: право вручную, текущий снимок и общие права в одном SELECT, scope и активность обязательны', async () => {

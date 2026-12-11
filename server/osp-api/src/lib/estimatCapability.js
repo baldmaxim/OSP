@@ -35,6 +35,7 @@ const liveFunctions = Object.freeze([
   'estimat_live_read_tender(uuid)', 'estimat_live_read_link(uuid,text,integer)',
   'estimat_live_refresh_tender(uuid,timestamp with time zone)',
   'estimat_live_flag_corrupt(uuid,text,timestamp with time zone,timestamp with time zone,text)',
+  'estimat_price_view_allowed(uuid)',
 ].map((n) => `osp_private.${n}`))
 const functions = Object.freeze([
   'estimat_admin_state()', 'estimat_binding_set(uuid,uuid,text,text)', 'estimat_binding_delete(uuid)',
