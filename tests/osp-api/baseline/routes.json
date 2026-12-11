@@ -505,6 +505,16 @@
     "body": null
   },
   {
+    "method": "POST",
+    "url": "/api/estimat/links/:id/unlink",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": [
+      "expectedTargetVersion"
+    ]
+  },
+  {
     "method": "GET",
     "url": "/api/estimat/status",
     "kind": "user",
@@ -623,6 +633,32 @@
     "require": null,
     "reason": "Проверка «служба жива» для выкладки и мониторинга: отдаёт только признаки настройки, без данных",
     "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/integration/v1/tenders",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Контракт EstiMat v1: отдельный ключ estimat и сопоставленный sub сотрудника; только тендеры его охвата",
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/integration/v1/tenders/:tenderId/vor-links",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Контракт EstiMat v1: отдельный ключ estimat, действительный actor и идемпотентная проверенная связь ВОР",
+    "body": [
+      "actorName",
+      "estimatProjectId",
+      "estimateId",
+      "expectedTargetVersion",
+      "name",
+      "replaceConfirmed",
+      "sourceContentToken",
+      "sourceVorId",
+      "targetVorId"
+    ]
   },
   {
     "method": "GET",

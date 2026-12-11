@@ -9,6 +9,17 @@ import { ROOT,OWNER,signalDbSkip,startSignalDb,uuid } from './lib/signal-db.mjs'
 import { createEstimatLiveStore } from '../../server/osp-api/src/lib/estimatLiveStore.js'
 import { createEstimatIntegrationStore,fingerprintEstimatRequest,ESTIMAT_LINK_ROUTE } from '../../server/osp-api/src/lib/estimatIntegrationStore.js'
 import { buildEstimatBasis } from '../../server/osp-api/src/shared/estimatLiveDiff.js'
+import { createServer } from 'node:http'
+import Fastify from '../../server/osp-api/node_modules/fastify/fastify.js'
+import { installAccess } from '../../server/osp-api/src/lib/access.js'
+import { createRateLimit } from '../../server/osp-api/src/lib/limits.js'
+import { createIdentity } from '../../server/osp-api/src/lib/auth/identity.js'
+import { createApiKeyStore, hashKey } from '../../server/osp-api/src/lib/apiKeys.js'
+import { createEstimatRuntime } from '../../server/osp-api/src/lib/estimatRuntime.js'
+import { ESTIMAT_LIVE_SCOPES } from '../../server/osp-api/src/lib/estimatCapability.js'
+import { registerEstimatIntegration, ESTIMAT_LIST_URL } from '../../server/osp-api/src/routes/estimatIntegration.js'
+import { OPEN_ROUTES } from '../../server/osp-api/src/open-routes.js'
+import { captureTenderSample } from './lib/estimat-tender-samples.mjs'
 
 const E6='20270323_estimat_inbound_links'
 const ya=n=>path.join(ROOT,'migration','yandex',n+'.sql')
@@ -598,5 +609,96 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
     fixture.applyFile(ya(E6));assert.doesNotMatch(fixture.sql(read(check)),/^FAIL/m)
     assert.deepEqual(await counts(),before)
     assert.ok((await list()).items.length>0)
+  })
+
+  it('Э6b: настоящий HTTP+ключ+identity+PG core, create/replace/replay и У6 образцы успеха',async()=>{
+    const object=id(980),offObject=id(981),project=id(982),offProject=id(983),actor=id(984),subject=id(985),contractorSub=id(986)
+    const tender=id(987),keyId=id(988),rateKeyId=id(989),secret='osp_est_'+'z'.repeat(43),rateSecret='synthetic-rate-only'
+    const issuer='https://issuer.example.invalid/realms/synthetic',first=source(80,{projectId:project}),second=source(81,{projectId:project})
+    // Только нужная часть реальной таблицы identity и её закрытая policy;
+    // заготовка signal-db намеренно не содержит сессий/паролей/входа.
+    const identitySql=read(ya('20270112_keycloak_identity'))
+    const linksDdl=identitySql.slice(identitySql.indexOf('CREATE TABLE IF NOT EXISTS osp_auth.identity_links'),identitySql.indexOf('CREATE TABLE IF NOT EXISTS osp_auth.identity_requests'))
+    fixture.sql(`create table auth.users(id uuid primary key,email text not null);
+      alter table auth.users enable row level security; alter table auth.users force row level security;
+      create policy osp_internal on auth.users for all using ((select osp_private.bypass())) with check ((select osp_private.bypass()));
+      create schema osp_auth;${linksDdl}
+      alter table osp_auth.identity_links enable row level security; alter table osp_auth.identity_links force row level security;
+      create policy osp_auth_only on osp_auth.identity_links for all to public using (current_setting('application_name',true)='osp:auth')
+        with check (current_setting('application_name',true)='osp:auth');
+      insert into auth.users(id,email) values(${q(actor)},'actor@example.invalid'),(${q(U.contractor)},'contractor@example.invalid');
+      insert into public.objects(id,name,address) values(${q(object)},'Синтетический объект','Тест'),(${q(offObject)},'Выключенный объект','Тест');
+      insert into public.user_roles(user_id,role,full_name,is_approved,is_blocked,object_ids) values
+        (${q(actor)},'edit','Сотрудник теста',true,false,array[${q(object)},${q(offObject)}]::uuid[]);
+      insert into public.tenders(id,object_id,work_description,status,public_tender_number,tender_type) values
+        (${q(tender)},${q(object)},'Синтетический тендер','Идет тендерная процедура',999,'main');
+      insert into public.s3_documents(id,owner_type,owner_id,s3_key,file_name,doc_category) values
+        (${q(id(990))},'tender',${q(tender)},'synthetic-file','Ручная ВОР.xlsx','vor_statement');
+      insert into osp_private.api_keys(id,name,key_prefix,key_hash,scopes) values
+        (${q(keyId)},'Синтетический EstiMat',${q(secret.slice(0,16))},${q(hashKey(secret))},array['estimat']),
+        (${q(rateKeyId)},'Синтетические расценки','test',${q(hashKey(rateSecret))},array['kp']);
+      set application_name='osp:auth';
+      insert into osp_auth.identity_links(issuer,subject,user_id,source) values
+        (${q(issuer)},${q(subject)},${q(actor)},'link_file'),(${q(issuer)},${q(contractorSub)},${q(U.contractor)},'link_file');`)
+    binding(object,project);enabled(object,true);binding(offObject,offProject)
+    fixture.applyFile(ya('20270322_estimat_price_access'))
+    const identity=createIdentity({db,issuer,linkByEmail:true})
+    const apiKeys=createApiKeyStore({db,isReadOnly:()=>false,source:'env',envEntries:[{key:secret,resources:['kp']}]})
+    const calls=[],hash='a'.repeat(64),sources=new Map([first,second].map(d=>[d.vorId,d]))
+    const fake=createServer((req,res)=>{
+      const u=new URL(req.url,'http://127.0.0.1');calls.push({path:u.pathname,query:u.search,etag:req.headers['if-none-match']})
+      res.setHeader('content-type','application/json')
+      if(u.pathname.endsWith('/capabilities'))return res.end(JSON.stringify({data:{role:'engineer',scopes:ESTIMAT_LIVE_SCOPES,projectId:null,expiresAt:null,apiVersion:'1.32.0',contractSha256:hash}}))
+      if(u.pathname.endsWith('/openapi.json')){res.setHeader('x-contract-sha256',hash);return res.end(JSON.stringify({info:{version:'1.32.0'},paths:{'/vors/{id}/content':{get:{}}}}))}
+      const data=sources.get(u.pathname.split('/').at(-2))
+      assert.ok(data);assert.equal(u.searchParams.get('expectedToken'),data.contentToken);assert.equal(req.headers['if-none-match'],undefined)
+      res.setHeader('etag',ETAG);res.end(JSON.stringify({data}))
+    })
+    await new Promise((resolve,reject)=>{fake.once('error',reject);fake.listen(0,'127.0.0.1',resolve)})
+    let now=Date.now()
+    const runtime=createEstimatRuntime({db,config:{live:true,inbound:true,token:'estm_example.synthetic-e6-pg',baseUrl:'http://127.0.0.1:'+fake.address().port},
+      deps:{now:()=>now,estimatClient:{allowLoopback:true,sleep:async ms=>{now+=ms}}}})
+    const live=createEstimatLiveStore({db,now:()=>now,isReadOnly:()=>false})
+    runtime.integration=createEstimatIntegrationStore({db,liveStore:live,now:()=>now,publicOrigin:ORIGIN,isReadOnly:()=>false})
+    const app=Fastify({logger:false}),limiters={...Object.fromEntries(['authFail','estimatInboundRead','estimatInboundWrite','estimatRefresh'].map(n=>[n,createRateLimit({max:100,windowMs:60_000})]))}
+    installAccess(app,{authenticate:async(req,reply)=>{
+      if(req.headers.authorization!=='Bearer staff-test'){reply.code(401).send({error:'Нет входа'});return null}
+      return{user:{id:actor},who:{userId:actor,email:'actor@example.invalid'}}
+    },limiters,openRoutes:OPEN_ROUTES,userStatus:{get:async()=>({role:'edit',is_approved:true,is_blocked:false,counterparty_id:null})}})
+    registerEstimatIntegration(app,{estimat:runtime,identity,issuer,publicOrigin:ORIGIN,apiKeys,limiters,isReadOnly:()=>false,newPortal:true})
+    const listUrl=p=>ESTIMAT_LIST_URL+'?estimatProjectId='+p+'&active=true',postUrl=ESTIMAT_LIST_URL+'/'+tender+'/vor-links'
+    const h=(idem=id(993),corr=COR,sub=subject)=>({authorization:'Bearer '+secret,'x-actor-kc-sub':sub,'idempotency-key':idem,'x-correlation-id':corr})
+    const capture=async(name,about,req)=>{const r=await app.inject(req);captureTenderSample(name,about,req,r);return r}
+    try{
+      await app.ready();await runtime.capability.refresh()
+      assert.equal(runtime.capability.active(),true);assert.equal(runtime.capability.inboundSchemaReady(),true)
+      const created=await capture('post-created','Реальное создание связи в PostgreSQL: сохранены кэш и стартовый базис.',{method:'POST',url:postUrl,headers:h(),payload:bodyFor(first)})
+      assert.equal(created.statusCode,201,created.body);const a=created.json();assert.equal(a.actuality,'not_released');assert.equal(a.replaced,null)
+      const replay201=await capture('post-replay-created','Повтор того же запроса: сохранённый ответ и исходный 201.',{method:'POST',url:postUrl,headers:h(id(993),id(994)),payload:bodyFor(first)})
+      assert.equal(replay201.statusCode,201,replay201.body);assert.deepEqual(replay201.json(),a)
+      const replacement=bodyFor(second,a.targetVorId,a.targetVersion,true)
+      const replaced=await capture('post-replaced','Реальная подтверждённая замена источника, старый link завершён.',{method:'POST',url:postUrl,headers:h(id(995),id(996)),payload:replacement})
+      assert.equal(replaced.statusCode,200,replaced.body);const b=replaced.json();assert.deepEqual(b.replaced,{linkId:a.linkId,sourceVorId:first.vorId})
+      const replay200=await capture('post-replay-replaced','Повтор замены: исходный 200 и сохранённое тело.',{method:'POST',url:postUrl,headers:h(id(995),id(997)),payload:replacement})
+      assert.equal(replay200.statusCode,200,replay200.body);assert.deepEqual(replay200.json(),b)
+      assert.equal(calls.filter(c=>c.path.endsWith('/content')).length,2,'replay не читает EstiMat')
+      for(const [name,p,state] of [['get-bound',project,'bound'],['get-not-bound',id(998),'not_bound'],['get-disabled',offProject,'disabled']]){
+        const r=await capture(name,'Реальная привязка и охват в PostgreSQL.',{method:'GET',url:listUrl(p),headers:h()})
+        assert.equal(r.statusCode,200,r.body);assert.equal(r.json().binding.state,state)
+        assert.doesNotMatch(r.body,/priceToken|unitPrice|counterparty|apiKeyId/)
+        if(state==='bound'){
+          const item=r.json().items.find(t=>t.tenderId===tender)
+          assert.ok(item.vors.some(v=>v.kind==='linked'&&v.link.linkedByName==='Сотрудник теста'))
+          assert.ok(item.vors.some(v=>v.kind==='manual'&&v.link===null&&v.actuality===null))
+        }else assert.deepEqual(r.json().items,[])
+      }
+      const bad=await app.inject({method:'GET',url:listUrl(project),headers:{...h(),authorization:'Bearer '+rateSecret}})
+      assert.equal(bad.statusCode,401);assert.equal(bad.json().error,'api_key_invalid')
+      const contractor=await app.inject({method:'GET',url:listUrl(project),headers:h(id(993),COR,contractorSub)})
+      assert.equal(contractor.statusCode,403);assert.equal(contractor.json().error,'actor_forbidden')
+      assert.equal((await db.read(null,async tx=>{await tx.mark('auth');return(await tx.query('select last_login_at from osp_auth.identity_links where issuer=$1 and subject=$2',[issuer,subject])).rows[0].last_login_at})),null)
+      const unlink=await app.inject({method:'POST',url:'/api/estimat/links/'+b.linkId+'/unlink',headers:{authorization:'Bearer staff-test'},payload:{expectedTargetVersion:b.targetVersion}})
+      assert.equal(unlink.statusCode,200,unlink.body);assert.equal(unlink.json().endReason,'unlinked')
+    }finally{await runtime.stop();await app.close();await apiKeys.idle();await new Promise(resolve=>fake.close(resolve))}
   })
 })

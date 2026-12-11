@@ -60,6 +60,7 @@ import { createSignalJobs, createSignalCapability, createDisabledCapability } fr
 import { createEstimatRuntime } from './lib/estimatRuntime.js'
 import { createEstimatLiveStore } from './lib/estimatLiveStore.js'
 import { createEstimatLiveJobs } from './lib/estimatLiveJobs.js'
+import { createEstimatIntegrationStore } from './lib/estimatIntegrationStore.js'
 import { createRegistryRefresh } from './lib/registryRefresh.js'
 import { createSecretBox } from './lib/auth/secretBox.js'
 import { createPasswordVerifier } from './lib/auth/passwords.js'
@@ -87,6 +88,7 @@ import { registerOrgAdmin } from './routes/orgAdmin.js'
 import { registerSignal } from './routes/signal.js'
 import { registerEstimat } from './routes/estimat.js'
 import { registerEstimatLive } from './routes/estimatLive.js'
+import { registerEstimatIntegration } from './routes/estimatIntegration.js'
 
 // Список разрешённого шлюзу данных — выдача прав прода как есть (scripts/build-db-allow.mjs).
 const ALLOW = JSON.parse(fs.readFileSync(new URL('./data/allow.json', import.meta.url), 'utf8'))
@@ -630,6 +632,9 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     maxBytes: estimatCtx.config.contentMaxBytes, isReadOnly: estimatReadOnly }) : null
   estimatCtx.jobs = estimatCtx.store ? createEstimatLiveJobs({ runtime: estimatCtx, store: estimatCtx.store,
     now: deps.now, log: app.log, isReadOnly, tickMs: deps.estimatLiveJobs?.tickMs }) : null
+  estimatCtx.integration = estimatCtx.store ? createEstimatIntegrationStore({ db: estimatDb, liveStore: estimatCtx.store,
+    now: deps.now, publicOrigin: config.auth?.publicOrigin, maxBytes: estimatCtx.config.contentMaxBytes,
+    intervalSec: estimatCtx.config.liveIntervalSec, isReadOnly: () => estimatReadOnly() || !estimatCtx.capability.inboundSchemaReady() }) : null
   app.decorate('estimat', estimatCtx)
   app.addHook('onReady', async () => {
     // Не задерживаем запуск остального портала проверкой внешней системы.
@@ -657,6 +662,9 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
           app.log.info(r, 'api keys from server settings')
         }),
         apiKeys.cleanup(),
+        // Идемпотентные ответы — не меньше суток, активный lease не удаляется.
+        !estimatCtx.integration || estimatReadOnly() || !estimatCtx.capability.inboundSchemaReady()
+          ? null : estimatCtx.integration.cleanupRequests({ limit: 100 }),
         // Незавершённые загрузки файлов старше часа (src/lib/uploadIntents.js); при барьере записи и без хранилища — нет.
         isReadOnly() || !config.s3?.bucket ? null : (() => {
           let s3
@@ -710,6 +718,8 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     signalUpload: createRateLimit(limits.signalUploadPerUser || { max: 60, windowMs: 60_000 }),
     estimatAdmin: createRateLimit(limits.estimatAdminPerUser || { max: 30, windowMs: 60_000 }),
     estimatRefresh: createRateLimit(limits.estimatRefreshPerUser || { max: 10, windowMs: 60_000 }),
+    estimatInboundRead: createRateLimit(limits.estimatInboundReadPerKey || { max: 120, windowMs: 60_000 }),
+    estimatInboundWrite: createRateLimit(limits.estimatInboundWritePerKey || { max: 30, windowMs: 60_000 }),
   }
 
   app.setErrorHandler((err, request, reply) => {
@@ -753,7 +763,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
 
   // Права — на маршруте: без config.access маршрут не регистрируется (закрыто по умолчанию),
   // открытые адреса — только из утверждённого списка. Ставится до первого маршрута.
-  installAccess(app, { authenticate, limiters, openRoutes: OPEN_ROUTES, userStatus, isSuperadmin })
+  installAccess(app, { authenticate, limiters, openRoutes: OPEN_ROUTES.filter(r => !r.newPortalOnly || estimatDb), userStatus, isSuperadmin })
   const openReason = (method, url) => OPEN_ROUTES.find((r) => r.method === method && r.url === url).reason
 
   app.route({
@@ -907,6 +917,8 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerSignal(app, ctx)
   registerEstimat(app, ctx)
   registerEstimatLive(app, { estimat: estimatCtx, isReadOnly, now: deps.now })
+  registerEstimatIntegration(app, { estimat: estimatCtx, identity, issuer: o.issuer, publicOrigin: config.auth?.publicOrigin,
+    apiKeys, limiters, isReadOnly, newPortal: Boolean(estimatDb) })
   registerSignup(app, ctx)
   registerDbGateway(app, ctx)
   registerS3Presign(app, ctx)

@@ -25,7 +25,11 @@ export const ESTIMAT_SCHEMA_QUERY = `
     and exists (select 1 from pg_catalog.pg_attribute
       where attrelid = to_regclass('osp_private.estimat_live_sources')
         and attname = 'force_full' and atttypid = 'boolean'::regtype and not attisdropped)
-    as "liveReady"`
+    as "liveReady",
+    to_regclass('osp_auth.identity_links') is not null
+    and to_regclass('osp_private.api_keys') is not null
+    and not exists (select 1 from unnest($5::text[]) as names(name) where to_regprocedure(name) is null)
+    as "inboundReady"`
 const tables = Object.freeze([
   'estimat_bindings', 'tender_vor_slots', 'estimat_vor_links', 'estimat_live_sources',
   'estimat_vor_bases', 'estimat_vor_releases', 'estimat_kp_basis', 'integration_requests',
@@ -37,6 +41,14 @@ const liveFunctions = Object.freeze([
   'estimat_live_flag_corrupt(uuid,text,timestamp with time zone,timestamp with time zone,text)',
   'estimat_price_view_allowed(uuid)',
 ].map((n) => `osp_private.${n}`))
+const inboundFunctions = Object.freeze([
+  'estimat_inbound_require(text)', 'estimat_inbound_manual_vors(uuid)',
+  'estimat_inbound_list(uuid,text,timestamp with time zone,uuid,uuid)',
+  'estimat_inbound_preflight(uuid,uuid,uuid,uuid,uuid,text,boolean)',
+  'estimat_inbound_replay_allowed(uuid,uuid)',
+  'estimat_inbound_replay_authorize(uuid,uuid,uuid,uuid,timestamp with time zone)',
+  'estimat_inbound_unlink_context(uuid)',
+].map(n => `osp_private.${n}`))
 const functions = Object.freeze([
   'estimat_admin_state()', 'estimat_binding_set(uuid,uuid,text,text)', 'estimat_binding_delete(uuid)',
   'estimat_binding_live_set(uuid,boolean)', 'estimat_user_flags()', 'estimat_require(text)', 'estimat_object_ok(uuid,text)',
@@ -54,6 +66,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   const configInvalid = Boolean(config.configErrors?.length)
   let schemaReady = false
   let liveSchemaReady = false
+  let inboundSchemaReady = false
   let schemaReason = db ? 'no_schema' : 'no_db'
   let key = { ok: false, reason: configInvalid ? 'config_invalid' : api?.configured ? 'not_checked' : 'not_configured' }
   let specState = 'unknown'
@@ -88,13 +101,15 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     schemaChecking ??= (async () => {
       const wasLiveReady = liveSchemaReady
       try {
-        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions, liveTables, liveFunctions])).rows[0])
+        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions, liveTables, liveFunctions, inboundFunctions])).rows[0])
         schemaReady = row?.ready === true
         liveSchemaReady = schemaReady && row?.liveReady === true
+        inboundSchemaReady = liveSchemaReady && row?.inboundReady === true
         schemaReason = schemaReady ? null : 'no_schema'
       } catch (err) {
         schemaReady = false
         liveSchemaReady = false
+        inboundSchemaReady = false
         schemaReason = noSchema(err) ? 'no_schema' : 'db_error'
         log.warn({ reason: schemaReason }, 'estimat: не удалось подтвердить схему живых ВОР')
       }
@@ -219,6 +234,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     abortSignal: signal,
     schemaReady: () => schemaReady,
     liveSchemaReady: () => liveSchemaReady,
+    inboundSchemaReady: () => inboundSchemaReady,
     schemaReason: () => schemaReason,
     active,
     reason,
@@ -234,8 +250,9 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     // У Э5 отказ авторизации при чтении источника сразу снимает готовность до следующей проверки.
     keyFailed: (err) => invalidate(failReason(err)),
     // Между проверкой наличия схемы и функцией администратора мог состояться откат миграции.
-    schemaFailed() { schemaReady = false; liveSchemaReady = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
-    liveSchemaFailed() { liveSchemaReady = false; invalidate('not_checked', false) },
+    schemaFailed() { schemaReady = false; liveSchemaReady = false; inboundSchemaReady = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
+    liveSchemaFailed() { liveSchemaReady = false; inboundSchemaReady = false; invalidate('not_checked', false) },
+    inboundSchemaFailed() { inboundSchemaReady = false },
     start() { if (!timer) schedule(0) },
     async stop() {
       controller.abort()

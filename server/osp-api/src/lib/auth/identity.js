@@ -37,6 +37,23 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
   const event = (tx, userId, kind, detail = {}) =>
     tx.query('insert into osp_auth.events (user_id, kind, detail) values ($1, $2, $3)', [userId, kind, JSON.stringify(detail)])
 
+  // Межсистемный запрос не является входом. Только уже существующая связь
+  // именно настроенного issuer и активная роль; ни автопривязки, ни сессии,
+  // ни отметок last_login_at. Право на конкретный тендер решает база под who.
+  async function userBySubject(requestedIssuer, subject) {
+    if (!issuer || requestedIssuer !== issuer || typeof subject !== 'string' || subject.length !== 36 || !UUID.test(subject)) return null
+    return db.read(null, async tx => {
+      await tx.mark('auth')
+      const link = (await tx.query('select user_id from osp_auth.identity_links where issuer = $1 and subject = $2', [issuer, subject.toLowerCase()])).rows[0]
+      if (!link) return null
+      await tx.mark('internal')
+      const row = (await tx.query(`select u.id, u.email, r.role, r.counterparty_id, r.is_approved, r.is_blocked
+        from auth.users u join public.user_roles r on r.user_id=u.id where u.id=$1`, [link.user_id])).rows[0]
+      if (!row || row.is_approved !== true || row.is_blocked !== false) return null
+      return { who: { userId: row.id, email: row.email || '' }, contractor: row.role === 'contractor' || row.counterparty_id != null }
+    })
+  }
+
   async function isAdminOrSuperTx(tx, userId) {
     const role = (await tx.query('select role, is_approved from public.user_roles where user_id = $1', [userId])).rows[0]
     if (role?.role === 'admin') return true
@@ -379,5 +396,5 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
     })
   }
 
-  return { completeLogin, resolveLoginTx, linkByEmailTx, accountActiveTx, listRequests, listLinks, createUser, link, reject, reopen, unlink, issuer, log }
+  return { completeLogin, resolveLoginTx, linkByEmailTx, accountActiveTx, userBySubject, listRequests, listLinks, createUser, link, reject, reopen, unlink, issuer, log }
 }

@@ -1,0 +1,35 @@
+{
+  "about": "Синтетический отказ реального обработчика Tender",
+  "request": {
+    "method": "POST",
+    "url": "/api/integration/v1/tenders/00000000-0000-4000-8000-000000000001/vor-links",
+    "headers": {
+      "Authorization": "Bearer <синтетический ключ>",
+      "X-Actor-Kc-Sub": "00000000-0000-4000-8000-000000000003",
+      "X-Correlation-Id": "00000000-0000-4000-8000-000000000008",
+      "Idempotency-Key": "00000000-0000-4000-8000-000000000009"
+    },
+    "body": {
+      "estimatProjectId": "10000000-0000-4000-8000-000000000001",
+      "estimateId": "90000000-0000-4000-8000-000000000003",
+      "sourceVorId": "d0000000-0000-4000-8000-000000000003",
+      "sourceContentToken": "sha256:852f6ab14e5aedce1f1db03ccfe85877011bbcfc0735feff0fb26f514e674055",
+      "targetVorId": null,
+      "expectedTargetVersion": null,
+      "replaceConfirmed": false,
+      "name": "Синтетическая ВОР",
+      "actorName": "Вымышленный сотрудник"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "X-Correlation-Id": "00000000-0000-4000-8000-000000000008"
+    },
+    "body": {
+      "error": "source_archived",
+      "message": "Архивную или удаляемую ВОР нельзя подключить",
+      "correlationId": "00000000-0000-4000-8000-000000000008"
+    }
+  }
+}

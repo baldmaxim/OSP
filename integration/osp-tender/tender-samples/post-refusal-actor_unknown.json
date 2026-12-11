@@ -1,0 +1,35 @@
+{
+  "about": "Синтетический отказ реального обработчика Tender",
+  "request": {
+    "method": "POST",
+    "url": "/api/integration/v1/tenders/00000000-0000-4000-8000-000000000001/vor-links",
+    "headers": {
+      "Authorization": "Bearer <синтетический ключ>",
+      "X-Actor-Kc-Sub": "00000000-0000-4000-8000-000000000005",
+      "X-Correlation-Id": "00000000-0000-4000-8000-000000000008",
+      "Idempotency-Key": "00000000-0000-4000-8000-000000000009"
+    },
+    "body": {
+      "estimatProjectId": "10000000-0000-4000-8000-000000000001",
+      "estimateId": "90000000-0000-4000-8000-000000000001",
+      "sourceVorId": "d0000000-0000-4000-8000-000000000001",
+      "sourceContentToken": "sha256:57eeb0dca639cf68bdaa52fbc2b2e71d2b9660f3e6fd2c1a7af2ca84efce6608",
+      "targetVorId": null,
+      "expectedTargetVersion": null,
+      "replaceConfirmed": false,
+      "name": "Синтетическая ВОР",
+      "actorName": "Вымышленный сотрудник"
+    }
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "X-Correlation-Id": "00000000-0000-4000-8000-000000000008"
+    },
+    "body": {
+      "error": "actor_unknown",
+      "message": "Пользователь не сопоставлен или неактивен",
+      "correlationId": "00000000-0000-4000-8000-000000000008"
+    }
+  }
+}

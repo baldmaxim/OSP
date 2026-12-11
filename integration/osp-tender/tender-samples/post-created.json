@@ -1,0 +1,40 @@
+{
+  "about": "Реальное создание связи в PostgreSQL: сохранены кэш и стартовый базис.",
+  "request": {
+    "method": "POST",
+    "url": "/api/integration/v1/tenders/000026b8-0000-4000-8000-0000000003db/vor-links",
+    "headers": {
+      "Authorization": "Bearer <синтетический ключ>",
+      "X-Actor-Kc-Sub": "000026b8-0000-4000-8000-0000000003d9",
+      "X-Correlation-Id": "000026b8-0000-4000-8000-000000000033",
+      "Idempotency-Key": "000026b8-0000-4000-8000-0000000003e1"
+    },
+    "body": {
+      "estimatProjectId": "000026b8-0000-4000-8000-0000000003d6",
+      "estimateId": "90000000-0000-4000-8000-000000000001",
+      "sourceVorId": "000026b8-0000-4000-8000-0000000000b4",
+      "sourceContentToken": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "targetVorId": null,
+      "expectedTargetVersion": null,
+      "replaceConfirmed": false,
+      "name": "Новый слот",
+      "actorName": "Чужое имя из тела"
+    }
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "X-Correlation-Id": "000026b8-0000-4000-8000-000000000033"
+    },
+    "body": {
+      "linkId": "14247e00-80a5-4e9e-92dc-f25e66a36c70",
+      "targetVorId": "0db9c5dd-6a4e-41b8-a94a-c1d85d0b8319",
+      "targetVersion": "2",
+      "sourceContentToken": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "status": "linked",
+      "actuality": "not_released",
+      "replaced": null,
+      "url": "https://tender.example.invalid/tenders/000026b8-0000-4000-8000-0000000003db?tab=package#vor-0db9c5dd-6a4e-41b8-a94a-c1d85d0b8319"
+    }
+  }
+}

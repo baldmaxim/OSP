@@ -60,9 +60,11 @@ describe('osp-api: права объявлены на маршруте, закр
   let supa
   let s3
   let app
+  let newPortalApp
 
   before(async () => {
-    ;({ buildApp } = await import(path.join(SERVER, 'src', 'app.js')))
+    const { buildApp: build, defaultDeps } = await import(path.join(SERVER, 'src', 'app.js'))
+    buildApp = build
     ;({ access, installAccess } = await import(path.join(SERVER, 'src', 'lib', 'access.js')))
     ;({ OPEN_ROUTES } = await import(path.join(SERVER, 'src', 'open-routes.js')))
     ;({ z } = await import(path.join(SERVER, 'node_modules', 'zod', 'index.js')))
@@ -72,17 +74,26 @@ describe('osp-api: права объявлены на маршруте, закр
       views: { kp_rates_registry: [], supply_rates_registry: [] }, viewTotal: 0,
     })
     s3 = await startFakeS3()
-    app = buildApp({
-      logger: false,
-      config: {
+    const baseConfig = {
         host: '127.0.0.1', port: 0, supabaseUrl: supa.url, supabaseAnonKey: 'anon-test-key', supabaseServiceKey: 'service-test-key',
         s3: { endpoint: s3.url, region: 'ru-central-1', bucket: 'osp', accessKeyId: 'AKIDTEST', secretAccessKey: 'secret-test' },
         anthropicApiKey: 'anthropic-test-key', ratesApiKeys: ['rk-one'], security: { apiKeysSource: 'env' },
-      },
-    })
+    }
+    app = buildApp({ logger: false, config: baseConfig })
+    // Новый портал регистрирует два утверждённых межсистемных адреса, даже
+    // выключенных флагом. На старом Supabase адресов вообще нет.
+    const fakeDb = { read: async (_who, fn) => fn({ query: async () => ({ rows: [] }) }),
+      write: async () => { throw Object.assign(new Error('Нет схемы'), { code: '42P01' }) },
+      close: async () => {}, recovery: () => null, stats: () => ({}) }
+    newPortalApp = buildApp({ logger: false, config: { ...baseConfig,
+      db: { url: 'postgres://fake:fake@localhost/fake', poolMax: 2 },
+      dbGateway: { upstream: 'http://127.0.0.1:9', secret: 'gateway-secret-0123456789-abcdefghij', dbRole: 'api_login' },
+      estimat: { live: false, inbound: false, timers: false },
+    }, deps: { ...defaultDeps, createDb: () => fakeDb } })
   })
   after(async () => {
     await app?.close()
+    await newPortalApp?.close()
     await supa?.close()
     await s3?.close()
   })
@@ -105,11 +116,16 @@ describe('osp-api: права объявлены на маршруте, закр
 
   it('снимок «маршрут → права»: новый маршрут, новое открытое право или новое поле тела видны в diff', async () => {
     await app.ready() // шлюз данных регистрируется со своим разбором тела — виден после запуска
-    const table = [...app.accessTable].sort((a, b) => `${a.url} ${a.method}`.localeCompare(`${b.url} ${b.method}`))
+    await newPortalApp.ready()
+    const conditional = newPortalApp.accessTable.filter(r => OPEN_ROUTES.some(o => o.newPortalOnly && o.method === r.method && o.url === r.url))
+    assert.equal(conditional.length, 2)
+    const table = [...app.accessTable, ...conditional].sort((a, b) => `${a.url} ${a.method}`.localeCompare(`${b.url} ${b.method}`))
     compareWithBaseline('routes.json', table)
     // Утверждённый список и зарегистрированные открытые маршруты совпадают в обе стороны.
     const open = table.filter((r) => r.kind !== 'user').map((r) => `${r.method} ${r.url} ${r.kind}`).sort()
     assert.deepEqual(open, OPEN_ROUTES.map((r) => `${r.method} ${r.url} ${r.kind}`).sort())
+    assert.deepEqual(app.accessTable.filter(r => r.kind !== 'user').map(r => `${r.method} ${r.url} ${r.kind}`).sort(),
+      OPEN_ROUTES.filter(r => !r.newPortalOnly).map(r => `${r.method} ${r.url} ${r.kind}`).sort())
     for (const r of OPEN_ROUTES) assert.ok(r.reason && r.reason.length > 20, `у открытого маршрута нет обоснования: ${r.method} ${r.url}`)
     // Шлюз данных передаёт запрос в PostgREST как есть: схемы тела у него нет, зато есть список
     // разрешённого (allow.json) и правила по строкам в базе — принятое исключение, docs/API_RULES.md.
@@ -198,6 +214,7 @@ describe('osp-api: права объявлены на маршруте, закр
       'GET /api/estimat/tenders/:id/live': { method: 'GET', url: '/api/estimat/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/live' },
       'GET /api/estimat/links/:id/live': { method: 'GET', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/live?baseline=release' },
       'POST /api/estimat/tenders/:id/live/refresh': { method: 'POST', url: '/api/estimat/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/live/refresh', payload: {} },
+      'POST /api/estimat/links/:id/unlink': { method: 'POST', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/unlink', payload: { expectedTargetVersion: '1' } },
       // Сверка договоров с Signal (src/routes/signal.js): здесь своей базы нет — возможность выключена: status отвечает «выключено»,
       // остальное — 503 после проверки прав. Работа, права на настоящей базе и охват — tests/osp-api/signal-routes.test.mjs.
       'GET /api/signal/status': { method: 'GET', url: '/api/signal/status' },
@@ -247,6 +264,18 @@ describe('osp-api: права объявлены на маршруте, закр
     measured['GET /api/rates'] = {
       'без ключа': await code('GET', '/api/rates'),
       'верный ключ': await code('GET', '/api/rates', { 'x-api-key': 'rk-one' }),
+    }
+    for (const [title, req] of [
+      ['GET /api/integration/v1/tenders', { method: 'GET', url: '/api/integration/v1/tenders' }],
+      ['POST /api/integration/v1/tenders/:tenderId/vor-links', { method: 'POST', url: '/api/integration/v1/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/vor-links', payload: {} }],
+    ]) {
+      assert.equal((await app.inject(req)).statusCode, 404, 'на старом портале адрес отсутствует')
+      measured[title] = {}
+      for (const [label,headers] of [['без ключа',{}],['неверный ключ',{'x-api-key':'fake-invalid'}],['токен пользователя',{authorization:`Bearer ${U.admin.token}`}]]) {
+        const r=await newPortalApp.inject({...req,headers})
+        measured[title][label]=r.statusCode
+        assert.equal(r.json().error,'integration_disabled')
+      }
     }
     // Шлюз данных здесь не настроен (данные в Supabase): маршрут закрыт для всех. Права самого шлюза —
     // tests/osp-api/db-gateway.test.mjs.

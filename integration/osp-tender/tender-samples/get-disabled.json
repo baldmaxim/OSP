@@ -1,0 +1,28 @@
+{
+  "about": "Реальная привязка и охват в PostgreSQL.",
+  "request": {
+    "method": "GET",
+    "url": "/api/integration/v1/tenders?estimatProjectId=000026b8-0000-4000-8000-0000000003d7&active=true",
+    "headers": {
+      "Authorization": "Bearer <синтетический ключ>",
+      "X-Actor-Kc-Sub": "000026b8-0000-4000-8000-0000000003d9",
+      "X-Correlation-Id": "000026b8-0000-4000-8000-000000000033",
+      "Idempotency-Key": "000026b8-0000-4000-8000-0000000003e1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "X-Correlation-Id": "000026b8-0000-4000-8000-000000000033"
+    },
+    "body": {
+      "binding": {
+        "state": "disabled",
+        "objectId": "000026b8-0000-4000-8000-0000000003d5",
+        "objectName": "Выключенный объект"
+      },
+      "items": [],
+      "nextCursor": null
+    }
+  }
+}

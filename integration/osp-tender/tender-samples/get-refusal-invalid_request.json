@@ -1,0 +1,24 @@
+{
+  "about": "Синтетический отказ реального обработчика Tender",
+  "request": {
+    "method": "GET",
+    "url": "/api/integration/v1/tenders?estimatProjectId=10000000-0000-4000-8000-000000000001&active=true",
+    "headers": {
+      "Authorization": "Bearer <синтетический ключ>",
+      "X-Actor-Kc-Sub": "not-uuid",
+      "X-Correlation-Id": "00000000-0000-4000-8000-000000000008",
+      "Idempotency-Key": "00000000-0000-4000-8000-000000000009"
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "X-Correlation-Id": "00000000-0000-4000-8000-000000000008"
+    },
+    "body": {
+      "error": "invalid_request",
+      "message": "Неверные данные запроса",
+      "correlationId": "00000000-0000-4000-8000-000000000008"
+    }
+  }
+}

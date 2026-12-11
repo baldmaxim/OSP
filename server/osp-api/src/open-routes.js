@@ -7,8 +7,12 @@ import { COVERS_OPEN_REASON, COVER_THUMBS_OPEN_REASON } from './routes/covers.js
 import { AUTH_CONFIG_REASON, AUTH_LOGIN_REASON, AUTH_LOGOUT_REASON } from './routes/auth.js'
 import { OIDC_LOGIN_REASON, OIDC_CALLBACK_REASON } from './routes/oidc.js'
 import { SIGNUP_CHALLENGE_REASON, SIGNUP_REGISTER_REASON, SIGNUP_PREVIEW_REASON, SIGNUP_CONFIRM_REASON, SIGNUP_CLAIM_REASON, PASSWORD_FORGOT_REASON, PASSWORD_RESET_REASON } from './routes/signup.js'
+import { ESTIMAT_LIST_URL, ESTIMAT_ATTACH_URL, ESTIMAT_LIST_REASON, ESTIMAT_ATTACH_REASON } from './routes/estimatIntegration.js'
 
 export const OPEN_ROUTES = [
+  // В-доп.8: владелец утвердил отдельный scope/key, только собственная БД + шлюз.
+  { method: 'GET', url: ESTIMAT_LIST_URL, kind: 'apiKey', reason: ESTIMAT_LIST_REASON, newPortalOnly: true },
+  { method: 'POST', url: ESTIMAT_ATTACH_URL, kind: 'apiKey', reason: ESTIMAT_ATTACH_REASON, newPortalOnly: true },
   {
     method: 'GET', url: '/api/health', kind: 'open',
     reason: 'Проверка «служба жива» для выкладки и мониторинга: отдаёт только признаки настройки, без данных',

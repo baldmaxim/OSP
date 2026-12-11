@@ -199,7 +199,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
   const origin=ORIGIN(publicOrigin)
   const at=()=>dateOf(now())
   const blocked=signal=>{ try { return signal?.aborted||isReadOnly() } catch { return true } }
-  const writable=signal=>{ if (blocked(signal)) throw fail('integration_disabled') }
+  const writable=(signal,canStart)=>{ if (blocked(signal)||(canStart&&!canStart())) throw fail('integration_disabled') }
   const url=(t,s=null)=>{
     if (!origin) throw fail('integration_disabled')
     return origin+'/tenders/'+t+(s===null?'':'?tab=package#vor-'+s)
@@ -229,13 +229,13 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
     values($1,$2,null,null,$3,$4,$5)`,[tenderId,kind,
     kind==='estimat_vor_unlinked'?'Живая ВОР EstiMat отвязана':kind==='estimat_vor_replaced'?'Источник живой ВОР EstiMat заменён':'Подключена живая ВОР EstiMat',
     user.name??'Пользователь',user.role])
-  const finish=async(tx,c,result,signal)=>{
-    writable(signal)
+  const finish=async(tx,c,result,signal,canStart)=>{
+    writable(signal,canStart)
     const res=await tx.query(`update osp_private.integration_requests set status='done',claimed_until=null,http_status=$6,response=$7::jsonb,
       expires_at=greatest(expires_at,$8::timestamptz+interval '24 hours')
       where ${CLAIM_MATCH} and claimed_until>$8`,[...claimArgs(c),result.httpStatus,JSON.stringify(result.body),at()])
     if (res.rowCount!==1) throw fail('idempotency_in_progress')
-    writable(signal) // барьер мог измениться во время последней SQL-команды, до COMMIT
+    writable(signal,canStart) // барьер мог измениться во время последней SQL-команды, до COMMIT
     return result
   }
   // При конкурирующем опросе upsert(false) уже удерживает ряд источника. Не выдаём
@@ -292,33 +292,34 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
     async preflightAttach(who,tenderId,body) {
       return guarded(()=>db.read(who,tx=>preflight(tx,uuidOf(tenderId),normalizeBody(body))))
     },
-    async claimRequest({apiKeyId,idempotencyKey,requestSha256,route,correlationId}) {
+    async claimRequest({apiKeyId,idempotencyKey,requestSha256,route,correlationId,signal,canStart}) {
       return guarded(async()=>{
         const key=uuidOf(apiKeyId), idem=uuidOf(idempotencyKey), corr=uuidOf(correlationId)
         if (typeof requestSha256!=='string'||requestSha256.length!==64||!SHA.test(requestSha256)||route!==ESTIMAT_LINK_ROUTE) throw fail('invalid_request')
-        writable()
+        writable(signal,canStart)
         return db.write(null,async tx=>{
-          writable()
+          writable(signal,canStart)
           await lockKey(tx,key)
-          writable()
+          writable(signal,canStart)
           const start=at()
           const inserted=(await tx.query(`insert into osp_private.integration_requests
             (api_key_id,idempotency_key,route,request_sha256,correlation_id,created_at,claimed_until,expires_at)
             values($1,$2,$3,$4,$5,$6,$6::timestamptz+interval '60 seconds',$6::timestamptz+interval '24 hours')
             on conflict(api_key_id,idempotency_key) do nothing returning ${CLAIM_FIELDS}`,[key,idem,route,requestSha256,corr,start])).rows[0]
-          if (inserted) { writable(); return {kind:'claimed',apiKeyId:key,idempotencyKey:idem,requestSha256,route,lease:inserted.lease} }
+          if (inserted) { writable(signal,canStart); return {kind:'claimed',apiKeyId:key,idempotencyKey:idem,requestSha256,route,lease:inserted.lease} }
           const existing=(await tx.query(`select ${CLAIM_FIELDS},claimed_until>$3 as leased from osp_private.integration_requests
             where api_key_id=$1 and idempotency_key=$2 for update`,[key,idem,at()])).rows[0]
+          writable(signal,canStart)
           if (!existing) throw fail('idempotency_in_progress')
           if (existing.requestSha256!==requestSha256||existing.route!==route) throw fail('idempotency_conflict')
           if (existing.status==='done') return replayOf(existing)
           if (existing.leased) throw fail('idempotency_in_progress')
-          writable()
+          writable(signal,canStart)
           const takeover=(await tx.query(`update osp_private.integration_requests set claimed_until=$3::timestamptz+interval '60 seconds',
             expires_at=greatest(expires_at,$3::timestamptz+interval '24 hours') where api_key_id=$1 and idempotency_key=$2
             and status='in_progress' and claimed_until<=$3 returning claimed_until::text as lease`,[key,idem,at()])).rows[0]
           if (!takeover) throw fail('idempotency_in_progress')
-          writable()
+          writable(signal,canStart)
           return {kind:'claimed',apiKeyId:key,idempotencyKey:idem,requestSha256,route,lease:takeover.lease}
         })
       })
@@ -368,7 +369,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
     },
     // Ошибка откатывает всё; caller вызывает releaseClaim отдельно также при сетевом/предварительном отказе.
     // Передача claim не даёт прав: сверяем тело+sub+тендер, действующий ключ, lease, реальный who.
-    async attachLink(who,tenderId,body,{data,etag,checkedAt,apiKeyId,claim,correlationId,actorSub,signal}={}) {
+    async attachLink(who,tenderId,body,{data,etag,checkedAt,apiKeyId,claim,correlationId,actorSub,signal,canStart}={}) {
       return guarded(async()=>{
         const t=uuidOf(tenderId), b=normalizeBody(body), c=claimOf(claim), key=uuidOf(apiKeyId), corr=uuidOf(correlationId)
         if (typeof who?.userId!=='string'||who.userId.length!==36||!UUID.test(who.userId)) throw fail('actor_unknown')
@@ -380,9 +381,9 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
         if (data.contentToken!==b.sourceContentToken) throw fail('source_changed',{contentToken:data.contentToken})
         if (data.archived||data.deletionMarked) throw fail('source_archived')
         if (!Number.isInteger(data.vorNo)||data.vorNo<1) throw fail('estimat_unavailable')
-        writable(signal)
+        writable(signal,canStart)
         return db.write(who,async tx=>{
-          writable(signal)
+          writable(signal,canStart)
           // Ключ → строка идемпотентности → advisory объекта → тендер → слот/файл → источник.
           await tx.mark('internal')
           await lockKey(tx,key)
@@ -398,19 +399,19 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           const target=await preflight(tx,t,b)
           await tx.mark('internal')
           const user=await actor(tx)
-          writable(signal)
+          writable(signal,canStart)
           // Сначала кэш, затем ссылка (FK по тройке). При опоздавшей проверке не строим
           // начальный базис из старого снимка; даже одинаковые contentToken могут иметь разные цены/шапку.
           let confirmedAt=started
           if (!await liveStore.writeContent(tx,data,{etag,checkedAt:started,intervalSec,signal})) {
-            writable(signal)
+            writable(signal,canStart)
             // Не держим проекцию проигравшего DTO и не переписываем новый снимок.
             data=null
             const winner=await winningSnapshot(tx,b,signal)
             data=winner.data
             confirmedAt=winner.okAt
           }
-          writable(signal)
+          writable(signal,canStart)
           let slotId=target.targetVorId??randomUUID()
           const old=target.openLink
           // Повтор новой команды на уже связанный тот же источник — 200 без изменения истории,
@@ -421,8 +422,8 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
               actuality:estimatActuality({status:'ok',hasPayload:true,contentToken:data.contentToken,okAt:confirmedAt,intervalMultiplier:1},
                 old.releasedToken,{now:at(),intervalSec}).actuality,replaced:null,url:url(t,slotId)}}
             await lockKey(tx,key)
-            writable(signal)
-            return finish(tx,c,result,signal)
+            writable(signal,canStart)
+            return finish(tx,c,result,signal,canStart)
           }
           if (target.targetVorId===null) {
             await tx.query(`insert into osp_private.tender_vor_slots(id,tender_id,name,created_via,created_by)
@@ -450,7 +451,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
               where id=$1 and state<>'ended'`,[old.linkId,user.id])
             if (!ended.rowCount) throw fail('target_version_conflict')
           }
-          writable(signal)
+          writable(signal,canStart)
           const basis=buildEstimatBasis(data)
           const linkId=randomUUID(), basisId=randomUUID()
           const sourceName=data.name.trim().slice(0,1000)||'ВОР № '+data.vorNo
@@ -467,19 +468,20 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           const version=(await tx.query('update osp_private.tender_vor_slots set row_version=row_version+1 where id=$1 returning row_version::text as version',[slotId])).rows[0].version
           await audit(tx,{tenderId:t,user,kind:old?'estimat_vor_replaced':'estimat_vor_linked'})
           await lockKey(tx,key)
-          writable(signal)
+          writable(signal,canStart)
           return finish(tx,c,{httpStatus:old?200:201,body:{linkId,targetVorId:slotId,targetVersion:version,
             sourceContentToken:data.contentToken,status:'linked',actuality:'not_released',
-            replaced:old?{linkId:old.linkId,sourceVorId:old.sourceVorId}:null,url:url(t,slotId)}},signal)
+            replaced:old?{linkId:old.linkId,sourceVorId:old.sourceVorId}:null,url:url(t,slotId)}},signal,canStart)
         })
       })
     },
-    async unlink(who,linkId,{expectedTargetVersion,correlationId,signal}={}) {
+    async unlink(who,linkId,{expectedTargetVersion,correlationId,signal,canStart}={}) {
       return guarded(async()=>{
         const l=uuidOf(linkId), expected=versionOf(expectedTargetVersion)
         uuidOf(correlationId)
-        writable(signal)
+        writable(signal,canStart)
         return db.write(who,async tx=>{
+          writable(signal,canStart)
           const context=()=>tx.query('select osp_private.estimat_inbound_unlink_context($1) as r',[l]).then(r=>r.rows[0].r)
           const first=await context()
           await tx.query("select osp_private.estimat_tender_require($1,'edit',null)",[first.tenderId])
@@ -491,12 +493,12 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           if (current.state==='ended'||current.targetVersion!==expected) throw fail('target_version_conflict',{currentTargetVersion:current.targetVersion})
           await tx.mark('internal')
           const user=await actor(tx)
-          writable(signal)
+          writable(signal,canStart)
           await tx.query("update osp_private.estimat_vor_links set state='ended',end_reason='unlinked',ended_at=now(),ended_by=$2 where id=$1",[l,user.id])
           const version=(await tx.query('update osp_private.tender_vor_slots set row_version=row_version+1 where id=$1 returning row_version::text as version',[current.slotId])).rows[0].version
           const result={linkId:l,targetVorId:current.slotId,targetVersion:version,state:'ended',endReason:'unlinked'}
           await audit(tx,{tenderId:current.tenderId,user,kind:'estimat_vor_unlinked'})
-          writable(signal)
+          writable(signal,canStart)
           return result
         })
       })
