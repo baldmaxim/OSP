@@ -74,6 +74,10 @@ checks(n,ok,what) AS (
      AND tgname='estimat_supply_source_lineage_write' AND tgenabled<>'D')
    AND coalesce(pg_get_viewdef(to_regclass('osp_private.estimat_supply_file_mapping'),true) LIKE '%bound_source_id%',false)
    AND coalesce(pg_get_functiondef(to_regprocedure('public.supply_estimate_rename(uuid,text,text)')) LIKE '%osp.estimat_supply_rename%',false)
+   AND EXISTS(SELECT 1 FROM pg_class WHERE oid=to_regclass('osp_private.estimat_supply_confirmed_file')
+     AND reloptions @> ARRAY['security_invoker=true'])
+   AND coalesce(pg_get_functiondef(to_regprocedure('osp_private.estimat_supply_source_lineage_write()')) LIKE '%estimat_supply_confirmed_file%',false)
+   AND coalesce(pg_get_functiondef(to_regprocedure('osp_private.estimat_supply_source_mapping_guard()')) LIKE '%estimat_supply_confirmed_file%',false)
    AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('osp_private.estimat_supply_source_lineage')
      AND contype='f' AND confdeltype='c' AND convalidated),
    'сохранённая обычная линия переживает удаление файлов и перенос цены по RPC'

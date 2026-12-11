@@ -696,15 +696,30 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     await aLocked.promise
     try{await assert.rejects(restoreH(),{code:'40001'});assert.deepEqual(await supplySources(x),oldRows)}
     finally{aResume.resolve();await blocker}
-    await restoreH()
+    // Реальный парсер уже разобрал P3, но до сохранения опубликована
+    // P4. P3 всё ещё живая ordinary версия этой линии. Проверяем сразу
+    // после COMMIT H (ещё нет следующего прохода/очистки A).
+    const p3Doc=(await docs(x)).find(d=>d.id===p3.s3DocumentId)
+    const parsedP3=await parseInChild(files.get(p3Doc.s3_key).bytes,null)
+    assert.ok(!parsedP3.error&&parsedP3.positions.length>0)
+    await newRelease(x,{...x.data,contentToken:TOKEN('d')})
+    const p4=await publish(x)
+    assert.notEqual(p4.s3DocumentId,p3.s3DocumentId)
+    assert.ok((await supplyMapping(x)).every(m=>m.boundSourceId===h.id))
+    await sql(`update public.tender_supply_sources set s3_document_id=$2,source_version=$3,positions=$4::jsonb where id=$1`,
+      [h.id,p3.s3DocumentId,'file:'+p3.s3DocumentId+':parsed-before-P4',JSON.stringify(parsedP3.positions)])
     const atomic=await supplySources(x)
     assert.ok(atomic.find(s=>s.id===h.id).positions_count>0)
     assert.equal(atomic.find(s=>s.id===a.id).positions_count,0)
+    assert.equal(atomic.reduce((n,s)=>n+s.positions_count,0),atomic.find(s=>s.id===h.id).positions_count)
     assert.equal(atomic.find(s=>s.id===a.id).source_version,'vor2-shadow:'+h.id+':'+p3.s3DocumentId)
+    // Запоздалая запись W не должна восстановить второй объём, пока
+    // следующая версия P4 ещё не разобрана.
     await assert.rejects(sql(`update public.tender_supply_sources set positions='[{"name":"Материал","unit":"м","volume":6}]' where id=$1`,[a.id]),{code:'40001'})
     await job.runOnce()
     sources=await supplySources(x)
-    assert.equal(sources.find(s=>s.id===h.id).s3_document_id,p3.s3DocumentId)
+    assert.equal(sources.find(s=>s.id===h.id).s3_document_id,p4.s3DocumentId)
+    assert.equal(sources.find(s=>s.id===a.id).source_version,'vor2-shadow:'+h.id+':'+p4.s3DocumentId)
     assert.ok(sources.find(s=>s.id===h.id).positions_count>0)
     assert.equal(sources.find(s=>s.id===a.id).positions_count,0)
     assert.equal(sources.length,2);assert.deepEqual(await supplyRates(x),prices)

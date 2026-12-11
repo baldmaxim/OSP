@@ -268,8 +268,9 @@ BEGIN
     -- При повторной публикации H уже разобран, а A могла восстановиться
     -- после удаления всех файлов. Не оставляем два объёма между двумя
     -- запросами браузера/службы: zero A в той же транзакции с H.
-    -- Только действительный ожидаемый текущий файл той же линии, один
-    -- доказанный список, другой retained vor_tab. Цен/ссылок не касаемся.
+    -- Любая ещё существующая обычная версия той же линии: пока парсер
+    -- разбирал P3, могла опубликоваться P4. Не ждём разбора новой книги
+    -- для устранения дубля. Цен/ссылок не касаемся.
     IF NEW.source_version LIKE 'file:'||NEW.s3_document_id::text||':%'
       AND NOT public.supply_rates_locked(NEW.tender_id) THEN
       BEGIN
@@ -277,11 +278,10 @@ BEGIN
         -- списка). NOWAIT откатывает H и предлагает повторить операцию.
         WITH chosen AS MATERIALIZED (
           SELECT a.id FROM public.tender_supply_sources a
-          JOIN osp_private.estimat_supply_file_mapping m ON a.tender_id=m.tender_id AND a.estimate_name=m.estimate_name
-          JOIN osp_private.estimat_slot_current_document c ON c.tender_id=m.tender_id AND c.document_id=m.document_id
+          JOIN osp_private.estimat_supply_confirmed_file m ON a.tender_id=m.tender_id AND a.estimate_name=m.estimate_name
           WHERE m.document_id=NEW.s3_document_id AND m.tender_id=NEW.tender_id
-            AND NOT m.binding_conflict AND m.bound_source_id=NEW.id
-            AND m.estimate_name<>NEW.estimate_name AND a.source='vor_tab'
+            AND m.bound_source_id=NEW.id
+            AND a.source='vor_tab'
             AND (a.positions_count>0 OR a.source_version IS DISTINCT FROM 'vor2-shadow:'||NEW.id::text||':'||NEW.s3_document_id::text)
           FOR UPDATE OF a NOWAIT
         )
@@ -347,6 +347,17 @@ FROM osp_private.estimat_supply_line_binding b JOIN public.s3_documents d
   ON d.owner_type='tender' AND d.owner_id=b.tender_id AND d.version_group_id=b.group_id
 WHERE d.doc_category IN ('vor','vor_statement') AND d.file_name ~* '\.(xlsx|xlsm|xls)$';
 
+-- Общее доказательство разобранной версии для обоих триггеров.
+-- Совпадает с shadowedTabNames: все живые версии группы, не только
+-- последняя. Удалённый исторический документ не входит в file_mapping.
+CREATE OR REPLACE VIEW osp_private.estimat_supply_confirmed_file WITH (security_invoker=true) AS
+SELECT m.tender_id,m.document_id,m.estimate_name,m.bound_source_id
+FROM osp_private.estimat_supply_file_mapping m
+JOIN public.tender_supply_sources h ON h.id=m.bound_source_id AND h.tender_id=m.tender_id
+  AND h.source='vor_file' AND h.s3_document_id=m.document_id
+  AND h.source_version LIKE 'file:'||m.document_id::text||':%'
+WHERE NOT m.binding_conflict AND h.estimate_name<>m.estimate_name;
+
 CREATE OR REPLACE FUNCTION osp_private.estimat_supply_mapping(p_tender uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path=pg_catalog,pg_temp SET application_name='osp:internal'
@@ -381,13 +392,8 @@ AS $$
 DECLARE hint record; v_tender uuid; v_group uuid; v_rename boolean:=false; v_scope uuid[];
 BEGIN
   IF NEW.source='vor_tab' AND jsonb_typeof(NEW.positions)='array' AND jsonb_array_length(NEW.positions)>0
-    AND EXISTS(SELECT 1 FROM osp_private.estimat_supply_file_mapping m
-      JOIN osp_private.estimat_slot_current_document c ON c.tender_id=m.tender_id AND c.document_id=m.document_id
-      JOIN public.tender_supply_sources h ON h.id=m.bound_source_id AND h.tender_id=m.tender_id
-        AND h.source='vor_file' AND h.s3_document_id=m.document_id
-        AND h.source_version LIKE 'file:'||m.document_id::text||':%'
-      WHERE m.tender_id=NEW.tender_id AND m.estimate_name=NEW.estimate_name AND NOT m.binding_conflict
-        AND h.id<>NEW.id AND h.estimate_name<>NEW.estimate_name) THEN
+    AND EXISTS(SELECT 1 FROM osp_private.estimat_supply_confirmed_file m
+      WHERE m.tender_id=NEW.tender_id AND m.estimate_name=NEW.estimate_name AND m.bound_source_id<>NEW.id) THEN
     -- Устаревший снимок W после успешной записи H нельзя вернуть в A.
     RAISE EXCEPTION 'Файл ВОР уже разобран — перечитайте состав' USING ERRCODE='40001';
   END IF;
