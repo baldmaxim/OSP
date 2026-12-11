@@ -23,13 +23,27 @@ const computeNormName = (s) =>
 // каждую позицию при каждой перерисовке, а функция чистая и дорогая (NFC + 3 regex).
 const NN_CACHE = new Map()
 const NN_CACHE_LIMIT = 100000
+const NN_CACHE_CHARS = 2_000_000
+const NN_CACHE_KEY_CHARS = 2048
+let nnCachedChars = 0
+// Потоковая проверка выпуска: тот же ключ, но не оставляем содержимое
+// большого внешнего файла в глобальном кэше процесса.
+export const normNameUncached = s => computeNormName(String(s ?? ''))
 export const normName = (s) => {
   const key = String(s ?? '')
   let value = NN_CACHE.get(key)
   if (value === undefined) {
     value = computeNormName(key)
-    if (NN_CACHE.size >= NN_CACHE_LIMIT) NN_CACHE.clear()
+    const chars = key.length + value.length
+    // Ограничиваем не только число записей: Excel допускает длинные
+    // наименования, которые не должны занять весь процесс между запросами.
+    if (key.length > NN_CACHE_KEY_CHARS || chars > NN_CACHE_CHARS) return value
+    if (NN_CACHE.size >= NN_CACHE_LIMIT || nnCachedChars + chars > NN_CACHE_CHARS) {
+      NN_CACHE.clear()
+      nnCachedChars = 0
+    }
     NN_CACHE.set(key, value)
+    nnCachedChars += chars
   }
   return value
 }

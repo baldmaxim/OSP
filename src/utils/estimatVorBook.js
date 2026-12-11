@@ -3,9 +3,10 @@
 // участвуют в снимке/книге; пустые колонки цен нужны лишь расценке подрядчика.
 import * as XLSX from 'xlsx'
 import { projectEstimatBasis, projectEstimatContent } from './estimatLiveDiff.js'
-import { bidItemKey, bidUnitKey, buildBidPositions, detectKpColumns, readBidWorkbook } from './bidVor.js'
+import { buildBidPositions, detectKpColumns, readBidWorkbook } from './bidVor.js'
 import { detectMaterialsColumns, parseMaterialsSheet, readMaterialsFromWorkbook } from './vorMaterialsSheet.js'
 import { buildSupplyPositions } from './vorMaterials.js'
+import { normNameUncached } from './supplyRateHelpers.js'
 
 export const ESTIMAT_VOR_GENERATOR_VERSION = 'estimat-vor-1'
 // Действующий предел fillBidVorBytes. Не выдаём книгу, которую кабинет
@@ -53,7 +54,15 @@ const no = value => Number.isSafeInteger(value) ? value : fault('invalid_snapsho
 // UUID шапки хранятся в БД типом uuid: приводим регистр здесь и при восстановлении.
 // Порядок строк/полей содержимого задаёт исключительно общая safe projection Э5а.
 function freezeSnapshot(value) {
-  if (value && typeof value === 'object') {
+  // JSON.stringify сам по себе допускает экранирование NUL/одиночного
+  // суррогата, но PostgreSQL jsonb его отклонит. Проверяем всю безопасную
+  // проекцию, включая поля отбора, не только будущие ячейки Excel.
+  if (typeof value === 'string') {
+    for (const ch of value) {
+      const cp = ch.codePointAt(0)
+      if (cp === 0 || (cp >= 0xd800 && cp <= 0xdfff)) fault('invalid_snapshot')
+    }
+  } else if (value && typeof value === 'object') {
     for (const child of Object.values(value)) freezeSnapshot(child)
     Object.freeze(value)
   }
@@ -143,8 +152,11 @@ function position(row) {
   validText(row.description)
   validText(row.unit)
   exactNumber(row.quantity)
-  if (!clean(row.description) || !clean(row.unit) || !bidItemKey(row.description) || !bidUnitKey(row.unit)) fault('unsupported_content')
-  return { name: clean(row.description), unit: clean(row.unit), volume: row.quantity }
+  const name = clean(row.description)
+  if (!name || !normNameUncached(name)) fault('unsupported_content')
+  // Пустая единица допустима во всех действующих читателях, в том числе
+  // как NULL unit / пустой unit_key ставки. Не подставляем выдуманную.
+  return { name, unit: clean(row.unit), volume: row.quantity }
 }
 
 // Каждая строка порождается по требованию: не держим рядом с XLSX вторую
@@ -186,17 +198,19 @@ function* sheetRows(snapshot, sheetIndex) {
     const p = row.printed
     // Разделы — последовательные блоки исходного порядка. Если категория
     // повторилась позже, новый блок не переставляет работы и не меняет объём.
-    if (!category || category.id !== row.costCategoryId || category.name !== p.costCategoryName) {
+    const categoryId = row.costCategoryId?.toLowerCase() ?? null
+    const typeId = row.costTypeId?.toLowerCase() ?? null
+    if (!category || category.id !== categoryId || category.name !== p.costCategoryName) {
       if (!clean(p.costCategoryName)) fault('unsupported_content')
-      category = { id: row.costCategoryId, name: p.costCategoryName }
+      category = { id: categoryId, name: p.costCategoryName }
       categoryNo += 1
       type = null
       typeNo = 0
       yield section(String(categoryNo), 'Категория: ' + p.costCategoryName)
     }
-    if (!type || type.id !== row.costTypeId || type.name !== p.costTypeName) {
+    if (!type || type.id !== typeId || type.name !== p.costTypeName) {
       if (!clean(p.costTypeName)) fault('unsupported_content')
-      type = { id: row.costTypeId, name: p.costTypeName }
+      type = { id: typeId, name: p.costTypeName }
       typeNo += 1
       yield section(`${categoryNo}.${typeNo}`, 'Вид: ' + p.costTypeName)
     }
@@ -266,7 +280,7 @@ export function estimateEstimatVorBookLoad(snapshot) {
 }
 
 const sameRows = (actual, expected, fields) => actual.length === expected.length &&
-  actual.every((row, i) => fields.every(key => row[key] === expected[i][key]))
+  actual.every((row, i) => fields.every(key => row[key] === expected[i][key] || Object.is(row[key], expected[i][key])))
 const LIST_FIELDS = ['name', 'unit', 'volume', 'row']
 const STRUCTURE_FIELDS = ['type', 'num', 'code', ...LIST_FIELDS]
 const POSITION_FIELDS = ['kind', 'key', 'itemKey', 'unitKey', 'name', 'unit', 'volume', 'rows']
@@ -297,6 +311,38 @@ function verifyExpectedRows(actual, snapshot, sheetIndex, fields, code) {
 // Проверяем каждый настоящий лист отдельно, чтобы распаковка и разбор
 // книги не удерживали одновременно большие объекты всех листов. В «ВОР»
 // reader использует путь kp, в списках — sheet; оба должны понять состав.
+// Технические пределы действующих обработчиков: bidPositions.js,
+// supplyImport.js, tender_bid_rates (20261102). Архив книги не зависит от
+// пригодности для публикации. Считаем кодовые точки, как char_length в PG.
+export const ESTIMAT_VOR_PUBLICATION_LIMITS = Object.freeze({
+  maxBytes: 25 * MiB, maxBidPositions: 20_000, maxStructureRows: 60_000, maxSupplyPositions: 20_000,
+})
+function textFits(value, min, max) {
+  if (typeof value !== 'string') return false
+  let n = 0
+  for (let i = 0; i < value.length; i++) {
+    if (value.codePointAt(i) > 0xffff) i++
+    if (++n > max) return false
+  }
+  return n >= min
+}
+export function estimatBidPositionFits(p) {
+  return textFits(p.name, 1, 1000) && textFits(p.itemKey, 1, 1000)
+    && textFits(p.unitKey, 0, 100) && (p.unit === null || textFits(p.unit, 0, 100))
+    && (p.volume === null || (Number.isFinite(p.volume) && p.volume >= 0
+      && p.volume < 1e13 && Number(p.volume.toFixed(4)) < 1e13))
+}
+export function estimatVorPublicationError({ empty, byteLength, workPositions, materialPositions,
+  structureRows, supplyPositions, invalidBidPositions }) {
+  const limits = ESTIMAT_VOR_PUBLICATION_LIMITS
+  if (empty) return 'empty'
+  if (byteLength > limits.maxBytes) return 'too_large'
+  if (workPositions + materialPositions > limits.maxBidPositions
+      || structureRows > limits.maxStructureRows || supplyPositions > limits.maxSupplyPositions) return 'too_many'
+  if (invalidBidPositions) return 'bid_position_limits'
+  return null
+}
+
 function verifyReaders(ws, snapshot, sheetIndex, code) {
   const name = SHEETS[sheetIndex], sheet = readerSheet(ws)
   const wb = { SheetNames: [name], Sheets: { [name]: sheet } }
@@ -305,12 +351,11 @@ function verifyReaders(ws, snapshot, sheetIndex, code) {
     const parsed = readBidWorkbook(wb)
     if (snapshot.rows.length === 0) {
       if (parsed.error !== 'no_positions') fault(code)
-    } else {
-      if (parsed.error) fault(code)
-      verifyExpectedRows(parsed.structure, snapshot, sheetIndex, STRUCTURE_FIELDS, code)
-      if ([...parsed.works, ...parsed.materials].some(p => !Number.isFinite(p.volume))) fault(code)
+      return { structureRows: 0 }
     }
-    return null
+    if (parsed.error) fault(code)
+    verifyExpectedRows(parsed.structure, snapshot, sheetIndex, STRUCTURE_FIELDS, code)
+    return { structureRows: parsed.structure.length }
   }
   const kind = sheetIndex === 1 ? 'work' : 'material'
   const det = detectMaterialsColumns(sheet)
@@ -319,15 +364,44 @@ function verifyReaders(ws, snapshot, sheetIndex, code) {
   if (result.error) fault(code)
   verifyExpectedRows(result.rows, snapshot, sheetIndex, LIST_FIELDS, code)
   const expected = buildBidPositions(kind, result.rows)
-  if (expected.some(p => !Number.isFinite(p.volume))) fault(code)
-  if (sheetIndex === 2 && buildSupplyPositions(result.rows).some(p => p.units
-    ? p.units.some(u => !Number.isFinite(u.volume)) : !Number.isFinite(p.volume))) fault(code)
+  const supply = sheetIndex === 2 ? buildSupplyPositions(result.rows) : []
+  const invalidSupplyVolume = supply.some(p => p.units
+    ? p.units.some(u => !Number.isFinite(u.volume)) : !Number.isFinite(p.volume))
   const parsed = readBidWorkbook(wb)
   if (result.rows.length === 0) {
     if (parsed.error !== 'no_positions') fault(code)
-  } else if (parsed.error || parsed.sources[kind] !== 'sheet'
-      || !sameRows(sheetIndex === 1 ? parsed.works : parsed.materials, expected, POSITION_FIELDS)) fault(code)
-  return { rows: result.rows.length, positions: expected.length }
+    return { rows: 0, positions: 0, supplyPositions: 0, invalidBidPositions: false }
+  }
+  const actual = sheetIndex === 1 ? parsed.works : parsed.materials
+  if (parsed.error || parsed.sources[kind] !== 'sheet' || !sameRows(actual, expected, POSITION_FIELDS)) fault(code)
+  // Даже переполнение агрегата разборщика не изменяет точную исходную
+  // ячейку книги. Архив разрешён; публикация в текущие ограничения — нет.
+  return { rows: result.rows.length, positions: actual.length, supplyPositions: supply.length,
+    invalidBidPositions: invalidSupplyVolume || actual.some(p => !estimatBidPositionFits(p)) }
+}
+
+// Опознаём только фиксированную форму с собственным заголовком EstiMat и
+// всеми тремя точными шапками. Заполненные цены/примечания в списках не
+// влияют на опознание; произвольное содержание ВОР не является анкетой.
+export function isGeneratedEstimatVorBook(wb) {
+  if (wb?.SheetNames?.length !== SHEETS.length || !SHEETS.every((n, i) => wb.SheetNames[i] === n)) return false
+  const cell = (ws, r, c) => ws?.['!data']?.[r]?.[c] ?? ws?.[XLSX.utils.encode_cell({ r, c })]
+  const literal = (ws, r, c, expected) => {
+    const v = cell(ws, r, c)
+    return v?.f == null && v?.F == null && v?.t === 's' && v?.v === expected
+  }
+  const vor = wb.Sheets?.['ВОР']
+  const title = cell(vor, 0, 0)
+  if (title?.f != null || title?.F != null || title?.t !== 's' || typeof title?.v !== 'string' || !/^ВОР EstiMat № -?[0-9]+$/.test(title.v)
+      || !literal(vor, 1, 0, 'Состояние источника')
+      || !['В архиве', 'Действует'].some(v => literal(vor, 1, 1, v))) return false
+  return [VOR_HEADER, WORK_HEADER, MATERIAL_HEADER].every((header, i) => {
+    const ws = wb.Sheets?.[SHEETS[i]]
+    if (!ws?.['!ref']) return false
+    const range = XLSX.utils.decode_range(ws['!ref'])
+    return range.s.r === 0 && range.s.c === 0 && range.e.c === header.length - 1
+      && header.every((value, c) => literal(ws, i === 0 ? 2 : 0, c, value))
+  })
 }
 
 const widths = [
@@ -423,11 +497,15 @@ export function verifyEstimatVorBook(input, snapshot, options) {
     const book = XLSX.read(bytes, { type: 'array', bookSheets: true })
     if (book.SheetNames.length !== SHEETS.length || !SHEETS.every((n, i) => book.SheetNames[i] === n)
         || book.Workbook?.Sheets?.some(s => s.Hidden)) fault('verification_failed')
-    verifyOneSheet(bytes, safe, 0)
+    const structure = verifyOneSheet(bytes, safe, 0)
     const works = verifyOneSheet(bytes, safe, 1)
     const materials = verifyOneSheet(bytes, safe, 2)
-    return { empty: works.rows === 0 && materials.rows === 0, workRows: works.rows, materialRows: materials.rows,
+    const result = { empty: works.rows === 0 && materials.rows === 0, workRows: works.rows, materialRows: materials.rows,
       workPositions: works.positions, materialPositions: materials.positions }
+    return { ...result, publicationError: estimatVorPublicationError({
+      ...result, byteLength: bytes.byteLength, structureRows: structure.structureRows,
+      supplyPositions: materials.supplyPositions, invalidBidPositions: works.invalidBidPositions || materials.invalidBidPositions,
+    }) }
   } catch (err) {
     if (err instanceof EstimatVorBookError) throw err
     return fault('verification_failed')

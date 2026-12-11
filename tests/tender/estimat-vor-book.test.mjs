@@ -10,6 +10,7 @@ import { buildEstimatBasis } from '../../src/utils/estimatLiveDiff.js'
 import {
   ESTIMAT_VOR_GENERATOR_VERSION, ESTIMAT_VOR_MAX_BOOK_BYTES, ESTIMAT_VOR_DEFAULT_LIMITS, ESTIMAT_VOR_HARD_LIMITS, EstimatVorBookError,
   createEstimatReleaseSnapshot, releaseSnapshotFromBasis, buildEstimatVorBook, verifyEstimatVorBook, estimateEstimatVorBookLoad,
+  estimatBidPositionFits, estimatVorPublicationError, ESTIMAT_VOR_PUBLICATION_LIMITS, isGeneratedEstimatVorBook,
 } from '../../src/utils/estimatVorBook.js'
 import { readBidWorkbook, readBidFileBytes, buildBidPositions } from '../../src/utils/bidVor.js'
 import { FILL_MAX_BYTES, fillBidVorBytes } from '../../src/utils/bidVorFill.js'
@@ -61,11 +62,50 @@ describe('Э7a: канонический снимок и книга ВОР', () 
       const result = verifyEstimatVorBook(bytes, snapshot)
       const expected = posOf(data)
       assert.deepEqual(result, { empty: !data.rows.length, workRows: expected.works.length, materialRows: expected.materials.length,
-        workPositions: buildBidPositions('work', expected.works).length, materialPositions: buildBidPositions('material', expected.materials).length })
+        workPositions: buildBidPositions('work', expected.works).length, materialPositions: buildBidPositions('material', expected.materials).length, publicationError: data.rows.length ? null : 'empty' })
       assert.equal(bytes[0], 0x50)
       assert.equal(bytes[1], 0x4b)
       assert.ok(bytes.byteLength < FILL_MAX_BYTES)
     }
+  })
+
+  it('все строки снимка пригодны для JSONB до XLSX, в том числе непечатные поля и фильтры', () => {
+    for (const mutate of [
+      d=>{d.filters.floorsText='СЕКРЕТ\u0000'},
+      d=>{d.filters.categories[0].name='СЕКРЕТ\uD800'},
+      d=>{d.rows[0].printed.notes='СЕКРЕТ\u0000'},
+      d=>{d.rows[0].locationTagName='СЕКРЕТ\uDC00'},
+    ]) {
+      const d=sample('regular');mutate(d)
+      assert.throws(()=>createEstimatReleaseSnapshot(d),failCode('invalid_snapshot'))
+      assert.throws(()=>releaseSnapshotFromBasis(buildEstimatBasis(d),linkOf(d)),failCode('invalid_snapshot'))
+    }
+    const d=sample('regular')
+    d.filters.floorsText='😀'
+    d.rows[0].printed.notes='Текст 🧱'
+    const snapshot=createEstimatReleaseSnapshot(d)
+    const bytes=buildEstimatVorBook(snapshot)
+    assert.equal(snapshot.filters.floorsText,'😀')
+    assert.deepEqual(releaseSnapshotFromBasis(buildEstimatBasis(d),linkOf(d)),snapshot)
+    assert.equal(verifyEstimatVorBook(bytes,snapshot).publicationError,null)
+    const bad=structuredClone(snapshot);bad.filters.floorsText='СЕКРЕТ\u0000'
+    assert.throws(()=>buildEstimatVorBook(bad),failCode('invalid_snapshot'))
+    assert.throws(()=>verifyEstimatVorBook(bytes,bad),failCode('invalid_snapshot'))
+  })
+
+  it('регистр UUID категории и вида не разбивает раздел, написание UUID в снимке сохраняется', () => {
+    const d=sample('regular')
+    d.rows[0].costCategoryId='abcdefff-0000-4000-8000-000000000001'
+    d.rows[0].costTypeId='fedcbaaa-0000-4000-8000-000000000001'
+    d.rows[1].costCategoryId=d.rows[0].costCategoryId.toUpperCase()
+    d.rows[1].costTypeId=d.rows[0].costTypeId.toUpperCase()
+    d.rows[1].printed.costCategoryName=d.rows[0].printed.costCategoryName
+    d.rows[1].printed.costTypeName=d.rows[0].printed.costTypeName
+    const snapshot=createEstimatReleaseSnapshot(d),bytes=buildEstimatVorBook(snapshot)
+    assert.equal(snapshot.rows[1].costTypeId,d.rows[1].costTypeId)
+    assert.equal(snapshot.rows[1].costCategoryId,d.rows[1].costCategoryId)
+    assert.equal(readBidFileBytes(bytes).structure.filter(r=>r.type==='section').length,2)
+    assert.equal(verifyEstimatVorBook(bytes,snapshot).publicationError,null)
   })
 
   it('листы, объёмы и порядок — настоящие кабинет/снабжение; места и расход не умножают количество', () => {
@@ -204,12 +244,115 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     assert.throws(()=>verifyEstimatVorBook(result.bytes,snapshot),failCode('verification_failed'),'заполненное КП не исходный выпуск')
   })
 
+  it('подпись исходной ВОР, похожая на анкету, не становится полем для записи ответов', () => {
+    const d=sample('regular')
+    d.name='Квалификационные испытания'
+    d.rows[0].printed.costTypeName='Наличие СРО'
+    const snapshot=createEstimatReleaseSnapshot(d),bytes=buildEstimatVorBook(snapshot)
+    const wb=read(bytes)
+    assert.equal(isGeneratedEstimatVorBook(wb),true)
+    const near=read(bytes);near.Sheets['ВОР'].B3.v='Код' // ручная форма, не точная форма генератора
+    assert.equal(isGeneratedEstimatVorBook(near),false)
+    const before=new PizZip(bytes).file('xl/worksheets/sheet1.xml').asText()
+    const parsed=readBidFileBytes(bytes)
+    const rates=new Map([...parsed.works,...parsed.materials].map(p=>[p.key,{price:123.45,note:'Примечание КП'}]))
+    const filled=fillBidVorBytes(bytes,{rates,fields:[{id:'sro',label:'Наличие СРО'}],answers:{sro:'Есть'}})
+    assert.ok(filled.bytes)
+    assert.equal(filled.stats.answers,0)
+    assert.equal(filled.stats.prices,5)
+    const after=new PizZip(filled.bytes).file('xl/worksheets/sheet1.xml').asText()
+    assert.equal(after,before,'человекочитаемый лист не меняется ни одной ячейкой')
+    assert.deepEqual(readBidFileBytes(filled.bytes),parsed)
+  })
+
+  it('пустая единица — штатный ключ и объём, работает кабинет, заполнение и снабжение', () => {
+    const d=sample('regular')
+    d.rows[0].unit=''
+    d.rows[0].materials[0].unit=''
+    d.rows[0].materials[1].unit='  '
+    const snapshot=createEstimatReleaseSnapshot(d),bytes=buildEstimatVorBook(snapshot)
+    assert.equal(snapshot.rows[0].unit,'')
+    assert.equal(snapshot.rows[0].materials[1].unit,'  ')
+    assert.equal(read(bytes).Sheets['Материалы'].C3.v,'  ')
+    const bid=readBidFileBytes(bytes)
+    assert.equal(bid.works[0].unit,null)
+    assert.equal(bid.works[0].unitKey,'')
+    assert.equal(bid.works[0].volume,d.rows[0].quantity)
+    assert.equal(bid.materials[0].unitKey,'')
+    assert.equal(bid.materials[0].volume,d.rows[0].materials[0].quantity)
+    const supply=parseVorFileBytes(bytes).positions
+    assert.equal(supply[0].unit,null)
+    assert.equal(supply[0].volume,d.rows[0].materials[0].quantity)
+    const rates=new Map([...bid.works,...bid.materials].map(p=>[p.key,{price:1.25,note:'КП'}]))
+    const filled=fillBidVorBytes(bytes,{rates})
+    assert.equal(filled.stats.prices,5)
+    assert.equal(verifyEstimatVorBook(bytes,snapshot).publicationError,null)
+  })
+
+  it('архив точного состава не теряется из-за пределов ставки: длинное имя/единица, отрицательный и переполненный агрегат', () => {
+    const variants=[
+      d=>{ d.rows[0].description='Работа ' + 'a'.repeat(1001) },
+      d=>{ d.rows[0].unit='x'.repeat(101) },
+      d=>{ d.rows[0].quantity=-1.125 },
+      d=>{ d.rows[0].quantity=1e13 },
+      d=>{ d.rows[0].quantity=1e307 },
+    ]
+    for (const mutate of variants) {
+      const d=sample('regular');mutate(d)
+      const snapshot=createEstimatReleaseSnapshot(d),bytes=buildEstimatVorBook(snapshot)
+      const work=read(bytes).Sheets['Работы']
+      assert.equal(work.B2.v,d.rows[0].description)
+      assert.equal(work.C2.v,d.rows[0].unit)
+      assert.equal(work.D2.v,d.rows[0].quantity)
+      assert.equal(verifyEstimatVorBook(bytes,snapshot).publicationError,'bid_position_limits')
+    }
+    // Граница агрегируется существующим 4-dec разборщиком, а не новой
+    // арифметикой. Две допустимые строки дают недопустимую ставку.
+    const d=sample('regular')
+    const second={...structuredClone(d.rows[0]),id:id('a',999),quantity:5e12,materials:[]}
+    d.rows[0].quantity=5e12
+    d.rows.push(second)
+    const snap=createEstimatReleaseSnapshot(d)
+    const bytes=buildEstimatVorBook(snap)
+    assert.equal(readBidFileBytes(bytes).works[0].volume,1e13)
+    assert.equal(verifyEstimatVorBook(bytes,snap).publicationError,'bid_position_limits')
+  })
+
+  it('технические пределы публикации: реальные агрегаты, кодовые точки, точные пороги и приоритет причин', () => {
+    const valid={name:'А'.repeat(999)+'😀',itemKey:'a'.repeat(999),unit:'😀'.repeat(100),unitKey:'x'.repeat(100),volume:9999999999999.9}
+    assert.equal(estimatBidPositionFits(valid),true,'char_length, не UTF-16 length')
+    assert.equal(estimatBidPositionFits({...valid,unit:null,unitKey:'',volume:0}),true)
+    for(const bad of [
+      {name:valid.name+'😀'},{itemKey:'a'.repeat(1001)},{unit:'😀'.repeat(101)},{unitKey:'x'.repeat(101)},
+      {volume:-0.0001},{volume:1e13},{volume:Infinity},{volume:NaN},
+    ]) assert.equal(estimatBidPositionFits({...valid,...bad}),false)
+    const lim=ESTIMAT_VOR_PUBLICATION_LIMITS
+    const counts={empty:false,byteLength:lim.maxBytes,workPositions:6000,materialPositions:14000,
+      structureRows:lim.maxStructureRows,supplyPositions:lim.maxSupplyPositions,invalidBidPositions:false}
+    assert.equal(estimatVorPublicationError(counts),null)
+    assert.equal(estimatVorPublicationError({...counts,empty:true,byteLength:lim.maxBytes+1}),'empty')
+    assert.equal(estimatVorPublicationError({...counts,byteLength:lim.maxBytes+1,materialPositions:24000,invalidBidPositions:true}),'too_large')
+    for(const over of [{materialPositions:14001},{structureRows:60001},{supplyPositions:20001}]) {
+      assert.equal(estimatVorPublicationError({...counts,...over,invalidBidPositions:true}),'too_many')
+    }
+    assert.equal(estimatVorPublicationError({...counts,invalidBidPositions:true}),'bid_position_limits')
+    // Тот же размер исходной ВОР, что в большом тесте ниже, но каждый ключ
+    // уникален. Без второй книги на сотни МБ проверяем реальные агрегаторы.
+    const workRows=Array.from({length:6000},(_,i)=>({name:'Работа '+i,unit:'м',volume:1}))
+    const materialRows=Array.from({length:24000},(_,i)=>({name:'Материал '+i,unit:'шт',volume:1}))
+    const workPositions=buildBidPositions('work',workRows).length
+    const materialPositions=buildBidPositions('material',materialRows).length
+    const supplyPositions=buildSupplyPositions(materialRows).length
+    assert.equal(workPositions+materialPositions,30000)
+    assert.equal(estimatVorPublicationError({...counts,workPositions,materialPositions,supplyPositions,structureRows:30002}),'too_many')
+  })
+
   it('пустой действительный состав, включая исключённые позиции, не принимается за поломанную книгу; без материалов работа остаётся', () => {
     const data=sample('removed')
     data.rows=[]
     const empty=createEstimatReleaseSnapshot(data)
     const bytes=buildEstimatVorBook(empty)
-    assert.deepEqual(verifyEstimatVorBook(bytes,empty),{empty:true,workRows:0,materialRows:0,workPositions:0,materialPositions:0})
+    assert.deepEqual(verifyEstimatVorBook(bytes,empty),{empty:true,workRows:0,materialRows:0,workPositions:0,materialPositions:0,publicationError:'empty'})
     assert.equal(readBidFileBytes(bytes).error,'no_positions')
     const wb=read(bytes)
     assert.equal(wb.Sheets['Работы'].A2,undefined)
@@ -221,7 +364,7 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     d.rows.forEach(r=>{r.materials=[]})
     const worksOnly=createEstimatReleaseSnapshot(d)
     const workBytes=buildEstimatVorBook(worksOnly)
-    assert.deepEqual(verifyEstimatVorBook(workBytes,worksOnly),{empty:false,workRows:2,materialRows:0,workPositions:2,materialPositions:0})
+    assert.deepEqual(verifyEstimatVorBook(workBytes,worksOnly),{empty:false,workRows:2,materialRows:0,workPositions:2,materialPositions:0,publicationError:null})
     assert.equal(parseVorFileBytes(workBytes).error,'empty')
   })
 
@@ -232,17 +375,12 @@ describe('Э7a: канонический снимок и книга ВОР', () 
       d=>{d.rows[0].description='12345'},
       d=>{d.rows[0].description='!!!'},
       d=>{d.rows[0].materials[0].description='Наименование СЕКРЕТ'},
-      d=>{d.rows[0].unit=' '},
-      d=>{d.rows[0].materials[0].unit=' '},
-      d=>{d.rows[0].printed.notes='СЕКРЕТ\u0000'},
       d=>{d.rows[0].printed.notes='СЕКРЕТ\r\n'},
       d=>{d.rows[0].printed.notes='СЕКРЕТ_x0041_'},
-      d=>{d.rows[0].printed.notes='СЕКРЕТ\uD800'},
       d=>{d.rows[0].printed.notes='a'.repeat(32768)},
       d=>{d.rows[0].printed.files=['a'.repeat(20000),'b'.repeat(20000)]},
       d=>{d.rows[0].quantity=1.234567890123456},
       d=>{d.rows[0].quantity=1e-320},
-      d=>{d.rows[0].quantity=1e307}, // в существующем агрегате ×10000 даёт Infinity
     ]
     for (const apply of mutate) {
       const d=sample('regular'); apply(d)
@@ -317,7 +455,7 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     const bytes=buildEstimatVorBook(snap,options)
     assert.ok(bytes.byteLength<=ESTIMAT_VOR_MAX_BOOK_BYTES, 'заполняется штатным кабинетом')
     assert.throws(()=>verifyEstimatVorBook(bytes,snap),failCode('too_large'))
-    assert.deepEqual(verifyEstimatVorBook(bytes,snap,options),{empty:false,workRows:6000,materialRows:24000,workPositions:40,materialPositions:4})
+    assert.deepEqual(verifyEstimatVorBook(bytes,snap,options),{empty:false,workRows:6000,materialRows:24000,workPositions:40,materialPositions:4,publicationError:null})
     // Лимит распакованного текста срабатывает до объектов ячеек: одинаковый
     // длинный текст хорошо сжимается, поэтому одной границы ZIP недостаточно.
     const long='x'.repeat(32767)

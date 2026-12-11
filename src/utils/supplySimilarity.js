@@ -170,17 +170,29 @@ const UNIT_LATIN = { a: 'а', c: 'с', e: 'е', p: 'р', x: 'х', y: 'у', o: '�
 // Записей ед. изм. немного, а сравниваются они у каждой пары «строка документа — позиция»: уже разобранные — из памяти.
 const UNIT_MEMO = new Map()
 const UNIT_MEMO_MAX = 2000
+const UNIT_MEMO_CHARS = 200_000
+const UNIT_MEMO_KEY_CHARS = 512
+let unitMemoChars = 0
 export function normUnit(u) {
-  const cached = UNIT_MEMO.get(u)
+  const key = String(u ?? '')
+  const cached = UNIT_MEMO.get(key)
   if (cached !== undefined) return cached
-  const s = String(u ?? '').toLowerCase().replace(/ё/g, 'е').replace(/²/g, '2').replace(/³/g, '3')
+  const s = key.toLowerCase().replace(/ё/g, 'е').replace(/²/g, '2').replace(/³/g, '3')
     .replace(/[acepxyo]/g, (c) => UNIT_LATIN[c])
     .replace(/[«»"'`()]/g, '')
     .replace(/[\s.]+/g, ' ')
     .trim()
   const out = UNIT_MAP[s] || s
-  if (UNIT_MEMO.size >= UNIT_MEMO_MAX) UNIT_MEMO.clear()
-  UNIT_MEMO.set(u, out)
+  const chars = key.length + out.length
+  // Длинные единицы внешних файлов разбираются полностью, но не остаются
+  // в памяти после запроса. Результат нормализации тот же.
+  if (key.length > UNIT_MEMO_KEY_CHARS || chars > UNIT_MEMO_CHARS) return out
+  if (UNIT_MEMO.size >= UNIT_MEMO_MAX || unitMemoChars + chars > UNIT_MEMO_CHARS) {
+    UNIT_MEMO.clear()
+    unitMemoChars = 0
+  }
+  UNIT_MEMO.set(key, out)
+  unitMemoChars += chars
   return out
 }
 
