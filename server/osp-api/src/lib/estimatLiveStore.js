@@ -303,20 +303,27 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
     async readTender(who, tenderId) {
       return db.read(who, async tx => (await tx.query('select osp_private.estimat_live_read_tender($1) as meta', [uuidOf(tenderId)])).rows[0].meta)
     },
-    async readLink(who, linkId, { baseline = 'ack' } = {}) {
+    async readLink(who, linkId, { baseline = 'ack', signal, canRecover = () => true } = {}) {
       if (baseline !== 'ack' && baseline !== 'release') throw fault('invalid')
       const id = uuidOf(linkId)
+      const checkRead = () => { if (signal?.aborted) throw fault('aborted') }
+      checkRead()
       // Один SQL snapshot: права нельзя проверять отдельным запросом относительно
       // связи, охвата или снимка. Булев признак остаётся внутри сервера до проекции detail.
-      const row = await db.read(who, async tx => (await tx.query(`select r.*, osp_private.estimat_price_view_allowed($1) as can_view_prices
+      const row = await db.read(who, async tx => {
+        checkRead()
+        return (await tx.query(`select r.*, osp_private.estimat_price_view_allowed($1) as can_view_prices
         from osp_private.estimat_live_read_link($1,$2,$3) r`,
-        [id, baseline, maxPayload])).rows[0])
+        [id, baseline, maxPayload])).rows[0]
+      })
+      checkRead()
       if (!row?.meta) throw fault('cache_corrupt')
       let data = null
       try {
         if (row.payload_length > maxPayload) throw fault('too_large')
         if (row.payload != null) {
           data = await decodeEstimatContent(row.payload, row.payload_sha256, max)
+          checkRead()
           const { link } = row.meta, source = link?.source
           if (!link?.current) throw fault('cache_corrupt')
           checkSnapshot(data, identityOf(link), source, row.payload_price_token)
@@ -329,8 +336,8 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
         if (err instanceof EstimatLiveStoreError && ['cache_corrupt','too_large'].includes(err.code)
             && row.meta.link?.current && row.meta.link.source?.hasPayload) {
           try {
-            if (!isReadOnly()) await db.write(who, async tx => {
-              if (!isReadOnly()) await tx.query('select osp_private.estimat_live_flag_corrupt($1,$2,$3,$4,$5)',
+            if (!blocked({ signal }) && canRecover()) await db.write(who, async tx => {
+              if (!blocked({ signal }) && canRecover()) await tx.query('select osp_private.estimat_live_flag_corrupt($1,$2,$3,$4,$5)',
                 [id, row.payload_sha256, row.meta.link.source.okAt, at(), err.code])
             })
           } catch { /* следующая проверка опросом повторит обнаружение */ }

@@ -72,11 +72,15 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     if (externalAdminRequested) return true
     try { return Boolean(canDiscover()) } catch { return false }
   }
-  const ensureDiscovery = () => {
+  const ensureDiscovery = attempt => {
     // Автоматическая проверка не проходит барьер даже при долгом ожидании
     // rate limiter. Явную команду администратора проверяет защищённый маршрут.
     if (signal.aborted) throw new EstimatError('aborted', 'Проверка EstiMat отменена')
-    if (!discoveryAllowed()) throw new EstimatError('discovery_paused', 'Автоматическая проверка EstiMat приостановлена')
+    // Отказ/откат между постановкой в очередь и реальным HTTP отменяет старую
+    // попытку. Админ может явно проверять ключ при наличии только схемы Э4а.
+    if (attempt !== generation || !schemaReady || (!externalAdminRequested && !liveSchemaReady) || !discoveryAllowed()) {
+      throw new EstimatError('discovery_paused', 'Проверка EstiMat приостановлена')
+    }
   }
 
   function checkSchema() {
@@ -111,10 +115,10 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
       return false
     }
     try {
-      ensureDiscovery()
-      const caps = await api.capabilities({ signal, onRequest: ensureDiscovery })
+      ensureDiscovery(attempt)
+      const caps = await api.capabilities({ signal, onRequest: () => ensureDiscovery(attempt) })
       if (attempt !== generation || signal.aborted) return false
-      ensureDiscovery()
+      ensureDiscovery(attempt)
       const c = checkCapabilities(caps, ESTIMAT_LIVE_SCOPES)
       const expired = c.expiresAt != null && Date.parse(c.expiresAt) <= now()
       const role = roleOf(caps.role)
@@ -145,10 +149,10 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     const same = cachedSpec && cachedSpec.apiVersion === key.apiVersion && cachedSpec.contractSha256 === key.contractSha256
     const etag = same ? cachedSpec.etag : null
     try {
-      ensureDiscovery()
-      const spec = await api.openapi({ etag, signal, onRequest: ensureDiscovery })
+      ensureDiscovery(attempt)
+      const spec = await api.openapi({ etag, signal, onRequest: () => ensureDiscovery(attempt) })
       if (attempt !== generation || signal.aborted) return
-      ensureDiscovery()
+      ensureDiscovery(attempt)
       const version = versionOf(spec.apiVersion)
       const sha = shaOf(spec.contractSha256)
       if (spec.notModified) {

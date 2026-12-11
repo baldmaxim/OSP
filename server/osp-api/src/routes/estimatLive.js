@@ -107,7 +107,7 @@ function slotOf(raw) {
   }
 }
 
-export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now }) {
+export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now, detailDeadlineMs = 15_000 }) {
   const { capability, store, jobs, abortSignal, config } = estimat
   const writable = () => !abortSignal.aborted && !isReadOnly() && capability.active()
   const availability = () => {
@@ -155,6 +155,10 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now }
           return disabled(reply, abortSignal.aborted ? 'estimat_stopping' : 'integration_disabled')
         }
         if (code === 'aborted' && abortSignal.aborted) return disabled(reply, 'estimat_stopping')
+        if (code === 'timeout') {
+          reply.header('Retry-After', '2')
+          return problem(reply, 503, 'busy', 'Состав ВОР сейчас занят — повторите через несколько секунд')
+        }
         if (code === 'cache_corrupt' || code === 'too_large') {
           return problem(reply, 503, code, code === 'too_large' ? 'Содержимое ВОР превышает допустимый размер' : 'Кэш ВОР повреждён — ожидается повторная проверка')
         }
@@ -192,9 +196,9 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now }
       reply.raw.once('close', disconnected)
       if (request.raw.aborted || reply.raw.destroyed) disconnected()
       try { return await estimat.withContent(async signal => {
-        if (signal.aborted) return disabled(reply, abortSignal.aborted ? 'estimat_stopping' : 'integration_disabled')
-        const result = await store.readLink(who, p.id, { baseline: q.baseline })
-        if (signal.aborted) return disabled(reply, 'estimat_stopping')
+        if (signal.aborted) throw new EstimatLiveStoreError('aborted')
+        const result = await store.readLink(who, p.id, { baseline: q.baseline, signal, canRecover: writable })
+        if (signal.aborted) throw new EstimatLiveStoreError('aborted')
         const avail = availability(), link = linkOf(result.link, avail, now())
         const tender = tenderOf(result.tender, avail), slot = slotOf(result.slot)
         if (link.linkId !== p.id || link.tenderId !== tender.tenderId || link.slotId !== slot.slotId) badShape()
@@ -205,7 +209,7 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now }
               || guid(data.projectId).toLowerCase() !== link.projectId.toLowerCase()
               || guid(data.estimateId).toLowerCase() !== link.estimateId.toLowerCase())) badShape()
           compared = data ? compareEstimatContent(data, result.basis) : null
-          basis = result.basis == null ? null : projectEstimatBasis(result.basis)
+          basis = compared ? compared.basis : result.basis == null ? null : projectEstimatBasis(result.basis)
           // Единственное место выдачи цен: тот же SQL-снимок уже проверил
           // право estimat_prices на конкретную текущую связь. Никаких цен
           // из basis, истории или полей запроса, даже у администратора.
@@ -216,7 +220,7 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now }
           content: compared?.content ?? null, diff: compared?.diff ?? null,
           ...(prices ? { prices } : {}),
         }
-      }, { signal: client.signal }) } finally {
+      }, { signal: client.signal, deadlineMs: detailDeadlineMs }) } finally {
         request.raw.removeListener('aborted', disconnected)
         reply.raw.removeListener('close', disconnected)
       }

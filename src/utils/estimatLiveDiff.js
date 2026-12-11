@@ -170,10 +170,6 @@ export function projectEstimatBasis(value) {
     filters: projectFilters(b.filters), rows: projectRows(b.rows, true),
   }
 }
-function safeBasis(value) {
-  return { ...projectEstimatBasis(value), priceToken: token(object(value).priceToken) }
-}
-
 // Все значения на этой границе — уже проекции. Строки/числа сравниваем
 // как есть, без округления, trim, пересчёта или нормализации названий.
 function equal(a, b) {
@@ -294,7 +290,10 @@ function compareFilterValue(filters) {
 export function compareEstimatContent(data, basis = null) {
   const content = projectEstimatContent(data)
   const currentPriceToken = token(object(data).priceToken)
-  const old = basis == null ? null : safeBasis(basis)
+  const old = basis == null ? null : projectEstimatBasis(basis)
+  // Токен цен нужен только для булева сравнения; безопасный базис уже построен
+  // и может быть отдан вместе с диффом, без второй глубокой проекции.
+  const oldPriceToken = old ? token(object(basis).priceToken) : null
   const previous = old?.rows || []
   const key = row => identity(row.itemId)
   const oldById = new Map(previous.map(row => [key(row), row]))
@@ -320,12 +319,13 @@ export function compareEstimatContent(data, basis = null) {
   }, ['sourceName', 'sourceArchived', 'sourceDeletionMarked']) : []
   return {
     content,
+    basis: old,
     diff: {
       counts, rows, excludedRows,
       filterChanged: !!old && !equal(compareFilterValue(old.filters), compareFilterValue(content.filters)),
       headerChanges, schemaChanged,
       tokenChanged: !!old && old.contentToken !== content.contentToken,
-      priceChanged: !!old && old.priceToken !== currentPriceToken,
+      priceChanged: !!old && oldPriceToken !== currentPriceToken,
     },
   }
 }

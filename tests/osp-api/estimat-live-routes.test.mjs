@@ -67,7 +67,7 @@ const noPrices = obj => {
 }
 
 function response(data, headers = {}) { return new Response(JSON.stringify(data), { headers }) }
-async function harness(t, { live = true, schema = true, activate = true, refreshLimit = 10 } = {}) {
+async function harness(t, { live = true, schema = true, activate = true, refreshLimit = 10, detailDeadlineMs } = {}) {
   let currentTime = time
   const state = { schema, readOnly: false, requests: [], dbCalls: [], storeCalls: [], wake: 0, link: linkOf(), basis: basisOf(),
     data: structuredClone(dto), refreshedCount: 1, canViewPrices: false }
@@ -76,7 +76,7 @@ async function harness(t, { live = true, schema = true, activate = true, refresh
       assert.equal(sql, ESTIMAT_SCHEMA_QUERY)
       assert.ok(args[3].includes('osp_private.estimat_price_view_allowed(uuid)'))
       state.dbCalls.push('schema')
-      return { rows: [{ ready: state.schema, liveReady: state.schema }] }
+      return { rows: [{ ready: state.schema, liveReady: state.schema && state.liveSchema !== false }] }
     } }) },
     config: { live, token: key, baseUrl: 'https://estimat.example.invalid' },
     canDiscover: () => !state.readOnly,
@@ -104,8 +104,10 @@ async function harness(t, { live = true, schema = true, activate = true, refresh
       const user = requireRead(who, requested, T)
       return { ...tenderOf(user), slots: [{ ...slotOf(), links: [state.link] }] }
     },
-    async readLink(who, requested, { baseline }) {
+    async readLink(who, requested, { baseline, signal, canRecover }) {
       state.storeCalls.push({ kind: 'detail', who, requested, baseline })
+      assert.ok(signal instanceof AbortSignal)
+      assert.equal(canRecover(), !state.readOnly && runtime.capability.active())
       const user = requireRead(who, requested, L)
       if (state.linkError) throw fault(state.linkError)
       await state.beforeLink?.()
@@ -128,7 +130,7 @@ async function harness(t, { live = true, schema = true, activate = true, refresh
     return { user: { id: userId }, who: { userId, email: 'employee@example.invalid' } }
   }, limiters: { estimatRefresh: createRateLimit({ max: refreshLimit, windowMs: 60_000 }) }, openRoutes: [],
   userStatus: { get: async user => roles.get(user) } })
-  registerEstimatLive(app, { estimat: runtime, isReadOnly: () => state.readOnly, now: () => currentTime })
+  registerEstimatLive(app, { estimat: runtime, isReadOnly: () => state.readOnly, now: () => currentTime, detailDeadlineMs })
   await app.ready()
   if (activate) await runtime.capability.refresh()
   t.after(async () => { await runtime.stop(); await app.close() })
@@ -328,6 +330,29 @@ describe('Э5: просмотр и refresh под реальным who', () => {
     assert.equal(r.statusCode,503,r.body);assert.equal(r.json().code,'estimat_stopping')
     assert.equal(f.state.storeCalls.length,0)
   })
+  it('занятый семафор: даже не отключившийся клиент получает 503 busy, просроченный waiter не читает store', async t => {
+    const f=await harness(t,{detailDeadlineMs:25})
+    const entered=deferred(),hold=deferred()
+    const owner=f.runtime.withContent(async()=>{entered.resolve();await hold.promise})
+    await entered.promise
+    try {
+      const r=await f.request('GET',detailUrl)
+      assert.equal(r.statusCode,503,r.body);assert.equal(r.json().code,'busy')
+      assert.equal(r.headers['retry-after'],'2')
+      assert.equal(f.state.storeCalls.length,0)
+    } finally { hold.resolve();await owner }
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(f.state.storeCalls.length,0)
+  })
+  it('запоздавший decode не возвращает снимок/цены и не объявляет успех', async t => {
+    const f=await harness(t,{detailDeadlineMs:20})
+    f.state.canViewPrices=true
+    f.state.beforeLink=()=>wait(50)
+    const r=await f.request('GET',detailUrl,{user:U.admin})
+    assert.equal(r.statusCode,503,r.body);assert.equal(r.json().code,'busy')
+    noPrices(r.json())
+    assert.equal(f.state.storeCalls.length,1)
+  })
 })
 
 describe('Э5: барьер и жизненный цикл', () => {
@@ -348,6 +373,18 @@ describe('Э5: барьер и жизненный цикл', () => {
       assert.equal(queries,0)
     }
   })
+  it('чтение при недоступном ключе не запускает repair повреждённого кэша; отмена до SQL тоже закрыта', async () => {
+    let writes=0,queries=0
+    const store=createEstimatLiveStore({isReadOnly:()=>false,db:{read:async(_who,run)=>run({query:async()=>{
+      queries++
+      return {rows:[{meta:{link:linkOf()},payload_length:3,payload:Buffer.from('bad'),payload_sha256:'a'.repeat(64)}]}
+    }}),write:async()=>{writes++}}})
+    await assert.rejects(store.readLink({userId:U.viewer},L,{canRecover:()=>false}),{code:'cache_corrupt'})
+    assert.equal(writes,0)
+    const controller=new AbortController();controller.abort()
+    await assert.rejects(store.readLink({userId:U.viewer},L,{signal:controller.signal}),{code:'aborted'})
+    assert.equal(queries,1)
+  })
   it('automatic discovery под барьером не читает сеть; явная админ-команда разрешена, затем фон возобновляется',async t=>{
     const f=await harness(t,{activate:false})
     f.state.readOnly=true
@@ -367,6 +404,26 @@ describe('Э5: барьер и жизненный цикл', () => {
     await f.runtime.capability.refresh()
     assert.equal(f.state.requests.length,4,'барьер возник после очереди ограничения частоты')
     assert.equal(f.runtime.capability.active(),false)
+  })
+  it('откат схемы в ожидании limiter отменяет и capabilities, и openapi до реального HTTP',async t=>{
+    for(const endpoint of ['capabilities','openapi']){
+      const f=await harness(t,{activate:endpoint==='capabilities'})
+      f.state.beforeSleep=()=>{
+        f.state.liveSchema=false
+        f.runtime.capability.liveSchemaFailed()
+      }
+      const before=f.state.requests.length
+      await f.runtime.capability.refresh()
+      assert.equal(f.state.requests.length,before+(endpoint==='openapi'?1:0))
+      if(endpoint==='openapi')assert.ok(f.state.requests.at(-1).endsWith('/capabilities'))
+      assert.equal(f.runtime.capability.active(),false)
+      assert.equal(f.runtime.capability.liveSchemaReady(),false)
+      // Новый явный admin-запрос допустим при базовой схеме Э4а, live нет.
+      f.state.beforeSleep=null
+      await f.runtime.capability.refresh({external:true,admin:true})
+      assert.equal(f.runtime.capability.keyReady(),true)
+      assert.equal(f.runtime.capability.active(),false)
+    }
   })
   it('buildApp запускает реальный опрос только после обнаружения и закрывает начатый HTTP до БД',async()=>{
     let now=time,dueCalls=0,closed=false,aborted=false
@@ -403,5 +460,64 @@ describe('Э5: барьер и жизненный цикл', () => {
     }finally{await app.close()}
     await wait(12)
     assert.equal(closed,true);assert.equal(out.filter(p=>p.endsWith('/content')).length,1)
+  })
+  it('buildApp/runtime/jobs/store: реальный отказ 403 записан после снятия capability, rediscovery не делает старый кэш свежим',async()=>{
+    const refusal=JSON.parse(readFileSync(new URL('../../integration/osp-tender/samples/content-403-insufficient-scope.json',import.meta.url))).response
+    let now=time,source=sourceOf(),dueCalls=0,failures=0
+    const requests=[],target={sourceVorId:dto.vorId,projectId:dto.projectId,estimateId:dto.estimateId,etag:'"old"',hasPayload:true,intervalMultiplier:1}
+    const db={
+      read:async(who,run)=>run({query:async sql=>{
+        if(sql===ESTIMAT_SCHEMA_QUERY)return{rows:[{ready:true,liveReady:true}]}
+        if(sql.includes('public.user_roles'))return{rows:[employee]}
+        if(sql.includes('estimat_live_current_links')&&sql.includes('next_due_at')){dueCalls++;return{rows:[target]}}
+        if(sql.includes('estimat_live_read_tender')){
+          assert.equal(who.userId,U.viewer)
+          return {rows:[{meta:{...tenderOf(U.viewer),slots:[{...slotOf(),links:[linkOf({source})]}]}}]}
+        }
+        throw fault('42P01')
+      }}),
+      write:async(_who,run)=>run({query:async(sql,params)=>{
+        if(sql.includes('estimat_live_sources')&&sql.includes('for update'))return{rows:[{etag:'"old"',hasPayload:true,failCount:0,retryAfterUntil:null}]}
+        if(sql.includes('estimat_live_current_links')&&sql.includes('having count(*)>0'))return{rows:[{multiplier:1}]}
+        if(sql.includes('update osp_private.estimat_live_sources set checked_at=$4,status=$5')){
+          failures++
+          assert.equal(params[4],'forbidden');assert.equal(params[5],'insufficient_scope')
+          source={...source,status:params[4],errorCode:params[5],checkedAt:params[3].toISOString(),nextDueAt:params[7].toISOString()}
+          return{rowCount:1}
+        }
+        throw fault('42P01')
+      }}),close:async()=>{},recovery:()=>null,stats:()=>({}),
+    }
+    const config=loadConfig({ESTIMAT_LIVE:'1',ESTIMAT_TOKEN:key,ESTIMAT_BASE_URL:'https://estimat.example.invalid',
+      OSP_DB_URL:'postgres://fake:fake@localhost/fake',OSP_PGRST_URL:'http://127.0.0.1:9',OSP_PGRST_JWT_SECRET:'gateway-secret-0123456789-abcdefghij',
+      OSP_PGRST_DB_ROLE:'api_login',SUPABASE_URL:'https://supabase.example.invalid',SUPABASE_ANON_KEY:'fake-anon'})
+    config.estimat.timers=false
+    const app=buildApp({config,logger:false,deps:{...defaultDeps,createDb:()=>db,now:()=>now,
+      createSupabase:()=>({auth:{getUser:async()=>({data:{user:{id:U.viewer,email:'employee@example.invalid'}}})}}),
+      estimatClient:{sleep:async ms=>{now+=ms},fetch:async url=>{
+        const path=new URL(url).pathname;requests.push(path)
+        if(path.endsWith('/capabilities'))return response({data:{role:'engineer',scopes:ESTIMAT_LIVE_SCOPES,projectId:null,expiresAt:null,apiVersion:'1.32.0',contractSha256:sha}})
+        if(path.endsWith('/openapi.json'))return response({info:{version:'1.32.0'},paths:{'/vors/{id}/content':{get:{}}}},{'x-contract-sha256':sha})
+        assert.ok(path.endsWith('/content'))
+        return new Response(JSON.stringify(refusal.body),{status:403,headers:refusal.headers})
+      }},
+    }})
+    try{
+      await app.ready();await app.estimat.capability.refresh()
+      assert.equal(app.estimat.capability.active(),true)
+      assert.deepEqual(await app.estimat.jobs.tick(),{attempted:1,applied:0,failed:1})
+      assert.equal(app.estimat.capability.active(),false);assert.equal(failures,1)
+      await app.estimat.jobs.tick()
+      assert.equal(dueCalls,1,'при недоступном ключе новый опрос не стартует')
+      assert.equal(source.contentToken,dto.contentToken,'предыдущий payload не стирается')
+      await app.estimat.capability.refresh()
+      assert.equal(app.estimat.capability.active(),true)
+      const r=await app.inject({method:'GET',url:summaryUrl,headers:{authorization:'Bearer fake'}})
+      assert.equal(r.statusCode,200,r.body)
+      const link=r.json().slots[0].links[0]
+      assert.equal(link.source.status,'forbidden');assert.equal(link.source.errorCode,'insufficient_scope')
+      assert.equal(link.fresh,false);assert.equal(link.actuality,'unknown')
+      assert.equal(requests.filter(p=>p.endsWith('/content')).length,1)
+    }finally{await app.close()}
   })
 })

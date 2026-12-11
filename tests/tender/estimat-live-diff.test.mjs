@@ -110,6 +110,8 @@ describe('Э5a: только разрешённые сравнимые поля'
     after.contentToken = token('a')
     const answer = compareEstimatContent(after, basis)
     const history = projectEstimatBasis(basis)
+    assert.deepEqual(answer.basis, history)
+    assert.equal(answer.diff.excludedRows[0].row, answer.basis.rows[0], 'единственная безопасная проекция строки базиса')
     assert.equal(answer.diff.excludedRows.length, 1)
     assert.equal(answer.diff.excludedRows[0].row.itemId, basis.rows[0].itemId)
     assert.equal(answer.diff.excludedRows[0].reason, 'unknown')

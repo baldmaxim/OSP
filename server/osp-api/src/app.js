@@ -622,9 +622,10 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   // (OSP_DB_URL + шлюз Яндекса). Без ESTIMAT_LIVE нет фоновых запросов к EstiMat, даже при старом ESTIMAT_SYNC=1.
   const estimatDb = gatewayOn ? db : null
   const estimatCtx = createEstimatRuntime({ db: estimatDb, config: config.estimat, log: app.log, deps, canDiscover: () => !isReadOnly() })
-  // При отключённом live или закрытом барьере разрешён только просмотр уже
-  // сохранённого кэша/истории; даже ремонт повреждённого кэша не пишет в базу.
-  const estimatReadOnly = () => isReadOnly() || !estimatCtx.capability.active() || estimatCtx.abortSignal.aborted
+  // Барьер фактической записи, а не доступности ключа: 401/403 уже начатого
+  // HTTP гасит capability, но должен сохранить отказ источника (не оставлять
+  // прежний ok). Новые команды/опрос/ремонт кэша дополнительно проверяют active.
+  const estimatReadOnly = () => isReadOnly() || !estimatCtx.config.live || !estimatCtx.capability.liveSchemaReady() || estimatCtx.abortSignal.aborted
   estimatCtx.store = estimatDb ? createEstimatLiveStore({ db: estimatDb, now: deps.now,
     maxBytes: estimatCtx.config.contentMaxBytes, isReadOnly: estimatReadOnly }) : null
   estimatCtx.jobs = estimatCtx.store ? createEstimatLiveJobs({ runtime: estimatCtx, store: estimatCtx.store,
