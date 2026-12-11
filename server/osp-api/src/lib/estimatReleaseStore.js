@@ -12,6 +12,7 @@ import * as defaultGenerator from '../shared/estimatVorBook.js'
 import { sleepAbortable } from './estimatClient.js'
 import { WorkbookResourceError, withWorkbookResource } from './workbookResource.js'
 import { ESTIMAT_NO_SCHEMA_CODES } from './estimatCapability.js'
+import { DB_COMMIT_UNCERTAIN, dbDeadlineError } from './db.js'
 
 const MiB=1024*1024
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -73,6 +74,8 @@ const keyOf=(t,s,r)=>'estimat-releases/'+uuid(t)+'/'+uuid(s)+'/'+uuid(r)+'.xlsx'
 const changed=value=>fail('source_changed',isEstimatContentToken(value)?{currentContentToken:value}:undefined)
 function safeError(err) {
   if (err instanceof EstimatReleaseError) return err
+  if (err?.code===DB_COMMIT_UNCERTAIN) return Object.assign(fail('estimat_unavailable'),{commitUncertain:true})
+  if (dbDeadlineError(err)) return fail('integration_disabled')
   if (ESTIMAT_NO_SCHEMA_CODES.includes(err?.code)||ESTIMAT_NO_SCHEMA_CODES.includes(err?.cause?.code)) {
     return Object.assign(fail('integration_disabled'),{noSchema:true})
   }
@@ -248,24 +251,38 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
   const future=(ms)=>new Date(at().getTime()+ms)
   const blocked=signal=>{try{return Boolean(signal?.aborted||runtime.abortSignal?.aborted||isReadOnly())}catch{return true}}
   const writable=signal=>{if(blocked(signal)) throw fail('integration_disabled')}
-  const activeWrite=signal=>{
+  const remainingBudget=deadlineAt=>deadlineAt===undefined?Infinity:deadlineAt-performance.now()
+  const alive=(signal,deadlineAt)=>{if(signal?.aborted||runtime.abortSignal?.aborted||remainingBudget(deadlineAt)<=0)throw fail('integration_disabled')}
+  const activeWrite=(signal,deadlineAt,assertCreate)=>{
+    alive(signal,deadlineAt)
     writable(signal)
     if(runtime.capability?.active&&!runtime.capability.active())throw fail('integration_disabled')
+    assertCreate?.()
   }
   const guarded=async fn=>{try{return await fn()}catch(err){throw safeError(err)}}
-  const alive=signal=>{if(signal?.aborted||runtime.abortSignal?.aborted) throw fail('integration_disabled')}
+  // Ровно тот же монотонный предел на выдачу соединения, SQL и COMMIT.
+  // После подтверждённого COMMIT обёртка БД возвращает успешный результат.
+  const readOpts=(signal,deadlineAt)=>({signal,deadlineAt})
+  const writeOpts=(signal,deadlineAt,{assertCreate,active=false,holdUntil,reportCommitUncertain=false}={})=>({
+    signal,deadlineAt,reportCommitUncertain,onOutstanding:holdUntil,
+    canStart:()=>{
+      if(active)activeWrite(signal,deadlineAt,assertCreate)
+      else {alive(signal,deadlineAt);writable(signal)}
+      return true
+    },
+  })
+  const holdBoth=(a,b)=>promise=>{a?.(promise);b?.(promise)}
   let forming=false // даже между двумя свежими чтениями один большой снимок выпуска в процессе
   const operationSignal=(signal,timeout)=>AbortSignal.any([
     ...(signal?[signal]:[]),...(runtime.abortSignal?[runtime.abortSignal]:[]),
     ...(timeout!==undefined?[AbortSignal.timeout(Math.max(1,timeout))]:[]),
   ])
-  const checkLease=(claim,signal)=>{
-    writable(signal)
+  const checkLease=(claim,signal,deadlineAt,assertCreate)=>{
+    activeWrite(signal,deadlineAt,assertCreate)
     if(at()>=date(claim.lease))throw fail('idempotency_in_progress')
-    if(runtime.capability?.active&&!runtime.capability.active())throw fail('integration_disabled')
   }
-  async function paceSecond(claim,firstCheckedAt,signal) {
-    checkLease(claim,signal)
+  async function paceSecond(claim,firstCheckedAt,signal,deadlineAt,assertCreate) {
+    checkLease(claim,signal,deadlineAt,assertCreate)
     const rate=runtime.config?.ratePerMinute
     if(Number.isInteger(rate)&&rate>=1&&rate<=60) {
       const interval=Math.ceil(60_000/rate)
@@ -273,13 +290,14 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
       const wait=Math.max(0,interval-elapsed)
       if(wait) {
         if(at().getTime()+wait>=date(claim.lease).getTime())throw fail('idempotency_in_progress')
+        if(wait>=remainingBudget(deadlineAt))throw fail('integration_disabled')
         // Не занимаем FIFO content на добровольном ожидании: следующий
         // expected GET по-прежнему имеет общие 12 с, в том числе очередь
         // и настоящий rate limiter. Чужая активность может дать busy.
         await sleep(wait,signal)
       }
     }
-    checkLease(claim,signal)
+    checkLease(claim,signal,deadlineAt,assertCreate)
   }
   const cleanupSignal=()=>operationSignal(undefined,5_000)
 
@@ -344,12 +362,16 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
   async function replay(tx,key,fingerprint) {
     return replayOf((await tx.query('select osp_private.estimat_release_replay($1,$2,$3) as r',[key,fingerprint,at()])).rows[0].r)
   }
-  async function claim(who,link,key,fingerprint,signal) {
+  async function claim(who,link,key,fingerprint,signal,deadlineAt,assertCreate) {
     // Повтор готового ответа не является записью. В том же снимке SQL проверяет
     // реального actor, ready и текущий/исторический охват.
-    const existing=await db.read(who,tx=>replay(tx,key,fingerprint))
-    if (existing) {alive(signal);return {replay:existing}}
+    const existing=await db.read(who,tx=>replay(tx,key,fingerprint),readOpts(signal,deadlineAt))
+    if (existing) return {replay:existing}
+    // Не проверяем live/S3/барьер перед read-only replay. Новая аренда
+    // невозможна под выключенной интеграцией, даже после ожидания пула.
+    activeWrite(signal,deadlineAt,assertCreate)
     return db.write(who,async tx=>{
+      activeWrite(signal,deadlineAt,assertCreate)
       const c=await context(tx,link,signal)
       const args=[c.actor.id,key]
       let row=(await tx.query(`select link_id as "linkId",request_sha256 as fingerprint,claim_id as "claimId",
@@ -391,7 +413,7 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
       }
       writable(signal)
       return {context:c,actorId:c.actor.id,key,claimId,lease}
-    })
+    },writeOpts(signal,deadlineAt,{active:true,assertCreate}))
   }
   async function lockClaim(tx,c,signal) {
     const r=(await tx.query(`select release_id as "releaseId" from osp_private.estimat_release_requests
@@ -418,7 +440,7 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
     await audit(tx,c,'estimat_vor_released',signal)
     return v
   }
-  async function prepare(who,c,expected,batch,result,request,signal) {
+  async function prepare(who,c,expected,batch,result,request,signal,deadlineAt,assertCreate,workbookHold) {
     return db.write(who,async tx=>{
       const current=await context(tx,c.context.linkId,signal)
       if (!same(current,c.context)) throw fail('target_version_conflict')
@@ -452,12 +474,12 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
       if(r.rowCount!==1)throw fail('idempotency_in_progress')
       writable(signal)
       return {releaseId,key,...p}
-    })
+    },writeOpts(signal,deadlineAt,{active:true,assertCreate,holdUntil:holdBoth(request.holdUntil,workbookHold),reportCommitUncertain:true}))
   }
 
   async function failClaim(c,signal) {
     if(blocked(signal))return
-    const opts={statementTimeoutMs:3000,queryWatchdogMs:5000,deadlineAt:performance.now()+5000,signal}
+    const opts={statementTimeoutMs:3000,queryWatchdogMs:5000,deadlineAt:performance.now()+5000,signal,canStart:()=>!blocked(signal)}
     // Только собственная аренда. Новый владелец после takeover не пострадает.
     const id=await db.write(null,async tx=>{
       if(blocked(signal))return null
@@ -475,21 +497,52 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
       writable(signal)
     },opts)
   }
-  async function storageCall(fn,signal) {
-    alive(signal)
-    const combined=AbortSignal.any([AbortSignal.timeout(PUT_MS),...(signal?[signal]:[]),...(runtime.abortSignal?[runtime.abortSignal]:[])])
-    try{const result=await fn(combined);if(combined.aborted)throw fail('storage_unavailable');return result}catch{alive(signal);throw fail('storage_unavailable')}
+  const compensations=new Set()
+  async function compensate(c,deadlineAt) {
+    const job=failClaim(c,cleanupSignal()).catch(()=>{})
+    compensations.add(job);void job.then(()=>compensations.delete(job))
+    const wait=remainingBudget(deadlineAt)
+    // Снятие собственной аренды остаётся ограниченной служебной работой,
+    // даже если HTTP срок уже закончился. Остановка приложения её дожидается.
+    if(wait<=0)return
+    if(!Number.isFinite(wait)){await job;return}
+    let timer
+    try{await Promise.race([job,new Promise(resolve=>{timer=setTimeout(resolve,Math.max(1,Math.ceil(wait)))})])}
+    finally{clearTimeout(timer)}
   }
-  async function readFresh(claim,expected,signal,consume) {
+  async function storageCall(fn,signal,deadlineAt,holdUntil) {
+    alive(signal,deadlineAt)
+    const combined=AbortSignal.any([AbortSignal.timeout(Math.min(PUT_MS,Math.max(1,Math.ceil(remainingBudget(deadlineAt))))),...(signal?[signal]:[]),...(runtime.abortSignal?[runtime.abortSignal]:[])])
+    let detach,settled=false
+    const work=Promise.resolve().then(()=>{if(combined.aborted)throw fail('storage_unavailable');return fn(combined)})
+    void work.then(()=>{settled=true},()=>{settled=true})
+    const cancelled=new Promise((_,reject)=>{
+      const abort=()=>reject(fail('storage_unavailable'))
+      detach=()=>combined.removeEventListener('abort',abort)
+      if(combined.aborted)abort();else combined.addEventListener('abort',abort,{once:true})
+    })
+    try{
+      const result=await Promise.race([work,cancelled]);alive(signal,deadlineAt)
+      if(combined.aborted)throw fail('storage_unavailable')
+      return result
+    }catch{
+      // Если транспорт ещё удерживает книгу после отмены, оба разрешения
+      // памяти остаются за фактической работой. Ledger очистит поздний PUT.
+      if(!settled)holdUntil?.(work)
+      alive(signal,deadlineAt);throw fail('storage_unavailable')
+    }finally{detach?.()}
+  }
+  async function readFresh(claim,expected,signal,deadlineAt,assertCreate,consume) {
     // Transport оборачивает отказ onRequest после rate limiter. Сохраняем
     // только конкретный собственный отказ этой проверки, не интерпретируем
     // произвольную внешнюю ошибку как доверенный код внутренней операции.
     let refusal
     try {
+      checkLease(claim,signal,deadlineAt,assertCreate)
       return await runtime.readContent(claim.context.sourceVorId,
-        {expectedToken:expected,etag:null,deadlineMs:12_000,signal,canStart:()=>{
+        {expectedToken:expected,etag:null,deadlineMs:Math.min(12_000,Math.max(1,Math.floor(remainingBudget(deadlineAt)))),signal,canStart:()=>{
           try {
-            checkLease(claim,signal)
+            checkLease(claim,signal,deadlineAt,assertCreate)
             reserveRaw() // после FIFO и непосредственно перед HTTP
             return true
           } catch(err) {
@@ -497,7 +550,7 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
             throw err
           }
         }},async(result,request)=>{
-          writable(request.signal)
+          checkLease(claim,request.signal,deadlineAt,assertCreate)
           if(result.notModified||!result.data)throw fail('estimat_unavailable')
           sourceCheck(result.data,claim.context,expected)
           return consume(result,request)
@@ -508,47 +561,50 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
   }
 
   return {
-    async acknowledge(who,linkId,{expectedContentToken,signal}={}) {
+    async acknowledge(who,linkId,{expectedContentToken,signal,deadlineAt}={}) {
       return guarded(async()=>{
         const link=uuid(linkId),expected=token(expectedContentToken)
-        const operation=operationSignal(signal)
-        return withWorkbookResource(()=>runtime.withContent(async (fullSignal,endDeadline)=>{
+        alive(signal,deadlineAt)
+        const operation=operationSignal(signal,Number.isFinite(remainingBudget(deadlineAt))?Math.max(1,Math.ceil(remainingBudget(deadlineAt))):undefined)
+        return withWorkbookResource(workbookHold=>runtime.withContent(async (fullSignal,endDeadline,_checkDeadline,contentHold)=>{
           endDeadline() // предел ожидания семафора, не таймер после COMMIT
           return db.write(who,async tx=>{
-          activeWrite(fullSignal)
+          activeWrite(fullSignal,deadlineAt)
           const c=await context(tx,link,fullSignal)
           const {data}=await snapshotFromCache(tx,c,expected,fullSignal)
-          activeWrite(fullSignal)
+          activeWrite(fullSignal,deadlineAt)
           const b=await insertBasis(tx,c,buildEstimatBasis(data),'ack',fullSignal)
           writable(fullSignal)
           await tx.query('update osp_private.estimat_vor_links set ack_basis_id=$2 where id=$1',[link,b.id])
           await audit(tx,c,'estimat_vor_acknowledged',fullSignal)
-          activeWrite(fullSignal)
+          activeWrite(fullSignal,deadlineAt)
           return {linkId:link,acknowledgedToken:expected,acknowledgedAt:date(b.createdAt).toISOString()}
-          })
-        },{signal:operation,deadlineMs:15_000}),{signal:operation,waitMs:15_000})
+          },writeOpts(fullSignal,deadlineAt,{active:true,holdUntil:holdBoth(contentHold,workbookHold),reportCommitUncertain:true}))
+        },{signal:operation,deadlineMs:Math.min(15_000,Math.max(1,Math.floor(remainingBudget(deadlineAt))))}),
+        {signal:operation,waitMs:Math.min(15_000,Math.max(1,Math.floor(remainingBudget(deadlineAt))))})
       })
     },
-    async formRelease(who,linkId,{expectedContentToken,idempotencyKey,batchId=null,signal}={}) {
+    async formRelease(who,linkId,{expectedContentToken,idempotencyKey,batchId=null,signal,deadlineAt,assertCreate}={}) {
       return guarded(async()=>{
         const link=uuid(linkId),expected=token(expectedContentToken),key=uuid(idempotencyKey),batch=batchId===null?null:uuid(batchId)
         const fingerprint=sha(JSON.stringify([link,expected,batch]))
-        const c=await claim(who,link,key,fingerprint,signal)
+        alive(signal,deadlineAt)
+        const c=await claim(who,link,key,fingerprint,signal,deadlineAt,assertCreate)
         if(c.replay)return c.replay
         if(forming) {
-          await failClaim(c,cleanupSignal())
+          await compensate(c,deadlineAt)
           throw fail('release_busy')
         }
         forming=true
         try {
-          const remaining=date(c.lease)-at()
-          if(remaining<=0)throw fail('idempotency_in_progress')
-          const operation=operationSignal(signal,remaining)
-          return await withWorkbookResource(async()=>{
-          checkLease(c,operation)
+          const remaining=Math.min(date(c.lease)-at(),remainingBudget(deadlineAt))
+          if(remaining<=0)throw fail('integration_disabled')
+          const operation=operationSignal(signal,Math.ceil(remaining))
+          return await withWorkbookResource(async workbookHold=>{
+          checkLease(c,operation,deadlineAt,assertCreate)
           reserveRaw()
-          const prepared=await readFresh(c,expected,operation,async(result,request)=>{
-            const pending=await prepare(who,c,expected,batch,result,request,request.signal)
+          const prepared=await readFresh(c,expected,operation,deadlineAt,assertCreate,async(result,request)=>{
+            const pending=await prepare(who,c,expected,batch,result,request,request.signal,deadlineAt,assertCreate,workbookHold)
             if(pending.done)return pending
             const priceToken=result.data.priceToken
             reserveCheck()
@@ -574,11 +630,11 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
                 ||verified.empty!==(verified.publicationError==='empty'))throw fail('verification_failed')
               const fileSha256=sha(bytes),fileSize=bytes.byteLength
               writable(request.signal)
-              checkLease(c,request.signal)
-              await storageCall(s=>storage.put({key:pending.key,bytes,sha256:fileSha256,signal:s}),request.signal)
+              checkLease(c,request.signal,deadlineAt,assertCreate)
+              await storageCall(s=>storage.put({key:pending.key,bytes,sha256:fileSha256,signal:s}),request.signal,deadlineAt,holdBoth(request.holdUntil,workbookHold))
               writable(request.signal)
-              checkLease(c,request.signal)
-              const head=await storageCall(s=>storage.head({key:pending.key,signal:s}),request.signal)
+              checkLease(c,request.signal,deadlineAt,assertCreate)
+              const head=await storageCall(s=>storage.head({key:pending.key,signal:s}),request.signal,deadlineAt,holdBoth(request.holdUntil,workbookHold))
               if(head?.size!==fileSize||head.sha256!==fileSha256)throw fail('storage_unavailable')
               writable(request.signal)
               return {...pending,snapshot,priceToken,snapshotSha256,fileSha256,fileSize,firstCheckedAt:date(request.checkedAt),empty:verified.empty,publicationError:verified.publicationError}
@@ -588,10 +644,10 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
           // Второе чтение после генерации и HEAD. Не держим книгу и не входим
           // рекурсивно в семафор. Только проверенный первый снимок остаётся для базиса.
           reserveRaw()
-          await paceSecond(c,prepared.firstCheckedAt,operation)
+          await paceSecond(c,prepared.firstCheckedAt,operation,deadlineAt,assertCreate)
           reserveRaw()
-          return await readFresh(c,expected,operation,async(result,request)=>db.write(who,async tx=>{
-            checkLease(c,request.signal)
+          return await readFresh(c,expected,operation,deadlineAt,assertCreate,async(result,request)=>db.write(who,async tx=>{
+            checkLease(c,request.signal,deadlineAt,assertCreate)
             const current=await context(tx,link,request.signal)
             if(!same(current,c.context))throw fail('target_version_conflict')
             const lease=await lockClaim(tx,c,request.signal)
@@ -618,40 +674,49 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
             if(removed.rowCount!==1)throw fail('target_version_conflict')
             const version=await pointToRelease(tx,current,updated,request.signal)
             return finish(tx,c,response({...updated,empty:prepared.empty},current,version,201),request.signal)
-          }))
-          },{signal:operation,waitMs:Math.min(45_000,remaining)})
+          },writeOpts(request.signal,deadlineAt,{active:true,assertCreate,holdUntil:holdBoth(request.holdUntil,workbookHold),reportCommitUncertain:true})))
+          },{signal:operation,waitMs:Math.max(1,Math.min(45_000,Math.floor(remaining)))})
         } catch(err) {
           // Отмена клиента не отменяет короткое снятие собственной аренды.
           // Реальная остановка/барьер блокируют и эту запись; ledger остаётся.
           // Не заменяем исходный отказ вторичной ошибкой уборки.
-          try{await failClaim(c,cleanupSignal())}catch{/* запись останется для фоновой уборки */}
+          if(err?.code===DB_COMMIT_UNCERTAIN){
+            // Возможно, ready/done уже сохранены. Только точное чтение
+            // прежнего ответа с нынешними правами; не меняем чужую аренду.
+            if(!signal?.aborted&&remainingBudget(deadlineAt)>0){
+              try{const done=await db.read(who,tx=>replay(tx,key,fingerprint),readOpts(signal,deadlineAt));if(done)return done}catch{/* потерянный ответ */}
+            }
+            throw err
+          }
+          await compensate(c,deadlineAt)
           throw err
         } finally {forming=false}
       })
     },
-    async downloadRelease(who,releaseId,{signal}={}) {
+    async downloadRelease(who,releaseId,{signal,deadlineAt}={}) {
       return guarded(async()=>{
-        const id=uuid(releaseId);alive(signal)
-        const r=await db.read(who,async tx=>(await tx.query('select osp_private.estimat_release_download($1) as r',[id])).rows[0].r)
+        const id=uuid(releaseId);alive(signal,deadlineAt)
+        const r=await db.read(who,async tx=>(await tx.query('select osp_private.estimat_release_download($1) as r',[id])).rows[0].r,readOpts(signal,deadlineAt))
         const key=keyOf(r.tenderId,r.slotId,id)
         if(r.s3Key!==key||r.releaseId!==id||!Number.isInteger(r.seq)||r.seq<1)throw fail('release_not_found')
         const fileName='ВОР — выпуск '+r.seq+'.xlsx'
-        const url=await storageCall(s=>storage.sign({key,fileName,expiresIn:DOWNLOAD_SEC,signal:s}),signal)
-        alive(signal)
+        const url=await storageCall(s=>storage.sign({key,fileName,expiresIn:DOWNLOAD_SEC,signal:s}),signal,deadlineAt)
+        alive(signal,deadlineAt)
         if(typeof url!=='string'||!url)throw fail('storage_unavailable')
         return {presigned_url:url,expires_in:DOWNLOAD_SEC,file_name:fileName}
       })
     },
-    async cleanupReleaseObjects({limit=20,signal}={}) {
+    async idle(){while(compensations.size)await Promise.allSettled([...compensations])},
+    async cleanupReleaseObjects({limit=20,signal,deadlineAt}={}) {
       return guarded(async()=>{
         if(!Number.isInteger(limit)||limit<1)throw fail('invalid_request')
         if(blocked(signal))return {examined:0,deleted:0}
         limit=Math.min(limit,20)
         const due=await db.read(null,async tx=>(await tx.query(`select release_id as id from osp_private.estimat_release_orphans
-          where next_due_at<=$1 and lease_until<=$1 order by next_due_at,release_id limit $2`,[at(),limit])).rows)
+          where next_due_at<=$1 and lease_until<=$1 order by next_due_at,release_id limit $2`,[at(),limit])).rows,readOpts(signal,deadlineAt))
         let deleted=0,examined=0
         for(const {id} of due) {
-          if(blocked(signal))break
+          if(blocked(signal)||remainingBudget(deadlineAt)<=0)break
           const entry=await db.write(null,async tx=>{
             writable(signal)
             // Тот же порядок, что при завершении: выпуск -> журнал. После
@@ -674,12 +739,12 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
             const nextDue=future(5*60_000)
             await tx.query('update osp_private.estimat_release_orphans set next_due_at=$2 where release_id=$1',[id,nextDue])
             writable(signal);return {...o,nextDue}
-          })
+          },writeOpts(signal,deadlineAt))
           if(!entry||blocked(signal))continue
           examined++
           try {
             writable(signal)
-            await storageCall(s=>storage.delete({key:entry.key,signal:s}),signal)
+            await storageCall(s=>storage.delete({key:entry.key,signal:s}),signal,deadlineAt)
             deleted++
             if(!blocked(signal))await db.write(null,async tx=>{
               writable(signal)
@@ -688,7 +753,7 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
               if(date(entry.retainUntil)<=at())await tx.query('delete from osp_private.estimat_release_orphans where release_id=$1 and next_due_at=$2',[id,entry.nextDue])
               else await tx.query('update osp_private.estimat_release_orphans set next_due_at=$3 where release_id=$1 and next_due_at=$2',[id,entry.nextDue,future(DAY)])
               writable(signal)
-            })
+            },writeOpts(signal,deadlineAt))
           } catch{/* следующий такт повторяет удаление, без логирования ключа */}
         }
         if(!blocked(signal))await db.write(null,async tx=>{
@@ -697,7 +762,7 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
             select actor_id,idempotency_key from osp_private.estimat_release_requests where expires_at<=$1
               and (lease_until is null and expires_at<=clock_timestamp() or lease_until<=$1) order by expires_at,actor_id,idempotency_key limit $2 for update skip locked)`,[at(),limit])
           writable(signal)
-        })
+        },writeOpts(signal,deadlineAt))
         return {examined,deleted}
       })
     },

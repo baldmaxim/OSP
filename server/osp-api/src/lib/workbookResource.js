@@ -39,9 +39,18 @@ function acquire({signal,waitMs}={}) {
   })
 }
 export async function withWorkbookResource(fn,opts={}) {
-  const release=await acquire(opts)
+  const release=await acquire(opts),holds=new Set()
+  // Ограниченный DB callback может ещё освобождать gzip/XLSX после отказа
+  // HTTP. Разрешение памяти нельзя отдавать дочернему парсеру до завершения.
+  const holdUntil=promise=>{
+    const settled=Promise.resolve(promise).then(()=>{},()=>{})
+    holds.add(settled);void settled.then(()=>holds.delete(settled))
+  }
   try {
     if(opts.signal?.aborted)throw new WorkbookResourceError('aborted')
-    return await fn()
-  }finally{release()}
+    return await fn(holdUntil)
+  }finally{
+    if(holds.size)void (async()=>{while(holds.size)await Promise.all([...holds]);release()})()
+    else release()
+  }
 }

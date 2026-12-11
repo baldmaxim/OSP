@@ -283,9 +283,14 @@ describe('Живые ВОР: настоящий store и права владел
       // после отказа, истечения свежести или остановки опроса.
       await writeSql("update osp_private.estimat_live_sources set status='error',error_code='timeout',fail_count=1 where source_vor_id=$1",[regular.vorId])
       try{
-        assert.equal((await store.readLink(who(U.admin),L.a)).canViewPrices,true)
+        assert.equal((await store.readLink(who(U.admin),L.a)).canViewPrices,false)
         const failed=await request(detail,U.admin);assert.equal(failed.statusCode,200,failed.body);assert.ok(failed.json().content);noPrices(failed.json())
       }finally{await writeSql("update osp_private.estimat_live_sources set status='ok',error_code=null,fail_count=0 where source_vor_id=$1",[regular.vorId])}
+      await writeSql('update osp_private.estimat_live_sources set force_full=true where source_vor_id=$1',[regular.vorId])
+      try{
+        assert.equal((await store.readLink(who(U.admin),L.a)).canViewPrices,false)
+        const forced=await request(detail,U.admin);assert.equal(forced.statusCode,200,forced.body);assert.equal(forced.json().link.fresh,false);assert.ok(forced.json().content);noPrices(forced.json());assert.doesNotMatch(forced.body,/forceFull/)
+      }finally{await writeSql('update osp_private.estimat_live_sources set force_full=false where source_vor_id=$1',[regular.vorId])}
       const freshTime=runtimeTime;runtimeTime+=2*runtime.config.liveIntervalSec*1000+1000
       const stale=await request(detail,U.admin);assert.ok(stale.json().content);assert.equal(stale.json().link.fresh,false);noPrices(stale.json())
       runtimeTime=freshTime;runtime.config.live=false

@@ -663,7 +663,10 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     }
   })
   // Отменить HTTP, очередь снимков и опрос, дождаться начатой обработки до закрытия базы.
-  app.addHook('preClose', async () => { await Promise.all([estimatCtx.stop(), estimatCtx.jobs?.stop()]) })
+  app.addHook('preClose', async () => {
+    await Promise.all([estimatCtx.stop(), estimatCtx.jobs?.stop()])
+    await estimatCtx.release?.idle()
+  })
 
   // Ключи API для смежных систем: выпуск в «Администрировании», проверка на /api/rates/*, журнал вызовов
   // (src/lib/apiKeys.js). Ключи из RATES_API_KEYS заносятся в список при запуске; таблиц ещё нет — повтор по такту.
@@ -676,7 +679,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     const tickRelease = () => {
       if (!estimatCtx.release || releaseReadOnly() || !releaseStorageReady()) return null
       releaseCleanup ??= estimatCtx.release.cleanupReleaseObjects({ limit: 20,
-        signal: AbortSignal.any([estimatCtx.abortSignal, AbortSignal.timeout(60_000)]) })
+        signal: AbortSignal.any([estimatCtx.abortSignal, AbortSignal.timeout(60_000)]), deadlineAt: performance.now()+60_000 })
         .catch(err => {
           if (err?.noSchema) estimatCtx.capability.releaseSchemaFailed()
           app.log.warn({ code: err?.code || 'estimat_unavailable' }, 'estimat: уборка выпусков отложена')

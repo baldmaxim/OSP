@@ -50,7 +50,7 @@ SELECT l.id AS link_id, l.slot_id, l.tender_id, l.object_id, l.linked_at,
     'current', c.link_id IS NOT NULL, 'linkedAt', l.linked_at, 'endedAt', l.ended_at, 'endReason', l.end_reason,
     'linkedByName', l.linked_by_name,
     'source', CASE WHEN x.source_vor_id IS NOT NULL THEN jsonb_build_object(
-      'status', x.status, 'errorCode', x.error_code, 'checkedAt', x.checked_at, 'okAt', x.ok_at,
+      'status', x.status, 'errorCode', x.error_code, 'forceFull', x.force_full, 'checkedAt', x.checked_at, 'okAt', x.ok_at,
       'nextDueAt', x.next_due_at, 'contentToken', x.content_token, 'hashSchemaVersion', x.hash_schema_version,
       'currentRevisionId', x.current_revision_id, 'name', x.name, 'archived', x.archived,
       'deletionMarked', x.deletion_marked, 'hasPayload', x.payload IS NOT NULL,

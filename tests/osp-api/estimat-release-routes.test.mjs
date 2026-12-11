@@ -24,15 +24,19 @@ async function harness(t,{limit=30,old=false,operationMs}={}) {
   const state={active:true,schema:true,notifySchema:true,storage:true,readonly:false,calls:[],refresh:0,releaseMissing:0,notifyMissing:0,seen:new Map()}
   const life=new AbortController()
   const cap={active:()=>state.active,releaseSchemaReady:()=>state.schema,notificationsSchemaReady:()=>state.notifySchema,
-    refresh:async opts=>{assert.equal(opts.external,false);state.refresh++},releaseSchemaFailed:()=>{state.releaseMissing++;state.schema=false},notificationsSchemaFailed:()=>{state.notifyMissing++;state.notifySchema=false}}
+    refresh:async opts=>{assert.equal(opts.external,false);assert.ok(opts.dbOptions.signal instanceof AbortSignal);assert.ok(Number.isFinite(opts.dbOptions.deadlineAt));state.refresh++},releaseSchemaFailed:()=>{state.releaseMissing++;state.schema=false},notificationsSchemaFailed:()=>{state.notifyMissing++;state.notifySchema=false}}
   const release={
     async acknowledge(who,link,opt){state.calls.push(['ack',who,link,opt]);if(state.error)throw state.error;if(state.wait)await state.wait(opt.signal);return{linkId:link,acknowledgedToken:opt.expectedContentToken,acknowledgedAt:at}},
-    async formRelease(who,link,opt){state.calls.push(['form',who,link,opt]);if(state.error)throw state.error;state.seen.set(opt.idempotencyKey,formed);return{httpStatus:201,body:formed}},
+    async formRelease(who,link,opt){if(state.error)throw state.error
+      const fingerprint=JSON.stringify([link,opt.expectedContentToken,opt.batchId]),prior=state.seen.get(opt.idempotencyKey)
+      if(prior&&prior!==fingerprint)throw refuse('idempotency_conflict')
+      if(!prior){opt.assertCreate();state.seen.set(opt.idempotencyKey,fingerprint)}
+      state.calls.push(['form',who,link,opt]);return{httpStatus:201,body:formed}},
     async downloadRelease(who,releaseId,opt){state.calls.push(['download',who,releaseId,opt]);if(state.error)throw state.error;return{presigned_url:'https://fixture.invalid/signed',expires_in:300,file_name:'ВОР — выпуск 1.xlsx'}},
   }
-  const db=old?null:{read:async(who,fn)=>fn({query:async(sql,args)=>{state.calls.push(['notify',who,sql,args]);if(state.error)throw state.error
+  const db=old?null:{read:async(who,fn,opts)=>{assert.ok(opts.signal instanceof AbortSignal);assert.ok(Number.isFinite(opts.deadlineAt));return fn({query:async(sql,args)=>{state.calls.push(['notify',who,sql,args]);if(state.error)throw state.error;await state.afterNotify?.()
     return{rows:[{r:{items:[{linkId:L,slotId:S,tenderId:T,objectId:O,tenderNumber:null,objectName:'Объект',slotName:'Слот',contentToken:NEW,checkedAt:at,
-      priceToken:TOKEN,unitPrice:111,releaseIds:[R],payload:'закрыто'}],nextCursor:L,hidden:'закрыто'}}]} }})}
+      priceToken:TOKEN,unitPrice:111,releaseIds:[R],payload:'закрыто'}],nextCursor:L,hidden:'закрыто'}}]} }})}}
   const app=Fastify({logger:false}),limiters={estimatRelease:createRateLimit({max:limit,windowMs:60_000})}
   installAccess(app,{authenticate:async(req,reply)=>{
     const key=req.headers.authorization
@@ -87,6 +91,7 @@ describe('Э7c: защищённые маршруты выпуска и увед
     f.state.active=true;f.state.readonly=true
     assert.equal((await f.request('POST',FORM,body)).statusCode,503)
     assert.equal((await f.request('GET',DOWNLOAD)).statusCode,200)
+    assert.equal((await f.request('GET',NOTIFY)).statusCode,503)
     f.state.readonly=false;f.state.schema=false
     assert.equal((await f.request('GET',DOWNLOAD)).statusCode,503)
     assert.equal((await f.request('GET',NOTIFY)).statusCode,200,'SQL26 не зависит от SQL24')
@@ -94,6 +99,22 @@ describe('Э7c: защищённые маршруты выпуска и увед
     const old=await harness(t,{old:true})
     for(const [m,u,b] of [['POST',ACK,body],['POST',FORM,body],['GET',DOWNLOAD],['GET',NOTIFY]])assert.equal((await old.request(m,u,b)).statusCode,503)
     assert.equal(old.state.calls.length,0);assert.equal(old.state.refresh,0)
+  })
+  it('готовый replay не требует live, S3 или записи; конфликт отпечатка не маскируется барьером',async t=>{
+    const f=await harness(t),first=await f.request('POST',FORM,body)
+    assert.equal(first.statusCode,201)
+    f.state.active=false;f.state.storage=false;f.state.readonly=true
+    const r=await f.request('POST',FORM,body);assert.equal(r.statusCode,201,r.body);assert.equal(r.body,first.body)
+    const conflict=await f.request('POST',FORM,{expectedContentToken:NEW});assert.equal(conflict.statusCode,409);assert.equal(conflict.json().code,'idempotency_conflict')
+    assert.equal((await f.request('POST',FORM,body,{'idempotency-key':B})).statusCode,503)
+    assert.equal(f.state.seen.size,1)
+    assert.equal((await f.request('GET',NOTIFY)).statusCode,503)
+  })
+  it('уведомления не возвращаются, если барьер включился во время чтения SQL',async t=>{
+    const f=await harness(t);f.state.afterNotify=()=>{f.state.readonly=true}
+    const r=await f.request('GET',NOTIFY);assert.equal(r.statusCode,503);assert.equal(r.json().items,undefined)
+    assert.equal(f.state.calls.filter(c=>c[0]==='notify').length,1)
+    assert.equal((await f.request('GET',DOWNLOAD)).statusCode,200)
   })
   it('безопасные детали, Retry-After, пропажа схемы, таймер и лимит',async t=>{
     const f=await harness(t,{limit:6,operationMs:15})

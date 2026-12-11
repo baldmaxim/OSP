@@ -632,6 +632,21 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
       const release=r.json(),replay=await req('POST',formUrl(f),body(f),restricted,key)
       assert.equal(replay.statusCode,201,replay.body);assert.deepEqual(replay.json(),release)
       assert.equal(requests.filter(p=>p.endsWith('/content')).length,2)
+      // Уже подтверждённый запрос читается без записи, даже если ключ, S3
+      // и live недоступны. Тот же actor всё равно проверяется по обоим охватам.
+      const beforeReplay=await one('select count(*)::int n from osp_private.estimat_release_requests')
+      storageReady=false;readOnly=true;realRuntime.config.live=false
+      const disabledReplay=await req('POST',formUrl(f),body(f),restricted,key)
+      assert.equal(disabledReplay.statusCode,201,disabledReplay.body);assert.deepEqual(disabledReplay.json(),release)
+      const conflict=await req('POST',formUrl(f),{expectedContentToken:TOKEN('e')},restricted,key)
+      assert.equal(conflict.statusCode,409,conflict.body);assert.equal(conflict.json().code,'idempotency_conflict')
+      assert.equal((await req('POST',formUrl(f),body(f))).statusCode,503)
+      await sql('update public.user_roles set object_ids=$2::uuid[] where user_id=$1',[restricted,[O.b]])
+      try{const denied=await req('POST',formUrl(f),body(f),restricted,key);assert.equal(denied.statusCode,404,denied.body)}
+      finally{await sql('update public.user_roles set object_ids=$2::uuid[] where user_id=$1',[restricted,[O.a]])}
+      assert.deepEqual(await one('select count(*)::int n from osp_private.estimat_release_requests'),beforeReplay)
+      assert.equal(requests.filter(p=>p.endsWith('/content')).length,2)
+      storageReady=true;readOnly=false;realRuntime.config.live=true
       const reuse=await req('POST',formUrl(f),body(f));assert.equal(reuse.statusCode,200,reuse.body);assert.equal(reuse.json().releaseId,release.releaseId)
       assert.doesNotMatch(r.body,/priceToken|unitPrice|s3Key|snapshotSha256/)
       const dl='/api/estimat/releases/'+release.releaseId+'/download',down=await req('GET',dl,undefined,U.view)
@@ -646,11 +661,82 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
       assert.equal(link.lastReleaseId,release.releaseId);assert.equal(link.acknowledgedByName,'Редактор ВОР');assert.equal(link.releases[0].createdByName,'Редактор ВОР')
       assert.equal(link.releases[0].publicationChecked,true);assert.equal(link.releases[0].empty,false)
       assert.doesNotMatch(summary.body,/unitPrice|priceToken|s3Key/)
+      await sql('update osp_private.estimat_live_sources set force_full=true where source_vor_id=$1',[f.data.vorId])
+      try{
+        const forced=(await req('GET','/api/estimat/tenders/'+f.tender+'/live',undefined,U.view)).json().slots[0].links[0]
+        assert.equal(forced.fresh,false);assert.equal(forced.actuality,'unknown');assert.equal(forced.source.forceFull,undefined)
+        const refused=await req('POST',ackUrl(f),body(f));assert.equal(refused.statusCode,409,refused.body);assert.equal(refused.json().code,'source_stale')
+      }finally{await sql('update osp_private.estimat_live_sources set force_full=false where source_vor_id=$1',[f.data.vorId])}
       readOnly=true;assert.equal((await req('POST',ackUrl(f),body(f))).statusCode,503);assert.equal((await req('GET',dl)).statusCode,200);readOnly=false
       realRuntime.config.live=false;assert.equal((await req('GET',dl)).statusCode,200);assert.equal((await req('POST',formUrl(f),body(f))).statusCode,503);realRuntime.config.live=true
       const er=await req('POST',formUrl(empty),body(empty));assert.equal(er.statusCode,201,er.body);assert.equal(er.json().empty,true);assert.equal(er.json().publicationError,'empty')
       await sql("update public.tenders set status='Приостановка тендера' where id=$1",[f.tender])
       assert.equal((await req('POST',ackUrl(f),body(f))).json().code,'tender_not_active')
+
+      // Время выдачи соединения и блокировки входит в короткий HTTP срок,
+      // а не только во внешний запрос. Никакого позднего ACK/мутации.
+      const bounded=await newLink(),oneDb=await fixture.serverDb({max:1})
+      const shortStore=makeStore({db:oneDb,runtime:realRuntime})
+      const shortApp=Fastify({logger:false})
+      installAccess(shortApp,{authenticate:async()=>({user:{id:restricted},who:who(restricted)}),userStatus:{get:async()=>({role:'vors_edit',is_approved:true,is_blocked:false,counterparty_id:null})},openRoutes:[],limiters:{estimatRelease:createRateLimit({max:30,windowMs:60_000})}})
+      registerEstimatRelease(shortApp,{estimat:{...realRuntime,release:shortStore},db:oneDb,isReadOnly:()=>readOnly,now:()=>time,operationMs:250})
+      await shortApp.ready()
+      const heldPool=deferred(),freePool=deferred(),poolOwner=oneDb.read(null,async()=>{heldPool.resolve();await freePool.promise})
+      const signBefore=signs
+      try{
+        await heldPool.promise;const begin=performance.now()
+        const timed=await shortApp.inject({method:'GET',url:dl});assert.equal(timed.statusCode,503,timed.body);assert.ok(performance.now()-begin<1200)
+      }finally{freePool.resolve();await poolOwner}
+      assert.equal(signs,signBefore,'после поздней выдачи pool подписания нет')
+      const pointerBefore=await pointers(bounded),basesBefore=await allBases(bounded),locked=deferred(),unlock=deferred()
+      const owner=db.write(null,async tx=>{await tx.query('select id from osp_private.estimat_vor_links where id=$1 for update',[bounded.link]);locked.resolve();await unlock.promise})
+      try{
+        await locked.promise;const begin=performance.now()
+        const timed=await shortApp.inject({method:'POST',url:ackUrl(bounded),payload:body(bounded)})
+        assert.equal(timed.statusCode,503,timed.body);assert.ok(performance.now()-begin<1200)
+      }finally{unlock.resolve();await owner;await shortApp.close()}
+      assert.deepEqual(await pointers(bounded),pointerBefore);assert.deepEqual(await allBases(bounded),basesBefore)
+
+      // Реальный HTTP-клиент оборвал соединение, пока ACK ждёт SQL lock.
+      const disconnectApp=Fastify({logger:false})
+      installAccess(disconnectApp,{authenticate:async()=>({user:{id:restricted},who:who(restricted)}),userStatus:{get:async()=>({role:'vors_edit',is_approved:true,is_blocked:false,counterparty_id:null})},openRoutes:[],limiters:{estimatRelease:createRateLimit({max:30,windowMs:60_000})}})
+      registerEstimatRelease(disconnectApp,{estimat:realRuntime,db,isReadOnly:()=>readOnly,now:()=>time,operationMs:5000})
+      await disconnectApp.listen({host:'127.0.0.1',port:0})
+      const disLocked=deferred(),disUnlock=deferred(),ctl=new AbortController()
+      const disOwner=db.write(null,async tx=>{await tx.query('select id from osp_private.estimat_vor_links where id=$1 for update',[bounded.link]);disLocked.resolve();await disUnlock.promise})
+      await disLocked.promise
+      const remote=fetch('http://127.0.0.1:'+disconnectApp.server.address().port+ackUrl(bounded),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body(bounded)),signal:ctl.signal})
+      try{
+        await waitUntil(async()=>(await one("select exists(select 1 from pg_stat_activity where pid<>pg_backend_pid() and wait_event_type='Lock' and query ilike '%estimat_link_require%') as waiting")).waiting)
+        ctl.abort();await assert.rejects(remote)
+        // Закрываем клиентский запрос до отпускания lock; сервер может
+        // обнаружить оборванный сокет только при выходе из ожидания SQL.
+        await pause(20)
+      }finally{ctl.abort();await remote.catch(()=>{});disUnlock.resolve();await disOwner;await disconnectApp.close()}
+      assert.deepEqual(await pointers(bounded),pointerBefore);assert.deepEqual(await allBases(bounded),basesBefore)
+
+      // Отсоединённый DB callback продолжает асинхронный кодек. Отказ уже
+      // получен, но ни второй content, ни дочерний reader не занимают память.
+      const slowApp=Fastify({logger:false})
+      installAccess(slowApp,{authenticate:async()=>({user:{id:restricted},who:who(restricted)}),userStatus:{get:async()=>({role:'vors_edit',is_approved:true,is_blocked:false,counterparty_id:null})},openRoutes:[],limiters:{estimatRelease:createRateLimit({max:30,windowMs:60_000})}})
+      registerEstimatRelease(slowApp,{estimat:realRuntime,db,isReadOnly:()=>readOnly,now:()=>time,operationMs:300})
+      const codecEnter=deferred(),codecExit=deferred(),oldWrite=liveStore.writeContent
+      // Возвращение к уже готовой книге идёт через saveProof в prepare.
+      await sql("update public.tenders set status='Подготовка ВОР' where id=$1",[f.tender])
+      liveStore.writeContent=async(...args)=>{codecEnter.resolve();await codecExit.promise;return oldWrite(...args)}
+      const beforeCodec=await pointers(f),beforeCodecBases=await allBases(f)
+      const timedForm=slowApp.inject({method:'POST',url:formUrl(f),payload:body(f),headers:{'idempotency-key':id(++serial)}})
+      let queuedContent,queuedBook,contentEntered=false,bookEntered=false
+      try{
+        await Promise.race([codecEnter.promise,timedForm.then(r=>assert.fail('выпуск завершился до кодека: '+r.statusCode))])
+        const timed=await timedForm;assert.equal(timed.statusCode,503,timed.body)
+        queuedContent=realRuntime.withContent(()=>{contentEntered=true})
+        queuedBook=withWorkbookResource(()=>{bookEntered=true})
+        await pause(25);assert.equal(contentEntered,false);assert.equal(bookEntered,false)
+        codecExit.resolve();await Promise.all([queuedContent,queuedBook]);assert.equal(contentEntered,true);assert.equal(bookEntered,true)
+        await realRuntime.release.idle()
+        assert.deepEqual(await pointers(f),beforeCodec);assert.deepEqual(await allBases(f),beforeCodecBases)
+      }finally{codecExit.resolve();await timedForm.catch(()=>{});await queuedContent?.catch(()=>{});await queuedBook?.catch(()=>{});liveStore.writeContent=oldWrite;await slowApp.close()}
 
       // Все следующие данные синтетические: одна ВОР и >100 ссылок на
       // разные тендеры, стартовые базисы не приняты после смены токена.
@@ -695,6 +781,7 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
       assert.equal((await req('GET',notify,undefined,U.contractor)).statusCode,403)
       const bPage=(await req('GET',notify,undefined,viewerB)).json();assert.deepEqual(bPage.items.map(x=>x.linkId),[other.link])
       assert.equal(requests.length,nBefore)
+      readOnly=true;assert.equal((await req('GET',notify,undefined,viewerA)).statusCode,503);assert.equal((await req('GET',dl)).statusCode,200);readOnly=false
       await sql('update osp_private.estimat_live_sources set force_full=true where source_vor_id=$1',[changed.data.vorId])
       assert.equal((await req('GET',notify,undefined,viewerA)).json().items.length,0)
       await sql('update osp_private.estimat_live_sources set force_full=false,ok_at=$2,checked_at=$2 where source_vor_id=$1',[changed.data.vorId,new Date(time-180000)])

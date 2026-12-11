@@ -80,7 +80,11 @@ function linkOf(raw, availability, now) {
   const current = bool(raw.current) && state === 'active'
   const source = current ? sourceOf(raw.source) : null
   const releasedToken = nullable(token, raw.releasedToken)
-  const actual = estimatActuality(source, releasedToken, { now, intervalSec: availability.intervalSec })
+  // Скрытый признак принудительного полного чтения не отдаём клиенту.
+  // Он запрещает freshness даже если последнее HTTP состояние ещё ok.
+  const actual = source?.status === 'ok' && (raw.source?.forceFull !== false || source.errorCode !== null)
+    ? { actuality: 'unknown', fresh: false }
+    : estimatActuality(source, releasedToken, { now, intervalSec: availability.intervalSec })
   // При остановленном опросе прежний кэш остаётся видимым, но не объявляется
   // свежим; известное отсутствие/неизвестный отбор источника не скрываем.
   const freshness = !availability.enabled && actual.fresh ? { actuality: 'unknown', fresh: false } : actual

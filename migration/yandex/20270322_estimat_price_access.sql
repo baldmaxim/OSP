@@ -43,6 +43,7 @@ AS $$
       JOIN osp_private.estimat_live_sources x ON x.source_vor_id = c.source_vor_id
         AND x.project_id = c.project_id AND x.estimate_id = c.estimate_id
       WHERE c.link_id = p_link AND x.payload IS NOT NULL
+        AND x.status = 'ok' AND x.error_code IS NULL AND NOT x.force_full
         AND osp_private.estimat_object_ok(c.object_id, 'view')
     )
 $$;

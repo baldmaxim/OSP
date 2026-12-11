@@ -41,7 +41,7 @@ const basisOf = () => ({ ...buildEstimatBasis(dto), basisId: B, kind: 'start', r
   // Проверка границы ответа даже при лишних полях в JSON базы.
   hidden: { priceToken: dto.priceToken, unitPrice: 90001 } })
 const sourceOf = (extra = {}) => ({
-  status: 'ok', errorCode: null, checkedAt: iso, okAt: iso, nextDueAt: new Date(time + 300000).toISOString(),
+  status: 'ok', errorCode: null, forceFull: false, checkedAt: iso, okAt: iso, nextDueAt: new Date(time + 300000).toISOString(),
   contentToken: dto.contentToken, hashSchemaVersion: dto.hashSchemaVersion, currentRevisionId: dto.currentRevision?.id ?? null,
   name: dto.name, archived: dto.archived, deletionMarked: dto.deletionMarked, hasPayload: true, intervalMultiplier: 1,
   priceToken: dto.priceToken, payload: 'не отдавать', etag: '"private"', ...extra,
@@ -228,7 +228,7 @@ describe('Э5: просмотр и refresh под реальным who', () => {
   it('даже с правом цен нет на устаревшем/ошибочном/архивном/отключённом снимке или чужом токене',async t=>{
     const f=await harness(t);f.state.canViewPrices=true
     for(const source of [sourceOf({status:'not_found',errorCode:'source_not_found'}),sourceOf({status:'error',errorCode:'timeout'}),
-      sourceOf({archived:true}),sourceOf({deletionMarked:true}),sourceOf({contentToken:'sha256:'+'0'.repeat(64)})]){
+      sourceOf({archived:true}),sourceOf({deletionMarked:true}),sourceOf({forceFull:true}),sourceOf({errorCode:'timeout'}),sourceOf({contentToken:'sha256:'+'0'.repeat(64)})]){
       f.state.link=linkOf({source})
       const d=await f.request('GET',detailUrl);assert.equal(d.statusCode,200,d.body);assert.ok(d.json().content);noPrices(d.json())
     }
