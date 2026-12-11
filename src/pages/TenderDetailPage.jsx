@@ -1586,7 +1586,7 @@ function TenderDetailPage() {
   const docCounts = docSectionCounts(tenderDocsBrief, { includeFinal: !tenderCompleted })
   const summaries = tabSummaries({
     estimateCount: editorReady?estimateItems.length:null,
-    live: liveSummary && !liveRead.error ? liveCounts(liveSummary) : null,
+    live: liveSummary && !liveRead.error ? liveCounts(liveSummary,liveRead.now) : null,
     rdCount: vorRdCounts.rd,
     docSections: docCounts,
     costPlanText: phaseSummaryText(view.costPlan.statusText),
@@ -1624,7 +1624,7 @@ function TenderDetailPage() {
         sub={sub}
         tenderId={tenderId}
         canEdit={canEditTenders}
-        live={liveAllowed ? { summary:liveSummary, loading:liveRead.loading, error:liveRead.error, reload:liveRead.reload,
+        live={liveAllowed ? { summary:liveSummary, now:liveRead.now, loading:liveRead.loading, error:liveRead.error, reload:liveRead.reload,
           selectedSlotId, onSelectSlot:selectLiveSlot, loadedVersions:liveLoadedVersions, canPrices:canLivePrices, canEdit:canLiveEdit, canLoad:canEditTenders&&editorReady&&editor.snapshot.versioned, accessKey:liveAccessKey,
           onLoadPending:()=>{if(activeTenderId.current===tenderId){estimateRequest.current++;setEditor({tenderId,status:'writing'})}},
           onLoadFailed:err=>{if(activeTenderId.current===tenderId){if(err?.status===409)return fetchEstimateItems();setEditor({tenderId,status:'error'})}},

@@ -32,8 +32,8 @@ function showValue(value) {
   if (typeof value === 'object') return Object.values(value).map(showValue).join(' · ')
   return String(value)
 }
-export function LiveBadge({ link }) {
-  const badge = liveBadge(link)
+export function LiveBadge({ link,intervalSec,now }) {
+  const badge = liveBadge(link,intervalSec,now)
   return <span className={`lv-badge lv-${badge.tone}`}>{badge.text}</span>
 }
 function ChangeValues({ changes = [] }) {
@@ -166,21 +166,25 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
   useEffect(() => { alive.current = true; return () => { alive.current = false; actionAbort.current?.abort() } }, [])
   const [historyOpen, setHistoryOpen] = useState(false)
   useEffect(() => { onBusyChange?.(!!busy); return () => onBusyChange?.(false) }, [busy, onBusyChange])
+  const now=Date.now() // любой из таймеров сводки/детали обновляет возраст
   const contextValid=sameLiveDetailContext(summary,slot,link,detail.data)
   // Повтор детали не отменяет уже полученный отказ в доступе. Только
   // подтверждённая деталь той же связи снимает его.
   const detailAccess=useRef(new Set())
   if(liveScopeDenied(detail.error))detailAccess.current.add(link?.linkId)
   else if(contextValid&&!detail.error&&!detail.loading)detailAccess.current.delete(link?.linkId)
-  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit, canLoad, detailConfirmed:contextValid&&!detail.error&&!detail.loading, detailDenied:detailAccess.current.has(link?.linkId)||!!(detail.data&&!contextValid), busy: !!busy||summaryLoading })
+  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit, canLoad, detailConfirmed:contextValid&&!detail.error&&!detail.loading, detailDenied:detailAccess.current.has(link?.linkId)||!!(detail.data&&!contextValid), busy: !!busy||summaryLoading, now })
   const release = actions.releaseRecord
   const blockReleaseActions=!!blockedReleaseLinks?.has(link?.linkId)
   const currentContent = contextValid?detail.data?.content:null
-  const freshContent=!detail.loading&&!detail.error&&freshLiveDetail(summary,slot,link,detail.data)
-  const shownPrices = !summaryLoading && canPrices && freshContent && canShowLivePrices(summary,slot,link,detail.data) ? detail.data.prices : null
+  const freshContent=!detail.loading&&!detail.error&&freshLiveDetail(summary,slot,link,detail.data,now)
+  const shownPrices = !summaryLoading && canPrices && freshContent && canShowLivePrices(summary,slot,link,detail.data,now) ? detail.data.prices : null
   const notify=(value)=>{if(alive.current)setMessage(value);onActionMessage?.(value)}
   const run = async (name, operation, after) => {
     if (busyRef.current) return
+    if((name==='ack'||name==='release')&&!freshLiveDetail(summary,slot,link,detail.data)){
+      notify({ok:false,text:'Снимок ВОР устарел. Повторите проверку.'});return
+    }
     busyRef.current = true
     setBusy(name); notify(null)
     const ac = new AbortController(); actionAbort.current = ac
@@ -268,14 +272,14 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
   }
   const history = (slot.links || []).flatMap(l => (l.releases || []).map(r => ({ ...r, sourceName: l.sourceName, linkId: l.linkId }))).sort((a,b)=>b.seq-a.seq)
   return <section className="lv-card" aria-label="Живая ВОР EstiMat">
-    <div className="lv-title-row"><div><h3>{slot.name}</h3><span className="lv-subtitle">Живая ВОР · связь задаётся в EstiMat</span></div><LiveBadge link={link} /></div>
+    <div className="lv-title-row"><div><h3>{slot.name}</h3><span className="lv-subtitle">Живая ВОР · связь задаётся в EstiMat</span></div><LiveBadge link={currentContent&&contextValid&&!detail.loading&&!detail.error&&!freshContent?{...link,fresh:false}:link} intervalSec={summary.intervalSec} now={now}/></div>
     {!summary.enabled && <div className="lv-alert">{summary.publicationEnabled===true?'Чтение EstiMat недоступно. Готовые выпуски доступны в пределах разрешённых действий.':ESTIMAT_ERROR_TEXT[summary.disabledReason] || 'Интеграция недоступна. Сохранённые данные доступны для просмотра.'}</div>}
     {link && <div className="lv-meta">
       <div><b>Источник:</b> ВОР EstiMat №{link.sourceVorNo} · {link.source?.name || link.sourceName}</div>
       <div><b>Связь получена:</b> {dt(link.linkedAt)}{link.linkedByName && ` · ${link.linkedByName}`}</div>
       <div><b>Проверено:</b> {dt(link.source?.checkedAt)} · <b>Успешно:</b> {dt(link.source?.okAt)}</div>
       <div><b>Принято:</b> {link.acknowledgedAt ? dt(link.acknowledgedAt) : '—'}{link.acknowledgedByName && ` · ${link.acknowledgedByName}`}</div>
-      {!summaryLoading&&freshContent&&confirmedAcknowledgement(summary,slot,link,detail.data)&& <div className="lv-note">Изменения приняты; состав отличается от последнего выпуска (или ещё не выпущен).</div>}
+      {!summaryLoading&&freshContent&&confirmedAcknowledgement(summary,slot,link,detail.data,now)&& <div className="lv-note">Изменения приняты; состав отличается от последнего выпуска (или ещё не выпущен).</div>}
       {link.priceChanged && <div className="lv-warn">Сметные цены изменились</div>}
     </div>}
     <div className="lv-actions">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { estimat } from '../api/estimat'
-import { isLiveTenderOpen, observeReleaseIntents, currentPublicationSignature, liveScopeDenied } from '../utils/estimatLiveUiModel'
+import { isLiveTenderOpen, observeReleaseIntents, currentPublicationSignature, liveScopeDenied, nextLiveExpiry } from '../utils/estimatLiveUiModel'
 
 // Каждый ресурс помечен полным ключом экрана. При смене связи/тендера,
 // просмотра или права сразу показываем состояние нового ресурса, не старые
@@ -43,6 +43,38 @@ function useResource(key, enabled, fetcher) {
     : { data: null, loading: enabled, error: null, reload }
 }
 
+// Не ждём очередного GET для истечения свежести. Таймер только меняет
+// время рендера; тяжёлую деталь не перезапрашивает. Возвращение из фона
+// пересчитывает возраст сразу, даже если браузер приостановил таймер.
+function useLiveFreshnessClock(links,intervalSec,enabled,onResume) {
+  const [tick,setTick]=useState(0)
+  const resume=useRef(onResume)
+  resume.current=onResume
+  const now=Date.now()
+  const expiry=enabled?nextLiveExpiry(links,intervalSec,now):null
+  useEffect(()=>{
+    if(expiry===null)return
+    const timer=setTimeout(()=>setTick(n=>n+1),Math.min(2147483647,Math.max(1,expiry-Date.now())))
+    return ()=>clearTimeout(timer)
+  },[expiry,tick])
+  useEffect(()=>{
+    if(!enabled)return
+    let lastResume=-Infinity
+    const wake=()=>{
+      if(document.visibilityState!=='visible')return
+      setTick(n=>n+1)
+      const at=performance.now()
+      if(at-lastResume<250)return
+      lastResume=at
+      resume.current?.()
+    }
+    document.addEventListener('visibilitychange',wake)
+    window.addEventListener('focus',wake)
+    return ()=>{document.removeEventListener('visibilitychange',wake);window.removeEventListener('focus',wake)}
+  },[enabled])
+  return now
+}
+
 export function useEstimatLiveSummary({ tenderId, allowed, status, deletedAt, accessKey = '' }) {
   const enabled = !!(tenderId && allowed)
   const fetcher = useCallback(signal => estimat.summary(tenderId, { signal }), [tenderId])
@@ -67,12 +99,17 @@ export function useEstimatLiveSummary({ tenderId, allowed, status, deletedAt, ac
     const timer = setInterval(refresh, 60_000)
     return () => clearInterval(timer)
   }, [enabled, open, reload])
-  return resource
+  const now=useLiveFreshnessClock(resource.data?.slots?.flatMap(s=>s.links||[]),resource.data?.intervalSec,enabled,
+    ()=>{if(open&&!resource.loading)reload()})
+  return {...resource,now}
 }
 
 export function useEstimatLiveDetail({ linkId, baseline, allowed, accessKey = '' }) {
   const fetcher = useCallback(signal => estimat.detail(linkId, { baseline, signal }), [linkId, baseline])
-  return useResource(`${linkId}:${baseline}:${accessKey}`, !!(allowed && linkId), fetcher)
+  const enabled=!!(allowed&&linkId)
+  const resource=useResource(`${linkId}:${baseline}:${accessKey}`,enabled,fetcher)
+  const now=useLiveFreshnessClock(resource.data?.link?[resource.data.link]:[],resource.data?.intervalSec,enabled)
+  return {...resource,now}
 }
 
 // Один наблюдатель на тендер, независимо от выбранного слота. Явная

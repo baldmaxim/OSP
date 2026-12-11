@@ -50,7 +50,7 @@ export default function EstimatVorOnlyPage() {
     {resource.error&&<div className="lv-alert" role="alert">{resource.error.message}<button className="btn-secondary btn-sm" onClick={()=>resource.reload()}>Повторить</button></div>}
     {inScope&&<>
       <DocTree label="Живые ВОР" selected={selected||'all'} onSelect={select} parent={{label:'Живые ВОР',count:summary.slots?.length||0}}
-        items={(summary.slots||[]).map(s=>{const link=displayLinkOf(s);return {key:s.slotId,label:s.name,meta:<span className="lv-tree-meta"><LiveBadge link={link}/>{link?.current&&link.priceChanged&&<span className="lv-badge lv-warn">Сметные цены изменились</span>}</span>}})}/>
+        items={(summary.slots||[]).map(s=>{const link=displayLinkOf(s);return {key:s.slotId,label:s.name,meta:<span className="lv-tree-meta"><LiveBadge link={link} intervalSec={summary.intervalSec} now={resource.now}/>{link?.current&&link.priceChanged&&<span className="lv-badge lv-warn">Сметные цены изменились</span>}</span>}})}/>
       <LiveVorBatch key={accessKey} summary={summary} summaryError={resource.error} allowed={canEdit('vors')&&!resource.loading&&!resource.error} reload={resource.reload}
         blocked={cardBusy} onBusyChange={setBatchBusy} onPointerResult={onPointerResult} accessKey={accessKey}/>
       {selected&&!slot&&!resource.loading&&<div className="lv-note">Связь не найдена в этом тендере</div>}

@@ -72,6 +72,7 @@ function VorView({ tenderId, canEdit, vor, live }) {
           onExport={vor.onExport}
           liveSlots={slots}
           loadedVersions={live?.loadedVersions}
+          intervalSec={live?.summary?.intervalSec} now={live?.now}
           selectedSlotId={live?.selectedSlotId}
           onSelectSlot={live?.onSelectSlot}
         />

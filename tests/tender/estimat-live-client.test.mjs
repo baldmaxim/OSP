@@ -2,7 +2,7 @@ import { describe,it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createEstimatClient } from '../../src/api/estimatClient.js'
 import { mergeLiveVorTree, liveCounts, liveActions, liveSlotFromHash, liveVorHref, lastReleaseOf, canViewLivePrices,
-  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement, observedPublication, currentPublicationSignature } from '../../src/utils/estimatLiveUiModel.js'
+  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement, observedPublication, currentPublicationSignature, freshLiveLink, nextLiveExpiry, freshLiveDetail, liveBadge } from '../../src/utils/estimatLiveUiModel.js'
 import { loadEstimatNotifications } from '../../src/services/estimatLive.js'
 import { parseTabParam, tabSummaries } from '../../src/utils/tenderScreenModel.js'
 
@@ -45,11 +45,12 @@ describe('Внутренний клиент EstiMat',()=>{
   })
 })
 describe('Модель живого слота',()=>{
+  const token='sha256:'+'2'.repeat(64),priorToken='sha256:'+'1'.repeat(64),checked=Date.now()
   const release={releaseId:'latest',publicationChecked:true,publicationError:null,empty:false,publishedAt:'old'}
-  const link={linkId:'l',tenderId:'t',objectId:'o',current:true,state:'active',fresh:true,actuality:'changed',source:{status:'ok',hasPayload:true,contentToken:'t'},lastReleaseId:'latest',releases:[{releaseId:'higher',seq:99},release]}
+  const link={linkId:'l',tenderId:'t',objectId:'o',current:true,state:'active',fresh:true,actuality:'changed',source:{status:'ok',hasPayload:true,contentToken:token,okAt:new Date(checked).toISOString(),intervalMultiplier:1},releasedToken:priorToken,lastReleaseId:'latest',releases:[{releaseId:'higher',seq:99},release]}
   const slot={slotId:id,name:'Корпус',estimateName:'А',targetVersion:'3',currentPublication:{publicationId:'pub',releaseId:'other',s3DocumentId:'doc',publishedAt:'now'},links:[link]}
-  const summary={tenderId:'t',objectId:'o',enabled:true,canEdit:true,publicationReady:true,publicationEnabled:true,publicationStorageReady:true,canPublish:true,canLoad:true,readOnly:false,status:'Подготовка ВОР',binding:{liveEnabled:true},slots:[slot]}
-  const detail={enabled:true,tender:summary,slot,link,baseline:'ack',diff:{tokenChanged:true},content:{contentToken:'t'}}
+  const summary={tenderId:'t',objectId:'o',intervalSec:300,enabled:true,canEdit:true,publicationReady:true,publicationEnabled:true,publicationStorageReady:true,canPublish:true,canLoad:true,readOnly:false,status:'Подготовка ВОР',binding:{liveEnabled:true},slots:[slot]}
+  const detail={enabled:true,intervalSec:300,tender:summary,slot,link,baseline:'ack',diff:{tokenChanged:true},content:{contentToken:token}}
   it('состав загруженных документов один раз, pointer не max seq, ссылка после F5',()=>{
     assert.deepEqual(mergeLiveVorTree(['А','Б'],[{estimate_name:'А'},{estimate_name:'Б'}],[slot,{slotId:'x',name:'Новая',links:[]}]).map(r=>[r.key,r.count]),[['live:'+id,1],['Б',1],['live:x',null]])
     assert.equal(lastReleaseOf(link),release)
@@ -73,13 +74,36 @@ describe('Модель живого слота',()=>{
     const empty={...link,releases:[{...release,empty:true,publicationError:'empty'}]}
     assert.equal(get({link:empty}).publish,false);assert.equal(get({link:empty}).load,true)
     assert.equal(get({detail:{...detail,baseline:'release'}}).acknowledge,false)
-    assert.equal(get({detail:{...detail,diff:{},link:{...link,acknowledgedToken:'t'}}}).acknowledge,false)
+    assert.equal(get({detail:{...detail,diff:{},link:{...link,acknowledgedToken:token}}}).acknowledge,false)
     assert.equal(canShowLivePrices(summary,slot,link,detail),true)
     assert.equal(canShowLivePrices(summary,slot,{...link,fresh:false},detail),false)
     assert.equal(canShowLivePrices(summary,slot,link,{...detail,content:{contentToken:'other'}}),false)
-    assert.equal(canShowLivePrices(summary,slot,link,{...detail,content:{contentToken:'t',archived:true}}),false)
+    assert.equal(canShowLivePrices(summary,slot,link,{...detail,content:{contentToken:token,archived:true}}),false)
     assert.deepEqual(mergeLiveVorTree(['А'],[{estimate_name:'А'}],[{...slot,links:[{...link,state:'ended',current:false}]}]).map(r=>[r.key,r.count]),[['А',1],['live:'+id,null]])
     assert.equal(get({canEdit:false}).refresh,true);assert.equal(get({canEdit:false}).release,false)
+  })
+  it('свежесть по часам: строгая граница +1мс, множитель интервала, более ранняя деталь и независимый готовый выпуск',()=>{
+    const boundary=checked+600_000
+    assert.equal(freshLiveLink(link,300,boundary),true)
+    assert.equal(freshLiveLink(link,300,boundary+1),false)
+    assert.equal(nextLiveExpiry([link],300,boundary),boundary+1)
+    assert.equal(nextLiveExpiry([link],300,boundary+1),null)
+    assert.equal(freshLiveLink({...link,fresh:false},300,checked),false)
+    assert.equal(freshLiveLink(link,undefined,checked),false)
+    const suspended={...link,source:{...link.source,intervalMultiplier:3}}
+    assert.equal(freshLiveLink(suspended,300,checked+1_800_000),true)
+    assert.equal(freshLiveLink(suspended,300,checked+1_800_001),false)
+    const earlier={...detail,link:{...link,source:{...link.source,okAt:new Date(checked-1000).toISOString()}}}
+    assert.equal(freshLiveDetail(summary,slot,link,earlier,boundary-1000),true)
+    assert.equal(freshLiveDetail(summary,slot,link,earlier,boundary-999),false)
+    assert.equal(canShowLivePrices(summary,slot,link,earlier,boundary-999),false)
+    const result=liveActions({summary,slot,link,detail:earlier,canEdit:true,now:boundary-999})
+    assert.equal(result.acknowledge,false);assert.equal(result.release,false)
+    assert.equal(result.publish,true);assert.equal(result.load,true)
+    assert.equal(liveBadge({...link,actuality:'actual'},300,boundary+1).text,'Данные не актуализированы')
+    const actual={...summary,slots:[{...slot,links:[{...link,actuality:'actual'}]}]}
+    assert.deepEqual(liveCounts(actual,boundary),{live:1,attention:0})
+    assert.deepEqual(liveCounts(actual,boundary+1),{live:1,attention:1})
   })
   it('локальный выпуск: права/схема/хранилище отдельно от внешнего ключа и детали',()=>{
     const offline={...summary,enabled:false,canEdit:false}
@@ -194,8 +218,8 @@ describe('Модель живого слота',()=>{
     }finally{if(descriptor)Object.defineProperty(globalThis,'sessionStorage',descriptor);else delete globalThis.sessionStorage}
   })
   it('отметка принятия только при подтверждённом ACK, без новых отличий',()=>{
-    const acknowledged={...link,acknowledgedAt:'now',acknowledgedToken:'t',releasedToken:'old'}
-    const accepted={...detail,link:acknowledged,basis:{contentToken:'t'},diff:{}}
+    const acknowledged={...link,acknowledgedAt:'now',acknowledgedToken:token,releasedToken:priorToken}
+    const accepted={...detail,link:acknowledged,basis:{contentToken:token},diff:{}}
     assert.equal(confirmedAcknowledgement(summary,slot,acknowledged,accepted),true)
     assert.equal(confirmedAcknowledgement(summary,slot,{...acknowledged,acknowledgedAt:null},accepted),false)
     assert.equal(confirmedAcknowledgement(summary,slot,acknowledged,{...accepted,diff:{headerChanges:[{}]}}),false)

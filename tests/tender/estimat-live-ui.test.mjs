@@ -193,6 +193,70 @@ describe('Живые ВОР: настоящий экран сотрудника'
     }finally{await close()}
   })
 
+  it('истечение возраста детали раньше summary: цены и принятие исчезают сами, затем пакет; готовый выпуск остаётся',async()=>{
+    const {page,errors,close}=await open({clock:true})
+    try{
+      await waitCard(page)
+      await page.evaluate(()=>{
+        const s=window.__estimatState,okAt=new Date(Date.now()-600_000+12_000).toISOString()
+        for(const slot of s.summary.slots)for(const link of slot.links)if(link.current){link.source.okAt=okAt;link.source.checkedAt=okAt}
+        s.summary.slots[0].currentPublication=null
+        s.transformDetail=d=>{d.link.source.okAt=new Date(Date.parse(d.link.source.okAt)-6000).toISOString();return d}
+      })
+      await btn(page,'Проверить сейчас').click()
+      await card(page).getByText('Проверка поставлена в очередь.',{exact:true}).waitFor()
+      await card(page).getByText('Сметная цена за ед.').waitFor()
+      const reads=(await calls(page)).filter(c=>c.method==='GET'&&c.path.includes('/links/')&&c.path.endsWith('/live')).length
+      await page.clock.fastForward(6500)
+      await card(page).getByText(/Последний успешный снимок от/).waitFor()
+      assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
+      assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
+      assert.equal(await btn(page,'Сформировать выпуск').isDisabled(),true)
+      assert.equal(await btn(page,'Повторно опубликовать').isEnabled(),true)
+      assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isEnabled(),true)
+      await page.clock.fastForward(6500)
+      await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Сформировать все'&&b.disabled))
+      assert.equal(await page.locator('.doc-tree').getByText('Данные не актуализированы',{exact:true}).count(),2)
+      assert.equal((await calls(page)).filter(c=>c.method==='GET'&&c.path.includes('/links/')&&c.path.endsWith('/live')).length,reads,'тик возраста не запрашивает деталь')
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('возвращение из сна: локальный возраст пересчитывается до ответа тихого summary, без лишнего detail GET',async()=>{
+    const {page,errors,close}=await open({clock:true})
+    try{
+      await waitCard(page)
+      await card(page).getByText('Сметная цена за ед.').waitFor()
+      const before=await calls(page),summaryCount=before.filter(c=>c.method==='GET'&&c.path.endsWith('/tender-1/live')).length,
+        detailCount=before.filter(c=>c.method==='GET'&&c.path.includes('/links/')&&c.path.endsWith('/live')).length
+      const when=await page.evaluate(()=>{
+        Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'})
+        document.dispatchEvent(new Event('visibilitychange'))
+        return Date.now()
+      })
+      // Перевод часов без выполнения пропущенных таймеров имитирует сон.
+      await page.clock.setSystemTime(new Date(when+601_000))
+      await page.evaluate(()=>{
+        const s=window.__estimatState
+        s.delay=c=>c.method==='GET'&&c.path.endsWith('/tender-1/live')?new Promise(resolve=>{s.wakeSummary=resolve}):null
+        Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'visible'})
+        document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new Event('focus'))
+      })
+      await page.waitForFunction(()=>typeof window.__estimatState.wakeSummary==='function')
+      await card(page).getByText(/Последний успешный снимок от/).waitFor()
+      assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
+      assert.equal(await btn(page,'Сформировать выпуск').isDisabled(),true)
+      assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
+      assert.equal((await calls(page)).filter(c=>c.method==='GET'&&c.path.endsWith('/tender-1/live')).length,summaryCount+1)
+      await page.evaluate(()=>{const s=window.__estimatState;s.delay=null;s.wakeSummary()})
+      await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Проверить сейчас'&&!b.disabled))
+      assert.equal(await page.getByRole('button',{name:'Сформировать все',exact:true}).isDisabled(),true)
+      assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
+      assert.equal((await calls(page)).filter(c=>c.method==='GET'&&c.path.includes('/links/')&&c.path.endsWith('/live')).length,detailCount)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
   it('поздний COMMIT после потери ответа: следующий автоматический summary обновляет открытый файл ровно один раз',async()=>{
     const {page,errors,close}=await open({clock:true})
     try{

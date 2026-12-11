@@ -1,6 +1,7 @@
 // Чистая модель экрана живых ВОР. Метаданные сервера — не текущие строки
 // загруженной сметы; никогда не суммируем эти два независимых состава.
 import { isClosedMainStatus } from './tenderStatuses.js'
+import { estimatActuality } from './estimatLiveDiff.js'
 export const LIVE_HASH = /^#vor-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 const identity = value => String(value ?? '').toLowerCase()
 export const liveSlotFromHash = hash => LIVE_HASH.exec(hash || '')?.[1]?.toLowerCase() ?? null
@@ -13,17 +14,36 @@ export const lastReleaseOf = link => link?.releases?.find(r => r.releaseId === l
 export const isLiveTenderOpen = status => !!status && !isClosedMainStatus(status)
 const editableStatus = status => ['Заявка на тендер','Подготовка ВОР','Идет тендерная процедура','Подведение итогов'].includes(status)
 
-export function liveCounts(summary) {
+// Сервер подтверждает успешное чтение, а часы страницы ограничивают срок
+// этого подтверждения. Правила возраста и suspended ×3 — те же, что в службе.
+export function freshLiveLink(link,intervalSec,now=Date.now()) {
+  return link?.current===true&&link.state==='active'&&link.fresh===true&&
+    Number.isFinite(intervalSec)&&intervalSec>0&&
+    estimatActuality(link.source,link.releasedToken??null,{intervalSec,now}).fresh
+}
+export function nextLiveExpiry(links,intervalSec,now=Date.now()) {
+  let earliest=Infinity
+  for(const link of links||[]){
+    if(!freshLiveLink(link,intervalSec,now))continue
+    const okAt=link.source.okAt
+    const checked=okAt instanceof Date?okAt.getTime():typeof okAt==='number'?okAt:Date.parse(okAt)
+    const expiry=checked+2*intervalSec*(link.source.intervalMultiplier??1)*1000+1
+    if(Number.isFinite(expiry)&&expiry<earliest)earliest=expiry
+  }
+  return Number.isFinite(earliest)?earliest:null
+}
+
+export function liveCounts(summary,now=Date.now()) {
   if (!summary || !Array.isArray(summary.slots)) return null
   const links = summary.slots.map(currentLinkOf).filter(Boolean)
-  return { live: links.length, attention: links.filter(l => l.actuality !== 'actual' || !l.fresh).length }
+  return { live: links.length, attention: links.filter(l => l.actuality !== 'actual' || !freshLiveLink(l,summary.intervalSec,now)).length }
 }
-export function liveBadge(link) {
+export function liveBadge(link,intervalSec,now=Date.now()) {
   if (!link) return { text: 'Связь отсутствует', tone: 'muted' }
   if (link.state === 'ended') return { text: 'Отвязана', tone: 'muted' }
   if (!link.current || link.state === 'frozen') return { text: 'Заморожена', tone: 'muted' }
   if (link.actuality === 'source_unavailable') return { text: 'Источник недоступен', tone: 'danger' }
-  if (!link.fresh || link.actuality === 'unknown') return { text: 'Данные не актуализированы', tone: 'warn' }
+  if (!freshLiveLink(link,intervalSec,now) || link.actuality === 'unknown') return { text: 'Данные не актуализированы', tone: 'warn' }
   if (link.actuality === 'actual') return { text: 'Актуально', tone: 'ok' }
   if (link.actuality === 'changed') return { text: 'Есть изменения', tone: 'warn' }
   return { text: 'Не выгружено', tone: 'warn' }
@@ -57,15 +77,15 @@ export function sameLiveDetailContext(summary,slot,link,detail) {
     (!link.current || link.objectId===summary.objectId) &&
     detail.slot?.slotId===slot?.slotId && detail.slot?.targetVersion===slot?.targetVersion)
 }
-export function freshLiveDetail(summary,slot,link,detail) {
+export function freshLiveDetail(summary,slot,link,detail,now=Date.now()) {
   const s=link?.source, d=detail?.link?.source
   return !!(sameLiveDetailContext(summary,slot,link,detail) && summary.enabled===true && detail.enabled===true && !summary.readOnly && !detail.readOnly && !summary.deletedAt && !detail.tender.deletedAt && !slot.archivedAt &&
     link.current===true && link.state==='active' && detail.link.current===true && detail.link.state==='active' &&
-    link.fresh===true && detail.link.fresh===true && s?.status==='ok' && s?.hasPayload===true && d?.status==='ok' && d?.hasPayload===true &&
+    freshLiveLink(link,summary.intervalSec,now) && freshLiveLink(detail.link,detail.intervalSec,now) && s?.status==='ok' && s?.hasPayload===true && d?.status==='ok' && d?.hasPayload===true &&
     d.contentToken && d.contentToken===s.contentToken && detail.content?.contentToken===d.contentToken)
 }
-export function canShowLivePrices(summary,slot,link,detail) {
-  return freshLiveDetail(summary,slot,link,detail) && !link.source.archived && !link.source.deletionMarked &&
+export function canShowLivePrices(summary,slot,link,detail,now=Date.now()) {
+  return freshLiveDetail(summary,slot,link,detail,now) && !link.source.archived && !link.source.deletionMarked &&
     !detail.link.source.archived && !detail.link.source.deletionMarked && !detail.content.archived && !detail.content.deletionMarked
 }
 export function hasAcknowledgementChange(detail) {
@@ -74,11 +94,11 @@ export function hasAcknowledgementChange(detail) {
   return !!(d.tokenChanged||d.filterChanged||d.filterLabelsChanged||d.schemaChanged||d.priceChanged||d.headerChanges?.length||
     d.rows?.length||d.excludedRows?.length||Object.values(d.counts||{}).some(Boolean)||detail.link?.acknowledgedToken!==detail.content?.contentToken)
 }
-export function liveActions({ summary, slot, link, detail, canEdit, canLoad = canEdit, detailConfirmed=true, detailDenied=false, busy = false }) {
+export function liveActions({ summary, slot, link, detail, canEdit, canLoad = canEdit, detailConfirmed=true, detailDenied=false, busy = false, now=Date.now() }) {
   const enabled = summary?.enabled === true && !summary.readOnly && !summary.deletedAt
   const baseWrite = enabled && summary.canEdit === true && canEdit && detailConfirmed && editableStatus(summary.status) && !slot?.archivedAt && !busy
   const writable = baseWrite && link?.state === 'active' && link.current === true
-  const fresh = freshLiveDetail(summary,slot,link,detail)
+  const fresh = freshLiveDetail(summary,slot,link,detail,now)
   const release = lastReleaseOf(link)
   const publication = slot?.currentPublication
   const publicationStateKnown = publication === null || (publication && typeof publication.releaseId === 'string' &&
@@ -240,8 +260,8 @@ export function releasePointerNotice(summary,slotId,linkId) {
 }
 export const liveScopeDenied=error=>[401,403,404].includes(error?.status)
 
-export function confirmedAcknowledgement(summary,slot,link,detail) {
-  return !!(freshLiveDetail(summary,slot,link,detail)&&link.acknowledgedAt&&detail.link.acknowledgedAt&&
+export function confirmedAcknowledgement(summary,slot,link,detail,now=Date.now()) {
+  return !!(freshLiveDetail(summary,slot,link,detail,now)&&link.acknowledgedAt&&detail.link.acknowledgedAt&&
     detail.baseline==='ack'&&detail.basis&&detail.diff&&!hasAcknowledgementChange(detail)&&
     link.acknowledgedToken===link.source.contentToken&&link.releasedToken!==link.source.contentToken)
 }

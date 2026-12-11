@@ -15,7 +15,7 @@ import { LiveBadge } from './LiveVorCard'
 // task 348/351: дерево документов ВОР — «Объединённый» + дочерние ВОРы (общий вид DocTree: строка «Объединённого» на всю ширину,
 // ВОРы столбиком под ней). У «Объединённого» и у каждого ВОР вплотную справа — значок xlsx.
 export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, selected, onSelect, onExport,
-  liveSlots = [], selectedSlotId, onSelectSlot, loadedVersions }) {
+  liveSlots = [], selectedSlotId, onSelectSlot, loadedVersions, intervalSec, now }) {
   const rows = useMemo(() => mergeLiveVorTree(docNames, estimateItems, liveSlots), [docNames, estimateItems, liveSlots])
   if (!rows.length) return null
   const xlsx = (doc, label) => onExport && (
@@ -40,7 +40,7 @@ export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, 
     return {
       key: row.key, label: name, count: row.count, title: `Открыть ВОР «${name}»`,
       addon: row.docName ? xlsx(row.docName, row.docName) : null,
-      meta: row.slot ? <span className="lv-tree-meta"><span>{row.slot.links?.some(l=>l.state!=='ended')?'Живая ВОР':'История связи'}</span>{loadedVersions?.has(row.slot.estimateName) && <span>Вкладка ВОР v{loadedVersions.get(row.slot.estimateName)}</span>}<LiveBadge link={link}/>{link?.current && link.priceChanged && <span className="lv-badge lv-warn">Сметные цены изменились</span>}</span> : null,
+      meta: row.slot ? <span className="lv-tree-meta"><span>{row.slot.links?.some(l=>l.state!=='ended')?'Живая ВОР':'История связи'}</span>{loadedVersions?.has(row.slot.estimateName) && <span>Вкладка ВОР v{loadedVersions.get(row.slot.estimateName)}</span>}<LiveBadge link={link} intervalSec={intervalSec} now={now}/>{link?.current && link.priceChanged && <span className="lv-badge lv-warn">Сметные цены изменились</span>}</span> : null,
       below: row.slot && link ? <div className="lv-tree-below">EstiMat №{link.sourceVorNo} · {link.source?.name || link.sourceName}
         {link.source?.checkedAt && ` · проверено ${new Date(link.source.checkedAt).toLocaleString('ru-RU')}`}</div> : null,
     }

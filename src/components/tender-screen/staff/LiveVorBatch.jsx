@@ -1,6 +1,6 @@
 import { useEffect,useRef,useState } from 'react'
 import { estimat } from '../../../api/estimat'
-import { currentLinkOf, releaseRequestKey, finishReleaseRequest, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, liveScopeDenied } from '../../../utils/estimatLiveUiModel'
+import { currentLinkOf, releaseRequestKey, finishReleaseRequest, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, liveScopeDenied, freshLiveLink } from '../../../utils/estimatLiveUiModel'
 
 export default function LiveVorBatch({summary,summaryError,allowed,reload,blocked=false,onBusyChange,accessKey,onPointerResult}){
   const [busy,setBusy]=useState(false),[result,setResult]=useState([]),[readError,setReadError]=useState(false)
@@ -12,7 +12,7 @@ export default function LiveVorBatch({summary,summaryError,allowed,reload,blocke
   // убираем их синхронно из рендера, затем сбрасываем и прерываем попытку.
   useEffect(()=>{if(scopeDenied){controller.current?.abort();batch.current=null;setResult([]);setReadError(false);setBusy(false)}},[scopeDenied])
   const slots=summary?.slots||[]
-  const targets=slots.filter(s=>!s.archivedAt&&currentLinkOf(s)?.fresh&&currentLinkOf(s)?.source?.contentToken)
+  const targets=slots.filter(s=>!s.archivedAt&&freshLiveLink(currentLinkOf(s),summary?.intervalSec))
     .map(s=>({name:s.name,slotId:s.slotId,link:currentLinkOf(s),token:currentLinkOf(s).source.contentToken}))
   const canBatch=!scopeDenied&&allowed&&summary?.enabled&&summary.canEdit&&!summary.readOnly&&!summary.deletedAt&&
     ['Заявка на тендер','Подготовка ВОР','Идет тендерная процедура','Подведение итогов'].includes(summary.status)&&targets.length>0
@@ -31,6 +31,9 @@ export default function LiveVorBatch({summary,summaryError,allowed,reload,blocke
       for(const target of targets){
         if(ac.signal.aborted){allSucceeded=false;break}
         const linkId=target.link.linkId
+        if(!freshLiveLink(target.link,summary.intervalSec)){
+          allSucceeded=false;report({name:target.name,slotId:target.slotId,linkId,text:'Снимок ВОР устарел. Повторите проверку.',ok:false});continue
+        }
         const previous=attempt.done.get(linkId)
         // Ранее выполненный слот допустимо пропустить только пока его
         // указатель совпадает с выпуском этой частично завершённой команды.

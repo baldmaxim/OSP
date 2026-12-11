@@ -7,7 +7,7 @@ import regular from '../../../integration/osp-tender/samples/content-200-regular
 const params=new URLSearchParams(location.search)
 const enabled=params.has('liveVor')
 const uuid=n=>`11111111-1111-4111-8111-${String(n).padStart(12,'0')}`
-const now='2026-12-11T10:00:00.000Z'
+const now=new Date().toISOString() // Реальный возраст кэша относительно часов страницы
 const tok=n=>'sha256:'+String(n).repeat(64)
 const original=structuredClone(regular.response.body.data)
 const changed=structuredClone(original)
