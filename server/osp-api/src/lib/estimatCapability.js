@@ -73,8 +73,10 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   }
 
   async function checkKey(attempt) {
-    specState = 'unknown'
+    // Уже подтверждённая возможность остаётся доступной, пока идёт очередная проверка.
+    // Недействительный ключ или новая версия/отпечаток немедленно гасят прежнюю оценку.
     if (configInvalid || !api?.configured) {
+      cachedSpec = null
       resetKey(configInvalid ? 'config_invalid' : 'not_configured')
       return false
     }
@@ -86,11 +88,18 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
       const role = roleOf(caps.role)
       const reason = !c.ok ? 'missing_scope' : c.narrowed ? 'key_narrowed' : expired ? 'key_expired'
         : role !== ESTIMAT_LIVE_ROLE ? 'wrong_role' : null
-      key = { ok: !reason, reason, missing: c.missing, role, apiVersion: versionOf(caps.apiVersion),
-        contractSha256: shaOf(caps.contractSha256), narrowed: c.narrowed, expiresAt: c.expiresAt, checkedAt: time() }
+      const apiVersion = versionOf(caps.apiVersion)
+      const contractSha256 = shaOf(caps.contractSha256)
+      if (reason || !cachedSpec || cachedSpec.apiVersion !== apiVersion || cachedSpec.contractSha256 !== contractSha256) {
+        cachedSpec = null
+        specState = 'unknown'
+      }
+      key = { ok: !reason, reason, missing: c.missing, role, apiVersion,
+        contractSha256, narrowed: c.narrowed, expiresAt: c.expiresAt, checkedAt: time() }
       return key.ok
     } catch (err) {
       if (attempt !== generation || signal.aborted) return false
+      cachedSpec = null
       resetKey(failReason(err))
       log.warn({ reason: key.reason }, 'estimat: подключение не подтверждено')
       return false
@@ -161,6 +170,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     timer.unref?.()
   }
   return {
+    abortSignal: signal,
     schemaReady: () => schemaReady,
     schemaReason: () => schemaReason,
     active,

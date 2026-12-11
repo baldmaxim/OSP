@@ -22,6 +22,7 @@ const reasonText = {
   no_schema: 'Схема живых ВОР EstiMat ещё не установлена',
   db_error: 'База живых ВОР EstiMat временно недоступна',
   off: 'Живые ВОР EstiMat выключены',
+  estimat_stopping: 'Служба останавливается — повторите позже',
   config_invalid: 'Некорректные настройки подключения к EstiMat',
   not_configured: 'Подключение к EstiMat не настроено на сервере',
   not_checked: 'Подключение к EstiMat ещё не проверено',
@@ -82,15 +83,20 @@ export function projectMatch(objectName, projectName) {
 }
 
 export function registerEstimat(app, { db, isReadOnly, estimat }) {
-  const { capability, api, config } = estimat
+  const { capability, api, config, abortSignal } = estimat
   const schemaProblem = (reply) => {
     const reason = capability.schemaReason() || 'db_error'
     return problem(reply, 503, reason, reasonText[reason])
   }
-  const barrier = (reply) => isReadOnly() && problem(reply, 503, READONLY_CODE, READONLY_TEXT)
+  const stopping = (reply) => abortSignal.aborted && problem(reply, 503, 'estimat_stopping', reasonText.estimat_stopping)
+  const barrier = (reply) => stopping(reply) || (isReadOnly() && problem(reply, 503, READONLY_CODE, READONLY_TEXT))
   // Только утверждённые функции; SQL фиксирован, значения — параметры. Все вызовы функций под who.
   const readState = (who) => db.read(who, async (tx) => stateOf((await tx.query('select osp_private.estimat_admin_state() as r')).rows[0].r))
-  const writeBinding = (who, sql, values) => db.write(who, async (tx) => (await tx.query(sql, values)).rows[0].r)
+  const writeBinding = (who, sql, values) => db.write(who, async (tx) => {
+    // Получение соединения с базой могло ожидать; не начинать SQL-запись после остановки.
+    if (abortSignal.aborted) throw new EstimatError('aborted', 'Служба останавливается')
+    return (await tx.query(sql, values)).rows[0].r
+  })
   const whoOf = (request) => request.auth.who
 
   const route = ({ method, url, rate = false, body, handler }) => app.route({
@@ -101,12 +107,14 @@ export function registerEstimat(app, { db, isReadOnly, estimat }) {
       // Дополнительная граница кэшированной проверки маршрута (в том числе для суперадминов):
       // активный сотрудник, не подрядчик; настоящий администратор перепроверяется DEFINER-функцией.
       if (!whoOf(request)?.userId || !isEmployeeRole(request.auth.roleRow)) return forbidden(reply)
+      if (stopping(reply)) return reply
       try {
         return await handler(request, reply)
       } catch (err) {
         const sql = Object.hasOwn(sqlErrors, err?.code) && sqlErrors[err.code]
         if (sql) return problem(reply, ...sql)
         if (err instanceof EstimatError) {
+          if (err.code === 'aborted' && stopping(reply)) return reply
           if (err.code === 'auth' || err.code === 'scope') {
             capability.keyFailed(err)
             const reason = capability.keyReason()
@@ -127,11 +135,16 @@ export function registerEstimat(app, { db, isReadOnly, estimat }) {
   // Настройка пилота разрешена и при выключенном live. Каждая явная админская команда сначала
   // проверяет фактическую схему и читает admin_state под пользователем, затем — внешний API.
   async function adminState(request, reply) {
-    if (!(await capability.refresh({ external: false }))) { schemaProblem(reply); return null }
+    if (!(await capability.refresh({ external: false }))) {
+      if (!stopping(reply)) schemaProblem(reply)
+      return null
+    }
+    if (stopping(reply)) return null
     return readState(whoOf(request))
   }
   async function requireConnection(reply) {
     await capability.refresh({ external: true })
+    if (stopping(reply)) return false
     if (!capability.schemaReady()) { schemaProblem(reply); return false }
     if (capability.keyReady()) return true
     const reason = capability.keyReason()
@@ -172,7 +185,9 @@ export function registerEstimat(app, { db, isReadOnly, estimat }) {
       if (!(await requireConnection(reply))) return reply
       const byProject = new Map(st.bindings.map((b) => [b.projectId, b]))
       const search = q.q?.toLowerCase()
-      const projects = (await api.listProjects())
+      const listed = await api.listProjects({ signal: abortSignal })
+      if (stopping(reply)) return reply
+      const projects = listed
         .filter((p) => !search || p.name.toLowerCase().includes(search) || p.code.toLowerCase().includes(search))
         .map((p) => {
           const b = byProject.get(p.id)
@@ -195,7 +210,8 @@ export function registerEstimat(app, { db, isReadOnly, estimat }) {
       if (!st) return reply
       if (!st.objects.some((o) => o.objectId === p.objectId)) return notFound(reply)
       if (!(await requireConnection(reply))) return reply
-      const project = await api.getProject(request.body.projectId)
+      const project = await api.getProject(request.body.projectId, { signal: abortSignal })
+      if (stopping(reply)) return reply
       if (project.id !== request.body.projectId) throw new EstimatError('invalid', 'EstiMat: идентификатор проекта не совпал')
       if (barrier(reply)) return reply
       const result = await writeBinding(whoOf(request), 'select osp_private.estimat_binding_set($1::uuid,$2::uuid,$3::text,$4::text) as r',

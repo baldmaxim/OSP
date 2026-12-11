@@ -660,7 +660,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 |---|---|
 | [src/lib/estimatClient.js](src/lib/estimatClient.js) | HTTP: только GET, ключ в Authorization, белый список хостов, без перенаправлений, предел времени и размера, повторы по Retry-After и recovery |
 | [src/lib/estimatApi.js](src/lib/estimatApi.js) | Адаптер, проверка формы и курсорный обход. Runtime Э4б использует только capabilities, openapi, listProjects, getProject; прежние методы остаются для CLI |
-| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий limiter 45/мин (1–60; burst 1), создание клиента, наличие схемы Э4а, ключ и scopes, getVorContent в OpenAPI; остановка при закрытии службы |
+| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий limiter `ESTIMAT_LIVE_RATE_PER_MIN` 45/мин (1–60; burst 1), создание клиента, наличие схемы Э4а, ключ и scopes, getVorContent в OpenAPI; остановка при закрытии службы |
 | [src/routes/estimat.js](src/routes/estimat.js) | Маршруты администратора под реальным who, без обхода прав SQL, без чтения ВОР или цен |
 | [src/estimat-cli.js](src/estimat-cli.js) | Прежняя команда `probe [--project <uuid>]` (ручное чтение); вывод только чисел, кодов и характеристик ключа |
 
@@ -673,7 +673,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 `ESTIMAT_LIVE=1` включает только проверку подключения и контракта на Э4б; без него нет фоновых вызовов EstiMat,
 даже при `ESTIMAT_SYNC=1`. Явные команды администратора могут подготовить привязку до включения живых ВОР.
 `ESTIMAT_INBOUND=1` только отображает намерение включить приём; маршрут/право появятся на Э6. Опечатки в runtime
-не роняют остальной портал. Прежние переменные и поведение ручного CLI оставлены для совместимости.
+не роняют остальной портал. Прежние переменные (в том числе отдельный `ESTIMAT_RATE_PER_MIN` для CLI) и поведение ручного CLI оставлены для совместимости.
 
 **Маршруты** (только администратору, всегда no-store; при отсутствии схемы status сообщает причину, другие — 503):
 
@@ -688,7 +688,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 Запись и PATCH возвращают поля binding: objectId/objectName/projectId/projectCode/projectName/boundBy/boundAt/
 updatedAt/liveEnabled и changed. Status bindings — те же поля без changed, objects — objectId/objectName. Ошибки
 SQL EM403/404/409/422 → соответствующие HTTP с безопасным текстом ОСП; никакого текста отказа EstiMat.
-При барьере записи PUT/PATCH/DELETE не выполняют операции. DELETE и выключение пилота не требуют внешнего ключа.
+При барьере записи или остановке службы PUT/PATCH/DELETE не начинают запись; остановка отменяет сетевые запросы и повторы. DELETE и выключение пилота не требуют внешнего ключа.
 
 **Тесты.** `tests/osp-api/estimat-client.test.mjs`, `estimat-cli.test.mjs` (прежний адаптер),
 `estimat-vor-contract.test.mjs` (16 общих образцов, выжимка 1.32.0), `estimat-runtime.test.mjs` (каркас Э4б).

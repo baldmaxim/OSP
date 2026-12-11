@@ -428,7 +428,7 @@ export function parseEstimat(env, { strict = false } = {}) {
   estimat.inbound = flag('ESTIMAT_INBOUND')
   estimat.contentMaxBytes = runtimeInt('ESTIMAT_CONTENT_MAX_BYTES', 32 * 1024 * 1024, 64 * 1024 * 1024, ESTIMAT_LIVE_DEFAULTS.contentMaxBytes)
   estimat.liveIntervalSec = runtimeInt('ESTIMAT_LIVE_INTERVAL_SEC', 60, 1800, ESTIMAT_LIVE_DEFAULTS.liveIntervalSec)
-  estimat.liveRatePerMinute = runtimeInt('ESTIMAT_RATE_PER_MIN', 1, 60, ESTIMAT_LIVE_DEFAULTS.ratePerMinute)
+  estimat.liveRatePerMinute = runtimeInt('ESTIMAT_LIVE_RATE_PER_MIN', 1, 60, ESTIMAT_LIVE_DEFAULTS.ratePerMinute)
   if (estimat.live || estimat.inbound || estimat.token) {
     try { estimatBaseUrl(estimat.baseUrl, { hosts: estimat.hosts }) } catch { runtimeFail('ESTIMAT_BASE_URL') }
     if (estimat.hosts.some((h) => !ESTIMAT_HOST_RE.test(h))) runtimeFail('ESTIMAT_HOSTS')

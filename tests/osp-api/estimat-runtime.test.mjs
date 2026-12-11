@@ -6,7 +6,8 @@ import Fastify from '../../server/osp-api/node_modules/fastify/fastify.js'
 import { parseEstimat, loadConfig } from '../../server/osp-api/src/config.js'
 import { createEstimatRuntime } from '../../server/osp-api/src/lib/estimatRuntime.js'
 import { createEstimatCapability, ESTIMAT_SCHEMA_QUERY, ESTIMAT_LIVE_SCOPES } from '../../server/osp-api/src/lib/estimatCapability.js'
-import { EstimatError, ESTIMAT_API_PREFIX } from '../../server/osp-api/src/lib/estimatClient.js'
+import { EstimatError, ESTIMAT_API_PREFIX, sleepAbortable } from '../../server/osp-api/src/lib/estimatClient.js'
+import { createEstimatApi } from '../../server/osp-api/src/lib/estimatApi.js'
 import { installAccess } from '../../server/osp-api/src/lib/access.js'
 import { registerEstimat } from '../../server/osp-api/src/routes/estimat.js'
 import { buildApp, defaultDeps } from '../../server/osp-api/src/app.js'
@@ -37,7 +38,7 @@ describe('Настройки runtime живых ВОР отделены от п�
   })
   it('явное включение и крайние значения пределов', () => {
     const cfg = parseEstimat(envOf({ ESTIMAT_LIVE: '1', ESTIMAT_INBOUND: '1', ESTIMAT_CONTENT_MAX_BYTES: '67108864',
-      ESTIMAT_LIVE_INTERVAL_SEC: '60', ESTIMAT_RATE_PER_MIN: '60' }))
+      ESTIMAT_LIVE_INTERVAL_SEC: '60', ESTIMAT_LIVE_RATE_PER_MIN: '60' }))
     assert.deepEqual([cfg.live, cfg.inbound, cfg.contentMaxBytes, cfg.liveIntervalSec, cfg.liveRatePerMinute], [true, true, 67108864, 60, 60])
     assert.deepEqual(cfg.runtimeConfigErrors, [])
     assert.equal(parseEstimat({ ESTIMAT_LIVE_INTERVAL_SEC: '1800' }).liveIntervalSec, 1800)
@@ -45,9 +46,9 @@ describe('Настройки runtime живых ВОР отделены от п�
   it('ошибки runtime — только имена; не ломают запуск даже при выключенном live', () => {
     const cfg = loadConfig(envOf({ ESTIMAT_LIVE: 'да', ESTIMAT_INBOUND: '2', ESTIMAT_TOKEN: 'Bearer секрет',
       ESTIMAT_BASE_URL: 'http://example.invalid', ESTIMAT_HOSTS: 'bad!', ESTIMAT_CONTENT_MAX_BYTES: '33554431',
-      ESTIMAT_LIVE_INTERVAL_SEC: '59', ESTIMAT_RATE_PER_MIN: '61', ESTIMAT_TIMEOUT_MS: 'abc', ESTIMAT_MAX_BYTES: '12' })).estimat
+      ESTIMAT_LIVE_INTERVAL_SEC: '59', ESTIMAT_LIVE_RATE_PER_MIN: '61', ESTIMAT_TIMEOUT_MS: 'abc', ESTIMAT_MAX_BYTES: '12' })).estimat
     assert.deepEqual(cfg.runtimeConfigErrors.sort(), ['ESTIMAT_LIVE','ESTIMAT_INBOUND','ESTIMAT_TOKEN','ESTIMAT_BASE_URL','ESTIMAT_HOSTS',
-      'ESTIMAT_CONTENT_MAX_BYTES','ESTIMAT_LIVE_INTERVAL_SEC','ESTIMAT_RATE_PER_MIN','ESTIMAT_TIMEOUT_MS','ESTIMAT_MAX_BYTES'].sort())
+      'ESTIMAT_CONTENT_MAX_BYTES','ESTIMAT_LIVE_INTERVAL_SEC','ESTIMAT_LIVE_RATE_PER_MIN','ESTIMAT_TIMEOUT_MS','ESTIMAT_MAX_BYTES'].sort())
     assert.equal(cfg.live, false)
     assert.equal(cfg.inbound, false)
     assert.equal(cfg.contentMaxBytes, 33554432)
@@ -60,7 +61,8 @@ describe('Настройки runtime живых ВОР отделены от п�
     assert.equal(cfg.live, false)
     assert.equal(cfg.ratePerMinute, 200)
     assert.deepEqual(cfg.configErrors, [])
-    assert.deepEqual(cfg.runtimeConfigErrors, ['ESTIMAT_RATE_PER_MIN'])
+    assert.deepEqual(cfg.runtimeConfigErrors, [])
+    assert.equal(cfg.liveRatePerMinute, 45)
   })
 })
 
@@ -83,8 +85,8 @@ function discovery({ live = true, dbReady = true, apiConfigured = true } = {}) {
     } })
   } }
   const api = { configured: apiConfigured,
-    capabilities: async () => { state.calls.push('capabilities'); if (state.capsError) throw state.capsError; return state.caps },
-    openapi: async ({ etag }) => { state.calls.push(['openapi', etag]); if (state.specError) throw state.specError; return state.spec },
+    capabilities: async () => { state.calls.push('capabilities'); state.onCaps?.(); if (state.capsError) throw state.capsError; return state.caps },
+    openapi: async ({ etag }) => { state.calls.push(['openapi', etag]); state.onSpec?.(); if (state.specError) throw state.specError; return state.spec },
   }
   const c = createEstimatCapability({ db, api, config: { live }, now: () => Date.parse('2026-12-11T10:00:00Z') })
   return { state, db, api, c }
@@ -189,6 +191,40 @@ describe('Обнаружение: схема, ключ и операция жи�
     assert.equal(c.reason(), 'not_in_api')
     await c.stop()
   })
+  it('обычное обновление подтверждённой доступности не выключает live; новый отпечаток — немедленно выключает до OpenAPI', async () => {
+    const { c, state } = discovery()
+    await c.refresh()
+    assert.equal(c.active(), true)
+    let capReady, specReady, capEntered, specEntered
+    state.caps = new Promise((resolve) => { capReady = resolve })
+    state.spec = new Promise((resolve) => { specReady = resolve })
+    const capStarted = new Promise((resolve) => { capEntered = resolve })
+    const specStarted = new Promise((resolve) => { specEntered = resolve })
+    state.onCaps = capEntered
+    state.onSpec = specEntered
+    const refreshing = c.refresh()
+    await capStarted
+    assert.equal(c.active(), true)
+    assert.equal(c.reason(), null)
+    capReady(caps())
+    await specStarted
+    assert.equal(c.active(), true)
+    specReady(spec({ notModified: true, apiVersion: null, operations: null }))
+    await refreshing
+    assert.equal(c.active(), true)
+    state.caps = caps({ contractSha256: newSha })
+    state.spec = new Promise((resolve) => { specReady = resolve })
+    const changedStarted = new Promise((resolve) => { state.onSpec = resolve })
+    const changed = c.refresh()
+    await changedStarted
+    assert.equal(c.active(), false)
+    assert.equal(c.liveVor(), 'unknown')
+    assert.deepEqual(state.calls.at(-1), ['openapi', null])
+    specReady(spec({ contractSha256: newSha }))
+    await changed
+    assert.equal(c.active(), true)
+    await c.stop()
+  })
   it('первый 304, несовпадающая/неполная спецификация, сбой проверки после успеха — не готовы', async () => {
     const { c, state } = discovery()
     for (const s of [spec({ notModified: true, operations: null }), spec({ contractSha256: newSha }), spec({ contractSha256: null })]) {
@@ -283,7 +319,7 @@ function fakeFetch(state) {
     if (p === '/projects/' + projectId) {
       if (state.projectError) return new Response(JSON.stringify({ error: 'api_token_revoked', message: key }), { status: state.projectError })
       if (state.projectMissing) return new Response(JSON.stringify({ error: 'not_found', message: key }), { status: 404 })
-      if (state.beforeProjectReturn) state.beforeProjectReturn()
+      if (state.beforeProjectReturn) await state.beforeProjectReturn(init)
       return json({ data: project(state.projectMismatch ? otherProjectId : projectId) })
     }
     assert.fail('runtime не должен вызывать ' + p)
@@ -310,28 +346,31 @@ function fakeDb(state) {
       assert.equal(values, undefined)
       return { rows: [{ r: { bindings: state.bindings.map((b) => ({ ...b, unitPrice: 123 })), objects } }] }
     } }),
-    write: async (who, fn) => fn({ query: async (sql, values) => {
-      state.calls.push(['write', who?.userId, sql, values])
-      assert.equal(who.userId, admin)
-      if (state.writeError) throw state.writeError
-      const existing = state.bindings.find((b) => b.objectId === values[0])
-      if (sql.includes('estimat_binding_set(')) {
-        assert.deepEqual(values, [objectId, projectId, '1001', 'ЖК Синтетический'])
-        const b = binding({ liveEnabled: existing?.liveEnabled || false })
-        state.bindings = [b]
-        return { rows: [{ r: { ...b, changed: !existing, unitPrice: 123 } }] }
-      }
-      if (sql.includes('estimat_binding_live_set(')) {
-        assert.equal(typeof values[1], 'boolean')
-        if (!existing) throw dbErr('EM404')
-        const changed = existing.liveEnabled !== values[1]
-        existing.liveEnabled = values[1]
-        return { rows: [{ r: { ...existing, changed } }] }
-      }
-      assert.match(sql, /estimat_binding_delete/)
-      state.bindings = state.bindings.filter((b) => b.objectId !== values[0])
-      return { rows: [{ r: { deleted: Boolean(existing) } }] }
-    } }),
+    write: async (who, fn) => {
+      if (state.beforeWriteAcquire) await state.beforeWriteAcquire()
+      return fn({ query: async (sql, values) => {
+        state.calls.push(['write', who?.userId, sql, values])
+        assert.equal(who.userId, admin)
+        if (state.writeError) throw state.writeError
+        const existing = state.bindings.find((b) => b.objectId === values[0])
+        if (sql.includes('estimat_binding_set(')) {
+          assert.deepEqual(values, [objectId, projectId, '1001', 'ЖК Синтетический'])
+          const b = binding({ liveEnabled: existing?.liveEnabled || false })
+          state.bindings = [b]
+          return { rows: [{ r: { ...b, changed: !existing, unitPrice: 123 } }] }
+        }
+        if (sql.includes('estimat_binding_live_set(')) {
+          assert.equal(typeof values[1], 'boolean')
+          if (!existing) throw dbErr('EM404')
+          const changed = existing.liveEnabled !== values[1]
+          existing.liveEnabled = values[1]
+          return { rows: [{ r: { ...existing, changed } }] }
+        }
+        assert.match(sql, /estimat_binding_delete/)
+        state.bindings = state.bindings.filter((b) => b.objectId !== values[0])
+        return { rows: [{ r: { deleted: Boolean(existing) } }] }
+      } })
+    },
   }
 }
 const users = new Map([
@@ -345,7 +384,16 @@ async function harness(t, env = envOf(), state = makeState()) {
   const db = fakeDb(state)
   let now = Date.parse('2026-12-11T10:00:00Z')
   const estimat = createEstimatRuntime({ db, config: parseEstimat(env), deps: {
-    now: () => now, estimatClient: { fetch: fakeFetch(state), sleep: async (ms) => { now += ms }, retries: 0, maxRateRetries: 0 },
+    now: () => now, estimatClient: {
+      fetch: fakeFetch(state), retries: 0, maxRateRetries: 0, ...state.clientOptions,
+      sleep: async (ms, signal) => {
+        if (ms === state.retryDelay && state.onRetrySleep) {
+          state.onRetrySleep(signal)
+          return sleepAbortable(ms, signal)
+        }
+        now += ms
+      },
+    },
   } })
   const app = Fastify({ logger: false })
   installAccess(app, {
@@ -533,6 +581,86 @@ describe('Административные маршруты привязки: п
       assert.equal((await request('DELETE',adminPath+'/'+objectId,{})).statusCode, 200)
       assert.ok(!state.calls.some((c) => c[0] === 'external'))
     }
+  })
+  it('runtime не принимает capabilities без каждого обязательного nullable поля, CLI остаётся совместим', async (t) => {
+    for (const field of ['projectId', 'expiresAt']) {
+      const state = makeState()
+      state.caps = caps()
+      delete state.caps[field]
+      const { request } = await harness(t, envOf({ ESTIMAT_LIVE: '1' }), state)
+      const r = await request('GET', projectsPath)
+      assert.equal(r.statusCode, 502, field)
+      assert.equal(r.json().code, 'estimat_unavailable')
+      assert.deepEqual(state.calls.filter((c) => c[0] === 'external').map((c) => c[1]), ['/capabilities'])
+      const st = (await request('GET', statusPath)).json()
+      assert.equal(st.enabled, false)
+      assert.equal(st.connection.keyReady, false)
+      // Прежний адаптер CLI не требует присутствия поля: отдельный режим.
+      const legacy = createEstimatApi({ client: { get: async () => ({ data: { data: state.caps } }) } })
+      assert.equal((await legacy.capabilities())[field], null)
+    }
+  })
+  it('legacy лимит 200 и новый лимит 50 не конфликтуют: работает реальная админская привязка', async (t) => {
+    const { request, estimat } = await harness(t, envOf({
+      ESTIMAT_SYNC: '1', ESTIMAT_RATE_PER_MIN: '200', ESTIMAT_LIVE: '1', ESTIMAT_LIVE_RATE_PER_MIN: '50',
+    }))
+    assert.equal(estimat.config.ratePerMinute, 50)
+    assert.deepEqual(estimat.config.configErrors, [])
+    assert.equal((await request('PUT',adminPath+'/'+objectId,{ projectId })).statusCode, 200)
+    assert.equal((await request('GET',statusPath)).json().enabled, true)
+  })
+  it('остановка во время getProject: сигнал передан, даже поздний ответ не создаёт SQL-записи', async (t) => {
+    const { request, state, estimat } = await harness(t)
+    let start, release, requestSignal
+    const started = new Promise((resolve) => { start = resolve })
+    const wait = new Promise((resolve) => { release = resolve })
+    state.beforeProjectReturn = async ({ signal }) => { requestSignal = signal; start(); await wait }
+    const pending = request('PUT',adminPath+'/'+objectId,{ projectId })
+    await started
+    assert.equal(requestSignal.aborted, false)
+    await estimat.capability.stop()
+    assert.equal(estimat.abortSignal.aborted, true)
+    assert.equal(requestSignal.aborted, true)
+    release()
+    const r = await pending
+    assert.equal(r.statusCode, 503)
+    assert.equal(r.json().code, 'estimat_stopping')
+    assert.ok(!state.calls.some((c) => c[0] === 'write'))
+  })
+  it('остановка в паузе повтора getProject: отмена, ни повтора запроса, ни записи', async (t) => {
+    const state = makeState()
+    state.projectError = 503
+    state.retryDelay = 60_000
+    state.clientOptions = { retries: 1, backoffMs: [state.retryDelay] }
+    let sleeping, retrySignal
+    const entered = new Promise((resolve) => { sleeping = resolve })
+    state.onRetrySleep = (signal) => { retrySignal = signal; sleeping() }
+    const { request, estimat } = await harness(t, envOf(), state)
+    const pending = request('PUT',adminPath+'/'+objectId,{ projectId })
+    await entered
+    assert.strictEqual(retrySignal, estimat.abortSignal)
+    await estimat.capability.stop()
+    const r = await pending
+    assert.equal(r.statusCode, 503)
+    assert.equal(r.json().code, 'estimat_stopping')
+    assert.equal(state.calls.filter((c) => c[0] === 'external' && c[1] === '/projects/'+projectId).length, 1)
+    assert.ok(!state.calls.some((c) => c[0] === 'write'))
+  })
+  it('остановка в ожидании соединения с БД не запускает функцию записи после получения соединения', async (t) => {
+    const state = makeState()
+    let enter, release
+    const started = new Promise((resolve) => { enter = resolve })
+    const wait = new Promise((resolve) => { release = resolve })
+    state.beforeWriteAcquire = async () => { enter(); await wait }
+    const { request, estimat } = await harness(t, envOf(), state)
+    const pending = request('PUT',adminPath+'/'+objectId,{ projectId })
+    await started
+    await estimat.capability.stop()
+    release()
+    const r = await pending
+    assert.equal(r.statusCode, 503)
+    assert.equal(r.json().code, 'estimat_stopping')
+    assert.ok(!state.calls.some((c) => c[0] === 'write'))
   })
   it('старый API разрешает подготовить привязку, но status не объявляет live готовым', async (t) => {
     const { request, state } = await harness(t, envOf({ ESTIMAT_LIVE: '1', ESTIMAT_INBOUND: '1' }))

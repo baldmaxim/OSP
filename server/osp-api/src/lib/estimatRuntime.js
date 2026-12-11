@@ -8,7 +8,7 @@ import { createEstimatCapability } from './estimatCapability.js'
 export function createEstimatRuntime({ db, config = {}, log, deps = {} } = {}) {
   const errors = [...(config.runtimeConfigErrors || [])]
   const rate = config.liveRatePerMinute ?? ESTIMAT_LIVE_DEFAULTS.ratePerMinute
-  if (!Number.isInteger(rate) || rate < 1 || rate > 60) errors.push('ESTIMAT_RATE_PER_MIN')
+  if (!Number.isInteger(rate) || rate < 1 || rate > 60) errors.push('ESTIMAT_LIVE_RATE_PER_MIN')
   const limiter = createRateLimiter({ ratePerMinute: Math.min(60, Math.max(1, Number.isFinite(rate) ? rate : ESTIMAT_LIVE_DEFAULTS.ratePerMinute)),
     burst: 1, now: deps.now, sleep: deps.estimatClient?.sleep })
   // Не передаём в context ключ/адрес и legacy-настройки обхода. Только безопасные параметры runtime.
@@ -33,7 +33,7 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {} } = {}) {
   try {
     const client = makeClient()
     if (client) {
-      const a = createEstimatApi({ client })
+      const a = createEstimatApi({ client, strictCapabilities: true })
       api = Object.freeze({ configured: a.configured, capabilities: a.capabilities, openapi: a.openapi,
         listProjects: a.listProjects, getProject: a.getProject })
     }
@@ -42,5 +42,5 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {} } = {}) {
   }
   if (errors.length) log?.warn({ vars: errors }, 'estimat: неверные настройки — подключение выключено')
   const capability = createEstimatCapability({ db, api, config: cfg, log, now: deps.now, options: deps.estimatCapability?.options })
-  return { config: cfg, capability, api, limiter, makeClient }
+  return { config: cfg, capability, api, limiter, makeClient, abortSignal: capability.abortSignal }
 }

@@ -134,8 +134,13 @@ function cursorOf(meta) {
 
 // ── Нормализация записей ───────────────────────────────────────────────────────────────────────────────────────────────
 
-export function normalizeCapabilities(raw) {
+export function normalizeCapabilities(raw, { strict = false } = {}) {
   if (!isObject(raw)) throw invalid('capabilities')
+  // В API живых ВОР поля обязательны (nullable). Не путать отсутствующий охват
+  // или срок с подтверждённым ключом всех объектов/бессрочным. Прежний CLI не меняем.
+  if (strict && ['projectId', 'expiresAt'].some((field) => !Object.hasOwn(raw, field) || raw[field] === undefined)) {
+    throw invalid('capabilities: не указан охват или срок ключа')
+  }
   return {
     role: textOf(raw.role, 'роль ключа', 100),
     scopes: listOf(raw.scopes, 'права ключа').map((s) => textOf(s, 'право ключа', 100)),
@@ -379,7 +384,7 @@ function pageLimit(limit) {
   return limit
 }
 
-export function createEstimatApi({ client }) {
+export function createEstimatApi({ client, strictCapabilities = false }) {
   if (!client) throw new Error('estimatApi: нужен клиент')
   const get = async (path, query, signal) => (await client.get(path, { query }, { signal })).data
   const list = async (path, what, normalize, query, signal) => {
@@ -392,7 +397,7 @@ export function createEstimatApi({ client }) {
     configured: client.configured,
 
     async capabilities({ signal } = {}) {
-      return normalizeCapabilities(envelope(await get('/capabilities', undefined, signal), 'capabilities').data)
+      return normalizeCapabilities(envelope(await get('/capabilities', undefined, signal), 'capabilities').data, { strict: strictCapabilities })
     },
 
     // Документ спецификации (без ключа у EstiMat, но клиент шлёт его всегда — адрес тот же). etag — прежний ETag: 304 → notModified.
