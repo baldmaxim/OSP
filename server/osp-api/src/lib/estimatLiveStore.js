@@ -339,9 +339,17 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
       }
       return { ...row.meta, data, canViewPrices: data !== null && row.can_view_prices === true }
     },
-    async refreshTender(who, tenderId) {
-      return db.write(who, async tx => (await tx.query('select osp_private.estimat_live_refresh_tender($1,$2) as count',
-        [uuidOf(tenderId), at()])).rows[0].count)
+    async refreshTender(who, tenderId, raw = {}) {
+      const id = uuidOf(tenderId)
+      const guard = () => {
+        if (blocked(raw) || (raw.canStart && !raw.canStart())) throw fault('blocked')
+      }
+      guard()
+      return db.write(who, async tx => {
+        // Барьер/остановка могли возникнуть в ожидании соединения.
+        guard()
+        return (await tx.query('select osp_private.estimat_live_refresh_tender($1,$2) as count', [id, at()])).rows[0].count
+      })
     },
   }
 }

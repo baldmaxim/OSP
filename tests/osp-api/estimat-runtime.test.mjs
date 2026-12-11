@@ -694,6 +694,17 @@ describe('Административные маршруты привязки: п
     assert.equal((await request('GET',statusPath)).json().enabled, false)
     assert.doesNotMatch(r.body, /synthetic/)
   })
+  it('подтверждённый ключ не объявляет live включённым при барьере записи', async t => {
+    const { request, state, estimat } = await harness(t, envOf({ ESTIMAT_LIVE: '1' }))
+    await estimat.capability.refresh()
+    assert.equal((await request('GET',statusPath)).json().enabled,true)
+    state.readOnly=true
+    const status=(await request('GET',statusPath)).json()
+    assert.equal(status.enabled,false)
+    assert.equal(status.disabledReason,'read_only')
+    assert.equal(status.schemaReady,true)
+    assert.equal((await request('GET',projectsPath)).statusCode,200,'явное чтение метаданных администратора разрешено')
+  })
 })
 
 describe('Подключение к приложению: старый портал и выключенный live', () => {

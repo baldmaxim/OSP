@@ -498,11 +498,35 @@
   },
   {
     "method": "GET",
+    "url": "/api/estimat/links/:id/live",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
     "url": "/api/estimat/status",
     "kind": "user",
     "require": "admin",
     "reason": null,
     "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/tenders/:id/live",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/estimat/tenders/:id/live/refresh",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": []
   },
   {
     "method": "POST",

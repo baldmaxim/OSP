@@ -58,6 +58,8 @@ import { createSignalUpload, createUploadStorage } from './lib/signalUpload.js'
 import { createSignalSync } from './lib/signalSync.js'
 import { createSignalJobs, createSignalCapability, createDisabledCapability } from './lib/signalJobs.js'
 import { createEstimatRuntime } from './lib/estimatRuntime.js'
+import { createEstimatLiveStore } from './lib/estimatLiveStore.js'
+import { createEstimatLiveJobs } from './lib/estimatLiveJobs.js'
 import { createRegistryRefresh } from './lib/registryRefresh.js'
 import { createSecretBox } from './lib/auth/secretBox.js'
 import { createPasswordVerifier } from './lib/auth/passwords.js'
@@ -84,6 +86,7 @@ import { createOrgAdmin } from './lib/auth/orgAdmin.js'
 import { registerOrgAdmin } from './routes/orgAdmin.js'
 import { registerSignal } from './routes/signal.js'
 import { registerEstimat } from './routes/estimat.js'
+import { registerEstimatLive } from './routes/estimatLive.js'
 
 // Список разрешённого шлюзу данных — выдача прав прода как есть (scripts/build-db-allow.mjs).
 const ALLOW = JSON.parse(fs.readFileSync(new URL('./data/allow.json', import.meta.url), 'utf8'))
@@ -615,17 +618,27 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     app.decorate('signal', signalCtx)
   }
 
-  // Живые ВОР EstiMat: обнаружение API и административная привязка. Данные только своего портала
+  // Живые ВОР EstiMat: обнаружение API, привязка и опрос только связанных источников. Данные только своего портала
   // (OSP_DB_URL + шлюз Яндекса). Без ESTIMAT_LIVE нет фоновых запросов к EstiMat, даже при старом ESTIMAT_SYNC=1.
-  // Пока не начата реализация Э5, в службе вообще нет обхода/опроса содержимого ВОР.
-  const estimatCtx = createEstimatRuntime({ db: gatewayOn ? db : null, config: config.estimat, log: app.log, deps })
+  const estimatDb = gatewayOn ? db : null
+  const estimatCtx = createEstimatRuntime({ db: estimatDb, config: config.estimat, log: app.log, deps, canDiscover: () => !isReadOnly() })
+  // При отключённом live или закрытом барьере разрешён только просмотр уже
+  // сохранённого кэша/истории; даже ремонт повреждённого кэша не пишет в базу.
+  const estimatReadOnly = () => isReadOnly() || !estimatCtx.capability.active() || estimatCtx.abortSignal.aborted
+  estimatCtx.store = estimatDb ? createEstimatLiveStore({ db: estimatDb, now: deps.now,
+    maxBytes: estimatCtx.config.contentMaxBytes, isReadOnly: estimatReadOnly }) : null
+  estimatCtx.jobs = estimatCtx.store ? createEstimatLiveJobs({ runtime: estimatCtx, store: estimatCtx.store,
+    now: deps.now, log: app.log, isReadOnly, tickMs: deps.estimatLiveJobs?.tickMs }) : null
   app.decorate('estimat', estimatCtx)
   app.addHook('onReady', async () => {
     // Не задерживаем запуск остального портала проверкой внешней системы.
-    if (config.estimat?.timers !== false) estimatCtx.capability.start()
+    if (config.estimat?.timers !== false && estimatDb && estimatCtx.config.live && !estimatCtx.config.configErrors.length) {
+      estimatCtx.capability.start()
+      estimatCtx.jobs?.start()
+    }
   })
-  // Остановить таймер и отменить HTTP до закрытия соединений с базой.
-  app.addHook('preClose', async () => estimatCtx.capability.stop())
+  // Отменить HTTP, очередь снимков и опрос, дождаться начатой обработки до закрытия базы.
+  app.addHook('preClose', async () => { await Promise.all([estimatCtx.stop(), estimatCtx.jobs?.stop()]) })
 
   // Ключи API для смежных систем: выпуск в «Администрировании», проверка на /api/rates/*, журнал вызовов
   // (src/lib/apiKeys.js). Ключи из RATES_API_KEYS заносятся в список при запуске; таблиц ещё нет — повтор по такту.
@@ -695,6 +708,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     // Загрузка файла заявки в Signal: контекст, папки и загрузка — 60 в минуту на пользователя (одновременно — не больше двух на процесс).
     signalUpload: createRateLimit(limits.signalUploadPerUser || { max: 60, windowMs: 60_000 }),
     estimatAdmin: createRateLimit(limits.estimatAdminPerUser || { max: 30, windowMs: 60_000 }),
+    estimatRefresh: createRateLimit(limits.estimatRefreshPerUser || { max: 10, windowMs: 60_000 }),
   }
 
   app.setErrorHandler((err, request, reply) => {
@@ -891,6 +905,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerOrgAdmin(app, ctx)
   registerSignal(app, ctx)
   registerEstimat(app, ctx)
+  registerEstimatLive(app, { estimat: estimatCtx, isReadOnly, now: deps.now })
   registerSignup(app, ctx)
   registerDbGateway(app, ctx)
   registerS3Presign(app, ctx)

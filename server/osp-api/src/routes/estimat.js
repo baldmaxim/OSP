@@ -22,6 +22,7 @@ const reasonText = {
   no_schema: 'Схема живых ВОР EstiMat ещё не установлена',
   db_error: 'База живых ВОР EstiMat временно недоступна',
   off: 'Живые ВОР EstiMat выключены',
+  read_only: READONLY_TEXT,
   estimat_stopping: 'Служба останавливается — повторите позже',
   config_invalid: 'Некорректные настройки подключения к EstiMat',
   not_configured: 'Подключение к EstiMat не настроено на сервере',
@@ -160,9 +161,10 @@ export function registerEstimat(app, { db, isReadOnly, estimat }) {
       // При старой базе/до миграции не вызываем несуществующие функции; администратору только
       // состояние возможности, не чужие данные или ключ. Если схема есть — реальная проверка права.
       const state = ready ? await readState(whoOf(request)) : { bindings: [], objects: [] }
-      const reason = capability.reason()
+      const readOnly = isReadOnly()
+      const reason = readOnly ? 'read_only' : capability.reason()
       return {
-        enabled: capability.active(), disabledReason: reason, disabledMessage: reason ? reasonText[reason] : null,
+        enabled: capability.active() && !readOnly, disabledReason: reason, disabledMessage: reason ? reasonText[reason] : null,
         schemaReady: capability.schemaReady(), liveEnabled: config.live, inboundRequested: config.inbound, liveVor: capability.liveVor(),
         configErrors: [...config.configErrors], connection: capability.info(), ...state,
       }

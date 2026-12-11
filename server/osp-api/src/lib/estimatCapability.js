@@ -1,6 +1,7 @@
 // Обнаружение живых ВОР EstiMat (контракт v1 ред. 4, этап Э4б).
 // Только наличие схемы/проверка подключения; ни обхода сметы, ни опроса содержимого ВОР.
 import { checkCapabilities, ESTIMAT_VOR_CONTENT_OPERATIONS } from './estimatApi.js'
+import { EstimatError } from './estimatClient.js'
 
 export const ESTIMAT_LIVE_SCOPES = Object.freeze(['estimates:read', 'vor:read'])
 export const ESTIMAT_LIVE_ROLE = 'engineer' // Инженер-сметчик; rp в EstiMat — УОК-офис.
@@ -47,7 +48,7 @@ const shaOf = (v) => typeof v === 'string' && v.length === 64 && /^[0-9a-f]{64}$
 const roleOf = (v) => typeof v === 'string' && /^[a-z_]{1,30}$/.test(v) ? v : null
 const failReason = (err) => ({ auth: 'unauthorized', scope: 'missing_scope', not_configured: 'not_configured' }[err?.code] || 'estimat_unavailable')
 
-export function createEstimatCapability({ db = null, api = null, config = {}, log = silent, now = Date.now, options = {} } = {}) {
+export function createEstimatCapability({ db = null, api = null, config = {}, log = silent, now = Date.now, options = {}, canDiscover = () => true } = {}) {
   const o = { ...ESTIMAT_CAPABILITY_DEFAULTS, ...options }
   const configInvalid = Boolean(config.configErrors?.length)
   let schemaReady = false
@@ -66,6 +67,16 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   const time = () => new Date(now()).toISOString()
   const resetKey = (reason, checked = true) => { key = { ok: false, reason, checkedAt: checked ? time() : null }; specState = 'unknown' }
   const invalidate = (reason, checked = true) => { generation++; cachedSpec = null; resetKey(reason, checked) }
+  const discoveryAllowed = () => {
+    if (externalAdminRequested) return true
+    try { return Boolean(canDiscover()) } catch { return false }
+  }
+  const ensureDiscovery = () => {
+    // Автоматическая проверка не проходит барьер даже при долгом ожидании
+    // rate limiter. Явную команду администратора проверяет защищённый маршрут.
+    if (signal.aborted) throw new EstimatError('aborted', 'Проверка EstiMat отменена')
+    if (!discoveryAllowed()) throw new EstimatError('discovery_paused', 'Автоматическая проверка EstiMat приостановлена')
+  }
 
   function checkSchema() {
     if (!db || signal.aborted) return Promise.resolve(false)
@@ -99,8 +110,10 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
       return false
     }
     try {
-      const caps = await api.capabilities({ signal })
+      ensureDiscovery()
+      const caps = await api.capabilities({ signal, onRequest: ensureDiscovery })
       if (attempt !== generation || signal.aborted) return false
+      ensureDiscovery()
       const c = checkCapabilities(caps, ESTIMAT_LIVE_SCOPES)
       const expired = c.expiresAt != null && Date.parse(c.expiresAt) <= now()
       const role = roleOf(caps.role)
@@ -118,6 +131,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     } catch (err) {
       if (attempt !== generation || signal.aborted) return false
       cachedSpec = null
+      if (err?.code === 'discovery_paused') { resetKey('not_checked', false); return false }
       resetKey(failReason(err))
       log.warn({ reason: key.reason }, 'estimat: подключение не подтверждено')
       return false
@@ -130,8 +144,10 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     const same = cachedSpec && cachedSpec.apiVersion === key.apiVersion && cachedSpec.contractSha256 === key.contractSha256
     const etag = same ? cachedSpec.etag : null
     try {
-      const spec = await api.openapi({ etag, signal })
+      ensureDiscovery()
+      const spec = await api.openapi({ etag, signal, onRequest: ensureDiscovery })
       if (attempt !== generation || signal.aborted) return
+      ensureDiscovery()
       const version = versionOf(spec.apiVersion)
       const sha = shaOf(spec.contractSha256)
       if (spec.notModified) {
@@ -150,6 +166,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
       if (attempt !== generation || signal.aborted) return
       cachedSpec = null
       specState = 'unknown'
+      if (err?.code === 'discovery_paused') { resetKey('not_checked', false); return }
       if (err?.code === 'auth' || err?.code === 'scope') resetKey(failReason(err))
       log.warn({ reason: 'estimat_unavailable' }, 'estimat: спецификация не подтверждена')
     }
@@ -163,6 +180,10 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     if (admin) externalAdminRequested = true
     externalChecking ??= (async () => {
       if (!(await checkSchema()) || signal.aborted || (!externalAdminRequested && !liveSchemaReady)) return false
+      if (!discoveryAllowed()) {
+        if (key.ok || cachedSpec) invalidate('not_checked', false)
+        return false
+      }
       const attempt = generation
       if (await checkKey(attempt) && !signal.aborted) await checkSpec(attempt)
       return active()

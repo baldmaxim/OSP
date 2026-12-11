@@ -416,13 +416,14 @@ export function createEstimatApi({ client, strictCapabilities = false }) {
   const api = {
     configured: client.configured,
 
-    async capabilities({ signal } = {}) {
-      return normalizeCapabilities(envelope(await get('/capabilities', undefined, signal), 'capabilities').data, { strict: strictCapabilities })
+    async capabilities({ signal, onRequest } = {}) {
+      const res = await client.get('/capabilities', {}, { signal, onRequest })
+      return normalizeCapabilities(envelope(res.data, 'capabilities').data, { strict: strictCapabilities })
     },
 
     // Документ спецификации (без ключа у EstiMat, но клиент шлёт его всегда — адрес тот же). etag — прежний ETag: 304 → notModified.
-    async openapi({ etag = null, signal } = {}) {
-      const res = await client.get('/openapi.json', { ifNoneMatch: etag || undefined }, { signal })
+    async openapi({ etag = null, signal, onRequest } = {}) {
+      const res = await client.get('/openapi.json', { ifNoneMatch: etag || undefined }, { signal, onRequest })
       if (res.status === 304) return { notModified: true, etag: res.etag || etag, contractSha256: res.contractSha256, apiVersion: null, operations: null }
       const doc = res.data
       return {

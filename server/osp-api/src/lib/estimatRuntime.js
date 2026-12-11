@@ -39,7 +39,7 @@ function contentGate() {
   })
 }
 
-export function createEstimatRuntime({ db, config = {}, log, deps = {} } = {}) {
+export function createEstimatRuntime({ db, config = {}, log, deps = {}, canDiscover } = {}) {
   const errors = [...(config.runtimeConfigErrors || [])]
   const rate = config.liveRatePerMinute ?? ESTIMAT_LIVE_DEFAULTS.ratePerMinute
   if (!Number.isInteger(rate) || rate < 1 || rate > 60) errors.push('ESTIMAT_LIVE_RATE_PER_MIN')
@@ -84,7 +84,7 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {} } = {}) {
     contentApi = null
   }
   if (errors.length) log?.warn({ vars: errors }, 'estimat: неверные настройки — подключение выключено')
-  const capability = createEstimatCapability({ db, api, config: cfg, log, now: deps.now, options: deps.estimatCapability?.options })
+  const capability = createEstimatCapability({ db, api, config: cfg, log, now: deps.now, options: deps.estimatCapability?.options, canDiscover })
   const lifecycle = capability.abortSignal
   const acquire = contentGate()
   const pending = new Set()

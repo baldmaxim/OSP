@@ -1,0 +1,381 @@
+// Защищённые маршруты Э5: реальные access, runtime, проекции и фикстуры ред.4.
+// Подмена только внешнего fetch и закрытого SQL store; PostgreSQL-границы отдельно в estimat-live-store.test.mjs.
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import Fastify from '../../server/osp-api/node_modules/fastify/fastify.js'
+import { createRateLimit } from '../../server/osp-api/src/lib/limits.js'
+import { installAccess } from '../../server/osp-api/src/lib/access.js'
+import { createEstimatRuntime } from '../../server/osp-api/src/lib/estimatRuntime.js'
+import { ESTIMAT_LIVE_SCOPES, ESTIMAT_SCHEMA_QUERY } from '../../server/osp-api/src/lib/estimatCapability.js'
+import { createEstimatLiveStore } from '../../server/osp-api/src/lib/estimatLiveStore.js'
+import { buildEstimatBasis } from '../../server/osp-api/src/shared/estimatLiveDiff.js'
+import { registerEstimatLive } from '../../server/osp-api/src/routes/estimatLive.js'
+import { buildApp, defaultDeps } from '../../server/osp-api/src/app.js'
+import { loadConfig } from '../../server/osp-api/src/config.js'
+
+const dto = JSON.parse(readFileSync(new URL('../../integration/osp-tender/samples/content-200-regular.json', import.meta.url))).response.body.data
+const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const U = { editor: id(1), viewer: id(2), other: id(3), denied: id(4), contractor: id(5), blocked: id(6), admin: id(7), unapproved: id(8) }
+const T = id(10), O = id(11), S = id(12), L = id(13), R = id(14), B = id(15)
+const sha = 'a'.repeat(64), time = Date.parse('2026-12-11T10:00:00Z'), iso = new Date(time).toISOString()
+const key = 'estm_example.synthetic-live-route'
+const summaryUrl = `/api/estimat/tenders/${T}/live`
+const detailUrl = `/api/estimat/links/${L}/live`
+const refreshUrl = summaryUrl + '/refresh'
+const employee = { role: 'engineer', counterparty_id: null, is_approved: true, is_blocked: false }
+const roles = new Map(Object.values(U).map(user => [user, { ...employee }]))
+roles.set(U.contractor, { ...employee, role: 'contractor', counterparty_id: id(30) })
+roles.set(U.blocked, { ...employee, is_blocked: true })
+roles.set(U.unapproved, { ...employee, is_approved: false })
+roles.set(U.admin, { ...employee, role: 'admin' })
+const deferred = () => {
+  let resolve
+  const promise = new Promise(r => { resolve = r })
+  return { promise, resolve }
+}
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+const fault = code => Object.assign(new Error('Внутренние данные: ' + key), { code })
+
+const basisOf = () => ({ ...buildEstimatBasis(dto), basisId: B, kind: 'start', reviewedBy: U.editor, createdAt: iso,
+  // Проверка границы ответа даже при лишних полях в JSON базы.
+  hidden: { priceToken: dto.priceToken, unitPrice: 90001 } })
+const sourceOf = (extra = {}) => ({
+  status: 'ok', errorCode: null, checkedAt: iso, okAt: iso, nextDueAt: new Date(time + 300000).toISOString(),
+  contentToken: dto.contentToken, hashSchemaVersion: dto.hashSchemaVersion, currentRevisionId: dto.currentRevision?.id ?? null,
+  name: dto.name, archived: dto.archived, deletionMarked: dto.deletionMarked, hasPayload: true, intervalMultiplier: 1,
+  priceToken: dto.priceToken, payload: 'не отдавать', etag: '"private"', ...extra,
+})
+const linkOf = (extra = {}) => ({
+  linkId: L, slotId: S, tenderId: T, objectId: O, projectId: dto.projectId, estimateId: dto.estimateId,
+  sourceVorId: dto.vorId, sourceVorNo: dto.vorNo, sourceName: dto.name, state: 'active', current: true,
+  linkedAt: iso, endedAt: null, endReason: null, linkedByName: 'Вымышленный сотрудник',
+  source: sourceOf(), acknowledgedToken: dto.contentToken, releasedToken: dto.contentToken, priceChanged: true,
+  releases: [{ releaseId: R, seq: 1, contentToken: dto.contentToken, generatorVersion: '1', fileSize: 12345,
+    createdAt: iso, publishedAt: null, publishedBy: null, s3DocumentId: null, s3Key: 'private-key', priceToken: dto.priceToken }],
+  priceToken: dto.priceToken, apiKeyId: id(90), ...extra,
+})
+const slotOf = () => ({ slotId: S, targetVersion: '1', name: 'ВОР тест', versionGroupId: S, estimateName: 'Смета', archivedAt: null, unitPrice: 42 })
+const tenderOf = user => ({ tenderId: T, objectId: O, status: 'Подготовка ВОР', deletedAt: null,
+  canEdit: [U.editor, U.admin].includes(user), binding: { projectId: dto.projectId, liveEnabled: true, priceToken: dto.priceToken } })
+const noPrices = obj => {
+  if (obj === null || typeof obj !== 'object') return
+  for (const [key, value] of Object.entries(obj)) {
+    assert.ok(!['priceToken','unitPrice','total','prices','payload','etag','s3Key','apiKeyId','hidden'].includes(key), `Лишнее поле ${key}`)
+    noPrices(value)
+  }
+}
+
+function response(data, headers = {}) { return new Response(JSON.stringify(data), { headers }) }
+async function harness(t, { live = true, schema = true, activate = true, refreshLimit = 10 } = {}) {
+  let currentTime = time
+  const state = { schema, readOnly: false, requests: [], dbCalls: [], storeCalls: [], wake: 0, link: linkOf(), basis: basisOf(),
+    data: structuredClone(dto), refreshedCount: 1, canViewPrices: false }
+  const runtime = createEstimatRuntime({
+    db: { read: async (_who, run) => run({ query: async sql => {
+      assert.equal(sql, ESTIMAT_SCHEMA_QUERY)
+      state.dbCalls.push('schema')
+      return { rows: [{ ready: state.schema, liveReady: state.schema }] }
+    } }) },
+    config: { live, token: key, baseUrl: 'https://estimat.example.invalid' },
+    canDiscover: () => !state.readOnly,
+    deps: { now: () => currentTime, estimatClient: {
+      sleep: async ms => { await state.beforeSleep?.(); currentTime += ms },
+      fetch: async url => {
+        const path = new URL(url).pathname
+        state.requests.push(path)
+        if (path.endsWith('/capabilities')) return response({ data: { role: 'engineer', scopes: ESTIMAT_LIVE_SCOPES,
+          projectId: null, expiresAt: null, apiVersion: '1.32.0', contractSha256: sha } })
+        if (path.endsWith('/openapi.json')) return response({ info: { version: '1.32.0' }, paths: { '/vors/{vorId}/content': { get: {} } } }, { 'x-contract-sha256': sha, etag: '"spec"' })
+        assert.fail('Маршрут просмотра не вызывает EstiMat')
+      },
+    } },
+  })
+  const requireRead = (who, requested, expected) => {
+    assert.equal(who.email, 'employee@example.invalid')
+    if (who.userId === U.denied) throw fault('EM403')
+    if (who.userId === U.other || requested !== expected) throw fault('EM404')
+    return who.userId
+  }
+  runtime.store = {
+    async readTender(who, requested) {
+      state.storeCalls.push({ kind: 'summary', who, requested })
+      const user = requireRead(who, requested, T)
+      return { ...tenderOf(user), slots: [{ ...slotOf(), links: [state.link] }] }
+    },
+    async readLink(who, requested, { baseline }) {
+      state.storeCalls.push({ kind: 'detail', who, requested, baseline })
+      const user = requireRead(who, requested, L)
+      if (state.linkError) throw fault(state.linkError)
+      await state.beforeLink?.()
+      return { tender: tenderOf(user), slot: slotOf(), link: state.link, baseline, basis: state.basis, data: state.data,
+        canViewPrices: state.canViewPrices }
+    },
+    async refreshTender(who, requested, opts) {
+      state.storeCalls.push({ kind: 'refresh', who, requested })
+      requireRead(who, requested, T)
+      await state.beforeRefresh?.()
+      if (!opts.canStart() || opts.signal.aborted) throw fault('blocked')
+      return state.refreshedCount
+    },
+  }
+  runtime.jobs = { wake: () => { state.wake++ } }
+  const app = Fastify({ logger: false })
+  installAccess(app, { authenticate: async (request, reply) => {
+    const userId = request.headers.authorization?.replace(/^Bearer /, '')
+    if (!roles.has(userId)) { reply.code(401).send({ error: 'Войдите' }); return null }
+    return { user: { id: userId }, who: { userId, email: 'employee@example.invalid' } }
+  }, limiters: { estimatRefresh: createRateLimit({ max: refreshLimit, windowMs: 60_000 }) }, openRoutes: [],
+  userStatus: { get: async user => roles.get(user) } })
+  registerEstimatLive(app, { estimat: runtime, isReadOnly: () => state.readOnly, now: () => currentTime })
+  await app.ready()
+  if (activate) await runtime.capability.refresh()
+  t.after(async () => { await runtime.stop(); await app.close() })
+  const request = (method, url, { user = U.viewer, payload } = {}) => app.inject({ method, url,
+    ...(user ? { headers: { authorization: 'Bearer ' + user } } : {}), ...(payload !== undefined ? { payload } : {}) })
+  return { app, runtime, state, request, advance: ms => { currentTime += ms } }
+}
+
+describe('Э5: просмотр и refresh под реальным who', () => {
+  it('без входа, подрядчик, не одобренный, блокировка — до store; чужой объект и отсутствие view — через SQL', async t => {
+    const f = await harness(t)
+    for (const [method, url, payload] of [['GET',summaryUrl],['GET',detailUrl],['POST',refreshUrl,{}]]) {
+      for (const [user, status] of [[null,401],[U.contractor,403],[U.blocked,403],[U.unapproved,403]]) {
+        assert.equal((await f.request(method,url,{user,payload})).statusCode,status)
+      }
+      for (const [user, status, code] of [[U.other,404,'not_found'],[U.denied,403,'forbidden']]) {
+        const r = await f.request(method,url,{user,payload})
+        assert.equal(r.statusCode,status,r.body)
+        assert.equal(r.json().code,code)
+        assert.doesNotMatch(r.body,/synthetic-live-route|Внутренние данные/)
+      }
+    }
+    assert.equal(f.state.storeCalls.length,6)
+    assert.equal(f.state.requests.length,2,'только исходное обнаружение')
+  })
+  it('UUID/query/body строгие, без SQL до них; POST принимает только {}', async t => {
+    const f = await harness(t)
+    for (const [method,url,payload] of [
+      ['GET','/api/estimat/tenders/not-id/live'], ['GET',summaryUrl+'?extra=1'], ['GET',detailUrl+'?baseline=other'],
+      ['GET',detailUrl+'?baseline=ack&baseline=release'], ['GET',detailUrl+'?baseline=ack&price=1'],
+      ['POST',refreshUrl,{tenderId:T}], ['POST',refreshUrl,[]], ['POST',refreshUrl+'?x=1',{}], ['POST',refreshUrl],
+    ]) {
+      const r=await f.request(method,url,{payload})
+      assert.equal(r.statusCode,400,r.body)
+    }
+    assert.equal(f.state.storeCalls.length,0)
+    assert.equal(f.state.requests.length,2)
+  })
+  it('summary: только метаданные, scoped canEdit, актуальность по выпуску, без цен и приватного S3', async t => {
+    const f = await harness(t)
+    const res=await f.request('GET',summaryUrl)
+    assert.equal(res.statusCode,200,res.body)
+    assert.equal(res.headers['cache-control'],'private, no-store')
+    const body=res.json(),link=body.slots[0].links[0]
+    assert.equal(body.enabled,true);assert.equal(body.canEdit,false)
+    assert.equal(link.actuality,'actual');assert.equal(link.fresh,true);assert.equal(link.priceChanged,true)
+    assert.equal(link.source.contentToken,dto.contentToken)
+    assert.equal(link.releases[0].releaseId,R)
+    noPrices(body)
+    assert.equal((await f.request('GET',summaryUrl,{user:U.editor})).json().canEdit,true)
+    assert.equal(f.state.requests.length,2)
+  })
+  it('detail: текущий безопасный состав, разреженный diff, безопасный basis; выбор ack/release', async t => {
+    const f=await harness(t)
+    f.state.data.rows[0].quantity += 1
+    f.state.basis.rows[0].unitPrice=999999
+    f.state.basis.rows[0].materials[0].total=999999
+    for (const [suffix, baseline] of [['','ack'],['?baseline=release','release']]) {
+      const r=await f.request('GET',detailUrl+suffix)
+      assert.equal(r.statusCode,200,r.body)
+      const d=r.json()
+      assert.equal(d.baseline,baseline);assert.equal(f.state.storeCalls.at(-1).baseline,baseline)
+      assert.equal(d.content.vorId,dto.vorId);assert.equal(d.basis.contentToken,dto.contentToken)
+      assert.equal(d.diff.counts.changed,1)
+      assert.equal(d.link.fresh,true)
+      noPrices(d)
+      assert.doesNotMatch(r.body,/999999/)
+    }
+  })
+  it('off/недоступный ключ/устаревший кэш: история видна, но нет свежести и действий; без новых HTTP', async t => {
+    const f=await harness(t)
+    f.runtime.capability.keyFailed()
+    const r=await f.request('GET',detailUrl,{user:U.editor})
+    assert.equal(r.statusCode,200,r.body)
+    assert.equal(r.json().enabled,false)
+    assert.equal(r.json().tender.canEdit,false)
+    assert.equal(r.json().link.actuality,'unknown');assert.equal(r.json().link.fresh,false)
+    assert.ok(r.json().content)
+    assert.equal((await f.request('POST',refreshUrl,{payload:{}})).statusCode,503)
+    assert.equal(f.state.requests.length,2)
+    const off=await harness(t,{live:false})
+    const old=(await off.request('GET',summaryUrl)).json()
+    assert.equal(old.enabled,false);assert.equal(old.disabledReason,'off');assert.equal(old.slots[0].links[0].fresh,false)
+    assert.deepEqual(off.state.requests,[])
+  })
+  it('устаревшая проверка и недоступный источник сохраняют снимок без признака свежести', async t => {
+    const f=await harness(t)
+    f.advance(600_001)
+    assert.equal((await f.request('GET',summaryUrl)).json().slots[0].links[0].fresh,false)
+    f.state.link=linkOf({source:sourceOf({status:'selection_unknown',errorCode:'vor_selection_unknown'})})
+    const r=await f.request('GET',detailUrl)
+    assert.equal(r.json().link.actuality,'source_unavailable')
+    assert.equal(r.json().link.fresh,false)
+    assert.ok(r.json().content)
+  })
+  it('замороженная и завершённая связь не показывают общий текущий кэш; только безопасный basis/выпуски', async t => {
+    const f=await harness(t)
+    for(const state of ['frozen','ended']) {
+      f.state.link=linkOf({state,current:false,source:sourceOf(),endedAt:state==='ended'?iso:null,endReason:state==='ended'?'unlinked':null})
+      const r=await f.request('GET',detailUrl)
+      assert.equal(r.statusCode,200,r.body)
+      const d=r.json()
+      assert.equal(d.link.source,null);assert.equal(d.link.actuality,'unknown');assert.equal(d.link.fresh,false)
+      assert.equal(d.content,null);assert.equal(d.diff,null);assert.ok(d.basis)
+      assert.equal(d.link.priceChanged,false)
+      noPrices(d)
+    }
+  })
+  it('первый отказ без payload, архив/пометка удаления, повреждённый кэш и отсутствие схемы', async t => {
+    const f=await harness(t)
+    f.state.data=null
+    f.state.link=linkOf({source:sourceOf({status:'not_found',errorCode:'not_found',hasPayload:false,
+      contentToken:null,hashSchemaVersion:null,currentRevisionId:null,name:null,archived:null,deletionMarked:null,okAt:null})})
+    const d=(await f.request('GET',detailUrl)).json()
+    assert.equal(d.link.actuality,'source_unavailable');assert.equal(d.content,null);assert.ok(d.basis)
+    f.state.data={...dto,archived:true,deletionMarked:true}
+    f.state.link=linkOf({source:sourceOf({archived:true,deletionMarked:true})})
+    const archived=(await f.request('GET',detailUrl)).json()
+    assert.equal(archived.content.archived,true);assert.equal(archived.content.deletionMarked,true)
+    f.state.linkError='cache_corrupt'
+    const bad=await f.request('GET',detailUrl)
+    assert.equal(bad.statusCode,503);assert.equal(bad.json().code,'cache_corrupt')
+    assert.doesNotMatch(bad.body,/synthetic-live-route/)
+    f.state.schema=false
+    const before=f.state.storeCalls.length
+    for(const [method,url,payload] of [['GET',summaryUrl],['GET',detailUrl],['POST',refreshUrl,{}]]) {
+      const r=await f.request(method,url,{payload})
+      assert.equal(r.statusCode,503);assert.equal(r.json().code,'no_schema')
+    }
+    assert.equal(f.state.storeCalls.length,before)
+    assert.equal(f.state.requests.length,2)
+  })
+  it('refresh доступен view без edit, имеет отдельный per-user limit, не вызывает внешнее чтение', async t => {
+    const f=await harness(t,{refreshLimit:2})
+    for(let i=0;i<2;i++) {
+      const r=await f.request('POST',refreshUrl,{payload:{}})
+      assert.equal(r.statusCode,200,r.body);assert.deepEqual(r.json(),{refreshedCount:1})
+    }
+    assert.equal((await f.request('POST',refreshUrl,{payload:{}})).statusCode,429)
+    f.state.refreshedCount=0
+    assert.equal((await f.request('POST',refreshUrl,{user:U.editor,payload:{}})).json().refreshedCount,0)
+    assert.equal(f.state.wake,2);assert.equal(f.state.requests.length,2)
+  })
+  it('read-only запрещает refresh, позволяет stale чтение; барьер при ожидании SQL не даёт записи', async t => {
+    const f=await harness(t)
+    f.state.readOnly=true
+    const denied=await f.request('POST',refreshUrl,{payload:{}})
+    assert.equal(denied.statusCode,503);assert.equal(denied.json().code,'OSP_READONLY')
+    assert.equal(f.state.storeCalls.length,0)
+    const r=await f.request('GET',detailUrl,{user:U.editor})
+    assert.equal(r.statusCode,200);assert.equal(r.json().readOnly,true);assert.equal(r.json().tender.canEdit,false)
+    assert.equal(r.json().link.fresh,false)
+    f.state.readOnly=false
+    f.state.beforeRefresh=()=>{f.state.readOnly=true}
+    assert.equal((await f.request('POST',refreshUrl,{payload:{}})).json().code,'OSP_READONLY')
+    assert.equal(f.state.wake,0)
+  })
+  it('деталь ждёт общий семафор до decode, shutdown отменяет ожидающего без обращения к store', async t => {
+    const f=await harness(t)
+    const entered=deferred(),hold=deferred()
+    const owner=f.runtime.withContent(async()=>{entered.resolve();await hold.promise})
+    await entered.promise
+    const pending=f.request('GET',detailUrl)
+    for(let i=0;i<1000 && f.state.dbCalls.length<2;i++) await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(f.state.dbCalls.length,2)
+    assert.equal(f.state.storeCalls.length,0)
+    const stopping=f.runtime.stop()
+    hold.resolve()
+    await owner
+    const r=await pending
+    await stopping
+    assert.equal(r.statusCode,503,r.body);assert.equal(r.json().code,'estimat_stopping')
+    assert.equal(f.state.storeCalls.length,0)
+  })
+})
+
+describe('Э5: барьер и жизненный цикл', () => {
+  it('refresh store повторяет барьер и отмену после получения соединения', async () => {
+    for (const stop of ['barrier','lifecycle','capability']) {
+      let readonly=false,canStart=true,queries=0
+      const ctl=new AbortController(),entered=deferred(),release=deferred()
+      const store=createEstimatLiveStore({isReadOnly:()=>readonly,db:{write:async(who,run)=>{
+        assert.equal(who.userId,U.viewer);entered.resolve();await release.promise
+        return run({query:async()=>{queries++;return{rows:[{count:1}]}}})
+      }}})
+      const call=assert.rejects(store.refreshTender({userId:U.viewer},T,{signal:ctl.signal,canStart:()=>canStart}),{code:'blocked'})
+      await entered.promise
+      if(stop==='barrier')readonly=true
+      if(stop==='lifecycle')ctl.abort()
+      if(stop==='capability')canStart=false
+      release.resolve();await call
+      assert.equal(queries,0)
+    }
+  })
+  it('automatic discovery под барьером не читает сеть; явная админ-команда разрешена, затем фон возобновляется',async t=>{
+    const f=await harness(t,{activate:false})
+    f.state.readOnly=true
+    await f.runtime.capability.refresh()
+    assert.equal(f.state.requests.length,0)
+    await f.runtime.capability.refresh({external:true,admin:true})
+    assert.equal(f.state.requests.length,2)
+    assert.equal((await f.request('GET',summaryUrl)).json().enabled,false)
+    await f.runtime.capability.refresh()
+    assert.equal(f.state.requests.length,2)
+    assert.equal(f.runtime.capability.active(),false)
+    f.state.readOnly=false
+    await f.runtime.capability.refresh()
+    assert.equal(f.state.requests.length,4)
+    assert.equal(f.runtime.capability.active(),true)
+    f.state.beforeSleep=()=>{f.state.readOnly=true}
+    await f.runtime.capability.refresh()
+    assert.equal(f.state.requests.length,4,'барьер возник после очереди ограничения частоты')
+    assert.equal(f.runtime.capability.active(),false)
+  })
+  it('buildApp запускает реальный опрос только после обнаружения и закрывает начатый HTTP до БД',async()=>{
+    let now=time,dueCalls=0,closed=false,aborted=false
+    const enter=deferred(),out=[]
+    const target={sourceVorId:dto.vorId,projectId:dto.projectId,estimateId:dto.estimateId,etag:null,hasPayload:false,intervalMultiplier:1}
+    const db={
+      read:async(_who,run)=>run({query:async sql=>{
+        if(sql===ESTIMAT_SCHEMA_QUERY)return{rows:[{ready:true,liveReady:true}]}
+        if(sql.includes('estimat_live_current_links')&&sql.includes('next_due_at')){dueCalls++;return{rows:[target]}}
+        throw fault('42P01')
+      }}),
+      write:async()=>{throw fault('42P01')},
+      close:async()=>{assert.equal(aborted,true);closed=true},recovery:()=>null,stats:()=>({}),
+    }
+    const config=loadConfig({ESTIMAT_LIVE:'1',ESTIMAT_TOKEN:key,ESTIMAT_BASE_URL:'https://estimat.example.invalid',
+      OSP_DB_URL:'postgres://fake:fake@localhost/fake',OSP_PGRST_URL:'http://127.0.0.1:9',
+      OSP_PGRST_JWT_SECRET:'gateway-secret-0123456789-abcdefghij',OSP_PGRST_DB_ROLE:'api_login'})
+    const app=buildApp({config,logger:false,deps:{...defaultDeps,createDb:()=>db,now:()=>now,
+      estimatLiveJobs:{tickMs:5},estimatCapability:{options:{intervalMs:300000,retryMs:5}},
+      estimatClient:{sleep:async ms=>{now+=ms},fetch:async(url,{signal})=>{
+        const path=new URL(url).pathname;out.push(path)
+        if(path.endsWith('/capabilities'))return response({data:{role:'engineer',scopes:ESTIMAT_LIVE_SCOPES,
+          projectId:null,expiresAt:null,apiVersion:'1.32.0',contractSha256:sha}})
+        if(path.endsWith('/openapi.json'))return response({info:{version:'1.32.0'},paths:{'/vors/{id}/content':{get:{}}}},{'x-contract-sha256':sha})
+        assert.ok(path.endsWith('/content'));enter.resolve()
+        return new Promise((_,reject)=>signal.addEventListener('abort',()=>{aborted=true;reject(new Error('Отменён'))},{once:true}))
+      }},
+    }})
+    try{
+      await app.ready()
+      await Promise.race([enter.promise,wait(500).then(()=>{assert.ok(out.some(p=>p.endsWith('/content')),'опрос не стартовал')})])
+      assert.equal(dueCalls,1)
+      assert.ok(app.estimat.store);assert.ok(app.estimat.jobs)
+    }finally{await app.close()}
+    await wait(12)
+    assert.equal(closed,true);assert.equal(out.filter(p=>p.endsWith('/content')).length,1)
+  })
+})
