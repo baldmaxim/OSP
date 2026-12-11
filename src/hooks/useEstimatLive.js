@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { estimat } from '../api/estimat'
-import { isLiveTenderOpen, observeReleaseIntents } from '../utils/estimatLiveUiModel'
+import { isLiveTenderOpen, observeReleaseIntents, currentPublicationSignature, liveScopeDenied } from '../utils/estimatLiveUiModel'
 
 // Каждый ресурс помечен полным ключом экрана. При смене связи/тендера,
 // просмотра или права сразу показываем состояние нового ресурса, не старые
@@ -73,4 +73,39 @@ export function useEstimatLiveSummary({ tenderId, allowed, status, deletedAt, ac
 export function useEstimatLiveDetail({ linkId, baseline, allowed, accessKey = '' }) {
   const fetcher = useCallback(signal => estimat.detail(linkId, { baseline, signal }), [linkId, baseline])
   return useResource(`${linkId}:${baseline}:${accessKey}`, !!(allowed && linkId), fetcher)
+}
+
+// Один наблюдатель на тендер, независимо от выбранного слота. Явная
+// команда и эффект одного подтверждённого GET делят одно перечитывание.
+export function useEstimatPublicationRefresh({summary,loading,error,allowed,accessKey,onRefresh}) {
+  const state=useRef({key:accessKey,signature:null,last:null,task:null})
+  const callback=useRef(onRefresh)
+  callback.current=onRefresh
+  if(state.current.key!==accessKey||!allowed)state.current={key:accessKey,signature:null,last:null,task:null}
+  const refresh=useCallback(actual=>{
+    const entry=state.current
+    if(!allowed||entry.key!==accessKey)return Promise.resolve()
+    if(actual&&entry.last===actual&&entry.task)return entry.task
+    const signature=currentPublicationSignature(actual)
+    if(signature!==null)entry.signature=signature
+    entry.last=actual
+    entry.task=Promise.resolve().then(()=>{
+      if(state.current!==entry)return
+      return callback.current()
+    })
+    return entry.task
+  },[accessKey,allowed])
+  useEffect(()=>{
+    if(!allowed)return
+    if(liveScopeDenied(error)){
+      state.current={key:accessKey,signature:null,last:null,task:null}
+      return
+    }
+    if(loading||error||!summary)return
+    const signature=currentPublicationSignature(summary),entry=state.current
+    if(signature===null){entry.signature=null;return}
+    if(entry.signature===null){entry.signature=signature;return}
+    if(entry.signature!==signature)refresh(summary).catch(()=>{})
+  },[summary,loading,error,allowed,accessKey,refresh])
+  return refresh
 }

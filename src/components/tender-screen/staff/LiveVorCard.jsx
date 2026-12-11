@@ -169,11 +169,10 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
   const contextValid=sameLiveDetailContext(summary,slot,link,detail.data)
   // Повтор детали не отменяет уже полученный отказ в доступе. Только
   // подтверждённая деталь той же связи снимает его.
-  const detailAccess=useRef({linkId:null,denied:false})
-  if(detailAccess.current.linkId!==link?.linkId)detailAccess.current={linkId:link?.linkId,denied:false}
-  if(liveScopeDenied(detail.error))detailAccess.current.denied=true
-  else if(contextValid&&!detail.error&&!detail.loading)detailAccess.current.denied=false
-  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit, canLoad, detailConfirmed:contextValid&&!detail.error&&!detail.loading, detailDenied:detailAccess.current.denied||!!(detail.data&&!contextValid), busy: !!busy||summaryLoading })
+  const detailAccess=useRef(new Set())
+  if(liveScopeDenied(detail.error))detailAccess.current.add(link?.linkId)
+  else if(contextValid&&!detail.error&&!detail.loading)detailAccess.current.delete(link?.linkId)
+  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit, canLoad, detailConfirmed:contextValid&&!detail.error&&!detail.loading, detailDenied:detailAccess.current.has(link?.linkId)||!!(detail.data&&!contextValid), busy: !!busy||summaryLoading })
   const release = actions.releaseRecord
   const blockReleaseActions=!!blockedReleaseLinks?.has(link?.linkId)
   const currentContent = contextValid?detail.data?.content:null
@@ -196,7 +195,7 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
           // ошибке перечитываем обычные файлы и подтверждённый указатель.
           const actual=!ac.signal.aborted&&alive.current?await onReload():null
           let filesRead=true
-          try{await after?.()}catch{filesRead=false}
+          try{await after?.(actual)}catch{filesRead=false}
           if(!ac.signal.aborted){
             const confirmed=observedPublication(actual,publicationIntent.slotId,publicationIntent.releaseId,{previousId:publicationIntent.previousId,requireNew:true})
             const uncertain=err?.status===0||err?.status>=500
@@ -213,11 +212,13 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
       }
       // Успех команды и результат перечитывания — разные факты.
       let readError=false
-      try { await after?.() } catch { readError=true }
+      if(name!=='publish')try { await after?.() } catch { readError=true }
       if(!alive.current||ac.signal.aborted)return
       const text={ack:'Изменения приняты',release:'Выпуск сформирован',publish:'Выпуск опубликован',load:'Выпуск загружен',unlink:'Связь отвязана',
         refresh:result?.refreshedCount>0?'Проверка поставлена в очередь':'Проверка уже выполнена или не поставлена в очередь'}[name]
       const actual=await onReload()
+      if(name==='publish')try { await after?.(actual) } catch { readError=true }
+      if(!alive.current||ac.signal.aborted)return
       if(name==='release'&&actual&&!releasePointerMatches(actual,slot.slotId,link.linkId,result?.releaseId)) {
         onPointerResult?.(link.linkId,false)
         const actualLink=currentReleaseLink(actual,slot.slotId)

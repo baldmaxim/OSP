@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useRole } from '../contexts/RoleContext'
-import { useEstimatLiveSummary } from '../hooks/useEstimatLive'
+import { useEstimatLiveSummary, useEstimatPublicationRefresh } from '../hooks/useEstimatLive'
 import { canViewLivePrices, displayLinkOf, liveSlotFromHash } from '../utils/estimatLiveUiModel'
 import DocTree from '../components/DocTree'
 import TenderVorRdPanel from '../components/TenderVorRdPanel'
@@ -35,6 +35,8 @@ export default function EstimatVorOnlyPage() {
   const onPointerResult=(id,matches)=>setBlockedReleaseLinks(prev=>{const next=new Set(prev);if(matches)next.delete(id);else next.add(id);return next})
   useEffect(()=>{setActionMessage(null);setBlockedReleaseLinks(new Set())},[tenderId,accessKey])
   const [files,setFiles]=useState(null),[filesToken,setFilesToken]=useState(0)
+  const refreshPublishedVor=useEstimatPublicationRefresh({summary:inScope?summary:null,loading:resource.loading,error:resource.error,
+    allowed:allowed&&!(summary&&!inScope),accessKey:JSON.stringify([tenderId,accessKey,!!(summary&&!inScope)]),onRefresh:()=>setFilesToken(v=>v+1)})
   const select=id=>{
     const search=new URLSearchParams(location.search);search.set('tab','package')
     navigate({pathname:location.pathname,search:'?'+search.toString(),hash:id==='all'?'':'#vor-'+id},{replace:true})
@@ -54,7 +56,7 @@ export default function EstimatVorOnlyPage() {
       {selected&&!slot&&!resource.loading&&<div className="lv-note">Связь не найдена в этом тендере</div>}
       {slot&&<LiveVorCard key={slot.slotId+accessKey} summary={summary} summaryLoading={resource.loading||!!resource.error} slot={slot}
         accessKey={accessKey} canEdit={canEdit('vors')&&!batchBusy} canLoad={false} allowLoadedView={false} canPrices={canPrices}
-        onReload={resource.reload} onActionMessage={setActionMessage} blockedReleaseLinks={blockedReleaseLinks} onPointerResult={onPointerResult} onBusyChange={setCardBusy} onPublished={()=>setFilesToken(v=>v+1)}/>}
+        onReload={resource.reload} onActionMessage={setActionMessage} blockedReleaseLinks={blockedReleaseLinks} onPointerResult={onPointerResult} onBusyChange={setCardBusy} onPublished={refreshPublishedVor}/>}
       <div className="lv-actions"><button className="btn-secondary btn-sm" onClick={()=>setFiles(v=>v==='vor'?null:'vor')}>Файлы ВОР</button>
         <button className="btn-secondary btn-sm" onClick={()=>setFiles(v=>v==='rd'?null:'rd')}>РД</button></div>
       {files&&<TenderVorRdPanel tenderId={tenderId} part={files} canEdit={canEdit('vors')} refreshToken={filesToken}/>}

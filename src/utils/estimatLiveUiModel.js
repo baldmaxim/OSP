@@ -103,7 +103,7 @@ export function liveActions({ summary, slot, link, detail, canEdit, canLoad = ca
     acknowledge: !!(writable && fresh && hasAcknowledgementChange(detail)),
     release: !!(writable && fresh),
     publish: !!(localReady && canEdit && summary.canPublish===true && summary.publicationStorageReady===true && publicationKnown && !samePublication),
-    load: !!(localReady && canLoad && summary.canLoad===true),
+    load: !!(localReady && canLoad && summary.canLoad===true && release.publicationChecked===true),
     releaseRecord: release,
     samePublication,
   }
@@ -252,4 +252,20 @@ export function observedPublication(summary,slotId,releaseId,{previousId=null,re
   const p=summary?.slots?.find(s=>s.slotId===slotId)?.currentPublication
   return !!(p&&p.releaseId===releaseId&&typeof p.publicationId==='string'&&p.publicationId&&typeof p.s3DocumentId==='string'&&p.s3DocumentId&&
     typeof p.publishedAt==='string'&&(!resultId||p.publicationId===resultId)&&(!requireNew||p.publicationId!==previousId))
+}
+
+// Только подтверждённые текущие публикации, не seq последнего выпуска.
+// Стабильная подпись нужна для перечитывания обычных файлов, в том числе
+// когда COMMIT произошёл позже первого чтения после потери HTTP-ответа.
+export function currentPublicationSignature(summary) {
+  if(summary?.publicationReady!==true||!Array.isArray(summary.slots))return null
+  const pointers=[]
+  for(const slot of summary.slots){
+    if(!slot||typeof slot!=='object')return null
+    const p=slot.currentPublication
+    if(p===null)continue
+    if(!p||[slot.slotId,p.publicationId,p.releaseId,p.s3DocumentId].some(v=>typeof v!=='string'||!v))return null
+    pointers.push([slot.slotId,p.publicationId,p.releaseId,p.s3DocumentId])
+  }
+  return JSON.stringify(pointers.sort((a,b)=>a[0].localeCompare(b[0])))
 }

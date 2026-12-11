@@ -35,7 +35,7 @@ import { countVorRdDocsByCategory, RD_CATEGORY, VOR_STATEMENT_CATEGORY, LEGACY_V
 import { fetchTenderDocsBrief } from '../services/tenderDocs'
 import { replaceTenderEstimate, replaceSummary, loadEditorEstimateSnapshot } from '../services/tenderEstimate'
 import { isCurrentEstimateRow } from '../utils/tenderEstimateVersions'
-import { useEstimatLiveSummary } from '../hooks/useEstimatLive'
+import { useEstimatLiveSummary, useEstimatPublicationRefresh } from '../hooks/useEstimatLive'
 import { liveSlotFromHash, liveCounts, canViewLivePrices } from '../utils/estimatLiveUiModel'
 // Порядок CSS важен: базовые стили таблиц (Tenders.css) → карточка (TenderDetail.css) → экран тендера (TenderScreen.css,
 // перебивает прежние правила шапки и вкладок) → шрифт и рабочий слой (workUi.css — последним).
@@ -859,7 +859,7 @@ function TenderDetailPage() {
   }
   // Выпуск/публикация и загрузка состава — разные операции. Обновляем
   // только существующие потребители страницы, не трогаем старые КП.
-  const refreshPublishedVor = async () => {
+  const rereadPublishedVor = async () => {
     if(activeTenderId.current!==tenderId)return
     // Обычная версия файла могла появиться даже при потерянном HTTP-ответе.
     // Переоткрытый/смонтированный список перечитываем независимо от счётчика.
@@ -867,6 +867,8 @@ function TenderDetailPage() {
     setVorRdFilesVersion(v=>v+1)
     if(!await refreshVorDocCount(true))throw new Error('Не удалось перечитать счётчик файлов ВОР')
   }
+  const refreshPublishedVor=useEstimatPublicationRefresh({summary:liveSummary,loading:liveRead.loading,error:liveRead.error,
+    allowed:liveAllowed,accessKey:JSON.stringify([tenderId,tender?.object_id,liveAccessKey]),onRefresh:rereadPublishedVor})
   const refreshLoadedVor = async name => {
     if (activeTenderId.current!==tenderId) return
     const ok = await fetchEstimateItems()

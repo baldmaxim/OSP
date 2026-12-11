@@ -202,12 +202,16 @@ async function fakeFetch(url,init={}){
     if(rm[2]==='download')return json({presigned_url:'data:application/octet-stream;base64,UEsDBA==',expires_in:30,file_name:'Выпуск.xlsx'})
     if(rm[2]==='publish'){
       if(call.body.expectedTargetVersion!==slot.targetVersion)return err(409,'conflict')
-      const docId=uuid(seq++);r.publishedAt=r.publishedAt||now;r.s3DocumentId=r.s3DocumentId||docId
-      slot.currentPublication={publicationId:uuid(seq++),releaseId:r.releaseId,s3DocumentId:docId,publishedAt:now}
-      slot.versionGroupId ||= slot.slotId
-      window.__fakeDb.s3_documents.push({id:docId,owner_type:'tender',owner_id:'tender-1',doc_category:'vor_statement',file_name:`ВОР выпуск №${r.seq}.xlsx`,s3_key:`fixture/${docId}.xlsx`,version_group_id:slot.versionGroupId,created_at:new Date(Date.parse(now)+seq*1000).toISOString(),size_bytes:1000})
-      window.__fakeTouch('s3_documents');bump(slot)
-      state.afterPublish?.()
+      const commit=()=>{
+        const docId=uuid(seq++);r.publishedAt=r.publishedAt||now;r.s3DocumentId=r.s3DocumentId||docId
+        slot.currentPublication={publicationId:uuid(seq++),releaseId:r.releaseId,s3DocumentId:docId,publishedAt:now}
+        slot.versionGroupId ||= slot.slotId
+        window.__fakeDb.s3_documents.push({id:docId,owner_type:'tender',owner_id:'tender-1',doc_category:'vor_statement',file_name:`ВОР выпуск №${r.seq}.xlsx`,s3_key:`fixture/${docId}.xlsx`,version_group_id:slot.versionGroupId,created_at:new Date(Date.parse(now)+seq*1000).toISOString(),size_bytes:1000})
+        window.__fakeTouch('s3_documents');bump(slot)
+        state.afterPublish?.()
+      }
+      if(state.deferNextPublish){state.deferNextPublish=false;state.commitDeferredPublish=commit;throw new TypeError('Потерян ответ до COMMIT')}
+      commit()
       if(state.loseNextPublish){state.loseNextPublish=false;throw new TypeError('Потерян ответ')}
       return json({...slot.currentPublication,targetVorId:slot.slotId,targetVersion:slot.targetVersion,already:false})
     }

@@ -17,13 +17,14 @@ describe('Живые ВОР: настоящий экран сотрудника'
   let stand,browser
   before(async()=>{stand=await startStand(REPO);browser=await chromium.launch({...launch,headless:true})})
   after(async()=>{await browser?.close();await stand?.server.close()})
-  const open=async({route=deep(),width=1280,height=900,extra=''}={})=>{
+  const open=async({route=deep(),width=1280,height=900,extra='',clock=false}={})=>{
     const context=await browser.newContext({locale:'ru-RU',viewport:{width,height},acceptDownloads:true})
     const page=await context.newPage(),errors=[],dialogs=[]
     page.setDefaultTimeout(15000)
     page.on('pageerror',e=>errors.push(e.message))
     page.on('console',m=>{if(m.type()==='error'&&!/Failed to load resource/.test(m.text()))errors.push(m.text())})
     page.on('dialog',async d=>{dialogs.push(d.message());await d.accept()})
+    if(clock)await page.clock.install()
     await page.goto(`${stand.url}?liveVor=1&items=18&cps=2&latency=0&route=${encodeURIComponent(route)}${extra}`)
     return {page,context,errors,dialogs,close:()=>context.close()}
   }
@@ -188,6 +189,65 @@ describe('Живые ВОР: настоящий экран сотрудника'
       assert.equal((await calls(page)).filter(c=>c.path.endsWith('/publish')).length,1)
       assert.equal(await btn(page,'Опубликовать участникам').isDisabled(),true)
       assert.equal(await files.getByText('ВОР выпуск №1.xlsx',{exact:true}).count(),0)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('поздний COMMIT после потери ответа: следующий автоматический summary обновляет открытый файл ровно один раз',async()=>{
+    const {page,errors,close}=await open({clock:true})
+    try{
+      await waitCard(page)
+      await page.getByRole('button',{name:/Файлы ВОР/}).click()
+      const files=page.locator('.tvr-panel')
+      await files.getByText('ВОР выпуск №1.xlsx',{exact:true}).waitFor()
+      await btn(page,'Сформировать выпуск').click()
+      await card(page).getByText('Выпуск №2',{exact:false}).waitFor()
+      await page.evaluate(()=>{window.__estimatState.deferNextPublish=true})
+      await btn(page,'Опубликовать участникам').click()
+      await card(page).getByText(/Исход публикации не подтверждён/).waitFor()
+      await files.getByText('ВОР выпуск №1.xlsx',{exact:true}).waitFor()
+      const before=(await calls(page)).filter(c=>c.path.endsWith('/tender-1/live')).length
+      await page.evaluate(()=>{
+        const s=window.__estimatState;s.commitDeferredPublish();s.fileReads=0
+        window.__fakeHold=q=>{if(q.table==='s3_documents'&&q.op==='select'&&q.filters.some(f=>f.col==='doc_category'&&f.op==='in'&&f.val.includes('vor_statement')))s.fileReads++;return {}}
+      })
+      await page.clock.fastForward(61_000)
+      await files.getByText('ВОР выпуск №2.xlsx',{exact:true}).waitFor()
+      assert.equal((await calls(page)).filter(c=>c.path.endsWith('/publish')).length,1)
+      assert.ok((await calls(page)).filter(c=>c.path.endsWith('/tender-1/live')).length>before)
+      assert.equal(await page.evaluate(()=>window.__estimatState.fileReads),2,'одно чтение счётчика и одно чтение открытой панели')
+      await page.clock.fastForward(61_000)
+      await page.waitForFunction(before=>window.__estimatState.calls.filter(c=>c.path.endsWith('/tender-1/live')).length>before+1,before)
+      assert.equal(await page.evaluate(()=>window.__estimatState.fileReads),2,'неизменный указатель не перечитывает обычные файлы')
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('отказ детали текущей связи сохраняется при просмотре истории до успешного чтения той же связи',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      const replacement=await page.evaluate(()=>{const s=window.__estimatState;return s.replaceLink(s.linkId)})
+      await btn(page,'Проверить сейчас').click()
+      await card(page).locator('.lv-meta').getByText(/Новый источник замены/).waitFor()
+      await page.evaluate(id=>{const s=window.__estimatState;s.fail=c=>c.path.endsWith('/'+id+'/live')?{status:403,code:'forbidden'}:null},replacement)
+      await card(page).getByLabel('Базис сравнения').selectOption('release')
+      await card(page).getByRole('alert').filter({hasText:'Недостаточно прав'}).waitFor()
+      assert.equal(await btn(page,'Опубликовать участникам').isDisabled(),true)
+      await card(page).locator('.lv-select select').selectOption('11111111-1111-4111-8111-000000000002')
+      await card(page).getByText('Сохранённый базис. Текущий состав недоступен.').waitFor()
+      await page.evaluate(id=>{
+        const s=window.__estimatState;s.fail=null
+        s.delay=c=>c.path.endsWith('/'+id+'/live')?new Promise(resolve=>{s.releaseDetail=resolve}):null
+      },replacement)
+      await card(page).locator('.lv-select select').selectOption(replacement)
+      await page.waitForFunction(()=>typeof window.__estimatState.releaseDetail==='function')
+      assert.equal(await btn(page,'Опубликовать участникам').isDisabled(),true)
+      assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isDisabled(),true)
+      await page.evaluate(()=>{const s=window.__estimatState;s.delay=null;s.releaseDetail()})
+      await card(page).getByText('Живая штукатурка',{exact:false}).first().waitFor()
+      assert.equal(await btn(page,'Опубликовать участникам').isEnabled(),true)
+      assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isEnabled(),true)
       assert.deepEqual(errors,[])
     }finally{await close()}
   })

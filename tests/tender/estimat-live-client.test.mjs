@@ -2,7 +2,7 @@ import { describe,it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createEstimatClient } from '../../src/api/estimatClient.js'
 import { mergeLiveVorTree, liveCounts, liveActions, liveSlotFromHash, liveVorHref, lastReleaseOf, canViewLivePrices,
-  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement, observedPublication } from '../../src/utils/estimatLiveUiModel.js'
+  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement, observedPublication, currentPublicationSignature } from '../../src/utils/estimatLiveUiModel.js'
 import { loadEstimatNotifications } from '../../src/services/estimatLive.js'
 import { parseTabParam, tabSummaries } from '../../src/utils/tenderScreenModel.js'
 
@@ -95,6 +95,10 @@ describe('Модель живого слота',()=>{
     for(const over of [{detailDenied:true},{busy:true},{slot:{...slot,targetVersion:'2'}},{summary:{...offline,slots:[]}}]){
       assert.equal(get(over).publish,false);assert.equal(get(over).load,false)
     }
+    const unchecked={...link,releases:[{...release,publicationChecked:false}]}
+    assert.equal(get({link:unchecked}).load,false)
+    const emptyChecked={...link,releases:[{...release,empty:true,publicationError:'empty'}]}
+    assert.equal(get({link:emptyChecked}).load,true)
     assert.equal(get({canLoad:false}).load,false)
     assert.equal(get({canLoad:false}).publish,true)
     assert.equal(get({canEdit:false}).publish,false)
@@ -104,6 +108,11 @@ describe('Модель живого слота',()=>{
     assert.equal(observedPublication(actual,id,'latest',{previousId:'new',requireNew:true}),false)
     assert.equal(observedPublication(actual,id,'latest',{resultId:'different'}),false)
     assert.equal(observedPublication(actual,id,'different'),false)
+    const signature=source=>currentPublicationSignature({...summary,slots:source})
+    assert.equal(signature([slot,{slotId:'other',currentPublication:null}]),signature([{slotId:'other',currentPublication:null},slot]))
+    assert.notEqual(signature([slot]),signature([{...slot,currentPublication:event}]))
+    assert.equal(signature([{...slot,currentPublication:undefined}]),null)
+    assert.equal(currentPublicationSignature({...summary,publicationReady:false}),null)
   })
   it('цену скрываем при предпросмотре и чужом объекте, версия из метаданных включая пустую',()=>{
     assert.equal(canViewLivePrices({allowed:true,previewActive:false,scopeIds:['o'],objectId:'o'}),true)
