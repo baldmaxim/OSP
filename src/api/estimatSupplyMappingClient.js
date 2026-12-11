@@ -35,22 +35,25 @@ export function createEstimatSupplyMappingClient({fetchImpl,getToken,enabled}) {
     if(!body||Object.keys(body).sort().join(',')!=='mappings'||!Array.isArray(body.mappings))throw failed()
     const seen=new Set()
     return body.mappings.map(m=>{
-      if(!m||Object.keys(m).sort().join(',')!=='documentId,estimateName'||!uuid(m.documentId)
+      if(!m||Object.keys(m).sort().join(',')!=='boundSourceId,documentId,estimateName'||!uuid(m.documentId)
+        ||!(m.boundSourceId===null||uuid(m.boundSourceId))
         ||typeof m.estimateName!=='string'||!m.estimateName.trim()||m.estimateName.length>500)throw failed()
       const id=m.documentId.toLowerCase()
       if(seen.has(id))throw failed()
       seen.add(id)
-      return {documentId:id,estimateName:m.estimateName}
+      return {documentId:id,estimateName:m.estimateName,boundSourceId:m.boundSourceId?.toLowerCase()??null}
     })
   }
 }
 
 export function applyEstimatSupplyMapping(files,mappings) {
-  const byId=new Map(mappings.map(m=>[m.documentId.toLowerCase(),m.estimateName]))
+  const byId=new Map(mappings.map(m=>[m.documentId.toLowerCase(),m]))
   return files.map(doc=>{
-    const name=byId.get(String(doc.id).toLowerCase())
+    const mapping=byId.get(String(doc.id).toLowerCase())
     const clean={...doc}
     delete clean.estimate_name_hint
-    return name===undefined?clean:{...clean,estimate_name_hint:name}
+    delete clean.bound_source_id_hint
+    delete clean.binding_conflict
+    return mapping===undefined?clean:{...clean,estimate_name_hint:mapping.estimateName,bound_source_id_hint:mapping.boundSourceId}
   })
 }

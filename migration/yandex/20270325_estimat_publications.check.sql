@@ -1,17 +1,19 @@
-WITH tbl(name) AS (VALUES ('estimat_vor_publications'),('estimat_publication_objects')),
+WITH tbl(name) AS (VALUES ('estimat_vor_publications'),('estimat_publication_objects'),
+ ('estimat_supply_doc_lineage'),('estimat_supply_source_lineage')),
 fns(sig) AS (VALUES('estimat_publication_lock(uuid,text,text)'),('estimat_load_release(uuid,text,text,uuid)'),
  ('estimat_publication_guard()'),('estimat_vor_doc_insert_scope()'),('estimat_slot_estimate_name_guard()'),
  ('estimat_lock_estimate_scope(uuid)'),('tender_estimate_replace_impl(uuid,text,jsonb,uuid,text,uuid,uuid)'),
- ('estimat_contractor_manual_version(uuid,uuid)'),('estimat_supply_mapping(uuid)'),('estimat_supply_source_mapping_guard()')),
+ ('estimat_contractor_manual_version(uuid,uuid)'),('estimat_supply_mapping(uuid)'),('estimat_supply_source_mapping_guard()'),
+ ('estimat_supply_doc_lineage_write()'),('estimat_supply_source_lineage_write()')),
 checks(n,ok,what) AS (
  SELECT 1,(SELECT count(*) FROM tbl JOIN pg_class c ON c.oid=to_regclass('osp_private.'||name)
    WHERE c.relrowsecurity AND c.relforcerowsecurity
    AND (SELECT count(*) FROM pg_policy p WHERE p.polrelid=c.oid)=1
-   AND EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=c.oid AND p.polname='osp_internal'))=2,
-   'факты публикации и журнал копирования закрыты FORCE RLS'
+   AND EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=c.oid AND p.polname='osp_internal'))=4,
+   'факты публикации, журнал копирования и принадлежность расценки закрыты FORCE RLS'
  UNION ALL
  SELECT 2,(SELECT count(*) FROM fns JOIN pg_proc p ON p.oid=to_regprocedure('osp_private.'||sig)
-   WHERE p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp','application_name=osp:internal'])=10
+   WHERE p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp','application_name=osp:internal'])=12
    AND NOT EXISTS(SELECT 1 FROM fns WHERE to_regprocedure('public.'||sig) IS NOT NULL),
    'закрытые функции с фиксированными правами и search_path'
  UNION ALL
@@ -65,5 +67,15 @@ checks(n,ok,what) AS (
      AND tgname='estimat_supply_source_mapping_guard' AND tgenabled<>'D')
    AND coalesce(pg_get_viewdef(to_regclass('osp_private.estimat_live_link_meta'),true) LIKE '%forceFull%',false),
    'авторитетное имя обычной группы для снабжения и признак повреждённого кэша'
+ UNION ALL
+ SELECT 10,EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('public.s3_documents')
+     AND tgname='estimat_supply_doc_lineage_write' AND tgenabled<>'D')
+   AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('public.tender_supply_sources')
+     AND tgname='estimat_supply_source_lineage_write' AND tgenabled<>'D')
+   AND coalesce(pg_get_viewdef(to_regclass('osp_private.estimat_supply_file_mapping'),true) LIKE '%bound_source_id%',false)
+   AND coalesce(pg_get_functiondef(to_regprocedure('public.supply_estimate_rename(uuid,text,text)')) LIKE '%osp.estimat_supply_rename%',false)
+   AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('osp_private.estimat_supply_source_lineage')
+     AND contype='f' AND confdeltype='c' AND convalidated),
+   'сохранённая обычная линия переживает удаление файлов и перенос цены по RPC'
 )
 SELECT CASE WHEN ok IS TRUE THEN 'OK' ELSE 'FAIL' END||' '||what FROM checks ORDER BY n;

@@ -195,15 +195,157 @@ LEFT JOIN LATERAL (
 ) d ON true
 LEFT JOIN osp_private.estimat_vor_publications p ON p.s3_document_id=d.id AND p.slot_id=s.id;
 
--- Авторитетная связь обычной линии файлов и имени ВОР вкладки для
--- снабжения. Никаких ключей источника/цен/состава; действует и при
--- выключенной интеграции, пока обычные документы и закреплённое имя живы.
+-- Два коротких реестра обычных идентификаторов. Документ помнит
+-- фактическую линию после DELETE; список помнит последний документ при
+-- FK SET NULL. Никаких цен, состава или идентификаторов EstiMat.
+-- Не связываем FK списка со слотом: избегаем встречных замков W/publish.
+CREATE UNIQUE INDEX IF NOT EXISTS estimat_supply_source_tender_key
+  ON public.tender_supply_sources(id,tender_id);
+CREATE TABLE IF NOT EXISTS osp_private.estimat_supply_doc_lineage (
+  document_id uuid PRIMARY KEY,
+  tender_id uuid NOT NULL REFERENCES public.tenders(id) ON DELETE CASCADE,
+  group_id uuid NOT NULL
+);
+CREATE INDEX IF NOT EXISTS estimat_supply_doc_lineage_group_idx
+  ON osp_private.estimat_supply_doc_lineage(tender_id,group_id,document_id);
+CREATE TABLE IF NOT EXISTS osp_private.estimat_supply_source_lineage (
+  source_id uuid PRIMARY KEY,
+  tender_id uuid NOT NULL,
+  document_id uuid NOT NULL,
+  FOREIGN KEY(source_id,tender_id) REFERENCES public.tender_supply_sources(id,tender_id)
+    ON DELETE CASCADE ON UPDATE CASCADE
+);
+CREATE INDEX IF NOT EXISTS estimat_supply_source_lineage_doc_idx
+  ON osp_private.estimat_supply_source_lineage(tender_id,document_id);
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['estimat_supply_doc_lineage','estimat_supply_source_lineage'] LOOP
+    EXECUTE format('ALTER TABLE osp_private.%I ENABLE ROW LEVEL SECURITY',t);
+    EXECUTE format('ALTER TABLE osp_private.%I FORCE ROW LEVEL SECURITY',t);
+    EXECUTE format('DROP POLICY IF EXISTS osp_internal ON osp_private.%I',t);
+    EXECUTE format('CREATE POLICY osp_internal ON osp_private.%I FOR ALL TO PUBLIC USING ((SELECT osp_private.bypass())) WITH CHECK ((SELECT osp_private.bypass()))',t);
+  END LOOP;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION osp_private.estimat_supply_doc_lineage_write() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,pg_temp SET application_name='osp:internal'
+AS $$
+BEGIN
+  -- Смена владельца/категории/группы — изменение факта, не удаление.
+  IF TG_OP='UPDATE' AND OLD.id IS DISTINCT FROM NEW.id THEN
+    DELETE FROM osp_private.estimat_supply_doc_lineage WHERE document_id=OLD.id;
+  END IF;
+  IF NEW.owner_type='tender' AND NEW.doc_category IN ('vor','vor_statement')
+    AND NEW.file_name ~* '\.(xlsx|xlsm|xls)$'
+    AND EXISTS(SELECT 1 FROM public.tenders WHERE id=NEW.owner_id) THEN
+    INSERT INTO osp_private.estimat_supply_doc_lineage(document_id,tender_id,group_id)
+      VALUES(NEW.id,NEW.owner_id,coalesce(NEW.version_group_id,NEW.id))
+      ON CONFLICT (document_id) DO UPDATE SET tender_id=excluded.tender_id,group_id=excluded.group_id;
+  ELSE
+    DELETE FROM osp_private.estimat_supply_doc_lineage WHERE document_id=NEW.id;
+  END IF;
+  RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS estimat_supply_doc_lineage_write ON public.s3_documents;
+CREATE TRIGGER estimat_supply_doc_lineage_write AFTER INSERT OR UPDATE OF id,owner_type,owner_id,doc_category,version_group_id,file_name
+ON public.s3_documents FOR EACH ROW EXECUTE FUNCTION osp_private.estimat_supply_doc_lineage_write();
+
+CREATE OR REPLACE FUNCTION osp_private.estimat_supply_source_lineage_write() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog,pg_temp SET application_name='osp:internal'
+AS $$
+BEGIN
+  IF NEW.source='vor_file' AND NEW.s3_document_id IS NOT NULL AND EXISTS(
+    SELECT 1 FROM osp_private.estimat_supply_doc_lineage d
+    WHERE d.document_id=NEW.s3_document_id AND d.tender_id=NEW.tender_id) THEN
+    INSERT INTO osp_private.estimat_supply_source_lineage(source_id,tender_id,document_id)
+      VALUES(NEW.id,NEW.tender_id,NEW.s3_document_id)
+      ON CONFLICT (source_id) DO UPDATE SET tender_id=excluded.tender_id,document_id=excluded.document_id;
+    -- При повторной публикации H уже разобран, а A могла восстановиться
+    -- после удаления всех файлов. Не оставляем два объёма между двумя
+    -- запросами браузера/службы: zero A в той же транзакции с H.
+    -- Только действительный ожидаемый текущий файл той же линии, один
+    -- доказанный список, другой retained vor_tab. Цен/ссылок не касаемся.
+    IF NEW.source_version LIKE 'file:'||NEW.s3_document_id::text||':%'
+      AND NOT public.supply_rates_locked(NEW.tender_id) THEN
+      BEGIN
+        -- Не ждём встречный замок A (например, обычный перенос/удаление
+        -- списка). NOWAIT откатывает H и предлагает повторить операцию.
+        WITH chosen AS MATERIALIZED (
+          SELECT a.id FROM public.tender_supply_sources a
+          JOIN osp_private.estimat_supply_file_mapping m ON a.tender_id=m.tender_id AND a.estimate_name=m.estimate_name
+          JOIN osp_private.estimat_slot_current_document c ON c.tender_id=m.tender_id AND c.document_id=m.document_id
+          WHERE m.document_id=NEW.s3_document_id AND m.tender_id=NEW.tender_id
+            AND NOT m.binding_conflict AND m.bound_source_id=NEW.id
+            AND m.estimate_name<>NEW.estimate_name AND a.source='vor_tab'
+            AND (a.positions_count>0 OR a.source_version IS DISTINCT FROM 'vor2-shadow:'||NEW.id::text||':'||NEW.s3_document_id::text)
+          FOR UPDATE OF a NOWAIT
+        )
+        UPDATE public.tender_supply_sources a
+        SET positions='[]'::jsonb,source_version='vor2-shadow:'||NEW.id::text||':'||NEW.s3_document_id::text
+        WHERE a.id IN (SELECT id FROM chosen);
+      EXCEPTION WHEN lock_not_available THEN
+        RAISE EXCEPTION 'Список ВОР меняется — перечитайте данные' USING ERRCODE='40001';
+      END;
+    END IF;
+  ELSIF TG_OP='UPDATE' AND NEW.source='vor_file' AND OLD.source='vor_file'
+    AND NEW.tender_id=OLD.tender_id AND NEW.s3_document_id IS NULL
+    AND (OLD.s3_document_id IS NULL OR NOT EXISTS(SELECT 1 FROM public.s3_documents WHERE id=OLD.s3_document_id)) THEN
+    -- FK ON DELETE SET NULL: документа уже нет. Явная отвязка
+    -- существующего файла либо смена типа списка очищает связь.
+    NULL;
+  ELSE
+    DELETE FROM osp_private.estimat_supply_source_lineage WHERE source_id=NEW.id;
+  END IF;
+  RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS estimat_supply_source_lineage_write ON public.tender_supply_sources;
+CREATE TRIGGER estimat_supply_source_lineage_write AFTER INSERT OR UPDATE OF source,s3_document_id,tender_id,id
+ON public.tender_supply_sources FOR EACH ROW EXECUTE FUNCTION osp_private.estimat_supply_source_lineage_write();
+
+-- Повтор заполняет только фактическую принадлежность и не теряет
+-- историю удалённых документов. prior_document_ids/имя не доказательство.
+DELETE FROM osp_private.estimat_supply_doc_lineage l USING public.s3_documents d
+WHERE d.id=l.document_id AND NOT (d.owner_type='tender' AND coalesce(d.doc_category IN ('vor','vor_statement'),false)
+  AND d.file_name ~* '\.(xlsx|xlsm|xls)$' AND EXISTS(SELECT 1 FROM public.tenders t WHERE t.id=d.owner_id));
+INSERT INTO osp_private.estimat_supply_doc_lineage(document_id,tender_id,group_id)
+SELECT d.id,d.owner_id,coalesce(d.version_group_id,d.id) FROM public.s3_documents d JOIN public.tenders t ON t.id=d.owner_id
+WHERE d.owner_type='tender' AND d.doc_category IN ('vor','vor_statement') AND d.file_name ~* '\.(xlsx|xlsm|xls)$'
+ON CONFLICT(document_id) DO UPDATE SET tender_id=excluded.tender_id,group_id=excluded.group_id;
+DELETE FROM osp_private.estimat_supply_source_lineage l USING public.tender_supply_sources r
+WHERE r.id=l.source_id AND (r.source<>'vor_file' OR (r.s3_document_id IS NOT NULL AND NOT EXISTS(
+  SELECT 1 FROM osp_private.estimat_supply_doc_lineage d WHERE d.document_id=r.s3_document_id AND d.tender_id=r.tender_id)));
+INSERT INTO osp_private.estimat_supply_source_lineage(source_id,tender_id,document_id)
+SELECT r.id,r.tender_id,r.s3_document_id FROM public.tender_supply_sources r
+JOIN osp_private.estimat_supply_doc_lineage d ON d.document_id=r.s3_document_id AND d.tender_id=r.tender_id
+WHERE r.source='vor_file'
+ON CONFLICT(source_id) DO UPDATE SET tender_id=excluded.tender_id,document_id=excluded.document_id;
+
+-- При неоднозначности старых списков не схлопываем цены, отказываем явно.
+CREATE OR REPLACE VIEW osp_private.estimat_supply_line_binding WITH (security_invoker=true) AS
+SELECT s.tender_id,s.version_group_id AS group_id,s.estimate_name,
+  CASE WHEN b.n=1 THEN b.ids[1] END AS bound_source_id,b.n>1 AS binding_conflict
+FROM osp_private.tender_vor_slots s
+CROSS JOIN LATERAL (
+  SELECT count(*) AS n,array_agg(l.source_id) AS ids
+  FROM osp_private.estimat_supply_doc_lineage d
+  JOIN osp_private.estimat_supply_source_lineage l ON l.document_id=d.document_id AND l.tender_id=d.tender_id
+  JOIN public.tender_supply_sources r ON r.id=l.source_id AND r.tender_id=l.tender_id
+    AND r.source='vor_file' AND (r.s3_document_id IS NULL OR r.s3_document_id=l.document_id)
+  WHERE d.tender_id=s.tender_id AND d.group_id=s.version_group_id
+) b
+WHERE s.version_group_id=s.id AND s.estimate_name IS NOT NULL;
+
 CREATE OR REPLACE VIEW osp_private.estimat_supply_file_mapping WITH (security_invoker=true) AS
-SELECT s.tender_id,d.id AS document_id,s.estimate_name
-FROM osp_private.tender_vor_slots s JOIN public.s3_documents d
-  ON d.owner_type='tender' AND d.owner_id=s.tender_id AND d.version_group_id=s.version_group_id
-WHERE s.version_group_id=s.id AND s.estimate_name IS NOT NULL
-  AND d.doc_category IN ('vor','vor_statement') AND d.file_name ~* '\.(xlsx|xlsm|xls)$';
+SELECT b.tender_id,d.id AS document_id,b.estimate_name,b.bound_source_id,b.binding_conflict
+FROM osp_private.estimat_supply_line_binding b JOIN public.s3_documents d
+  ON d.owner_type='tender' AND d.owner_id=b.tender_id AND d.version_group_id=b.group_id
+WHERE d.doc_category IN ('vor','vor_statement') AND d.file_name ~* '\.(xlsx|xlsm|xls)$';
 
 CREATE OR REPLACE FUNCTION osp_private.estimat_supply_mapping(p_tender uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER
@@ -221,59 +363,81 @@ BEGIN
     AND (v_scope IS NULL OR t.object_id=ANY(v_scope))) THEN
     RAISE EXCEPTION USING ERRCODE='EM404',MESSAGE='tender_not_found';
   END IF;
+  IF EXISTS(SELECT 1 FROM osp_private.estimat_supply_file_mapping m WHERE m.tender_id=p_tender AND m.binding_conflict) THEN
+    RAISE EXCEPTION USING ERRCODE='EM409',MESSAGE='mapping_conflict';
+  END IF;
   RETURN jsonb_build_object('mappings',coalesce((SELECT jsonb_agg(jsonb_build_object(
-    'documentId',m.document_id,'estimateName',m.estimate_name) ORDER BY m.document_id)
+    'documentId',m.document_id,'estimateName',m.estimate_name,'boundSourceId',m.bound_source_id) ORDER BY m.document_id)
     FROM osp_private.estimat_supply_file_mapping m WHERE m.tender_id=p_tender),'[]'::jsonb));
 END
 $$;
 
--- Последний замок от устаревшего клиента/фонового снимка: для mapped
--- обычного файла новый список получает точное имя W. Уже привязанный к
--- этой группе список сохраняет своё имя и цены. Не берём общего advisory
--- после ряда supply_source: W сама эти ряды не меняет; запись до появления
--- mapping допустима и затем учитывается как существующая группа.
+-- Неблокирующий per-group lock: другая запись → 40001 и повтор.
+-- Не ждём ряд слота/тендера после ряда списка или INSERT ON CONFLICT.
 CREATE OR REPLACE FUNCTION osp_private.estimat_supply_source_mapping_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,pg_temp SET application_name='osp:internal'
 AS $$
-DECLARE hint record; old_bound boolean:=false;
+DECLARE hint record; v_tender uuid; v_group uuid; v_rename boolean:=false; v_scope uuid[];
 BEGIN
-  IF NEW.source IS DISTINCT FROM 'vor_file' OR NEW.s3_document_id IS NULL THEN RETURN NEW; END IF;
-  SELECT m.tender_id,m.estimate_name,d.version_group_id INTO hint
-    FROM osp_private.estimat_supply_file_mapping m JOIN public.s3_documents d ON d.id=m.document_id
-    WHERE m.document_id=NEW.s3_document_id;
+  IF NEW.source='vor_tab' AND jsonb_typeof(NEW.positions)='array' AND jsonb_array_length(NEW.positions)>0
+    AND EXISTS(SELECT 1 FROM osp_private.estimat_supply_file_mapping m
+      JOIN osp_private.estimat_slot_current_document c ON c.tender_id=m.tender_id AND c.document_id=m.document_id
+      JOIN public.tender_supply_sources h ON h.id=m.bound_source_id AND h.tender_id=m.tender_id
+        AND h.source='vor_file' AND h.s3_document_id=m.document_id
+        AND h.source_version LIKE 'file:'||m.document_id::text||':%'
+      WHERE m.tender_id=NEW.tender_id AND m.estimate_name=NEW.estimate_name AND NOT m.binding_conflict
+        AND h.id<>NEW.id AND h.estimate_name<>NEW.estimate_name) THEN
+    -- Устаревший снимок W после успешной записи H нельзя вернуть в A.
+    RAISE EXCEPTION 'Файл ВОР уже разобран — перечитайте состав' USING ERRCODE='40001';
+  END IF;
+  IF NEW.source IS DISTINCT FROM 'vor_file' THEN RETURN NEW; END IF;
+  IF NEW.s3_document_id IS NOT NULL THEN
+    SELECT owner_id,coalesce(version_group_id,id) INTO v_tender,v_group
+    FROM public.s3_documents WHERE id=NEW.s3_document_id AND owner_type='tender'
+      AND doc_category IN ('vor','vor_statement') AND file_name ~* '\.(xlsx|xlsm|xls)$';
+  ELSIF TG_OP='UPDATE' AND OLD.s3_document_id IS NULL AND OLD.source='vor_file'
+    AND OLD.tender_id=NEW.tender_id AND OLD.estimate_name IS DISTINCT FROM NEW.estimate_name THEN
+    SELECT d.tender_id,d.group_id INTO v_tender,v_group
+      FROM osp_private.estimat_supply_source_lineage l JOIN osp_private.estimat_supply_doc_lineage d
+      ON d.document_id=l.document_id AND d.tender_id=l.tender_id WHERE l.source_id=OLD.id;
+  END IF;
+  IF v_group IS NULL THEN RETURN NEW; END IF;
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('estimat-supply-line:'||v_tender::text||':'||v_group::text,0)) THEN
+    RAISE EXCEPTION 'Список ВОР меняется — перечитайте данные' USING ERRCODE='40001';
+  END IF;
+  SELECT * INTO hint FROM osp_private.estimat_supply_line_binding b
+    WHERE b.tender_id=v_tender AND b.group_id=v_group;
   IF NOT FOUND THEN RETURN NEW; END IF;
-  IF NEW.tender_id IS DISTINCT FROM hint.tender_id THEN
-    RAISE EXCEPTION 'Файл ВОР принадлежит другому тендеру' USING ERRCODE='23514';
+  IF NEW.tender_id IS DISTINCT FROM hint.tender_id OR hint.binding_conflict THEN
+    RAISE EXCEPTION 'Неоднозначная линия ВОР' USING ERRCODE='23514';
+  END IF;
+  IF hint.bound_source_id IS NOT NULL AND hint.bound_source_id<>NEW.id THEN
+    RAISE EXCEPTION 'У линии файла уже есть другой список расценки' USING ERRCODE='23514';
   END IF;
   IF TG_OP='UPDATE' THEN
-    IF OLD.estimate_name IS DISTINCT FROM NEW.estimate_name OR OLD.tender_id IS DISTINCT FROM NEW.tender_id THEN
-      RAISE EXCEPTION 'Не меняем имя уже сохранённого списка расценки' USING ERRCODE='23514';
+    IF OLD.tender_id IS DISTINCT FROM NEW.tender_id THEN
+      RAISE EXCEPTION 'Не меняем тендер сохранённого списка' USING ERRCODE='23514';
     END IF;
-    old_bound:=EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=OLD.s3_document_id
-        AND d.owner_type='tender' AND d.owner_id=hint.tender_id AND d.version_group_id=hint.version_group_id
-        AND d.doc_category IN ('vor','vor_statement'))
-        OR (NOT EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=OLD.s3_document_id)
-          AND EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=ANY(OLD.prior_document_ids)
-            AND d.owner_type='tender' AND d.owner_id=hint.tender_id AND d.version_group_id=hint.version_group_id
-            AND d.doc_category IN ('vor','vor_statement')));
-    IF OLD.source='vor_file' AND NOT old_bound THEN
+    IF OLD.estimate_name IS DISTINCT FROM NEW.estimate_name THEN
+      -- Метка связывает UPDATE с атомарным RPC переноса цен/ссылок;
+      -- сама по себе права не даёт.
+      v_scope:=public.osp_object_scope();
+      v_rename:=hint.bound_source_id=OLD.id AND NEW.estimate_name=hint.estimate_name
+        AND OLD.source='vor_file' AND OLD.s3_document_id IS NOT DISTINCT FROM NEW.s3_document_id
+        AND current_setting('osp.estimat_supply_rename',true)=jsonb_build_array(NEW.tender_id,OLD.estimate_name,NEW.estimate_name,auth.uid())::text
+        AND auth.uid() IS NOT NULL AND coalesce(public.supply_can_edit(),false)
+        AND EXISTS(SELECT 1 FROM public.tenders t WHERE t.id=NEW.tender_id AND (v_scope IS NULL OR t.object_id=ANY(v_scope)));
+      IF v_rename IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'Не меняем имя уже сохранённого списка расценки' USING ERRCODE='23514';
+      END IF;
+    END IF;
+    IF OLD.source='vor_file' AND hint.bound_source_id IS DISTINCT FROM OLD.id THEN
       RAISE EXCEPTION 'Имя расценки занято другой линией ВОР' USING ERRCODE='23514';
     END IF;
   END IF;
-  IF NOT old_bound AND NEW.estimate_name IS DISTINCT FROM hint.estimate_name THEN
+  IF hint.bound_source_id IS NULL AND NEW.estimate_name IS DISTINCT FROM hint.estimate_name THEN
     RAISE EXCEPTION 'Имя списка ВОР изменилось — перечитайте файлы и сметы' USING ERRCODE='23514';
-  END IF;
-  IF EXISTS(SELECT 1 FROM public.tender_supply_sources other WHERE other.tender_id=hint.tender_id
-    AND other.id<>NEW.id AND (
-      EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=other.s3_document_id
-        AND d.owner_type='tender' AND d.owner_id=hint.tender_id AND d.version_group_id=hint.version_group_id
-        AND d.doc_category IN ('vor','vor_statement'))
-      OR (NOT EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=other.s3_document_id)
-        AND EXISTS(SELECT 1 FROM public.s3_documents d WHERE d.id=ANY(other.prior_document_ids)
-          AND d.owner_type='tender' AND d.owner_id=hint.tender_id AND d.version_group_id=hint.version_group_id
-          AND d.doc_category IN ('vor','vor_statement'))))) THEN
-    RAISE EXCEPTION 'У линии файла уже есть другой список расценки' USING ERRCODE='23514';
   END IF;
   RETURN NEW;
 END
@@ -281,6 +445,59 @@ $$;
 DROP TRIGGER IF EXISTS estimat_supply_source_mapping_guard ON public.tender_supply_sources;
 CREATE TRIGGER estimat_supply_source_mapping_guard BEFORE INSERT OR UPDATE ON public.tender_supply_sources
 FOR EACH ROW EXECUTE FUNCTION osp_private.estimat_supply_source_mapping_guard();
+
+-- Тот же invoker RPC 20261022: прежние проверки, RLS и перенос
+-- ссылок/цен/истории. Только exact H → закреплённое имя W для
+-- доказанной линии; прямой UPDATE имени не подменяет перенос.
+CREATE OR REPLACE FUNCTION public.supply_estimate_rename(p_tender uuid, p_from text, p_to text) RETURNS jsonb
+  LANGUAGE plpgsql
+  SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_rates integer;
+  v_sources integer;
+  v_links integer;
+  v_rename_context text;
+BEGIN
+  IF NOT public.supply_can_edit() THEN
+    RAISE EXCEPTION 'Нет права менять расценки снабжения' USING ERRCODE = '42501';
+  END IF;
+  IF coalesce(btrim(p_to), '') = '' OR p_from IS NULL THEN
+    RAISE EXCEPTION 'Не задано имя ВОР' USING ERRCODE = '22023';
+  END IF;
+  IF p_from = p_to THEN
+    RETURN jsonb_build_object('rates', 0, 'sources', 0, 'links', 0);
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.tender_vor_supply_rates a
+             JOIN public.tender_vor_supply_rates b
+               ON b.tender_id = a.tender_id AND b.estimate_name = p_to AND b.material_key = a.material_key
+             WHERE a.tender_id = p_tender AND a.estimate_name = p_from) THEN
+    RAISE EXCEPTION 'В ВОР «%» уже есть цены на те же материалы — перенести автоматически нельзя', p_to
+      USING ERRCODE = '23505', HINT = 'supply_rename_overlap';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.tender_supply_links a
+             JOIN public.tender_supply_links b
+               ON b.tender_id = a.tender_id AND b.estimate_name = p_to AND b.material_key = a.material_key
+             WHERE a.tender_id = p_tender AND a.estimate_name = p_from) THEN
+    RAISE EXCEPTION 'В ВОР «%» уже есть ссылки на документы тех же материалов — перенести автоматически нельзя', p_to
+      USING ERRCODE = '23505', HINT = 'supply_rename_overlap';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.tender_supply_sources WHERE tender_id = p_tender AND estimate_name = p_to)
+     AND EXISTS (SELECT 1 FROM public.tender_supply_sources WHERE tender_id = p_tender AND estimate_name = p_from) THEN
+    RAISE EXCEPTION 'У ВОР «%» уже есть свой список позиций', p_to USING ERRCODE = '23505', HINT = 'supply_rename_overlap';
+  END IF;
+  UPDATE public.tender_vor_supply_rates SET estimate_name = p_to WHERE tender_id = p_tender AND estimate_name = p_from;
+  GET DIAGNOSTICS v_rates = ROW_COUNT;
+  v_rename_context:=current_setting('osp.estimat_supply_rename',true);
+  PERFORM set_config('osp.estimat_supply_rename',jsonb_build_array(p_tender,p_from,p_to,auth.uid())::text,true);
+  UPDATE public.tender_supply_sources SET estimate_name = p_to WHERE tender_id = p_tender AND estimate_name = p_from;
+  GET DIAGNOSTICS v_sources = ROW_COUNT;
+  PERFORM set_config('osp.estimat_supply_rename',coalesce(v_rename_context,''),true);
+  UPDATE public.tender_supply_links SET estimate_name = p_to WHERE tender_id = p_tender AND estimate_name = p_from;
+  GET DIAGNOSTICS v_links = ROW_COUNT;
+  RETURN jsonb_build_object('rates', v_rates, 'sources', v_sources, 'links', v_links);
+END
+$$;
 
 -- Сохраняем прежнюю защиту основания КП; новая группа требует фактического текущего события.
 CREATE OR REPLACE FUNCTION osp_private.estimat_kp_basis_guard() RETURNS trigger

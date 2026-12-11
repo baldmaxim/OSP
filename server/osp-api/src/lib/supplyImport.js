@@ -119,8 +119,8 @@ select json_build_object(
   'id', t.id,
   'locked', public.supply_rates_locked(t.id),
   'files', (select coalesce(json_agg(json_build_object('id', d.id, 'file_name', d.file_name, 's3_key', d.s3_key, 'created_at', d.created_at,
-                'version_group_id', to_jsonb(d)->'version_group_id'${mapped ? ", 'estimate_name_hint', (select m.estimate_name from osp_private.estimat_supply_file_mapping m where m.document_id=d.id and m.tender_id=t.id)" : ""})), '[]'::json)
-            from public.s3_documents d
+                'version_group_id', to_jsonb(d)->'version_group_id'${mapped ? ", 'estimate_name_hint', m.estimate_name, 'bound_source_id_hint', m.bound_source_id, 'binding_conflict', m.binding_conflict" : ""})), '[]'::json)
+            from public.s3_documents d${mapped ? " left join osp_private.estimat_supply_file_mapping m on m.document_id=d.id and m.tender_id=t.id" : ""}
             where d.owner_type = 'tender' and d.owner_id = t.id and d.doc_category = any($1::text[])),
   'sources', (select coalesce(json_agg(json_build_object('id', s.id, 'estimate_name', s.estimate_name, 'source', s.source,
                 's3_document_id', s.s3_document_id, 'file_name', s.file_name, 'source_version', s.source_version,
@@ -146,7 +146,7 @@ const WATCHED_TABLES = ['tenders', 's3_documents', 'tender_supply_sources', 'ten
 const ACTIVITY_SQL = `
 select coalesce(string_agg(relid::text || ':' || n_tup_ins || ':' || n_tup_upd || ':' || n_tup_del, ',' order by relid), '') as signature
 from pg_catalog.pg_stat_user_tables where (schemaname = 'public' and relname = any($1::text[]))
-  or (schemaname = 'osp_private' and relname = 'tender_vor_slots')`
+  or (schemaname = 'osp_private' and relname in ('tender_vor_slots','estimat_supply_doc_lineage','estimat_supply_source_lineage'))`
 
 const ITEMS_SQL = `
 select coalesce(json_agg(json_build_object('estimate_name', i.estimate_name, 'code', i.code, 'cost_name', i.cost_name, 'unit', i.unit,
@@ -159,7 +159,7 @@ const SOURCE_COLUMNS = `id, estimate_name, source, s3_document_id, file_name, so
   to_jsonb(s)->'prior_document_ids' as prior_document_ids, ${VOLUME_GAPS} as volume_gaps`
 
 // Подпись файлов и вкладки — признак «с прошлого прохода ничего не менялось».
-const filesSignature = (files) => files.map(f => fileVersion(f) + (f.estimate_name_hint ? ':mapped:' + JSON.stringify(f.estimate_name_hint) : '')).sort().join(',')
+const filesSignature = (files) => files.map(f => fileVersion(f) + (f.estimate_name_hint ? ':mapped:' + JSON.stringify([f.estimate_name_hint,f.bound_source_id_hint??null,!!f.binding_conflict]) : '')).sort().join(',')
 const tabSignature = (sigs) => sigs.map((s) => `${s.name}=${estimateVersion(s)}`).join('|')
 
 export function createSupplyImport({ db, s3, bucket, log = console, parse = parseInChild, options = {} }) {

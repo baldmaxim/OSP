@@ -115,7 +115,7 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     })
     f.release=r;return r
   }
-  async function newLink({legacy=false,empty=false,name='ВОР Э8',object=O.a,project=P.a,dataPatch={},existingTender=null}={}) {
+  async function newLink({legacy=false,empty=false,name='ВОР Э8',object=O.a,project=P.a,dataPatch={},existingTender=null,beforeSlot=null}={}) {
     const tender=existingTender??id(++serial),slot=id(++serial),link=id(++serial),source=id(++serial),start=id(++serial)
     const data={...structuredClone(dto),vorId:source,projectId:project,vorNo:1,contentToken:TOKEN('a'),priceToken:TOKEN('b'),
       name:'Синтетическая ВОР',rows:empty?[]:structuredClone(dto.rows),removed:[],...dataPatch}
@@ -124,8 +124,9 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
         await tx.query("insert into public.tenders(id,object_id,work_description,status) values($1,$2,'Синтетический тендер','Идет тендерная процедура')",[tender,object])
         await tx.query("insert into public.tender_counterparties(tender_id,counterparty_id,status) values($1,$2,'request_sent')",[tender,CP])
       }
+      if(beforeSlot)await beforeSlot(tx,{tender,slot})
       await tx.query("insert into osp_private.tender_vor_slots(id,tender_id,name,version_group_id,created_via,created_by) values($1,$2,$3,$4,'tender',$5)",[slot,tender,name,legacy?slot:null,U.edit])
-      if(legacy)await tx.query("insert into public.s3_documents(id,owner_type,owner_id,s3_key,file_name,doc_category,version_group_id) values($1,'tender',$2,'old/legacy.xlsx','Старая.xlsx','vor',$1)",[slot,tender])
+      if(legacy&&!beforeSlot)await tx.query("insert into public.s3_documents(id,owner_type,owner_id,s3_key,file_name,doc_category,version_group_id) values($1,'tender',$2,'old/legacy.xlsx','Старая.xlsx','vor',$1)",[slot,tender])
       assert.equal(await liveStore.writeContent(tx,data,{etag:ETAG,checkedAt:tick(),intervalSec:60}),true)
       await tx.query(`insert into osp_private.estimat_vor_links(id,slot_id,tender_id,object_id,project_id,estimate_id,source_vor_id,
         source_vor_no,source_name,linked_by,linked_via) values($1,$2,$3,$4,$5,$6,$7,1,'История',$8,'tender')`,
@@ -152,7 +153,7 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     await sql("insert into public.s3_documents(id,owner_type,owner_id,s3_key,file_name,doc_category,version_group_id,created_at) values($1,'tender',$2,$3,'Ручная новая.xlsx',$4,$5,clock_timestamp())",[d,owner,'manual/'+d+'.xlsx',category,group])
     return d
   }
-  let backfill,backfillDoc,contractorFixture,contractorManual,retainedMapping
+  let backfill,backfillDoc,contractorFixture,contractorManual,retainedMapping,oldSupply,oldSupplySource
   before(async()=>{
     fixture=await startSignalDb({migrate:false})
     fixture.sql(`create schema if not exists osp_meta;
@@ -193,6 +194,24 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
       end loop; end $$;`)
     fixture.sql(fnText(path.join(ROOT,'supabase','migrations','20261010_r2ab_employee_only.sql'),'public.osp_is_employee'))
     fixture.sql(fnText(ya('20261020_supply_pricing'),'public.supply_norm_name'))
+    // Как load-single-owner.sql помечает служебные функции в Яндексе.
+    fixture.sql("alter function public.osp_can(text,text) set application_name='osp:internal'; alter function public.is_admin() set application_name='osp:internal';")
+    fixture.sql(fnText(ya('20261020_supply_pricing'),'public.supply_can_edit'))
+    // Настоящий RPC переноса, реальные ключи overlap и ветка триггера
+    // истории при смене имени. Прочий расчёт ставок здесь не нужен.
+    fixture.sql(`alter table public.tender_vor_supply_rates add column material_key text generated always as (public.supply_norm_name(material_name)) stored;
+      create table public.tender_supply_links(id uuid primary key default gen_random_uuid(),tender_id uuid not null,
+        estimate_name text not null,material_name text not null,material_key text generated always as(public.supply_norm_name(material_name)) stored,url text not null,
+        unique(tender_id,estimate_name,material_key));
+      create table public.tender_supply_revisions(id bigint generated always as identity primary key,tender_id uuid not null,estimate_name text not null);
+      alter table public.tender_supply_links enable row level security;
+      alter table public.tender_supply_links force row level security;
+      create policy osp_internal on public.tender_supply_links for all using((select osp_private.bypass())) with check((select osp_private.bypass()));
+      do $$ declare n text; begin foreach n in array array['tender_supply_sources','tender_vor_supply_rates','tender_supply_links'] loop
+        execute format('create policy supply_staff on public.%I for all using (public.supply_can_edit()) with check(public.supply_can_edit())',n);
+      end loop; end $$;`)
+    fixture.sql(fnText(ya('20261029_supply_vor_versions'),'public.tender_supply_revision_write')+
+      '\ncreate trigger tender_supply_sources_revision after update of estimate_name on public.tender_supply_sources for each row execute function public.tender_supply_revision_write();')
     fixture.sql(fnText(ya('20261029_supply_vor_versions'),'public.tender_supply_sources_compute')+
       '\ncreate trigger tender_supply_sources_compute before insert or update on public.tender_supply_sources for each row execute function public.tender_supply_sources_compute();')
     // Реальные политики SQL18/20261201/20270301 над синтетическим
@@ -245,7 +264,12 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     backfillDoc=await ordinary(backfill)
     await sql('update osp_private.estimat_vor_releases set published_at=clock_timestamp(),published_by=$2,s3_document_id=$3 where id=$1',[backfill.release,U.edit,backfillDoc])
     await sql('delete from public.s3_documents where id=$1',[backfillDoc])
+    oldSupply=await newLink({legacy:true})
+    oldSupplySource=(await sql("insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id) values($1,'До SQL25','vor_file',$2) returning id",[oldSupply.tender,oldSupply.slot]))[0].id
     fixture.applyFile(ya(MIG));fixture.applyFile(ya(MIG))
+    assert.deepEqual(await sql('select source_id,document_id from osp_private.estimat_supply_source_lineage where tender_id=$1',[oldSupply.tender]),[{source_id:oldSupplySource,document_id:oldSupply.slot}])
+    assert.deepEqual(await as(U.edit,'select * from osp_private.estimat_supply_source_lineage'),[])
+    assert.deepEqual(await as(U.contractor,'select * from osp_private.estimat_supply_doc_lineage'),[])
     assert.doesNotMatch(fixture.sql(read(check)),/FAIL/)
   })
   after(async()=>{await db?.close();await fixture?.stop()})
@@ -285,7 +309,7 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     const empty=await as(U.materials,'select osp_private.estimat_supply_mapping($1) as r',[x.tender])
     assert.deepEqual(empty[0].r,{mappings:[]})
     await load(x)
-    const expected={mappings:[{documentId:pub.s3DocumentId,estimateName:x.name}]}
+    const expected={mappings:[{documentId:pub.s3DocumentId,estimateName:x.name,boundSourceId:null}]}
     retainedMapping={x,expected}
     for(const user of [U.edit,U.view,U.materials])assert.deepEqual((await as(user,'select osp_private.estimat_supply_mapping($1) as r',[x.tender]))[0].r,expected)
     await assert.rejects(as(U.foreign,'select osp_private.estimat_supply_mapping($1)',[x.tender]),{code:'EM404'})
@@ -574,6 +598,8 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     files.set(ledger.s3_key,delayed);tick(DAY+1000);await store.cleanupPublicationObjects()
     assert.equal(files.has(ledger.s3_key),false);assert.ok(files.has(doc.s3_key))
   })
+  const supplyMapping=async x=>(await as(U.materials,'select osp_private.estimat_supply_mapping($1) as r',[x.tender]))[0].r.mappings
+  const proofFor=x=>sql('select l.source_id,l.document_id,d.group_id from osp_private.estimat_supply_source_lineage l join osp_private.estimat_supply_doc_lineage d using(tender_id,document_id) where l.tender_id=$1 order by l.source_id',[x.tender])
   const supplySources=x=>sql('select * from public.tender_supply_sources where tender_id=$1 order by estimate_name',[x.tender])
   const supplyRates=x=>sql('select * from public.tender_vor_supply_rates where tender_id=$1 order by estimate_name',[x.tender])
   const materialsChild=x=>sql("insert into public.tenders(id,object_id,work_description,status,tender_type,parent_tender_id) values($1,$2,'Материалы','В работе','materials',$3)",[id(++serial),O.a,x.tender])
@@ -600,6 +626,17 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     assert.equal(next.id,a.id);assert.equal(next.s3_document_id,p2.s3DocumentId);assert.equal((await supplySources(x)).length,1)
     assert.deepEqual(await supplyRates(x),prices)
     await assert.rejects(sql("insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id) values($1,'Неверное имя','vor_file',$2)",[x.tender,p2.s3DocumentId]),{code:'23514'})
+    assert.ok((await supplyMapping(x)).every(m=>m.boundSourceId===a.id))
+    await sql('delete from public.s3_documents where id in ($1,$2)',[p1.s3DocumentId,p2.s3DocumentId])
+    const [orphan]=await supplySources(x);assert.equal(orphan.id,a.id);assert.equal(orphan.s3_document_id,null)
+    assert.deepEqual(await proofFor(x),[{source_id:a.id,document_id:p2.s3DocumentId,group_id:x.slot}])
+    await job.runOnce()
+    const p3=await publish(x);assert.deepEqual(await supplyMapping(x),[{documentId:p3.s3DocumentId,estimateName:x.name,boundSourceId:a.id}])
+    await job.runOnce()
+    const [again]=await supplySources(x)
+    assert.equal(again.id,a.id);assert.equal(again.s3_document_id,p3.s3DocumentId)
+    assert.equal((await supplySources(x)).length,1);assert.deepEqual(await supplyRates(x),prices)
+
   })
   it('обратная линия H с ценой сохраняется, W A гасится по доказательству; удалён файл — H без объёмов, A восстановлена',async()=>{
     const x=await newLink({name:'Смета обратная'});await materialsChild(x)
@@ -636,13 +673,135 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     assert.ok(sources.find(s=>s.id===a.id).positions_count>0)
     assert.match(sources.find(s=>s.id===a.id).source_version,/^vor2:/)
     assert.deepEqual(await supplyRates(x),prices)
+    const p3=await publish(x)
+    assert.deepEqual(await supplyMapping(x),[{documentId:p3.s3DocumentId,estimateName:x.name,boundSourceId:h.id}])
+    // Ошибка при очистке A откатывает и запись H (не две независимые
+    // записи). Ловим реальный триггер и проверяем промежуточное состояние.
+    const oldRows=await supplySources(x)
+    fixture.sql(`create function public.test_fail_shadow() returns trigger language plpgsql as $$
+      begin if new.id=${q(a.id)}::uuid and new.source_version like 'vor2-shadow:%' then
+        raise exception 'синтетический конфликт A' using errcode='23514'; end if; return new; end $$;
+      create trigger test_fail_shadow before update on public.tender_supply_sources for each row execute function public.test_fail_shadow();`)
+    const restoreH=()=>sql(`update public.tender_supply_sources set s3_document_id=$2,source_version=$3,
+      positions='[{"name":"Материал","unit":"м","volume":2}]'::jsonb where id=$1`,[h.id,p3.s3DocumentId,'file:'+p3.s3DocumentId+':fixture'])
+    try {
+      await assert.rejects(restoreH(),{code:'23514'})
+      assert.deepEqual(await supplySources(x),oldRows)
+    }finally{fixture.sql('drop trigger test_fail_shadow on public.tender_supply_sources; drop function public.test_fail_shadow();')}
+    const aLocked=deferred(),aResume=deferred()
+    const blocker=db.write(null,async tx=>{
+      await tx.query('select id from public.tender_supply_sources where id=$1 for update',[a.id])
+      aLocked.resolve();await aResume.promise
+    })
+    await aLocked.promise
+    try{await assert.rejects(restoreH(),{code:'40001'});assert.deepEqual(await supplySources(x),oldRows)}
+    finally{aResume.resolve();await blocker}
+    await restoreH()
+    const atomic=await supplySources(x)
+    assert.ok(atomic.find(s=>s.id===h.id).positions_count>0)
+    assert.equal(atomic.find(s=>s.id===a.id).positions_count,0)
+    assert.equal(atomic.find(s=>s.id===a.id).source_version,'vor2-shadow:'+h.id+':'+p3.s3DocumentId)
+    await assert.rejects(sql(`update public.tender_supply_sources set positions='[{"name":"Материал","unit":"м","volume":6}]' where id=$1`,[a.id]),{code:'40001'})
+    await job.runOnce()
+    sources=await supplySources(x)
+    assert.equal(sources.find(s=>s.id===h.id).s3_document_id,p3.s3DocumentId)
+    assert.ok(sources.find(s=>s.id===h.id).positions_count>0)
+    assert.equal(sources.find(s=>s.id===a.id).positions_count,0)
+    assert.equal(sources.length,2);assert.deepEqual(await supplyRates(x),prices)
+
+  })
+  it('ручной список до materialization и первой публикации, удалённый singleton: доказательство переживает, rename переносит ставки, ссылки и историю',async()=>{
+    const hName='Прежняя ручная линия',hId=id(++serial)
+    const x=await newLink({name:'Закреплённая вручную',legacy:true,beforeSlot:async(tx,{tender,slot})=>{
+      await tx.query(`insert into public.s3_documents(id,owner_type,owner_id,s3_key,file_name,doc_category)
+        values($1,'tender',$2,'manual/initial.xlsx','Прежняя.xlsx','vor')`,[slot,tender])
+      await tx.query(`insert into public.tender_supply_sources(id,tender_id,estimate_name,source,s3_document_id,source_version,positions)
+        values($1,$2,$3,'vor_file',$4,$5,'[{"name":"Материал","unit":"м","volume":2}]')`,[hId,tender,hName,slot,'file:'+slot+':old'])
+      await tx.query('update public.s3_documents set version_group_id=id where id=$1',[slot])
+    }})
+    await supplyPrice(x,hName)
+    const links=await sql("insert into public.tender_supply_links(tender_id,estimate_name,material_name,url) values($1,$2,'Материал','https://example.invalid/fake') returning id",[x.tender,hName])
+    const history=await sql("insert into public.tender_supply_revisions(tender_id,estimate_name) values($1,$2) returning id",[x.tender,hName])
+    const oldRate=(await supplyRates(x))[0]
+    await sql('delete from public.s3_documents where id=$1',[x.slot])
+    assert.deepEqual(await proofFor(x),[{source_id:hId,document_id:x.slot,group_id:x.slot}])
+    await load(x);const p=await publish(x)
+    assert.deepEqual(await supplyMapping(x),[{documentId:p.s3DocumentId,estimateName:x.name,boundSourceId:hId}])
+    await materialsChild(x);await supplyJob().runOnce()
+    assert.equal((await supplySources(x))[0].id,hId);assert.equal((await supplySources(x))[0].s3_document_id,p.s3DocumentId)
+    // Прямое переименование обошло бы перенос цены/ссылки. RPC не
+    // должен быть заменён таким UPDATE.
+    await assert.rejects(as(U.edit,'update public.tender_supply_sources set estimate_name=$2 where id=$1',[hId,x.name]),{code:'23514'})
+    await supplyPrice(x,x.name)
+    await assert.rejects(as(U.edit,'select public.supply_estimate_rename($1,$2,$3)',[x.tender,hName,x.name]),{code:'23505'})
+    assert.equal((await supplySources(x))[0].estimate_name,hName)
+    await sql('delete from public.tender_vor_supply_rates where tender_id=$1 and estimate_name=$2',[x.tender,x.name])
+    await assert.rejects(as(U.edit,'select public.supply_estimate_rename($1,$2,$3)',[x.tender,hName,'Посторонняя']),{code:'23514'})
+    assert.deepEqual((await as(U.edit,'select public.supply_estimate_rename($1,$2,$3) as r',[x.tender,hName,x.name]))[0].r,{rates:1,sources:1,links:1})
+    assert.equal((await supplySources(x))[0].id,hId);assert.equal((await supplySources(x))[0].estimate_name,x.name)
+    assert.deepEqual((await supplyRates(x))[0],{...oldRate,estimate_name:x.name})
+    assert.deepEqual(await sql('select id,estimate_name from public.tender_supply_links where tender_id=$1',[x.tender]),[{id:links[0].id,estimate_name:x.name}])
+    assert.deepEqual(await sql('select id,estimate_name from public.tender_supply_revisions where tender_id=$1',[x.tender]),[{id:history[0].id,estimate_name:x.name}])
+  })
+  it('явное отделение/смена группы и отвязка не воскрешают прежний source id; каскад удаляет доказательство',async()=>{
+    const x=await newLink({name:'Точная линия'});await load(x);const p=await publish(x)
+    const [h]=await sql("insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id) values($1,$2,'vor_file',$3) returning id",[x.tender,x.name,p.s3DocumentId])
+    assert.equal((await supplyMapping(x))[0].boundSourceId,h.id)
+    const other=await ordinary(x,'vor_statement',id(++serial))
+    await sql('update public.tender_supply_sources set s3_document_id=$2 where id=$1',[h.id,other])
+    assert.equal((await supplyMapping(x))[0].boundSourceId,null)
+    await sql('delete from public.s3_documents where id=$1',[other])
+    assert.notEqual((await proofFor(x))[0].group_id,x.slot)
+    await assert.rejects(sql('update public.tender_supply_sources set s3_document_id=$2 where id=$1',[h.id,p.s3DocumentId]),{code:'23514'})
+    const h2=await sql("insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id) values($1,'Независимая','vor_file',null) returning id",[x.tender])
+    // Явная отвязка существующего unrelated документа — не FK SET NULL.
+    const d=await ordinary(x,'vor_statement',id(++serial))
+    await sql('update public.tender_supply_sources set s3_document_id=$2 where id=$1',[h2[0].id,d])
+    await sql('update public.tender_supply_sources set s3_document_id=null where id=$1',[h2[0].id])
+    assert.ok(!(await proofFor(x)).some(r=>r.source_id===h2[0].id))
+    // Перемещение самого документа обновляет фактическую группу.
+    const x2=await newLink({name:'Отдельный legacy',legacy:true})
+    const [old]=await sql("insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id) values($1,'Старый','vor_file',$2) returning id",[x2.tender,x2.slot])
+    const group=id(++serial)
+    await sql('update public.s3_documents set version_group_id=$2 where id=$1',[x2.slot,group])
+    assert.deepEqual(await proofFor(x2),[{source_id:old.id,document_id:x2.slot,group_id:group}])
+    await sql('delete from public.s3_documents where id=$1',[x2.slot])
+    await load(x2);const fresh=await publish(x2)
+    assert.deepEqual(await supplyMapping(x2),[{documentId:fresh.s3DocumentId,estimateName:x2.name,boundSourceId:null}])
+    await sql('delete from public.tenders where id=$1',[x2.tender])
+    assert.deepEqual(await proofFor(x2),[])
+    assert.deepEqual(await sql('select * from osp_private.estimat_supply_doc_lineage where tender_id=$1',[x2.tender]),[])
+  })
+  it('две первые записи одной линии при появлении mapping: короткий конфликт и повтор не создают второй список',async()=>{
+    const x=await newLink({legacy:true,name:'W новая'})
+    const locked=deferred(),resume=deferred()
+    const first=db.write(null,async tx=>{
+      await tx.query("insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id) values($1,'H первая','vor_file',$2)",[x.tender,x.slot])
+      locked.resolve();await resume.promise
+    })
+    await locked.promise
+    try {
+      await load(x)
+      await assert.rejects(sql("insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id) values($1,$2,'vor_file',$3)",[x.tender,x.name,x.slot]),{code:'40001'})
+    }finally{resume.resolve();await first}
+    const [h]=await supplySources(x)
+    assert.deepEqual(await supplyMapping(x),[{documentId:x.slot,estimateName:x.name,boundSourceId:h.id}])
+    await assert.rejects(sql("insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id) values($1,$2,'vor_file',$3)",[x.tender,x.name,x.slot]),{code:'23514'})
+    assert.equal((await supplySources(x)).length,1)
+    const y=await newLink({legacy:true,name:'Неоднозначная'})
+    await sql("insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id) values($1,'H1','vor_file',$2),($1,'H2','vor_file',$2)",[y.tender,y.slot])
+    await load(y)
+    await assert.rejects(supplyMapping(y),{code:'EM409'})
+    assert.equal((await sql('select binding_conflict from osp_private.estimat_supply_file_mapping where tender_id=$1',[y.tender]))[0].binding_conflict,true)
   })
   it('откат оставляет историю, обычные документы, W/КП и guard; повтор восстанавливает метаданные',async()=>{
     const oldEvents=await events(f),oldDocs=await docs(f),oldKp=await sql('select * from osp_private.estimat_kp_basis where tender_id=$1',[f.tender])
+    const oldProof=await sql('select * from osp_private.estimat_supply_source_lineage order by source_id')
     fixture.sql(read(rollback));assert.match(fixture.sql(read(check)),/FAIL/)
     // Полезные охранные правила/сопоставление нужны и после отката UI.
     assert.deepEqual((await as(U.contractor,'select id from public.tender_estimate_items where tender_id=$1',[contractorFixture.tender])).map(r=>r.id),[contractorManual])
     assert.deepEqual((await as(U.materials,'select osp_private.estimat_supply_mapping($1) as r',[retainedMapping.x.tender]))[0].r,retainedMapping.expected)
+    assert.deepEqual(await sql('select * from osp_private.estimat_supply_source_lineage order by source_id'),oldProof)
     assert.deepEqual(await events(f),oldEvents);assert.deepEqual(await docs(f),oldDocs)
     assert.deepEqual(await sql('select * from osp_private.estimat_kp_basis where tender_id=$1',[f.tender]),oldKp)
     await assert.rejects(manual(f,'Чужая',null,U.foreign),{code:'42501'})

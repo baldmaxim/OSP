@@ -411,6 +411,35 @@ describe('Э2: сравнение и загрузка КП по версиям',
     }
   })
 
+  it('снабжение readonly: конфликт восстановления без файла и ожидающий файл видны одновременно', async () => {
+    const { page, errors, close } = await open({ readOnly: true })
+    try {
+      await page.evaluate(async () => {
+        const db = window.__fakeDb
+        const h = '00000000-0000-4000-8000-000000000101'
+        const proof = '00000000-0000-4000-8000-000000000102'
+        db.tender_supply_sources.push({
+          id: 'e8-conflict-a', tender_id: 'tender-1', estimate_name: 'ОВ', source: 'vor_tab',
+          source_version: 'vor2-shadow:'+h+':'+proof, row_version: 1, positions_count: 0, positions: [],
+        }, {
+          id: h, tender_id: 'tender-1', estimate_name: 'Ранее разобранный файл', source: 'vor_file',
+          s3_document_id: null, source_version: 'file:иной-файл:old', row_version: 1, positions_count: 1,
+          positions: [{ name: 'Кран', k: 'кран', volume: 5, unit: 'шт' }],
+        })
+        db.s3_documents.push({ id: 'e8-waiting-file', owner_type: 'tender', owner_id: 'tender-1',
+          doc_category: 'vor_statement', file_name: 'Ожидающий.xlsx', s3_key: 'test/waiting.xlsx', created_at: '2026-12-01T00:00:00Z' })
+        window.__navigate('/tenders/tender-2')
+        await new Promise(r => setTimeout(r, 120))
+        window.__navigate('/tenders/tender-1?tab=anl&sub=mats')
+      })
+      await page.locator('.sp-panel').waitFor()
+      await settle(page)
+      assert.match(await page.locator('.sp-problem').first().innerText(), /Не удалось подтвердить прежнюю линию файла/)
+      assert.match(await page.locator('.sp-banner[role=status]').filter({hasText:'Ожидающий.xlsx'}).innerText(), /Файлы ВОР ещё не загружены/)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('телефон и право только просмотра: история доступна, правки недоступны, переключатель не расширяет экран', async () => {
     const { page, errors, close } = await open({ width: 390, readOnly: true })
     try {

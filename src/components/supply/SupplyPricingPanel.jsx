@@ -38,7 +38,7 @@ import { baseTotalFromFull, composePrice, rateBasePrice, rateDelivery, ratePrice
 import { positionsFromEstimate } from '../../utils/vorMaterials'
 import { VOR_PARSER_VERSION } from '../../utils/vorFiles'
 import {
-  estimateVersion, fileVersion, planCleanup, planFileImports, planTabImports, currentSourceViews, shadowedTabNames, planShadowRecovery,
+  estimateVersion, fileVersion, planCleanup, planFileImports, pendingViewerFileJobs, planTabImports, currentSourceViews, shadowedTabNames, planShadowRecovery,
 } from '../../utils/supplyAutoImport'
 import { mergeSamePositions, offerMatches, offerPrice, positionGroups, primeOfferLine, sharedMatchIndex } from '../../utils/supplyDocMatch'
 import {
@@ -881,7 +881,7 @@ export default function SupplyPricingPanel({
   // Запуск — когда изменились файлы, списки позиций или ВОР карточки; без права правки — не пишем.
   useEffect(() => {
     if (loading || missing || mappingPending || mappingError || !editable || !estimate) return
-    const key = JSON.stringify([files.map((f) => [f.id,f.estimate_name_hint ?? null]), sources.map((s) => `${s.id}:${s.row_version}`), [...estimate.signatures.entries()]])
+    const key = JSON.stringify([files.map((f) => [f.id,f.estimate_name_hint ?? null,f.bound_source_id_hint ?? null]), sources.map((s) => `${s.id}:${s.row_version}`), [...estimate.signatures.entries()]])
     if (autoKey.current === key) return
     if (autoBusy.current) { autoRerun.current = true; return }
     autoKey.current = key
@@ -1365,7 +1365,7 @@ export default function SupplyPricingPanel({
     ...(!editable?planShadowRecovery(sources,estimate?.signatures,shadowNames).conflicts.map(c=>({...c,kind:'mapping_conflict'})):[]),
     ...viewerJobs.map((j) => serverFailure(importState, j.doc)).filter(Boolean),
   ], [viewerPlan, viewerJobs, importState, editable, sources, estimate, shadowNames])
-  const pendingForViewer = useMemo(() => viewerJobs.filter((j) => !viewerProblems.some((p) => p.doc.id === j.doc.id)), [viewerJobs, viewerProblems])
+  const pendingForViewer = useMemo(() => pendingViewerFileJobs(viewerJobs, viewerProblems), [viewerJobs, viewerProblems])
 
   // Строки таблицы. «Собранные» (по умолчанию) — одна на позицию (tenderGroups): цена пишется всем ВОР строки. «По ВОРам» — позиции
   // каждого ВОР своими строками, по порядку ВОР и позиций в нём: цена строки пишется только в её ВОР (решение пользователя 10.11.2026).

@@ -89,7 +89,7 @@ export function classifyError(err) {
   if (code === '42501' || /row-level security|permission denied/i.test(msg)) {
     return { kind: 'forbidden', message: 'Нет права менять расценки снабжения (нужно «Тендеры на материалы» или «Тендеры» с правкой).' }
   }
-  if (code === '23505') return { kind: 'conflict', message: 'Эту позицию уже расценили — обновите значение.' }
+  if (code === '23505' || code === '40001') return { kind: 'conflict', message: 'Эту позицию уже расценили — обновите значение.' }
   if (code === '23514' || code === '22023') return { kind: 'invalid', message: msg || 'Значение не принято' }
   if (isAuthError(err)) return { kind: 'auth', message: SESSION_EXPIRED_MESSAGE }
   if (code === 'OSP_READONLY') return { kind: 'retry', message: 'Идёт перенос данных — сохраним, как только запись снова будет доступна.' }

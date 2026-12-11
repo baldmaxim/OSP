@@ -65,16 +65,33 @@ function boundSourcesForFile(doc, sources, groupOf) {
 
 function targetForFile(doc, sources, cardDocNames, groupOf) {
   const hint = fileEstimateHint(doc)
-  const bound = boundSourcesForFile(doc, sources, groupOf)
-  if (hint && bound.length > 1) return { name: null, conflict: 'У линии файла несколько списков расценки' }
-  if (bound.length) return { name: bound[0].estimate_name, authoritative: !!hint, bound: true }
+  // Для mapped линии prior ids — не доказательство: после явной
+  // отвязки/переноса они могут остаться. Сохранённый сервером id
+  // переживает даже удаление всех обычных файлов. Свежее фактическое
+  // соответствие тоже допустимо (первый import после чтения mapping).
   if (hint) {
+    if(doc.binding_conflict)return {name:null,conflict:'У линии файла несколько списков расценки'}
+    const ids=fileIds(doc)
+    const current=sources.filter(s=>s.source==='vor_file'&&s.s3_document_id&&ids.includes(s.s3_document_id))
+    const proof=doc.bound_source_id_hint
+    if(proof) {
+      const bound=sources.find(s=>s.id===proof)
+      if(!bound||bound.source!=='vor_file'||(bound.s3_document_id&&!ids.includes(bound.s3_document_id))
+        ||current.some(s=>s.id!==proof)) {
+        return {name:null,conflict:'Привязка списка ВОР изменилась — перечитайте данные'}
+      }
+      return {name:bound.estimate_name,authoritative:true,bound:true}
+    }
+    if(current.length>1)return {name:null,conflict:'У линии файла несколько списков расценки'}
+    if(current.length===1)return {name:current[0].estimate_name,authoritative:true,bound:true}
     const existing = sources.find(s => s.estimate_name === hint)
     if (existing && existing.source !== 'vor_tab') {
       return { name: null, conflict: 'Имя сметы занято другой линией файла ВОР' }
     }
     return { name: hint, authoritative: true }
   }
+  const bound = boundSourcesForFile(doc, sources, groupOf)
+  if (bound.length) return { name: bound[0].estimate_name, bound: true }
   const base = baseName(doc.file_name) || 'ВОР'
   const key = normName(base)
   const card = cardDocNames.find((n) => normName(n) === key)
@@ -106,10 +123,11 @@ export function shadowedTabNames(files, sources) {
   const names = new Map()
   for (const doc of files || []) {
     const hint = fileEstimateHint(doc)
-    if (!hint) continue
+    if (!hint || doc.binding_conflict) continue
     const ids = fileIds(doc)
     const confirmed = sources.filter(s => s.source === 'vor_file' && s.s3_document_id
       && ids.includes(s.s3_document_id) && UUID.test(s.id||'') && UUID.test(s.s3_document_id)
+      && (!doc.bound_source_id_hint||doc.bound_source_id_hint===s.id)
       && sourceHasFileProof(s,s.s3_document_id))
     if (confirmed.length === 1) {
       const proof={sourceId:confirmed[0].id,documentId:confirmed[0].s3_document_id}
@@ -181,6 +199,9 @@ export function planFileImports(files, sources, cardDocNames = []) {
   }
   return { jobs, skipped, recalc, conflicts }
 }
+
+// Конфликт восстановления W может не относиться к конкретному файлу.
+export const pendingViewerFileJobs = (jobs, problems) => jobs.filter(j => !problems.some(p => p.doc?.id === j.doc.id))
 
 // Только подтверждённый снимок вкладки (docs/signatures = null при неудавшемся чтении).
 // Файлам сохраняем прежний приоритет, но исчезнувший ВОР карточки не даёт объёмов

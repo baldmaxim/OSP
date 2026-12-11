@@ -15,19 +15,19 @@ const tab=(over={})=>({id:id(100),estimate_name:'A',source:'vor_tab',source_vers
   s3_document_id:null,row_version:1,positions:pos,positions_count:1,...over})
 const fileSource=(d,over={})=>({id:id(101),estimate_name:'H',source:'vor_file',s3_document_id:d.id,
   source_version:browser.fileVersion(d),positions:pos,positions_count:1,row_version:1,...over})
-const mapDoc=d=>applyEstimatSupplyMapping([d],[{documentId:d.id,estimateName:'A'}])[0]
+const mapDoc=d=>applyEstimatSupplyMapping([d],[{documentId:d.id,estimateName:'A',boundSourceId:null}])[0]
 
 describe('Сопоставление файлов EstiMat: транспорт браузера',()=>{
   const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}})
   it('сессия: ровно один GET на тендер, обычные doc id/имя, всё остальное запрещено',async()=>{
     const calls=[]
     const load=createEstimatSupplyMappingClient({enabled:()=>true,getToken:async()=>null,fetchImpl:async(url,opts)=>{
-      calls.push({url,opts});return response({mappings:[{documentId:id(2),estimateName:'А'}]})
+      calls.push({url,opts});return response({mappings:[{documentId:id(2),estimateName:'А',boundSourceId:null}]})
     }})
     const mapping=await load(id(1))
     assert.equal(calls.length,1);assert.equal(calls[0].url,'/api/estimat/tenders/'+id(1)+'/supply-mapping')
     assert.equal(calls[0].opts.method,'GET');assert.deepEqual(calls[0].opts.headers,{})
-    assert.deepEqual(applyEstimatSupplyMapping([doc(2),doc(3)],mapping),[{...doc(2),estimate_name_hint:'А'},doc(3)])
+    assert.deepEqual(applyEstimatSupplyMapping([doc(2),doc(3)],mapping),[{...doc(2),estimate_name_hint:'А',bound_source_id_hint:null},doc(3)])
     const invalid=createEstimatSupplyMappingClient({enabled:()=>true,getToken:async()=>null,fetchImpl:async()=>response({mappings:[{documentId:id(2),estimateName:'А',price:1}]})})
     await assert.rejects(invalid(id(1)),{code:'mapping_unavailable'})
   })
@@ -39,7 +39,7 @@ describe('Сопоставление файлов EstiMat: транспорт б
     await assert.rejects(make(async()=>{throw Error('синтетика')})(id(1)),{code:'mapping_unavailable'})
     for(const status of [403,404,503])await assert.rejects(make(async()=>response({error:'другой отказ'},status))(id(1)),
       {code:status===403?'mapping_forbidden':'mapping_unavailable'})
-    await assert.rejects(make(async()=>response({mappings:[{documentId:id(2),estimateName:'А'},{documentId:id(2),estimateName:'Б'}]}))(id(1)),
+    await assert.rejects(make(async()=>response({mappings:[{documentId:id(2),estimateName:'А',boundSourceId:null},{documentId:id(2),estimateName:'Б',boundSourceId:null}]}))(id(1)),
       {code:'mapping_unavailable'})
   })
 })
@@ -58,6 +58,21 @@ for(const [name,planner] of [['браузер',browser],['служба',server]]
     const hintConflict=planner.planFileImports([f,unrelated],[fileSource(unrelated,{estimate_name:'A'})],['A'])
     assert.equal(hintConflict.conflicts.length,1);assert.equal(hintConflict.conflicts[0].doc.id,f.id)
     assert.equal(planner.targetNameForFile(f,[fileSource(unrelated,{estimate_name:'A'})],['A']),null)
+  })
+  it('удалены все документы: точный обычный source id главнее имени W и старых prior ids',()=>{
+    const old=doc(2),p=mapDoc(doc(5)),h=fileSource(old,{s3_document_id:null}),a=tab()
+    const fresh={...p,bound_source_id_hint:h.id}
+    const [job]=planner.planFileImports([fresh],[a,h],['A']).jobs
+    assert.equal(job.existing,h);assert.equal(job.name,'H')
+    const aFile={...h,id:a.id,estimate_name:'A'}
+    assert.equal(planner.planFileImports([{...p,bound_source_id_hint:a.id}],[aFile],['A']).jobs[0].existing,aFile)
+    assert.equal(planner.planFileImports([fresh],[a],['A']).conflicts.length,1)
+    const moved=fileSource(doc(4,{version_group_id:id(9)}),{id:h.id,prior_document_ids:[fresh.id]})
+    assert.equal(planner.planFileImports([fresh],[a,moved],['A']).conflicts.length,1)
+    assert.equal(planner.planFileImports([p],[a,moved],['A']).jobs[0].existing,a)
+    assert.equal(planner.planFileImports([{...p,binding_conflict:true}],[a,h],['A']).conflicts.length,1)
+    assert.deepEqual(planner.pendingViewerFileJobs([job],[{doc:null,name:'A'}]),[job])
+    assert.deepEqual(planner.pendingViewerFileJobs([job],[{doc:job.doc}]),[])
   })
   it('обратная H с ценой: подтверждённая группа гасит A, точное доказательство переживает удаление; чужая H не трогается',()=>{
     const f=mapDoc(doc(2)),a=tab(),h=fileSource(f)
