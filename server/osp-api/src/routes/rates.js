@@ -56,12 +56,16 @@ export function parseRatesKeys(entries, log) {
   entries.forEach((entry, i) => {
     const at = entry.lastIndexOf(':')
     const scope = at > 0 ? entry.slice(at + 1).trim().toLowerCase() : ''
-    if (isDedicatedEstimatKey(entry.trim()) || (at > 0 && isDedicatedEstimatKey(entry.slice(0, at).trim()))) {
+    // Сначала прежнее правило разбора: неизвестная форма суффикса означает полный
+    // старый секрет (в нём могут быть двоеточия). Зарезервирован именно эффективный ключ.
+    const scoped = Boolean(scope && /^[a-z+]+$/.test(scope))
+    const key = scoped ? entry.slice(0, at).trim() : entry
+    if (isDedicatedEstimatKey(key.trim())) {
       log?.error({ entry: i + 1 }, 'RATES_API_KEYS: запись пропущена — ключ EstiMat не для расценок')
       return
     }
-    if (!scope || !/^[a-z+]+$/.test(scope)) {
-      out.push({ key: entry, resources: LEGACY_RESOURCES })
+    if (!scoped) {
+      out.push({ key, resources: LEGACY_RESOURCES })
       return
     }
     const resources = [...new Set(scope.split('+').filter(Boolean))]
@@ -70,7 +74,7 @@ export function parseRatesKeys(entries, log) {
       log?.error({ entry: i + 1 }, 'RATES_API_KEYS: запись пропущена — неизвестный ресурс')
       return
     }
-    out.push({ key: entry.slice(0, at).trim(), resources: RESOURCES.filter((r) => resources.includes(r)) })
+    out.push({ key, resources: RESOURCES.filter((r) => resources.includes(r)) })
   })
   return out.filter((k) => k.key)
 }
@@ -216,6 +220,8 @@ export function registerRates(app, { config, getServiceClient, limiters, db, gat
     // Ключ EstiMat не даёт доступа даже к health /api/rates. Проверяем права до запроса данных,
     // в том числе если кто-то попытается открыть /api/rates/estimat.
     if (found.key.resources.includes(ESTIMAT_SCOPE)) {
+      // Это отказ ключу на данном API, а проверка уже заняла обращение к БД.
+      failLimit?.take(request.ip)
       request.apiCall.reason = 'forbidden_resource'
       reply.code(403).send({ error: 'Ключ EstiMat не предназначен для API расценок', code: 'OSP_API_KEY_SCOPE' })
       return false

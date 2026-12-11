@@ -147,7 +147,7 @@ describe('Доступ к API: вкладка', { skip: !launch && 'Нет Chrom
       assert.equal((await old.locator('.ak-status').innerText()).trim(), 'Отозван')
       assert.match(await old.locator('.ak-status').getAttribute('title'), /Сотрудник уволился/)
       assert.equal(await old.getByRole('button', { name: /Отозвать/ }).count(), 0, 'отозванный не отзывается снова')
-      assert.match(await page.locator('.ak-subtitle').innerText(), /Действующих: 2 из 3/)
+      assert.match(await page.locator('.ak-subtitle').innerText(), /Доступ к расценкам и отдельные ключи интеграций\. Действующих: 2 из 3/)
       assert.match(await page.locator('.ak-help').innerText(), /X-API-Key[\s\S]*\/api\/rates\/kp[\s\S]*один раз/)
       // Подсказку можно скрыть — и она не возвращается после перезагрузки.
       await page.getByRole('button', { name: 'Скрыть подсказку' }).click()

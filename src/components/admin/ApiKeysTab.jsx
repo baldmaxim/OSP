@@ -409,7 +409,7 @@ export default function ApiKeysTab({ notify = () => {} }) {
         <div>
           <h3 className="ak-title">Ключи доступа</h3>
           <p className="ak-subtitle">
-            Машинный доступ смежных систем к реестру расценок — только чтение. Действующих: {activeCount} из {keys.length}.
+            Доступ к расценкам и отдельные ключи интеграций. Действующих: {activeCount} из {keys.length}.
           </p>
         </div>
         <button type="button" className="btn-primary ak-issue" onClick={() => setDrawer({ mode: 'issue' })}>

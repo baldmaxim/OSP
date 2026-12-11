@@ -73,14 +73,19 @@ describe('ключ API из настроек сервера при сбое пр
     const { parseRatesKeys, RESOURCES } = await import(path.join(SERVER, 'src/routes/rates.js'))
     const est = 'osp_est_' + 'E'.repeat(43)
     const oldSimilar = 'osp_est_' + 'R'.repeat(39) // 47 знаков, прежний формат osp_ + 43
+    const wholeLegacy = est + ':2026' // суффикс не соответствует грамматике scopes, это весь прежний секрет
     assert.equal(isDedicatedEstimatKey(est), true)
     assert.equal(isDedicatedEstimatKey(oldSimilar), false)
     assert.deepEqual(RESOURCES, RATE_RESOURCE_CODES)
     assert.deepEqual(RESOURCE_CODES, ['kp','supply','larix','estimat'])
     const logs = []
-    const parsed = parseRatesKeys([est, est + ':kp', 'legacy:estimat', 'legacy:kp+estimat', oldSimilar + ':kp', ENV_KEY],
+    const parsed = parseRatesKeys([est, est + ':kp', 'legacy:estimat', 'legacy:kp+estimat', oldSimilar + ':kp', wholeLegacy, ENV_KEY],
       { error: (...args) => logs.push(args) })
-    assert.deepEqual(parsed, [{ key: oldSimilar, resources: ['kp'] }, { key: ENV_KEY, resources: ['kp','supply'] }])
+    assert.deepEqual(parsed, [
+      { key: oldSimilar, resources: ['kp'] },
+      { key: wholeLegacy, resources: ['kp','supply'] },
+      { key: ENV_KEY, resources: ['kp','supply'] },
+    ])
     assert.ok(!JSON.stringify(logs).includes(est), 'ключа нет в журнале')
     // Даже ошибочная прямая передача envEntries (минуя парсер) не открывает EstiMat.
     const badEnv = [{ key: est, resources: ['kp'] }, { key: ENV_KEY, resources: ['estimat'] }]
@@ -89,8 +94,91 @@ describe('ключ API из настроек сервера при сбое пр
     assert.equal(await noDb.resolve(ENV_KEY), null)
     const legacy = createApiKeyStore({ db: null, source: 'env', envEntries: parsed })
     assert.equal((await legacy.resolve(oldSimilar)).ok, true)
+    assert.equal((await legacy.resolve(wholeLegacy)).ok, true)
     const verifiedRate = createApiKeyStore({ db: fakeDb({ lookup: envRow({ source: 'portal', scopes: ['kp'] }) }), source: 'env' })
     assert.deepEqual((await verifiedRate.resolve(est)).key.resources, ['kp'], 'права существующей строки определяет БД, не префикс')
+  })
+
+  it('старая Edge Function и osp-api отвергают точно формат EstiMat; похожие полные ключи расценок остаются', async () => {
+    // Node24 исполняет тот же чистый TS-модуль, что импортирует обработчик на Deno.
+    // Сеть и запуск Deno в этой проверке не используются.
+    const edge = await import('../../supabase/functions/rates-api/keyAccess.ts')
+    const { isDedicatedEstimatKey, createApiKeyStore } = await import(path.join(SERVER, 'src/lib/apiKeys.js'))
+    const { parseRatesKeys } = await import(path.join(SERVER, 'src/routes/rates.js'))
+    const exact = 'osp_est_' + 'X'.repeat(43)
+    const variants = [exact, 'osp_est_' + 'Q'.repeat(39), exact + ':2026', exact + 'x', ENV_KEY]
+    for (const [i, key] of variants.entries()) {
+      assert.equal(edge.isDedicatedEstimatKey(key), isDedicatedEstimatKey(key), 'точная форма совпадает')
+      const allowed = i !== 0
+      const configured = `  ${key} , другой-синтетический-ключ  `
+      const url = new URL('https://example.invalid/rates-api/health')
+      assert.equal(edge.checkLegacyRatesKey(configured, new Request(url, { headers: { 'x-api-key': key } }), url), allowed)
+      url.searchParams.set('key', key)
+      assert.equal(edge.checkLegacyRatesKey(configured, new Request(url), url), allowed)
+      const store = createApiKeyStore({ db: null, source: 'env', envEntries: parseRatesKeys([key]) })
+      assert.equal(Boolean(await store.resolve(key)), allowed)
+    }
+    // Edge функция реально вызывает helper до чтения представлений, а не только отдельный тест.
+    const entry = fs.readFileSync(path.join(ROOT, 'supabase/functions/rates-api/index.ts'), 'utf8')
+    assert.match(entry, /import \{ checkLegacyRatesKey \} from '\.\/keyAccess\.ts'/)
+    assert.match(entry, /return checkLegacyRatesKey\(Deno\.env\.get\('RATES_API_KEYS'\) \|\| '', req, url\)/)
+    // Заголовок имеет прежний приоритет; зарезервированный ключ не оживает за счёт ?key.
+    const url = new URL('https://example.invalid/rates-api/kp?key=' + ENV_KEY)
+    assert.equal(edge.checkLegacyRatesKey(ENV_KEY + ',' + exact, new Request(url, { headers: { 'x-api-key': exact } }), url), false)
+  })
+
+  it('отказ ключу EstiMat на rates расходует лимит неверных ключей по IP: затем 429 без БД и журнала', async () => {
+    const { default: Fastify } = await import(path.join(SERVER, 'node_modules/fastify/fastify.js'))
+    const { installAccess } = await import(path.join(SERVER, 'src/lib/access.js'))
+    const { OPEN_ROUTES } = await import(path.join(SERVER, 'src/open-routes.js'))
+    const { createRateLimit } = await import(path.join(SERVER, 'src/lib/limits.js'))
+    const { createApiKeyStore } = await import(path.join(SERVER, 'src/lib/apiKeys.js'))
+    const { registerRates } = await import(path.join(SERVER, 'src/routes/rates.js'))
+    let lookups = 0
+    const journal = []
+    const db = {
+      read: async (who, run) => {
+        assert.equal(who, null)
+        return run({ query: async (sql) => {
+          assert.match(sql, /where key_hash = \$1/)
+          lookups++
+          return { rows: [envRow({ source: 'portal', scopes: ['estimat'] })] }
+        } })
+      },
+      write: async (who, run) => {
+        assert.equal(who, null)
+        return run({ query: async (sql, args) => {
+          if (sql.includes('insert into osp_private.api_key_calls')) journal.push(args)
+          else assert.match(sql, /update osp_private.api_keys set last_used_at/)
+          return { rows: [], rowCount: 1 }
+        } })
+      },
+    }
+    const store = createApiKeyStore({ db })
+    const limiters = { authFail: createRateLimit({ max: 1, windowMs: 60_000 }),
+      ratesRate: { take: () => assert.fail('отказ до лимита разрешённых запросов') } }
+    const app = Fastify({ logger: false })
+    installAccess(app, { authenticate: () => assert.fail('вход сотрудника не нужен'), limiters, openRoutes: OPEN_ROUTES })
+    registerRates(app, { config: {}, getServiceClient: () => assert.fail('данные расценок не читаются'), limiters, db, apiKeys: store })
+    const call = (url) => app.inject({ method: 'GET', url, headers: { 'x-api-key': 'osp_est_' + 'K'.repeat(43) } })
+    try {
+      const first = await call('/api/rates/health')
+      assert.equal(first.statusCode, 403)
+      assert.equal(first.json().code, 'OSP_API_KEY_SCOPE')
+      await store.idle()
+      assert.equal(lookups, 1)
+      assert.equal(journal.length, 1)
+      assert.equal(journal[0][6], 'forbidden_resource')
+      const second = await call('/api/rates/kp')
+      assert.equal(second.statusCode, 429)
+      assert.equal(second.headers['retry-after'], '60')
+      await store.idle()
+      assert.equal(lookups, 1, 'повтор не проверяется в БД')
+      assert.equal(journal.length, 1, 'повтор не раздувает журнал')
+    } finally {
+      await store.idle()
+      await app.close()
+    }
   })
 
   it('resolveEstimat: даже при legacy source=env только persisted portal id, точный scope, срок и отзыв', async () => {
