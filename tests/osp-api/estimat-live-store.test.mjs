@@ -12,10 +12,14 @@ import { createEstimatLiveStore, encodeEstimatContent, decodeEstimatContent } fr
 
 const E4 = '20270319_estimat_live_vor'
 const E5 = '20270321_estimat_live_read'
+const PRICE = '20270322_estimat_price_access'
 const ya = name => path.join(ROOT, 'migration', 'yandex', name + '.sql')
 const check = ya(E5 + '.check')
 const backup = path.join(ROOT, 'migration', 'backup', 'checks', E5 + '.sql')
 const rollback = path.join(ROOT, 'migration', 'rollback', E5 + '_rollback.sql')
+const priceRollback = path.join(ROOT, 'migration', 'rollback', PRICE + '_rollback.sql')
+const priceCheck = ya(PRICE + '.check')
+const priceBackup = path.join(ROOT, 'migration', 'backup', 'checks', PRICE + '.sql')
 const read = name => fs.readFileSync(name, 'utf8')
 const dto = JSON.parse(read(path.join(ROOT, 'integration', 'osp-tender', 'samples', 'content-200-regular.json'))).response.body.data
 const clone = data => structuredClone(data)
@@ -167,8 +171,12 @@ describe('Живые ВОР: настоящий store и права владел
     assert.match(fixture.sqlError(read(ya(E5))).message,/требует каркаса/)
     fixture.applyFile(ya('20261111_api_keys'))
     fixture.applyFile(ya(E4))
+    assert.match(fixture.sql(read(priceCheck)), /^FAIL/m)
+    assert.match(fixture.sqlError(read(ya(PRICE))).message, /требует чтения 20270321/)
     fixture.applyFile(ya(E5)); fixture.applyFile(ya(E5))
     assert.doesNotMatch(fixture.sql(read(check)), /FAIL/)
+    fixture.applyFile(ya(PRICE)); fixture.applyFile(ya(PRICE))
+    for (const f of [priceCheck, priceBackup]) assert.doesNotMatch(fixture.sql(read(f)), /FAIL/)
     db=await fixture.serverDb({ max:4 })
     store=createEstimatLiveStore({db,now:()=>time,isReadOnly:()=>readOnly})
     fixture.sql(`insert into public.objects(id,name,address) values(${q(O.a)},'Тест А','А'),(${q(O.b)},'Тест Б','Б');
@@ -221,6 +229,73 @@ describe('Живые ВОР: настоящий store и права владел
     await assertReject(store.readLink(who(U.admin),id(999)),'EM404')
     await assertReject(store.readLink(who(U.admin),L.a,{baseline:'invalid'}),'invalid')
     assert.equal(flags(U.viewA,`select osp_private.estimat_live_refresh_tender(${q(T.b)},now())`).code,'EM404')
+  })
+
+  it('Э5d: право вручную, текущий снимок и общие права в одном SELECT, scope и активность обязательны', async () => {
+    const allowed = (uid, link = L.a, opts) => fixture.asJson(uid,
+      `select to_jsonb(osp_private.estimat_price_view_allowed(${q(link)}))`, opts)
+    assert.equal(fixture.sqlJson("select count(*) from public.role_permissions where section='estimat_prices'"), 0)
+    assert.equal(allowed(U.admin), true, 'активный администратор по обычному праву')
+    assert.equal(allowed(U.admin, id(999)), false)
+    assert.equal(allowed(U.admin, L.a, { role: 'service_role' }), false, 'нужен реальный сотрудник')
+    assert.equal(fixture.sqlJson(`select to_jsonb(osp_private.estimat_price_view_allowed(${q(L.a)}))`), false)
+    assert.equal((await store.readLink(who(U.admin),L.a)).canViewPrices, true)
+    assert.equal((await store.readLink(who(U.viewA),L.a)).canViewPrices, false)
+    assert.equal((await store.readLink(who(U.editA),L.a)).canViewPrices, false, 'правка тендеров не даёт цены')
+    assert.doesNotMatch(JSON.stringify(await store.readTender(who(U.admin),T.a)), /canViewPrices|unitPrice|priceToken/)
+
+    // Только администратор назначает эту строку в существующих правах, сама миграция ничего не выдала.
+    assert.equal(fixture.sqlError("insert into public.role_permissions(role,section,can_view,can_edit) values('contractor','estimat_prices',true,false)").code, '23514')
+    assert.equal(fixture.sqlError("insert into public.role_permissions(role,section,can_view,can_edit) values('edit','estimat_prices',true,true)").code, '23514')
+    fixture.sql(`insert into public.roles(key,label,object_scoped) values ('price_only','Только цены',false);
+      insert into public.user_roles(user_id,role,is_approved,is_blocked,counterparty_id,object_ids) values
+        (${q(id(81))},'price_only',true,false,null,'{}'),
+        (${q(id(82))},'view',true,false,${q(CP)},array[${q(O.a)}]::uuid[]);
+      insert into public.role_permissions(role,section,can_view,can_edit) values
+        ('view','estimat_prices',true,false), ('edit','estimat_prices',true,false), ('price_only','estimat_prices',true,false)`)
+    for (const uid of [U.contractor,U.blocked,U.pending,U.unknown,U.noScope,U.viewB,id(81),id(82)]) {
+      assert.equal(allowed(uid), false, 'право только активному сотруднику с общим доступом и охватом')
+    }
+    assert.equal(allowed(U.viewA,L.b), false)
+    assert.equal(allowed(U.viewB,L.b), true)
+    assert.equal(allowed(U.viewA), true)
+    assert.equal(allowed(U.editA), true)
+    await assertReject(store.readLink(who(id(81)),L.a),'EM403')
+    await assertReject(store.readLink(who(id(82)),L.a),'EM403')
+
+    const statements = []
+    const observedDb = { ...db,read:(actor, fn)=>db.read(actor, tx=>fn({...tx,query:(sql,args)=>{
+      statements.push(sql)
+      return tx.query(sql,args)
+    }})) }
+    const observed = createEstimatLiveStore({db:observedDb,now:()=>time})
+    const detail = await observed.readLink(who(U.viewA),L.a)
+    assert.equal(statements.length,1,'ACL не отдельным снимком')
+    assert.match(statements[0], /estimat_price_view_allowed\(\$1\).*as can_view_prices[\s\S]*estimat_live_read_link\(\$1,\$2,\$3\)/)
+    assert.equal(detail.canViewPrices,true)
+    assert.deepEqual(detail.data,regular)
+
+    // Повтор сохраняет выданные права; откат при наличии выдачи не удаляет их.
+    const grants = () => fixture.sqlJson("select jsonb_agg(to_jsonb(p) order by role) from public.role_permissions p where section='estimat_prices'")
+    const original = grants()
+    fixture.applyFile(ya(PRICE)); assert.deepEqual(grants(),original)
+    assert.match(fixture.sqlError(read(priceRollback)).message,/Откат запрещён/)
+    assert.deepEqual(grants(),original)
+    assert.equal(allowed(U.viewA),true)
+    fixture.sql("update public.role_permissions set can_view=false where section='estimat_prices'")
+    const deniedRows=grants()
+    assert.equal((await store.readLink(who(U.viewA),L.a)).canViewPrices,false,'отзыв действует при следующем чтении')
+    fixture.sql(read(priceRollback)); fixture.sql(read(priceRollback))
+    assert.deepEqual(grants(),deniedRows)
+    assert.match(fixture.sql(read(priceCheck)),/^FAIL/m)
+    await assertReject(store.readLink(who(U.viewA),L.a),'42883')
+    fixture.applyFile(ya(PRICE))
+    assert.deepEqual(grants(),deniedRows)
+    assert.doesNotMatch(fixture.sql(read(priceCheck)),/FAIL/)
+    // Оставляем ручную выдачу роли просмотра: последующие сценарии frozen/ended/нет payload
+    // должны отказать даже этому сотруднику, а не только из-за отсутствия права.
+    fixture.sql("update public.role_permissions set can_view=true where section='estimat_prices' and role='view'")
+    assert.equal((await store.readLink(who(U.viewA),L.a)).canViewPrices,true)
   })
 
   it('due дедуплицирован, стабилен, только реальные действующие связи; ×3 только если все приостановлены',async () => {
@@ -391,9 +466,11 @@ describe('Живые ВОР: настоящий store и права владел
     const later=change(regular,'4')
     assert.equal(await changed(later,time),true,'у другого тендера источник ещё актуален')
     const frozen=await store.readLink(who(U.viewA),L.a,{baseline:'release'})
-    assert.equal(frozen.data,null); assert.equal(frozen.link.source,null); assert.equal(frozen.basis.basisId,B.release)
+    assert.equal(frozen.data,null); assert.equal(frozen.canViewPrices,false); assert.equal(frozen.link.source,null); assert.equal(frozen.basis.basisId,B.release)
     await writeSql("update osp_private.estimat_vor_links set state='ended',end_reason='unlinked',ended_at=now(),ended_by=$2 where id=$1",[L.a,U.editA])
-    assert.equal((await store.readLink(who(U.viewA),L.a)).data,null)
+    const ended=await store.readLink(who(U.viewA),L.a)
+    assert.equal(ended.data,null); assert.equal(ended.canViewPrices,false)
+    assert.equal((await store.readLink(who(U.admin),L.a)).canViewPrices,false)
     assert.deepEqual((await store.readLink(who(U.viewA),L.a2)).data,later)
     assert.equal(await store.refreshTender(who(U.viewA),T.a),0)
   })
@@ -407,7 +484,7 @@ describe('Живые ВОР: настоящий store и права владел
       await assertReject(store.readLink(who(U.viewB),L.a2),'EM404')
       assert.deepEqual((await store.readTender(who(U.viewB),T.a2)).slots,[])
       const admin=await store.readLink(who(U.admin),L.a2)
-      assert.equal(admin.data,null); assert.equal(admin.link.current,false); assert.equal(admin.link.state,'frozen')
+      assert.equal(admin.data,null); assert.equal(admin.canViewPrices,false); assert.equal(admin.link.current,false); assert.equal(admin.link.state,'frozen')
       await setDue(V.a,time-1)
       assert.equal((await due()).some(x=>x.sourceVorId===V.a),false)
     } finally {
@@ -502,7 +579,9 @@ describe('Живые ВОР: настоящий store и права владел
         values($1,$2,$3,$4,$5,$6,$7,1,'Сбой',$8,'tender')`,[l,s,T.empty,O.a,P.a,regular.estimateId,v,U.editA])
     })
     const miss={sourceVorId:v,projectId:P.a,estimateId:regular.estimateId,etag:null,hasPayload:false,intervalMultiplier:1}
-    assert.equal((await store.readLink(who(U.viewA),l)).data,null)
+    const empty=await store.readLink(who(U.viewA),l)
+    assert.equal(empty.data,null); assert.equal(empty.canViewPrices,false)
+    assert.equal((await store.readLink(who(U.admin),l)).canViewPrices,false)
     await assertReject(store.markNotModified(miss,{checkedAt:time+1,intervalSec:60}),'cache_corrupt')
     assert.equal(await store.markFailure(miss,{status:'selection_unknown',errorCode:'vor_selection_unknown',checkedAt:time+1,intervalSec:60}),true)
     await writeSql('delete from public.tenders where id=$1',[T.empty])
@@ -699,12 +778,16 @@ describe('Живые ВОР: настоящий store и права владел
     const remaining=await sourceView(V.b)
     assert.equal(remaining.force_full,true)
     assert.doesNotMatch(fixture.sql(read(backup)),/FAIL/m)
+    // Откатываем по порядку зависимостей, сохраняя отозванные строки прав.
+    fixture.sql("update public.role_permissions set can_view=false where section='estimat_prices'")
+    fixture.sql(read(priceRollback))
     fixture.pgdb.exec(`SET ROLE ${OWNER};\n${read(rollback)}`)
     fixture.pgdb.exec(`SET ROLE ${OWNER};\n${read(rollback)}`)
     assert.match(fixture.sql(read(check)),/^FAIL/m)
     assert.deepEqual(await sourceView(V.b),remaining)
     await assertReject(store.readTender(who(U.viewB),T.b),'42883')
     fixture.applyFile(ya(E5)); fixture.applyFile(ya(E5))
+    fixture.applyFile(ya(PRICE))
     assert.doesNotMatch(fixture.sql(read(check)),/FAIL/m)
     assert.deepEqual(await sourceView(V.b),remaining)
     assert.equal((await store.readLink(who(U.viewB),L.b)).link.current,true)

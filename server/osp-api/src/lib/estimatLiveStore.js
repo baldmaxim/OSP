@@ -306,7 +306,10 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
     async readLink(who, linkId, { baseline = 'ack' } = {}) {
       if (baseline !== 'ack' && baseline !== 'release') throw fault('invalid')
       const id = uuidOf(linkId)
-      const row = await db.read(who, async tx => (await tx.query('select * from osp_private.estimat_live_read_link($1,$2,$3)',
+      // Один SQL snapshot: права нельзя проверять отдельным запросом относительно
+      // связи, охвата или снимка. Булев признак остаётся внутри сервера до проекции detail.
+      const row = await db.read(who, async tx => (await tx.query(`select r.*, osp_private.estimat_price_view_allowed($1) as can_view_prices
+        from osp_private.estimat_live_read_link($1,$2,$3) r`,
         [id, baseline, maxPayload])).rows[0])
       if (!row?.meta) throw fault('cache_corrupt')
       let data = null
@@ -334,7 +337,7 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
         }
         throw err
       }
-      return { ...row.meta, data }
+      return { ...row.meta, data, canViewPrices: data !== null && row.can_view_prices === true }
     },
     async refreshTender(who, tenderId) {
       return db.write(who, async tx => (await tx.query('select osp_private.estimat_live_refresh_tender($1,$2) as count',

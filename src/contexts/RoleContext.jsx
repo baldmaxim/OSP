@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { db, auth } from '../api'
-import { ROLES, ROLE_LABELS, SECTIONS } from './roleConstants'
+import { ROLES, ROLE_LABELS, SECTIONS, VIEW_ONLY_SECTIONS } from './roleConstants'
 import { useAvailableRoles } from './useAvailableRoles'
 import { setCabinetPreview } from '../services/cabinetPreview'
 
@@ -674,12 +674,14 @@ export function RoleProvider({ children }) {
   // Проверка прав по разделу
   // Суперадмину доступ к разделу admin предоставляется всегда, даже если он переключился на другую роль.
   const canView = (section) => {
+    if (VIEW_ONLY_SECTIONS.has(section) && effectiveRole === ROLES.CONTRACTOR) return false
     if (effectiveRole === ROLES.ADMIN) return true
     if (section === 'admin' && isSuperAdmin) return true
     return effectivePermissions[section]?.can_view ?? false
   }
 
   const canEdit = (section) => {
+    if (VIEW_ONLY_SECTIONS.has(section)) return false
     if (effectiveRole === ROLES.ADMIN) return true
     if (section === 'admin' && isSuperAdmin) return true
     return effectivePermissions[section]?.can_edit ?? false
