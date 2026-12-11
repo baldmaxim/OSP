@@ -97,7 +97,11 @@ function TenderProposalUploadModal({
   })
 
   const fileRef = useRef(null)
-  const savedFileRef = useRef(null) // task 367: store File object for S3 upload
+  // Файл/результат одного чтения не смешиваются с более новой попыткой.
+  const attemptRef = useRef(0)
+  const parsedFileRef = useRef(null)
+  const saveLockRef = useRef(false)
+  const [reading, setReading] = useState(false)
   const [workbook, setWorkbook] = useState(null)
   const [sheetNames, setSheetNames] = useState([])
   const [sheetName, setSheetName] = useState('')
@@ -150,24 +154,35 @@ function TenderProposalUploadModal({
 
   const handleFileSelect = async (e) => {
     const file = e.target.files?.[0]
-    if (!file) return
-    savedFileRef.current = file // task 367: save for S3 upload
+    e.target.value = ''
+    if (!file || saveLockRef.current) return
+    const attempt = ++attemptRef.current
+    parsedFileRef.current = null
+    previewBasis.current = null
+    setPreview(null)
+    setWorkbook(null)
+    setSheetNames([])
+    setSheetName('')
+    setSheetNameWork('')
+    setReading(true)
     try {
       const buf = await file.arrayBuffer()
+      if (attempt !== attemptRef.current) return
       const wb = XLSX.read(new Uint8Array(buf), { type: 'array' })
       const firstSheet = wb.SheetNames?.[0] || ''
+      if (!firstSheet) throw new Error('В книге нет листов')
+      parsedFileRef.current = { file, attempt, wb }
       setWorkbook(wb)
       setSheetNames(wb.SheetNames || [])
       setSheetName(firstSheet)
-      setSheetNameWork('') // task 367: reset second sheet
       setStartRow('2')
       setEndRow('')
-      setPreview(null)
       autodetectColumns(wb, firstSheet)
     } catch (err) {
-      alert('Ошибка чтения файла: ' + err.message)
+      if (attempt === attemptRef.current) alert('Ошибка чтения файла: ' + err.message)
+    } finally {
+      if (attempt === attemptRef.current) setReading(false)
     }
-    if (fileRef.current) fileRef.current.value = ''
   }
 
   // Наименование + иерархический № позиции ВОР по estimate_item_id — для превью цифр.
@@ -188,7 +203,9 @@ function TenderProposalUploadModal({
   )
 
   const handleRecognize = () => {
-    if (!workbook || !sheetName) {
+    const parsed = parsedFileRef.current
+    if (saveLockRef.current) return
+    if (!workbook || !sheetName || !parsed || parsed.wb !== workbook || parsed.attempt !== attemptRef.current) {
       alert('Сначала выберите файл и лист.')
       return
     }
@@ -196,7 +213,7 @@ function TenderProposalUploadModal({
       alert('Выберите текущий ВОР.')
       return
     }
-    previewBasis.current = { docName, versionId }
+    previewBasis.current = { docName, versionId, file: parsed.file, attempt: parsed.attempt }
     const rowRange = { start: startRow, end: endRow }
     if (format === 'A') {
       const result = parseByPosition({
@@ -235,6 +252,7 @@ function TenderProposalUploadModal({
   }
 
   const handleSave = async () => {
+    if (saveLockRef.current) return
     if (preview?.invalidAnchors) {
       alert('В файле есть позиции другой версии ВОР. Скачайте новый шаблон; КП не изменено.')
       return
@@ -243,7 +261,8 @@ function TenderProposalUploadModal({
       alert('Нечего сохранять. Распознайте файл.')
       return
     }
-    if (previewBasis.current?.docName !== docName || previewBasis.current?.versionId !== versionId || !docNames.includes(docName)) {
+    if (previewBasis.current?.docName !== docName || previewBasis.current?.versionId !== versionId ||
+      previewBasis.current?.attempt !== attemptRef.current || !previewBasis.current?.file || !docNames.includes(docName)) {
       alert('Выбранный ВОР изменился. Распознайте КП заново.')
       return
     }
@@ -255,43 +274,41 @@ function TenderProposalUploadModal({
       alert('Укажите дату предоставления КП.')
       return
     }
+    const sourceFile = previewBasis.current.file
+    const records = preview.records
+    saveLockRef.current = true
     setSaving(true)
     try {
-      const { proposalGroupId } = await replaceTenderProposal({
-        tenderId, counterpartyId, docName, estimateItems, records: preview.records, proposalDate,
+      const { proposalGroupId, legacy } = await replaceTenderProposal({
+        tenderId, counterpartyId, docName, estimateItems, records, proposalDate,
       })
 
-      // Обновляем статус участника на 'proposal_provided' (валидное значение ENUM).
-      const { error: statusErr } = await db
-        .from('tender_counterparties')
-        .update({ status: 'proposal_provided' })
-        .eq('tender_id', tenderId)
-        .eq('counterparty_id', counterpartyId)
-      if (statusErr) console.warn('Не удалось обновить статус участника:', statusErr.message)
+      // Новая функция меняет статус в той же транзакции; старый путь
+      // до миграции сохраняет прежний порядок.
+      if (legacy) {
+        const { error: statusErr } = await db.from('tender_counterparties')
+          .update({ status: 'proposal_provided' }).eq('tender_id', tenderId).eq('counterparty_id', counterpartyId)
+        if (statusErr) console.warn('Не удалось обновить статус участника:', statusErr.message)
+      }
 
-      // task 367: save source Excel file to S3 (non-fatal on error)
-      if (savedFileRef.current) {
-        try {
-          await addProposalFile({
-            tenderId,
-            counterpartyId,
-            file: savedFileRef.current,
-            fileKind: 'commercial_proposal',
-            proposalGroupId,
-          })
-        } catch (fileErr) {
-          console.warn('Не удалось сохранить исходный файл КП:', fileErr.message)
-        }
+      try {
+        await addProposalFile({
+          tenderId, counterpartyId, file: sourceFile, fileKind: 'commercial_proposal',
+          proposalGroupId, importSource: !!proposalGroupId,
+        })
+      } catch (fileErr) {
+        console.warn('Не удалось сохранить исходный файл КП:', fileErr.message)
       }
 
       const cpName = activeParticipants.find(p => p.counterparty_id === counterpartyId)
         ?.counterparties?.name || 'контрагент'
-      alert(`КП сохранён: ${preview.records.length} позиций для «${cpName}» / «${docName}»`)
+      alert(`КП сохранён: ${records.length} позиций для «${cpName}» / «${docName}»`)
       onSaved?.()
     } catch (err) {
       console.error('Ошибка сохранения КП:', err)
       alert('Ошибка сохранения: ' + (err.message || err))
     } finally {
+      saveLockRef.current = false
       setSaving(false)
     }
   }
@@ -303,7 +320,7 @@ function TenderProposalUploadModal({
         <div className="modal vor-import-modal" style={{ maxWidth: '480px' }}>
           <div className="modal-header">
             <h3>Загрузка КП</h3>
-            <button className="modal-close" onClick={onClose}>×</button>
+            <button className="modal-close" onClick={onClose} disabled={saving}>×</button>
           </div>
           <div style={{ padding: '1.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
             В тендере нет приглашённых участников. Сначала добавьте контрагентов
@@ -319,7 +336,7 @@ function TenderProposalUploadModal({
         <div className="modal vor-import-modal" style={{ maxWidth: '480px' }}>
           <div className="modal-header">
             <h3>Загрузка КП</h3>
-            <button className="modal-close" onClick={onClose}>×</button>
+            <button className="modal-close" onClick={onClose} disabled={saving}>×</button>
           </div>
           <div style={{ padding: '1.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
             В тендере нет ни одного ВОРа. Сначала загрузите ВОР во вкладке «ВОР»,
@@ -334,6 +351,8 @@ function TenderProposalUploadModal({
   const currentMap = format === 'A' ? mapA : mapB
   const setCurrentMap = format === 'A' ? setMapA : setMapB
   const updateCurrent = (key, value) => {
+    setPreview(null)
+    previewBasis.current = null
     setCurrentMap(prev => ({
       ...prev,
       [key]: value === '' ? null : Number(value),
@@ -345,7 +364,7 @@ function TenderProposalUploadModal({
       <div className="modal vor-import-modal">
         <div className="modal-header">
           <h3>Загрузить КП от участника</h3>
-          <button className="modal-close" onClick={onClose}>×</button>
+          <button className="modal-close" onClick={onClose} disabled={saving}>×</button>
         </div>
         <form
           onSubmit={(e) => { e.preventDefault(); handleRecognize() }}
@@ -448,6 +467,7 @@ function TenderProposalUploadModal({
             <label>Файл Excel *</label>
             <input
               ref={fileRef}
+              disabled={saving}
               type="file"
               accept=".xlsx,.xls"
               onChange={handleFileSelect}
@@ -507,7 +527,7 @@ function TenderProposalUploadModal({
                   <label>Со строки</label>
                   <input
                     type="number" min="1" value={startRow}
-                    onChange={(e) => setStartRow(e.target.value)}
+                    onChange={(e) => { setStartRow(e.target.value); setPreview(null) }}
                     placeholder="2"
                   />
                 </div>
@@ -515,7 +535,7 @@ function TenderProposalUploadModal({
                   <label>По строку</label>
                   <input
                     type="number" min="1" value={endRow}
-                    onChange={(e) => setEndRow(e.target.value)}
+                    onChange={(e) => { setEndRow(e.target.value); setPreview(null) }}
                     placeholder="Все"
                   />
                 </div>
@@ -673,14 +693,14 @@ function TenderProposalUploadModal({
             <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
               Отмена
             </button>
-            <button type="submit" className="btn-secondary" disabled={!workbook || saving}>
+            <button type="submit" className="btn-secondary" disabled={!workbook || reading || saving}>
               {preview ? 'Перераспознать' : 'Распознать'}
             </button>
             <button
               type="button"
               className="btn-primary"
               onClick={handleSave}
-              disabled={!preview || preview.invalidAnchors > 0 || preview.records.length === 0 || saving}
+              disabled={!preview || preview.invalidAnchors > 0 || preview.records.length === 0 || reading || saving}
             >
               {saving ? 'Сохранение…' : 'Сохранить КП'}
             </button>

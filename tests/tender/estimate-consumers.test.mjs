@@ -89,7 +89,7 @@ describe('Э2: охват версий ВОР', () => {
       [2, 'Монтаж', 'м', 10, 'old-work'],
     ])
     const params = { workbook, sheetName: 'Работы', rowRange: { start: '2' }, estimateItems: rows, docName: 'ОВ' }
-    const byPosition = parseByPosition({ ...params, columnMap: { num: 0, name: 1, priceWork: 3 } })
+    const byPosition = parseByPosition({ ...params, rowRange: { start: '2', end: '2' }, columnMap: { num: 0, name: 1, priceWork: 3, anchor: 5 } })
     const byAggregate = parseByAggregate({ ...params, columnMap: { name: 1, unit: 2, price: 3 }, kindHint: 'works' })
     for (const result of [byPosition, byAggregate]) {
       assert.equal(result.invalidAnchors, 1)
@@ -121,6 +121,20 @@ describe('Э2: охват версий ВОР', () => {
       [...rows, unchangedVor])
     assert.equal(staleVor.invalidAnchors, 1)
     assert.deepEqual(staleVor.rows, [], 'не стираем КП ни на неизменной, ни на заменённой смете')
+  })
+  it('старый полный шаблон A, затем новый ВОР B: неполный набор якорей не может заменить КП на оба ВОР', () => {
+    const a = { ...rows[1], id: 'a', estimate_name: 'A' }
+    const b = { ...rows[1], id: 'b', estimate_name: 'B', version_id: 'v-b' }
+    const line = (anchor, price) => {
+      const r = Array(17).fill(null); r[9] = price; r[16] = anchor; return r
+    }
+    const outdated = matchProposalRows([TEMPLATE_HEADERS, line('a', 25)], [a, b])
+    assert.equal(outdated.invalidAnchors, 0, 'якорь A по-прежнему действующий')
+    assert.equal(outdated.incompleteBasis, true)
+    assert.deepEqual(outdated.rows, [])
+    const complete = matchProposalRows([TEMPLATE_HEADERS, line('a', 25), line('b', '')], [a, b])
+    assert.equal(complete.incompleteBasis, false, 'цена B может быть пустой, но якорь обязан быть')
+    assert.deepEqual(complete.rows.map(r => r.estimate_item_id), ['a', 'b'])
   })
   it('реестр: источник реального КП подписан версией, сайт/ручной/легаси без метаданных не подписаны', () => {
     const kp = { source_kind: 'kp', estimate_version_seq: 1, estimate_version_created_at: date, estimate_version_superseded_at: archived }
@@ -235,9 +249,35 @@ describe('Э2: чтение текущего ВОР сервисом и свер
       fake.rows = legacy
       assert.deepEqual(await svc.replaceTenderProposal({ ...args, estimateItems: legacy }), { legacy: true, proposalGroupId: null })
       assert.deepEqual(fake.writes, ['delete', 'insert'])
+      fake.rpcError = null
+      const largeBasis = Array.from({ length: 40000 }, (_, i) => ({
+        id: '00000000-0000-4000-8000-' + String(i).padStart(12, '0'), estimate_name: 'ОВ', version_id: 'v1', superseded_at: null,
+      }))
+      const largeRecords = largeBasis.map(r => ({ estimate_item_id: r.id, unit_price_materials: 10, unit_price_works: 20 }))
       const callsBefore = fake.rpcCalls.length
-      await assert.rejects(svc.replaceTenderProposal({ ...args, records: [{ ...args.records[0], participant_note: 'я'.repeat(1100000) }] }), /превышает допустимый размер/)
-      assert.equal(fake.rpcCalls.length, callsBefore, 'лимит проверен до отправки')
+      assert.deepEqual(await svc.replaceTenderProposal({ ...args, estimateItems: largeBasis, records: largeRecords }), { proposalGroupId: 'group' })
+      assert.equal(fake.rpcCalls.length, callsBefore + 1, '40 000 строк уходят одной транзакцией')
+      assert.ok(new TextEncoder().encode(JSON.stringify(fake.rpcCalls.at(-1).args)).length > 2 * 1024 * 1024)
+      const tooMany = Array.from({ length: 50001 }, (_, i) => ({ id: 'big-' + i, estimate_name: 'ОВ', version_id: 'v1' }))
+      await assert.rejects(svc.replaceTenderProposal({ ...args, estimateItems: tooMany,
+        records: tooMany.map(r => ({ ...args.records[0], estimate_item_id: r.id })) }), /превышает допустимый размер/)
+      assert.equal(fake.rpcCalls.length, callsBefore + 1, 'лимит проверен до отправки')
+      assert.deepEqual(await svc.replaceTenderProposal({ ...args, records: [], proposalDate: null, clear: true }), { proposalGroupId: 'group' })
+      assert.equal(fake.rpcCalls.at(-1).args.p_clear, true)
+      assert.deepEqual(fake.rpcCalls.at(-1).args.p_rows, [])
+      // Сверх серверного лимита прежняя схема всё ещё работает пакетами:
+      // RPC probe заведомо не записывает ничего на новой базе.
+      const largeLegacy = tooMany.map(({ id, estimate_name }) => ({ id, estimate_name }))
+      fake.rpcError = { code: 'PGRST202', message: 'Function tender_proposal_replace not found' }
+      fake.rows = largeLegacy
+      fake.writes.length = 0
+      assert.deepEqual(await svc.replaceTenderProposal({ ...args, estimateItems: largeLegacy,
+        records: largeLegacy.map(r => ({ ...args.records[0], estimate_item_id: r.id })) }), { legacy: true, proposalGroupId: null })
+      assert.deepEqual(fake.rpcCalls.at(-1).args.p_rows, [])
+      assert.equal(fake.writes.filter(x => x === 'delete').length, 501)
+      assert.equal(fake.writes.filter(x => x === 'insert').length, 101)
+
+
 
     } finally {
       delete globalThis.__e2FakeDb

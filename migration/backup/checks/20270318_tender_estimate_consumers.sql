@@ -42,12 +42,17 @@ with fn as (
     'сторож сохранённого состава прежней версии: UPDATE запрещён'
   union all
   select 9, exists (select 1 from fn where proname = 'tender_proposal_replace' and prosecdef
-                       and body like '%tender_estimate_scope:%' and body like '%p_expected_versions%')
+                       and body like '%tender_estimate_scope:%' and body like '%p_expected_versions%'
+                       and body like '%IF p_clear THEN%' and body like '%request_sent%')
       and exists (select 1 from fn where proname = 'tender_estimate_replace' and prosecdef
                        and body like '%tender_estimate_scope:%')
       and exists (select 1 from pg_attribute where attrelid = to_regclass('public.tender_counterparty_proposals')
                     and attname = 'proposal_group_id' and not attisdropped)
-      and exists (select 1 from mv where definition like '%f.proposal_group_id = p.proposal_group_id%'),
+      and exists (select 1 from pg_attribute where attrelid = to_regclass('public.tender_proposal_files')
+                    and attname = 'import_source' and attnotnull and not attisdropped)
+      and exists (select 1 from pg_index where indexrelid = to_regclass('public.tender_proposal_files_import_source_key')
+                    and indisunique and indisvalid and indpred is not null)
+      and exists (select 1 from mv where definition like '%f.proposal_group_id = p.proposal_group_id%' and definition like '%f.import_source%'),
     'атомарная замена КП: общий замок с Э1, ожидаемые версии и точная группа файла'
   union all
   select 3, (select n from cols) = 4

@@ -306,7 +306,7 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
       // удалённого ВОР (включая последний), даже если tab_sig уже пуст.
       const stale = sources.some(s => s.source === 'vor_tab' && s.source_version !==
         estimateVersion(signatures.get(s.estimate_name) || { count: 0 }))
-      const needsItems = !hasFileSource && (tabSig !== prev?.tab_sig || prev?.parser_version !== VOR_PARSER_VERSION || stale)
+      const needsItems = stale || (!hasFileSource && (tabSig !== prev?.tab_sig || prev?.parser_version !== VOR_PARSER_VERSION))
       const items = needsItems && sigs.length
         ? await db.read(null, async (tx) => (await tx.query(ITEMS_SQL, [t.id])).rows[0].items, { statementTimeoutMs: 60_000 }) : []
       const docs = positionsFromEstimate(items)

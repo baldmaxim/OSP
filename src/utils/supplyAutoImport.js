@@ -98,9 +98,11 @@ export function planTabImports(sources, docs, signatures) {
     if (existing.source_version === emptyVersion && Number(existing.positions_count ?? existing.positions?.length ?? 0) === 0) continue
     jobs.push({ name: existing.estimate_name, existing, positions: [], version: emptyVersion })
   }
-  if (hasFiles) return jobs
   for (const [name, positions] of docs) {
     const existing = sources.find((s) => s.estimate_name === name) || null
+    // Файл главнее той же линии. Другой файл не делает прежний retained
+    // список вкладки неизменяемым; новые списки при файлах не заводим.
+    if (existing?.source === 'vor_file' || (hasFiles && !existing)) continue
     if (!positions.length && !existing) continue
     if (!signatures.has(name)) continue
     const version = estimateVersion(signatures.get(name))
@@ -114,12 +116,11 @@ export function planTabImports(sources, docs, signatures) {
 // снимке не подменяем сохранённые позиции пустыми; файл-источники не меняем.
 export function currentSourceViews(sources, signatures, docs = null) {
   if (!signatures) return sources
-  const hasFiles = sources.some(s => s.source === 'vor_file')
   return sources.map(s => {
     if (s.source !== 'vor_tab') return s
     if (!signatures.has(s.estimate_name)) return s.positions?.length ? { ...s, positions: [], positions_count: 0 } : s
     const next = docs?.get(s.estimate_name)
-    if (!hasFiles && next && s.source_version !== estimateVersion(signatures.get(s.estimate_name))) {
+    if (next && s.source_version !== estimateVersion(signatures.get(s.estimate_name))) {
       return { ...s, positions: next.map(p => ({ ...p, k: normName(p.name) })), positions_count: next.length }
     }
     return s

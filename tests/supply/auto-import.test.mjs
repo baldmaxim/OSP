@@ -103,6 +103,20 @@ describe('Автозагрузка: вкладка «ВОР» и уборка', 
     assert.equal(old.positions[0].volume, 150, 'исходный список не переписан для readonly')
   })
 
+  it('с ценой retained ВОР A меняет 90 на 12 при другом файловом B; новые табличные ВОР не заводятся', () => {
+    const a = src({ estimate_name: 'A', source: 'vor_tab', source_version: 'vor2:1:old',
+      positions: [{ name: 'Труба', volume: 90 }], positions_count: 1 })
+    const b = src({ estimate_name: 'B', source: 'vor_file', s3_document_id: 'file-b', positions: [{ name: 'Кран', volume: 5 }] })
+    const docs = new Map([['A', [{ name: 'Труба', volume: 12 }]], ['B', [{name: 'Не файл', volume: 100}]], ['C', [{name: 'Новый', volume: 2}]]])
+    const signatures = new Map(['A', 'B', 'C'].map(name => [name, { count: 1, latest: 'new' }]))
+    assert.deepEqual(planTabImports([a, b], docs, signatures).map(j => [j.name, j.positions[0].volume]), [['A', 12]])
+    assert.deepEqual(planCleanup([a, b], [{ estimate_name: 'A', supply_price: 100 }]), [])
+    const views = currentSourceViews([a, b], signatures, docs)
+    assert.equal(views[0].positions[0].volume, 12)
+    assert.equal(views[1], b)
+    assert.equal(a.positions[0].volume, 90, 'overlay не меняет сохранённые данные')
+  })
+
   it('уборка: пустые списки из вкладки «ВОР» при файлах и от удалённых файлов; с ценами — остаются', () => {
     const sources = [
       src({ estimate_name: 'ОВ', s3_document_id: 'f1' }),

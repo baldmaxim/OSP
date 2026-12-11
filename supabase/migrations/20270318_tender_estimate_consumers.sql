@@ -243,12 +243,27 @@ $$;
 ALTER TABLE public.tender_counterparty_proposals ADD COLUMN IF NOT EXISTS proposal_group_id uuid;
 COMMENT ON COLUMN public.tender_counterparty_proposals.proposal_group_id IS
   'Группа файла той же загрузки КП (NULL у старых строк); связь сохраняется при смене версии ВОР.';
+ALTER TABLE public.tender_proposal_files ADD COLUMN IF NOT EXISTS import_source boolean NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX IF NOT EXISTS tender_proposal_files_import_source_key
+  ON public.tender_proposal_files(proposal_group_id) WHERE import_source;
+DO $source$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.tender_proposal_files'::regclass
+    AND conname = 'tender_proposal_files_import_source_check') THEN
+    ALTER TABLE public.tender_proposal_files ADD CONSTRAINT tender_proposal_files_import_source_check
+      CHECK (NOT import_source OR (proposal_group_id IS NOT NULL AND file_kind = 'commercial_proposal'));
+  END IF;
+END
+$source$;
+COMMENT ON COLUMN public.tender_proposal_files.import_source IS
+  'Именно файл импорта цен этой группы КП; последующие файлы/варианты не являются источником цен.';
 
 -- Атомарная замена КП. p_rows = [{i: id позиции ВОР, m: цена материалов, w: цена работ, n?: примечание}].
 -- Объёмы и суммы вычисляет БД; состав ожидаемых версий сверяется под общим замком.
 -- Сотрудник — только выбранный ВОР; legacy-кабинет Supabase — только все текущие ВОР своего открытого тендера.
 CREATE OR REPLACE FUNCTION public.tender_proposal_replace(p_tender uuid, p_counterparty uuid,
-  p_estimate_name text, p_expected_versions uuid[], p_rows jsonb, p_proposal_date date DEFAULT NULL) RETURNS uuid
+  p_estimate_name text, p_expected_versions uuid[], p_rows jsonb, p_proposal_date date DEFAULT NULL,
+  p_clear boolean DEFAULT false) RETURNS uuid
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = public, pg_temp
 AS $$
@@ -259,12 +274,17 @@ DECLARE
   v_group uuid := gen_random_uuid();
   v_prepared jsonb;
   v_rows integer;
+  v_participant_status text;
 BEGIN
   IF auth.uid() IS NULL OR p_tender IS NULL OR p_counterparty IS NULL THEN
     RAISE EXCEPTION 'Нет права загрузки КП' USING ERRCODE = '42501';
   END IF;
+  IF p_clear IS NULL OR (p_clear AND NOT v_staff) THEN
+    RAISE EXCEPTION 'Нет права удаления КП' USING ERRCODE = '42501';
+  END IF;
   IF v_staff THEN
-    IF p_estimate_name IS NULL OR p_proposal_date IS NULL THEN
+    IF (NOT p_clear AND (p_estimate_name IS NULL OR p_proposal_date IS NULL))
+       OR (p_clear AND p_proposal_date IS NOT NULL) THEN
       RAISE EXCEPTION 'Выберите ВОР и дату КП' USING ERRCODE = '22023';
     END IF;
   ELSE
@@ -282,17 +302,19 @@ BEGIN
     RAISE EXCEPTION 'Нужны версии и строки КП' USING ERRCODE = '22023';
   END IF;
   v_rows := jsonb_array_length(p_rows);
-  IF v_rows = 0 OR v_rows > 50000 THEN
-    RAISE EXCEPTION 'Нужен непустой список строк КП (не больше 50 000)' USING ERRCODE = '22023';
+  IF (p_clear AND v_rows <> 0) OR (NOT p_clear AND (v_rows = 0 OR v_rows > 50000)) THEN
+    RAISE EXCEPTION 'Нужен непустой список строк КП (не больше 50 000) или явное удаление КП' USING ERRCODE = '22023';
   END IF;
 
   PERFORM pg_advisory_xact_lock(hashtextextended('tender_estimate_scope:' || p_tender::text, 0));
   -- Под тем же замком проверяем тендер/участника и блокируем изменение их статуса.
   PERFORM 1 FROM public.tenders t WHERE t.id = p_tender AND t.deleted_at IS NULL FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Нет права загрузки КП' USING ERRCODE = '42501'; END IF;
-  PERFORM 1 FROM public.tender_counterparties tc WHERE tc.tender_id = p_tender
-    AND tc.counterparty_id = p_counterparty AND tc.status::text <> 'declined' FOR SHARE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'Нет права загрузки КП' USING ERRCODE = '42501'; END IF;
+  SELECT tc.status::text INTO v_participant_status FROM public.tender_counterparties tc
+    WHERE tc.tender_id = p_tender AND tc.counterparty_id = p_counterparty FOR UPDATE;
+  IF NOT p_clear AND (v_participant_status IS NULL OR v_participant_status = 'declined') THEN
+    RAISE EXCEPTION 'Нет права загрузки КП' USING ERRCODE = '42501';
+  END IF;
   IF NOT v_staff AND NOT coalesce(public.bid_tender_open(p_tender), false) THEN
     RAISE EXCEPTION 'Нет права загрузки КП' USING ERRCODE = '42501';
   END IF;
@@ -309,6 +331,18 @@ BEGIN
   -- обычную правку объёмов строки во время расчёта. Э1 ждёт общего замка.
   PERFORM 1 FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
     AND i.version_id = ANY(v_versions) AND i.superseded_at IS NULL ORDER BY i.id FOR SHARE;
+  IF p_clear THEN
+    DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+      WHERE p.tender_id = p_tender AND p.counterparty_id = p_counterparty AND p.estimate_item_id = i.id
+        AND i.tender_id = p_tender AND i.version_id = ANY(v_versions) AND i.superseded_at IS NULL;
+    -- Статус соответствует всем КП, включая сохранённую историю.
+    IF NOT EXISTS (SELECT 1 FROM public.tender_counterparty_proposals p
+      WHERE p.tender_id = p_tender AND p.counterparty_id = p_counterparty) THEN
+      UPDATE public.tender_counterparties SET status = 'request_sent'
+        WHERE tender_id = p_tender AND counterparty_id = p_counterparty;
+    END IF;
+    RETURN v_group;
+  END IF;
   IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_rows) e WHERE jsonb_typeof(e) <> 'object') THEN
     RAISE EXCEPTION 'Некорректная строка КП' USING ERRCODE = '22023';
   END IF;
@@ -337,6 +371,10 @@ BEGIN
   )
   SELECT jsonb_agg(jsonb_build_object('i', i, 'm', m, 'w', w, 'n', n, 'u', u,
     'tm', tm, 'tw', tw, 't', (tm + tw)::numeric(15,2))) INTO v_prepared FROM totals;
+  IF NOT v_staff AND v_rows <> (
+    SELECT count(*) FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
+      AND i.version_id = ANY(v_versions) AND i.superseded_at IS NULL AND NOT coalesce(i.is_section, false)
+  ) THEN RAISE EXCEPTION 'В шаблоне не все позиции текущих ВОР' USING ERRCODE = '22023'; END IF;
   IF coalesce(jsonb_array_length(v_prepared), 0) <> v_rows THEN
     RAISE EXCEPTION 'КП содержит позиции не из выбранной текущей версии ВОР' USING ERRCODE = '22023';
   END IF;
@@ -349,13 +387,19 @@ BEGIN
     participant_note, proposal_date, proposal_group_id)
   SELECT p_tender, p_counterparty, r.i, r.m, r.w, r.u, r.tm, r.tw, r.t, r.n, p_proposal_date, v_group
    FROM jsonb_to_recordset(v_prepared) r(i uuid, m numeric, w numeric, u numeric, tm numeric, tw numeric, t numeric, n text);
+  -- Статус больше не запаздывает относительно конкурентного удаления.
+  -- Для подрядчика сохраняем ограничение contractor_set_participation.
+  IF v_staff OR v_participant_status <> 'accepted_for_work' THEN
+    UPDATE public.tender_counterparties SET status = 'proposal_provided'
+      WHERE tender_id = p_tender AND counterparty_id = p_counterparty;
+  END IF;
   RETURN v_group;
 END
 $$;
-COMMENT ON FUNCTION public.tender_proposal_replace(uuid,uuid,text,uuid[],jsonb,date) IS
+COMMENT ON FUNCTION public.tender_proposal_replace(uuid,uuid,text,uuid[],jsonb,date,boolean) IS
   'Заменяет только разрешённое КП на текущий состав одной транзакцией, с ожидаемыми версиями. Ответ — группа файла загрузки.';
-REVOKE ALL ON FUNCTION public.tender_proposal_replace(uuid,uuid,text,uuid[],jsonb,date) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.tender_proposal_replace(uuid,uuid,text,uuid[],jsonb,date) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.tender_proposal_replace(uuid,uuid,text,uuid[],jsonb,date,boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.tender_proposal_replace(uuid,uuid,text,uuid[],jsonb,date,boolean) TO authenticated, service_role;
 
 -- 3. Реестр всех реальных КП. По одной расценке на ключ в каждой версии ВОР
 -- (прежние и текущие не вытесняют друг друга); цены сайта и ручные строки отдельно.
@@ -382,9 +426,9 @@ WITH kp AS (
     FROM public.tender_proposal_files f
     JOIN public.s3_documents d ON d.id = f.s3_document_id
     WHERE f.tender_id = p.tender_id AND f.counterparty_id = p.counterparty_id AND f.file_kind = 'commercial_proposal'
-      -- Для новой загрузки точная группа, независимо от времени файла.
+      -- Для новой загрузки только отмеченный исходный файл группы, не её варианты.
       -- Старые строки без группы — прежняя эвристика с границами версии.
-      AND ((p.proposal_group_id IS NOT NULL AND f.proposal_group_id = p.proposal_group_id)
+      AND ((p.proposal_group_id IS NOT NULL AND f.proposal_group_id = p.proposal_group_id AND f.import_source)
         OR (p.proposal_group_id IS NULL
           AND f.created_at >= p.created_at - interval '1 minute' AND f.created_at <= p.created_at + interval '10 minutes'
           AND (v.source = 'legacy' OR f.created_at >= v.created_at)

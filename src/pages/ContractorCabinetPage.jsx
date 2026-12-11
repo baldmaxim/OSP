@@ -380,10 +380,14 @@ function ContractorCabinetPage() {
       const sheet = workbook.Sheets[workbook.SheetNames[0]]
       const excelData = XLSX.utils.sheet_to_json(sheet, { header: 1 })
 
-      const { rows, skippedAmbiguous, notTemplate, invalidAnchors } = matchProposalRows(excelData, estimateItems)
+      const { rows, skippedAmbiguous, notTemplate, invalidAnchors, incompleteBasis } = matchProposalRows(excelData, estimateItems)
 
       if (invalidAnchors) {
         setUploadNote({ kind: 'warn', text: 'В файле есть ID позиций не из текущих ВОР. Скачайте шаблон заново; прежнее КП не изменено.' })
+        return
+      }
+      if (incompleteBasis) {
+        setUploadNote({ kind: 'warn', text: 'В шаблоне не все позиции текущих ВОР. Скачайте новый полный шаблон; прежнее КП не изменено.' })
         return
       }
       // Заполненный файл ВОР сюда не подходит (другие столбцы): цены разъехались бы, а прежнее КП было бы уже стёрто.
@@ -408,10 +412,10 @@ function ContractorCabinetPage() {
 
       // Прежний кабинет Supabase: атомарно заменяем своё КП на все
       // текущие ВОР, история не меняется. На Яндексе этот путь не открыт.
-      await replaceTenderProposal({ tenderId: activeTender.id, counterpartyId: cpId, estimateItems, records: rows })
+      const saved = await replaceTenderProposal({ tenderId: activeTender.id, counterpartyId: cpId, estimateItems, records: rows })
 
       // Статус участия — значение ENUM tender_counterparty_status.
-      await setParticipationStatus(activeTender.id, cpId, 'proposal_provided')
+      if (saved.legacy) await setParticipationStatus(activeTender.id, cpId, 'proposal_provided')
         .catch((statusError) => console.error('Статус участия:', statusError.message))
 
       setUploadNote({

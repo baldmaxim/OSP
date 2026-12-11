@@ -495,6 +495,7 @@ describe('Лента файлов участника: карточка тенд�
       const saved = await page.evaluate(() => window.__fakeDb.tender_proposal_files.at(-1))
       assert.equal(saved.proposal_group_id, 'g-1')
       assert.equal(saved.version_label, 'финальная')
+      assert.notEqual(saved.import_source, true, 'обычный вариант не объявляется исходником импорта цен')
       assert.deepEqual(errors, [])
     } finally {
       await close()

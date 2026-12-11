@@ -1001,8 +1001,8 @@ export default function SupplyPricingPanel({
   // Позиции — только от списков (не пересобираются при каждой цене: строки таблицы не перерисовываются зря).
   // name — ключ цен и связь с вкладкой «ВОР» карточки; title — что видит человек: имя файла, который скачивается (после «новой
   // версии» ключ остаётся прежним, «… V1», а файл — «… v2»; utils/supplyVorVersions.vorTitle).
-  const sourceViews = useMemo(() => [...currentSourceViews(sources, estimate?.signatures, !editable ? estimate?.docs : null), ...tabFallback]
-    .map((s) => ({ source: s, name: s.estimate_name, title: vorTitle(s), positions: mergePositions(s.positions) })), [sources, tabFallback, estimate, editable])
+  const sourceViews = useMemo(() => [...currentSourceViews(sources, estimate?.signatures, estimate?.docs), ...tabFallback]
+    .map((s) => ({ source: s, name: s.estimate_name, title: vorTitle(s), positions: mergePositions(s.positions) })), [sources, tabFallback, estimate])
   const titleOf = useMemo(() => {
     const m = new Map(sourceViews.map((d) => [d.name, d.title]))
     return (name) => m.get(name) || name

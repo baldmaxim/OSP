@@ -202,6 +202,8 @@ current	migration/yandex/20270318_tender_estimate_consumers.sql	INSERT INTO publ
 current	migration/yandex/20270318_tender_estimate_consumers.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
 current	migration/yandex/20270318_tender_estimate_consumers.sql	FROM prices r JOIN public.tender_estimate_items i ON i.id = r.i
 current	migration/yandex/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	migration/yandex/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	migration/yandex/20270318_tender_estimate_consumers.sql	SELECT count(*) FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
 
 # server/osp-api/src/data/allow-contractor.json — метаданные доступа: все строки сотруднику, текущие подрядчику (RLS Э2).
 current	server/osp-api/src/data/allow-contractor.json	"tender_estimate_items": {
@@ -346,6 +348,8 @@ current	supabase/migrations/20270318_tender_estimate_consumers.sql	INSERT INTO p
 current	supabase/migrations/20270318_tender_estimate_consumers.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
 current	supabase/migrations/20270318_tender_estimate_consumers.sql	FROM prices r JOIN public.tender_estimate_items i ON i.id = r.i
 current	supabase/migrations/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	SELECT count(*) FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
 
 # supabase/schemas/kp_rates_registry.sql — исторический слепок/справочная схема до Э1.
 all	supabase/schemas/kp_rates_registry.sql	--   tender_estimate_items USING gin (cost_name gin_trgm_ops), tender_estimate_items(unit)

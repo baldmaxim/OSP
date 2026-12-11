@@ -134,13 +134,33 @@ export function detectColumnsFromHeader(rows, maxScanRows = 6) {
 // Столбец нашего шаблона — признак основания КП, а не просто один из
 // вариантов сопоставления. Даже если пользователь убрал его из карты или
 // выбрал агрегированный формат, нельзя молча проигнорировать прежние ID.
-function templateAnchorColumn(rows, start) {
-  for (let r = 0; r < Math.min(rows.length, Math.max(start, 1)); r++) {
-    const index = (rows[r] || []).findIndex(cell => /не изменя/i.test(String(cell ?? '')))
-    if (index >= 0) return index
+function templateAnchorHeader(rows) {
+  for (let r = 0; r < rows.length; r++) {
+    const index = (rows[r] || []).findIndex(cell => /^id\s*\(\s*не\s+изменять\s*\)$/i.test(String(cell ?? '').trim()))
+    if (index >= 0) return { row: r, column: index }
   }
   return null
 }
+function validateTemplateAnchors(workbook, items) {
+  const ids = new Set(items.map(it => String(it.id)))
+  const unmatched = []
+  for (const sheetName of workbook.SheetNames || []) {
+    const sheet = workbook.Sheets[sheetName]
+    if (!sheet) continue
+    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 })
+    const anchor = templateAnchorHeader(rows)
+    if (!anchor) continue
+    for (let i = anchor.row + 1; i < rows.length; i++) {
+      const id = String(rows[i]?.[anchor.column] ?? '').trim()
+      if (id && !ids.has(id)) unmatched.push({ row: i + 1, name: sheetName, reason: 'ID позиции не относится к текущей версии этого ВОР' })
+    }
+  }
+  return unmatched
+}
+const rejectedTemplate = unmatched => ({
+  records: [], warnings: ['В файле есть ID не из текущего ВОР. Скачайте новый шаблон; КП не изменено.'],
+  unmatched, invalidAnchors: unmatched.length,
+})
 
 // ===== Формат A: по позициям ВОР =====
 // columnMap: { num, code, name, priceMaterial, priceWork, note }.
@@ -177,6 +197,9 @@ export function parseByPosition({
   const itemsOfVor = estimateItems.filter(
     it => isCurrentEstimateRow(it) && estimateDocName(it) === docName && !it.is_section
   )
+  const invalidTemplate = validateTemplateAnchors(workbook, itemsOfVor)
+  if (invalidTemplate.length) return rejectedTemplate(invalidTemplate)
+  const canonicalAnchor = templateAnchorHeader(rows)
   const itemsByDisplay = buildDisplayNumberMap(itemsOfVor)
   const itemsByRowNum = new Map(itemsOfVor.map(it => [String(it.row_number), it]))
   // Матчинг по скрытому якорю (ID позиции) — если файл выгружен из ОСП.
@@ -184,7 +207,7 @@ export function parseByPosition({
 
   const cell = (row, idx) => (idx != null && row[idx] != null) ? row[idx] : null
   const seenItemIds = new Set()
-  const anchorColumn = columnMap.anchor ?? templateAnchorColumn(rows, start)
+  const anchorColumn = canonicalAnchor?.column ?? columnMap.anchor
   let cursor = -1 // индекс в itemsOfVor последней матченной позиции
 
   const normalizeNum = (s) => {
@@ -336,18 +359,8 @@ export function parseByAggregate({
   const itemsOfVor = estimateItems.filter(
     it => isCurrentEstimateRow(it) && estimateDocName(it) === docName && !it.is_section
   )
-  const anchorColumn = templateAnchorColumn(rows, start)
-  if (anchorColumn != null) {
-    const ids = new Set(itemsOfVor.map(it => String(it.id)))
-    for (let i = start; i < end; i++) {
-      const id = String(rows[i]?.[anchorColumn] ?? '').trim()
-      if (id && !ids.has(id)) unmatched.push({ row: i + 1, reason: 'ID позиции не относится к текущей версии этого ВОР' })
-    }
-    if (unmatched.length) return {
-      records: [], warnings: ['В файле есть ID не из текущего ВОР. Скачайте новый шаблон; КП не изменено.'],
-      unmatched, invalidAnchors: unmatched.length,
-    }
-  }
+  const invalidTemplate = validateTemplateAnchors(workbook, itemsOfVor)
+  if (invalidTemplate.length) return rejectedTemplate(invalidTemplate)
   // Группируем позиции по (normalizedName + normalizedUnit) — одна цена может
   // примениться ко множеству строк ВОР с тем же name/unit.
   const itemsByKey = new Map()

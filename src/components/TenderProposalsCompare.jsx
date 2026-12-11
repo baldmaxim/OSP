@@ -6,7 +6,7 @@ import DocTree from './DocTree'
 import { normalizeKey, normalizeUnit } from '../utils/parseProposalExcel'
 import { supplyUnitPrice, supplyTotal } from '../utils/supplyRateHelpers'
 import { fetchAllRowsParallel } from '../utils/fetchAllRows'
-import { loadEstimateVersions, assertCurrentEstimateItems } from '../services/tenderEstimate'
+import { loadEstimateVersions, replaceTenderProposal } from '../services/tenderEstimate'
 import { comparisonEstimateItems, historicalEstimateVersions, estimateDocName, estimateVersionLabel, isCurrentEstimateRow } from '../utils/tenderEstimateVersions'
 import './TenderProposalsCompare.css'
 
@@ -569,29 +569,8 @@ function TenderProposalsCompare({
     const where = selectedDoc === 'all' ? 'для текущих ВОР тендера' : `для текущего ВОР «${selectedDoc}»`
     if (!window.confirm(`Удалить КП контрагента «${cpName}» ${where}?`)) return
     try {
-      await assertCurrentEstimateItems(tenderId, estimateItems, selectedDoc === 'all' ? null : selectedDoc)
-      const ids = itemsOfScope.map(it => it.id)
-      for (let i = 0; i < ids.length; i += 100) {
-        const { error } = await db.from('tender_counterparty_proposals').delete()
-          .eq('tender_id', tenderId).eq('counterparty_id', cpId)
-          .in('estimate_item_id', ids.slice(i, i + 100))
-        if (error) throw error
-      }
-
-      const { data: remaining, error: remainingError } = await db
-        .from('tender_counterparty_proposals')
-        .select('id')
-        .eq('tender_id', tenderId)
-        .eq('counterparty_id', cpId)
-        .limit(1)
-      if (remainingError) throw remainingError
-      if (!remaining || remaining.length === 0) {
-        await db
-          .from('tender_counterparties')
-          .update({ status: 'request_sent' })
-          .eq('tender_id', tenderId)
-          .eq('counterparty_id', cpId)
-      }
+      await replaceTenderProposal({ tenderId, counterpartyId: cpId,
+        docName: selectedDoc === 'all' ? null : selectedDoc, estimateItems, records: [], clear: true })
       await loadProposals()
     } catch (err) {
       alert('Ошибка удаления: ' + err.message)

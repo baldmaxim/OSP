@@ -257,6 +257,23 @@ for (const y of [false, true]) describe(`Э2: ${y ? 'Яндекс, загото�
       const state = JSON.parse(sql(`select row_to_json(s) from public.tender_supply_import_state s where tender_id = '${T}'`))
       assert.equal(state.positions_count, 1)
       assert.match(state.tab_sig, /ОВ=vor2:2:/, state.tab_sig)
+      const fileB = id('aeff')
+      sql(`update public.tender_supply_sources set source_version = 'vor2:1:old',
+        positions = '[{"name":"Труба","unit":"м","volume":90}]' where tender_id = '${T}' and estimate_name = 'ОВ';
+        insert into public.tender_vor_supply_rates (tender_id, estimate_name, material_name, unit, supply_price)
+          values ('${T}', 'ОВ', 'Труба', 'м', 100);
+        insert into public.s3_documents (id, owner_type, owner_id, s3_key, file_name, doc_category)
+          values ('${fileB}', 'tender', '${T}', 'test/b.xlsx', 'B.xlsx', 'vor');
+        insert into public.tender_supply_sources (tender_id, estimate_name, source, s3_document_id, file_name, source_version, positions)
+          select '${T}', 'B', 'vor_file', d.id, d.file_name, 'file:' || d.id || ':' || (to_json(d.created_at) #>> '{}'),
+            '[{"name":"Кран","unit":"шт","volume":5}]' from public.s3_documents d where d.id = '${fileB}'`)
+      await job.runOnce()
+      assert.equal(sql(`select positions->0->>'volume' from public.tender_supply_sources where tender_id = '${T}' and estimate_name = 'ОВ'`), '12')
+      assert.equal(sql(`select supply_price from public.tender_vor_supply_rates where tender_id = '${T}' and estimate_name = 'ОВ'`), '100.00')
+      assert.equal(sql(`select positions->0->>'volume' from public.tender_supply_sources where tender_id = '${T}' and estimate_name = 'B'`), '5')
+      sql(`delete from public.tender_supply_sources where tender_id = '${T}' and estimate_name = 'B';
+        delete from public.s3_documents where id = '${fileB}'`)
+
     } finally {
       await pg.close()
     }
@@ -264,8 +281,8 @@ for (const y of [false, true]) describe(`Э2: ${y ? 'Яндекс, загото�
 
   it('атомарная замена КП: отказ на весь состав до DELETE, staff и прежние права подрядчика', () => {
     const list = [{ i: currentWork, m: 0, w: 20 }, { i: currentMat, m: 25, w: 0 }]
-    const rpc = (versions, input, { doc = "'ОВ'", cp = CP, date = "'2026-12-11'" } = {}) =>
-      `select public.tender_proposal_replace('${T}', '${cp}', ${doc}, array[${versions.map(v => "'" + v + "'").join(',')}]::uuid[], '${JSON.stringify(input)}'::jsonb, ${date})`
+    const rpc = (versions, input, { doc = "'ОВ'", cp = CP, date = "'2026-12-11'", clear = false } = {}) =>
+      `select public.tender_proposal_replace('${T}', '${cp}', ${doc}, array[${versions.map(v => "'" + v + "'").join(',')}]::uuid[], '${JSON.stringify(input)}'::jsonb, ${date}, ${clear})`
     const before = sql(`select json_agg(p order by id) from public.tender_counterparty_proposals p where tender_id = '${T}'`)
     assert.throws(() => as(STAFF, rpc([oldVersion], list)), /ВОР уже изменили/)
     assert.throws(() => as(STAFF, rpc([currentVersion], [list[0], { ...list[1], i: OLD_MAT }])), /не из выбранной/)
@@ -274,13 +291,23 @@ for (const y of [false, true]) describe(`Э2: ${y ? 'Яндекс, загото�
     assert.throws(() => as(STRANGER, rpc([currentVersion], list, { doc: 'null', date: 'null' })), /Нет права/)
     assert.equal(sql(`select json_agg(p order by id) from public.tender_counterparty_proposals p where tender_id = '${T}'`), before)
     const nextDoc = JSON.parse(as(STAFF, `select public.tender_estimate_replace('${T}', 'ВОР 2', '${values}'::jsonb, null)`)).version_id
+    const bRows = JSON.parse(sql(`select json_agg(id order by row_number) from public.tender_estimate_items where version_id = '${nextDoc}'`))
+    priceRow(STAFF, bRows[0], 'work')
+    const beforeB = sql(`select json_agg(p order by id) from public.tender_counterparty_proposals p where tender_id = '${T}'`)
     if (y) {
       assert.throws(() => as(VENDOR, rpc([currentVersion, nextDoc], list, { doc: 'null', date: 'null' })), /Нет права/)
     } else {
       assert.throws(() => as(VENDOR, rpc([currentVersion], list, { doc: 'null', date: 'null' })), /ВОР уже изменили/)
       assert.throws(() => as(VENDOR, rpc([currentVersion, nextDoc], list, { doc: 'null', cp: CP2, date: 'null' })), /Нет права/)
-      assert.match(as(VENDOR, rpc([currentVersion, nextDoc], list, { doc: 'null', date: 'null' })), /^[0-9a-f-]{36}$/)
+      assert.throws(() => as(VENDOR, rpc([currentVersion, nextDoc], list, { doc: 'null', date: 'null' })), /не все позиции/)
     }
+    assert.throws(() => as(VENDOR, rpc([currentVersion, nextDoc], [], { doc: 'null', date: 'null', clear: true })), /Нет права/)
+    assert.equal(sql(`select json_agg(p order by id) from public.tender_counterparty_proposals p where tender_id = '${T}'`), beforeB,
+      'частичная загрузка не стирает КП B')
+    if (!y) assert.match(as(VENDOR, rpc([currentVersion, nextDoc], [...list, ...bRows.map(i => ({ i, m: 0, w: 0 }))],
+      { doc: 'null', date: 'null' })), /^[0-9a-f-]{36}$/)
+    as(STAFF, rpc([nextDoc], [], { doc: "'ВОР 2'", date: 'null', clear: true }))
+    assert.equal(sql(`select status::text from public.tender_counterparties where tender_id = '${T}' and counterparty_id = '${CP}'`), 'proposal_provided')
     as(STAFF, `select public.tender_estimate_replace('${T}', 'ВОР 2', '[]', '${nextDoc}')`)
     currentGroup = as(STAFF, rpc([currentVersion], list))
     assert.match(currentGroup, /^[0-9a-f-]{36}$/)
@@ -294,12 +321,12 @@ for (const y of [false, true]) describe(`Э2: ${y ? 'Яндекс, загото�
   }, async () => {
     const { Client } = createRequire(path.join(server, 'package.json'))('pg')
     const con = { host: '127.0.0.1', port: db.port, user: 'postgres', database: 'postgres' }
-    const a = new Client(con), b = new Client(con), c = new Client(con)
-    await Promise.all([a.connect(), b.connect(), c.connect()])
+    const a = new Client(con), b = new Client(con), c = new Client(con), d = new Client(con)
+    await Promise.all([a.connect(), b.connect(), c.connect(), d.connect()])
     try {
       const begin = asText(STAFF, '').replace(/;\s*commit;$/, '')
       // asText produces a trailing empty command; set claims/role in each transaction.
-      await Promise.all([a.query(begin), b.query(begin), c.query(begin)])
+      await Promise.all([a.query(begin), b.query(begin), c.query(begin), d.query(begin)])
       await a.query(replace(currentVersion))
       let finished = false
       const pending = b.query(`insert into public.tender_counterparty_proposals (tender_id, counterparty_id, estimate_item_id, unit_price_works)
@@ -308,15 +335,21 @@ for (const y of [false, true]) describe(`Э2: ${y ? 'Яндекс, загото�
       const atomic = c.query(`select public.tender_proposal_replace('${T}', '${CP}', 'ОВ',
           array['${currentVersion}']::uuid[], '[{"i":"${currentWork}","m":0,"w":50}]', '2026-12-11')`)
         .then(() => { replaced = true; return null }, e => { replaced = true; return e })
+      let cleared = false
+      const clearing = d.query(`select public.tender_proposal_replace('${T}', '${CP}', null,
+        array['${currentVersion}']::uuid[], '[]', null, true)`).then(() => { cleared = true; return null }, e => { cleared = true; return e })
       await new Promise(r => setTimeout(r, 80))
       assert.equal(finished, false, 'запись ждёт замка текущей версии')
       assert.equal(replaced, false, 'атомарная замена ждёт общий замок Э1')
+      assert.equal(cleared, false, 'очистка ждёт общий замок Э1')
       await a.query('commit')
       const err = await pending
       assert.equal(err?.code, '40001', err?.message)
       await b.query('rollback')
       assert.equal((await atomic)?.code, '40001')
       await c.query('rollback')
+      assert.equal((await clearing)?.code, '40001')
+      await d.query('rollback')
       assert.equal(count('tender_counterparty_proposals'), '5')
       assert.equal(count('tender_counterparty_proposals', `proposal_group_id = '${currentGroup}'`), '2')
       // Исходный файл этой загрузки дошёл ПОСЛЕ смены ВОР. Точная группа
@@ -324,13 +357,32 @@ for (const y of [false, true]) describe(`Э2: ${y ? 'Яндекс, загото�
       const delayed = id('a0ff')
       sql(`insert into public.s3_documents (id, owner_type, owner_id, s3_key, file_name)
           values ('${delayed}', 'tender', '${T}', 'test/late.xlsx', 'КП с точной группой.xlsx');
+        insert into public.tender_proposal_files (tender_id, counterparty_id, s3_document_id, file_kind, proposal_group_id, import_source, created_at)
+          values ('${T}', '${CP}', '${delayed}', 'commercial_proposal', '${currentGroup}', true, clock_timestamp());
+        insert into public.s3_documents (id, owner_type, owner_id, s3_key, file_name)
+          values ('${id('a0fe')}', 'tender', '${T}', 'test/variant.xlsx', 'КП вариант.xlsx');
         insert into public.tender_proposal_files (tender_id, counterparty_id, s3_document_id, file_kind, proposal_group_id, created_at)
-          values ('${T}', '${CP}', '${delayed}', 'commercial_proposal', '${currentGroup}', clock_timestamp());
+          values ('${T}', '${CP}', '${id('a0fe')}', 'commercial_proposal', '${currentGroup}', clock_timestamp() - interval '1 minute');
         refresh materialized view concurrently ${mv}`)
       assert.equal(sql(`select count(*) from public.kp_rates_registry_mv where estimate_version_id = '${currentVersion}' and source_doc_id = '${delayed}'`.replace('public.kp_rates_registry_mv', mv)), '2')
+      sql(`delete from public.s3_documents where id = '${delayed}'; refresh materialized view concurrently ${mv}`)
+      assert.equal(sql(`select count(*) from ${mv} where estimate_version_id = '${currentVersion}' and source_doc_id is null`), '2',
+        'удалённый исходник не подменяется оставшимся вариантом группы')
+
     } finally {
-      await Promise.all([a.end(), b.end(), c.end()])
+      await Promise.all([a.end(), b.end(), c.end(), d.end()])
     }
+  })
+
+  it('явная очистка staff одной транзакцией сбрасывает статус только при отсутствии всех КП', () => {
+    const v = sql(`select id from public.tender_estimate_versions where tender_id = '${T}' and superseded_at is null`)
+    const w = sql(`select id from public.tender_estimate_items where version_id = '${v}' and code = 'Р'`)
+    sql(`insert into public.tender_counterparties (tender_id, counterparty_id, status) values ('${T}', '${CP2}', 'proposal_provided')`)
+    as(STAFF, `select public.tender_proposal_replace('${T}', '${CP2}', 'ОВ', array['${v}']::uuid[],
+      '[{"i":"${w}","m":0,"w":20}]', '2026-12-11')`)
+    as(STAFF, `select public.tender_proposal_replace('${T}', '${CP2}', null, array['${v}']::uuid[], '[]', null, true)`)
+    assert.equal(count('tender_counterparty_proposals', `counterparty_id = '${CP2}'`), '0')
+    assert.equal(sql(`select status::text from public.tender_counterparties where tender_id = '${T}' and counterparty_id = '${CP2}'`), 'request_sent')
   })
 
   it('служба: последний ВОР исчез с историческим КП; прежняя подпись уже пуста; цены сохраняются, отказ чтения не очищает', {
@@ -360,7 +412,7 @@ for (const y of [false, true]) describe(`Э2: ${y ? 'Яндекс, загото�
       const w = sql(`select id from public.tender_estimate_items where version_id = '${v}' and code = 'Р'`)
       priceRow(STAFF, w, 'work')
       sql(`insert into public.tender_vor_supply_rates (tender_id, estimate_name, material_name, unit, supply_price)
-        values ('${T}', 'ОВ', 'Труба', 'м', 100)`)
+        select '${T}', 'ОВ', 'Труба', 'м', 100 where not exists (select 1 from public.tender_vor_supply_rates where tender_id = '${T}' and estimate_name = 'ОВ' and material_name = 'Труба')`)
       const previousRows = count('tender_estimate_items', `tender_id = '${T}'`)
       as(STAFF, `select public.tender_estimate_replace('${T}', 'ОВ', '[]', '${v}')`)
       assert.equal(count('tender_estimate_items', `tender_id = '${T}'`), previousRows)

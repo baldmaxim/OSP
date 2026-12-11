@@ -74,6 +74,10 @@ function seedVersioned() {
         total_materials: tm, total_works: tw, total_cost: tm + tw, participant_note: r.n, proposal_date: args.p_proposal_date,
         proposal_group_id: group, created_at: date })
     }
+    const participant = db.tender_counterparties.find(p => p.tender_id === args.p_tender && p.counterparty_id === args.p_counterparty)
+    if (participant && (!args.p_clear || !db.tender_counterparty_proposals.some(r => r.tender_id === args.p_tender && r.counterparty_id === args.p_counterparty))) {
+      participant.status = args.p_clear ? 'request_sent' : 'proposal_provided'
+    }
     return { data: group, error: null }
   }
 }
@@ -157,6 +161,9 @@ describe('Э2: сравнение и загрузка КП по версиям',
       }))
       assert.deepEqual(got.items, ['e2-gone', 'e2-old-mat', 'e2-old-work'])
       assert.equal(got.status, 'proposal_provided')
+      const clear = await page.evaluate(() => window.__supabaseStats.requests.filter(r => r.table === 'rpc:tender_proposal_replace').at(-1)?.args)
+      assert.equal(clear.p_clear, true)
+      assert.deepEqual(clear.p_rows, [])
       await select(page).selectOption('e2-v1')
       assert.equal(normalized(await total(page).innerText()), '1 750')
       assert.deepEqual(errors, [])
@@ -181,6 +188,79 @@ describe('Э2: сравнение и загрузка КП по версиям',
       assert.ok(group, 'атомарная замена вернула группу файла')
       await select(page).selectOption('e2-v1')
       assert.equal(normalized(await total(page).innerText()), '1 750')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('непрочитанный файл B сразу сбрасывает распознавание A, медленное старое чтение не возвращает превью', async () => {
+    const { page, errors, dialogs, close } = await open()
+    try {
+      await page.getByRole('button', { name: /Загрузить КП/ }).click()
+      const modal = page.locator('.vor-import-modal')
+      const input = modal.locator('input[type=file]')
+      const save = modal.getByRole('button', { name: 'Сохранить КП' })
+      await input.setInputFiles(currentKpFile())
+      await modal.getByRole('button', { name: 'Распознать', exact: true }).click()
+      assert.equal(await save.isEnabled(), true)
+      await page.evaluate(() => {
+        const native = File.prototype.arrayBuffer
+        File.prototype.arrayBuffer = function () {
+          if (this.name === 'B.xlsx') return new Promise((resolve, reject) => setTimeout(() => reject(new Error('Ошибка тестового B')), 300))
+          if (this.name === 'slow.xlsx') return new Promise((resolve, reject) => setTimeout(() => native.call(this).then(resolve, reject), 700))
+          return native.call(this)
+        }
+      })
+      await input.setInputFiles({ ...currentKpFile(), name: 'slow.xlsx' })
+      await input.setInputFiles({ ...currentKpFile(), name: 'B.xlsx' })
+      assert.equal(await save.isEnabled(), false)
+      await page.waitForTimeout(900)
+      assert.match(dialogs.at(-1), /Ошибка тестового B/)
+      assert.equal(await save.isEnabled(), false)
+      assert.equal(await modal.getByRole('button', { name: 'Распознать', exact: true }).isEnabled(), false)
+      const got = await page.evaluate(() => ({
+        rows: window.__fakeDb.tender_counterparty_proposals.filter(r => r.tender_id === 'tender-1').length,
+        writes: window.__supabaseStats.requests.filter(r => r.table === 'rpc:tender_proposal_replace').length,
+      }))
+      assert.deepEqual(got, { rows: 5, writes: 0 })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('во время RPC смена файла не подменяет оригинал группы КП', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.getByRole('button', { name: /Загрузить КП/ }).click()
+      const modal = page.locator('.vor-import-modal')
+      const input = modal.locator('input[type=file]')
+      await input.setInputFiles({ ...currentKpFile(), name: 'A.xlsx' })
+      await modal.getByRole('button', { name: 'Распознать', exact: true }).click()
+      await page.evaluate(() => {
+        const original = window.__fakeRpc.tender_proposal_replace
+        window.__fakeRpc.tender_proposal_replace = async args => {
+          window.__replacePending = true
+          await new Promise(r => { window.__releaseReplace = r })
+          return original(args)
+        }
+      })
+      await modal.getByRole('button', { name: 'Сохранить КП' }).click()
+      await page.waitForFunction(() => window.__replacePending)
+      assert.equal(await input.isEnabled(), false)
+      await page.evaluate(() => {
+        const input = document.querySelector('.vor-import-modal input[type=file]')
+        const transfer = new DataTransfer()
+        transfer.items.add(new File(['B'], 'B.xlsx'))
+        input.files = transfer.files
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+        window.__releaseReplace()
+      })
+      await modal.waitFor({ state: 'hidden', timeout: 20000 })
+      const result = await page.evaluate(() => {
+        const db = window.__fakeDb
+        const group = db.tender_counterparty_proposals.find(r => r.estimate_item_id === 'e2-new-work').proposal_group_id
+        const file = db.tender_proposal_files.find(f => f.proposal_group_id === group)
+        return { name: db.s3_documents.find(d => d.id === file?.s3_document_id)?.file_name, original: file?.import_source }
+      })
+      assert.deepEqual(result, { name: 'A.xlsx', original: true })
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -281,6 +361,47 @@ describe('Э2: сравнение и загрузка КП по версиям',
       assert.deepEqual(got, { volume: 150, price: 100 }, 'readonly не записывает изменения')
       assert.deepEqual(errors, [])
     } finally { await close() }
+  })
+
+  it('снабжение: сохранённый ВОР A с ценой и другим файлом B показывает только новую потребность (обычно и readonly)', async () => {
+    for (const readOnly of [true, false]) {
+      const { page, errors, close } = await open({ readOnly })
+      try {
+        await page.evaluate(async () => {
+          const db = window.__fakeDb
+          db.tender_supply_sources.push({
+            id: 'e2-source-a', tender_id: 'tender-1', estimate_name: 'ОВ', source: 'vor_tab',
+            source_version: 'vor2:1:old', row_version: 1, positions_count: 1,
+            positions: [{ name: 'Труба текущая', k: 'труба текущая', volume: 90, unit: 'м' }],
+          }, {
+            id: 'e2-source-b', tender_id: 'tender-1', estimate_name: 'B', source: 'vor_file', s3_document_id: 'e2-file-b',
+            file_name: 'B.xlsx', source_version: 'file:e2-file-b:2026-12-01T00:00:00Z', row_version: 1, positions_count: 1,
+            positions: [{ name: 'Кран', k: 'кран', volume: 5, unit: 'шт' }],
+          })
+          db.s3_documents.push({ id: 'e2-file-b', owner_type: 'tender', owner_id: 'tender-1', doc_category: 'vor_statement',
+            file_name: 'B.xlsx', s3_key: 'test/b.xlsx', created_at: '2026-12-01T00:00:00Z' })
+          db.tender_vor_supply_rates.push({ id: 'e2-price-a', tender_id: 'tender-1', estimate_name: 'ОВ',
+            material_name: 'Труба текущая', material_key: 'труба текущая', unit: 'м', supply_price: 100, row_version: 1 })
+          window.__navigate('/tenders/tender-2')
+          await new Promise(r => setTimeout(r, 120))
+          window.__navigate('/tenders/tender-1?tab=anl&sub=mats')
+        })
+        const row = page.locator('.sp-table tbody tr', { hasText: 'Труба текущая' })
+        await row.waitFor()
+        await settle(page)
+        assert.match(await row.innerText(), /12/)
+        assert.doesNotMatch(await row.innerText(), /90/)
+        if (!readOnly) await page.waitForFunction(() => window.__fakeDb.tender_supply_sources.find(s => s.id === 'e2-source-a')?.positions[0]?.volume === 12)
+        const got = await page.evaluate(() => {
+          const db = window.__fakeDb
+          return [db.tender_supply_sources.find(s => s.id === 'e2-source-a').positions[0].volume,
+            db.tender_supply_sources.find(s => s.id === 'e2-source-b').positions[0].volume,
+            db.tender_vor_supply_rates.find(s => s.id === 'e2-price-a').supply_price]
+        })
+        assert.deepEqual(got, [readOnly ? 90 : 12, 5, 100])
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    }
   })
 
   it('телефон и право только просмотра: история доступна, правки недоступны, переключатель не расширяет экран', async () => {

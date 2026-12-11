@@ -106,15 +106,15 @@ export async function assertCurrentEstimateItems(tenderId, rows, docName = null)
 // Обновление всего КП на выбранный ВОР (сотрудник) или всех текущих строк
 // (прежний кабинет Supabase). Компактная запись одной транзакцией: цены и
 // примечания, не дублируем объёмы/суммы, которые вычислит БД.
-const PROPOSAL_PAYLOAD_LIMIT = 2 * 1024 * 1024 - 1024
+const PROPOSAL_PAYLOAD_LIMIT = 48 * 1024 * 1024 // /api/db/ — 50 MiB с запасом под конверт
 const missingProposalRpc = error => ['42883', 'PGRST202'].includes(String(error?.code))
   && /tender_proposal_replace/i.test(error?.message || '')
 const versionedBasis = rows => rows.some(row => 'version_id' in row || 'superseded_at' in row)
 
-export async function replaceTenderProposal({ tenderId, counterpartyId, docName = null, estimateItems, records, proposalDate = null }) {
+export async function replaceTenderProposal({ tenderId, counterpartyId, docName = null, estimateItems, records, proposalDate = null, clear = false }) {
   const basis = estimateItems.filter(r => isCurrentEstimateRow(r) && (docName == null || estimateDocName(r) === docName))
   const allowed = new Set(basis.filter(r => !r.is_section).map(r => r.id))
-  if (!records.length || records.some(r => !allowed.has(r.estimate_item_id)) ||
+  if ((clear ? records.length !== 0 : !records.length) || records.some(r => !allowed.has(r.estimate_item_id)) ||
       new Set(records.map(r => r.estimate_item_id)).size !== records.length) {
     throw new Error('В КП есть неверные или повторные позиции. Распознайте файл по текущей версии ВОР.')
   }
@@ -125,12 +125,14 @@ export async function replaceTenderProposal({ tenderId, counterpartyId, docName 
     p_expected_versions: [...new Set(basis.map(r => r.version_id).filter(Boolean))],
     p_rows: records.map(r => ({ i: r.estimate_item_id, m: r.unit_price_materials, w: r.unit_price_works,
       ...(r.participant_note ? { n: String(r.participant_note) } : {}) })),
-    p_proposal_date: proposalDate,
+    p_proposal_date: proposalDate, p_clear: clear,
   }
-  if (records.length > 50000 || new TextEncoder().encode(JSON.stringify(args)).length > PROPOSAL_PAYLOAD_LIMIT) {
-    throw new Error('КП превышает допустимый размер одной загрузки. Обратитесь к администратору; прежнее КП не изменено.')
-  }
-  const { data, error } = await db.rpc('tender_proposal_replace', args)
+  const oversized = records.length > 50000 || new TextEncoder().encode(JSON.stringify(args)).length > PROPOSAL_PAYLOAD_LIMIT
+  if (oversized && versionedBasis(basis)) throw new Error('КП превышает допустимый размер одной загрузки. Обратитесь к администратору; прежнее КП не изменено.')
+  // До версий крупный файл по-прежнему загружается порциями. Для проверки
+  // наличия функции достаточно запроса без версий и строк, который заведомо
+  // отклоняется современной БД до какой-либо записи.
+  const { data, error } = await db.rpc('tender_proposal_replace', oversized ? { ...args, p_expected_versions: [], p_rows: [] } : args)
   if (!error) {
     if (!data || typeof data !== 'string') throw new Error('Сервер не подтвердил замену КП. Обновите страницу.')
     return { proposalGroupId: data }
@@ -149,6 +151,16 @@ export async function replaceTenderProposal({ tenderId, counterpartyId, docName 
     const { error: delErr } = await db.from('tender_counterparty_proposals').delete()
       .eq('tender_id', tenderId).eq('counterparty_id', counterpartyId).in('estimate_item_id', ids.slice(start, start + 100))
     if (delErr) throw delErr
+  }
+  if (clear) {
+    const { data: remaining, error: remainingErr } = await db.from('tender_counterparty_proposals').select('id')
+      .eq('tender_id', tenderId).eq('counterparty_id', counterpartyId).limit(1)
+    if (remainingErr) throw remainingErr
+    if (!remaining?.length) {
+      const { error: statusErr } = await db.from('tender_counterparties').update({ status: 'request_sent' })
+        .eq('tender_id', tenderId).eq('counterparty_id', counterpartyId)
+      if (statusErr) throw statusErr
+    }
   }
   const payload = records.map(r => ({ ...r, tender_id: tenderId, counterparty_id: counterpartyId,
     ...(proposalDate ? { proposal_date: proposalDate } : {}) }))
