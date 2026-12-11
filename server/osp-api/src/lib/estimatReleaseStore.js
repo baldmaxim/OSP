@@ -606,17 +606,23 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
           const prepared=await readFresh(c,expected,operation,deadlineAt,assertCreate,async(result,request)=>{
             const pending=await prepare(who,c,expected,batch,result,request,request.signal,deadlineAt,assertCreate,workbookHold)
             if(pending.done)return pending
+            checkLease(c,request.signal,deadlineAt,assertCreate)
             const priceToken=result.data.priceToken
             reserveCheck()
             const snapshot=generator.createEstimatReleaseSnapshot(result.data)
             result.data=null // убираем исходный DTO из удерживаемого runtime результата до XLSX
-            writable(request.signal)
+            checkLease(c,request.signal,deadlineAt,assertCreate)
             const load=generator.estimateEstimatVorBookLoad(snapshot)
             const options=releaseBookOptions(load,memoryInfo())
             const snapshotSha256=sha(JSON.stringify(snapshot))
+            checkLease(c,request.signal,deadlineAt,assertCreate)
             let bytes=generator.buildEstimatVorBook(snapshot,options)
             try {
-              writable(request.signal)
+              // Синхронный writer может задержать callback таймера. Не
+              // начинаем reader/SHA после истечения абсолютного срока.
+              checkLease(c,request.signal,deadlineAt,assertCreate)
+              await new Promise(resolve=>setImmediate(resolve))
+              checkLease(c,request.signal,deadlineAt,assertCreate)
               if(!(bytes instanceof Uint8Array)||!bytes.byteLength||bytes.byteLength>30*MiB)throw fail('source_too_large')
               // Reader разбирает листы по одному. Для 6000×4 замер отдельно:
               // peak 361 MiB при baseline 106 MiB. С запасом: 96 MiB + 500
@@ -624,7 +630,11 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
               // Уже удерживаемая книга/RSS учтена cgroup; не обещаем вместимость.
               const verifyExtra=Math.min(load.estimatedExtraBytes,96*MiB+load.cells*500+load.textBytes*6+load.rows*256)
               reserveCheck(verifyExtra)
+              checkLease(c,request.signal,deadlineAt,assertCreate)
               const verified=generator.verifyEstimatVorBook(bytes,snapshot,options)
+              checkLease(c,request.signal,deadlineAt,assertCreate)
+              await new Promise(resolve=>setImmediate(resolve))
+              checkLease(c,request.signal,deadlineAt,assertCreate)
               reserveCheck()
               if(verified.empty!==(snapshot.rows.length===0)||!PUBLICATION_ERRORS.has(verified.publicationError)
                 ||verified.empty!==(verified.publicationError==='empty'))throw fail('verification_failed')

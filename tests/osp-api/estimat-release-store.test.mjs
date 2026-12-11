@@ -508,6 +508,28 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
     assert.equal(reads,before+1,'нет второго HTTP при недостатке бюджета')
     assert.deepEqual(await pointers(f),old);assert.ok((await releases(f)).every(r=>r.status==='failed'))
   })
+  it('синхронный writer исчерпал монотонный срок до таймера: ни verify, ни PUT, ни нового базиса',async()=>{
+    const f=await newLink(),old=await pointers(f),oldBases=await allBases(f),before=reads,n=files.size
+    let built=0,verified=0
+    const deadlineAt=performance.now()+1000
+    const g={...fakeGenerator,
+      buildEstimatVorBook:snapshot=>{built++;const bytes=fakeGenerator.buildEstimatVorBook(snapshot)
+        // Синхронная работа не даёт таймеру AbortSignal выполнить callback.
+        while(performance.now()<=deadlineAt){} // только короткая синтетическая модель
+        return bytes},
+      verifyEstimatVorBook:(...args)=>{verified++;return fakeGenerator.verifyEstimatVorBook(...args)}}
+    const shortRuntime={...runtime,readContent:(id,opt,consume)=>{
+      assert.ok(opt.deadlineMs>0&&opt.deadlineMs<=1000)
+      // Синтетический ответ приходит сразу; обычный fixture проверяет 12 с.
+      return runtime.readContent(id,{...opt,deadlineMs:12000},consume)
+    }}
+    const s=makeStore({generator:g,runtime:shortRuntime})
+    await assert.rejects(form(f,params(f,{deadlineAt}),U.edit,s),{code:'integration_disabled'})
+    await s.idle()
+    assert.equal(built,1);assert.equal(verified,0);assert.equal(files.size,n);assert.equal(reads,before+1)
+    assert.deepEqual(await pointers(f),old);assert.deepEqual(await allBases(f),oldBases)
+    assert.ok((await releases(f)).every(r=>r.status==='failed'))
+  })
   it('отмена клиента после PUT освобождает собственную аренду сразу, повтор с тем же ключом готовит новый выпуск',async()=>{
     const f=await newLink(),opts=params(f),old=await pointers(f),ac=new AbortController()
     putHook=()=>ac.abort()
