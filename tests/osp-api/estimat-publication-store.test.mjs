@@ -328,6 +328,28 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     assert.equal((await rows(emptyLoad.version.version_id)).length,0);assert.equal((await capture(cp2))[0].publication_id,latest.publicationId)
     assert.equal((await events(f)).length,3)
   })
+  it('пустой маркер A не входит в ожидаемый состав КП: общее удаление B сохраняет прежнее КП A',async()=>{
+    const a=await newLink({name:'Смета А'}),a1=await load(a),[aWork]=(await rows(a1.version.version_id)).filter(i=>i.code==='Р')
+    const gA=await cp(a,'Смета А',a1.version.version_id,[{i:aWork.id,m:0,w:5}])
+    await newRelease(a,{...a.data,contentToken:TOKEN('c'),rows:[]})
+    const empty=await load(a,a.release,{expectedEstimateVersion:a1.version.version_id})
+    assert.equal(empty.version.rows,0);assert.equal(empty.version.previous_kept,true)
+    const b=await newLink({name:'Смета Б',existingTender:a.tender}),pB=await publish(b),b1=await load(b)
+    const [bWork]=(await rows(b1.version.version_id)).filter(i=>i.code==='Р')
+    const gB=await cp(b,'Смета Б',b1.version.version_id,[{i:bWork.id,m:0,w:7}])
+    assert.equal((await capture(gB))[0].publication_id,pB.publicationId)
+    // Общий путь staff p_clear=true/p_estimate_name=null: клиент передаёт
+    // только версии фактических текущих строк, не пустой маркер A.
+    await cp(b,null,b1.version.version_id,[],U.edit,true)
+    const historical=await one('select proposal_group_id from public.tender_counterparty_proposals where estimate_item_id=$1',[aWork.id])
+    assert.equal(historical.proposal_group_id,gA)
+    assert.equal((await one('select count(*)::int n from public.tender_counterparty_proposals where estimate_item_id=$1',[bWork.id])).n,0)
+    assert.equal((await capture(gB))[0].publication_id,pB.publicationId)
+    await assert.rejects(cp(a,'Смета А',empty.version.version_id,[],U.edit,true),{code:'40001'})
+    const again=await cp(b,'Смета Б',b1.version.version_id,[{i:bWork.id,m:0,w:8}])
+    assert.equal((await capture(again))[0].publication_id,pB.publicationId)
+    assert.equal((await one('select rows_count from public.tender_estimate_versions where id=$1',[empty.version.version_id])).rows_count,0)
+  })
   it('права, текущий указатель, несовместимый архив, точная точность numeric; forged public RPC не загружает выпуск',async()=>{
     const x=await newLink(),n=heads
     await assert.rejects(publish(x,x.release,{},U.foreign),{code:'release_not_found'})

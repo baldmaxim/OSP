@@ -667,7 +667,10 @@ BEGIN
 
   SELECT array_agg(v.id ORDER BY v.id) INTO v_versions FROM public.tender_estimate_versions v
    WHERE v.tender_id = p_tender AND v.superseded_at IS NULL
-     AND (p_estimate_name IS NULL OR v.estimate_name = p_estimate_name);
+     AND (p_estimate_name IS NULL OR v.estimate_name = p_estimate_name)
+     -- Пустой выпуск — версия-маркер вкладки, но не состав КП. Старый
+     -- клиент строит ожидаемый набор именно из видимых текущих строк.
+     AND EXISTS (SELECT 1 FROM public.tender_estimate_items i WHERE i.version_id=v.id AND i.superseded_at IS NULL);
   SELECT array_agg(e ORDER BY e) INTO v_expected FROM unnest(p_expected_versions) e;
   IF v_versions IS DISTINCT FROM v_expected THEN
     RAISE EXCEPTION 'ВОР уже изменили. Обновите страницу и распознайте КП заново.'

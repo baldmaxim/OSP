@@ -391,3 +391,4 @@ current	migration/yandex/20270325_estimat_publications.sql	DELETE FROM public.te
 current	migration/yandex/20270325_estimat_publications.sql	FROM prices r JOIN public.tender_estimate_items i ON i.id = r.i
 current	migration/yandex/20270325_estimat_publications.sql	SELECT count(*) FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
 current	migration/yandex/20270325_estimat_publications.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	migration/yandex/20270325_estimat_publications.sql	AND EXISTS (SELECT 1 FROM public.tender_estimate_items i WHERE i.version_id=v.id AND i.superseded_at IS NULL);
