@@ -93,6 +93,25 @@ const err=(status,code)=>json({code,error:'Синтетический отказ
 const lookup=id=>{for(const slot of summary.slots){const link=slot.links.find(l=>l.linkId===id);if(link)return {slot,link}}return {}}
 const lookupRelease=id=>{for(const slot of summary.slots)for(const link of slot.links){const release=link.releases.find(r=>r.releaseId===id);if(release)return {slot,link,release}}return {}}
 const bump=slot=>{slot.targetVersion=String(Number(slot.targetVersion)+1)}
+state.externalPointer=(id,releaseId)=>{
+  const {slot,link}=lookup(id),r=link.releases.find(x=>x.releaseId===releaseId)
+  if(!r)throw new Error('Нет синтетического выпуска')
+  link.lastReleaseId=r.releaseId;link.releasedToken=r.contentToken
+  link.actuality=link.source?.contentToken===r.contentToken?'actual':'changed'
+  releaseBases.set(id,snapshotByRelease.get(releaseId));bump(slot)
+}
+// Опциональный снимок поддельного сервера для реального F5 в регрессии.
+// В обычных тестах перезагрузка по-прежнему создаёт исходную фикстуру.
+const persistenceKey='fake-estimat-persist'
+state.persistForReload=()=>sessionStorage.setItem(persistenceKey,JSON.stringify({summary,seq,currentData:[...currentData],ack:[...ack],releaseBases:[...releaseBases],releaseRequests:[...releaseRequests],snapshotByRelease:[...snapshotByRelease],knownContents:[...knownContents].map(([id,m])=>[id,[...m]])}))
+if(params.has('persistEstimat')){
+  const saved=JSON.parse(sessionStorage.getItem(persistenceKey)||'null')
+  if(saved){
+    Object.assign(summary,saved.summary);seq=saved.seq
+    for(const [map,entries] of [[currentData,saved.currentData],[ack,saved.ack],[releaseBases,saved.releaseBases],[releaseRequests,saved.releaseRequests],[snapshotByRelease,saved.snapshotByRelease]]){map.clear();for(const [k,v] of entries)map.set(k,v)}
+    knownContents.clear();for(const [id,entries] of saved.knownContents)knownContents.set(id,new Map(entries))
+  }
+}
 const safePrices=data=>({works:data.rows.map(r=>({itemId:r.id,unitPrice:98765.43,total:123456.78})),
   materials:data.rows.flatMap(r=>r.materials.map(m=>({itemId:r.id,materialId:m.id,unitPrice:98765.43,total:123456.78})))})
 const context=()=>({enabled:summary.enabled,disabledReason:summary.disabledReason,readOnly:summary.readOnly,intervalSec:summary.intervalSec,tenderId:summary.tenderId,
@@ -144,6 +163,7 @@ async function fakeFetch(url,init={}){
       link.lastReleaseId=r.releaseId;link.releasedToken=data.contentToken;link.acknowledgedToken=data.contentToken;link.actuality='actual'
       releaseBases.set(link.linkId,snapshotByRelease.get(r.releaseId)||buildEstimatBasis(data));ack.set(link.linkId,buildEstimatBasis(data));bump(slot)
       releaseRequests.set(call.idempotencyKey,structuredClone(r))
+      state.afterRelease?.({slot,link,release:r})
       if(state.loseNextRelease){state.loseNextRelease=false;throw new TypeError('Потерян ответ')}
       return json(r,201)
     }

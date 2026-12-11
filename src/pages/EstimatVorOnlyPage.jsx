@@ -31,7 +31,9 @@ export default function EstimatVorOnlyPage() {
   const slot=inScope?summary.slots?.find(s=>s.slotId===selected):null
   const [batchBusy,setBatchBusy]=useState(false),[cardBusy,setCardBusy]=useState(false)
   const [actionMessage,setActionMessage]=useState(null)
-  useEffect(()=>{setActionMessage(null)},[tenderId,accessKey])
+  const [blockedReleaseLinks,setBlockedReleaseLinks]=useState(new Set())
+  const onPointerResult=(id,matches)=>setBlockedReleaseLinks(prev=>{const next=new Set(prev);if(matches)next.delete(id);else next.add(id);return next})
+  useEffect(()=>{setActionMessage(null);setBlockedReleaseLinks(new Set())},[tenderId,accessKey])
   const [files,setFiles]=useState(null),[filesToken,setFilesToken]=useState(0)
   const select=id=>{
     const search=new URLSearchParams(location.search);search.set('tab','package')
@@ -47,12 +49,12 @@ export default function EstimatVorOnlyPage() {
     {inScope&&<>
       <DocTree label="Живые ВОР" selected={selected||'all'} onSelect={select} parent={{label:'Живые ВОР',count:summary.slots?.length||0}}
         items={(summary.slots||[]).map(s=>{const link=displayLinkOf(s);return {key:s.slotId,label:s.name,meta:<span className="lv-tree-meta"><LiveBadge link={link}/>{link?.current&&link.priceChanged&&<span className="lv-badge lv-warn">Сметные цены изменились</span>}</span>}})}/>
-      <LiveVorBatch summary={summary} allowed={canEdit('vors')&&!resource.loading&&!resource.error} reload={resource.reload}
-        blocked={cardBusy} onBusyChange={setBatchBusy} accessKey={accessKey}/>
+      <LiveVorBatch key={accessKey} summary={summary} allowed={canEdit('vors')&&!resource.loading&&!resource.error} reload={resource.reload}
+        blocked={cardBusy} onBusyChange={setBatchBusy} onPointerResult={onPointerResult} accessKey={accessKey}/>
       {selected&&!slot&&!resource.loading&&<div className="lv-note">Связь не найдена в этом тендере</div>}
-      {slot&&<LiveVorCard key={slot.slotId+accessKey} summary={{...summary,enabled:summary.enabled&&!resource.loading&&!resource.error}} slot={slot}
+      {slot&&<LiveVorCard key={slot.slotId+accessKey} summary={summary} summaryLoading={resource.loading||!!resource.error} slot={slot}
         accessKey={accessKey} canEdit={canEdit('vors')&&!batchBusy} canLoad={false} allowLoadedView={false} canPrices={canPrices}
-        onReload={resource.reload} onActionMessage={setActionMessage} onBusyChange={setCardBusy} onPublished={()=>setFilesToken(v=>v+1)}/>}
+        onReload={resource.reload} onActionMessage={setActionMessage} blockedReleaseLinks={blockedReleaseLinks} onPointerResult={onPointerResult} onBusyChange={setCardBusy} onPublished={()=>setFilesToken(v=>v+1)}/>}
       <div className="lv-actions"><button className="btn-secondary btn-sm" onClick={()=>setFiles(v=>v==='vor'?null:'vor')}>Файлы ВОР</button>
         <button className="btn-secondary btn-sm" onClick={()=>setFiles(v=>v==='rd'?null:'rd')}>РД</button></div>
       {files&&<TenderVorRdPanel tenderId={tenderId} part={files} canEdit={canEdit('vors')} refreshToken={filesToken}/>}

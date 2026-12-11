@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { estimat } from '../api/estimat'
-import { isLiveTenderOpen } from '../utils/estimatLiveUiModel'
+import { isLiveTenderOpen, observeReleaseIntents } from '../utils/estimatLiveUiModel'
 
 // Каждый ресурс помечен полным ключом экрана. При смене связи/тендера,
 // просмотра или права сразу показываем состояние нового ресурса, не старые
@@ -47,6 +47,7 @@ export function useEstimatLiveSummary({ tenderId, allowed, status, deletedAt, ac
   const enabled = !!(tenderId && allowed)
   const fetcher = useCallback(signal => estimat.summary(tenderId, { signal }), [tenderId])
   const resource = useResource(`${tenderId}:${accessKey}`, enabled, fetcher)
+  useEffect(()=>{if(resource.data&&!resource.loading&&!resource.error)observeReleaseIntents(resource.data,accessKey)},[resource.data,resource.loading,resource.error,accessKey])
   const open = !deletedAt && !resource.data?.deletedAt && isLiveTenderOpen(resource.data?.status || status)
   const initial = useRef(null)
   useEffect(() => {

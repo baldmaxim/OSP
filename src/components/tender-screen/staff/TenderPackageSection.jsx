@@ -34,7 +34,9 @@ function VorView({ tenderId, canEdit, vor, live }) {
   const [batchBusy, setBatchBusy] = useState(false)
   const [cardBusy, setCardBusy] = useState(false)
   const [actionMessage,setActionMessage]=useState(null)
-  useEffect(()=>{setActionMessage(null)},[tenderId,live?.accessKey])
+  const [blockedReleaseLinks,setBlockedReleaseLinks]=useState(new Set())
+  const onPointerResult=(id,matches)=>setBlockedReleaseLinks(prev=>{const next=new Set(prev);if(matches)next.delete(id);else next.add(id);return next})
+  useEffect(()=>{setActionMessage(null);setBlockedReleaseLinks(new Set())},[tenderId,live?.accessKey])
 
   const toggleFiles = () => {
     setFilesMounted(true)
@@ -75,8 +77,8 @@ function VorView({ tenderId, canEdit, vor, live }) {
         />
       )}
 
-      {!vor.preview && <LiveVorBatch summary={live?.summary} allowed={live?.canEdit&&!live.loading&&!live.error}
-        reload={live?.reload} blocked={cardBusy} onBusyChange={setBatchBusy} accessKey={live?.accessKey}/>}
+      {!vor.preview && <LiveVorBatch key={live?.accessKey||'no-access'} summary={live?.summary} allowed={live?.canEdit&&!live.loading&&!live.error}
+        reload={live?.reload} blocked={cardBusy} onBusyChange={setBatchBusy} onPointerResult={onPointerResult} accessKey={live?.accessKey}/>}
       {live?.error && (!live.error.unavailable || live.selectedSlotId || slots.length>0) && <div className="lv-alert" role="alert">{live.error.message} <button className="btn-secondary btn-sm" onClick={()=>live.reload()}>Повторить</button></div>}
       {!slot&&actionMessage&&<div className={actionMessage.ok?'lv-note':'lv-alert'} role={actionMessage.ok?'status':'alert'}>{actionMessage.text}</div>}
       {live?.selectedSlotId && !slot && !live?.error && <div className="lv-note">{live.loading?'Загрузка связи…':'Связь не найдена в этом тендере'}</div>}
@@ -126,8 +128,8 @@ function VorView({ tenderId, canEdit, vor, live }) {
         </div>
       )}
 
-      {!vor.preview && slot ? <LiveVorCard key={`${slot.slotId}:${live.accessKey}`} summary={{...live.summary,enabled:live.summary.enabled&&!live.error&&!live.loading}}
-        slot={slot} onActionMessage={setActionMessage} onBusyChange={setCardBusy} allowLoadedView={slot.links?.some(l=>l.state!=='ended')} accessKey={live.accessKey} canEdit={live.canEdit&&!batchBusy} canLoad={live.canLoad&&!batchBusy} canPrices={live.canPrices}
+      {!vor.preview && slot ? <LiveVorCard key={`${slot.slotId}:${live.accessKey}`} summary={live.summary} summaryLoading={live.loading||!!live.error}
+        slot={slot} onActionMessage={setActionMessage} blockedReleaseLinks={blockedReleaseLinks} onPointerResult={onPointerResult} onBusyChange={setCardBusy} allowLoadedView={slot.links?.some(l=>l.state!=='ended')} accessKey={live.accessKey} canEdit={live.canEdit&&!batchBusy} canLoad={live.canLoad&&!batchBusy} canPrices={live.canPrices}
         onReload={live.reload} loadVersions={live.loadVersions} onLoadPending={live.onLoadPending} onLoadFailed={live.onLoadFailed} onLoaded={live.onLoaded} onPublished={live.onPublished}
         loadedVersionSeq={live.loadedVersions?.get(slot.estimateName)}
         loadedCount={vor.confirmed&&slot.estimateName ? vor.items.filter(r=>(r.estimate_name||'Основная смета')===slot.estimateName).length : null}

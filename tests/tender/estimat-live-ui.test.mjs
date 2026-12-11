@@ -255,6 +255,97 @@ describe('Живые ВОР: настоящий экран сотрудника'
     }finally{await close()}
   })
 
+  it('потерян A, новая команда B, затем A: старый replay не возвращается ни одиночно, ни через пакет',async()=>{
+    for(const batch of [false,true]){
+      const {page,errors,close}=await open()
+      try{
+        await waitCard(page)
+        const point=()=>page.evaluate(()=>window.__estimatState.summary.slots[0].links[0].lastReleaseId)
+        const change=async n=>{await page.evaluate(n=>{const s=window.__estimatState;s.setContent(s.linkId,n)},n);await btn(page,'Проверить сейчас').click();await page.waitForFunction(()=>document.querySelector('.lv-card .lv-title-row')?.textContent.includes('Есть изменения'));await btn(page,'Сформировать выпуск').waitFor()}
+        await page.evaluate(()=>{window.__estimatState.loseNextRelease=true})
+        await btn(page,'Сформировать выпуск').click();await card(page).getByRole('alert').filter({hasText:'Не удалось связаться с сервером'}).waitFor()
+        const releaseA=await point(),keyA=(await calls(page)).find(c=>c.path.endsWith('/releases')).idempotencyKey
+        await change(5)
+        if(batch){await page.getByRole('button',{name:'Сформировать все',exact:true}).click();await page.getByText('Корпус 1: Выпуск сформирован').waitFor()}
+        else{await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases',2)}
+        await card(page).getByText('Выпуск №3',{exact:false}).waitFor();assert.notEqual(await point(),releaseA)
+        await change(2);await btn(page,'Сформировать выпуск').click()
+        await page.waitForFunction(id=>window.__estimatState.summary.slots[0].links[0].lastReleaseId===id,releaseA)
+        const own=(await calls(page)).filter(c=>c.path.includes('/11111111-1111-4111-8111-000000000002/releases'))
+        assert.notEqual(own.at(-1).idempotencyKey,keyA)
+        assert.equal(await page.evaluate(()=>window.__estimatState.summary.slots[0].links[0].releases.length),3)
+        assert.deepEqual(errors,[])
+      }finally{await close()}
+    }
+  })
+
+  it('F5 после потерянного ответа: внешний указатель отменяет старую попытку; успешный ответ с другим текущим выпуском блокирует публикацию',async()=>{
+    const {page,errors,close}=await open({extra:'&persistEstimat=1'})
+    try{
+      await waitCard(page)
+      await page.evaluate(()=>{window.__estimatState.loseNextRelease=true})
+      await btn(page,'Сформировать выпуск').click();await card(page).getByRole('alert').filter({hasText:'Не удалось связаться с сервером'}).waitFor()
+      const key=(await calls(page)).find(c=>c.path.endsWith('/releases')).idempotencyKey
+      const a=await page.evaluate(()=>window.__estimatState.summary.slots[0].links[0].lastReleaseId)
+      await page.evaluate(()=>{const s=window.__estimatState;s.externalPointer(s.linkId,s.releaseId);s.persistForReload()})
+      await page.reload();await waitCard(page)
+      await page.evaluate(()=>{const s=window.__estimatState;s.afterRelease=()=>{s.externalPointer(s.linkId,s.releaseId);s.summary.slots[0].currentPublication=null}})
+      await btn(page,'Сформировать выпуск').click()
+      await card(page).getByRole('alert').filter({hasText:'Выпуск сохранён, но текущий выпуск уже изменился'}).waitFor()
+      const fresh=(await calls(page)).find(c=>c.path.endsWith('/releases')).idempotencyKey
+      assert.notEqual(fresh,key)
+      assert.equal(await btn(page,'Повторно опубликовать').isDisabled(),true)
+      assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isDisabled(),true)
+      await page.evaluate(()=>{window.__estimatState.afterRelease=null})
+      await btn(page,'Сформировать выпуск').click();await page.waitForFunction(id=>window.__estimatState.summary.slots[0].links[0].lastReleaseId===id,a)
+      assert.notEqual((await calls(page)).filter(c=>c.path.endsWith('/releases')).at(-1).idempotencyKey,fresh)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('пустой ВОР после отвязки выбирается вручную, очищается по UUID только он',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      await page.evaluate(()=>{window.__estimatState.nextRelease={empty:true,publicationError:'empty'}})
+      await btn(page,'Сформировать выпуск').click();await btn(page,'Очистить загруженный состав').click()
+      await card(page).getByRole('dialog').getByRole('button',{name:'Подтвердить'}).click()
+      await page.waitForFunction(()=>window.__fakeDb.tender_estimate_versions.some(v=>v.estimate_name==='Корпус 1'&&v.superseded_at==null&&v.rows_count===0))
+      const before=await page.evaluate(()=>window.__fakeDb.tender_estimate_versions.filter(v=>v.superseded_at==null).map(v=>[v.estimate_name,v.id,v.rows_count]))
+      await btn(page,'Отвязать').click();await page.getByRole('tab',{name:/Корпус 1 · история связи/}).waitFor()
+      await page.getByRole('tab',{name:/^Корпус 1 0$/}).click();await card(page).waitFor({state:'detached'})
+      await page.getByRole('button',{name:'Удалить «Корпус 1»'}).click()
+      await page.waitForFunction(()=>window.__estimatState.manualCalls?.length===1)
+      const call=await page.evaluate(()=>window.__estimatState.manualCalls[0])
+      assert.equal(call.p_expected_version,before.find(v=>v[0]==='Корпус 1')[1]);assert.equal(call.p_estimate_name,'Корпус 1')
+      assert.deepEqual(await page.evaluate(()=>window.__fakeDb.tender_estimate_versions.filter(v=>v.superseded_at==null).map(v=>[v.estimate_name,v.id,v.rows_count])),before.filter(v=>v[0]!=='Корпус 1'))
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('тихое перечитывание: неизменный summary не вызывает detail, новая мета — ровно один GET; ACK не фиктивен',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      const count=async()=> (await calls(page)).filter(c=>/\/links\/[^/]+\/live$/.test(c.path)).length
+      const before=await count()
+      const hold=async()=>{await page.evaluate(()=>{const s=window.__estimatState;s.delay=c=>c.path.endsWith('/tender-1/live')&&c.method==='GET'?new Promise(resolve=>{window.__releaseSummary=resolve}):null;window.__releaseSummary=null});await btn(page,'Проверить сейчас').click();await page.waitForFunction(()=>!!window.__releaseSummary)}
+      const resume=async()=>{await page.evaluate(()=>{window.__estimatState.delay=null;window.__releaseSummary()});await page.waitForFunction(()=>!document.querySelector('.lv-card button')?.disabled)}
+      await hold();assert.equal(await count(),before);assert.equal(await card(page).getByText(/Интеграция недоступна/).count(),0)
+      assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
+      await resume();assert.equal(await count(),before)
+      await page.evaluate(()=>{const l=window.__estimatState.summary.slots[0].links[0];l.source.checkedAt='2026-12-11T10:02:00Z';l.acknowledgedToken=l.source.contentToken;l.acknowledgedAt=null})
+      await hold();assert.equal(await count(),before);await resume();await page.waitForFunction(n=>window.__estimatState.calls.filter(c=>/\/links\/[^/]+\/live$/.test(c.path)).length===n,before+1)
+      await waitCard(page);assert.equal(await count(),before+1)
+      assert.equal(await card(page).getByText(/Изменения приняты; состав отличается/).count(),0)
+      await btn(page,'Принять изменения').click();await card(page).getByText(/Изменения приняты; состав отличается/).waitFor()
+      await page.evaluate(()=>{const s=window.__estimatState;s.transformDetail=d=>({...d,diff:{...d.diff,headerChanges:[{field:'sourceName',before:'А',after:'Б'}]}});s.summary.slots[0].links[0].source.checkedAt='2026-12-11T10:03:00Z'})
+      await btn(page,'Проверить сейчас').click();await card(page).getByText('Имя источника:',{exact:false}).waitFor()
+      assert.equal(await card(page).getByText(/Изменения приняты; состав отличается/).count(),0)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
   it('пустая редакция: ручной импорт использует её UUID; очистка всех не теряет прежние КП',async()=>{
     const {page,errors,close}=await open()
     try{
@@ -332,7 +423,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
       await card(page).getByLabel('Базис сравнения').selectOption('ack');await btn(page,'Принять изменения').click()
       await card(page).getByText(/Изменения приняты; состав отличается/).waitFor();assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
-      await page.evaluate(()=>{const s=window.__estimatState;s.transformDetail=d=>({...d,content:{...d.content,contentToken:'несовпадение'}});s.refreshCount=0})
+      await page.evaluate(()=>{const s=window.__estimatState;s.transformDetail=d=>({...d,content:{...d.content,contentToken:'несовпадение'}});s.summary.slots[0].links[0].source.checkedAt='2026-12-11T10:01:00Z';s.refreshCount=0})
       await btn(page,'Проверить сейчас').click();await card(page).getByText(/Проверка уже выполнена или не поставлена/).waitFor()
       await card(page).getByText(/Последний успешный снимок от/).waitFor();assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
       assert.equal(await card(page).getByText(/В текущем составе:/).count(),0)
@@ -352,7 +443,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       assert.equal(await card(page).count(),0)
       await page.evaluate(()=>{window.__estimatState.fail=null})
       await page.getByRole('button',{name:'Повторить',exact:true}).click();await waitCard(page)
-      await page.evaluate(()=>{window.__estimatState.fail=c=>/\/links\/[^/]+\/live$/.test(c.path)?{status:503,code:'estimat_unavailable'}:null})
+      await page.evaluate(()=>{const s=window.__estimatState;s.fail=c=>/\/links\/[^/]+\/live$/.test(c.path)?{status:503,code:'estimat_unavailable'}:null;s.summary.slots[0].links[0].source.checkedAt='2026-12-11T10:01:00Z'})
       await btn(page,'Проверить сейчас').click();await card(page).getByRole('alert').filter({hasText:'EstiMat временно недоступен'}).waitFor()
       assert.equal(await card(page).getByText('Данные обновлены',{exact:true}).count(),0)
       assert.equal(await btn(page,'Сформировать выпуск').isDisabled(),true)
@@ -392,6 +483,26 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await page.getByRole('tab',{name:/Новая живая ВОР/}).click()
       await page.waitForFunction(id=>window.__location.hash==='#vor-'+id,second)
       await card(page).waitFor();assert.equal(await page.evaluate(()=>window.__location.hash),'#vor-'+second)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('частичный пакет не пропускает выполненный слот при изменившемся указателе',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      const button=page.getByRole('button',{name:'Сформировать все',exact:true})
+      await page.evaluate(()=>{const s=window.__estimatState;s.fail=c=>c.path.includes(s.link2)&&c.path.endsWith('/releases')?{status:409,code:'conflict'}:null})
+      await button.click();await waitAction(page,'/releases',2);await page.getByText(/Новая живая ВОР: Состояние изменилось/).waitFor()
+      const first=(await calls(page)).filter(c=>c.path.endsWith('/releases'))
+      const a=await page.evaluate(()=>window.__estimatState.summary.slots[0].links[0].lastReleaseId)
+      await page.evaluate(()=>{const s=window.__estimatState;s.fail=null;s.externalPointer(s.linkId,s.releaseId)})
+      await btn(page,'Проверить сейчас').click();await card(page).getByText('Выпуск №1',{exact:false}).waitFor()
+      await button.click();await waitAction(page,'/releases',4)
+      await page.waitForFunction(id=>window.__estimatState.summary.slots[0].links[0].lastReleaseId===id,a)
+      const retry=(await calls(page)).filter(c=>c.path.endsWith('/releases')).slice(2)
+      assert.equal(retry[0].body.batchId,first[0].body.batchId);assert.notEqual(retry[0].idempotencyKey,first[0].idempotencyKey)
+      assert.equal(retry[1].idempotencyKey,first[1].idempotencyKey)
       assert.deepEqual(errors,[])
     }finally{await close()}
   })

@@ -2,7 +2,7 @@ import { describe,it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createEstimatClient } from '../../src/api/estimatClient.js'
 import { mergeLiveVorTree, liveCounts, liveActions, liveSlotFromHash, liveVorHref, lastReleaseOf, canViewLivePrices,
-  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices } from '../../src/utils/estimatLiveUiModel.js'
+  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement } from '../../src/utils/estimatLiveUiModel.js'
 import { loadEstimatNotifications } from '../../src/services/estimatLive.js'
 import { parseTabParam, tabSummaries } from '../../src/utils/tenderScreenModel.js'
 
@@ -98,6 +98,37 @@ describe('Модель живого слота',()=>{
     assert.notEqual(releaseRequestKey('actor:link:other-token',options),first)
     finishReleaseRequest('actor:link:token',first,{storage:adapter})
     assert.notEqual(releaseRequestKey('actor:link:token',options),first)
+  })
+  it('одна незавершённая команда связи: потеря ответа, новая версия/пакет и внешний указатель',()=>{
+    const memory=new Map(),storage={getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v)}
+    let n=0
+    const options={storage,makeId:()=>`11111111-1111-4111-8111-${String(++n).padStart(12,'0')}`}
+    const base={linkId:'id',lastReleaseId:'base',releasedToken:'base-token'}
+    const begin=(token,link=base,batchId=null)=>beginReleaseIntent({accessKey:'actor',token,link,batchId},options)
+    const observe=link=>observeReleaseIntents({slots:[{links:[link]}]},'actor',options)
+    const a=begin('A');assert.equal(begin('A'),a)
+    const pointerA={...base,lastReleaseId:'release-A',releasedToken:'A'}
+    observe(pointerA);assert.equal(begin('A',pointerA),a,'потерян свой ответ, ключ сохраняется')
+    const b=begin('B',pointerA);assert.notEqual(b,a)
+    finishReleaseIntent(base.linkId,b,options)
+    const pointerB={...base,lastReleaseId:'release-B',releasedToken:'B'}
+    const again=begin('A',pointerB);assert.notEqual(again,a)
+    observe(pointerA);assert.equal(begin('A',pointerA),again)
+    observe(pointerB);observe(pointerA)
+    assert.notEqual(begin('A',pointerA),again,'после наблюдения иного указателя старый replay недопустим')
+    const batch=begin('A',pointerA,'batch');assert.notEqual(batch,again)
+    assert.equal(begin('A',pointerA,'batch'),batch)
+    assert.notEqual(begin('A',pointerA),batch,'одиночная команда заменяет пакетную')
+    assert.equal(releasePointerMatches({slots:[{links:[pointerB]}]},base.linkId,'release-A'),false)
+    assert.equal(releasePointerMatches({slots:[{links:[pointerB]}]},base.linkId,'release-B'),true)
+  })
+  it('отметка принятия только при подтверждённом ACK, без новых отличий',()=>{
+    const acknowledged={...link,acknowledgedAt:'now',acknowledgedToken:'t',releasedToken:'old'}
+    const accepted={...detail,link:acknowledged,basis:{contentToken:'t'},diff:{}}
+    assert.equal(confirmedAcknowledgement(summary,slot,acknowledged,accepted),true)
+    assert.equal(confirmedAcknowledgement(summary,slot,{...acknowledged,acknowledgedAt:null},accepted),false)
+    assert.equal(confirmedAcknowledgement(summary,slot,acknowledged,{...accepted,diff:{headerChanges:[{}]}}),false)
+    assert.equal(confirmedAcknowledgement(summary,slot,acknowledged,{...accepted,baseline:'release'}),false)
   })
   it('уведомления одним курсором, scope/read key, никаких цен',async()=>{
     const rows=[{linkId:id,slotId:id,tenderId:'t',objectId:'o',contentToken:'t',changeKey:'meta',slotName:'ВОР',prices:{secret:1}}]

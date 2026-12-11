@@ -151,3 +151,60 @@ export function finishReleaseRequest(fingerprint,key,{storage=typeof sessionStor
     if(Array.isArray(entries))storage?.setItem(RELEASE_KEYS,JSON.stringify(entries.filter(e=>!(Array.isArray(e)&&e[0]===fingerprint&&e[1]===key))))
   } catch { /* приватный режим */ }
 }
+
+// У связи только одна незавершённая команда, общая для одиночного и
+// пакетного выпуска. Сохраняем её основание на случай потери ответа/F5.
+// Старый ключ с другим токеном/пакетом никогда не возвращается в работу.
+const INTENTS_KEY='estimat-release-intents-v2'
+let localIntents=[]
+const defaultStorage=()=>typeof sessionStorage!=='undefined'?sessionStorage:null
+const pointerOf=link=>[link?.lastReleaseId??null,link?.releasedToken??null]
+const samePointer=(a,b)=>a?.[0]===b?.[0]&&a?.[1]===b?.[1]
+function readIntents(storage) {
+  if(storage)try { const entries=JSON.parse(storage.getItem(INTENTS_KEY)||'[]');return Array.isArray(entries)?entries:[] } catch { /* приватный режим */ }
+  return localIntents
+}
+function saveIntents(entries,storage) {
+  localIntents=entries.slice(-64)
+  try {storage?.setItem(INTENTS_KEY,JSON.stringify(localIntents))}catch { /* приватный режим */ }
+}
+function observeIntent(intent,accessKey,link) {
+  if(intent.accessKey!==accessKey)return null
+  const pointer=pointerOf(link)
+  if(intent.observed)return samePointer(intent.observed,pointer)?intent:null
+  if(samePointer(intent.baseline,pointer))return intent
+  // Потерянный ответ мог создать именно запрошенный выпуск. Пока
+  // наблюдается этот указатель, повтор той же команды сохраняет ключ.
+  if(pointer[0]&&pointer[1]===intent.token)return {...intent,observed:pointer}
+  return null
+}
+export function observeReleaseIntents(summary,accessKey,{storage=defaultStorage()}={}) {
+  const byLink=new Map((summary?.slots||[]).flatMap(s=>(s.links||[]).map(l=>[l.linkId,l])))
+  const entries=readIntents(storage).flatMap(intent=>{
+    const link=byLink.get(intent.linkId)
+    if(!link)return [intent]
+    const observed=observeIntent(intent,accessKey,link)
+    return observed?[observed]:[]
+  })
+  saveIntents(entries,storage)
+}
+export function beginReleaseIntent({accessKey,link,token,batchId=null},{storage=defaultStorage(),makeId=()=>crypto.randomUUID()}={}) {
+  const entries=readIntents(storage), old=entries.find(e=>e.linkId===link.linkId)
+  const pending=old&&observeIntent(old,accessKey,link)
+  const intent=pending&&pending.token===token&&pending.batchId===batchId&&LIVE_HASH.test('#vor-'+pending.key)
+    ? pending : {accessKey,linkId:link.linkId,token,batchId,key:makeId(),baseline:pointerOf(link),observed:null}
+  saveIntents([...entries.filter(e=>e.linkId!==link.linkId),intent],storage)
+  return intent.key
+}
+export function finishReleaseIntent(linkId,key,{storage=defaultStorage()}={}) {
+  // Запоздалый ответ не удалит более новую, уже явно выбранную попытку.
+  saveIntents(readIntents(storage).filter(e=>!(e.linkId===linkId&&e.key===key)),storage)
+}
+export function releasePointerMatches(summary,linkId,releaseId) {
+  return !!releaseId&&(summary?.slots||[]).some(s=>(s.links||[]).some(l=>l.linkId===linkId&&l.lastReleaseId===releaseId))
+}
+export function confirmedAcknowledgement(summary,slot,link,detail) {
+  return !!(freshLiveDetail(summary,slot,link,detail)&&link.acknowledgedAt&&detail.link.acknowledgedAt&&
+    detail.baseline==='ack'&&detail.basis&&detail.diff&&!hasAcknowledgementChange(detail)&&
+    link.acknowledgedToken===link.source.contentToken&&link.releasedToken!==link.source.contentToken)
+}

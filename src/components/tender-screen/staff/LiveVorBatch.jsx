@@ -1,51 +1,70 @@
 import { useEffect,useRef,useState } from 'react'
 import { estimat } from '../../../api/estimat'
-import { currentLinkOf, releaseRequestKey, finishReleaseRequest } from '../../../utils/estimatLiveUiModel'
+import { currentLinkOf, releaseRequestKey, finishReleaseRequest, beginReleaseIntent, finishReleaseIntent, releasePointerMatches } from '../../../utils/estimatLiveUiModel'
 
-export default function LiveVorBatch({summary,allowed,reload,blocked=false,onBusyChange,accessKey}){
-  const [busy,setBusy]=useState(false),[result,setResult]=useState([])
+export default function LiveVorBatch({summary,allowed,reload,blocked=false,onBusyChange,accessKey,onPointerResult}){
+  const [busy,setBusy]=useState(false),[result,setResult]=useState([]),[readError,setReadError]=useState(false)
   const batch=useRef(null),controller=useRef(null),running=useRef(false),mounted=useRef(true)
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;controller.current?.abort()}},[accessKey])
   useEffect(()=>{onBusyChange?.(busy);return()=>onBusyChange?.(false)},[busy,onBusyChange])
   const slots=summary?.slots||[]
   const targets=slots.filter(s=>!s.archivedAt&&currentLinkOf(s)?.fresh&&currentLinkOf(s)?.source?.contentToken)
-    .map(s=>({name:s.name,linkId:currentLinkOf(s).linkId,token:currentLinkOf(s).source.contentToken}))
+    .map(s=>({name:s.name,link:currentLinkOf(s),token:currentLinkOf(s).source.contentToken}))
   const canBatch=allowed&&summary?.enabled&&summary.canEdit&&!summary.readOnly&&!summary.deletedAt&&
     ['Заявка на тендер','Подготовка ВОР','Идет тендерная процедура','Подведение итогов'].includes(summary.status)&&targets.length>0
   const createAll=async()=>{
     if(!canBatch||blocked||running.current)return
-    running.current=true;setBusy(true);setResult([])
-    const fingerprint=JSON.stringify(targets.map(t=>[t.linkId,t.token]))
+    running.current=true;setBusy(true);setResult([]);setReadError(false)
+    const fingerprint=JSON.stringify(targets.map(t=>[t.link.linkId,t.token]))
     const batchFingerprint='batch:'+accessKey+':'+fingerprint
-    if(batch.current?.fingerprint!==fingerprint)batch.current={fingerprint,batchId:releaseRequestKey(batchFingerprint),done:new Set()}
+    if(batch.current?.fingerprint!==batchFingerprint)batch.current={fingerprint:batchFingerprint,batchId:releaseRequestKey(batchFingerprint),done:new Map()}
     const attempt=batch.current
     let allSucceeded=true
+    const outcomes=[]
     const ac=new AbortController();controller.current=ac
+    const report=row=>{outcomes.push(row);if(mounted.current&&!ac.signal.aborted)setResult([...outcomes])}
     try{
       for(const target of targets){
         if(ac.signal.aborted){allSucceeded=false;break}
-        const fp='batch-slot:'+attempt.batchId+':'+target.linkId+':'+target.token
-        if(attempt.done.has(fp))continue
-        const key=releaseRequestKey(fp)
+        const linkId=target.link.linkId
+        const previous=attempt.done.get(linkId)
+        // Ранее выполненный слот допустимо пропустить только пока его
+        // указатель совпадает с выпуском этой частично завершённой команды.
+        if(previous&&target.link.lastReleaseId===previous){report({name:target.name,linkId,releaseId:previous,text:'Выпуск сформирован',ok:true});continue}
+        attempt.done.delete(linkId)
+        const key=beginReleaseIntent({accessKey,link:target.link,token:target.token,batchId:attempt.batchId})
         try{
-          await estimat.createRelease(target.linkId,{expectedContentToken:target.token,batchId:attempt.batchId},
+          const response=await estimat.createRelease(linkId,{expectedContentToken:target.token,batchId:attempt.batchId},
             {signal:ac.signal,idempotencyKey:key})
-          finishReleaseRequest(fp,key);attempt.done.add(fp)
-          if(mounted.current&&!ac.signal.aborted)setResult(rows=>[...rows,{name:target.name,text:'Выпуск сформирован',ok:true}])
+          finishReleaseIntent(linkId,key)
+          if(response?.releaseId)attempt.done.set(linkId,response.releaseId)
+          report({name:target.name,linkId,releaseId:response?.releaseId,text:'Выпуск сформирован',ok:true})
         }catch(err){
           allSucceeded=false
           if(ac.signal.aborted)break
-          if(mounted.current)setResult(rows=>[...rows,{name:target.name,text:err.message,ok:false}])
+          report({name:target.name,linkId,text:err.message,ok:false})
         }
       }
+      if(ac.signal.aborted)return
+      const actual=await reload()
+      if(!actual){allSucceeded=false;if(mounted.current)setReadError(true)}
+      else for(const row of outcomes){
+        if(!row.ok)continue
+        const matches=releasePointerMatches(actual,row.linkId,row.releaseId)
+        onPointerResult?.(row.linkId,matches)
+        if(matches)continue
+        attempt.done.delete(row.linkId);allSucceeded=false
+        row.ok=false;row.text='Выпуск сохранён, но текущий выпуск уже изменился. Сформируйте нужный состав заново.'
+      }
+      if(mounted.current&&!ac.signal.aborted)setResult([...outcomes])
       if(allSucceeded&&!ac.signal.aborted){finishReleaseRequest(batchFingerprint,attempt.batchId);batch.current=null}
-      if(!ac.signal.aborted)await reload()
     }finally{running.current=false;if(mounted.current)setBusy(false)}
   }
-  if(!slots.length)return null
+  if(!slots.length&&!result.length)return null
   return <>
-    <div className="lv-batch"><button className="btn-secondary btn-sm" disabled={!canBatch||busy||blocked} onClick={createAll}>{busy?'Формирование…':'Сформировать все'}</button>
-      <span className="lv-note">Связь с источником задаётся в EstiMat.</span></div>
+    {!!slots.length&&<div className="lv-batch"><button className="btn-secondary btn-sm" disabled={!canBatch||busy||blocked} onClick={createAll}>{busy?'Формирование…':'Сформировать все'}</button>
+      <span className="lv-note">Связь с источником задаётся в EstiMat.</span></div>}
     {result.length>0&&<div role="status" className="lv-note">{result.map((r,i)=><div key={i} className={!r.ok?'lv-alert':''}>{r.name}: {r.text}</div>)}</div>}
+    {readError&&<div role="alert" className="lv-alert">Не удалось перечитать состояние выпусков. Повторите чтение.</div>}
   </>
 }

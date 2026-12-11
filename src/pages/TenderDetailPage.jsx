@@ -831,12 +831,13 @@ function TenderDetailPage() {
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'))
   }, [estimateItems])
 
+  const editorDocNames=useMemo(()=>editorReady?editor.snapshot.docs.map(d=>d.name).sort((a,b)=>a.localeCompare(b,'ru')):[],[editor,editorReady])
   const liveLoadedVersions=useMemo(()=>new Map(editorReady?editor.snapshot.docs.filter(d=>d.seq!=null).map(d=>[d.name,d.seq]):[]),[editor,editorReady])
 
   useEffect(() => {
     const slot = liveSummary?.slots?.find(s => s.slotId === selectedSlotId)
-    if (slot?.estimateName && docNames.includes(slot.estimateName)) setSelectedDocName(slot.estimateName)
-  }, [selectedSlotId, liveSummary, docNames])
+    if (slot?.estimateName && editorDocNames.includes(slot.estimateName)) setSelectedDocName(slot.estimateName)
+  }, [selectedSlotId, liveSummary, editorDocNames])
 
   const selectLiveSlot = (slotId, docName) => {
     if (docName) setSelectedDocName(docName)
@@ -892,9 +893,9 @@ function TenderDetailPage() {
 
   // Если активный документ удалён или ещё не выбран — переключаемся на 'all'.
   useEffect(() => {
-    if (selectedDocName === 'all') return
-    if (!docNames.includes(selectedDocName)) setSelectedDocName('all')
-  }, [docNames, selectedDocName])
+    if (!editorReady || selectedDocName === 'all') return
+    if (!editorDocNames.includes(selectedDocName)) setSelectedDocName('all')
+  }, [editorReady, editorDocNames, selectedDocName])
 
   // task 262: ключи всех свёртываемых заголовков (учитывает группировку Excel)
   const estimateSectionKeys = useMemo(() => getHeaderKeys(currentEstimate), [currentEstimate])
@@ -1618,7 +1619,7 @@ function TenderDetailPage() {
           loadVersions:()=>{if(!editorReady) throw new Error('Текущий состав не подтверждён'); return editor.snapshot.versions}, onLoaded:refreshLoadedVor, onPublished:refreshPublishedVor } : null}
         vor={{
           items: estimateItems,
-          docNames:editorReady?editor.snapshot.docs.map(d=>d.name).sort((a,b)=>a.localeCompare(b,'ru')):[],
+          docNames:editorDocNames,
           selectedDoc: selectedDocName,
           onSelectDoc: selectManualVor,
           shown: currentEstimate,
@@ -2062,7 +2063,7 @@ function TenderDetailPage() {
                 placeholder="Например: Электрика, ОВ, ВК, Слаботочные системы"
                 required
               />
-              {docNames.includes((estDocName || '').trim()) && (
+              {editorDocNames.includes((estDocName || '').trim()) && (
                 <small style={{ color: '#dc2626', fontSize: '0.75rem', marginTop: '0.25rem' }}>
                   ⚠ ВОР с таким названием уже есть — будет заменён. Если на него есть КП, прежний состав сохранится версией вместе с КП.
                 </small>

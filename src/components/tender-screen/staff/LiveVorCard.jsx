@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { estimat } from '../../../api/estimat'
 import { ESTIMAT_ERROR_TEXT } from '../../../api/estimatClient'
 import { useEstimatLiveDetail } from '../../../hooks/useEstimatLive'
-import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, releaseRequestKey, finishReleaseRequest, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
+import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
 import { downloadSignedFile } from '../../FileDownload'
 import VirtualTableBody from '../../VirtualTableBody'
 import './LiveVor.css'
@@ -147,9 +147,8 @@ function DiffSummary({ detail }) {
 function download(release) {
   return downloadSignedFile(`estimat-release:${release.releaseId}`, `ВОР выпуск №${release.seq}.xlsx`, () => estimat.downloadRelease(release.releaseId))
 }
-export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad, canPrices, onReload, loadVersions, onLoadPending, onLoadFailed, onLoaded, onPublished, onActionMessage, loadedContent, loadedCount, loadedVersionSeq, onBusyChange, allowLoadedView = true }) {
+export default function LiveVorCard({ summary, summaryLoading=false, slot, accessKey, canEdit, canLoad, canPrices, onReload, loadVersions, onLoadPending, onLoadFailed, onLoaded, onPublished, onActionMessage, blockedReleaseLinks, onPointerResult, loadedContent, loadedCount, loadedVersionSeq, onBusyChange, allowLoadedView = true }) {
   const [baselineChoice,setBaselineChoice]=useState(null)
-  const [refreshNonce,setRefreshNonce]=useState(0)
   const [mode, setMode] = useState('live')
   const [onlyChanges, setOnlyChanges] = useState(false)
   const [historyLinkId, setHistoryLinkId] = useState(null)
@@ -157,7 +156,7 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
   const current = currentLinkOf(slot)
   const baseline=baselineChoice?.linkId===link?.linkId&&lastReleaseOf(link)?baselineChoice.value:'ack'
   const detail = useEstimatLiveDetail({ linkId: link?.linkId, baseline, allowed: !!link,
-    accessKey: `${accessKey}:${refreshNonce}:${summary.enabled}:${slot.targetVersion}:${link?.source?.checkedAt}:${link?.source?.contentToken}:${link?.fresh}:${link?.acknowledgedToken}:${link?.releasedToken}` })
+    accessKey: JSON.stringify([accessKey,summary.enabled,summary.readOnly,slot.targetVersion,link?.state,link?.current,link?.source?.checkedAt,link?.source?.okAt,link?.source?.status,link?.source?.contentToken,link?.source?.archived,link?.source?.deletionMarked,link?.fresh,link?.acknowledgedToken,link?.acknowledgedAt,link?.releasedToken,link?.lastReleaseId,link?.priceChanged]) })
   const [busy, setBusy] = useState(null)
   const busyRef = useRef(false)
   const actionAbort = useRef(null)
@@ -168,11 +167,12 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
   const [historyOpen, setHistoryOpen] = useState(false)
   useEffect(() => { onBusyChange?.(!!busy); return () => onBusyChange?.(false) }, [busy, onBusyChange])
   const contextValid=sameLiveDetailContext(summary,slot,link,detail.data)
-  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit: canEdit && contextValid && !detail.error && !detail.loading, canLoad: canLoad && contextValid && !detail.error && !detail.loading, busy: !!busy })
+  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit: canEdit && contextValid && !detail.error && !detail.loading, canLoad: canLoad && contextValid && !detail.error && !detail.loading, busy: !!busy||summaryLoading })
   const release = actions.releaseRecord
+  const blockReleaseActions=!!blockedReleaseLinks?.has(link?.linkId)
   const currentContent = contextValid?detail.data?.content:null
   const freshContent=!detail.loading&&!detail.error&&freshLiveDetail(summary,slot,link,detail.data)
-  const shownPrices = canPrices && freshContent && canShowLivePrices(summary,slot,link,detail.data) ? detail.data.prices : null
+  const shownPrices = !summaryLoading && canPrices && freshContent && canShowLivePrices(summary,slot,link,detail.data) ? detail.data.prices : null
   const notify=(value)=>{if(alive.current)setMessage(value);onActionMessage?.(value)}
   const run = async (name, operation, after) => {
     if (busyRef.current) return
@@ -185,7 +185,7 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
       catch(err) {
         if(name==='load')await onLoadFailed?.(err)
         if(!ac.signal.aborted&&alive.current){
-          await onReload();setRefreshNonce(n=>n+1)
+          await onReload()
           notify({ok:false,text:err.message||'Операция не выполнена'})
         }
         return
@@ -197,17 +197,21 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
       const text={ack:'Изменения приняты',release:'Выпуск сформирован',publish:'Выпуск опубликован',load:'Выпуск загружен',unlink:'Связь отвязана',
         refresh:result?.refreshedCount>0?'Проверка поставлена в очередь':'Проверка уже выполнена или не поставлена в очередь'}[name]
       const actual=await onReload()
-      if(alive.current)setRefreshNonce(n=>n+1)
-      notify({ok:!!actual&&!readError,text:text+(actual&&!readError?'. Состояние перечитывается.':'. Не удалось перечитать состояние. Повторите чтение.')})
+      if(name==='release'&&actual&&!releasePointerMatches(actual,link.linkId,result?.releaseId)) {
+        onPointerResult?.(link.linkId,false)
+        notify({ok:false,text:'Выпуск сохранён, но текущий выпуск уже изменился. Сформируйте нужный состав заново.'})
+      } else {
+        if(name==='release'&&actual)onPointerResult?.(link.linkId,true)
+        notify({ok:!!actual&&!readError,text:text+(actual&&!readError?'.':'. Не удалось перечитать состояние. Повторите чтение.')})
+      }
     } finally { busyRef.current=false;if(alive.current)setBusy(null) }
   }
   const create = () => {
     const token = detail.data.link.source.contentToken
-    const fingerprint = `${accessKey}:${link.linkId}:${token}`
-    const idempotencyKey = releaseRequestKey(fingerprint)
+    const idempotencyKey = beginReleaseIntent({accessKey,link,token})
     run('release', async signal => {
       const result=await estimat.createRelease(link.linkId,{expectedContentToken:token},{signal,idempotencyKey})
-      finishReleaseRequest(fingerprint,idempotencyKey)
+      finishReleaseIntent(link.linkId,idempotencyKey)
       return result
     })
   }
@@ -216,7 +220,7 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
     catch { notify({ok:false,text:'Не удалось скачать выпуск. Повторите скачивание.'}) }
   }
   const prepareLoad = async () => {
-    if (busyRef.current || !actions.load) return
+    if (busyRef.current || !actions.load || blockReleaseActions) return
     busyRef.current = true; setBusy('load-prepare'); setMessage(null)
     try {
       const versions = await loadVersions()
@@ -225,7 +229,7 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
     finally { busyRef.current = false; if (alive.current) setBusy(null) }
   }
   const performLoad = () => {
-    if (!loadDialog || !actions.load || loadDialog.targetVersion !== slot.targetVersion) { setLoadDialog(null); return }
+    if (!loadDialog || !actions.load || blockReleaseActions || loadDialog.targetVersion !== slot.targetVersion) { setLoadDialog(null); return }
     const name = loadDialog.name.trim()
     let expected
     try { expected = estimateVersionFor(loadDialog.versions, name) } catch (err) { setMessage({ ok: false, text: err.message }); return }
@@ -245,7 +249,7 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
       <div><b>Связь получена:</b> {dt(link.linkedAt)}{link.linkedByName && ` · ${link.linkedByName}`}</div>
       <div><b>Проверено:</b> {dt(link.source?.checkedAt)} · <b>Успешно:</b> {dt(link.source?.okAt)}</div>
       <div><b>Принято:</b> {link.acknowledgedAt ? dt(link.acknowledgedAt) : '—'}{link.acknowledgedByName && ` · ${link.acknowledgedByName}`}</div>
-      {link.current && link.source?.contentToken && link.acknowledgedToken===link.source.contentToken && link.releasedToken!==link.source.contentToken && <div className="lv-note">Изменения приняты; состав отличается от последнего выпуска (или ещё не выпущен).</div>}
+      {!summaryLoading&&freshContent&&confirmedAcknowledgement(summary,slot,link,detail.data)&& <div className="lv-note">Изменения приняты; состав отличается от последнего выпуска (или ещё не выпущен).</div>}
       {link.priceChanged && <div className="lv-warn">Сметные цены изменились</div>}
     </div>}
     <div className="lv-actions">
@@ -260,8 +264,8 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
       {publicationReason(release) && <div className="lv-warn">{publicationReason(release)}</div>}
       <div className="lv-actions">
         <button className="btn-secondary btn-sm" onClick={()=>downloadRelease(release)}>Скачать выпуск</button>
-        <button className="btn-secondary btn-sm" disabled={!actions.publish} onClick={()=>window.confirm('Опубликовать этот выпуск участникам? Файл станет новой версией документа сразу; позиции появятся после штатного разбора (до очередного такта, около 10 минут). Прежние файлы и КП сохранятся.') && run('publish',signal=>estimat.publish(release.releaseId,slot.targetVersion,{signal}),onPublished)}>{release.publishedAt && !actions.samePublication ? 'Повторно опубликовать' : 'Опубликовать участникам'}</button>
-        {allowLoadedView && <button className="btn-secondary btn-sm" disabled={!actions.load} onClick={prepareLoad}>{release.empty ? 'Очистить загруженный состав' : 'Загрузить выпуск во вкладку ВОР'}</button>}
+        <button className="btn-secondary btn-sm" disabled={!actions.publish||blockReleaseActions} onClick={()=>window.confirm('Опубликовать этот выпуск участникам? Файл станет новой версией документа сразу; позиции появятся после штатного разбора (до очередного такта, около 10 минут). Прежние файлы и КП сохранятся.') && run('publish',signal=>estimat.publish(release.releaseId,slot.targetVersion,{signal}),onPublished)}>{release.publishedAt && !actions.samePublication ? 'Повторно опубликовать' : 'Опубликовать участникам'}</button>
+        {allowLoadedView && <button className="btn-secondary btn-sm" disabled={!actions.load||blockReleaseActions} onClick={prepareLoad}>{release.empty ? 'Очистить загруженный состав' : 'Загрузить выпуск во вкладку ВОР'}</button>}
       </div>
     </div>}
     {busy && <div role="status" className="lv-note">Выполняется операция…</div>}
@@ -272,14 +276,14 @@ export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad
       <label>Документ ВОР <input value={loadDialog.name} onChange={e=>setLoadDialog(v=>({...v,name:e.target.value}))} disabled={!!slot.estimateName} maxLength={500}/></label>
       <p>Будет {loadDialog.versions.some(v=>v.estimate_name===loadDialog.name.trim() && v.superseded_at==null) ? 'заменена текущая версия этого документа' : 'создан новый текущий состав'}. КП прежних версий сохранятся. {loadDialog.release.empty && 'Текущие позиции будут очищены.'}</p>
       <div className="lv-actions"><button className="btn-secondary" onClick={()=>setLoadDialog(null)}>Отмена</button>
-        <button className="btn-primary" disabled={!loadDialog.name.trim() || !!busy || loadDialog.targetVersion!==slot.targetVersion || !actions.load} onClick={performLoad}>Подтвердить</button></div>
+        <button className="btn-primary" disabled={!loadDialog.name.trim() || !!busy || loadDialog.targetVersion!==slot.targetVersion || !actions.load||blockReleaseActions} onClick={performLoad}>Подтвердить</button></div>
     </div>}
     {allowLoadedView && <div className="lv-modes" role="group" aria-label="Состав ВОР">
       <button className={mode==='live'?'active':''} onClick={()=>setMode('live')}>Живая ВОР</button>
       <button className={mode==='loaded'?'active':''} onClick={()=>setMode('loaded')}>Загруженный состав{loadedVersionSeq!=null ? ` · версия ${loadedVersionSeq}` : ''}{loadedCount != null ? ` (${loadedCount})` : ''}</button>
     </div>}
     {mode==='loaded' ? loadedContent : <>
-      {slot.links?.length>1 && <label className="lv-select">Связь <select value={link?.linkId || ''} onChange={e=>setHistoryLinkId(e.target.value===current?.linkId?null:e.target.value)} disabled={!!busy}>
+      {slot.links?.length>1 && <label className="lv-select">Связь <select value={link?.linkId || ''} onChange={e=>{setBaselineChoice(null);setHistoryLinkId(e.target.value===current?.linkId?null:e.target.value)}} disabled={!!busy}>
         {slot.links.map(l=><option key={l.linkId} value={l.linkId}>{l.sourceName} · {l.state==='active'?'текущая':l.state==='frozen'?'заморожена':'история'}</option>)}
       </select></label>}
       <div className="lv-compare"><label>Сравнение <select aria-label="Базис сравнения" value={baseline} onChange={e=>setBaselineChoice({linkId:link.linkId,value:e.target.value})} disabled={!!busy}>
