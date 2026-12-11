@@ -6,11 +6,19 @@ import { EstimatError } from './estimatClient.js'
 // Токены EstiMat непрозрачны. Проверяем только формат, никогда не считаем хэш по данным ответа.
 const tokenPattern = /^sha256:[0-9a-f]{64}$/
 export const isEstimatContentToken = (v) => typeof v === 'string' && v.length === 71 && tokenPattern.test(v)
-const token = z.string().refine(isEstimatContentToken)
+const token = z.string().refine(isEstimatContentToken, { abort: true })
 const uuid = z.guid()
 const number = z.number()
 const integer = z.int()
 const string = z.string()
+// validate проверяет без построения объекта ошибки, но обычная z.array может создать
+// промежуточную копию массива/элементов и собрать много issues. Проверяем элементы отдельно;
+// достаточно первого отказа, а корректный массив остаётся исходным.
+const list = (of) => z.custom((value) => {
+  if (!Array.isArray(value)) return false
+  for (const entry of value) if (!of.validate(entry)) return false
+  return true
+}, { abort: true })
 const namedId = z.strictObject({ id: uuid, name: string })
 const revision = z.strictObject({
   id: uuid,
@@ -21,18 +29,18 @@ const revision = z.strictObject({
 // Внешний DTO возвращает сохранённый отбор после разбора с defaults, а locationTags добавляет
 // даже к старым отборам. Отсутствующий отбор — отказ 409, а не null или пустой объект в ответе 200.
 const filters = z.strictObject({
-  categories: z.array(namedId),
-  types: z.array(namedId),
-  zones: z.array(namedId),
+  categories: list(namedId),
+  types: list(namedId),
+  zones: list(namedId),
   floorsText: string,
-  locationTypes: z.array(namedId),
-  locationTags: z.array(namedId),
+  locationTypes: list(namedId),
+  locationTags: list(namedId),
   volumeType: z.enum(['all', 'main', 'additional']),
   onlyUnreconciled: z.boolean(),
   source: z.enum(['all', 'api']),
 })
 // OpenAPI оставляет locations без схемы. Форма из §2.2 и LocationEntry: корпус может не быть задан.
-const location = z.strictObject({ zoneId: uuid.nullable(), floors: z.array(integer) })
+const location = z.strictObject({ zoneId: uuid.nullable(), floors: list(integer) })
 const cipher = z.strictObject({ id: uuid, code: string, latestDate: z.iso.date().nullable() })
 const material = z.strictObject({
   id: uuid,
@@ -54,14 +62,15 @@ const material = z.strictObject({
   externalRef: string.nullable(),
   version: integer,
 })
-const label = string.refine((s) => s.trim().length > 0)
+const label = string.refine((s) => s.trim().length > 0, { abort: true })
 const printed = z.strictObject({
   costCategoryName: label,
   costTypeName: label,
-  locationLabel: label,
+  // Имя зоны может состоять из пробелов: EstiMat передаёт его без trim.
+  locationLabel: string.min(1),
   typeName: string.nullable(),
   notes: string.nullable(),
-  files: z.array(string),
+  files: list(string),
   composition: string.nullable(),
 })
 const row = z.strictObject({
@@ -76,7 +85,7 @@ const row = z.strictObject({
   unitPrice: number,
   total: number,
   sortOrder: number,
-  locations: z.array(location),
+  locations: list(location),
   locationTypeName: string.nullable(),
   locationTagName: string.nullable(),
   volumeType: string,
@@ -84,8 +93,8 @@ const row = z.strictObject({
   needsReview: z.boolean(),
   externalRef: string.nullable(),
   version: integer,
-  materials: z.array(material),
-  rdCiphers: z.array(cipher),
+  materials: list(material),
+  rdCiphers: list(cipher),
   printed,
   rowHash: token,
 })
@@ -104,20 +113,19 @@ const contentEnvelope = z.strictObject({
     hashSchemaVersion: integer.positive(), // Не привязываемся к схеме 4: смена схемы предусмотрена контрактом.
     contentToken: token,
     priceToken: token,
-    rows: z.array(row),
-    removed: z.array(removed),
+    rows: list(row),
+    removed: list(removed),
   }),
 })
 
 const invalid = (reason) => new EstimatError('invalid', `EstiMat: неверный ответ getVorContent — ${reason}`)
 
-// На выходе — полное проверенное data (для серверного использования, НЕ для публикации).
-// Не приводим типы, не обрезаем строки, не нормализуем значения и не меняем порядок:
-// хэши принадлежат именно полученному набору полей. Ошибка не содержит значений ответа.
+// На входе — разобранный JSON, на выходе то же проверенное data (НЕ для публикации).
+// Все схемы без приведения типов, defaults и transform: возвращаем сам исходный объект,
+// не меняем порядок/строки и не держим вторую полную копию содержимого. Ошибка без значений ответа.
 export function validateVorContent(body) {
-  const result = contentEnvelope.safeParse(body)
-  if (!result.success) throw invalid('форма тела')
-  const data = result.data.data
+  if (!contentEnvelope.validate(body)) throw invalid('форма тела')
+  const data = body.data
   const itemIds = new Set()
   const materialIds = new Set()
   for (const item of data.rows) {

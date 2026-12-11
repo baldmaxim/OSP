@@ -23,7 +23,8 @@ const sampleFiles = fs.readdirSync(samplesDir).filter((f) => f.endsWith('.json')
 const sample = (filename) => JSON.parse(fs.readFileSync(path.join(samplesDir, filename), 'utf8'))
 const regular = sample('content-200-regular.json')
 const response200 = regular.response.body
-const digest = JSON.parse(fs.readFileSync(path.join(HERE, 'fixtures/estimat-openapi-1.32.0.json'), 'utf8'))
+const digestBytes = fs.readFileSync(path.join(HERE, 'fixtures/estimat-openapi-1.32.0.json'))
+const digest = JSON.parse(digestBytes)
 const old = JSON.parse(fs.readFileSync(path.join(HERE, 'fixtures/estimat-openapi-1.18.0.json'), 'utf8'))
 const contentPath = 'GET /vors/{}/content'
 const op = digest.operations[contentPath]
@@ -31,6 +32,11 @@ const contractText = fs.readFileSync(path.join(dir, 'contract-v1.md'), 'utf8')
 
 describe('Контракт EstiMat v1, ред. 4: происхождение и выжимка', () => {
   it('точные SHA-256 договора и всех файлов образцов (не хэши содержимого ВОР)', () => {
+    // Отдельный снимок EstiMat может отсутствовать; сама выжимка проверяется автономно.
+    const readme = fs.readFileSync(path.join(dir, 'README.md'), 'utf8')
+    const recorded = /SHA-256 выжимки — `([0-9a-f]{64})`/.exec(readme)
+    assert.ok(recorded, 'в README зафиксирована контрольная сумма выжимки')
+    assert.equal(createHash('sha256').update(digestBytes).digest('hex'), recorded[1], 'выжимка 1.32.0')
     const manifest = fs.readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8').trim().split('\n').map((s) => s.split('  '))
     const files = ['contract-v1.md', 'samples/README.md', ...sampleFiles.map((f) => `samples/${f}`)]
     assert.equal(sampleFiles.length, 16)
@@ -64,7 +70,6 @@ describe('Контракт EstiMat v1, ред. 4: происхождение и 
 })
 
 describe('Все 16 обменов content по выжимке и форме ОСП', () => {
-  const seenRefusals = []
   for (const filename of sampleFiles) {
     it(filename, () => {
       const { request, response } = sample(filename)
@@ -96,7 +101,6 @@ describe('Все 16 обменов content по выжимке и форме О�
           const refusal = ESTIMAT_VOR_CONTENT_REFUSALS[body.error]
           assert.equal(refusal.status, status)
           assert.ok(Object.hasOwn(TENDER_VOR_LINK_REFUSALS, refusal.tenderError))
-          seenRefusals.push(body.error)
           if (body.error === 'state_conflict') {
             assert.equal(body.details.reason, refusal.reason)
             assert.ok(isEstimatContentToken(body.details.contentToken))
@@ -113,7 +117,9 @@ describe('Все 16 обменов content по выжимке и форме О�
     })
   }
   it('по одному обмену на каждый известный отказ content §2.4', () => {
-    assert.deepEqual(seenRefusals.sort(), Object.keys(ESTIMAT_VOR_CONTENT_REFUSALS).sort())
+    const codes = sampleFiles.map((f) => sample(f).response)
+      .filter(({ status }) => status >= 400).map(({ body }) => body.error)
+    assert.deepEqual(codes.sort(), Object.keys(ESTIMAT_VOR_CONTENT_REFUSALS).sort())
   })
 })
 
@@ -135,8 +141,16 @@ describe('Валидатор content: допустимые формы и неи�
     body.data.rows[0].rowHash = 'sha256:' + 'c'.repeat(64)
     body.data.rows[0].printed.notes = '  Примечание\nвторая строка  '
     body.data.rows[0].description = '  Название\nс пробелами  '
-    assert.deepEqual(validateVorContent(body), body.data)
-    assert.deepEqual(body, { data: validateVorContent(body) })
+    const original = structuredClone(body)
+    assert.strictEqual(validateVorContent(body), body.data, 'полный ответ не клонируется')
+    assert.deepEqual(body, original, 'валидатор не меняет вход')
+  })
+  it('подпись места может содержать только пробелы (имя зоны как есть)', () => {
+    const body = structuredClone(response200)
+    body.data.rows[0].printed.locationLabel = ' '
+    assert.equal(validateVorContent(body).rows[0].printed.locationLabel, ' ')
+    body.data.rows[0].printed.locationLabel = ''
+    assert.throws(() => validateVorContent(body), (e) => e instanceof EstimatError && e.code === 'invalid')
   })
   it('формат токена для expectedToken / sourceContentToken / priceToken / rowHash', () => {
     const valid = 'sha256:' + 'a0'.repeat(32)
@@ -148,6 +162,23 @@ describe('Валидатор content: допустимые формы и неи�
 })
 
 describe('Валидатор content: отказ на неверной форме, без утечки значений', () => {
+  it('большой повреждённый массив: ни одного чтения элемента после первого отказа', () => {
+    const body = structuredClone(response200)
+    // У первого элемента неверный токен, а все прочие поля корректны. Такой отказ тоже
+    // обязан оборвать проход: сбор даже только одной ошибки на строку опасен по памяти.
+    const broken = { ...body.data.rows[0], rowHash: 'неверный токен' }
+    const rows = Array(30_000).fill(broken)
+    let tailReads = 0
+    Object.defineProperty(rows, 1, { get: () => { tailReads++; return broken } })
+    body.data.rows = rows
+    assert.throws(() => validateVorContent(body), (e) => {
+      assert.ok(e instanceof EstimatError)
+      assert.equal(e.code, 'invalid')
+      assert.ok(!e.message.includes('неверный токен'))
+      return true
+    })
+    assert.equal(tailReads, 0)
+  })
   const mutations = [
     ['нет data', (b) => { delete b.data }],
     ['лишнее поле конверта', (b) => { b.meta = {} }],
