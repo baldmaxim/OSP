@@ -187,6 +187,13 @@ describe('osp-api: права объявлены на маршруте, закр
       'GET /api/admin/counterparties/:id/su10-org': { method: 'GET', url: '/api/admin/counterparties/0f0e0d0c-0b0a-4908-8706-050403020100/su10-org' },
       'POST /api/admin/su10-org-exceptions': { method: 'POST', url: '/api/admin/su10-org-exceptions', payload: { subject: '0f0e0d0c-0b0a-4908-8706-050403020100', reason: 'проверка' } },
       'DELETE /api/admin/su10-org-exceptions/:subject': { method: 'DELETE', url: '/api/admin/su10-org-exceptions/0f0e0d0c-0b0a-4908-8706-050403020100', payload: {} },
+      // Живые ВОР EstiMat: все пять маршрутов — только администратор; без своего шлюза status выключен,
+      // остальные команды 503 после проверки прав. Подключение и запись в Э4а — estimat-runtime.test.mjs.
+      'GET /api/estimat/status': { method: 'GET', url: '/api/estimat/status' },
+      'GET /api/estimat/admin/projects': { method: 'GET', url: '/api/estimat/admin/projects' },
+      'PUT /api/estimat/admin/bindings/:objectId': { method: 'PUT', url: '/api/estimat/admin/bindings/0f0e0d0c-0b0a-4908-8706-050403020100', payload: { projectId: '0f0e0d0c-0b0a-4908-8706-050403020101' } },
+      'PATCH /api/estimat/admin/bindings/:objectId/live': { method: 'PATCH', url: '/api/estimat/admin/bindings/0f0e0d0c-0b0a-4908-8706-050403020100/live', payload: { liveEnabled: false } },
+      'DELETE /api/estimat/admin/bindings/:objectId': { method: 'DELETE', url: '/api/estimat/admin/bindings/0f0e0d0c-0b0a-4908-8706-050403020100', payload: {} },
       // Сверка договоров с Signal (src/routes/signal.js): здесь своей базы нет — возможность выключена: status отвечает «выключено»,
       // остальное — 503 после проверки прав. Работа, права на настоящей базе и охват — tests/osp-api/signal-routes.test.mjs.
       'GET /api/signal/status': { method: 'GET', url: '/api/signal/status' },

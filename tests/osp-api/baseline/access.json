@@ -54,7 +54,7 @@
     "no_user_roles": 403,
     "blocked": 403
   },
-  "POST /api/fn/bid-supply-doc": {
+  "POST /api/fn/bid-vor-file": {
     "без токена": 401,
     "неверный токен": 401,
     "employee": 403,
@@ -65,7 +65,7 @@
     "no_user_roles": 403,
     "blocked": 403
   },
-  "POST /api/fn/bid-vor-file": {
+  "POST /api/fn/bid-supply-doc": {
     "без токена": 401,
     "неверный токен": 401,
     "employee": 403,
@@ -576,6 +576,61 @@
     "неверный токен": 401,
     "employee": 403,
     "admin": 404,
+    "unapproved": 403,
+    "contractor": 403,
+    "contractor_noorg": 403,
+    "no_user_roles": 403,
+    "blocked": 403
+  },
+  "GET /api/estimat/status": {
+    "без токена": 401,
+    "неверный токен": 401,
+    "employee": 403,
+    "admin": 200,
+    "unapproved": 403,
+    "contractor": 403,
+    "contractor_noorg": 403,
+    "no_user_roles": 403,
+    "blocked": 403
+  },
+  "GET /api/estimat/admin/projects": {
+    "без токена": 401,
+    "неверный токен": 401,
+    "employee": 403,
+    "admin": 503,
+    "unapproved": 403,
+    "contractor": 403,
+    "contractor_noorg": 403,
+    "no_user_roles": 403,
+    "blocked": 403
+  },
+  "PUT /api/estimat/admin/bindings/:objectId": {
+    "без токена": 401,
+    "неверный токен": 401,
+    "employee": 403,
+    "admin": 503,
+    "unapproved": 403,
+    "contractor": 403,
+    "contractor_noorg": 403,
+    "no_user_roles": 403,
+    "blocked": 403
+  },
+  "PATCH /api/estimat/admin/bindings/:objectId/live": {
+    "без токена": 401,
+    "неверный токен": 401,
+    "employee": 403,
+    "admin": 503,
+    "unapproved": 403,
+    "contractor": 403,
+    "contractor_noorg": 403,
+    "no_user_roles": 403,
+    "blocked": 403
+  },
+  "DELETE /api/estimat/admin/bindings/:objectId": {
+    "без токена": 401,
+    "неверный токен": 401,
+    "employee": 403,
+    "admin": 503,
     "unapproved": 403,
     "contractor": 403,
     "contractor_noorg": 403,

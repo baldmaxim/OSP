@@ -1,0 +1,189 @@
+// Обнаружение живых ВОР EstiMat (контракт v1 ред. 4, этап Э4б).
+// Только наличие схемы/проверка подключения; ни обхода сметы, ни опроса содержимого ВОР.
+import { checkCapabilities, ESTIMAT_VOR_CONTENT_OPERATIONS } from './estimatApi.js'
+
+export const ESTIMAT_LIVE_SCOPES = Object.freeze(['estimates:read', 'vor:read'])
+export const ESTIMAT_LIVE_ROLE = 'engineer' // Инженер-сметчик; rp в EstiMat — УОК-офис.
+export const ESTIMAT_CAPABILITY_DEFAULTS = Object.freeze({ intervalMs: 300_000, retryMs: 30_000 })
+export const ESTIMAT_NO_SCHEMA_CODES = Object.freeze(['42P01', '42883', '3F000', '42703'])
+const noSchema = (err) => ESTIMAT_NO_SCHEMA_CODES.includes(err?.code) || ESTIMAT_NO_SCHEMA_CODES.includes(err?.cause?.code)
+const silent = { warn() {} }
+
+// Проверка не читает данные/цены и не зависит от прежнего estimat_meta. Только точный набор Э4а.
+export const ESTIMAT_SCHEMA_QUERY = `
+  select
+    not exists (select 1 from unnest($1::text[]) as names(name) where to_regclass(name) is null)
+    and not exists (select 1 from unnest($2::text[]) as names(name) where to_regprocedure(name) is null)
+    and exists (select 1 from pg_catalog.pg_attribute
+      where attrelid = to_regclass('osp_private.estimat_bindings')
+        and attname = 'live_enabled' and atttypid = 'boolean'::regtype and not attisdropped)
+    as ready`
+const tables = Object.freeze([
+  'estimat_bindings', 'tender_vor_slots', 'estimat_vor_links', 'estimat_live_sources',
+  'estimat_vor_bases', 'estimat_vor_releases', 'estimat_kp_basis', 'integration_requests',
+].map((n) => `osp_private.${n}`))
+const functions = Object.freeze([
+  'estimat_admin_state()', 'estimat_binding_set(uuid,uuid,text,text)', 'estimat_binding_delete(uuid)',
+  'estimat_binding_live_set(uuid,boolean)', 'estimat_user_flags()', 'estimat_require(text)', 'estimat_object_ok(uuid,text)',
+  'estimat_tender_require(uuid,text,uuid)', 'estimat_link_require(uuid,text)',
+].map((n) => `osp_private.${n}`))
+
+// Метаданные спецификации — только известная форма, не произвольный текст внешнего ответа.
+const versionOf = (v) => typeof v === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(v) ? v : null
+const shaOf = (v) => typeof v === 'string' && v.length === 64 && /^[0-9a-f]{64}$/.test(v) ? v : null
+const roleOf = (v) => typeof v === 'string' && /^[a-z_]{1,30}$/.test(v) ? v : null
+const failReason = (err) => ({ auth: 'unauthorized', scope: 'missing_scope', not_configured: 'not_configured' }[err?.code] || 'estimat_unavailable')
+
+export function createEstimatCapability({ db = null, api = null, config = {}, log = silent, now = Date.now, options = {} } = {}) {
+  const o = { ...ESTIMAT_CAPABILITY_DEFAULTS, ...options }
+  const configInvalid = Boolean(config.configErrors?.length)
+  let schemaReady = false
+  let schemaReason = db ? 'no_schema' : 'no_db'
+  let key = { ok: false, reason: configInvalid ? 'config_invalid' : api?.configured ? 'not_checked' : 'not_configured' }
+  let specState = 'unknown'
+  let cachedSpec = null
+  let schemaChecking = null
+  let externalChecking = null
+  let timer = null
+  let generation = 0 // не восстановить готовность устаревшим ответом после отказа ключа/отката схемы
+  const controller = new AbortController()
+  const signal = controller.signal
+  const time = () => new Date(now()).toISOString()
+  const resetKey = (reason, checked = true) => { key = { ok: false, reason, checkedAt: checked ? time() : null }; specState = 'unknown' }
+  const invalidate = (reason, checked = true) => { generation++; cachedSpec = null; resetKey(reason, checked) }
+
+  function checkSchema() {
+    if (!db || signal.aborted) return Promise.resolve(false)
+    schemaChecking ??= (async () => {
+      try {
+        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions])).rows[0])
+        schemaReady = row?.ready === true
+        schemaReason = schemaReady ? null : 'no_schema'
+      } catch (err) {
+        schemaReady = false
+        schemaReason = noSchema(err) ? 'no_schema' : 'db_error'
+        log.warn({ reason: schemaReason }, 'estimat: не удалось подтвердить схему живых ВОР')
+      }
+      if (!schemaReady) {
+        invalidate(configInvalid ? 'config_invalid' : api?.configured ? 'not_checked' : 'not_configured', false)
+      }
+      return schemaReady
+    })().finally(() => { schemaChecking = null })
+    return schemaChecking
+  }
+
+  async function checkKey(attempt) {
+    specState = 'unknown'
+    if (configInvalid || !api?.configured) {
+      resetKey(configInvalid ? 'config_invalid' : 'not_configured')
+      return false
+    }
+    try {
+      const caps = await api.capabilities({ signal })
+      if (attempt !== generation || signal.aborted) return false
+      const c = checkCapabilities(caps, ESTIMAT_LIVE_SCOPES)
+      const expired = c.expiresAt != null && Date.parse(c.expiresAt) <= now()
+      const role = roleOf(caps.role)
+      const reason = !c.ok ? 'missing_scope' : c.narrowed ? 'key_narrowed' : expired ? 'key_expired'
+        : role !== ESTIMAT_LIVE_ROLE ? 'wrong_role' : null
+      key = { ok: !reason, reason, missing: c.missing, role, apiVersion: versionOf(caps.apiVersion),
+        contractSha256: shaOf(caps.contractSha256), narrowed: c.narrowed, expiresAt: c.expiresAt, checkedAt: time() }
+      return key.ok
+    } catch (err) {
+      if (attempt !== generation || signal.aborted) return false
+      resetKey(failReason(err))
+      log.warn({ reason: key.reason }, 'estimat: подключение не подтверждено')
+      return false
+    }
+  }
+
+  async function checkSpec(attempt) {
+    // При смене отпечатка/версии перечитываем OpenAPI без If-None-Match. 304 допустим только
+    // после 200 с ранее известными операциями и отпечатком действующего ключа.
+    const same = cachedSpec && cachedSpec.apiVersion === key.apiVersion && cachedSpec.contractSha256 === key.contractSha256
+    const etag = same ? cachedSpec.etag : null
+    try {
+      const spec = await api.openapi({ etag, signal })
+      if (attempt !== generation || signal.aborted) return
+      const version = versionOf(spec.apiVersion)
+      const sha = shaOf(spec.contractSha256)
+      if (spec.notModified) {
+        if (!etag || (sha && key.contractSha256 && sha !== key.contractSha256)) throw new Error('спецификация не подтверждена')
+      } else {
+        if (!Array.isArray(spec.operations) || (version && key.apiVersion && version !== key.apiVersion)
+          || (sha && key.contractSha256 && sha !== key.contractSha256)) throw new Error('спецификация не подтверждена')
+        const available = ESTIMAT_VOR_CONTENT_OPERATIONS.every((op) => spec.operations.includes(op))
+        // В актуальной версии API действительная спецификация имеет и версию, и отпечаток;
+        // неполный ответ не объявляет новую возможность готовой.
+        if (available && (!key.apiVersion || !key.contractSha256 || !version || !sha)) throw new Error('спецификация не подтверждена')
+        cachedSpec = { etag: spec.etag || null, apiVersion: key.apiVersion, contractSha256: key.contractSha256, available }
+      }
+      specState = cachedSpec.available ? 'available' : 'not_in_api'
+    } catch (err) {
+      if (attempt !== generation || signal.aborted) return
+      cachedSpec = null
+      specState = 'unknown'
+      if (err?.code === 'auth' || err?.code === 'scope') resetKey(failReason(err))
+      log.warn({ reason: 'estimat_unavailable' }, 'estimat: спецификация не подтверждена')
+    }
+  }
+
+  // Явная команда администратора может проверить подключение при выключенном live. Без неё
+  // фон при live=off не вызывает даже capabilities/OpenAPI. Проверки соединения объединяются.
+  function refresh({ external = config.live === true } = {}) {
+    if (!external) return checkSchema()
+    if (signal.aborted) return Promise.resolve(false)
+    externalChecking ??= (async () => {
+      if (!(await checkSchema()) || signal.aborted) return false
+      const attempt = generation
+      if (await checkKey(attempt) && !signal.aborted) await checkSpec(attempt)
+      return active()
+    })().finally(() => { externalChecking = null })
+    return externalChecking
+  }
+  const keyReady = () => Boolean(!signal.aborted && key.ok && (key.expiresAt == null || Date.parse(key.expiresAt) > now()))
+  const liveVor = () => !config.live ? 'off' : specState
+  const active = () => !signal.aborted && schemaReady && !configInvalid && config.live === true && keyReady() && specState === 'available'
+  const reason = () => {
+    if (!schemaReady) return schemaReason
+    if (configInvalid) return 'config_invalid'
+    if (!config.live) return 'off'
+    if (!keyReady()) return key.ok ? 'key_expired' : key.reason
+    if (specState === 'not_in_api') return 'not_in_api'
+    return active() ? null : 'estimat_unavailable'
+  }
+
+  function schedule(ms) {
+    if (signal.aborted || !db || !config.live || configInvalid) return
+    timer = setTimeout(async () => {
+      try { await refresh() } finally { schedule(active() || specState === 'not_in_api' ? o.intervalMs : o.retryMs) }
+    }, ms)
+    timer.unref?.()
+  }
+  return {
+    schemaReady: () => schemaReady,
+    schemaReason: () => schemaReason,
+    active,
+    reason,
+    liveVor,
+    keyReady,
+    keyReason: () => keyReady() ? null : key.ok ? 'key_expired' : key.reason,
+    info: () => ({
+      configured: Boolean(api?.configured), keyReady: keyReady(), reason: keyReady() ? null : key.ok ? 'key_expired' : key.reason,
+      apiVersion: key.apiVersion ?? null, contractSha256: key.contractSha256 ?? null, role: key.role ?? null,
+      narrowed: Boolean(key.narrowed), expiresAt: key.expiresAt ?? null, missing: key.missing || [], checkedAt: key.checkedAt ?? null,
+    }),
+    refresh,
+    // У Э5 отказ авторизации при чтении источника сразу снимает готовность до следующей проверки.
+    keyFailed: (err) => invalidate(failReason(err)),
+    // Между проверкой наличия схемы и функцией администратора мог состояться откат миграции.
+    schemaFailed() { schemaReady = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
+    start() { if (!timer) schedule(0) },
+    async stop() {
+      controller.abort()
+      clearTimeout(timer)
+      timer = null
+      await Promise.allSettled([schemaChecking, externalChecking])
+    },
+  }
+}

@@ -651,50 +651,48 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 
 ## Подключение к EstiMat (`ESTIMAT_*`)
 
-Смета, ВОР сметчиков и шифры РД из EstiMat (внешний API v1, контракт 1.18.0). Готово **подключение**: клиент, адаптер, настройки,
-проверка ключа. Обход сметы, база (`osp_private.estimat_*`, только Яндекс) и маршруты `/api/estimat/*` — следующими этапами;
-служба EstiMat пока не вызывает. `allow.json` и `db-sections.json` не расширяются: клиент портала будет ходить только через
-маршруты osp-api, как у SIGNAL.
+Живые ВОР для тендеров — [контракт v1 ред. 4](../../integration/osp-tender/contract-v1.md), API 1.32.0.
+Э4б: обнаружение контракта и административная привязка проекта, **без копии сметы**, опроса ВОР и входящего API.
+Только новый портал (своя база и шлюз Яндекса). `allow.json`, `db-sections.json`, права подрядчика и открытые
+маршруты не расширяются.
 
 | Файл | Что делает |
 |---|---|
-| [src/lib/estimatClient.js](src/lib/estimatClient.js) | HTTP: только GET, ключ в `Authorization: Bearer`, белый список хостов, без перенаправлений, предел времени и размера, ограничитель ≈ 200 запросов в минуту (лимит EstiMat на чтение — 300), повторы по `Retry-After` и `recovery` |
-| [src/lib/estimatApi.js](src/lib/estimatApi.js) | единственное место с путями и полями EstiMat: конверт `{data, meta}`, проверка типов, курсорный обход, предупреждения `limit_clamped`, права `/capabilities`, операции `openapi.json` |
-| [src/estimat-cli.js](src/estimat-cli.js) | `probe [--project <uuid>]` — ключ, роль, права, версия, волна EstiMat; печатает только числа и коды |
-| `tests/osp-api/fixtures/estimat-openapi-1.18.0.json` | выжимка спецификации — только операции ОСП; делает `node scripts/estimat-openapi-digest.mjs <openapi.json>` |
+| [src/lib/estimatClient.js](src/lib/estimatClient.js) | HTTP: только GET, ключ в Authorization, белый список хостов, без перенаправлений, предел времени и размера, повторы по Retry-After и recovery |
+| [src/lib/estimatApi.js](src/lib/estimatApi.js) | Адаптер, проверка формы и курсорный обход. Runtime Э4б использует только capabilities, openapi, listProjects, getProject; прежние методы остаются для CLI |
+| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий limiter 45/мин (1–60; burst 1), создание клиента, наличие схемы Э4а, ключ и scopes, getVorContent в OpenAPI; остановка при закрытии службы |
+| [src/routes/estimat.js](src/routes/estimat.js) | Маршруты администратора под реальным who, без обхода прав SQL, без чтения ВОР или цен |
+| [src/estimat-cli.js](src/estimat-cli.js) | Прежняя команда `probe [--project <uuid>]` (ручное чтение); вывод только чисел, кодов и характеристик ключа |
 
-**Повторы.** 429 — ожидание `Retry-After` (или `recovery.retryAfterSec`), не короче 1 с и не дольше 2 мин. `recovery.strategy`
-`retry_new_key` / `retry_same_key` — повтор после паузы EstiMat, не больше `recovery.maxAttempts` попыток. `fix_input`,
-`reread_then_retry`, `escalate_to_human` и 401/403/404 — сразу отказ. 5xx без тела EstiMat (страница прокси) и обрыв связи — до трёх
-повторов с задержкой. Ошибка — `EstimatError` с кодом `auth | scope | not_found | invalid_cursor | rejected | rate_limited | http |
-timeout | too_large | invalid | not_configured | aborted`; у неё есть `apiError`, `strategy`, `requestId` (сопоставление с журналом
-EstiMat), у `scope` — `missing`. Текст сервера в сообщение не попадает. Ключ и его секретная часть вычищаются из текста и полей
-ошибки и из журнала.
+**Настройка.** Ключ служебного инженера-сметчика (роль EstiMat `engineer`, не УОК-офис `rp`), права
+`estimates:read` и `vor:read`, без сужения до объекта, срок не истёк. Значение только в окружении
+`ESTIMAT_TOKEN`. База и функции проверяются по их наличию (не по прежней estimat_meta). Предел содержимого
+`ESTIMAT_CONTENT_MAX_BYTES` 32–64 МиБ, по умолчанию 32 МиБ; будущий интервал опроса
+`ESTIMAT_LIVE_INTERVAL_SEC` 60–1800, по умолчанию 300. Остальные настройки — `osp-api.env.example`.
 
-**Курсор** действует только для своего набора фильтров. `400 invalid_cursor` или предупреждение `cursor_ignored` (EstiMat отдал
-ПЕРВУЮ страницу) посреди обхода — обход начинается заново, один раз; вызвавший отбрасывает накопленное в `onRestart`.
+`ESTIMAT_LIVE=1` включает только проверку подключения и контракта на Э4б; без него нет фоновых вызовов EstiMat,
+даже при `ESTIMAT_SYNC=1`. Явные команды администратора могут подготовить привязку до включения живых ВОР.
+`ESTIMAT_INBOUND=1` только отображает намерение включить приём; маршрут/право появятся на Э6. Опечатки в runtime
+не роняют остальной портал. Прежние переменные и поведение ручного CLI оставлены для совместимости.
 
-**Дельта** `/estimates/{id}/changes`: при `truncated` EstiMat возвращает `nextSince = since`, и повтор того же `since` даёт ту же
-страницу. Поэтому при `truncated` нужен полный обход состава, а не повтор. Без `since` удалений в ответе нет. Удаление работы
-удаляет и её материалы: чистить по `itemId`.
+**Маршруты** (только администратору, всегда no-store; при отсутствии схемы status сообщает причину, другие — 503):
 
-**Ключ** — служебный сотрудник EstiMat с ролью `rp`. Своих прав у ключа нет: роль владельца перечитывается на каждом запросе,
-поэтому смена роли или отключение сотрудника сразу дают 401/403. Ключ должен быть бессрочным и не суженным до объекта: `probe`
-предупреждает о сроке и сужении и падает с кодом 4 без `estimates:read`, `vor:read` или `catalog:read`.
+| Метод и путь | Тело / результат |
+|---|---|
+| GET /api/estimat/status | `{enabled,disabledReason,disabledMessage,schemaReady,liveEnabled,inboundRequested,liveVor,configErrors,connection,bindings,objects}`. enabled — готовность ключа/контракта и схемы при флаге live; connection — configured, keyReady, reason, apiVersion, contractSha256, role, narrowed, expiresAt, missing, checkedAt. Нет ключа, адреса сервера или состава ВОР |
+| GET /api/estimat/admin/projects | Необязательные query objectId, q (поиск по названию/коду). `{object,projects}`: object — null или {objectId,objectName,projectId}; projects — id/code/name/address/status, boundObjectId/boundObjectName, match (подсказка, не автопривязка) |
+| PUT /api/estimat/admin/bindings/:objectId | `{projectId}`; проверка проекта в EstiMat, подписи только из ответа этого проекта. При новой связи флаг live выключен |
+| PATCH /api/estimat/admin/bindings/:objectId/live | `{liveEnabled:boolean}`; меняет только пилотный флаг |
+| DELETE /api/estimat/admin/bindings/:objectId | Пустое тело JSON `{}` (как у других DELETE портала); `{deleted:boolean}`, повтор false |
 
-**Включение.** Порядок:
+Запись и PATCH возвращают поля binding: objectId/objectName/projectId/projectCode/projectName/boundBy/boundAt/
+updatedAt/liveEnabled и changed. Status bindings — те же поля без changed, objects — objectId/objectName. Ошибки
+SQL EM403/404/409/422 → соответствующие HTTP с безопасным текстом ОСП; никакого текста отказа EstiMat.
+При барьере записи PUT/PATCH/DELETE не выполняют операции. DELETE и выключение пилота не требуют внешнего ключа.
 
-1. Владелец заводит в EstiMat служебного сотрудника с ролью `rp` и выпускает бессрочный ключ.
-2. Ключ кладётся в окружение службы `ESTIMAT_TOKEN`, затем ставится `ESTIMAT_SYNC=1` (см. `osp-api.env.example`).
-3. `node src/estimat-cli.js probe`, затем `probe --project <uuid пилотного проекта>`. Код 0, права есть, охват — все объекты.
-
-Ошибка в `ESTIMAT_*` службу не роняет: возможность выключается с причиной `config_invalid`, `config.estimat.configErrors`
-содержит имена переменных без значений. `estimat-cli` в той же ситуации выходит с кодом 4 и называет переменную.
-
-Тесты: `tests/osp-api/estimat-client.test.mjs` (клиент, адаптер, соответствие поддельного EstiMat выжимке) и
-`estimat-cli.test.mjs` (настройки, `probe`). Поддельный сервер — `tests/osp-api/lib/fake-estimat.mjs`, проверка схем —
-`lib/openapi-check.mjs`. Карточка и состав ВОР EstiMat (волна EstiMat) включатся при `ESTIMAT_VOR_DETAIL=auto`, когда их пути
-(`GET /vors/{id}`, `GET /vors/{id}/items`, предварительно) появятся в `openapi.json`. Адреса сообщит EstiMat вместе с версией API.
+**Тесты.** `tests/osp-api/estimat-client.test.mjs`, `estimat-cli.test.mjs` (прежний адаптер),
+`estimat-vor-contract.test.mjs` (16 общих образцов, выжимка 1.32.0), `estimat-runtime.test.mjs` (каркас Э4б).
+Чтение содержимого и регулярный опрос — Э5; входящие маршруты — Э6.
 
 ## Позиции ВОР для расценки снабжением — заранее (`OSP_SUPPLY_IMPORT=1`)
 

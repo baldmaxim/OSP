@@ -57,6 +57,7 @@ import { createSignalWriteApi, SIGNAL_WRITE_ALLOW, SIGNAL_WRITE_SCOPES } from '.
 import { createSignalUpload, createUploadStorage } from './lib/signalUpload.js'
 import { createSignalSync } from './lib/signalSync.js'
 import { createSignalJobs, createSignalCapability, createDisabledCapability } from './lib/signalJobs.js'
+import { createEstimatRuntime } from './lib/estimatRuntime.js'
 import { createRegistryRefresh } from './lib/registryRefresh.js'
 import { createSecretBox } from './lib/auth/secretBox.js'
 import { createPasswordVerifier } from './lib/auth/passwords.js'
@@ -82,6 +83,7 @@ import { createOrgs } from './lib/auth/orgs.js'
 import { createOrgAdmin } from './lib/auth/orgAdmin.js'
 import { registerOrgAdmin } from './routes/orgAdmin.js'
 import { registerSignal } from './routes/signal.js'
+import { registerEstimat } from './routes/estimat.js'
 
 // Список разрешённого шлюзу данных — выдача прав прода как есть (scripts/build-db-allow.mjs).
 const ALLOW = JSON.parse(fs.readFileSync(new URL('./data/allow.json', import.meta.url), 'utf8'))
@@ -613,6 +615,18 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     app.decorate('signal', signalCtx)
   }
 
+  // Живые ВОР EstiMat: обнаружение API и административная привязка. Данные только своего портала
+  // (OSP_DB_URL + шлюз Яндекса). Без ESTIMAT_LIVE нет фоновых запросов к EstiMat, даже при старом ESTIMAT_SYNC=1.
+  // Пока не начата реализация Э5, в службе вообще нет обхода/опроса содержимого ВОР.
+  const estimatCtx = createEstimatRuntime({ db: gatewayOn ? db : null, config: config.estimat, log: app.log, deps })
+  app.decorate('estimat', estimatCtx)
+  app.addHook('onReady', async () => {
+    // Не задерживаем запуск остального портала проверкой внешней системы.
+    if (config.estimat?.timers !== false) estimatCtx.capability.start()
+  })
+  // Остановить таймер и отменить HTTP до закрытия соединений с базой.
+  app.addHook('preClose', async () => estimatCtx.capability.stop())
+
   // Ключи API для смежных систем: выпуск в «Администрировании», проверка на /api/rates/*, журнал вызовов
   // (src/lib/apiKeys.js). Ключи из RATES_API_KEYS заносятся в список при запуске; таблиц ещё нет — повтор по такту.
   const apiKeys = createApiKeyStore({ db, envEntries: parseRatesKeys(config.ratesApiKeys || [], app.log), log: app.log, isReadOnly, source: security.apiKeysSource })
@@ -680,6 +694,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     signalSync: createRateLimit(limits.signalSyncPerUser || { max: 1, windowMs: 60_000 }),
     // Загрузка файла заявки в Signal: контекст, папки и загрузка — 60 в минуту на пользователя (одновременно — не больше двух на процесс).
     signalUpload: createRateLimit(limits.signalUploadPerUser || { max: 60, windowMs: 60_000 }),
+    estimatAdmin: createRateLimit(limits.estimatAdminPerUser || { max: 30, windowMs: 60_000 }),
   }
 
   app.setErrorHandler((err, request, reply) => {
@@ -869,12 +884,13 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     verifyUserToken, allow: deps.allow || ALLOW, mint, beforeGateway, gatewayOn, isReadOnly, loadStatus,
     principal, authService, sessions, isSuperadmin, apiKeys, coverThumbs: deps.coverThumbs, coverThumbWaitMs: deps.coverThumbWaitMs,
     oidc, identity, accessSync, orgs, orgAdmin, sectionRights, security, sectionMap: deps.sectionMap, contractorAllow: deps.contractorAllow,
-    signal: signalCtx }
+    signal: signalCtx, estimat: estimatCtx }
   registerAuth(app, ctx)
   registerOidc(app, ctx)
   registerIdentityAdmin(app, ctx)
   registerOrgAdmin(app, ctx)
   registerSignal(app, ctx)
+  registerEstimat(app, ctx)
   registerSignup(app, ctx)
   registerDbGateway(app, ctx)
   registerS3Presign(app, ctx)

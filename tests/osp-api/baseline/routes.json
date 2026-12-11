@@ -461,6 +461,50 @@
     "body": null
   },
   {
+    "method": "DELETE",
+    "url": "/api/estimat/admin/bindings/:objectId",
+    "kind": "user",
+    "require": "admin",
+    "reason": null,
+    "body": []
+  },
+  {
+    "method": "PUT",
+    "url": "/api/estimat/admin/bindings/:objectId",
+    "kind": "user",
+    "require": "admin",
+    "reason": null,
+    "body": [
+      "projectId"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "url": "/api/estimat/admin/bindings/:objectId/live",
+    "kind": "user",
+    "require": "admin",
+    "reason": null,
+    "body": [
+      "liveEnabled"
+    ]
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/admin/projects",
+    "kind": "user",
+    "require": "admin",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/status",
+    "kind": "user",
+    "require": "admin",
+    "reason": null,
+    "body": null
+  },
+  {
     "method": "POST",
     "url": "/api/fn/ai-assist",
     "kind": "user",

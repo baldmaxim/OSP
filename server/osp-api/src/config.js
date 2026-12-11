@@ -362,14 +362,17 @@ export function parseSignal(env, { strict = false, portalMaxBytes } = {}) {
   return signal
 }
 
-// Подключение к EstiMat (внешний API смет, только чтение: src/lib/estimatClient.js, estimatApi.js, estimat-cli.js). Выключено, пока
-// не задано ESTIMAT_SYNC=1. Включено, но настроено с ошибкой — служба ЗАПУСКАЕТСЯ, а возможность выключена с причиной
-// config_invalid (как у Signal, В-8): имена неверных переменных — в config.estimat.configErrors, значения нигде не выводятся.
-// estimat-cli просит parseEstimat(env, { strict: true }) / loadConfig(env, { strictEstimat: true }) — первая ошибка бросается.
-// Ключ (ESTIMAT_TOKEN) — служебного сотрудника EstiMat с ролью rp: только чтение; живёт только в окружении службы.
-// Интервалы обхода (ESTIMAT_TICK_MS, ESTIMAT_INTERVAL_MIN, ESTIMAT_FULL_DAYS) читает синхронизация (этап 3 плана); не задано —
-// undefined, значение по умолчанию подставляет сам модуль.
+// EstiMat: исторические настройки CLI разбираем с прежним контрактом, а служба использует только новый runtime.
+// В службе ESTIMAT_LIVE=1 включает обнаружение; при выключенном live с корректным ключом доступна привязка администратору.
+// Ошибки runtimeConfigErrors — имена переменных без значений. Ошибки CLI (configErrors/configIssues) оставлены прежними;
+// parseEstimat(..., { strict: true }) бросает только ошибку настройки CLI. ESTIMAT_SYNC не запускает обход в службе.
+// Ключ ESTIMAT_TOKEN служебного инженера-сметчика EstiMat хранится только в окружении.
 export const ESTIMAT_VOR_DETAIL_MODES = ['auto', 'off']
+export const ESTIMAT_LIVE_DEFAULTS = Object.freeze({
+  contentMaxBytes: 32 * 1024 * 1024,
+  liveIntervalSec: 300,
+  ratePerMinute: 45,
+})
 const ESTIMAT_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/
 export function parseEstimat(env, { strict = false } = {}) {
   const str = (v) => String(v ?? '').trim()
@@ -404,10 +407,42 @@ export function parseEstimat(env, { strict = false } = {}) {
     configErrors: [],
     configIssues: [],
   }
+  // Новый runtime отделён от legacy-параметров CLI: даже ESTIMAT_SYNC=1 не включает обход.
+  // Ошибки настройки не мешают запустить портал или выключить привязку объекта без ключа.
+  const runtimeErrors = []
+  const runtimeFail = (name) => { if (!runtimeErrors.includes(name)) runtimeErrors.push(name) }
+  const flag = (name) => {
+    const raw = str(env[name])
+    if (raw && raw !== '0' && raw !== '1') runtimeFail(name)
+    return raw === '1'
+  }
+  const runtimeInt = (name, min, max, fallback) => {
+    const raw = str(env[name])
+    if (!raw) return fallback
+    const n = Number(raw)
+    if (/^\d+$/.test(raw) && Number.isSafeInteger(n) && n >= min && n <= max) return n
+    runtimeFail(name)
+    return fallback
+  }
+  estimat.live = flag('ESTIMAT_LIVE')
+  estimat.inbound = flag('ESTIMAT_INBOUND')
+  estimat.contentMaxBytes = runtimeInt('ESTIMAT_CONTENT_MAX_BYTES', 32 * 1024 * 1024, 64 * 1024 * 1024, ESTIMAT_LIVE_DEFAULTS.contentMaxBytes)
+  estimat.liveIntervalSec = runtimeInt('ESTIMAT_LIVE_INTERVAL_SEC', 60, 1800, ESTIMAT_LIVE_DEFAULTS.liveIntervalSec)
+  estimat.liveRatePerMinute = runtimeInt('ESTIMAT_RATE_PER_MIN', 1, 60, ESTIMAT_LIVE_DEFAULTS.ratePerMinute)
+  if (estimat.live || estimat.inbound || estimat.token) {
+    try { estimatBaseUrl(estimat.baseUrl, { hosts: estimat.hosts }) } catch { runtimeFail('ESTIMAT_BASE_URL') }
+    if (estimat.hosts.some((h) => !ESTIMAT_HOST_RE.test(h))) runtimeFail('ESTIMAT_HOSTS')
+    if (estimat.token && (!ESTIMAT_TOKEN_RE.test(estimat.token) || /^["']|["']$/.test(estimat.token))) runtimeFail('ESTIMAT_TOKEN')
+    // Предел обычных ответов и таймаут — прежние настройки, теперь проверяем и для админского подключения.
+    for (const [name, min, max] of [['ESTIMAT_TIMEOUT_MS', 1000, 300_000], ['ESTIMAT_MAX_BYTES', 1024 * 1024, 256 * 1024 * 1024]]) {
+      if (str(env[name])) runtimeInt(name, min, max, undefined)
+    }
+  }
+  estimat.runtimeConfigErrors = runtimeErrors
   if (!sync) return estimat
   try { estimatBaseUrl(estimat.baseUrl, { hosts: estimat.hosts }) } catch (err) { fail('ESTIMAT_BASE_URL', err.message.replace(/^ESTIMAT_BASE_URL: /, '')) }
   if (estimat.hosts.some((h) => !ESTIMAT_HOST_RE.test(h))) fail('ESTIMAT_HOSTS', 'только имена хостов через запятую')
-  if (!estimat.token) fail('ESTIMAT_TOKEN', 'задайте ключ служебного сотрудника EstiMat (роль rp)')
+  if (!estimat.token) fail('ESTIMAT_TOKEN', 'задайте ключ служебного инженера-сметчика EstiMat')
   else if (!ESTIMAT_TOKEN_RE.test(estimat.token) || /^["']|["']$/.test(estimat.token)) {
     fail('ESTIMAT_TOKEN', 'печатные знаки без пробелов и кавычек-обёрток, от 16 до 512')
   }
@@ -509,7 +544,7 @@ export function loadConfig(env = process.env, { strictSignal = false, strictEsti
     larix: parseLarix(env, { dbUrl: env.OSP_DB_URL || '', supabaseUrl: env.SUPABASE_URL || '', supabaseServiceKey: env.SUPABASE_SERVICE_ROLE_KEY || '' }),
     // Сверка договоров с папками Signal: очередь и маршруты /api/signal/* — только при SIGNAL_SYNC=1 и своей базе (OSP_DB_URL).
     signal: parseSignal(env, { strict: strictSignal, portalMaxBytes: security.uploadMaxBytes }),
-    // Подключение к EstiMat (только чтение). Служба пока его не вызывает: обход и маршруты /api/estimat/* — этап 3 плана.
+    // Подключение к EstiMat (только чтение): обнаружение контракта и административная привязка проекта.
     estimat: parseEstimat(env, { strict: strictEstimat }),
     // Вход: supabase — как раньше; both — пилот своего входа; own — только свой вход (src/lib/auth/); keycloak — единый вход СУ-10.
     authMode: parseAuthMode(env.AUTH_MODE),
