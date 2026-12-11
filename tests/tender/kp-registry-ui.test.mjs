@@ -85,6 +85,27 @@ describe('Реестр КП: документ строки, ручные рас�
     } finally { await close() }
   })
 
+  it('Э2: реестр подписывает прежнюю и текущую версии ВОР в источнике КП', async () => {
+    const { page, errors, close } = await open('&kpRegistryVersions=1')
+    try {
+      const previous = rowOf(page, 'КП Стенд-Электро.xlsx').first().locator('.rr-td-doc')
+      assert.match(await previous.innerText(), /на версию 1 от 01\.12\.2026 \(прежняя\)/)
+      const current = rowOf(page, 'ООО Кабельщик').filter({ hasText: 'ВВГнг' }).locator('.rr-td-doc')
+      assert.match(await current.innerText(), /на версию 2 от 10\.12\.2026 \(текущая\)/)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('база до Э2: отсутствие колонок версии не отключает документы и ручные расценки', async () => {
+    const { page, errors, close } = await open('&kpRegistryPreE2=1')
+    try {
+      assert.ok((await page.locator('.rr-table thead th').allTextContents()).includes('Документ (ВОР)'))
+      assert.match(await rowOf(page, 'КП Стенд-Электро.xlsx').first().locator('.rr-td-doc').innerText(), /ВОР: ВОР ЭОМ/)
+      assert.equal(await page.getByRole('button', { name: '+ Добавить расценку' }).count(), 1)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('фильтр «Источник»: только добавленные вручную — запросом к базе', async () => {
     const { page, errors, close } = await open()
     try {

@@ -33,7 +33,7 @@ import TenderProposalsSection from '../components/tender-screen/staff/TenderProp
 import TenderParticipantsSection from '../components/tender-screen/staff/TenderParticipantsSection'
 import { countVorRdDocsByCategory, RD_CATEGORY, VOR_STATEMENT_CATEGORY, LEGACY_VOR_CATEGORY } from '../services/tenderVorRd'
 import { fetchTenderDocsBrief } from '../services/tenderDocs'
-import { replaceTenderEstimate, replaceSummary } from '../services/tenderEstimate'
+import { replaceTenderEstimate, replaceSummary, loadAllEstimateItems } from '../services/tenderEstimate'
 import { currentEstimateDocs, currentEstimateVersionId, isCurrentEstimateRow } from '../utils/tenderEstimateVersions'
 // Порядок CSS важен: базовые стили таблиц (Tenders.css) → карточка (TenderDetail.css) → экран тендера (TenderScreen.css,
 // перебивает прежние правила шапки и вкладок) → шрифт и рабочий слой (workUi.css — последним).
@@ -126,7 +126,12 @@ function TenderDetailPage() {
   const [otherDocsMounted, setOtherDocsMounted] = useState(false)
 
   // task 259: смета тендера (импорт из Excel → проверка → сохранение)
-  const [estimateItems, setEstimateItems] = useState([])
+  // Все строки — только для КП по версиям. Для вкладки ВОР, экспорта и анализа
+  // расценок используем отдельную производную текущего состава.
+  const [allEstimateItems, setAllEstimateItems] = useState([])
+  const [confirmedEstimateTender, setConfirmedEstimateTender] = useState(null)
+  const estimateItems = useMemo(() => allEstimateItems.filter(isCurrentEstimateRow), [allEstimateItems])
+  const estimateRequest = useRef(0)
   const estimateFileRef = useRef(null)
   const [pendingWorkbook, setPendingWorkbook] = useState(null)
   const [estSheetNames, setEstSheetNames] = useState([])
@@ -253,6 +258,8 @@ function TenderDetailPage() {
       setAuditLog([])
       setAuditLogError(null)
       setProposalsCount(null)
+      setAllEstimateItems([])
+      setConfirmedEstimateTender(null)
       setSupplyPositions(null)
       setOtherDocsOpen(false)
       setOtherDocsMounted(false)
@@ -307,17 +314,14 @@ function TenderDetailPage() {
   // Страницы грузятся параллельно. Сортировка с тай-брейком по id обязательна:
   // row_number уникален только внутри одного ВОРа, и при нескольких ВОРах порядок
   // по нему одному неоднозначен — на границах страниц строки терялись/дублировались.
-  // Версии ВОР (миграция 20270317): на экране — только текущие строки; прежние версии (на них есть КП) остаются в базе.
+  // Версии ВОР: намеренно читаем все (включая прежние для сравнения КП).
+  // Остальные потребители страницы получают только estimateItems (текущие).
   const fetchEstimateItems = async () => {
+    const request = ++estimateRequest.current
+    setConfirmedEstimateTender(null)
     try {
-      const all = await fetchAllRowsParallel((from, to, withCount) => db
-        .from('tender_estimate_items')
-        .select('*', withCount ? { count: 'exact' } : undefined)
-        .eq('tender_id', tenderId)
-        .order('row_number', { ascending: true })
-        .order('id', { ascending: true })
-        .range(from, to))
-      setEstimateItems(all.filter(isCurrentEstimateRow))
+      const all = await loadAllEstimateItems(tenderId)
+      if (request === estimateRequest.current) { setAllEstimateItems(all); setConfirmedEstimateTender(tenderId) }
     } catch (err) {
       console.error('Ошибка загрузки сметы:', err.message)
     }
@@ -1571,6 +1575,7 @@ function TenderDetailPage() {
         }}
         compare={{
           estimateItems,
+          allEstimateItems,
           docNames,
           tenderCounterparties,
           onCountChange: setProposalsCount,
@@ -1613,6 +1618,7 @@ function TenderDetailPage() {
     <TenderMaterialsPane
       tenderId={tenderId}
       estimateItems={estimateItems}
+      estimateConfirmed={confirmedEstimateTender === tenderId}
       active={supplyShown}
       onRatesChange={onSupplyRates}
       onCounts={setSupplyPositions}

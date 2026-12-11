@@ -1372,6 +1372,9 @@
     ],
     "tender_estimate_replace": [
       "authenticated"
+    ],
+    "tender_proposal_replace": [
+      "authenticated"
     ]
   }
 }

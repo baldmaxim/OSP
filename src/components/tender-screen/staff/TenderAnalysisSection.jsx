@@ -47,9 +47,10 @@ export default function TenderAnalysisSection({ sub, costPlan: cp }) {
 // Подвкладка «Материалы»: таблица расценки снабжения и импорт Excel карточки. После первого открытия остаётся смонтированной
 // (скрытой, keepAlive экрана): возврат не грузит всё заново и не теряет незаконченный ввод.
 //   fileRef / onFileSelect — скрытое поле файла импорта цен; excelImport — { onImport } или null (нет права правки);
+//   estimateItems — только текущие строки ВОР; исторические объёмы в расценку не входят.
 //   остальное — как у SupplyPricingPanel (onRatesChange, onCounts, refreshToken, active).
 export function TenderMaterialsPane({
-  tenderId, estimateItems, active, onRatesChange, onCounts, refreshToken, excelImport, fileRef, onFileSelect,
+  tenderId, estimateItems, estimateConfirmed, active, onRatesChange, onCounts, refreshToken, excelImport, fileRef, onFileSelect,
 }) {
   return (
     <div className="estimate-section">
@@ -61,6 +62,7 @@ export function TenderMaterialsPane({
         key={tenderId}
         tenderId={tenderId}
         estimateItems={estimateItems}
+        estimateConfirmed={estimateConfirmed}
         variant="card"
         active={active}
         onRatesChange={onRatesChange}
@@ -74,6 +76,7 @@ export function TenderMaterialsPane({
 
 // Подвкладка «Работы»: расценка работ СУ-10 по позициям ВОР. Монтируется при первом открытии подвкладки (до того выборок цен работ нет)
 // и дальше остаётся смонтированной, скрытой (keepAlive экрана): возврат не грузит всё заново и не теряет незаконченный ввод.
+//   estimateItems — только текущие строки ВОР (история КП — во вкладке «Сводные КП»).
 //   active — подвкладка открыта (возврат на неё перечитывает цены и заметки);
 //   editable — право правки «Тендеров» и тендер не удалён: цены, суммы, комментарии, документы, загрузка из Excel и удаление;
 //   без него таблица только читается; «Скачать Excel» и журнал доступны всем, кто видит тендер.

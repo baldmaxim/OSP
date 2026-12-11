@@ -9,7 +9,7 @@
 // Отсюда — только чтение и запись с проверкой версии: правка со старой версией не проходит, и чужая цена
 // не перетирается молча.
 import { db } from '../api'
-import { fetchAllRows, fetchAllRowsParallel } from '../utils/fetchAllRows'
+import { fetchAllRows } from '../utils/fetchAllRows'
 import { chunkList } from '../utils/inChunks'
 import { isAuthError, SESSION_EXPIRED_MESSAGE } from '../utils/supabaseError'
 import { deleteDocument, fetchFileBytes, saveSupplyDocNotesRow, uploadFile } from './s3'
@@ -19,6 +19,8 @@ import { vorFilesForImport } from '../utils/supplyAutoImport'
 import { isMissingVersionColumn } from '../utils/docVersions'
 import { offerNeedsReread, offerNeedsRefresh, readOffer, unreadableOfferNotes } from '../utils/supplyOffers'
 import { mergeNote } from '../utils/dcRequestNotes'
+import { loadCurrentEstimateItems } from './tenderEstimate'
+import { isCurrentEstimateRow, estimateDocName } from '../utils/tenderEstimateVersions'
 // Библиотека Excel (vorMaterialsSheet → xlsx, 430 КБ) — только по требованию: сервис импортирует и реестр
 // тендеров (прогресс расценки), которому она не нужна.
 
@@ -202,17 +204,15 @@ export { fileVersion, estimateVersion } from '../utils/supplyAutoImport.js'
 // Строки вкладки «ВОР» карточки (только нужные поля) — для позиций из ВОР и признаков его версии.
 // Страницы — параллельно (у больших ВОР десятки тысяч строк).
 export async function loadEstimateItems(mainId) {
-  return fetchAllRowsParallel((from, to, withCount) => db.from('tender_estimate_items')
-    .select('id, estimate_name, code, cost_name, unit, material_consumption, is_section, created_at', withCount ? { count: 'exact' } : undefined)
-    .eq('tender_id', mainId)
-    .order('id', { ascending: true })
-    .range(from, to))
+  return loadCurrentEstimateItems(mainId,
+    'id, estimate_name, code, cost_name, unit, material_consumption, is_section, created_at', { order: 'id' })
 }
 
 export function estimateSignatures(items) {
   const out = new Map()
   for (const it of items) {
-    const doc = it.estimate_name || 'Основная смета'
+    if (!isCurrentEstimateRow(it)) continue
+    const doc = estimateDocName(it)
     const s = out.get(doc) || { count: 0, latest: '' }
     s.count += 1
     if (it.created_at && it.created_at > s.latest) s.latest = it.created_at

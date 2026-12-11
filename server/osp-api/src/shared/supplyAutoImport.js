@@ -86,20 +86,45 @@ export function planFileImports(files, sources, cardDocNames = []) {
   return { jobs, skipped, recalc }
 }
 
-// Вкладка «ВОР» карточки — только если позиций из файлов нет: новые ВОР и перезагруженные (другая версия).
-// docs — Map(estimate_name → позиции), signatures — Map(estimate_name → { count, latest }).
+// Только подтверждённый снимок вкладки (docs/signatures = null при неудавшемся чтении).
+// Файлам сохраняем прежний приоритет, но исчезнувший ВОР карточки не даёт объёмов
+// даже если в расценке есть другой список из файла. Цены и журнал живут отдельно.
 export function planTabImports(sources, docs, signatures) {
-  if (sources.some((s) => s.source === 'vor_file')) return []
+  if (!docs || !signatures) return []
   const jobs = []
+  const hasFiles = sources.some((s) => s.source === 'vor_file')
+  const emptyVersion = estimateVersion({ count: 0 })
+  for (const existing of sources) {
+    if (existing.source !== 'vor_tab' || signatures.has(existing.estimate_name)) continue
+    if (existing.source_version === emptyVersion && Number(existing.positions_count ?? existing.positions?.length ?? 0) === 0) continue
+    jobs.push({ name: existing.estimate_name, existing, positions: [], version: emptyVersion })
+  }
+  if (hasFiles) return jobs
   for (const [name, positions] of docs) {
     const existing = sources.find((s) => s.estimate_name === name) || null
-    // Материалов нет: новый список не заводим, а прежний (собранный старым правилом) — обновляем до пустого.
     if (!positions.length && !existing) continue
-    const version = estimateVersion(signatures.get(name) || { count: 0 })
+    if (!signatures.has(name)) continue
+    const version = estimateVersion(signatures.get(name))
     if (existing && existing.source_version === version) continue
     jobs.push({ name, existing, positions, version })
   }
   return jobs
+}
+
+// Только отображение: не ждём, пока служба запишет пустой состав. При неизвестном
+// снимке не подменяем сохранённые позиции пустыми; файл-источники не меняем.
+export function currentSourceViews(sources, signatures, docs = null) {
+  if (!signatures) return sources
+  const hasFiles = sources.some(s => s.source === 'vor_file')
+  return sources.map(s => {
+    if (s.source !== 'vor_tab') return s
+    if (!signatures.has(s.estimate_name)) return s.positions?.length ? { ...s, positions: [], positions_count: 0 } : s
+    const next = docs?.get(s.estimate_name)
+    if (!hasFiles && next && s.source_version !== estimateVersion(signatures.get(s.estimate_name))) {
+      return { ...s, positions: next.map(p => ({ ...p, k: normName(p.name) })), positions_count: next.length }
+    }
+    return s
+  })
 }
 
 // Списки позиций, которые больше не нужны и цен у которых нет: из вкладки «ВОР», когда появились файлы;

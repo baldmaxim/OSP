@@ -55,7 +55,7 @@ function KpToolbarActions({ tenderId, canEdit, completed, summary, docs }) {
 //   docs — { version, onChange, count, sectionsSupported }: карточки документов; count — число «Прочих» для заголовка (лёгкая
 //     выборка страницы), version / onChange связывают таблицу, итоговое окошко и сводки страницы;
 //   other — { open, mounted, onToggle(open) }: «Прочие документы» раскрыты ли и открывали ли (таблицу грузим при первом раскрытии);
-//   compare — props TenderProposalsCompare (estimateItems, docNames, tenderCounterparties, onCountChange, supplyRatesMap).
+//   compare — props TenderProposalsCompare (estimateItems — текущая, allEstimateItems — для истории КП, docNames, tenderCounterparties, onCountChange, supplyRatesMap).
 // Итоговая карточка (is_final) — одна запись для «Прочих» и окошка «Итоговый документ»: до «Завершен» она видна строкой в «Прочих»,
 // после него — только в окошке (includeFinal = status !== 'Завершен'; кнопка «Итоговый документ» — только при «Завершен»).
 export default function TenderProposalsSection({ tenderId, canEdit, status, summary, docs, other, compare }) {
@@ -90,6 +90,7 @@ export default function TenderProposalsSection({ tenderId, canEdit, status, summ
         tenderId={tenderId}
         canEdit={canEdit}
         estimateItems={compare.estimateItems}
+        allEstimateItems={compare.allEstimateItems}
         docNames={compare.docNames}
         tenderCounterparties={compare.tenderCounterparties}
         onCountChange={compare.onCountChange}

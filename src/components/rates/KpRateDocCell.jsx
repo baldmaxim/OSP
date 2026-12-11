@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import PaperclipIcon from '../icons/PaperclipIcon'
 import { IconPencil, IconTrash } from '../icons/ActionIcons'
-import { isWebLink } from '../../utils/kpRegistrySources'
+import { isWebLink, kpEstimateVersionLabel } from '../../utils/kpRegistrySources'
 import './KpRates.css'
 
 // Ячейка «Документ (ВОР)» реестра КП (миграция 20261122): откуда взята расценка.
@@ -13,6 +13,7 @@ import './KpRates.css'
 export default function KpRateDocCell({ row, canEdit, onOpenFile, onEdit, onDelete }) {
   const [copied, setCopied] = useState(false)
   const kind = row.source_kind
+  const version = kpEstimateVersionLabel(row)
   const file = row.source_doc_id ? (
     <button type="button" className="kpr-doc-file" onClick={() => onOpenFile(row)} title={`Открыть: ${row.source_doc_name || 'файл'}`}>
       <PaperclipIcon size={13} /><span>{row.source_doc_name || 'файл'}</span>
@@ -30,6 +31,7 @@ export default function KpRateDocCell({ row, canEdit, onOpenFile, onEdit, onDele
       <div className="kpr-doc">
         {file || <span className="kpr-doc-muted" title="Цены загружены без сохранённого файла КП (или файл удалён)">файл КП не найден</span>}
         {row.estimate_name && <span className="kpr-doc-vor">ВОР: {row.estimate_name}</span>}
+        {version && <span className="kpr-doc-vor">{version}</span>}
       </div>
     )
   }

@@ -9,6 +9,7 @@
 // Возвращают: { records: [...], warnings: [...], unmatched: [...] }.
 
 import * as XLSX from 'xlsx'
+import { isCurrentEstimateRow, estimateDocName } from './tenderEstimateVersions.js'
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
 
@@ -130,6 +131,17 @@ export function detectColumnsFromHeader(rows, maxScanRows = 6) {
   return out
 }
 
+// Столбец нашего шаблона — признак основания КП, а не просто один из
+// вариантов сопоставления. Даже если пользователь убрал его из карты или
+// выбрал агрегированный формат, нельзя молча проигнорировать прежние ID.
+function templateAnchorColumn(rows, start) {
+  for (let r = 0; r < Math.min(rows.length, Math.max(start, 1)); r++) {
+    const index = (rows[r] || []).findIndex(cell => /не изменя/i.test(String(cell ?? '')))
+    if (index >= 0) return index
+  }
+  return null
+}
+
 // ===== Формат A: по позициям ВОР =====
 // columnMap: { num, code, name, priceMaterial, priceWork, note }.
 // rowRange: { start: 1-based, end: 1-based|null }.
@@ -151,6 +163,7 @@ export function parseByPosition({
   const records = []
   const warnings = []
   const unmatched = []
+  let invalidAnchors = 0
 
   const sheet = workbook.Sheets[sheetName]
   if (!sheet) {
@@ -160,9 +173,9 @@ export function parseByPosition({
   const start = Math.max(0, (parseInt(rowRange.start) || 2) - 1)
   const end = rowRange.end ? Math.min(rows.length, parseInt(rowRange.end)) : rows.length
 
-  // Только позиции этого ВОРа, исключая разделы. Sorted by row_number (как fetched).
+  // Только текущие позиции этого ВОРа, исключая разделы. Sorted by row_number (как fetched).
   const itemsOfVor = estimateItems.filter(
-    it => (it.estimate_name || 'Основная смета') === docName && !it.is_section
+    it => isCurrentEstimateRow(it) && estimateDocName(it) === docName && !it.is_section
   )
   const itemsByDisplay = buildDisplayNumberMap(itemsOfVor)
   const itemsByRowNum = new Map(itemsOfVor.map(it => [String(it.row_number), it]))
@@ -171,6 +184,7 @@ export function parseByPosition({
 
   const cell = (row, idx) => (idx != null && row[idx] != null) ? row[idx] : null
   const seenItemIds = new Set()
+  const anchorColumn = columnMap.anchor ?? templateAnchorColumn(rows, start)
   let cursor = -1 // индекс в itemsOfVor последней матченной позиции
 
   const normalizeNum = (s) => {
@@ -198,25 +212,31 @@ export function parseByPosition({
 
     // Строка-раздел: нет ни №, ни кода, ни цен — типично «Часть 10…» или
     // «10.03Б.02.01.07.01.02. Монтаж…». Пропускаем без unmatched.
-    if (!hasNum && !hasCode && !hasPrice) continue
-
     let item = null
 
     // 0. Якорь: скрытый ID позиции ВОР из шаблона, выгруженного из ОСП. Самый
     // надёжный матч — точно по позиции, без угадывания по № и без сдвига курсора.
-    if (columnMap.anchor != null) {
-      const rawId = cell(row, columnMap.anchor)
+    if (anchorColumn != null) {
+      const rawId = cell(row, anchorColumn)
       const id = rawId != null ? String(rawId).trim() : ''
       if (id) {
         const byId = itemsById.get(id)
         if (byId) {
           item = byId
           cursor = itemsOfVor.indexOf(byId)
+        } else {
+          // Непустой якорь — точное основание КП. В частности, id строки прежней
+          // версии не должен превратиться в совпадение по номеру новой строки.
+          invalidAnchors++
+          unmatched.push({ row: i + 1, rowNumber: String(rawNum ?? ''), reason: 'ID позиции не относится к текущей версии этого ВОР' })
+          continue
         }
       }
     }
 
-    // 1. Приоритет: матчинг по явному № (если якорь не сработал).
+    if (!item && !hasNum && !hasCode && !hasPrice) continue
+
+    // 1. Приоритет: матчинг по явному № (если якоря нет).
     if (!item && hasNum) {
       const key = normalizeNum(rawNum)
       item = itemsByDisplay.get(key) || itemsByRowNum.get(key)
@@ -284,7 +304,8 @@ export function parseByPosition({
   if (records.length === 0 && unmatched.length === 0) {
     warnings.push('Не распознано ни одной строки. Проверьте столбцы и диапазон.')
   }
-  return { records, warnings, unmatched }
+  if (invalidAnchors) warnings.unshift('В файле есть ID не из текущего ВОР. Скачайте новый шаблон; КП не изменено.')
+  return { records: invalidAnchors ? [] : records, warnings, unmatched, invalidAnchors }
 }
 
 // ===== Формат B: по агрегатам (Материалы / Работы) =====
@@ -313,8 +334,20 @@ export function parseByAggregate({
   const end = rowRange.end ? Math.min(rows.length, parseInt(rowRange.end)) : rows.length
 
   const itemsOfVor = estimateItems.filter(
-    it => (it.estimate_name || 'Основная смета') === docName && !it.is_section
+    it => isCurrentEstimateRow(it) && estimateDocName(it) === docName && !it.is_section
   )
+  const anchorColumn = templateAnchorColumn(rows, start)
+  if (anchorColumn != null) {
+    const ids = new Set(itemsOfVor.map(it => String(it.id)))
+    for (let i = start; i < end; i++) {
+      const id = String(rows[i]?.[anchorColumn] ?? '').trim()
+      if (id && !ids.has(id)) unmatched.push({ row: i + 1, reason: 'ID позиции не относится к текущей версии этого ВОР' })
+    }
+    if (unmatched.length) return {
+      records: [], warnings: ['В файле есть ID не из текущего ВОР. Скачайте новый шаблон; КП не изменено.'],
+      unmatched, invalidAnchors: unmatched.length,
+    }
+  }
   // Группируем позиции по (normalizedName + normalizedUnit) — одна цена может
   // примениться ко множеству строк ВОР с тем же name/unit.
   const itemsByKey = new Map()

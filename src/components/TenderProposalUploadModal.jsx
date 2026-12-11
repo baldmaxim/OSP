@@ -10,10 +10,12 @@ import {
   buildDisplayNumberMap,
 } from '../utils/parseProposalExcel'
 import { addProposalFile } from '../services/tenderProposalFiles'
+import { replaceTenderProposal } from '../services/tenderEstimate'
+import { isCurrentEstimateRow, estimateDocName, currentEstimateVersionId, estimateVersionLabel } from '../utils/tenderEstimateVersions'
 
 // task 346: модалка загрузки одного КП.
 // Поток: выбрать (контрагент, ВОР, формат) → файл → лист/диапазон + column-mapping
-// → preview → сохранить (DELETE по этому ВОРу + INSERT).
+// → preview → атомарно заменить КП на выбранный текущий ВОР.
 
 const COLUMN_COUNT = 26
 
@@ -60,11 +62,19 @@ function loadMap(key, defaults) {
 function TenderProposalUploadModal({
   tenderId,
   tenderCounterparties,
-  estimateItems,
-  docNames,
+  estimateItems: allEstimateItems,
+  docNames: candidateDocNames,
+  versionsByDoc,
   onClose,
   onSaved,
 }) {
+  // Загрузка КП — только на текущую версию. История здесь не является
+  // вариантами для выбора даже при явной передаче всех строк.
+  const estimateItems = useMemo(() => (allEstimateItems || []).filter(isCurrentEstimateRow), [allEstimateItems])
+  const docNames = useMemo(() => {
+    const names = new Set(estimateItems.map(estimateDocName))
+    return candidateDocNames.filter(n => names.has(n))
+  }, [estimateItems, candidateDocNames])
   // Только участники, что не отказались.
   const activeParticipants = useMemo(
     () => (tenderCounterparties || []).filter(tc => tc.status !== 'declined'),
@@ -100,6 +110,14 @@ function TenderProposalUploadModal({
 
   const [preview, setPreview] = useState(null) // { records, warnings, unmatched }
   const [saving, setSaving] = useState(false)
+  const previewBasis = useRef(null)
+  const versionId = currentEstimateVersionId(estimateItems, docName)
+  const version = versionsByDoc?.get(docName)
+  // Меняется ВОР или его версия — старое распознавание больше не годится.
+  useEffect(() => {
+    setPreview(null)
+    previewBasis.current = null
+  }, [docName, versionId])
 
   // persist mapping
   useEffect(() => {
@@ -124,11 +142,9 @@ function TenderProposalUploadModal({
     try {
       const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 })
       const detected = detectColumnsFromHeader(rows)
-      if (Object.keys(detected).length > 0) {
-        // anchor выставляем строго по факту: у внешнего файла без столбца-якоря
-        // сбрасываем его (иначе тянулся бы якорь от ранее загруженного шаблона ОСП).
-        setMapA(prev => ({ ...prev, ...detected, anchor: detected.anchor ?? null }))
-      }
+      // anchor выставляем строго по факту: даже если заголовки не распознаны,
+      // не тянем ID-колонку из прежнего файла (чужой якорь нельзя игнорировать).
+      setMapA(prev => ({ ...prev, ...detected, anchor: detected.anchor ?? null }))
     } catch { /* игнорируем — останется дефолт/ручной маппинг */ }
   }
 
@@ -157,7 +173,7 @@ function TenderProposalUploadModal({
   // Наименование + иерархический № позиции ВОР по estimate_item_id — для превью цифр.
   const itemInfoById = useMemo(() => {
     const items = (estimateItems || []).filter(
-      it => (it.estimate_name || 'Основная смета') === docName && !it.is_section
+      it => estimateDocName(it) === docName && !it.is_section
     )
     const displayMap = buildDisplayNumberMap(items)
     const m = new Map()
@@ -176,6 +192,11 @@ function TenderProposalUploadModal({
       alert('Сначала выберите файл и лист.')
       return
     }
+    if (!docNames.includes(docName)) {
+      alert('Выберите текущий ВОР.')
+      return
+    }
+    previewBasis.current = { docName, versionId }
     const rowRange = { start: startRow, end: endRow }
     if (format === 'A') {
       const result = parseByPosition({
@@ -195,8 +216,10 @@ function TenderProposalUploadModal({
           workbook, sheetName: sheetNameWork, columnMap: mapB, rowRange,
           estimateItems, docName, kindHint: 'works',
         })
+        const invalidAnchors = (rMat.invalidAnchors || 0) + (rWork.invalidAnchors || 0)
         setPreview({
-          records: mergeAggregateRecords(rMat.records, rWork.records),
+          invalidAnchors,
+          records: invalidAnchors ? [] : mergeAggregateRecords(rMat.records, rWork.records),
           warnings: [...rMat.warnings, ...rWork.warnings],
           unmatched: [...rMat.unmatched, ...rWork.unmatched],
         })
@@ -212,8 +235,16 @@ function TenderProposalUploadModal({
   }
 
   const handleSave = async () => {
+    if (preview?.invalidAnchors) {
+      alert('В файле есть позиции другой версии ВОР. Скачайте новый шаблон; КП не изменено.')
+      return
+    }
     if (!preview || preview.records.length === 0) {
       alert('Нечего сохранять. Распознайте файл.')
+      return
+    }
+    if (previewBasis.current?.docName !== docName || previewBasis.current?.versionId !== versionId || !docNames.includes(docName)) {
+      alert('Выбранный ВОР изменился. Распознайте КП заново.')
       return
     }
     if (!counterpartyId) {
@@ -226,50 +257,9 @@ function TenderProposalUploadModal({
     }
     setSaving(true)
     try {
-      // ID позиций только этого ВОРа.
-      const itemIdsOfVor = estimateItems
-        .filter(it => (it.estimate_name || 'Основная смета') === docName && !it.is_section)
-        .map(it => it.id)
-
-      // task 367: batch DELETE to avoid URL size limit with large ВОР
-      const CHUNK_DEL = 100
-      for (let i = 0; i < itemIdsOfVor.length; i += CHUNK_DEL) {
-        const chunk = itemIdsOfVor.slice(i, i + CHUNK_DEL)
-        const { error } = await db
-          .from('tender_counterparty_proposals')
-          .delete()
-          .eq('counterparty_id', counterpartyId)
-          .in('estimate_item_id', chunk)
-        if (error) throw error
-      }
-
-      const payload = preview.records.map(r => ({
-        ...r,
-        tender_id: tenderId,
-        counterparty_id: counterpartyId,
-        proposal_date: proposalDate, // task 347
-      }))
-
-      // task 367: batch INSERT to handle large proposals safely
-      const CHUNK_INS = 500
-      let insErr = null
-      for (let i = 0; i < payload.length; i += CHUNK_INS) {
-        const chunk = payload.slice(i, i + CHUNK_INS)
-        let { error: chunkErr } = await db
-          .from('tender_counterparty_proposals')
-          .insert(chunk)
-        // Подстраховка: миграция proposal_date ещё не применена — повторяем без поля.
-        if (chunkErr && /proposal_date/i.test(chunkErr.message || '')) {
-          const stripped = chunk.map(({ proposal_date, ...rest }) => rest) // eslint-disable-line no-unused-vars
-          const retry = await db.from('tender_counterparty_proposals').insert(stripped)
-          chunkErr = retry.error
-        }
-        if (chunkErr) {
-          insErr = chunkErr
-          break
-        }
-      }
-      if (insErr) throw insErr
+      const { proposalGroupId } = await replaceTenderProposal({
+        tenderId, counterpartyId, docName, estimateItems, records: preview.records, proposalDate,
+      })
 
       // Обновляем статус участника на 'proposal_provided' (валидное значение ENUM).
       const { error: statusErr } = await db
@@ -287,6 +277,7 @@ function TenderProposalUploadModal({
             counterpartyId,
             file: savedFileRef.current,
             fileKind: 'commercial_proposal',
+            proposalGroupId,
           })
         } catch (fileErr) {
           console.warn('Не удалось сохранить исходный файл КП:', fileErr.message)
@@ -295,7 +286,7 @@ function TenderProposalUploadModal({
 
       const cpName = activeParticipants.find(p => p.counterparty_id === counterpartyId)
         ?.counterparties?.name || 'контрагент'
-      alert(`КП сохранён: ${payload.length} позиций для «${cpName}» / «${docName}»`)
+      alert(`КП сохранён: ${preview.records.length} позиций для «${cpName}» / «${docName}»`)
       onSaved?.()
     } catch (err) {
       console.error('Ошибка сохранения КП:', err)
@@ -380,11 +371,12 @@ function TenderProposalUploadModal({
               <label>ВОР *</label>
               <select
                 value={docName}
-                onChange={(e) => setDocName(e.target.value)}
+                onChange={(e) => { setDocName(e.target.value); setPreview(null) }}
                 required
               >
-                {docNames.map(n => <option key={n} value={n}>{n}</option>)}
+                {docNames.map(n => <option key={n} value={n}>{n}{versionsByDoc?.has(n) ? ' — ' + estimateVersionLabel(versionsByDoc.get(n)) : ''}</option>)}
               </select>
+              {version && <small>КП на {estimateVersionLabel(version, { accusative: true })} (текущая)</small>}
             </div>
             <div className="vor-import-field" style={{ flex: 1 }}>
               <label>Дата КП *</label>
@@ -688,7 +680,7 @@ function TenderProposalUploadModal({
               type="button"
               className="btn-primary"
               onClick={handleSave}
-              disabled={!preview || preview.records.length === 0 || saving}
+              disabled={!preview || preview.invalidAnchors > 0 || preview.records.length === 0 || saving}
             >
               {saving ? 'Сохранение…' : 'Сохранить КП'}
             </button>

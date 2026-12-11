@@ -734,3 +734,40 @@
   color: #fde047;
   background: rgba(234, 179, 8, 0.24);
 }
+
+
+/* Переключатель редакций ВОР: не смешиваем старые объёмы с текущим сравнением. */
+.proposals-version-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.875rem;
+}
+.proposals-version-bar label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-width: 100%;
+  font-size: var(--ui-hint, 0.75rem);
+  color: var(--text-secondary);
+}
+.proposals-version-bar select {
+  min-height: var(--ui-control-h, 2.125rem);
+  max-width: min(100%, 32rem);
+  font: inherit;
+  font-size: var(--ui-text, 0.875rem);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--ui-radius, 6px);
+  padding: 0.25rem 0.5rem;
+}
+.proposals-version-bar p,
+.proposals-version-notice {
+  flex: 1 1 18rem;
+  margin: 0;
+  font-size: var(--ui-hint, 0.75rem);
+  color: var(--text-secondary);
+}
+.proposals-version-notice { margin-bottom: 0.75rem; }

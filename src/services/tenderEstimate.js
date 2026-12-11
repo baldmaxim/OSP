@@ -7,7 +7,162 @@
 // вставить новые порциями (КП на удалённые строки уходят каскадом — так было до версий). Где миграция применена, прежний путь
 // закрыт сторожем базы — до него дело не доходит.
 import { db } from '../api'
-import { classifyEstimateError, estimateReplaceRows } from '../utils/tenderEstimateVersions'
+import { classifyEstimateError, estimateReplaceRows, isCurrentEstimateRow, estimateDocName } from '../utils/tenderEstimateVersions'
+import { fetchAllRowsParallel } from '../utils/fetchAllRows'
+
+// Пагинация — разные транзакции HTTP, стабильный порядок сам по себе не
+// гарантирует снимок. Сверяем полный набор id, версию, состояние и время правки
+// вторым (узким) чтением. Id версии не переиспользуется: строка не может исчезнуть
+// из текущего состава, а затем вернуться. При смене между страницами повторяем
+// весь снимок, не отдаём потребителю неполную/смешанную редакцию.
+// Подрядчик читает только свои текущие строки — таблицу версий не запрашиваем.
+const SNAPSHOT_COLUMNS = 'id, estimate_name, version_id, superseded_at, updated_at'
+const snapshotKey = (r) => JSON.stringify([r.id, r.estimate_name, r.version_id, r.superseded_at, r.updated_at])
+const missingVersionColumns = (err) => ['42703', 'PGRST204'].includes(String(err?.code))
+  && /superseded_at|version_id/i.test(err?.message || '')
+
+async function readEstimateSnapshot(tenderId, columns, { order, current }) {
+  const read = async (cols, versioned) => {
+    const counts = []
+    const rows = await fetchAllRowsParallel(async (from, to, withCount) => {
+      let q = db.from('tender_estimate_items')
+        .select(cols, withCount ? { count: 'exact' } : undefined).eq('tender_id', tenderId)
+      if (current && versioned) q = q.is('superseded_at', null)
+      if (order !== 'id') q = q.order(order, { ascending: true })
+      const result = await q.order('id', { ascending: true }).range(from, to)
+      if (Number.isFinite(result.count)) counts.push(result.count)
+      return result
+    })
+    // В т. ч. первая страница может быть < 1000 после смены редакции.
+    const valid = new Set(rows.map(r => r.id)).size === rows.length && counts.every(n => n === rows.length)
+    return { rows, valid }
+  }
+  const completeColumns = columns === '*' ? '*' : [...new Set((columns + ', ' + SNAPSHOT_COLUMNS).split(',').map(s => s.trim()))].join(', ')
+  let versioned = current
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let first
+    try {
+      first = await read(versioned ? completeColumns : '*', versioned)
+    } catch (err) {
+      if (!versioned || !missingVersionColumns(err)) throw err
+      // До Э1 нет столбца. Если устарел только кэш схемы, SELECT * всё ещё
+      // вернёт отметки: проверяем весь ответ и историю отсекаем локально.
+      versioned = false
+      first = await read('*', false)
+    }
+    if (!first.valid) continue
+    const second = await read(versioned || (!current && first.rows.some(r => 'version_id' in r)) ? SNAPSHOT_COLUMNS : '*', versioned)
+    if (!second.valid || second.rows.length !== first.rows.length) continue
+    const keys = new Set(first.rows.map(snapshotKey))
+    if (!second.rows.every(r => keys.has(snapshotKey(r)))) continue
+    const rows = current ? first.rows.filter(isCurrentEstimateRow) : first.rows
+    // Дополнительная сверка инварианта: в текущем составе у одного ВОР
+    // не бывает двух версий. У legacy-строк version_id отсутствует.
+    const versions = new Map()
+    let mixed = false
+    for (const r of rows.filter(isCurrentEstimateRow)) {
+      const name = estimateDocName(r)
+      if (versions.has(name) && versions.get(name) !== r.version_id) { mixed = true; break }
+      versions.set(name, r.version_id)
+    }
+    if (!mixed) return rows
+  }
+  throw new Error('ВОР изменили во время загрузки. Обновите страницу.')
+}
+
+export function loadCurrentEstimateItems(tenderId, columns = '*', { order = 'row_number' } = {}) {
+  return readEstimateSnapshot(tenderId, columns, { order, current: true })
+}
+
+// Для сотрудника, включая прежние редакции в сравнении КП. Все строки в
+// согласованном снимке, текущий состав — его производная.
+export function loadAllEstimateItems(tenderId) {
+  return readEstimateSnapshot(tenderId, '*', { order: 'row_number', current: false })
+}
+
+// Только сотрудник на вкладке «Сводные КП»; подрядчик эту таблицу не читает.
+// У старого портала версий нет, поэтому вызываем лишь когда у строк есть version_id.
+export function loadEstimateVersions(tenderId) {
+  return fetchAllRowsParallel((from, to, withCount) => db.from('tender_estimate_versions')
+    .select('id, estimate_name, seq, created_at, superseded_at, rows_count', withCount ? { count: 'exact' } : undefined)
+    .eq('tender_id', tenderId)
+    .order('id', { ascending: true })
+    .range(from, to))
+}
+
+// Перед заменой КП убеждаемся, что распознан именно текущий состав, а не ВОР, изменённый
+// в соседней вкладке. Проверяем id всех строк выбранного ВОР (или всех ВОР для старого кабинета).
+// Сервер дополнительно проверяет актуальность при записи КП (Э2).
+export async function assertCurrentEstimateItems(tenderId, rows, docName = null) {
+  const inScope = (r) => isCurrentEstimateRow(r) && !r.is_section && (docName == null || estimateDocName(r) === docName)
+  const expected = new Set(rows.filter(inScope).map(r => r.id))
+  const fresh = (await loadCurrentEstimateItems(tenderId, 'id, estimate_name, is_section', { order: 'id' })).filter(inScope)
+  if (fresh.length !== expected.size || fresh.some(r => !expected.has(r.id))) {
+    throw new Error('ВОР уже изменили. Обновите страницу и распознайте КП по текущей версии.')
+  }
+  return fresh
+}
+
+// Обновление всего КП на выбранный ВОР (сотрудник) или всех текущих строк
+// (прежний кабинет Supabase). Компактная запись одной транзакцией: цены и
+// примечания, не дублируем объёмы/суммы, которые вычислит БД.
+const PROPOSAL_PAYLOAD_LIMIT = 2 * 1024 * 1024 - 1024
+const missingProposalRpc = error => ['42883', 'PGRST202'].includes(String(error?.code))
+  && /tender_proposal_replace/i.test(error?.message || '')
+const versionedBasis = rows => rows.some(row => 'version_id' in row || 'superseded_at' in row)
+
+export async function replaceTenderProposal({ tenderId, counterpartyId, docName = null, estimateItems, records, proposalDate = null }) {
+  const basis = estimateItems.filter(r => isCurrentEstimateRow(r) && (docName == null || estimateDocName(r) === docName))
+  const allowed = new Set(basis.filter(r => !r.is_section).map(r => r.id))
+  if (!records.length || records.some(r => !allowed.has(r.estimate_item_id)) ||
+      new Set(records.map(r => r.estimate_item_id)).size !== records.length) {
+    throw new Error('В КП есть неверные или повторные позиции. Распознайте файл по текущей версии ВОР.')
+  }
+  // До миграции версии отсутствуют; вызываем RPC всё равно, чтобы отличить
+  // реально отсутствующую функцию от штатного отказа/конфликта/сбоя связи.
+  const args = {
+    p_tender: tenderId, p_counterparty: counterpartyId, p_estimate_name: docName,
+    p_expected_versions: [...new Set(basis.map(r => r.version_id).filter(Boolean))],
+    p_rows: records.map(r => ({ i: r.estimate_item_id, m: r.unit_price_materials, w: r.unit_price_works,
+      ...(r.participant_note ? { n: String(r.participant_note) } : {}) })),
+    p_proposal_date: proposalDate,
+  }
+  if (records.length > 50000 || new TextEncoder().encode(JSON.stringify(args)).length > PROPOSAL_PAYLOAD_LIMIT) {
+    throw new Error('КП превышает допустимый размер одной загрузки. Обратитесь к администратору; прежнее КП не изменено.')
+  }
+  const { data, error } = await db.rpc('tender_proposal_replace', args)
+  if (!error) {
+    if (!data || typeof data !== 'string') throw new Error('Сервер не подтвердил замену КП. Обновите страницу.')
+    return { proposalGroupId: data }
+  }
+  if (!missingProposalRpc(error) || versionedBasis(basis)) {
+    if (missingProposalRpc(error)) throw new Error('Функция безопасной замены КП ещё не установлена. Прежнее КП не изменено.')
+    throw error
+  }
+  // Лишь до установки версий и новой RPC: заново сверить весь состав и
+  // отсутствие столбцов Э1. Если база уже версионная (в т.ч. устаревший кэш),
+  // старые DELETE+INSERT нельзя использовать даже при отсутствии RPC.
+  const fresh = await assertCurrentEstimateItems(tenderId, basis, docName)
+  if (versionedBasis(fresh)) throw new Error('Функция безопасной замены КП ещё не установлена. Прежнее КП не изменено.')
+  const ids = fresh.map(r => r.id)
+  for (let start = 0; start < ids.length; start += 100) {
+    const { error: delErr } = await db.from('tender_counterparty_proposals').delete()
+      .eq('tender_id', tenderId).eq('counterparty_id', counterpartyId).in('estimate_item_id', ids.slice(start, start + 100))
+    if (delErr) throw delErr
+  }
+  const payload = records.map(r => ({ ...r, tender_id: tenderId, counterparty_id: counterpartyId,
+    ...(proposalDate ? { proposal_date: proposalDate } : {}) }))
+  for (let start = 0; start < payload.length; start += 500) {
+    const chunk = payload.slice(start, start + 500)
+    let { error: insErr } = await db.from('tender_counterparty_proposals').insert(chunk)
+    if (insErr && proposalDate && /proposal_date/i.test(insErr.message || '')) {
+      const stripped = chunk.map(({ proposal_date, ...rest }) => rest) // eslint-disable-line no-unused-vars
+      ;({ error: insErr } = await db.from('tender_counterparty_proposals').insert(stripped))
+    }
+    if (insErr) throw insErr
+  }
+  return { legacy: true, proposalGroupId: null }
+}
 
 const fail = (error) => {
   const c = classifyEstimateError(error)

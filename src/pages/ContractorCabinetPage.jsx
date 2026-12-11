@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { db } from '../api'
+import { loadCurrentEstimateItems, replaceTenderProposal } from '../services/tenderEstimate'
 import { useRole } from '../contexts/RoleContext'
-import { fetchAllRows } from '../utils/fetchAllRows'
 import { downloadS3File } from '../components/FileDownload'
 import S3DocumentPreview from '../components/S3DocumentPreview'
 import IconTile from '../components/IconTile'
@@ -320,13 +320,7 @@ function ContractorCabinetPage() {
     try {
       // Список файлов — тот же запрос, что у расценки (BidWorkspace): сервис отдаёт обоим один ответ.
       const [items, docs, lastProposal] = await Promise.all([
-        bidsEnabled ? [] : fetchAllRows((from, to) => db
-          .from('tender_estimate_items')
-          .select('*')
-          .eq('tender_id', activeTenderId)
-          .order('row_number', { ascending: true })
-          .order('id', { ascending: true })
-          .range(from, to)),
+        bidsEnabled ? [] : loadCurrentEstimateItems(activeTenderId),
         loadTenderFiles(activeTenderId, cpId).catch((e) => { console.error('Документы тендера:', e); return [] }),
         db
           .from('tender_counterparty_proposals')
@@ -386,8 +380,12 @@ function ContractorCabinetPage() {
       const sheet = workbook.Sheets[workbook.SheetNames[0]]
       const excelData = XLSX.utils.sheet_to_json(sheet, { header: 1 })
 
-      const { rows, skippedAmbiguous, notTemplate } = matchProposalRows(excelData, estimateItems)
+      const { rows, skippedAmbiguous, notTemplate, invalidAnchors } = matchProposalRows(excelData, estimateItems)
 
+      if (invalidAnchors) {
+        setUploadNote({ kind: 'warn', text: 'В файле есть ID позиций не из текущих ВОР. Скачайте шаблон заново; прежнее КП не изменено.' })
+        return
+      }
       // Заполненный файл ВОР сюда не подходит (другие столбцы): цены разъехались бы, а прежнее КП было бы уже стёрто.
       if (notTemplate || (rows.length > 0 && !rows.some((r) => r.total_unit_price > 0))) {
         setUploadNote({
@@ -408,16 +406,9 @@ function ContractorCabinetPage() {
         return
       }
 
-      // Перезагрузка КП заменяет предыдущее целиком.
-      await db
-        .from('tender_counterparty_proposals')
-        .delete()
-        .eq('tender_id', activeTender.id)
-        .eq('counterparty_id', cpId)
-
-      const payload = rows.map(r => ({ ...r, tender_id: activeTender.id, counterparty_id: cpId }))
-      const { error } = await db.from('tender_counterparty_proposals').insert(payload)
-      if (error) throw error
+      // Прежний кабинет Supabase: атомарно заменяем своё КП на все
+      // текущие ВОР, история не меняется. На Яндексе этот путь не открыт.
+      await replaceTenderProposal({ tenderId: activeTender.id, counterpartyId: cpId, estimateItems, records: rows })
 
       // Статус участия — значение ENUM tender_counterparty_status.
       await setParticipationStatus(activeTender.id, cpId, 'proposal_provided')

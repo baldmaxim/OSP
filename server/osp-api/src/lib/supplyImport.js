@@ -128,12 +128,14 @@ select json_build_object(
 ) as tender
 from mains join public.tenders t on t.id = mains.id and t.deleted_at is null`
 
+// Только текущий состав: JSON-доступ к отметке сохраняет совместимость с базой до Э1 (нет столбца — NULL).
 // Подпись вкладки «ВОР» по ВОР — как estimateSignatures страницы (число строк и время последней загрузки). Одним запросом
 // на все тендеры прохода: раньше на каждый шла своя транзакция — ~260 раз по четыре обмена с базой каждые 10 минут.
 const SIGNATURES_SQL = `
 select x.tender_id, json_build_object('name', x.name, 'count', x.n, 'latest', x.latest) as sig
-from (select i.tender_id, coalesce(i.estimate_name, 'Основная смета') as name, count(*)::int as n, max(i.created_at) as latest
-      from public.tender_estimate_items i where i.tender_id = any($1::uuid[]) group by 1, 2) x
+from (select i.tender_id, coalesce(nullif(i.estimate_name, ''), 'Основная смета') as name, count(*)::int as n, max(i.created_at) as latest
+      from public.tender_estimate_items i where i.tender_id = any($1::uuid[])
+        and to_jsonb(i)->>'superseded_at' is null group by 1, 2) x
 order by x.tender_id, x.name`
 
 // Менялось ли то, что читает проход: счётчики записей таблиц (чтение каталога, к самим таблицам не обращается).
@@ -145,7 +147,7 @@ from pg_catalog.pg_stat_user_tables where schemaname = 'public' and relname = an
 const ITEMS_SQL = `
 select coalesce(json_agg(json_build_object('estimate_name', i.estimate_name, 'code', i.code, 'cost_name', i.cost_name, 'unit', i.unit,
          'material_consumption', i.material_consumption, 'is_section', i.is_section) order by i.id), '[]'::json) as items
-from public.tender_estimate_items i where i.tender_id = $1`
+from public.tender_estimate_items i where i.tender_id = $1 and to_jsonb(i)->>'superseded_at' is null`
 
 // Прежние файлы ВОР (миграция 20261029) — через to_jsonb: до миграции колонки нет, и запрос не падает (null). volume_gaps — у списка из
 // файла есть позиции без объёма (supplyAutoImport.needsVolumeRecalc: разобран до расчёта формул — перечитать один раз).
@@ -216,13 +218,13 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
   const needsSignatures = (t) => {
     if (t.locked) return false
     const sources = t.sources || []
-    if (!sources.some((s) => s.source === 'vor_file')) return true
+    if (sources.some((s) => s.source === 'vor_tab') || !sources.some((s) => s.source === 'vor_file')) return true
     return planFileImports(workbookFiles(t), sources, []).jobs.some((j) => !knownFileIssue(t, j.doc))
   }
 
   async function loadSignatures(list) {
     const ids = list.filter(needsSignatures).map((t) => t.id)
-    const byTender = new Map()
+    const byTender = new Map(ids.map(id => [id, []]))
     if (!ids.length) return byTender
     const rows = await db.read(null, async (tx) => (await tx.query(SIGNATURES_SQL, [ids])).rows, { statementTimeoutMs: 60_000 })
     for (const row of rows) {
@@ -246,7 +248,7 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
     }
     let sources = t.sources || []
     const fileIssueFor = (doc) => knownFileIssue(t, doc)
-    const sigs = needsSignatures(t) ? (signatures.get(t.id) || []) : null
+    const sigs = signatures.get(t.id) ?? null
     const cardNames = sigs ? sigs.map((s) => s.name) : []
     const tabSig = sigs ? tabSignature(sigs) : (prev?.tab_sig ?? null)
 
@@ -298,11 +300,16 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
 
     // Файлов с позициями нет — вкладка «ВОР» карточки; строки читаются, только если её подпись сменилась.
     const hasFileSource = sources.some((s) => s.source === 'vor_file')
-    if (!hasFileSource && sigs && sigs.length && (tabSig !== prev?.tab_sig || prev?.parser_version !== VOR_PARSER_VERSION
-        || sources.some((s) => s.source === 'vor_tab' && !String(s.source_version || '').startsWith('vor2:')))) {
-      const items = await db.read(null, async (tx) => (await tx.query(ITEMS_SQL, [t.id])).rows[0].items, { statementTimeoutMs: 60_000 })
-      const docs = positionsFromEstimate(items)
+    if (sigs) {
       const signatures = new Map(sigs.map((s) => [s.name, s]))
+      // Не полагаемся только на подпись прошлого прохода: список мог остаться от
+      // удалённого ВОР (включая последний), даже если tab_sig уже пуст.
+      const stale = sources.some(s => s.source === 'vor_tab' && s.source_version !==
+        estimateVersion(signatures.get(s.estimate_name) || { count: 0 }))
+      const needsItems = !hasFileSource && (tabSig !== prev?.tab_sig || prev?.parser_version !== VOR_PARSER_VERSION || stale)
+      const items = needsItems && sigs.length
+        ? await db.read(null, async (tx) => (await tx.query(ITEMS_SQL, [t.id])).rows[0].items, { statementTimeoutMs: 60_000 }) : []
+      const docs = positionsFromEstimate(items)
       for (const job of planTabImports(sources, docs, signatures)) {
         try {
           await saveSource(t.id, { existing: job.existing, name: job.name, source: 'vor_tab', doc: null, version: job.version, positions: job.positions })

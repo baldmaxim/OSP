@@ -1,6 +1,17 @@
 // Реестр расценок → «Расценки от подрядчиков (КП)» (миграция 20261122): откуда строка реестра и документ строки,
 // поля расценки, добавленной вручную. Только решения, без запросов — tests/tender/kp-rate-check.test.mjs.
 import { parseAmount, roundMoney } from './money.js'
+import { estimateVersionLabel } from './tenderEstimateVersions.js'
+
+// Метаданные Э2 аддитивны: на прежней базе и у цен сайта/ручных строк версия
+// отсутствует. Исторический источник не выдаём за текущую редакцию ВОР.
+export function kpEstimateVersionLabel(row) {
+  if (row?.source_kind !== 'kp' || row.estimate_version_seq == null) return ''
+  return 'на ' + estimateVersionLabel({
+    seq: row.estimate_version_seq, created_at: row.estimate_version_created_at,
+  }, { accusative: true }) + (row.estimate_version_superseded_at ? ' (прежняя)' : ' (текущая)')
+}
+
 
 // source_kind строки реестра: КП из файла (ВОР позиции и файл КП, сохранённый вместе с ценами), цена с сайта
 // (кабинет подрядчика, завершённый тендер) или добавлена вручную.

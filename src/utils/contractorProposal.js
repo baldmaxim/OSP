@@ -8,6 +8,7 @@
 
 import * as XLSX from 'xlsx'
 import { cleanNumeric } from './parseProposalExcel.js'
+import { isCurrentEstimateRow, estimateDocName } from './tenderEstimateVersions.js'
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
 
@@ -27,10 +28,10 @@ export const TEMPLATE_HEADERS = [
 // Индексы столбцов, из которых читаем цены и примечание участника.
 const COL = { number: 0, priceMaterials: 8, priceWorks: 9, note: 15 }
 
-// Книга Excel со сметой тендера: подрядчик заполняет два столбца с ценами,
+// Книга Excel с текущим составом ВОР тендера: подрядчик заполняет два столбца с ценами,
 // остальное считают формулы. Разделы остаются заголовками — без формул и якоря.
 export function buildProposalWorkbook(estimateItems, { tenderName = 'Тендер', counterpartyName = '' } = {}) {
-  const dataRows = estimateItems.map((item, idx) => {
+  const dataRows = estimateItems.filter(isCurrentEstimateRow).map((item, idx) => {
     const rowNum = idx + 2
     if (item.is_section) {
       return [item.row_number, '', '', item.cost_name || '', '', '', '', '', '', '', '', '', '', '', '', '', '']
@@ -78,10 +79,11 @@ export function buildProposalWorkbook(estimateItems, { tenderName = 'Тенде�
 //   matchedBy         — 'anchor' | 'number'
 //   notTemplate       — без якоря и без столбцов цен шаблона: файл другого вида (например, сам файл ВОР), строки не читаются
 export function matchProposalRows(excelData, estimateItems) {
-  const byId = new Map(estimateItems.map(it => [String(it.id), it]))
-  const docNames = new Set(estimateItems.map(it => it.estimate_name || 'Основная смета'))
+  const current = estimateItems.filter(isCurrentEstimateRow)
+  const byId = new Map(current.map(it => [String(it.id), it]))
+  const docNames = new Set(current.map(estimateDocName))
   const byRowNumber = new Map()
-  for (const it of estimateItems) {
+  for (const it of current) {
     if (it.is_section) continue
     const key = String(it.row_number)
     if (!byRowNumber.has(key)) byRowNumber.set(key, it)
@@ -99,6 +101,7 @@ export function matchProposalRows(excelData, estimateItems) {
 
   const rows = []
   let skippedAmbiguous = 0
+  let invalidAnchors = 0
 
   for (let i = 1; i < excelData.length; i++) {
     const row = excelData[i]
@@ -109,6 +112,7 @@ export function matchProposalRows(excelData, estimateItems) {
       const rawId = String(row[anchorCol] ?? '').trim()
       if (!rawId) continue                   // раздел или дописанная строка
       item = byId.get(rawId) || null
+      if (!item || item.is_section) { invalidAnchors++; continue }
     } else {
       const rowNumber = parseInt(row[COL.number])
       if (isNaN(rowNumber)) continue
@@ -140,5 +144,5 @@ export function matchProposalRows(excelData, estimateItems) {
     })
   }
 
-  return { rows, skippedAmbiguous, matchedBy: anchorCol >= 0 ? 'anchor' : 'number' }
+  return { rows: invalidAnchors ? [] : rows, skippedAmbiguous, invalidAnchors, matchedBy: anchorCol >= 0 ? 'anchor' : 'number' }
 }

@@ -10,7 +10,7 @@ import {
   fmtMoney, fmtCount, fmtDate, fmtRefreshed, describeRegistryError, PAGE_SIZES, useDebounced,
   applyInFilter, fetchAllRows, downloadXlsx, todayStamp, moscowDayStart, moscowDayEnd, fmtMoscowDate,
 } from '../utils/ratesRegistry'
-import { SOURCE_FILTER_OPTIONS, SOURCE_KINDS } from '../utils/kpRegistrySources'
+import { SOURCE_FILTER_OPTIONS, SOURCE_KINDS, kpEstimateVersionLabel } from '../utils/kpRegistrySources'
 import { deleteManualRate, loadDocument } from '../services/kpManualRates'
 import { importAvailable } from '../services/supplyRegistryImport'
 import { forgetSupplyCheckIndex } from '../services/supplyRegistryCheck'
@@ -59,7 +59,11 @@ const SELECT_COLS =
 // «Проверить по файлу» / «Добавить расценку». Признак — на модуль: повторный заход не спрашивает базу снова.
 const SOURCE_COLS = ',source_kind,estimate_name,source_doc_id,source_doc_name,source_url,manual_id,note'
 let sourcesKnown = null
-const isMissingColumn = (err) => err?.code === '42703' || /column .* does not exist/i.test(String(err?.message || ''))
+// Э2 добавляет версию только к КП из файла. Если база старше Э2 — остаются
+// прежняя колонка источника и ручные расценки (не откатываем весь набор полей).
+const KP_VERSION_COLS = ',estimate_version_id,estimate_version_seq,estimate_version_created_at,estimate_version_superseded_at'
+let kpVersionsKnown = null
+const isMissingColumn = (err) => ['42703', 'PGRST204'].includes(err?.code) || /column .* does not exist/i.test(String(err?.message || ''))
 
 // task 412: вкладка «Расценки от снабжения СУ-10» — серверная пагинация/поиск/сортировка
 // над представлением supply_rates_registry (источник tender_vor_supply_rates).
@@ -753,7 +757,15 @@ function RatesRegistryPage() {
           .order(SORT_COLUMN[sortBy] || 'item_name', { ascending: sortDir === 'asc', nullsFirst: false })
           .order('id', { ascending: true })
           .range(from, to)
-        let { data, error: qErr } = await build(sourcesKnown === false ? SELECT_COLS : SELECT_COLS + SOURCE_COLS)
+        const withVersions = sourcesKnown !== false && kpVersionsKnown !== false
+        let { data, error: qErr } = await build(sourcesKnown === false ? SELECT_COLS
+          : SELECT_COLS + SOURCE_COLS + (withVersions ? KP_VERSION_COLS : ''))
+        if (qErr && withVersions && isMissingColumn(qErr) && /estimate_version_/i.test(qErr.message || '')) {
+          kpVersionsKnown = false
+          ;({ data, error: qErr } = await build(SELECT_COLS + SOURCE_COLS))
+        } else if (!qErr && withVersions) {
+          kpVersionsKnown = true
+        }
         if (qErr && sourcesKnown !== false && isMissingColumn(qErr)) {
           sourcesKnown = false
           ;({ data, error: qErr } = await build(SELECT_COLS))
@@ -846,7 +858,7 @@ function RatesRegistryPage() {
     try {
       const withSources = sourcesEnabled
       const rowsAll = await fetchAllRows((from, to) => {
-        let q = db.from('kp_rates_registry').select(withSources ? SELECT_COLS + SOURCE_COLS : SELECT_COLS)
+        let q = db.from('kp_rates_registry').select(withSources ? SELECT_COLS + SOURCE_COLS + (kpVersionsKnown !== false ? KP_VERSION_COLS : '') : SELECT_COLS)
         q = applyFilters(q)
         return q
           .order(SORT_COLUMN[sortBy] || 'item_name', { ascending: sortDir === 'asc', nullsFirst: false })
@@ -865,7 +877,7 @@ function RatesRegistryPage() {
         r.unit || '',
         r.price != null ? Number(r.price) : '',
         r.tender_desc || '',
-        ...(withSources ? [SOURCE_KINDS[r.source_kind] || '', r.estimate_name || '', r.source_doc_name || r.source_url || ''] : []),
+        ...(withSources ? [SOURCE_KINDS[r.source_kind] || '', [r.estimate_name, kpEstimateVersionLabel(r)].filter(Boolean).join(' — '), r.source_doc_name || r.source_url || ''] : []),
         r.proposal_date ? fmtDate(r.proposal_date) : '',
       ])
       downloadXlsx(headers, dataRows, 'Расценки КП', `Реестр расценок (КП) ${todayStamp()}.xlsx`,

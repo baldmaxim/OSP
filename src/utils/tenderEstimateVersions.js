@@ -29,6 +29,41 @@ export function currentEstimateDocs(rows) {
   return [...seen].map(([name, versionId]) => ({ name, versionId }))
 }
 
+// Группа прежней версии: только её строки, даже если текущий ВОР уже удалён.
+// Метаданные читаются из таблицы версий (не считаем номер по числу оставшихся ВОР).
+export function historicalEstimateVersions(rows, versions) {
+  const byId = new Map((versions || []).map(v => [v.id, v]))
+  const groups = new Map()
+  for (const row of rows || []) {
+    if (isCurrentEstimateRow(row) || !row.version_id) continue
+    if (!groups.has(row.version_id)) {
+      groups.set(row.version_id, {
+        id: row.version_id, estimate_name: estimateDocName(row), superseded_at: row.superseded_at,
+        ...byId.get(row.version_id), rows: [],
+      })
+    }
+    groups.get(row.version_id).rows.push(row)
+  }
+  return [...groups.values()].sort((a, b) => a.estimate_name.localeCompare(b.estimate_name, 'ru')
+    || (b.seq || 0) - (a.seq || 0) || String(b.superseded_at).localeCompare(String(a.superseded_at)))
+}
+
+// Одна историческая версия или текущий состав выбранных ВОР. Никогда не складываем
+// объёмы разных редакций одного ВОР. Секции остаются у текущей вкладки ВОР, а не в КП.
+export function comparisonEstimateItems(rows, docName = 'all', historicalVersionId = null) {
+  return (rows || []).filter(r => !r.is_section && (historicalVersionId
+    ? !isCurrentEstimateRow(r) && r.version_id === historicalVersionId
+    : isCurrentEstimateRow(r) && (docName === 'all' || estimateDocName(r) === docName)))
+}
+
+export function estimateVersionLabel(version, { accusative = false } = {}) {
+  const seq = version?.seq
+  if (seq == null) return accusative ? 'прежнюю версию' : 'прежняя версия'
+  const date = version.created_at && new Date(version.created_at)
+  const day = date && !isNaN(date.getTime()) ? date.toLocaleDateString('ru-RU') : ''
+  return `${accusative ? 'версию' : 'версия'} ${seq}${day ? ' от ' + day : ''}`
+}
+
 // Поля строки, которые принимает функция замены (остальные она не читает: тендер, ВОР и версию ставит сама).
 export const ESTIMATE_ROW_FIELDS = ['row_number', 'code', 'cost_type', 'cost_name', 'calculation_note', 'unit', 'work_volume',
   'material_consumption', 'is_section', 'original_row_number', 'outline_level']

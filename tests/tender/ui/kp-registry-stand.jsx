@@ -27,6 +27,14 @@ fdb.kp_rates_registry = [
   kpRow('kr-3', CPS[1], 'material', 'Лоток перфорированный 100х50', 'м', 450, { source_kind: 'site', proposal_date: '2026-10-20' }),
   kpRow('kr-4', CPS[0], 'work', 'Прокладка кабеля в лотке', 'м', 45, { estimate_name: 'ВОР ЭОМ', source_doc_id: 'kr-doc-1', source_doc_name: 'КП Стенд-Электро.xlsx' }),
 ]
+if (params.get('kpRegistryVersions') === '1') {
+  const version = (id, seq, superseded) => ({ estimate_version_id: id, estimate_version_seq: seq,
+    estimate_version_created_at: seq === 1 ? '2026-12-01T12:00:00Z' : '2026-12-10T12:00:00Z',
+    estimate_version_superseded_at: superseded })
+  Object.assign(fdb.kp_rates_registry[0], version('kr-v1', 1, '2026-12-10T12:00:00Z'))
+  Object.assign(fdb.kp_rates_registry[1], version('kr-v2', 2, null))
+}
+
 fdb.kp_manual_rates = []
 fdb.s3_documents.push({ id: 'kr-doc-1', owner_type: 'tender', owner_id: TENDER.id, s3_key: 'tenders/kr-t1/kp.pdf', file_name: 'КП Стенд-Электро.xlsx',
   mime_type: 'application/pdf', size_bytes: 2048, created_at: '2026-10-01T10:00:04Z', uploaded_by_name: 'Инженер' })
@@ -232,6 +240,11 @@ if (params.get('supplyImportMissing') === '1') {
 if (params.get('kpRegistryLegacy') === '1') {
   window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}),
     kp_rates_registry: ['source_kind', 'estimate_name', 'source_doc_id', 'source_doc_name', 'source_url', 'manual_id', 'note'] }
+}
+
+if (params.get('kpRegistryPreE2') === '1') {
+  window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}),
+    kp_rates_registry: ['estimate_version_id', 'estimate_version_seq', 'estimate_version_created_at', 'estimate_version_superseded_at'] }
 }
 
 export default function KpRegistryStand() {

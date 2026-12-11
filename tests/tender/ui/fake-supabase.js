@@ -433,7 +433,9 @@ export const supabase = {
       await new Promise((r) => setTimeout(r, LATENCY_MS))
       stats.active--
       const handler = window.__fakeRpc?.[name]
-      if (!handler) return { data: null, error: null }
+      if (!handler) return name === 'tender_proposal_replace'
+        ? { data: null, error: { code: 'PGRST202', message: 'Function tender_proposal_replace not found' } }
+        : { data: null, error: null }
       // Функция могла писать в таблицы — кэш выборок сбрасывается весь.
       sortedCache.clear()
       const res = await handler(args)

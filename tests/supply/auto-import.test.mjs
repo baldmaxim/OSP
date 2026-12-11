@@ -4,7 +4,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  targetNameForFile, planFileImports, planTabImports, planCleanup, unitSignature, fileVersion, estimateVersion, vorFilesForImport,
+  targetNameForFile, planFileImports, planTabImports, planCleanup, currentSourceViews, unitSignature, fileVersion, estimateVersion, vorFilesForImport,
 } from '../../src/utils/supplyAutoImport.js'
 import { normName } from '../../src/utils/supplyRateHelpers.js'
 
@@ -79,6 +79,28 @@ describe('Автозагрузка: вкладка «ВОР» и уборка', 
     assert.deepEqual(jobs.map((j) => [j.name, j.positions.length, j.version]), [['Корпус 1', 1, 'vor2:10:2026-10-10'], ['Пусто', 0, 'vor2:3:2026-10-10']])
     // Новый ВОР без материалов списка не заводит.
     assert.deepEqual(planTabImports([], new Map([['Пусто', []]]), sig), [])
+  })
+
+  it('исчезнувший ВОР: объёмы сбрасываем, с ценами список сохраняем; неподтверждённый снимок ничего не меняет', () => {
+    const old = src({ estimate_name: 'Старый ВОР', source: 'vor_tab', source_version: 'vor2:2:x',
+      positions: [{ name: 'Труба', volume: 150 }], positions_count: 1 })
+    const file = src({ estimate_name: 'ВОР из файла', source: 'vor_file', s3_document_id: 'f1', positions: [{ name: 'Кран', volume: 3 }] })
+    const prices = [{ estimate_name: old.estimate_name, supply_price: 100 }]
+    assert.deepEqual(planTabImports([old], null, null), [])
+    assert.equal(currentSourceViews([old], null)[0], old)
+    for (const existing of [[old], [old, file]]) {
+      const jobs = planTabImports(existing, new Map(), new Map())
+      assert.deepEqual(jobs.map(j => [j.name, j.positions, j.version]), [['Старый ВОР', [], 'vor2:0:']])
+      assert.deepEqual(planCleanup(existing, prices), [])
+      const views = currentSourceViews(existing, new Map())
+      assert.equal(views[0].positions.length, 0)
+      if (existing.length > 1) assert.equal(views[1], file)
+    }
+    const renamed = new Map([['Новый ВОР', [{ name: 'Труба', volume: 12 }]]])
+    const sig = new Map([['Новый ВОР', { count: 1, latest: 'y' }]])
+    assert.deepEqual(planTabImports([old], renamed, sig).map(j => [j.name, j.positions.length]), [['Старый ВОР', 0], ['Новый ВОР', 1]])
+    assert.deepEqual(planTabImports([{ ...old, source_version: 'vor2:0:', positions: [], positions_count: 0 }], new Map(), new Map()), [])
+    assert.equal(old.positions[0].volume, 150, 'исходный список не переписан для readonly')
   })
 
   it('уборка: пустые списки из вкладки «ВОР» при файлах и от удалённых файлов; с ценами — остаются', () => {

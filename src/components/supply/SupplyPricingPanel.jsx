@@ -38,7 +38,7 @@ import { baseTotalFromFull, composePrice, rateBasePrice, rateDelivery, ratePrice
 import { positionsFromEstimate } from '../../utils/vorMaterials'
 import { VOR_PARSER_VERSION } from '../../utils/vorFiles'
 import {
-  estimateVersion, fileVersion, planCleanup, planFileImports, planTabImports,
+  estimateVersion, fileVersion, planCleanup, planFileImports, planTabImports, currentSourceViews,
 } from '../../utils/supplyAutoImport'
 import { mergeSamePositions, offerMatches, offerPrice, positionGroups, primeOfferLine, sharedMatchIndex } from '../../utils/supplyDocMatch'
 import {
@@ -512,7 +512,7 @@ const yieldToPage = () => new Promise((resolve) => {
 // (Excel, удаление). active — вкладка карточки открыта (скрытая не опрашивает сервер). onCounts(N) — карточке: сколько позиций
 // в таблице («Все (N)»), для счётчика подвкладки.
 export default function SupplyPricingPanel({
-  ctx: ctxProp = null, tenderId = null, estimateItems: itemsProp = null, onRatesChange, onContext, excelImport = null,
+  ctx: ctxProp = null, tenderId = null, estimateItems: itemsProp = null, estimateConfirmed = true, onRatesChange, onContext, excelImport = null,
   refreshToken = 0, variant = 'page', active = true, contractorPrices = false, onCounts,
 }) {
   const { canEdit, canView, user, isAdmin, isSuperAdmin } = useRole()
@@ -671,6 +671,7 @@ export default function SupplyPricingPanel({
   useEffect(() => {
     let alive = true
     setLoading(true)
+    setLoadedItems(null)
     setLoadError('')
     setMissing(false)
     ;(async () => {
@@ -689,7 +690,7 @@ export default function SupplyPricingPanel({
         if (wantItems.current) {
           loadEstimateItems(b.ctx.mainId)
             .then((items) => { if (alive) setLoadedItems(items) })
-            .catch(() => { if (alive) setLoadedItems([]) })
+            .catch(() => { if (alive) setLoadedItems(null) })
         }
         const stored = loadStoredDrafts(b.ctx.mainId)
         if (Object.keys(stored).length) {
@@ -706,7 +707,8 @@ export default function SupplyPricingPanel({
     return () => { alive = false }
   }, [ctxProp, tenderId, applyData, updateCtx, setDrafts])
 
-  const estimateItems = itemsProp || loadedItems
+  // Состав снабжения — текущий; positionsFromEstimate и estimateSignatures также отсекают прежние строки.
+  const estimateItems = itemsProp == null ? loadedItems : (estimateConfirmed ? itemsProp : null)
   const estimate = useMemo(() => {
     if (!estimateItems) return null
     const docs = positionsFromEstimate(estimateItems)
@@ -768,7 +770,6 @@ export default function SupplyPricingPanel({
         if (known) found.push(known)
         else fresh.push(j)
       }
-      let fileSourceCreated = sources.some((s) => s.source === 'vor_file')
       const sheet = fresh.length ? await loadSheetReader() : null
       for (const [i, job] of fresh.entries()) {
         setImporting({ label: `файл «${job.doc.file_name}»`, done: i, total: fresh.length })
@@ -794,7 +795,6 @@ export default function SupplyPricingPanel({
             sheetName: parsed.sheetName, columnMap: parsed.map, sourceVersion: fileVersion(job.doc), positions: parsed.positions,
           })
           changed = true
-          fileSourceCreated = true
         } catch (e) {
           // Одновременно загрузил другой — его список уже в базе.
           if (e.kind === 'conflict') { changed = true; continue }
@@ -802,21 +802,28 @@ export default function SupplyPricingPanel({
         }
       }
       for (const s of skipped) found.push({ doc: s.doc, kind: 'older', name: s.name })
-      // Файлов с листом «Материалы» нет — вкладка «ВОР» карточки.
-      if (!fileSourceCreated) {
-        const tabJobs = planTabImports(sources, estimate.docs, estimate.signatures)
-        for (const [i, job] of tabJobs.entries()) {
-          setImporting({ label: `ВОР «${job.name}» из вкладки «ВОР»`, done: i, total: tabJobs.length })
-          try {
-            await saveSource({ existing: job.existing, mainId, estimateName: job.name, source: 'vor_tab', doc: null, sourceVersion: job.version, positions: job.positions })
-            changed = true
-          } catch (e) {
-            if (e.kind === 'conflict') { changed = true; continue }
-            found.push({ doc: null, name: job.name, kind: 'error', message: e.message })
-          }
+      // Учитываем итоговый источник после загрузки файла: не перезаписываем
+      // файл позицией вкладки, но гасим объёмы пропавших ВОР.
+      let current = changed ? await loadSources(mainId) : sources
+      let tabJobs = planTabImports(current, estimate.docs, estimate.signatures)
+      if (tabJobs.length) {
+        // Открытая карточка могла устареть, пока служба уже обновила список.
+        // Перед записью сверяем состав ещё раз; при ошибке старые позиции не трогаем.
+        const freshItems = await loadEstimateItems(mainId)
+        const signatures = estimateSignatures(freshItems)
+        tabJobs = planTabImports(current, positionsFromEstimate(freshItems), signatures)
+        if (wantItems.current) setLoadedItems(freshItems)
+      }
+      for (const [i, job] of tabJobs.entries()) {
+        setImporting({ label: `ВОР «${job.name}» из вкладки «ВОР»`, done: i, total: tabJobs.length })
+        try {
+          await saveSource({ existing: job.existing, mainId, estimateName: job.name, source: 'vor_tab', doc: null, sourceVersion: job.version, positions: job.positions })
+          changed = true
+        } catch (e) {
+          if (e.kind === 'conflict') { changed = true; continue }
+          found.push({ doc: null, name: job.name, kind: 'error', message: e.message })
         }
       }
-      let current = sources
       if (changed) current = await loadSources(mainId)
       // Пустые устаревшие списки (из вкладки «ВОР», когда появились файлы; от удалённого файла) — убрать.
       for (const s of planCleanup(current, ratesRef.current)) {
@@ -994,8 +1001,8 @@ export default function SupplyPricingPanel({
   // Позиции — только от списков (не пересобираются при каждой цене: строки таблицы не перерисовываются зря).
   // name — ключ цен и связь с вкладкой «ВОР» карточки; title — что видит человек: имя файла, который скачивается (после «новой
   // версии» ключ остаётся прежним, «… V1», а файл — «… v2»; utils/supplyVorVersions.vorTitle).
-  const sourceViews = useMemo(() => [...sources, ...tabFallback]
-    .map((s) => ({ source: s, name: s.estimate_name, title: vorTitle(s), positions: mergePositions(s.positions) })), [sources, tabFallback])
+  const sourceViews = useMemo(() => [...currentSourceViews(sources, estimate?.signatures, !editable ? estimate?.docs : null), ...tabFallback]
+    .map((s) => ({ source: s, name: s.estimate_name, title: vorTitle(s), positions: mergePositions(s.positions) })), [sources, tabFallback, estimate, editable])
   const titleOf = useMemo(() => {
     const m = new Map(sourceViews.map((d) => [d.name, d.title]))
     return (name) => m.get(name) || name
@@ -1302,15 +1309,15 @@ export default function SupplyPricingPanel({
           notes.push({ kind: 'stale', text: `В «ВОРах и РД» новая версия файла — «${newer.file_name}»; позиции здесь пока по прежней версии.` })
         } else if (!s.s3_document_id || !fileIds.has(s.s3_document_id)) notes.push({ kind: 'stale', text: 'Файл удалён из «ВОРов и РД» — позиции остались от него.' })
         if (cardNames.length && !cardNames.includes(s.estimate_name)) notes.push({ kind: 'bind', text: `Во вкладке «ВОР» карточки нет ВОР «${s.estimate_name}» — «Сравнение КП» эти цены не сопоставит.` })
-      } else if (estimate && estimateItems?.length) {
+      } else if (estimate) {
         const sig = estimate.signatures.get(s.estimate_name)
-        if (!sig) notes.push({ kind: 'stale', text: 'ВОР удалён из вкладки «ВОР» карточки — позиции остались от него.' })
+        if (!sig) notes.push({ kind: 'stale', text: 'ВОР удалён из вкладки «ВОР» карточки — объёмы не учитываются, цены сохранены.' })
         else if (s.source_version && estimateVersion(sig) !== s.source_version && !editable) notes.push({ kind: 'stale', text: 'ВОР в карточке перезагружен — позиции обновятся при открытии снабжением или тендерным отделом.' })
       }
       if (notes.length) out.set(s.estimate_name, notes)
     }
     return out
-  }, [sources, files, estimate, estimateItems, editable])
+  }, [sources, files, estimate, editable])
 
   // Без права правки автозагрузки нет: какие файлы ещё не загружены, и почему не загрузились (если служба osp-api
   // уже пробовала) — те же плашки, без кнопок.
