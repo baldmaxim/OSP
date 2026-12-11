@@ -1,0 +1,269 @@
+// Э5b. Кэш строго одного ответа content, закрытая база Яндекса. Вызывающий держит
+// общий семафор одного полного content на процесс (включая кодирование/распаковку).
+// Ни один метод этого модуля не журналирует данные, цены, ETag или текст ошибки драйвера.
+import { createHash } from 'node:crypto'
+import { gzip, gunzip } from 'node:zlib'
+import { promisify } from 'node:util'
+import { validateVorContent } from './estimatVorContract.js'
+
+const zip = promisify(gzip)
+const unzip = promisify(gunzip)
+const MAX_DEFAULT = 32 * 1024 * 1024
+const MAX_LIMIT = 64 * 1024 * 1024
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SHA = /^[0-9a-f]{64}$/
+const ETAG = /^[\x21-\x7e]{1,200}$/
+const FAILURE_STATUS = new Set(['not_found', 'selection_unknown', 'forbidden', 'error'])
+// Только машинные коды наших классов и согласованного контракта, никакого произвольного текста ответа.
+const FAILURE_CODES = new Set([
+  'not_found','source_not_found','selection_unknown','vor_selection_unknown','source_selection_unknown',
+  'forbidden','scope','insufficient_scope','auth','api_token_required','api_token_invalid',
+  'api_token_revoked','api_token_expired','rate_limited','database_busy','timeout','http','network',
+  'invalid','invalid_response','validation_failed','rejected','state_conflict','too_large','source_too_large',
+  'source_mismatch','project_mismatch','cache_corrupt','not_configured','aborted','estimat_unavailable','error',
+])
+const messages = Object.freeze({
+  cache_corrupt: 'Кэш живой ВОР повреждён',
+  too_large: 'Содержимое живой ВОР превышает допустимый размер',
+  source_mismatch: 'Ответ не принадлежит запрошенному источнику ВОР',
+  invalid: 'Некорректные данные живой ВОР',
+})
+export class EstimatLiveStoreError extends Error {
+  constructor(code) {
+    super(messages[code] || messages.invalid)
+    this.name = 'EstimatLiveStoreError'
+    this.code = code
+  }
+}
+const fault = code => new EstimatLiveStoreError(code)
+const digest = payload => createHash('sha256').update(payload).digest('hex')
+const bounds = n => {
+  if (!Number.isSafeInteger(n) || n < 1 || n > MAX_LIMIT) throw fault('invalid')
+  return n
+}
+// Сжатый несжимаемый поток может быть немного длиннее JSON. Запас ограничен независимо от заголовка gzip.
+const compressedLimit = n => n + 65536
+function verifyCompressed(payload, hash, maxBytes) {
+  if (!Buffer.isBuffer(payload) || payload.length < 1 || typeof hash !== 'string' || !SHA.test(hash)) throw fault('cache_corrupt')
+  if (payload.length > compressedLimit(maxBytes)) throw fault('too_large')
+  if (digest(payload) !== hash) throw fault('cache_corrupt')
+}
+const validated = (data, code) => {
+  try { return validateVorContent({ data }) } catch { throw fault(code) }
+}
+
+export async function encodeEstimatContent(data, maxBytes = MAX_DEFAULT) {
+  const max = bounds(maxBytes)
+  validated(data, 'invalid')
+  let json
+  try { json = JSON.stringify(data) } catch { throw fault('invalid') }
+  if (typeof json !== 'string') throw fault('invalid')
+  if (Buffer.byteLength(json, 'utf8') > max) throw fault('too_large')
+  let payload
+  try { payload = await zip(json, { maxOutputLength: compressedLimit(max) }) } catch { throw fault('too_large') }
+  return { payload, payloadSha256: digest(payload) }
+}
+
+export async function decodeEstimatContent(payload, hash, maxBytes = MAX_DEFAULT) {
+  const max = bounds(maxBytes)
+  verifyCompressed(payload, hash, max)
+  let raw
+  try { raw = await unzip(payload, { maxOutputLength: max }) } catch (err) {
+    throw fault(err?.code === 'ERR_BUFFER_TOO_LARGE' ? 'too_large' : 'cache_corrupt')
+  }
+  let data
+  try { data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)) } catch { throw fault('cache_corrupt') }
+  return validated(data, 'cache_corrupt')
+}
+
+const uuidOf = v => {
+  if (typeof v !== 'string' || !UUID.test(v)) throw fault('invalid')
+  return v.toLowerCase()
+}
+const identityOf = (v, sourceKey = 'sourceVorId') => ({
+  sourceVorId: uuidOf(v?.[sourceKey]), projectId: uuidOf(v?.projectId), estimateId: uuidOf(v?.estimateId),
+})
+const identityParams = v => [v.sourceVorId, v.projectId, v.estimateId]
+const sameIdentity = (a, b) => a.sourceVorId === b.sourceVorId && a.projectId === b.projectId && a.estimateId === b.estimateId
+// SHA защищает сжатый DTO, но отдельно проверяем согласованность указателей/шапки:
+// ошибка записи метаданных не должна сделать другой снимок «актуальным», даже по 304.
+function checkSnapshot(data, ids, source, priceToken) {
+  if (!source?.hasPayload || !sameIdentity(identityOf(data, 'vorId'), ids)
+    || source.contentToken !== data.contentToken || priceToken !== data.priceToken
+    || source.hashSchemaVersion !== data.hashSchemaVersion || source.name !== data.name
+    || source.archived !== data.archived || source.deletionMarked !== data.deletionMarked
+    || (source.currentRevisionId?.toLowerCase() ?? null) !== (data.currentRevision?.id.toLowerCase() ?? null)) throw fault('cache_corrupt')
+}
+const timestamp = value => {
+  const date = value instanceof Date ? value : new Date(value)
+  if (value == null || !Number.isFinite(date.getTime())) throw fault('invalid')
+  return date
+}
+const intervalOf = value => {
+  if (!Number.isInteger(value) || value < 60 || value > 1800) throw fault('invalid')
+  return value
+}
+const etagOf = value => {
+  if (value == null) return null
+  if (typeof value !== 'string' || !ETAG.test(value)) throw fault('invalid')
+  return value
+}
+
+// Только реальные актуальные связи из одной общей SQL-модели (20270321).
+const ELIGIBLE = `select case when bool_and(tender_status='Приостановка тендера') then 3 else 1 end as multiplier
+  from osp_private.estimat_live_current_links
+  where source_vor_id=$1 and project_id=$2 and estimate_id=$3
+  having count(*)>0`
+const DUE = `select x.source_vor_id as "sourceVorId", x.project_id as "projectId", x.estimate_id as "estimateId",
+    case when x.payload is null or x.error_code in ('cache_corrupt','too_large','source_too_large') then null else x.etag end as etag,
+    x.payload is not null as "hasPayload", k.multiplier as "intervalMultiplier"
+  from osp_private.estimat_live_sources x
+  join lateral (select case when bool_and(c.tender_status='Приостановка тендера') then 3 else 1 end as multiplier
+    from osp_private.estimat_live_current_links c where c.source_vor_id=x.source_vor_id
+      and c.project_id=x.project_id and c.estimate_id=x.estimate_id having count(*)>0) k on true
+  where x.next_due_at<=$1 and (x.retry_after_until is null or x.retry_after_until<=$1)
+  order by x.next_due_at, x.source_vor_id limit $2`
+const FRESH = '(checked_at is null or checked_at<$4)'
+const LOCK = `select etag,payload is not null as "hasPayload",fail_count as "failCount",retry_after_until as "retryAfterUntil"`
+const TARGET = `from osp_private.estimat_live_sources where source_vor_id=$1 and project_id=$2 and estimate_id=$3 and ${FRESH} for update`
+const UPSERT = `insert into osp_private.estimat_live_sources as x
+  (source_vor_id,project_id,estimate_id,checked_at,etag,content_token,price_token,hash_schema_version,current_revision_id,
+   name,archived,deletion_marked,next_due_at,payload,payload_sha256,status,error_code,ok_at,fail_count,retry_after_until)
+  values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'ok',null,$4,0,null)
+  on conflict (source_vor_id) do update set checked_at=excluded.checked_at,etag=excluded.etag,
+    content_token=excluded.content_token,price_token=excluded.price_token,hash_schema_version=excluded.hash_schema_version,
+    current_revision_id=excluded.current_revision_id,name=excluded.name,archived=excluded.archived,deletion_marked=excluded.deletion_marked,
+    next_due_at=excluded.next_due_at,payload=excluded.payload,payload_sha256=excluded.payload_sha256,
+    status='ok',error_code=null,ok_at=excluded.ok_at,fail_count=0,retry_after_until=null
+  where x.project_id=excluded.project_id and x.estimate_id=excluded.estimate_id
+    and (x.checked_at is null or x.checked_at<excluded.checked_at)
+  returning source_vor_id`
+const SAVE = `update osp_private.estimat_live_sources set checked_at=$4,etag=$5,content_token=$6,price_token=$7,
+    hash_schema_version=$8,current_revision_id=$9,name=$10,archived=$11,deletion_marked=$12,next_due_at=$13,
+    payload=$14,payload_sha256=$15,status='ok',error_code=null,ok_at=$4,fail_count=0,retry_after_until=null
+  where source_vor_id=$1 and project_id=$2 and estimate_id=$3 and ${FRESH}`
+const NOT_MODIFIED = `update osp_private.estimat_live_sources set checked_at=$4,ok_at=$4,etag=$5,next_due_at=$6,
+    status='ok',error_code=null,fail_count=0,retry_after_until=null
+  where source_vor_id=$1 and project_id=$2 and estimate_id=$3 and ${FRESH}`
+const FAILURE = `update osp_private.estimat_live_sources set checked_at=$4,status=$5,error_code=$6,
+    fail_count=$7,next_due_at=$8,retry_after_until=$9
+  where source_vor_id=$1 and project_id=$2 and estimate_id=$3 and ${FRESH}`
+
+// Запрещено отдавать data напрямую из маршрута: это полный проверенный DTO, включая цены.
+// readLink возвращает ровно один снимок для внутренней проекции/диффа. readTender — только метаданные.
+export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFAULT }) {
+  if (!db || typeof now !== 'function') throw fault('invalid')
+  const max = bounds(maxBytes)
+  const at = () => timestamp(now())
+  const optionsOf = ({ checkedAt = at(), intervalSec = 300 } = {}) => ({
+    checkedAt: timestamp(checkedAt), intervalSec: intervalOf(intervalSec),
+  })
+  // checkedAt отмечает начало попытки (защита от опоздавшего ответа); отсрочка считается от
+  // фактического момента сохранения результата, иначе долгий запрос срежет Retry-After.
+  const dueAt = (opts, multiplier) => timestamp(Math.max(at().getTime(), opts.checkedAt.getTime()) + opts.intervalSec * multiplier * 1000)
+  const successParams = (target, data, opts, etag, encoded, multiplier) => [
+    ...identityParams(target), opts.checkedAt, etag, data.contentToken, data.priceToken, data.hashSchemaVersion,
+    data.currentRevision?.id ?? null, data.name, data.archived, data.deletionMarked, dueAt(opts, multiplier),
+    encoded.payload, encoded.payloadSha256,
+  ]
+  // Порядок: запираем только существующую строку источника, затем отдельный свежий снимок
+  // условий актуальности. Не запираем публичный тендер/объект ПОСЛЕ строки источника.
+  // Полностью исчезнувший кэш никогда не создаётся результатом опроса.
+  async function lockCurrent(tx, target, opts, withPayload = false) {
+    const args = [...identityParams(target), opts.checkedAt]
+    const snapshot = withPayload ? `,payload,payload_sha256 as "payloadSha256",content_token as "contentToken",
+      price_token as "priceToken",hash_schema_version as "hashSchemaVersion",current_revision_id as "currentRevisionId",
+      name,archived,deletion_marked as "deletionMarked" ` : ' '
+    const row = (await tx.query(LOCK + snapshot + TARGET, args)).rows[0]
+    if (!row) return null
+    const current = (await tx.query(ELIGIBLE, identityParams(target))).rows[0]
+    return current ? { ...row, multiplier: current.multiplier, args } : null
+  }
+
+  return {
+    async listDue({ limit = 20 } = {}) {
+      if (!Number.isInteger(limit) || limit < 1) throw fault('invalid')
+      return db.read(null, async tx => (await tx.query(DUE, [at(), Math.min(limit, 20)])).rows)
+    },
+    // Э6: строго в транзакции, уже проверенной через edit helper под реальным actor,
+    // затем tx.mark('internal'). Здесь отметку не выставляем и НЕ разрешаем отдельный unlinked импорт;
+    // привязка и сохранение снимка входят в один COMMIT. false: уже записана более новая проверка —
+    // вызывающий обязан проверить конфликт, а не создать связь по устаревшему expectedToken.
+    async writeContent(tx, data, raw = {}) {
+      const opts = optionsOf(raw), etag = etagOf(raw.etag), target = identityOf(data, 'vorId')
+      const multiplier = raw.intervalMultiplier ?? 1
+      if (![1,3].includes(multiplier)) throw fault('invalid')
+      const encoded = await encodeEstimatContent(data, max)
+      const r = await tx.query(UPSERT, successParams(target, data, opts, etag, encoded, multiplier))
+      if (r.rowCount > 0) return true
+      const existing = (await tx.query(`select project_id as "projectId",estimate_id as "estimateId"
+        from osp_private.estimat_live_sources where source_vor_id=$1`, [target.sourceVorId])).rows[0]
+      if (!existing || existing.projectId !== target.projectId || existing.estimateId !== target.estimateId) throw fault('source_mismatch')
+      return false
+    },
+    async saveContent(target, data, raw = {}) {
+      const ids = identityOf(target), opts = optionsOf(raw), etag = etagOf(raw.etag)
+      if (!sameIdentity(ids, identityOf(data, 'vorId'))) throw fault('source_mismatch')
+      const encoded = await encodeEstimatContent(data, max)
+      return db.write(null, async tx => {
+        const current = await lockCurrent(tx, ids, opts)
+        if (!current) return false
+        return (await tx.query(SAVE, successParams(ids, data, opts, etag, encoded, current.multiplier))).rowCount > 0
+      })
+    },
+    async markNotModified(target, raw = {}) {
+      const ids = identityOf(target), opts = optionsOf(raw), etag = etagOf(raw.etag), asked = etagOf(target.etag)
+      return db.write(null, async tx => {
+        const current = await lockCurrent(tx, ids, opts, true)
+        if (!current) return false
+        // ETag запроса должен совпадать с тем снимком, который сейчас хранится.
+        if (!asked || !target.hasPayload || !current.hasPayload) throw fault('cache_corrupt')
+        if (asked !== current.etag) return false
+        // 304 экономит сеть, но не делает повреждённый снимок актуальным. Под общим семафором
+        // проверяем его, включая полную тройку и метаданные, до обновления ok_at.
+        const data = await decodeEstimatContent(current.payload, current.payloadSha256, max)
+        checkSnapshot(data, ids, current, current.priceToken)
+        return (await tx.query(NOT_MODIFIED, [...current.args, etag ?? current.etag, dueAt(opts, current.multiplier)])).rowCount > 0
+      })
+    },
+    async markFailure(target, raw = {}) {
+      const ids = identityOf(target), opts = optionsOf(raw)
+      if (!FAILURE_STATUS.has(raw.status)) throw fault('invalid')
+      const errorCode = FAILURE_CODES.has(raw.errorCode) ? raw.errorCode : 'error'
+      const retry = raw.retryAfterMs ?? 0
+      if (!Number.isSafeInteger(retry) || retry < 0) throw fault('invalid')
+      return db.write(null, async tx => {
+        const current = await lockCurrent(tx, ids, opts)
+        if (!current) return false
+        const base = Math.max(at().getTime(), opts.checkedAt.getTime())
+        const count = Math.min(current.failCount + 1, 2147483647)
+        const backoff = Math.min(1800, 60 * 2 ** Math.min(count - 1, 5)) * 1000
+        const previousRetry = current.retryAfterUntil ? timestamp(current.retryAfterUntil).getTime() : 0
+        const retryUntil = Math.max(previousRetry > base ? previousRetry : 0, retry ? base + retry : 0)
+        const next = timestamp(Math.max(base + backoff, retryUntil))
+        return (await tx.query(FAILURE, [...current.args, raw.status, errorCode, count, next, retryUntil ? timestamp(retryUntil) : null])).rowCount > 0
+      })
+    },
+    async readTender(who, tenderId) {
+      return db.read(who, async tx => (await tx.query('select osp_private.estimat_live_read_tender($1) as meta', [uuidOf(tenderId)])).rows[0].meta)
+    },
+    async readLink(who, linkId, { baseline = 'ack' } = {}) {
+      if (baseline !== 'ack' && baseline !== 'release') throw fault('invalid')
+      const row = await db.read(who, async tx => (await tx.query('select * from osp_private.estimat_live_read_link($1,$2)',
+        [uuidOf(linkId), baseline])).rows[0])
+      if (!row?.meta) throw fault('cache_corrupt')
+      let data = null
+      if (row.payload != null) {
+        data = await decodeEstimatContent(row.payload, row.payload_sha256, max)
+        const { link } = row.meta, source = link?.source
+        if (!link?.current) throw fault('cache_corrupt')
+        checkSnapshot(data, identityOf(link), source, row.payload_price_token)
+      } else if (row.meta.link?.source?.hasPayload) throw fault('cache_corrupt')
+      return { ...row.meta, data }
+    },
+    async refreshTender(who, tenderId) {
+      return db.write(who, async tx => (await tx.query('select osp_private.estimat_live_refresh_tender($1,$2) as count',
+        [uuidOf(tenderId), at()])).rows[0].count)
+    },
+  }
+}
