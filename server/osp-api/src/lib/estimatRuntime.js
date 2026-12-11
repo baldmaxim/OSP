@@ -6,7 +6,9 @@ import { createEstimatApi } from './estimatApi.js'
 import { createEstimatCapability } from './estimatCapability.js'
 
 const EXPECTED_READ_MS = 12_000
-const timeoutError = () => Object.assign(new EstimatError('timeout', 'Истекло время чтения живой ВОР'), { tenderError: 'estimat_unavailable' })
+const timeoutError = err => Object.assign(new EstimatError('timeout', 'Истекло время чтения живой ВОР', {
+  status: err?.status, retryAfterMs: err?.retryAfterMs,
+}), { tenderError: 'estimat_unavailable' })
 const cancelled = () => Object.assign(new EstimatError('aborted', 'Чтение живой ВОР отменено'), { tenderError: 'estimat_unavailable' })
 const disabled = () => Object.assign(new EstimatError('integration_disabled', 'Живые ВОР недоступны'), { tenderError: 'integration_disabled' })
 const check = signal => { if (signal.aborted) throw cancelled() }
@@ -59,13 +61,13 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {} } = {}) {
   let contentApi = null
   // Все экземпляры получают один gate. Параметры content нельзя ослабить через настройки
   // прежнего CLI. deps — только тестовая подмена fetch/таймеров.
-  const makeClient = ({ maxBytes, timeoutMs, retries, maxRateRetries } = {}) => {
+  const makeClient = ({ maxBytes, timeoutMs, retries, maxRateRetries, operationTimeoutMs = config.timeoutMs ?? 30_000 } = {}) => {
     if (!db || errors.length || !config.token) return null
     return createEstimatClient({
       ...deps.estimatClient, baseUrl: config.baseUrl, hosts: config.hosts, token: config.token,
       timeoutMs: timeoutMs ?? deps.estimatClient?.timeoutMs ?? config.timeoutMs,
       maxBytes: maxBytes ?? config.maxBytes, retries: retries ?? deps.estimatClient?.retries, maxRateRetries: maxRateRetries ?? deps.estimatClient?.maxRateRetries,
-      now: deps.now, log, limiter,
+      now: deps.now, log, limiter, operationTimeoutMs,
     })
   }
   try {
@@ -74,7 +76,7 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {} } = {}) {
       const a = createEstimatApi({ client, strictCapabilities: true })
       api = Object.freeze({ configured: a.configured, capabilities: a.capabilities, openapi: a.openapi,
         listProjects: a.listProjects, getProject: a.getProject })
-      contentApi = createEstimatApi({ client: makeClient({ maxBytes: cfg.contentMaxBytes, retries: 0, maxRateRetries: 0 }) })
+      contentApi = createEstimatApi({ client: makeClient({ maxBytes: cfg.contentMaxBytes, retries: 0, maxRateRetries: 0, operationTimeoutMs: null }) })
     }
   } catch {
     errors.push('ESTIMAT_CONNECTION')
@@ -99,23 +101,32 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {} } = {}) {
       const expires = deadlineMs === undefined ? Infinity : performance.now() + deadlineMs
       const timer = deadlineMs === undefined ? null : setTimeout(() => deadline.abort(), deadlineMs)
       let deadlineEnded = false
-      const endDeadline = () => {
-        // Синхронный JSON.parse/валидация могли задержать callback таймера.
-        if (performance.now() >= expires) deadline.abort()
+      const expire = () => {
+        // Синхронный JSON.parse/валидация не прерываются таймером. Проверяем
+        // монотонное время также после очереди, перед HTTP и на любом выходе:
+        // запоздавший результат (даже конфликт) никогда не считаем успешной проверкой.
+        if (!deadlineEnded && performance.now() >= expires) deadline.abort()
+      }
+      const checkDeadline = () => {
+        expire()
         check(combined)
+      }
+      const endDeadline = () => {
+        checkDeadline()
         clearTimeout(timer)
         deadlineEnded = true
       }
       let release
       try {
         release = await acquire(combined)
-        check(combined)
-        const result = await fn(combined, endDeadline)
+        checkDeadline()
+        const result = await fn(combined, endDeadline, checkDeadline)
         if (!deadlineEnded && deadlineMs !== undefined) endDeadline()
         return result
       } catch (err) {
-        if (deadline.signal.aborted && !lifecycle.aborted && !signal?.aborted) {
-          const out = timeoutError()
+        expire()
+        if (!deadlineEnded && deadline.signal.aborted && !lifecycle.aborted && !signal?.aborted) {
+          const out = timeoutError(err)
           if (err?.checkedAt) out.checkedAt = err.checkedAt
           throw out
         }
@@ -128,24 +139,27 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {} } = {}) {
     return work
   }
 
-  function readContent(vorId, { etag = null, expectedToken = null, signal, deadlineMs } = {}, consume) {
+  function readContent(vorId, { etag = null, expectedToken = null, signal, deadlineMs, canStart = () => true } = {}, consume) {
     if (typeof consume !== 'function') return Promise.reject(new EstimatError('invalid', 'Для содержимого ВОР нужен обработчик'))
     const budget = expectedToken !== null ? Math.min(deadlineMs ?? EXPECTED_READ_MS, EXPECTED_READ_MS)
       : deadlineMs ?? config.timeoutMs ?? 30_000
-    return withContent(async (requestSignal, endDeadline) => {
+    return withContent(async (requestSignal, endDeadline, checkDeadline) => {
       let checkedAt
       try {
-        if (!contentApi || !capability.active()) throw disabled()
+        const beforeRead = () => {
+          checkDeadline()
+          if (!contentApi || !capability.active() || !canStart()) throw disabled()
+        }
+        beforeRead()
         const result = await contentApi.getVorContent(vorId, { etag, expectedToken, signal: requestSignal,
           onRequest() {
             // Именно начало внешней попытки, после rate limiter; не время
             // постановки в очередь. Повторно проверяем возможность после ожидания.
-            check(requestSignal)
-            if (!capability.active()) throw disabled()
+            beforeRead()
             checkedAt = new Date((deps.now || Date.now)())
           },
         })
-        check(requestSignal)
+        checkDeadline()
         if (!capability.active()) throw disabled()
         const sha = capability.info().contractSha256
         if (result.contractSha256 && sha && result.contractSha256 !== sha) {

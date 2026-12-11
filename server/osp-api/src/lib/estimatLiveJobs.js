@@ -54,7 +54,7 @@ export function createEstimatLiveJobs({ runtime, store, isReadOnly = () => true,
         const intervalSec = runtime.config.liveIntervalSec
         let checkedAt
         try {
-          await runtime.readContent(target.sourceVorId, { etag, signal }, async (result, request) => {
+          await runtime.readContent(target.sourceVorId, { etag, signal, canStart: active }, async (result, request) => {
             checkedAt = request.checkedAt
             stats.attempted++
             if (!active() || request.signal.aborted) return

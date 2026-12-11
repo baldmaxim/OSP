@@ -74,10 +74,14 @@ describe('Транспорт content по реальным образцам ре
     reply = { ...reply, headers: { ETag: '"other"' } }
     await assertCode(() => a.getVorContent(vorId, { etag }), 'cache_corrupt')
     await assertCode(() => a.getVorContent(vorId), 'cache_corrupt')
+    for (const empty of ['', '   ']) {
+      reply = { ...reply, headers: { ETag: empty } }
+      await assertCode(() => a.getVorContent(vorId, { etag }), 'cache_corrupt')
+    }
     for (const bad of ['*', '"one", "two"', 'unquoted', '"tag"\n']) {
       await assertCode(() => a.getVorContent(vorId, { etag: bad }), 'invalid')
     }
-    assert.equal(calls.length, 5)
+    assert.equal(calls.length, 7)
   })
   it('expectedToken всегда без If-None-Match, 409 и защитный отказ при другом токене в 200', async () => {
     const a = api()
@@ -100,11 +104,13 @@ describe('Транспорт content по реальным образцам ре
   it('ответ другой ВОР, 206 и неверный ETag не принимаются', async () => {
     const a = api()
     reply = regular
-    await assertCode(() => a.getVorContent(otherId), 'invalid')
+    await assertCode(() => a.getVorContent(otherId, { expectedToken: contentToken }), 'source_mismatch', { tenderError: 'project_mismatch' })
     reply = { ...regular, status: 206 }
     await assertCode(() => a.getVorContent(vorId), 'invalid')
-    reply = { ...regular, headers: { ETag: '*' } }
-    await assertCode(() => a.getVorContent(vorId), 'invalid')
+    for (const bad of ['*', '', '   ']) {
+      reply = { ...regular, headers: { ETag: bad } }
+      await assertCode(() => a.getVorContent(vorId), 'invalid')
+    }
     reply = { ...regular, headers: {} }
     assert.equal((await a.getVorContent(vorId)).etag, null)
   })
@@ -161,6 +167,13 @@ describe('Транспорт content по реальным образцам ре
     assert.deepEqual(defer, [3_600_000, 300_000, 17_000])
     assert.equal(calls.length, 3)
   })
+  it('оборванное тело отказа 429 не отменяет действительный Retry-After', async () => {
+    const a = api({ fetch: async () => new Response(new ReadableStream({
+      start(controller) { controller.error(new Error('Обрыв тела')) },
+    }), { status: 429, headers: { 'retry-after': '600' } }) })
+    await assertCode(() => a.getVorContent(vorId), 'rate_limited', { status: 429, retryAfterMs: 600_000 })
+    assert.deepEqual(defer, [600_000])
+  })
 })
 
 function runtimeOf({ realSleep = false, live = true, liveSchema = true, fetchContent } = {}) {
@@ -174,7 +187,7 @@ function runtimeOf({ realSleep = false, live = true, liveSchema = true, fetchCon
       return { rows: [{ ready: true, liveReady: state.liveSchema }] }
     } }) },
     config: { live, baseUrl: 'https://estimat.example.invalid', token, timeoutMs: 10_000 },
-    deps: { now: clock, estimatClient: { sleep: realSleep ? sleepAbortable : async ms => { t += ms },
+    deps: { now: clock, estimatClient: { sleep: realSleep ? sleepAbortable : async (ms, signal) => { await state.beforeSleep?.(ms, signal); t += ms },
       fetch: async (url, opts) => {
         const path = new URL(url).pathname
         state.requests.push({ path, at: clock() })
@@ -185,6 +198,7 @@ function runtimeOf({ realSleep = false, live = true, liveSchema = true, fetchCon
         if (path.endsWith('/openapi.json')) {
           return response({ info: { version: '1.32.0' }, paths: { '/vors/{vorId}/content': { get: {} } } }, { 'x-contract-sha256': sha, etag: '"spec"' })
         }
+        if (path.endsWith('/projects')) return response({ data: [{ id: otherId, code: 'Т', name: 'Тестовый объект', status: 'active' }] })
         if (fetchContent) return fetchContent(url, opts)
         return response(regular.body, { etag: regular.headers.ETag })
       },
@@ -242,6 +256,82 @@ describe('Общий runtime: одно содержимое до конца по
       runtime.limiter.defer(3_000)
       await assertCode(() => runtime.readContent(vorId, { expectedToken: contentToken, deadlineMs: 20 }, () => assert.fail()), 'timeout', { checkedAt: undefined })
       assert.equal(state.requests.filter(x => x.path.endsWith('/content')).length, 0)
+    } finally { await runtime.stop() }
+  })
+  it('барьер опроса перепроверяется после FIFO и после pacing, до реального HTTP', async () => {
+    const { runtime, state } = runtimeOf()
+    try {
+      await runtime.capability.refresh()
+      let writable = true
+      const hold = deferred(), entered = deferred()
+      const owner = runtime.withContent(async () => { entered.resolve(); await hold.promise })
+      await entered.promise
+      const opts = { canStart: () => writable }
+      const check = assertCode(() => runtime.readContent(vorId, opts, () => assert.fail()), 'integration_disabled', { checkedAt: undefined })
+      writable = false
+      hold.resolve()
+      await Promise.all([owner, check])
+      writable = true
+      state.beforeSleep = () => { writable = false }
+      await assertCode(() => runtime.readContent(vorId, opts, () => assert.fail()), 'integration_disabled', { checkedAt: undefined })
+      assert.equal(state.requests.filter(x => x.path.endsWith('/content')).length, 0)
+    } finally { await runtime.stop() }
+  })
+  it('монотонный deadline после FIFO и после pacing не зависит от callback таймера', async () => {
+    const { runtime, state } = runtimeOf()
+    const block = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    try {
+      await runtime.capability.refresh()
+      const hold = deferred(), entered = deferred()
+      const owner = runtime.withContent(async () => { entered.resolve(); await hold.promise })
+      await entered.promise
+      const opts = { expectedToken: contentToken, deadlineMs: 20 }
+      const queued = assertCode(() => runtime.readContent(vorId, opts, () => assert.fail()), 'timeout', { checkedAt: undefined })
+      // Разрешаем Promise раньше очередного callback таймера, но после срока.
+      block(); hold.resolve()
+      await Promise.all([owner, queued])
+      state.beforeSleep = block
+      await assertCode(() => runtime.readContent(vorId, opts, () => assert.fail()), 'timeout', { checkedAt: undefined })
+      assert.equal(state.requests.filter(x => x.path.endsWith('/content')).length, 0)
+    } finally { await runtime.stop() }
+  })
+  it('поздний 200 с другим токеном не становится 409; истекший deadline приоритетен', async () => {
+    const { runtime, state } = runtimeOf({ fetchContent: () => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+      return new Response(JSON.stringify(regular.body), { headers: { etag: regular.headers.ETag } })
+    } })
+    try {
+      await runtime.capability.refresh()
+      const expectedToken = 'sha256:' + '0'.repeat(64)
+      await assert.rejects(() => runtime.readContent(vorId, { expectedToken, deadlineMs: 20 }, () => assert.fail()), err => {
+        assert.equal(err.code, 'timeout')
+        assert.equal(err.tenderError, 'estimat_unavailable')
+        assert.equal(err.contentToken, undefined)
+        assert.equal(err.checkedAt.getTime(), state.requests.at(-1).at)
+        return true
+      })
+    } finally { await runtime.stop() }
+  })
+  it('Retry-After принят по заголовкам даже при тайм-ауте тела; независимый read не ждёт search', async () => {
+    const { runtime, state } = runtimeOf({ fetchContent: (_url, { signal }) => new Response(new ReadableStream({
+      start(controller) { signal.addEventListener('abort', () => controller.error(new Error('Отмена тела')), { once: true }) },
+    }), { status: 503, headers: { 'retry-after': '3600' } }) })
+    try {
+      await runtime.capability.refresh()
+      const read = assertCode(() => runtime.readContent(vorId, { deadlineMs: 40 }, () => assert.fail()), 'timeout', { status: 503, retryAfterMs: 3_600_000 })
+      // Дождаться заголовка, НЕ конца тела отказа. Общий gate уже закрыт для search.
+      for (let i = 0; i < 1000 && !runtime.limiter.isDeferred('search'); i++) await new Promise(resolve => setImmediate(resolve))
+      assert.equal(runtime.limiter.isDeferred('search'), true)
+      assert.equal(runtime.limiter.isDeferred('read'), false)
+      await read
+      state.beforeSleep = (ms, signal) => ms > 10_000 ? sleepAbortable(ms, signal) : undefined
+      const nextContent = assertCode(() => runtime.readContent(vorId, { expectedToken: contentToken, deadlineMs: 40 }, () => assert.fail()), 'timeout', { checkedAt: undefined })
+      const otherSearch = assertCode(() => runtime.makeClient({ operationTimeoutMs: 40 }).get('/vors/' + vorId + '/live'), 'timeout')
+      const projects = await runtime.api.listProjects()
+      assert.equal(projects[0].id, otherId)
+      await Promise.all([nextContent, otherSearch])
+      assert.equal(state.requests.filter(x => x.path.endsWith('/content')).length, 1)
+      assert.equal(state.requests.filter(x => x.path.endsWith('/live')).length, 0)
     } finally { await runtime.stop() }
   })
   it('остановка отменяет и начатый HTTP, и ожидающий decode, дожидается освобождения семафора', async () => {
@@ -310,14 +400,40 @@ describe('Общий runtime: одно содержимое до конца по
     const gate = createRateLimiter({ ratePerMinute: 60, burst: 1, now: () => now,
       sleep: async ms => { waits.push(ms); now += ms } })
     gate.defer(3600_000)
-    await gate.take()
+    await gate.take(undefined, 'search')
     assert.deepEqual(waits, [3600_000])
-    await gate.take()
+    await gate.take(undefined, 'search')
     assert.deepEqual(waits, [3600_000, 1000])
     const ctl = new AbortController()
     ctl.abort()
-    await assertCode(() => gate.take(ctl.signal), 'aborted')
-    await gate.take()
+    await assertCode(() => gate.take(ctl.signal, 'search'), 'aborted')
+    await gate.take(undefined, 'search')
     assert.deepEqual(waits, [3600_000, 1000, 1000])
+  })
+  it('новая отсрочка search во время общей очереди не держит её голову', { timeout: 1500 }, async () => {
+    let now = 0
+    const pacing = deferred(), pacingEntered = deferred()
+    const gate = createRateLimiter({ ratePerMinute: 60, burst: 1, now: () => now, sleep: async (ms, signal) => {
+      if (ms > 10_000) return sleepAbortable(ms, signal)
+      pacingEntered.resolve()
+      await pacing.promise
+      now += ms
+    } })
+    await gate.take()
+    const ctl = new AbortController()
+    const search = assertCode(() => gate.take(ctl.signal, 'search'), 'aborted')
+    await pacingEntered.promise
+    const metadata = gate.take()
+    gate.defer(3600_000, 'search')
+    pacing.resolve()
+    try {
+      await metadata
+      assert.equal(gate.isDeferred('search'), true)
+      assert.equal(gate.isDeferred('read'), false)
+      assert.equal(now, 1000)
+    } finally {
+      ctl.abort()
+      await search
+    }
   })
 })

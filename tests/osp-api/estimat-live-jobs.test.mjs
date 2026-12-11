@@ -22,6 +22,8 @@ function fixtures(due = [target(1), target(2)]) {
     config: { liveIntervalSec: 300 },
     capability: { active: () => state.active, liveSchemaFailed: () => { state.failSchema++; state.active = false } },
     async readContent(vorId, args, consume) {
+      assert.equal(typeof args.canStart, 'function')
+      if (!args.canStart()) throw fault('integration_disabled')
       state.calls.push({ vorId, etag: args.etag })
       const checkedAt = new Date(now)
       const result = state.result.get(vorId)
@@ -106,6 +108,24 @@ describe('Живые ВОР: одиночный последовательный
     assert.equal(f.state.writes.at(-1).kind, 'save')
     await f.jobs.stop()
   })
+  it('тайм-аут тела 503 сохраняет Retry-After, прекращает обход; другой vorId не заменяет снимок', async () => {
+    const f = fixtures()
+    f.state.result.set(id(1), fault('timeout', { status: 503, retryAfterMs: 3_600_000 }))
+    await f.jobs.tick()
+    assert.equal(f.state.writes[0].opts.retryAfterMs, 3_600_000)
+    assert.equal(f.state.writes[0].opts.errorCode, 'timeout')
+    assert.equal(f.state.calls.length, 1)
+    f.advance(3_599_999)
+    await f.jobs.tick()
+    assert.equal(f.state.calls.length, 1)
+    f.advance(1)
+    f.state.result.set(id(1), fault('source_mismatch', { tenderError: 'project_mismatch' }))
+    await f.jobs.tick()
+    assert.equal(f.state.writes[1].kind, 'failure')
+    assert.equal(f.state.writes[1].opts.errorCode, 'source_mismatch')
+    assert.equal(f.state.writes[1].opts.status, 'error')
+    await f.jobs.stop()
+  })
   for (const [status, code, apiError] of [[429, 'rate_limited', 'rate_limited'], [503, 'http', 'database_busy']]) {
     it(`${status}: Retry-After не режется backoff, весь следующий тик отложен, остаток списка не читается`, async () => {
       const f = fixtures()
@@ -146,11 +166,26 @@ describe('Живые ВОР: одиночный последовательный
     const f = fixtures()
     const original = f.runtime.readContent
     f.runtime.readContent = async (...args) => {
-      f.state.readOnly = true
-      return original(...args)
+      const [vorId, opts, consume] = args
+      return original(vorId, opts, (...result) => {
+        f.state.readOnly = true
+        return consume(...result)
+      })
     }
     await f.jobs.tick()
     assert.equal(f.state.calls.length, 1)
+    assert.equal(f.state.writes.length, 0)
+    await f.jobs.stop()
+  })
+  it('read-only включён в очереди до попытки: guard отменяет HTTP, ни checkedAt, ни записи', async () => {
+    const f = fixtures()
+    const original = f.runtime.readContent
+    f.runtime.readContent = async (...args) => {
+      f.state.readOnly = true
+      return original(...args)
+    }
+    assert.deepEqual(await f.jobs.tick(), { attempted: 0, applied: 0, failed: 0 })
+    assert.equal(f.state.calls.length, 0)
     assert.equal(f.state.writes.length, 0)
     await f.jobs.stop()
   })

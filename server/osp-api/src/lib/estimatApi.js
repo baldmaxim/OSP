@@ -82,7 +82,7 @@ function contentRefusal(err) {
   const match = known && known.status === err.status && (!known.reason
     || (err.reason === known.reason && isEstimatContentToken(err.contentToken)))
   err.tenderError = err.code === 'too_large' ? 'source_too_large' : err.code === 'source_changed' ? 'source_changed'
-    : match ? known.tenderError : 'estimat_unavailable'
+    : err.code === 'source_mismatch' ? 'project_mismatch' : match ? known.tenderError : 'estimat_unavailable'
   if (err.tenderError !== 'source_changed') {
     delete err.contentToken
     if (err.reason === 'content_changed') delete err.reason
@@ -540,7 +540,7 @@ export function createEstimatApi({ client, strictCapabilities = false }) {
         }
         if (res.status !== 200 || (res.etag != null && !isEstimatContentEtag(res.etag))) throw invalid('метаданные содержимого')
         const data = validateVorContent(res.data)
-        if (data.vorId.toLowerCase() !== id) throw invalid('id ВОР в содержимом')
+        if (data.vorId.toLowerCase() !== id) throw contentFault('source_mismatch', 'EstiMat: ответ не принадлежит запрошенной ВОР')
         if (expectedToken !== null && expectedToken !== data.contentToken) {
           throw contentFault('source_changed', 'EstiMat: содержимое ВОР изменилось', { reason: 'content_changed', contentToken: data.contentToken })
         }

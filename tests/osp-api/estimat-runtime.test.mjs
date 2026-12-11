@@ -638,8 +638,11 @@ describe('Административные маршруты привязки: п
     const { request, estimat } = await harness(t, envOf(), state)
     const pending = request('PUT',adminPath+'/'+objectId,{ projectId })
     await entered
-    assert.strictEqual(retrySignal, estimat.abortSignal)
+    // Теперь ожидание ограничено и сроком операции метаданных; составной
+    // сигнал обязан отмениться тем же lifecycle, а не быть им по ссылке.
+    assert.equal(retrySignal.aborted, false)
     await estimat.capability.stop()
+    assert.equal(retrySignal.aborted, true)
     const r = await pending
     assert.equal(r.statusCode, 503)
     assert.equal(r.json().code, 'estimat_stopping')
