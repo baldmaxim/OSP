@@ -41,6 +41,7 @@ DROP FUNCTION IF EXISTS osp_private.estimat_kp_basis_guard();
 DROP FUNCTION IF EXISTS osp_private.estimat_release_guard();
 DROP FUNCTION IF EXISTS osp_private.estimat_basis_guard();
 DROP FUNCTION IF EXISTS osp_private.estimat_source_guard();
+DROP FUNCTION IF EXISTS osp_private.estimat_source_cleanup();
 DROP FUNCTION IF EXISTS osp_private.estimat_link_guard();
 DROP FUNCTION IF EXISTS osp_private.estimat_slot_guard();
 DROP FUNCTION IF EXISTS osp_private.estimat_binding_guard();

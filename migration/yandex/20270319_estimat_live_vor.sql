@@ -86,6 +86,7 @@ CREATE INDEX IF NOT EXISTS estimat_vor_links_slot_idx ON osp_private.estimat_vor
 CREATE INDEX IF NOT EXISTS estimat_vor_links_tender_idx ON osp_private.estimat_vor_links (tender_id);
 CREATE INDEX IF NOT EXISTS estimat_vor_links_object_idx ON osp_private.estimat_vor_links (object_id) WHERE state <> 'ended';
 CREATE INDEX IF NOT EXISTS estimat_vor_links_source_poll_idx ON osp_private.estimat_vor_links (source_vor_id) WHERE state = 'active';
+CREATE INDEX IF NOT EXISTS estimat_vor_links_source_history_idx ON osp_private.estimat_vor_links (source_vor_id);
 
 CREATE TABLE IF NOT EXISTS osp_private.estimat_live_sources (
   source_vor_id uuid PRIMARY KEY,
@@ -318,8 +319,9 @@ AS $$
 $$;
 
 -- Общая проверка тендера: просмотр истории не требует включённого проекта; запись только в разрешённых статусах.
--- Замок ряда тендера и объекта держится до конца транзакции. Все изменения привязки берут тот же замок объекта,
--- включая первую привязку, когда ряда binding ещё нет. Проект всегда сверяется с фактическим объектом тендера.
+-- Порядок для интеграции: advisory-замок объекта → ряд тендера → слот/связь. Ряд public.objects не запираем:
+-- штатное удаление объекта держит его и ждёт тендер из-за FK ON DELETE SET NULL. Advisory берётся также
+-- при первой привязке, когда ряда binding ещё нет; после ожидания перечитываем фактический объект тендера.
 CREATE OR REPLACE FUNCTION osp_private.estimat_tender_require(p_tender uuid, p_kind text, p_project uuid DEFAULT NULL) RETURNS uuid
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
@@ -329,6 +331,7 @@ DECLARE
   t public.tenders%ROWTYPE;
   b osp_private.estimat_bindings%ROWTYPE;
   v_scope uuid[];
+  v_object uuid;
 BEGIN
   IF p_kind IS NULL OR p_kind NOT IN ('view', 'edit') THEN
     RAISE EXCEPTION USING ERRCODE = 'EM422', MESSAGE = 'invalid';
@@ -338,21 +341,34 @@ BEGIN
   EXCEPTION WHEN SQLSTATE 'EM403' THEN
     RAISE EXCEPTION USING ERRCODE = 'EM403', MESSAGE = 'actor_forbidden';
   END;
-  IF p_kind = 'edit' THEN
-    SELECT * INTO t FROM public.tenders WHERE id = p_tender FOR SHARE;
-  ELSE
-    SELECT * INTO t FROM public.tenders WHERE id = p_tender;
-  END IF;
+  SELECT * INTO t FROM public.tenders WHERE id = p_tender;
   v_scope := public.osp_object_scope();
   IF t.id IS NULL OR t.tender_type <> 'main'
      OR (v_scope IS NOT NULL AND NOT coalesce(t.object_id = ANY(v_scope), false)) THEN
     RAISE EXCEPTION USING ERRCODE = 'EM404', MESSAGE = 'tender_not_found';
   END IF;
   IF p_kind = 'edit' THEN
+    v_object := t.object_id;
+    IF v_object IS NOT NULL THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('estimat_binding:' || v_object::text, 0));
+    END IF;
+    SELECT * INTO t FROM public.tenders WHERE id = p_tender FOR SHARE;
+    BEGIN
+      PERFORM osp_private.estimat_require('edit');
+    EXCEPTION WHEN SQLSTATE 'EM403' THEN
+      RAISE EXCEPTION USING ERRCODE = 'EM403', MESSAGE = 'actor_forbidden';
+    END;
+    v_scope := public.osp_object_scope();
+    IF t.id IS NULL OR t.tender_type <> 'main'
+       OR (v_scope IS NOT NULL AND NOT coalesce(t.object_id = ANY(v_scope), false)) THEN
+      RAISE EXCEPTION USING ERRCODE = 'EM404', MESSAGE = 'tender_not_found';
+    END IF;
     IF t.deleted_at IS NOT NULL OR t.status NOT IN ('Заявка на тендер', 'Подготовка ВОР', 'Идет тендерная процедура', 'Подведение итогов') THEN
       RAISE EXCEPTION USING ERRCODE = 'EM409', MESSAGE = 'tender_not_active';
     END IF;
-    PERFORM 1 FROM public.objects WHERE id = t.object_id FOR UPDATE;
+    IF t.object_id IS NULL OR t.object_id IS DISTINCT FROM v_object THEN
+      RAISE EXCEPTION USING ERRCODE = 'EM409', MESSAGE = 'project_mismatch';
+    END IF;
     SELECT * INTO b FROM osp_private.estimat_bindings WHERE object_id = t.object_id;
     IF NOT FOUND OR (p_project IS NOT NULL AND b.project_id <> p_project) THEN
       RAISE EXCEPTION USING ERRCODE = 'EM409', MESSAGE = 'project_mismatch';
@@ -384,7 +400,7 @@ BEGIN
     RAISE EXCEPTION USING ERRCODE = 'EM404', MESSAGE = 'tender_not_found';
   END IF;
   IF p_kind = 'edit' THEN
-    -- После замков тендера и объекта перечитываем связь, чтобы не работать со старой после замены.
+    -- После advisory-замка и замка тендера перечитываем связь, чтобы не работать со старой после замены.
     SELECT * INTO l FROM osp_private.estimat_vor_links WHERE id = p_link FOR UPDATE;
     IF NOT FOUND OR l.state <> 'active' OR l.object_id IS DISTINCT FROM v_object THEN
       RAISE EXCEPTION USING ERRCODE = 'EM409', MESSAGE = 'project_mismatch';
@@ -427,7 +443,8 @@ BEGIN
   IF p_object IS NULL OR p_project IS NULL OR char_length(p_code) > 40 OR char_length(p_name) > 1000 THEN
     RAISE EXCEPTION USING ERRCODE = 'EM422', MESSAGE = 'invalid';
   END IF;
-  SELECT name INTO v_name FROM public.objects WHERE id = p_object FOR UPDATE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('estimat_binding:' || p_object::text, 0));
+  SELECT name INTO v_name FROM public.objects WHERE id = p_object;
   IF NOT FOUND THEN
     RAISE EXCEPTION USING ERRCODE = 'EM404', MESSAGE = 'not_found';
   END IF;
@@ -451,8 +468,14 @@ BEGIN
     END IF;
   EXCEPTION WHEN unique_violation THEN
     RAISE EXCEPTION USING ERRCODE = 'EM409', MESSAGE = 'project_taken';
+  WHEN foreign_key_violation THEN
+    -- Штатное удаление объекта не обязано брать наш advisory-замок.
+    RAISE EXCEPTION USING ERRCODE = 'EM404', MESSAGE = 'not_found';
   END;
   SELECT * INTO b FROM osp_private.estimat_bindings WHERE object_id = p_object;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION USING ERRCODE = 'EM404', MESSAGE = 'not_found';
+  END IF;
   RETURN jsonb_build_object('objectId', b.object_id, 'objectName', v_name, 'projectId', b.project_id, 'projectCode', b.project_code,
     'projectName', b.project_name, 'boundBy', b.bound_by, 'boundAt', b.bound_at, 'updatedAt', b.updated_at,
     'liveEnabled', b.live_enabled, 'changed', v_changed);
@@ -473,7 +496,8 @@ BEGIN
   IF p_object IS NULL OR p_live_enabled IS NULL THEN
     RAISE EXCEPTION USING ERRCODE = 'EM422', MESSAGE = 'invalid';
   END IF;
-  SELECT name INTO v_name FROM public.objects WHERE id = p_object FOR UPDATE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('estimat_binding:' || p_object::text, 0));
+  SELECT name INTO v_name FROM public.objects WHERE id = p_object;
   IF NOT FOUND THEN
     RAISE EXCEPTION USING ERRCODE = 'EM404', MESSAGE = 'not_found';
   END IF;
@@ -485,6 +509,9 @@ BEGIN
   IF v_changed THEN
     UPDATE osp_private.estimat_bindings SET live_enabled = p_live_enabled, updated_at = now()
       WHERE id = b.id RETURNING * INTO b;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION USING ERRCODE = 'EM404', MESSAGE = 'not_found';
+    END IF;
   END IF;
   RETURN jsonb_build_object('objectId', b.object_id, 'objectName', v_name, 'projectId', b.project_id, 'projectCode', b.project_code,
     'projectName', b.project_name, 'boundBy', b.bound_by, 'boundAt', b.bound_at, 'updatedAt', b.updated_at,
@@ -502,7 +529,7 @@ BEGIN
   IF p_object IS NULL THEN
     RAISE EXCEPTION USING ERRCODE = 'EM422', MESSAGE = 'invalid';
   END IF;
-  PERFORM 1 FROM public.objects WHERE id = p_object FOR UPDATE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('estimat_binding:' || p_object::text, 0));
   DELETE FROM osp_private.estimat_bindings WHERE object_id = p_object;
   RETURN jsonb_build_object('deleted', FOUND);
 END
@@ -514,12 +541,22 @@ CREATE OR REPLACE FUNCTION osp_private.estimat_binding_guard() RETURNS trigger
   SET search_path = pg_catalog, pg_temp
   SET application_name = 'osp:internal'
 AS $$
+DECLARE v_object uuid;
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    PERFORM 1 FROM public.objects WHERE id = OLD.object_id FOR UPDATE;
-    RETURN OLD;
+    -- Каскад от физически удалённого объекта не ждёт advisory: FK на тендер сам обнулит object_id,
+    -- а его триггер заморозит связи. Иначе можно ждать транзакцию, которая ждёт этот объект.
+    IF NOT EXISTS (SELECT 1 FROM public.objects WHERE id = OLD.object_id) THEN RETURN OLD; END IF;
+    v_object := OLD.object_id;
+  ELSE
+    v_object := NEW.object_id;
   END IF;
-  PERFORM 1 FROM public.objects WHERE id = NEW.object_id FOR UPDATE;
+  -- Админская функция уже держит этот замок. Прямая служебная запись может уже держать ряд binding:
+  -- не ждём чужой advisory с захваченным рядом, а возвращаем транзакционный отказ для повтора.
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('estimat_binding:' || v_object::text, 0)) THEN
+    RAISE EXCEPTION 'Привязка объекта занята' USING ERRCODE = '55P03';
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.live_enabled THEN RAISE EXCEPTION 'Новая привязка выключена до явного включения' USING ERRCODE = '23514'; END IF;
   ELSE
@@ -581,6 +618,11 @@ BEGIN
     RETURN OLD;
   END IF;
   IF TG_OP = 'INSERT' THEN
+    -- Нормальный путь взял advisory до тендера в estimat_tender_require. Прямой INSERT мог
+    -- уже запереть тендер при создании слота, поэтому здесь не ждём с захваченным рядом.
+    IF NOT pg_try_advisory_xact_lock(hashtextextended('estimat_binding:' || NEW.object_id::text, 0)) THEN
+      RAISE EXCEPTION 'Привязка объекта занята' USING ERRCODE = '55P03';
+    END IF;
     SELECT * INTO t FROM public.tenders WHERE id = NEW.tender_id FOR SHARE;
     IF t.id IS NULL OR t.object_id IS DISTINCT FROM NEW.object_id OR t.tender_type <> 'main'
        OR t.deleted_at IS NOT NULL
@@ -588,13 +630,15 @@ BEGIN
        OR NEW.state <> 'active' THEN
       RAISE EXCEPTION 'Связь должна принадлежать действующему тендеру и его объекту' USING ERRCODE = '23514';
     END IF;
-    -- Тот же порядок замков, что в estimat_tender_require: тендер → объект → слот.
-    PERFORM 1 FROM public.objects WHERE id = t.object_id FOR UPDATE;
     PERFORM 1 FROM osp_private.tender_vor_slots WHERE id = NEW.slot_id AND tender_id = t.id AND archived_at IS NULL FOR SHARE;
     IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM osp_private.estimat_bindings b
                  WHERE b.object_id = t.object_id AND b.project_id = NEW.project_id AND b.live_enabled) THEN
       RAISE EXCEPTION 'Связь требует действующего слота и включённого проекта объекта тендера' USING ERRCODE = '23514';
     END IF;
+    -- Если кэш уже существует, запираем его ключ до конца транзакции: отложенная уборка
+    -- последней удалённой связи дождётся нас и увидит новую связь. Если уборка была первой,
+    -- Э6 запишет проверенный ответ заново; FK проверит тройку в конце транзакции.
+    PERFORM 1 FROM osp_private.estimat_live_sources WHERE source_vor_id = NEW.source_vor_id FOR KEY SHARE;
   ELSE
     IF (NEW.id, NEW.slot_id, NEW.tender_id, NEW.object_id, NEW.project_id, NEW.estimate_id, NEW.source_vor_id, NEW.source_vor_no, NEW.source_name,
          NEW.mode, NEW.linked_by, NEW.linked_by_name, NEW.linked_via, NEW.api_key_id, NEW.correlation_id, NEW.linked_at)
@@ -639,15 +683,48 @@ CREATE OR REPLACE FUNCTION osp_private.estimat_source_guard() RETURNS trigger
   SET application_name = 'osp:internal'
 AS $$
 BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'ok' AND NEW.payload IS NOT NULL THEN
+      RAISE EXCEPTION 'Сбой не создаёт успешный снимок источника' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
   IF (NEW.source_vor_id, NEW.project_id, NEW.estimate_id) IS DISTINCT FROM (OLD.source_vor_id, OLD.project_id, OLD.estimate_id) THEN
     RAISE EXCEPTION 'Принадлежность источника неизменяема' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status <> 'ok' AND (NEW.etag, NEW.content_token, NEW.price_token, NEW.hash_schema_version, NEW.current_revision_id,
+        NEW.name, NEW.archived, NEW.deletion_marked, NEW.ok_at, NEW.payload, NEW.payload_sha256)
+      IS DISTINCT FROM (OLD.etag, OLD.content_token, OLD.price_token, OLD.hash_schema_version, OLD.current_revision_id,
+        OLD.name, OLD.archived, OLD.deletion_marked, OLD.ok_at, OLD.payload, OLD.payload_sha256) THEN
+    RAISE EXCEPTION 'Сбой не может изменить последний успешный снимок источника' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
 END
 $$;
 DROP TRIGGER IF EXISTS estimat_source_guard ON osp_private.estimat_live_sources;
-CREATE TRIGGER estimat_source_guard BEFORE UPDATE ON osp_private.estimat_live_sources
+CREATE TRIGGER estimat_source_guard BEFORE INSERT OR UPDATE ON osp_private.estimat_live_sources
   FOR EACH ROW EXECUTE FUNCTION osp_private.estimat_source_guard();
+
+-- Физическое удаление последнего тендера не оставляет кэш цен без истории. Проверяем отложенно:
+-- завершены все каскады и учитываются даже ended-связи. Замок строки кэша сериализует с INSERT связи;
+-- второй запрос после ожидания видит связь, которую успела записать другая транзакция (READ COMMITTED).
+CREATE OR REPLACE FUNCTION osp_private.estimat_source_cleanup() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  SET application_name = 'osp:internal'
+AS $$
+BEGIN
+  PERFORM 1 FROM osp_private.estimat_live_sources WHERE source_vor_id = OLD.source_vor_id FOR UPDATE;
+  IF FOUND THEN
+    DELETE FROM osp_private.estimat_live_sources s WHERE s.source_vor_id = OLD.source_vor_id
+      AND NOT EXISTS (SELECT 1 FROM osp_private.estimat_vor_links l WHERE l.source_vor_id = s.source_vor_id);
+  END IF;
+  RETURN OLD;
+END
+$$;
+DROP TRIGGER IF EXISTS estimat_source_cleanup ON osp_private.estimat_vor_links;
+CREATE CONSTRAINT TRIGGER estimat_source_cleanup AFTER DELETE ON osp_private.estimat_vor_links
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION osp_private.estimat_source_cleanup();
 
 CREATE OR REPLACE FUNCTION osp_private.estimat_basis_guard() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER
@@ -729,6 +806,19 @@ CREATE OR REPLACE FUNCTION osp_private.estimat_kp_basis_guard() RETURNS trigger
   SET application_name = 'osp:internal'
 AS $$
 BEGIN
+  IF TG_OP = 'DELETE' THEN
+    -- Удаление физического родителя работает как у обычных КП. Нельзя удалять только сам
+    -- факт: отсутствие ряда родителя в текущей транзакции, а не глубина стека, отличает каскад.
+    IF NOT EXISTS (SELECT 1 FROM public.tenders WHERE id = OLD.tender_id)
+       OR NOT EXISTS (SELECT 1 FROM public.counterparties WHERE id = OLD.counterparty_id)
+       OR NOT EXISTS (SELECT 1 FROM osp_private.tender_vor_slots WHERE id = OLD.slot_id)
+       OR NOT EXISTS (SELECT 1 FROM osp_private.estimat_vor_releases WHERE id = OLD.release_id) THEN
+      RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'Основание КП неизменяемо и удаляется только с родителем' USING ERRCODE = '23514';
+  ELSIF TG_OP = 'UPDATE' THEN
+    RAISE EXCEPTION 'Основание КП неизменяемо' USING ERRCODE = '23514';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM osp_private.estimat_vor_releases
            WHERE id = NEW.release_id AND slot_id = NEW.slot_id AND status = 'ready' AND published_at IS NOT NULL) THEN
     RAISE EXCEPTION 'КП привязывается только к опубликованному выпуску своего слота' USING ERRCODE = '23514';
@@ -737,34 +827,52 @@ BEGIN
 END
 $$;
 DROP TRIGGER IF EXISTS estimat_kp_basis_guard ON osp_private.estimat_kp_basis;
-CREATE TRIGGER estimat_kp_basis_guard BEFORE INSERT OR UPDATE ON osp_private.estimat_kp_basis
+CREATE TRIGGER estimat_kp_basis_guard BEFORE INSERT OR UPDATE OR DELETE ON osp_private.estimat_kp_basis
   FOR EACH ROW EXECUTE FUNCTION osp_private.estimat_kp_basis_guard();
 
 -- Повтор команды не может сменить её отпечаток или сохранённый ответ. Аренду незавершённого
--- запроса можно продлевать/захватывать вновь; окончательный ответ хранится не меньше первоначального срока.
+-- запроса можно продлевать/захватывать вновь; окончательный ответ хранится не меньше суток от
+-- фактического завершения (не от первого захвата). Уборщик не может удалить неистёкший ответ.
 CREATE OR REPLACE FUNCTION osp_private.estimat_request_guard() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
   SET application_name = 'osp:internal'
 AS $$
 BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.status = 'done' AND OLD.expires_at > clock_timestamp()
+       AND EXISTS (SELECT 1 FROM osp_private.api_keys WHERE id = OLD.api_key_id) THEN
+      RAISE EXCEPTION 'Срок хранения ответа ещё не истёк' USING ERRCODE = '23514';
+    END IF;
+    RETURN OLD;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status = 'done' THEN NEW.expires_at := greatest(NEW.expires_at, clock_timestamp() + interval '24 hours'); END IF;
+    RETURN NEW;
+  END IF;
   IF (NEW.api_key_id, NEW.idempotency_key, NEW.route, NEW.request_sha256, NEW.correlation_id, NEW.created_at)
        IS DISTINCT FROM (OLD.api_key_id, OLD.idempotency_key, OLD.route, OLD.request_sha256, OLD.correlation_id, OLD.created_at)
      OR NEW.expires_at < OLD.expires_at
      OR (OLD.status = 'done' AND (to_jsonb(NEW) - 'expires_at') IS DISTINCT FROM (to_jsonb(OLD) - 'expires_at')) THEN
     RAISE EXCEPTION 'Отпечаток запроса и записанный ответ неизменяемы' USING ERRCODE = '23514';
   END IF;
+  IF OLD.status = 'in_progress' AND NEW.status = 'done' THEN
+    NEW.expires_at := greatest(NEW.expires_at, clock_timestamp() + interval '24 hours');
+  END IF;
   RETURN NEW;
 END
 $$;
 DROP TRIGGER IF EXISTS estimat_request_guard ON osp_private.integration_requests;
-CREATE TRIGGER estimat_request_guard BEFORE UPDATE ON osp_private.integration_requests
+CREATE TRIGGER estimat_request_guard BEFORE INSERT OR UPDATE OR DELETE ON osp_private.integration_requests
   FOR EACH ROW EXECUTE FUNCTION osp_private.estimat_request_guard();
 
 -- frozen — стоп опросу, не удаление истории. Вычисляем состояние по текущему тендеру, объекту,
 -- проекту и флагу, а не по сохранённой привязке. Статус «Приостановка тендера» оставляет опрос (Э5 замедлит).
--- Изменения binding, тендера и архива слота держат общий замок объекта, чтобы не разбудить связь
--- по старому снимку при двух одновременных изменениях. История ended никогда не оживает.
+-- Триггер тендера не ждёт замок объекта (даже advisory): штатный DELETE объекта уже держит объект
+-- и может ждать этот тендер. Сериализуем только ряды затронутых связей, в одном порядке; после ожидания
+-- новый запрос читает свежий снимок. Последний изменивший привязку/тендер/слот согласует состояние.
+-- Изменение binding и создание связи отдельно сериализует advisory. История ended никогда не оживает.
+-- Будущие чтение и опрос Э5 дополнительно сверяют фактические tender/binding/triple, а не только state.
 CREATE OR REPLACE FUNCTION osp_private.estimat_reconcile_links() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
@@ -776,25 +884,27 @@ DECLARE
   v_slot uuid;
 BEGIN
   IF TG_TABLE_NAME = 'estimat_bindings' THEN
-    IF TG_OP = 'DELETE' THEN v_object := OLD.object_id; ELSE v_object := NEW.object_id; END IF;
+    IF TG_OP = 'DELETE' THEN
+      v_object := OLD.object_id;
+      -- Каскад FK от объекта: не берём ряды связей ДО каскада, который ждёт ряд тендера.
+      -- После ON DELETE SET NULL тендер сам заморозит связи в той же транзакции.
+      IF NOT EXISTS (SELECT 1 FROM public.objects WHERE id = v_object) THEN RETURN OLD; END IF;
+    ELSE v_object := NEW.object_id;
+    END IF;
   ELSIF TG_TABLE_NAME = 'tenders' THEN
     v_tender := NEW.id;
-    -- Обычный тендер без живых связей не берёт новых замков объекта. Вставка связи
-    -- всё равно ждёт текущую транзакцию: ей нужен FOR SHARE ряда тендера.
-    IF NOT EXISTS (SELECT 1 FROM osp_private.estimat_vor_links WHERE tender_id = v_tender AND state <> 'ended') THEN
-      RETURN NEW;
-    END IF;
-    PERFORM 1 FROM public.objects WHERE id IN (NEW.object_id, OLD.object_id) ORDER BY id FOR UPDATE;
   ELSIF TG_TABLE_NAME = 'tender_vor_slots' THEN
     v_slot := NEW.id;
-    IF NOT EXISTS (SELECT 1 FROM osp_private.estimat_vor_links WHERE slot_id = v_slot AND state <> 'ended') THEN
-      RETURN NEW;
-    END IF;
-    SELECT object_id INTO v_object FROM public.tenders WHERE id = NEW.tender_id;
-    PERFORM 1 FROM public.objects WHERE id = v_object FOR UPDATE;
-    v_object := NULL;
   ELSE
     RAISE EXCEPTION 'Неизвестный источник изменения';
+  END IF;
+  PERFORM 1 FROM osp_private.estimat_vor_links l WHERE l.state <> 'ended'
+    AND (v_object IS NOT NULL AND l.object_id = v_object OR v_tender IS NOT NULL AND l.tender_id = v_tender
+         OR v_slot IS NOT NULL AND l.slot_id = v_slot)
+    ORDER BY l.id FOR UPDATE;
+  IF NOT FOUND THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
   END IF;
   UPDATE osp_private.estimat_vor_links l
      SET state = CASE WHEN t.object_id = l.object_id AND b.project_id = l.project_id AND b.live_enabled

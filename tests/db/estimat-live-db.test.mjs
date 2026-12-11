@@ -146,6 +146,42 @@ describe('Живые ВОР: временная база Яндекса с си�
   const tableCount = table => Number(internal('select count(*) from osp_private.' + table))
   const e1 = () => must(read(ya(E1)), { internal: true })
   const e2 = () => { if (e2Present) must(read(ya(E2)), { internal: true }) }
+  // Два реальных сеанса psql с управляемыми моментами выполнения; ждём подтверждённый
+  // блокировкой запрос, а не предполагаем момент захвата по sleep.
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const session = () => {
+    const child = spawn('psql', ['-h','127.0.0.1','-p',String(db.port),'-U','postgres','-d',database,
+      '-X','-q','-At','-v','ON_ERROR_STOP=1'], { env: { ...process.env, PGPASSWORD: '', PGSSLMODE: 'disable' } })
+    let out = '', err = ''
+    child.stdout.on('data', d => { out += String(d) })
+    child.stderr.on('data', d => { err += String(d) })
+    const finished = new Promise(resolve => child.on('close', resolve))
+    const waitFor = async (predicate, message) => {
+      for (let i = 0; i < 200; i++) {
+        if (predicate()) return
+        if (child.exitCode !== null) throw new Error('Сеанс завершился: ' + child.exitCode + ' ' + err)
+        await pause(25)
+      }
+      throw new Error(message + ': ' + err)
+    }
+    return {
+      async marker(text, mark) {
+        child.stdin.write(text + '\n\\echo ' + mark + '\n')
+        await waitFor(() => out.includes(mark), 'Нет отметки ' + mark)
+      },
+      pid() { return Number(out.split('\n').find(l => /^\d+$/.test(l))) },
+      async waitLock() {
+        const pid = this.pid()
+        assert.ok(Number.isInteger(pid) && pid > 0)
+        await waitFor(() => must(`select coalesce(wait_event_type,'') from pg_stat_activity where pid=${pid}`) === 'Lock',
+          'Нет ожидаемой блокировки')
+      },
+      end(text) { child.stdin.end(text + '\n') },
+      async ok() { assert.equal(await finished, 0, err) },
+      async stop() { if (child.exitCode === null) { child.stdin.destroy(); child.kill(); await finished } },
+    }
+  }
+  const sessionBegin = "begin; set local role e4_owner; set local application_name='osp:internal'; set local statement_timeout='15s';"
   const oldDigest = () => must(`select row(i.id,i.tender_id,i.estimate_name,i.cost_name,i.work_volume,p.counterparty_id,p.unit_price_works)::text
     from public.tender_estimate_items i join public.tender_counterparty_proposals p on p.estimate_item_id=i.id where i.id=${q(LEGACY)}`,
   { internal: true })
@@ -352,6 +388,7 @@ describe('Живые ВОР: временная база Яндекса с си�
     assert.equal(internal(`select count(*) from osp_private.estimat_vor_links where source_vor_id=${q(V.a)}`), '2')
     assert.equal(internal(`select count(*) from osp_private.estimat_live_sources where source_vor_id=${q(V.a)}`), '1')
     internal(`delete from public.tenders where id=${q(T.plain)}`)
+    assert.equal(internal(`select count(*) from osp_private.estimat_live_sources where source_vor_id=${q(V.a)}`), '1')
     invalid(slot(id(999), T.mat))
     invalid(link(id(110), S.a, T.a, O.b, P.a, V.a))
     invalid(link(id(111), S.a, T.a, O.a, P.b, V.a))
@@ -365,16 +402,75 @@ describe('Живые ВОР: временная база Яндекса с си�
     invalid(`delete from osp_private.estimat_live_sources where source_vor_id=${q(V.a)}`, '23503')
     assert.equal(as(U.editA, linkRequire(L.a, 'view')), O.a)
     denied(U.editB, linkRequire(L.a, 'view'), 'EM404', 'tender_not_found')
-    internal(`update osp_private.estimat_live_sources set status='error',error_code='timeout',fail_count=1 where source_vor_id=${q(V.a)}`)
-    assert.equal(internal(`select (payload is not null)::text from osp_private.estimat_live_sources where source_vor_id=${q(V.a)}`), 'true')
+    const snapshot = () => internal(`select row(etag,content_token,price_token,hash_schema_version,current_revision_id,
+      name,archived,deletion_marked,ok_at,payload,payload_sha256)::text from osp_private.estimat_live_sources where source_vor_id=${q(V.a)}`)
+    const last = snapshot()
+    internal(`update osp_private.estimat_live_sources set status='error',error_code='timeout',fail_count=1,checked_at=now(),
+      next_due_at=now()+interval '2 minutes',retry_after_until=now()+interval '1 minute' where source_vor_id=${q(V.a)}`)
+    assert.equal(snapshot(), last, 'при сбое сохранились и тело, и все метаданные последнего успеха')
     invalid(`update osp_private.estimat_live_sources set payload=null where source_vor_id=${q(V.a)}`)
+    invalid(`update osp_private.estimat_live_sources set payload=null,payload_sha256=null,etag=null,content_token=null,price_token=null,
+      hash_schema_version=null,current_revision_id=null,name=null,archived=null,deletion_marked=null,ok_at=null
+      where source_vor_id=${q(V.a)}`)
+    invalid(`update osp_private.estimat_live_sources set payload=decode('ff','hex'),payload_sha256=${q('3'.repeat(64))},
+      name='Не последний успех',archived=true,current_revision_id=${q(id(154))} where source_vor_id=${q(V.a)}`)
     invalid(`update osp_private.estimat_live_sources set content_token='не токен' where source_vor_id=${q(V.a)}`)
+    assert.equal(snapshot(), last)
+    const firstError = id(155)
+    internal([insert('estimat_live_sources', 'source_vor_id,project_id,estimate_id,status,error_code,fail_count',
+      `${q(firstError)},${q(P.a)},${q(EST)},'error','timeout',1`),
+      `update osp_private.estimat_live_sources set checked_at=now(),fail_count=2 where source_vor_id=${q(firstError)}`,
+      `delete from osp_private.estimat_live_sources where source_vor_id=${q(firstError)}`].join(';'))
     // Завершённая связь не занимает слот/источник и не оживает, история остаётся.
     internal([source(V.a2, P.a), link(L.a2,S.a2,T.a,O.a,P.a,V.a2),
       `update osp_private.estimat_vor_links set state='ended', end_reason='replaced',ended_at=now(),ended_by=${q(U.editA)}
         where id=${q(L.a2)}`, link(id(142),S.a2,T.a,O.a,P.a,V.a2)].join(';'))
     assert.equal(state(L.a2),'ended')
     invalid(`update osp_private.estimat_vor_links set state='active',end_reason=null,ended_at=null,ended_by=null where id=${q(L.a2)}`)
+  })
+
+  it('удаление последнего тендера и одновременная привязка одного источника: кэш не удаляется под новой связью', async () => {
+    const vt = id(160), ta = id(161), tb = id(162), sa = id(163), sb = id(164), la = id(165), lb = id(166)
+    const tc = id(167), sc = id(168), lc = id(169)
+    must(`insert into public.tenders(id,object_id,work_description,status) values
+      (${q(ta)},${q(O.a)},'Старый тендер','Подготовка ВОР'),(${q(tb)},${q(O.a)},'Новый тендер','Подготовка ВОР'),
+      (${q(tc)},${q(O.a)},'Третий тендер','Подготовка ВОР')`, { internal:true })
+    internal([slot(sa,ta),slot(sb,tb),slot(sc,tc),source(vt,P.a),link(la,sa,ta,O.a,P.a,vt)].join(';'))
+    const attach = session(), deleting = session()
+    try {
+      // Источник уже есть, INSERT новой связи берёт KEY SHARE и ещё не завершился.
+      await attach.marker(sessionBegin + link(lb,sb,tb,O.a,P.a,vt) + ';', 'e4_SOURCE_ATTACH')
+      await deleting.marker(sessionBegin + 'select pg_backend_pid();', 'e4_SOURCE_DELETE_PID')
+      deleting.end(`delete from public.tenders where id=${q(ta)}; commit;`)
+      await deleting.waitLock() // уборка отложена до COMMIT и ждёт источник
+      attach.end('commit;')
+      await attach.ok(); await deleting.ok()
+      assert.equal(internal(`select count(*) from osp_private.estimat_live_sources where source_vor_id=${q(vt)}`), '1')
+      assert.equal(state(lb), 'active')
+      // При отмене физического удаления нет отложенной уборки.
+      must(`begin; set local application_name='osp:internal'; delete from public.tenders where id=${q(tb)}; rollback;`,
+        { owner:true,raw:true })
+      assert.equal(internal(`select count(*) from osp_private.estimat_live_sources where source_vor_id=${q(vt)}`), '1')
+      // Даже ended связь удерживает кэш, но окончательное физическое удаление последнего тендера — нет.
+      internal(`update osp_private.estimat_vor_links set state='ended',end_reason='unlinked',ended_at=now(),ended_by=${q(U.editA)} where id=${q(lb)}`)
+      assert.equal(internal(`select count(*) from osp_private.estimat_live_sources where source_vor_id=${q(vt)}`), '1')
+    } finally { await attach.stop(); await deleting.stop() }
+    // Обратная очередь: уборка первой заперла и удалила кэш, новая привязка выполняет upsert
+    // проверенного ответа (Э6 — до INSERT связи), дожидается COMMIT и восстанавливает запись.
+    const cleanupFirst = session(), nextAttach = session()
+    try {
+      await cleanupFirst.marker(sessionBegin + `delete from public.tenders where id=${q(tb)}; set constraints all immediate;`, 'e4_CLEANUP_FIRST')
+      await nextAttach.marker(sessionBegin + 'select pg_backend_pid();', 'e4_NEXT_ATTACH_PID')
+      nextAttach.end(source(vt,P.a) + " on conflict(source_vor_id) do update set status='ok';" +
+        link(lc,sc,tc,O.a,P.a,vt) + '; commit;')
+      await nextAttach.waitLock()
+      cleanupFirst.end('commit;')
+      await cleanupFirst.ok(); await nextAttach.ok()
+      assert.equal(state(lc), 'active')
+      assert.equal(internal(`select count(*) from osp_private.estimat_live_sources where source_vor_id=${q(vt)}`), '1')
+      internal(`delete from public.tenders where id=${q(tc)}`)
+      assert.equal(internal(`select count(*) from osp_private.estimat_live_sources where source_vor_id=${q(vt)}`), '0')
+    } finally { await cleanupFirst.stop(); await nextAttach.stop() }
   })
 
   it('базисы без цен неизменяемы; указатели не могут вести в другую связь или к неподходящему типу', () => {
@@ -461,13 +557,46 @@ describe('Живые ВОР: временная база Яндекса с си�
     assert.equal(as(U.admin, linkRequire(L.a, 'view')), O.a)
     internal(`update public.tenders set object_id=${q(O.a)} where id=${q(T.a)}`)
     assert.equal(state(L.a), 'active')
-    // Объект, уже связанный с другим тендером, удаляется как раньше: тендер остаётся, link — frozen с историческим UUID.
-    internal(`delete from public.objects where id=${q(O.b)}`)
-    assert.equal(state(L.b), 'frozen')
-    assert.equal(internal(`select (object_id is null)::text from public.tenders where id=${q(T.b)}`), 'true')
-    assert.equal(internal(`select object_id from osp_private.estimat_vor_links where id=${q(L.b)}`), O.b)
     assert.equal(tableCount('estimat_kp_basis'), 1)
     assert.equal(tableCount('estimat_vor_releases'), 1)
+  })
+
+  it('пересчёт frozen при конкурентном открытии тендера и выключении привязки видит последнее изменение', async () => {
+    internal(`update public.tenders set status='Завершен' where id=${q(T.a)}`)
+    assert.equal(state(L.a), 'frozen')
+    const disabling = session(), editing = session()
+    try {
+      const adminClaims = JSON.stringify({ sub: U.admin, role:'authenticated' })
+      await disabling.marker(sessionBegin + `set local "request.jwt.claims"='${adminClaims}'; ${live(O.a,false)};`, 'e4_BINDING_LOCK')
+      // Даже если связь уже frozen, первое изменение держит её ряд; открытие не должно взять старый live_enabled=true.
+      await editing.marker(sessionBegin + 'select pg_backend_pid();', 'e4_STATUS_EDIT_PID')
+      editing.end(`update public.tenders set status='Подведение итогов' where id=${q(T.a)}; commit;`)
+      await editing.waitLock()
+      disabling.end('commit;')
+      await disabling.ok(); await editing.ok()
+      assert.equal(state(L.a), 'frozen')
+      denied(U.editA, tender(T.a,'edit'), 'EM409', 'object_not_enabled')
+      asJson(U.admin, live(O.a,true))
+      assert.equal(state(L.a), 'active')
+    } finally { await disabling.stop(); await editing.stop() }
+  })
+
+  it('штатное физическое удаление объекта и параллельная правка статуса тендера не входят во встречный дедлок', async () => {
+    const editing = session(), deleting = session()
+    try {
+      // Правка удерживает ряд тендера. DELETE получает ряд объекта и ждёт штатный FK ON DELETE SET NULL.
+      await editing.marker(sessionBegin + `select id from public.tenders where id=${q(T.b)} for update;`, 'e4_TENDER_LOCK')
+      await deleting.marker(sessionBegin + 'select pg_backend_pid();', 'e4_OBJECT_DELETE_PID')
+      deleting.end(`delete from public.objects where id=${q(O.b)}; commit;`)
+      await deleting.waitLock()
+      // AFTER UPDATE не ждёт ни row lock public.objects, ни advisory от интеграции.
+      editing.end(`update public.tenders set status='Завершен' where id=${q(T.b)}; commit;`)
+      await editing.ok(); await deleting.ok()
+      assert.equal(state(L.b), 'frozen')
+      assert.equal(internal(`select (object_id is null)::text from public.tenders where id=${q(T.b)}`), 'true')
+      assert.equal(internal(`select object_id from osp_private.estimat_vor_links where id=${q(L.b)}`), O.b)
+      assert.equal(internal(`select count(*) from osp_private.estimat_bindings where object_id=${q(O.b)}`), '0')
+    } finally { await editing.stop(); await deleting.stop() }
   })
 
   it('замена источника с тем же contentToken допускает новый готовый выпуск; дедупликация только внутри связи', () => {
@@ -487,6 +616,22 @@ describe('Живые ВОР: временная база Яндекса с си�
     invalid(ready(id(148),newBasis), '23505')
     internal(`delete from osp_private.estimat_vor_releases where id=${q(id(148))}`)
     assert.equal(tableCount('estimat_kp_basis'), 1, 'КП остаётся на старом выпуске')
+    const newDoc = id(149), cp2 = id(150)
+    internal(`insert into public.s3_documents(id,owner_type,owner_id,s3_key,file_name,doc_category,version_group_id)
+      values(${q(newDoc)},'tender',${q(T.a)},'tenders/test-new.xlsx','Тест новый.xlsx','vor_statement',${q(S.a)});
+      update osp_private.estimat_vor_releases set published_at=now(),published_by=${q(U.admin)},s3_document_id=${q(newDoc)}
+        where id=${q(newRelease)};
+      insert into public.counterparties(id,name) values(${q(cp2)},'ООО Другая синтетика')`)
+    invalid(`update osp_private.estimat_kp_basis set release_id=${q(newRelease)} where release_id=${q(R.a)}`)
+    invalid(`update osp_private.estimat_kp_basis set counterparty_id=${q(cp2)} where release_id=${q(R.a)}`)
+    invalid(`delete from osp_private.estimat_kp_basis where release_id=${q(R.a)}`)
+    assert.equal(internal(`select release_id from osp_private.estimat_kp_basis where counterparty_id=${q(CP)}`), R.a)
+    // Новый факт на новом выпуске допустим, физическое удаление его участника — штатный каскад.
+    internal(insert('estimat_kp_basis','tender_id,counterparty_id,slot_id,release_id,source,recorded_by',
+      `${q(T.a)},${q(cp2)},${q(S.a)},${q(newRelease)},'staff_upload',${q(U.editA)}`))
+    assert.equal(tableCount('estimat_kp_basis'), 2)
+    internal(`delete from public.counterparties where id=${q(cp2)}`)
+    assert.equal(tableCount('estimat_kp_basis'), 1)
   })
 
   it('аренда и идемпотентность: ключ существует, TTL не меньше суток, ответ и HTTP-код только done, повтор ключа запрещён', () => {
@@ -506,6 +651,36 @@ describe('Живые ВОР: временная база Яндекса с си�
     invalid(`update osp_private.integration_requests set response='{"status":"other"}' where idempotency_key=${q(REQ)}`)
     invalid(`update osp_private.integration_requests set status='in_progress',claimed_until=now()+interval '1 minute',
       response=null,http_status=null where idempotency_key=${q(REQ)}`)
+    invalid(`delete from osp_private.integration_requests where idempotency_key=${q(REQ)}`)
+    const stale = id(171), failed = id(172), expired = id(173), otherKey = id(174), otherReq = id(175)
+    // Старая аренда: её можно перехватить; срок хранения ответа считается с завершения, не со старого захвата.
+    internal(insert('integration_requests','api_key_id,idempotency_key,route,request_sha256,claimed_until,correlation_id,created_at,expires_at',
+      `${q(KEY)},${q(stale)},'vor-links',${q(SHA)},now()-interval '1 day',${q(COR)},now()-interval '2 days',now()-interval '1 day'`))
+    internal(`update osp_private.integration_requests set claimed_until=now()+interval '60 seconds' where idempotency_key=${q(stale)}`)
+    const completionLower = internal('select clock_timestamp()::text')
+    internal(`update osp_private.integration_requests set status='done',http_status=201,response='{"status":"linked"}',claimed_until=null
+      where idempotency_key=${q(stale)}`)
+    assert.equal(internal(`select (expires_at >= ${q(completionLower)}::timestamptz + interval '24 hours')::text
+      from osp_private.integration_requests where idempotency_key=${q(stale)}`), 'true')
+    invalid(`delete from osp_private.integration_requests where idempotency_key=${q(stale)}`)
+    invalid(`update osp_private.integration_requests set expires_at=expires_at-interval '1 minute' where idempotency_key=${q(stale)}`)
+    internal(claim(KEY,failed))
+    internal(`delete from osp_private.integration_requests where idempotency_key=${q(failed)}`)
+    assert.equal(internal(`select count(*) from osp_private.integration_requests where idempotency_key=${q(failed)}`), '0')
+    // Синтетический ответ из прошлого (только фикстура): отключаем сторож на INSERT, иначе он
+    // справедливо продлит TTL от настоящего времени; включаем до проверки легальной уборки.
+    internal(`alter table osp_private.integration_requests disable trigger estimat_request_guard;
+      insert into osp_private.integration_requests(api_key_id,idempotency_key,route,request_sha256,status,http_status,response,correlation_id,created_at,expires_at)
+        values(${q(KEY)},${q(expired)},'vor-links',${q(SHA)},'done',201,'{}',${q(COR)},now()-interval '2 days',now()-interval '1 day');
+      alter table osp_private.integration_requests enable trigger estimat_request_guard;
+      delete from osp_private.integration_requests where idempotency_key=${q(expired)}`)
+    assert.equal(internal(`select count(*) from osp_private.integration_requests where idempotency_key=${q(expired)}`), '0')
+    // Физическое удаление ключа (не API отзыва) сохраняет прежнее поведение его FK.
+    internal(insert('api_keys', 'id,name,key_prefix,key_hash,scopes', `${q(otherKey)},'Ключ 2','fake2',${q('4'.repeat(64))},array['kp']`))
+    internal(claim(otherKey,otherReq))
+    internal(`update osp_private.integration_requests set status='done',http_status=201,response='{}',claimed_until=null where idempotency_key=${q(otherReq)};
+      delete from osp_private.api_keys where id=${q(otherKey)}`)
+    assert.equal(internal(`select count(*) from osp_private.integration_requests where idempotency_key=${q(otherReq)}`), '0')
   })
 
   it('с данными повтор сохраняет всё, откат останавливается без потерь; физическое удаление тендера — как в Э1', () => {
@@ -526,6 +701,7 @@ describe('Живые ВОР: временная база Яндекса с си�
     assert.equal(must(`select count(*) from public.tender_estimate_versions where tender_id=${q(T.a)}`), '0')
     assert.equal(must(`select count(*) from public.tender_counterparty_proposals where tender_id=${q(T.a)}`), '0')
     assert.equal(state(L.b), 'frozen')
+    assert.equal(tableCount('estimat_live_sources'), 1, 'остался только источник сохранившейся истории')
   })
   it('обе очередности Э1/Э4 сохраняют старый состав и КП; обратная — без новой истории выдерживает откат', () => {
     database = 'e4_reverse'

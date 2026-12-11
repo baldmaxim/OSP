@@ -12,11 +12,12 @@ WITH tables(name) AS (VALUES
   ('estimat_admin_state()'), ('estimat_binding_set(uuid,uuid,text,text)'),
   ('estimat_binding_live_set(uuid,boolean)'), ('estimat_binding_delete(uuid)'),
   ('estimat_binding_guard()'), ('estimat_slot_guard()'), ('estimat_link_guard()'),
-  ('estimat_source_guard()'), ('estimat_basis_guard()'), ('estimat_release_guard()'), ('estimat_kp_basis_guard()'), ('estimat_request_guard()'), ('estimat_reconcile_links()')
+  ('estimat_source_guard()'), ('estimat_source_cleanup()'), ('estimat_basis_guard()'), ('estimat_release_guard()'), ('estimat_kp_basis_guard()'), ('estimat_request_guard()'), ('estimat_reconcile_links()')
 ), trg(relname, name, fn) AS (VALUES
   ('osp_private.estimat_bindings', 'estimat_binding_guard', 'estimat_binding_guard()'),
   ('osp_private.tender_vor_slots', 'estimat_slot_guard', 'estimat_slot_guard()'),
   ('osp_private.estimat_vor_links', 'estimat_link_guard', 'estimat_link_guard()'),
+  ('osp_private.estimat_vor_links', 'estimat_source_cleanup', 'estimat_source_cleanup()'),
   ('osp_private.estimat_live_sources', 'estimat_source_guard', 'estimat_source_guard()'),
   ('osp_private.estimat_vor_bases', 'estimat_basis_guard', 'estimat_basis_guard()'),
   ('osp_private.estimat_vor_releases', 'estimat_release_guard', 'estimat_release_guard()'),
@@ -36,7 +37,7 @@ WITH tables(name) AS (VALUES
 ), ix(name, is_unique, is_partial) AS (VALUES
   ('estimat_vor_links_slot_open_key', true, true), ('estimat_vor_links_source_open_key', true, true),
   ('estimat_vor_bases_start_key', true, true), ('estimat_vor_releases_ready_key', true, true),
-  ('estimat_vor_links_source_poll_idx', false, true), ('estimat_live_sources_due_idx', false, false),
+  ('estimat_vor_links_source_poll_idx', false, true), ('estimat_vor_links_source_history_idx', false, false), ('estimat_live_sources_due_idx', false, false),
   ('estimat_vor_releases_cleanup_idx', false, true), ('integration_requests_expiry_idx', false, false)
 ), checks(n, ok, what) AS (
   SELECT 1, (SELECT count(*) FROM rel WHERE oid IS NOT NULL AND relrowsecurity AND relforcerowsecurity AND relacl IS NULL) = 8
@@ -58,7 +59,12 @@ WITH tables(name) AS (VALUES
     'функции в закрытой схеме: SECURITY DEFINER с отметкой пропуска и фиксированным безопасным search_path'
   UNION ALL
   SELECT 4, (SELECT count(*) FROM trg t JOIN pg_trigger g ON g.tgrelid = to_regclass(t.relname) AND g.tgname = t.name
-      WHERE NOT g.tgisinternal AND g.tgenabled = 'O' AND g.tgfoid = to_regprocedure('osp_private.' || t.fn)) = (SELECT count(*) FROM trg),
+      WHERE NOT g.tgisinternal AND g.tgenabled = 'O' AND g.tgfoid = to_regprocedure('osp_private.' || t.fn)) = (SELECT count(*) FROM trg)
+      AND EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = to_regclass('osp_private.estimat_vor_links')
+        AND g.tgname = 'estimat_source_cleanup' AND g.tgdeferrable AND g.tginitdeferred AND g.tgtype = 9)
+      AND (SELECT count(*) FROM pg_trigger g WHERE (g.tgname, g.tgrelid) IN
+        (('estimat_kp_basis_guard', to_regclass('osp_private.estimat_kp_basis')),
+         ('estimat_request_guard', to_regclass('osp_private.integration_requests'))) AND g.tgtype = 31) = 2,
     'сторожа неизменяемости, принадлежности и пересчёт frozen/active подключены'
   UNION ALL
   SELECT 5, (SELECT count(*) FROM fk f JOIN pg_constraint c ON c.conrelid = to_regclass('osp_private.' || f.relname)
