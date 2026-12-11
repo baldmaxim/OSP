@@ -88,7 +88,13 @@ async function harness(t,{readLimit=120,writeLimit=30,failLimit=10,newPortal=tru
       if(opts.data.projectId!==b.estimatProjectId||opts.data.estimateId!==b.estimateId||opts.data.vorId!==b.sourceVorId)throw error('project_mismatch')
       if(opts.data.archived||opts.data.deletionMarked)throw error('source_archived')
       const out={httpStatus:b.targetVorId?200:201,body:{...resultBody,...(b.targetVorId?{replaced:{linkId:LINK,sourceVorId:id(12)}}:{})}}
-      state.claims.set(opts.claim.idempotencyKey,{kind:'replay',apiKeyId:K,requestSha256:opts.claim.requestSha256,...out});return out},
+      state.claims.set(opts.claim.idempotencyKey,{kind:'replay',apiKeyId:K,requestSha256:opts.claim.requestSha256,...out});
+      if(state.loseAck)throw Object.assign(error('estimat_unavailable'),{commitUncertain:true})
+      return out},
+    async resolveCommitted(who,t,claim,opts){testWho(who);assert.equal(t,T);assert.equal(claim.apiKeyId,K);assert.equal(typeof opts.verifyActor,'function');state.calls.push(['resolveCommitted']);
+      if(state.probeUnavailable)throw error('estimat_unavailable')
+      const saved=state.claims.get(claim.idempotencyKey);assert.equal(saved.requestSha256,claim.requestSha256)
+      return saved.kind==='replay'?{httpStatus:saved.httpStatus,body:saved.body}:null},
     async releaseClaim(claim){state.calls.push(['release',claim]);if(state.claims.get(claim.idempotencyKey)===claim)state.claims.delete(claim.idempotencyKey);return true},
     async unlink(who,link,opts){testWho(who);assert.equal(link,LINK);assert.equal(opts.expectedTargetVersion,'opaque:2');assert.ok(opts.canStart());state.calls.push(['unlink']);return{linkId:LINK,targetVorId:SLOT,targetVersion:'3',state:'ended',endReason:'unlinked'}},
   }
@@ -123,6 +129,36 @@ const wire=(r,code,status,correlation=COR)=>{
 }
 
 describe('Э6b: реальные HTTP-конверты и проверка полномочий',()=>{
+  it('потерянный ACK финального COMMIT: только чтение точного done, исходный ответ и replay без нового чтения',async t=>{
+    const f=await harness(t);f.state.loseAck=true
+    const r=await f.request('POST',POST,body());assert.equal(r.statusCode,201,r.body)
+    assert.equal(f.state.calls.filter(c=>c[0]==='resolveCommitted').length,1)
+    const replay=await f.request('POST',POST,body());assert.equal(replay.statusCode,201,replay.body);assert.deepEqual(replay.json(),r.json())
+    assert.equal(f.state.calls.filter(c=>c[0]==='attach').length,1)
+    assert.equal(f.state.calls.filter(c=>c[0]==='release').length,0)
+    assert.equal(f.state.requests.filter(x=>x.path.endsWith('/content')).length,1)
+  })
+  it('неразрешимый исход COMMIT закрывает настоящее HTTP-соединение, тот же ключ возвращает done',async t=>{
+    const f=await harness(t);f.state.loseAck=true;f.state.probeUnavailable=true
+    await f.app.listen({host:'127.0.0.1',port:0})
+    const url='http://127.0.0.1:'+f.app.server.address().port+POST
+    await assert.rejects(fetch(url,{method:'POST',headers:{...headers(),'content-type':'application/json'},body:JSON.stringify(body())}),TypeError)
+    assert.equal(f.state.calls.filter(c=>c[0]==='release').length,0)
+    assert.equal(f.state.calls.filter(c=>c[0]==='attach').length,1)
+    const r=await f.request('POST',POST,body());assert.equal(r.statusCode,201,r.body)
+    assert.deepEqual(r.json(),f.state.claims.get(IDEM).body)
+  })
+  it('известный откат COMMIT возвращает обычный отказ и освобождает claim',async t=>{
+    const f=await harness(t);f.state.attachError=error('estimat_unavailable')
+    wire(await f.request('POST',POST,body()),'estimat_unavailable',502)
+    assert.equal(f.state.calls.filter(c=>c[0]==='resolveCommitted').length,0)
+    assert.equal(f.state.calls.filter(c=>c[0]==='release').length,1)
+  })
+  it('ошибка identity SQL сохраняет первоначальный SQLSTATE без запроса mark в прерванной транзакции',async()=>{
+    const identity=createIdentity({issuer,db:{}}),marks=[]
+    await assert.rejects(identity.userBySubjectTx({mark:async v=>{marks.push(v)},query:async()=>{throw Object.assign(new Error('нет таблицы'),{code:'42P01'})}},issuer,SUB,{restoreMark:'user'}),{code:'42P01'})
+    assert.deepEqual(marks,['auth'])
+  })
   it('GET все шесть отказов §3.2, только эти коды, без сетевого чтения состава',async t=>{
     const cases={
       invalid_request:async f=>f.capture('get-refusal-invalid_request','GET',GET,undefined,{'x-actor-kc-sub':'not-uuid'}),

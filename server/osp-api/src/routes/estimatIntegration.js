@@ -130,6 +130,19 @@ export function registerEstimatIntegration(app, { estimat, identity, issuer, pub
     return reply.code(error.status).send({ error: error.code, message: error.message,
       ...(error.details === undefined ? {} : { details: error.details }), correlationId: state.correlationId })
   }
+  function lostResponse(request, reply, s) {
+    // COMMIT мог завершиться. Не отправляем HTTP-отказ с обещанием «ничего
+    // не поменялось». Это именно потерянный ответ: EstiMat повторит тот же
+    // Idempotency-Key и получит сохранённый результат после авторизации.
+    s.lostResponse = true
+    s.cleanup()
+    request.log.warn({ correlationId: s.correlationId, reason: 'commit_uncertain' }, 'estimat integration: response lost')
+    if (s.keyId) apiKeys.logCall({ keyId: s.keyId, resource: 'estimat', status: 499, rows: null,
+      ms: reply.elapsedTime, ip: request.ip, reason: 'commit_uncertain' }) // только внутренний журнал, не HTTP
+    reply.hijack()
+    reply.raw.destroy()
+    return reply
+  }
   const ensureBudget = state => {
     if (state.expired()) throw fail('estimat_unavailable')
     if (state.signal.aborted || !enabled()) throw fail('integration_disabled')
@@ -222,6 +235,7 @@ export function registerEstimatIntegration(app, { estimat, identity, issuer, pub
         const s = request[STATE]
         if (!s) return
         s.cleanup()
+        if (s.lostResponse) return
         if (s.keyId) apiKeys.logCall({ keyId: s.keyId, resource: 'estimat', status: reply.statusCode, rows: s.rows ?? null,
           ms: reply.elapsedTime, ip: request.ip, reason: s.reason ?? null })
         request.log.info({ correlationId: s.correlationId, status: reply.statusCode, reason: s.reason ?? null }, 'estimat integration')
@@ -285,18 +299,34 @@ export function registerEstimatIntegration(app, { estimat, identity, issuer, pub
           const budget = Math.min(12_000, s.remaining() - 1_500)
           if (budget < 1) throw fail('estimat_unavailable')
           const result = await estimat.readContent(body.sourceVorId, { expectedToken: body.sourceContentToken,
-            deadlineMs: budget, signal: s.signal, canStart }, async (snapshot, { checkedAt, signal }) => {
+            deadlineMs: budget, signal: s.signal, canStart }, async (snapshot, { checkedAt, signal, holdUntil }) => {
             if (!canStart() || signal.aborted) throw fail('integration_disabled')
             const current = await actorOf(subject, s, who)
             if (!canStart() || signal.aborted) throw fail('integration_disabled')
             return core.attachLink(current, tenderId, body, { data: snapshot.data, etag: snapshot.etag, checkedAt,
               apiKeyId: s.keyId, claim, correlationId: s.correlationId, actorSub: subject, signal, canStart,
-              dbOptions: dbOptions(s, canStart), verifyActor: verifyActor(current, subject, true) })
+              dbOptions: { ...dbOptions(s, canStart), reportCommitUncertain: true, onOutstanding: holdUntil },
+              verifyActor: verifyActor(current, subject, true) })
           })
           // COMMIT уже состоялся. Даже если клиент потерял ответ, повтор
           // обязан получить тот же статус/тело, а не ложный отказ.
           claim = null
           return reply.code(result.httpStatus).send(result.body)
+        } catch (err) {
+          if (!err?.commitUncertain) throw err
+          const observedClaim = claim
+          claim = null // ни release, ни новая claim при неопределённом COMMIT
+          if (observedClaim && !s.expired() && !s.signal.aborted && s.remaining() > 20) {
+            try {
+              const saved = await core.resolveCommitted(who, tenderId, observedClaim,
+                { dbOptions: dbOptions(s), verifyActor: verifyActor(who, subject) })
+              if (saved) return reply.code(saved.httpStatus).send(saved.body)
+            } catch (probeError) {
+              if (stopping(probeError)) capability.inboundSchemaFailed()
+              // Не раскрываем результат, если актуальная авторизация не подтверждена.
+            }
+          }
+          return lostResponse(request, reply, s)
         } finally {
           if (claim?.kind === 'claimed' && !s.expired() && !abortSignal.aborted && s.remaining() > 10) {
             // Не продлеваем запрос за общий срок ради уборки. При отозванном

@@ -42,19 +42,25 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
   // ни отметок last_login_at. Право на конкретный тендер решает база под who.
   async function userBySubjectTx(tx, requestedIssuer, subject, { lock = false, expectedUserId = null, restoreMark = 'internal' } = {}) {
     if (!issuer || requestedIssuer !== issuer || typeof subject !== 'string' || subject.length !== 36 || !UUID.test(subject)) return null
-    try {
-      await tx.mark('auth')
-      // Запись связи EstiMat удерживает именно эту строку до COMMIT: снятие
-      // или переназначение identity не может пройти между проверкой и записью.
-      const link = (await tx.query('select user_id from osp_auth.identity_links where issuer = $1 and subject = $2' + (lock ? ' for share' : ''),
-        [issuer, subject.toLowerCase()])).rows[0]
-      if (!link || (expectedUserId !== null && link.user_id !== expectedUserId)) return null
+    await tx.mark('auth')
+    // Как при входе через СУ-10: сначала точная identity, затем роль.
+    // Обе строки удерживаются до COMMIT записи; отзыв роли, блокировка,
+    // смена контрагента/охвата не пройдут между проверкой и записью.
+    const link = (await tx.query('select user_id from osp_auth.identity_links where issuer = $1 and subject = $2' + (lock ? ' for share' : ''),
+      [issuer, subject.toLowerCase()])).rows[0]
+    let result = null
+    if (link && (expectedUserId === null || link.user_id === expectedUserId)) {
       await tx.mark('internal')
       const row = (await tx.query(`select u.id, u.email, r.role, r.counterparty_id, r.is_approved, r.is_blocked
-        from auth.users u join public.user_roles r on r.user_id=u.id where u.id=$1`, [link.user_id])).rows[0]
-      if (!row || row.is_approved !== true || row.is_blocked !== false) return null
-      return { who: { userId: row.id, email: row.email || '' }, contractor: row.role === 'contractor' || row.counterparty_id != null }
-    } finally { await tx.mark(restoreMark) }
+        from auth.users u join public.user_roles r on r.user_id=u.id where u.id=$1` + (lock ? ' for share of r' : ''), [link.user_id])).rows[0]
+      if (row && row.is_approved === true && row.is_blocked === false) {
+        result = { who: { userId: row.id, email: row.email || '' }, contractor: row.role === 'contractor' || row.counterparty_id != null }
+      }
+    }
+    // После SQL-ошибки транзакция уже aborted: не выполняем SET поверх
+    // первичного SQLSTATE. ROLLBACK сам восстановит локальную отметку.
+    await tx.mark(restoreMark)
+    return result
   }
   async function userBySubject(requestedIssuer, subject, dbOptions = {}) {
     if (!issuer || requestedIssuer !== issuer || typeof subject !== 'string' || subject.length !== 36 || !UUID.test(subject)) return null

@@ -6,7 +6,7 @@ import { validateVorContent, isEstimatContentToken, TENDER_VOR_LINK_REFUSALS } f
 import { EstimatLiveStoreError, decodeEstimatContent } from './estimatLiveStore.js'
 import { buildEstimatBasis, estimatActuality } from '../shared/estimatLiveDiff.js'
 import { shownMainTenderStatus } from '../shared/tenderStatuses.js'
-import { DB_DEADLINE, dbDeadlineError } from './db.js'
+import { DB_COMMIT_UNCERTAIN, DB_DEADLINE, dbDeadlineError } from './db.js'
 import { ESTIMAT_NO_SCHEMA_CODES } from './estimatCapability.js'
 
 export const ESTIMAT_LINK_ROUTE = 'vor-links'
@@ -115,6 +115,7 @@ function safeSqlDetails(code,raw) {
 }
 function safeError(err,{list=false,maxBytes}={}) {
   if (err instanceof EstimatIntegrationError) return err
+  if (err?.code===DB_COMMIT_UNCERTAIN) return Object.assign(fail('estimat_unavailable'),{commitUncertain:true})
   if (ESTIMAT_NO_SCHEMA_CODES.includes(err?.code)||ESTIMAT_NO_SCHEMA_CODES.includes(err?.cause?.code)) {
     return Object.assign(fail('integration_disabled'),{noSchema:true})
   }
@@ -215,6 +216,14 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
   }
   const guarded=async(fn,list=false)=>{ try { return await fn() } catch(err) { throw safeError(err,{list,maxBytes}) } }
   const preflight=(tx,t,b)=>tx.query(PREFLIGHT,preflightArgs(t,b)).then(r=>r.rows[0].r)
+  const finalPermissions=async(tx,t,b)=>{
+    // Непосредственно перед done повторно проверяем действительные права и
+    // охват (роль удерживает identity-модуль, но права разделов меняются отдельно).
+    await tx.mark('user')
+    await tx.query("select osp_private.estimat_inbound_require('edit')")
+    await tx.query("select osp_private.estimat_tender_require($1,'edit',$2)",[t,b.estimatProjectId])
+    await tx.mark('internal')
+  }
   const actor=async tx=>{
     const r=(await tx.query(`select auth.uid() as id,role,nullif(btrim(full_name),'') as name from public.user_roles
       where user_id=auth.uid() and is_approved and not is_blocked and counterparty_id is null and role<>'contractor'`)).rows[0]
@@ -350,6 +359,27 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
         return {httpStatus:r.httpStatus,body:r.body}
       })
     },
+    // Только при потере ACK финального COMMIT. Ни новой аренды, ни DML:
+    // точный прежний отпечаток, key, identity и оба охвата в одном снимке.
+    async resolveCommitted(who,tenderId,claim,{dbOptions,verifyActor}={}) {
+      return guarded(async()=>{
+        const t=uuidOf(tenderId),c=claimOf(claim)
+        if(typeof verifyActor!=='function')throw fail('actor_unknown')
+        return db.read(who,async tx=>{
+          await verifyActor(tx)
+          await tx.mark('internal')
+          const row=(await tx.query(`select ${CLAIM_FIELDS} from osp_private.integration_requests
+            where api_key_id=$1 and idempotency_key=$2 and request_sha256=$3 and route=$4 and status='done'`,
+            [c.apiKeyId,c.idempotencyKey,c.requestSha256,c.route])).rows[0]
+          await tx.mark('user')
+          if(!row)return null
+          const r=replayOf(row)
+          await tx.query('select osp_private.estimat_inbound_replay_authorize($1,$2,$3,$4,$5)',
+            [r.apiKeyId,t,r.body.linkId,r.body.replaced?.linkId??null,at()])
+          return {httpStatus:r.httpStatus,body:r.body}
+        },{...dbOptions,repeatableRead:true})
+      })
+    },
     async releaseClaim(claim,{dbOptions}={}) {
       return guarded(async()=>{
         const c=claimOf(claim)
@@ -438,6 +468,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
               actuality:estimatActuality({status:'ok',hasPayload:true,contentToken:data.contentToken,okAt:confirmedAt,intervalMultiplier:1},
                 old.releasedToken,{now:at(),intervalSec}).actuality,replaced:null,url:url(t,slotId)}}
             await lockKey(tx,key)
+            await finalPermissions(tx,t,b)
             writable(signal,canStart)
             return finish(tx,c,result,signal,canStart)
           }
@@ -484,6 +515,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           const version=(await tx.query('update osp_private.tender_vor_slots set row_version=row_version+1 where id=$1 returning row_version::text as version',[slotId])).rows[0].version
           await audit(tx,{tenderId:t,user,kind:old?'estimat_vor_replaced':'estimat_vor_linked'})
           await lockKey(tx,key)
+          await finalPermissions(tx,t,b)
           writable(signal,canStart)
           return finish(tx,c,{httpStatus:old?200:201,body:{linkId,targetVorId:slotId,targetVersion:version,
             sourceContentToken:data.contentToken,status:'linked',actuality:'not_released',

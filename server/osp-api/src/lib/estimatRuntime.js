@@ -116,11 +116,22 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {}, canDisco
         clearTimeout(timer)
         deadlineEnded = true
       }
+      const holds = new Set()
+      let released = false
+      // БД может закончить ожидание транзакции по сроку раньше, чем
+      // асинхронный gzip/gunzip внутри её callback. Ответ уже можно вернуть,
+      // но permit тяжёлого содержимого остаётся у реальной работы.
+      const holdUntil = promise => {
+        if (released) throw new Error('Семафор содержимого уже освобождён')
+        const settled = Promise.resolve(promise).then(() => {}, () => {})
+        holds.add(settled)
+        void settled.then(() => holds.delete(settled))
+      }
       let release
       try {
         release = await acquire(combined)
         checkDeadline()
-        const result = await fn(combined, endDeadline, checkDeadline)
+        const result = await fn(combined, endDeadline, checkDeadline, holdUntil)
         if (!deadlineEnded && deadlineMs !== undefined) endDeadline()
         return result
       } catch (err) {
@@ -131,7 +142,18 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {}, canDisco
           throw out
         }
         throw err
-      } finally { clearTimeout(timer); release?.() }
+      } finally {
+        clearTimeout(timer)
+        const unlock = () => { released = true; release?.() }
+        if (release && holds.size) {
+          const deferredRelease = (async () => {
+            while (holds.size) await Promise.all([...holds])
+            unlock()
+          })()
+          pending.add(deferredRelease)
+          void deferredRelease.then(() => pending.delete(deferredRelease), () => pending.delete(deferredRelease))
+        } else unlock()
+      }
     })()
     pending.add(work)
     // Удаляем завершившуюся работу без создания необработанного rejection.
@@ -143,7 +165,7 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {}, canDisco
     if (typeof consume !== 'function') return Promise.reject(new EstimatError('invalid', 'Для содержимого ВОР нужен обработчик'))
     const budget = expectedToken !== null ? Math.min(deadlineMs ?? EXPECTED_READ_MS, EXPECTED_READ_MS)
       : deadlineMs ?? config.timeoutMs ?? 30_000
-    return withContent(async (requestSignal, endDeadline, checkDeadline) => {
+    return withContent(async (requestSignal, endDeadline, checkDeadline, holdUntil) => {
       let checkedAt
       try {
         const beforeRead = () => {
@@ -169,7 +191,7 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {}, canDisco
         // Бюджет внешнего чтения закончился. Транзакция/сжатие ещё под семафором
         // и по-прежнему получают отмену запроса и остановки приложения.
         endDeadline()
-        return await consume(result, { checkedAt, signal: requestSignal })
+        return await consume(result, { checkedAt, signal: requestSignal, holdUntil })
       } catch (err) {
         if (err?.code === 'auth' || err?.code === 'scope') capability.keyFailed(err)
         if (err && typeof err === 'object' && checkedAt) err.checkedAt = checkedAt
@@ -181,7 +203,9 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {}, canDisco
   return { config: cfg, capability, api, limiter, makeClient, abortSignal: lifecycle, withContent, readContent,
     async stop() {
       await capability.stop()
-      await Promise.allSettled([...pending])
+      // Отсоединённая DB-функция регистрирует своё реальное завершение
+      // при отмене; оно могло появиться уже после первого снимка pending.
+      while (pending.size) await Promise.allSettled([...pending])
     },
   }
 }

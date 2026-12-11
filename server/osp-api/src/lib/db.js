@@ -61,6 +61,9 @@ export const DB_UNAVAILABLE_TEXT = 'Сервис временно недосту
 const WATCHDOG_CODE = 'OSP_DB_WATCHDOG'
 export const DB_DEADLINE = 'OSP_DB_DEADLINE'
 export const DB_CANCELLED = 'OSP_DB_CANCELLED'
+// Только для вызывающего, у которого есть долговечный ключ повтора. Не код
+// HTTP-отказа: COMMIT мог состояться, но подтверждение потеряно.
+export const DB_COMMIT_UNCERTAIN = 'OSP_DB_COMMIT_UNCERTAIN'
 export const dbDeadlineError = err => [DB_DEADLINE, DB_CANCELLED].includes(err?.code)
 const deadlineFault = (code = DB_DEADLINE) => Object.assign(new Error('osp-api: срок операции с базой истёк или операция отменена'), { code })
 
@@ -78,22 +81,34 @@ function operationBudget(opts) {
   // При тайм-ауте connect не запускаем транзакцию на поздно выданном клиенте.
   // Для уже полученного клиента отмена уничтожает сокет. Promise драйвера
   // всегда наблюдаем, даже если он завершится позже отказа операции.
-  function wait(factory, { onCancel = () => {}, onLate = () => {}, commitAck = false } = {}) {
+  function wait(factory, { onCancel = () => {}, onLate = () => {}, commitAck = false, onOutstanding } = {}) {
     check()
     return new Promise((resolve, reject) => {
-      let settled = false, timer
+      let settled = false, timer, work, workDone = false, reported = false
+      // Срок операции с БД не способен прервать асинхронный кодек внутри
+      // fn. Передаём его РЕАЛЬНОЕ завершение владельцу тяжёлого ресурса.
+      const report = () => {
+        if (!reported && work && !workDone && typeof onOutstanding === 'function') {
+          reported = true
+          // Уведомление не должно мешать закрытию сокета даже при ошибке
+          // потребителя; само завершение Promise всегда наблюдаем.
+          const settlement = work.then(() => {}, () => {})
+          try { onOutstanding(settlement) } catch { /* внутренний наблюдатель */ }
+        }
+      }
       const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort) }
       const cancel = err => {
         if (settled) return
         settled = true; cleanup()
-        try { onCancel(err) } finally { reject(err) }
+        try { report(); onCancel(err) } finally { reject(err) }
       }
       const onAbort = () => cancel(deadlineFault(remaining() <= 0 ? DB_DEADLINE : DB_CANCELLED))
       signal?.addEventListener('abort', onAbort, { once: true })
       if (Number.isFinite(remaining())) timer = setTimeout(() => cancel(deadlineFault()), Math.max(1, Math.ceil(remaining())))
-      let work
       try { check(); work = Promise.resolve(factory()) } catch (err) { cancel(err); return }
+      if (settled) report()
       work.then(value => {
+        workDone = true
         if (settled) { onLate(value); return }
         // Полученный ACK COMMIT — успешная атомарная запись. Не выдаём
         // ложный откат, если срок исчерпан сразу после подтверждения.
@@ -102,8 +117,11 @@ function operationBudget(opts) {
         }
         settled = true; cleanup(); resolve(value)
       }, err => {
+        workDone = true
         if (settled) return
-        try { check() } catch (expired) { cancel(expired); return }
+        // Явный ответ PostgreSQL об отказе COMMIT не превращаем в
+        // неопределённый результат из-за запоздавшего callback таймера.
+        if (!commitAck) { try { check() } catch (expired) { cancel(expired); return } }
         settled = true; cleanup(); reject(err)
       })
     })
@@ -153,6 +171,14 @@ function failureCode(err) {
 
 function dbNotMaster(err) {
   return err?.code === '25006'
+}
+
+// SQLSTATE от сервера с явным отказом исполнения (например, constraint,
+// serialization failure) — известный rollback, не потеря подтверждения.
+function explicitCommitFailure(err) {
+  const code = err?.code
+  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) && !code.startsWith('08')
+    && !CONNECT_CODES.has(code) && !['40003', '57P01', '57P02', '57P03'].includes(code)
 }
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
@@ -328,14 +354,15 @@ export function createDb(options) {
     let finished = false
     let watchdogHit = null
     let cancelled = null
+    let commitInvoked = false, committed = false, commitUncertain = false
     // Сервер оборвал подключение посреди операции: без обработчика событие «error» у занятого
     // подключения стало бы необработанной ошибкой и остановило службу. Такое подключение в пул не вернётся.
     const onConnectionError = (err) => { broken = broken || err }
     client.on('error', onConnectionError)
     const abortTx = err => { cancelled ||= err; broken = abandon(client, err) }
-    const execute = (factory, commitAck = false) => {
+    const execute = (factory, commitAck = false, onOutstanding) => {
       if (bounds && (cancelled || finished)) throw cancelled || deadlineFault(DB_CANCELLED)
-      return bounds ? bounds.wait(factory, { onCancel: abortTx, commitAck }) : factory()
+      return bounds ? bounds.wait(factory, { onCancel: abortTx, commitAck, onOutstanding }) : factory()
     }
     const query = (text, values) => {
       if (bounds && finished) throw deadlineFault(DB_CANCELLED)
@@ -384,11 +411,21 @@ export function createDb(options) {
         if (kind === 'user' && !who) throw new TypeError('osp-api: отметка «от имени вошедшего» без вошедшего')
         return query("select set_config('application_name', $1, true)", [name])
       }
-      const result = await execute(() => fn({ query, mark }))
-      await execute(() => client.query('COMMIT'), true)
+      const result = await execute(() => fn({ query, mark }), false, opts.onOutstanding)
+      await execute(() => { commitInvoked = true; return client.query('COMMIT') }, true)
+      committed = true
       return result
     } catch (err) {
-      const failure = watchdogHit || err
+      const explicit = commitInvoked && explicitCommitFailure(err)
+      const failure = explicit ? err : watchdogHit || err
+      if (opts.reportCommitUncertain && mode === 'write' && commitInvoked && !explicit &&
+          (err?.code === '40003' || dbDeadlineError(failure) || dbUnavailable(failure) || dbUnavailable(err) || dbUnavailable(err?.cause))) {
+        // Нельзя повторять DML или объявлять откат. Закрываем сеанс, а
+        // прикладной слой перечитывает только сохранённый ответ операции.
+        commitUncertain = true
+        abortTx(failure)
+        throw Object.assign(new Error('osp-api: подтверждение COMMIT не получено'), { code: DB_COMMIT_UNCERTAIN })
+      }
       if (dbNotMaster(err) || dbNotMaster(failure)) retire()
       if (dbUnavailable(failure) || dbUnavailable(err)) broken = broken || failure
       if (dbDeadlineError(failure) || dbDeadlineError(err)) abortTx(failure)
@@ -409,7 +446,12 @@ export function createDb(options) {
       clearTimeout(watchdog)
       client.removeListener('error', onConnectionError)
       if (stale(client)) broken = broken || Object.assign(new Error('osp-api: соединение прошлого поколения'), { code: 'OSP_DB_STALE' })
-      client.release(broken || undefined)
+      if (opts.reportCommitUncertain && (committed || commitUncertain)) {
+        // ACK получен или потерян: ошибка освобождения пула не меняет исход COMMIT.
+        try { client.release(broken || undefined) } catch (err) {
+          log.warn({ code: String(err?.code || '') }, 'db release after commit')
+        }
+      } else client.release(broken || undefined)
     }
   }
 

@@ -231,6 +231,27 @@ describe('Общий runtime: одно содержимое до конца по
       assert.deepEqual(order, ['fetch1','consume1','decode','fetch2'])
     } finally { await runtime.stop() }
   })
+  it('отсоединённый кодек удерживает FIFO до реального завершения, включая остановку runtime', async () => {
+    const { runtime, state } = runtimeOf()
+    const codec=deferred()
+    try {
+      await runtime.capability.refresh()
+      await assertCode(() => runtime.readContent(vorId, {}, async (_result,{holdUntil}) => {
+        holdUntil(codec.promise)
+        throw Object.assign(new Error('Срок кодека'),{code:'timeout'})
+      }), 'timeout')
+      const queued=assertCode(() => runtime.readContent(vorId,{},()=>assert.fail('кодек ещё работает')),'aborted')
+      await new Promise(resolve=>setImmediate(resolve))
+      assert.equal(state.requests.filter(x=>x.path.endsWith('/content')).length,1)
+      let closed=false
+      const stopping=runtime.stop().then(()=>{closed=true})
+      await queued
+      assert.equal(closed,false)
+      codec.resolve();await stopping
+      assert.equal(closed,true)
+      assert.equal(state.requests.filter(x=>x.path.endsWith('/content')).length,1)
+    } finally {codec.resolve();await runtime.stop()}
+  })
   it('отмена и deadline ожидающих удаляют их из FIFO; ни HTTP, ни потребителя после освобождения', async () => {
     const { runtime, state } = runtimeOf()
     try {

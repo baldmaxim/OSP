@@ -264,6 +264,49 @@ describe('osp-api: обёртка транзакции — единственн�
       assert.ok(performance.now() - begin < 600)
     } finally { await db.close() }
   })
+  it('COMMIT: явный SQLSTATE не является неопределённым, потеря ACK после отправки COMMIT помечается отдельно', async () => {
+    pgdb.exec(`create table public.commit_probe(id int unique deferrable initially deferred);
+      alter table public.commit_probe owner to api_login;
+      create function public.commit_probe_delay() returns trigger language plpgsql as $$ begin
+        if new.id=42 then perform pg_sleep(0.5); end if;
+        if new.id=43 then raise exception using errcode='40003',message='Синтетический unknown'; end if;
+        return new; end $$;
+      create constraint trigger commit_probe_delay after insert on public.commit_probe deferrable initially deferred
+        for each row execute function public.commit_probe_delay();`)
+    const db=open()
+    try {
+      await assert.rejects(db.write(null,async tx=>{
+        await tx.query('insert into commit_probe values (1),(1)')
+      },{deadlineAt:performance.now()+1000,reportCommitUncertain:true}),{code:'23505'})
+      assert.equal((await db.read(null,tx=>tx.query('select count(*)::int n from commit_probe'))).rows[0].n,0)
+      await assert.rejects(db.write(null,tx=>tx.query('insert into commit_probe values (43)'),
+        {deadlineAt:performance.now()+1000,reportCommitUncertain:true}),{code:'OSP_DB_COMMIT_UNCERTAIN'})
+      // Срок прерывает именно COMMIT, где выполняется deferred trigger,
+      // а не callback с INSERT. Исход неизвестен вызывающему до повтора.
+      await assert.rejects(db.write(null,async tx=>{
+        await tx.query('insert into commit_probe values (42)')
+        // Только тест: не дать серверному statement_timeout превратить потерю
+        // ACK в явный SQLSTATE раньше дедлайна клиента.
+        await tx.query("select set_config('statement_timeout','0',true)")
+      },{deadlineAt:performance.now()+100,reportCommitUncertain:true}),{code:'OSP_DB_COMMIT_UNCERTAIN'})
+    } finally {await db.close()}
+  })
+  it('onOutstanding удерживает реальное завершение отсоединённого callback после срока', async () => {
+    const db=open();let enter,release,settlement,late=false,done=false
+    const entered=new Promise(r=>{enter=r}),hold=new Promise(r=>{release=r})
+    const pending=db.write(null,async tx=>{
+      await tx.query("insert into notes values(96,$1,'откат')",[ADMIN.userId]);enter();await hold
+      try{await tx.query("insert into notes values(97,$1,'поздно')",[ADMIN.userId]);late=true}catch{/* срок */}
+      done=true
+    },{deadlineAt:performance.now()+100,onOutstanding:promise=>{settlement=promise}})
+    try {
+      await entered;await assert.rejects(pending,{code:'OSP_DB_DEADLINE'})
+      assert.ok(settlement instanceof Promise);assert.equal(done,false)
+      release();await settlement
+      assert.equal(done,true);assert.equal(late,false)
+      assert.equal((await db.read(null,tx=>tx.query('select count(*)::int n from notes where id in (96,97)'))).rows[0].n,0)
+    } finally {release();await pending.catch(()=>{});await settlement;await db.close()}
+  })
 
   it('запись на реплике (25006) уничтожает соединение: следующая транзакция проходит на новом', async () => {
     const db = open({ max: 1 })

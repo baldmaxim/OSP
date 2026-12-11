@@ -733,6 +733,70 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
         await db.write(null,async tx=>{await tx.mark('auth');await tx.query(`insert into osp_auth.identity_links(issuer,subject,user_id,source)
           values($1,$2,$3,'link_file') on conflict do nothing`,[issuer,subject,actor])})
       }
+      // Изменение роли уже захватило строку: первоначальное чтение видит
+      // прежнего активного сотрудника, но запись обязана дождаться отзыва.
+      const roleRevoked=deferred(),allowRoleRevoke=deferred()
+      const revokeRole=db.write(null,async tx=>{
+        await tx.query('update public.user_roles set is_blocked=true,is_approved=false where user_id=$1',[actor])
+        roleRevoked.resolve();await allowRoleRevoke.promise
+      })
+      await Promise.race([roleRevoked.promise,revokeRole])
+      const blocked=app.inject({method:'POST',url:postUrl,headers:h(id(1010)),payload:bodyFor(third)})
+      try {
+        let waiting=false
+        for(let i=0;i<150&&!waiting;i++){
+          waiting=(await one("select exists(select 1 from pg_stat_activity where pid<>pg_backend_pid() and wait_event_type='Lock' and query ilike '%user_roles%for share of r%') as waiting")).waiting
+          if(!waiting)await new Promise(resolve=>setTimeout(resolve,10))
+        }
+        assert.equal(waiting,true,'attach ждёт актуальную строку роли')
+        allowRoleRevoke.resolve();await revokeRole
+        const r=await blocked;assert.equal(r.statusCode,403,r.body);assert.equal(r.json().error,'actor_unknown')
+        assert.deepEqual(await counts(),beforeRace)
+      } finally {
+        allowRoleRevoke.resolve();await revokeRole.catch(()=>{});await blocked.catch(()=>{})
+        await internal('update public.user_roles set is_blocked=false,is_approved=true where user_id=$1',[actor])
+      }
+      // Противоположный порядок: команда уже удерживает роль при кодировании
+      // кэша. Отзыв охвата не может завершиться раньше её COMMIT.
+      const fourth=source(83,{projectId:project});sources.set(fourth.vorId,fourth)
+      const codecEntered=deferred(),codecRelease=deferred(),originalWriteContent=live.writeContent
+      let scopeChange
+      live.writeContent=async (...args)=>{codecEntered.resolve();await codecRelease.promise;return originalWriteContent(...args)}
+      const command=app.inject({method:'POST',url:postUrl,headers:h(id(1011)),payload:bodyFor(fourth)})
+      try {
+        await Promise.race([codecEntered.promise,command.then(r=>assert.fail('Команда завершилась до кодека: '+r.statusCode))])
+        scopeChange=internal("update public.user_roles set object_ids='{}'::uuid[] where user_id=$1",[actor])
+        let waiting=false
+        for(let i=0;i<150&&!waiting;i++){
+          waiting=(await one("select exists(select 1 from pg_stat_activity where pid<>pg_backend_pid() and wait_event_type='Lock' and query ilike 'update public.user_roles set object_ids%') as waiting")).waiting
+          if(!waiting)await new Promise(resolve=>setTimeout(resolve,10))
+        }
+        assert.equal(waiting,true,'отзыв охвата ждёт окончания команды')
+        codecRelease.resolve();const r=await command;assert.equal(r.statusCode,201,r.body)
+        await scopeChange
+        const deniedReplay=await app.inject({method:'POST',url:postUrl,headers:h(id(1011)),payload:bodyFor(fourth)})
+        assert.equal(deniedReplay.statusCode,404,deniedReplay.body);assert.equal(deniedReplay.json().error,'tender_not_found')
+      } finally {
+        codecRelease.resolve();await command.catch(()=>{});await scopeChange?.catch(()=>{})
+        live.writeContent=originalWriteContent
+        await internal('update public.user_roles set object_ids=$2::uuid[] where user_id=$1',[actor,[object,offObject]])
+      }
+      // Реальная запись и сохранённый done, потерянный ACK моделируется ровно
+      // на границе завершившегося COMMIT, а не подменой ответа core.
+      const fifth=source(84,{projectId:project});sources.set(fifth.vorId,fifth)
+      const realWrite=db.write;let lost=false
+      db.write=async (who,fn,opts)=>{
+        const result=await realWrite(who,fn,opts)
+        if(opts?.reportCommitUncertain&&!lost){lost=true;throw Object.assign(new Error('Синтетическая потеря ACK'),{code:'OSP_DB_COMMIT_UNCERTAIN'})}
+        return result
+      }
+      try {
+        const saved=await app.inject({method:'POST',url:postUrl,headers:h(id(1012)),payload:bodyFor(fifth)})
+        assert.equal(lost,true);assert.equal(saved.statusCode,201,saved.body)
+        const replay=await app.inject({method:'POST',url:postUrl,headers:h(id(1012)),payload:bodyFor(fifth)})
+        assert.equal(replay.statusCode,201,replay.body);assert.deepEqual(replay.json(),saved.json())
+        assert.equal(calls.filter(c=>c.path.includes(fifth.vorId+'/content')).length,1)
+      } finally {db.write=realWrite}
       // Малые синтетические deadlines через настоящую HTTP-цепочку. Ключ
       // занят row-lock, а pool другой команды исчерпан — срок отвечает РАНЬШЕ
       // отпускания замков; после отпускания никаких поздних claims/записей.
@@ -764,6 +828,11 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
       assert.equal((await oneDb.read(null,tx=>tx.query('select 1 as ok'))).rows[0].ok,1)
       const unlink=await app.inject({method:'POST',url:'/api/estimat/links/'+b.linkId+'/unlink',headers:{authorization:'Bearer staff-test'},payload:{expectedTargetVersion:b.targetVersion}})
       assert.equal(unlink.statusCode,200,unlink.body);assert.equal(unlink.json().endReason,'unlinked')
+      // Откат миграции между проверками: сохраняется первый SQLSTATE,
+      // выполняется ROLLBACK, а не новый mark в aborted transaction.
+      fixture.sql('alter table osp_auth.identity_links rename to identity_links_missing')
+      try {await assert.rejects(identity.userBySubject(issuer,subject),{code:'42P01'})}
+      finally {fixture.sql('alter table osp_auth.identity_links_missing rename to identity_links')}
     }finally{await runtime.stop();await app.close();await apiKeys.idle();await new Promise(resolve=>fake.close(resolve))}
   })
 })
