@@ -5,6 +5,7 @@
 BEGIN;
 SET LOCAL lock_timeout='10s';
 DROP FUNCTION IF EXISTS osp_private.estimat_inbound_unlink_context(uuid);
+DROP FUNCTION IF EXISTS osp_private.estimat_inbound_replay_authorize(uuid,uuid,uuid,uuid,timestamptz);
 DROP FUNCTION IF EXISTS osp_private.estimat_inbound_replay_allowed(uuid,uuid);
 DROP FUNCTION IF EXISTS osp_private.estimat_inbound_preflight(uuid,uuid,uuid,uuid,uuid,text,boolean);
 DROP FUNCTION IF EXISTS osp_private.estimat_inbound_list(uuid,text,timestamptz,uuid,uuid);

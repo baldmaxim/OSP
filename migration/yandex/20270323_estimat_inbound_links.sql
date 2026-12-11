@@ -80,7 +80,7 @@ BEGIN
   SELECT b.object_id,o.name,b.live_enabled INTO v_object,v_name,v_live
     FROM osp_private.estimat_bindings b JOIN public.objects o ON o.id=b.object_id
     WHERE b.project_id=p_project AND (scope_ids IS NULL OR b.object_id=ANY(scope_ids));
-  IF NOT FOUND THEN RETURN jsonb_build_object('binding',jsonb_build_object('state','not_bound'),'items','[]'::jsonb); END IF;
+  IF NOT FOUND THEN RETURN jsonb_build_object('binding',jsonb_build_object('state','not_bound','objectId',NULL,'objectName',NULL),'items','[]'::jsonb); END IF;
   IF NOT v_live THEN RETURN jsonb_build_object('binding',jsonb_build_object('state','disabled','objectId',v_object,'objectName',v_name),'items','[]'::jsonb); END IF;
   IF p_after_id IS NOT NULL AND p_after_object IS DISTINCT FROM v_object THEN
     RAISE EXCEPTION USING ERRCODE='EM422',MESSAGE='invalid_request';
@@ -227,6 +227,27 @@ BEGIN
       AND (scope_ids IS NULL OR (l.object_id=ANY(scope_ids) AND t.object_id=ANY(scope_ids)))) THEN
     RAISE EXCEPTION USING ERRCODE='EM404',MESSAGE='tender_not_found';
   END IF;
+  RETURN true;
+END
+$$;
+
+-- Ключ повтора проверяется в том же снимке, что и текущий/исторические охваты.
+-- При ротации это ключ сохранённого запроса, а не ключ создания исходной связи.
+CREATE OR REPLACE FUNCTION osp_private.estimat_inbound_replay_authorize(
+  p_key uuid,p_tender uuid,p_link uuid,p_replaced uuid,p_now timestamptz
+) RETURNS boolean
+  LANGUAGE plpgsql STABLE SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  SET application_name = 'osp:internal'
+AS $$
+BEGIN
+  IF p_now IS NULL OR NOT EXISTS(SELECT 1 FROM osp_private.api_keys k WHERE k.id=p_key
+    AND k.source='portal' AND k.scopes=array['estimat']::text[] AND k.revoked_at IS NULL AND k.deleted_at IS NULL
+    AND (k.expires_on IS NULL OR k.expires_on>=(p_now AT TIME ZONE 'Europe/Moscow')::date)) THEN
+    RAISE EXCEPTION USING ERRCODE='EM401',MESSAGE='api_key_invalid';
+  END IF;
+  PERFORM osp_private.estimat_inbound_replay_allowed(p_tender,p_link);
+  IF p_replaced IS NOT NULL THEN PERFORM osp_private.estimat_inbound_replay_allowed(p_tender,p_replaced); END IF;
   RETURN true;
 END
 $$;

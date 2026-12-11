@@ -4,6 +4,7 @@ import { describe,it,before,after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { ROOT,OWNER,signalDbSkip,startSignalDb,uuid } from './lib/signal-db.mjs'
 import { createEstimatLiveStore } from '../../server/osp-api/src/lib/estimatLiveStore.js'
 import { createEstimatIntegrationStore,fingerprintEstimatRequest,ESTIMAT_LINK_ROUTE } from '../../server/osp-api/src/lib/estimatIntegrationStore.js'
@@ -24,7 +25,7 @@ const O={a:id(3),b:id(4)}
 const T={main:id(10),manual:id(11),paused:id(12),procedure:id(13),closed:id(14),deleted:id(15),materials:id(16),b:id(17),fail:id(18)}
 const D={single:id(20),g1:id(21),g2:id(22),group:id(23),prior:id(24),current:id(25),rd:id(26),race:id(27),raceGroup:id(28),fail:id(29)}
 const U={admin:id(30),a:id(31),view:id(32),b:id(33),contractor:id(34),blocked:id(35),unknown:id(36),none:id(37)}
-const K={a:id(40),revocable:id(41),rates:id(42),expired:id(43),revoked:id(44)}
+const K={a:id(40),revocable:id(41),rates:id(42),expired:id(43),revoked:id(44),origin:id(45),rotate:id(46),expiring:id(47)}
 const SUB=id(50),COR=id(51),CP=id(52)
 const ORIGIN='https://tender.example.invalid'
 const ETAG='W/"fixture"'
@@ -94,6 +95,8 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
     try {return await attach(t,b,data,c,opts)} catch(err) {await store.releaseClaim(c);throw err}
   }
   const reject=(p,code)=>assert.rejects(p,{code})
+  const pollTarget=d=>({sourceVorId:d.vorId,projectId:d.projectId,estimateId:d.estimateId,etag:ETAG,hasPayload:true,intervalMultiplier:1})
+  const pollSave=(data,checkedAt=tick())=>liveStore.saveContent(pollTarget(data),data,{checkedAt,etag:ETAG,intervalSec:60})
 
   before(async()=>{
     fixture=await startSignalDb({migrate:false})
@@ -167,15 +170,18 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
         (${q(K.revocable)},'Отзываемый','b',${q('2'.repeat(64))},array['estimat'],null,null),
         (${q(K.rates)},'Расценки','c',${q('3'.repeat(64))},array['kp'],null,null),
         (${q(K.expired)},'Просроченный','d',${q('4'.repeat(64))},array['estimat'],'2000-01-01',null),
-        (${q(K.revoked)},'Отозванный','e',${q('5'.repeat(64))},array['estimat'],null,now());`)
+        (${q(K.revoked)},'Отозванный','e',${q('5'.repeat(64))},array['estimat'],null,now()),
+        (${q(K.origin)},'Первый ключ','f',${q('6'.repeat(64))},array['estimat'],null,null),
+        (${q(K.rotate)},'Новый ключ','g',${q('7'.repeat(64))},array['estimat'],null,null),
+        (${q(K.expiring)},'Срок ключа','h',${q('8'.repeat(64))},array['estimat'],null,null);`)
     binding(O.a,P.a);enabled(O.a,true);binding(O.b,P.b)
   })
   after(async()=>{await fixture?.stop()})
 
   it('GET границы привязки, прав, статусов, точная форма и ручные линии',async()=>{
     assert.equal((await one('select not rolsuper and not rolbypassrls as safe from pg_roles where rolname=current_user')).safe,true)
-    assert.deepEqual(await list(P.new),{binding:{state:'not_bound'},items:[],nextCursor:null})
-    assert.deepEqual(await list(P.a,U.b),{binding:{state:'not_bound'},items:[],nextCursor:null})
+    assert.deepEqual(await list(P.new),{binding:{state:'not_bound',objectId:null,objectName:null},items:[],nextCursor:null})
+    assert.deepEqual(await list(P.a,U.b),{binding:{state:'not_bound',objectId:null,objectName:null},items:[],nextCursor:null})
     const disabled=await list(P.b,U.b)
     assert.deepEqual(disabled,{binding:{state:'disabled',objectId:O.b,objectName:'Объект Б'},items:[],nextCursor:null})
     const r=await list()
@@ -274,7 +280,7 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
     assert.equal(saved.status,'done');assert.equal(saved.http_status,201);assert.deepEqual(saved.response,initial.body)
     assert.ok(saved.expires_at.getTime()>=time+24*3600000)
     const replay=await claim(b,T.main,K.a,idem)
-    assert.deepEqual(replay,{kind:'replay',...initial})
+    assert.deepEqual(replay,{kind:'replay',apiKeyId:K.a,...initial})
     await reject(claim({...b,actorName:'Иной отпечаток'},T.main,K.a,idem),'idempotency_conflict')
     await status(T.main,'Завершен')
     assert.deepEqual(await store.authorizeReplay(who(U.view),T.main,replay),initial)
@@ -284,6 +290,67 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
     const link=(await tender(T.main)).vors[0]
     assert.equal(link.kind,'linked');assert.equal(link.actuality,'not_released');assert.equal(link.link.lastSeenToken,data.contentToken)
     assert.doesNotMatch(JSON.stringify(link),/priceToken|unitPrice|payload|rows/)
+  })
+
+  it('более новый 200 с тем же токеном: берём проверенный снимок победителя для базиса, не перезаписываем его',async()=>{
+    const incoming=source(1),body=bodyFor(incoming),c=await claim(body,T.fail)
+    const oldChecked=tick()
+    const winner={...incoming,name:'Новое имя без изменения токена',priceToken:TOKEN('e')}
+    assert.equal(await pollSave(winner),true)
+    const before=await one('select checked_at,payload_sha256 from osp_private.estimat_live_sources where source_vor_id=$1',[incoming.vorId])
+    const r=await attach(T.fail,body,incoming,c,{checkedAt:oldChecked})
+    assert.equal(r.httpStatus,201)
+    const l=await one('select source_name,start_basis_id from osp_private.estimat_vor_links where id=$1',[r.body.linkId])
+    const b=await one('select source_name,price_token from osp_private.estimat_vor_bases where id=$1',[l.start_basis_id])
+    assert.equal(l.source_name,winner.name);assert.equal(b.source_name,winner.name);assert.equal(b.price_token,winner.priceToken)
+    assert.deepEqual(await one('select checked_at,payload_sha256 from osp_private.estimat_live_sources where source_vor_id=$1',[incoming.vorId]),before)
+    assert.ok(!JSON.stringify(r.body).includes(winner.priceToken))
+  })
+
+  it('проигравший upsert: другой токен/отказы/архив/порча победителя не порождают ложный конфликт или ссылку',async()=>{
+    const incoming=source(1),body=bodyFor(incoming)
+    for(const [kind,error] of [
+      ['different','source_changed'],['not_found','source_not_found'],['selection_unknown','source_selection_unknown'],
+      ['forbidden','estimat_unavailable'],['error','estimat_unavailable'],['archived','source_archived'],
+      ['corrupt','estimat_unavailable'],
+    ]) {
+      assert.equal(await pollSave(incoming),true)
+      const oldChecked=tick(),c=await claim(body,T.procedure)
+      if(kind==='different') await pollSave({...incoming,contentToken:TOKEN('d')})
+      else if(kind==='archived') await pollSave({...incoming,archived:true})
+      else if(kind==='corrupt') {
+        await pollSave(incoming)
+        await internal("update osp_private.estimat_live_sources set name='Несогласованная шапка' where source_vor_id=$1",[incoming.vorId])
+      } else await liveStore.markFailure(pollTarget(incoming),{
+        status:kind,errorCode:kind,checkedAt:tick(),intervalSec:60,
+      })
+      const before=await counts(),winner=await one('select status,checked_at,content_token,payload_sha256 from osp_private.estimat_live_sources where source_vor_id=$1',[incoming.vorId])
+      await assert.rejects(attach(T.procedure,body,incoming,c,{checkedAt:oldChecked}),e=>
+        e.code===error&&(kind!=='different'||e.details?.contentToken===TOKEN('d')))
+      assert.equal(await store.releaseClaim(c),true)
+      assert.deepEqual(await counts(),before)
+      assert.deepEqual(await one('select status,checked_at,content_token,payload_sha256 from osp_private.estimat_live_sources where source_vor_id=$1',[incoming.vorId]),winner)
+    }
+    assert.equal(await pollSave(incoming),true)
+    // Обычная маленькая синтетика больше заданного границы сжатых байт; сам драйвер не получает payload.
+    const oldChecked=tick(),c=await claim(body,T.procedure)
+    await pollSave(incoming)
+    const oversized=Buffer.alloc(70000,7)
+    await internal('update osp_private.estimat_live_sources set payload=$2,payload_sha256=$3 where source_vor_id=$1',
+      [incoming.vorId,oversized,createHash('sha256').update(oversized).digest('hex')])
+    let sawBound=false
+    const boundedDb={...db,write:(w,fn)=>db.write(w,tx=>fn({...tx,query:async(sql,args)=>{
+      const r=await tx.query(sql,args)
+      if(sql.includes('as "payloadLength"')&&sql.includes('for update')) {
+        sawBound=true;assert.equal(args[3],65636);assert.equal(r.rows[0].payload,null)
+      }
+      return r
+    }}))}
+    const bounded=createEstimatIntegrationStore({db:boundedDb,liveStore,now:()=>time,maxBytes:100,publicOrigin:ORIGIN,isReadOnly:()=>false})
+    await reject(bounded.attachLink(who(U.a),T.procedure,body,{data:incoming,etag:ETAG,checkedAt:oldChecked,
+      apiKeyId:K.a,claim:c,correlationId:COR,actorSub:SUB}),'estimat_unavailable')
+    assert.equal(sawBound,true);await store.releaseClaim(c)
+    assert.equal(await pollSave(incoming),true)
   })
 
   it('публикация исторического выпуска и КП не меняются при no-op same-source, дубликат другого слота запрещён',async()=>{
@@ -305,13 +372,36 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
     })
     const before=await counts()
     const b=bodyFor(data,s,initial.body.targetVersion)
-    const result=await execute(T.main,b,data)
+    const oldChecked=tick()
+    assert.equal(await liveStore.markNotModified(pollTarget(data),{checkedAt:tick(),intervalSec:60,etag:ETAG}),true)
+    const newer=await one('select checked_at,payload_sha256 from osp_private.estimat_live_sources where source_vor_id=$1',[data.vorId])
+    const result=await execute(T.main,b,data,{checkedAt:oldChecked})
     assert.equal(result.httpStatus,200);assert.equal(result.body.linkId,l);assert.equal(result.body.targetVersion,initial.body.targetVersion)
     assert.equal(result.body.actuality,'actual');assert.equal(result.body.replaced,null)
     assert.deepEqual(await counts(),before)
+    assert.deepEqual(await one('select checked_at,payload_sha256 from osp_private.estimat_live_sources where source_vor_id=$1',[data.vorId]),newer)
     assert.equal((await one('select last_release_id from osp_private.estimat_vor_links where id=$1',[l])).last_release_id,r)
     await reject(store.preflightAttach(who(U.a),T.main,bodyFor(data)),'source_already_linked')
     assert.equal((await tender(T.main)).vors.length,1,'опубликованная книга линии слота не дублирует слот')
+  })
+
+  it('ключ replay проверяется повторно; ротация не привязана к ключу создания связи, отзыв/истечение дают 401',async()=>{
+    const t=id(970),data=source(11)
+    await internal("insert into public.tenders(id,object_id,work_description,status) values($1,$2,'Ротация','Подготовка ВОР')",[t,O.a])
+    const original=await execute(t,bodyFor(data),data,{key:K.origin})
+    const b=bodyFor(data,original.body.targetVorId,original.body.targetVersion),idem=id(++serial)
+    const saved=await execute(t,b,data,{key:K.rotate,idem})
+    const replay=await claim(b,t,K.rotate,idem)
+    assert.equal(replay.apiKeyId,K.rotate)
+    await internal('update osp_private.api_keys set revoked_at=now() where id=$1',[K.origin])
+    assert.deepEqual(await store.authorizeReplay(who(U.view),t,replay),saved)
+    await internal('update osp_private.api_keys set revoked_at=now() where id=$1',[K.rotate])
+    await reject(store.authorizeReplay(who(U.view),t,replay),'api_key_invalid')
+    const idem2=id(++serial)
+    await execute(t,b,data,{key:K.expiring,idem:idem2})
+    const expiring=await claim(b,t,K.expiring,idem2)
+    await internal("update osp_private.api_keys set expires_on='2000-01-01' where id=$1",[K.expiring])
+    await reject(store.authorizeReplay(who(U.view),t,expiring),'api_key_invalid')
   })
 
   it('материализация одиночной книги и группы; гонка обычной группировки не создаёт второй слот',async()=>{
@@ -394,6 +484,20 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
       'integration_disabled')} finally {readOnly=false}
     assert.equal(await store.releaseClaim(late),true)
     assert.deepEqual(await counts(),before)
+    // Даже после выполненного UPDATE done, но до возврата callback, переворот барьера
+    // отменяет весь BEGIN. Записанный до этого чужой replay не меняем.
+    const final=await claim(b,T.fail)
+    const finalDb={...db,write:(w,fn)=>db.write(w,tx=>fn({...tx,query:async(sql,args)=>{
+      const r=await tx.query(sql,args)
+      if(sql.includes("set status='done'")&&sql.includes('integration_requests')) readOnly=true
+      return r
+    }}))}
+    const finalStore=createEstimatIntegrationStore({db:finalDb,liveStore,now:()=>time,publicOrigin:ORIGIN,isReadOnly:()=>readOnly})
+    try {await reject(finalStore.attachLink(who(U.a),T.fail,b,{data:d,etag:ETAG,checkedAt:tick(),apiKeyId:K.a,claim:final,correlationId:COR,actorSub:SUB}),
+      'integration_disabled')} finally {readOnly=false}
+    assert.equal((await one('select status from osp_private.integration_requests where idempotency_key=$1',[final.idempotencyKey])).status,'in_progress')
+    assert.equal(await store.releaseClaim(final),true)
+    assert.deepEqual(await counts(),before)
   })
 
   it('отказ при аудите откатывает кэш, связь, базис, слот, materialization и done; аренда освобождается отдельно',async()=>{
@@ -421,7 +525,12 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
     assert.deepEqual(await counts(),before)
     await internal('update public.tenders set object_id=$2 where id=$1',[T.main,O.b])
     assert.deepEqual((await tender(T.main,P.b,U.b)).vors,[])
-    await reject(store.authorizeReplay(who(U.b),T.main,{kind:'replay',...latest}),'tender_not_found')
+    await reject(store.authorizeReplay(who(U.b),T.main,{kind:'replay',apiKeyId:K.a,...latest}),'tender_not_found')
+    const journal=await select("select old_value,new_value,description,changed_by_name,changed_by_role from public.tender_audit_log where tender_id=$1 and event_type like 'estimat_vor_%'",[T.main])
+    assert.ok(journal.length>=2)
+    assert.ok(journal.every(j=>j.old_value===null&&j.new_value===null&&j.changed_by_name==='Сотрудник А'))
+    const printed=JSON.stringify(journal)
+    for(const hidden of [initial.body.linkId,initial.body.targetVorId,initial.body.sourceContentToken,latest.body.linkId,COR,'Чужое имя из тела']) assert.ok(!printed.includes(hidden))
     await reject(store.preflightAttach(who(U.b),T.main,bodyFor(source(9,{projectId:P.b}),slot,latest.body.targetVersion,true)),'tender_not_found')
     await internal('update public.tenders set object_id=$2 where id=$1',[T.main,O.a])
     binding(O.a,P.new);enabled(O.a,true)

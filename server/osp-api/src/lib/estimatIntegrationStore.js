@@ -3,7 +3,7 @@
 // Создание и замена — только этим входящим путём; из ОСП разрешена лишь отвязка.
 import { createHash, randomUUID } from 'node:crypto'
 import { validateVorContent, isEstimatContentToken, TENDER_VOR_LINK_REFUSALS } from './estimatVorContract.js'
-import { EstimatLiveStoreError } from './estimatLiveStore.js'
+import { EstimatLiveStoreError, decodeEstimatContent } from './estimatLiveStore.js'
 import { buildEstimatBasis, estimatActuality } from '../shared/estimatLiveDiff.js'
 import { shownMainTenderStatus } from '../shared/tenderStatuses.js'
 
@@ -118,7 +118,7 @@ function safeError(err,{list=false,maxBytes}={}) {
     if (err.code==='too_large') return fail('source_too_large',{limitBytes:maxBytes})
     return fail('estimat_unavailable')
   }
-  if (['EM403','EM404','EM409','EM422'].includes(err?.code)&&Object.hasOwn(MSG,err.message)) {
+  if (['EM401','EM403','EM404','EM409','EM422'].includes(err?.code)&&Object.hasOwn(MSG,err.message)) {
     return fail(err.message,safeSqlDetails(err.message,err.detail))
   }
   if (err?.code==='23505') {
@@ -187,12 +187,15 @@ const replayOf=row=>{
   uuidOf(b.linkId); uuidOf(b.targetVorId)
   if (b.replaced!==null) { if (!b.replaced||Object.keys(b.replaced).sort().join(',')!=='linkId,sourceVorId') throw fail('estimat_unavailable')
     uuidOf(b.replaced.linkId); uuidOf(b.replaced.sourceVorId) }
-  return {kind:'replay',httpStatus:row.httpStatus,body:b}
+  return {kind:'replay',apiKeyId:uuidOf(row.apiKeyId),httpStatus:row.httpStatus,body:b}
 }
 
 export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicOrigin,isReadOnly=()=>true,
   intervalSec=300,maxBytes=32*1024*1024}) {
   if (!db||!liveStore||typeof now!=='function'||typeof isReadOnly!=='function') throw fail('invalid_request')
+  if (!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>64*1024*1024
+      ||!Number.isInteger(intervalSec)||intervalSec<60||intervalSec>1800) throw fail('invalid_request')
+  const maxPayload=maxBytes+65536
   const origin=ORIGIN(publicOrigin)
   const at=()=>dateOf(now())
   const blocked=signal=>{ try { return signal?.aborted||isReadOnly() } catch { return true } }
@@ -218,18 +221,51 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
     if (!slot.rowCount) await tx.query(`select id from public.s3_documents where owner_type='tender' and owner_id=$1
       and doc_category in ('vor_statement','vor') and (id=$2 or version_group_id=$2) order by id for update`,[t,target])
   }
-  const audit=(tx,{tenderId,user,kind,oldValue,newValue,correlationId})=>tx.query(`insert into public.tender_audit_log
+  // Журнал тендера публичного контура следует текущему объекту при переносе.
+  // Не кладём в него идентификаторы исторического проекта/слота/связи и трассировку:
+  // их хранит закрытая история с двойным охватом. Здесь — только действие и настоящий actor.
+  const audit=(tx,{tenderId,user,kind})=>tx.query(`insert into public.tender_audit_log
     (tender_id,event_type,old_value,new_value,description,changed_by_name,changed_by_role)
-    values($1,$2,$3::jsonb,$4::jsonb,$5,$6,$7)`,[tenderId,kind,oldValue===null?null:JSON.stringify(oldValue),
-    JSON.stringify({...newValue,actorId:user.id,correlationId}),
+    values($1,$2,null,null,$3,$4,$5)`,[tenderId,kind,
     kind==='estimat_vor_unlinked'?'Живая ВОР EstiMat отвязана':kind==='estimat_vor_replaced'?'Источник живой ВОР EstiMat заменён':'Подключена живая ВОР EstiMat',
     user.name??'Пользователь',user.role])
-  const finish=async(tx,c,result)=>{
+  const finish=async(tx,c,result,signal)=>{
+    writable(signal)
     const res=await tx.query(`update osp_private.integration_requests set status='done',claimed_until=null,http_status=$6,response=$7::jsonb,
       expires_at=greatest(expires_at,$8::timestamptz+interval '24 hours')
       where ${CLAIM_MATCH} and claimed_until>$8`,[...claimArgs(c),result.httpStatus,JSON.stringify(result.body),at()])
     if (res.rowCount!==1) throw fail('idempotency_in_progress')
+    writable(signal) // барьер мог измениться во время последней SQL-команды, до COMMIT
     return result
+  }
+  // При конкурирующем опросе upsert(false) уже удерживает ряд источника. Не выдаём
+  // ложный source_changed, если новый проверенный снимок всё ещё имеет ожидаемый токен.
+  // Выбираем только эту тройку; передача bytea строго ограничена SQL, как в readLink Э5.
+  async function winningSnapshot(tx,b,signal) {
+    const row=(await tx.query(`select status,force_full,content_token as "contentToken",price_token as "priceToken",
+      hash_schema_version as "hashSchemaVersion",current_revision_id as "currentRevisionId",name,archived,
+      deletion_marked as "deletionMarked",ok_at as "okAt",payload is not null as "hasPayload",
+      case when octet_length(payload)<=$4::integer then payload else null end as payload,
+      octet_length(payload) as "payloadLength",payload_sha256 as "payloadSha256"
+      from osp_private.estimat_live_sources where source_vor_id=$1 and project_id=$2 and estimate_id=$3 for update`,
+    [b.sourceVorId,b.estimatProjectId,b.estimateId,maxPayload])).rows[0]
+    writable(signal)
+    if (row?.status==='not_found') throw fail('source_not_found')
+    if (row?.status==='selection_unknown') throw fail('source_selection_unknown')
+    if (!row||row.status!=='ok'||row.force_full||row.payloadLength>maxPayload
+        ||!estimatActuality(row,null,{now:at(),intervalSec}).fresh) throw fail('estimat_unavailable')
+    let data
+    try { data=await decodeEstimatContent(row.payload,row.payloadSha256,maxBytes) }
+    catch { writable(signal); throw fail('estimat_unavailable') }
+    writable(signal)
+    if (data.vorId.toLowerCase()!==b.sourceVorId||data.projectId.toLowerCase()!==b.estimatProjectId
+        ||data.estimateId.toLowerCase()!==b.estimateId||data.contentToken!==row.contentToken||data.priceToken!==row.priceToken
+        ||data.hashSchemaVersion!==row.hashSchemaVersion||data.name!==row.name||data.archived!==row.archived
+        ||data.deletionMarked!==row.deletionMarked||!Number.isInteger(data.vorNo)||data.vorNo<1
+        ||(data.currentRevision?.id.toLowerCase()??null)!==(row.currentRevisionId?.toLowerCase()??null)) throw fail('estimat_unavailable')
+    if (data.archived||data.deletionMarked) throw fail('source_archived')
+    if (data.contentToken!==b.sourceContentToken) throw fail('source_changed',{contentToken:data.contentToken})
+    return {data,okAt:row.okAt}
   }
 
   return {
@@ -296,9 +332,8 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
         const r=replayOf(replay)
         // В ответе замены два исторических идентификатора. После переназначения тендера
         // новый объект может быть доступен, а прежний — уже нет; оба охвата в одном снимке.
-        await db.read(who,tx=>tx.query(`select osp_private.estimat_inbound_replay_allowed($1,$2)
-          and case when $3::uuid is null then true else osp_private.estimat_inbound_replay_allowed($1,$3) end`,
-        [t,r.body.linkId,r.body.replaced?.linkId??null]))
+        await db.read(who,tx=>tx.query('select osp_private.estimat_inbound_replay_authorize($1,$2,$3,$4,$5)',
+          [r.apiKeyId,t,r.body.linkId,r.body.replaced?.linkId??null,at()]))
         return {httpStatus:r.httpStatus,body:r.body}
       })
     },
@@ -308,7 +343,9 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
         if (blocked()) return false
         return db.write(null,async tx=>{
           if (blocked()) return false
-          return (await tx.query(`delete from osp_private.integration_requests where ${CLAIM_MATCH}`,claimArgs(c))).rowCount===1
+          const res=await tx.query(`delete from osp_private.integration_requests where ${CLAIM_MATCH}`,claimArgs(c))
+          writable()
+          return res.rowCount===1
         })
       })
     },
@@ -324,6 +361,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
             order by expires_at,api_key_id,idempotency_key limit $1 for update skip locked)
             delete from osp_private.integration_requests r using expired e
             where r.api_key_id=e.api_key_id and r.idempotency_key=e.idempotency_key`,[Math.min(limit,500)])
+          writable()
           return res.rowCount
         })
       })
@@ -343,7 +381,6 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
         if (data.archived||data.deletionMarked) throw fail('source_archived')
         if (!Number.isInteger(data.vorNo)||data.vorNo<1) throw fail('estimat_unavailable')
         writable(signal)
-        const basis=buildEstimatBasis(data)
         return db.write(who,async tx=>{
           writable(signal)
           // Ключ → строка идемпотентности → advisory объекта → тендер → слот/файл → источник.
@@ -364,11 +401,14 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           writable(signal)
           // Сначала кэш, затем ссылка (FK по тройке). При опоздавшей проверке не строим
           // начальный базис из старого снимка; даже одинаковые contentToken могут иметь разные цены/шапку.
+          let confirmedAt=started
           if (!await liveStore.writeContent(tx,data,{etag,checkedAt:started,intervalSec,signal})) {
             writable(signal)
-            const latest=(await tx.query('select content_token from osp_private.estimat_live_sources where source_vor_id=$1 and project_id=$2 and estimate_id=$3',
-              [b.sourceVorId,b.estimatProjectId,b.estimateId])).rows[0]
-            throw fail('source_changed',isEstimatContentToken(latest?.content_token)?{contentToken:latest.content_token}:undefined)
+            // Не держим проекцию проигравшего DTO и не переписываем новый снимок.
+            data=null
+            const winner=await winningSnapshot(tx,b,signal)
+            data=winner.data
+            confirmedAt=winner.okAt
           }
           writable(signal)
           let slotId=target.targetVorId??randomUUID()
@@ -378,11 +418,11 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           if (target.sameSource) {
             const result={httpStatus:200,body:{linkId:old.linkId,targetVorId:slotId,targetVersion:target.targetVersion,
               sourceContentToken:data.contentToken,status:'linked',
-              actuality:estimatActuality({status:'ok',hasPayload:true,contentToken:data.contentToken,okAt:started,intervalMultiplier:1},
+              actuality:estimatActuality({status:'ok',hasPayload:true,contentToken:data.contentToken,okAt:confirmedAt,intervalMultiplier:1},
                 old.releasedToken,{now:at(),intervalSec}).actuality,replaced:null,url:url(t,slotId)}}
             await lockKey(tx,key)
             writable(signal)
-            return finish(tx,c,result)
+            return finish(tx,c,result,signal)
           }
           if (target.targetVorId===null) {
             await tx.query(`insert into osp_private.tender_vor_slots(id,tender_id,name,created_via,created_by)
@@ -411,6 +451,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
             if (!ended.rowCount) throw fail('target_version_conflict')
           }
           writable(signal)
+          const basis=buildEstimatBasis(data)
           const linkId=randomUUID(), basisId=randomUUID()
           const sourceName=data.name.trim().slice(0,1000)||'ВОР № '+data.vorNo
           await tx.query(`insert into osp_private.estimat_vor_links(id,slot_id,tender_id,object_id,project_id,estimate_id,source_vor_id,
@@ -424,20 +465,19 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
             basis.sourceDeletionMarked,JSON.stringify(basis.filters),JSON.stringify(basis.rows),user.id])
           await tx.query('update osp_private.estimat_vor_links set start_basis_id=$2,ack_basis_id=$2 where id=$1',[linkId,basisId])
           const version=(await tx.query('update osp_private.tender_vor_slots set row_version=row_version+1 where id=$1 returning row_version::text as version',[slotId])).rows[0].version
-          await audit(tx,{tenderId:t,user,kind:old?'estimat_vor_replaced':'estimat_vor_linked',
-            oldValue:old?{linkId:old.linkId,sourceVorId:old.sourceVorId,targetVorId:slotId,targetVersion:target.targetVersion}:null,
-            newValue:{linkId,sourceVorId:b.sourceVorId,targetVorId:slotId,targetVersion:version},correlationId:corr})
+          await audit(tx,{tenderId:t,user,kind:old?'estimat_vor_replaced':'estimat_vor_linked'})
           await lockKey(tx,key)
           writable(signal)
           return finish(tx,c,{httpStatus:old?200:201,body:{linkId,targetVorId:slotId,targetVersion:version,
             sourceContentToken:data.contentToken,status:'linked',actuality:'not_released',
-            replaced:old?{linkId:old.linkId,sourceVorId:old.sourceVorId}:null,url:url(t,slotId)}})
+            replaced:old?{linkId:old.linkId,sourceVorId:old.sourceVorId}:null,url:url(t,slotId)}},signal)
         })
       })
     },
     async unlink(who,linkId,{expectedTargetVersion,correlationId,signal}={}) {
       return guarded(async()=>{
-        const l=uuidOf(linkId), expected=versionOf(expectedTargetVersion), corr=uuidOf(correlationId)
+        const l=uuidOf(linkId), expected=versionOf(expectedTargetVersion)
+        uuidOf(correlationId)
         writable(signal)
         return db.write(who,async tx=>{
           const context=()=>tx.query('select osp_private.estimat_inbound_unlink_context($1) as r',[l]).then(r=>r.rows[0].r)
@@ -455,9 +495,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           await tx.query("update osp_private.estimat_vor_links set state='ended',end_reason='unlinked',ended_at=now(),ended_by=$2 where id=$1",[l,user.id])
           const version=(await tx.query('update osp_private.tender_vor_slots set row_version=row_version+1 where id=$1 returning row_version::text as version',[current.slotId])).rows[0].version
           const result={linkId:l,targetVorId:current.slotId,targetVersion:version,state:'ended',endReason:'unlinked'}
-          await audit(tx,{tenderId:current.tenderId,user,kind:'estimat_vor_unlinked',
-            oldValue:{linkId:l,sourceVorId:current.sourceVorId,targetVorId:current.slotId,targetVersion:current.targetVersion},
-            newValue:result,correlationId:corr})
+          await audit(tx,{tenderId:current.tenderId,user,kind:'estimat_vor_unlinked'})
           writable(signal)
           return result
         })
