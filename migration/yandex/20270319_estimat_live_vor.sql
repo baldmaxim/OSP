@@ -708,12 +708,16 @@ CREATE TRIGGER estimat_source_guard BEFORE INSERT OR UPDATE ON osp_private.estim
 -- Физическое удаление последнего тендера не оставляет кэш цен без истории. Проверяем отложенно:
 -- завершены все каскады и учитываются даже ended-связи. Замок строки кэша сериализует с INSERT связи;
 -- второй запрос после ожидания видит связь, которую успела записать другая транзакция (READ COMMITTED).
+-- Транзакционный mutex только уборки (не привязки/опроса) берём ДО первого ряда источника:
+-- разные каскады могут удалять общие X,Y в обратном порядке. Без mutex два COMMIT ждут друг друга.
+-- Физическое удаление тендера — редкое; все события уборки одной транзакции удерживают mutex до COMMIT.
 CREATE OR REPLACE FUNCTION osp_private.estimat_source_cleanup() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
   SET application_name = 'osp:internal'
 AS $$
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('estimat_source_cleanup:global', 0));
   PERFORM 1 FROM osp_private.estimat_live_sources WHERE source_vor_id = OLD.source_vor_id FOR UPDATE;
   IF FOUND THEN
     DELETE FROM osp_private.estimat_live_sources s WHERE s.source_vor_id = OLD.source_vor_id

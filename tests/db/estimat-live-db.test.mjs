@@ -168,13 +168,15 @@ describe('Живые ВОР: временная база Яндекса с си�
       async marker(text, mark) {
         child.stdin.write(text + '\n\\echo ' + mark + '\n')
         await waitFor(() => out.includes(mark), 'Нет отметки ' + mark)
+        return out
       },
       pid() { return Number(out.split('\n').find(l => /^\d+$/.test(l))) },
-      async waitLock() {
+      async waitLock(event = null) {
         const pid = this.pid()
         assert.ok(Number.isInteger(pid) && pid > 0)
-        await waitFor(() => must(`select coalesce(wait_event_type,'') from pg_stat_activity where pid=${pid}`) === 'Lock',
-          'Нет ожидаемой блокировки')
+        const condition = event === null ? "wait_event_type='Lock'" : `wait_event_type='Lock' and wait_event=${q(event)}`
+        await waitFor(() => must(`select coalesce(${condition},false)::text from pg_stat_activity where pid=${pid}`) === 'true',
+          'Нет ожидаемой блокировки' + (event ? ' ' + event : ''))
       },
       end(text) { child.stdin.end(text + '\n') },
       async ok() { assert.equal(await finished, 0, err) },
@@ -471,6 +473,33 @@ describe('Живые ВОР: временная база Яндекса с си�
       internal(`delete from public.tenders where id=${q(tc)}`)
       assert.equal(internal(`select count(*) from osp_private.estimat_live_sources where source_vor_id=${q(vt)}`), '0')
     } finally { await cleanupFirst.stop(); await nextAttach.stop() }
+  })
+
+  it('конкурентное физическое удаление тендеров с общими источниками X,Y в обратном порядке не блокирует COMMIT встречным захватом', async () => {
+    const ta = id(180), tb = id(181), x = id(182), y = id(183)
+    const ax = id(184), ay = id(185), by = id(186), bx = id(187)
+    must(`insert into public.tenders(id,object_id,work_description,status) values
+      (${q(ta)},${q(O.a)},'Тендер X,Y','Подготовка ВОР'),(${q(tb)},${q(O.a)},'Тендер Y,X','Подготовка ВОР')`, { internal:true })
+    internal([source(x,P.a),source(y,P.a),slot(ax,ta),slot(ay,ta),slot(by,tb),slot(bx,tb),
+      link(id(188),ax,ta,O.a,P.a,x),link(id(189),ay,ta,O.a,P.a,y),
+      link(id(190),by,tb,O.a,P.a,y),link(id(191),bx,tb,O.a,P.a,x)].join(';'))
+    const a = session(), b = session()
+    try {
+      // Оба каскада уже удалили свои связи, но до отложенной уборки ни один не держит ряды источников.
+      await a.marker(sessionBegin + `delete from public.tenders where id=${q(ta)};`, 'e4_DELETE_XY')
+      await b.marker(sessionBegin + `select pg_backend_pid(); delete from public.tenders where id=${q(tb)};`, 'e4_DELETE_YX')
+      const first = await a.marker(`set constraints all immediate;
+        select 'e4_KEPT='||count(*) from osp_private.estimat_live_sources where source_vor_id in (${q(x)},${q(y)});`,
+      'e4_XY_CLEANUP')
+      assert.match(first, /e4_KEPT=2/, 'не удаляем кэш под ещё не завершённым каскадом другого тендера')
+      b.end('commit;')
+      // Вторая уборка ждёт общий mutex, а не начинает захватить источники в ином порядке.
+      await b.waitLock('advisory')
+      a.end('commit;')
+      await a.ok(); await b.ok()
+      assert.equal(internal(`select count(*) from osp_private.estimat_live_sources where source_vor_id in (${q(x)},${q(y)})`), '0')
+      assert.equal(internal(`select count(*) from public.tenders where id in (${q(ta)},${q(tb)})`), '0')
+    } finally { await a.stop(); await b.stop() }
   })
 
   it('базисы без цен неизменяемы; указатели не могут вести в другую связь или к неподходящему типу', () => {
