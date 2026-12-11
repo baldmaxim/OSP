@@ -151,6 +151,7 @@ describe('Э6b: реальные HTTP-конверты и проверка по�
       if(code==='actor_forbidden')over={'x-actor-kc-sub':CONTRACTOR}
       if(preflight.includes(code))f.state.preflightError=error(code,code==='target_version_conflict'?{currentTargetVersion:'opaque:18'}:
         code==='replace_confirmation_required'?{linkId:LINK,sourceVorId:id(12),sourceVorNo:42,linkedByName:'Вымышленный сотрудник'}:undefined)
+      if(['target_version_conflict','replace_confirmation_required'].includes(code))b=body({targetVorId:SLOT,expectedTargetVersion:'opaque:17',name:null})
       if(code==='idempotency_in_progress'||code==='idempotency_conflict')f.state.claimError=error(code)
       if(external[code])f.state.content=sample(external[code])
       if(code==='source_changed')b=body({sourceContentToken:'sha256:'+'0'.repeat(64)})
@@ -158,7 +159,9 @@ describe('Э6b: реальные HTTP-конверты и проверка по�
       if(code==='source_too_large')f.state.contentFetch=async()=>new Response(' ',{status:200,headers:{'content-length':String(64*1024*1024+1)}})
       if(code==='rate_limited')await f.request('POST',POST,body({sourceContentToken:'bad'}))
       if(code==='integration_disabled')f.runtime.config.inbound=false
-      const r=await f.capture('post-refusal-'+code,'POST',POST,b,over)
+      // Эти два образца снимаются только с настоящих занятых слотов PostgreSQL.
+      const r=await (['target_version_conflict','replace_confirmation_required'].includes(code)
+        ? f.request('POST',POST,b,over) : f.capture('post-refusal-'+code,'POST',POST,b,over))
       const out=wire(r,code,status)
       if(code==='idempotency_in_progress')assert.equal(r.headers['retry-after'],'5')
       if(code==='rate_limited')assert.equal(r.headers['retry-after'],'60')
@@ -189,6 +192,30 @@ describe('Э6b: реальные HTTP-конверты и проверка по�
     assert.equal(malformed.statusCode,400);assert.match(malformed.json().correlationId,/^[0-9a-f-]{36}$/)
     assert.equal(malformed.json().correlationId,malformed.headers['x-correlation-id'])
     assert.equal(f.state.requests.filter(x=>x.path.endsWith('/content')).length,0)
+  })
+  it('неверный ключ/флаг/лимит проверяются до parser; валидный ключ тратит ровно один лимит даже при ошибке JSON',async t=>{
+    const f=await harness(t,{writeLimit:1})
+    const malformed=over=>({method:'POST',url:POST,headers:headers({'content-type':'application/json',...over}),payload:'{broken'})
+    wire(await f.app.inject(malformed({authorization:'Bearer '+keyBad})),'api_key_invalid',401)
+    wire(await f.app.inject(malformed()),'invalid_request',400)
+    wire(await f.request('POST',POST,body()),'rate_limited',429)
+    assert.equal(f.state.keyLookups,3)
+    assert.equal(f.state.calls.length,0)
+    const g=await harness(t)
+    g.runtime.config.inbound=false
+    wire(await g.app.inject(malformed()),'integration_disabled',503)
+    assert.equal(g.state.keyLookups,0)
+  })
+  it('потеря SQL23 в ядре не маскируется как отказ EstiMat: 503 и снимаем inbound readiness',async t=>{
+    const store=createEstimatIntegrationStore({db:{read:async()=>{throw Object.assign(new Error('SECRET_SQL'),{code:'42883'})}},liveStore:{},publicOrigin:origin,isReadOnly:()=>false})
+    let failure
+    try{await store.preflightAttach({userId:USER},T,body())}catch(err){failure=err}
+    assert.equal(failure.code,'integration_disabled');assert.equal(failure.noSchema,true)
+    const f=await harness(t);f.state.attachError=failure
+    wire(await f.request('POST',POST,body()),'integration_disabled',503)
+    assert.equal(f.runtime.capability.inboundSchemaReady(),false)
+    assert.equal(f.runtime.capability.active(),true,'live чтение Э5 не отключается')
+    assert.equal(f.state.claims.size,0)
   })
   it('ключ: Bearer/X-API-Key, ошибочные/чужие/отозванные/просроченные, preblocked без lookup, журнал без секретов',async t=>{
     const f=await harness(t,{failLimit:2})
@@ -235,7 +262,7 @@ describe('Э6b: реальные HTTP-конверты и проверка по�
     f.state.beforePreflight=()=>tick(50)
     wire(await f.request('POST',POST,body()),'estimat_unavailable',502)
     assert.equal(f.state.requests.filter(x=>x.path.endsWith('/content')).length,0)
-    assert.equal(f.state.claims.size,0)
+    assert.equal(f.state.claims.size,1,'истёкший общий срок не продлеваем ради уборки аренды')
     const g=await harness(t)
     g.state.beforePreflight=()=>{g.state.readonly=true}
     wire(await g.request('POST',POST,body()),'integration_disabled',503)
@@ -253,11 +280,15 @@ describe('Э6b: реальные HTTP-конверты и проверка по�
   })
   it('OSP только unlink с правом сотрудника, независимо от inbound; старый портал без inbound routes',async t=>{
     const f=await harness(t);f.runtime.config.inbound=false
+    assert.equal(f.app.hasRoute({method:'HEAD',url:ESTIMAT_LIST_URL}),false)
+    assert.equal((await f.request('HEAD',GET)).statusCode,404)
     const r=await f.app.inject({method:'POST',url:UNLINK,headers:{authorization:'Bearer staff'},payload:{expectedTargetVersion:'opaque:2'}})
     assert.equal(r.statusCode,200,r.body);assert.equal(r.json().state,'ended')
     assert.equal(f.state.requests.filter(x=>x.path.endsWith('/content')).length,0)
     assert.equal((await f.app.inject({method:'POST',url:UNLINK,payload:{expectedTargetVersion:'opaque:2'}})).statusCode,401)
     const old=await harness(t,{newPortal:false})
+    assert.equal(old.app.hasRoute({method:'GET',url:ESTIMAT_LIST_URL}),false)
+    assert.equal(old.app.hasRoute({method:'HEAD',url:ESTIMAT_LIST_URL}),false)
     assert.equal((await old.request('GET',GET)).statusCode,404);assert.equal((await old.request('POST',POST,body())).statusCode,404)
   })
 })

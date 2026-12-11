@@ -36,14 +36,14 @@
           "canCreateVor": true,
           "vors": [
             {
-              "targetVorId": "0db9c5dd-6a4e-41b8-a94a-c1d85d0b8319",
+              "targetVorId": "97fcb0af-4428-4386-8603-01e5d1a5c513",
               "name": "Новый слот",
               "kind": "linked",
               "canAttach": true,
               "targetVersion": "3",
               "link": {
-                "linkId": "cd21b424-6c04-41d6-ab17-b0fd6543fd92",
-                "linkedAt": "2026-12-11T10:08:05.051593+00:00",
+                "linkId": "31faccce-af45-47ce-9935-8112b893119b",
+                "linkedAt": "2026-12-11T10:25:46.585297+00:00",
                 "sourceVorId": "000026b8-0000-4000-8000-0000000000b5",
                 "sourceVorNo": 82,
                 "linkedByName": "Сотрудник теста",

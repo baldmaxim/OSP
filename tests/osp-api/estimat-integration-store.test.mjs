@@ -30,6 +30,7 @@ const dto=JSON.parse(read(path.join(ROOT,'integration','osp-tender','samples','c
 const id=n=>uuid('e6',n)
 const q=v=>v==null?'null':"'"+String(v).replaceAll("'","''")+"'"
 const who=userId=>({userId,email:''})
+const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r});return{promise,resolve}}
 const TOKEN=c=>'sha256:'+c.repeat(64)
 const P={a:dto.projectId,b:id(1),new:id(2)}
 const O={a:id(3),b:id(4)}
@@ -677,6 +678,12 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
       const replay201=await capture('post-replay-created','Повтор того же запроса: сохранённый ответ и исходный 201.',{method:'POST',url:postUrl,headers:h(id(993),id(994)),payload:bodyFor(first)})
       assert.equal(replay201.statusCode,201,replay201.body);assert.deepEqual(replay201.json(),a)
       const replacement=bodyFor(second,a.targetVorId,a.targetVersion,true)
+      const confirm=await capture('post-refusal-replace_confirmation_required','Реальный занятый слот: замена другого источника не подтверждена.',
+        {method:'POST',url:postUrl,headers:h(id(991),id(992)),payload:{...replacement,replaceConfirmed:false}})
+      assert.equal(confirm.statusCode,409,confirm.body);assert.equal(confirm.json().error,'replace_confirmation_required');assert.equal(confirm.json().details.linkId,a.linkId)
+      const stale=await capture('post-refusal-target_version_conflict','Реальный занятый слот и устаревший непрозрачный токен версии.',
+        {method:'POST',url:postUrl,headers:h(id(992),id(991)),payload:{...replacement,expectedTargetVersion:'stale-version'}})
+      assert.equal(stale.statusCode,409,stale.body);assert.equal(stale.json().error,'target_version_conflict');assert.equal(stale.json().details.currentTargetVersion,a.targetVersion)
       const replaced=await capture('post-replaced','Реальная подтверждённая замена источника, старый link завершён.',{method:'POST',url:postUrl,headers:h(id(995),id(996)),payload:replacement})
       assert.equal(replaced.statusCode,200,replaced.body);const b=replaced.json();assert.deepEqual(b.replaced,{linkId:a.linkId,sourceVorId:first.vorId})
       const replay200=await capture('post-replay-replaced','Повтор замены: исходный 200 и сохранённое тело.',{method:'POST',url:postUrl,headers:h(id(995),id(997)),payload:replacement})
@@ -697,6 +704,64 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
       const contractor=await app.inject({method:'GET',url:listUrl(project),headers:h(id(993),COR,contractorSub)})
       assert.equal(contractor.statusCode,403);assert.equal(contractor.json().error,'actor_forbidden')
       assert.equal((await db.read(null,async tx=>{await tx.mark('auth');return(await tx.query('select last_login_at from osp_auth.identity_links where issuer=$1 and subject=$2',[issuer,subject])).rows[0].last_login_at})),null)
+      // Удаление identity уже захватило строку, но ещё не закоммитилось:
+      // начальные read-only lookup/preflight видят прежнее сопоставление.
+      // Финальный attach обязан ждать FOR SHARE и отказать после удаления.
+      const third=source(82,{projectId:project});sources.set(third.vorId,third)
+      const beforeRace=await counts(), deleted=deferred(), allowDelete=deferred()
+      const deleting=db.write(null,async tx=>{
+        await tx.mark('auth');await tx.query('delete from osp_auth.identity_links where issuer=$1 and subject=$2',[issuer,subject])
+        deleted.resolve();await allowDelete.promise
+      })
+      await deleted.promise
+      const pending=app.inject({method:'POST',url:postUrl,headers:h(id(999),id(998)),payload:bodyFor(third)})
+      try {
+        let waiting=false
+        for(let i=0;i<150&&!waiting;i++){
+          waiting=(await one("select exists(select 1 from pg_stat_activity where pid<>pg_backend_pid() and wait_event_type='Lock' and query ilike '%identity_links%for share%') as waiting")).waiting
+          if(!waiting)await new Promise(resolve=>setTimeout(resolve,10))
+        }
+        assert.equal(waiting,true,'финальная транзакция ждёт строку identity, а не полагается на начальный lookup')
+        allowDelete.resolve();await deleting
+        const refused=await pending
+        assert.equal(refused.statusCode,403,refused.body);assert.equal(refused.json().error,'actor_unknown')
+        assert.deepEqual(await counts(),beforeRace)
+        const noReplay=await app.inject({method:'POST',url:postUrl,headers:h(id(995),COR),payload:replacement})
+        assert.equal(noReplay.statusCode,403);assert.equal(noReplay.json().error,'actor_unknown')
+      } finally {
+        allowDelete.resolve();await deleting.catch(()=>{});await pending.catch(()=>{})
+        await db.write(null,async tx=>{await tx.mark('auth');await tx.query(`insert into osp_auth.identity_links(issuer,subject,user_id,source)
+          values($1,$2,$3,'link_file') on conflict do nothing`,[issuer,subject,actor])})
+      }
+      // Малые синтетические deadlines через настоящую HTTP-цепочку. Ключ
+      // занят row-lock, а pool другой команды исчерпан — срок отвечает РАНЬШЕ
+      // отпускания замков; после отпускания никаких поздних claims/записей.
+      const shortApp=Fastify({logger:false}),shortLimits={...Object.fromEntries(['authFail','estimatInboundRead','estimatInboundWrite','estimatRefresh'].map(n=>[n,createRateLimit({max:100,windowMs:60_000})]))}
+      installAccess(shortApp,{authenticate:async()=>assert.fail('межсистемный ключ не сессия'),limiters:shortLimits,openRoutes:OPEN_ROUTES,userStatus:{get:async()=>null}})
+      registerEstimatIntegration(shortApp,{estimat:runtime,identity,issuer,publicOrigin:ORIGIN,apiKeys,limiters:shortLimits,isReadOnly:()=>false,newPortal:true,requestWriteMs:300})
+      await shortApp.ready()
+      const locked=deferred(),unlockKey=deferred(),idempotency=id(1001)
+      const lockKeyTx=db.write(null,async tx=>{await tx.query('select id from osp_private.api_keys where id=$1 for update',[keyId]);locked.resolve();await unlockKey.promise})
+      try {
+        await locked.promise;const begin=performance.now()
+        const timeout=await shortApp.inject({method:'POST',url:postUrl,headers:h(idempotency,COR),payload:bodyFor(third)})
+        assert.equal(timeout.statusCode,502,timeout.body);assert.equal(timeout.json().error,'estimat_unavailable')
+        assert.ok(performance.now()-begin<1200,'не ждём штатный lock_timeout')
+      } finally {unlockKey.resolve();await lockKeyTx;await shortApp.close()}
+      assert.equal((await one('select count(*)::int n from osp_private.integration_requests where idempotency_key=$1',[idempotency])).n,0)
+      const oneDb=await fixture.serverDb({max:1}),oneKeys=createApiKeyStore({db:oneDb,isReadOnly:()=>false}),poolApp=Fastify({logger:false})
+      const poolLimits={...Object.fromEntries(['authFail','estimatInboundRead','estimatInboundWrite','estimatRefresh'].map(n=>[n,createRateLimit({max:100,windowMs:60_000})]))}
+      installAccess(poolApp,{authenticate:async()=>assert.fail(),limiters:poolLimits,openRoutes:OPEN_ROUTES,userStatus:{get:async()=>null}})
+      registerEstimatIntegration(poolApp,{estimat:runtime,identity,issuer,publicOrigin:ORIGIN,apiKeys:oneKeys,limiters:poolLimits,isReadOnly:()=>false,newPortal:true,requestReadMs:150})
+      await poolApp.ready()
+      const heldPool=deferred(),freePool=deferred(),poolOwner=oneDb.read(null,async()=>{heldPool.resolve();await freePool.promise})
+      try {
+        await heldPool.promise;const begin=performance.now()
+        const timeout=await poolApp.inject({method:'GET',url:listUrl(project),headers:h()})
+        assert.equal(timeout.statusCode,503,timeout.body);assert.equal(timeout.json().error,'integration_disabled')
+        assert.ok(performance.now()-begin<1000,'не ждём штатный pool timeout')
+      } finally {freePool.resolve();await poolOwner;await poolApp.close();await oneKeys.idle()}
+      assert.equal((await oneDb.read(null,tx=>tx.query('select 1 as ok'))).rows[0].ok,1)
       const unlink=await app.inject({method:'POST',url:'/api/estimat/links/'+b.linkId+'/unlink',headers:{authorization:'Bearer staff-test'},payload:{expectedTargetVersion:b.targetVersion}})
       assert.equal(unlink.statusCode,200,unlink.body);assert.equal(unlink.json().endReason,'unlinked')
     }finally{await runtime.stop();await app.close();await apiKeys.idle();await new Promise(resolve=>fake.close(resolve))}

@@ -14,7 +14,7 @@
       "estimateId": "90000000-0000-4000-8000-000000000001",
       "sourceVorId": "000026b8-0000-4000-8000-0000000000b5",
       "sourceContentToken": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
-      "targetVorId": "0db9c5dd-6a4e-41b8-a94a-c1d85d0b8319",
+      "targetVorId": "97fcb0af-4428-4386-8603-01e5d1a5c513",
       "expectedTargetVersion": "2",
       "replaceConfirmed": true,
       "name": null,
@@ -27,15 +27,15 @@
       "X-Correlation-Id": "000026b8-0000-4000-8000-0000000003e5"
     },
     "body": {
-      "url": "https://tender.example.invalid/tenders/000026b8-0000-4000-8000-0000000003db?tab=package#vor-0db9c5dd-6a4e-41b8-a94a-c1d85d0b8319",
-      "linkId": "cd21b424-6c04-41d6-ab17-b0fd6543fd92",
+      "url": "https://tender.example.invalid/tenders/000026b8-0000-4000-8000-0000000003db?tab=package#vor-97fcb0af-4428-4386-8603-01e5d1a5c513",
+      "linkId": "31faccce-af45-47ce-9935-8112b893119b",
       "status": "linked",
       "replaced": {
-        "linkId": "14247e00-80a5-4e9e-92dc-f25e66a36c70",
+        "linkId": "e77b163f-6f1c-42e8-bcbf-4838905e2e4c",
         "sourceVorId": "000026b8-0000-4000-8000-0000000000b4"
       },
       "actuality": "not_released",
-      "targetVorId": "0db9c5dd-6a4e-41b8-a94a-c1d85d0b8319",
+      "targetVorId": "97fcb0af-4428-4386-8603-01e5d1a5c513",
       "targetVersion": "3",
       "sourceContentToken": "sha256:7777777777777777777777777777777777777777777777777777777777777777"
     }

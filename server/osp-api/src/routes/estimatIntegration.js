@@ -7,6 +7,7 @@ import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import { ESTIMAT_NO_SCHEMA_CODES } from '../lib/estimatCapability.js'
 import { TENDER_LIST_REFUSALS, TENDER_VOR_LINK_REFUSALS, isEstimatContentToken } from '../lib/estimatVorContract.js'
 import { EstimatIntegrationError, fingerprintEstimatRequest, ESTIMAT_LINK_ROUTE } from '../lib/estimatIntegrationStore.js'
+import { DB_DEADLINE, dbDeadlineError } from '../lib/db.js'
 
 export const ESTIMAT_LIST_URL = '/api/integration/v1/tenders'
 export const ESTIMAT_ATTACH_URL = '/api/integration/v1/tenders/:tenderId/vor-links'
@@ -32,7 +33,7 @@ const LINK_PARAMS = z.strictObject({ id: uuid })
 const STATE = Symbol('estimatIntegration')
 const fail = (code, details) => new EstimatIntegrationError(code, details)
 const parse = (schema, v) => { const r = schema.safeParse(v); if (!r.success) throw fail('invalid_request'); return r.data }
-const stopping = err => ESTIMAT_NO_SCHEMA_CODES.includes(err?.code) || ESTIMAT_NO_SCHEMA_CODES.includes(err?.cause?.code)
+const stopping = err => err?.noSchema === true || ESTIMAT_NO_SCHEMA_CODES.includes(err?.code) || ESTIMAT_NO_SCHEMA_CODES.includes(err?.cause?.code)
 const opaqueKey = v => typeof v === 'string' && v.length >= 1 && v.length <= 512 && /^[\x21-\x7e]+$/.exec(v)?.[0] === v
 function providedKey(headers) {
   const auth = headers.authorization
@@ -61,7 +62,9 @@ function detailsOf(code, details, maxBytes) {
 
 function wireCode(err, method, expired = false) {
   const list = method === 'GET' || method === 'HEAD'
-  if (expired) return list ? 'integration_disabled' : 'estimat_unavailable'
+  if (expired || err?.dbDeadline === true || err?.code === DB_DEADLINE) return list ? 'integration_disabled' : 'estimat_unavailable'
+  if (stopping(err)) return 'integration_disabled'
+  if (dbDeadlineError(err)) return 'integration_disabled'
   const allowed = list ? TENDER_LIST_REFUSALS : TENDER_VOR_LINK_REFUSALS
   const candidate = err instanceof EstimatIntegrationError ? err.code : err?.tenderError
   return Object.hasOwn(allowed, candidate) ? candidate : list ? 'integration_disabled' : 'estimat_unavailable'
@@ -90,7 +93,7 @@ function requestState(request, reply, lifecycle, budgetMs) {
     if (performance.now() >= end) controller.abort()
     return controller.signal.aborted
   }
-  const state = { correlationId, invalidCorrelation: incoming !== undefined && !validUuid(incoming), signal,
+  const state = { correlationId, invalidCorrelation: incoming !== undefined && !validUuid(incoming), signal, deadlineAt: end,
     expired, remaining: () => Math.floor(end - performance.now()),
     cleanup() { clearTimeout(timer); request.raw.removeListener('aborted', onDisconnect); reply.raw.removeListener('close', onDisconnect) },
   }
@@ -114,7 +117,7 @@ const validIssuer = value => {
 export function registerEstimatIntegration(app, { estimat, identity, issuer, publicOrigin, apiKeys, limiters, isReadOnly,
   newPortal, requestReadMs = 8_000, requestWriteMs = 18_000 }) {
   const { capability, integration: core, abortSignal, config } = estimat
-  const staticReady = () => Boolean(newPortal && core && identity?.userBySubject && identity.issuer === issuer && validIssuer(issuer) && validOrigin(publicOrigin) && config.inbound)
+  const staticReady = () => Boolean(newPortal && core && identity?.userBySubject && identity.userBySubjectTx && identity.issuer === issuer && validIssuer(issuer) && validOrigin(publicOrigin) && config.inbound)
   const enabled = () => staticReady() && !abortSignal.aborted && capability.active() && capability.inboundSchemaReady()
   const canUnlink = () => Boolean(core && !abortSignal.aborted && capability.active() && capability.inboundSchemaReady() && !isReadOnly())
   const stateOf = (request, reply) => requestState(request, reply, abortSignal, request.method === 'POST' ? requestWriteMs : requestReadMs)
@@ -131,10 +134,19 @@ export function registerEstimatIntegration(app, { estimat, identity, issuer, pub
     if (state.expired()) throw fail('estimat_unavailable')
     if (state.signal.aborted || !enabled()) throw fail('integration_disabled')
   }
+  const dbOptions = (state, canStart) => ({ deadlineAt: state.deadlineAt, signal: state.signal, ...(canStart ? { canStart } : {}) })
+  const verifyActor = (who, subject, lock = false) => async tx => {
+    // Не доверяем снимку первоначального lookup: mapping проверяется под
+    // тем же who и в том же SQL-снимке, где проверяются права на тендер.
+    const found = await identity.userBySubjectTx(tx, issuer, subject, { lock, expectedUserId: who.userId, restoreMark: 'user' })
+    if (!found?.who || found.who.userId !== who.userId) throw fail('actor_unknown')
+    if (found.contractor) throw fail('actor_forbidden')
+  }
   async function actorOf(subject, state, expected = null) {
     ensureBudget(state)
     let found
-    try { found = await identity.userBySubject(issuer, subject) } catch (err) {
+    try { found = await identity.userBySubject(issuer, subject, dbOptions(state)) } catch (err) {
+      if (dbDeadlineError(err)) throw err
       if (stopping(err)) capability.inboundSchemaFailed()
       throw fail('integration_disabled')
     }
@@ -146,12 +158,14 @@ export function registerEstimatIntegration(app, { estimat, identity, issuer, pub
 
   const checkKey = async (request, reply) => {
     const s = stateOf(request, reply)
+    if (s.keyChecked) return s.keyOk === true
+    s.keyChecked = true
     try {
       if (!enabled()) throw fail('integration_disabled')
       ensureBudget(s)
       if (limiters.authFail?.blocked(request.ip)) throw fail('rate_limited')
       const provided = providedKey(request.headers)
-      const found = provided ? await apiKeys.resolveEstimat(provided) : null
+      const found = provided ? await apiKeys.resolveEstimat(provided, dbOptions(s)) : null
       if (validUuid(found?.key?.id)) s.keyId = found.key.id
       if (!found?.ok || !validUuid(found.key?.id)) {
         limiters.authFail?.take(request.ip)
@@ -162,21 +176,25 @@ export function registerEstimatIntegration(app, { estimat, identity, issuer, pub
       if (!limiter.take(found.key.limitKey)) throw fail('rate_limited')
       // После подтверждения ключа проверяем текущие метаданные схемы локально;
       // входящий вызов не заставляет делать внешний discovery.
-      await capability.refresh({ external: false })
+      await capability.refresh({ external: false, dbOptions: dbOptions(s) })
       ensureBudget(s)
+      s.keyOk = true
       return true
     } catch (err) {
       if (stopping(err)) capability.inboundSchemaFailed()
-      wire(request, reply, safeError(err instanceof EstimatIntegrationError ? err : fail('integration_disabled'), request.method, config.contentMaxBytes, s.expired()))
+      wire(request, reply, safeError(err instanceof EstimatIntegrationError || dbDeadlineError(err) ? err : fail('integration_disabled'), request.method, config.contentMaxBytes, s.expired()))
       return false
     }
   }
   function inboundRoute({ method, url, reason, body, handler }) {
     app.route({
-      method, url, bodyLimit: 16 * 1024,
+      method, url, bodyLimit: 16 * 1024, ...(method === 'GET' ? { exposeHeadRoute: false } : {}),
       config: { access: access.apiKey({ reason, check: checkKey }), ...(body ? { body } : {}) },
       onRequest: async (request, reply) => {
         const s = stateOf(request, reply)
+        // До чтения/разбора тела: неверный ключ и исчерпанный лимит не
+        // получают parser budget. Страж config.access использует тот же результат.
+        if (!await checkKey(request, reply)) return reply
         if (s.invalidCorrelation) return wire(request, reply, fail('invalid_request'))
       },
       // Разбор JSON/тип тела/предел Fastify происходят раньше access и handler.
@@ -228,7 +246,8 @@ export function registerEstimatIntegration(app, { estimat, identity, issuer, pub
       handler: async (request, _reply, s, subject) => {
         const q = parse(LIST, request.query)
         const who = await actorOf(subject, s)
-        const result = await core.listTenders(who, { estimatProjectId: q.estimatProjectId, q: q.q, cursor: q.cursor })
+        const result = await core.listTenders(who, { estimatProjectId: q.estimatProjectId, q: q.q, cursor: q.cursor },
+          { dbOptions: dbOptions(s), verifyActor: verifyActor(who, subject) })
         ensureBudget(s)
         s.rows = result.items.length
         return result
@@ -248,17 +267,18 @@ export function registerEstimatIntegration(app, { estimat, identity, issuer, pub
         let claim
         try {
           const requestClaim = await core.claimRequest({ apiKeyId: s.keyId, idempotencyKey, requestSha256,
-            route: ESTIMAT_LINK_ROUTE, correlationId: s.correlationId, signal: s.signal, canStart })
+            route: ESTIMAT_LINK_ROUTE, correlationId: s.correlationId, signal: s.signal, canStart, dbOptions: dbOptions(s, canStart) })
           if (requestClaim.kind === 'replay') {
             const current = await actorOf(subject, s, who)
-            const result = await core.authorizeReplay(current, tenderId, requestClaim)
+            const result = await core.authorizeReplay(current, tenderId, requestClaim,
+              { dbOptions: dbOptions(s), verifyActor: verifyActor(current, subject) })
             ensureBudget(s)
             return reply.code(result.httpStatus).send(result.body)
           }
           if (requestClaim.kind !== 'claimed') throw fail('estimat_unavailable')
           claim = requestClaim
           if (!canStart()) throw fail('integration_disabled')
-          await core.preflightAttach(who, tenderId, body)
+          await core.preflightAttach(who, tenderId, body, { dbOptions: dbOptions(s, canStart), verifyActor: verifyActor(who, subject) })
           if (!canStart()) throw fail('integration_disabled')
           // Оставляем время для транзакции; ожидание семафора и search limiter
           // уже входят в эти 12 секунд. Не повторяем и не используем ETag.
@@ -270,15 +290,19 @@ export function registerEstimatIntegration(app, { estimat, identity, issuer, pub
             const current = await actorOf(subject, s, who)
             if (!canStart() || signal.aborted) throw fail('integration_disabled')
             return core.attachLink(current, tenderId, body, { data: snapshot.data, etag: snapshot.etag, checkedAt,
-              apiKeyId: s.keyId, claim, correlationId: s.correlationId, actorSub: subject, signal, canStart })
+              apiKeyId: s.keyId, claim, correlationId: s.correlationId, actorSub: subject, signal, canStart,
+              dbOptions: dbOptions(s, canStart), verifyActor: verifyActor(current, subject, true) })
           })
           // COMMIT уже состоялся. Даже если клиент потерял ответ, повтор
           // обязан получить тот же статус/тело, а не ложный отказ.
           claim = null
           return reply.code(result.httpStatus).send(result.body)
         } finally {
-          if (claim?.kind === 'claimed') {
-            try { await core.releaseClaim(claim) } catch { /* lease истечёт; чужой/done не удаляется */ }
+          if (claim?.kind === 'claimed' && !s.expired() && !abortSignal.aborted && s.remaining() > 10) {
+            // Не продлеваем запрос за общий срок ради уборки. При отозванном
+            // ключе ещё можно освободить свой lease, но не чужой и не done.
+            const deadlineAt = Math.min(s.deadlineAt, performance.now() + 500)
+            try { await core.releaseClaim(claim, { dbOptions: { deadlineAt, signal: abortSignal } }) } catch { /* lease истечёт */ }
           }
         }
       },
@@ -295,11 +319,14 @@ export function registerEstimatIntegration(app, { estimat, identity, issuer, pub
       try {
         const { id } = parse(LINK_PARAMS, request.params); parse(EMPTY, request.query)
         if (isReadOnly()) return reply.code(503).send({ code: READONLY_CODE, error: READONLY_TEXT })
-        await capability.refresh({ external: false })
+        const deadlineAt=performance.now()+18_000
+        await capability.refresh({ external: false, dbOptions: { deadlineAt, signal: abortSignal } })
         if (!canUnlink()) throw fail('integration_disabled')
         return await core.unlink(request.auth.who, id, { expectedTargetVersion: request.body.expectedTargetVersion,
-          correlationId: randomUUID(), signal: abortSignal, canStart: canUnlink })
+          correlationId: randomUUID(), signal: abortSignal, canStart: canUnlink,
+          dbOptions: { deadlineAt, signal: abortSignal, canStart: canUnlink } })
       } catch (err) {
+        if (stopping(err)) capability.inboundSchemaFailed()
         const e = safeError(err, 'POST', config.contentMaxBytes)
         return reply.code(e.status).send({ code: e.code, error: e.message, ...(e.details === undefined ? {} : { details: e.details }) })
       }

@@ -2,6 +2,7 @@
 // Только наличие схемы/проверка подключения; ни обхода сметы, ни опроса содержимого ВОР.
 import { checkCapabilities, ESTIMAT_VOR_CONTENT_OPERATIONS } from './estimatApi.js'
 import { EstimatError } from './estimatClient.js'
+import { dbDeadlineError } from './db.js'
 
 export const ESTIMAT_LIVE_SCOPES = Object.freeze(['estimates:read', 'vor:read'])
 export const ESTIMAT_LIVE_ROLE = 'engineer' // Инженер-сметчик; rp в EstiMat — УОК-офис.
@@ -72,6 +73,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   let specState = 'unknown'
   let cachedSpec = null
   let schemaChecking = null
+  let schemaEpoch = 0, schemaSerial = 0, appliedSchemaSerial = 0
   let externalChecking = null
   let externalAdminRequested = false
   let timer = null
@@ -96,17 +98,25 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     }
   }
 
-  function checkSchema() {
+  function checkSchema(dbOptions) {
     if (!db || signal.aborted) return Promise.resolve(false)
-    schemaChecking ??= (async () => {
+    const check = async () => {
       const wasLiveReady = liveSchemaReady
+      const epoch = schemaEpoch, serial = ++schemaSerial
+      const current = () => epoch === schemaEpoch && serial >= appliedSchemaSerial && !signal.aborted
       try {
-        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions, liveTables, liveFunctions, inboundFunctions])).rows[0])
+        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions, liveTables, liveFunctions, inboundFunctions])).rows[0], dbOptions)
+        if (!current()) return schemaReady
+        appliedSchemaSerial = serial
         schemaReady = row?.ready === true
         liveSchemaReady = schemaReady && row?.liveReady === true
         inboundSchemaReady = liveSchemaReady && row?.inboundReady === true
         schemaReason = schemaReady ? null : 'no_schema'
       } catch (err) {
+        // Срок отдельного входящего запроса не доказывает исчезновение схемы.
+        if (dbDeadlineError(err)) throw err
+        if (!current()) return schemaReady
+        appliedSchemaSerial = serial
         schemaReady = false
         liveSchemaReady = false
         inboundSchemaReady = false
@@ -117,7 +127,11 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
         invalidate(configInvalid ? 'config_invalid' : api?.configured ? 'not_checked' : 'not_configured', false)
       }
       return schemaReady
-    })().finally(() => { schemaChecking = null })
+    }
+    // Входящий вызов имеет свой срок: не привязываем его к чужому долгому
+    // фоновому запросу и не отменяем этот фон его AbortSignal.
+    if (dbOptions) return check()
+    schemaChecking ??= check().finally(() => { schemaChecking = null })
     return schemaChecking
   }
 
@@ -194,8 +208,8 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
 
   // Явная команда администратора может проверить подключение при выключенном live. Без неё
   // фон при live=off не вызывает даже capabilities/OpenAPI. Проверки соединения объединяются.
-  function refresh({ external = config.live === true, admin = false } = {}) {
-    if (!external) return checkSchema()
+  function refresh({ external = config.live === true, admin = false, dbOptions } = {}) {
+    if (!external) return checkSchema(dbOptions)
     if (signal.aborted) return Promise.resolve(false)
     if (admin) externalAdminRequested = true
     externalChecking ??= (async () => {
@@ -250,9 +264,9 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     // У Э5 отказ авторизации при чтении источника сразу снимает готовность до следующей проверки.
     keyFailed: (err) => invalidate(failReason(err)),
     // Между проверкой наличия схемы и функцией администратора мог состояться откат миграции.
-    schemaFailed() { schemaReady = false; liveSchemaReady = false; inboundSchemaReady = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
-    liveSchemaFailed() { liveSchemaReady = false; inboundSchemaReady = false; invalidate('not_checked', false) },
-    inboundSchemaFailed() { inboundSchemaReady = false },
+    schemaFailed() { schemaEpoch++; schemaReady = false; liveSchemaReady = false; inboundSchemaReady = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
+    liveSchemaFailed() { schemaEpoch++; liveSchemaReady = false; inboundSchemaReady = false; invalidate('not_checked', false) },
+    inboundSchemaFailed() { schemaEpoch++; inboundSchemaReady = false },
     start() { if (!timer) schedule(0) },
     async stop() {
       controller.abort()

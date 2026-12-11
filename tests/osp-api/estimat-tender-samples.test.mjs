@@ -73,5 +73,16 @@ describe('У6: фактические образцы Tender',()=>{
       else if(code==='replace_confirmation_required')keys(b.details,['linkId','sourceVorId','sourceVorNo','linkedByName'])
       else assert.equal(b.details,undefined)
     }
+    // Эти отказы не могут возникнуть при создании нового слота. Они сняты
+    // с того же настоящего занятого слота, что и успешное создание/замена.
+    const created=read('post-created'),confirm=read('post-refusal-replace_confirmation_required'),stale=read('post-refusal-target_version_conflict')
+    const target=created.response.body
+    for(const s of [confirm,stale])assert.equal(s.request.body.targetVorId,target.targetVorId)
+    assert.equal(confirm.request.body.expectedTargetVersion,target.targetVersion)
+    assert.equal(confirm.request.body.replaceConfirmed,false)
+    assert.equal(confirm.response.body.details.linkId,target.linkId)
+    assert.equal(confirm.response.body.details.sourceVorId,created.request.body.sourceVorId)
+    assert.notEqual(stale.request.body.expectedTargetVersion,stale.response.body.details.currentTargetVersion)
+    assert.equal(stale.response.body.details.currentTargetVersion,target.targetVersion)
   })
 })

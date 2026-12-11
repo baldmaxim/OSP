@@ -193,6 +193,77 @@ describe('osp-api: обёртка транзакции — единственн�
       assert.ok(db.stats().total <= 2)
     } finally { await db.close() }
   })
+  it('абсолютный срок включает очередь pool; поздно выданное соединение не начинает транзакцию', async () => {
+    const db = open({ max: 1, connectionTimeoutMs: 2000 })
+    let entered, release, ran = false
+    const held = new Promise(resolve => { entered = resolve }), hold = new Promise(resolve => { release = resolve })
+    const owner = db.read(null, async () => { entered(); await hold })
+    try {
+      await held
+      const begin = performance.now()
+      await assert.rejects(db.write(null, async tx => { ran = true; await tx.query("insert into notes values(90,$1,'поздно')", [ADMIN.userId]) },
+        { deadlineAt: begin + 80 }), { code: 'OSP_DB_DEADLINE' })
+      assert.ok(performance.now() - begin < 600, 'не ждём штатный pool timeout')
+      assert.equal(ran, false)
+      release(); await owner
+      assert.equal((await db.read(null, tx => tx.query('select count(*)::int as n from notes where id=90'))).rows[0].n, 0)
+      assert.equal(ran, false)
+    } finally { release(); await owner.catch(() => {}); await db.close() }
+  })
+  it('абсолютный срок включает ожидание блокировки, откат и последующие команды', async () => {
+    const db = open({ max: 2, statementTimeoutMs: 15_000, lockTimeoutMs: 5000 })
+    let entered, release
+    const held = new Promise(resolve => { entered = resolve }), hold = new Promise(resolve => { release = resolve })
+    const owner = db.write(null, async tx => { await tx.query('select id from notes where id=1 for update'); entered(); await hold })
+    try {
+      await held
+      const begin = performance.now()
+      await assert.rejects(db.write(null, async tx => {
+        await tx.query("insert into notes values(91,$1,'откат')", [ADMIN.userId])
+        await tx.query("update notes set body='не записать' where id=1")
+      }, { deadlineAt: begin + 100 }), err => ['OSP_DB_DEADLINE','55P03','57014'].includes(err.code))
+      assert.ok(performance.now() - begin < 700)
+      release(); await owner
+      assert.equal((await db.read(null, tx => tx.query('select count(*)::int as n from notes where id=91'))).rows[0].n, 0)
+      assert.equal((await db.read(null, tx => tx.query('select body from notes where id=1'))).rows[0].body, 'админа')
+      const deadlineAt = performance.now() + 150
+      await db.read(null, tx => tx.query('select pg_sleep(0.09)'), { deadlineAt })
+      await assert.rejects(db.write(null, async tx => {
+        await tx.query('select pg_sleep(0.09)')
+        await tx.query("insert into notes values(92,$1,'поздно')", [ADMIN.userId])
+      }, { deadlineAt }), err => ['OSP_DB_DEADLINE','57014'].includes(err.code))
+      assert.equal((await db.read(null, tx => tx.query('select count(*)::int as n from notes where id=92'))).rows[0].n, 0)
+    } finally { release(); await owner.catch(() => {}); await db.close() }
+  })
+  it('срок/отмена в callback и барьер перед COMMIT не оставляют поздних записей', async () => {
+    const db = open()
+    let entered, release
+    const held = new Promise(resolve => { entered = resolve }), hold = new Promise(resolve => { release = resolve })
+    const controller = new AbortController()
+    let lateQuery = false
+    const pending = db.write(null, async tx => {
+      await tx.query("insert into notes values(93,$1,'откат')", [ADMIN.userId]); entered(); await hold
+      try { await tx.query("insert into notes values(94,$1,'поздно')", [ADMIN.userId]); lateQuery = true } catch { /* отмена */ }
+    }, { deadlineAt: performance.now()+1000, signal: controller.signal })
+    try {
+      await held; const refused = assert.rejects(pending, { code: 'OSP_DB_CANCELLED' }); controller.abort(); await refused
+      release(); await new Promise(resolve => setImmediate(resolve))
+      assert.equal(lateQuery, false)
+      let allowed = true
+      await assert.rejects(db.write(null, async tx => {
+        await tx.query("insert into notes values(95,$1,'откат')", [ADMIN.userId]); allowed = false
+      }, { deadlineAt: performance.now()+1000, canStart: () => allowed }), { code: 'OSP_DB_CANCELLED' })
+      assert.equal((await db.read(null, tx => tx.query('select count(*)::int as n from notes where id between 93 and 95'))).rows[0].n, 0)
+    } finally { release(); await pending.catch(() => {}); await db.close() }
+  })
+  it('абсолютный срок ограничивает recovery probe раньше его штатного тайм-аута', async () => {
+    const db = open({ connectionTimeoutMs: 1000, recoveryProbe: () => new Promise(() => {}) })
+    try {
+      const begin = performance.now()
+      await assert.rejects(db.read(null, () => assert.fail('нельзя начинать транзакцию'), { deadlineAt: begin + 90 }), { code: 'OSP_DB_DEADLINE' })
+      assert.ok(performance.now() - begin < 600)
+    } finally { await db.close() }
+  })
 
   it('запись на реплике (25006) уничтожает соединение: следующая транзакция проходит на новом', async () => {
     const db = open({ max: 1 })

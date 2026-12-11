@@ -6,6 +6,8 @@ import { validateVorContent, isEstimatContentToken, TENDER_VOR_LINK_REFUSALS } f
 import { EstimatLiveStoreError, decodeEstimatContent } from './estimatLiveStore.js'
 import { buildEstimatBasis, estimatActuality } from '../shared/estimatLiveDiff.js'
 import { shownMainTenderStatus } from '../shared/tenderStatuses.js'
+import { DB_DEADLINE, dbDeadlineError } from './db.js'
+import { ESTIMAT_NO_SCHEMA_CODES } from './estimatCapability.js'
 
 export const ESTIMAT_LINK_ROUTE = 'vor-links'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -113,6 +115,10 @@ function safeSqlDetails(code,raw) {
 }
 function safeError(err,{list=false,maxBytes}={}) {
   if (err instanceof EstimatIntegrationError) return err
+  if (ESTIMAT_NO_SCHEMA_CODES.includes(err?.code)||ESTIMAT_NO_SCHEMA_CODES.includes(err?.cause?.code)) {
+    return Object.assign(fail('integration_disabled'),{noSchema:true})
+  }
+  if (dbDeadlineError(err)) return Object.assign(fail(err.code===DB_DEADLINE&&!list?'estimat_unavailable':'integration_disabled'),{dbDeadline:err.code===DB_DEADLINE})
   if (err instanceof EstimatLiveStoreError) {
     if (err.code==='source_mismatch') return fail('project_mismatch')
     if (err.code==='too_large') return fail('source_too_large',{limitBytes:maxBytes})
@@ -269,14 +275,16 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
   }
 
   return {
-    async listTenders(who,{estimatProjectId,q='',cursor=null}={}) {
+    async listTenders(who,{estimatProjectId,q='',cursor=null}={}, {dbOptions,verifyActor}={}) {
       return guarded(async()=>{
         const projectId=uuidOf(estimatProjectId)
         if (typeof q!=='string'||q.length>300||q.includes('\u0000')) throw fail('invalid_request')
         q=q.trim()
         const c=cursorOf(cursor,{projectId,q})
-        const raw=await db.read(who,async tx=>(await tx.query(
-          'select osp_private.estimat_inbound_list($1,$2,$3,$4,$5) as r',[projectId,q,c.at,c.id,c.objectId])).rows[0].r)
+        const raw=await db.read(who,async tx=>{
+          await verifyActor?.(tx)
+          return (await tx.query('select osp_private.estimat_inbound_list($1,$2,$3,$4,$5) as r',[projectId,q,c.at,c.id,c.objectId])).rows[0].r
+        }, verifyActor?{...dbOptions,repeatableRead:true}:dbOptions)
         const items=raw.items.slice(0,PAGE).map(t=>{
           const statusCode=STATUS_CODE[t.status]
           const label=statusCode==='procedure'?'Идёт тендерная процедура':shownMainTenderStatus(t.status,t.department)
@@ -289,10 +297,11 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
         return {binding:raw.binding,items,nextCursor:raw.items.length>PAGE?nextCursor(raw.items[PAGE-1],projectId,q,raw.binding.objectId):null}
       },true)
     },
-    async preflightAttach(who,tenderId,body) {
-      return guarded(()=>db.read(who,tx=>preflight(tx,uuidOf(tenderId),normalizeBody(body))))
+    async preflightAttach(who,tenderId,body,{dbOptions,verifyActor}={}) {
+      return guarded(()=>db.read(who,async tx=>{await verifyActor?.(tx);return preflight(tx,uuidOf(tenderId),normalizeBody(body))},
+        verifyActor?{...dbOptions,repeatableRead:true}:dbOptions))
     },
-    async claimRequest({apiKeyId,idempotencyKey,requestSha256,route,correlationId,signal,canStart}) {
+    async claimRequest({apiKeyId,idempotencyKey,requestSha256,route,correlationId,signal,canStart,dbOptions}) {
       return guarded(async()=>{
         const key=uuidOf(apiKeyId), idem=uuidOf(idempotencyKey), corr=uuidOf(correlationId)
         if (typeof requestSha256!=='string'||requestSha256.length!==64||!SHA.test(requestSha256)||route!==ESTIMAT_LINK_ROUTE) throw fail('invalid_request')
@@ -321,24 +330,27 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           if (!takeover) throw fail('idempotency_in_progress')
           writable(signal,canStart)
           return {kind:'claimed',apiKeyId:key,idempotencyKey:idem,requestSha256,route,lease:takeover.lease}
-        })
+        },dbOptions)
       })
     },
     // Обязателен перед выдачей сохранённого HTTP-ответа; в частности, scope мог измениться
     // после первого запроса. Не требуем текущей версии/статуса/edit — это не новая запись.
-    async authorizeReplay(who,tenderId,replay) {
+    async authorizeReplay(who,tenderId,replay,{dbOptions,verifyActor}={}) {
       return guarded(async()=>{
         const t=uuidOf(tenderId)
         if (replay?.kind!=='replay') throw fail('invalid_request')
         const r=replayOf(replay)
         // В ответе замены два исторических идентификатора. После переназначения тендера
         // новый объект может быть доступен, а прежний — уже нет; оба охвата в одном снимке.
-        await db.read(who,tx=>tx.query('select osp_private.estimat_inbound_replay_authorize($1,$2,$3,$4,$5)',
-          [r.apiKeyId,t,r.body.linkId,r.body.replaced?.linkId??null,at()]))
+        await db.read(who,async tx=>{
+          await verifyActor?.(tx)
+          return tx.query('select osp_private.estimat_inbound_replay_authorize($1,$2,$3,$4,$5)',
+            [r.apiKeyId,t,r.body.linkId,r.body.replaced?.linkId??null,at()])
+        },verifyActor?{...dbOptions,repeatableRead:true}:dbOptions)
         return {httpStatus:r.httpStatus,body:r.body}
       })
     },
-    async releaseClaim(claim) {
+    async releaseClaim(claim,{dbOptions}={}) {
       return guarded(async()=>{
         const c=claimOf(claim)
         if (blocked()) return false
@@ -347,7 +359,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           const res=await tx.query(`delete from osp_private.integration_requests where ${CLAIM_MATCH}`,claimArgs(c))
           writable()
           return res.rowCount===1
-        })
+        },dbOptions)
       })
     },
     async cleanupRequests({limit=100}={}) {
@@ -369,7 +381,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
     },
     // Ошибка откатывает всё; caller вызывает releaseClaim отдельно также при сетевом/предварительном отказе.
     // Передача claim не даёт прав: сверяем тело+sub+тендер, действующий ключ, lease, реальный who.
-    async attachLink(who,tenderId,body,{data,etag,checkedAt,apiKeyId,claim,correlationId,actorSub,signal,canStart}={}) {
+    async attachLink(who,tenderId,body,{data,etag,checkedAt,apiKeyId,claim,correlationId,actorSub,signal,canStart,dbOptions,verifyActor}={}) {
       return guarded(async()=>{
         const t=uuidOf(tenderId), b=normalizeBody(body), c=claimOf(claim), key=uuidOf(apiKeyId), corr=uuidOf(correlationId)
         if (typeof who?.userId!=='string'||who.userId.length!==36||!UUID.test(who.userId)) throw fail('actor_unknown')
@@ -383,6 +395,10 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
         if (!Number.isInteger(data.vorNo)||data.vorNo<1) throw fail('estimat_unavailable')
         writable(signal,canStart)
         return db.write(who,async tx=>{
+          writable(signal,canStart)
+          // Точный issuer/sub подтверждается и удерживается модулем identity
+          // в этой же транзакции. При снятой/переназначенной связи записи нет.
+          await verifyActor?.(tx)
           writable(signal,canStart)
           // Ключ → строка идемпотентности → advisory объекта → тендер → слот/файл → источник.
           await tx.mark('internal')
@@ -472,10 +488,10 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           return finish(tx,c,{httpStatus:old?200:201,body:{linkId,targetVorId:slotId,targetVersion:version,
             sourceContentToken:data.contentToken,status:'linked',actuality:'not_released',
             replaced:old?{linkId:old.linkId,sourceVorId:old.sourceVorId}:null,url:url(t,slotId)}},signal,canStart)
-        })
+        },dbOptions)
       })
     },
-    async unlink(who,linkId,{expectedTargetVersion,correlationId,signal,canStart}={}) {
+    async unlink(who,linkId,{expectedTargetVersion,correlationId,signal,canStart,dbOptions}={}) {
       return guarded(async()=>{
         const l=uuidOf(linkId), expected=versionOf(expectedTargetVersion)
         uuidOf(correlationId)
@@ -500,7 +516,7 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           await audit(tx,{tenderId:current.tenderId,user,kind:'estimat_vor_unlinked'})
           writable(signal,canStart)
           return result
-        })
+        },dbOptions)
       })
     },
   }

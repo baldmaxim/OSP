@@ -224,11 +224,11 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   // Будущий входящий API EstiMat (Э6): только сохранённый ключ портала ровно с estimat.
   // Даже при OSP_API_KEYS_SOURCE=env не доверяем строке окружения, нет допуска без базы.
   // id — обязательный для журнала/идемпотентности; префикс ключа не является правом.
-  async function resolveEstimat(provided) {
+  async function resolveEstimat(provided, dbOptions) {
     if (!db) throw NO_DB()
     let row
     try {
-      row = await db.read(null, async (tx) => (await tx.query(LOOKUP_SQL, [hashKey(provided)])).rows[0] || null)
+      row = await db.read(null, async (tx) => (await tx.query(LOOKUP_SQL, [hashKey(provided)])).rows[0] || null, dbOptions)
     } catch (err) {
       if (MISSING_CODES.has(String(err?.code || ''))) throw NO_TABLE()
       throw err

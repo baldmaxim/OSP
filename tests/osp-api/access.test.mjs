@@ -88,6 +88,7 @@ describe('osp-api: права объявлены на маршруте, закр
     newPortalApp = buildApp({ logger: false, config: { ...baseConfig,
       db: { url: 'postgres://fake:fake@localhost/fake', poolMax: 2 },
       dbGateway: { upstream: 'http://127.0.0.1:9', secret: 'gateway-secret-0123456789-abcdefghij', dbRole: 'api_login' },
+      webGate: { enabled: true, token: 'synthetic-web-gate' },
       estimat: { live: false, inbound: false, timers: false },
     }, deps: { ...defaultDeps, createDb: () => fakeDb } })
   })
@@ -277,6 +278,15 @@ describe('osp-api: права объявлены на маршруте, закр
         assert.equal(r.json().error,'integration_disabled')
       }
     }
+    const inboundPost='/api/integration/v1/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/vor-links'
+    const malformed=await newPortalApp.inject({method:'POST',url:inboundPost,headers:{'content-type':'application/json'},payload:'{broken'})
+    assert.equal(malformed.statusCode,503,'флаг проверен до общего parser')
+    assert.equal(malformed.json().error,'integration_disabled')
+    assert.equal(malformed.json().correlationId,malformed.headers['x-correlation-id'])
+    const gate=await newPortalApp.inject({method:'POST',url:inboundPost,headers:{'x-forwarded-for':'203.0.113.2','content-type':'application/json'},payload:'{broken'})
+    assert.equal(gate.statusCode,401,'общий web gate остаётся закрытым, только wire-конверт унифицирован')
+    assert.equal(gate.json().error,'api_key_invalid')
+    assert.equal(gate.json().correlationId,gate.headers['x-correlation-id'])
     // Шлюз данных здесь не настроен (данные в Supabase): маршрут закрыт для всех. Права самого шлюза —
     // tests/osp-api/db-gateway.test.mjs.
     for (const method of ['GET', 'POST', 'PATCH', 'DELETE']) {

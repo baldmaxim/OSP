@@ -1,38 +1,38 @@
 {
-  "about": "Синтетический отказ реального обработчика Tender",
+  "about": "Реальный занятый слот и устаревший непрозрачный токен версии.",
   "request": {
     "method": "POST",
-    "url": "/api/integration/v1/tenders/00000000-0000-4000-8000-000000000001/vor-links",
+    "url": "/api/integration/v1/tenders/000026b8-0000-4000-8000-0000000003db/vor-links",
     "headers": {
       "Authorization": "Bearer <синтетический ключ>",
-      "X-Actor-Kc-Sub": "00000000-0000-4000-8000-000000000003",
-      "X-Correlation-Id": "00000000-0000-4000-8000-000000000008",
-      "Idempotency-Key": "00000000-0000-4000-8000-000000000009"
+      "X-Actor-Kc-Sub": "000026b8-0000-4000-8000-0000000003d9",
+      "X-Correlation-Id": "000026b8-0000-4000-8000-0000000003df",
+      "Idempotency-Key": "000026b8-0000-4000-8000-0000000003e0"
     },
     "body": {
-      "estimatProjectId": "10000000-0000-4000-8000-000000000001",
+      "estimatProjectId": "000026b8-0000-4000-8000-0000000003d6",
       "estimateId": "90000000-0000-4000-8000-000000000001",
-      "sourceVorId": "d0000000-0000-4000-8000-000000000001",
-      "sourceContentToken": "sha256:57eeb0dca639cf68bdaa52fbc2b2e71d2b9660f3e6fd2c1a7af2ca84efce6608",
-      "targetVorId": null,
-      "expectedTargetVersion": null,
-      "replaceConfirmed": false,
-      "name": "Синтетическая ВОР",
-      "actorName": "Вымышленный сотрудник"
+      "sourceVorId": "000026b8-0000-4000-8000-0000000000b5",
+      "sourceContentToken": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+      "targetVorId": "97fcb0af-4428-4386-8603-01e5d1a5c513",
+      "expectedTargetVersion": "stale-version",
+      "replaceConfirmed": true,
+      "name": null,
+      "actorName": "Чужое имя из тела"
     }
   },
   "response": {
     "status": 409,
     "headers": {
-      "X-Correlation-Id": "00000000-0000-4000-8000-000000000008"
+      "X-Correlation-Id": "000026b8-0000-4000-8000-0000000003df"
     },
     "body": {
       "error": "target_version_conflict",
       "message": "Цель ВОР изменилась — перечитайте список",
       "details": {
-        "currentTargetVersion": "opaque:18"
+        "currentTargetVersion": "2"
       },
-      "correlationId": "00000000-0000-4000-8000-000000000008"
+      "correlationId": "000026b8-0000-4000-8000-0000000003df"
     }
   }
 }

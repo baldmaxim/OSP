@@ -27,12 +27,12 @@
       "X-Correlation-Id": "000026b8-0000-4000-8000-0000000003e2"
     },
     "body": {
-      "url": "https://tender.example.invalid/tenders/000026b8-0000-4000-8000-0000000003db?tab=package#vor-0db9c5dd-6a4e-41b8-a94a-c1d85d0b8319",
-      "linkId": "14247e00-80a5-4e9e-92dc-f25e66a36c70",
+      "url": "https://tender.example.invalid/tenders/000026b8-0000-4000-8000-0000000003db?tab=package#vor-97fcb0af-4428-4386-8603-01e5d1a5c513",
+      "linkId": "e77b163f-6f1c-42e8-bcbf-4838905e2e4c",
       "status": "linked",
       "replaced": null,
       "actuality": "not_released",
-      "targetVorId": "0db9c5dd-6a4e-41b8-a94a-c1d85d0b8319",
+      "targetVorId": "97fcb0af-4428-4386-8603-01e5d1a5c513",
       "targetVersion": "2",
       "sourceContentToken": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
     }
