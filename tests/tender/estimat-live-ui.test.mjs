@@ -125,6 +125,73 @@ describe('Живые ВОР: настоящий экран сотрудника'
     }finally{await close()}
   })
 
+  it('локальные действия готового выпуска при недоступном ключе: отдельная готовность, права и отказ охвата',async()=>{
+    for(const [extra,publish,load] of [
+      ['&publicationMode=key-off&detailStatus=503',true,true],
+      ['&publicationMode=schema-off',false,false],
+      ['&publicationMode=storage-off',false,true],
+      ['&publicationMode=old',false,false],
+      ['&publicationMode=readonly',false,false],
+      ['&publicationMode=key-off&noEdit=tenders',true,false],
+      ['&publicationMode=key-off&detailStatus=401',false,false],
+      ['&publicationMode=key-off&detailStatus=403',false,false],
+      ['&publicationMode=key-off&detailStatus=404',false,false],
+    ]){
+      const {page,errors,close}=await open({extra})
+      try{
+        await card(page).getByText('Выпуск №1',{exact:false}).waitFor()
+        if(extra.includes('detailStatus'))await card(page).getByRole('alert').waitFor()
+        else await card(page).getByText('Живая штукатурка',{exact:false}).first().waitFor()
+        await page.waitForFunction(()=>window.__estimatState.calls.some(c=>c.path.endsWith('/live')&&c.path.includes('/links/')))
+        assert.equal(await btn(page,'Повторно опубликовать').isEnabled(),publish,extra)
+        assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isEnabled(),load,extra)
+        if(extra.includes('key-off')){
+          assert.equal(await btn(page,'Сформировать выпуск').isDisabled(),true)
+          assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
+          assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
+        }
+        if(publish&&load&&extra.includes('detailStatus=503')){
+          await btn(page,'Повторно опубликовать').click()
+          await card(page).getByText('Выпуск опубликован.',{exact:true}).waitFor()
+          assert.equal((await calls(page)).filter(c=>c.path.endsWith('/publish')).length,1)
+          await btn(page,'Загрузить выпуск во вкладку ВОР').click()
+          await card(page).getByRole('dialog').getByRole('button',{name:'Подтвердить'}).click()
+          await card(page).getByText('Выпуск загружен.',{exact:true}).waitFor()
+          assert.equal((await calls(page)).filter(c=>c.path.endsWith('/load-estimate')).length,1)
+        }
+        assert.deepEqual(errors,[])
+      }finally{await close()}
+    }
+  })
+
+  it('потерян ответ публикации: повторное чтение указателя и уже раскрытого обычного списка без нового POST',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      await page.getByRole('button',{name:/Файлы ВОР/}).click()
+      const files=page.locator('.tvr-panel')
+      await files.getByText('ВОР выпуск №1.xlsx',{exact:true}).waitFor()
+      await btn(page,'Сформировать выпуск').click()
+      await card(page).getByText('Выпуск №2',{exact:false}).waitFor()
+      await page.evaluate(()=>{
+        const s=window.__estimatState;s.loseNextPublish=true
+        // Ошибка счётчика не должна мешать отдельному чтению открытой панели.
+        s.afterPublish=()=>{let once=true;window.__fakeHold=q=>{
+          if(once&&q.table==='s3_documents'&&q.op==='select'){once=false;return {error:{code:'XX000',message:'Синтетический отказ счётчика'}}}
+          return {}
+        }}
+      })
+      await btn(page,'Опубликовать участникам').click()
+      await card(page).getByText(/Текущая публикация этого выпуска подтверждена повторным чтением/).waitFor()
+      await card(page).getByText(/Не удалось перечитать счётчик/).waitFor()
+      await files.getByText('ВОР выпуск №2.xlsx',{exact:true}).waitFor()
+      assert.equal((await calls(page)).filter(c=>c.path.endsWith('/publish')).length,1)
+      assert.equal(await btn(page,'Опубликовать участникам').isDisabled(),true)
+      assert.equal(await files.getByText('ВОР выпуск №1.xlsx',{exact:true}).count(),0)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
   it('пустой архив не публикуется, явная загрузка очищает только текущий состав; несовместимый выпуск не публикуется',async()=>{
     const {page,errors,close}=await open()
     try{
@@ -381,6 +448,10 @@ describe('Живые ВОР: настоящий экран сотрудника'
     const {page,errors,close}=await open()
     try{
       await waitCard(page)
+      // Загружаем неизменяемый состав только что сформированного выпуска,
+      // а не свежий DTO, который мог отличаться от выпуска №1.
+      await btn(page,'Сформировать выпуск').click()
+      await card(page).getByText('Выпуск №2',{exact:false}).waitFor()
       await btn(page,'Загрузить выпуск во вкладку ВОР').click()
       const dialog=card(page).getByRole('dialog');await dialog.waitFor()
       await page.evaluate(()=>{window.__fakeErrors={...window.__fakeErrors,tender_estimate_items:{code:'503',message:'Отказ чтения'}}})
@@ -428,7 +499,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await card(page).getByText(/Последний успешный снимок от/).waitFor();assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
       assert.equal(await card(page).getByText(/В текущем составе:/).count(),0)
       await page.evaluate(()=>{const s=window.__estimatState;s.transformDetail=null;s.summary.enabled=false})
-      await btn(page,'Проверить сейчас').click();await card(page).getByText(/Интеграция недоступна/).waitFor();assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
+      await btn(page,'Проверить сейчас').click();await card(page).getByText(/Чтение EstiMat недоступно/).waitFor();assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
       assert.deepEqual(errors,[])
     }finally{await close()}
   })

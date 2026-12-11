@@ -35,7 +35,7 @@ const link=(id,slot,data,over={})=>({linkId:id,slotId:slot,tenderId:'tender-1',o
   lastReleaseId:null,priceChanged:true,releases:[],actuality:'not_released',fresh:true,...over})
 const data2={...structuredClone(changed),vorId:uuid(70),name:'Отдельный источник',contentToken:tok(4)}
 const summary={enabled:true,disabledReason:null,readOnly:false,intervalSec:300,tenderId:'tender-1',objectId:'obj-1',status:'Идет тендерная процедура',
-  deletedAt:null,canEdit:true,binding,slots:[
+  deletedAt:null,canEdit:true,publicationReady:true,publicationEnabled:true,publicationStorageReady:true,canPublish:true,canLoad:true,binding,slots:[
     {slotId,name:'Корпус 1',estimateName:'Корпус 1',versionGroupId:slotId,targetVersion:'2',archivedAt:null,currentPublication:{publicationId:uuid(100),releaseId,s3DocumentId:uuid(99),publishedAt:now},
       links:[link(linkId,slotId,changed,{actuality:'changed',releasedToken:original.contentToken,lastReleaseId:releaseId,releases:[firstRelease]})]},
     {slotId:slot2,name:'Новая живая ВОР',estimateName:null,versionGroupId:null,targetVersion:'1',archivedAt:null,currentPublication:null,links:[link(link2,slot2,data2)]},
@@ -53,12 +53,27 @@ const projects=[{id:original.projectId,code:'П-1',name:'Проект А',boundO
   {id:uuid(80),code:'П-2',name:'Свободный проект',boundObjectId:null},{id:uuid(81),code:'П-3',name:'Занятой проект',boundObjectId:'obj-2',boundObjectName:'Объект Б'}]
 const state={summary,adminStatus,projects,calls:[],slotId,linkId,slot2,link2,frozenSlot,frozenLink,releaseId,oldVersion,
   nextRelease:{},fail:null,delay:null}
+// Раздельная готовность локального контура не зависит от ключа EstiMat.
+const publicationMode=params.get('publicationMode')
+if(publicationMode){
+  summary.slots[0].currentPublication=null
+  if(publicationMode==='key-off')Object.assign(summary,{enabled:false,disabledReason:'estimat_unavailable',canEdit:false})
+  if(publicationMode==='schema-off')Object.assign(summary,{publicationReady:false,publicationEnabled:false,canPublish:false,canLoad:false})
+  if(publicationMode==='storage-off')Object.assign(summary,{publicationStorageReady:false,canPublish:false})
+  if(publicationMode==='readonly')Object.assign(summary,{readOnly:true,publicationEnabled:false,canPublish:false,canLoad:false})
+  if(publicationMode==='old')for(const key of ['publicationReady','publicationEnabled','publicationStorageReady','canPublish','canLoad'])delete summary[key]
+}
+const detailStatus=Number(params.get('detailStatus'))
+if(detailStatus)state.fail=c=>/\/links\/[^/]+\/live$/.test(c.path)?{status:detailStatus,code:detailStatus===503?'estimat_unavailable':detailStatus===404?'not_found':'forbidden'}:null
 window.__estimatState=state
 let seeded=false, seq=200
 export function seedVersions(){
   if(seeded||!enabled||!window.__fakeDb)return
   seeded=true
   const db=window.__fakeDb
+  const p=summary.slots[0].currentPublication
+  if(p)db.s3_documents.push({id:p.s3DocumentId,owner_type:'tender',owner_id:'tender-1',doc_category:'vor_statement',file_name:'ВОР выпуск №1.xlsx',s3_key:'fixture/first.xlsx',version_group_id:slotId,created_at:now,size_bytes:1000})
+  window.__fakeTouch('s3_documents')
   const rows=db.tender_estimate_items.filter(r=>r.tender_id==='tender-1')
   const names=[...new Set(rows.map(r=>r.estimate_name))]
   db.tender_estimate_versions=names.map((name,i)=>{
@@ -125,7 +140,7 @@ if(params.has('persistEstimat')){
 const safePrices=data=>({works:data.rows.map(r=>({itemId:r.id,unitPrice:98765.43,total:123456.78})),
   materials:data.rows.flatMap(r=>r.materials.map(m=>({itemId:r.id,materialId:m.id,unitPrice:98765.43,total:123456.78})))})
 const context=()=>({enabled:summary.enabled,disabledReason:summary.disabledReason,readOnly:summary.readOnly,intervalSec:summary.intervalSec,tenderId:summary.tenderId,
-  objectId:summary.objectId,status:summary.status,deletedAt:summary.deletedAt,canEdit:summary.canEdit,binding:summary.binding})
+  objectId:summary.objectId,status:summary.status,deletedAt:summary.deletedAt,canEdit:summary.canEdit,binding:summary.binding,publicationReady:summary.publicationReady,publicationEnabled:summary.publicationEnabled,publicationStorageReady:summary.publicationStorageReady,canPublish:summary.canPublish,canLoad:summary.canLoad})
 async function fakeFetch(url,init={}){
   const path=new URL(url,location.origin)
   const call={path:path.pathname,query:Object.fromEntries(path.searchParams),method:init.method||'GET',body:init.body?JSON.parse(init.body):null,idempotencyKey:init.headers?.['Idempotency-Key']}
@@ -183,12 +198,18 @@ async function fakeFetch(url,init={}){
   }
   const rm=/^\/api\/estimat\/releases\/([^/]+)\/(.+)$/.exec(path.pathname)
   if(rm){
-    const {slot,link,release:r}=lookupRelease(rm[1]);if(!r)return err(404,'not_found')
+    const {slot,release:r}=lookupRelease(rm[1]);if(!r)return err(404,'not_found')
     if(rm[2]==='download')return json({presigned_url:'data:application/octet-stream;base64,UEsDBA==',expires_in:30,file_name:'Выпуск.xlsx'})
     if(rm[2]==='publish'){
       if(call.body.expectedTargetVersion!==slot.targetVersion)return err(409,'conflict')
       const docId=uuid(seq++);r.publishedAt=r.publishedAt||now;r.s3DocumentId=r.s3DocumentId||docId
-      slot.currentPublication={publicationId:uuid(seq++),releaseId:r.releaseId,s3DocumentId:docId,publishedAt:now};bump(slot);return json({publication:slot.currentPublication})
+      slot.currentPublication={publicationId:uuid(seq++),releaseId:r.releaseId,s3DocumentId:docId,publishedAt:now}
+      slot.versionGroupId ||= slot.slotId
+      window.__fakeDb.s3_documents.push({id:docId,owner_type:'tender',owner_id:'tender-1',doc_category:'vor_statement',file_name:`ВОР выпуск №${r.seq}.xlsx`,s3_key:`fixture/${docId}.xlsx`,version_group_id:slot.versionGroupId,created_at:new Date(Date.parse(now)+seq*1000).toISOString(),size_bytes:1000})
+      window.__fakeTouch('s3_documents');bump(slot)
+      state.afterPublish?.()
+      if(state.loseNextPublish){state.loseNextPublish=false;throw new TypeError('Потерян ответ')}
+      return json({...slot.currentPublication,targetVorId:slot.slotId,targetVersion:slot.targetVersion,already:false})
     }
     if(rm[2]==='load-estimate'){
       const name=slot.estimateName||call.body.estimateName
@@ -196,7 +217,7 @@ async function fakeFetch(url,init={}){
       if((found?.id||null)!==call.body.expectedEstimateVersion||slot.targetVersion!==call.body.expectedTargetVersion)return err(409,'conflict')
       if(found)found.superseded_at=now
       for(const row of db.tender_estimate_items.filter(x=>x.estimate_name===name&&x.superseded_at==null))row.superseded_at=now
-      const versionId=uuid(seq++),data=currentData.get(link.linkId),rows=r.empty?[]:data.rows.map((x,i)=>({id:uuid(seq++),tender_id:'tender-1',estimate_name:name,version_id:versionId,superseded_at:null,row_number:i+1,code:'Р',cost_name:x.description,unit:x.unit,work_volume:x.quantity,is_section:false}))
+      const versionId=uuid(seq++),data=snapshotByRelease.get(r.releaseId),rows=r.empty?[]:data.rows.map((x,i)=>({id:uuid(seq++),tender_id:'tender-1',estimate_name:name,version_id:versionId,superseded_at:null,row_number:i+1,code:'Р',cost_name:x.description,unit:x.unit,work_volume:x.quantity,is_section:false}))
       db.tender_estimate_items.push(...rows);db.tender_estimate_versions.push({id:versionId,tender_id:'tender-1',estimate_name:name,seq:(found?.seq||0)+1,created_at:now,superseded_at:null,rows_count:rows.length})
       window.__fakeTouch('tender_estimate_items');window.__fakeTouch('tender_estimate_versions');slot.estimateName=name;bump(slot);return json({versionId})
     }

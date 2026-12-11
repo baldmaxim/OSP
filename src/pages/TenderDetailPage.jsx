@@ -227,6 +227,7 @@ function TenderDetailPage() {
   // категория 'vor' — «ВОРы и РД», 'tender_package' — «Тендерный пакет»
   // Файлы раздела «ВОРы и РД» по категориям: total — «Документы (N)» архива, rd — «РД k» на карточке и в подвкладке.
   const [vorRdCounts, setVorRdCounts] = useState({ total: 0, rd: 0, vor: 0 })
+  const vorRdCountRequest=useRef(0)
   const [packageDocsModalOpen, setPackageDocsModalOpen] = useState(false)
   // Окно «Документы (N)» строки архива «ВОРы и РД»: списки РД, ВОР и прежних файлов.
   const [vorRdDocsModalOpen, setVorRdDocsModalOpen] = useState(false)
@@ -250,12 +251,17 @@ function TenderDetailPage() {
   }
   // «ВОРы и РД» считаем по всем категориям раздела: РД (PDF), ВОР и файлы,
   // загруженные до разделения (миграция 20260918); тем же запросом — отдельно РД.
-  const refreshVorDocCount = async () => {
+  const refreshVorDocCount = async (invalidateOnError=false) => {
+    const request=++vorRdCountRequest.current
     try {
       const counts = await countVorRdDocsByCategory(tenderId)
-      if (activeTenderId.current === tenderId) setVorRdCounts(counts)
+      if (activeTenderId.current===tenderId&&request===vorRdCountRequest.current){setVorRdCounts(counts);return true}
+      return false
     } catch (err) {
-      console.error('Ошибка загрузки счётчика ВОРов и РД:', err.message)
+      if(invalidateOnError===true){
+        if(activeTenderId.current===tenderId&&request===vorRdCountRequest.current)setVorRdCounts(v=>({...v,total:null,vor:null}))
+      }else console.error('Ошибка загрузки счётчика ВОРов и РД:', err.message)
+      return false
     }
   }
   const refreshPackageDocCount = () => refreshDocCount('tender_package', setPackageDocCount)
@@ -854,8 +860,12 @@ function TenderDetailPage() {
   // Выпуск/публикация и загрузка состава — разные операции. Обновляем
   // только существующие потребители страницы, не трогаем старые КП.
   const refreshPublishedVor = async () => {
-    await refreshVorDocCount()
-    if (activeTenderId.current === tenderId) setVorRdFilesVersion(v => v + 1)
+    if(activeTenderId.current!==tenderId)return
+    // Обычная версия файла могла появиться даже при потерянном HTTP-ответе.
+    // Переоткрытый/смонтированный список перечитываем независимо от счётчика.
+    setVorRdCounts(v=>({...v,total:null,vor:null}))
+    setVorRdFilesVersion(v=>v+1)
+    if(!await refreshVorDocCount(true))throw new Error('Не удалось перечитать счётчик файлов ВОР')
   }
   const refreshLoadedVor = async name => {
     if (activeTenderId.current!==tenderId) return

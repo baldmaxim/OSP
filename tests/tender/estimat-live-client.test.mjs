@@ -2,7 +2,7 @@ import { describe,it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createEstimatClient } from '../../src/api/estimatClient.js'
 import { mergeLiveVorTree, liveCounts, liveActions, liveSlotFromHash, liveVorHref, lastReleaseOf, canViewLivePrices,
-  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement } from '../../src/utils/estimatLiveUiModel.js'
+  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement, observedPublication } from '../../src/utils/estimatLiveUiModel.js'
 import { loadEstimatNotifications } from '../../src/services/estimatLive.js'
 import { parseTabParam, tabSummaries } from '../../src/utils/tenderScreenModel.js'
 
@@ -48,7 +48,7 @@ describe('Модель живого слота',()=>{
   const release={releaseId:'latest',publicationChecked:true,publicationError:null,empty:false,publishedAt:'old'}
   const link={linkId:'l',tenderId:'t',objectId:'o',current:true,state:'active',fresh:true,actuality:'changed',source:{status:'ok',hasPayload:true,contentToken:'t'},lastReleaseId:'latest',releases:[{releaseId:'higher',seq:99},release]}
   const slot={slotId:id,name:'Корпус',estimateName:'А',targetVersion:'3',currentPublication:{publicationId:'pub',releaseId:'other',s3DocumentId:'doc',publishedAt:'now'},links:[link]}
-  const summary={tenderId:'t',objectId:'o',enabled:true,canEdit:true,readOnly:false,status:'Подготовка ВОР',binding:{liveEnabled:true},slots:[slot]}
+  const summary={tenderId:'t',objectId:'o',enabled:true,canEdit:true,publicationReady:true,publicationEnabled:true,publicationStorageReady:true,canPublish:true,canLoad:true,readOnly:false,status:'Подготовка ВОР',binding:{liveEnabled:true},slots:[slot]}
   const detail={enabled:true,tender:summary,slot,link,baseline:'ack',diff:{tokenChanged:true},content:{contentToken:'t'}}
   it('состав загруженных документов один раз, pointer не max seq, ссылка после F5',()=>{
     assert.deepEqual(mergeLiveVorTree(['А','Б'],[{estimate_name:'А'},{estimate_name:'Б'}],[slot,{slotId:'x',name:'Новая',links:[]}]).map(r=>[r.key,r.count]),[['live:'+id,1],['Б',1],['live:x',null]])
@@ -80,6 +80,30 @@ describe('Модель живого слота',()=>{
     assert.equal(canShowLivePrices(summary,slot,link,{...detail,content:{contentToken:'t',archived:true}}),false)
     assert.deepEqual(mergeLiveVorTree(['А'],[{estimate_name:'А'}],[{...slot,links:[{...link,state:'ended',current:false}]}]).map(r=>[r.key,r.count]),[['А',1],['live:'+id,null]])
     assert.equal(get({canEdit:false}).refresh,true);assert.equal(get({canEdit:false}).release,false)
+  })
+  it('локальный выпуск: права/схема/хранилище отдельно от внешнего ключа и детали',()=>{
+    const offline={...summary,enabled:false,canEdit:false}
+    const get=(over={})=>liveActions({summary:offline,slot,link,detail:null,detailConfirmed:false,canEdit:true,...over})
+    assert.equal(get().publish,true);assert.equal(get().load,true)
+    assert.equal(get().release,false);assert.equal(get().acknowledge,false);assert.equal(get().refresh,false)
+    for(const changes of [{publicationReady:false},{publicationEnabled:false},{publicationReady:undefined},{canLoad:undefined,canPublish:undefined},{readOnly:true},{status:'Приостановка тендера'}]){
+      const result=get({summary:{...offline,...changes}})
+      assert.equal(result.publish,false);assert.equal(result.load,false)
+    }
+    const noStorage=get({summary:{...offline,publicationStorageReady:false,canPublish:false}})
+    assert.equal(noStorage.publish,false);assert.equal(noStorage.load,true)
+    for(const over of [{detailDenied:true},{busy:true},{slot:{...slot,targetVersion:'2'}},{summary:{...offline,slots:[]}}]){
+      assert.equal(get(over).publish,false);assert.equal(get(over).load,false)
+    }
+    assert.equal(get({canLoad:false}).load,false)
+    assert.equal(get({canLoad:false}).publish,true)
+    assert.equal(get({canEdit:false}).publish,false)
+    const event={publicationId:'new',releaseId:'latest',s3DocumentId:'doc',publishedAt:'now'}
+    const actual={slots:[{...slot,currentPublication:event}]}
+    assert.equal(observedPublication(actual,id,'latest',{previousId:'old',requireNew:true}),true)
+    assert.equal(observedPublication(actual,id,'latest',{previousId:'new',requireNew:true}),false)
+    assert.equal(observedPublication(actual,id,'latest',{resultId:'different'}),false)
+    assert.equal(observedPublication(actual,id,'different'),false)
   })
   it('цену скрываем при предпросмотре и чужом объекте, версия из метаданных включая пустую',()=>{
     assert.equal(canViewLivePrices({allowed:true,previewActive:false,scopeIds:['o'],objectId:'o'}),true)

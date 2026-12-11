@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { estimat } from '../../../api/estimat'
 import { ESTIMAT_ERROR_TEXT } from '../../../api/estimatClient'
 import { useEstimatLiveDetail } from '../../../hooks/useEstimatLive'
-import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
+import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, observedPublication, liveScopeDenied, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
 import { downloadSignedFile } from '../../FileDownload'
 import VirtualTableBody from '../../VirtualTableBody'
 import './LiveVor.css'
@@ -167,7 +167,13 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
   const [historyOpen, setHistoryOpen] = useState(false)
   useEffect(() => { onBusyChange?.(!!busy); return () => onBusyChange?.(false) }, [busy, onBusyChange])
   const contextValid=sameLiveDetailContext(summary,slot,link,detail.data)
-  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit: canEdit && contextValid && !detail.error && !detail.loading, canLoad: canLoad && contextValid && !detail.error && !detail.loading, busy: !!busy||summaryLoading })
+  // Повтор детали не отменяет уже полученный отказ в доступе. Только
+  // подтверждённая деталь той же связи снимает его.
+  const detailAccess=useRef({linkId:null,denied:false})
+  if(detailAccess.current.linkId!==link?.linkId)detailAccess.current={linkId:link?.linkId,denied:false}
+  if(liveScopeDenied(detail.error))detailAccess.current.denied=true
+  else if(contextValid&&!detail.error&&!detail.loading)detailAccess.current.denied=false
+  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit, canLoad, detailConfirmed:contextValid&&!detail.error&&!detail.loading, detailDenied:detailAccess.current.denied||!!(detail.data&&!contextValid), busy: !!busy||summaryLoading })
   const release = actions.releaseRecord
   const blockReleaseActions=!!blockedReleaseLinks?.has(link?.linkId)
   const currentContent = contextValid?detail.data?.content:null
@@ -179,11 +185,26 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
     busyRef.current = true
     setBusy(name); notify(null)
     const ac = new AbortController(); actionAbort.current = ac
+    const publicationIntent=name==='publish'?{slotId:slot.slotId,releaseId:release.releaseId,previousId:slot.currentPublication?.publicationId??null}:null
     try {
       let result
       try { result=await operation(ac.signal) }
       catch(err) {
         if(name==='load')await onLoadFailed?.(err)
+        if(name==='publish'){
+          // Ответ мог потеряться после COMMIT. Не повторяем POST: даже при
+          // ошибке перечитываем обычные файлы и подтверждённый указатель.
+          const actual=!ac.signal.aborted&&alive.current?await onReload():null
+          let filesRead=true
+          try{await after?.()}catch{filesRead=false}
+          if(!ac.signal.aborted){
+            const confirmed=observedPublication(actual,publicationIntent.slotId,publicationIntent.releaseId,{previousId:publicationIntent.previousId,requireNew:true})
+            const uncertain=err?.status===0||err?.status>=500
+            if(confirmed)notify({ok:filesRead,text:'Текущая публикация этого выпуска подтверждена повторным чтением.'+(filesRead?'':' Не удалось перечитать счётчик или список файлов; повторите чтение.')})
+            else notify({ok:false,text:(uncertain?'Исход публикации не подтверждён. '+(actual?'Проверьте текущий файл линии.':'Не удалось перечитать состояние.'):err.message||'Публикация не выполнена.')+(filesRead?'':' Не удалось перечитать счётчик или список файлов; повторите чтение.')})
+          }
+          return
+        }
         if(!ac.signal.aborted&&alive.current){
           await onReload()
           notify({ok:false,text:err.message||'Операция не выполнена'})
@@ -202,6 +223,8 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
         const actualLink=currentReleaseLink(actual,slot.slotId)
         if(actualLink&&actualLink.linkId!==link.linkId)onPointerResult?.(actualLink.linkId,false)
         notify({ok:false,text:releasePointerNotice(actual,slot.slotId,link.linkId)})
+      } else if(name==='publish'&&actual&&!observedPublication(actual,publicationIntent.slotId,publicationIntent.releaseId,{resultId:result?.publicationId||null})) {
+        notify({ok:false,text:'Публикация выполнена, но текущий файл линии уже изменился.'+(readError?' Не удалось перечитать счётчик или список файлов.':'')})
       } else {
         if(name==='release'&&actual)onPointerResult?.(link.linkId,true)
         notify({ok:!!actual&&!readError,text:text+(actual&&!readError?'.':'. Не удалось перечитать состояние. Повторите чтение.')})
@@ -245,7 +268,7 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
   const history = (slot.links || []).flatMap(l => (l.releases || []).map(r => ({ ...r, sourceName: l.sourceName, linkId: l.linkId }))).sort((a,b)=>b.seq-a.seq)
   return <section className="lv-card" aria-label="Живая ВОР EstiMat">
     <div className="lv-title-row"><div><h3>{slot.name}</h3><span className="lv-subtitle">Живая ВОР · связь задаётся в EstiMat</span></div><LiveBadge link={link} /></div>
-    {!summary.enabled && <div className="lv-alert">{ESTIMAT_ERROR_TEXT[summary.disabledReason] || 'Интеграция недоступна. Сохранённые данные доступны для просмотра.'}</div>}
+    {!summary.enabled && <div className="lv-alert">{summary.publicationEnabled===true?'Чтение EstiMat недоступно. Готовые выпуски доступны в пределах разрешённых действий.':ESTIMAT_ERROR_TEXT[summary.disabledReason] || 'Интеграция недоступна. Сохранённые данные доступны для просмотра.'}</div>}
     {link && <div className="lv-meta">
       <div><b>Источник:</b> ВОР EstiMat №{link.sourceVorNo} · {link.source?.name || link.sourceName}</div>
       <div><b>Связь получена:</b> {dt(link.linkedAt)}{link.linkedByName && ` · ${link.linkedByName}`}</div>
@@ -263,6 +286,8 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
     {release && <div className="lv-release">
       <div><strong>Выпуск №{release.seq}</strong> · {dt(release.createdAt)}{release.createdByName && ` · ${release.createdByName}`}
         {actions.samePublication ? <span className="lv-badge lv-ok">Опубликован</span> : release.publishedAt ? <span className="lv-badge lv-muted">Ранее опубликован</span> : <span className="lv-badge lv-warn">Не опубликован</span>}</div>
+      {summary.publicationReady!==true&&<div className="lv-warn">Схема публикации и загрузки выпуска недоступна.</div>}
+      {summary.publicationReady===true&&summary.publicationEnabled===true&&summary.canPublish!==true&&summary.publicationStorageReady!==true&&<div className="lv-warn">Хранилище публикаций недоступно.</div>}
       {publicationReason(release) && <div className="lv-warn">{publicationReason(release)}</div>}
       <div className="lv-actions">
         <button className="btn-secondary btn-sm" onClick={()=>downloadRelease(release)}>Скачать выпуск</button>

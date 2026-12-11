@@ -74,9 +74,9 @@ export function hasAcknowledgementChange(detail) {
   return !!(d.tokenChanged||d.filterChanged||d.filterLabelsChanged||d.schemaChanged||d.priceChanged||d.headerChanges?.length||
     d.rows?.length||d.excludedRows?.length||Object.values(d.counts||{}).some(Boolean)||detail.link?.acknowledgedToken!==detail.content?.contentToken)
 }
-export function liveActions({ summary, slot, link, detail, canEdit, canLoad = canEdit, busy = false }) {
+export function liveActions({ summary, slot, link, detail, canEdit, canLoad = canEdit, detailConfirmed=true, detailDenied=false, busy = false }) {
   const enabled = summary?.enabled === true && !summary.readOnly && !summary.deletedAt
-  const baseWrite = enabled && summary.canEdit === true && canEdit && editableStatus(summary.status) && !slot?.archivedAt && !busy
+  const baseWrite = enabled && summary.canEdit === true && canEdit && detailConfirmed && editableStatus(summary.status) && !slot?.archivedAt && !busy
   const writable = baseWrite && link?.state === 'active' && link.current === true
   const fresh = freshLiveDetail(summary,slot,link,detail)
   const release = lastReleaseOf(link)
@@ -86,13 +86,24 @@ export function liveActions({ summary, slot, link, detail, canEdit, canLoad = ca
   const publicationKnown = release && release.publicationChecked === true && release.empty === false && release.publicationError === null &&
     publicationStateKnown
   const samePublication = slot?.currentPublication?.releaseId === release?.releaseId && !!slot?.currentPublication?.s3DocumentId
+  // Готовый выпуск принадлежит локальному контуру: ему не нужен новый
+  // ответ внешнего EstiMat. SQL25 и отдельные права должны быть подтверждены
+  // именно текущей сводкой. Старый ответ без этих полей — запрет.
+  const actualSlot=summary?.slots?.find(s=>s.slotId===slot?.slotId)
+  const actualLink=currentLinkOf(actualSlot)
+  const localReady=summary?.publicationReady===true&&summary.publicationEnabled===true&&summary.readOnly===false&&!summary.deletedAt&&
+    summary.binding?.liveEnabled===true&&editableStatus(summary.status)&&!busy&&!detailDenied&&slot&&!slot.archivedAt&&
+    actualSlot&&!actualSlot.archivedAt&&typeof slot.targetVersion==='string'&&/^[1-9]\d*$/.test(slot.targetVersion)&&
+    actualSlot.targetVersion===slot.targetVersion&&link?.current===true&&link.state==='active'&&actualLink?.linkId===link.linkId&&
+    actualLink.lastReleaseId===release?.releaseId&&typeof release?.releaseId==='string'&&!!lastReleaseOf(actualLink)
+
   return {
     refresh: !!(enabled && isLiveTenderOpen(summary?.status) && !busy),
     unlink: !!(baseWrite && link && link.state !== 'ended' && summary.binding?.liveEnabled === true),
     acknowledge: !!(writable && fresh && hasAcknowledgementChange(detail)),
     release: !!(writable && fresh),
-    publish: !!(writable && publicationKnown && !samePublication),
-    load: !!(writable && canLoad && release),
+    publish: !!(localReady && canEdit && summary.canPublish===true && summary.publicationStorageReady===true && publicationKnown && !samePublication),
+    load: !!(localReady && canLoad && summary.canLoad===true),
     releaseRecord: release,
     samePublication,
   }
@@ -233,4 +244,12 @@ export function confirmedAcknowledgement(summary,slot,link,detail) {
   return !!(freshLiveDetail(summary,slot,link,detail)&&link.acknowledgedAt&&detail.link.acknowledgedAt&&
     detail.baseline==='ack'&&detail.basis&&detail.diff&&!hasAcknowledgementChange(detail)&&
     link.acknowledgedToken===link.source.contentToken&&link.releasedToken!==link.source.contentToken)
+}
+
+// Подтверждаем текущий обычный файл именно по событию публикации. Старый
+// publishedAt выпуска не доказывает, что этот POST создал новую версию.
+export function observedPublication(summary,slotId,releaseId,{previousId=null,resultId=null,requireNew=false}={}) {
+  const p=summary?.slots?.find(s=>s.slotId===slotId)?.currentPublication
+  return !!(p&&p.releaseId===releaseId&&typeof p.publicationId==='string'&&p.publicationId&&typeof p.s3DocumentId==='string'&&p.s3DocumentId&&
+    typeof p.publishedAt==='string'&&(!resultId||p.publicationId===resultId)&&(!requireNew||p.publicationId!==previousId))
 }

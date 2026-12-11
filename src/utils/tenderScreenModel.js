@@ -358,7 +358,7 @@ export function archiveRows(tender, { packageDocCount = 0, vorRdDocCount = 0, ca
 
   const vorWho = vorResponsibleOf(tender)
   const hasVor = (tender.vor_status && tender.vor_status !== 'not_started') || tender.vor_end_date || vorWho
-    || tender.vor_link || vorRdDocCount > 0
+    || tender.vor_link || vorRdDocCount > 0 || vorRdDocCount===null
   if (hasVor) {
     pkg.push({
       key: 'vorrd',
