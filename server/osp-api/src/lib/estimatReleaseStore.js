@@ -11,6 +11,7 @@ import { buildEstimatBasis, estimatActuality } from '../shared/estimatLiveDiff.j
 import * as defaultGenerator from '../shared/estimatVorBook.js'
 import { sleepAbortable } from './estimatClient.js'
 import { WorkbookResourceError, withWorkbookResource } from './workbookResource.js'
+import { ESTIMAT_NO_SCHEMA_CODES } from './estimatCapability.js'
 
 const MiB=1024*1024
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -72,6 +73,9 @@ const keyOf=(t,s,r)=>'estimat-releases/'+uuid(t)+'/'+uuid(s)+'/'+uuid(r)+'.xlsx'
 const changed=value=>fail('source_changed',isEstimatContentToken(value)?{currentContentToken:value}:undefined)
 function safeError(err) {
   if (err instanceof EstimatReleaseError) return err
+  if (ESTIMAT_NO_SCHEMA_CODES.includes(err?.code)||ESTIMAT_NO_SCHEMA_CODES.includes(err?.cause?.code)) {
+    return Object.assign(fail('integration_disabled'),{noSchema:true})
+  }
   if (err instanceof WorkbookResourceError) return fail(err.code==='busy'?'release_busy':'integration_disabled')
   if (['EM403','EM404','EM409','EM422'].includes(err?.code)&&Object.hasOwn(ERRORS,err.message)) return fail(err.message)
   if (err?.tenderError==='source_changed'||err?.code==='source_changed') return changed(err.contentToken)
@@ -244,6 +248,10 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
   const future=(ms)=>new Date(at().getTime()+ms)
   const blocked=signal=>{try{return Boolean(signal?.aborted||runtime.abortSignal?.aborted||isReadOnly())}catch{return true}}
   const writable=signal=>{if(blocked(signal)) throw fail('integration_disabled')}
+  const activeWrite=signal=>{
+    writable(signal)
+    if(runtime.capability?.active&&!runtime.capability.active())throw fail('integration_disabled')
+  }
   const guarded=async fn=>{try{return await fn()}catch(err){throw safeError(err)}}
   const alive=signal=>{if(signal?.aborted||runtime.abortSignal?.aborted) throw fail('integration_disabled')}
   let forming=false // даже между двумя свежими чтениями один большой снимок выпуска в процессе
@@ -507,13 +515,15 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
         return withWorkbookResource(()=>runtime.withContent(async (fullSignal,endDeadline)=>{
           endDeadline() // предел ожидания семафора, не таймер после COMMIT
           return db.write(who,async tx=>{
+          activeWrite(fullSignal)
           const c=await context(tx,link,fullSignal)
           const {data}=await snapshotFromCache(tx,c,expected,fullSignal)
+          activeWrite(fullSignal)
           const b=await insertBasis(tx,c,buildEstimatBasis(data),'ack',fullSignal)
           writable(fullSignal)
           await tx.query('update osp_private.estimat_vor_links set ack_basis_id=$2 where id=$1',[link,b.id])
           await audit(tx,c,'estimat_vor_acknowledged',fullSignal)
-          writable(fullSignal)
+          activeWrite(fullSignal)
           return {linkId:link,acknowledgedToken:expected,acknowledgedAt:date(b.createdAt).toISOString()}
           })
         },{signal:operation,deadlineMs:15_000}),{signal:operation,waitMs:15_000})

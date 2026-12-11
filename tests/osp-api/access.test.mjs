@@ -216,6 +216,11 @@ describe('osp-api: права объявлены на маршруте, закр
       'GET /api/estimat/links/:id/live': { method: 'GET', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/live?baseline=release' },
       'POST /api/estimat/tenders/:id/live/refresh': { method: 'POST', url: '/api/estimat/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/live/refresh', payload: {} },
       'POST /api/estimat/links/:id/unlink': { method: 'POST', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/unlink', payload: { expectedTargetVersion: '1' } },
+      // Э7: выпуск и уведомления — только сотрудник; на старом портале 503.
+      'POST /api/estimat/links/:id/acknowledge': { method: 'POST', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/acknowledge', payload: { expectedContentToken: 'sha256:'+'a'.repeat(64) } },
+      'POST /api/estimat/links/:id/releases': { method: 'POST', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/releases', headers: { 'idempotency-key': '0f0e0d0c-0b0a-4908-8706-050403020101' }, payload: { expectedContentToken: 'sha256:'+'a'.repeat(64) } },
+      'GET /api/estimat/releases/:id/download': { method: 'GET', url: '/api/estimat/releases/0f0e0d0c-0b0a-4908-8706-050403020100/download' },
+      'GET /api/estimat/notifications': { method: 'GET', url: '/api/estimat/notifications' },
       // Сверка договоров с Signal (src/routes/signal.js): здесь своей базы нет — возможность выключена: status отвечает «выключено»,
       // остальное — 503 после проверки прав. Работа, права на настоящей базе и охват — tests/osp-api/signal-routes.test.mjs.
       'GET /api/signal/status': { method: 'GET', url: '/api/signal/status' },

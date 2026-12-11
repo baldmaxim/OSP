@@ -279,6 +279,19 @@ describe('Живые ВОР: настоящий store и права владел
       noPrices(safe)
       assert.deepEqual(prices.works,regular.rows.map(row=>({itemId:row.id,unitPrice:row.unitPrice,total:row.total})))
       assert.deepEqual(prices.materials,regular.rows.flatMap(row=>row.materials.map(m=>({itemId:row.id,materialId:m.id,unitPrice:m.unitPrice,total:m.total}))))
+      // Та же SQL-авторизация, тот же сохранённый gzip — не текущие цены
+      // после отказа, истечения свежести или остановки опроса.
+      await writeSql("update osp_private.estimat_live_sources set status='error',error_code='timeout',fail_count=1 where source_vor_id=$1",[regular.vorId])
+      try{
+        assert.equal((await store.readLink(who(U.admin),L.a)).canViewPrices,true)
+        const failed=await request(detail,U.admin);assert.equal(failed.statusCode,200,failed.body);assert.ok(failed.json().content);noPrices(failed.json())
+      }finally{await writeSql("update osp_private.estimat_live_sources set status='ok',error_code=null,fail_count=0 where source_vor_id=$1",[regular.vorId])}
+      const freshTime=runtimeTime;runtimeTime+=2*runtime.config.liveIntervalSec*1000+1000
+      const stale=await request(detail,U.admin);assert.ok(stale.json().content);assert.equal(stale.json().link.fresh,false);noPrices(stale.json())
+      runtimeTime=freshTime;runtime.config.live=false
+      const off=await request(detail,U.admin);assert.ok(off.json().content);assert.equal(off.json().enabled,false);noPrices(off.json())
+      runtime.config.live=true
+
       for(const [uid,status] of [[undefined,401],[U.contractor,403],[U.viewB,404]]){
         const result=await request(detail,uid)
         assert.equal(result.statusCode,status,result.body);noPrices(result.json())

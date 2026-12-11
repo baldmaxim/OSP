@@ -50,12 +50,17 @@ const token = value => isEstimatContentToken(value) ? value : badShape()
 const array = value => Array.isArray(value) ? value : badShape()
 const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : badShape()
 
+const PUBLICATION_ERRORS = new Set(['empty','too_large','too_many','bid_position_limits'])
 function releaseOf(raw) {
+  const checked = raw.publicationChecked === true && typeof raw.empty === 'boolean' &&
+    (raw.publicationError === null || PUBLICATION_ERRORS.has(raw.publicationError)) && raw.empty === (raw.publicationError === 'empty')
   return {
     releaseId: guid(raw.releaseId), seq: integer(raw.seq), contentToken: token(raw.contentToken),
     generatorVersion: str(raw.generatorVersion), fileSize: integer(raw.fileSize), createdAt: timestamp(raw.createdAt),
     publishedAt: nullable(timestamp, raw.publishedAt), publishedBy: nullable(guid, raw.publishedBy),
-    s3DocumentId: nullable(guid, raw.s3DocumentId),
+    s3DocumentId: nullable(guid, raw.s3DocumentId), createdByName: nullable(str, raw.createdByName),
+    empty: raw.empty === true, publicationChecked: checked,
+    publicationError: checked ? raw.publicationError : null,
   }
 }
 function sourceOf(raw) {
@@ -87,6 +92,8 @@ function linkOf(raw, availability, now) {
     endReason: raw.endReason == null ? null : ['replaced', 'unlinked'].includes(raw.endReason) ? raw.endReason : badShape(),
     linkedByName: nullable(str, raw.linkedByName), source,
     acknowledgedToken: nullable(token, raw.acknowledgedToken), releasedToken,
+    lastReleaseId: nullable(guid, raw.lastReleaseId), acknowledgedAt: nullable(timestamp, raw.acknowledgedAt),
+    acknowledgedByName: nullable(str, raw.acknowledgedByName),
     priceChanged: current && bool(raw.priceChanged), releases: array(raw.releases).map(releaseOf),
     ...freshness,
   }
@@ -213,7 +220,14 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now, 
           // Единственное место выдачи цен: тот же SQL-снимок уже проверил
           // право estimat_prices на конкретную текущую связь. Никаких цен
           // из basis, истории или полей запроса, даже у администратора.
-          if (data && result.canViewPrices === true) prices = projectEstimatPriceView(data)
+          // Последний успешный снимок остаётся видимым без цен при сбое,
+          // устаревании, выключении или архивном источнике. Право просмотра
+          // само по себе не превращает исторический кэш в текущую цену.
+          if (data && result.canViewPrices === true && avail.enabled && link.current && link.fresh &&
+              link.source?.status === 'ok' && link.source.archived === false && link.source.deletionMarked === false &&
+              data.archived === false && data.deletionMarked === false && data.contentToken === link.source.contentToken) {
+            prices = projectEstimatPriceView(data)
+          }
         } catch { badShape() }
         return {
           ...avail, tender, slot, link, baseline: q.baseline, basis,

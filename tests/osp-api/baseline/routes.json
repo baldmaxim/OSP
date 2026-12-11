@@ -497,12 +497,33 @@
     "body": null
   },
   {
+    "method": "POST",
+    "url": "/api/estimat/links/:id/acknowledge",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": [
+      "expectedContentToken"
+    ]
+  },
+  {
     "method": "GET",
     "url": "/api/estimat/links/:id/live",
     "kind": "user",
     "require": "employee",
     "reason": null,
     "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/estimat/links/:id/releases",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": [
+      "batchId",
+      "expectedContentToken"
+    ]
   },
   {
     "method": "POST",
@@ -513,6 +534,22 @@
     "body": [
       "expectedTargetVersion"
     ]
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/notifications",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/releases/:id/download",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
   },
   {
     "method": "GET",

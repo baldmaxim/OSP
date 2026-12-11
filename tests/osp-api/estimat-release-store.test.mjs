@@ -17,6 +17,11 @@ import { parseInChild } from '../../server/osp-api/src/lib/supplyImport.js'
 import { withWorkbookResource } from '../../server/osp-api/src/lib/workbookResource.js'
 import { parseVorFileBytes } from '../../server/osp-api/src/shared/vorMaterialsSheet.js'
 import * as book from '../../server/osp-api/src/shared/estimatVorBook.js'
+import Fastify from '../../server/osp-api/node_modules/fastify/fastify.js'
+import {installAccess} from '../../server/osp-api/src/lib/access.js'
+import {createRateLimit} from '../../server/osp-api/src/lib/limits.js'
+import {registerEstimatRelease} from '../../server/osp-api/src/routes/estimatRelease.js'
+import {registerEstimatLive} from '../../server/osp-api/src/routes/estimatLive.js'
 
 const MIG='20270324_estimat_releases'
 const ya=n=>path.join(ROOT,'migration','yandex',n+'.sql')
@@ -574,4 +579,136 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
     fixture.applyFile(ya(MIG));assert.doesNotMatch(fixture.sql(read(check)),/FAIL/)
     assert.deepEqual(await releases(initial),old)
   })
+  it('Э7c: живые HTTP ACK, форма/replay/скачивание и лента SQL26 с реальными правами и keyset',async()=>{
+    const notificationMigration='20270326_estimat_notifications',notificationCheck=ya(notificationMigration+'.check')
+    assert.equal(read(notificationCheck),read(path.join(ROOT,'migration','backup','checks',notificationMigration+'.sql')))
+    assert.match(fixture.sql(read(notificationCheck)),/FAIL/)
+    fixture.applyFile(ya('20270322_estimat_price_access'))
+    fixture.applyFile(ya(notificationMigration));fixture.applyFile(ya(notificationMigration))
+    assert.doesNotMatch(fixture.sql(read(notificationCheck)),/FAIL/)
+    const restricted=id(++serial),none=id(++serial)
+    fixture.sql(`insert into public.roles(key,label,object_scoped) values('vors_edit','ВОР',true),('none','Без прав',true);
+      insert into public.role_permissions(role,section,can_view,can_edit) values('vors_edit','vors',true,true);
+      insert into public.user_roles(user_id,role,full_name,is_approved,is_blocked,object_ids) values
+      (${q(restricted)},'vors_edit','Редактор ВОР',true,false,array[${q(O.a)}]::uuid[]),
+      (${q(none)},'none','Без прав',true,false,array[${q(O.a)}]::uuid[]);`)
+    time=Date.now()-5000
+    const f=await newLink(),foreign=await newLink({object:O.b,project:P.b}),empty=await newLink({empty:true})
+    const requests=[],hash='a'.repeat(64)
+    const realRuntime=createEstimatRuntime({db,config:{live:true,token:'estm_example.synthetic-release-http',baseUrl:'https://fixture.invalid',liveIntervalSec:60},deps:{now:()=>time,estimatClient:{sleep:async ms=>{time+=ms},fetch:async(url)=>{
+      const u=new URL(url);requests.push(u.pathname)
+      const reply=(data,headers={})=>new Response(JSON.stringify(data),{headers})
+      if(u.pathname.endsWith('/capabilities'))return reply({data:{role:'engineer',scopes:ESTIMAT_LIVE_SCOPES,projectId:null,expiresAt:null,apiVersion:'1.32.0',contractSha256:hash}})
+      if(u.pathname.endsWith('/openapi.json'))return reply({info:{version:'1.32.0'},paths:{'/vors/{id}/content':{get:{}}}},{'x-contract-sha256':hash})
+      const data=contents.get(u.pathname.split('/').at(-2));assert.ok(data);assert.equal(u.searchParams.get('expectedToken'),data.contentToken)
+      return reply({data},{etag:ETAG})
+    }}}})
+    realRuntime.release=makeStore({runtime:realRuntime})
+    realRuntime.store=liveStore
+    let storageReady=true
+    realRuntime.releaseStorageReady=()=>storageReady
+    const app=Fastify({logger:false}),allowed=[...Object.values(U),restricted,none]
+    installAccess(app,{authenticate:async(req,reply)=>{
+      const uid=req.headers.authorization?.slice(7)
+      if(!uid||!allowed.includes(uid)){reply.code(401).send({error:'Нет входа'});return null}
+      return{user:{id:uid},who:who(uid)}
+    },userStatus:{get:async uid=>one('select role,is_approved,is_blocked,counterparty_id from public.user_roles where user_id=$1',[uid])},openRoutes:[],
+    limiters:{estimatRelease:createRateLimit({max:99,windowMs:60_000}),estimatRefresh:createRateLimit({max:99,windowMs:60_000})}})
+    registerEstimatRelease(app,{estimat:realRuntime,db,isReadOnly:()=>readOnly,now:()=>time})
+    registerEstimatLive(app,{estimat:realRuntime,isReadOnly:()=>readOnly,now:()=>time})
+    const req=(method,url,payload,user=restricted,key=id(++serial))=>app.inject({method,url,headers:{authorization:'Bearer '+user,'idempotency-key':key},...(payload===undefined?{}:{payload})})
+    const ackUrl=x=>'/api/estimat/links/'+x.link+'/acknowledge',formUrl=x=>'/api/estimat/links/'+x.link+'/releases'
+    const body=x=>({expectedContentToken:x.data.contentToken}),notify='/api/estimat/notifications'
+    try{
+      await app.ready();await realRuntime.capability.refresh()
+      assert.equal(realRuntime.capability.active(),true);assert.equal(realRuntime.capability.releaseSchemaReady(),true);assert.equal(realRuntime.capability.notificationsSchemaReady(),true)
+      storageReady=false
+      const a=await req('POST',ackUrl(f),body(f));assert.equal(a.statusCode,200,a.body);assert.equal(a.json().acknowledgedToken,f.data.contentToken)
+      assert.equal((await req('POST',formUrl(f),body(f))).json().code,'storage_unavailable')
+      assert.equal(requests.filter(p=>p.endsWith('/content')).length,0)
+      storageReady=true
+      const key=id(++serial),r=await req('POST',formUrl(f),body(f),restricted,key)
+      assert.equal(r.statusCode,201,r.body);assert.equal(requests.filter(p=>p.endsWith('/content')).length,2)
+      const release=r.json(),replay=await req('POST',formUrl(f),body(f),restricted,key)
+      assert.equal(replay.statusCode,201,replay.body);assert.deepEqual(replay.json(),release)
+      assert.equal(requests.filter(p=>p.endsWith('/content')).length,2)
+      const reuse=await req('POST',formUrl(f),body(f));assert.equal(reuse.statusCode,200,reuse.body);assert.equal(reuse.json().releaseId,release.releaseId)
+      assert.doesNotMatch(r.body,/priceToken|unitPrice|s3Key|snapshotSha256/)
+      const dl='/api/estimat/releases/'+release.releaseId+'/download',down=await req('GET',dl,undefined,U.view)
+      assert.equal(down.statusCode,200,down.body);assert.equal(down.json().expires_in,300)
+      assert.equal((await req('GET',dl,undefined,U.foreign)).statusCode,404)
+      assert.equal((await req('GET',dl,undefined,U.contractor)).statusCode,403)
+      assert.equal((await req('POST',formUrl(f),body(f),U.view)).statusCode,403)
+      assert.equal((await req('POST',formUrl(foreign),body(foreign))).statusCode,404)
+      const summary=await req('GET','/api/estimat/tenders/'+f.tender+'/live',undefined,U.view)
+      assert.equal(summary.statusCode,200,summary.body)
+      const link=summary.json().slots[0].links[0]
+      assert.equal(link.lastReleaseId,release.releaseId);assert.equal(link.acknowledgedByName,'Редактор ВОР');assert.equal(link.releases[0].createdByName,'Редактор ВОР')
+      assert.equal(link.releases[0].publicationChecked,true);assert.equal(link.releases[0].empty,false)
+      assert.doesNotMatch(summary.body,/unitPrice|priceToken|s3Key/)
+      readOnly=true;assert.equal((await req('POST',ackUrl(f),body(f))).statusCode,503);assert.equal((await req('GET',dl)).statusCode,200);readOnly=false
+      realRuntime.config.live=false;assert.equal((await req('GET',dl)).statusCode,200);assert.equal((await req('POST',formUrl(f),body(f))).statusCode,503);realRuntime.config.live=true
+      const er=await req('POST',formUrl(empty),body(empty));assert.equal(er.statusCode,201,er.body);assert.equal(er.json().empty,true);assert.equal(er.json().publicationError,'empty')
+      await sql("update public.tenders set status='Приостановка тендера' where id=$1",[f.tender])
+      assert.equal((await req('POST',ackUrl(f),body(f))).json().code,'tender_not_active')
+
+      // Все следующие данные синтетические: одна ВОР и >100 ссылок на
+      // разные тендеры, стартовые базисы не приняты после смены токена.
+      // Никаких запросов состава для уведомлений.
+      time=Date.now()-1000
+      const notifyA=id(++serial),notifyB=id(++serial),projectA=id(++serial),projectB=id(++serial),viewerA=id(++serial),viewerB=id(++serial)
+      fixture.sql(`insert into public.objects(id,name,address) values(${q(notifyA)},'Лента А','А'),(${q(notifyB)},'Лента Б','Б');
+        insert into public.user_roles(user_id,role,full_name,is_approved,is_blocked,object_ids) values
+        (${q(viewerA)},'view','Уведомления А',true,false,array[${q(notifyA)}]::uuid[]),
+        (${q(viewerB)},'view','Уведомления Б',true,false,array[${q(notifyB)}]::uuid[]);`)
+      // Отдельные объекты ленты не смешиваются с прежними тестами выпуска.
+      allowed.push(viewerA,viewerB)
+      binding(notifyA,projectA);enabled(notifyA,true);binding(notifyB,projectB);enabled(notifyB,true)
+      const changed=await newLink({object:notifyA,project:projectA}),other=await newLink({object:notifyB,project:projectB})
+      await update(changed,{...changed.data,contentToken:TOKEN('c')},tick());await update(other,{...other.data,contentToken:TOKEN('c')},tick())
+      const ids=Array.from({length:101},()=>({t:id(++serial),s:id(++serial),l:id(++serial),b:id(++serial)}))
+      await db.write(null,async tx=>{
+        await tx.query('create temp table notify_seed(t uuid,s uuid,l uuid,b uuid) on commit drop')
+        await tx.query('insert into notify_seed select * from unnest($1::uuid[],$2::uuid[],$3::uuid[],$4::uuid[])',[ids.map(x=>x.t),ids.map(x=>x.s),ids.map(x=>x.l),ids.map(x=>x.b)])
+        await tx.query("insert into public.tenders(id,object_id,work_description,status) select t,$1,'Уведомления','Подготовка ВОР' from notify_seed",[notifyA])
+        await tx.query("insert into osp_private.tender_vor_slots(id,tender_id,name,created_via,created_by) select s,t,'Слот','tender',$1 from notify_seed",[U.edit])
+        await tx.query(`insert into osp_private.estimat_vor_links(id,slot_id,tender_id,object_id,project_id,estimate_id,source_vor_id,source_vor_no,source_name,linked_by,linked_via)
+          select l,s,t,$1,$2,$3,$4,1,'Тест',$5,'tender' from notify_seed`,[notifyA,changed.data.projectId,changed.data.estimateId,changed.data.vorId,U.edit])
+        await tx.query(`insert into osp_private.estimat_vor_bases(id,link_id,kind,content_token,price_token,hash_schema_version,source_name,source_archived,source_deletion_marked,filters,rows,reviewed_by)
+          select n.b,n.l,'start',b.content_token,b.price_token,b.hash_schema_version,b.source_name,b.source_archived,b.source_deletion_marked,b.filters,b.rows,b.reviewed_by
+          from notify_seed n join osp_private.estimat_vor_bases b on b.id=$1`,[changed.start])
+        await tx.query('update osp_private.estimat_vor_links l set start_basis_id=n.b,ack_basis_id=n.b from notify_seed n where l.id=n.l')
+      })
+      // Точное свежее окно, включая all-suspended multiplier. Прежние
+      // тестовые часы могут быть впереди реального сервера: сбрасываем лишь
+      // часы двух синтетических источников в рамках этой проверки.
+      time=Date.now();await sql('update osp_private.estimat_live_sources set ok_at=$2,checked_at=$2 where source_vor_id=$1',[changed.data.vorId,new Date(time-1000)])
+      await sql('update osp_private.estimat_live_sources set ok_at=$2,checked_at=$2 where source_vor_id=$1',[other.data.vorId,new Date(time-1000)])
+      const nBefore=requests.length,page1=await req('GET',notify,undefined,viewerA)
+      assert.equal(page1.statusCode,200,page1.body);const p1=page1.json();assert.equal(p1.items.length,100);assert.ok(p1.nextCursor)
+      const p2=(await req('GET',notify+'?cursor='+p1.nextCursor,undefined,viewerA)).json()
+      const both=[...p1.items,...p2.items],expectedIds=new Set([changed.link,...ids.map(x=>x.l)])
+      assert.equal(p2.nextCursor,null);assert.equal(both.length,102);assert.deepEqual(new Set(both.map(x=>x.linkId)),expectedIds)
+      assert.ok(both.every(x=>x.objectId===notifyA&&x.contentToken===changed.data.contentToken))
+      assert.doesNotMatch(JSON.stringify(both),/priceToken|unitPrice|sourceVorId|release|payload/)
+      assert.equal((await req('GET',notify,undefined,none)).statusCode,403)
+      assert.equal((await req('GET',notify,undefined,U.contractor)).statusCode,403)
+      const bPage=(await req('GET',notify,undefined,viewerB)).json();assert.deepEqual(bPage.items.map(x=>x.linkId),[other.link])
+      assert.equal(requests.length,nBefore)
+      await sql('update osp_private.estimat_live_sources set force_full=true where source_vor_id=$1',[changed.data.vorId])
+      assert.equal((await req('GET',notify,undefined,viewerA)).json().items.length,0)
+      await sql('update osp_private.estimat_live_sources set force_full=false,ok_at=$2,checked_at=$2 where source_vor_id=$1',[changed.data.vorId,new Date(time-180000)])
+      assert.equal((await req('GET',notify,undefined,viewerA)).json().items.length,0,'старше 2× интервала')
+      await sql("update public.tenders set status='Приостановка тендера' where id=any($1::uuid[])",[[changed.tender,...ids.map(x=>x.t)]])
+      assert.equal((await req('GET',notify,undefined,viewerA)).json().items.length,100,'все ссылки приостановлены: 3× интервал')
+      await sql("update public.tenders set status='Подготовка ВОР' where id=$1",[changed.tender])
+      assert.equal((await req('GET',notify,undefined,viewerA)).json().items.length,0,'одна активная: прежний интервал для всех')
+      fixture.sql(read(path.join(ROOT,'migration','rollback',notificationMigration+'_rollback.sql')))
+      assert.match(fixture.sql(read(notificationCheck)),/FAIL/)
+      assert.equal((await req('GET',notify)).statusCode,503);assert.equal(realRuntime.capability.releaseSchemaReady(),true)
+      assert.equal((await req('GET',dl)).statusCode,200)
+      fixture.applyFile(ya(notificationMigration));assert.doesNotMatch(fixture.sql(read(notificationCheck)),/FAIL/)
+    }finally{readOnly=false;await realRuntime.stop();await app.close()}
+  })
+
 })

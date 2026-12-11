@@ -81,7 +81,8 @@ function discovery({ live = true, dbReady = true, apiConfigured = true } = {}) {
       assert.ok(args[1].includes('osp_private.estimat_admin_state()'))
       state.calls.push('schema')
       if (state.dbError) throw state.dbError
-      return { rows: [{ ready: state.dbReady, liveReady: state.liveReady ?? state.dbReady }] }
+      return { rows: [{ ready: state.dbReady, liveReady: state.liveReady ?? state.dbReady, inboundReady: state.inboundReady,
+        releaseReady: state.releaseReady, notificationsReady: state.notificationsReady }] }
     } })
   } }
   const api = { configured: apiConfigured,
@@ -110,6 +111,19 @@ describe('Обнаружение: схема, ключ и операция жи�
     assert.equal(c.schemaReady(), true)
     assert.equal(c.active(), false, 'схема восстановилась, но ключ ещё не подтверждён заново')
     await c.stop()
+  })
+  it('готовность Э7 и ленты отдельна от опроса, входящего API и друг друга',async()=>{
+    const {c,state}=discovery()
+    try{
+      state.inboundReady=true;state.releaseReady=true;state.notificationsReady=true
+      await c.refresh();assert.equal(c.active(),true);assert.equal(c.inboundSchemaReady(),true)
+      assert.equal(c.releaseSchemaReady(),true);assert.equal(c.notificationsSchemaReady(),true)
+      c.releaseSchemaFailed();assert.equal(c.releaseSchemaReady(),false);assert.equal(c.active(),true);assert.equal(c.inboundSchemaReady(),true);assert.equal(c.notificationsSchemaReady(),true)
+      state.releaseReady=false;await c.refresh({external:false});assert.equal(c.releaseSchemaReady(),false)
+      c.notificationsSchemaFailed();assert.equal(c.notificationsSchemaReady(),false);assert.equal(c.active(),true)
+      state.releaseReady=true;state.notificationsReady=false;await c.refresh({external:false});assert.equal(c.releaseSchemaReady(),true);assert.equal(c.notificationsSchemaReady(),false)
+      c.liveSchemaFailed();assert.equal(c.releaseSchemaReady(),false);assert.equal(c.notificationsSchemaReady(),false);assert.equal(c.active(),false)
+    }finally{await c.stop()}
   })
   it('без live нет фоновой сети; явная команда подтверждает ключ, но не включает live', async () => {
     const { c, state } = discovery({ live: false })

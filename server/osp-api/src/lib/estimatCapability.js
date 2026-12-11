@@ -30,7 +30,16 @@ export const ESTIMAT_SCHEMA_QUERY = `
     to_regclass('osp_auth.identity_links') is not null
     and to_regclass('osp_private.api_keys') is not null
     and not exists (select 1 from unnest($5::text[]) as names(name) where to_regprocedure(name) is null)
-    as "inboundReady"`
+    as "inboundReady",
+    to_regclass('osp_private.estimat_release_requests') is not null
+    and to_regclass('osp_private.estimat_release_orphans') is not null
+    and not exists (select 1 from unnest($6::text[]) as names(name) where to_regprocedure(name) is null)
+    and (select count(*) from pg_catalog.pg_attribute where attrelid=to_regclass('osp_private.estimat_vor_releases')
+      and not attisdropped and ((attname='publication_checked' and atttypid='boolean'::regtype)
+        or (attname='publication_error' and atttypid='text'::regtype)))=2
+    as "releaseReady",
+    to_regprocedure('osp_private.estimat_notifications(uuid,integer,timestamp with time zone)') is not null
+    as "notificationsReady"`
 const tables = Object.freeze([
   'estimat_bindings', 'tender_vor_slots', 'estimat_vor_links', 'estimat_live_sources',
   'estimat_vor_bases', 'estimat_vor_releases', 'estimat_kp_basis', 'integration_requests',
@@ -50,6 +59,10 @@ const inboundFunctions = Object.freeze([
   'estimat_inbound_replay_authorize(uuid,uuid,uuid,uuid,timestamp with time zone)',
   'estimat_inbound_unlink_context(uuid)',
 ].map(n => `osp_private.${n}`))
+const releaseFunctions = Object.freeze([
+  'estimat_release_download(uuid)', 'estimat_release_replay(uuid,text,timestamp with time zone)',
+  'estimat_inbound_replay_allowed(uuid,uuid)',
+].map(n => `osp_private.${n}`))
 const functions = Object.freeze([
   'estimat_admin_state()', 'estimat_binding_set(uuid,uuid,text,text)', 'estimat_binding_delete(uuid)',
   'estimat_binding_live_set(uuid,boolean)', 'estimat_user_flags()', 'estimat_require(text)', 'estimat_object_ok(uuid,text)',
@@ -68,6 +81,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   let schemaReady = false
   let liveSchemaReady = false
   let inboundSchemaReady = false
+  let releaseSchemaReady = false, notificationsSchemaReady = false
   let schemaReason = db ? 'no_schema' : 'no_db'
   let key = { ok: false, reason: configInvalid ? 'config_invalid' : api?.configured ? 'not_checked' : 'not_configured' }
   let specState = 'unknown'
@@ -105,12 +119,14 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
       const epoch = schemaEpoch, serial = ++schemaSerial
       const current = () => epoch === schemaEpoch && serial >= appliedSchemaSerial && !signal.aborted
       try {
-        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions, liveTables, liveFunctions, inboundFunctions])).rows[0], dbOptions)
+        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions, liveTables, liveFunctions, inboundFunctions, releaseFunctions])).rows[0], dbOptions)
         if (!current()) return schemaReady
         appliedSchemaSerial = serial
         schemaReady = row?.ready === true
         liveSchemaReady = schemaReady && row?.liveReady === true
         inboundSchemaReady = liveSchemaReady && row?.inboundReady === true
+        releaseSchemaReady = liveSchemaReady && row?.releaseReady === true
+        notificationsSchemaReady = liveSchemaReady && row?.notificationsReady === true
         schemaReason = schemaReady ? null : 'no_schema'
       } catch (err) {
         // Срок отдельного входящего запроса не доказывает исчезновение схемы.
@@ -120,6 +136,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
         schemaReady = false
         liveSchemaReady = false
         inboundSchemaReady = false
+        releaseSchemaReady = false; notificationsSchemaReady = false
         schemaReason = noSchema(err) ? 'no_schema' : 'db_error'
         log.warn({ reason: schemaReason }, 'estimat: не удалось подтвердить схему живых ВОР')
       }
@@ -249,6 +266,8 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     schemaReady: () => schemaReady,
     liveSchemaReady: () => liveSchemaReady,
     inboundSchemaReady: () => inboundSchemaReady,
+    releaseSchemaReady: () => releaseSchemaReady,
+    notificationsSchemaReady: () => notificationsSchemaReady,
     schemaReason: () => schemaReason,
     active,
     reason,
@@ -264,9 +283,11 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     // У Э5 отказ авторизации при чтении источника сразу снимает готовность до следующей проверки.
     keyFailed: (err) => invalidate(failReason(err)),
     // Между проверкой наличия схемы и функцией администратора мог состояться откат миграции.
-    schemaFailed() { schemaEpoch++; schemaReady = false; liveSchemaReady = false; inboundSchemaReady = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
-    liveSchemaFailed() { schemaEpoch++; liveSchemaReady = false; inboundSchemaReady = false; invalidate('not_checked', false) },
+    schemaFailed() { schemaEpoch++; schemaReady = false; liveSchemaReady = false; inboundSchemaReady = false; releaseSchemaReady = false; notificationsSchemaReady = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
+    liveSchemaFailed() { schemaEpoch++; liveSchemaReady = false; inboundSchemaReady = false; releaseSchemaReady = false; notificationsSchemaReady = false; invalidate('not_checked', false) },
     inboundSchemaFailed() { schemaEpoch++; inboundSchemaReady = false },
+    releaseSchemaFailed() { schemaEpoch++; releaseSchemaReady = false },
+    notificationsSchemaFailed() { schemaEpoch++; notificationsSchemaReady = false },
     start() { if (!timer) schedule(0) },
     async stop() {
       controller.abort()

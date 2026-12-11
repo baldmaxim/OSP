@@ -61,6 +61,7 @@ import { createEstimatRuntime } from './lib/estimatRuntime.js'
 import { createEstimatLiveStore } from './lib/estimatLiveStore.js'
 import { createEstimatLiveJobs } from './lib/estimatLiveJobs.js'
 import { createEstimatIntegrationStore } from './lib/estimatIntegrationStore.js'
+import { createEstimatReleaseStore, createEstimatReleaseStorage, EstimatReleaseError } from './lib/estimatReleaseStore.js'
 import { createRegistryRefresh } from './lib/registryRefresh.js'
 import { createSecretBox } from './lib/auth/secretBox.js'
 import { createPasswordVerifier } from './lib/auth/passwords.js'
@@ -89,6 +90,7 @@ import { registerSignal } from './routes/signal.js'
 import { registerEstimat } from './routes/estimat.js'
 import { registerEstimatLive } from './routes/estimatLive.js'
 import { registerEstimatIntegration } from './routes/estimatIntegration.js'
+import { registerEstimatRelease } from './routes/estimatRelease.js'
 
 // Список разрешённого шлюзу данных — выдача прав прода как есть (scripts/build-db-allow.mjs).
 const ALLOW = JSON.parse(fs.readFileSync(new URL('./data/allow.json', import.meta.url), 'utf8'))
@@ -635,6 +637,23 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   estimatCtx.integration = estimatCtx.store ? createEstimatIntegrationStore({ db: estimatDb, liveStore: estimatCtx.store,
     now: deps.now, publicOrigin: config.auth?.publicOrigin, maxBytes: estimatCtx.config.contentMaxBytes,
     intervalSec: estimatCtx.config.liveIntervalSec, isReadOnly: () => estimatReadOnly() || !estimatCtx.capability.inboundSchemaReady() }) : null
+  // Для принятия S3 не нужен. Адаптер создаётся лениво только при работе
+  // с готовой книгой; отсутствие настроек не вызывает внешний GET content.
+  const releaseStorageReady = () => Boolean(estimatDb && (deps.estimatRelease?.storage ||
+    (config.s3?.endpoint && config.s3.bucket && config.s3.accessKeyId && config.s3.secretAccessKey)))
+  let releaseStorage = null
+  const getReleaseStorage = () => {
+    if (!releaseStorageReady()) throw new EstimatReleaseError('storage_unavailable')
+    releaseStorage ??= deps.estimatRelease?.storage || createEstimatReleaseStorage({ s3: getS3(), bucket: config.s3.bucket })
+    return releaseStorage
+  }
+  const storage = Object.fromEntries(['put','head','delete','sign'].map(method => [method, (...args) => getReleaseStorage()[method](...args)]))
+  const releaseReadOnly = () => estimatReadOnly() || !estimatCtx.capability.releaseSchemaReady()
+  estimatCtx.releaseStorageReady = releaseStorageReady
+  estimatCtx.release = estimatCtx.store ? createEstimatReleaseStore({ db: estimatDb, liveStore: estimatCtx.store,
+    runtime: estimatCtx, storage, now: deps.now, isReadOnly: releaseReadOnly, intervalSec: estimatCtx.config.liveIntervalSec,
+    maxBytes: estimatCtx.config.contentMaxBytes, generator: deps.estimatRelease?.generator, memoryInfo: deps.estimatRelease?.memoryInfo,
+    sleep: deps.estimatRelease?.sleep }) : null
   app.decorate('estimat', estimatCtx)
   app.addHook('onReady', async () => {
     // Не задерживаем запуск остального портала проверкой внешней системы.
@@ -653,7 +672,17 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   app.decorate('apiKeys', apiKeys)
   if (db) {
     let envSynced = false
-    let running = null
+    let running = null, releaseCleanup = null
+    const tickRelease = () => {
+      if (!estimatCtx.release || releaseReadOnly() || !releaseStorageReady()) return null
+      releaseCleanup ??= estimatCtx.release.cleanupReleaseObjects({ limit: 20,
+        signal: AbortSignal.any([estimatCtx.abortSignal, AbortSignal.timeout(60_000)]) })
+        .catch(err => {
+          if (err?.noSchema) estimatCtx.capability.releaseSchemaFailed()
+          app.log.warn({ code: err?.code || 'estimat_unavailable' }, 'estimat: уборка выпусков отложена')
+        }).finally(() => { releaseCleanup = null })
+      return releaseCleanup
+    }
     const tick = () => {
       running ??= Promise.all([
         envSynced ? null : apiKeys.syncEnv().then((r) => {
@@ -662,6 +691,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
           app.log.info(r, 'api keys from server settings')
         }),
         apiKeys.cleanup(),
+        tickRelease(),
         // Идемпотентные ответы — не меньше суток, активный lease не удаляется.
         !estimatCtx.integration || estimatReadOnly() || !estimatCtx.capability.inboundSchemaReady()
           ? null : estimatCtx.integration.cleanupRequests({ limit: 100 }),
@@ -681,6 +711,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     app.addHook('preClose', async () => {
       clearInterval(timer)
       await running
+      await releaseCleanup
       await apiKeys.idle()
     })
   }
@@ -717,6 +748,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     // Загрузка файла заявки в Signal: контекст, папки и загрузка — 60 в минуту на пользователя (одновременно — не больше двух на процесс).
     signalUpload: createRateLimit(limits.signalUploadPerUser || { max: 60, windowMs: 60_000 }),
     estimatAdmin: createRateLimit(limits.estimatAdminPerUser || { max: 30, windowMs: 60_000 }),
+    estimatRelease: createRateLimit(limits.estimatReleasePerUser || { max: 30, windowMs: 60_000 }),
     estimatRefresh: createRateLimit(limits.estimatRefreshPerUser || { max: 10, windowMs: 60_000 }),
     estimatInboundRead: createRateLimit(limits.estimatInboundReadPerKey || { max: 120, windowMs: 60_000 }),
     estimatInboundWrite: createRateLimit(limits.estimatInboundWritePerKey || { max: 30, windowMs: 60_000 }),
@@ -917,6 +949,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerSignal(app, ctx)
   registerEstimat(app, ctx)
   registerEstimatLive(app, { estimat: estimatCtx, isReadOnly, now: deps.now })
+  registerEstimatRelease(app, { estimat: estimatCtx, db: estimatDb, isReadOnly, now: deps.now })
   registerEstimatIntegration(app, { estimat: estimatCtx, identity, issuer: o.issuer, publicOrigin: config.auth?.publicOrigin,
     apiKeys, limiters, isReadOnly, newPortal: Boolean(estimatDb) })
   registerSignup(app, ctx)

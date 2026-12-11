@@ -225,6 +225,18 @@ describe('Э5: просмотр и refresh под реальным who', () => {
     f.state.link=linkOf();f.state.data=null
     noPrices((await f.request('GET',detailUrl,{user:U.admin})).json())
   })
+  it('даже с правом цен нет на устаревшем/ошибочном/архивном/отключённом снимке или чужом токене',async t=>{
+    const f=await harness(t);f.state.canViewPrices=true
+    for(const source of [sourceOf({status:'not_found',errorCode:'source_not_found'}),sourceOf({status:'error',errorCode:'timeout'}),
+      sourceOf({archived:true}),sourceOf({deletionMarked:true}),sourceOf({contentToken:'sha256:'+'0'.repeat(64)})]){
+      f.state.link=linkOf({source})
+      const d=await f.request('GET',detailUrl);assert.equal(d.statusCode,200,d.body);assert.ok(d.json().content);noPrices(d.json())
+    }
+    f.state.link=linkOf();f.advance(600_001)
+    const stale=await f.request('GET',detailUrl);assert.equal(stale.json().link.fresh,false);noPrices(stale.json())
+    const off=await harness(t,{live:false});off.state.canViewPrices=true
+    const last=await off.request('GET',detailUrl);assert.ok(last.json().content);noPrices(last.json())
+  })
   it('off/недоступный ключ/устаревший кэш: история видна, но нет свежести и действий; без новых HTTP', async t => {
     const f=await harness(t)
     f.runtime.capability.keyFailed()
