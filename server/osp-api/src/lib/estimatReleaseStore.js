@@ -472,17 +472,32 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
     const combined=AbortSignal.any([AbortSignal.timeout(PUT_MS),...(signal?[signal]:[]),...(runtime.abortSignal?[runtime.abortSignal]:[])])
     try{const result=await fn(combined);if(combined.aborted)throw fail('storage_unavailable');return result}catch{alive(signal);throw fail('storage_unavailable')}
   }
-  const readFresh=(claim,expected,signal,consume)=>runtime.readContent(claim.context.sourceVorId,
-    {expectedToken:expected,etag:null,deadlineMs:12_000,signal,canStart:()=>{
-      checkLease(claim,signal)
-      reserveRaw() // повторяем после FIFO и непосредственно перед HTTP
-      return true
-    }},async(result,request)=>{
-      writable(request.signal)
-      if(result.notModified||!result.data)throw fail('estimat_unavailable')
-      sourceCheck(result.data,claim.context,expected)
-      return consume(result,request)
-    })
+  async function readFresh(claim,expected,signal,consume) {
+    // Transport оборачивает отказ onRequest после rate limiter. Сохраняем
+    // только конкретный собственный отказ этой проверки, не интерпретируем
+    // произвольную внешнюю ошибку как доверенный код внутренней операции.
+    let refusal
+    try {
+      return await runtime.readContent(claim.context.sourceVorId,
+        {expectedToken:expected,etag:null,deadlineMs:12_000,signal,canStart:()=>{
+          try {
+            checkLease(claim,signal)
+            reserveRaw() // после FIFO и непосредственно перед HTTP
+            return true
+          } catch(err) {
+            if(err instanceof EstimatReleaseError)refusal=err
+            throw err
+          }
+        }},async(result,request)=>{
+          writable(request.signal)
+          if(result.notModified||!result.data)throw fail('estimat_unavailable')
+          sourceCheck(result.data,claim.context,expected)
+          return consume(result,request)
+        })
+    } catch(err) {
+      throw refusal??err
+    }
+  }
 
   return {
     async acknowledge(who,linkId,{expectedContentToken,signal}={}) {

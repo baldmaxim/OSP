@@ -408,13 +408,13 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
   })
   it('реальный runtime rate=1: добровольное ожидание вне 12-секундного FIFO, ровно два свежих GET',async()=>{
     const f=await newLink(),requests=[],limiterWaits=[],pacing=[]
-    let discovery=true
+    let discovery=true,budgetProbe=false,lowBudget=false
     const specSha='a'.repeat(64),response=(data,headers={})=>new Response(JSON.stringify(data),{headers:{'content-type':'application/json',...headers}})
     const actual=createEstimatRuntime({
       db:{read:async(_who,fn)=>fn({query:async(query)=>{assert.equal(query,ESTIMAT_SCHEMA_QUERY);return{rows:[{ready:true,liveReady:true}]}}})},
       config:{live:true,liveRatePerMinute:1,baseUrl:'https://estimat.example.invalid',token:'estm_example.synthetic-release-key',timeoutMs:10_000},
       deps:{now:()=>time,estimatClient:{
-        sleep:async ms=>{if(!discovery){limiterWaits.push(ms);assert.ok(ms<=12_000,'12-секундный expected GET не ждёт минуту')};tick(ms)},
+        sleep:async ms=>{if(budgetProbe)lowBudget=true;else if(!discovery){limiterWaits.push(ms);assert.ok(ms<=12_000,'12-секундный expected GET не ждёт минуту')};tick(ms)},
         fetch:async(url,opts)=>{
           const u=new URL(url)
           if(u.pathname.endsWith('/capabilities'))return response({data:{role:'engineer',scopes:ESTIMAT_LIVE_SCOPES,projectId:null,expiresAt:null,apiVersion:'1.32.0',contractSha256:specSha}})
@@ -436,6 +436,15 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
       assert.equal(requests.length,2);assert.ok(requests[1]-requests[0]>=60_000)
       assert.equal(pacing.length,1);assert.ok(pacing[0]>0&&pacing[0]<=60_000)
       assert.deepEqual(limiterWaits,[])
+      // Следующий GET успевает в виртуальные часы лимитера, но между
+      // постановкой в очередь и onRequest заканчивается память. Транспорт
+      // не должен маскировать именно собственный отказ и выполнять fetch.
+      budgetProbe=true
+      const before=await pointers(f)
+      const limited=makeStore({runtime:actual,memoryInfo:()=>({memoryLimit:1024*MiB,rss:100*MiB,aggregateBytes:(lowBudget?900:100)*MiB})})
+      await assert.rejects(form(f,params(f),U.edit,limited),{code:'source_too_large',status:413})
+      assert.equal(lowBudget,true);assert.equal(requests.length,2)
+      assert.deepEqual(await pointers(f),before)
     }finally{await actual.stop()}
   })
   it('активный настоящий дочерний процесс удерживает очередь выпуска; второй разбор ждёт до финального COMMIT',async()=>{
