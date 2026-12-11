@@ -291,6 +291,41 @@ describe('osp-api: обёртка транзакции — единственн�
       },{deadlineAt:performance.now()+100,reportCommitUncertain:true}),{code:'OSP_DB_COMMIT_UNCERTAIN'})
     } finally {await db.close()}
   })
+  it('COMMIT: неизвестные системные и TLS ошибки после отправки не являются доказательством отката', async t => {
+    const {default: pg}=await import(path.join(SERVER,'node_modules','pg','esm','index.mjs'))
+    const db=open(),original=pg.Client.prototype.query
+    let simulated=null,dispatched=0
+    // Реальный COMMIT на временном PG успешно завершён. Моделируется лишь
+    // потеря его ответа между драйвером и обёрткой транзакции.
+    const probe=t.mock.method(pg.Client.prototype,'query',async function(query,...args){
+      const result=await original.call(this,query,...args)
+      if(query==='COMMIT'&&simulated){dispatched++;throw simulated}
+      return result
+    })
+    try {
+      const fatal=Object.assign(new pg.DatabaseError('Синтетический FATAL',0,'error'),{severity:'FATAL',code:'23505'})
+      for(const [i,err] of [
+        Object.assign(new Error('Синтетический TLS'),{code:'ERR_SSL_UNEXPECTED_EOF_WHILE_READING'}),
+        Object.assign(new Error('Синтетическая ошибка ОС'),{code:'EDQUOT'}),
+        Object.assign(new Error('Синтетическая ошибка ОС'),{code:'ENOSR'}),
+        fatal,
+      ].entries()){
+        simulated=err
+        await assert.rejects(db.write(null,tx=>tx.query('insert into notes values($1,$2,$3)',[110+i,ADMIN.userId,'записано']),
+          {deadlineAt:performance.now()+1000,reportCommitUncertain:true}),{code:'OSP_DB_COMMIT_UNCERTAIN'})
+        simulated=null
+        assert.equal((await db.read(null,tx=>tx.query('select count(*)::int n from notes where id=$1',[110+i]))).rows[0].n,1)
+      }
+      assert.equal(dispatched,4)
+      // Подтверждённый тег ROLLBACK не маскируется под успешный результат
+      // и не требует неопределённого HTTP-исхода.
+      await assert.rejects(db.write(null,async tx=>{
+        await tx.query('insert into notes values($1,$2,$3)',[120,ADMIN.userId,'откат'])
+        await assert.rejects(tx.query('insert into notes values($1,$2,$3)',[120,ADMIN.userId,'дубль']),{code:'23505'})
+      },{deadlineAt:performance.now()+1000,reportCommitUncertain:true}),{code:'OSP_DB_COMMIT_NOT_CONFIRMED'})
+      assert.equal((await db.read(null,tx=>tx.query('select count(*)::int n from notes where id=120'))).rows[0].n,0)
+    } finally {probe.mock.restore();await db.close()}
+  })
   it('onOutstanding удерживает реальное завершение отсоединённого callback после срока', async () => {
     const db=open();let enter,release,settlement,late=false,done=false
     const entered=new Promise(r=>{enter=r}),hold=new Promise(r=>{release=r})

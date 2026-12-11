@@ -173,12 +173,14 @@ function dbNotMaster(err) {
   return err?.code === '25006'
 }
 
-// SQLSTATE от сервера с явным отказом исполнения (например, constraint,
-// serialization failure) — известный rollback, не потеря подтверждения.
+// Только подтверждённое сообщение ErrorResponse от PostgreSQL доказывает
+// отказ COMMIT. Системные коды TLS/сокета (даже пятибуквенные) — не SQLSTATE.
+// FATAL и SQLSTATE неизвестного исхода также не подтверждают откат.
 function explicitCommitFailure(err) {
   const code = err?.code
-  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) && !code.startsWith('08')
-    && !CONNECT_CODES.has(code) && !['40003', '57P01', '57P02', '57P03'].includes(code)
+  return err instanceof pg.DatabaseError && err.severity === 'ERROR' &&
+    typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) && !code.startsWith('08') &&
+    !['40003', '57P01', '57P02', '57P03'].includes(code)
 }
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
@@ -354,7 +356,7 @@ export function createDb(options) {
     let finished = false
     let watchdogHit = null
     let cancelled = null
-    let commitInvoked = false, committed = false, commitUncertain = false
+    let commitInvoked = false, committed = false, commitUncertain = false, commitRolledBack = false
     // Сервер оборвал подключение посреди операции: без обработчика событие «error» у занятого
     // подключения стало бы необработанной ошибкой и остановило службу. Такое подключение в пул не вернётся.
     const onConnectionError = (err) => { broken = broken || err }
@@ -412,14 +414,19 @@ export function createDb(options) {
         return query("select set_config('application_name', $1, true)", [name])
       }
       const result = await execute(() => fn({ query, mark }), false, opts.onOutstanding)
-      await execute(() => { commitInvoked = true; return client.query('COMMIT') }, true)
+      const acknowledgement = await execute(() => { commitInvoked = true; return client.query('COMMIT') }, true)
+      if (opts.reportCommitUncertain && mode === 'write' && acknowledgement?.command !== 'COMMIT') {
+        // COMMIT в уже прерванной транзакции возвращает тег ROLLBACK.
+        // Иной неподтверждённый тег не позволяет обещать откат.
+        commitRolledBack = acknowledgement?.command === 'ROLLBACK'
+        throw Object.assign(new Error('osp-api: COMMIT не подтверждён'), { code: 'OSP_DB_COMMIT_NOT_CONFIRMED' })
+      }
       committed = true
       return result
     } catch (err) {
-      const explicit = commitInvoked && explicitCommitFailure(err)
+      const explicit = commitInvoked && (commitRolledBack || explicitCommitFailure(err))
       const failure = explicit ? err : watchdogHit || err
-      if (opts.reportCommitUncertain && mode === 'write' && commitInvoked && !explicit &&
-          (err?.code === '40003' || dbDeadlineError(failure) || dbUnavailable(failure) || dbUnavailable(err) || dbUnavailable(err?.cause))) {
+      if (opts.reportCommitUncertain && mode === 'write' && commitInvoked && !explicit) {
         // Нельзя повторять DML или объявлять откат. Закрываем сеанс, а
         // прикладной слой перечитывает только сохранённый ответ операции.
         commitUncertain = true
