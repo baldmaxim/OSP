@@ -227,6 +227,7 @@ describe('скан: разбор строк и проверка цифр', () =>
   it('единицы со скана — к понятному виду', () => {
     assert.equal(ocrUnit('reop.T'), 'теор.т')
     assert.equal(ocrUnit('геор.т'), 'теор.т')
+    assert.equal(ocrUnit('тёор.т'), 'теор.т') // Реальный OCR контрольного скана сборки
     assert.equal(ocrUnit('wT'), 'шт')
     assert.equal(ocrUnit('°т'), 'т')
     assert.equal(ocrUnit(''), null)
