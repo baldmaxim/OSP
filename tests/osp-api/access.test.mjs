@@ -221,6 +221,10 @@ describe('osp-api: права объявлены на маршруте, закр
       'POST /api/estimat/links/:id/releases': { method: 'POST', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/releases', headers: { 'idempotency-key': '0f0e0d0c-0b0a-4908-8706-050403020101' }, payload: { expectedContentToken: 'sha256:'+'a'.repeat(64) } },
       'GET /api/estimat/releases/:id/download': { method: 'GET', url: '/api/estimat/releases/0f0e0d0c-0b0a-4908-8706-050403020100/download' },
       'GET /api/estimat/notifications': { method: 'GET', url: '/api/estimat/notifications' },
+      // Э8: два независимых действия и чтение сопоставления обычных файлов.
+      'POST /api/estimat/releases/:id/publish': { method: 'POST', url: '/api/estimat/releases/0f0e0d0c-0b0a-4908-8706-050403020100/publish', payload: { expectedTargetVersion: '1' } },
+      'POST /api/estimat/releases/:id/load-estimate': { method: 'POST', url: '/api/estimat/releases/0f0e0d0c-0b0a-4908-8706-050403020100/load-estimate', payload: { expectedTargetVersion: '1', expectedEstimateVersion: null } },
+      'GET /api/estimat/tenders/:id/supply-mapping': { method: 'GET', url: '/api/estimat/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/supply-mapping' },
       // Сверка договоров с Signal (src/routes/signal.js): здесь своей базы нет — возможность выключена: status отвечает «выключено»,
       // остальное — 503 после проверки прав. Работа, права на настоящей базе и охват — tests/osp-api/signal-routes.test.mjs.
       'GET /api/signal/status': { method: 'GET', url: '/api/signal/status' },

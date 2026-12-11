@@ -4,6 +4,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { CopyObjectCommand, DeleteObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { sanitizeFileName } from './files.js'
+import { DB_COMMIT_UNCERTAIN, dbDeadlineError } from './db.js'
+import { ESTIMAT_NO_SCHEMA_CODES } from './estimatCapability.js'
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA=/^[0-9a-f]{64}$/
@@ -75,6 +77,9 @@ function validNormalKey(key) {
 }
 function safeError(err) {
   if(err instanceof EstimatPublicationError)return err
+  if(err?.code===DB_COMMIT_UNCERTAIN)return Object.assign(fail('publication_unavailable'),{commitUncertain:true})
+  if(dbDeadlineError(err))return fail('integration_disabled')
+  if(ESTIMAT_NO_SCHEMA_CODES.includes(err?.code)||ESTIMAT_NO_SCHEMA_CODES.includes(err?.cause?.code))return Object.assign(fail('integration_disabled'),{noSchema:true})
   if(['EM403','EM404','EM409','EM422'].includes(err?.code)&&Object.hasOwn(ERRORS,err.message)) {
     let details
     try{
@@ -121,19 +126,32 @@ export function createEstimatPublicationStore({db,storage,now=Date.now,isReadOnl
   const at=()=>date(now())
   const future=ms=>new Date(at().getTime()+ms)
   const blocked=signal=>{try{return Boolean(signal?.aborted||abortSignal?.aborted||isReadOnly())}catch{return true}}
-  const writable=signal=>{if(blocked(signal))throw fail('integration_disabled')}
+  const remaining=deadlineAt=>deadlineAt===undefined?Infinity:deadlineAt-performance.now()
+  const writable=(signal,deadlineAt)=>{if(blocked(signal)||remaining(deadlineAt)<=0)throw fail('integration_disabled')}
+  const readOpts=(signal,deadlineAt)=>({signal,deadlineAt})
+  const writeOpts=(signal,deadlineAt,reportCommitUncertain=false)=>({signal,deadlineAt,reportCommitUncertain,
+    canStart:()=>{writable(signal,deadlineAt);return true}})
   const guarded=async fn=>{try{return await fn()}catch(err){throw safeError(err)}}
   const signalOf=(signal,timeout)=>AbortSignal.any([...(signal?[signal]:[]),...(abortSignal?[abortSignal]:[]),
     ...(timeout!==undefined?[AbortSignal.timeout(timeout)]:[])])
-  async function storageCall(fn,signal) {
-    writable(signal)
-    const combined=signalOf(signal,S3_MS)
+  async function storageCall(fn,signal,deadlineAt) {
+    writable(signal,deadlineAt)
+    const combined=signalOf(signal,Math.min(S3_MS,Math.max(1,Math.ceil(remaining(deadlineAt)))))
+    // COPY не выделяет память книги в Node. При потере ответа S3 не ждём
+    // сверх срока: долговечная запись уборки защищает от поздней копии.
+    let detach
+    const work=Promise.resolve().then(()=>{if(combined.aborted)throw fail('storage_unavailable');return fn(combined)})
+    const cancelled=new Promise((_,reject)=>{
+      const abort=()=>reject(fail('storage_unavailable'))
+      detach=()=>combined.removeEventListener('abort',abort)
+      if(combined.aborted)abort();else combined.addEventListener('abort',abort,{once:true})
+    })
     try{
-      const v=await fn(combined)
+      const v=await Promise.race([work,cancelled])
       if(combined.aborted)throw fail('storage_unavailable')
-      writable(signal)
-      return v
-    }catch{writable(signal);throw fail('storage_unavailable')}
+      writable(signal,deadlineAt);return v
+    }catch{writable(signal,deadlineAt);throw fail('storage_unavailable')}
+    finally{detach?.()}
   }
   async function lock(tx,releaseId,targetVersion,kind,signal) {
     writable(signal)
@@ -165,10 +183,11 @@ export function createEstimatPublicationStore({db,storage,now=Date.now,isReadOnl
   }
 
   return {
-    async publish(who,releaseId,{expectedTargetVersion,signal}={}) {
+    async publish(who,releaseId,{expectedTargetVersion,signal,deadlineAt}={}) {
       return guarded(async()=>{
         const id=uuid(releaseId),targetVersion=version(expectedTargetVersion)
-        const op=signalOf(signal,LEASE)
+        writable(signal,deadlineAt)
+        const op=signalOf(signal,Math.min(LEASE,Math.max(1,Math.ceil(remaining(deadlineAt)))))
         const reserved=await db.write(who,async tx=>{
           const c=await lock(tx,id,targetVersion,'publish',op)
           if(c.currentPublication?.releaseId===id) {
@@ -184,15 +203,15 @@ export function createEstimatPublicationStore({db,storage,now=Date.now,isReadOnl
           [docId,c.tenderId,c.slotId,id,c.actorId,safeFileName,key,lease,future(HOUR),future(7*DAY)])
           writable(op)
           return {context:c,docId,fileName,safeFileName,key,lease}
-        })
+        },writeOpts(op,deadlineAt))
         if(reserved.done)return reserved.done
         const c=reserved.context
         // Не держим DB locks над HEAD/CopyObject/HEAD. У объекта есть
         // долговечный след даже если HTTP/процесс оборвётся после записи.
-        const src=checkedHead(await storageCall(s=>storage.head({key:c.s3Key,signal:s}),op),c)
+        const src=checkedHead(await storageCall(s=>storage.head({key:c.s3Key,signal:s}),op,deadlineAt),c)
         if(at()>=date(reserved.lease))throw fail('integration_disabled')
-        await storageCall(s=>storage.copy({sourceKey:c.s3Key,key:reserved.key,sourceEtag:src.etag,signal:s}),op)
-        const dest=checkedHead(await storageCall(s=>storage.head({key:reserved.key,signal:s}),op),c)
+        await storageCall(s=>storage.copy({sourceKey:c.s3Key,key:reserved.key,sourceEtag:src.etag,signal:s}),op,deadlineAt)
+        const dest=checkedHead(await storageCall(s=>storage.head({key:reserved.key,signal:s}),op,deadlineAt),c)
         return db.write(who,async tx=>{
           const current=await lock(tx,id,targetVersion,'publish',op)
           if(!sameContext(c,current))throw fail('target_version_conflict',{currentTargetVersion:current.targetVersion})
@@ -233,7 +252,7 @@ export function createEstimatPublicationStore({db,storage,now=Date.now,isReadOnl
           if(removed.rowCount!==1)throw fail('target_version_conflict')
           writable(op)
           return publicationResponse(current,event,changed.version,false)
-        })
+        },writeOpts(op,deadlineAt,true))
       })
     },
     async loadEstimate(who,releaseId,opts={}) {
@@ -243,6 +262,7 @@ export function createEstimatPublicationStore({db,storage,now=Date.now,isReadOnl
         const expected=opts.expectedEstimateVersion===null?null:uuid(opts.expectedEstimateVersion)
         const name=opts.estimateName??null
         if(name!==null&&(typeof name!=='string'||!name||name.trim()!==name||name.length>500||name.includes('\u0000')))throw fail('invalid_request')
+        writable(opts.signal,opts.deadlineAt)
         const op=signalOf(opts.signal)
         return db.write(who,async tx=>{
           writable(op)
@@ -255,19 +275,19 @@ export function createEstimatPublicationStore({db,storage,now=Date.now,isReadOnl
           return {releaseId:id,targetVorId:uuid(result.targetVorId),targetVersion:version(result.targetVersion),estimateName:result.estimateName,
             version:{version_id:uuid(v.version_id),seq:v.seq,rows:v.rows,previous_version_id:v.previous_version_id?uuid(v.previous_version_id):null,
               previous_seq:v.previous_seq,previous_kept:v.previous_kept,kp_counterparties:v.kp_counterparties},already:result.already}
-        })
+        },writeOpts(op,opts.deadlineAt,true))
       })
     },
-    async cleanupPublicationObjects({limit=20,signal}={}) {
+    async cleanupPublicationObjects({limit=20,signal,deadlineAt}={}) {
       return guarded(async()=>{
         if(!Number.isInteger(limit)||limit<1)throw fail('invalid_request')
         if(blocked(signal))return {examined:0,deleted:0}
         limit=Math.min(limit,20)
         const due=await db.read(null,async tx=>(await tx.query(`select document_id as id,tender_id as "tenderId" from osp_private.estimat_publication_objects
-          where next_due_at<=$1 and lease_until<=$1 order by next_due_at,document_id limit $2`,[at(),limit])).rows)
+          where next_due_at<=$1 and lease_until<=$1 order by next_due_at,document_id limit $2`,[at(),limit])).rows,readOpts(signal,deadlineAt))
         let examined=0,deleted=0
         for(const candidate of due) {
-          if(blocked(signal))break
+          if(blocked(signal)||remaining(deadlineAt)<=0)break
           const item=await db.write(null,async tx=>{
             writable(signal)
             // Такой же порядок общего замка и ledger, как у publish.
@@ -289,11 +309,11 @@ export function createEstimatPublicationStore({db,storage,now=Date.now,isReadOnl
               [row.id,nextDue])
             writable(signal)
             return {...row,nextDue}
-          })
+          },writeOpts(signal,deadlineAt))
           if(!item||blocked(signal))continue
           examined++
           try{
-            await storageCall(s=>storage.delete({key:item.key,signal:s}),signal)
+            await storageCall(s=>storage.delete({key:item.key,signal:s}),signal,deadlineAt)
             deleted++
             if(!blocked(signal))await db.write(null,async tx=>{
               writable(signal)
@@ -301,7 +321,7 @@ export function createEstimatPublicationStore({db,storage,now=Date.now,isReadOnl
               if(date(item.retainUntil)<=at())await tx.query('delete from osp_private.estimat_publication_objects where document_id=$1 and next_due_at=$2',[item.id,item.nextDue])
               else await tx.query('update osp_private.estimat_publication_objects set next_due_at=$3 where document_id=$1 and next_due_at=$2',[item.id,item.nextDue,future(DAY)])
               writable(signal)
-            })
+            },writeOpts(signal,deadlineAt))
           }catch{/* повтор удаления на следующем такте; ключ/SQL наружу не выдаём */}
         }
         return {examined,deleted}

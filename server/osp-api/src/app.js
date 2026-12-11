@@ -62,6 +62,7 @@ import { createEstimatLiveStore } from './lib/estimatLiveStore.js'
 import { createEstimatLiveJobs } from './lib/estimatLiveJobs.js'
 import { createEstimatIntegrationStore } from './lib/estimatIntegrationStore.js'
 import { createEstimatReleaseStore, createEstimatReleaseStorage, EstimatReleaseError } from './lib/estimatReleaseStore.js'
+import { createEstimatPublicationStore, createEstimatPublicationStorage, EstimatPublicationError } from './lib/estimatPublicationStore.js'
 import { createRegistryRefresh } from './lib/registryRefresh.js'
 import { createSecretBox } from './lib/auth/secretBox.js'
 import { createPasswordVerifier } from './lib/auth/passwords.js'
@@ -91,6 +92,7 @@ import { registerEstimat } from './routes/estimat.js'
 import { registerEstimatLive } from './routes/estimatLive.js'
 import { registerEstimatIntegration } from './routes/estimatIntegration.js'
 import { registerEstimatRelease } from './routes/estimatRelease.js'
+import { registerEstimatPublication } from './routes/estimatPublication.js'
 
 // Список разрешённого шлюзу данных — выдача прав прода как есть (scripts/build-db-allow.mjs).
 const ALLOW = JSON.parse(fs.readFileSync(new URL('./data/allow.json', import.meta.url), 'utf8'))
@@ -654,6 +656,21 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     runtime: estimatCtx, storage, now: deps.now, isReadOnly: releaseReadOnly, intervalSec: estimatCtx.config.liveIntervalSec,
     maxBytes: estimatCtx.config.contentMaxBytes, generator: deps.estimatRelease?.generator, memoryInfo: deps.estimatRelease?.memoryInfo,
     sleep: deps.estimatRelease?.sleep }) : null
+  // Публикация уже сформированной книги не делает внешнего чтения EstiMat;
+  // загрузка базиса не требует даже S3. Хранилище резервируем лениво.
+  const publicationStorageReady = () => Boolean(estimatDb && (deps.estimatPublication?.storage ||
+    (config.s3?.endpoint && config.s3.bucket && config.s3.accessKeyId && config.s3.secretAccessKey)))
+  let publicationStorage = null
+  const getPublicationStorage = () => {
+    if (!publicationStorageReady()) throw new EstimatPublicationError('storage_unavailable')
+    publicationStorage ??= deps.estimatPublication?.storage || createEstimatPublicationStorage({ s3: getS3(), bucket: config.s3.bucket })
+    return publicationStorage
+  }
+  const publicationAdapter = Object.fromEntries(['head','copy','delete'].map(method => [method, (...args) => getPublicationStorage()[method](...args)]))
+  const publicationReadOnly = () => estimatReadOnly() || !estimatCtx.capability.publicationSchemaReady()
+  estimatCtx.publicationStorageReady = publicationStorageReady
+  estimatCtx.publication = estimatDb ? createEstimatPublicationStore({ db: estimatDb, storage: publicationAdapter,
+    now: deps.now, isReadOnly: publicationReadOnly, abortSignal: estimatCtx.abortSignal }) : null
   app.decorate('estimat', estimatCtx)
   app.addHook('onReady', async () => {
     // Не задерживаем запуск остального портала проверкой внешней системы.
@@ -675,7 +692,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   app.decorate('apiKeys', apiKeys)
   if (db) {
     let envSynced = false
-    let running = null, releaseCleanup = null
+    let running = null, releaseCleanup = null, publicationCleanup = null
     const tickRelease = () => {
       if (!estimatCtx.release || releaseReadOnly() || !releaseStorageReady()) return null
       releaseCleanup ??= estimatCtx.release.cleanupReleaseObjects({ limit: 20,
@@ -686,6 +703,16 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
         }).finally(() => { releaseCleanup = null })
       return releaseCleanup
     }
+    const tickPublication = () => {
+      if (!estimatCtx.publication || publicationReadOnly() || !publicationStorageReady()) return null
+      publicationCleanup ??= estimatCtx.publication.cleanupPublicationObjects({ limit: 20,
+        signal: AbortSignal.any([estimatCtx.abortSignal, AbortSignal.timeout(60_000)]), deadlineAt: performance.now()+60_000 })
+        .catch(err => {
+          if (err?.noSchema) estimatCtx.capability.publicationSchemaFailed()
+          app.log.warn({ code: err?.code || 'publication_unavailable' }, 'estimat: уборка копий публикации отложена')
+        }).finally(() => { publicationCleanup = null })
+      return publicationCleanup
+    }
     const tick = () => {
       running ??= Promise.all([
         envSynced ? null : apiKeys.syncEnv().then((r) => {
@@ -695,6 +722,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
         }),
         apiKeys.cleanup(),
         tickRelease(),
+        tickPublication(),
         // Идемпотентные ответы — не меньше суток, активный lease не удаляется.
         !estimatCtx.integration || estimatReadOnly() || !estimatCtx.capability.inboundSchemaReady()
           ? null : estimatCtx.integration.cleanupRequests({ limit: 100 }),
@@ -715,6 +743,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
       clearInterval(timer)
       await running
       await releaseCleanup
+      await publicationCleanup
       await apiKeys.idle()
     })
   }
@@ -953,6 +982,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerEstimat(app, ctx)
   registerEstimatLive(app, { estimat: estimatCtx, isReadOnly, now: deps.now })
   registerEstimatRelease(app, { estimat: estimatCtx, db: estimatDb, isReadOnly, now: deps.now })
+  registerEstimatPublication(app, { estimat: estimatCtx, db: estimatDb, isReadOnly })
   registerEstimatIntegration(app, { estimat: estimatCtx, identity, issuer: o.issuer, publicOrigin: config.auth?.publicOrigin,
     apiKeys, limiters, isReadOnly, newPortal: Boolean(estimatDb) })
   registerSignup(app, ctx)

@@ -39,7 +39,14 @@ export const ESTIMAT_SCHEMA_QUERY = `
         or (attname='publication_error' and atttypid='text'::regtype)))=2
     as "releaseReady",
     to_regprocedure('osp_private.estimat_notifications(uuid,integer,timestamp with time zone)') is not null
-    as "notificationsReady"`
+    as "notificationsReady",
+    to_regclass('osp_private.estimat_vor_publications') is not null
+    and to_regclass('osp_private.estimat_publication_objects') is not null
+    and to_regclass('osp_private.estimat_slot_current_document') is not null
+    and not exists (select 1 from unnest($7::text[]) as names(name) where to_regprocedure(name) is null)
+    as "publicationReady",
+    to_regprocedure('osp_private.estimat_supply_mapping(uuid)') is not null
+    as "mappingReady"`
 const tables = Object.freeze([
   'estimat_bindings', 'tender_vor_slots', 'estimat_vor_links', 'estimat_live_sources',
   'estimat_vor_bases', 'estimat_vor_releases', 'estimat_kp_basis', 'integration_requests',
@@ -63,6 +70,11 @@ const releaseFunctions = Object.freeze([
   'estimat_release_download(uuid)', 'estimat_release_replay(uuid,text,timestamp with time zone)',
   'estimat_inbound_replay_allowed(uuid,uuid)',
 ].map(n => `osp_private.${n}`))
+const publicationFunctions = Object.freeze([
+  'estimat_publication_lock(uuid,text,text)', 'estimat_load_release(uuid,text,text,uuid)',
+  'estimat_current_publication_meta(uuid,uuid[])', 'estimat_lock_estimate_scope(uuid)',
+  'tender_estimate_replace_impl(uuid,text,jsonb,uuid,text,uuid,uuid)',
+].map(n => `osp_private.${n}`))
 const functions = Object.freeze([
   'estimat_admin_state()', 'estimat_binding_set(uuid,uuid,text,text)', 'estimat_binding_delete(uuid)',
   'estimat_binding_live_set(uuid,boolean)', 'estimat_user_flags()', 'estimat_require(text)', 'estimat_object_ok(uuid,text)',
@@ -82,6 +94,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   let liveSchemaReady = false
   let inboundSchemaReady = false
   let releaseSchemaReady = false, notificationsSchemaReady = false
+  let publicationSchemaReady = false, mappingSchemaReady = false, mappingSchemaKnown = false
   let schemaReason = db ? 'no_schema' : 'no_db'
   let key = { ok: false, reason: configInvalid ? 'config_invalid' : api?.configured ? 'not_checked' : 'not_configured' }
   let specState = 'unknown'
@@ -119,7 +132,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
       const epoch = schemaEpoch, serial = ++schemaSerial
       const current = () => epoch === schemaEpoch && serial >= appliedSchemaSerial && !signal.aborted
       try {
-        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions, liveTables, liveFunctions, inboundFunctions, releaseFunctions])).rows[0], dbOptions)
+        const row = await db.read(null, async (tx) => (await tx.query(ESTIMAT_SCHEMA_QUERY, [tables, functions, liveTables, liveFunctions, inboundFunctions, releaseFunctions, publicationFunctions])).rows[0], dbOptions)
         if (!current()) return schemaReady
         appliedSchemaSerial = serial
         schemaReady = row?.ready === true
@@ -127,6 +140,11 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
         inboundSchemaReady = liveSchemaReady && row?.inboundReady === true
         releaseSchemaReady = liveSchemaReady && row?.releaseReady === true
         notificationsSchemaReady = liveSchemaReady && row?.notificationsReady === true
+        publicationSchemaReady = releaseSchemaReady && row?.publicationReady === true
+        // Сопоставление обычных файлов снабжения не зависит от live/API,
+        // а его helper намеренно сохраняется при обратной миграции Э8.
+        mappingSchemaKnown = typeof row?.mappingReady === 'boolean'
+        mappingSchemaReady = row?.mappingReady === true
         schemaReason = schemaReady ? null : 'no_schema'
       } catch (err) {
         // Срок отдельного входящего запроса не доказывает исчезновение схемы.
@@ -137,6 +155,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
         liveSchemaReady = false
         inboundSchemaReady = false
         releaseSchemaReady = false; notificationsSchemaReady = false
+        publicationSchemaReady = false; mappingSchemaReady = false; mappingSchemaKnown = false
         schemaReason = noSchema(err) ? 'no_schema' : 'db_error'
         log.warn({ reason: schemaReason }, 'estimat: не удалось подтвердить схему живых ВОР')
       }
@@ -268,6 +287,9 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     inboundSchemaReady: () => inboundSchemaReady,
     releaseSchemaReady: () => releaseSchemaReady,
     notificationsSchemaReady: () => notificationsSchemaReady,
+    publicationSchemaReady: () => publicationSchemaReady,
+    mappingSchemaReady: () => mappingSchemaReady,
+    mappingSchemaKnown: () => mappingSchemaKnown,
     schemaReason: () => schemaReason,
     active,
     reason,
@@ -283,11 +305,13 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     // У Э5 отказ авторизации при чтении источника сразу снимает готовность до следующей проверки.
     keyFailed: (err) => invalidate(failReason(err)),
     // Между проверкой наличия схемы и функцией администратора мог состояться откат миграции.
-    schemaFailed() { schemaEpoch++; schemaReady = false; liveSchemaReady = false; inboundSchemaReady = false; releaseSchemaReady = false; notificationsSchemaReady = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
-    liveSchemaFailed() { schemaEpoch++; liveSchemaReady = false; inboundSchemaReady = false; releaseSchemaReady = false; notificationsSchemaReady = false; invalidate('not_checked', false) },
+    schemaFailed() { schemaEpoch++; schemaReady = false; liveSchemaReady = false; inboundSchemaReady = false; releaseSchemaReady = false; notificationsSchemaReady = false; publicationSchemaReady = false; mappingSchemaReady = false; mappingSchemaKnown = false; schemaReason = 'no_schema'; invalidate('not_checked', false) },
+    liveSchemaFailed() { schemaEpoch++; liveSchemaReady = false; inboundSchemaReady = false; releaseSchemaReady = false; notificationsSchemaReady = false; publicationSchemaReady = false; invalidate('not_checked', false) },
     inboundSchemaFailed() { schemaEpoch++; inboundSchemaReady = false },
-    releaseSchemaFailed() { schemaEpoch++; releaseSchemaReady = false },
+    releaseSchemaFailed() { schemaEpoch++; releaseSchemaReady = false; publicationSchemaReady = false },
     notificationsSchemaFailed() { schemaEpoch++; notificationsSchemaReady = false },
+    publicationSchemaFailed() { schemaEpoch++; publicationSchemaReady = false },
+    mappingSchemaFailed() { schemaEpoch++; mappingSchemaReady = false; mappingSchemaKnown = false },
     start() { if (!timer) schedule(0) },
     async stop() {
       controller.abort()

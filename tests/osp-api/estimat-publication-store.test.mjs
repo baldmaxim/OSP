@@ -13,6 +13,12 @@ import { buildEstimatBasis } from '../../server/osp-api/src/shared/estimatLiveDi
 import * as book from '../../server/osp-api/src/shared/estimatVorBook.js'
 import { vorFilesForImport,planFileImports,shadowedTabNames,currentSourceViews } from '../../server/osp-api/src/shared/supplyAutoImport.js'
 import { parseInChild,createSupplyImport } from '../../server/osp-api/src/lib/supplyImport.js'
+import Fastify from '../../server/osp-api/node_modules/fastify/fastify.js'
+import {installAccess} from '../../server/osp-api/src/lib/access.js'
+import {createRateLimit} from '../../server/osp-api/src/lib/limits.js'
+import {createEstimatRuntime} from '../../server/osp-api/src/lib/estimatRuntime.js'
+import {registerEstimatPublication} from '../../server/osp-api/src/routes/estimatPublication.js'
+import {registerEstimatLive} from '../../server/osp-api/src/routes/estimatLive.js'
 
 const MIG='20270325_estimat_publications'
 const ya=n=>path.join(ROOT,'migration','yandex',n+'.sql')
@@ -823,4 +829,124 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     fixture.applyFile(ya(MIG));assert.doesNotMatch(fixture.sql(read(check)),/FAIL/)
     assert.deepEqual(await events(f),oldEvents)
   })
+  it('Э8b: реальные HTTP publish/load/mapping, неизменяемый выпуск, старый КП, scope и срок',async()=>{
+    // Только синтетическое хранилище. Даже отключённый (неподтверждённый)
+    // внешний ключ не нужен для готовой книги или её неизменяемого базиса.
+    fixture.applyFile(ya('20270322_estimat_price_access'))
+    const rt=createEstimatRuntime({db,config:{live:true},deps:{now:()=>time,estimatClient:{fetch:()=>assert.fail('Э8 не читает EstiMat')}}})
+    rt.store=liveStore;rt.publication=makeStore({abortSignal:rt.abortSignal,isReadOnly:()=>readOnly||!rt.config.live||!rt.capability.publicationSchemaReady()})
+    let storageReady=true;rt.publicationStorageReady=()=>storageReady
+    const app=Fastify({logger:false}),staff={role:'edit',is_approved:true,is_blocked:false,counterparty_id:null}
+    const setupAccess=(server)=>installAccess(server,{authenticate:async(req,reply)=>{
+      const uid=req.headers.authorization?.slice(7)
+      if(!Object.values(U).includes(uid)){reply.code(401).send({error:'Нет входа'});return null}
+      return{user:{id:uid},who:who(uid)}
+    },userStatus:{get:async uid=>uid===U.contractor?{...staff,role:'contractor',counterparty_id:CP}:{...staff,role:uid===U.vors?'vors':'edit'}},openRoutes:[],
+    limiters:{estimatRelease:createRateLimit({max:100,windowMs:60_000}),estimatRefresh:createRateLimit({max:30,windowMs:60_000})}})
+    setupAccess(app)
+    registerEstimatPublication(app,{estimat:rt,db,isReadOnly:()=>readOnly})
+    registerEstimatLive(app,{estimat:rt,isReadOnly:()=>readOnly,now:()=>time})
+    const req=(method,url,payload,user=U.edit,server=app)=>server.inject({method,url,headers:{authorization:'Bearer '+user},...(payload===undefined?{}:{payload})})
+    const pubUrl=x=>'/api/estimat/releases/'+x.release+'/publish',loadUrl=x=>'/api/estimat/releases/'+x.release+'/load-estimate',mappingUrl=x=>'/api/estimat/tenders/'+x.tender+'/supply-mapping'
+    const expected=async x=>({expectedTargetVersion:(await current(x)).version}),wBody=async(x,more={})=>({...await expected(x),expectedEstimateVersion:null,...more})
+    try{
+      await app.ready();await rt.capability.refresh({external:false})
+      assert.equal(rt.capability.active(),false);assert.equal(rt.capability.publicationSchemaReady(),true);assert.equal(rt.capability.mappingSchemaReady(),true)
+      const x=await newLink({legacy:true,name:'Смета через HTTP'}),before=copies,headBefore=heads
+      // Раздельные права: vors edit может публиковать, но не загружать W.
+      const p=await req('POST',pubUrl(x),await expected(x),U.vors);assert.equal(p.statusCode,200,p.body)
+      const first=p.json();assert.equal(first.already,false);assert.equal(copies,before+1);assert.equal(heads,headBefore+2)
+      const same=await req('POST',pubUrl(x),await expected(x),U.vors);assert.equal(same.statusCode,200,same.body);assert.equal(same.json().already,true);assert.equal(copies,before+1)
+      const denied=await req('POST',loadUrl(x),await wBody(x),U.vors);assert.equal(denied.statusCode,403,denied.body)
+      assert.equal((await req('POST',pubUrl(x),await expected(x),U.foreign)).statusCode,404)
+      assert.equal((await req('POST',pubUrl(x),await expected(x),U.contractor)).statusCode,403)
+      assert.deepEqual((await req('GET',mappingUrl(x),undefined,U.view)).json(),{mappings:[]})
+      // Независимый прежний ручной W и КП сохраняются после загрузки.
+      const manualV=await manual(x,x.name),[work]=await rows(manualV.version_id),group=await cp(x,x.name,manualV.version_id,[{i:work.id,m:0,w:11}])
+      const oldCapture=await capture(group);assert.equal(oldCapture[0].publication_id,first.publicationId)
+      storageReady=false
+      const loaded=await req('POST',loadUrl(x),await wBody(x,{estimateName:x.name,expectedEstimateVersion:manualV.version_id}));assert.equal(loaded.statusCode,200,loaded.body)
+      const w=loaded.json();assert.equal(w.version.previous_kept,true);assert.equal(w.version.previous_version_id,manualV.version_id)
+      assert.equal((await one('select total_works from public.tender_counterparty_proposals where estimate_item_id=$1',[work.id])).total_works,'33.00')
+      const works=(await rows(w.version.version_id)).filter(i=>i.code==='Р')
+      assert.deepEqual(works.map(i=>i.source_item_id),x.data.rows.map(i=>i.id.toLowerCase()))
+      assert.deepEqual(works.map(i=>Number(i.work_volume)),x.data.rows.map(i=>i.quantity))
+      assert.equal(copies,before+1);assert.equal(heads,headBefore+2,'load без S3')
+      let mapping=(await req('GET',mappingUrl(x),undefined,U.view)).json()
+      assert.ok(mapping.mappings.some(m=>m.documentId===first.s3DocumentId&&m.estimateName===x.name))
+      assert.ok(mapping.mappings.some(m=>m.documentId===x.slot&&m.estimateName===x.name),'предыдущая обычная версия тоже имеет точное имя')
+      assert.ok(mapping.mappings.every(m=>m.boundSourceId===null),'без обычной строки снабжения нет захваченного id')
+      await materialsChild(x);await supplyJob().runOnce()
+      const [source]=await supplySources(x);assert.ok(source);assert.equal(source.estimate_name,x.name)
+      mapping=(await req('GET',mappingUrl(x),undefined,U.view)).json()
+      assert.ok(mapping.mappings.some(m=>m.documentId===first.s3DocumentId&&m.boundSourceId===source.id))
+      assert.ok(mapping.mappings.every(m=>m.boundSourceId===source.id))
+      assert.deepEqual((await req('GET',mappingUrl(x),undefined,U.materials)).json(),mapping,'отдельное право снабжения')
+      assert.equal((await req('GET',mappingUrl(x),undefined,U.foreign)).statusCode,404)
+      assert.equal((await req('GET',mappingUrl(x),undefined,U.vors)).statusCode,403)
+      assert.equal((await req('GET',mappingUrl(x),undefined,U.contractor)).statusCode,403)
+      rt.config.live=false;readOnly=true
+      assert.deepEqual((await req('GET',mappingUrl(x),undefined,U.view)).json(),mapping)
+      assert.equal((await req('POST',loadUrl(x),await wBody(x))).statusCode,503)
+      readOnly=false;rt.config.live=true;storageReady=true
+      // Обычная ручная новая версия не уничтожает готовый выпуск; та же
+      // неизменяемая книга публикуется новым документом и новым событием.
+      await ordinary(x)
+      const next=await req('POST',pubUrl(x),await expected(x));assert.equal(next.statusCode,200,next.body)
+      const republished=next.json();assert.equal(republished.releaseId,first.releaseId);assert.notEqual(republished.s3DocumentId,first.s3DocumentId);assert.notEqual(republished.publicationId,first.publicationId)
+      assert.equal((await releaseRow(x.release)).s3_document_id,first.s3DocumentId);assert.equal((await events(x)).length,2)
+      assert.deepEqual(await capture(group),oldCapture)
+      const afterRepublish=(await req('GET',mappingUrl(x),undefined,U.view)).json()
+      assert.ok(afterRepublish.mappings.some(m=>m.documentId===republished.s3DocumentId&&m.boundSourceId===source.id))
+      const summary=await req('GET','/api/estimat/tenders/'+x.tender+'/live',undefined,U.view);assert.equal(summary.statusCode,200,summary.body)
+      const b=summary.json();assert.equal(b.publicationReady,true);assert.equal(b.slots[0].currentPublication.publicationId,republished.publicationId)
+      assert.equal(b.slots[0].links[0].releases[0].publications.length,2);assert.equal(b.slots[0].links[0].releases[0].s3DocumentId,first.s3DocumentId)
+      const detail=await req('GET','/api/estimat/links/'+x.link+'/live',undefined,U.view);assert.equal(detail.statusCode,200,detail.body);assert.deepEqual(detail.json().slot.currentPublication,b.slots[0].currentPublication)
+      assert.doesNotMatch(summary.body,/priceToken|unitPrice|s3Key|snapshotSha256/);assert.doesNotMatch(detail.body,/priceToken|unitPrice|s3Key|snapshotSha256/)
+      const empty=await newLink({empty:true,name:'Пустой архив'}),h=heads
+      const emptyPub=await req('POST',pubUrl(empty),await expected(empty));assert.equal(emptyPub.statusCode,409,emptyPub.body);assert.deepEqual(emptyPub.json().details,{publicationError:'empty'});assert.equal(heads,h)
+      const emptyLoad=await req('POST',loadUrl(empty),await wBody(empty));assert.equal(emptyLoad.statusCode,200,emptyLoad.body);assert.equal(emptyLoad.json().version.rows,0)
+      const race=await newLink(),raceBefore=await docs(race)
+      onCopy=()=>sql('update osp_private.tender_vor_slots set row_version=row_version+1 where id=$1',[race.slot])
+      try{const stale=await req('POST',pubUrl(race),await expected(race));assert.equal(stale.statusCode,409,stale.body);assert.equal(stale.json().code,'target_version_conflict')}
+      finally{onCopy=null}
+      assert.deepEqual(await docs(race),raceBefore);assert.equal((await events(race)).length,0)
+      onCopy=()=>{readOnly=true}
+      try{assert.equal((await req('POST',pubUrl(race),await expected(race))).statusCode,503)}finally{onCopy=null;readOnly=false}
+      assert.deepEqual(await docs(race),raceBefore)
+      // Короткий срок SQL lock и COPY: не создаём поздний документ/версию.
+      const short=Fastify({logger:false});setupAccess(short)
+      registerEstimatPublication(short,{estimat:rt,db,isReadOnly:()=>readOnly,operationMs:250})
+      await short.ready()
+      const locked=deferred(),unlock=deferred(),owner=db.write(null,async tx=>{
+        await tx.query("select pg_advisory_xact_lock(hashtextextended('tender_estimate_scope:'||$1::uuid::text,0))",[race.tender]);locked.resolve();await unlock.promise
+      })
+      try{await locked.promise;const begin=performance.now(),r=await req('POST',loadUrl(race),await wBody(race),U.edit,short)
+        assert.equal(r.statusCode,503,r.body);assert.ok(performance.now()-begin<1200)}finally{unlock.resolve();await owner}
+      assert.equal((await one('select count(*)::int n from public.tender_estimate_versions where tender_id=$1',[race.tender])).n,0)
+      const copied=deferred(),finish=deferred();onCopy=async()=>{copied.resolve();await finish.promise}
+      const pending=req('POST',pubUrl(race),await expected(race),U.edit,short)
+      try{await Promise.race([copied.promise,pending.then(r=>assert.fail('нет COPY: '+r.statusCode))]);const late=await pending;assert.equal(late.statusCode,503,late.body)}
+      finally{finish.resolve();onCopy=null;await pending.catch(()=>{});await short.close()}
+      assert.deepEqual(await docs(race),raceBefore);assert.equal((await events(race)).length,0)
+      // Неопределённый ACK после реального COMMIT: потерянный HTTP ответ,
+      // а перечитывание слота видит ровно одно подтверждённое событие.
+      const uncertain=await newLink(),lostApp=Fastify({logger:false});setupAccess(lostApp)
+      const wrapped={...db,write:async(who,fn,opts)=>{const result=await db.write(who,fn,opts);if(opts?.reportCommitUncertain)throw Object.assign(new Error('Синтетический потерянный ACK'),{code:'OSP_DB_COMMIT_UNCERTAIN'});return result}}
+      registerEstimatPublication(lostApp,{estimat:{...rt,publication:makeStore({db:wrapped,abortSignal:rt.abortSignal})},db,isReadOnly:()=>readOnly})
+      await lostApp.listen({host:'127.0.0.1',port:0})
+      try{await assert.rejects(fetch('http://127.0.0.1:'+lostApp.server.address().port+pubUrl(uncertain),{method:'POST',headers:{authorization:'Bearer '+U.edit,'content-type':'application/json'},body:JSON.stringify(await expected(uncertain))}))}
+      finally{await lostApp.close()}
+      assert.equal((await events(uncertain)).length,1);assert.equal((await docs(uncertain)).length,1)
+      // Обратная миграция намеренно сохраняет mapping обычных файлов.
+      fixture.sql(read(rollback));await rt.capability.refresh({external:false})
+      assert.equal(rt.capability.publicationSchemaReady(),false);assert.equal(rt.capability.mappingSchemaReady(),true)
+      const afterRollback=await req('GET',mappingUrl(x),undefined,U.view);assert.equal(afterRollback.statusCode,200,afterRollback.body);assert.ok(afterRollback.json().mappings.some(m=>m.documentId===republished.s3DocumentId))
+      assert.equal((await req('POST',pubUrl(x),await expected(x))).statusCode,503)
+      fixture.sql('drop function osp_private.estimat_supply_mapping(uuid)')
+      const missing=await req('GET',mappingUrl(x),undefined,U.view);assert.equal(missing.statusCode,503);assert.deepEqual(missing.json(),{error:'mapping_schema_missing'})
+      fixture.applyFile(ya(MIG));assert.doesNotMatch(fixture.sql(read(check)),/FAIL/)
+    }finally{readOnly=false;onCopy=null;await rt.stop();await app.close()}
+  })
+
 })

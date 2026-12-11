@@ -82,7 +82,7 @@ function discovery({ live = true, dbReady = true, apiConfigured = true } = {}) {
       state.calls.push('schema')
       if (state.dbError) throw state.dbError
       return { rows: [{ ready: state.dbReady, liveReady: state.liveReady ?? state.dbReady, inboundReady: state.inboundReady,
-        releaseReady: state.releaseReady, notificationsReady: state.notificationsReady }] }
+        releaseReady: state.releaseReady, notificationsReady: state.notificationsReady, publicationReady: state.publicationReady, mappingReady: state.mappingReady }] }
     } })
   } }
   const api = { configured: apiConfigured,
@@ -123,6 +123,16 @@ describe('Обнаружение: схема, ключ и операция жи�
       c.notificationsSchemaFailed();assert.equal(c.notificationsSchemaReady(),false);assert.equal(c.active(),true)
       state.releaseReady=true;state.notificationsReady=false;await c.refresh({external:false});assert.equal(c.releaseSchemaReady(),true);assert.equal(c.notificationsSchemaReady(),false)
       c.liveSchemaFailed();assert.equal(c.releaseSchemaReady(),false);assert.equal(c.notificationsSchemaReady(),false);assert.equal(c.active(),false)
+    }finally{await c.stop()}
+  })
+  it('готовность публикации зависит от SQL24/25, сопоставление снабжения — нет',async()=>{
+    const {c,state}=discovery()
+    try{
+      state.releaseReady=true;state.publicationReady=true;state.mappingReady=true
+      await c.refresh();assert.equal(c.publicationSchemaReady(),true);assert.equal(c.mappingSchemaReady(),true);assert.equal(c.mappingSchemaKnown(),true)
+      c.publicationSchemaFailed();assert.equal(c.publicationSchemaReady(),false);assert.equal(c.releaseSchemaReady(),true);assert.equal(c.mappingSchemaReady(),true)
+      state.liveReady=false;state.releaseReady=false;await c.refresh({external:false});assert.equal(c.active(),false);assert.equal(c.publicationSchemaReady(),false);assert.equal(c.mappingSchemaReady(),true)
+      state.dbError=dbErr('08006');await c.refresh({external:false});assert.equal(c.mappingSchemaReady(),false);assert.equal(c.mappingSchemaKnown(),false);assert.equal(c.schemaReason(),'db_error')
     }finally{await c.stop()}
   })
   it('без live нет фоновой сети; явная команда подтверждает ключ, но не включает live', async () => {

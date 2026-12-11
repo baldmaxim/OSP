@@ -76,7 +76,8 @@ async function harness(t, { live = true, schema = true, activate = true, refresh
       assert.equal(sql, ESTIMAT_SCHEMA_QUERY)
       assert.ok(args[3].includes('osp_private.estimat_price_view_allowed(uuid)'))
       state.dbCalls.push('schema')
-      return { rows: [{ ready: state.schema, liveReady: state.schema && state.liveSchema !== false }] }
+      return { rows: [{ ready: state.schema, liveReady: state.schema && state.liveSchema !== false,
+        releaseReady: state.releaseReady, publicationReady: state.publicationReady }] }
     } }) },
     config: { live, token: key, baseUrl: 'https://estimat.example.invalid' },
     canDiscover: () => !state.readOnly,
@@ -102,7 +103,7 @@ async function harness(t, { live = true, schema = true, activate = true, refresh
     async readTender(who, requested) {
       state.storeCalls.push({ kind: 'summary', who, requested })
       const user = requireRead(who, requested, T)
-      return { ...tenderOf(user), slots: [{ ...slotOf(), links: [state.link] }] }
+      return { ...tenderOf(user), slots: [{ ...slotOf(), ...state.slotExtra, links: [state.link] }] }
     },
     async readLink(who, requested, { baseline, signal, canRecover }) {
       state.storeCalls.push({ kind: 'detail', who, requested, baseline })
@@ -111,7 +112,7 @@ async function harness(t, { live = true, schema = true, activate = true, refresh
       const user = requireRead(who, requested, L)
       if (state.linkError) throw fault(state.linkError)
       await state.beforeLink?.()
-      return { tender: tenderOf(user), slot: slotOf(), link: state.link, baseline, basis: state.basis, data: state.data,
+      return { tender: tenderOf(user), slot: {...slotOf(),...state.slotExtra}, link: state.link, baseline, basis: state.basis, data: state.data,
         canViewPrices: state.canViewPrices }
     },
     async refreshTender(who, requested, opts) {
@@ -182,6 +183,21 @@ describe('Э5: просмотр и refresh под реальным who', () => {
     noPrices(body)
     assert.equal((await f.request('GET',summaryUrl,{user:U.editor})).json().canEdit,true)
     assert.equal(f.state.requests.length,2)
+  })
+  it('Э8: публикации проецируются только при готовой SQL25; прежний факт и scoped currentPublication не смешиваются',async t=>{
+    const f=await harness(t),event={publicationId:id(71),releaseId:R,s3DocumentId:id(72),publishedAt:iso,publishedBy:U.editor,priceToken:dto.priceToken,s3Key:'private'}
+    const first={...f.state.link.releases[0],publishedAt:iso,publishedBy:U.editor,s3DocumentId:id(73),publications:[event]}
+    f.state.link=linkOf({releases:[first]});f.state.slotExtra={currentPublication:{...event,unitPrice:42}}
+    let s=(await f.request('GET',summaryUrl)).json();assert.equal(s.publicationReady,false)
+    assert.equal(Object.hasOwn(s.slots[0],'currentPublication'),false);assert.equal(Object.hasOwn(s.slots[0].links[0].releases[0],'publications'),false)
+    f.state.releaseReady=true;f.state.publicationReady=true
+    s=(await f.request('GET',summaryUrl)).json();assert.equal(s.publicationReady,true)
+    const {publicationId,releaseId,s3DocumentId,publishedAt,publishedBy}=event
+    assert.deepEqual(s.slots[0].currentPublication,{publicationId,releaseId,s3DocumentId,publishedAt})
+    assert.deepEqual(s.slots[0].links[0].releases[0].publications,[{publicationId,releaseId,s3DocumentId,publishedAt,publishedBy}])
+    assert.equal(s.slots[0].links[0].releases[0].s3DocumentId,id(73),'первый прежний факт неизменяем')
+    const d=(await f.request('GET',detailUrl)).json();assert.deepEqual(d.slot.currentPublication,s.slots[0].currentPublication);noPrices(d);noPrices(s)
+    f.state.slotExtra={currentPublication:null};assert.equal((await f.request('GET',summaryUrl)).json().slots[0].currentPublication,null)
   })
   it('detail: текущий безопасный состав, разреженный diff, безопасный basis; выбор ack/release', async t => {
     const f=await harness(t)

@@ -51,7 +51,11 @@ const array = value => Array.isArray(value) ? value : badShape()
 const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : badShape()
 
 const PUBLICATION_ERRORS = new Set(['empty','too_large','too_many','bid_position_limits'])
-function releaseOf(raw) {
+function publicationOf(raw) {
+  return { publicationId: guid(raw.publicationId), releaseId: guid(raw.releaseId),
+    s3DocumentId: guid(raw.s3DocumentId), publishedAt: timestamp(raw.publishedAt) }
+}
+function releaseOf(raw, publicationReady) {
   const checked = raw.publicationChecked === true && typeof raw.empty === 'boolean' &&
     (raw.publicationError === null || PUBLICATION_ERRORS.has(raw.publicationError)) && raw.empty === (raw.publicationError === 'empty')
   return {
@@ -61,6 +65,11 @@ function releaseOf(raw) {
     s3DocumentId: nullable(guid, raw.s3DocumentId), createdByName: nullable(str, raw.createdByName),
     empty: raw.empty === true, publicationChecked: checked,
     publicationError: checked ? raw.publicationError : null,
+    ...(publicationReady && Object.hasOwn(raw, 'publications') ? { publications: array(raw.publications).map(event => {
+      const p = publicationOf(event)
+      if (p.releaseId !== raw.releaseId) badShape()
+      return { ...p, publishedBy: guid(event.publishedBy) }
+    }) } : {}),
   }
 }
 function sourceOf(raw) {
@@ -98,7 +107,7 @@ function linkOf(raw, availability, now) {
     acknowledgedToken: nullable(token, raw.acknowledgedToken), releasedToken,
     lastReleaseId: nullable(guid, raw.lastReleaseId), acknowledgedAt: nullable(timestamp, raw.acknowledgedAt),
     acknowledgedByName: nullable(str, raw.acknowledgedByName),
-    priceChanged: current && bool(raw.priceChanged), releases: array(raw.releases).map(releaseOf),
+    priceChanged: current && bool(raw.priceChanged), releases: array(raw.releases).map(release => releaseOf(release, availability.publicationReady)),
     ...freshness,
   }
 }
@@ -109,12 +118,15 @@ function tenderOf(raw, availability) {
     binding: raw.binding == null ? null : { projectId: guid(raw.binding.projectId), liveEnabled: bool(raw.binding.liveEnabled) },
   }
 }
-function slotOf(raw) {
+function slotOf(raw, publicationReady) {
   const targetVersion = typeof raw.targetVersion === 'string' && /^[1-9]\d*$/.exec(raw.targetVersion)?.[0] === raw.targetVersion
     ? raw.targetVersion : badShape()
   return {
     slotId: guid(raw.slotId), name: str(raw.name), targetVersion, versionGroupId: nullable(guid, raw.versionGroupId),
     estimateName: nullable(str, raw.estimateName), archivedAt: nullable(timestamp, raw.archivedAt),
+    ...(publicationReady && Object.hasOwn(raw, 'currentPublication') ? {
+      currentPublication: nullable(publicationOf, raw.currentPublication),
+    } : {}),
   }
 }
 
@@ -126,7 +138,7 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now, 
     const enabled = !readOnly && !abortSignal.aborted && capability.active()
     return {
       enabled, disabledReason: enabled ? null : readOnly ? 'read_only' : abortSignal.aborted ? 'estimat_stopping' : capability.reason() || 'estimat_unavailable',
-      readOnly, intervalSec: config.liveIntervalSec,
+      readOnly, intervalSec: config.liveIntervalSec, publicationReady: capability.publicationSchemaReady?.() === true,
     }
   }
   async function requireSchema(reply) {
@@ -189,7 +201,7 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now, 
       if (abortSignal.aborted) return disabled(reply, 'estimat_stopping')
       const avail = availability(), at = now()
       return { ...avail, ...tenderOf(raw, avail), slots: array(raw.slots).map(slot => ({
-        ...slotOf(slot), links: array(slot.links).map(link => linkOf(link, avail, at)),
+        ...slotOf(slot, avail.publicationReady), links: array(slot.links).map(link => linkOf(link, avail, at)),
       })) }
     },
   })
@@ -211,7 +223,7 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now, 
         const result = await store.readLink(who, p.id, { baseline: q.baseline, signal, canRecover: writable })
         if (signal.aborted) throw new EstimatLiveStoreError('aborted')
         const avail = availability(), link = linkOf(result.link, avail, now())
-        const tender = tenderOf(result.tender, avail), slot = slotOf(result.slot)
+        const tender = tenderOf(result.tender, avail), slot = slotOf(result.slot, avail.publicationReady)
         if (link.linkId !== p.id || link.tenderId !== tender.tenderId || link.slotId !== slot.slotId) badShape()
         let compared, basis, prices
         try {

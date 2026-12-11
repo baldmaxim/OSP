@@ -552,6 +552,28 @@
     "body": null
   },
   {
+    "method": "POST",
+    "url": "/api/estimat/releases/:id/load-estimate",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": [
+      "estimateName",
+      "expectedEstimateVersion",
+      "expectedTargetVersion"
+    ]
+  },
+  {
+    "method": "POST",
+    "url": "/api/estimat/releases/:id/publish",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": [
+      "expectedTargetVersion"
+    ]
+  },
+  {
     "method": "GET",
     "url": "/api/estimat/status",
     "kind": "user",
@@ -574,6 +596,14 @@
     "require": "employee",
     "reason": null,
     "body": []
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/tenders/:id/supply-mapping",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
   },
   {
     "method": "POST",
