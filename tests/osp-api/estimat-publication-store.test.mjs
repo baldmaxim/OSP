@@ -815,6 +815,49 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     await assert.rejects(supplyMapping(y),{code:'EM409'})
     assert.equal((await sql('select binding_conflict from osp_private.estimat_supply_file_mapping where tender_id=$1',[y.tender]))[0].binding_conflict,true)
   })
+  it('первые A и H в двух транзакциях: одна линия не получает два объёма в обоих порядках',async()=>{
+    const make=async name=>{
+      const x=await newLink({legacy:true,name}),hName='Ранее связанный файл '+name
+      // Ручная ordinary связь существовала до закрепления W; список
+      // файла пока без разбора, списка A ещё нет вовсе.
+      const [h]=await sql(`insert into public.tender_supply_sources(tender_id,estimate_name,source,s3_document_id)
+        values($1,$2,'vor_file',$3) returning id`,[x.tender,hName,x.slot])
+      await load(x)
+      await supplyPrice(x,x.name);await supplyPrice(x,hName)
+      assert.deepEqual(await supplyMapping(x),[{documentId:x.slot,estimateName:x.name,boundSourceId:h.id}])
+      const insertA=(tx)=>tx.query(`insert into public.tender_supply_sources(tender_id,estimate_name,source,positions)
+        values($1,$2,'vor_tab','[{"name":"Материал","unit":"м","volume":5}]')`,[x.tender,x.name])
+      const saveH=(tx)=>tx.query(`update public.tender_supply_sources set s3_document_id=$2,source_version=$3,
+        positions='[{"name":"Материал","unit":"м","volume":8}]'::jsonb where id=$1`,[h.id,x.slot,'file:'+x.slot+':parsed'])
+      const prices=await supplyRates(x)
+      return {x,h,insertA,saveH,prices}
+    }
+    const a=await make('Первой вставляется A')
+    const aPending=deferred(),aResume=deferred()
+    const firstA=db.write(null,async tx=>{await a.insertA(tx);aPending.resolve();await aResume.promise})
+    await aPending.promise
+    try{
+      await assert.rejects(db.write(null,a.saveH),{code:'40001'})
+      assert.equal((await supplySources(a.x)).find(s=>s.id===a.h.id).positions_count,0)
+    }finally{aResume.resolve();await firstA}
+    await db.write(null,a.saveH)
+    const rowsA=await supplySources(a.x)
+    assert.equal(rowsA.length,2);assert.equal(rowsA.find(s=>s.estimate_name===a.x.name).positions_count,0)
+    assert.equal(rowsA.find(s=>s.id===a.h.id).positions_count,1)
+    assert.equal(rowsA.reduce((n,s)=>n+s.positions_count,0),1)
+    assert.deepEqual(await supplyRates(a.x),a.prices)
+
+    const b=await make('Первым сохраняется H')
+    const hPending=deferred(),hResume=deferred()
+    const firstH=db.write(null,async tx=>{await b.saveH(tx);hPending.resolve();await hResume.promise})
+    await hPending.promise
+    try{await assert.rejects(db.write(null,b.insertA),{code:'40001'})}
+    finally{hResume.resolve();await firstH}
+    await assert.rejects(db.write(null,b.insertA),{code:'40001'})
+    const rowsB=await supplySources(b.x)
+    assert.equal(rowsB.length,1);assert.equal(rowsB[0].id,b.h.id);assert.equal(rowsB[0].positions_count,1)
+    assert.deepEqual(await supplyRates(b.x),b.prices)
+  })
   it('откат оставляет историю, обычные документы, W/КП и guard; повтор восстанавливает метаданные',async()=>{
     const oldEvents=await events(f),oldDocs=await docs(f),oldKp=await sql('select * from osp_private.estimat_kp_basis where tender_id=$1',[f.tender])
     const oldProof=await sql('select * from osp_private.estimat_supply_source_lineage order by source_id')

@@ -391,11 +391,28 @@ SET search_path=pg_catalog,pg_temp SET application_name='osp:internal'
 AS $$
 DECLARE hint record; v_tender uuid; v_group uuid; v_rename boolean:=false; v_scope uuid[];
 BEGIN
-  IF NEW.source='vor_tab' AND jsonb_typeof(NEW.positions)='array' AND jsonb_array_length(NEW.positions)>0
-    AND EXISTS(SELECT 1 FROM osp_private.estimat_supply_confirmed_file m
-      WHERE m.tender_id=NEW.tender_id AND m.estimate_name=NEW.estimate_name AND m.bound_source_id<>NEW.id) THEN
-    -- Устаревший снимок W после успешной записи H нельзя вернуть в A.
-    RAISE EXCEPTION 'Файл ВОР уже разобран — перечитайте состав' USING ERRCODE='40001';
+  IF NEW.source='vor_tab' THEN
+    IF jsonb_typeof(NEW.positions)='array' AND jsonb_array_length(NEW.positions)>0 THEN
+      -- Первая положительная A может одновременно вставляться с
+      -- сохранением разобранной H. Без общего замка оба снимка не видят
+      -- незакоммиченный ряд другого. Имя W закреплено за одним слотом;
+      -- id слота — также id обычной группы (в том числе будущей).
+      SELECT s.tender_id,s.id INTO v_tender,v_group
+      FROM osp_private.tender_vor_slots s
+      WHERE s.tender_id=NEW.tender_id AND s.estimate_name=NEW.estimate_name;
+      IF v_group IS NOT NULL THEN
+        IF NOT pg_try_advisory_xact_lock(hashtextextended('estimat-supply-line:'||v_tender::text||':'||v_group::text,0)) THEN
+          RAISE EXCEPTION 'Список ВОР меняется — перечитайте данные' USING ERRCODE='40001';
+        END IF;
+        -- Повторный запрос после захвата замка видит последнюю запись H.
+        IF EXISTS(SELECT 1 FROM osp_private.estimat_supply_confirmed_file m
+          WHERE m.tender_id=NEW.tender_id AND m.estimate_name=NEW.estimate_name AND m.bound_source_id<>NEW.id) THEN
+          RAISE EXCEPTION 'Файл ВОР уже разобран — перечитайте состав' USING ERRCODE='40001';
+        END IF;
+      END IF;
+    END IF;
+    -- Пустая A из атомарного shadow не захватывает новый замок.
+    RETURN NEW;
   END IF;
   IF NEW.source IS DISTINCT FROM 'vor_file' THEN RETURN NEW; END IF;
   IF NEW.s3_document_id IS NOT NULL THEN
