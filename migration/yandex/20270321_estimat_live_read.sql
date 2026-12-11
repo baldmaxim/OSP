@@ -184,11 +184,13 @@ END
 $$;
 
 -- Обнаружение порчи при авторизованном чтении: тот же пользователь, конкретная
--- действующая связь, наблюдавшийся отпечаток и checked_at. После ожидания источника
+-- действующая связь, наблюдавшийся отпечаток и ok_at (последняя подтверждённая версия).
+-- Сбой опроса может продвинуть checked_at, не заменив плохой снимок. После ожидания источника
 -- перепроверяем охват/связь и CAS: нельзя испортить более новый 200 или чужой снимок.
 -- Это не проверка EstiMat: checked_at/ok_at, payload, токены, ETag и fail_count не меняем.
+DROP FUNCTION IF EXISTS osp_private.estimat_live_flag_corrupt(uuid,text,timestamptz,timestamptz,text);
 CREATE OR REPLACE FUNCTION osp_private.estimat_live_flag_corrupt(
-  p_link uuid, p_payload_sha256 text, p_checked_at timestamptz, p_now timestamptz, p_error_code text
+  p_link uuid, p_payload_sha256 text, p_ok_at timestamptz, p_now timestamptz, p_error_code text
 ) RETURNS boolean
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
@@ -210,14 +212,19 @@ BEGIN
     WHERE c.link_id = p_link AND (osp_private.estimat_user_flags()->>'canView')::boolean
       AND (sc.ids IS NULL OR c.object_id = ANY(sc.ids))
       AND NOT x.force_full AND x.payload IS NOT NULL AND x.payload_sha256 IS NOT DISTINCT FROM p_payload_sha256
-      AND x.checked_at IS NOT DISTINCT FROM p_checked_at
+      AND x.ok_at IS NOT DISTINCT FROM p_ok_at
     FOR UPDATE OF x;
   IF NOT FOUND THEN RETURN false; END IF;
-  UPDATE osp_private.estimat_live_sources x SET force_full = true, status = 'error', error_code = p_error_code,
-    next_due_at = greatest(coalesce(x.retry_after_until, p_now), least(x.next_due_at, p_now))
+  -- Не маскируем последний отказ EstiMat (404, отбор неизвестен, 503 и др.) ошибкой локального кэша.
+  -- Срочность ограничена частотой опроса: не раньше минуты после попытки и Retry-After.
+  UPDATE osp_private.estimat_live_sources x SET force_full = true,
+    status = CASE WHEN x.status = 'ok' THEN 'error' ELSE x.status END,
+    error_code = CASE WHEN x.status = 'ok' THEN p_error_code ELSE x.error_code END,
+    next_due_at = greatest(p_now, coalesce(x.checked_at + interval '60 seconds', p_now),
+      coalesce(x.retry_after_until, p_now))
     WHERE x.source_vor_id = v_source AND x.project_id = v_project AND x.estimate_id = v_estimate
       AND NOT x.force_full AND x.payload IS NOT NULL AND x.payload_sha256 IS NOT DISTINCT FROM p_payload_sha256
-      AND x.checked_at IS NOT DISTINCT FROM p_checked_at
+      AND x.ok_at IS NOT DISTINCT FROM p_ok_at
       AND EXISTS (SELECT 1 FROM osp_private.estimat_live_current_links c
         CROSS JOIN (SELECT public.osp_object_scope() AS ids) sc
         WHERE c.link_id = p_link AND c.source_vor_id = x.source_vor_id

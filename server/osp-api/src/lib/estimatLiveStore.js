@@ -150,13 +150,19 @@ const UPSERT = `insert into osp_private.estimat_live_sources as x
   where x.project_id=excluded.project_id and x.estimate_id=excluded.estimate_id
     and (x.checked_at is null or x.checked_at<excluded.checked_at)
   returning source_vor_id`
-const SAVE = `update osp_private.estimat_live_sources set checked_at=$4,etag=$5,content_token=$6,price_token=$7,
-    hash_schema_version=$8,current_revision_id=$9,name=$10,archived=$11,deletion_marked=$12,next_due_at=$13,
+// Один финальный снимок для eligibility и интервала: смешанный источник опрашивается нормально,
+// но если все его тендеры приостановили за время запроса/распаковки, срок увеличивается втрое.
+const SAVE = `with eligible as materialized (${ELIGIBLE})
+  update osp_private.estimat_live_sources set checked_at=$4,etag=$5,content_token=$6,price_token=$7,
+    hash_schema_version=$8,current_revision_id=$9,name=$10,archived=$11,deletion_marked=$12,
+    next_due_at=$13::timestamptz + ($16::integer * eligible.multiplier) * interval '1 second',
     payload=$14,payload_sha256=$15,status='ok',error_code=null,ok_at=$4,fail_count=0,retry_after_until=null,force_full=false
-  where source_vor_id=$1 and project_id=$2 and estimate_id=$3 and ${FRESH} and ${STILL_CURRENT}`
-const NOT_MODIFIED = `update osp_private.estimat_live_sources set checked_at=$4,ok_at=$4,etag=$5,next_due_at=$6,
+  from eligible where source_vor_id=$1 and project_id=$2 and estimate_id=$3 and ${FRESH}`
+const NOT_MODIFIED = `with eligible as materialized (${ELIGIBLE})
+  update osp_private.estimat_live_sources set checked_at=$4,ok_at=$4,etag=$5,
+    next_due_at=$6::timestamptz + ($7::integer * eligible.multiplier) * interval '1 second',
     status='ok',error_code=null,fail_count=0,retry_after_until=null
-  where source_vor_id=$1 and project_id=$2 and estimate_id=$3 and ${FRESH} and not force_full and ${STILL_CURRENT}`
+  from eligible where source_vor_id=$1 and project_id=$2 and estimate_id=$3 and ${FRESH} and not force_full`
 const FAILURE = `update osp_private.estimat_live_sources set checked_at=$4,status=$5,error_code=$6,
     fail_count=$7,next_due_at=$8,retry_after_until=$9,force_full=force_full or $10
   where source_vor_id=$1 and project_id=$2 and estimate_id=$3 and ${FRESH} and ${STILL_CURRENT}`
@@ -167,16 +173,23 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
   if (!db || typeof now !== 'function' || typeof isReadOnly !== 'function') throw fault('invalid')
   const max = bounds(maxBytes)
   const maxPayload = compressedLimit(max)
+  // Барьер может измениться, пока ждём кодек, соединение или ряд. Ошибка проверки — тоже
+  // закрыто на запись; уже начатая SQL-команда завершится атомарно, новая не стартует.
+  const blocked = raw => {
+    if (raw.signal?.aborted) return true
+    try { return Boolean(isReadOnly()) } catch { return true }
+  }
   const at = () => timestamp(now())
   const optionsOf = ({ checkedAt, intervalSec = 300 } = {}) => ({
     checkedAt: timestamp(checkedAt), intervalSec: intervalOf(intervalSec),
   })
   // checkedAt отмечает начало попытки (защита от опоздавшего ответа); отсрочка считается от
   // фактического момента сохранения результата, иначе долгий запрос срежет Retry-After.
-  const dueAt = (opts, multiplier) => timestamp(Math.max(at().getTime(), opts.checkedAt.getTime()) + opts.intervalSec * multiplier * 1000)
-  const successParams = (target, data, opts, etag, encoded, multiplier) => [
+  const baseAt = opts => timestamp(Math.max(at().getTime(), opts.checkedAt.getTime()))
+  const dueAt = (opts, multiplier) => timestamp(baseAt(opts).getTime() + opts.intervalSec * multiplier * 1000)
+  const successParams = (target, data, opts, etag, encoded, nextDue) => [
     ...identityParams(target), opts.checkedAt, etag, data.contentToken, data.priceToken, data.hashSchemaVersion,
-    data.currentRevision?.id ?? null, data.name, data.archived, data.deletionMarked, dueAt(opts, multiplier),
+    data.currentRevision?.id ?? null, data.name, data.archived, data.deletionMarked, nextDue,
     encoded.payload, encoded.payloadSha256,
   ]
   // Порядок: запираем только существующую строку источника, затем отдельный свежий снимок
@@ -192,7 +205,7 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
     const row = (await tx.query(LOCK + snapshot + TARGET, withPayload ? [...args,maxPayload] : args)).rows[0]
     if (!row) return null
     const current = (await tx.query(ELIGIBLE, identityParams(target))).rows[0]
-    return current ? { ...row, multiplier: current.multiplier, args } : null
+    return current ? { ...row, args } : null
   }
 
   return {
@@ -206,17 +219,17 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
     // привязка и сохранение снимка входят в один COMMIT. false: уже записана более новая проверка —
     // вызывающий обязан проверить конфликт, а не создать связь по устаревшему expectedToken.
     async writeContent(tx, data, raw = {}) {
-      if (raw.signal?.aborted) return false
+      if (blocked(raw)) return false
       const opts = optionsOf(raw), etag = etagOf(raw.etag), target = identityOf(data, 'vorId')
       const multiplier = raw.intervalMultiplier ?? 1
       if (![1,3].includes(multiplier)) throw fault('invalid')
       let encoded
       try { encoded = await encodeEstimatContent(data, max) } catch (err) {
-        if (raw.signal?.aborted) return false
+        if (blocked(raw)) return false
         throw err
       }
-      if (raw.signal?.aborted) return false
-      const r = await tx.query(UPSERT, successParams(target, data, opts, etag, encoded, multiplier))
+      if (blocked(raw)) return false
+      const r = await tx.query(UPSERT, successParams(target, data, opts, etag, encoded, dueAt(opts, multiplier)))
       if (r.rowCount > 0) return true
       const existing = (await tx.query(`select project_id as "projectId",estimate_id as "estimateId"
         from osp_private.estimat_live_sources where source_vor_id=$1`, [target.sourceVorId])).rows[0]
@@ -224,30 +237,30 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
       return false
     },
     async saveContent(target, data, raw = {}) {
-      if (raw.signal?.aborted) return false
+      if (blocked(raw)) return false
       const ids = identityOf(target), opts = optionsOf(raw), etag = etagOf(raw.etag)
       if (!sameIdentity(ids, identityOf(data, 'vorId'))) throw fault('source_mismatch')
       let encoded
       try { encoded = await encodeEstimatContent(data, max) } catch (err) {
-        if (raw.signal?.aborted) return false
+        if (blocked(raw)) return false
         throw err
       }
-      if (raw.signal?.aborted) return false
+      if (blocked(raw)) return false
       return db.write(null, async tx => {
-        if (raw.signal?.aborted) return false
+        if (blocked(raw)) return false
         const current = await lockCurrent(tx, ids, opts)
-        if (!current || raw.signal?.aborted) return false
-        return (await tx.query(SAVE, successParams(ids, data, opts, etag, encoded, current.multiplier))).rowCount > 0
+        if (!current || blocked(raw)) return false
+        return (await tx.query(SAVE, [...successParams(ids, data, opts, etag, encoded, baseAt(opts)), opts.intervalSec])).rowCount > 0
       })
     },
     async markNotModified(target, raw = {}) {
-      if (raw.signal?.aborted) return false
+      if (blocked(raw)) return false
       const ids = identityOf(target), opts = optionsOf(raw)
       const etag = etagOf(raw.etag, 'cache_corrupt'), asked = etagOf(target.etag, 'cache_corrupt')
       return db.write(null, async tx => {
-        if (raw.signal?.aborted) return false
+        if (blocked(raw)) return false
         const current = await lockCurrent(tx, ids, opts, true)
-        if (!current || raw.signal?.aborted) return false
+        if (!current || blocked(raw)) return false
         // ETag запроса должен совпадать с тем снимком, который сейчас хранится.
         if (!asked || !target.hasPayload || !current.hasPayload || current.forceFull) throw fault('cache_corrupt')
         const stored = etagOf(current.etag, 'cache_corrupt')
@@ -258,25 +271,25 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
         // проверяем его, включая полную тройку и метаданные, до обновления ok_at.
         let data
         try { data = await decodeEstimatContent(current.payload, current.payloadSha256, max) } catch (err) {
-          if (raw.signal?.aborted) return false
+          if (blocked(raw)) return false
           throw err
         }
-        if (raw.signal?.aborted) return false
+        if (blocked(raw)) return false
         checkSnapshot(data, ids, current, current.priceToken)
-        return (await tx.query(NOT_MODIFIED, [...current.args, etag ?? current.etag, dueAt(opts, current.multiplier)])).rowCount > 0
+        return (await tx.query(NOT_MODIFIED, [...current.args, etag ?? current.etag, baseAt(opts), opts.intervalSec])).rowCount > 0
       })
     },
     async markFailure(target, raw = {}) {
-      if (raw.signal?.aborted) return false
+      if (blocked(raw)) return false
       const ids = identityOf(target), opts = optionsOf(raw)
       if (!FAILURE_STATUS.has(raw.status)) throw fault('invalid')
       const errorCode = FAILURE_CODES.has(raw.errorCode) ? raw.errorCode : 'error'
       const retry = raw.retryAfterMs ?? 0
       if (!Number.isSafeInteger(retry) || retry < 0) throw fault('invalid')
       return db.write(null, async tx => {
-        if (raw.signal?.aborted) return false
+        if (blocked(raw)) return false
         const current = await lockCurrent(tx, ids, opts)
-        if (!current || raw.signal?.aborted) return false
+        if (!current || blocked(raw)) return false
         const base = Math.max(at().getTime(), opts.checkedAt.getTime())
         const count = Math.min(current.failCount + 1, 2147483647)
         const backoff = Math.min(1800, 60 * 2 ** Math.min(count - 1, 5)) * 1000
@@ -315,7 +328,7 @@ export function createEstimatLiveStore({ db, now = Date.now, maxBytes = MAX_DEFA
           try {
             if (!isReadOnly()) await db.write(who, async tx => {
               if (!isReadOnly()) await tx.query('select osp_private.estimat_live_flag_corrupt($1,$2,$3,$4,$5)',
-                [id, row.payload_sha256, row.meta.link.source.checkedAt, at(), err.code])
+                [id, row.payload_sha256, row.meta.link.source.okAt, at(), err.code])
             })
           } catch { /* следующая проверка опросом повторит обнаружение */ }
         }

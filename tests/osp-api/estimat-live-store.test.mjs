@@ -64,7 +64,7 @@ describe('Живые ВОР: кодек gzip и статический карк�
     }
   })
   it('каждая запись требует валидное время начала проверки — без подстановки времени ответа', async () => {
-    const store=createEstimatLiveStore({db:{}})
+    const store=createEstimatLiveStore({db:{},isReadOnly:()=>false})
     const target={sourceVorId:dto.vorId,projectId:dto.projectId,estimateId:dto.estimateId,etag:'"snapshot"',hasPayload:true}
     for (const checkedAt of [undefined,null,new Date(NaN),true,'не дата']) {
       const opts={checkedAt,intervalSec:60}
@@ -77,7 +77,7 @@ describe('Живые ВОР: кодек gzip и статический карк�
   it('отмена до начала записи не вызывает ни SQL, ни кодирование снимка', async () => {
     const controller=new AbortController()
     controller.abort()
-    const store=createEstimatLiveStore({db:{write:()=>assert.fail('запись после остановки')}})
+    const store=createEstimatLiveStore({db:{write:()=>assert.fail('запись после остановки')},isReadOnly:()=>false})
     const target={sourceVorId:dto.vorId,projectId:dto.projectId,estimateId:dto.estimateId,etag:'"snapshot"',hasPayload:true}
     const opts={signal:controller.signal,checkedAt:new Date(),intervalSec:60}
     assert.equal(await store.writeContent({},dto,opts),false)
@@ -444,7 +444,8 @@ describe('Живые ВОР: настоящий store и права владел
     await assertReject(small.readLink(who(U.viewA),L.a2),'too_large')
     assert.equal((await readSource(V.a)).force_full,false,'без hook чтение не пишет')
     setTime(time+1000)
-    await assertReject(small.markNotModified(target(regular),{checkedAt:time,intervalSec:60}),'too_large')
+    const smallWritable=createEstimatLiveStore({db:observedDb,now:()=>time,maxBytes:100,isReadOnly:()=>false})
+    await assertReject(smallWritable.markNotModified(target(regular),{checkedAt:time,intervalSec:60}),'too_large')
     assert.equal(checkedBound,true)
     assert.equal(await changed(regular,time),true)
   })
@@ -459,7 +460,7 @@ describe('Живые ВОР: настоящий store и права владел
     } finally { readOnly=false }
     await assertReject(store.readLink(who(U.viewB),L.a2),'EM404')
     const denied=await db.write(who(U.viewB),async tx=>(await tx.query('select osp_private.estimat_live_flag_corrupt($1,$2,$3,$4,$5) as ok',
-      [L.a2,corrupt.payload_sha256,corrupt.checked_at,new Date(time),'cache_corrupt'])).rows[0].ok)
+      [L.a2,corrupt.payload_sha256,corrupt.ok_at,new Date(time),'cache_corrupt'])).rows[0].ok)
     assert.equal(denied,false)
     assert.deepEqual(await sourceView(V.a),corrupt)
     await assertReject(store.readLink(who(U.viewA),L.a2),'cache_corrupt')
@@ -470,6 +471,7 @@ describe('Живые ВОР: настоящий store и права владел
     assert.equal(invalidated.ok_at.toISOString(),corrupt.ok_at.toISOString())
     assert.equal(invalidated.payload,corrupt.payload)
     assert.equal(invalidated.content_token,corrupt.content_token)
+    assert.ok(invalidated.next_due_at.getTime()>=Math.max(time,corrupt.checked_at.getTime()+60000))
     setTime(time+1000)
     await assertReject(store.markNotModified(target(regular),{checkedAt:time,intervalSec:60}),'cache_corrupt')
     assert.equal(await store.markFailure(target(regular),{checkedAt:time,intervalSec:60,status:'error',errorCode:'cache_corrupt'}),true)
@@ -507,7 +509,7 @@ describe('Живые ВОР: настоящий store и права владел
   })
 
   it('CAS порчи наблюдавшегося снимка не инвалидирует более новый 200',async () => {
-    // Порча только метаданных; новый 200 того же DTO имеет тот же gzip/hash, но более новый checked_at.
+    // Порча только метаданных; новый 200 того же DTO имеет тот же gzip/hash, но более новый ok_at.
     await writeSql("update osp_private.estimat_live_sources set name='Старая повреждённая шапка' where source_vor_id=$1",[V.a])
     const oldHash=(await readSource(V.a)).payload_sha256
     const observed=deferred(), release=deferred()
@@ -532,6 +534,76 @@ describe('Живые ВОР: настоящий store и права владел
     } finally { release.resolve(); await pending.catch(()=>{}) }
   })
 
+  it('сбой между чтением и CAS не заменил снимок: флаг сохраняет отказ EstiMat и соблюдает минуту/Retry-After',async () => {
+    for (const [status,errorCode,retryAfterMs] of [
+      ['not_found','not_found',0], ['selection_unknown','vor_selection_unknown',240000],
+    ]) {
+      await writeSql("update osp_private.estimat_live_sources set name='Повреждённая шапка' where source_vor_id=$1",[V.a])
+      const old=await sourceView(V.a)
+      const observed=deferred(), release=deferred()
+      const gatedDb={...db,read:async(actor,fn)=>{
+        const row=await db.read(actor,fn)
+        observed.resolve(); await release.promise
+        return row
+      }}
+      const gated=createEstimatLiveStore({db:gatedDb,now:()=>time,isReadOnly:()=>false})
+      const pending=gated.readLink(who(U.viewA),L.a2)
+      try {
+        await Promise.race([observed.promise,pending.then(()=>{throw new Error('операция завершилась до контрольной точки')})])
+        setTime(time+1000)
+        assert.equal(await store.markFailure(target(regular),{checkedAt:time,intervalSec:60,status,errorCode,retryAfterMs}),true)
+        const failure=await sourceView(V.a)
+        assert.equal(failure.ok_at.toISOString(),old.ok_at.toISOString())
+        assert.equal(failure.force_full,false)
+        assert.notEqual(failure.checked_at.toISOString(),old.checked_at.toISOString())
+        setTime(time+1000) // прочитанный снимок испорчен, последняя попытка была всего секунду назад
+        release.resolve()
+        await assertReject(pending,'cache_corrupt')
+        const flagged=await sourceView(V.a)
+        assert.equal(flagged.force_full,true)
+        assert.equal(flagged.status,status); assert.equal(flagged.error_code,errorCode)
+        assert.equal(flagged.checked_at.toISOString(),failure.checked_at.toISOString())
+        assert.equal(flagged.ok_at.toISOString(),failure.ok_at.toISOString())
+        assert.equal(flagged.payload,failure.payload)
+        assert.equal(flagged.next_due_at.toISOString(),iso(Math.max(time,failure.checked_at.getTime()+60000,
+          failure.retry_after_until?.getTime()??0)))
+        assert.equal((await due()).some(x=>x.sourceVorId===V.a),false)
+        setTime(flagged.next_due_at.getTime()+1)
+        assert.equal((await due()).find(x=>x.sourceVorId===V.a).etag,null)
+        assert.equal(await changed(regular,time),true)
+      } finally { release.resolve(); await pending.catch(()=>{}) }
+    }
+  })
+
+  it('приостановка после eligibility меняет финальный множитель 200 и 304 на ×3',async () => {
+    for (const operation of [
+      (s,t,o)=>s.saveContent(t,regular,o),(s,t,o)=>s.markNotModified(t,o),
+    ]) {
+      await setStatus(T.a2,'Подготовка ВОР')
+      setTime(time+1000)
+      const observed=deferred(), release=deferred()
+      const gatedDb={...db,write:(actor,fn)=>db.write(actor,tx=>fn({...tx,query:async(sql,args)=>{
+        const r=await tx.query(sql,args)
+        if (sql.startsWith('select case when bool_and') && sql.includes('estimat_live_current_links')) {
+          assert.equal(r.rows[0].multiplier,1)
+          observed.resolve()
+          await release.promise
+        }
+        return r
+      }}))}
+      const gated=createEstimatLiveStore({db:gatedDb,now:()=>time,isReadOnly:()=>false})
+      const pending=operation(gated,target(regular),{checkedAt:time,intervalSec:60,etag:ETAG})
+      try {
+        await Promise.race([observed.promise,pending.then(()=>{throw new Error('операция завершилась до контрольной точки')})])
+        await setStatus(T.a2,'Приостановка тендера')
+        release.resolve()
+        assert.equal(await pending,true)
+        assert.equal((await readSource(V.a)).next_due_at.toISOString(),iso(time+180000))
+      } finally { release.resolve(); await pending.catch(()=>{}) }
+    }
+    await setStatus(T.a2,'Подготовка ВОР')
+  })
+
   it('после SELECT eligibility перед самой записью связь заморожена: 200/304/failure ничего не меняют',async () => {
     const t=target(regular)
     for (const operation of [
@@ -551,7 +623,7 @@ describe('Живые ВОР: настоящий store и права владел
         }
         return r
       }}))}
-      const gated=createEstimatLiveStore({db:gatedDb,now:()=>time})
+      const gated=createEstimatLiveStore({db:gatedDb,now:()=>time,isReadOnly:()=>false})
       const pending=operation(gated,{checkedAt:time,intervalSec:60,etag:ETAG})
       try {
         await Promise.race([observed.promise,pending.then(()=>{throw new Error('операция завершилась до контрольной точки')})])
@@ -564,12 +636,13 @@ describe('Живые ВОР: настоящий store и права владел
     await setStatus(T.a2,'Подготовка ВОР')
   })
 
-  it('остановка опроса после eligibility не начинает UPDATE снимка/срока',async () => {
-    for (const operation of [
+  it('остановка или переход в read-only после eligibility не начинает UPDATE снимка/срока',async () => {
+    for (const barrier of [false,true]) for (const operation of [
       (s,t,o)=>s.saveContent(t,regular,o),(s,t,o)=>s.markNotModified(t,o),
       (s,t,o)=>s.markFailure(t,{...o,status:'error',errorCode:'timeout'}),
     ]) {
       const controller=new AbortController()
+      let readOnlyNow=false
       setTime(time+1000)
       const before=await sourceView(V.a), observed=deferred(), release=deferred()
       const gatedDb={...db,write:(actor,fn)=>db.write(actor,tx=>fn({...tx,query:async(sql,args)=>{
@@ -580,11 +653,11 @@ describe('Живые ВОР: настоящий store и права владел
         }
         return r
       }}))}
-      const gated=createEstimatLiveStore({db:gatedDb,now:()=>time})
+      const gated=createEstimatLiveStore({db:gatedDb,now:()=>time,isReadOnly:()=>readOnlyNow})
       const pending=operation(gated,target(regular),{checkedAt:time,intervalSec:60,signal:controller.signal})
       try {
         await Promise.race([observed.promise,pending.then(()=>{throw new Error('операция завершилась до контрольной точки')})])
-        controller.abort()
+        if (barrier) readOnlyNow=true; else controller.abort()
         release.resolve()
         assert.equal(await pending,false)
         assert.deepEqual(await sourceView(V.a),before)
