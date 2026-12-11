@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import * as XLSX from 'xlsx'
 import { db } from '../api'
 import { fetchAllRowsParallel } from '../utils/fetchAllRows'
@@ -33,8 +33,10 @@ import TenderProposalsSection from '../components/tender-screen/staff/TenderProp
 import TenderParticipantsSection from '../components/tender-screen/staff/TenderParticipantsSection'
 import { countVorRdDocsByCategory, RD_CATEGORY, VOR_STATEMENT_CATEGORY, LEGACY_VOR_CATEGORY } from '../services/tenderVorRd'
 import { fetchTenderDocsBrief } from '../services/tenderDocs'
-import { replaceTenderEstimate, replaceSummary, loadAllEstimateItems } from '../services/tenderEstimate'
+import { replaceTenderEstimate, replaceSummary, loadAllEstimateItems, loadEstimateVersions } from '../services/tenderEstimate'
 import { currentEstimateDocs, currentEstimateVersionId, isCurrentEstimateRow } from '../utils/tenderEstimateVersions'
+import { useEstimatLiveSummary } from '../hooks/useEstimatLive'
+import { liveSlotFromHash, liveCounts, canViewLivePrices } from '../utils/estimatLiveUiModel'
 // Порядок CSS важен: базовые стили таблиц (Tenders.css) → карточка (TenderDetail.css) → экран тендера (TenderScreen.css,
 // перебивает прежние правила шапки и вкладок) → шрифт и рабочий слой (workUi.css — последним).
 // Базовые стили таблиц (.data-table: ширина 100 %, шапка, выравнивание) — из реестра тендеров. Без этого
@@ -90,7 +92,10 @@ function numberDepth(s) {
 function TenderDetailPage() {
   const { tenderId } = useParams()
   const navigate = useNavigate()
-  const { userProfile, canEdit, scopedObjectIds, role } = useRole()
+  const location = useLocation()
+  const activeTenderId = useRef(tenderId)
+  activeTenderId.current = tenderId
+  const { userProfile, canEdit, canView, scopedObjectIds, role, isEmployee, previewActive, user } = useRole()
   // Рабочий слой экрана: окна и меню, вынесенные в <body>, оформляются под ui-work (workUi.css).
   useBodyClass('ui-work-portal')
   // Вкладка и подвкладка — в адресе (?tab=…&sub=…): F5 и прямая ссылка открывают то же место.
@@ -99,6 +104,16 @@ function TenderDetailPage() {
   const canEditTenders = canEdit('tenders')
 
   const [tender, setTender] = useState(null)
+  const liveAllowed = !!(isEmployee && tender?.id === tenderId && tender.tender_type !== 'materials'
+    && (canView('tenders') || canView('vors')) && (!previewActive || scopedObjectIds.length > 0) && (!scopedObjectIds.length || scopedObjectIds.includes(tender.object_id)))
+  const canLivePrices = canViewLivePrices({ allowed: liveAllowed && canView('estimat_prices'), previewActive,
+    scopeIds: scopedObjectIds, objectId: tender?.object_id })
+  const canLiveEdit = canEditTenders || canEdit('vors')
+  const liveAccessKey = JSON.stringify([role, user?.id || null, !!previewActive, !!liveAllowed, !!canLivePrices, !!canLiveEdit, !!canEditTenders, [...scopedObjectIds].sort()])
+  const liveRead = useEstimatLiveSummary({ tenderId, allowed: liveAllowed, status: tender?.status,
+    deletedAt: tender?.deleted_at, accessKey: liveAccessKey })
+  const selectedSlotId = activeTab === 'pkg' && activeSub === 'vor' ? liveSlotFromHash(location.hash) : null
+  const liveSummary = liveRead.data?.tenderId === tenderId && liveRead.data?.objectId === tender?.object_id ? liveRead.data : null
   // Примечания участников (utils/tenderNotesAccess.js): привязанный к объектам сотрудник их не видит. Руководитель
   // строительства в тендере основного строительства видит оба примечания — тендера и участников — только для чтения
   // (просьба пользователя 04.12.2026, как в реестре /tenders/construction).
@@ -232,7 +247,8 @@ function TenderDetailPage() {
   // загруженные до разделения (миграция 20260918); тем же запросом — отдельно РД.
   const refreshVorDocCount = async () => {
     try {
-      setVorRdCounts(await countVorRdDocsByCategory(tenderId))
+      const counts = await countVorRdDocsByCategory(tenderId)
+      if (activeTenderId.current === tenderId) setVorRdCounts(counts)
     } catch (err) {
       console.error('Ошибка загрузки счётчика ВОРов и РД:', err.message)
     }
@@ -321,9 +337,11 @@ function TenderDetailPage() {
     setConfirmedEstimateTender(null)
     try {
       const all = await loadAllEstimateItems(tenderId)
-      if (request === estimateRequest.current) { setAllEstimateItems(all); setConfirmedEstimateTender(tenderId) }
+      if (request === estimateRequest.current) { setAllEstimateItems(all); setConfirmedEstimateTender(tenderId); return true }
+      return false
     } catch (err) {
       console.error('Ошибка загрузки сметы:', err.message)
+      return false
     }
   }
 
@@ -784,6 +802,70 @@ function TenderDetailPage() {
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'))
   }, [estimateItems])
 
+  // Номера загруженных редакций — из одной выборки метаданных тендера,
+  // не из числа строк/выпусков. Номер показываем только при совпадении
+  // версии с подтверждённым загруженным составом (либо пустой редакции).
+  const loadedDocs = useMemo(() => currentEstimateDocs(estimateItems), [estimateItems])
+  const liveVersionSlots = JSON.stringify((liveSummary?.slots || []).filter(s => s.estimateName).map(s => [s.estimateName,s.targetVersion]))
+  const versionKey = confirmedEstimateTender === tenderId && liveVersionSlots !== '[]' && liveAllowed && canView('tenders')
+    ? JSON.stringify([tenderId,liveAccessKey,liveVersionSlots,loadedDocs]) : null
+  const [liveVersionMeta,setLiveVersionMeta] = useState(null)
+  useEffect(() => {
+    if (!versionKey) { setLiveVersionMeta(null); return }
+    let active = true
+    loadEstimateVersions(tenderId).then(data => {
+      if (active) setLiveVersionMeta({ key:versionKey,data })
+    }).catch(() => { if (active) setLiveVersionMeta(null) })
+    return () => { active=false }
+  }, [tenderId,versionKey])
+  const liveLoadedVersions = useMemo(() => {
+    const result = new Map()
+    if (!versionKey || liveVersionMeta?.key !== versionKey) return result
+    const current = liveVersionMeta.data.filter(v => v.superseded_at == null)
+    const versionsByName = new Map()
+    for (const v of current) versionsByName.set(v.estimate_name, versionsByName.has(v.estimate_name) ? null : v)
+    const rowsByName = new Map(loadedDocs.map(d => [d.name,d.versionId]))
+    for (const [name,v] of versionsByName) {
+      if (!v || !Number.isSafeInteger(v.seq) || v.seq < 1) continue
+      if (rowsByName.has(name) ? rowsByName.get(name) === v.id : v.rows_count === 0) result.set(name,v.seq)
+    }
+    return result
+  }, [versionKey,liveVersionMeta,loadedDocs])
+
+  useEffect(() => {
+    const slot = liveSummary?.slots?.find(s => s.slotId === selectedSlotId)
+    if (slot?.estimateName && docNames.includes(slot.estimateName)) setSelectedDocName(slot.estimateName)
+  }, [selectedSlotId, liveSummary, docNames])
+
+  const selectLiveSlot = (slotId, docName) => {
+    if (docName) setSelectedDocName(docName)
+    const search = new URLSearchParams(location.search)
+    search.set('tab', 'package'); search.set('sub', 'vor')
+    navigate({ pathname: location.pathname, search: '?' + search.toString(), hash: '#vor-' + slotId }, { replace: true })
+  }
+  const selectManualVor = name => {
+    const linkedSlot = name !== 'all' && liveSummary?.slots?.find(s => s.estimateName === name)
+    if (linkedSlot) { selectLiveSlot(linkedSlot.slotId, name); return }
+    setSelectedDocName(name)
+    if (liveSlotFromHash(location.hash)) navigate({ pathname: location.pathname, search: location.search, hash: '' }, { replace: true })
+  }
+  // Выпуск/публикация и загрузка состава — разные операции. Обновляем
+  // только существующие потребители страницы, не трогаем старые КП.
+  const refreshPublishedVor = async () => {
+    await refreshVorDocCount()
+    if (activeTenderId.current === tenderId) setVorRdFilesVersion(v => v + 1)
+  }
+  const refreshLoadedVor = async name => {
+    const ok = await fetchEstimateItems()
+    if (activeTenderId.current !== tenderId) return
+    await loadKpUploadedAt(tenderCounterparties)
+    if (activeTenderId.current !== tenderId) return
+    setProposalsCount(null)
+    setSupplyRefreshToken(v => v + 1)
+    setSelectedDocName(name)
+    if (!ok) throw new Error('Выпуск загружен, но состав не удалось перечитать. Обновите страницу.')
+  }
+
   // Материалов во вкладке «ВОР» (по наименованию и ед. изм., как собирает таблица расценки) — счётчик подвкладки «Материалы»,
   // пока сама таблица не открыта и не сообщила своё число.
   const vorMaterialsCount = useMemo(() => aggregateEstimate(estimateItems, 'materials').length, [estimateItems])
@@ -985,7 +1067,7 @@ function TenderDetailPage() {
     } catch (err) {
       console.warn('Не удалось получить даты загрузки КП:', err.message || err)
     }
-    setKpUploadedAt(map)
+    if (activeTenderId.current === tenderId) setKpUploadedAt(map)
   }
 
   const fetchTenderData = async () => {
@@ -1488,6 +1570,7 @@ function TenderDetailPage() {
   const docCounts = docSectionCounts(tenderDocsBrief, { includeFinal: !tenderCompleted })
   const summaries = tabSummaries({
     estimateCount: estimateItems.length,
+    live: liveSummary && !liveRead.error ? liveCounts(liveSummary) : null,
     rdCount: vorRdCounts.rd,
     docSections: docCounts,
     costPlanText: phaseSummaryText(view.costPlan.statusText),
@@ -1525,11 +1608,14 @@ function TenderDetailPage() {
         sub={sub}
         tenderId={tenderId}
         canEdit={canEditTenders}
+        live={liveAllowed ? { summary:liveSummary, loading:liveRead.loading, error:liveRead.error, reload:liveRead.reload,
+          selectedSlotId, onSelectSlot:selectLiveSlot, loadedVersions:liveLoadedVersions, canPrices:canLivePrices, canEdit:canLiveEdit, canLoad:canEditTenders, accessKey:liveAccessKey,
+          loadVersions:()=>loadEstimateVersions(tenderId), onLoaded:refreshLoadedVor, onPublished:refreshPublishedVor } : null}
         vor={{
           items: estimateItems,
           docNames,
           selectedDoc: selectedDocName,
-          onSelectDoc: setSelectedDocName,
+          onSelectDoc: selectManualVor,
           shown: currentEstimate,
           preview: parsedEstimate,
           collapsed: collapsedSections,

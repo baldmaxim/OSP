@@ -1,0 +1,287 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { estimat } from '../../../api/estimat'
+import { ESTIMAT_ERROR_TEXT } from '../../../api/estimatClient'
+import { useEstimatLiveDetail } from '../../../hooks/useEstimatLive'
+import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, releaseRequestKey } from '../../../utils/estimatLiveUiModel'
+import { downloadSignedFile } from '../../FileDownload'
+import VirtualTableBody from '../../VirtualTableBody'
+import './LiveVor.css'
+
+const lower = value => String(value ?? '').toLowerCase()
+const dt = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
+const num = value => value == null ? '—' : Number(value).toLocaleString('ru-RU', { maximumFractionDigits: 15 })
+const plural = (n, forms) => forms[n % 100 >= 11 && n % 100 <= 14 ? 2 : n % 10 === 1 ? 0 : n % 10 >= 2 && n % 10 <= 4 ? 1 : 2]
+const fieldLabels = {
+  description: 'Наименование', unit: 'Ед. изм.', quantity: 'Объём', costCategoryId: 'Категория', costTypeId: 'Вид работ',
+  locations: 'Места', locationTypeName: 'Тип места', locationTagName: 'Метка места', volumeType: 'Тип объёма',
+  rdCiphers: 'Шифры РД', 'printed.costCategoryName': 'Категория', 'printed.costTypeName': 'Вид работ',
+  'printed.locationLabel': 'Место', 'printed.typeName': 'Тип', 'printed.notes': 'Примечание', 'printed.files': 'Файлы',
+  'printed.composition': 'Состав', materialId: 'Материал справочника', qtyRatio: 'Коэффициент',
+  'filters.categories':'Категории отбора','filters.types':'Виды работ отбора','filters.zones':'Зоны отбора',
+  'filters.floorsText':'Этажи отбора','filters.locationTypes':'Типы мест отбора','filters.locationTags':'Метки мест отбора',
+  'filters.volumeType':'Состав отбора','filters.onlyUnreconciled':'Только несверенные','filters.source':'Источник отбора',
+  sourceName: 'Имя источника', sourceArchived: 'Архивность', sourceDeletionMarked: 'Пометка удаления', rowHash: 'Хэш содержания',
+}
+const stateLabels = { added: 'Добавлена', changed: 'Изменена', reordered: 'Изменён порядок', excluded: 'Исключена' }
+const removedReasons = { dropped: 'Исключена из отбора', deleted: 'Удалена из сметы', unknown: 'Причина исключения не подтверждена' }
+function showValue(value) {
+  if (value == null || value === '') return '—'
+  if (typeof value === 'boolean') return value ? 'Да' : 'Нет'
+  if (typeof value === 'number') return num(value)
+  if (Array.isArray(value)) return value.length ? value.map(showValue).join('; ') : '—'
+  if (typeof value === 'object') return Object.values(value).map(showValue).join(' · ')
+  return String(value)
+}
+export function LiveBadge({ link }) {
+  const badge = liveBadge(link)
+  return <span className={`lv-badge lv-${badge.tone}`}>{badge.text}</span>
+}
+function ChangeValues({ changes = [] }) {
+  return changes.length > 0 && <ul className="lv-changes">{changes.map(c => (
+    <li key={c.field}><b>{fieldLabels[c.field] || c.field}:</b> <span className="lv-before">{showValue(c.before)}</span> → <span>{showValue(c.after)}</span></li>
+  ))}</ul>
+}
+
+function tableRows(content, diff, onlyChanges) {
+  const rows = [], changed = new Map((diff?.rows || []).map(d => [lower(d.itemId), d]))
+  let lastGroup = null, workNo = 0
+  for (const work of content?.rows || []) {
+    const number = ++workNo
+    const d = changed.get(lower(work.itemId))
+    if (onlyChanges && !d) continue
+    // Разделы определяются UUID, а не отображаемым названием.
+    const category = work.costCategoryId ? lower(work.costCategoryId) : `name:${work.printed?.costCategoryName || ''}`
+    const type = JSON.stringify([category, work.costTypeId ? lower(work.costTypeId) : `name:${work.printed?.costTypeName || ''}`])
+    if (lastGroup !== type) {
+      rows.push({ key: `group:${work.itemId}`, group: [work.printed?.costCategoryName, work.printed?.costTypeName].filter(Boolean).join(' / ') })
+      lastGroup = type
+    }
+    rows.push({ key: `work:${work.itemId}`, row: work, itemId: work.itemId, number, diff: d, kind: 'work' })
+    const mats = new Map((d?.materials || []).map(m => [lower(m.id), m]))
+    let materialNo = 0
+    for (const m of work.materials || []) {
+      const matNumber = `${number}.${++materialNo}`
+      const md = mats.get(lower(m.id))
+      if (onlyChanges && !md && d?.state !== 'added') continue
+      rows.push({ key: `mat:${work.itemId}:${m.id}`, row: m, itemId: work.itemId, number: matNumber, diff: md, kind: 'material' })
+    }
+    for (const m of d?.materials || []) if (m.state === 'excluded' && m.row) {
+      rows.push({ key: `oldmat:${work.itemId}:${m.id}`, row: m.row, diff: m, kind: 'material', excluded: true, reason: 'Материал исключён из состава' })
+    }
+  }
+  const old = diff?.excludedRows || []
+  if (old.length) rows.push({ key: 'excluded', group: 'Исключённые позиции — не входят в текущие объёмы' })
+  for (const entry of old) {
+    const row = entry.row
+    rows.push({ key: `oldwork:${row.itemId}`, row, kind: 'work', excluded: true, reason: removedReasons[entry.reason] || removedReasons.unknown })
+    for (const m of row.materials || []) rows.push({ key: `oldworkmat:${row.itemId}:${m.id}`, row: m, kind: 'material', excluded: true, reason: 'Из исключённой работы' })
+  }
+  return rows
+}
+
+export function LiveVorTable({ content, diff, onlyChanges, prices, isBasis = false }) {
+  const scrollRef = useRef(null)
+  const rows = useMemo(() => tableRows(content, diff, onlyChanges), [content, diff, onlyChanges])
+  const priceMap = useMemo(() => {
+    if (!prices) return null
+    return {
+      works: new Map((prices.works || []).map(p => [lower(p.itemId), p])),
+      materials: new Map((prices.materials || []).map(p => [`${lower(p.itemId)}:${lower(p.materialId)}`, p])),
+    }
+  }, [prices])
+  const cols = priceMap ? 8 : 6
+  const workCount=content?.rows?.length || 0
+  const materialCount=useMemo(()=>(content?.rows || []).reduce((n,row)=>n+(row.materials?.length||0),0),[content])
+  const render = i => {
+    const entry = rows[i]
+    if (entry.group !== undefined) return <tr key={entry.key} className="lv-group"><td colSpan={cols}>{entry.group}</td></tr>
+    const { row, kind, diff: d, excluded } = entry
+    const price = !excluded && (kind === 'work' ? priceMap?.works.get(lower(entry.itemId)) : priceMap?.materials.get(`${lower(entry.itemId)}:${lower(row.id)}`))
+    return <tr key={entry.key} className={`lv-row ${kind === 'material' ? 'lv-material' : ''} ${excluded ? 'lv-excluded' : d?.state ? 'lv-' + d.state : ''}`}>
+      <td className="lv-num">{entry.number ?? '—'}</td>
+      <td><span className="lv-code">{kind === 'material' ? 'мат.' : 'Р'}</span> {row.description}
+        {kind === 'work' && <div className="lv-row-meta">{[row.printed?.locationLabel, row.printed?.typeName].filter(Boolean).join(' · ')}</div>}
+        {kind === 'work' && row.printed?.notes && <div className="lv-row-meta">{row.printed.notes}</div>}
+        {kind === 'work' && row.printed?.files?.length > 0 && <div className="lv-row-meta">Файлы: {row.printed.files.join('; ')}</div>}
+        {kind === 'work' && row.printed?.composition && <div className="lv-row-meta">{row.printed.composition}</div>}
+      </td>
+      <td>{row.unit || '—'}</td><td className="lv-num">{num(row.quantity)}</td>
+      <td>{kind==='work' && (row.rdCiphers || []).map((c,i)=><div key={`${c.code}:${i}`}>{c.code}{c.latestDate&&<div className="lv-row-meta">{c.latestDate}</div>}</div>)}</td>
+      <td>{excluded ? <b>{entry.reason}</b> : d && <><b>{stateLabels[d.state] || 'Изменение'}</b>{d.reordered && d.state !== 'reordered' && ' · порядок'}<ChangeValues changes={d.changes} /></>}</td>
+      {priceMap && <><td className="lv-num">{price ? num(price.unitPrice) : '—'}</td><td className="lv-num">{price ? num(price.total) : '—'}</td></>}
+    </tr>
+  }
+  return <>
+    <div className="lv-note">{isBasis?'В сохранённом базисе':'В текущем составе'}: <b>{workCount}</b> {plural(workCount,['работа','работы','работ'])} · <b>{materialCount}</b> {plural(materialCount,['материал','материала','материалов'])}. Разные единицы измерения не складываются.</div>
+    {!rows.length ? <div className="lv-note">{onlyChanges ? 'Изменений строк нет.' : 'Текущий состав пуст.'}</div> : <div ref={scrollRef} className="lv-table-scroll">
+    <table className={`lv-table ${priceMap ? 'lv-with-prices' : ''}`}><thead><tr>
+      <th>№</th><th>Наименование</th><th>Ед. изм.</th><th>Объём</th><th>Шифр РД</th><th>Изменения</th>
+      {priceMap && <><th>Сметная цена за ед.</th><th>Сметная сумма</th></>}
+    </tr></thead>
+      {rows.length > 120 ? <VirtualTableBody rowCount={rows.length} renderRow={render} colSpan={cols} scrollRef={scrollRef} rowHeight={56} /> :
+        <tbody>{rows.map((_, i) => render(i))}</tbody>}
+    </table>
+  </div>}
+  </>
+}
+function DiffSummary({ detail }) {
+  const d = detail?.diff
+  if (!d) return null
+  const c = d.counts || {}
+  const oldFilters=detail.basis?.filters, nextFilters=detail.content?.filters
+  const filterChanges=oldFilters&&nextFilters&&(d.filterChanged||d.filterLabelsChanged)
+    ? Object.keys(nextFilters).filter(k=>JSON.stringify(oldFilters[k])!==JSON.stringify(nextFilters[k]))
+      .map(k=>({field:'filters.'+k,before:oldFilters[k],after:nextFilters[k]})) : []
+  return <div className="lv-diff-summary">
+    <span>Добавлено: <b>{c.added || 0}</b></span><span>Изменено: <b>{c.changed || 0}</b></span>
+    <span>Исключено: <b>{c.excluded || 0}</b></span><span>Порядок: <b>{c.reordered || 0}</b></span>
+    {d.filterChanged && <span className="lv-warn">Изменён отбор ВОР</span>}
+    {d.filterLabelsChanged && <span>Изменены подписи отбора</span>}
+    {d.schemaChanged && <span className="lv-warn">Изменилась схема хэша, сравнение по значениям</span>}
+    {d.tokenChanged && !c.added && !c.changed && !c.excluded && !c.reordered && <span className="lv-warn">Токен состава изменился</span>}
+    {d.headerChanges?.length > 0 && <ChangeValues changes={d.headerChanges} />}
+    <ChangeValues changes={filterChanges}/>
+  </div>
+}
+
+function download(release) {
+  return downloadSignedFile(`estimat-release:${release.releaseId}`, `ВОР выпуск №${release.seq}.xlsx`, () => estimat.downloadRelease(release.releaseId))
+}
+export default function LiveVorCard({ summary, slot, accessKey, canEdit, canLoad, canPrices, onReload, loadVersions, onLoaded, onPublished, loadedContent, loadedCount, loadedVersionSeq, onBusyChange, allowLoadedView = true }) {
+  const [baseline, setBaseline] = useState('ack')
+  const [mode, setMode] = useState('live')
+  const [onlyChanges, setOnlyChanges] = useState(false)
+  const [historyLinkId, setHistoryLinkId] = useState(null)
+  const link = slot.links?.find(x => x.linkId === historyLinkId) || displayLinkOf(slot)
+  const current = currentLinkOf(slot)
+  const detail = useEstimatLiveDetail({ linkId: link?.linkId, baseline, allowed: !!link,
+    accessKey: `${accessKey}:${slot.targetVersion}:${link?.source?.checkedAt}:${link?.source?.contentToken}:${link?.fresh}:${link?.acknowledgedToken}:${link?.releasedToken}` })
+  const [busy, setBusy] = useState(null)
+  const busyRef = useRef(false)
+  const actionAbort = useRef(null)
+  const alive = useRef(true)
+  const [message, setMessage] = useState(null)
+  const [loadDialog, setLoadDialog] = useState(null)
+  useEffect(() => { alive.current = true; return () => { alive.current = false; actionAbort.current?.abort() } }, [])
+  const [historyOpen, setHistoryOpen] = useState(false)
+  useEffect(() => { onBusyChange?.(!!busy); return () => onBusyChange?.(false) }, [busy, onBusyChange])
+  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit: canEdit && !detail.error && !detail.loading, canLoad: canLoad && !detail.error && !detail.loading, busy: !!busy })
+  const release = actions.releaseRecord
+  const currentContent = detail.data?.content
+  const shownPrices = canPrices && !detail.loading && !detail.error && link?.current && currentContent && detail.data?.link?.current
+    && lower(detail.data.link.objectId)===lower(summary.objectId) && lower(detail.data.link.linkId)===lower(link.linkId)
+    && detail.data?.prices ? detail.data.prices : null
+  const run = async (name, operation, after) => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(name); setMessage(null)
+    const ac = new AbortController(); actionAbort.current = ac
+    try {
+      await operation(ac.signal)
+      if (!alive.current || ac.signal.aborted) return
+      await after?.()
+      const actual = await onReload()
+      await detail.reload()
+      if (alive.current && !ac.signal.aborted) setMessage(actual
+        ? { ok: true, text: name === 'refresh' ? 'Проверка запланирована' : 'Данные обновлены' }
+        : { ok: false, text: 'Операция завершилась, но состояние не удалось перечитать. Повторите чтение.' })
+    } catch (err) {
+      if (ac.signal.aborted || !alive.current) return
+      // В том числе конфликт и неизвестный исход сети: перечитываем, не
+      // повторяем мутацию автоматически.
+      await onReload()
+      await detail.reload()
+      if (alive.current) setMessage({ ok: false, text: err.message || 'Операция не выполнена' })
+    } finally {
+      busyRef.current = false
+      if (alive.current) setBusy(null)
+    }
+  }
+  const create = () => {
+    const token = detail.data.link.source.contentToken
+    const fingerprint = `${accessKey}:${link.linkId}:${token}`
+    const idempotencyKey = releaseRequestKey(fingerprint)
+    run('release', signal => estimat.createRelease(link.linkId, { expectedContentToken: token }, { signal, idempotencyKey }))
+  }
+  const prepareLoad = async () => {
+    if (busyRef.current || !actions.load) return
+    busyRef.current = true; setBusy('load-prepare'); setMessage(null)
+    try {
+      const versions = await loadVersions()
+      if (alive.current) setLoadDialog({ name: slot.estimateName || slot.name, versions, release, targetVersion: slot.targetVersion })
+    } catch (err) { if (alive.current) setMessage({ ok: false, text: err.message || 'Не удалось подтвердить версию ВОР' }) }
+    finally { busyRef.current = false; if (alive.current) setBusy(null) }
+  }
+  const performLoad = () => {
+    if (!loadDialog || !actions.load || loadDialog.targetVersion !== slot.targetVersion) { setLoadDialog(null); return }
+    const name = loadDialog.name.trim()
+    let expected
+    try { expected = estimateVersionFor(loadDialog.versions, name) } catch (err) { setMessage({ ok: false, text: err.message }); return }
+    const chosen = loadDialog
+    setLoadDialog(null)
+    run('load', signal => estimat.loadEstimate(chosen.release.releaseId, {
+      expectedTargetVersion: chosen.targetVersion, estimateName: slot.estimateName ? undefined : name, expectedEstimateVersion: expected,
+    }, { signal }), () => onLoaded(name))
+  }
+  const history = (slot.links || []).flatMap(l => (l.releases || []).map(r => ({ ...r, sourceName: l.sourceName, linkId: l.linkId }))).sort((a,b)=>b.seq-a.seq)
+  return <section className="lv-card" aria-label="Живая ВОР EstiMat">
+    <div className="lv-title-row"><div><h3>{slot.name}</h3><span className="lv-subtitle">Живая ВОР · связь задаётся в EstiMat</span></div><LiveBadge link={link} /></div>
+    {!summary.enabled && <div className="lv-alert">{ESTIMAT_ERROR_TEXT[summary.disabledReason] || 'Интеграция недоступна. Сохранённые данные доступны для просмотра.'}</div>}
+    {link && <div className="lv-meta">
+      <div><b>Источник:</b> ВОР EstiMat №{link.sourceVorNo} · {link.source?.name || link.sourceName}</div>
+      <div><b>Связь получена:</b> {dt(link.linkedAt)}{link.linkedByName && ` · ${link.linkedByName}`}</div>
+      <div><b>Проверено:</b> {dt(link.source?.checkedAt)} · <b>Успешно:</b> {dt(link.source?.okAt)}</div>
+      <div><b>Принято:</b> {link.acknowledgedAt ? dt(link.acknowledgedAt) : '—'}{link.acknowledgedByName && ` · ${link.acknowledgedByName}`}</div>
+      {link.priceChanged && <div className="lv-warn">Сметные цены изменились</div>}
+    </div>}
+    <div className="lv-actions">
+      <button className="btn-secondary btn-sm" disabled={!actions.refresh} onClick={()=>run('refresh',signal=>estimat.refresh(summary.tenderId,{signal}))}>Проверить сейчас</button>
+      <button className="btn-secondary btn-sm" disabled={!actions.acknowledge} onClick={()=>run('ack',signal=>estimat.acknowledge(link.linkId,detail.data.link.source.contentToken,{signal}))}>Принять изменения</button>
+      <button className="btn-primary btn-sm" disabled={!actions.release} onClick={create}>Сформировать выпуск</button>
+      <button className="btn-secondary btn-sm" disabled={!actions.unlink} onClick={()=>window.confirm('Отвязать источник EstiMat? Загруженный состав и история выпусков сохранятся.') && run('unlink',signal=>estimat.unlink(link.linkId,slot.targetVersion,{signal}))}>Отвязать</button>
+    </div>
+    {release && <div className="lv-release">
+      <div><strong>Выпуск №{release.seq}</strong> · {dt(release.createdAt)}{release.createdByName && ` · ${release.createdByName}`}
+        {actions.samePublication ? <span className="lv-badge lv-ok">Опубликован</span> : release.publishedAt ? <span className="lv-badge lv-muted">Ранее опубликован</span> : <span className="lv-badge lv-warn">Не опубликован</span>}</div>
+      {publicationReason(release) && <div className="lv-warn">{publicationReason(release)}</div>}
+      <div className="lv-actions">
+        <button className="btn-secondary btn-sm" onClick={()=>download(release)}>Скачать выпуск</button>
+        <button className="btn-secondary btn-sm" disabled={!actions.publish} onClick={()=>window.confirm('Опубликовать этот выпуск участникам? Файл станет новой версией документа сразу; позиции появятся после штатного разбора (до очередного такта, около 10 минут). Прежние файлы и КП сохранятся.') && run('publish',signal=>estimat.publish(release.releaseId,slot.targetVersion,{signal}),onPublished)}>{release.publishedAt && !actions.samePublication ? 'Повторно опубликовать' : 'Опубликовать участникам'}</button>
+        {allowLoadedView && <button className="btn-secondary btn-sm" disabled={!actions.load} onClick={prepareLoad}>{release.empty ? 'Очистить загруженный состав' : 'Загрузить выпуск во вкладку ВОР'}</button>}
+      </div>
+    </div>}
+    {busy && <div role="status" className="lv-note">Выполняется операция…</div>}
+    {detail.error && <div role="alert" className="lv-alert">{detail.error.message} <button className="btn-secondary btn-sm" onClick={()=>detail.reload()}>Повторить</button></div>}
+    {message && <div role={message.ok ? 'status' : 'alert'} className={message.ok ? 'lv-note' : 'lv-alert'}>{message.text}</div>}
+    {loadDialog && <div className="lv-dialog" role="dialog" aria-label="Загрузить состав выпуска">
+      <h4>{loadDialog.release.empty ? 'Очистить текущий состав' : 'Загрузить состав выпуска'}</h4>
+      <label>Документ ВОР <input value={loadDialog.name} onChange={e=>setLoadDialog(v=>({...v,name:e.target.value}))} disabled={!!slot.estimateName} maxLength={500}/></label>
+      <p>Будет {loadDialog.versions.some(v=>v.estimate_name===loadDialog.name.trim() && v.superseded_at==null) ? 'заменена текущая версия этого документа' : 'создан новый текущий состав'}. КП прежних версий сохранятся. {loadDialog.release.empty && 'Текущие позиции будут очищены.'}</p>
+      <div className="lv-actions"><button className="btn-secondary" onClick={()=>setLoadDialog(null)}>Отмена</button>
+        <button className="btn-primary" disabled={!loadDialog.name.trim() || !!busy || loadDialog.targetVersion!==slot.targetVersion || !actions.load} onClick={performLoad}>Подтвердить</button></div>
+    </div>}
+    {allowLoadedView && <div className="lv-modes" role="group" aria-label="Состав ВОР">
+      <button className={mode==='live'?'active':''} onClick={()=>setMode('live')}>Живая ВОР</button>
+      <button className={mode==='loaded'?'active':''} onClick={()=>setMode('loaded')}>Загруженный состав{loadedVersionSeq!=null ? ` · версия ${loadedVersionSeq}` : ''}{loadedCount != null ? ` (${loadedCount})` : ''}</button>
+    </div>}
+    {mode==='loaded' ? loadedContent : <>
+      {slot.links?.length>1 && <label className="lv-select">Связь <select value={link?.linkId || ''} onChange={e=>setHistoryLinkId(e.target.value===current?.linkId?null:e.target.value)} disabled={!!busy}>
+        {slot.links.map(l=><option key={l.linkId} value={l.linkId}>{l.sourceName} · {l.state==='active'?'текущая':l.state==='frozen'?'заморожена':'история'}</option>)}
+      </select></label>}
+      <div className="lv-compare"><label>Сравнение <select aria-label="Базис сравнения" value={baseline} onChange={e=>setBaseline(e.target.value)} disabled={!!busy}>
+        <option value="ack">С принятыми изменениями</option><option value="release">С последним выпуском</option></select></label>
+        <label><input type="checkbox" checked={onlyChanges} onChange={e=>setOnlyChanges(e.target.checked)}/> Только изменения</label></div>
+      {detail.loading && !detail.data && <div className="lv-note">Загрузка состава…</div>}
+      {detail.data && <>
+        {!currentContent && <div className="lv-note">Сохранённый базис. Текущий состав недоступен.</div>}
+        <DiffSummary detail={detail.data}/>
+        <LiveVorTable content={currentContent || detail.data.basis} diff={currentContent ? detail.data.diff : null} onlyChanges={currentContent ? onlyChanges : false} prices={shownPrices} isBasis={!currentContent}/>
+      </>}
+    </>}
+    {history.length>0 && <div className="lv-history"><button className="btn-secondary btn-sm" aria-expanded={historyOpen} onClick={()=>setHistoryOpen(v=>!v)}>История выпусков ({history.length})</button>
+      {historyOpen && history.map(r=><div className="lv-history-row" key={r.releaseId}><span>№{r.seq} · {r.sourceName} · {dt(r.createdAt)}{r.publishedAt && ` · опубликован ${dt(r.publishedAt)}`}</span>
+        <button className="btn-secondary btn-sm" onClick={()=>download(r)}>Скачать</button>
+        {Array.isArray(r.publications)&&r.publications.length>0&&<div className="lv-note">Публикации: {r.publications.map(p=>dt(p.publishedAt)+(p.publicationId===slot.currentPublication?.publicationId?' (текущая)':'')).join('; ')}</div>}
+        </div>)}</div> }
+  </section>
+}

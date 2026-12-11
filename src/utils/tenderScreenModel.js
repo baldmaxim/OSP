@@ -81,7 +81,8 @@ function readParam(raw, name) {
 // даёт options.fallback, если он указан и доступен, иначе первую доступную. Подвкладка разбирается как обычно.
 export function parseTabParam(raw, tabs = STAFF_TABS, { fallback = null } = {}) {
   const usable = tabs.filter((t) => !t.disabled)
-  const wanted = readParam(raw, 'tab')
+  const requested = readParam(raw, 'tab')
+  const wanted = requested === 'package' && tabs === STAFF_TABS ? 'pkg' : requested
   // Все вкладки недоступны — экран всё равно должен на чём-то стоять: первая в списке.
   const tab = usable.length
     ? usable.find((t) => t.key === wanted)
@@ -186,9 +187,10 @@ const plain = (parts) => parts.map((p) => p.text).join('')
 // (число жирным, отказы красным). Сводки считаются без обращений к серверу из того, что страница уже загрузила.
 // docSections — { tz, schedule, bsm }: сколько карточек в разделе; слова «ТЗ», «График», «БСМ» — только при документах раздела.
 export function tabSummaries({
-  estimateCount = 0, rdCount = 0, docSections = {}, costPlanText = '', kpCount = 0, hasSummaryLink = false, participants = [],
+  estimateCount = 0, live = null, rdCount = 0, docSections = {}, costPlanText = '', kpCount = 0, hasSummaryLink = false, participants = [],
 } = {}) {
   const pkg = [seg(`ВОР ${estimateCount} поз.`), seg(' · '), seg(`РД ${rdCount}`)]
+  if (live?.live > 0) pkg.push(seg(' · '), seg(`живых ${live.live}`), seg(' · '), seg(`требуют внимания ${live.attention}`, { bad: live.attention > 0 }))
   for (const section of DOC_SECTIONS) {
     if (docSections[section.key] > 0) pkg.push(seg(' · '), seg(section.label))
   }

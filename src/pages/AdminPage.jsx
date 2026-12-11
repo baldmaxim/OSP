@@ -9,6 +9,7 @@ import UserActionsMenu from '../components/admin/UserActionsMenu'
 import { AddUserDrawer, TemporaryPasswordDialog } from '../components/admin/AccountModals'
 import UserEditDrawer from '../components/admin/UserEditDrawer'
 import ApiKeysTab from '../components/admin/ApiKeysTab'
+import EstimatAdminTab from '../components/admin/EstimatAdminTab'
 import AccessRightsTab from '../components/admin/AccessRightsTab'
 import ContractorSignupsTab from '../components/admin/ContractorSignupsTab'
 import IdentityRequestsTab from '../components/admin/IdentityRequestsTab'
@@ -36,7 +37,7 @@ function formatDateTime(ts) {
 
 function AdminPage() {
   const {
-    isAdmin, isSuperAdmin, availableRoles, roleLabels,
+    isAdmin, isSuperAdmin, previewActive, isEmployee, availableRoles, roleLabels,
     userProfile, ownAuth, ssoAuth, ssoLinks, adminResetPassword,
   } = useRole()
   // Свой вход (tender.su10.ru): учётки и временные пароли выдаёт администратор.
@@ -553,6 +554,9 @@ function AdminPage() {
               Signal{signalAlerts > 0 && <span className="admin-tab-count" title={`Оповещений Signal: ${signalAlerts}`}>{signalAlerts}</span>}
             </button>
           )}
+          {(isAdmin || isSuperAdmin) && isEmployee && !previewActive && (
+            <button className={`admin-tab ${activeTab === 'estimat' ? 'active' : ''}`} onClick={() => setActiveTab('estimat')}>EstiMat</button>
+          )}
           {/* Ключи выдаёт только администратор — так же проверяет сервер (server/osp-api/src/routes/apiKeys.js). */}
           {(isAdmin || isSuperAdmin) && (
             <button className={`admin-tab ${activeTab === 'api' ? 'active' : ''}`} onClick={() => setActiveTab('api')}>Доступ к API</button>
@@ -592,6 +596,10 @@ function AdminPage() {
           <div className="admin-tabpane">
             <SignalTab notify={notify} onStatus={onSignalStatus} />
           </div>
+        )}
+
+        {activeTab === 'estimat' && (isAdmin || isSuperAdmin) && isEmployee && !previewActive && (
+          <div className="admin-tabpane"><EstimatAdminTab /></div>
         )}
 
         {/* ===== Доступ к API ===== */}

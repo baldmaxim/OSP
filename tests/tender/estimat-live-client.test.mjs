@@ -1,0 +1,101 @@
+import { describe,it } from 'node:test'
+import assert from 'node:assert/strict'
+import { createEstimatClient } from '../../src/api/estimatClient.js'
+import { mergeLiveVorTree, liveCounts, liveActions, liveSlotFromHash, liveVorHref, lastReleaseOf, canViewLivePrices,
+  liveNotifications, estimateVersionFor, releaseRequestKey } from '../../src/utils/estimatLiveUiModel.js'
+import { loadEstimatNotifications } from '../../src/services/estimatLive.js'
+import { parseTabParam, tabSummaries } from '../../src/utils/tenderScreenModel.js'
+
+const id='11111111-1111-4111-8111-111111111111'
+describe('Внутренний клиент EstiMat',()=>{
+  it('точные пути, токен сессии, ожидаемые версии и ключ повторной команды',async()=>{
+    const calls=[]
+    const api=createEstimatClient({getToken:async()=> 'test-token',fetchImpl:async(url,opt)=>{calls.push({url,...opt});return new Response('{}',{status:200})}})
+    const signal=new AbortController().signal
+    await api.summary(id,{signal});await api.detail(id,{baseline:'release',signal});await api.refresh(id)
+    await api.acknowledge(id,'token');await api.unlink(id,'4')
+    await api.createRelease(id,{expectedContentToken:'token',batchId:id},{idempotencyKey:id})
+    await api.publish(id,'5');await api.loadEstimate(id,{expectedTargetVersion:'6',expectedEstimateVersion:null,estimateName:'ВОР'})
+    await api.downloadRelease(id);await api.status();await api.projects({objectId:id,q:'А Б'})
+    await api.setBinding(id,id);await api.setLive(id,true);await api.deleteBinding(id);await api.notifications({cursor:'next'})
+    assert.equal(calls[0].url,`/api/estimat/tenders/${id}/live`)
+    assert.equal(calls[0].headers.authorization,'Bearer test-token')
+    assert.equal(calls[0].signal,signal)
+    assert.equal(calls[1].url,`/api/estimat/links/${id}/live?baseline=release`)
+    assert.equal(calls[2].url,`/api/estimat/tenders/${id}/live/refresh`)
+    assert.equal(calls[3].url,`/api/estimat/links/${id}/acknowledge`)
+    assert.deepEqual(JSON.parse(calls[3].body),{expectedContentToken:'token'})
+    assert.equal(calls[4].url,`/api/estimat/links/${id}/unlink`)
+    assert.equal(calls[5].headers['Idempotency-Key'],id)
+    assert.deepEqual(JSON.parse(calls[5].body),{expectedContentToken:'token',batchId:id})
+    assert.deepEqual(JSON.parse(calls[6].body),{expectedTargetVersion:'5'})
+    assert.deepEqual(JSON.parse(calls[7].body),{expectedTargetVersion:'6',expectedEstimateVersion:null,estimateName:'ВОР'})
+    assert.match(calls[8].url,/\/download$/);assert.equal(calls[10].url,`/api/estimat/admin/projects?objectId=${id}&q=%D0%90+%D0%91`)
+    assert.deepEqual(calls.slice(11,14).map(c=>c.method),['PUT','PATCH','DELETE'])
+    assert.equal(calls[14].url,'/api/estimat/notifications?cursor=next')
+    assert.ok(calls.every(c=>c.credentials==='same-origin'))
+  })
+  it('безопасные ошибки, старый портал и отмена без текста тела/ключа',async()=>{
+    const api=createEstimatClient({fetchImpl:async()=>new Response(JSON.stringify({code:'conflict',error:'СЕКРЕТ',details:{currentTargetVersion:'4',priceToken:'СЕКРЕТ'}}),{status:409})})
+    await assert.rejects(api.summary(id),e=>e.status===409&&e.code==='conflict'&&e.details.currentTargetVersion==='4'&&!JSON.stringify(e.details).includes('СЕКРЕТ')&&!e.message.includes('СЕКРЕТ'))
+    const old=createEstimatClient({fetchImpl:async()=>new Response('<html>старый</html>',{status:404})})
+    await assert.rejects(old.summary(id),e=>e.unavailable&&e.status===404)
+    const abort=new AbortController();abort.abort()
+    await assert.rejects(api.summary(id,{signal:abort.signal}),{name:'AbortError'})
+  })
+})
+describe('Модель живого слота',()=>{
+  const release={releaseId:'latest',publicationChecked:true,publicationError:null,empty:false,publishedAt:'old'}
+  const link={linkId:'l',current:true,state:'active',fresh:true,actuality:'changed',source:{hasPayload:true,contentToken:'t'},lastReleaseId:'latest',releases:[{releaseId:'higher',seq:99},release]}
+  const slot={slotId:id,name:'Корпус',estimateName:'А',targetVersion:'3',currentPublication:{publicationId:'pub',releaseId:'other',s3DocumentId:'doc',publishedAt:'now'},links:[link]}
+  const summary={enabled:true,canEdit:true,readOnly:false,status:'Подготовка ВОР',binding:{liveEnabled:true},slots:[slot]}
+  const detail={slot,link,content:{contentToken:'t'}}
+  it('состав загруженных документов один раз, pointer не max seq, ссылка после F5',()=>{
+    assert.deepEqual(mergeLiveVorTree(['А','Б'],[{estimate_name:'А'},{estimate_name:'Б'}],[slot,{slotId:'x',name:'Новая',links:[]}]).map(r=>[r.key,r.count]),[['live:'+id,1],['Б',1],['live:x',null]])
+    assert.equal(lastReleaseOf(link),release)
+    assert.deepEqual(liveCounts(summary),{live:1,attention:1})
+    assert.equal(liveSlotFromHash('#vor-'+id),id)
+    assert.equal(liveVorHref('t',id),'/tenders/t?tab=package#vor-'+id)
+    assert.deepEqual(parseTabParam({tab:'package'}),{tab:'pkg',sub:'vor'})
+    assert.match(tabSummaries({live:liveCounts(summary)}).pkg.text,/живых 1.*требуют внимания 1/)
+  })
+  it('действия разделены; readonly, stale, frozen unlink, повтор публикации, пустой выпуск',()=>{
+    const get=(over={})=>liveActions({summary,slot,link,detail,canEdit:true,...over})
+    assert.equal(get().acknowledge,true);assert.equal(get().release,true);assert.equal(get().publish,true);assert.equal(get().load,true)
+    assert.equal(get({slot:{...slot,currentPublication:{publicationId:'pub',releaseId:'latest',s3DocumentId:'doc',publishedAt:'now'}}}).publish,false)
+    assert.equal(get({slot:{...slot,currentPublication:undefined}}).publish,false)
+    assert.equal(get({slot:(({currentPublication,...rest})=>rest)(slot)}).publish,false)
+    assert.equal(get({link:{...link,fresh:false}}).acknowledge,false)
+    assert.equal(get({summary:{...summary,readOnly:true}}).load,false)
+    assert.equal(get({summary:{...summary,status:'Приостановка тендера'}}).unlink,false)
+    assert.equal(get({link:{...link,state:'frozen',current:false}}).unlink,true)
+    assert.equal(get({link:{...link,state:'frozen',current:false}}).release,false)
+    const empty={...link,releases:[{...release,empty:true,publicationError:'empty'}]}
+    assert.equal(get({link:empty}).publish,false);assert.equal(get({link:empty}).load,true)
+    assert.equal(get({canEdit:false}).refresh,true);assert.equal(get({canEdit:false}).release,false)
+  })
+  it('цену скрываем при предпросмотре и чужом объекте, версия из метаданных включая пустую',()=>{
+    assert.equal(canViewLivePrices({allowed:true,previewActive:false,scopeIds:['o'],objectId:'o'}),true)
+    assert.equal(canViewLivePrices({allowed:true,previewActive:true,scopeIds:['o'],objectId:'o'}),false)
+    assert.equal(canViewLivePrices({allowed:true,scopeIds:['x'],objectId:'o'}),false)
+    assert.equal(estimateVersionFor([{id:'v',estimate_name:'А',superseded_at:null,rows_count:0}],'А'),'v')
+    assert.equal(estimateVersionFor([],'А'),null)
+  })
+  it('один ключ запроса на тот же fingerprint даже после смены слота',()=>{
+    const storage=new Map(), adapter={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}
+    let n=0
+    const makeId=()=>`11111111-1111-4111-8111-${String(++n).padStart(12,'0')}`
+    const options={storage:adapter,makeId}
+    const first=releaseRequestKey('actor:link:token',options)
+    assert.equal(releaseRequestKey('actor:link:token',options),first)
+    assert.notEqual(releaseRequestKey('actor:link:other-token',options),first)
+  })
+  it('уведомления одним курсором, scope/read key, никаких цен',async()=>{
+    const rows=[{linkId:id,slotId:id,tenderId:'t',objectId:'o',contentToken:'t',changeKey:'meta',slotName:'ВОР',prices:{secret:1}}]
+    const calls=[]
+    const got=await loadEstimatNotifications({notifications:async({cursor})=>{calls.push(cursor);return cursor?{items:rows,nextCursor:null}:{items:rows,nextCursor:'n'}}})
+    assert.deepEqual(calls,[null,'n'])
+    const mapped=liveNotifications(got,['o']);assert.equal(mapped.length,1);assert.equal(mapped[0].key,'estimat_vor:'+id+':meta');assert.doesNotMatch(JSON.stringify(mapped),/prices|secret/)
+    assert.equal(liveNotifications(got,['other']).length,0)
+  })
+})

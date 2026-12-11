@@ -18,7 +18,9 @@ const tender = (id, n, o) => ({
   work_description: `Работы по тендеру № ${n}`, status: 'Идет тендерная процедура', department: 'construction', tender_type: 'main',
   tender_end_date: null, updated_at: ago(5), deleted_at: null, ...o,
 })
+const liveTender = params.has('liveVor') ? fdb.tenders.find(t=>t.id==='tender-1') : null
 fdb.tenders = [
+  ...(liveTender ? [liveTender] : []),
   tender('t-n1', 101, { work_description: 'Монолитные работы', tender_end_date: dayAhead(3), updated_at: ago(1) }),
   tender('t-n2', 102, { status: 'Завершен', updated_at: ago(2) }),
   tender('t-n3', 103, { status: 'Завершен', updated_at: ago(40) }),

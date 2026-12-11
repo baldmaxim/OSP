@@ -6,56 +6,45 @@ import {
 import VirtualTableBody from '../../VirtualTableBody'
 import { IconFileDown } from '../../icons/ActionIcons'
 import DocTree from '../../DocTree'
+import { mergeLiveVorTree, liveTreeKey, displayLinkOf } from '../../../utils/estimatLiveUiModel'
+import { LiveBadge } from './LiveVorCard'
 
 // Таблица и дерево документов ВОР экрана тендера сотрудника (подвкладка «ВОР»): вынесены из TenderDetailPage — страница держит
 // данные и обработчики, разметку отдаёт разделу TenderPackageSection. Поведение прежнее; новое — значок xlsx у каждого ВОР.
 
 // task 348/351: дерево документов ВОР — «Объединённый» + дочерние ВОРы (общий вид DocTree: строка «Объединённого» на всю ширину,
 // ВОРы столбиком под ней). У «Объединённого» и у каждого ВОР вплотную справа — значок xlsx.
-export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, selected, onSelect, onExport }) {
-  // Счётчики позиций одним проходом (раньше — отдельный filter по всем позициям на каждый ВОР).
-  const countByDoc = useMemo(() => {
-    const m = new Map()
-    for (const it of estimateItems) {
-      const name = it.estimate_name || 'Основная смета'
-      m.set(name, (m.get(name) || 0) + 1)
-    }
-    return m
-  }, [estimateItems])
-  if (!docNames || docNames.length === 0) return null
-  // Значок xlsx рядом с плашкой (не внутри неё): выгружает позиции именно этого ВОР, а не выбранного в таблице.
+export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, selected, onSelect, onExport,
+  liveSlots = [], selectedSlotId, onSelectSlot, loadedVersions }) {
+  const rows = useMemo(() => mergeLiveVorTree(docNames, estimateItems, liveSlots), [docNames, estimateItems, liveSlots])
+  if (!rows.length) return null
   const xlsx = (doc, label) => onExport && (
-    <button
-      type="button"
-      className="doc-tree-addon tsc-xlsx"
-      title={`Скачать ВОР «${label}» (xlsx)`}
-      aria-label={`Скачать ВОР «${label}», xlsx`}
-      onClick={() => onExport(doc)}
-    >
+    <button type="button" className="doc-tree-addon tsc-xlsx" title={`Скачать ВОР «${label}» (xlsx)`}
+      aria-label={`Скачать ВОР «${label}», xlsx`} onClick={() => onExport(doc)}>
       <IconFileDown size={16} />
     </button>
   )
-  return (
-    <DocTree
-      label="Документы ВОР"
-      selected={selected}
-      onSelect={onSelect}
-      parent={{
-        label: 'Объединённый ВОР',
-        count: estimateItems.length,
-        hint: `состоит из ${docNames.length} ${docNames.length === 1 ? 'документа' : 'документов'}`,
-        title: 'Объединённый ВОР — все документы вместе',
-        addon: xlsx('all', 'Объединённый ВОР'),
-      }}
-      items={docNames.map((name) => ({
-        key: name,
-        label: name,
-        count: countByDoc.get(name) || 0,
-        title: `Открыть ВОР «${name}»`,
-        addon: xlsx(name, name),
-      }))}
-    />
-  )
+  const selectedKey = selectedSlotId ? liveTreeKey(selectedSlotId) : selected
+  return <DocTree label="Документы ВОР" selected={selectedKey} onSelect={key => {
+    const row = rows.find(r => r.key === key)
+    if (row?.slot) onSelectSlot?.(row.slot.slotId, row.docName)
+    else onSelect(key)
+  }} parent={{
+    label: 'Объединённый ВОР', count: estimateItems.length,
+    hint: `состоит из ${docNames.length} ${docNames.length === 1 ? 'документа' : 'документов'}`,
+    title: liveSlots.length ? 'Только загруженный текущий состав, без живого источника' : 'Объединённый ВОР — все документы вместе',
+    addon: estimateItems.length > 0 ? xlsx('all', 'Объединённый ВОР') : null,
+  }} items={rows.map(row => {
+    const link = displayLinkOf(row.slot)
+    const name = row.slot?.name || row.docName
+    return {
+      key: row.key, label: name, count: row.count, title: `Открыть ВОР «${name}»`,
+      addon: row.docName ? xlsx(row.docName, row.docName) : null,
+      meta: row.slot ? <span className="lv-tree-meta"><span>Живая ВОР</span>{loadedVersions?.has(row.slot.estimateName) && <span>Вкладка ВОР v{loadedVersions.get(row.slot.estimateName)}</span>}<LiveBadge link={link}/>{link?.current && link.priceChanged && <span className="lv-badge lv-warn">Сметные цены изменились</span>}</span> : null,
+      below: row.slot && link ? <div className="lv-tree-below">EstiMat №{link.sourceVorNo} · {link.source?.name || link.sourceName}
+        {link.source?.checkedAt && ` · проверено ${new Date(link.source.checkedAt).toLocaleString('ru-RU')}`}</div> : null,
+    }
+  })} />
 })
 
 // task 260/262: смета с многоуровневой группировкой/сворачиванием (как в Excel)

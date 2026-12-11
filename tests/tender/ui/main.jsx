@@ -77,6 +77,7 @@ import TendersPage from '../../../src/pages/TendersPage'
 import TendersDeptRedirect from '../../../src/pages/TendersDeptRedirect'
 import TendersHubPage from '../../../src/pages/TendersHubPage'
 import TenderDetailPage from '../../../src/pages/TenderDetailPage'
+import TenderDetailEntry from '../../../src/pages/TenderDetailEntry'
 import CounterpartiesPage from '../../../src/pages/CounterpartiesPage'
 import SupplyPricingPage from '../../../src/pages/SupplyPricingPage'
 import VorsPage from '../../../src/pages/VorsPage'
@@ -191,7 +192,7 @@ const routes = (
     <Route path="/rates-registry" element={<Suspense fallback={null}><KpRegistryStand /></Suspense>} />
     <Route path="/notifications" element={<Suspense fallback={null}><NotificationsStand /></Suspense>} />
     <Route path="/tenders/materials/:tenderId/pricing" element={<SupplyPricingPage />} />
-    <Route path="/tenders/:tenderId" element={<TenderDetailPage />} />
+    <Route path="/tenders/:tenderId" element={params.has('liveVor') ? <Suspense fallback={null}><TenderDetailEntry /></Suspense> : <TenderDetailPage />} />
   </Routes>
 )
 

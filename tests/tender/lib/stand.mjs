@@ -29,6 +29,7 @@ export async function startStand(srcRoot) {
   const norm = (p) => p.replace(/\\/g, '/').replace(/\.(js|jsx)$/, '').toLowerCase()
   const supabaseClient = norm(path.join(srcRoot, 'src', 'api', 'supabaseClient'))
   const roleCtx = norm(path.join(srcRoot, 'src', 'contexts', 'RoleContext'))
+  const estimatApi = norm(path.join(srcRoot, 'src', 'api', 'estimat'))
   const port = 32000 + Math.floor(Math.random() * 300) // ниже портов исходящих соединений (32768–60999)
   const server = await createServer({
     configFile: false,
@@ -47,6 +48,7 @@ export async function startStand(srcRoot) {
         const resolved = norm(path.resolve(path.dirname(importer), source))
         if (resolved === supabaseClient) return path.join(UI, 'fake-supabase.js')
         if (resolved === roleCtx) return path.join(UI, 'fake-role.jsx')
+        if (resolved === estimatApi) return path.join(UI, 'fake-estimat.js')
         return null
       },
     }],
