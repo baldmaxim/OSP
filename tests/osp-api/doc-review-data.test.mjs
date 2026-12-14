@@ -23,6 +23,7 @@ import path from 'node:path'
 import { performance, monitorEventLoopDelay } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { startDocReviewDb, docReviewDbSkip } from './lib/doc-review-db.mjs'
+import { NULLABLE, TIME, REQUEST_PACKAGE, CONTRACT_PACKAGE, INDEX } from './lib/doc-review-shapes.mjs'
 import {
   createDocReviewData, buildIndex, buildRequestPackage, buildContractPackage, fileForDownload, INDEX_CACHE_MAX_MS, plainName,
   DEFAULT_MAX_INDEX_ITEMS, INDEX_TOO_LARGE,
@@ -31,60 +32,6 @@ import { stateHash, etagOf } from '../../server/osp-api/src/lib/docReviewHash.js
 
 const SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'server', 'osp-api', 'src', 'lib', 'docReviewData.js')
 const reread = (value) => JSON.parse(JSON.stringify(value))
-
-// ── Перечень полей из ТЗ, п. 4.2–4.5: форма ответа и допустимые значения ────────────────────────────────
-const NULLABLE = Symbol('nullable')
-const nullable = (shape) => ({ [NULLABLE]: shape })
-const UUID = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)
-const STR = (v) => typeof v === 'string'
-const INT = (v) => Number.isInteger(v)
-const BOOL = (v) => typeof v === 'boolean'
-const TIME = (v) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v)
-const DATE = (v) => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v)
-const HEX64 = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
-const ANY = () => true
-const oneOf = (...values) => (v) => values.includes(v)
-const nul = (fn) => nullable(fn)
-
-const PERSON = { id: nul(UUID), name: nul(STR) }
-const STAFF = { id: UUID, name: nul(STR) }
-const FILE = { id: UUID, category: STR, name: STR, size: nul(INT), mime: nul(STR), sha256: nul(HEX64), uploadedAt: TIME, uploadedBy: PERSON, note: nul(STR) }
-
-const REQUEST_PACKAGE = {
-  schema: oneOf(1),
-  hash: HEX64,
-  request: {
-    id: UUID, number: INT, type: oneOf('dp', 'ds', 'dp_conclusion'),
-    status: oneOf('new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan'),
-    priority: nul(STR), labels: [STR], dueDate: nul(DATE), docNumber: nul(STR), docDate: nul(DATE), notes: nul(STR), emailLink: nul(STR),
-    object: nullable({ id: UUID, name: nul(STR), code: nul(STR) }),
-    counterparty: nullable({ id: UUID, name: nul(STR), inn: nul(STR) }),
-    tenderId: nul(UUID), author: PERSON, assignees: [STAFF], manualAssignees: [STR], psdcResponsible: nullable(STAFF),
-    steps: [{ id: UUID, title: STR, done: BOOL }],
-    contractId: nul(UUID), createdAt: TIME, archivedAt: nul(TIME), deletedAt: nul(TIME),
-  },
-  files: [FILE],
-  messages: [{ id: UUID, at: TIME, author: PERSON, text: STR, fileIds: [UUID] }],
-  history: [{ id: UUID, at: TIME, actor: { name: nul(STR), role: nul(STR) }, event: STR, field: nul(STR), old: ANY, new: ANY, description: nul(STR) }],
-}
-
-const CONTRACT_PACKAGE = {
-  schema: oneOf(1),
-  hash: HEX64,
-  contract: {
-    id: UUID, displayId: INT, type: oneOf('dp', 'ds_vor', 'ds_extra'), status: STR, number: nul(STR), date: nul(DATE), subject: nul(STR),
-    objectId: nul(UUID), counterparties: [{ id: UUID, name: nul(STR), inn: nul(STR) }], parentId: nul(UUID), rootId: nul(UUID),
-    requestId: nul(UUID), tenderId: nul(UUID), acceptedDate: nul(DATE), signedDate: nul(DATE), createdAt: TIME, deletedAt: nul(TIME),
-  },
-  appendices: [{ id: UUID, parentId: nul(UUID), number: nul(STR), sortOrder: nul(INT), name: nul(STR), approvedObject: BOOL, approvedCounterparty: BOOL, notes: nul(STR) }],
-  files: [FILE],
-}
-
-const INDEX = {
-  schema: oneOf(1),
-  requests: [{ id: UUID, number: INT, hash: HEX64 }],
-  contracts: [{ id: UUID, displayId: INT, hash: HEX64 }],
-}
 
 // Рекурсивная сверка: набор ключей объекта совпадает с перечнем в точности (лишнего и недостающего поля нет), значения — по форме.
 function checkShape(value, shape, where = '$') {
@@ -480,6 +427,34 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       for (const item of body.requests) checkShape(await requestPackage(item.id), REQUEST_PACKAGE, `заявка ${item.number}`)
       for (const item of body.contracts) checkShape(await contractPackage(item.id), CONTRACT_PACKAGE, `запись ${item.displayId}`)
       assert.ok(body.requests.length > 0 && body.contracts.length > 0)
+    })
+
+    // docs/doc-review-api.v1.yaml описывает те же пакеты: настоящие ответы базы проходят проверку по схемам документа (типы, форматы,
+    // допустимые null, значения закрытых словарей), а значения открытых словарей — из перечней документа.
+    it('настоящие индекс и пакеты проходят проверку по схемам OpenAPI; значения статусов, категорий, событий и ролей — из словарей документа', async () => {
+      const { default: yaml } = await import('js-yaml')
+      const { checkSchema } = await import('./lib/openapi-check.mjs')
+      const { components } = yaml.load(fs.readFileSync(path.resolve(path.dirname(SOURCE), '..', '..', '..', '..', 'docs', 'doc-review-api.v1.yaml'), 'utf8'))
+      const dict = (name) => new Set(components.schemas[name]['x-dictionary'].map((e) => e.value))
+      const { body } = await data.index()
+      assert.deepEqual(checkSchema({ $ref: '#/components/schemas/Index' }, reread(body), components), [])
+      const seen = { status: new Set(), category: new Set(), event: new Set(), role: new Set() }
+      for (const item of body.requests) {
+        const pkg = reread(await requestPackage(item.id))
+        assert.deepEqual(checkSchema({ $ref: '#/components/schemas/RequestPackage' }, pkg, components), [], `заявка ${item.number}`)
+        for (const f of pkg.files) seen.category.add(f.category)
+        for (const e of pkg.history) { seen.event.add(e.event); if (e.actor.role) seen.role.add(e.actor.role) }
+      }
+      for (const item of body.contracts) {
+        const pkg = reread(await contractPackage(item.id))
+        assert.deepEqual(checkSchema({ $ref: '#/components/schemas/ContractPackage' }, pkg, components), [], `запись ${item.displayId}`)
+        seen.status.add(pkg.contract.status)
+        for (const f of pkg.files) seen.category.add(f.category)
+      }
+      for (const [name, schema] of [['status', 'ContractStatus'], ['category', 'FileCategory'], ['event', 'HistoryEvent'], ['role', 'ActorRole']]) {
+        assert.ok(seen[name].size > 0, `в данных теста нет значений ${name}`)
+        for (const value of seen[name]) assert.ok(dict(schema).has(value), `${schema}: значения «${value}» нет в словаре документа`)
+      }
     })
 
     it('сама проверка ловит лишнее и недостающее поле, неверный формат времени и UUID', () => {

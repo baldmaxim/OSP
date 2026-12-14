@@ -1,0 +1,1264 @@
+openapi: 3.1.0
+info:
+  title: API выгрузки заявок ДП/ДС — портал ОСП
+  version: 1.0.0
+  summary: Чтение заявок на проверку ДП/ДС, связанных записей реестра договоров и оригиналов их файлов для программы на ПК
+  description: |
+    Только чтение (`GET`, `HEAD`). Доступ — по ключу API портала с разделом `doc_review` («Заявки на проверку ДП/ДС: выгрузка»),
+    ключ передаётся **только** в заголовке `X-API-Key` и только по HTTPS: параметр адреса `?key=` не принимается, адреса попадают
+    в журналы. Один ключ — одна установка программы; ключ видит все объекты.
+
+    Сервер не отслеживает изменения и не хранит состояние клиента. `GET /index` отдаёт перечень заявок и записей реестра с хешем
+    текущего состояния каждой; программа сравнивает хеши со своим буфером, забирает только изменившееся (`GET /requests/{id}`,
+    `GET /contracts/{id}`) и скачивает новые файлы (`GET /files/{id}`). Любой запрос можно безопасно повторить.
+
+    **Общие правила ответов**
+
+    - JSON в UTF-8. Время — UTC с миллисекундами, `2026-12-14T06:05:00.123Z`; дата без времени — `ГГГГ-ММ-ДД` по московскому календарю.
+    - ID заявок, записей, файлов, людей, объектов и контрагентов — UUID в нижнем регистре. `number` и `displayId` — целые числа,
+      видимые на портале («ID 1051» у заявки, «ID 2168» у записи реестра); они не меняются и повторно не выдаются.
+    - Каждое поле присутствует всегда: неизвестное значение — `null`, пустой список — `[]`. Отсутствие поля и `null` не
+      взаимозаменяемы (это важно для хеша).
+    - Порядок элементов в списках фиксирован и описан у каждого списка.
+    - Имена людей — ФИО; если база хранит вместо ФИО адрес почты, отдаётся `null`. Исполнители, внесённые текстом
+      (`manualAssignees`), с адресом почты в список не попадают. Свободный текст (примечания, сообщения, описания в истории)
+      отдаётся как есть и может содержать что угодно, в том числе суммы. Полей с суммами договоров, контактами, телефонами и почтой нет.
+    - В пределах версии `v1` допускается только добавление полей; незнакомые поля программа пропускает. Новое поле меняет хеши
+      всех пакетов: пакеты перечитываются один раз, файлы повторно не скачиваются. Удаление и переименование полей — только в `v2`.
+
+    **Хеш состояния.** `hash = SHA-256(UTF-8(JCS(пакет без поля "hash")))` в шестнадцатеричном виде, нижний регистр; JCS — канонический
+    JSON по RFC 8785. `ETag` индекса — тот же хеш от всего тела индекса, в кавычках. Эталонная функция и векторы проверки —
+    в `docs/DOC_REVIEW_API.md` (приложение) и `tests/fixtures/doc-review/hash-vectors.json`.
+
+    **Пределы** (начальные): 300 запросов в минуту на ключ по всем методам; не больше 4 одновременных скачиваний файлов на ключ;
+    неверные ключи ограничиваются по адресу. Предела размера файла API не вводит. Индекс собирается в памяти службы целиком:
+    больше 20 000 элементов (заявки и записи реестра) он не выдаётся (`503`), порог — настройка `OSP_DOC_REVIEW_MAX_ITEMS`.
+
+    **Ответы вне перечня ТЗ.** Неизвестный путь или метод — `404` с телом `{"error":"Not found"}` без `code`; непредвиденная ошибка службы —
+    `500` с `{"error":"Internal error"}`. Программа обрабатывает их как временный сбой: повтор позже.
+servers:
+  - url: https://tender.su10.ru/api/doc-review/v1
+    description: Рабочий портал (только HTTPS; по http — 403 без перенаправления)
+security:
+  - ApiKey: []
+tags:
+  - name: Ключ
+    description: Проверка ключа
+  - name: Заявки и записи реестра
+    description: Индекс, пакеты заявок и записей реестра
+  - name: Файлы
+    description: Оригиналы файлов с докачкой
+paths:
+  /me:
+    get:
+      operationId: getMe
+      tags: [Ключ]
+      summary: Проверка ключа
+      description: Название ключа, открытые разделы и срок действия. Ключа в ответе нет.
+      responses:
+        "200":
+          description: Ключ действует
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+              examples:
+                key:
+                  summary: Ключ программы на ПК
+                  value:
+                    schema: 1
+                    key:
+                      id: 5b0c2e7a-1f3d-4c8e-9a21-7d4e3f2a1b0c
+                      name: ПК юриста ОСП, к. 305
+                      prefix: osp_Ab12Cd34
+                      expiresOn: null
+                    resources:
+                      - doc_review
+                    objects: all
+                    serverTime: "2026-12-14T06:05:00.123Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /index:
+    get:
+      operationId: getIndex
+      tags: [Заявки и записи реестра]
+      summary: Индекс — все заявки и записи реестра в охвате с хешами состояния
+      description: |
+        В индексе все заявки доски за весь период (любого типа и статуса, включая архивные и удалённые) и семьи записей реестра,
+        созданных из заявок: основной договор и все записи, для которых он основной. Порядок: заявки — по `number`, записи — по
+        `displayId`. `hash` элемента совпадает с полем `hash` пакета, который в тот же момент вернул бы `GET /requests/{id}` или
+        `GET /contracts/{id}`.
+
+        Индекс строится из одного согласованного снимка базы, без постраничной выдачи; в теле нет изменчивых полей. `ETag` — хеш тела
+        в кавычках. Запрос с `If-None-Match`, совпадающим с текущим `ETag` (точная и слабая форма `W/"…"`, список через запятую, `*`), получает `304`
+        без тела. Пустые элементы списка пропускаются, непустой неверный элемент — `400`. Индекс может отставать от данных не более чем
+        на 60 секунд. Больше 20 000 элементов (настройка `OSP_DOC_REVIEW_MAX_ITEMS`) — `503` с `Retry-After`.
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          description: "`ETag` прежнего ответа (точный, слабый `W/\"…\"`, список через запятую или `*`)"
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Индекс
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Index"
+              examples:
+                index:
+                  summary: Одна заявка и две записи реестра (основной договор и ДС)
+                  value:
+                    schema: 1
+                    requests:
+                      - id: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                        number: 1051
+                        hash: dc384975b3ff8775c99411f5c16137ed50c3ff1b3c7f3532e4402592593f66fe
+                    contracts:
+                      - id: 1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134
+                        displayId: 134
+                        hash: 7a16fa5998af263118e1cae952112c3bb2505be5fa4cab4f3d911222a129dd12
+                      - id: 6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168
+                        displayId: 2168
+                        hash: 954ac281d0097dcd94bd3ace061666ce3d80b5a4a85bbaa54bf882e07901231d
+        "304":
+          description: Индекс не изменился; тела нет
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /requests/{id}:
+    get:
+      operationId: getRequest
+      tags: [Заявки и записи реестра]
+      summary: Пакет заявки — карточка, файлы, сообщения, история
+      description: |
+        Файлы — «Понятийное соглашение», «Загружаемые документы» и вложения опубликованных сообщений обсуждения; файлы, прикреплённые
+        к неотправленному сообщению (черновик), не выгружаются. Сообщения только опубликованные и только добавляются. Записи истории о
+        цвете карточки не выдаются: цвет хеш не меняет.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID заявки (UUID)
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      responses:
+        "200":
+          description: Пакет заявки
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RequestPackage"
+              examples:
+                request:
+                  summary: ДС в работе, два файла, одно сообщение, одна запись истории
+                  value:
+                    schema: 1
+                    hash: dc384975b3ff8775c99411f5c16137ed50c3ff1b3c7f3532e4402592593f66fe
+                    request:
+                      id: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                      number: 1051
+                      type: ds
+                      status: in_progress
+                      priority: null
+                      labels: []
+                      dueDate: "2026-12-20"
+                      docNumber: "3"
+                      docDate: "2026-12-10"
+                      notes: Текст примечания
+                      emailLink: null
+                      object:
+                        id: 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+                        name: ЖК Пример
+                        code: ПР
+                      counterparty:
+                        id: 4d3c2b1a-0f9e-4d8c-9b7a-6f5e4d3c2b1a
+                        name: ООО «Пример-Фасад»
+                        inn: "7700000000"
+                      tenderId: null
+                      author:
+                        id: 2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c
+                        name: Сотрудник ОСП
+                      assignees:
+                        - id: 7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d
+                          name: Юрист ОСП
+                      manualAssignees: []
+                      psdcResponsible: null
+                      steps:
+                        - id: c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f
+                          title: Сверить реквизиты
+                          done: true
+                      contractId: 6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168
+                      createdAt: "2026-12-10T07:12:31.512Z"
+                      archivedAt: null
+                      deletedAt: null
+                    files:
+                      - id: e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b
+                        category: general
+                        name: ДС № 3 к ДП 15-26.docx
+                        size: 48213
+                        mime: application/vnd.openxmlformats-officedocument.wordprocessingml.document
+                        sha256: b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
+                        uploadedAt: "2026-12-10T07:15:02.004Z"
+                        uploadedBy:
+                          id: 2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c
+                          name: Сотрудник ОСП
+                        note: null
+                      - id: a9b8c7d6-e5f4-4a3b-9c2d-1e0f9a8b7c6d
+                        category: doc_check_chat
+                        name: Замечания.png
+                        size: null
+                        mime: image/png
+                        sha256: null
+                        uploadedAt: "2026-12-11T07:59:00.000Z"
+                        uploadedBy:
+                          id: 7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d
+                          name: Юрист ОСП
+                        note: null
+                    messages:
+                      - id: f0e1d2c3-b4a5-4968-8776-655443322110
+                        at: "2026-12-11T08:00:00.000Z"
+                        author:
+                          id: 7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d
+                          name: Юрист ОСП
+                        text: Замечания во вложении
+                        fileIds:
+                          - a9b8c7d6-e5f4-4a3b-9c2d-1e0f9a8b7c6d
+                    history:
+                      - id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                        at: "2026-12-11T07:40:10.250Z"
+                        actor:
+                          name: Юрист ОСП
+                          role: lawyer
+                        event: status_changed
+                        field: status
+                        old: new
+                        new: in_progress
+                        description: "Статус: Новые заявки → В работе"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /contracts/{id}:
+    get:
+      operationId: getContract
+      tags: [Заявки и записи реестра]
+      summary: Пакет записи реестра — реквизиты, связи, приложения, файлы
+      description: |
+        Суммы, НДС, контакты, телефоны, почта и история договора в пакет не входят. Изменения связи заявки с реестром видны в истории
+        заявки. Запись вне семей записей, созданных из заявок, — `404`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID записи реестра (UUID)
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      responses:
+        "200":
+          description: Пакет записи реестра
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractPackage"
+              examples:
+                contract:
+                  summary: ДС на дополнительные работы, созданное из заявки
+                  value:
+                    schema: 1
+                    hash: 954ac281d0097dcd94bd3ace061666ce3d80b5a4a85bbaa54bf882e07901231d
+                    contract:
+                      id: 6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168
+                      displayId: 2168
+                      type: ds_extra
+                      status: in_work
+                      number: "3"
+                      date: "2026-12-10"
+                      subject: Устройство навесного фасада
+                      objectId: 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+                      counterparties:
+                        - id: 4d3c2b1a-0f9e-4d8c-9b7a-6f5e4d3c2b1a
+                          name: ООО «Пример-Фасад»
+                          inn: "7700000000"
+                      parentId: 1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134
+                      rootId: 1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134
+                      requestId: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                      tenderId: null
+                      acceptedDate: "2026-12-11"
+                      signedDate: null
+                      createdAt: "2026-12-10T07:12:31.900Z"
+                      deletedAt: null
+                    appendices:
+                      - id: 9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a
+                        parentId: null
+                        number: null
+                        sortOrder: 1
+                        name: ПСДЦ
+                        approvedObject: true
+                        approvedCounterparty: false
+                        notes: null
+                    files:
+                      - id: b7a6c5d4-e3f2-4a1b-8c9d-0e1f2a3b4c5d
+                        category: general
+                        name: ДС № 3.pdf
+                        size: 120344
+                        mime: application/pdf
+                        sha256: null
+                        uploadedAt: "2026-12-11T09:30:00.000Z"
+                        uploadedBy:
+                          id: 2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c
+                          name: Сотрудник ОСП
+                        note: Подписанный экземпляр
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /files/{id}:
+    get:
+      operationId: getFile
+      tags: [Файлы]
+      summary: Оригинал файла
+      description: |
+        Содержимое отдаёт сам сервер потоком, без перенаправления на хранилище: ключ не уходит на другой адрес, временных ссылок нет.
+        Отдаются только файлы, входящие в пакеты индекса; черновики обсуждения, файлы вне охвата и несуществующие ID — `404`.
+
+        `ETag` — отпечаток объекта в хранилище (непрозрачная строка в кавычках, есть у каждого файла). **Докачка:** `Range: bytes=<начало>-`
+        вместе с `If-Range: <ETag из прежнего ответа>` — `206` с `Content-Range`; если объект изменился, приходит `200` с полным файлом.
+        Поддерживается один диапазон (`bytes=N-`, `bytes=N-M`, `bytes=-K`); несколько диапазонов и иные записи игнорируются — `200` с файлом
+        целиком. Диапазон вне файла — `416` с `Content-Range: bytes */<размер>`. `If-Range` со слабым `ETag` или датой диапазон отменяет.
+
+        Если у файла записан отпечаток подтверждённой загрузки, а объект в хранилище с ним не совпадает (его перезаписали по ещё
+        действующей ссылке на загрузку), — `409 OSP_FILE_CHANGED`, байты не отдаются. Если объекта в хранилище нет (например, документ
+        прежнего портала), — `410 OSP_FILE_MISSING`. Подмена объекта между проверкой и чтением тоже даёт `409`.
+
+        Не больше 4 одновременных скачиваний на ключ: сверх предела — `429 OSP_RATE_LIMIT` с `Retry-After`; предел освобождается
+        при завершении скачивания, обрыве клиента и ошибке потока. `Content-Disposition` содержит только `filename*=UTF-8''<имя по RFC 5987>`.
+      parameters:
+        - $ref: "#/components/parameters/FileId"
+        - $ref: "#/components/parameters/Range"
+        - $ref: "#/components/parameters/IfRange"
+      responses:
+        "200":
+          description: Файл целиком
+          headers:
+            Content-Type:
+              $ref: "#/components/headers/FileContentType"
+            Content-Length:
+              $ref: "#/components/headers/ContentLength"
+            Accept-Ranges:
+              $ref: "#/components/headers/AcceptRanges"
+            ETag:
+              $ref: "#/components/headers/ObjectETag"
+            Content-Disposition:
+              $ref: "#/components/headers/ContentDisposition"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "206":
+          description: Часть файла (один диапазон)
+          headers:
+            Content-Type:
+              $ref: "#/components/headers/FileContentType"
+            Content-Length:
+              $ref: "#/components/headers/ContentLength"
+            Content-Range:
+              $ref: "#/components/headers/ContentRange"
+            Accept-Ranges:
+              $ref: "#/components/headers/AcceptRanges"
+            ETag:
+              $ref: "#/components/headers/ObjectETag"
+            Content-Disposition:
+              $ref: "#/components/headers/ContentDisposition"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/FileChanged"
+        "410":
+          $ref: "#/components/responses/FileMissing"
+        "416":
+          $ref: "#/components/responses/RangeNotSatisfiable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    head:
+      operationId: headFile
+      tags: [Файлы]
+      summary: Заголовки оригинала файла без содержимого
+      description: |
+        Те же заголовки, что у `GET`, без тела. Содержимое из хранилища при этом не читается (только проверка объекта), предел одновременных
+        скачиваний не расходуется. `Range` и `If-Range` обрабатываются как у `GET` (`206` или `416` — только заголовки).
+      parameters:
+        - $ref: "#/components/parameters/FileId"
+        - $ref: "#/components/parameters/Range"
+        - $ref: "#/components/parameters/IfRange"
+      responses:
+        "200":
+          description: Заголовки файла
+          headers:
+            Content-Type:
+              $ref: "#/components/headers/FileContentType"
+            Content-Length:
+              $ref: "#/components/headers/ContentLength"
+            Accept-Ranges:
+              $ref: "#/components/headers/AcceptRanges"
+            ETag:
+              $ref: "#/components/headers/ObjectETag"
+            Content-Disposition:
+              $ref: "#/components/headers/ContentDisposition"
+        "206":
+          description: Заголовки части файла
+          headers:
+            Content-Length:
+              $ref: "#/components/headers/ContentLength"
+            Content-Range:
+              $ref: "#/components/headers/ContentRange"
+            ETag:
+              $ref: "#/components/headers/ObjectETag"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/FileChanged"
+        "410":
+          $ref: "#/components/responses/FileMissing"
+        "416":
+          $ref: "#/components/responses/RangeNotSatisfiable"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: |
+        Ключ API портала с разделом `doc_review` (выдаёт администратор в «Администрирование → Доступ к API»). Только заголовок и только HTTPS;
+        ключ в параметре адреса не принимается. Ключ показывается один раз при выдаче и не пересылается в общих чатах. Замена: новый ключ
+        вносится в программу, затем прежний отзывается; отзыв действует сразу.
+  parameters:
+    FileId:
+      name: id
+      in: path
+      required: true
+      description: ID файла из `files[].id` пакета заявки или записи реестра (UUID)
+      schema:
+        $ref: "#/components/schemas/Uuid"
+    Range:
+      name: Range
+      in: header
+      required: false
+      description: Один диапазон байт — `bytes=N-`, `bytes=N-M` или `bytes=-K`; иные записи и несколько диапазонов игнорируются
+      schema:
+        type: string
+        examples: ["bytes=1048576-"]
+    IfRange:
+      name: If-Range
+      in: header
+      required: false
+      description: "`ETag` из прежнего ответа (сильный, как отдан сервером); не совпал, слабый `W/\"…\"` или дата — `Range` игнорируется, ответ `200` с файлом целиком"
+      schema:
+        type: string
+  headers:
+    ETag:
+      description: Хеш тела индекса в кавычках (SHA-256 по правилу RFC 8785, шестнадцатеричный, нижний регистр)
+      schema:
+        type: string
+        pattern: '^"[0-9a-f]{64}"$'
+      example: '"a06374cd529daeb74900dcbc38de5e0ae1e646885c1586ccd8b6318c9b81b275"'
+    ObjectETag:
+      description: Отпечаток объекта в хранилище — непрозрачная строка в кавычках; значение для `If-Range`
+      schema:
+        type: string
+    FileContentType:
+      description: MIME-тип, сохранённый при загрузке, иначе `application/octet-stream`
+      schema:
+        type: string
+    ContentLength:
+      description: Длина содержимого (для `206` — части) в байтах
+      schema:
+        type: integer
+        minimum: 0
+    ContentRange:
+      description: "`bytes <начало>-<конец>/<размер>` у `206`; `bytes */<размер>` у `416`"
+      schema:
+        type: string
+    AcceptRanges:
+      description: Всегда `bytes`
+      schema:
+        type: string
+    ContentDisposition:
+      description: "`attachment; filename*=UTF-8''<имя по RFC 5987>`; сырого имени в `filename=` нет"
+      schema:
+        type: string
+    RetryAfter:
+      description: Через сколько секунд повторить; у ответа nginx (429 по частоте с одного адреса) заголовка нет — подождать 10 секунд с нарастанием
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    BadRequest:
+      description: ID не UUID или неверный заголовок (`OSP_BAD_REQUEST`). Ошибка программы — в журнал
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            badId:
+              value:
+                error: ID заявки — UUID
+                code: OSP_BAD_REQUEST
+    Unauthorized:
+      description: Ключа нет, он неизвестен, отозван, истёк или отключён (`OSP_API_KEY_MISSING`, `OSP_API_KEY_INVALID`, `OSP_API_KEY_REVOKED`, `OSP_API_KEY_EXPIRED`, `OSP_API_KEY_REMOVED`). Остановить опрос и показать текст `error`
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            missing:
+              value:
+                error: "Ключ доступа не передан: укажите его в заголовке X-API-Key (параметр адреса ?key= не принимается)"
+                code: OSP_API_KEY_MISSING
+    Forbidden:
+      description: Ключ действует, но раздел `doc_review` ему не открыт (`OSP_API_KEY_SCOPE`); запрос по `http://` (ответ nginx без тела). Остановить опрос
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            scope:
+              value:
+                error: "Этому ключу ресурс не открыт: для выгрузки заявок на проверку ДП/ДС нужен отдельный ключ с разделом doc_review"
+                code: OSP_API_KEY_SCOPE
+    NotFound:
+      description: Заявки, записи или файла нет либо они вне охвата ключа (`OSP_NOT_FOUND`). Причины «нет», «удалено» и «вне охвата» не различаются. Перечитать индекс, локальные данные не удалять
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            notFound:
+              value:
+                error: Файл не найден или недоступен этому ключу
+                code: OSP_NOT_FOUND
+    FileChanged:
+      description: Объект в хранилище не совпадает с отпечатком загрузки (`OSP_FILE_CHANGED`). Байты не отдаются; отметить файл «изменён в хранилище», пакет принять, повторить в следующем цикле
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            changed:
+              value:
+                error: Файл в хранилище изменён после загрузки — выдача остановлена. Сообщите администратору портала
+                code: OSP_FILE_CHANGED
+    FileMissing:
+      description: Файл есть в пакете, но его объекта нет в хранилище (`OSP_FILE_MISSING`; и для `HEAD`). Отметить «нет в хранилище», пакет принять, повторять раз в сутки
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            missing:
+              value:
+                error: Файл есть в пакете, но объекта нет в хранилище
+                code: OSP_FILE_MISSING
+    RangeNotSatisfiable:
+      description: Диапазон вне файла. Скачать файл заново целиком
+      headers:
+        Content-Range:
+          $ref: "#/components/headers/ContentRange"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/RangeError"
+    RateLimited:
+      description: Превышен предел запросов на ключ, одновременных скачиваний или неверных ключей с адреса (`OSP_RATE_LIMIT`). Подождать `Retry-After`, без него — 10 секунд с нарастанием
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            rate:
+              value:
+                error: Слишком много запросов по этому ключу — повторите через минуту
+                code: OSP_RATE_LIMIT
+    Unavailable:
+      description: База или хранилище недоступны, выгрузка выключена на сервере или индекс больше допустимого (`OSP_UNAVAILABLE`). Повторить позже
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            unavailable:
+              value:
+                error: Сервис временно недоступен, повторите через минуту
+                code: OSP_UNAVAILABLE
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      description: UUID в нижнем регистре
+    Timestamp:
+      type: string
+      format: date-time
+      pattern: '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$'
+      description: Время в UTC с миллисекундами (RFC 3339)
+    DateOnly:
+      type: string
+      format: date
+      pattern: '^\d{4}-\d\d-\d\d$'
+      description: Дата без времени, `ГГГГ-ММ-ДД` по московскому календарю
+    StateHash:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: Хеш состояния — SHA-256 от канонического JSON (RFC 8785) без поля `hash`, шестнадцатеричный, нижний регистр
+    Sha256:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: SHA-256 содержимого файла, 64 знака в нижнем регистре
+    Error:
+      type: object
+      description: Тело ошибки; `error` — текст по-русски, `code` — код из перечня
+      required: [error, code]
+      properties:
+        error:
+          type: string
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+    RangeError:
+      type: object
+      description: Тело ответа `416` — только текст, без кода
+      required: [error]
+      properties:
+        error:
+          type: string
+    ErrorCode:
+      type: string
+      description: Коды ошибок (ТЗ, п. 4.8)
+      enum:
+        - OSP_BAD_REQUEST
+        - OSP_API_KEY_MISSING
+        - OSP_API_KEY_INVALID
+        - OSP_API_KEY_REVOKED
+        - OSP_API_KEY_EXPIRED
+        - OSP_API_KEY_REMOVED
+        - OSP_API_KEY_SCOPE
+        - OSP_NOT_FOUND
+        - OSP_FILE_CHANGED
+        - OSP_FILE_MISSING
+        - OSP_RATE_LIMIT
+        - OSP_UNAVAILABLE
+      x-dictionary:
+        - { value: OSP_BAD_REQUEST, title: "400: ID не UUID, неверный заголовок" }
+        - { value: OSP_API_KEY_MISSING, title: "401: ключа нет в заголовке X-API-Key" }
+        - { value: OSP_API_KEY_INVALID, title: "401: ключ неизвестен" }
+        - { value: OSP_API_KEY_REVOKED, title: "401: ключ отозван" }
+        - { value: OSP_API_KEY_EXPIRED, title: "401: срок ключа истёк" }
+        - { value: OSP_API_KEY_REMOVED, title: "401: ключ отключён" }
+        - { value: OSP_API_KEY_SCOPE, title: "403: раздел doc_review ключу не открыт" }
+        - { value: OSP_NOT_FOUND, title: "404: заявки, записи или файла нет либо они вне охвата" }
+        - { value: OSP_FILE_CHANGED, title: "409: объект в хранилище не совпадает с отпечатком загрузки" }
+        - { value: OSP_FILE_MISSING, title: "410: объекта файла нет в хранилище" }
+        - { value: OSP_RATE_LIMIT, title: "429: превышен предел запросов, скачиваний или неверных ключей" }
+        - { value: OSP_UNAVAILABLE, title: "503: база или хранилище недоступны, выгрузка выключена, индекс слишком велик" }
+    Me:
+      type: object
+      description: Ответ `GET /me`
+      required: [schema, key, resources, objects, serverTime]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+          description: Версия схемы ответов
+        key:
+          type: object
+          required: [id, name, prefix, expiresOn]
+          properties:
+            id:
+              $ref: "#/components/schemas/Uuid"
+            name:
+              type: string
+              description: Название ключа — где стоит программа, например «ПК юриста ОСП, к. 305»
+            prefix:
+              type: [string, "null"]
+              description: Начало ключа для узнавания; самого ключа в ответе нет
+            expiresOn:
+              anyOf:
+                - $ref: "#/components/schemas/DateOnly"
+                - type: "null"
+              description: Последний день действия по Москве; `null` — без срока
+        resources:
+          type: array
+          items:
+            type: string
+          description: Открытые разделы ключа — `["doc_review"]`
+        objects:
+          type: string
+          enum: [all]
+          description: Охват ключа — все объекты
+        serverTime:
+          $ref: "#/components/schemas/Timestamp"
+    Index:
+      type: object
+      description: Индекс — все заявки и записи реестра в охвате с хешами состояния
+      required: [schema, requests, contracts]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        requests:
+          type: array
+          description: Заявки по `number`
+          items:
+            type: object
+            required: [id, number, hash]
+            properties:
+              id:
+                $ref: "#/components/schemas/Uuid"
+              number:
+                type: integer
+                description: Номер заявки («ID 1051» на портале)
+              hash:
+                $ref: "#/components/schemas/StateHash"
+        contracts:
+          type: array
+          description: Записи реестра по `displayId`
+          items:
+            type: object
+            required: [id, displayId, hash]
+            properties:
+              id:
+                $ref: "#/components/schemas/Uuid"
+              displayId:
+                type: integer
+                description: Номер записи реестра («ID 2168» на портале)
+              hash:
+                $ref: "#/components/schemas/StateHash"
+    PersonRef:
+      type: object
+      description: Человек; `id` может быть `null` у старых записей, `name` — `null`, если вместо ФИО в базе почта
+      required: [id, name]
+      properties:
+        id:
+          anyOf:
+            - $ref: "#/components/schemas/Uuid"
+            - type: "null"
+        name:
+          type: [string, "null"]
+    StaffRef:
+      type: object
+      description: Сотрудник — текущее отображаемое имя из справочника сотрудников
+      required: [id, name]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        name:
+          type: [string, "null"]
+    RequestType:
+      type: string
+      description: Тип заявки
+      enum: [dp, ds, dp_conclusion]
+      x-dictionary:
+        - { value: dp, title: Проверка договора подряда }
+        - { value: ds, title: Проверка дополнительного соглашения }
+        - { value: dp_conclusion, title: Заявка на заключение договора подряда }
+    RequestStatus:
+      type: string
+      description: Этап доски
+      enum: [new, in_progress, edo, signal, accounting, done, awaiting_scan]
+      x-dictionary:
+        - { value: new, title: Новые заявки }
+        - { value: in_progress, title: В работе }
+        - { value: edo, title: Выгрузка по ЭДО }
+        - { value: signal, title: Загрузка в Signal }
+        - { value: accounting, title: Загрузка в 1С }
+        - { value: done, title: Завершено }
+        - { value: awaiting_scan, title: "Ожидаем скан ДП/ДС, подписанного в бумажном виде" }
+    Priority:
+      type: string
+      description: Приоритет карточки на доске
+      x-dictionary:
+        - { value: high, title: Высокий }
+        - { value: normal, title: Обычный }
+        - { value: low, title: Низкий }
+    RecordType:
+      type: string
+      description: Вид записи реестра как в базе (`contracts.record_type`)
+      enum: [dp, ds_vor, ds_extra]
+      x-dictionary:
+        - { value: dp, title: Договор подряда }
+        - { value: ds_vor, title: "Дополнительное соглашение (изменение ВОР)" }
+        - { value: ds_extra, title: Дополнительное соглашение на дополнительные работы }
+    ContractStatus:
+      type: string
+      description: |
+        Код статуса записи реестра (`contracts.status`). Словарь открытый: колонка без ограничения значений, программа обрабатывает
+        незнакомое значение как есть.
+      x-dictionary:
+        - { value: new_request, title: Новая заявка }
+        - { value: in_work, title: В работе }
+        - { value: awaiting_paper_sign, title: Ожидание подписания в бумажном виде }
+        - { value: paused, title: Приостановка }
+        - { value: completed, title: Завершено }
+    FileCategory:
+      type: string
+      description: |
+        Категория файла на портале (`s3_documents.doc_category`). Словарь открытый.
+
+        У файлов заявки: `doc_check_concept_agreement` — «Понятийное соглашение», `doc_check_chat` — вложение опубликованного сообщения,
+        `general` — «Загружаемые документы». У файлов записи реестра: `general` — документы договора, `concept_agreement` — понятийное
+        соглашение (файлов может быть несколько), `negotiation_template` — шаблон договора из вкладки согласования.
+      x-dictionary:
+        - { value: general, title: "Загружаемые документы заявки; документы записи реестра", owners: [doc_check_request, contract] }
+        - { value: doc_check_concept_agreement, title: "Понятийное соглашение заявки", owners: [doc_check_request] }
+        - { value: doc_check_chat, title: "Вложение опубликованного сообщения обсуждения", owners: [doc_check_request] }
+        - { value: concept_agreement, title: "Понятийное соглашение записи реестра", owners: [contract] }
+        - { value: negotiation_template, title: "Шаблон договора записи реестра", owners: [contract] }
+    HistoryEvent:
+      type: string
+      description: Событие журнала заявки (`doc_check_request_audit_log.event_type`). Словарь открытый
+      x-dictionary:
+        - { value: created, title: Заявка создана }
+        - { value: status_changed, title: Смена статуса (поле status) }
+        - { value: field_updated, title: Изменение поля карточки (field — имя поля) }
+        - { value: soft_deleted, title: Заявка удалена }
+        - { value: restored, title: Заявка восстановлена }
+        - { value: archived, title: Заявка в архиве }
+        - { value: unarchived, title: Заявка возвращена из архива }
+        - { value: file_attached, title: Файл прикреплён }
+        - { value: file_removed, title: Файл откреплён }
+        - { value: file_renamed, title: Файл переименован }
+        - { value: file_moved, title: Файл перенесён в другую часть }
+        - { value: file_replaced, title: Файл заменён }
+        - { value: contract_created, title: Внесена в реестр договоров }
+        - { value: registry_skipped, title: Не внесена в реестр }
+    HistoryField:
+      type: string
+      description: Имя поля записи журнала заявки; `null` у событий без поля. Словарь открытый
+      x-dictionary:
+        - { value: status, title: Этап доски }
+        - { value: object_id, title: Объект }
+        - { value: counterparty_id, title: Контрагент }
+        - { value: doc_type, title: Тип заявки }
+        - { value: doc_number, title: Номер документа }
+        - { value: doc_date, title: Дата документа }
+        - { value: notes, title: Примечание }
+        - { value: assignee_ids, title: Исполнители }
+        - { value: manual_assignees, title: "Исполнители, внесённые текстом" }
+        - { value: email_link, title: Ссылка на письмо }
+        - { value: due_date, title: Срок }
+        - { value: priority, title: Приоритет }
+        - { value: labels, title: Метки }
+        - { value: created_at, title: Дата создания }
+        - { value: created_by_name, title: Автор заявки }
+        - { value: psdc_responsible_id, title: Ответственный за ПСДЦ }
+        - { value: file, title: Файл (события file_*) }
+    ActorRole:
+      type: string
+      description: Роль автора записи журнала на момент события. Словарь открытый
+      x-dictionary:
+        - { value: admin, title: Администратор }
+        - { value: engineer, title: Инженер ОСП }
+        - { value: economist, title: Экономист ОСП }
+        - { value: lawyer, title: Юрист ОСП }
+        - { value: construction_manager, title: Руководитель строительства }
+        - { value: contractor, title: Подрядчик }
+    File:
+      type: object
+      description: Файл в пакете. Содержимое под этим ID не меняется; замена файла на портале — удаление прежнего и загрузка нового с новым ID
+      required: [id, category, name, size, mime, sha256, uploadedAt, uploadedBy, note]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        category:
+          $ref: "#/components/schemas/FileCategory"
+        name:
+          type: string
+          description: Исходное имя с расширением (его можно переименовать на портале, содержимое — нет)
+        size:
+          type: [integer, "null"]
+          description: Размер в байтах; `null` — размер не записан при загрузке (старые файлы)
+        mime:
+          type: [string, "null"]
+          description: MIME-тип, сохранённый при загрузке
+        sha256:
+          anyOf:
+            - $ref: "#/components/schemas/Sha256"
+            - type: "null"
+          description: SHA-256 содержимого; `null` — сервер ещё не посчитал (старые файлы, файлы больше 256 МБ). Программа сверяет его с полученными байтами
+        uploadedAt:
+          $ref: "#/components/schemas/Timestamp"
+        uploadedBy:
+          $ref: "#/components/schemas/PersonRef"
+        note:
+          type: [string, "null"]
+          description: Описание файла на портале
+    RequestPackage:
+      type: object
+      description: Пакет заявки — карточка, файлы, сообщения, история
+      required: [schema, hash, request, files, messages, history]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        hash:
+          $ref: "#/components/schemas/StateHash"
+        request:
+          $ref: "#/components/schemas/Request"
+        files:
+          type: array
+          description: Файлы заявки — по `uploadedAt`, затем по `id`
+          items:
+            $ref: "#/components/schemas/File"
+        messages:
+          type: array
+          description: Опубликованные сообщения обсуждения — по `at`, затем по `id`. Сообщения только добавляются
+          items:
+            $ref: "#/components/schemas/Message"
+        history:
+          type: array
+          description: |
+            Журнал заявки: создание, реквизиты, статусы, исполнители, ответственный за ПСДЦ, файлы, сообщения, связь с реестром, архивирование,
+            удаление, восстановление — по `at`, затем по `id`. Автор указан именем и ролью на момент события. Записи о цвете карточки не выдаются.
+          items:
+            $ref: "#/components/schemas/HistoryEntry"
+    Request:
+      type: object
+      required: [id, number, type, status, priority, labels, dueDate, docNumber, docDate, notes, emailLink, object, counterparty, tenderId, author, assignees,
+        manualAssignees, psdcResponsible, steps, contractId, createdAt, archivedAt, deletedAt]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        number:
+          type: integer
+          description: Номер заявки («ID 1051» на портале); не меняется и повторно не выдаётся
+        type:
+          $ref: "#/components/schemas/RequestType"
+        status:
+          $ref: "#/components/schemas/RequestStatus"
+        priority:
+          anyOf:
+            - $ref: "#/components/schemas/Priority"
+            - type: "null"
+        labels:
+          type: array
+          items:
+            type: string
+        dueDate:
+          anyOf:
+            - $ref: "#/components/schemas/DateOnly"
+            - type: "null"
+        docNumber:
+          type: [string, "null"]
+          description: Номер документа из заявки
+        docDate:
+          anyOf:
+            - $ref: "#/components/schemas/DateOnly"
+            - type: "null"
+        notes:
+          type: [string, "null"]
+          description: Примечание — свободный текст как есть
+        emailLink:
+          type: [string, "null"]
+        object:
+          anyOf:
+            - type: object
+              required: [id, name, code]
+              properties:
+                id:
+                  $ref: "#/components/schemas/Uuid"
+                name:
+                  type: [string, "null"]
+                code:
+                  type: [string, "null"]
+                  description: Код объекта для нумерации договоров
+            - type: "null"
+        counterparty:
+          anyOf:
+            - $ref: "#/components/schemas/CounterpartyRef"
+            - type: "null"
+        tenderId:
+          anyOf:
+            - $ref: "#/components/schemas/Uuid"
+            - type: "null"
+        author:
+          $ref: "#/components/schemas/PersonRef"
+        assignees:
+          type: array
+          description: Исполнители-сотрудники в порядке доски
+          items:
+            $ref: "#/components/schemas/StaffRef"
+        manualAssignees:
+          type: array
+          description: Исполнители, внесённые текстом (имена без почты)
+          items:
+            type: string
+        psdcResponsible:
+          anyOf:
+            - $ref: "#/components/schemas/StaffRef"
+            - type: "null"
+        steps:
+          type: array
+          description: Пункты карточки в порядке карточки
+          items:
+            type: object
+            required: [id, title, done]
+            properties:
+              id:
+                $ref: "#/components/schemas/Uuid"
+              title:
+                type: string
+              done:
+                type: boolean
+        contractId:
+          anyOf:
+            - $ref: "#/components/schemas/Uuid"
+            - type: "null"
+          description: Запись реестра, созданная из заявки (её пакет — `GET /contracts/{id}`); `null`, если не создана
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        archivedAt:
+          anyOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        deletedAt:
+          anyOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+          description: Удаление на портале; восстановление сбрасывает значение в `null` и пишется в историю
+    CounterpartyRef:
+      type: object
+      description: Контрагент — наименование и ИНН как в карточке контрагента
+      required: [id, name, inn]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        name:
+          type: [string, "null"]
+        inn:
+          type: [string, "null"]
+    Message:
+      type: object
+      required: [id, at, author, text, fileIds]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        at:
+          $ref: "#/components/schemas/Timestamp"
+        author:
+          $ref: "#/components/schemas/PersonRef"
+        text:
+          type: string
+          description: Текст сообщения — свободный текст как есть
+        fileIds:
+          type: array
+          description: Вложения сообщения; каждый ID есть в `files`
+          items:
+            $ref: "#/components/schemas/Uuid"
+    HistoryEntry:
+      type: object
+      required: [id, at, actor, event, field, old, new, description]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        at:
+          $ref: "#/components/schemas/Timestamp"
+        actor:
+          type: object
+          description: Имя и роль автора на момент события; ID автора журнал не хранит
+          required: [name, role]
+          properties:
+            name:
+              type: [string, "null"]
+            role:
+              anyOf:
+                - $ref: "#/components/schemas/ActorRole"
+                - type: "null"
+        event:
+          $ref: "#/components/schemas/HistoryEvent"
+        field:
+          anyOf:
+            - $ref: "#/components/schemas/HistoryField"
+            - type: "null"
+        old:
+          description: Прежнее значение — значение JSON любого вида или `null`
+        new:
+          description: Новое значение — значение JSON любого вида или `null`
+        description:
+          type: [string, "null"]
+          description: Описание события — свободный текст как есть
+    ContractPackage:
+      type: object
+      description: Пакет записи реестра — реквизиты, связи, приложения, файлы
+      required: [schema, hash, contract, appendices, files]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        hash:
+          $ref: "#/components/schemas/StateHash"
+        contract:
+          $ref: "#/components/schemas/Contract"
+        appendices:
+          type: array
+          description: Приложения договора — по `sortOrder`, затем по `id`
+          items:
+            $ref: "#/components/schemas/Appendix"
+        files:
+          type: array
+          description: Все файлы записи любой категории — по `uploadedAt`, затем по `id`. Понятийное соглашение — файлы категории `concept_agreement` (их может быть несколько)
+          items:
+            $ref: "#/components/schemas/File"
+    Contract:
+      type: object
+      required: [id, displayId, type, status, number, date, subject, objectId, counterparties, parentId, rootId, requestId, tenderId, acceptedDate, signedDate,
+        createdAt, deletedAt]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        displayId:
+          type: integer
+          description: Номер записи реестра («ID 2168» на портале)
+        type:
+          $ref: "#/components/schemas/RecordType"
+        status:
+          $ref: "#/components/schemas/ContractStatus"
+        number:
+          type: [string, "null"]
+          description: Номер договора или ДС
+        date:
+          anyOf:
+            - $ref: "#/components/schemas/DateOnly"
+            - type: "null"
+        subject:
+          type: [string, "null"]
+          description: Предмет — наименование работ
+        objectId:
+          anyOf:
+            - $ref: "#/components/schemas/Uuid"
+            - type: "null"
+        counterparties:
+          type: array
+          description: Стороны договора по порядку; у старых записей без строк сторон — основной контрагент
+          items:
+            $ref: "#/components/schemas/CounterpartyRef"
+        parentId:
+          anyOf:
+            - $ref: "#/components/schemas/Uuid"
+            - type: "null"
+          description: Непосредственный родитель; у основного договора `null` (значение базы, равное ID самой записи, отдаётся как `null`)
+        rootId:
+          anyOf:
+            - $ref: "#/components/schemas/Uuid"
+            - type: "null"
+          description: Основной договор; у основного договора `null`
+        requestId:
+          anyOf:
+            - $ref: "#/components/schemas/Uuid"
+            - type: "null"
+          description: Заявка, из которой создана запись
+        tenderId:
+          anyOf:
+            - $ref: "#/components/schemas/Uuid"
+            - type: "null"
+        acceptedDate:
+          anyOf:
+            - $ref: "#/components/schemas/DateOnly"
+            - type: "null"
+        signedDate:
+          anyOf:
+            - $ref: "#/components/schemas/DateOnly"
+            - type: "null"
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        deletedAt:
+          anyOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+    Appendix:
+      type: object
+      required: [id, parentId, number, sortOrder, name, approvedObject, approvedCounterparty, notes]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        parentId:
+          anyOf:
+            - $ref: "#/components/schemas/Uuid"
+            - type: "null"
+        number:
+          type: [string, "null"]
+          description: "`null` — номер не задан вручную"
+        sortOrder:
+          type: [integer, "null"]
+          description: Порядок приложения; `null` при сортировке считается нулём
+        name:
+          type: [string, "null"]
+        approvedObject:
+          type: boolean
+        approvedCounterparty:
+          type: boolean
+        notes:
+          type: [string, "null"]
