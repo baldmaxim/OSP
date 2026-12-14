@@ -1,4 +1,4 @@
-// Командная строка (bin/doc-sync.js и lib/cli.js): разбор команд, заглушки, once и run через main() с внедрёнными зависимостями,
+// Командная строка (bin/doc-sync.js и lib/cli.js): разбор команд, once и run через main() с внедрёнными зависимостями,
 // отдельный процесс для кодов выхода. Ключа в аргументах нет и быть не может.
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -42,9 +42,10 @@ describe('Командная строка: отдельный процесс', (
         assert.equal(out.status, 0, `${target}: ${out.stderr}`)
         assert.equal(out.stdout.trim(), version, target)
       }
-      const stub = spawnSync(process.execPath, [fileLink, 'check'], { encoding: 'utf8' })
-      assert.equal(stub.status, 1)
-      assert.match(stub.stderr, /будет на этапе 8/)
+      // Не «--version»: команда должна действительно выполниться через ссылку (без настроек — код 1 с путём к config.json).
+      const viaLink = spawnSync(process.execPath, [fileLink, 'once'], { encoding: 'utf8', env: { ...process.env, OSP_DOC_SYNC_HOME: dirs.dataDir } })
+      assert.equal(viaLink.status, 1)
+      assert.match(viaLink.stderr, /файла настроек нет/)
     } finally {
       dirs.cleanup()
     }
@@ -56,11 +57,19 @@ describe('Командная строка: отдельный процесс', (
     assert.match(out.stderr, /Неизвестная команда/)
   })
 
-  it('остальные команды — заглушки с понятным текстом и кодом 1', () => {
-    for (const [command, stage] of [['check', '8'], ['set-key', '8'], ['install', '8'], ['uninstall', '8']]) {
-      const out = run([command])
-      assert.equal(out.status, 1, command)
-      assert.match(out.stderr, new RegExp(`будет на этапе ${stage}`), command)
+  it('заглушек больше нет: команды установки и состояние — настоящие (неизвестный параметр — код 2, состояние без данных — код 0)', () => {
+    const dirs = makeDirs()
+    try {
+      for (const command of ['check', 'set-key', 'install', 'uninstall']) {
+        const out = run([command, '--нет-такого'])
+        assert.equal(out.status, 2, command)
+        assert.doesNotMatch(out.stderr, /будет на этапе/, command)
+      }
+      const status = run(['status'], { OSP_DOC_SYNC_HOME: dirs.dataDir })
+      assert.equal(status.status, 0, status.stderr)
+      assert.doesNotMatch(status.stderr, /будет на этапе/)
+    } finally {
+      dirs.cleanup()
     }
   })
 

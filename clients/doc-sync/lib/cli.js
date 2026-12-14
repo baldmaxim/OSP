@@ -6,7 +6,7 @@
 //   run         цикл каждые pollMinutes до сигнала остановки (SIGINT, SIGTERM, SIGBREAK); корректно завершает цикл
 //   objects     объекты из буфера: ID, наименование, текущая папка (названия папок задаются в objectFolders настроек)
 //   status      состояние по status.json и очереди ИИ (status-command.js); код 3 — опрос остановлен (ключ не принят)
-//   check, set-key, install, uninstall — появятся на следующих этапах (сообщение об этом выводится)
+//   install, set-key, check, uninstall   установка на Windows, смена ключа, проверка, удаление (lib/wincmd.js)
 //
 // Переменная OSP_DOC_SYNC_HOME переопределяет папку данных (по умолчанию %LOCALAPPDATA%\osp-doc-sync).
 // Ключ API в аргументах командной строки не принимается и не печатается.
@@ -20,13 +20,7 @@ import { createDpapiSecretStore } from './secret.js'
 import { EXIT, runLoop, runOnce } from './runner.js'
 import { runStatus } from './status-command.js'
 import { VERSION } from './version.js'
-
-const STUBS = {
-  check: 'будет на этапе 8 (проверка ключа, TLS, прокси, записи в корень)',
-  'set-key': 'будет на этапе 8 (ввод ключа без отображения, DPAPI)',
-  install: 'будет на этапе 8 (установка, задача Планировщика)',
-  uninstall: 'будет на этапе 8 (удаление задачи и программы)',
-}
+import { WINDOWS_COMMANDS, runWindowsCommand } from './wincmd.js'
 
 const HELP = `osp-doc-sync ${VERSION} — выгрузка заявок на проверку ДП/ДС
 
@@ -36,10 +30,10 @@ const HELP = `osp-doc-sync ${VERSION} — выгрузка заявок на п�
   run         опрос каждые pollMinutes минут до остановки (Ctrl+C, SIGTERM)
   status      состояние: последний цикл, ошибки, очередь ИИ (код 3 — опрос остановлен)
   objects     объекты из буфера: ID, наименование, папка
-  check       проверка ключа, TLS, прокси (этап 8)
-  set-key     задать или сменить ключ API (этап 8)
-  install     установить и зарегистрировать задачу (этап 8)
-  uninstall   удалить задачу и программу (этап 8)
+  check       проверка ключа, TLS, прокси, записи в корень архива, задачи
+  set-key     задать или сменить ключ API (ввод без отображения)
+  install     установить программу и зарегистрировать задачу (--root, --dir, --api-base, --proxy, --key-stdin)
+  uninstall   удалить задачу и программу (--dir, --yes — удалить и настройки с ключом)
 
 Папка данных: %LOCALAPPDATA%\\osp-doc-sync или OSP_DOC_SYNC_HOME.
 Коды выхода: 0 готово; 1 ошибка; 2 неверная команда; 3 опрос остановлен (ключ не принят); 4 уже запущена другая копия.
@@ -55,10 +49,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, st
     stdout.write(`${VERSION}\n`)
     return EXIT.OK
   }
-  if (STUBS[command]) {
-    stderr.write(`Команда «${command}»: ${STUBS[command]}.\n`)
-    return EXIT.ERROR
-  }
+  if (WINDOWS_COMMANDS.has(command)) return runWindowsCommand(command, rest, { env, stdout, stderr, deps })
   if (command !== 'once' && command !== 'run' && command !== 'objects' && command !== 'status') {
     stderr.write(`Неизвестная команда «${command}». Справка: doc-sync help\n`)
     return EXIT.USAGE
