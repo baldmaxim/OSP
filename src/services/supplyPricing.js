@@ -148,11 +148,11 @@ export async function loadPricingContext(id) {
 // номер журнала, непросмотренные версии ВОР, комментарии к расценкам, следы удалённых файлов счетов и КП и (если карточка
 // их не дала) строки вкладки «ВОР».
 export async function loadPricingData(mainId, { withItems = false } = {}) {
-  const [files, sources, rates, logId, links, importState, revisions, items, comments, removedDocs] = await Promise.all([
+  const [vor, sources, rates, logId, links, importState, revisions, items, comments, removedDocs] = await Promise.all([
     loadVorFiles(mainId), loadSources(mainId), loadRates(mainId), loadLogMarker(mainId), loadLinks(mainId), loadImportState(mainId),
     loadRevisions(mainId), withItems ? loadEstimateItems(mainId) : null, loadComments(mainId), loadRemovedDocs(mainId),
   ])
-  return { files, sources, rates, logId, links, importState, revisions, items, comments, removedDocs }
+  return { files: vor.files, mappingError: vor.mappingError, sources, rates, logId, links, importState, revisions, items, comments, removedDocs }
 }
 
 // Открытие таблицы за два шага к серверу вместо цепочки: тендер, затем всё остальное разом. ctx уже есть
@@ -173,6 +173,9 @@ export async function loadPricingBundle(id, { ctx = null, withItems = false } = 
 // Файлы ВОР из «ВОРов и РД» основного тендера — только книги Excel (в старой категории vor бывают PDF).
 // Из версий файла (utils/docVersions.js, миграция 20270307) — только текущая, с id прежних (version_ids): её позиции встают на
 // место прежней версии. База без колонки версий — все файлы, как раньше.
+// Результат — { files, mappingError }: сбой сопоставления EstiMat не скрывает файлы, а только снимает подсказки имён
+// (mappingError — { code, message }); по нему панель останавливает автозагрузку.
+const MAPPING_FAILURES = new Set(['mapping_unavailable', 'mapping_forbidden', 'mapping_conflict'])
 const VOR_FILE_COLUMNS = 'id, file_name, s3_key, doc_category, created_at, uploaded_by_name'
 export async function loadVorFiles(mainId) {
   const read = (cols) => db.from('s3_documents')
@@ -187,8 +190,15 @@ export async function loadVorFiles(mainId) {
   const books=(data || []).filter((d) => isWorkbookFileName(d.file_name))
   // Один защищённый запрос на весь набор. Если чтение сопоставления
   // не удалось, не запускаем импорт по эвристическим именам.
-  const mappings=books.length?await loadEstimatSupplyMapping(mainId):[]
-  return vorFilesForImport(applyEstimatSupplyMapping(books,mappings))
+  let mappings = []
+  let mappingError = null
+  try {
+    if (books.length) mappings = await loadEstimatSupplyMapping(mainId)
+  } catch (e) {
+    if (!MAPPING_FAILURES.has(e?.code)) throw e
+    mappingError = { code: e.code, message: e.message }
+  }
+  return { files: vorFilesForImport(applyEstimatSupplyMapping(books, mappings)), mappingError }
 }
 
 // Вся книга — для окна «Указать лист и колонки» (выбор листа).

@@ -203,7 +203,6 @@ const otherOffers = (offers, rate) => {
 }
 
 // Почему ВОР не загрузился и что сделать.
-const mappingFailure=e=>e?.code==='mapping_unavailable'||e?.code==='mapping_forbidden'
 const PROBLEM_TEXT = {
   mapping_conflict: (p) => p.message || 'имя сметы занято другой линией файла; проверка нужна до загрузки',
   no_sheet: (p) => `в файле нет листа «Материалы»${p.sheetNames?.length ? ` (листы: ${p.sheetNames.join(', ')})` : ''}`
@@ -654,7 +653,8 @@ export default function SupplyPricingPanel({
 
   // ── Загрузка ──────────────────────────────────────────────────────────────────────────────────────
   const applyData = useCallback((d) => {
-    setMappingError('')
+    // Сбой сопоставления EstiMat — предупреждение и остановка автозагрузки, а не закрытие расценки.
+    setMappingError(d.mappingError?.message || '')
     logIdRef.current = d.logId
     setFiles(d.files)
     setSources(d.sources)
@@ -673,15 +673,27 @@ export default function SupplyPricingPanel({
   const reloadData = useCallback(async (id) => {
     setMappingPending(true)
     try { applyData(await loadPricingData(id)) }
-    catch(e) { if(mappingFailure(e))setMappingError(e.message);throw e }
     finally {setMappingPending(false)}
   }, [applyData])
-  const refreshFiles=useCallback(async id=>{
+  // Перечитать файлы ВОР и их сопоставление. При сбое прежние файлы и подсказки остаются. Временный сбой фоновой
+  // проверки (возврат на вкладку) панель не трогает; отказ по существу (409, 403) и явная повторная проверка
+  // (report) показывают предупреждение.
+  const refreshFiles = useCallback(async (id, { report = false } = {}) => {
     setMappingPending(true)
-    try {setFiles(await loadVorFiles(id));setMappingError('')}
-    catch(e){if(mappingFailure(e))setMappingError(e.message)}
-    finally{setMappingPending(false)}
-  },[])
+    try {
+      const next = await loadVorFiles(id)
+      if (!next.mappingError) {
+        setFiles(next.files)
+        setMappingError('')
+      } else if (report || next.mappingError.code !== 'mapping_unavailable') {
+        setMappingError(next.mappingError.message)
+      }
+    } catch {
+      // Список файлов не прочитался — прежний остаётся до следующей проверки.
+    } finally {
+      setMappingPending(false)
+    }
+  }, [])
 
   const wantItems = useRef(itemsProp == null)
   useEffect(() => {
@@ -2775,9 +2787,6 @@ export default function SupplyPricingPanel({
   // ── Отрисовка ─────────────────────────────────────────────────────────────────────────────────────
   if (loading) return <div className="sp-loading">Загрузка расценки…</div>
   if (loadError) return <p className="sp-error-text">{loadError}</p>
-  if (mappingError) return <div role="alert" className="sp-error-text">{mappingError}{' '}
-    <button type="button" className="sp-link-btn" disabled={mappingPending}
-      onClick={()=>reloadData(mainId).catch(()=>{})}>Повторить загрузку</button></div>
   if (!ctx) return <p className="sp-error-text">Тендер не найден.</p>
 
   const draftList = Object.values(drafts)
@@ -2983,6 +2992,18 @@ export default function SupplyPricingPanel({
       )}
       {readOnlyReason && !missing && <div className="sp-banner" role="status"><IconAlertCircle size={16} /><span>{readOnlyReason}</span></div>}
       {ctx.orphan && <div className="sp-banner is-warn"><IconAlert size={16} /><span>Тендер на материалы не связан с основным тендером — файлы ВОР ищутся у него самого.</span></div>}
+      {mappingError && (
+        <div className="sp-banner is-warn sp-mapping-warning" role="alert">
+          <IconAlert size={16} />
+          <span>
+            {mappingError}
+            {editable ? ' Автозагрузка позиций из файлов ВОР приостановлена; таблица и ввод цен доступны.' : ''}
+          </span>
+          <button type="button" className="sp-link-btn" disabled={mappingPending} onClick={() => refreshFiles(mainId, { report: true })}>
+            Повторить проверку
+          </button>
+        </div>
+      )}
       {importing && (
         <div className="sp-banner" role="status">
           <IconClock size={16} />

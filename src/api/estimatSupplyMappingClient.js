@@ -2,11 +2,17 @@
 // транспорт для тестов: не принимает данные живого источника и цены.
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const uuid=v=>typeof v==='string'&&v.length===36&&UUID.test(v)
-function failed(code='mapping_unavailable',status) {
-  return Object.assign(new Error(code==='mapping_forbidden'
-    ?'Нет права просмотра сопоставления ВОР'
-    :'Не удалось проверить сопоставление файлов и смет ВОР. Повторите загрузку.'),{code,status})
+const MESSAGES = {
+  mapping_forbidden: 'Нет права просмотра сопоставления ВОР.',
+  mapping_conflict: 'Сопоставление файлов неоднозначно — проверьте списки снабжения.',
+  mapping_unavailable: 'Не удалось проверить сопоставление файлов и смет ВОР.',
 }
+function failed(code = 'mapping_unavailable', status, message) {
+  return Object.assign(new Error(message || MESSAGES[code] || MESSAGES.mapping_unavailable), { code, status })
+}
+// Текст отказа 409 — только от своего сервера и только короткой строкой.
+const serverText = (body) => typeof body?.error === 'string' && body.error.trim() && body.error.length <= 300
+  ? body.error.trim() : null
 
 export function createEstimatSupplyMappingClient({fetchImpl,getToken,enabled}) {
   return async function(tenderId) {
@@ -31,6 +37,7 @@ export function createEstimatSupplyMappingClient({fetchImpl,getToken,enabled}) {
     // Только сервер, явно подтвердивший отсутствие SQL25, разрешает
     // прежнюю эвристику. Не 403, не 404 другого тендера, не сеть.
     if(res.status===503&&body?.error==='mapping_schema_missing')return []
+    if (res.status === 409 && body?.code === 'mapping_conflict') throw failed('mapping_conflict', 409, serverText(body))
     if(!res.ok)throw failed(res.status===403?'mapping_forbidden':'mapping_unavailable',res.status)
     if(!body||Object.keys(body).sort().join(',')!=='mappings'||!Array.isArray(body.mappings))throw failed()
     const seen=new Set()
