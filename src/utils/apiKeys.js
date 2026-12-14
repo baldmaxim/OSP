@@ -19,6 +19,14 @@ export const CALL_REASONS = {
   unknown_resource: 'нет такого ресурса',
   bad_param: 'неверный параметр запроса',
   not_found: 'запись не найдена или вне охвата ключа',
+  // Выгрузка заявок на ПК (файлы, server/osp-api/src/routes/docReview.js).
+  file_changed: 'файл в хранилище изменён после загрузки',
+  file_missing: 'файла нет в хранилище',
+  range: 'диапазон вне файла',
+  download_limit: 'превышен предел одновременных скачиваний',
+  storage_unavailable: 'хранилище файлов недоступно',
+  storage_mismatch: 'хранилище отдало не то, что просили',
+  aborted: 'скачивание оборвано',
 }
 
 // Ресурс вызова в журнале: «health» и «other» пишет API расценок, «doc_review:<вызов>» — выгрузка заявок.

@@ -9,6 +9,8 @@
 //   • раздела у сервера нет (прежний портал) — подсказка вместо ошибки; телефон — без прокрутки страницы вбок.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
@@ -133,6 +135,35 @@ describe('Доступ к API: помощники и адаптер', () => {
     assert.equal(callResourceText(API_RESOURCES, 'health'), 'проверка ключа')
     assert.equal(callResourceText(API_RESOURCES, 'other'), 'другой адрес')
     assert.equal(callResourceText(API_RESOURCES, 'kp'), resourceLabel(API_RESOURCES, 'kp'))
+  })
+
+  it('журнал: у каждой причины отказа выгрузки (как её пишет сервер) есть подпись словами, без кода и чисел', () => {
+    const expected = {
+      file_changed: 'файл в хранилище изменён после загрузки',
+      file_missing: 'файла нет в хранилище',
+      range: 'диапазон вне файла',
+      download_limit: 'превышен предел одновременных скачиваний',
+      storage_unavailable: 'хранилище файлов недоступно',
+      storage_mismatch: 'хранилище отдало не то, что просили',
+      aborted: 'скачивание оборвано',
+    }
+    for (const [reason, text] of Object.entries(expected)) {
+      // Код ответа не важен: подпись зависит от причины (у обрыва скачивания в журнале код 200, у остальных — 4xx и 5xx).
+      for (const status of [200, 409, 429, 503]) assert.equal(callReasonText({ status, reason }), text, `${reason} при ${status}`)
+      assert.doesNotMatch(text, /\d|_/)
+    }
+    // Все причины, которые пишут маршруты выгрузки и охрана ключа, названы: новая причина без подписи — отказ теста.
+    const SERVER = path.join(REPO, 'server', 'osp-api', 'src')
+    const written = new Set()
+    for (const file of [['routes', 'docReview.js'], ['lib', 'docReviewGuard.js']]) {
+      const code = fs.readFileSync(path.join(SERVER, ...file), 'utf8')
+      for (const m of code.matchAll(/reason: '([a-z_]+)'/g)) written.add(m[1])
+    }
+    assert.ok(written.has('aborted') && written.has('file_changed'), 'условие теста: причины из исходного текста найдены')
+    for (const reason of written) assert.match(callReasonText({ status: 400, reason }), /[а-яё]/i, `нет подписи причины «${reason}»`)
+    // Неизвестная причина не ломает журнал: код ответа решает, есть ли подпись.
+    assert.equal(callReasonText({ status: 503, reason: 'новая_причина' }), 'ошибка сервера')
+    assert.equal(callReasonText({ status: 200, reason: 'новая_причина' }), '')
   })
 
   it('подписи: дата, использование, причина отказа', () => {

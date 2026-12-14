@@ -1084,7 +1084,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   получает доступ ни к одной операции `/api/rates/*`, включая health (403 `OSP_API_KEY_SCOPE`); `RATES_API_KEYS` их не выдаёт
   (запись вида `ключ:doc_review` или `ключ:kp+doc_review` пропускается с ошибкой в журнале службы, без ключа).
   Проверка ключа выгрузки — `apiKeys.resolveDocReview` (только `source = 'portal'` и ровно `doc_review`, иначе
-  `forbidden_resource`; без запасного пути через окружение): её вызовут маршруты выгрузки. Откат `20270327` после выпуска
+  `forbidden_resource`; без запасного пути через окружение): её вызывают маршруты выгрузки. Откат `20270327` после выпуска
   такого ключа (даже отозванного или удалённого) отказывает.
 - **Проверка ключа** на `/api/rates/*`: отпечаток есть в базе — решает строка (отозван, удалён, срок истёк по Москве —
   401 с `code`); в режиме `OSP_API_KEYS_SOURCE=db` (по умолчанию) без подтверждения БД допуска нет. Старый режим
@@ -1182,7 +1182,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
     `tests/osp-api/doc-review-sha256.test.mjs` (Docker PostgreSQL, настоящий триггер строки файла и поддельное хранилище) и `tests/osp-api/server.test.mjs` (повтор
     подтверждения загрузки).
 - **nginx.** Контейнер сайта (`deploy/docker/web/site.conf`): `location ^~ /api/doc-review/` — копия усиленного блока `/api/` с потоковой передачей
-  (`proxy_buffering off`, `proxy_max_temp_file_size 0`), без сжатия и с `proxy_read_timeout 180s` (как у `/api/`; общий nginx сервера буферизует ответы — это и защищает передачу от простоя сокета хранилища при медленном клиенте); `ETag`, `If-None-Match`, `Range` и `If-Range` проходят
+  (`proxy_buffering off`, `proxy_max_temp_file_size 0`), без сжатия, со своей зоной `limit_req` по адресу (`osp_doc_review`: 10 в секунду, пачка 100 — поток программы на ПК не делит предел с запросами страниц) и с `proxy_read_timeout 180s` (как у `/api/`; общий nginx сервера буферизует ответы — это и защищает передачу от простоя сокета хранилища при медленном клиенте); `ETag`, `If-None-Match`, `Range` и `If-Range` проходят
   без изменений. Тесты — `tests/deploy/docker.test.mjs` (защиты у каждого `location ^~ /api…`) и `tests/deploy/doc-review-nginx.test.mjs` (`304` и `206` через
   настоящий nginx).
 - **Тесты.** `tests/osp-api/doc-review-*.test.mjs` (хеш, пакеты и индекс, ключ и методы, файлы, пересчёт SHA-256, OpenAPI и инструкция), `tests/osp-api/access.test.mjs` (снимок прав).

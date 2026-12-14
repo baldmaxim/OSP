@@ -111,7 +111,7 @@ const KEY_COLUMNS = `k.id, k.name, k.key_prefix, k.scopes, k.source, k.note, k.e
        when k.source = 'portal' and k.expires_on < (now() at time zone 'Europe/Moscow')::date then 'expired'
        else 'active' end as status,
   (select count(*) from osp_private.api_key_calls c where c.key_id = k.id and c.at > now() - interval '1 day')::int as calls_day,
-  (select count(*) from osp_private.api_key_calls c where c.key_id = k.id and c.at > now() - interval '1 day' and c.status >= 400)::int as errors_day`
+  (select count(*) from osp_private.api_key_calls c where c.key_id = k.id and c.at > now() - interval '1 day' and (c.status >= 400 or c.reason is not null))::int as errors_day`
 const LIST_SQL = `select ${KEY_COLUMNS} from osp_private.api_keys k
   where k.deleted_at is null and ($1::uuid is null or k.id = $1)
   order by (k.revoked_at is null) desc, k.created_at desc, k.id`
@@ -131,7 +131,7 @@ const CALL_SQL = `insert into osp_private.api_key_calls (key_id, resource, statu
 const CALLS_SQL = `select c.id, c.at, c.key_id, k.name as key_name, k.key_prefix, (k.deleted_at is not null) as key_deleted,
   c.resource, c.status, c.row_count, c.ms, c.ip, c.reason
   from osp_private.api_key_calls c join osp_private.api_keys k on k.id = c.key_id
-  where ($1::uuid is null or c.key_id = $1) and (not $2::boolean or c.status >= 400) and ($3::bigint is null or c.id < $3)
+  where ($1::uuid is null or c.key_id = $1) and (not $2::boolean or c.status >= 400 or c.reason is not null) and ($3::bigint is null or c.id < $3)
   order by c.id desc limit $4`
 
 const iso = (v) => (v ? new Date(v).toISOString() : null)

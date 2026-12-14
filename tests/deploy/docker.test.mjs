@@ -753,7 +753,7 @@ describe('site.conf: у каждого location ^~ /api — защиты /api/ (
   // Что у каждого блока своё: зона limit_req (null — нет) и no-store (false — правило решает osp-api).
   const EXPECTED = {
     '/api/': { zone: 'osp_api', noStore: true },
-    '/api/doc-review/': { zone: 'osp_api', noStore: true },
+    '/api/doc-review/': { zone: 'osp_doc_review', noStore: true },
     '/api/covers/': { zone: 'osp_covers', noStore: false },
     '/api/db/': { zone: null, noStore: true },
   }
@@ -783,15 +783,36 @@ describe('site.conf: у каждого location ^~ /api — защиты /api/ (
     const doc = new Set(blocks['/api/doc-review/'])
     const onlyApi = [...api].filter((s) => !doc.has(s)).sort()
     const onlyDoc = [...doc].filter((s) => !api.has(s)).sort()
-    assert.deepEqual(onlyApi, ['client_max_body_size 2m'], 'есть в /api/, нет в выгрузке')
-    assert.deepEqual(onlyDoc, ['client_max_body_size 1k', 'gzip off', 'proxy_buffering off', 'proxy_hide_header X-Content-Type-Options', 'proxy_max_temp_file_size 0',
-      'send_timeout 120s'].sort(), 'есть в выгрузке, нет в /api/')
+    assert.deepEqual(onlyApi, ['client_max_body_size 2m', 'limit_req zone=osp_api burst=40 nodelay'], 'есть в /api/, нет в выгрузке')
+    assert.deepEqual(onlyDoc, ['client_max_body_size 1k', 'gzip off', 'limit_req zone=osp_doc_review burst=100 nodelay', 'proxy_buffering off',
+      'proxy_hide_header X-Content-Type-Options', 'proxy_max_temp_file_size 0', 'send_timeout 120s'].sort(), 'есть в выгрузке, нет в /api/')
     // Срок ожидания первого байта — как у /api/ (180 с): до него osp-api делает запросы к базе и два вызова хранилища с повторами SDK, и он
     // меньше срока общего nginx сервера (185 с, deploy/docker/infra-nginx/site.conf.template).
     assert.ok(doc.has('proxy_read_timeout 180s') && api.has('proxy_read_timeout 180s'))
     assert.match(fs.readFileSync(path.join(DOCKER_DIR, 'infra-nginx', 'site.conf.template'), 'utf8'), /proxy_read_timeout 185s;/)
     // Передача файла: ответ потоком, без временного файла и сжатия (сжатие сделало бы ETag слабым и сломало докачку).
     assert.ok(doc.has('proxy_buffering off') && doc.has('proxy_max_temp_file_size 0') && doc.has('gzip off'))
+  })
+
+  it('/api/doc-review/ — своя зона limit_req: объявлена рядом с прочими, никем не делится и пропускает поток программы (до 240 запросов в минуту)', () => {
+    const text = conf()
+    const zones = Object.fromEntries([...text.matchAll(/limit_req_zone\s+\$osp_api_limit_key\s+zone=(\w+):\d+m\s+rate=(\d+)r\/s;/g)].map((m) => [m[1], Number(m[2])]))
+    assert.deepEqual(Object.keys(zones).sort(), ['osp_api', 'osp_covers', 'osp_doc_review'], 'объявлены три зоны: обычный API, обложки, выгрузка')
+    // Кто какую зону использует: у каждой зоны ровно один блок — выгрузка не делит предел по адресу с обычным API и с обложками.
+    const users = {}
+    for (const [name, statements] of Object.entries(blocks)) {
+      for (const st of statements) {
+        const m = /^limit_req zone=(\w+) burst=(\d+) nodelay$/.exec(st)
+        if (m) (users[m[1]] ??= []).push({ name, burst: Number(m[2]) })
+      }
+    }
+    assert.deepEqual(Object.fromEntries(Object.entries(users).map(([zone, list]) => [zone, list.map((u) => u.name)])),
+      { osp_api: ['/api/'], osp_covers: ['/api/covers/'], osp_doc_review: ['/api/doc-review/'] })
+    // Программа держит до 240 запросов в минуту (clients/doc-sync/lib/api.js, maxPerMinute): зона выдерживает не меньше двух таких ПК
+    // с одного адреса и пачку на начало цикла и первую выгрузку.
+    assert.ok(zones.osp_doc_review * 60 >= 2 * 240, `скорость зоны ${zones.osp_doc_review} в секунду меньше двух программ на пределе`)
+    assert.ok(users.osp_doc_review[0].burst >= 100, 'пачка не меньше 100')
+    assert.match(fs.readFileSync(path.join(ROOT, 'clients', 'doc-sync', 'lib', 'api.js'), 'utf8'), /maxPerMinute = 240\b/, 'опора расчёта — предел программы 240 в минуту')
   })
 
   it('более длинный префикс выигрывает у /api/: location ^~ /api/doc-review/ идёт отдельным блоком и не вложен в другой', () => {

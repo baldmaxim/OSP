@@ -9,7 +9,7 @@
 //     ответ сжимается и ETag становится слабым, на /api/doc-review/ — нет, потому что в блоке «gzip off»);
 //   • один Cache-Control: no-store и один X-Content-Type-Options (заглушка ставит свои, как osp-api);
 //   • ключ X-API-Key доходит до osp-api; подложенные клиентом X-Forwarded-For, X-OSP-Edge, X-OSP-Client-IP адрес не подменяют, жетон сайта
-//     X-OSP-Web ставит nginx; по http — 403; тело больше 1 КБ — 413; limit_req по адресу клиента действует на этом префиксе;
+//     X-OSP-Web ставит nginx; по http — 403; тело больше 1 КБ — 413; limit_req по адресу клиента действует на этом префиксе (своя зона osp_doc_review: поток программы не делит предел с обычным /api/);
 //   • ответ идёт потоком: при медленном клиенте во временный каталог nginx ничего не пишется (на /api/ — для контроля — пишется), а
 //     64 МБ доходят без искажений; ключ из ?key= в журнал не попадает.
 // Нужны Docker, curl и образы nginx сайта и node:24-alpine; иначе набор пропускается — это не прохождение.
@@ -269,9 +269,11 @@ describe('nginx сайта: /api/doc-review/ — ETag, 304, Range, 206, 416 и �
     assert.equal(big.status, 413)
   })
 
-  it('limit_req по адресу клиента действует на этом префиксе: всплеск с одного адреса получает 429, другой адрес — нет', async () => {
+  it('limit_req по адресу клиента действует на этом префиксе (своя зона): всплеск с одного адреса получает 429, другой адрес и обычный /api/ с того же адреса — нет', async () => {
+    // Пачка зоны — 100 запросов при скорости 10 в секунду: 300 запросов подряд гарантированно выходят за неё, даже если процессы curl
+    // стартуют не мгновенно.
     const burst = (ip) => new Promise((resolve) => {
-      const script = `for i in $(seq 120); do (curl -s -o /dev/null -m 20 -w '%{http_code}\\n' -H 'X-Forwarded-Proto: https' -H 'X-OSP-Edge: ${EDGE_TOKEN}' -H 'X-OSP-Client-IP: ${ip}' ${base()}/api/doc-review/v1/index) & done; wait`
+      const script = `for i in $(seq 300); do (curl -s -o /dev/null -m 20 -w '%{http_code}\\n' -H 'X-Forwarded-Proto: https' -H 'X-OSP-Edge: ${EDGE_TOKEN}' -H 'X-OSP-Client-IP: ${ip}' ${base()}/api/doc-review/v1/index) & done; wait`
       const child = spawn('bash', ['-c', script])
       let out = ''
       child.stdout.on('data', (c) => { out += c })
@@ -282,6 +284,9 @@ describe('nginx сайта: /api/doc-review/ — ETag, 304, Range, 206, 416 и �
     assert.ok(codes.filter((c) => c === '200').length > 0, 'часть запросов проходит')
     const calm = await call('/api/doc-review/v1/index', { headers: asProgram(['X-OSP-Client-IP: 198.51.100.78']) })
     assert.ok([200, 304].includes(calm.status), `другой адрес: ${calm.status}`)
+    // Зона выгрузки своя: с адреса, исчерпавшего её предел, обычные запросы /api/ (страницы портала) по-прежнему проходят.
+    const page = await call('/api/other/file', { headers: ['X-Forwarded-Proto: https', `X-OSP-Edge: ${EDGE_TOKEN}`, 'X-OSP-Client-IP: 198.51.100.77'] })
+    assert.equal(page.status, 200, 'обычный /api/ с того же адреса не получил 429 от зоны выгрузки')
   })
 
   it('потоком: при медленном клиенте nginx не пишет ответ во временные файлы (на /api/ для контроля — пишет); 64 МБ доходят без искажений', async () => {

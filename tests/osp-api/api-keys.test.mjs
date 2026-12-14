@@ -372,6 +372,44 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     assert.equal(internal("select count(*) from osp_private.api_keys where name = 'EstiMat после миграции' and scopes = array['estimat']"), '1')
   })
 
+  it('журнал вызовов: «только ошибки» показывает и строки с причиной, даже с кодом 2xx (обрыв скачивания выгрузки); у ключей расценок отбор прежний', async () => {
+    const { key } = await issue({ name: 'ПК для журнала причин', scopes: ['doc_review'] })
+    const log = (resource, status, reason) => app.apiKeys.logCall({ keyId: key.id, resource, status, rows: null, ms: 5, ip: '203.0.113.7', reason })
+    log('doc_review:file', 200, null)
+    log('doc_review:file', 206, null)
+    log('doc_review:file', 200, 'aborted') // скачивание оборвано посреди тела: заголовки уже ушли, код журнала — 200
+    log('doc_review:file', 409, 'file_changed')
+    log('doc_review:file', 410, 'file_missing')
+    log('doc_review:file', 416, 'range')
+    log('doc_review:file', 429, 'download_limit')
+    log('doc_review:file', 503, 'storage_unavailable')
+    log('doc_review:file', 503, 'storage_mismatch')
+    log('doc_review:index', 304, null)
+    log('doc_review:index', 200, null)
+    const all = await calls(`?key=${key.id}`)
+    assert.equal(all.calls.length, 11)
+    const errors = await calls(`?key=${key.id}&errors=1`)
+    assert.deepEqual(errors.calls.map((c) => [c.status, c.reason]).sort(), [
+      [200, 'aborted'], [409, 'file_changed'], [410, 'file_missing'], [416, 'range'], [429, 'download_limit'], [503, 'storage_mismatch'], [503, 'storage_unavailable'],
+    ].sort(), 'успешные 200, 206 и 304 без причины в отбор не входят, строка обрыва — входит')
+    // Число ошибок за сутки в списке ключей считается по тому же правилу, что и отбор: цифра и отбор не расходятся.
+    const row = (await list()).keys.find((k) => k.id === key.id)
+    assert.deepEqual([row.callsDay, row.errorsDay], [11, 7])
+    // Постраничный просмотр отбора не теряет строк.
+    const page = await calls(`?key=${key.id}&errors=1&limit=3`)
+    assert.equal(page.hasMore, true)
+    const rest = await calls(`?key=${key.id}&errors=1&limit=10&before=${page.calls[2].id}`)
+    assert.equal(page.calls.length + rest.calls.length, 7)
+    // Ключ расценок: причина бывает только у отказов, поэтому отбор прежний — успешные вызовы без причины не показываются.
+    const rate = await issue({ name: 'Расценки для журнала причин', scopes: ['kp'] })
+    assert.equal((await rates('kp', rate.secret)).statusCode, 200)
+    assert.equal((await rates('supply', rate.secret)).statusCode, 403)
+    assert.equal((await rates('kp', `${rate.secret}x`)).statusCode, 401)
+    const rateErrors = await calls(`?key=${rate.key.id}&errors=1`)
+    assert.deepEqual(rateErrors.calls.map((c) => [c.status, c.reason]), [[403, 'forbidden_resource']])
+    assert.equal((await calls(`?key=${rate.key.id}`)).calls.length, 2)
+  })
+
   it('ограничение БД: пустой, смешанный, двойной scope и env EstiMat не принимаются; без пропуска записи нет', () => {
     const insert = (scopes, source, name) => `insert into osp_private.api_keys(name,key_prefix,key_hash,scopes,source)
       values ('${name}','test','${lib.hashKey(name)}',${scopes},'${source}')`
