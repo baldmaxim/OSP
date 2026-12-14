@@ -26,8 +26,9 @@ export const escapeXml = (text) => String(text)
   .replaceAll('"', '&quot;')
   .replaceAll("'", '&apos;')
 
-// Строка в одинарных кавычках PowerShell: апостроф удваивается, остальное — буквально ($ и ` не раскрываются).
-export const psQuote = (text) => `'${String(text).replaceAll("'", "''")}'`
+// Строка в одинарных кавычках PowerShell: апостроф удваивается, остальное — буквально ($ и ` не раскрываются). PowerShell
+// считает кавычками строки и типографские апострофы U+2018…U+201B (‘ ’ ‚ ‛): имя папки с «’» иначе оборвало бы строку.
+export const psQuote = (text) => `'${String(text).replace(/['\u2018-\u201b]/g, (c) => c + c)}'`
 
 // В пути установки нельзя % (Планировщик раскрывает переменные окружения в аргументах) и " (ломает кавычки аргумента).
 export function unsafePathProblem(p) {

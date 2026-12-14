@@ -22,6 +22,7 @@ export const systemPath = (env, ...parts) => path.win32.join(env?.SystemRoot || 
 export const schtasksPath = (env = process.env) => systemPath(env, 'schtasks.exe')
 export const cmdPath = (env = process.env) => systemPath(env, 'cmd.exe')
 export const powerShellExe = (env = process.env) => systemPath(env, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+export const taskkillPath = (env = process.env) => systemPath(env, 'taskkill.exe')
 
 // Вывод консольных программ идёт в OEM-кодировке (в русской Windows — cp866), а не в UTF-8. Сначала строгий UTF-8
 // (ASCII и тесты), затем ibm866; если таблицы нет в сборке Node — latin1, чтобы текст хотя бы не терялся.
@@ -41,11 +42,11 @@ export function decodeConsole(data) {
 export const oneLine = (text, max = 240) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 
 // Запускает программу без оболочки и возвращает { code, stdout, stderr }. Не бросает при ненулевом коде: решает вызывающий.
-export function runProgram(spawn, command, args, { timeoutMs = 30_000, options = {} } = {}) {
+export function runProgram(spawn, command, args, { timeoutMs = 30_000, options = {}, input = null } = {}) {
   return new Promise((resolve, reject) => {
     let child
     try {
-      child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...options })
+      child = spawn(command, args, { stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true, ...options })
     } catch (err) {
       reject(new WindowsError(`Не удалось запустить ${path.win32.basename(command)}: ${oneLine(err?.message)}`))
       return
@@ -67,6 +68,10 @@ export function runProgram(spawn, command, args, { timeoutMs = 30_000, options =
     child.stderr?.on('data', (chunk) => errOut.push(Buffer.from(chunk)))
     child.on('error', (err) => finish(reject, new WindowsError(`Не удалось запустить ${path.win32.basename(command)}: ${oneLine(err?.message)}`)))
     child.on('close', (code) => finish(resolve, { code, stdout: decodeConsole(Buffer.concat(out)), stderr: decodeConsole(Buffer.concat(errOut)) }))
+    if (input !== null) {
+      child.stdin?.on('error', () => { /* ошибка записи придёт кодом завершения */ })
+      child.stdin?.end(input)
+    }
   })
 }
 
@@ -81,6 +86,10 @@ export function createTaskScheduler({ spawn = nodeSpawn, env = process.env, name
     create: (xmlFile) => call(['/Create', '/XML', xmlFile, '/TN', name, '/F']),
     run: () => call(['/Run', '/TN', name]),
     end: () => call(['/End', '/TN', name]),
+    // Отключённая задача не запускается по расписанию: на время обновления повтор каждые 15 минут не поднимет программу
+    // посреди замены файлов. /Create /F создаёт задачу заново включённой; при отказе обновления — enable().
+    disable: () => call(['/Change', '/TN', name, '/DISABLE']),
+    enable: () => call(['/Change', '/TN', name, '/ENABLE']),
     remove: () => call(['/Delete', '/TN', name, '/F']),
     async query() {
       const result = await call(['/Query', '/TN', name])
@@ -192,4 +201,22 @@ export function readHidden({ stdin, stdout, prompt = '', mask = '*' }) {
     stdin.on('end', onEnd)
     stdin.resume?.()
   })
+}
+
+// Путь к файлу процесса по его номеру: PowerShell с неизменным сценарием, номер идёт через stdin (как данные). null —
+// процесса нет или путь недоступен. Нужен, чтобы убедиться, что убиваемый процесс — это наш node.exe, а не чужой с
+// тем же (переиспользованным) номером.
+export const IMAGE_PATH_SCRIPT = '$ErrorActionPreference=\'Stop\';try{$p=[int][Console]::In.ReadToEnd().Trim();[Console]::Out.Write((Get-Process -Id $p).Path)}catch{exit 1}'
+
+export async function processImagePath(spawn, env, pid, { timeoutMs = 15_000 } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  const result = await runProgram(spawn, powerShellExe(env), ['-NoProfile', '-NonInteractive', '-Command', IMAGE_PATH_SCRIPT], { timeoutMs, input: String(pid) })
+  const value = result.code === 0 ? result.stdout.trim() : ''
+  return value || null
+}
+
+// Завершает процесс и его потомков. /F — у консольного процесса без окна мягкого завершения нет.
+export async function killProcessTree(spawn, env, pid, { timeoutMs = 15_000 } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) throw new WindowsError('Номер процесса неверен')
+  return runProgram(spawn, taskkillPath(env), ['/PID', String(pid), '/T', '/F'], { timeoutMs })
 }

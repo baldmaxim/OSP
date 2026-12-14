@@ -12,10 +12,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ApiError, createApiClient } from './api.js'
 import { proxyEnv, syncDirOf } from './config.js'
-import { LockHeldError, acquireLock } from './lock.js'
+import { LockHeldError, acquireLock, pipeAddress, requestStop } from './lock.js'
 import { createDpapiSecretStore } from './secret.js'
-import { sleep as defaultSleep } from './util.js'
-import { TASK_NAME, createTaskScheduler, readHidden, readLine } from './windows.js'
+import { readJsonFile, sleep as defaultSleep } from './util.js'
+import { TASK_NAME, createTaskScheduler, killProcessTree, processImagePath, readHidden, readLine } from './windows.js'
 
 export class UserError extends Error {
   constructor(message, kind = 'user') {
@@ -36,8 +36,9 @@ export class KeyRejectedError extends UserError {
 const KEY_IN_ARGS = 'Ключ API в командной строке не принимается: он вводится по запросу (без отображения на экране) или передаётся через stdin с параметром --key-stdin.'
 
 const SPEC = {
-  install: { values: ['root', 'dir', 'api-base', 'proxy'], flags: ['key-stdin'] },
-  'set-key': { values: [], flags: ['key-stdin'] },
+  install: { values: ['root', 'dir', 'api-base', 'proxy'], flags: ['key-stdin', 'proxy-from-env'] },
+  'set-key': { values: ['dir'], flags: ['key-stdin'] },
+  restart: { values: ['dir'], flags: [] },
   check: { values: [], flags: [] },
   uninstall: { values: ['dir'], flags: ['yes'] },
 }
@@ -142,10 +143,18 @@ export async function verifyKey(ctx, { apiBase, key }) {
 export const describeKey = (info) => `«${info.name}»${info.prefix ? ` (${info.prefix}…)` : ''}${info.expiresOn ? `, действует до ${info.expiresOn}` : ', без срока действия'}`
 
 // ── Замок и корень архива ─────────────────────────────────────────────────────────────────────────────────────────
+// Адрес замка архива: именованный канал на Windows; в тестах — адрес из deps.lockAddress(root); null — замок файловый
+// (вне Windows), канала для команды остановки нет.
+export function lockAddressFor(ctx, root) {
+  const fromDeps = ctx.deps.lockAddress?.(root)
+  if (fromDeps) return fromDeps
+  return ctx.lockPlatform === 'win32' ? pipeAddress(syncDirOf(root)) : null
+}
+
 // true — замок свободен (или проверить нечем), false — занят живой программой.
 export async function lockIsFree(ctx, root) {
   try {
-    const lock = await acquireLock({ dir: syncDirOf(root), platform: ctx.lockPlatform })
+    const lock = await acquireLock({ dir: syncDirOf(root), platform: ctx.lockPlatform, address: lockAddressFor(ctx, root) ?? undefined })
     await lock.release()
     return true
   } catch (err) {
@@ -153,12 +162,60 @@ export async function lockIsFree(ctx, root) {
   }
 }
 
-// После остановки задачи процесс завершается не мгновенно: ждём, пока освободится замок архива.
+// Ждёт освобождения замка архива до timeoutMs.
 export async function waitForUnlock(ctx, root, { timeoutMs = 60_000, stepMs = 500 } = {}) {
   for (let waited = 0; ; waited += stepMs) {
     if (await lockIsFree(ctx, root)) return true
     if (waited >= timeoutMs) return false
     await ctx.sleep(stepMs)
+  }
+}
+
+const normalizeExe = (p) => path.win32.normalize(String(p)).toLowerCase()
+
+// Номер процесса выгрузки из status.json (его пишет run при запуске и сбрасывает при выходе).
+async function statusPid(ctx, statusFile) {
+  if (!statusFile) return null
+  const status = await readJsonFile(statusFile, { fsp: ctx.fsp }).catch(() => null)
+  return Number.isInteger(status?.pid) && status.pid > 0 ? status.pid : null
+}
+
+// Запасной путь остановки: процесс убивается, только если его файл — наш node.exe (номер мог достаться чужому процессу)
+// и это не сама команда установки.
+async function killOurs(ctx, pid, expectedExe) {
+  if (!pid || pid === (ctx.deps.pid ?? process.pid)) return false
+  let image
+  try {
+    image = await processImagePath(ctx.spawn, ctx.env, pid)
+  } catch { image = null }
+  if (!image || !expectedExe || normalizeExe(image) !== normalizeExe(expectedExe)) {
+    ctx.say(`Процесс ${pid} не похож на программу выгрузки (${image ?? 'путь неизвестен'}): не трогаю.`)
+    return false
+  }
+  ctx.say(`Завершаю процесс программы (${pid}) принудительно…`)
+  const result = await killProcessTree(ctx.spawn, ctx.env, pid)
+  return result.code === 0
+}
+
+// Останавливает работающую программу так, чтобы замок архива освободился. Ступени:
+//   1. после `schtasks /End` ждём недолго — Планировщик мог завершить дерево процессов;
+//   2. иначе шлём в канал замка команду stop: `run` завершается как по сигналу, текущий шаг доводится;
+//   3. запасной путь — номер процесса (из ответа канала или status.json), проверка пути файла, `taskkill /PID <n> /T /F`.
+// Не вышло — UserError; решает вызывающий (вернуть задачу в работу, подсказать пользователю).
+export async function stopProgram(ctx, { roots, expectedExe = null, statusFile = null, endWaitMs = 3000, stopWaitMs = 30_000, killWaitMs = 15_000 }) {
+  for (const root of [...new Set(roots.filter(Boolean))]) {
+    if (await waitForUnlock(ctx, root, { timeoutMs: endWaitMs })) continue
+    ctx.say('Программа ещё работает: посылаю ей команду остановки…')
+    let pid = null
+    const address = lockAddressFor(ctx, root)
+    if (address) {
+      const reply = await (ctx.deps.requestStop ?? requestStop)({ address })
+      if (reply.responded) pid = reply.pid
+      if (await waitForUnlock(ctx, root, { timeoutMs: stopWaitMs })) continue
+    }
+    pid ??= await statusPid(ctx, statusFile)
+    if (await killOurs(ctx, pid, expectedExe) && await waitForUnlock(ctx, root, { timeoutMs: killWaitMs })) continue
+    throw new UserError(`Программа не остановилась: архив «${root}» занят процессом выгрузки. Закройте окно doc-sync (если запускали вручную) или завершите node.exe в диспетчере задач и повторите.`)
   }
 }
 

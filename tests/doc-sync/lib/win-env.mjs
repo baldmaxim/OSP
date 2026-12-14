@@ -9,7 +9,8 @@ import { PassThrough, Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { collectAppFiles, CLIENT_DIR } from '../../../clients/doc-sync/build/build.js'
 import { main } from '../../../clients/doc-sync/lib/cli.js'
-import { acquireLock } from '../../../clients/doc-sync/lib/lock.js'
+import { acquireLock, acquireServerLock } from '../../../clients/doc-sync/lib/lock.js'
+import { IMAGE_PATH_SCRIPT } from '../../../clients/doc-sync/lib/windows.js'
 import { tempDir, rmDir } from './helpers.mjs'
 
 export const KEY = 'osp_InstallTestKey_0123456789ab'
@@ -39,22 +40,30 @@ export async function makeSource(base, { name = 'src', nodeBytes = Buffer.from('
 }
 
 // Поддельная система: schtasks.exe (состояние задачи), powershell.exe (DPAPI переворотом байтов), cmd.exe (помощник удаления).
-export function fakeSystem({ taskExists = false, failCreate = false, failRun = false, onEnd = null } = {}) {
-  const state = { exists: taskExists, running: false, xmlRaw: null, xml: null, verbs: [], calls: [], powershell: [] }
+export function fakeSystem({ taskExists = false, failCreate = false, failRun = false, onEnd = null, processes = {}, onKill = null, killFails = false } = {}) {
+  // processes: номер процесса → путь к его файлу (ответ сценария «путь по номеру»); onKill(pid) — «процесс умер».
+  const state = { exists: taskExists, enabled: true, running: false, xmlRaw: null, xml: null, verbs: [], calls: [], powershell: [], killed: [], imageQueries: [], processes }
 
   const schtasks = (call) => {
     const verb = call.args[0]
-    state.verbs.push(verb.slice(1))
+    state.verbs.push(verb === '/Change' ? `Change${call.args[3]}` : verb.slice(1))
+    if (verb === '/Change') {
+      if (!state.exists) return { code: 1, stderr: 'ERROR: The system cannot find the file specified.' }
+      state.enabled = call.args[3] === '/ENABLE'
+      return { code: 0 }
+    }
     if (verb === '/Create') {
       if (failCreate) return { code: 1, stderr: 'ОШИБКА: Отказано в доступе.' }
       const file = call.args[call.args.indexOf('/XML') + 1]
       state.xmlRaw = fs.readFileSync(file)
       state.xml = state.xmlRaw.subarray(2).toString('utf16le')
       state.exists = true
+      state.enabled = true // Enabled=true в XML: создание заново включает задачу
       state.running = false
       return { code: 0 }
     }
     if (verb === '/Run') {
+      if (state.exists && !state.enabled) return { code: 1, stderr: 'ERROR: The task is disabled.' }
       if (!state.exists || failRun) return { code: 1, stderr: 'ERROR: The system cannot find the file specified.' }
       state.running = true
       return { code: 0 }
@@ -93,10 +102,26 @@ export function fakeSystem({ taskExists = false, failCreate = false, failRun = f
     })
     if (program === 'powershell.exe') {
       state.powershell.push(call)
+      const imageQuery = call.args.at(-1) === IMAGE_PATH_SCRIPT
       child.stdin = new Writable({
         write(chunk, _enc, cb) { call.input += chunk.toString('utf8'); cb() },
-        final(cb) { cb(); reply({ stdout: Buffer.from(call.input.trim(), 'base64').reverse().toString('base64') }) },
+        final(cb) {
+          cb()
+          if (!imageQuery) return reply({ stdout: Buffer.from(call.input.trim(), 'base64').reverse().toString('base64') })
+          const pid = Number(call.input.trim())
+          state.imageQueries.push(pid)
+          return reply(state.processes[pid] ? { stdout: state.processes[pid] } : { code: 1 })
+        },
       })
+    } else if (program === 'taskkill.exe') {
+      const pid = Number(call.args[call.args.indexOf('/PID') + 1])
+      state.killed.push(pid)
+      if (killFails) reply({ code: 1, stderr: 'ERROR: Access is denied.' })
+      else {
+        delete state.processes[pid]
+        onKill?.(pid)
+        reply({ code: 0 })
+      }
     } else if (program === 'schtasks.exe') reply(schtasks(call))
     else if (program === 'cmd.exe') reply({ code: 0 })
     else reply({ code: 1, stderr: `неизвестная программа ${command}` })
@@ -110,6 +135,21 @@ export async function holdArchiveLock(root) {
   fs.mkdirSync(path.join(root, '.sync'), { recursive: true })
   const lock = await acquireLock({ dir: path.join(root, '.sync'), platform: 'linux' })
   return { release: () => lock.release() }
+}
+
+// Процесс выгрузки с замком-каналом (сокет в папке теста): отвечает на stop, как настоящий run. stops — число полученных
+// команд; onStop() вызывается при команде (по умолчанию замок отпускается — «процесс вышел»); respond: false — программа
+// «старой версии» без команды stop (замок держит, на команду не отвечает).
+export async function holdStopChannel(world, { respond = true, onStop = null } = {}) {
+  world.lockSocket ??= path.join(world.base, 'lock.sock')
+  const holder = { stops: 0, released: false }
+  const lock = await acquireServerLock({
+    address: world.lockSocket,
+    pid: 4242,
+    onStop: respond ? () => { holder.stops += 1; if (onStop) onStop(holder); else setImmediate(() => holder.release()) } : null,
+  })
+  holder.release = async () => { holder.released = true; await lock.release() }
+  return holder
 }
 
 // Окружение теста: временные «%LOCALAPPDATA%» и архив, «распакованный архив», поддельная система.
@@ -162,6 +202,7 @@ export async function runCli(world, args, { stdinText, deps = {}, env = {} } = {
       scriptPath: fileURLToPath(new URL('../../../clients/doc-sync/bin/doc-sync.js', import.meta.url)),
       source: world.source,
       spawn: world.system.spawn,
+      ...(world.lockSocket ? { lockAddress: () => world.lockSocket } : {}),
       stdin: Readable.from(stdinText === undefined ? [] : [stdinText]),
       sleep,
       ...deps,

@@ -4,6 +4,9 @@
 // `net.createServer().listen(...)` занимает канал, `EADDRINUSE` значит «канал занят живым процессом» —
 // LockHeldError. Когда процесс завершается (даже аварийно, после перезагрузки, быстрого запуска), система сама
 // освобождает канал: протухших замков, номеров процессов и часов тут нет вовсе.
+// Тот же канал принимает команду остановки: клиент пишет `stop\n`, владелец отвечает `stopping <pid>\n` и вызывает
+// onStop (run завершается как по сигналу). Так установщик останавливает программу, не полагаясь на то, что Планировщик
+// завершит дерево процессов `powershell.exe` → `node.exe` (requestStop).
 //
 // Прочие системы (разработка и тесты): файл `<корень>/.sync/doc-sync.lock` с { pid, token, startedAt }.
 //   • замок берётся созданием файла с флагом wx; живой владелец (процесс с таким pid существует) — LockHeldError;
@@ -43,9 +46,69 @@ export function isProcessAlive(pid) {
 // Имя канала зависит от папки .sync (регистр пути в Windows не важен), чтобы архивы в разных папках не мешали друг другу.
 export const pipeAddress = (dir) => `\\\\.\\pipe\\osp-doc-sync-${crypto.createHash('sha256').update(path.win32.resolve(dir).toLowerCase()).digest('hex').slice(0, 32)}`
 
+// Канал управления: пока замок занят, владелец отвечает на одну команду — `stop`. Прочие и молчащие соединения
+// закрываются (не дольше CONTROL_TIMEOUT_MS), поэтому проба «занят ли замок» ничего не держит.
+const CONTROL_TIMEOUT_MS = 2000
+const CONTROL_MAX_BYTES = 64
+
+function serveControl(socket, { pid, onStop }) {
+  socket.setEncoding?.('utf8')
+  socket.on('error', () => {})
+  const timer = setTimeout(() => socket.destroy(), CONTROL_TIMEOUT_MS)
+  timer.unref?.()
+  socket.on('close', () => clearTimeout(timer))
+  let buffer = ''
+  socket.on('data', (chunk) => {
+    buffer += chunk
+    const end = buffer.indexOf('\n')
+    if (end < 0) {
+      if (buffer.length > CONTROL_MAX_BYTES) socket.destroy()
+      return
+    }
+    if (buffer.slice(0, end).trim() === 'stop' && onStop) {
+      socket.end(`stopping ${pid}\n`)
+      try { onStop() } catch { /* остановка не должна ронять замок */ }
+    } else {
+      socket.destroy()
+    }
+  })
+}
+
+// Команда остановки владельцу замка. Возвращает { responded: true, pid } или { responded: false, reason } — нет ответа
+// (замок свободен, канал недоступен, старая версия программы без команды stop).
+export function requestStop({ address, netImpl = net, timeoutMs = 3000 } = {}) {
+  return new Promise((resolve) => {
+    let done = false
+    let text = ''
+    const socket = netImpl.createConnection(address)
+    const finish = (value) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      socket.destroy()
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish({ responded: false, reason: 'timeout' }), timeoutMs)
+    socket.setEncoding?.('utf8')
+    socket.on('connect', () => socket.write('stop\n'))
+    socket.on('data', (chunk) => {
+      text += chunk
+      const match = /^stopping (\d+)\n/.exec(text)
+      if (match) finish({ responded: true, pid: Number(match[1]) })
+    })
+    socket.on('error', (err) => finish({ responded: false, reason: err?.code || 'error' }))
+    socket.on('close', () => finish({ responded: false, reason: 'closed' }))
+  })
+}
+
 // Замок сервером net: адрес — именованный канал (Windows) либо любой другой адрес net (в тестах — сокет в папке).
-export async function acquireServerLock({ address, netImpl = net, pid = process.pid } = {}) {
-  const server = netImpl.createServer((socket) => socket.destroy())
+export async function acquireServerLock({ address, netImpl = net, pid = process.pid, onStop = null } = {}) {
+  const sockets = new Set()
+  const server = netImpl.createServer((socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    serveControl(socket, { pid, onStop })
+  })
   server.on('error', () => { /* ошибки после захвата не должны ронять процесс */ })
   try {
     await new Promise((resolve, reject) => {
@@ -68,6 +131,7 @@ export async function acquireServerLock({ address, netImpl = net, pid = process.
     async release() {
       if (released) return
       released = true
+      for (const socket of sockets) socket.destroy()
       await new Promise((resolve) => server.close(() => resolve()))
     },
   }
@@ -191,6 +255,6 @@ export async function acquireFileLock({ dir, fsp = fs.promises, pid = process.pi
 
 // Точка входа. address — переопределение адреса сервера-замка (тесты); platform — для проверки веток.
 export function acquireLock({ dir, platform = process.platform, address, ...rest } = {}) {
-  if (platform === 'win32' || address) return acquireServerLock({ address: address ?? pipeAddress(dir), pid: rest.pid })
+  if (platform === 'win32' || address) return acquireServerLock({ address: address ?? pipeAddress(dir), pid: rest.pid, onStop: rest.onStop })
   return acquireFileLock({ dir, ...rest })
 }

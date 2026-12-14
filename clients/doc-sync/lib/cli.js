@@ -6,7 +6,8 @@
 //   run         цикл каждые pollMinutes до сигнала остановки (SIGINT, SIGTERM, SIGBREAK); корректно завершает цикл
 //   objects     объекты из буфера: ID, наименование, текущая папка (названия папок задаются в objectFolders настроек)
 //   status      состояние по status.json и очереди ИИ (status-command.js); код 3 — опрос остановлен (ключ не принят)
-//   install, set-key, check, uninstall   установка на Windows, смена ключа, проверка, удаление (lib/wincmd.js)
+//   install, set-key, restart, check, uninstall   установка на Windows, смена ключа, перезапуск задачи, проверка, удаление
+//               (lib/wincmd.js)
 //
 // Переменная OSP_DOC_SYNC_HOME переопределяет папку данных (по умолчанию %LOCALAPPDATA%\osp-doc-sync).
 // Ключ API в аргументах командной строки не принимается и не печатается.
@@ -32,7 +33,8 @@ const HELP = `osp-doc-sync ${VERSION} — выгрузка заявок на п�
   objects     объекты из буфера: ID, наименование, папка
   check       проверка ключа, TLS, прокси, записи в корень архива, задачи
   set-key     задать или сменить ключ API (ввод без отображения)
-  install     установить программу и зарегистрировать задачу (--root, --dir, --api-base, --proxy, --key-stdin)
+  restart     остановить программу и запустить задачу снова (после правки proxy в настройках)
+  install     установить программу и зарегистрировать задачу (--root, --dir, --api-base, --proxy, --proxy-from-env, --key-stdin)
   uninstall   удалить задачу и программу (--dir, --yes — удалить и настройки с ключом)
 
 Папка данных: %LOCALAPPDATA%\\osp-doc-sync или OSP_DOC_SYNC_HOME.
@@ -98,7 +100,11 @@ export async function main(argv = process.argv.slice(2), { env = process.env, st
   for (const [name, handler] of handlers) target.on(name, handler)
 
   try {
-    const opts = { config, paths, secret, env, signal: abort.signal, fetchImpl: deps.fetchImpl, sleep: deps.sleep, now: deps.now, apply: deps.apply, reconcile: deps.reconcile, makeApply: deps.makeApply, makeReconcile: deps.makeReconcile, apiOptions: deps.apiOptions, pollMs: deps.pollMs, aiDeps: deps.aiDeps, notifyDeps: deps.notifyDeps }
+    const onStopRequest = () => {
+      stderr.write('Получена команда остановки (stop): останавливаюсь после текущего шага.\n')
+      abort.abort()
+    }
+    const opts = { config, paths, secret, env, signal: abort.signal, onStopRequest, lockAddress: deps.lockAddress, fetchImpl: deps.fetchImpl, sleep: deps.sleep, now: deps.now, apply: deps.apply, reconcile: deps.reconcile, makeApply: deps.makeApply, makeReconcile: deps.makeReconcile, apiOptions: deps.apiOptions, pollMs: deps.pollMs, aiDeps: deps.aiDeps, notifyDeps: deps.notifyDeps }
     const outcome = command === 'once' ? await runOnce(opts) : await runLoop(opts)
     if (outcome.exitCode === EXIT.LOCKED) stderr.write(`${outcome.error.message}. Вторая копия не нужна.\n`)
     else if (outcome.exitCode === EXIT.STOPPED) stderr.write(`Опрос остановлен: ${outcome.stopped?.message ?? 'ключ не принят'}\n`)

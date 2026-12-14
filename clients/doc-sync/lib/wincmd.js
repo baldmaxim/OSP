@@ -1,20 +1,20 @@
-// Команды Windows (install, set-key, check, uninstall): разбор параметров, запуск с нужными флагами сети и коды выхода.
+// Команды Windows (install, set-key, restart, check, uninstall): разбор параметров, запуск с нужными флагами сети и коды выхода.
 // lib/cli.js только передаёт сюда команду; сами команды — install.js и check.js. Коды выхода те же, что у остальных
 // команд: 0 — готово, 1 — ошибка, 2 — неверные параметры.
 import { readJsonFile } from './util.js'
 import { resolvePaths } from './config.js'
 import { runCheck } from './check.js'
-import { runInstall, runSetKey, runUninstall } from './install.js'
+import { runInstall, runRestart, runSetKey, runUninstall } from './install.js'
 import { EXIT } from './runner.js'
 import { PromptCancelled, WindowsError } from './windows.js'
 import { UserError, defaultRelaunch, makeContext, parseOptions, relaunchPlan } from './winkit.js'
 
-export const WINDOWS_COMMANDS = new Set(['install', 'set-key', 'check', 'uninstall'])
+export const WINDOWS_COMMANDS = new Set(['install', 'set-key', 'restart', 'check', 'uninstall'])
 
 // Команды, которые ходят на портал, запускаются с --use-system-ca и --use-env-proxy (см. winkit.relaunchPlan).
 const NETWORK_COMMANDS = new Set(['install', 'set-key', 'check'])
 
-const RUNNERS = { install: runInstall, 'set-key': runSetKey, check: runCheck, uninstall: runUninstall }
+const RUNNERS = { install: runInstall, 'set-key': runSetKey, restart: runRestart, check: runCheck, uninstall: runUninstall }
 
 export async function runWindowsCommand(command, args, { env = process.env, stdout = process.stdout, stderr = process.stderr, deps = {} } = {}) {
   const parsed = parseOptions(command, args)

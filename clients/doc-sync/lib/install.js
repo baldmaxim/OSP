@@ -7,10 +7,16 @@
 //               задача останавливается, ждём выхода процесса (замок архива), программа заменяется, настройки, ключ и буфер
 //               сохраняются, задача запускается снова.
 //   set-key     новый ключ без отображения, проверка GET /me, сохранение, перезапуск задачи.
+//   restart     останавливает программу и запускает задачу снова (после правки proxy в config.json).
 //   uninstall   удаляет задачу и программу; настройки и ключ — по подтверждению. Архив и буфер остаются.
 //
+// Остановка программы (winkit.stopProgram): отключить задачу (чтобы повтор каждые 15 минут не поднял её посреди замены
+// файлов), `schtasks /End`, затем команда stop в канал замка, затем — запасной путь по номеру процесса.
+// Папка установки помечена файлом osp-doc-sync.install: непустую папку без метки установщик не берёт, а удаление трогает
+// только известные ему имена внутри помеченной папки.
+//
 // Параметры (для автоматической установки и тестов): install --root <папка архива> --dir <папка установки>
-// --api-base <адрес> --proxy <адрес> --key-stdin; set-key --key-stdin; uninstall --dir <папка> --yes.
+// --api-base <адрес> --proxy <адрес> --proxy-from-env --key-stdin; set-key --key-stdin; uninstall --dir <папка> --yes.
 // Ключ — только с клавиатуры (скрытый ввод) или из stdin; в аргументах командной строки его нет ни у этой программы,
 // ни у schtasks и powershell. В config.json, журнале и в XML задачи ключа нет.
 import crypto from 'node:crypto'
@@ -24,11 +30,16 @@ import { CorruptFileError, atomicWriteFile, readJsonFile } from './util.js'
 import { VERSION } from './version.js'
 import { cmdPath, isInteractive, oneLine, powerShellExe, readFirstLine } from './windows.js'
 import {
-  KeyRejectedError, UserError, defaultInstallDir, describeKey, probeRoot, rootProblem, samePath, verifyKey, waitForUnlock,
+  KeyRejectedError, UserError, defaultInstallDir, describeKey, probeRoot, rootProblem, samePath, stopProgram, verifyKey,
 } from './winkit.js'
 
 const MAX_KEY_ATTEMPTS = 3
 const INSTALL_MARKER = 'install.json'
+// Метка папки установки: установщик ставит и удаляет только то, что создал сам.
+export const LABEL_FILE = 'osp-doc-sync.install'
+export const LAUNCHERS = ['Установить.cmd', 'Состояние.cmd', 'Сменить ключ.cmd', 'Проверка.cmd']
+const APP_NAME = 'osp-doc-sync'
+const YES_RE = /^(д|да|y|yes)$/i
 
 const retryable = new Set(['EPERM', 'EBUSY', 'EACCES'])
 async function withRetry(ctx, fn, { attempts = 5 } = {}) {
@@ -108,15 +119,24 @@ async function registerTask(ctx, { dest, paths, source }) {
   }
 }
 
-// Останавливает задачу (если она есть) и ждёт выхода процесса. roots — корни архива, где мог держаться замок. Не дождались —
-// задача запускается снова (ничего не менялось) и ошибка объясняет, что делать.
-async function stopTask(ctx, roots, taskExists) {
-  if (taskExists) await ctx.scheduler.end() // «не запущена» — обычный ненулевой код, не ошибка
-  for (const root of [...new Set(roots.filter(Boolean))]) {
-    if (!(await waitForUnlock(ctx, root))) {
-      if (taskExists) await ctx.scheduler.run().catch(() => {})
-      throw new UserError(`Программа не остановилась за 60 с: архив «${root}» занят. Закройте окно doc-sync (если запускали вручную) или завершите node.exe в диспетчере задач и повторите.`)
-    }
+// Возвращает задачу в работу: после отключения для остановки её нужно включить (/Create /F включает сам).
+async function resumeTask(ctx) {
+  await ctx.scheduler.enable().catch(() => {})
+  return ctx.scheduler.run().catch((err) => ({ code: 1, stdout: '', stderr: err.message }))
+}
+
+// Останавливает программу. Задача сначала отключается — иначе её повтор каждые 15 минут может поднять программу посреди
+// замены файлов, — затем /End и остановка по каналу замка (stopProgram). Не вышло — задача возвращается в работу.
+async function stopTask(ctx, roots, taskExists, { expectedExe, statusFile }) {
+  if (taskExists) {
+    await ctx.scheduler.disable()
+    await ctx.scheduler.end() // «не запущена» — обычный ненулевой код, не ошибка
+  }
+  try {
+    await stopProgram(ctx, { roots, expectedExe, statusFile })
+  } catch (err) {
+    if (taskExists) await resumeTask(ctx)
+    throw err
   }
 }
 
@@ -143,10 +163,29 @@ async function copyProgram(ctx, { source, dest }) {
   const nodeNew = path.join(dest, 'node.exe.new')
   await fsp.copyFile(path.join(source.rootDir, 'node.exe'), nodeNew)
   await withRetry(ctx, () => fsp.rename(nodeNew, path.join(dest, 'node.exe')))
-  for (const name of await fsp.readdir(source.rootDir)) {
-    if (/\.cmd$/i.test(name)) await withRetry(ctx, () => fsp.copyFile(path.join(source.rootDir, name), path.join(dest, name)))
+  for (const name of LAUNCHERS) {
+    if (await exists(ctx, path.join(source.rootDir, name))) await withRetry(ctx, () => fsp.copyFile(path.join(source.rootDir, name), path.join(dest, name)))
   }
   return true
+}
+
+// Метка пишется после копирования: она подтверждает, что папку создал установщик.
+async function writeLabel(ctx, dest) {
+  await atomicWriteFile(path.join(dest, LABEL_FILE), `${JSON.stringify({ name: APP_NAME, version: VERSION }, null, 2)}\n`, { fsp: ctx.fsp })
+}
+
+// Папка установки: нет, пуста или с меткой — можно; чужая непустая — отказ (установщик заменяет app и node.exe внутри неё).
+async function assertOwnable(ctx, dest) {
+  let names
+  try {
+    names = await ctx.fsp.readdir(dest)
+  } catch (err) {
+    if (err?.code === 'ENOENT') return
+    throw err
+  }
+  if (names.length && !names.includes(LABEL_FILE)) {
+    throw new UserError(`Папка установки «${dest}» не пуста и создана не установщиком (нет файла ${LABEL_FILE}). Укажите пустую или новую папку: --dir <папка>.`)
+  }
 }
 
 async function assertSource(ctx) {
@@ -157,12 +196,46 @@ async function assertSource(ctx) {
 }
 
 // ── install ───────────────────────────────────────────────────────────────────────────────────────────────────────
+// Прокси для задачи. Задача Планировщика не видит переменных окружения этого окна: прокси работает у неё, только если он
+// записан в config.json. Источники: --proxy, затем HTTPS_PROXY из окружения (с подтверждением; без консоли — флаг
+// --proxy-from-env). Прокси с именем и паролем настройки не принимают — об этом говорится прямо.
+async function chooseProxy(ctx, { options, existing }) {
+  if (options.proxy && options['proxy-from-env']) throw new UserError('Укажите одно из двух: --proxy <адрес> или --proxy-from-env.')
+  if (options.proxy) return options.proxy
+  const fromEnv = ctx.env.HTTPS_PROXY || ctx.env.https_proxy || null
+  if (options['proxy-from-env'] && !fromEnv) throw new UserError('Параметр --proxy-from-env: в окружении нет переменной HTTPS_PROXY.')
+  if (!fromEnv || (existing?.proxy && !options['proxy-from-env'])) return null
+  let url
+  try { url = new URL(fromEnv) } catch { url = null }
+  if (!url) {
+    if (options['proxy-from-env']) throw new UserError('HTTPS_PROXY в окружении — не адрес вида http://хост:порт.')
+    return null
+  }
+  const shown = `${url.protocol}//${url.host}`
+  if (url.username || url.password) {
+    ctx.warn(`HTTPS_PROXY (${shown}) задан с именем и паролем: прокси с учётными данными не поддерживается, в настройки он не сохраняется.`)
+    if (options['proxy-from-env']) throw new UserError('Прокси с именем и паролем в настройках хранить нельзя.')
+    return null
+  }
+  if (options['proxy-from-env']) return fromEnv
+  if (isInteractive(ctx.stdin)) {
+    const answer = await ctx.readLine({ stdin: ctx.stdin, stdout: ctx.stdout, prompt: `В окружении задан прокси ${shown}. Сохранить его в настройки, чтобы задача Планировщика тоже работала через прокси? [Д/н]: ` })
+    return answer === '' || YES_RE.test(answer) ? fromEnv : null
+  }
+  ctx.warn(`в окружении задан HTTPS_PROXY (${shown}), но в настройки он не сохранён: задача Планировщика его не увидит. Повторите установку с параметром --proxy-from-env или --proxy <адрес>.`)
+  return null
+}
+
 export async function runInstall(options, ctx) {
   const paths = resolvePaths({ env: ctx.env })
-  const dest = path.resolve(options.dir ?? defaultInstallDir(ctx.env))
+  // Прежняя папка установки известна по метке в папке данных: обновление без --dir идёт туда же.
+  const marker = await readJsonFile(path.join(paths.dataDir, INSTALL_MARKER), { fsp: ctx.fsp }).catch(() => null)
+  const previousDir = typeof marker?.installDir === 'string' ? path.resolve(marker.installDir) : null
+  const dest = path.resolve(options.dir ?? previousDir ?? defaultInstallDir(ctx.env))
   const pathProblem = unsafePathProblem(dest)
   if (pathProblem) throw new UserError(`Папка установки «${dest}»: ${pathProblem}.`)
   await assertSource(ctx)
+  await assertOwnable(ctx, dest)
 
   let existing = null
   try {
@@ -186,11 +259,12 @@ export async function runInstall(options, ctx) {
   // Настройки: на обновлении меняются только заданные явно поля, остальное — как у владельца файла.
   const next = existing ? { ...existing, root } : { ...defaultConfig(), root }
   if (options['api-base']) next.apiBase = options['api-base']
-  if (options.proxy) next.proxy = options.proxy
+  const proxy = await chooseProxy(ctx, { options, existing })
+  if (proxy) next.proxy = proxy
   const checked = validateConfig(next)
   if (checked.problems.length) throw new UserError(`Настройки не приняты:\n - ${checked.problems.join('\n - ')}`)
   const config = existing
-    ? { ...existing, root: checked.config.root, ...(options['api-base'] ? { apiBase: checked.config.apiBase } : {}), ...(options.proxy ? { proxy: checked.config.proxy } : {}) }
+    ? { ...existing, root: checked.config.root, ...(options['api-base'] ? { apiBase: checked.config.apiBase } : {}), ...(proxy ? { proxy: checked.config.proxy } : {}) }
     : checked.config
 
   if (existing?.root && !samePath(existing.root, config.root)) {
@@ -237,14 +311,16 @@ export async function runInstall(options, ctx) {
 
   // Остановка прежней задачи — только после всех проверок: при отказе всё продолжает работать.
   const task = await ctx.scheduler.query()
+  const stopOptions = { expectedExe: path.join(previousDir ?? dest, 'node.exe'), statusFile: paths.statusFile }
   let stopped = false
   try {
     ctx.say('Останавливаю прежнюю задачу, если она запущена…')
-    await stopTask(ctx, [existing?.root, config.root], task.exists)
+    await stopTask(ctx, [existing?.root, config.root], task.exists, stopOptions)
     stopped = task.exists
     ctx.say(`Копирую программу в «${dest}»…`)
     const copied = await copyProgram(ctx, { source: ctx.source, dest })
     if (!copied) ctx.say('Запуск идёт из папки установки: копирование не нужно.')
+    await writeLabel(ctx, dest)
 
     await ctx.fsp.mkdir(paths.dataDir, { recursive: true })
     await atomicWriteFile(paths.configFile, `${JSON.stringify(config, null, 2)}\n`, { fsp: ctx.fsp })
@@ -252,8 +328,15 @@ export async function runInstall(options, ctx) {
     await registerTask(ctx, { dest, paths, source: ctx.source })
   } catch (err) {
     // Прежняя задача была запущена, а обновление сорвалось — пробуем вернуть её в работу.
-    if (stopped) await ctx.scheduler.run().catch(() => {})
+    if (stopped) await resumeTask(ctx)
     throw err
+  }
+  // Папка установки сменилась (--dir): прежняя копия удаляется по тем же правилам, что и при uninstall.
+  if (previousDir && !samePath(previousDir, dest)) {
+    const old = await removeProgram(ctx, previousDir)
+    if (old.foreign) ctx.warn(`прежняя папка программы «${previousDir}» оставлена: в ней нет метки установщика (${LABEL_FILE}).`)
+    else if (old.left.length) ctx.warn(`в прежней папке «${previousDir}» остались занятые файлы: ${old.left.map((p) => path.basename(p)).join(', ')}. Удалите их вручную.`)
+    else if (old.removed) ctx.say(`Прежняя копия программы удалена: ${previousDir}`)
   }
   appendLog(ctx, paths, 'info', update ? 'updated' : 'installed', { version: VERSION, installDir: dest, root: config.root, keyName: info.name }, [key])
 
@@ -274,76 +357,118 @@ export async function runInstall(options, ctx) {
   return 0
 }
 
-// ── set-key ───────────────────────────────────────────────────────────────────────────────────────────────────────
-export async function runSetKey(options, ctx) {
-  let loaded
+// ── Общее для set-key, restart и uninstall ───────────────────────────────────────────────────────────────────────
+// Папка установленной программы: параметр --dir, иначе запомненная меткой в папке данных, иначе стандартная.
+async function installedDir(ctx, paths, options) {
+  const marker = await readJsonFile(path.join(paths.dataDir, INSTALL_MARKER), { fsp: ctx.fsp }).catch(() => null)
+  return path.resolve(options.dir ?? marker?.installDir ?? defaultInstallDir(ctx.env))
+}
+
+async function loadInstalledConfig(ctx) {
   try {
-    loaded = await loadConfig({ env: ctx.env })
+    return await loadConfig({ env: ctx.env })
   } catch (err) {
     if (err instanceof ConfigError) throw new UserError(`${err.message}\nСначала выполните установку (Установить.cmd).`)
     throw err
   }
-  const { config, paths } = loaded
+}
+
+// Перезапуск задачи с остановкой по всем ступеням. Возвращает true — задача запущена, false — задачи нет.
+async function restartTask(ctx, { root, paths, dir }) {
+  const task = await ctx.scheduler.query()
+  if (!task.exists) return false
+  await stopTask(ctx, [root], true, { expectedExe: path.join(dir, 'node.exe'), statusFile: paths.statusFile })
+  await ctx.scheduler.enable()
+  const started = await ctx.scheduler.run()
+  if (started.code !== 0) throw new UserError(`Задача не запустилась: ${resultText(started)}. Она стартует при следующем входе в систему.`)
+  return true
+}
+
+// ── set-key ───────────────────────────────────────────────────────────────────────────────────────────────────────
+export async function runSetKey(options, ctx) {
+  const { config, paths } = await loadInstalledConfig(ctx)
   const { key, info } = await enterAndVerifyKey(ctx, { options, apiBase: config.apiBase, prompt: 'Новый ключ API (ввод не отображается): ' })
   ctx.say(`Ключ принят порталом: ${describeKey(info)}.`)
   await ctx.secretFor(paths).save(key)
   appendLog(ctx, paths, 'info', 'key_changed', { keyName: info.name }, [key])
   ctx.say('Ключ сохранён (зашифрован для вашей учётной записи Windows).')
 
-  const task = await ctx.scheduler.query()
-  if (!task.exists) {
-    ctx.warn(`задача «${ctx.scheduler.name}» не найдена — запустите Установить.cmd, чтобы создать её.`)
-  } else {
-    await stopTask(ctx, [config.root], true)
-    const started = await ctx.scheduler.run()
-    if (started.code !== 0) throw new UserError(`Ключ сохранён, но задача не запустилась: ${resultText(started)}. Она стартует при следующем входе в систему.`)
-    ctx.say('Задача перезапущена с новым ключом.')
+  let restarted
+  try {
+    restarted = await restartTask(ctx, { root: config.root, paths, dir: await installedDir(ctx, paths, options) })
+  } catch (err) {
+    if (!(err instanceof UserError)) throw err
+    // Новый ключ уже на диске: ошибка перезапуска не означает, что ключ не сохранён.
+    throw new UserError(`Новый ключ уже сохранён, но программу перезапустить не удалось: ${err.message}\nРаботающая программа возьмёт новый ключ после перезапуска: выйдите из системы и войдите снова либо повторите Сменить ключ.cmd. Прежний ключ на портале пока не отзывайте.`)
   }
+  if (restarted) ctx.say('Задача перезапущена с новым ключом.')
+  else ctx.warn(`задача «${ctx.scheduler.name}» не найдена — запустите Установить.cmd, чтобы создать её.`)
   ctx.say('Не забудьте отозвать прежний ключ на портале: «Администрирование → Доступ к API».')
   return 0
 }
 
-// ── uninstall ─────────────────────────────────────────────────────────────────────────────────────────────────────
-// Что установщик кладёт в папку программы: удаляется только это, остальное в папке не трогается.
-const PROGRAM_ENTRY_RE = /^(node\.exe(\.new)?|app(\.new|\.old)?|.+\.cmd)$/i
-const DATA_ENTRIES = ['config.json', 'key.dpapi', 'status.json', INSTALL_MARKER, 'logs']
-const YES_RE = /^(д|да|y|yes)$/i
+// ── restart ───────────────────────────────────────────────────────────────────────────────────────────────────────
+// Остановка и новый запуск задачи без переустановки: нужен после правки proxy в config.json — задача читает его при запуске.
+export async function runRestart(options, ctx) {
+  const { config, paths } = await loadInstalledConfig(ctx)
+  const restarted = await restartTask(ctx, { root: config.root, paths, dir: await installedDir(ctx, paths, options) })
+  if (!restarted) throw new UserError(`Задачи «${ctx.scheduler.name}» нет: запустите Установить.cmd.`)
+  ctx.say('Задача перезапущена: настройки (в том числе proxy) прочитаны заново.')
+  return 0
+}
 
+// ── uninstall ─────────────────────────────────────────────────────────────────────────────────────────────────────
+const DATA_ENTRIES = ['config.json', 'key.dpapi', 'status.json', INSTALL_MARKER, 'logs']
+
+// app — наша, только если в app/package.json имя osp-doc-sync.
+async function isOurApp(ctx, dir) {
+  const info = await readJsonFile(path.join(dir, 'package.json'), { fsp: ctx.fsp }).catch(() => null)
+  return info?.name === APP_NAME
+}
+
+// Удаляет программу из папки установки: только помеченную и только известные имена. { foreign } — метки нет, не тронуто;
+// { left } — файлы, которые не удалось убрать (занятый node.exe).
 async function removeProgram(ctx, dest) {
   const { fsp } = ctx
-  let names
-  try {
-    names = await fsp.readdir(dest)
-  } catch (err) {
-    if (err?.code === 'ENOENT') return { removed: false, left: [] }
-    throw err
-  }
+  if (!(await exists(ctx, dest))) return { removed: false, foreign: false, left: [] }
+  if (!(await exists(ctx, path.join(dest, LABEL_FILE)))) return { removed: false, foreign: true, left: [] }
   const left = []
-  for (const name of names) {
-    if (!PROGRAM_ENTRY_RE.test(name)) continue // чужие файлы в папке не трогаем
+  const drop = async (name, { recursive = false } = {}) => {
     const target = path.join(dest, name)
+    if (!(await exists(ctx, target))) return
     try {
-      await withRetry(ctx, () => fsp.rm(target, { recursive: true, force: true }), { attempts: 3 })
+      await withRetry(ctx, () => fsp.rm(target, { recursive, force: true }), { attempts: 3 })
     } catch {
       left.push(target) // чаще всего node.exe, которым выполняется сама команда
     }
   }
-  if (!left.length) await fsp.rmdir(dest).catch(() => {})
-  return { removed: true, left }
+  for (const name of ['app', 'app.new', 'app.old']) {
+    if (await exists(ctx, path.join(dest, name)) && await isOurApp(ctx, path.join(dest, name))) await drop(name, { recursive: true })
+  }
+  for (const name of ['node.exe', 'node.exe.new', ...LAUNCHERS]) await drop(name)
+  if (!left.length) {
+    await drop(LABEL_FILE)
+    await fsp.rmdir(dest).catch(() => {})
+  }
+  return { removed: true, foreign: false, left }
 }
 
-// Остаток (занятый node.exe) удаляет отдельная короткая команда cmd.exe уже после выхода этого процесса.
+// Остаток (занятый node.exe) убирает отдельная команда cmd.exe — последним действием: она ждёт выхода этого процесса по
+// номеру (до 30 проверок с паузой около секунды), затем удаляет файлы и пустую папку. Только известные пути.
+export function leftoversCommand({ pid, left, dest, label = path.join(dest, LABEL_FILE) }) {
+  const files = [...left, label].map((p) => `"${p}"`).join(' ')
+  return `for /l %n in (1,1,30) do (tasklist /FI "PID eq ${pid}" /NH 2>nul | find "${pid}" >nul && ping -n 2 127.0.0.1 >nul) & del /f /q ${files} & rmdir "${dest}"`
+}
+
 function scheduleLeftovers(ctx, dest, left) {
-  const quoted = left.map((p) => `"${p}"`).join(' ')
-  const line = `ping -n 4 127.0.0.1 >nul & del /f /q ${quoted} & rmdir "${dest}"`
+  const line = leftoversCommand({ pid: ctx.deps.pid ?? process.pid, left, dest })
   const child = ctx.spawn(cmdPath(ctx.env), ['/d', '/c', line], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true })
   child.unref?.()
 }
 
 export async function runUninstall(options, ctx) {
   const paths = resolvePaths({ env: ctx.env })
-  const marker = await readJsonFile(path.join(paths.dataDir, INSTALL_MARKER), { fsp: ctx.fsp }).catch(() => null)
-  const dest = path.resolve(options.dir ?? marker?.installDir ?? defaultInstallDir(ctx.env))
+  const dest = await installedDir(ctx, paths, options)
   const pathProblem = unsafePathProblem(dest)
   if (pathProblem) throw new UserError(`Папка установки «${dest}»: ${pathProblem}.`)
 
@@ -352,29 +477,26 @@ export async function runUninstall(options, ctx) {
     root = (await loadConfig({ env: ctx.env })).config.root
   } catch { /* настроек нет или они неверны — замок архива проверить нечем */ }
 
-  const task = await ctx.scheduler.query()
-  await stopTask(ctx, [root], task.exists)
-  if (task.exists) {
-    const removed = await ctx.scheduler.remove()
-    if (removed.code !== 0) throw new UserError(`Не удалось удалить задачу «${ctx.scheduler.name}»: ${resultText(removed)}`)
-    ctx.say(`Задача «${ctx.scheduler.name}» удалена.`)
-  } else {
-    ctx.say(`Задачи «${ctx.scheduler.name}» нет.`)
-  }
-
-  const program = await removeProgram(ctx, dest)
-  if (!program.removed) ctx.say(`Папки программы «${dest}» нет.`)
-  else if (!program.left.length) ctx.say(`Программа удалена: ${dest}`)
-  else {
-    scheduleLeftovers(ctx, dest, program.left)
-    ctx.say(`Программа удалена, кроме файла, который сейчас выполняется: он будет удалён сразу после выхода (${program.left.map((p) => path.basename(p)).join(', ')}).`)
-  }
-
+  // Вопрос — до любых удалений: отмена (Ctrl+C) ничего не оставит наполовину удалённым.
   let removeData = Boolean(options.yes)
   if (!removeData && isInteractive(ctx.stdin)) {
     const answer = await ctx.readLine({ stdin: ctx.stdin, stdout: ctx.stdout, prompt: `Удалить настройки, ключ и журнал («${paths.dataDir}»)? Архив и буфер останутся. [д/Н]: ` })
     removeData = YES_RE.test(answer)
   }
+
+  const task = await ctx.scheduler.query()
+  await stopTask(ctx, [root], task.exists, { expectedExe: path.join(dest, 'node.exe'), statusFile: paths.statusFile })
+  if (task.exists) {
+    const removed = await ctx.scheduler.remove()
+    if (removed.code !== 0) {
+      await resumeTask(ctx)
+      throw new UserError(`Не удалось удалить задачу «${ctx.scheduler.name}»: ${resultText(removed)}`)
+    }
+    ctx.say(`Задача «${ctx.scheduler.name}» удалена.`)
+  } else {
+    ctx.say(`Задачи «${ctx.scheduler.name}» нет.`)
+  }
+
   if (removeData) {
     for (const name of DATA_ENTRIES) await ctx.fsp.rm(path.join(paths.dataDir, name), { recursive: true, force: true })
     await ctx.fsp.rmdir(paths.dataDir).catch(() => {})
@@ -383,5 +505,15 @@ export async function runUninstall(options, ctx) {
     ctx.say(`Настройки, ключ и журнал оставлены: ${paths.dataDir}. Чтобы удалить и их, запустите uninstall с параметром --yes.`)
   }
   ctx.say(`Архив${root ? ` «${root}»` : ''} и буфер .sync не тронуты.`)
+
+  // Программа — последней: занятый node.exe убирает помощник, который запускается самым последним.
+  const program = await removeProgram(ctx, dest)
+  if (program.foreign) ctx.warn(`в папке «${dest}» нет метки установщика (${LABEL_FILE}): программа не удаляется, чтобы не стереть чужое. Если это ваша установка, удалите файлы вручную.`)
+  else if (!program.removed) ctx.say(`Папки программы «${dest}» нет.`)
+  else if (!program.left.length) ctx.say(`Программа удалена: ${dest}`)
+  else {
+    scheduleLeftovers(ctx, dest, program.left)
+    ctx.say(`Программа удалена, кроме файла, который сейчас выполняется (${program.left.map((p) => path.basename(p)).join(', ')}): отдельная команда удалит его сразу после выхода этого процесса.`)
+  }
   return 0
 }

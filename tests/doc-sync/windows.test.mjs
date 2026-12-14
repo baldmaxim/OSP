@@ -17,7 +17,8 @@ import { PromptCancelled, TASK_NAME, createTaskScheduler, decodeConsole, readFir
 import { defaultRelaunch, parseOptions, relaunchPlan } from '../../clients/doc-sync/lib/winkit.js'
 import { TEST_KEY, startFakeApi } from './lib/fake-api.mjs'
 import { parseXml, select, textAt } from './lib/xml.mjs'
-import { KEY, NEW_KEY, TASK, allFiles, holdArchiveLock, instantSleep, makeSource, makeWorld, runCli, secretForms } from './lib/win-env.mjs'
+import { LABEL_FILE, leftoversCommand } from '../../clients/doc-sync/lib/install.js'
+import { KEY, NEW_KEY, TASK, allFiles, holdArchiveLock, holdStopChannel, instantSleep, makeSource, makeWorld, runCli, secretForms } from './lib/win-env.mjs'
 
 const BIN = fileURLToPath(new URL('../../clients/doc-sync/bin/doc-sync.js', import.meta.url))
 
@@ -168,7 +169,7 @@ describe('Установка на Windows', () => {
     assert.equal(result.code, 0, result.err + result.out)
     assert.match(result.out, /Обновление программы/)
     assert.ok(sleeps >= 2, 'установщик ждал освобождения замка')
-    assert.deepEqual(world.system.state.verbs, ['Query', 'End', 'Create', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Create', 'Run'], 'отключить → остановить → заменить (Create включает) → запустить')
     assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v2')
     assert.ok(!fs.existsSync(path.join(world.installDir, 'app', 'lib', 'old-only.js')))
     assert.equal(fs.readFileSync(path.join(world.installDir, 'node.exe'), 'utf8'), 'MZ node версии 2')
@@ -259,7 +260,7 @@ describe('Установка на Windows', () => {
     assert.deepEqual(world.system.state.verbs, [])
   })
 
-  it('программа не остановилась (замок не освободился за 60 с): ошибка, задача запущена снова, файлы не тронуты', async () => {
+  it('программа не остановилась (замок держится, канала и номера процесса нет): ошибка, задача включена и запущена снова, файлы не тронуты', async () => {
     let result = await runCli(world, installArgs(), { stdinText: `${KEY}\n` })
     assert.equal(result.code, 0)
     const held = await holdArchiveLock(world.root)
@@ -268,8 +269,9 @@ describe('Установка на Windows', () => {
       world.system.state.verbs.length = 0
       result = await runCli(world, ['install'])
       assert.equal(result.code, 1)
-      assert.match(result.err, /не остановилась за 60 с/)
-      assert.deepEqual(world.system.state.verbs, ['Query', 'End', 'Run'])
+      assert.match(result.err, /Программа не остановилась: архив/)
+      assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+      assert.ok(world.system.state.enabled && world.system.state.running)
       assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v1')
     } finally {
       await held.release()
@@ -286,7 +288,8 @@ describe('Установка на Windows', () => {
     result = await runCli(world, ['install'])
     assert.equal(result.code, 1)
     assert.match(result.err, /Планировщик задач не принял задачу: ОШИБКА: Отказано в доступе/)
-    assert.deepEqual(failing.state.verbs, ['Query', 'End', 'Create', 'Run'])
+    assert.deepEqual(failing.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Create', 'Change/ENABLE', 'Run'], 'прежняя задача включена и запущена снова')
+    assert.ok(failing.state.enabled && failing.state.running)
   })
 
   it('пользовательская папка установки (групповая политика): всё ставится туда, в пути с % отказ', async () => {
@@ -321,6 +324,106 @@ describe('Установка на Windows', () => {
     assert.equal(result.code, 1)
     assert.match(result.err, /Прежние настройки не приняты/)
     assert.equal(JSON.parse(fs.readFileSync(world.configFile, 'utf8')).pollMinutes, 0)
+  })
+
+  it('обновление без --dir идёт в прежнюю нестандартную папку (по метке в папке данных), а не в стандартную', async () => {
+    const custom = path.join(world.base, 'Программы', 'osp')
+    assert.equal((await runCli(world, installArgs(['--dir', custom]), { stdinText: `${KEY}\n` })).code, 0)
+    world.source = await makeSource(world.base, { name: 'src2', nodeBytes: Buffer.from('MZ v2'), mark: 'v2' })
+    const result = await runCli(world, ['install'])
+    assert.equal(result.code, 0, result.err)
+    assert.equal(fs.readFileSync(path.join(custom, 'app', 'lib', 'mark.txt'), 'utf8'), 'v2')
+    assert.ok(!fs.existsSync(world.installDir), 'стандартная папка не создана')
+    assert.ok(textAt(parseXml(world.system.state.xml).root, 'Actions/Exec/Arguments').includes(path.join(custom, 'node.exe')))
+    assert.ok(fs.existsSync(path.join(custom, LABEL_FILE)), 'метка установщика на месте')
+  })
+
+  it('смена папки установки при обновлении: прежняя копия удалена по правилам метки, чужое в ней осталось, задача указывает на новую', async () => {
+    const first = path.join(world.base, 'Первая')
+    const second = path.join(world.base, 'Вторая')
+    assert.equal((await runCli(world, installArgs(['--dir', first]), { stdinText: `${KEY}\n` })).code, 0)
+    fs.writeFileSync(path.join(first, 'мои заметки.txt'), 'не трогать')
+    world.source = await makeSource(world.base, { name: 'src2', mark: 'v2' })
+    const result = await runCli(world, ['install', '--dir', second])
+    assert.equal(result.code, 0, result.err)
+    assert.match(result.out, /Прежняя копия программы удалена/)
+    assert.ok(fs.existsSync(path.join(second, 'node.exe')) && fs.existsSync(path.join(second, LABEL_FILE)))
+    assert.ok(!fs.existsSync(path.join(first, 'node.exe')) && !fs.existsSync(path.join(first, 'app')) && !fs.existsSync(path.join(first, LABEL_FILE)))
+    assert.equal(fs.readFileSync(path.join(first, 'мои заметки.txt'), 'utf8'), 'не трогать')
+    assert.ok(textAt(parseXml(world.system.state.xml).root, 'Actions/Exec/Arguments').includes(path.join(second, 'node.exe')))
+    assert.equal(JSON.parse(fs.readFileSync(path.join(world.dataDir, 'install.json'), 'utf8')).installDir, second)
+  })
+
+  it('непустая папка без метки установщика — отказ без единого изменения; пустая существующая и помеченная принимаются', async () => {
+    const foreign = path.join(world.base, 'Мои программы')
+    fs.mkdirSync(path.join(foreign, 'app'), { recursive: true })
+    fs.writeFileSync(path.join(foreign, 'app', 'чужое.js'), 'не моё')
+    fs.writeFileSync(path.join(foreign, 'node.exe'), 'чужой node')
+    const result = await runCli(world, installArgs(['--dir', foreign]), { stdinText: `${KEY}\n` })
+    assert.equal(result.code, 1)
+    assert.match(result.err, new RegExp(`не пуста и создана не установщиком \\(нет файла ${LABEL_FILE.replace('.', '\\.')}\\)`))
+    assert.equal(fs.readFileSync(path.join(foreign, 'node.exe'), 'utf8'), 'чужой node')
+    assert.equal(fs.readFileSync(path.join(foreign, 'app', 'чужое.js'), 'utf8'), 'не моё')
+    assert.ok(!fs.existsSync(world.configFile) && !fs.existsSync(world.keyFile))
+    assert.equal(world.system.state.calls.length, 0)
+    const empty = path.join(world.base, 'Пустая')
+    fs.mkdirSync(empty)
+    assert.equal((await runCli(world, installArgs(['--dir', empty]), { stdinText: `${KEY}\n` })).code, 0)
+    assert.equal((await runCli(world, installArgs(['--dir', empty]), { stdinText: `${KEY}\n` })).code, 0, 'повторная установка в помеченную папку — обновление')
+  })
+
+  it('в окружении есть HTTPS_PROXY, а --proxy не задан: консоль — вопрос и сохранение в настройки; «нет» — не сохраняется', async () => {
+    const env = { HTTPS_PROXY: 'http://proxy.example.test:3128' }
+    const asked = []
+    const stdin = Object.assign(new PassThrough(), { isTTY: true })
+    const yes = await runCli(world, ['install', '--root', world.root, '--api-base', api.baseUrl], { env, deps: { stdin, readLine: async ({ prompt }) => { asked.push(prompt); return '' }, readHidden: async () => KEY } })
+    assert.equal(yes.code, 0, yes.err)
+    assert.ok(asked.some((q) => /В окружении задан прокси http:\/\/proxy\.example\.test:3128\. Сохранить его в настройки/.test(q)), asked.join('|'))
+    assert.equal(JSON.parse(fs.readFileSync(world.configFile, 'utf8')).proxy, 'http://proxy.example.test:3128')
+    // «нет»: другая установка.
+    const other = await makeWorld()
+    try {
+      const no = await runCli(other, ['install', '--root', other.root, '--api-base', api.baseUrl], { env, deps: { stdin: Object.assign(new PassThrough(), { isTTY: true }), readLine: async ({ prompt }) => (/Сохранить его в настройки/.test(prompt) ? 'н' : other.root), readHidden: async () => KEY } })
+      assert.equal(no.code, 0, no.err)
+      assert.equal(JSON.parse(fs.readFileSync(other.configFile, 'utf8')).proxy, null)
+    } finally {
+      other.cleanup()
+    }
+  })
+
+  it('без консоли: прокси из окружения не сохраняется молча — предупреждение; с --proxy-from-env сохраняется; без переменной — ошибка', async () => {
+    const env = { HTTPS_PROXY: 'http://proxy.example.test:3128' }
+    const warned = await runCli(world, installArgs(), { env, stdinText: `${KEY}\n` })
+    assert.equal(warned.code, 0, warned.err)
+    assert.match(warned.out, /в окружении задан HTTPS_PROXY \(http:\/\/proxy\.example\.test:3128\), но в настройки он не сохранён: задача Планировщика его не увидит/)
+    assert.equal(JSON.parse(fs.readFileSync(world.configFile, 'utf8')).proxy, null)
+    const saved = await runCli(world, installArgs(['--proxy-from-env']), { env, stdinText: `${KEY}\n` })
+    assert.equal(saved.code, 0, saved.err)
+    assert.equal(JSON.parse(fs.readFileSync(world.configFile, 'utf8')).proxy, 'http://proxy.example.test:3128')
+    const none = await runCli(world, installArgs(['--proxy-from-env']), { stdinText: `${KEY}\n` })
+    assert.equal(none.code, 1)
+    assert.match(none.err, /в окружении нет переменной HTTPS_PROXY/)
+    const both = await runCli(world, installArgs(['--proxy-from-env', '--proxy', 'http://other.example.test:1']), { env, stdinText: `${KEY}\n` })
+    assert.equal(both.code, 1)
+    assert.match(both.err, /Укажите одно из двух/)
+  })
+
+  it('прокси из окружения с именем и паролем не сохраняется и не печатается; прокси уже в настройках — вопроса нет', async () => {
+    const credentialed = await runCli(world, installArgs(), { env: { HTTPS_PROXY: 'http://user:pa55word@proxy.example.test:3128' }, stdinText: `${KEY}\n` })
+    assert.equal(credentialed.code, 0, credentialed.err)
+    assert.match(credentialed.out, /с именем и паролем: прокси с учётными данными не поддерживается/)
+    assert.ok(!credentialed.out.includes('pa55word') && !credentialed.out.includes('user:'))
+    const refused = await runCli(world, installArgs(['--proxy-from-env']), { env: { HTTPS_PROXY: 'http://user:pa55word@proxy.example.test:3128' }, stdinText: `${KEY}\n` })
+    assert.equal(refused.code, 1)
+    assert.ok(!refused.err.includes('pa55word'))
+    const config = JSON.parse(fs.readFileSync(world.configFile, 'utf8'))
+    config.proxy = 'http://configured.example.test:8080'
+    fs.writeFileSync(world.configFile, JSON.stringify(config))
+    const asked = []
+    const quiet = await runCli(world, ['install'], { env: { HTTPS_PROXY: 'http://proxy.example.test:3128' }, deps: { stdin: Object.assign(new PassThrough(), { isTTY: true }), readLine: async ({ prompt }) => { asked.push(prompt); return '' } } })
+    assert.equal(quiet.code, 0, quiet.err)
+    assert.ok(!asked.some((q) => /Сохранить его в настройки/.test(q)))
+    assert.equal(JSON.parse(fs.readFileSync(world.configFile, 'utf8')).proxy, 'http://configured.example.test:8080')
   })
 
   it('интерактивная установка: сначала корень архива (по умолчанию D:\\…), затем ключ без отображения', async () => {
@@ -412,8 +515,8 @@ describe('Смена ключа', () => {
     assert.match(result.out, /отозвать прежний ключ на портале/)
     assert.notDeepEqual(fs.readFileSync(world.keyFile), before)
     assert.equal(fs.readFileSync(world.configFile, 'utf8'), config)
-    assert.deepEqual(world.system.state.verbs, ['Query', 'End', 'Run'])
-    assert.ok(world.system.state.running)
+    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.ok(world.system.state.running && world.system.state.enabled)
     // Сохранённый ключ читается обратно (проверка через настоящее хранилище с подменой PowerShell).
     const check = await runCli(world, ['check'])
     assert.match(check.out, /Ключ расшифрован/)
@@ -584,7 +687,7 @@ describe('Удаление (uninstall)', () => {
   it('без подтверждения: задача и программа удалены, настройки и ключ остались; архив и буфер целы', async () => {
     const result = await runCli(world, ['uninstall'])
     assert.equal(result.code, 0, result.err)
-    assert.deepEqual(world.system.state.verbs, ['Query', 'End', 'Delete'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Delete'])
     assert.ok(!world.system.state.exists)
     assert.ok(!fs.existsSync(world.installDir), 'папка программы удалена целиком')
     assert.ok(fs.existsSync(world.configFile) && fs.existsSync(world.keyFile))
@@ -621,19 +724,56 @@ describe('Удаление (uninstall)', () => {
     assert.ok(!fs.existsSync(path.join(world.installDir, 'node.exe')) && !fs.existsSync(path.join(world.installDir, 'app')))
   })
 
-  it('node.exe занят (им выполняется сама команда): остаток удаляет отдельная команда cmd.exe после выхода, без ключа в аргументах', async () => {
-    const realFsp = fs.promises
-    const fsp = new Proxy(realFsp, { get: (target, name) => (name === 'rm' ? async (file, opts) => { if (String(file).endsWith('node.exe')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return target.rm(file, opts) } : target[name]) })
-    const result = await runCli(world, ['uninstall'], { deps: { fsp } })
+  const busyNodeFsp = () => new Proxy(fs.promises, { get: (target, name) => (name === 'rm' ? async (file, opts) => { if (String(file).endsWith('node.exe')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return target.rm(file, opts) } : target[name]) })
+
+  it('node.exe занят (им выполняется сама команда): помощник cmd.exe запускается последним и ждёт выхода процесса по номеру, а не фиксированную паузу', async () => {
+    const result = await runCli(world, ['uninstall', '--yes'], { deps: { fsp: busyNodeFsp(), pid: 31337 } })
     assert.equal(result.code, 0, result.err)
-    assert.match(result.out, /будет удалён сразу после выхода \(node\.exe\)/)
-    const helper = world.system.state.calls.find((c) => /cmd\.exe$/i.test(c.command))
-    assert.ok(helper, 'запущен помощник cmd.exe')
-    assert.equal(helper.command, 'C:\\Windows\\System32\\cmd.exe')
+    assert.match(result.out, /отдельная команда удалит его сразу после выхода этого процесса/)
+    const calls = world.system.state.calls
+    const helper = calls.at(-1)
+    assert.equal(helper.command, 'C:\\Windows\\System32\\cmd.exe', 'помощник — последнее действие')
+    assert.equal(calls.filter((c) => /cmd\.exe$/i.test(c.command)).length, 1)
     assert.deepEqual(helper.args.slice(0, 2), ['/d', '/c'])
-    assert.ok(helper.args[2].includes(`"${path.join(world.installDir, 'node.exe')}"`))
+    const node = path.join(world.installDir, 'node.exe')
+    assert.equal(helper.args[2], leftoversCommand({ pid: 31337, left: [node], dest: world.installDir }))
+    assert.match(helper.args[2], /^for \/l %n in \(1,1,30\) do \(tasklist \/FI "PID eq 31337" \/NH 2>nul \| find "31337" >nul && ping -n 2 127\.0\.0\.1 >nul\) & del \/f \/q /)
+    assert.ok(helper.args[2].includes(`"${node}"`) && helper.args[2].includes(`"${path.join(world.installDir, LABEL_FILE)}"`) && helper.args[2].endsWith(`& rmdir "${world.installDir}"`))
+    assert.ok(!/ping -n [3-9]/.test(helper.args[2]), 'нет фиксированной длинной паузы')
     assert.equal(helper.options.detached, true)
+    assert.equal(helper.options.windowsVerbatimArguments, true)
     assert.ok(!JSON.stringify(helper).includes(KEY))
+    // Метка и node.exe остаются для помощника: папка не ломается до его работы.
+    assert.ok(fs.existsSync(node) && fs.existsSync(path.join(world.installDir, LABEL_FILE)))
+    assert.ok(!fs.existsSync(path.join(world.installDir, 'app')))
+  })
+
+  it('порядок удаления: сначала вопрос про настройки (ничего ещё не тронуто), затем задача и данные, программа и помощник — в конце', async () => {
+    const seenAtPrompt = []
+    const callsBefore = world.system.state.calls.length
+    const stdin = Object.assign(new PassThrough(), { isTTY: true })
+    const readLine = async () => {
+      seenAtPrompt.push({ calls: world.system.state.calls.length - callsBefore, program: fs.existsSync(path.join(world.installDir, 'node.exe')), config: fs.existsSync(world.configFile) })
+      return 'д'
+    }
+    const result = await runCli(world, ['uninstall'], { deps: { stdin, readLine, fsp: busyNodeFsp(), pid: 7 } })
+    assert.equal(result.code, 0, result.err)
+    assert.deepEqual(seenAtPrompt, [{ calls: 0, program: true, config: true }], 'в момент вопроса ни одного вызова системы, всё на месте')
+    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Delete'])
+    assert.ok(!fs.existsSync(world.dataDir))
+    assert.match(world.system.state.calls.at(-1).command, /cmd\.exe$/)
+    // Отмена на вопросе (Ctrl+C) — ничего не удалено.
+    const world2 = await makeWorld()
+    try {
+      assert.equal((await runCli(world2, ['install', '--root', world2.root, '--api-base', api.baseUrl, '--key-stdin'], { stdinText: `${KEY}\n` })).code, 0)
+      world2.system.state.calls.length = 0
+      const cancelled = await runCli(world2, ['uninstall'], { deps: { stdin: Object.assign(new PassThrough(), { isTTY: true }), readLine: async () => { throw new PromptCancelled() } } })
+      assert.equal(cancelled.code, 1)
+      assert.equal(world2.system.state.calls.length, 0)
+      assert.ok(fs.existsSync(path.join(world2.installDir, 'node.exe')) && world2.system.state.exists)
+    } finally {
+      world2.cleanup()
+    }
   })
 
   it('задачи нет: удаляется только программа', async () => {
@@ -729,6 +869,9 @@ describe('Параметры команд', () => {
 describe('Задача Планировщика: сценарий и шаблон', () => {
   it('апостроф в пути удваивается, $ и обратные кавычки не раскрываются (одинарные кавычки PowerShell)', () => {
     assert.equal(psQuote("C:\\O'Brien\\$x`y"), "'C:\\O''Brien\\$x`y'")
+    // PowerShell считает кавычками и типографские апострофы U+2018…U+201B: без удвоения «’» оборвал бы строку.
+    assert.equal(psQuote('C:\\Д\u2019Артаньян\\a\u2018b\u201ac\u201bd'), "'C:\\Д\u2019\u2019Артаньян\\a\u2018\u2018b\u201a\u201ac\u201b\u201bd'")
+    assert.equal(taskScript({ nodeExe: 'C:\\Д\u2019А\\node.exe', appScript: 'a', configFile: 'b' }).includes("& 'C:\\Д\u2019\u2019А\\node.exe'"), true)
     const script = taskScript({ nodeExe: "C:\\a'b\\node.exe", appScript: 'C:\\a\\app\\bin\\doc-sync.js', configFile: 'C:\\d\\config.json' })
     assert.ok(script.includes("& 'C:\\a''b\\node.exe' --use-system-ca --use-env-proxy 'C:\\a\\app\\bin\\doc-sync.js' run; exit $LASTEXITCODE"))
     assert.ok(script.includes("$env:HTTPS_PROXY=$p;$env:HTTP_PROXY=$p;$env:NODE_USE_ENV_PROXY='1'"))
@@ -889,5 +1032,189 @@ describe('Файлы запуска .cmd', () => {
       assert.equal(lines[2], `"%~dp0node.exe" "%~dp0app\\bin\\doc-sync.js" ${command} %*`)
       assert.equal(lines.at(-1), 'pause')
     }
+  })
+})
+
+describe('Удаление: только своё в помеченной папке', () => {
+  let api
+  let world
+  beforeEach(async () => {
+    api = await startFakeApi({ keys: [KEY] })
+    world = await makeWorld()
+    assert.equal((await runCli(world, ['install', '--root', world.root, '--api-base', api.baseUrl, '--key-stdin'], { stdinText: `${KEY}\n` })).code, 0)
+  })
+  afterEach(async () => {
+    await api.close()
+    world.cleanup()
+  })
+
+  it('чужая app (другое имя в package.json), чужой .cmd и чужие файлы в помеченной папке целы, известные установщику имена удалены', async () => {
+    // Своя app заменена чужой: в package.json другое имя.
+    fs.rmSync(path.join(world.installDir, 'app'), { recursive: true })
+    fs.mkdirSync(path.join(world.installDir, 'app'))
+    fs.writeFileSync(path.join(world.installDir, 'app', 'package.json'), JSON.stringify({ name: 'чужая-программа' }))
+    fs.writeFileSync(path.join(world.installDir, 'Мой скрипт.cmd'), '@echo off\r\n')
+    fs.writeFileSync(path.join(world.installDir, 'readme.txt'), 'заметка')
+    const result = await runCli(world, ['uninstall', '--yes'])
+    assert.equal(result.code, 0, result.err)
+    assert.ok(fs.existsSync(path.join(world.installDir, 'app', 'package.json')), 'чужая app цела')
+    assert.ok(fs.existsSync(path.join(world.installDir, 'Мой скрипт.cmd')) && fs.existsSync(path.join(world.installDir, 'readme.txt')))
+    for (const name of ['node.exe', 'Установить.cmd', 'Состояние.cmd', 'Сменить ключ.cmd', 'Проверка.cmd']) assert.ok(!fs.existsSync(path.join(world.installDir, name)), name)
+  })
+
+  it('своя app удаляется только при name = osp-doc-sync в app/package.json', async () => {
+    assert.equal(JSON.parse(fs.readFileSync(path.join(world.installDir, 'app', 'package.json'), 'utf8')).name, 'osp-doc-sync')
+    const result = await runCli(world, ['uninstall', '--yes'])
+    assert.equal(result.code, 0, result.err)
+    assert.ok(!fs.existsSync(world.installDir), 'пустая помеченная папка удалена целиком')
+  })
+
+  it('папка без метки установщика (--dir) не трогается совсем: ни node.exe, ни app, ни .cmd', async () => {
+    const foreign = path.join(world.base, 'Чужая папка')
+    fs.mkdirSync(path.join(foreign, 'app'), { recursive: true })
+    fs.writeFileSync(path.join(foreign, 'app', 'package.json'), JSON.stringify({ name: 'osp-doc-sync' }))
+    fs.writeFileSync(path.join(foreign, 'node.exe'), 'чужой')
+    fs.writeFileSync(path.join(foreign, 'Установить.cmd'), 'чужой')
+    const result = await runCli(world, ['uninstall', '--yes', '--dir', foreign])
+    assert.equal(result.code, 0, result.err)
+    assert.match(result.out, /нет метки установщика \(osp-doc-sync\.install\): программа не удаляется/)
+    assert.deepEqual(fs.readdirSync(foreign).sort(), ['app', 'node.exe', 'Установить.cmd'])
+    assert.equal(fs.readFileSync(path.join(foreign, 'node.exe'), 'utf8'), 'чужой')
+  })
+})
+
+describe('Остановка программы: канал замка и запасной путь', () => {
+  let api
+  let world
+  let holders
+  const realSleep = () => new Promise((resolve) => setImmediate(resolve))
+  const pidOf = () => 4242
+
+  // Установленная программа; «процесс выгрузки» с номером 4242 (его путь известен подделке; onKill снимает замок).
+  const setup = async ({ respond = true, onStop = null, killFails = false, imagePath = null } = {}) => {
+    world = await makeWorld({ system: { killFails, onKill: () => holders.at(-1)?.release() } })
+    assert.equal((await runCli(world, ['install', '--root', world.root, '--api-base', api.baseUrl, '--key-stdin'], { stdinText: `${KEY}\n` })).code, 0)
+    world.system.state.processes[pidOf()] = imagePath ?? path.join(world.installDir, 'node.exe')
+    holders.push(await holdStopChannel(world, { respond, onStop }))
+    world.system.state.verbs.length = 0
+    world.source = await makeSource(world.base, { name: 'src2', nodeBytes: Buffer.from('MZ v2'), mark: 'v2' })
+    return world
+  }
+  const update = (extra = {}) => runCli(world, ['install'], { deps: { sleep: realSleep, ...extra } })
+
+  beforeEach(async () => {
+    api = await startFakeApi({ keys: [KEY, NEW_KEY] })
+    holders = []
+  })
+  afterEach(async () => {
+    for (const holder of holders) if (!holder.released) await holder.release()
+    await api.close()
+    world?.cleanup()
+  })
+
+  it('/End не отпустил замок: программе посылается stop по каналу, замок освобождается, обновление идёт дальше; taskkill не нужен', async () => {
+    await setup()
+    const result = await update()
+    assert.equal(result.code, 0, result.err + result.out)
+    assert.equal(holders[0].stops, 1, 'команда stop получена ровно один раз')
+    assert.match(result.out, /посылаю ей команду остановки/)
+    assert.deepEqual(world.system.state.killed, [])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Create', 'Run'])
+    assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v2')
+  })
+
+  it('программа не ответила на stop (старая версия): запасной путь — номер из status.json, проверка пути файла, taskkill /PID /T /F', async () => {
+    await setup({ respond: false })
+    fs.writeFileSync(path.join(world.dataDir, 'status.json'), JSON.stringify({ pid: pidOf(), state: 'idle' }))
+    const result = await update()
+    assert.equal(result.code, 0, result.err + result.out)
+    assert.deepEqual(world.system.state.imageQueries, [pidOf()], 'путь файла процесса проверен')
+    const powershell = world.system.state.powershell.find((c) => c.input.trim() === String(pidOf()))
+    assert.equal(powershell.args.length, 4, 'неизменный сценарий, номер — через stdin')
+    const kill = world.system.state.calls.find((c) => /taskkill\.exe$/i.test(c.command))
+    assert.equal(kill.command, 'C:\\Windows\\System32\\taskkill.exe')
+    assert.deepEqual(kill.args, ['/PID', '4242', '/T', '/F'])
+    assert.match(result.out, /Завершаю процесс программы \(4242\) принудительно/)
+    assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v2')
+  })
+
+  it('программа ответила номером, но не вышла: запасной путь берёт номер из ответа канала, status.json не нужен', async () => {
+    await setup({ onStop: () => {} })
+    const result = await update()
+    assert.equal(result.code, 0, result.err + result.out)
+    assert.equal(holders[0].stops, 1)
+    assert.deepEqual(world.system.state.killed, [4242])
+  })
+
+  it('номер принадлежит чужому процессу (другой путь файла): не убивается, обновление отменено, задача включена и запущена снова', async () => {
+    await setup({ respond: false, imagePath: 'C:\\Program Files\\Другая\\node.exe' })
+    fs.writeFileSync(path.join(world.dataDir, 'status.json'), JSON.stringify({ pid: pidOf() }))
+    const result = await update()
+    assert.equal(result.code, 1)
+    assert.match(result.out, /Процесс 4242 не похож на программу выгрузки/)
+    assert.match(result.err, /Программа не остановилась/)
+    assert.deepEqual(world.system.state.killed, [])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v1')
+  })
+
+  it('taskkill не сработал: ошибка, ничего не заменено', async () => {
+    await setup({ respond: false, killFails: true })
+    fs.writeFileSync(path.join(world.dataDir, 'status.json'), JSON.stringify({ pid: pidOf() }))
+    const result = await update()
+    assert.equal(result.code, 1)
+    assert.deepEqual(world.system.state.killed, [4242])
+    assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v1')
+  })
+
+  it('сама команда установки не убивает свой процесс, даже если номер из status.json — её собственный', async () => {
+    await setup({ respond: false })
+    fs.writeFileSync(path.join(world.dataDir, 'status.json'), JSON.stringify({ pid: 777 }))
+    world.system.state.processes[777] = path.join(world.installDir, 'node.exe')
+    const result = await update({ pid: 777 })
+    assert.equal(result.code, 1)
+    assert.deepEqual(world.system.state.killed, [])
+    assert.deepEqual(world.system.state.imageQueries, [])
+  })
+
+  it('set-key: остановить программу не удалось — ошибка говорит, что новый ключ уже сохранён; задача возвращена в работу', async () => {
+    await setup({ respond: false })
+    const before = fs.readFileSync(world.keyFile)
+    const result = await runCli(world, ['set-key', '--key-stdin'], { stdinText: `${NEW_KEY}\n`, deps: { sleep: realSleep } })
+    assert.equal(result.code, 1)
+    assert.match(result.err, /Новый ключ уже сохранён, но программу перезапустить не удалось/)
+    assert.match(result.err, /Прежний ключ на портале пока не отзывайте/)
+    assert.notDeepEqual(fs.readFileSync(world.keyFile), before, 'ключ действительно сохранён')
+    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+  })
+
+  it('set-key через канал: задача отключена, остановлена по stop, включена и запущена', async () => {
+    await setup()
+    const result = await runCli(world, ['set-key', '--key-stdin'], { stdinText: `${NEW_KEY}\n`, deps: { sleep: realSleep } })
+    assert.equal(result.code, 0, result.err)
+    assert.equal(holders[0].stops, 1)
+    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+  })
+
+  it('uninstall через канал: программа остановлена командой stop до удаления задачи и файлов', async () => {
+    await setup()
+    const result = await runCli(world, ['uninstall', '--yes'], { deps: { sleep: realSleep } })
+    assert.equal(result.code, 0, result.err)
+    assert.equal(holders[0].stops, 1)
+    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Delete'])
+    assert.ok(!fs.existsSync(world.installDir))
+  })
+
+  it('restart: отключить, остановить, включить и запустить; без задачи — понятная ошибка', async () => {
+    await setup()
+    const result = await runCli(world, ['restart'], { deps: { sleep: realSleep } })
+    assert.equal(result.code, 0, result.err)
+    assert.match(result.out, /Задача перезапущена: настройки \(в том числе proxy\) прочитаны заново/)
+    assert.equal(holders[0].stops, 1)
+    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    world.system.state.exists = false
+    const none = await runCli(world, ['restart'], { deps: { sleep: realSleep } })
+    assert.equal(none.code, 1)
+    assert.match(none.err, /Задачи «ОСП — выгрузка заявок» нет/)
   })
 })

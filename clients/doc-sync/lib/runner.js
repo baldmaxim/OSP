@@ -5,7 +5,9 @@
 //   runLoop(opts) -> { exitCode }                               цикл каждые pollMinutes до сигнала остановки
 //
 // opts: { config, paths, secret, signal, fetchImpl, sleep, now, apply, reconcile, makeApply, makeReconcile, env, pollMs,
-//         apiOptions, platform, aiDeps, notifyDeps, onReady }
+//         apiOptions, platform, aiDeps, notifyDeps, onReady, onStopRequest, lockAddress }
+//   onStopRequest — вызывается, когда установщик шлёт в канал замка команду stop (lock.js): cli останавливает run так же,
+//   как по сигналу. lockAddress — адрес замка вместо именованного канала (тесты).
 //   apply и reconcile — готовые функции (cycle.js); makeApply и makeReconcile — фабрики, которым передаётся
 //   { api, buffer, log, config, paths }: клиент API, узкий фасад буфера (buffer.facade()), журнал, настройки и пути.
 //   Так этап 6 получает доступ к API и буферу, когда ключ, замок и буфер уже готовы. Без makeApply и apply работает
@@ -67,7 +69,7 @@ async function openRuntime(opts) {
   let lock
   try {
     await buffer.init()
-    lock = await acquireLock({ dir: buffer.dir, platform, now: () => now().getTime() })
+    lock = await acquireLock({ dir: buffer.dir, platform, now: () => now().getTime(), address: opts.lockAddress, onStop: opts.onStopRequest })
   } catch (err) {
     if (err instanceof LockHeldError) {
       log.warn('lock_held', { message: err.message })
