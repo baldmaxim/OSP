@@ -4,13 +4,15 @@
 // «команды ИИ»; окружение, время и порт фальшивого API подставлены.
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn as spawnChild } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
-import { AI_QUEUE_FILE, KILL_GRACE_MS, aiEnvironment, aiReasons, createAiRunner, createAiQueue, substituteArgs, terminateTree } from '../../clients/doc-sync/lib/ai.js'
+import { PassThrough, Writable } from 'node:stream'
+import { AI_QUEUE_FILE, ARG_PLACEHOLDERS, INSPECT_SCRIPT, KILL_GRACE_MS, MAX_ATTEMPTS, aiEnvironment, aiReasons, createAiQueue, createAiRunner, createAiService, inspectProcess, substituteArgs, terminateTree } from '../../clients/doc-sync/lib/ai.js'
 import { defaultConfig, resolvePaths } from '../../clients/doc-sync/lib/config.js'
 import { EXIT, runLoop, runOnce } from '../../clients/doc-sync/lib/runner.js'
-import { createMemorySecretStore } from '../../clients/doc-sync/lib/secret.js'
+import { createMemorySecretStore, powerShellArgs } from '../../clients/doc-sync/lib/secret.js'
 import { AbortedError } from '../../clients/doc-sync/lib/util.js'
 import { baseConfig, fakeSleep, makeDirs, memoryLog, readAllFiles, storedFile } from './lib/helpers.mjs'
 import { TEST_KEY, startFakeApi, uuid } from './lib/fake-api.mjs'
@@ -128,9 +130,14 @@ describe('ИИ: окружение и аргументы команды', () => 
     assert.deepEqual(env, { HTTPS_PROXY: 'http://proxy.local:3128', http_proxy: 'http://proxy.local:3128' })
   })
 
-  it('подстановки в аргументах: {requestId}, {requestNumber}, {requestDir}, {resultDir}; прочие скобки не трогаются', () => {
-    const vars = { requestId: 'U', requestNumber: '1051', requestDir: 'D', resultDir: 'R' }
-    assert.deepEqual(substituteArgs(['--id={requestId}', '{requestDir}', '{resultDir}', '{requestNumber}-{requestNumber}', '{неизвестно}', '${HOME}'], vars), ['--id=U', 'D', 'R', '1051-1051', '{неизвестно}', '${HOME}'])
+  it('подстановки в аргументах — только {requestId} и {requestNumber}; пути и прочие скобки не подставляются', () => {
+    const vars = { requestId: 'U', requestNumber: '1051', requestDir: 'D & E', resultDir: 'R' }
+    assert.deepEqual(
+      substituteArgs(['--id={requestId}', '{requestDir}', '{resultDir}', '{requestNumber}-{requestNumber}', '{неизвестно}', '${HOME}'], vars),
+      ['--id=U', '{requestDir}', '{resultDir}', '1051-1051', '{неизвестно}', '${HOME}'],
+      'даже если пути переданы, подставляются только идентификаторы',
+    )
+    assert.deepEqual(ARG_PLACEHOLDERS, ['requestId', 'requestNumber'])
   })
 })
 
@@ -207,7 +214,7 @@ describe('ИИ: исполнитель с подменённым spawn', () => {
       return child
     }
     const runner = createAiRunner({
-      queue, ai: { ...AI_DEFAULTS, command: 'ai-tool', args: ['{requestNumber}', '{resultDir}'], ...ai }, root: dirs.root, log, platform, spawn,
+      queue, ai: { ...AI_DEFAULTS, command: 'ai-tool', args: ['--id={requestId}', '{requestNumber}'], ...ai }, root: dirs.root, log, platform, spawn,
       readLayout: async () => ({ folder }), env: { PATH: '/bin', OSP_API_KEY: TEST_KEY }, secrets: () => [TEST_KEY],
       terminate: async () => {},
     })
@@ -222,7 +229,7 @@ describe('ИИ: исполнитель с подменённым spawn', () => {
     const { command, args, options } = spawned[0]
     const requestDir = path.join(dirs.root, ...folder.split('/'))
     assert.equal(command, 'ai-tool')
-    assert.deepEqual(args, ['1051', path.join(requestDir, '6. Проверка ИИ')])
+    assert.deepEqual(args, [`--id=${requestId}`, '1051'], 'в аргументах нет путей: только UUID и номер')
     assert.equal(options.shell, false)
     assert.equal(options.windowsHide, true)
     assert.equal(options.stdio, 'ignore')
@@ -288,7 +295,7 @@ describe('ИИ: очередь и запуск в программе', () => {
   const control = (value) => fs.writeFileSync(controlFile, JSON.stringify(value))
   const aiConfig = (overrides = {}) => ({
     command: process.execPath,
-    args: [script, outDir, controlFile, '{requestId}', '{requestNumber}', '{requestDir}', '{resultDir}'],
+    args: [script, outDir, controlFile, '{requestId}', '{requestNumber}'],
     statuses: ['new', 'in_progress'], triggers: ['files', 'messages'], timeoutMin: 30, ...overrides,
   })
   const withAi = (overrides) => { base.config = baseConfig({ apiBase: api.baseUrl, root: dirs.root, ai: aiConfig(overrides) }) }
@@ -588,7 +595,7 @@ describe('ИИ: очередь и запуск в программе', () => {
       const requestDir = path.join(dirs.root, ...request.layout.folder.split('/'))
       const resultDir = path.join(requestDir, '6. Проверка ИИ')
       assert.equal(fs.realpathSync(probe.cwd), fs.realpathSync(requestDir))
-      assert.deepEqual(probe.argv, [id, '1051', requestDir, resultDir])
+      assert.deepEqual(probe.argv, [id, '1051'], 'аргументы — только UUID и номер заявки; пути — в рабочей папке и переменных')
       assert.equal(probe.env.OSP_REQUEST_ID, id)
       assert.equal(probe.env.OSP_REQUEST_NUMBER, '1051')
       assert.equal(probe.env.OSP_REQUEST_DIR, requestDir)
@@ -775,6 +782,7 @@ describe('ИИ: очередь и запуск в программе', () => {
       const grandchild = Number(fs.readFileSync(path.join(outDir, 'grandchild.pid'), 'utf8'))
       await waitFor(() => !alive(grandchild), { what: 'завершение внука при остановке' })
       const item = queueOnDisk().items[0]
+      assert.equal(queueOnDisk().running, null, 'отметка о запущенной команде снята при остановке')
       assert.equal(item.attempts, 0, 'остановка программы не считается ошибкой команды')
       assert.equal(item.lastError, null)
       assert.equal(fs.existsSync(path.join(dirs.root, '.sync', 'doc-sync.lock')), false, 'замок снят после завершения команды')
@@ -832,5 +840,352 @@ describe('ИИ: очередь и запуск в программе', () => {
       assert.equal(status().state, 'stopped')
       assert.equal(queueOnDisk().items.length, 0)
     })
+  })
+  // ── Б1: данные портала не попадают в аргументы ──────────────────────────────────────────────────────────────────────
+
+  describe('данные портала и аргументы команды', () => {
+    it('объект «ЖК King & Sons» (и кавычки, ; $() %) в имени папки: в аргументах только UUID и номер, путь — в рабочей папке и переменных', async () => {
+      const id = api.addRequest({ n: 1051, status: 'in_progress' })
+      api.patchRequest(id, (pkg) => { pkg.request.object.name = "ЖК King & Sons; $(calc) 'x' %PATH%" })
+      await loop(async (n, controller, rt) => {
+        if (n === 1) { addFile(id, 1); return }
+        await waitFor(() => runs().length === 1, { what: 'запуск команды' })
+        await idleAi(rt)
+        controller.abort()
+      })
+      const [probe] = runs()
+      assert.ok(probe.env.OSP_REQUEST_DIR.includes('King & Sons'), 'имя с & попало в папку заявки')
+      assert.deepEqual(probe.argv, [id, '1051'])
+      for (const arg of probe.argv) assert.ok(!/[&;$()'%\\/]/.test(arg), `метасимвол оболочки в аргументе «${arg}»`)
+      assert.equal(fs.realpathSync(probe.cwd), fs.realpathSync(probe.env.OSP_REQUEST_DIR))
+      assert.ok(probe.env.OSP_RESULT_DIR.endsWith('6. Проверка ИИ'))
+    })
+
+    it('команда — оболочка или интерпретатор сценариев: в журнале предупреждение; обычный исполняемый файл — без него', async () => {
+      const config = (command) => baseConfig({ root: dirs.root, ai: { ...AI_DEFAULTS, command } })
+      for (const name of ['cmd.exe', 'powershell.exe', 'pwsh.exe', 'wscript.exe', 'cscript.exe', 'mshta.exe', 'POWERSHELL.EXE']) {
+        const log = memoryLog()
+        await createAiService({ dir: dirs.base, config: config(`C:\\Windows\\System32\\${name}`), buffer: {}, log }).load()
+        const warning = log.records.find((r) => r.event === 'ai_command_is_shell')
+        assert.ok(warning, name)
+        assert.equal(warning.level, 'warn')
+        assert.equal(warning.command, name.toLowerCase())
+      }
+      const log = memoryLog()
+      await createAiService({ dir: dirs.base, config: config(process.execPath), buffer: {}, log }).load()
+      assert.ok(!log.records.some((r) => r.event === 'ai_command_is_shell'))
+    })
+  })
+
+  // ── Б2: сироты команды ИИ ───────────────────────────────────────────────────────────────────────────────────────────
+
+  describe('команда, оставшаяся от погибшего процесса программы', () => {
+    const orphans = []
+    const spawnOrphan = () => {
+      // Лидер своей группы процессов, как запускает команды сама программа (detached).
+      const child = spawnChild(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })
+      child.unref()
+      orphans.push(child)
+      return child
+    }
+    afterEach(() => {
+      for (const child of orphans.splice(0)) {
+        try { process.kill(-child.pid, 'SIGKILL') } catch { /* уже завершён */ }
+      }
+    })
+    const queueWith = (id, running) => fs.writeFileSync(queueFile(), JSON.stringify({
+      format: 1,
+      items: [{ requestId: id, number: 1051, reasons: ['files'], queuedAt: clock.value.toISOString(), attempts: 0, nextAttemptAt: null, lastError: null }],
+      failed: [], running,
+    }))
+    const linuxOnly = { skip: process.platform !== 'linux' && 'проверка процессов через /proc; Windows — подменой PowerShell (ниже)' }
+    // Первая выгрузка прошла, заявка в буфере; затем run стартует с записью `running` от «погибшей» программы.
+    const startWith = async (running, extra = {}) => {
+      const id = api.addRequest({ n: 1051, status: 'in_progress' })
+      await runOnce(base)
+      queueWith(id, running(id))
+      let afterRecover = null
+      await loop(async (n, controller, rt) => {
+        await idleAi(rt)
+        afterRecover = { queue: queueOnDisk(), runsCount: runs().length }
+        controller.abort()
+      }, extra)
+      return { id, ...afterRecover }
+    }
+
+    it('пока команда работает, в очереди записан running (pid, startedAt, образ); по окончании запуска он снят', linuxOnly, async () => {
+      const id = api.addRequest({ n: 1051, status: 'in_progress' })
+      control({ mode: 'sleep', ms: 300 })
+      let during = null
+      let probePid = null
+      await loop(async (n, controller, rt) => {
+        if (n === 1) { addFile(id, 1); return }
+        await waitFor(() => queueOnDisk().running?.pid > 0 && runs().length === 1, { what: 'отметка о запуске и запуск пробы' })
+        during = queueOnDisk().running
+        probePid = Number(/-(\d+)\.json$/.exec(fs.readdirSync(outDir).find((name) => /^run-/.test(name)) ?? '')?.[1])
+        await idleAi(rt)
+        controller.abort()
+      })
+      assert.equal(during.requestId, id)
+      assert.equal(during.pid, probePid, 'записан номер процесса команды')
+      assert.equal(during.image, process.execPath)
+      assert.ok(Number.isFinite(Date.parse(during.startedAt)))
+      assert.equal(queueOnDisk().running, null)
+      assert.equal(queueOnDisk().items.length, 0)
+    })
+
+    it('живая команда прежнего запуска (тот же образ, начата не позже startedAt) завершается до первого запуска; прерванный запуск — попытка', linuxOnly, async () => {
+      const orphan = spawnOrphan()
+      const startedAt = new Date().toISOString()
+      const id = api.addRequest({ n: 1051, status: 'in_progress' })
+      await runOnce(base)
+      queueWith(id, { requestId: id, pid: orphan.pid, startedAt, image: process.execPath })
+      await loop(async (n, controller, rt) => {
+        if (n === 1) {
+          await idleAi(rt)
+          await waitFor(() => !alive(orphan.pid), { what: 'завершение сироты' })
+          const data = queueOnDisk()
+          assert.equal(runs().length, 0, 'новый запуск не начат, пока сирота работала или сразу после неё')
+          assert.equal(data.running, null)
+          assert.equal(data.items[0].attempts, 1)
+          assert.equal(data.items[0].lastError.message, 'запуск прерван: программа остановилась, не дождавшись завершения команды')
+          assert.equal(data.items[0].nextAttemptAt, new Date(clock.value.getTime() + HOUR).toISOString(), 'повтор не раньше чем через час')
+          advance(61 * 60_000)
+          return
+        }
+        await waitFor(() => runs().length === 1, { what: 'запуск через час' })
+        await idleAi(rt)
+        controller.abort()
+      })
+      const events = logRecords().map((r) => r.event)
+      assert.ok(events.includes('ai_orphan_killed'))
+      assert.equal(queueOnDisk().items.length, 0)
+    })
+
+    it('сирота — чужой процесс (другой образ, номер достался другой программе): не завершается, запуск засчитан как попытка', linuxOnly, async () => {
+      const orphan = spawnOrphan()
+      const out = await startWith((id) => ({ requestId: id, pid: orphan.pid, startedAt: new Date().toISOString(), image: '/usr/bin/другая-программа' }))
+      assert.ok(alive(orphan.pid), 'чужой процесс не тронут')
+      assert.equal(out.queue.running, null)
+      assert.equal(out.queue.items[0].attempts, 1)
+      assert.equal(out.runsCount, 0)
+      const warning = logRecords().find((r) => r.event === 'ai_orphan_not_stopped')
+      assert.equal(warning.reason, 'other-image')
+    })
+
+    it('номер процесса повторно использован (процесс начат позже startedAt): не завершается', linuxOnly, async () => {
+      const orphan = spawnOrphan()
+      const out = await startWith((id) => ({ requestId: id, pid: orphan.pid, startedAt: new Date(Date.now() - 3600 * 1000).toISOString(), image: process.execPath }))
+      assert.ok(alive(orphan.pid), 'процесс, начатый после записанного запуска, не тронут')
+      assert.equal(out.queue.items[0].attempts, 1)
+      assert.equal(logRecords().find((r) => r.event === 'ai_orphan_not_stopped').reason, 'other-start')
+    })
+
+    it('процесса уже нет: запись снята, запуск засчитан как попытка, ошибки нет', linuxOnly, async () => {
+      const finished = spawnChild(process.execPath, ['-e', ''], { stdio: 'ignore' })
+      await new Promise((resolve) => finished.on('close', resolve))
+      const out = await startWith((id) => ({ requestId: id, pid: finished.pid, startedAt: new Date().toISOString(), image: process.execPath }))
+      assert.equal(out.queue.running, null)
+      assert.equal(out.queue.items[0].attempts, 1)
+      assert.ok(logRecords().some((r) => r.event === 'ai_orphan_gone'))
+      assert.ok(!logRecords().some((r) => r.level === 'error'))
+    })
+
+    it('проверить процесс не удалось (например, PowerShell недоступен): он не трогается, в журнале предупреждение, попытка засчитана', async () => {
+      const out = await startWith((id) => ({ requestId: id, pid: 4242, startedAt: new Date().toISOString(), image: process.execPath }), {
+        aiDeps: { inspect: async () => { throw new Error('PowerShell недоступен') }, terminate: async () => assert.fail('чужой процесс не завершается') },
+      })
+      assert.equal(out.queue.items[0].attempts, 1)
+      const warning = logRecords().find((r) => r.event === 'ai_orphan_not_stopped')
+      assert.equal(warning.reason, 'unverified')
+    })
+
+    it('once сирот не трогает: отметка и очередь остаются как были', async () => {
+      const id = api.addRequest({ n: 1051, status: 'in_progress' })
+      await runOnce(base)
+      const running = { requestId: id, pid: 4242, startedAt: clock.value.toISOString(), image: process.execPath }
+      queueWith(id, running)
+      await runOnce(base)
+      assert.deepEqual(queueOnDisk().running, running)
+      assert.equal(queueOnDisk().items[0].attempts, 0)
+    })
+  })
+
+})
+
+describe('ИИ: процессы в Windows и сироты (подмена PowerShell и taskkill)', () => {
+  let dirs
+  beforeEach(() => { dirs = makeDirs() })
+  afterEach(() => dirs.cleanup())
+
+  const powerShell = (answer) => {
+    const calls = []
+    const spawn = (command, args, options) => {
+      const child = new EventEmitter()
+      const chunks = []
+      child.stdin = new Writable({ write(chunk, enc, cb) { chunks.push(chunk); cb() } })
+      child.stdout = new PassThrough()
+      child.kill = () => true
+      calls.push({ command, args, options, stdin: () => Buffer.concat(chunks).toString('utf8') })
+      child.stdin.on('finish', () => setImmediate(() => {
+        if (answer) child.stdout.write(answer)
+        child.emit('close', 0)
+      }))
+      return child
+    }
+    spawn.calls = calls
+    return spawn
+  }
+
+  it('inspectProcess: неизменный сценарий PowerShell по абсолютному пути, номер процесса — через stdin; ответ разобран, пустой ответ — процесса нет', async () => {
+    const answer = JSON.stringify({ path: 'C:\\Tools\\ai.exe', start: '2026-12-15T07:00:00.0000000Z' })
+    const spawn = powerShell(answer)
+    const info = await inspectProcess(4242, { platform: 'win32', spawn, env: { SystemRoot: 'C:\\Windows' } })
+    assert.deepEqual(info, { alive: true, image: 'C:\\Tools\\ai.exe', startedAtMs: Date.parse('2026-12-15T07:00:00Z') })
+    const [call] = spawn.calls
+    assert.equal(call.command, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+    assert.deepEqual(call.args, powerShellArgs(INSPECT_SCRIPT))
+    assert.equal(call.stdin(), '4242')
+    assert.ok(!call.args.join(' ').includes('4242'), 'номер процесса не вшит в текст сценария')
+    assert.equal(call.options.windowsHide, true)
+    assert.deepEqual(await inspectProcess(4243, { platform: 'win32', spawn: powerShell(''), env: {} }), { alive: false })
+  })
+
+  it('Windows: образ сравнивается без учёта регистра, дерево завершается через terminate (taskkill /T /F), затем ждём исчезновения; без записи running recover ничего не делает', async () => {
+    const log = memoryLog()
+    const file = path.join(dirs.base, 'ai-queue.json')
+    const requestId = uuid(0x1000 + 1051)
+    const startedAt = '2026-12-15T07:00:00.000Z'
+    fs.writeFileSync(file, JSON.stringify({
+      format: 1, failed: [], running: { requestId, pid: 777, startedAt, image: 'C:\\Tools\\ai.exe' },
+      items: [{ requestId, number: 1051, reasons: ['files'], queuedAt: startedAt, attempts: 0, nextAttemptAt: null, lastError: null }],
+    }))
+    const queue = createAiQueue({ file, now: () => new Date('2026-12-15T09:00:00.000Z'), log })
+    await queue.load()
+    let alive777 = true
+    const terminated = []
+    const runner = createAiRunner({
+      queue, ai: { ...AI_DEFAULTS, command: 'C:\\Tools\\ai.exe' }, root: dirs.root, log, platform: 'win32', now: () => new Date('2026-12-15T09:00:00.000Z'),
+      inspect: async () => (alive777 ? { alive: true, image: 'c:\\tools\\AI.EXE', startedAtMs: Date.parse(startedAt) + 200 } : { alive: false }),
+      terminate: async (child) => { terminated.push(child.pid); alive777 = false },
+      setTimer: (fn) => { fn(); return 0 },
+    })
+    const result = await runner.recover()
+    assert.deepEqual(terminated, [777])
+    assert.equal(result.action, 'kill')
+    assert.equal(queue.running, null)
+    assert.equal(queue.items[0].attempts, 1)
+    assert.ok(log.records.some((r) => r.event === 'ai_orphan_killed'))
+    assert.equal(await runner.recover(), null, 'второй раз записи нет')
+  })
+
+  it('последняя попытка прервана гибелью программы: после MAX_ATTEMPTS запись уходит в «не удалось»', async () => {
+    const log = memoryLog()
+    const file = path.join(dirs.base, 'ai-queue.json')
+    const requestId = uuid(0x1000 + 1051)
+    fs.writeFileSync(file, JSON.stringify({
+      format: 1, failed: [], running: { requestId, pid: null, startedAt: '2026-12-15T07:00:00.000Z', image: 'x' },
+      items: [{ requestId, number: 1051, reasons: ['files'], queuedAt: '2026-12-15T06:00:00.000Z', attempts: MAX_ATTEMPTS - 1, nextAttemptAt: null, lastError: null }],
+    }))
+    const queue = createAiQueue({ file, log })
+    await queue.load()
+    const runner = createAiRunner({ queue, ai: { ...AI_DEFAULTS, command: '/opt/ai' }, root: dirs.root, log })
+    const result = await runner.recover()
+    assert.equal(result.gaveUp, true)
+    assert.equal(queue.size, 0)
+    assert.equal(queue.failed.length, 1)
+    assert.ok(log.records.some((r) => r.event === 'ai_gave_up'))
+  })
+})
+
+describe('ИИ: окна потери постановки', () => {
+  let dirs
+  beforeEach(() => { dirs = makeDirs() })
+  afterEach(() => dirs.cleanup())
+
+  const requestId = uuid(0x1000 + 1051)
+  const pkg = (extra = {}) => ({ request: { id: requestId, number: 1051, status: 'new' }, files: [{ id: uuid(0x3001) }], messages: [], history: [], ...extra })
+  const args = { kind: 'request', prev: null, next: { package: pkg() }, ctx: { reason: 'new', initial: false } }
+  const queuePath = () => path.join(dirs.base, AI_QUEUE_FILE)
+  const slowRename = (ms) => ({ ...fs.promises, rename: async (...a) => { await new Promise((resolve) => setTimeout(resolve, ms)); return fs.promises.rename(...a) } })
+  const service = (fsp, log = memoryLog()) => createAiService({ dir: dirs.base, config: baseConfig({ root: dirs.root, ai: { ...AI_DEFAULTS, command: null } }), buffer: {}, log, fsp })
+
+  it('apply заявки возвращается только после записи очереди на диск: пакет не принимается раньше постановки', async () => {
+    const svc = service(slowRename(80))
+    await svc.load()
+    const out = await svc.wrapApply(async () => 'итог apply')(args)
+    assert.equal(out, 'итог apply')
+    assert.deepEqual(JSON.parse(fs.readFileSync(queuePath(), 'utf8')).items.map((i) => i.requestId), [requestId], 'очередь уже на диске к моменту возврата apply')
+  })
+
+  it('очередь не записалась: пакет всё равно принимается, в журнале — что постановка не сохранена; при остановке запись повторяется', async () => {
+    let failures = 1
+    const fsp = { ...fs.promises, rename: async (...a) => { if (failures-- > 0) throw Object.assign(new Error('диск недоступен'), { code: 'EIO' }); return fs.promises.rename(...a) } }
+    const log = memoryLog()
+    const svc = service(fsp, log)
+    await svc.load()
+    const out = await svc.wrapApply(async () => 'итог apply')(args)
+    assert.equal(out, 'итог apply', 'сбой очереди не мешает приёму пакета')
+    assert.ok(log.records.some((r) => r.event === 'ai_enqueue_not_persisted' && r.requestId === requestId))
+    assert.equal(fs.existsSync(queuePath()), false)
+    await svc.stop()
+    assert.deepEqual(JSON.parse(fs.readFileSync(queuePath(), 'utf8')).items.map((i) => i.requestId), [requestId], 'при остановке очередь переписана')
+    assert.ok(!log.records.some((r) => r.event === 'ai_queue_not_saved'))
+  })
+
+  it('очередь так и не записалась при остановке — ошибка в журнале (постановка потеряна, но об этом известно)', async () => {
+    const fsp = { ...fs.promises, rename: async () => { throw Object.assign(new Error('диск недоступен'), { code: 'EIO' }) } }
+    const log = memoryLog()
+    const svc = service(fsp, log)
+    await svc.load()
+    await svc.wrapApply(async () => undefined)(args)
+    await svc.stop()
+    assert.ok(log.records.some((r) => r.event === 'ai_queue_not_saved' && r.level === 'error'))
+  })
+
+  it('пока последняя попытка не удалась, пришли новые причины: попытки сбрасываются, заявка остаётся в очереди и в «не удалось» не попадает', async () => {
+    const file = path.join(dirs.base, 'q.json')
+    fs.writeFileSync(file, JSON.stringify({
+      format: 1, failed: [], running: null,
+      items: [{ requestId, number: 1051, reasons: ['files'], queuedAt: '2026-12-15T07:00:00.000Z', attempts: MAX_ATTEMPTS - 1, nextAttemptAt: null, lastError: null }],
+    }))
+    const log = memoryLog()
+    const queue = createAiQueue({ file, log })
+    await queue.load()
+    fs.mkdirSync(path.join(dirs.root, 'Объект', 'Контрагент', 'ID 1051 — ДС'), { recursive: true })
+    const children = []
+    const runner = createAiRunner({
+      queue, ai: { ...AI_DEFAULTS, command: '/opt/ai' }, root: dirs.root, log, readLayout: async () => ({ folder: 'Объект/Контрагент/ID 1051 — ДС' }),
+      spawn: () => { const child = new EventEmitter(); child.pid = 5000 + children.length; children.push(child); return child },
+      terminate: async () => {},
+    })
+    runner.kick()
+    await waitFor(() => children.length === 1, { what: 'первый запуск' })
+    queue.enqueue({ requestId, number: 1051, reasons: ['messages'] }) // пока команда работает, пришло сообщение
+    children[0].emit('close', 1, null) // и она закончилась ошибкой третьей попытки
+    await waitFor(() => children.length === 2, { what: 'повторный запуск для нового сообщения' })
+    assert.deepEqual(queue.failed, [], 'в «не удалось» не попала')
+    assert.equal(queue.items[0].attempts, 0, 'попытки сброшены: это новая работа')
+    assert.deepEqual(queue.items[0].reasons, ['files', 'messages'])
+    assert.equal(queue.items[0].lastError.message, 'код выхода 1')
+    assert.ok(!log.records.some((r) => r.event === 'ai_gave_up'))
+    children[1].emit('close', 0, null)
+    await runner.idle()
+    assert.equal(queue.size, 0)
+  })
+
+  it('контроль: без новых причин третья неудача — «не удалось»', async () => {
+    const file = path.join(dirs.base, 'q.json')
+    fs.writeFileSync(file, JSON.stringify({
+      format: 1, failed: [], running: null,
+      items: [{ requestId, number: 1051, reasons: ['files'], queuedAt: '2026-12-15T07:00:00.000Z', attempts: MAX_ATTEMPTS - 1, nextAttemptAt: null, lastError: null }],
+    }))
+    const queue = createAiQueue({ file })
+    await queue.load()
+    queue.begin(requestId)
+    const result = queue.fail(requestId, { message: 'код выхода 1', code: 1 })
+    assert.equal(result.gaveUp, true)
+    assert.equal(queue.failed.length, 1)
+    assert.equal(queue.size, 0)
   })
 })

@@ -12,6 +12,7 @@ import path from 'node:path'
 import { createAiQueue, AI_QUEUE_FILE, AI_REASON_LABELS } from './ai.js'
 import { ConfigError, loadConfig as defaultLoadConfig, resolvePaths } from './config.js'
 import { isProcessAlive } from './lock.js'
+import { stopAdvice } from './notify.js'
 import { CorruptFileError, formatDateTime, isPlainObject, readJsonFile } from './util.js'
 import { VERSION } from './version.js'
 
@@ -40,7 +41,7 @@ const requestLabel = (item) => (item.number ? `заявка ID ${item.number}` :
 const reasonsText = (reasons) => (reasons ?? []).map((r) => AI_REASON_LABELS[r] ?? r).join(', ')
 
 // Сведения об очереди ИИ: из файла очереди (источник истины для длины), текущая заявка и последний запуск — из status.json.
-function aiLines(status, queue, config, nowMs) {
+function aiLines(status, queue, config, nowMs, running) {
   const fromStatus = isPlainObject(status?.ai) ? status.ai : null
   const lines = []
   const configured = config ? Boolean(config.ai?.command) : fromStatus?.configured === true
@@ -63,7 +64,9 @@ function aiLines(status, queue, config, nowMs) {
     }
     if (queue.items.length > 5) lines.push(`  … и ещё ${queue.items.length - 5}`)
   }
-  if (fromStatus?.current) lines.push(`  сейчас проверяется: ${requestLabel(fromStatus.current)}, с ${when(fromStatus.current.startedAt)}`)
+  // status.json остаётся от последней записи: если процесс не работает, «сейчас проверяется» было бы устаревшим сведением.
+  if (fromStatus?.current && running) lines.push(`  сейчас проверяется: ${requestLabel(fromStatus.current)}, с ${when(fromStatus.current.startedAt)}`)
+  else if (fromStatus?.current) lines.push(`  запуск ИИ прерван: ${requestLabel(fromStatus.current)}, начат ${when(fromStatus.current.startedAt)}; программа остановилась, не дождавшись команды — при следующем запуске программы он засчитается как попытка`)
   else if (configured) lines.push('  сейчас: команда не запущена')
   if (fromStatus?.lastRun) {
     const run = fromStatus.lastRun
@@ -80,6 +83,7 @@ function aiLines(status, queue, config, nowMs) {
 // Строки отчёта. status — содержимое status.json или null; queue — { items, failed } или null; config — настройки или null.
 export function formatStatus({ status, queue = null, config = null, paths, configProblem = null, alive = false, now = () => new Date() }) {
   const lines = [`ОСП — выгрузка заявок ДП/ДС, версия ${VERSION}`]
+  const running = Boolean(Number.isInteger(status?.pid) && alive)
   const stopped = Boolean(status?.stopped) || status?.state === 'stopped'
   if (!status) {
     lines.push('Состояние: программа ещё не запускалась (файла status.json нет). Запустите её и повторите команду.')
@@ -87,7 +91,7 @@ export function formatStatus({ status, queue = null, config = null, paths, confi
     // Процесс.
     const pid = Number.isInteger(status.pid) ? status.pid : null
     if (pid && alive) lines.push(`Процесс: работает (PID ${pid}), запущен ${when(status.startedAt)}.`)
-    else if (pid) lines.push(`Процесс: не найден (последний PID ${pid}) — программа завершилась аварийно или её закрыли; Планировщик заданий запустит её снова.`)
+    else if (pid) lines.push(`Процесс: не найден (последний PID ${pid}) — программа завершилась аварийно или её закрыли. Подсказка: если задача Планировщика заданий настроена, она запустит программу снова.`)
     else lines.push('Процесс: не запущен.')
     if (status.otherInstance) lines.push(`Уже запущена другая копия программы (попытка запуска ${when(status.otherInstance.at)}). Вторая копия не нужна.`)
 
@@ -97,10 +101,12 @@ export function formatStatus({ status, queue = null, config = null, paths, confi
       lines.push(`Состояние: ${info.message ?? 'опрос остановлен'}`)
       const detail = [info.http ? `HTTP ${info.http}` : null, info.code ? `код ${info.code}` : null, info.at ? `с ${when(info.at)}` : null].filter(Boolean).join(', ')
       if (detail) lines.push(`  ${detail}`)
-      lines.push('  Выпустите новый ключ на портале и задайте его («Сменить ключ.cmd»): работающая программа подхватит новый ключ сама.')
+      lines.push(`  ${stopAdvice(info.reason, { running })}`)
     } else if (status.state === 'syncing') {
       const progress = status.progress
-      lines.push(`Состояние: идёт цикл опроса${progress ? ` (обработано ${progress.done}${progress.total ? ` из ${progress.total}` : ''})` : ''}.`)
+      const done = progress ? ` (обработано ${progress.done}${progress.total ? ` из ${progress.total}` : ''})` : ''
+      // Процесса нет, а в файле остался «идёт цикл»: цикл оборвался вместе с процессом.
+      lines.push(running ? `Состояние: идёт цикл опроса${done}.` : `Состояние: цикл прерван — процесс завершился, не закончив его${done}.`)
     } else if (status.state === 'error') {
       lines.push('Состояние: ошибка запуска (подробности — в списке ошибок и в журнале).')
     } else {
@@ -139,7 +145,7 @@ export function formatStatus({ status, queue = null, config = null, paths, confi
     }
   }
   if (configProblem) lines.push(`Настройки не прочитаны: ${configProblem}`)
-  lines.push(...aiLines(status, queue, config, now().getTime()))
+  lines.push(...aiLines(status, queue, config, now().getTime(), running))
   lines.push(`Журнал: ${paths.logDir}`)
   lines.push(`Папка данных: ${paths.dataDir}`)
   return `${lines.join('\n')}\n`

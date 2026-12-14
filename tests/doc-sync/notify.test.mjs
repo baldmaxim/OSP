@@ -9,7 +9,7 @@ import { PassThrough, Writable } from 'node:stream'
 import { resolvePaths } from '../../clients/doc-sync/lib/config.js'
 import { NOTIFY_SCRIPT, NOTIFY_TITLE, createNotifier, notifyPayload } from '../../clients/doc-sync/lib/notify.js'
 import { EXIT, runLoop, runOnce } from '../../clients/doc-sync/lib/runner.js'
-import { createMemorySecretStore, powerShellArgs } from '../../clients/doc-sync/lib/secret.js'
+import { SecretError, createMemorySecretStore, powerShellArgs } from '../../clients/doc-sync/lib/secret.js'
 import { AbortedError } from '../../clients/doc-sync/lib/util.js'
 import { baseConfig, fakeSleep, makeDirs, memoryLog } from './lib/helpers.mjs'
 import { TEST_KEY, startFakeApi } from './lib/fake-api.mjs'
@@ -185,7 +185,18 @@ describe('Уведомление в программе (run)', () => {
     base.secret = createMemorySecretStore()
     await loop(async (n, controller) => { controller.abort() })
     assert.equal(spawn.calls.length, 1)
-    assert.match(decode(spawn.calls[0]).text, /ключ API не задан.*set-key/)
+    assert.match(decode(spawn.calls[0]).text, /^Опрос остановлен: ключ API не задан\. Задайте его \(«Сменить ключ\.cmd»\)\.$/)
+  })
+
+  it('ключ есть, но не расшифровывается (другая учётная запись, ограниченный режим PowerShell): своя причина и свой текст уведомления', async () => {
+    base.secret = { kind: 'test', async load() { throw new SecretError('Ключ не расшифровывается (другая учётная запись или ограниченный режим PowerShell)') }, async save() {}, async remove() {} }
+    await loop(async (n, controller) => { controller.abort() })
+    assert.equal(spawn.calls.length, 1)
+    const text = decode(spawn.calls[0]).text
+    assert.match(text, /^Опрос остановлен: ключ не расшифровывается\. Запустите программу под той же учётной записью Windows, под которой задан ключ, или задайте ключ заново/)
+    assert.ok(!text.includes(TEST_KEY))
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dirs.dataDir, 'status.json'), 'utf8')).stopped.reason, 'key_unreadable')
+    assert.equal(logRecords().find((r) => r.event === 'polling_stopped').reason, 'key_unreadable')
   })
 
   it('текст ответа с ключом внутри в уведомление не попадает', async () => {

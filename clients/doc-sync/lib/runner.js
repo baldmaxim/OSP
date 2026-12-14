@@ -36,7 +36,7 @@ import { proxyActive } from './config.js'
 import { runCycle } from './cycle.js'
 import { acquireLock, LockHeldError } from './lock.js'
 import { createLogger, createStatus, patchStatusFile } from './log.js'
-import { createNotifier } from './notify.js'
+import { createNotifier, stopNotice } from './notify.js'
 import { AbortedError, sleep as defaultSleep } from './util.js'
 import { VERSION } from './version.js'
 
@@ -146,9 +146,9 @@ async function openRuntime(opts) {
       s.stopped = { at: now().toISOString(), reason, message: `опрос остановлен: ${message}`, http: extra.http ?? null, code: extra.code ?? null }
     })
     await status.addError({ message, http: extra.http ?? null, code: extra.code ?? null, kind: 'auth' })
-    announce(`Опрос остановлен: ${message}. Выпустите новый ключ на портале и задайте его («Сменить ключ.cmd»).`)
+    announce(stopNotice(reason, message))
   }
-  if (keyFailure) await stop('no_key', `${keyFailure.message}`)
+  if (keyFailure) await stop('key_unreadable', `${keyFailure.message}`)
   else if (!currentKey) await stop('no_key', 'ключ API не задан — задайте ключ командой set-key')
 
   const record = async (result) => {
@@ -281,7 +281,10 @@ export function runLoop(opts) {
   const pollMs = opts.pollMs ?? config.pollMinutes * 60_000
   return withRuntime({ ...opts, background: true }, async (rt) => {
     try {
-      rt.ai.kick() // очередь прошлого запуска продолжается сразу, не дожидаясь первого цикла
+      // Команда ИИ, оставшаяся от погибшего процесса программы, завершается до первого запуска; затем очередь прошлого запуска
+      // продолжается сразу, не дожидаясь первого цикла.
+      await rt.ai.recover().catch((err) => rt.log.warn('ai_recover_failed', { message: err?.message ?? String(err) }))
+      rt.ai.kick()
       while (!signal?.aborted) {
         if (rt.stopped) await rt.tryResume()
         const result = rt.stopped ? null : await rt.cycle()

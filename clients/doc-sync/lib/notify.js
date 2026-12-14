@@ -16,6 +16,27 @@ import { createScrubber } from './log.js'
 import { powerShellArgs, powerShellPath, scrubSecretText } from './secret.js'
 
 export const NOTIFY_TITLE = 'ОСП — выгрузка заявок'
+
+// Причины остановки опроса (status.stopped.reason): auth — портал отказал в ключе (401 и 403 с кодом ключа), no_key — ключ не задан,
+// key_unreadable — ключ есть, но не расшифровывается (DPAPI: другая учётная запись или ограниченный режим PowerShell, план, п. 6.6–6.7).
+export const STOP_REASONS = ['auth', 'no_key', 'key_unreadable']
+
+// Текст всплывающего уведомления: коротко (в окне помещается около 250 знаков), с тем, что делать.
+export function stopNotice(reason, message) {
+  if (reason === 'key_unreadable') return 'Опрос остановлен: ключ не расшифровывается. Запустите программу под той же учётной записью Windows, под которой задан ключ, или задайте ключ заново («Сменить ключ.cmd»).'
+  if (reason === 'no_key') return 'Опрос остановлен: ключ API не задан. Задайте его («Сменить ключ.cmd»).'
+  return `Опрос остановлен: ${message}. Выпустите новый ключ на портале и задайте его («Сменить ключ.cmd»).`
+}
+
+// Подсказка команды status: что делать (подробнее, чем в уведомлении). running — работает ли процесс программы.
+export function stopAdvice(reason, { running = false } = {}) {
+  const tail = running ? ' Работающая программа подхватит новый ключ сама.' : ' Программа сейчас не запущена: после смены ключа запустите её.'
+  if (reason === 'key_unreadable') {
+    return `Ключ не расшифровывается: программа запущена под другой учётной записью Windows, чем та, под которой он задан, или PowerShell работает в ограниченном режиме языка. Запустите программу под нужной учётной записью либо задайте ключ заново («Сменить ключ.cmd»); при ограниченном режиме PowerShell обратитесь к администратору.${tail}`
+  }
+  if (reason === 'no_key') return `Ключ API не задан: задайте его («Сменить ключ.cmd»).${tail}`
+  return `Выпустите новый ключ на портале и задайте его («Сменить ключ.cmd»).${tail}`
+}
 const MAX_TITLE = 60
 const MAX_TEXT = 250
 export const NOTIFY_TIMEOUT_MS = 30_000

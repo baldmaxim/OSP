@@ -18,10 +18,12 @@
 // markOfTheWeb — ставить ли файлам с портала метку «получено из интернета» (Zone.Identifier, только в Windows; по умолчанию да).
 // Блок `ai` проверяется здесь, а очередь и запуск команды ведёт ai.js. Триггеры: files (новые файлы) и messages (новые сообщения)
 // включены по умолчанию; card (изменились поля карточки) и history (новые записи истории) — по желанию (ТЗ, п. 5.7:
-// «изменения только карточки или истории ИИ не запускают (настраивается)»). Незнакомые поля не мешают и попадают в `warnings`.
+// «изменения только карточки или истории ИИ не запускают (настраивается)»). ai.command — полный путь к исполняемому файлу;
+// в ai.args допустимы только {requestId} и {requestNumber} (подробности — ai.js). Незнакомые поля не мешают и попадают в `warnings`.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { ARG_PLACEHOLDERS } from './ai.js'
 import { CorruptFileError, UUID_RE, isPlainObject, readJsonFile } from './util.js'
 
 export const DEFAULT_API_BASE = 'https://tender.su10.ru/api/doc-review/v1'
@@ -185,7 +187,11 @@ function checkIntegerRange(value, name, min, max, problems, fallback) {
   return value
 }
 
-function checkAi(value, problems) {
+// В аргументах команды ИИ допустимы только {requestId} и {requestNumber}: пути и имена из данных портала (в них бывают & ' ; % $())
+// при обёртке cmd.exe или powershell стали бы кодом. Папка заявки — рабочая папка команды и переменные OSP_REQUEST_DIR, OSP_RESULT_DIR.
+const ARG_PLACEHOLDER_RE = /\{([\p{L}_][\p{L}\p{N}_]*)\}/gu
+
+function checkAi(value, problems, platform) {
   const base = defaultConfig().ai
   if (!isPlainObject(value)) {
     problems.push('ai: нужен объект настроек')
@@ -194,11 +200,28 @@ function checkAi(value, problems) {
   const out = { ...base }
   if (value.command !== undefined && value.command !== null) {
     if (typeof value.command !== 'string' || !value.command.trim()) problems.push('ai.command: нужна непустая строка или null')
-    else out.command = value.command.trim()
+    else {
+      const command = value.command.trim()
+      // Windows ищет имя без пути сначала в текущей папке, а команда запускается в папке заявки: нужен полный путь.
+      const absolute = platform === 'win32' ? path.win32.isAbsolute(command) && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(command) : path.posix.isAbsolute(command)
+      if (!absolute || command.includes('\0')) problems.push(`ai.command: нужен полный путь к исполняемому файлу${platform === 'win32' ? ', например C:\\Tools\\ai.exe' : ', например /opt/tools/ai'}`)
+      else out.command = command
+    }
   }
   if (value.args !== undefined) {
     if (!Array.isArray(value.args) || value.args.some((a) => typeof a !== 'string')) problems.push('ai.args: нужен список строк')
-    else out.args = [...value.args]
+    else {
+      let bad = false
+      value.args.forEach((arg, i) => {
+        for (const match of arg.matchAll(ARG_PLACEHOLDER_RE)) {
+          if (!ARG_PLACEHOLDERS.includes(match[1])) {
+            bad = true
+            problems.push(`ai.args[${i}]: подстановка {${match[1]}} не допускается — в аргументах только ${ARG_PLACEHOLDERS.map((n) => `{${n}}`).join(' и ')}; папка заявки передаётся рабочей папкой и переменными OSP_REQUEST_DIR и OSP_RESULT_DIR`)
+          }
+        }
+      })
+      if (!bad) out.args = [...value.args]
+    }
   }
   if (value.statuses !== undefined) {
     if (!Array.isArray(value.statuses) || value.statuses.some((s) => !BOARD_STATUSES.includes(s))) problems.push(`ai.statuses: список этапов из ${BOARD_STATUSES.join(', ')}`)
@@ -216,7 +239,7 @@ const KNOWN_FIELDS = new Set(['apiBase', 'root', 'objectFolders', 'pollMinutes',
 
 // Проверка и приведение к рабочему виду. Недостающие поля берутся из значений по умолчанию. Возвращает все
 // замечания разом, а не первое: пользователь правит файл руками.
-export function validateConfig(raw) {
+export function validateConfig(raw, { platform = process.platform } = {}) {
   const problems = []
   const warnings = []
   if (!isPlainObject(raw)) return { config: null, problems: ['настройки должны быть JSON-объектом'], warnings }
@@ -243,7 +266,7 @@ export function validateConfig(raw) {
     if (typeof raw.markOfTheWeb !== 'boolean') problems.push('markOfTheWeb: true или false')
     else config.markOfTheWeb = raw.markOfTheWeb
   }
-  if (raw.ai !== undefined) config.ai = checkAi(raw.ai, problems)
+  if (raw.ai !== undefined) config.ai = checkAi(raw.ai, problems, platform)
   return { config: problems.length ? null : config, problems, warnings }
 }
 
@@ -258,7 +281,7 @@ export async function loadConfig({ dataDir, env, platform, homedir, fsp = fs.pro
     throw err
   }
   if (raw === null) throw new ConfigError(['файла настроек нет — выполните установку (install)'], paths.configFile)
-  const { config, problems, warnings } = validateConfig(raw)
+  const { config, problems, warnings } = validateConfig(raw, { platform })
   if (problems.length) throw new ConfigError(problems, paths.configFile)
   return { config, paths, warnings }
 }

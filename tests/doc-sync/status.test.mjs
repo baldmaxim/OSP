@@ -11,13 +11,16 @@ import { main } from '../../clients/doc-sync/lib/cli.js'
 import { resolvePaths } from '../../clients/doc-sync/lib/config.js'
 import { acquireLock } from '../../clients/doc-sync/lib/lock.js'
 import { EXIT, runLoop, runOnce } from '../../clients/doc-sync/lib/runner.js'
-import { createMemorySecretStore } from '../../clients/doc-sync/lib/secret.js'
+import { SecretError, createMemorySecretStore } from '../../clients/doc-sync/lib/secret.js'
 import { STATUS_EXIT, formatStatus, runStatus } from '../../clients/doc-sync/lib/status-command.js'
 import { AbortedError } from '../../clients/doc-sync/lib/util.js'
 import { baseConfig, fakeSleep, makeDirs, readAllFiles, storedFile } from './lib/helpers.mjs'
 import { TEST_KEY, startFakeApi, uuid } from './lib/fake-api.mjs'
 
 const BIN = fileURLToPath(new URL('../../clients/doc-sync/bin/doc-sync.js', import.meta.url))
+// Полный путь к «команде ИИ» в системе тестов (настройки требуют полный путь) и он же в шаблоне для проверки текста.
+const AI_EXE = process.platform === 'win32' ? 'C:\\Tools\\ai.exe' : '/opt/tools/ai'
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const collector = () => { const chunks = []; return { write: (text) => { chunks.push(String(text)); return true }, text: () => chunks.join('') } }
 
 describe('Команда status', () => {
@@ -196,7 +199,7 @@ describe('Команда status', () => {
   })
 
   it('очередь ИИ, команда задана: текущая заявка, последний запуск, ожидание повтора, «не удалось»', async () => {
-    writeConfig({ ai: { command: 'C:\\Tools\\ai.exe', args: ['{requestDir}'] } })
+    writeConfig({ ai: { command: AI_EXE, args: ['--id={requestId}'] } })
     const future = new Date(Date.now() + 3600 * 1000).toISOString()
     writeQueue({
       items: [{ requestId: uuid(1), number: 1051, reasons: ['files'], queuedAt: '2026-12-15T07:00:00.000Z', attempts: 1, nextAttemptAt: future, lastError: { at: '2026-12-15T07:30:00.000Z', message: 'код выхода 3', code: 3 } }],
@@ -205,25 +208,90 @@ describe('Команда status', () => {
     writeStatus({
       pid: null, state: 'idle', errors: [], counters: {},
       ai: {
-        configured: true, command: 'C:\\Tools\\ai.exe', queue: 1, current: { requestId: uuid(3), number: 1053, startedAt: '2026-12-15T07:40:00.000Z' },
+        configured: true, command: AI_EXE, queue: 1, current: { requestId: uuid(3), number: 1053, startedAt: '2026-12-15T07:40:00.000Z' },
         lastRun: { requestId: uuid(1), number: 1051, finishedAt: '2026-12-15T07:30:00.000Z', ok: false, durationMs: 1000, error: 'код выхода 3' }, failed: [],
       },
     })
     const { code, text } = await show()
     assert.equal(code, 0)
-    assert.match(text, /^Проверка ИИ: команда «C:\\Tools\\ai\.exe», в очереди: 1 \(ждут повтора: 1\)\.$/m)
+    assert.match(text, new RegExp(`^Проверка ИИ: команда «${escapeRe(AI_EXE)}», в очереди: 1 \\(ждут повтора: 1\\)\\.$`, 'm'))
     assert.match(text, /в очереди: заявка ID 1051 — новые файлы \(с 15\.12\.2026 10:00, попыток: 1, повтор не раньше /)
-    assert.match(text, /сейчас проверяется: заявка ID 1053, с 15\.12\.2026 10:40/)
+    // Процесса нет (pid null): запись о текущей заявке — след оборвавшегося запуска, а не сведение о работе.
+    assert.match(text, /запуск ИИ прерван: заявка ID 1053, начат 15\.12\.2026 10:40; программа остановилась/)
+    assert.ok(!text.includes('сейчас проверяется'))
     assert.match(text, /последний запуск: заявка ID 1051, ошибка: код выхода 3, 15\.12\.2026 10:30/)
     assert.match(text, /не удалось \(после 3 попыток\): заявка ID 1052 — таймаут 30 мин: команда остановлена, 15\.12\.2026 08:00/)
   })
 
   it('очередь ИИ при работающей программе: сводка из status.json, пока файл очереди недоступен', async () => {
-    writeConfig({ root: path.join(dirs.base, 'нет-такого-диска'), ai: { command: 'ai.exe' } })
-    writeStatus({ pid: null, state: 'idle', errors: [], counters: {}, ai: { configured: true, command: 'ai.exe', queue: 4, retrying: 1, current: null, lastRun: null, failed: [] } })
+    writeConfig({ root: path.join(dirs.base, 'нет-такого-диска'), ai: { command: AI_EXE } })
+    writeStatus({ pid: null, state: 'idle', errors: [], counters: {}, ai: { configured: true, command: AI_EXE, queue: 4, retrying: 1, current: null, lastRun: null, failed: [] } })
     const { text } = await show()
-    assert.match(text, /Проверка ИИ: команда «ai\.exe», в очереди: 4 \(ждут повтора: 1\)\./)
+    assert.match(text, new RegExp(`Проверка ИИ: команда «${escapeRe(AI_EXE)}», в очереди: 4 \\(ждут повтора: 1\\)\\.`))
     assert.match(text, /сейчас: команда не запущена/)
+  })
+
+  it('м1: процесс не найден, а в файле «идёт цикл» и «текущая заявка ИИ» — цикл прерван и запуск ИИ прерван; Планировщик — только подсказка', async () => {
+    const ai = { configured: true, command: AI_EXE, queue: 1, current: { requestId: uuid(3), number: 1053, startedAt: '2026-12-15T07:40:00.000Z' }, lastRun: null, failed: [] }
+    writeConfig({ ai: { command: AI_EXE } })
+    writeStatus({ pid: 99_999_999, state: 'syncing', progress: { done: 25, total: 400 }, errors: [], counters: {}, ai })
+    const dead = await show({ isAlive: () => false })
+    assert.equal(dead.code, 0)
+    assert.match(dead.text, /^Состояние: цикл прерван — процесс завершился, не закончив его \(обработано 25 из 400\)\.$/m)
+    assert.ok(!dead.text.includes('идёт цикл опроса'), 'устаревшее «идёт цикл» не показывается')
+    assert.ok(!dead.text.includes('сейчас проверяется'), 'устаревшее «сейчас проверяется» не показывается')
+    assert.match(dead.text, /запуск ИИ прерван: заявка ID 1053, начат 15\.12\.2026 10:40/)
+    assert.match(dead.text, /Процесс: не найден \(последний PID 99999999\).*Подсказка: если задача Планировщика заданий настроена, она запустит программу снова\./)
+
+    // Тот же файл при живом процессе: цикл идёт, заявка проверяется.
+    const alive = await show({ isAlive: () => true })
+    assert.match(alive.text, /^Состояние: идёт цикл опроса \(обработано 25 из 400\)\.$/m)
+    assert.match(alive.text, /сейчас проверяется: заявка ID 1053, с 15\.12\.2026 10:40/)
+    assert.ok(!alive.text.includes('прерван'))
+  })
+
+  it('м2: подсказка зависит от причины остановки — ключ не задан, не расшифровывается, отвергнут порталом; при неработающей программе — «запустите её»', async () => {
+    const stopped = (reason, message) => writeStatus({ pid: process.pid, state: 'stopped', stopped: { at: '2026-12-15T07:00:00.000Z', reason, message: `опрос остановлен: ${message}`, http: null, code: null }, errors: [], counters: {} })
+    stopped('auth', 'Ключ API отозван')
+    let out = await show({ isAlive: () => true })
+    assert.equal(out.code, 3)
+    assert.match(out.text, /Выпустите новый ключ на портале и задайте его \(«Сменить ключ\.cmd»\)\. Работающая программа подхватит новый ключ сама\./)
+
+    stopped('no_key', 'ключ API не задан — задайте ключ командой set-key')
+    out = await show({ isAlive: () => true })
+    assert.match(out.text, /Ключ API не задан: задайте его \(«Сменить ключ\.cmd»\)/)
+    assert.ok(!out.text.includes('Выпустите новый ключ'))
+
+    stopped('key_unreadable', 'Ключ не расшифровывается (другая учётная запись или ограниченный режим PowerShell)')
+    out = await show({ isAlive: () => true })
+    assert.match(out.text, /Ключ не расшифровывается: программа запущена под другой учётной записью Windows.*ограниченном режиме языка.*«Сменить ключ\.cmd»/)
+    assert.ok(!out.text.includes('Выпустите новый ключ'))
+
+    out = await show({ isAlive: () => false })
+    assert.match(out.text, /Программа сейчас не запущена: после смены ключа запустите её\./)
+    assert.ok(!out.text.includes('подхватит'))
+  })
+
+  it('м2: ключ есть, но не расшифровывается (DPAPI) — причина key_unreadable в status.json и в отчёте; ключ не задан — no_key', async () => {
+    const unreadable = {
+      kind: 'test',
+      async load() { throw new SecretError('Ключ не расшифровывается (другая учётная запись или ограниченный режим PowerShell). PowerShell завершился с кодом 1') },
+      async save() {}, async remove() {},
+    }
+    base.secret = unreadable
+    assert.equal((await runOnce(base)).exitCode, EXIT.STOPPED)
+    assert.equal(JSON.parse(fs.readFileSync(statusFile, 'utf8')).stopped.reason, 'key_unreadable')
+    assert.equal(api.calls.length, 0, 'к порталу без ключа не обращаемся')
+    let out = await show({ isAlive: () => false })
+    assert.equal(out.code, 3)
+    assert.match(out.text, /Состояние: опрос остановлен: Ключ не расшифровывается/)
+    assert.match(out.text, /другой учётной записью Windows/)
+
+    base.secret = createMemorySecretStore()
+    assert.equal((await runOnce(base)).exitCode, EXIT.STOPPED)
+    assert.equal(JSON.parse(fs.readFileSync(statusFile, 'utf8')).stopped.reason, 'no_key')
+    out = await show({ isAlive: () => false })
+    assert.match(out.text, /Ключ API не задан: задайте его/)
   })
 
   it('неверные настройки и повреждённый status.json: сообщение вместо падения, код 0', async () => {

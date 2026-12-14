@@ -8,6 +8,8 @@ import { makeDirs } from './lib/helpers.mjs'
 
 const OBJECT_ID = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
 const problemsOf = (raw) => validateConfig(raw).problems.join('\n')
+// Полный путь к исполняемому файлу в системе, на которой идут тесты.
+const AI_EXE = process.platform === 'win32' ? 'C:\\Tools\\ai.exe' : '/opt/tools/ai'
 
 describe('Настройки: значения по умолчанию и корректный файл', () => {
   it('пустой объект даёт значения по умолчанию из плана', () => {
@@ -30,7 +32,7 @@ describe('Настройки: значения по умолчанию и кор
       objectFolders: { [OBJECT_ID.toUpperCase()]: '1. Кинг' },
       pollMinutes: 10, downloads: 2, proxy: 'http://proxy.local:3128',
       registry: { allDs: true },
-      ai: { command: 'ai.cmd', args: ['--x'], statuses: ['new', 'done'], triggers: ['files'], timeoutMin: 45 },
+      ai: { command: AI_EXE, args: ['--x', '--id={requestId}', '{requestNumber}'], statuses: ['new', 'done'], triggers: ['files'], timeoutMin: 45 },
     })
     assert.deepEqual(problems, [])
     assert.deepEqual(warnings, [])
@@ -40,7 +42,7 @@ describe('Настройки: значения по умолчанию и кор
     assert.equal(config.downloads, 2)
     assert.equal(config.proxy, 'http://proxy.local:3128')
     assert.equal(config.registry.allDs, true)
-    assert.deepEqual(config.ai, { command: 'ai.cmd', args: ['--x'], statuses: ['new', 'done'], triggers: ['files'], timeoutMin: 45 })
+    assert.deepEqual(config.ai, { command: AI_EXE, args: ['--x', '--id={requestId}', '{requestNumber}'], statuses: ['new', 'done'], triggers: ['files'], timeoutMin: 45 })
   })
 
   it('незнакомые поля пропускаются с предупреждением, а не отказом', () => {
@@ -119,6 +121,30 @@ describe('Настройки: отказы', () => {
     assert.match(problemsOf({ ai: { timeoutMin: 0 } }), /ai.timeoutMin/)
     assert.match(problemsOf({ ai: 5 }), /ai/)
     assert.deepEqual(validateConfig({ ai: { statuses: [] } }).problems, [])
+  })
+
+  it('ai.command — только полный путь: имя без пути Windows ищет сначала в папке заявки, где команда запускается', () => {
+    const win = (command) => validateConfig({ ai: { command } }, { platform: 'win32' })
+    for (const ok of ['C:\\Tools\\ai.exe', 'D:/Tools/ai.exe', '\\\\srv\\share\\ai.exe']) assert.deepEqual(win(ok).problems, [], ok)
+    for (const bad of ['ai.exe', '.\\ai.exe', 'tools\\ai.exe', 'C:ai.exe', 'cmd']) {
+      assert.match(win(bad).problems.join('\n'), /ai\.command: нужен полный путь.*C:\\Tools\\ai\.exe/, bad)
+      assert.equal(win(bad).config, null, bad)
+    }
+    const posix = (command) => validateConfig({ ai: { command } }, { platform: 'linux' })
+    assert.deepEqual(posix('/opt/tools/ai').problems, [])
+    for (const bad of ['ai', './ai', 'tools/ai', 'C:\\Tools\\ai.exe']) assert.match(posix(bad).problems.join('\n'), /ai\.command: нужен полный путь.*\/opt\/tools\/ai/, bad)
+    assert.deepEqual(validateConfig({ ai: { command: null } }, { platform: 'win32' }).problems, [], 'команда не задана — очередь копится')
+  })
+
+  it('ai.args — только подстановки {requestId} и {requestNumber}: пути и имена из данных портала в аргументы не попадают', () => {
+    const check = (args) => validateConfig({ ai: { args } })
+    assert.deepEqual(check(['--id={requestId}', '{requestNumber}', '--json={"a":1}', '{}', 'без подстановок']).problems, [])
+    for (const name of ['requestDir', 'resultDir', 'objectName', 'неизвестно', 'HOME']) {
+      const out = check([`--x={${name}}`])
+      assert.match(out.problems.join('\n'), new RegExp(`ai\\.args\\[0\\]: подстановка \\{${name}\\} не допускается — в аргументах только \\{requestId\\} и \\{requestNumber\\}.*OSP_REQUEST_DIR`), name)
+      assert.equal(out.config, null, name)
+    }
+    assert.match(check(['ok', '{requestId}', '{resultDir}']).problems.join('\n'), /ai\.args\[2\]/, 'номер аргумента в замечании')
   })
 
   it('триггеры ИИ: card и history допустимы (по умолчанию выключены), порядок и повторы не важны', () => {
