@@ -1,17 +1,22 @@
 // `apply` для заявок: шаги 4–6 цикла (ТЗ, п. 5.3) — сравнить пакет с локальным состоянием, скачать новые файлы, разложить
 // по папкам, обновить карточку, переписку и историю. Подключается в runner.js фабрикой makeApply (интерфейс — шапка cycle.js).
+// Те же функции (settleRequest) использует шаг 0 (reconcile.js): он «заново применяет» принятый пакет к локальному диску.
 //
-// ── Запись файла в раскладке (layout.files[<id файла>]) — для этапа 6б ───────────────────────────────────────────────
+// ── Запись файла в раскладке (layout.files[<id файла>]) ───────────────────────────────────────────────────────────────
 //   layout = { folder: '<объект>/<контрагент>/ID 1051 — ДС' | null,   папка заявки от корня архива, «/»
 //              files: { '<id>': FileRecord },
-//              oldFolders: ['…'] }     прежние папки заявки, из которых ещё не всё перенесено (удаляются, когда опустеют)
+//              oldFolders: ['…'],      прежние папки заявки, из которых ещё не всё перенесено (удаляются, когда опустеют)
+//              pendingTrees: [{ from, to }],  папки внутри заявки, которые ещё нужно перенести по файлам (запись реестра
+//                                      сменила имя или отвязана от заявки)
+//              ownedPending: true }    «0. Карточка заявки.md» и другие файлы программы были заняты — дописать на шаге 0
 //   FileRecord = {
-//     name, category, section        имя на портале, категория, раздел ('concept' | 'uploads' | 'chat') по последнему пакету
+//     name, category, section        имя на портале, категория, раздел ('concept' | 'uploads' | 'chat' | 'registry') по последнему пакету
 //     base                           желаемое имя, из которого получен path (после санитизации, без приписок): сравнивается
 //                                    с новым желаемым, чтобы заметить переименование на портале
 //     path                           где файл лежит СЕЙЧАС (от корня архива, «/») или null, если байтов в папке нет
-//     size, mtimeMs, sha256          локальная копия: размер, время изменения и SHA-256 полученных байтов (посчитан программой;
-//                                    при `sha256: null` в пакете запоминается здесь)
+//     size, mtimeMs, sha256          байты С ПОРТАЛА: размер, время изменения и SHA-256 полученных байтов (посчитан программой;
+//                                    при `sha256: null` в пакете запоминается здесь). У файла, изменённого на ПК, это сведения
+//                                    об ОРИГИНАЛЕ, а последние размер и время изменения правки сотрудника — в `pc`
 //     declared                       SHA-256 из пакета на момент решения (или null)
 //     etag                           ETag объекта при скачивании (null — копия с локального файла)
 //     state                          'ok'                  байты получены и проверены
@@ -21,41 +26,58 @@
 //                                    'changed-in-storage'  409: объект в хранилище изменён, байтов нет
 //                                    'missing-in-storage'  410: объекта в хранилище нет, байтов нет
 //                                    'not-found'           404: файла из пакета нет на портале, пакет нужно перечитать
-//     nextTryAt                      ISO: не раньше этого времени пробовать скачать снова (409 и 404 — сразу, 410 — через сутки)
+//                                    'server-error'        5xx или неожиданный ответ на этот файл после повторов: байтов нет
+//     nextTryAt                      ISO: не раньше этого времени пробовать скачать снова (409 — сразу, 410 и 404 — через сутки,
+//                                    5xx — через 15 минут); у файла с байтами это повтор неудавшейся замены
 //     goneAt                         ISO: когда файл исчез из пакета (удалён или заменён на портале); тогда путь — в «9. Редакции»
-//     modifiedOnPc, pendingMove      флаги для 6б: файл изменён сотрудником (не трогать); перенос не удался (занят) или отложен
+//     modifiedOnPc, pc               файл изменён сотрудником (не перезаписывается и не служит источником копии); pc — размер и
+//                                    время изменения его правки. originalAt/originalPath — оригинал с портала рядом
+//     pendingMove, pendingSince      файл ждёт переноса (занят или остался в прежней папке; у изменённого на ПК — стоит не под тем
+//                                    именем, которое теперь на портале); с какого времени есть незавершённая работа
+//     movingTo, placingTo(+Sha, Size) запись о намерении ДО rename: после обрыва по ней узнают, что файл уже перенесён
+//     etagCheckAt                    когда в последний раз сверяли ETag объекта у файла в состоянии 'hash-mismatch'
 //   }
 // Желаемое положение не хранится: оно каждый раз вычисляется по пакету и настройкам (layout.js, planNames), поэтому записи не
-// устаревают. Шаг 0 (6б) вызывает те же planFileMoves и convergeMoves.
+// устаревают.
 //
-// Правила, которые держит apply:
-//   • Ничто локальное не удаляется. Исчезнувший с портала файл переносится в «9. Редакции» под именем
-//     `<имя> (до <дата>).<расширение>`. Удаляются только свои .part и пустые папки, которые программа освободила.
-//   • Сбой одного файла с 409, 410, 404 или несовпадением хеша пакет принять не мешает (ТЗ, п. 5.3). Сетевые сбои и 5xx
-//     пробрасываются: пакет не принимается, следующий цикл продолжит с места обрыва (.part, контрольные точки раскладки).
-//   • Контрольная точка раскладки пишется после каждого файла: после обрыва скачанное и разложенное известно.
+// Правила, которые держит apply (и шаг 0):
+//   • Из-за изменений на портале ничего локального не удаляется. Исчезнувший с портала файл переносится в «9. Редакции» под
+//     именем `<имя> (до <дата>).<расширение>`. Удаляются только свои .part и пустые папки, которые программа освободила сама.
+//   • НИКОГДА не писать поверх файла. Новые байты ложатся на свободное имя (freeRel); замена файла, байты которого не менялись
+//     на ПК, — прежние байты уходят в «9. Редакции» как `<имя> (до <дата>)`; изменённый на ПК остаётся как есть, новые байты —
+//     рядом ` (с портала <дата>)`; занятый — отметка pendingMove, готовый .part ждёт (повторной загрузки не будет).
+//   • Папка заявки при смене объекта, контрагента, типа или имени папки объекта переезжает целиком, по файлам (relocateTree),
+//     включая изменённые на ПК файлы, файлы сотрудников и всё созданное программой; ни один файл не перезаписывается (занято
+//     имя — приписка); занятые остаются с отметкой и переносятся на шаге 0; прежняя папка удаляется, когда опустела.
+//   • Сбой одного файла с 409, 410, 404, 5xx или несовпадением хеша пакет принять не мешает (ТЗ, п. 5.3). Сетевые сбои портала
+//     целиком пробрасываются: пакет не принимается, следующий цикл продолжит с места обрыва (.part, контрольные точки).
+//   • Контрольная точка раскладки пишется после каждого файла и каждого переноса, а перед rename — запись о намерении
+//     (movingTo, placingTo): после обрыва уже лежащий на месте файл принимается без скачивания и без дублей « (ID …)».
 //   • apply идемпотентен: повтор на том же пакете ничего не качает, не переименовывает и не переписывает файлы.
-//   • Файлы раздела «5. Основания и согласования» (записи реестра) — этап 6б. apply для записи реестра только обновляет
-//     карточку заявки, из которой она создана (номер и дата записи в разделе «Запись реестра»).
 import fs from 'node:fs'
 import path from 'node:path'
-import { isPlainObject, throwIfAborted } from './util.js'
-import { createDownloader, hashFile } from './download.js'
+import { formatDate, isPlainObject, throwIfAborted } from './util.js'
+import { ApiAuthError, ApiError } from './api.js'
+import { BUSY_CODES, createDownloader, hashFile } from './download.js'
 import {
-  CARD_FILE, CORRESPONDENCE_FILE, DISCUSSION_DIR, HISTORY_DIR, HISTORY_FILE, SECTIONS, SKELETON_DIRS,
+  CARD_FILE, CORRESPONDENCE_FILE, DISCUSSION_DIR, HISTORY_DIR, HISTORY_FILE, REGISTRY_RECORD_FILE, SECTIONS, SKELETON_DIRS,
   baseOfRel, dirOfRel, foldKey, joinRel, nameBudget, planNames, requestFolderSegments, revisionName,
-  sanitizeName, sectionOf, suffixedName,
+  sanitizeName, sectionOf, suffixedName, withSuffix,
 } from './layout.js'
+import { markFromInternet } from './motw.js'
 import { renderCard, renderCorrespondence, renderHistory, writeIfChanged } from './render.js'
 
-export const GONE_RETRY_MS = { 'missing-in-storage': 24 * 3600 * 1000, 'changed-in-storage': 0, 'not-found': 0 }
-const BUSY = new Set(['EBUSY', 'EPERM', 'EACCES'])
+const HOUR = 3600 * 1000
+export const GONE_RETRY_MS = { 'missing-in-storage': 24 * HOUR, 'changed-in-storage': 0, 'not-found': 24 * HOUR, 'server-error': HOUR / 4 }
+export const ETAG_CHECK_MS = HOUR
+const BUSY = BUSY_CODES
 
 export function normalizeLayout(raw) {
   const layout = isPlainObject(raw) ? structuredClone(raw) : {}
   if (typeof layout.folder !== 'string') layout.folder = null
   if (!isPlainObject(layout.files)) layout.files = {}
   if (!Array.isArray(layout.oldFolders)) layout.oldFolders = []
+  if (!Array.isArray(layout.pendingTrees)) layout.pendingTrees = []
   return layout
 }
 
@@ -83,6 +105,11 @@ async function runPool(jobs, size, worker) {
   if (failure) throw failure
 }
 
+// Сбой самого файла (5xx после повторов и неожиданный ответ), а не портала целиком (сеть, 429, 503): пакет принимается, файл
+// помечается «сбой сервера» и повторяется на шаге 0. 401 и 403 без кода ключа (ответ прокси) цикл прерывают — как раньше.
+const isFileFailure = (err) => err instanceof ApiError && !(err instanceof ApiAuthError)
+  && (err.kind === 'server' || (err.kind === 'unexpected' && err.status !== 401 && err.status !== 403))
+
 // Один движок на процесс: общий ограничитель скачиваний и карта «SHA-256 → файл» для повторного использования.
 const engines = new WeakMap()
 export function engineFor(deps, extra = {}) {
@@ -95,11 +122,11 @@ export function engineFor(deps, extra = {}) {
 }
 export const makeApply = (deps, extra) => engineFor(deps, extra).apply
 
-export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
+export function createEngine({ api, log, config }, { fsp = fs.promises, platform = process.platform, hash = hashFile, pause, readStream } = {}) {
   const root = config.root
   const syncDir = path.join(root, '.sync')
   const rootLength = root.length
-  const downloader = createDownloader({ api, syncDir, log, limit: config.downloads ?? 4, fsp })
+  const downloader = createDownloader({ api, syncDir, log, limit: config.downloads ?? 4, fsp, readStream })
   const abs = (rel) => path.join(root, ...rel.split('/'))
   const warned = new Set()
   const warnOnce = (event, fields) => {
@@ -108,16 +135,25 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
     warned.add(key)
     log.warn(event, fields)
   }
+  const statOrNull = (rel) => fsp.stat(abs(rel)).then((st) => st, (err) => { if (err?.code === 'ENOENT') return null; throw err })
   const exists = (rel) => fsp.lstat(abs(rel)).then(() => true, (err) => { if (err?.code === 'ENOENT') return false; throw err })
+  const markWeb = (rel) => markFromInternet(abs(rel), { enabled: config.markOfTheWeb !== false, platform, fsp, log })
+  const hashRel = (rel, signal) => hash(abs(rel), { signal })
 
   // ── Локальные файлы ───────────────────────────────────────────────────────────────────────────────────────────────
+  // Кандидаты на имя файла: желаемое, приписка с первыми 8 знаками ID, приписка с полным ID.
+  function candidateRels(plannedRel, id, base) {
+    const dir = dirOfRel(plannedRel)
+    const budget = nameBudget(rootLength, dir)
+    return [baseOfRel(plannedRel), suffixedName(base, ` (ID ${String(id).slice(0, 8)})`, budget), suffixedName(base, ` (ID ${id})`, budget)]
+      .map((name) => joinRel(dir, name))
+  }
+
   // Свободное имя на диске: желаемое, иначе с припиской ID (посторонний файл с таким именем не затираем).
   async function freeRel(planned, id, base, currentRel = null) {
     const dir = dirOfRel(planned)
     const budget = nameBudget(rootLength, dir)
-    const candidates = [baseOfRel(planned), suffixedName(base, ` (ID ${String(id).slice(0, 8)})`, budget), suffixedName(base, ` (ID ${id})`, budget)]
-    for (const name of candidates) {
-      const rel = joinRel(dir, name)
+    for (const rel of candidateRels(planned, id, base)) {
       if ((currentRel && foldKey(rel) === foldKey(currentRel)) || !(await exists(rel))) return rel
     }
     for (let n = 2; ; n++) {
@@ -126,22 +162,73 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
     }
   }
 
-  // Размер и время изменения как в записи — файл не тронут. Иначе решает SHA-256 (ТЗ, п. 5.5).
-  // Возвращает 'ok' | 'missing' | 'modified'; при 'ok' обновляет size и mtimeMs в записи.
+  // Свободное имя с произвольной припиской (оригинал рядом, перенос папки).
+  async function freeNamed(dirRel, name, tag) {
+    const budget = nameBudget(rootLength, dirRel)
+    for (const candidate of [name, suffixedName(name, ` (${tag})`, budget)]) {
+      const rel = joinRel(dirRel, candidate)
+      if (!(await exists(rel))) return rel
+    }
+    for (let n = 2; ; n++) {
+      const rel = joinRel(dirRel, suffixedName(name, ` (${tag}) (${n})`, budget))
+      if (!(await exists(rel))) return rel
+    }
+  }
+
+  // Есть ли среди кандидатов файл с нужным содержимым (размер и SHA-256), и стоит ли под желаемым именем другой файл.
+  async function findOnDisk(rels, { sha256, size }, signal) {
+    let plainDiffers = false
+    for (const [index, rel] of rels.entries()) {
+      const st = await statOrNull(rel)
+      if (!st || !st.isFile()) continue
+      let same = false
+      if (!(Number.isFinite(size) && st.size !== size) && sha256) {
+        try {
+          same = (await hashRel(rel, signal)).sha256 === sha256
+        } catch (err) {
+          if (!BUSY.has(err?.code) && err?.code !== 'ENOENT') throw err
+        }
+      }
+      if (same) return { same: rel, st, plainDiffers }
+      if (index === 0) plainDiffers = true
+    }
+    return { same: null, st: null, plainDiffers }
+  }
+
+  const sameStat = (st, seen) => seen && st.size === seen.size && Math.floor(st.mtimeMs) === Math.floor(seen.mtimeMs)
+
+  // Файл на месте или правка сотрудника (ТЗ, п. 5.5): размер и время изменения как в записи — файл не тронут, иначе решает
+  // SHA-256. Возвращает 'ok' | 'missing' | 'modified' | 'busy' (занят — хеш посчитать нельзя). Сама ставит и снимает
+  // modifiedOnPc и запоминает в pc последние размер и время правки, чтобы не хешировать её каждый цикл.
   async function inspectLocal(rec) {
     let st
     try {
       st = await fsp.stat(abs(rec.path))
     } catch (err) {
       if (err?.code === 'ENOENT') return 'missing'
+      if (BUSY.has(err?.code)) return 'busy'
       throw err
     }
-    if (st.size === rec.size && Math.floor(st.mtimeMs) === Math.floor(rec.mtimeMs)) return 'ok'
-    const { sha256 } = await hashFile(abs(rec.path))
-    if (sha256 !== rec.sha256) return 'modified'
-    rec.size = st.size
-    rec.mtimeMs = st.mtimeMs
-    return 'ok'
+    if (sameStat(st, rec.modifiedOnPc ? rec.pc : rec)) return rec.modifiedOnPc ? 'modified' : 'ok'
+    let actual
+    try {
+      actual = await hashRel(rec.path)
+    } catch (err) {
+      if (err?.code === 'ENOENT') return 'missing'
+      if (BUSY.has(err?.code)) return 'busy'
+      throw err
+    }
+    if (actual.sha256 === rec.sha256) {
+      // Совпал с оригиналом (в том числе правку сотрудник откатил): файл снова «на портале».
+      rec.size = st.size
+      rec.mtimeMs = st.mtimeMs
+      delete rec.modifiedOnPc
+      delete rec.pc
+      return 'ok'
+    }
+    rec.modifiedOnPc = true
+    rec.pc = { size: st.size, mtimeMs: st.mtimeMs }
+    return 'modified'
   }
 
   // Перенос файла. Занятый файл Windows (EBUSY, EPERM, EACCES) — не ошибка: 'busy', повторит шаг 0.
@@ -156,28 +243,14 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
     }
   }
 
-  // Пустые папки, которые программа освободила: дерево из одних пустых папок снимается снизу вверх, затем пустые
-  // родители выше (но не корень архива). Папка с файлом — хоть одним — остаётся целиком.
-  async function pruneEmptyTree(dir) {
-    let entries
-    try {
-      entries = await fsp.readdir(dir, { withFileTypes: true })
-    } catch (err) {
-      if (err?.code === 'ENOENT') return true
-      throw err
-    }
-    for (const entry of entries) if (entry.isDirectory()) await pruneEmptyTree(path.join(dir, entry.name))
-    try {
-      await fsp.rmdir(dir)
-      return true
-    } catch (err) {
-      if (['ENOTEMPTY', 'EEXIST', 'EBUSY', 'EPERM', 'EACCES'].includes(err?.code)) return false
-      if (err?.code === 'ENOENT') return true
-      throw err
-    }
-  }
+  // Пустая папка и пустые родители выше (но не корень архива). Не пустую папку не трогаем.
   async function pruneFolder(rel) {
-    if (!(await pruneEmptyTree(abs(rel)))) return false
+    try {
+      await fsp.rmdir(abs(rel))
+    } catch (err) {
+      if (err?.code === 'ENOENT') { /* уже нет */ } else if (['ENOTEMPTY', 'EEXIST', 'EBUSY', 'EPERM', 'EACCES'].includes(err?.code)) return false
+      else throw err
+    }
     for (let parent = dirOfRel(rel); parent; parent = dirOfRel(parent)) {
       try {
         await fsp.rmdir(abs(parent))
@@ -188,11 +261,80 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
     return true
   }
 
+  // Перенос папки по файлам (ТЗ, п. 5.5): всё содержимое — файлы заявки, файлы сотрудников, изменённые на ПК, созданное
+  // программой — переезжает на то же место внутри новой папки. Ни один файл не перезаписывается: занятое имя получает
+  // приписку. Файлы, принадлежащие программе (isOwned: карточка, переписка, история, описание записи реестра), перезаписываются
+  // в новом месте. Занятые (EBUSY, EPERM, EACCES) остаются, о них сообщает result.busy. Опустевшие папки снимаются, в том числе
+  // пустые папки сотрудника: их тоже переносят (создают на новом месте). rec-ы раскладки получают новый путь сразу, а перед
+  // rename — запись movingTo и контрольная точка (persist).
+  async function relocateTree(fromRel, toRel, { layout, persist, isOwned = () => false, signal }) {
+    const result = { moved: 0, busy: 0 }
+    if (foldKey(fromRel) === foldKey(toRel) || foldKey(toRel).startsWith(`${foldKey(fromRel)}/`)) return result
+    const tracked = new Map()
+    for (const [id, rec] of Object.entries(layout.files)) if (rec.path) tracked.set(foldKey(rec.path), { id, rec })
+
+    async function walk(fromDir, toDir, relInside) {
+      let entries
+      try {
+        entries = await fsp.readdir(abs(fromDir), { withFileTypes: true })
+      } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return
+        throw err
+      }
+      await fsp.mkdir(abs(toDir), { recursive: true })
+      for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+        throwIfAborted(signal)
+        const from = joinRel(fromDir, entry.name)
+        const inside = joinRel(relInside, entry.name)
+        if (entry.isDirectory()) {
+          await walk(from, joinRel(toDir, entry.name), inside)
+          try {
+            await fsp.rmdir(abs(from))
+          } catch (err) {
+            if (!['ENOTEMPTY', 'EEXIST', 'EBUSY', 'EPERM', 'EACCES', 'ENOENT'].includes(err?.code)) throw err
+          }
+          continue
+        }
+        const known = tracked.get(foldKey(from))
+        let to = joinRel(toDir, entry.name)
+        if (await exists(to)) {
+          if (!isOwned(inside)) to = await freeNamed(toDir, entry.name, known ? `ID ${String(known.id).slice(0, 8)}` : 'из прежней папки')
+        }
+        if (known) {
+          known.rec.movingTo = to
+          await persist()
+        }
+        try {
+          await fsp.rename(abs(from), abs(to))
+        } catch (err) {
+          if (known) delete known.rec.movingTo
+          if (BUSY.has(err?.code)) {
+            result.busy++
+            if (known) known.rec.pendingMove = true
+            continue
+          }
+          throw err
+        }
+        result.moved++
+        if (known) {
+          known.rec.path = to
+          delete known.rec.movingTo
+          tracked.delete(foldKey(from))
+          tracked.set(foldKey(to), known)
+          log.info('file_moved', { fileId: known.id })
+        }
+      }
+    }
+    await walk(fromRel, toRel, '')
+    if (result.moved) await persist()
+    return result
+  }
+
   // ── Повторное использование по SHA-256 ────────────────────────────────────────────────────────────────────────────
   // Карта «SHA-256 → ссылки на файлы» строится один раз за процесс из буфера и дополняется по ходу. Путь в ней не
   // хранится: он берётся из живой раскладки в момент использования, поэтому карта не устаревает от переносов.
   const reuse = { map: new Map(), scanned: false }
-  const usable = (rec) => rec?.state === 'ok' && rec.path && rec.sha256 && !rec.modifiedOnPc
+  const usable = (rec) => (rec?.state === 'ok' || rec?.state === 'hash-mismatch') && rec.path && rec.sha256 && !rec.modifiedOnPc && !rec.goneAt
   const addReuse = (sha, ref) => {
     if (!sha) return
     if (!reuse.map.has(sha)) reuse.map.set(sha, new Map())
@@ -221,7 +363,8 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
     mutate(layout.files[ref.fileId])
     await ctx.buffer.updateLayout('request', ref.id, layout, {})
   }
-  // Копия по SHA-256 из локального файла: источник пересчитывается при копировании; не совпал — не используется.
+  // Копия по SHA-256 из локального файла: источник пересчитывается при копировании; не совпал — не используется; занят
+  // (открыт в Word) — сейчас непригоден, файл скачивается, источник остаётся в карте.
   async function tryReuse(file, current, ctx) {
     await scanReuse(ctx)
     const refs = reuse.map.get(file.sha256)
@@ -234,7 +377,8 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
         continue
       }
       const copy = await downloader.copyForReuse({ id: file.id, src: abs(rec.path), size: file.size, sha256: file.sha256, signal: ctx.signal })
-      if (copy.ok) return { status: 'ok', part: copy.part, size: copy.size, sha256: copy.sha256, etag: null, downloads: 0, reused: true }
+      if (copy.ok) return { status: 'ok', part: copy.part, size: copy.size, sha256: copy.sha256, etag: copy.etag ?? null, downloads: 0, reused: true }
+      if (copy.reason === 'busy') continue
       refs.delete(key)
       if (copy.reason === 'changed') {
         log.warn('reuse_source_changed', { fileId: ref.fileId, requestId: ref.id })
@@ -247,13 +391,15 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
   }
 
   // ── Желаемые положения ────────────────────────────────────────────────────────────────────────────────────────────
+  const dirFor = (f, layout) => f.dirRel ?? joinRel(layout.folder, ...SECTIONS[sectionOf(f)])
+
   // Элементы для planNames: файлы пакета в своих разделах и исчезнувшие (с байтами) в «9. Редакции».
-  function planItems(pkg, layout, pinned) {
-    const files = [...(pkg.files ?? [])].sort(byUpload)
-    const inPackage = new Set(files.map((f) => f.id))
-    const items = files.map((f) => {
+  function planItems(files, layout, pinned) {
+    const sorted = [...files].sort(byUpload)
+    const inPackage = new Set(sorted.map((f) => f.id))
+    const items = sorted.map((f) => {
       const rec = layout.files[f.id]
-      return { id: f.id, dir: joinRel(layout.folder, ...SECTIONS[sectionOf(f)]), base: sanitizeName(f.name), current: rec?.path ?? null, placedBase: rec?.base ?? null, pinned: pinned.has(f.id) }
+      return { id: f.id, dir: dirFor(f, layout), base: sanitizeName(f.name), current: rec?.path ?? null, placedBase: rec?.base ?? null, pinned: pinned.has(f.id) }
     })
     for (const [id, rec] of Object.entries(layout.files).sort(([a], [b]) => (a < b ? -1 : 1))) {
       if (inPackage.has(id) || !rec.goneAt || !rec.path) continue
@@ -261,37 +407,74 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
     }
     return items
   }
-  const planFileMoves = (pkg, layout, pinned = new Set()) => planNames(planItems(pkg, layout, pinned), { rootLength })
+  const planFileMoves = (files, layout, pinned = new Set()) => planNames(planItems(files, layout, pinned), { rootLength })
 
-  // Свести положение файлов к желаемому (переименование на портале, уход в «9. Редакции», смена папки заявки).
-  // Файл, изменённый на ПК, и занятый файл остаются на месте с отметкой pendingMove (их переносит шаг 0, этап 6б).
-  async function convergeMoves({ pkg, layout, pinned, stats }) {
-    const plan = planFileMoves(pkg, layout, pinned)
-    const names = new Map((pkg.files ?? []).map((f) => [f.id, f.name]))
+  // Файл, изменённый на ПК, остаётся под своим именем; «ожидает переноса» он, пока на портале у него другое имя или раздел.
+  const stands = (rec, f, layout) => foldKey(dirOfRel(rec.path)) === foldKey(dirFor(f, layout)) && rec.base === sanitizeName(f.name)
+
+  // Нашёлся ли пропавший файл на ожидаемом месте или под приписками ID (процесс умер между rename и контрольной точкой).
+  async function recoverMissing(rec, target, signal) {
+    if (!target || !rec.sha256) return null
+    const rels = candidateRels(target.rel, '', target.base)
+    const found = await findOnDisk(rels, { sha256: rec.sha256, size: rec.size }, signal)
+    return found.same ? { rel: found.same, st: found.st } : null
+  }
+
+  // Свести положение файлов к желаемому (переименование на портале, уход в «9. Редакции», незавершённые переносы).
+  // Изменённый на ПК файл не переименовывается и не переносится (кроме переезда папки, relocateTree); занятый остаётся с
+  // отметкой pendingMove (его переносит шаг 0). Контрольная точка — после каждого переноса.
+  async function convergeMoves({ files, layout, pinned, stats, persist, signal }) {
+    const plan = planFileMoves(files, layout, pinned)
+    const byId = new Map(files.map((f) => [f.id, f]))
     let changed = false
     for (const [id, rec] of Object.entries(layout.files)) {
       if (!rec.path) continue
+      throwIfAborted(signal)
       const target = plan.get(id)
       if (!target || target.rel === rec.path) {
-        if (target?.kept && rec.pendingMove) delete rec.pendingMove
+        if (target?.kept && rec.pendingMove && !rec.modifiedOnPc) delete rec.pendingMove
         continue
       }
       if (rec.modifiedOnPc) {
-        rec.pendingMove = true
-        pinned.add(id)
-        stats.pending++
-        continue
+        // Файл уже известен как изменённый: проверка нужна, только чтобы заметить, что его удалили или вернули к оригиналу.
+        const verdict = await inspectLocal(rec)
+        if (verdict === 'missing') {
+          log.warn('file_missing_locally', { fileId: id })
+          rec.path = null
+          delete rec.modifiedOnPc
+          delete rec.pc
+          delete rec.pendingMove
+          changed = true
+          continue
+        }
+        if (verdict !== 'ok') {
+          pinned.add(id)
+          continue
+        }
+        // Правку откатили: файл снова обычный, переносится как любой другой.
       }
       const verdict = await inspectLocal(rec)
       if (verdict === 'missing') {
-        log.warn('file_missing_locally', { fileId: id })
-        rec.path = null
+        const found = await recoverMissing(rec, target, signal)
+        if (found) {
+          rec.path = found.rel
+          rec.size = found.st.size
+          rec.mtimeMs = found.st.mtimeMs
+          log.info('file_found_at_target', { fileId: id })
+        } else {
+          log.warn('file_missing_locally', { fileId: id })
+          rec.path = null
+        }
         delete rec.pendingMove
         changed = true
         continue
       }
       if (verdict === 'modified') {
-        rec.modifiedOnPc = true
+        pinned.add(id)
+        changed = true
+        continue
+      }
+      if (verdict === 'busy') {
         rec.pendingMove = true
         pinned.add(id)
         stats.pending++
@@ -299,38 +482,64 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
         continue
       }
       const destination = await freeRel(target.rel, id, target.base, rec.path)
+      rec.movingTo = destination
+      await persist()
       const result = await moveFile(rec.path, destination)
+      delete rec.movingTo
       if (result === 'busy') {
         rec.pendingMove = true
         pinned.add(id)
         stats.pending++
         changed = true
+        await persist()
         continue
       }
       log.info('file_moved', { fileId: id })
       rec.path = destination
       rec.base = target.base
-      if (names.has(id)) rec.name = names.get(id)
+      const f = byId.get(id)
+      if (f) rec.name = f.name
       delete rec.pendingMove
       stats.moved++
       changed = true
+      await persist()
     }
     return changed
   }
 
+  // ── Принятие байтов ───────────────────────────────────────────────────────────────────────────────────────────────
+  // Запись для файла с байтами (общие поля).
+  const fileFields = (f, planned, extra = {}) => ({
+    name: f.name, category: f.category, section: f.dirRel ? 'registry' : sectionOf(f), base: planned.base, declared: f.sha256 ?? null, ...extra,
+  })
+
+  // «Отпечаток не совпал» или «ок» по результату загрузки.
+  function applyVerdict(rec, got, stats) {
+    const mismatch = got.status === 'mismatch'
+    rec.state = mismatch ? 'hash-mismatch' : 'ok'
+    if (mismatch) {
+      rec.mismatch = got.reason
+      stats.mismatch++
+    } else delete rec.mismatch
+  }
+
   // ── apply заявки ──────────────────────────────────────────────────────────────────────────────────────────────────
-  async function applyRequest({ id, next, ctx }) {
-    const pkg = next.package
+  // Общая часть apply и шага 0. persist(layout) записывает промежуточную раскладку (checkpointLayout или updateLayout).
+  // Возвращает { layout, marks, stats }.
+  async function settleRequest({ id, pkg, layout, ctx, persist: persistLayout, prevAccepted, missingSince = null, contract = null }) {
     const req = pkg.request
     const signal = ctx.signal
     const nowIso = ctx.now().toISOString()
-    const layout = normalizeLayout(ctx.layout)
-    const stats = { downloaded: 0, reused: 0, gone: 0, moved: 0, pending: 0, mismatch: 0, changedInStorage: 0, missingInStorage: 0, notFound: 0 }
-    const checkpoint = () => ctx.checkpointLayout(structuredClone(layout))
+    const reconciling = ctx.reason === 'reconcile'
+    const stats = { downloaded: 0, reused: 0, gone: 0, moved: 0, pending: 0, mismatch: 0, changedInStorage: 0, missingInStorage: 0, notFound: 0, serverError: 0, adopted: 0, restored: 0 }
+    const persist = () => persistLayout(structuredClone(layout))
     const current = { id, layout }
 
-    // 1. Папка заявки. Смена объекта, контрагента, типа или имени папки объекта: прежняя папка запоминается, файлы
-    // переносятся по одному ниже, опустевшая папка удаляется. Различие только в регистре — та же папка в Windows.
+    // 0. Прерванные операции прошлого запуска: файл уже перенесён или уже положен, а раскладка не успела записаться.
+    await recoverJournals(layout, signal)
+
+    // 1. Папка заявки. Смена объекта, контрагента, типа или имени папки объекта: прежняя папка запоминается, содержимое
+    // переносится по файлам ниже, опустевшая папка удаляется. Различие только в регистре — та же папка в Windows.
     let folderRel = requestFolderSegments(req, config.objectFolders, warnOnce).join('/')
     if (layout.folder && foldKey(layout.folder) === foldKey(folderRel)) folderRel = layout.folder
     else if (layout.folder && !layout.oldFolders.includes(layout.folder)) layout.oldFolders.push(layout.folder)
@@ -346,22 +555,12 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
       rec.category = f.category
       rec.section = sectionOf(f)
       if (rec.goneAt) rec.goneAt = null
-      if (rec.state === 'ok' && f.sha256) {
-        if (f.sha256 === rec.sha256) rec.declared = f.sha256
-        else {
-          // Портал посчитал SHA-256 позже, и он не совпал с полученными байтами: это то же «отпечаток не совпал».
-          rec.state = 'hash-mismatch'
-          rec.declared = f.sha256
-          rec.mismatch = 'sha256'
-          stats.mismatch++
-          log.warn('file_hash_mismatch', { fileId: f.id, declared: f.sha256, actual: rec.sha256 })
-        }
-      } else if (rec.state === 'hash-mismatch' && f.sha256 && f.sha256 === rec.sha256) {
-        // Заявленный отпечаток исправили на сервере и он теперь равен нашим байтам: файл верный.
+      // Заявленный отпечаток исправили на сервере, и он теперь равен нашим байтам: файл верный.
+      if (rec.state === 'hash-mismatch' && f.sha256 && f.sha256 === rec.sha256) {
         rec.state = 'ok'
         rec.declared = f.sha256
         delete rec.mismatch
-      }
+      } else if (rec.state === 'ok' && f.sha256 && f.sha256 === rec.sha256) rec.declared = f.sha256
     }
     for (const [fileId, rec] of Object.entries(layout.files)) {
       if (inPackage.has(fileId) || rec.goneAt) continue
@@ -370,117 +569,386 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
       log.info('file_gone_from_portal', { fileId })
     }
 
-    // 3. Что лежит на месте, а что нужно перенести: уход в «9. Редакции», переименование, смена папки заявки.
-    const pinned = new Set(Object.entries(layout.files).filter(([, rec]) => rec.modifiedOnPc).map(([fileId]) => fileId))
-    if (await convergeMoves({ pkg, layout, pinned, stats })) await checkpoint()
+    // 3. Переезд папок по файлам: прежние папки заявки и папки внутри неё (оставлены этапом реестра).
+    await ensureSkeleton(folderRel)
+    const ownedPaths = (root0) => (inside) => ownedRelInside(root0, inside)
+    for (const old of [...layout.oldFolders]) {
+      const result = await relocateTree(old, folderRel, { layout, persist, isOwned: ownedPaths(old), signal })
+      if (result.moved) stats.moved += result.moved
+      stats.pending += result.busy
+      if (await pruneFolder(old)) layout.oldFolders = layout.oldFolders.filter((x) => x !== old)
+    }
+    for (const tree of [...layout.pendingTrees]) {
+      const result = await relocateTree(tree.from, tree.to, { layout, persist, isOwned: ownedPaths(tree.from), signal })
+      stats.pending += result.busy
+      if (await pruneFolder(tree.from)) layout.pendingTrees = layout.pendingTrees.filter((x) => x !== tree)
+    }
 
-    // 4. Файлы, которые нужно получить: новые, без байтов (если пора), с «отпечаток не совпал» при смене условий.
+    // 4. Что лежит на месте, а что нужно перенести: уход в «9. Редакции», переименование.
+    const pinned = new Set(Object.entries(layout.files).filter(([, rec]) => rec.modifiedOnPc).map(([fileId]) => fileId))
+    if (await convergeMoves({ files, layout, pinned, stats, persist, signal })) await persist()
+
+    // 5. Файлы, которые нужно получить: новые, без байтов (если пора), повторы, замены.
+    const byId = new Map(files.map((f) => [f.id, f]))
+    const plan = planFileMoves(files, layout, pinned)
     const jobs = []
     for (const f of files) {
       const rec = layout.files[f.id]
-      if (!rec || !rec.path) {
-        if (rec && rec.nextTryAt && rec.nextTryAt > nowIso) continue
-        jobs.push({ file: f, reset: false })
-      } else if (rec.state === 'hash-mismatch' && !rec.modifiedOnPc) {
-        if ((f.sha256 ?? null) !== (rec.declared ?? null)) jobs.push({ file: f, reset: true })
-        else if (rec.etag) {
-          // Конечное состояние: не качаем, пока не сменится ETag объекта. Спрашивает только HEAD, содержимое не читается.
-          const etag = await downloader.headEtag(f.id, { signal })
-          if (etag && etag !== rec.etag) jobs.push({ file: f, reset: true })
-        }
-      }
+      const job = await jobFor(f, rec, { nowIso, reconciling })
+      if (job) jobs.push(job)
     }
 
-    const plan = planFileMoves(pkg, layout, pinned)
-    await ensureSkeleton(folderRel)
-    const place = async (file, rec, got, reset) => {
-      const planned = plan.get(file.id)
-      const overwrite = reset && rec?.path
-      const destination = overwrite ? rec.path : await freeRel(planned.rel, file.id, planned.base)
-      try {
-        await downloader.placePart(file.id, abs(destination), { overwrite: !!overwrite })
-      } catch (err) {
-        if (overwrite && BUSY.has(err?.code)) {
-          log.warn('file_replace_busy', { fileId: file.id })
-          return
+    const failure = (f, rec, state, info = {}) => {
+      const wait = GONE_RETRY_MS[state]
+      const nextTryAt = new Date(ctx.now().getTime() + wait).toISOString()
+      if (rec?.path) {
+        // Байты уже есть (новая загрузка не удалась): состояние файла не меняем, повтор — позже.
+        rec.nextTryAt = nextTryAt
+      } else {
+        layout.files[f.id] = {
+          name: f.name, category: f.category, section: f.dirRel ? 'registry' : sectionOf(f), base: null, path: null, size: f.size ?? null, mtimeMs: null,
+          sha256: null, declared: f.sha256 ?? null, etag: null, state, goneAt: null, nextTryAt,
         }
-        throw err
       }
+      log.warn('file_not_received', { fileId: f.id, state, http: info.http ?? null, code: info.code ?? null })
+    }
+
+    // Новые байты есть (.part или копия): положить на место, ничего не перезаписывая.
+    const settleBytes = async (f, rec, got) => {
+      const planned = plan.get(f.id) ?? { rel: joinRel(dirFor(f, layout), sanitizeName(f.name)), base: sanitizeName(f.name) }
+      const candidates = candidateRels(planned.rel, f.id, planned.base)
+      if (rec?.path) return replaceBytes(f, rec, got, planned)
+      // Файл мог уже лежать на месте (буфер восстановлен, или процесс умер после rename): тот же SHA-256 — не плодим дубль.
+      const found = await findOnDisk(candidates, { sha256: got.sha256, size: got.size }, signal)
+      if (found.same) {
+        layout.files[f.id] = adoptedRecord(f, planned, found, got)
+        applyVerdict(layout.files[f.id], got, stats)
+        stats.adopted++
+        log.info('file_adopted', { fileId: f.id })
+        await downloader.discard(f.id)
+        await persist()
+        return null
+      }
+      return placeNew(f, rec, got, planned)
+    }
+
+    const adoptedRecord = (f, planned, found, got) => ({
+      ...fileFields(f, planned), path: found.same, size: found.st.size, mtimeMs: found.st.mtimeMs, sha256: got.sha256, etag: got.etag ?? null,
+      goneAt: null, nextTryAt: null, state: 'ok',
+    })
+
+    async function placeNew(f, rec, got, planned) {
+      const destination = await freeRel(planned.rel, f.id, planned.base)
+      // Намерение пишется до rename: если процесс умрёт между rename и контрольной точкой, файл будет принят без повторной загрузки.
+      layout.files[f.id] = {
+        ...fileFields(f, planned), path: null, size: got.size, mtimeMs: null, sha256: got.sha256, etag: got.etag ?? null, goneAt: null, nextTryAt: null,
+        state: got.status === 'mismatch' ? 'hash-mismatch' : 'ok', placingTo: destination, placingSha: got.sha256, placingSize: got.size,
+      }
+      await persist()
+      try {
+        await downloader.placePart(f.id, abs(destination))
+      } catch (err) {
+        if (!BUSY.has(err?.code)) throw err
+        log.warn('file_place_busy', { fileId: f.id })
+        delete layout.files[f.id].placingTo
+        stats.pending++
+        layout.files[f.id].pendingMove = true
+        await persist()
+        return null
+      }
+      await markWeb(destination)
       const st = await fsp.stat(abs(destination))
-      const mismatch = got.status === 'mismatch'
-      layout.files[file.id] = {
-        ...(rec ?? {}),
-        name: file.name, category: file.category, section: sectionOf(file), base: overwrite ? rec.base : planned.base,
-        path: destination, size: st.size, mtimeMs: st.mtimeMs, sha256: got.sha256, declared: file.sha256 ?? null, etag: got.etag ?? null,
-        state: mismatch ? 'hash-mismatch' : 'ok', goneAt: null, nextTryAt: null,
-      }
-      if (mismatch) {
-        layout.files[file.id].mismatch = got.reason
-        stats.mismatch++
-      } else delete layout.files[file.id].mismatch
+      const next = layout.files[f.id]
+      Object.assign(next, { path: destination, size: st.size, mtimeMs: st.mtimeMs })
+      delete next.placingTo
+      delete next.placingSha
+      delete next.placingSize
+      delete next.pendingMove
+      applyVerdict(next, got, stats)
       if (got.reused) stats.reused++
       else stats.downloaded++
-      if (!mismatch) addReuse(got.sha256, { id, fileId: file.id })
-      await checkpoint()
-    }
-    const withoutBytes = (file, rec, state, got) => {
-      if (rec?.path) return // уже есть байты (новая загрузка не удалась): состояние файла не меняем
-      const wait = GONE_RETRY_MS[state]
-      layout.files[file.id] = {
-        name: file.name, category: file.category, section: sectionOf(file), base: null, path: null, size: file.size ?? null, mtimeMs: null,
-        sha256: null, declared: file.sha256 ?? null, etag: null, state, goneAt: null, nextTryAt: new Date(ctx.now().getTime() + wait).toISOString(),
-      }
-      log.warn('file_not_received', { fileId: file.id, state, http: got.http ?? null, code: got.code ?? null })
+      if (got.status !== 'mismatch') addReuse(got.sha256, { id, fileId: f.id })
+      await persist()
+      return destination
     }
 
-    const worker = async ({ file, reset }) => {
-      throwIfAborted(signal)
-      const rec = layout.files[file.id]
-      let got = file.sha256 ? await tryReuse(file, current, ctx) : null
-      got ??= await downloader.fetchFile({ id: file.id, size: file.size, sha256: file.sha256 ?? null, signal })
-      if (got.status === 'ok' || got.status === 'mismatch') return place(file, rec, got, reset)
-      if (got.status === 'changed') stats.changedInStorage++
-      else if (got.status === 'missing') stats.missingInStorage++
-      else stats.notFound++
-      withoutBytes(file, rec, got.status === 'changed' ? 'changed-in-storage' : got.status === 'missing' ? 'missing-in-storage' : 'not-found', got)
-      await checkpoint()
-      return undefined
+    // Замена байтов у файла, который уже лежит в папке (смена sha256 в пакете или ETag объекта; позже появился заявленный хеш).
+    // Поверх файла не пишем никогда (решение по судейству 6а, К1).
+    async function replaceBytes(f, rec, got, planned) {
+      if (got.sha256 === rec.sha256) {
+        // Те же байты: меняются только сведения (ETag, заявленный отпечаток, состояние); файл на диске не трогаем.
+        rec.etag = got.etag ?? rec.etag
+        rec.declared = f.sha256 ?? null
+        rec.nextTryAt = null
+        applyVerdict(rec, got, stats)
+        await downloader.discard(f.id)
+        await persist()
+        return null
+      }
+      const verdict = await inspectLocal(rec)
+      if (verdict === 'busy') {
+        // Файл открыт: готовый .part остаётся (с фактическим SHA-256 в .part.json) и берётся без повторной загрузки.
+        log.warn('file_replace_busy', { fileId: f.id })
+        rec.pendingMove = true
+        stats.pending++
+        await persist()
+        return null
+      }
+      if (verdict === 'modified') return placeOriginalBeside(f, rec, got)
+      if (verdict === 'ok') {
+        // Прежние байты — в «9. Редакции» как «<имя> (до <дата>)»; новые — на своё место (через freeRel).
+        const archive = await freeRel(joinRel(layout.folder, ...SECTIONS.revisions, revisionName(rec.name, nowIso)), f.id, revisionName(rec.name, nowIso))
+        const moved = await moveFile(rec.path, archive)
+        if (moved === 'busy') {
+          log.warn('file_replace_busy', { fileId: f.id })
+          rec.pendingMove = true
+          stats.pending++
+          await persist()
+          return null
+        }
+        log.info('file_archived_before_replace', { fileId: f.id })
+      }
+      // 'missing' — прежних байтов уже нет: просто новый файл.
+      layout.files[f.id] = { ...fileFields(f, planned), path: null, size: null, mtimeMs: null, sha256: null, etag: null, goneAt: null, nextTryAt: null, state: 'ok' }
+      return placeNew(f, null, got, planned)
     }
+
+    // Правка сотрудника цела; новые байты с портала — рядом, как оригинал « (с портала <дата>)».
+    async function placeOriginalBeside(f, rec, got) {
+      const stem = withSuffix(baseOfRel(rec.path), ` (с портала ${formatDate(nowIso)})`)
+      const destination = await freeNamed(dirOfRel(rec.path), stem, `ID ${String(f.id).slice(0, 8)}`)
+      try {
+        await downloader.placePart(f.id, abs(destination))
+      } catch (err) {
+        if (!BUSY.has(err?.code)) throw err
+        rec.pendingMove = true
+        await persist()
+        return null
+      }
+      await markWeb(destination)
+      const st = await fsp.stat(abs(destination))
+      Object.assign(rec, { size: st.size, mtimeMs: st.mtimeMs, sha256: got.sha256, etag: got.etag ?? null, declared: f.sha256 ?? null, originalAt: nowIso, originalPath: destination })
+      delete rec.nextTryAt
+      applyVerdict(rec, got, stats)
+      if (got.reused) stats.reused++
+      else stats.downloaded++
+      log.info('original_placed_beside', { fileId: f.id })
+      await persist()
+      return destination
+    }
+
+    const worker = async (job) => {
+      throwIfAborted(signal)
+      const { file: f } = job
+      const rec = layout.files[f.id]
+      try {
+        if (job.check) {
+          // Конечное состояние «отпечаток не совпал»: новая загрузка — только при смене ETag объекта. Спрашивает только HEAD.
+          const etag = await downloader.headEtag(f.id, { signal })
+          if (rec) rec.etagCheckAt = nowIso
+          if (!etag || etag === rec?.etag) return
+        }
+        // Файл с известным SHA-256 мог остаться на месте (потерян буфер): тот же хеш — принимаем, не скачивая.
+        if (!rec?.path && f.sha256 && !rec?.placingTo) {
+          const planned = plan.get(f.id)
+          const found = planned ? await findOnDisk(candidateRels(planned.rel, f.id, planned.base), { sha256: f.sha256, size: f.size }, signal) : null
+          if (found?.same) {
+            layout.files[f.id] = adoptedRecord(f, planned, found, { sha256: f.sha256, etag: null })
+            stats.adopted++
+            log.info('file_adopted', { fileId: f.id })
+            await persist()
+            return
+          }
+          if (found?.plainDiffers && !prevAccepted && !rec) {
+            // Буфера нет, а на ожидаемом месте лежит файл с тем же именем и другим содержимым: так выглядит правка сотрудника
+            // (ТЗ, п. 5.5). Файл не трогаем; оригинал с портала положим рядом (placeOriginals).
+            layout.files[f.id] = adoptModified(f, planned, await fsp.stat(abs(planned.rel)))
+            stats.adopted++
+            log.info('file_adopted_modified', { fileId: f.id })
+            await persist()
+            return
+          }
+        }
+        let got = f.sha256 ? await tryReuse(f, current, ctx) : null
+        got ??= await downloader.fetchFile({ id: f.id, size: f.size, sha256: f.sha256 ?? null, signal, priorAttempts: job.priorAttempts })
+        if (got.status === 'ok' || got.status === 'mismatch') {
+          await settleBytes(f, rec, got)
+          return
+        }
+        if (got.status === 'changed') stats.changedInStorage++
+        else if (got.status === 'missing') stats.missingInStorage++
+        else stats.notFound++
+        failure(f, rec, got.status === 'changed' ? 'changed-in-storage' : got.status === 'missing' ? 'missing-in-storage' : 'not-found', got)
+        await persist()
+      } catch (err) {
+        if (!isFileFailure(err)) throw err
+        stats.serverError++
+        log.warn('file_server_error', { fileId: f.id, kind: err.kind, http: err.status ?? null })
+        failure(f, rec, 'server-error', { http: err.status ?? null, code: err.code ?? null })
+        await persist()
+      }
+    }
+    const adoptModified = (f, planned, st) => ({
+      ...fileFields(f, planned), path: planned.rel, size: f.size ?? null, mtimeMs: null, sha256: f.sha256, etag: null, goneAt: null, nextTryAt: null,
+      state: 'ok', modifiedOnPc: true, pc: { size: st.size, mtimeMs: st.mtimeMs },
+    })
     try {
       await runPool(jobs, config.downloads ?? 4, worker)
     } finally {
-      // Что успели — зафиксировано после каждого файла; здесь только страховка для файлов без байтов.
-      await checkpoint().catch(() => {})
+      // Что успели — зафиксировано после каждого файла; здесь только страховка.
+      await persist().catch(() => {})
     }
 
-    // 5. Карточка, переписка, история; прежние папки.
-    for (const old of layout.oldFolders) await moveMarkdown(old, folderRel)
-    const contract = req.contractId ? await ctx.getPackage('contract', req.contractId) : null
-    await writeOwnedFiles({ pkg, layout, contract, missingSince: ctx.reason === 'missing' ? ctx.missingSince : null })
-    const remaining = []
-    for (const old of layout.oldFolders) if (!(await pruneFolder(old))) remaining.push(old)
-    layout.oldFolders = remaining
-    for (const [fileId, rec] of Object.entries(layout.files)) if (rec.goneAt) await downloader.discard(fileId)
+    // 6. Оригиналы рядом с файлами, изменёнными на ПК (ТЗ, п. 5.5).
+    await placeOriginals({ files: byId, layout, nowIso, ctx, current, persist, stats })
+
+    // 7. Отметки «ожидает переноса»: изменённый на ПК файл — пока стоит не там, где его теперь хочет портал; файл в прежней папке.
+    for (const [fileId, rec] of Object.entries(layout.files)) {
+      if (!rec.path) continue
+      const f = byId.get(fileId)
+      if (rec.modifiedOnPc && f) {
+        if (stands(rec, f, layout)) delete rec.pendingMove
+        else rec.pendingMove = true
+      }
+      if (rec.pendingMove) rec.pendingSince ??= nowIso
+      else delete rec.pendingSince
+    }
+
+    // 8. Карточка, переписка, история.
+    const written = await writeOwnedFiles({ pkg, layout, contract, missingSince })
+    layout.ownedPending = written.busy ? true : undefined
+    if (!layout.ownedPending) delete layout.ownedPending
+    for (const [fileId, rec] of Object.entries(layout.files)) if (rec.goneAt && !rec.placingTo) await downloader.discard(fileId)
 
     const refetchPackage = Object.values(layout.files).some((rec) => rec.state === 'not-found' && !rec.goneAt)
     log.info('request_applied', { number: req.number, reason: ctx.reason, files: files.length, ...stats })
-    return { layout, marks: { refetchPackage } }
+    return { layout, marks: { refetchPackage }, stats }
   }
 
-  // Файлы программы: карточка, переписка, история. Записываются только при изменении содержимого (render.js).
+  // Что делать с файлом пакета: null — ничего, иначе описание задания на получение байтов.
+  async function jobFor(f, rec, { nowIso, reconciling }) {
+    if (!rec) return { file: f, reset: false, priorAttempts: 0, why: 'new' }
+    if (rec.nextTryAt && rec.nextTryAt > nowIso) return null
+    if (!rec.path) return { file: f, reset: false, priorAttempts: 0, why: rec.state === 'ok' || rec.state === 'hash-mismatch' ? 'restore' : 'retry' }
+    if (rec.state === 'hash-mismatch') {
+      if ((f.sha256 ?? null) !== (rec.declared ?? null)) return { file: f, reset: true, priorAttempts: 0, why: 'declared-changed' }
+      const due = !reconciling || !rec.etagCheckAt || Date.parse(nowIso) - Date.parse(rec.etagCheckAt) >= ETAG_CHECK_MS
+      if (rec.etag && due) return { file: f, reset: true, priorAttempts: 0, why: 'etag-check', check: true }
+      return null
+    }
+    // Позже портал посчитал SHA-256 и он не совпал с байтами: ОДНА повторная загрузка (ТЗ, п. 5.4), затем конечное состояние.
+    if (rec.state === 'ok' && f.sha256 && f.sha256 !== rec.sha256 && rec.declared !== f.sha256) return { file: f, reset: true, priorAttempts: 1, why: 'late-hash' }
+    return null
+  }
+
+  // Прерванные операции: перенос (movingTo) и размещение .part (placingTo) успели выполниться, а раскладка — нет.
+  async function recoverJournals(layout, signal) {
+    for (const [id, rec] of Object.entries(layout.files)) {
+      if (rec.movingTo) {
+        const to = rec.movingTo
+        delete rec.movingTo
+        const stillThere = rec.path ? await exists(rec.path) : false
+        if (!stillThere && (await exists(to))) {
+          rec.path = to
+          log.info('move_recovered', { fileId: id })
+        }
+      }
+      if (rec.placingTo) {
+        const to = rec.placingTo
+        const sha = rec.placingSha
+        const size = rec.placingSize
+        delete rec.placingTo
+        delete rec.placingSha
+        delete rec.placingSize
+        if (!rec.path) {
+          const found = await findOnDisk([to], { sha256: sha, size }, signal)
+          if (found.same) {
+            Object.assign(rec, { path: to, size: found.st.size, mtimeMs: found.st.mtimeMs })
+            await downloader.discard(id)
+            log.info('place_recovered', { fileId: id })
+          }
+        }
+      }
+    }
+  }
+
+  // Оригинал с портала рядом с изменённым на ПК файлом: источник — другая копия по SHA-256 (проверенная при копировании) или
+  // скачивание. Оригинал кладётся один раз; удалённый сотрудником не восстанавливается.
+  async function placeOriginals({ files, layout, nowIso, ctx, current, persist, stats }) {
+    for (const [fileId, rec] of Object.entries(layout.files)) {
+      if (!rec.modifiedOnPc || !rec.path || rec.originalAt || !rec.sha256) continue
+      if (rec.originalNextTryAt && rec.originalNextTryAt > nowIso) continue
+      const f = files.get(fileId)
+      const spec = { id: fileId, size: rec.size ?? f?.size, sha256: rec.sha256 }
+      let got = await tryReuse({ ...spec }, current, ctx)
+      if (!got && f) {
+        try {
+          got = await downloader.fetchFile({ ...spec, signal: ctx.signal })
+        } catch (err) {
+          if (!isFileFailure(err)) throw err
+          rec.originalNextTryAt = new Date(ctx.now().getTime() + GONE_RETRY_MS['server-error']).toISOString()
+          continue
+        }
+      }
+      if (!got || got.status !== 'ok') {
+        const state = got?.status === 'changed' ? 'changed-in-storage' : got?.status === 'missing' ? 'missing-in-storage' : 'not-found'
+        rec.originalNextTryAt = new Date(ctx.now().getTime() + GONE_RETRY_MS[state]).toISOString()
+        if (got) log.warn('original_not_received', { fileId, http: got.http ?? null })
+        continue
+      }
+      const stem = withSuffix(baseOfRel(rec.path), ` (с портала ${formatDate(nowIso)})`)
+      const destination = await freeNamed(dirOfRel(rec.path), stem, `ID ${String(fileId).slice(0, 8)}`)
+      try {
+        await downloader.placePart(fileId, abs(destination))
+      } catch (err) {
+        if (!BUSY.has(err?.code)) throw err
+        continue
+      }
+      await markWeb(destination)
+      rec.originalAt = nowIso
+      rec.originalPath = destination
+      delete rec.originalNextTryAt
+      if (got.reused) stats.reused++
+      else stats.downloaded++
+      log.info('original_placed_beside', { fileId })
+      await persist()
+    }
+  }
+
+  // Принадлежит ли программе файл по относительному пути внутри переносимой папки (перезаписывается всегда, ТЗ, п. 5.5).
+  function ownedRelInside(rootRel, inside) {
+    const key = foldKey(inside)
+    return key === foldKey(CARD_FILE) || key === foldKey(joinRel(DISCUSSION_DIR, CORRESPONDENCE_FILE)) || key === foldKey(joinRel(HISTORY_DIR, HISTORY_FILE))
+      || (foldKey(baseOfRel(inside)) === foldKey(REGISTRY_RECORD_FILE))
+  }
+
+  // Файлы программы: карточка, переписка, история. Записываются только при изменении содержимого (render.js). busy — файл занят.
   async function writeOwnedFiles({ pkg, layout, contract = null, missingSince = null }) {
     const folderRel = layout.folder
     const tempDir = syncDir
-    const written = [
-      await writeIfChanged({ file: abs(joinRel(folderRel, CARD_FILE)), text: renderCard({ pkg, layout, contract, missingSince }), tempDir, fsp }),
-      await writeIfChanged({ file: abs(joinRel(folderRel, DISCUSSION_DIR, CORRESPONDENCE_FILE)), text: renderCorrespondence({ pkg, layout }), tempDir, fsp }),
-      await writeIfChanged({ file: abs(joinRel(folderRel, HISTORY_DIR, HISTORY_FILE)), text: renderHistory({ pkg }), tempDir, fsp }),
+    const results = [
+      await writeIfChanged({ file: abs(joinRel(folderRel, CARD_FILE)), text: renderCard({ pkg, layout, contract, missingSince }), tempDir, fsp, pause }),
+      await writeIfChanged({ file: abs(joinRel(folderRel, DISCUSSION_DIR, CORRESPONDENCE_FILE)), text: renderCorrespondence({ pkg, layout }), tempDir, fsp, pause }),
+      await writeIfChanged({ file: abs(joinRel(folderRel, HISTORY_DIR, HISTORY_FILE)), text: renderHistory({ pkg }), tempDir, fsp, pause }),
     ]
-    return written.filter(Boolean).length
+    const busy = results.includes('busy')
+    if (busy) log.warn('owned_files_busy', { folder: 'заявка' })
+    return { written: results.filter((r) => r === true).length, busy }
+  }
+
+  async function applyRequest({ id, prev, next, ctx }) {
+    const layout = normalizeLayout(ctx.layout)
+    const out = await settleRequest({
+      id, pkg: next.package, layout, ctx, prevAccepted: prev !== null && prev !== undefined,
+      persist: (snapshot) => ctx.checkpointLayout(snapshot),
+      missingSince: ctx.reason === 'missing' ? ctx.missingSince : null,
+      contract: next.package.request.contractId ? await ctx.getPackage('contract', next.package.request.contractId) : null,
+    })
+    return { layout: out.layout, marks: out.marks }
   }
 
   // Запись реестра изменилась: карточка заявки, из которой она создана, показывает её номер и дату — обновляется сразу, не
-  // дожидаясь изменения самой заявки. Раскладка файлов записей и раздел «5. Основания и согласования» — этап 6б.
+  // дожидаясь изменения самой заявки. Раскладка файлов записей и раздел «5. Основания и согласования» — registry.js.
   async function applyContract({ next, ctx }) {
     const requestId = next.package?.contract?.requestId
     if (!requestId) return
@@ -494,25 +962,10 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
     for (const dir of SKELETON_DIRS) await fsp.mkdir(abs(joinRel(folderRel, dir)), { recursive: true })
   }
 
-  // Принадлежащие программе .md переезжают вместе с папкой (rename поверх), а не копируются: в прежней папке ничего не
-  // остаётся от программы и она может опустеть.
-  async function moveMarkdown(oldFolder, newFolder) {
-    for (const rel of [CARD_FILE, joinRel(DISCUSSION_DIR, CORRESPONDENCE_FILE), joinRel(HISTORY_DIR, HISTORY_FILE)]) {
-      const from = joinRel(oldFolder, rel)
-      if (!(await exists(from))) continue
-      await fsp.mkdir(path.dirname(abs(joinRel(newFolder, rel))), { recursive: true })
-      try {
-        await fsp.rename(abs(from), abs(joinRel(newFolder, rel)))
-      } catch (err) {
-        if (!BUSY.has(err?.code)) throw err
-      }
-    }
-  }
-
-  async function apply({ kind, id, next, ctx }) {
+  async function apply({ kind, id, prev, next, ctx }) {
     if (kind === 'contract') return applyContract({ next, ctx })
-    return applyRequest({ id, next, ctx })
+    return applyRequest({ id, prev, next, ctx })
   }
 
-  return { apply, downloader, planFileMoves, convergeMoves, inspectLocal, moveFile, pruneFolder, freeRel, abs, tryReuse, scanReuse }
+  return { apply, downloader, planFileMoves, convergeMoves, inspectLocal, moveFile, pruneFolder, relocateTree, freeRel, abs, tryReuse, scanReuse, settleRequest }
 }

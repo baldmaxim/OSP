@@ -81,14 +81,16 @@ export const fileLogger = (dir, extra = {}) => createLogger({ dir, ...extra })
 
 // Набор для тестов раскладки: настоящий apply заявок против фальшивого API. clock.value — «сейчас» (меняйте между циклами);
 // restart() — «перезапуск процесса»: новый клиент, буфер и движок на тех же папках (память о картах и ограничителях пропадает).
-export async function makeApplyEnv(api, { objectFolders = {}, downloads = 4, fsp, key = TEST_KEY, apiOptions = {}, apply: customApply } = {}) {
+// engine — подмены движка: { fsp, platform, hash (хеширование файла), readStream (чтение источника копии), pause }; по умолчанию пауза
+// записи .md ничего не ждёт.
+export async function makeApplyEnv(api, { objectFolders = {}, downloads = 4, fsp, key = TEST_KEY, apiOptions = {}, apply: customApply, engine = {}, config: configExtra = {} } = {}) {
   const env = await makeCycleEnv(api, { key, apiOptions })
   const clock = { value: new Date('2026-12-14T10:00:00.000Z') }
-  const config = baseConfig({ apiBase: api.baseUrl, root: env.root, objectFolders, downloads })
+  const config = baseConfig({ apiBase: api.baseUrl, root: env.root, objectFolders, downloads, ...configExtra })
   const out = { ...env, config, clock, requestIds: [] }
   const wire = () => {
     const deps = { api: out.api, buffer: out.buffer.facade(), log: out.log, config, paths: {} }
-    out.apply = customApply ?? makeApply(deps, fsp ? { fsp } : {})
+    out.apply = customApply ?? makeApply(deps, { pause: async () => {}, ...(fsp ? { fsp } : {}), ...engine })
   }
   wire()
   out.cycle = (extra = {}) => runCycle({ api: out.api, buffer: out.buffer, log: out.log, apply: out.apply, settings: config, now: () => new Date(clock.value), ...extra })

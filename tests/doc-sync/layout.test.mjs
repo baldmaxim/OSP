@@ -4,7 +4,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import {
-  MAX_COMPONENT, MAX_FULL_PATH, NO_COUNTERPARTY, NO_OBJECT, SECTIONS, baseOfRel, dirOfRel, nameBudget, planNames, relToAbs,
+  MAX_COMPONENT, MAX_FOLDER_SEGMENT, MAX_FULL_PATH, foldKey, NO_COUNTERPARTY, NO_OBJECT, SECTIONS, baseOfRel, dirOfRel, nameBudget, planNames, relToAbs,
   requestFolderSegments, requestTypeLabel, revisionName, sanitizeName, sectionOf, splitExt, withSuffix,
 } from '../../clients/doc-sync/lib/layout.js'
 
@@ -12,7 +12,7 @@ const win = path.win32
 const FORBIDDEN = /[<>:"/\\|?*]/
 // Допустимо ли имя компонента в Windows: без запрещённых знаков, без хвостовых точек и пробелов, не зарезервировано, ≤ 255.
 const validWindowsName = (name) => name.length > 0 && name.length <= 255 && !FORBIDDEN.test(name) && !/[\x00-\x1f]/.test(name) && !/[. ]$/.test(name)
-  && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name.split('.')[0].trimEnd())
+  && !/^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/i.test(name.split('.')[0].trimEnd())
 
 describe('Санитизация имён (правила Windows, path.win32)', () => {
   it('запрещённые знаки и управляющие знаки заменяются, результат допустим для Windows', () => {
@@ -35,7 +35,7 @@ describe('Санитизация имён (правила Windows, path.win32)',
   })
 
   it('зарезервированные имена обходятся — и голые, и с расширением, и в любом регистре', () => {
-    for (const name of ['CON', 'con', 'PRN', 'AUX', 'NUL', 'COM1', 'COM9', 'LPT1', 'LPT9', 'COM\u00b9', 'LPT\u00b3']) {
+    for (const name of ['CON', 'con', 'PRN', 'AUX', 'NUL', 'COM1', 'COM9', 'LPT1', 'LPT9', 'COM\u00b9', 'LPT\u00b3', 'COM0', 'LPT0', 'CONIN$', 'CONOUT$', 'conin$', 'COM\u00b2', 'LPT\u00b2']) {
       const clean = sanitizeName(name)
       assert.equal(clean, `_${name}`, name)
       assert.ok(validWindowsName(clean), clean)
@@ -46,7 +46,9 @@ describe('Санитизация имён (правила Windows, path.win32)',
     assert.equal(sanitizeName('NUL', { file: false }), '_NUL')
     assert.equal(sanitizeName('CONSOLE.txt'), 'CONSOLE.txt', 'только точное совпадение основы')
     assert.equal(sanitizeName('COM10.txt'), 'COM10.txt')
-    assert.equal(sanitizeName('LPT0.txt'), 'LPT0.txt')
+    assert.equal(sanitizeName('LPT0.txt'), '_LPT0.txt')
+    assert.equal(sanitizeName('CONOUT$.log'), '_CONOUT$.log')
+    assert.equal(sanitizeName('CONIN$X'), 'CONIN$X')
   })
 
   it('знаки смены направления текста заменяются (подмена расширения)', () => {
@@ -129,6 +131,41 @@ describe('Папка заявки', () => {
     assert.equal(sectionOf({ category: 'general' }), 'uploads')
     assert.equal(sectionOf({ category: 'что-то новое' }), 'uploads')
     assert.deepEqual(SECTIONS.chat, ['3. Обсуждение', 'Вложения'])
+  })
+})
+
+describe('Папки объекта и контрагента: не длиннее 80 знаков', () => {
+  it('длинное наименование контрагента и длинное имя папки объекта укорачиваются; путь остаётся рабочим', () => {
+    const objectId = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
+    const request = {
+      number: 1051, type: 'ds', object: { id: objectId, name: 'ЖК' },
+      counterparty: { id: 'x', name: `Общество с ограниченной ответственностью «${'Строительно-монтажное управление '.repeat(8)}»` },
+    }
+    const segs = requestFolderSegments(request, { [objectId]: `1. ${'К'.repeat(110)}` })
+    assert.ok(segs[0].length <= MAX_FOLDER_SEGMENT && segs[1].length <= MAX_FOLDER_SEGMENT, segs.map((x) => x.length).join(','))
+    assert.equal(MAX_FOLDER_SEGMENT, 80)
+    assert.ok(segs.every(validWindowsName), segs.join(' | '))
+    assert.ok(segs[0].startsWith('1. КК') && segs[1].startsWith('Общество с ограниченной'))
+    // Папка заявки не укорачивается: «ID <номер> — <тип>» короткая.
+    assert.equal(segs[2], 'ID 1051 — ДС')
+    // Контрагент, оканчивающийся точкой после обрезки, не оставляет точку на конце.
+    const dotted = requestFolderSegments({ ...request, counterparty: { id: 'x', name: `${'я'.repeat(79)}.. имя` } }, {})
+    assert.ok(validWindowsName(dotted[1]), dotted[1])
+  })
+})
+
+describe('Сравнение имён как в NTFS', () => {
+  it('foldKey сводит к верхнему регистру (таблица NTFS): «σ» и «ς» — одно имя, «Файл.docx» и «ФАЙЛ.DOCX» — одно', () => {
+    assert.equal(foldKey('σ'), foldKey('ς'), 'toLowerCase различил бы эти буквы')
+    assert.equal(foldKey('Файл.docx'), foldKey('ФАЙЛ.DOCX'))
+    const A = 'aaaaaaaa-0000-4000-8000-000000000001'
+    const B = 'bbbbbbbb-0000-4000-8000-000000000002'
+    const dir = 'Объект/Контрагент/ID 1/2. Загружаемые документы'
+    const plan = planNames([
+      { id: A, dir, base: 'οδοσ.docx', current: null, placedBase: null },
+      { id: B, dir, base: 'οδος.docx', current: null, placedBase: null },
+    ])
+    assert.match(baseOfRel(plan.get(B).rel), /\(ID bbbbbbbb\)/, 'имена равны для NTFS — второй получает приписку')
   })
 })
 

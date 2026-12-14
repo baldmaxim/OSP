@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { TEST_KEY, startFakeApi, sha256, uuid } from './lib/fake-api.mjs'
-import { baseConfig, dirsOf, fakeSleep, makeApplyEnv, makeDirs, storedFile, treeOf } from './lib/helpers.mjs'
+import { baseConfig, dirsOf, fakeSleep, makeApplyEnv, makeDirs, readAllFiles, storedFile, treeOf } from './lib/helpers.mjs'
 import { resolvePaths } from '../../clients/doc-sync/lib/config.js'
 import { EXIT, runOnce } from '../../clients/doc-sync/lib/runner.js'
 import { createMemorySecretStore } from '../../clients/doc-sync/lib/secret.js'
@@ -57,7 +57,7 @@ describe('apply заявки: раскладка и скачивание', () =>
       `${FOLDER}/4. История изменений/История изменений.md`,
     ])
     assert.deepEqual(dirsOf(env.root).filter((d) => d.startsWith(`${FOLDER}/`) && d.split('/').length === 4).map((d) => d.split('/')[3]),
-      ['1. Понятийное соглашение', '2. Загружаемые документы', '3. Обсуждение', '4. История изменений', '6. Проверка ИИ', '9. Редакции'])
+      ['1. Понятийное соглашение', '2. Загружаемые документы', '3. Обсуждение', '4. История изменений', '5. Основания и согласования', '6. Проверка ИИ', '9. Редакции'])
     for (const [file, rel] of [[concept, '1. Понятийное соглашение/Понятийное соглашение.docx'], [doc, '2. Загружаемые документы/ДС № 3.docx'], [shot, '3. Обсуждение/Вложения/скриншот.png']]) {
       assert.equal(sha(`${FOLDER}/${rel}`), file.sha256, `SHA-256 ${rel}`)
     }
@@ -380,11 +380,14 @@ describe('apply заявки: раскладка и скачивание', () =>
       const rec = (await layoutOf(id)).files[file.id]
       assert.equal(rec.state, 'ok')
       assert.match(card(), /\| на портале \|/)
-      // Новый заявленный отпечаток, не равный байтам, — снова две загрузки.
+      // Заявленный отпечаток, не равный байтам, появился у файла «ок»: ОДНА повторная загрузка (ТЗ, п. 5.4), затем конечное состояние.
       api.patchRequest(id, (pkg) => { pkg.files[0].sha256 = sha256('ТРЕТИЙ-ВАРИАНТ') })
       await env.cycle()
-      assert.equal(api.downloads(file.id), 4, 'файл в состоянии «ок» только отмечается: отпечаток не совпал, новой загрузки нет')
+      assert.equal(api.downloads(file.id), 5, 'одна повторная загрузка')
       assert.equal((await layoutOf(id)).files[file.id].state, 'hash-mismatch')
+      api.patchRequest(id, (pkg) => { pkg.request.notes = 'ещё одна правка' })
+      await env.cycle()
+      assert.equal(api.downloads(file.id), 5, 'дальше загрузок нет: конечное состояние')
     })
 
     it('sha256: null — хеш считается по байтам и запоминается в буфере; позже портал присылает хеш: совпал — запоминается, не совпал — «отпечаток не совпал», загрузки нет', async () => {
@@ -454,6 +457,10 @@ describe('apply заявки: раскладка и скачивание', () =>
       assert.match(card(), /не найден на портале \(404\)/)
       api.setFileStatus(file.id, null)
       api.patchRequest(id, (pkg) => { pkg.request.notes = 'после 404' })
+      await env.cycle()
+      assert.equal(api.fileCalls(file.id).length, 1, '404 повторяется не чаще раза в сутки')
+      env.clock.value = new Date('2026-12-15T10:00:01.000Z')
+      api.patchRequest(id, (pkg) => { pkg.request.notes = 'через сутки' })
       await env.cycle()
       assert.equal((await env.buffer.readEntity('request', id)).marks.refetchPackage, false)
       assert.equal(read(`${UPLOADS}/Был.docx`), 'А')
@@ -568,27 +575,63 @@ describe('apply заявки: раскладка и скачивание', () =>
       assert.deepEqual(dirsOf(env.root).filter((d) => d.startsWith('ЖК Тестовый')), [])
     })
 
-    it('в прежней папке лежит чужой файл сотрудника: папка не удаляется, файл цел, программа его не трогает', async () => {
+    it('в прежней папке лежит файл сотрудника: папка заявки переезжает целиком — заметка перенесена, цела, не перезаписана; прежняя папка удалена', async () => {
       const a = storedFile(api, { n: 1, id: idN(1), name: 'Один.docx', content: 'ОДИН' })
       const id = api.addRequest({ n: 1051, files: [a] })
       await env.cycle()
       fs.writeFileSync(at(`${FOLDER}/Мои заметки.txt`), 'заметки юриста')
+      fs.mkdirSync(at(`${FOLDER}/Мои материалы`))
+      fs.writeFileSync(at(`${FOLDER}/Мои материалы/Расчёт.xlsx`), 'расчёт')
+      fs.mkdirSync(at(`${FOLDER}/Пустая папка сотрудника`))
       api.patchRequest(id, (pkg) => { pkg.request.counterparty = { id: uuid(0x55), name: 'ООО «Другой»', inn: '7700000001' } })
       await env.cycle()
-      assert.equal(read(`${FOLDER}/Мои заметки.txt`), 'заметки юриста')
-      assert.equal(read('ЖК Тестовый/ООО «Другой»/ID 1051 — ДС/2. Загружаемые документы/Один.docx'), 'ОДИН')
-      assert.deepEqual((await layoutOf(id)).oldFolders, [FOLDER], 'папка помнится, пока не опустеет')
+      const moved = 'ЖК Тестовый/ООО «Другой»/ID 1051 — ДС'
+      assert.equal(read(`${moved}/Мои заметки.txt`), 'заметки юриста')
+      assert.equal(read(`${moved}/Мои материалы/Расчёт.xlsx`), 'расчёт')
+      assert.ok(fs.existsSync(at(`${moved}/Пустая папка сотрудника`)), 'пустая папка сотрудника тоже переехала')
+      assert.equal(read(`${moved}/2. Загружаемые документы/Один.docx`), 'ОДИН')
+      assert.deepEqual(dirsOf(env.root).filter((d) => d.startsWith('ЖК Тестовый/ООО «Тест»')), [], 'прежняя папка удалена, когда опустела')
+      assert.deepEqual((await layoutOf(id)).oldFolders, [])
+    })
+
+    it('в новой папке уже есть файл с таким же именем: переносимый файл получает приписку, ничего не перезаписано', async () => {
+      const a = storedFile(api, { n: 1, id: idN(1), name: 'Один.docx', content: 'ОДИН' })
+      const id = api.addRequest({ n: 1051, files: [a] })
+      await env.cycle()
+      fs.writeFileSync(at(`${FOLDER}/Заметка.txt`), 'из прежней')
+      const moved = 'ЖК Тестовый/ООО «Другой»/ID 1051 — ДС'
+      fs.mkdirSync(at(moved), { recursive: true })
+      fs.writeFileSync(at(`${moved}/Заметка.txt`), 'уже здесь')
+      api.patchRequest(id, (pkg) => { pkg.request.counterparty = { id: uuid(0x55), name: 'ООО «Другой»', inn: '7700000001' } })
+      await env.cycle()
+      assert.equal(read(`${moved}/Заметка.txt`), 'уже здесь')
+      assert.equal(read(`${moved}/Заметка (из прежней папки).txt`), 'из прежней')
     })
   })
 
-  it('файл с таким именем уже лежит в папке (чужой): он не затирается, новый файл получает приписку с ID', async () => {
+  it('восстановление буфера: на ожидаемом месте лежит файл с тем же именем и другим содержимым — он считается правкой сотрудника, не перезаписывается, оригинал рядом', async () => {
     fs.mkdirSync(at(UPLOADS), { recursive: true })
-    fs.writeFileSync(at(`${UPLOADS}/Договор.docx`), 'чужой файл сотрудника')
+    fs.writeFileSync(at(`${UPLOADS}/Договор.docx`), 'файл сотрудника')
     const file = storedFile(api, { n: 1, id: idN(1), name: 'Договор.docx', content: 'С ПОРТАЛА' })
-    api.addRequest({ n: 1051, files: [file] })
+    const id = api.addRequest({ n: 1051, files: [file] })
     await env.cycle()
-    assert.equal(read(`${UPLOADS}/Договор.docx`), 'чужой файл сотрудника')
-    assert.equal(read(`${UPLOADS}/Договор (ID a1b2c3d1).docx`), 'С ПОРТАЛА')
+    assert.equal(read(`${UPLOADS}/Договор.docx`), 'файл сотрудника')
+    assert.equal(read(`${UPLOADS}/Договор (с портала 14.12.2026).docx`), 'С ПОРТАЛА')
+    const rec = (await layoutOf(id)).files[file.id]
+    assert.equal(rec.modifiedOnPc, true)
+    assert.match(card(), /на портале; изменён на ПК/)
+  })
+
+  it('заявка уже принята: новый файл портала с именем, под которым лежит чужой файл, получает приписку с ID, чужой файл не затронут', async () => {
+    const first = storedFile(api, { n: 1, id: idN(1), name: 'Первый.docx', content: 'ПЕРВЫЙ' })
+    const id = api.addRequest({ n: 1051, files: [first] })
+    await env.cycle()
+    fs.writeFileSync(at(`${UPLOADS}/Договор.docx`), 'файл сотрудника')
+    const file = storedFile(api, { n: 2, id: idN(2), name: 'Договор.docx', content: 'С ПОРТАЛА' })
+    api.patchRequest(id, (pkg) => { pkg.files.push(file) })
+    await env.cycle()
+    assert.equal(read(`${UPLOADS}/Договор.docx`), 'файл сотрудника')
+    assert.equal(read(`${UPLOADS}/Договор (ID a1b2c3d2).docx`), 'С ПОРТАЛА')
   })
 
   it('apply идемпотентен: изменение, которое ни в карточке, ни в файлах не видно, не переписывает ни один файл (время изменения прежнее) и ничего не качает', async () => {
@@ -680,12 +723,18 @@ describe('apply заявки: раскладка и скачивание', () =>
     assert.match(card(), /ДС № 3-А от 18\.12\.2026 \(ID 2168\)/)
   })
 
-  it('в журнале и в файлах архива нет ключа; в журнале нет имён файлов и содержимого', async () => {
+  it('в журнале и во всех файлах архива и .sync нет ключа; в журнале нет имён файлов и содержимого', async () => {
     const file = storedFile(api, { n: 1, name: 'Секретное имя.docx', content: 'СЕКРЕТНОЕ СОДЕРЖИМОЕ' })
-    api.addRequest({ n: 1051, files: [file] })
+    const lost = storedFile(api, { n: 2, id: idN(2), name: 'Недоступный.docx', content: 'X' })
+    api.setFileStatus(lost.id, 409)
+    api.addRequest({ n: 1051, files: [file, lost] })
     await env.cycle()
     const logged = JSON.stringify(env.log.records)
     assert.ok(!logged.includes('Секретное имя') && !logged.includes('СЕКРЕТНОЕ'))
     assert.ok(!logged.includes('osp_FakeKey'))
+    const files = readAllFiles(env.root)
+    assert.ok(files.some((f) => f.file.includes(`${path.sep}.sync${path.sep}entities${path.sep}`)), 'буфер просмотрен')
+    assert.ok(files.length > 5)
+    for (const { file: name, text } of files) assert.ok(!text.includes(TEST_KEY) && !text.includes('osp_FakeKey'), `ключ в файле ${name}`)
   })
 })

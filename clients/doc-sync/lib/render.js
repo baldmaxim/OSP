@@ -12,7 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { formatCalendarDate, formatDate, formatDateTime } from './util.js'
-import { baseOfRel, requestTypeLabel } from './layout.js'
+import { baseOfRel, contractKindLabel, requestTypeLabel } from './layout.js'
 
 export const PORTAL_URL = 'https://tender.su10.ru'
 export const requestLink = (id) => `${PORTAL_URL}/doc-check-requests?request=${id}`
@@ -28,7 +28,16 @@ const STATUS_LABELS = {
   awaiting_scan: 'Ожидаем скан ДП/ДС, подписанного в бумажном виде',
 }
 const TYPE_TITLES = { dp: 'Проверка договора подряда', ds: 'Проверка дополнительного соглашения', dp_conclusion: 'Заявка на заключение договора подряда' }
-const CONTRACT_TYPE_LABELS = { dp: 'ДП', ds_vor: 'ДС', ds_extra: 'ДС' }
+// Роли сотрудников в истории изменений — по-русски (как в интерфейсе портала); неизвестный код выводится как есть.
+export const ROLE_LABELS = {
+  admin: 'Администратор',
+  engineer: 'Инженер ОСП',
+  economist: 'Экономист ОСП',
+  lawyer: 'Юрист ОСП',
+  construction_manager: 'Руководитель строительства',
+  contractor: 'Подрядчик',
+}
+export const roleLabel = (code) => ROLE_LABELS[code] ?? code
 
 export const FILE_STATE_LABELS = {
   onPortal: 'на портале',
@@ -38,6 +47,7 @@ export const FILE_STATE_LABELS = {
   missingInStorage: 'нет в хранилище',
   hashMismatch: 'отпечаток не совпал с заявленным',
   notFound: 'не найден на портале (404), пакет будет перечитан',
+  serverError: 'сбой сервера, будет повторено',
   pendingMove: 'ожидает переноса',
   notDownloaded: 'ещё не скачан',
 }
@@ -79,6 +89,7 @@ export function stateText(row) {
   } else if (state === 'changed-in-storage') parts.push(FILE_STATE_LABELS.changedInStorage)
   else if (state === 'missing-in-storage') parts.push(FILE_STATE_LABELS.missingInStorage)
   else if (state === 'not-found') parts.push(FILE_STATE_LABELS.notFound)
+  else if (state === 'server-error') parts.push(FILE_STATE_LABELS.serverError)
   else if (!parts.length) parts.push(FILE_STATE_LABELS.onPortal)
   if (rec?.modifiedOnPc) parts.push(FILE_STATE_LABELS.modifiedOnPc)
   if (rec?.pendingMove) parts.push(FILE_STATE_LABELS.pendingMove)
@@ -147,7 +158,7 @@ export function renderCard({ pkg, layout, contract = null, missingSince = null }
     lines.push(`Запись реестра создана (${r.contractId}); её пакет ещё не получен.`, '')
   } else {
     const c = contract.contract
-    const label = `${CONTRACT_TYPE_LABELS[c.type] ?? c.type} № ${value(c.number)}${c.date ? ` от ${formatCalendarDate(c.date)}` : ''} (ID ${c.displayId})`
+    const label = `${contractKindLabel(c.type)} № ${value(c.number)}${c.date ? ` от ${formatCalendarDate(c.date)}` : ''} (ID ${c.displayId})`
     lines.push(`- ${label}: ${contractLink(c.displayId)}`)
     if (c.deletedAt) lines.push(`- Запись удалена на портале ${formatDate(c.deletedAt)}`)
     lines.push('')
@@ -209,7 +220,7 @@ export function renderHistory({ pkg }) {
   } else {
     lines.push(`Записей: ${history.length}.`, '')
     for (const h of history) {
-      const who = h.actor?.name ? `${h.actor.name}${h.actor.role ? ` (${h.actor.role})` : ''}` : '—'
+      const who = h.actor?.name ? `${h.actor.name}${h.actor.role ? ` (${roleLabel(h.actor.role)})` : ''}` : '—'
       const what = oneLine(h.description) || [h.event, h.field].filter(Boolean).join(' · ') || '—'
       lines.push(`- ${formatDateTime(h.at)} — ${who}: ${what}`)
     }
@@ -220,13 +231,21 @@ export function renderHistory({ pkg }) {
 
 // ── Запись на диск ────────────────────────────────────────────────────────────────────────────────────────────────
 // Записывает файл, только если содержимое изменилось. Временный файл — в `.sync` (его чистит буфер при запуске), а не
-// рядом с карточкой: оборванная запись не оставляет в папке заявки скрытого мусора. Возвращает true, если записал.
-export async function writeIfChanged({ file, text, tempDir, fsp = fs.promises }) {
+// рядом с карточкой: оборванная запись не оставляет в папке заявки скрытого мусора.
+// Возвращает true (записал), false (содержимое то же) или 'busy' — файл занят в Windows (открыт в редакторе): переименование
+// повторяется на доли секунды, как при записи буфера (util.js), и если не вышло, исключения нет — вызывающий отмечает «дописать
+// на шаге 0». Временный файл при этом убирается.
+const BUSY = new Set(['EBUSY', 'EPERM', 'EACCES'])
+const RENAME_ATTEMPTS = 5
+const plainPause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+export async function writeIfChanged({ file, text, tempDir, fsp = fs.promises, pause = plainPause }) {
   const data = Buffer.from(text, 'utf8')
   try {
     const current = await fsp.readFile(file)
     if (current.equals(data)) return false
   } catch (err) {
+    if (BUSY.has(err?.code)) return 'busy'
     if (err?.code !== 'ENOENT') throw err
   }
   await fsp.mkdir(path.dirname(file), { recursive: true })
@@ -234,10 +253,18 @@ export async function writeIfChanged({ file, text, tempDir, fsp = fs.promises })
   const tmp = path.join(tempDir, `.md-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`)
   try {
     await fsp.writeFile(tmp, data)
-    await fsp.rename(tmp, file)
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await fsp.rename(tmp, file)
+        return true
+      } catch (err) {
+        if (attempt >= RENAME_ATTEMPTS || !BUSY.has(err?.code)) throw err
+        await pause(40 * attempt)
+      }
+    }
   } catch (err) {
     await fsp.unlink(tmp).catch(() => {})
+    if (BUSY.has(err?.code)) return 'busy'
     throw err
   }
-  return true
 }

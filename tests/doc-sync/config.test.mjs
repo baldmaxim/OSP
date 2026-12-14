@@ -121,6 +121,14 @@ describe('Настройки: отказы', () => {
     assert.deepEqual(validateConfig({ ai: { statuses: [] } }).problems, [])
   })
 
+  it('markOfTheWeb: по умолчанию включена; true или false; другое значение отклоняется', () => {
+    assert.equal(validateConfig({}).config.markOfTheWeb, true)
+    assert.equal(validateConfig({ markOfTheWeb: false }).config.markOfTheWeb, false)
+    assert.equal(validateConfig({ markOfTheWeb: true }).config.markOfTheWeb, true)
+    assert.match(problemsOf({ markOfTheWeb: 'yes' }), /markOfTheWeb/)
+    assert.deepEqual(validateConfig({ markOfTheWeb: false }).warnings, [], 'поле известно')
+  })
+
   it('registry.allDs — только true или false', () => {
     assert.match(problemsOf({ registry: { allDs: 'yes' } }), /allDs/)
     assert.match(problemsOf({ registry: 1 }), /allDs/)

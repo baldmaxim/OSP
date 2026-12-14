@@ -5,6 +5,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { AbortedError } from '../../clients/doc-sync/lib/util.js'
 import { ApiError } from '../../clients/doc-sync/lib/api.js'
 import { MAX_VERIFIED_DOWNLOADS, createDownloader, createLimiter, hashFile } from '../../clients/doc-sync/lib/download.js'
@@ -259,6 +260,7 @@ describe('Скачивание файлов', () => {
     const ok = await dl.copyForReuse({ id: ID, src, size: 40, sha256: sha256(CONTENT) })
     assert.equal(ok.ok, true)
     assert.equal(fs.readFileSync(partPath(), 'utf8'), CONTENT)
+    await dl.discard(ID)
     fs.writeFileSync(src, 'сотрудник правил этот файл')
     const changed = await dl.copyForReuse({ id: ID, src, size: 40, sha256: sha256(CONTENT) })
     assert.deepEqual(changed, { ok: false, reason: 'changed' })
@@ -266,6 +268,29 @@ describe('Скачивание файлов', () => {
     const missing = await dl.copyForReuse({ id: ID, src: path.join(env.root, 'нет.bin'), size: 40, sha256: sha256(CONTENT) })
     assert.deepEqual(missing, { ok: false, reason: 'missing' })
     assert.equal(api.calls.length, 0, 'копирование не ходит на портал')
+  })
+
+  it('источник копии занят (EBUSY, EPERM): reason busy — не «изменён» и не «нет»; .part не остаётся', async () => {
+    const src = path.join(env.root, 'источник.bin')
+    fs.writeFileSync(src, CONTENT)
+    for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
+      const readStream = () => new Readable({ read() { this.destroy(Object.assign(new Error('занят'), { code })) } })
+      const dl = downloader({ readStream })
+      assert.deepEqual(await dl.copyForReuse({ id: ID, src, size: 40, sha256: sha256(CONTENT) }), { ok: false, reason: 'busy' }, code)
+      assert.equal(fs.existsSync(partPath()), false)
+    }
+  })
+
+  it('готовый проверенный .part (место назначения было занято) берётся без нового копирования и без запроса', async () => {
+    const src = path.join(env.root, 'источник.bin')
+    fs.writeFileSync(src, CONTENT)
+    const dl = downloader()
+    assert.equal((await dl.copyForReuse({ id: ID, src, size: 40, sha256: sha256(CONTENT) })).ok, true)
+    fs.rmSync(src)
+    const again = await dl.copyForReuse({ id: ID, src, size: 40, sha256: sha256(CONTENT) })
+    assert.equal(again.ok, true)
+    assert.equal(again.kept, true)
+    assert.equal(api.calls.length, 0)
   })
 
   it('HEAD: ETag объекта без чтения тела; 409, 410 и сбой дают null', async () => {
@@ -293,7 +318,8 @@ describe('Скачивание файлов', () => {
     await assert.rejects(dl.placePart(ID, dest), (err) => err.code === 'EEXIST')
     assert.equal(fs.readFileSync(dest, 'utf8'), CONTENT, 'прежний файл не тронут')
     assert.ok(fs.existsSync(partPath()), 'проверенный .part ждёт другого имени')
-    await dl.placePart(ID, dest, { overwrite: true })
+    await assert.rejects(dl.placePart(ID, dest, { overwrite: true }), (err) => err.code === 'EEXIST', 'режима «поверх» нет')
+    assert.equal(fs.readFileSync(dest, 'utf8'), CONTENT)
   })
 
   it('фальшивый API отдаёт файл по ТЗ, п. 4.6: ETag, Accept-Ranges, Content-Length, Content-Disposition; Range + If-Range → 206; диапазон вне файла → 416; HEAD без тела', async () => {

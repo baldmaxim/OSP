@@ -136,7 +136,13 @@ describe('Переписка и история', () => {
     pkg.history = [{ id: uuid(1), at: '2026-12-11T07:40:10.250Z', actor: { name: 'Юрист ОСП', role: 'lawyer' }, event: 'status_changed', field: 'status', old: 'new', new: 'in_progress', description: 'Статус: Новые заявки → В работе' }]
     const text = renderHistory({ pkg })
     assert.match(text, /^# История изменений заявки ID 1051\n/)
-    assert.ok(text.includes('- 11.12.2026 10:40 — Юрист ОСП (lawyer): Статус: Новые заявки → В работе'))
+    assert.ok(text.includes('- 11.12.2026 10:40 — Юрист ОСП (Юрист ОСП): Статус: Новые заявки → В работе'))
+    for (const [code, label] of [['admin', 'Администратор'], ['engineer', 'Инженер ОСП'], ['economist', 'Экономист ОСП'], ['construction_manager', 'Руководитель строительства'], ['contractor', 'Подрядчик']]) {
+      pkg.history = [{ ...pkg.history[0], actor: { name: 'Имя', role: code } }]
+      assert.ok(renderHistory({ pkg }).includes(`Имя (${label})`), code)
+    }
+    pkg.history = [{ ...pkg.history[0], actor: { name: 'Имя', role: 'новая_роль' } }]
+    assert.ok(renderHistory({ pkg }).includes('Имя (новая_роль)'), 'неизвестный код — как есть')
     pkg.history = []
     assert.match(renderHistory({ pkg }), /Записей нет\./)
   })
@@ -163,6 +169,31 @@ describe('Запись файлов, которыми владеет прогр�
     fs.writeFileSync(file, 'сотрудник дописал\n')
     assert.equal(await writeIfChanged({ file, text: 'два\n', tempDir }), true, 'файл принадлежит программе: правка сотрудника перезаписывается')
     assert.equal(fs.readFileSync(file, 'utf8'), 'два\n')
+  })
+
+  it('файл занят (EBUSY, EPERM): переименование повторяется, затем результат «busy» без исключения; временный файл убран, прежнее содержимое цело', async () => {
+    const file = path.join(dirs.root, 'папка', '0. Карточка заявки.md')
+    const tempDir = path.join(dirs.root, '.sync')
+    await writeIfChanged({ file, text: 'один\n', tempDir })
+    const real = fs.promises
+    for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
+      let renames = 0
+      const fsp = { ...real, rename: async (from, to) => { if (to === file) { renames++; throw Object.assign(new Error('занят'), { code }) } return real.rename(from, to) } }
+      const pauses = []
+      assert.equal(await writeIfChanged({ file, text: 'два\n', tempDir, fsp, pause: async (ms) => { pauses.push(ms) } }), 'busy', code)
+      assert.equal(renames, 5, 'повторов столько же, сколько при записи буфера')
+      assert.equal(pauses.length, 4)
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), 'один\n')
+    assert.deepEqual(fs.readdirSync(tempDir), [])
+    // Занят на время одной попытки — запись удаётся со второго раза.
+    let once = true
+    const flaky = { ...real, rename: async (from, to) => { if (to === file && once) { once = false; throw Object.assign(new Error('занят'), { code: 'EPERM' }) } return real.rename(from, to) } }
+    assert.equal(await writeIfChanged({ file, text: 'три\n', tempDir, fsp: flaky, pause: async () => {} }), true)
+    assert.equal(fs.readFileSync(file, 'utf8'), 'три\n')
+    // Другая ошибка — по-прежнему исключение.
+    const broken = { ...real, rename: async () => { throw Object.assign(new Error('диск'), { code: 'EIO' }) } }
+    await assert.rejects(writeIfChanged({ file, text: 'четыре\n', tempDir, fsp: broken }), /диск/)
   })
 
   it('временного мусора в папке заявки не остаётся: временный файл — в .sync и после записи пуст', async () => {

@@ -11,9 +11,11 @@
 //     "downloads": 4,
 //     "proxy": null,
 //     "registry": { "allDs": false },
+//     "markOfTheWeb": true,
 //     "ai": { "command": null, "args": [], "statuses": ["new", "in_progress"], "triggers": ["files", "messages"], "timeoutMin": 30 }
 //   }
 //
+// markOfTheWeb — ставить ли файлам с портала метку «получено из интернета» (Zone.Identifier, только в Windows; по умолчанию да).
 // Блок `ai` здесь только читается и проверяется; очередь и запуск команды — этап 7. Незнакомые поля не мешают
 // (появятся в следующих этапах) и попадают в `warnings`.
 import fs from 'node:fs'
@@ -36,6 +38,7 @@ export const defaultConfig = () => ({
   downloads: MAX_DOWNLOADS,
   proxy: null,
   registry: { allDs: false },
+  markOfTheWeb: true,
   ai: { command: null, args: [], statuses: ['new', 'in_progress'], triggers: ['files', 'messages'], timeoutMin: 30 },
 })
 
@@ -208,7 +211,7 @@ function checkAi(value, problems) {
   return out
 }
 
-const KNOWN_FIELDS = new Set(['apiBase', 'root', 'objectFolders', 'pollMinutes', 'downloads', 'proxy', 'registry', 'ai'])
+const KNOWN_FIELDS = new Set(['apiBase', 'root', 'objectFolders', 'pollMinutes', 'downloads', 'proxy', 'registry', 'markOfTheWeb', 'ai'])
 
 // Проверка и приведение к рабочему виду. Недостающие поля берутся из значений по умолчанию. Возвращает все
 // замечания разом, а не первое: пользователь правит файл руками.
@@ -234,6 +237,10 @@ export function validateConfig(raw) {
   if (raw.registry !== undefined) {
     if (!isPlainObject(raw.registry) || (raw.registry.allDs !== undefined && typeof raw.registry.allDs !== 'boolean')) problems.push('registry.allDs: true или false')
     else config.registry = { allDs: raw.registry.allDs === true }
+  }
+  if (raw.markOfTheWeb !== undefined) {
+    if (typeof raw.markOfTheWeb !== 'boolean') problems.push('markOfTheWeb: true или false')
+    else config.markOfTheWeb = raw.markOfTheWeb
   }
   if (raw.ai !== undefined) config.ai = checkAi(raw.ai, problems)
   return { config: problems.length ? null : config, problems, warnings }

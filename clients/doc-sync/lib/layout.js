@@ -13,8 +13,9 @@
 //
 // Что здесь решено и почему:
 //   • Санитизация: `< > : " / \ | ? *` и управляющие знаки заменяются на «_»; точки и пробелы в конце и пробелы в начале
-//     убираются; зарезервированные имена Windows (CON, PRN, AUX, NUL, COM1–9, LPT1–9, в том числе с расширением и с
-//     «¹ ² ³») получают приставку «_»; компонент не длиннее 255 знаков (предел NTFS в единицах UTF-16).
+//     убираются; зарезервированные имена Windows (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0–9, LPT0–9, в том числе с
+//     расширением и с «¹ ² ³») получают приставку «_»; компонент не длиннее 255 знаков (предел NTFS в единицах UTF-16).
+//     Папки объекта и контрагента — не длиннее MAX_FOLDER_SEGMENT = 80 знаков: иначе два длинных сегмента съедают весь путь.
 //   • Длинный полный путь. Предел Win32 MAX_PATH — 260 знаков вместе с завершающим нулём, то есть 259. Программа
 //     докладывает к имени ещё приписки: ` (с портала ДД.ММ.ГГГГ)` (23 знака, ТЗ п. 5.5), ` (ID xxxxxxxx)` (14) и
 //     ` (до ДД.ММ.ГГГГ)` (16); Word создаёт рядом `~$`-файл. Поэтому имя файла укорачивается так, чтобы ВЕСЬ путь
@@ -25,11 +26,13 @@
 //     Размещение — «держим, что лежит»: файл остаётся на месте, если его папка и исходное имя не изменились. Прочим
 //     (новым, переименованным на портале, перенесённым в другую папку) имя назначается по очереди; занятое имя получает
 //     приписку ` (ID <первые 8 знаков id>)`, если и она занята — полный id, затем счётчик.
-//   • Сравнение имён без учёта регистра (NTFS) — одна и та же функция foldKey для планирования и проверок.
+//   • Сравнение имён без учёта регистра (NTFS сводит имена к верхнему регистру) — одна и та же функция foldKey для
+//     планирования и проверок.
 import path from 'node:path'
-import { formatDate } from './util.js'
+import { formatCalendarDate, formatDate } from './util.js'
 
 export const MAX_COMPONENT = 255
+export const MAX_FOLDER_SEGMENT = 80
 export const MAX_FULL_PATH = 235
 export const MIN_NAME_LENGTH = 24
 export const MAX_EXT_LENGTH = 16
@@ -41,6 +44,11 @@ export const NO_COUNTERPARTY = 'Без контрагента'
 export const CARD_FILE = '0. Карточка заявки.md'
 export const CORRESPONDENCE_FILE = 'Переписка.md'
 export const HISTORY_FILE = 'История изменений.md'
+// Раздел «5. Основания и согласования»: папка записи реестра и её описание (этап 6б, ТЗ, п. 5.5).
+export const REGISTRY_DIR = '5. Основания и согласования'
+export const REGISTRY_RECORD_FILE = '0. Запись реестра.md'
+// Записи, которые больше не связаны с заявкой, переносятся сюда по файлам (ничего не удаляется).
+export const OLD_LINKS_DIR = 'Прежние связи с реестром'
 
 export const SECTIONS = {
   concept: ['1. Понятийное соглашение'],
@@ -51,8 +59,8 @@ export const SECTIONS = {
 export const DISCUSSION_DIR = '3. Обсуждение'
 export const HISTORY_DIR = '4. История изменений'
 export const AI_DIR = '6. Проверка ИИ'
-// Папки, которые программа создаёт заранее (5. Основания и согласования добавляет этап 6б вместе с записями реестра).
-export const SKELETON_DIRS = [SECTIONS.concept[0], SECTIONS.uploads[0], DISCUSSION_DIR, HISTORY_DIR, AI_DIR, SECTIONS.revisions[0]]
+// Папки, которые программа создаёт заранее.
+export const SKELETON_DIRS = [SECTIONS.concept[0], SECTIONS.uploads[0], DISCUSSION_DIR, HISTORY_DIR, REGISTRY_DIR, AI_DIR, SECTIONS.revisions[0]]
 
 export const CATEGORY_CONCEPT = 'doc_check_concept_agreement'
 export const CATEGORY_CHAT = 'doc_check_chat'
@@ -68,9 +76,10 @@ const fromCodes = (codes) => codes.map((c) => String.fromCharCode(c)).join('')
 const FORBIDDEN = /[<>:"/\\|?*]/g
 // Управляющие знаки C0 и C1, а также знаки, меняющие направление текста (подмена расширения вида «txt.exe»).
 const CONTROL = new RegExp(`[\\x00-\\x1f\\x7f-\\x9f${fromCodes([0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069])}]`, 'g')
-const RESERVED = /^(con|prn|aux|nul|com[1-9\xb9\xb2\xb3]|lpt[1-9\xb9\xb2\xb3])$/i
+const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9\xb9\xb2\xb3]|lpt[0-9\xb9\xb2\xb3])$/i
 
-export const foldKey = (text) => String(text).toLowerCase()
+// NTFS сравнивает имена по таблице верхнего регистра, поэтому и здесь — toUpperCase (не toLowerCase).
+export const foldKey = (text) => String(text).toUpperCase()
 
 // Обрезка по знакам, не разрывая суррогатные пары.
 export function truncate(text, max) {
@@ -157,7 +166,26 @@ export function requestFolderSegments(request, objectFolders = {}, warn = () => 
   }
   const counterparty = request?.counterparty?.name || NO_COUNTERPARTY
   const folder = `ID ${request?.number} — ${requestTypeLabel(request?.type)}`
-  return [sanitizeName(objectFolder, { file: false }), sanitizeName(counterparty, { file: false }), sanitizeName(folder, { file: false })]
+  return [
+    sanitizeName(objectFolder, { file: false, max: MAX_FOLDER_SEGMENT }),
+    sanitizeName(counterparty, { file: false, max: MAX_FOLDER_SEGMENT }),
+    sanitizeName(folder, { file: false }),
+  ]
+}
+
+// Подпись вида записи реестра: `dp` — ДП, `ds_vor` и `ds_extra` — ДС (ТЗ, п. 5.5).
+const CONTRACT_KIND_LABELS = { dp: 'ДП', ds_vor: 'ДС', ds_extra: 'ДС' }
+export const contractKindLabel = (type) => CONTRACT_KIND_LABELS[type] ?? String(type ?? 'запись')
+
+// Папка записи реестра в разделе 5: `<ДП | ДС> № <номер> от <ДД.ММ.ГГГГ> (ID <displayId>)`; нет номера — «б/н», нет даты —
+// без « от …». Длинный номер укорачивается, хвост с датой и ID остаётся.
+export function registryRecordFolderName(contract) {
+  const number = String(contract?.number ?? '').replace(/\s+/g, ' ').trim() || 'б/н'
+  const date = formatCalendarDate(contract?.date)
+  const tail = `${date && /^\d{2}\.\d{2}\.\d{4}$/.test(date) ? ` от ${date}` : ''} (ID ${contract?.displayId})`
+  const head = `${contractKindLabel(contract?.type)} № ${number}`
+  const room = Math.max(8, MAX_FOLDER_SEGMENT - tail.length)
+  return sanitizeName(`${truncate(head, room)}${tail}`, { file: false })
 }
 
 export const joinRel = (...parts) => parts.filter((p) => p !== '' && p !== null && p !== undefined).join('/')
