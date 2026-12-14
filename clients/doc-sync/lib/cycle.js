@@ -64,7 +64,7 @@
 //   прежними (marks = { ...prev.marks, ...marks, missingSince }; missingSince ведёт только ядро).
 //   Исключение — пакет не принят, ETag не сохраняется, цикл идёт дальше; ApiAuthError и AbortedError прерывают цикл.
 //   apply может вызываться повторно для той же сущности (все шаги безопасны для повтора) и обязан быть идемпотентным.
-//   На этапе 5 apply по умолчанию ничего не делает: ядро только записывает пакет.
+//   runCycle без apply только записывает пакет; runner подставляет настоящую раскладку заявок (apply.js, этап 6).
 //
 //   reconcile(ctx): ctx — { reason: 'reconcile', api, buffer, settings, now, log, signal, getPackage }. Раскладку принятых
 //   сущностей меняют через buffer.updateLayout.

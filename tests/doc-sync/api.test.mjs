@@ -298,7 +298,7 @@ describe('Клиент API', () => {
       api.setFile(uuid(0x31), { content: 'содержимое файла по кускам', chunkSize: 5 })
       const res = await c.stream(`/files/${uuid(0x31)}`)
       assert.equal(res.status, 200)
-      assert.equal(res.headers.get('etag'), '"obj"')
+      assert.match(res.headers.get('etag'), /^"e-[0-9a-f]{16}"$/)
       assert.equal((await readAll(res.body)).toString('utf8'), 'содержимое файла по кускам')
       const call = api.calls.at(-1)
       assert.equal(call.method, 'GET')

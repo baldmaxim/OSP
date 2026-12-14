@@ -5,7 +5,9 @@ import path from 'node:path'
 import { createApiClient } from '../../../clients/doc-sync/lib/api.js'
 import { createBuffer } from '../../../clients/doc-sync/lib/buffer.js'
 import { createLogger } from '../../../clients/doc-sync/lib/log.js'
-import { TEST_KEY } from './fake-api.mjs'
+import { makeApply } from '../../../clients/doc-sync/lib/apply.js'
+import { runCycle } from '../../../clients/doc-sync/lib/cycle.js'
+import { TEST_KEY, makeFile } from './fake-api.mjs'
 
 export const tempDir = (prefix = 'doc-sync-test-') => fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 export const rmDir = (dir) => fs.rmSync(dir, { recursive: true, force: true })
@@ -76,3 +78,66 @@ export function readAllFiles(dir) {
 }
 
 export const fileLogger = (dir, extra = {}) => createLogger({ dir, ...extra })
+
+// Набор для тестов раскладки: настоящий apply заявок против фальшивого API. clock.value — «сейчас» (меняйте между циклами);
+// restart() — «перезапуск процесса»: новый клиент, буфер и движок на тех же папках (память о картах и ограничителях пропадает).
+export async function makeApplyEnv(api, { objectFolders = {}, downloads = 4, fsp, key = TEST_KEY, apiOptions = {}, apply: customApply } = {}) {
+  const env = await makeCycleEnv(api, { key, apiOptions })
+  const clock = { value: new Date('2026-12-14T10:00:00.000Z') }
+  const config = baseConfig({ apiBase: api.baseUrl, root: env.root, objectFolders, downloads })
+  const out = { ...env, config, clock, requestIds: [] }
+  const wire = () => {
+    const deps = { api: out.api, buffer: out.buffer.facade(), log: out.log, config, paths: {} }
+    out.apply = customApply ?? makeApply(deps, fsp ? { fsp } : {})
+  }
+  wire()
+  out.cycle = (extra = {}) => runCycle({ api: out.api, buffer: out.buffer, log: out.log, apply: out.apply, settings: config, now: () => new Date(clock.value), ...extra })
+  out.restart = async () => {
+    out.api = createApiClient({ baseUrl: api.baseUrl, getKey: () => key, sleep: out.sleep, maxPerMinute: null, ...apiOptions })
+    out.buffer = createBuffer({ root: out.root, log: out.log })
+    await out.buffer.init()
+    await out.buffer.load()
+    wire()
+  }
+  out.path = (...parts) => path.join(out.root, ...parts)
+  return out
+}
+
+// Файл пакета с содержимым в «хранилище» фальшивого API: { file (для пакета), content }.
+export function storedFile(api, spec) {
+  const content = spec.content ?? `содержимое ${spec.n}`
+  const file = makeFile({ ...spec, content: spec.declaredContent ?? content })
+  api.setFile(file.id, { content, name: file.name, etag: spec.etag, chunkSize: spec.chunkSize, delayMs: spec.delayMs })
+  return file
+}
+
+// Все файлы архива (без .sync) относительно корня, «/», отсортированы.
+export function treeOf(root) {
+  const out = []
+  const walk = (dir, rel) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (rel === '' && entry.name === '.sync') continue
+      const next = rel ? `${rel}/${entry.name}` : entry.name
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), next)
+      else out.push(next)
+    }
+  }
+  walk(root, '')
+  return out.sort()
+}
+
+// Все папки архива (без .sync) относительно корня.
+export function dirsOf(root) {
+  const out = []
+  const walk = (dir, rel) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (rel === '' && entry.name === '.sync') continue
+      if (!entry.isDirectory()) continue
+      const next = rel ? `${rel}/${entry.name}` : entry.name
+      out.push(next)
+      walk(path.join(dir, entry.name), next)
+    }
+  }
+  walk(root, '')
+  return out.sort()
+}

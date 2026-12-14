@@ -6,9 +6,16 @@
 //   api.baseUrl                         http://127.0.0.1:<порт>/api/doc-review/v1
 //   api.addRequest({ n, ... }) -> id    api.patchRequest(id, (pkg) => { ... })    api.removeRequest(id)
 //   api.addContract({ n, ... }) -> id   api.patchContract(id, fn)                 api.removeContract(id)
-//   api.setFile(id, { content, chunkSize, delayMs, stallAfter })  файл для GET /files/<id> (потоковая отдача)
+//   api.setFile(id, { content, firstContent, etag, name, chunkSize, delayMs, stallAfter })  файл для GET и HEAD /files/<id> (ТЗ, п. 4.6):
+//                                       ETag, Accept-Ranges, Range + If-Range → 206, диапазон вне файла → 416,
+//                                       Content-Disposition; смена `content` и `etag` — «объект в хранилище изменили»;
+//                                       firstContent — подмена байтов при первой отдаче целого файла
+//   api.setFileStatus(id, 409 | 410 | 404 | null)  постоянный ответ на файл (OSP_FILE_CHANGED, OSP_FILE_MISSING, OSP_NOT_FOUND)
+//   api.maxActiveFiles()                наибольшее число одновременных скачиваний (предел портала — 4)
+//   api.fileCalls(id, method = 'GET')   запросы к файлу; api.downloads(id) — число GET с ответом 200 или 206
 //   api.freezeIndex() / api.thawIndex() индекс отстаёт от пакетов (ТЗ, п. 4.2: до 60 с)
-//   api.fault({ match, skip, times, ... })  внедрение сбоев (см. fault ниже)
+//   api.fault({ match, skip, times, ... })  внедрение сбоев (см. fault ниже); для файлов: dropAfterBytes — обрыв посреди тела,
+//                                       status 429 без retryAfter — ответ nginx без Retry-After
 //   api.calls                           журнал запросов: { method, url, status, ifNoneMatch, userAgent, keyOk }
 //   api.revokeKey() / api.setWeakEtag(true) / api.close()
 import http from 'node:http'
@@ -19,12 +26,12 @@ export const TEST_KEY = 'osp_FakeKeyForTests_0123456789abcdef'
 export const API_PREFIX = '/api/doc-review/v1'
 
 export const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-export const sha256 = (text) => createHash('sha256').update(text).digest('hex')
+export const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const iso = (n) => new Date(Date.UTC(2026, 11, 10, 7, 0, 0) + n * 1000).toISOString()
 
-export function makeFile({ n, name = `Файл ${n}.docx`, content = `содержимое ${n}`, category = 'general' }) {
+export function makeFile({ n, id = uuid(0x3000 + n), name = `Файл ${n}.docx`, content = `содержимое ${n}`, category = 'general' }) {
   return {
-    id: uuid(0x3000 + n), category, name, size: Buffer.byteLength(content), mime: 'application/octet-stream',
+    id, category, name, size: Buffer.byteLength(content), mime: 'application/octet-stream',
     sha256: sha256(content), uploadedAt: iso(n), uploadedBy: { id: uuid(0x10), name: 'Сотрудник ОСП' }, note: null,
   }
 }
@@ -68,7 +75,7 @@ const matches = (match, req) => {
 }
 
 export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
-  const state = { requests: new Map(), contracts: new Map(), files: new Map(), frozen: null, weakEtag: false, revoked: new Set(), faults: [] }
+  const state = { activeFiles: 0, maxActiveFiles: 0, requests: new Map(), contracts: new Map(), files: new Map(), frozen: null, weakEtag: false, revoked: new Set(), faults: [], fileStatus: new Map() }
   const calls = []
 
   const bodyWithHash = (body) => ({ ...body, hash: stateHash(body) })
@@ -91,8 +98,13 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://fake')
-    const entry = { method: req.method, url: req.url, path: url.pathname, status: 0, ifNoneMatch: req.headers['if-none-match'] ?? null, userAgent: req.headers['user-agent'] ?? null, keyOk: false }
+    const entry = {
+      method: req.method, url: req.url, path: url.pathname, status: 0, ifNoneMatch: req.headers['if-none-match'] ?? null,
+      range: req.headers.range ?? null, ifRange: req.headers['if-range'] ?? null, userAgent: req.headers['user-agent'] ?? null, keyOk: false,
+    }
     calls.push(entry)
+    const writeHead = res.writeHead.bind(res)
+    res.writeHead = (code, ...rest) => { entry.status = code; return writeHead(code, ...rest) }
     res.on('finish', () => { entry.status = res.statusCode })
     req.socket.on('close', () => { if (!res.writableFinished) entry.status = entry.status || 0 })
 
@@ -151,20 +163,62 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
 
     const file = /^\/files\/([^/]+)$/.exec(route)
     if (file) {
-      const entry = state.files.get(file[1])
-      if (!entry) return sendError(res, 404, 'OSP_NOT_FOUND', 'Не найдено')
-      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': entry.content.length, etag: '"obj"', 'accept-ranges': 'bytes' })
+      const id = file[1]
+      const forced = state.fileStatus.get(id)
+      if (forced) {
+        const text = { 409: ['OSP_FILE_CHANGED', 'Объект в хранилище изменён после загрузки'], 410: ['OSP_FILE_MISSING', 'Объекта нет в хранилище'], 404: ['OSP_NOT_FOUND', 'Не найдено'] }[forced]
+        return sendError(res, forced, text[0], text[1])
+      }
+      const stored = state.files.get(id)
+      if (!stored) return sendError(res, 404, 'OSP_NOT_FOUND', 'Не найдено')
+      // firstContent: первая отдача целого файла — «подмена байтов» (дальше — настоящее содержимое).
+      let content = stored.content
+      if (stored.firstContent && req.method === 'GET' && !req.headers.range) {
+        content = stored.firstContent
+        stored.firstContent = null
+      }
+      const total = content.length
+      const baseHeaders = {
+        'content-type': 'application/octet-stream', 'accept-ranges': 'bytes', etag: stored.etag,
+        'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(stored.name ?? id)}`,
+      }
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { ...baseHeaders, 'content-length': total })
+        return res.end()
+      }
+      // Докачка (ТЗ, п. 4.6): Range без If-Range или с совпавшим ETag → 206; изменённый объект → 200 с полным файлом.
+      const range = /^bytes=(\d+)-$/.exec(req.headers.range ?? '')
+      const ifRange = req.headers['if-range']
+      let start = 0
+      let status = 200
+      if (range && (!ifRange || ifRange === stored.etag)) {
+        start = Number(range[1])
+        if (start >= total) {
+          res.writeHead(416, { ...baseHeaders, 'content-range': `bytes */${total}`, 'content-length': 0 })
+          return res.end()
+        }
+        status = 206
+      }
+      const body = content.subarray(start)
+      res.writeHead(status, { ...baseHeaders, 'content-length': body.length, ...(status === 206 ? { 'content-range': `bytes ${start}-${total - 1}/${total}` } : {}) })
       let sent = 0
       let chunks = 0
       const timers = new Set()
-      res.on('close', () => { for (const t of timers) clearTimeout(t) })
+      state.activeFiles += 1
+      state.maxActiveFiles = Math.max(state.maxActiveFiles, state.activeFiles)
+      let counted = true
+      const done = () => { if (counted) { counted = false; state.activeFiles -= 1 } }
+      res.on('finish', done)
+      res.on('close', () => { done(); for (const t of timers) clearTimeout(t) })
       const next = () => {
-        if (sent >= entry.content.length) return res.end()
-        if (chunks >= entry.stallAfter) return // зависание: ни данных, ни конца
-        res.write(entry.content.subarray(sent, sent + entry.chunkSize))
-        sent += entry.chunkSize
+        if (sent >= body.length) return res.end()
+        if (chunks >= stored.stallAfter) return // зависание: ни данных, ни конца
+        if (fault?.dropAfterBytes !== undefined && sent >= fault.dropAfterBytes) { req.socket.destroy(); return } // обрыв посреди тела
+        res.write(body.subarray(sent, sent + stored.chunkSize))
+        sent += stored.chunkSize
         chunks += 1
-        const t = setTimeout(() => { timers.delete(t); next() }, entry.delayMs)
+        if (sent >= body.length) return res.end() // последний кусок — сразу конец: клиент ждёт ровно столько, сколько занимает тело
+        const t = setTimeout(() => { timers.delete(t); next() }, stored.delayMs)
         timers.add(t)
       }
       next()
@@ -213,9 +267,14 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
     patchRequest(id, fn) { fn(state.requests.get(id)); return stateHash(state.requests.get(id)) },
     patchContract(id, fn) { fn(state.contracts.get(id)); return stateHash(state.contracts.get(id)) },
     // Файл для /files/<id>: куски по chunkSize байт с паузой delayMs; stallAfter — после скольких кусков зависнуть.
-    setFile(id, { content, chunkSize = 4, delayMs = 0, stallAfter = Infinity }) {
-      state.files.set(id, { content: Buffer.from(content), chunkSize, delayMs, stallAfter })
+    setFile(id, { content, firstContent = null, etag, name, chunkSize = 4, delayMs = 0, stallAfter = Infinity }) {
+      const bytes = Buffer.from(content)
+      state.files.set(id, { content: bytes, firstContent: firstContent === null ? null : Buffer.from(firstContent), etag: etag ?? `"e-${sha256(bytes).slice(0, 16)}"`, name, chunkSize, delayMs, stallAfter })
     },
+    setFileStatus(id, status) { if (status) state.fileStatus.set(id, status); else state.fileStatus.delete(id) },
+    fileCalls(id, method = 'GET') { return calls.filter((c) => c.method === method && c.path === `${API_PREFIX}/files/${id}`) },
+    maxActiveFiles() { return state.maxActiveFiles },
+    downloads(id) { return calls.filter((c) => c.method === 'GET' && c.path === `${API_PREFIX}/files/${id}` && (c.status === 200 || c.status === 206)).length },
     removeRequest(id) { state.requests.delete(id) },
     removeContract(id) { state.contracts.delete(id) },
     packageOf(kind, id) { return bodyWithHash((kind === 'request' ? state.requests : state.contracts).get(id)) },

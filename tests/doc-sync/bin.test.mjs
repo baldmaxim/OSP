@@ -57,7 +57,7 @@ describe('Командная строка: отдельный процесс', (
   })
 
   it('остальные команды — заглушки с понятным текстом и кодом 1', () => {
-    for (const [command, stage] of [['status', '7'], ['objects', '6'], ['check', '8'], ['set-key', '8'], ['install', '8'], ['uninstall', '8']]) {
+    for (const [command, stage] of [['status', '7'], ['check', '8'], ['set-key', '8'], ['install', '8'], ['uninstall', '8']]) {
       const out = run([command])
       assert.equal(out.status, 1, command)
       assert.match(out.stderr, new RegExp(`будет на этапе ${stage}`), command)

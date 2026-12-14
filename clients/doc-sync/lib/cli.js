@@ -4,7 +4,8 @@
 //
 //   once        один цикл опроса (ТЗ, п. 5.3) и выход
 //   run         цикл каждые pollMinutes до сигнала остановки (SIGINT, SIGTERM, SIGBREAK); корректно завершает цикл
-//   status, check, set-key, objects, install, uninstall — появятся на следующих этапах (сообщение об этом выводится)
+//   objects     объекты из буфера: ID, наименование, текущая папка (названия папок задаются в objectFolders настроек)
+//   status, check, set-key, install, uninstall — появятся на следующих этапах (сообщение об этом выводится)
 //
 // Переменная OSP_DOC_SYNC_HOME переопределяет папку данных (по умолчанию %LOCALAPPDATA%\osp-doc-sync).
 // Ключ API в аргументах командной строки не принимается и не печатается.
@@ -12,13 +13,14 @@
 // Коды выхода: 0 — готово, 1 — ошибка или неполный цикл, 2 — неверная команда, 3 — опрос остановлен (ключ не принят),
 // 4 — уже запущена другая копия.
 import { loadConfig, ConfigError } from './config.js'
+import { createBuffer } from './buffer.js'
+import { formatObjects, listObjects } from './objects.js'
 import { createDpapiSecretStore } from './secret.js'
 import { EXIT, runLoop, runOnce } from './runner.js'
 import { VERSION } from './version.js'
 
 const STUBS = {
   status: 'будет на этапе 7 (состояние, очередь ИИ)',
-  objects: 'будет на этапе 6 (папки объектов)',
   check: 'будет на этапе 8 (проверка ключа, TLS, прокси, записи в корень)',
   'set-key': 'будет на этапе 8 (ввод ключа без отображения, DPAPI)',
   install: 'будет на этапе 8 (установка, задача Планировщика)',
@@ -32,7 +34,7 @@ const HELP = `osp-doc-sync ${VERSION} — выгрузка заявок на п�
   once        один цикл опроса и выход
   run         опрос каждые pollMinutes минут до остановки (Ctrl+C, SIGTERM)
   status      состояние (этап 7)
-  objects     папки объектов (этап 6)
+  objects     объекты из буфера: ID, наименование, папка
   check       проверка ключа, TLS, прокси (этап 8)
   set-key     задать или сменить ключ API (этап 8)
   install     установить и зарегистрировать задачу (этап 8)
@@ -56,7 +58,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, st
     stderr.write(`Команда «${command}»: ${STUBS[command]}.\n`)
     return EXIT.ERROR
   }
-  if (command !== 'once' && command !== 'run') {
+  if (command !== 'once' && command !== 'run' && command !== 'objects') {
     stderr.write(`Неизвестная команда «${command}». Справка: doc-sync help\n`)
     return EXIT.USAGE
   }
@@ -77,6 +79,13 @@ export async function main(argv = process.argv.slice(2), { env = process.env, st
   }
   const { config, paths, warnings } = loaded
   for (const warning of warnings ?? []) stderr.write(`Настройки: ${warning}\n`)
+  if (command === 'objects') {
+    // Только чтение буфера: замок не нужен, записи буфера атомарны.
+    const buffer = createBuffer({ root: config.root })
+    await buffer.load()
+    stdout.write(formatObjects(await listObjects({ config, buffer: buffer.facade() })))
+    return EXIT.OK
+  }
   const secret = deps.secret ?? createDpapiSecretStore({ file: paths.keyFile })
 
   const abort = new AbortController()

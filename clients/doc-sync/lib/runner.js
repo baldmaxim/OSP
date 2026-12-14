@@ -8,7 +8,8 @@
 //         apiOptions, platform }
 //   apply и reconcile — готовые функции (cycle.js); makeApply и makeReconcile — фабрики, которым передаётся
 //   { api, buffer, log, config, paths }: клиент API, узкий фасад буфера (buffer.facade()), журнал, настройки и пути.
-//   Так этап 6 получает доступ к API и буферу, когда ключ, замок и буфер уже готовы.
+//   Так этап 6 получает доступ к API и буферу, когда ключ, замок и буфер уже готовы. Без makeApply и apply работает
+//   настоящая раскладка заявок (apply.js); makeApply: null отключает её (тесты ядра).
 //
 // Остановка опроса. 401 с кодом ключа (OSP_API_KEY_MISSING|INVALID|REVOKED|EXPIRED|REMOVED), 403 с OSP_API_KEY_SCOPE
 // (ТЗ, п. 4.8) и отсутствие ключа останавливают опрос; 401 и 403 без таких кодов (прокси, nginx) — обычная ошибка
@@ -20,6 +21,7 @@
 // Коды выхода: 0 — цикл завершён (или остановка по сигналу), 1 — ошибка или неполный цикл, 3 — опрос остановлен
 // (ключ не принят), 4 — уже запущена другая копия.
 import { ApiAuthError, createApiClient } from './api.js'
+import { makeApply as defaultMakeApply } from './apply.js'
 import { createBuffer } from './buffer.js'
 import { proxyActive } from './config.js'
 import { runCycle } from './cycle.js'
@@ -82,7 +84,7 @@ async function openRuntime(opts) {
   })
 
   const hookDeps = { api, buffer: buffer.facade(), log, config, paths }
-  apply = apply ?? makeApply?.(hookDeps)
+  apply = apply ?? (makeApply === undefined ? defaultMakeApply : makeApply)?.(hookDeps)
   reconcile = reconcile ?? makeReconcile?.(hookDeps)
 
   log.info('start', { version: VERSION, pid: process.pid, apiBase: config.apiBase, root: config.root, pollMinutes: config.pollMinutes, ...counts })
