@@ -19,6 +19,7 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import http from 'node:http'
 import { Readable } from 'node:stream'
 import { startDocReviewDb, docReviewDbSkip, ROOT, SERVER } from './lib/doc-review-db.mjs'
 import { SECRET, projectKey } from './lib/tokens.mjs'
@@ -36,10 +37,12 @@ const preconditionFailed = () => Object.assign(new Error('PreconditionFailed'), 
 function fakeS3() {
   const objects = new Map()
   const calls = []
-  const hooks = { afterGet: null, failWith: null, lieLength: null }
+  const bodies = []
+  const hooks = { afterGet: null, failWith: null, failFor: null, lieLength: null, ignoreIfMatch: false, slowMs: null }
   return {
     calls,
     hooks,
+    bodies,
     put(key, bytes) {
       const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes))
       const etag = md5(buf)
@@ -47,22 +50,30 @@ function fakeS3() {
       return etag
     },
     remove(key) { objects.delete(key) },
-    reset() { calls.length = 0 },
+    reset() { calls.length = 0; bodies.length = 0 },
     gets() { return calls.filter((c) => c.name === 'GetObjectCommand') },
     async send(command, options = {}) {
       const name = command.constructor.name
       const input = { ...command.input }
       calls.push({ name, input, signal: options.abortSignal })
       if (hooks.failWith) throw hooks.failWith
+      const failure = hooks.failFor?.(input)
+      if (failure) throw failure
       if (name !== 'GetObjectCommand') throw new Error(`неожиданная команда ${name}`)
       const object = objects.get(input.Key)
       if (!object) throw notFound()
-      if (input.IfMatch && input.IfMatch !== object.etag) throw preconditionFailed()
+      // ignoreIfMatch — хранилище без поддержки If-Match: условие молча игнорируется, ETag в ответе — настоящий.
+      if (input.IfMatch && !hooks.ignoreIfMatch && input.IfMatch !== object.etag) throw preconditionFailed()
       const pieces = []
       for (let i = 0; i < object.buf.length; i += 7) pieces.push(object.buf.subarray(i, i + 7))
       // lieLength — хранилище называет другую длину, чем отдаёт потоком (проверка размера по ходу чтения).
       const length = hooks.lieLength?.[input.Key] ?? object.buf.length
-      const result = { Body: Readable.from(pieces, { objectMode: false }), ETag: object.etag, ContentLength: length, $metadata: { httpStatusCode: 200 } }
+      // slowMs — пауза перед каждым куском тела (медленное хранилище: срок прохода и остановка службы посреди чтения).
+      const produced = { pieces: 0 }
+      const source = hooks.slowMs ? (async function* slow() { for (const piece of pieces) { await new Promise((r) => setTimeout(r, hooks.slowMs)); produced.pieces += 1; yield piece } })() : pieces
+      const body = Readable.from(source, { objectMode: false })
+      bodies.push({ key: input.Key, body, produced })
+      const result = { Body: body, ETag: object.etag, ContentLength: length, $metadata: { httpStatusCode: 200 } }
       await hooks.afterGet?.(input)
       if (options.abortSignal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
       return result
@@ -97,9 +108,23 @@ describe('SHA-256 файлов заявок и договоров на серв�
     })
     return { id, key, buf, etag: real }
   }
+  // Много строк без объекта в хранилище одной вставкой: возраст растёт от fromHours с шагом 6 минут, размер и отпечаток записаны.
+  function addBroken(n, { fromHours = 30 } = {}) {
+    const ids = []
+    const values = []
+    for (let i = 0; i < n; i += 1) {
+      const id = fid()
+      ids.push(id)
+      values.push(`('${id}', 'doc_check_request', '${S.request}', 'dp-requests/${S.request}/${id}-file.bin', 'Файл.bin', 'application/octet-stream', 5, 'Тест',
+        now() - interval '${fromHours + i * 0.1} hours', 'general', '"x${i}"')`)
+    }
+    db.sql(`INSERT INTO public.s3_documents (id, owner_type, owner_id, s3_key, file_name, mime_type, size_bytes, uploaded_by_name, created_at, doc_category, content_etag)
+      VALUES ${values.join(',\n')}`)
+    return ids
+  }
   const row = (id) => db.sql(`SELECT coalesce(sha256, '') FROM public.s3_documents WHERE id = '${id}'`)
   const digest = () => db.sql(`SELECT count(*), md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) FROM public.s3_documents x`)
-  const wipe = () => { db.sql('DELETE FROM public.s3_documents'); s3.reset(); s3.hooks.afterGet = null; s3.hooks.failWith = null; s3.hooks.lieLength = null; barrier = false }
+  const wipe = () => { db.sql('DELETE FROM public.s3_documents'); s3.reset(); s3.hooks.afterGet = null; s3.hooks.failWith = null; s3.hooks.lieLength = null; s3.hooks.failFor = null; s3.hooks.ignoreIfMatch = false; s3.hooks.slowMs = null; barrier = false }
 
   // Запуск команды: весь вывод собирается; имён файлов, ключей хранилища и адресов в нём быть не должно.
   async function cli(argv, { isReadOnly = () => barrier, deps = {} } = {}) {
@@ -281,6 +306,39 @@ describe('SHA-256 файлов заявок и договоров на серв�
       assert.equal(res.code, 0)
     })
 
+    it('м1: запись привязана к прочитанной строке: удалили и загрузили заново с тем же ключом операции, правка ключа, отпечатка или размера — хеш не записывается', async () => {
+      const mutate = {
+        'новая загрузка с тем же ключом операции (иной отпечаток)': (f) => {
+          db.sql(`DELETE FROM public.s3_documents WHERE id = '${f.id}'`)
+          db.seed.file({ owner: S.request, id: f.id, name: SECRET_NAME, size: f.buf.length, etag: '"загружено-заново"', key: f.key })
+        },
+        'иной content_etag': (f) => db.sql(`UPDATE public.s3_documents SET content_etag = '"новый"' WHERE id = '${f.id}'`),
+        'иной s3_key': (f) => db.sql(`UPDATE public.s3_documents SET s3_key = s3_key || '-v2' WHERE id = '${f.id}'`),
+        'иной размер': (f) => db.sql(`UPDATE public.s3_documents SET size_bytes = size_bytes + 1 WHERE id = '${f.id}'`),
+      }
+      for (const [title, change] of Object.entries(mutate)) {
+        wipe()
+        const f = addFile({ bytes: `старые байты ${title}` })
+        s3.hooks.afterGet = async () => { s3.hooks.afterGet = null; change(f) }
+        const res = await cli(['backfill-sha256'])
+        assert.equal(res.code, 0, `${title}: ${res.all}`)
+        assert.match(res.stdout, new RegExp(`Уже изменено параллельным запуском \\(пропущено\\): 1 — ID: ${f.id}`), title)
+        assert.equal(row(f.id), '', `${title}: хеш старых байтов в строку не записан`)
+      }
+    })
+
+    it('м3: хранилище без поддержки If-Match отдаёт другой объект — ETag ответа не совпал с отпечатком: объект изменён, без записи', async () => {
+      const f = addFile({ bytes: 'подменённый объект', etag: '"при-загрузке"' })
+      s3.hooks.ignoreIfMatch = true
+      const res = await cli(['backfill-sha256'])
+      assert.equal(res.code, 3, res.all)
+      assert.match(res.stdout, new RegExp(`Объект изменён после загрузки \\(отпечаток не совпал\\), хеш не записан: 1 — ID: ${f.id}`))
+      assert.equal(row(f.id), '')
+      assert.equal(s3.gets().length, 1)
+      assert.deepEqual(s3.gets()[0].input.IfMatch, '"при-загрузке"', 'условие всё равно отправлено')
+      assert.equal(s3.bodies[0].body.destroyed, true, 'тело закрыто без чтения')
+    })
+
     it('хранилище отвечает ошибками: код 4, после трёх подряд запуск останавливается; в отчёте — код ошибки, не текст', async () => {
       const files = [1, 2, 3, 4, 5].map((i) => addFile({ ageHours: 10 - i }))
       s3.hooks.failWith = Object.assign(new Error('Socket timed out при обращении к https://s3.example.invalid/секретный-ключ'), { name: 'TimeoutError' })
@@ -357,6 +415,35 @@ describe('SHA-256 файлов заявок и договоров на серв�
       assert.equal(row(ok.id), sha(ok.buf))
       assert.equal(row(unhashed.id), '', 'verify-sha256 хеши не заполняет')
       for (const f of [ok, wrong, oldWrong, swapped]) assert.equal(s3.gets().filter((c) => c.input.Key === f.key).length, 2, 'один GetObject за запуск')
+    })
+
+    it('м2: --fix не трогает строки моложе часа (как расчёт): расхождение только в отчёте, код 3', async () => {
+      const young = addFile({ ageHours: 0.3, bytes: 'молодая строка' })
+      db.sql(`UPDATE public.s3_documents SET sha256 = '${'44'.repeat(32)}' WHERE id = '${young.id}'`)
+      const old = addFile({ ageHours: 3, bytes: 'старая строка' })
+      db.sql(`UPDATE public.s3_documents SET sha256 = '${'55'.repeat(32)}' WHERE id = '${old.id}'`)
+      const plain = await cli(['verify-sha256'])
+      assert.match(plain.stdout, /Записанный хеш НЕ совпал с байтами: 2 — ID: /, 'без --fix молодая строка в отчёте тоже есть')
+      const res = await cli(['verify-sha256', '--fix'])
+      assert.equal(res.code, 3, res.all)
+      assert.match(res.stdout, new RegExp(`Исправлено: 1 — ID: ${old.id}`))
+      assert.match(res.stdout, new RegExp(`Не исправлено \\(строка моложе часа[^)]*\\): 1 — ID: ${young.id}`))
+      assert.equal(row(young.id), '44'.repeat(32), 'молодая строка не изменена')
+      assert.equal(row(old.id), sha(old.buf))
+      db.sql(`UPDATE public.s3_documents SET created_at = now() - interval '2 hours' WHERE id = '${young.id}'`)
+      const later = await cli(['verify-sha256', '--fix'])
+      assert.equal(later.code, 0, later.all)
+      assert.equal(row(young.id), sha(young.buf), 'старше часа — исправляется')
+    })
+
+    it('м1: исправление тоже привязано к прочитанной строке: отпечаток сменился после чтения — не исправляется', async () => {
+      const f = addFile({ bytes: 'файл для исправления' })
+      db.sql(`UPDATE public.s3_documents SET sha256 = '${'66'.repeat(32)}' WHERE id = '${f.id}'`)
+      s3.hooks.afterGet = async () => { s3.hooks.afterGet = null; db.sql(`UPDATE public.s3_documents SET content_etag = '"новый"' WHERE id = '${f.id}'`) }
+      const res = await cli(['verify-sha256', '--fix'])
+      assert.equal(res.code, 3, res.all)
+      assert.match(res.stdout, new RegExp(`Уже изменено параллельным запуском \\(пропущено\\): 1 — ID: ${f.id}`))
+      assert.equal(row(f.id), '66'.repeat(32))
     })
 
     it('всё сошлось — код 0; --limit; пустое хранилище объектов — нет объекта в отчёте', async () => {
@@ -476,7 +563,7 @@ describe('SHA-256 файлов заявок и договоров на серв�
       assert.equal(first.processed, 20)
       assert.equal(first.written.length, 20)
       assert.equal(first.stopped, 'limit')
-      assert.deepEqual(files.map((f) => row(f.id) !== ''), [...Array(20).fill(true), ...Array(5).fill(false)], 'сначала самые старые')
+      assert.deepEqual(files.map((f) => row(f.id) !== ''), [...Array(5).fill(false), ...Array(20).fill(true)], 'такт берёт самые новые первыми')
       const second = await app.docReviewHashes.runOnce()
       assert.equal(second.written.length, 5)
       assert.equal(second.stopped, null)
@@ -487,18 +574,37 @@ describe('SHA-256 файлов заявок и договоров на серв�
 
     it('порция — не больше 2 ГБ по записанному размеру: третий файл по 900 МБ в проход не берётся; первый берётся всегда', async () => {
       const big = 900 * 1024 * 1024
-      const files = [1, 2, 3].map((i) => addFile({ ageHours: 10 - i, put: false, size: big }))
-      const t = tick({ firstDelayMs: 1e9, intervalMs: 1e9 })
-      const report = await t.runOnce()
+      // Хранилище называет длину, равную записанной, а отдаёт мало байтов: файл читается (бюджет тратится) и отвергается по размеру.
+      const files = [1, 2, 3].map((i) => addFile({ ageHours: 10 - i, size: big }))
+      s3.hooks.lieLength = Object.fromEntries(files.map((f) => [f.key, big]))
+      const report = await tick({ firstDelayMs: 1e9, intervalMs: 1e9 }).runOnce()
       assert.equal(report.processed, 2)
       assert.equal(report.stopped, 'bytes')
-      assert.deepEqual(report.missing, [files[0].id, files[1].id], 'прочитаны (нет объекта) первые два; третий оставлен')
+      assert.deepEqual(report.sizeMismatch, [files[2].id, files[1].id], 'прочитаны два самых новых; третий оставлен')
       assert.equal(s3.gets().length, 2)
-      const huge = addFile({ ageHours: 20, put: false, size: 3 * 1024 ** 3 })
+      const huge = addFile({ ageHours: 1.5, size: 3 * 1024 ** 3 })
+      s3.hooks.lieLength[huge.key] = 3 * 1024 ** 3
       s3.reset()
       const lone = await tick({ firstDelayMs: 1e9, intervalMs: 1e9 }).runOnce()
       assert.equal(lone.processed, 1, 'единственный файл больше бюджета всё же берётся — иначе не досчитался бы никогда')
-      assert.deepEqual(lone.missing, [huge.id])
+      assert.deepEqual(lone.sizeMismatch, [huge.id])
+      assert.equal(lone.stopped, 'bytes')
+    })
+
+    it('м4: файлы без записанного размера: бюджет считается по длине ответа; не поместившийся не читается и не пишется, тело закрыто', async () => {
+      const older = addFile({ ageHours: 6, bytes: Buffer.alloc(60, 1), size: null })
+      const newer = addFile({ ageHours: 5, bytes: Buffer.alloc(60, 2), size: null })
+      const report = await tick({ firstDelayMs: 1e9, intervalMs: 1e9, maxBytes: 100 }).runOnce()
+      assert.equal(report.stopped, 'bytes')
+      assert.deepEqual(report.written, [newer.id], 'первый файл порции берётся всегда')
+      assert.equal(row(newer.id), sha(newer.buf))
+      assert.equal(row(older.id), '', 'второй (60 + 60 > 100) не записан')
+      assert.equal(s3.gets().length, 2, 'о длине второго узнали из ответа')
+      assert.equal(s3.bodies.find((b) => b.key === older.key).body.destroyed, true, 'тело закрыто, не прочитано')
+      // Команда бюджета не имеет: тот же файл хешируется.
+      const res = await cli(['backfill-sha256'])
+      assert.equal(res.code, 0, res.all)
+      assert.equal(row(older.id), sha(older.buf))
     })
 
     it('не параллельно сам с собой: два вызова — один проход, один GetObject на файл', async () => {
@@ -526,22 +632,123 @@ describe('SHA-256 файлов заявок и договоров на серв�
       assert.deepEqual(report.written, [a.id])
     })
 
-    it('файл, который не удалось хешировать, откладывается: он не занимает порцию вечно', async () => {
-      const lost = addFile({ ageHours: 9, put: false })
-      const swapped = addFile({ ageHours: 8, etag: '"было-иначе"' })
-      const good = addFile({ ageHours: 7 })
-      const t = tick({ firstDelayMs: 1e9, intervalMs: 1e9, maxFiles: 1 })
-      assert.deepEqual((await t.runOnce()).missing, [lost.id])
-      assert.deepEqual((await t.runOnce()).changed, [swapped.id], 'второй проход пропускает первый (его отложили)')
-      assert.deepEqual((await t.runOnce()).written, [good.id], 'третий — до годного файла')
-      assert.deepEqual(t.quarantined().sort(), [lost.id, swapped.id].sort())
-      assert.equal(row(lost.id) + row(swapped.id), '')
-      // Срок откладывания прошёл — снова берётся.
+    it('Б2: постоянные отказы откладываются на сутки и порции не занимают; временный сбой чтения — на 6 часов', async () => {
+      const lost = addFile({ ageHours: 6, put: false })
+      const swapped = addFile({ ageHours: 7, etag: '"было-иначе"' })
+      const flaky = addFile({ ageHours: 8 })
+      const good = addFile({ ageHours: 9 })
+      s3.hooks.failFor = (input) => (input.Key === flaky.key ? Object.assign(new Error('Socket timed out'), { name: 'TimeoutError' }) : null)
       let clock = Date.now()
-      const later = tick({ firstDelayMs: 1e9, intervalMs: 1e9, maxFiles: 1, quarantineMs: 1000, now: () => clock })
-      assert.deepEqual((await later.runOnce()).missing, [lost.id])
-      clock += 2000
-      assert.deepEqual((await later.runOnce()).missing, [lost.id], 'по истечении срока файл проверяется снова')
+      const H = 3600_000
+      const t = tick({ firstDelayMs: 1e9, intervalMs: 1e9, maxFiles: 2, now: () => clock })
+      // maxFiles = 2: два постоянных отказа новее годного файла порцию не заняли — кроме сбоя чтения в неё вошёл и годный файл.
+      const first = await t.runOnce()
+      assert.deepEqual([first.missing, first.changed, first.written], [[lost.id], [swapped.id], [good.id]])
+      assert.deepEqual(first.failed, [{ id: flaky.id, code: 'TimeoutError' }])
+      assert.deepEqual(t.quarantined().sort(), [flaky.id, lost.id, swapped.id].sort())
+      assert.equal((await t.runOnce()).processed, 0, 'все три отложены')
+      clock += 5 * H
+      assert.equal((await t.runOnce()).processed, 0, 'через 5 часов никто ещё не возвращается')
+      clock += 2 * H
+      const afterSeven = await t.runOnce()
+      assert.deepEqual(afterSeven.failed.map((f) => f.id), [flaky.id], 'временный сбой — через 6 часов проверяется снова')
+      assert.deepEqual([afterSeven.missing, afterSeven.changed], [[], []], 'постоянные отказы — ещё нет')
+      clock += 16 * H // 23 часа от начала
+      const at23 = await t.runOnce()
+      assert.deepEqual([at23.failed.map((f) => f.id), at23.missing, at23.changed], [[flaky.id], [], []])
+      clock += 2 * H // 25 часов
+      const at25 = await t.runOnce()
+      assert.deepEqual([at25.missing, at25.changed, at25.failed], [[lost.id], [swapped.id], []], 'через сутки постоянные отказы проверяются снова')
+      assert.equal(row(lost.id) + row(swapped.id) + row(flaky.id), '')
+    })
+
+    it('Б2: 150 строк без объекта, одна новая и одна старая годные: новая получает хеш в первом проходе, старая — в разумное число проходов', async () => {
+      const oldGood = addFile({ ageHours: 500 })
+      const broken = addBroken(150, { fromHours: 50 })
+      const newGood = addFile({ ageHours: 2 })
+      const t = tick({ firstDelayMs: 1e9, intervalMs: 1e9, maxChecks: 100 })
+      const first = await t.runOnce()
+      assert.deepEqual(first.written, [newGood.id], 'новая — в первом проходе, хотя перед ней 150 «вечных» отказов')
+      assert.equal(first.missing.length, 99, 'проверок за проход — не больше maxChecks')
+      assert.equal(first.stopped, 'limit')
+      assert.ok(s3.gets().length <= 100)
+      let passes = 1
+      while (row(oldGood.id) === '' && passes < 4) { passes += 1; await t.runOnce() }
+      assert.equal(row(oldGood.id), sha(oldGood.buf), 'старая годная строка получила хеш')
+      assert.ok(passes <= 3, `за ${passes} проходов`)
+      assert.equal(broken.filter((id) => t.quarantined().includes(id)).length, 150, 'все 150 отложены на сутки')
+      // Команда — прежний порядок (старые первыми) и без отложенных.
+      const cliRun = await cli(['backfill-sha256', '--limit', '5'])
+      assert.equal(cliRun.code, 3, 'отказы остаются в отчёте')
+      assert.match(cliRun.stdout, /Нет объекта в хранилище: 150/)
+    })
+
+    it('Б1: тело ответа замолкает после заголовков и 10 байт — сторож простоя закрывает поток, проход завершается, следующий runOnce — новый проход', async () => {
+      const served = new Map()
+      const state = { stallClosed: false }
+      const server = http.createServer((req, res) => {
+        const key = decodeURIComponent(req.url.split('?')[0]).replace(`/${BUCKET}/`, '')
+        const object = served.get(key)
+        if (!object) { res.writeHead(404, { 'content-type': 'application/xml' }); res.end('<Error><Code>NoSuchKey</Code></Error>'); return }
+        res.writeHead(200, { 'content-length': String(object.size), etag: object.etag })
+        if (object.stall) {
+          res.on('close', () => { state.stallClosed = true })
+          res.write(object.buf.subarray(0, 10)) // и тишина: ни конца, ни остальных байтов
+          return
+        }
+        res.end(object.buf)
+      })
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const client = defaultDeps.createS3({ endpoint: `http://127.0.0.1:${server.address().port}`, region: 'ru-central-1', accessKeyId: 'a', secretAccessKey: 'b' })
+      try {
+        const stalled = addFile({ ageHours: 5, bytes: Buffer.alloc(1000, 7), etag: '"stall"', put: false })
+        served.set(stalled.key, { buf: stalled.buf, size: 1000, etag: '"stall"', stall: true })
+        const good = addFile({ ageHours: 6, put: false })
+        served.set(good.key, { buf: good.buf, size: good.buf.length, etag: good.etag })
+        const t = createDocReviewHashTick({
+          hashes: createDocReviewHashes({ db: sdb, s3: client, bucket: BUCKET, options: { idleMs: 300 } }), isReadOnly: () => false,
+          log: { info() {}, warn() {} }, options: { firstDelayMs: 1e9, intervalMs: 1e9 },
+        })
+        const guard = (promise) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('проход завис: сторожа простоя нет')), 8000))])
+        const p1 = t.runOnce()
+        const first = await guard(p1)
+        assert.deepEqual(first.failed, [{ id: stalled.id, code: 'IdleTimeout' }])
+        assert.deepEqual(first.written, [good.id], 'после зависшего файла проход идёт дальше')
+        assert.equal(row(stalled.id), '')
+        assert.equal(row(good.id), sha(good.buf))
+        const until = Date.now() + 3000
+        while (!state.stallClosed && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20))
+        assert.equal(state.stallClosed, true, 'соединение с молчащим хранилищем закрыто')
+        const p2 = t.runOnce()
+        assert.notEqual(p2, p1, 'следующий runOnce — новый проход, а не прежний зависший')
+        assert.equal((await guard(p2)).processed, 0, 'зависший файл отложен')
+        assert.deepEqual(t.quarantined(), [stalled.id])
+      } finally {
+        server.closeAllConnections?.()
+        server.close()
+        client.destroy?.()
+      }
+    })
+
+    it('Б1: срок прохода и остановка службы действуют и посреди чтения тела: без записи', async () => {
+      const slow = addFile({ ageHours: 5, bytes: Buffer.alloc(35, 3) })
+      s3.hooks.slowMs = 40 // пять кусков по 7 байт — около 200 мс
+      const hashes = createDocReviewHashes({ db: sdb, s3, bucket: BUCKET })
+      const late = await hashes.backfill({ deadlineAt: performance.now() + 100 })
+      assert.equal(late.stopped, 'deadline')
+      assert.deepEqual(late.written, [])
+      assert.equal(late.processed, 0, 'недочитанный файл не считается обработанным')
+      assert.ok(s3.bodies[0].produced.pieces < 5, 'чтение прекращено по сроку, а не дочитано до конца')
+      assert.equal(row(slow.id), '')
+      const controller = new AbortController()
+      setTimeout(() => controller.abort(), 100)
+      const aborted = await hashes.backfill({ signal: controller.signal })
+      assert.equal(aborted.stopped, 'aborted')
+      assert.equal(row(slow.id), '')
+      assert.ok(s3.bodies.at(-1).produced.pieces < 5, 'чтение прекращено по сигналу, а не дочитано до конца')
+      assert.ok(s3.bodies.every(({ body }) => body.destroyed), 'тела закрыты')
+      s3.hooks.slowMs = null
+      assert.deepEqual((await hashes.backfill({})).written, [slow.id], 'без срока — файл хешируется')
     })
 
     it('ошибка базы не роняет такт: записывается в журнал, следующий проход работает', async () => {
