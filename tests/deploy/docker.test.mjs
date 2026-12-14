@@ -719,3 +719,80 @@ networks:
     assert.match(lost.stdout, new RegExp(`FAIL чужие контейнеры остановлены: .*${NEIGHBOUR}`))
   })
 })
+
+// ── Блоки /api в site.conf: без Docker и копии прода, проверяются всегда ──────────────────────────────────────
+// Каждый location ^~ /api… контейнера сайта — вход в osp-api с одинаковыми защитами: только HTTPS, критические ошибки без строки
+// адреса, перезапись адреса клиента и жетонов (X-Real-IP, X-Forwarded-For, X-OSP-Edge, X-OSP-Client-IP, X-OSP-Web), limit_req, один
+// Cache-Control: no-store, заголовки защиты браузера. Исключений два, оба названы и проверяются точно: у /api/covers/ нет no-store (правило
+// кэша миниатюры решает osp-api: файл неизменяем), у /api/db/ нет limit_req (весь офис выходит с одного адреса, лимиты по пользователю — в
+// osp-api). Новый location ^~ /api… без записи в таблице ниже — отказ теста: это решение о защитах, а не правка.
+function conf() { return fs.readFileSync(path.join(DOCKER_DIR, 'web', 'site.conf'), 'utf8').split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n') }
+function apiBlocks(text) {
+  const blocks = {}
+  for (const head of text.matchAll(/location\s+\^~\s+(\/api\S*)\s*\{/g)) {
+    let depth = 1
+    let i = head.index + head[0].length
+    const from = i
+    for (; i < text.length && depth > 0; i++) depth += text[i] === '{' ? 1 : text[i] === '}' ? -1 : 0
+    // Операторы блока: «директива аргументы» или «if (…) { … }», пробелы сведены к одному.
+    blocks[head[1]] = [...text.slice(from, i - 1).matchAll(/([^;{}]+?)\s*(;|\{[^{}]*\})/g)]
+      .map((m) => (m[1] + (m[2] === ';' ? '' : ` ${m[2]}`)).replace(/\s+/g, ' ').trim())
+  }
+  return blocks
+}
+
+describe('site.conf: у каждого location ^~ /api — защиты /api/ (жетон, перезапись адреса, no-store, limit_req); исключения названы', () => {
+  const blocks = apiBlocks(conf())
+  const COMMON = ['if ($http_x_forwarded_proto = "http") { return 403; }', 'error_log /dev/stderr crit', 'proxy_pass $osp_api', 'proxy_http_version 1.1',
+    'proxy_set_header Connection ""', 'proxy_set_header Host $host',
+    'proxy_set_header X-Real-IP $osp_client_ip', 'proxy_set_header X-Forwarded-For $osp_client_ip',
+    'proxy_set_header X-OSP-Edge ""', 'proxy_set_header X-OSP-Client-IP ""',
+    'proxy_set_header X-OSP-Web $osp_web_token', 'proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto',
+    'include /etc/nginx/osp/security-headers.conf']
+  const NO_STORE = ['proxy_hide_header Cache-Control', 'add_header Cache-Control "no-store" always']
+  // Что у каждого блока своё: зона limit_req (null — нет) и no-store (false — правило решает osp-api).
+  const EXPECTED = {
+    '/api/': { zone: 'osp_api', noStore: true },
+    '/api/doc-review/': { zone: 'osp_api', noStore: true },
+    '/api/covers/': { zone: 'osp_covers', noStore: false },
+    '/api/db/': { zone: null, noStore: true },
+  }
+
+  it('блоков ровно столько, сколько названо: новый location ^~ /api… требует решения о защитах и записи в этом тесте', () => {
+    assert.deepEqual(Object.keys(blocks).sort(), Object.keys(EXPECTED).sort())
+  })
+
+  for (const [name, want] of Object.entries(EXPECTED)) {
+    it(`${name}: только HTTPS, критические ошибки, перезапись адреса и жетонов, заголовки защиты; ${want.zone ? `limit_req zone=${want.zone}` : 'без limit_req (исключение: лимиты — в osp-api)'}; ${want.noStore ? 'ровно один no-store' : 'без no-store (исключение: правило кэша решает osp-api)'}`, () => {
+      const statements = blocks[name]
+      assert.ok(statements, `нет блока ${name}`)
+      for (const need of COMMON) assert.ok(statements.includes(need), `${name}: нет «${need}»`)
+      const limits = statements.filter((s) => s.startsWith('limit_req '))
+      if (want.zone) {
+        assert.equal(limits.filter((s) => s.startsWith(`limit_req zone=${want.zone} `)).length, 1, `${name}: limit_req zone=${want.zone}`)
+        assert.ok(statements.includes('limit_req_status 429'), `${name}: limit_req_status 429`)
+      } else assert.deepEqual(limits, [], `${name}: исключение «без limit_req» ровно одно`)
+      const caching = statements.filter((s) => /^(?:proxy_hide_header|add_header) Cache-Control\b/i.test(s))
+      if (want.noStore) assert.deepEqual(caching.sort(), [...NO_STORE].sort(), `${name}: no-store ровно один`)
+      else assert.deepEqual(caching, [], `${name}: исключение «без no-store» ровно одно`)
+    })
+  }
+
+  it('/api/doc-review/ — копия блока /api/: отличия только для потоковой выдачи больших файлов и докачки, перечень точный', () => {
+    const api = new Set(blocks['/api/'])
+    const doc = new Set(blocks['/api/doc-review/'])
+    const onlyApi = [...api].filter((s) => !doc.has(s)).sort()
+    const onlyDoc = [...doc].filter((s) => !api.has(s)).sort()
+    assert.deepEqual(onlyApi, ['client_max_body_size 2m', 'proxy_read_timeout 180s'].sort(), 'есть в /api/, нет в выгрузке')
+    assert.deepEqual(onlyDoc, ['client_max_body_size 1k', 'gzip off', 'proxy_buffering off', 'proxy_hide_header X-Content-Type-Options', 'proxy_max_temp_file_size 0',
+      'proxy_read_timeout 120s', 'send_timeout 120s'].sort(), 'есть в выгрузке, нет в /api/')
+    // Передача файла: ответ потоком, без временного файла и сжатия (сжатие сделало бы ETag слабым и сломало докачку).
+    assert.ok(doc.has('proxy_buffering off') && doc.has('proxy_max_temp_file_size 0') && doc.has('gzip off'))
+  })
+
+  it('более длинный префикс выигрывает у /api/: location ^~ /api/doc-review/ идёт отдельным блоком и не вложен в другой', () => {
+    const text = conf()
+    assert.equal((text.match(/location\s+\^~\s+\/api\/doc-review\/\s*\{/g) || []).length, 1)
+    assert.ok(!/location\s+(?:=|~\*?)\s+\S*api\S*doc-review/.test(text), 'регулярного location для выгрузки нет: он перехватил бы запросы мимо ^~')
+  })
+})
