@@ -6,6 +6,7 @@ import { createApiClient } from '../../../clients/doc-sync/lib/api.js'
 import { createBuffer } from '../../../clients/doc-sync/lib/buffer.js'
 import { createLogger } from '../../../clients/doc-sync/lib/log.js'
 import { makeApply } from '../../../clients/doc-sync/lib/apply.js'
+import { makeReconcile } from '../../../clients/doc-sync/lib/reconcile.js'
 import { runCycle } from '../../../clients/doc-sync/lib/cycle.js'
 import { TEST_KEY, makeFile } from './fake-api.mjs'
 
@@ -90,10 +91,12 @@ export async function makeApplyEnv(api, { objectFolders = {}, downloads = 4, fsp
   const out = { ...env, config, clock, requestIds: [] }
   const wire = () => {
     const deps = { api: out.api, buffer: out.buffer.facade(), log: out.log, config, paths: {} }
-    out.apply = customApply ?? makeApply(deps, { pause: async () => {}, ...(fsp ? { fsp } : {}), ...engine })
+    const extra = { pause: async () => {}, ...(fsp ? { fsp } : {}), ...engine }
+    out.apply = customApply ?? makeApply(deps, extra)
+    out.reconcile = customApply ? undefined : makeReconcile(deps, extra)
   }
   wire()
-  out.cycle = (extra = {}) => runCycle({ api: out.api, buffer: out.buffer, log: out.log, apply: out.apply, settings: config, now: () => new Date(clock.value), ...extra })
+  out.cycle = (extra = {}) => runCycle({ api: out.api, buffer: out.buffer, log: out.log, apply: out.apply, reconcile: out.reconcile, settings: config, now: () => new Date(clock.value), ...extra })
   out.restart = async () => {
     out.api = createApiClient({ baseUrl: api.baseUrl, getKey: () => key, sleep: out.sleep, maxPerMinute: null, ...apiOptions })
     out.buffer = createBuffer({ root: out.root, log: out.log })

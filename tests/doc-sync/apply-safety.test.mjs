@@ -50,8 +50,11 @@ describe('запись на диск: безопасность', () => {
       const result = await env.cycle()
       assert.equal(result.outcome, 'complete')
       assert.equal(read(`${UPLOADS}/Подмена.docx`), 'ПРАВКА ЮРИСТА — ВАЖНО')
-      assert.equal(api.downloads(file.id), 4, 'две загрузки после смены ETag, не больше')
+      // Шаг 0 заметил правку и положил рядом оригинал (одна загрузка); смена ETag — ещё две, не больше.
+      assert.equal(read(`${UPLOADS}/Подмена (с портала 14.12.2026).docx`), 'ФАКТИЧЕСКИЕ')
+      assert.equal(api.downloads(file.id), 5)
       assert.equal((await layoutOf(id)).files[file.id].etag, '"new-etag"')
+      assert.equal((await layoutOf(id)).files[file.id].modifiedOnPc, true)
     })
 
     it('hash-mismatch, правка сотрудника, сменился sha256 в пакете и байты на сервере: правка цела, новые байты — рядом « (с портала <дата>)»', async () => {
@@ -122,6 +125,36 @@ describe('запись на диск: безопасность', () => {
       assert.equal(read(`${REVISIONS}/Подмена (до 14.12.2026).docx`), 'ФАКТИЧЕСКИЕ')
       assert.equal((await layoutOf(id)).files[file.id].pendingMove, undefined)
       assert.ok(!fs.existsSync(path.join(env.root, '.sync', 'parts', `${file.id}.part`)))
+    })
+
+    it('отложенная замена выполняется на шаге 0 при 304, как только файл закрыт: готовый .part берётся без новой загрузки', async () => {
+      let busy = false
+      await withFsp((real) => ({
+        ...real,
+        rename: async (from, to) => {
+          if (busy && String(from).endsWith('Подмена.docx')) throw Object.assign(new Error('занят'), { code: 'EBUSY' })
+          return real.rename(from, to)
+        },
+      }))
+      const file = storedFile(api, { n: 1, id: idN(1), name: 'Подмена.docx', content: 'ФАКТИЧЕСКИЕ', declaredContent: 'ЗАЯВЛЕННЫЕЕ' })
+      const id = api.addRequest({ n: 1051, files: [file] })
+      await env.cycle()
+      api.setFile(file.id, { content: 'ФАКТИЧЕСКИЕ2', etag: '"new-etag"' })
+      busy = true
+      api.patchRequest(id, (pkg) => { pkg.request.notes = 'x' })
+      await env.cycle()
+      assert.equal(api.downloads(file.id), 4)
+      assert.equal((await layoutOf(id)).files[file.id].pendingMove, true)
+      assert.equal((await env.cycle()).outcome, 'not_modified')
+      assert.equal(api.downloads(file.id), 4)
+      busy = false
+      assert.equal((await env.cycle()).outcome, 'not_modified')
+      assert.equal(read(`${UPLOADS}/Подмена.docx`), 'ФАКТИЧЕСКИЕ2')
+      assert.equal(read(`${REVISIONS}/Подмена (до 14.12.2026).docx`), 'ФАКТИЧЕСКИЕ')
+      assert.equal(api.downloads(file.id), 4, 'новых загрузок нет')
+      const rec = (await layoutOf(id)).files[file.id]
+      assert.equal(rec.pendingMove, undefined)
+      assert.equal(rec.replacePending, undefined)
     })
 
     it('режима «поверх» нет: занятое имя при размещении нового файла — приписка с ID, существующий файл цел', async () => {
@@ -457,6 +490,8 @@ describe('запись на диск: безопасность', () => {
       assert.equal(result.outcome, 'complete')
       const rec = (await layoutOf(id)).files[a.id]
       assert.equal(read(`${MOVED}/2. Загружаемые документы/Один.docx`), 'ПРАВКА СОТРУДНИКА — ДЛИННЕЕ', 'правка переехала целой, не перезаписана')
+      assert.equal(read(`${MOVED}/2. Загружаемые документы/Один (с портала 14.12.2026).docx`), 'ОДИН', 'оригинал рядом тоже переехал')
+      assert.equal(rec.modifiedOnPc, true)
       assert.equal(read(`${MOVED}/Мои заметки.txt`), 'заметки')
       assert.equal(read(`${MOVED}/6. Проверка ИИ/Результат.md`), 'результат ИИ')
       assert.equal(read(`${MOVED}/5. Основания и согласования/ДС № 7 от 01.01.2026 (ID 7)/Приложение.pdf`), 'приложение')
@@ -464,7 +499,7 @@ describe('запись на диск: безопасность', () => {
       assert.ok(fs.existsSync(at(`${MOVED}/0. Карточка заявки.md`)))
       assert.ok(!fs.existsSync(at('ЖК Тестовый')), 'прежняя папка удалена, когда опустела')
       assert.equal(rec.path, `${MOVED}/2. Загружаемые документы/Один.docx`)
-      assert.equal(api.downloads(a.id) + api.downloads(b.id), 2, 'переезд ничего не качает')
+      assert.equal(api.downloads(a.id) + api.downloads(b.id), 3, 'переезд ничего не качает: третья загрузка — оригинал рядом с правкой')
     })
 
     it('открытый файл остаётся на месте с отметкой и переезжает позже; папка заявки одна — прежняя остаётся, пока не опустеет', async () => {

@@ -12,7 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { formatCalendarDate, formatDate, formatDateTime } from './util.js'
-import { baseOfRel, contractKindLabel, requestTypeLabel } from './layout.js'
+import { baseOfRel, contractLabel, requestTypeLabel } from './layout.js'
 
 export const PORTAL_URL = 'https://tender.su10.ru'
 export const requestLink = (id) => `${PORTAL_URL}/doc-check-requests?request=${id}`
@@ -53,12 +53,12 @@ export const FILE_STATE_LABELS = {
 }
 
 // ── Мелочи разметки ───────────────────────────────────────────────────────────────────────────────────────────────
-const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim()
-const cell = (text) => oneLine(text).replace(/\|/g, '\\|') || '—'
-const value = (v) => (v === null || v === undefined || v === '' ? '—' : String(v))
-const person = (p) => (p?.name ? p.name : '—')
-const quote = (text) => String(text).replace(/\r\n?/g, '\n').split('\n').map((line) => `> ${line}`.trimEnd()).join('\n')
-const bytes = (n) => (Number.isFinite(n) ? `${n} Б` : '—')
+export const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim()
+export const cell = (text) => oneLine(text).replace(/\|/g, '\\|') || '—'
+export const value = (v) => (v === null || v === undefined || v === '' ? '—' : String(v))
+export const person = (p) => (p?.name ? p.name : '—')
+export const quote = (text) => String(text).replace(/\r\n?/g, '\n').split('\n').map((line) => `> ${line}`.trimEnd()).join('\n')
+export const bytes = (n) => (Number.isFinite(n) ? `${n} Б` : '—')
 
 // ── Строки перечня файлов ─────────────────────────────────────────────────────────────────────────────────────────
 // Перечень строится из пакета и раскладки: сначала файлы пакета в порядке пакета, затем исчезнувшие — по дате ухода
@@ -71,7 +71,7 @@ export function fileRows(pkg, layout) {
     inPackage.add(f.id)
     rows.push({ id: f.id, name: f.name, size: f.size, declared: f.sha256 ?? null, rec: files[f.id] ?? null, gone: null })
   }
-  const gone = Object.entries(files).filter(([id, rec]) => !inPackage.has(id) && rec.goneAt)
+  const gone = Object.entries(files).filter(([id, rec]) => !inPackage.has(id) && rec.goneAt && !rec.reg && !rec.unlinked)
     .sort(([ai, a], [bi, b]) => (a.goneAt < b.goneAt ? -1 : a.goneAt > b.goneAt ? 1 : ai < bi ? -1 : 1))
   for (const [id, rec] of gone) rows.push({ id, name: rec.name, size: rec.size ?? null, declared: rec.declared ?? null, rec, gone: rec.goneAt })
   return rows
@@ -102,10 +102,18 @@ const shownPath = (rec, folderRel) => {
   return folderRel && rec.path.startsWith(`${folderRel}/`) ? rec.path.slice(folderRel.length + 1) : rec.path
 }
 
+// Строки о записи реестра в карточке заявки: подпись, ссылка на реестр, отметка об удалении на портале.
+function contractLines(c) {
+  const out = [`- ${contractLabel(c)}: ${contractLink(c.displayId)}`]
+  if (c.deletedAt) out.push(`- Запись ID ${c.displayId} удалена на портале ${formatDate(c.deletedAt)}`)
+  return out
+}
+
 // ── Карточка заявки ───────────────────────────────────────────────────────────────────────────────────────────────
 // contract — пакет записи реестра, созданной из заявки (или null, если её пакета ещё нет); missingSince — ISO, когда ID
 // исчез из индекса (отметка ядра) или null.
-export function renderCard({ pkg, layout, contract = null, missingSince = null }) {
+// related — остальные записи реестра, показанные в разделе 5 (цепочка до основного договора, при registry.allDs — все ДС): пакеты.
+export function renderCard({ pkg, layout, contract = null, related = [], missingSince = null }) {
   const r = pkg.request
   const folderRel = layout?.folder ?? ''
   const marks = []
@@ -157,10 +165,7 @@ export function renderCard({ pkg, layout, contract = null, missingSince = null }
   } else if (!contract?.contract) {
     lines.push(`Запись реестра создана (${r.contractId}); её пакет ещё не получен.`, '')
   } else {
-    const c = contract.contract
-    const label = `${contractKindLabel(c.type)} № ${value(c.number)}${c.date ? ` от ${formatCalendarDate(c.date)}` : ''} (ID ${c.displayId})`
-    lines.push(`- ${label}: ${contractLink(c.displayId)}`)
-    if (c.deletedAt) lines.push(`- Запись удалена на портале ${formatDate(c.deletedAt)}`)
+    for (const item of [contract, ...related.filter((x) => x?.contract && x.contract.id !== contract.contract.id)]) lines.push(...contractLines(item.contract))
     lines.push('')
   }
 

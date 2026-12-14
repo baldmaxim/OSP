@@ -6,6 +6,8 @@
 //   layout = { folder: '<объект>/<контрагент>/ID 1051 — ДС' | null,   папка заявки от корня архива, «/»
 //              files: { '<id>': FileRecord },
 //              oldFolders: ['…'],      прежние папки заявки, из которых ещё не всё перенесено (удаляются, когда опустеют)
+//              registry: { '<id записи>': { name } },  записи реестра, показанные в разделе «5. Основания и согласования»
+//                                      (name — имя папки записи); их файлы лежат в files с признаком reg: '<id записи>'
 //              pendingTrees: [{ from, to }],  папки внутри заявки, которые ещё нужно перенести по файлам (запись реестра
 //                                      сменила имя или отвязана от заявки)
 //              ownedPending: true }    «0. Карточка заявки.md» и другие файлы программы были заняты — дописать на шаге 0
@@ -35,7 +37,10 @@
 //     pendingMove, pendingSince      файл ждёт переноса (занят или остался в прежней папке; у изменённого на ПК — стоит не под тем
 //                                    именем, которое теперь на портале); с какого времени есть незавершённая работа
 //     movingTo, placingTo(+Sha, Size) запись о намерении ДО rename: после обрыва по ней узнают, что файл уже перенесён
+//     replacePending                 замена байтов отложена (файл занят), готовый .part ждёт в .sync/parts
 //     etagCheckAt                    когда в последний раз сверяли ETag объекта у файла в состоянии 'hash-mismatch'
+//     reg, unlinked                  файл записи реестра (id записи); запись больше не связана с заявкой — папка переносится
+//                                    в «9. Редакции\\Прежние связи с реестром», запись файла снимается, когда перенос завершён
 //   }
 // Желаемое положение не хранится: оно каждый раз вычисляется по пакету и настройкам (layout.js, planNames), поэтому записи не
 // устаревают.
@@ -60,16 +65,18 @@ import { formatDate, isPlainObject, throwIfAborted } from './util.js'
 import { ApiAuthError, ApiError } from './api.js'
 import { BUSY_CODES, createDownloader, hashFile } from './download.js'
 import {
-  CARD_FILE, CORRESPONDENCE_FILE, DISCUSSION_DIR, HISTORY_DIR, HISTORY_FILE, REGISTRY_RECORD_FILE, SECTIONS, SKELETON_DIRS,
-  baseOfRel, dirOfRel, foldKey, joinRel, nameBudget, planNames, requestFolderSegments, revisionName,
+  CARD_FILE, CORRESPONDENCE_FILE, DISCUSSION_DIR, HISTORY_DIR, HISTORY_FILE, OLD_LINKS_DIR, REGISTRY_DIR, REGISTRY_RECORD_FILE, SECTIONS, SKELETON_DIRS,
+  baseOfRel, dirOfRel, foldKey, joinRel, nameBudget, planNames, registryRecordFolderName, requestFolderSegments, revisionName,
   sanitizeName, sectionOf, suffixedName, withSuffix,
 } from './layout.js'
 import { markFromInternet } from './motw.js'
+import { ETAG_CHECK_MS, buildPointer, entityItems, fileReasons, layoutReasons, pointerText, writePointer } from './pending.js'
+import { createRegistryIndex, renderRegistryRecord } from './registry.js'
 import { renderCard, renderCorrespondence, renderHistory, writeIfChanged } from './render.js'
 
 const HOUR = 3600 * 1000
+export { ETAG_CHECK_MS }
 export const GONE_RETRY_MS = { 'missing-in-storage': 24 * HOUR, 'changed-in-storage': 0, 'not-found': 24 * HOUR, 'server-error': HOUR / 4 }
-export const ETAG_CHECK_MS = HOUR
 const BUSY = BUSY_CODES
 
 export function normalizeLayout(raw) {
@@ -78,6 +85,7 @@ export function normalizeLayout(raw) {
   if (!isPlainObject(layout.files)) layout.files = {}
   if (!Array.isArray(layout.oldFolders)) layout.oldFolders = []
   if (!Array.isArray(layout.pendingTrees)) layout.pendingTrees = []
+  if (!isPlainObject(layout.registry)) layout.registry = {}
   return layout
 }
 
@@ -333,21 +341,104 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
   // ── Повторное использование по SHA-256 ────────────────────────────────────────────────────────────────────────────
   // Карта «SHA-256 → ссылки на файлы» строится один раз за процесс из буфера и дополняется по ходу. Путь в ней не
   // хранится: он берётся из живой раскладки в момент использования, поэтому карта не устаревает от переносов.
-  const reuse = { map: new Map(), scanned: false }
-  const usable = (rec) => (rec?.state === 'ok' || rec?.state === 'hash-mismatch') && rec.path && rec.sha256 && !rec.modifiedOnPc && !rec.goneAt
+  const reuse = { map: new Map(), shaOfFile: new Map(), scanned: false }
+  const usable = (rec) => (rec?.state === 'ok' || rec?.state === 'hash-mismatch') && rec.path && rec.sha256 && !rec.modifiedOnPc && !rec.goneAt && !rec.unlinked
   const addReuse = (sha, ref) => {
     if (!sha) return
     if (!reuse.map.has(sha)) reuse.map.set(sha, new Map())
     reuse.map.get(sha).set(`${ref.id}:${ref.fileId}`, ref)
+    // Содержимое файла с данным ID не меняется (ТЗ, п. 1): у файла без sha256 в пакете хеш известен по другой заявке.
+    reuse.shaOfFile.set(ref.fileId, sha)
   }
-  async function scanReuse(ctx) {
-    if (reuse.scanned) return
-    reuse.scanned = true
-    for (const entity of ctx.buffer.listEntities('request')) {
-      const record = await ctx.buffer.readEntity('request', entity.id)
-      for (const [fileId, rec] of Object.entries(record?.layout?.files ?? {})) if (usable(rec)) addReuse(rec.sha256, { id: entity.id, fileId })
+
+  // ── Единственный проход по буферу за процесс ──────────────────────────────────────────────────────────────────────
+  // Из записей строятся: карта повторного использования, граф записей реестра (кто чей родитель, в каких заявках показана) и
+  // перечень того, что шаг 0 сверяет с диском (watch: заявка -> файлы, незавершённая работа, ID файлов пакета). Дальше все
+  // три поддерживаются по ходу: apply и шаг 0 сбрасывают запись watch у тех, кого меняют, а шаг 0 перечитывает её.
+  const registry = createRegistryIndex()
+  const watch = new Map()
+  const contractFileIds = new Map()
+
+  // Указатель на незавершённую работу (pending.js): пункты по заявкам хранятся в памяти и записываются в .sync/pending.json, когда
+  // меняются — после apply заявки, после шага 0. text — то, что сейчас в файле (null — файла нет или его надо переписать).
+  const pointer = { items: new Map(), text: null }
+  const setPending = (id, items) => {
+    if (items.some((item) => !item.periodic)) pointer.items.set(id, items)
+    else pointer.items.delete(id)
+  }
+  async function flushPointer(now, { force = false } = {}) {
+    const next = buildPointer([...pointer.items].map(([id, items]) => ({ kind: 'request', id, items })), now)
+    const text = pointerText(next)
+    if (text === pointer.text && !force) return false
+    // Нечего указывать и файла ещё нет — не создаём пустой.
+    if (pointer.text === null && !next.entities.length && !force) return false
+    await writePointer(syncDir, next, { fsp })
+    pointer.text = text
+    return true
+  }
+
+  function entryOf(record) {
+    const layout = normalizeLayout(record.layout)
+    const req = record.package?.request ?? {}
+    const files = []
+    for (const [id, rec] of Object.entries(layout.files)) {
+      if (!rec.path || rec.unlinked) continue
+      const seen = rec.modifiedOnPc ? rec.pc : rec
+      files.push({ id, path: rec.path, size: seen?.size ?? null, mtimeMs: seen?.mtimeMs ?? null })
+    }
+    const fileIds = new Set([...Object.keys(layout.files), ...(record.package?.files ?? []).map((f) => f.id)])
+    return {
+      id: record.id, hash: record.hash, acceptedAt: record.acceptedAt ?? null, missingSince: record.marks?.missingSince ?? null,
+      folder: layout.folder, contractId: req.contractId ?? null, shown: Object.keys(layout.registry), request: { object: req.object ?? null, counterparty: req.counterparty ?? null, type: req.type, number: req.number },
+      files, items: entityItems(layout), fileIds,
     }
   }
+
+  function noteRequest(record) {
+    const layout = normalizeLayout(record.layout)
+    registry.setRequestContract(record.id, record.package?.request?.contractId ?? null)
+    registry.setShown(record.id, Object.keys(layout.registry))
+    watch.set(record.id, entryOf(record))
+    setPending(record.id, watch.get(record.id).items)
+    for (const [fileId, rec] of Object.entries(layout.files)) if (usable(rec)) addReuse(rec.sha256, { id: record.id, fileId })
+  }
+
+  async function ensureScan(ctx) {
+    if (reuse.scanned) return
+    reuse.scanned = true
+    for (const entity of ctx.buffer.listEntities('contract')) {
+      const record = await ctx.buffer.readEntity('contract', entity.id)
+      if (!record?.package?.contract) continue
+      registry.setContract(record.package)
+      contractFileIds.set(record.id, new Set((record.package.files ?? []).map((f) => f.id)))
+    }
+    for (const entity of ctx.buffer.listEntities('request')) {
+      const record = await ctx.buffer.readEntity('request', entity.id)
+      if (record) noteRequest(record)
+    }
+  }
+  const scanReuse = ensureScan
+
+  // Перечитать запись заявки в watch (после apply или правки раскладки). Возвращает запись или null.
+  async function loadEntry(ctx, id) {
+    const record = await ctx.buffer.readEntity('request', id)
+    if (!record) {
+      watch.delete(id)
+      setPending(id, [])
+      return null
+    }
+    noteRequest(record)
+    return watch.get(id)
+  }
+  // Какие записи реестра должны быть показаны в разделе 5 заявки по графу и настройке registry.allDs (только известные программе).
+  const wantedRecords = (entry) => (entry.contractId ? registry.shownFor(entry.contractId, config.registry?.allDs === true).filter((cid) => registry.contracts.has(cid)) : [])
+  const knownFileIds = () => {
+    const out = new Set()
+    for (const entry of watch.values()) for (const id of entry.fileIds) out.add(id)
+    for (const ids of contractFileIds.values()) for (const id of ids) out.add(id)
+    return out
+  }
+
   // Источник изменён или пропал — пометить в его записи (в живой раскладке этой заявки либо в принятой записи другой).
   async function patchSource(ref, current, ctx, mutate) {
     if (ref.id === current.id) {
@@ -362,21 +453,23 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
     if (!layout.files[ref.fileId]) return
     mutate(layout.files[ref.fileId])
     await ctx.buffer.updateLayout('request', ref.id, layout, {})
+    watch.delete(ref.id)
   }
   // Копия по SHA-256 из локального файла: источник пересчитывается при копировании; не совпал — не используется; занят
   // (открыт в Word) — сейчас непригоден, файл скачивается, источник остаётся в карте.
   async function tryReuse(file, current, ctx) {
-    await scanReuse(ctx)
-    const refs = reuse.map.get(file.sha256)
+    await ensureScan(ctx)
+    const sha256 = file.sha256 ?? reuse.shaOfFile.get(file.id) ?? null
+    const refs = sha256 ? reuse.map.get(sha256) : null
     if (!refs) return null
     for (const [key, ref] of [...refs]) {
       if (ref.id === current.id && ref.fileId === file.id) continue
       const rec = ref.id === current.id ? current.layout.files[ref.fileId] : (await ctx.buffer.readEntity('request', ref.id))?.layout?.files?.[ref.fileId]
-      if (!usable(rec) || rec.sha256 !== file.sha256) {
+      if (!usable(rec) || rec.sha256 !== sha256) {
         refs.delete(key)
         continue
       }
-      const copy = await downloader.copyForReuse({ id: file.id, src: abs(rec.path), size: file.size, sha256: file.sha256, signal: ctx.signal })
+      const copy = await downloader.copyForReuse({ id: file.id, src: abs(rec.path), size: file.size, sha256, signal: ctx.signal })
       if (copy.ok) return { status: 'ok', part: copy.part, size: copy.size, sha256: copy.sha256, etag: copy.etag ?? null, downloads: 0, reused: true }
       if (copy.reason === 'busy') continue
       refs.delete(key)
@@ -510,7 +603,8 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
   // ── Принятие байтов ───────────────────────────────────────────────────────────────────────────────────────────────
   // Запись для файла с байтами (общие поля).
   const fileFields = (f, planned, extra = {}) => ({
-    name: f.name, category: f.category, section: f.dirRel ? 'registry' : sectionOf(f), base: planned.base, declared: f.sha256 ?? null, ...extra,
+    name: f.name, category: f.category, section: f.dirRel ? 'registry' : sectionOf(f), base: planned.base, declared: f.sha256 ?? null,
+    ...(f.reg ? { reg: f.reg } : {}), ...extra,
   })
 
   // «Отпечаток не совпал» или «ок» по результату загрузки.
@@ -525,15 +619,25 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
 
   // ── apply заявки ──────────────────────────────────────────────────────────────────────────────────────────────────
   // Общая часть apply и шага 0. persist(layout) записывает промежуточную раскладку (checkpointLayout или updateLayout).
+  // contractOverride — { id, pkg }: пакет записи реестра, который принимается сейчас и в буфере ещё прежний.
   // Возвращает { layout, marks, stats }.
-  async function settleRequest({ id, pkg, layout, ctx, persist: persistLayout, prevAccepted, missingSince = null, contract = null }) {
+  async function settleRequest({ id, pkg, layout, ctx, persist: persistLayout, prevAccepted, missingSince = null, contractOverride = null }) {
     const req = pkg.request
     const signal = ctx.signal
     const nowIso = ctx.now().toISOString()
     const reconciling = ctx.reason === 'reconcile'
     const stats = { downloaded: 0, reused: 0, gone: 0, moved: 0, pending: 0, mismatch: 0, changedInStorage: 0, missingInStorage: 0, notFound: 0, serverError: 0, adopted: 0, restored: 0 }
-    const persist = () => persistLayout(structuredClone(layout))
+    // Раскладка записывается только если она изменилась с прошлой записи: шаг 0 не должен без нужды переписывать запись буфера.
+    let lastSaved = JSON.stringify(layout)
+    const persist = async () => {
+      const text = JSON.stringify(layout)
+      if (text === lastSaved) return
+      lastSaved = text
+      await persistLayout(JSON.parse(text))
+    }
     const current = { id, layout }
+    const getContract = async (contractId) => (contractOverride?.id === contractId ? contractOverride.pkg : ctx.getPackage('contract', contractId))
+    await ensureScan(ctx)
 
     // 0. Прерванные операции прошлого запуска: файл уже перенесён или уже положен, а раскладка не успела записаться.
     await recoverJournals(layout, signal)
@@ -546,14 +650,15 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
     layout.oldFolders = layout.oldFolders.filter((old) => foldKey(old) !== foldKey(folderRel))
     layout.folder = folderRel
 
-    // 2. Записи по пакету: категории, возврат в пакет, исчезновение.
-    const files = [...(pkg.files ?? [])].sort(byUpload)
+    // 2. Записи реестра в разделе 5 и файлы пакета: категории, возврат в пакет, исчезновение.
+    const shown = await planRegistry({ id, req, layout, getContract })
+    const files = [...(pkg.files ?? []), ...shown.files].sort(byUpload)
     const inPackage = new Set(files.map((f) => f.id))
     for (const f of files) {
       const rec = layout.files[f.id]
       if (!rec) continue
       rec.category = f.category
-      rec.section = sectionOf(f)
+      rec.section = f.dirRel ? 'registry' : sectionOf(f)
       if (rec.goneAt) rec.goneAt = null
       // Заявленный отпечаток исправили на сервере, и он теперь равен нашим байтам: файл верный.
       if (rec.state === 'hash-mismatch' && f.sha256 && f.sha256 === rec.sha256) {
@@ -563,13 +668,13 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       } else if (rec.state === 'ok' && f.sha256 && f.sha256 === rec.sha256) rec.declared = f.sha256
     }
     for (const [fileId, rec] of Object.entries(layout.files)) {
-      if (inPackage.has(fileId) || rec.goneAt) continue
+      if (inPackage.has(fileId) || rec.goneAt || rec.unlinked) continue
       rec.goneAt = nowIso
       stats.gone++
       log.info('file_gone_from_portal', { fileId })
     }
 
-    // 3. Переезд папок по файлам: прежние папки заявки и папки внутри неё (оставлены этапом реестра).
+    // 3. Переезд папок по файлам: прежние папки заявки и папки внутри неё (запись реестра сменила имя или отвязана).
     await ensureSkeleton(folderRel)
     const ownedPaths = (root0) => (inside) => ownedRelInside(root0, inside)
     for (const old of [...layout.oldFolders]) {
@@ -583,12 +688,45 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       stats.pending += result.busy
       if (await pruneFolder(tree.from)) layout.pendingTrees = layout.pendingTrees.filter((x) => x !== tree)
     }
+    // Файлы отвязанных записей уже в новом месте: сведения о них больше не нужны (копии без отслеживания, ничего не удаляется).
+    for (const [fileId, rec] of Object.entries(layout.files)) {
+      if (rec.unlinked && !layout.pendingTrees.some((t) => rec.path && foldKey(rec.path).startsWith(`${foldKey(t.from)}/`))) delete layout.files[fileId]
+    }
 
-    // 4. Что лежит на месте, а что нужно перенести: уход в «9. Редакции», переименование.
-    const pinned = new Set(Object.entries(layout.files).filter(([, rec]) => rec.modifiedOnPc).map(([fileId]) => fileId))
+    // 4. Что на диске: правка сотрудника (размер и время изменения, при расхождении — SHA-256) или удалённый файл. Пропавший
+    // файл сначала ищется там, где ему быть (процесс мог умереть между rename и записью раскладки), иначе будет восстановлен.
+    const pinned = new Set()
+    const plan0 = planFileMoves(files, layout, pinned)
+    for (const [fileId, rec] of Object.entries(layout.files)) {
+      if (!rec.path || rec.unlinked) continue
+      throwIfAborted(signal)
+      const verdict = await inspectLocal(rec)
+      if (verdict === 'missing') {
+        const found = await recoverMissing(rec, plan0.get(fileId), signal)
+        if (found) {
+          rec.path = found.rel
+          rec.size = found.st.size
+          rec.mtimeMs = found.st.mtimeMs
+          log.info('file_found_at_target', { fileId })
+        } else {
+          log.warn('file_deleted_locally', { fileId })
+          rec.path = null
+          delete rec.modifiedOnPc
+          delete rec.pc
+          delete rec.originalAt
+          delete rec.originalPath
+          delete rec.pendingMove
+          if (!rec.goneAt && rec.state === 'ok') stats.restored++
+        }
+      }
+    }
+    await persist()
+
+    // 5. Что лежит на месте, а что нужно перенести: уход в «9. Редакции», переименование.
+    for (const [fileId, rec] of Object.entries(layout.files)) if (rec.modifiedOnPc) pinned.add(fileId)
     if (await convergeMoves({ files, layout, pinned, stats, persist, signal })) await persist()
 
-    // 5. Файлы, которые нужно получить: новые, без байтов (если пора), повторы, замены.
+    // 6. Файлы, которые нужно получить: новые, без байтов (если пора), повторы, замены.
     const byId = new Map(files.map((f) => [f.id, f]))
     const plan = planFileMoves(files, layout, pinned)
     const jobs = []
@@ -606,8 +744,8 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
         rec.nextTryAt = nextTryAt
       } else {
         layout.files[f.id] = {
-          name: f.name, category: f.category, section: f.dirRel ? 'registry' : sectionOf(f), base: null, path: null, size: f.size ?? null, mtimeMs: null,
-          sha256: null, declared: f.sha256 ?? null, etag: null, state, goneAt: null, nextTryAt,
+          name: f.name, category: f.category, section: f.dirRel ? 'registry' : sectionOf(f), ...(f.reg ? { reg: f.reg } : {}), base: null, path: null,
+          size: f.size ?? null, mtimeMs: null, sha256: null, declared: f.sha256 ?? null, etag: null, state, goneAt: null, nextTryAt,
         }
       }
       log.warn('file_not_received', { fileId: f.id, state, http: info.http ?? null, code: info.code ?? null })
@@ -680,6 +818,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
         rec.etag = got.etag ?? rec.etag
         rec.declared = f.sha256 ?? null
         rec.nextTryAt = null
+        delete rec.replacePending
         applyVerdict(rec, got, stats)
         await downloader.discard(f.id)
         await persist()
@@ -690,6 +829,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
         // Файл открыт: готовый .part остаётся (с фактическим SHA-256 в .part.json) и берётся без повторной загрузки.
         log.warn('file_replace_busy', { fileId: f.id })
         rec.pendingMove = true
+        rec.replacePending = true
         stats.pending++
         await persist()
         return null
@@ -702,6 +842,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
         if (moved === 'busy') {
           log.warn('file_replace_busy', { fileId: f.id })
           rec.pendingMove = true
+          rec.replacePending = true
           stats.pending++
           await persist()
           return null
@@ -722,6 +863,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       } catch (err) {
         if (!BUSY.has(err?.code)) throw err
         rec.pendingMove = true
+        rec.replacePending = true
         await persist()
         return null
       }
@@ -729,6 +871,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       const st = await fsp.stat(abs(destination))
       Object.assign(rec, { size: st.size, mtimeMs: st.mtimeMs, sha256: got.sha256, etag: got.etag ?? null, declared: f.sha256 ?? null, originalAt: nowIso, originalPath: destination })
       delete rec.nextTryAt
+      delete rec.replacePending
       applyVerdict(rec, got, stats)
       if (got.reused) stats.reused++
       else stats.downloaded++
@@ -769,7 +912,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
             return
           }
         }
-        let got = f.sha256 ? await tryReuse(f, current, ctx) : null
+        let got = f.sha256 || reuse.shaOfFile.has(f.id) ? await tryReuse(f, current, ctx) : null
         got ??= await downloader.fetchFile({ id: f.id, size: f.size, sha256: f.sha256 ?? null, signal, priorAttempts: job.priorAttempts })
         if (got.status === 'ok' || got.status === 'mismatch') {
           await settleBytes(f, rec, got)
@@ -802,7 +945,8 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
     // 6. Оригиналы рядом с файлами, изменёнными на ПК (ТЗ, п. 5.5).
     await placeOriginals({ files: byId, layout, nowIso, ctx, current, persist, stats })
 
-    // 7. Отметки «ожидает переноса»: изменённый на ПК файл — пока стоит не там, где его теперь хочет портал; файл в прежней папке.
+    // 7. Отметки «ожидает переноса»: изменённый на ПК файл — пока стоит не там, где его теперь хочет портал. С какого времени у
+    // записи файла и у заявки есть незавершённая работа (указатель .sync/pending.json, pending.js).
     for (const [fileId, rec] of Object.entries(layout.files)) {
       if (!rec.path) continue
       const f = byId.get(fileId)
@@ -810,16 +954,22 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
         if (stands(rec, f, layout)) delete rec.pendingMove
         else rec.pendingMove = true
       }
-      if (rec.pendingMove) rec.pendingSince ??= nowIso
+    }
+    for (const rec of Object.values(layout.files)) {
+      if (fileReasons(rec).some((r) => !r.periodic)) rec.pendingSince ??= nowIso
       else delete rec.pendingSince
     }
 
-    // 8. Карточка, переписка, история.
-    const written = await writeOwnedFiles({ pkg, layout, contract, missingSince })
+    // 8. Карточка, переписка, история, описания записей реестра.
+    const contract = req.contractId ? await getContract(req.contractId) : null
+    const written = await writeOwnedFiles({ pkg, layout, contract, related: shown.packages, shown: shown.wanted, requestId: id, missingSince })
     layout.ownedPending = written.busy ? true : undefined
     if (!layout.ownedPending) delete layout.ownedPending
+    if (layoutReasons(layout).length) layout.pendingSince ??= nowIso
+    else delete layout.pendingSince
     for (const [fileId, rec] of Object.entries(layout.files)) if (rec.goneAt && !rec.placingTo) await downloader.discard(fileId)
 
+    await persist()
     const refetchPackage = Object.values(layout.files).some((rec) => rec.state === 'not-found' && !rec.goneAt)
     log.info('request_applied', { number: req.number, reason: ctx.reason, files: files.length, ...stats })
     return { layout, marks: { refetchPackage }, stats }
@@ -829,7 +979,10 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
   async function jobFor(f, rec, { nowIso, reconciling }) {
     if (!rec) return { file: f, reset: false, priorAttempts: 0, why: 'new' }
     if (rec.nextTryAt && rec.nextTryAt > nowIso) return null
-    if (!rec.path) return { file: f, reset: false, priorAttempts: 0, why: rec.state === 'ok' || rec.state === 'hash-mismatch' ? 'restore' : 'retry' }
+    // Замена отложена (файл был занят), готовый .part лежит в .sync: берётся без повторной загрузки, как только файл освободился.
+    if (rec.replacePending && rec.path) return { file: f, reset: true, priorAttempts: 0, why: 'replace-pending' }
+    // Файл с конечным «отпечаток не совпал», удалённый сотрудником: нужны байты, а не новая проверка — одна загрузка, без повторной.
+    if (!rec.path) return { file: f, reset: false, priorAttempts: rec.state === 'hash-mismatch' ? 1 : 0, why: rec.state === 'ok' || rec.state === 'hash-mismatch' ? 'restore' : 'retry' }
     if (rec.state === 'hash-mismatch') {
       if ((f.sha256 ?? null) !== (rec.declared ?? null)) return { file: f, reset: true, priorAttempts: 0, why: 'declared-changed' }
       const due = !reconciling || !rec.etagCheckAt || Date.parse(nowIso) - Date.parse(rec.etagCheckAt) >= ETAG_CHECK_MS
@@ -922,39 +1075,132 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       || (foldKey(baseOfRel(inside)) === foldKey(REGISTRY_RECORD_FILE))
   }
 
-  // Файлы программы: карточка, переписка, история. Записываются только при изменении содержимого (render.js). busy — файл занят.
-  async function writeOwnedFiles({ pkg, layout, contract = null, missingSince = null }) {
+  // Файлы программы: карточка, переписка, история и описания записей реестра. Записываются только при изменении содержимого
+  // (render.js). busy — какой-то из файлов занят (открыт в редакторе): шаг 0 допишет.
+  async function writeOwnedFiles({ pkg, layout, contract = null, related = [], shown = [], requestId = null, missingSince = null }) {
     const folderRel = layout.folder
     const tempDir = syncDir
     const results = [
-      await writeIfChanged({ file: abs(joinRel(folderRel, CARD_FILE)), text: renderCard({ pkg, layout, contract, missingSince }), tempDir, fsp, pause }),
+      await writeIfChanged({ file: abs(joinRel(folderRel, CARD_FILE)), text: renderCard({ pkg, layout, contract, related, missingSince }), tempDir, fsp, pause }),
       await writeIfChanged({ file: abs(joinRel(folderRel, DISCUSSION_DIR, CORRESPONDENCE_FILE)), text: renderCorrespondence({ pkg, layout }), tempDir, fsp, pause }),
       await writeIfChanged({ file: abs(joinRel(folderRel, HISTORY_DIR, HISTORY_FILE)), text: renderHistory({ pkg }), tempDir, fsp, pause }),
     ]
+    for (const w of shown) {
+      const dirRel = joinRel(folderRel, REGISTRY_DIR, w.name)
+      const text = renderRegistryRecord({ pkg: w.pkg, layout, folder: dirRel, requestFolder: folderRel, requestId, displayIdOf: (cid) => registry.contracts.get(cid)?.displayId ?? null })
+      results.push(await writeIfChanged({ file: abs(joinRel(dirRel, REGISTRY_RECORD_FILE)), text, tempDir, fsp, pause }))
+    }
     const busy = results.includes('busy')
     if (busy) log.warn('owned_files_busy', { folder: 'заявка' })
     return { written: results.filter((r) => r === true).length, busy }
   }
 
-  async function applyRequest({ id, prev, next, ctx }) {
-    const layout = normalizeLayout(ctx.layout)
-    const out = await settleRequest({
-      id, pkg: next.package, layout, ctx, prevAccepted: prev !== null && prev !== undefined,
-      persist: (snapshot) => ctx.checkpointLayout(snapshot),
-      missingSince: ctx.reason === 'missing' ? ctx.missingSince : null,
-      contract: next.package.request.contractId ? await ctx.getPackage('contract', next.package.request.contractId) : null,
-    })
-    return { layout: out.layout, marks: out.marks }
+  // Записи реестра, которые показываются в разделе 5 этой заявки (registry.js): собственная и цепочка до основного договора, при
+  // registry.allDs — вся семья. Возвращает файлы этих записей (как файлы пакета, с папкой записи и признаком reg), пакеты и имена
+  // папок. Заодно: запись, переименованная или отвязанная, ставится в очередь на перенос по файлам (layout.pendingTrees).
+  async function planRegistry({ id, req, layout, getContract }) {
+    const wanted = []
+    const unavailable = new Set()
+    const ids = req.contractId ? registry.shownFor(req.contractId, config.registry?.allDs === true) : []
+    for (const cid of ids) {
+      const rpkg = await getContract(cid)
+      if (!rpkg?.contract) unavailable.add(cid)
+      else wanted.push({ id: cid, pkg: rpkg, name: registryRecordFolderName(rpkg.contract) })
+    }
+    const base = joinRel(layout.folder, REGISTRY_DIR)
+    const addTree = (from, to) => {
+      if (foldKey(from) === foldKey(to)) return
+      if (!layout.pendingTrees.some((t) => foldKey(t.from) === foldKey(from) && foldKey(t.to) === foldKey(to))) layout.pendingTrees.push({ from, to })
+    }
+    const shownNow = new Set(wanted.map((w) => w.id))
+    for (const [cid, entry] of Object.entries(layout.registry)) {
+      // Пакет записи сейчас недоступен — это не отвязка: ничего не трогаем.
+      if (shownNow.has(cid) || unavailable.has(cid)) continue
+      addTree(joinRel(base, entry.name), joinRel(layout.folder, ...SECTIONS.revisions, OLD_LINKS_DIR, entry.name))
+      for (const rec of Object.values(layout.files)) if (rec.reg === cid) rec.unlinked = true
+      delete layout.registry[cid]
+      log.info('registry_unlinked', { contractId: cid })
+    }
+    const files = []
+    for (const w of wanted) {
+      const entry = layout.registry[w.id]
+      const dirRel = joinRel(base, w.name)
+      // Запись снова связана с заявкой: отложенный перенос прежней папки отменяется.
+      layout.pendingTrees = layout.pendingTrees.filter((t) => foldKey(t.from) !== foldKey(dirRel))
+      if (entry && entry.name !== w.name) addTree(joinRel(base, entry.name), dirRel)
+      layout.registry[w.id] = { name: w.name }
+      for (const rec of Object.values(layout.files)) if (rec.reg === w.id && rec.unlinked) delete rec.unlinked
+      for (const f of w.pkg.files ?? []) files.push({ ...f, dirRel, reg: w.id })
+    }
+    registry.setShown(id, Object.keys(layout.registry))
+    return { files, wanted, packages: wanted.map((w) => w.pkg) }
   }
 
-  // Запись реестра изменилась: карточка заявки, из которой она создана, показывает её номер и дату — обновляется сразу, не
-  // дожидаясь изменения самой заявки. Раскладка файлов записей и раздел «5. Основания и согласования» — registry.js.
-  async function applyContract({ next, ctx }) {
-    const requestId = next.package?.contract?.requestId
-    if (!requestId) return
+  async function applyRequest({ id, prev, next, ctx }) {
+    registry.setRequestContract(id, next.package.request.contractId ?? null)
+    const layout = normalizeLayout(ctx.layout)
+    try {
+      const out = await settleRequest({
+        id, pkg: next.package, layout, ctx, prevAccepted: prev !== null && prev !== undefined,
+        persist: (snapshot) => ctx.checkpointLayout(snapshot),
+        missingSince: ctx.reason === 'missing' ? ctx.missingSince : null,
+      })
+      setPending(id, entityItems(out.layout))
+      await flushPointer(ctx.now())
+      return { layout: out.layout, marks: out.marks }
+    } finally {
+      // Запись принимается ядром после apply: watch перечитает её на шаге 0 следующего цикла.
+      watch.delete(id)
+    }
+  }
+
+  // Применить принятый пакет заявки заново к диску и записать итог в буфер (updateLayout): общий путь шага 0 и обновления раздела
+  // «5. Основания и согласования» при изменении записи реестра. У заявки с контрольной точкой (прерванный apply нового пакета)
+  // ничего не делаем: её apply завершится при принятии пакета и сам построит раздел.
+  async function refreshRequest(ctx, requestId, { contractOverride = null, checkpoints = null } = {}) {
     const record = await ctx.buffer.readEntity('request', requestId)
-    if (!record?.layout?.folder || record.package?.request?.contractId !== next.package.contract.id) return
-    await writeOwnedFiles({ pkg: record.package, layout: normalizeLayout(record.layout), contract: next.package, missingSince: record.marks?.missingSince ?? null })
+    if (!record) return false
+    const points = checkpoints ?? new Set((await ctx.buffer.listCheckpoints()).map((p) => `${p.kind}:${p.id}`))
+    if (points.has(`request:${requestId}`)) return false
+    const layout = normalizeLayout(record.layout)
+    if (!layout.folder) return false
+    const prevRefetch = record.marks?.refetchPackage === true
+    try {
+      const out = await settleRequest({
+        id: requestId, pkg: record.package, layout, ctx, prevAccepted: true,
+        persist: (snapshot) => ctx.buffer.updateLayout('request', requestId, snapshot, {}),
+        missingSince: record.marks?.missingSince ?? null, contractOverride,
+      })
+      // Раскладку settleRequest уже записал (updateLayout по мере работы); здесь — только отметка «перечитать пакет», если сменилась.
+      if (out.marks.refetchPackage !== prevRefetch) await ctx.buffer.updateLayout('request', requestId, out.layout, out.marks)
+      setPending(requestId, entityItems(out.layout))
+      await flushPointer(ctx.now())
+      return true
+    } finally {
+      watch.delete(requestId)
+    }
+  }
+
+  // Запись реестра изменилась: раздел «5. Основания и согласования» обновляется во ВСЕХ заявках, где она показана (собственная
+  // запись заявки, цепочка до основного договора, при registry.allDs — вся семья), и карточка заявки, из которой запись создана,
+  // — в том же цикле. Файл записи скачивается один раз по SHA-256 и копируется в остальные папки (общая карта повторного
+  // использования). Пакет записи ядро примет после этого apply, поэтому он передаётся как есть (contractOverride).
+  async function applyContract({ id, prev, next, ctx }) {
+    // Пакет не менялся (запись исчезла из индекса или вернулась): раздел 5 обновлять нечего.
+    if (ctx.reason === 'missing' || ctx.reason === 'restored') return
+    await ensureScan(ctx)
+    const allDs = config.registry?.allDs === true
+    const before = prev ? registry.affectedRequests(id, allDs) : new Set()
+    registry.setContract(next.package)
+    contractFileIds.set(id, new Set((next.package.files ?? []).map((f) => f.id)))
+    const targets = [...new Set([...before, ...registry.affectedRequests(id, allDs)])].sort()
+    if (!targets.length) return
+    const checkpoints = new Set((await ctx.buffer.listCheckpoints()).map((p) => `${p.kind}:${p.id}`))
+    const sub = { ...ctx, reason: 'refresh' }
+    for (const requestId of targets) {
+      throwIfAborted(ctx.signal)
+      await refreshRequest(sub, requestId, { contractOverride: { id, pkg: next.package }, checkpoints })
+    }
   }
 
   async function ensureSkeleton(folderRel) {
@@ -963,9 +1209,12 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
   }
 
   async function apply({ kind, id, prev, next, ctx }) {
-    if (kind === 'contract') return applyContract({ next, ctx })
+    if (kind === 'contract') return applyContract({ id, prev, next, ctx })
     return applyRequest({ id, prev, next, ctx })
   }
 
-  return { apply, downloader, planFileMoves, convergeMoves, inspectLocal, moveFile, pruneFolder, relocateTree, freeRel, abs, tryReuse, scanReuse, settleRequest }
+  return {
+    apply, downloader, planFileMoves, convergeMoves, inspectLocal, moveFile, pruneFolder, relocateTree, freeRel, abs, tryReuse, scanReuse, ensureScan,
+    settleRequest, refreshRequest, loadEntry, knownFileIds, wantedRecords, watch, registry, config, syncDir, pointer, flushPointer,
+  }
 }

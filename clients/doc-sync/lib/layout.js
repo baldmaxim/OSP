@@ -177,16 +177,19 @@ export function requestFolderSegments(request, objectFolders = {}, warn = () => 
 const CONTRACT_KIND_LABELS = { dp: 'ДП', ds_vor: 'ДС', ds_extra: 'ДС' }
 export const contractKindLabel = (type) => CONTRACT_KIND_LABELS[type] ?? String(type ?? 'запись')
 
-// Папка записи реестра в разделе 5: `<ДП | ДС> № <номер> от <ДД.ММ.ГГГГ> (ID <displayId>)`; нет номера — «б/н», нет даты —
-// без « от …». Длинный номер укорачивается, хвост с датой и ID остаётся.
-export function registryRecordFolderName(contract) {
+// Подпись записи реестра: `<ДП | ДС> № <номер> от <ДД.ММ.ГГГГ> (ID <displayId>)`; нет номера — «б/н», нет даты — без « от …».
+// Так записи называют карточка заявки и описание записи; имя папки — та же подпись по правилам Windows («/» в имени нельзя,
+// поэтому «б/н» превращается в «б_н»).
+export function contractLabel(contract, { maxHead = Infinity } = {}) {
   const number = String(contract?.number ?? '').replace(/\s+/g, ' ').trim() || 'б/н'
   const date = formatCalendarDate(contract?.date)
   const tail = `${date && /^\d{2}\.\d{2}\.\d{4}$/.test(date) ? ` от ${date}` : ''} (ID ${contract?.displayId})`
   const head = `${contractKindLabel(contract?.type)} № ${number}`
-  const room = Math.max(8, MAX_FOLDER_SEGMENT - tail.length)
-  return sanitizeName(`${truncate(head, room)}${tail}`, { file: false })
+  return `${maxHead === Infinity ? head : truncate(head, Math.max(8, maxHead - tail.length))}${tail}`
 }
+
+// Папка записи реестра в разделе 5 (≤ MAX_FOLDER_SEGMENT знаков; длинный номер укорачивается, дата и ID остаются).
+export const registryRecordFolderName = (contract) => sanitizeName(contractLabel(contract, { maxHead: MAX_FOLDER_SEGMENT }), { file: false })
 
 export const joinRel = (...parts) => parts.filter((p) => p !== '' && p !== null && p !== undefined).join('/')
 export const dirOfRel = (rel) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '')

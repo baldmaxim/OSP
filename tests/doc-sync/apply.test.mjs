@@ -290,7 +290,8 @@ describe('apply заявки: раскладка и скачивание', () =>
       fs.writeFileSync(at(`${UPLOADS}/Образец.docx`), 'сотрудник что-то дописал в этот файл')
       const b = storedFile(api, { n: 2, id: idN(2), name: 'Копия образца.docx', content: 'ОДИНАКОВЫЕ БАЙТЫ' })
       const second = api.addRequest({ n: 1052, files: [b] })
-      await env.cycle()
+      // Шаг 0 здесь отключён: правку замечает сама копия по SHA-256 (гонка — файл изменили уже после шага 0).
+      await env.cycle({ reconcile: async () => {} })
       assert.equal(api.downloads(b.id), 1, 'изменённый источник не использован — скачано с портала')
       assert.equal(read('ЖК Тестовый/ООО «Тест»/ID 1052 — ДС/2. Загружаемые документы/Копия образца.docx'), 'ОДИНАКОВЫЕ БАЙТЫ', 'байты с портала, а не правка сотрудника')
       assert.equal(read(`${UPLOADS}/Образец.docx`), 'сотрудник что-то дописал в этот файл', 'правка цела')
@@ -332,7 +333,7 @@ describe('apply заявки: раскладка и скачивание', () =>
       fs.rmSync(at(`${UPLOADS}/Образец.docx`))
       const b = storedFile(api, { n: 2, id: idN(2), name: 'Другой.docx', content: 'БАЙТЫ-ОБРАЗЦА' })
       api.addRequest({ n: 1052, files: [b] })
-      await env.cycle()
+      await env.cycle({ reconcile: async () => {} })
       assert.equal(api.downloads(b.id), 1)
       assert.equal((await layoutOf(first)).files[a.id].path, null)
     })
@@ -698,17 +699,6 @@ describe('apply заявки: раскладка и скачивание', () =>
     assert.ok(api.maxActiveFiles() <= 2, `одновременно ${api.maxActiveFiles()}`)
     assert.ok(api.maxActiveFiles() === 2, 'параллельность используется')
     assert.equal(treeOf(env.root).filter((p) => p.endsWith('.bin')).length, 8)
-  })
-
-  it('записи реестра на этом этапе не раскладываются: их файлы не запрашиваются (раздел «5. Основания и согласования» — этап 6б)', async () => {
-    const f = storedFile(api, { n: 1, id: idN(1), name: 'Приложение.pdf', content: 'ПРИЛОЖЕНИЕ' })
-    const contract = api.addContract({ n: 2168, files: [f] })
-    api.addRequest({ n: 1051, contractId: contract })
-    const result = await env.cycle()
-    assert.equal(result.outcome, 'complete')
-    assert.equal(api.fileCalls(f.id).length, 0)
-    assert.match(card(), /## Запись реестра/)
-    assert.match(card(), /ДС № 2168 от 10\.12\.2026 \(ID 2168\): https:\/\/tender\.su10\.ru\/contracts\/registry\?id=2168/)
   })
 
   it('запись реестра изменилась, заявка нет: карточка заявки обновляется сразу (номер и дата записи), файлы не качаются', async () => {
