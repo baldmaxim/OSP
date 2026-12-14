@@ -170,9 +170,14 @@ describe('Связка ядра', () => {
     const second = await runOnce(base)
     assert.equal(second.exitCode, EXIT.LOCKED)
     assert.ok(fs.existsSync(path.join(dirs.root, '.sync', 'doc-sync.lock')))
+    // «Уже запущена другая копия» видно и в status.json, а состояние первой копии не затёрто.
+    assert.match(status().otherInstance.message, /уже запущена/)
+    assert.equal(status().state, 'syncing')
+    assert.ok(logRecords().some((r) => r.event === 'lock_held'))
     release()
     assert.equal((await first).exitCode, EXIT.OK)
     assert.equal(fs.existsSync(path.join(dirs.root, '.sync', 'doc-sync.lock')), false)
+    assert.equal(status().otherInstance, undefined, 'первая копия при следующей записи статуса убирает отметку')
   })
 
   it('протухший замок и следы оборванной записи при запуске убираются', async () => {
@@ -264,6 +269,78 @@ describe('Связка ядра', () => {
     fs.rmSync(path.join(dirs.dataDir, 'logs'), { recursive: true })
     await runOnce({ ...base, config: { ...base.config, proxy: 'http://proxy.local:3128' }, env: { NODE_USE_ENV_PROXY: '1' } })
     assert.ok(!logRecords().some((r) => r.event === 'proxy_not_active'))
+  })
+
+  it('фабрики makeApply и makeReconcile получают { api, buffer, log, config, paths } и подставляют свои apply и reconcile', async () => {
+    const ids = seed()
+    let deps = null
+    let reconcileDeps = null
+    const seen = []
+    const out = await runOnce({
+      ...base,
+      makeApply: (d) => {
+        deps = d
+        return async ({ id, ctx }) => {
+          seen.push([id, typeof ctx.api.getMe, Object.keys(ctx.buffer).sort().join()])
+          await ctx.checkpointLayout({ folder: 'F', files: {} })
+          return { layout: { folder: 'итог', files: {} } }
+        }
+      },
+      makeReconcile: (d) => {
+        reconcileDeps = d
+        return async (ctx) => { assert.equal(ctx.reason, 'reconcile') }
+      },
+    })
+    assert.equal(out.exitCode, EXIT.OK)
+    assert.deepEqual(Object.keys(deps).sort(), ['api', 'buffer', 'config', 'log', 'paths'])
+    assert.equal(deps.config, base.config)
+    assert.equal(deps.paths, base.paths)
+    assert.equal(typeof deps.api.stream, 'function')
+    assert.deepEqual(Object.keys(deps.buffer).sort(), ['listEntities', 'readEntity', 'updateLayout'])
+    assert.equal(typeof deps.log.info, 'function')
+    assert.equal(reconcileDeps.api, deps.api, 'фабрики получают один и тот же клиент API')
+    assert.equal(seen.length, 3)
+    assert.ok(seen.every(([, getMe, keys]) => getMe === 'function' && keys === 'listEntities,readEntity,updateLayout'))
+    const record = JSON.parse(fs.readFileSync(path.join(dirs.root, '.sync', 'entities', `request-${ids.r1}.json`), 'utf8'))
+    assert.equal(record.layout.folder, 'итог')
+  })
+
+  it('готовые apply и reconcile важнее фабрик', async () => {
+    seed()
+    let factoryCalled = false
+    const calls = []
+    await runOnce({ ...base, apply: async ({ id }) => { calls.push(id) }, makeApply: () => { factoryCalled = true } })
+    assert.equal(factoryCalled, false)
+    assert.equal(calls.length, 3)
+  })
+
+  it('run: Retry-After сверх интервала откладывает следующий цикл не меньше чем на него', async () => {
+    seed()
+    api.fault({ match: '/index', status: 503, code: 'OSP_UNAVAILABLE', error: 'База недоступна', retryAfter: 900 })
+    const { waits } = await loop(async (n, controller) => { if (n === 2) controller.abort() })
+    assert.deepEqual(waits, [900_000, 300_000], 'после отказа ждём 15 минут, после успеха — обычный интервал')
+    assert.equal(api.calls.filter((c) => c.path.endsWith('/index')).length, 2)
+    assert.ok(logRecords().some((r) => r.event === 'next_cycle_delayed' && r.delayMs === 900_000))
+    assert.equal(status().errors.find((e) => e.http === 503).retryAfterMs, 900_000)
+  })
+
+  it('run: 403 с HTML от прокси опрос не останавливает — следующий цикл повторяет; once отвечает кодом 1, а не 3', async () => {
+    seed()
+    api.fault({ match: '/index', status: 403, html: true, times: 2 })
+    const { outcome } = await loop(async (n, controller) => {
+      assert.notEqual(status().state, 'stopped')
+      if (n === 3) controller.abort()
+    })
+    assert.equal(outcome.exitCode, EXIT.OK)
+    assert.equal(status().stopped, null)
+    assert.equal(status().counters.failed, 2)
+    assert.equal(fs.readdirSync(path.join(dirs.root, '.sync', 'entities')).length, 3, 'когда прокси починили, выгрузка прошла')
+    assert.equal(logRecords().filter((r) => r.event === 'polling_stopped').length, 0)
+
+    api.fault({ match: '/index', status: 401, html: true })
+    const once = await runOnce(base)
+    assert.equal(once.exitCode, EXIT.ERROR)
+    assert.equal(status().state, 'idle')
   })
 
   it('ключ не попадает ни в журнал, ни в status.json, ни в .sync: поиск строки ключа и её base64 по всем файлам', async () => {

@@ -154,3 +154,16 @@ export async function createStatus({ file, now = () => new Date(), secrets = () 
     settled: () => chain,
   }
 }
+
+// Дописывает поля в status.json, не трогая остальное: так вторая копия программы сообщает «уже запущена другая
+// копия», не затирая состояние первой. Первая копия при следующей записи статуса уберёт эту отметку сама.
+export async function patchStatusFile(file, patch, { fsp = fs.promises, now = () => new Date() } = {}) {
+  let data = {}
+  try {
+    const parsed = JSON.parse(await fsp.readFile(file, 'utf8'))
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
+  } catch { /* файла нет или он повреждён — начинаем с отметки */ }
+  data = { ...data, ...patch, updatedAt: new Date(now()).toISOString() }
+  await fsp.mkdir(path.dirname(file), { recursive: true })
+  await atomicWriteFile(file, `${JSON.stringify(data, null, 2)}\n`, { fsp, mode: 0o644 })
+}

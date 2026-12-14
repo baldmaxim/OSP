@@ -15,35 +15,61 @@
 //   8. исчезнувший ID        ничего не удалять; в сущности отметка marks.missingSince («Нет на портале с <дата>»).
 //   9. индекс и ETag         записываются последними и только если все пакеты приняты и ошибок не было.
 //
-// ── Интерфейс apply (этап 6 подставляет настоящую раскладку) ─────────────────────────────────────────────────────
+// Итог runCycle: { outcome: 'complete' | 'not_modified' | 'partial' | 'failed', firstSync (индекс ещё не сохранялся — только
+// информация), counts, errors [{event, kind, id, http, code, message, retryAfterMs}], indexSaved, retryAfterMs (на сколько
+// портал просил отложить следующий запрос: runner не начинает следующий цикл раньше), startedAt, finishedAt, durationMs }.
+// ApiAuthError (ключ не принят: 401 или 403 с кодом ключа) и AbortedError цикл не ловит — они прерывают его.
+//
+// ── Интерфейс apply и reconcile (этап 6 подставляет настоящую раскладку) ─────────────────────────────────────────
 //
 //   apply({ kind, id, prev, next, ctx }) -> Promise<void | { layout?, marks? }>
+//   reconcile(ctx)                       -> Promise<void>                                (шаг 0)
+//
+// Как подставить: runner (runOnce, runLoop) принимает либо готовые `apply` и `reconcile`, либо фабрики
+//   makeApply({ api, buffer, log, config, paths }) и makeReconcile({ api, buffer, log, config, paths }),
+// где api — клиент API (request, stream, getPackage…), buffer — узкий фасад (см. ниже), config — проверенные
+// настройки, paths — пути данных. Фабрики вызываются один раз при запуске, когда ключ, замок и буфер уже готовы.
 //
 //   kind   'request' | 'contract'
 //   id     UUID сущности
-//   prev   прежняя запись буфера или null (сущность новая): { kind, id, hash, acceptedAt, marks, layout, package }
+//   prev   прежняя ПРИНЯТАЯ запись буфера или null (сущность новая): { kind, id, hash, acceptedAt, marks, layout, package }
 //   next   то, что принимается: { hash, package } — пакет уже прошёл проверку хеша. При ctx.reason 'missing' и
 //          'restored' next повторяет prev (пакет не менялся, меняется только отметка).
 //   ctx    {
 //            reason       'new' | 'changed' | 'restored' (ID вернулся в индекс) | 'missing' (ID исчез из индекса)
-//            firstSync    true, пока ни один цикл не завершился полностью (индекс ещё не сохранён). Для этапа 7:
-//                         первая выгрузка и восстановление буфера — исходное состояние, ИИ не запускается
+//            initial      true — сущность принимается впервые (reason 'new'), но она была известна к моменту исходной
+//                         выгрузки или восстановления буфера: ID входит в базовый список (первый индекс, state.json)
+//                         либо в последний сохранённый индекс. ИИ для такой сущности не запускается (ТЗ, п. 5.7).
+//                         Это признак сущности, а не цикла: «ядовитый» ID, который никак не принимается, не делает
+//                         исходными все остальные; потерянный файл одной сущности при живом индексе не делает её «новой».
+//                         Для reason, отличных от 'new', всегда false
+//            layout       самая свежая известная раскладка сущности: контрольная точка прерванного apply, иначе
+//                         prev.layout, иначе пустая { folder: null, files: {} }. Начинайте с неё, а не с prev.layout
+//            checkpointLayout(layout) -> Promise<void>  зафиксировать промежуточную раскладку (атомарно, не принимая
+//                         пакет): после обрыва уже скачанные и разложенные файлы известны и в следующем apply
+//                         придут в ctx.layout. Вызывайте после каждого файла или пачки; передавайте раскладку целиком
 //            missingSince для reason 'missing' — время отметки (ISO); иначе null
 //            indexHash    хеш этого ID в индексе (при 'missing' — null)
 //            newerThanIndex  пакет новее индекса (хеш пакета не равен хешу индекса)
+//            api          клиент API (api.stream для файлов, api.request); ключ и политика повторов — общие
+//            buffer       узкий фасад буфера (buffer.js): listEntities(kind?), readEntity(kind, id),
+//                         updateLayout(kind, id, layout, marks) — атомарно, без смены hash и package
 //            settings     проверенные настройки (config.js)
 //            now          () => Date
 //            log          логгер (журнал); signal  AbortSignal остановки
 //            getPackage(kind, id) -> Promise<package | null>  принятый ранее пакет из буфера. Записи реестра
 //                         обрабатываются раньше заявок, поэтому при apply заявки пакеты её записей уже приняты
 //          }
-//   Возврат: { layout } — новая локальная раскладка (иначе сохраняется prev.layout); { marks } — дополнительные
-//   отметки (missingSince ядро ведёт само). Исключение — пакет не принят, ETag не сохраняется, цикл идёт дальше.
+//   Возврат: { layout } — итоговая раскладка (иначе сохраняется последняя зафиксированная checkpointLayout, а если её нет — ctx.layout); { marks } — отметки: сохраняются вместе с
+//   прежними (marks = { ...prev.marks, ...marks, missingSince }; missingSince ведёт только ядро).
+//   Исключение — пакет не принят, ETag не сохраняется, цикл идёт дальше; ApiAuthError и AbortedError прерывают цикл.
 //   apply может вызываться повторно для той же сущности (все шаги безопасны для повтора) и обязан быть идемпотентным.
 //   На этапе 5 apply по умолчанию ничего не делает: ядро только записывает пакет.
+//
+//   reconcile(ctx): ctx — { reason: 'reconcile', api, buffer, settings, now, log, signal, getPackage }. Раскладку принятых
+//   сущностей меняют через buffer.updateLayout.
 import { ApiAuthError, ApiError, CorruptBodyError } from './api.js'
 import { stateHash, etagHash } from './hash.js'
-import { emptyLayout } from './buffer.js'
 import { AbortedError, HASH_RE, UUID_RE, isPlainObject, throwIfAborted } from './util.js'
 
 export const MAX_PACKAGE_ATTEMPTS = 3
@@ -102,8 +128,13 @@ const errorInfo = (err, extra = {}) => ({
   http: err instanceof ApiError ? err.status : null,
   code: err instanceof ApiError ? err.code : null,
   kind: err instanceof ApiError ? err.kind : null,
+  retryAfterMs: err instanceof ApiError ? err.retryAfterMs : null,
   ...extra,
 })
+
+// Ответ 401 или 403 без кода ключа (прокси, nginx): опрос не останавливается, но по каждому ID спрашивать бессмысленно.
+const isProxyDenial = (err) => err instanceof ApiError && err.kind === 'unexpected' && (err.status === 401 || err.status === 403)
+const abortsCycle = (err) => err instanceof ApiError && (CYCLE_ABORTING.has(err.kind) || isProxyDenial(err))
 
 export async function runCycle({
   api,
@@ -124,24 +155,29 @@ export async function runCycle({
   let outcome = null
   let indexSaved = false
 
-  // Сохранённый индекс (может не быть: первая выгрузка, потерянный буфер).
+  // Сохранённый индекс (может не быть: первая выгрузка, потерянный буфер) и базовый список исходной выгрузки.
   const stored = storedIndex === undefined ? await buffer.loadIndex() : storedIndex
+  const state = await buffer.loadState()
+  // Только информация для журнала и статуса: сам признак «исходная» — у каждой сущности (ctx.initial).
   const firstSync = stored === null
+  const facade = buffer.facade()
   const baseCtx = {
-    firstSync, settings, now, log, signal,
+    settings, now, log, signal, api, buffer: facade,
     getPackage: async (kind, id) => (await buffer.readEntity(kind, id))?.package ?? null,
   }
   log.info('cycle_start', { firstSync, entities: buffer.size })
 
+  let retryAfterMs = 0
   const result = () => {
     const finishedAt = now()
     return {
-      outcome, firstSync, counts, errors, indexSaved,
+      outcome, firstSync, counts, errors, indexSaved, retryAfterMs,
       startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(), durationMs: finishedAt - startedAt,
     }
   }
   const fail = (entry, level = 'error') => {
     errors.push(entry)
+    if (entry.retryAfterMs > retryAfterMs) retryAfterMs = entry.retryAfterMs
     const { event, ...fields } = entry
     log[level](event ?? 'cycle_error', fields)
   }
@@ -188,6 +224,21 @@ export async function runCycle({
   counts.indexRequests = parsed.requests.size
   counts.indexContracts = parsed.contracts.size
 
+  // Базовый список исходной выгрузки: ID первого индекса (а при потере index.json после завершённой выгрузки —
+  // и ID нынешнего индекса: это восстановление буфера). Пока выгрузка не завершена, список не растёт: сущности,
+  // появившиеся позже, исходными не считаются, даже если один «ядовитый» ID не даёт выгрузке завершиться.
+  if (state.baseline === null || (stored === null && state.baselineDone)) {
+    const merged = { requests: new Set(state.baseline?.requests ?? []), contracts: new Set(state.baseline?.contracts ?? []) }
+    for (const id of parsed.requests.keys()) merged.requests.add(id)
+    for (const id of parsed.contracts.keys()) merged.contracts.add(id)
+    state.baseline = { requests: [...merged.requests], contracts: [...merged.contracts] }
+    await buffer.saveState(state)
+  }
+  const known = {
+    request: new Set([...state.baseline.requests, ...(stored?.index?.requests ?? []).map((item) => item?.id)]),
+    contract: new Set([...state.baseline.contracts, ...(stored?.index?.contracts ?? []).map((item) => item?.id)]),
+  }
+
   // Шаг 2: сравнение с принятыми сущностями.
   const todo = { contract: [], request: [] }
   for (const kind of ['contract', 'request']) {
@@ -196,7 +247,7 @@ export async function runCycle({
       const indexHash = inIndex.get(id)
       const header = buffer.header(kind, id)
       if (!header) {
-        todo[kind].push({ kind, id, indexHash, reason: 'new' })
+        todo[kind].push({ kind, id, indexHash, reason: 'new', initial: known[kind].has(id) })
         counts.new++
       } else if (header.hash !== indexHash) {
         todo[kind].push({ kind, id, indexHash, reason: 'changed' })
@@ -219,6 +270,13 @@ export async function runCycle({
   const queue = [...todo.contract, ...todo.request]
   let done = 0
   onProgress({ done, total: queue.length })
+
+  // Контекст apply для сущности: общий + её раскладка и контрольная точка. targetHash — хеш принимаемого пакета
+  // (для 'restored' и 'missing' — метка вида «<хеш>#<причина>», чтобы точка не считалась уже принятой).
+  async function entityCtx(kind, id, prev, targetHash, extra) {
+    const layout = await buffer.freshestLayout(kind, id, prev)
+    return { ...baseCtx, ...extra, layout, checkpointLayout: (next) => buffer.checkpointLayout(kind, id, targetHash, next) }
+  }
 
   // Шаги 3–7 для одной сущности. Возвращает true, если пакет принят.
   async function fetchVerified(item) {
@@ -261,16 +319,16 @@ export async function runCycle({
     }
     // Тот же хеш, что уже принят (индекс отставал): записывать и применять заново нечего.
     if (prev && prev.hash === fetched.hash && !prev.marks?.missingSince) return true
-    const outcomeOfApply = await apply({
-      kind: item.kind, id: item.id, prev: prev ?? null,
-      next: { hash: fetched.hash, package: fetched.body },
-      ctx: { ...baseCtx, reason: item.reason, indexHash: item.indexHash, newerThanIndex, missingSince: null },
+    const ctx = await entityCtx(item.kind, item.id, prev, item.reason === 'restored' ? `${fetched.hash}#restored` : fetched.hash, {
+      reason: item.reason, initial: item.reason === 'new' && item.initial === true, indexHash: item.indexHash, newerThanIndex, missingSince: null,
     })
+    const out = await apply({ kind: item.kind, id: item.id, prev: prev ?? null, next: { hash: fetched.hash, package: fetched.body }, ctx })
     await buffer.writeEntity({
       kind: item.kind, id: item.id, hash: fetched.hash, package: fetched.body,
-      layout: outcomeOfApply?.layout ?? prev?.layout ?? emptyLayout(),
-      marks: { ...(outcomeOfApply?.marks ?? {}), missingSince: null },
+      layout: out?.layout ?? await buffer.freshestLayout(item.kind, item.id, prev),
+      marks: { ...(prev?.marks ?? {}), ...(out?.marks ?? {}), missingSince: null },
     })
+    await buffer.clearCheckpoint(item.kind, item.id)
     counts.accepted++
     return true
   }
@@ -286,7 +344,7 @@ export async function runCycle({
       complete = false
       counts.failed++
       fail({ event: err instanceof ApiError ? 'package_failed' : 'apply_failed', kind: item.kind, id: item.id, ...errorInfo(err) })
-      if (err instanceof ApiError && CYCLE_ABORTING.has(err.kind)) {
+      if (abortsCycle(err)) {
         stopCycle = true
         break
       }
@@ -304,18 +362,19 @@ export async function runCycle({
         const prev = await buffer.readEntity(item.kind, item.id)
         if (!prev) continue
         const missingSince = now().toISOString()
-        const out = await apply({
-          kind: item.kind, id: item.id, prev, next: { hash: prev.hash, package: prev.package },
-          ctx: { ...baseCtx, reason: 'missing', indexHash: null, newerThanIndex: false, missingSince },
+        const ctx = await entityCtx(item.kind, item.id, prev, `${prev.hash}#missing`, {
+          reason: 'missing', initial: false, indexHash: null, newerThanIndex: false, missingSince,
         })
+        const out = await apply({ kind: item.kind, id: item.id, prev, next: { hash: prev.hash, package: prev.package }, ctx })
         await buffer.writeEntity({
           kind: item.kind, id: item.id, hash: prev.hash, package: prev.package, acceptedAt: prev.acceptedAt,
-          layout: out?.layout ?? prev.layout ?? emptyLayout(),
+          layout: out?.layout ?? await buffer.freshestLayout(item.kind, item.id, prev),
           marks: { ...(prev.marks ?? {}), ...(out?.marks ?? {}), missingSince },
         })
+        await buffer.clearCheckpoint(item.kind, item.id)
         log.info('entity_missing_marked', { kind: item.kind, id: item.id, missingSince })
       } catch (err) {
-        if (err instanceof AbortedError) throw err
+        if (err instanceof AbortedError || err instanceof ApiAuthError) throw err
         complete = false
         counts.failed++
         fail({ event: 'missing_mark_failed', kind: item.kind, id: item.id, ...errorInfo(err) })
@@ -327,6 +386,10 @@ export async function runCycle({
 
   // Шаг 9: индекс и ETag — последними и только при полном успехе цикла. Иначе следующий цикл не получит 304.
   if (complete) {
+    if (!state.baselineDone) {
+      state.baselineDone = true
+      await buffer.saveState(state)
+    }
     await buffer.saveIndex({ etag: indexResponse.etag, index: indexResponse.body })
     indexSaved = true
     outcome = 'complete'

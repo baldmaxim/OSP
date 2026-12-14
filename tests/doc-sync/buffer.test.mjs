@@ -198,7 +198,8 @@ describe('Буфер .sync', () => {
       await buffer.init()
       fs.writeFileSync(path.join(buffer.dir, '.index.json.1.ab.tmp'), 'x')
       fs.writeFileSync(path.join(buffer.entitiesDir, `.request-${uuid(1)}.json.1.ab.tmp`), 'x')
-      assert.equal(await buffer.cleanTemp(), 2)
+      fs.writeFileSync(path.join(buffer.checkpointsDir, `.request-${uuid(1)}.json.1.ab.tmp`), 'x')
+      assert.equal(await buffer.cleanTemp(), 3)
     } finally {
       dirs.cleanup()
     }
@@ -214,4 +215,94 @@ describe('Буфер .sync', () => {
     assert.equal(calls.length, 1)
     assert.equal(await hideDirectory('D:\\x', { platform: 'win32', execFile: (c, a, o, cb) => cb(new Error('нет прав')) }), false, 'сбой скрытия не мешает работе')
   })
+
+  it('state.json: базовый список исходной выгрузки сохраняется отдельно от индекса; нет файла, повреждение и чужие значения — безопасно', async () => {
+    const dirs = makeDirs()
+    try {
+      const log = memoryLog()
+      const buffer = createBuffer({ root: dirs.root, log })
+      await buffer.init()
+      assert.deepEqual(await buffer.loadState(), { baseline: null, baselineDone: false })
+      await buffer.saveState({ baseline: { requests: [uuid(1)], contracts: [uuid(2)] }, baselineDone: true })
+      assert.deepEqual(await buffer.loadState(), { baseline: { requests: [uuid(1)], contracts: [uuid(2)] }, baselineDone: true })
+      assert.equal(await buffer.loadIndex(), null, 'индекс не затронут')
+      fs.writeFileSync(buffer.stateFile, JSON.stringify({ baseline: { requests: [uuid(1), 'мусор', 5], contracts: 'x' }, baselineDone: 'да' }))
+      assert.deepEqual(await buffer.loadState(), { baseline: { requests: [uuid(1)], contracts: [] }, baselineDone: false })
+      fs.writeFileSync(buffer.stateFile, '{ обрыв')
+      assert.deepEqual(await buffer.loadState(), { baseline: null, baselineDone: false })
+      assert.ok(log.records.some((r) => r.event === 'buffer_state_corrupt'))
+    } finally {
+      dirs.cleanup()
+    }
+  })
+
+  it('контрольные точки раскладки: запись, чтение самой свежей, сброс; точка принятого пакета не подменяет раскладку записи', async () => {
+    const dirs = makeDirs()
+    try {
+      const buffer = createBuffer({ root: dirs.root })
+      await buffer.init()
+      await buffer.load()
+      const entity = entityOf(1)
+      await buffer.writeEntity({ ...entity, layout: { folder: 'принятая', files: {} } })
+      const record = await buffer.readEntity('request', entity.id)
+      assert.deepEqual(await buffer.freshestLayout('request', entity.id, record), { folder: 'принятая', files: {} })
+      await buffer.checkpointLayout('request', entity.id, 'f'.repeat(64), { folder: 'точка', files: { a: {} } })
+      assert.equal((await buffer.freshestLayout('request', entity.id, record)).folder, 'точка')
+      assert.equal((await buffer.readEntity('request', entity.id)).layout.folder, 'принятая', 'сущность контрольной точкой не меняется')
+      assert.equal(await buffer.freshestLayout('request', uuid(99), null).then((l) => l.folder), null, 'нет ни точки, ни записи — пустая раскладка')
+      await buffer.clearCheckpoint('request', entity.id)
+      assert.equal((await buffer.freshestLayout('request', entity.id, record)).folder, 'принятая')
+      await assert.rejects(buffer.checkpointLayout('request', entity.id, 'x', 'не объект'), /объектом/)
+      // Повреждённая точка считается отсутствующей.
+      fs.writeFileSync(path.join(buffer.checkpointsDir, `request-${entity.id}.json`), '{ обрыв')
+      assert.equal((await buffer.freshestLayout('request', entity.id, record)).folder, 'принятая')
+    } finally {
+      dirs.cleanup()
+    }
+  })
+
+  it('записи одной сущности идут по очереди: параллельные updateLayout не обгоняют друг друга, итог — последний вызов', async () => {
+    const dirs = makeDirs()
+    try {
+      const buffer = createBuffer({ root: dirs.root })
+      await buffer.init()
+      await buffer.load()
+      const entity = entityOf(1)
+      await buffer.writeEntity(entity)
+      const facade = buffer.facade()
+      await Promise.all(Array.from({ length: 25 }, (_, i) => facade.updateLayout('request', entity.id, { folder: `v${i}`, files: {} }, { [`mark${i}`]: i })))
+      const record = await buffer.readEntity('request', entity.id)
+      assert.equal(record.layout.folder, 'v24')
+      assert.equal(Object.keys(record.marks).filter((k) => k.startsWith('mark')).length, 25, 'все отметки сохранены: чтение-изменение-запись не теряет соседей')
+      assert.equal(record.hash, entity.hash)
+      assert.deepEqual(fs.readdirSync(buffer.entitiesDir), [`request-${entity.id}.json`])
+    } finally {
+      dirs.cleanup()
+    }
+  })
+
+  it('фасад: listEntities по видам и по порядку, только чтение/правка раскладки; заморожен', async () => {
+    const dirs = makeDirs()
+    try {
+      const buffer = createBuffer({ root: dirs.root })
+      await buffer.init()
+      await buffer.load()
+      const a = entityOf(2)
+      const b = entityOf(1)
+      await buffer.writeEntity(a)
+      await buffer.writeEntity(b)
+      await buffer.writeEntity({ kind: 'contract', id: uuid(0x2001), hash: 'c'.repeat(64), package: { contract: { id: uuid(0x2001) } } })
+      const facade = buffer.facade()
+      assert.deepEqual(facade.listEntities('contract').map((e) => e.id), [uuid(0x2001)])
+      assert.deepEqual(facade.listEntities('request').map((e) => e.id), [a.id, b.id].sort())
+      assert.equal(facade.listEntities().length, 3)
+      assert.deepEqual(Object.keys(facade.listEntities('contract')[0]).sort(), ['acceptedAt', 'hash', 'id', 'kind', 'missingSince'])
+      assert.throws(() => facade.listEntities('file'), /Неизвестный вид/)
+      assert.equal(Object.isFrozen(facade), true)
+      assert.deepEqual(Object.keys(facade).sort(), ['listEntities', 'readEntity', 'updateLayout'])
+    } finally {
+      dirs.cleanup()
+    }
+  })
+
 })

@@ -5,16 +5,30 @@
 //   api.getIndex({ etag })            GET /index с If-None-Match -> { status: 200, body, etag } | { status: 304 }
 //   api.getPackage('request', id)     GET /requests/<id>  -> { status: 200, body } | { status: 404 }
 //   api.getPackage('contract', id)    GET /contracts/<id> -> { status: 200, body } | { status: 404 }
-//   api.request(method, path, opts)   общий вызов; на нём этап 6 строит файлы (HEAD /files/<id>, Range)
+//   api.request(method, path, opts)   JSON и HEAD: тело читается целиком, таймаут — на весь ответ
+//   api.stream(path, opts)            тело как поток (файлы, этап 6), таймаут — на простой между кусками
+//
+// api.stream(path, { headers, accept, signal, method }) -> { status, headers, body: ReadableStream }
+//   • ключ, User-Agent, redirect: 'error', только GET и HEAD, повторы до получения заголовков — как у request;
+//   • `accept` — статусы, которые вернуть как есть (например 200, 206, 404, 409, 410, 416): тело потока вызывающий
+//     читает или отменяет сам (body.cancel() закрывает соединение). Прочие статусы разбираются как ошибки;
+//   • таймаут заголовков — timeoutMs; таймаут тела — idleTimeoutMs «на простой»: отсчёт идёт, только пока
+//     потребитель ждёт следующий кусок, и сбрасывается каждым куском, поэтому долгая, но живая загрузка не
+//     обрывается, а зависшая — обрывается ошибкой вида 'timeout' (или 'network' при обрыве). Медленный потребитель
+//     таймаут не вызывает. Докачка — забота вызывающего: Range и If-Range передаются в `headers`.
 //
 // Что делает клиент (ТЗ, п. 4.8 и 5.8):
 //   • ключ идёт только в заголовке X-API-Key; в адресе его нет; User-Agent: osp-doc-sync/<версия>;
 //   • перенаправления не выполняются (redirect: 'error'): ключ не уходит на другой адрес; ответ-перенаправление —
 //     ошибка вида 'redirect' без повтора;
-//   • 401 и 403 — ApiAuthError: опрос нужно остановить, текст `error` сервера показать пользователю;
+//   • остановка опроса (ApiAuthError) — только 401 с кодом OSP_API_KEY_MISSING|INVALID|REVOKED|EXPIRED|REMOVED и
+//     403 с кодом OSP_API_KEY_SCOPE (ТЗ, п. 4.8). Любой другой 401 или 403 (HTML от прокси или nginx, ошибка выкладки)
+//     — ошибка вида 'unexpected': цикл неполный, следующий цикл повторит, опрос не останавливается;
 //   • 429 — пауза по Retry-After, без него 10 с с нарастанием; 503 — так же; 500/502/504 и сетевые сбои (обрыв,
 //     таймаут, отказ соединения) — повтор с нарастающей паузой 2, 4, 8… секунд. После исчерпания попыток — ApiError
 //     вида 'rate_limit', 'unavailable', 'server' или 'network' (цикл на этом завершается, следующий доведёт);
+//   • Retry-After больше maxWaitMs (5 минут) внутри клиента не ждут: сразу ApiError 'rate_limit' или 'unavailable'
+//     с retryAfterMs; цикл завершается, а runner откладывает следующий цикл не меньше чем на retryAfterMs;
 //   • статусы из `accept` вызывающий разбирает сам: 304 и 404 для пакетов, а в этапе 6 — 206, 409, 410, 416;
 //   • тело, которое не разобралось как JSON, — CorruptBodyError (повтор и счёт попыток — в цикле);
 //   • пауза внедряемая: тесты не ждут по-настоящему;
@@ -53,6 +67,12 @@ export class CorruptBodyError extends ApiError {
   }
 }
 
+// Коды, при которых ключ действительно не принят (ТЗ, п. 4.8): только они останавливают опрос.
+export const AUTH_STOP_CODES = {
+  401: new Set(['OSP_API_KEY_MISSING', 'OSP_API_KEY_INVALID', 'OSP_API_KEY_REVOKED', 'OSP_API_KEY_EXPIRED', 'OSP_API_KEY_REMOVED']),
+  403: new Set(['OSP_API_KEY_SCOPE']),
+}
+
 // Только те виды ошибок, которые можно повторять позже.
 export const TRANSIENT_KINDS = new Set(['network', 'timeout', 'rate_limit', 'unavailable', 'server'])
 
@@ -76,6 +96,7 @@ export function createApiClient({
   sleep = defaultSleep,
   now = Date.now,
   timeoutMs = 60_000,
+  idleTimeoutMs = 60_000,
   maxAttempts = 6,
   maxWaitMs = 300_000,
   maxPerMinute = 240,
@@ -107,27 +128,62 @@ export function createApiClient({
     }
   }
 
-  // Один запрос без повторов. Возвращает ответ с прочитанным телом либо бросает ApiError (транзитные — с признаком).
-  async function once(method, pathname, headers, signal, readBody) {
+  // Один запрос без повторов. Режимы тела: 'json' и 'none' читают ответ целиком под одним таймаутом timeoutMs;
+  // 'stream' ждёт только заголовки (timeoutMs), а тело отдаёт потоком с таймаутом на простой. Для 'stream' ответ с
+  // неподходящим статусом (не из accept) читается целиком как ошибка.
+  async function once(method, pathname, headers, signal, mode, accept) {
     const ac = new AbortController()
-    const timer = setTimeout(() => ac.abort(), timeoutMs)
+    let timer = setTimeout(() => ac.abort(), timeoutMs)
     const joined = signal ? AbortSignal.any([ac.signal, signal]) : ac.signal
-    try {
-      const res = await fetchImpl(base + pathname, { method, headers, redirect: 'error', signal: joined })
-      const text = readBody ? await res.text() : (await res.arrayBuffer(), '')
-      return { status: res.status, headers: res.headers, text }
-    } catch (err) {
-      if (signal?.aborted) throw new AbortedError()
-      if (ac.signal.aborted) throw new ApiError('timeout', `Сервер не ответил за ${Math.round(timeoutMs / 1000)} с`)
+    const classify = (err) => {
+      if (signal?.aborted) return new AbortedError()
+      if (ac.signal.aborted) return new ApiError('timeout', `Сервер не ответил за ${Math.round(timeoutMs / 1000)} с`)
       const cause = err?.cause
       if (/redirect/i.test(String(cause?.message ?? err?.message))) {
-        throw new ApiError('redirect', 'Сервер ответил перенаправлением. Ключ на другой адрес не отправляется — проверьте адрес API в настройках')
+        return new ApiError('redirect', 'Сервер ответил перенаправлением. Ключ на другой адрес не отправляется — проверьте адрес API в настройках')
       }
       const reason = cause?.code || cause?.message || err?.message || 'неизвестная ошибка'
-      throw new ApiError('network', `Сетевая ошибка: ${redact(reason)}`)
-    } finally {
-      clearTimeout(timer)
+      return new ApiError('network', `Сетевая ошибка: ${redact(reason)}`)
     }
+    try {
+      const res = await fetchImpl(base + pathname, { method, headers, redirect: 'error', signal: joined })
+      if (mode === 'stream' && accept.includes(res.status) && res.body) {
+        clearTimeout(timer)
+        timer = null
+        return { status: res.status, headers: res.headers, stream: idleStream(res.body, ac, signal) }
+      }
+      const text = mode === 'none' ? (await res.arrayBuffer(), '') : await res.text()
+      return { status: res.status, headers: res.headers, text }
+    } catch (err) {
+      throw classify(err)
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  // Поток тела с таймаутом на простой: таймер идёт, только пока читателю нужен следующий кусок.
+  function idleStream(body, ac, signal) {
+    const reader = body.getReader()
+    return new ReadableStream({
+      async pull(controller) {
+        const timer = setTimeout(() => ac.abort(), idleTimeoutMs)
+        try {
+          const { done, value } = await reader.read()
+          if (done) controller.close()
+          else controller.enqueue(value)
+        } catch (err) {
+          if (signal?.aborted) controller.error(new AbortedError())
+          else if (ac.signal.aborted) controller.error(new ApiError('timeout', `Сервер не присылал данные ${Math.round(idleTimeoutMs / 1000)} с`))
+          else controller.error(new ApiError('network', `Сетевая ошибка: ${redact(err?.cause?.code || err?.message || 'обрыв при чтении')}`))
+        } finally {
+          clearTimeout(timer)
+        }
+      },
+      cancel(reason) {
+        ac.abort()
+        return reader.cancel(reason).catch(() => {})
+      },
+    })
   }
 
   const errorInfo = (text) => {
@@ -144,49 +200,55 @@ export function createApiClient({
 
   const waitFor = (kind, failures, retryAfterMs) => {
     if (kind === 'rate_limit' || kind === 'unavailable') {
-      if (retryAfterMs !== null) return Math.min(Math.max(retryAfterMs, 1000), maxWaitMs)
+      if (retryAfterMs !== null) return Math.max(retryAfterMs, 1000)
       return Math.min(10_000 * 2 ** (failures - 1), 120_000)
     }
     return Math.min(2000 * 2 ** (failures - 1), 60_000)
   }
 
-  // Общий вызов. accept — статусы, которые вернуть вызывающему как есть. as: 'json' (по умолчанию) или 'none'
-  // (HEAD и ответы без тела).
-  async function request(method, pathname, { headers = {}, accept = [200], as = 'json', signal } = {}) {
+  // Общий вызов с повторами до получения ответа. accept — статусы, которые вернуть вызывающему как есть.
+  // mode: 'json' (по умолчанию), 'none' (HEAD и ответы без тела) или 'stream'.
+  async function exchange(method, pathname, { headers = {}, accept = [200], mode = 'json', signal } = {}) {
     if (method !== 'GET' && method !== 'HEAD') throw new ApiError('config', `Метод ${method} не разрешён: API выгрузки только читает`)
     if (pathname.includes('?') || /key=/i.test(pathname)) throw new ApiError('config', 'Ключ и параметры в адресе не передаются')
     const key = getKey()
     if (typeof key !== 'string' || !HEADER_VALUE_RE.test(key)) throw new ApiAuthError('Ключ API не задан или содержит недопустимые знаки — задайте ключ заново (set-key)', { status: null })
-    const allHeaders = { accept: 'application/json', 'user-agent': userAgent, 'x-api-key': key, ...headers }
+    const allHeaders = { accept: mode === 'stream' ? '*/*' : 'application/json', 'user-agent': userAgent, 'x-api-key': key, ...headers }
     let failures = 0
     for (;;) {
       throwIfAborted(signal)
       await throttle(signal)
       let transient = null
       try {
-        const res = await once(method, pathname, allHeaders, signal, as === 'json' && method !== 'HEAD')
+        const res = await once(method, pathname, allHeaders, signal, method === 'HEAD' && mode === 'json' ? 'none' : mode, accept)
         const { status } = res
-        if (accept.includes(status)) return finish(res, as, method)
+        if (accept.includes(status)) return finish(res, mode, method)
         const info = errorInfo(res.text)
         const extra = { status, code: info.code, serverMessage: info.serverMessage }
-        if (status === 401 || status === 403) {
-          throw new ApiAuthError(info.serverMessage || `Ключ API не принят порталом (HTTP ${status}${info.code ? `, ${info.code}` : ''})`, extra)
+        const codeText = info.code ? `, ${info.code}` : ''
+        if ((status === 401 || status === 403) && AUTH_STOP_CODES[status].has(info.code)) {
+          throw new ApiAuthError(info.serverMessage || `Ключ API не принят порталом (HTTP ${status}${codeText})`, extra)
         }
         if (status === 429 || status === 503) {
-          transient = new ApiError(status === 429 ? 'rate_limit' : 'unavailable', `${STATUS_TEXT[status]} (HTTP ${status}${info.code ? `, ${info.code}` : ''})`, {
-            ...extra, retryAfterMs: parseRetryAfter(res.headers.get('retry-after'), now()),
-          })
+          const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'), now())
+          transient = new ApiError(status === 429 ? 'rate_limit' : 'unavailable', `${STATUS_TEXT[status]} (HTTP ${status}${codeText})`, { ...extra, retryAfterMs })
+          // Просят ждать дольше предела: внутри клиента не ждём, цикл завершится, runner отложит следующий.
+          if (retryAfterMs !== null && retryAfterMs > maxWaitMs) {
+            transient.attempts = failures + 1
+            throw transient
+          }
         } else if (status >= 500) {
-          transient = new ApiError('server', `${STATUS_TEXT[status] || 'ошибка сервера'} (HTTP ${status}${info.code ? `, ${info.code}` : ''})`, extra)
+          transient = new ApiError('server', `${STATUS_TEXT[status] || 'ошибка сервера'} (HTTP ${status}${codeText})`, extra)
         } else if (status === 404) {
-          throw new ApiError('not_found', `Не найдено (HTTP 404${info.code ? `, ${info.code}` : ''})`, extra)
+          throw new ApiError('not_found', `Не найдено (HTTP 404${codeText})`, extra)
         } else if (status === 400) {
-          throw new ApiError('bad_request', `Неверный запрос (HTTP 400${info.code ? `, ${info.code}` : ''}): ${info.serverMessage || 'ошибка программы'}`, extra)
+          throw new ApiError('bad_request', `Неверный запрос (HTTP 400${codeText}): ${info.serverMessage || 'ошибка программы'}`, extra)
         } else {
-          throw new ApiError('unexpected', `Неожиданный ответ сервера (HTTP ${status}${info.code ? `, ${info.code}` : ''})`, extra)
+          // В том числе 401 и 403 без кода ключа: так отвечают прокси и nginx, это не отказ в доступе ключу.
+          throw new ApiError('unexpected', `Неожиданный ответ сервера (HTTP ${status}${codeText})`, extra)
         }
       } catch (err) {
-        if (!(err instanceof ApiError) || !TRANSIENT_KINDS.has(err.kind)) throw err
+        if (!(err instanceof ApiError) || !TRANSIENT_KINDS.has(err.kind) || err === transient && err.attempts) throw err
         transient = err
       }
       failures++
@@ -200,9 +262,10 @@ export function createApiClient({
     }
   }
 
-  function finish(res, as, method) {
+  function finish(res, mode, method) {
+    if (mode === 'stream') return { status: res.status, headers: res.headers, body: res.stream ?? null }
     const result = { status: res.status, headers: res.headers, body: null }
-    if (as !== 'json' || method === 'HEAD' || !res.text) return result
+    if (mode !== 'json' || method === 'HEAD' || !res.text) return result
     if (res.status >= 200 && res.status < 300) {
       try {
         result.body = JSON.parse(res.text)
@@ -213,6 +276,11 @@ export function createApiClient({
     return result
   }
 
+  // JSON и HEAD: тело читается целиком. as: 'none' — не читать тело.
+  const request = (method, pathname, { headers, accept, as = 'json', signal } = {}) => exchange(method, pathname, { headers, accept, mode: as === 'none' ? 'none' : 'json', signal })
+  // Файлы: тело потоком. Возвращает { status, headers, body: ReadableStream | null }.
+  const stream = (pathname, { headers, accept = [200], signal, method = 'GET' } = {}) => exchange(method, pathname, { headers, accept, mode: 'stream', signal })
+
   const idPath = (prefix, id) => {
     if (!UUID_RE.test(String(id))) throw new ApiError('config', 'ID должен быть UUID в нижнем регистре')
     return `${prefix}/${id}`
@@ -220,6 +288,7 @@ export function createApiClient({
 
   return {
     request,
+    stream,
     async getMe({ signal } = {}) {
       return (await request('GET', '/me', { signal })).body
     },

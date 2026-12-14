@@ -6,6 +6,7 @@
 //   api.baseUrl                         http://127.0.0.1:<порт>/api/doc-review/v1
 //   api.addRequest({ n, ... }) -> id    api.patchRequest(id, (pkg) => { ... })    api.removeRequest(id)
 //   api.addContract({ n, ... }) -> id   api.patchContract(id, fn)                 api.removeContract(id)
+//   api.setFile(id, { content, chunkSize, delayMs, stallAfter })  файл для GET /files/<id> (потоковая отдача)
 //   api.freezeIndex() / api.thawIndex() индекс отстаёт от пакетов (ТЗ, п. 4.2: до 60 с)
 //   api.fault({ match, skip, times, ... })  внедрение сбоев (см. fault ниже)
 //   api.calls                           журнал запросов: { method, url, status, ifNoneMatch, userAgent, keyOk }
@@ -67,7 +68,7 @@ const matches = (match, req) => {
 }
 
 export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
-  const state = { requests: new Map(), contracts: new Map(), frozen: null, weakEtag: false, revoked: new Set(), faults: [] }
+  const state = { requests: new Map(), contracts: new Map(), files: new Map(), frozen: null, weakEtag: false, revoked: new Set(), faults: [] }
   const calls = []
 
   const bodyWithHash = (body) => ({ ...body, hash: stateHash(body) })
@@ -148,6 +149,27 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
       if (fault.badIndexEtag) fault.applied = true
     }
 
+    const file = /^\/files\/([^/]+)$/.exec(route)
+    if (file) {
+      const entry = state.files.get(file[1])
+      if (!entry) return sendError(res, 404, 'OSP_NOT_FOUND', 'Не найдено')
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': entry.content.length, etag: '"obj"', 'accept-ranges': 'bytes' })
+      let sent = 0
+      let chunks = 0
+      const timers = new Set()
+      res.on('close', () => { for (const t of timers) clearTimeout(t) })
+      const next = () => {
+        if (sent >= entry.content.length) return res.end()
+        if (chunks >= entry.stallAfter) return // зависание: ни данных, ни конца
+        res.write(entry.content.subarray(sent, sent + entry.chunkSize))
+        sent += entry.chunkSize
+        chunks += 1
+        const t = setTimeout(() => { timers.delete(t); next() }, entry.delayMs)
+        timers.add(t)
+      }
+      next()
+      return
+    }
     if (route === '/me') {
       return sendJson(res, 200, { schema: 1, key: { id: uuid(0x99), name: 'Тестовый ключ', prefix: 'osp_Fake', expiresOn: null }, resources: ['doc_review'], objects: 'all', serverTime: new Date().toISOString() })
     }
@@ -190,6 +212,10 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
     },
     patchRequest(id, fn) { fn(state.requests.get(id)); return stateHash(state.requests.get(id)) },
     patchContract(id, fn) { fn(state.contracts.get(id)); return stateHash(state.contracts.get(id)) },
+    // Файл для /files/<id>: куски по chunkSize байт с паузой delayMs; stallAfter — после скольких кусков зависнуть.
+    setFile(id, { content, chunkSize = 4, delayMs = 0, stallAfter = Infinity }) {
+      state.files.set(id, { content: Buffer.from(content), chunkSize, delayMs, stallAfter })
+    },
     removeRequest(id) { state.requests.delete(id) },
     removeContract(id) { state.contracts.delete(id) },
     packageOf(kind, id) { return bodyWithHash((kind === 'request' ? state.requests : state.contracts).get(id)) },

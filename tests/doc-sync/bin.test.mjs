@@ -1,4 +1,4 @@
-// Командная строка (bin/doc-sync.js): разбор команд, заглушки, once и run через main() с внедрёнными зависимостями,
+// Командная строка (bin/doc-sync.js и lib/cli.js): разбор команд, заглушки, once и run через main() с внедрёнными зависимостями,
 // отдельный процесс для кодов выхода. Ключа в аргументах нет и быть не может.
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { main } from '../../clients/doc-sync/bin/doc-sync.js'
+import { main } from '../../clients/doc-sync/lib/cli.js'
 import { createMemorySecretStore } from '../../clients/doc-sync/lib/secret.js'
 import { AbortedError } from '../../clients/doc-sync/lib/util.js'
 import { fakeSleep, makeDirs } from './lib/helpers.mjs'
@@ -27,6 +27,27 @@ describe('Командная строка: отдельный процесс', (
     const version = run(['--version'])
     assert.equal(version.status, 0)
     assert.equal(version.stdout.trim(), JSON.parse(fs.readFileSync(path.join(path.dirname(BIN), '..', 'package.json'), 'utf8')).version)
+  })
+
+  it('запуск через символьную ссылку на файл или на папку работает так же, как прямой (раньше молча ничего не делал, код 0)', () => {
+    const dirs = makeDirs()
+    try {
+      const version = JSON.parse(fs.readFileSync(path.join(path.dirname(BIN), '..', 'package.json'), 'utf8')).version
+      const fileLink = path.join(dirs.base, 'doc-sync-link.js')
+      const dirLink = path.join(dirs.base, 'linked-app')
+      fs.symlinkSync(BIN, fileLink)
+      fs.symlinkSync(path.join(path.dirname(BIN), '..'), dirLink, 'junction')
+      for (const target of [fileLink, path.join(dirLink, 'bin', 'doc-sync.js')]) {
+        const out = spawnSync(process.execPath, [target, '--version'], { encoding: 'utf8' })
+        assert.equal(out.status, 0, `${target}: ${out.stderr}`)
+        assert.equal(out.stdout.trim(), version, target)
+      }
+      const stub = spawnSync(process.execPath, [fileLink, 'status'], { encoding: 'utf8' })
+      assert.equal(stub.status, 1)
+      assert.match(stub.stderr, /будет на этапе 7/)
+    } finally {
+      dirs.cleanup()
+    }
   })
 
   it('неизвестная команда — код 2', () => {

@@ -51,6 +51,30 @@ describe('Клиент API', () => {
     assert.equal(api.calls.length, 2)
   })
 
+  it('только коды ТЗ п. 4.8 останавливают опрос: 401 и 403 от прокси (HTML, без кода, чужой код) — ошибка unexpected без остановки', async () => {
+    const { api: c, sleep } = client()
+    for (const code of ['OSP_API_KEY_MISSING', 'OSP_API_KEY_INVALID', 'OSP_API_KEY_REVOKED', 'OSP_API_KEY_EXPIRED', 'OSP_API_KEY_REMOVED']) {
+      api.fault({ match: '/me', status: 401, code, error: 'Ключ не принят' })
+      await assert.rejects(c.getMe(), (err) => err instanceof ApiAuthError && err.code === code, code)
+    }
+    api.fault({ match: '/me', status: 403, code: 'OSP_API_KEY_SCOPE', error: 'Раздел не открыт' })
+    await assert.rejects(c.getMe(), (err) => err instanceof ApiAuthError && err.code === 'OSP_API_KEY_SCOPE')
+    // 403 с кодом ключа, но 401 с кодом раздела — не те пары: не остановка.
+    api.fault({ match: '/me', status: 403, code: 'OSP_API_KEY_REVOKED' })
+    await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected' && err.status === 403)
+    api.fault({ match: '/me', status: 401, code: 'OSP_API_KEY_SCOPE' })
+    await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected')
+    // HTML от прокси без JSON и без кода.
+    api.fault({ match: '/me', status: 403, html: true })
+    await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected' && err.status === 403 && err.code === null)
+    api.fault({ match: '/me', status: 401, html: true })
+    await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected' && err.status === 401)
+    // JSON без кода.
+    api.fault({ match: '/me', status: 401, error: 'Требуется вход', code: undefined })
+    await assert.rejects(c.getMe(), (err) => err.kind === 'unexpected' && err.status === 401)
+    assert.equal(sleep.waits.length, 0, 'повторов нет')
+  })
+
   it('отозванный ключ: код OSP_API_KEY_REVOKED из ответа сервера', async () => {
     const revoked = await startFakeApi()
     try {
@@ -89,12 +113,24 @@ describe('Клиент API', () => {
     assert.deepEqual(sleep.waits, [10_000, 20_000])
   })
 
-  it('Retry-After ограничен снизу секундой и сверху пятью минутами', async () => {
+  it('Retry-After: не меньше секунды; до пяти минут — ждём внутри клиента', async () => {
     const { api: c, sleep } = client()
     api.fault({ match: '/me', status: 429, retryAfter: 0 })
-    api.fault({ match: '/me', status: 429, retryAfter: 99_999 })
+    api.fault({ match: '/me', status: 429, retryAfter: 300 })
     await c.getMe()
     assert.deepEqual(sleep.waits, [1000, 300_000])
+  })
+
+  it('Retry-After больше пяти минут: внутри клиента не ждём и не повторяем, ошибка несёт retryAfterMs для runner', async () => {
+    const { api: c, sleep } = client()
+    api.fault({ match: '/me', status: 429, code: 'OSP_RATE_LIMIT', error: 'Много запросов', retryAfter: 3600 })
+    await assert.rejects(c.getMe(), (err) => err.kind === 'rate_limit' && err.status === 429 && err.retryAfterMs === 3_600_000 && err.code === 'OSP_RATE_LIMIT')
+    assert.equal(sleep.waits.length, 0)
+    assert.equal(api.calls.length, 1)
+    api.fault({ match: '/index', status: 503, code: 'OSP_UNAVAILABLE', retryAfter: 301 })
+    await assert.rejects(c.getIndex(), (err) => err.kind === 'unavailable' && err.retryAfterMs === 301_000)
+    assert.equal(sleep.waits.length, 0)
+    assert.equal(api.calls.length, 2)
   })
 
   it('Retry-After в виде даты HTTP разбирается', () => {
@@ -248,5 +284,100 @@ describe('Клиент API', () => {
     assert.equal(waits.length, 1)
     assert.ok(waits[0] >= 50 && waits[0] <= 60_000, String(waits[0]))
     assert.equal(api.calls.length, 4)
+  })
+
+  describe('api.stream — тело потоком (файлы)', () => {
+    const readAll = async (body) => {
+      const chunks = []
+      for await (const chunk of body) chunks.push(Buffer.from(chunk))
+      return Buffer.concat(chunks)
+    }
+
+    it('тело отдаётся потоком; ключ, User-Agent и метод те же, что у request; в адресе параметров нет', async () => {
+      const { api: c } = client()
+      api.setFile(uuid(0x31), { content: 'содержимое файла по кускам', chunkSize: 5 })
+      const res = await c.stream(`/files/${uuid(0x31)}`)
+      assert.equal(res.status, 200)
+      assert.equal(res.headers.get('etag'), '"obj"')
+      assert.equal((await readAll(res.body)).toString('utf8'), 'содержимое файла по кускам')
+      const call = api.calls.at(-1)
+      assert.equal(call.method, 'GET')
+      assert.equal(call.keyOk, true)
+      assert.equal(call.userAgent, `osp-doc-sync/${VERSION}`)
+      assert.ok(!call.url.includes('?'))
+    })
+
+    it('тело не читается целиком заранее: заголовки приходят до тела, а общий таймаут не ограничивает долгую загрузку', async () => {
+      // timeoutMs 120 мс, а тело идёт ~400 мс кусками каждые 40 мс: до тела доходит, пока куски приходят чаще порога простоя.
+      const { api: c } = client({ timeoutMs: 120, idleTimeoutMs: 120 })
+      api.setFile(uuid(0x32), { content: 'x'.repeat(40), chunkSize: 4, delayMs: 40 })
+      const started = Date.now()
+      const res = await c.stream(`/files/${uuid(0x32)}`)
+      assert.ok(Date.now() - started < 120, 'заголовки получены сразу')
+      const body = await readAll(res.body)
+      assert.equal(body.length, 40)
+      assert.ok(Date.now() - started > 300, `тело шло дольше общего таймаута: ${Date.now() - started} мс`)
+    })
+
+    it('простой дольше порога — ошибка timeout у потока, а не вечное ожидание; соединение закрывается', async () => {
+      const { api: c } = client({ timeoutMs: 1000, idleTimeoutMs: 80 })
+      api.setFile(uuid(0x33), { content: 'y'.repeat(40), chunkSize: 4, delayMs: 10, stallAfter: 3 })
+      const res = await c.stream(`/files/${uuid(0x33)}`)
+      await assert.rejects(readAll(res.body), (err) => err instanceof ApiError && err.kind === 'timeout' && /не присылал данные/.test(err.message))
+    })
+
+    it('медленный потребитель таймаут не вызывает: отсчёт простоя идёт, только пока ждут данные', async () => {
+      const { api: c } = client({ idleTimeoutMs: 80 })
+      api.setFile(uuid(0x34), { content: 'z'.repeat(12), chunkSize: 4 })
+      const res = await c.stream(`/files/${uuid(0x34)}`)
+      const chunks = []
+      for await (const chunk of res.body) {
+        chunks.push(chunk.length)
+        await new Promise((resolve) => setTimeout(resolve, 150))
+      }
+      assert.deepEqual(chunks.reduce((a, b) => a + b, 0), 12)
+    })
+
+    it('повторы до получения заголовков: 503 и обрыв повторяются с паузами, затем поток', async () => {
+      const { api: c, sleep } = client()
+      api.setFile(uuid(0x35), { content: 'abcdefgh', chunkSize: 4 })
+      api.fault({ match: `/files/${uuid(0x35)}`, status: 503, code: 'OSP_UNAVAILABLE', retryAfter: 2 })
+      api.fault({ match: `/files/${uuid(0x35)}`, drop: true })
+      const res = await c.stream(`/files/${uuid(0x35)}`)
+      assert.equal((await readAll(res.body)).toString(), 'abcdefgh')
+      assert.deepEqual(sleep.waits, [2000, 4000])
+    })
+
+    it('статусы из accept возвращаются как есть, прочие — ошибки по тем же правилам; перенаправление не выполняется', async () => {
+      const { api: c } = client()
+      const missing = await c.stream(`/files/${uuid(0x36)}`, { accept: [200, 404] })
+      assert.equal(missing.status, 404)
+      await missing.body?.cancel()
+      await assert.rejects(c.stream(`/files/${uuid(0x36)}`), (err) => err.kind === 'not_found')
+      api.fault({ match: '/files/', status: 401, code: 'OSP_API_KEY_REVOKED', error: 'Ключ API отозван' })
+      await assert.rejects(c.stream(`/files/${uuid(0x36)}`, { accept: [200] }), (err) => err instanceof ApiAuthError && err.code === 'OSP_API_KEY_REVOKED')
+      api.fault({ match: '/files/', redirect: true })
+      await assert.rejects(c.stream(`/files/${uuid(0x36)}`), (err) => err.kind === 'redirect')
+    })
+
+    it('отмена потока закрывает соединение; только GET и HEAD; параметры в адресе отвергаются', async () => {
+      const { api: c } = client()
+      api.setFile(uuid(0x37), { content: 'q'.repeat(100), chunkSize: 4, delayMs: 20 })
+      const res = await c.stream(`/files/${uuid(0x37)}`)
+      await res.body.cancel()
+      await assert.rejects(c.stream('/files/x', { method: 'POST' }), (err) => err.kind === 'config')
+      await assert.rejects(c.stream('/files/x?key=1'), (err) => err.kind === 'config')
+      const head = await c.stream(`/files/${uuid(0x37)}`, { method: 'HEAD', accept: [200] })
+      assert.equal(head.status, 200)
+    })
+
+    it('остановка по сигналу прерывает чтение потока', async () => {
+      const controller = new AbortController()
+      const { api: c } = client({ idleTimeoutMs: 5000 })
+      api.setFile(uuid(0x38), { content: 'w'.repeat(100), chunkSize: 4, delayMs: 30 })
+      const res = await c.stream(`/files/${uuid(0x38)}`, { signal: controller.signal })
+      setTimeout(() => controller.abort(), 60)
+      await assert.rejects(readAll(res.body), AbortedError)
+    })
   })
 })

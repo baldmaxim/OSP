@@ -7,11 +7,13 @@
 // Рабочая реализация — DPAPI учётной записи Windows (createDpapiSecretStore): файл key.dpapi читается только под той
 // же учётной записью на том же ПК. Для тестов и разработки — createMemorySecretStore (без PowerShell).
 //
-// Ключ не попадает в аргументы командной строки и в переменные окружения дочернего процесса: PowerShell запускается
-// как `powershell -NoProfile -NonInteractive -Command -`, а сценарий вместе с данными передаётся в stdin (в списке
-// процессов видны только четыре фиксированных аргумента). Секрет внутри сценария — base64, а не сырой текст, чтобы
-// не нужно было ничего экранировать. Ответ PowerShell тоже base64 в stdout. Тексты ошибок очищаются от ключа и от
-// длинных base64-строк: PowerShell в сообщении об ошибке печатает строку сценария целиком.
+// Как вызывается PowerShell. Журнал блоков сценариев Windows (событие 4104) записывает ТЕКСТ СЦЕНАРИЯ, поэтому секрета
+// в тексте сценария быть не должно. Сценарий здесь неизменный и без данных: он передаётся аргументом
+// `-Command <сценарий>` и одинаков для любого ключа. Данные (ключ или шифртекст, в base64) идут только через stdin:
+// сценарий читает их `[Console]::In.ReadToEnd()` как данные, а не выполняет. В списке процессов видны лишь четыре
+// фиксированных аргумента. Ответ PowerShell — base64 в stdout. Тексты ошибок очищаются от ключа и от длинных
+// base64-строк: PowerShell в сообщении об ошибке печатает строку сценария.
+// PowerShell запускается по абсолютному пути из %SystemRoot%: имя без пути Windows ищет сначала в текущей папке.
 import { spawn as nodeSpawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -51,31 +53,22 @@ export function scrubSecretText(text, secrets = []) {
   return out.replace(/\s+/g, ' ').trim().slice(0, 240)
 }
 
-const PS_ARGS = ['-NoProfile', '-NonInteractive', '-Command', '-']
-const PS_HEAD = [
-  "$ErrorActionPreference = 'Stop'",
-  'Add-Type -AssemblyName System.Security',
-  '$scope = [System.Security.Cryptography.DataProtectionScope]::CurrentUser',
-].join('\n')
+// Сценарии неизменны и без секрета. Одна строка: так аргумент не зависит от разбора переводов строк.
+const PS_HEAD = "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;$in=[Console]::In.ReadToEnd().Trim();$data=[Convert]::FromBase64String($in);"
+const PS_TAIL = "[Console]::Out.Write([Convert]::ToBase64String($out))"
+export const PROTECT_SCRIPT = `${PS_HEAD}$out=[System.Security.Cryptography.ProtectedData]::Protect($data,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser);${PS_TAIL}`
+export const UNPROTECT_SCRIPT = `${PS_HEAD}$out=[System.Security.Cryptography.ProtectedData]::Unprotect($data,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser);${PS_TAIL}`
 
-export const protectScript = (secretB64) => `${PS_HEAD}
-$data = [Convert]::FromBase64String('${secretB64}')
-$out = [System.Security.Cryptography.ProtectedData]::Protect($data, $null, $scope)
-[Console]::Out.Write([Convert]::ToBase64String($out))
-`
+// Windows ищет powershell.exe без пути сначала в текущей папке: берём абсолютный путь.
+export const powerShellPath = (env = process.env) => path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+export const powerShellArgs = (script) => ['-NoProfile', '-NonInteractive', '-Command', script]
 
-export const unprotectScript = (blobB64) => `${PS_HEAD}
-$data = [Convert]::FromBase64String('${blobB64}')
-$out = [System.Security.Cryptography.ProtectedData]::Unprotect($data, $null, $scope)
-[Console]::Out.Write([Convert]::ToBase64String($out))
-`
-
-// Запускает PowerShell, передаёт сценарий в stdin и возвращает stdout. Аргументы фиксированы и секрета не содержат.
-function runPowerShell(spawn, script, { timeoutMs, secrets }) {
+// Запускает PowerShell с неизменным сценарием в аргументе, передаёт данные в stdin и возвращает stdout.
+function runPowerShell(spawn, command, script, input, { timeoutMs, secrets }) {
   return new Promise((resolve, reject) => {
     let child
     try {
-      child = spawn('powershell', PS_ARGS, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+      child = spawn(command, powerShellArgs(script), { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     } catch (err) {
       reject(new SecretError(`Не удалось запустить PowerShell: ${scrubSecretText(err?.message, secrets)}`))
       return
@@ -103,13 +96,14 @@ function runPowerShell(spawn, script, { timeoutMs, secrets }) {
       else finish(reject, new SecretError(`PowerShell завершился с кодом ${code}${stderr ? `: ${scrubSecretText(stderr, secrets)}` : ''}`))
     })
     child.stdin?.on('error', () => { /* ошибка записи придёт как код завершения */ })
-    child.stdin?.end(script)
+    child.stdin?.end(input)
   })
 }
 
 // DPAPI учётной записи. На другом ПК и под другой учётной записью файл не расшифровывается.
-export function createDpapiSecretStore({ file, spawn = nodeSpawn, fsp = fs.promises, platform = process.platform, timeoutMs = 30_000 } = {}) {
+export function createDpapiSecretStore({ file, spawn = nodeSpawn, fsp = fs.promises, platform = process.platform, env = process.env, timeoutMs = 30_000 } = {}) {
   if (!file) throw new SecretError('Не указан файл ключа')
+  const command = powerShellPath(env)
   const requireWindows = () => {
     if (platform !== 'win32') throw new SecretError('Хранение ключа через DPAPI работает только в Windows')
   }
@@ -129,7 +123,7 @@ export function createDpapiSecretStore({ file, spawn = nodeSpawn, fsp = fs.promi
       if (!/^[A-Za-z0-9+/]+={0,2}$/.test(blob)) throw new SecretError('Файл ключа повреждён — задайте ключ заново (set-key)')
       let out
       try {
-        out = await runPowerShell(spawn, unprotectScript(blob), { timeoutMs, secrets: [blob] })
+        out = await runPowerShell(spawn, command, UNPROTECT_SCRIPT, blob, { timeoutMs, secrets: [blob] })
       } catch (err) {
         throw new SecretError(`Ключ не расшифровывается (другая учётная запись или ограниченный режим PowerShell). ${err.message}`)
       }
@@ -141,7 +135,7 @@ export function createDpapiSecretStore({ file, spawn = nodeSpawn, fsp = fs.promi
       const secretB64 = Buffer.from(value, 'utf8').toString('base64')
       let blob
       try {
-        blob = await runPowerShell(spawn, protectScript(secretB64), { timeoutMs, secrets: [value, secretB64] })
+        blob = await runPowerShell(spawn, command, PROTECT_SCRIPT, secretB64, { timeoutMs, secrets: [value, secretB64] })
       } catch (err) {
         throw new SecretError(`Ключ не удалось зашифровать. ${err.message}`)
       }

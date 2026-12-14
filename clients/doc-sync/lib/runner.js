@@ -1,12 +1,18 @@
-// Связка ядра: настройки, ключ, журнал, замок, буфер, клиент API и цикл. Команды once и run (bin/doc-sync.js)
+// Связка ядра: настройки, ключ, журнал, замок, буфер, клиент API и цикл. Команды once и run (lib/cli.js)
 // и тесты работают через эти две функции; все внешние зависимости внедряются.
 //
 //   runOnce(opts) -> { exitCode, outcome, result, stopped }     один цикл
 //   runLoop(opts) -> { exitCode }                               цикл каждые pollMinutes до сигнала остановки
 //
-// opts: { config, paths, secret, signal, fetchImpl, sleep, now, apply, reconcile, env, pollMs, apiOptions, platform }
+// opts: { config, paths, secret, signal, fetchImpl, sleep, now, apply, reconcile, makeApply, makeReconcile, env, pollMs,
+//         apiOptions, platform }
+//   apply и reconcile — готовые функции (cycle.js); makeApply и makeReconcile — фабрики, которым передаётся
+//   { api, buffer, log, config, paths }: клиент API, узкий фасад буфера (buffer.facade()), журнал, настройки и пути.
+//   Так этап 6 получает доступ к API и буферу, когда ключ, замок и буфер уже готовы.
 //
-// Остановка опроса. 401 и 403 (а также отсутствие ключа) останавливают опрос: в status.json появляется
+// Остановка опроса. 401 с кодом ключа (OSP_API_KEY_MISSING|INVALID|REVOKED|EXPIRED|REMOVED), 403 с OSP_API_KEY_SCOPE
+// (ТЗ, п. 4.8) и отсутствие ключа останавливают опрос; 401 и 403 без таких кодов (прокси, nginx) — обычная ошибка
+// цикла, опрос продолжается. Retry-After дольше интервала откладывает следующий цикл на это время. Остановка: в status.json появляется
 // «опрос остановлен: <текст сервера>», запросов к порталу больше нет. В `run` процесс остаётся жить и раз в интервал
 // проверяет, не заменили ли ключ (set-key): новый ключ снимает остановку без перезапуска. Тот же ключ остановку не
 // снимает — отозванный ключ не гоняют по порталу.
@@ -18,7 +24,7 @@ import { createBuffer } from './buffer.js'
 import { proxyActive } from './config.js'
 import { runCycle } from './cycle.js'
 import { acquireLock, LockHeldError } from './lock.js'
-import { createLogger, createStatus } from './log.js'
+import { createLogger, createStatus, patchStatusFile } from './log.js'
 import { AbortedError, sleep as defaultSleep } from './util.js'
 import { VERSION } from './version.js'
 
@@ -27,8 +33,9 @@ export const EXIT = { OK: 0, ERROR: 1, USAGE: 2, STOPPED: 3, LOCKED: 4 }
 async function openRuntime(opts) {
   const {
     config, paths, secret, fetchImpl = globalThis.fetch, sleep = defaultSleep, now = () => new Date(),
-    apply, reconcile, env = process.env, apiOptions = {}, platform = process.platform, signal,
+    makeApply, makeReconcile, env = process.env, apiOptions = {}, platform = process.platform, signal,
   } = opts
+  let { apply, reconcile } = opts
   let currentKey = await secret.load().catch((err) => ({ error: err }))
   const keyFailure = currentKey && typeof currentKey === 'object' ? currentKey.error : null
   if (keyFailure) currentKey = null
@@ -47,10 +54,13 @@ async function openRuntime(opts) {
   let lock
   try {
     await buffer.init()
-    lock = await acquireLock({ dir: buffer.dir, now: () => now().getTime() })
+    lock = await acquireLock({ dir: buffer.dir, platform, now: () => now().getTime() })
   } catch (err) {
-    if (err instanceof LockHeldError) log.warn('lock_held', { message: err.message })
-    else await startFailed(err)
+    if (err instanceof LockHeldError) {
+      log.warn('lock_held', { message: err.message })
+      // Видно и в статусе: иначе при «призрачном» замке человек не узнает, почему программа не работает.
+      await patchStatusFile(paths.statusFile, { otherInstance: { at: now().toISOString(), message: err.message } }, { now }).catch(() => {})
+    } else await startFailed(err)
     throw err
   }
   let counts
@@ -70,6 +80,10 @@ async function openRuntime(opts) {
     onRetry: (info) => log.warn('api_retry', info),
     ...apiOptions,
   })
+
+  const hookDeps = { api, buffer: buffer.facade(), log, config, paths }
+  apply = apply ?? makeApply?.(hookDeps)
+  reconcile = reconcile ?? makeReconcile?.(hookDeps)
 
   log.info('start', { version: VERSION, pid: process.pid, apiBase: config.apiBase, root: config.root, pollMinutes: config.pollMinutes, ...counts })
   if (config.proxy && !proxyActive({ env })) {
@@ -114,7 +128,7 @@ async function openRuntime(opts) {
       if (!failedOrPartial) s.lastSuccessAt = result.finishedAt
     })
     for (const err of result.errors) {
-      await status.addError({ message: err.message, http: err.http ?? null, code: err.code ?? null, kind: err.kind ?? null, entity: err.id ? `${err.kind ?? ''} ${err.id}`.trim() : null })
+      await status.addError({ message: err.message, http: err.http ?? null, code: err.code ?? null, kind: err.kind ?? null, retryAfterMs: err.retryAfterMs ?? null, entity: err.id ? `${err.kind ?? ''} ${err.id}`.trim() : null })
     }
   }
 
@@ -223,8 +237,11 @@ export function runLoop(opts) {
     try {
       while (!signal?.aborted) {
         if (rt.stopped) await rt.tryResume()
-        if (!rt.stopped) await rt.cycle()
-        await sleep(pollMs, signal)
+        const result = rt.stopped ? null : await rt.cycle()
+        // Портал просил подождать дольше обычного интервала (Retry-After): следующий цикл — не раньше.
+        const delay = Math.max(pollMs, result?.retryAfterMs ?? 0)
+        if (delay > pollMs) rt.log.warn('next_cycle_delayed', { delayMs: delay, reason: 'Retry-After' })
+        await sleep(delay, signal)
       }
     } catch (err) {
       if (!(err instanceof AbortedError)) throw err

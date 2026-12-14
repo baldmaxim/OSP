@@ -31,7 +31,7 @@ describe('Цикл опроса', () => {
   })
 
   const spyApply = (extra = async () => undefined) => async (args) => {
-    applied.push({ kind: args.kind, id: args.id, reason: args.ctx.reason, prevHash: args.prev?.hash ?? null, nextHash: args.next.hash, firstSync: args.ctx.firstSync, newerThanIndex: args.ctx.newerThanIndex, missingSince: args.ctx.missingSince })
+    applied.push({ kind: args.kind, id: args.id, reason: args.ctx.reason, prevHash: args.prev?.hash ?? null, nextHash: args.next.hash, initial: args.ctx.initial, newerThanIndex: args.ctx.newerThanIndex, missingSince: args.ctx.missingSince })
     return extra(args)
   }
   const cycle = (extra = {}) => runCycle({ api: env.api, buffer: env.buffer, log: env.log, apply: spyApply(), now: () => new Date('2026-12-14T10:00:00.000Z'), ...extra })
@@ -54,7 +54,7 @@ describe('Цикл опроса', () => {
     assert.equal(result.indexSaved, true)
     assert.deepEqual(result.errors, [])
     assert.deepEqual(applied.map((a) => a.kind), ['contract', 'contract', 'request', 'request', 'request'], 'записи реестра обрабатываются раньше заявок')
-    assert.ok(applied.every((a) => a.reason === 'new' && a.prevHash === null && a.firstSync === true))
+    assert.ok(applied.every((a) => a.reason === 'new' && a.prevHash === null && a.initial === true), 'исходная выгрузка: все сущности исходные')
     assert.equal(result.counts.new, 5)
     assert.equal(result.counts.accepted, 5)
     for (const [kind, id] of [['contract', ids.c1], ['contract', ids.c2], ['request', ids.r1], ['request', ids.r2], ['request', ids.r3]]) {
@@ -111,7 +111,7 @@ describe('Цикл опроса', () => {
     assert.equal(result.counts.changed, 1)
     assert.deepEqual(packageCalls().map((c) => c.path.split('/').slice(-2).join('/')), [`requests/${ids.r1}`])
     assert.equal(applied.length, 1)
-    assert.deepEqual({ ...applied[0], missingSince: null }, { kind: 'request', id: ids.r1, reason: 'changed', prevHash: before.hash, nextHash: newHash, firstSync: false, newerThanIndex: false, missingSince: null })
+    assert.deepEqual({ ...applied[0], missingSince: null }, { kind: 'request', id: ids.r1, reason: 'changed', prevHash: before.hash, nextHash: newHash, initial: false, newerThanIndex: false, missingSince: null })
     const after = await env.buffer.readEntity('request', ids.r1)
     assert.equal(after.hash, newHash)
     assert.equal(after.package.request.status, 'in_progress')
@@ -475,21 +475,78 @@ describe('Цикл опроса', () => {
       assert.deepEqual(applied.map((a) => a.id), [ids.r1])
     })
 
-    it('firstSync: пока ни один цикл не завершился полностью, это исходная выгрузка (в том числе после потери index.json)', async () => {
+    it('ctx.initial — признак сущности: исходная выгрузка целиком, а не «пока цикл не завершён»', async () => {
       const ids = seed()
       api.fault({ match: `/requests/${ids.r3}`, corrupt: true, times: 3 })
       const first = await cycle()
       assert.equal(first.firstSync, true)
+      assert.ok(applied.every((a) => a.initial === true))
       applied.length = 0
       const second = await cycle()
-      assert.equal(second.firstSync, true, 'индекс ещё не сохранялся — выгрузка не завершена')
-      assert.ok(applied.every((a) => a.firstSync))
+      assert.equal(second.firstSync, true, 'индекс ещё не сохранялся — это только информация цикла')
+      assert.deepEqual(applied.map((a) => [a.id, a.initial]), [[ids.r3, true]], 'r3 принята поздно, но она из исходного списка')
       const third = await cycle()
       assert.equal(third.firstSync, false)
+    })
+
+    it('«ядовитый» ID (404 навсегда) не делает исходными остальные: сущность, появившаяся позже, ИИ не блокирует', async () => {
+      const ids = seed()
+      api.fault({ match: `/requests/${ids.r3}`, status: 404, code: 'OSP_NOT_FOUND', error: 'Не найдено', times: 999 })
+      const first = await cycle()
+      assert.equal(first.outcome, 'partial')
+      assert.ok(applied.length > 0 && applied.every((a) => a.initial === true))
+      const fresh = api.addRequest({ n: 1099 })
+      const freshContract = api.addContract({ n: 3000 })
+      applied.length = 0
+      const second = await cycle()
+      assert.equal(second.firstSync, true, 'выгрузка так и не завершена')
+      assert.equal(second.outcome, 'partial')
+      assert.deepEqual(applied.map((a) => [a.id, a.reason, a.initial]).sort(), [[freshContract, 'new', false], [fresh, 'new', false]].sort())
+      const state = await env.buffer.loadState()
+      assert.equal(state.baselineDone, false)
+      assert.ok(!state.baseline.requests.includes(fresh), 'базовый список не растёт, пока выгрузка не завершена')
+    })
+
+    it('потерян файл одной сущности при живом index.json: восстановленная запись исходная, а настоящая новая — нет', async () => {
+      const ids = seed()
+      await cycle()
+      fs.rmSync(path.join(env.buffer.entitiesDir, `request-${ids.r2}.json`))
+      env.buffer = createBuffer({ root: env.root, log: env.log })
+      await env.buffer.init()
+      await env.buffer.load()
+      const genuinelyNew = api.addRequest({ n: 1200 })
+      applied.length = 0
+      await cycle()
+      assert.deepEqual(applied.map((a) => [a.id, a.reason, a.initial]).sort(), [[ids.r2, 'new', true], [genuinelyNew, 'new', false]].sort())
+    })
+
+    it('восстановление буфера (index.json потерян после завершённой выгрузки): все нынешние ID исходные', async () => {
+      const ids = seed()
+      await cycle()
       fs.rmSync(env.buffer.indexFile)
-      const restored = await cycle()
-      assert.equal(restored.firstSync, true, 'индекс потерян — состояние восстанавливается как исходное')
-      assert.equal(restored.outcome, 'complete')
+      fs.rmSync(path.join(env.buffer.entitiesDir, `request-${ids.r1}.json`))
+      env.buffer = createBuffer({ root: env.root, log: env.log })
+      await env.buffer.init()
+      await env.buffer.load()
+      const added = api.addRequest({ n: 1300 })
+      applied.length = 0
+      const result = await cycle()
+      assert.equal(result.firstSync, true)
+      assert.deepEqual(applied.map((a) => [a.id, a.initial]).sort(), [[added, true], [ids.r1, true]].sort())
+      // Дальше — обычная работа: новая сущность уже не исходная.
+      const later = api.addRequest({ n: 1301 })
+      applied.length = 0
+      await cycle()
+      assert.deepEqual(applied.map((a) => [a.id, a.initial]), [[later, false]])
+    })
+
+    it('изменение сущности исходной выгрузки — обычное изменение, initial только у reason new', async () => {
+      const ids = seed()
+      await cycle()
+      api.patchRequest(ids.r1, (pkg) => { pkg.request.notes = 'позже' })
+      applied.length = 0
+      await cycle()
+      assert.deepEqual(applied.map((a) => [a.reason, a.initial]), [['changed', false]])
     })
 
     it('повреждённый ETag индекса или повтор ID в индексе — повреждение ответа: до трёх попыток, затем отказ', async () => {
@@ -544,6 +601,201 @@ describe('Цикл опроса', () => {
       await cycle({ onProgress: (p) => seen.push(p) })
       assert.deepEqual(seen[0], { done: 0, total: 5 })
       assert.deepEqual(seen.at(-1), { done: 5, total: 5 })
+    })
+  })
+
+  describe('ctx для этапа 6: API, фасад буфера, контрольные точки раскладки', () => {
+    it('apply получает клиент API и узкий фасад буфера: можно ходить на портал, читать принятое и менять раскладку, но не принимать пакеты и не писать индекс', async () => {
+      const ids = seed()
+      await cycle()
+      let seen = null
+      api.patchRequest(ids.r1, (pkg) => { pkg.request.notes = 'изменена' })
+      await cycle({
+        apply: async ({ ctx }) => {
+          seen = {
+            me: await ctx.api.getMe(),
+            facadeKeys: Object.keys(ctx.buffer).sort(),
+            listed: ctx.buffer.listEntities('contract').map((e) => e.id),
+            stream: typeof ctx.api.stream,
+            hasWrite: 'writeEntity' in ctx.buffer || 'saveIndex' in ctx.buffer,
+            frozen: Object.isFrozen(ctx.buffer),
+          }
+        },
+      })
+      assert.equal(seen.me.resources[0], 'doc_review')
+      assert.deepEqual(seen.facadeKeys, ['listEntities', 'readEntity', 'updateLayout'])
+      assert.deepEqual(seen.listed, [ids.c1, ids.c2].sort())
+      assert.equal(seen.stream, 'function')
+      assert.equal(seen.hasWrite, false)
+      assert.equal(seen.frozen, true)
+    })
+
+    it('шаг 0 тоже получает API и фасад; updateLayout меняет раскладку и отметки принятой сущности, не трогая hash, package и acceptedAt', async () => {
+      const ids = seed()
+      await cycle()
+      const before = await env.buffer.readEntity('request', ids.r1)
+      const layout = { folder: 'ID 1051 — ДС', files: { f1: { path: 'a.docx', sha256: 'x'.repeat(64), size: 3, mtimeMs: 1, state: 'on-portal' } } }
+      await cycle({
+        reconcile: async (ctx) => {
+          assert.equal(ctx.reason, 'reconcile')
+          assert.equal(typeof ctx.api.getMe, 'function')
+          await ctx.buffer.updateLayout('request', ids.r1, layout, { pendingMove: true, missingSince: 'не должно записаться' })
+          assert.equal((await ctx.buffer.readEntity('request', ids.r1)).layout.folder, 'ID 1051 — ДС')
+        },
+      })
+      const after = await env.buffer.readEntity('request', ids.r1)
+      assert.deepEqual(after.layout, layout)
+      assert.equal(after.hash, before.hash)
+      assert.deepEqual(after.package, before.package)
+      assert.equal(after.acceptedAt, before.acceptedAt)
+      assert.deepEqual(after.marks, { missingSince: null, pendingMove: true })
+      assert.equal(env.buffer.header('request', ids.r1).missingSince, null)
+      await assert.rejects(env.buffer.facade().updateLayout('request', uuid(4040), layout, {}), /нет в буфере/)
+    })
+
+    it('промежуточная раскладка переживает обрыв: после сбоя apply следующий приходит с ней в ctx.layout, итог очищает контрольную точку', async () => {
+      const ids = seed()
+      const partial = { folder: 'ID 1051', files: { a: { path: 'ID 1051/a.docx', sha256: 'a'.repeat(64), size: 1, mtimeMs: 1, state: 'on-portal' } } }
+      let first = true
+      const layoutsSeen = []
+      const result = await cycle({
+        apply: async ({ id, kind, ctx }) => {
+          layoutsSeen.push([id, ctx.layout])
+          if (kind === 'request' && id === ids.r1 && first) {
+            first = false
+            await ctx.checkpointLayout(partial)
+            throw new Error('обрыв после первого файла')
+          }
+          return undefined
+        },
+      })
+      assert.equal(result.outcome, 'partial')
+      assert.equal(await env.buffer.readEntity('request', ids.r1), null, 'пакет не принят')
+      assert.ok(fs.existsSync(path.join(env.buffer.checkpointsDir, `request-${ids.r1}.json`)), 'контрольная точка на диске')
+
+      // «Перезапуск»: новый буфер, новый цикл.
+      env.buffer = createBuffer({ root: env.root, log: env.log })
+      await env.buffer.init()
+      await env.buffer.load()
+      layoutsSeen.length = 0
+      const second = await cycle({
+        apply: async ({ id, ctx }) => {
+          layoutsSeen.push([id, ctx.layout])
+          if (id === ids.r1) await ctx.checkpointLayout({ ...ctx.layout, folder: 'ID 1051', files: { ...ctx.layout.files, b: { path: 'ID 1051/b.docx', sha256: 'b'.repeat(64), size: 2, mtimeMs: 2, state: 'on-portal' } } })
+          return undefined
+        },
+      })
+      assert.equal(second.outcome, 'complete')
+      assert.deepEqual(layoutsSeen.find(([id]) => id === ids.r1)[1], partial, 'уже разложенное известно после обрыва')
+      const record = await env.buffer.readEntity('request', ids.r1)
+      assert.deepEqual(Object.keys(record.layout.files).sort(), ['a', 'b'], 'принятая запись хранит накопленную раскладку, даже если apply ничего не вернул')
+      assert.deepEqual(fs.readdirSync(env.buffer.checkpointsDir), [], 'контрольные точки убраны после принятия')
+    })
+
+    it('контрольная точка изменяемой сущности важнее раскладки принятой записи; prev.layout остаётся принятой раскладкой', async () => {
+      const ids = seed()
+      const accepted = { folder: 'A', files: {} }
+      await cycle({ apply: async ({ id }) => (id === ids.r1 ? { layout: accepted } : undefined) })
+      api.patchRequest(ids.r1, (pkg) => { pkg.request.notes = 'v2' })
+      const partial = { folder: 'A', files: { z: { path: 'A/z', sha256: 'c'.repeat(64), size: 1, mtimeMs: 1, state: 'on-portal' } } }
+      let attempt = 0
+      const seen = []
+      const run = () => cycle({
+        apply: async ({ id, prev, ctx }) => {
+          if (id !== ids.r1) return undefined
+          seen.push({ prevLayout: prev.layout, ctxLayout: ctx.layout })
+          if (++attempt === 1) { await ctx.checkpointLayout(partial); throw new Error('обрыв') }
+          return undefined
+        },
+      })
+      await run()
+      await run()
+      assert.deepEqual(seen[0], { prevLayout: accepted, ctxLayout: accepted })
+      assert.deepEqual(seen[1], { prevLayout: accepted, ctxLayout: partial })
+    })
+
+    it('контрольная точка уже принятого пакета (обрыв между записью сущности и очисткой) не подменяет раскладку записи', async () => {
+      const ids = seed()
+      await cycle({ apply: async ({ id }) => (id === ids.r1 ? { layout: { folder: 'итог', files: {} } } : undefined) })
+      const record = await env.buffer.readEntity('request', ids.r1)
+      await env.buffer.checkpointLayout('request', ids.r1, record.hash, { folder: 'устаревшая точка', files: {} })
+      const layout = await env.buffer.freshestLayout('request', ids.r1, record)
+      assert.equal(layout.folder, 'итог')
+      assert.deepEqual(fs.readdirSync(env.buffer.checkpointsDir), [], 'устаревшая точка убрана')
+    })
+  })
+
+  describe('отметки (marks): одно правило — прежние, затем новые, missingSince ведёт ядро', () => {
+    it('отметка одного цикла переживает изменение пакета, пропажу и возвращение', async () => {
+      const ids = seed()
+      await cycle({ apply: async ({ id }) => (id === ids.r1 ? { marks: { noted: 'a' } } : undefined) })
+      assert.deepEqual((await env.buffer.readEntity('request', ids.r1)).marks, { missingSince: null, noted: 'a' })
+
+      api.patchRequest(ids.r1, (pkg) => { pkg.request.notes = 'v2' })
+      await cycle({ apply: async ({ id }) => (id === ids.r1 ? { marks: { other: 'b' } } : undefined) })
+      assert.deepEqual((await env.buffer.readEntity('request', ids.r1)).marks, { missingSince: null, noted: 'a', other: 'b' }, 'новый цикл дополняет, а не затирает')
+
+      api.patchRequest(ids.r1, (pkg) => { pkg.request.notes = 'v3' })
+      await cycle({ apply: async () => undefined })
+      assert.deepEqual((await env.buffer.readEntity('request', ids.r1)).marks, { missingSince: null, noted: 'a', other: 'b' }, 'apply без marks ничего не стирает')
+
+      const body = structuredClone(api.state.requests.get(ids.r1))
+      api.removeRequest(ids.r1)
+      await cycle({ apply: async ({ id }) => (id === ids.r1 ? { marks: { gone: true } } : undefined) })
+      const missing = await env.buffer.readEntity('request', ids.r1)
+      assert.deepEqual(missing.marks, { missingSince: '2026-12-14T10:00:00.000Z', noted: 'a', other: 'b', gone: true })
+
+      api.state.requests.set(ids.r1, body)
+      await cycle({ apply: async () => undefined })
+      assert.deepEqual((await env.buffer.readEntity('request', ids.r1)).marks, { missingSince: null, noted: 'a', other: 'b', gone: true }, 'возвращение снимает только missingSince')
+    })
+  })
+
+  describe('прочие правки по судейству', () => {
+    it('ApiAuthError из apply на шаге «исчезнувший ID» не проглатывается: цикл прерывается ошибкой доступа', async () => {
+      const ids = seed()
+      await cycle()
+      api.removeRequest(ids.r2)
+      await assert.rejects(cycle({
+        apply: async ({ ctx }) => {
+          if (ctx.reason === 'missing') throw new ApiAuthError('Ключ API отозван', { status: 401, code: 'OSP_API_KEY_REVOKED' })
+        },
+      }), (err) => err instanceof ApiAuthError)
+    })
+
+    it('Retry-After больше пяти минут: цикл завершается, а result.retryAfterMs сообщает, насколько отложить следующий', async () => {
+      const ids = seed()
+      api.fault({ match: `/requests/${ids.r1}`, status: 429, code: 'OSP_RATE_LIMIT', error: 'Много запросов', retryAfter: 3600 })
+      const result = await cycle()
+      assert.equal(result.outcome, 'partial')
+      assert.equal(result.retryAfterMs, 3_600_000)
+      assert.equal(result.errors[0].retryAfterMs, 3_600_000)
+      assert.equal(env.sleep.waits.length, 0, 'внутри клиента не ждали')
+      assert.equal(await storedEtag(), null)
+
+      api.clearFaults()
+      api.fault({ match: '/index', status: 503, code: 'OSP_UNAVAILABLE', retryAfter: 900 })
+      const indexFailed = await cycle()
+      assert.equal(indexFailed.outcome, 'failed')
+      assert.equal(indexFailed.retryAfterMs, 900_000)
+    })
+
+    it('401 и 403 без кода ключа (прокси, nginx): цикл неполный, а не остановка опроса; по остальным ID не спрашиваем', async () => {
+      const ids = seed()
+      api.fault({ match: '/requests/', status: 403, html: true, times: 99 })
+      const result = await cycle()
+      assert.equal(result.outcome, 'partial', 'записи реестра приняты до первой заявки')
+      assert.equal(result.errors[0].http, 403)
+      assert.equal(result.errors[0].kind, 'unexpected')
+      assert.equal(api.calls.filter((c) => c.path.includes('/requests/')).length, 1, 'после первого отказа по заявкам не ходим')
+      assert.equal(await storedEtag(), null)
+      api.clearFaults()
+      api.fault({ match: '/index', status: 401, html: true })
+      const indexDenied = await cycle()
+      assert.equal(indexDenied.outcome, 'failed')
+      api.clearFaults()
+      assert.equal((await cycle()).outcome, 'complete', 'когда прокси починили, следующий цикл довершает')
+      assert.ok(await env.buffer.readEntity('request', ids.r1))
     })
   })
 })

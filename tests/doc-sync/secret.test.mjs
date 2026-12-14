@@ -1,5 +1,7 @@
 // Хранение ключа (secret.js). PowerShell на этой машине нет, поэтому вызов проверяется подменой child_process.spawn:
-//   • в аргументах и переменных окружения дочернего процесса секрета нет, сценарий и данные идут через stdin;
+//   • текст сценария PowerShell неизменный и без секрета (его пишет журнал блоков сценариев Windows, событие 4104):
+//     он передаётся аргументом и одинаков для любых ключей; ключ и шифртекст идут только через stdin как данные;
+//   • PowerShell запускается по абсолютному пути из %SystemRoot%, а не по имени;
 //   • в файле key.dpapi лежит шифртекст, а не ключ; чтение возвращает ключ;
 //   • тексты ошибок очищаются от ключа, его base64 и длинных base64-строк;
 //   • не Windows — отказ; внедряемая реализация в памяти — для остальных тестов.
@@ -9,10 +11,11 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
-import { SecretError, createDpapiSecretStore, createMemorySecretStore, normalizeKey, scrubSecretText } from '../../clients/doc-sync/lib/secret.js'
+import { PROTECT_SCRIPT, SecretError, UNPROTECT_SCRIPT, createDpapiSecretStore, createMemorySecretStore, normalizeKey, powerShellPath, scrubSecretText } from '../../clients/doc-sync/lib/secret.js'
 import { makeDirs } from './lib/helpers.mjs'
 
 const KEY = 'osp_UnitTestKey_9f8e7d6c5b4a'
+const OTHER_KEY = 'osp_AnotherKey_00112233445566'
 const KEY_B64 = Buffer.from(KEY).toString('base64')
 
 // Поддельный powershell: «шифрует» переворотом байтов. Запоминает аргументы, настройки процесса и весь stdin.
@@ -45,10 +48,9 @@ function fakeSpawn({ onScript } = {}) {
   return spawn
 }
 
-function defaultReply(script) {
-  const data = /FromBase64String\('([^']+)'\)/.exec(script)?.[1]
-  const reversed = Buffer.from(data, 'base64').reverse().toString('base64')
-  return { stdout: reversed }
+// «Шифрование» подделки — переворот байтов: обратимо, поэтому годится и для Protect, и для Unprotect.
+function defaultReply(input) {
+  return { stdout: Buffer.from(input.trim(), 'base64').reverse().toString('base64') }
 }
 
 describe('Хранение ключа: реализация в памяти', () => {
@@ -69,28 +71,47 @@ describe('Хранение ключа: реализация в памяти', ()
 })
 
 describe('Хранение ключа: DPAPI через PowerShell (с подменой spawn)', () => {
-  it('сохранение: сценарий и ключ идут через stdin, аргументы фиксированы и секрета не содержат', async () => {
+  it('сохранение: сценарий неизменный и без секрета лежит в аргументе, ключ идёт только в stdin как данные', async () => {
     const dirs = makeDirs()
     try {
       const spawn = fakeSpawn()
       const file = path.join(dirs.dataDir, 'key.dpapi')
-      const store = createDpapiSecretStore({ file, spawn, platform: 'win32' })
+      const store = createDpapiSecretStore({ file, spawn, platform: 'win32', env: {} })
       await store.save(KEY)
-      assert.equal(spawn.calls.length, 1)
-      const call = spawn.calls[0]
-      assert.equal(call.command, 'powershell')
-      assert.deepEqual(call.args, ['-NoProfile', '-NonInteractive', '-Command', '-'])
+      await createDpapiSecretStore({ file: path.join(dirs.dataDir, 'other.dpapi'), spawn, platform: 'win32', env: {} }).save(OTHER_KEY)
+      assert.equal(spawn.calls.length, 2)
+      const [call, other] = spawn.calls
+      assert.deepEqual(call.args, ['-NoProfile', '-NonInteractive', '-Command', PROTECT_SCRIPT])
+      assert.deepEqual(other.args, call.args, 'сценарий одинаков для любых ключей')
       assert.equal(call.options.windowsHide, true)
       assert.equal(call.options.env, undefined, 'окружение дочернего процесса не меняется: ключ в него не кладётся')
-      for (const arg of call.args) assert.ok(!arg.includes(KEY) && !arg.includes(KEY_B64))
+      for (const arg of call.args) assert.ok(!arg.includes(KEY) && !arg.includes(KEY_B64) && !arg.includes(OTHER_KEY))
+      assert.ok(!/FromBase64String\('/.test(PROTECT_SCRIPT), 'в сценарии нет вписанных данных')
+      assert.ok(PROTECT_SCRIPT.includes('ReadToEnd()') && PROTECT_SCRIPT.includes('ProtectedData]::Protect') && PROTECT_SCRIPT.includes('CurrentUser'))
+      assert.ok(!PROTECT_SCRIPT.includes('\n'), 'сценарий однострочный')
+      assert.equal(call.input, KEY_B64, 'в stdin — только данные: ключ в base64')
+      assert.ok(!call.input.includes('ProtectedData') && !call.input.includes('Add-Type'), 'в stdin нет текста сценария')
+      assert.equal(other.input, Buffer.from(OTHER_KEY).toString('base64'))
       for (const value of Object.values(call.options)) assert.ok(!JSON.stringify(value ?? '').includes(KEY))
-      assert.ok(call.input.includes('ProtectedData]::Protect'), 'сценарий передан через stdin')
-      assert.ok(call.input.includes(KEY_B64), 'ключ (base64) передан через stdin')
-      assert.ok(!call.input.includes(KEY), 'в сценарии нет ключа открытым текстом')
-      assert.ok(call.input.includes('CurrentUser'), 'шифрование по учётной записи')
       const onDisk = fs.readFileSync(file, 'utf8')
       assert.ok(!onDisk.includes(KEY) && !onDisk.includes(KEY_B64), 'в key.dpapi лежит шифртекст, а не ключ')
-      assert.deepEqual(fs.readdirSync(dirs.dataDir), ['key.dpapi'], 'временных файлов не осталось')
+      assert.deepEqual(fs.readdirSync(dirs.dataDir).sort(), ['key.dpapi', 'other.dpapi'], 'временных файлов не осталось')
+    } finally {
+      dirs.cleanup()
+    }
+  })
+
+  it('PowerShell запускается по абсолютному пути из %SystemRoot%, а не по имени (иначе Windows ищет его сначала в текущей папке)', async () => {
+    const dirs = makeDirs()
+    try {
+      const spawn = fakeSpawn()
+      const file = path.join(dirs.dataDir, 'key.dpapi')
+      await createDpapiSecretStore({ file, spawn, platform: 'win32', env: {} }).save(KEY)
+      await createDpapiSecretStore({ file, spawn, platform: 'win32', env: { SystemRoot: 'D:\\WINNT' } }).load()
+      assert.equal(spawn.calls[0].command, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+      assert.equal(spawn.calls[1].command, 'D:\\WINNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+      assert.equal(powerShellPath({ SystemRoot: 'E:\\Win' }), 'E:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+      for (const call of spawn.calls) assert.ok(/^[A-Z]:\\/.test(call.command), 'путь абсолютный')
     } finally {
       dirs.cleanup()
     }
@@ -107,8 +128,9 @@ describe('Хранение ключа: DPAPI через PowerShell (с подм�
       await store.save(KEY)
       assert.equal(await store.load(), KEY)
       const call = spawn.calls[1]
-      assert.deepEqual(call.args, ['-NoProfile', '-NonInteractive', '-Command', '-'])
-      assert.ok(call.input.includes('ProtectedData]::Unprotect'))
+      assert.deepEqual(call.args, ['-NoProfile', '-NonInteractive', '-Command', UNPROTECT_SCRIPT])
+      assert.ok(UNPROTECT_SCRIPT.includes('ProtectedData]::Unprotect') && !/FromBase64String\('/.test(UNPROTECT_SCRIPT))
+      assert.equal(call.input, fs.readFileSync(file, 'utf8').trim(), 'в stdin — только шифртекст как данные')
       await store.remove()
       assert.equal(await store.load(), null)
     } finally {
