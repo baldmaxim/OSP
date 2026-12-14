@@ -17,7 +17,7 @@ checks(n, ok, what) as (
        and def like '%cardinality(scopes)>=1%'
        and def like '%scopes<@ARRAY[''kp''%''supply''%''larix''%]%'
        and def like '%OR%source=''portal''%AND%scopes=ARRAY[''estimat''%]%'
-       and def not like '%scopes<@ARRAY[%''estimat''%]%OR%'),
+       and substring(def from 'scopes<@ARRAY\[([^]]*)\]') not like '%estimat%'),
        'права ключа: прежний непустой набор расценок или ровно estimat только у ключа портала'
   union all
   select 2, exists (select 1 from f join pg_trigger g on g.tgfoid = f.oid

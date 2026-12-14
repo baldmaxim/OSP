@@ -135,7 +135,11 @@ export const exampleUrl = (origin, resource) => `${origin}${resource?.examplePat
 
 // Пример запроса для того, кому выдают ключ (адрес портала — тот, где открыт раздел). resource — запись из списка
 // ресурсов сервера: расценки и выгрузка заявок передают ключ в X-API-Key, EstiMat — по своему контракту.
+// В примерах EstiMat и выгрузки заявок настоящего ключа нет, только заполнитель (ТЗ выгрузки, п. 3).
 export function curlExample(origin, resource, secret = '<ключ>') {
+  if (resource?.code === DOC_REVIEW_SCOPE) {
+    return `curl -H "X-API-Key: <ключ>" "${exampleUrl(origin, resource)}"`
+  }
   if (resource?.code === ESTIMAT_SCOPE) {
     // Входящий контракт, активируется на пилоте отдельно; в примере только заполнители, не настоящий ключ или sub.
     return `curl -H "Authorization: Bearer <ключ>" -H "X-Actor-Kc-Sub: <UUID-пользователя>" "${exampleUrl(origin, resource)}"`

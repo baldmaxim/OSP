@@ -93,8 +93,21 @@ describe('ключ API из настроек сервера при сбое пр
     assert.equal(await noDb.resolve(est), null)
     assert.equal(await noDb.resolve(ENV_KEY), null)
     // Раздел выгрузки заявок — не ресурс расценок: ни разбор строки RATES_API_KEYS, ни список ключей из настроек его не выдают.
-    const docs = parseRatesKeys(['docs-key:doc_review', 'docs-key-two:kp+doc_review', 'docs-key-three:doc_review+kp'], { error: () => {} })
-    assert.ok(docs.every((e) => e.resources.every((r) => RESOURCES.includes(r))), 'doc_review нет в правах записей из настроек')
+    // Запись «ключ:doc_review» не должна молча стать ключом расценок kp+supply (суффикс с «_» не подходил под грамматику прав):
+    // она пропускается, в журнале — номер записи без ключа. Прежние записи разбираются как раньше.
+    const docsLogs = []
+    const docs = parseRatesKeys(['secretA:doc_review', 'secretB:kp+doc_review'], { error: (...args) => docsLogs.push(args) })
+    assert.deepEqual(docs, [])
+    assert.deepEqual(docsLogs.map(([meta]) => meta), [{ entry: 1 }, { entry: 2 }])
+    assert.ok(!JSON.stringify(docsLogs).includes('secret'), 'ключей в журнале нет')
+    const mixedLogs = []
+    assert.deepEqual(parseRatesKeys(['secretC:Doc_Review+kp', 'secretD:kp', 'secretE', 'old-secret:2026', 'old_secret:some_text'], { error: (...args) => mixedLogs.push(args) }), [
+      { key: 'secretD', resources: ['kp'] },
+      { key: 'secretE', resources: ['kp', 'supply'] },
+      { key: 'old-secret:2026', resources: ['kp', 'supply'] },
+      { key: 'old_secret:some_text', resources: ['kp', 'supply'] },
+    ])
+    assert.deepEqual(mixedLogs.map(([meta]) => meta), [{ entry: 1 }], 'пропущена только запись с отдельным видом ключа')
     const badDocs = createApiKeyStore({ db: null, source: 'env',
       envEntries: [{ key: 'docs-only', resources: ['doc_review'] }, { key: 'docs-mixed', resources: ['kp', 'doc_review'] }, { key: ENV_KEY, resources: ['kp'] }] })
     assert.equal(await badDocs.resolve('docs-only'), null)

@@ -10,7 +10,7 @@
 // не логируется (app.js пишет в журнал только шаблон маршрута). Инструкция для потребителя — docs/RATES_API.md.
 import { access } from '../lib/access.js'
 import { dbUnavailable, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT } from '../lib/db.js'
-import { RATE_RESOURCE_CODES, ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, isDedicatedEstimatKey, REFUSALS } from '../lib/apiKeys.js'
+import { RATE_RESOURCE_CODES, DEDICATED_SCOPES, ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, isDedicatedEstimatKey, REFUSALS } from '../lib/apiKeys.js'
 import { OPEN_ROUTES } from '../open-routes.js'
 
 export const CORS_HEADERS = {
@@ -68,6 +68,12 @@ export function parseRatesKeys(entries, log) {
     const key = scoped ? entry.slice(0, at).trim() : entry
     if (isDedicatedEstimatKey(key.trim())) {
       log?.error({ entry: i + 1 }, 'RATES_API_KEYS: запись пропущена — ключ EstiMat не для расценок')
+      return
+    }
+    // Суффикс с «_» (doc_review) грамматике прав не соответствует и без этого правила превратил бы запись в целый
+    // «старый секрет» с правами kp и supply. Отдельные виды ключа выдаются только в портале: запись пропускается.
+    if (!scoped && scope && /^[a-z_+]+$/.test(scope) && scope.split('+').some((r) => DEDICATED_SCOPES.includes(r))) {
+      log?.error({ entry: i + 1 }, 'RATES_API_KEYS: запись пропущена — EstiMat и выгрузка заявок не задаются ключом из настроек')
       return
     }
     if (!scoped) {

@@ -16,13 +16,12 @@ checks(n, ok, what) as (
   select 1, exists (select 1 from c where convalidated
        and def like '%cardinality(scopes)>=1%'
        and def like '%scopes<@ARRAY[''kp''%''supply''%''larix''%]%'
-       -- набор расценок — ровно три раздела, отдельные виды в него не входят
-       and substring(def from 'scopes<@ARRAY\[([^]]*)\]') not like '%estimat%'
-       and substring(def from 'scopes<@ARRAY\[([^]]*)\]') not like '%doc_review%'
-       -- отдельные виды — только ключ портала и ровно один раздел; третьего вида нет
+       -- набор расценок — ровно три раздела, отдельные виды ключа в него не входят
+       and regexp_replace(substring(def from 'scopes<@ARRAY\[([^]]*)\]'), '::text', '', 'g') = '''kp'',''supply'',''larix'''
+       -- отдельные виды — только ключ портала и ровно один раздел; ветви других отдельных видов, которые добавят
+       -- следующие миграции, проверку не краснят
        and def ~ 'source=''portal''[^)]*\)AND\(scopes=ARRAY\[''estimat''[^],]*\]\)'
-       and def ~ 'source=''portal''[^)]*\)AND\(scopes=ARRAY\[''doc_review''[^],]*\]\)'
-       and (length(def) - length(replace(def, 'scopes=ARRAY[', ''))) / length('scopes=ARRAY[') = 2),
+       and def ~ 'source=''portal''[^)]*\)AND\(scopes=ARRAY\[''doc_review''[^],]*\]\)'),
        'права ключа: непустой набор расценок, ровно estimat или ровно doc_review — два последних только у ключа портала'
   union all
   select 2, exists (select 1 from f join pg_trigger g on g.tgfoid = f.oid

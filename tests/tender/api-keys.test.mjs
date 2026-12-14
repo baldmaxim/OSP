@@ -101,9 +101,10 @@ describe('Доступ к API: помощники и адаптер', () => {
     assert.equal(exampleUrl(ORIGIN, rates), `${ORIGIN}/api/rates/kp?limit=10`)
     assert.equal(checkUrl(ORIGIN, docs), `${ORIGIN}/api/doc-review/v1/me`)
     assert.equal(exampleUrl(ORIGIN, docs), `${ORIGIN}/api/doc-review/v1/index`)
-    assert.equal(curlExample(ORIGIN, docs, 'synthetic'), `curl -H "X-API-Key: synthetic" "${ORIGIN}/api/doc-review/v1/index"`)
+    // В примере выгрузки настоящего ключа нет (ТЗ, п. 3): только заполнитель, как у EstiMat; у расценок — как раньше.
+    assert.equal(curlExample(ORIGIN, docs, 'synthetic'), `curl -H "X-API-Key: <ключ>" "${ORIGIN}/api/doc-review/v1/index"`)
     assert.equal(curlExample(ORIGIN, docs), `curl -H "X-API-Key: <ключ>" "${ORIGIN}/api/doc-review/v1/index"`)
-    assert.doesNotMatch(curlExample(ORIGIN, docs, 'synthetic'), /\/api\/rates|\?key=/)
+    assert.doesNotMatch(curlExample(ORIGIN, docs, 'synthetic'), /synthetic|\/api\/rates|\?key=/)
     assert.equal(keyResource(API_RESOURCES, ['doc_review']), docs)
     assert.equal(keyResource(API_RESOURCES, ['larix', 'kp']).code, 'larix', 'у ключа расценок — первое из его прав')
     assert.equal(keyResource(API_RESOURCES, []), null)
@@ -365,7 +366,9 @@ describe('Доступ к API: вкладка', { skip: !launch && 'Нет Chrom
       assert.doesNotMatch(text, /\/api\/rates|60 запросов|Authorization: Bearer/)
       await dialog.getByRole('button', { name: 'Скопировать пример запроса' }).click()
       await dialog.getByRole('button', { name: 'Пример скопирован' }).waitFor()
-      assert.equal(await clipboard(page), `curl -H "X-API-Key: ${secret}" "${origin}/api/doc-review/v1/index"`)
+      // В буфер уходит заполнитель, а не настоящий ключ.
+      assert.equal(await clipboard(page), `curl -H "X-API-Key: <ключ>" "${origin}/api/doc-review/v1/index"`)
+      assert.ok(!(await clipboard(page)).includes(secret))
       const issue = (await requests(page)).find((r) => r.method === 'POST' && r.path === '/api/admin/api-keys')
       assert.deepEqual(issue.body.scopes, ['doc_review'])
       await dialog.getByRole('button', { name: 'Я сохранил ключ' }).click()

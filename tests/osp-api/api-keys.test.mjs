@@ -354,7 +354,11 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     sql(DR_MIGRATION)
     sql(DR_MIGRATION)
     verify()
-    // Ключи прежних семей и проверка 20270320 не страдают: EstiMat и расценки по-прежнему допустимы.
+    // Проверка 20270320 после 20270327 остаётся зелёной (на проде её запускают и после выкатки): ограничение с ветвью
+    // doc_review не должно давать ложный FAIL; ключи прежних семей допустимы по-прежнему.
+    const old320 = sql(SCOPE_CHECK)
+    assert.doesNotMatch(old320, /^FAIL /m, old320)
+    assert.equal(old320.split('\n').filter((l) => l.startsWith('OK ')).length, 3)
     assert.equal((await adminPost('/api/admin/api-keys', { name: 'EstiMat после миграции', scopes: ['estimat'] })).statusCode, 200)
     // Откат до выпуска ключей выгрузки возвращает состояние 20270320, повтор миграции — снова 20270327.
     sql(DR_ROLLBACK)
@@ -411,7 +415,9 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
   it('выгрузка заявок: ключ портала с одним правом doc_review, права не смешиваются, расценок не открывает, откат миграции отказывает', async () => {
     for (const scopes of [['kp', 'doc_review'], ['doc_review', 'estimat'], ['doc_review', 'doc_review'], ['larix', 'supply', 'doc_review']]) {
       const mixed = await adminPost('/api/admin/api-keys', { name: 'Недопустимая смесь', scopes })
+      // Тело не проходит проверку формата (zod) до хранилища; код OSP_API_KEY_SCOPES — у самого хранилища (api-keys-source).
       assert.equal(mixed.statusCode, 400, scopes.join('+'))
+      assert.deepEqual(mixed.json(), { error: 'Invalid request body' }, scopes.join('+'))
     }
     assert.equal((await adminPost('/api/admin/api-keys', { name: 'Не администратор', scopes: ['doc_review'] }, ENGINEER)).statusCode, 403)
     const { key, secret } = await issue({ name: 'ПК юриста ОСП, к. 305', scopes: ['doc_review'], note: 'Программа выгрузки' })
@@ -545,6 +551,13 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
 
   it('ключи из настроек сервера: в списке, права — из строки, отозвать можно, убранный из строки — не действует', async () => {
     await makeApp(['rk-env-one:kp+larix', 'rk-env-two', 'rk-env-three:supply'])
+    // Служба заносит ключи из настроек сама, фоном, при запуске: без ожидания первый запрос гоняется с этой записью
+    // (тест то получал 503, то 200). Дожидаемся записи и убираем строки: состояние «в настройках есть, в списке ещё нет».
+    for (let i = 0; i < 200 && internal("select count(*) from osp_private.api_keys where source = 'env'") !== '3'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.equal(internal("select count(*) from osp_private.api_keys where source = 'env'"), '3', 'служба занесла ключи при запуске')
+    internal("delete from osp_private.api_keys where source = 'env'")
     // Режим db (по умолчанию): пока ключа из настроек нет в списке, проверить его нечем — 503, а не допуск (src/lib/apiKeys.js).
     assert.equal((await rates('health', 'rk-env-one')).statusCode, 503)
     // Служба заносит их сама при запуске (фоном); повтор безопасен — здесь дожидаемся результата.
@@ -588,18 +601,22 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     assert.equal((await rates('health', 'rk-env-two')).statusCode, 401)
   })
 
-  it('ключ из настроек сервера не получает выгрузку заявок: ни в правах, ни при проверке ключа выгрузки', async () => {
+  it('ключ из настроек сервера не получает выгрузку заявок: запись с doc_review пропускается, а не становится ключом расценок', async () => {
     await makeApp(['rk-doc-env:doc_review', 'rk-doc-env-two:kp+doc_review', 'rk-doc-env-three:kp'])
-    assert.equal((await app.apiKeys.syncEnv()).registered, 3)
+    // В список заносится только запись без отдельного вида ключа; две остальные пропущены с ошибкой в журнале службы (без ключа).
+    assert.equal((await app.apiKeys.syncEnv()).registered, 1)
+    const skipped = logs.filter((line) => line.includes('запись пропущена — EstiMat и выгрузка заявок'))
+    assert.equal(skipped.length, 2)
+    assert.ok(skipped.every((line) => !line.includes('rk-doc-env')), 'ключей в журнале службы нет')
     const env = (await list()).keys.filter((k) => k.source === 'env')
-    assert.ok(env.length >= 3)
     assert.ok(env.every((k) => !k.scopes.includes('doc_review')), 'в правах ключей из настроек doc_review нет')
-    // Запись «ключ:разд» с неизвестным видом прав не открывает выгрузку: ни здесь, ни в API расценок.
-    for (const secret of ['rk-doc-env:doc_review', 'rk-doc-env-two:kp+doc_review', 'rk-doc-env-three']) {
-      assert.equal((await app.apiKeys.resolveDocReview(secret)).reason, 'forbidden_resource', secret)
-      const health = await rates('health', secret)
-      if (health.statusCode === 200) assert.ok(!health.json().resources.includes('doc_review'), secret)
+    // Ни ключ целиком, ни его часть до «:» права расценок не получают: API расценок их не знает, проверки выгрузки нет.
+    for (const secret of ['rk-doc-env:doc_review', 'rk-doc-env', 'rk-doc-env-two:kp+doc_review', 'rk-doc-env-two']) {
+      assert.equal((await rates('health', secret)).statusCode, 401, secret)
+      assert.equal(await app.apiKeys.resolveDocReview(secret), null, secret)
     }
+    assert.deepEqual((await rates('health', 'rk-doc-env-three')).json(), { ok: true, resources: ['kp'] })
+    assert.equal((await app.apiKeys.resolveDocReview('rk-doc-env-three')).reason, 'forbidden_resource', 'ключ из настроек выгрузку не открывает')
     assert.equal(internal("select count(*) from osp_private.api_keys where source = 'env' and scopes @> array['doc_review']"), '0')
   })
 
