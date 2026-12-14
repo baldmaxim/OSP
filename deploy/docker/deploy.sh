@@ -7,6 +7,7 @@
 #   bash deploy.sh covers-copy <копия>.covers.csv  # обложки объектов из Supabase — в cloud.ru, журнал сверки
 #   bash deploy.sh larix probe | sync [--force] [--target db|supabase]  # договорные расценки из Larix.CPM
 #   bash deploy.sh signal probe | sync | accept-held --run <id> --expected-generation <n> --reason <текст>  # сверка договоров с SIGNAL
+#   bash deploy.sh docreview backfill-sha256 [--dry-run] [--limit N] | verify-sha256 [--limit N] [--fix]  # SHA-256 файлов выгрузки заявок
 #   bash deploy.sh api-restart                 # пересоздать API того же выпуска (перечитать secrets/osp-api.env)
 #   bash deploy.sh postgrest-restart           # пересоздать только PostgREST (перечитать secrets/postgrest.env)
 #   bash deploy.sh auth-config                 # режим входа, который отдаёт API (/api/auth/config)
@@ -327,6 +328,18 @@ case "${1:-}" in
     dc "$cur" run --rm --no-deps -T osp-api node src/signal-cli.js "${@:2}"
     ;;
 
+  docreview)
+    # Пересчёт SHA-256 файлов заявок и записей реестра для выгрузки ДП/ДС — ручные команды server/osp-api/src/doc-review-cli.js в
+    # образе выложенного выпуска, с настройками из secrets/osp-api.env (OSP_DB_URL, S3_*): backfill-sha256 — хеш файлов с пустым
+    # sha256 (только строки старше часа; --dry-run — числа из базы без обращения к хранилищу; --limit N — не больше N файлов);
+    # verify-sha256 — сверка записанных значений с байтами (без --fix только отчёт; --fix — по решению владельца). В отчёте — числа и
+    # ID строк, имён файлов и содержимого нет. Выход: 0 — готово, 3 — нужны решения владельца, 4 — сбой или барьер записи, 1 — аргументы.
+    case "${2:-}" in backfill-sha256 | verify-sha256) ;; *) die "укажите команду: bash deploy.sh docreview backfill-sha256 [--dry-run] [--limit N] | verify-sha256 [--limit N] [--fix]" ;; esac
+    cur="$(release_of current)"
+    [ -n "$cur" ] || die "портал не выложен: сначала bash deploy.sh install <каталог выпуска>"
+    dc "$cur" run --rm --no-deps -T osp-api node src/doc-review-cli.js "${@:2}"
+    ;;
+
   identity)
     # Связи учёток с СУ-10 — ручные команды server/osp-api/src/identity-cli.js в образе выложенного выпуска (файлы — через
     # stdin и stdout: secrets/ в контейнер не монтируется). Почта и ФИО — только в выводе export-users; удобнее звать через
@@ -338,7 +351,7 @@ case "${1:-}" in
     ;;
 
   *)
-    echo "Использование: bash deploy.sh install <каталог выпуска> | rollback | status | api-restart | postgrest-restart | auth-config | covers-copy <копия>.covers.csv | larix probe|sync | signal probe|sync|accept-held | identity …" >&2
+    echo "Использование: bash deploy.sh install <каталог выпуска> | rollback | status | api-restart | postgrest-restart | auth-config | covers-copy <копия>.covers.csv | larix probe|sync | signal probe|sync|accept-held | identity … | docreview backfill-sha256|verify-sha256" >&2
     exit 1
     ;;
 esac

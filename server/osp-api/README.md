@@ -1156,7 +1156,9 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
     записью — барьер записи (`OSP_DB_READONLY_FILE` при настроенном шлюзе): закрыт — запись не выполняется.
   - **Команда.** `node src/doc-review-cli.js backfill-sha256 [--dry-run] [--limit N]` и `verify-sha256 [--limit N] [--fix]`; настройки — те же, что у службы
     (`OSP_DB_URL`, `OSP_DB_CA_FILE`, `S3_*`, `OSP_DB_READONLY_FILE`), `OSP_DOC_REVIEW` не нужен. Запуск на сервере corp — в образе выложенного выпуска с
-    `secrets/osp-api.env` по образцу `deploy.sh signal …` (подкоманда в `deploy/docker/deploy.sh` — отдельной правкой выкладки). `--dry-run` — только числа из
+    `secrets/osp-api.env`: `bash deploy.sh docreview backfill-sha256 [--dry-run] [--limit N]` и `bash deploy.sh docreview verify-sha256 [--limit N] [--fix]`
+    (подкоманда `docreview` в `deploy/docker/deploy.sh` по образцу `signal`: `run --rm --no-deps -T osp-api node src/doc-review-cli.js …`, аргументы и код выхода
+    — как у CLI; тест `tests/deploy/deploy-docreview.test.mjs`). `--dry-run` — только числа из
     базы (сколько файлов, объём, с отпечатком объекта и без, моложе часа, уже с хешем; с `--limit` — что войдёт в запуск): в хранилище не ходит, не пишет и от
     барьера не зависит. `verify-sha256` без `--fix` ничего не пишет: пересчитывает записанные значения (те же условия чтения) и называет ID расхождений;
     `--fix` исправляет значение только у файлов с отпечатком объекта (`IfMatch` прошёл — объект тот же, заявленное значение неверно); у файлов без отпечатка
@@ -1174,7 +1176,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
     `tests/osp-api/doc-review-sha256.test.mjs` (Docker PostgreSQL, настоящий триггер строки файла и поддельное хранилище) и `tests/osp-api/server.test.mjs` (повтор
     подтверждения загрузки).
 - **nginx.** Контейнер сайта (`deploy/docker/web/site.conf`): `location ^~ /api/doc-review/` — копия усиленного блока `/api/` с потоковой передачей
-  (`proxy_buffering off`, `proxy_max_temp_file_size 0`), без сжатия и с `proxy_read_timeout 120s`; `ETag`, `If-None-Match`, `Range` и `If-Range` проходят
+  (`proxy_buffering off`, `proxy_max_temp_file_size 0`), без сжатия и с `proxy_read_timeout 180s` (как у `/api/`; общий nginx сервера буферизует ответы — это и защищает передачу от простоя сокета хранилища при медленном клиенте); `ETag`, `If-None-Match`, `Range` и `If-Range` проходят
   без изменений. Тесты — `tests/deploy/docker.test.mjs` (защиты у каждого `location ^~ /api…`) и `tests/deploy/doc-review-nginx.test.mjs` (`304` и `206` через
   настоящий nginx).
 - **Тесты.** `tests/osp-api/doc-review-*.test.mjs` (хеш, пакеты и индекс, ключ и методы, файлы, пересчёт SHA-256, OpenAPI и инструкция), `tests/osp-api/access.test.mjs` (снимок прав).

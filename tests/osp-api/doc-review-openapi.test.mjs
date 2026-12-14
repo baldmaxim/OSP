@@ -296,12 +296,27 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
       'get /requests/{id}': ['200', '400', '401', '403', '404', '429', '503'],
       'get /contracts/{id}': ['200', '400', '401', '403', '404', '429', '503'],
       'get /files/{id}': ['200', '206', '400', '401', '403', '404', '409', '410', '416', '429', '503'],
-      'head /files/{id}': ['200', '206', '400', '401', '403', '404', '409', '410', '416', '503'],
+      'head /files/{id}': ['200', '206', '400', '401', '403', '404', '409', '410', '416', '429', '503'],
     }
     for (const [key, statuses] of Object.entries(expected)) {
       const [method, url] = key.split(' ')
       assert.deepEqual(Object.keys(doc.paths[url][method].responses).sort(), statuses, key)
     }
+    // HEAD: ответы об ошибках без тела; 429 есть и у HEAD (общая проверка ключа и пределы), заголовки 200 и 206 — как у GET; у каждой ошибки
+    // сказано, что тела нет и что код ошибки узнают повтором через GET.
+    const get = doc.paths['/files/{id}'].get.responses
+    const head = doc.paths['/files/{id}'].head.responses
+    assert.deepEqual(Object.keys(head['206'].headers).sort(), Object.keys(get['206'].headers).sort(), 'заголовки 206 у HEAD — как у GET')
+    assert.deepEqual(Object.keys(head['200'].headers).sort(), Object.keys(get['200'].headers).sort())
+    for (const status of Object.keys(head).filter((s) => Number(s) >= 400)) {
+      assert.equal(head[status].content, undefined, `HEAD ${status}: тела нет`)
+      assert.equal(head[status].$ref, undefined, `HEAD ${status}: не ссылка на ответ с JSON-телом`)
+      assert.match(head[status].description, /[Тт]ела нет/, `HEAD ${status}`)
+      if (status !== '416') assert.match(head[status].description, /код ошибки — повторить запрос через `GET`/, `HEAD ${status}`)
+    }
+    assert.deepEqual(Object.keys(head['416'].headers), ['Content-Range'])
+    assert.deepEqual(Object.keys(head['429'].headers), ['Retry-After'])
+    assert.deepEqual(Object.keys(head['503'].headers), ['Retry-After'])
     // Тексты и коды в примерах ошибок — те же, что отдаёт сервер.
     const example = (name) => Object.values(components.responses[name].content['application/json'].examples)[0].value
     assert.deepEqual(example('BadRequest'), { error: 'ID заявки — UUID', code: 'OSP_BAD_REQUEST' })

@@ -783,9 +783,13 @@ describe('site.conf: у каждого location ^~ /api — защиты /api/ (
     const doc = new Set(blocks['/api/doc-review/'])
     const onlyApi = [...api].filter((s) => !doc.has(s)).sort()
     const onlyDoc = [...doc].filter((s) => !api.has(s)).sort()
-    assert.deepEqual(onlyApi, ['client_max_body_size 2m', 'proxy_read_timeout 180s'].sort(), 'есть в /api/, нет в выгрузке')
+    assert.deepEqual(onlyApi, ['client_max_body_size 2m'], 'есть в /api/, нет в выгрузке')
     assert.deepEqual(onlyDoc, ['client_max_body_size 1k', 'gzip off', 'proxy_buffering off', 'proxy_hide_header X-Content-Type-Options', 'proxy_max_temp_file_size 0',
-      'proxy_read_timeout 120s', 'send_timeout 120s'].sort(), 'есть в выгрузке, нет в /api/')
+      'send_timeout 120s'].sort(), 'есть в выгрузке, нет в /api/')
+    // Срок ожидания первого байта — как у /api/ (180 с): до него osp-api делает запросы к базе и два вызова хранилища с повторами SDK, и он
+    // меньше срока общего nginx сервера (185 с, deploy/docker/infra-nginx/site.conf.template).
+    assert.ok(doc.has('proxy_read_timeout 180s') && api.has('proxy_read_timeout 180s'))
+    assert.match(fs.readFileSync(path.join(DOCKER_DIR, 'infra-nginx', 'site.conf.template'), 'utf8'), /proxy_read_timeout 185s;/)
     // Передача файла: ответ потоком, без временного файла и сжатия (сжатие сделало бы ETag слабым и сломало докачку).
     assert.ok(doc.has('proxy_buffering off') && doc.has('proxy_max_temp_file_size 0') && doc.has('gzip off'))
   })

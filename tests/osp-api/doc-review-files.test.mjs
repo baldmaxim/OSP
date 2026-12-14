@@ -17,7 +17,7 @@
 //     ключа нет в журнале службы.
 // Вспомогательные функции Range, If-Range, Content-Type и Content-Disposition (server/osp-api/src/lib/docReviewFiles.js) проверяются
 // отдельно и без базы. Нужны зависимости сервера и PostgreSQL 17 (Docker: PG_TEST_MODE=docker). Без них вторая часть пропускается.
-import { describe, it, before, after } from 'node:test'
+import { describe, it, before, after, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -145,12 +145,16 @@ describe('выдача файлов: Range, If-Range, Content-Type, Content-Disp
       assert.ok(!/ResponseContentDisposition|PutObjectCommand|DeleteObjectCommand|CopyObjectCommand/.test(code), `${file.join('/')}: запись в хранилище`)
     }
     const routes = fs.readFileSync(path.join(SERVER, 'src', 'routes', 'docReview.js'), 'utf8')
-    assert.deepEqual([...routes.matchAll(/new (\w+Command)\(/g)].map((m) => m[1]).sort(), ['GetObjectCommand', 'HeadObjectCommand'], 'из хранилища — только HeadObject и GetObject')
+    assert.deepEqual([...new Set([...routes.matchAll(/new (\w+Command)\(/g)].map((m) => m[1]))].sort(), ['GetObjectCommand', 'HeadObjectCommand'], 'из хранилища — только HeadObject и GetObject (и проба HeadObject несуществующего ключа)')
   })
 })
 
 // ── Хранилище S3: подделка со счётчиком вызовов ──────────────────────────────────────────────────────────
 const notFound = () => Object.assign(new Error('NotFound'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } })
+// Хранилище без права ListBucket у ключа службы: на отсутствующий объект отвечает 403 (HeadObject — Forbidden, GetObject — AccessDenied).
+const forbiddenHead = () => Object.assign(new Error('Forbidden'), { name: 'Forbidden', $metadata: { httpStatusCode: 403 } })
+const forbiddenGet = () => Object.assign(new Error('Access Denied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } })
+const PROBE = 'osp-api/doc-review-missing-probe/'
 const preconditionFailed = () => Object.assign(new Error('PreconditionFailed'), { name: 'PreconditionFailed', $metadata: { httpStatusCode: 412 } })
 const md5 = (buf) => `"${crypto.createHash('md5').update(buf).digest('hex')}"`
 
@@ -162,7 +166,11 @@ function fakeS3() {
   const objects = new Map()
   const calls = []
   const state = { produced: 0, bodies: [] }
-  const hooks = { afterHead: null, failWith: null }
+  // afterHead — действие после HeadObject (подмена, удаление); failWith — любой вызов падает этой ошибкой; absentAs403 — отсутствующий
+  // объект даёт 403, а не 404; denyKeys — на HeadObject и GetObject этих ключей 403, хотя объект есть (сбой прав); probeFails — проба
+  // несуществующего ключа не отвечает; ignoreRange — GetObject игнорирует Range и отдаёт объект целиком; lengthDelta — длина в ответе
+  // GetObject неверна на эту величину; wrongContentRange — Content-Range ответа GetObject другой.
+  const hooks = { afterHead: null, failWith: null, absentAs403: false, denyKeys: new Set(), probeFails: null, ignoreRange: false, lengthDelta: 0, wrongContentRange: null }
   const gen = (obj) => async function* generate(from = 0, to = obj.size - 1) {
     try {
       for (let i = Math.floor(from / obj.chunk); i * obj.chunk <= to; i++) {
@@ -205,6 +213,9 @@ function fakeS3() {
       calls.push({ name, input, signal: options.abortSignal })
       if (hooks.failWith) throw hooks.failWith
       const object = objects.get(input.Key)
+      if (hooks.probeFails && input.Key.startsWith(PROBE)) throw hooks.probeFails
+      if (hooks.denyKeys.has(input.Key)) throw name === 'HeadObjectCommand' ? forbiddenHead() : forbiddenGet()
+      if (!object && hooks.absentAs403) throw name === 'HeadObjectCommand' ? forbiddenHead() : forbiddenGet()
       if (name === 'HeadObjectCommand') {
         if (!object) throw notFound()
         const result = { ETag: object.etag, ContentLength: object.size, $metadata: { httpStatusCode: 200 } }
@@ -216,11 +227,13 @@ function fakeS3() {
         if (input.IfMatch && input.IfMatch !== object.etag) throw preconditionFailed()
         let from = 0
         let to = object.size - 1
-        if (input.Range) {
+        let ranged = false
+        if (input.Range && !hooks.ignoreRange) {
           const m = /^bytes=(\d+)-(\d+)$/.exec(input.Range)
           if (!m) throw new Error(`хранилище не понимает Range ${input.Range}`)
           from = Number(m[1])
           to = Math.min(Number(m[2]), object.size - 1)
+          ranged = true
         }
         let body
         if (object.lazy) body = Readable.from(gen(object)(from, to), { objectMode: false, highWaterMark: 64 * 1024 })
@@ -232,7 +245,10 @@ function fakeS3() {
           body = Readable.from(pieces, { objectMode: false })
         }
         state.bodies.push(body)
-        return { Body: body, ETag: object.etag, ContentLength: to - from + 1, $metadata: { httpStatusCode: 200 } }
+        return {
+          Body: body, ETag: object.etag, ContentLength: to - from + 1 + hooks.lengthDelta, $metadata: { httpStatusCode: ranged ? 206 : 200 },
+          ...(ranged ? { ContentRange: hooks.wrongContentRange ?? `bytes ${from}-${to}/${object.size}` } : {}),
+        }
       }
       throw new Error(`неожиданная команда ${name}`)
     },
@@ -284,7 +300,7 @@ describe('GET и HEAD /api/doc-review/v1/files/:id на настоящей ба�
   const DOC_BYTES = Buffer.from(Array.from({ length: 1000 }, (_, i) => (i * 7 + 3) & 0xff))
   const RETRY = '60'
 
-  async function makeApp({ s3Config = true, limits = {}, fake = s3 } = {}) {
+  async function makeApp({ s3Config = true, limits = {}, fake = s3, now = undefined } = {}) {
     const instance = buildApp({
       config: {
         host: '127.0.0.1', port: 0,
@@ -293,7 +309,7 @@ describe('GET и HEAD /api/doc-review/v1/files/:id на настоящей ба�
         anthropicApiKey: '', ratesApiKeys: [],
         db: { url: db.url, caFile: '', poolMax: 4, secondLockRole: '' }, userStatusTtlMs: 0, docReview: { enabled: true },
       },
-      deps: { ...defaultDeps, createS3: () => fake, docReview: { cacheMs: 0 } },
+      deps: { ...defaultDeps, createS3: () => fake, docReview: { cacheMs: 0 }, ...(now ? { now } : {}) },
       limits: { ...DEFAULT_LIMITS, docReviewPerKey: { max: 100000, windowMs: 60_000 }, ...limits },
       logger: { level: 'info', stream: { write: (line) => logs.push(line) } },
     })
@@ -301,6 +317,13 @@ describe('GET и HEAD /api/doc-review/v1/files/:id на настоящей ба�
     apps.push(instance)
     return instance
   }
+  // Приложения, созданные тестом, закрываются после него: у каждого свой пул подключений к базе, а у тестовой базы их число ограничено.
+  let temporary = []
+  const tmpApp = async (options) => { const instance = await makeApp(options); temporary.push(instance); return instance }
+  afterEach(async () => {
+    for (const instance of temporary) { try { await instance.close() } catch { /* закрыто */ } apps.splice(apps.indexOf(instance), 1) }
+    temporary = []
+  })
   const listen = async (instance) => {
     await instance.listen({ host: '127.0.0.1', port: 0 })
     return instance.server.address().port
@@ -640,7 +663,7 @@ describe('GET и HEAD /api/doc-review/v1/files/:id на настоящей ба�
 
   describe('хранилище недоступно или не настроено: 503 OSP_UNAVAILABLE с Retry-After', () => {
     it('хранилище не настроено (нет настроек S3): GET и HEAD — 503, слот скачивания не занят', async () => {
-      const bare = await makeApp({ s3Config: false, limits: { docReviewDownloadsPerKey: 1 } })
+      const bare = await tmpApp({ s3Config: false, limits: { docReviewDownloadsPerKey: 1 } })
       for (const method of ['GET', 'HEAD', 'GET', 'GET']) {
         const res = await get(F.doc, {}, { target: bare, method })
         assertError(res, 503, 'OSP_UNAVAILABLE')
@@ -649,7 +672,7 @@ describe('GET и HEAD /api/doc-review/v1/files/:id на настоящей ба�
     })
 
     it('хранилище не отвечает (таймаут, отказ службы): GET и HEAD — 503; слот освобождён; не путается с «файла нет»', async () => {
-      const limited = await makeApp({ limits: { docReviewDownloadsPerKey: 1 } })
+      const limited = await tmpApp({ limits: { docReviewDownloadsPerKey: 1 } })
       s3.hooks.failWith = Object.assign(new Error('Socket timed out'), { name: 'TimeoutError' })
       try {
         for (const method of ['GET', 'HEAD', 'GET', 'GET']) {
@@ -664,9 +687,188 @@ describe('GET и HEAD /api/doc-review/v1/files/:id на настоящей ба�
     })
   })
 
+  // У ключа службы может не быть права ListBucket: тогда хранилище отвечает 403, а не 404, на отсутствующий объект (src/app.js: HeadBucket
+  // требует ListBucket). Один и тот же 403 — «нет объекта» (410) или «нет прав» (503): решает проба несуществующего ключа.
+  describe('403 хранилища на HeadObject: калибровка «как хранилище сообщает об отсутствующем объекте»', () => {
+    const probes = () => s3.calls.filter((c) => c.name === 'HeadObjectCommand' && c.input.Key.startsWith(PROBE))
+    const calibrationLines = (from) => logs.slice(from).flatMap((chunk) => String(chunk).split('\n')).filter(Boolean).map((l) => JSON.parse(l))
+      .filter((l) => String(l.msg).startsWith('doc-review storage: absent object answers'))
+    const reset = () => { Object.assign(s3.hooks, { absentAs403: false, denyKeys: new Set(), probeFails: null, afterHead: null }); s3.reset() }
+
+    it('хранилище отвечает 403 на любой отсутствующий ключ: 403 на файле — 410 OSP_FILE_MISSING (GET и HEAD); проба одна, результат кешируется, раз в час — заново; в журнале службы одна строка', async () => {
+      const clock = { t: Date.parse('2026-12-14T06:00:00Z') }
+      const instance = await tmpApp({ now: () => clock.t })
+      reset()
+      s3.hooks.absentAs403 = true
+      const from = logs.length
+      try {
+        assertError(await get(F.gone, {}, { target: instance }), 410, 'OSP_FILE_MISSING')
+        assert.equal(probes().length, 1, 'первая проба')
+        assert.match(probes()[0].input.Key, new RegExp(`^${PROBE}[0-9a-f-]{36}$`), 'ключ пробы — случайный, в служебном каталоге')
+        assert.equal(probes()[0].input.Bucket, 'osp-test')
+        assertError(await head(F.gone, {}, { target: instance }), 410, 'OSP_FILE_MISSING')
+        assertError(await get(F.gone, {}, { target: instance }), 410, 'OSP_FILE_MISSING')
+        assert.equal(probes().length, 1, 'результат калибровки кешируется: повторных проб нет')
+        assert.equal(s3.count('GetObjectCommand'), 0)
+        // Существующие файлы выдаются как обычно, пробы им не нужны.
+        assert.equal((await get(F.doc, {}, { target: instance })).statusCode, 200)
+        assert.equal(probes().length, 1)
+        // Через час проба повторяется при очередном 403; тот же результат — новой строки в журнале нет.
+        clock.t += 60 * 60_000 - 1
+        assertError(await get(F.gone, {}, { target: instance }), 410, 'OSP_FILE_MISSING')
+        assert.equal(probes().length, 1, 'без малого час — кеш действует')
+        clock.t += 1
+        assertError(await get(F.gone, {}, { target: instance }), 410, 'OSP_FILE_MISSING')
+        assert.equal(probes().length, 2, 'час прошёл — калибровка заново')
+        await settle(instance)
+        const lines = calibrationLines(from)
+        assert.equal(lines.length, 1, 'в журнале службы одна строка — при первой калибровке, не при каждой')
+        assert.equal(lines[0].absentObjectAnswers, 403)
+        assert.ok(!JSON.stringify(lines).includes('k/gone') && !JSON.stringify(lines).includes(K.ok.secret))
+        const rows = await calls(K.ok, 1)
+        assert.ok(rows.filter((r) => r.reason === 'file_missing').length >= 5, 'журнал ключа: причина file_missing')
+      } finally { reset() }
+    })
+
+    it('403 только на одном файле, а отсутствующий ключ даёт 404: это сбой прав — 503 OSP_UNAVAILABLE; отсутствующий объект по-прежнему 410', async () => {
+      const instance = await tmpApp()
+      reset()
+      s3.hooks.denyKeys = new Set(['k/doc'])
+      const from = logs.length
+      try {
+        for (const method of ['GET', 'HEAD']) {
+          const res = await get(F.doc, {}, { target: instance, method })
+          assert.equal(res.statusCode, 503, method)
+          assert.equal(res.headers['retry-after'], RETRY)
+          if (method === 'GET') assertError(res, 503, 'OSP_UNAVAILABLE')
+        }
+        assert.equal(probes().length, 1, 'проба одна, результат (404) кешируется')
+        assertError(await get(F.gone, {}, { target: instance }), 410, 'OSP_FILE_MISSING')
+        assert.equal(probes().length, 1)
+        await settle(instance)
+        const lines = calibrationLines(from)
+        assert.equal(lines.length, 1)
+        assert.equal(lines[0].absentObjectAnswers, 404)
+        const rows = await calls(K.ok, 1)
+        assert.ok(rows.some((r) => r.status === 503 && r.reason === 'storage_unavailable'))
+      } finally { reset() }
+    })
+
+    it('смена ответа хранилища между калибровками: результат пересматривается через час, в журнале службы строка при смене', async () => {
+      const clock = { t: Date.parse('2026-12-14T06:00:00Z') }
+      const instance = await tmpApp({ now: () => clock.t })
+      reset()
+      const from = logs.length
+      try {
+        s3.hooks.denyKeys = new Set(['k/doc'])
+        assert.equal((await get(F.doc, {}, { target: instance })).statusCode, 503, 'проба 404 — сбой прав')
+        s3.hooks.denyKeys = new Set()
+        s3.hooks.absentAs403 = true
+        assertError(await get(F.gone, {}, { target: instance }), 503, 'OSP_UNAVAILABLE')
+        assert.equal(probes().length, 1, 'пока кеш действует, хранилище считается отвечающим 404: 403 на отсутствующем объекте — сбой прав')
+        clock.t += 60 * 60_000
+        assertError(await get(F.gone, {}, { target: instance }), 410, 'OSP_FILE_MISSING')
+        assert.equal(probes().length, 2)
+        await settle(instance)
+        assert.deepEqual(calibrationLines(from).map((l) => l.absentObjectAnswers), [404, 403], 'строка при каждой смене')
+      } finally { reset() }
+    })
+
+    it('проба не удалась (хранилище не отвечает, неожиданная ошибка): 503, результат не кешируется — следующий 403 пробует снова; одновременные 403 делят одну пробу', async () => {
+      const instance = await tmpApp()
+      reset()
+      s3.hooks.absentAs403 = true
+      s3.hooks.probeFails = Object.assign(new Error('Socket timed out'), { name: 'TimeoutError' })
+      try {
+        assertError(await get(F.gone, {}, { target: instance }), 503, 'OSP_UNAVAILABLE')
+        assertError(await get(F.gone, {}, { target: instance }), 503, 'OSP_UNAVAILABLE')
+        assert.equal(probes().length, 2, 'неудачная проба не запоминается')
+        s3.hooks.probeFails = null
+        const parallel = await Promise.all([get(F.gone, {}, { target: instance }), get(F.gone, {}, { target: instance }), head(F.gone, {}, { target: instance })])
+        assert.deepEqual(parallel.map((r) => r.statusCode), [410, 410, 410])
+        assert.equal(probes().length, 3, 'три одновременных запроса — одна проба')
+      } finally { reset() }
+    })
+
+    it('403 на GetObject после удачного HeadObject (объект исчез между вызовами) при хранилище, отвечающем 403 на отсутствующее, — 410; без такого хранилища — 503', async () => {
+      const key = 'k/vanish'
+      const etag = s3.put(key, 'ИСЧЕЗАЮЩИЙ')
+      const id = fid(0x1c0)
+      db.seed.file({ owner: S.R1, id, name: 'Исчезающий.bin', category: 'general', key, etag })
+      const instance = await tmpApp()
+      reset()
+      try {
+        s3.hooks.absentAs403 = true
+        s3.hooks.afterHead = async () => { s3.hooks.afterHead = null; s3.remove(key) }
+        assertError(await get(id, {}, { target: instance }), 410, 'OSP_FILE_MISSING')
+        s3.put(key, 'ИСЧЕЗАЮЩИЙ')
+        const strict = await tmpApp()
+        s3.hooks.absentAs403 = false
+        s3.hooks.denyKeys = new Set([key])
+        assert.equal((await get(id, {}, { target: strict })).statusCode, 503)
+      } finally { reset(); s3.remove(key) }
+    })
+
+    it('без 403 проб не бывает: обычные ответы 200, 404 хранилища (410) и 412 проб не вызывают', async () => {
+      reset()
+      assert.equal((await get(F.doc)).statusCode, 200)
+      assertError(await get(F.gone), 410, 'OSP_FILE_MISSING')
+      assert.equal(probes().length, 0)
+    })
+  })
+
+  describe('хранилище отдало не то, что просили: длина и Content-Range проверяются', () => {
+    const restore = () => Object.assign(s3.hooks, { ignoreRange: false, lengthDelta: 0, wrongContentRange: null })
+
+    it('хранилище проигнорировало Range и отдало объект целиком: 503 OSP_UNAVAILABLE, поток закрыт, байты клиенту не уходят, слот скачивания свободен', async () => {
+      const instance = await tmpApp({ limits: { docReviewDownloadsPerKey: 1 } })
+      s3.hooks.ignoreRange = true
+      const mark = s3.state.bodies.length
+      const from = logs.length
+      try {
+        const res = await get(F.doc, { range: 'bytes=100-199' }, { target: instance })
+        assertError(res, 503, 'OSP_UNAVAILABLE')
+        assert.equal(res.headers['retry-after'], RETRY)
+        assert.ok(!res.rawPayload.equals(DOC_BYTES) && res.rawPayload.length < 400, 'тело — только ошибка, не содержимое файла')
+        assert.equal(res.headers['content-range'], undefined)
+        assert.equal(s3.state.bodies.slice(mark).length, 1)
+        assert.ok(s3.state.bodies.at(-1).destroyed, 'поток хранилища закрыт')
+        await settle(instance)
+        const error = logs.slice(from).flatMap((c) => String(c).split('\n')).filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.msg === 'doc-review storage returned not what was asked')
+        assert.ok(error, 'в журнале службы — строка о несовпадении')
+        assert.deepEqual([error.expected, error.got, error.partial, error.rangeMatches], [100, DOC_BYTES.length, true, false])
+        assert.ok(!JSON.stringify(error).includes(K.ok.secret) && !JSON.stringify(error).includes('k/doc'), 'ни ключа API, ни ключа объекта в журнале нет')
+        s3.hooks.ignoreRange = false
+        const next = await get(F.doc, { range: 'bytes=100-199' }, { target: instance })
+        assert.equal(next.statusCode, 206, 'слот освобождён, без отказа хранилища всё работает')
+        assert.ok(next.rawPayload.equals(DOC_BYTES.subarray(100, 200)))
+      } finally { restore() }
+    })
+
+    it('длина ответа хранилища не равна запрошенной (на 200 и на 206) или Content-Range другой — 503, поток закрыт', async () => {
+      const instance = await tmpApp()
+      try {
+        for (const [hook, headers] of [[{ lengthDelta: -1 }, {}], [{ lengthDelta: 1 }, {}], [{ lengthDelta: -1 }, { range: 'bytes=0-9' }],
+          [{ wrongContentRange: 'bytes 0-99/1000' }, { range: 'bytes=100-199' }], [{ wrongContentRange: `bytes 100-199/${DOC_BYTES.length + 1}` }, { range: 'bytes=100-199' }]]) {
+          Object.assign(s3.hooks, hook)
+          const mark = s3.state.bodies.length
+          const res = await get(F.doc, headers, { target: instance })
+          assertError(res, 503, 'OSP_UNAVAILABLE')
+          assert.ok(s3.state.bodies.slice(mark).every((b) => b.destroyed), JSON.stringify(hook))
+          restore()
+        }
+        // Верные ответы проходят: 200 целиком и 206 с тем же Content-Range.
+        assert.equal((await get(F.doc, {}, { target: instance })).statusCode, 200)
+        assert.equal((await get(F.doc, { range: 'bytes=0-9' }, { target: instance })).statusCode, 206)
+        const rows = await calls(K.ok, 1)
+        assert.ok(rows.some((r) => r.status === 503 && r.reason === 'storage_mismatch'))
+      } finally { restore() }
+    })
+  })
+
   describe('поток, слоты скачивания и обрыв клиента', () => {
     it('передача потоком: хранилище не вычитывается заранее — пока клиент не читает, порождается ограниченный объём; весь файл доходит без искажений', async () => {
-      const port = await listen(await makeApp())
+      const port = await listen(await tmpApp())
       s3.state.produced = 0
       const mark = s3.state.bodies.length
       const { res } = await rawRequest(port, `${BASE}/files/${F.big}`, { headers: withKey() })
@@ -690,7 +892,7 @@ describe('GET и HEAD /api/doc-review/v1/files/:id на настоящей ба�
     })
 
     it('не больше 4 одновременных скачиваний на ключ: пятое — 429 OSP_RATE_LIMIT с Retry-After; другой ключ и HEAD не затронуты', async () => {
-      const instance = await makeApp()
+      const instance = await tmpApp()
       const port = await listen(instance)
       const gate = s3.gate()
       const etag = s3.putLazy('k/held', { size: 1024 * 1024, gate })
@@ -743,7 +945,7 @@ describe('GET и HEAD /api/doc-review/v1/files/:id на настоящей ба�
     })
 
     it('слот освобождается при завершении, обрыве клиента и ошибке потока хранилища (предел — одно скачивание на ключ)', async () => {
-      const one = await makeApp({ limits: { docReviewDownloadsPerKey: 1 } })
+      const one = await tmpApp({ limits: { docReviewDownloadsPerKey: 1 } })
       const port = await listen(one)
       // Завершение: подряд три скачивания.
       for (let i = 0; i < 3; i++) {
@@ -788,7 +990,7 @@ describe('GET и HEAD /api/doc-review/v1/files/:id на настоящей ба�
     })
 
     it('обрыв клиента во время скачивания пишется в журнал ключа: код начатого ответа и причина aborted', async () => {
-      const instance = await makeApp()
+      const instance = await tmpApp()
       const port = await listen(instance)
       const gate = s3.gate()
       const id = fid(0x1b3)

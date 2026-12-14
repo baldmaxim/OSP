@@ -3,8 +3,10 @@
 // именем osp-api. Без копии прода и без сборки образов сайта (в отличие от tests/deploy/docker.test.mjs): проверяется то, что обещано
 // программе на ПК (ТЗ «API выгрузки заявок ДП/ДС», п. 4.2, 4.6 и раздел 6, «ETag через nginx»):
 //   • 304 на повторный индекс (If-None-Match, в том числе слабая форма) и ETag без изменений проходят через nginx;
-//   • Range и If-Range: 206 с Content-Range, 416 с Content-Range: bytes */<размер>, 200 целиком при несовпадении If-Range; HEAD — те же
-//     заголовки без тела; ответ не сжимается (ETag остаётся сильным), перенаправлений нет;
+//   • Range и If-Range: 206 с Content-Range, 416 с Content-Range: bytes */<размер>, 200 целиком при несовпадении If-Range; HEAD доходит
+//     до osp-api методом HEAD (заглушка называет принятый метод в заголовке) и отвечает теми же заголовками без тела; перенаправлений нет;
+//   • сжатия нет, ETag остаётся сильным — и когда сжатие включено на уровне http (стенд включает gzip для типа ответа заглушки: на /api/ контрольный
+//     ответ сжимается и ETag становится слабым, на /api/doc-review/ — нет, потому что в блоке «gzip off»);
 //   • один Cache-Control: no-store и один X-Content-Type-Options (заглушка ставит свои, как osp-api);
 //   • ключ X-API-Key доходит до osp-api; подложенные клиентом X-Forwarded-For, X-OSP-Edge, X-OSP-Client-IP адрес не подменяют, жетон сайта
 //     X-OSP-Web ставит nginx; по http — 403; тело больше 1 КБ — 413; limit_req по адресу клиента действует на этом префиксе;
@@ -69,6 +71,7 @@ function big(res, status) {
 }
 http.createServer((req, res) => {
   const p = new URL(req.url, 'http://x').pathname
+  res.setHeader('x-echo-method', req.method)
   if (p.endsWith('/echo')) {
     res.writeHead(200, { ...base, 'content-type': 'application/json' })
     return res.end(JSON.stringify({ method: req.method, url: req.url, headers: req.headers }))
@@ -81,7 +84,7 @@ http.createServer((req, res) => {
     return res.end('{"schema":1,"requests":[],"contracts":[]}')
   }
   if (p === '/api/doc-review/v1/big' || p === '/api/other/big') return big(res, 200)
-  if (p.startsWith('/api/doc-review/v1/files/')) {
+  if (p.startsWith('/api/doc-review/v1/files/') || p === '/api/other/file') {
     const etag = '"obj1"'
     const h = { ...base, etag, 'accept-ranges': 'bytes', 'content-type': 'application/octet-stream',
       'content-disposition': "attachment; filename*=UTF-8''%D0%94%D0%A1.bin" }
@@ -144,11 +147,15 @@ describe('nginx сайта: /api/doc-review/ — ETag, 304, Range, 206, 416 и �
       'map $http_x_osp_edge $osp_api_limit_key {', '    default $osp_client_ip;', '}',
       'map $host $osp_web_token {', `    default "${WEB_TOKEN}";`, '}',
     ].join('\n')
+    // Сжатие включено на уровне http для типов ответа заглушки: без «gzip off» в блоке выгрузки файл и ответы индекса сжимались бы, а ETag
+    // становился слабым. Так проверка «сжатия нет» зависит от настройки блока, а не от того, что сжатие нигде не включено.
+    const gzip = 'gzip on;\ngzip_types application/octet-stream application/json;\ngzip_min_length 100;\ngzip_proxied any;'
     // Карты адреса и жетона — в /tmp/osp-edge.conf до запуска nginx (там их ждёт nginx.conf), как это делает entrypoint.sh.
-    const run = docker(['run', '-d', '--name', NGINX, '--network', NET, '-p', `127.0.0.1:${port}:8080`, '-e', `EDGE=${edge}`,
+    const run = docker(['run', '-d', '--name', NGINX, '--network', NET, '-p', `127.0.0.1:${port}:8080`, '-e', `EDGE=${edge}`, '-e', `GZIP=${gzip}`,
       '-v', `${path.join(WEB, 'nginx.conf')}:/etc/nginx/nginx.conf:ro`, '-v', `${path.join(WEB, 'site.conf')}:/etc/nginx/conf.d/site.conf:ro`,
       '-v', `${path.join(WEB, 'security-headers.conf')}:/etc/nginx/osp/security-headers.conf:ro`, '-v', `${path.join(WEB, 'csp.conf')}:/etc/nginx/osp/csp.conf:ro`,
-      NGINX_IMAGE, 'sh', '-c', `printf '%s\\n' "$EDGE" > /tmp/osp-edge.conf && exec nginx -g 'daemon off;'`])
+      NGINX_IMAGE, 'sh', '-c',
+      `printf '%s\\n' "$EDGE" > /tmp/osp-edge.conf && printf '%s\\n' "$GZIP" > /etc/nginx/conf.d/gzip-on.conf && exec nginx -g 'daemon off;'`])
     assert.equal(run.status, 0, run.stderr)
     for (let i = 0; i < 60; i++) {
       if (spawnSync('curl', ['-s', '-o', '/dev/null', '-m', '2', `${base()}/api/doc-review/v1/echo`, '-H', 'X-Forwarded-Proto: https']).status === 0) return
@@ -188,6 +195,10 @@ describe('nginx сайта: /api/doc-review/ — ETag, 304, Range, 206, 416 и �
 
   it('файл: 200 целиком; Range → 206 с Content-Range; If-Range совпал → 206, не совпал → 200 целиком; вне файла → 416; без сжатия', async () => {
     const url = '/api/doc-review/v1/files/e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b'
+    // Контроль: вне блока выгрузки то же сжатие включено — ответ сжимается, ETag слабый. Значит, ниже «сжатия нет» обеспечивает блок, а не стенд.
+    const control = await call('/api/other/file', { headers: asProgram(['Accept-Encoding: gzip']) })
+    assert.equal(control.one('content-encoding'), 'gzip', 'контроль: на /api/ ответ сжимается')
+    assert.equal(control.one('etag'), 'W/"obj1"', 'контроль: сжатие делает ETag слабым')
     const whole = await call(url, { headers: asProgram(['Accept-Encoding: gzip, br']) })
     assert.equal(whole.status, 200)
     assert.ok(whole.body.equals(FILE))
@@ -227,6 +238,8 @@ describe('nginx сайта: /api/doc-review/ — ETag, 304, Range, 206, 416 и �
     assert.equal(res.one('content-length'), '1000')
     assert.equal(res.one('accept-ranges'), 'bytes')
     assert.equal(res.body.length, 0)
+    assert.equal(res.one('x-echo-method'), 'HEAD', 'osp-api получил HEAD, а не GET')
+    assert.equal((await call(url, { headers: asProgram() })).one('x-echo-method'), 'GET')
     const echoed = JSON.parse((await call('/api/doc-review/v1/echo', { headers: asProgram() })).body.toString('utf8'))
     assert.equal(echoed.method, 'GET')
   })

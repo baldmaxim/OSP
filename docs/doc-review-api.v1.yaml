@@ -457,30 +457,47 @@ paths:
             Content-Disposition:
               $ref: "#/components/headers/ContentDisposition"
         "206":
-          description: Заголовки части файла
+          description: Заголовки части файла — те же, что у `GET` с `206`
           headers:
+            Content-Type:
+              $ref: "#/components/headers/FileContentType"
             Content-Length:
               $ref: "#/components/headers/ContentLength"
             Content-Range:
               $ref: "#/components/headers/ContentRange"
+            Accept-Ranges:
+              $ref: "#/components/headers/AcceptRanges"
             ETag:
               $ref: "#/components/headers/ObjectETag"
+            Content-Disposition:
+              $ref: "#/components/headers/ContentDisposition"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: ID не UUID или неверный заголовок (`OSP_BAD_REQUEST`). Тела нет; код ошибки — повторить запрос через `GET`
         "401":
-          $ref: "#/components/responses/Unauthorized"
+          description: Ключа нет, он неизвестен, отозван, истёк или отключён (`OSP_API_KEY_*`). Тела нет; код ошибки — повторить запрос через `GET`. Остановить опрос
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: Раздел `doc_review` ключу не открыт (`OSP_API_KEY_SCOPE`) или запрос по `http://`. Тела нет; код ошибки — повторить запрос через `GET`. Остановить опрос
         "404":
-          $ref: "#/components/responses/NotFound"
+          description: Файла нет либо он вне охвата ключа (`OSP_NOT_FOUND`). Тела нет; код ошибки — повторить запрос через `GET`
         "409":
-          $ref: "#/components/responses/FileChanged"
+          description: Объект в хранилище не совпадает с отпечатком загрузки (`OSP_FILE_CHANGED`). Тела нет; код ошибки — повторить запрос через `GET`
         "410":
-          $ref: "#/components/responses/FileMissing"
+          description: Объекта файла нет в хранилище (`OSP_FILE_MISSING`). Тела нет; код ошибки — повторить запрос через `GET`
         "416":
-          $ref: "#/components/responses/RangeNotSatisfiable"
+          description: Диапазон вне файла. Тела нет; `Content-Range` — `bytes */<размер>`
+          headers:
+            Content-Range:
+              $ref: "#/components/headers/ContentRange"
+        "429":
+          description: Превышен предел запросов на ключ или неверных ключей с адреса (`OSP_RATE_LIMIT`; общая проверка ключа, как у остальных методов). Тела нет; код ошибки — повторить запрос через `GET`; подождать `Retry-After`
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
         "503":
-          $ref: "#/components/responses/Unavailable"
+          description: База или хранилище недоступны, выгрузка выключена на сервере (`OSP_UNAVAILABLE`). Тела нет; код ошибки — повторить запрос через `GET`; подождать `Retry-After`
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
 components:
   securitySchemes:
     ApiKey:

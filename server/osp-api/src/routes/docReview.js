@@ -25,10 +25,15 @@
 //   4. GET — GetObject с IfMatch: <ETag из HeadObject>: объект подменили между двумя вызовами → 409 (412 хранилища) или 410, байты
 //      не отдаются. Не больше docReviewDownloadsPerKey (4) одновременных GET на ключ, сверх — 429 OSP_RATE_LIMIT с Retry-After;
 //      слот освобождается при завершении, обрыве клиента и ошибке потока, поток хранилища при обрыве закрывается.
+// У ключа службы может не быть ListBucket — тогда хранилище отвечает 403 (а не 404) на отсутствующий объект: такой 403 на HeadObject и
+// GetObject считается «нет объекта» (410), если проба несуществующего ключа даёт 403 (калибровка, раз в час); если проба даёт 404,
+// 403 на файле — сбой прав (503). После GetObject проверяется, что хранилище отдало ровно запрошенное (длина и Content-Range диапазона),
+// иначе поток закрывается и ответ — 503.
 // Хранилище не настроено или не отвечает → 503 OSP_UNAVAILABLE с Retry-After.
 //
 // Функции и таблица отметок о прочтении (doc_check_talk_*), запись в базу из этих маршрутов не используются: данные
 // читаются только createDocReviewData (db.read), в журнал пишет только apiKeys.logCall.
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { access } from '../lib/access.js'
@@ -97,6 +102,13 @@ const FILE_TEXT = Object.freeze({
 const statusOf = (err) => err?.$metadata?.httpStatusCode
 const objectMissing = (err) => err?.name === 'NotFound' || err?.name === 'NoSuchKey' || statusOf(err) === 404
 const preconditionFailed = (err) => err?.name === 'PreconditionFailed' || statusOf(err) === 412
+const forbidden = (err) => statusOf(err) === 403 || err?.name === 'Forbidden' || err?.name === 'AccessDenied'
+// Калибровка «как хранилище сообщает об отсутствующем объекте». У ключа службы может не быть права ListBucket (src/app.js, READY_S3_KEY):
+// тогда хранилище отвечает 403, а не 404, на HeadObject и GetObject несуществующего ключа. Один и тот же 403 — «нет объекта» (410) или
+// «нет прав» (503) — решает проба: HeadObject заведомо несуществующего ключа. 403 на пробу — хранилище так и сообщает «нет объекта»;
+// 404 — значит, 403 на файле — сбой прав. Результат помнится в процессе и пересматривается раз в час (права и бакет могут смениться).
+export const MISSING_PROBE_PREFIX = 'osp-api/doc-review-missing-probe/'
+export const CALIBRATION_TTL_MS = 60 * 60_000
 
 export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = null, options = {}, now = Date.now }) {
   app.decorateRequest('docReview', null)
@@ -199,6 +211,38 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
     return sendError(reply, 410, 'OSP_FILE_MISSING', FILE_TEXT.missing)
   }
 
+  // Отвечает ли хранилище 403 на несуществующий объект: true — да (403 на файле = «нет объекта»), false — нет (404; 403 на файле = сбой
+  // прав), null — проба не удалась (сеть, неожиданный ответ): не кешируется, файл получает 503. Одновременные пробы делят один запрос.
+  // В журнал службы — одна строка при смене результата (и при первой калибровке).
+  const calibration = { absentIs403: null, at: 0 }
+  let calibrating = null
+  const absentAnswersForbidden = (s3, bucket) => {
+    const age = now() - calibration.at
+    if (calibration.absentIs403 !== null && age >= 0 && age < CALIBRATION_TTL_MS) return Promise.resolve(calibration.absentIs403)
+    calibrating ??= (async () => {
+      let result = null
+      try {
+        await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: `${MISSING_PROBE_PREFIX}${randomUUID()}` }))
+      } catch (err) {
+        if (objectMissing(err)) result = false
+        else if (forbidden(err)) result = true
+      }
+      if (result !== null) {
+        if (result !== calibration.absentIs403) {
+          app.log.warn({ absentObjectAnswers: result ? 403 : 404 },
+            result ? 'doc-review storage: absent object answers 403, so 403 on a file means missing (410)'
+              : 'doc-review storage: absent object answers 404, so 403 on a file means no access (503)')
+        }
+        calibration.absentIs403 = result
+        calibration.at = now()
+      }
+      return result
+    })().finally(() => { calibrating = null })
+    return calibrating
+  }
+  // Ошибка хранилища на HeadObject и GetObject: «нет объекта» (404; 403 — если хранилище так отвечает на отсутствующие ключи), иначе сбой.
+  const missingObject = async (err, s3, bucket) => objectMissing(err) || (forbidden(err) && await absentAnswersForbidden(s3, bucket) === true)
+
   const serveFile = (head) => async (request, reply) => {
     const id = ID.safeParse(request.params.id)
     if (!id.success) return badId(request, reply, 'файла')
@@ -240,7 +284,7 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
         meta = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: file.key }), { abortSignal: aborter.signal })
       } catch (err) {
         if (aborter.signal.aborted) return storageDown(request, reply, err, true)
-        return objectMissing(err) ? fileMissing(request, reply) : storageDown(request, reply, err)
+        return await missingObject(err, s3, bucket) ? fileMissing(request, reply) : storageDown(request, reply, err)
       }
       const etag = typeof meta.ETag === 'string' && meta.ETag ? meta.ETag : null
       const size = Number(meta.ContentLength)
@@ -265,10 +309,22 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
       } catch (err) {
         if (aborter.signal.aborted) return storageDown(request, reply, err, true)
         if (preconditionFailed(err)) return fileChanged(request, reply, file.id)
-        return objectMissing(err) ? fileMissing(request, reply) : storageDown(request, reply, err)
+        return await missingObject(err, s3, bucket) ? fileMissing(request, reply) : storageDown(request, reply, err)
       }
       body = object.Body
       if (!body || typeof body.pipe !== 'function') return storageDown(request, reply, Object.assign(new Error('no object body'), { name: 'NoBody' }))
+      // Хранилище отдало ровно то, что просили: длина — запрошенная, у диапазона — тот же Content-Range. Иначе (хранилище проигнорировало
+      // Range, объект другого размера) клиент получил бы не те байты под заголовками плана: поток закрывается, ответ — 503.
+      const gotLength = Number(object.ContentLength)
+      const gotRange = typeof object.ContentRange === 'string' ? object.ContentRange : null
+      const wantRange = `bytes ${plan.start}-${plan.end}/${size}`
+      if (gotLength !== plan.length || (plan.status === 206 && gotRange !== wantRange)) {
+        body.destroy()
+        request.log.error({ document: file.id, expected: plan.length, got: Number.isFinite(gotLength) ? gotLength : null, partial: plan.status === 206,
+          rangeAsked: plan.status === 206, rangeMatches: plan.status === 206 ? gotRange === wantRange : null }, 'doc-review storage returned not what was asked')
+        guard.note(request, { reason: 'storage_mismatch' })
+        return sendError(reply, 503, DB_UNAVAILABLE, FILE_TEXT.storage, RETRY_AFTER_SECONDS)
+      }
       if (reply.raw.destroyed) { body.destroy(); return reply }
       streaming = true
       return reply.code(plan.status).headers(headers).send(body)
