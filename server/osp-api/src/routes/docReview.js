@@ -1,23 +1,40 @@
-// GET /api/doc-review/v1/{me,index,requests/:id,contracts/:id} — API выгрузки заявок ДП/ДС для программы на ПК
-// (ТЗ «API выгрузки заявок ДП/ДС», раздел 4): только чтение, по ключу API портала с разделом doc_review, в заголовке X-API-Key.
-// Проверка ключа и журнал вызовов — src/lib/docReviewGuard.js, пакеты и индекс — src/lib/docReviewData.js (один снимок базы).
+// GET /api/doc-review/v1/{me,index,requests/:id,contracts/:id,files/:id} и HEAD …/files/:id — API выгрузки заявок ДП/ДС для программы
+// на ПК (ТЗ «API выгрузки заявок ДП/ДС», раздел 4): только чтение, по ключу API портала с разделом doc_review, в заголовке X-API-Key.
+// Проверка ключа и журнал вызовов — src/lib/docReviewGuard.js, пакеты и индекс — src/lib/docReviewData.js (один снимок базы),
+// Range, If-Range и заголовки файла — src/lib/docReviewFiles.js.
 //
 //   GET /me                — проверка ключа: название, раздел, срок (ТЗ, п. 4.1);
 //   GET /index             — все заявки и записи реестра в охвате с хешами; ETag = хеш тела, If-None-Match → 304 (п. 4.2);
-//   GET /requests/:id      — пакет заявки (п. 4.3);   GET /contracts/:id — пакет записи реестра (п. 4.4).
-// Нет заявки, записи или она вне охвата → 404 OSP_NOT_FOUND одинаково для «нет», «удалено» и «вне охвата». ID не UUID → 400
+//   GET /requests/:id      — пакет заявки (п. 4.3);   GET /contracts/:id — пакет записи реестра (п. 4.4);
+//   GET, HEAD /files/:id   — оригинал файла из хранилища с докачкой (п. 4.6), описан ниже.
+// Нет заявки, записи, файла или они вне охвата → 404 OSP_NOT_FOUND одинаково для «нет», «удалено» и «вне охвата». ID не UUID → 400
 // OSP_BAD_REQUEST. Ошибка базы при сборке → 503 OSP_UNAVAILABLE + Retry-After. Ответы — JSON UTF-8, Cache-Control: no-store.
-// HEAD, CORS и методы кроме GET у этих адресов не заведены (exposeHeadRoute: false): клиент — не браузер. HEAD бывает только
-// у GET /files/:id (ТЗ, п. 4.6). Маршруты регистрируются всегда, снимок прав не зависит от настроек; выключенная выгрузка
-// (OSP_DOC_REVIEW) и недоступная база — 503 из проверки ключа. Расширить: новый метод — ещё один route(...) ниже с вызовом
-// для журнала (DOC_REVIEW_CALLS) и записью в src/open-routes.js.
+// HEAD, CORS и методы кроме GET у адресов, кроме /files/:id, не заведены (exposeHeadRoute: false): клиент — не браузер. Маршруты
+// регистрируются всегда, снимок прав не зависит от настроек; выключенная выгрузка (OSP_DOC_REVIEW) и недоступная база — 503 из
+// проверки ключа. Расширить: новый метод — ещё один route(...) ниже с вызовом для журнала (DOC_REVIEW_CALLS) и записью в
+// src/open-routes.js.
+//
+// Файл (п. 4.6). Отдаются только файлы пакетов индекса (data.fileForDownload: тот же отбор, что у пакетов; черновик обсуждения,
+// файл тендера и чужой ID — 404). Содержимое отдаёт сам osp-api потоком из хранилища, без перенаправления и без чтения в память:
+// ключ API никогда не уходит на другой адрес, временных ссылок нет. Порядок:
+//   1. HeadObject: объекта нет → 410 OSP_FILE_MISSING (и для HEAD); у файла записан отпечаток подтверждённой загрузки
+//      (s3_documents.content_etag) и он не равен ETag объекта → 409 OSP_FILE_CHANGED, байты не отдаются — для файлов любых
+//      владельцев выгрузки (на портале так сверяются только файлы заявок: routes/s3Presign.js);
+//   2. Range и If-Range по ETag объекта (docReviewFiles.planFile): 200 целиком, 206 с Content-Range, 416 с Content-Range: bytes */<размер>;
+//   3. HEAD — на этом всё: GetObject не вызывается, те же заголовки без тела;
+//   4. GET — GetObject с IfMatch: <ETag из HeadObject>: объект подменили между двумя вызовами → 409 (412 хранилища) или 410, байты
+//      не отдаются. Не больше docReviewDownloadsPerKey (4) одновременных GET на ключ, сверх — 429 OSP_RATE_LIMIT с Retry-After;
+//      слот освобождается при завершении, обрыве клиента и ошибке потока, поток хранилища при обрыве закрывается.
+// Хранилище не настроено или не отвечает → 503 OSP_UNAVAILABLE с Retry-After.
 //
 // Функции и таблица отметок о прочтении (doc_check_talk_*), запись в базу из этих маршрутов не используются: данные
 // читаются только createDocReviewData (db.read), в журнал пишет только apiKeys.logCall.
 import { z } from 'zod'
+import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { access } from '../lib/access.js'
 import { createDocReviewData, isUuid, SCHEMA_VERSION, INDEX_TOO_LARGE } from '../lib/docReviewData.js'
-import { createDocReviewGuard, sendError, RETRY_AFTER_SECONDS } from '../lib/docReviewGuard.js'
+import { createDocReviewGuard, sendError, RETRY_AFTER_SECONDS, DOWNLOAD_RETRY_AFTER_SECONDS, TEXT } from '../lib/docReviewGuard.js'
+import { planFile, fileHeaders } from '../lib/docReviewFiles.js'
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, dbUnavailable, dbDeadlineError } from '../lib/db.js'
 import { DOC_REVIEW_SCOPE } from '../lib/apiKeys.js'
 
@@ -26,6 +43,7 @@ export const DOC_REVIEW_ME_URL = `${DOC_REVIEW_BASE}/me`
 export const DOC_REVIEW_INDEX_URL = `${DOC_REVIEW_BASE}/index`
 export const DOC_REVIEW_REQUEST_URL = `${DOC_REVIEW_BASE}/requests/:id`
 export const DOC_REVIEW_CONTRACT_URL = `${DOC_REVIEW_BASE}/contracts/:id`
+export const DOC_REVIEW_FILE_URL = `${DOC_REVIEW_BASE}/files/:id`
 
 // Причины открытого маршрута (src/open-routes.js): ключ, заголовок, только чтение, ссылка на ТЗ.
 const reasonOf = (what, clause) => `Выгрузка заявок ДП/ДС для программы на ПК: ${what}; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», ${clause})`
@@ -33,6 +51,8 @@ export const DOC_REVIEW_ME_REASON = reasonOf('проверка ключа', 'п.
 export const DOC_REVIEW_INDEX_REASON = reasonOf('индекс заявок и записей реестра с хешами', 'п. 4.2')
 export const DOC_REVIEW_REQUEST_REASON = reasonOf('пакет заявки', 'п. 4.3')
 export const DOC_REVIEW_CONTRACT_REASON = reasonOf('пакет записи реестра', 'п. 4.4')
+export const DOC_REVIEW_FILE_REASON = reasonOf('оригинал файла из пакета с докачкой (Range)', 'п. 4.6')
+export const DOC_REVIEW_FILE_HEAD_REASON = reasonOf('заголовки оригинала файла из пакета без содержимого', 'п. 4.6')
 
 // Ошибки схемы базы (нет таблицы, схемы, колонки, функции — миграции не применены) для клиента то же, что «база недоступна»: повтор
 // позже; администратору — запись в журнале службы (только код).
@@ -66,7 +86,19 @@ export function parseIfNoneMatch(header) {
 }
 export const etagMatches = (tags, etag) => tags.includes('*') || tags.includes(etag.replace(/^W\//, ''))
 
-export function registerDocReview(app, { config, db, limiters, apiKeys, options = {}, now = Date.now }) {
+// Тексты ошибок выдачи файла (ТЗ, п. 4.8).
+const FILE_TEXT = Object.freeze({
+  notFound: 'Файл не найден или недоступен этому ключу',
+  missing: 'Файл есть в пакете, но объекта нет в хранилище',
+  changed: 'Файл в хранилище изменён после загрузки — выдача остановлена. Сообщите администратору портала',
+  range: 'Запрошенный диапазон вне файла',
+  storage: 'Хранилище файлов временно недоступно, повторите через минуту',
+})
+const statusOf = (err) => err?.$metadata?.httpStatusCode
+const objectMissing = (err) => err?.name === 'NotFound' || err?.name === 'NoSuchKey' || statusOf(err) === 404
+const preconditionFailed = (err) => err?.name === 'PreconditionFailed' || statusOf(err) === 412
+
+export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = null, options = {}, now = Date.now }) {
   app.decorateRequest('docReview', null)
   const guard = createDocReviewGuard({ config, apiKeys, limiters })
   const data = db ? createDocReviewData(db, { maxItems: config.docReview?.maxIndexItems, ...options }) : null
@@ -96,8 +128,8 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, options 
   }
   const send = (reply, status, body) => reply.code(status).header('cache-control', 'no-store').send(body)
 
-  const route = (url, call, reason, handler) => app.route({
-    method: 'GET', url, exposeHeadRoute: false,
+  const route = (url, call, reason, handler, method = 'GET') => app.route({
+    method, url, exposeHeadRoute: false,
     config: { access: access.apiKey({ reason, check: guard.check(call) }) },
     onResponse: guard.log,
     handler: handle(handler),
@@ -148,6 +180,105 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, options 
     guard.note(request, { rows: 1 })
     return send(reply, 200, pack)
   })
+
+  // ── Файл (ТЗ, п. 4.6) ─────────────────────────────────────────────────────────────────────────────────
+  // Ошибка хранилища (сеть, срок, отказ службы) — не «нет файла»: клиент повторит позже. В журнал службы — только имя и код.
+  // quiet — клиент уже ушёл (запрос хранилищу прерван нами же): в журнале службы это не сбой хранилища.
+  const storageDown = (request, reply, err, quiet = false) => {
+    if (!quiet) request.log.error({ name: String(err?.name || 'Error'), code: String(err?.code || ''), status: statusOf(err) ?? null }, 'doc-review storage')
+    guard.note(request, { reason: 'storage_unavailable' })
+    return sendError(reply, 503, DB_UNAVAILABLE, FILE_TEXT.storage, RETRY_AFTER_SECONDS)
+  }
+  const fileChanged = (request, reply, id) => {
+    request.log.error({ document: id }, 'doc-review file differs from the confirmed upload')
+    guard.note(request, { reason: 'file_changed' })
+    return sendError(reply, 409, 'OSP_FILE_CHANGED', FILE_TEXT.changed)
+  }
+  const fileMissing = (request, reply) => {
+    guard.note(request, { reason: 'file_missing' })
+    return sendError(reply, 410, 'OSP_FILE_MISSING', FILE_TEXT.missing)
+  }
+
+  const serveFile = (head) => async (request, reply) => {
+    const id = ID.safeParse(request.params.id)
+    if (!id.success) return badId(request, reply, 'файла')
+    const file = await data.fileForDownload(id.data)
+    if (!file) return notFound(request, reply, FILE_TEXT.notFound)
+
+    // Слот скачивания — на ключ, пока идёт передача байт; HEAD содержимого не читает и слота не занимает.
+    let release = null
+    if (!head) {
+      release = limiters.docReviewDownloads.acquire(request.docReview.key.limitKey)
+      if (!release) {
+        guard.note(request, { reason: 'download_limit' })
+        return sendError(reply, 429, 'OSP_RATE_LIMIT', TEXT.downloads, DOWNLOAD_RETRY_AFTER_SECONDS)
+      }
+    }
+    // Любой конец ответа — дошёл, клиент ушёл, поток упал — закрывает событие close: слот освобождается, а если ответ не дошёл до
+    // конца, запрос и поток хранилища обрываются и в журнале ключа остаётся причина aborted.
+    const aborter = new AbortController()
+    let body = null
+    let streaming = false
+    const closed = () => {
+      release?.()
+      // end() не вызван — ответ не договорили (клиент ушёл или поток хранилища упал): запрос и поток хранилища обрываются.
+      if (!reply.raw.writableEnded) {
+        guard.logAborted(request, reply)
+        aborter.abort()
+        body?.destroy()
+      }
+    }
+    reply.raw.once('close', closed)
+    if (reply.raw.destroyed) closed() // клиент ушёл, пока читали базу: события close уже не будет
+    try {
+      let s3
+      try { s3 = getS3() } catch (err) { return storageDown(request, reply, err) }
+      const bucket = config.s3.bucket
+
+      let meta
+      try {
+        meta = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: file.key }), { abortSignal: aborter.signal })
+      } catch (err) {
+        if (aborter.signal.aborted) return storageDown(request, reply, err, true)
+        return objectMissing(err) ? fileMissing(request, reply) : storageDown(request, reply, err)
+      }
+      const etag = typeof meta.ETag === 'string' && meta.ETag ? meta.ETag : null
+      const size = Number(meta.ContentLength)
+      if (!etag || !Number.isSafeInteger(size) || size < 0) return storageDown(request, reply, Object.assign(new Error('no object fingerprint'), { name: 'NoFingerprint' }))
+      if (file.contentEtag && file.contentEtag !== etag) return fileChanged(request, reply, file.id)
+
+      const plan = planFile({ size, etag, range: request.headers.range, ifRange: request.headers['if-range'] })
+      if (plan.status === 416) {
+        guard.note(request, { reason: 'range', rows: 0 })
+        return reply.code(416).headers({ 'content-range': `bytes */${size}`, etag, 'accept-ranges': 'bytes', 'cache-control': 'no-store' })
+          .send({ error: FILE_TEXT.range })
+      }
+      const headers = fileHeaders({ plan, size, etag, mime: file.mime, name: file.name })
+      guard.note(request, { rows: 1 })
+      if (head) return reply.code(plan.status).headers(headers).send()
+
+      let object
+      try {
+        object = await s3.send(new GetObjectCommand({
+          Bucket: bucket, Key: file.key, IfMatch: etag, ...(plan.status === 206 ? { Range: `bytes=${plan.start}-${plan.end}` } : {}),
+        }), { abortSignal: aborter.signal })
+      } catch (err) {
+        if (aborter.signal.aborted) return storageDown(request, reply, err, true)
+        if (preconditionFailed(err)) return fileChanged(request, reply, file.id)
+        return objectMissing(err) ? fileMissing(request, reply) : storageDown(request, reply, err)
+      }
+      body = object.Body
+      if (!body || typeof body.pipe !== 'function') return storageDown(request, reply, Object.assign(new Error('no object body'), { name: 'NoBody' }))
+      if (reply.raw.destroyed) { body.destroy(); return reply }
+      streaming = true
+      return reply.code(plan.status).headers(headers).send(body)
+    } finally {
+      if (!streaming) release?.()
+    }
+  }
+
+  route(DOC_REVIEW_FILE_URL, 'file', DOC_REVIEW_FILE_REASON, serveFile(false))
+  route(DOC_REVIEW_FILE_URL, 'file', DOC_REVIEW_FILE_HEAD_REASON, serveFile(true), 'HEAD')
 
   return { guard, data }
 }

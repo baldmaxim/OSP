@@ -110,6 +110,10 @@ describe('osp-api: права объявлены на маршруте, закр
     // Адрес из списка, но другого вида (ключ вместо «без входа») — тоже отказ.
     assert.throws(() => app.route({ method: 'GET', url: '/api/rates', config: { access: access.open('без ключа') }, handler }),
       /нет в утверждённом списке/)
+    // HEAD, который создаёт сам Fastify, идёт за GET; HEAD со своим обработчиком (exposeHeadRoute: false) — отдельный маршрут и требует
+    // своей записи в списке: запись GET его не покрывает (так у GET и HEAD /api/doc-review/v1/files/:id — две строки снимка).
+    assert.throws(() => app.route({ method: 'HEAD', url: '/api/rates', exposeHeadRoute: false, config: { access: access.apiKey({ reason: 'так удобнее', check: async () => true }) }, handler }),
+      /нет в утверждённом списке/)
     assert.throws(() => app.route({ method: 'GET', url: '/api/x', config: { access: access.user({ require: 'кто угодно' }) }, handler }),
       /неизвестное требование к учётке/)
     assert.throws(() => app.route({ method: 'GET', url: '/api/y', config: { access: access.user({ require: 'employee' }), body: {} }, handler }),
@@ -308,9 +312,12 @@ describe('osp-api: права объявлены на маршруте, закр
       ['GET /api/doc-review/v1/index', '/api/doc-review/v1/index'],
       ['GET /api/doc-review/v1/requests/:id', `/api/doc-review/v1/requests/${REQ_ID}`],
       ['GET /api/doc-review/v1/contracts/:id', `/api/doc-review/v1/contracts/${REQ_ID}`],
+      ['GET /api/doc-review/v1/files/:id', `/api/doc-review/v1/files/${REQ_ID}`],
+      ['HEAD /api/doc-review/v1/files/:id', `/api/doc-review/v1/files/${REQ_ID}`],
     ]) {
-      const off = async (headers = {}, query = '') => (await app.inject({ method: 'GET', url: url + query, headers })).statusCode
-      const on = async (headers = {}, query = '') => (await newPortalApp.inject({ method: 'GET', url: url + query, headers })).statusCode
+      const method = title.split(' ')[0]
+      const off = async (headers = {}, query = '') => (await app.inject({ method, url: url + query, headers })).statusCode
+      const on = async (headers = {}, query = '') => (await newPortalApp.inject({ method, url: url + query, headers })).statusCode
       measured[title] = {
         'выгрузка выключена: без ключа': await off(),
         'выгрузка выключена: ключ в заголовке': await off({ 'x-api-key': 'dr-synthetic-key' }),

@@ -470,6 +470,22 @@
   },
   {
     "method": "GET",
+    "url": "/api/doc-review/v1/files/:id",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: оригинал файла из пакета с докачкой (Range); межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.6)",
+    "body": null
+  },
+  {
+    "method": "HEAD",
+    "url": "/api/doc-review/v1/files/:id",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: заголовки оригинала файла из пакета без содержимого; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.6)",
+    "body": null
+  },
+  {
+    "method": "GET",
     "url": "/api/doc-review/v1/index",
     "kind": "apiKey",
     "require": null,

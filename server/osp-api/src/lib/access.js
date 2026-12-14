@@ -59,13 +59,17 @@ export const access = {
   user: ({ require, deny = 'Forbidden', rate = null, allowMustChange = false }) => ({ kind: 'user', require, deny, rate, allowMustChange }),
 }
 
-const routeKey = (method, url) => `${method === 'HEAD' ? 'GET' : method} ${url}`
+// HEAD, который Fastify создаёт сам из GET, — тот же маршрут: ключ списка и строка снимка у них общие (GET). HEAD, который маршрут
+// объявил сам (method: 'HEAD', exposeHeadRoute: false — свой обработчик, как у GET /api/doc-review/v1/files/:id), — отдельный маршрут:
+// своя запись в утверждённом списке (src/open-routes.js) и своя строка снимка прав.
+const routeKey = (method, url, own = false) => `${method === 'HEAD' && !own ? 'GET' : method} ${url}`
+const ownHead = (method, route) => method === 'HEAD' && route.exposeHeadRoute === false
 
 // userStatus (src/lib/userStatus.js) — статус учётки из своей базы; не задан — строка читается из
 // Supabase под токеном пользователя, как раньше.
 export function installAccess(app, { authenticate, limiters, openRoutes, userStatus = null, isSuperadmin = null }) {
   const table = []
-  const approved = new Map(openRoutes.map((r) => [routeKey(r.method, r.url), r]))
+  const approved = new Map(openRoutes.map((r) => [routeKey(r.method, r.url, r.method === 'HEAD'), r]))
   app.decorate('accessTable', table)
   app.decorateRequest('auth', null)
 
@@ -116,7 +120,7 @@ export function installAccess(app, { authenticate, limiters, openRoutes, userSta
       })
     } else {
       for (const method of methods) {
-        const listed = approved.get(routeKey(method, route.url))
+        const listed = approved.get(routeKey(method, route.url, ownHead(method, route)))
         if (!listed || listed.kind !== declared.kind) {
           throw new Error(`osp-api: маршрут ${method} ${route.url} открыт без входа, но его нет в утверждённом списке (src/open-routes.js)`)
         }
@@ -138,7 +142,7 @@ export function installAccess(app, { authenticate, limiters, openRoutes, userSta
     route.preHandler = [...guards, ...[].concat(route.preHandler ?? [])]
 
     for (const method of methods) {
-      if (method === 'HEAD') continue // HEAD создаётся сам из GET — отдельной строкой не ведём
+      if (method === 'HEAD' && !ownHead(method, route)) continue // HEAD создаётся сам из GET — отдельной строкой не ведём
       table.push({
         method,
         url: route.url,

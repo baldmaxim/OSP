@@ -405,8 +405,8 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
           }
         }
       }
-      // Адреса под префиксом, которых нет, и метод, которого нет: нет и данных.
-      for (const url of ['/files/' + fid(0x101), '/requests', '/contracts', '/events', '/changes']) {
+      // Адреса под префиксом, которых нет, и метод, которого нет: нет и данных. Файлы — отдельный набор: tests/osp-api/doc-review-files.test.mjs.
+      for (const url of ['/requests', '/contracts', '/files', '/events', '/changes']) {
         assert.ok((await get(url, withKey(K.ok), { remoteAddress: '203.0.113.40' })).statusCode >= 400, url)
       }
       assert.equal(digest(), before.tables)
@@ -701,7 +701,7 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
     it('исходный код выгрузки не обращается к doc_check_talk_*, функциям базы и записи (кроме журнала ключа)', () => {
       const code = (file) => fs.readFileSync(path.join(SERVER, 'src', ...file), 'utf8')
         .replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((line) => line.replace(/(^|\s)\/\/.*$/, '')).join('\n')
-      for (const file of [['routes', 'docReview.js'], ['lib', 'docReviewGuard.js'], ['lib', 'docReviewData.js'], ['lib', 'docReviewHash.js']]) {
+      for (const file of [['routes', 'docReview.js'], ['lib', 'docReviewGuard.js'], ['lib', 'docReviewData.js'], ['lib', 'docReviewHash.js'], ['lib', 'docReviewFiles.js']]) {
         const text = code(file)
         assert.ok(!/doc_check_talk/.test(text), `${file.join('/')}: отметки о прочтении`)
         assert.ok(!/\.write\(/.test(text), `${file.join('/')}: запись в базу`)
@@ -709,7 +709,13 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
         assert.ok(!/\brpc\b|select\s+public\.\w+\(/i.test(text), `${file.join('/')}: вызов функций базы`)
       }
       const routes = code(['routes', 'docReview.js'])
-      assert.equal((routes.match(/method: 'GET'/g) || []).length, 1, 'маршруты заводятся одним местом и только GET')
+      // Маршруты заводятся одним местом (route) и только GET; единственный HEAD — у файла (ТЗ, п. 4.6), с exposeHeadRoute: false.
+      assert.equal((routes.match(/method = 'GET'/g) || []).length, 1, 'метод по умолчанию — GET')
+      assert.equal((routes.match(/\bapp\.route\(/g) || []).length, 1, 'маршруты заводятся одним местом')
+      const declared = routes.split('\n').filter((line) => /^\s*route\(DOC_REVIEW_\w+_URL/.test(line))
+      assert.deepEqual(declared.map((line) => `${/, 'HEAD'\)\s*$/.test(line) ? 'HEAD' : 'GET'} ${/route\((\w+)/.exec(line)[1]}`), [
+        'GET DOC_REVIEW_ME_URL', 'GET DOC_REVIEW_INDEX_URL', 'GET DOC_REVIEW_REQUEST_URL', 'GET DOC_REVIEW_CONTRACT_URL',
+        'GET DOC_REVIEW_FILE_URL', 'HEAD DOC_REVIEW_FILE_URL'])
       assert.ok(/exposeHeadRoute: false/.test(routes))
       assert.ok(!/OPTIONS|method: '(POST|PUT|PATCH|DELETE|HEAD)'/.test(routes))
     })

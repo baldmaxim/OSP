@@ -9,8 +9,9 @@ import { OIDC_LOGIN_REASON, OIDC_CALLBACK_REASON } from './routes/oidc.js'
 import { SIGNUP_CHALLENGE_REASON, SIGNUP_REGISTER_REASON, SIGNUP_PREVIEW_REASON, SIGNUP_CONFIRM_REASON, SIGNUP_CLAIM_REASON, PASSWORD_FORGOT_REASON, PASSWORD_RESET_REASON } from './routes/signup.js'
 import { ESTIMAT_LIST_URL, ESTIMAT_ATTACH_URL, ESTIMAT_LIST_REASON, ESTIMAT_ATTACH_REASON } from './routes/estimatIntegration.js'
 import {
-  DOC_REVIEW_ME_URL, DOC_REVIEW_INDEX_URL, DOC_REVIEW_REQUEST_URL, DOC_REVIEW_CONTRACT_URL,
-  DOC_REVIEW_ME_REASON, DOC_REVIEW_INDEX_REASON, DOC_REVIEW_REQUEST_REASON, DOC_REVIEW_CONTRACT_REASON,
+  DOC_REVIEW_ME_URL, DOC_REVIEW_INDEX_URL, DOC_REVIEW_REQUEST_URL, DOC_REVIEW_CONTRACT_URL, DOC_REVIEW_FILE_URL,
+  DOC_REVIEW_ME_REASON, DOC_REVIEW_INDEX_REASON, DOC_REVIEW_REQUEST_REASON, DOC_REVIEW_CONTRACT_REASON, DOC_REVIEW_FILE_REASON,
+  DOC_REVIEW_FILE_HEAD_REASON,
 } from './routes/docReview.js'
 
 export const OPEN_ROUTES = [
@@ -23,6 +24,10 @@ export const OPEN_ROUTES = [
   { method: 'GET', url: DOC_REVIEW_INDEX_URL, kind: 'apiKey', reason: DOC_REVIEW_INDEX_REASON },
   { method: 'GET', url: DOC_REVIEW_REQUEST_URL, kind: 'apiKey', reason: DOC_REVIEW_REQUEST_REASON },
   { method: 'GET', url: DOC_REVIEW_CONTRACT_URL, kind: 'apiKey', reason: DOC_REVIEW_CONTRACT_REASON },
+  // Оригинал файла (ТЗ, п. 4.6): GET — содержимое потоком из хранилища с докачкой, HEAD — те же заголовки без тела. Единственный адрес
+  // выгрузки с HEAD: клиент проверяет размер и ETag, не читая объект.
+  { method: 'GET', url: DOC_REVIEW_FILE_URL, kind: 'apiKey', reason: DOC_REVIEW_FILE_REASON },
+  { method: 'HEAD', url: DOC_REVIEW_FILE_URL, kind: 'apiKey', reason: DOC_REVIEW_FILE_HEAD_REASON },
   {
     method: 'GET', url: '/api/health', kind: 'open',
     reason: 'Проверка «служба жива» для выкладки и мониторинга: отдаёт только признаки настройки, без данных',

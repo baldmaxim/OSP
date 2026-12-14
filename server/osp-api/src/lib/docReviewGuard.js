@@ -30,6 +30,9 @@ export const DOC_REVIEW_CALLS = Object.freeze(['me', 'index', 'request', 'contra
 export const callResource = (call) => `doc_review:${call}`
 // Сколько секунд просить подождать при отказе «слишком часто» и «недоступно»: окно предела — минута.
 export const RETRY_AFTER_SECONDS = 60
+// Предел одновременных скачиваний (limiters.docReviewDownloads) освобождается, как только кончается одно из них: просить подождать
+// минуту незачем.
+export const DOWNLOAD_RETRY_AFTER_SECONDS = 10
 
 export const TEXT = Object.freeze({
   off: 'Выгрузка заявок выключена на сервере',
@@ -38,6 +41,7 @@ export const TEXT = Object.freeze({
   scope: `${REFUSALS.forbidden_resource}: для выгрузки заявок на проверку ДП/ДС нужен отдельный ключ с разделом ${DOC_REVIEW_SCOPE}`,
   failBlocked: 'Слишком много запросов с неверным ключом — повторите через минуту',
   rate: 'Слишком много запросов по этому ключу — повторите через минуту',
+  downloads: 'Слишком много одновременных скачиваний по этому ключу — повторите, когда закончатся начатые',
 })
 
 // Ответ-ошибка по ТЗ, п. 4.8: { error, code }; Retry-After — у 429 и 503. Cache-Control: no-store — как у всех ответов выгрузки.
@@ -58,7 +62,7 @@ export function createDocReviewGuard({ config, apiKeys, limiters }) {
   const enabled = () => config.docReview?.enabled === true
 
   const check = (call) => async (request, reply) => {
-    request.docReview = { call, key: null, rows: null, reason: null }
+    request.docReview = { call, key: null, rows: null, reason: null, logged: false }
     const state = request.docReview
     if (!enabled()) {
       sendError(reply, 503, DB_UNAVAILABLE, TEXT.off, RETRY_AFTER_SECONDS)
@@ -109,15 +113,25 @@ export function createDocReviewGuard({ config, apiKeys, limiters }) {
   // Правка состояния вызова из обработчика: rows и reason попадут в журнал.
   const note = (request, patch) => { if (request.docReview) Object.assign(request.docReview, patch) }
 
-  // onResponse маршрута: строка журнала вызовов ключа.
+  // onResponse маршрута: строка журнала вызовов ключа. Пишется один раз: обрыв скачивания (logAborted) и конец ответа не повторяются.
   const log = async (request, reply) => {
     const state = request.docReview
-    if (!state?.key?.id) return
+    if (!state?.key?.id || state.logged) return
+    state.logged = true
     apiKeys.logCall({
-      keyId: state.key.id, resource: callResource(state.call), status: reply.statusCode, rows: state.rows,
+      keyId: state.key.id, resource: callResource(state.call), status: state.status ?? reply.statusCode, rows: state.rows,
       ms: reply.elapsedTime, ip: request.ip, reason: state.reason,
     })
   }
 
-  return { check, note, log, enabled }
+  // Клиент оборвал скачивание, не дочитав ответ: onResponse у Fastify при этом не вызывается. Строка журнала — с кодом начатого ответа
+  // (200 или 206) и причиной aborted: администратор видит, что файл не доставлен целиком.
+  const logAborted = (request, reply) => {
+    if (!request.docReview || request.docReview.logged) return
+    // Заголовки ещё не ушли — ответа не было вовсе: 499 («клиент закрыл соединение», как у nginx), а не код по умолчанию.
+    note(request, { reason: 'aborted', status: reply.raw.headersSent ? null : 499 })
+    return log(request, reply)
+  }
+
+  return { check, note, log, logAborted, enabled }
 }
