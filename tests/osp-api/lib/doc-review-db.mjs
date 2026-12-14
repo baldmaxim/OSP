@@ -12,6 +12,8 @@
 // Из 20270219 берётся только раздел 1 — ограничение «dp | ds | dp_conclusion»: остальное переносит таблицы прежнего раздела
 // /dp-requests, которых в тестовой базе нет. 20270226 и 20270228 не применяются: их триггеры сами заводят записи реестра на
 // каждую вставку заявки, а выгрузка читает только готовые записи (договор создаётся сидером явно).
+// Служебные функции получают отметку пропуска, как при загрузке в базу Яндекса (load-single-owner.sql, шаг 3): тогда права и
+// история работают, когда пишет сам сотрудник (db.write({ userId })).
 // Триггеры doc_check_requests_write_guard (автор := вошедший), doc_check_dp_conclusion_contract (запись реестра сама) и
 // doc_check_request_comments_stamp (время, автор и снимок вложений сообщения ставит база) выключены: сидер задаёт автора, время
 // и связи явно, как данные уже существуют.
@@ -154,6 +156,22 @@ ${files(MIGRATIONS)}
 -- 20270219_doc_check_dp_conclusion.sql, раздел 1: третий вид заявки.
 ${section(['migration', 'yandex', '20270219_doc_check_dp_conclusion.sql'], '-- ── 1. Третий тип заявки', '-- ── 2. Резерв')}
 ${files(MIGRATIONS_AFTER)}
+-- Служебные функции (SECURITY DEFINER) работают под отметкой пропуска, как после загрузки в базу Яндекса
+-- (migration/target/sql/load-single-owner.sql, шаг 3): иначе osp_can, is_negotiation_employee и триггеры истории не видят user_roles
+-- и таблицы заявок под правилами по строкам, когда пишет сам сотрудник (db.write({ userId })).
+DO $mark$
+DECLARE f record;
+BEGIN
+  FOR f IN SELECT p2.oid::regprocedure AS sig FROM pg_proc p2 JOIN pg_namespace n ON n.oid = p2.pronamespace
+           WHERE n.nspname = 'public' AND p2.prosecdef ORDER BY 1 LOOP
+    EXECUTE format('ALTER FUNCTION %s SET application_name = %L', f.sig, 'osp:internal');
+  END LOOP;
+END
+$mark$;
+-- Строку user_roles видит её владелец (prod-schema.sql: user_roles_select_self_or_admin): по ней триггер сообщения ставит имя автора.
+CREATE POLICY user_roles_select_self_or_admin ON public.user_roles FOR SELECT TO PUBLIC
+  USING (CASE WHEN (SELECT osp_private.bypass()) THEN true
+              ELSE ((SELECT osp_private.role_in('authenticated')) AND (user_id = (SELECT auth.uid()) OR (SELECT public.is_admin()))) END);
 ALTER TABLE public.doc_check_requests DISABLE TRIGGER doc_check_requests_write_guard;
 ALTER TABLE public.doc_check_requests DISABLE TRIGGER doc_check_dp_conclusion_contract;
 ALTER TABLE public.doc_check_request_comments DISABLE TRIGGER doc_check_request_comments_stamp;
@@ -206,6 +224,14 @@ export async function startDocReviewDb() {
       for (const d of dbs) { try { await d.close() } catch { /* закрыт */ } }
       pgdb.stop()
     },
+    // На время fn включены настоящие триггеры, которые сидер выключает (автор и права заявки, имя и время сообщения): сотрудник
+    // пишет через db.write({ userId }, …) так, как на проде. После — снова выключены.
+    async withRealTriggers(fn) {
+      const toggle = (state) => api.sql(`ALTER TABLE public.doc_check_requests ${state} TRIGGER doc_check_requests_write_guard;
+        ALTER TABLE public.doc_check_request_comments ${state} TRIGGER doc_check_request_comments_stamp`)
+      toggle('ENABLE')
+      try { return await fn() } finally { toggle('DISABLE') }
+    },
     uuid,
     id: nextId,
     lit,
@@ -218,8 +244,15 @@ export async function startDocReviewDb() {
     object: base.object,
     counterparty: base.counterparty,
     // Сотрудник справочника (user_roles): lawyer, economist, admin… Имя — full_name; email — только для проверки, что он не уходит.
-    employee({ id = nextId('emp'), role = 'lawyer', fullName = `Юрист ОСП ${id.slice(-4)}`, email = `emp${id.slice(-6)}@example.invalid`, approved = true, counterparty = null } = {}) {
+    // docCheck — право раздела «Заявки на проверку» у роли ('view' | 'edit' | null): нужно, когда сотрудник пишет в базу сам
+    // (db.write({ userId }) с настоящими триггерами, withRealTriggers); права общие для всей роли.
+    employee({ id = nextId('emp'), role = 'lawyer', fullName = `Юрист ОСП ${id.slice(-4)}`, email = `emp${id.slice(-6)}@example.invalid`, approved = true,
+      counterparty = null, docCheck = null } = {}) {
       base.role(role, { contracts: 'view' })
+      if (docCheck) {
+        api.sql(`INSERT INTO public.role_permissions (role, section, can_view, can_edit) VALUES (${lit(role)}, 'doc_check_requests', true, ${docCheck === 'edit'})
+          ON CONFLICT (role, section) DO UPDATE SET can_view = true, can_edit = EXCLUDED.can_edit`)
+      }
       api.sql(`INSERT INTO public.user_roles (user_id, role, is_approved, full_name, email, counterparty_id)
         VALUES (${lit(id)}, ${lit(role)}, ${approved}, ${lit(fullName)}, ${lit(email)}, ${lit(counterparty)})`)
       return id
@@ -278,7 +311,7 @@ export async function startDocReviewDb() {
       at = '2026-12-10T07:15:02.004Z', uploadedBy = null, uploadedByName = 'Сотрудник ОСП', notes = null, key = null } = {}) {
       api.sql(`INSERT INTO public.s3_documents (id, owner_type, owner_id, s3_key, file_name, mime_type, size_bytes, notes, uploaded_by, uploaded_by_name,
           created_at, doc_category, sha256, content_etag)
-        VALUES (${lit(id)}, ${lit(ownerType)}, ${lit(owner)}, ${lit(key || `${ownerType}/${owner}/${id}`)}, ${lit(name)}, ${lit(mime)}, ${Number(size)},
+        VALUES (${lit(id)}, ${lit(ownerType)}, ${lit(owner)}, ${lit(key || `${ownerType}/${owner}/${id}`)}, ${lit(name)}, ${lit(mime)}, ${size == null ? 'null' : Number(size)},
           ${lit(notes)}, ${lit(uploadedBy)}, ${lit(uploadedByName)}, ${lit(at)}, ${lit(category)}, ${lit(sha256)}, ${lit(etag)})`)
       return id
     },
@@ -290,7 +323,7 @@ export async function startDocReviewDb() {
     contract({ id = nextId('ctr'), type = 'dp', status = 'in_work', number = null, date = null, subject = null, object = null, counterparties = [],
       parent = null, request = null, tender = null, acceptedDate = null, signedDate = null, createdAt = '2026-12-10T07:12:31.900123Z', deletedAt = null,
       amount = 1234567.89, gpAmount = 111.11, vatRate = 20, phone = '+7 000 000-00-00', email = 'contract@example.invalid',
-      director = 'Директоров Д. Д.', comments = 'Тест: комментарий с суммой 1 000 ₽', bsm = 'Тест: БСМ', parties = true } = {}) {
+      director = 'Директоров Д. Д.', comments = 'Тест: комментарий с суммой 1 000 ₽', bsm = 'Тест: БСМ', parties = true, partyOrders = null } = {}) {
       api.sql(`INSERT INTO public.contracts (id, contract_number, contract_date, object_id, counterparty_id, status, record_type, parent_contract_id,
           doc_check_request_id, tender_id, accepted_date, signed_date, work_name, created_at, updated_at, deleted_at, contract_amount, gp_amount, vat_rate,
           phone, email, gen_director_name, comments, bsm)
@@ -298,7 +331,8 @@ export async function startDocReviewDb() {
           ${lit(request)}, ${lit(tender)}, ${lit(acceptedDate)}, ${lit(signedDate)}, ${lit(subject)}, ${lit(createdAt)}, ${lit(createdAt)}, ${lit(deletedAt)},
           ${amount}, ${gpAmount}, ${vatRate}, ${lit(phone)}, ${lit(email)}, ${lit(director)}, ${lit(comments)}, ${lit(bsm)})`)
       for (const [i, cp] of (parties ? counterparties : []).entries()) {
-        api.sql(`INSERT INTO public.contract_counterparties (contract_id, counterparty_id, sort_order) VALUES (${lit(id)}, ${lit(cp)}, ${i})`)
+        const order = partyOrders ? partyOrders[i] : i
+        api.sql(`INSERT INTO public.contract_counterparties (contract_id, counterparty_id, sort_order) VALUES (${lit(id)}, ${lit(cp)}, ${order == null ? 'null' : Number(order)})`)
       }
       return id
     },
@@ -306,7 +340,7 @@ export async function startDocReviewDb() {
       approvedCounterparty = false, notes = null } = {}) {
       api.sql(`INSERT INTO public.contract_appendices (id, contract_id, parent_id, appendix_number, number_manual, sort_order, name, approved_object,
           approved_counterparty, notes)
-        VALUES (${lit(id)}, ${lit(contract)}, ${lit(parent)}, ${lit(number)}, ${manual}, ${Number(sortOrder)}, ${lit(name)}, ${approvedObject},
+        VALUES (${lit(id)}, ${lit(contract)}, ${lit(parent)}, ${lit(number)}, ${manual}, ${sortOrder == null ? 'null' : Number(sortOrder)}, ${lit(name)}, ${approvedObject},
           ${approvedCounterparty}, ${lit(notes)})`)
       return id
     },
@@ -342,7 +376,7 @@ export async function startDocReviewDb() {
         FROM generate_series(1, ${Math.floor(files / 3)}) g;
         -- Записи истории.
         INSERT INTO public.doc_check_request_audit_log (id, request_id, event_type, field_name, old_value, new_value, description, changed_at, changed_by_role, changed_by_name)
-        SELECT ${uid('a4000000', 'g')}, ${uid('a1000000', `1 + (g - 1) * ${requests} / ${history}`)}, 'field_updated', 'notes', to_jsonb('было ' || g), to_jsonb('стало ' || g),
+        SELECT ${uid('a4000000', 'g')}, ${uid('a1000000', `1 + (g - 1)::bigint * ${requests} / ${history}`)}, 'field_updated', 'notes', to_jsonb('было ' || g), to_jsonb('стало ' || g),
                'Правка ' || g, TIMESTAMPTZ '2026-04-01' + g * interval '1 minute', 'lawyer', 'Синтетика'
         FROM generate_series(1, ${history}) g;
         -- Записи реестра: договор и ДС на каждую из первых заявок (стороны, приложения, файлы).

@@ -7,21 +7,24 @@
 //   • список разрешённых полей: ключи каждого пакета и индекса сверяются с перечнем из ТЗ рекурсивно, лишнее поле — падение;
 //     суммы и контакты есть в базе, но не в пакете; в исходном тексте модуля нет «select *»;
 //   • хеши: hash индекса = hash пакета для каждого элемента, hash пакета = stateHash от перечитанного JSON, ETag индекса;
-//   • что хеш не меняет (перестановка и цвет карточки) и что меняет (сообщение, имя файла, sha256, имя исполнителя, связь с реестром);
+//   • что хеш не меняет (перестановка и цвет карточки — правкой сотрудника с настоящими триггерами базы) и что меняет (сообщение,
+//     имя файла, sha256, имя исполнителя, статус, связь с реестром);
+//   • имена людей без почты: базовые триггеры пишут «ФИО, иначе почта», в ответе — null; свободный текст как есть;
+//   • пустые значения и порядок: size файла null, sortOrder приложения и порядок сторон null — как ноль;
 //   • черновики обсуждения: нет в files и fileIds, fileForDownload — null; файл тендера и чужие файлы — null;
 //   • один снимок: запись между запросами сборки в индекс не попадает (и без снимка — попала бы: контрольный прогон);
 //   • индекс читается пачкой (число запросов не растёт с числом заявок), отметки о прочтении не читаются, кеш хешей — до 60 с;
-//   • замер buildIndex на синтетике: 3 000 заявок, 30 000 файлов, 100 000 записей истории.
+//   • замер buildIndex на синтетике: 3 000 заявок, 30 000 файлов, 100 000 записей истории — время и задержка цикла событий.
 // Нужны зависимости сервера и PostgreSQL 17 (Docker: PG_TEST_MODE=docker). Без них файл пропускается — это не прохождение.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { performance } from 'node:perf_hooks'
+import { performance, monitorEventLoopDelay } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { startDocReviewDb, docReviewDbSkip } from './lib/doc-review-db.mjs'
 import {
-  createDocReviewData, buildIndex, buildRequestPackage, buildContractPackage, fileForDownload, INDEX_CACHE_MAX_MS,
+  createDocReviewData, buildIndex, buildRequestPackage, buildContractPackage, fileForDownload, INDEX_CACHE_MAX_MS, plainName,
 } from '../../server/osp-api/src/lib/docReviewData.js'
 import { stateHash, etagOf } from '../../server/osp-api/src/lib/docReviewHash.js'
 
@@ -44,7 +47,7 @@ const nul = (fn) => nullable(fn)
 
 const PERSON = { id: nul(UUID), name: nul(STR) }
 const STAFF = { id: UUID, name: nul(STR) }
-const FILE = { id: UUID, category: STR, name: STR, size: INT, mime: nul(STR), sha256: nul(HEX64), uploadedAt: TIME, uploadedBy: PERSON, note: nul(STR) }
+const FILE = { id: UUID, category: STR, name: STR, size: nul(INT), mime: nul(STR), sha256: nul(HEX64), uploadedAt: TIME, uploadedBy: PERSON, note: nul(STR) }
 
 const REQUEST_PACKAGE = {
   schema: oneOf(1),
@@ -113,6 +116,9 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
   const fid = (n) => db.uuid('fil', n)
   const mid = (n) => db.uuid('msg', n)
   const hid = (n) => db.uuid('his', n)
+  // Запись от имени сотрудника без ФИО (S.lawyerNoName) через настоящую обёртку db.write, с настоящими триггерами заявки и сообщения.
+  const asEmployee = (fn) => db.withRealTriggers(() => sdb.write({ userId: S.lawyerNoName, email: '' }, fn))
+  const historyRows = (id, field) => Number(db.sql(`select count(*) from public.doc_check_request_audit_log where request_id = '${id}' and field_name = '${field}'`))
 
   before(async () => {
     db = await startDocReviewDb()
@@ -125,10 +131,15 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
     S.objB = seed.object({ name: 'Тест: объект без кода', code: null })
     S.cpA = seed.counterparty({ name: 'ООО «Тест-Фасад»', inn: '7700000000' })
     S.cpB = seed.counterparty({ name: 'ООО Тест-Монтаж', inn: null })
+    S.cpC = seed.counterparty({ name: 'ООО Тест-Третий', inn: '7711111111' })
     S.tender = seed.tender()
     S.lawyer1 = seed.employee({ role: 'lawyer', fullName: 'Юрист Первый', email: 'lawyer1@example.invalid' })
     S.lawyer2 = seed.employee({ role: 'lawyer', fullName: 'Юрист Второй', email: 'lawyer2@example.invalid' })
-    S.lawyerNoName = seed.employee({ role: 'lawyer', fullName: '', email: 'noname@example.invalid' })
+    // Сотрудник без ФИО с правом правки раздела заявок: пишет через db.write({ userId }) с настоящими триггерами; база подписывает
+    // его сообщения и записи истории почтой.
+    S.lawyerNoName = seed.employee({ role: 'lawyer', fullName: '', email: 'noname@example.invalid', docCheck: 'edit' })
+    S.lawyerEmailName = seed.employee({ role: 'lawyer', fullName: 'x@example.invalid', email: 'x-lawyer@example.invalid' })
+    S.economistEmailName = seed.employee({ role: 'economist', fullName: 'econ@example.invalid', email: 'econ@example.invalid' })
     S.lawyer3 = seed.employee({ role: 'lawyer', fullName: 'Юрист Третий', email: 'lawyer3@example.invalid' })
     S.economist = seed.employee({ role: 'economist', fullName: 'Экономист Первый', email: 'economist@example.invalid' })
     S.engineer = seed.employee({ role: 'engineer', fullName: 'Инженер Не-Исполнитель', email: 'engineer@example.invalid' })
@@ -172,6 +183,19 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
     S.R5file = seed.file({ owner: S.R5, name: 'До переименования.docx', category: 'general' })
     seed.message({ request: S.R5, at: '2026-12-11T08:00:00Z', authorName: 'Юрист Третий', body: 'Одно сообщение' })
 
+    // R6 — имена-почта и пустые значения: в каждом поле имени у человека записан адрес (так пишут триггеры базы), у файла нет размера.
+    S.R6 = seed.request({ id: '60606060-0000-4000-8000-0000000010e6', type: 'ds', status: 'in_progress', object: S.objA, counterparty: S.cpA, createdBy: S.author,
+      createdByName: 'x@example.invalid', notes: 'Пишите на help@example.org — свободный текст как есть',
+      assignees: [S.lawyerEmailName, S.lawyer1], psdcResponsible: S.economistEmailName })
+    seed.file({ owner: S.R6, id: fid(0x501), name: 'Без размера.docx', size: null, uploadedByName: 'x@example.invalid', at: '2026-12-10T07:15:02.004Z' })
+    seed.message({ request: S.R6, id: mid(0x501), at: '2026-12-11T08:00:00Z', authorId: S.lawyerNoName, authorName: 'x@example.invalid', body: 'Пишите на help@example.org' })
+    seed.history({ request: S.R6, id: hid(0x501), at: '2026-12-10T08:00:00Z', event: 'field_updated', field: 'created_by_name', old: 'x@example.invalid', next: 'Сотрудник ОСП',
+      description: 'Автор заявки изменён', actorName: 'x@example.invalid', actorRole: 'admin' })
+    seed.history({ request: S.R6, id: hid(0x502), at: '2026-12-10T09:00:00Z', event: 'field_updated', field: 'created_by_name', old: 'Сотрудник ОСП', next: 'y@example.invalid',
+      description: 'Связь: help@example.org' })
+    seed.history({ request: S.R6, id: hid(0x503), at: '2026-12-10T10:00:00Z', event: 'field_updated', field: 'notes', old: 'Старый help@example.org', next: 'Пишите на help@example.org', description: null })
+    seed.history({ request: S.R6, id: hid(0x504), at: '2026-12-10T11:00:00Z', event: 'field_updated', field: 'color', old: 'red', next: 'blue', description: null })
+
     // Записи реестра. Идентификаторы заданы «против порядка»: индекс идёт по displayId, а не по id.
     S.P1 = seed.contract({ id: 'ffffffff-0000-4000-8000-0000000000a1', type: 'dp', number: '15-26', date: '2026-06-01', subject: 'Основной договор', object: S.objA,
       counterparties: [S.cpA, S.cpB], acceptedDate: '2026-06-02', signedDate: '2026-06-05' })
@@ -186,6 +210,14 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
     S.Q2 = seed.contract({ id: '44444444-0000-4000-8000-0000000000c2', type: 'ds_extra', number: '1', object: S.objB, parent: S.Q1 })
     S.P5 = seed.contract({ id: '55555555-0000-4000-8000-0000000000e1', type: 'dp', number: '17-26', object: S.objA, counterparties: [S.cpA], request: null })
     S.D5 = seed.contract({ id: '66666666-0000-4000-8000-0000000000e2', type: 'ds_extra', number: '1', object: S.objA, counterparties: [S.cpA], parent: S.P5, request: S.R5 })
+
+    // P6 (из заявки R6): пустой порядок сторон и приложений — как ноль, значение отдаётся как есть.
+    S.P6 = seed.contract({ id: '77777777-0000-4000-8000-0000000000f1', type: 'dp', number: '18-26', object: S.objA, counterparties: [S.cpA, S.cpB, S.cpC],
+      partyOrders: [1, null, -1], request: S.R6 })
+    S.apW = seed.appendix({ contract: S.P6, id: db.uuid('app', 0x23), sortOrder: -1, name: 'Минус один' })
+    S.apY = seed.appendix({ contract: S.P6, id: db.uuid('app', 0x20), sortOrder: 0, name: 'Ноль' })
+    S.apX = seed.appendix({ contract: S.P6, id: db.uuid('app', 0x21), sortOrder: null, name: 'Пусто' })
+    S.apZ = seed.appendix({ contract: S.P6, id: db.uuid('app', 0x22), sortOrder: 1, name: 'Один' })
 
     // Приложения D1: два уровня, ручной и автоматический номер, одинаковый sortOrder (порядок по id).
     S.A1 = seed.appendix({ contract: S.D1, id: db.uuid('app', 0x11), sortOrder: 2, name: 'Смета', number: '2', manual: true, approvedCounterparty: true, approvedObject: false })
@@ -396,7 +428,7 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       const byNumber = db.sql(`select id from public.doc_check_requests order by request_number`).split('\n')
       assert.deepEqual(body.requests.map((r) => r.id), byNumber)
       assert.ok(body.requests.length >= 5)
-      const inScope = [S.P1, S.D1, S.D2, S.D3, S.P4, S.D4, S.P5, S.D5]
+      const inScope = [S.P1, S.D1, S.D2, S.D3, S.P4, S.D4, S.P5, S.D5, S.P6]
       const byDisplay = db.sql(`select id from public.contracts where id in (${inScope.map((id) => `'${id}'`).join(',')}) order by display_id`).split('\n')
       assert.deepEqual(body.contracts.map((c) => c.id), byDisplay)
       assert.deepEqual(body.contracts.map((c) => c.displayId), body.contracts.map((c) => c.displayId).slice().sort((a, b) => a - b))
@@ -478,14 +510,129 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
     })
   })
 
+  describe('имена людей без почты', () => {
+    const walk = (value, path, parent, found) => {
+      if (typeof value === 'string') { if (value.includes('@')) found.push({ path, parent }); return found }
+      if (Array.isArray(value)) value.forEach((item, i) => walk(item, `${path}[${i}]`, value, found))
+      else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) walk(v, `${path}.${k}`, value, found)
+      return found
+    }
+    // Свободный текст — как есть (ТЗ, принцип 6): примечание, текст сообщения, описание и значения old/new истории не по полю имени автора.
+    const isFreeText = ({ path, parent }) => /\.(notes|text|description)$/.test(path) || (/\.(old|new)$/.test(path) && parent.field !== 'created_by_name')
+
+    it('plainName: значение со знаком «@» — null, прочее без изменений', () => {
+      assert.equal(plainName('x@example.invalid'), null)
+      assert.equal(plainName('Юрист Первый'), 'Юрист Первый')
+      assert.equal(plainName(null), null)
+      assert.equal(plainName(undefined), null)
+      assert.equal(plainName(''), '')
+    })
+
+    it('сотрудник без ФИО пишет сообщение и меняет заявку сам: база подписывает его почтой, в пакете — null', async () => {
+      await asEmployee(async (tx) => {
+        await tx.query(`insert into public.doc_check_request_comments (request_id, body) values ($1, $2)`, [S.R6, 'Сообщение сотрудника без ФИО'])
+        await tx.query(`update public.doc_check_requests set status = 'edo' where id = $1`, [S.R6])
+      })
+      // Условие теста: настоящие триггеры действительно записали почту в поля имён.
+      assert.equal(db.sql(`select author_name || '|' || author_user_id from public.doc_check_request_comments where body = 'Сообщение сотрудника без ФИО'`), `noname@example.invalid|${S.lawyerNoName}`)
+      assert.equal(db.sql(`select changed_by_name from public.doc_check_request_audit_log where request_id = '${S.R6}' and event_type = 'status_changed'`), 'noname@example.invalid')
+      const pkg = await requestPackage(S.R6)
+      const message = pkg.messages.find((m) => m.text === 'Сообщение сотрудника без ФИО')
+      assert.deepEqual(message.author, { id: S.lawyerNoName, name: null })
+      assert.equal(pkg.history.find((e) => e.event === 'status_changed').actor.name, null)
+    })
+
+    it('каждое поле имени: автор заявки, автор сообщения, актор истории, загрузивший файл, исполнитель, ответственный за ПСДЦ', async () => {
+      const pkg = await requestPackage(S.R6)
+      assert.deepEqual(pkg.request.author, { id: S.author, name: null })
+      assert.deepEqual(pkg.messages.find((m) => m.id === mid(0x501)).author, { id: S.lawyerNoName, name: null })
+      assert.equal(pkg.history.find((e) => e.id === hid(0x501)).actor.name, null)
+      assert.deepEqual(pkg.files.find((f) => f.id === fid(0x501)).uploadedBy, { id: null, name: null })
+      assert.deepEqual(pkg.request.assignees, [{ id: S.lawyerEmailName, name: null }, { id: S.lawyer1, name: 'Юрист Первый' }])
+      assert.deepEqual(pkg.request.psdcResponsible, { id: S.economistEmailName, name: null })
+      // История по полю created_by_name: имя в old/new — без почты, остальное значение как есть.
+      const renamed = pkg.history.filter((e) => e.field === 'created_by_name')
+      assert.deepEqual(renamed.map((e) => [e.id, e.old, e.new]), [[hid(0x501), null, 'Сотрудник ОСП'], [hid(0x502), 'Сотрудник ОСП', null]])
+    })
+
+    it('свободный текст отдаётся как есть: примечание, текст сообщения, описание и old/new истории по другим полям', async () => {
+      const pkg = await requestPackage(S.R6)
+      assert.equal(pkg.request.notes, 'Пишите на help@example.org — свободный текст как есть')
+      assert.equal(pkg.messages.find((m) => m.id === mid(0x501)).text, 'Пишите на help@example.org')
+      assert.equal(pkg.history.find((e) => e.id === hid(0x502)).description, 'Связь: help@example.org')
+      const notes = pkg.history.find((e) => e.id === hid(0x503))
+      assert.deepEqual([notes.old, notes.new], ['Старый help@example.org', 'Пишите на help@example.org'])
+    })
+
+    it('в JSON всех пакетов нет «@» вне свободного текста; в индексе нет вовсе', async () => {
+      const { body } = await data.index()
+      assert.equal(JSON.stringify(body).includes('@'), false)
+      const free = []
+      for (const item of body.requests) {
+        for (const hit of walk(await requestPackage(item.id), `request#${item.number}`, null, [])) {
+          assert.ok(isFreeText(hit), `почта вне свободного текста: ${hit.path}`)
+          free.push(hit.path)
+        }
+      }
+      for (const item of body.contracts) {
+        assert.deepEqual(walk(await contractPackage(item.id), `contract#${item.displayId}`, null, []), [])
+      }
+      // Проверка не пуста: свободный текст с «@» в пакете действительно есть.
+      assert.ok(free.some((p) => p.endsWith('.notes')) && free.some((p) => p.endsWith('.text')) && free.some((p) => p.endsWith('.description')))
+      assert.ok(free.some((p) => /\.old$/.test(p)) && free.some((p) => /\.new$/.test(p)))
+    })
+  })
+
+  describe('пустые значения и порядок', () => {
+    it('размер файла без значения в базе — size null; выдача файла тоже', async () => {
+      assert.equal(db.sql(`select size_bytes is null from public.s3_documents where id = '${fid(0x501)}'`), 't')
+      const pkg = await requestPackage(S.R6)
+      const file = pkg.files.find((f) => f.id === fid(0x501))
+      assert.equal(file.size, null)
+      assert.equal(file.name, 'Без размера.docx')
+      assert.equal((await data.fileForDownload(fid(0x501))).size, null)
+    })
+
+    it('пустой sortOrder приложения и пустой порядок стороны — как ноль при сортировке, в ответе null', async () => {
+      const pkg = await contractPackage(S.P6)
+      // -1, затем ноль и «пусто» (оба как 0 — по id), затем 1.
+      assert.deepEqual(pkg.appendices.map((a) => [a.id, a.sortOrder]), [[S.apW, -1], [S.apY, 0], [S.apX, null], [S.apZ, 1]])
+      // Стороны: -1, пусто (как 0), 1.
+      assert.deepEqual(pkg.contract.counterparties.map((c) => c.id), [S.cpC, S.cpB, S.cpA])
+      checkShape(pkg, CONTRACT_PACKAGE, 'P6')
+    })
+  })
+
   describe('что меняет и не меняет хеш', () => {
-    it('перестановка и цвет карточки на доске хеш заявки не меняют', async () => {
+    // Правка — от имени сотрудника (asEmployee) с настоящими триггерами базы: история заявки пишется только от вошедшего.
+    // Прежний тест правил служебной операцией, где триггер истории молчит, и не мог упасть.
+    it('перестановка в колонке и смена цвета сотрудником хеш заявки не меняют, хотя база пишет цвет в историю', async () => {
       const before = await requestPackage(S.R5)
-      seed.updateRequest(S.R5, { sortOrder: 99, color: 'green' })
-      assert.equal((await requestPackage(S.R5)).hash, before.hash)
-      seed.updateRequest(S.R5, { sortOrder: 3, color: 'violet' })
-      assert.equal((await requestPackage(S.R5)).hash, before.hash)
-      assert.equal(db.sql(`select sort_order || '|' || color from public.doc_check_requests where id = '${S.R5}'`), '3|violet')
+      const colorRows = historyRows(S.R5, 'color')
+      // Как DocCheckRequestsPage: update { status, sort_order } — статус прежний (карточка осталась в колонке).
+      await asEmployee((tx) => tx.query(`update public.doc_check_requests set status = status, sort_order = 99 where id = $1`, [S.R5]))
+      assert.equal((await requestPackage(S.R5)).hash, before.hash, 'перестановка в колонке')
+      await asEmployee((tx) => tx.query(`update public.doc_check_requests set color = 'green' where id = $1`, [S.R5]))
+      // Условие теста: база действительно записала смену цвета в историю заявки — иначе проверка пуста.
+      assert.equal(historyRows(S.R5, 'color'), colorRows + 1)
+      const after = await requestPackage(S.R5)
+      assert.equal(after.hash, before.hash, 'смена цвета')
+      assert.ok(after.history.every((e) => e.field !== 'color'), 'записи истории по цвету в пакет не входят')
+      assert.equal(db.sql(`select sort_order || '|' || color from public.doc_check_requests where id = '${S.R5}'`), '99|green')
+    })
+
+    it('смена статуса (перенос в другую колонку) — изменение карточки: хеш меняется, запись истории в пакете', async () => {
+      const before = await requestPackage(S.R5)
+      await asEmployee((tx) => tx.query(`update public.doc_check_requests set status = 'edo', sort_order = 5 where id = $1`, [S.R5]))
+      const after = await requestPackage(S.R5)
+      assert.notEqual(after.hash, before.hash)
+      assert.equal(after.request.status, 'edo')
+      const moved = after.history.filter((e) => e.event === 'status_changed')
+      assert.equal(moved.length, 1)
+      assert.deepEqual([moved[0].old, moved[0].new], ['in_progress', 'edo'])
+      // Имя сотрудника без ФИО база записала почтой — в пакете null.
+      assert.equal(db.sql(`select changed_by_name from public.doc_check_request_audit_log where request_id = '${S.R5}' and event_type = 'status_changed'`), 'noname@example.invalid')
+      assert.equal(moved[0].actor.name, null)
     })
 
     it('новое сообщение, переименование файла, появление sha256 и смена имени исполнителя хеш меняют', async () => {
@@ -683,6 +830,26 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
   })
 
   describe('кеш хешей индекса', () => {
+    it('часы, пошедшие назад, кеш не продлевают: отрицательный возраст — кеш истёк; часы по умолчанию монотонные', async () => {
+      let clock = 1_000_000
+      let reads = 0
+      const countingDb = { read: (who, fn, options) => { reads += 1; return sdb.read(who, fn, options) } }
+      const cached = createDocReviewData(countingDb, { cacheMs: 30_000, now: () => clock })
+      await cached.index()
+      clock += 10_000
+      await cached.index()
+      assert.equal(reads, 1, 'в пределах срока кеш действует')
+      clock -= 600_000
+      await cached.index()
+      assert.equal(reads, 2, 'часы ушли назад — кеш истёк')
+      // Без now берутся монотонные часы процесса: два вызова подряд делят кеш.
+      let reads2 = 0
+      const counting2 = { read: (who, fn, options) => { reads2 += 1; return sdb.read(who, fn, options) } }
+      const byDefault = createDocReviewData(counting2, { cacheMs: 30_000 })
+      assert.equal(await byDefault.index(), await byDefault.index())
+      assert.equal(reads2, 1)
+    })
+
     it('до 60 с — один и тот же ответ без обращения к базе; позже — новая сборка; предел не больше 60 с', async () => {
       let clock = 1_000_000
       let reads = 0
@@ -741,15 +908,22 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
         (select count(*) from public.s3_documents where id::text like 'a2000000%') || '|' ||
         (select count(*) from public.doc_check_request_audit_log where id::text like 'a4000000%')`), '3000|30000|100000')
 
+      // Задержка цикла событий во время сборки: сборка и хеши идут порциями по 200 пакетов и уступают процессу (osp-api — один на портал).
+      const loop = monitorEventLoopDelay({ resolution: 10 })
       const timings = []
       let index
+      loop.enable()
       for (let i = 0; i < 3; i += 1) {
         const start = performance.now()
         index = await data.index()
         timings.push(Math.round(performance.now() - start))
       }
+      loop.disable()
+      const ms = (ns) => Math.round(ns / 1e5) / 10
       const size = JSON.stringify(index.body).length
       t.diagnostic(`buildIndex: ${timings.join(', ')} мс (первый — холодный); заявок ${index.body.requests.length}, записей ${index.body.contracts.length}, тело индекса ${size} байт`)
+      t.diagnostic(`задержка цикла событий за три сборки (разрешение 10 мс): p50 ${ms(loop.percentile(50))}, p99 ${ms(loop.percentile(99))}, максимум ${ms(loop.max)} мс`)
+      assert.ok(ms(loop.percentile(99)) < 100, `цикл событий занят: p99 ${ms(loop.percentile(99))} мс (цель — меньше 100)`)
       assert.ok(index.body.requests.length >= N)
       assert.ok(index.body.contracts.length >= 2000)
       assert.ok(timings[0] < 10_000, `индекс строится ${timings[0]} мс: явная деградация (цель — до 2 с)`)
