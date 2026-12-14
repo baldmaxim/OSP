@@ -30,8 +30,10 @@
 // сообщения author_name, автор записи истории changed_by_name, загрузивший файл uploaded_by_name), поэтому у сотрудника без ФИО
 // в поле оказывается адрес. Любое имя со знаком «@» отдаётся как null (plainName): author.name, messages[].author.name,
 // history[].actor.name, files[].uploadedBy.name, имена исполнителей и ответственного за ПСДЦ (текущее ФИО из user_roles, пусто —
-// null) и значения old/new записей истории по полю created_by_name. Свободный текст (notes, text сообщения, description и
-// old/new истории по другим полям, имена файлов, manualAssignees) отдаётся как записан: ТЗ, принцип 6.
+// null) и значения old/new записей истории по полю created_by_name. manualAssignees — имена, внесённые текстом: элементы со знаком
+// «@» в список не попадают (остальные — как записаны, в прежнем порядке); то же — в массивах old/new записей истории по полю
+// manual_assignees. Свободный текст (notes, text сообщения, description и old/new истории по остальным полям, имена файлов)
+// отдаётся как записан: ТЗ, принцип 6.
 //
 // История: записи по полю color в пакет не входят — цвет карточки на доске хеш не меняет (ТЗ, п. 4.7), а база пишет смену
 // цвета в журнал заявки.
@@ -52,6 +54,11 @@ import { etagOf, stateHash } from './docReviewHash.js'
 export const SCHEMA_VERSION = 1
 // Предел кеша хешей индекса — ТЗ, п. 4.2: «не более 60 секунд».
 export const INDEX_CACHE_MAX_MS = 60_000
+// Предел размера индекса — ТЗ, п. 4.2: «если элементов станет больше 20 000, способ выдачи пересматривается». Индекс собирается в
+// памяти osp-api целиком (20 000 элементов ≈ 400–450 МБ кучи при потолке контейнера 1024 МБ), поэтому сверх предела сборка не
+// начинается: число элементов считается в том же снимке, до чтения пакетов. Предел — настройка OSP_DOC_REVIEW_MAX_ITEMS.
+export const DEFAULT_MAX_INDEX_ITEMS = 20_000
+export const INDEX_TOO_LARGE = 'OSP_DOC_REVIEW_TOO_LARGE'
 const SNAPSHOT = Object.freeze({ repeatableRead: true })
 // Сборка уступает циклу событий не реже чем каждые 200 пакетов и каждые ~10 мс работы: тяжёлые пакеты (длинная история) не
 // удерживают процесс дольше лёгких. osp-api — один процесс на портал, на нём же ходят остальные запросы.
@@ -113,6 +120,9 @@ const num = (value) => (value == null ? null : Number(value))
 // Имя без почты: значение со знаком «@» — null (см. шапку). Единственное место правила.
 export const plainName = (value) => (typeof value === 'string' && value.includes('@') ? null : value ?? null)
 const person = (id, name) => ({ id: lower(id), name: plainName(name) })
+// Исполнители, внесённые текстом: имена без почты (ТЗ, принцип 6 и п. 4). Элемент со знаком «@» в список не попадает; порядок остальных
+// и пустое значение — как записаны ([] вместо null).
+const manualNames = (list) => (Array.isArray(list) ? list.filter((name) => !(typeof name === 'string' && name.includes('@'))) : [])
 // Сравнение строк по кодовым единицам, не по локали: порядок не зависит от сортировки базы и настроек Node.
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 const byAtThenId = (a, b) => cmp(a.at, b.at) || cmp(a.id, b.id)
@@ -222,8 +232,13 @@ async function loadRequests(tx, id = null) {
   return { requests, staff, steps, comments, history, files }
 }
 
-// Значения old/new записи истории: у поля created_by_name это имя человека — без почты.
-const historyValue = (field, value) => (field === 'created_by_name' ? plainName(value ?? null) : value ?? null)
+// Значения old/new записи истории: у поля created_by_name это имя человека — без почты; у manual_assignees — массив имён, внесённых
+// текстом: элементы с «@» убираются так же, как из manualAssignees.
+const historyValue = (field, value) => {
+  if (field === 'created_by_name') return plainName(value ?? null)
+  if (field === 'manual_assignees' && Array.isArray(value)) return manualNames(value)
+  return value ?? null
+}
 
 // Сборка: без базы. project(пакет) → то, что оставить; для индекса это {id, number, hash}, и пакет сразу уходит в мусор.
 async function assembleRequests(raw, project = (pkg) => pkg) {
@@ -285,7 +300,7 @@ async function assembleRequests(raw, project = (pkg) => pkg) {
       tenderId: r.tender_id ?? null,
       author: person(r.created_by, r.created_by_name),
       assignees,
-      manualAssignees: r.manual_assignees || [],
+      manualAssignees: manualNames(r.manual_assignees),
       psdcResponsible: r.psdc_responsible_id ? staffOf(r.psdc_responsible_id, 'economist') : null,
       steps: (steps.get(r.id) || []).map((s) => ({ id: s.id, title: s.title, done: s.is_done === true })),
       contractId: r.contract_id ?? null,
@@ -400,9 +415,21 @@ const indexContract = (pkg) => ({ id: pkg.contract.id, displayId: pkg.contract.d
 
 const readRequest = async (tx, id) => { await tune(tx); return loadRequests(tx, id.toLowerCase()) }
 const readContract = async (tx, id) => { await tune(tx); return loadContracts(tx, id.toLowerCase()) }
-// Данные индекса читаются пачкой: десять запросов на всю выборку, группировка в Node — не запрос на каждую заявку.
-const readIndex = async (tx) => {
+// Данные индекса читаются пачкой: десять запросов на всю выборку, группировка в Node — не запрос на каждую заявку. Первым — подсчёт
+// элементов (заявки и записи реестра в охвате) в том же снимке: больше maxItems — ошибка INDEX_TOO_LARGE (с числом элементов и
+// пределом), пакеты не читаются и не собираются. Маршрут отдаёт её как 503 OSP_UNAVAILABLE и пишет число в журнал службы.
+async function checkIndexSize(tx, maxItems) {
+  const { rows } = await tx.query(`
+    SELECT (SELECT count(*) FROM public.doc_check_requests) AS requests,
+           (SELECT count(*) FROM public.contracts c WHERE ${contractScopeSql('c')}) AS contracts`)
+  const count = Number(rows[0].requests) + Number(rows[0].contracts)
+  if (count > maxItems) {
+    throw Object.assign(new Error(`индекс выгрузки: ${count} элементов, предел ${maxItems}`), { code: INDEX_TOO_LARGE, count, limit: maxItems })
+  }
+}
+const readIndex = async (tx, maxItems = Infinity) => {
   await tune(tx)
+  await checkIndexSize(tx, maxItems)
   const requests = await loadRequests(tx)
   const contracts = await loadContracts(tx)
   return { requests, contracts }
@@ -431,9 +458,9 @@ export async function buildContractPackage(tx, id) {
 }
 
 // Тело индекса: чтение и сборка в переданной транзакции. Процессу сервера нужен createDocReviewData().index(): он собирает после
-// закрытия транзакции.
-export async function buildIndex(tx) {
-  return assembleIndex(await readIndex(tx))
+// закрытия транзакции. maxItems — предел числа элементов (по умолчанию без предела; сервер — DEFAULT_MAX_INDEX_ITEMS).
+export async function buildIndex(tx, { maxItems = Infinity } = {}) {
+  return assembleIndex(await readIndex(tx, maxItems))
 }
 
 // Файл для выдачи: то же условие отбора, что у пакетов (fileScopeSql), поэтому черновик обсуждения, файл тендера и любой
@@ -463,15 +490,19 @@ export async function fileForDownload(source, fileId) {
 
 // ── С открытием снимка и кешем индекса ─────────────────────────────────────────────────────────────────
 // options.cacheMs — срок кеша индекса (по умолчанию и не больше 60 с; 0 — без кеша, как в тестах); options.dbOptions — параметры
-// db.read (сроки операции); options.now — монотонные часы в мс (по умолчанию performance.now(); тесты). Часы, показавшие
-// меньше, чем при сборке, кеш не продлевают: отрицательный возраст — кеш истёк. Тело индекса из кеша общее для всех вызовов —
-// не менять. Транзакция снимка содержит только запросы; сборка и хеши — после её закрытия, с уступкой циклу событий.
+// db.read (сроки операции); options.now — монотонные часы в мс (по умолчанию performance.now(); тесты); options.maxItems — предел
+// числа элементов индекса (по умолчанию DEFAULT_MAX_INDEX_ITEMS, ошибка INDEX_TOO_LARGE выше него). Часы, показавшие меньше, чем
+// при сборке, кеш не продлевают: отрицательный возраст — кеш истёк. Тело индекса из кеша общее для всех вызовов — не менять.
+// Транзакция снимка содержит только запросы; сборка и хеши — после её закрытия, с уступкой циклу событий. clearCache() сбрасывает
+// кеш и идущую сборку: её результат в кеш не попадает (счётчик поколений), её ждавшие вызовы получают свой, прежний снимок.
 export function createDocReviewData(db, options = {}) {
   const cacheMs = Math.min(Math.max(Number(options.cacheMs ?? INDEX_CACHE_MAX_MS) || 0, 0), INDEX_CACHE_MAX_MS)
+  const maxItems = Number.isFinite(Number(options.maxItems)) && Number(options.maxItems) > 0 ? Number(options.maxItems) : DEFAULT_MAX_INDEX_ITEMS
   const now = options.now || (() => performance.now())
   const snapshot = (fn) => db.read(null, fn, { ...options.dbOptions, ...SNAPSHOT })
   let cached = null
   let pending = null
+  let generation = 0
 
   async function index() {
     if (cacheMs > 0) {
@@ -483,17 +514,20 @@ export function createDocReviewData(db, options = {}) {
     }
     // Возраст кеша — от начала сборки: снимок базы взят тогда, а не когда сборка закончилась.
     const startedAt = now()
+    const mine = generation
     const run = (async () => {
-      const raw = await snapshot(readIndex)
+      const raw = await snapshot((tx) => readIndex(tx, maxItems))
       const body = await assembleIndex(raw)
       return { body, etag: etagOf(body) }
     })()
     if (cacheMs <= 0) return run
-    pending = run.then((value) => {
-      cached = { at: startedAt, value }
+    // Сброс кеша во время сборки: её результат — устаревший снимок, в кеш он не пишется, а следующий вызов начинает свою сборку.
+    const tracked = run.then((value) => {
+      if (mine === generation) cached = { at: startedAt, value }
       return value
-    }).finally(() => { pending = null })
-    return pending
+    }).finally(() => { if (pending === tracked) pending = null })
+    pending = tracked
+    return tracked
   }
 
   return {
@@ -507,6 +541,10 @@ export function createDocReviewData(db, options = {}) {
     },
     index,
     fileForDownload: (fileId) => fileForDownload(db, fileId),
-    clearCache() { cached = null },
+    clearCache() {
+      generation += 1
+      cached = null
+      pending = null
+    },
   }
 }

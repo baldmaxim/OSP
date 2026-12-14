@@ -182,11 +182,11 @@ export function buildLarixTargets(config, { db, deps = defaultDeps }) {
 
 export const larixSecrets = (config) => [config.larix.password, config.larix.username, config.supabaseServiceKey]
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
-// В журнал не попадают: заголовки входа, cookie, жетон сайта и любые токены (ответы Keycloak и Admin API в журнал не пишутся,
-// это страховка на случай ошибки в коде).
+// В журнал не попадают: заголовки входа, cookie, жетон сайта, ключ API (X-API-Key: расценки, выгрузка заявок) и любые токены
+// (ответы Keycloak и Admin API в журнал не пишутся, это страховка на случай ошибки в коде).
 export const LOG_REDACT = ['req.headers.authorization', 'req.headers.cookie', 'req.headers["x-osp-csrf"]', 'req.headers["x-osp-web"]',
-  'req.headers["x-osp-activity"]', 'res.headers["set-cookie"]', '*.access_token', '*.refresh_token', '*.id_token', '*.code_verifier',
-  '*.client_secret', '*.password', '*.authorization', '*.cookie']
+  'req.headers["x-osp-activity"]', 'req.headers["x-api-key"]', 'res.headers["set-cookie"]', '*.access_token', '*.refresh_token', '*.id_token',
+  '*.code_verifier', '*.client_secret', '*.password', '*.authorization', '*.cookie', '*["x-api-key"]']
 function withLogSafety(logger) {
   if (!logger || typeof logger !== 'object' || typeof logger.child === 'function') return logger
   return {

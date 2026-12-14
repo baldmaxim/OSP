@@ -36,12 +36,24 @@ describe('выгрузка заявок ДП/ДС: настройка и про�
   })
 
   it('OSP_DOC_REVIEW: пусто и 0 — выключено, 1 — включено, другое значение — ошибка запуска', () => {
-    for (const raw of [undefined, '', '  ', '0']) assert.deepEqual(config.parseDocReview({ OSP_DOC_REVIEW: raw }), { enabled: false }, `«${raw}»`)
-    for (const raw of ['1', ' 1 ']) assert.deepEqual(config.parseDocReview({ OSP_DOC_REVIEW: raw }), { enabled: true })
+    for (const raw of [undefined, '', '  ', '0']) assert.deepEqual(config.parseDocReview({ OSP_DOC_REVIEW: raw }), { enabled: false, maxIndexItems: 20000 }, `«${raw}»`)
+    for (const raw of ['1', ' 1 ']) assert.deepEqual(config.parseDocReview({ OSP_DOC_REVIEW: raw }), { enabled: true, maxIndexItems: 20000 })
     for (const raw of ['true', 'yes', 'on', '2', '01', 'да', '1,0']) assert.throws(() => config.parseDocReview({ OSP_DOC_REVIEW: raw }), /OSP_DOC_REVIEW/, raw)
     assert.equal(config.loadConfig({}).docReview.enabled, false, 'по умолчанию выключено')
     assert.equal(config.loadConfig({ OSP_DOC_REVIEW: '1' }).docReview.enabled, true)
     assert.throws(() => config.loadConfig({ OSP_DOC_REVIEW: 'включить' }), /OSP_DOC_REVIEW/)
+  })
+
+  // ТЗ, п. 4.2: «если элементов станет больше 20 000, способ выдачи пересматривается» — предел памяти службы, настройка.
+  it('OSP_DOC_REVIEW_MAX_ITEMS: по умолчанию 20 000, целое от 1; нецелое, ноль, минус, текст — ошибка запуска', () => {
+    assert.equal(config.DOC_REVIEW_MAX_ITEMS, 20000)
+    assert.equal(config.loadConfig({}).docReview.maxIndexItems, 20000)
+    assert.equal(config.parseDocReview({ OSP_DOC_REVIEW_MAX_ITEMS: '' }).maxIndexItems, 20000)
+    assert.equal(config.parseDocReview({ OSP_DOC_REVIEW: '1', OSP_DOC_REVIEW_MAX_ITEMS: ' 5000 ' }).maxIndexItems, 5000)
+    assert.equal(config.loadConfig({ OSP_DOC_REVIEW_MAX_ITEMS: '40000' }).docReview.maxIndexItems, 40000)
+    for (const raw of ['0', '-5', '1.5', '2e4', '20 000', 'много', '0x10', '1234567890']) {
+      assert.throws(() => config.parseDocReview({ OSP_DOC_REVIEW_MAX_ITEMS: raw }), /OSP_DOC_REVIEW_MAX_ITEMS/, raw)
+    }
   })
 
   it('пределы по умолчанию — ТЗ, п. 4.8: 300 запросов в минуту на ключ и 4 одновременных скачивания', () => {
@@ -62,9 +74,25 @@ describe('выгрузка заявок ДП/ДС: настройка и про�
     assert.equal(routes.etagMatches(routes.parseIfNoneMatch('*'), etag), true)
     assert.equal(routes.etagMatches(routes.parseIfNoneMatch(other), etag), false)
     assert.equal(routes.etagMatches([], etag), false)
-    for (const bad of ['abc', etag.slice(1, -1), 'W/abc', `${etag} ${other}`, '*, "x"', '"a', 'W/', '"a"b', `${etag},`]) {
+    for (const bad of ['abc', etag.slice(1, -1), 'W/abc', `${etag} ${other}`, '*, "x"', '"a', 'W/', '"a"b', `${etag},abc`, `${etag}, W/`, '*,', ', *', '* *']) {
       assert.equal(routes.parseIfNoneMatch(bad), null, bad)
     }
+  })
+
+  // RFC 9110, п. 5.6.1.2: получатель обязан разобрать и игнорировать разумное число пустых элементов списка.
+  it('If-None-Match: пустые элементы списка пропускаются, неверный непустой элемент по-прежнему — null', () => {
+    const etag = `"${'a'.repeat(64)}"`
+    const other = `"${'b'.repeat(64)}"`
+    for (const header of [`${etag},`, `, ${etag}`, `,${etag}`, `${etag}, , ${other}`, `${etag},,${other}`, ` , ${etag} , `, `W/${etag},`]) {
+      const tags = routes.parseIfNoneMatch(header)
+      assert.ok(Array.isArray(tags), `«${header}» разобрано`)
+      assert.equal(routes.etagMatches(tags, etag), true, `«${header}» совпадает с ETag`)
+    }
+    assert.deepEqual(routes.parseIfNoneMatch(`${etag}, , ${other}`), [etag, other])
+    assert.deepEqual(routes.parseIfNoneMatch(`, ${etag}`), [etag])
+    // Из одних пустых элементов — нет ни одного тега: как отсутствие заголовка (совпадения нет), а не ошибка.
+    for (const header of [',', ', ,', ' ,, ,']) assert.deepEqual(routes.parseIfNoneMatch(header), [], header)
+    assert.equal(routes.etagMatches(routes.parseIfNoneMatch(`${other},`), etag), false)
   })
 
   describe('проверка ключа и методы на подменённом хранилище ключей', () => {

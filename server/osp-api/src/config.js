@@ -486,10 +486,16 @@ export function parseSecurity(env) {
 // запуска: опечатка не должна молча оставить выгрузку выключенной или включённой. Маршруты регистрируются всегда (снимок
 // прав не зависит от настроек): при выключенной выгрузке они отвечают 503 OSP_UNAVAILABLE. Нужны своя база Яндекса и ключ
 // портала с разделом doc_review; без базы ответ тоже 503.
+// OSP_DOC_REVIEW_MAX_ITEMS — предел размера индекса (заявки и записи реестра в охвате), по умолчанию 20 000 (ТЗ, п. 4.2): индекс
+// собирается в памяти службы целиком (20 000 элементов ≈ 400–450 МБ кучи при потолке контейнера 1024 МБ). Сверх предела сборка не
+// начинается, метод /index отвечает 503 OSP_UNAVAILABLE, в журнале службы — число элементов и предел. Целое от 1; иное — ошибка запуска.
+export const DOC_REVIEW_MAX_ITEMS = 20_000
 export function parseDocReview(env) {
   const raw = String(env.OSP_DOC_REVIEW ?? '').trim()
   if (raw && raw !== '0' && raw !== '1') throw new Error('OSP_DOC_REVIEW: допустимы 0 или 1')
-  return { enabled: raw === '1' }
+  const max = String(env.OSP_DOC_REVIEW_MAX_ITEMS ?? '').trim()
+  if (max && !/^[1-9]\d{0,8}$/.test(max)) throw new Error('OSP_DOC_REVIEW_MAX_ITEMS: целое число от 1 (по умолчанию 20000)')
+  return { enabled: raw === '1', maxIndexItems: max ? Number(max) : DOC_REVIEW_MAX_ITEMS }
 }
 
 export function parseSupplyImport(env) {

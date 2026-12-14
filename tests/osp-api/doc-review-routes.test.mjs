@@ -333,6 +333,63 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
         assert.equal((await get('/index', withKey(K.ok), { remoteAddress: '203.0.113.32' })).statusCode, 500)
       } finally { Object.assign(data, original) }
     })
+
+    // ТЗ, п. 4.2: больше 20 000 элементов — способ выдачи пересматривается; индекс собирается в памяти службы целиком, поэтому сверх
+    // предела (OSP_DOC_REVIEW_MAX_ITEMS) он не собирается: клиент получает 503 с Retry-After, администратор — строку в журнале службы.
+    it('индекс больше предела (маленький предел): 503 OSP_UNAVAILABLE с Retry-After, в журнале службы — число элементов и предел; пакеты и me работают', async () => {
+      const count = (await app.docReviewData.index()).body
+      const items = count.requests.length + count.contracts.length
+      const small = await makeApp({ docReviewData: { now: () => clock.t, maxItems: 3 } })
+      const from = logs.length
+      const res = await get('/index', withKey(K.ok), { target: small, remoteAddress: '203.0.113.35' })
+      assertError(res, 503, 'OSP_UNAVAILABLE')
+      assert.equal(res.headers['retry-after'], RETRY)
+      assert.equal(res.headers.etag, undefined, 'тела и ETag нет')
+      assert.equal((await get('/me', withKey(K.ok), { target: small, remoteAddress: '203.0.113.35' })).statusCode, 200)
+      assert.equal((await get(`/requests/${S.R1}`, withKey(K.ok), { target: small, remoteAddress: '203.0.113.35' })).statusCode, 200)
+      await settle()
+      const lines = logs.slice(from).flatMap((chunk) => String(chunk).split('\n')).filter(Boolean).map((line) => JSON.parse(line))
+      const error = lines.find((l) => l.msg === 'doc-review data')
+      assert.ok(error, 'ошибка сборки записана в журнал службы')
+      assert.equal(error.level, 50)
+      assert.deepEqual([error.code, error.count, error.limit], ['OSP_DOC_REVIEW_TOO_LARGE', items, 3])
+      assert.ok(items > 3)
+      // Предел задаётся настройкой службы: OSP_DOC_REVIEW_MAX_ITEMS → config.docReview.maxIndexItems.
+      const byConfig = await makeApp({ docReview: { enabled: true, maxIndexItems: 3 }, docReviewData: { now: () => clock.t } })
+      assertError(await get('/index', withKey(K.ok), { target: byConfig, remoteAddress: '203.0.113.35' }), 503, 'OSP_UNAVAILABLE')
+      const roomy = await makeApp({ docReview: { enabled: true, maxIndexItems: items }, docReviewData: { now: () => clock.t } })
+      assert.equal((await get('/index', withKey(K.ok), { target: roomy, remoteAddress: '203.0.113.35' })).statusCode, 200)
+    })
+
+    // Временные отказы базы — повторяемые: 57014 (statement_timeout), 55P03 (lock_timeout: бывает во время migrate), 40001 и 40P01
+    // (откат из-за гонки), 25P03 (простой в транзакции). Клиент должен подождать и повторить (ТЗ, п. 4.8), а не считать это сбоем кода.
+    it('временные отказы базы при сборке (57014, 55P03, 40001, 40P01, 25P03; в том числе в cause) — 503 OSP_UNAVAILABLE с Retry-After, а не 500', async () => {
+      const data = app.docReviewData
+      const original = { index: data.index, requestPackage: data.requestPackage, contractPackage: data.contractPackage }
+      const messages = {
+        57014: 'canceling statement due to statement timeout', '55P03': 'canceling statement due to lock timeout',
+        40001: 'could not serialize access', '40P01': 'deadlock detected', '25P03': 'terminating connection due to idle-in-transaction timeout',
+      }
+      try {
+        for (const [code, message] of Object.entries(messages)) {
+          for (const wrap of [(e) => e, (e) => Object.assign(new Error('сборка пакета не удалась'), { cause: e })]) {
+            const fail = () => Promise.reject(wrap(Object.assign(new Error(message), { code })))
+            data.index = fail
+            data.requestPackage = fail
+            data.contractPackage = fail
+            for (const url of ['/index', `/requests/${S.R1}`, `/contracts/${S.D1}`]) {
+              const res = await get(url, withKey(K.ok), { remoteAddress: '203.0.113.33' })
+              assertError(res, 503, 'OSP_UNAVAILABLE')
+              assert.equal(res.headers['retry-after'], RETRY, `${code} ${url}`)
+              assert.equal(res.json().error, 'Сервис временно недоступен, повторите через минуту')
+            }
+          }
+        }
+        // Ошибки данных (нарушение ограничения), не временные, остаются ошибкой службы: повтор ничего не изменит.
+        data.index = () => Promise.reject(Object.assign(new Error('duplicate key'), { code: '23505' }))
+        assert.equal((await get('/index', withKey(K.ok), { remoteAddress: '203.0.113.33' })).statusCode, 500)
+      } finally { Object.assign(data, original) }
+    })
   })
 
   describe('только чтение: GET; остальные методы и HEAD не обслуживаются и ничего не пишут', () => {
@@ -437,6 +494,20 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
     it('неверный заголовок If-None-Match (не «*» и не список тегов в кавычках) — 400 OSP_BAD_REQUEST', async () => {
       for (const header of [first.res.headers.etag.slice(1, -1), 'W/abc', `${first.res.headers.etag} ${first.res.headers.etag}`, '"a" "b"', '*, "x"']) {
         assertError(await get('/index', { ...withKey(K.ok), 'if-none-match': header }, { remoteAddress: '203.0.113.62' }), 400, 'OSP_BAD_REQUEST')
+      }
+    })
+
+    // RFC 9110, п. 5.6.1.2: пустые элементы списка получатель обязан разобрать и проигнорировать; ошибка — только в непустом элементе.
+    it('If-None-Match с пустыми элементами списка: пустые пропускаются (304 при совпадении, 200 без него); 400 — только при непустом неверном элементе', async () => {
+      const etag = first.res.headers.etag
+      const other = `"${'0'.repeat(64)}"`
+      const status = async (header) => (await get('/index', { ...withKey(K.ok), 'if-none-match': header }, { remoteAddress: '203.0.113.64' })).statusCode
+      for (const header of [`${etag},`, `, ${etag}`, `,${etag}`, `${other}, , ${etag}`, `${etag}, , ${other}`, ` , ${etag} , `, `W/${etag},`, `${etag},,${other}`]) {
+        assert.equal(await status(header), 304, `«${header}»`)
+      }
+      for (const header of [',', ', ,', `${other},`, `, ${other}`, `${other}, , ${other}`]) assert.equal(await status(header), 200, `«${header}»`)
+      for (const header of [`${etag}, abc`, `, abc`, `${etag},, "a" "b"`, `*,`, `, *`, `${etag}, W/`]) {
+        assertError(await get('/index', { ...withKey(K.ok), 'if-none-match': header }, { remoteAddress: '203.0.113.64' }), 400, 'OSP_BAD_REQUEST')
       }
     })
 
@@ -567,14 +638,62 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
     })
 
     it('журнал службы не содержит ключей и адресов с параметрами', async () => {
+      await settle()
+      const from = logs.length
       await get(`/me?key=${K.ok.secret}`, {}, { remoteAddress: '203.0.113.81' })
       await get(`/requests/${S.R1}?key=${K.ok.secret}`, withKey(K.ok), { remoteAddress: '203.0.113.81' })
       await get('/me', { 'x-api-key': 'osp_wrong_for_log' }, { remoteAddress: '203.0.113.81' })
+      await get('/me', withKey(K.ok), { remoteAddress: '203.0.113.81' })
       await app.apiKeys.idle()
-      const text = logs.join('\n')
+      // Сначала — что строки службы перехвачены вообще: иначе отсутствие ключа ничего не доказывает (пустой журнал «чист»).
+      const lines = logs.slice(from).flatMap((chunk) => String(chunk).split('\n')).filter(Boolean).map((line) => JSON.parse(line))
+      const answered = lines.filter((l) => l.msg === 'request')
+      assert.deepEqual(answered.map((l) => [l.method, l.route, l.status]), [
+        ['GET', '/api/doc-review/v1/me', 401], ['GET', '/api/doc-review/v1/requests/:id', 200],
+        ['GET', '/api/doc-review/v1/me', 401], ['GET', '/api/doc-review/v1/me', 200],
+      ], 'строка ответа службы на каждый из четырёх запросов')
+      const text = logs.slice(from).join('\n')
       for (const key of Object.values(K)) assert.ok(!text.includes(key.secret), 'ключ в журнале службы')
       for (const secret of ['osp_wrong_for_log', 'rk-env-synthetic-key']) assert.ok(!text.includes(secret))
       assert.ok(!/key=/i.test(text), 'адрес с ?key= в журнале службы')
+    })
+
+    // Заголовки запроса в строке журнала (request.log.info({ headers })) — страховка на случай ошибки в коде: ключ маскируется на
+    // любом уровне вложенности, как и authorization, cookie и токены (LOG_REDACT в src/app.js).
+    it('request.log.info({ headers }) с ключом: X-API-Key в журнале службы маскируется', async () => {
+      const { LOG_REDACT } = await import(path.join(SERVER, 'src', 'app.js'))
+      assert.ok(LOG_REDACT.includes('req.headers["x-api-key"]') && LOG_REDACT.includes('*["x-api-key"]'))
+      const { default: Fastify } = await import(path.join(SERVER, 'node_modules', 'fastify', 'fastify.js'))
+      const out = []
+      // Сериализатор req оставляет заголовки в строке (в приложении он их отбрасывает): перечень LOG_REDACT решает, что скрыть.
+      const probe = Fastify({ logger: { level: 'info', stream: { write: (line) => out.push(line) }, redact: { paths: LOG_REDACT, censor: '[скрыто]' },
+        serializers: { req: (req) => ({ method: req.method, url: req.url, headers: req.headers }) } } })
+      probe.get('/probe', async (request) => {
+        request.log.info({ headers: request.headers }, 'заголовки')
+        request.log.info({ req: { headers: request.headers } }, 'запрос')
+        request.log.info({ headers: { 'x-api-key': 'вложенный-ключ', 'X-Api-Key': 'как-есть' } }, 'вложенный')
+        return { ok: true }
+      })
+      await probe.ready()
+      const secret = 'osp_probe_key_must_not_leak'
+      await probe.inject({ method: 'GET', url: '/probe', headers: { 'x-api-key': secret, authorization: 'Bearer abc-token', 'user-agent': 'osp-doc-sync/1' } })
+      await probe.close()
+      const text = out.join('\n')
+      const probed = out.map((l) => JSON.parse(l)).filter((l) => ['заголовки', 'запрос', 'вложенный'].includes(l.msg))
+      assert.equal(probed.length, 3, 'строки проверки перехвачены')
+      assert.ok(!text.includes(secret) && !text.includes('вложенный-ключ'), `ключ в журнале: ${out.filter((l) => l.includes(secret)).join('')}`)
+      assert.ok(!text.includes('abc-token'), 'authorization в журнале')
+      assert.equal(probed[0].headers['x-api-key'], '[скрыто]')
+      assert.equal(probed[1].req.headers['x-api-key'], '[скрыто]')
+      assert.equal(probed[2].headers['x-api-key'], '[скрыто]')
+      assert.equal(probed[0].headers['user-agent'], 'osp-doc-sync/1', 'остальные заголовки не скрываются')
+      // Настоящее приложение: тот же перечень подключён к его журналу.
+      const before = logs.length
+      app.log.info({ headers: { 'x-api-key': K.ok.secret } }, 'проба ключа')
+      app.log.info({ req: { headers: { 'x-api-key': K.ok.secret } } }, 'проба запроса')
+      const own = logs.slice(before).join('\n')
+      assert.ok(own.includes('проба ключа') && own.includes('проба запроса'), 'строки пробы перехвачены')
+      assert.ok(!own.includes(K.ok.secret), 'ключ в журнале приложения')
     })
   })
 

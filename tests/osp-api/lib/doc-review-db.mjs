@@ -279,8 +279,10 @@ export async function startDocReviewDb() {
     },
     // Правка полей заявки служебной операцией (триггеры истории от базы без вошедшего ничего не пишут).
     updateRequest(id, set) {
-      const cols = { sortOrder: 'sort_order', color: 'color', status: 'status', notes: 'notes', assignees: 'assignee_ids', psdcResponsible: 'psdc_responsible_id', deletedAt: 'deleted_at', archivedAt: 'archived_at' }
-      const parts = Object.entries(set).map(([k, v]) => `${cols[k]} = ${k === 'assignees' ? arr(v, 'uuid') : k === 'sortOrder' ? Number(v) : lit(v)}`)
+      const cols = { sortOrder: 'sort_order', color: 'color', status: 'status', notes: 'notes', assignees: 'assignee_ids', manualAssignees: 'manual_assignees',
+        psdcResponsible: 'psdc_responsible_id', deletedAt: 'deleted_at', archivedAt: 'archived_at' }
+      const value = (k, v) => (k === 'assignees' ? arr(v, 'uuid') : k === 'manualAssignees' ? arr(v, 'text') : k === 'sortOrder' ? Number(v) : lit(v))
+      const parts = Object.entries(set).map(([k, v]) => `${cols[k]} = ${value(k, v)}`)
       api.sql(`UPDATE public.doc_check_requests SET ${parts.join(', ')} WHERE id = ${lit(id)}`)
     },
     step({ request, id = nextId('stp'), title = 'Сверить реквизиты', done = false, sortOrder = 0, createdAt = '2026-12-10T08:00:00Z' } = {}) {

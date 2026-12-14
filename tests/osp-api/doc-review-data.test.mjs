@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { startDocReviewDb, docReviewDbSkip } from './lib/doc-review-db.mjs'
 import {
   createDocReviewData, buildIndex, buildRequestPackage, buildContractPackage, fileForDownload, INDEX_CACHE_MAX_MS, plainName,
+  DEFAULT_MAX_INDEX_ITEMS, INDEX_TOO_LARGE,
 } from '../../server/osp-api/src/lib/docReviewData.js'
 import { stateHash, etagOf } from '../../server/osp-api/src/lib/docReviewHash.js'
 
@@ -186,7 +187,8 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
     // R6 — имена-почта и пустые значения: в каждом поле имени у человека записан адрес (так пишут триггеры базы), у файла нет размера.
     S.R6 = seed.request({ id: '60606060-0000-4000-8000-0000000010e6', type: 'ds', status: 'in_progress', object: S.objA, counterparty: S.cpA, createdBy: S.author,
       createdByName: 'x@example.invalid', notes: 'Пишите на help@example.org — свободный текст как есть',
-      assignees: [S.lawyerEmailName, S.lawyer1], psdcResponsible: S.economistEmailName })
+      assignees: [S.lawyerEmailName, S.lawyer1], psdcResponsible: S.economistEmailName,
+      manualAssignees: ['Иван Тестов', 'ivan@example.invalid', 'Пётр (p.petrov@example.invalid)', '@анна', 'Анна Тестова'] })
     seed.file({ owner: S.R6, id: fid(0x501), name: 'Без размера.docx', size: null, uploadedByName: 'x@example.invalid', at: '2026-12-10T07:15:02.004Z' })
     seed.message({ request: S.R6, id: mid(0x501), at: '2026-12-11T08:00:00Z', authorId: S.lawyerNoName, authorName: 'x@example.invalid', body: 'Пишите на help@example.org' })
     seed.history({ request: S.R6, id: hid(0x501), at: '2026-12-10T08:00:00Z', event: 'field_updated', field: 'created_by_name', old: 'x@example.invalid', next: 'Сотрудник ОСП',
@@ -195,6 +197,12 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       description: 'Связь: help@example.org' })
     seed.history({ request: S.R6, id: hid(0x503), at: '2026-12-10T10:00:00Z', event: 'field_updated', field: 'notes', old: 'Старый help@example.org', next: 'Пишите на help@example.org', description: null })
     seed.history({ request: S.R6, id: hid(0x504), at: '2026-12-10T11:00:00Z', event: 'field_updated', field: 'color', old: 'red', next: 'blue', description: null })
+    // Исполнители, внесённые текстом: массив имён в old/new (так пишет триггер заявки); в списке — и имена, и адреса.
+    seed.history({ request: S.R6, id: hid(0x505), at: '2026-12-10T12:00:00Z', event: 'field_updated', field: 'manual_assignees',
+      old: ['Иван Тестов', 'ivan@example.invalid'], next: ['Иван Тестов', 'ivan@example.invalid', 'Анна Тестова', '@анна'], description: null })
+    seed.history({ request: S.R6, id: hid(0x506), at: '2026-12-10T13:00:00Z', event: 'field_updated', field: 'manual_assignees', old: [], next: ['p@example.invalid'], description: null })
+    // Метки — свободный текст: массив с «@» отдаётся как записан.
+    seed.history({ request: S.R6, id: hid(0x507), at: '2026-12-10T14:00:00Z', event: 'field_updated', field: 'labels', old: ['срочно'], next: ['срочно', 'пишите а@б'], description: null })
 
     // Записи реестра. Идентификаторы заданы «против порядка»: индекс идёт по displayId, а не по id.
     S.P1 = seed.contract({ id: 'ffffffff-0000-4000-8000-0000000000a1', type: 'dp', number: '15-26', date: '2026-06-01', subject: 'Основной договор', object: S.objA,
@@ -511,14 +519,21 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
   })
 
   describe('имена людей без почты', () => {
-    const walk = (value, path, parent, found) => {
-      if (typeof value === 'string') { if (value.includes('@')) found.push({ path, parent }); return found }
-      if (Array.isArray(value)) value.forEach((item, i) => walk(item, `${path}[${i}]`, value, found))
-      else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) walk(v, `${path}.${k}`, value, found)
+    // event — запись истории, внутри которой идёт обход (её поле field решает, имя это или свободный текст).
+    const walk = (value, path, parent, found, event = null) => {
+      if (typeof value === 'string') { if (value.includes('@')) found.push({ path, parent, event }); return found }
+      if (Array.isArray(value)) value.forEach((item, i) => walk(item, `${path}[${i}]`, value, found, event))
+      else if (value && typeof value === 'object') {
+        const here = 'event' in value && 'old' in value && 'new' in value ? value : event
+        for (const [k, v] of Object.entries(value)) walk(v, `${path}.${k}`, value, found, here)
+      }
       return found
     }
-    // Свободный текст — как есть (ТЗ, принцип 6): примечание, текст сообщения, описание и значения old/new истории не по полю имени автора.
-    const isFreeText = ({ path, parent }) => /\.(notes|text|description)$/.test(path) || (/\.(old|new)$/.test(path) && parent.field !== 'created_by_name')
+    // Свободный текст — как есть (ТЗ, принцип 6): примечание, текст сообщения, описание и значения old/new истории, кроме имён людей
+    // (поля created_by_name и manual_assignees — имена без почты). Правило то же, что в historyValue модуля.
+    const NAME_FIELDS = ['created_by_name', 'manual_assignees']
+    const isFreeText = ({ path, event }) => /\.(notes|text|description)$/.test(path)
+      || (event !== null && /\.(old|new)(\[\d+\])*$/.test(path) && !NAME_FIELDS.includes(event.field))
 
     it('plainName: значение со знаком «@» — null, прочее без изменений', () => {
       assert.equal(plainName('x@example.invalid'), null)
@@ -553,6 +568,33 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       // История по полю created_by_name: имя в old/new — без почты, остальное значение как есть.
       const renamed = pkg.history.filter((e) => e.field === 'created_by_name')
       assert.deepEqual(renamed.map((e) => [e.id, e.old, e.new]), [[hid(0x501), null, 'Сотрудник ОСП'], [hid(0x502), 'Сотрудник ОСП', null]])
+    })
+
+    // manualAssignees — имена, внесённые текстом, а не свободный текст: адрес почты, внесённый в список вместо имени, не выдаётся
+    // (ТЗ, принцип 6 и п. 4). Элемент со знаком «@» в список не попадает; остальные — как записаны и в прежнем порядке.
+    it('manualAssignees: элементы со знаком «@» в список не попадают, остальные — как записаны; пусто и без «@» — без изменений', async () => {
+      assert.equal(db.sql(`select manual_assignees::text from public.doc_check_requests where id = '${S.R6}'`),
+        '{"Иван Тестов",ivan@example.invalid,"Пётр (p.petrov@example.invalid)",@анна,"Анна Тестова"}', 'условие теста: в базе записаны и имена, и адреса')
+      const pkg = await requestPackage(S.R6)
+      assert.deepEqual(pkg.request.manualAssignees, ['Иван Тестов', 'Анна Тестова'])
+      assert.ok(!JSON.stringify(pkg.request.manualAssignees).includes('@'))
+      assert.deepEqual((await requestPackage(S.R1)).request.manualAssignees, ['Иван Тестов'], 'имя без «@» — как записано')
+      assert.deepEqual((await requestPackage(S.R2)).request.manualAssignees, [], 'пусто — []')
+      // История поля manual_assignees: то же правило для массивов old/new; прочие поля с массивами (метки) — как записаны.
+      const events = Object.fromEntries(pkg.history.filter((e) => [hid(0x505), hid(0x506), hid(0x507)].includes(e.id)).map((e) => [e.id, e]))
+      assert.deepEqual([events[hid(0x505)].old, events[hid(0x505)].new], [['Иван Тестов'], ['Иван Тестов', 'Анна Тестова']])
+      assert.deepEqual([events[hid(0x506)].old, events[hid(0x506)].new], [[], []], 'остался пустой список, а не null')
+      assert.deepEqual([events[hid(0x507)].old, events[hid(0x507)].new], [['срочно'], ['срочно', 'пишите а@б']], 'метки — свободный текст')
+      assert.equal(events[hid(0x505)].field, 'manual_assignees')
+      assert.match(db.sql(`select new_value::text from public.doc_check_request_audit_log where id = '${hid(0x505)}'`), /ivan@example\.invalid/, 'в базе адрес записан')
+      // Хеш считается по выдаваемому списку: запись адреса в список исполнителей хеш не меняет, а запись имени — меняет.
+      const before = pkg.hash
+      db.seed.updateRequest(S.R6, { manualAssignees: ['Иван Тестов', 'ivan@example.invalid', 'другой@example.invalid', 'Пётр (p.petrov@example.invalid)', '@анна', 'Анна Тестова'] })
+      assert.equal((await requestPackage(S.R6)).hash, before, 'ещё один адрес — выдаваемый список прежний')
+      db.seed.updateRequest(S.R6, { manualAssignees: ['Иван Тестов', 'Анна Тестова', 'Новый Человек'] })
+      assert.notEqual((await requestPackage(S.R6)).hash, before)
+      db.seed.updateRequest(S.R6, { manualAssignees: ['Иван Тестов', 'ivan@example.invalid', 'Пётр (p.petrov@example.invalid)', '@анна', 'Анна Тестова'] })
+      assert.equal((await requestPackage(S.R6)).hash, before)
     })
 
     it('свободный текст отдаётся как есть: примечание, текст сообщения, описание и old/new истории по другим полям', async () => {
@@ -870,6 +912,49 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       assert.equal(INDEX_CACHE_MAX_MS, 60_000)
     })
 
+    // Сброс кеша во время идущей сборки: она читала базу до изменения, и её результат — устаревший снимок. Он не должен попасть в
+    // кеш: следующий вызов видит новые данные, а не прежние на ещё 60 секунд.
+    it('сброс кеша во время сборки: результат прежней сборки в кеш не попадает, следующий index() видит новые данные', async () => {
+      let release
+      const gate = new Promise((resolve) => { release = resolve })
+      let reads = 0
+      let readAndHold = true
+      const holdingDb = {
+        read: async (who, fn, options) => {
+          reads += 1
+          const result = await sdb.read(who, fn, options)
+          // Первая сборка уже прочитала базу (прежние данные), но ещё не закончилась: держим её до сигнала.
+          if (readAndHold) { readAndHold = false; await gate }
+          return result
+        },
+      }
+      const cached = createDocReviewData(holdingDb, { cacheMs: 30_000 })
+      const statusOf = (body) => body.requests.find((r) => r.id === S.R5).hash
+      const original = (await data.index()).body
+      const wasStatus = db.sql(`select status from public.doc_check_requests where id = '${S.R5}'`)
+      const stale = cached.index() // сборка идёт: данные прочитаны, результат ещё не отдан
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      assert.equal(reads, 1)
+      db.seed.updateRequest(S.R5, { status: wasStatus === 'edo' ? 'done' : 'edo' })
+      try {
+        cached.clearCache()
+        const fresh = await cached.index()
+        assert.equal(reads, 2, 'после сброса — своя сборка, прежнюю не ждём')
+        assert.notEqual(statusOf(fresh.body), statusOf(original), 'новая сборка видит изменённое состояние')
+        release()
+        const old = await stale
+        assert.equal(statusOf(old.body), statusOf(original), 'ждавшие прежнюю сборку получают её прежний снимок')
+        const after = await cached.index()
+        assert.equal(reads, 2, 'запоздавшая прежняя сборка кеш не перезаписала: ответ из кеша новой')
+        assert.equal(after, fresh)
+        assert.equal(statusOf(after.body), statusOf(fresh.body))
+      } finally {
+        release()
+        db.seed.updateRequest(S.R5, { status: wasStatus })
+      }
+      assert.equal(statusOf((await data.index()).body), statusOf(original), 'состояние R5 возвращено')
+    })
+
     it('одновременные запросы делят одну сборку; ошибка сборки не кешируется; cacheMs 0 — без кеша', async () => {
       let reads = 0
       let fail = false
@@ -895,6 +980,75 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       await plain.index()
       await plain.index()
       assert.equal(reads, 2)
+    })
+  })
+
+  // ТЗ, п. 4.2: больше 20 000 элементов — способ выдачи пересматривается. Индекс собирается в памяти службы целиком (20 000 элементов ≈
+  // 400–450 МБ кучи при потолке контейнера 1024 МБ), поэтому сверх предела сборка не начинается: число элементов считается в том же
+  // снимке, до чтения пакетов. Маршрут отвечает 503 OSP_UNAVAILABLE (tests/osp-api/doc-review-routes.test.mjs).
+  describe('предел размера индекса', () => {
+    function recording() {
+      const queries = []
+      const options = []
+      return {
+        queries,
+        options,
+        read: (who, fn, opts) => {
+          options.push(opts)
+          return sdb.read(who, (tx) => fn({ ...tx, query: (text, values) => { queries.push(String(text)); return tx.query(text, values) } }), opts)
+        },
+      }
+    }
+    const total = async () => { const { body } = await data.index(); return body.requests.length + body.contracts.length }
+
+    it('предел по умолчанию — 20 000 элементов', () => {
+      assert.equal(DEFAULT_MAX_INDEX_ITEMS, 20_000)
+    })
+
+    it('элементов больше предела — ошибка с числом элементов и пределом; пакеты не читаются и не собираются; в пределе и ниже — индекс как обычно', async () => {
+      const count = await total()
+      assert.ok(count > 10)
+      const spy = recording()
+      const small = createDocReviewData(spy, { cacheMs: 0, maxItems: count - 1 })
+      const err = await small.index().then(() => null, (e) => e)
+      assert.equal(err?.code, INDEX_TOO_LARGE)
+      assert.equal(err.count, count, 'число элементов в ошибке — заявки плюс записи реестра в охвате')
+      assert.equal(err.limit, count - 1)
+      assert.match(err.message, new RegExp(`${count}.*${count - 1}`))
+      // Только подсчёт в том же снимке (REPEATABLE READ): после set_config — один запрос с числом заявок и записей, остального чтения нет.
+      assert.equal(spy.options.length, 1)
+      assert.equal(spy.options[0].repeatableRead, true)
+      assert.equal(spy.queries.length, 2, spy.queries.map((q) => q.slice(0, 60)).join(' | '))
+      assert.match(spy.queries[0], /set_config\('jit'/)
+      assert.match(spy.queries[1], /count\(\*\)[\s\S]*doc_check_requests[\s\S]*count\(\*\)[\s\S]*contracts/)
+      assert.ok(!spy.queries.some((q) => /doc_check_request_steps|doc_check_request_comments|s3_documents|audit_log/.test(q)), 'пакеты не читались')
+
+      for (const maxItems of [count, count + 1, DEFAULT_MAX_INDEX_ITEMS]) {
+        const ok = createDocReviewData(sdb, { cacheMs: 0, maxItems })
+        assert.deepEqual((await ok.index()).body, (await data.index()).body, `предел ${maxItems}`)
+      }
+      // Предел не задан или негодный — по умолчанию, а не «без предела» и не ноль.
+      for (const maxItems of [undefined, null, 0, -1, NaN, 'много']) {
+        const fallback = createDocReviewData(sdb, { cacheMs: 0, maxItems })
+        assert.equal((await fallback.index()).body.requests.length > 0, true, `maxItems ${String(maxItems)}`)
+      }
+    })
+
+    it('ошибка предела не кешируется: каждый вызов считает заново и отвечает ошибкой, пока индекс больше предела', async () => {
+      const count = await total()
+      const spy = recording()
+      const cached = createDocReviewData(spy, { cacheMs: 30_000, maxItems: count - 1 })
+      await assert.rejects(cached.index(), (e) => e.code === INDEX_TOO_LARGE)
+      await assert.rejects(cached.index(), (e) => e.code === INDEX_TOO_LARGE)
+      assert.equal(spy.options.length, 2, 'каждый вызов — новый снимок с подсчётом')
+      assert.ok(!spy.queries.some((q) => /doc_check_request_steps/.test(q)))
+    })
+
+    it('считается тот же охват, что и в индексе: записи вне семей заявок в счёт не входят', async () => {
+      const count = await total()
+      assert.equal(Number(db.sql(`select (select count(*) from public.doc_check_requests) + (select count(*) from public.contracts c where
+        coalesce(c.root_contract_id, c.id) in (select coalesce(sd.root_contract_id, sd.id) from public.contracts sd where sd.doc_check_request_id is not null))`)), count)
+      assert.ok(Number(db.sql('select count(*) from public.contracts')) > (await data.index()).body.contracts.length, 'в базе есть записи вне охвата')
     })
   })
 

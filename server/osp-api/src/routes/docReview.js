@@ -16,7 +16,7 @@
 // читаются только createDocReviewData (db.read), в журнал пишет только apiKeys.logCall.
 import { z } from 'zod'
 import { access } from '../lib/access.js'
-import { createDocReviewData, isUuid, SCHEMA_VERSION } from '../lib/docReviewData.js'
+import { createDocReviewData, isUuid, SCHEMA_VERSION, INDEX_TOO_LARGE } from '../lib/docReviewData.js'
 import { createDocReviewGuard, sendError, RETRY_AFTER_SECONDS } from '../lib/docReviewGuard.js'
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, dbUnavailable, dbDeadlineError } from '../lib/db.js'
 import { DOC_REVIEW_SCOPE } from '../lib/apiKeys.js'
@@ -37,20 +37,31 @@ export const DOC_REVIEW_CONTRACT_REASON = reasonOf('пакет записи ре
 // Ошибки схемы базы (нет таблицы, схемы, колонки, функции — миграции не применены) для клиента то же, что «база недоступна»: повтор
 // позже; администратору — запись в журнале службы (только код).
 const SCHEMA_CODES = new Set(['42P01', '3F000', '42703', '42883'])
-const unavailable = (err) => dbUnavailable(err) || dbUnavailable(err?.cause) || dbDeadlineError(err) || SCHEMA_CODES.has(String(err?.code || ''))
+// Временные отказы базы: запрос не уложился в срок (57014 — statement_timeout), ждал блокировку (55P03 — lock_timeout, бывает во
+// время migrate), откат из-за гонки (40001 — сериализация, 40P01 — взаимная блокировка) или сеанс закрыт по простою в транзакции
+// (25P03). Запрос безопасно повторить: клиенту — 503 с Retry-After, а не 500. Для пула соединений db.js это обычные ошибки запроса
+// (dbUnavailable их не признаёт), поэтому список здесь, у маршрутов выгрузки.
+const TRANSIENT_CODES = new Set(['57014', '55P03', '40001', '40P01', '25P03'])
+const codeOf = (err) => String(err?.code || '')
+// Индекс больше предела памяти (OSP_DOC_REVIEW_MAX_ITEMS, ТЗ, п. 4.2) тоже «недоступно»: клиент ждёт, администратор видит в журнале
+// службы число элементов и предел.
+const unavailable = (err) => dbUnavailable(err) || dbUnavailable(err?.cause) || dbDeadlineError(err) || codeOf(err) === INDEX_TOO_LARGE
+  || SCHEMA_CODES.has(codeOf(err)) || TRANSIENT_CODES.has(codeOf(err)) || TRANSIENT_CODES.has(codeOf(err?.cause))
 
 const ID = z.string().refine(isUuid)
 
 // If-None-Match (RFC 9110, п. 13.1.2): «*» или список тегов через запятую, у каждого — необязательное «W/» и строка в кавычках.
-// Слабая форма W/"…" принимается, сравнение слабое (ТЗ, п. 4.2: промежуточный узел мог подставить W/). Пустое значение — как
-// отсутствие заголовка. Другая запись → null (400 OSP_BAD_REQUEST).
+// Слабая форма W/"…" принимается, сравнение слабое (ТЗ, п. 4.2: промежуточный узел мог подставить W/). Пустые элементы списка
+// пропускаются (RFC 9110, п. 5.6.1.2: получатель обязан разобрать и игнорировать разумное число пустых элементов): `"a",`, `, "a"`,
+// `"a", , "b"`; список из одних пустых элементов — как отсутствие заголовка. Пустое значение — тоже. Другая непустая запись →
+// null (400 OSP_BAD_REQUEST); «*» допустима только одна, без других элементов.
 const ENTITY_TAG = /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/
 export function parseIfNoneMatch(header) {
   if (header === undefined || header === null) return []
   const value = String(Array.isArray(header) ? header.join(',') : header).trim()
   if (!value) return []
   if (value === '*') return ['*']
-  const tags = value.split(',').map((t) => t.trim())
+  const tags = value.split(',').map((t) => t.trim()).filter((t) => t !== '')
   return tags.every((t) => ENTITY_TAG.test(t)) ? tags.map((t) => t.replace(/^W\//, '')) : null
 }
 export const etagMatches = (tags, etag) => tags.includes('*') || tags.includes(etag.replace(/^W\//, ''))
@@ -58,7 +69,7 @@ export const etagMatches = (tags, etag) => tags.includes('*') || tags.includes(e
 export function registerDocReview(app, { config, db, limiters, apiKeys, options = {}, now = Date.now }) {
   app.decorateRequest('docReview', null)
   const guard = createDocReviewGuard({ config, apiKeys, limiters })
-  const data = db ? createDocReviewData(db, options) : null
+  const data = db ? createDocReviewData(db, { maxItems: config.docReview?.maxIndexItems, ...options }) : null
   // Тесты сбрасывают кеш хешей индекса (до 60 с, ТЗ, п. 4.2) и читают данные напрямую.
   app.decorate('docReviewData', data)
 
@@ -69,7 +80,8 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, options 
       return await fn(request, reply)
     } catch (err) {
       if (!unavailable(err)) throw err
-      request.log.error({ code: String(err?.code || err?.cause?.code || 'CONNECT') }, 'doc-review data')
+      const size = codeOf(err) === INDEX_TOO_LARGE ? { count: err.count, limit: err.limit } : {}
+      request.log.error({ code: String(err?.code || err?.cause?.code || 'CONNECT'), ...size }, 'doc-review data')
       return sendError(reply, 503, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, RETRY_AFTER_SECONDS)
     }
   }
