@@ -6,7 +6,9 @@
 // удаление группы — одной записью; загрузка из Excel — только администратор, только в пустой ГСР, всё или ничего, в
 // истории одна запись; удаление контрагента и объекта не ломается; откат и повтор. Второй блок — копия прода как база
 // Яндекса: настоящий migrate.sh с проверкой прав под одну учётку и те же правила от имени вошедшего.
-// Утилиты вкладки — object-gsr.test.mjs. Нужны Docker и psql. Данные вымышленные.
+// С 11.12.2026 таблицы ГСР — это ГПР объекта (одна вкладка «ГПР»): 20270321 — «№ п/п» и «Вид работ» (обе линии),
+// 20270322 — ГПР «Событие 6.2» миграцией (только Яндекс; на копии прода объект есть — 236 позиций), их откаты и повторы.
+// Утилиты вкладки — object-gsr.test.mjs. Нужны Docker и psql. Данные вымышленные (кроме строк графика 6.2 из миграции).
 import { describe, it, before, after } from 'node:test'
 import process from 'node:process'
 import assert from 'node:assert/strict'
@@ -22,6 +24,20 @@ const YANDEX_CHECK = path.join(ROOT, 'migration', 'yandex', `${NAME}.check.sql`)
 const CHECK = path.join(ROOT, 'migration', 'backup', 'checks', '20270315.sql')
 const ROLLBACK = path.join(ROOT, 'migration', 'rollback', `${NAME}_rollback.sql`)
 const YANDEX_ROLLBACK = path.join(ROOT, 'migration', 'rollback', `${NAME}_yandex_rollback.sql`)
+// ГПР: № п/п и вид работ (обе линии) и ГПР «Событие 6.2» миграцией (только Яндекс).
+const GPR = '20270321_object_gpr_positions'
+const GPR_MIGRATION = path.join(ROOT, 'supabase', 'migrations', `${GPR}.sql`)
+const GPR_CHECK = path.join(ROOT, 'migration', 'backup', 'checks', '20270321.sql')
+const GPR_ROLLBACK = path.join(ROOT, 'migration', 'rollback', `${GPR}_rollback.sql`)
+const GPR_YANDEX = path.join(ROOT, 'migration', 'yandex', `${GPR}.sql`)
+const GPR_YANDEX_CHECK = path.join(ROOT, 'migration', 'yandex', `${GPR}.check.sql`)
+const GPR_YANDEX_ROLLBACK = path.join(ROOT, 'migration', 'rollback', `${GPR}_yandex_rollback.sql`)
+const SEED62 = path.join(ROOT, 'migration', 'yandex', '20270322_object_gpr_6_2.sql')
+const SEED62_CHECK = path.join(ROOT, 'migration', 'yandex', '20270322_object_gpr_6_2.check.sql')
+const SEED62_ROLLBACK = path.join(ROOT, 'migration', 'rollback', '20270322_object_gpr_6_2_yandex_rollback.sql')
+const OBJ62 = 'b36691aa-3be5-4be1-9d95-51b66da602e1'
+const OBJ3 = '00000000-0000-4000-8000-00000000fb03'
+const read = (file) => fs.readFileSync(file, 'utf8')
 
 const U = {
   admin: '00000000-0000-4000-8000-00000000fa01',
@@ -235,6 +251,45 @@ describe('ГСР объекта — база (слепок схемы прода
     psqlAt(db.port, null, { file: MIGRATION })
     assert.doesNotMatch(psqlAt(db.port, null, { file: CHECK }), /^FAIL/m)
   })
+
+  it('ГПР (20270321): проверка до — FAIL, после — OK, повтор безопасен; № п/п и вид работ — без пробелов, в истории и в загрузке; откат — функции 20270315, данные на месте', () => {
+    const gprCheck = () => psqlAt(db.port, null, { file: GPR_CHECK })
+    assert.match(gprCheck(), /^FAIL /m)
+    assert.ok(gprCheck().split('\n').filter(Boolean).every((l) => /^(OK|FAIL) /.test(l)))
+    psqlAt(db.port, null, { file: GPR_MIGRATION })
+    psqlAt(db.port, null, { file: GPR_MIGRATION })
+    const out = gprCheck()
+    assert.doesNotMatch(out, /^FAIL/m, out)
+    assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 3, out)
+    assert.doesNotMatch(psqlAt(db.port, null, { file: CHECK }), /^FAIL/m, 'проверка 20270315 после 20270321 — тоже OK')
+
+    as(U.admin, `insert into public.object_gsr_items (id, object_id, pos_no, work_type, code, name)
+      values ('${I(20)}', '${OBJ}', ' 66 ', '   ', '06.02-24', 'Облицовка 19-го этажа')`)
+    assert.equal(sql(`select pos_no || '|' || coalesce(work_type, 'NULL') from public.object_gsr_items where id = '${I(20)}'`), '66|NULL')
+    as(U.admin, `update public.object_gsr_items set pos_no = '66а', work_type = ' 06.02 ' where id = '${I(20)}'`)
+    assert.equal(sql(`select changes::text from public.object_gsr_log where item_id = '${I(20)}' and action = 'update'`),
+      '{"pos_no": {"new": "66а", "old": "66"}, "work_type": {"new": "06.02", "old": null}}')
+    assert.throws(() => as(U.admin, `update public.object_gsr_items set pos_no = repeat('1', 51) where id = '${I(20)}'`), /object_gsr_items_pos_no_len/)
+    assert.throws(() => as(U.admin, `update public.object_gsr_items set work_type = repeat('в', 301) where id = '${I(20)}'`), /object_gsr_items_work_type_len/)
+
+    sql(`insert into public.objects (id, name, address, status) values ('${OBJ3}', 'ЖК Третий', 'Москва', 'main_construction')`)
+    const items = [{ key: 'a', pos_no: '1', work_type: '01', code: '01', name: 'Подготовка', start: '2027-01-10', end: '2027-03-31' },
+      { key: 'b', parent_key: 'a', pos_no: ' 1.1 ', work_type: '', code: '01.01', name: 'Передача площадки', start: '2027-01-10' }]
+    const imp = (uid) => as(uid, `select public.object_gsr_import('${OBJ3}', '${JSON.stringify(items)}'::jsonb, 'ГПР.xlsx')`)
+    assert.throws(() => imp(U.engineer), /object_gsr_admin: ГПР меняет только администратор/)
+    assert.equal(imp(U.admin), '2')
+    assert.equal(sql(`select string_agg(pos_no || ':' || coalesce(work_type, '-'), ',' order by sort_order) from public.object_gsr_items
+      where object_id = '${OBJ3}'`), '1:01,1.1:-')
+    assert.throws(() => imp(U.admin), /object_gsr_not_empty: ГПР объекта уже заполнен/)
+
+    psqlAt(db.port, null, { file: GPR_ROLLBACK })
+    psqlAt(db.port, null, { file: GPR_ROLLBACK })
+    assert.match(gprCheck(), /^FAIL /m)
+    assert.doesNotMatch(psqlAt(db.port, null, { file: CHECK }), /^FAIL/m, 'после отката ГСР 20270315 цел')
+    assert.equal(sql(`select pos_no || '|' || work_type from public.object_gsr_items where id = '${I(20)}'`), '66а|06.02', 'колонки и данные на месте')
+    psqlAt(db.port, null, { file: GPR_MIGRATION })
+    assert.doesNotMatch(gprCheck(), /^FAIL/m)
+  })
 })
 
 describe('ГСР объекта — база Яндекса (одна учётка)', { skip: skipReason({ needCopy: true }), timeout: 30 * 60 * 1000 }, () => {
@@ -292,7 +347,7 @@ describe('ГСР объекта — база Яндекса (одна учётк
       'item:insert:Админов А. А.,item:insert:Админов А. А.,item:insert:Админов А. А.,item:insert:Админов А. А.,contractor:insert:Админов А. А.,item:update:Админов А. А.')
     assert.throws(() => as(U.admin, `insert into public.object_gsr_contractors (item_id, object_id, tender_id) values ('${I(4)}', '${OBJ}', '${T2}')`), /object_gsr_tender_object/)
     assert.throws(() => as(U.admin, `update public.object_gsr_items set parent_id = '${I(3)}' where id = '${I(1)}'`), /object_gsr_cycle/)
-    assert.equal(as(U.engineer, `select count(*) from public.object_gsr_items`), '4')
+    assert.equal(as(U.engineer, `select count(*) from public.object_gsr_items where object_id = '${OBJ}'`), '4', 'на копии есть и ГПР 6.2 (20270322)')
     assert.equal(as(U.engineer, `select count(*) from public.object_gsr_log where object_id = '${OBJ}'`), '6')
     assert.throws(() => as(U.engineer, `insert into public.object_gsr_items (object_id, name) values ('${OBJ}', 'x')`), /row-level security/)
     assert.equal(as(U.engineer, `update public.object_gsr_items set name = 'x' returning id`), '')
@@ -315,6 +370,77 @@ describe('ГСР объекта — база Яндекса (одна учётк
     assert.equal(as(U.engineer, `select count(*) from public.object_gsr_items where object_id = '${OBJ2}' and parent_id is not null`), '1')
     assert.equal(as(U.scoped, `select count(*) from public.object_gsr_items where object_id = '${OBJ2}'`), '2', 'свой объект видит')
     assert.throws(() => imp(U.admin), /object_gsr_not_empty/)
+  })
+
+  // ГПР 6.2 на копии — ровно то, что внесла миграция (одна её запись в истории, правок нет). Копию сняли после правок в портале —
+  // проверки ниже про данные 6.2 пропускаются с пояснением (проверка миграции всё равно должна быть OK).
+  const fresh62 = () => internal(`select count(*) filter (where changed_by_name = 'Миграция 20270322') || '|' || count(*)
+    from public.object_gsr_log where object_id = '${OBJ62}'`) === '1|1'
+  const NOT_FRESH = 'на копии прода ГПР 6.2 уже правили (или его нет) — данные миграции не сверить'
+
+  it('ГПР (20270321, 20270322): проверки на копии — все OK; ГПР 6.2 — 236 позиций, №66 — 19-й этаж, одна запись истории; видит инженер, не подрядчик', (t) => {
+    for (const [file, n] of [[GPR_YANDEX_CHECK, 6], [SEED62_CHECK, 4]]) {
+      const out = internal(read(file))
+      assert.doesNotMatch(out, /^FAIL/m, out)
+      assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, n, out)
+    }
+    if (!fresh62()) return t.skip(NOT_FRESH)
+    assert.equal(internal(`select count(*) || '|' || count(*) filter (where parent_id is null) || '|' || count(*) filter (where pos_no is null)
+      from public.object_gsr_items where object_id = '${OBJ62}'`), '236|21|2', 'без № в документе — две строки')
+    assert.equal(internal(`select concat_ws('|', code, name, customer_start, customer_end, baseline_start, baseline_end)
+      from public.object_gsr_items where object_id = '${OBJ62}' and pos_no = '66'`),
+    '06.02-24|Монтаж облицовки на 19-м этаже (жилая часть)|2028-01-24|2028-02-22|2028-01-24|2028-02-22')
+    assert.equal(internal(`select string_agg(concat_ws(':', entity, action, changed_by_name, changes ->> 'items', changes ->> 'groups'), ',')
+      from public.object_gsr_log where object_id = '${OBJ62}'`), 'import:import:Миграция 20270322:236:32')
+    assert.equal(as(U.engineer, `select count(*) from public.object_gsr_items where object_id = '${OBJ62}'`), '236')
+    assert.equal(as(U.contractor, `select count(*) from public.object_gsr_items where object_id = '${OBJ62}'`), '0')
+  })
+
+  it('ГПР: № п/п и вид работ — без пробелов, пустое — NULL, правка — в истории; загрузка из Excel их пишет, отказы — «ГПР»', () => {
+    as(U.admin, `insert into public.object_gsr_items (id, object_id, pos_no, work_type, code, name)
+      values ('${I(20)}', '${OBJ}', ' 66 ', '   ', '06.02-24', 'Облицовка 19-го этажа')`)
+    assert.equal(internal(`select pos_no || '|' || coalesce(work_type, 'NULL') from public.object_gsr_items where id = '${I(20)}'`), '66|NULL')
+    as(U.admin, `update public.object_gsr_items set pos_no = '66а', work_type = ' 06.02 ' where id = '${I(20)}'`)
+    assert.equal(internal(`select changes::text || '|' || changed_by_name from public.object_gsr_log where item_id = '${I(20)}' and action = 'update'`),
+      '{"pos_no": {"new": "66а", "old": "66"}, "work_type": {"new": "06.02", "old": null}}|Админов А. А.')
+    assert.throws(() => as(U.admin, `update public.object_gsr_items set pos_no = repeat('1', 51) where id = '${I(20)}'`), /object_gsr_items_pos_no_len/)
+    internal(`insert into public.objects (id, name, address, status) values ('${OBJ3}', 'ЖК Третий', 'Москва', 'main_construction')`)
+    const items = [{ key: 'a', pos_no: '1', work_type: '01', code: '01', name: 'Подготовка', start: '2027-01-10', end: '2027-03-31' },
+      { key: 'b', parent_key: 'a', pos_no: ' 1.1 ', work_type: '', code: '01.01', name: 'Передача площадки', start: '2027-01-10' }]
+    const imp = (uid) => as(uid, `select public.object_gsr_import('${OBJ3}', '${JSON.stringify(items)}'::jsonb, 'ГПР.xlsx')`)
+    assert.throws(() => imp(U.engineer), /ГПР меняет только администратор/)
+    assert.equal(imp(U.admin), '2')
+    assert.equal(internal(`select string_agg(pos_no || ':' || coalesce(work_type, '-'), ',' order by sort_order) from public.object_gsr_items
+      where object_id = '${OBJ3}'`), '1:01,1.1:-')
+    assert.throws(() => imp(U.admin), /ГПР объекта уже заполнен/)
+  })
+
+  it('откат 20270322: без правок — ГПР 6.2 убран вместе с записью миграции, повтор безопасен; миграция заполняет заново; после правки — отказ, данные целы', (t) => {
+    if (!fresh62()) return t.skip(NOT_FRESH)
+    internal(read(SEED62_ROLLBACK))
+    internal(read(SEED62_ROLLBACK))
+    assert.equal(internal(`select (select count(*) from public.object_gsr_items where object_id = '${OBJ62}') || '|'
+      || (select count(*) from public.object_gsr_log where object_id = '${OBJ62}')`), '0|0')
+    assert.match(internal(read(SEED62_CHECK)), /^FAIL ГПР 6\.2: 236 позиций/m, 'после отката проверка видит, что ГПР 6.2 нет')
+    internal(read(SEED62))
+    internal(read(SEED62))
+    assert.equal(internal(`select count(*) from public.object_gsr_items where object_id = '${OBJ62}'`), '236', 'повтор миграции не дублирует')
+    assert.doesNotMatch(internal(read(SEED62_CHECK)), /^FAIL/m)
+    assert.equal(internal(`select count(*) from public.object_gsr_log where object_id = '${OBJ62}'`), '1')
+    as(U.admin, `update public.object_gsr_items set customer_end = '2028-02-25' where object_id = '${OBJ62}' and pos_no = '66'`)
+    assert.throws(() => internal(read(SEED62_ROLLBACK)), /уже правили после миграции/)
+    assert.equal(internal(`select count(*) || '|' || max(customer_end) filter (where pos_no = '66') from public.object_gsr_items
+      where object_id = '${OBJ62}'`), '236|2028-02-25')
+  })
+
+  it('откат 20270321: функции — как в 20270315, колонки и данные на месте, проверка ГСР — OK; повтор миграции возвращает', () => {
+    internal(read(GPR_YANDEX_ROLLBACK))
+    internal(read(GPR_YANDEX_ROLLBACK))
+    assert.match(internal(read(GPR_YANDEX_CHECK)), /^FAIL /m)
+    assert.doesNotMatch(internal(read(YANDEX_CHECK)), /^FAIL/m)
+    assert.equal(internal(`select pos_no || '|' || work_type from public.object_gsr_items where id = '${I(20)}'`), '66а|06.02')
+    internal(read(GPR_YANDEX))
+    assert.doesNotMatch(internal(read(GPR_YANDEX_CHECK)), /^FAIL/m)
   })
 
   it('откат: вошедшим ничего не видно, загрузки нет, данные на месте; повтор отката безопасен', () => {

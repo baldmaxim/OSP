@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 
 // Подвкладки внутри вкладки-карточки — переключатель в одну строку (role="tablist", ←/→/Home/End, как у карточек).
-// subs: [{ key, label, count }]; count пустой — без числа.
+// subs: [{ key, label, icon?, count }]; count пустой — без числа; icon — значок перед подписью (декоративный).
 export default function TenderSubTabs({ tabKey, subs, active, onSelect, label }) {
   const refs = useRef({})
 
@@ -36,6 +36,7 @@ export default function TenderSubTabs({ tabKey, subs, active, onSelect, label })
             data-sub={s.key}
             onClick={() => onSelect(s.key)}
           >
+            {s.icon && <span className="tsc-seg-ic" aria-hidden="true">{s.icon}</span>}
             {s.label}
             {s.count !== '' && s.count != null && <span className="tender-tab-count">{s.count}</span>}
           </button>

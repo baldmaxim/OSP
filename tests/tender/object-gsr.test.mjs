@@ -1,11 +1,15 @@
-// ГСР объекта (вкладка «ГСР» карточки объекта, миграция 20270315): утилиты src/utils/objectGsr.js — даты, дерево позиций,
+// ГПР объекта — вкладка «ГПР» карточки объекта (до 11.12.2026 — «ГСР»; 11.12.2026 владелец: «ГСР и ГПР — одно и то же», одна
+// вкладка на этом коде; миграции 20270315, 20270321 — № п/п и вид работ, 20270322 — ГПР «Событие 6.2» данными).
+// Утилиты src/utils/objectGsr.js — даты, дерево позиций,
 // полоса группы по детям (свои даты группы — сильнее), «позже срока» и столбец «Откл.» (позиция и худшее по группе),
 // веха, сдвиг сроков заказчика от исходного графика и участки полосы (общее / добавлено / убрано), линия подрядчика с
 // красным хвостом, шкала «Весь срок» / «Месяцы», сворачивание по уровням «1 2 3 Все» и стрелкой, история «было / стало»,
 // разбор загрузки из Excel (группа — по шифру-предку через «.» и «-», повтор шифра, нет предка, без дат, веха,
-// нераспознанная дата, окончание раньше начала), порядок ↑/↓, «Сгруппировать» / «Разгруппировать»; файлы миграций и
-// шлюза. Данные вымышленные. База — object-gsr-db.test.mjs.
-// Вкладка: границы кода (без браузера) и стенд в Chromium (tests/tender/ui/object-gsr-stand.js, ?gsr=…): место вкладки, ?tab=gsr и F5,
+// нераспознанная дата, окончание раньше начала; лист как у графика договора: № п/п, вид работ, «N по расчету», строка
+// нумерации столбцов), поиск, выгрузка в Excel и обратная загрузка, порядок ↑/↓, «Сгруппировать» / «Разгруппировать»; файлы
+// миграций и шлюза. Данные вымышленные (кроме проверки файла 20270322). База — object-gsr-db.test.mjs.
+// Вкладка: границы кода (без браузера) и стенд в Chromium (tests/tender/ui/object-gsr-stand.js, ?gsr=…): место вкладки, ?tab=gpr,
+// прежний ?tab=gsr и F5, поиск,
 // нет таблиц / нет доступа / пусто, 1440 (столбцы, уровни и их запоминание, стрелка, «Позже срока» — фильтр, «Откл.»), 390 (узкие
 // столбцы, «Месяцы», окно во весь экран), только просмотр, правка дат черновиком с записью в историю, «Сгруппировать», загрузка из
 // Excel с предпросмотром. GSR_SHOTS=<папка> — снимки экрана туда. Без Chromium (PSDC_BROWSER) стенд пропускается — это не успех.
@@ -23,6 +27,7 @@ import {
   dayOf, isoOf, fmtDay, plural, signedDays, buildGsrTree, contractorDeviation, nodePath, gsrSummary, customerSegments,
   contractorSegments, gsrRange, gsrScale, isGroupOpen, visibleGsrRows, headerLevels, describeGsrLog, parseCellDate,
   guessGsrColumns, codeAncestors, parseGsrRows, importPayload, moveWithinSiblings, nextSortOrder, groupPlan, ungroupPlan,
+  isColumnNumbersRow, gsrSearchHits, gsrSearchCount, gsrExportRows, GSR_EXPORT_HEADER,
 } from '../../src/utils/objectGsr.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -193,7 +198,7 @@ describe('ГСР объекта — история', () => {
     const gone = describeGsrLog({ entity: 'contractor', action: 'update', changes: { counterparty_id: { old: 'x', new: null } } })
     assert.deepEqual(gone.lines, ['Контрагент удалён из реестра — название сохранено'])
     assert.deepEqual(describeGsrLog({ entity: 'import', action: 'import', changes: { items: 236, groups: 21, source: 'ГСР.xlsx' } }),
-      { title: 'Загрузка ГСР из Excel', subject: '', lines: ['Позиций: 236, из них групп: 21', 'Файл: «ГСР.xlsx»'] })
+      { title: 'Загрузка ГПР из Excel', subject: '', lines: ['Позиций: 236, из них групп: 21', 'Файл: «ГСР.xlsx»'] })
   })
 })
 
@@ -216,7 +221,8 @@ describe('ГСР объекта — загрузка из Excel', () => {
     assert.deepEqual(codeAncestors('06.02-14'), ['06.02', '06'])
     assert.deepEqual(codeAncestors('7'), [])
     const rows = [['ГСР'], [], ['№', 'Шифр', 'Наименование работ', 'Начало', 'Окончание']]
-    assert.deepEqual(guessGsrColumns(rows), { headerRow: 2, code: 0, name: 2, start: 3, end: 4 })
+    assert.deepEqual(guessGsrColumns(rows), { headerRow: 2, pos_no: 0, work_type: null, code: 1, name: 2, start: 3, end: 4 },
+      '«№» — номер по порядку, шифр — «Шифр»')
     assert.equal(guessGsrColumns([['a', 'b']]), null)
   })
 
@@ -254,11 +260,84 @@ describe('ГСР объекта — загрузка из Excel', () => {
     ])
     assert.deepEqual(res.stats, { items: 11, groups: 4, milestones: 2, noDates: 1, topLevel: 5 }, 'веха — и одно окончание («Сети»)')
     assert.equal(res.items[0].key, 'r2', 'ключ — номер строки листа')
-    assert.deepEqual(Object.keys(importPayload(res.items)[0]), ['key', 'parent_key', 'code', 'name', 'start', 'end'])
+    assert.deepEqual(Object.keys(importPayload(res.items)[0]), ['key', 'parent_key', 'pos_no', 'work_type', 'code', 'name', 'start', 'end'])
     const bad = parseGsrRows([['Наименование', 'Начало', 'Окончание'], ['Стены', '10.02.2027', '01.02.2027'], ['', '01.01.2027', '']],
       guessGsrColumns([['Наименование', 'Начало', 'Окончание']]))
     assert.deepEqual(bad.errors, ['Строка 2: окончание раньше начала', 'Строка 3: есть сроки, нет наименования'])
     assert.deepEqual(parseGsrRows([], null).errors, ['Не найден столбец «Наименование»'])
+  })
+
+  it('лист как у графика договора: «№ п/п | Вид работ | N по расчету | Наименование работ, включая … | Начало | Окончание», нумерация столбцов пропущена', () => {
+    // Вымышленный график в разметке Приложения 3 к ДГП: «№ п/п» — числом Excel («1.1»), строка «1 … 6» под шапкой, подписи внизу.
+    const rows = [
+      [null, null, null, null, null, 'Приложение 3'],
+      ['График строительных работ'],
+      [],
+      ['№ п/п', 'Вид работ', 'N по расчету стоимости Строительных работ', 'Наименование работ, включая Материалы и Оборудование', 'Начало', 'Окончание'],
+      [],
+      [1, 2, 3, 4, 5, 6],
+      [1.1, null, null, 'Передача площадки', serial('2027-01-11'), null],
+      [1, null, '01', 'Подготовительный период', serial('2027-01-11'), serial('2027-06-30')],
+      [2, '01.01', '01.01', 'Ограждение площадки', serial('2027-01-11'), serial('2027-02-15')],
+      [3, null, '01.01-1', 'Ворота  и  калитки', serial('2027-02-01'), serial('2027-02-10')],
+      [4, '02', '02.01', 'Без группы в файле', null, null],
+      [],
+      [null, 'Генподрядчик:', null, null, 'Заказчик:'],
+      [null, '_____________ Иванов', null, null, '_____________ Петров'],
+    ]
+    const cols = guessGsrColumns(rows)
+    assert.deepEqual(cols, { headerRow: 3, pos_no: 0, work_type: 1, code: 2, name: 3, start: 4, end: 5 })
+    assert.equal(isColumnNumbersRow(rows[5]), true)
+    assert.equal(isColumnNumbersRow([1, 'Подготовка', 3]), false)
+    const res = parseGsrRows(rows, cols)
+    assert.deepEqual(res.errors, [])
+    assert.deepEqual(res.items.map((i) => [i.pos_no, i.work_type, i.code, i.name]), [
+      ['1.1', null, null, 'Передача площадки'],
+      ['1', null, '01', 'Подготовительный период'],
+      ['2', '01.01', '01.01', 'Ограждение площадки'],
+      ['3', null, '01.01-1', 'Ворота и калитки'],
+      ['4', '02', '02.01', 'Без группы в файле'],
+    ], 'строка нумерации и подписи — не позиции')
+    assert.equal(res.items[3].parent_key, res.items[2].key)
+    assert.equal(res.items[2].parent_key, res.items[1].key)
+    assert.equal(res.items[0].end, null, 'веха')
+    assert.equal(importPayload(res.items)[2].pos_no, '2')
+  })
+})
+
+describe('ГПР объекта — поиск и выгрузка в Excel (из прежней «ГПР»)', () => {
+  const POS = ITEMS.map((r, i) => ({ ...r, pos_no: String(i + 1), work_type: r.code === '2' ? '02' : null }))
+  it('поиск по № п/п, шифру, виду работ и наименованию; путь к найденной раскрыт, «ё» = «е»', () => {
+    const tree = buildGsrTree(POS, CTRS)
+    assert.equal(gsrSearchHits(tree, '  '), null, 'пустой запрос — поиска нет')
+    const names = (q, view = {}) => visibleGsrRows(tree, { level: 1, ...view, query: q }).map((n) => n.name)
+    assert.deepEqual(names('ворота'), ['Подготовка', 'Ограждение', 'Ворота'], 'найдено глубоко — путь раскрыт и при уровне 1')
+    assert.deepEqual(names('3'), ['Подготовка', 'Ограждение', 'Ворота', 'Без дат'], '№ 3 и шифр «3»')
+    assert.deepEqual(names('02'), ['Котлован'], 'вид работ')
+    assert.deepEqual(names('ОГРАЖДЕНИЕ'), ['Подготовка', 'Ограждение'], 'совпала группа — подпозиции по уровню, раскрываются стрелкой')
+    assert.deepEqual(names('нет такого'), [])
+    assert.equal(gsrSearchCount(tree, 'ограждение'), 1)
+    assert.deepEqual(names('котлован', { lateOnly: true }), [], '«Позже срока» действует и при поиске')
+  })
+
+  it('выгрузка: шапка, порядок дерева, даты числами Excel; файл загружается обратно теми же № п/п, шифрами и сроками', () => {
+    const tree = buildGsrTree(POS, CTRS)
+    const rows = gsrExportRows(tree)
+    assert.deepEqual(rows[0], GSR_EXPORT_HEADER)
+    assert.deepEqual(rows.slice(1).map((r) => r[3]), ['Подготовка', 'Ограждение', 'Ворота', 'Котлован', 'Без дат'])
+    const fence = rows[2]
+    assert.deepEqual(fence.slice(0, 7), ['2', null, '1.1', 'Ограждение', serial('2027-01-10'), serial('2027-02-15'), 2])
+    assert.match(fence[9], /Альфа-Строй · № 501 · 12\.01\.2027–10\.02\.2027\nБета-Гео · № 502/)
+    assert.equal(fence[10], 10, 'Откл. — дней')
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'ГПР')
+    const back = XLSX.read(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), { type: 'buffer' })
+    const sheet = XLSX.utils.sheet_to_json(back.Sheets['ГПР'], { header: 1, raw: true, defval: null, blankrows: true })
+    const res = parseGsrRows(sheet, guessGsrColumns(sheet))
+    assert.deepEqual(res.errors, [])
+    assert.deepEqual(res.items.map((i) => [i.pos_no, i.code, i.name, i.start, i.end]),
+      POS.map((r) => [r.pos_no, r.code, r.name, r.customer_start ?? null, r.customer_end ?? null]))
+    assert.equal(res.items.find((i) => i.code === '1.1-1').parent_key, res.items.find((i) => i.code === '1.1').key, 'группы — по шифрам')
   })
 })
 
@@ -289,6 +368,68 @@ describe('ГСР объекта — порядок и группировка', (
       { id: 'b', parent_id: null, sort_order: 1 }, { id: 'd', parent_id: null, sort_order: 2 }, { id: 'e', parent_id: null, sort_order: 3 }])
     assert.deepEqual(ungroupPlan(t, 'b'), [{ id: 'c', parent_id: 'a', sort_order: 1 }])
     assert.deepEqual(ungroupPlan(t, 'e'), [], 'не группа')
+  })
+})
+
+describe('ГПР объекта — миграции 20270321 (№ п/п, вид работ) и 20270322 (ГПР «Событие 6.2»)', () => {
+  it('20270321: обе линии, проверки и откаты; колонки с пределами, триггер, история и загрузка знают поля; откат данные не удаляет', () => {
+    const sb = read('supabase/migrations/20270321_object_gpr_positions.sql')
+    const ya = read('migration/yandex/20270321_object_gpr_positions.sql')
+    for (const s of [sb, ya]) {
+      assert.match(s, /ADD COLUMN IF NOT EXISTS pos_no text/)
+      assert.match(s, /ADD COLUMN IF NOT EXISTS work_type text/)
+      assert.match(s, /CHECK \(length\(pos_no\) <= 50\)/)
+      assert.match(s, /NEW\.pos_no := nullif\(btrim\(NEW\.pos_no\), ''\)/)
+      assert.match(s, /v_fields := ARRAY\['pos_no', 'work_type', 'code'/)
+      assert.match(s, /v_row\.v ->> 'pos_no', v_row\.v ->> 'work_type'/)
+      assert.match(s, /IF NOT public\.is_admin\(\) THEN/, 'загрузка — только администратор')
+    }
+    assert.match(sb, /^BEGIN;$/m)
+    assert.doesNotMatch(ya.replace(/--.*$/gm, ''), /\b(BEGIN|COMMIT);|\b(TO|FROM)\s+(PUBLIC\s*,\s*)?(anon|authenticated|service_role)\b/i)
+    for (const f of ['migration/yandex/20270321_object_gpr_positions.check.sql', 'migration/backup/checks/20270321.sql',
+      'migration/rollback/20270321_object_gpr_positions_rollback.sql', 'migration/rollback/20270321_object_gpr_positions_yandex_rollback.sql']) {
+      assert.ok(fs.existsSync(path.join(ROOT, f)), f)
+    }
+    for (const f of ['migration/rollback/20270321_object_gpr_positions_rollback.sql', 'migration/rollback/20270321_object_gpr_positions_yandex_rollback.sql']) {
+      assert.doesNotMatch(read(f).replace(/--.*$/gm, ''), /DROP (TABLE|COLUMN)/i, `${f}: данные остаются`)
+    }
+  })
+
+  it('20270322: только Яндекс; объект 6.2 и пустой ГПР — условие записи; 236 позиций, № 66 — 19-й этаж; ни номера договора, ни сторон', () => {
+    const ya = read('migration/yandex/20270322_object_gpr_6_2.sql')
+    assert.ok(!fs.existsSync(path.join(ROOT, 'supabase/migrations/20270322_object_gpr_6_2.sql')), 'только база Яндекса')
+    assert.doesNotMatch(ya.replace(/--.*$/gm, ''), /\b(BEGIN|COMMIT);/)
+    assert.match(ya, /v_object constant uuid := 'b36691aa-3be5-4be1-9d95-51b66da602e1'/)
+    assert.match(ya, /IF NOT EXISTS \(SELECT 1 FROM public\.objects o WHERE o\.id = v_object\) THEN[\s\S]{0,80}RETURN;/)
+    assert.match(ya, /IF EXISTS \(SELECT 1 FROM public\.object_gsr_items i WHERE i\.object_id = v_object\) THEN[\s\S]{0,80}RETURN;/)
+    assert.match(ya, /set_config\('osp\.object_gsr_import', 'on', true\)/, 'построчной истории нет — как у загрузки')
+    const json = /\$gpr\$([\s\S]*)\$gpr\$/.exec(ya)[1]
+    const rows = JSON.parse(json)
+    assert.equal(rows.length, 236)
+    const keys = new Set()
+    for (const [key, parent, , , , name] of rows) {
+      assert.ok(!parent || keys.has(parent), `${key}: группа раньше подпозиции`)
+      assert.ok(name && name.trim() === name, key)
+      keys.add(key)
+    }
+    assert.deepEqual(rows.find((r) => r[2] === '66').slice(2), ['66', null, '06.02-24', 'Монтаж облицовки на 19-м этаже (жилая часть)', '2028-01-24', '2028-02-22'])
+    assert.equal(rows.filter((r) => /на 17-м этаже \(жилая/.test(r[5])).length, 1, '17-й этаж — только № 64')
+    // Без договора, сторон и подписантов (решение владельца 11.12) — по форме, без самих значений в тесте (репозиторий публичный):
+    // строки графика — ровно 8 полей (ключи, № п/п, вид работ, шифр, наименование, даты); вне строк и в них — ни номера
+    // договора, ни организаций, ни должностей, ни фамилий с инициалами. Шаблон ловит все 5 строк шапки и подписей исходного
+    // Приложения 3 и ни одной строки графика («КПП» там — пост охраны, поэтому не в списке).
+    for (const r of rows) {
+      assert.equal(r.length, 8, String(r[0]))
+      assert.ok(r.slice(6).every((d) => d === null || /^\d{4}-\d{2}-\d{2}$/.test(d)), String(r[0]))
+    }
+    const NOT_SCHEDULE = /(^|[^А-Яа-яЁё])(ООО|АО|ПАО|ЗАО|ИНН|ОГРН)(?=[^А-Яа-яЁё]|$)|ПД-\d|№\s*\d{5,}|директор|М\.\s?П\.|[А-ЯЁ][а-яё]+\s+[А-ЯЁ]\.\s?[А-ЯЁ]\.|[А-ЯЁ]\.\s?[А-ЯЁ]\.\s?[А-ЯЁ][а-яё]+/
+    for (const sample of ['к Договору подряда № ПД-00012345', 'ООО «Пример»', 'Генеральный директор', 'Иванов И. И.', 'И.И. Иванов']) {
+      assert.match(sample, NOT_SCHEDULE, `шаблон ловит «${sample}»`)
+    }
+    assert.doesNotMatch(ya, NOT_SCHEDULE, 'без договора, сторон и подписантов')
+    assert.ok(fs.existsSync(path.join(ROOT, 'migration/yandex/20270322_object_gpr_6_2.check.sql')))
+    const rb = read('migration/rollback/20270322_object_gpr_6_2_yandex_rollback.sql')
+    assert.match(rb, /уже правили после миграции — откат отменён/, 'откат не удаляет чужую работу')
   })
 })
 
@@ -334,23 +475,28 @@ describe('ГСР объекта — миграции и шлюз', () => {
 })
 
 // ── Вкладка (этап «вкладка», 10.12.2026) ─────────────────────────────────────────────────────────────
-describe('ГСР объекта — вкладка: границы кода', () => {
-  it('вкладка «ГСР» после «Площадей»; ?tab=gsr; код вкладки — своим чанком, Excel — только в окне загрузки', () => {
+describe('ГПР объекта — вкладка: границы кода', () => {
+  it('одна вкладка «ГПР» между «Смета» и «Площади»; ?tab=gsr ведёт в неё; код — своим чанком, Excel — только по нажатию', () => {
     const page = read('src/pages/ObjectDetailPage.jsx')
-    assert.match(page, /const OBJECT_TABS = \[[^\]]*'areas', 'gsr'\]/)
+    assert.match(page, /const OBJECT_TABS = \[[^\]]*'estimate', 'gpr', 'areas'\]/)
+    assert.match(page, /const OBJECT_TAB_ALIASES = \{ gsr: 'gpr' \}/)
+    const iEstimate = page.indexOf("setActiveTab('estimate')")
+    const iGpr = page.indexOf("setActiveTab('gpr')")
     const iAreas = page.indexOf("setActiveTab('areas')")
-    const iGsr = page.indexOf("setActiveTab('gsr')")
-    assert.ok(iAreas > 0 && iAreas < iGsr, 'кнопки: Площади, ГСР')
+    assert.ok(iEstimate > 0 && iEstimate < iGpr && iGpr < iAreas, 'кнопки: Смета, ГПР, Площади')
+    assert.equal(page.indexOf("setActiveTab('gsr')"), -1)
     assert.match(page, /const ObjectGsrTab = lazy\(\(\) => import\('\.\.\/components\/objectGsr\/ObjectGsrTab'\)\)/)
-    assert.match(page, /<Suspense[\s\S]{0,200}<ObjectGsrTab objectId=\{objectId\} \/>/)
+    assert.match(page, /<Suspense[\s\S]{0,200}<ObjectGsrTab objectId=\{objectId\} objectName=\{object\.name\} \/>/)
     assert.doesNotMatch(page, /from '\.\.\/components\/objectGsr\//, 'статического импорта вкладки нет')
     const dir = path.join(ROOT, 'src/components/objectGsr')
     for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsx'))) {
       const src = fs.readFileSync(path.join(dir, f), 'utf8')
       assert.doesNotMatch(src, /@supabase|supabaseClient|window\.open/, f)
-      if (f !== 'ObjectGsrImportDialog.jsx') assert.doesNotMatch(src, /from 'xlsx'|import\('xlsx'\)/, `${f}: xlsx — только в окне загрузки`)
+      assert.doesNotMatch(src, /from 'xlsx'/, `${f}: xlsx — только динамически`)
+      if (!['ObjectGsrImportDialog.jsx', 'ObjectGsrTab.jsx'].includes(f)) assert.doesNotMatch(src, /import\('xlsx'\)/, `${f}: xlsx — только при загрузке и выгрузке`)
     }
     assert.match(read('src/components/objectGsr/ObjectGsrImportDialog.jsx'), /await import\('xlsx'\)/)
+    assert.match(read('src/components/objectGsr/ObjectGsrTab.jsx'), /async function exportGsrExcel[\s\S]{0,120}await import\('xlsx'\)/, 'выгрузка — по нажатию')
     assert.match(read('src/components/objectGsr/ObjectGsrTab.jsx'), /lazy\(\(\) => import\('\.\/ObjectGsrImportDialog'\)\)/)
     assert.match(read('src/components/objectGsr/ObjectGsrItemDialog.jsx'), /lazy\(\(\) => import\('\.\/ObjectGsrContractorForm'\)\)/)
   })
@@ -410,43 +556,69 @@ describe('ГСР объекта — вкладка (стенд)', { skip: !launc
     }
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
-  const names = (page) => page.locator('.gsr-row .gsr-nm').evaluateAll((els) => els.map((e) => e.firstChild?.textContent?.trim() || ''))
+  // Наименование строки — без № п/п впереди и счётчика позиций свёрнутой группы.
+  const names = (page) => page.locator('.gsr-row .gsr-nm').evaluateAll((els) => els.map((e) => [...e.childNodes]
+    .filter((x) => x.nodeType === 3).map((x) => x.textContent).join('').trim()))
   const rowCount = (page, n) => page.waitForFunction((k) => document.querySelectorAll('.gsr-row').length === k, n)
   const dialog = (page) => page.locator('.gsr-modal[role="dialog"]').last()
   const level = (page, label) => page.locator('.gsr-seg[aria-label="Уровни заголовков"] button', { hasText: new RegExp(`^${label}$`) }).click()
   const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }) }
 
-  it('вкладка «ГСР» последней; кнопка, прямая ссылка ?tab=gsr и F5', async () => {
+  it('одна вкладка «ГПР» между «Смета» и «Площади»; кнопка, ?tab=gpr, прежний ?tab=gsr и F5', async () => {
     const { page, errors, close } = await open({ route: `/general/objects/${OBJECT}`, state: null })
     try {
       await page.locator('.tabs .tab').first().waitFor({ timeout: 120000 })
       const tabs = await page.locator('.tabs .tab').allTextContents().then((t) => t.map((s) => s.trim()))
-      assert.equal(tabs[tabs.length - 1], 'ГСР')
-      assert.ok(tabs.includes('ГПР'), 'вкладка «ГПР» осталась')
-      assert.equal(await page.locator('.gsr-tab').count(), 0, 'без ?tab=gsr вкладка не грузится')
-      await page.locator('.tabs .tab', { hasText: /^ГСР$/ }).click()
+      assert.deepEqual(tabs, ['Информация', 'Документы', 'Гарантия', 'Гарантийные удержания', 'Смета', 'ГПР', 'Площади'])
+      assert.equal(await page.locator('.gsr-tab').count(), 0, 'без ?tab=gpr вкладка не грузится')
+      await page.locator('.tabs .tab', { hasText: /^ГПР$/ }).click()
       await page.locator('.gsr-tab[data-gsr-state="ready"]').waitFor()
+      assert.equal(await page.locator('.gpr-root').count(), 0, 'прежней «ГПР» нет')
       assert.deepEqual(errors, [])
     } finally {
       await close()
     }
-    const direct = await open()
-    try {
-      assert.match(await direct.page.locator('.tabs .tab.active').innerText(), /ГСР/)
-      await direct.page.reload()
-      await direct.page.locator('.gsr-tab[data-gsr-state="ready"]').waitFor({ timeout: 120000 })
-      assert.match(await direct.page.locator('.tabs .tab.active').innerText(), /ГСР/, 'после F5')
-      assert.deepEqual(direct.errors, [])
-    } finally {
-      await direct.close()
+    for (const tab of ['gpr', 'gsr']) {
+      const direct = await open({ route: `/general/objects/${OBJECT}?tab=${tab}` })
+      try {
+        assert.match(await direct.page.locator('.tabs .tab.active').innerText(), /ГПР/, tab)
+        await direct.page.reload()
+        await direct.page.locator('.gsr-tab[data-gsr-state="ready"]').waitFor({ timeout: 120000 })
+        assert.match(await direct.page.locator('.tabs .tab.active').innerText(), /ГПР/, `${tab}: после F5`)
+        assert.deepEqual(direct.errors, [])
+      } finally {
+        await direct.close()
+      }
     }
   })
 
-  it('нет таблиц — «появится после обновления базы»; нет доступа — «Нет доступа к ГСР»; пустой — «не заполнен»', async () => {
+  it('поиск: по № п/п и названию — путь раскрыт, счётчик; «нет» — пусто; очистка возвращает уровень', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const before = await names(page)
+      await page.fill('.gsr-search input', 'фундаментная')
+      await page.waitForFunction(() => document.querySelector('.gsr-search-n')?.textContent === '1')
+      const found = await names(page)
+      assert.equal(found.at(-1), 'Фундаментная плита')
+      assert.ok(found.length < 5, found.join(' | '))
+      assert.ok(await page.locator('.gsr-seg[aria-label="Уровни заголовков"] button').first().isDisabled(), 'уровни — не при поиске')
+      await page.fill('.gsr-search input', 'нет такой работы')
+      await page.locator('.gsr-search-n', { hasText: 'нет' }).waitFor()
+      assert.equal(await page.locator('.gsr-row').count(), 0)
+      await page.fill('.gsr-search input', '')
+      await page.waitForFunction((n) => document.querySelectorAll('.gsr-row').length === n, before.length)
+      assert.deepEqual(await names(page), before)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('нет таблиц — «появится после обновления базы»; нет доступа — «Нет доступа к ГПР»; пустой — «не заполнен»', async () => {
     for (const [query, state, text] of [
-      ['gsr=missing', 'missing', /ГСР появится после обновления базы/],
-      ['gsr=denied', 'denied', /Нет доступа к ГСР/],
-      ['gsr=empty&canEdit=0', 'empty', /ГСР не заполнен[\s\S]*ещё не загружен/],
+      ['gsr=missing', 'missing', /ГПР появится после обновления базы/],
+      ['gsr=denied', 'denied', /Нет доступа к ГПР/],
+      ['gsr=empty&canEdit=0', 'empty', /ГПР не заполнен[\s\S]*ещё не загружен/],
     ]) {
       const { page, errors, close } = await open({ query, state })
       try {
@@ -546,7 +718,32 @@ describe('ГСР объекта — вкладка (стенд)', { skip: !launc
     }
   })
 
-  it('администратор: даты черновиком, «Сохранить» пишет только изменённое; запись — в истории позиции и ГСР', async () => {
+  it('база без 20270321 (выкладка раньше миграции): ГПР открывается без «№ п/п» и «Вид работ», правка администратора пишется', async () => {
+    const { page, errors, close } = await open({ query: 'gsr=sample&gsrNoPos=1' })
+    try {
+      assert.ok(await page.locator('.gsr-row').count() > 0)
+      assert.equal(await page.locator('.gsr-row .gsr-nm .gsr-code').count(), 0, 'номеров нет — колонки нет')
+      const missing = await page.evaluate(() => window.__supabaseStats.requests.filter((r) => r.table === 'object_gsr_items' && r.missing).map((r) => r.missing))
+      assert.deepEqual(missing, ['pos_no'], 'полный набор спрошен один раз, дальше — прежний')
+      await level(page, 'Все')
+      await page.locator('.gsr-row[data-id="gi-g2-2"] .gsr-nm').click()
+      const dlg = dialog(page)
+      await dlg.waitFor()
+      assert.equal(await dlg.locator('input[aria-label="№ п/п"], input[aria-label="Вид работ"]').count(), 0, 'полей, которые некуда записать, нет')
+      assert.equal(await dlg.locator('input[aria-label="Шифр"]').count(), 1)
+      await dlg.locator('input[aria-label="Окончание заказчика"]').fill('2027-05-14')
+      await dlg.locator('button', { hasText: 'Сохранить' }).click()
+      await page.locator('.gsr-toast', { hasText: 'Сохранено' }).waitFor()
+      await dlg.waitFor({ state: 'detached' })
+      assert.deepEqual(await page.evaluate(() => Object.keys(window.__gsrDb().log.at(-1).changes)), ['customer_end'])
+      assert.equal(await page.locator('.gsr-tab').getAttribute('data-gsr-state'), 'ready')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('администратор: даты черновиком, «Сохранить» пишет только изменённое; запись — в истории позиции и ГПР', async () => {
     const { page, errors, close } = await open()
     try {
       await level(page, 'Все')
@@ -563,7 +760,7 @@ describe('ГСР объекта — вкладка (стенд)', { skip: !launc
       assert.equal(last.entity, 'item')
       assert.deepEqual(Object.keys(last.changes), ['customer_end'], 'только изменённое поле')
       assert.deepEqual(last.changes.customer_end, { old: '2027-04-30', new: '2027-05-14' })
-      await page.locator('.gsr-bar button[aria-label="История ГСР"]').click()
+      await page.locator('.gsr-bar button[aria-label="История ГПР"]').click()
       const hist = dialog(page)
       await hist.locator('.gsr-hist li').first().waitFor()
       assert.match(await hist.locator('.gsr-hist li').first().innerText(), /Окончание заказчика: 30\.04\.2027 → 14\.05\.2027/)
@@ -595,7 +792,7 @@ describe('ГСР объекта — вкладка (стенд)', { skip: !launc
     }
   })
 
-  it('пустой ГСР: загрузка из Excel — предпросмотр (группы по шифру, веха), ошибка запрещает загрузку, одна запись истории', async () => {
+  it('пустой ГПР: загрузка из Excel — предпросмотр (группы по шифру, веха), ошибка запрещает загрузку, одна запись истории', async () => {
     const { page, errors, close } = await open({ query: 'gsr=empty', state: 'empty' })
     try {
       await page.locator('.gsr-tab button', { hasText: 'Загрузить из Excel' }).click()

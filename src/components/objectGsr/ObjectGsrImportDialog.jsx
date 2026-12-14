@@ -1,7 +1,8 @@
-// ГСР объекта — загрузка из Excel (только администратор и только в пустой ГСР; база проверяет то же — object_gsr_import).
-// Файл → лист → столбцы «Шифр / Наименование / Начало / Окончание» (угадываются по заголовкам, можно поправить) →
+// ГПР объекта — загрузка из Excel (только администратор и только в пустой ГПР; база проверяет то же — object_gsr_import).
+// Файл → лист → столбцы «№ п/п / Вид работ / Шифр / Наименование / Начало / Окончание» (угадываются по заголовкам — и у
+// графика договора: «N по расчету» — шифр; можно поправить; строка нумерации «1 2 3…» под шапкой пропускается) →
 // предпросмотр (позиций, групп, вех, предупреждения; ошибки запрещают загрузку) → одна запись всем списком.
-// Библиотека xlsx грузится только здесь. Даты — сырыми числами Excel (без cellDates: Date в местном времени съезжает на день).
+// Библиотека xlsx грузится только здесь и при «Выгрузить в Excel». Даты — сырыми числами Excel (без cellDates: Date в местном времени съезжает на день).
 import { useMemo, useState } from 'react'
 import { dayOf, fmtDay, guessGsrColumns, importPayload, parseGsrRows, plural } from '../../utils/objectGsr'
 import { importGsr } from '../../services/objectGsr'
@@ -9,6 +10,8 @@ import { IconUpload } from '../icons/ActionIcons'
 import { GsrModal, gsrErrorText } from './ObjectGsrDialogs'
 
 const FIELDS = [
+  { key: 'pos_no', label: '№ п/п', optional: true },
+  { key: 'work_type', label: 'Вид работ', optional: true },
   { key: 'code', label: 'Шифр', optional: true },
   { key: 'name', label: 'Наименование' },
   { key: 'start', label: 'Начало', optional: true },
@@ -42,7 +45,7 @@ export default function ObjectGsrImportDialog({ objectId, onClose, onDone }) {
     const r = sheetRows(f.XLSX, f.wb, name)
     setSheet(name)
     setRows(r)
-    setCols(guessGsrColumns(r) || { headerRow: 0, code: null, name: null, start: null, end: null })
+    setCols(guessGsrColumns(r) || { headerRow: 0, pos_no: null, work_type: null, code: null, name: null, start: null, end: null })
   }
 
   const onFile = async (e) => {
@@ -104,8 +107,8 @@ export default function ObjectGsrImportDialog({ objectId, onClose, onDone }) {
   const st = parsed?.stats
   return (
     <GsrModal
-      title="Загрузка ГСР из Excel"
-      crumbs={<div className="gsr-crumbs">ГСР · только в пустой ГСР</div>}
+      title="Загрузка ГПР из Excel"
+      crumbs={<div className="gsr-crumbs">ГПР · только в пустой ГПР</div>}
       size="wide"
       onClose={onClose}
       footer={(
@@ -126,7 +129,7 @@ export default function ObjectGsrImportDialog({ objectId, onClose, onDone }) {
               <IconUpload size={16} /><span className="gsr-tx">{file ? 'Другой файл' : 'Выбрать файл'}</span>
               <input type="file" accept=".xlsx,.xls,.xlsm" hidden disabled={reading || busy} onChange={onFile} />
             </label>
-            <span className="gsr-hint" style={{ margin: 0 }}>{reading ? 'Читаем файл…' : file ? file.name : 'Excel: шифр, наименование, начало и окончание работ'}</span>
+            <span className="gsr-hint" style={{ margin: 0 }}>{reading ? 'Читаем файл…' : file ? file.name : 'Excel: № п/п, шифр, наименование, начало и окончание работ'}</span>
           </div>
         </div>
         {file && file.wb.SheetNames.length > 1 && (
@@ -193,11 +196,12 @@ export default function ObjectGsrImportDialog({ objectId, onClose, onDone }) {
           {parsed.items.length > 0 && (
             <div className="gsr-imp-prev">
               <table>
-                <thead><tr><th>Стр.</th><th>Шифр</th><th>Наименование</th><th>Начало</th><th>Окончание</th></tr></thead>
+                <thead><tr><th>Стр.</th><th>№</th><th>Шифр</th><th>Наименование</th><th>Начало</th><th>Окончание</th></tr></thead>
                 <tbody>
                   {parsed.items.slice(0, PREVIEW_MAX).map((it) => (
                     <tr key={it.key} className={parents.has(it.key) ? 'is-group' : ''}>
                       <td className="gsr-num">{it.row}</td>
+                      <td className="gsr-num">{it.pos_no || ''}</td>
                       <td className="gsr-num">{it.code || ''}</td>
                       <td style={{ paddingLeft: 8 + (levels.get(it.key) || 0) * 14 }}>{it.name}</td>
                       <td className="is-d">{it.start ? fmtDay(dayOf(it.start)) : ''}</td>

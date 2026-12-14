@@ -1,15 +1,24 @@
-/* /tenders — хаб «Тендеры» (10.12.2026, владелец): во всю ширину рабочей области; сверху — плитка «Тендеры» (реестр),
-   под ней — разделы, каждый своим цветом, без описаний. Свой файл и префикс thm-: TendersHubPage.css общий с хабом
-   «Договоры и ДС» (ContractsHubPage) и здесь не подключается. Тона — как у плиток меню (IconTile.css). */
+/* /tenders — хаб «Тендеры». 10.12.2026 (владелец): без описаний. Свой файл и префикс thm-: TendersHubPage.css общий с
+   хабом «Договоры и ДС» (ContractsHubPage) и здесь не подключается.
+   14.12.2026 (владелец): цветов меньше — цвет только у значков (тона плиток меню, IconTile.css); плитки, карточка
+   «Тендеры» и кнопка «Перейти» — нейтральные (фон, рамка, подписи — переменные темы), без полосы тона сверху и без
+   розовой заливки. Цвета счётчиков-предупреждений («ожидание КП», «на проверке») — прежние, оранжевые.
+   Разделы «ВОРы и РД» … «Проверка КП» — маленькие плитки столбцом слева; «Тендеры» — справа на высоту столбца, карточкой
+   не шире 56rem (как прежняя карточка «Основное строительство»), содержимое столбиком по центру. */
 
 .tenders-home {
-  display: flex;
-  flex-direction: column;
+  /* Рамка при наведении — темнее обычной, без цвета. */
+  --thm-hover-border: color-mix(in srgb, var(--text-tertiary) 45%, var(--border-color));
+  display: grid;
+  grid-template-columns: minmax(14rem, 19rem) minmax(0, 56rem);
+  grid-template-areas: 'nav main';
+  justify-content: start;
+  align-items: stretch;
   gap: 1rem;
   width: 100%;
 }
 
-/* Тон: --thm-tone — RGB для подложек и рамок, --thm-ink — цвет иконки и акцентов (на светлой теме темнее тона). */
+/* Тон значка: --thm-tone — RGB подложки, --thm-ink — цвет рисунка (на светлой теме темнее тона). Класс — только у значка. */
 .thm-tone--rose   { --thm-tone: 209, 116, 140; --thm-ink: #b04a68; }
 .thm-tone--amber  { --thm-tone: 217, 162, 74;  --thm-ink: #a06a12; }
 .thm-tone--teal   { --thm-tone: 96, 178, 178;  --thm-ink: #2b8585; }
@@ -19,24 +28,33 @@
 
 /* ── Плитка «Тендеры» ─────────────────────────────────────────────────── */
 .thm-main {
+  grid-area: main;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 1rem;
-  padding: 1.375rem 1.5rem;
-  border: 1px solid rgba(var(--thm-tone), 0.38);
-  border-radius: 14px;
-  background-color: var(--bg-secondary);
-  background-image: linear-gradient(rgba(var(--thm-tone), 0.09), rgba(var(--thm-tone), 0.09));
+  justify-content: center;
+  gap: 0.875rem;
+  min-width: 0;
+  padding: 1.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--bg-secondary);
   box-shadow: var(--card-shadow);
   color: var(--text-primary);
   text-decoration: none;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .thm-main:hover {
-  border-color: rgba(var(--thm-tone), 0.7);
-  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08);
+  border-color: var(--thm-hover-border);
+  box-shadow: var(--card-shadow-hover);
 }
-.thm-main:focus-visible { outline: 2px solid var(--thm-ink); outline-offset: 2px; }
+.thm-main:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+
+.thm-main-head {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+}
 
 .thm-main-icon {
   flex: none;
@@ -46,7 +64,7 @@
   width: 52px;
   height: 52px;
   border-radius: 12px;
-  background: rgba(var(--thm-tone), 0.18);
+  background: rgba(var(--thm-tone), 0.16);
   color: var(--thm-ink);
 }
 
@@ -64,108 +82,112 @@
   gap: 0.3125rem;
   padding: 0.25rem 0.75rem;
   border-radius: 999px;
-  background: var(--bg-secondary);
-  border: 1px solid rgba(var(--thm-tone), 0.38);
+  background: var(--bg-tertiary);
   color: var(--text-secondary);
   font-size: 0.8125rem;
   white-space: nowrap;
 }
 .thm-main-count strong {
-  color: var(--thm-ink);
+  color: var(--text-primary);
   font-size: 0.9375rem;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
 
+/* Кнопка перехода — нейтральная: серая подложка и рамка, без заливки цветом. */
 .thm-main-go {
-  margin-left: auto;
+  margin-top: 0.25rem;
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
   padding: 0.5rem 1rem;
+  border: 1px solid var(--border-color);
   border-radius: 8px;
-  background: var(--thm-ink);
-  color: #fff;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
   font-size: 0.875rem;
   font-weight: 600;
   white-space: nowrap;
-  transition: gap 0.15s;
+  transition: gap 0.15s, border-color 0.15s;
 }
-[data-theme='dark'] .thm-main-go { color: #0f172a; }
-.thm-main:hover .thm-main-go { gap: 0.5rem; }
+.thm-main:hover .thm-main-go { gap: 0.5rem; border-color: var(--thm-hover-border); }
 
-/* ── Разделы ───────────────────────────────────────────────────────────── */
+/* ── Разделы: маленькие плитки столбцом слева ─────────────────────────── */
 .thm-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1rem;
+  grid-area: nav;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
 }
 
 .thm-tile {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  min-height: 8.75rem;
-  padding: 1.125rem 1.25rem 1rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'icon title arrow'
+    'icon counts counts';
+  align-items: center;
+  column-gap: 0.625rem;
+  row-gap: 0.25rem;
+  padding: 0.625rem 0.75rem;
   border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--bg-secondary);
-  /* Полоса тона сверху — раздел узнаётся по цвету, как в меню. */
-  box-shadow: inset 0 3px 0 rgb(var(--thm-tone)), var(--card-shadow);
+  box-shadow: var(--card-shadow);
   color: var(--text-primary);
   text-decoration: none;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .thm-tile:hover {
-  border-color: rgba(var(--thm-tone), 0.6);
-  box-shadow: inset 0 3px 0 rgb(var(--thm-tone)), 0 8px 22px rgba(16, 24, 40, 0.08);
+  border-color: var(--thm-hover-border);
+  box-shadow: var(--card-shadow-hover);
 }
-.thm-tile:focus-visible { outline: 2px solid var(--thm-ink); outline-offset: 2px; }
-
-.thm-tile-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
+.thm-tile:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 
 .thm-tile-icon {
+  grid-area: icon;
+  align-self: start;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   background: rgba(var(--thm-tone), 0.16);
   color: var(--thm-ink);
 }
 
 .thm-tile-arrow {
+  grid-area: arrow;
   display: inline-flex;
   color: var(--text-tertiary);
   transition: color 0.15s, transform 0.15s;
 }
-.thm-tile:hover .thm-tile-arrow { color: var(--thm-ink); transform: translateX(2px); }
+.thm-tile:hover .thm-tile-arrow { color: var(--text-secondary); transform: translateX(2px); }
 
 .thm-tile-title {
-  font-size: 1rem;
+  grid-area: title;
+  min-width: 0;
+  font-size: 0.9375rem;
   line-height: 1.3;
   font-weight: 600;
 }
 
-/* Счётчики — внизу плитки; место занято и до загрузки, чтобы плитки не прыгали. */
+/* Счётчики — под названием раздела; место занято и до загрузки, чтобы плитки не прыгали. */
 .thm-counts {
+  grid-area: counts;
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
-  min-height: 1.5rem;
-  margin-top: auto;
+  min-height: 1.375rem;
 }
 
 .thm-count {
   display: inline-flex;
   align-items: baseline;
   gap: 0.25rem;
-  padding: 0.125rem 0.5rem;
+  padding: 0.0625rem 0.5rem;
   border-radius: 999px;
   background: var(--bg-tertiary);
   color: var(--text-secondary);
@@ -178,6 +200,7 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+/* Цвета статусов — прежние (владелец 14.12.2026: не трогать). */
 .thm-count.is-warn:not(.is-zero) { background: rgba(217, 119, 6, 0.12); color: #b45309; }
 .thm-count.is-warn:not(.is-zero) strong { color: #92400e; }
 [data-theme='dark'] .thm-count.is-warn:not(.is-zero) { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
@@ -185,17 +208,21 @@
 .thm-count.is-zero { opacity: 0.6; }
 
 /* ── Узко ──────────────────────────────────────────────────────────────── */
-@media (max-width: 1100px) {
-  .thm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Планшет и телефон: одна колонка — сначала «Тендеры» строкой, под ней разделы. */
+@media (max-width: 820px) {
+  .tenders-home {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'main' 'nav';
+  }
+  .thm-main { flex-direction: row; flex-wrap: wrap; justify-content: flex-start; }
+  .thm-main-go { margin: 0 0 0 auto; }
 }
 
 @media (max-width: 560px) {
-  .thm-main { flex-wrap: wrap; gap: 0.75rem; padding: 1rem; }
+  .thm-main { gap: 0.75rem; padding: 1rem; }
   .thm-main-icon { width: 44px; height: 44px; }
   .thm-main-title { font-size: 1.25rem; }
   .thm-main-go { margin-left: 0; width: 100%; justify-content: center; }
-  .thm-grid { grid-template-columns: 1fr; gap: 0.75rem; }
-  .thm-tile { min-height: 0; padding: 0.875rem 1rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

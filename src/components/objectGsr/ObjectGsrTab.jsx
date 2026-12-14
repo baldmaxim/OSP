@@ -1,22 +1,25 @@
-// ГСР объекта — вкладка «ГСР» карточки объекта (/general/objects/:id?tab=gsr, миграция 20270315; план
-// .local/plan-object-gsr-2026-12-09.md, вид — по макету этапа 1). Диаграмма «заказчик / подрядчик» по позициям: у позиции
+// ГПР объекта — вкладка «ГПР» карточки объекта (/general/objects/:id?tab=gpr, прежний адрес ?tab=gsr; миграции 20270315,
+// 20270321). 11.12.2026 (владелец): «ГСР и ГПР — одно и то же» — одна вкладка на основе бывшей «ГСР» (правка по позициям,
+// история, обе базы); из прежней «ГПР» (components/gpr) взяты № п/п и вид работ, поиск и выгрузка в Excel.
+// Диаграмма «заказчик / подрядчик» по позициям: у позиции
 // линия заказчика и тонкие линии подрядчиков на одной шкале, позже срока — красным с «+N», столбец «Откл.», сдвиг от
 // исходного графика — значком и светлым участком полосы. Сворачивание — уровнями «1 2 3 Все» (запоминается по объекту) и
 // стрелкой у заголовка; «Позже срока: N» — она же фильтр. Нажатие на строку — окно позиции (ObjectGsrItemDialog).
 // Читает право «Объекты» (и охват объекта), правит только администратор — проверяет база. Расчёты — utils/objectGsr.js,
 // запросы — services/objectGsr.js (2 запроса при открытии). Загрузка из Excel — своим чанком по нажатию.
 // data-gsr-state у корня (loading | missing | denied | error | empty | ready) — по нему стенд ждёт вкладку.
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useRole } from '../../contexts/RoleContext'
 import useBodyClass from '../../hooks/useBodyClass'
 import {
-  MONTH_PX, buildGsrTree, fmtDay, groupPlan, gsrRange, gsrScale, gsrSummary, headerLevels, isGroupOpen, nodePath, plural, todayDay,
-  ungroupPlan, visibleGsrRows,
+  MONTH_PX, buildGsrTree, fmtDay, groupPlan, gsrExportRows, gsrRange, gsrScale, gsrSearchCount, gsrSummary, headerLevels, isGroupOpen,
+  nodePath, plural, todayDay, ungroupPlan, visibleGsrRows,
 } from '../../utils/objectGsr'
 import { applyGsrPlacement, deleteGsrItem, groupGsrItems, loadGsr } from '../../services/objectGsr'
 import {
-  IconArrowUpRight, IconCalendar, IconClose, IconFitWidth, IconHistory, IconPlus, IconSelect, IconUpload,
+  IconArrowUpRight, IconCalendar, IconClose, IconFileDown, IconFitWidth, IconHistory, IconPlus, IconSelect, IconUpload,
 } from '../icons/ActionIcons'
+import { IconSearch } from '../icons/ToolbarIcons'
 import ObjectGsrChart, { GsrTip } from './ObjectGsrChart'
 import ObjectGsrItemDialog from './ObjectGsrItemDialog'
 import { GsrConfirmDialog, GsrLogDialog, GsrModal, GsrNameDialog, GsrNewItemDialog } from './ObjectGsrDialogs'
@@ -61,10 +64,30 @@ function Legend() {
 }
 
 const DialogFallback = ({ onClose }) => (
-  <GsrModal title="Загрузка ГСР из Excel" size="narrow" onClose={onClose}><p className="gsr-hint">Открываем окно…</p></GsrModal>
+  <GsrModal title="Загрузка ГПР из Excel" size="narrow" onClose={onClose}><p className="gsr-hint">Открываем окно…</p></GsrModal>
 )
 
-export default function ObjectGsrTab({ objectId }) {
+// Выгрузка в Excel (из прежней «ГПР»): все позиции в порядке дерева; библиотека xlsx — только по нажатию.
+// Столбцы «№ п/п … Окончание» читает «Загрузить из Excel» (файл загружается обратно в пустой ГПР).
+const EXPORT_DATE_COLS = [4, 5, 7, 8]
+async function exportGsrExcel(tree, objectName) {
+  const XLSX = await import('xlsx')
+  const rows = gsrExportRows(tree)
+  const ws = XLSX.utils.aoa_to_sheet(rows)
+  for (let r = 1; r < rows.length; r++) {
+    for (const c of EXPORT_DATE_COLS) {
+      const cell = ws[XLSX.utils.encode_cell({ r, c })]
+      if (cell && typeof cell.v === 'number') cell.z = 'dd.mm.yyyy'
+    }
+  }
+  ws['!cols'] = [8, 10, 14, 70, 11, 11, 8, 11, 11, 40, 10, 30].map((wch) => ({ wch }))
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, 'ГПР')
+  const safe = String(objectName || 'объект').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)
+  XLSX.writeFile(wb, `ГПР ${safe} ${fmtDay(todayDay())}.xlsx`)
+}
+
+export default function ObjectGsrTab({ objectId, objectName = '' }) {
   useBodyClass('ui-work-portal')
   const { isAdmin, isSuperAdmin } = useRole()
   const admin = !!(isAdmin || isSuperAdmin)
@@ -96,14 +119,20 @@ export default function ObjectGsrTab({ objectId }) {
   const [openSet, setOpenSet] = useState(() => new Set())
   const [closedSet, setClosedSet] = useState(() => new Set())
   const [lateOnly, setLateOnly] = useState(false)
+  const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   useEffect(() => {
     setLevelState(readLevel(objectId))
     setOpenSet(new Set())
     setClosedSet(new Set())
     setLateOnly(false)
+    setQuery('')
   }, [objectId])
   useEffect(() => { if (lateOnly && summary.lateN === 0) setLateOnly(false) }, [lateOnly, summary.lateN])
-  const view = useMemo(() => ({ level, open: openSet, closed: closedSet, lateOnly }), [level, openSet, closedSet, lateOnly])
+  const view = useMemo(() => ({ level, open: openSet, closed: closedSet, lateOnly, query: deferredQuery }),
+    [level, openSet, closedSet, lateOnly, deferredQuery])
+  const searchN = useMemo(() => gsrSearchCount(tree, deferredQuery), [tree, deferredQuery])
+  const searching = deferredQuery.trim() !== ''
   const rows = useMemo(() => visibleGsrRows(tree, view), [tree, view])
   const isOpen = useCallback((n) => isGroupOpen(n, view), [view])
   const treeRef = useRef(tree)
@@ -218,14 +247,14 @@ export default function ObjectGsrTab({ objectId }) {
 
   // ── Состояния без диаграммы ──
   if (data.loading && !data.loaded) {
-    return <div className="gsr-tab ui-work" data-gsr-state="loading"><p className="gsr-state">Загрузка ГСР…</p></div>
+    return <div className="gsr-tab ui-work" data-gsr-state="loading"><p className="gsr-state">Загрузка ГПР…</p></div>
   }
   if (data.loaded && !data.available) {
     return (
       <div className="gsr-tab ui-work" data-gsr-state={data.reason === 'denied' ? 'denied' : 'missing'}>
         {data.reason === 'denied'
-          ? <div className="gsr-state"><p className="gsr-state-title">Нет доступа к ГСР</p><p>Нужен просмотр раздела «Объекты» для этого объекта.</p></div>
-          : <div className="gsr-state"><p>ГСР появится после обновления базы.</p></div>}
+          ? <div className="gsr-state"><p className="gsr-state-title">Нет доступа к ГПР</p><p>Нужен просмотр раздела «Объекты» для этого объекта.</p></div>
+          : <div className="gsr-state"><p>ГПР появится после обновления базы.</p></div>}
       </div>
     )
   }
@@ -233,7 +262,7 @@ export default function ObjectGsrTab({ objectId }) {
     return (
       <div className="gsr-tab ui-work" data-gsr-state="error">
         <div className="gsr-state is-error">
-          <p>ГСР не загрузился: {data.error}</p>
+          <p>ГПР не загрузился: {data.error}</p>
           <button type="button" className="gsr-btn" onClick={() => { setData(EMPTY); load() }}>Повторить</button>
         </div>
       </div>
@@ -250,6 +279,14 @@ export default function ObjectGsrTab({ objectId }) {
         <span className="gsr-term-lbl">Срок по графику заказчика</span>
         <span className="gsr-term-val gsr-num">{summary.start !== null ? `${fmtDay(summary.start)} — ${fmtDay(summary.end)}` : 'не задан'}</span>
       </div>
+      <label className="gsr-search">
+        <IconSearch size={16} />
+        <input
+          type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+          placeholder="Поиск" title="Поиск по № п/п, шифру, виду работ и названию" aria-label="Поиск по ГПР: № п/п, шифр, вид работ, название"
+        />
+        {searching && <span className="gsr-search-n gsr-num" aria-live="polite">{searchN ? `${searchN}` : 'нет'}</span>}
+      </label>
       {summary.lateN > 0 ? (
         <button
           type="button" className={`gsr-chip is-late${lateOnly ? ' is-on' : ''}`} aria-pressed={lateOnly}
@@ -265,11 +302,11 @@ export default function ObjectGsrTab({ objectId }) {
         <span className="gsr-seg" role="group" aria-label="Уровни заголовков">
           {Array.from({ length: levelsN }, (_, i) => i + 1).map((l) => (
             <button
-              key={l} type="button" className={levelOn(l) ? 'is-on' : ''} aria-pressed={levelOn(l)} disabled={lateOnly}
+              key={l} type="button" className={levelOn(l) ? 'is-on' : ''} aria-pressed={levelOn(l)} disabled={lateOnly || searching}
               title={l === 1 ? 'Только разделы' : `Заголовки до ${l}-го уровня`} onClick={() => setLevel(l)}
             >{l}</button>
           ))}
-          <button type="button" className={levelOn(null) ? 'is-on' : ''} aria-pressed={levelOn(null)} disabled={lateOnly} title="Развернуть всё" onClick={() => setLevel(null)}>Все</button>
+          <button type="button" className={levelOn(null) ? 'is-on' : ''} aria-pressed={levelOn(null)} disabled={lateOnly || searching} title="Развернуть всё" onClick={() => setLevel(null)}>Все</button>
         </span>
       )}
       <span className="gsr-seg" role="group" aria-label="Масштаб">
@@ -280,8 +317,14 @@ export default function ObjectGsrTab({ objectId }) {
           <IconCalendar size={16} /><span className="gsr-tx">Месяцы</span>
         </button>
       </span>
-      <button type="button" className="gsr-ibtn" title="История ГСР" aria-label="История ГСР" onClick={() => setDialog({ kind: 'log' })}>
+      <button type="button" className="gsr-ibtn" title="История ГПР" aria-label="История ГПР" onClick={() => setDialog({ kind: 'log' })}>
         <IconHistory size={16} />
+      </button>
+      <button
+        type="button" className="gsr-ibtn" title="Выгрузить ГПР в Excel" aria-label="Выгрузить в Excel"
+        onClick={() => exportGsrExcel(tree, objectName).catch((e) => setNotice(`Не удалось выгрузить: ${e?.message || e}`))}
+      >
+        <IconFileDown size={16} />
       </button>
       {admin && (
         <>
@@ -301,10 +344,10 @@ export default function ObjectGsrTab({ objectId }) {
 
   return (
     <div className="gsr-tab ui-work" data-gsr-state={empty ? 'empty' : 'ready'}>
-      <section className="gsr" ref={gsrRef} aria-label="ГСР объекта">
+      <section className="gsr" ref={gsrRef} aria-label="ГПР объекта">
         {empty ? (
           <div className="gsr-state">
-            <p className="gsr-state-title">ГСР не заполнен</p>
+            <p className="gsr-state-title">ГПР не заполнен</p>
             {admin ? (
               <>
                 <p>Загрузите график из Excel или добавьте позиции вручную.</p>
@@ -315,12 +358,12 @@ export default function ObjectGsrTab({ objectId }) {
                   <button type="button" className="gsr-btn keep-tx" onClick={() => setDialog({ kind: 'new', parentId: null })}>
                     <IconPlus size={16} /><span className="gsr-tx">Позиция</span>
                   </button>
-                  <button type="button" className="gsr-ibtn" title="История ГСР" aria-label="История ГСР" onClick={() => setDialog({ kind: 'log' })}>
+                  <button type="button" className="gsr-ibtn" title="История ГПР" aria-label="История ГПР" onClick={() => setDialog({ kind: 'log' })}>
                     <IconHistory size={16} />
                   </button>
                 </div>
               </>
-            ) : <p>График строительных работ по этому объекту ещё не загружен.</p>}
+            ) : <p>График производства работ по этому объекту ещё не загружен.</p>}
           </div>
         ) : (
           <>
@@ -340,12 +383,13 @@ export default function ObjectGsrTab({ objectId }) {
             <Legend />
             {(notice || (data.error && data.loaded)) && (
               <div className="gsr-notice is-error" role="alert">
-                <span>{notice || `ГСР не обновился: ${data.error}`}</span>
+                <span>{notice || `ГПР не обновился: ${data.error}`}</span>
                 <button type="button" className="gsr-ibtn gsr-notice-x" aria-label="Скрыть" onClick={() => { setNotice(''); setData((d) => ({ ...d, error: '' })) }}>
                   <IconClose size={14} />
                 </button>
               </div>
             )}
+            {searching && rows.length === 0 && <p className="gsr-state">Ничего не найдено по «{deferredQuery.trim()}».</p>}
             <ObjectGsrChart
               tree={tree} rows={rows} sc={sc} layout={layout} view={view} isOpen={isOpen} today={today}
               selectedId={dialogItem} selectMode={selectMode} checked={checked}
@@ -358,7 +402,7 @@ export default function ObjectGsrTab({ objectId }) {
 
       {dialog?.kind === 'item' && (
         <ObjectGsrItemDialog
-          key={dialog.id} objectId={objectId} tree={tree} nodeId={dialog.id} admin={admin}
+          key={dialog.id} objectId={objectId} tree={tree} nodeId={dialog.id} admin={admin} positions={data.positions !== false}
           onClose={closeDialog} reload={load} notify={notify}
           onAddChild={(parentId) => setDialog({ kind: 'new', parentId })}
         />
@@ -382,7 +426,7 @@ export default function ObjectGsrTab({ objectId }) {
         <GsrNameDialog
           title="Новая группа" count={dialog.plan.ids.length} onClose={closeDialog}
           onSubmit={async (name) => {
-            // Не атомарно: группа создаётся, потом позиции переносятся по одной — при ошибке ГСР перечитывается.
+            // Не атомарно: группа создаётся, потом позиции переносятся по одной — при ошибке ГПР перечитывается.
             let group
             try {
               group = await groupGsrItems(objectId, dialog.plan, name)

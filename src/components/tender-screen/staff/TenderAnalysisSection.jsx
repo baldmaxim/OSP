@@ -2,38 +2,42 @@ import PersonName from '../../PersonName'
 import SupplyPricingPanel from '../../supply/SupplyPricingPanel'
 import WorkPricingPanel from '../../pricing/WorkPricingPanel'
 import TenderFacts from '../TenderFacts'
+import { IconCalendar, IconFile, IconFlag } from '../../icons/ActionIcons'
+import { IconCoins, IconUser } from '../../icons/ToolbarIcons'
+import { TenderDocLink } from './TenderDocLinks'
+import { safeHttpUrl } from '../../../utils/tenderScreenModel'
 
 // Вкладка «Анализ расценок и ПЗ» (2.2) экрана тендера сотрудника. Разметка перенесена из TenderDetailPage; данные и права — у
 // страницы (props). Подвкладки: «План затрат» (карточка из cost_plan_*), «Работы» (расценка работ ВОР, WorkPricingPanel) и «Материалы»
 // (расценка снабжения): обе таблицы после первого открытия остаются смонтированными (keepAlive экрана).
 // «Тендер на материалы» — строка архива вкладки (TenderArchive, строки считает модель).
 
-// План затрат — карточка: статус-капсула, срок, ответственный, документ. Без данных — «План затрат не заполнен».
+// План затрат — полоса сведений, как в шапке: статус-капсула, срок, ответственный, документ (плашка «ПЗ ↗»). Своего заголовка нет:
+// «План затрат» — уже подпись подвкладки. Без данных — «План затрат не заполнен».
 // costPlan — view.costPlan из tenderScreenModel (costPlanView).
 export default function TenderAnalysisSection({ sub, costPlan: cp }) {
   if (sub !== 'pz') return null
   const dash = <span className="tsc-muted">—</span>
   return (
     <div className="tsc-pz">
-      <div className="tsc-pz-head">
-        <h3>План затрат</h3>
-        {!cp.empty && <span className={cp.tone}>{cp.statusText}</span>}
-      </div>
       {cp.empty ? (
-        <p className="tsc-muted">План затрат не заполнен</p>
+        <p className="tsc-empty tsc-muted">План затрат не заполнен</p>
       ) : (
         <TenderFacts
           className="is-inner"
           columns={[
-            { key: 'term', label: 'Срок', width: 30, className: cp.term ? 'ui-num' : undefined, content: cp.term || dash },
-            { key: 'who', label: 'Ответственный', width: 30, content: cp.who ? <PersonName full={cp.who} /> : dash },
+            { key: 'status', label: 'Статус', icon: <IconFlag size={14} />, width: 22, content: <span className={cp.tone}>{cp.statusText}</span> },
+            { key: 'term', label: 'Срок', icon: <IconCalendar size={14} />, width: 28, className: cp.term ? 'ui-num' : undefined, content: cp.term || dash },
+            { key: 'who', label: 'Ответственный', icon: <IconUser size={14} />, width: 25, content: cp.who ? <PersonName full={cp.who} /> : dash },
             {
               key: 'doc',
               label: 'Документ',
-              width: 40,
+              icon: <IconFile size={14} />,
+              width: 25,
+              // Прежнее значение-путь (не http) — текстом целиком: в карточке его надо видеть, а не только в подсказке.
               content: cp.link
-                ? (/^https?:\/\/\S+$/i.test(cp.link)
-                  ? <a href={cp.link} target="_blank" rel="noopener noreferrer">Открыть документ</a>
+                ? (safeHttpUrl(cp.link)
+                  ? <TenderDocLink kind="pz" label="ПЗ" what="план затрат" icon={<IconCoins size={14} />} value={cp.link} />
                   : <span className="tsc-path" title={cp.link}>{cp.link}</span>)
                 : <span className="tsc-muted">Нет ссылки</span>,
             },

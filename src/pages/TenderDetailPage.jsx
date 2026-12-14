@@ -18,7 +18,10 @@ import { useRole } from '../contexts/RoleContext'
 import useBodyClass from '../hooks/useBodyClass'
 import '../components/ParticipantsTable.css'
 import VorDocsModal from '../components/VorDocsModal'
-import { IconPencil, IconHistory } from '../components/icons/ActionIcons'
+import { IconPencil, IconHistory, IconCalendar, IconComment, IconFileCheck, IconUsers } from '../components/icons/ActionIcons'
+import { IconCoins, IconCompare, IconDocsStack, IconFileText, IconFolder } from '../components/icons/ToolbarIcons'
+import { IconCalculator, IconHardHat, IconPackage } from '../components/icons/TenderHubIcons'
+import { IconFileSpreadsheet } from '../components/icons/BsmIcons'
 import { isMainConstructionTender, tenderNotesAccess } from '../utils/tenderNotesAccess'
 import { TenderRestartHeaderMark } from '../components/TenderRestartMark'
 import AccessDenied from '../components/AccessDenied'
@@ -31,6 +34,7 @@ import TenderAnalysisSection, { TenderMaterialsPane, TenderWorksPane } from '../
 import PriceSheetConfigDialog from '../components/pricing/PriceSheetConfigDialog'
 import TenderProposalsSection from '../components/tender-screen/staff/TenderProposalsSection'
 import TenderParticipantsSection from '../components/tender-screen/staff/TenderParticipantsSection'
+import TenderDocLinks from '../components/tender-screen/staff/TenderDocLinks'
 import { countVorRdDocsByCategory, RD_CATEGORY, VOR_STATEMENT_CATEGORY, LEGACY_VOR_CATEGORY } from '../services/tenderVorRd'
 import { fetchTenderDocsBrief } from '../services/tenderDocs'
 // Порядок CSS важен: базовые стили таблиц (Tenders.css) → карточка (TenderDetail.css) → экран тендера (TenderScreen.css,
@@ -44,6 +48,24 @@ import '../components/TenderDetail.css'
 import '../components/tender-screen/TenderScreen.css'
 import '../styles/fonts.css'
 import '../styles/workUi.css'
+
+// Значки вкладок-карточек и подвкладок экрана (ключи — STAFF_TABS): «где что» видно по значку, не только по цвету и тексту.
+const TAB_ICONS = {
+  pkg: <IconDocsStack size={18} />,
+  anl: <IconCalculator size={18} />,
+  kp: <IconCompare size={18} />,
+  part: <IconUsers size={18} />,
+}
+const SUB_ICONS = {
+  vor: <IconFileSpreadsheet size={15} />,
+  rd: <IconFolder size={15} />,
+  tz: <IconFileText size={15} />,
+  graph: <IconCalendar size={15} />,
+  bsm: <IconFileCheck size={15} />,
+  pz: <IconCoins size={15} />,
+  works: <IconHardHat size={15} />,
+  mats: <IconPackage size={15} />,
+}
 
 // Подписи статусов участника тендера — для истории и отчёта «Работа инженеров»
 // (в выпадающем списке те же значения).
@@ -1624,10 +1646,11 @@ function TenderDetailPage() {
   const tabs = STAFF_TABS.map((def) => ({
     key: def.key,
     title: def.title,
+    icon: TAB_ICONS[def.key],
     summary: summaries[def.key],
     subs: def.subs.map((sub) => {
       const count = subCounts[def.key]?.[sub.key]
-      return { ...sub, count: count > 0 ? count : '' }
+      return { ...sub, icon: SUB_ICONS[sub.key], count: count > 0 ? count : '' }
     }),
     archive: view.archive[def.key] || [],
     render: renderers[def.key],
@@ -1655,11 +1678,12 @@ function TenderDetailPage() {
     <TenderWorksPane tenderId={tenderId} estimateItems={estimateItems} tender={tender} editable={canEditTenders && !tender.deleted_at} active={worksShown} />
   )
 
-  // Заметки: примечание тендера в шапке — как раньше (с «Сохранено»), без права правки — только чтение.
+  // Заметки: примечание тендера в шапке — как раньше (с «Сохранено»), без права правки — только чтение. Поле — от 4 строк,
+  // растёт по тексту до 12 строк, дальше прокрутка (TenderScreen.css).
   const notes = (
     <div className="tender-notes">
       <div className="tender-notes-header">
-        <span className="info-label">Примечание</span>
+        <span className="info-label"><IconComment size={14} /> Примечание</span>
         {notesSaving && <span className="tender-notes-status">Сохранение…</span>}
         {!notesSaving && notesSavedAt && (Date.now() - notesSavedAt < 2500) && (
           <span className="tender-notes-status saved">Сохранено</span>
@@ -1670,9 +1694,9 @@ function TenderDetailPage() {
         value={notesDraft}
         onChange={(e) => setNotesDraft(e.target.value)}
         onBlur={handleSaveNotes}
-        placeholder={canEditNotes ? 'Свободные заметки по тендеру: ход переговоров, особые условия, риски, договорённости…' : 'Примечание не заполнено'}
+        placeholder={canEditNotes ? 'Ход переговоров, особые условия, риски, договорённости…' : 'Примечание не заполнено'}
         aria-label="Примечание"
-        rows={2}
+        rows={4}
         readOnly={!canEditNotes}
         disabled={!canEditNotes}
       />
@@ -1711,6 +1735,7 @@ function TenderDetailPage() {
     <TenderScreen
       view={view}
       marks={<TenderRestartHeaderMark tender={tender} />}
+      links={<TenderDocLinks tender={tender} />}
       actions={actions}
       notes={notes}
       tabs={tabs}

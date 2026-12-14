@@ -1,4 +1,4 @@
-/* ГСР объекта — вкладка «ГСР» карточки объекта (ObjectGsrTab.jsx, план .local/plan-object-gsr-2026-12-09.md, вид — по макету
+/* ГПР объекта (до 11.12.2026 — вкладка «ГСР»; классы gsr- оставлены) — вкладка «ГПР» карточки объекта (ObjectGsrTab.jsx, план .local/plan-object-gsr-2026-12-09.md, вид — по макету
    этапа 1). Всё под корнем .gsr-tab и с префиксом gsr-: CSS ленивого чанка остаётся на всём портале после первого открытия.
    Цвета линий проверены на контраст (светлая тема — на #fff, тёмная — на #1e293b); цвет — не единственный признак:
    у позднего участка есть «+N», в столбце «Откл.» — стрелка, в легенде — подписи.
@@ -64,12 +64,22 @@
 .gsr-modal .gsr-link-btn { border: 0; background: none; padding: 0; color: var(--ui-link); font-weight: 500; cursor: pointer; text-align: left; }
 .gsr-modal .gsr-link-btn:hover { text-decoration: underline; }
 
-/* ── ГСР: рамка, шапка, легенда ───────────────────────────────────────────────── */
+/* ── ГПР (бывшая «ГСР»): рамка, шапка, легенда ───────────────────────────────────────────────── */
 .gsr { background: var(--bg-secondary); border-radius: 0 0 8px 8px; container: gsr / inline-size; min-width: 0; }
 .gsr-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; border-bottom: 1px solid var(--border-color); }
 .gsr-term { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; margin-right: auto; min-width: 0; }
 .gsr-term-lbl { color: var(--text-secondary); font-size: var(--ui-hint); }
 .gsr-term-val { font-weight: 600; font-size: var(--ui-block); line-height: var(--ui-block-lh); white-space: nowrap; }
+/* Поиск по № п/п, шифру, виду работ и наименованию (из прежней «ГПР»). */
+.gsr-search { position: relative; display: inline-flex; align-items: center; flex: 0 1 11rem; min-width: 8rem; }
+.gsr-search > svg { position: absolute; left: 8px; color: var(--text-tertiary); pointer-events: none; }
+.gsr-tab .gsr-search input {
+  width: 100%; height: 28px; margin: 0; padding: 0 2.25rem 0 28px; border: 1px solid var(--border-color); border-radius: var(--ui-radius);
+  background: var(--bg-secondary); color: var(--text-primary); font-size: var(--ui-th); box-shadow: none;
+}
+.gsr-tab .gsr-search input::placeholder { color: var(--text-tertiary); opacity: 1; }
+.gsr-tab .gsr-search input:focus { outline: none; border-color: var(--primary-color); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 18%, transparent); }
+.gsr-search-n { position: absolute; right: 8px; color: var(--text-secondary); font-size: var(--ui-hint); pointer-events: none; }
 .gsr-chip {
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 14px;
   border: 1px solid var(--border-color); background: var(--bg-secondary); font-size: var(--ui-th); font-weight: 500;
@@ -109,6 +119,7 @@
   .gsr-legend { display: none; }
   .gsr-bar { padding: 8px; }
   .gsr-term { width: 100%; }
+  .gsr-search { flex: 1 1 100%; }
   .gsr-tab .gsr-btn .gsr-tx, .gsr-tab .gsr-seg .gsr-tx { display: none; }
   .gsr-tab .gsr-btn.keep-tx .gsr-tx { display: inline; }
   .gsr-tab .gsr-btn { padding: 0 8px; }
@@ -293,6 +304,7 @@
 .gsr-input.is-invalid { border-color: var(--gsr-late); }
 .gsr-name-input { margin-top: 6px; }
 .gsr-code-input { width: 9rem; }
+.gsr-pos-input { width: 5rem; }
 .gsr-err { color: var(--danger-color); font-size: var(--ui-th); margin: 8px 0 0; }
 .gsr-ctr-form { margin-top: 8px; padding: 10px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); display: grid; gap: 10px; }
 .gsr-ctr-form .fdrop { width: 100%; }

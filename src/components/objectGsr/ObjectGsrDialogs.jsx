@@ -1,4 +1,4 @@
-// ГСР объекта — общие окна: рамка окна (Esc закрывает только верхнее), история (позиции или всего ГСР, порциями по 100),
+// ГПР объекта — общие окна: рамка окна (Esc закрывает только верхнее), история (позиции или всего ГПР, порциями по 100),
 // новая позиция, название новой группы, подтверждение, «В группу…». Тексты ошибок базы — gsrErrorText.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import FilterDropdown from '../FilterDropdown'
@@ -11,11 +11,11 @@ export function gsrErrorText(e) {
   const msg = String(e?.message || e || '')
   if (/object_gsr_depth/.test(msg)) return 'Не больше 8 уровней вложенности.'
   if (/object_gsr_cycle/.test(msg)) return 'Позицию нельзя вложить в её же подпозицию.'
-  if (/object_gsr_not_empty/.test(msg)) return 'ГСР уже заполнен: загрузка из Excel — только в пустой ГСР.'
+  if (/object_gsr_not_empty/.test(msg)) return 'ГПР уже заполнен: загрузка из Excel — только в пустой ГПР.'
   if (/object_gsr_parent_missing|object_gsr_item_missing/.test(msg)) return 'Позиция уже удалена — список обновлён.'
   if (/object_gsr_tender_object/.test(msg)) return 'Тендер — другого объекта.'
   if (/object_gsr_import_/.test(msg)) return `Загрузка отклонена: ${msg.replace(/^.*object_gsr_import_\w+:\s*/, '')}`
-  if (/object_gsr_admin/.test(msg) || e?.code === '42501' || /row-level security|permission denied/i.test(msg)) return 'Менять ГСР может только администратор.'
+  if (/object_gsr_admin/.test(msg) || e?.code === '42501' || /row-level security|permission denied/i.test(msg)) return 'Менять ГПР может только администратор.'
   if (e?.code === '23514' || /check constraint/i.test(msg)) return 'Проверьте даты: окончание не раньше начала, хотя бы подрядчик или тендер.'
   return msg || 'Не удалось сохранить'
 }
@@ -86,7 +86,7 @@ export function GsrModal({ title, crumbs = null, headExtra = null, headActs = nu
 }
 
 // ── История ──────────────────────────────────────────────────────────────────────────────────────────
-// itemId — история одной позиции (и её подрядчиков); без него — всего ГСР объекта (в том числе удалённые позиции и загрузка).
+// itemId — история одной позиции (и её подрядчиков); без него — всего ГПР объекта (в том числе удалённые позиции и загрузка).
 export function GsrLogList({ objectId, itemId = null, onOpenItem = null, canOpen = null }) {
   const [items, setItems] = useState([])
   const [done, setDone] = useState(false)
@@ -146,8 +146,8 @@ export function GsrLogList({ objectId, itemId = null, onOpenItem = null, canOpen
 export function GsrLogDialog({ objectId, tree, onClose, onOpenItem }) {
   return (
     <GsrModal
-      title="История изменений ГСР"
-      crumbs={<div className="gsr-crumbs"><IconHistory size={12} />ГСР</div>}
+      title="История изменений ГПР"
+      crumbs={<div className="gsr-crumbs"><IconHistory size={12} />ГПР</div>}
       onClose={onClose}
     >
       <div className="gsr-sec">
@@ -184,7 +184,7 @@ export function GsrNewItemDialog({ objectId, tree, parentId = null, onClose, onC
   return (
     <GsrModal
       title={parent ? 'Новая подпозиция' : 'Новая позиция'}
-      crumbs={<div className="gsr-crumbs">{parent ? `В группе: ${parent.name}` : 'Верхний уровень ГСР'}</div>}
+      crumbs={<div className="gsr-crumbs">{parent ? `В группе: ${parent.name}` : 'Верхний уровень ГПР'}</div>}
       size="narrow"
       onClose={onClose}
       footer={(

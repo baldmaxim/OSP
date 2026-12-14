@@ -1,4 +1,4 @@
-// Стенд вкладки «ГСР» карточки объекта (route=/general/objects/obj-gsr?tab=gsr, ?gsr=<режим>). Данные — только вымышленные, в памяти
+// Стенд вкладки «ГПР» (до 11.12.2026 — «ГСР») карточки объекта (route=/general/objects/obj-gsr?tab=gpr, прежний ?tab=gsr; ?gsr=<режим>). Данные — только вымышленные, в памяти
 // браузера (window.__fakeDb). Триггеры базы (миграция 20270315) повторены подделками: исходный график = сроки при вставке, «кто
 // изменил», слепки «подрядчик» и «№ тендера», тендер — только этого объекта, глубина до 8 уровней и петли, удаление позиции вместе с
 // подпозициями и подрядчиками (в истории — одна запись), история object_gsr_log «было / стало»; загрузка из Excel — object_gsr_import
@@ -9,7 +9,8 @@
 //                 реестре), тендер удалён (номер слепком); история — 3 записи;
 //   gsr=empty   — ГСР не заполнен (админу — «Загрузить из Excel» и «Позиция»);
 //   gsr=missing — таблиц ещё нет (база раньше миграции): PGRST205;
-//   gsr=denied  — отказ 42501 (нет права «Объекты» по охвату объекта).
+//   gsr=denied  — отказ 42501 (нет права «Объекты» по охвату объекта);
+//   gsrNoPos=1  — (вместе с режимом) база с 20270315, но без 20270321: выборка с pos_no / work_type — 42703, запись — PGRST204.
 // window.__gsrColleague(itemId, patch) — правка коллеги прямо в «базе» (с записью в историю); window.__gsrDb — таблицы ГСР стенда.
 const params = new URLSearchParams(window.location.search)
 const mode = params.get('gsr')
@@ -51,7 +52,7 @@ const CONTRACTORS = [
   ['k7', 'g4-2', 'gc-5', 'ООО «Йота-Электро»', null, '№ 9399', '2027-06-01', '2028-11-10', 'Тендер удалён — номер сохранён'],
 ]
 
-const ITEM_FIELDS = ['code', 'name', 'caption', 'customer_start', 'customer_end', 'baseline_start', 'baseline_end', 'parent_id']
+const ITEM_FIELDS = ['pos_no', 'work_type', 'code', 'name', 'caption', 'customer_start', 'customer_end', 'baseline_start', 'baseline_end', 'parent_id']
 const CTR_FIELDS = ['counterparty_id', 'counterparty_name', 'tender_id', 'tender_label', 'start_date', 'end_date', 'note']
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }) }
 const now = () => new Date().toISOString()
@@ -110,7 +111,7 @@ function itemBefore(row, old) {
 
 function contractorBefore(row, old) {
   const item = itemOf(row.item_id)
-  if (!item) fail('23503', 'object_gsr_item_missing: позиция ГСР не найдена')
+  if (!item) fail('23503', 'object_gsr_item_missing: позиция ГПР не найдена')
   if (old && row.item_id !== old.item_id) fail('42501', 'object_gsr_item_fixed: подрядчика не переносят на другую позицию')
   row.object_id = item.object_id
   if (row.tender_id) {
@@ -173,9 +174,9 @@ function contractorAfter(op, row, old) {
 // ── object_gsr_import: только администратор, только в пустой ГСР, всё или ничего ─────────────────────
 function importRpc({ p_object: objectId, p_items: list, p_source: source }) {
   const err = (code, message) => ({ data: null, error: { code, message } })
-  if (!isAdmin()) return err('42501', 'object_gsr_admin: ГСР меняет только администратор')
+  if (!isAdmin()) return err('42501', 'object_gsr_admin: ГПР меняет только администратор')
   if (!Array.isArray(list) || list.length < 1 || list.length > 2000) return err('22023', 'object_gsr_import_items: нужен список от 1 до 2000 позиций')
-  if (items().some((i) => i.object_id === objectId)) return err('P0001', 'object_gsr_not_empty: ГСР объекта уже заполнен — загрузка только в пустой')
+  if (items().some((i) => i.object_id === objectId)) return err('P0001', 'object_gsr_not_empty: ГПР объекта уже заполнен — загрузка только в пустой')
   const ids = new Map()
   const rows = []
   const parents = new Set()
@@ -189,7 +190,8 @@ function importRpc({ p_object: objectId, p_items: list, p_source: source }) {
     ids.set(key, id)
     if (pk) parents.add(ids.get(pk))
     rows.push({
-      id, object_id: objectId, parent_id: pk ? ids.get(pk) : null, sort_order: n + 1, code: v.code || null, name: v.name || '', caption: null,
+      id, object_id: objectId, parent_id: pk ? ids.get(pk) : null, sort_order: n + 1, pos_no: v.pos_no || null, work_type: v.work_type || null,
+      code: v.code || null, name: v.name || '', caption: null,
       customer_start: v.start || null, customer_end: v.end || null, baseline_start: v.start || null, baseline_end: v.end || null,
       created_by_name: ACTOR, updated_by_name: ACTOR, created_at: now(), updated_at: now(),
     })
@@ -258,15 +260,23 @@ function seed() {
     }
     return
   }
+  if (params.get('gsrNoPos') === '1') {
+    window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), object_gsr_items: ['pos_no', 'work_type'] }
+    window.__fakeMissingWrites = [...(window.__fakeMissingWrites || []), 'object_gsr_items']
+  }
   if (mode === 'empty') return
 
   const t0 = '2026-11-20T09:00:00Z'
   ITEMS.forEach(([key, parent, code, name, s = null, e = null, bs, be, caption = null], n) => {
     d.object_gsr_items.push({
-      id: `gi-${key}`, object_id: OBJECT, parent_id: parent ? `gi-${parent}` : null, sort_order: n + 1, code, name, caption,
+      id: `gi-${key}`, object_id: OBJECT, parent_id: parent ? `gi-${parent}` : null, sort_order: n + 1, pos_no: String(n + 1), work_type: null, code, name, caption,
       customer_start: s, customer_end: e, baseline_start: bs ?? s, baseline_end: be ?? e,
       created_by_name: 'Иванова Анна', updated_by_name: 'Иванова Анна', created_at: t0, updated_at: t0,
     })
+    if (params.get('gsrNoPos') === '1') {
+      delete d.object_gsr_items.at(-1).pos_no
+      delete d.object_gsr_items.at(-1).work_type
+    }
   })
   CONTRACTORS.forEach(([key, item, cp, name, tenderId, label, s, e, note = null], n) => {
     d.object_gsr_contractors.push({

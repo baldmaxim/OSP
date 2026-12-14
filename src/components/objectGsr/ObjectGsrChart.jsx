@@ -1,4 +1,4 @@
-// ГСР объекта — диаграмма: закреплённые столбцы «Наименование / Начало / Окончание / Откл.» (узкая вкладка — «Позиция /
+// ГПР объекта — диаграмма: закреплённые столбцы «Наименование / Начало / Окончание / Откл.» (узкая вкладка — «Позиция /
 // Откл.», даты строкой под наименованием) и шкала времени с прокруткой внутри. Полосы — в px от шкалы (utils/objectGsr.js:
 // customerSegments, contractorSegments, gsrScale). Строки — React.memo: наведение их не перерисовывает, подсказка —
 // один общий узел (GsrTip), события — на всей сетке.
@@ -165,7 +165,8 @@ const GsrRow = memo(function GsrRow({ n, open, sc, compact, isSel, selectMode, c
             <IconChevronRight size={16} />
           </button>
           <div className="gsr-name-body">
-            <span className="gsr-nm" title={n.name}>
+            <span className="gsr-nm" title={n.posNo ? `№ ${n.posNo} · ${n.name}` : n.name}>
+              {n.posNo && <span className="gsr-code gsr-num">{n.posNo}</span>}
               {n.name}
               {n.isGroup && !open && <span className="gsr-cnt gsr-num" title={`${n.leafN} ${plural(n.leafN, 'позиция', 'позиции', 'позиций')}`}>{n.leafN}</span>}
             </span>

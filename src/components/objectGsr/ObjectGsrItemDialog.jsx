@@ -1,4 +1,4 @@
-// ГСР объекта — окно позиции по нажатию на строку: путь, шифр, наименование, сроки заказчика и исходный график
+// ГПР объекта — окно позиции по нажатию на строку: путь, шифр, наименование, сроки заказчика и исходный график
 // («сдвинуто на N дн.»), подрядчики (тендер — ссылкой на карточку, отклонение начала и окончания), подпись, история.
 // Администратор правит всё: даты — черновиком, запись по «Сохранить» (только изменённые поля); подрядчики — своей формой;
 // «Сделать текущие сроки исходными», «Подпозиция», «В группу…», ↑/↓, «Удалить». Права проверяет база (is_admin).
@@ -19,15 +19,16 @@ import { GsrConfirmDialog, GsrLogList, GsrModal, GsrMoveDialog, badRange, dateOr
 const ObjectGsrContractorForm = lazy(() => import('./ObjectGsrContractorForm'))
 const FormFallback = () => <p className="gsr-hint">Открываем форму…</p>
 
-const ITEM_KEYS = ['code', 'name', 'caption', 'customer_start', 'customer_end', 'baseline_start', 'baseline_end']
+const ITEM_KEYS = ['pos_no', 'work_type', 'code', 'name', 'caption', 'customer_start', 'customer_end', 'baseline_start', 'baseline_end']
+const TEXT_KEYS = new Set(['pos_no', 'work_type', 'code', 'name', 'caption'])
 const norm = (k, v) => {
   if (v === null || v === undefined) return ''
-  return k === 'name' || k === 'code' || k === 'caption' ? String(v).trim() : String(v)
+  return TEXT_KEYS.has(k) ? String(v).trim() : String(v)
 }
 
 function serverItem(n) {
   return {
-    code: n.code || '', name: n.name || '', caption: n.caption || '',
+    pos_no: n.posNo || '', work_type: n.workType || '', code: n.code || '', name: n.name || '', caption: n.caption || '',
     customer_start: isoOf(n.cs) || '', customer_end: isoOf(n.ce) || '',
     baseline_start: isoOf(n.bs) || '', baseline_end: isoOf(n.be) || '',
   }
@@ -112,7 +113,8 @@ function TenderRef({ k }) {
 
 const countBranch = (n) => n.kids.reduce((a, k) => a + 1 + countBranch(k), 0)
 
-export default function ObjectGsrItemDialog({ objectId, tree, nodeId, admin, initialHistory = false, onClose, reload, notify, onAddChild }) {
+// positions: false — база ещё без 20270321: полей «№ п/п» и «Вид работ» у администратора нет (записать их негде).
+export default function ObjectGsrItemDialog({ objectId, tree, nodeId, admin, positions = true, initialHistory = false, onClose, reload, notify, onAddChild }) {
   const node = tree.byId.get(nodeId) || null
   const [draft, setDraft] = useState({})
   const [ctrDraft, setCtrDraft] = useState({})
@@ -136,7 +138,7 @@ export default function ObjectGsrItemDialog({ objectId, tree, nodeId, admin, ini
     for (const k of ITEM_KEYS) {
       if (!Object.hasOwn(draft, k)) continue
       if (norm(k, draft[k]) === norm(k, server[k])) continue
-      out[k] = k === 'name' ? String(draft[k]).trim() : k === 'code' || k === 'caption' ? (String(draft[k]).trim() || null) : dateOrNull(draft[k])
+      out[k] = k === 'name' ? String(draft[k]).trim() : TEXT_KEYS.has(k) ? (String(draft[k]).trim() || null) : dateOrNull(draft[k])
     }
     return out
   }, [draft, server])
@@ -196,7 +198,7 @@ export default function ObjectGsrItemDialog({ objectId, tree, nodeId, admin, ini
     }
   }
 
-  // Сохранение — несколько запросов (позиция, подрядчики): при ошибке посередине ГСР перечитывается, черновик остаётся.
+  // Сохранение — несколько запросов (позиция, подрядчики): при ошибке посередине ГПР перечитывается, черновик остаётся.
   const save = () => {
     if (invalid || !dirty || busy) return
     run(async () => {
@@ -221,25 +223,40 @@ export default function ObjectGsrItemDialog({ objectId, tree, nodeId, admin, ini
   // ── Шапка ──
   const crumbs = (
     <div className="gsr-crumbs">
-      {['ГСР', ...path.map((p) => (p.name.length > 42 ? `${p.name.slice(0, 40)}…` : p.name))].map((t, i) => (
+      {['ГПР', ...path.map((p) => (p.name.length > 42 ? `${p.name.slice(0, 40)}…` : p.name))].map((t, i) => (
         <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           {i > 0 && <IconChevronRight size={12} />}{t}
         </span>
       ))}
     </div>
   )
+  // № п/п, шифр и вид работ (если он не совпадает с шифром) — как в графике договора: «№ 66 · 06.02-24».
+  const refText = [node.posNo && `№ ${node.posNo}`, node.code, node.workType && node.workType !== node.code && `вид ${node.workType}`]
+    .filter(Boolean).join(' · ')
   const title = (
     <>
-      {(admin ? null : node.code) && <span className="gsr-code gsr-num">{node.code}</span>}
+      {!admin && refText && <span className="gsr-code gsr-num">{refText}</span>}
       {admin ? (isGroup ? 'Группа' : ms ? 'Веха' : 'Позиция') : node.name}
     </>
   )
   const headExtra = admin ? (
     <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+      {positions && (
+        <input
+          className="gsr-input gsr-pos-input" value={val('pos_no')} maxLength={50} placeholder="№ п/п" aria-label="№ п/п"
+          title="№ п/п в графике договора" onChange={(e) => setVal('pos_no', e.target.value)}
+        />
+      )}
       <input
         className="gsr-input gsr-code-input" value={val('code')} maxLength={60} placeholder="Шифр" aria-label="Шифр"
-        onChange={(e) => setVal('code', e.target.value)}
+        title="N по расчёту стоимости (шифр)" onChange={(e) => setVal('code', e.target.value)}
       />
+      {positions && (
+        <input
+          className="gsr-input gsr-code-input" value={val('work_type')} maxLength={300} placeholder="Вид работ" aria-label="Вид работ"
+          title="Вид работ в графике договора" onChange={(e) => setVal('work_type', e.target.value)}
+        />
+      )}
       <input
         className={`gsr-input${nameBad ? ' is-invalid' : ''}`} style={{ flex: '1 1 14rem' }} value={val('name')} maxLength={2000}
         aria-label="Наименование" placeholder="Наименование" onChange={(e) => setVal('name', e.target.value)}
@@ -470,14 +487,14 @@ export default function ObjectGsrItemDialog({ objectId, tree, nodeId, admin, ini
           title={isGroup ? 'Удалить группу' : 'Удалить позицию'}
           text={isGroup
             ? `«${node.name}» — в ней ${kidsCount} ${plural(kidsCount, 'подпозиция', 'подпозиции', 'подпозиций')}.`
-            : `«${node.name}» удалится вместе с подрядчиками позиции. В истории ГСР запись останется.`}
+            : `«${node.name}» удалится вместе с подрядчиками позиции. В истории ГПР запись останется.`}
           choices={isGroup ? [
             { value: 'lift', label: 'Поднять подпозиции на уровень выше, удалить только группу' },
             { value: 'all', label: `Удалить вместе с ${kidsCount} ${plural(kidsCount, 'подпозицией', 'подпозициями', 'подпозициями')}` },
           ] : null}
           onClose={() => setSub(null)}
           onConfirm={async (choice) => {
-            // Не атомарно (подпозиции поднимаются по одной, потом удаляется группа): при ошибке — перечитать ГСР.
+            // Не атомарно (подпозиции поднимаются по одной, потом удаляется группа): при ошибке — перечитать ГПР.
             try {
               if (isGroup && choice === 'lift') await applyGsrPlacement(ungroupPlan(tree, node.id))
               await deleteGsrItem(node.id)
