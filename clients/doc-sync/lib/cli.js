@@ -5,7 +5,8 @@
 //   once        один цикл опроса (ТЗ, п. 5.3) и выход
 //   run         цикл каждые pollMinutes до сигнала остановки (SIGINT, SIGTERM, SIGBREAK); корректно завершает цикл
 //   objects     объекты из буфера: ID, наименование, текущая папка (названия папок задаются в objectFolders настроек)
-//   status, check, set-key, install, uninstall — появятся на следующих этапах (сообщение об этом выводится)
+//   status      состояние по status.json и очереди ИИ (status-command.js); код 3 — опрос остановлен (ключ не принят)
+//   check, set-key, install, uninstall — появятся на следующих этапах (сообщение об этом выводится)
 //
 // Переменная OSP_DOC_SYNC_HOME переопределяет папку данных (по умолчанию %LOCALAPPDATA%\osp-doc-sync).
 // Ключ API в аргументах командной строки не принимается и не печатается.
@@ -17,10 +18,10 @@ import { createBuffer } from './buffer.js'
 import { formatObjects, listObjects } from './objects.js'
 import { createDpapiSecretStore } from './secret.js'
 import { EXIT, runLoop, runOnce } from './runner.js'
+import { runStatus } from './status-command.js'
 import { VERSION } from './version.js'
 
 const STUBS = {
-  status: 'будет на этапе 7 (состояние, очередь ИИ)',
   check: 'будет на этапе 8 (проверка ключа, TLS, прокси, записи в корень)',
   'set-key': 'будет на этапе 8 (ввод ключа без отображения, DPAPI)',
   install: 'будет на этапе 8 (установка, задача Планировщика)',
@@ -33,7 +34,7 @@ const HELP = `osp-doc-sync ${VERSION} — выгрузка заявок на п�
 
   once        один цикл опроса и выход
   run         опрос каждые pollMinutes минут до остановки (Ctrl+C, SIGTERM)
-  status      состояние (этап 7)
+  status      состояние: последний цикл, ошибки, очередь ИИ (код 3 — опрос остановлен)
   objects     объекты из буфера: ID, наименование, папка
   check       проверка ключа, TLS, прокси (этап 8)
   set-key     задать или сменить ключ API (этап 8)
@@ -58,7 +59,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, st
     stderr.write(`Команда «${command}»: ${STUBS[command]}.\n`)
     return EXIT.ERROR
   }
-  if (command !== 'once' && command !== 'run' && command !== 'objects') {
+  if (command !== 'once' && command !== 'run' && command !== 'objects' && command !== 'status') {
     stderr.write(`Неизвестная команда «${command}». Справка: doc-sync help\n`)
     return EXIT.USAGE
   }
@@ -66,6 +67,9 @@ export async function main(argv = process.argv.slice(2), { env = process.env, st
     stderr.write('Команда не принимает аргументов. Ключ API в командной строке не передаётся (его задаёт команда set-key).\n')
     return EXIT.USAGE
   }
+
+  // Состояние читает файлы, которые пишет работающая программа: настройки могут быть неверны, замок не нужен.
+  if (command === 'status') return (deps.runStatus ?? runStatus)({ env, stdout, loadConfig: deps.loadConfig, isAlive: deps.isAlive, now: deps.now })
 
   let loaded
   try {
@@ -103,7 +107,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, st
   for (const [name, handler] of handlers) target.on(name, handler)
 
   try {
-    const opts = { config, paths, secret, env, signal: abort.signal, fetchImpl: deps.fetchImpl, sleep: deps.sleep, now: deps.now, apply: deps.apply, reconcile: deps.reconcile, makeApply: deps.makeApply, makeReconcile: deps.makeReconcile, apiOptions: deps.apiOptions, pollMs: deps.pollMs }
+    const opts = { config, paths, secret, env, signal: abort.signal, fetchImpl: deps.fetchImpl, sleep: deps.sleep, now: deps.now, apply: deps.apply, reconcile: deps.reconcile, makeApply: deps.makeApply, makeReconcile: deps.makeReconcile, apiOptions: deps.apiOptions, pollMs: deps.pollMs, aiDeps: deps.aiDeps, notifyDeps: deps.notifyDeps }
     const outcome = command === 'once' ? await runOnce(opts) : await runLoop(opts)
     if (outcome.exitCode === EXIT.LOCKED) stderr.write(`${outcome.error.message}. Вторая копия не нужна.\n`)
     else if (outcome.exitCode === EXIT.STOPPED) stderr.write(`Опрос остановлен: ${outcome.stopped?.message ?? 'ключ не принят'}\n`)

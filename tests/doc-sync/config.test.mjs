@@ -113,12 +113,19 @@ describe('Настройки: отказы', () => {
 
   it('блок ИИ: этапы доски, триггеры, список аргументов, таймаут', () => {
     assert.match(problemsOf({ ai: { statuses: ['new', 'бред'] } }), /ai.statuses/)
-    assert.match(problemsOf({ ai: { triggers: ['history'] } }), /ai.triggers/)
+    assert.match(problemsOf({ ai: { triggers: ['status'] } }), /ai.triggers/)
     assert.match(problemsOf({ ai: { args: 'x' } }), /ai.args/)
     assert.match(problemsOf({ ai: { command: '' } }), /ai.command/)
     assert.match(problemsOf({ ai: { timeoutMin: 0 } }), /ai.timeoutMin/)
     assert.match(problemsOf({ ai: 5 }), /ai/)
     assert.deepEqual(validateConfig({ ai: { statuses: [] } }).problems, [])
+  })
+
+  it('триггеры ИИ: card и history допустимы (по умолчанию выключены), порядок и повторы не важны', () => {
+    const { config, problems } = validateConfig({ ai: { triggers: ['history', 'card', 'files', 'card'] } })
+    assert.deepEqual(problems, [])
+    assert.deepEqual(config.ai.triggers, ['history', 'card', 'files'])
+    assert.deepEqual(defaultConfig().ai.triggers, ['files', 'messages'])
   })
 
   it('markOfTheWeb: по умолчанию включена; true или false; другое значение отклоняется', () => {

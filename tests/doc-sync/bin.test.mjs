@@ -42,9 +42,9 @@ describe('Командная строка: отдельный процесс', (
         assert.equal(out.status, 0, `${target}: ${out.stderr}`)
         assert.equal(out.stdout.trim(), version, target)
       }
-      const stub = spawnSync(process.execPath, [fileLink, 'status'], { encoding: 'utf8' })
+      const stub = spawnSync(process.execPath, [fileLink, 'check'], { encoding: 'utf8' })
       assert.equal(stub.status, 1)
-      assert.match(stub.stderr, /будет на этапе 7/)
+      assert.match(stub.stderr, /будет на этапе 8/)
     } finally {
       dirs.cleanup()
     }
@@ -57,7 +57,7 @@ describe('Командная строка: отдельный процесс', (
   })
 
   it('остальные команды — заглушки с понятным текстом и кодом 1', () => {
-    for (const [command, stage] of [['status', '7'], ['check', '8'], ['set-key', '8'], ['install', '8'], ['uninstall', '8']]) {
+    for (const [command, stage] of [['check', '8'], ['set-key', '8'], ['install', '8'], ['uninstall', '8']]) {
       const out = run([command])
       assert.equal(out.status, 1, command)
       assert.match(out.stderr, new RegExp(`будет на этапе ${stage}`), command)

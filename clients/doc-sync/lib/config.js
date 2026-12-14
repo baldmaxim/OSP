@@ -16,8 +16,9 @@
 //   }
 //
 // markOfTheWeb — ставить ли файлам с портала метку «получено из интернета» (Zone.Identifier, только в Windows; по умолчанию да).
-// Блок `ai` здесь только читается и проверяется; очередь и запуск команды — этап 7. Незнакомые поля не мешают
-// (появятся в следующих этапах) и попадают в `warnings`.
+// Блок `ai` проверяется здесь, а очередь и запуск команды ведёт ai.js. Триггеры: files (новые файлы) и messages (новые сообщения)
+// включены по умолчанию; card (изменились поля карточки) и history (новые записи истории) — по желанию (ТЗ, п. 5.7:
+// «изменения только карточки или истории ИИ не запускают (настраивается)»). Незнакомые поля не мешают и попадают в `warnings`.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -28,7 +29,7 @@ export const DEFAULT_ROOT = 'D:\\!Все объекты\\8. Проверка д�
 export const MAX_DOWNLOADS = 4
 // Этапы доски (ТЗ, раздел 2).
 export const BOARD_STATUSES = ['new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan']
-export const AI_TRIGGERS = ['files', 'messages']
+export const AI_TRIGGERS = ['files', 'messages', 'card', 'history']
 
 export const defaultConfig = () => ({
   apiBase: DEFAULT_API_BASE,

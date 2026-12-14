@@ -5,7 +5,7 @@
 //   runLoop(opts) -> { exitCode }                               цикл каждые pollMinutes до сигнала остановки
 //
 // opts: { config, paths, secret, signal, fetchImpl, sleep, now, apply, reconcile, makeApply, makeReconcile, env, pollMs,
-//         apiOptions, platform }
+//         apiOptions, platform, aiDeps, notifyDeps, onReady }
 //   apply и reconcile — готовые функции (cycle.js); makeApply и makeReconcile — фабрики, которым передаётся
 //   { api, buffer, log, config, paths }: клиент API, узкий фасад буфера (buffer.facade()), журнал, настройки и пути.
 //   Так этап 6 получает доступ к API и буферу, когда ключ, замок и буфер уже готовы. Без makeApply и apply работает
@@ -18,16 +18,25 @@
 // проверяет, не заменили ли ключ (set-key): новый ключ снимает остановку без перезапуска. Тот же ключ остановку не
 // снимает — отозванный ключ не гоняют по порталу.
 //
+// Очередь ИИ (ai.js). Заявки ставятся в очередь из apply (обёртка над apply любого происхождения); команду ИИ запускает только
+// `run`, в этом же процессе, не дожидаясь циклов опроса (цикл лишь «толкает» исполнителя); `once` очередь пополняет, команду не
+// запускает. aiDeps — подмены исполнителя (spawn, terminate, setTimer, timeoutMs, retryMs, env…), notifyDeps — подмены уведомления
+// (platform, spawn, env). Остановка (сигнал, выход): команда ИИ завершается раньше, чем снимается замок.
+// Уведомление (notify.js): при остановке опроса из-за ключа, один раз на остановку; только `run` (в `once` человек видит код 3 и
+// текст в консоли).
+//
 // Коды выхода: 0 — цикл завершён (или остановка по сигналу), 1 — ошибка или неполный цикл, 3 — опрос остановлен
 // (ключ не принят), 4 — уже запущена другая копия.
 import { ApiAuthError, createApiClient } from './api.js'
 import { makeApply as defaultMakeApply } from './apply.js'
 import { makeReconcile as defaultMakeReconcile } from './reconcile.js'
+import { createAiService } from './ai.js'
 import { createBuffer } from './buffer.js'
 import { proxyActive } from './config.js'
 import { runCycle } from './cycle.js'
 import { acquireLock, LockHeldError } from './lock.js'
 import { createLogger, createStatus, patchStatusFile } from './log.js'
+import { createNotifier } from './notify.js'
 import { AbortedError, sleep as defaultSleep } from './util.js'
 import { VERSION } from './version.js'
 
@@ -37,6 +46,7 @@ async function openRuntime(opts) {
   const {
     config, paths, secret, fetchImpl = globalThis.fetch, sleep = defaultSleep, now = () => new Date(),
     makeApply, makeReconcile, env = process.env, apiOptions = {}, platform = process.platform, signal,
+    aiDeps = {}, notifyDeps = {}, background = false,
   } = opts
   let { apply, reconcile } = opts
   let currentKey = await secret.load().catch((err) => ({ error: err }))
@@ -84,12 +94,36 @@ async function openRuntime(opts) {
     ...apiOptions,
   })
 
+  // Очередь ИИ: ставится из apply (обёртка ниже), исполнитель работает только в `run` (background).
+  const ai = createAiService({
+    dir: buffer.dir, config, buffer: buffer.facade(), log, now, secrets, run: background, env, platform, lastRun: status.data.ai?.lastRun ?? null,
+    onChange: (snapshot) => { void status.update((s) => { s.ai = snapshot }) },
+    ...aiDeps,
+  })
+  try {
+    await ai.load()
+  } catch (err) {
+    await lock.release()
+    await startFailed(err)
+    throw err
+  }
+  // Уведомление об остановке опроса — только в `run`, и только на Windows (notify.js).
+  const notifier = background ? createNotifier({ platform, env, log, secrets, ...notifyDeps }) : null
+  const notices = new Set()
+  const announce = (text) => {
+    if (!notifier?.enabled) return
+    const pending = notifier.notify({ text, signal }).catch(() => false).finally(() => notices.delete(pending))
+    notices.add(pending)
+  }
+
   const hookDeps = { api, buffer: buffer.facade(), log, config, paths }
   // Настоящая раскладка (apply.js) и шаг 0 (reconcile.js) включены, пока не подставлены свои apply или makeApply; makeApply: null
   // отключает обе (тесты ядра).
   const realLayout = apply === undefined && makeApply === undefined
   apply = apply ?? (makeApply === undefined ? defaultMakeApply : makeApply)?.(hookDeps)
   reconcile = reconcile ?? (makeReconcile === undefined ? (realLayout ? defaultMakeReconcile : null) : makeReconcile)?.(hookDeps)
+
+  apply = ai.wrapApply(apply)
 
   log.info('start', { version: VERSION, pid: process.pid, apiBase: config.apiBase, root: config.root, pollMinutes: config.pollMinutes, ...counts })
   if (config.proxy && !proxyActive({ env })) {
@@ -112,6 +146,7 @@ async function openRuntime(opts) {
       s.stopped = { at: now().toISOString(), reason, message: `опрос остановлен: ${message}`, http: extra.http ?? null, code: extra.code ?? null }
     })
     await status.addError({ message, http: extra.http ?? null, code: extra.code ?? null, kind: 'auth' })
+    announce(`Опрос остановлен: ${message}. Выпустите новый ключ на портале и задайте его («Сменить ключ.cmd»).`)
   }
   if (keyFailure) await stop('no_key', `${keyFailure.message}`)
   else if (!currentKey) await stop('no_key', 'ключ API не задан — задайте ключ командой set-key')
@@ -139,7 +174,7 @@ async function openRuntime(opts) {
   }
 
   return {
-    log, status, buffer, api, lock,
+    log, status, buffer, api, lock, ai,
     get stopped() { return stopped },
 
     // Один цикл. Сбой авторизации останавливает опрос; остановка по сигналу пробрасывается.
@@ -197,6 +232,9 @@ async function openRuntime(opts) {
     },
 
     async close(reason = 'exit') {
+      // Команда ИИ завершается до снятия замка: после выхода не должно остаться процессов, о которых замок не знает.
+      await ai.stop().catch((err) => log.warn('ai_stop_failed', { message: err?.message ?? String(err) }))
+      await Promise.allSettled([...notices])
       log.info('stop', { reason })
       await status.update((s) => { if (s.state !== 'stopped') s.state = 'idle'; s.pid = null; s.progress = null; s.nextCycleAt = null })
       await status.settled()
@@ -215,6 +253,7 @@ async function withRuntime(opts, body) {
     throw err
   }
   try {
+    opts.onReady?.(rt) // для тестов: доступ к исполнителю ИИ, чтобы дождаться его без опроса файлов
     return await body(rt)
   } finally {
     await rt.close(opts.signal?.aborted ? 'signal' : 'exit')
@@ -240,11 +279,13 @@ export function runOnce(opts) {
 export function runLoop(opts) {
   const { config, signal, sleep = defaultSleep, now = () => new Date() } = opts
   const pollMs = opts.pollMs ?? config.pollMinutes * 60_000
-  return withRuntime(opts, async (rt) => {
+  return withRuntime({ ...opts, background: true }, async (rt) => {
     try {
+      rt.ai.kick() // очередь прошлого запуска продолжается сразу, не дожидаясь первого цикла
       while (!signal?.aborted) {
         if (rt.stopped) await rt.tryResume()
         const result = rt.stopped ? null : await rt.cycle()
+        rt.ai.kick() // исполнитель ИИ не ждёт и не задерживает опрос; работает и при остановленном опросе
         // Портал просил подождать дольше обычного интервала (Retry-After): следующий цикл — не раньше.
         const delay = Math.max(pollMs, result?.retryAfterMs ?? 0)
         if (delay > pollMs) rt.log.warn('next_cycle_delayed', { delayMs: delay, reason: 'Retry-After' })
