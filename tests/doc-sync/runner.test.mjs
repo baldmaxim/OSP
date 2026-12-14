@@ -296,11 +296,11 @@ describe('Связка ядра', () => {
     assert.equal(deps.config, base.config)
     assert.equal(deps.paths, base.paths)
     assert.equal(typeof deps.api.stream, 'function')
-    assert.deepEqual(Object.keys(deps.buffer).sort(), ['listEntities', 'readEntity', 'updateLayout'])
+    assert.deepEqual(Object.keys(deps.buffer).sort(), ['listCheckpoints', 'listEntities', 'readEntity', 'readLayout', 'updateLayout'])
     assert.equal(typeof deps.log.info, 'function')
     assert.equal(reconcileDeps.api, deps.api, 'фабрики получают один и тот же клиент API')
     assert.equal(seen.length, 3)
-    assert.ok(seen.every(([, getMe, keys]) => getMe === 'function' && keys === 'listEntities,readEntity,updateLayout'))
+    assert.ok(seen.every(([, getMe, keys]) => getMe === 'function' && keys === 'listCheckpoints,listEntities,readEntity,readLayout,updateLayout'))
     const record = JSON.parse(fs.readFileSync(path.join(dirs.root, '.sync', 'entities', `request-${ids.r1}.json`), 'utf8'))
     assert.equal(record.layout.folder, 'итог')
   })
@@ -322,6 +322,22 @@ describe('Связка ядра', () => {
     assert.equal(api.calls.filter((c) => c.path.endsWith('/index')).length, 2)
     assert.ok(logRecords().some((r) => r.event === 'next_cycle_delayed' && r.delayMs === 900_000))
     assert.equal(status().errors.find((e) => e.http === 503).retryAfterMs, 900_000)
+  })
+
+  it('run: Retry-After 99999999 режется до часа, а отложенный цикл виден в status.json как nextCycleAt', async () => {
+    seed()
+    const fixed = new Date('2026-12-14T10:00:00.000Z')
+    api.fault({ match: '/index', status: 503, code: 'OSP_UNAVAILABLE', error: 'База недоступна', retryAfter: 99_999_999 })
+    const marks = []
+    const { waits } = await loop(async (n, controller) => {
+      marks.push(status().nextCycleAt)
+      if (n === 2) controller.abort()
+    }, { now: () => fixed })
+    assert.deepEqual(waits, [3_600_000, 300_000], 'час, а не 27 часов и не 1 мс от переполнения таймера')
+    assert.deepEqual(marks, ['2026-12-14T11:00:00.000Z', '2026-12-14T10:05:00.000Z'])
+    assert.equal(status().nextCycleAt, null, 'после остановки следующего цикла нет')
+    assert.ok(logRecords().some((r) => r.event === 'next_cycle_delayed' && r.delayMs === 3_600_000))
+    assert.equal(status().errors.find((e) => e.http === 503).retryAfterMs, 3_600_000)
   })
 
   it('run: 403 с HTML от прокси опрос не останавливает — следующий цикл повторяет; once отвечает кодом 1, а не 3', async () => {

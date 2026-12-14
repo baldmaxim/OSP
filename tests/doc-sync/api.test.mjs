@@ -4,7 +4,7 @@ import { describe, it, before, after, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { ApiAuthError, ApiError, CorruptBodyError, createApiClient, parseRetryAfter } from '../../clients/doc-sync/lib/api.js'
+import { ApiAuthError, ApiError, CorruptBodyError, MAX_RETRY_AFTER_MS, createApiClient, parseRetryAfter } from '../../clients/doc-sync/lib/api.js'
 import { AbortedError } from '../../clients/doc-sync/lib/util.js'
 import { fakeSleep } from './lib/helpers.mjs'
 import { TEST_KEY, startFakeApi, uuid } from './lib/fake-api.mjs'
@@ -51,27 +51,31 @@ describe('Клиент API', () => {
     assert.equal(api.calls.length, 2)
   })
 
-  it('только коды ТЗ п. 4.8 останавливают опрос: 401 и 403 от прокси (HTML, без кода, чужой код) — ошибка unexpected без остановки', async () => {
+  it('остановка опроса — только по ответу портала об отказе по ключу: JSON с error и кодом OSP_API_KEY_* (или без кода); ответ прокси и чужой код — unexpected', async () => {
     const { api: c, sleep } = client()
-    for (const code of ['OSP_API_KEY_MISSING', 'OSP_API_KEY_INVALID', 'OSP_API_KEY_REVOKED', 'OSP_API_KEY_EXPIRED', 'OSP_API_KEY_REMOVED']) {
-      api.fault({ match: '/me', status: 401, code, error: 'Ключ не принят' })
-      await assert.rejects(c.getMe(), (err) => err instanceof ApiAuthError && err.code === code, code)
+    // 401 и 403 с кодом семьи OSP_API_KEY_* — остановка; точный перечень кодов клиент не навязывает.
+    for (const [status, code] of [[401, 'OSP_API_KEY_MISSING'], [401, 'OSP_API_KEY_INVALID'], [401, 'OSP_API_KEY_REVOKED'], [401, 'OSP_API_KEY_EXPIRED'], [401, 'OSP_API_KEY_REMOVED'], [403, 'OSP_API_KEY_SCOPE'], [403, 'OSP_API_KEY_BRAND_NEW_CODE']]) {
+      api.fault({ match: '/me', status, code, error: 'Ключ не принят' })
+      await assert.rejects(c.getMe(), (err) => err instanceof ApiAuthError && err.code === code && err.status === status, `${status} ${code}`)
     }
-    api.fault({ match: '/me', status: 403, code: 'OSP_API_KEY_SCOPE', error: 'Раздел не открыт' })
-    await assert.rejects(c.getMe(), (err) => err instanceof ApiAuthError && err.code === 'OSP_API_KEY_SCOPE')
-    // 403 с кодом ключа, но 401 с кодом раздела — не те пары: не остановка.
-    api.fault({ match: '/me', status: 403, code: 'OSP_API_KEY_REVOKED' })
-    await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected' && err.status === 403)
-    api.fault({ match: '/me', status: 401, code: 'OSP_API_KEY_SCOPE' })
-    await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected')
-    // HTML от прокси без JSON и без кода.
+    // JSON портала без code — тоже отказ по ключу.
+    api.fault({ match: '/me', status: 401, noCode: true, error: 'Требуется ключ API' })
+    await assert.rejects(c.getMe(), (err) => err instanceof ApiAuthError && err.code === null && err.serverMessage === 'Требуется ключ API')
+    api.fault({ match: '/me', status: 403, noCode: true, error: 'Доступ закрыт' })
+    await assert.rejects(c.getMe(), (err) => err instanceof ApiAuthError && err.status === 403)
+    // Ответ прокси или nginx: тело не JSON.
     api.fault({ match: '/me', status: 403, html: true })
     await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected' && err.status === 403 && err.code === null)
     api.fault({ match: '/me', status: 401, html: true })
     await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected' && err.status === 401)
-    // JSON без кода.
-    api.fault({ match: '/me', status: 401, error: 'Требуется вход', code: undefined })
-    await assert.rejects(c.getMe(), (err) => err.kind === 'unexpected' && err.status === 401)
+    // JSON без строки error (не тело портала).
+    api.fault({ match: '/me', status: 403, plainJson: true })
+    await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected')
+    // JSON портала, но с чужим кодом: другая беда, не ключ.
+    api.fault({ match: '/me', status: 403, code: 'OSP_RATE_LIMIT', error: 'Много запросов' })
+    await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected' && err.code === 'OSP_RATE_LIMIT')
+    api.fault({ match: '/me', status: 401, code: 'OSP_FORBIDDEN_BY_POLICY', error: 'Политика' })
+    await assert.rejects(c.getMe(), (err) => !(err instanceof ApiAuthError) && err.kind === 'unexpected')
     assert.equal(sleep.waits.length, 0, 'повторов нет')
   })
 
@@ -131,6 +135,15 @@ describe('Клиент API', () => {
     await assert.rejects(c.getIndex(), (err) => err.kind === 'unavailable' && err.retryAfterMs === 301_000)
     assert.equal(sleep.waits.length, 0)
     assert.equal(api.calls.length, 2)
+  })
+
+  it('Retry-After без верхней границы режется до часа: переполнения таймера не будет', async () => {
+    const { api: c, sleep } = client()
+    api.fault({ match: '/me', status: 429, retryAfter: 99_999_999 })
+    await assert.rejects(c.getMe(), (err) => err.kind === 'rate_limit' && err.retryAfterMs === MAX_RETRY_AFTER_MS && MAX_RETRY_AFTER_MS === 3_600_000)
+    api.fault({ match: '/index', status: 503, retryAfter: 3600 })
+    await assert.rejects(c.getIndex(), (err) => err.retryAfterMs === 3_600_000)
+    assert.equal(sleep.waits.length, 0)
   })
 
   it('Retry-After в виде даты HTTP разбирается', () => {

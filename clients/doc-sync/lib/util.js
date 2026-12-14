@@ -28,25 +28,40 @@ export const throwIfAborted = (signal) => {
   if (signal?.aborted) throw new AbortedError()
 }
 
-// Пауза, которую можно прервать сигналом. Тесты подставляют свою `sleep` и не ждут по-настоящему.
-export function sleep(ms, signal) {
+// Предел одного таймера Node: сверх 2^31−1 мс значение превращается в 1 мс, и пауза «в сутки» выродилась бы в мгновенную.
+export const MAX_TIMER_MS = 2 ** 31 - 1
+
+// Пауза, которую можно прервать сигналом. Длинную паузу ждёт кусками не больше MAX_TIMER_MS. Тесты подставляют свою
+// `sleep` и не ждут по-настоящему; третий параметр — подмена таймеров для проверки самой нарезки.
+export function sleep(ms, signal, { setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new AbortedError())
       return
     }
+    let remaining = Number.isNaN(ms) ? 0 : Math.max(0, ms)
+    let timer = null
     let onAbort = null
-    const timer = setTimeout(() => {
-      if (onAbort) signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, Math.max(0, ms))
+    const step = () => {
+      const chunk = Math.min(remaining, MAX_TIMER_MS)
+      remaining -= chunk
+      timer = setTimer(() => {
+        if (remaining > 0) {
+          step()
+          return
+        }
+        if (onAbort) signal.removeEventListener('abort', onAbort)
+        resolve()
+      }, chunk)
+    }
     if (signal) {
       onAbort = () => {
-        clearTimeout(timer)
+        clearTimer(timer)
         reject(new AbortedError())
       }
       signal.addEventListener('abort', onAbort, { once: true })
     }
+    step()
   })
 }
 

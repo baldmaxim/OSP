@@ -8,11 +8,12 @@
 // Прочие системы (разработка и тесты): файл `<корень>/.sync/doc-sync.lock` с { pid, token, startedAt }.
 //   • замок берётся созданием файла с флагом wx; живой владелец (процесс с таким pid существует) — LockHeldError;
 //   • часы не участвуют: сдвиг времени живой замок не снимет;
-//   • протухший замок (владелец не жив) снимается атомарно: файл ПЕРЕИМЕНОВЫВАЕТСЯ во временное имя, и только если
-//     внутри оказался тот самый token, который признали протухшим, он удаляется. Если за время между чтением и
-//     переименованием другой процесс уже снял протухший замок и взял свой, переименован оказался его замок:
-//     он возвращается на место, а мы видим живого владельца и отказываемся. Остаточное окно (между переименованием
-//     и возвратом третий процесс может создать замок) — микросекунды и только вне Windows;
+//   • протухший замок (владелец не жив) снимается под мьютексом `doc-sync.lock.takeover` (создаётся mkdir — атомарно):
+//     претендент берёт мьютекс, ЗАНОВО читает замок и удаляет его, только если в нём всё тот же token, который он признал
+//     протухшим. Живой замок при этом никогда не переносится и не удаляется: заменить файл замка может лишь тот, кто
+//     держит мьютекс, а новый замок создаётся флагом wx и возможен только при отсутствии файла. Если мьютекс занят,
+//     претендент ждёт и перечитывает замок (увидит либо нового живого владельца, либо отсутствие замка). Мьютекс старше
+//     30 секунд — след убитого процесса — снимается;
 //   • номер процесса после перезагрузки может совпасть с чужим живым: тогда замок снимают вручную (текст ошибки
 //     называет файл).
 // Файл замка пишет сам владелец, снимает его тоже только владелец (по token).
@@ -72,35 +73,39 @@ export async function acquireServerLock({ address, netImpl = net, pid = process.
   }
 }
 
-// Файл замка вне Windows. now нужен только для «свежести» пустого файла (другой процесс ещё пишет).
+// Файл замка вне Windows. now нужен для «свежести» пустого файла (другой процесс ещё пишет) и для возраста мьютекса.
 const FRESH_MS = 5000
+const MUTEX_STALE_MS = 30_000
+const MUTEX_WAIT_MS = 25
+const defaultPause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-export async function acquireFileLock({ dir, fsp = fs.promises, pid = process.pid, isAlive = isProcessAlive, now = () => Date.now() } = {}) {
+export async function acquireFileLock({ dir, fsp = fs.promises, pid = process.pid, isAlive = isProcessAlive, now = () => Date.now(), pause = defaultPause } = {}) {
   const file = path.join(dir, 'doc-sync.lock')
+  const mutex = `${file}.takeover`
   const token = crypto.randomBytes(8).toString('hex')
   const info = { pid, token, startedAt: new Date(now()).toISOString() }
   const hint = `Если другой копии нет, удалите файл ${file}`
 
-  // Чтение файла замка по заданному пути: { gone } | { info } | { unreadable, fresh, text }.
-  const readOwner = async (target) => {
+  // Чтение файла замка: { gone } | { info } | { unreadable, fresh }.
+  const readOwner = async () => {
     let text
     let mtimeMs
     try {
-      text = await fsp.readFile(target, 'utf8')
-      mtimeMs = (await fsp.stat(target)).mtimeMs
+      text = await fsp.readFile(file, 'utf8')
+      mtimeMs = (await fsp.stat(file)).mtimeMs
     } catch (err) {
       if (err?.code === 'ENOENT') return { gone: true }
       throw err
     }
     try {
       const parsed = JSON.parse(text)
-      if (parsed && typeof parsed === 'object') return { info: parsed, text }
+      if (parsed && typeof parsed === 'object') return { info: parsed }
     } catch { /* ниже: пустой или повреждённый файл */ }
-    return { unreadable: true, fresh: now() - mtimeMs < FRESH_MS, text }
+    return { unreadable: true, fresh: now() - mtimeMs < FRESH_MS }
   }
 
-  // Создать файл с содержимым; false — файл уже есть.
-  const createFile = async (text) => {
+  // Создать замок с содержимым; false — файл уже есть.
+  const createLock = async () => {
     let handle
     try {
       handle = await fsp.open(file, 'wx')
@@ -109,7 +114,7 @@ export async function acquireFileLock({ dir, fsp = fs.promises, pid = process.pi
       throw err
     }
     try {
-      await handle.writeFile(text)
+      await handle.writeFile(JSON.stringify(info))
       await handle.sync()
     } finally {
       await handle.close()
@@ -117,23 +122,44 @@ export async function acquireFileLock({ dir, fsp = fs.promises, pid = process.pi
     return true
   }
 
-  for (let attempt = 0; attempt < 8; attempt++) {
-    if (await createFile(JSON.stringify(info))) {
-      let released = false
-      return {
-        file,
-        info,
-        async release() {
-          if (released) return
-          released = true
-          try {
-            const current = JSON.parse(await fsp.readFile(file, 'utf8'))
-            if (current?.token === token) await fsp.unlink(file)
-          } catch { /* замка уже нет или он чужой */ }
-        },
-      }
+  const held = () => {
+    let released = false
+    return {
+      file,
+      info,
+      async release() {
+        if (released) return
+        released = true
+        try {
+          const current = JSON.parse(await fsp.readFile(file, 'utf8'))
+          if (current?.token === token) await fsp.unlink(file)
+        } catch { /* замка уже нет или он чужой */ }
+      },
     }
-    const owner = await readOwner(file)
+  }
+
+  // Взять мьютекс снятия протухшего замка: true — взят, false — занят живым претендентом.
+  const takeMutex = async () => {
+    try {
+      await fsp.mkdir(mutex)
+      return true
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err
+    }
+    let mtimeMs
+    try {
+      mtimeMs = (await fsp.stat(mutex)).mtimeMs
+    } catch (err) {
+      if (err?.code === 'ENOENT') return false
+      throw err
+    }
+    if (now() - mtimeMs > MUTEX_STALE_MS) await fsp.rmdir(mutex).catch(() => {})
+    return false
+  }
+
+  for (let attempt = 0; attempt < 80; attempt++) {
+    if (await createLock()) return held()
+    const owner = await readOwner()
     if (owner.gone) continue
     let expected = null // token, который признан протухшим (null — файл нечитаем)
     if (owner.unreadable) {
@@ -142,24 +168,23 @@ export async function acquireFileLock({ dir, fsp = fs.promises, pid = process.pi
       if (isAlive(owner.info.pid)) throw new LockHeldError(owner.info, hint)
       expected = owner.info.token ?? null
     }
-    // Снять протухший замок атомарно: переименовать и убедиться, что это именно он.
-    const moved = `${file}.stale.${token}`
-    try {
-      await fsp.rename(file, moved)
-    } catch (err) {
-      if (err?.code === 'ENOENT') continue
-      throw err
-    }
-    const captured = await readOwner(moved)
-    const capturedToken = captured.unreadable ? null : (captured.info?.token ?? null)
-    if (captured.gone || capturedToken === expected) {
-      await fsp.unlink(moved).catch(() => {})
+    // Протухший замок: снять под мьютексом, перечитав замок прямо перед удалением.
+    if (!(await takeMutex())) {
+      await pause(MUTEX_WAIT_MS)
       continue
     }
-    // Переименован чужой, уже живой замок (его взял другой процесс после нашего чтения): вернуть на место.
-    const restored = await createFile(captured.text)
-    await fsp.unlink(moved).catch(() => {})
-    if (!restored) continue
+    try {
+      const again = await readOwner()
+      if (again.gone) continue
+      const sameStale = again.unreadable ? expected === null : (again.info.token ?? null) === expected
+      if (!sameStale) continue // замок уже сменили: снова оценить, кто владелец
+      await fsp.unlink(file).catch((err) => {
+        if (err?.code !== 'ENOENT') throw err
+      })
+      if (await createLock()) return held()
+    } finally {
+      await fsp.rmdir(mutex).catch(() => {})
+    }
   }
   throw new LockHeldError(null, hint)
 }

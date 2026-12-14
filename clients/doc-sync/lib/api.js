@@ -21,14 +21,18 @@
 //   • ключ идёт только в заголовке X-API-Key; в адресе его нет; User-Agent: osp-doc-sync/<версия>;
 //   • перенаправления не выполняются (redirect: 'error'): ключ не уходит на другой адрес; ответ-перенаправление —
 //     ошибка вида 'redirect' без повтора;
-//   • остановка опроса (ApiAuthError) — только 401 с кодом OSP_API_KEY_MISSING|INVALID|REVOKED|EXPIRED|REMOVED и
-//     403 с кодом OSP_API_KEY_SCOPE (ТЗ, п. 4.8). Любой другой 401 или 403 (HTML от прокси или nginx, ошибка выкладки)
-//     — ошибка вида 'unexpected': цикл неполный, следующий цикл повторит, опрос не останавливается;
+//   • остановка опроса (ApiAuthError) — только 401 и 403 с ТЕЛОМ ПОРТАЛА (JSON со строкой `error`), у которого `code`
+//     отсутствует или начинается с OSP_API_KEY_ (ТЗ, п. 4.8: OSP_API_KEY_MISSING|INVALID|REVOKED|EXPIRED|REMOVED для 401,
+//     OSP_API_KEY_SCOPE для 403): точный перечень кодов клиент не навязывает, чтобы новый код сервера не оставил
+//     отозванный ключ без остановки. Ответ прокси или nginx (тело не JSON или без строки `error`) и JSON портала с
+//     чужим кодом (например OSP_RATE_LIMIT) — ошибка вида 'unexpected': цикл неполный, следующий цикл повторит, опрос не
+//     останавливается. Сервер обязан отдавать для отказов по ключу тело { error, code } (требование к этапу 3 ТЗ);
 //   • 429 — пауза по Retry-After, без него 10 с с нарастанием; 503 — так же; 500/502/504 и сетевые сбои (обрыв,
 //     таймаут, отказ соединения) — повтор с нарастающей паузой 2, 4, 8… секунд. После исчерпания попыток — ApiError
 //     вида 'rate_limit', 'unavailable', 'server' или 'network' (цикл на этом завершается, следующий доведёт);
 //   • Retry-After больше maxWaitMs (5 минут) внутри клиента не ждут: сразу ApiError 'rate_limit' или 'unavailable'
-//     с retryAfterMs; цикл завершается, а runner откладывает следующий цикл не меньше чем на retryAfterMs;
+//     с retryAfterMs; цикл завершается, а runner откладывает следующий цикл не меньше чем на retryAfterMs. Срок свыше
+//     часа режется до часа (MAX_RETRY_AFTER_MS);
 //   • статусы из `accept` вызывающий разбирает сам: 304 и 404 для пакетов, а в этапе 6 — 206, 409, 410, 416;
 //   • тело, которое не разобралось как JSON, — CorruptBodyError (повтор и счёт попыток — в цикле);
 //   • пауза внедряемая: тесты не ждут по-настоящему;
@@ -67,11 +71,13 @@ export class CorruptBodyError extends ApiError {
   }
 }
 
-// Коды, при которых ключ действительно не принят (ТЗ, п. 4.8): только они останавливают опрос.
-export const AUTH_STOP_CODES = {
-  401: new Set(['OSP_API_KEY_MISSING', 'OSP_API_KEY_INVALID', 'OSP_API_KEY_REVOKED', 'OSP_API_KEY_EXPIRED', 'OSP_API_KEY_REMOVED']),
-  403: new Set(['OSP_API_KEY_SCOPE']),
-}
+// Отказ по ключу (ТЗ, п. 4.8): ответ портала (JSON со строкой `error`), у которого `code` не задан или принадлежит семье
+// OSP_API_KEY_*. Прочие 401 и 403 — прокси, nginx или чужая ошибка: опрос не останавливают.
+export const AUTH_CODE_PREFIX = 'OSP_API_KEY_'
+export const isKeyDenial = (status, info) => (status === 401 || status === 403) && info.portal && (!info.code || info.code.startsWith(AUTH_CODE_PREFIX))
+
+// Retry-After не ждут дольше часа: больший срок режется (иначе пауза вышла бы за предел таймера).
+export const MAX_RETRY_AFTER_MS = 3_600_000
 
 // Только те виды ошибок, которые можно повторять позже.
 export const TRANSIENT_KINDS = new Set(['network', 'timeout', 'rate_limit', 'unavailable', 'server'])
@@ -190,11 +196,12 @@ export function createApiClient({
     try {
       const parsed = JSON.parse(text)
       return {
+        portal: typeof parsed?.error === 'string',
         serverMessage: typeof parsed?.error === 'string' ? redact(parsed.error).slice(0, 500) : null,
         code: typeof parsed?.code === 'string' ? parsed.code.slice(0, 80) : null,
       }
     } catch {
-      return { serverMessage: null, code: null }
+      return { portal: false, serverMessage: null, code: null }
     }
   }
 
@@ -226,11 +233,12 @@ export function createApiClient({
         const info = errorInfo(res.text)
         const extra = { status, code: info.code, serverMessage: info.serverMessage }
         const codeText = info.code ? `, ${info.code}` : ''
-        if ((status === 401 || status === 403) && AUTH_STOP_CODES[status].has(info.code)) {
+        if (isKeyDenial(status, info)) {
           throw new ApiAuthError(info.serverMessage || `Ключ API не принят порталом (HTTP ${status}${codeText})`, extra)
         }
         if (status === 429 || status === 503) {
-          const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'), now())
+          const parsedRetry = parseRetryAfter(res.headers.get('retry-after'), now())
+          const retryAfterMs = parsedRetry === null ? null : Math.min(parsedRetry, MAX_RETRY_AFTER_MS)
           transient = new ApiError(status === 429 ? 'rate_limit' : 'unavailable', `${STATUS_TEXT[status]} (HTTP ${status}${codeText})`, { ...extra, retryAfterMs })
           // Просят ждать дольше предела: внутри клиента не ждём, цикл завершится, runner отложит следующий.
           if (retryAfterMs !== null && retryAfterMs > maxWaitMs) {

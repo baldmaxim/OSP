@@ -213,9 +213,11 @@ export function createEngine({ api, log, config }, { fsp = fs.promises } = {}) {
       if (rec) mutate(rec)
       return
     }
-    const record = await ctx.buffer.readEntity('request', ref.id)
-    if (!record?.layout?.files?.[ref.fileId]) return
-    const layout = normalizeLayout(record.layout)
+    // Отталкиваемся от самой свежей раскладки (readLayout): у той заявки мог прерваться apply, и файлы, которые он успел
+    // разложить (контрольная точка), после updateLayout иначе были бы потеряны.
+    if (!(await ctx.buffer.readEntity('request', ref.id))) return
+    const layout = normalizeLayout(await ctx.buffer.readLayout('request', ref.id))
+    if (!layout.files[ref.fileId]) return
     mutate(layout.files[ref.fileId])
     await ctx.buffer.updateLayout('request', ref.id, layout, {})
   }

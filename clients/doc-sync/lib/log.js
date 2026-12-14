@@ -110,6 +110,7 @@ const freshStatus = () => ({
   startedAt: null,
   updatedAt: null,
   stopped: null,
+  nextCycleAt: null,
   progress: null,
   lastCycle: null,
   lastSuccessAt: null,

@@ -142,6 +142,7 @@ async function openRuntime(opts) {
     async cycle() {
       await status.update((s) => {
         s.state = 'syncing'
+        s.nextCycleAt = null
         s.progress = { done: 0, total: null }
       })
       let lastProgress = 0
@@ -193,7 +194,7 @@ async function openRuntime(opts) {
 
     async close(reason = 'exit') {
       log.info('stop', { reason })
-      await status.update((s) => { if (s.state !== 'stopped') s.state = 'idle'; s.pid = null; s.progress = null })
+      await status.update((s) => { if (s.state !== 'stopped') s.state = 'idle'; s.pid = null; s.progress = null; s.nextCycleAt = null })
       await status.settled()
       await lock.release()
     },
@@ -233,7 +234,7 @@ export function runOnce(opts) {
 }
 
 export function runLoop(opts) {
-  const { config, signal, sleep = defaultSleep } = opts
+  const { config, signal, sleep = defaultSleep, now = () => new Date() } = opts
   const pollMs = opts.pollMs ?? config.pollMinutes * 60_000
   return withRuntime(opts, async (rt) => {
     try {
@@ -243,6 +244,8 @@ export function runLoop(opts) {
         // Портал просил подождать дольше обычного интервала (Retry-After): следующий цикл — не раньше.
         const delay = Math.max(pollMs, result?.retryAfterMs ?? 0)
         if (delay > pollMs) rt.log.warn('next_cycle_delayed', { delayMs: delay, reason: 'Retry-After' })
+        const nextCycleAt = new Date(now().getTime() + delay).toISOString()
+        await rt.status.update((s) => { s.nextCycleAt = nextCycleAt })
         await sleep(delay, signal)
       }
     } catch (err) {

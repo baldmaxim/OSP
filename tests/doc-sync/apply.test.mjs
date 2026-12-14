@@ -300,6 +300,31 @@ describe('apply заявки: раскладка и скачивание', () =>
       assert.ok(events('reuse_source_changed').length === 1)
     })
 
+    it('пометка источника у заявки с прерванным apply: файлы, разложенные им (контрольная точка), не теряются и не скачиваются заново', async () => {
+      const UPLOADS_X = 'ЖК Тестовый/ООО «Тест»/ID 1060 — ДС/2. Загружаемые документы'
+      const a = storedFile(api, { n: 1, id: idN(1), name: 'Образец.docx', content: 'ОБРАЗЕЦ-БАЙТЫ' })
+      const x = api.addRequest({ n: 1060, files: [a] })
+      await env.cycle()
+      // Пакет X пополнился: файл c скачивается и раскладывается, на d обрыв — apply прерван, точка хранит a и c.
+      const c = storedFile(api, { n: 3, id: idN(3), name: 'Третий.docx', content: 'ТРЕТИЙ' })
+      const d = storedFile(api, { n: 4, id: idN(4), name: 'Четвёртый.docx', content: 'ЧЕТВЁРТЫЙ-ДЛИННЫЙ-ФАЙЛ', chunkSize: 4, delayMs: 5 })
+      api.patchRequest(x, (pkg) => { pkg.files.push(c, d) })
+      api.fault({ match: `/files/${d.id}`, dropAfterBytes: 4, times: 99 })
+      await env.cycle()
+      const point = JSON.parse(fs.readFileSync(path.join(env.root, '.sync', 'checkpoints', `request-${x}.json`), 'utf8'))
+      assert.ok(point.layout.files[c.id], 'точка знает файл c')
+      // Сотрудник правит источник a; новая заявка Y с теми же байтами идёт раньше X и пытается его использовать.
+      fs.writeFileSync(at(`${UPLOADS_X}/Образец.docx`), 'правка сотрудника')
+      const b = storedFile(api, { n: 2, id: idN(2), name: 'Копия.docx', content: 'ОБРАЗЕЦ-БАЙТЫ' })
+      api.addRequest({ n: 1052, files: [b] })
+      await env.cycle()
+      const record = await env.buffer.readEntity('request', x)
+      assert.equal(record.layout.files[a.id].modifiedOnPc, true, 'источник помечен')
+      assert.equal(record.layout.files[c.id]?.state, 'ok', 'файл прерванного apply не потерян при updateLayout')
+      assert.equal(api.downloads(c.id), 1, 'файл c не скачан повторно')
+      assert.equal(read(`${UPLOADS_X}/Третий.docx`), 'ТРЕТИЙ')
+    })
+
     it('источник пропал с диска: не используется, файл скачивается; запись источника без пути', async () => {
       const a = storedFile(api, { n: 1, id: idN(1), name: 'Образец.docx', content: 'БАЙТЫ-ОБРАЗЦА' })
       const first = api.addRequest({ n: 1051, files: [a] })

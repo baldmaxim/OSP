@@ -83,6 +83,32 @@ describe('Замок одного экземпляра: файл (вне Windows
     }
   })
 
+  it('мьютекс снятия протухшего замка: свежий занят — претендент ждёт и берёт замок после его освобождения; старше 30 секунд — след убитого процесса, снимается', async () => {
+    const dirs = makeDirs()
+    try {
+      const pid = await deadPid()
+      const mutex = `${lockFile(dirs.dataDir)}.takeover`
+      writeLock(dirs.dataDir, { pid, token: 'протухший', startedAt: '2026-01-01T00:00:00.000Z' })
+      fs.mkdirSync(mutex)
+      let pauses = 0
+      const lock = await acquireLock({ dir: dirs.dataDir, platform: 'linux', pause: async () => { pauses += 1; fs.rmdirSync(mutex) } })
+      assert.equal(pauses, 1, 'пока мьютекс занят, претендент ждёт')
+      assert.equal(readLock(dirs.dataDir).pid, process.pid)
+      await lock.release()
+
+      writeLock(dirs.dataDir, { pid, token: 'протухший-2', startedAt: '2026-01-01T00:00:00.000Z' })
+      fs.mkdirSync(mutex)
+      const old = new Date(Date.now() - 120_000)
+      fs.utimesSync(mutex, old, old)
+      const second = await acquireLock({ dir: dirs.dataDir, platform: 'linux', pause: async () => {} })
+      assert.equal(readLock(dirs.dataDir).pid, process.pid)
+      assert.equal(fs.existsSync(mutex), false)
+      await second.release()
+    } finally {
+      dirs.cleanup()
+    }
+  })
+
   it('снять замок может только его владелец: чужой замок release не трогает', async () => {
     const dirs = makeDirs()
     try {
@@ -100,13 +126,14 @@ describe('Замок одного экземпляра: файл (вне Windows
     try {
       const pid = await deadPid()
       writeLock(dirs.dataDir, { pid, token: 'протухший', startedAt: '2026-01-01T00:00:00.000Z' })
-      // B остановлен перед первым изменением файла (rename или unlink), пока A не станет владельцем.
+      // B остановлен перед первым изменением (мьютекс снятия, rename или unlink), пока A не станет владельцем.
       let aDone
       const aFinished = new Promise((resolve) => { aDone = resolve })
       let gated = false
       const gate = async () => { if (!gated) { gated = true; await aFinished } }
       const fspB = {
         ...fs.promises,
+        mkdir: async (...args) => { await gate(); return fs.promises.mkdir(...args) },
         rename: async (...args) => { await gate(); return fs.promises.rename(...args) },
         unlink: async (...args) => { await gate(); return fs.promises.unlink(...args) },
       }
@@ -128,7 +155,7 @@ describe('Замок одного экземпляра: файл (вне Windows
     const dirs = makeDirs()
     try {
       const pid = await deadPid()
-      for (let round = 0; round < 20; round++) {
+      for (let round = 0; round < 60; round++) {
         writeLock(dirs.dataDir, { pid, token: `протухший-${round}`, startedAt: '2026-01-01T00:00:00.000Z' })
         const results = await Promise.allSettled(Array.from({ length: 4 }, () => acquireLock({ dir: dirs.dataDir, platform: 'linux' })))
         const holders = results.filter((r) => r.status === 'fulfilled')

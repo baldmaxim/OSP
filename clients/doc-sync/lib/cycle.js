@@ -43,8 +43,10 @@
 //                         Это признак сущности, а не цикла: «ядовитый» ID, который никак не принимается, не делает
 //                         исходными все остальные; потерянный файл одной сущности при живом индексе не делает её «новой».
 //                         Для reason, отличных от 'new', всегда false
-//            layout       самая свежая известная раскладка сущности: контрольная точка прерванного apply, иначе
-//                         prev.layout, иначе пустая { folder: null, files: {} }. Начинайте с неё, а не с prev.layout
+//            layout       самая свежая известная раскладка сущности: действующая контрольная точка прерванного apply,
+//                         иначе prev.layout, иначе пустая { folder: null, files: {} }. Начинайте с неё, а не с prev.layout.
+//                         Точка действует, только пока layoutRev записи не изменился (принятием пакета или updateLayout
+//                         шага 0): устаревшую точку ядро снимает с предупреждением checkpoint_stale (подробности — buffer.js)
 //            checkpointLayout(layout) -> Promise<void>  зафиксировать промежуточную раскладку (атомарно, не принимая
 //                         пакет): после обрыва уже скачанные и разложенные файлы известны и в следующем apply
 //                         придут в ctx.layout. Вызывайте после каждого файла или пачки; передавайте раскладку целиком
@@ -52,8 +54,10 @@
 //            indexHash    хеш этого ID в индексе (при 'missing' — null)
 //            newerThanIndex  пакет новее индекса (хеш пакета не равен хешу индекса)
 //            api          клиент API (api.stream для файлов, api.request); ключ и политика повторов — общие
-//            buffer       узкий фасад буфера (buffer.js): listEntities(kind?), readEntity(kind, id),
-//                         updateLayout(kind, id, layout, marks) — атомарно, без смены hash и package
+//            buffer       узкий фасад буфера (buffer.js): listEntities(kind?), readEntity(kind, id), readLayout(kind, id),
+//                         listCheckpoints(), updateLayout(kind, id, layout, marks) — атомарно, без смены hash и package.
+//                         updateLayout для СВОЕЙ сущности внутри apply запрещён (исключение): раскладку своей сущности apply
+//                         возвращает ({ layout }) и фиксирует checkpointLayout; чужие сущности менять можно
 //            settings     проверенные настройки (config.js)
 //            now          () => Date
 //            log          логгер (журнал); signal  AbortSignal остановки
@@ -67,7 +71,8 @@
 //   runCycle без apply только записывает пакет; runner подставляет настоящую раскладку заявок (apply.js, этап 6).
 //
 //   reconcile(ctx): ctx — { reason: 'reconcile', api, buffer, settings, now, log, signal, getPackage }. Раскладку принятых
-//   сущностей меняют через buffer.updateLayout.
+//   сущностей читают через buffer.readLayout (самая свежая, с учётом контрольных точек прерванного apply) и меняют через
+//   buffer.updateLayout; сущности, которых в буфере ещё нет, но у которых есть контрольная точка, видны в buffer.listCheckpoints().
 import { ApiAuthError, ApiError, CorruptBodyError } from './api.js'
 import { stateHash, etagHash } from './hash.js'
 import { AbortedError, HASH_RE, UUID_RE, isPlainObject, throwIfAborted } from './util.js'
@@ -271,11 +276,24 @@ export async function runCycle({
   let done = 0
   onProgress({ done, total: queue.length })
 
-  // Контекст apply для сущности: общий + её раскладка и контрольная точка. targetHash — хеш принимаемого пакета
-  // (для 'restored' и 'missing' — метка вида «<хеш>#<причина>», чтобы точка не считалась уже принятой).
+  // Контекст apply для сущности: общий + её раскладка и контрольная точка. baseRev — layoutRev принятой записи на начало
+  // apply: к нему привязана точка, и по нему принятие проверяет, что раскладку не меняли в обход правил. Внутри apply свою
+  // сущность через buffer.updateLayout менять нельзя: принятие затёрло бы правку (раскладку возвращает сам apply).
   async function entityCtx(kind, id, prev, targetHash, extra) {
     const layout = await buffer.freshestLayout(kind, id, prev)
-    return { ...baseCtx, ...extra, layout, checkpointLayout: (next) => buffer.checkpointLayout(kind, id, targetHash, next) }
+    const guarded = Object.freeze({
+      ...facade,
+      updateLayout: async (k, i, ...rest) => {
+        if (k === kind && i === id) {
+          throw new Error(`Внутри apply нельзя менять раскладку принимаемой сущности (${kind} ${id}) через buffer.updateLayout: верните { layout } или используйте ctx.checkpointLayout`)
+        }
+        return facade.updateLayout(k, i, ...rest)
+      },
+    })
+    return {
+      ...baseCtx, ...extra, buffer: guarded, layout,
+      checkpointLayout: (next) => buffer.checkpointLayout(kind, id, next, { baseRev: prev?.layoutRev ?? 0, targetHash }),
+    }
   }
 
   // Шаги 3–7 для одной сущности. Возвращает true, если пакет принят.
@@ -319,7 +337,7 @@ export async function runCycle({
     }
     // Тот же хеш, что уже принят (индекс отставал): записывать и применять заново нечего.
     if (prev && prev.hash === fetched.hash && !prev.marks?.missingSince) return true
-    const ctx = await entityCtx(item.kind, item.id, prev, item.reason === 'restored' ? `${fetched.hash}#restored` : fetched.hash, {
+    const ctx = await entityCtx(item.kind, item.id, prev, fetched.hash, {
       reason: item.reason, initial: item.reason === 'new' && item.initial === true, indexHash: item.indexHash, newerThanIndex, missingSince: null,
     })
     const out = await apply({ kind: item.kind, id: item.id, prev: prev ?? null, next: { hash: fetched.hash, package: fetched.body }, ctx })
@@ -327,6 +345,7 @@ export async function runCycle({
       kind: item.kind, id: item.id, hash: fetched.hash, package: fetched.body,
       layout: out?.layout ?? await buffer.freshestLayout(item.kind, item.id, prev),
       marks: { ...(prev?.marks ?? {}), ...(out?.marks ?? {}), missingSince: null },
+      expectRev: prev?.layoutRev ?? 0,
     })
     await buffer.clearCheckpoint(item.kind, item.id)
     counts.accepted++
@@ -362,7 +381,7 @@ export async function runCycle({
         const prev = await buffer.readEntity(item.kind, item.id)
         if (!prev) continue
         const missingSince = now().toISOString()
-        const ctx = await entityCtx(item.kind, item.id, prev, `${prev.hash}#missing`, {
+        const ctx = await entityCtx(item.kind, item.id, prev, prev.hash, {
           reason: 'missing', initial: false, indexHash: null, newerThanIndex: false, missingSince,
         })
         const out = await apply({ kind: item.kind, id: item.id, prev, next: { hash: prev.hash, package: prev.package }, ctx })
@@ -370,6 +389,7 @@ export async function runCycle({
           kind: item.kind, id: item.id, hash: prev.hash, package: prev.package, acceptedAt: prev.acceptedAt,
           layout: out?.layout ?? await buffer.freshestLayout(item.kind, item.id, prev),
           marks: { ...(prev.marks ?? {}), ...(out?.marks ?? {}), missingSince },
+          expectRev: prev.layoutRev ?? 0,
         })
         await buffer.clearCheckpoint(item.kind, item.id)
         log.info('entity_missing_marked', { kind: item.kind, id: item.id, missingSince })

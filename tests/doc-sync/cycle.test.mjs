@@ -623,7 +623,7 @@ describe('Цикл опроса', () => {
         },
       })
       assert.equal(seen.me.resources[0], 'doc_review')
-      assert.deepEqual(seen.facadeKeys, ['listEntities', 'readEntity', 'updateLayout'])
+      assert.deepEqual(seen.facadeKeys, ['listCheckpoints', 'listEntities', 'readEntity', 'readLayout', 'updateLayout'])
       assert.deepEqual(seen.listed, [ids.c1, ids.c2].sort())
       assert.equal(seen.stream, 'function')
       assert.equal(seen.hasWrite, false)
@@ -714,14 +714,178 @@ describe('Цикл опроса', () => {
       assert.deepEqual(seen[1], { prevLayout: accepted, ctxLayout: partial })
     })
 
-    it('контрольная точка уже принятого пакета (обрыв между записью сущности и очисткой) не подменяет раскладку записи', async () => {
+    it('Б1: перенос шага 0 не откатывается по давней контрольной точке прерванного apply (воспроизведение судьи)', async () => {
+      const id = api.addRequest({ n: 1 })
+      await cycle({ apply: async () => ({ layout: { folder: 'A', files: { f1: { path: 'A/f1' } } } }) })
+      assert.equal((await env.buffer.readEntity('request', id)).layoutRev, 1)
+      api.patchRequest(id, (p) => { p.request.notes = 'v2' })
+      await cycle({ apply: async ({ ctx }) => { await ctx.checkpointLayout({ folder: 'A', files: { f1: { path: 'A/f1' }, f2: { path: 'A/f2' } } }); throw new Error('сбой посреди apply') } })
+      assert.ok(fs.existsSync(path.join(env.buffer.checkpointsDir, `request-${id}.json`)), 'точка осталась после сбоя')
+
+      // Шаг 0 следующего цикла переносит папку A → B (смена объекта) и пишет раскладку через фасад.
+      let seen = null
+      await cycle({
+        reconcile: async ({ buffer }) => { await buffer.updateLayout('request', id, { folder: 'B', files: { f1: { path: 'B/f1' } } }, { moved: true }) },
+        apply: async ({ ctx }) => { seen = ctx.layout; return { marks: { x: 1 } } },
+      })
+      assert.deepEqual(seen, { folder: 'B', files: { f1: { path: 'B/f1' } } }, 'apply видит перенос, а не раскладку давней точки')
+      const record = await env.buffer.readEntity('request', id)
+      assert.deepEqual(record.layout, { folder: 'B', files: { f1: { path: 'B/f1' } } })
+      assert.equal(record.marks.moved, true)
+      assert.ok(env.log.records.some((r) => r.event === 'checkpoint_stale' && r.id === id))
+      assert.deepEqual(fs.readdirSync(env.buffer.checkpointsDir), [])
+    })
+
+    it('Б1: reconcile, который отталкивается от readLayout, переносит и файлы, разложенные прерванным apply', async () => {
+      const id = api.addRequest({ n: 1 })
+      await cycle({ apply: async () => ({ layout: { folder: 'A', files: { f1: { path: 'A/f1' } } } }) })
+      api.patchRequest(id, (p) => { p.request.notes = 'v2' })
+      await cycle({ apply: async ({ ctx }) => { await ctx.checkpointLayout({ folder: 'A', files: { f1: { path: 'A/f1' }, f2: { path: 'A/f2' } } }); throw new Error('сбой') } })
+      let seen = null
+      await cycle({
+        reconcile: async ({ buffer }) => {
+          const layout = await buffer.readLayout('request', id)
+          const moved = { folder: 'B', files: Object.fromEntries(Object.entries(layout.files).map(([fid, rec]) => [fid, { path: rec.path.replace('A/', 'B/') }])) }
+          await buffer.updateLayout('request', id, moved, {})
+        },
+        apply: async ({ ctx }) => { seen = ctx.layout },
+      })
+      assert.deepEqual(Object.keys(seen.files).sort(), ['f1', 'f2'], 'файл прерванного apply не потерян')
+      assert.deepEqual(seen.files.f2, { path: 'B/f2' })
+      assert.deepEqual((await env.buffer.readEntity('request', id)).layout, seen)
+    })
+
+    it('Б1: точка #missing после обрыва между записью сущности и очисткой не откатывает раскладку (воспроизведение судьи)', async () => {
+      const id = api.addRequest({ n: 1 })
+      const body = structuredClone(api.state.requests.get(id))
+      await cycle({ apply: async () => ({ layout: { folder: 'A', files: { f1: { path: 'A/f1' } } } }) })
+      api.removeRequest(id)
+      const realClear = env.buffer.clearCheckpoint
+      env.buffer.clearCheckpoint = async () => { throw new Error('процесс убит') }
+      await cycle({
+        apply: async ({ ctx }) => {
+          await ctx.checkpointLayout({ folder: 'A', files: { f1: { path: 'A/f1', state: 'moving' } } })
+          return { layout: { folder: 'A', files: { f1: { path: 'A/9. Редакции/f1' } } } }
+        },
+      }).catch(() => {})
+      env.buffer.clearCheckpoint = realClear
+      assert.equal((await env.buffer.readEntity('request', id)).layout.files.f1.path, 'A/9. Редакции/f1', 'запись принята')
+      assert.equal(fs.readdirSync(env.buffer.checkpointsDir).length, 1, 'точка осталась: очистку «убили»')
+
+      api.state.requests.set(id, body)
+      api.addRequest({ n: 2 })
+      let seen = null
+      await cycle({ apply: async ({ id: applied, ctx }) => { if (applied === id) seen = ctx.layout } })
+      assert.equal(seen.files.f1.path, 'A/9. Редакции/f1', 'при возвращении видна принятая раскладка, а не точка')
+      assert.deepEqual((await env.buffer.readEntity('request', id)).layout.files.f1.path, 'A/9. Редакции/f1')
+    })
+
+    it('Б1: файлы, разложенные прерванным apply новой сущности, которая затем исчезла, видны через listCheckpoints()', async () => {
+      const id = api.addRequest({ n: 1 })
+      const other = api.addRequest({ n: 2 })
+      await cycle({
+        apply: async ({ id: applied, ctx }) => {
+          if (applied !== id) return
+          await ctx.checkpointLayout({ folder: 'ID 1', files: { f: { path: 'ID 1/2. Загружаемые документы/f.docx', state: 'ok' } } })
+          throw new Error('обрыв после первого файла')
+        },
+      })
+      assert.equal(await env.buffer.readEntity('request', id), null, 'пакет не принят')
+      api.removeRequest(id)
+      let listed = null
+      let layout = null
+      await cycle({
+        reconcile: async ({ buffer }) => {
+          listed = await buffer.listCheckpoints()
+          layout = await buffer.readLayout('request', id)
+        },
+      })
+      assert.deepEqual(listed.map((p) => [p.kind, p.id, p.baseRev]), [['request', id, 0]])
+      assert.equal(listed[0].layout.files.f.path, 'ID 1/2. Загружаемые документы/f.docx')
+      assert.deepEqual(layout, listed[0].layout, 'readLayout видит ту же раскладку')
+      assert.ok(await env.buffer.readEntity('request', other))
+      assert.equal(env.buffer.facade().listEntities('request').some((e) => e.id === id), false, 'в listEntities её нет — только в точках')
+    })
+  })
+
+  describe('м4: apply не затирает раскладку своей сущности через фасад', () => {
+    it('buffer.updateLayout для своей сущности внутри apply — исключение, пакет не принимается, правки не теряются; чужую сущность менять можно', async () => {
       const ids = seed()
-      await cycle({ apply: async ({ id }) => (id === ids.r1 ? { layout: { folder: 'итог', files: {} } } : undefined) })
+      await cycle({ apply: async ({ id }) => ({ layout: { folder: id === ids.r1 ? 'R1' : 'прочая', files: {} } }) })
+      api.patchRequest(ids.r1, (pkg) => { pkg.request.notes = 'v2' })
+      const result = await cycle({
+        apply: async ({ id, kind, ctx }) => {
+          if (kind === 'request' && id === ids.r1) {
+            await assert.rejects(ctx.buffer.updateLayout('request', ids.r1, { folder: 'самоправка', files: {} }, {}), /нельзя менять раскладку принимаемой сущности/)
+            // Чужую можно.
+            await ctx.buffer.updateLayout('request', ids.r2, { folder: 'правка соседа', files: {} }, { touched: true })
+            return { layout: { folder: 'итог apply', files: {} } }
+          }
+          return undefined
+        },
+      })
+      assert.equal(result.outcome, 'complete')
+      assert.equal((await env.buffer.readEntity('request', ids.r1)).layout.folder, 'итог apply')
+      const neighbour = await env.buffer.readEntity('request', ids.r2)
+      assert.equal(neighbour.layout.folder, 'правка соседа')
+      assert.equal(neighbour.marks.touched, true)
+    })
+
+    it('обход фасада (правка прямо через буфер посреди apply) не затирается принятием: пакет не принят, правка осталась, следующий цикл довершает', async () => {
+      const ids = seed()
+      await cycle()
+      api.patchRequest(ids.r1, (pkg) => { pkg.request.notes = 'v2' })
+      const hashBefore = (await env.buffer.readEntity('request', ids.r1)).hash
+      const etagBefore = await storedEtag()
+      const result = await cycle({
+        apply: async ({ id }) => {
+          if (id !== ids.r1) return undefined
+          await env.buffer.updateLayout('request', ids.r1, { folder: 'в обход', files: {} }, { sneaky: true })
+          return { layout: { folder: 'итог apply', files: {} } }
+        },
+      })
+      assert.equal(result.outcome, 'failed', 'ни один пакет не принят')
+      assert.equal(result.errors[0].event, 'apply_failed')
+      assert.match(result.errors[0].message, /изменена во время apply/)
       const record = await env.buffer.readEntity('request', ids.r1)
-      await env.buffer.checkpointLayout('request', ids.r1, record.hash, { folder: 'устаревшая точка', files: {} })
-      const layout = await env.buffer.freshestLayout('request', ids.r1, record)
-      assert.equal(layout.folder, 'итог')
-      assert.deepEqual(fs.readdirSync(env.buffer.checkpointsDir), [], 'устаревшая точка убрана')
+      assert.equal(record.layout.folder, 'в обход', 'правка не затёрта')
+      assert.equal(record.hash, hashBefore, 'пакет не принят')
+      assert.equal(await storedEtag(), etagBefore, 'ETag не сохранён: цикл неполный')
+      const second = await cycle({ apply: spyApply() })
+      assert.equal(second.outcome, 'complete')
+      assert.notEqual((await env.buffer.readEntity('request', ids.r1)).hash, hashBefore, 'следующий цикл принял пакет')
+    })
+  })
+
+  describe('м5: ложная отметка «нет на портале» не залипает за ответом 304', () => {
+    it('портал вернулся к тому же индексу, что сохранён (ID исчез на время и вернулся), а цикл тем временем не завершился: индекс запрашивается без If-None-Match', async () => {
+      const ids = seed()
+      await cycle()
+      const bodyR1 = structuredClone(api.state.requests.get(ids.r1))
+      const bodyR2 = structuredClone(api.state.requests.get(ids.r2))
+      const savedEtag = await storedEtag()
+      // r2 «исчезла», а r1 изменилась и приходит повреждённой: цикл неполный (индекс не сохраняется), r2 отмечена.
+      api.removeRequest(ids.r2)
+      api.patchRequest(ids.r1, (pkg) => { pkg.request.notes = 'временно' })
+      api.fault({ match: `/requests/${ids.r1}`, corrupt: true, times: 3 })
+      const interrupted = await cycle()
+      assert.equal(interrupted.outcome, 'failed', 'ни один пакет не принят')
+      assert.ok((await env.buffer.readEntity('request', ids.r2)).marks.missingSince, 'r2 отмечена')
+      assert.equal(await storedEtag(), savedEtag, 'сохранён прежний индекс')
+
+      // Портал снова точно такой, как в сохранённом индексе.
+      api.state.requests.set(ids.r1, bodyR1)
+      api.state.requests.set(ids.r2, bodyR2)
+      applied.length = 0
+      api.resetCalls()
+      const result = await cycle()
+      assert.equal(api.calls[0].ifNoneMatch, null, 'If-None-Match не отправлен: отметка у ID сохранённого индекса')
+      assert.equal(result.outcome, 'complete')
+      assert.deepEqual(applied.filter((a) => a.id === ids.r2).map((a) => a.reason), ['restored'])
+      assert.equal((await env.buffer.readEntity('request', ids.r2)).marks.missingSince, null, 'отметка снята')
+      // Дальше обычная работа: ETag снова используется.
+      api.resetCalls()
+      assert.equal((await cycle()).outcome, 'not_modified')
     })
   })
 

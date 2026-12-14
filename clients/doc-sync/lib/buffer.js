@@ -17,6 +17,7 @@
 //     "format": 1, "kind": "request" | "contract", "id": "<uuid>",
 //     "hash": "<хеш пакета, пересчитанный программой>",
 //     "acceptedAt": "<время принятия, UTC>",
+//     "layoutRev": <целое>,  // счётчик правок раскладки: растёт при каждом принятии пакета (writeEntity) и при updateLayout
 //     "marks": { "missingSince": null | "<время, когда ID исчез из индекса>", ...отметки этапа 6 },
 //     "layout": { ... },     // локальная раскладка: заготовка структуры, наполняет этап 6 (см. ниже)
 //     "package": { ... }     // принятый пакет в том виде, как получен
@@ -31,17 +32,33 @@
 // Узкий фасад для apply и reconcile (buffer.facade(), он же ctx.buffer в cycle.js) — всё, что нужно этапу 6, и ничего
 // лишнего (нельзя принять пакет или сохранить индекс в обход цикла):
 //   listEntities(kind?)                      -> [{ kind, id, hash, missingSince, acceptedAt }] по принятым сущностям
-//   readEntity(kind, id)                     -> полная запись или null
+//   readEntity(kind, id)                     -> полная запись (с ПРИНЯТОЙ раскладкой) или null
+//   readLayout(kind, id)                     -> самая свежая известная раскладка: контрольная точка прерванного apply, если она
+//                                               действует, иначе раскладка принятой записи, иначе пустая. reconcile и всё, что
+//                                               потом пишет раскладку через updateLayout, должны отталкиваться от неё, а не
+//                                               от readEntity(...).layout: иначе файлы, разложенные прерванным apply, будут потеряны
+//   listCheckpoints()                        -> [{ kind, id, baseRev, targetHash, layout }] действующие контрольные точки, в том
+//                                               числе у сущностей, которых в буфере ещё нет (apply нового пакета прервался, пакет
+//                                               не принят, а файлы уже лежат в папке) — их нет в listEntities
 //   updateLayout(kind, id, layout, marks)    -> атомарно заменяет layout и дополняет marks у ПРИНЯТОЙ сущности, не меняя
-//                                               hash, package и acceptedAt; для шага 0 (отложенные переносы, правки на ПК).
-//                                               missingSince через marks не меняется
-// Внутри apply, пока сущность ещё не принята, раскладку фиксирует ctx.checkpointLayout(layout): файл checkpoints/…
-// переживает обрыв; следующий apply получает её в ctx.layout, поэтому уже разложенные и скачанные файлы известны.
-// Контрольная точка относится к целевому хешу пакета: после принятия этого пакета она сбрасывается.
+//                                               hash, package и acceptedAt, и увеличивает layoutRev; для шага 0 (отложенные
+//                                               переносы, правки на ПК). missingSince через marks не меняется. Контрольная точка
+//                                               сущности после этого устаревает (см. ниже). Внутри apply ЭТОЙ ЖЕ сущности вызов
+//                                               запрещён (исключение): apply возвращает { layout } или пользуется checkpointLayout
+//
+// Контрольные точки раскладки. Внутри apply, пока пакет ещё не принят, раскладку фиксирует ctx.checkpointLayout(layout):
+// файл checkpoints/<kind>-<id>.json = { baseRev, targetHash, layout }. baseRev — layoutRev принятой записи на момент
+// начала apply (0, если записи нет). Следующий apply получает точку в ctx.layout, поэтому уже скачанные и разложенные файлы
+// известны. Точка действует, только пока baseRev равен текущему layoutRev: принятие пакета и updateLayout увеличивают
+// layoutRev, и точка становится устаревшей — её снимают при первом же чтении с предупреждением checkpoint_stale в журнале.
+// Так перенос шага 0 и принятая раскладка не откатываются назад по давней точке, в том числе после обрыва между записью
+// сущности и очисткой точки. targetHash — только для журнала и диагностики.
 //
 // Все записи атомарны: временный файл в той же папке, затем переименование. Записи одной сущности выстроены в
-// очередь (updateLayout, checkpointLayout и принятие не обгоняют друг друга). Оборванная запись оставляет прежний
-// файл нетронутым, а повреждённый или нечитаемый файл сущности считается отсутствующим — пакет будет получен заново.
+// очередь (updateLayout, checkpointLayout и принятие не обгоняют друг друга). Принятие пакета сверяет layoutRev с тем, что
+// был при начале apply: если раскладку изменили в обход правила (updateLayout посреди apply), принятие отказывает, чтобы не
+// затереть правку. Оборванная запись оставляет прежний файл нетронутым, а повреждённый или нечитаемый файл сущности
+// считается отсутствующим — пакет будет получен заново.
 // Ядро держит в памяти только «заголовки» (хеш и отметку) принятых сущностей: сами пакеты читаются по требованию.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -120,10 +137,18 @@ export function createBuffer({ root, fsp = fs.promises, log = null, platform = p
   }
 
   // Принять пакет: запись сущности целиком, атомарно. Вызывается только после успешных шагов 4–6 цикла.
-  function writeEntity({ kind, id, hash, package: pkg, layout, marks, acceptedAt = new Date().toISOString() }) {
+  // expectRev — layoutRev принятой записи на начало apply (undefined — не сверять): если раскладку успели изменить мимо
+  // правил (updateLayout посреди apply), принятие отказывает и ничего не затирает.
+  function writeEntity({ kind, id, hash, package: pkg, layout, marks, acceptedAt = new Date().toISOString(), expectRev }) {
     return serial(`${kind}-${id}`, async () => {
+      const current = await readEntity(kind, id)
+      const currentRev = current?.layoutRev ?? 0
+      if (expectRev !== undefined && currentRev !== expectRev) {
+        throw new Error(`Раскладка ${kind} ${id} изменена во время apply (правка ${currentRev}, ожидалась ${expectRev}): пакет не принят, чтобы не затереть правку`)
+      }
       const record = {
         format: BUFFER_FORMAT, kind, id, hash, acceptedAt,
+        layoutRev: currentRev + 1,
         marks: { ...emptyMarks(), ...(marks ?? {}) },
         layout: layout ?? emptyLayout(),
         package: pkg,
@@ -134,7 +159,7 @@ export function createBuffer({ root, fsp = fs.promises, log = null, platform = p
     })
   }
 
-  // Заменить раскладку и дополнить отметки принятой сущности, не меняя hash, package и acceptedAt.
+  // Заменить раскладку и дополнить отметки принятой сущности, не меняя hash, package и acceptedAt. Увеличивает layoutRev.
   function updateLayout(kind, id, layout, marks) {
     return serial(`${kind}-${id}`, async () => {
       if (layout !== undefined && layout !== null && !isPlainObject(layout)) throw new Error('Раскладка должна быть объектом')
@@ -142,19 +167,21 @@ export function createBuffer({ root, fsp = fs.promises, log = null, platform = p
       if (!record) throw new Error(`Сущности ${kind} ${id} нет в буфере: раскладку можно менять только у принятой`)
       const extra = { ...(marks ?? {}) }
       delete extra.missingSince
-      const next = { ...record, layout: layout ?? record.layout, marks: { ...emptyMarks(), ...(record.marks ?? {}), ...extra } }
+      const next = { ...record, layoutRev: (record.layoutRev ?? 0) + 1, layout: layout ?? record.layout, marks: { ...emptyMarks(), ...(record.marks ?? {}), ...extra } }
       await atomicWriteFile(entityFile(kind, id), JSON.stringify(next), { fsp })
       headers[kind].set(id, toHeader(next))
       return next
     })
   }
 
-  // Промежуточная раскладка внутри apply: переживает обрыв. targetHash — хеш пакета, который принимается.
-  function checkpointLayout(kind, id, targetHash, layout) {
+  // Промежуточная раскладка внутри apply: переживает обрыв. baseRev — layoutRev принятой записи на начало apply (0, если её
+  // нет); targetHash — хеш пакета, который принимается (для журнала).
+  function checkpointLayout(kind, id, layout, { baseRev = 0, targetHash = null } = {}) {
     return serial(`${kind}-${id}`, async () => {
       if (!isPlainObject(layout)) throw new Error('Раскладка должна быть объектом')
+      if (!Number.isInteger(baseRev) || baseRev < 0) throw new Error('baseRev — неотрицательное целое')
       await fsp.mkdir(checkpointsDir, { recursive: true })
-      await atomicWriteFile(checkpointFile(kind, id), JSON.stringify({ format: BUFFER_FORMAT, kind, id, targetHash, layout }), { fsp })
+      await atomicWriteFile(checkpointFile(kind, id), JSON.stringify({ format: BUFFER_FORMAT, kind, id, baseRev, targetHash, layout }), { fsp })
     })
   }
 
@@ -170,13 +197,42 @@ export function createBuffer({ root, fsp = fs.promises, log = null, platform = p
 
   const clearCheckpoint = (kind, id) => serial(`${kind}-${id}`, () => fsp.rm(checkpointFile(kind, id), { force: true }))
 
-  // Самая свежая известная раскладка: контрольная точка незавершённого apply, если пакет, к которому она относится, ещё
-  // не принят, иначе раскладка принятой записи, иначе пустая.
-  async function freshestLayout(kind, id, record) {
+  // Действующая контрольная точка сущности или null. Устаревшую (baseRev не равен layoutRev записи) снимает с предупреждением.
+  async function validCheckpoint(kind, id, record) {
     const point = await readCheckpoint(kind, id)
-    if (point && point.targetHash !== record?.hash) return point.layout
-    if (point) await clearCheckpoint(kind, id)
-    return record?.layout ?? emptyLayout()
+    if (!point) return null
+    const rev = record?.layoutRev ?? 0
+    if (point.baseRev === rev) return point
+    warn('checkpoint_stale', { kind, id, baseRev: point.baseRev ?? null, layoutRev: rev, targetHash: point.targetHash ?? null })
+    await clearCheckpoint(kind, id)
+    return null
+  }
+
+  // Самая свежая известная раскладка: действующая контрольная точка прерванного apply, иначе раскладка принятой записи,
+  // иначе пустая.
+  async function freshestLayout(kind, id, record) {
+    const point = await validCheckpoint(kind, id, record)
+    return point ? point.layout : (record?.layout ?? emptyLayout())
+  }
+
+  const readLayout = async (kind, id) => freshestLayout(kind, id, await readEntity(kind, id))
+
+  async function listCheckpoints() {
+    let names = []
+    try {
+      names = await fsp.readdir(checkpointsDir)
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err
+    }
+    const out = []
+    for (const name of names.sort()) {
+      const match = ENTITY_FILE_RE.exec(name)
+      if (!match) continue
+      const [, kind, id] = match
+      const point = await validCheckpoint(kind, id, await readEntity(kind, id))
+      if (point) out.push({ kind, id, baseRev: point.baseRev, targetHash: point.targetHash ?? null, layout: point.layout })
+    }
+    return out
   }
 
   return {
@@ -191,6 +247,8 @@ export function createBuffer({ root, fsp = fs.promises, log = null, platform = p
     checkpointLayout,
     clearCheckpoint,
     freshestLayout,
+    readLayout,
+    listCheckpoints,
 
     // Создаёт папки, скрывает .sync в Windows и убирает следы оборванных записей. Вызывать под замком.
     async init() {
@@ -288,10 +346,16 @@ export function createBuffer({ root, fsp = fs.promises, log = null, platform = p
       return headers.request.size + headers.contract.size
     },
 
-    // Каждый ID индекса имеет принятую сущность: иначе сохранённому ETag верить нельзя (папку .sync тронули снаружи).
+    // Сохранённому ETag можно верить, только если для каждого ID индекса есть принятая сущность (папку .sync не тронули
+    // снаружи) и ни у одного из них нет отметки «нет на портале»: иначе при возвращении портала к тому же индексу ответ 304
+    // навсегда оставил бы ложную отметку.
     consistentWith(index) {
       if (!loaded || !index) return false
-      return (index.requests ?? []).every((item) => headers.request.has(item.id)) && (index.contracts ?? []).every((item) => headers.contract.has(item.id))
+      const ok = (kind, item) => {
+        const header = headers[kind].get(item.id)
+        return header !== undefined && !header.missingSince
+      }
+      return (index.requests ?? []).every((item) => ok('request', item)) && (index.contracts ?? []).every((item) => ok('contract', item))
     },
 
     // Узкий фасад для apply и reconcile (см. шапку файла).
@@ -305,7 +369,7 @@ export function createBuffer({ root, fsp = fs.promises, log = null, platform = p
         }
         return out.sort((a, b) => (a.kind === b.kind ? (a.id < b.id ? -1 : 1) : a.kind < b.kind ? -1 : 1))
       }
-      return Object.freeze({ listEntities, readEntity, updateLayout })
+      return Object.freeze({ listEntities, readEntity, readLayout, listCheckpoints, updateLayout })
     },
   }
 }

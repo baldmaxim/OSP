@@ -137,6 +137,8 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
           res.writeHead(fault.status, { 'content-type': 'text/html', 'content-length': Buffer.byteLength(text), ...headers })
           return res.end(text)
         }
+        if (fault.noCode) return sendJson(res, fault.status, { error: fault.error ?? 'Ошибка' }, headers)
+        if (fault.plainJson) return sendJson(res, fault.status, { message: fault.error ?? 'Ошибка' }, headers)
         return sendError(res, fault.status, fault.code ?? 'OSP_ERROR', fault.error ?? 'Ошибка', headers)
       }
       if (fault.redirect) {
@@ -284,7 +286,8 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
     setWeakEtag(on) { state.weakEtag = on },
     revokeKey(key = TEST_KEY) { state.revoked.add(key) },
     // match — префикс пути, RegExp или функция({path, method}); skip — сколько подходящих запросов пропустить;
-    // times — сколько раз сработать. Действие: status (+ retryAfter, html, code, error), drop, truncate, redirect,
+    // times — сколько раз сработать. Действие: status (+ retryAfter, html, code, error, noCode — JSON { error } без code, plainJson — JSON без
+    // строки error), drop, truncate, redirect,
     // invalidJson, corrupt (hash не совпадёт), badIndexEtag, hang (не отвечать).
     fault(spec) {
       const fault = { match: null, skip: 0, times: 1, ...spec, seen: 0, used: 0 }
