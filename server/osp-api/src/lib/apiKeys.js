@@ -115,7 +115,8 @@ const KEY_COLUMNS = `k.id, k.name, k.key_prefix, k.scopes, k.source, k.note, k.e
 const LIST_SQL = `select ${KEY_COLUMNS} from osp_private.api_keys k
   where k.deleted_at is null and ($1::uuid is null or k.id = $1)
   order by (k.revoked_at is null) desc, k.created_at desc, k.id`
-const LOOKUP_SQL = `select id, name, scopes, source, (revoked_at is not null or deleted_at is not null) as revoked,
+const LOOKUP_SQL = `select id, name, key_prefix, expires_on::text as expires_on, scopes, source,
+  (revoked_at is not null or deleted_at is not null) as revoked,
   coalesce(expires_on < (now() at time zone 'Europe/Moscow')::date, false) as expired
   from osp_private.api_keys where key_hash = $1`
 const ENV_UPSERT_SQL = `insert into osp_private.api_keys (name, key_prefix, key_hash, scopes, source, created_by_name)
@@ -256,7 +257,8 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
       throw err
     }
     if (!row || typeof row.id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row.id)) return null
-    const key = { id: row.id, limitKey: row.id, name: row.name, source: row.source }
+    // prefix и expiresOn — для GET /api/doc-review/v1/me (ТЗ, п. 4.1): первые знаки ключа и последний день действия.
+    const key = { id: row.id, limitKey: row.id, name: row.name, source: row.source, prefix: row.key_prefix ?? null, expiresOn: row.expires_on ?? null }
     if (row.revoked) return { ok: false, key, reason: 'revoked' }
     if (row.expired) return { ok: false, key, reason: 'expired' }
     if (row.source !== 'portal' || scopeFamily(row.scopes) !== scope) return { ok: false, key, reason: 'forbidden_resource' }

@@ -107,4 +107,9 @@ export const DEFAULT_LIMITS = {
   presignPerUser: { max: 300, windowMs: 60_000 },
   ratesPerKey: { max: 60, windowMs: 60_000 }, // тяжёлый реестр
   ratesConcurrentPerKey: 2,
+  // Выгрузка заявок ДП/ДС (ТЗ, п. 4.8; ключ программы на ПК): 300 запросов в минуту на ключ по всем методам и не больше 4
+  // одновременных скачиваний файлов на ключ (второй предел использует GET /files/:id). Подпись во вкладке «Доступ к API»
+  // (src/utils/apiKeys.js, KEY_LIMITS) сверяется с этими числами тестом tests/tender/api-keys.test.mjs.
+  docReviewPerKey: { max: 300, windowMs: 60_000 },
+  docReviewDownloadsPerKey: 4,
 }

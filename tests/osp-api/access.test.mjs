@@ -90,6 +90,8 @@ describe('osp-api: права объявлены на маршруте, закр
       dbGateway: { upstream: 'http://127.0.0.1:9', secret: 'gateway-secret-0123456789-abcdefghij', dbRole: 'api_login' },
       webGate: { enabled: true, token: 'synthetic-web-gate' },
       estimat: { live: false, inbound: false, timers: false },
+      // Выгрузка заявок ДП/ДС включена (OSP_DOC_REVIEW=1), ключей в фальшивой базе нет: замер ответов на ключ и его отсутствие.
+      docReview: { enabled: true },
     }, deps: { ...defaultDeps, createDb: () => fakeDb } })
   })
   after(async () => {
@@ -296,6 +298,28 @@ describe('osp-api: права объявлены на маршруте, закр
     assert.equal(gate.statusCode,401,'общий web gate остаётся закрытым, только wire-конверт унифицирован')
     assert.equal(gate.json().error,'api_key_invalid')
     assert.equal(gate.json().correlationId,gate.headers['x-correlation-id'])
+    // Выгрузка заявок ДП/ДС (src/routes/docReview.js): ключ только в заголовке X-API-Key, ?key= не принимается, вход пользователя не
+    // при чём. `app` — выгрузка выключена (по умолчанию): 503 на всё, ключ даже не читается. `newPortalApp` — включена, база
+    // фальшивая и ключей в ней нет: без ключа и с ключом только в адресе — 401 (ключ не передан), неизвестный ключ — 401.
+    // Ключи и права на настоящей базе — tests/osp-api/doc-review-routes.test.mjs.
+    const REQ_ID = '0f0e0d0c-0b0a-4908-8706-050403020100'
+    for (const [title, url] of [
+      ['GET /api/doc-review/v1/me', '/api/doc-review/v1/me'],
+      ['GET /api/doc-review/v1/index', '/api/doc-review/v1/index'],
+      ['GET /api/doc-review/v1/requests/:id', `/api/doc-review/v1/requests/${REQ_ID}`],
+      ['GET /api/doc-review/v1/contracts/:id', `/api/doc-review/v1/contracts/${REQ_ID}`],
+    ]) {
+      const off = async (headers = {}, query = '') => (await app.inject({ method: 'GET', url: url + query, headers })).statusCode
+      const on = async (headers = {}, query = '') => (await newPortalApp.inject({ method: 'GET', url: url + query, headers })).statusCode
+      measured[title] = {
+        'выгрузка выключена: без ключа': await off(),
+        'выгрузка выключена: ключ в заголовке': await off({ 'x-api-key': 'dr-synthetic-key' }),
+        'включена: без ключа': await on(),
+        'включена: ключ только в ?key=': await on({}, '?key=dr-synthetic-key'),
+        'включена: токен пользователя вместо ключа': await on({ authorization: `Bearer ${U.admin.token}` }),
+        'включена: неизвестный ключ': await on({ 'x-api-key': 'dr-synthetic-key' }),
+      }
+    }
     // Шлюз данных здесь не настроен (данные в Supabase): маршрут закрыт для всех. Права самого шлюза —
     // tests/osp-api/db-gateway.test.mjs.
     for (const method of ['GET', 'POST', 'PATCH', 'DELETE']) {

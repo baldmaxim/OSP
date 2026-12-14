@@ -481,6 +481,17 @@ export function parseSecurity(env) {
   }
 }
 
+// Выгрузка заявок ДП/ДС для программы на ПК (ТЗ «API выгрузки заявок ДП/ДС», п. 7.7): OSP_DOC_REVIEW=1 включает методы
+// /api/doc-review/v1/*. Значения — пусто, 0 (выключено, по умолчанию) и 1, как у ESTIMAT_LIVE; другое значение — ошибка
+// запуска: опечатка не должна молча оставить выгрузку выключенной или включённой. Маршруты регистрируются всегда (снимок
+// прав не зависит от настроек): при выключенной выгрузке они отвечают 503 OSP_UNAVAILABLE. Нужны своя база Яндекса и ключ
+// портала с разделом doc_review; без базы ответ тоже 503.
+export function parseDocReview(env) {
+  const raw = String(env.OSP_DOC_REVIEW ?? '').trim()
+  if (raw && raw !== '0' && raw !== '1') throw new Error('OSP_DOC_REVIEW: допустимы 0 или 1')
+  return { enabled: raw === '1' }
+}
+
 export function parseSupplyImport(env) {
   if (env.OSP_SUPPLY_IMPORT !== '1') return false
   if (!env.OSP_DB_URL) throw new Error('OSP_SUPPLY_IMPORT=1: нужен OSP_DB_URL')
@@ -546,6 +557,8 @@ export function loadConfig(env = process.env, { strictSignal = false, strictEsti
     signal: parseSignal(env, { strict: strictSignal, portalMaxBytes: security.uploadMaxBytes }),
     // Подключение к EstiMat (только чтение): обнаружение контракта и административная привязка проекта.
     estimat: parseEstimat(env, { strict: strictEstimat }),
+    // Выгрузка заявок ДП/ДС для программы на ПК (src/routes/docReview.js): включается OSP_DOC_REVIEW=1.
+    docReview: parseDocReview(env),
     // Вход: supabase — как раньше; both — пилот своего входа; own — только свой вход (src/lib/auth/); keycloak — единый вход СУ-10.
     authMode: parseAuthMode(env.AUTH_MODE),
     oidc: parseOidc(env),

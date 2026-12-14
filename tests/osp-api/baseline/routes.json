@@ -461,6 +461,38 @@
     "body": null
   },
   {
+    "method": "GET",
+    "url": "/api/doc-review/v1/contracts/:id",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: пакет записи реестра; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.4)",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-review/v1/index",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: индекс заявок и записей реестра с хешами; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.2)",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-review/v1/me",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: проверка ключа; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.1)",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-review/v1/requests/:id",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: пакет заявки; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.3)",
+    "body": null
+  },
+  {
     "method": "DELETE",
     "url": "/api/estimat/admin/bindings/:objectId",
     "kind": "user",

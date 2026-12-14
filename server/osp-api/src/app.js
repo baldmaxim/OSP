@@ -41,6 +41,7 @@ import { registerS3Presign } from './routes/s3Presign.js'
 import { registerBidFiles } from './routes/bidFiles.js'
 import { registerAiAssist } from './routes/aiAssist.js'
 import { registerRates, parseRatesKeys } from './routes/rates.js'
+import { registerDocReview } from './routes/docReview.js'
 import { registerApiKeys } from './routes/apiKeys.js'
 import { createApiKeyStore } from './lib/apiKeys.js'
 import { registerCovers } from './routes/covers.js'
@@ -773,6 +774,9 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     presignRate: createRateLimit(limits.presignPerUser),
     ratesRate: createRateLimit(limits.ratesPerKey),
     ratesKey: createConcurrency(limits.ratesConcurrentPerKey),
+    // Выгрузка заявок ДП/ДС: запросы на ключ и (для GET /files/:id) одновременные скачивания на ключ.
+    docReviewRate: createRateLimit(limits.docReviewPerKey || DEFAULT_LIMITS.docReviewPerKey),
+    docReviewDownloads: createConcurrency(limits.docReviewDownloadsPerKey || DEFAULT_LIMITS.docReviewDownloadsPerKey),
     // Сверка с Signal: сверка по снимку — 60 в минуту на пользователя, решения и правки администратора — 30, ручной обход — 1.
     signalMatch: createRateLimit(limits.signalMatchPerUser || { max: 60, windowMs: 60_000 }),
     signalWrite: createRateLimit(limits.signalWritePerUser || { max: 30, windowMs: 60_000 }),
@@ -991,6 +995,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerBidFiles(app, ctx)
   registerAiAssist(app, ctx)
   registerRates(app, ctx)
+  registerDocReview(app, { config, db, limiters, apiKeys, options: deps.docReview, now: deps.now })
   registerApiKeys(app, ctx)
   registerCovers(app, ctx)
   return app

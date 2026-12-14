@@ -18,6 +18,7 @@ export const CALL_REASONS = {
   forbidden_resource: 'ресурс ключу не открыт',
   unknown_resource: 'нет такого ресурса',
   bad_param: 'неверный параметр запроса',
+  not_found: 'запись не найдена или вне охвата ключа',
 }
 
 // Ресурс вызова в журнале: «health» и «other» пишет API расценок, «doc_review:<вызов>» — выгрузка заявок.

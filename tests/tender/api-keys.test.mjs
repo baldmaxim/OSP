@@ -114,13 +114,17 @@ describe('Доступ к API: помощники и адаптер', () => {
     assert.equal(DEFAULT_LIMITS.ratesPerKey.windowMs, 60_000)
     assert.equal(keyLimits(['kp']), `не чаще ${DEFAULT_LIMITS.ratesPerKey.max} запросов в минуту, до ${DEFAULT_LIMITS.ratesConcurrentPerKey} запросов одновременно`,
       'подпись пределов расценок совпадает с пределами сервера')
-    assert.equal(keyLimits(['doc_review']), 'до 300 запросов в минуту, до 4 скачиваний одновременно')
+    assert.equal(DEFAULT_LIMITS.docReviewPerKey.windowMs, 60_000)
+    assert.equal(keyLimits(['doc_review']), `до ${DEFAULT_LIMITS.docReviewPerKey.max} запросов в минуту, до ${DEFAULT_LIMITS.docReviewDownloadsPerKey} скачиваний одновременно`,
+      'подпись пределов выгрузки совпадает с пределами сервера (limits.js)')
+    assert.equal(keyLimits(['doc_review']), 'до 300 запросов в минуту, до 4 скачиваний одновременно', 'и с ТЗ выгрузки, п. 4.8')
     assert.equal(keyLimits(['estimat']), '')
 
     // Причины отказа без чисел расценок (пределы у типов разные); подписи вызовов выгрузки.
     assert.equal(callReasonText({ status: 429, reason: 'rate_limit' }), 'превышен предел частоты запросов')
     assert.equal(callReasonText({ status: 429, reason: 'busy' }), 'превышен предел одновременных запросов')
     for (const reason of ['rate_limit', 'busy']) assert.doesNotMatch(callReasonText({ status: 429, reason }), /\d/)
+    assert.equal(callReasonText({ status: 404, reason: 'not_found' }), 'запись не найдена или вне охвата ключа', 'причина 404 выгрузки, как пишет сервер')
     const labels = Object.fromEntries(['me', 'index', 'request', 'contract', 'file'].map((m) => [m, callResourceText(API_RESOURCES, `doc_review:${m}`)]))
     assert.deepEqual(labels, {
       me: 'выгрузка: проверка ключа', index: 'выгрузка: индекс', request: 'выгрузка: заявка',
