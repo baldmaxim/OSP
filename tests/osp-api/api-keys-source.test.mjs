@@ -77,7 +77,7 @@ describe('ключ API из настроек сервера при сбое пр
     assert.equal(isDedicatedEstimatKey(est), true)
     assert.equal(isDedicatedEstimatKey(oldSimilar), false)
     assert.deepEqual(RESOURCES, RATE_RESOURCE_CODES)
-    assert.deepEqual(RESOURCE_CODES, ['kp','supply','larix','estimat'])
+    assert.deepEqual(RESOURCE_CODES, ['kp','supply','larix','estimat','doc_review'])
     const logs = []
     const parsed = parseRatesKeys([est, est + ':kp', 'legacy:estimat', 'legacy:kp+estimat', oldSimilar + ':kp', wholeLegacy, ENV_KEY],
       { error: (...args) => logs.push(args) })
@@ -92,6 +92,14 @@ describe('ключ API из настроек сервера при сбое пр
     const noDb = createApiKeyStore({ db: null, source: 'env', envEntries: badEnv })
     assert.equal(await noDb.resolve(est), null)
     assert.equal(await noDb.resolve(ENV_KEY), null)
+    // Раздел выгрузки заявок — не ресурс расценок: ни разбор строки RATES_API_KEYS, ни список ключей из настроек его не выдают.
+    const docs = parseRatesKeys(['docs-key:doc_review', 'docs-key-two:kp+doc_review', 'docs-key-three:doc_review+kp'], { error: () => {} })
+    assert.ok(docs.every((e) => e.resources.every((r) => RESOURCES.includes(r))), 'doc_review нет в правах записей из настроек')
+    const badDocs = createApiKeyStore({ db: null, source: 'env',
+      envEntries: [{ key: 'docs-only', resources: ['doc_review'] }, { key: 'docs-mixed', resources: ['kp', 'doc_review'] }, { key: ENV_KEY, resources: ['kp'] }] })
+    assert.equal(await badDocs.resolve('docs-only'), null)
+    assert.equal(await badDocs.resolve('docs-mixed'), null)
+    assert.equal((await badDocs.resolve(ENV_KEY)).ok, true)
     const legacy = createApiKeyStore({ db: null, source: 'env', envEntries: parsed })
     assert.equal((await legacy.resolve(oldSimilar)).ok, true)
     assert.equal((await legacy.resolve(wholeLegacy)).ok, true)
@@ -205,10 +213,81 @@ describe('ключ API из настроек сервера при сбое пр
     assert.equal(await store({ ...valid, id: null }).resolveEstimat(est), null)
   })
 
+  it('resolveDocReview: даже при source=env только сохранённый ключ портала с одним правом doc_review, срок и отзыв', async () => {
+    const { createApiKeyStore, ApiKeyError } = await import(path.join(SERVER, 'src/lib/apiKeys.js'))
+    const secret = 'osp_' + 'D'.repeat(43)
+    const envEntries = [{ key: ENV_KEY, resources: ['kp'] }, { key: secret, resources: ['doc_review'] }]
+    for (const lookup of ['missing', 'down']) {
+      const s = createApiKeyStore({ db: fakeDb({ lookup }), source: 'env', envEntries })
+      await assert.rejects(s.resolveDocReview(secret), (e) => e instanceof ApiKeyError || e.code === '57P01')
+      await assert.rejects(s.resolveDocReview(ENV_KEY), (e) => e instanceof ApiKeyError || e.code === '57P01')
+    }
+    await assert.rejects(createApiKeyStore({ db: null, source: 'env', envEntries }).resolveDocReview(secret), /Ключи API/)
+    assert.equal(await createApiKeyStore({ db: fakeDb({ lookup: null }), source: 'env', envEntries }).resolveDocReview(secret), null)
+    const valid = envRow({ source: 'portal', scopes: ['doc_review'] })
+    const store = (lookup) => createApiKeyStore({ db: fakeDb({ lookup }), source: 'env', envEntries })
+    const ok = await store(valid).resolveDocReview(secret)
+    assert.deepEqual([ok.ok, ok.key.id, ok.key.resources], [true, valid.id, ['doc_review']])
+    assert.equal((await store(valid).resolveDocReview('osp_est_' + 'D'.repeat(43))).ok, true, 'проверяем запись, не префикс')
+    for (const [extra, reason] of [
+      [{ source: 'env' }, 'forbidden_resource'], [{ scopes: ['kp'] }, 'forbidden_resource'], [{ scopes: ['estimat'] }, 'forbidden_resource'],
+      [{ scopes: ['doc_review', 'kp'] }, 'forbidden_resource'], [{ scopes: ['doc_review', 'doc_review'] }, 'forbidden_resource'],
+      [{ revoked: true }, 'revoked'], [{ expired: true }, 'expired'],
+    ]) assert.equal((await store({ ...valid, ...extra }).resolveDocReview(secret)).reason, reason, JSON.stringify(extra))
+    assert.equal(await store({ ...valid, id: null }).resolveDocReview(secret), null)
+    // Ключ EstiMat и ключ выгрузки друг другу не подходят.
+    assert.equal((await store(valid).resolveEstimat(secret)).reason, 'forbidden_resource')
+    assert.equal((await store(envRow({ source: 'portal', scopes: ['estimat'] })).resolveDocReview(secret)).reason, 'forbidden_resource')
+  })
+
+  it('ключ выгрузки заявок на /api/rates/*: 403 OSP_API_KEY_SCOPE, лимит неверных ключей расходуется, данные и журнал — как у EstiMat', async () => {
+    const { default: Fastify } = await import(path.join(SERVER, 'node_modules/fastify/fastify.js'))
+    const { installAccess } = await import(path.join(SERVER, 'src/lib/access.js'))
+    const { OPEN_ROUTES } = await import(path.join(SERVER, 'src/open-routes.js'))
+    const { createRateLimit } = await import(path.join(SERVER, 'src/lib/limits.js'))
+    const { createApiKeyStore } = await import(path.join(SERVER, 'src/lib/apiKeys.js'))
+    const { registerRates } = await import(path.join(SERVER, 'src/routes/rates.js'))
+    let lookups = 0
+    const journal = []
+    const db = {
+      read: async (who, run) => run({ query: async () => { lookups++; return { rows: [envRow({ source: 'portal', scopes: ['doc_review'] })] } } }),
+      write: async (who, run) => run({ query: async (sql, args) => {
+        if (sql.includes('insert into osp_private.api_key_calls')) journal.push(args)
+        return { rows: [], rowCount: 1 }
+      } }),
+    }
+    const store = createApiKeyStore({ db })
+    const limiters = { authFail: createRateLimit({ max: 1, windowMs: 60_000 }),
+      ratesRate: { take: () => assert.fail('отказ до лимита разрешённых запросов') } }
+    const app = Fastify({ logger: false })
+    installAccess(app, { authenticate: () => assert.fail('вход сотрудника не нужен'), limiters, openRoutes: OPEN_ROUTES })
+    registerRates(app, { config: {}, getServiceClient: () => assert.fail('данные расценок не читаются'), limiters, db, apiKeys: store })
+    const call = (url) => app.inject({ method: 'GET', url, headers: { 'x-api-key': 'osp_' + 'K'.repeat(43) } })
+    try {
+      const first = await call('/api/rates/health')
+      assert.equal(first.statusCode, 403)
+      assert.equal(first.json().code, 'OSP_API_KEY_SCOPE')
+      assert.match(first.json().error, /выгрузки заявок на проверку ДП\/ДС не предназначен для API расценок/)
+      await store.idle()
+      assert.equal(lookups, 1)
+      assert.equal(journal.length, 1)
+      assert.equal(journal[0][6], 'forbidden_resource')
+      const second = await call('/api/rates/doc_review')
+      assert.equal(second.statusCode, 429)
+      assert.equal(second.headers['retry-after'], '60')
+      await store.idle()
+      assert.equal(lookups, 1, 'повтор не проверяется в БД')
+      assert.equal(journal.length, 1, 'повтор не раздувает журнал')
+    } finally {
+      await store.idle()
+      await app.close()
+    }
+  })
+
   it('store до обращения к БД также отвергает смешанный или дублированный scope', async () => {
     const { createApiKeyStore } = await import(path.join(SERVER, 'src/lib/apiKeys.js'))
     const store = createApiKeyStore({ db: null })
-    for (const scopes of [['kp','estimat'], ['estimat','estimat'], [], ['unknown']]) {
+    for (const scopes of [['kp','estimat'], ['estimat','estimat'], [], ['unknown'], ['kp','doc_review'], ['doc_review','estimat'], ['doc_review','doc_review']]) {
       await assert.rejects(store.issue({ scopes }), (err) => err.status === 400 && err.code === 'OSP_API_KEY_SCOPES')
       await assert.rejects(store.update('synthetic', { scopes }), (err) => err.status === 400 && err.code === 'OSP_API_KEY_SCOPES')
     }

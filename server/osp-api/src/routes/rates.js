@@ -10,13 +10,19 @@
 // не логируется (app.js пишет в журнал только шаблон маршрута). Инструкция для потребителя — docs/RATES_API.md.
 import { access } from '../lib/access.js'
 import { dbUnavailable, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT } from '../lib/db.js'
-import { RATE_RESOURCE_CODES, ESTIMAT_SCOPE, isDedicatedEstimatKey, REFUSALS } from '../lib/apiKeys.js'
+import { RATE_RESOURCE_CODES, ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, isDedicatedEstimatKey, REFUSALS } from '../lib/apiKeys.js'
 import { OPEN_ROUTES } from '../open-routes.js'
 
 export const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers': 'x-api-key, content-type',
+}
+
+// Отдельные виды ключа API расценок не открывают: даже health.
+const NOT_FOR_RATES = {
+  [ESTIMAT_SCOPE]: 'Ключ EstiMat не предназначен для API расценок',
+  [DOC_REVIEW_SCOPE]: 'Ключ выгрузки заявок на проверку ДП/ДС не предназначен для API расценок',
 }
 
 const DEFAULT_LIMIT = 500
@@ -217,13 +223,14 @@ export function registerRates(app, { config, getServiceClient, limiters, db, gat
       reply.code(401).send({ error: REFUSALS[found.reason], code: `OSP_API_KEY_${found.reason.toUpperCase()}` })
       return false
     }
-    // Ключ EstiMat не даёт доступа даже к health /api/rates. Проверяем права до запроса данных,
-    // в том числе если кто-то попытается открыть /api/rates/estimat.
-    if (found.key.resources.includes(ESTIMAT_SCOPE)) {
+    // Ключ EstiMat и ключ выгрузки заявок не дают доступа даже к health /api/rates. Проверяем права до запроса
+    // данных, в том числе если кто-то попытается открыть /api/rates/estimat или /api/rates/doc_review.
+    const dedicated = Object.keys(NOT_FOR_RATES).find((scope) => found.key.resources.includes(scope))
+    if (dedicated) {
       // Это отказ ключу на данном API, а проверка уже заняла обращение к БД.
       failLimit?.take(request.ip)
       request.apiCall.reason = 'forbidden_resource'
-      reply.code(403).send({ error: 'Ключ EstiMat не предназначен для API расценок', code: 'OSP_API_KEY_SCOPE' })
+      reply.code(403).send({ error: NOT_FOR_RATES[dedicated], code: 'OSP_API_KEY_SCOPE' })
       return false
     }
     if (!limiters.ratesRate.take(found.key.limitKey)) {

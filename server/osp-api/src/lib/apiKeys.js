@@ -5,6 +5,10 @@
 // Ключи из RATES_API_KEYS (настройки сервера) действуют как раньше и заносятся в тот же список (source = 'env'):
 // права у них — из строки, администратор может их переименовать и отозвать; убранный из строки ключ не действует.
 //
+// Три вида ключа, права не смешиваются: расценки (kp, supply, larix), EstiMat (ровно estimat) и выгрузка заявок на
+// проверку ДП/ДС (ровно doc_review, программа на ПК). Два последних выдаются только в портале (source = 'portal'):
+// ключ из настроек сервера их получить не может. Права решает запись в базе, не префикс ключа.
+//
 // Проверка ключа на запросе к /api/rates/*:
 //   • отпечаток есть в базе — решает строка: отозван или удалён — отказ; срок истёк — отказ; ключ из настроек
 //     сервера, которого в строке уже нет, — отказ; иначе права строки (у ключа из настроек — права из строки).
@@ -19,24 +23,42 @@
 import { createHash, randomBytes } from 'node:crypto'
 
 export const ESTIMAT_SCOPE = 'estimat'
+export const DOC_REVIEW_SCOPE = 'doc_review'
 export const RATE_RESOURCE_CODES = Object.freeze(['kp', 'supply', 'larix'])
+// Отдельные виды ключа: право одно, ключ выдаётся только в портале.
+export const DEDICATED_SCOPES = Object.freeze([ESTIMAT_SCOPE, DOC_REVIEW_SCOPE])
+// checkPath — адрес проверки ключа, examplePath — адрес примера запроса (вкладка «Доступ к API» берёт их отсюда);
+// path — адрес раздела целиком.
 export const API_RESOURCES = [
-  { code: 'kp', label: 'Расценки от подрядчиков (КП)', path: '/api/rates/kp', hint: 'Цены подрядчиков из КП по тендерам ОСП: материалы и работы' },
-  { code: 'supply', label: 'Расценки от снабжения СУ-10', path: '/api/rates/supply', hint: 'Цены снабжения по материалам ВОР тендеров' },
-  { code: 'larix', label: 'Договорные расценки (Larix)', path: '/api/rates/larix', hint: 'Цены материалов и работ из ВОР договоров Larix.CPM' },
-  { code: ESTIMAT_SCOPE, label: 'Интеграция EstiMat (живые ВОР)', path: '/api/integration/v1/tenders', hint: 'Отдельный ключ только для интеграции; входящий API и пилот включаются отдельно' },
+  { code: 'kp', label: 'Расценки от подрядчиков (КП)', path: '/api/rates/kp', hint: 'Цены подрядчиков из КП по тендерам ОСП: материалы и работы',
+    checkPath: '/api/rates/health', examplePath: '/api/rates/kp?limit=10' },
+  { code: 'supply', label: 'Расценки от снабжения СУ-10', path: '/api/rates/supply', hint: 'Цены снабжения по материалам ВОР тендеров',
+    checkPath: '/api/rates/health', examplePath: '/api/rates/supply?limit=10' },
+  { code: 'larix', label: 'Договорные расценки (Larix)', path: '/api/rates/larix', hint: 'Цены материалов и работ из ВОР договоров Larix.CPM',
+    checkPath: '/api/rates/health', examplePath: '/api/rates/larix?limit=10' },
+  { code: ESTIMAT_SCOPE, label: 'Интеграция EstiMat (живые ВОР)', path: '/api/integration/v1/tenders', hint: 'Отдельный ключ только для интеграции; входящий API и пилот включаются отдельно',
+    checkPath: '/api/integration/v1/tenders', examplePath: '/api/integration/v1/tenders?estimatProjectId=<UUID-проекта>&active=true' },
+  { code: DOC_REVIEW_SCOPE, label: 'Заявки на проверку ДП/ДС: выгрузка', path: '/api/doc-review/v1', hint: 'Отдельный ключ для программы выгрузки заявок и документов на ПК: только чтение, один ключ на одну установку',
+    checkPath: '/api/doc-review/v1/me', examplePath: '/api/doc-review/v1/index' },
 ]
 export const RESOURCE_CODES = Object.freeze(API_RESOURCES.map((r) => r.code))
 
 // Семейство ключа определяется сохранёнными правами, не префиксом. Никаких смешанных scopes.
 export function scopeFamily(scopes) {
   if (!Array.isArray(scopes) || !scopes.length) return null
-  if (scopes.length === 1 && scopes[0] === ESTIMAT_SCOPE) return ESTIMAT_SCOPE
+  if (scopes.length === 1 && DEDICATED_SCOPES.includes(scopes[0])) return scopes[0]
   return [...scopes].every((s) => RATE_RESOURCE_CODES.includes(s)) ? 'rates' : null
 }
 const validScopes = (scopes) => {
-  if (!scopeFamily(scopes)) throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Ключ EstiMat должен быть отдельным от ключей расценок')
+  if (!scopeFamily(scopes)) {
+    throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Права ключа не смешиваются: расценки, EstiMat и выгрузка заявок ДП/ДС — отдельные типы ключей')
+  }
   return RESOURCE_CODES.filter((s) => scopes.includes(s))
+}
+// Отдельный вид ключа до своей миграции прежний CHECK не пропускает: понятный отказ вместо ошибки базы.
+const SCOPE_MIGRATIONS = {
+  [ESTIMAT_SCOPE]: ['Ключи EstiMat', '20270320_estimat_api_key_scope'],
+  [DOC_REVIEW_SCOPE]: ['Ключи выгрузки заявок ДП/ДС', '20270327_api_keys_doc_review'],
 }
 
 export const KEY_PREFIX = 'osp_'
@@ -221,10 +243,10 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
     return { ok: true, key: { ...key, resources: RESOURCE_CODES.filter((r) => row.scopes.includes(r)) } }
   }
 
-  // Будущий входящий API EstiMat (Э6): только сохранённый ключ портала ровно с estimat.
-  // Даже при OSP_API_KEYS_SOURCE=env не доверяем строке окружения, нет допуска без базы.
-  // id — обязательный для журнала/идемпотентности; префикс ключа не является правом.
-  async function resolveEstimat(provided, dbOptions) {
+  // Ключи отдельного вида (EstiMat — входящий API Э6, doc_review — выгрузка заявок на проверку ДП/ДС): только
+  // сохранённый ключ портала ровно с этим правом. Даже при OSP_API_KEYS_SOURCE=env не доверяем строке окружения,
+  // нет допуска без базы. id — обязательный для журнала/идемпотентности; префикс ключа не является правом.
+  async function resolveDedicated(provided, scope, dbOptions) {
     if (!db) throw NO_DB()
     let row
     try {
@@ -237,9 +259,12 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
     const key = { id: row.id, limitKey: row.id, name: row.name, source: row.source }
     if (row.revoked) return { ok: false, key, reason: 'revoked' }
     if (row.expired) return { ok: false, key, reason: 'expired' }
-    if (row.source !== 'portal' || scopeFamily(row.scopes) !== ESTIMAT_SCOPE) return { ok: false, key, reason: 'forbidden_resource' }
-    return { ok: true, key: { ...key, resources: [ESTIMAT_SCOPE] } }
+    if (row.source !== 'portal' || scopeFamily(row.scopes) !== scope) return { ok: false, key, reason: 'forbidden_resource' }
+    return { ok: true, key: { ...key, resources: [scope] } }
   }
+  const resolveEstimat = (provided, dbOptions) => resolveDedicated(provided, ESTIMAT_SCOPE, dbOptions)
+  // Выгрузка заявок: проверку вызывают маршруты /api/doc-review/v1/*.
+  const resolveDocReview = (provided, dbOptions) => resolveDedicated(provided, DOC_REVIEW_SCOPE, dbOptions)
 
   // Запись журнала — после ответа, без ожидания. Ключа нет в базе (только в настройках сервера) — не пишется.
   function logCall({ keyId, resource, status, rows = null, ms = null, ip = null, reason = null }) {
@@ -311,7 +336,8 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   // Новый ключ: сам ключ — только в ответе этого вызова.
   async function issue({ actor, name, scopes, expiresOn = null, note = null }) {
     const chosen = validScopes(scopes)
-    const estimat = scopeFamily(chosen) === ESTIMAT_SCOPE
+    const family = scopeFamily(chosen)
+    const estimat = family === ESTIMAT_SCOPE
     const secret = estimat ? newEstimatKey() : newKey()
     let key
     try {
@@ -322,9 +348,9 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
         return readKey(tx, rows[0].id)
       })
     } catch (err) {
-      // До отдельной миграции прежний CHECK ключи EstiMat не пропускает.
-      if (estimat && err?.code === '23514' && err?.constraint === 'api_keys_scopes_check') {
-        throw new ApiKeyError(503, 'OSP_API_KEY_SCOPE_MISSING', 'Ключи EstiMat ещё не настроены: не применена миграция 20270320_estimat_api_key_scope')
+      if (SCOPE_MIGRATIONS[family] && err?.code === '23514' && err?.constraint === 'api_keys_scopes_check') {
+        const [what, migration] = SCOPE_MIGRATIONS[family]
+        throw new ApiKeyError(503, 'OSP_API_KEY_SCOPE_MISSING', `${what} ещё не настроены: не применена миграция ${migration}`)
       }
       throw err
     }
@@ -398,7 +424,7 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   }
 
   return {
-    resolve, resolveEstimat, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
+    resolve, resolveEstimat, resolveDocReview, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
     // Дождаться записей журнала (тесты, остановка службы).
     idle: () => Promise.allSettled([...pending]),
   }

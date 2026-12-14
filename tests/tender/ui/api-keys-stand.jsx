@@ -8,12 +8,21 @@ import { useState } from 'react'
 import ApiKeysTab from '../../../src/components/admin/ApiKeysTab'
 
 const params = new URLSearchParams(window.location.search)
+// Как API_RESOURCES сервера (server/osp-api/src/lib/apiKeys.js): адреса проверки и примера — у каждой записи.
 const RESOURCES = [
-  { code: 'kp', label: 'Расценки от подрядчиков (КП)', path: '/api/rates/kp', hint: 'Цены подрядчиков из КП по тендерам ОСП: материалы и работы' },
-  { code: 'supply', label: 'Расценки от снабжения СУ-10', path: '/api/rates/supply', hint: 'Цены снабжения по материалам ВОР тендеров' },
-  { code: 'larix', label: 'Договорные расценки (Larix)', path: '/api/rates/larix', hint: 'Цены материалов и работ из ВОР договоров Larix.CPM' },
-  { code: 'estimat', label: 'Интеграция EstiMat (живые ВОР)', path: '/api/integration/v1/tenders', hint: 'Отдельный ключ только для интеграции; входящий API и пилот включаются отдельно' },
+  { code: 'kp', label: 'Расценки от подрядчиков (КП)', path: '/api/rates/kp', hint: 'Цены подрядчиков из КП по тендерам ОСП: материалы и работы',
+    checkPath: '/api/rates/health', examplePath: '/api/rates/kp?limit=10' },
+  { code: 'supply', label: 'Расценки от снабжения СУ-10', path: '/api/rates/supply', hint: 'Цены снабжения по материалам ВОР тендеров',
+    checkPath: '/api/rates/health', examplePath: '/api/rates/supply?limit=10' },
+  { code: 'larix', label: 'Договорные расценки (Larix)', path: '/api/rates/larix', hint: 'Цены материалов и работ из ВОР договоров Larix.CPM',
+    checkPath: '/api/rates/health', examplePath: '/api/rates/larix?limit=10' },
+  { code: 'estimat', label: 'Интеграция EstiMat (живые ВОР)', path: '/api/integration/v1/tenders', hint: 'Отдельный ключ только для интеграции; входящий API и пилот включаются отдельно',
+    checkPath: '/api/integration/v1/tenders', examplePath: '/api/integration/v1/tenders?estimatProjectId=<UUID-проекта>&active=true' },
+  { code: 'doc_review', label: 'Заявки на проверку ДП/ДС: выгрузка', path: '/api/doc-review/v1', hint: 'Отдельный ключ для программы выгрузки заявок и документов на ПК: только чтение, один ключ на одну установку',
+    checkPath: '/api/doc-review/v1/me', examplePath: '/api/doc-review/v1/index' },
 ]
+const DEDICATED = ['estimat', 'doc_review']
+const kindOf = (scopes) => DEDICATED.find((s) => scopes.includes(s)) || 'rates'
 const TODAY = '2026-10-29'
 const at = (min) => new Date(Date.UTC(2026, 9, 29, 7, 0) - min * 60_000).toISOString()
 const base = (over) => ({
@@ -24,6 +33,7 @@ const state = {
   keys: [
     base({ id: 'k-tender', name: 'Тендерный отдел', prefix: 'osp_Ab12Cd34', scopes: ['kp', 'larix'], createdAt: at(3000), lastUsedAt: at(5), callsDay: 702, errorsDay: 3, note: 'Петров, доб. 214' }),
     base({ id: 'k-env', name: 'Ключ из настроек сервера № 1', prefix: 'a1b2', scopes: ['kp', 'supply'], source: 'env', createdByName: 'Настройки сервера', createdAt: at(9000), lastUsedAt: at(60), callsDay: 12 }),
+    base({ id: 'k-docs', name: 'ПК юриста ОСП, к. 305', prefix: 'osp_Dr45Ef67', scopes: ['doc_review'], createdAt: at(1500), lastUsedAt: at(2), callsDay: 288, errorsDay: 2, note: 'Программа выгрузки заявок' }),
     base({ id: 'k-old', name: 'Старый расчётчик', prefix: 'osp_Zz99Yy88', scopes: ['supply'], status: 'revoked', revokedAt: at(2000), revokedByName: 'Админов А. А.', revokeReason: 'Сотрудник уволился', createdAt: at(20000) }),
   ],
   calls: [],
@@ -38,8 +48,17 @@ for (let i = 0; i < 130; i++) {
   state.calls.push({ id: callId--, at: at(i * 3), keyId: 'k-tender', keyName: 'Тендерный отдел', keyPrefix: 'osp_Ab12Cd34', keyDeleted: false,
     resource: forbidden ? 'supply' : 'kp', status: forbidden ? 403 : 200, rows: forbidden ? null : 1000, ms: 120 + i, ip: '10.0.0.15', reason: forbidden ? 'forbidden_resource' : '' })
 }
+// Вызовы программы выгрузки: подписи ресурсов и причины отказов по пределам.
+for (const [i, [resource, status, reason]] of [
+  ['doc_review:me', 200, ''], ['doc_review:index', 200, ''], ['doc_review:request', 200, ''], ['doc_review:contract', 200, ''],
+  ['doc_review:file', 200, ''], ['doc_review:file', 429, 'busy'], ['doc_review:index', 429, 'rate_limit'],
+].entries()) {
+  state.calls.push({ id: 2990 + i, at: at(10 - i), keyId: 'k-docs', keyName: 'ПК юриста ОСП, к. 305', keyPrefix: 'osp_Dr45Ef67', keyDeleted: false,
+    resource, status, rows: status === 200 && resource !== 'doc_review:file' ? 1 : null, ms: 15 + i, ip: '10.0.0.31', reason })
+}
 state.calls.push({ id: 1, at: at(5000), keyId: 'k-old', keyName: 'Старый расчётчик', keyPrefix: 'osp_Zz99Yy88', keyDeleted: false,
   resource: 'kp', status: 401, rows: null, ms: 4, ip: '10.0.0.77', reason: 'revoked' })
+state.calls.sort((a, b) => b.id - a.id) // как сервер: свежие первыми, страницы — по before
 window.__apiKeys = state
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -62,7 +81,7 @@ async function handle(url, init) {
     return json(200, { calls: rows.slice(0, limit), hasMore: rows.length > limit })
   }
   if (method === 'POST' && path === '') {
-    if (body.scopes?.includes('estimat') && body.scopes.length !== 1) return json(400, { error: 'Ключ EstiMat должен быть отдельным' })
+    if (DEDICATED.some((c) => body.scopes?.includes(c)) && body.scopes.length !== 1) return json(400, { error: 'Права ключа не смешиваются' })
     if (body.expiresOn && body.expiresOn < TODAY) return json(400, { error: 'Срок действия — сегодня или позже', code: 'OSP_API_KEY_DATE' })
     issued += 1
     const estimat = body.scopes.includes('estimat')
@@ -86,7 +105,7 @@ async function handle(url, init) {
   if ((body.scopes || body.expiresOn !== undefined) && key.source === 'env') {
     return json(409, { error: 'Права ключа из настроек сервера задаёт строка RATES_API_KEYS', code: 'OSP_API_KEY_ENV' })
   }
-  if (body.scopes && (body.scopes.includes('estimat') !== key.scopes.includes('estimat'))) {
+  if (body.scopes && kindOf(body.scopes) !== kindOf(key.scopes)) {
     return json(409, { error: 'Тип ключа API нельзя менять', code: 'OSP_API_KEY_SCOPE_FAMILY' })
   }
   Object.assign(key, body, { note: body.note === null ? '' : body.note ?? key.note, updatedAt: new Date().toISOString(), updatedByName: 'Админов А. А.' })
