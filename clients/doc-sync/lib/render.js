@@ -215,7 +215,112 @@ export function renderCorrespondence({ pkg, layout }) {
   return `${lines.join('\n').replace(/\n+$/, '')}\n`
 }
 
-// ── История изменений ─────────────────────────────────────────────────────────────────────────────────────────────
+// ── История изменений ──────────────────────────────────────────────────────────
+// Что произошло, словами — как в окне заявки на портале (src/components/doccheck/DocCheckDetailModal.jsx, EVENT_LABEL). База пишет
+// смену статуса и полей БЕЗ описания (description = null), а у `file_attached` и `file_removed` описание одно и то же — «часть: имя»,
+// поэтому одного описания мало: подпись события — по коду, значения — «старое → новое». Своя копия словарей: клиент не импортирует
+// ничего из src/. Неизвестный код события и поля выводится как есть.
+const EVENT_LABELS = {
+  created: 'Заявка создана',
+  status_changed: 'Смена статуса',
+  field_updated: 'Изменение поля',
+  soft_deleted: 'Заявка удалена',
+  restored: 'Заявка восстановлена',
+  archived: 'Заявка в архиве',
+  unarchived: 'Заявка возвращена из архива',
+  file_attached: 'Файл прикреплён',
+  file_removed: 'Файл откреплён',
+  file_renamed: 'Файл переименован',
+  file_moved: 'Файл перенесён',
+  file_replaced: 'Файл заменён',
+  contract_created: 'Внесена в реестр',
+  registry_skipped: 'Не внесена в реестр',
+}
+const FILE_EVENTS = new Set(['file_attached', 'file_removed', 'file_renamed', 'file_moved', 'file_replaced'])
+// Подписи полей заявки (src/utils/docCheckHelpers.js, FIELD_LABEL).
+const FIELD_LABELS = {
+  object_id: 'Объект',
+  counterparty_id: 'Контрагент',
+  doc_type: 'Тип документа',
+  doc_number: 'Номер',
+  doc_date: 'Дата документа',
+  notes: 'Примечание',
+  assignee_ids: 'Исполнители',
+  manual_assignees: 'Исполнители без учётной записи',
+  email_link: 'Ссылка на письмо',
+  due_date: 'Срок',
+  priority: 'Приоритет',
+  color: 'Цвет',
+  labels: 'Метки',
+  archived_at: 'Архив',
+  created_at: 'Дата создания',
+  created_by_name: 'Кто создал',
+  psdc_responsible_id: 'Согласование ПСДЦ: ответственный',
+  tender_id: 'Тендер',
+}
+const PRIORITY_LABELS = { high: 'Высокий', normal: 'Обычный', low: 'Низкий' }
+const COLOR_LABELS = {
+  red: 'Красный', orange: 'Оранжевый', yellow: 'Жёлтый', green: 'Зелёный', teal: 'Бирюзовый', blue: 'Синий', violet: 'Фиолетовый', pink: 'Розовый',
+}
+const CATEGORY_LABELS = { doc_check_concept_agreement: 'Понятийное соглашение', doc_check_chat: 'Обсуждение' }
+const eventLabel = (event) => EVENT_LABELS[event] ?? event
+const statusName = (code) => (code == null || code === '' ? '—' : (STATUS_LABELS[code] ?? String(code)))
+
+// Значение поля в истории — словами. Поля-ссылки (объект, контрагент, тендер, исполнители) в истории хранятся идентификаторами:
+// текущие объект, контрагент и исполнители заявки называются по имени, остальные — «ID» и первые знаки идентификатора.
+function historyValue(field, v, request) {
+  if (v == null || v === '' || (Array.isArray(v) && !v.length)) return '—'
+  const known = new Map()
+  if (request?.object?.id) known.set(request.object.id, request.object.name)
+  if (request?.counterparty?.id) known.set(request.counterparty.id, request.counterparty.name)
+  if (request?.psdcResponsible?.id) known.set(request.psdcResponsible.id, request.psdcResponsible.name)
+  for (const a of request?.assignees ?? []) if (a?.id) known.set(a.id, a.name)
+  const ref = (id) => oneLine(known.get(id) || `ID ${String(id).slice(0, 8)}`)
+  switch (field) {
+    case 'object_id': case 'counterparty_id': case 'tender_id': case 'psdc_responsible_id': return ref(v)
+    case 'assignee_ids': return Array.isArray(v) ? v.map(ref).join(', ') : ref(v)
+    case 'labels': case 'manual_assignees': return Array.isArray(v) ? v.map(oneLine).join(', ') : oneLine(v)
+    case 'priority': return PRIORITY_LABELS[v] ?? oneLine(v)
+    case 'color': return COLOR_LABELS[v] ?? oneLine(v)
+    case 'doc_type': return requestTypeLabel(v)
+    case 'due_date': case 'doc_date': return formatCalendarDate(v) || oneLine(v)
+    case 'created_at': case 'archived_at': return formatDateTime(v) || oneLine(v)
+    default: return typeof v === 'object' ? oneLine(JSON.stringify(v)) : oneLine(v)
+  }
+}
+
+// Файл в записи истории: часть заявки и имя (описание пишет база; нет описания — собираем из снимка файла).
+function fileText(h) {
+  const description = oneLine(h.description)
+  if (description) return description
+  const file = (h.new && typeof h.new === 'object' ? h.new : null) ?? (h.old && typeof h.old === 'object' ? h.old : null) ?? {}
+  return [CATEGORY_LABELS[file.category] ?? 'Загружаемые документы', file.file_name].filter(Boolean).join(': ')
+}
+
+// Одна запись истории словами: «Смена статуса: Новые заявки → В работе», «Изменение поля «Срок»: — → 25.12.2026»,
+// «Файл откреплён: Загружаемые документы: ДС № 3.docx». Описание базы, если оно что-то добавляет, идёт после.
+export function historyText(h, request = null) {
+  const label = eventLabel(h.event)
+  const description = oneLine(h.description)
+  let head = label
+  let details = ''
+  if (h.event === 'status_changed') {
+    details = `${statusName(h.old)} → ${statusName(h.new)}`
+  } else if (h.event === 'field_updated') {
+    head = `${label} «${FIELD_LABELS[h.field] ?? h.field ?? '—'}»`
+    details = `${historyValue(h.field, h.old, request)} → ${historyValue(h.field, h.new, request)}`
+  } else if (FILE_EVENTS.has(h.event)) {
+    details = fileText(h)
+  } else if (!(h.event in EVENT_LABELS)) {
+    head = [h.event, h.field].filter(Boolean).join(' · ') || '—'
+  }
+  let text = details ? `${head}: ${details}` : head
+  const informative = description && description.toLowerCase() !== label.toLowerCase() && !text.includes(description)
+    && !(details && description.includes(details))
+  if (informative) text += ` — ${description}`
+  return text
+}
+
 export function renderHistory({ pkg }) {
   const r = pkg.request
   const lines = [`# История изменений заявки ID ${r.number}`, '']
@@ -226,8 +331,7 @@ export function renderHistory({ pkg }) {
     lines.push(`Записей: ${history.length}.`, '')
     for (const h of history) {
       const who = h.actor?.name ? `${h.actor.name}${h.actor.role ? ` (${roleLabel(h.actor.role)})` : ''}` : '—'
-      const what = oneLine(h.description) || [h.event, h.field].filter(Boolean).join(' · ') || '—'
-      lines.push(`- ${formatDateTime(h.at)} — ${who}: ${what}`)
+      lines.push(`- ${formatDateTime(h.at)} — ${who}: ${historyText(h, r)}`)
     }
     lines.push('')
   }

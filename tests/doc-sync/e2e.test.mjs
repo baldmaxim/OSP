@@ -397,9 +397,17 @@ describe('Сквозной прогон: настоящий osp-api, насто�
     assert.match(card, /удалён на портале/)
     assert.ok(card.includes(F.ds.id) && card.includes(fresh.id), 'в карточке оба файла: прежний и новый')
     const history = text(r1, '4. История изменений', 'История изменений.md')
-    assert.match(history, /Загружаемые документы: ДС № 3\.docx/)
-    assert.equal(history.split('Загружаемые документы: ДС № 3.docx').length - 1, 2, 'в истории на ПК и удаление, и загрузка файла')
+    // У удаления и загрузки база пишет одно и то же описание «часть: имя»; на ПК они различимы подписью события.
     assert.equal(removed[0].description, 'Загружаемые документы: ДС № 3.docx')
+    const lines = history.split('\n')
+    const removedLines = lines.filter((l) => l.endsWith(': Файл откреплён: Загружаемые документы: ДС № 3.docx'))
+    const attachedLines = lines.filter((l) => l.endsWith(': Файл прикреплён: Загружаемые документы: ДС № 3.docx'))
+    assert.equal(removedLines.length, 1, 'в истории на ПК — строка удаления файла')
+    assert.equal(attachedLines.length, 1, 'в истории на ПК — строка загрузки нового файла')
+    assert.notEqual(removedLines[0], attachedLines[0])
+    // Смена статуса пишется базой без описания — на ПК она читается словами, а не кодами события и поля.
+    assert.match(history, /: Смена статуса: Новые заявки → В работе$/m)
+    assert.doesNotMatch(history, /status_changed/)
     // Скачан только новый файл; хеши по-прежнему равны.
     assert.deepEqual(run.s3.filter((c) => c.name === 'GetObjectCommand').map((c) => c.input.Key), [fresh.key])
     await assertHashes()

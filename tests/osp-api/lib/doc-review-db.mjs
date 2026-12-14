@@ -298,9 +298,10 @@ export async function startDocReviewDb() {
         VALUES (${lit(id)}, ${lit(request)}, ${lit(authorId)}, ${lit(authorName)}, ${lit(body)}, ${lit(at)}, ${jsonLit(snap)})`)
       return id
     },
-    // Запись истории заявки (служебная вставка: без вошедшего триггер журнала пропускает).
+    // Запись истории заявки (служебная вставка: без вошедшего триггер журнала пропускает). Описание по умолчанию пустое: настоящий
+    // триггер (20270216) пишет смену статуса и полей без описания; у файловых событий описание — «часть: имя файла».
     history({ request, id = nextId('his'), at = '2026-12-11T07:40:10.250Z', event = 'status_changed', field = 'status', old = 'new', next = 'in_progress',
-      description = 'Статус: Новые заявки → В работе', actorName = 'Юрист ОСП', actorRole = 'lawyer' } = {}) {
+      description = null, actorName = 'Юрист ОСП', actorRole = 'lawyer' } = {}) {
       api.sql(`INSERT INTO public.doc_check_request_audit_log (id, request_id, event_type, field_name, old_value, new_value, description, changed_at,
           changed_by_role, changed_by_name)
         VALUES (${lit(id)}, ${lit(request)}, ${lit(event)}, ${lit(field)}, ${jsonLit(old)}, ${jsonLit(next)}, ${lit(description)}, ${lit(at)},

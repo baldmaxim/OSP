@@ -131,12 +131,13 @@ describe('Переписка и история', () => {
     assert.match(renderCorrespondence({ pkg: makeRequest({ n: 5 }), layout: { files: {} } }), /Сообщений нет\./)
   })
 
-  it('история: время, кто (имя и роль), описание события', () => {
+  it('история: время, кто (имя и роль), событие словами', () => {
     const pkg = makeRequest({ n: 1051 })
     pkg.history = [{ id: uuid(1), at: '2026-12-11T07:40:10.250Z', actor: { name: 'Юрист ОСП', role: 'lawyer' }, event: 'status_changed', field: 'status', old: 'new', new: 'in_progress', description: 'Статус: Новые заявки → В работе' }]
     const text = renderHistory({ pkg })
     assert.match(text, /^# История изменений заявки ID 1051\n/)
-    assert.ok(text.includes('- 11.12.2026 10:40 — Юрист ОСП (Юрист ОСП): Статус: Новые заявки → В работе'))
+    assert.ok(text.includes('- 11.12.2026 10:40 — Юрист ОСП (Юрист ОСП): Смена статуса: Новые заявки → В работе'), 'описание того же перехода второй раз не повторяется')
+    assert.ok(!text.includes('Статус: Новые заявки'))
     for (const [code, label] of [['admin', 'Администратор'], ['engineer', 'Инженер ОСП'], ['economist', 'Экономист ОСП'], ['construction_manager', 'Руководитель строительства'], ['contractor', 'Подрядчик']]) {
       pkg.history = [{ ...pkg.history[0], actor: { name: 'Имя', role: code } }]
       assert.ok(renderHistory({ pkg }).includes(`Имя (${label})`), code)
@@ -202,5 +203,122 @@ describe('Запись файлов, которыми владеет прогр�
     await writeIfChanged({ file, text: 'текст\n', tempDir })
     assert.deepEqual(fs.readdirSync(path.dirname(file)), ['Переписка.md'])
     assert.deepEqual(fs.readdirSync(tempDir), [])
+  })
+})
+
+// Записи истории — как их пишет настоящий триггер базы (migration/yandex/20270216_doc_check_chat_history.sql): смена статуса и полей
+// без описания, у `file_attached` и `file_removed` описание одно и то же — «часть: имя файла».
+describe('История изменений: события словами, как их пишет база', () => {
+  const at = '2026-12-11T07:40:10.250Z'
+  const actor = { name: 'Юрист Первый', role: 'lawyer' }
+  const entry = (n, over) => ({ id: uuid(n), at, actor, event: 'field_updated', field: null, old: null, new: null, description: null, ...over })
+  const render = (history, request = {}) => {
+    const pkg = makeRequest({ n: 1051 })
+    pkg.request = { ...pkg.request, ...request }
+    pkg.history = history
+    return renderHistory({ pkg }).split('\n').filter((l) => l.startsWith('- ')).map((l) => l.replace(/^- \S+ \S+ — [^:]+: /, ''))
+  }
+
+  it('смена статуса без описания — «Смена статуса: старый этап → новый» подписями этапов доски; неизвестный код — как есть', () => {
+    assert.deepEqual(render([
+      entry(1, { event: 'status_changed', field: 'status', old: 'new', new: 'in_progress' }),
+      entry(2, { event: 'status_changed', field: 'status', old: 'done', new: 'awaiting_scan' }),
+      entry(3, { event: 'status_changed', field: 'status', old: 'in_progress', new: 'новый_этап' }),
+    ]), [
+      'Смена статуса: Новые заявки → В работе',
+      'Смена статуса: Завершено → Ожидаем скан ДП/ДС, подписанного в бумажном виде',
+      'Смена статуса: В работе → новый_этап',
+    ])
+  })
+
+  it('изменение поля без описания — подпись поля и «старое → новое» словами: даты, приоритет, цвет, тип, метки, пустое', () => {
+    assert.deepEqual(render([
+      entry(1, { field: 'due_date', old: null, new: '2026-12-25' }),
+      entry(2, { field: 'doc_date', old: '2026-12-10', new: '2026-12-11' }),
+      entry(3, { field: 'priority', old: 'high', new: null }),
+      entry(4, { field: 'color', old: 'red', new: 'blue' }),
+      entry(5, { field: 'doc_type', old: 'dp', new: 'dp_conclusion' }),
+      entry(6, { field: 'labels', old: [], new: ['срочно', 'ДС'] }),
+      entry(7, { field: 'notes', old: 'было\nв две строки', new: 'стало' }),
+      entry(8, { field: 'doc_number', old: '3', new: '4' }),
+      entry(9, { field: 'created_by_name', old: 'Сотрудник ОСП', new: null }),
+      entry(10, { field: 'новое_поле', old: 1, new: 2 }),
+    ]), [
+      'Изменение поля «Срок»: — → 25.12.2026',
+      'Изменение поля «Дата документа»: 10.12.2026 → 11.12.2026',
+      'Изменение поля «Приоритет»: Высокий → —',
+      'Изменение поля «Цвет»: Красный → Синий',
+      'Изменение поля «Тип документа»: ДП → Заключение ДП',
+      'Изменение поля «Метки»: — → срочно, ДС',
+      'Изменение поля «Примечание»: было в две строки → стало',
+      'Изменение поля «Номер»: 3 → 4',
+      'Изменение поля «Кто создал»: Сотрудник ОСП → —',
+      'Изменение поля «новое_поле»: 1 → 2',
+    ])
+  })
+
+  it('поля-ссылки: текущие объект, контрагент и исполнители называются по имени, остальные — «ID» и начало идентификатора', () => {
+    const request = {
+      object: { id: 'a1a1a1a1-0000-4000-8000-000000000001', name: 'ЖК Северный', code: null },
+      counterparty: { id: 'b2b2b2b2-0000-4000-8000-000000000002', name: 'ООО «Тест-Фасад»', inn: null },
+      assignees: [{ id: 'c3c3c3c3-0000-4000-8000-000000000003', name: 'Юрист Второй' }],
+    }
+    assert.deepEqual(render([
+      entry(1, { field: 'object_id', old: 'd4d4d4d4-0000-4000-8000-000000000004', new: request.object.id }),
+      entry(2, { field: 'counterparty_id', old: null, new: request.counterparty.id }),
+      entry(3, { field: 'assignee_ids', old: [], new: [request.assignees[0].id, 'e5e5e5e5-0000-4000-8000-000000000005'] }),
+    ], request), [
+      'Изменение поля «Объект»: ID d4d4d4d4 → ЖК Северный',
+      'Изменение поля «Контрагент»: — → ООО «Тест-Фасад»',
+      'Изменение поля «Исполнители»: — → Юрист Второй, ID e5e5e5e5',
+    ])
+  })
+
+  it('удаление и загрузка файла с одним и тем же описанием различимы; без описания — часть и имя из снимка файла', () => {
+    const description = 'Загружаемые документы: ДС № 3.docx'
+    const snapshot = { id: uuid(0x900), file_name: 'ДС № 3.docx', category: 'general', size_bytes: 3300, sha256: null }
+    const lines = render([
+      entry(1, { event: 'file_removed', field: 'file', old: snapshot, description }),
+      entry(2, { event: 'file_attached', field: 'file', new: snapshot, description }),
+      entry(3, { event: 'file_attached', field: 'file', new: { ...snapshot, file_name: 'Скриншот.png', category: 'doc_check_chat' } }),
+      entry(4, { event: 'file_removed', field: 'file', old: { ...snapshot, category: 'doc_check_concept_agreement', file_name: 'Соглашение.pdf' } }),
+      entry(5, { event: 'file_renamed', field: 'file', description: 'Старое.docx → Новое.docx' }),
+      entry(6, { event: 'file_moved', field: 'file', description: 'ДС.docx: Загружаемые документы → Понятийное соглашение' }),
+      entry(7, { event: 'file_replaced', field: 'file', description }),
+    ])
+    assert.deepEqual(lines, [
+      'Файл откреплён: Загружаемые документы: ДС № 3.docx',
+      'Файл прикреплён: Загружаемые документы: ДС № 3.docx',
+      'Файл прикреплён: Обсуждение: Скриншот.png',
+      'Файл откреплён: Понятийное соглашение: Соглашение.pdf',
+      'Файл переименован: Старое.docx → Новое.docx',
+      'Файл перенесён: ДС.docx: Загружаемые документы → Понятийное соглашение',
+      'Файл заменён: Загружаемые документы: ДС № 3.docx',
+    ])
+    assert.notEqual(lines[0], lines[1])
+  })
+
+  it('прочие события: подпись словами, описание базы не повторяется; если оно что-то добавляет — после тире; неизвестный код — как есть', () => {
+    assert.deepEqual(render([
+      entry(1, { event: 'created', description: 'Заявка создана' }),
+      entry(2, { event: 'soft_deleted', description: 'Заявка удалена' }),
+      entry(3, { event: 'restored', description: 'Заявка восстановлена' }),
+      entry(4, { event: 'archived', description: 'Заявка отправлена в архив' }),
+      entry(5, { event: 'unarchived', description: 'Заявка возвращена из архива' }),
+      entry(6, { event: 'contract_created', description: 'Документ внесён в реестр (ID 2168)' }),
+      entry(7, { event: 'registry_skipped', description: 'Дубль: запись реестра уже есть' }),
+      entry(8, { event: 'event_from_future', field: 'x', description: 'Пояснение' }),
+      entry(9, { event: 'event_without_text' }),
+    ]), [
+      'Заявка создана',
+      'Заявка удалена',
+      'Заявка восстановлена',
+      'Заявка в архиве — Заявка отправлена в архив',
+      'Заявка возвращена из архива',
+      'Внесена в реестр — Документ внесён в реестр (ID 2168)',
+      'Не внесена в реестр — Дубль: запись реестра уже есть',
+      'event_from_future · x — Пояснение',
+      'event_without_text',
+    ])
   })
 })
