@@ -350,7 +350,9 @@ function readFile(body) {
   }
 }
 
-const sameFile = (row, file) => FINGERPRINT.every((k) => String(row[k] ?? '') === String(file[k] ?? ''))
+// Отпечаток SHA-256 сравнивается, только если клиент его заявил: пустой отпечаток досчитывает сервер (src/lib/docReviewHashes.js), и повтор
+// подтверждения без отпечатка (файл больше 256 МБ, сбой расчёта в браузере) после этого остаётся тем же файлом. Заявленный иной — другой файл.
+const sameFile = (row, file) => FINGERPRINT.every((k) => (k === 'sha256' && file.sha256 == null) || String(row[k] ?? '') === String(file[k] ?? ''))
 
 // Ключ объекта задан ключом операции: повтор пишет в тот же объект, а не плодит новые.
 const keyFor = (file) =>

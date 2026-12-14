@@ -443,6 +443,38 @@ describe('osp-api: маршруты вместо Edge Functions', { skip }, () =
       assert.equal(clash.json().code, 'OSP_KEY_REUSE')
     })
 
+    it('повтор подтверждения после записи хеша сервером (src/lib/docReviewHashes.js): без заявленного sha256 — already; заявленный иной — 409', async () => {
+      // Файл больше 256 МБ браузер подтверждает без отпечатка; потом (не раньше чем через час) сервер записывает SHA-256 в строку.
+      const up = (await presign(U.emp, { sha256: null })).json()
+      await fetch(up.presigned_url, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: 'hello' })
+      const first = await confirm(U.emp, { sha256: null })
+      assert.equal(first.statusCode, 200, first.body)
+      assert.equal(first.json().document.sha256, null)
+      state.docs[up.s3_key].row.sha256 = SHA('c')
+      const stored = { ...state.docs[up.s3_key].row }
+
+      for (const action of [confirm, presign]) {
+        const again = await action(U.emp, { sha256: null })
+        assert.equal(again.statusCode, 200, again.body)
+        assert.deepEqual(again.json(), { already: true, document: { s3_key: up.s3_key, ...stored } }, 'без заявленного отпечатка — тот же файл, строка с хешем сервера')
+        const same = await action(U.emp, { sha256: SHA('c') })
+        assert.equal(same.json().already, true, 'заявлен тот же, что записал сервер')
+        for (const claimed of [SHA('b'), SHA('d')]) {
+          const other = await action(U.emp, { sha256: claimed })
+          assert.equal(other.statusCode, 409, 'заявленный иной — другой файл')
+          assert.equal(other.json().code, 'OSP_KEY_REUSE')
+        }
+        // Остальные поля по-прежнему сравниваются: пустой отпечаток их не ослабляет.
+        for (const over of [{ file_name: 'Другой.pdf' }, { size_bytes: 6 }, { mime_type: 'text/plain' }, { owner_id: TDOC_1 }]) {
+          const other = await action(U.emp, { sha256: null, ...over })
+          assert.equal(other.statusCode, 409, JSON.stringify(over))
+          assert.equal(other.json().code, 'OSP_KEY_REUSE')
+        }
+      }
+      assert.equal(docsOf(OP(1)).length, 1)
+      assert.deepEqual(state.docs[up.s3_key].row, stored, 'строка не менялась')
+    })
+
     it('без категории — категория по умолчанию; без sha256 — тоже можно (большой файл)', async () => {
       const up = (await presign(U.emp, { sha256: null })).json()
       await fetch(up.presigned_url, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: 'hello' })
