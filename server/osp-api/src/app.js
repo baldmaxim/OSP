@@ -57,6 +57,7 @@ import { createSignalApi } from './lib/signalApi.js'
 import { createSignalWriteApi, SIGNAL_WRITE_ALLOW, SIGNAL_WRITE_SCOPES } from './lib/signalWriteApi.js'
 import { createSignalUpload, createUploadStorage } from './lib/signalUpload.js'
 import { createSignalSync } from './lib/signalSync.js'
+import { createDocReviewHashes, createDocReviewHashTick } from './lib/docReviewHashes.js'
 import { createSignalJobs, createSignalCapability, createDisabledCapability } from './lib/signalJobs.js'
 import { createEstimatRuntime } from './lib/estimatRuntime.js'
 import { createEstimatLiveStore } from './lib/estimatLiveStore.js'
@@ -970,6 +971,18 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     const stopBidPositions = bidPositions.start({ isReadOnly })
     app.addHook('onClose', async () => stopBidPositions())
     app.decorate('bidPositions', bidPositions)
+  }
+  // SHA-256 файлов заявок и договоров для выгрузки на ПК (src/lib/docReviewHashes.js): раз в час, только при OSP_DOC_REVIEW=1 и своей базе
+  // с хранилищем. Порция — до 20 файлов или 2 ГБ; при барьере записи не работает. Ручная команда — src/doc-review-cli.js.
+  if (db && config.docReview?.enabled && configuredParts(config).s3) {
+    const docReviewHashes = createDocReviewHashTick({
+      hashes: createDocReviewHashes({ db, s3: getS3(), bucket: config.s3.bucket, isReadOnly, options: deps.docReviewHashes?.hashes }),
+      isReadOnly, log: app.log, options: deps.docReviewHashes,
+    })
+    const stopDocReviewHashes = docReviewHashes.start()
+    // До закрытия базы: начатый расчёт прерывается, ожидается его окончание.
+    app.addHook('preClose', async () => stopDocReviewHashes())
+    app.decorate('docReviewHashes', docReviewHashes)
   }
   if (mailOutbox) app.decorate('mailOutbox', mailOutbox)
 
