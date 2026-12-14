@@ -13,7 +13,7 @@
 //   }
 //
 // Причины (reason):
-//   move            файл занят или остался в прежней папке: ждёт переноса
+//   move            файл занят: ждёт переноса или отложенной замены (изменённый на ПК файл под прежним именем сюда не входит)
 //   recover         прерванный перенос или размещение: после обрыва проверить, что на диске
 //   retry-409       409 «изменён в хранилище»: повтор каждый цикл
 //   retry-410       410 «нет в хранилище»: повтор раз в сутки (nextTryAt)
@@ -23,6 +23,7 @@
 //   restore         файла нет на диске (удалён сотрудником) или готовый .part ждёт переноса: восстановить
 //   original        файл изменён на ПК, оригинал с портала рядом ещё не положен
 //   old-folder      прежняя папка заявки (или папка записи реестра) ещё не пуста: переносится по файлам
+//   motw            метку «получено из интернета» записать не удалось: повтор раз в сутки
 //   owned-files     карточка, переписка или история были заняты: дописать
 // Периодическая проверка ETag у файлов «отпечаток не совпал» (etag-check) в указатель не попадает: это не незавершённая работа.
 import path from 'node:path'
@@ -40,8 +41,11 @@ const RETRY_REASONS = { 'changed-in-storage': 'retry-409', 'missing-in-storage':
 export function fileReasons(rec) {
   const out = []
   if (!rec || rec.unlinked) return out
-  if (rec.movingTo || rec.placingTo) out.push({ reason: 'recover', nextTryAt: null })
-  if (rec.pendingMove) out.push({ reason: 'move', nextTryAt: null })
+  if (rec.movingTo || rec.placingTo || rec.originalPlacingTo) out.push({ reason: 'recover', nextTryAt: null })
+  // Изменённый на ПК файл, стоящий под прежним именем, — только отметка карточки «ожидает переноса»: его не переносят, и работы
+  // по нему нет (пересвод — при расхождении stat или смене пакета). Пункт «move» у него только когда замена байтов отложена.
+  if (rec.replacePending || (rec.pendingMove && !rec.modifiedOnPc)) out.push({ reason: 'move', nextTryAt: null })
+  if (rec.motw === false) out.push({ reason: 'motw', nextTryAt: rec.motwTryAt ?? null })
   if (!rec.path && !rec.goneAt) {
     const retry = RETRY_REASONS[rec.state]
     if (retry) out.push({ reason: retry, nextTryAt: rec.nextTryAt ?? null })

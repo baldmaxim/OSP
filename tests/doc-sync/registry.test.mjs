@@ -176,13 +176,17 @@ describe('раздел «5. Основания и согласования»', (
     assert.ok(!card(1051).includes('ID 2168'), 'в карточке только связанная запись')
     assert.match(card(1051), /- ДП № 15-26 от 10\.12\.2026 \(ID 134\)/)
     assert.deepEqual(Object.keys((await layoutOf(id)).registry), [root])
-    assert.ok(!Object.values((await layoutOf(id)).files).some((rec) => rec.unlinked), 'сведения об отвязанных файлах сняты после переноса')
+    const kept = Object.values((await layoutOf(id)).files).filter((rec) => rec.unlinked)
+    assert.deepEqual(kept.map((rec) => rec.path), [`${archived}/ДС № 3.docx`], 'запись файла отвязанной записи остаётся: путь в «Прежних связях», источник копии по SHA-256')
     assert.deepEqual((await layoutOf(id)).pendingTrees, [])
-    // Повторная связь не теряет и не дублирует то, что лежит в архиве связей.
+    // Повторная связь возвращает файл из архива связей на место, без скачивания и без дублей.
+    api.resetCalls()
     api.patchRequest(id, (pkg) => { pkg.request.contractId = child })
     await env.cycle()
-    assert.equal(read(`${archived}/ДС № 3.docx`), 'ТЕКСТ ДС', 'архив цел')
+    assert.equal(api.calls.filter((c) => c.path.includes('/files/')).length, 0)
     assert.equal(read(`${folderOf(1051)}/${SECTION}/${CHILD_NAME}/ДС № 3.docx`), 'ТЕКСТ ДС')
+    assert.ok(!fs.existsSync(at(`${archived}/ДС № 3.docx`)), 'файл вернулся из архива, а не скопирован')
+    assert.deepEqual(treeOf(env.root).filter((p) => /\(ID [0-9a-f]{8}\)/.test(p)), [], 'приписок « (ID <8 знаков>)» нет')
   })
 
   it('файл исчез из записи реестра: он остаётся в «9. Редакции» заявки как «<имя> (до <дата>)»; запись без номера и даты — «№ б_н» (в Windows «/» нельзя) без « от …»', async () => {

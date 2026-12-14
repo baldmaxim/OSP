@@ -50,9 +50,9 @@ describe('запись на диск: безопасность', () => {
       const result = await env.cycle()
       assert.equal(result.outcome, 'complete')
       assert.equal(read(`${UPLOADS}/Подмена.docx`), 'ПРАВКА ЮРИСТА — ВАЖНО')
-      // Шаг 0 заметил правку и положил рядом оригинал (одна загрузка); смена ETag — ещё две, не больше.
+      // Шаг 0 заметил правку; смена ETag — две проверочные загрузки, и эти же байты кладутся рядом оригиналом (без пятой загрузки).
       assert.equal(read(`${UPLOADS}/Подмена (с портала 14.12.2026).docx`), 'ФАКТИЧЕСКИЕ')
-      assert.equal(api.downloads(file.id), 5)
+      assert.equal(api.downloads(file.id), 4)
       assert.equal((await layoutOf(id)).files[file.id].etag, '"new-etag"')
       assert.equal((await layoutOf(id)).files[file.id].modifiedOnPc, true)
     })

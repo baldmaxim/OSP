@@ -5,6 +5,9 @@
 //   • по всем принятым заявкам сверяет размер и время изменения каждого скачанного файла с раскладкой (только stat; SHA-256
 //     считается лишь при расхождении): правка сотрудника — «изменён на ПК», файл не трогается, оригинал кладётся рядом
 //     ` (с портала <дата>)`; удалённый сотрудником файл восстанавливается (копия или скачивание), событие — в журнал;
+//   • указатель — подсказка, а не обход срока: заявка со сроком повтора в будущем (410 и 404 — сутки, 5xx — 15 минут, оригинал
+//     рядом, метка из интернета) шагом 0 не сводится, пока срок не наступил; «ожидает переноса» у изменённого на ПК файла под
+//     прежним именем — отметка карточки, а не работа;
 //   • повторяет отложенное: занятые (EBUSY, EPERM) переносы и замены; 409 — каждый цикл, 410 и 404 — раз в сутки (nextTryAt),
 //     5xx — через 15 минут; файлы «отпечаток не совпал» — только при смене sha256 в пакете или ETag объекта (HEAD раз в час);
 //   • пересчитывает желаемое положение (planFileMoves) по пакету и настройкам: сменился objectFolders — папка заявки
@@ -95,7 +98,8 @@ export function createReconciler(engine, { log, config, fsp = fs.promises }) {
     const candidates = []
     for (const entry of watch.values()) {
       if (checkpoints.has(`request:${entry.id}`)) continue
-      if (forced.has(entry.id) && entry.items.some((i) => !i.periodic)) dirty.set(entry.id, 'pending')
+      // Указатель — подсказка, а не обход срока: пункт с будущим nextTryAt (410 и 404 — сутки, 5xx — 15 минут) заявку не будит.
+      if (forced.has(entry.id) && entry.items.some((i) => !i.periodic && itemDue(i, nowIso))) dirty.set(entry.id, 'pending')
       else if (entry.items.some((i) => itemDue(i, nowIso))) dirty.set(entry.id, 'due')
       else if (entry.folder && foldKey(entry.folder) !== foldKey(requestFolderSegments(entry.request, config.objectFolders).join('/'))) dirty.set(entry.id, 'folder')
       else if (!sameSet(engine.wantedRecords(entry), entry.shown)) dirty.set(entry.id, 'registry')

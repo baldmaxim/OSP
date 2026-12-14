@@ -37,10 +37,15 @@
 //     pendingMove, pendingSince      файл ждёт переноса (занят или остался в прежней папке; у изменённого на ПК — стоит не под тем
 //                                    именем, которое теперь на портале); с какого времени есть незавершённая работа
 //     movingTo, placingTo(+Sha, Size) запись о намерении ДО rename: после обрыва по ней узнают, что файл уже перенесён
+//     originalPlacingTo(+Sha, Size)  то же для оригинала рядом с правкой: после обрыва лежащий оригинал принимается без загрузки;
+//                                    потерянный буфер: оригинал опознаётся по имени « (с портала …)» и SHA-256 (findOriginalBeside)
+//     motw, motwTargets, motwTryAt   метку «из интернета» записать не удалось (motw: false): какие пути (path, originalPath) и
+//                                    когда повторить (раз в сутки, на шаге 0)
 //     replacePending                 замена байтов отложена (файл занят), готовый .part ждёт в .sync/parts
 //     etagCheckAt                    когда в последний раз сверяли ETag объекта у файла в состоянии 'hash-mismatch'
 //     reg, unlinked                  файл записи реестра (id записи); запись больше не связана с заявкой — папка переносится
-//                                    в «9. Редакции\\Прежние связи с реестром», запись файла снимается, когда перенос завершён
+//                                    в «9. Редакции\\Прежние связи с реестром», запись файла остаётся (путь в архиве связей):
+//                                    файл служит источником копии по SHA-256 и возвращается на место при повторной связи
 //   }
 // Желаемое положение не хранится: оно каждый раз вычисляется по пакету и настройкам (layout.js, planNames), поэтому записи не
 // устаревают.
@@ -67,7 +72,7 @@ import { BUSY_CODES, createDownloader, hashFile } from './download.js'
 import {
   CARD_FILE, CORRESPONDENCE_FILE, DISCUSSION_DIR, HISTORY_DIR, HISTORY_FILE, OLD_LINKS_DIR, REGISTRY_DIR, REGISTRY_RECORD_FILE, SECTIONS, SKELETON_DIRS,
   baseOfRel, dirOfRel, foldKey, joinRel, nameBudget, planNames, registryRecordFolderName, requestFolderSegments, revisionName,
-  sanitizeName, sectionOf, suffixedName, withSuffix,
+  sanitizeName, sectionOf, splitExt, suffixedName, withSuffix,
 } from './layout.js'
 import { markFromInternet } from './motw.js'
 import { ETAG_CHECK_MS, buildPointer, entityItems, fileReasons, layoutReasons, pointerText, writePointer } from './pending.js'
@@ -76,8 +81,12 @@ import { renderCard, renderCorrespondence, renderHistory, writeIfChanged } from 
 
 const HOUR = 3600 * 1000
 export { ETAG_CHECK_MS }
+const MOTW_RETRY_MS = 24 * HOUR
 export const GONE_RETRY_MS = { 'missing-in-storage': 24 * HOUR, 'changed-in-storage': 0, 'not-found': 24 * HOUR, 'server-error': HOUR / 4 }
 const BUSY = BUSY_CODES
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+// «5. Основания и согласования/<запись>/0. Запись реестра.md» — описание записи, принадлежащее программе.
+const REGISTRY_RECORD_RE = new RegExp(`^${escapeRe(foldKey(REGISTRY_DIR))}/[^/]+/${escapeRe(foldKey(REGISTRY_RECORD_FILE))}$`)
 
 export function normalizeLayout(raw) {
   const layout = isPlainObject(raw) ? structuredClone(raw) : {}
@@ -145,7 +154,15 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
   }
   const statOrNull = (rel) => fsp.stat(abs(rel)).then((st) => st, (err) => { if (err?.code === 'ENOENT') return null; throw err })
   const exists = (rel) => fsp.lstat(abs(rel)).then(() => true, (err) => { if (err?.code === 'ENOENT') return false; throw err })
-  const markWeb = (rel) => markFromInternet(abs(rel), { enabled: config.markOfTheWeb !== false, platform, fsp, log })
+  // Метка «из интернета» (motw.js). true — записана или не нужна (не Windows, настройка выключена); false — запись не удалась:
+  // у записи файла ставится motw: false, шаг 0 повторит раз в сутки.
+  const motwOn = config.markOfTheWeb !== false && platform === 'win32'
+  const markWeb = async (rel) => !motwOn || (await markFromInternet(abs(rel), { enabled: true, platform, fsp, log }))
+  const flagMotw = (rec, field, nowIso) => {
+    rec.motw = false
+    rec.motwTargets = [...new Set([...(rec.motwTargets ?? []), field])]
+    rec.motwTryAt = new Date(Date.parse(nowIso) + MOTW_RETRY_MS).toISOString()
+  }
   const hashRel = (rel, signal) => hash(abs(rel), { signal })
 
   // ── Локальные файлы ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -275,11 +292,16 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
   // в новом месте. Занятые (EBUSY, EPERM, EACCES) остаются, о них сообщает result.busy. Опустевшие папки снимаются, в том числе
   // пустые папки сотрудника: их тоже переносят (создают на новом месте). rec-ы раскладки получают новый путь сразу, а перед
   // rename — запись movingTo и контрольная точка (persist).
-  async function relocateTree(fromRel, toRel, { layout, persist, isOwned = () => false, signal }) {
+  // conflictTag — приписка файла без записи в раскладке, если его имя в новом месте занято (по умолчанию «из прежней папки»).
+  async function relocateTree(fromRel, toRel, { layout, persist, isOwned = () => false, conflictTag = 'из прежней папки', signal }) {
     const result = { moved: 0, busy: 0 }
     if (foldKey(fromRel) === foldKey(toRel) || foldKey(toRel).startsWith(`${foldKey(fromRel)}/`)) return result
+    // Файлы раскладки и оригиналы рядом с изменёнными (originalPath) получают новый путь вместе с переносом.
     const tracked = new Map()
-    for (const [id, rec] of Object.entries(layout.files)) if (rec.path) tracked.set(foldKey(rec.path), { id, rec })
+    for (const [id, rec] of Object.entries(layout.files)) {
+      if (rec.path) tracked.set(foldKey(rec.path), { id, rec, field: 'path' })
+      if (rec.originalPath) tracked.set(foldKey(rec.originalPath), { id, rec, field: 'originalPath' })
+    }
 
     async function walk(fromDir, toDir, relInside) {
       let entries
@@ -306,26 +328,27 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
         const known = tracked.get(foldKey(from))
         let to = joinRel(toDir, entry.name)
         if (await exists(to)) {
-          if (!isOwned(inside)) to = await freeNamed(toDir, entry.name, known ? `ID ${String(known.id).slice(0, 8)}` : 'из прежней папки')
+          if (!isOwned(inside)) to = await freeNamed(toDir, entry.name, known ? `ID ${String(known.id).slice(0, 8)}` : conflictTag)
         }
-        if (known) {
+        const journaled = known?.field === 'path'
+        if (journaled) {
           known.rec.movingTo = to
           await persist()
         }
         try {
           await fsp.rename(abs(from), abs(to))
         } catch (err) {
-          if (known) delete known.rec.movingTo
+          if (journaled) delete known.rec.movingTo
           if (BUSY.has(err?.code)) {
             result.busy++
-            if (known) known.rec.pendingMove = true
+            if (journaled) known.rec.pendingMove = true
             continue
           }
           throw err
         }
         result.moved++
         if (known) {
-          known.rec.path = to
+          known.rec[known.field] = to
           delete known.rec.movingTo
           tracked.delete(foldKey(from))
           tracked.set(foldKey(to), known)
@@ -342,7 +365,9 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
   // Карта «SHA-256 → ссылки на файлы» строится один раз за процесс из буфера и дополняется по ходу. Путь в ней не
   // хранится: он берётся из живой раскладки в момент использования, поэтому карта не устаревает от переносов.
   const reuse = { map: new Map(), shaOfFile: new Map(), scanned: false }
-  const usable = (rec) => (rec?.state === 'ok' || rec?.state === 'hash-mismatch') && rec.path && rec.sha256 && !rec.modifiedOnPc && !rec.goneAt && !rec.unlinked
+  // Источником копии служит любой файл с проверенными байтами, который сотрудник не менял: и в разделе заявки, и в «9. Редакции»
+  // (исчезнувший с портала), и в «Прежних связях с реестром» (отвязанная запись). Хеш источника всё равно пересчитывается при копировании.
+  const usable = (rec) => (rec?.state === 'ok' || rec?.state === 'hash-mismatch') && rec.path && rec.sha256 && !rec.modifiedOnPc
   const addReuse = (sha, ref) => {
     if (!sha) return
     if (!reuse.map.has(sha)) reuse.map.set(sha, new Map())
@@ -506,9 +531,16 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
   const stands = (rec, f, layout) => foldKey(dirOfRel(rec.path)) === foldKey(dirFor(f, layout)) && rec.base === sanitizeName(f.name)
 
   // Нашёлся ли пропавший файл на ожидаемом месте или под приписками ID (процесс умер между rename и контрольной точкой).
-  async function recoverMissing(rec, target, signal) {
-    if (!target || !rec.sha256) return null
-    const rels = candidateRels(target.rel, '', target.base)
+  // Кандидаты строятся как для нового файла: желаемое место и прежнее, имена — простое, с первыми 8 знаками ID и с полным ID.
+  async function recoverMissing(rec, id, target, signal) {
+    if (!rec.sha256) return null
+    const rels = []
+    for (const rel of [target?.rel, rec.path]) {
+      if (!rel) continue
+      for (const base of new Set([target?.base, rec.base, baseOfRel(rel)].filter(Boolean))) {
+        for (const candidate of candidateRels(joinRel(dirOfRel(rel), base), id, base)) if (!rels.includes(candidate)) rels.push(candidate)
+      }
+    }
     const found = await findOnDisk(rels, { sha256: rec.sha256, size: rec.size }, signal)
     return found.same ? { rel: found.same, st: found.st } : null
   }
@@ -548,7 +580,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       }
       const verdict = await inspectLocal(rec)
       if (verdict === 'missing') {
-        const found = await recoverMissing(rec, target, signal)
+        const found = await recoverMissing(rec, id, target, signal)
         if (found) {
           rec.path = found.rel
           rec.size = found.st.size
@@ -676,33 +708,40 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
 
     // 3. Переезд папок по файлам: прежние папки заявки и папки внутри неё (запись реестра сменила имя или отвязана).
     await ensureSkeleton(folderRel)
-    const ownedPaths = (root0) => (inside) => ownedRelInside(root0, inside)
     for (const old of [...layout.oldFolders]) {
-      const result = await relocateTree(old, folderRel, { layout, persist, isOwned: ownedPaths(old), signal })
+      const result = await relocateTree(old, folderRel, { layout, persist, isOwned: ownedInFolder, signal })
       if (result.moved) stats.moved += result.moved
       stats.pending += result.busy
       if (await pruneFolder(old)) layout.oldFolders = layout.oldFolders.filter((x) => x !== old)
     }
     for (const tree of [...layout.pendingTrees]) {
-      const result = await relocateTree(tree.from, tree.to, { layout, persist, isOwned: ownedPaths(tree.from), signal })
+      // Запись, сменившая имя внутри раздела 5, переезжает со своим описанием (оно перезапишется). В «Прежние связи с реестром»
+      // описание — архивный снимок: оно не принадлежит программе и при занятом имени получает приписку « (до <дата>)».
+      const archive = foldKey(tree.to).startsWith(`${foldKey(joinRel(layout.folder, REGISTRY_DIR))}/`)
+      const result = await relocateTree(tree.from, tree.to, {
+        layout, persist, signal,
+        isOwned: archive ? (inside) => foldKey(inside) === foldKey(REGISTRY_RECORD_FILE) : () => false,
+        conflictTag: `до ${formatDate(nowIso)}`,
+      })
       stats.pending += result.busy
       if (await pruneFolder(tree.from)) layout.pendingTrees = layout.pendingTrees.filter((x) => x !== tree)
     }
-    // Файлы отвязанных записей уже в новом месте: сведения о них больше не нужны (копии без отслеживания, ничего не удаляется).
-    for (const [fileId, rec] of Object.entries(layout.files)) {
-      if (rec.unlinked && !layout.pendingTrees.some((t) => rec.path && foldKey(rec.path).startsWith(`${foldKey(t.from)}/`))) delete layout.files[fileId]
-    }
+    // Записи файлов отвязанных записей остаются (unlinked): они ведут путь в «Прежних связях с реестром», и такой файл служит
+    // источником копии по SHA-256; при повторной связи записи он возвращается на место без скачивания.
 
     // 4. Что на диске: правка сотрудника (размер и время изменения, при расхождении — SHA-256) или удалённый файл. Пропавший
     // файл сначала ищется там, где ему быть (процесс мог умереть между rename и записью раскладки), иначе будет восстановлен.
     const pinned = new Set()
     const plan0 = planFileMoves(files, layout, pinned)
     for (const [fileId, rec] of Object.entries(layout.files)) {
-      if (!rec.path || rec.unlinked) continue
+      if (!rec.path) continue
       throwIfAborted(signal)
       const verdict = await inspectLocal(rec)
-      if (verdict === 'missing') {
-        const found = await recoverMissing(rec, plan0.get(fileId), signal)
+      if (verdict === 'missing' && rec.unlinked) {
+        // Файл из архива связей пропал: восстанавливать нечего (записи в разделе 5 больше нет).
+        delete layout.files[fileId]
+      } else if (verdict === 'missing') {
+        const found = await recoverMissing(rec, fileId, plan0.get(fileId), signal)
         if (found) {
           rec.path = found.rel
           rec.size = found.st.size
@@ -794,10 +833,12 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
         await persist()
         return null
       }
-      await markWeb(destination)
+      // Сначала метка, потом stat: запись потока на NTFS меняет время изменения файла, а в раскладке нужно итоговое.
+      const marked = await markWeb(destination)
       const st = await fsp.stat(abs(destination))
       const next = layout.files[f.id]
       Object.assign(next, { path: destination, size: st.size, mtimeMs: st.mtimeMs })
+      if (!marked) flagMotw(next, 'path', nowIso)
       delete next.placingTo
       delete next.placingSha
       delete next.placingSize
@@ -814,6 +855,8 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
     // Поверх файла не пишем никогда (решение по судейству 6а, К1).
     async function replaceBytes(f, rec, got, planned) {
       if (got.sha256 === rec.sha256) {
+        // Файл изменён на ПК, а оригинала рядом ещё нет: полученные байты — и есть оригинал, второй раз их не качаем.
+        if (rec.modifiedOnPc && !rec.originalAt && rec.path) return placeOriginalBeside(f, rec, got)
         // Те же байты: меняются только сведения (ETag, заявленный отпечаток, состояние); файл на диске не трогаем.
         rec.etag = got.etag ?? rec.etag
         rec.declared = f.sha256 ?? null
@@ -854,22 +897,17 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       return placeNew(f, null, got, planned)
     }
 
-    // Правка сотрудника цела; новые байты с портала — рядом, как оригинал « (с портала <дата>)».
+    // Правка сотрудника цела; байты с портала — рядом, как оригинал « (с портала <дата>)».
     async function placeOriginalBeside(f, rec, got) {
-      const stem = withSuffix(baseOfRel(rec.path), ` (с портала ${formatDate(nowIso)})`)
-      const destination = await freeNamed(dirOfRel(rec.path), stem, `ID ${String(f.id).slice(0, 8)}`)
-      try {
-        await downloader.placePart(f.id, abs(destination))
-      } catch (err) {
-        if (!BUSY.has(err?.code)) throw err
+      const put = await putOriginal({ id: f.id, rec, got, nowIso, persist })
+      if (!put) {
         rec.pendingMove = true
         rec.replacePending = true
         await persist()
         return null
       }
-      await markWeb(destination)
-      const st = await fsp.stat(abs(destination))
-      Object.assign(rec, { size: st.size, mtimeMs: st.mtimeMs, sha256: got.sha256, etag: got.etag ?? null, declared: f.sha256 ?? null, originalAt: nowIso, originalPath: destination })
+      Object.assign(rec, { size: put.st.size, mtimeMs: put.st.mtimeMs, sha256: got.sha256, etag: got.etag ?? null, declared: f.sha256 ?? null, originalAt: nowIso, originalPath: put.destination })
+      if (!put.marked) flagMotw(rec, 'originalPath', nowIso)
       delete rec.nextTryAt
       delete rec.replacePending
       applyVerdict(rec, got, stats)
@@ -877,7 +915,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       else stats.downloaded++
       log.info('original_placed_beside', { fileId: f.id })
       await persist()
-      return destination
+      return put.destination
     }
 
     const worker = async (job) => {
@@ -944,6 +982,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
 
     // 6. Оригиналы рядом с файлами, изменёнными на ПК (ТЗ, п. 5.5).
     await placeOriginals({ files: byId, layout, nowIso, ctx, current, persist, stats })
+    await retryMotw({ layout, nowIso, persist })
 
     // 7. Отметки «ожидает переноса»: изменённый на ПК файл — пока стоит не там, где его теперь хочет портал. С какого времени у
     // записи файла и у заявки есть незавершённая работа (указатель .sync/pending.json, pending.js).
@@ -1022,15 +1061,111 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
           }
         }
       }
+      if (rec.originalPlacingTo) {
+        // Оригинал рядом с правкой успел лечь на место, а запись — нет: принимаем его (новые байты становятся «с портала»).
+        const to = rec.originalPlacingTo
+        const sha = rec.originalPlacingSha
+        const size = rec.originalPlacingSize
+        delete rec.originalPlacingTo
+        delete rec.originalPlacingSha
+        delete rec.originalPlacingSize
+        const found = rec.path ? await findOnDisk([to], { sha256: sha, size }, signal) : { same: null }
+        if (found.same) {
+          Object.assign(rec, { originalPath: to, originalAt: rec.originalAt ?? new Date(found.st.mtimeMs).toISOString(), sha256: sha, size: found.st.size })
+          await downloader.discard(id)
+          log.info('original_recovered', { fileId: id })
+        }
+      }
     }
   }
 
-  // Оригинал с портала рядом с изменённым на ПК файлом: источник — другая копия по SHA-256 (проверенная при копировании) или
-  // скачивание. Оригинал кладётся один раз; удалённый сотрудником не восстанавливается.
+  // Положить проверенные байты рядом с изменённым на ПК файлом как оригинал. Намерение (originalPlacingTo) пишется до rename:
+  // после обрыва лежащий файл опознаётся без второй загрузки. null — файл-назначение занят (повторит шаг 0).
+  async function putOriginal({ id, rec, got, nowIso, persist }) {
+    const stem = withSuffix(baseOfRel(rec.path), ` (с портала ${formatDate(nowIso)})`)
+    const destination = await freeNamed(dirOfRel(rec.path), stem, `ID ${String(id).slice(0, 8)}`)
+    Object.assign(rec, { originalPlacingTo: destination, originalPlacingSha: got.sha256, originalPlacingSize: got.size })
+    await persist()
+    const clear = () => { delete rec.originalPlacingTo; delete rec.originalPlacingSha; delete rec.originalPlacingSize }
+    try {
+      await downloader.placePart(id, abs(destination))
+    } catch (err) {
+      clear()
+      if (!BUSY.has(err?.code)) throw err
+      return null
+    }
+    const marked = await markWeb(destination)
+    const st = await fsp.stat(abs(destination))
+    clear()
+    return { destination, st, marked }
+  }
+
+  // Метка «из интернета», которую не удалось записать (motw: false), повторяется раз в сутки. Файл сотрудника не помечается.
+  async function retryMotw({ layout, nowIso, persist }) {
+    let changed = false
+    for (const rec of Object.values(layout.files)) {
+      if (rec.motw !== false || (rec.motwTryAt && rec.motwTryAt > nowIso)) continue
+      const left = []
+      for (const field of rec.motwTargets ?? []) {
+        const rel = rec[field]
+        if (!rel || (field === 'path' && rec.modifiedOnPc)) continue
+        if (!(await markWeb(rel))) left.push(field)
+        else if (field === 'path') {
+          // Запись потока может менять время изменения файла: в раскладке остаётся итоговое.
+          const st = await statOrNull(rel)
+          if (st) Object.assign(rec, { size: st.size, mtimeMs: st.mtimeMs })
+        }
+      }
+      if (left.length) {
+        rec.motwTargets = left
+        rec.motwTryAt = new Date(Date.parse(nowIso) + MOTW_RETRY_MS).toISOString()
+      } else {
+        delete rec.motw
+        delete rec.motwTargets
+        delete rec.motwTryAt
+      }
+      changed = true
+    }
+    if (changed) await persist()
+  }
+
+  // Оригинал, положенный раньше (буфер потерян или запись не успела записаться): « (с портала <дата>)» с приписками
+  // « (ID …)» и «(n)» рядом с файлом, с теми же размером и SHA-256, что и у байтов с портала.
+  async function findOriginalBeside(rec, signal) {
+    const dir = dirOfRel(rec.path)
+    const { stem, ext } = splitExt(baseOfRel(rec.path))
+    let names
+    try {
+      names = await fsp.readdir(abs(dir))
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null
+      throw err
+    }
+    const re = new RegExp(`^(.*?) \\(с портала \\d{2}\\.\\d{2}\\.\\d{4}\\)(?: \\(ID [^)]*\\))?(?: \\(\\d+\\))?${escapeRe(ext)}$`, 'i')
+    const rels = names.sort().filter((name) => {
+      const match = re.exec(name)
+      return match && stem.startsWith(match[1]) && foldKey(joinRel(dir, name)) !== foldKey(rec.path)
+    }).map((name) => joinRel(dir, name))
+    if (!rels.length) return null
+    const found = await findOnDisk(rels, { sha256: rec.sha256, size: rec.size }, signal)
+    return found.same
+  }
+
+  // Оригинал с портала рядом с изменённым на ПК файлом: сначала ищется уже лежащий рядом (по SHA-256), затем источник — другая
+  // копия по SHA-256 (проверенная при копировании) или скачивание. Оригинал кладётся один раз; удалённый сотрудником не
+  // восстанавливается.
   async function placeOriginals({ files, layout, nowIso, ctx, current, persist, stats }) {
     for (const [fileId, rec] of Object.entries(layout.files)) {
-      if (!rec.modifiedOnPc || !rec.path || rec.originalAt || !rec.sha256) continue
+      if (!rec.modifiedOnPc || !rec.path || rec.originalAt || !rec.sha256 || rec.unlinked) continue
       if (rec.originalNextTryAt && rec.originalNextTryAt > nowIso) continue
+      const beside = await findOriginalBeside(rec, ctx.signal)
+      if (beside) {
+        Object.assign(rec, { originalAt: nowIso, originalPath: beside })
+        delete rec.originalNextTryAt
+        log.info('original_found_beside', { fileId })
+        await persist()
+        continue
+      }
       const f = files.get(fileId)
       const spec = { id: fileId, size: rec.size ?? f?.size, sha256: rec.sha256 }
       let got = await tryReuse({ ...spec }, current, ctx)
@@ -1049,17 +1184,10 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
         if (got) log.warn('original_not_received', { fileId, http: got.http ?? null })
         continue
       }
-      const stem = withSuffix(baseOfRel(rec.path), ` (с портала ${formatDate(nowIso)})`)
-      const destination = await freeNamed(dirOfRel(rec.path), stem, `ID ${String(fileId).slice(0, 8)}`)
-      try {
-        await downloader.placePart(fileId, abs(destination))
-      } catch (err) {
-        if (!BUSY.has(err?.code)) throw err
-        continue
-      }
-      await markWeb(destination)
-      rec.originalAt = nowIso
-      rec.originalPath = destination
+      const put = await putOriginal({ id: fileId, rec, got, nowIso, persist })
+      if (!put) continue
+      Object.assign(rec, { originalAt: nowIso, originalPath: put.destination })
+      if (!put.marked) flagMotw(rec, 'originalPath', nowIso)
       delete rec.originalNextTryAt
       if (got.reused) stats.reused++
       else stats.downloaded++
@@ -1068,11 +1196,12 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
     }
   }
 
-  // Принадлежит ли программе файл по относительному пути внутри переносимой папки (перезаписывается всегда, ТЗ, п. 5.5).
-  function ownedRelInside(rootRel, inside) {
+  // Принадлежит ли программе файл по относительному пути внутри переносимой папки заявки (перезаписывается всегда, ТЗ, п. 5.5):
+  // карточка, переписка, история и описание записи именно в разделе 5 (описание в «9. Редакции\Прежние связи» — архив, не своё).
+  function ownedInFolder(inside) {
     const key = foldKey(inside)
     return key === foldKey(CARD_FILE) || key === foldKey(joinRel(DISCUSSION_DIR, CORRESPONDENCE_FILE)) || key === foldKey(joinRel(HISTORY_DIR, HISTORY_FILE))
-      || (foldKey(baseOfRel(inside)) === foldKey(REGISTRY_RECORD_FILE))
+      || REGISTRY_RECORD_RE.test(key)
   }
 
   // Файлы программы: карточка, переписка, история и описания записей реестра. Записываются только при изменении содержимого
