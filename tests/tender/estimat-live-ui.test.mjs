@@ -545,6 +545,163 @@ describe('Живые ВОР: настоящий экран сотрудника'
     }finally{await close()}
   })
 
+  it('фоновая проверка источника: таблица и цены остаются, деталь перечитывается в фоне без сброса', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await waitCard(page)
+      const detailGets = async () => (await calls(page)).filter(c => c.method === 'GET' && /\/links\/[^/]+\/live$/.test(c.path)).length
+      const before = await detailGets()
+      // Метка на таблице и наблюдатель: исчезновение таблицы или «Загрузка состава…» за время проверки — сброс.
+      await page.evaluate(() => {
+        document.querySelector('.lv-card .lv-table').dataset.f1 = 'same'
+        window.__f1Lost = false
+        const lost = () => !document.querySelector('.lv-card .lv-table[data-f1=same]')
+          || /Загрузка состава/.test(document.querySelector('.lv-card')?.textContent || '')
+          || !/Сметная цена за ед\./.test(document.querySelector('.lv-card')?.textContent || '')
+        window.__f1Observer = new MutationObserver(() => { if (lost()) window.__f1Lost = true })
+        window.__f1Observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+      })
+      // Сводка отвечает не сразу: фоновый опрос не прячет цены.
+      await page.evaluate(() => {
+        const s = window.__estimatState
+        s.delay = c => c.method === 'GET' && c.path.endsWith('/tender-1/live') ? new Promise(resolve => { window.__releaseSummary = resolve }) : null
+        window.__releaseSummary = null
+      })
+      await btn(page, 'Проверить сейчас').click()
+      await page.waitForFunction(() => !!window.__releaseSummary)
+      assert.equal(await card(page).getByText('Сметная цена за ед.').count(), 1, 'опрос сводки не прячет цены')
+      // Новая проверка источника того же состава; деталь отвечает не сразу.
+      await page.evaluate(() => {
+        const s = window.__estimatState, at = new Date().toISOString(), l = s.summary.slots[0].links[0]
+        l.source.checkedAt = at
+        l.source.okAt = at
+        s.delay = c => c.method === 'GET' && /\/links\/[^/]+\/live$/.test(c.path) ? new Promise(resolve => { window.__releaseDetail = resolve }) : null
+        window.__releaseDetail = null
+        window.__releaseSummary()
+      })
+      await page.waitForFunction(() => !!window.__releaseDetail)
+      assert.equal(await card(page).locator('.lv-table[data-f1=same]').count(), 1, 'таблица на месте, пока деталь перечитывается')
+      assert.equal(await card(page).getByText('Загрузка состава…').count(), 0)
+      assert.equal(await card(page).getByText('Сметная цена за ед.').count(), 1)
+      await page.evaluate(() => { window.__estimatState.delay = null; window.__releaseDetail() })
+      await page.waitForFunction(n => window.__estimatState.calls.filter(c => c.method === 'GET' && /\/links\/[^/]+\/live$/.test(c.path)).length === n, before + 1)
+      await card(page).getByRole('button', { name: 'Проверить сейчас', exact: true }).and(page.locator(':enabled')).waitFor()
+      assert.equal(await page.evaluate(() => { window.__f1Observer.disconnect(); return window.__f1Lost }), false, 'ни одного кадра без таблицы и цен')
+      assert.equal(await card(page).locator('.lv-table[data-f1=same]').count(), 1)
+      assert.equal(await detailGets(), before + 1, 'одна фоновая деталь на проверку')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('временный сбой сводки во время записи: карточка остаётся, запись не отменяется, итог виден', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await waitCard(page)
+      await page.evaluate(() => {
+        const s = window.__estimatState
+        s.delay = c => c.method === 'POST' && c.path.endsWith('/releases') ? new Promise(resolve => { window.__releasePost = resolve }) : null
+        window.__releasePost = null
+      })
+      await btn(page, 'Сформировать выпуск').click()
+      await page.waitForFunction(() => !!window.__releasePost)
+      // Опрос сводки падает (5xx) посреди записи.
+      const summaries = await page.evaluate(() => {
+        const s = window.__estimatState
+        s.fail = c => c.method === 'GET' && c.path.endsWith('/tender-1/live') ? { status: 503, code: 'estimat_unavailable' } : null
+        return s.calls.filter(c => c.method === 'GET' && c.path.endsWith('/tender-1/live')).length
+      })
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await page.waitForFunction(n => window.__estimatState.calls.filter(c => c.method === 'GET' && c.path.endsWith('/tender-1/live')).length > n, summaries)
+      await page.getByRole('alert').filter({ hasText: 'EstiMat временно недоступен' }).first().waitFor()
+      assert.equal(await card(page).count(), 1, 'карточка не размонтирована')
+      assert.equal(await card(page).getByText('Живая штукатурка', { exact: false }).count() > 0, true, 'последняя сводка и состав на месте')
+      await page.evaluate(() => { const s = window.__estimatState; s.fail = null; s.delay = null; window.__releasePost() })
+      await card(page).getByRole('status').filter({ hasText: 'Выпуск сформирован.' }).waitFor()
+      assert.equal(await card(page).getByText('Выпуск №2', { exact: false }).count() > 0, true)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('запись и перечитывание ВОР не размонтируют «Работы», «Материалы» и «Сравнение КП»: ввод и выбор сохраняются', async () => {
+    const { page, errors, close } = await open({ route: '/tenders/tender-1?tab=anl&sub=works' })
+    try {
+      // «Работы»: цена не записалась (отказ сервера) — строка «Не сохранено» с набранным значением.
+      await page.locator('[data-wp-table]').waitFor({ timeout: 120000 })
+      await page.evaluate(() => {
+        window.__fakeHold = ({ table, op }) => table === 'tender_work_rates' && ['insert', 'update'].includes(op)
+          ? { error: { code: '42501', message: 'new row violates row-level security policy' } } : {}
+      })
+      // Строка ВОР «Корпус 2»: загрузка выпуска заменяет только «Корпус 1».
+      const price = page.locator('[data-wp-table] input.sp-money-input:not([disabled])[aria-label$="(ВОР «Корпус 2»)"]').first()
+      const priceLabel = await price.getAttribute('aria-label')
+      await price.fill('777')
+      await price.press('Enter')
+      await page.locator('[data-wp-table] tbody tr').getByRole('button', { name: /^Не сохранено/ }).first().waitFor()
+      await page.evaluate(() => { document.querySelector('[data-wp-table]').dataset.f3 = 'same' })
+      // «Материалы» открыты и остаются смонтированными (скрытыми).
+      await page.evaluate(() => window.__navigate('/tenders/tender-1?tab=anl&sub=mats'))
+      await page.locator('.sp-panel').waitFor({ timeout: 120000 })
+      await page.evaluate(() => { document.querySelector('.sp-panel').dataset.f3 = 'same' })
+      // Загрузка выпуска во вкладку ВОР: ответ задержан, состав в записи.
+      await page.evaluate(route => window.__navigate(route), deep())
+      await waitCard(page)
+      await page.evaluate(() => {
+        const s = window.__estimatState
+        s.delay = c => c.method === 'POST' && c.path.endsWith('/load-estimate') ? new Promise(resolve => { window.__releaseLoad = resolve }) : null
+        window.__releaseLoad = null
+      })
+      await btn(page, updateVor).click()
+      await card(page).getByRole('dialog', { name: updateVor }).getByRole('button', { name: 'Подтвердить' }).click()
+      await page.waitForFunction(() => !!window.__releaseLoad)
+      // Пока идёт запись, пользователь открыл «Сводные КП» и выбрал ВОР и подвкладку.
+      await page.evaluate(() => window.__navigate('/tenders/tender-1?tab=kp'))
+      const compare = page.locator('.proposals-section').filter({ has: page.locator('.proposals-subtabs') })
+      await compare.waitFor({ timeout: 30000 })
+      await compare.getByRole('tab', { name: /^Корпус 2/ }).click()
+      await compare.getByRole('button', { name: 'Материалы', exact: true }).click()
+      await page.evaluate(() => { document.querySelector('.proposals-subtabs').dataset.f3 = 'same' })
+      // Запись завершилась, состав перечитан.
+      await page.evaluate(() => { window.__estimatState.delay = null; window.__releaseLoad() })
+      await page.waitForFunction(() => window.__fakeDb.tender_estimate_versions.some(v => v.estimate_name === 'Корпус 1' && v.superseded_at != null))
+      await page.waitForFunction(() => !/Выполняется запись состава ВОР|Чтение текущего состава ВОР/.test(document.body.textContent))
+      assert.equal(await page.locator('.proposals-subtabs[data-f3=same]').count(), 1, 'сравнение не размонтировано')
+      assert.equal(await compare.getByRole('tab', { name: /^Корпус 2/ }).getAttribute('aria-selected'), 'true', 'выбранный ВОР сохранён')
+      assert.match(await compare.getByRole('button', { name: 'Материалы', exact: true }).getAttribute('class'), /active/, 'подвкладка сохранена')
+      assert.equal(await page.locator('.sp-panel[data-f3=same]').count(), 1, '«Материалы» не размонтированы')
+      await page.evaluate(() => window.__navigate('/tenders/tender-1?tab=anl&sub=works'))
+      assert.equal(await page.locator('[data-wp-table][data-f3=same]').count(), 1, '«Работы» не размонтированы')
+      await page.locator('[data-wp-table] tbody tr').getByRole('button', { name: /^Не сохранено/ }).first().waitFor()
+      assert.match((await page.getByLabel(priceLabel, { exact: true }).inputValue()).replace(/\s/g, ''), /^777/, 'несохранённый ввод на месте')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('сбой записи ВОР: «Работы» остаются смонтированными, но заблокированы до повторного чтения', async () => {
+    const { page, errors, close } = await open({ route: '/tenders/tender-1?tab=anl&sub=works' })
+    try {
+      await page.locator('[data-wp-table]').waitFor({ timeout: 120000 })
+      await page.evaluate(() => { document.querySelector('[data-wp-table]').dataset.f3 = 'same' })
+      await page.evaluate(route => window.__navigate(route), deep())
+      await waitCard(page)
+      await page.evaluate(() => {
+        window.__estimatState.fail = c => c.method === 'POST' && c.path.endsWith('/load-estimate') ? { status: 503, code: 'estimat_unavailable' } : null
+      })
+      await btn(page, updateVor).click()
+      await card(page).getByRole('dialog', { name: updateVor }).getByRole('button', { name: 'Подтвердить' }).click()
+      await page.getByText('Текущий состав ВОР не подтверждён: не удалось перечитать.').waitFor()
+      await page.evaluate(() => { window.__estimatState.fail = null; window.__navigate('/tenders/tender-1?tab=anl&sub=works') })
+      await page.getByText('Состав ВОР не подтверждён — таблица недоступна до повторного чтения.').first().waitFor()
+      assert.equal(await page.locator('[data-wp-table][data-f3=same]').count(), 1, 'таблица не размонтирована')
+      const inert = () => page.evaluate(() => document.querySelector('[data-wp-table]').closest('.tsc-kept-pane').inert)
+      assert.equal(await inert(), true, 'ввод заблокирован')
+      await page.getByRole('button', { name: 'Повторить чтение', exact: true }).click()
+      await page.waitForFunction(() => !/не удалось перечитать|недоступна до повторного чтения/.test(document.body.textContent))
+      assert.equal(await inert(), false)
+      assert.equal(await page.locator('[data-wp-table][data-f3=same]').count(), 1)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('тихое перечитывание: неизменный summary не вызывает detail, новая мета — ровно один GET; ACK не фиктивен',async()=>{
     const {page,errors,close}=await open()
     try{
@@ -554,7 +711,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       const hold=async()=>{await page.evaluate(()=>{const s=window.__estimatState;s.delay=c=>c.path.endsWith('/tender-1/live')&&c.method==='GET'?new Promise(resolve=>{window.__releaseSummary=resolve}):null;window.__releaseSummary=null});await btn(page,'Проверить сейчас').click();await page.waitForFunction(()=>!!window.__releaseSummary)}
       const resume=async()=>{await page.evaluate(()=>{window.__estimatState.delay=null;window.__releaseSummary()});await page.waitForFunction(()=>!document.querySelector('.lv-card button')?.disabled)}
       await hold();assert.equal(await count(),before);assert.equal(await card(page).getByText(/Интеграция недоступна/).count(),0)
-      assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
+      assert.equal(await card(page).getByText('Сметная цена за ед.').count(), 1, 'фоновый опрос сводки не прячет цены')
       await resume();assert.equal(await count(),before)
       await page.evaluate(()=>{const l=window.__estimatState.summary.slots[0].links[0];l.source.checkedAt='2026-12-11T10:02:00Z';l.acknowledgedToken=l.source.contentToken;l.acknowledgedAt=null})
       await hold();assert.equal(await count(),before);await resume();await page.waitForFunction(n=>window.__estimatState.calls.filter(c=>/\/links\/[^/]+\/live$/.test(c.path)).length===n,before+1)
@@ -666,9 +823,10 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await page.evaluate(()=>{const s=window.__estimatState;s.fail=c=>c.path.endsWith('/live')&&c.method==='GET'&&s.calls.some(x=>x.path.endsWith('/releases'))?{status:503,code:'estimat_unavailable'}:null})
       await btn(page,'Сформировать выпуск').click();await page.getByRole('alert').filter({hasText:'Выпуск сформирован. Не удалось перечитать состояние'}).waitFor()
       assert.equal(await page.getByText('Данные обновлены',{exact:true}).count(),0)
-      assert.equal(await card(page).count(),0)
+      assert.equal(await card(page).count(), 1, 'временный сбой перечитывания не размонтирует карточку')
+      assert.equal(await btn(page, 'Сформировать выпуск').isDisabled(), true, 'до успешного чтения сводки запись недоступна')
       await page.evaluate(()=>{window.__estimatState.fail=null})
-      await page.getByRole('button',{name:'Повторить',exact:true}).click();await waitCard(page)
+      await page.getByRole('button',{name:'Повторить',exact:true}).first().click();await waitCard(page)
       await page.evaluate(()=>{const s=window.__estimatState;s.fail=c=>/\/links\/[^/]+\/live$/.test(c.path)?{status:503,code:'estimat_unavailable'}:null;s.summary.slots[0].links[0].source.checkedAt='2026-12-11T10:01:00Z'})
       await btn(page,'Проверить сейчас').click();await card(page).getByRole('alert').filter({hasText:'EstiMat временно недоступен'}).waitFor()
       assert.equal(await card(page).getByText('Данные обновлены',{exact:true}).count(),0)
@@ -763,10 +921,18 @@ describe('Живые ВОР: настоящий экран сотрудника'
         const result=page.getByText('Новая живая ВОР: Выпуск сформирован',{exact:true})
         await result.waitFor()
         await page.evaluate(status=>{const s=window.__estimatState;s.fail=c=>c.path.endsWith('/tender-1/live')&&c.method==='GET'?{status,code:status===404?'not_found':status===503?'estimat_unavailable':'forbidden'}:null},status)
-        await btn(page,'Проверить сейчас').click();await card(page).waitFor({state:'detached'})
-        if(status===503)await result.waitFor();else assert.equal(await result.count(),0)
+        await btn(page,'Проверить сейчас').click()
+        if (status === 503) {
+          // Временный сбой: последняя сводка и карточка остаются с ошибкой «не обновилось».
+          await page.getByRole('alert').filter({ hasText: 'EstiMat временно недоступен' }).first().waitFor()
+          assert.equal(await card(page).count(), 1)
+          await result.waitFor()
+        } else {
+          await card(page).waitFor({ state: 'detached' })
+          assert.equal(await result.count(), 0)
+        }
         await page.evaluate(()=>{window.__estimatState.fail=null})
-        await page.getByRole('button',{name:'Повторить',exact:true}).click();await waitCard(page)
+        await page.getByRole('button',{name:'Повторить',exact:true}).first().click();await waitCard(page)
         if(status!==503)assert.equal(await result.count(),0,'после восстановления охвата старых результатов нет')
         assert.deepEqual(errors,[])
       }finally{await close()}

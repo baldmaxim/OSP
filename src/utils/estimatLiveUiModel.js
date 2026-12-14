@@ -80,6 +80,18 @@ export function sameLiveDetailContext(summary,slot,link,detail) {
     (!link.current || link.objectId===summary.objectId) &&
     detail.slot?.slotId===slot?.slotId && detail.slot?.targetVersion===slot?.targetVersion)
 }
+// Прежняя деталь годна на время фонового перечитывания той же связи, только
+// если её состояние совпадает со сводкой: тот же состав, базисы и признаки
+// источника. Время проверки может отличаться — свежесть считается отдельно.
+export function sameLiveDetailState(link, detail) {
+  const a = link, b = detail?.link
+  return !!(a && b && a.linkId === b.linkId && a.state === b.state && a.current === b.current &&
+    a.source?.contentToken === b.source?.contentToken && a.source?.status === b.source?.status &&
+    a.source?.hasPayload === b.source?.hasPayload &&
+    !!a.source?.archived === !!b.source?.archived && !!a.source?.deletionMarked === !!b.source?.deletionMarked &&
+    a.acknowledgedToken === b.acknowledgedToken && a.releasedToken === b.releasedToken &&
+    a.lastReleaseId === b.lastReleaseId && !!a.priceChanged === !!b.priceChanged)
+}
 export function freshLiveDetail(summary,slot,link,detail,now=Date.now()) {
   const s=link?.source, d=detail?.link?.source
   return !!(sameLiveDetailContext(summary,slot,link,detail) && summary.enabled===true && detail.enabled===true && !summary.readOnly && !detail.readOnly && !summary.deletedAt && !detail.tender.deletedAt && !slot.archivedAt &&

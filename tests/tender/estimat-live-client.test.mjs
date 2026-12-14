@@ -2,7 +2,7 @@ import { describe,it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createEstimatClient } from '../../src/api/estimatClient.js'
 import { mergeLiveVorTree, liveCounts, liveActions, liveSlotFromHash, liveVorHref, lastReleaseOf, canViewLivePrices,
-  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement, observedPublication, currentPublicationSignature, freshLiveLink, nextLiveExpiry, freshLiveDetail, liveBadge } from '../../src/utils/estimatLiveUiModel.js'
+  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement, observedPublication, currentPublicationSignature, freshLiveLink, nextLiveExpiry, freshLiveDetail, liveBadge, sameLiveDetailState } from '../../src/utils/estimatLiveUiModel.js'
 import { loadEstimatNotifications } from '../../src/services/estimatLive.js'
 import { parseTabParam, tabSummaries } from '../../src/utils/tenderScreenModel.js'
 
@@ -221,6 +221,21 @@ describe('Модель живого слота',()=>{
       const key=beginLate();getterDenied=true;quota=true
       assert.equal(beginLate(),key);fresh.finishReleaseIntent('late-getter',key);assert.notEqual(beginLate(),key)
     }finally{if(descriptor)Object.defineProperty(globalThis,'sessionStorage',descriptor);else delete globalThis.sessionStorage}
+  })
+  it('прежняя деталь годна при фоновом перечитывании только при том же состоянии связи', () => {
+    const later = new Date(checked + 1000).toISOString()
+    assert.equal(sameLiveDetailState({ ...link, source: { ...link.source, checkedAt: later, okAt: later } }, detail), true, 'новое время проверки — не сброс')
+    for (const changed of [
+      { ...link, source: { ...link.source, contentToken: priorToken } },
+      { ...link, source: { ...link.source, status: 'error' } },
+      { ...link, source: { ...link.source, archived: true } },
+      { ...link, acknowledgedToken: token },
+      { ...link, releasedToken: token },
+      { ...link, lastReleaseId: 'newer' },
+      { ...link, priceChanged: true },
+      { ...link, linkId: 'другая' },
+    ]) assert.equal(sameLiveDetailState(changed, detail), false)
+    assert.equal(sameLiveDetailState(link, null), false)
   })
   it('отметка принятия только при подтверждённом ACK, без новых отличий',()=>{
     const acknowledged={...link,acknowledgedAt:'now',acknowledgedToken:token,releasedToken:priorToken}
