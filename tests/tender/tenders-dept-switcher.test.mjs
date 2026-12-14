@@ -424,7 +424,7 @@ describe('Тендеры: направления переключателем в
     }
   })
 
-  it('хаб /tenders — разделы маленьким столбцом слева, «Тендеры» справа карточкой; цвет только у значков и предупреждений; без ГО, совместных, прочих и описаний', async () => {
+  it('хаб /tenders — столбец слева: «Тендеры» сверху, под ним разделы одного размера; без цветов, кроме предупреждений; без ГО, совместных, прочих и описаний', async () => {
     const { page, errors, close } = await open(`route=/tenders&${MIXED}`, { wait: 'none' })
     try {
       const main = page.locator('.tenders-home .thm-main')
@@ -434,14 +434,17 @@ describe('Тендеры: направления переключателем в
       assert.match(await main.getAttribute('title'), /переключателем/, 'где теперь ГО и прочие — в подсказке')
       assert.deepEqual(await page.locator('.tenders-home .thm-tile-title').allInnerTexts(),
         ['ВОРы и РД', 'Тендеры на материалы', 'Планы затрат', 'Проверка КП'])
-      // 14.12.2026 (владелец): цвет — только у значков (тон — классом на самом значке, у каждого раздела свой).
-      const toned = await page.locator('.tenders-home [class*="thm-tone--"]').evaluateAll((els) => els.map((e) => e.className))
-      assert.equal(toned.length, 5, toned.join(' ; '))
-      assert.ok(toned.every((c) => /\bthm-(tile|main)-icon\b/.test(c)), `тон — только у значков: ${toned.join(' ; ')}`)
-      const iconColors = await page.locator('.tenders-home .thm-tile-icon').evaluateAll((els) => els.map((e) => getComputedStyle(e).color))
-      assert.equal(new Set(iconColors).size, 4, `значки разделов — разными цветами: ${iconColors.join(' ; ')}`)
+      // 14.12.2026 (владелец): без цветов — ни тонов разделов, ни цветных значков; цвет только у предупреждений.
+      const grey = (rgb) => { const [r, g, b] = rgb.match(/\d+/g).map(Number); return Math.max(r, g, b) - Math.min(r, g, b) <= 40 }
+      assert.equal(await page.locator('.tenders-home [class*="thm-tone"]').count(), 0, 'тонов нет')
+      const icons = await page.locator('.tenders-home .thm-tile-icon, .tenders-home .thm-main-icon').evaluateAll((els) => els.map((e) => {
+        const cs = getComputedStyle(e)
+        return `${cs.color}|${cs.backgroundColor}`
+      }))
+      assert.equal(icons.length, 5)
+      assert.equal(new Set(icons).size, 1, `значки одного вида: ${[...new Set(icons)].join(' ; ')}`)
+      assert.ok(icons[0].split('|').every(grey), `значки серые: ${icons[0]}`)
       // Плитки, «Тендеры» и кнопка «Перейти» — серые: фон и рамка без оттенка, одного вида; полосы тона сверху нет.
-      const grey = (rgb) => { const [r, g, b] = rgb.match(/\d+/g).map(Number); return Math.max(r, g, b) - Math.min(r, g, b) <= 32 }
       const looks = await page.locator('.tenders-home .thm-tile, .tenders-home .thm-main').evaluateAll((els) => els.map((e) => {
         const cs = getComputedStyle(e)
         return { look: `${cs.backgroundColor}|${cs.borderTopColor}`, bg: cs.backgroundColor, image: cs.backgroundImage, border: cs.borderTopColor, shadow: cs.boxShadow }
@@ -460,16 +463,17 @@ describe('Тендеры: направления переключателем в
       assert.equal(warn.length, 2)
       assert.ok(warn.every((c) => c === 'rgba(217, 119, 6, 0.12)'), `предупреждения — оранжевые: ${warn.join(' ; ')}`)
       assert.equal(await page.locator('.tenders-home p, .tenders-home small').count(), 0, 'без описаний')
-      // Разделы — столбцом слева, «Тендеры» — справа на высоту столбца, не шире 56rem (не полоса во всю страницу).
-      const box = (sel) => page.locator(sel).evaluate((e) => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, width: r.width, height: r.height } })
+      // Один столбец у левого края, не шире 30rem: сверху «Тендеры», под ними разделы друг под другом, одного размера.
+      const box = (sel) => page.locator(sel).evaluate((e) => { const r = e.getBoundingClientRect(); return { left: r.left, top: r.top, bottom: r.bottom, width: r.width, height: r.height } })
       const [hub, mainBox, grid] = await Promise.all(['.tenders-home', '.tenders-home .thm-main', '.tenders-home .thm-grid'].map(box))
-      assert.ok(grid.right <= mainBox.left + 1, `разделы слева от «Тендеров»: ${grid.right} / ${mainBox.left}`)
-      assert.ok(Math.abs(grid.left - hub.left) < 1, 'столбец разделов — у левого края')
-      assert.ok(grid.width <= 19 * 16 + 1, `столбец разделов узкий: ${grid.width}`)
-      assert.ok(mainBox.width <= 56 * 16 + 1 && mainBox.width > grid.width, `«Тендеры» шире разделов, но не во всю ширину: ${mainBox.width}`)
-      assert.ok(Math.abs(mainBox.height - grid.height) < 1 && mainBox.height > mainBox.width / 4, `«Тендеры» — на высоту столбца, не полосой: ${mainBox.width}×${mainBox.height}`)
-      const tops = await page.locator('.tenders-home .thm-tile').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top))
-      assert.ok(tops.every((t, i) => i === 0 || t > tops[i - 1]), `разделы — друг под другом: ${tops.join(', ')}`)
+      assert.ok(Math.abs(mainBox.left - hub.left) < 1 && Math.abs(grid.left - hub.left) < 1, 'столбец — у левого края')
+      assert.ok(mainBox.bottom <= grid.top + 1, `«Тендеры» — над разделами: ${mainBox.bottom} / ${grid.top}`)
+      assert.ok(Math.abs(mainBox.width - grid.width) < 1 && mainBox.width <= 30 * 16 + 1, `одна ширина, не больше 30rem: ${mainBox.width} / ${grid.width}`)
+      assert.ok(mainBox.height < 240, `«Тендеры» — небольшая карточка: ${mainBox.width}×${mainBox.height}`)
+      const tiles = await page.locator('.tenders-home .thm-tile').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { top: r.top, left: r.left, width: r.width, height: r.height } }))
+      assert.ok(tiles.every((t, i) => i === 0 || t.top > tiles[i - 1].top), `разделы — друг под другом: ${tiles.map((t) => t.top).join(', ')}`)
+      assert.equal(new Set(tiles.map((t) => `${Math.round(t.width)}×${Math.round(t.height)}`)).size, 1,
+        `разделы одного размера: ${tiles.map((t) => `${t.width}×${t.height}`).join(', ')}`)
       for (const gone of ['warranty', 'joint', 'other']) {
         assert.equal(await page.locator(`.tenders-home a[href$="/tenders/${gone}"]`).count(), 0, `${gone} — ссылки-карточки нет`)
       }

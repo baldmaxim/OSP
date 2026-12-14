@@ -14,16 +14,16 @@ import './TendersHome.css'
 
 // task 254: страница-хаб «Тендеры». 10.12.2026 (владелец): без описаний; плитка «Тендеры» — реестр
 // (гарантийный отдел, совместные и прочие — переключателем в его шапке, utils/tenderDeptSelection.js).
-// 14.12.2026 (владелец): цвет — только у значков (tone — тона плиток меню, IconTile), плитки и «Тендеры» нейтральные,
-// без полосы сверху и без розовой заливки; цвета счётчиков-предупреждений прежние. Разделы «ВОРы и РД» … «Проверка КП» —
-// маленькие, столбцом слева; «Тендеры» — справа карточкой ограниченной ширины, а не полосой во всю страницу.
+// 14.12.2026 (владелец): без цветов — плитки, значки и «Тендеры» нейтральные (серые), без полосы сверху и розовой заливки;
+// цвета счётчиков-предупреждений прежние. Один столбец слева: сверху «Тендеры», под ним разделы «ВОРы и РД» … «Проверка КП» —
+// маленькие плитки одного размера.
 // Стили — TendersHome.css (TendersHubPage.css общий с хабом «Договоры и ДС», его не трогаем).
 const SUBSECTIONS = [
-  { to: '/vors', Icon: IconDocument, title: 'ВОРы и РД', tone: 'amber' },
-  { to: '/tenders/materials', Icon: IconPackage, title: 'Тендеры на материалы', tone: 'teal' },
-  { to: '/cost-plans', Icon: IconCalculator, title: 'Планы затрат', tone: 'violet' },
+  { to: '/vors', Icon: IconDocument, title: 'ВОРы и РД' },
+  { to: '/tenders/materials', Icon: IconPackage, title: 'Тендеры на материалы' },
+  { to: '/cost-plans', Icon: IconCalculator, title: 'Планы затрат' },
   // task 431: очередь проверки КП аналитиком-экономистом.
-  { to: '/kp-review', Icon: IconShieldCheck, title: 'Проверка КП', tone: 'green' },
+  { to: '/kp-review', Icon: IconShieldCheck, title: 'Проверка КП' },
 ]
 
 // Тендеры «в работе» по направлениям — подсказка счётчика: сама плитка считает только основное строительство.
@@ -84,7 +84,7 @@ function TendersHubPage() {
         title="Реестр тендеров. Гарантийный отдел, совместные и прочие — переключателем в шапке реестра"
       >
         <span className="thm-main-head">
-          <span className="thm-main-icon thm-tone--rose" aria-hidden><IconHardHat size={26} /></span>
+          <span className="thm-main-icon" aria-hidden><IconHardHat size={24} /></span>
           <h2 className="thm-main-title">Тендеры</h2>
         </span>
         {inWork > 0 && (
@@ -102,9 +102,9 @@ function TendersHubPage() {
       </Link>
 
       <nav className="thm-grid" aria-label="Разделы тендеров">
-        {SUBSECTIONS.map(({ to, Icon, title, tone }) => (
+        {SUBSECTIONS.map(({ to, Icon, title }) => (
           <Link key={to} to={to} className="thm-tile">
-            <span className={`thm-tile-icon thm-tone--${tone}`} aria-hidden><Icon size={18} /></span>
+            <span className="thm-tile-icon" aria-hidden><Icon size={18} /></span>
             <strong className="thm-tile-title">{title}</strong>
             <span className="thm-tile-arrow" aria-hidden><IconArrowRight size={16} /></span>
             <span className="thm-counts">
