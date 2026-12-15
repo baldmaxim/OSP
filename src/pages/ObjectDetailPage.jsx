@@ -12,8 +12,10 @@ import ObjectDocCards from '../components/ObjectDocCards'
 import { useIsPhone } from '../hooks/useMediaQuery'
 // Смета КП / ПЗ (миграция 20270215) — только во вкладке «Смета»: код, стили и библиотека Excel грузятся при её открытии.
 const KpEstimateWorkspace = lazy(() => import('../components/kpEstimate/KpEstimateWorkspace'))
-// График производства работ по ДГП (миграция 20270313, только tender.su10.ru) — только во вкладке «ГПР»: код и стили грузятся при её открытии.
-const GprWorkspace = lazy(() => import('../components/gpr/GprWorkspace'))
+// ГПР объекта — график производства работ (таблицы object_gsr_*, миграции 20270315, 20270321). 11.12.2026 (владелец): «ГСР и
+// ГПР — одно и то же» — одна вкладка «ГПР» на основе бывшей «ГСР»; прежняя «ГПР» (components/gpr, миграция 20270313) из
+// карточки убрана, её таблицы не тронуты. Диаграмма, окна и стили — своим чанком при открытии вкладки.
+const ObjectGsrTab = lazy(() => import('../components/objectGsr/ObjectGsrTab'))
 import S3DocumentPreview from '../components/S3DocumentPreview'
 import WarrantyActSignModal from '../components/WarrantyActSignModal'
 import WarrantyDocSelect from '../components/WarrantyDocSelect'
@@ -50,6 +52,12 @@ const EMPTY_AREA_FORM = {
 // Ячейка одного файла в строке документа: имя + просмотр + скачать.
 // Вкладки карточки: ?tab= открывает нужную сразу.
 const OBJECT_TABS = ['info', 'documents', 'warranty', 'retentions', 'estimate', 'gpr', 'areas']
+// Прежние адреса вкладок: ?tab=gsr (до 11.12.2026 — «ГСР») открывает «ГПР».
+const OBJECT_TAB_ALIASES = { gsr: 'gpr' }
+const initialObjectTab = (tab) => {
+  const t = OBJECT_TAB_ALIASES[tab] || tab
+  return OBJECT_TABS.includes(t) ? t : 'info'
+}
 // Столбец «Действия» таблиц документов: у приложения три кнопки (＋ ✏️ 🗑️ — 3 × 28 px с отступами ячейки). При 80 px
 // (table-layout: fixed) корзина уходила за край таблицы под прокрутку рамки, и приложение к ДС нельзя было удалить
 // отдельно — только всю ДС (23.11.2026).
@@ -572,7 +580,7 @@ function ObjectDetailPage() {
   // ?tab=documents&doc=<id> — сразу вкладка и подсвеченный документ (ссылка «Расчёта ПЗ» на подтверждающий ДС).
   const [searchParams] = useSearchParams()
   const linkedDocId = searchParams.get('doc')
-  const [activeTab, setActiveTab] = useState(() => (OBJECT_TABS.includes(searchParams.get('tab')) ? searchParams.get('tab') : 'info'))
+  const [activeTab, setActiveTab] = useState(() => initialObjectTab(searchParams.get('tab')))
   const linkedDocShown = useRef(false)
   const [expandedDocs, setExpandedDocs] = useState(new Set())
   const didInitExpand = useRef(false)
@@ -2021,7 +2029,7 @@ function ObjectDetailPage() {
         <button className={`tab ${activeTab === 'estimate' ? 'active' : ''}`} onClick={() => setActiveTab('estimate')}>
           Смета
         </button>
-        <button className={`tab ${activeTab === 'gpr' ? 'active' : ''}`} onClick={() => setActiveTab('gpr')}>
+        <button className={`tab ${activeTab === 'gpr' ? 'active' : ''}`} onClick={() => setActiveTab('gpr')} title="График производства работ">
           ГПР
         </button>
         <button className={`tab ${activeTab === 'areas' ? 'active' : ''}`} onClick={() => setActiveTab('areas')}>
@@ -2534,6 +2542,15 @@ function ObjectDetailPage() {
         </div>
       )}
 
+      {/* ГПР — график производства работ: заказчик и подрядчики по позициям */}
+      {activeTab === 'gpr' && (
+        <div className="tab-content gsr-content">
+          <Suspense fallback={<p className="estimate-hint">Загрузка ГПР…</p>}>
+            <ObjectGsrTab objectId={objectId} objectName={object.name} />
+          </Suspense>
+        </div>
+      )}
+
       {/* Смета */}
       {activeTab === 'estimate' && (
         <div className={`tab-content estimate-content${isEstimateFullscreen ? ' estimate-fullscreen' : ''}`}>
@@ -2719,14 +2736,6 @@ function ObjectDetailPage() {
         </div>
       )}
 
-      {/* ГПР: график производства работ по ДГП и этапы подрядчиков */}
-      {activeTab === 'gpr' && (
-        <div className="tab-content gpr-content">
-          <Suspense fallback={<p className="estimate-hint">Загрузка графика производства работ…</p>}>
-            <GprWorkspace objectId={objectId} objectName={object.name} onDocumentsChanged={reloadDocuments} />
-          </Suspense>
-        </div>
-      )}
 
       {/* Модальное окно документа */}
       {showDocumentModal && (

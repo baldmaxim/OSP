@@ -30,7 +30,10 @@
 .kpr-doc-file svg { flex: 0 0 auto; margin-top: 0.125rem; }
 .kpr-doc-file span { min-width: 0; overflow-wrap: anywhere; }
 [data-theme='dark'] .kpr-doc-file { color: #93c5fd; }
-.kpr-doc-vor { color: var(--text-secondary); overflow-wrap: anywhere; }
+/* Скрепка файла КП (10.12.2026): без имени — имя и ВОР в подсказке. */
+.kpr-doc-clip { align-self: flex-start; padding: 0.125rem; border-radius: 4px; }
+.kpr-doc-clip svg { margin-top: 0; }
+.kpr-doc-clip:hover { background: var(--bg-tertiary, rgba(37, 99, 235, 0.08)); text-decoration: none; }
 .kpr-doc-muted { color: var(--text-tertiary); font-size: 0.75rem; }
 .kpr-doc-note { color: var(--text-tertiary); font-size: 0.75rem; overflow-wrap: anywhere; }
 .kpr-tag {

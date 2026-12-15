@@ -74,7 +74,7 @@ export const SUPPLY_CURRENT = [
 export const CP_CURRENT = [
   { id: CP.alfa, name: 'ООО  «Альфа-Снаб»', inn: '5001000001', kpp: '500101001', legal_address: 'г. Тестоград,  ул. Ленина, 1', actual_address: null, website: 'https://alfa.example.com', department: 'Основное строительство', work_type: 'Кровельные работы,Несуществующий вид', status: 'active', vat_rate: '22.00', vat_exempt: false, notes: ' Надёжный \n партнёр ', deleted_at: null },
   { id: CP.beta, name: 'ООО «Бета-Монтаж»', inn: '123', kpp: null, legal_address: null, actual_address: null, website: null, department: null, work_type: 'Электромонтаж', status: 'blacklist', vat_rate: null, vat_exempt: false, notes: null, deleted_at: null },
-  { id: CP.delta, name: 'ООО «Дельта»', inn: '5004000004', kpp: null, legal_address: null, actual_address: null, website: null, department: null, work_type: null, status: 'limited', vat_rate: null, vat_exempt: true, notes: null, deleted_at: null },
+  { id: CP.delta, name: 'ООО «Дельта»', inn: '5004000004', kpp: null, legal_address: null, actual_address: null, website: null, department: null, work_type: null, status: 'inactive', vat_rate: null, vat_exempt: true, notes: null, deleted_at: null },
   { id: CP.noInn, name: 'ИП Эпсилонов', inn: null, kpp: null, legal_address: null, actual_address: null, website: null, department: null, work_type: null, status: null, vat_rate: 5, vat_exempt: false, notes: null, deleted_at: null },
   // удалён — в выгрузку не попадает, по коду обновить нельзя
   { id: CP.gamma, name: 'ООО «Гамма-Строй»', inn: '5003000003', kpp: null, legal_address: null, actual_address: null, website: null, department: null, work_type: null, status: 'active', vat_rate: null, vat_exempt: false, notes: null, deleted_at: '2026-03-01T00:00:00Z' },

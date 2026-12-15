@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import PersonName from '../PersonName'
 import BlacklistMark from '../BlacklistMark'
-import { IconTrophy } from '../icons/ActionIcons'
+import { IconTrophy, IconCalendar, IconFlag, IconClock } from '../icons/ActionIcons'
+import { IconUser } from '../icons/ToolbarIcons'
+import { IconHardHat } from '../icons/TenderHubIcons'
 import TenderHead from './TenderHead'
 import TenderFacts from './TenderFacts'
 import TenderTabCards from './TenderTabCards'
@@ -14,11 +16,12 @@ function factColumns(facts) {
   const { responsible, winners, countdown } = facts
   const dash = <span className="tsc-muted">—</span>
   const columns = [
-    { key: 'start', label: 'Начало работ', width: 17, className: 'ui-num', content: facts.start || dash },
-    { key: 'end', label: 'Окончание работ', width: 17, className: 'ui-num', content: facts.end || dash },
+    { key: 'start', label: 'Начало работ', icon: <IconCalendar size={14} />, width: 17, className: 'ui-num', content: facts.start || dash },
+    { key: 'end', label: 'Окончание работ', icon: <IconFlag size={14} />, width: 17, className: 'ui-num', content: facts.end || dash },
     {
       key: 'tenderEnd',
       label: 'Окончание тендера',
+      icon: <IconClock size={14} />,
       width: 26,
       content: facts.tenderEnd
         ? (
@@ -32,6 +35,7 @@ function factColumns(facts) {
     {
       key: 'responsible',
       label: 'Ответственный по тендеру',
+      icon: <IconUser size={14} />,
       width: 40,
       // Три строки: «Фамилия И. О.», телефон, почта (почта — общая, см. TENDER_RESPONSIBLE_EMAIL в модели).
       content: responsible.name
@@ -53,11 +57,11 @@ function factColumns(facts) {
     columns.push({
       key: 'winners',
       label: winners.length > 1 ? 'Победители' : 'Победитель',
+      icon: <IconTrophy size={14} />,
       width: 31,
       className: 'tsc-winners',
       content: winners.map((w) => (
         <span key={w.id} className="tsc-winner">
-          <span className="winner-icon" aria-hidden="true"><IconTrophy size={14} /></span>{' '}
           {w.name}<BlacklistMark status={w.status} />{w.scope ? ` — ${w.scope}` : ''}
         </span>
       )),
@@ -66,11 +70,12 @@ function factColumns(facts) {
   return columns
 }
 
-// «Выполняемые работы» — своей строкой над таблицей сведений, с лёгким выделением (решение владельца 2026-12-10).
+// «Выполняемые работы» — своей строкой над таблицей сведений, с лёгким выделением (решение владельца 2026-12-10); значок у подписи —
+// как у столбцов таблицы (декоративный).
 function TenderWorks({ works }) {
   return (
     <div className="tsc-works">
-      <div className="tsc-works-label">Выполняемые работы</div>
+      <div className="tsc-works-label"><span className="tsc-fi" aria-hidden="true"><IconHardHat size={14} /></span>Выполняемые работы</div>
       <div className="tsc-works-text">{works || <span className="tsc-muted">—</span>}</div>
     </div>
   )
@@ -80,7 +85,8 @@ function TenderWorks({ works }) {
 // подвкладками и архивом. Без обращений к серверу: данные и содержимое вкладок — от страницы (props).
 //
 //   view      — toTenderView() из модели;
-//   marks     — отметка перезапуска (узел); actions — значки справа от названия; notes — блок примечания (узел);
+//   marks     — отметка перезапуска (узел); links — плашки документов («ПЗ ↗», «Сводная КП ↗»); actions — значки справа от
+//               названия; notes — блок примечания (узел);
 //   tabs      — [{ key, title, summary, subs: [{ key, label, count }], archive: [строки], render(sub) → узел }];
 //   active    — { tab, sub }; onTab(tab), onSub(tab, sub); onDisabledTab(tab) — щелчок по недоступной вкладке (disabled у
 //               элемента tabs; у сотрудника таких нет);
@@ -88,7 +94,7 @@ function TenderWorks({ works }) {
 //               чтобы возврат не грузил всё заново и не терял незаконченный ввод;
 //   onArchiveDocs(row) — «Документы (N)» архивной строки; children — окна, им нужен корень экрана (стили ui-work).
 export default function TenderScreen({
-  view, marks = null, actions = null, notes = null, tabs, active, onTab, onDisabledTab, onSub, keepAlive = [], onArchiveDocs, children,
+  view, marks = null, links = null, actions = null, notes = null, tabs, active, onTab, onDisabledTab, onSub, keepAlive = [], onArchiveDocs, children,
 }) {
   const [archiveOpen, setArchiveOpen] = useState({})
   const tab = tabs.find((t) => t.key === active.tab && !t.disabled) || tabs.find((t) => !t.disabled) || tabs[0]
@@ -100,7 +106,7 @@ export default function TenderScreen({
   return (
     <div className="tender-detail-page tsc ui-work" data-audience={view.audience}>
       <header className="tsc-head">
-        <TenderHead view={view} marks={marks} actions={actions} />
+        <TenderHead view={view} marks={marks} links={links} actions={actions} />
         <TenderWorks works={view.facts.works} />
         <TenderFacts columns={factColumns(view.facts)} />
         {notes}

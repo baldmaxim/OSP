@@ -253,7 +253,7 @@ describe('Реестр контрагентов: подразделения по
       await page.waitForFunction(() => document.querySelectorAll('.work-types-table tbody tr').length === 1)
       assert.match(await page.locator('.work-types-table tbody').innerText(), /Монолитные работы/)
 
-      await page.locator('.cp-tab', { hasText: 'Активные' }).click()
+      await page.locator('.cp-tab', { hasText: /^Активные/ }).click()
       await row(page, 'Подрядчик 05').waitFor()
       assert.deepEqual(await chips(row(page, 'Подрядчик 05').locator('.cp-divs .vdiv')), ['Отделка'])
       assert.deepEqual(errors, [])
@@ -277,7 +277,7 @@ describe('Реестр контрагентов: подразделения по
       assert.ok((await modal.locator('select option').allTextContents()).includes('Прочее'))
       await modal.locator('.modal-footer .btn-secondary').click()
 
-      await page.locator('.cp-tab', { hasText: 'Активные' }).click()
+      await page.locator('.cp-tab', { hasText: /^Активные/ }).click()
       await row(page, 'Подрядчик 05').waitFor()
       assert.deepEqual(await chips(row(page, 'Подрядчик 05').locator('.cp-divs .vdiv')), ['Прочее'])
       await page.locator('th.col-worktype .fdrop-trigger').click()

@@ -59,10 +59,11 @@ export function readWithLegacy(key, legacyKey, storage) {
 
 export const allDeptsSelected = (depts) => DEPARTMENT_KEYS.every(k => depts.includes(k))
 
-// Галочка направления. Последнее выбранное не снимается: пустой реестр смысла не имеет.
+// Галочка направления. Повторное нажатие на единственное выбранное — выбрать все (решение владельца 10.12.2026);
+// выбор не бывает пустым: снять всё можно только повторным «Все» (TendersPage, без сохранения в браузере).
 export function toggleDept(depts, key) {
   if (!DEPARTMENT_KEYS.includes(key)) return depts
-  if (depts.includes(key)) return depts.length > 1 ? depts.filter(k => k !== key) : depts
+  if (depts.includes(key)) return depts.length > 1 ? depts.filter(k => k !== key) : [...DEPARTMENT_KEYS]
   return normalizeDepts([...depts, key])
 }
 

@@ -3,7 +3,7 @@
 // листа «Правила», подсказки в окне и промта для GPT (tests/admin/ref-exchange-prompt.test.mjs сверяет совпадение).
 // План — .local/ref-exchange-plan-2026-12-09.md (разделы 3 и 6); столбцы базы и форма p_rows — контракт этапов 1 и 2.
 // Модуль чистый: ни запросов, ни React, ни данных портала — примеры вымышлены.
-import { CP_LIMITED_LABEL } from '../counterpartyStatus.js'
+import { CP_INACTIVE_LABEL } from '../counterpartyStatus.js'
 import { groupInt, ruDay } from './normalize.js'
 
 export const REF_KINDS = ['kp_rates', 'supply_rates', 'counterparties', 'objects']
@@ -94,8 +94,9 @@ const SUPPLY_COLUMNS = [
 ]
 
 const CP_STATUS_VALUES = [
-  { label: 'Действующий', value: 'active', aliases: ['Активный'] },
-  { label: CP_LIMITED_LABEL, value: 'limited' },
+  // «Малые суммы» убраны 10.12.2026 (миграция 20270318 перевела их в «Действующий»): старые книги читаются как «Действующий».
+  { label: 'Действующий', value: 'active', aliases: ['Активный', 'Малые суммы', 'limited'] },
+  { label: CP_INACTIVE_LABEL, value: 'inactive', aliases: ['Неактивный', 'Неактивен'] },
   { label: 'Чёрный список', value: 'blacklist', aliases: ['Черный список'] },
 ]
 

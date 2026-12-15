@@ -122,7 +122,7 @@ body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal, .d
 }
 
 /* Кнопки шапки и панели: одна высота, скругление и вес. */
-.ui-work.ui-work :is(.btn-primary, .btn-secondary, .btn-view-toggle, .dcr-link-btn, .rfpath-btn, .tender-resp-chip, .ui-btn) {
+.ui-work.ui-work :is(.btn-primary, .btn-secondary, .btn-view-toggle, .dcr-link-btn, .rfpath-btn, .ui-btn) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -139,13 +139,13 @@ body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal, .d
   box-shadow: none;
   transform: none;
 }
-.ui-work.ui-work :is(.btn-secondary, .btn-view-toggle, .dcr-link-btn, .rfpath-btn, .tender-resp-chip, .ui-btn) {
+.ui-work.ui-work :is(.btn-secondary, .btn-view-toggle, .dcr-link-btn, .rfpath-btn, .ui-btn) {
   border: 1px solid var(--border-color);
   background: var(--bg-secondary);
   color: var(--text-primary);
 }
 .ui-work.ui-work :is(.btn-secondary, .btn-view-toggle, .dcr-link-btn, .rfpath-btn, .ui-btn) > svg { flex: 0 0 auto; color: var(--text-secondary); }
-.ui-work.ui-work :is(.btn-secondary, .btn-view-toggle, .dcr-link-btn, .rfpath-btn, .tender-resp-chip.is-clickable, .ui-btn):hover:not(:disabled) {
+.ui-work.ui-work :is(.btn-secondary, .btn-view-toggle, .dcr-link-btn, .rfpath-btn, .ui-btn):hover:not(:disabled) {
   border-color: var(--border-color-dark);
   background: var(--hover-bg);
   color: var(--text-primary);

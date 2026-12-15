@@ -14,8 +14,8 @@ import { useIsPhone } from '../hooks/useMediaQuery'
 import { diffWords } from '../utils/textDiff'
 import { shortPersonName } from '../utils/personName'
 import { buildRelationGroups, groupMatesOf, planRemoveFromGroup } from '../utils/counterpartyGroups'
-import { VAT_NONE, vatFromSelect, vatSelectValue, vatText } from '../utils/counterpartyVat'
-import { CP_LIMITED_HINT, CP_LIMITED_LABEL, LIMITED_MISSING_TEXT, cpStatusFromText, isLimitedStatusMissing } from '../utils/counterpartyStatus'
+import { vatFromSelect, vatText } from '../utils/counterpartyVat'
+import { CP_INACTIVE_HINT, CP_INACTIVE_LABEL, INACTIVE_MISSING_TEXT, cpStatusFromText, cpStatusValue, isStatusValueMissing } from '../utils/counterpartyStatus'
 
 // Компанию завели по заявке с сайта (миграция 20261203).
 const SELF_REGISTERED_HINT = 'Компанию завели по заявке с сайта: ИНН проверен только по контрольной сумме. Цены попадут в реестр расценок, только если сделать её участником тендера.'
@@ -24,9 +24,8 @@ import { counterpartySearchIndex, searchCounterparties } from '../utils/counterp
 import CounterpartyGeneralTab from '../components/counterparty/CounterpartyGeneralTab'
 import { loadCounterpartyContractSummary, loadCounterpartySiteAccounts } from '../services/counterpartyContracts'
 import {
-  compareByNumber, counterpartyFacets, counterpartyNumbers, filterCounterparties, isMissingSiteAccounts,
+  compareByNumber, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingSiteAccounts,
 } from '../utils/counterpartyFilters'
-import CounterpartyVatSelect from '../components/counterparty/CounterpartyVatSelect'
 import VorDivisionChip from '../components/VorDivisionChip'
 import VorDivisionFilter from '../components/VorDivisionFilter'
 import {
@@ -77,7 +76,7 @@ const IMPORT_COLUMNS = [
   { name: 'Юридический адрес', example: 'г. Москва, ул. Ленина, д. 1' },
   { name: 'Фактический адрес', example: 'г. Москва, ул. Ленина, д. 1' },
   { name: 'Ссылка на сайт', example: 'https://stroykom.ru' },
-  { name: 'Статус', example: 'Действующий, Малые суммы или Черный список' },
+  { name: 'Статус', example: 'Действующий, Неактивна или Черный список' },
   { name: 'Примечание', example: 'Хороший подрядчик, рекомендуем' },
   { name: 'ФИО контакта', example: 'Иванов Иван Иванович' },
   { name: 'Должность контакта', example: 'Директор' },
@@ -99,7 +98,8 @@ const CP_FIELD_LABEL = {
   status: 'Статус',
   notes: 'Примечание',
 }
-const CP_STATUS_TEXT = { active: 'Действующий', limited: CP_LIMITED_LABEL, blacklist: 'Чёрный список' }
+// limited — прежние «Малые суммы» (убраны 10.12.2026): подпись нужна старым записям ленты.
+const CP_STATUS_TEXT = { active: 'Действующий', limited: 'Малые суммы', inactive: CP_INACTIVE_LABEL, blacklist: 'Чёрный список' }
 
 function cpValueText(field, value) {
   if (value === null || value === undefined || value === '') return '—'
@@ -326,7 +326,7 @@ function CounterpartiesPage() {
 
   // task 197: вкладка «Активные» / «Удалённые»
   // task 321: добавлена вкладка «Виды работ» — справочник work_types
-  const [activeTab, setActiveTab] = useState('active') // 'active' | 'blacklist' | 'deleted' | 'work_types'
+  const [activeTab, setActiveTab] = useState('active') // 'active' | 'blacklist' | 'inactive' | 'deleted' | 'work_types'
   // task 343: переключение табов через useTransition — кнопка-таб становится
   // активной мгновенно, перерисовка тяжёлой таблицы (~500 строк) уходит в
   // low-priority render и не блокирует клик/визуальный отклик.
@@ -846,7 +846,7 @@ function CounterpartiesPage() {
       // первым из двух кликов), и вторая попытка не нужна.
       alert(error.code === '23505'
         ? 'Такой контрагент уже есть в реестре.'
-        : isLimitedStatusMissing(error) ? LIMITED_MISSING_TEXT : 'Ошибка: ' + error.message)
+        : isStatusValueMissing(error) ? INACTIVE_MISSING_TEXT : 'Ошибка: ' + error.message)
     } finally {
       cpSavingRef.current = false
       setCpSaving(false)
@@ -1115,7 +1115,7 @@ function CounterpartiesPage() {
       }
     } catch (error) {
       console.error('Ошибка обновления статуса:', error.message)
-      alert(isLimitedStatusMissing(error) ? LIMITED_MISSING_TEXT : 'Ошибка обновления статуса: ' + error.message)
+      alert(isStatusValueMissing(error) ? INACTIVE_MISSING_TEXT : 'Ошибка обновления статуса: ' + error.message)
     }
   }
 
@@ -1243,8 +1243,8 @@ function CounterpartiesPage() {
 
     const statusLabel = (status) => {
       if (status === 'blacklist') return 'Черный список'
-      if (status === 'limited') return CP_LIMITED_LABEL
-      if (status === 'active') return 'Активный'
+      if (status === 'inactive') return CP_INACTIVE_LABEL
+      if (status === 'active' || status === 'limited') return 'Активный'
       return status || ''
     }
 
@@ -1312,6 +1312,7 @@ function CounterpartiesPage() {
     // невозможно различить в папке «Загрузки».
     const today = new Date().toISOString().slice(0, 10)
     const tabPart = activeTab === 'blacklist' ? 'Черный список'
+      : activeTab === 'inactive' ? 'Неактивные'
       : activeTab === 'deleted' ? 'Удаленные'
         : ''
     // Вид работ попадает в имя файла — чистим символы, недопустимые в имени.
@@ -1574,8 +1575,8 @@ function CounterpartiesPage() {
   }, [activeTab, workTypeFilter, contractFilterOn, siteFilterOn, deferredSearchQuery, filterDivisions])
 
   const tabCounts = useMemo(() => {
-    const counts = { active: 0, blacklist: 0, deleted: 0 }
-    for (const c of counterparties) counts[c.deleted_at ? 'deleted' : c.status === 'blacklist' ? 'blacklist' : 'active'] += 1
+    const counts = { active: 0, blacklist: 0, inactive: 0, deleted: 0 }
+    for (const c of counterparties) counts[counterpartyTab(c)] += 1
     return counts
   }, [counterparties])
 
@@ -1861,6 +1862,14 @@ function CounterpartiesPage() {
             Чёрный список
             {tabCounts.blacklist > 0 && <span className="cp-tab-count">{tabCounts.blacklist}</span>}
           </button>
+          {/* «Неактивные» (10.12.2026): статус «Неактивна», чёрный — с компанией не работают (упразднена и т. п.). */}
+          <button
+            className={`cp-tab cp-tab-inactive ${activeTab === 'inactive' ? 'active' : ''}`}
+            onClick={() => switchTab('inactive')}
+          >
+            Неактивные
+            {tabCounts.inactive > 0 && <span className="cp-tab-count">{tabCounts.inactive}</span>}
+          </button>
           <button
             className={`cp-tab cp-tab-deleted ${activeTab === 'deleted' ? 'active' : ''}`}
             onClick={() => switchTab('deleted')}
@@ -2052,15 +2061,15 @@ function CounterpartiesPage() {
                 const c0 = (cp.counterparty_contacts || [])[0]
                 const phone = (c0?.phone || '').split(';').map(p => p.trim()).find(Boolean)
                 const isBl = cp.status === 'blacklist'
-                const isLimited = cp.status === 'limited'
+                const isInactive = cp.status === 'inactive'
                 return (
-                  <li key={cp.id} className={`cp-mrow${isBl ? ' is-blacklist' : isLimited ? ' is-limited' : ''}`}>
+                  <li key={cp.id} className={`cp-mrow${isBl ? ' is-blacklist' : isInactive ? ' is-inactive' : ''}`}>
                     <div className="cp-mrow-top">
                       <button type="button" className="cp-mrow-open" onClick={() => openDetail(cp)}>
                         {cp.name}
                       </button>
                       {isBl && <span className="cp-mrow-bl" title="Чёрный список">ЧС</span>}
-                      {isLimited && <span className="cp-mrow-limited" title={CP_LIMITED_HINT}>{CP_LIMITED_LABEL}</span>}
+                      {isInactive && <span className="cp-mrow-inactive" title={CP_INACTIVE_HINT}>{CP_INACTIVE_LABEL}</span>}
                       {cp.registered_via === 'self' && <span className="cp-self-registered" title={SELF_REGISTERED_HINT}>с сайта</span>}
                       {contractCounts instanceof Map && <ContractMark count={contractCounts.get(cp.id)} />}
                       {siteAccounts instanceof Map && <SiteAccountMark count={siteAccounts.get(cp.id)} />}
@@ -2119,7 +2128,6 @@ function CounterpartiesPage() {
                       ) : 'Вид работ'}
                     </th>
                     <th className="col-inn">ИНН</th>
-                    {vatSupported && <th className="col-vat">НДС</th>}
                     <th className="col-contact-name">Контакты</th>
                     <th className="col-contact-phone">Телефон</th>
                     <th className="col-contact-email">Email</th>
@@ -2199,22 +2207,6 @@ function CounterpartiesPage() {
                         <td className="col-inn">
                           <span className="inn-value">{counterparty.inn || '--'}</span>
                         </td>
-                        {/* НДС — тот же список и та же запись, что во «Общей информации» карточки */}
-                        {vatSupported && (
-                          <td className="col-vat" onClick={(e) => e.stopPropagation()}>
-                            {canEditCp ? (
-                              <CounterpartyVatSelect
-                                counterparty={counterparty}
-                                onSave={(value) => handleVatChange(counterparty.id, value)}
-                                className="vat-select-mini"
-                              />
-                            ) : vatSelectValue(counterparty) === VAT_NONE ? (
-                              <span className="empty-cell">--</span>
-                            ) : (
-                              <span className="vat-value">{vatText(counterparty)}</span>
-                            )}
-                          </td>
-                        )}
                         {/* task 199: «Контакты» — только Должность + ФИО, телефоны в отдельном столбце */}
                         <td className="col-contact-name" onClick={(e) => e.stopPropagation()}>
                           {contactsCount > 0 ? (
@@ -2294,14 +2286,14 @@ function CounterpartiesPage() {
                         <td className="col-status" onClick={(e) => e.stopPropagation()}>
                           {/* task 333: select становится disabled при read-only */}
                           <select
-                            className={`status-select-mini ${counterparty.status === 'blacklist' || counterparty.status === 'limited' ? counterparty.status : 'active'}`}
-                            value={counterparty.status || 'active'}
+                            className={`status-select-mini ${cpStatusValue(counterparty.status)}`}
+                            value={cpStatusValue(counterparty.status)}
                             onChange={(e) => handleStatusChange(counterparty.id, e.target.value)}
                             disabled={!canEditCp}
-                            title={counterparty.status === 'limited' ? CP_LIMITED_HINT : undefined}
+                            title={counterparty.status === 'inactive' ? CP_INACTIVE_HINT : undefined}
                           >
                             <option value="active">Активный</option>
-                            <option value="limited" title={CP_LIMITED_HINT}>{CP_LIMITED_LABEL}</option>
+                            <option value="inactive" title={CP_INACTIVE_HINT}>{CP_INACTIVE_LABEL}</option>
                             <option value="blacklist">ЧС</option>
                           </select>
                         </td>
@@ -2339,7 +2331,7 @@ function CounterpartiesPage() {
                   })}
                   {visibleCount < filteredCounterparties.length && (
                     <tr className="show-more-row">
-                      <td colSpan={12 + (vatSupported ? 1 : 0) + (siteShown ? 1 : 0)}>
+                      <td colSpan={12 + (siteShown ? 1 : 0)}>
                         <button
                           type="button"
                           className="btn-show-more"
@@ -2832,11 +2824,11 @@ function CounterpartiesPage() {
                     }
                   >
                     <option value="active">Действующий</option>
-                    <option value="limited">{CP_LIMITED_LABEL}</option>
+                    <option value="inactive">{CP_INACTIVE_LABEL}</option>
                     <option value="blacklist">Черный список</option>
                   </select>
-                  {counterpartyFormData.status === 'limited' && (
-                    <div className="cp-status-hint">{CP_LIMITED_HINT}</div>
+                  {counterpartyFormData.status === 'inactive' && (
+                    <div className="cp-status-hint">{CP_INACTIVE_HINT}</div>
                   )}
                 </div>
 

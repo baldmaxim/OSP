@@ -3,7 +3,7 @@
 // лежит в «хранилище» стенда (window.__fakeFiles) — кабинет скачивает и разбирает его как настоящий.
 //   ?page=cabinet (по умолчанию) — кабинет подрядчика «ООО Альфа» в каркасе с боковой панелью (cabinet-main.jsx; ?route=/contractor?tab=company —
 //   прямая ссылка на раздел; «Выйти» считается в window.__loggedOut; &orgName=… — своё название организации в боковой панели); ?page=admin — реестр расценок, вкладка
-//   «Расценки подрядчиков (актуальные тендеры)»; ?selfReg=1 — подрядчик, зарегистрировавшийся на сайте (позиции с сервера, файлов нет);
+//   КП → «Актуальные тендеры» (&employee=1 — сотрудник с правом «Реестр расценок», не администратор); ?selfReg=1 — подрядчик, зарегистрировавшийся на сайте (позиции с сервера, файлов нет);
 //   ?preview=1 — администратор смотрит кабинет от имени подрядчика: функции кабинета ему отказывают, данные — из таблиц;
 //   &previewPositions=1 — миграция 20270304: bid_positions отдаёт разбор службы и ему (без проверки организации), без параметра — отказ 42501;
 //   ?legacyItems=1 — у тендера № 905 есть смета во вкладке «ВОР» (прежний путь: шаблон и загрузка КП).
@@ -32,6 +32,7 @@ const params = new URLSearchParams(window.location.search)
 const PAGE = params.get('page') || 'cabinet'
 const SELF_REGISTERED = params.get('selfReg') === '1'
 const PREVIEW = params.get('preview') === '1'
+const EMPLOYEE = params.get('employee') === '1'
 const PREVIEW_POSITIONS = PREVIEW && params.get('previewPositions') === '1'
 const BID_FILES = params.get('bidFiles') === '1'
 const VOR_VERSIONS = params.get('vorVersions') === '1'
@@ -41,7 +42,13 @@ const VOR_CHANGES = params.get('vorChanges') === '1'
 const HELD_VOR = params.get('heldVor') === '1'
 const CP = { id: 'cp-alpha', name: params.get('orgName') || 'ООО Альфа', ...(SELF_REGISTERED ? { selfRegistered: true } : {}) }
 
-window.__fakeRole = PAGE === 'admin'
+window.__fakeRole = PAGE === 'admin' && EMPLOYEE
+  ? {
+      role: 'engineer', isAdmin: false, isSuperAdmin: false, isEmployee: true, isContractor: false, isLoggedIn: true,
+      canEdit: () => false, canView: (section) => section === 'rates_registry', user: { id: 'engineer-1' }, scopedObjectIds: [],
+      userProfile: { full_name: 'Инженеров' },
+    }
+  : PAGE === 'admin'
   ? {
       role: 'admin', isAdmin: true, isSuperAdmin: false, isEmployee: true, isContractor: false, isLoggedIn: true,
       canEdit: () => true, canView: () => true, user: { id: 'admin-1' }, scopedObjectIds: [], userProfile: { full_name: 'Админов' },

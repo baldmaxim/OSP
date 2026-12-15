@@ -1,7 +1,7 @@
-// ГСР объекта (вкладка «ГСР» карточки объекта, миграция 20270315): расчёты диаграммы — дерево позиций, полосы групп,
-// отклонения подрядчиков от заказчика и сроков заказчика от исходного графика, шкала времени, сворачивание по уровням,
-// история «было / стало» для человека, разбор загрузки из Excel и перестановки. Модуль чистый (без сервера и DOM) —
-// tests/tender/object-gsr.test.mjs.
+// ГПР объекта (вкладка «ГПР» карточки объекта; таблицы object_gsr_*, миграции 20270315 и 20270321 — до 11.12.2026
+// вкладка называлась «ГСР»): расчёты диаграммы — дерево позиций, полосы групп, отклонения подрядчиков от заказчика и сроков
+// заказчика от исходного графика, шкала времени, сворачивание по уровням, поиск, история «было / стало» для человека,
+// разбор загрузки из Excel, выгрузка и перестановки. Модуль чистый (без сервера и DOM) — tests/tender/object-gsr.test.mjs.
 //
 // Даты внутри — номер дня (UTC, дней от 1970-01-01): разности — сразу в днях, без часовых поясов.
 
@@ -49,7 +49,7 @@ const bySort = (a, b) => (a.sortOrder - b.sortOrder) || String(a.id).localeCompa
 // ── Дерево ────────────────────────────────────────────────────────────────────────────────────────────
 // items — строки object_gsr_items, contractors — object_gsr_contractors. Позиция без существующей группы (или в петле,
 // которой база не допускает) — на верхнем уровне. Узел:
-//   id, parentId, level (0 — верхний), code, name, caption, sortOrder,
+//   id, parentId, level (0 — верхний), posNo (№ п/п), workType (вид работ), code, name, caption, sortOrder,
 //   cs/ce — сроки заказчика, bs/be — исходный график, ctrs — подрядчики [{ id, name, tender, tenderId, counterpartyId, s, e, note }],
 //   kids, isGroup, isMilestone (одна дата — начало или окончание, не группа), msDay — дата вехи,
 //   S/E — полоса (у группы: свои даты, иначе — по детям), due — срок для сравнения (окончание; у вехи — её дата),
@@ -59,7 +59,8 @@ export function buildGsrTree(items = [], contractors = []) {
   const byId = new Map()
   for (const r of items) {
     byId.set(r.id, {
-      id: r.id, parentId: r.parent_id || null, level: 0, code: r.code || '', name: r.name || '', caption: r.caption || '',
+      id: r.id, parentId: r.parent_id || null, level: 0, posNo: r.pos_no || '', workType: r.work_type || '',
+      code: r.code || '', name: r.name || '', caption: r.caption || '',
       sortOrder: Number(r.sort_order) || 0,
       cs: dayOf(r.customer_start), ce: dayOf(r.customer_end), bs: dayOf(r.baseline_start), be: dayOf(r.baseline_end),
       ctrs: [], kids: [], parent: null,
@@ -266,17 +267,49 @@ export function isGroupOpen(n, view = {}) {
   return view.level === null || view.level === undefined || n.level < view.level - 1
 }
 
+// view.query — поиск (из «ГПР» hoperlex): по № п/п, шифру, виду работ и наименованию, без учёта регистра и «ё».
+// Видны совпавшие позиции и путь к ним (группы на пути раскрыты); подпозиции совпавшей группы — по обычным правилам.
 export function visibleGsrRows(tree, view = {}) {
+  const hits = gsrSearchHits(tree, view.query)
   const out = []
   const walk = (list) => {
     for (const n of list) {
       if (view.lateOnly && !(n.lateN > 0)) continue
+      if (hits && !hits.has(n.id)) continue
       out.push(n)
-      if (isGroupOpen(n, view)) walk(n.kids)
+      if (hits?.get(n.id) === 'path' || isGroupOpen(n, view)) walk(n.kids)
     }
   }
   walk(tree.roots)
   return out
+}
+
+const normQuery = (v) => String(v ?? '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim()
+
+// Поиск: null — поиска нет; иначе Map id → 'hit' (совпала сама; её подпозиции — все) | 'path' (совпала подпозиция).
+export function gsrSearchHits(tree, query) {
+  const q = normQuery(query)
+  if (!q) return null
+  const hits = new Map()
+  const matches = (n) => [n.posNo, n.code, n.workType, n.name, n.caption].some((v) => normQuery(v).includes(q))
+  const mark = (n) => { hits.set(n.id, 'hit'); for (const k of n.kids) mark(k) }
+  const walk = (list) => {
+    let any = false
+    for (const n of list) {
+      if (matches(n)) { mark(n); any = true; continue }
+      if (walk(n.kids)) { hits.set(n.id, 'path'); any = true }
+    }
+    return any
+  }
+  walk(tree.roots)
+  return hits
+}
+
+// Сколько позиций нашёл поиск (совпали сами, без подпозиций совпавших групп).
+export function gsrSearchCount(tree, query) {
+  const q = normQuery(query)
+  if (!q) return 0
+  return tree.list.filter((n) => [n.posNo, n.code, n.workType, n.name, n.caption].some((v) => normQuery(v).includes(q))).length
 }
 
 // Глубина заголовков: сколько уровней кнопок «1 2 3» имеет смысл (группы на уровнях 0…d-1 → d кнопок, не больше 3).
@@ -288,6 +321,8 @@ export function headerLevels(tree, max = 3) {
 
 // ── История ───────────────────────────────────────────────────────────────────────────────────────────
 const ITEM_FIELDS = {
+  pos_no: '№ п/п',
+  work_type: 'Вид работ',
   code: 'Шифр',
   name: 'Наименование',
   caption: 'Подпись',
@@ -319,7 +354,7 @@ export function describeGsrLog(e) {
   if (e?.entity === 'import') {
     const lines = [`Позиций: ${ch.items ?? 0}${ch.groups ? `, из них групп: ${ch.groups}` : ''}`]
     if (ch.source) lines.push(`Файл: «${ch.source}»`)
-    return { title: 'Загрузка ГСР из Excel', subject: '', lines }
+    return { title: 'Загрузка ГПР из Excel', subject: '', lines }
   }
   const isItem = e?.entity === 'item'
   const fields = isItem ? ITEM_FIELDS : CTR_FIELDS
@@ -382,12 +417,18 @@ export function parseCellDate(v) {
   return null
 }
 
+// Заголовки столбцов. Порядок важен: ячейка достаётся первому подошедшему полю. График договора (Приложение 3 к ДГП):
+// «№ п/п | Вид работ | N по расчету стоимости … | Наименование работ, включая … | Начало | Окончание» — «№ п/п» и «Вид
+// работ» — свои поля (до 11.12.2026 «№ п/п» принимался за шифр, а «Вид работ» — за наименование), шифр — «N по расчету».
 const HEADERS = {
-  code: [/^шифр/i, /^код/i, /^№/, /^номер/i],
-  name: [/наименование/i, /^работ/i, /^позиция/i, /^вид работ/i],
+  pos_no: [/^№\s*п\s*[/.]?\s*п/i, /^№$/, /^номер\s+п/i, /^п\s*[/.]\s*п/i],
+  work_type: [/^вид\s+работ/i],
+  code: [/^шифр/i, /^код/i, /^[nн№]\s*по\s+расч/i, /^номер\s+по\s+расч/i],
+  name: [/наименование/i, /^работ/i, /^позиция/i],
   start: [/^начало/i, /^дата начала/i, /^старт/i],
   end: [/^окончание/i, /^дата окончания/i, /^конец/i, /^завершение/i],
 }
+const COLUMN_KEYS = Object.keys(HEADERS)
 
 // Строка заголовков и столбцы (номера с 0) — по первым 20 строкам листа; не нашлось — null.
 export function guessGsrColumns(rows = []) {
@@ -395,17 +436,30 @@ export function guessGsrColumns(rows = []) {
     const row = rows[r] || []
     const found = {}
     row.forEach((cell, c) => {
-      const s = String(cell ?? '').trim()
+      const s = String(cell ?? '').replace(/\s+/g, ' ').trim()
       if (!s) return
       for (const [key, res] of Object.entries(HEADERS)) {
         if (found[key] === undefined && res.some((re) => re.test(s))) { found[key] = c; break }
       }
     })
     if (found.name !== undefined && (found.start !== undefined || found.end !== undefined)) {
-      return { headerRow: r, code: found.code ?? null, name: found.name, start: found.start ?? null, end: found.end ?? null }
+      return { headerRow: r, ...Object.fromEntries(COLUMN_KEYS.map((k) => [k, found[k] ?? null])) }
     }
   }
   return null
+}
+
+// Строка нумерации столбцов под шапкой («1 | 2 | 3 | 4 | 5 | 6»): не позиция. Не меньше трёх чисел подряд с 1.
+export function isColumnNumbersRow(row = []) {
+  const vals = (row || []).map((v) => String(v ?? '').trim()).filter(Boolean)
+  return vals.length >= 3 && vals.every((v, i) => v === String(i + 1))
+}
+
+// № п/п из ячейки: число Excel «1.1» → «1.1», «66» → «66»; текст — как есть, без лишних пробелов.
+function cellText(v) {
+  if (v === null || v === undefined) return ''
+  if (typeof v === 'number') return Number.isFinite(v) ? String(Math.round(v * 1e6) / 1e6) : ''
+  return String(v).replace(/\s+/g, ' ').trim()
 }
 
 // Предки шифра по «.» и «-»: «06.02-14» → «06.02» → «06».
@@ -434,8 +488,11 @@ export function parseGsrRows(rows = [], cols) {
   for (let r = (cols.headerRow ?? -1) + 1; r < rows.length; r++) {
     const row = rows[r] || []
     const cell = (c) => (c === null || c === undefined ? null : row[c])
+    if (r <= (cols.headerRow ?? -1) + 3 && isColumnNumbersRow(row)) continue
     const name = String(cell(cols.name) ?? '').replace(/\s+/g, ' ').trim()
-    const code = String(cell(cols.code) ?? '').trim()
+    const code = cellText(cell(cols.code))
+    const posNo = cellText(cell(cols.pos_no))
+    const workType = cellText(cell(cols.work_type))
     const rawStart = cell(cols.start)
     const rawEnd = cell(cols.end)
     const start = parseCellDate(rawStart)
@@ -447,6 +504,8 @@ export function parseGsrRows(rows = [], cols) {
     }
     if (name.length > 2000) { errors.push(`Строка ${at}: наименование длиннее 2000 знаков`); continue }
     if (code.length > 60) { errors.push(`Строка ${at}: шифр длиннее 60 знаков`); continue }
+    if (posNo.length > 50) { errors.push(`Строка ${at}: № п/п длиннее 50 знаков`); continue }
+    if (workType.length > 300) { errors.push(`Строка ${at}: вид работ длиннее 300 знаков`); continue }
     if ((rawStart !== null && rawStart !== undefined && String(rawStart).trim() !== '' && start === null)
       || (rawEnd !== null && rawEnd !== undefined && String(rawEnd).trim() !== '' && end === null)) {
       warnings.push(`Строка ${at}: дата не распознана — оставлена пустой`)
@@ -461,7 +520,10 @@ export function parseGsrRows(rows = [], cols) {
     }
     if (start === null && end === null) warnings.push(`Строка ${at}: сроки не заданы`)
     const key = `r${at}`
-    items.push({ key, parent_key: parentKey, code: code || null, name, start: isoOf(start), end: isoOf(end), row: at })
+    items.push({
+      key, parent_key: parentKey, pos_no: posNo || null, work_type: workType || null, code: code || null, name,
+      start: isoOf(start), end: isoOf(end), row: at,
+    })
     if (code) { lastByCode.set(code, key); seenCodes.add(code) }
   }
   if (items.length > 2000) errors.push(`Позиций ${items.length} — больше 2000 за одну загрузку`)
@@ -480,8 +542,25 @@ function emptyStats() {
   return { items: 0, groups: 0, milestones: 0, noDates: 0, topLevel: 0 }
 }
 
-// Для object_gsr_import: только поля функции.
-export const importPayload = (items) => items.map(({ key, parent_key, code, name, start, end }) => ({ key, parent_key, code, name, start, end }))
+// Для object_gsr_import: только поля функции (№ п/п и вид работ — с миграции 20270321).
+export const importPayload = (items) => items.map(({ key, parent_key, pos_no, work_type, code, name, start, end }) => (
+  { key, parent_key, pos_no: pos_no ?? null, work_type: work_type ?? null, code, name, start, end }))
+
+// ── Выгрузка в Excel (из «ГПР» hoperlex) ──────────────────────────────────────────────────────────────
+// Строки листа: шапка и позиции в порядке дерева; столбцы «№ п/п … Окончание» — те же, что читает загрузка (файл
+// загружается обратно в пустой ГПР). Даты — номер дня → дата Excel (без часовых поясов).
+export const GSR_EXPORT_HEADER = ['№ п/п', 'Вид работ', 'Шифр', 'Наименование', 'Начало', 'Окончание',
+  'Уровень', 'Исходное начало', 'Исходное окончание', 'Подрядчики', 'Откл., дней', 'Подпись']
+const excelDay = (day) => (day === null || day === undefined ? null : day + 25569)
+export function gsrExportRows(tree) {
+  const rows = [GSR_EXPORT_HEADER]
+  for (const n of tree.list) {
+    const ctrs = n.ctrs.map((k) => [k.name, k.tender, k.s !== null || k.e !== null ? `${fmtDay(k.s)}–${fmtDay(k.e)}` : ''].filter(Boolean).join(' · '))
+    rows.push([n.posNo || null, n.workType || null, n.code || null, n.name, excelDay(n.cs), excelDay(n.ce), n.level + 1,
+      excelDay(n.bs), excelDay(n.be), ctrs.join('\n') || null, n.dev ?? null, n.caption || null])
+  }
+  return rows
+}
 
 // ── Порядок и группировка ─────────────────────────────────────────────────────────────────────────────
 // Соседи узла (та же группа) в порядке показа.

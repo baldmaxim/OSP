@@ -14,8 +14,8 @@
 //     списка (22, 7, 5, 0 %; 20 %, 10 % и «Без НДС» убраны 23.10.2026): пока не выбрана — «не указана» в итогах,
 //     выбрана — «в т. ч. НДС» по этой ставке;
 //   • «Особые условия» с «Главного листа» файла ВОР — над вкладками;
-//   • администратор: реестр расценок → «Расценки подрядчиков (актуальные тендеры)» — сводка без завершённых
-//     тендеров, подробности организации, позиции списком, поля анкеты.
+//   • администратор: реестр расценок → КП → «Актуальные тендеры» (до 10.12.2026 — отдельная вкладка) — сводка без завершённых
+//     тендеров, подробности организации, позиции списком, поля анкеты; сотрудник с правом «Реестр расценок» — только позиции.
 //   • решения пользователя 24.11.2026 (миграция 20270301): расценка на сайте — основной путь, по каждой ведомости сразу (сводка по ВОР,
 //     не расценённое — жёлтым), что изменилось в ВОР (стенд ?vorChanges=1, ?heldVor=1), цены снабжения с разрешения отдела (?supply=…),
 //     блок инженера «Подрядчики на сайте: цены снабжения»;
@@ -1385,12 +1385,14 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  it('администратор: реестр расценок → «Расценки подрядчиков (актуальные тендеры)»: сводка, подробности, позиции, анкета', async () => {
+  it('администратор: реестр расценок → КП → «Актуальные тендеры»: сводка, подробности, позиции, анкета', async () => {
     const { page, errors, close } = await open('&page=admin')
     try {
-      const tab = page.getByRole('tab', { name: 'Расценки подрядчиков (актуальные тендеры)' })
+      const tab = page.getByRole('tab', { name: 'Актуальные тендеры' })
       await tab.waitFor({ timeout: 120000 })
-      assert.equal(await tab.getAttribute('aria-selected'), 'true', 'открыта по ссылке ?tab=bids')
+      assert.equal(await tab.getAttribute('aria-selected'), 'true', 'прежняя ссылка ?tab=bids открывает «Актуальные тендеры»')
+      assert.equal(await page.getByRole('tab', { name: 'Расценки от подрядчиков (КП)' }).getAttribute('aria-selected'), 'true')
+      assert.equal(await page.getByRole('tab', { name: /актуальные тендеры\)/ }).count(), 0, 'отдельной вкладки больше нет')
       const row = page.locator('.cbp-table tbody tr', { hasText: 'ООО Альфа' })
       await row.waitFor({ timeout: 60000 })
       assert.equal(await page.getByText('ООО Бета (завершён)').count(), 0, 'завершённый тендер — в реестре КП, не здесь')
@@ -1424,6 +1426,23 @@ describe('Кабинет подрядчика: расценка на сайте'
       await vatRow.getByRole('button', { name: 'вернуть ставки по умолчанию' }).click()
       assert.match(await vatOptions.inputValue(), /^22 %\n7 %\n5 %\n0 %$/)
       assert.equal(await vatRow.getByRole('button', { name: 'вернуть ставки по умолчанию' }).count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('сотрудник с правом «Реестр расценок» (не администратор): «Актуальные тендеры» — позиции, без сводки и анкеты', async () => {
+    const { page, errors, close } = await open('&page=admin&employee=1')
+    try {
+      const tab = page.getByRole('tab', { name: 'Актуальные тендеры' })
+      await tab.waitFor({ timeout: 120000 })
+      assert.equal(await tab.getAttribute('aria-selected'), 'true')
+      const pos = page.locator('.cbp-table tbody tr', { hasText: 'Бетон В25 W8' })
+      await pos.waitFor({ timeout: 60000 })
+      assert.match(await pos.textContent(), /7\s800,00.*ООО Альфа.*№ 857/)
+      assert.equal(await page.getByRole('tab', { name: 'Тендеры и подрядчики' }).count(), 0, 'сводка — только администратору')
+      assert.equal(await page.getByRole('tab', { name: 'Поля анкеты' }).count(), 0, 'анкета — только администратору')
       assert.deepEqual(errors, [])
     } finally {
       await close()

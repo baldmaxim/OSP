@@ -8,11 +8,14 @@ import {
   RESPONSIBLE_PICKERS, effectiveCandidates, isAssignableUser, personLabel, pickerSetting,
 } from '../../utils/responsiblePickers'
 import { matchPersonOption } from '../../utils/dcRequestOptions'
+import { DUTY_SETTING_KEY, currentDuty, dutySettingValue, parseDutySetting } from '../../utils/tenderDuty'
 import './ResponsibleTab.css'
 
 // «Администрирование» → «Ответственные» (миграция 20270313, решение владельца 08.12.2026): одна таблица, строка — выбор
 // ответственного на сайте. Кого можно выбрать: роли целиком и отдельные люди (добавить лично / исключить — исключение сильнее
 // роли). Правка — в окне строки. Роли — ссылкой на существующие («Права доступа» их заводят), людей — из пользователей портала.
+// Первая строка (10.12.2026, владелец) — «Дежурный по тендерам»: один человек, не список; хранится в app_settings (utils/tenderDuty.js),
+// пока не задан — Савостенко. На страницах дежурный больше не показывается.
 
 const Icon = ({ children, size = 16 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
@@ -194,26 +197,104 @@ function PickerDrawer({ picker, setting, users, roles, roleLabels, onClose, onSa
   )
 }
 
+// Окно строки «Дежурный по тендерам»: один сотрудник портала (поиск по ФИО).
+function DutyDrawer({ duty, users, roleLabels, onClose, onSaved }) {
+  const assignable = useMemo(() => users.filter(isAssignableUser)
+    .sort((a, b) => personLabel(a).localeCompare(personLabel(b), 'ru')), [users])
+  // Текущий дежурный — по id, а заданный по умолчанию (или удалённый) — по ФИО.
+  const initial = useMemo(() => {
+    const byId = duty.user_id && assignable.find(u => u.user_id === duty.user_id)
+    return (byId || assignable.find(u => personLabel(u) === duty.name))?.user_id || ''
+  }, [assignable, duty])
+  const [picked, setPicked] = useState(initial)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const options = assignable.map(u => ({ value: u.user_id, label: personLabel(u), role: u.role }))
+  const pickedUser = assignable.find(u => u.user_id === picked)
+
+  const submit = async (e) => {
+    e.preventDefault()
+    if (!pickedUser) return
+    setSaving(true)
+    setError('')
+    const { error: err } = await db.from('app_settings').upsert({
+      key: DUTY_SETTING_KEY,
+      value: dutySettingValue({ user_id: pickedUser.user_id, name: personLabel(pickedUser) }),
+      updated_at: new Date().toISOString(),
+    })
+    if (err) {
+      setError(err?.code === '42501' || /row-level security|permission/i.test(String(err?.message || ''))
+        ? 'Нет права: дежурного меняет только администратор.'
+        : `Не удалось сохранить: ${err?.message || err}`)
+      setSaving(false)
+      return
+    }
+    onSaved()
+  }
+
+  return (
+    <div className="adm-drawer-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !saving) onClose() }}>
+      <aside className="adm-drawer rsp-drawer" role="dialog" aria-modal="true" aria-label="Дежурный по тендерам">
+        <header className="adm-drawer-header">
+          <div>
+            <h3>Дежурный по тендерам</h3>
+            <p className="adm-drawer-sub">Тендеры</p>
+          </div>
+          <button type="button" className="adm-drawer-close" onClick={onClose} aria-label="Закрыть" disabled={saving}>×</button>
+        </header>
+        <form className="adm-drawer-body" onSubmit={submit} noValidate>
+          {error && <div className="adm-drawer-error" role="alert">{error}</div>}
+          <div className="rsp-fieldset">
+            <div className="rsp-legend">Сотрудник</div>
+            <FilterDropdown
+              className="rsp-add-fdrop"
+              label=""
+              searchable
+              searchPlaceholder="Поиск по ФИО…"
+              allLabel="Выберите сотрудника"
+              value={picked}
+              onChange={(v) => setPicked(v || '')}
+              options={options}
+              matchOption={matchPersonOption}
+              renderOption={(o) => (
+                <span className="rsp-opt"><span>{o.label}</span><small>{roleLabels[o.role] || o.role}</small></span>
+              )}
+            />
+          </div>
+          <footer className="adm-drawer-footer">
+            <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>Отмена</button>
+            <button type="submit" className="btn-primary" disabled={saving || !pickedUser || picked === initial}>{saving ? 'Сохранение…' : 'Сохранить'}</button>
+          </footer>
+        </form>
+      </aside>
+    </div>
+  )
+}
+
 export default function ResponsibleTab({ availableRoles = [], roleLabels = {}, notify }) {
   const [settings, setSettings] = useState(null) // { pickers, rows, missing }
   const [users, setUsers] = useState([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [editing, setEditing] = useState(null) // ключ выбора
+  const [dutySetting, setDutySetting] = useState(null) // { user_id, name } | null — по умолчанию
+  const [dutyOpen, setDutyOpen] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      const [s, u] = await Promise.all([
+      const [s, u, d] = await Promise.all([
         fetchResponsibleSettings(),
         fetchAllRows((from, to) => db.from('user_roles')
           .select('user_id, role, is_approved, counterparty_id, full_name, email')
           .order('user_id', { ascending: true })
           .range(from, to)),
+        db.from('app_settings').select('value').eq('key', DUTY_SETTING_KEY).maybeSingle(),
       ])
       setSettings(s)
       setUsers(u || [])
+      setDutySetting(d?.error ? null : parseDutySetting(d?.data?.value))
     } catch (err) {
       setError(`Не удалось загрузить настройку: ${err?.message || err}`)
     } finally {
@@ -234,6 +315,7 @@ export default function ResponsibleTab({ availableRoles = [], roleLabels = {}, n
     }))
   }, [settings])
 
+  const duty = currentDuty(dutySetting)
   if (loading && !settings) return <div className="admin-loading">Загрузка настройки…</div>
   if (error) {
     return (
@@ -243,19 +325,18 @@ export default function ResponsibleTab({ availableRoles = [], roleLabels = {}, n
       </div>
     )
   }
-  if (settings?.missing) {
-    return (
-      <div className="rsp-state" role="status">
-        <p className="rsp-state-title">Настройка ответственных недоступна</p>
-        <p>В базе не применена миграция 20270313_responsible_eligibility. Пока её нет, выборы на страницах работают по прежним
-          правилам.</p>
-      </div>
-    )
-  }
-
-  const editingRow = rows.find(r => r.key === editing)
+  // Без миграции 20270313 списков выбора нет, а дежурный (app_settings) настраивается и так.
+  const missing = !!settings?.missing
+  const editingRow = missing ? null : rows.find(r => r.key === editing)
   return (
     <div className="rsp-pane">
+      {missing && (
+        <div className="rsp-state" role="status">
+          <p className="rsp-state-title">Настройка ответственных недоступна</p>
+          <p>В базе не применена миграция 20270313_responsible_eligibility. Пока её нет, выборы на страницах работают по прежним
+            правилам.</p>
+        </div>
+      )}
       <div className="rsp-table-wrap">
         <table className="rsp-table">
           <colgroup>
@@ -273,7 +354,23 @@ export default function ResponsibleTab({ availableRoles = [], roleLabels = {}, n
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => {
+            <tr className="rsp-duty-row">
+              <td data-label="Выбор на сайте">
+                <div className="rsp-picker">Дежурный по тендерам</div>
+                <div className="rsp-sub">Тендеры</div>
+              </td>
+              <td data-label="Дежурный" colSpan={4}>
+                <span className="rsp-duty-name">{duty.name}</span>
+                {duty.isDefault && <span className="rsp-duty-default">по умолчанию</span>}
+              </td>
+              <td className="rsp-act">
+                <button type="button" className="rsp-icon-btn" onClick={() => setDutyOpen(true)}
+                  aria-label="Изменить: Дежурный по тендерам" title="Изменить">
+                  <IconEdit />
+                </button>
+              </td>
+            </tr>
+            {!missing && rows.map((r) => {
               const count = r.inDb ? effectiveCandidates(r.setting, users).length : null
               return (
                 <tr key={r.key} className={r.inDb ? '' : 'is-off'}>
@@ -306,6 +403,20 @@ export default function ResponsibleTab({ availableRoles = [], roleLabels = {}, n
           </tbody>
         </table>
       </div>
+
+      {dutyOpen && (
+        <DutyDrawer
+          duty={duty}
+          users={users}
+          roleLabels={roleLabels}
+          onClose={() => setDutyOpen(false)}
+          onSaved={() => {
+            setDutyOpen(false)
+            notify?.('ok', 'Дежурный сохранён')
+            load()
+          }}
+        />
+      )}
 
       {editingRow && (
         <PickerDrawer

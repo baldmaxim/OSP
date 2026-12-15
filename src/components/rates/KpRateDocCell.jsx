@@ -5,18 +5,21 @@ import { isWebLink, kpEstimateVersionLabel } from '../../utils/kpRegistrySources
 import './KpRates.css'
 
 // Ячейка «Документ (ВОР)» реестра КП (миграция 20261122): откуда взята расценка.
-//  • КП из файла — файл КП, сохранённый вместе с ценами (открывается просмотром), и ВОР позиции; файла нет (загружен
-//    не через окно КП или удалён) — только ВОР;
+//  • КП из файла — скрепка: файл КП, сохранённый вместе с ценами (открывается просмотром); имя файла и ВОР позиции — в подсказке
+//    (10.12.2026, владелец: в ячейке только скрепка); файла нет (загружен не через окно КП или удалён) — прочерк с подсказкой;
 //  • цена с сайта — «кабинет подрядчика»;
 //  • добавлена вручную — пометка, файл или ссылка (адрес — в новой вкладке, сетевой путь — скопировать), примечание,
 //    а с правом правки реестра — «изменить» и «удалить».
+// Версия ВОР (Э2: «на версию N от … (прежняя/текущая)») — в той же строке подсказки, ячейка остаётся скрепкой.
+const vorLine = (row) => [row.estimate_name ? `ВОР: ${row.estimate_name}` : '', kpEstimateVersionLabel(row)].filter(Boolean).join(' · ')
+
 export default function KpRateDocCell({ row, canEdit, onOpenFile, onEdit, onDelete }) {
   const [copied, setCopied] = useState(false)
   const kind = row.source_kind
-  const version = kpEstimateVersionLabel(row)
+  const fileHint = [`Открыть: ${row.source_doc_name || 'файл'}`, vorLine(row)].filter(Boolean).join('\n')
   const file = row.source_doc_id ? (
-    <button type="button" className="kpr-doc-file" onClick={() => onOpenFile(row)} title={`Открыть: ${row.source_doc_name || 'файл'}`}>
-      <PaperclipIcon size={13} /><span>{row.source_doc_name || 'файл'}</span>
+    <button type="button" className="kpr-doc-file kpr-doc-clip" onClick={() => onOpenFile(row)} title={fileHint} aria-label={fileHint}>
+      <PaperclipIcon size={15} />
     </button>
   ) : null
   const copy = async () => {
@@ -29,9 +32,10 @@ export default function KpRateDocCell({ row, canEdit, onOpenFile, onEdit, onDele
   if (kind === 'kp') {
     return (
       <div className="kpr-doc">
-        {file || <span className="kpr-doc-muted" title="Цены загружены без сохранённого файла КП (или файл удалён)">файл КП не найден</span>}
-        {row.estimate_name && <span className="kpr-doc-vor">ВОР: {row.estimate_name}</span>}
-        {version && <span className="kpr-doc-vor">{version}</span>}
+        {file || (
+          <span className="kpr-doc-muted"
+            title={['Файла КП нет: цены загружены без сохранённого файла (или файл удалён)', vorLine(row)].filter(Boolean).join('\n')}>—</span>
+        )}
       </div>
     )
   }

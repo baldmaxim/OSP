@@ -97,7 +97,7 @@ describe('Книги обмена: выгрузка', () => {
     assert.equal(rows.length, 4)
     assert.ok(!rows.some((r) => r[0] === CP.gamma))
     const at = (name) => headers.indexOf(name)
-    assert.deepEqual(rows.map((r) => r[at('Статус')]), ['Действующий', 'Чёрный список', 'Малые суммы', null])
+    assert.deepEqual(rows.map((r) => r[at('Статус')]), ['Действующий', 'Чёрный список', 'Неактивна', null])
     assert.deepEqual(rows.map((r) => r[at('Ставка НДС')]), ['22 %', null, 'Без НДС', '5 %'])
     assert.equal(rows[0][at('Наименование')], 'ООО «Альфа-Снаб»')
     assert.equal(rows[0][at('Примечание')], 'Надёжный\nпартнёр')

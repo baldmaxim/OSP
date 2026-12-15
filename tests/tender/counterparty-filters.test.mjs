@@ -56,7 +56,9 @@ describe('Реестр контрагентов: правила номера и 
 
   it('вкладка: удаление важнее статуса', () => {
     assert.equal(counterpartyTab({}), 'active')
-    assert.equal(counterpartyTab({ status: 'limited' }), 'active')
+    assert.equal(counterpartyTab({ status: 'limited' }), 'active', 'прежние «Малые суммы» — во вкладке «Активные»')
+    assert.equal(counterpartyTab({ status: 'inactive' }), 'inactive')
+    assert.equal(counterpartyTab({ status: 'inactive', deleted_at: 'x' }), 'deleted')
     assert.equal(counterpartyTab({ status: 'blacklist' }), 'blacklist')
     assert.equal(counterpartyTab({ status: 'blacklist', deleted_at: 'x' }), 'deleted')
   })

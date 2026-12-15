@@ -10,7 +10,9 @@ labels as (
 checks(n, ok, what) as (
   select 1, exists (select 1 from labels where enumlabel = 'limited'), 'counterparty_status: есть limited («Малые суммы»)'
   union all
-  select 2, (select array_agg(enumlabel order by enumsortorder) from labels) = array['active', 'limited', 'blacklist']::name[],
+  -- inactive («Неактивна», 20270317) встаёт между limited и blacklist — порядок сверяется без него
+  select 2, array_remove((select array_agg(enumlabel order by enumsortorder) from labels), 'inactive'::name)
+              = array['active', 'limited', 'blacklist']::name[],
          'counterparty_status: порядок active, limited, blacklist'
   union all
   select 3, (select relrowsecurity and relforcerowsecurity from pg_class where oid = 'public.counterparties'::regclass),

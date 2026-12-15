@@ -882,35 +882,6 @@
 }
 .vors-table .fdrop.vor-div-fdrop .fdrop-value { white-space: normal; }
 
-/* ВОРы и РД: дежурный по тендерам в шапке (как чип в «Тендерах», только чтение) */
-.vor-duty-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  height: 34px;
-  max-width: min(560px, 100%);
-  padding: 0 0.625rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-tertiary);
-  color: var(--text-tertiary);
-  font-size: 0.8125rem;
-  white-space: nowrap;
-}
-.vor-duty-chip > svg { flex-shrink: 0; }
-.vor-duty-label { flex-shrink: 0; color: var(--text-secondary); }
-.vor-duty-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.vor-duty-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--primary-color); }
-@media (max-width: 640px) {
-  .vor-duty-label { display: none; }
-}
-
 /* Стрелка выпадашек в строке «ВОРов» — поверх, а не в потоке: она видна только
    при наведении, а место под неё раздувало узкие столбцы. */
 .vors-table .fdrop.vor-resp-fdrop .fdrop-trigger { position: relative; padding-right: 0.3rem; }

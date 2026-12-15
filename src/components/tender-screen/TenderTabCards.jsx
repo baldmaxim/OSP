@@ -11,7 +11,7 @@ export function SummaryParts({ summary }) {
 // Вкладки-карточки со сводкой состояния (role="tablist"): ←/→ переходят между доступными карточками по кругу, Home/End — к
 // первой и последней доступной; выбранная карточка одна в порядке Tab (roving tabindex). Панель вкладки — у TenderScreen
 // (id tsc-panel-<ключ>).
-// tabs: [{ key, title, summary, disabled?, disabledReason? }]. Недоступная вкладка видна и серая (aria-disabled, подсказка —
+// tabs: [{ key, title, icon?, summary, disabled?, disabledReason? }]; icon — значок в плитке слева (декоративный). Недоступная вкладка видна и серая (aria-disabled, подсказка —
 // причина): щелчок по ней не выбирает её, а вызывает onDisabledSelect(key) — экран решает, как показать причину; стрелки
 // и Home/End её пропускают. У доступных вкладок лишних атрибутов нет.
 export default function TenderTabCards({ tabs, active, onSelect, onDisabledSelect, label = 'Разделы тендера' }) {
@@ -74,8 +74,11 @@ export default function TenderTabCards({ tabs, active, onSelect, onDisabledSelec
             data-tab={t.key}
             onClick={() => (t.disabled ? onDisabledSelect?.(t.key) : onSelect(t.key))}
           >
-            <b>{t.title}</b>{' '}
-            <small><SummaryParts summary={t.summary} /></small>
+            {t.icon && <span className="tsc-tab-ic" aria-hidden="true">{t.icon}</span>}
+            <span className="tsc-tab-txt">
+              <b>{t.title}</b>{' '}
+              <small><SummaryParts summary={t.summary} /></small>
+            </span>
           </button>
         )
       })}

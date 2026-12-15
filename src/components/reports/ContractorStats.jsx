@@ -5,7 +5,7 @@ import { NO_VOR_DIVISION } from '../../utils/vorDivisions'
 import {
   WORK_TYPE_DIVISIONS, WORK_TYPE_DIVISION_HINT, divisionByWorkType, hasDivisionColumn,
 } from '../../utils/workTypeDivisions'
-import { CP_LIMITED_LABEL, CP_STATUS_BLACKLIST, CP_STATUS_LIMITED } from '../../utils/counterpartyStatus'
+import { CP_INACTIVE_LABEL, CP_STATUS_BLACKLIST, CP_STATUS_INACTIVE } from '../../utils/counterpartyStatus'
 import {
   AMOUNT_PRESETS, DEFAULT_SORT, SHOW_OPTIONS, buildContractorRows, divisionBreakdown, filterByDivision,
   filterContractorRows, isAmountFilterActive, sortContractorRows, summarizeContractors,
@@ -436,7 +436,7 @@ function ContractorStats({ tenders = [], contracts = [], scopedObjectIds = [] })
                               <span className="cs-name-text">{r.name}</span>
                               {r.deleted && <span className="cs-badge cs-badge--muted">удалён</span>}
                               {r.cpStatus === CP_STATUS_BLACKLIST && <span className="cs-badge cs-badge--danger">чёрный список</span>}
-                              {r.cpStatus === CP_STATUS_LIMITED && <span className="cs-badge cs-badge--warn">{CP_LIMITED_LABEL}</span>}
+                              {r.cpStatus === CP_STATUS_INACTIVE && <span className="cs-badge cs-badge--inactive">{CP_INACTIVE_LABEL.toLowerCase()}</span>}
                             </div>
                             <div className={`cs-worktype${r.workType ? '' : ' is-empty'}`} title={r.workType || undefined}>
                               {r.workType || 'вид работ не указан'}

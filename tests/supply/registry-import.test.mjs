@@ -120,7 +120,26 @@ describe('Загрузка в реестр СУ-10: разбор файла', ()
     assert.equal(classifyRegistryHeader('Заказчик'), null)
     assert.equal(classifyRegistryHeader('№ заказа'), 'orderNumber')
     assert.equal(classifyRegistryHeader('№ п/п'), 'num')
-    assert.equal(classifyRegistryHeader('Поставщик'), 'contractor')
+    // «Поставщик» — новая шапка колонки источника (10.12.2026), прежняя «Источник» тоже принимается; подрядчик по папке — отдельно
+    assert.equal(classifyRegistryHeader('Поставщик'), 'source')
+    assert.equal(classifyRegistryHeader('Источник'), 'source')
+    assert.equal(classifyRegistryHeader('Поставщик по папке'), 'contractor')
+    assert.equal(classifyRegistryHeader('Подрядчик по папке'), 'contractor')
+    assert.equal(classifyRegistryHeader('Подрядчик / поставщик'), 'contractor')
+  })
+
+  it('новая шапка «Поставщик» вместо «Источника»: те же колонки, поставщик — источник строки', () => {
+    const headers = FOLDER_HEADERS.map((h) => (h === 'Источник' ? 'Поставщик' : h))
+    assert.deepEqual(detectRegistryHeader([headers]).columns, detectRegistryHeader([FOLDER_HEADERS]).columns)
+    const res = parseBytes(bookBytes([
+      ['№ п/п', 'Поставщик', 'Объект', 'Наименование', 'Ед. изм.', 'Цена, ₽', 'Тендер', 'Дата расценки'],
+      [1, 'ООО «Снаб»', 'Зил33', 'Кабель ВВГнг(А)-LS 3х2,5', 'м', '95,50', '№ 1157', '05.10.2026'],
+    ]))
+    assert.equal(res.rows.length, 1)
+    assert.deepEqual([res.rows[0].source, res.rows[0].price], ['ООО «Снаб»', 95.5])
+    // В шапке и «Источник», и «Поставщик» — как до 10.12.2026: «Источник» — источник, «Поставщик» — подрядчик по папке.
+    const both = detectRegistryHeader([['Источник', 'Наименование', 'Цена', 'Поставщик']]).columns
+    assert.deepEqual([both.source, both.contractor], [0, 3])
   })
 
   it('без наименования или цены в шапке — не таблица реестра', () => {

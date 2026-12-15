@@ -1140,7 +1140,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       await card(page, 'Анализ расценок').click()
       await page.locator('.tsc-pz').waitFor()
       assert.equal(await page.locator('.tsc-arch-btn').count(), 0)
-      assert.equal(text(await page.locator('.tsc-pz').innerText()), 'План затрат План затрат не заполнен')
+      assert.equal(text(await page.locator('.tsc-pz').innerText()), 'План затрат не заполнен')
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -1191,22 +1191,73 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     const { page, errors, close } = await open('', '/tenders/tender-1?tab=anl&sub=pz')
     try {
       const pz = page.locator('.tsc-pz')
-      assert.equal(text(await pz.locator('.tsc-pz-head').innerText()), 'План затрат Ожидание КП')
-      assert.equal(await pz.locator('.phase-awaiting').count(), 1)
-      assert.deepEqual((await pz.locator('th').allInnerTexts()).map(text), ['Срок', 'Ответственный', 'Документ'])
-      assert.equal(text(await pz.locator('td').first().innerText()), '01.09.2026 — 25.10.2026')
-      assert.equal(await seen(pz.locator('td').nth(1)), 'Экономова И. П.')
-      assert.equal(text(await pz.locator('td').nth(2).innerText()), 'Нет ссылки')
+      // Своего заголовка «План затрат» у карточки нет (это подпись подвкладки): статус — первым столбцом полосы.
+      assert.equal(await pz.locator('h3').count(), 0)
+      assert.deepEqual((await pz.locator('th').allInnerTexts()).map(text), ['Статус', 'Срок', 'Ответственный', 'Документ'])
+      assert.equal(text(await pz.locator('td[data-col="status"]').innerText()), 'Ожидание КП')
+      assert.equal(await pz.locator('td[data-col="status"] .phase-awaiting').count(), 1)
+      assert.equal(text(await pz.locator('td[data-col="term"]').innerText()), '01.09.2026 — 25.10.2026')
+      assert.equal(await seen(pz.locator('td[data-col="who"]')), 'Экономова И. П.')
+      assert.equal(text(await pz.locator('td[data-col="doc"]').innerText()), 'Нет ссылки')
       await page.locator('.tsc-arch-btn').click()
       assert.equal(await seen(page.locator('.tsc-arch tr[data-archive="materials"]')),
         'Тендер на материалы В работе срок КП 30.10.2026 Снабженцев С. С. Открыть КП')
       assert.equal(await page.locator('.tsc-arch tr[data-archive="materials"] a').getAttribute('href'), 'https://example.invalid/kp-materials')
-      // Ссылка на документ плана затрат — ссылкой.
+      // Ссылка на документ плана затрат — плашкой «ПЗ ↗» (как в «Проверке КП»), без текста «Открыть документ».
       await page.evaluate(() => { window.__fakeDb.tenders.find((x) => x.id === 'tender-1').cost_plan_link = 'https://example.invalid/pz-200' })
       await renav(page)
       await card(page, 'Анализ расценок').click()
-      await page.locator('.tsc-pz a', { hasText: 'Открыть документ' }).waitFor()
-      assert.equal(await page.locator('.tsc-pz a').getAttribute('href'), 'https://example.invalid/pz-200')
+      const pzLink = page.locator('.tsc-pz a.tsc-doclink[data-doc="pz"]')
+      await pzLink.waitFor()
+      assert.equal(await pzLink.getAttribute('href'), 'https://example.invalid/pz-200')
+      assert.equal(await pzLink.getAttribute('target'), '_blank')
+      assert.equal(text(await pzLink.innerText()), 'ПЗ')
+      assert.equal(await page.locator('.tsc-pz', { hasText: 'Открыть документ' }).count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('шапка: плашки «ПЗ» и «Сводная КП» — без ссылки пунктиром, со ссылкой открываются в новой вкладке, путь — подписью с подсказкой', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const chip = (kind) => page.locator(`.tsc-head .tsc-links .tsc-doclink[data-doc="${kind}"]`)
+      await chip('pz').waitFor()
+      // Без ссылок: место видно, ссылок нет.
+      for (const kind of ['pz', 'summary']) {
+        assert.equal(await chip(kind).evaluate((el) => el.tagName), 'SPAN', kind)
+        assert.match(await chip(kind).getAttribute('class'), /is-none/, kind)
+      }
+      assert.equal(await chip('pz').getAttribute('title'), 'ПЗ: ссылки пока нет')
+      assert.equal(await seen(chip('summary')), 'Сводная КП')
+      // Плашки стоят перед значками ✎ ⟲ в той же строке, что и название.
+      const order = await page.evaluate(() => [...document.querySelector('.tsc-title').children].map((el) => el.className.split(' ')[0] || el.tagName))
+      assert.deepEqual(order.slice(-2), ['tsc-links', 'tsc-tools'])
+      // Обе ссылки: открываются в новой вкладке, адрес — в подсказке.
+      await page.evaluate(() => {
+        const t = window.__fakeDb.tenders.find((x) => x.id === 'tender-1')
+        t.cost_plan_link = 'https://example.invalid/pz-200'
+        t.summary_proposal_link = 'https://example.invalid/summary-200'
+      })
+      await renav(page)
+      await page.locator('.tsc-head a.tsc-doclink[data-doc="pz"]').waitFor()
+      const pz = page.getByRole('link', { name: 'ПЗ — открыть план затрат' })
+      assert.equal(await pz.getAttribute('href'), 'https://example.invalid/pz-200')
+      assert.equal(await pz.getAttribute('target'), '_blank')
+      assert.equal(await pz.getAttribute('rel'), 'noopener noreferrer')
+      assert.equal(await pz.getAttribute('title'), 'Открыть план затрат в новой вкладке\nhttps://example.invalid/pz-200')
+      assert.equal(text(await pz.innerText()), 'ПЗ')
+      const summary = page.getByRole('link', { name: 'Сводная КП — открыть сводную КП' })
+      assert.equal(await summary.getAttribute('href'), 'https://example.invalid/summary-200')
+      assert.equal(await summary.locator('svg').count(), 2, 'значок документа и стрелка ↗')
+      // Прежнее значение-путь в адрес не подставляется: подпись, значение — в подсказке и для диктора.
+      await page.evaluate(() => { window.__fakeDb.tenders.find((x) => x.id === 'tender-1').cost_plan_link = '\\\\srv\\pz\\200.xlsx' })
+      await renav(page)
+      await page.locator('.tsc-head .tsc-doclink.is-text[data-doc="pz"]').waitFor()
+      assert.equal(await chip('pz').evaluate((el) => el.tagName), 'SPAN')
+      assert.equal(await chip('pz').getAttribute('title'), 'ПЗ: \\\\srv\\pz\\200.xlsx')
+      assert.equal(await chip('pz').locator('.ui-sr-only').innerText(), ': \\\\srv\\pz\\200.xlsx')
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -1403,8 +1454,9 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       )
       assert.equal(log[0].changed_by_name, 'Тест', 'кто изменил — как у остальных записей истории')
       assert.ok('changed_by_role' in log[0])
-      // Сводка карточки — без перезагрузки страницы.
+      // Сводка карточки и плашка в шапке — без перезагрузки страницы.
       assert.match(await card(page, 'Сводные КП').innerText(), /сводная есть/)
+      assert.equal(await page.locator('.tsc-head a.tsc-doclink[data-doc="summary"]').getAttribute('href'), 'https://disk.example.com/kp-200')
       const link = kpToolbar(page).getByRole('link', { name: 'Сводная КП' })
       assert.equal(await link.getAttribute('href'), 'https://disk.example.com/kp-200')
       assert.equal(await link.getAttribute('target'), '_blank')
@@ -2264,6 +2316,31 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.match(await broken.page.getByRole('dialog').innerText(), /tender_audit_log/)
     } finally {
       await broken.close()
+    }
+  })
+
+  it('примечание: поле от 4 строк, растёт по тексту до 10 строк, дальше прокрутка', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const area = page.getByRole('textbox', { name: 'Примечание' })
+      const box = () => area.evaluate((el) => {
+        const lh = parseFloat(getComputedStyle(el).lineHeight)
+        return { h: el.getBoundingClientRect().height, lh, scroll: el.scrollHeight > el.clientHeight }
+      })
+      const short = await box()
+      assert.ok(short.h >= short.lh * 4, `короткое примечание — не меньше 4 строк (${short.h} при строке ${short.lh})`)
+      assert.ok(short.h < short.lh * 6, `и не больше 6 строк (${short.h})`)
+      await area.fill(Array.from({ length: 7 }, (_, i) => `Строка ${i + 1}`).join('\n'))
+      const grown = await box()
+      assert.ok(grown.h > short.h && grown.h >= grown.lh * 7, `7 строк видно целиком (${grown.h})`)
+      assert.equal(grown.scroll, false)
+      await area.fill(Array.from({ length: 30 }, (_, i) => `Строка ${i + 1}`).join('\n'))
+      const long = await box()
+      assert.ok(long.h <= long.lh * 10 + 24, `длинное — не выше 10 строк (${long.h})`)
+      assert.equal(long.scroll, true, 'дальше — прокрутка')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
     }
   })
 

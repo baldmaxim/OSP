@@ -1,4 +1,7 @@
-// Вкладка «ГПР» карточки объекта, этап 3б — просмотр (миграция 20270313, только tender.su10.ru). Окна правки (загрузка графика, ДС,
+// 11.12.2026 (владелец: «ГСР и ГПР — одно и то же»): вкладка «ГПР» карточки объекта — объединённая, на коде бывшей «ГСР»
+// (components/objectGsr, тест — object-gsr.test.mjs). Прежняя «ГПР» (components/gpr, миграция 20270313) из карточки убрана: её
+// модель и разбор проверяются здесь без браузера, стенд прежней вкладки не открыть — его сценарии пропускаются (skip ≠ успех).
+// Прежняя «ГПР» карточки объекта, этап 3б — просмотр (миграция 20270313, только tender.su10.ru). Окна правки (загрузка графика, ДС,
 // редактор договора, смена документа листов, удаление) — этап 3в: на настоящей карточке кнопок правки пока нет ни у кого, а свойство
 // editing (обработчики окон) проверяется на стенде /stand/gpr с заглушками: с правом «Объекты» кнопки есть и вызывают обработчик, без права — нет.
 // Окно видимых строк (5000 строк: gpr=big), гонки загрузки (latency=400), файл-основание договора без права «Договоры».
@@ -287,15 +290,18 @@ describe('вкладка «ГПР»: окна правки — документ�
 })
 
 describe('вкладка «ГПР»: границы кода', () => {
-  it('вкладка между «Смета» и «Площади»; ?tab=gpr открывает её; код вкладки грузится лениво', () => {
+  it('одна вкладка «ГПР» между «Смета» и «Площади» — на коде бывшей «ГСР»; ?tab=gsr ведёт в неё; прежняя «ГПР» не подключена', () => {
     const page = read('src/pages/ObjectDetailPage.jsx')
     assert.match(page, /const OBJECT_TABS = \['info', 'documents', 'warranty', 'retentions', 'estimate', 'gpr', 'areas'\]/)
+    assert.match(page, /const OBJECT_TAB_ALIASES = \{ gsr: 'gpr' \}/)
     const iEstimate = page.indexOf("setActiveTab('estimate')")
     const iGpr = page.indexOf("setActiveTab('gpr')")
     const iAreas = page.indexOf("setActiveTab('areas')")
     assert.ok(iEstimate > 0 && iEstimate < iGpr && iGpr < iAreas, 'кнопки: Смета, ГПР, Площади')
-    assert.match(page, /const GprWorkspace = lazy\(\(\) => import\('\.\.\/components\/gpr\/GprWorkspace'\)\)/)
-    assert.match(page, /<Suspense[\s\S]{0,200}<GprWorkspace objectId=\{objectId\} objectName=\{object\.name\} onDocumentsChanged=\{reloadDocuments\} \/>/)
+    assert.equal(page.indexOf("setActiveTab('gsr')"), -1, 'отдельной кнопки «ГСР» нет')
+    assert.match(page, /const ObjectGsrTab = lazy\(\(\) => import\('\.\.\/components\/objectGsr\/ObjectGsrTab'\)\)/)
+    assert.match(page, /activeTab === 'gpr' && \([\s\S]{0,200}<Suspense[\s\S]{0,120}<ObjectGsrTab objectId=\{objectId\} objectName=\{object\.name\} \/>/)
+    assert.doesNotMatch(page, /components\/gpr\/|GprWorkspace/, 'прежняя «ГПР» из карточки убрана')
   })
 
   it('запросы — только через src/api; длинные списки — постранично и порциями; запись — семь функций, ключи и порядок как в базе', () => {
@@ -330,7 +336,9 @@ describe('вкладка «ГПР»: границы кода', () => {
 const launch = browserLaunchOptions()
 const EDIT_BUTTONS = /^(Изменить|Удалить|Добавить|Загрузить|Сменить)/
 
-describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 900000 }, () => {
+// Стенд прежней вкладки: ?tab=gpr теперь открывает объединённую «ГПР» (object-gsr.test.mjs), прежнюю не открыть ничем.
+const OLD_TAB_GONE = 'прежняя вкладка «ГПР» убрана из карточки 11.12.2026 (объединена с «ГСР»: tests/tender/object-gsr.test.mjs)'
+describe('вкладка «ГПР»: интерфейс (стенд)', { skip: OLD_TAB_GONE || (!launch && 'Нет Chromium/Chrome/Edge'), timeout: 900000 }, () => {
   let stand
   let browser
   before(async () => {
@@ -393,7 +401,7 @@ describe('вкладка «ГПР»: интерфейс (стенд)', { skip: !
     try {
       await page.locator('.tabs .tab').first().waitFor({ timeout: 120000 })
       assert.deepEqual(await page.locator('.tabs .tab').allTextContents().then((t) => t.map((s) => s.trim())),
-        ['Информация', 'Документы', 'Гарантия', 'Гарантийные удержания', 'Смета', 'ГПР', 'Площади'])
+        ['Информация', 'Документы', 'Гарантия', 'Гарантийные удержания', 'Смета', 'ГПР', 'Площади', 'ГСР'])
       assert.equal(await page.locator('.gpr-root').count(), 0, 'без ?tab=gpr вкладка не открыта и не грузится')
       await page.locator('.tabs .tab', { hasText: 'ГПР' }).click()
       await page.locator('.gpr-root[data-gpr-state="ready"]').waitFor()

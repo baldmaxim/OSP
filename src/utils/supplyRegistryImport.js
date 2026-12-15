@@ -2,8 +2,8 @@
 // tests/supply/registry-import.test.mjs). Окно — components/rates/SupplyRegistryImportDialog, запись — services/supplyRegistryImport,
 // таблицы — миграция 20270224_supply_registry_import.
 //
-// Файл — как выгрузка этой вкладки (кнопка «Excel»): № п/п, Источник, Объект, Наименование, Ед. изм., Цена, Тендер, Дата
-// расценки. Как в «Счетах и КП» расценки снабжения (utils/supplierDoc, supplierDocRead): лист → сетка ячеек, шапку ищем сами
+// Файл — как выгрузка этой вкладки (кнопка «Excel»): № п/п, Поставщик, Объект, Наименование, Ед. изм., Цена, Тендер, Дата
+// расценки. Колонка поставщика называется и по-старому — «Источник» (до 10.12.2026 так писала выгрузка): принимаются обе. Как в «Счетах и КП» расценки снабжения (utils/supplierDoc, supplierDocRead): лист → сетка ячеек, шапку ищем сами
 // (не обязательно в первой строке, колонки — по словам, в любом порядке), числа — parseNum («18 450,00», «95 руб.»).
 // Обязательны наименование и цена; источника, объекта, тендера и даты может не быть — тогда их задают в окне для всех строк.
 // Файл из папок счетов (23.11.2026, миграция 20270227) несёт ещё «Подрядчик по папке», «№ документа из имени файла»,
@@ -36,12 +36,17 @@ const low = (v) => cellText(v).toLowerCase().replace(/ё/g, 'е').replace(SPACES
 // Колонки файла из папок счетов (23.11.2026): «Подрядчик по папке», «№ документа из имени файла», «№ заявки / заказа»,
 // «Файл-источник» — до «№ п/п» и «Источника»: «№ документа…» иначе стал бы номером строки, «Файл-источник» — источником.
 // «Ссылка на счёт» — колонка выгрузки реестра (счёт, привязанный к расценке).
+// «Поставщик» (10.12.2026, владелец: новая шапка вместо «Источника») — поле source, а не подрядчик по папке; «Поставщик по
+// папке» и «Подрядчик/поставщик» по-прежнему — подрядчик по папке (contractor). Если в той же шапке есть и «Источник»,
+// «Поставщик» остаётся подрядчиком по папке, как до 10.12.2026 (detectRegistryHeader): ни одна колонка не теряется.
+const SUPPLIER_HEADER = /^поставщик(?!.*(папк|подрядчик))/
 const HEADER_RULES = [
   ['date', /дата/],
   ['invoiceUrl', /ссылк/],
   ['docNumber', /документ/],
   ['orderNumber', /заявк|заказ(?!чик)/],
   ['sourceFile', /файл/],
+  ['source', SUPPLIER_HEADER],
   ['contractor', /подрядчик|поставщик|контрагент/],
   ['num', /^(№|n|no|номер)(\s|$|\.)|п\s*\/\s*п/],
   ['price', /цена|стоимост|^руб|₽/],
@@ -61,9 +66,12 @@ export function classifyRegistryHeader(text) {
 // Строка шапки: есть наименование и цена. Колонка поля — первая подходящая. Ответ: { row, columns: { поле: индекс } } | null.
 export function detectRegistryHeader(grid) {
   for (let r = 0; r < Math.min(grid.length, HEADER_SCAN_ROWS); r++) {
+    const cells = grid[r] || []
+    const hasSourceColumn = cells.some((v) => classifyRegistryHeader(v) === 'source' && !SUPPLIER_HEADER.test(low(v)))
     const columns = {}
-    ;(grid[r] || []).forEach((v, c) => {
-      const field = classifyRegistryHeader(v)
+    cells.forEach((v, c) => {
+      let field = classifyRegistryHeader(v)
+      if (field === 'source' && hasSourceColumn && SUPPLIER_HEADER.test(low(v))) field = 'contractor'
       if (field && columns[field] == null) columns[field] = c
     })
     if (columns.name != null && columns.price != null) return { row: r, columns }

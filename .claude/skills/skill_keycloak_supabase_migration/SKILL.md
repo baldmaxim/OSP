@@ -10,6 +10,7 @@ description: >-
   при: «уйти с Supabase», «перенести БД портала в Yandex PG / общий кластер», «подключить портал к
   auth.su10.ru / Keycloak», «сопоставить пользователей Supabase с Keycloak», «сохранить доступ к
   документам после смены входа». Не для правок самого контура su10 (realm, тема, импорт учёток — репо auth).
+disable-model-invocation: true
 ---
 
 # Портал с Supabase → общий кластер PG + вход через Keycloak su10

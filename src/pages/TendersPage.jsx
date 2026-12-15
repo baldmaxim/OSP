@@ -87,8 +87,6 @@ import {
 } from '../utils/tenderRestart'
 import TenderRestartMark from '../components/TenderRestartMark'
 import TenderRestartDialog from '../components/TenderRestartDialog'
-import { weekKey } from '../utils/weeks'
-import { TENDER_DUTY_NAMES, DUTY_OVERRIDE_KEY, parseDutyOverride, currentDuty } from '../utils/tenderDuty'
 import TenderCallReminder from '../components/TenderCallReminder'
 import TenderLaunchChecklist from '../components/TenderLaunchChecklist'
 import { LAUNCH_CHECKLIST_EVENT, launchChecklistLogEntry, launchChecklistRequired } from '../utils/tenderLaunchChecklist'
@@ -113,8 +111,6 @@ import '../components/TendersRegistryPolish.css'
 import '../styles/fonts.css'
 import '../styles/workUi.css'
 
-// «Дежурный по тендерам»: ротация и ручная замена — src/utils/tenderDuty.js
-// (показывается и в «ВОРах и РД»).
 // Сколько копить события по участникам, прежде чем перечитать счётчики затронутых тендеров.
 const COUNTS_LIVE_DELAY_MS = 1500
 // Реестр тендеров на материалы длиннее — только видимые строки (renderMaterialsRow).
@@ -122,9 +118,6 @@ const VIRTUAL_MATERIALS_FROM = 120
 // Реестр основного строительства (и других направлений) — так же, с того же числа строк (renderMainRow).
 const VIRTUAL_MAIN_FROM = 120
 const isPhoneWidth = () => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 640px)').matches
-
-const TENDER_RESPONSIBLES = TENDER_DUTY_NAMES
-const RESPONSIBLE_OVERRIDE_KEY = DUTY_OVERRIDE_KEY
 
 // Номер, под которым тендер знают люди. Тендер на материалы — отдельная запись
 // со своим номером из общей последовательности (обычно основной + 1, но номера
@@ -180,6 +173,9 @@ function TendersPage({ tenderType = 'main' }) {
     ? ['construction']
     : deptFromParam(searchParams.get('dept')) || loadDepts()))
   const deptsKey = depts.join(',')
+  // Повторное «Все» снимает выбор (10.12.2026): галочки пусты, под шапкой пусто (без подсказки — владелец); данные не
+  // перечитываются, в браузере остаётся прежний выбор (после F5 — он). Следующая галочка выбирает только своё направление.
+  const [deptsNone, setDeptsNone] = useState(false)
   const deptCols = deptsColumns(depts)
   const hasConstruction = !isMaterialsView && depts.includes('construction')
   const multiDept = !isMaterialsView && depts.length > 1
@@ -256,9 +252,6 @@ function TendersPage({ tenderType = 'main' }) {
   const [objects, setObjects] = useState([])
   const [counterparties, setCounterparties] = useState([])
   const [responsibleContacts, setResponsibleContacts] = useState([])
-  // Ручная замена «Ответственного по тендерам» (app_settings): { week, name } | null
-  const [responsibleOverride, setResponsibleOverride] = useState(null)
-  const [respMenuOpen, setRespMenuOpen] = useState(false)
   // task 393: документы «ВОРы и РД» (S3, категория 'vor')
   const [vorDocsModalTenderId, setVorDocsModalTenderId] = useState(null)
   // Справочник «Структура хранения документов» + корень хранилища, который в
@@ -604,7 +597,10 @@ ${ATTACHMENT_BLOCK}
   useEffect(() => {
     if (!deptParam) return
     const picked = deptFromParam(deptParam)
-    if (picked) setDepts(prev => (prev.join(',') === picked.join(',') ? prev : picked))
+    if (picked) {
+      setDepts(prev => (prev.join(',') === picked.join(',') ? prev : picked))
+      setDeptsNone(false)
+    }
     setSearchParams(prev => { const next = new URLSearchParams(prev); next.delete('dept'); return next }, { replace: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deptParam])
@@ -632,7 +628,8 @@ ${ATTACHMENT_BLOCK}
   // в уже загруженную строку (связи objects/ответственные в событии не приходят,
   // поэтому полная замена строки их бы потеряла). Появление и удаление тендеров
   // требует перезапроса — он отложен, чтобы серия правок не дала серию загрузок.
-  const { connected: liveTenders } = useRealtimeTable({
+  // Значка «Онлайн» в шапке нет (10.12.2026, владелец): правки коллег по-прежнему приезжают сами.
+  useRealtimeTable({
     table: 'tenders',
     onUpdate: (newRow, oldRow) => {
       // Тендер перенесли в другой раздел (utils/tenderMove.js): из этого реестра он уходит, в реестр раздела
@@ -1082,17 +1079,31 @@ ${ATTACHMENT_BLOCK}
   }
   // Переключатель направлений в шапке (как в «Проверке КП»): «Все» — четыре направления сразу; галочки — любые сочетания,
   // последнее выбранное не снимается. У каждого направления свой цвет, «Все» отделён чертой.
+  // Повторное нажатие (10.12.2026): на единственное выбранное направление — выбрать все; на «Все» — снять выбор.
   const renderDeptSwitch = () => {
-    const allOn = allDeptsSelected(depts)
+    const allOn = !deptsNone && allDeptsSelected(depts)
     const counts = DEPARTMENT_KEYS.map(deptChipCount)
     const total = counts.every(c => typeof c === 'number') ? counts.reduce((a, c) => a + c, 0) : null
+    const pickAll = () => {
+      if (allOn) { setDeptsNone(true); return }
+      setDeptsNone(false)
+      setDepts([...DEPARTMENT_KEYS])
+    }
+    const pickDept = (key) => {
+      if (deptsNone) {
+        setDeptsNone(false)
+        setDepts(prev => (prev.length === 1 && prev[0] === key ? prev : [key]))
+        return
+      }
+      setDepts(prev => toggleDept(prev, key))
+    }
     return (
       <div className={`tp-depts${deptsSwitching ? ' is-busy' : ''}`} role="group" aria-label="Направления тендеров">
         <button
           type="button"
           className={`tp-dept-all${allOn ? ' is-on' : ''}`}
           aria-pressed={allOn}
-          onClick={() => setDepts([...DEPARTMENT_KEYS])}
+          onClick={pickAll}
           title="Тендеры всех направлений"
         >
           Все
@@ -1100,7 +1111,7 @@ ${ATTACHMENT_BLOCK}
         </button>
         <span className="tp-depts-sep" aria-hidden />
         {TENDER_DEPARTMENTS.map((d, i) => {
-          const on = depts.includes(d.key)
+          const on = !deptsNone && depts.includes(d.key)
           const count = counts[i]
           const only = on && depts.length === 1
           return (
@@ -1113,7 +1124,7 @@ ${ATTACHMENT_BLOCK}
               <input
                 type="checkbox"
                 checked={on}
-                onChange={() => setDepts(prev => toggleDept(prev, d.key))}
+                onChange={() => pickDept(d.key)}
                 aria-label={`${d.label}${typeof count === 'number' ? `: ${count}` : ''}`}
               />
               <span className="tp-dept-chip-box" aria-hidden><IconCheck size={11} /></span>
@@ -3163,65 +3174,6 @@ ${ATTACHMENT_BLOCK}
     }
   }
 
-  // ── Ответственный по тендерам: авто-ротация + ручная замена (только админ) ──
-  useEffect(() => {
-    let alive = true
-    ;(async () => {
-      const { data } = await db
-        .from('app_settings')
-        .select('value')
-        .eq('key', RESPONSIBLE_OVERRIDE_KEY)
-        .maybeSingle()
-      if (!alive) return
-      setResponsibleOverride(parseDutyOverride(data?.value))
-    })()
-    return () => { alive = false }
-  }, [])
-
-  // Закрытие мини-меню выбора ответственного (клик вне / Escape)
-  useEffect(() => {
-    if (!respMenuOpen) return
-    const onDown = (e) => { if (!e.target.closest('.tender-resp-chip-wrap')) setRespMenuOpen(false) }
-    const onKey = (e) => { if (e.key === 'Escape') setRespMenuOpen(false) }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [respMenuOpen])
-
-  const currentWeek = weekKey(new Date())
-  const { name: currentResponsible, overridden: overrideActive } = currentDuty(responsibleOverride)
-
-  const persistResponsibleOverride = async (value) => {
-    const { error } = await db
-      .from('app_settings')
-      .upsert({ key: RESPONSIBLE_OVERRIDE_KEY, value, updated_at: new Date().toISOString() })
-    if (error) throw error
-  }
-
-  const handleSetResponsible = async (name) => {
-    if (!isAdmin) return
-    const payload = { week: currentWeek, name }
-    try {
-      await persistResponsibleOverride(JSON.stringify(payload))
-      setResponsibleOverride(payload)
-    } catch (err) {
-      alert('Не удалось сохранить ответственного: ' + (err.message || err))
-    }
-  }
-
-  const handleClearResponsible = async () => {
-    if (!isAdmin) return
-    try {
-      await persistResponsibleOverride('')
-      setResponsibleOverride(null)
-    } catch (err) {
-      alert('Не удалось сбросить ответственного: ' + (err.message || err))
-    }
-  }
-
   const handleCopyLetter = async () => {
     const ok = await copyToClipboard(generatedLetter)
     if (ok) {
@@ -4736,8 +4688,6 @@ ${ATTACHMENT_BLOCK}
         </h2>
         {!isMaterialsView && renderDeptSwitch()}
         <div className="tp-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          {/* Признак живого соединения: пока горит, правки коллег приезжают сами
-              и обновлять страницу не нужно. */}
           {countsFailed > 0 && (
             <button
               type="button"
@@ -4748,15 +4698,6 @@ ${ATTACHMENT_BLOCK}
               Счётчики КП: не загрузилось {countsFailed} — повторить
             </button>
           )}
-          <span
-            className={`tp-live${liveTenders ? ' is-on' : ''}`}
-            title={liveTenders
-              ? 'Изменения коллег появляются здесь сразу — страницу обновлять не нужно'
-              : 'Нет связи для онлайн-обновлений: данные обновятся при действии или после перезагрузки'}
-          >
-            <span className="tp-live-dot" aria-hidden />
-            {liveTenders ? 'Онлайн' : 'Не в сети'}
-          </span>
           {/* Путь к общей папке всего раздела тендеров — один на все направления
               (app_settings). Путь к папке конкретного тендера — в его строке. */}
           <RootFolderPathButton
@@ -4812,52 +4753,6 @@ ${ATTACHMENT_BLOCK}
               <IconFolderTree size={16} />
             </button>
           )}
-          {hasConstruction && !isScopedManager && (
-            <div className="tender-resp-chip-wrap">
-              <button
-                type="button"
-                className={`tender-resp-chip${respMenuOpen ? ' is-open' : ''}${isAdmin ? ' is-clickable' : ''}`}
-                onClick={() => isAdmin && setRespMenuOpen(o => !o)}
-                title={`Дежурный по тендерам на этой неделе: ${currentResponsible}${isAdmin ? ' — нажмите, чтобы изменить' : ''}`}
-                aria-haspopup={isAdmin ? 'listbox' : undefined}
-                aria-expanded={isAdmin ? respMenuOpen : undefined}
-              >
-                <svg className="tender-resp-chip-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                  <circle cx="12" cy="7" r="4" />
-                </svg>
-                <span className="tender-resp-chip-label">Дежурный по тендерам:</span>
-                <span className="tender-resp-chip-name"><PersonName full={currentResponsible} /></span>
-                {overrideActive && <span className="tender-resp-chip-dot" title="ручная замена на неделю" aria-hidden />}
-                {isAdmin && <span className="tender-resp-chip-caret" aria-hidden>▾</span>}
-              </button>
-              {isAdmin && respMenuOpen && (
-                <div className="tender-resp-menu" role="listbox">
-                  <div className="tender-resp-menu-head">Дежурный на неделю</div>
-                  <button
-                    type="button"
-                    className={`tender-resp-menu-item${!overrideActive ? ' is-current' : ''}`}
-                    onClick={() => { handleClearResponsible(); setRespMenuOpen(false) }}
-                  >
-                    Авто (по расписанию)
-                    {!overrideActive && <span className="tender-resp-menu-check" aria-hidden>✓</span>}
-                  </button>
-                  {TENDER_RESPONSIBLES.map((n) => (
-                    <button
-                      type="button"
-                      key={n}
-                      className={`tender-resp-menu-item${overrideActive && currentResponsible === n ? ' is-current' : ''}`}
-                      onClick={() => { handleSetResponsible(n); setRespMenuOpen(false) }}
-                    >
-                      {n}
-                      {overrideActive && currentResponsible === n && <span className="tender-resp-menu-check" aria-hidden>✓</span>}
-                    </button>
-                  ))}
-                  <div className="tender-resp-menu-hint">Меняется автоматически каждую неделю с понедельника. Ручная замена — до конца недели.</div>
-                </div>
-              )}
-            </div>
-          )}
           {/* «Шаблон письма», «Структура хранения» и предпросмотр напоминания
               переехали на вкладку «Документы»: шапка была перегружена. */}
           <button
@@ -4892,7 +4787,8 @@ ${ATTACHMENT_BLOCK}
         </div>
       </div>
 
-      {/* task 212: Вкладки — «Все тендеры» + по каждому статусу + Шаблон + Удалённые */}
+      {/* task 212: Вкладки — «Все тендеры» + по каждому статусу + Шаблон + Удалённые. Выбор направлений снят — под шапкой пусто. */}
+      {!deptsNone && (
       <div className={`tender-tabs${isMaterialsView ? ' tender-tabs--simple' : ''}`}>
         <button
           className={`tender-tab ${activeTab === 'all' ? 'active' : ''}`}
@@ -4950,9 +4846,10 @@ ${ATTACHMENT_BLOCK}
           )}
         </button>
       </div>
+      )}
 
       {/* Фильтры и таблица (скрываем на вкладке шаблона) */}
-      {activeTab !== 'template' && (<>
+      {!deptsNone && activeTab !== 'template' && (<>
       <div className={`tp-filters${isPhone && !mobileFiltersOpen ? ' is-collapsed' : ''}`}>
         {isPhone && (
           <button
@@ -5394,7 +5291,7 @@ ${ATTACHMENT_BLOCK}
       )}
 
       {/* Вкладка шаблона письма */}
-      {activeTab === 'template' && !isMaterialsView && (
+      {!deptsNone && activeTab === 'template' && !isMaterialsView && (
         <div style={{ padding: '1.5rem' }}>
           <button
             type="button"

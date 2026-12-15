@@ -246,6 +246,13 @@ button.kpe-sum--btn[aria-expanded="true"] .kpe-sum-caret { transform: rotate(180
 .kpe-row.is-highlight td { box-shadow: inset 0 0 0 9999px var(--kpe-hl); transition: box-shadow 0.4s; }
 .kpe-row.is-remote td { box-shadow: inset 0 0 0 9999px var(--kpe-remote); }
 .kpe-row.is-over td.kpe-c-free, .kpe-row.has-over td.kpe-c-free { background: var(--danger-light); }
+/* «Свободно» у разделов и групп (10.12.2026, владелец: полужирным сливалось со «Стоимостью КП») — обычным начертанием и
+   вторичным цветом: видно, но взгляд остаётся на стоимости. Зелёный 0, серый «ничего не распределено» и красная заливка
+   превышения — как были; на превышении текст основным цветом. box-shadow не трогаем — им рисуются выбор строки и край. */
+.kpe-row--section td.kpe-c-free, .kpe-row--group td.kpe-c-free, .kpe-row--aggregate td.kpe-c-free {
+  font-weight: 400; color: var(--text-secondary);
+}
+.kpe-row--section.has-over td.kpe-c-free, .kpe-row--group.has-over td.kpe-c-free { color: var(--text-primary); }
 .kpe-table td.is-cell-sel { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 .kpe-table td.is-editable { cursor: text; }
 .kpe-table td.is-editable:hover { outline: 1px dashed var(--border-color-dark); outline-offset: -3px; }

@@ -5,7 +5,7 @@ import CounterpartySu10Org from './CounterpartySu10Org'
 import CounterpartyVatSelect from './CounterpartyVatSelect'
 import { VAT_NONE, vatSelectValue, vatText } from '../../utils/counterpartyVat'
 import { phoneHref } from '../../utils/phoneFormat'
-import { CP_LIMITED_HINT, CP_LIMITED_LABEL, cpStatusLabel } from '../../utils/counterpartyStatus'
+import { CP_INACTIVE_HINT, CP_INACTIVE_LABEL, cpStatusLabel } from '../../utils/counterpartyStatus'
 import './CounterpartyGeneral.css'
 
 const AFFILIATE_SEARCH_LIMIT = 8
@@ -83,8 +83,8 @@ export default function CounterpartyGeneralTab({
             </Field>
             <Field label="Статус">
               <span
-                className={cp.status === 'blacklist' ? 'cpg-blacklist' : cp.status === 'limited' ? 'cpg-limited' : undefined}
-                title={cp.status === 'limited' ? CP_LIMITED_HINT : undefined}
+                className={cp.status === 'blacklist' ? 'cpg-blacklist' : cp.status === 'inactive' ? 'cpg-inactive' : undefined}
+                title={cp.status === 'inactive' ? CP_INACTIVE_HINT : undefined}
               >
                 {cpStatusLabel(cp.status)}
               </span>
@@ -173,7 +173,7 @@ export default function CounterpartyGeneralTab({
                       {a.name}
                     </button>
                     {a.status === 'blacklist' && <span className="cpg-bl-badge" title="Чёрный список">ЧС</span>}
-                    {a.status === 'limited' && <span className="cpg-limited-badge" title={CP_LIMITED_HINT}>{CP_LIMITED_LABEL}</span>}
+                    {a.status === 'inactive' && <span className="cpg-inactive-badge" title={CP_INACTIVE_HINT}>{CP_INACTIVE_LABEL}</span>}
                     {a.inn && <span className="cpg-affiliate-inn">ИНН {a.inn}</span>}
                     {canEdit && (
                       <button
