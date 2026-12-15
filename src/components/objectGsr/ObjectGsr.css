@@ -3,9 +3,11 @@
    Цвета линий проверены на контраст (светлая тема — на #fff, тёмная — на #1e293b); цвет — не единственный признак:
    у позднего участка есть «+N», в столбце «Откл.» — стрелка, в легенде — подписи.
    15.12.2026 (владелец: «линии некрасивые — немного неоновые, разных цветов, но не по-детски»): у каждого раздела свой оттенок
-   (--gsr-h0…5, класс строки gsr-hue-N — utils/objectGsr.js: gsrSectionHues), смысл полосы — формой: толстая — заказчик, со
-   скобками — общий срок группы, тонкая — подрядчик; красный — только «позже срока». «Неон» — цветная тень у полосы (box-shadow,
-   без filter/blur: под закреплёнными столбцами сотни полос) и светлая кромка сверху. Оттенки на #fff — от 3:1 (графика).
+   (--gsr-h0…5, класс строки gsr-hue-N — utils/objectGsr.js: gsrSectionHues); красный — только «позже срока».
+   В тот же день (владелец: «слишком толстые и неоновые — тонкие линии, небольшое свечение, небольшие точки на концах»): срок —
+   линия 2px с точками на концах всего срока (.gsr-ln, dot-s/dot-e), общий срок группы — с кольцами вместо точек, подрядчик —
+   ниже, темнее и с точками меньше. Свечение — мягкий ореол в фоне линии и тень точки (без filter: сотни полос).
+   Оттенки на #fff — от 3:1 (графика).
    Узкая вкладка — контейнерный запрос по ширине .gsr (часть ширины у бокового меню): ≤ 900 — два столбца, ≤ 640 — телефон. */
 
 .gsr-tab {
@@ -16,8 +18,8 @@
   --gsr-h4: #2563eb;   /* синий      5,2:1 */
   --gsr-h5: #c026d3;   /* пурпурный  4,6:1 */
   --gsr-h: var(--gsr-h0);
-  --gsr-ink: #0f172a;           /* с чем смешивается оттенок у подрядчика и скобок группы: темнее на светлой теме */
-  --gsr-glow: 0.42;             /* сила свечения */
+  --gsr-ink: #0f172a;           /* с чем смешивается оттенок у линии подрядчика: темнее на светлой теме */
+  --gsr-glow: 0.28;             /* сила свечения (ореол линии и точек) */
   --gsr-cust: #0891b2;
   --gsr-cust-soft: rgba(8, 145, 178, 0.10);
   --gsr-ctr: #6a4ce2;
@@ -40,7 +42,7 @@
   --gsr-h4: #60a5fa;
   --gsr-h5: #e879f9;
   --gsr-ink: #f8fafc;
-  --gsr-glow: 0.55;
+  --gsr-glow: 0.45;
   --gsr-cust: #16a3b8;
   --gsr-cust-soft: rgba(22, 163, 184, 0.16);
   --gsr-ctr: #9887ef;
@@ -128,18 +130,12 @@
 .gsr-sel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border-color);
   background: color-mix(in srgb, var(--primary-color) 7%, var(--bg-secondary)); font-size: var(--ui-th); }
 .gsr-sel-bar .gsr-sel-n { font-weight: 600; margin-right: auto; }
-/* Легенда: образцы — серым (смысл — форма), красный — «позже срока», цвета разделов — отдельной строкой точек. */
+/* Легенда: образцы линий — серым (смысл — форма), красный — «позже срока», цвета разделов — отдельной строкой точек. */
 .gsr-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 6px 12px; font-size: var(--ui-th); line-height: var(--ui-th-lh);
   color: var(--text-secondary); border-bottom: 1px solid var(--border-color); --gsr-lg-ink: var(--text-tertiary); }
 .gsr-legend > span { display: inline-flex; align-items: center; gap: 6px; }
-.gsr-lg { display: inline-block; position: relative; width: 22px; height: 10px; border-radius: 5px; flex: none; }
-.gsr-lg.is-cust { background: var(--gsr-lg-ink); }
-.gsr-lg.is-grp { box-shadow: inset 0 0 0 2px var(--gsr-lg-ink); }
-.gsr-lg.is-ctr { background: var(--gsr-lg-ink); height: 5px; border-radius: 3px; }
-.gsr-lg.is-late { background: var(--gsr-late); height: 5px; border-radius: 3px; }
-.gsr-lg.is-base { box-shadow: inset 0 0 0 1.5px var(--gsr-lg-ink);
-  background: repeating-linear-gradient(135deg, var(--gsr-lg-ink) 0 2px, transparent 2px 5px); }
-.gsr-lg.is-ms { width: 9px; height: 9px; background: var(--gsr-lg-ink); transform: rotate(45deg); border-radius: 1px; }
+.gsr-lg { display: inline-block; position: relative; width: 22px; height: 10px; margin: 0 3px; flex: none; }
+.gsr-lg.is-ms { width: 8px; height: 8px; margin: 0 4px; background: var(--gsr-lg-ink); transform: rotate(45deg); border-radius: 1px; }
 .gsr-lg.is-today { width: 0; height: 12px; border-left: 2px solid var(--gsr-today); border-radius: 0; }
 .gsr-lg-dots { display: inline-flex; gap: 3px; }
 .gsr-lg-dots b { width: 8px; height: 8px; border-radius: 50%; background: var(--gsr-h); }
@@ -221,33 +217,56 @@
 .gsr-dev.is-early { color: var(--text-secondary); }
 .gsr-row.is-group .gsr-d { font-weight: 500; }
 
-/* Полосы: оттенок раздела --gsr-h; «неон» — цветная тень (свечение) и светлая кромка сверху. */
+/* Полосы. Блок .gsr-b — прозрачная зона наведения (высота — по виду, раскладка строк в px — ObjectGsrChart), видимое — линия
+   .gsr-ln: полоска 2px по центру фона с мягким ореолом и точки на концах срока (dot-s / dot-e — ::before / ::after,
+   utils/objectGsr.js: lineDots). Те же линии — в окне позиции, легенде и подсказке. */
 .gsr-lanes { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); }
-.gsr-b { position: absolute; border-radius: 4px; z-index: 1;
-  --gsr-glow-c: color-mix(in srgb, var(--gsr-h) calc(var(--gsr-glow) * 100%), transparent); }
-.gsr-b.is-win { background: color-mix(in srgb, var(--gsr-h) 9%, transparent); border-radius: 3px; z-index: 0; }
-.gsr-b.is-cust { height: 12px; border-radius: 6px; background: var(--gsr-h);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 0 0 1px color-mix(in srgb, var(--gsr-h) 22%, transparent), 0 1px 8px -1px var(--gsr-glow-c); }
-/* Добавлено к исходному графику — штриховка оттенком раздела. */
-.gsr-b.is-add { height: 12px; border-radius: 6px; box-shadow: inset 0 0 0 1.5px var(--gsr-h);
-  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--gsr-h) 55%, transparent) 0 3px, color-mix(in srgb, var(--gsr-h) 12%, var(--bg-secondary)) 3px 6px); }
-.gsr-b.is-cut, .gsr-b.is-base { height: 12px; border-radius: 6px; border: 1.5px dashed var(--text-tertiary); background: none; }
-.gsr-b.is-ctr { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--gsr-h) 68%, var(--gsr-ink)); }
-.gsr-b.is-ctr.has-late { border-radius: 3px 0 0 3px; }
-.gsr-b.is-late { height: 6px; background: var(--gsr-late); border-radius: 0 3px 3px 0;
-  box-shadow: 0 1px 6px -1px color-mix(in srgb, var(--gsr-late) 55%, transparent); }
-.gsr-b.is-late.is-whole { border-radius: 3px; }
+.gsr-b { position: absolute; z-index: 1; }
+.gsr-ln {
+  --gsr-lc: var(--gsr-h);   /* цвет линии и точек */
+  --gsr-lw: 2px;            /* толщина */
+  --gsr-dot: 6px;           /* точка на конце */
+  --gsr-halo: color-mix(in srgb, var(--gsr-lc) calc(var(--gsr-glow) * 100%), transparent);
+  background:
+    linear-gradient(var(--gsr-lc), var(--gsr-lc)) center / 100% var(--gsr-lw) no-repeat,
+    linear-gradient(transparent, var(--gsr-halo), transparent) center / 100% calc(var(--gsr-lw) + 6px) no-repeat;
+}
+.gsr-ln.dot-s::before, .gsr-ln.dot-e::after {
+  content: ''; position: absolute; top: 50%; width: var(--gsr-dot); height: var(--gsr-dot); margin-top: calc(var(--gsr-dot) / -2);
+  box-sizing: border-box; border-radius: 50%; background: var(--gsr-lc); box-shadow: 0 0 4px var(--gsr-halo);
+}
+.gsr-ln.dot-s::before { left: calc(var(--gsr-dot) / -2); }
+.gsr-ln.dot-e::after { right: calc(var(--gsr-dot) / -2); }
+/* Общий срок раздела или группы — кольца на концах (у позиции — точки), линия — от кольца до кольца. */
+.gsr-ln.is-grp { --gsr-dot: 8px; background-size: calc(100% - var(--gsr-dot)) var(--gsr-lw), calc(100% - var(--gsr-dot)) calc(var(--gsr-lw) + 6px); }
+.gsr-ln.is-grp::before, .gsr-ln.is-grp::after { background: none; border: 2px solid var(--gsr-lc); }
+/* Подрядчик — под сроком заказчика, темнее (светлее на тёмной теме) и с точками меньше; позже срока — красный хвост. */
+.gsr-ln:is(.is-ctr, .is-grpctr) { --gsr-lc: color-mix(in srgb, var(--gsr-h) 68%, var(--gsr-ink)); --gsr-dot: 4px; }
+.gsr-ln:is(.is-late, .is-grplate) { --gsr-lc: var(--gsr-late); --gsr-dot: 4px; }
+/* Добавлено к исходному графику — штрихи оттенком раздела; исходный (убранное) — серые штрихи. Без ореола. */
+.gsr-ln.is-add { background: repeating-linear-gradient(90deg, var(--gsr-lc) 0 4px, transparent 4px 7px) center / 100% var(--gsr-lw) no-repeat; }
+.gsr-ln:is(.is-cut, .is-base) { --gsr-lc: var(--text-tertiary); --gsr-halo: transparent;
+  background: repeating-linear-gradient(90deg, var(--gsr-lc) 0 3px, transparent 3px 6px) center / 100% var(--gsr-lw) no-repeat; }
+/* Одним куском короче двух точек (ObjectGsrChart: is-short) — капсула без точек, у группы — полая; не уже 6 / 10 px. */
+.gsr-ln.is-short { background: none; }
+.gsr-ln.is-short::after { content: none; }
+.gsr-ln.is-short::before { left: 50%; width: max(100%, 6px); height: calc(var(--gsr-lw) + 2px); margin-top: calc(var(--gsr-lw) / -2 - 1px);
+  transform: translateX(-50%); border-radius: 2px; }
+.gsr-ln.is-grp.is-short::before { width: max(100%, 10px); height: 8px; margin-top: -4px; border-radius: 4px; }
+.gsr-b:is(.is-cust, .is-add, .is-cut, .is-base, .is-grp) { height: 12px; }
+.gsr-b:is(.is-ctr, .is-late) { height: 6px; }
+.gsr-b:is(.is-grpctr, .is-grplate) { height: 4px; }
+/* Срок заказчика за линиями подрядчиков — едва заметная подложка. */
+.gsr-b.is-win { background: color-mix(in srgb, var(--gsr-h) 7%, transparent); border-radius: 3px; z-index: 0; }
 .gsr-blbl { position: absolute; z-index: 1; font-size: var(--ui-hint); line-height: 1; font-weight: 600; color: var(--gsr-late);
-  white-space: nowrap; padding-left: 4px; transform: translateY(-1px); }
-/* Общий срок раздела или группы — светящийся контур (полая «трубка») с лёгкой заливкой: отличается от сплошной полосы позиции. */
-.gsr-b.is-grp { height: 10px; border-radius: 5px; background: color-mix(in srgb, var(--gsr-h) 16%, var(--bg-secondary));
-  box-shadow: inset 0 0 0 2px var(--gsr-h), 0 1px 8px -1px var(--gsr-glow-c); }
-.gsr-b.is-grpctr { height: 4px; background: color-mix(in srgb, var(--gsr-h) 68%, var(--gsr-ink)); opacity: 0.85; border-radius: 2px; }
-.gsr-b.is-grpctr.has-late { border-radius: 2px 0 0 2px; }
-.gsr-b.is-grplate { height: 4px; background: var(--gsr-late); border-radius: 0 2px 2px 0; }
-.gsr-b.is-grplate.is-whole { border-radius: 2px; }
-.gsr-b.is-ms { width: 12px; height: 12px; background: var(--gsr-h); transform: rotate(45deg); border-radius: 2px;
-  box-shadow: 0 0 0 2px var(--bg-secondary), 0 0 8px 1px var(--gsr-glow-c); }
+  white-space: nowrap; padding-left: 6px; transform: translateY(-1px); }
+/* Веха — небольшой ромб (не путать с точкой конца), центр — в дне вехи. */
+.gsr-b.is-ms { width: 9px; height: 9px; background: var(--gsr-h); transform: translate(-50%, -50%) rotate(45deg); border-radius: 1.5px;
+  box-shadow: 0 0 5px color-mix(in srgb, var(--gsr-h) calc(var(--gsr-glow) * 100%), transparent); }
+/* Легенда — те же линии серым и без ореола (после общих правил .gsr-ln); красный — только «позже срока». */
+.gsr-legend .gsr-ln { --gsr-lc: var(--gsr-lg-ink); --gsr-halo: transparent; }
+.gsr-legend .gsr-ln.is-ctr { --gsr-lc: var(--text-secondary); }
+.gsr-legend .gsr-ln.is-late { --gsr-lc: var(--gsr-late); }
 .gsr-mslbl { position: absolute; z-index: 1; font-size: var(--ui-th); line-height: var(--ui-th-lh); color: var(--text-primary); white-space: nowrap;
   padding-left: 12px; transform: translateY(-50%); }
 .gsr-mslbl.is-flip { padding-left: 0; padding-right: 12px; transform: translate(-100%, -50%); }
@@ -268,11 +287,12 @@
 [data-theme='dark'] .gsr-tip { background: #f1f5f9; color: #0f172a; }
 .gsr-tip b { font-weight: 600; display: block; }
 .gsr-tip-row { display: flex; align-items: center; gap: 6px; margin-top: 3px; }
-.gsr-tip-sw { width: 12px; height: 6px; border-radius: 3px; flex: none; }
-.gsr-tip-sw.is-cust { background: var(--gsr-h); }
-.gsr-tip-sw.is-ctr { height: 4px; background: var(--gsr-h); opacity: 0.75; }
-.gsr-tip-sw.is-grp { box-shadow: inset 0 0 0 1.5px var(--gsr-h); }
-.gsr-tip-sw.is-base { border: 1px dashed currentColor; }
+.gsr-tip-sw { position: relative; width: 14px; height: 8px; margin: 0 3px; flex: none; }
+.gsr-tip-sw.is-grp { --gsr-dot: 7px; }
+/* Подсказка тёмная на светлой теме и светлая на тёмной: подрядчик смешивается с противоположным цветом. */
+.gsr-tip { --gsr-ink: #f8fafc; }
+[data-theme='dark'] .gsr-tip { --gsr-ink: #0f172a; }
+.gsr-tip .gsr-ln:is(.is-cut, .is-base) { --gsr-lc: currentColor; }
 .gsr-tip-late { color: #ff8a8a; font-weight: 600; }
 [data-theme='dark'] .gsr-tip-late { color: #b91c1c; }
 
@@ -316,7 +336,7 @@
 .gsr-mini-ax { grid-column: 2; display: flex; justify-content: space-between; font-size: var(--ui-hint); color: var(--text-secondary); }
 .gsr-ctr { display: grid; grid-template-columns: 10px 1fr auto; gap: 4px 10px; align-items: start; padding: 8px 0; border-top: 1px dashed var(--border-color); }
 .gsr-ctr:first-of-type { border-top: 0; }
-.gsr-ctr-dot { width: 10px; height: 10px; border-radius: 3px; background: color-mix(in srgb, var(--gsr-h) 68%, var(--gsr-ink)); margin-top: 5px; }
+.gsr-ctr-dot { width: 8px; height: 8px; border-radius: 50%; background: color-mix(in srgb, var(--gsr-h) 68%, var(--gsr-ink)); margin: 6px 0 0 1px; }
 .gsr-ctr-nm { font-weight: 500; overflow-wrap: anywhere; }
 .gsr-ctr-meta { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: var(--ui-th); color: var(--text-secondary); align-items: center; }
 .gsr-ctr-note { grid-column: 2 / 4; font-size: var(--ui-th); color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -5,7 +5,7 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  contractorDeviation, contractorSegments, customerSegments, dayOf, daysWord, fmtDay, isoOf, moveWithinSiblings, nodePath, plural,
+  contractorDeviation, contractorSegments, customerSegments, dayOf, daysWord, fmtDay, isoOf, lineDots, moveWithinSiblings, nodePath, plural,
   signedDays, siblingsOf, ungroupPlan,
 } from '../../utils/objectGsr'
 import { applyGsrPlacement, deleteGsrContractor, deleteGsrItem, updateGsrContractor, updateGsrItem } from '../../services/objectGsr'
@@ -54,30 +54,32 @@ function MiniChart({ n }) {
   const wpc = (s, e) => `${Math.max(1, ((e - s + 1) / span) * 100)}%`
   // !!: без сдвига (0) React вывел бы «0», и подписи мини-диаграммы съезжали на столбец (до 15.12.2026).
   const shifted = !!(n.shiftS || n.shiftE) && n.bs !== null && n.be !== null
+  const cust = customerSegments(n)
+  const custDots = lineDots(cust, n.cs, n.ce)
   return (
     <div className="gsr-mini" aria-hidden="true">
       <div className="gsr-k">Заказчик</div>
       <div className="gsr-mini-tr">
-        {customerSegments(n).map((s) => <div key={`${s.kind}${s.a}`} className={`gsr-b is-${s.kind}`} style={{ left: pc(s.a), width: wpc(s.a, s.b) }} />)}
+        {cust.map((s, i) => <div key={`${s.kind}${s.a}`} className={`gsr-b gsr-ln is-${s.kind}${custDots[i]}`} style={{ left: pc(s.a), width: wpc(s.a, s.b) }} />)}
       </div>
       {shifted && (
         <>
           <div className="gsr-k">Исходный</div>
-          <div className="gsr-mini-tr"><div className="gsr-b is-base" style={{ left: pc(n.bs), width: wpc(n.bs, n.be) }} /></div>
+          <div className="gsr-mini-tr"><div className="gsr-b gsr-ln is-base dot-s dot-e" style={{ left: pc(n.bs), width: wpc(n.bs, n.be) }} /></div>
         </>
       )}
       {n.ctrs.map((k) => {
         const segs = contractorSegments(n, k)
-        const late = segs.some((s) => s.kind === 'late')
+        const dots = lineDots(segs)
         return (
           <span key={k.id} style={{ display: 'contents' }}>
             <div className="gsr-k" title={k.name || k.tender}>{k.name || k.tender || 'Подрядчик'}</div>
             <div className="gsr-mini-tr">
               <div className="gsr-b is-win" style={{ left: pc(n.cs), width: wpc(n.cs, n.ce) }} />
-              {segs.map((s) => (
+              {segs.map((s, j) => (
                 <div
                   key={s.kind}
-                  className={s.kind === 'late' ? `gsr-b is-late${segs.length === 1 ? ' is-whole' : ''}` : `gsr-b is-ctr${late ? ' has-late' : ''}`}
+                  className={`gsr-b gsr-ln is-${s.kind}${dots[j]}`}
                   style={{ left: pc(s.a), width: wpc(s.a, s.b) }}
                 />
               ))}

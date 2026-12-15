@@ -85,15 +85,15 @@ function saveLevel(objectId, level) {
 
 const EMPTY = { loading: true, loaded: false, available: false, reason: null, items: [], contractors: [], error: '' }
 
-// Легенда — формы полос (цвет — раздел, кроме красного «позже срока»); строки — только для того, что есть на диаграмме.
+// Легенда — образцы линий серым (цвет — раздел, кроме красного «позже срока»); строки — только для того, что есть на диаграмме.
 function Legend({ has }) {
   return (
     <div className="gsr-legend" aria-label="Обозначения">
-      {has.cust && <span><i className="gsr-lg is-cust" />Срок заказчика</span>}
-      {has.group && <span><i className="gsr-lg is-grp" />Общий срок раздела или группы</span>}
-      {has.ctr && <span><i className="gsr-lg is-ctr" />Подрядчик</span>}
-      {has.late && <span><i className="gsr-lg is-late" />Подрядчик позже срока</span>}
-      {has.shift && <span><i className="gsr-lg is-base" />Сдвиг от исходного графика</span>}
+      {has.cust && <span><i className="gsr-lg gsr-ln is-cust dot-s dot-e" />Срок заказчика</span>}
+      {has.group && <span><i className="gsr-lg gsr-ln is-grp dot-s dot-e" />Общий срок раздела или группы</span>}
+      {has.ctr && <span><i className="gsr-lg gsr-ln is-ctr dot-s dot-e" />Подрядчик</span>}
+      {has.late && <span><i className="gsr-lg gsr-ln is-late dot-e" />Подрядчик позже срока</span>}
+      {has.shift && <span><i className="gsr-lg gsr-ln is-base dot-s dot-e" />Сдвиг от исходного графика</span>}
       {has.ms && <span><i className="gsr-lg is-ms" />Веха</span>}
       {has.today && <span><i className="gsr-lg is-today" />Сегодня</span>}
       <span className="gsr-lg-hues">

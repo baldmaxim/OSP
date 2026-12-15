@@ -26,7 +26,7 @@ import { chromium } from 'playwright'
 import * as XLSX from 'xlsx'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
-  dayOf, isoOf, fmtDay, plural, signedDays, buildGsrTree, contractorDeviation, nodePath, gsrSummary, customerSegments,
+  dayOf, isoOf, fmtDay, plural, signedDays, buildGsrTree, contractorDeviation, nodePath, gsrSummary, customerSegments, lineDots,
   contractorSegments, gsrRange, gsrScale, isGroupOpen, visibleGsrRows, headerLevels, describeGsrLog, parseCellDate,
   guessGsrColumns, codeAncestors, parseGsrRows, importPayload, moveWithinSiblings, nextSortOrder, groupPlan, ungroupPlan,
   isColumnNumbersRow, gsrSearchHits, gsrSearchCount, gsrExportRows, GSR_EXPORT_HEADER, GSR_HUES, gsrSectionHues, gsrLegend,
@@ -135,6 +135,18 @@ describe('ГСР объекта — даты и дерево', () => {
     assert.deepEqual(contractorSegments(b, b.ctrs[0]).map((s) => s.kind), ['ctr'])
     assert.deepEqual(contractorSegments(b, { s: dayOf('2027-03-01'), e: dayOf('2027-03-05') }).map((s) => s.kind), ['late'], 'начал после срока')
     assert.deepEqual(contractorSegments(b, { s: null, e: null }), [])
+  })
+
+  it('точки на концах линии — у всего срока, а не у каждого куска (15.12.2026)', () => {
+    const t = buildGsrTree(ITEMS, CTRS)
+    const d = t.byId.get('d')
+    // Исходный кусок слева без точек; срок 05.03–10.06: точка в начале общего куска, в конце добавленного.
+    assert.deepEqual(lineDots(customerSegments(d), d.cs, d.ce), ['', ' dot-s', ' dot-e'])
+    const b = t.byId.get('b')
+    assert.deepEqual(lineDots(customerSegments(b), b.cs, b.ce), [' dot-s dot-e'])
+    assert.deepEqual(lineDots(contractorSegments(b, b.ctrs[1])), [' dot-s', ' dot-e'], 'в срок + позже: точки не на стыке')
+    assert.deepEqual(lineDots(contractorSegments(b, b.ctrs[0])), [' dot-s dot-e'])
+    assert.deepEqual(lineDots([]), [])
   })
 
   it('сводка: срок по позициям, позже срока, разных подрядчиков', () => {
@@ -718,12 +730,67 @@ describe('ГСР объекта — вкладка (стенд)', { skip: !launc
         assert.doesNotMatch(legend, /Подрядчик|Сдвиг/)
         assert.equal(await page.locator('.gsr-chip').count(), 0, 'без подрядчиков — без плашки «Подрядчики не назначены»')
         // Соседние разделы — разного цвета; подпозиция — цвета своего раздела.
-        const colors = await page.locator('.gsr-row .gsr-b.is-grp').evaluateAll((els) => els.slice(0, 3).map((e) => getComputedStyle(e).boxShadow))
+        const colors = await page.locator('.gsr-row .gsr-b.is-grp').evaluateAll((els) => els.slice(0, 3).map((e) => getComputedStyle(e, '::before').borderTopColor))
         assert.equal(new Set(colors).size, 3, colors.join(' | '))
         assert.deepEqual(errors, [])
       } finally {
         await close()
       }
+    }
+  })
+
+  // 15.12.2026, владелец: «слишком толстые и неоновые — тонкие линии, небольшое свечение, небольшие точки на концах».
+  it('полосы — тонкие линии с точками на концах срока; у группы — кольца; подсказка ловится рядом с линией', async () => {
+    const { page, errors, close } = await open({ query: 'gsr=sample' })
+    try {
+      await level(page, 'Все')
+      const look = (sel) => page.locator(sel).evaluateAll((els) => els.map((e) => {
+        const cs = getComputedStyle(e)
+        const pseudo = (p) => { const s = getComputedStyle(e, p); return s.content === 'none' ? null : { w: s.width, ring: s.borderTopWidth, fill: s.backgroundColor } }
+        return { cls: [...e.classList].filter((c) => /^(is-|dot-)/.test(c)).join(' '), size: cs.backgroundSize, shadow: cs.boxShadow, s: pseudo('::before'), e: pseudo('::after') }
+      }))
+      // Позиция: линия 2px без тени у блока, точки 6px на обоих концах.
+      const [cust] = await look('.gsr-row[data-id="gi-g2-1-1"] .gsr-b.is-cust')
+      assert.match(cust.size, /^100% 2px,/, JSON.stringify(cust))
+      assert.equal(cust.shadow, 'none')
+      assert.deepEqual([cust.s?.w, cust.e?.w], ['6px', '6px'], JSON.stringify(cust))
+      // Подрядчик позже срока: точка в начале «в срок» и в конце красного хвоста, на стыке — нет.
+      const ctr = await look('.gsr-row[data-id="gi-g2-1-1"] .gsr-b:is(.is-ctr, .is-late)')
+      assert.deepEqual(ctr.map((b) => b.cls), ['is-ctr dot-s', 'is-late dot-e'])
+      assert.ok(ctr[0].s && !ctr[0].e && !ctr[1].s && ctr[1].e, JSON.stringify(ctr))
+      // Сдвиг от исходного: точки только у концов текущего срока, исходный кусок — без точек.
+      const shifted = await look('.gsr-row[data-id="gi-g2-2"] .gsr-b:is(.is-cust, .is-add, .is-cut)')
+      assert.ok(shifted.length >= 2, JSON.stringify(shifted))
+      assert.equal(shifted.filter((b) => b.s).length, 1, JSON.stringify(shifted))
+      assert.equal(shifted.filter((b) => b.e).length, 1, JSON.stringify(shifted))
+      // Группа: кольца (обводка 2px без заливки), линия — между кольцами.
+      const [grp] = await look('.gsr-row[data-id="gi-g2"] .gsr-b.is-grp')
+      assert.deepEqual([grp.s?.ring, grp.s?.fill, grp.e?.ring], ['2px', 'rgba(0, 0, 0, 0)', '2px'], JSON.stringify(grp))
+      assert.match(grp.size, /^calc\(100% - 8px\) 2px,/, JSON.stringify(grp))
+      // Зона наведения — шире линии: подсказка открывается и в 4px от неё.
+      const bb = await page.locator('.gsr-row[data-id="gi-g2-1-1"] .gsr-b.is-cust').boundingBox()
+      await page.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2 + 4)
+      await page.locator('.gsr-tip').waitFor()
+      assert.match(await page.locator('.gsr-tip').innerText(), /Шпунтовое ограждение/)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+    // «Весь срок» на 1366: неделя — около 10 px; короче двух точек — капсула без точек, а не «гантель».
+    const big = await open({ query: 'gsr=big', viewport: { width: 1366, height: 768 } })
+    try {
+      await level(big.page, 'Все')
+      const bars = await big.page.locator('.gsr-b.gsr-ln.is-cust.dot-s.dot-e').evaluateAll((els) => els.map((e) => ({
+        w: e.getBoundingClientRect().width, short: e.classList.contains('is-short'), after: getComputedStyle(e, '::after').content,
+        pill: getComputedStyle(e, '::before').width,
+      })))
+      const short = bars.filter((b) => b.short)
+      assert.ok(short.length > 0, `есть короткие: ${bars.map((b) => b.w.toFixed(1)).slice(0, 20)}`)
+      for (const b of bars) assert.equal(b.short, b.w < 14, JSON.stringify(b))
+      for (const b of short) assert.ok(b.after === 'none' && parseFloat(b.pill) >= 6, JSON.stringify(b))
+      assert.deepEqual(big.errors, [])
+    } finally {
+      await big.close()
     }
   })
 

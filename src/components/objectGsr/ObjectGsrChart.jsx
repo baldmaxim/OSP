@@ -2,9 +2,10 @@
 // Откл.», даты строкой под наименованием) и шкала времени с прокруткой внутри. Полосы — в px от шкалы (utils/objectGsr.js:
 // customerSegments, contractorSegments, gsrScale). Строки — React.memo: наведение их не перерисовывает, подсказка —
 // один общий узел (GsrTip), события — на всей сетке. Цвет строки — оттенок её раздела (класс gsr-hue-N, utils/objectGsr.js:
-// gsrSectionHues); «Откл.» — только когда в ГПР есть подрядчики (layout.dev). Шкалу можно тянуть мышью (usePan).
+// gsrSectionHues); полоса — прозрачная зона наведения, видна тонкая линия с точками на концах срока (gsr-ln, dot-s/dot-e —
+// utils/objectGsr.js: lineDots). «Откл.» — только когда в ГПР есть подрядчики (layout.dev). Шкалу можно тянуть мышью (usePan).
 import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
-import { contractorSegments, customerSegments, daysWord, fmtDay, plural, signedDays } from '../../utils/objectGsr'
+import { contractorSegments, customerSegments, daysWord, fmtDay, lineDots, plural, signedDays } from '../../utils/objectGsr'
 import { IconArrowUpRight, IconChevronRight, IconComment, IconShift } from '../icons/ActionIcons'
 
 const LANE_CUST = 12
@@ -22,6 +23,11 @@ function contractorLines(n) {
   return lines
 }
 
+// Линия одним куском короче двух своих точек — капсула без точек (иначе точки сливаются в «гантель»: на «Весь срок» —
+// около 1 px на день, неделя — 7 px). Пороги — две точки и просвет: позиция 6 px, подрядчик 4 px, кольцо группы 8 px.
+const SHORT_PX = { cust: 14, add: 14, ctr: 10, late: 10, grp: 18, grpctr: 10, grplate: 10 }
+const ln = (kind, dots, w) => `gsr-b gsr-ln is-${kind}${dots}${dots === ' dot-s dot-e' && w < SHORT_PX[kind] ? ' is-short' : ''}`
+
 function lanesHeight(lineCount) {
   return LANE_CUST + (lineCount ? 4 + lineCount * 7 + (lineCount - 1) * 3 : 0)
 }
@@ -29,14 +35,15 @@ function lanesHeight(lineCount) {
 function GroupBars({ n, sc }) {
   const E = n.E ?? n.S
   const segs = n.KS !== null || n.KE !== null ? contractorSegments({ due: E }, { s: n.KS, e: n.KE }) : []
-  const hasLate = segs.some((s) => s.kind === 'late')
+  const dots = lineDots(segs)
+  const w = sc.width(n.S, E)
   return (
     <div className="gsr-lanes" style={{ height: segs.length ? 18 : 12 }}>
-      <div className="gsr-b is-grp" data-tip={n.id} style={{ left: sc.x(n.S), width: sc.width(n.S, E), top: 0 }} />
-      {segs.map((s) => (
+      <div className={ln('grp', ' dot-s dot-e', w)} data-tip={n.id} style={{ left: sc.x(n.S), width: w, top: 0 }} />
+      {segs.map((s, i) => (
         <div
           key={s.kind}
-          className={s.kind === 'late' ? `gsr-b is-grplate${segs.length === 1 ? ' is-whole' : ''}` : `gsr-b is-grpctr${hasLate ? ' has-late' : ''}`}
+          className={ln(`grp${s.kind === 'late' ? 'late' : 'ctr'}`, dots[i], sc.width(s.a, s.b))}
           data-tip={n.id}
           style={{ left: sc.x(s.a), width: sc.width(s.a, s.b), top: 13 }}
         />
@@ -49,7 +56,7 @@ function MilestoneBar({ n, sc }) {
   const left = sc.x(n.msDay)
   return (
     <div className="gsr-lanes" style={{ height: 12 }}>
-      <div className="gsr-b is-ms" data-tip={n.id} style={{ left: left - 6, top: 0 }} />
+      <div className="gsr-b is-ms" data-tip={n.id} style={{ left, top: 6 }} />
       <span className={`gsr-mslbl gsr-num${left + 96 > sc.W ? ' is-flip' : ''}`} style={{ left, top: 6 }}>{fmtDay(n.msDay)}</span>
     </div>
   )
@@ -58,23 +65,26 @@ function MilestoneBar({ n, sc }) {
 function ItemBars({ n, sc, lines }) {
   const shown = lines.slice(0, MAX_LINES)
   const h = lanesHeight(shown.length)
+  const cust = customerSegments(n)
+  const custDots = lineDots(cust, n.cs, n.ce)
   return (
     <div className="gsr-lanes" style={{ height: h }}>
       {shown.length > 0 && (
         <div className="gsr-b is-win" style={{ left: sc.x(n.cs), width: sc.width(n.cs, n.ce), top: 0, height: h }} />
       )}
-      {customerSegments(n).map((s) => (
-        <div key={`${s.kind}${s.a}`} className={`gsr-b is-${s.kind}`} data-tip={n.id} style={{ left: sc.x(s.a), width: sc.width(s.a, s.b), top: 0 }} />
+      {cust.map((s, i) => (
+        <div key={`${s.kind}${s.a}`} className={ln(s.kind, custDots[i], sc.width(s.a, s.b))} data-tip={n.id} style={{ left: sc.x(s.a), width: sc.width(s.a, s.b), top: 0 }} />
       ))}
       {shown.map(({ k, segs }, i) => {
         const top = LANE_TOP + i * LANE_STEP
         const late = segs.find((s) => s.kind === 'late')
+        const dots = lineDots(segs)
         return (
           <span key={k.id}>
-            {segs.map((s) => (
+            {segs.map((s, j) => (
               <div
                 key={s.kind}
-                className={s.kind === 'late' ? `gsr-b is-late${segs.length === 1 ? ' is-whole' : ''}` : `gsr-b is-ctr${late ? ' has-late' : ''}`}
+                className={ln(s.kind, dots[j], sc.width(s.a, s.b))}
                 data-tip={n.id}
                 style={{ left: sc.x(s.a), width: sc.width(s.a, s.b), top }}
               />
@@ -201,9 +211,9 @@ function TipBody({ n }) {
     return (
       <>
         <b>{n.name}</b>
-        <div className="gsr-tip-row"><i className="gsr-tip-sw is-grp" />Заказчик: {fmtDay(n.S)} — {fmtDay(n.E ?? n.S)}</div>
+        <div className="gsr-tip-row"><i className="gsr-tip-sw gsr-ln is-grp dot-s dot-e" />Заказчик: {fmtDay(n.S)} — {fmtDay(n.E ?? n.S)}</div>
         {(n.KS !== null || n.KE !== null) && (
-          <div className="gsr-tip-row"><i className="gsr-tip-sw is-ctr" />Подрядчики: {fmtDay(n.KS ?? n.KE)} — {fmtDay(n.KE ?? n.KS)}</div>
+          <div className="gsr-tip-row"><i className="gsr-tip-sw gsr-ln is-ctr dot-s dot-e" />Подрядчики: {fmtDay(n.KS ?? n.KE)} — {fmtDay(n.KE ?? n.KS)}</div>
         )}
         {n.lateN > 0 && (
           <div className="gsr-tip-row gsr-tip-late">
@@ -216,15 +226,15 @@ function TipBody({ n }) {
   return (
     <>
       <b>{n.name}</b>
-      <div className="gsr-tip-row"><i className="gsr-tip-sw is-cust" />Заказчик: {fmtDay(n.cs)} — {fmtDay(n.ce)}</div>
+      <div className="gsr-tip-row"><i className="gsr-tip-sw gsr-ln is-cust dot-s dot-e" />Заказчик: {fmtDay(n.cs)} — {fmtDay(n.ce)}</div>
       {(n.shiftS || n.shiftE) ? (
-        <div className="gsr-tip-row"><i className="gsr-tip-sw is-base" />Исходный: {fmtDay(n.bs)} — {fmtDay(n.be)}</div>
+        <div className="gsr-tip-row"><i className="gsr-tip-sw gsr-ln is-base dot-s dot-e" />Исходный: {fmtDay(n.bs)} — {fmtDay(n.be)}</div>
       ) : null}
       {n.ctrs.map((k) => {
         const late = k.e !== null && n.due !== null ? k.e - n.due : 0
         return (
           <div key={k.id} className="gsr-tip-row">
-            <i className="gsr-tip-sw is-ctr" />
+            <i className="gsr-tip-sw gsr-ln is-ctr dot-s dot-e" />
             <span>
               {[k.name, k.tender && `тендер ${k.tender}`].filter(Boolean).join(' · ') || 'Подрядчик'}: {fmtDay(k.s)} — {fmtDay(k.e)}
               {late > 0 && <span className="gsr-tip-late"> +{late} {daysWord(late)}</span>}
