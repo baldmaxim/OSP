@@ -13,6 +13,7 @@ import {
   DOC_REVIEW_ME_REASON, DOC_REVIEW_INDEX_REASON, DOC_REVIEW_REQUEST_REASON, DOC_REVIEW_CONTRACT_REASON, DOC_REVIEW_FILE_REASON,
   DOC_REVIEW_FILE_HEAD_REASON,
 } from './routes/docReview.js'
+import { TENDERS_API_ME_URL, TENDERS_API_FILES_URL, TENDERS_API_ME_REASON, TENDERS_API_FILES_REASON } from './lib/tendersApi.js'
 
 export const OPEN_ROUTES = [
   // В-доп.8: владелец утвердил отдельный scope/key, только собственная БД + шлюз.
@@ -28,6 +29,10 @@ export const OPEN_ROUTES = [
   // выгрузки с HEAD: клиент проверяет размер и ETag, не читая объект.
   { method: 'GET', url: DOC_REVIEW_FILE_URL, kind: 'apiKey', reason: DOC_REVIEW_FILE_REASON },
   { method: 'HEAD', url: DOC_REVIEW_FILE_URL, kind: 'apiKey', reason: DOC_REVIEW_FILE_HEAD_REASON },
+  // Внешний API «Тендеры» (решение владельца 15.12.2026): служебный ключ портала с разделом tenders в заголовке X-API-Key. Данные — шлюз
+  // /api/db/* (уже в списке), здесь — проверка ключа и файлы тендеров. Регистрируются всегда; без шлюза (прежний портал) — 503.
+  { method: 'GET', url: TENDERS_API_ME_URL, kind: 'apiKey', reason: TENDERS_API_ME_REASON },
+  { method: 'POST', url: TENDERS_API_FILES_URL, kind: 'apiKey', reason: TENDERS_API_FILES_REASON },
   {
     method: 'GET', url: '/api/health', kind: 'open',
     reason: 'Проверка «служба жива» для выкладки и мониторинга: отдаёт только признаки настройки, без данных',

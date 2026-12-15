@@ -1187,6 +1187,28 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   настоящий nginx).
 - **Тесты.** `tests/osp-api/doc-review-*.test.mjs` (хеш, пакеты и индекс, ключ и методы, файлы, пересчёт SHA-256, OpenAPI и инструкция), `tests/osp-api/access.test.mjs` (снимок прав).
 
+### API «Тендеры» для внешних процессов (служебный ключ `tenders`, миграция 20270328)
+
+Решение владельца 15.12.2026: всё, что делает раздел «Тендеры» веб-версии (с «Тендерами на материалы» и «ВОРами и РД»), — для
+автоматизации по ключу. Инструкция потребителю — [`docs/TENDERS_API.md`](../../docs/TENDERS_API.md).
+
+- **Ключ** — отдельный вид ключа портала (`TENDERS_SCOPE` в `src/lib/apiKeys.js`, как `doc_review`): ровно одно право `tenders`,
+  только выпущенный в портале; из `RATES_API_KEYS` не задаётся, API расценок не открывает. Только заголовок `X-API-Key`; вместе с
+  `Authorization` — 400. Пределы — `tendersApiPerKey` / `tendersApiConcurrentPerKey` (`src/lib/limits.js`).
+- **Служебный, без учётки** (решение владельца после разбора последствий): шлюз отдаёт в PostgREST `osp_role = service_role` без
+  `sub` — правила базы по строкам и запреты «без вошедшего — без проверки» к ключу не применяются, автор пуст. Граница — в шлюзе
+  (`src/lib/tendersApi.js`, `evaluateKeyRule` в `src/lib/dbSections.js`): засчитываются только варианты `any` с разделами
+  `tenders`, `tenders_materials`, `vors`; роль и «администратор» — нет; `"employee"` — только чтение справочников
+  `REFERENCE_TABLES`; справочное чтение — всегда `enforce`. **Новая таблица в карте с правилом этих разделов сразу открыта ключу.**
+- **Данные** — `/api/db/*` (`src/routes/dbGateway.js`). **Файлы** — `POST /api/tenders-api/v1/files` (обработчик общий с
+  `/api/fn/s3-presign`, `src/routes/s3Presign.js`): владельцы — тендер, документ тендера, заявка на ВОР (`FILE_OWNER_TABLES`),
+  плюс действие `list`. Проверка ключа — `GET /api/tenders-api/v1/me`. Без шлюза (прежний портал) — 503.
+- **Журнал** — `osp_private.api_key_calls`, ресурс `tenders:<таблица>` | `tenders:rpc/<функция>` | `tenders:files:<действие>`.
+- Миграция `migration/yandex/20270328_api_keys_tenders.sql` (+ `.check.sql`, `migration/backup/checks/`), откат —
+  `migration/rollback/20270328_api_keys_tenders_rollback.sql` (после выпуска ключа отказывает). Порядок: `migrate`, затем `both`.
+- Тесты — `tests/osp-api/tenders-api.test.mjs` (права ключа по карте, шлюз), `api-keys.test.mjs` (миграция, выпуск),
+  `access.test.mjs` (эталоны).
+
 ## Запуск
 
 ```bash

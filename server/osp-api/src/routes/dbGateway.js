@@ -29,6 +29,10 @@
 // (src/lib/sectionRights.js). Подрядчик проходит вместо карты свой явный список (src/data/allow-contractor.json): всё
 // остальное ему закрыто, даже если правило базы ошибочно разрешило бы.
 //
+// Служебный ключ API «Тендеры» (заголовок X-API-Key, src/lib/tendersApi.js): вместо пользователя — роль service_role, права —
+// карта разделов по правилам ключа (только разделы тендеров, справочное чтение — короткий список, всегда enforce). Ключ и вход
+// пользователя одновременно — отказ. Вызов пишется в журнал ключа.
+//
 // Отказы шлюза имеют тот же вид и коды, что отказы PostgREST: портал уже умеет их показывать.
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -40,6 +44,7 @@ import { bearerToken } from '../lib/keys.js'
 import { csrfProblem, clearSessionCookies } from '../lib/principal.js'
 import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import { bodyColumnsProblem, decideSections, loadSectionMap } from '../lib/dbSections.js'
+import { hasKeyHeader, TEXT as TENDERS_TEXT } from '../lib/tendersApi.js'
 
 export const GATEWAY_METHODS = ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE']
 export const GATEWAY_URL = '/api/db/*'
@@ -219,6 +224,21 @@ export function registerDbGateway(app, ctx) {
     request.sectionBody = res.bodyColumns ? { columns: res.bodyColumns, mode: res.bodyColumns.mode, role: rights.role, table: name } : null
     return null
   }
+  // Служебный ключ API «Тендеры»: только карта разделов по правилам ключа.
+  const keySectionsCheck = (request, { method, kind, name, params, prefer }) => {
+    const api = ctx.tendersApi
+    const select = params.get('select') || ''
+    const res = decideSections(sectionMap, api.rights, {
+      kind, name, method, actions: kind === 'rpc' ? [] : neededActions(method, prefer, select), select, params, modes: api.modes,
+    })
+    if (res.error) return { status: 400, body: pgError('PGRST100', res.error) }
+    if (res.denied.length) {
+      request.tendersCall.reason = 'forbidden_resource'
+      return { status: 403, body: pgError('42501', `permission denied: ${res.denied[0].what} (ключ API «Тендеры»)`) }
+    }
+    request.sectionBody = res.bodyColumns ? { columns: res.bodyColumns, mode: res.bodyColumns.mode, role: api.rights.role, table: name } : null
+    return null
+  }
   // По сети или по сокету в общем томе (src/lib/upstreamFetch.js).
   const target = parseUpstream(config.dbGateway?.upstream)
   const upstream = target?.base || ''
@@ -248,7 +268,20 @@ export function registerDbGateway(app, ctx) {
 
     // 1. Кто это.
     let who = { role: 'anon' }
-    if (ctx.principal) {
+    if (hasKeyHeader(request)) {
+      // Служебный ключ API «Тендеры»: вход пользователя не смешивается с ключом.
+      if (request.headers.authorization) return send(reply, 400, pgError('OSP_API_KEY_AUTH', TENDERS_TEXT.both))
+      if (!ctx.tendersApi) return send(reply.header('retry-after', '60'), 503, pgError('OSP_UNAVAILABLE', TENDERS_TEXT.off))
+      const r = await ctx.tendersApi.admit(request)
+      request.tendersCall = { key: r.key || null, resource: `${kind === 'rpc' ? 'rpc/' : ''}${name}`, reason: r.ok ? null : r.reason || null }
+      if (!r.ok) {
+        if (r.retryAfter) reply.header('retry-after', String(r.retryAfter))
+        return send(reply, r.status, pgError(r.code, r.message))
+      }
+      reply.raw.once('close', r.release)
+      request.tendersCall.release = r.release
+      who = { role: 'service_role', apiKey: r.key }
+    } else if (ctx.principal) {
       const p = await ctx.principal.resolve(request)
       if (p.kind === 'error') {
         if (p.clear) clearSessionCookies(reply)
@@ -284,12 +317,16 @@ export function registerDbGateway(app, ctx) {
     // 2. Что можно.
     const params = new URLSearchParams(rawQuery)
     const prefer = String(request.headers.prefer || '')
-    const denied = decide(allow, who.role, method, kind, name, { select: params.get('select') || '', prefer })
+    // Ключ проходит список allow.json как вошедший: дальше его режет карта разделов по правилам ключа.
+    const denied = decide(allow, who.apiKey ? 'authenticated' : who.role, method, kind, name, { select: params.get('select') || '', prefer })
       // Учётка с регистрации: тот же разбор (и связанных таблиц в select), но по её короткому списку.
       || (who.selfRegistered ? decide(SELF_REGISTERED_ALLOW, who.role, method, kind, name, { select: params.get('select') || '', prefer }) : null)
     if (denied) return send(reply, denied.status, denied.body)
     if (who.role === 'authenticated') {
       const stop = await sectionsCheck(request, who, { method, kind, name, params, prefer })
+      if (stop) return send(reply, stop.status, stop.body)
+    } else if (who.apiKey) {
+      const stop = keySectionsCheck(request, { method, kind, name, params, prefer })
       if (stop) return send(reply, stop.status, stop.body)
     }
     // Подрядчик от администратора (не с регистрации): свой лимит и свой общий предел одновременных запросов.
@@ -339,7 +376,7 @@ export function registerDbGateway(app, ctx) {
       const declared = request.headers['content-length']
       const size = declared !== undefined ? Number(declared) || 0 : request.headers['transfer-encoding'] ? GATEWAY_BODY_LIMIT : 0
       if (size > (ctx.limiters.dbLargeBodyBytes || 0)) {
-        const one = ctx.limiters.dbLargeBodyKey.acquire(who.user?.id || request.ip)
+        const one = ctx.limiters.dbLargeBodyKey.acquire(who.user?.id || (who.apiKey ? `key:${who.apiKey.id}` : request.ip))
         if (!one) return busy('Предыдущая большая загрузка ещё идёт — повторите через несколько секунд')
         releases.push(one)
         const bytes = ctx.limiters.dbBodyBudget.acquire(Math.min(size, GATEWAY_BODY_LIMIT))
@@ -401,13 +438,21 @@ export function registerDbGateway(app, ctx) {
     scope.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: GATEWAY_BODY_LIMIT }, (req, body, done) => done(null, body))
     scope.decorateRequest('dbCall', null)
     scope.decorateRequest('sectionBody', null)
+    if (!scope.hasRequestDecorator('tendersCall')) scope.decorateRequest('tendersCall', null)
     scope.route({
       method: GATEWAY_METHODS,
       url: GATEWAY_URL,
       bodyLimit: GATEWAY_BODY_LIMIT,
       config: { access: access.open(GATEWAY_REASON) },
       onRequest: admit,
-      onResponse: async (request) => { request.dbCall?.release?.() },
+      onResponse: async (request, reply) => {
+        request.dbCall?.release?.()
+        const call = request.tendersCall
+        if (call) {
+          call.release?.()
+          ctx.tendersApi?.log(request, reply, { key: call.key, resource: call.resource, reason: call.reason })
+        }
+      },
       handler,
     })
   })

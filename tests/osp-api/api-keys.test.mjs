@@ -36,6 +36,10 @@ const DR_MIGRATION = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270327_
 const DR_CHECK = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270327_api_keys_doc_review.check.sql'), 'utf8')
 const DR_BACKUP_CHECK = fs.readFileSync(path.join(ROOT, 'migration/backup/checks/20270327_api_keys_doc_review.sql'), 'utf8')
 const DR_ROLLBACK = fs.readFileSync(path.join(ROOT, 'migration/rollback/20270327_api_keys_doc_review_rollback.sql'), 'utf8')
+const TN_MIGRATION = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270328_api_keys_tenders.sql'), 'utf8')
+const TN_CHECK = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270328_api_keys_tenders.check.sql'), 'utf8')
+const TN_BACKUP_CHECK = fs.readFileSync(path.join(ROOT, 'migration/backup/checks/20270328_api_keys_tenders.sql'), 'utf8')
+const TN_ROLLBACK = fs.readFileSync(path.join(ROOT, 'migration/rollback/20270328_api_keys_tenders_rollback.sql'), 'utf8')
 
 // Последняя миграция, задающая api_keys_scopes_check: новый вид ключа меняет это ограничение новым файлом, и список прав
 // сервера должен совпасть с ним, а не с исходной миграцией 20261111.
@@ -195,7 +199,7 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     for (const line of lines) assert.match(line, /^OK /, line)
     const listed = /scopes <@ ARRAY\[([^\]]+)\]/.exec(fs.readFileSync(MIGRATION, 'utf8'))[1].match(/'([a-z]+)'/g).map((s) => s.slice(1, -1))
     assert.deepEqual(listed, lib.RATE_RESOURCE_CODES, 'права прежних ключей расценок совпадают с прежним CHECK')
-    assert.deepEqual(lib.RESOURCE_CODES, [...lib.RATE_RESOURCE_CODES, 'estimat', 'doc_review'])
+    assert.deepEqual(lib.RESOURCE_CODES, [...lib.RATE_RESOURCE_CODES, 'estimat', 'doc_review', 'tenders'])
     // Перечень сервера — по последней миграции ограничения (в имени раздела бывает «_»).
     const latest = latestScopesMigration()
     assert.deepEqual(latest.rates, lib.RATE_RESOURCE_CODES, latest.name)
@@ -372,6 +376,31 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     assert.equal(internal("select count(*) from osp_private.api_keys where name = 'EstiMat после миграции' and scopes = array['estimat']"), '1')
   })
 
+  it('миграция ключа «Тендеры» 20270328: до применения выпуск отказывает, повтор безопасен, проверки 20270327 зелёные, откат после выпуска отказывает', async () => {
+    assert.equal(TN_BACKUP_CHECK, TN_CHECK)
+    assert.match(sql(TN_CHECK), /^FAIL .*права ключа/m, 'до миграции прав tenders нет')
+    const early = await adminPost('/api/admin/api-keys', { name: 'Робот тендеров до миграции', scopes: ['tenders'] })
+    assert.equal(early.statusCode, 503, early.body)
+    assert.match(early.json().error, /20270328_api_keys_tenders/)
+    sql(TN_MIGRATION)
+    sql(TN_MIGRATION)
+    for (const check of [TN_CHECK, DR_CHECK, SCOPE_CHECK]) {
+      const result = sql(check)
+      assert.doesNotMatch(result, /^FAIL /m, result)
+    }
+    for (const scopes of [['tenders', 'kp'], ['tenders', 'doc_review'], ['tenders', 'tenders']]) {
+      assert.equal((await adminPost('/api/admin/api-keys', { name: 'Смешанный', scopes })).statusCode, 400, JSON.stringify(scopes))
+    }
+    const { key, secret } = await issue({ name: 'Робот тендеров', scopes: ['tenders'] })
+    assert.deepEqual([key.scopes, key.source, key.status], [['tenders'], 'portal', 'active'])
+    const found = await app.apiKeys.resolveTenders(secret)
+    assert.deepEqual([found.ok, found.key.id, found.key.resources], [true, key.id, ['tenders']])
+    assert.equal((await app.apiKeys.resolveDocReview(secret)).reason, 'forbidden_resource', 'ключ «Тендеры» — не ключ выгрузки')
+    assert.equal((await rates('health', secret)).statusCode, 403, 'API расценок ключу «Тендеры» закрыт')
+    assert.throws(() => sql(TN_ROLLBACK), /Откат запрещён/)
+    assert.doesNotMatch(sql(TN_CHECK), /^FAIL /m)
+  })
+
   it('журнал вызовов: «только ошибки» показывает и строки с причиной, даже с кодом 2xx (обрыв скачивания выгрузки); у ключей расценок отбор прежний', async () => {
     const { key } = await issue({ name: 'ПК для журнала причин', scopes: ['doc_review'] })
     const log = (resource, status, reason) => app.apiKeys.logCall({ keyId: key.id, resource, status, rows: null, ms: 5, ip: '203.0.113.7', reason })
@@ -470,7 +499,7 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     const state = await list()
     assert.ok(!JSON.stringify(state).includes(secret))
     const byCode = Object.fromEntries(state.resources.map((r) => [r.code, r]))
-    assert.deepEqual(Object.keys(byCode), ['kp', 'supply', 'larix', 'estimat', 'doc_review'])
+    assert.deepEqual(Object.keys(byCode), ['kp', 'supply', 'larix', 'estimat', 'doc_review', 'tenders'])
     assert.deepEqual([byCode.doc_review.label, byCode.doc_review.path, byCode.doc_review.checkPath, byCode.doc_review.examplePath],
       ['Заявки на проверку ДП/ДС: выгрузка', '/api/doc-review/v1', '/api/doc-review/v1/me', '/api/doc-review/v1/index'])
     for (const code of lib.RATE_RESOURCE_CODES) {

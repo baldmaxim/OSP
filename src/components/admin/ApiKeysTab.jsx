@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiKeys } from '../../api'
 import {
-  DEDICATED_SCOPES, DOC_REVIEW_SCOPE, ESTIMAT_SCOPE, KEY_LIMITS, KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, callResourceText, checkUrl,
+  DEDICATED_SCOPES, DOC_REVIEW_SCOPE, ESTIMAT_SCOPE, TENDERS_SCOPE, KEY_LIMITS, KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, callResourceText, checkUrl,
   curlExample, exampleUrl, formatDate, formatDateTime, keyFormError, keyLimits, keyPatch, keyResource, resourceLabel, scopeChoiceAllowed, scopeKind, usageText,
 } from '../../utils/apiKeys'
 import './ApiKeysTab.css'
@@ -124,12 +124,13 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
             <p className="adm-drawer-note">
               {kind === ESTIMAT_SCOPE && 'Отдельный ключ только для интеграции живых ВОР. Расценки ему недоступны. Входящий API и пилотный объект включаются владельцем отдельно.'}
               {kind === DOC_REVIEW_SCOPE && 'Отдельный ключ для программы выгрузки заявок на ПК: один ключ на одну установку, только чтение. Расценки и интеграция EstiMat ему недоступны.'}
+              {kind === TENDERS_SCOPE && 'Служебный ключ без учётки: читает и меняет всё в «Тендерах», «Тендерах на материалы» и «ВОРах и РД», как веб-версия. Правила базы по строкам, запреты закрытия тендера ОС без понятийного соглашения и переноса раздела к нему не применяются; автор в журналах пуст. Выдавайте только доверенной системе.'}
               {kind === 'rates' && 'Расценки — только чтение. Не отмеченный ресурс ключ получить не сможет (ответ 403).'}
             </p>
             {canIssueDedicated && <p className="adm-drawer-note">
               {editing
                 ? 'Тип уже выданного ключа нельзя менять. Для другого типа отзовите ключ и выпустите новый.'
-                : 'Выберите либо права расценок, либо один из отдельных типов — EstiMat или выгрузку заявок. Для них нужен отдельный ключ.'}
+                : 'Выберите либо права расценок, либо один из отдельных типов — EstiMat, выгрузку заявок или «Тендеры». Для них нужен отдельный ключ.'}
             </p>}
           </fieldset>
 
@@ -205,6 +206,9 @@ function SecretDialog({ issued, resources, onClose }) {
           {kind === DOC_REVIEW_SCOPE && <> Это ключ программы выгрузки заявок на ПК: один ключ на одну установку. Он передаёт его только в заголовке
             {' '}<code>X-API-Key</code> (в адресе ключ не принимается); проверка — <code>{checkUrl(origin, resource)}</code>, пример запроса —
             {' '}<code>{exampleUrl(origin, resource)}</code>; пределы: {keyLimits(issued.key.scopes)}. API расценок и интеграция EstiMat этому ключу недоступны.</>}
+          {kind === TENDERS_SCOPE && <> Это служебный ключ API «Тендеры»: передаётся только в заголовке <code>X-API-Key</code> к
+            {' '}<code>{origin}/api/db/…</code> и <code>{origin}/api/tenders-api/v1/files</code>; проверка — <code>{checkUrl(origin, resource)}</code>;
+            {' '}пределы: {keyLimits(issued.key.scopes)}. Ключ меняет данные без автора — храните его как пароль администратора.</>}
           {kind === 'rates' && <> Он передаёт его в заголовке <code>X-API-Key</code>; проверка — <code>{checkUrl(origin, resource)}</code>.</>}
         </p>
         <div className="ak-modal-actions">
@@ -386,6 +390,7 @@ export default function ApiKeysTab({ notify = () => {} }) {
   const rateResources = resources.filter((r) => scopeKind([r.code]) === 'rates')
   const estimatResource = resources.find((r) => r.code === ESTIMAT_SCOPE)
   const docReviewResource = resources.find((r) => r.code === DOC_REVIEW_SCOPE)
+  const tendersResource = resources.find((r) => r.code === TENDERS_SCOPE)
 
   const hideHelp = () => {
     setHelpHidden(true)
@@ -447,6 +452,12 @@ export default function ApiKeysTab({ notify = () => {} }) {
               установку программы на ПК. Он передаётся только в заголовке <code>X-API-Key</code> (в адресе ключ не принимается);
               проверка — <code>{checkUrl(origin, docReviewResource)}</code>, пример — <code>{exampleUrl(origin, docReviewResource)}</code>.
               Пределы на ключ: {KEY_LIMITS[DOC_REVIEW_SCOPE]}. Ключ только читает; в API расценок он не работает.
+            </p>}
+            {tendersResource && <p>
+              Для внешних процессов, работающих с тендерами, — служебный ключ «{tendersResource.label}». Передаётся только в заголовке
+              {' '}<code>X-API-Key</code>: данные — <code>{origin}/api/db/…</code> (как в веб-версии), файлы —
+              {' '}<code>{origin}/api/tenders-api/v1/files</code>, проверка — <code>{checkUrl(origin, tendersResource)}</code>.
+              Пределы на ключ: {KEY_LIMITS[TENDERS_SCOPE]}. Ключ без учётки: правила базы по строкам к нему не применяются.
             </p>}
           </div>
           <button type="button" className="adm-drawer-close ak-help-close" onClick={hideHelp} aria-label="Скрыть подсказку">×</button>

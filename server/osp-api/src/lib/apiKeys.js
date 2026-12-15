@@ -24,9 +24,12 @@ import { createHash, randomBytes } from 'node:crypto'
 
 export const ESTIMAT_SCOPE = 'estimat'
 export const DOC_REVIEW_SCOPE = 'doc_review'
+// Внешний API «Тендеры» (решение владельца 15.12.2026): служебный ключ без учётки — шлюз /api/db/* и файлы тендеров
+// (src/lib/tendersApi.js), разделы tenders, tenders_materials, vors, полный доступ.
+export const TENDERS_SCOPE = 'tenders'
 export const RATE_RESOURCE_CODES = Object.freeze(['kp', 'supply', 'larix'])
 // Отдельные виды ключа: право одно, ключ выдаётся только в портале.
-export const DEDICATED_SCOPES = Object.freeze([ESTIMAT_SCOPE, DOC_REVIEW_SCOPE])
+export const DEDICATED_SCOPES = Object.freeze([ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, TENDERS_SCOPE])
 // checkPath — адрес проверки ключа, examplePath — адрес примера запроса (вкладка «Доступ к API» берёт их отсюда);
 // path — адрес раздела целиком.
 export const API_RESOURCES = [
@@ -40,6 +43,8 @@ export const API_RESOURCES = [
     checkPath: '/api/integration/v1/tenders', examplePath: '/api/integration/v1/tenders?estimatProjectId=<UUID-проекта>&active=true' },
   { code: DOC_REVIEW_SCOPE, label: 'Заявки на проверку ДП/ДС: выгрузка', path: '/api/doc-review/v1', hint: 'Отдельный ключ для программы выгрузки заявок и документов на ПК: только чтение, один ключ на одну установку',
     checkPath: '/api/doc-review/v1/me', examplePath: '/api/doc-review/v1/index' },
+  { code: TENDERS_SCOPE, label: 'Тендеры: полный доступ (служебный ключ)', path: '/api/db', hint: 'Всё, что раздел «Тендеры» (с тендерами на материалы и ВОР) делает в веб-версии: шлюз данных /api/db/* и файлы тендеров. Служебный: без учётки, правила базы по строкам не действуют',
+    checkPath: '/api/tenders-api/v1/me', examplePath: '/api/db/tenders?select=id,public_tender_number,description,status&order=created_at.desc&limit=10' },
 ]
 export const RESOURCE_CODES = Object.freeze(API_RESOURCES.map((r) => r.code))
 
@@ -51,7 +56,7 @@ export function scopeFamily(scopes) {
 }
 const validScopes = (scopes) => {
   if (!scopeFamily(scopes)) {
-    throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Права ключа не смешиваются: расценки, EstiMat и выгрузка заявок ДП/ДС — отдельные типы ключей')
+    throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок ДП/ДС и «Тендеры» — отдельные типы ключей')
   }
   return RESOURCE_CODES.filter((s) => scopes.includes(s))
 }
@@ -59,6 +64,7 @@ const validScopes = (scopes) => {
 const SCOPE_MIGRATIONS = {
   [ESTIMAT_SCOPE]: ['Ключи EstiMat', '20270320_estimat_api_key_scope'],
   [DOC_REVIEW_SCOPE]: ['Ключи выгрузки заявок ДП/ДС', '20270327_api_keys_doc_review'],
+  [TENDERS_SCOPE]: ['Ключи API «Тендеры»', '20270328_api_keys_tenders'],
 }
 
 export const KEY_PREFIX = 'osp_'
@@ -267,6 +273,8 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   const resolveEstimat = (provided, dbOptions) => resolveDedicated(provided, ESTIMAT_SCOPE, dbOptions)
   // Выгрузка заявок: проверку вызывают маршруты /api/doc-review/v1/*.
   const resolveDocReview = (provided, dbOptions) => resolveDedicated(provided, DOC_REVIEW_SCOPE, dbOptions)
+  // API «Тендеры»: шлюз данных и файлы тендеров по ключу (src/lib/tendersApi.js).
+  const resolveTenders = (provided, dbOptions) => resolveDedicated(provided, TENDERS_SCOPE, dbOptions)
 
   // Запись журнала — после ответа, без ожидания. Ключа нет в базе (только в настройках сервера) — не пишется.
   function logCall({ keyId, resource, status, rows = null, ms = null, ip = null, reason = null }) {
@@ -426,7 +434,7 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   }
 
   return {
-    resolve, resolveEstimat, resolveDocReview, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
+    resolve, resolveEstimat, resolveDocReview, resolveTenders, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
     // Дождаться записей журнала (тесты, остановка службы).
     idle: () => Promise.allSettled([...pending]),
   }
