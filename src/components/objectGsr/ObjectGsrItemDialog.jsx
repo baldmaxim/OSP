@@ -52,7 +52,8 @@ function MiniChart({ n }) {
   const span = Math.max(1, b - a + 1)
   const pc = (d) => `${((d - a) / span) * 100}%`
   const wpc = (s, e) => `${Math.max(1, ((e - s + 1) / span) * 100)}%`
-  const shifted = (n.shiftS || n.shiftE) && n.bs !== null && n.be !== null
+  // !!: без сдвига (0) React вывел бы «0», и подписи мини-диаграммы съезжали на столбец (до 15.12.2026).
+  const shifted = !!(n.shiftS || n.shiftE) && n.bs !== null && n.be !== null
   return (
     <div className="gsr-mini" aria-hidden="true">
       <div className="gsr-k">Заказчик</div>
@@ -114,7 +115,7 @@ function TenderRef({ k }) {
 const countBranch = (n) => n.kids.reduce((a, k) => a + 1 + countBranch(k), 0)
 
 // positions: false — база ещё без 20270321: полей «№ п/п» и «Вид работ» у администратора нет (записать их негде).
-export default function ObjectGsrItemDialog({ objectId, tree, nodeId, admin, positions = true, initialHistory = false, onClose, reload, notify, onAddChild }) {
+export default function ObjectGsrItemDialog({ objectId, tree, nodeId, hue = null, admin, positions = true, initialHistory = false, onClose, reload, notify, onAddChild }) {
   const node = tree.byId.get(nodeId) || null
   const [draft, setDraft] = useState({})
   const [ctrDraft, setCtrDraft] = useState({})
@@ -312,7 +313,7 @@ export default function ObjectGsrItemDialog({ objectId, tree, nodeId, admin, pos
       </div>
     )
   } else {
-    const shifted = !isGroup && (node.shiftS || node.shiftE) && node.bs !== null && node.be !== null
+    const shifted = !isGroup && !!(node.shiftS || node.shiftE) && node.bs !== null && node.be !== null
     const shiftDays = node.shiftE || node.shiftS
     datesSec = (
       <div className="gsr-sec">
@@ -456,7 +457,7 @@ export default function ObjectGsrItemDialog({ objectId, tree, nodeId, admin, pos
 
   return (
     <>
-      <GsrModal title={title} label={node.name} crumbs={crumbs} headExtra={headExtra} headActs={headActs} onClose={close} footer={footer}>
+      <GsrModal title={title} label={node.name} hue={hue} crumbs={crumbs} headExtra={headExtra} headActs={headActs} onClose={close} footer={footer}>
         {datesSec}
         {contractorsSec}
         {captionSec}

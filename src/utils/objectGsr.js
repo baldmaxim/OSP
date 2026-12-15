@@ -169,6 +169,35 @@ export function gsrSummary(tree) {
   }
 }
 
+// ── Цвет раздела и легенда ────────────────────────────────────────────────────────────────────────────
+// 15.12.2026 (владелец: «линии разных цветов, немного неоновые»): у каждого раздела (позиции верхнего уровня) свой оттенок,
+// его наследуют все подпозиции — полосы раздела одного цвета, соседние разделы различаются. Смысл полосы — формой
+// (толстая — заказчик, тонкая — подрядчик, со скобками — общий срок группы), красный — только «позже срока».
+// Номер оттенка — по порядку раздела в полном дереве: поиск и фильтр цвета не меняют. → Map id → 0…GSR_HUES-1.
+export const GSR_HUES = 6
+export function gsrSectionHues(tree) {
+  const out = new Map()
+  const paint = (n, h) => { out.set(n.id, h); for (const k of n.kids) paint(k, h) }
+  tree.roots.forEach((r, i) => paint(r, i % GSR_HUES))
+  return out
+}
+
+// Что на диаграмме есть — то и в легенде (без подрядчиков нет строк «Подрядчик» и «Позже срока»).
+export function gsrLegend(tree, scale = null, today = null) {
+  const has = { cust: false, group: false, ctr: false, late: false, shift: false, ms: false, today: false }
+  for (const n of tree.list) {
+    if (n.S === null) continue
+    if (n.isMilestone) has.ms = true
+    else if (n.isGroup) has.group = true
+    else if (n.cs !== null && n.ce !== null) has.cust = true
+    if (!n.isGroup && (n.shiftS || n.shiftE) && n.bs !== null && n.be !== null) has.shift = true
+    for (const k of n.ctrs) if (k.s !== null || k.e !== null) has.ctr = true
+    if (!n.isGroup && n.dev > 0) has.late = true
+  }
+  has.today = !!scale && today !== null && today >= scale.start && today <= scale.end
+  return has
+}
+
 // ── Полосы ────────────────────────────────────────────────────────────────────────────────────────────
 // Полоса заказчика с исходным графиком: общее — «cust», добавленное к исходному — «add», убранное — «cut».
 export function customerSegments(n) {

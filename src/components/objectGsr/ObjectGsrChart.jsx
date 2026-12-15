@@ -1,8 +1,9 @@
 // ГПР объекта — диаграмма: закреплённые столбцы «Наименование / Начало / Окончание / Откл.» (узкая вкладка — «Позиция /
 // Откл.», даты строкой под наименованием) и шкала времени с прокруткой внутри. Полосы — в px от шкалы (utils/objectGsr.js:
 // customerSegments, contractorSegments, gsrScale). Строки — React.memo: наведение их не перерисовывает, подсказка —
-// один общий узел (GsrTip), события — на всей сетке.
-import { forwardRef, memo, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+// один общий узел (GsrTip), события — на всей сетке. Цвет строки — оттенок её раздела (класс gsr-hue-N, utils/objectGsr.js:
+// gsrSectionHues); «Откл.» — только когда в ГПР есть подрядчики (layout.dev). Шкалу можно тянуть мышью (usePan).
+import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { contractorSegments, customerSegments, daysWord, fmtDay, plural, signedDays } from '../../utils/objectGsr'
 import { IconArrowUpRight, IconChevronRight, IconComment, IconShift } from '../icons/ActionIcons'
 
@@ -117,10 +118,10 @@ function subLine(n) {
   return `${fmtDay(n.S)} — ${fmtDay(n.E ?? n.S)}`
 }
 
-const GsrRow = memo(function GsrRow({ n, open, sc, compact, isSel, selectMode, checked, lateOnly, onToggle, onOpen, onCheck }) {
+const GsrRow = memo(function GsrRow({ n, hue, open, sc, compact, dev, isSel, selectMode, checked, lateOnly, onToggle, onOpen, onCheck }) {
   const lines = !n.isGroup && !n.isMilestone && n.S !== null ? contractorLines(n) : []
   const trackH = lanesHeight(Math.min(lines.length, MAX_LINES)) + 16
-  const cls = ['gsr-row']
+  const cls = ['gsr-row', `gsr-hue-${hue}`]
   if (n.isGroup) cls.push('is-group')
   if (n.isGroup && n.level === 0) cls.push('is-top')
   if (isSel) cls.push('is-sel')
@@ -184,7 +185,7 @@ const GsrRow = memo(function GsrRow({ n, open, sc, compact, isSel, selectMode, c
             </div>
           </>
         )}
-        <DevCell n={n} />
+        {dev && <DevCell n={n} />}
       </div>
       <div className="gsr-t" style={{ width: sc.W, minHeight: trackH }}>{bars}</div>
     </div>
@@ -240,7 +241,7 @@ export const GsrTip = forwardRef(function GsrTip(_props, ref) {
   const el = useRef(null)
   const [pos, setPos] = useState({ left: -9999, top: -9999 })
   useImperativeHandle(ref, () => ({
-    show: (node, x, y) => setTip((t) => (t && t.node === node && t.x === x && t.y === y ? t : { node, x, y })),
+    show: (node, x, y, hue = 0) => setTip((t) => (t && t.node === node && t.x === x && t.y === y ? t : { node, x, y, hue })),
     hide: () => setTip((t) => (t ? null : t)),
   }), [])
   useLayoutEffect(() => {
@@ -252,41 +253,96 @@ export const GsrTip = forwardRef(function GsrTip(_props, ref) {
   }, [tip])
   if (!tip) return null
   return (
-    <div ref={el} className="gsr-tip gsr-num" role="tooltip" style={{ left: pos.left, top: pos.top }}>
+    <div ref={el} className={`gsr-tip gsr-num gsr-hue-${tip.hue}`} role="tooltip" style={{ left: pos.left, top: pos.top }}>
       <TipBody n={tip.node} />
     </div>
   )
 })
 
+// Перетаскивание шкалы мышью (как карту): нажали на области полос и повели — область прокручивается в обе стороны. Сдвиг
+// меньше 5px — обычный щелчок (окно позиции); после перетаскивания щелчок гасится. Палец и перо прокручивают сами.
+const PAN_START = 5
+function usePan(scrollRef, onStart) {
+  const pan = useRef(null)
+  useEffect(() => () => pan.current?.stop(), [])
+  return (e) => {
+    const el = scrollRef.current
+    if (!el || e.button !== 0 || e.pointerType !== 'mouse' || !e.target.closest?.('.gsr-t')) return
+    if (el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1) return
+    const x0 = e.clientX
+    const y0 = e.clientY
+    const left0 = el.scrollLeft
+    const top0 = el.scrollTop
+    let moved = false
+    const move = (ev) => {
+      const dx = ev.clientX - x0
+      const dy = ev.clientY - y0
+      if (!moved) {
+        if (Math.abs(dx) < PAN_START && Math.abs(dy) < PAN_START) return
+        moved = true
+        el.classList.add('is-panning')
+        onStart()
+      }
+      ev.preventDefault()
+      el.scrollLeft = left0 - dx
+      el.scrollTop = top0 - dy
+    }
+    const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault() }
+    const stop = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', stop)
+      el.classList.remove('is-panning')
+      pan.current = null
+    }
+    const up = () => {
+      stop()
+      if (!moved) return
+      el.addEventListener('click', swallow, { capture: true, once: true })
+      // Отпустили вне строки — щелчка не будет: снимаем перехват, чтобы не съесть следующий настоящий.
+      setTimeout(() => el.removeEventListener('click', swallow, { capture: true }), 0)
+    }
+    pan.current?.stop()
+    pan.current = { stop }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', stop)
+  }
+}
+
 export default function ObjectGsrChart({
-  tree, rows, sc, layout, view, isOpen, today, selectedId, selectMode, checked, scrollRef, tipRef, onToggle, onOpen, onCheck,
+  tree, hues, rows, sc, layout, view, isOpen, today, selectedId, selectMode, checked, scrollRef, scrollStyle, tipRef, onToggle, onOpen, onCheck,
 }) {
-  const { lw, cols, compact } = layout
+  const { lw, cols, compact, dev } = layout
   const onMove = (e) => {
+    if (scrollRef.current?.classList.contains('is-panning')) return
     const t = e.target.closest?.('[data-tip]')
     const node = t ? tree.byId.get(t.getAttribute('data-tip')) : null
-    if (node) tipRef.current?.show(node, e.clientX, e.clientY)
+    if (node) tipRef.current?.show(node, e.clientX, e.clientY, hues.get(node.id) ?? 0)
     else tipRef.current?.hide()
   }
+  const onPointerDown = usePan(scrollRef, () => tipRef.current?.hide())
   const showToday = today >= sc.start && today <= sc.end
   return (
-    <div className="gsr-scroll" ref={scrollRef} onMouseMove={onMove} onMouseLeave={() => tipRef.current?.hide()} onScroll={() => tipRef.current?.hide()}>
+    <div
+      className="gsr-scroll" ref={scrollRef} style={scrollStyle} onPointerDown={onPointerDown}
+      onMouseMove={onMove} onMouseLeave={() => tipRef.current?.hide()} onScroll={() => tipRef.current?.hide()}
+    >
       <div className="gsr-grid" style={{ '--gsr-lw': `${lw}px`, '--gsr-cols': cols }}>
         <div className="gsr-head">
           <div className="gsr-l">
-            {compact ? (
-              <><div>Позиция</div><div className="is-r" title="Окончание подрядчика против окончания заказчика, дней">Откл.</div></>
-            ) : (
+            {compact ? <div>Позиция</div> : (
               <>
                 <div>Наименование</div>
                 <div className="is-r">Начало</div>
                 <div className="is-r">Окончание</div>
-                <div className="is-r" title="Окончание подрядчика против окончания заказчика, дней">Откл.</div>
               </>
             )}
+            {dev && <div className="is-r" title="Окончание подрядчика против окончания заказчика, дней">Откл.</div>}
           </div>
           <div className="gsr-scale gsr-num" style={{ width: sc.W }} aria-hidden="true">
-            {sc.years.map((y) => <div key={y.label} className="gsr-yr" style={{ left: y.left, width: y.width }}>{y.label}</div>)}
+            {/* Год, от которого на шкале меньше месяца-двух, не подписан: «2025» налезал на «2026». */}
+            {sc.years.map((y) => <div key={y.label} className="gsr-yr" style={{ left: y.left, width: y.width }}>{y.width >= 44 ? y.label : ''}</div>)}
             {sc.ticks.map((t) => <div key={t.left} className="gsr-mo" style={{ left: t.left, width: t.width }}>{t.label}</div>)}
             {showToday && <div className="gsr-today-mk" style={{ left: sc.x(today) }} title={`Сегодня, ${fmtDay(today)}`} />}
           </div>
@@ -299,9 +355,11 @@ export default function ObjectGsrChart({
           <GsrRow
             key={n.id}
             n={n}
+            hue={hues.get(n.id) ?? 0}
             open={isOpen(n)}
             sc={sc}
             compact={compact}
+            dev={dev}
             isSel={selectedId === n.id}
             selectMode={selectMode}
             checked={selectMode && checked.has(n.id)}
