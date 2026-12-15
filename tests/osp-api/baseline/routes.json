@@ -1043,5 +1043,39 @@
     "require": "admin",
     "reason": null,
     "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/tenders-api/v1/files",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Тендеры»: файлы тендеров и заявок на ВОР — ссылки на загрузку и скачивание, список, переименование, удаление; служебный ключ API портала с разделом tenders в заголовке X-API-Key (решение владельца 15.12.2026)",
+    "body": [
+      "action",
+      "category",
+      "document_id",
+      "download",
+      "file_name",
+      "folder_date",
+      "mime_type",
+      "notes",
+      "offset",
+      "only_if",
+      "operation_id",
+      "owner_id",
+      "owner_type",
+      "s3_key",
+      "sha256",
+      "size_bytes",
+      "version_of"
+    ]
+  },
+  {
+    "method": "GET",
+    "url": "/api/tenders-api/v1/me",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Тендеры»: проверка ключа, без данных; служебный ключ API портала с разделом tenders в заголовке X-API-Key (решение владельца 15.12.2026)",
+    "body": null
   }
 ]
