@@ -1,0 +1,97 @@
+{
+  "about": "Архивная ВОР (archived: true): состав отдаётся, но новую связь и замену источника Tender отклоняет — 409 source_archived (§3.3).",
+  "request": {
+    "method": "GET",
+    "url": "/api/external/v1/vors/d0000000-0000-4000-8000-000000000003/content",
+    "headers": {
+      "Authorization": "Bearer <ключ служебной учётки EstiMat>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "ETag": "W/\"0uFn-J7iK4_JqhLW_4-6ar70uqr\"",
+      "Cache-Control": "private, max-age=60, must-revalidate"
+    },
+    "body": {
+      "data": {
+        "projectId": "10000000-0000-4000-8000-000000000001",
+        "estimateId": "90000000-0000-4000-8000-000000000003",
+        "vorId": "d0000000-0000-4000-8000-000000000003",
+        "vorNo": 3,
+        "name": "Шпатлёвка, корпус 2",
+        "archived": true,
+        "deletionMarked": false,
+        "currentRevision": {
+          "id": "e0000000-0000-4000-8000-000000000003",
+          "seq": 1,
+          "mode": "initial",
+          "createdAt": "2026-12-03T07:00:00.000Z"
+        },
+        "filters": {
+          "categories": [
+            {
+              "id": "40000000-0000-4000-8000-000000000001",
+              "name": "Отделочные работы"
+            }
+          ],
+          "types": [],
+          "zones": [],
+          "floorsText": "",
+          "locationTypes": [],
+          "volumeType": "all",
+          "onlyUnreconciled": false,
+          "source": "all",
+          "locationTags": []
+        },
+        "hashSchemaVersion": 4,
+        "contentToken": "sha256:852f6ab14e5aedce1f1db03ccfe85877011bbcfc0735feff0fb26f514e674055",
+        "priceToken": "sha256:a9cbcc48e34eb7a1e0a69efb5df074612582dcd6f696b146c7e75f826e3e0524",
+        "rows": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000007",
+            "costTypeId": "50000000-0000-4000-8000-000000000002",
+            "costCategoryId": "40000000-0000-4000-8000-000000000001",
+            "rateId": null,
+            "description": "Шпатлёвка стен под окраску",
+            "unit": "м2",
+            "unitId": null,
+            "quantity": 520,
+            "unitPrice": 150,
+            "total": 78000,
+            "sortOrder": 1,
+            "locations": [
+              {
+                "floors": [
+                  5
+                ],
+                "zoneId": "20000000-0000-4000-8000-000000000002"
+              }
+            ],
+            "locationTypeName": null,
+            "locationTagName": null,
+            "volumeType": "main",
+            "source": "manual",
+            "needsReview": false,
+            "externalRef": null,
+            "version": 1,
+            "materials": [],
+            "rdCiphers": [],
+            "printed": {
+              "costCategoryName": "Отделочные работы",
+              "costTypeName": "Малярные работы",
+              "locationLabel": "Корпус 2 · эт. 5",
+              "typeName": null,
+              "notes": null,
+              "files": [],
+              "composition": null
+            },
+            "rowHash": "sha256:082f04a8e543544c23f9b2133dcad0b741250117219a3d884b506bac43af86c7"
+          }
+        ],
+        "removed": []
+      }
+    }
+  }
+}

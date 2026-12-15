@@ -25,6 +25,11 @@ module.exports = {
       env: { node: true, browser: false, es2022: true },
     },
     {
+      // Программа выгрузки на ПК (clients/doc-sync) — Node, без браузера и без сторонних зависимостей.
+      files: ['clients/**/*.js'],
+      env: { node: true, browser: false, es2022: true },
+    },
+    {
       // Доступ к серверу — только через адаптеры src/api/ (Р3, migration/PLAN.md).
       files: ['src/**/*.{js,jsx}'],
       excludedFiles: ['src/api/**'],

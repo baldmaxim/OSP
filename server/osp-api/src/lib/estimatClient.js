@@ -62,7 +62,8 @@ export class EstimatError extends Error {
     super(message)
     this.name = 'EstimatError'
     this.code = code
-    for (const key of ['status', 'apiError', 'failureClass', 'strategy', 'requestId', 'missing']) {
+    if (extra.reason === 'content_changed') this.reason = extra.reason
+    for (const key of ['status', 'apiError', 'failureClass', 'strategy', 'requestId', 'missing', 'contentToken', 'retryAfterMs', 'limitBytes']) {
       if (extra[key] !== undefined) this[key] = extra[key]
     }
   }
@@ -136,26 +137,82 @@ export function createRateLimiter({ ratePerMinute = ESTIMAT_CLIENT_DEFAULTS.rate
   const cap = Number.isInteger(burst) && burst >= 1 ? burst : ESTIMAT_CLIENT_DEFAULTS.burst
   let tokens = cap
   let last = now()
-  let chain = Promise.resolve()
+  const queue = []
+  let running = false
+  const deferredUntil = { read: 0, search: 0 }
   const refill = () => {
     const t = now()
     tokens = Math.min(cap, tokens + Math.max(0, t - last) * perMs)
     last = t
   }
-  return {
-    take(signal) {
-      const run = chain.then(async () => {
-        if (signal?.aborted) throw abortedError(signal)
-        refill()
-        if (tokens < 1) {
-          await sleep(Math.ceil((1 - tokens) / perMs), signal)
+  const blocked = bucket => deferredUntil[bucket] > now()
+  async function waitDeferred(bucket, signal) {
+    // Корзины EstiMat независимы. Отсрочка search не занимает общую FIFO
+    // pacing-очередь и не блокирует, например, запрос объекта из read.
+    while (blocked(bucket)) {
+      await sleep(Math.min(2_147_483_647, deferredUntil[bucket] - now()), signal)
+      if (signal?.aborted) throw abortedError(signal)
+    }
+  }
+  async function pump() {
+    if (running) return
+    running = true
+    try {
+      while (queue.length) {
+        const entry = queue.shift()
+        const { signal, bucket } = entry
+        try {
+          if (signal?.aborted) throw abortedError(signal)
+          if (blocked(bucket)) { entry.resolve(false); continue }
           refill()
-          tokens = Math.max(tokens, 1)
+          if (tokens < 1) {
+            await sleep(Math.ceil((1 - tokens) / perMs), signal)
+            if (signal?.aborted) throw abortedError(signal)
+            refill()
+            // Отказ мог прийти, пока этот вызов ждал токен. Выводим его из
+            // общей очереди без расходования токена; другие корзины идут дальше.
+            if (blocked(bucket)) { entry.resolve(false); continue }
+            tokens = Math.max(tokens, 1)
+          }
+          tokens -= 1
+          entry.resolve(true)
+        } catch (err) {
+          entry.reject(err)
+        } finally {
+          signal?.removeEventListener('abort', entry.abort)
         }
-        tokens -= 1
-      })
-      chain = run.catch(() => {})
-      return run
+      }
+    } finally { running = false }
+  }
+  function pace(signal, bucket) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(abortedError(signal)); return }
+      const entry = { signal, bucket, resolve, reject, abort: () => {
+        const i = queue.indexOf(entry)
+        if (i >= 0) queue.splice(i, 1)
+        reject(abortedError(signal))
+      } }
+      signal?.addEventListener('abort', entry.abort, { once: true })
+      queue.push(entry)
+      void pump()
+    })
+  }
+  return {
+    isDeferred: blocked,
+    defer(ms, bucket = 'search') {
+      if (Object.hasOwn(deferredUntil, bucket) && Number.isSafeInteger(ms) && ms > 0) {
+        deferredUntil[bucket] = Math.max(deferredUntil[bucket], now() + ms)
+      }
+    },
+    async take(signal, bucket = 'read') {
+      // Повторяем вход в pacing только если отсрочка появилась уже в очереди.
+      // Ожидающий отсрочки не держит ни токен, ни голову очереди.
+      if (!Object.hasOwn(deferredUntil, bucket)) throw new EstimatError('invalid', 'Неизвестная корзина EstiMat')
+      for (;;) {
+        if (signal?.aborted) throw abortedError(signal)
+        if (blocked(bucket)) await waitDeferred(bucket, signal)
+        if (await pace(signal, bucket) && !blocked(bucket)) return
+      }
     },
   }
 }
@@ -168,10 +225,14 @@ async function drain(res) {
 }
 
 // Тело ответа с пределом размера: объявленный размер проверяется сразу, фактический — по мере чтения.
-async function readText(res, maxBytes) {
-  const tooLarge = () => new EstimatError('too_large', `Ответ EstiMat больше предела ${maxBytes} байт (ESTIMAT_MAX_BYTES)`)
+async function readText(res, maxBytes, content = false) {
+  const setting = content ? 'ESTIMAT_CONTENT_MAX_BYTES' : 'ESTIMAT_MAX_BYTES'
+  const tooLarge = () => new EstimatError('too_large', `Ответ EstiMat больше предела ${maxBytes} байт (${setting})`, { limitBytes: maxBytes })
   const declared = Number(res.headers.get('content-length'))
-  if (Number.isFinite(declared) && declared > maxBytes) {
+  // fetch прозрачно распаковывает gzip/deflate; Content-Length относится
+  // к переданному, а не распакованному телу. Ниже считаем фактические байты.
+  if ((!content || !res.headers.get('content-encoding') || res.headers.get('content-encoding') === 'identity')
+    && Number.isFinite(declared) && declared > maxBytes) {
     await drain(res)
     throw tooLarge()
   }
@@ -190,7 +251,13 @@ async function readText(res, maxBytes) {
       chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
     }
   }
-  return Buffer.concat(chunks).toString('utf8')
+  const bytes = Buffer.concat(chunks, total)
+  if (content) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch {
+      throw new EstimatError('invalid', 'EstiMat: содержимое не в UTF-8')
+    }
+  }
+  return bytes.toString('utf8')
 }
 
 // Тело ошибки EstiMat: { error, message, failureClass, recovery: { strategy, retryAfterSec?, maxAttempts? }, requestId, details? }.
@@ -202,7 +269,12 @@ function parseApiError(text) {
   const word = (v) => (typeof v === 'string' && /^[a-z0-9_:-]{1,60}$/.test(v) ? v : undefined)
   const recovery = body.recovery && typeof body.recovery === 'object' ? body.recovery : {}
   const missing = Array.isArray(body.details?.missing) ? body.details.missing.map(word).filter(Boolean).slice(0, 40) : undefined
+  const contentToken = body.error === 'state_conflict' && body.details?.reason === 'content_changed'
+    && typeof body.details.contentToken === 'string' && body.details.contentToken.length === 71
+    && /^sha256:[0-9a-f]{64}$/.test(body.details.contentToken) ? body.details.contentToken : undefined
   return {
+    contentToken,
+    reason: contentToken ? 'content_changed' : undefined,
     apiError: word(body.error) ?? 'unknown',
     failureClass: word(body.failureClass),
     strategy: word(recovery.strategy),
@@ -214,8 +286,8 @@ function parseApiError(text) {
 }
 
 // Отказ без повтора: код по статусу и машинному коду EstiMat.
-function refusal(status, info) {
-  const extra = { status, ...(info || {}) }
+function refusal(status, info, retryAfterMs) {
+  const extra = { status, ...(info || {}), retryAfterMs }
   delete extra.retryAfterSec
   delete extra.maxAttempts
   const tag = info?.apiError ? `, ${info.apiError}` : ''
@@ -239,6 +311,7 @@ export function createEstimatClient({
   maxRateRetries = ESTIMAT_CLIENT_DEFAULTS.maxRateRetries,
   retryAfterMinMs = ESTIMAT_CLIENT_DEFAULTS.retryAfterMinMs, retryAfterMaxMs = ESTIMAT_CLIENT_DEFAULTS.retryAfterMaxMs,
   ratePerMinute = ESTIMAT_CLIENT_DEFAULTS.ratePerMinute, burst = ESTIMAT_CLIENT_DEFAULTS.burst, limiter = null,
+  operationTimeoutMs = null,
 } = {}) {
   const base = estimatBaseUrl(baseUrl, { hosts, allowLoopback })
   const { origin } = base
@@ -278,17 +351,24 @@ export function createEstimatClient({
   }
 
   // Один GET с повторами по правилам EstiMat. → { status, text, etag, contractSha256 }
-  async function exchange(path, { query, ifNoneMatch }, signal) {
+  async function exchange(path, { query, ifNoneMatch, content, onRequest, checkOperation }, signal) {
     const url = buildUrl(path, query)
+    // Оба метода полного состава ВОР используют search, метаданные объектов
+    // и возможности ключа — read. Прежний CLI не использует /live или /content.
+    const bucket = content || /^\/vors\/[0-9a-f-]+\/(?:live|content)$/i.test(path) ? 'search' : 'read'
     if (ifNoneMatch !== undefined && ifNoneMatch !== null && !HEADER_VALUE_RE.test(String(ifNoneMatch).replace(/ /g, '_'))) {
       throw new EstimatError('invalid', 'EstiMat: недопустимый ETag')
     }
     let attempts = 0
     let rate = 0
     for (;;) {
+      checkOperation?.()
       if (signal?.aborted) throw abortedError(signal)
-      await gate.take(signal)
+      do { await gate.take(signal, bucket) } while (gate.isDeferred?.(bucket))
+      checkOperation?.()
+      if (signal?.aborted) throw abortedError(signal)
       const headers = { accept: 'application/json', authorization: `Bearer ${key}` }
+      if (content) headers['accept-encoding'] = 'gzip, deflate'
       if (ifNoneMatch) headers['if-none-match'] = String(ifNoneMatch)
       const timer = AbortSignal.timeout(timeout)
       const attemptSignal = signal ? AbortSignal.any([signal, timer]) : timer
@@ -307,10 +387,11 @@ export function createEstimatClient({
       }
       let res
       try {
+        onRequest?.()
         res = await fetchImpl(url, { method: 'GET', headers, redirect: 'error', signal: attemptSignal })
       } catch (err) {
         const e = fail(err)
-        if (e.code === 'http' && !e.redirect && attempts < maxRetries) {
+        if (e.code === 'http' && !e.redirect && !content && attempts < maxRetries) {
           attempts += 1
           note('warn', { code: e.code, attempt: attempts }, 'estimat retry')
           await sleep(backoff(attempts), signal)
@@ -319,14 +400,31 @@ export function createEstimatClient({
         throw e
       }
       const status = res.status
-      const meta = { etag: res.headers.get('etag') || null, contractSha256: res.headers.get('x-contract-sha256') || null }
+      const meta = { etag: content ? res.headers.get('etag') : res.headers.get('etag') || null, contractSha256: res.headers.get('x-contract-sha256') || null }
+      const retryHeader = res.headers.get('retry-after')
+      const overloaded = bucket === 'search' && (status === 429 || status === 503)
+      const explicit = overloaded || content ? parseRetryAfter(retryHeader, {
+        now: now(), maxMs: Number.MAX_SAFE_INTEGER, defaultMs: NaN,
+      }) : NaN
+      const headerRetry = Number.isSafeInteger(explicit) ? explicit : undefined
+      // Заголовки уже получены. Даже обрыв/тайм-аут при чтении тела отказа
+      // не отменяет объявленную отсрочку search.
+      if (overloaded && headerRetry !== undefined) gate.defer?.(headerRetry, bucket)
+      if (content && status === 304 && !ifNoneMatch) {
+        await drain(res)
+        throw new EstimatError('cache_corrupt', 'EstiMat: неожиданный ответ 304', { status })
+      }
       if (status === 304 && ifNoneMatch) { await drain(res); return { status, text: '', ...meta } }
       if (status >= 200 && status < 300) {
         try {
-          return { status, text: await readText(res, limit), ...meta }
+          if (content && status !== 200) {
+            await drain(res)
+            throw new EstimatError('invalid', 'EstiMat: неожиданный успешный статус содержимого', { status })
+          }
+          return { status, text: await readText(res, limit, content), ...meta }
         } catch (err) {
           const e = fail(err)
-          if (e.code === 'http' && attempts < maxRetries) {
+          if (e.code === 'http' && !content && attempts < maxRetries) {
             attempts += 1
             note('warn', { code: 'body', attempt: attempts }, 'estimat retry')
             await sleep(backoff(attempts), signal)
@@ -341,7 +439,19 @@ export function createEstimatClient({
       }
       let info = null
       try { info = parseApiError(await readText(res, ESTIMAT_CLIENT_DEFAULTS.errorBytes)) } catch { info = null }
-      const retryHeader = res.headers.get('retry-after')
+      const bodyRetry = info?.retryAfterSec <= 999_999_999 ? info.retryAfterSec * 1000 : NaN
+      const retryAfterMs = headerRetry ?? (Number.isSafeInteger(bodyRetry) ? bodyRetry : undefined)
+      if (overloaded && headerRetry === undefined) gate.defer?.(retryAfterMs ?? ESTIMAT_CLIENT_DEFAULTS.defaultRetryAfterMs, bucket)
+      if (signal?.aborted || timer.aborted) {
+        const error = fail()
+        if (overloaded) { error.status = status; error.retryAfterMs = retryAfterMs }
+        throw error
+      }
+      if (content) {
+        // Срок ожидания передаём планировщику без ограничения локальным backoff.
+        // При неизвестном заголовке используем recovery.
+        throw refusal(status, info, retryAfterMs)
+      }
       const waitFor = (fallbackMs) => parseRetryAfter(retryHeader ?? (info?.retryAfterSec !== undefined ? String(info.retryAfterSec) : null), {
         now: now(), minMs: retryMinMs, maxMs: retryMaxMs, defaultMs: fallbackMs,
       })
@@ -370,7 +480,7 @@ export function createEstimatClient({
   }
 
   // Поля ошибки из ответа сервера (requestId, missing …) — тоже через redact: сервер мог вернуть в них что угодно.
-  const scrub = (err) => Object.fromEntries(['status', 'apiError', 'failureClass', 'strategy', 'requestId', 'missing'].map((k) => {
+  const scrub = (err) => Object.fromEntries(['status', 'apiError', 'failureClass', 'strategy', 'requestId', 'missing', 'contentToken', 'retryAfterMs', 'limitBytes'].map((k) => {
     const v = err[k]
     if (typeof v === 'string') return [k, redact(v, secrets)]
     if (Array.isArray(v)) return [k, v.map((x) => redact(x, secrets))]
@@ -384,7 +494,10 @@ export function createEstimatClient({
     } catch (err) {
       if (err instanceof EstimatError) {
         const out = new EstimatError(err.code, clean(err.message), scrub(err))
-        if (err.reason !== undefined) out.reason = err.reason
+        if (err.code === 'aborted') out.reason = err.reason
+        else if (err.reason === 'content_changed' && typeof out.contentToken === 'string'
+          && out.contentToken.length === 71 && /^sha256:[0-9a-f]{64}$/.test(out.contentToken)) out.reason = err.reason
+        else delete out.contentToken
         throw out
       }
       throw new EstimatError('http', clean(err?.message || 'EstiMat: сбой'))
@@ -396,13 +509,32 @@ export function createEstimatClient({
     origin,
     // GET известного пути (без префикса /api/external/v1) → { status, data, etag, contractSha256 }.
     // ifNoneMatch — ETag прежнего ответа: 304 даёт { status: 304, data: null }.
-    get: (path, { query, ifNoneMatch } = {}, { signal } = {}) => guarded(async () => {
+    get: (path, { query, ifNoneMatch } = {}, { signal, content = false, onRequest } = {}) => guarded(async () => {
       if (!configured) throw new EstimatError('not_configured', 'EstiMat не настроен: нужен ESTIMAT_TOKEN')
-      const out = await exchange(path, { query, ifNoneMatch }, signal)
-      if (out.status === 304) return { status: 304, data: null, etag: out.etag, contractSha256: out.contractSha256 }
-      let data
-      try { data = JSON.parse(out.text) } catch { throw new EstimatError('invalid', 'EstiMat: ответ — не JSON') }
-      return { status: out.status, data, etag: out.etag, contractSha256: out.contractSha256 }
+      // Runtime ограничивает и ожидание общей очереди/повторов метаданных.
+      // Старый CLI сохраняет прежние тайм-ауты отдельных попыток.
+      const bound = Number.isSafeInteger(operationTimeoutMs) && operationTimeoutMs > 0
+      const controller = bound ? new AbortController() : null
+      const expires = bound ? performance.now() + operationTimeoutMs : Infinity
+      const timer = bound ? setTimeout(() => controller.abort(), operationTimeoutMs) : null
+      const combined = controller ? AbortSignal.any([controller.signal, ...(signal ? [signal] : [])]) : signal
+      const expire = () => { if (bound && performance.now() >= expires) controller.abort() }
+      const checkOperation = bound ? () => { expire(); if (combined.aborted) throw abortedError(combined) } : undefined
+      try {
+        const out = await exchange(path, { query, ifNoneMatch, content, onRequest, checkOperation }, combined)
+        checkOperation?.()
+        if (out.status === 304) return { status: 304, data: null, etag: out.etag, contractSha256: out.contractSha256 }
+        let data
+        try { data = JSON.parse(out.text) } catch { throw new EstimatError('invalid', 'EstiMat: ответ — не JSON') }
+        checkOperation?.()
+        return { status: out.status, data, etag: out.etag, contractSha256: out.contractSha256 }
+      } catch (err) {
+        expire()
+        if (controller?.signal.aborted && !signal?.aborted) {
+          throw new EstimatError('timeout', 'Истекло время операции EstiMat', { status: err?.status, retryAfterMs: err?.retryAfterMs })
+        }
+        throw err
+      } finally { clearTimeout(timer) }
     }),
   }
 }

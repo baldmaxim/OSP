@@ -11,6 +11,7 @@ if [ ! -d server/osp-api/node_modules/fastify ]; then
 fi
 echo "pre-push: lint…";            npm run --silent lint
 echo "pre-push: check:transport…"; npm run --silent check:transport
+echo "pre-push: check:estimate-versions…"; npm run --silent check:estimate-versions
 echo "pre-push: test:api…";        npm run --silent test:api > /tmp/osp-pre-push.$$.log 2>&1 || {
   grep -E '^✖|✖|not ok|Error' /tmp/osp-pre-push.$$.log | head -n 30 >&2
   rm -f /tmp/osp-pre-push.$$.log

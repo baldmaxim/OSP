@@ -1,0 +1,108 @@
+{
+  "about": "Строки текущей версии ВОР вне живого отбора: «Окраска потолков…» перенесена в раздел кровли (dropped, имя по смете), «Окраска откосов окон» удалена из сметы (deleted, имя из снимка версии).",
+  "request": {
+    "method": "GET",
+    "url": "/api/external/v1/vors/d0000000-0000-4000-8000-000000000002/content",
+    "headers": {
+      "Authorization": "Bearer <ключ служебной учётки EstiMat>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "ETag": "W/\"w0oxmubuAfT7rREQRRxlTIFxlR8\"",
+      "Cache-Control": "private, max-age=60, must-revalidate"
+    },
+    "body": {
+      "data": {
+        "projectId": "10000000-0000-4000-8000-000000000001",
+        "estimateId": "90000000-0000-4000-8000-000000000002",
+        "vorId": "d0000000-0000-4000-8000-000000000002",
+        "vorNo": 2,
+        "name": "Малярные работы",
+        "archived": false,
+        "deletionMarked": false,
+        "currentRevision": {
+          "id": "e0000000-0000-4000-8000-000000000002",
+          "seq": 1,
+          "mode": "initial",
+          "createdAt": "2026-12-02T07:00:00.000Z"
+        },
+        "filters": {
+          "categories": [
+            {
+              "id": "40000000-0000-4000-8000-000000000001",
+              "name": "Отделочные работы"
+            }
+          ],
+          "types": [],
+          "zones": [],
+          "floorsText": "",
+          "locationTypes": [],
+          "volumeType": "all",
+          "onlyUnreconciled": false,
+          "source": "all",
+          "locationTags": []
+        },
+        "hashSchemaVersion": 4,
+        "contentToken": "sha256:39a2994f6834d46ed228a33b58c1b301d7552985ab33c49ef81b72fb54574586",
+        "priceToken": "sha256:305a3472967fee79496ffa1f1518cd06e9ff8967242522f51b0aed7a45e25450",
+        "rows": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000004",
+            "costTypeId": "50000000-0000-4000-8000-000000000002",
+            "costCategoryId": "40000000-0000-4000-8000-000000000001",
+            "rateId": null,
+            "description": "Окраска стен в санузлах влагостойкой краской",
+            "unit": "м2",
+            "unitId": null,
+            "quantity": 210,
+            "unitPrice": 240,
+            "total": 50400,
+            "sortOrder": 1,
+            "locations": [
+              {
+                "floors": [
+                  4
+                ],
+                "zoneId": "20000000-0000-4000-8000-000000000001"
+              }
+            ],
+            "locationTypeName": null,
+            "locationTagName": null,
+            "volumeType": "main",
+            "source": "manual",
+            "needsReview": false,
+            "externalRef": null,
+            "version": 1,
+            "materials": [],
+            "rdCiphers": [],
+            "printed": {
+              "costCategoryName": "Отделочные работы",
+              "costTypeName": "Малярные работы",
+              "locationLabel": "Корпус 1 · эт. 4",
+              "typeName": null,
+              "notes": null,
+              "files": [],
+              "composition": null
+            },
+            "rowHash": "sha256:6d1ecc04a525f82a33c225133de219be27c8b295dfc60f4be1e54bd6c8bd21d6"
+          }
+        ],
+        "removed": [
+          {
+            "itemId": "a0000000-0000-4000-8000-000000000005",
+            "mark": "dropped",
+            "description": "Окраска потолков в технических помещениях"
+          },
+          {
+            "itemId": "a0000000-0000-4000-8000-000000000006",
+            "mark": "deleted",
+            "description": "Окраска откосов окон"
+          }
+        ]
+      }
+    }
+  }
+}

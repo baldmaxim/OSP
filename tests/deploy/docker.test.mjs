@@ -719,3 +719,105 @@ networks:
     assert.match(lost.stdout, new RegExp(`FAIL чужие контейнеры остановлены: .*${NEIGHBOUR}`))
   })
 })
+
+// ── Блоки /api в site.conf: без Docker и копии прода, проверяются всегда ──────────────────────────────────────
+// Каждый location ^~ /api… контейнера сайта — вход в osp-api с одинаковыми защитами: только HTTPS, критические ошибки без строки
+// адреса, перезапись адреса клиента и жетонов (X-Real-IP, X-Forwarded-For, X-OSP-Edge, X-OSP-Client-IP, X-OSP-Web), limit_req, один
+// Cache-Control: no-store, заголовки защиты браузера. Исключений два, оба названы и проверяются точно: у /api/covers/ нет no-store (правило
+// кэша миниатюры решает osp-api: файл неизменяем), у /api/db/ нет limit_req (весь офис выходит с одного адреса, лимиты по пользователю — в
+// osp-api). Новый location ^~ /api… без записи в таблице ниже — отказ теста: это решение о защитах, а не правка.
+function conf() { return fs.readFileSync(path.join(DOCKER_DIR, 'web', 'site.conf'), 'utf8').split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n') }
+function apiBlocks(text) {
+  const blocks = {}
+  for (const head of text.matchAll(/location\s+\^~\s+(\/api\S*)\s*\{/g)) {
+    let depth = 1
+    let i = head.index + head[0].length
+    const from = i
+    for (; i < text.length && depth > 0; i++) depth += text[i] === '{' ? 1 : text[i] === '}' ? -1 : 0
+    // Операторы блока: «директива аргументы» или «if (…) { … }», пробелы сведены к одному.
+    blocks[head[1]] = [...text.slice(from, i - 1).matchAll(/([^;{}]+?)\s*(;|\{[^{}]*\})/g)]
+      .map((m) => (m[1] + (m[2] === ';' ? '' : ` ${m[2]}`)).replace(/\s+/g, ' ').trim())
+  }
+  return blocks
+}
+
+describe('site.conf: у каждого location ^~ /api — защиты /api/ (жетон, перезапись адреса, no-store, limit_req); исключения названы', () => {
+  const blocks = apiBlocks(conf())
+  const COMMON = ['if ($http_x_forwarded_proto = "http") { return 403; }', 'error_log /dev/stderr crit', 'proxy_pass $osp_api', 'proxy_http_version 1.1',
+    'proxy_set_header Connection ""', 'proxy_set_header Host $host',
+    'proxy_set_header X-Real-IP $osp_client_ip', 'proxy_set_header X-Forwarded-For $osp_client_ip',
+    'proxy_set_header X-OSP-Edge ""', 'proxy_set_header X-OSP-Client-IP ""',
+    'proxy_set_header X-OSP-Web $osp_web_token', 'proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto',
+    'include /etc/nginx/osp/security-headers.conf']
+  const NO_STORE = ['proxy_hide_header Cache-Control', 'add_header Cache-Control "no-store" always']
+  // Что у каждого блока своё: зона limit_req (null — нет) и no-store (false — правило решает osp-api).
+  const EXPECTED = {
+    '/api/': { zone: 'osp_api', noStore: true },
+    '/api/doc-review/': { zone: 'osp_doc_review', noStore: true },
+    '/api/covers/': { zone: 'osp_covers', noStore: false },
+    '/api/db/': { zone: null, noStore: true },
+  }
+
+  it('блоков ровно столько, сколько названо: новый location ^~ /api… требует решения о защитах и записи в этом тесте', () => {
+    assert.deepEqual(Object.keys(blocks).sort(), Object.keys(EXPECTED).sort())
+  })
+
+  for (const [name, want] of Object.entries(EXPECTED)) {
+    it(`${name}: только HTTPS, критические ошибки, перезапись адреса и жетонов, заголовки защиты; ${want.zone ? `limit_req zone=${want.zone}` : 'без limit_req (исключение: лимиты — в osp-api)'}; ${want.noStore ? 'ровно один no-store' : 'без no-store (исключение: правило кэша решает osp-api)'}`, () => {
+      const statements = blocks[name]
+      assert.ok(statements, `нет блока ${name}`)
+      for (const need of COMMON) assert.ok(statements.includes(need), `${name}: нет «${need}»`)
+      const limits = statements.filter((s) => s.startsWith('limit_req '))
+      if (want.zone) {
+        assert.equal(limits.filter((s) => s.startsWith(`limit_req zone=${want.zone} `)).length, 1, `${name}: limit_req zone=${want.zone}`)
+        assert.ok(statements.includes('limit_req_status 429'), `${name}: limit_req_status 429`)
+      } else assert.deepEqual(limits, [], `${name}: исключение «без limit_req» ровно одно`)
+      const caching = statements.filter((s) => /^(?:proxy_hide_header|add_header) Cache-Control\b/i.test(s))
+      if (want.noStore) assert.deepEqual(caching.sort(), [...NO_STORE].sort(), `${name}: no-store ровно один`)
+      else assert.deepEqual(caching, [], `${name}: исключение «без no-store» ровно одно`)
+    })
+  }
+
+  it('/api/doc-review/ — копия блока /api/: отличия только для потоковой выдачи больших файлов и докачки, перечень точный', () => {
+    const api = new Set(blocks['/api/'])
+    const doc = new Set(blocks['/api/doc-review/'])
+    const onlyApi = [...api].filter((s) => !doc.has(s)).sort()
+    const onlyDoc = [...doc].filter((s) => !api.has(s)).sort()
+    assert.deepEqual(onlyApi, ['client_max_body_size 2m', 'limit_req zone=osp_api burst=40 nodelay'], 'есть в /api/, нет в выгрузке')
+    assert.deepEqual(onlyDoc, ['client_max_body_size 1k', 'gzip off', 'limit_req zone=osp_doc_review burst=100 nodelay', 'proxy_buffering off',
+      'proxy_hide_header X-Content-Type-Options', 'proxy_max_temp_file_size 0', 'send_timeout 120s'].sort(), 'есть в выгрузке, нет в /api/')
+    // Срок ожидания первого байта — как у /api/ (180 с): до него osp-api делает запросы к базе и два вызова хранилища с повторами SDK, и он
+    // меньше срока общего nginx сервера (185 с, deploy/docker/infra-nginx/site.conf.template).
+    assert.ok(doc.has('proxy_read_timeout 180s') && api.has('proxy_read_timeout 180s'))
+    assert.match(fs.readFileSync(path.join(DOCKER_DIR, 'infra-nginx', 'site.conf.template'), 'utf8'), /proxy_read_timeout 185s;/)
+    // Передача файла: ответ потоком, без временного файла и сжатия (сжатие сделало бы ETag слабым и сломало докачку).
+    assert.ok(doc.has('proxy_buffering off') && doc.has('proxy_max_temp_file_size 0') && doc.has('gzip off'))
+  })
+
+  it('/api/doc-review/ — своя зона limit_req: объявлена рядом с прочими, никем не делится и пропускает поток программы (до 240 запросов в минуту)', () => {
+    const text = conf()
+    const zones = Object.fromEntries([...text.matchAll(/limit_req_zone\s+\$osp_api_limit_key\s+zone=(\w+):\d+m\s+rate=(\d+)r\/s;/g)].map((m) => [m[1], Number(m[2])]))
+    assert.deepEqual(Object.keys(zones).sort(), ['osp_api', 'osp_covers', 'osp_doc_review'], 'объявлены три зоны: обычный API, обложки, выгрузка')
+    // Кто какую зону использует: у каждой зоны ровно один блок — выгрузка не делит предел по адресу с обычным API и с обложками.
+    const users = {}
+    for (const [name, statements] of Object.entries(blocks)) {
+      for (const st of statements) {
+        const m = /^limit_req zone=(\w+) burst=(\d+) nodelay$/.exec(st)
+        if (m) (users[m[1]] ??= []).push({ name, burst: Number(m[2]) })
+      }
+    }
+    assert.deepEqual(Object.fromEntries(Object.entries(users).map(([zone, list]) => [zone, list.map((u) => u.name)])),
+      { osp_api: ['/api/'], osp_covers: ['/api/covers/'], osp_doc_review: ['/api/doc-review/'] })
+    // Программа держит до 240 запросов в минуту (clients/doc-sync/lib/api.js, maxPerMinute): зона выдерживает не меньше двух таких ПК
+    // с одного адреса и пачку на начало цикла и первую выгрузку.
+    assert.ok(zones.osp_doc_review * 60 >= 2 * 240, `скорость зоны ${zones.osp_doc_review} в секунду меньше двух программ на пределе`)
+    assert.ok(users.osp_doc_review[0].burst >= 100, 'пачка не меньше 100')
+    assert.match(fs.readFileSync(path.join(ROOT, 'clients', 'doc-sync', 'lib', 'api.js'), 'utf8'), /maxPerMinute = 240\b/, 'опора расчёта — предел программы 240 в минуту')
+  })
+
+  it('более длинный префикс выигрывает у /api/: location ^~ /api/doc-review/ идёт отдельным блоком и не вложен в другой', () => {
+    const text = conf()
+    assert.equal((text.match(/location\s+\^~\s+\/api\/doc-review\/\s*\{/g) || []).length, 1)
+    assert.ok(!/location\s+(?:=|~\*?)\s+\S*api\S*doc-review/.test(text), 'регулярного location для выгрузки нет: он перехватил бы запросы мимо ^~')
+  })
+})

@@ -46,6 +46,7 @@ const OFFICE_TABS = [
   { key: 'task', label: 'Задачи', cls: 'notif-toggle-task', empty: 'Нет задач с горящим сроком.', hint: 'Здесь появятся ваши задачи со сроком в ближайшие дни и задачи, ждущие вашей приёмки.' },
   { key: 'kp_review', label: 'Проверка КП', cls: 'notif-toggle-review', empty: 'Нет недавно проверенных КП.', hint: 'Здесь появятся результаты проверки КП аналитиком — их нужно направить контрагенту.' },
   { key: 'supply_vor', label: 'Изменения ВОР', cls: 'notif-toggle-review', onlyIfAny: true },
+  { key: 'estimat_vor', label: 'Живые ВОР', cls: 'notif-toggle-review', onlyIfAny: true },
 ]
 const SITE_TABS = [
   { key: 'tender', label: 'Тендеры', cls: 'notif-toggle-tender', empty: 'По вашим объектам нет идущих тендеров.', hint: 'Здесь виден статус тендеров ваших объектов. Объекты назначает администратор в «Ролях».' },
@@ -53,13 +54,14 @@ const SITE_TABS = [
   { key: 'doc_check', label: 'Проверка ДП/ДС', cls: 'notif-toggle-doccheck', empty: 'По вашим объектам нет заявок на проверку ДП/ДС и на заключение ДП.', hint: 'Здесь видно, на каком этапе заявки ваших объектов, кто бы их ни подал, — и на заключение ДП. Подать заявку — «Договоры и ДС» → «Заявки на проверку ДП/ДС» или «+ Заявка на заключение ДП» в «Реестре по договорам».' },
   { key: 'task', label: 'Задачи', cls: 'notif-toggle-task', onlyIfAny: true },
   { key: 'supply_vor', label: 'Изменения ВОР', cls: 'notif-toggle-review', onlyIfAny: true },
+  { key: 'estimat_vor', label: 'Живые ВОР', cls: 'notif-toggle-review', onlyIfAny: true },
 ]
 
 // Один пункт списка уведомлений. Внутри раздела вид (Тендер/Договор) очевиден из
 // заголовка секции, поэтому бейдж вида не показываем.
 function NotifItem({ n, read, onOpen }) {
   const isReview = n.kind === 'kp_review'
-  const isVor = n.kind === 'supply_vor'
+  const isVor = n.kind === 'supply_vor' || n.kind === 'estimat_vor'
   // Статус тендера или заявки (рукстрой и экономист объекта): срока нет, важен этап.
   const isStatus = Boolean(n.statusLabel)
   const dateLabel = n.dateLabel || (isReview ? 'Проверено'
@@ -87,7 +89,7 @@ function NotifItem({ n, read, onOpen }) {
             </span>
           ) : isVor ? (
             // ВОР изменён: срока нет, важно посмотреть изменения в расценке.
-            <span className="notif-review-chip is-remarks">ВОР изменён</span>
+            <span className="notif-review-chip is-remarks">{n.kind === 'estimat_vor' ? 'Изменения живой ВОР' : 'ВОР изменён'}</span>
           ) : n.taskReview ? (
             // Задача сдана исполнителем: срок тут ни при чём, важно само действие.
             <span className="notif-review-chip is-remarks">Ждёт приёмки</span>

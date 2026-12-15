@@ -10,13 +10,19 @@
 // не логируется (app.js пишет в журнал только шаблон маршрута). Инструкция для потребителя — docs/RATES_API.md.
 import { access } from '../lib/access.js'
 import { dbUnavailable, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT } from '../lib/db.js'
-import { RESOURCE_CODES, REFUSALS } from '../lib/apiKeys.js'
+import { RATE_RESOURCE_CODES, DEDICATED_SCOPES, ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, isDedicatedEstimatKey, REFUSALS } from '../lib/apiKeys.js'
 import { OPEN_ROUTES } from '../open-routes.js'
 
 export const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers': 'x-api-key, content-type',
+}
+
+// Отдельные виды ключа API расценок не открывают: даже health.
+const NOT_FOR_RATES = {
+  [ESTIMAT_SCOPE]: 'Ключ EstiMat не предназначен для API расценок',
+  [DOC_REVIEW_SCOPE]: 'Ключ выгрузки заявок на проверку ДП/ДС не предназначен для API расценок',
 }
 
 const DEFAULT_LIMIT = 500
@@ -45,7 +51,7 @@ export const LARIX_COLS = [
 const LARIX_NUMBERS = new Set(['id', 'price_material', 'price_work', 'vat_rate', 'project_id', 'contractor_id', 'contract_id'])
 const LARIX_SELECT = LARIX_COLS.map((c) => (c === 'contract_date' ? 'r.contract_date::text as contract_date' : `r.${c}`)).join(', ')
 
-export const RESOURCES = RESOURCE_CODES
+export const RESOURCES = RATE_RESOURCE_CODES
 // Ключ без перечня ресурсов — то, что ключи открывали до larix.
 const LEGACY_RESOURCES = ['kp', 'supply']
 
@@ -56,17 +62,31 @@ export function parseRatesKeys(entries, log) {
   entries.forEach((entry, i) => {
     const at = entry.lastIndexOf(':')
     const scope = at > 0 ? entry.slice(at + 1).trim().toLowerCase() : ''
-    if (!scope || !/^[a-z+]+$/.test(scope)) {
-      out.push({ key: entry, resources: LEGACY_RESOURCES })
+    // Сначала прежнее правило разбора: неизвестная форма суффикса означает полный
+    // старый секрет (в нём могут быть двоеточия). Зарезервирован именно эффективный ключ.
+    const scoped = Boolean(scope && /^[a-z+]+$/.test(scope))
+    const key = scoped ? entry.slice(0, at).trim() : entry
+    if (isDedicatedEstimatKey(key.trim())) {
+      log?.error({ entry: i + 1 }, 'RATES_API_KEYS: запись пропущена — ключ EstiMat не для расценок')
+      return
+    }
+    // Суффикс с «_» (doc_review) грамматике прав не соответствует и без этого правила превратил бы запись в целый
+    // «старый секрет» с правами kp и supply. Отдельные виды ключа выдаются только в портале: запись пропускается.
+    if (!scoped && scope && /^[a-z_+]+$/.test(scope) && scope.split('+').some((r) => DEDICATED_SCOPES.includes(r))) {
+      log?.error({ entry: i + 1 }, 'RATES_API_KEYS: запись пропущена — EstiMat и выгрузка заявок не задаются ключом из настроек')
+      return
+    }
+    if (!scoped) {
+      out.push({ key, resources: LEGACY_RESOURCES })
       return
     }
     const resources = [...new Set(scope.split('+').filter(Boolean))]
     const unknown = resources.filter((r) => !RESOURCES.includes(r))
     if (unknown.length || resources.length === 0) {
-      log?.error({ entry: i + 1, unknown }, 'RATES_API_KEYS: запись пропущена — неизвестный ресурс')
+      log?.error({ entry: i + 1 }, 'RATES_API_KEYS: запись пропущена — неизвестный ресурс')
       return
     }
-    out.push({ key: entry.slice(0, at).trim(), resources: RESOURCES.filter((r) => resources.includes(r)) })
+    out.push({ key, resources: RESOURCES.filter((r) => resources.includes(r)) })
   })
   return out.filter((k) => k.key)
 }
@@ -207,6 +227,16 @@ export function registerRates(app, { config, getServiceClient, limiters, db, gat
       failLimit?.take(request.ip)
       request.apiCall.reason = found.reason
       reply.code(401).send({ error: REFUSALS[found.reason], code: `OSP_API_KEY_${found.reason.toUpperCase()}` })
+      return false
+    }
+    // Ключ EstiMat и ключ выгрузки заявок не дают доступа даже к health /api/rates. Проверяем права до запроса
+    // данных, в том числе если кто-то попытается открыть /api/rates/estimat или /api/rates/doc_review.
+    const dedicated = Object.keys(NOT_FOR_RATES).find((scope) => found.key.resources.includes(scope))
+    if (dedicated) {
+      // Это отказ ключу на данном API, а проверка уже заняла обращение к БД.
+      failLimit?.take(request.ip)
+      request.apiCall.reason = 'forbidden_resource'
+      reply.code(403).send({ error: NOT_FOR_RATES[dedicated], code: 'OSP_API_KEY_SCOPE' })
       return false
     }
     if (!limiters.ratesRate.take(found.key.limitKey)) {

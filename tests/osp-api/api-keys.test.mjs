@@ -4,6 +4,9 @@
 //   • ключ выпускает только администратор; сам ключ — только в ответе выпуска: в базе — sha256 и первые знаки,
 //     в списке и в журнале службы ключа нет;
 //   • права ключа — ресурсы /api/rates/*: чужой ресурс — 403; правка прав действует со следующего запроса;
+//   • отдельные типы ключа — EstiMat (20270320) и выгрузка заявок ДП/ДС, раздел doc_review (20270327): ровно одно право,
+//     только ключ портала, расценок не открывают (403 на /api/rates/*), тип выданного ключа не меняется, откат миграции
+//     после выпуска отказывает;
 //   • срок — по Москве, прошедшую дату не выпустить; истёкший, отозванный и удалённый ключ — 401 с причиной;
 //   • ключи из настроек сервера (RATES_API_KEYS) заносятся в список: права — из строки, отозвать можно в портале,
 //     убранный из строки — не действует, права из портала у них не меняются;
@@ -19,11 +22,37 @@ import { fileURLToPath } from 'node:url'
 import { TestDatabase, pgAvailable } from '../psdc/lib/pg.mjs'
 import { SECRET, userToken, projectKey } from './lib/tokens.mjs'
 import { startFakeSupabase } from './lib/fakes.mjs'
+import { DEFAULT_LIMITS } from '../../server/osp-api/src/lib/limits.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SERVER = path.join(ROOT, 'server', 'osp-api')
 const MIGRATION = path.join(ROOT, 'migration', 'yandex', '20261111_api_keys.sql')
 const CHECK = path.join(ROOT, 'migration', 'yandex', '20261111_api_keys.check.sql')
+const SCOPE_MIGRATION = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270320_estimat_api_key_scope.sql'), 'utf8')
+const SCOPE_CHECK = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270320_estimat_api_key_scope.check.sql'), 'utf8')
+const SCOPE_BACKUP_CHECK = fs.readFileSync(path.join(ROOT, 'migration/backup/checks/20270320_estimat_api_key_scope.sql'), 'utf8')
+const SCOPE_ROLLBACK = fs.readFileSync(path.join(ROOT, 'migration/rollback/20270320_estimat_api_key_scope_rollback.sql'), 'utf8')
+const DR_MIGRATION = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270327_api_keys_doc_review.sql'), 'utf8')
+const DR_CHECK = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270327_api_keys_doc_review.check.sql'), 'utf8')
+const DR_BACKUP_CHECK = fs.readFileSync(path.join(ROOT, 'migration/backup/checks/20270327_api_keys_doc_review.sql'), 'utf8')
+const DR_ROLLBACK = fs.readFileSync(path.join(ROOT, 'migration/rollback/20270327_api_keys_doc_review_rollback.sql'), 'utf8')
+
+// Последняя миграция, задающая api_keys_scopes_check: новый вид ключа меняет это ограничение новым файлом, и список прав
+// сервера должен совпасть с ним, а не с исходной миграцией 20261111.
+function latestScopesMigration() {
+  const dir = path.join(ROOT, 'migration', 'yandex')
+  const name = fs.readdirSync(dir).filter((f) => /^\d{8}_[a-z0-9_]+\.sql$/.test(f)).sort()
+    .filter((f) => /ADD CONSTRAINT api_keys_scopes_check/.test(fs.readFileSync(path.join(dir, f), 'utf8'))).at(-1)
+  const body = fs.readFileSync(path.join(dir, name), 'utf8').replace(/--.*$/gm, '')
+  const literals = (list) => [...list.matchAll(/'([a-z_]+)'/g)].map((m) => m[1])
+  const from = body.indexOf('ADD CONSTRAINT api_keys_scopes_check')
+  const arrays = [...body.slice(from, body.indexOf(';', from)).matchAll(/scopes\s*(<@|=)\s*ARRAY\[([^\]]*)\]/g)]
+  return {
+    name,
+    rates: arrays.filter((m) => m[1] === '<@').flatMap((m) => literals(m[2])),
+    dedicated: arrays.filter((m) => m[1] === '=').flatMap((m) => literals(m[2])),
+  }
+}
 const depsOk = ['pg', 'fastify'].every((m) => fs.existsSync(path.join(SERVER, 'node_modules', m)))
 const skip = !depsOk ? 'нет зависимостей: npm ci --prefix server/osp-api' : pgAvailable() ? false : 'нет PostgreSQL (бинарники или Docker)'
 
@@ -57,6 +86,7 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
   let buildApp
   let lib
   let app
+  let beforeScope, beforeTables
   let logs = []
 
   const sql = (text) => pgdb.exec(`set role api_login;\n${text}`).trim()
@@ -66,6 +96,8 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     await app?.close()
     logs = []
     app = buildApp({
+      // В одном синтетическом сценарии много админских выпусков/правок; лимиты проверяются отдельно.
+      limits: { ...DEFAULT_LIMITS, authAdminPerUser: { max: 1000, windowMs: 60_000 } },
       config: {
         host: '127.0.0.1', port: 0,
         supabaseUrl: supa.url, supabaseAnonKey: projectKey('anon'), supabaseServiceKey: 'service-test-key', supabaseJwtSecret: SECRET,
@@ -113,7 +145,11 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     })
     pgdb = new TestDatabase()
     pgdb.start()
+    beforeTables = pgdb.exec(SCOPE_BACKUP_CHECK)
     pgdb.exec(SETUP_SQL)
+    beforeScope = sql(SCOPE_CHECK)
+    sql(SCOPE_MIGRATION)
+    sql(SCOPE_MIGRATION)
     dbUrl = `postgres://api_login:${DB_PASSWORD}@127.0.0.1:${pgdb.port}/psdc_test`
     internal(`insert into public.user_roles (user_id, role, is_approved, full_name) values
       ('${ADMIN}', 'admin', true, 'Админов Админ Админович'), ('${ENGINEER}', 'engineer', true, 'Инженер');`)
@@ -126,12 +162,45 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     pgdb?.stop()
   })
 
+  it('миграция EstiMat: старая схема/повтор/откат до выпуска, прежний ключ сохраняет права', async () => {
+    assert.match(beforeTables, /^FAIL /m)
+    assert.match(beforeScope, /^FAIL /m)
+    assert.equal(SCOPE_BACKUP_CHECK, SCOPE_CHECK)
+    const verify = () => {
+      const result = sql(SCOPE_CHECK)
+      assert.doesNotMatch(result, /^FAIL /m, result)
+      assert.equal(result.split('\n').filter((l) => l.startsWith('OK ')).length, 3)
+    }
+    verify()
+    const { key, secret } = await issue({ name: 'Прежние расценки при откате', scopes: ['kp','supply'] })
+    try {
+      sql(SCOPE_ROLLBACK)
+      assert.match(sql(SCOPE_CHECK), /^FAIL /m)
+      assert.deepEqual((await rates('health', secret)).json(), { ok: true, resources: ['kp','supply'] })
+      const r = await adminPost('/api/admin/api-keys', { name: 'Пока нет миграции', scopes: ['estimat'] })
+      assert.equal(r.statusCode, 503, r.body)
+      assert.equal(r.json().code, 'OSP_API_KEY_SCOPE_MISSING')
+    } finally {
+      sql(SCOPE_MIGRATION)
+      sql(SCOPE_MIGRATION)
+    }
+    verify()
+    assert.deepEqual((await list()).keys.find((k) => k.id === key.id).scopes, ['kp','supply'])
+    assert.deepEqual((await rates('health', secret)).json(), { ok: true, resources: ['kp','supply'] })
+  })
+
   it('миграция: проверка проходит, перечень ресурсов — тот же, что у сервера; без пропуска ключи не читаются', async () => {
     const lines = sql(`set application_name = 'osp:internal';\n${fs.readFileSync(CHECK, 'utf8')}`).split('\n').filter(Boolean)
     assert.ok(lines.length >= 7, lines.join('\n'))
     for (const line of lines) assert.match(line, /^OK /, line)
     const listed = /scopes <@ ARRAY\[([^\]]+)\]/.exec(fs.readFileSync(MIGRATION, 'utf8'))[1].match(/'([a-z]+)'/g).map((s) => s.slice(1, -1))
-    assert.deepEqual(listed, lib.RESOURCE_CODES, 'новый ресурс API — новая миграция с тем же списком')
+    assert.deepEqual(listed, lib.RATE_RESOURCE_CODES, 'права прежних ключей расценок совпадают с прежним CHECK')
+    assert.deepEqual(lib.RESOURCE_CODES, [...lib.RATE_RESOURCE_CODES, 'estimat', 'doc_review'])
+    // Перечень сервера — по последней миграции ограничения (в имени раздела бывает «_»).
+    const latest = latestScopesMigration()
+    assert.deepEqual(latest.rates, lib.RATE_RESOURCE_CODES, latest.name)
+    assert.deepEqual(latest.dedicated, lib.DEDICATED_SCOPES, latest.name)
+    assert.deepEqual(lib.RESOURCE_CODES, [...latest.rates, ...latest.dedicated], `${latest.name}: перечень прав сервера совпадает с ограничением базы`)
 
     await issue({ name: 'Проверка правил', scopes: ['kp'] })
     assert.notEqual(internal('select count(*) from osp_private.api_keys'), '0')
@@ -209,6 +278,270 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     assert.equal((await rates('kp', secret)).statusCode, 403)
   })
 
+  it('EstiMat: отдельный ключ, права persisted-only, запрет API расценок и смены семейства', async () => {
+    const mixed = await adminPost('/api/admin/api-keys', { name: 'Недопустимый совмещённый ключ', scopes: ['kp','estimat'] })
+    assert.equal(mixed.statusCode, 400)
+    assert.equal((await adminPost('/api/admin/api-keys', { name: 'Двойной scope', scopes: ['estimat','estimat'] })).statusCode, 400)
+    assert.equal((await adminPost('/api/admin/api-keys', { name: 'Не администратор', scopes: ['estimat'] }, ENGINEER)).statusCode, 403)
+    const { key, secret } = await issue({ name: 'Синтетический ключ EstiMat', scopes: ['estimat'] })
+    assert.match(secret, /^osp_est_[A-Za-z0-9_-]{43}$/)
+    assert.equal(key.prefix, secret.slice(0,16))
+    assert.deepEqual(key.scopes, ['estimat'])
+    assert.equal(key.source, 'portal')
+    const hash = lib.hashKey(secret)
+    assert.equal(internal(`select count(*) from osp_private.api_keys where key_hash = '${hash}' and scopes = array['estimat']`), '1')
+    const state = await list()
+    assert.equal(state.resources.find((r) => r.code === 'estimat').path, '/api/integration/v1/tenders')
+    assert.ok(!JSON.stringify(state).includes(secret))
+    const resolved = await app.apiKeys.resolveEstimat(secret)
+    assert.equal(resolved.ok, true)
+    assert.equal(resolved.key.id, key.id)
+    assert.deepEqual(resolved.key.resources, ['estimat'])
+    supa.reset()
+    for (const resource of ['health','kp','supply','larix','estimat']) {
+      const r = await rates(resource, secret)
+      assert.equal(r.statusCode, 403, resource)
+      assert.equal(r.json().code, 'OSP_API_KEY_SCOPE')
+    }
+    assert.equal((await app.inject({ method: 'GET', url: '/api/rates', headers: { 'x-api-key': secret } })).statusCode, 403)
+    assert.ok(!supa.requests.some((r) => /rates_registry/.test(r.path)))
+    assert.equal((await calls(`?key=${key.id}`)).calls.length, 6)
+    assert.ok((await calls(`?key=${key.id}`)).calls.every((r) => r.status === 403 && r.reason === 'forbidden_resource'))
+    assert.ok(!logs.join('\n').includes(secret.slice(16)))
+
+    const rate = await issue({ name: 'Обычный отдельный ключ', scopes: ['kp'] })
+    assert.equal((await app.apiKeys.resolveEstimat(rate.secret)).reason, 'forbidden_resource')
+    for (const [row, scopes] of [[rate.key, ['estimat']], [key, ['kp']]]) {
+      const r = await adminPost(`/api/admin/api-keys/${row.id}`, { scopes })
+      assert.equal(r.statusCode, 409)
+      assert.equal(r.json().code, 'OSP_API_KEY_SCOPE_FAMILY')
+      assert.throws(() => internal(`update osp_private.api_keys set scopes = array['${scopes[0]}'] where id = '${row.id}'`), /api_keys_scope_family|Тип ключа API нельзя менять/)
+    }
+    assert.equal((await adminPost(`/api/admin/api-keys/${key.id}`, { scopes: ['estimat','supply'] })).statusCode, 400)
+    assert.equal((await adminPost(`/api/admin/api-keys/${key.id}`, { note: 'Только пилот' })).statusCode, 200)
+    assert.deepEqual((await rates('health', rate.secret)).json(), { ok: true, resources: ['kp'] })
+    assert.equal((await rates('estimat', rate.secret)).statusCode, 404)
+    internal(`update osp_private.api_keys set expires_on = (now() at time zone 'Europe/Moscow')::date - 1 where id = '${key.id}'`)
+    assert.equal((await app.apiKeys.resolveEstimat(secret)).reason, 'expired')
+    await adminPost(`/api/admin/api-keys/${key.id}/revoke`)
+    assert.equal((await app.apiKeys.resolveEstimat(secret)).reason, 'revoked')
+    await adminPost(`/api/admin/api-keys/${key.id}/delete`)
+    assert.equal((await app.apiKeys.resolveEstimat(secret)).reason, 'revoked')
+    // Даже удалённый из списка ключ сохраняет метаданные: откат не удаляет строку или журнал.
+    assert.throws(() => sql(SCOPE_ROLLBACK), /Откат запрещён/)
+    assert.doesNotMatch(sql(SCOPE_CHECK), /^FAIL /m)
+    assert.equal(internal(`select count(*) from osp_private.api_keys where id = '${key.id}' and deleted_at is not null`), '1')
+    assert.equal(internal(`select count(*) from osp_private.api_key_calls where key_id = '${key.id}'`), '6')
+  })
+
+  it('миграция выгрузки заявок 20270327: до применения выпуск отказывает, повтор безопасен, откат до выпуска возвращает 20270320', async () => {
+    assert.equal(DR_BACKUP_CHECK, DR_CHECK)
+    const verify = () => {
+      const result = sql(DR_CHECK)
+      assert.doesNotMatch(result, /^FAIL /m, result)
+      assert.equal(result.split('\n').filter((l) => l.startsWith('OK ')).length, 3)
+    }
+    const before = sql(DR_CHECK)
+    assert.match(before, /^FAIL .*права ключа/m, 'до миграции прав doc_review нет')
+    assert.match(before, /^FAIL .*блокирует триггер/m, 'триггер ещё не знает doc_review')
+    assert.match(before, /^OK .*таблицы закрыты/m)
+    const early = await adminPost('/api/admin/api-keys', { name: 'До миграции выгрузки', scopes: ['doc_review'] })
+    assert.equal(early.statusCode, 503, early.body)
+    assert.equal(early.json().code, 'OSP_API_KEY_SCOPE_MISSING')
+    assert.match(early.json().error, /20270327_api_keys_doc_review/)
+    assert.equal((await adminPost('/api/admin/api-keys', { name: 'Расценки до миграции', scopes: ['kp'] })).statusCode, 200)
+
+    sql(DR_MIGRATION)
+    sql(DR_MIGRATION)
+    verify()
+    // Проверка 20270320 после 20270327 остаётся зелёной (на проде её запускают и после выкатки): ограничение с ветвью
+    // doc_review не должно давать ложный FAIL; ключи прежних семей допустимы по-прежнему.
+    const old320 = sql(SCOPE_CHECK)
+    assert.doesNotMatch(old320, /^FAIL /m, old320)
+    assert.equal(old320.split('\n').filter((l) => l.startsWith('OK ')).length, 3)
+    assert.equal((await adminPost('/api/admin/api-keys', { name: 'EstiMat после миграции', scopes: ['estimat'] })).statusCode, 200)
+    // Откат до выпуска ключей выгрузки возвращает состояние 20270320, повтор миграции — снова 20270327.
+    sql(DR_ROLLBACK)
+    assert.match(sql(DR_CHECK), /^FAIL /m)
+    const old = sql(SCOPE_CHECK)
+    assert.doesNotMatch(old, /^FAIL /m, old)
+    assert.equal(old.split('\n').filter((l) => l.startsWith('OK ')).length, 3)
+    assert.equal((await adminPost('/api/admin/api-keys', { name: 'После отката', scopes: ['doc_review'] })).statusCode, 503)
+    sql(DR_MIGRATION)
+    verify()
+    assert.equal(internal("select count(*) from osp_private.api_keys where name = 'EstiMat после миграции' and scopes = array['estimat']"), '1')
+  })
+
+  it('журнал вызовов: «только ошибки» показывает и строки с причиной, даже с кодом 2xx (обрыв скачивания выгрузки); у ключей расценок отбор прежний', async () => {
+    const { key } = await issue({ name: 'ПК для журнала причин', scopes: ['doc_review'] })
+    const log = (resource, status, reason) => app.apiKeys.logCall({ keyId: key.id, resource, status, rows: null, ms: 5, ip: '203.0.113.7', reason })
+    log('doc_review:file', 200, null)
+    log('doc_review:file', 206, null)
+    log('doc_review:file', 200, 'aborted') // скачивание оборвано посреди тела: заголовки уже ушли, код журнала — 200
+    log('doc_review:file', 409, 'file_changed')
+    log('doc_review:file', 410, 'file_missing')
+    log('doc_review:file', 416, 'range')
+    log('doc_review:file', 429, 'download_limit')
+    log('doc_review:file', 503, 'storage_unavailable')
+    log('doc_review:file', 503, 'storage_mismatch')
+    log('doc_review:index', 304, null)
+    log('doc_review:index', 200, null)
+    const all = await calls(`?key=${key.id}`)
+    assert.equal(all.calls.length, 11)
+    const errors = await calls(`?key=${key.id}&errors=1`)
+    assert.deepEqual(errors.calls.map((c) => [c.status, c.reason]).sort(), [
+      [200, 'aborted'], [409, 'file_changed'], [410, 'file_missing'], [416, 'range'], [429, 'download_limit'], [503, 'storage_mismatch'], [503, 'storage_unavailable'],
+    ].sort(), 'успешные 200, 206 и 304 без причины в отбор не входят, строка обрыва — входит')
+    // Число ошибок за сутки в списке ключей считается по тому же правилу, что и отбор: цифра и отбор не расходятся.
+    const row = (await list()).keys.find((k) => k.id === key.id)
+    assert.deepEqual([row.callsDay, row.errorsDay], [11, 7])
+    // Постраничный просмотр отбора не теряет строк.
+    const page = await calls(`?key=${key.id}&errors=1&limit=3`)
+    assert.equal(page.hasMore, true)
+    const rest = await calls(`?key=${key.id}&errors=1&limit=10&before=${page.calls[2].id}`)
+    assert.equal(page.calls.length + rest.calls.length, 7)
+    // Ключ расценок: причина бывает только у отказов, поэтому отбор прежний — успешные вызовы без причины не показываются.
+    const rate = await issue({ name: 'Расценки для журнала причин', scopes: ['kp'] })
+    assert.equal((await rates('kp', rate.secret)).statusCode, 200)
+    assert.equal((await rates('supply', rate.secret)).statusCode, 403)
+    assert.equal((await rates('kp', `${rate.secret}x`)).statusCode, 401)
+    const rateErrors = await calls(`?key=${rate.key.id}&errors=1`)
+    assert.deepEqual(rateErrors.calls.map((c) => [c.status, c.reason]), [[403, 'forbidden_resource']])
+    assert.equal((await calls(`?key=${rate.key.id}`)).calls.length, 2)
+  })
+
+  it('ограничение БД: пустой, смешанный, двойной scope и env EstiMat не принимаются; без пропуска записи нет', () => {
+    const insert = (scopes, source, name) => `insert into osp_private.api_keys(name,key_prefix,key_hash,scopes,source)
+      values ('${name}','test','${lib.hashKey(name)}',${scopes},'${source}')`
+    for (const [scopes, source, name] of [
+      ["ARRAY[]::text[]",'portal','Пустые права'],
+      ["ARRAY['kp','estimat']",'portal','Смешанные права'],
+      ["ARRAY['estimat','estimat']",'portal','Двойной EstiMat'],
+      ["ARRAY['estimat']",'env','EstiMat из среды'],
+      ["ARRAY['kp',null]::text[]",'portal','Пустой элемент'],
+      ["ARRAY['doc_review']",'env','Выгрузка из среды'],
+      ["ARRAY['kp','doc_review']",'portal','Расценки и выгрузка'],
+      ["ARRAY['doc_review','estimat']",'portal','Выгрузка и EstiMat'],
+      ["ARRAY['doc_review','doc_review']",'portal','Двойная выгрузка'],
+      ["ARRAY['doc_review',null]::text[]",'portal','Пустой элемент выгрузки'],
+    ]) assert.throws(() => internal(insert(scopes, source, name)), /api_keys_scopes_check/)
+    assert.throws(() => sql("set application_name = 'osp-api';\n" + insert("ARRAY['estimat']", 'portal', 'Без пропуска')), /row-level security policy/)
+    assert.throws(() => sql("set application_name = 'osp-api';\n" + insert("ARRAY['doc_review']", 'portal', 'Выгрузка без пропуска')), /row-level security policy/)
+  })
+
+  it('триггер семьи ключа: расценки, EstiMat и выгрузка заявок друг в друга не переводятся', () => {
+    const insert = (scopes, name) => `insert into osp_private.api_keys(name,key_prefix,key_hash,scopes,source)
+      values ('${name}','test','${lib.hashKey(name)}',${scopes},'portal')`
+    const rows = { rate: 'Семья: расценки', estimat: 'Семья: EstiMat', docs: 'Семья: выгрузка' }
+    internal(insert("ARRAY['kp','larix']", rows.rate))
+    internal(insert("ARRAY['estimat']", rows.estimat))
+    internal(insert("ARRAY['doc_review']", rows.docs))
+    const set = (name, scopes) => internal(`update osp_private.api_keys set scopes = ${scopes} where name = '${name}'`)
+    try {
+      for (const [name, to] of [
+        [rows.rate, "ARRAY['doc_review']"], [rows.docs, "ARRAY['kp']"], [rows.docs, "ARRAY['estimat']"], [rows.estimat, "ARRAY['doc_review']"],
+      ]) assert.throws(() => set(name, to), /api_keys_scope_family|Тип ключа API нельзя менять/, `${name} → ${to}`)
+      // Внутри семьи правка возможна.
+      set(rows.rate, "ARRAY['supply']")
+      set(rows.docs, "ARRAY['doc_review']")
+      assert.equal(internal(`select scopes::text from osp_private.api_keys where name = '${rows.rate}'`), '{supply}')
+    } finally {
+      internal(`delete from osp_private.api_keys where name in ('${Object.values(rows).join("','")}')`)
+    }
+  })
+
+  it('выгрузка заявок: ключ портала с одним правом doc_review, права не смешиваются, расценок не открывает, откат миграции отказывает', async () => {
+    for (const scopes of [['kp', 'doc_review'], ['doc_review', 'estimat'], ['doc_review', 'doc_review'], ['larix', 'supply', 'doc_review']]) {
+      const mixed = await adminPost('/api/admin/api-keys', { name: 'Недопустимая смесь', scopes })
+      // Тело не проходит проверку формата (zod) до хранилища; код OSP_API_KEY_SCOPES — у самого хранилища (api-keys-source).
+      assert.equal(mixed.statusCode, 400, scopes.join('+'))
+      assert.deepEqual(mixed.json(), { error: 'Invalid request body' }, scopes.join('+'))
+    }
+    assert.equal((await adminPost('/api/admin/api-keys', { name: 'Не администратор', scopes: ['doc_review'] }, ENGINEER)).statusCode, 403)
+    const { key, secret } = await issue({ name: 'ПК юриста ОСП, к. 305', scopes: ['doc_review'], note: 'Программа выгрузки' })
+    assert.match(secret, /^osp_[A-Za-z0-9_-]{43}$/)
+    assert.doesNotMatch(secret, /^osp_est_/)
+    assert.equal(key.prefix, secret.slice(0, 12))
+    assert.deepEqual([key.scopes, key.source, key.status], [['doc_review'], 'portal', 'active'])
+    const hash = lib.hashKey(secret)
+    assert.equal(internal(`select count(*) from osp_private.api_keys where key_hash = '${hash}' and scopes = array['doc_review'] and source = 'portal'`), '1')
+
+    // Перечень ресурсов для вкладки: у каждой записи свои адреса проверки и примера.
+    const state = await list()
+    assert.ok(!JSON.stringify(state).includes(secret))
+    const byCode = Object.fromEntries(state.resources.map((r) => [r.code, r]))
+    assert.deepEqual(Object.keys(byCode), ['kp', 'supply', 'larix', 'estimat', 'doc_review'])
+    assert.deepEqual([byCode.doc_review.label, byCode.doc_review.path, byCode.doc_review.checkPath, byCode.doc_review.examplePath],
+      ['Заявки на проверку ДП/ДС: выгрузка', '/api/doc-review/v1', '/api/doc-review/v1/me', '/api/doc-review/v1/index'])
+    for (const code of lib.RATE_RESOURCE_CODES) {
+      assert.deepEqual([byCode[code].checkPath, byCode[code].examplePath], ['/api/rates/health', `/api/rates/${code}?limit=10`], code)
+    }
+    assert.equal(byCode.estimat.checkPath, '/api/integration/v1/tenders')
+    assert.equal(byCode.estimat.examplePath, '/api/integration/v1/tenders?estimatProjectId=<UUID-проекта>&active=true')
+    for (const r of state.resources) assert.ok(r.hint && r.label && r.path.startsWith('/api/'), r.code)
+
+    // Проверка ключа выгрузки: действует, только семья doc_review, только ключ портала.
+    const found = await app.apiKeys.resolveDocReview(secret)
+    assert.equal(found.ok, true)
+    assert.equal(found.key.id, key.id)
+    assert.deepEqual(found.key.resources, ['doc_review'])
+    assert.equal(await app.apiKeys.resolveDocReview(`${secret}x`), null, 'неизвестный ключ')
+    const rate = await issue({ name: 'Обычные расценки', scopes: ['kp'] })
+    const est = await issue({ name: 'Ключ EstiMat рядом', scopes: ['estimat'] })
+    assert.equal((await app.apiKeys.resolveDocReview(rate.secret)).reason, 'forbidden_resource', 'ключ расценок выгрузку не открывает')
+    assert.equal((await app.apiKeys.resolveDocReview(est.secret)).reason, 'forbidden_resource', 'ключ EstiMat выгрузку не открывает')
+    assert.equal((await app.apiKeys.resolveEstimat(secret)).reason, 'forbidden_resource', 'ключ выгрузки EstiMat не открывает')
+
+    // /api/rates/*: ключ выгрузки не открывает ничего, даже health; данные расценок не читаются; отказ — в журнале.
+    supa.reset()
+    for (const resource of ['health', 'kp', 'supply', 'larix', 'estimat', 'doc_review']) {
+      const r = await rates(resource, secret)
+      assert.equal(r.statusCode, 403, resource)
+      assert.equal(r.json().code, 'OSP_API_KEY_SCOPE', resource)
+      assert.match(r.json().error, /выгрузки заявок/)
+    }
+    assert.equal((await app.inject({ method: 'GET', url: '/api/rates', headers: { 'x-api-key': secret } })).statusCode, 403)
+    assert.equal((await app.inject({ method: 'GET', url: `/api/rates/kp?key=${secret}` })).statusCode, 403, 'ключ в адресе тем более')
+    assert.ok(!supa.requests.some((r) => /rates_registry/.test(r.path)))
+    const journal = (await calls(`?key=${key.id}`)).calls
+    assert.equal(journal.length, 8)
+    assert.ok(journal.every((c) => c.status === 403 && c.reason === 'forbidden_resource'))
+    assert.ok(!logs.join('\n').includes(secret.slice(12)), 'ключа нет в журнале службы')
+
+    // Ресурса doc_review у расценок нет: «нет такого ресурса», как у любого неизвестного.
+    const unknown = await rates('doc_review', rate.secret)
+    assert.equal(unknown.statusCode, 404)
+    assert.match(unknown.json().error, /Неизвестный ресурс «doc_review»\. Доступны: kp, supply, larix$/)
+    assert.deepEqual((await rates('health', rate.secret)).json(), { ok: true, resources: ['kp'] })
+
+    // Тип выданного ключа не меняется ни API, ни базой; правка названия, примечания и срока — можно.
+    for (const [row, scopes] of [[rate.key, ['doc_review']], [key, ['kp']], [key, ['estimat']], [est.key, ['doc_review']]]) {
+      const r = await adminPost(`/api/admin/api-keys/${row.id}`, { scopes })
+      assert.equal(r.statusCode, 409, `${row.name} → ${scopes}`)
+      assert.equal(r.json().code, 'OSP_API_KEY_SCOPE_FAMILY')
+    }
+    assert.equal((await adminPost(`/api/admin/api-keys/${key.id}`, { scopes: ['kp', 'doc_review'] })).statusCode, 400)
+    assert.equal((await adminPost(`/api/admin/api-keys/${key.id}`, { scopes: ['doc_review'], note: 'Кабинет 305' })).statusCode, 200)
+    assert.equal((await adminPost(`/api/admin/api-keys/${key.id}`, { expiresOn: '2099-12-31' })).statusCode, 200)
+    assert.equal((await app.apiKeys.resolveDocReview(secret)).ok, true)
+
+    // Срок, отзыв, удаление — как у остальных ключей.
+    internal(`update osp_private.api_keys set expires_on = (now() at time zone 'Europe/Moscow')::date - 1 where id = '${key.id}'`)
+    assert.equal((await app.apiKeys.resolveDocReview(secret)).reason, 'expired')
+    internal(`update osp_private.api_keys set expires_on = null where id = '${key.id}'`)
+    assert.equal((await app.apiKeys.resolveDocReview(secret)).ok, true)
+    await adminPost(`/api/admin/api-keys/${key.id}/revoke`, { reason: 'Замена ПК' })
+    assert.equal((await app.apiKeys.resolveDocReview(secret)).reason, 'revoked')
+    await adminPost(`/api/admin/api-keys/${key.id}/delete`)
+    assert.equal((await app.apiKeys.resolveDocReview(secret)).reason, 'revoked')
+
+    // Откат 20270327 после выпуска (даже отозванного и удалённого ключа) отказывает: данные не удаляются.
+    assert.throws(() => sql(DR_ROLLBACK), /Откат запрещён.*doc_review/)
+    assert.doesNotMatch(sql(DR_CHECK), /^FAIL /m)
+    assert.equal(internal(`select count(*) from osp_private.api_keys where id = '${key.id}' and deleted_at is not null and scopes = array['doc_review']`), '1')
+    assert.equal(internal(`select count(*) from osp_private.api_key_calls where key_id = '${key.id}'`), '8')
+  })
+
   it('срок, отзыв, удаление: отказ 401 с причиной, в журнале — причина', async () => {
     const { key, secret } = await issue({ name: 'Подрядный отдел', scopes: ['kp'], expiresOn: '2099-12-31' })
     assert.equal(key.expiresOn, '2099-12-31')
@@ -256,6 +589,13 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
 
   it('ключи из настроек сервера: в списке, права — из строки, отозвать можно, убранный из строки — не действует', async () => {
     await makeApp(['rk-env-one:kp+larix', 'rk-env-two', 'rk-env-three:supply'])
+    // Служба заносит ключи из настроек сама, фоном, при запуске: без ожидания первый запрос гоняется с этой записью
+    // (тест то получал 503, то 200). Дожидаемся записи и убираем строки: состояние «в настройках есть, в списке ещё нет».
+    for (let i = 0; i < 200 && internal("select count(*) from osp_private.api_keys where source = 'env'") !== '3'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.equal(internal("select count(*) from osp_private.api_keys where source = 'env'"), '3', 'служба занесла ключи при запуске')
+    internal("delete from osp_private.api_keys where source = 'env'")
     // Режим db (по умолчанию): пока ключа из настроек нет в списке, проверить его нечем — 503, а не допуск (src/lib/apiKeys.js).
     assert.equal((await rates('health', 'rk-env-one')).statusCode, 503)
     // Служба заносит их сама при запуске (фоном); повтор безопасен — здесь дожидаемся результата.
@@ -297,6 +637,25 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     assert.equal(removed.statusCode, 401)
     assert.equal(removed.json().code, 'OSP_API_KEY_REMOVED')
     assert.equal((await rates('health', 'rk-env-two')).statusCode, 401)
+  })
+
+  it('ключ из настроек сервера не получает выгрузку заявок: запись с doc_review пропускается, а не становится ключом расценок', async () => {
+    await makeApp(['rk-doc-env:doc_review', 'rk-doc-env-two:kp+doc_review', 'rk-doc-env-three:kp'])
+    // В список заносится только запись без отдельного вида ключа; две остальные пропущены с ошибкой в журнале службы (без ключа).
+    assert.equal((await app.apiKeys.syncEnv()).registered, 1)
+    const skipped = logs.filter((line) => line.includes('запись пропущена — EstiMat и выгрузка заявок'))
+    assert.equal(skipped.length, 2)
+    assert.ok(skipped.every((line) => !line.includes('rk-doc-env')), 'ключей в журнале службы нет')
+    const env = (await list()).keys.filter((k) => k.source === 'env')
+    assert.ok(env.every((k) => !k.scopes.includes('doc_review')), 'в правах ключей из настроек doc_review нет')
+    // Ни ключ целиком, ни его часть до «:» права расценок не получают: API расценок их не знает, проверки выгрузки нет.
+    for (const secret of ['rk-doc-env:doc_review', 'rk-doc-env', 'rk-doc-env-two:kp+doc_review', 'rk-doc-env-two']) {
+      assert.equal((await rates('health', secret)).statusCode, 401, secret)
+      assert.equal(await app.apiKeys.resolveDocReview(secret), null, secret)
+    }
+    assert.deepEqual((await rates('health', 'rk-doc-env-three')).json(), { ok: true, resources: ['kp'] })
+    assert.equal((await app.apiKeys.resolveDocReview('rk-doc-env-three')).reason, 'forbidden_resource', 'ключ из настроек выгрузку не открывает')
+    assert.equal(internal("select count(*) from osp_private.api_keys where source = 'env' and scopes @> array['doc_review']"), '0')
   })
 
   it('журнал старше 90 дней чистится', async () => {

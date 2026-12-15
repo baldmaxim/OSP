@@ -18,8 +18,8 @@ const ROLE = window.__fakeRole || {
   role: AS_ROLE || (READ_ONLY ? 'engineer' : 'admin'),
   isAdmin: !AS_ROLE && !READ_ONLY,
   isSuperAdmin: false,
-  isEmployee: true,
-  isContractor: false,
+  isEmployee: AS_ROLE !== 'contractor',
+  isContractor: AS_ROLE === 'contractor',
   isLoggedIn: true,
   canEdit: (section) => !READ_ONLY && !NO_EDIT.has(section),
   user: { id: PARAMS.get('asUser') || 'user-1', email: 'test@example.invalid' },
@@ -37,7 +37,7 @@ const ROLE = window.__fakeRole || {
   availableRoles: [],
   refreshAvailableRoles: async () => { syncRoles() },
   canPreviewRoles: true,
-  previewActive: false,
+  previewActive: PARAMS.get('rolePreview') === '1',
   previewInfo: null,
   startRolePreview: async (role, options) => {
     if (role === 'fails') throw new Error('Не удалось загрузить права роли')
@@ -45,6 +45,8 @@ const ROLE = window.__fakeRole || {
   },
   stopRolePreview: () => {},
 }
+
+window.__testRole = ROLE
 
 function syncRoles() {
   const rows = window.__fakeDb?.roles || []

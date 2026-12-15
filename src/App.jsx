@@ -28,7 +28,7 @@ import './mobile.css'
 // в Sidebar (canView('tenders') и т.д.) и в role_permissions.section: единый словарь прав.
 // Страница входа с адресом возврата: после входа через СУ-10 человек попадает туда, откуда пришёл.
 const loginWithReturn = (location) => {
-  const back = `${location.pathname}${location.search}`
+  const back = `${location.pathname}${location.search}${location.hash}`
   return back && back !== '/' ? `/login?returnUrl=${encodeURIComponent(back)}` : '/login'
 }
 
@@ -79,7 +79,7 @@ const ContactsPage = lazy(() => import('./pages/ContactsPage'))
 const CounterpartiesPage = lazy(() => import('./pages/CounterpartiesPage'))
 const TendersHubPage = lazy(() => import('./pages/TendersHubPage'))
 const TendersPage = lazy(() => import('./pages/TendersPage'))
-const TenderDetailPage = lazy(() => import('./pages/TenderDetailPage'))
+const TenderDetailEntry = lazy(() => import('./pages/TenderDetailEntry'))
 const SupplyPricingPage = lazy(() => import('./pages/SupplyPricingPage'))
 const CostPlansPage = lazy(() => import('./pages/CostPlansPage'))
 const VorsPage = lazy(() => import('./pages/VorsPage'))
@@ -167,7 +167,7 @@ function EmployeeLayout() {
             {/* Расценка материалов ВОР снабжением: позиции и цены, без участников и КП — карточка тендера
                 снабжению по-прежнему закрыта. id — тендер на материалы (или основной из карточки). */}
             <Route path="/tenders/materials/:tenderId/pricing" element={<PermissionRoute anyOf={['tenders', 'tenders_materials']}><SupplyPricingPage /></PermissionRoute>} />
-            <Route path="/tenders/:tenderId" element={<PermissionRoute section="tenders"><TenderDetailPage /></PermissionRoute>} />
+            <Route path="/tenders/:tenderId" element={<PermissionRoute anyOf={['tenders', 'vors']}><TenderDetailEntry /></PermissionRoute>} />
             <Route path="/cost-plans" element={<PermissionRoute section="tenders"><CostPlansPage /></PermissionRoute>} />
             {/* ВОРы и РД — свой раздел прав; кому открыты тендеры, открыта и эта страница. */}
             <Route path="/vors" element={<PermissionRoute anyOf={['tenders', 'vors']}><VorsPage /></PermissionRoute>} />

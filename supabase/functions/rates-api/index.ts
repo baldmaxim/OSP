@@ -40,6 +40,7 @@
 //   supabase secrets set RATES_API_KEYS=<ключ1>,<ключ2>
 //   supabase functions deploy rates-api --no-verify-jwt
 import { createClient } from 'jsr:@supabase/supabase-js@2'
+import { checkLegacyRatesKey } from './keyAccess.ts'
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -57,24 +58,8 @@ function jsonResponse(body: unknown, status = 200): Response {
   })
 }
 
-// Сравнение секретов без раннего выхода: обычное === выдаёт длину совпадающего
-// префикса через время ответа.
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false
-  let diff = 0
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
-  return diff === 0
-}
-
 function checkKey(req: Request, url: URL): boolean {
-  const configured = (Deno.env.get('RATES_API_KEYS') || '')
-    .split(',')
-    .map((k) => k.trim())
-    .filter(Boolean)
-  if (configured.length === 0) return false
-  const provided = (req.headers.get('x-api-key') || url.searchParams.get('key') || '').trim()
-  if (!provided) return false
-  return configured.some((k) => safeEqual(k, provided))
+  return checkLegacyRatesKey(Deno.env.get('RATES_API_KEYS') || '', req, url)
 }
 
 // Колонки перечислены явно: `*` вынес бы наружу всё, что когда-либо добавят в

@@ -13,15 +13,70 @@ export const CALL_REASONS = {
   revoked: 'ключ отозван',
   expired: 'срок ключа истёк',
   removed: 'ключ убран из настроек сервера',
-  rate_limit: 'больше 60 запросов в минуту',
-  busy: 'больше 2 запросов одновременно',
+  rate_limit: 'превышен предел частоты запросов',
+  busy: 'превышен предел одновременных запросов',
   forbidden_resource: 'ресурс ключу не открыт',
   unknown_resource: 'нет такого ресурса',
   bad_param: 'неверный параметр запроса',
+  not_found: 'запись не найдена или вне охвата ключа',
+  // Выгрузка заявок на ПК (файлы, server/osp-api/src/routes/docReview.js).
+  file_changed: 'файл в хранилище изменён после загрузки',
+  file_missing: 'файла нет в хранилище',
+  range: 'диапазон вне файла',
+  download_limit: 'превышен предел одновременных скачиваний',
+  storage_unavailable: 'хранилище файлов недоступно',
+  storage_mismatch: 'хранилище отдало не то, что просили',
+  aborted: 'скачивание оборвано',
+}
+
+// Ресурс вызова в журнале: «health» и «other» пишет API расценок, «doc_review:<вызов>» — выгрузка заявок.
+export const CALL_RESOURCES = {
+  health: 'проверка ключа',
+  other: 'другой адрес',
+  'doc_review:me': 'выгрузка: проверка ключа',
+  'doc_review:index': 'выгрузка: индекс',
+  'doc_review:request': 'выгрузка: заявка',
+  'doc_review:contract': 'выгрузка: запись реестра',
+  'doc_review:file': 'выгрузка: файл',
 }
 
 export const NAME_MAX = 200
 export const NOTE_MAX = 1000
+export const ESTIMAT_SCOPE = 'estimat'
+export const DOC_REVIEW_SCOPE = 'doc_review'
+// Отдельные виды ключа: право одно, расценки с ними не сочетаются (сервер: DEDICATED_SCOPES в lib/apiKeys.js).
+export const DEDICATED_SCOPES = [ESTIMAT_SCOPE, DOC_REVIEW_SCOPE]
+export const hasEstimatScope = (scopes) => Array.isArray(scopes) && scopes.includes(ESTIMAT_SCOPE)
+export const hasDocReviewScope = (scopes) => Array.isArray(scopes) && scopes.includes(DOC_REVIEW_SCOPE)
+export const hasDedicatedScope = (scopes) => Array.isArray(scopes) && scopes.some((s) => DEDICATED_SCOPES.includes(s))
+// Тип ключа по правам: 'estimat' | 'doc_review' | 'rates' (в том числе пустой набор формы).
+export const scopeKind = (scopes) => DEDICATED_SCOPES.find((s) => Array.isArray(scopes) && scopes.includes(s)) || 'rates'
+
+// Пределы ключа по типу (сервер: ratesPerKey и ratesConcurrentPerKey в lib/limits.js; для выгрузки — ТЗ, п. 4.8).
+export const KEY_LIMITS = {
+  rates: 'не чаще 60 запросов в минуту, до 2 запросов одновременно',
+  [DOC_REVIEW_SCOPE]: 'до 300 запросов в минуту, до 4 скачиваний одновременно',
+}
+export const keyLimits = (scopes) => KEY_LIMITS[scopeKind(scopes)] || ''
+
+// Выбор типа возможен только при выпуске нового ключа; при правке уже выданного меняются
+// только права внутри семейства расценок. У отдельных ключей (EstiMat, выгрузка заявок) права фиксированы.
+export function scopeChoiceAllowed(scopes, code, key = null) {
+  const dedicated = DEDICATED_SCOPES.includes(code)
+  if (key) return !hasDedicatedScope(key.scopes) && !dedicated
+  if (scopes.includes(code)) return true
+  return dedicated ? scopes.length === 0 : !hasDedicatedScope(scopes)
+}
+
+const MIXED_SCOPES = 'Права ключа не смешиваются: расценки, EstiMat и выгрузка заявок — отдельные типы ключей'
+
+function scopeError(scopes, originalScopes) {
+  if (hasDedicatedScope(scopes) && scopes.length !== 1) return MIXED_SCOPES
+  if (originalScopes && scopeKind(originalScopes) !== scopeKind(scopes)) {
+    return 'Тип ключа нельзя менять: отзовите прежний и выпустите новый'
+  }
+  return ''
+}
 
 const pad = (n) => String(n).padStart(2, '0')
 
@@ -39,6 +94,10 @@ export function formatDateTime(iso) {
 }
 
 export const resourceLabel = (resources, code) => resources.find((r) => r.code === code)?.label || code
+// Запись раздела, который открывает ключ: у ключа расценок — первая из его прав, у отдельных — единственная.
+export const keyResource = (resources, scopes) => resources.find((r) => r.code === scopes?.[0]) || null
+// Подпись ресурса вызова в журнале.
+export const callResourceText = (resources, resource) => CALL_RESOURCES[resource] || resourceLabel(resources, resource)
 
 export function callReasonText(call) {
   if (call.reason && CALL_REASONS[call.reason]) return CALL_REASONS[call.reason]
@@ -47,10 +106,14 @@ export function callReasonText(call) {
 }
 
 // Форма выпуска и правки → текст ошибки или ''. today — «ГГГГ-ММ-ДД» по Москве (отдаёт сервер).
-export function keyFormError({ name, scopes, expiresOn }, today, { scopesRequired = true } = {}) {
+export function keyFormError({ name, scopes, expiresOn }, today, { scopesRequired = true, originalScopes = null } = {}) {
   if (!String(name || '').trim()) return 'Укажите название — по нему ключ узнают в списке и журнале'
   if (String(name).trim().length > NAME_MAX) return `Название — не длиннее ${NAME_MAX} знаков`
   if (scopesRequired && (!scopes || scopes.length === 0)) return 'Отметьте хотя бы одно право'
+  if (scopesRequired) {
+    const problem = scopeError(scopes, originalScopes)
+    if (problem) return problem
+  }
   if (expiresOn && today && expiresOn < today) return 'Срок действия — сегодня или позже'
   return ''
 }
@@ -63,6 +126,8 @@ export function keyPatch(key, form, { accessEditable }) {
   const note = form.note.trim()
   if (note !== (key.note || '')) patch.note = note || null
   if (accessEditable) {
+    const problem = scopeError(form.scopes, key.scopes)
+    if (problem) throw new Error(problem)
     const scopes = [...form.scopes].sort()
     if (scopes.join(',') !== [...key.scopes].sort().join(',')) patch.scopes = form.scopes
     if ((form.expiresOn || null) !== (key.expiresOn || null)) patch.expiresOn = form.expiresOn || null
@@ -73,9 +138,22 @@ export function keyPatch(key, form, { accessEditable }) {
 // Права и срок меняются только у выпущенного в портале и не отозванного ключа.
 export const accessEditable = (key) => key.source === 'portal' && key.status !== 'revoked'
 
-// Пример запроса для того, кому выдают ключ (адрес портала — тот, где открыт раздел).
+// Адреса проверки и примера берёт из записи раздела (checkPath, examplePath — отдаёт сервер).
+export const checkUrl = (origin, resource) => `${origin}${resource?.checkPath || ''}`
+export const exampleUrl = (origin, resource) => `${origin}${resource?.examplePath || ''}`
+
+// Пример запроса для того, кому выдают ключ (адрес портала — тот, где открыт раздел). resource — запись из списка
+// ресурсов сервера: расценки и выгрузка заявок передают ключ в X-API-Key, EstiMat — по своему контракту.
+// В примерах EstiMat и выгрузки заявок настоящего ключа нет, только заполнитель (ТЗ выгрузки, п. 3).
 export function curlExample(origin, resource, secret = '<ключ>') {
-  return `curl -H "X-API-Key: ${secret}" "${origin}/api/rates/${resource}?limit=10"`
+  if (resource?.code === DOC_REVIEW_SCOPE) {
+    return `curl -H "X-API-Key: <ключ>" "${exampleUrl(origin, resource)}"`
+  }
+  if (resource?.code === ESTIMAT_SCOPE) {
+    // Входящий контракт, активируется на пилоте отдельно; в примере только заполнители, не настоящий ключ или sub.
+    return `curl -H "Authorization: Bearer <ключ>" -H "X-Actor-Kc-Sub: <UUID-пользователя>" "${exampleUrl(origin, resource)}"`
+  }
+  return `curl -H "X-API-Key: ${secret}" "${exampleUrl(origin, resource)}"`
 }
 
 export function usageText(key) {

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import { roleKeyFromLabel, sameRoleLabel } from '../../src/utils/roleKey.js'
+import { SECTIONS, RETIRED_SECTIONS } from '../../src/contexts/roleConstants.js'
 
 describe('Ключ новой роли', () => {
   it('из названия: латиница, цифры, «_», начинается с буквы', () => {
@@ -49,7 +50,7 @@ describe('Вкладка «Права доступа»', { skip: !launch && 'Н�
     await stand?.server.close()
   })
 
-  const open = async () => {
+  const open = async ({ extra = '', init } = {}) => {
     const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1400, height: 900 } })
     const page = await context.newPage()
     const errors = []
@@ -57,7 +58,8 @@ describe('Вкладка «Права доступа»', { skip: !launch && 'Н�
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
     const dialogs = []
     page.on('dialog', (d) => { dialogs.push(d.message()); d.accept() })
-    await page.goto(`${stand.url}?route=/stand/access-rights&latency=0`)
+    if (init) await page.addInitScript(init)
+    await page.goto(`${stand.url}?route=/stand/access-rights&latency=0${extra}`)
     const role = page.getByLabel('Роль', { exact: true })
     await role.waitFor({ timeout: 120000 })
     return { page, role, errors, dialogs, close: () => context.close().catch(() => {}) }
@@ -76,7 +78,9 @@ describe('Вкладка «Права доступа»', { skip: !launch && 'Н�
       assert.equal(row.is_system, false)
       assert.equal(await role.inputValue(), 'prorab_uchastka', 'новая роль сразу выбрана — можно отмечать права')
       assert.equal(await page.locator('.perm-editor').count(), 0)
-      assert.ok(await page.locator('.permissions-list-table').isVisible())
+      await page.locator('.permissions-list-table').waitFor()
+      assert.equal(await page.getByLabel('Сметные цены EstiMat: просмотр').isChecked(), false)
+      assert.equal((await dbRows(page, 'role_permissions')).some(p => p.role === row.key && p.section === 'estimat_prices'), false)
 
       await page.getByRole('button', { name: '+ Добавить роль' }).click()
       await page.getByLabel('Название новой роли').fill('  прораб   УЧАСТКА ')
@@ -125,6 +129,182 @@ describe('Вкладка «Права доступа»', { skip: !launch && 'Н�
       assert.equal(await view.isChecked(), true)
       const row = (await dbRows(page, 'role_permissions')).find((p) => p.section === 'contracts')
       assert.deepEqual([row.role, row.can_view, row.can_edit], ['engineer', true, true])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('сметные цены EstiMat — отдельный ручной просмотр, без редактирования', async () => {
+    const { page, role, errors, close } = await open()
+    try {
+      const view = page.getByLabel('Сметные цены EstiMat: просмотр')
+      const edit = page.getByLabel('Сметные цены EstiMat: редактирование')
+      await view.waitFor()
+      assert.equal(await view.isChecked(), false, 'право не следует из просмотра тендеров')
+      assert.equal(await edit.isDisabled(), true)
+      assert.equal(await edit.isChecked(), false)
+      await view.click()
+      await page.waitForFunction(() => window.__fakeDb.role_permissions.some(p => p.section === 'estimat_prices' && p.can_view))
+      await page.locator('.perm-feedback.ok').waitFor()
+      assert.equal(await view.isChecked(), true)
+      const row = (await dbRows(page, 'role_permissions')).find(p => p.section === 'estimat_prices')
+      assert.deepEqual([row.role, row.can_view, row.can_edit], ['engineer', true, false])
+      await role.selectOption('smetno')
+      assert.equal(await view.isChecked(), false, 'для другой роли выдачи нет')
+      await role.selectOption('engineer')
+      assert.equal(await view.isChecked(), true)
+      await view.click()
+      await page.waitForFunction(() => window.__fakeDb.role_permissions.some(p => p.section === 'estimat_prices' && !p.can_view))
+      await page.locator('.perm-feedback.ok').waitFor()
+      assert.equal(await view.isChecked(), false)
+      assert.equal(await edit.isChecked(), false)
+      await role.selectOption('contractor')
+      assert.equal(await view.count(), 0, 'подрядчику выдача недоступна')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('права выбранной роли — одним запросом по известным разделам, при реестре >1000 и удалении другой роли', async () => {
+    const { page, errors, close } = await open({
+      extra: '&maxRows=1000&rightsWide=1',
+      init: () => {
+        window.__rightsQueries = []
+        window.__fakeHold = ({ table, op, filters }) => {
+          if (table !== 'role_permissions' || op !== 'select') return {}
+          window.__rightsQueries.push(filters)
+          if (window.__rightsQueries.length === 1) return { wait: new Promise(resolve => { window.__finishRights = resolve }) }
+          return {}
+        }
+      },
+    })
+    try {
+      await page.waitForFunction(() => !!window.__finishRights)
+      assert.equal(await page.locator('.permissions-list-table').count(), 0)
+      const queries = await page.evaluate(() => window.__rightsQueries)
+      assert.equal(queries.length, 1)
+      assert.deepEqual(queries[0], [
+        { op: 'eq', col: 'role', val: 'engineer' },
+        { op: 'in', col: 'section', val: Object.keys(SECTIONS).filter(s => !RETIRED_SECTIONS.has(s)) },
+      ])
+      await page.evaluate(() => {
+        // Удалили постороннюю роль, пока наш запрос в пути. Никакого смещения страниц.
+        window.__fakeDb.roles = window.__fakeDb.roles.filter(r => r.key !== 'wide_0')
+        window.__fakeDb.role_permissions = window.__fakeDb.role_permissions.filter(p => p.role !== 'wide_0')
+        window.__fakeTouch('role_permissions')
+        window.__finishRights()
+      })
+      const view = page.getByLabel('Сметные цены EstiMat: просмотр')
+      await view.waitFor()
+      assert.equal(await view.isChecked(), true)
+      assert.equal(await page.evaluate(() => window.__rightsQueries.length), 1)
+      await view.click()
+      await page.waitForFunction(() => window.__fakeDb.role_permissions.find(p => p.id === 'zz-price')?.can_view === false)
+      await page.locator('.perm-feedback.ok').waitFor()
+      assert.equal(await view.isChecked(), false)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('смена роли отменяет показ старой матрицы; при ошибке новой роли только повтор её запроса', async () => {
+    const { page, role, errors, close } = await open({
+      extra: '&maxRows=1000&rightsWide=1',
+      init: () => {
+        let engineerRead = 0, smetnoRead = 0
+        window.__rightsQueries = []
+        window.__fakeHold = ({ table, op, filters }) => {
+          if (table !== 'role_permissions' || op !== 'select') return {}
+          const roleKey = filters.find(f => f.col === 'role')?.val
+          window.__rightsQueries.push(roleKey)
+          if (roleKey === 'engineer' && ++engineerRead === 1) {
+            return { wait: new Promise(resolve => { window.__finishEngineer = resolve }) }
+          }
+          if (roleKey === 'smetno' && ++smetnoRead === 1) return { error: { code: 'TEST', message: 'Ошибка новой роли' } }
+          return {}
+        }
+      },
+    })
+    try {
+      await page.waitForFunction(() => !!window.__finishEngineer)
+      await role.selectOption('smetno')
+      const alert = page.getByRole('alert').filter({ hasText: 'Не удалось загрузить права выбранной роли' })
+      await alert.waitFor()
+      assert.equal(await page.locator('.permissions-list-table').count(), 0)
+      await page.evaluate(() => window.__finishEngineer())
+      await page.waitForFunction(() => window.__supabaseStats.active === 0)
+      assert.equal(await alert.isVisible(), true, 'поздний ответ инженера не подменяет отказ другой роли')
+      assert.equal(await page.getByLabel('Сметные цены EstiMat: просмотр').count(), 0)
+      await page.getByRole('button', { name: 'Повторить', exact: true }).click()
+      const view = page.getByLabel('Сметные цены EstiMat: просмотр')
+      await view.waitFor()
+      assert.equal(await view.isChecked(), false, 'у новой роли своей выдачи нет')
+      await role.selectOption('engineer')
+      await view.waitFor()
+      assert.equal(await view.isChecked(), true)
+      assert.deepEqual(await page.evaluate(() => window.__rightsQueries), ['engineer', 'smetno', 'smetno', 'engineer'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('устаревший id после пересоздания роли: не обещаем отзыв, перечитываем новую выдачу и повторяем явно', async () => {
+    const { page, role, errors, close } = await open()
+    try {
+      await role.selectOption('smetno')
+      const view = page.getByLabel('Сметные цены EstiMat: просмотр')
+      await view.click()
+      await page.locator('.perm-feedback.ok').waitFor()
+      assert.equal(await view.isChecked(), true)
+      await page.evaluate(() => {
+        const current = window.__fakeDb.roles.find(r => r.key === 'smetno')
+        // Другой администратор удалил роль, создал тот же ключ, выдал новое право.
+        window.__fakeDb.roles = window.__fakeDb.roles.filter(r => r.key !== current.key)
+        window.__fakeDb.roles.push({ ...current })
+        window.__fakeDb.role_permissions = window.__fakeDb.role_permissions.filter(p => p.role !== current.key)
+        window.__fakeDb.role_permissions.push({ id: 'new-price-id', role: current.key, section: 'estimat_prices', can_view: true, can_edit: false })
+        window.__fakeTouch('role_permissions')
+      })
+      await view.click()
+      await page.locator('.perm-feedback.err', { hasText: 'Не удалось подтвердить изменение прав' }).waitFor()
+      assert.equal(await page.locator('.perm-feedback.ok').count(), 0, 'UPDATE 0 не успех')
+      await view.waitFor()
+      assert.equal(await view.isChecked(), true, 'новая выдача видна после reload')
+      assert.equal((await dbRows(page, 'role_permissions')).find(p => p.id === 'new-price-id').can_view, true)
+      await view.click()
+      await page.waitForFunction(() => window.__fakeDb.role_permissions.find(p => p.id === 'new-price-id')?.can_view === false)
+      await page.locator('.perm-feedback.ok').waitFor()
+      assert.equal(await view.isChecked(), false)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('удаление роли останавливается после первого отказа и перечитывает права', async () => {
+    const { page, role, errors, close } = await open()
+    try {
+      await role.selectOption('smetno')
+      const view = page.getByLabel('Сметные цены EstiMat: просмотр')
+      await view.click()
+      await page.waitForFunction(() => window.__fakeDb.role_permissions.some(p => p.role === 'smetno' && p.section === 'estimat_prices' && p.can_view))
+      const remove = page.getByRole('button', { name: /^Удалить роль/ })
+      await page.evaluate(() => {
+        window.__fakeHold = ({ table, op }) => table === 'role_permissions' && op === 'delete'
+          ? { error: { code: 'TEST', message: 'Нет удаления прав' } } : {}
+      })
+      await remove.click()
+      await page.locator('.perm-feedback.err', { hasText: 'Нет удаления прав' }).waitFor()
+      await view.waitFor()
+      assert.equal(await view.isChecked(), true, 'не удалённая выдача остаётся видна')
+      assert.equal(await page.evaluate(() => window.__supabaseStats.requests.some(r => r.table === 'user_roles' && r.op === 'update' || r.table === 'roles' && r.op === 'delete')), false)
+      await page.evaluate(() => {
+        window.__fakeHold = ({ table, op }) => table === 'user_roles' && op === 'update'
+          ? { error: { code: 'TEST', message: 'Нет перевода пользователей' } } : {}
+      })
+      await remove.click()
+      await page.locator('.perm-feedback.err', { hasText: 'Нет перевода пользователей' }).waitFor()
+      await view.waitFor()
+      assert.equal(await view.isChecked(), false, 'фактически удалённые права перечитаны')
+      assert.equal(await page.evaluate(() => window.__supabaseStats.requests.some(r => r.table === 'roles' && r.op === 'delete')), false)
+      assert.equal((await dbRows(page, 'roles')).some(r => r.key === 'smetno'), true)
+      await page.evaluate(() => { window.__fakeHold = null })
+      await remove.click()
+      await page.waitForFunction(() => !window.__fakeDb.roles.some(r => r.key === 'smetno'))
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

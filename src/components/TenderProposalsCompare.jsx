@@ -2,9 +2,12 @@ import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from '
 import { db } from '../api'
 import TenderProposalUploadModal from './TenderProposalUploadModal'
 import VirtualTableBody from './VirtualTableBody'
+import DocTree from './DocTree'
 import { normalizeKey, normalizeUnit } from '../utils/parseProposalExcel'
 import { supplyUnitPrice, supplyTotal } from '../utils/supplyRateHelpers'
 import { fetchAllRowsParallel } from '../utils/fetchAllRows'
+import { loadEstimateVersions, replaceTenderProposal } from '../services/tenderEstimate'
+import { comparisonEstimateItems, historicalEstimateVersions, estimateDocName, estimateVersionLabel, isCurrentEstimateRow } from '../utils/tenderEstimateVersions'
 import './TenderProposalsCompare.css'
 
 // task 410: порог включения виртуализации <tbody> в детальной таблице сравнения.
@@ -122,6 +125,7 @@ const isWorkRow = (it) => {
 function TenderProposalsCompare({
   tenderId,
   estimateItems,
+  allEstimateItems = estimateItems,
   docNames,
   tenderCounterparties,
   canEdit,
@@ -140,6 +144,51 @@ function TenderProposalsCompare({
   const [loading, setLoading] = useState(() => !cached)
   // selectedDoc = 'all' для объединённого вида, либо конкретное имя ВОРа.
   const [selectedDoc, setSelectedDoc] = useState('all')
+  const [historicalVersionId, setHistoricalVersionId] = useState('')
+  const [versions, setVersions] = useState([])
+  const [versionsError, setVersionsError] = useState('')
+  useEffect(() => {
+    let alive = true
+    // До Э1 никаких столбцов версий нет: не запрашиваем таблицу, которой ещё нет.
+    if (!allEstimateItems.some(r => r.version_id)) {
+      setVersions([])
+      setVersionsError('')
+      return undefined
+    }
+    setVersionsError('')
+    loadEstimateVersions(tenderId).then((rows) => {
+      if (alive) setVersions(rows)
+    }).catch((err) => {
+      if (alive) {
+        setVersions([])
+        setVersionsError('Не удалось получить номера и даты версий ВОР: ' + err.message)
+      }
+    })
+    return () => { alive = false }
+  }, [tenderId, allEstimateItems])
+  const history = useMemo(() => historicalEstimateVersions(allEstimateItems, versions), [allEstimateItems, versions])
+  const historical = history.find(v => v.id === historicalVersionId)
+  const scopeDoc = historical?.estimate_name || selectedDoc
+  const basisLabel = historical ? 'КП на ' + estimateVersionLabel(historical, { accusative: true }) : ''
+  // Историческое КП — только чтение. Расценки снабжения относятся к актуальному
+  // составу: подмешивать их к старым объёмам означало бы пересчитать прежнее КП.
+  const versionsById = useMemo(() => new Map(versions.map(v => [v.id, v])), [versions])
+  // Не подписываем старый снимок строк номером новой редакции из параллельного
+  // запроса метаданных. Если коллега заменил ВОР, запись закрыта до обновления.
+  const currentVersionsByDoc = useMemo(() => new Map(estimateItems.flatMap(r => {
+    const v = versionsById.get(r.version_id)
+    return v ? [[estimateDocName(r), v]] : []
+  })), [estimateItems, versionsById])
+  const staleVersions = useMemo(() => {
+    if (!versions.length) return false
+    const loaded = new Set(allEstimateItems.map(r => r.version_id))
+    return allEstimateItems.some(r => r.version_id &&
+      (!versionsById.has(r.version_id) || isCurrentEstimateRow(r) !== (versionsById.get(r.version_id).superseded_at == null))) ||
+      versions.some(v => !loaded.has(v.id) && v.rows_count > 0)
+  }, [allEstimateItems, versions, versionsById])
+  const scopeEditable = canEdit && !historical && !staleVersions
+  const scopeSupplyRates = historical ? EMPTY_MAP : supplyRatesMap
+  const selectDoc = (name) => { setHistoricalVersionId(''); setSelectedDoc(name) }
   const [subTab, setSubTab] = useState('source') // 'source' | 'materials' | 'works'
   const [showUploadModal, setShowUploadModal] = useState(false)
   const [coverageOn, setCoverageOn] = useState(coverageColumns !== false)
@@ -149,6 +198,9 @@ function TenderProposalsCompare({
     if (selectedDoc === 'all') return
     if (!docNames.includes(selectedDoc)) setSelectedDoc('all')
   }, [docNames, selectedDoc])
+  useEffect(() => {
+    if (historicalVersionId && !historical) setHistoricalVersionId('')
+  }, [historicalVersionId, historical])
 
   // Обновление списка КП вместе с кэшем вкладки.
   const setProposals = useCallback((updater) => {
@@ -250,12 +302,10 @@ function TenderProposalsCompare({
   // (сводка карточки «Сводные КП» иначе мигала нулём при открытии вкладки).
   useEffect(() => { if (!loading) onCountChange?.(proposalsCount) }, [proposalsCount, loading, onCountChange])
 
-  // Позиции выбранного scope (без секций). 'all' = все ВОРы.
-  const itemsOfScope = useMemo(() => estimateItems.filter(it => {
-    if (it.is_section) return false
-    if (selectedDoc === 'all') return true
-    return (it.estimate_name || 'Основная смета') === selectedDoc
-  }), [estimateItems, selectedDoc])
+  // По умолчанию только текущая версия каждого ВОР. История — строго одна
+  // выбранная редакция, никогда не объединяем её строки с текущей.
+  const itemsOfScope = useMemo(() => comparisonEstimateItems(allEstimateItems, selectedDoc, historical?.id),
+    [allEstimateItems, selectedDoc, historical?.id])
 
   const itemIds = useMemo(() => new Set(itemsOfScope.map(it => it.id)), [itemsOfScope])
 
@@ -408,19 +458,20 @@ function TenderProposalsCompare({
   // есть ли материалы с объёмом, но без цены снабжения (для жёлтой подсветки).
   const supplyByDoc = useMemo(() => {
     const byDoc = new Map() // docName → { total, missing }
-    const hasData = supplyRatesMap.size > 0
-    for (const it of estimateItems) {
+    const hasData = scopeSupplyRates.size > 0
+    if (historical) return byDoc
+    for (const it of itemsOfScope) {
       if (it.is_section || isWorkRow(it)) continue
       const doc = it.estimate_name || 'Основная смета'
       let cur = byDoc.get(doc)
       if (!cur) { cur = { total: 0, missing: false }; byDoc.set(doc, cur) }
-      const price = supplyUnitPrice(supplyRatesMap, it.estimate_name, it.cost_name)
+      const price = supplyUnitPrice(scopeSupplyRates, it.estimate_name, it.cost_name)
       const cost = supplyTotal(price, it.material_consumption)
       if (cost != null) cur.total += cost
       if (hasData && price == null && Number(it.material_consumption) > 0) cur.missing = true
     }
     return byDoc
-  }, [estimateItems, supplyRatesMap])
+  }, [itemsOfScope, scopeSupplyRates, historical])
 
   // Агрегация для «Материалы» / «Работы» — по name+unit внутри каждого ВОРа.
   // В режиме «Объединённый КП» группируем по estimate_name + считаем подытоги.
@@ -511,50 +562,15 @@ function TenderProposalsCompare({
     return out
   }, [itemsOfScope, proposalsByItem, subTab])
 
-  // Удалить все КП контрагента в scope.
+  // Удалить КП только в текущем scope. Даже «Объединённый» не означает
+  // все версии тендера — прежние предложения должны остаться на своих строках.
   const handleClearCpProposals = async (cpId, cpName) => {
-    const where = selectedDoc === 'all' ? 'для всего тендера' : `для ВОРа «${selectedDoc}»`
+    if (!scopeEditable) return
+    const where = selectedDoc === 'all' ? 'для текущих ВОР тендера' : `для текущего ВОР «${selectedDoc}»`
     if (!window.confirm(`Удалить КП контрагента «${cpName}» ${where}?`)) return
     try {
-      if (selectedDoc === 'all') {
-        // Весь тендер: удаляем по tender_id, без огромного IN-списка
-        // estimate_item_id (иначе URL переполняется → «Failed to fetch»).
-        const { error } = await db
-          .from('tender_counterparty_proposals')
-          .delete()
-          .eq('tender_id', tenderId)
-          .eq('counterparty_id', cpId)
-        if (error) throw error
-      } else {
-        // Конкретный ВОР: ограничиваем позициями этого ВОРа, но режем IN на
-        // чанки — длинный список UUID в URL роняет запрос (task 402).
-        const ids = itemsOfScope.map(it => it.id)
-        if (ids.length === 0) return
-        const CHUNK_DEL = 100
-        for (let i = 0; i < ids.length; i += CHUNK_DEL) {
-          const chunk = ids.slice(i, i + CHUNK_DEL)
-          const { error } = await db
-            .from('tender_counterparty_proposals')
-            .delete()
-            .eq('counterparty_id', cpId)
-            .in('estimate_item_id', chunk)
-          if (error) throw error
-        }
-      }
-
-      const { data: remaining } = await db
-        .from('tender_counterparty_proposals')
-        .select('id')
-        .eq('tender_id', tenderId)
-        .eq('counterparty_id', cpId)
-        .limit(1)
-      if (!remaining || remaining.length === 0) {
-        await db
-          .from('tender_counterparties')
-          .update({ status: 'request_sent' })
-          .eq('tender_id', tenderId)
-          .eq('counterparty_id', cpId)
-      }
+      await replaceTenderProposal({ tenderId, counterpartyId: cpId,
+        docName: selectedDoc === 'all' ? null : selectedDoc, estimateItems, records: [], clear: true })
       await loadProposals()
     } catch (err) {
       alert('Ошибка удаления: ' + err.message)
@@ -667,28 +683,32 @@ function TenderProposalsCompare({
     }
   }, [tenderId, mergeProposalRows, loadProposals])
 
-  // Счётчики для tabs (контрагенты с КП в этом ВОРе).
-  // Раньше — O(docs × proposals × items) из-за вложенного .find() на каждый proposal:
-  // на крупных тендерах давало заметный фриз при открытии вкладки. Теперь один
-  // проход: item.id → estimate_name (Map), затем один проход по proposals.
-  const cpCountByDoc = useMemo(() => {
-    const docByItemId = new Map(
-      estimateItems.map(i => [i.id, i.estimate_name || 'Основная смета'])
-    )
-    const sets = new Map(docNames.map(n => [n, new Set()]))
+  // Счётчики дерева — только КП на текущие строки; счётчик верхней вкладки
+  // остаётся числом участников с КП за все версии (прежние предложения реальны).
+  const { cpCountByDoc, currentCount, historyCounts } = useMemo(() => {
+    const docByItem = new Map(estimateItems.map(i => [i.id, estimateDocName(i)]))
+    const historicalByItem = new Map(history.flatMap(v => v.rows.map(i => [i.id, v.id])))
+    const current = new Set()
+    const docs = new Map(docNames.map(n => [n, new Set()]))
+    const old = new Map(history.map(v => [v.id, new Set()]))
     for (const p of proposals) {
-      const doc = docByItemId.get(p.estimate_item_id)
-      const set = doc != null ? sets.get(doc) : undefined
-      if (set) set.add(p.counterparty_id)
+      const doc = docByItem.get(p.estimate_item_id)
+      if (docs.has(doc)) {
+        docs.get(doc).add(p.counterparty_id)
+        current.add(p.counterparty_id)
+      }
+      old.get(historicalByItem.get(p.estimate_item_id))?.add(p.counterparty_id)
     }
-    const out = new Map()
-    for (const [name, set] of sets) out.set(name, set.size)
-    return out
-  }, [docNames, estimateItems, proposals])
+    return {
+      cpCountByDoc: new Map([...docs].map(([name, set]) => [name, set.size])),
+      currentCount: current.size,
+      historyCounts: new Map([...old].map(([id, set]) => [id, set.size])),
+    }
+  }, [docNames, estimateItems, history, proposals])
 
   // Без ВОР строка «Сравнение КП» остаётся: сводная КП и итоговый документ от ВОР не зависят. «+ Загрузить КП» без ВОР нет —
   // загружать не к чему.
-  if (docNames.length === 0) {
+  if (docNames.length === 0 && history.length === 0) {
     return (
       <div className="proposals-section">
         <div className="proposals-toolbar">
@@ -708,10 +728,10 @@ function TenderProposalsCompare({
       {/* Toolbar */}
       <div className="proposals-toolbar">
         <h3 className="proposals-title">Сравнение КП</h3>
-        {(toolbarActions || canEdit) && (
+        {(toolbarActions || (scopeEditable && docNames.length > 0)) && (
           <div className="proposals-actions">
             {toolbarActions}
-            {canEdit && (
+            {scopeEditable && docNames.length > 0 && (
               <button className="btn-primary" onClick={() => setShowUploadModal(true)}>
                 + Загрузить КП
               </button>
@@ -720,52 +740,56 @@ function TenderProposalsCompare({
         )}
       </div>
 
-      {/* Tree-tabs: Объединённый + дочерние ВОРы (как во вкладке ВОР) */}
-      <div className="proposals-doc-tree">
-        <button
-          type="button"
-          className={`proposals-doc-tab proposals-doc-tab-parent ${selectedDoc === 'all' ? 'active' : ''}`}
-          onClick={() => setSelectedDoc('all')}
-        >
-          <span className="proposals-doc-tab-parent-icon" aria-hidden>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M3 7h18" /><path d="M3 12h18" /><path d="M3 17h18" />
-            </svg>
-          </span>
-          <span className="proposals-doc-tab-label">Объединённый КП</span>
-          <span className="proposals-doc-tab-count">{proposalsCount}</span>
-          <span className="proposals-doc-tab-parent-hint">
-            по {docNames.length}{' '}
-            {docNames.length === 1 ? 'ВОРу' : docNames.length < 5 ? 'ВОРам' : 'ВОРам'}
-          </span>
-        </button>
-        <div className="proposals-doc-tabs-children">
-          {docNames.map((name, i) => {
-            const isLast = i === docNames.length - 1
-            return (
-              <button
-                key={name}
-                type="button"
-                className={`proposals-doc-tab proposals-doc-tab-child ${selectedDoc === name ? 'active' : ''} ${isLast ? 'is-last' : ''}`}
-                onClick={() => setSelectedDoc(name)}
-              >
-                <span className="proposals-doc-tab-branch" aria-hidden />
-                <span className="proposals-doc-tab-label">{name}</span>
-                <span className="proposals-doc-tab-count">{cpCountByDoc.get(name) || 0}</span>
-              </button>
-            )
-          })}
+      {/* Дерево: «Объединённый КП» + ВОРы столбиком (общий вид DocTree, как во вкладках «ВОР» и «Материалы»). */}
+      <DocTree
+        label="ВОРы сравнения КП"
+        selected={historical ? null : selectedDoc}
+        onSelect={selectDoc}
+        parent={{
+          label: 'Объединённый КП',
+          count: currentCount,
+          hint: `по ${docNames.length} ${docNames.length === 1 ? 'ВОРу' : 'ВОРам'}`,
+          title: 'Объединённый КП — текущие версии всех ВОР вместе',
+        }}
+        items={docNames.map((name) => ({
+          key: name,
+          label: name,
+          count: cpCountByDoc.get(name) || 0,
+          title: `КП по текущему ВОР «${name}»`,
+          meta: currentVersionsByDoc.has(name) ? estimateVersionLabel(currentVersionsByDoc.get(name)) : null,
+        }))}
+      />
+
+      {history.length > 0 && (
+        <div className="proposals-version-bar">
+          <label>
+            Версия ВОР для сравнения КП
+            <select aria-label="Версия ВОР для сравнения КП" value={historicalVersionId}
+              onChange={(e) => { setHistoricalVersionId(e.target.value); setShowUploadModal(false) }}>
+              <option value="">Текущие версии</option>
+              {history.map(v => (
+                <option key={v.id} value={v.id}>{v.estimate_name} — {estimateVersionLabel(v)} (КП: {historyCounts.get(v.id) || 0})</option>
+              ))}
+            </select>
+          </label>
+          {historical ? (
+            <p><strong>{basisLabel}</strong> · ВОР «{historical.estimate_name}». Только чтение; текущие расценки снабжения не применяются.</p>
+          ) : (
+            <p>Предложения на прежние версии сохранены в истории; выберите версию, чтобы сравнить их по исходным объёмам.</p>
+          )}
         </div>
-      </div>
+      )}
+      {versionsError && <p className="proposals-version-notice" role="status">{versionsError}</p>}
+      {staleVersions && <p className="proposals-version-notice" role="status">ВОР изменён после открытия тендера. Обновите страницу для актуального сравнения и загрузки КП.</p>}
 
       {loading ? (
         <div className="proposals-empty"><p>Загрузка…</p></div>
       ) : itemsOfScope.length === 0 ? (
-        <div className="proposals-empty"><p>В выбранном ВОРе нет позиций.</p></div>
+        <div className="proposals-empty"><p>{docNames.length === 0 && !historical ? 'Текущих ВОР нет. Выберите прежнюю версию для просмотра КП.' : 'В выбранном ВОРе нет позиций.'}</p></div>
       ) : counterpartiesInScope.length === 0 ? (
         <div className="proposals-empty">
-          <p>Для выбранного {selectedDoc === 'all' ? 'тендера' : 'ВОРа'} ещё не загружено ни одного КП.</p>
-          {canEdit && (
+          <p>Для выбранного {scopeDoc === 'all' ? 'тендера' : 'ВОРа'} ещё не загружено ни одного КП.</p>
+          {scopeEditable && (
             <p className="hint">Нажмите «+ Загрузить КП», чтобы добавить первое предложение.</p>
           )}
         </div>
@@ -776,10 +800,11 @@ function TenderProposalsCompare({
               Если контрагент не давал КП по ВОРу — клетка пустая (—). */}
           <SummaryMatrixTable
             docNames={docNames}
-            selectedDoc={selectedDoc}
+            selectedDoc={scopeDoc}
+            basisLabel={basisLabel}
             counterpartiesInScope={counterpartiesInScope}
             totalsByCp={totalsByCp}
-            canEdit={canEdit}
+            canEdit={scopeEditable}
             onClearCp={handleClearCpProposals}
             supplyByDoc={supplyByDoc}
           />
@@ -808,10 +833,11 @@ function TenderProposalsCompare({
               minByItem={minByItem}
               totalsByCp={totalsByCp}
               minTotalCost={minTotalCost}
-              showDocColumn={selectedDoc === 'all'}
-              canEdit={canEdit && coverageOn}
+              showDocColumn={scopeDoc === 'all'}
+              canEdit={scopeEditable && coverageOn}
+              basisLabel={basisLabel}
               onToggleCovered={handleToggleCovered}
-              supplyRatesMap={supplyRatesMap}
+              supplyRatesMap={scopeSupplyRates}
             />
           )}
           {(subTab === 'materials' || subTab === 'works') && (
@@ -820,21 +846,23 @@ function TenderProposalsCompare({
               groups={aggregatedGroups}
               counterpartiesInScope={counterpartiesInScope}
               totalsByCp={totalsByCp}
-              showGroupHeaders={selectedDoc === 'all'}
-              canEdit={canEdit && coverageOn}
+              showGroupHeaders={scopeDoc === 'all'}
+              canEdit={scopeEditable && coverageOn}
+              basisLabel={basisLabel}
               onToggleCovered={handleToggleCoveredBatch}
-              supplyRatesMap={supplyRatesMap}
+              supplyRatesMap={scopeSupplyRates}
             />
           )}
         </>
       )}
 
-      {showUploadModal && (
+      {showUploadModal && scopeEditable && (
         <TenderProposalUploadModal
           tenderId={tenderId}
           tenderCounterparties={tenderCounterparties}
           estimateItems={estimateItems}
           docNames={docNames}
+          versionsByDoc={currentVersionsByDoc}
           onClose={() => setShowUploadModal(false)}
           onSaved={() => { setShowUploadModal(false); loadProposals() }}
         />
@@ -849,7 +877,7 @@ function TenderProposalsCompare({
 // Минимальный «Итого» по строке ВОРа подсвечен зелёным. В footer — Σ по
 // контрагенту с подсветкой минимального общего предложения.
 function SummaryMatrixTable({
-  docNames, selectedDoc, counterpartiesInScope, totalsByCp, canEdit, onClearCp,
+  docNames, selectedDoc, counterpartiesInScope, totalsByCp, canEdit, onClearCp, basisLabel,
   supplyByDoc = new Map(),
 }) {
   // ВОРы для строк: в режиме «Объединённый» — все, иначе только выбранный.
@@ -899,6 +927,7 @@ function SummaryMatrixTable({
                 <div className="psmt-th-cp-name" title={cp.name}>{cp.name}</div>
                 {cp.latestDate && <div className="psmt-th-cp-date">КП от {fmtDate(cp.latestDate)}</div>}
                 <UploadedAt at={cp.uploadedAt} className="psmt-th-cp-uploaded" />
+                {basisLabel && <div className="psmt-th-cp-date">{basisLabel}</div>}
                 {canEdit && (
                   <button
                     type="button"
@@ -1107,7 +1136,7 @@ function SourceTotalCell({ it, cp, p, isMin, canEdit, onToggleCovered }) {
 const SourceTable = memo(function SourceTable({
   itemsOfScope, counterpartiesInScope, proposalsByItem,
   minByItem, totalsByCp, minTotalCost, showDocColumn,
-  canEdit, onToggleCovered, supplyRatesMap = EMPTY_MAP,
+  canEdit, onToggleCovered, supplyRatesMap = EMPTY_MAP, basisLabel,
 }) {
   // task 408/409: снабжение по позиции — ЦЕНА ЗА ЕД. (загруженная) + ИТОГО (объём×цена).
   // Базовый ориентир, НЕ КП подрядчика — в min/итоги/победителя не входит.
@@ -1201,6 +1230,7 @@ const SourceTable = memo(function SourceTable({
                 <div className="th-cp-name" title={cp.name}>{cp.name}</div>
                 {cp.latestDate && <div className="th-cp-date">КП от {fmtDate(cp.latestDate)}</div>}
                 <UploadedAt at={cp.uploadedAt} className="th-cp-uploaded" />
+                {basisLabel && <div className="th-cp-date">{basisLabel}</div>}
               </th>
             ))}
           </tr>
@@ -1323,7 +1353,7 @@ function AggregateCoverControl({
 // task 350: в режиме «Объединённый» рендерим по группам ВОРов с подытогами,
 // потом общий ИТОГО. В режиме одного ВОРа — плоский список (одна группа,
 // заголовок группы скрывается).
-const AggregateView = memo(function AggregateView({ kind, groups, counterpartiesInScope, totalsByCp, showGroupHeaders, canEdit, onToggleCovered, supplyRatesMap = EMPTY_MAP }) {
+const AggregateView = memo(function AggregateView({ kind, groups, counterpartiesInScope, totalsByCp, showGroupHeaders, canEdit, onToggleCovered, supplyRatesMap = EMPTY_MAP, basisLabel }) {
   const isMaterials = kind === 'materials'
   const totalKey = isMaterials ? 'totalMat' : 'totalWork'
   const scrollRef = useRef(null)
@@ -1527,6 +1557,7 @@ const AggregateView = memo(function AggregateView({ kind, groups, counterparties
                 <div className="th-cp-name" title={cp.name}>{cp.name}</div>
                 {cp.latestDate && <div className="th-cp-date">КП от {fmtDate(cp.latestDate)}</div>}
                 <UploadedAt at={cp.uploadedAt} className="th-cp-uploaded" />
+                {basisLabel && <div className="th-cp-date">{basisLabel}</div>}
               </th>
             ))}
           </tr>

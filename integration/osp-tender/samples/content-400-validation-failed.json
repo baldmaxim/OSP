@@ -1,0 +1,34 @@
+{
+  "about": "expectedToken не вида sha256:<64 знака в нижнем регистре>.",
+  "request": {
+    "method": "GET",
+    "url": "/api/external/v1/vors/d0000000-0000-4000-8000-000000000001/content?expectedToken=6f1b",
+    "headers": {
+      "Authorization": "Bearer <ключ служебной учётки EstiMat>"
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "validation_failed",
+      "message": "Тело запроса не прошло проверку",
+      "failureClass": "input_validation",
+      "recovery": {
+        "strategy": "fix_input",
+        "sameIdempotencyKey": false
+      },
+      "requestId": "00000000-0000-4000-8000-000000000000",
+      "details": {
+        "issues": [
+          {
+            "path": "expectedToken",
+            "message": "Ожидается sha256:<64 шестнадцатеричных знака в нижнем регистре>"
+          }
+        ]
+      }
+    }
+  }
+}

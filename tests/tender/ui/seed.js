@@ -289,10 +289,15 @@ if (BIG_PRICING > 0) {
     })
     window.__fakeDb.tender_supply_sources.push({
       id: `src-big-${v}`, tender_id: 'tender-p', estimate_name: name, source: 'vor_tab', s3_document_id: null, file_name: null,
-      sheet_name: null, column_map: null, source_version: `vor:${positions.length}:2026-10-01T10:00:00Z`, positions,
+      sheet_name: null, column_map: null, source_version: `vor2:${positions.length}:2026-10-01T10:00:00Z`, positions,
       positions_count: positions.length, row_version: 1, parsed_by: 'user-2', parsed_at: '2026-10-12T09:05:00Z',
     })
     positions.forEach((p, i) => {
+      window.__fakeDb.tender_estimate_items.push({
+        id: `big-vor-${v}-${i}`, tender_id: 'tender-p', estimate_name: name,
+        row_number: i + 1, code: 'мат.', cost_name: p.name, unit: p.unit,
+        material_consumption: p.volume, is_section: false, created_at: '2026-10-01T10:00:00Z',
+      })
       if (i % 3) return
       window.__fakeDb.tender_vor_supply_rates.push({
         id: `rate-big-${v}-${i}`, tender_id: 'tender-p', estimate_name: name, material_name: p.name, unit: p.unit,

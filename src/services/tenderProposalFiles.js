@@ -67,7 +67,9 @@ export async function addProposalFile({
   fileKind,
   proposalGroupId = null,
   versionLabel = null,
+  importSource = false,
 }) {
+  if (importSource && (fileKind !== 'commercial_proposal' || !proposalGroupId)) throw new Error('Нужна группа загрузки КП')
   const s3doc = await uploadFile({ file, ownerType: 'tender', ownerId: tenderId })
 
   const group_id =
@@ -83,6 +85,7 @@ export async function addProposalFile({
       s3_document_id: s3doc.id,
       file_kind: fileKind,
       proposal_group_id: group_id,
+      ...(importSource ? { import_source: true } : {}),
       version_label: versionLabel?.trim() || null,
     })
     .select('*, s3:s3_documents!s3_document_id(*)')

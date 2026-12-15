@@ -314,8 +314,10 @@ async function run(q) {
   if (hold.wait) await hold.wait
   stats.active--
   const fakeError = hold.error || window.__fakeErrors?.[q.table]
+    || (q.table==='tender_estimate_versions' && !Object.hasOwn(db,q.table) ? {code:'42P01',message:'relation tender_estimate_versions does not exist'} : null)
   if (fakeError) return { data: null, count: null, error: fakeError }
-  const missing = q.op === 'select' && window.__fakeMissingColumns?.[q.table]
+  const legacyEstimateColumns=q.table==='tender_estimate_items'&&!Object.hasOwn(db,'tender_estimate_versions')&&!db.tender_estimate_items?.some(r=>'version_id' in r)?['version_id','superseded_at']:[]
+  const missing = q.op === 'select' && [...(window.__fakeMissingColumns?.[q.table]||[]),...legacyEstimateColumns]
   if (missing) {
     // Колонка названа в списке полей или в условии (.eq/.is/.in): у базы без неё отвечает 42703 и то, и другое.
     const asked = [...String(q.cols || '*').split(',').map((c) => c.trim()), ...q.filters.map((f) => f.col)]
@@ -433,7 +435,9 @@ export const supabase = {
       await new Promise((r) => setTimeout(r, LATENCY_MS))
       stats.active--
       const handler = window.__fakeRpc?.[name]
-      if (!handler) return { data: null, error: null }
+      if (!handler) return name === 'tender_proposal_replace'
+        ? { data: null, error: { code: 'PGRST202', message: 'Function tender_proposal_replace not found' } }
+        : { data: null, error: null }
       // Функция могла писать в таблицы — кэш выборок сбрасывается весь.
       sortedCache.clear()
       const res = await handler(args)

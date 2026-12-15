@@ -12,6 +12,7 @@
     "preview": "vite preview",
     "lint": "eslint . --ext js,jsx --report-unused-disable-directives --max-warnings 0",
     "check:transport": "node scripts/check-transport.mjs",
+    "check:estimate-versions": "node scripts/check-estimate-versions.mjs",
     "handoff:state": "python3 scripts/handoff_state.py",
     "test:psdc": "node --test --test-concurrency=1 \"tests/psdc/*.test.mjs\"",
     "bench:psdc": "node tests/psdc/perf.bench.mjs",
@@ -25,6 +26,8 @@
     "test:backup": "node --test \"tests/backup/*.test.mjs\"",
     "test:db": "node --test --test-concurrency=1 \"tests/db/*.test.mjs\"",
     "test:api": "node --test --test-concurrency=1 \"tests/osp-api/*.test.mjs\"",
+    "test:doc-sync": "node --test --test-concurrency=1 \"tests/doc-sync/*.test.mjs\"",
+    "build:doc-sync": "node clients/doc-sync/build/build.js",
     "hooks:install": "git config core.hooksPath scripts/git-hooks"
   },
   "dependencies": {
@@ -53,6 +56,7 @@
     "eslint-plugin-react": "^7.37.2",
     "eslint-plugin-react-hooks": "^4.6.2",
     "eslint-plugin-react-refresh": "^0.4.14",
+    "js-yaml": "^4.3.2",
     "vite": "^5.4.10"
   }
 }

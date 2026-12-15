@@ -81,7 +81,8 @@ function readParam(raw, name) {
 // даёт options.fallback, если он указан и доступен, иначе первую доступную. Подвкладка разбирается как обычно.
 export function parseTabParam(raw, tabs = STAFF_TABS, { fallback = null } = {}) {
   const usable = tabs.filter((t) => !t.disabled)
-  const wanted = readParam(raw, 'tab')
+  const requested = readParam(raw, 'tab')
+  const wanted = requested === 'package' && tabs === STAFF_TABS ? 'pkg' : requested
   // Все вкладки недоступны — экран всё равно должен на чём-то стоять: первая в списке.
   const tab = usable.length
     ? usable.find((t) => t.key === wanted)
@@ -186,9 +187,10 @@ const plain = (parts) => parts.map((p) => p.text).join('')
 // (число жирным, отказы красным). Сводки считаются без обращений к серверу из того, что страница уже загрузила.
 // docSections — { tz, schedule, bsm }: сколько карточек в разделе; слова «ТЗ», «График», «БСМ» — только при документах раздела.
 export function tabSummaries({
-  estimateCount = 0, rdCount = 0, docSections = {}, costPlanText = '', kpCount = 0, hasSummaryLink = false, participants = [],
+  estimateCount = 0, live = null, rdCount = 0, docSections = {}, costPlanText = '', kpCount = 0, hasSummaryLink = false, participants = [],
 } = {}) {
-  const pkg = [seg(`ВОР ${estimateCount} поз.`), seg(' · '), seg(`РД ${rdCount}`)]
+  const pkg = [seg(estimateCount==null?'ВОР: не подтверждено':`ВОР ${estimateCount} поз.`), seg(' · '), seg(`РД ${rdCount}`)]
+  if (live?.live > 0) pkg.push(seg(' · '), seg(`живых ${live.live}`), seg(' · '), seg(`требуют внимания ${live.attention}`, { bad: live.attention > 0 }))
   for (const section of DOC_SECTIONS) {
     if (docSections[section.key] > 0) pkg.push(seg(' · '), seg(section.label))
   }
@@ -356,7 +358,7 @@ export function archiveRows(tender, { packageDocCount = 0, vorRdDocCount = 0, ca
 
   const vorWho = vorResponsibleOf(tender)
   const hasVor = (tender.vor_status && tender.vor_status !== 'not_started') || tender.vor_end_date || vorWho
-    || tender.vor_link || vorRdDocCount > 0
+    || tender.vor_link || vorRdDocCount > 0 || vorRdDocCount===null
   if (hasVor) {
     pkg.push({
       key: 'vorrd',
@@ -405,8 +407,12 @@ export function costPlanView(tender) {
   }
 }
 
+// Почта ответственного по тендеру в шапке — пока одна общая для всех тендеров и ответственных (решение владельца 2026-12-10:
+// «на данном этапе везде хардкодом»). Своё поле почты у контакта — позже; тогда заменить здесь, разметка не меняется.
+export const TENDER_RESPONSIBLE_EMAIL = 'tender.osp@su10.ru'
+
 // Ответственный по тендеру. У тендера на материалы — сотрудник снабжения из реестра (materials_resp_name), пока он не
-// назначен — прежний контакт; телефон есть только у контакта.
+// назначен — прежний контакт; телефон есть только у контакта. Почта — только при назначенном ответственном.
 export function tenderResponsible(tender) {
   const fromSupply = tender?.tender_type === MATERIALS_TYPE && tender.materials_resp_name
   const name = fromSupply || tender?.responsible_contact?.full_name || ''
@@ -417,6 +423,7 @@ export function tenderResponsible(tender) {
     position: contact?.position || '',
     phone,
     tel: phone ? phone.replace(/[^\d+]/g, '') : '',
+    email: name ? TENDER_RESPONSIBLE_EMAIL : '',
   }
 }
 

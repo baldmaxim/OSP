@@ -243,6 +243,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
   useEffect(() => () => { for (const t of retryTimers.current.values()) clearTimeout(t) }, [])
 
   // ── Позиции и строки ────────────────────────────────────────────────────────────────────────────────
+  // Модель расценки складывает только текущий состав, даже если получит строки истории КП.
   const model = useMemo(() => buildWorkPositions(estimateItems), [estimateItems])
   const rateIndex = useMemo(() => indexRates(rates), [rates])
   const noteIndex = useMemo(() => indexNotes(notes), [notes])

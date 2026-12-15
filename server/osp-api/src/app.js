@@ -41,6 +41,7 @@ import { registerS3Presign } from './routes/s3Presign.js'
 import { registerBidFiles } from './routes/bidFiles.js'
 import { registerAiAssist } from './routes/aiAssist.js'
 import { registerRates, parseRatesKeys } from './routes/rates.js'
+import { registerDocReview } from './routes/docReview.js'
 import { registerApiKeys } from './routes/apiKeys.js'
 import { createApiKeyStore } from './lib/apiKeys.js'
 import { registerCovers } from './routes/covers.js'
@@ -56,7 +57,14 @@ import { createSignalApi } from './lib/signalApi.js'
 import { createSignalWriteApi, SIGNAL_WRITE_ALLOW, SIGNAL_WRITE_SCOPES } from './lib/signalWriteApi.js'
 import { createSignalUpload, createUploadStorage } from './lib/signalUpload.js'
 import { createSignalSync } from './lib/signalSync.js'
+import { createDocReviewHashes, createDocReviewHashTick } from './lib/docReviewHashes.js'
 import { createSignalJobs, createSignalCapability, createDisabledCapability } from './lib/signalJobs.js'
+import { createEstimatRuntime } from './lib/estimatRuntime.js'
+import { createEstimatLiveStore } from './lib/estimatLiveStore.js'
+import { createEstimatLiveJobs } from './lib/estimatLiveJobs.js'
+import { createEstimatIntegrationStore } from './lib/estimatIntegrationStore.js'
+import { createEstimatReleaseStore, createEstimatReleaseStorage, EstimatReleaseError } from './lib/estimatReleaseStore.js'
+import { createEstimatPublicationStore, createEstimatPublicationStorage, EstimatPublicationError } from './lib/estimatPublicationStore.js'
 import { createRegistryRefresh } from './lib/registryRefresh.js'
 import { createSecretBox } from './lib/auth/secretBox.js'
 import { createPasswordVerifier } from './lib/auth/passwords.js'
@@ -82,6 +90,11 @@ import { createOrgs } from './lib/auth/orgs.js'
 import { createOrgAdmin } from './lib/auth/orgAdmin.js'
 import { registerOrgAdmin } from './routes/orgAdmin.js'
 import { registerSignal } from './routes/signal.js'
+import { registerEstimat } from './routes/estimat.js'
+import { registerEstimatLive } from './routes/estimatLive.js'
+import { registerEstimatIntegration } from './routes/estimatIntegration.js'
+import { registerEstimatRelease } from './routes/estimatRelease.js'
+import { registerEstimatPublication } from './routes/estimatPublication.js'
 
 // Список разрешённого шлюзу данных — выдача прав прода как есть (scripts/build-db-allow.mjs).
 const ALLOW = JSON.parse(fs.readFileSync(new URL('./data/allow.json', import.meta.url), 'utf8'))
@@ -108,9 +121,11 @@ export const READY_S3_KEY = 'osp-api/ready-check'
 // Сроки клиента хранилища (19.11.2026: загрузка в «Должную осмотрительность» «зависала» — на первом файле, потом на 4-м). Клиент
 // один на всю службу и держит соединения с хранилищем открытыми (keep-alive); таймаутов у него не было, и запрос по соединению,
 // которое оборвалось по дороге без уведомления (сеть, NAT), ждал ответа без конца — подтверждение загрузки (HeadObject) висело,
-// пока nginx не отвечал 504 через 3 минуты. Теперь: установка соединения — до 5 с, тишина в сокете — до 20 с (это срок простоя,
-// не всего запроса: идущее скачивание не обрывается); по таймауту SDK сам повторяет запрос (TimeoutError — переходная ошибка) уже
-// на новом соединении. s3.connectTimeoutMs / s3.requestTimeoutMs — только для тестов.
+// пока nginx не отвечал 504 через 3 минуты. Теперь: установка соединения — до 5 с, тишина в сокете — до 20 с (это срок простоя
+// до получения заголовков ответа, не всего запроса: идущее скачивание не обрывается); по таймауту SDK сам повторяет запрос
+// (TimeoutError — переходная ошибка) уже на новом соединении. Тело ответа после заголовков этими сроками НЕ защищено (@smithy/
+// node-http-handler снимает их при получении заголовков): молчащее тело ждало бы вечно, поэтому код, который читает тело сам
+// (src/lib/docReviewHashes.js), ставит свой сторож простоя. s3.connectTimeoutMs / s3.requestTimeoutMs — только для тестов.
 export const S3_CONNECT_TIMEOUT_MS = 5_000
 export const S3_REQUEST_TIMEOUT_MS = 20_000
 
@@ -170,11 +185,11 @@ export function buildLarixTargets(config, { db, deps = defaultDeps }) {
 
 export const larixSecrets = (config) => [config.larix.password, config.larix.username, config.supabaseServiceKey]
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
-// В журнал не попадают: заголовки входа, cookie, жетон сайта и любые токены (ответы Keycloak и Admin API в журнал не пишутся,
-// это страховка на случай ошибки в коде).
+// В журнал не попадают: заголовки входа, cookie, жетон сайта, ключ API (X-API-Key: расценки, выгрузка заявок) и любые токены
+// (ответы Keycloak и Admin API в журнал не пишутся, это страховка на случай ошибки в коде).
 export const LOG_REDACT = ['req.headers.authorization', 'req.headers.cookie', 'req.headers["x-osp-csrf"]', 'req.headers["x-osp-web"]',
-  'req.headers["x-osp-activity"]', 'res.headers["set-cookie"]', '*.access_token', '*.refresh_token', '*.id_token', '*.code_verifier',
-  '*.client_secret', '*.password', '*.authorization', '*.cookie']
+  'req.headers["x-osp-activity"]', 'req.headers["x-api-key"]', 'res.headers["set-cookie"]', '*.access_token', '*.refresh_token', '*.id_token',
+  '*.code_verifier', '*.client_secret', '*.password', '*.authorization', '*.cookie', '*["x-api-key"]']
 function withLogSafety(logger) {
   if (!logger || typeof logger !== 'object' || typeof logger.child === 'function') return logger
   return {
@@ -613,6 +628,67 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     app.decorate('signal', signalCtx)
   }
 
+  // Живые ВОР EstiMat: обнаружение API, привязка и опрос только связанных источников. Данные только своего портала
+  // (OSP_DB_URL + шлюз Яндекса). Без ESTIMAT_LIVE нет фоновых запросов к EstiMat, даже при старом ESTIMAT_SYNC=1.
+  const estimatDb = gatewayOn ? db : null
+  const estimatCtx = createEstimatRuntime({ db: estimatDb, config: config.estimat, log: app.log, deps, canDiscover: () => !isReadOnly() })
+  // Барьер фактической записи, а не доступности ключа: 401/403 уже начатого
+  // HTTP гасит capability, но должен сохранить отказ источника (не оставлять
+  // прежний ok). Новые команды/опрос/ремонт кэша дополнительно проверяют active.
+  const estimatReadOnly = () => isReadOnly() || !estimatCtx.config.live || !estimatCtx.capability.liveSchemaReady() || estimatCtx.abortSignal.aborted
+  estimatCtx.store = estimatDb ? createEstimatLiveStore({ db: estimatDb, now: deps.now,
+    maxBytes: estimatCtx.config.contentMaxBytes, isReadOnly: estimatReadOnly }) : null
+  estimatCtx.jobs = estimatCtx.store ? createEstimatLiveJobs({ runtime: estimatCtx, store: estimatCtx.store,
+    now: deps.now, log: app.log, isReadOnly, tickMs: deps.estimatLiveJobs?.tickMs }) : null
+  estimatCtx.integration = estimatCtx.store ? createEstimatIntegrationStore({ db: estimatDb, liveStore: estimatCtx.store,
+    now: deps.now, publicOrigin: config.auth?.publicOrigin, maxBytes: estimatCtx.config.contentMaxBytes,
+    intervalSec: estimatCtx.config.liveIntervalSec, isReadOnly: () => estimatReadOnly() || !estimatCtx.capability.inboundSchemaReady() }) : null
+  // Для принятия S3 не нужен. Адаптер создаётся лениво только при работе
+  // с готовой книгой; отсутствие настроек не вызывает внешний GET content.
+  const releaseStorageReady = () => Boolean(estimatDb && (deps.estimatRelease?.storage ||
+    (config.s3?.endpoint && config.s3.bucket && config.s3.accessKeyId && config.s3.secretAccessKey)))
+  let releaseStorage = null
+  const getReleaseStorage = () => {
+    if (!releaseStorageReady()) throw new EstimatReleaseError('storage_unavailable')
+    releaseStorage ??= deps.estimatRelease?.storage || createEstimatReleaseStorage({ s3: getS3(), bucket: config.s3.bucket })
+    return releaseStorage
+  }
+  const storage = Object.fromEntries(['put','head','delete','sign'].map(method => [method, (...args) => getReleaseStorage()[method](...args)]))
+  const releaseReadOnly = () => estimatReadOnly() || !estimatCtx.capability.releaseSchemaReady()
+  estimatCtx.releaseStorageReady = releaseStorageReady
+  estimatCtx.release = estimatCtx.store ? createEstimatReleaseStore({ db: estimatDb, liveStore: estimatCtx.store,
+    runtime: estimatCtx, storage, now: deps.now, isReadOnly: releaseReadOnly, intervalSec: estimatCtx.config.liveIntervalSec,
+    maxBytes: estimatCtx.config.contentMaxBytes, generator: deps.estimatRelease?.generator, memoryInfo: deps.estimatRelease?.memoryInfo,
+    sleep: deps.estimatRelease?.sleep }) : null
+  // Публикация уже сформированной книги не делает внешнего чтения EstiMat;
+  // загрузка базиса не требует даже S3. Хранилище резервируем лениво.
+  const publicationStorageReady = () => Boolean(estimatDb && (deps.estimatPublication?.storage ||
+    (config.s3?.endpoint && config.s3.bucket && config.s3.accessKeyId && config.s3.secretAccessKey)))
+  let publicationStorage = null
+  const getPublicationStorage = () => {
+    if (!publicationStorageReady()) throw new EstimatPublicationError('storage_unavailable')
+    publicationStorage ??= deps.estimatPublication?.storage || createEstimatPublicationStorage({ s3: getS3(), bucket: config.s3.bucket })
+    return publicationStorage
+  }
+  const publicationAdapter = Object.fromEntries(['head','copy','delete'].map(method => [method, (...args) => getPublicationStorage()[method](...args)]))
+  const publicationReadOnly = () => estimatReadOnly() || !estimatCtx.capability.publicationSchemaReady()
+  estimatCtx.publicationStorageReady = publicationStorageReady
+  estimatCtx.publication = estimatDb ? createEstimatPublicationStore({ db: estimatDb, storage: publicationAdapter,
+    now: deps.now, isReadOnly: publicationReadOnly, abortSignal: estimatCtx.abortSignal }) : null
+  app.decorate('estimat', estimatCtx)
+  app.addHook('onReady', async () => {
+    // Не задерживаем запуск остального портала проверкой внешней системы.
+    if (config.estimat?.timers !== false && estimatDb && estimatCtx.config.live && !estimatCtx.config.configErrors.length) {
+      estimatCtx.capability.start()
+      estimatCtx.jobs?.start()
+    }
+  })
+  // Отменить HTTP, очередь снимков и опрос, дождаться начатой обработки до закрытия базы.
+  app.addHook('preClose', async () => {
+    await Promise.all([estimatCtx.stop(), estimatCtx.jobs?.stop()])
+    await estimatCtx.release?.idle()
+  })
+
   // Ключи API для смежных систем: выпуск в «Администрировании», проверка на /api/rates/*, журнал вызовов
   // (src/lib/apiKeys.js). Ключи из RATES_API_KEYS заносятся в список при запуске; таблиц ещё нет — повтор по такту.
   const apiKeys = createApiKeyStore({ db, envEntries: parseRatesKeys(config.ratesApiKeys || [], app.log), log: app.log, isReadOnly, source: security.apiKeysSource })
@@ -620,7 +696,27 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   app.decorate('apiKeys', apiKeys)
   if (db) {
     let envSynced = false
-    let running = null
+    let running = null, releaseCleanup = null, publicationCleanup = null
+    const tickRelease = () => {
+      if (!estimatCtx.release || releaseReadOnly() || !releaseStorageReady()) return null
+      releaseCleanup ??= estimatCtx.release.cleanupReleaseObjects({ limit: 20,
+        signal: AbortSignal.any([estimatCtx.abortSignal, AbortSignal.timeout(60_000)]), deadlineAt: performance.now()+60_000 })
+        .catch(err => {
+          if (err?.noSchema) estimatCtx.capability.releaseSchemaFailed()
+          app.log.warn({ code: err?.code || 'estimat_unavailable' }, 'estimat: уборка выпусков отложена')
+        }).finally(() => { releaseCleanup = null })
+      return releaseCleanup
+    }
+    const tickPublication = () => {
+      if (!estimatCtx.publication || publicationReadOnly() || !publicationStorageReady()) return null
+      publicationCleanup ??= estimatCtx.publication.cleanupPublicationObjects({ limit: 20,
+        signal: AbortSignal.any([estimatCtx.abortSignal, AbortSignal.timeout(60_000)]), deadlineAt: performance.now()+60_000 })
+        .catch(err => {
+          if (err?.noSchema) estimatCtx.capability.publicationSchemaFailed()
+          app.log.warn({ code: err?.code || 'publication_unavailable' }, 'estimat: уборка копий публикации отложена')
+        }).finally(() => { publicationCleanup = null })
+      return publicationCleanup
+    }
     const tick = () => {
       running ??= Promise.all([
         envSynced ? null : apiKeys.syncEnv().then((r) => {
@@ -629,6 +725,11 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
           app.log.info(r, 'api keys from server settings')
         }),
         apiKeys.cleanup(),
+        tickRelease(),
+        tickPublication(),
+        // Идемпотентные ответы — не меньше суток, активный lease не удаляется.
+        !estimatCtx.integration || estimatReadOnly() || !estimatCtx.capability.inboundSchemaReady()
+          ? null : estimatCtx.integration.cleanupRequests({ limit: 100 }),
         // Незавершённые загрузки файлов старше часа (src/lib/uploadIntents.js); при барьере записи и без хранилища — нет.
         isReadOnly() || !config.s3?.bucket ? null : (() => {
           let s3
@@ -645,6 +746,8 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     app.addHook('preClose', async () => {
       clearInterval(timer)
       await running
+      await releaseCleanup
+      await publicationCleanup
       await apiKeys.idle()
     })
   }
@@ -674,12 +777,20 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     presignRate: createRateLimit(limits.presignPerUser),
     ratesRate: createRateLimit(limits.ratesPerKey),
     ratesKey: createConcurrency(limits.ratesConcurrentPerKey),
+    // Выгрузка заявок ДП/ДС: запросы на ключ и (для GET /files/:id) одновременные скачивания на ключ.
+    docReviewRate: createRateLimit(limits.docReviewPerKey || DEFAULT_LIMITS.docReviewPerKey),
+    docReviewDownloads: createConcurrency(limits.docReviewDownloadsPerKey || DEFAULT_LIMITS.docReviewDownloadsPerKey),
     // Сверка с Signal: сверка по снимку — 60 в минуту на пользователя, решения и правки администратора — 30, ручной обход — 1.
     signalMatch: createRateLimit(limits.signalMatchPerUser || { max: 60, windowMs: 60_000 }),
     signalWrite: createRateLimit(limits.signalWritePerUser || { max: 30, windowMs: 60_000 }),
     signalSync: createRateLimit(limits.signalSyncPerUser || { max: 1, windowMs: 60_000 }),
     // Загрузка файла заявки в Signal: контекст, папки и загрузка — 60 в минуту на пользователя (одновременно — не больше двух на процесс).
     signalUpload: createRateLimit(limits.signalUploadPerUser || { max: 60, windowMs: 60_000 }),
+    estimatAdmin: createRateLimit(limits.estimatAdminPerUser || { max: 30, windowMs: 60_000 }),
+    estimatRelease: createRateLimit(limits.estimatReleasePerUser || { max: 30, windowMs: 60_000 }),
+    estimatRefresh: createRateLimit(limits.estimatRefreshPerUser || { max: 10, windowMs: 60_000 }),
+    estimatInboundRead: createRateLimit(limits.estimatInboundReadPerKey || { max: 120, windowMs: 60_000 }),
+    estimatInboundWrite: createRateLimit(limits.estimatInboundWritePerKey || { max: 30, windowMs: 60_000 }),
   }
 
   app.setErrorHandler((err, request, reply) => {
@@ -723,7 +834,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
 
   // Права — на маршруте: без config.access маршрут не регистрируется (закрыто по умолчанию),
   // открытые адреса — только из утверждённого списка. Ставится до первого маршрута.
-  installAccess(app, { authenticate, limiters, openRoutes: OPEN_ROUTES, userStatus, isSuperadmin })
+  installAccess(app, { authenticate, limiters, openRoutes: OPEN_ROUTES.filter(r => !r.newPortalOnly || estimatDb), userStatus, isSuperadmin })
   const openReason = (method, url) => OPEN_ROUTES.find((r) => r.method === method && r.url === url).reason
 
   app.route({
@@ -863,24 +974,43 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     app.addHook('onClose', async () => stopBidPositions())
     app.decorate('bidPositions', bidPositions)
   }
+  // SHA-256 файлов заявок и договоров для выгрузки на ПК (src/lib/docReviewHashes.js): раз в час, только при OSP_DOC_REVIEW=1 и своей базе
+  // с хранилищем. Порция — до 20 файлов или 2 ГБ; при барьере записи не работает. Ручная команда — src/doc-review-cli.js.
+  if (db && config.docReview?.enabled && configuredParts(config).s3) {
+    const docReviewHashes = createDocReviewHashTick({
+      hashes: createDocReviewHashes({ db, s3: getS3(), bucket: config.s3.bucket, isReadOnly, options: deps.docReviewHashes?.hashes }),
+      isReadOnly, log: app.log, options: deps.docReviewHashes,
+    })
+    const stopDocReviewHashes = docReviewHashes.start()
+    // До закрытия базы: начатый расчёт прерывается, ожидается его окончание.
+    app.addHook('preClose', async () => stopDocReviewHashes())
+    app.decorate('docReviewHashes', docReviewHashes)
+  }
   if (mailOutbox) app.decorate('mailOutbox', mailOutbox)
 
   const ctx = { signup, signupAdmin, pow, config, getS3, getAnthropic, getServiceClient, limiters, db,
     verifyUserToken, allow: deps.allow || ALLOW, mint, beforeGateway, gatewayOn, isReadOnly, loadStatus,
     principal, authService, sessions, isSuperadmin, apiKeys, coverThumbs: deps.coverThumbs, coverThumbWaitMs: deps.coverThumbWaitMs,
     oidc, identity, accessSync, orgs, orgAdmin, sectionRights, security, sectionMap: deps.sectionMap, contractorAllow: deps.contractorAllow,
-    signal: signalCtx }
+    signal: signalCtx, estimat: estimatCtx }
   registerAuth(app, ctx)
   registerOidc(app, ctx)
   registerIdentityAdmin(app, ctx)
   registerOrgAdmin(app, ctx)
   registerSignal(app, ctx)
+  registerEstimat(app, ctx)
+  registerEstimatLive(app, { estimat: estimatCtx, isReadOnly, now: deps.now })
+  registerEstimatRelease(app, { estimat: estimatCtx, db: estimatDb, isReadOnly, now: deps.now })
+  registerEstimatPublication(app, { estimat: estimatCtx, db: estimatDb, isReadOnly, legacyPortal: !gatewayOn })
+  registerEstimatIntegration(app, { estimat: estimatCtx, identity, issuer: o.issuer, publicOrigin: config.auth?.publicOrigin,
+    apiKeys, limiters, isReadOnly, newPortal: Boolean(estimatDb) })
   registerSignup(app, ctx)
   registerDbGateway(app, ctx)
   registerS3Presign(app, ctx)
   registerBidFiles(app, ctx)
   registerAiAssist(app, ctx)
   registerRates(app, ctx)
+  registerDocReview(app, { config, db, limiters, apiKeys, getS3, options: deps.docReview, now: deps.now })
   registerApiKeys(app, ctx)
   registerCovers(app, ctx)
   return app

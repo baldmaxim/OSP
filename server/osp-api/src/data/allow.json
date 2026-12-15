@@ -676,10 +676,7 @@
     },
     "tender_estimate_items": {
       "authenticated": [
-        "delete",
-        "insert",
-        "select",
-        "update"
+        "select"
       ]
     },
     "tender_proposal_files": {
@@ -960,6 +957,11 @@
       ]
     },
     "ref_exchange_imports": {
+      "authenticated": [
+        "select"
+      ]
+    },
+    "tender_estimate_versions": {
       "authenticated": [
         "select"
       ]
@@ -1366,6 +1368,12 @@
       "authenticated"
     ],
     "ref_exchange_attach_file": [
+      "authenticated"
+    ],
+    "tender_estimate_replace": [
+      "authenticated"
+    ],
+    "tender_proposal_replace": [
       "authenticated"
     ]
   }

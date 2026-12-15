@@ -23,6 +23,7 @@ import PizZipNs from 'pizzip'
 import { findBidSheets, detectKpColumns, parseKpSheet } from './bidVor.js'
 import { detectMaterialsColumns, parseMaterialsSheet } from './vorMaterialsSheet.js'
 import { bidKey } from './bidPrice.js'
+import { isGeneratedEstimatVorBook } from './estimatVorBook.js'
 import { parseVatAnswer, VAT_FIELD_CODE } from './bidForm.js'
 import { sheetPaths, patchSheetXml, setFullCalcOnLoad, dataValidationRanges, setFormulaValues, hiddenRowNumbers } from './xlsxXml.js'
 import { workbookEvaluator, isXlError } from './xlsxFormula.js'
@@ -279,6 +280,10 @@ export function fillBidVorBytes(input, { rates = new Map(), fields = [], answers
   }
   const paths = sheetPaths(zip)
   const sheets = findBidSheets(names)
+  // У фиксированной формы EstiMat человекочитаемый «ВОР» не анкета:
+  // собственные названия работ/разделов могут совпасть с её подписями.
+  // Редактируем только колонки цен/примечаний на двух списках.
+  const generatedEstimat = isGeneratedEstimatVorBook({ SheetNames: names, Sheets: wb.Sheets })
   const edits = new Map() // имя листа → Map(строка с 1 → Map(колонка с 1 → значение))
   const put = (sheet, r, c, value) => {
     if (!edits.has(sheet)) edits.set(sheet, new Map())
@@ -342,7 +347,7 @@ export function fillBidVorBytes(input, { rates = new Map(), fields = [], answers
     const path = paths.get(sheet)
     return path && zip.file(path) ? dataValidationRanges(zip.file(path).asText()) : []
   }
-  if (kpName) {
+  if (kpName && !generatedEstimat) {
     const ws = wb.Sheets[kpName]
     keepCols.set(kpName, keepOf(kpDet.columns))
     const cols = priceColumns(ws, kpDet.headerRow - 1, keepOf(kpDet.columns))

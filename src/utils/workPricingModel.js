@@ -7,6 +7,7 @@ import { normUnit } from './supplySimilarity.js'
 import { isWorkItem } from './vorMaterials.js'
 import { roundMoney } from './money.js'
 import { mergeNote } from './dcRequestNotes.js'
+import { isCurrentEstimateRow } from './tenderEstimateVersions.js'
 
 // ВОР без подписи — «Основная смета», как docNames карточки и estimate_name в базе.
 export const DEFAULT_ESTIMATE = 'Основная смета'
@@ -33,7 +34,7 @@ const roundVolume = (v) => (v == null ? null : Math.round(v * 10000) / 10000)
 
 // ── Позиции ─────────────────────────────────────────────────────────────────────────────────────────
 
-// Позиции работ из строк ВОР. Позиция — (ВОР, ключ наименования и единицы): строки с одним ключом внутри ВОР складываются (объём —
+// Позиции работ из текущих строк ВОР. Позиция — (ВОР, ключ наименования и единицы): строки с одним ключом внутри ВОР складываются (объём —
 // суммой, написание — первое). Разделы, разделители документов, строки не-работ (код не «Р…») и без наименования не участвуют.
 // Ответ:
 //   docs    — [{ name, positions: [{ key, estimateName, name, unit, volume, rowCount }] }] по ВОРам с работами, по алфавиту;
@@ -42,7 +43,7 @@ const roundVolume = (v) => (v == null ? null : Math.round(v * 10000) / 10000)
 export function buildWorkPositions(items) {
   const byDoc = new Map()
   for (const it of items || []) {
-    if (!it || it.is_section || it._isDocDivider || !isWorkItem(it)) continue
+    if (!it || !isCurrentEstimateRow(it) || it.is_section || it._isDocDivider || !isWorkItem(it)) continue
     const name = tidy(it.cost_name)
     if (!name || !normName(name)) continue
     const unit = tidy(it.unit)

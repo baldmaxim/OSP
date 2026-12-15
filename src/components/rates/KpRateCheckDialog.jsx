@@ -9,7 +9,7 @@ import {
   CHECK_EXPORT_HEADERS, DEFAULT_TOLERANCE, VERDICT_TEXT, VISIBLE_ANALOGS,
   checkExportRows, checkLines, checkSummary, lineKind,
 } from '../../utils/kpRateCheck'
-import { moscowToday, tenderLabel } from '../../utils/kpRegistrySources'
+import { moscowToday, tenderLabel, kpEstimateVersionLabel } from '../../utils/kpRegistrySources'
 import { fmtMoney, fmtDate, downloadXlsx, todayStamp } from '../../utils/ratesRegistry'
 import { insertManualRates, lookupSimilarRates } from '../../services/kpManualRates'
 import { loadOptionsOnce } from './KpManualRateDialog'
@@ -158,7 +158,7 @@ export default function KpRateCheckDialog({ canAdd = false, onClose, onAdded }) 
   const exportXlsx = () => {
     const base = (file?.name || 'файл').replace(/\.[^.]+$/, '')
     downloadXlsx(CHECK_EXPORT_HEADERS, checkExportRows(lines), 'Проверка расценок', `Проверка расценок — ${base} ${todayStamp()}.xlsx`,
-      [5, 50, 9, 9, 14, 10, 12, 12, 12, 12, 16, 44, 26, 34, 12, 14])
+      [5, 50, 9, 9, 14, 10, 12, 12, 12, 12, 16, 44, 26, 34, 12, 14, 34])
   }
 
   // ── Добавить в реестр ─────────────────────────────────────────────────────────────────────────────
@@ -417,6 +417,7 @@ function Analog({ c, otherUnit = false }) {
         {r.tender_id && r.tender_desc && <a href={`/tenders/${r.tender_id}`} target="_blank" rel="noopener noreferrer">{r.tender_desc}</a>}
         {r.source_kind === 'manual' && <span>добавлено вручную</span>}
         {r.estimate_name && <span>ВОР: {r.estimate_name}</span>}
+        {kpEstimateVersionLabel(r) && <span>{kpEstimateVersionLabel(r)}</span>}
         {r.proposal_date && <span>{fmtDate(r.proposal_date)}</span>}
       </span>
     </li>

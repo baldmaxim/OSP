@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiKeys } from '../../api'
 import {
-  KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, curlExample, formatDate, formatDateTime, keyFormError,
-  keyPatch, resourceLabel, usageText,
+  DEDICATED_SCOPES, DOC_REVIEW_SCOPE, ESTIMAT_SCOPE, KEY_LIMITS, KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, callResourceText, checkUrl,
+  curlExample, exampleUrl, formatDate, formatDateTime, keyFormError, keyLimits, keyPatch, keyResource, resourceLabel, scopeChoiceAllowed, scopeKind, usageText,
 } from '../../utils/apiKeys'
 import './ApiKeysTab.css'
 
-// «Администрирование» → «Доступ к API»: ключи для смежных систем (реестр расценок /api/rates/*). Выпуск, права,
-// срок, отзыв, журнал вызовов. Сам ключ виден один раз — в окне после выпуска; в списке — только первые знаки.
+// «Администрирование» → «Доступ к API»: ключи для реестра расценок и отдельные ключи — EstiMat и выгрузка заявок
+// на проверку ДП/ДС. Выпуск, права, срок, отзыв, журнал вызовов. Сам ключ виден один раз — в окне после выпуска; в списке — только первые знаки.
 // Ключи из настроек сервера (RATES_API_KEYS) тоже здесь: их можно переименовать и отозвать, права — строкой на сервере.
 
 const HELP_KEY = 'osp:apiKeysHelpHidden'
@@ -61,11 +61,16 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
-  const toggleScope = (code) => set({ scopes: form.scopes.includes(code) ? form.scopes.filter((c) => c !== code) : [...form.scopes, code] })
+  const toggleScope = (code) => setForm((f) => {
+    if (!scopeChoiceAllowed(f.scopes, code, keyRow)) return f
+    return { ...f, scopes: f.scopes.includes(code) ? f.scopes.filter((c) => c !== code) : [...f.scopes, code] }
+  })
+  const kind = scopeKind(form.scopes)
+  const canIssueDedicated = resources.some((r) => DEDICATED_SCOPES.includes(r.code))
 
   const submit = async (e) => {
     e.preventDefault()
-    const problem = keyFormError(form, today, { scopesRequired: editableAccess })
+    const problem = keyFormError(form, today, { scopesRequired: editableAccess, originalScopes: keyRow?.scopes })
     if (problem) { setError(problem); return }
     setError('')
     setSaving(true)
@@ -100,14 +105,16 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
           <label className="adm-drawer-field">
             <span>Название <b className="ak-req">*</b></span>
             <input type="text" value={form.name} maxLength={NAME_MAX} autoFocus={!editing}
-              onChange={(e) => set({ name: e.target.value })} placeholder="Например: Тендерный отдел — расчёты для заказчиков" />
+              onChange={(e) => set({ name: e.target.value })}
+              placeholder={kind === DOC_REVIEW_SCOPE ? 'Например: ПК юриста ОСП, к. 305' : 'Например: Тендерный отдел — расчёты для заказчиков'} />
           </label>
 
           <fieldset className="ak-scopes" disabled={!editableAccess}>
             <legend>Права <b className="ak-req">*</b></legend>
             {resources.map((r) => (
-              <label key={r.code} className={`ak-scope ${form.scopes.includes(r.code) ? 'is-on' : ''}`}>
-                <input type="checkbox" checked={form.scopes.includes(r.code)} onChange={() => toggleScope(r.code)} />
+              <label key={r.code} className={`ak-scope ${form.scopes.includes(r.code) ? 'is-on' : ''} ${scopeChoiceAllowed(form.scopes, r.code, keyRow) ? '' : 'is-disabled'}`}>
+                <input type="checkbox" checked={form.scopes.includes(r.code)} disabled={!scopeChoiceAllowed(form.scopes, r.code, keyRow)}
+                  onChange={() => toggleScope(r.code)} />
                 <span className="ak-scope-text">
                   <span className="ak-scope-title">{r.label}</span>
                   <span className="ak-scope-hint">{r.hint} · <code>{r.path}</code></span>
@@ -115,9 +122,15 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
               </label>
             ))}
             <p className="adm-drawer-note">
-              Только чтение: записать или изменить что-либо через API нельзя. Не отмеченный раздел ключ получить не
-              сможет (ответ 403).
+              {kind === ESTIMAT_SCOPE && 'Отдельный ключ только для интеграции живых ВОР. Расценки ему недоступны. Входящий API и пилотный объект включаются владельцем отдельно.'}
+              {kind === DOC_REVIEW_SCOPE && 'Отдельный ключ для программы выгрузки заявок на ПК: один ключ на одну установку, только чтение. Расценки и интеграция EstiMat ему недоступны.'}
+              {kind === 'rates' && 'Расценки — только чтение. Не отмеченный ресурс ключ получить не сможет (ответ 403).'}
             </p>
+            {canIssueDedicated && <p className="adm-drawer-note">
+              {editing
+                ? 'Тип уже выданного ключа нельзя менять. Для другого типа отзовите ключ и выпустите новый.'
+                : 'Выберите либо права расценок, либо один из отдельных типов — EstiMat или выгрузку заявок. Для них нужен отдельный ключ.'}
+            </p>}
           </fieldset>
 
           <label className="adm-drawer-field">
@@ -154,7 +167,7 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
 }
 
 // Ключ после выпуска: один раз, закрыть — только кнопкой.
-function SecretDialog({ issued, onClose }) {
+function SecretDialog({ issued, resources, onClose }) {
   const [copied, setCopied] = useState('')
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const copy = async (what, text) => {
@@ -165,7 +178,8 @@ function SecretDialog({ issued, onClose }) {
       setCopied('')
     }
   }
-  const resource = issued.key.scopes[0] || 'health'
+  const resource = keyResource(resources, issued.key.scopes)
+  const kind = scopeKind(issued.key.scopes)
   return (
     <div className="ak-modal-overlay">
       <div className="ak-modal" role="dialog" aria-modal="true" aria-label="Ключ выпущен">
@@ -179,13 +193,19 @@ function SecretDialog({ issued, onClose }) {
           <button type="button" className="btn-secondary" onClick={() => copy('key', issued.secret)}>
             {copied === 'key' ? 'Ключ скопирован' : 'Скопировать ключ'}
           </button>
-          <button type="button" className="btn-secondary" onClick={() => copy('curl', curlExample(origin, resource, issued.secret))}>
+          <button type="button" className="btn-secondary" onClick={() => copy('curl', curlExample(origin, resource, issued.secret))} disabled={!resource}>
             {copied === 'curl' ? 'Пример скопирован' : 'Скопировать пример запроса'}
           </button>
         </div>
         <p className="adm-drawer-note">
-          Передайте ключ получателю лично или защищённым каналом — не в общем чате и не открытым письмом. Он передаёт его
-          в заголовке <code>X-API-Key</code>; проверка — <code>{origin}/api/rates/health</code>.
+          Передайте ключ получателю лично или защищённым каналом — не в общем чате и не открытым письмом.
+          {kind === ESTIMAT_SCOPE && <> Это ключ EstiMat в ОСП, передаётся в заголовке <code>Authorization: Bearer</code>. Пример обращения:
+            {' '}<code>{checkUrl(origin, resource)}</code> с заполнителями ключа, UUID пользователя и проекта.
+            {' '}Включение входящего API и пилотного объекта — отдельные действия владельца. API расценок этому ключу недоступен.</>}
+          {kind === DOC_REVIEW_SCOPE && <> Это ключ программы выгрузки заявок на ПК: один ключ на одну установку. Он передаёт его только в заголовке
+            {' '}<code>X-API-Key</code> (в адресе ключ не принимается); проверка — <code>{checkUrl(origin, resource)}</code>, пример запроса —
+            {' '}<code>{exampleUrl(origin, resource)}</code>; пределы: {keyLimits(issued.key.scopes)}. API расценок и интеграция EstiMat этому ключу недоступны.</>}
+          {kind === 'rates' && <> Он передаёт его в заголовке <code>X-API-Key</code>; проверка — <code>{checkUrl(origin, resource)}</code>.</>}
         </p>
         <div className="ak-modal-actions">
           <button type="button" className="btn-primary" onClick={onClose}>Я сохранил ключ</button>
@@ -313,7 +333,7 @@ function CallsView({ keys, resources, keyFilter, setKeyFilter }) {
                     <div className="ak-name">{c.keyName}{c.keyDeleted && <span className="ak-muted"> (удалён)</span>}</div>
                     <code className="ak-prefix">{c.keyPrefix}…</code>
                   </td>
-                  <td>{c.resource === 'health' ? 'проверка ключа' : c.resource === 'other' ? 'другой адрес' : resourceLabel(resources, c.resource)}</td>
+                  <td>{callResourceText(resources, c.resource)}</td>
                   <td>
                     <span className={`ak-code ${c.status < 400 ? 'ak-code-ok' : c.status < 500 ? 'ak-code-warn' : 'ak-code-err'}`}>{c.status}</span>
                     {reason && <span className="ak-reason">{reason}</span>}
@@ -363,6 +383,9 @@ export default function ApiKeysTab({ notify = () => {} }) {
   const keys = data?.keys || []
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const activeCount = keys.filter((k) => k.status === 'active').length
+  const rateResources = resources.filter((r) => scopeKind([r.code]) === 'rates')
+  const estimatResource = resources.find((r) => r.code === ESTIMAT_SCOPE)
+  const docReviewResource = resources.find((r) => r.code === DOC_REVIEW_SCOPE)
 
   const hideHelp = () => {
     setHelpHidden(true)
@@ -393,7 +416,7 @@ export default function ApiKeysTab({ notify = () => {} }) {
         <div>
           <h3 className="ak-title">Ключи доступа</h3>
           <p className="ak-subtitle">
-            Машинный доступ смежных систем к реестру расценок — только чтение. Действующих: {activeCount} из {keys.length}.
+            Доступ к расценкам и отдельные ключи интеграций. Действующих: {activeCount} из {keys.length}.
           </p>
         </div>
         <button type="button" className="btn-primary ak-issue" onClick={() => setDrawer({ mode: 'issue' })}>
@@ -407,12 +430,24 @@ export default function ApiKeysTab({ notify = () => {} }) {
           <div className="ak-help-body">
             <p className="ak-help-title">Как пользоваться ключом</p>
             <p>
-              Ключ передаётся в заголовке <code>X-API-Key</code> (если программа не умеет заголовки — параметром
-              {' '}<code>?key=</code>). Адреса: {resources.map((r, i) => (
+              Ключ расценок передаётся в заголовке <code>X-API-Key</code> (если программа не умеет заголовки — параметром
+              {' '}<code>?key=</code>). Адреса: {rateResources.map((r, i) => (
                 <span key={r.code}>{i ? ', ' : ''}<code>{origin}{r.path}</code></span>
-              ))}; проверка ключа — <code>{origin}/api/rates/health</code>. Не чаще 60 запросов в минуту на ключ, до 1000
+              ))}; проверка ключа — <code>{checkUrl(origin, rateResources[0])}</code>. Пределы на ключ: {KEY_LIMITS.rates}; до 1000
               строк на страницу. Ключ показывается один раз при выпуске — восстановить его нельзя, только выпустить новый.
             </p>
+            {estimatResource && <p>
+              Для EstiMat нужен отдельный ключ с правом «{estimatResource.label}».
+              Передаётся сервером в <code>Authorization: Bearer</code>, адрес по контракту:
+              {' '}<code>{checkUrl(origin, estimatResource)}</code>. Входящий API и пилот включаются отдельно;
+              {' '}этот ключ не работает в API расценок и не задаётся через RATES_API_KEYS.
+            </p>}
+            {docReviewResource && <p>
+              Для выгрузки заявок на проверку ДП/ДС нужен отдельный ключ с правом «{docReviewResource.label}» — по одному на каждую
+              установку программы на ПК. Он передаётся только в заголовке <code>X-API-Key</code> (в адресе ключ не принимается);
+              проверка — <code>{checkUrl(origin, docReviewResource)}</code>, пример — <code>{exampleUrl(origin, docReviewResource)}</code>.
+              Пределы на ключ: {KEY_LIMITS[DOC_REVIEW_SCOPE]}. Ключ только читает; в API расценок он не работает.
+            </p>}
           </div>
           <button type="button" className="adm-drawer-close ak-help-close" onClick={hideHelp} aria-label="Скрыть подсказку">×</button>
         </div>
@@ -504,7 +539,7 @@ export default function ApiKeysTab({ notify = () => {} }) {
           }}
         />
       )}
-      {issued && <SecretDialog issued={issued} onClose={() => { setIssued(null); load({ silent: true }) }} />}
+      {issued && <SecretDialog issued={issued} resources={resources} onClose={() => { setIssued(null); load({ silent: true }) }} />}
       {confirm && (
         <ConfirmDialog
           action={confirm.action}

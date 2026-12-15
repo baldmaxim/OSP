@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import PaperclipIcon from '../icons/PaperclipIcon'
 import { IconPencil, IconTrash } from '../icons/ActionIcons'
-import { isWebLink } from '../../utils/kpRegistrySources'
+import { isWebLink, kpEstimateVersionLabel } from '../../utils/kpRegistrySources'
 import './KpRates.css'
 
 // Ячейка «Документ (ВОР)» реестра КП (миграция 20261122): откуда взята расценка.
@@ -10,7 +10,8 @@ import './KpRates.css'
 //  • цена с сайта — «кабинет подрядчика»;
 //  • добавлена вручную — пометка, файл или ссылка (адрес — в новой вкладке, сетевой путь — скопировать), примечание,
 //    а с правом правки реестра — «изменить» и «удалить».
-const vorLine = (row) => (row.estimate_name ? `ВОР: ${row.estimate_name}` : '')
+// Версия ВОР (Э2: «на версию N от … (прежняя/текущая)») — в той же строке подсказки, ячейка остаётся скрепкой.
+const vorLine = (row) => [row.estimate_name ? `ВОР: ${row.estimate_name}` : '', kpEstimateVersionLabel(row)].filter(Boolean).join(' · ')
 
 export default function KpRateDocCell({ row, canEdit, onOpenFile, onEdit, onDelete }) {
   const [copied, setCopied] = useState(false)

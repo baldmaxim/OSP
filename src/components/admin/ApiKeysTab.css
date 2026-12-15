@@ -110,9 +110,11 @@
 .ak-chip-kp { color: #1d4ed8; background: rgba(37, 99, 235, 0.08); border-color: rgba(37, 99, 235, 0.35); }
 .ak-chip-supply { color: #b45309; background: rgba(217, 119, 6, 0.08); border-color: rgba(217, 119, 6, 0.4); }
 .ak-chip-larix { color: #6d28d9; background: rgba(124, 58, 237, 0.08); border-color: rgba(124, 58, 237, 0.35); }
+.ak-chip-doc_review { color: #0f766e; background: rgba(13, 148, 136, 0.08); border-color: rgba(13, 148, 136, 0.35); }
 [data-theme="dark"] .ak-chip-kp { color: #93c5fd; }
 [data-theme="dark"] .ak-chip-supply { color: #fcd34d; }
 [data-theme="dark"] .ak-chip-larix { color: #c4b5fd; }
+[data-theme="dark"] .ak-chip-doc_review { color: #5eead4; }
 
 .ak-status {
   display: inline-block;
@@ -179,7 +181,7 @@
 .ak-unavailable-text { margin: 0 auto 0.75rem; max-width: 36rem; font-size: 0.875rem; color: var(--text-secondary); }
 
 /* Окно выпуска и правки — шире окна пользователя: подсказки прав в одну-две строки. */
-.adm-drawer.ak-drawer { width: 520px; }
+.adm-drawer.ak-drawer { width: 520px; box-sizing: border-box; }
 .ak-req { color: var(--danger-color); font-weight: 700; }
 .ak-scopes { margin: 0; padding: 0; border: none; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
 .ak-scopes legend {
@@ -202,7 +204,7 @@
   cursor: pointer;
 }
 .ak-scope.is-on { border-color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 6%, var(--bg-primary)); }
-.ak-scopes:disabled .ak-scope { cursor: not-allowed; opacity: 0.7; }
+.ak-scopes:disabled .ak-scope, .ak-scope.is-disabled { cursor: not-allowed; opacity: 0.7; }
 .ak-scope input { margin: 0.1875rem 0 0; flex: none; width: 16px; height: 16px; accent-color: var(--primary-color); }
 .ak-scope-text { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; }
 .ak-scope-title { font-size: 0.875rem; font-weight: 600; color: var(--text-primary); }

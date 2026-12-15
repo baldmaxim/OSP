@@ -21,9 +21,10 @@
 // разбора; вкладка «ВОР» читается, только если сменилась её подпись. Запись — служебная операция (osp:internal)
 // с проверкой версии строки: одновременная загрузка в браузере не перетирается.
 import { fork } from 'node:child_process'
+import { withWorkbookResource } from './workbookResource.js'
 import { fileURLToPath } from 'node:url'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
-import { estimateVersion, fileVersion, planCleanup, planFileImports, planTabImports, vorFilesForImport } from '../shared/supplyAutoImport.js'
+import { estimateVersion, fileVersion, planCleanup, planFileImports, planTabImports, shadowedTabNames, planShadowRecovery, vorFilesForImport } from '../shared/supplyAutoImport.js'
 import { positionsFromEstimate } from '../shared/vorMaterials.js'
 import { VOR_PARSER_VERSION, isWorkbookFileName } from '../shared/vorFiles.js'
 
@@ -54,15 +55,11 @@ const isNotFound = (e) => e?.name === 'NoSuchKey' || e?.name === 'NotFound' || e
 
 const CHILD = fileURLToPath(new URL('./supplyParseChild.js', import.meta.url))
 
-// Один файл — один процесс-разборщик. Ответ — как parseVorFileBytes; свои причины: timeout, memory, parser.
-// Разборщики всех служб (снабжение и кабинет подрядчика, src/lib/bidPositions.js) — строго по одному: у контейнера osp-api 384 МБ, два
-// процесса по 192 МБ сразу его бы переполнили. Ожидание в очереди в таймаут разбора не входит (таймер — с запуска процесса).
-let parseQueue = Promise.resolve()
+// Разборщики снабжения и кабинета подрядчика, а также формирование выпуска
+// используют общую очередь памяти. Таймер разбора начинается с запуска
+// дочернего процесса; его старые пределы и результат не меняются.
 export function parseInChild(bytes, saved, options = {}) {
-  const run = () => parseInChildNow(bytes, saved, options)
-  const job = parseQueue.then(run, run)
-  parseQueue = job.catch(() => {})
-  return job
+  return withWorkbookResource(() => parseInChildNow(bytes, saved, options))
 }
 
 function parseInChildNow(bytes, saved, { timeoutMs = SUPPLY_IMPORT_DEFAULTS.parseTimeoutMs, heapMb = SUPPLY_IMPORT_DEFAULTS.parseHeapMb, childFile = CHILD } = {}) {
@@ -72,14 +69,16 @@ function parseInChildNow(bytes, saved, { timeoutMs = SUPPLY_IMPORT_DEFAULTS.pars
       serialization: 'advanced',
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     })
-    let done = false
+    let result = null
     let stderr = ''
     const finish = (out) => {
-      if (done) return
-      done = true
+      if (result) return
+      result = out
       clearTimeout(timer)
       child.kill('SIGKILL')
-      resolve(out)
+      // Ответ IPC/таймер не означает, что процесс уже освободил RSS.
+      // Очередь освобождаем только после close, в том числе при ошибке spawn.
+
     }
     const timer = setTimeout(() => finish({ error: 'timeout', message: `разбор дольше ${Math.round(timeoutMs / 1000)} с` }), timeoutMs)
     child.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d })
@@ -89,6 +88,10 @@ function parseInChildNow(bytes, saved, { timeoutMs = SUPPLY_IMPORT_DEFAULTS.pars
     child.once('exit', (code, signal) => finish(signal === 'SIGKILL' || /heap|out of memory/i.test(stderr)
       ? { error: 'memory', message: 'не хватило памяти на разбор' }
       : { error: 'parser', message: `разборщик завершился (${code ?? signal})` }))
+    child.once('close', () => {
+      clearTimeout(timer)
+      resolve(result || { error: 'parser', message: 'разборщик завершился без ответа' })
+    })
     try {
       child.send({ bytes, saved: saved || null })
     } catch (e) {
@@ -106,7 +109,7 @@ const VOLUME_GAPS = `(s.source = 'vor_file' and exists (select 1 from jsonb_arra
 // Основные тендеры с тендером на материалы (у тендера на материалы без основного — он сам): файлы ВОР, списки
 // позиций, прежнее состояние, закрыт ли. Всё — json из базы: время в том же виде, что отдаёт PostgREST
 // странице, иначе версии файлов (file:<id>:<время>) у службы и страницы не совпали бы.
-const CANDIDATES_SQL = `
+const CANDIDATES_SQL = (mapped = false) => `
 with mains as (
   select distinct coalesce(m.parent_tender_id, m.id) as id
   from public.tenders m
@@ -116,8 +119,8 @@ select json_build_object(
   'id', t.id,
   'locked', public.supply_rates_locked(t.id),
   'files', (select coalesce(json_agg(json_build_object('id', d.id, 'file_name', d.file_name, 's3_key', d.s3_key, 'created_at', d.created_at,
-                'version_group_id', to_jsonb(d)->'version_group_id')), '[]'::json)
-            from public.s3_documents d
+                'version_group_id', to_jsonb(d)->'version_group_id'${mapped ? ", 'estimate_name_hint', m.estimate_name, 'bound_source_id_hint', m.bound_source_id, 'binding_conflict', m.binding_conflict" : ""})), '[]'::json)
+            from public.s3_documents d${mapped ? " left join osp_private.estimat_supply_file_mapping m on m.document_id=d.id and m.tender_id=t.id" : ""}
             where d.owner_type = 'tender' and d.owner_id = t.id and d.doc_category = any($1::text[])),
   'sources', (select coalesce(json_agg(json_build_object('id', s.id, 'estimate_name', s.estimate_name, 'source', s.source,
                 's3_document_id', s.s3_document_id, 'file_name', s.file_name, 'source_version', s.source_version,
@@ -128,24 +131,27 @@ select json_build_object(
 ) as tender
 from mains join public.tenders t on t.id = mains.id and t.deleted_at is null`
 
+// Только текущий состав: JSON-доступ к отметке сохраняет совместимость с базой до Э1 (нет столбца — NULL).
 // Подпись вкладки «ВОР» по ВОР — как estimateSignatures страницы (число строк и время последней загрузки). Одним запросом
 // на все тендеры прохода: раньше на каждый шла своя транзакция — ~260 раз по четыре обмена с базой каждые 10 минут.
 const SIGNATURES_SQL = `
 select x.tender_id, json_build_object('name', x.name, 'count', x.n, 'latest', x.latest) as sig
-from (select i.tender_id, coalesce(i.estimate_name, 'Основная смета') as name, count(*)::int as n, max(i.created_at) as latest
-      from public.tender_estimate_items i where i.tender_id = any($1::uuid[]) group by 1, 2) x
+from (select i.tender_id, coalesce(nullif(i.estimate_name, ''), 'Основная смета') as name, count(*)::int as n, max(i.created_at) as latest
+      from public.tender_estimate_items i where i.tender_id = any($1::uuid[])
+        and to_jsonb(i)->>'superseded_at' is null group by 1, 2) x
 order by x.tender_id, x.name`
 
 // Менялось ли то, что читает проход: счётчики записей таблиц (чтение каталога, к самим таблицам не обращается).
 const WATCHED_TABLES = ['tenders', 's3_documents', 'tender_supply_sources', 'tender_estimate_items', 'tender_vor_supply_rates']
 const ACTIVITY_SQL = `
 select coalesce(string_agg(relid::text || ':' || n_tup_ins || ':' || n_tup_upd || ':' || n_tup_del, ',' order by relid), '') as signature
-from pg_catalog.pg_stat_user_tables where schemaname = 'public' and relname = any($1::text[])`
+from pg_catalog.pg_stat_user_tables where (schemaname = 'public' and relname = any($1::text[]))
+  or (schemaname = 'osp_private' and relname in ('tender_vor_slots','estimat_supply_doc_lineage','estimat_supply_source_lineage'))`
 
 const ITEMS_SQL = `
 select coalesce(json_agg(json_build_object('estimate_name', i.estimate_name, 'code', i.code, 'cost_name', i.cost_name, 'unit', i.unit,
          'material_consumption', i.material_consumption, 'is_section', i.is_section) order by i.id), '[]'::json) as items
-from public.tender_estimate_items i where i.tender_id = $1`
+from public.tender_estimate_items i where i.tender_id = $1 and to_jsonb(i)->>'superseded_at' is null`
 
 // Прежние файлы ВОР (миграция 20261029) — через to_jsonb: до миграции колонки нет, и запрос не падает (null). volume_gaps — у списка из
 // файла есть позиции без объёма (supplyAutoImport.needsVolumeRecalc: разобран до расчёта формул — перечитать один раз).
@@ -153,7 +159,7 @@ const SOURCE_COLUMNS = `id, estimate_name, source, s3_document_id, file_name, so
   to_jsonb(s)->'prior_document_ids' as prior_document_ids, ${VOLUME_GAPS} as volume_gaps`
 
 // Подпись файлов и вкладки — признак «с прошлого прохода ничего не менялось».
-const filesSignature = (files) => files.map(fileVersion).sort().join(',')
+const filesSignature = (files) => files.map(f => fileVersion(f) + (f.estimate_name_hint ? ':mapped:' + JSON.stringify([f.estimate_name_hint,f.bound_source_id_hint??null,!!f.binding_conflict]) : '')).sort().join(',')
 const tabSignature = (sigs) => sigs.map((s) => `${s.name}=${estimateVersion(s)}`).join('|')
 
 export function createSupplyImport({ db, s3, bucket, log = console, parse = parseInChild, options = {} }) {
@@ -216,13 +222,13 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
   const needsSignatures = (t) => {
     if (t.locked) return false
     const sources = t.sources || []
-    if (!sources.some((s) => s.source === 'vor_file')) return true
+    if (sources.some((s) => s.source === 'vor_tab') || !sources.some((s) => s.source === 'vor_file')) return true
     return planFileImports(workbookFiles(t), sources, []).jobs.some((j) => !knownFileIssue(t, j.doc))
   }
 
   async function loadSignatures(list) {
     const ids = list.filter(needsSignatures).map((t) => t.id)
-    const byTender = new Map()
+    const byTender = new Map(ids.map(id => [id, []]))
     if (!ids.length) return byTender
     const rows = await db.read(null, async (tx) => (await tx.query(SIGNATURES_SQL, [ids])).rows, { statementTimeoutMs: 60_000 })
     for (const row of rows) {
@@ -246,7 +252,7 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
     }
     let sources = t.sources || []
     const fileIssueFor = (doc) => knownFileIssue(t, doc)
-    const sigs = needsSignatures(t) ? (signatures.get(t.id) || []) : null
+    const sigs = signatures.get(t.id) ?? null
     const cardNames = sigs ? sigs.map((s) => s.name) : []
     const tabSig = sigs ? tabSignature(sigs) : (prev?.tab_sig ?? null)
 
@@ -255,6 +261,11 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
     let changed = false
     // Новые и заменённые файлы, затем загруженные до расчёта формул и оставшиеся без объёмов (один раз).
     const planned = planFileImports(files, sources, cardNames)
+    for (const conflict of planned.conflicts) {
+      issues.push({doc_id:conflict.doc.id,file_name:conflict.doc.file_name,version:fileVersion(conflict.doc),
+        parser:VOR_PARSER_VERSION,kind:'mapping_conflict',name:conflict.name,message:conflict.message})
+      stats.failed += 1
+    }
     for (const job of [...planned.jobs, ...planned.recalc]) {
       const known = fileIssueFor(job.doc)
       if (known) { issues.push(known); continue }
@@ -298,12 +309,33 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
 
     // Файлов с позициями нет — вкладка «ВОР» карточки; строки читаются, только если её подпись сменилась.
     const hasFileSource = sources.some((s) => s.source === 'vor_file')
-    if (!hasFileSource && sigs && sigs.length && (tabSig !== prev?.tab_sig || prev?.parser_version !== VOR_PARSER_VERSION
-        || sources.some((s) => s.source === 'vor_tab' && !String(s.source_version || '').startsWith('vor2:')))) {
-      const items = await db.read(null, async (tx) => (await tx.query(ITEMS_SQL, [t.id])).rows[0].items, { statementTimeoutMs: 60_000 })
-      const docs = positionsFromEstimate(items)
+    if (sigs) {
       const signatures = new Map(sigs.map((s) => [s.name, s]))
-      for (const job of planTabImports(sources, docs, signatures)) {
+      // Не полагаемся только на подпись прошлого прохода: список мог остаться от
+      // удалённого ВОР (включая последний), даже если tab_sig уже пуст.
+      let shadowNames = shadowedTabNames(files, sources)
+      const recovery=planShadowRecovery(sources,signatures,shadowNames)
+      for (const conflict of recovery.conflicts) issues.push({kind:'mapping_conflict',name:conflict.name,message:conflict.message})
+      for (const job of recovery.jobs) {
+        // Только объём прежнего orphan H, строго CAS и та же версия.
+        // Нет переименования, переноса цен, удаления списка или истории.
+        const res=await db.write(null,tx=>tx.query(`update public.tender_supply_sources set positions='[]'::jsonb
+          where id=$1 and tender_id=$2 and row_version=$3 and source='vor_file' and s3_document_id is null
+            and source_version=$4`,[job.existing.id,t.id,job.existing.row_version,job.existing.source_version]))
+        if(res.rowCount)stats.imported+=1
+        else pending=true
+      }
+      if(recovery.jobs.length) {
+        sources=await reloadSources(t.id)
+        shadowNames=shadowedTabNames(files,sources)
+      }
+      const stale = sources.some(s => s.source === 'vor_tab' && !shadowNames.has(s.estimate_name) && s.source_version !==
+        estimateVersion(signatures.get(s.estimate_name) || { count: 0 }))
+      const needsItems = stale || (!hasFileSource && (tabSig !== prev?.tab_sig || prev?.parser_version !== VOR_PARSER_VERSION))
+      const items = needsItems && sigs.length
+        ? await db.read(null, async (tx) => (await tx.query(ITEMS_SQL, [t.id])).rows[0].items, { statementTimeoutMs: 60_000 }) : []
+      const docs = positionsFromEstimate(items)
+      for (const job of planTabImports(sources, docs, signatures, shadowNames)) {
         try {
           await saveSource(t.id, { existing: job.existing, name: job.name, source: 'vor_tab', doc: null, version: job.version, positions: job.positions })
           changed = true
@@ -342,8 +374,12 @@ export function createSupplyImport({ db, s3, bucket, log = console, parse = pars
     running = true
     const stats = { tenders: 0, imported: 0, failed: 0, states: 0, errors: 0, retry: 0 }
     try {
-      const list = await db.read(null, async (tx) => (await tx.query(CANDIDATES_SQL, [VOR_CATEGORIES])).rows.map((r) => r.tender),
-        { statementTimeoutMs: 60_000 })
+      const list = await db.read(null, async (tx) => {
+        // Старые базы действительно не имеют view — прежний путь. Если view
+        // есть, любой сбой чтения прерывает проход, не угадываем имя файла.
+        const mapped=(await tx.query("select to_regclass('osp_private.estimat_supply_file_mapping') is not null as ready")).rows[0]?.ready===true
+        return (await tx.query(CANDIDATES_SQL(mapped), [VOR_CATEGORIES])).rows.map((r) => r.tender)
+      }, { statementTimeoutMs: 60_000 })
       // Сначала тендеры без состояния (их ещё не смотрели) и без позиций, затем остальные.
       list.sort((a, b) => Number(!!a.state) - Number(!!b.state) || Number((a.sources || []).length > 0) - Number((b.sources || []).length > 0))
       const signatures = await loadSignatures(list)

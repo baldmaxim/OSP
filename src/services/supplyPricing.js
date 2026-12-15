@@ -9,7 +9,8 @@
 // Отсюда — только чтение и запись с проверкой версии: правка со старой версией не проходит, и чужая цена
 // не перетирается молча.
 import { db } from '../api'
-import { fetchAllRows, fetchAllRowsParallel } from '../utils/fetchAllRows'
+import { loadEstimatSupplyMapping, applyEstimatSupplyMapping } from '../api/estimatSupplyMapping'
+import { fetchAllRows } from '../utils/fetchAllRows'
 import { chunkList } from '../utils/inChunks'
 import { isAuthError, SESSION_EXPIRED_MESSAGE } from '../utils/supabaseError'
 import { deleteDocument, fetchFileBytes, saveSupplyDocNotesRow, uploadFile } from './s3'
@@ -19,6 +20,8 @@ import { vorFilesForImport } from '../utils/supplyAutoImport'
 import { isMissingVersionColumn } from '../utils/docVersions'
 import { offerNeedsReread, offerNeedsRefresh, readOffer, unreadableOfferNotes } from '../utils/supplyOffers'
 import { mergeNote } from '../utils/dcRequestNotes'
+import { loadCurrentEstimateItems } from './tenderEstimate'
+import { isCurrentEstimateRow, estimateDocName } from '../utils/tenderEstimateVersions'
 // Библиотека Excel (vorMaterialsSheet → xlsx, 430 КБ) — только по требованию: сервис импортирует и реестр
 // тендеров (прогресс расценки), которому она не нужна.
 
@@ -86,7 +89,7 @@ export function classifyError(err) {
   if (code === '42501' || /row-level security|permission denied/i.test(msg)) {
     return { kind: 'forbidden', message: 'Нет права менять расценки снабжения (нужно «Тендеры на материалы» или «Тендеры» с правкой).' }
   }
-  if (code === '23505') return { kind: 'conflict', message: 'Эту позицию уже расценили — обновите значение.' }
+  if (code === '23505' || code === '40001') return { kind: 'conflict', message: 'Эту позицию уже расценили — обновите значение.' }
   if (code === '23514' || code === '22023') return { kind: 'invalid', message: msg || 'Значение не принято' }
   if (isAuthError(err)) return { kind: 'auth', message: SESSION_EXPIRED_MESSAGE }
   if (code === 'OSP_READONLY') return { kind: 'retry', message: 'Идёт перенос данных — сохраним, как только запись снова будет доступна.' }
@@ -181,7 +184,11 @@ export async function loadVorFiles(mainId) {
   let { data, error } = await read(`${VOR_FILE_COLUMNS}, version_group_id`)
   if (error && isMissingVersionColumn(error)) ({ data, error } = await read(VOR_FILE_COLUMNS))
   if (error) fail(error)
-  return vorFilesForImport((data || []).filter((d) => isWorkbookFileName(d.file_name)))
+  const books=(data || []).filter((d) => isWorkbookFileName(d.file_name))
+  // Один защищённый запрос на весь набор. Если чтение сопоставления
+  // не удалось, не запускаем импорт по эвристическим именам.
+  const mappings=books.length?await loadEstimatSupplyMapping(mainId):[]
+  return vorFilesForImport(applyEstimatSupplyMapping(books,mappings))
 }
 
 // Вся книга — для окна «Указать лист и колонки» (выбор листа).
@@ -202,17 +209,15 @@ export { fileVersion, estimateVersion } from '../utils/supplyAutoImport.js'
 // Строки вкладки «ВОР» карточки (только нужные поля) — для позиций из ВОР и признаков его версии.
 // Страницы — параллельно (у больших ВОР десятки тысяч строк).
 export async function loadEstimateItems(mainId) {
-  return fetchAllRowsParallel((from, to, withCount) => db.from('tender_estimate_items')
-    .select('id, estimate_name, code, cost_name, unit, material_consumption, is_section, created_at', withCount ? { count: 'exact' } : undefined)
-    .eq('tender_id', mainId)
-    .order('id', { ascending: true })
-    .range(from, to))
+  return loadCurrentEstimateItems(mainId,
+    'id, estimate_name, code, cost_name, unit, material_consumption, is_section, created_at', { order: 'id' })
 }
 
 export function estimateSignatures(items) {
   const out = new Map()
   for (const it of items) {
-    const doc = it.estimate_name || 'Основная смета'
+    if (!isCurrentEstimateRow(it)) continue
+    const doc = estimateDocName(it)
     const s = out.get(doc) || { count: 0, latest: '' }
     s.count += 1
     if (it.created_at && it.created_at > s.latest) s.latest = it.created_at
@@ -250,6 +255,16 @@ export async function saveSource({ existing, mainId, estimateName, source, doc, 
     .insert({ tender_id: mainId, estimate_name: estimateName, ...payload }).select(cols))
   if (error) fail(error)
   return data[0]
+}
+
+// При восстановлении подтверждённой W после удаления mapped файла:
+ // только позиции прежнего orphan, цена/история/имя остаются.
+export async function clearShadowedFilePositions(mainId, existing) {
+  const {data,error}=await db.from('tender_supply_sources').update({positions:[]})
+    .eq('tender_id',mainId).eq('id',existing.id).eq('row_version',existing.row_version)
+    .eq('source','vor_file').is('s3_document_id',null).eq('source_version',existing.source_version).select('id')
+  if(error)fail(error)
+  if(!data?.length)fail({code:'23505',message:'Список позиций изменился — перечитайте ВОР'})
 }
 
 export async function deleteSource(src) {

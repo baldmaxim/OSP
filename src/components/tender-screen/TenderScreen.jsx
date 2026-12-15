@@ -10,19 +10,19 @@ import TenderTabCards from './TenderTabCards'
 import TenderSubTabs from './TenderSubTabs'
 import TenderArchive from './TenderArchive'
 
-// Столбцы таблицы сведений из view.facts (toTenderView). «Победитель/Победители» — только когда победитель назначен.
+// Столбцы таблицы сведений из view.facts (toTenderView). «Выполняемые работы» — отдельной строкой над таблицей (TenderWorks).
+// «Победитель/Победители» — только когда победитель назначен.
 function factColumns(facts) {
   const { responsible, winners, countdown } = facts
   const dash = <span className="tsc-muted">—</span>
   const columns = [
-    { key: 'works', label: 'Выполняемые работы', icon: <IconHardHat size={14} />, width: 30, content: facts.works || dash },
-    { key: 'start', label: 'Начало работ', icon: <IconCalendar size={14} />, width: 12, className: 'ui-num', content: facts.start || dash },
-    { key: 'end', label: 'Окончание работ', icon: <IconFlag size={14} />, width: 13, className: 'ui-num', content: facts.end || dash },
+    { key: 'start', label: 'Начало работ', icon: <IconCalendar size={14} />, width: 17, className: 'ui-num', content: facts.start || dash },
+    { key: 'end', label: 'Окончание работ', icon: <IconFlag size={14} />, width: 17, className: 'ui-num', content: facts.end || dash },
     {
       key: 'tenderEnd',
       label: 'Окончание тендера',
       icon: <IconClock size={14} />,
-      width: 17,
+      width: 26,
       content: facts.tenderEnd
         ? (
           <>
@@ -36,12 +36,15 @@ function factColumns(facts) {
       key: 'responsible',
       label: 'Ответственный по тендеру',
       icon: <IconUser size={14} />,
-      width: 28,
+      width: 40,
+      // Три строки: «Фамилия И. О.», телефон, почта (почта — общая, см. TENDER_RESPONSIBLE_EMAIL в модели).
       content: responsible.name
         ? (
           <>
-            <PersonName full={responsible.name} titlePrefix={responsible.position} />
+            <PersonName className="tsc-person" full={responsible.name} titlePrefix={responsible.position} />
+            {/* Пробелы между строками — чтобы при копировании и в textContent имя, телефон и почта не слипались. */}
             {responsible.phone && <> <a className="tsc-phone ui-num" href={`tel:${responsible.tel}`}>{responsible.phone}</a></>}
+            {responsible.email && <> <a className="tsc-mail" href={`mailto:${responsible.email}`}>{responsible.email}</a></>}
           </>
         )
         : <span className="tsc-muted">не назначен</span>,
@@ -49,13 +52,13 @@ function factColumns(facts) {
   ]
   if (winners.length > 0) {
     // С победителем таблице нужна ширина: остальные столбцы чуть уже.
-    const widths = [22, 10, 12, 15, 21]
+    const widths = [13, 13, 18, 25]
     widths.forEach((w, i) => { columns[i].width = w })
     columns.push({
       key: 'winners',
       label: winners.length > 1 ? 'Победители' : 'Победитель',
       icon: <IconTrophy size={14} />,
-      width: 20,
+      width: 31,
       className: 'tsc-winners',
       content: winners.map((w) => (
         <span key={w.id} className="tsc-winner">
@@ -67,7 +70,18 @@ function factColumns(facts) {
   return columns
 }
 
-// Каркас экрана тендера: шапка (путь, заголовок, сведения, примечание), вкладки-карточки со сводкой, панель вкладки с
+// «Выполняемые работы» — своей строкой над таблицей сведений, с лёгким выделением (решение владельца 2026-12-10); значок у подписи —
+// как у столбцов таблицы (декоративный).
+function TenderWorks({ works }) {
+  return (
+    <div className="tsc-works">
+      <div className="tsc-works-label"><span className="tsc-fi" aria-hidden="true"><IconHardHat size={14} /></span>Выполняемые работы</div>
+      <div className="tsc-works-text">{works || <span className="tsc-muted">—</span>}</div>
+    </div>
+  )
+}
+
+// Каркас экрана тендера: шапка (путь, заголовок, выполняемые работы, сведения, примечание), вкладки-карточки со сводкой, панель вкладки с
 // подвкладками и архивом. Без обращений к серверу: данные и содержимое вкладок — от страницы (props).
 //
 //   view      — toTenderView() из модели;
@@ -93,6 +107,7 @@ export default function TenderScreen({
     <div className="tender-detail-page tsc ui-work" data-audience={view.audience}>
       <header className="tsc-head">
         <TenderHead view={view} marks={marks} links={links} actions={actions} />
+        <TenderWorks works={view.facts.works} />
         <TenderFacts columns={factColumns(view.facts)} />
         {notes}
       </header>

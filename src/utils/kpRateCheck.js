@@ -8,6 +8,7 @@
 // документа поставщика с позициями ВОР (utils/supplyDocMatch: то же наименование, слова и числа, текст целиком,
 // артикул; разные размеры — не аналог). Аналог — то же наименование или похожесть от AUTO_MIN; в сравнении цен — только
 // аналоги с той же ед. изм. (шт. = штук, м = м.п.).
+import { kpEstimateVersionLabel } from './kpRegistrySources.js'
 import { normName } from './supplyRateHelpers.js'
 import { nameParts } from './supplySimilarity.js'
 import { AUTO_MIN, itemCandidates, matchIndex } from './supplyDocMatch.js'
@@ -124,7 +125,7 @@ export const lineKind = (item, kind) => item.kindHint || (kind === 'all' ? null 
 // Строки выгрузки проверки в Excel (шапка — CHECK_EXPORT_HEADERS).
 export const CHECK_EXPORT_HEADERS = [
   '№', 'Наименование в файле', 'Ед. изм.', 'Кол-во', 'Цена в файле с НДС, ₽', 'Аналогов в реестре', 'Мин., ₽', 'Медиана, ₽',
-  'Макс., ₽', 'Отклонение от медианы, %', 'Итог', 'Ближайший аналог', 'Подрядчик', 'Тендер', 'Дата расценки', 'Цена аналога, ₽',
+  'Макс., ₽', 'Отклонение от медианы, %', 'Итог', 'Ближайший аналог', 'Подрядчик', 'Тендер', 'Дата расценки', 'Цена аналога, ₽', 'ВОР / версия аналога',
 ]
 export function checkExportRows(lines) {
   return lines.filter((l) => l.verdict !== 'delivery').map((l, n) => {
@@ -134,6 +135,7 @@ export function checkExportRows(lines) {
       l.stats?.min ?? '', l.stats?.median ?? '', l.stats?.max ?? '', l.dev ?? '', VERDICT_TEXT[l.verdict] || '',
       best?.item_name || '', best?.counterparty_name || '', best?.tender_desc || '', best?.proposal_date || '',
       best?.price != null ? Number(best.price) : '',
+      [best?.estimate_name, kpEstimateVersionLabel(best)].filter(Boolean).join(' · '),
     ]
   })
 }

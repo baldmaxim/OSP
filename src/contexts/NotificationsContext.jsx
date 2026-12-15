@@ -1,6 +1,9 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { db } from '../api'
 import { useRole } from './RoleContext'
+import { estimat } from '../api/estimat'
+import { loadEstimatNotifications } from '../services/estimatLive'
+import { liveNotifications } from '../utils/estimatLiveUiModel'
 import { chunkList } from '../utils/inChunks'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { revisionTitle } from '../utils/supplyVorVersions'
@@ -87,7 +90,7 @@ function loadReadSet() {
 }
 
 export function NotificationsProvider({ children }) {
-  const { isLoggedIn, isEmployee, canView, canEdit, scopedObjectIds, user, role } = useRole()
+  const { isLoggedIn, isEmployee, canView, canEdit, scopedObjectIds, user, role, previewActive } = useRole()
   // canView — нестабильная функция (пересоздаётся каждый рендер). Забираем нужные
   // права как примитивы, чтобы refresh/useEffect не уходили в цикл перезапросов.
   const canTenders = canView('tenders')
@@ -100,7 +103,30 @@ export function NotificationsProvider({ children }) {
   const siteStaff = isSiteStaffRole(role)
   const canDocCheck = canView('doc_check_requests') || canEdit('doc_check_requests_create')
   const userId = user?.id || null
-  const [notifications, setNotifications] = useState([])
+  const [baseNotifications, setNotifications] = useState([])
+  // Предпросмотр роли ходит от реального администратора, поэтому отдельный
+  // реестр EstiMat в нём не запрашиваем. В обычной роли проверяем охват ещё
+  // раз при формировании ссылок, не доверяя одному лишь экрану.
+  const liveAllowed = isLoggedIn && isEmployee && !previewActive && (canTenders || canView('vors'))
+  const liveKey = JSON.stringify([userId, role, !!liveAllowed, [...scopedObjectIds].sort()])
+  const liveRequest = useRef(0), liveAbort = useRef(null)
+  const [liveState, setLiveState] = useState(null)
+  const refreshLive = useCallback(async () => {
+    const n = ++liveRequest.current
+    liveAbort.current?.abort()
+    if (!liveAllowed) { setLiveState(null); return }
+    const ac = new AbortController(); liveAbort.current = ac
+    try {
+      const items = await loadEstimatNotifications(estimat, ac.signal)
+      if (!ac.signal.aborted && n === liveRequest.current) setLiveState({ key: liveKey, items:liveNotifications(items,scopedObjectIds) })
+    } catch {
+      // Старый сервер/нет схемы/отказ доступа — не ломаем остальные уведомления.
+      if (!ac.signal.aborted && n === liveRequest.current) setLiveState({ key:liveKey,items:[] })
+    }
+  }, [liveAllowed,liveKey,scopedObjectIds])
+  useEffect(() => () => { liveRequest.current++; liveAbort.current?.abort() }, [liveKey])
+  const notifications = useMemo(() => [...baseNotifications, ...(liveAllowed && liveState?.key===liveKey ? liveState.items : [])]
+    .sort((a,b)=>a.days-b.days), [baseNotifications,liveAllowed,liveState,liveKey])
   const [loading, setLoading] = useState(false)
   const [readSet, setReadSet] = useState(loadReadSet)
 
@@ -111,6 +137,7 @@ export function NotificationsProvider({ children }) {
 
   const lastRefresh = useRef(0)
   const refresh = useCallback(async ({ quiet = false } = {}) => {
+    refreshLive()
     if (!isLoggedIn || !isEmployee) {
       setNotifications([])
       return
@@ -422,7 +449,7 @@ export function NotificationsProvider({ children }) {
     } finally {
       setLoading(false)
     }
-  }, [isLoggedIn, isEmployee, canTenders, canContracts, canTasks, canSupply, siteStaff, canDocCheck, userId, scopedObjectIds])
+  }, [isLoggedIn, isEmployee, canTenders, canContracts, canTasks, canSupply, siteStaff, canDocCheck, userId, scopedObjectIds, refreshLive])
 
   useEffect(() => { refresh() }, [refresh])
 

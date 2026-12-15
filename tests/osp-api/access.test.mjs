@@ -60,9 +60,11 @@ describe('osp-api: права объявлены на маршруте, закр
   let supa
   let s3
   let app
+  let newPortalApp
 
   before(async () => {
-    ;({ buildApp } = await import(path.join(SERVER, 'src', 'app.js')))
+    const { buildApp: build, defaultDeps } = await import(path.join(SERVER, 'src', 'app.js'))
+    buildApp = build
     ;({ access, installAccess } = await import(path.join(SERVER, 'src', 'lib', 'access.js')))
     ;({ OPEN_ROUTES } = await import(path.join(SERVER, 'src', 'open-routes.js')))
     ;({ z } = await import(path.join(SERVER, 'node_modules', 'zod', 'index.js')))
@@ -72,17 +74,29 @@ describe('osp-api: права объявлены на маршруте, закр
       views: { kp_rates_registry: [], supply_rates_registry: [] }, viewTotal: 0,
     })
     s3 = await startFakeS3()
-    app = buildApp({
-      logger: false,
-      config: {
+    const baseConfig = {
         host: '127.0.0.1', port: 0, supabaseUrl: supa.url, supabaseAnonKey: 'anon-test-key', supabaseServiceKey: 'service-test-key',
         s3: { endpoint: s3.url, region: 'ru-central-1', bucket: 'osp', accessKeyId: 'AKIDTEST', secretAccessKey: 'secret-test' },
         anthropicApiKey: 'anthropic-test-key', ratesApiKeys: ['rk-one'], security: { apiKeysSource: 'env' },
-      },
-    })
+    }
+    app = buildApp({ logger: false, config: baseConfig })
+    // Новый портал регистрирует два утверждённых межсистемных адреса, даже
+    // выключенных флагом. На старом Supabase адресов вообще нет.
+    const fakeDb = { read: async (_who, fn) => fn({ query: async () => ({ rows: [] }) }),
+      write: async () => { throw Object.assign(new Error('Нет схемы'), { code: '42P01' }) },
+      close: async () => {}, recovery: () => null, stats: () => ({}) }
+    newPortalApp = buildApp({ logger: false, config: { ...baseConfig,
+      db: { url: 'postgres://fake:fake@localhost/fake', poolMax: 2 },
+      dbGateway: { upstream: 'http://127.0.0.1:9', secret: 'gateway-secret-0123456789-abcdefghij', dbRole: 'api_login' },
+      webGate: { enabled: true, token: 'synthetic-web-gate' },
+      estimat: { live: false, inbound: false, timers: false },
+      // Выгрузка заявок ДП/ДС включена (OSP_DOC_REVIEW=1), ключей в фальшивой базе нет: замер ответов на ключ и его отсутствие.
+      docReview: { enabled: true },
+    }, deps: { ...defaultDeps, createDb: () => fakeDb } })
   })
   after(async () => {
     await app?.close()
+    await newPortalApp?.close()
     await supa?.close()
     await s3?.close()
   })
@@ -96,6 +110,10 @@ describe('osp-api: права объявлены на маршруте, закр
     // Адрес из списка, но другого вида (ключ вместо «без входа») — тоже отказ.
     assert.throws(() => app.route({ method: 'GET', url: '/api/rates', config: { access: access.open('без ключа') }, handler }),
       /нет в утверждённом списке/)
+    // HEAD, который создаёт сам Fastify, идёт за GET; HEAD со своим обработчиком (exposeHeadRoute: false) — отдельный маршрут и требует
+    // своей записи в списке: запись GET его не покрывает (так у GET и HEAD /api/doc-review/v1/files/:id — две строки снимка).
+    assert.throws(() => app.route({ method: 'HEAD', url: '/api/rates', exposeHeadRoute: false, config: { access: access.apiKey({ reason: 'так удобнее', check: async () => true }) }, handler }),
+      /нет в утверждённом списке/)
     assert.throws(() => app.route({ method: 'GET', url: '/api/x', config: { access: access.user({ require: 'кто угодно' }) }, handler }),
       /неизвестное требование к учётке/)
     assert.throws(() => app.route({ method: 'GET', url: '/api/y', config: { access: access.user({ require: 'employee' }), body: {} }, handler }),
@@ -105,11 +123,16 @@ describe('osp-api: права объявлены на маршруте, закр
 
   it('снимок «маршрут → права»: новый маршрут, новое открытое право или новое поле тела видны в diff', async () => {
     await app.ready() // шлюз данных регистрируется со своим разбором тела — виден после запуска
-    const table = [...app.accessTable].sort((a, b) => `${a.url} ${a.method}`.localeCompare(`${b.url} ${b.method}`))
+    await newPortalApp.ready()
+    const conditional = newPortalApp.accessTable.filter(r => OPEN_ROUTES.some(o => o.newPortalOnly && o.method === r.method && o.url === r.url))
+    assert.equal(conditional.length, 2)
+    const table = [...app.accessTable, ...conditional].sort((a, b) => `${a.url} ${a.method}`.localeCompare(`${b.url} ${b.method}`))
     compareWithBaseline('routes.json', table)
     // Утверждённый список и зарегистрированные открытые маршруты совпадают в обе стороны.
     const open = table.filter((r) => r.kind !== 'user').map((r) => `${r.method} ${r.url} ${r.kind}`).sort()
     assert.deepEqual(open, OPEN_ROUTES.map((r) => `${r.method} ${r.url} ${r.kind}`).sort())
+    assert.deepEqual(app.accessTable.filter(r => r.kind !== 'user').map(r => `${r.method} ${r.url} ${r.kind}`).sort(),
+      OPEN_ROUTES.filter(r => !r.newPortalOnly).map(r => `${r.method} ${r.url} ${r.kind}`).sort())
     for (const r of OPEN_ROUTES) assert.ok(r.reason && r.reason.length > 20, `у открытого маршрута нет обоснования: ${r.method} ${r.url}`)
     // Шлюз данных передаёт запрос в PostgREST как есть: схемы тела у него нет, зато есть список
     // разрешённого (allow.json) и правила по строкам в базе — принятое исключение, docs/API_RULES.md.
@@ -187,6 +210,27 @@ describe('osp-api: права объявлены на маршруте, закр
       'GET /api/admin/counterparties/:id/su10-org': { method: 'GET', url: '/api/admin/counterparties/0f0e0d0c-0b0a-4908-8706-050403020100/su10-org' },
       'POST /api/admin/su10-org-exceptions': { method: 'POST', url: '/api/admin/su10-org-exceptions', payload: { subject: '0f0e0d0c-0b0a-4908-8706-050403020100', reason: 'проверка' } },
       'DELETE /api/admin/su10-org-exceptions/:subject': { method: 'DELETE', url: '/api/admin/su10-org-exceptions/0f0e0d0c-0b0a-4908-8706-050403020100', payload: {} },
+      // Живые ВОР EstiMat: все пять маршрутов — только администратор; без своего шлюза status выключен,
+      // остальные команды 503 после проверки прав. Подключение и запись в Э4а — estimat-runtime.test.mjs.
+      'GET /api/estimat/status': { method: 'GET', url: '/api/estimat/status' },
+      'GET /api/estimat/admin/projects': { method: 'GET', url: '/api/estimat/admin/projects' },
+      'PUT /api/estimat/admin/bindings/:objectId': { method: 'PUT', url: '/api/estimat/admin/bindings/0f0e0d0c-0b0a-4908-8706-050403020100', payload: { projectId: '0f0e0d0c-0b0a-4908-8706-050403020101' } },
+      'PATCH /api/estimat/admin/bindings/:objectId/live': { method: 'PATCH', url: '/api/estimat/admin/bindings/0f0e0d0c-0b0a-4908-8706-050403020100/live', payload: { liveEnabled: false } },
+      'DELETE /api/estimat/admin/bindings/:objectId': { method: 'DELETE', url: '/api/estimat/admin/bindings/0f0e0d0c-0b0a-4908-8706-050403020100', payload: {} },
+      // Э5: сотрудник с реальным правом просмотра и охватом; на прежнем портале 503.
+      'GET /api/estimat/tenders/:id/live': { method: 'GET', url: '/api/estimat/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/live' },
+      'GET /api/estimat/links/:id/live': { method: 'GET', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/live?baseline=release' },
+      'POST /api/estimat/tenders/:id/live/refresh': { method: 'POST', url: '/api/estimat/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/live/refresh', payload: {} },
+      'POST /api/estimat/links/:id/unlink': { method: 'POST', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/unlink', payload: { expectedTargetVersion: '1' } },
+      // Э7: выпуск и уведомления — только сотрудник; на старом портале 503.
+      'POST /api/estimat/links/:id/acknowledge': { method: 'POST', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/acknowledge', payload: { expectedContentToken: 'sha256:'+'a'.repeat(64) } },
+      'POST /api/estimat/links/:id/releases': { method: 'POST', url: '/api/estimat/links/0f0e0d0c-0b0a-4908-8706-050403020100/releases', headers: { 'idempotency-key': '0f0e0d0c-0b0a-4908-8706-050403020101' }, payload: { expectedContentToken: 'sha256:'+'a'.repeat(64) } },
+      'GET /api/estimat/releases/:id/download': { method: 'GET', url: '/api/estimat/releases/0f0e0d0c-0b0a-4908-8706-050403020100/download' },
+      'GET /api/estimat/notifications': { method: 'GET', url: '/api/estimat/notifications' },
+      // Э8: два независимых действия и чтение сопоставления обычных файлов.
+      'POST /api/estimat/releases/:id/publish': { method: 'POST', url: '/api/estimat/releases/0f0e0d0c-0b0a-4908-8706-050403020100/publish', payload: { expectedTargetVersion: '1' } },
+      'POST /api/estimat/releases/:id/load-estimate': { method: 'POST', url: '/api/estimat/releases/0f0e0d0c-0b0a-4908-8706-050403020100/load-estimate', payload: { expectedTargetVersion: '1', expectedEstimateVersion: null } },
+      'GET /api/estimat/tenders/:id/supply-mapping': { method: 'GET', url: '/api/estimat/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/supply-mapping' },
       // Сверка договоров с Signal (src/routes/signal.js): здесь своей базы нет — возможность выключена: status отвечает «выключено»,
       // остальное — 503 после проверки прав. Работа, права на настоящей базе и охват — tests/osp-api/signal-routes.test.mjs.
       'GET /api/signal/status': { method: 'GET', url: '/api/signal/status' },
@@ -236,6 +280,52 @@ describe('osp-api: права объявлены на маршруте, закр
     measured['GET /api/rates'] = {
       'без ключа': await code('GET', '/api/rates'),
       'верный ключ': await code('GET', '/api/rates', { 'x-api-key': 'rk-one' }),
+    }
+    for (const [title, req] of [
+      ['GET /api/integration/v1/tenders', { method: 'GET', url: '/api/integration/v1/tenders' }],
+      ['POST /api/integration/v1/tenders/:tenderId/vor-links', { method: 'POST', url: '/api/integration/v1/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/vor-links', payload: {} }],
+    ]) {
+      assert.equal((await app.inject(req)).statusCode, 404, 'на старом портале адрес отсутствует')
+      measured[title] = {}
+      for (const [label,headers] of [['без ключа',{}],['неверный ключ',{'x-api-key':'fake-invalid'}],['токен пользователя',{authorization:`Bearer ${U.admin.token}`}]]) {
+        const r=await newPortalApp.inject({...req,headers})
+        measured[title][label]=r.statusCode
+        assert.equal(r.json().error,'integration_disabled')
+      }
+    }
+    const inboundPost='/api/integration/v1/tenders/0f0e0d0c-0b0a-4908-8706-050403020100/vor-links'
+    const malformed=await newPortalApp.inject({method:'POST',url:inboundPost,headers:{'content-type':'application/json'},payload:'{broken'})
+    assert.equal(malformed.statusCode,503,'флаг проверен до общего parser')
+    assert.equal(malformed.json().error,'integration_disabled')
+    assert.equal(malformed.json().correlationId,malformed.headers['x-correlation-id'])
+    const gate=await newPortalApp.inject({method:'POST',url:inboundPost,headers:{'x-forwarded-for':'203.0.113.2','content-type':'application/json'},payload:'{broken'})
+    assert.equal(gate.statusCode,401,'общий web gate остаётся закрытым, только wire-конверт унифицирован')
+    assert.equal(gate.json().error,'api_key_invalid')
+    assert.equal(gate.json().correlationId,gate.headers['x-correlation-id'])
+    // Выгрузка заявок ДП/ДС (src/routes/docReview.js): ключ только в заголовке X-API-Key, ?key= не принимается, вход пользователя не
+    // при чём. `app` — выгрузка выключена (по умолчанию): 503 на всё, ключ даже не читается. `newPortalApp` — включена, база
+    // фальшивая и ключей в ней нет: без ключа и с ключом только в адресе — 401 (ключ не передан), неизвестный ключ — 401.
+    // Ключи и права на настоящей базе — tests/osp-api/doc-review-routes.test.mjs.
+    const REQ_ID = '0f0e0d0c-0b0a-4908-8706-050403020100'
+    for (const [title, url] of [
+      ['GET /api/doc-review/v1/me', '/api/doc-review/v1/me'],
+      ['GET /api/doc-review/v1/index', '/api/doc-review/v1/index'],
+      ['GET /api/doc-review/v1/requests/:id', `/api/doc-review/v1/requests/${REQ_ID}`],
+      ['GET /api/doc-review/v1/contracts/:id', `/api/doc-review/v1/contracts/${REQ_ID}`],
+      ['GET /api/doc-review/v1/files/:id', `/api/doc-review/v1/files/${REQ_ID}`],
+      ['HEAD /api/doc-review/v1/files/:id', `/api/doc-review/v1/files/${REQ_ID}`],
+    ]) {
+      const method = title.split(' ')[0]
+      const off = async (headers = {}, query = '') => (await app.inject({ method, url: url + query, headers })).statusCode
+      const on = async (headers = {}, query = '') => (await newPortalApp.inject({ method, url: url + query, headers })).statusCode
+      measured[title] = {
+        'выгрузка выключена: без ключа': await off(),
+        'выгрузка выключена: ключ в заголовке': await off({ 'x-api-key': 'dr-synthetic-key' }),
+        'включена: без ключа': await on(),
+        'включена: ключ только в ?key=': await on({}, '?key=dr-synthetic-key'),
+        'включена: токен пользователя вместо ключа': await on({ authorization: `Bearer ${U.admin.token}` }),
+        'включена: неизвестный ключ': await on({ 'x-api-key': 'dr-synthetic-key' }),
+      }
     }
     // Шлюз данных здесь не настроен (данные в Supabase): маршрут закрыт для всех. Права самого шлюза —
     // tests/osp-api/db-gateway.test.mjs.

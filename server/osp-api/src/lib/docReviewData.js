@@ -1,0 +1,550 @@
+// Данные API выгрузки заявок ДП/ДС (ТЗ «API выгрузки заявок ДП/ДС», разделы 2 и 4.2–4.7): пакет заявки, пакет записи реестра,
+// индекс и отбор файлов для выдачи. Единственный модуль, который это строит: индекс получает хеш каждого элемента от тех же
+// пакетов, собранных тем же кодом, поэтому хеши индекса и пакетов совпадают по построению.
+//
+//   const data = createDocReviewData(db)          // db — обёртка lib/db.js
+//   await data.requestPackage(id)                 // пакет заявки или null (ID не UUID, заявки нет)
+//   await data.contractPackage(id)                // пакет записи реестра или null (нет записи или она вне охвата)
+//   await data.index()                            // { body, etag }: кеш хешей не дольше 60 с (ТЗ, п. 4.2)
+//   await data.fileForDownload(id)                // служебные поля файла для выдачи или null
+//
+// Один снимок. Внешние функции читают через db.read(null, fn, { repeatableRead: true }): все запросы пакета или индекса видят
+// одно состояние базы, запись между запросами в него не попадает. Низкоуровневые buildRequestPackage / buildContractPackage /
+// buildIndex / fileForDownload принимают уже открытую транзакцию (tx) — снимок открывает вызывающий; сборка у них идёт внутри
+// его транзакции (удобно в тестах), а createDocReviewData собирает после её закрытия.
+//
+// Охват (ТЗ, раздел 2).
+//   • Заявки — все: любой тип и статус, архивные и удалённые.
+//   • Записи реестра — семья каждой записи, созданной из заявки (contracts.doc_check_request_id): основной договор и все записи,
+//     для которых он основной. Корень записи — contracts.root_contract_id: у основного договора он равен его id (триггер
+//     contracts_hierarchy_guard), у ДС — id основного договора; у записи без корня (пусто) корнем считается она сама. Семья корня —
+//     он сам и все записи с таким корнем: coalesce(root_contract_id, id) совпадает с корнем какой-либо записи из заявки. Удалённые
+//     записи (deleted_at) входят в охват, у пакета есть deletedAt. Записи без связи с заявкой ни напрямую, ни через семью не входят.
+//   • Файлы — файлы заявок (категории doc_check_concept_agreement, прочие и doc_check_chat, кроме черновиков обсуждения: файл
+//     doc_check_chat, не указанный ни в одном doc_check_request_comments.attachments этой заявки) и все файлы записей семьи.
+//
+// Поля — явный список, без select *: суммы, НДС, контакты, телефоны, почта, история договора, sort_order, color, ключ объекта и
+// content_etag в ответ не попадают. Нормализация: время — UTC RFC 3339 с миллисекундами (микросекунды отбрасываются, не
+// округляются — to_char ... MS), даты — ГГГГ-ММ-ДД, UUID — нижний регистр, каждое поле присутствует всегда (null или []).
+// Имена людей — без почты (ТЗ, принцип 6). Триггеры базы ставят имя как «ФИО, иначе почта» (автор заявки created_by_name, автор
+// сообщения author_name, автор записи истории changed_by_name, загрузивший файл uploaded_by_name), поэтому у сотрудника без ФИО
+// в поле оказывается адрес. Любое имя со знаком «@» отдаётся как null (plainName): author.name, messages[].author.name,
+// history[].actor.name, files[].uploadedBy.name, имена исполнителей и ответственного за ПСДЦ (текущее ФИО из user_roles, пусто —
+// null) и значения old/new записей истории по полю created_by_name. manualAssignees — имена, внесённые текстом: элементы со знаком
+// «@» в список не попадают (остальные — как записаны, в прежнем порядке); то же — в массивах old/new записей истории по полю
+// manual_assignees. Свободный текст (notes, text сообщения, description и old/new истории по остальным полям, имена файлов)
+// отдаётся как записан: ТЗ, принцип 6.
+//
+// История: записи по полю color в пакет не входят — цвет карточки на доске хеш не меняет (ТЗ, п. 4.7), а база пишет смену
+// цвета в журнал заявки.
+//
+// Пустое значение и порядок. Любое неизвестное значение — null (ТЗ, раздел 4): size файла — целое или null (s3_documents.size_bytes
+// допускает пустое), sortOrder приложения — целое или null. Порядок задаёт сервер, значение отдаётся как есть: пустой sortOrder
+// приложения и пустой порядок стороны договора (contract_counterparties.sort_order) при сортировке считаются нулём, далее по id.
+//
+// Время и нагрузка на процесс. Транзакция снимка содержит только запросы; сборка пакетов и расчёт хешей идут после неё, без базы:
+// хеш каждого пакета считается сразу при сборке, индекс хранит только {id, number|displayId, hash}, а сборка уступает циклу
+// событий (setImmediate) каждые ~10 мс работы и не реже чем каждые 200 пакетов: osp-api — один процесс на весь портал, и сборка
+// индекса не должна занимать его надолго.
+//
+// Отметки о прочтении (doc_check_talk_reads, функции doc_check_talk_*) не читаются и не вызываются.
+import { performance } from 'node:perf_hooks'
+import { etagOf, stateHash } from './docReviewHash.js'
+
+export const SCHEMA_VERSION = 1
+// Предел кеша хешей индекса — ТЗ, п. 4.2: «не более 60 секунд».
+export const INDEX_CACHE_MAX_MS = 60_000
+// Предел размера индекса — ТЗ, п. 4.2: «если элементов станет больше 20 000, способ выдачи пересматривается». Индекс собирается в
+// памяти osp-api целиком (20 000 элементов ≈ 400–450 МБ кучи при потолке контейнера 1024 МБ), поэтому сверх предела сборка не
+// начинается: число элементов считается в том же снимке, до чтения пакетов. Предел — настройка OSP_DOC_REVIEW_MAX_ITEMS.
+export const DEFAULT_MAX_INDEX_ITEMS = 20_000
+export const INDEX_TOO_LARGE = 'OSP_DOC_REVIEW_TOO_LARGE'
+const SNAPSHOT = Object.freeze({ repeatableRead: true })
+// Сборка уступает циклу событий не реже чем каждые 200 пакетов и каждые ~10 мс работы: тяжёлые пакеты (длинная история) не
+// удерживают процесс дольше лёгких. osp-api — один процесс на портал, на нём же ходят остальные запросы.
+const YIELD_EVERY = 200
+const SLICE_MS = 10
+const tick = () => new Promise((resolve) => { setImmediate(resolve) })
+function slicer() {
+  let count = 0
+  let from = performance.now()
+  return async () => {
+    count += 1
+    if (count >= YIELD_EVERY || performance.now() - from >= SLICE_MS) {
+      count = 0
+      await tick()
+      from = performance.now()
+    }
+  }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const isUuid = (value) => typeof value === 'string' && UUID_RE.test(value)
+
+// ── SQL: форматы и охват ────────────────────────────────────────────────────────────────────────────────
+// Время: UTC, миллисекунды (to_char MS отбрасывает остаток микросекунд, а не округляет); дата без времени.
+const ts = (column) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
+const day = (column) => `to_char(${column}, 'YYYY-MM-DD')`
+
+// Запись реестра входит в охват, если она — в семье записи, созданной из заявки (см. правило в шапке). alias — псевдоним
+// таблицы contracts в запросе. Единственное место правила: пакеты записей, их приложения и контрагенты, файлы записей.
+export function contractScopeSql(alias = 'c') {
+  return `COALESCE(${alias}.root_contract_id, ${alias}.id) IN (
+    SELECT COALESCE(sd.root_contract_id, sd.id) FROM public.contracts sd WHERE sd.doc_check_request_id IS NOT NULL)`
+}
+
+// Файл входит в выгрузку: у заявки — любой, кроме черновика обсуждения (файл doc_check_chat, не указанный в attachments ни
+// одного сообщения этой заявки); у записи реестра из охвата — любой. Единственное место условия: и пакеты, и выдача файла
+// (fileForDownload) берут отбор отсюда, поэтому файла «вне пакета» отдать нельзя. alias — псевдоним s3_documents.
+export function fileScopeSql(alias = 's') {
+  return `(
+    (${alias}.owner_type = 'doc_check_request'
+      AND EXISTS (SELECT 1 FROM public.doc_check_requests rq WHERE rq.id = ${alias}.owner_id)
+      AND (${alias}.doc_category IS DISTINCT FROM 'doc_check_chat'
+           OR EXISTS (SELECT 1 FROM public.doc_check_request_comments cm
+                      WHERE cm.request_id = ${alias}.owner_id
+                        AND cm.attachments @> jsonb_build_array(jsonb_build_object('id', ${alias}.id)))))
+    OR (${alias}.owner_type = 'contract'
+      AND EXISTS (SELECT 1 FROM public.contracts ct WHERE ct.id = ${alias}.owner_id AND ${contractScopeSql('ct')}))
+  )`
+}
+
+// До конца транзакции: без JIT. Правила по строкам на таблицах заявок и файлов раздувают оценку стоимости запроса, планировщик
+// включает JIT, и компиляция выражений занимает больше самого чтения (замер на 30 000 файлов: 0,6 с вместо 0,05 с на запрос).
+// set_config(…, true) действует только до конца этой транзакции и на следующий запрос пула не переходит.
+const tune = (tx) => tx.query("select set_config('jit', 'off', true)")
+
+// ── Сборка ──────────────────────────────────────────────────────────────────────────────────────────────
+const lower = (value) => (value == null ? null : String(value).toLowerCase())
+const num = (value) => (value == null ? null : Number(value))
+// Имя без почты: значение со знаком «@» — null (см. шапку). Единственное место правила.
+export const plainName = (value) => (typeof value === 'string' && value.includes('@') ? null : value ?? null)
+const person = (id, name) => ({ id: lower(id), name: plainName(name) })
+// Исполнители, внесённые текстом: имена без почты (ТЗ, принцип 6 и п. 4). Элемент со знаком «@» в список не попадает; порядок остальных
+// и пустое значение — как записаны ([] вместо null).
+const manualNames = (list) => (Array.isArray(list) ? list.filter((name) => !(typeof name === 'string' && name.includes('@'))) : [])
+// Сравнение строк по кодовым единицам, не по локали: порядок не зависит от сортировки базы и настроек Node.
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+const byAtThenId = (a, b) => cmp(a.at, b.at) || cmp(a.id, b.id)
+const byUploadedThenId = (a, b) => cmp(a.uploadedAt, b.uploadedAt) || cmp(a.id, b.id)
+
+function group(rows, key) {
+  const map = new Map()
+  for (const row of rows) {
+    const k = row[key]
+    const list = map.get(k)
+    if (list) list.push(row)
+    else map.set(k, [row])
+  }
+  return map
+}
+
+// Пустое или равное самой записи значение родителя и корня — null (у основного договора оба null).
+const link = (value, ownId) => (value == null || value === ownId ? null : value)
+
+function fileView(row) {
+  return {
+    id: row.id,
+    category: row.doc_category,
+    name: row.file_name,
+    size: num(row.size_bytes),
+    mime: row.mime_type ?? null,
+    sha256: row.sha256 ?? null,
+    uploadedAt: row.uploaded_at,
+    uploadedBy: person(row.uploaded_by, row.uploaded_by_name),
+    note: row.notes ?? null,
+  }
+}
+
+const FILE_COLUMNS = `s.id, s.owner_id, s.doc_category, s.file_name, s.size_bytes, s.mime_type, s.sha256, ${ts('s.created_at')} AS uploaded_at,
+    s.uploaded_by, s.uploaded_by_name, s.notes`
+
+// id вложений сообщения: снимок attachments — объекты {id, …} (так их пишет триггер базы и так их ищет fileScopeSql), по порядку,
+// без повторов.
+function attachmentIds(attachments) {
+  const out = []
+  if (!Array.isArray(attachments)) return out
+  for (const a of attachments) {
+    const id = lower(a?.id)
+    if (isUuid(id) && !out.includes(id)) out.push(id)
+  }
+  return out
+}
+
+// ── Заявки ──────────────────────────────────────────────────────────────────────────────────────────────
+// Чтение: только запросы, в открытой транзакции снимка; строки отдаются как есть, без группировки и сборки.
+async function loadRequests(tx, id = null) {
+  const values = id ? [id] : []
+  const only = (column) => (id ? ` AND ${column} = $1` : '')
+
+  const requests = (await tx.query(`
+    SELECT r.id, r.request_number, r.doc_type, r.status, r.priority, r.labels, ${day('r.due_date')} AS due_date,
+           r.doc_number, ${day('r.doc_date')} AS doc_date, r.notes, r.email_link,
+           r.object_id, o.name AS object_name, o.contract_code AS object_code,
+           r.counterparty_id, cp.name AS counterparty_name, cp.inn AS counterparty_inn,
+           r.tender_id, r.created_by, r.created_by_name, r.assignee_ids::text[] AS assignee_ids, r.manual_assignees,
+           r.psdc_responsible_id, ct.id AS contract_id,
+           ${ts('r.created_at')} AS created_at, ${ts('r.archived_at')} AS archived_at, ${ts('r.deleted_at')} AS deleted_at
+    FROM public.doc_check_requests r
+    LEFT JOIN public.objects o ON o.id = r.object_id
+    LEFT JOIN public.counterparties cp ON cp.id = r.counterparty_id
+    LEFT JOIN public.contracts ct ON ct.doc_check_request_id = r.id
+    WHERE true${only('r.id')}
+    ORDER BY r.request_number, r.id`, values)).rows
+  if (requests.length === 0) return { requests, staff: new Map(), steps: [], comments: [], history: [], files: [] }
+
+  // Исполнители и ответственный за ПСДЦ — как на доске: действующий юрист ОСП / экономист ОСП справочника сотрудников
+  // (подтверждённая учётка без организации); прежние исполнители, у которых роль или учётка сменились, на доске не показываются.
+  const staffIds = [...new Set(requests.flatMap((r) => [...(r.assignee_ids || []), r.psdc_responsible_id]).filter(Boolean))]
+  const staff = new Map()
+  if (staffIds.length > 0) {
+    const rows = (await tx.query(`
+      SELECT ur.user_id, ur.role, nullif(btrim(ur.full_name), '') AS full_name
+      FROM public.user_roles ur
+      WHERE ur.user_id = ANY($1::uuid[]) AND ur.is_approved = true AND ur.counterparty_id IS NULL AND ur.role IN ('lawyer', 'economist')`,
+    [staffIds])).rows
+    for (const row of rows) staff.set(lower(row.user_id), { role: row.role, name: row.full_name })
+  }
+
+  const steps = (await tx.query(`
+    SELECT s.id, s.request_id, s.title, s.is_done
+    FROM public.doc_check_request_steps s
+    WHERE true${only('s.request_id')}
+    ORDER BY s.request_id, s.sort_order, s.created_at, s.id`, values)).rows
+
+  const comments = (await tx.query(`
+    SELECT c.id, c.request_id, ${ts('c.created_at')} AS at, c.author_user_id, c.author_name, c.body, c.attachments
+    FROM public.doc_check_request_comments c
+    WHERE true${only('c.request_id')}`, values)).rows
+
+  // Смена цвета карточки в историю не входит: цвет хеш не меняет (ТЗ, п. 4.7), а база пишет её событием field_updated / color.
+  const history = (await tx.query(`
+    SELECT a.id, a.request_id, ${ts('a.changed_at')} AS at, a.changed_by_name, a.changed_by_role, a.event_type, a.field_name,
+           a.old_value, a.new_value, a.description
+    FROM public.doc_check_request_audit_log a
+    WHERE a.field_name IS DISTINCT FROM 'color'${only('a.request_id')}`, values)).rows
+
+  const files = (await tx.query(`
+    SELECT ${FILE_COLUMNS}
+    FROM public.s3_documents s
+    WHERE s.owner_type = 'doc_check_request' AND ${fileScopeSql('s')}${only('s.owner_id')}`, values)).rows
+
+  return { requests, staff, steps, comments, history, files }
+}
+
+// Значения old/new записи истории: у поля created_by_name это имя человека — без почты; у manual_assignees — массив имён, внесённых
+// текстом: элементы с «@» убираются так же, как из manualAssignees.
+const historyValue = (field, value) => {
+  if (field === 'created_by_name') return plainName(value ?? null)
+  if (field === 'manual_assignees' && Array.isArray(value)) return manualNames(value)
+  return value ?? null
+}
+
+// Сборка: без базы. project(пакет) → то, что оставить; для индекса это {id, number, hash}, и пакет сразу уходит в мусор.
+async function assembleRequests(raw, project = (pkg) => pkg) {
+  const steps = group(raw.steps, 'request_id')
+  const comments = group(raw.comments, 'request_id')
+  const history = group(raw.history, 'request_id')
+  const files = group(raw.files, 'owner_id')
+  const out = []
+  const yielding = slicer()
+  for (const r of raw.requests) {
+    const staffOf = (userId, role) => {
+      const member = raw.staff.get(lower(userId))
+      return member && member.role === role ? person(userId, member.name) : null
+    }
+    const assignees = []
+    for (const userId of r.assignee_ids || []) {
+      const view = staffOf(userId, 'lawyer')
+      if (view && !assignees.some((a) => a.id === view.id)) assignees.push(view)
+    }
+
+    const requestFiles = (files.get(r.id) || []).map(fileView).sort(byUploadedThenId)
+    const known = new Set(requestFiles.map((f) => f.id))
+    const messages = (comments.get(r.id) || [])
+      .map((c) => ({
+        id: c.id,
+        at: c.at,
+        author: person(c.author_user_id, c.author_name),
+        text: c.body,
+        fileIds: attachmentIds(c.attachments).filter((fileId) => known.has(fileId)),
+      }))
+      .sort(byAtThenId)
+    const events = (history.get(r.id) || [])
+      .map((a) => ({
+        id: a.id,
+        at: a.at,
+        actor: { name: plainName(a.changed_by_name), role: a.changed_by_role ?? null },
+        event: a.event_type,
+        field: a.field_name ?? null,
+        old: historyValue(a.field_name, a.old_value),
+        new: historyValue(a.field_name, a.new_value),
+        description: a.description ?? null,
+      }))
+      .sort(byAtThenId)
+
+    const request = {
+      id: r.id,
+      number: num(r.request_number),
+      type: r.doc_type,
+      status: r.status,
+      priority: r.priority ?? null,
+      labels: r.labels || [],
+      dueDate: r.due_date ?? null,
+      docNumber: r.doc_number ?? null,
+      docDate: r.doc_date ?? null,
+      notes: r.notes ?? null,
+      emailLink: r.email_link ?? null,
+      object: r.object_id ? { id: r.object_id, name: r.object_name ?? null, code: r.object_code ?? null } : null,
+      counterparty: r.counterparty_id ? { id: r.counterparty_id, name: r.counterparty_name ?? null, inn: r.counterparty_inn ?? null } : null,
+      tenderId: r.tender_id ?? null,
+      author: person(r.created_by, r.created_by_name),
+      assignees,
+      manualAssignees: manualNames(r.manual_assignees),
+      psdcResponsible: r.psdc_responsible_id ? staffOf(r.psdc_responsible_id, 'economist') : null,
+      steps: (steps.get(r.id) || []).map((s) => ({ id: s.id, title: s.title, done: s.is_done === true })),
+      contractId: r.contract_id ?? null,
+      createdAt: r.created_at,
+      archivedAt: r.archived_at ?? null,
+      deletedAt: r.deleted_at ?? null,
+    }
+    const body = { schema: SCHEMA_VERSION, request, files: requestFiles, messages, history: events }
+    out.push(project({ schema: SCHEMA_VERSION, hash: stateHash(body), request, files: requestFiles, messages, history: events }))
+    await yielding()
+  }
+  return out
+}
+
+// ── Записи реестра ──────────────────────────────────────────────────────────────────────────────────────
+async function loadContracts(tx, id = null) {
+  const values = id ? [id] : []
+  const only = (column) => (id ? ` AND ${column} = $1` : '')
+
+  const contracts = (await tx.query(`
+    SELECT c.id, c.display_id, c.record_type, c.status, c.contract_number, ${day('c.contract_date')} AS contract_date, c.work_name,
+           c.object_id, c.parent_contract_id, c.root_contract_id, c.doc_check_request_id, c.tender_id,
+           ${day('c.accepted_date')} AS accepted_date, ${day('c.signed_date')} AS signed_date,
+           ${ts('c.created_at')} AS created_at, ${ts('c.deleted_at')} AS deleted_at
+    FROM public.contracts c
+    WHERE ${contractScopeSql('c')}${only('c.id')}
+    ORDER BY c.display_id, c.id`, values)).rows
+  if (contracts.length === 0) return { contracts, parties: [], appendices: [], files: [] }
+
+  // Стороны договора — строки contract_counterparties; у старых договоров без строк — основной контрагент (как в реестре).
+  const parties = (await tx.query(`
+    SELECT p.contract_id, p.sort_order, cp.id, cp.name, cp.inn FROM (
+      SELECT cc.contract_id, cc.sort_order, cc.counterparty_id
+      FROM public.contract_counterparties cc JOIN public.contracts c ON c.id = cc.contract_id
+      WHERE ${contractScopeSql('c')}${only('c.id')}
+      UNION ALL
+      SELECT c.id, 0, c.counterparty_id
+      FROM public.contracts c
+      WHERE ${contractScopeSql('c')}${only('c.id')} AND c.counterparty_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM public.contract_counterparties x WHERE x.contract_id = c.id)
+    ) p JOIN public.counterparties cp ON cp.id = p.counterparty_id`, values)).rows
+
+  const appendices = (await tx.query(`
+    SELECT a.id, a.contract_id, a.parent_id, a.appendix_number, a.number_manual, a.sort_order, a.name, a.approved_object,
+           a.approved_counterparty, a.notes
+    FROM public.contract_appendices a JOIN public.contracts c ON c.id = a.contract_id
+    WHERE ${contractScopeSql('c')}${only('c.id')}`, values)).rows
+
+  const files = (await tx.query(`
+    SELECT ${FILE_COLUMNS}
+    FROM public.s3_documents s
+    WHERE s.owner_type = 'contract' AND ${fileScopeSql('s')}${only('s.owner_id')}`, values)).rows
+
+  return { contracts, parties, appendices, files }
+}
+
+// Пустой порядок (sort_order стороны, sortOrder приложения) при сортировке — ноль; в ответе значение как есть (см. шапку).
+const orderOf = (value) => value ?? 0
+
+async function assembleContracts(raw, project = (pkg) => pkg) {
+  const parties = group(raw.parties, 'contract_id')
+  const appendices = group(raw.appendices, 'contract_id')
+  const files = group(raw.files, 'owner_id')
+  const out = []
+  const yielding = slicer()
+  for (const c of raw.contracts) {
+    const contract = {
+      id: c.id,
+      displayId: num(c.display_id),
+      type: c.record_type,
+      status: c.status,
+      number: c.contract_number ?? null,
+      date: c.contract_date ?? null,
+      subject: c.work_name ?? null,
+      objectId: c.object_id ?? null,
+      counterparties: (parties.get(c.id) || [])
+        .sort((a, b) => orderOf(a.sort_order) - orderOf(b.sort_order) || cmp(a.id, b.id))
+        .map((p) => ({ id: p.id, name: p.name ?? null, inn: p.inn ?? null })),
+      parentId: link(c.parent_contract_id, c.id),
+      rootId: link(c.root_contract_id, c.id),
+      requestId: c.doc_check_request_id ?? null,
+      tenderId: c.tender_id ?? null,
+      acceptedDate: c.accepted_date ?? null,
+      signedDate: c.signed_date ?? null,
+      createdAt: c.created_at,
+      deletedAt: c.deleted_at ?? null,
+    }
+    // Номер приложения — только заданный вручную (как appendixTree.js): иначе он считается автоматически и в базе не хранится.
+    const items = (appendices.get(c.id) || [])
+      .map((a) => ({
+        id: a.id,
+        parentId: a.parent_id ?? null,
+        number: a.number_manual === true && (a.appendix_number ?? '') !== '' ? a.appendix_number : null,
+        sortOrder: a.sort_order ?? null,
+        name: a.name ?? null,
+        approvedObject: a.approved_object === true,
+        approvedCounterparty: a.approved_counterparty === true,
+        notes: a.notes ?? null,
+      }))
+      .sort((a, b) => orderOf(a.sortOrder) - orderOf(b.sortOrder) || cmp(a.id, b.id))
+    const contractFiles = (files.get(c.id) || []).map(fileView).sort(byUploadedThenId)
+    const body = { schema: SCHEMA_VERSION, contract, appendices: items, files: contractFiles }
+    out.push(project({ schema: SCHEMA_VERSION, hash: stateHash(body), contract, appendices: items, files: contractFiles }))
+    await yielding()
+  }
+  return out
+}
+
+// ── Чтение и сборка ─────────────────────────────────────────────────────────────────────────────────────
+const indexRequest = (pkg) => ({ id: pkg.request.id, number: pkg.request.number, hash: pkg.hash })
+const indexContract = (pkg) => ({ id: pkg.contract.id, displayId: pkg.contract.displayId, hash: pkg.hash })
+
+const readRequest = async (tx, id) => { await tune(tx); return loadRequests(tx, id.toLowerCase()) }
+const readContract = async (tx, id) => { await tune(tx); return loadContracts(tx, id.toLowerCase()) }
+// Данные индекса читаются пачкой: десять запросов на всю выборку, группировка в Node — не запрос на каждую заявку. Первым — подсчёт
+// элементов (заявки и записи реестра в охвате) в том же снимке: больше maxItems — ошибка INDEX_TOO_LARGE (с числом элементов и
+// пределом), пакеты не читаются и не собираются. Маршрут отдаёт её как 503 OSP_UNAVAILABLE и пишет число в журнал службы.
+async function checkIndexSize(tx, maxItems) {
+  const { rows } = await tx.query(`
+    SELECT (SELECT count(*) FROM public.doc_check_requests) AS requests,
+           (SELECT count(*) FROM public.contracts c WHERE ${contractScopeSql('c')}) AS contracts`)
+  const count = Number(rows[0].requests) + Number(rows[0].contracts)
+  if (count > maxItems) {
+    throw Object.assign(new Error(`индекс выгрузки: ${count} элементов, предел ${maxItems}`), { code: INDEX_TOO_LARGE, count, limit: maxItems })
+  }
+}
+const readIndex = async (tx, maxItems = Infinity) => {
+  await tune(tx)
+  await checkIndexSize(tx, maxItems)
+  const requests = await loadRequests(tx)
+  const contracts = await loadContracts(tx)
+  return { requests, contracts }
+}
+
+// Тело индекса по ТЗ, п. 4.2: заявки — по number, записи — по displayId; hash — от тех же пакетов, что отдают методы пакетов.
+async function assembleIndex(raw) {
+  return {
+    schema: SCHEMA_VERSION,
+    requests: await assembleRequests(raw.requests, indexRequest),
+    contracts: await assembleContracts(raw.contracts, indexContract),
+  }
+}
+
+// ── Внешний интерфейс над открытой транзакцией ─────────────────────────────────────────────────────────
+// Пакет заявки по ТЗ, п. 4.3, с полем hash; null — ID не UUID или заявки нет.
+export async function buildRequestPackage(tx, id) {
+  if (!isUuid(id)) return null
+  return (await assembleRequests(await readRequest(tx, id)))[0] ?? null
+}
+
+// Пакет записи реестра по ТЗ, п. 4.4, с полем hash; null — ID не UUID, записи нет или она вне охвата.
+export async function buildContractPackage(tx, id) {
+  if (!isUuid(id)) return null
+  return (await assembleContracts(await readContract(tx, id)))[0] ?? null
+}
+
+// Тело индекса: чтение и сборка в переданной транзакции. Процессу сервера нужен createDocReviewData().index(): он собирает после
+// закрытия транзакции. maxItems — предел числа элементов (по умолчанию без предела; сервер — DEFAULT_MAX_INDEX_ITEMS).
+export async function buildIndex(tx, { maxItems = Infinity } = {}) {
+  return assembleIndex(await readIndex(tx, maxItems))
+}
+
+// Файл для выдачи: то же условие отбора, что у пакетов (fileScopeSql), поэтому черновик обсуждения, файл тендера и любой
+// файл вне охвата — null. Служебные поля (ключ объекта, content_etag) в пакеты не попадают. Принимает транзакцию (tx.query)
+// или обёртку db (db.read) — запрос один, снимок не нужен.
+export async function fileForDownload(source, fileId) {
+  if (!isUuid(fileId)) return null
+  if (typeof source?.query !== 'function' && typeof source?.read === 'function') {
+    return source.read(null, (tx) => fileForDownload(tx, fileId))
+  }
+  const { rows } = await source.query(`
+    SELECT s.id, s.s3_key, s.content_etag, s.mime_type, s.size_bytes, s.file_name, s.sha256
+    FROM public.s3_documents s
+    WHERE s.id = $1 AND ${fileScopeSql('s')}`, [fileId.toLowerCase()])
+  const row = rows[0]
+  if (!row) return null
+  return {
+    id: row.id,
+    key: row.s3_key,
+    contentEtag: row.content_etag ?? null,
+    mime: row.mime_type ?? null,
+    size: num(row.size_bytes),
+    name: row.file_name,
+    sha256: row.sha256 ?? null,
+  }
+}
+
+// ── С открытием снимка и кешем индекса ─────────────────────────────────────────────────────────────────
+// options.cacheMs — срок кеша индекса (по умолчанию и не больше 60 с; 0 — без кеша, как в тестах); options.dbOptions — параметры
+// db.read (сроки операции); options.now — монотонные часы в мс (по умолчанию performance.now(); тесты); options.maxItems — предел
+// числа элементов индекса (по умолчанию DEFAULT_MAX_INDEX_ITEMS, ошибка INDEX_TOO_LARGE выше него). Часы, показавшие меньше, чем
+// при сборке, кеш не продлевают: отрицательный возраст — кеш истёк. Тело индекса из кеша общее для всех вызовов — не менять.
+// Транзакция снимка содержит только запросы; сборка и хеши — после её закрытия, с уступкой циклу событий. clearCache() сбрасывает
+// кеш и идущую сборку: её результат в кеш не попадает (счётчик поколений), её ждавшие вызовы получают свой, прежний снимок.
+export function createDocReviewData(db, options = {}) {
+  const cacheMs = Math.min(Math.max(Number(options.cacheMs ?? INDEX_CACHE_MAX_MS) || 0, 0), INDEX_CACHE_MAX_MS)
+  const maxItems = Number.isFinite(Number(options.maxItems)) && Number(options.maxItems) > 0 ? Number(options.maxItems) : DEFAULT_MAX_INDEX_ITEMS
+  const now = options.now || (() => performance.now())
+  const snapshot = (fn) => db.read(null, fn, { ...options.dbOptions, ...SNAPSHOT })
+  let cached = null
+  let pending = null
+  let generation = 0
+
+  async function index() {
+    if (cacheMs > 0) {
+      if (cached) {
+        const age = now() - cached.at
+        if (age >= 0 && age < cacheMs) return cached.value
+      }
+      if (pending) return pending
+    }
+    // Возраст кеша — от начала сборки: снимок базы взят тогда, а не когда сборка закончилась.
+    const startedAt = now()
+    const mine = generation
+    const run = (async () => {
+      const raw = await snapshot((tx) => readIndex(tx, maxItems))
+      const body = await assembleIndex(raw)
+      return { body, etag: etagOf(body) }
+    })()
+    if (cacheMs <= 0) return run
+    // Сброс кеша во время сборки: её результат — устаревший снимок, в кеш он не пишется, а следующий вызов начинает свою сборку.
+    const tracked = run.then((value) => {
+      if (mine === generation) cached = { at: startedAt, value }
+      return value
+    }).finally(() => { if (pending === tracked) pending = null })
+    pending = tracked
+    return tracked
+  }
+
+  return {
+    async requestPackage(id) {
+      if (!isUuid(id)) return null
+      return (await assembleRequests(await snapshot((tx) => readRequest(tx, id))))[0] ?? null
+    },
+    async contractPackage(id) {
+      if (!isUuid(id)) return null
+      return (await assembleContracts(await snapshot((tx) => readContract(tx, id))))[0] ?? null
+    },
+    index,
+    fileForDownload: (fileId) => fileForDownload(db, fileId),
+    clearCache() {
+      generation += 1
+      cached = null
+      pending = null
+    },
+  }
+}

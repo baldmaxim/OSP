@@ -1,0 +1,26 @@
+{
+  "about": "У ВОР нет сохранённого отбора (в getVor — filters: null): состав не определён, отбор пересохраняет человек в EstiMat.",
+  "request": {
+    "method": "GET",
+    "url": "/api/external/v1/vors/d0000000-0000-4000-8000-000000000005/content",
+    "headers": {
+      "Authorization": "Bearer <ключ служебной учётки EstiMat>"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "vor_selection_unknown",
+      "message": "У ВОР нет сохранённого отбора: состав не определён. Пересохраните отбор ВОР в портале",
+      "failureClass": "business_rule",
+      "recovery": {
+        "strategy": "escalate_to_human",
+        "sameIdempotencyKey": false
+      },
+      "requestId": "00000000-0000-4000-8000-000000000000"
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import TenderVorRdPanel from './TenderVorRdPanel'
 import './S3DocumentList.css'
 import './TenderVorRdPanel.css'
@@ -15,6 +16,7 @@ export default function VorRdModal({ tenderId, title, canEdit = false, onClose, 
           <button type="button" className="s3-doc-modal-close" onClick={onClose} aria-label="Закрыть">✕</button>
         </div>
         <div className="s3-doc-modal-body" style={{ display: 'block', padding: '1rem', background: 'var(--bg-primary)' }}>
+          <Link className="btn-secondary btn-sm" to={`/tenders/${encodeURIComponent(tenderId)}?tab=package`} onClick={onClose}>Живые ВОР EstiMat</Link>
           <TenderVorRdPanel tenderId={tenderId} canEdit={canEdit} onChange={onChange} />
         </div>
       </div>

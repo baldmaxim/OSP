@@ -1,0 +1,33 @@
+{
+  "about": "Исчерпана корзина search (60 вызовов в минуту на интеграцию) — ждать Retry-After.",
+  "request": {
+    "method": "GET",
+    "url": "/api/external/v1/vors/d0000000-0000-4000-8000-000000000001/content",
+    "headers": {
+      "Authorization": "Bearer <ключ служебной учётки EstiMat>"
+    }
+  },
+  "response": {
+    "status": 429,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "Retry-After": "1"
+    },
+    "body": {
+      "error": "rate_limited",
+      "message": "Слишком много запросов, повторите позже",
+      "failureClass": "rate_limit",
+      "recovery": {
+        "strategy": "retry_new_key",
+        "sameIdempotencyKey": false,
+        "retryAfterSec": 1,
+        "maxAttempts": 5
+      },
+      "requestId": "00000000-0000-4000-8000-000000000000",
+      "details": {
+        "bucket": "search",
+        "retryAfterSec": 1
+      }
+    }
+  }
+}

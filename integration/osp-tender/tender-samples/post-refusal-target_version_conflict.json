@@ -1,0 +1,38 @@
+{
+  "about": "Реальный занятый слот и устаревший непрозрачный токен версии.",
+  "request": {
+    "method": "POST",
+    "url": "/api/integration/v1/tenders/000026b8-0000-4000-8000-0000000003db/vor-links",
+    "headers": {
+      "Authorization": "Bearer <синтетический ключ>",
+      "X-Actor-Kc-Sub": "000026b8-0000-4000-8000-0000000003d9",
+      "X-Correlation-Id": "000026b8-0000-4000-8000-0000000003df",
+      "Idempotency-Key": "000026b8-0000-4000-8000-0000000003e0"
+    },
+    "body": {
+      "estimatProjectId": "000026b8-0000-4000-8000-0000000003d6",
+      "estimateId": "90000000-0000-4000-8000-000000000001",
+      "sourceVorId": "000026b8-0000-4000-8000-0000000000b5",
+      "sourceContentToken": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+      "targetVorId": "97fcb0af-4428-4386-8603-01e5d1a5c513",
+      "expectedTargetVersion": "stale-version",
+      "replaceConfirmed": true,
+      "name": null,
+      "actorName": "Чужое имя из тела"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "X-Correlation-Id": "000026b8-0000-4000-8000-0000000003df"
+    },
+    "body": {
+      "error": "target_version_conflict",
+      "message": "Цель ВОР изменилась — перечитайте список",
+      "details": {
+        "currentTargetVersion": "2"
+      },
+      "correlationId": "000026b8-0000-4000-8000-0000000003df"
+    }
+  }
+}

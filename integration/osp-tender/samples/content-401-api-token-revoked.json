@@ -1,0 +1,27 @@
+{
+  "about": "Ключ отозван.",
+  "request": {
+    "method": "GET",
+    "url": "/api/external/v1/vors/d0000000-0000-4000-8000-000000000001/content",
+    "headers": {
+      "Authorization": "Bearer <отозванный ключ>"
+    }
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "WWW-Authenticate": "Bearer realm=\"EstiMat external API\""
+    },
+    "body": {
+      "error": "api_token_revoked",
+      "message": "Токен отозван",
+      "failureClass": "authorization",
+      "recovery": {
+        "strategy": "escalate_to_human",
+        "sameIdempotencyKey": false
+      },
+      "requestId": "00000000-0000-4000-8000-000000000000"
+    }
+  }
+}

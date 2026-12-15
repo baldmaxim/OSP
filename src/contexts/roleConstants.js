@@ -37,6 +37,8 @@ export const SECTIONS = {
   // ВОРы и РД — отдельный раздел (миграция 20260921): сметно-технический отдел
   // работает только здесь, без доступа к самим тендерам.
   vors: 'ВОРы и РД',
+  // Отдельное право только на текущие внутренние цены EstiMat; вручную, без начальных выдач.
+  estimat_prices: 'Сметные цены EstiMat',
   // Тендеры на материалы (миграция 20260924): рабочий раздел отдела снабжения,
   // тоже без доступа к тендерам основного строительства.
   tenders_materials: 'Тендеры на материалы',
@@ -73,3 +75,17 @@ export const SECTIONS = {
 // «Заявка на заключение ДП» с 19.11.2026 — карточки «Заключение ДП» доски проверки ДП/ДС, права — её («Заявки на проверку ДП/ДС» и
 // «…: создание»). В «Правах доступа» эти галочки не показываются: они ничего не открывают.
 export const RETIRED_SECTIONS = new Set(['dp_requests', 'dp_requests_create'])
+
+// Разделы, где право означает только просмотр, а не изменение данных.
+export const VIEW_ONLY_SECTIONS = new Set(['estimat_prices'])
+
+// Проверка для фактического контекста и контекста просмотра от имени роли.
+// В этом режиме сервер остаётся под реальным администратором: не показываем
+// сметные цены даже в предварительном просмотре роли с галочкой.
+export function hasSectionPermission({ role, permissions, isSuperAdmin, previewActive }, section, kind) {
+  if (VIEW_ONLY_SECTIONS.has(section)) {
+    if (kind === 'edit' || previewActive || !role || role === ROLES.CONTRACTOR) return false
+  }
+  if (role === ROLES.ADMIN || (section === 'admin' && isSuperAdmin)) return true
+  return permissions?.[section]?.[kind === 'edit' ? 'can_edit' : 'can_view'] ?? false
+}

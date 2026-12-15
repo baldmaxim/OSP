@@ -1,0 +1,400 @@
+# Потребители tender_estimate_items (Э2). Каждый literal — отдельная запись.
+# current = только актуальный состав; by-version = явный выбор версии; all = все версии / каталог / DDL.
+# Исторические миграции и слепки отмечены как исходная схема до Э1: не править уже применённые файлы.
+# Формат: режим<TAB>путь<TAB>точная строка (без краевых пробелов); дубли учитываются по числу вхождений.
+# Изменённый/новый запрос — сначала проверить назначение и фильтр, затем добавить его в список.
+#
+
+# migration/backup/checks/20261201.sql
+all	migration/backup/checks/20261201.sql	and tablename in ('tender_counterparty_proposals', 'tender_estimate_items', 's3_documents')) = 3,
+
+# migration/backup/checks/20270317_tender_estimate_versions.sql — схема, бэкфилл и замена конкретной версии.
+all	migration/backup/checks/20270317_tender_estimate_versions.sql	where tg.tgrelid = to_regclass('public.tender_estimate_items') and not tg.tgisinternal and tg.tgname = 'tender_estimate_items_guard'
+all	migration/backup/checks/20270317_tender_estimate_versions.sql	where a.attrelid = to_regclass('public.tender_estimate_items') and not a.attisdropped
+all	migration/backup/checks/20270317_tender_estimate_versions.sql	or (conrelid = to_regclass('public.tender_estimate_items') and confrelid = to_regclass('public.tender_estimate_versions')))
+all	migration/backup/checks/20270317_tender_estimate_versions.sql	where indrelid in (to_regclass('public.tender_estimate_items'), to_regclass('public.tender_estimate_versions'))
+all	migration/backup/checks/20270317_tender_estimate_versions.sql	select 7, (select count(*) from fk where conrelid = to_regclass('public.tender_estimate_items') and confdeltype = 'c') = 1
+all	migration/backup/checks/20270317_tender_estimate_versions.sql	'select not exists (select 1 from public.tender_estimate_items i where i.version_id is null)
+all	migration/backup/checks/20270317_tender_estimate_versions.sql	where v.rows_count <> (select count(*) from public.tender_estimate_items i where i.version_id = v.id))
+all	migration/backup/checks/20270317_tender_estimate_versions.sql	and not exists (select 1 from public.tender_estimate_items i join public.tender_estimate_versions v on v.id = i.version_id
+
+# migration/backup/checks/20270318_tender_estimate_consumers.sql — проверки Э2, кабинет/сторож текущих, реестр по всем версиям; откат только без истории.
+all	migration/backup/checks/20270318_tender_estimate_consumers.sql	where schemaname = 'public' and tablename in ('tender_estimate_items', 'tender_counterparty_proposals')
+all	migration/backup/checks/20270318_tender_estimate_consumers.sql	and exists (select 1 from pol where tablename = 'tender_estimate_items' and policyname = 'portal_contractor_select'
+all	migration/backup/checks/20270318_tender_estimate_consumers.sql	and exists (select 1 from pg_trigger where tgrelid = to_regclass('public.tender_estimate_items')
+
+# migration/rollback/20261015_rates_registry_rollback.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	migration/rollback/20261015_rates_registry_rollback.sql	JOIN tender_estimate_items ei ON ei.id = p.estimate_item_id
+all	migration/rollback/20261015_rates_registry_rollback.sql	JOIN tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# migration/rollback/20261103_kp_registry_site_bids_rollback.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	migration/rollback/20261103_kp_registry_site_bids_rollback.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+all	migration/rollback/20261103_kp_registry_site_bids_rollback.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# migration/rollback/20261122_kp_registry_manual_sources_rollback.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	migration/rollback/20261122_kp_registry_manual_sources_rollback.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+all	migration/rollback/20261122_kp_registry_manual_sources_rollback.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# migration/rollback/20270301_bid_site_pricing_rollback.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	migration/rollback/20270301_bid_site_pricing_rollback.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# migration/rollback/20270317_tender_estimate_versions_rollback.sql — схема, бэкфилл и замена конкретной версии.
+all	migration/rollback/20270317_tender_estimate_versions_rollback.sql	DROP TRIGGER IF EXISTS tender_estimate_items_guard ON public.tender_estimate_items;
+all	migration/rollback/20270317_tender_estimate_versions_rollback.sql	IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.tender_estimate_items') AND attname = 'version_id'
+all	migration/rollback/20270317_tender_estimate_versions_rollback.sql	ALTER TABLE public.tender_estimate_items ALTER COLUMN version_id DROP NOT NULL;
+
+# migration/rollback/20270318_tender_estimate_consumers_rollback.sql — проверки Э2, кабинет/сторож текущих, реестр по всем версиям; откат только без истории.
+all	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	LOCK TABLE public.tender_estimate_items IN SHARE ROW EXCLUSIVE MODE;
+all	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	IF EXISTS (SELECT 1 FROM public.tender_estimate_items WHERE superseded_at IS NOT NULL) THEN
+current	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	SELECT 1 FROM public.tender_estimate_items i WHERE i.id = p_item AND i.tender_id = p_tender)
+current	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	DROP POLICY IF EXISTS portal_contractor_select ON public.tender_estimate_items;
+current	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	CREATE POLICY portal_contractor_select ON public.tender_estimate_items FOR SELECT TO PUBLIC
+current	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	('public', 'tender_estimate_items', 'portal_contractor_select', ARRAY['authenticated']),
+all	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+current	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	SELECT 1 FROM public.tender_estimate_items i WHERE i.id = p_item AND i.tender_id = p_tender)
+current	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	DROP POLICY IF EXISTS portal_contractor_select ON public.tender_estimate_items;
+current	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	CREATE POLICY portal_contractor_select ON public.tender_estimate_items FOR SELECT TO authenticated
+all	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+all	migration/rollback/20270318_tender_estimate_consumers_rollback.sql	DROP TRIGGER IF EXISTS tender_estimate_archive_guard ON public.tender_estimate_items;
+
+# migration/schema/prod-schema.sql — исторический слепок/справочная схема до Э1.
+all	migration/schema/prod-schema.sql	-- Name: tender_estimate_items; Type: TABLE; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	CREATE TABLE public.tender_estimate_items (
+all	migration/schema/prod-schema.sql	ALTER TABLE public.tender_estimate_items OWNER TO postgres;
+all	migration/schema/prod-schema.sql	-- Name: TABLE tender_estimate_items; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON TABLE public.tender_estimate_items IS 'Позиции единой сметы тендера';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.row_number; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.row_number IS '№ п/п';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.code; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.code IS 'КОД позиции';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.cost_type; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.cost_type IS 'Вид затрат';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.cost_name; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.cost_name IS 'Наименование затрат';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.calculation_note; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.calculation_note IS 'Примечание к расчету';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.unit; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.unit IS 'Единица измерения';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.work_volume; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.work_volume IS 'Объем по виду работ';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.material_consumption; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.material_consumption IS 'Общий расход по материалу';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.is_section; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.is_section IS 'Признак того, что строка является заголовком раздела (секции)';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.original_row_number; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.original_row_number IS 'Оригинальный номер строки из Excel; для разделов может содержать иерархический код-заголовок';
+all	migration/schema/prod-schema.sql	-- Name: COLUMN tender_estimate_items.outline_level; Type: COMMENT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	COMMENT ON COLUMN public.tender_estimate_items.outline_level IS 'Уровень группировки из Excel (ws.!rows[i].level): 0 — верхний, больше — глубже';
+all	migration/schema/prod-schema.sql	JOIN public.tender_estimate_items ei ON ((ei.id = p.estimate_item_id)))
+all	migration/schema/prod-schema.sql	JOIN public.tender_estimate_items ei ON ((ei.id = p.estimate_item_id)))
+all	migration/schema/prod-schema.sql	-- Name: tender_estimate_items tender_estimate_items_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	ALTER TABLE ONLY public.tender_estimate_items
+all	migration/schema/prod-schema.sql	-- Name: tender_estimate_items tender_estimate_items_tender_id_estimate_row_key; Type: CONSTRAINT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	ALTER TABLE ONLY public.tender_estimate_items
+all	migration/schema/prod-schema.sql	CREATE INDEX idx_tei_cost_name_trgm ON public.tender_estimate_items USING gin (cost_name public.gin_trgm_ops);
+all	migration/schema/prod-schema.sql	CREATE INDEX idx_tei_unit ON public.tender_estimate_items USING btree (unit);
+all	migration/schema/prod-schema.sql	CREATE INDEX idx_tender_estimate_items_estimate_name ON public.tender_estimate_items USING btree (tender_id, estimate_name);
+all	migration/schema/prod-schema.sql	CREATE INDEX idx_tender_estimate_items_row_number ON public.tender_estimate_items USING btree (tender_id, row_number);
+all	migration/schema/prod-schema.sql	CREATE INDEX idx_tender_estimate_items_tender_id ON public.tender_estimate_items USING btree (tender_id);
+all	migration/schema/prod-schema.sql	-- Name: tender_estimate_items trigger_update_tender_estimate_items_updated_at; Type: TRIGGER; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	CREATE TRIGGER trigger_update_tender_estimate_items_updated_at BEFORE UPDATE ON public.tender_estimate_items FOR EACH ROW EXECUTE FUNCTION public.update_tender_estimate_items_updated_at();
+all	migration/schema/prod-schema.sql	ADD CONSTRAINT tender_counterparty_proposals_estimate_item_id_fkey FOREIGN KEY (estimate_item_id) REFERENCES public.tender_estimate_items(id) ON DELETE CASCADE;
+all	migration/schema/prod-schema.sql	-- Name: tender_estimate_items tender_estimate_items_tender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	ALTER TABLE ONLY public.tender_estimate_items
+all	migration/schema/prod-schema.sql	-- Name: tender_estimate_items portal_contractor_select; Type: POLICY; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	CREATE POLICY portal_contractor_select ON public.tender_estimate_items FOR SELECT TO authenticated USING (public.is_my_tender(tender_id));
+all	migration/schema/prod-schema.sql	-- Name: tender_estimate_items portal_employee_all; Type: POLICY; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	CREATE POLICY portal_employee_all ON public.tender_estimate_items TO authenticated USING (public.is_portal_employee()) WITH CHECK (public.is_portal_employee());
+all	migration/schema/prod-schema.sql	-- Name: tender_estimate_items; Type: ROW SECURITY; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	ALTER TABLE public.tender_estimate_items ENABLE ROW LEVEL SECURITY;
+all	migration/schema/prod-schema.sql	-- Name: TABLE tender_estimate_items; Type: ACL; Schema: public; Owner: postgres
+all	migration/schema/prod-schema.sql	GRANT ALL ON TABLE public.tender_estimate_items TO anon;
+all	migration/schema/prod-schema.sql	GRANT ALL ON TABLE public.tender_estimate_items TO authenticated;
+all	migration/schema/prod-schema.sql	GRANT ALL ON TABLE public.tender_estimate_items TO service_role;
+
+# migration/yandex/20261103_kp_registry_site_bids.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	migration/yandex/20261103_kp_registry_site_bids.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+all	migration/yandex/20261103_kp_registry_site_bids.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# migration/yandex/20261122_kp_registry_manual_sources.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	migration/yandex/20261122_kp_registry_manual_sources.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# migration/yandex/20261201_contractor_access.check.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	migration/yandex/20261201_contractor_access.check.sql	and tablename in ('tender_counterparty_proposals', 'tender_estimate_items', 's3_documents')) = 3,
+
+# migration/yandex/20261201_contractor_access.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+current	migration/yandex/20261201_contractor_access.sql	SELECT 1 FROM public.tender_estimate_items i WHERE i.id = p_item AND i.tender_id = p_tender)
+
+# migration/yandex/20261204_contractor_self_access.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	migration/yandex/20261204_contractor_self_access.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# migration/yandex/20270301_bid_site_pricing.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	migration/yandex/20270301_bid_site_pricing.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# migration/yandex/20270317_tender_estimate_versions.check.sql — схема, бэкфилл и замена конкретной версии.
+all	migration/yandex/20270317_tender_estimate_versions.check.sql	where tg.tgrelid = to_regclass('public.tender_estimate_items') and not tg.tgisinternal and tg.tgname = 'tender_estimate_items_guard'
+all	migration/yandex/20270317_tender_estimate_versions.check.sql	where a.attrelid = to_regclass('public.tender_estimate_items') and not a.attisdropped
+all	migration/yandex/20270317_tender_estimate_versions.check.sql	or (conrelid = to_regclass('public.tender_estimate_items') and confrelid = to_regclass('public.tender_estimate_versions')))
+all	migration/yandex/20270317_tender_estimate_versions.check.sql	where indrelid in (to_regclass('public.tender_estimate_items'), to_regclass('public.tender_estimate_versions'))
+all	migration/yandex/20270317_tender_estimate_versions.check.sql	select 7, (select count(*) from fk where conrelid = to_regclass('public.tender_estimate_items') and confdeltype = 'c') = 1
+all	migration/yandex/20270317_tender_estimate_versions.check.sql	'select not exists (select 1 from public.tender_estimate_items i where i.version_id is null)
+all	migration/yandex/20270317_tender_estimate_versions.check.sql	where v.rows_count <> (select count(*) from public.tender_estimate_items i where i.version_id = v.id))
+all	migration/yandex/20270317_tender_estimate_versions.check.sql	and not exists (select 1 from public.tender_estimate_items i join public.tender_estimate_versions v on v.id = i.version_id
+
+# migration/yandex/20270317_tender_estimate_versions.sql — схема, бэкфилл и замена конкретной версии.
+all	migration/yandex/20270317_tender_estimate_versions.sql	-- Версии вкладки «ВОР» тендера (tender_estimate_items): повторная загрузка ВОР больше не удаляет КП. Тело
+all	migration/yandex/20270317_tender_estimate_versions.sql	OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.tender_estimate_items')
+all	migration/yandex/20270317_tender_estimate_versions.sql	OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.tender_estimate_items')
+all	migration/yandex/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ADD COLUMN IF NOT EXISTS version_id uuid
+all	migration/yandex/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ADD COLUMN IF NOT EXISTS superseded_at timestamptz;
+all	migration/yandex/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ADD COLUMN IF NOT EXISTS source_item_id uuid;
+all	migration/yandex/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ADD COLUMN IF NOT EXISTS source_material_id uuid;
+all	migration/yandex/20270317_tender_estimate_versions.sql	CREATE INDEX IF NOT EXISTS tender_estimate_items_version_idx ON public.tender_estimate_items (version_id);
+all	migration/yandex/20270317_tender_estimate_versions.sql	COMMENT ON COLUMN public.tender_estimate_items.version_id IS 'Версия ВОР (tender_estimate_versions)';
+all	migration/yandex/20270317_tender_estimate_versions.sql	COMMENT ON COLUMN public.tender_estimate_items.superseded_at IS 'Пусто — строка текущей версии; иначе строка прежней версии (на неё есть КП), как у версии';
+all	migration/yandex/20270317_tender_estimate_versions.sql	COMMENT ON COLUMN public.tender_estimate_items.source_item_id IS 'Работа EstiMat, из выпуска которой строка (этап Э8); у загрузки из Excel — пусто';
+all	migration/yandex/20270317_tender_estimate_versions.sql	COMMENT ON COLUMN public.tender_estimate_items.source_material_id IS 'Материал EstiMat (экземпляр), из выпуска которого строка (этап Э8); у загрузки из Excel — пусто';
+all	migration/yandex/20270317_tender_estimate_versions.sql	DROP TRIGGER IF EXISTS tender_estimate_items_guard ON public.tender_estimate_items;
+all	migration/yandex/20270317_tender_estimate_versions.sql	IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.tender_estimate_items'::regclass
+all	migration/yandex/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items DISABLE TRIGGER trigger_update_tender_estimate_items_updated_at;
+all	migration/yandex/20270317_tender_estimate_versions.sql	WHERE NOT EXISTS (SELECT 1 FROM public.tender_estimate_items i WHERE i.version_id = v.id);
+all	migration/yandex/20270317_tender_estimate_versions.sql	UPDATE public.tender_estimate_items i SET version_id = v.id
+all	migration/yandex/20270317_tender_estimate_versions.sql	FROM public.tender_estimate_items i WHERE i.version_id IS NULL GROUP BY 1, 2) g;
+all	migration/yandex/20270317_tender_estimate_versions.sql	UPDATE public.tender_estimate_items i SET version_id = v.id
+all	migration/yandex/20270317_tender_estimate_versions.sql	UPDATE public.tender_estimate_items i SET superseded_at = v.superseded_at
+all	migration/yandex/20270317_tender_estimate_versions.sql	FROM (SELECT version_id, count(*)::integer AS n FROM public.tender_estimate_items GROUP BY version_id) c
+all	migration/yandex/20270317_tender_estimate_versions.sql	IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.tender_estimate_items'::regclass
+all	migration/yandex/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ENABLE TRIGGER trigger_update_tender_estimate_items_updated_at;
+all	migration/yandex/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ALTER COLUMN version_id SET NOT NULL;
+current	migration/yandex/20270317_tender_estimate_versions.sql	ON public.tender_estimate_items (tender_id, estimate_name, row_number) WHERE superseded_at IS NULL;
+all	migration/yandex/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items DROP CONSTRAINT IF EXISTS tender_estimate_items_tender_id_estimate_row_key;
+all	migration/yandex/20270317_tender_estimate_versions.sql	BEFORE INSERT OR UPDATE OR DELETE ON public.tender_estimate_items
+by-version	migration/yandex/20270317_tender_estimate_versions.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.version_id = v_cur.id FOR UPDATE;
+all	migration/yandex/20270317_tender_estimate_versions.sql	JOIN public.tender_estimate_items i ON i.id = p.estimate_item_id
+by-version	migration/yandex/20270317_tender_estimate_versions.sql	UPDATE public.tender_estimate_items SET superseded_at = v_now WHERE version_id = v_cur.id;
+by-version	migration/yandex/20270317_tender_estimate_versions.sql	DELETE FROM public.tender_estimate_items WHERE version_id = v_cur.id;
+by-version	migration/yandex/20270317_tender_estimate_versions.sql	INSERT INTO public.tender_estimate_items (tender_id, estimate_name, version_id, row_number, code, cost_type, cost_name,
+all	migration/yandex/20270317_tender_estimate_versions.sql	-- osp:allow table tender_estimate_items authenticated=select
+
+# migration/yandex/20270318_tender_estimate_consumers.check.sql — проверки Э2, кабинет/сторож текущих, реестр по всем версиям; откат только без истории.
+all	migration/yandex/20270318_tender_estimate_consumers.check.sql	where schemaname = 'public' and tablename in ('tender_estimate_items', 'tender_counterparty_proposals')
+all	migration/yandex/20270318_tender_estimate_consumers.check.sql	and exists (select 1 from pol where tablename = 'tender_estimate_items' and policyname = 'portal_contractor_select'
+all	migration/yandex/20270318_tender_estimate_consumers.check.sql	((table_name = 'tender_estimate_items' and policy_name = 'portal_contractor_select') or
+all	migration/yandex/20270318_tender_estimate_consumers.check.sql	and exists (select 1 from pg_trigger where tgrelid = to_regclass('public.tender_estimate_items')
+
+# migration/yandex/20270318_tender_estimate_consumers.sql — проверки Э2, кабинет/сторож текущих, реестр по всем версиям; откат только без истории.
+current	migration/yandex/20270318_tender_estimate_consumers.sql	OR NOT EXISTS (SELECT 1 FROM public.tender_estimate_items i WHERE i.id = OLD.estimate_item_id)
+current	migration/yandex/20270318_tender_estimate_consumers.sql	PERFORM 1 FROM public.tender_estimate_items i
+current	migration/yandex/20270318_tender_estimate_consumers.sql	PERFORM 1 FROM public.tender_estimate_items i
+current	migration/yandex/20270318_tender_estimate_consumers.sql	SELECT 1 FROM public.tender_estimate_items i WHERE i.id = p_item AND i.tender_id = p_tender AND i.superseded_at IS NULL)
+current	migration/yandex/20270318_tender_estimate_consumers.sql	DROP POLICY IF EXISTS portal_contractor_select ON public.tender_estimate_items;
+current	migration/yandex/20270318_tender_estimate_consumers.sql	CREATE POLICY portal_contractor_select ON public.tender_estimate_items FOR SELECT TO PUBLIC
+current	migration/yandex/20270318_tender_estimate_consumers.sql	AND EXISTS (SELECT 1 FROM public.tender_estimate_items i
+current	migration/yandex/20270318_tender_estimate_consumers.sql	('public', 'tender_estimate_items', 'portal_contractor_select', ARRAY['authenticated']),
+all	migration/yandex/20270318_tender_estimate_consumers.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+all	migration/yandex/20270318_tender_estimate_consumers.sql	DROP TRIGGER IF EXISTS tender_estimate_archive_guard ON public.tender_estimate_items;
+all	migration/yandex/20270318_tender_estimate_consumers.sql	BEFORE UPDATE ON public.tender_estimate_items
+current	migration/yandex/20270318_tender_estimate_consumers.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.version_id = v_cur.id FOR UPDATE;
+current	migration/yandex/20270318_tender_estimate_consumers.sql	JOIN public.tender_estimate_items i ON i.id = p.estimate_item_id
+current	migration/yandex/20270318_tender_estimate_consumers.sql	UPDATE public.tender_estimate_items SET superseded_at = v_now WHERE version_id = v_cur.id;
+current	migration/yandex/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_estimate_items WHERE version_id = v_cur.id;
+current	migration/yandex/20270318_tender_estimate_consumers.sql	INSERT INTO public.tender_estimate_items (tender_id, estimate_name, version_id, row_number, code, cost_type, cost_name,
+current	migration/yandex/20270318_tender_estimate_consumers.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
+current	migration/yandex/20270318_tender_estimate_consumers.sql	FROM prices r JOIN public.tender_estimate_items i ON i.id = r.i
+current	migration/yandex/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	migration/yandex/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	migration/yandex/20270318_tender_estimate_consumers.sql	SELECT count(*) FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
+
+# server/osp-api/src/data/allow-contractor.json — метаданные доступа: все строки сотруднику, текущие подрядчику (RLS Э2).
+current	server/osp-api/src/data/allow-contractor.json	"tender_estimate_items": {
+
+# server/osp-api/src/data/allow.json — метаданные доступа: все строки сотруднику, текущие подрядчику (RLS Э2).
+all	server/osp-api/src/data/allow.json	"tender_estimate_items": {
+
+# server/osp-api/src/data/db-sections.json — метаданные доступа: все строки сотруднику, текущие подрядчику (RLS Э2).
+all	server/osp-api/src/data/db-sections.json	"tender_estimate_items": {
+
+# server/osp-api/src/lib/supplyImport.js — подписи и позиции текущие, WATCHED_TABLES отслеживает всю таблицу.
+current	server/osp-api/src/lib/supplyImport.js	from public.tender_estimate_items i where i.tender_id = any($1::uuid[])
+all	server/osp-api/src/lib/supplyImport.js	const WATCHED_TABLES = ['tenders', 's3_documents', 'tender_supply_sources', 'tender_estimate_items', 'tender_vor_supply_rates']
+current	server/osp-api/src/lib/supplyImport.js	from public.tender_estimate_items i where i.tender_id = $1 and to_jsonb(i)->>'superseded_at' is null`
+
+# server/osp-api/src/shared/tenderEstimateVersions.js
+all	server/osp-api/src/shared/tenderEstimateVersions.js	// Строка ВОР (tender_estimate_items) принадлежит версии (version_id). Текущая строка — superseded_at пусто; прежняя версия остаётся,
+
+# src/pages/TenderDetailPage.jsx — храним все строки, КП выбирает редакцию; остальные панели получают текущие.
+
+# src/services/tenderEstimate.js — снимок всех редакций сотрудника или фильтр текущих IS NULL; delete/insert исключительно до Э1.
+by-version	src/services/tenderEstimate.js	let q = db.from('tender_estimate_items')
+current	src/services/tenderEstimate.js	const { error: delErr } = await db.from('tender_estimate_items').delete().eq('tender_id', tenderId).eq('estimate_name', estimateName)
+current	src/services/tenderEstimate.js	let { error } = await db.from('tender_estimate_items').insert(chunk)
+current	src/services/tenderEstimate.js	;({ error } = await db.from('tender_estimate_items').insert(stripped))
+current	src/services/tenderEstimate.js	;({ error } = await db.from('tender_estimate_items').insert(truncated))
+all	src/services/tenderEstimate.js	const probe=await db.from('tender_estimate_items').select('version_id, superseded_at').eq('tender_id',tenderId).range(0,0)
+
+# src/utils/tenderEstimateVersions.js
+all	src/utils/tenderEstimateVersions.js	// Строка ВОР (tender_estimate_items) принадлежит версии (version_id). Текущая строка — superseded_at пусто; прежняя версия остаётся,
+
+# supabase/migrations/20241208_multiple_estimates.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20241208_multiple_estimates.sql	ALTER TABLE tender_estimate_items
+all	supabase/migrations/20241208_multiple_estimates.sql	COMMENT ON COLUMN tender_estimate_items.estimate_name IS 'Название сметы (для группировки нескольких смет в одном тендере)';
+all	supabase/migrations/20241208_multiple_estimates.sql	ON tender_estimate_items(tender_id, estimate_name);
+
+# supabase/migrations/20241211_add_is_section_to_tender_estimate_items.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20241211_add_is_section_to_tender_estimate_items.sql	ALTER TABLE tender_estimate_items
+all	supabase/migrations/20241211_add_is_section_to_tender_estimate_items.sql	ALTER TABLE tender_estimate_items
+all	supabase/migrations/20241211_add_is_section_to_tender_estimate_items.sql	COMMENT ON COLUMN tender_estimate_items.is_section IS 'Признак того, что строка является заголовком раздела (секции)';
+all	supabase/migrations/20241211_add_is_section_to_tender_estimate_items.sql	COMMENT ON COLUMN tender_estimate_items.original_row_number IS 'Оригинальный номер строки из импортированного Excel файла';
+
+# supabase/migrations/20260526_add_outline_level_to_tender_estimate_items.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20260526_add_outline_level_to_tender_estimate_items.sql	ALTER TABLE tender_estimate_items
+all	supabase/migrations/20260526_add_outline_level_to_tender_estimate_items.sql	COMMENT ON COLUMN tender_estimate_items.outline_level IS 'Уровень группировки из Excel (ws.!rows[i].level): 0 — верхний, больше — глубже';
+
+# supabase/migrations/20260604_tender_estimate_original_row_text.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20260604_tender_estimate_original_row_text.sql	ALTER TABLE tender_estimate_items
+all	supabase/migrations/20260604_tender_estimate_original_row_text.sql	COMMENT ON COLUMN tender_estimate_items.original_row_number IS
+
+# supabase/migrations/20260605_tender_estimate_unique_by_estimate.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20260605_tender_estimate_unique_by_estimate.sql	ALTER TABLE tender_estimate_items
+all	supabase/migrations/20260605_tender_estimate_unique_by_estimate.sql	ALTER TABLE tender_estimate_items
+
+# supabase/migrations/20260606_add_tender_vor_supply_rates.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20260606_add_tender_vor_supply_rates.sql	-- (DELETE/INSERT tender_estimate_items не трогает расценки).
+all	supabase/migrations/20260606_add_tender_vor_supply_rates.sql	estimate_name TEXT NOT NULL,          -- имя ВОР-документа (как tender_estimate_items.estimate_name)
+
+# supabase/migrations/20260610_optimize_rates_registry.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20260610_optimize_rates_registry.sql	join tender_estimate_items ei on ei.id = p.estimate_item_id
+all	supabase/migrations/20260610_optimize_rates_registry.sql	join tender_estimate_items ei on ei.id = p.estimate_item_id
+all	supabase/migrations/20260610_optimize_rates_registry.sql	create index if not exists idx_tei_cost_name_trgm on tender_estimate_items using gin (cost_name gin_trgm_ops);
+all	supabase/migrations/20260610_optimize_rates_registry.sql	create index if not exists idx_tei_unit on tender_estimate_items (unit);
+
+# supabase/migrations/20260902_rates_registry_materialized.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20260902_rates_registry_materialized.sql	join tender_estimate_items ei on ei.id = p.estimate_item_id
+all	supabase/migrations/20260902_rates_registry_materialized.sql	join tender_estimate_items ei on ei.id = p.estimate_item_id
+
+# supabase/migrations/20260909_tender_compare_indexes.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20260909_tender_compare_indexes.sql	ON tender_estimate_items (tender_id, row_number, id);
+all	supabase/migrations/20260909_tender_compare_indexes.sql	ANALYZE tender_estimate_items;
+
+# supabase/migrations/20260913_contractor_portal_rls.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+current	supabase/migrations/20260913_contractor_portal_rls.sql	'tenders', 'tender_counterparties', 'tender_estimate_items', 'tender_counterparty_proposals'
+current	supabase/migrations/20260913_contractor_portal_rls.sql	DROP POLICY IF EXISTS portal_contractor_select ON public.tender_estimate_items;
+current	supabase/migrations/20260913_contractor_portal_rls.sql	CREATE POLICY portal_contractor_select ON public.tender_estimate_items
+
+# supabase/migrations/20261015_rates_registry_deterministic.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20261015_rates_registry_deterministic.sql	JOIN tender_estimate_items ei ON ei.id = p.estimate_item_id
+all	supabase/migrations/20261015_rates_registry_deterministic.sql	JOIN tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# supabase/migrations/20261103_kp_registry_site_bids.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20261103_kp_registry_site_bids.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+all	supabase/migrations/20261103_kp_registry_site_bids.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# supabase/migrations/20261122_kp_registry_manual_sources.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+all	supabase/migrations/20261122_kp_registry_manual_sources.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+
+# supabase/migrations/20261201_contractor_access.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
+current	supabase/migrations/20261201_contractor_access.sql	SELECT 1 FROM public.tender_estimate_items i WHERE i.id = p_item AND i.tender_id = p_tender)
+
+# supabase/migrations/20270317_tender_estimate_versions.sql — схема, бэкфилл и замена конкретной версии.
+all	supabase/migrations/20270317_tender_estimate_versions.sql	-- Версии вкладки «ВОР» тендера (tender_estimate_items): повторная загрузка ВОР больше не удаляет КП.
+all	supabase/migrations/20270317_tender_estimate_versions.sql	--  • tender_estimate_items: version_id (версия строки, NOT NULL после бэкфилла), superseded_at (NULL — текущая строка; у прежней
+all	supabase/migrations/20270317_tender_estimate_versions.sql	OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.tender_estimate_items')
+all	supabase/migrations/20270317_tender_estimate_versions.sql	OR NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.tender_estimate_items')
+all	supabase/migrations/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ADD COLUMN IF NOT EXISTS version_id uuid
+all	supabase/migrations/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ADD COLUMN IF NOT EXISTS superseded_at timestamptz;
+all	supabase/migrations/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ADD COLUMN IF NOT EXISTS source_item_id uuid;
+all	supabase/migrations/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ADD COLUMN IF NOT EXISTS source_material_id uuid;
+all	supabase/migrations/20270317_tender_estimate_versions.sql	CREATE INDEX IF NOT EXISTS tender_estimate_items_version_idx ON public.tender_estimate_items (version_id);
+all	supabase/migrations/20270317_tender_estimate_versions.sql	COMMENT ON COLUMN public.tender_estimate_items.version_id IS 'Версия ВОР (tender_estimate_versions)';
+all	supabase/migrations/20270317_tender_estimate_versions.sql	COMMENT ON COLUMN public.tender_estimate_items.superseded_at IS 'Пусто — строка текущей версии; иначе строка прежней версии (на неё есть КП), как у версии';
+all	supabase/migrations/20270317_tender_estimate_versions.sql	COMMENT ON COLUMN public.tender_estimate_items.source_item_id IS 'Работа EstiMat, из выпуска которой строка (этап Э8); у загрузки из Excel — пусто';
+all	supabase/migrations/20270317_tender_estimate_versions.sql	COMMENT ON COLUMN public.tender_estimate_items.source_material_id IS 'Материал EstiMat (экземпляр), из выпуска которого строка (этап Э8); у загрузки из Excel — пусто';
+all	supabase/migrations/20270317_tender_estimate_versions.sql	DROP TRIGGER IF EXISTS tender_estimate_items_guard ON public.tender_estimate_items;
+all	supabase/migrations/20270317_tender_estimate_versions.sql	IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.tender_estimate_items'::regclass
+all	supabase/migrations/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items DISABLE TRIGGER trigger_update_tender_estimate_items_updated_at;
+all	supabase/migrations/20270317_tender_estimate_versions.sql	WHERE NOT EXISTS (SELECT 1 FROM public.tender_estimate_items i WHERE i.version_id = v.id);
+all	supabase/migrations/20270317_tender_estimate_versions.sql	UPDATE public.tender_estimate_items i SET version_id = v.id
+all	supabase/migrations/20270317_tender_estimate_versions.sql	FROM public.tender_estimate_items i WHERE i.version_id IS NULL GROUP BY 1, 2) g;
+all	supabase/migrations/20270317_tender_estimate_versions.sql	UPDATE public.tender_estimate_items i SET version_id = v.id
+all	supabase/migrations/20270317_tender_estimate_versions.sql	UPDATE public.tender_estimate_items i SET superseded_at = v.superseded_at
+all	supabase/migrations/20270317_tender_estimate_versions.sql	FROM (SELECT version_id, count(*)::integer AS n FROM public.tender_estimate_items GROUP BY version_id) c
+all	supabase/migrations/20270317_tender_estimate_versions.sql	IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.tender_estimate_items'::regclass
+all	supabase/migrations/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ENABLE TRIGGER trigger_update_tender_estimate_items_updated_at;
+all	supabase/migrations/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items ALTER COLUMN version_id SET NOT NULL;
+current	supabase/migrations/20270317_tender_estimate_versions.sql	ON public.tender_estimate_items (tender_id, estimate_name, row_number) WHERE superseded_at IS NULL;
+all	supabase/migrations/20270317_tender_estimate_versions.sql	ALTER TABLE public.tender_estimate_items DROP CONSTRAINT IF EXISTS tender_estimate_items_tender_id_estimate_row_key;
+all	supabase/migrations/20270317_tender_estimate_versions.sql	BEFORE INSERT OR UPDATE OR DELETE ON public.tender_estimate_items
+by-version	supabase/migrations/20270317_tender_estimate_versions.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.version_id = v_cur.id FOR UPDATE;
+all	supabase/migrations/20270317_tender_estimate_versions.sql	JOIN public.tender_estimate_items i ON i.id = p.estimate_item_id
+by-version	supabase/migrations/20270317_tender_estimate_versions.sql	UPDATE public.tender_estimate_items SET superseded_at = v_now WHERE version_id = v_cur.id;
+by-version	supabase/migrations/20270317_tender_estimate_versions.sql	DELETE FROM public.tender_estimate_items WHERE version_id = v_cur.id;
+by-version	supabase/migrations/20270317_tender_estimate_versions.sql	INSERT INTO public.tender_estimate_items (tender_id, estimate_name, version_id, row_number, code, cost_type, cost_name,
+
+# supabase/migrations/20270318_tender_estimate_consumers.sql — проверки Э2, кабинет/сторож текущих, реестр по всем версиям; откат только без истории.
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	OR NOT EXISTS (SELECT 1 FROM public.tender_estimate_items i WHERE i.id = OLD.estimate_item_id)
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	PERFORM 1 FROM public.tender_estimate_items i
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	PERFORM 1 FROM public.tender_estimate_items i
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	SELECT 1 FROM public.tender_estimate_items i WHERE i.id = p_item AND i.tender_id = p_tender AND i.superseded_at IS NULL)
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	DROP POLICY IF EXISTS portal_contractor_select ON public.tender_estimate_items;
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	CREATE POLICY portal_contractor_select ON public.tender_estimate_items FOR SELECT TO authenticated
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	AND EXISTS (SELECT 1 FROM public.tender_estimate_items i
+all	supabase/migrations/20270318_tender_estimate_consumers.sql	JOIN public.tender_estimate_items ei ON ei.id = p.estimate_item_id
+all	supabase/migrations/20270318_tender_estimate_consumers.sql	DROP TRIGGER IF EXISTS tender_estimate_archive_guard ON public.tender_estimate_items;
+all	supabase/migrations/20270318_tender_estimate_consumers.sql	BEFORE UPDATE ON public.tender_estimate_items
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.version_id = v_cur.id FOR UPDATE;
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	JOIN public.tender_estimate_items i ON i.id = p.estimate_item_id
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	UPDATE public.tender_estimate_items SET superseded_at = v_now WHERE version_id = v_cur.id;
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_estimate_items WHERE version_id = v_cur.id;
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	INSERT INTO public.tender_estimate_items (tender_id, estimate_name, version_id, row_number, code, cost_type, cost_name,
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	FROM prices r JOIN public.tender_estimate_items i ON i.id = r.i
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	supabase/migrations/20270318_tender_estimate_consumers.sql	SELECT count(*) FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
+
+# supabase/schemas/kp_rates_registry.sql — исторический слепок/справочная схема до Э1.
+all	supabase/schemas/kp_rates_registry.sql	--   tender_estimate_items USING gin (cost_name gin_trgm_ops), tender_estimate_items(unit)
+all	supabase/schemas/kp_rates_registry.sql	--   tender_estimate_items USING gin (cost_name gin_trgm_ops), tender_estimate_items(unit)
+
+# supabase/schemas/tender_estimates.sql — исторический слепок/справочная схема до Э1.
+all	supabase/schemas/tender_estimates.sql	-- Таблица tender_estimate_items (Позиции сметы тендера)
+all	supabase/schemas/tender_estimates.sql	CREATE TABLE IF NOT EXISTS tender_estimate_items (
+all	supabase/schemas/tender_estimates.sql	estimate_item_id UUID NOT NULL REFERENCES tender_estimate_items(id) ON DELETE CASCADE,
+all	supabase/schemas/tender_estimates.sql	CREATE INDEX IF NOT EXISTS idx_tender_estimate_items_tender_id ON tender_estimate_items(tender_id);
+all	supabase/schemas/tender_estimates.sql	CREATE INDEX IF NOT EXISTS idx_tender_estimate_items_row_number ON tender_estimate_items(tender_id, row_number);
+all	supabase/schemas/tender_estimates.sql	CREATE INDEX IF NOT EXISTS idx_tender_estimate_items_estimate_name ON tender_estimate_items(tender_id, estimate_name);
+all	supabase/schemas/tender_estimates.sql	BEFORE UPDATE ON tender_estimate_items
+all	supabase/schemas/tender_estimates.sql	ALTER TABLE tender_estimate_items ENABLE ROW LEVEL SECURITY;
+all	supabase/schemas/tender_estimates.sql	CREATE POLICY "Enable all for tender_estimate_items" ON tender_estimate_items FOR ALL USING (true);
+all	supabase/schemas/tender_estimates.sql	CREATE POLICY "Enable all for tender_estimate_items" ON tender_estimate_items FOR ALL USING (true);
+all	supabase/schemas/tender_estimates.sql	COMMENT ON TABLE tender_estimate_items IS 'Позиции единой сметы тендера';
+all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.estimate_name IS 'Название сметы (для группировки нескольких смет в одном тендере)';
+all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.row_number IS '№ п/п';
+all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.code IS 'КОД позиции';
+all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.cost_type IS 'Вид затрат';
+all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.cost_name IS 'Наименование затрат';
+all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.calculation_note IS 'Примечание к расчету';
+all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.unit IS 'Единица измерения';
+all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.work_volume IS 'Объем по виду работ';
+all	supabase/schemas/tender_estimates.sql	COMMENT ON COLUMN tender_estimate_items.material_consumption IS 'Общий расход по материалу';
+
+# Э8: общая замена текущей версии, точный no-op, КП, закрытие текущего живого W подрядчику.
+current	migration/yandex/20270325_estimat_publications.sql	SELECT 1 FROM public.tender_estimate_items i
+all	migration/yandex/20270325_estimat_publications.sql	DROP POLICY IF EXISTS portal_contractor_select ON public.tender_estimate_items;
+all	migration/yandex/20270325_estimat_publications.sql	CREATE POLICY portal_contractor_select ON public.tender_estimate_items FOR SELECT TO PUBLIC
+current	migration/yandex/20270325_estimat_publications.sql	AND EXISTS(SELECT 1 FROM public.tender_estimate_items i
+current	migration/yandex/20270325_estimat_publications.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.version_id = v_cur.id FOR UPDATE;
+current	migration/yandex/20270325_estimat_publications.sql	JOIN public.tender_estimate_items i ON i.id = p.estimate_item_id
+current	migration/yandex/20270325_estimat_publications.sql	UPDATE public.tender_estimate_items SET superseded_at = v_now WHERE version_id = v_cur.id;
+current	migration/yandex/20270325_estimat_publications.sql	DELETE FROM public.tender_estimate_items WHERE version_id = v_cur.id;
+current	migration/yandex/20270325_estimat_publications.sql	INSERT INTO public.tender_estimate_items (tender_id, estimate_name, version_id, row_number, code, cost_type, cost_name,
+current	migration/yandex/20270325_estimat_publications.sql	PERFORM 1 FROM public.tender_estimate_items WHERE version_id=cur.id FOR UPDATE;
+current	migration/yandex/20270325_estimat_publications.sql	INTO v_actual FROM public.tender_estimate_items i WHERE i.version_id=cur.id;
+current	migration/yandex/20270325_estimat_publications.sql	AND EXISTS (SELECT 1 FROM public.tender_estimate_items i WHERE i.version_id=v.id AND i.superseded_at IS NULL);
+current	migration/yandex/20270325_estimat_publications.sql	PERFORM 1 FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
+current	migration/yandex/20270325_estimat_publications.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+current	migration/yandex/20270325_estimat_publications.sql	FROM prices r JOIN public.tender_estimate_items i ON i.id = r.i
+current	migration/yandex/20270325_estimat_publications.sql	SELECT count(*) FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
+current	migration/yandex/20270325_estimat_publications.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
+all	migration/yandex/20270325_estimat_publications.check.sql	SELECT 8,EXISTS(SELECT 1 FROM pg_policies WHERE schemaname='public' AND tablename='tender_estimate_items'
+all	migration/backup/checks/20270325_estimat_publications.sql	SELECT 8,EXISTS(SELECT 1 FROM pg_policies WHERE schemaname='public' AND tablename='tender_estimate_items'

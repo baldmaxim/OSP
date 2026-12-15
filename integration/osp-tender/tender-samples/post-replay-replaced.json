@@ -1,0 +1,43 @@
+{
+  "about": "Повтор замены: исходный 200 и сохранённое тело.",
+  "request": {
+    "method": "POST",
+    "url": "/api/integration/v1/tenders/000026b8-0000-4000-8000-0000000003db/vor-links",
+    "headers": {
+      "Authorization": "Bearer <синтетический ключ>",
+      "X-Actor-Kc-Sub": "000026b8-0000-4000-8000-0000000003d9",
+      "X-Correlation-Id": "000026b8-0000-4000-8000-0000000003e5",
+      "Idempotency-Key": "000026b8-0000-4000-8000-0000000003e3"
+    },
+    "body": {
+      "estimatProjectId": "000026b8-0000-4000-8000-0000000003d6",
+      "estimateId": "90000000-0000-4000-8000-000000000001",
+      "sourceVorId": "000026b8-0000-4000-8000-0000000000b5",
+      "sourceContentToken": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+      "targetVorId": "97fcb0af-4428-4386-8603-01e5d1a5c513",
+      "expectedTargetVersion": "2",
+      "replaceConfirmed": true,
+      "name": null,
+      "actorName": "Чужое имя из тела"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "X-Correlation-Id": "000026b8-0000-4000-8000-0000000003e5"
+    },
+    "body": {
+      "url": "https://tender.example.invalid/tenders/000026b8-0000-4000-8000-0000000003db?tab=package#vor-97fcb0af-4428-4386-8603-01e5d1a5c513",
+      "linkId": "31faccce-af45-47ce-9935-8112b893119b",
+      "status": "linked",
+      "replaced": {
+        "linkId": "e77b163f-6f1c-42e8-bcbf-4838905e2e4c",
+        "sourceVorId": "000026b8-0000-4000-8000-0000000000b4"
+      },
+      "actuality": "not_released",
+      "targetVorId": "97fcb0af-4428-4386-8603-01e5d1a5c513",
+      "targetVersion": "3",
+      "sourceContentToken": "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+    }
+  }
+}

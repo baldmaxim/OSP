@@ -1,0 +1,575 @@
+[
+  {
+    "name": "Пустой объект",
+    "input": {},
+    "jcs": "{}",
+    "hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  {
+    "name": "Простые значения: null, булевы, строка, целое",
+    "input": {"e":1,"d":"x","c":false,"b":true,"a":null},
+    "jcs": "{\"a\":null,\"b\":true,\"c\":false,\"d\":\"x\",\"e\":1}",
+    "hash": "51dfa75496db3409c1eb01519c77d6758455b47219b65de5ee627b29bda45d80"
+  },
+  {
+    "name": "Пустые строка, объект и массив",
+    "input": {"s":"","o":{},"a":[]},
+    "jcs": "{\"a\":[],\"o\":{},\"s\":\"\"}",
+    "hash": "c127f9b3c6f4233b3976f8e2d54486ab15f9a46cfa50fc14ae6d0787d1ac2917"
+  },
+  {
+    "name": "Строка с цифрой и число — разные значения",
+    "input": {"a":"1","b":1},
+    "jcs": "{\"a\":\"1\",\"b\":1}",
+    "hash": "d26d28d4391eb2eff74413f6476e8d0fabc1b005d73f65d40bc6343e6062ae3c"
+  },
+  {
+    "name": "Кириллица в значениях и ключах (ключи по кодовым единицам: «город» раньше «имя»)",
+    "input": {"имя":"Заявка № 15-26","город":"Москва"},
+    "jcs": "{\"город\":\"Москва\",\"имя\":\"Заявка № 15-26\"}",
+    "hash": "0e79e7831ff72aee5f56ecc3f6762bc77956f04e596190bfb5a6c8a98f23f7c3"
+  },
+  {
+    "name": "Кавычки-ёлочки, рубль, номер, ё",
+    "input": {"s":"«Ёлочки» ёж 1 500,00 ₽ № 7"},
+    "jcs": "{\"s\":\"«Ёлочки» ёж 1 500,00 ₽ № 7\"}",
+    "hash": "ffc9cf764406a277a0e84d8865d2961dab0c03ba6f7a6d03815083ac544f7978"
+  },
+  {
+    "name": "Эмодзи записан парой \\ud83d\\ude00 — в канонической записи сам символ",
+    "input": {"s":"ok \ud83d\ude00 ✓"},
+    "jcs": "{\"s\":\"ok 😀 ✓\"}",
+    "hash": "9eb26f6b10f0999268b94108063360293c527bd9de0a327dcef786c097266d02"
+  },
+  {
+    "name": "Эмодзи записан самим символом — тот же хеш, что у записи парой",
+    "input": {"s":"ok 😀 ✓"},
+    "jcs": "{\"s\":\"ok 😀 ✓\"}",
+    "hash": "9eb26f6b10f0999268b94108063360293c527bd9de0a327dcef786c097266d02"
+  },
+  {
+    "name": "Не экранируются: U+007F, U+0080, неразрывный пробел U+00A0, разделители строк U+2028 и U+2029",
+    "input": {"s":"a\u007fb\u0080c\u00a0d\u2028e\u2029f"},
+    "jcs": "{\"s\":\"a\u007fb\u0080c\u00a0d\u2028e\u2029f\"}",
+    "hash": "58d0c0d4c3bcb63ca3f9d0411b26ba724f745431699bf7928d789497cdc83595"
+  },
+  {
+    "name": "Экранирование: кавычка, обратная косая; прямая косая не экранируется",
+    "input": {"s":"a\"b\\c\/d"},
+    "jcs": "{\"s\":\"a\\\"b\\\\c/d\"}",
+    "hash": "8bc0c38b54488748f10993b678e6de8080032f56fec6e5657b2597286ff89fe5"
+  },
+  {
+    "name": "Управляющие символы U+0000–U+001F: короткие \\b \\t \\n \\f \\r, остальные \\u00xx строчными",
+    "input": {"c":"\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u0009\u000A\u000B\u000C\u000D\u000E\u000F\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F"},
+    "jcs": "{\"c\":\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"}",
+    "hash": "151bcbea35ceb1af79368d5a88b79d56e3aacde3ff9fcb018182e39c61707fb8"
+  },
+  {
+    "name": "Экранирование в ключах: кавычка, обратная косая, перевод строки",
+    "input": {"e\nf":3,"c\\d":2,"a\"b":1},
+    "jcs": "{\"a\\\"b\":1,\"c\\\\d\":2,\"e\\nf\":3}",
+    "hash": "5a1ba7f4ef8adc24403291bf8c05a67b40102bd2c3cfbfbb8a87db9a2022112e"
+  },
+  {
+    "name": "Вложенность: объекты в массивах в объектах, пустые {} и []",
+    "input": {"z":[[],[[]],{}],"a":[{"b":[{"c":1},{"c":[]}],"a":{}}]},
+    "jcs": "{\"a\":[{\"a\":{},\"b\":[{\"c\":1},{\"c\":[]}]}],\"z\":[[],[[]],{}]}",
+    "hash": "05385c119ca33086acc25807935884bc8b44870bc2fa6473bb772d50c948ddfc"
+  },
+  {
+    "name": "Массив сохраняет порядок элементов",
+    "input": {"a":[3,1,2,"b","a",null]},
+    "jcs": "{\"a\":[3,1,2,\"b\",\"a\",null]}",
+    "hash": "37a92ca0c2788192b20bb1a8f6a362e5ec7dc630b478e360173ffae847b638c6"
+  },
+  {
+    "name": "Числа: ноль, отрицательные",
+    "input": {"a":0,"b":-1,"c":-0.5,"d":-1000000},
+    "jcs": "{\"a\":0,\"b\":-1,\"c\":-0.5,\"d\":-1000000}",
+    "hash": "1fbbc24b25a0444aced6da5005ccfb9836dbe8d457f355bc23f276723c7d136b"
+  },
+  {
+    "name": "Минус ноль записывается как 0",
+    "input": {"a":-0,"b":0},
+    "jcs": "{\"a\":0,\"b\":0}",
+    "hash": "c82eac97ef55b2f05b20616da2e88f9459043ceb8aee7715dba4c730c3abd278"
+  },
+  {
+    "name": "Большие целые до 2^53−1",
+    "input": {"max":9007199254740991,"min":-9007199254740991,"m":1000000000000},
+    "jcs": "{\"m\":1000000000000,\"max\":9007199254740991,\"min\":-9007199254740991}",
+    "hash": "6b15d8386f581282fa6951af159a0fba5c4f40fb76d72ff224724b079f760387"
+  },
+  {
+    "name": "Дробные числа записываются заново: 4.50 → 4.5, 1.0 → 1, 1.5e2 → 150, 2e-3 → 0.002",
+    "input": {"a":0.1,"b":4.50,"c":333333333.3333333,"d":1.0,"e":1.5e2,"f":2e-3,"g":0.30000000000000004},
+    "jcs": "{\"a\":0.1,\"b\":4.5,\"c\":333333333.3333333,\"d\":1,\"e\":150,\"f\":0.002,\"g\":0.30000000000000004}",
+    "hash": "435ca1bf4fe770e46cc3eb35410b3a2deee201fad5849ca2602554b1e77a9b92"
+  },
+  {
+    "name": "Порядки величины: 1e20 цифрами, 1e+21, 1e-6 цифрами, 1e-7, 1e+30, 1e-27",
+    "input": {"a":1e20,"b":1e21,"c":1e-6,"d":1e-7,"e":1E30,"f":0.000000000000000000000000001},
+    "jcs": "{\"a\":100000000000000000000,\"b\":1e+21,\"c\":0.000001,\"d\":1e-7,\"e\":1e+30,\"f\":1e-27}",
+    "hash": "d89ed1958a8c3d066479250d58e644880a9086b1a1986ed5e605dfc6e1b6ade0"
+  },
+  {
+    "name": "Порядок ключей, вариант А: 10, 2, B, a, Я, б, я, ё (по кодовым единицам UTF-16)",
+    "input": {"10":"k10","2":"k2","B":"kB","a":"ka","Я":"kЯ","б":"kб","я":"kя","ё":"kё"},
+    "jcs": "{\"10\":\"k10\",\"2\":\"k2\",\"B\":\"kB\",\"a\":\"ka\",\"Я\":\"kЯ\",\"б\":\"kб\",\"я\":\"kя\",\"ё\":\"kё\"}",
+    "hash": "b45a72067e67f4034dd022ca9f1c05203821ac12305d3f1032e9ce78d61d3926"
+  },
+  {
+    "name": "Порядок ключей, вариант Б: те же данные в другом порядке — тот же хеш",
+    "input": {"ё":"kё","a":"ka","я":"kя","2":"k2","Я":"kЯ","B":"kB","б":"kб","10":"k10"},
+    "jcs": "{\"10\":\"k10\",\"2\":\"k2\",\"B\":\"kB\",\"a\":\"ka\",\"Я\":\"kЯ\",\"б\":\"kб\",\"я\":\"kя\",\"ё\":\"kё\"}",
+    "hash": "b45a72067e67f4034dd022ca9f1c05203821ac12305d3f1032e9ce78d61d3926"
+  },
+  {
+    "name": "Порядок ключей: суррогатная пара раньше U+FF61 (кодовые единицы UTF-16, а не кодовые точки)",
+    "input": {"\uff61":2,"\ud83d\ude00":1},
+    "jcs": "{\"😀\":1,\"｡\":2}",
+    "hash": "88954a1c73177a8dd8c59046f982693fbcfb908d08fbe5b06e82868052487feb"
+  },
+  {
+    "name": "Порядок ключей: короткий раньше длинного с тем же началом",
+    "input": {"ab":2,"a":1,"":0,"aa":3},
+    "jcs": "{\"\":0,\"a\":1,\"aa\":3,\"ab\":2}",
+    "hash": "c3cac9e225638af513740741775808dfb7fe7d6b095459f3a27233c63488ee60"
+  },
+  {
+    "name": "Вложенные объекты: ключи сортируются на каждом уровне",
+    "input": {"b":{"y":1,"x":{"d":4,"c":3}},"a":[{"q":1,"p":2}]},
+    "jcs": "{\"a\":[{\"p\":2,\"q\":1}],\"b\":{\"x\":{\"c\":3,\"d\":4},\"y\":1}}",
+    "hash": "c4f88010bff821115b7cc7065b2111d51a328f69060505a1aa473aac1d4e6836"
+  },
+  {
+    "name": "Поле со значением null",
+    "input": {"a":1,"b":null},
+    "jcs": "{\"a\":1,\"b\":null}",
+    "hash": "46e0ff59f6164548317489fbea1133a48f7a83c325c3535e44559c9619afb76b"
+  },
+  {
+    "name": "Поле отсутствует — не то же самое, что null",
+    "input": {"a":1},
+    "jcs": "{\"a\":1}",
+    "hash": "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"
+  },
+  {
+    "name": "Пустой массив вместо отсутствующего поля — другое значение",
+    "input": {"a":1,"b":[]},
+    "jcs": "{\"a\":1,\"b\":[]}",
+    "hash": "f87e4099e9be5e75094e0a4f46d3dc18a9c37429314a5a2490fb78d31e7e170c"
+  },
+  {
+    "name": "Верхний hash не входит в расчёт: хеш такой же, как у {\"a\":1}",
+    "input": {"hash":"мусор, не хеш","a":1},
+    "jcs": "{\"a\":1}",
+    "hash": "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"
+  },
+  {
+    "name": "Верхний hash любого вида не входит в расчёт (здесь объект)",
+    "input": {"a":1,"hash":{"x":[1,2]}},
+    "jcs": "{\"a\":1}",
+    "hash": "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"
+  },
+  {
+    "name": "Вложенный hash входит в расчёт",
+    "input": {"a":{"hash":"x"}},
+    "jcs": "{\"a\":{\"hash\":\"x\"}}",
+    "hash": "c920150b2d9ed6ae01476c704ec0feb2867aefad836eed9cf0d3c6a37e301384"
+  },
+  {
+    "name": "Вложенный hash в элементе массива входит в расчёт, верхний — нет",
+    "input": {"hash":"000","list":[{"id":"a","hash":"x"}]},
+    "jcs": "{\"list\":[{\"hash\":\"x\",\"id\":\"a\"}]}",
+    "hash": "a8b85e3675b1da13de6ad075a87179c2eadc4a5672319322c4fab47cb3454ad5"
+  },
+  {
+    "name": "Пример RFC 8785, раздел 3.2.2 (numbers, string, literals)",
+    "input": {"numbers":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001],"string":"\u20ac$\u000F\u000aA'\u0042\u0022\u005c\\\"/","literals":[null,true,false]},
+    "jcs": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}",
+    "hash": "2d5e01a318d0f0879ab568c4be289c8b1f64ef8921a53c6277d5e069978baacb"
+  },
+  {
+    "name": "Пакет заявки (ТЗ, п. 4.3): вымышленные данные, hash — собственный хеш пакета",
+    "input": {
+      "schema": 1,
+      "hash": "2845289b6a0caa3595518c70e4d1db5defa9ebff8d8a595288a7bece94cff790",
+      "request": {
+        "id": "8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051",
+        "number": 1051,
+        "type": "ds",
+        "status": "in_progress",
+        "priority": null,
+        "labels": [],
+        "dueDate": "2026-12-20",
+        "docNumber": "3",
+        "docDate": "2026-12-10",
+        "notes": "Срок — до 20.12.\nСумма по смете: 1 250 000,5 ₽ (без НДС).",
+        "emailLink": null,
+        "object": {
+          "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "name": "ЖК «Северный парк»",
+          "code": "NP"
+        },
+        "counterparty": {
+          "id": "4d3c2b1a-0f9e-4d8c-9b7a-6f5e4d3c2b1a",
+          "name": "ООО «Тестовый фасад»",
+          "inn": "7700000000"
+        },
+        "tenderId": null,
+        "author": {
+          "id": "2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c",
+          "name": "Сотрудник ОСП"
+        },
+        "assignees": [
+          {
+            "id": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d",
+            "name": "Юрист ОСП"
+          }
+        ],
+        "manualAssignees": [
+          "Внешний консультант"
+        ],
+        "psdcResponsible": null,
+        "steps": [
+          {
+            "id": "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f",
+            "title": "Сверить реквизиты",
+            "done": true
+          },
+          {
+            "id": "d4e5f6a7-b8c9-4dae-8f10-2b3c4d5e6f70",
+            "title": "Согласовать «срок» с подрядчиком",
+            "done": false
+          }
+        ],
+        "contractId": "6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168",
+        "createdAt": "2026-12-10T07:12:31.512Z",
+        "archivedAt": null,
+        "deletedAt": null
+      },
+      "files": [
+        {
+          "id": "e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b",
+          "category": "general",
+          "name": "ДС № 3 к ДП 15-26.docx",
+          "size": 48213,
+          "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "sha256": "714b750f13715e97735c0ba117d24da205a01f329c46a6453eb535300188c063",
+          "uploadedAt": "2026-12-10T07:15:02.004Z",
+          "uploadedBy": {
+            "id": "2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c",
+            "name": "Сотрудник ОСП"
+          },
+          "note": null
+        },
+        {
+          "id": "a9b8c7d6-e5f4-4a3b-9c2d-1e0f9a8b7c6d",
+          "category": "doc_check_chat",
+          "name": "Замечания 11.12.pdf",
+          "size": 1048576,
+          "mime": "application/pdf",
+          "sha256": null,
+          "uploadedAt": "2026-12-11T08:00:00.000Z",
+          "uploadedBy": {
+            "id": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d",
+            "name": "Юрист ОСП"
+          },
+          "note": "Скан с пометками"
+        }
+      ],
+      "messages": [
+        {
+          "id": "f0e1d2c3-b4a5-4968-8776-655443322110",
+          "at": "2026-12-11T08:00:00.000Z",
+          "author": {
+            "id": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d",
+            "name": "Юрист ОСП"
+          },
+          "text": "Замечания во вложении:\n1. п. 2.1 — «срок» не согласован\n2. добавить \"НДС 20%\" и № приложения\t(см. файл)",
+          "fileIds": [
+            "a9b8c7d6-e5f4-4a3b-9c2d-1e0f9a8b7c6d"
+          ]
+        },
+        {
+          "id": "f0e1d2c3-b4a5-4968-8776-655443322111",
+          "at": "2026-12-11T09:30:15.100Z",
+          "author": {
+            "id": "2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c",
+            "name": "Сотрудник ОСП"
+          },
+          "text": "Принято 👍",
+          "fileIds": []
+        }
+      ],
+      "history": [
+        {
+          "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+          "at": "2026-12-10T07:12:31.512Z",
+          "actor": {
+            "name": "Сотрудник ОСП",
+            "role": "employee"
+          },
+          "event": "created",
+          "field": null,
+          "old": null,
+          "new": null,
+          "description": "Заявка создана"
+        },
+        {
+          "id": "2b3c4d5e-6f70-4b8c-9d0e-1f2a3b4c5d6e",
+          "at": "2026-12-10T07:20:00.000Z",
+          "actor": {
+            "name": "Сотрудник ОСП",
+            "role": "employee"
+          },
+          "event": "field_changed",
+          "field": "docNumber",
+          "old": "2",
+          "new": "3",
+          "description": "Номер документа: 2 → 3"
+        },
+        {
+          "id": "3c4d5e6f-7081-4c9d-8e1f-2a3b4c5d6e7f",
+          "at": "2026-12-11T07:40:10.250Z",
+          "actor": {
+            "name": "Юрист ОСП",
+            "role": "lawyer"
+          },
+          "event": "status_changed",
+          "field": "status",
+          "old": "new",
+          "new": "in_progress",
+          "description": "Статус: Новые заявки → В работе"
+        },
+        {
+          "id": "4d5e6f70-8192-4dae-9f20-3b4c5d6e7f80",
+          "at": "2026-12-11T07:41:00.000Z",
+          "actor": {
+            "name": "Юрист ОСП",
+            "role": "lawyer"
+          },
+          "event": "assignee_added",
+          "field": "assignees",
+          "old": [],
+          "new": [
+            {
+              "id": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d",
+              "name": "Юрист ОСП"
+            }
+          ],
+          "description": "Исполнитель: Юрист ОСП"
+        },
+        {
+          "id": "5e6f7081-92a3-4ebf-8031-4c5d6e7f8091",
+          "at": "2026-12-11T07:50:00.000Z",
+          "actor": {
+            "name": "Юрист ОСП",
+            "role": "lawyer"
+          },
+          "event": "steps_changed",
+          "field": "stepsDone",
+          "old": 0,
+          "new": 1,
+          "description": "Выполнено пунктов: 0 → 1"
+        },
+        {
+          "id": "6f708192-a3b4-4fc0-9142-5d6e7f8091a2",
+          "at": "2026-12-11T08:00:00.000Z",
+          "actor": {
+            "name": "Юрист ОСП",
+            "role": "lawyer"
+          },
+          "event": "labels_changed",
+          "field": "labels",
+          "old": [
+            "срочно"
+          ],
+          "new": [],
+          "description": "Метки: срочно → —"
+        },
+        {
+          "id": "70819233-b4c5-40d1-8253-6e7f8091a2b3",
+          "at": "2026-12-11T10:00:00.000Z",
+          "actor": {
+            "name": "Сотрудник ОСП",
+            "role": "employee"
+          },
+          "event": "contract_linked",
+          "field": "contractId",
+          "old": null,
+          "new": "6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168",
+          "description": "Создана запись реестра ID 2168"
+        }
+      ]
+    },
+    "jcs": "{\"files\":[{\"category\":\"general\",\"id\":\"e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b\",\"mime\":\"application/vnd.openxmlformats-officedocument.wordprocessingml.document\",\"name\":\"ДС № 3 к ДП 15-26.docx\",\"note\":null,\"sha256\":\"714b750f13715e97735c0ba117d24da205a01f329c46a6453eb535300188c063\",\"size\":48213,\"uploadedAt\":\"2026-12-10T07:15:02.004Z\",\"uploadedBy\":{\"id\":\"2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c\",\"name\":\"Сотрудник ОСП\"}},{\"category\":\"doc_check_chat\",\"id\":\"a9b8c7d6-e5f4-4a3b-9c2d-1e0f9a8b7c6d\",\"mime\":\"application/pdf\",\"name\":\"Замечания 11.12.pdf\",\"note\":\"Скан с пометками\",\"sha256\":null,\"size\":1048576,\"uploadedAt\":\"2026-12-11T08:00:00.000Z\",\"uploadedBy\":{\"id\":\"7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d\",\"name\":\"Юрист ОСП\"}}],\"history\":[{\"actor\":{\"name\":\"Сотрудник ОСП\",\"role\":\"employee\"},\"at\":\"2026-12-10T07:12:31.512Z\",\"description\":\"Заявка создана\",\"event\":\"created\",\"field\":null,\"id\":\"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d\",\"new\":null,\"old\":null},{\"actor\":{\"name\":\"Сотрудник ОСП\",\"role\":\"employee\"},\"at\":\"2026-12-10T07:20:00.000Z\",\"description\":\"Номер документа: 2 → 3\",\"event\":\"field_changed\",\"field\":\"docNumber\",\"id\":\"2b3c4d5e-6f70-4b8c-9d0e-1f2a3b4c5d6e\",\"new\":\"3\",\"old\":\"2\"},{\"actor\":{\"name\":\"Юрист ОСП\",\"role\":\"lawyer\"},\"at\":\"2026-12-11T07:40:10.250Z\",\"description\":\"Статус: Новые заявки → В работе\",\"event\":\"status_changed\",\"field\":\"status\",\"id\":\"3c4d5e6f-7081-4c9d-8e1f-2a3b4c5d6e7f\",\"new\":\"in_progress\",\"old\":\"new\"},{\"actor\":{\"name\":\"Юрист ОСП\",\"role\":\"lawyer\"},\"at\":\"2026-12-11T07:41:00.000Z\",\"description\":\"Исполнитель: Юрист ОСП\",\"event\":\"assignee_added\",\"field\":\"assignees\",\"id\":\"4d5e6f70-8192-4dae-9f20-3b4c5d6e7f80\",\"new\":[{\"id\":\"7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d\",\"name\":\"Юрист ОСП\"}],\"old\":[]},{\"actor\":{\"name\":\"Юрист ОСП\",\"role\":\"lawyer\"},\"at\":\"2026-12-11T07:50:00.000Z\",\"description\":\"Выполнено пунктов: 0 → 1\",\"event\":\"steps_changed\",\"field\":\"stepsDone\",\"id\":\"5e6f7081-92a3-4ebf-8031-4c5d6e7f8091\",\"new\":1,\"old\":0},{\"actor\":{\"name\":\"Юрист ОСП\",\"role\":\"lawyer\"},\"at\":\"2026-12-11T08:00:00.000Z\",\"description\":\"Метки: срочно → —\",\"event\":\"labels_changed\",\"field\":\"labels\",\"id\":\"6f708192-a3b4-4fc0-9142-5d6e7f8091a2\",\"new\":[],\"old\":[\"срочно\"]},{\"actor\":{\"name\":\"Сотрудник ОСП\",\"role\":\"employee\"},\"at\":\"2026-12-11T10:00:00.000Z\",\"description\":\"Создана запись реестра ID 2168\",\"event\":\"contract_linked\",\"field\":\"contractId\",\"id\":\"70819233-b4c5-40d1-8253-6e7f8091a2b3\",\"new\":\"6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168\",\"old\":null}],\"messages\":[{\"at\":\"2026-12-11T08:00:00.000Z\",\"author\":{\"id\":\"7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d\",\"name\":\"Юрист ОСП\"},\"fileIds\":[\"a9b8c7d6-e5f4-4a3b-9c2d-1e0f9a8b7c6d\"],\"id\":\"f0e1d2c3-b4a5-4968-8776-655443322110\",\"text\":\"Замечания во вложении:\\n1. п. 2.1 — «срок» не согласован\\n2. добавить \\\"НДС 20%\\\" и № приложения\\t(см. файл)\"},{\"at\":\"2026-12-11T09:30:15.100Z\",\"author\":{\"id\":\"2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c\",\"name\":\"Сотрудник ОСП\"},\"fileIds\":[],\"id\":\"f0e1d2c3-b4a5-4968-8776-655443322111\",\"text\":\"Принято 👍\"}],\"request\":{\"archivedAt\":null,\"assignees\":[{\"id\":\"7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d\",\"name\":\"Юрист ОСП\"}],\"author\":{\"id\":\"2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c\",\"name\":\"Сотрудник ОСП\"},\"contractId\":\"6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168\",\"counterparty\":{\"id\":\"4d3c2b1a-0f9e-4d8c-9b7a-6f5e4d3c2b1a\",\"inn\":\"7700000000\",\"name\":\"ООО «Тестовый фасад»\"},\"createdAt\":\"2026-12-10T07:12:31.512Z\",\"deletedAt\":null,\"docDate\":\"2026-12-10\",\"docNumber\":\"3\",\"dueDate\":\"2026-12-20\",\"emailLink\":null,\"id\":\"8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051\",\"labels\":[],\"manualAssignees\":[\"Внешний консультант\"],\"notes\":\"Срок — до 20.12.\\nСумма по смете: 1 250 000,5 ₽ (без НДС).\",\"number\":1051,\"object\":{\"code\":\"NP\",\"id\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"name\":\"ЖК «Северный парк»\"},\"priority\":null,\"psdcResponsible\":null,\"status\":\"in_progress\",\"steps\":[{\"done\":true,\"id\":\"c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f\",\"title\":\"Сверить реквизиты\"},{\"done\":false,\"id\":\"d4e5f6a7-b8c9-4dae-8f10-2b3c4d5e6f70\",\"title\":\"Согласовать «срок» с подрядчиком\"}],\"tenderId\":null,\"type\":\"ds\"},\"schema\":1}",
+    "hash": "2845289b6a0caa3595518c70e4d1db5defa9ebff8d8a595288a7bece94cff790"
+  },
+  {
+    "name": "Пакет заявки с пустыми списками и null (удалённая заявка без объекта и контрагента)",
+    "input": {
+      "schema": 1,
+      "hash": "cb980cdae36200623504f12f32fc9649e539cca9c88c6eea7b777db2a40ac5e2",
+      "request": {
+        "id": "3b9e7a10-5c2d-4f48-8e61-7a0d9c4b1052",
+        "number": 1052,
+        "type": "dp",
+        "status": "new",
+        "priority": null,
+        "labels": [],
+        "dueDate": null,
+        "docNumber": null,
+        "docDate": null,
+        "notes": null,
+        "emailLink": null,
+        "object": null,
+        "counterparty": null,
+        "tenderId": null,
+        "author": {
+          "id": null,
+          "name": "Сотрудник ОСП"
+        },
+        "assignees": [],
+        "manualAssignees": [],
+        "psdcResponsible": null,
+        "steps": [],
+        "contractId": null,
+        "createdAt": "2026-12-12T05:00:00.000Z",
+        "archivedAt": null,
+        "deletedAt": "2026-12-13T09:00:00.000Z"
+      },
+      "files": [],
+      "messages": [],
+      "history": []
+    },
+    "jcs": "{\"files\":[],\"history\":[],\"messages\":[],\"request\":{\"archivedAt\":null,\"assignees\":[],\"author\":{\"id\":null,\"name\":\"Сотрудник ОСП\"},\"contractId\":null,\"counterparty\":null,\"createdAt\":\"2026-12-12T05:00:00.000Z\",\"deletedAt\":\"2026-12-13T09:00:00.000Z\",\"docDate\":null,\"docNumber\":null,\"dueDate\":null,\"emailLink\":null,\"id\":\"3b9e7a10-5c2d-4f48-8e61-7a0d9c4b1052\",\"labels\":[],\"manualAssignees\":[],\"notes\":null,\"number\":1052,\"object\":null,\"priority\":null,\"psdcResponsible\":null,\"status\":\"new\",\"steps\":[],\"tenderId\":null,\"type\":\"dp\"},\"schema\":1}",
+    "hash": "cb980cdae36200623504f12f32fc9649e539cca9c88c6eea7b777db2a40ac5e2"
+  },
+  {
+    "name": "Пакет записи реестра (ТЗ, п. 4.4): вымышленные данные, hash — собственный хеш пакета",
+    "input": {
+      "schema": 1,
+      "hash": "f2470ae3e80b459d6b5de7707210ecc33e10a596e709d9d1e7700e3352499273",
+      "contract": {
+        "id": "6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168",
+        "displayId": 2168,
+        "type": "ds_extra",
+        "status": "in_work",
+        "number": "3",
+        "date": "2026-12-10",
+        "subject": "Устройство навесного фасада «Северный парк»",
+        "objectId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        "counterparties": [
+          {
+            "id": "4d3c2b1a-0f9e-4d8c-9b7a-6f5e4d3c2b1a",
+            "name": "ООО «Тестовый фасад»",
+            "inn": "7700000000"
+          }
+        ],
+        "parentId": "1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134",
+        "rootId": "1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134",
+        "requestId": "8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051",
+        "tenderId": null,
+        "acceptedDate": "2026-12-11",
+        "signedDate": null,
+        "createdAt": "2026-12-10T07:12:31.900Z",
+        "deletedAt": null
+      },
+      "appendices": [
+        {
+          "id": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a",
+          "parentId": null,
+          "number": null,
+          "sortOrder": 1,
+          "name": "ПСДЦ",
+          "approvedObject": true,
+          "approvedCounterparty": false,
+          "notes": null
+        },
+        {
+          "id": "8c7b6a59-4e3d-4c2b-9a19-0e9d8c7b6a58",
+          "parentId": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a",
+          "number": "1.1",
+          "sortOrder": 2,
+          "name": "Смета № 1 — «фасад»",
+          "approvedObject": false,
+          "approvedCounterparty": false,
+          "notes": "Расчёт в ₽"
+        }
+      ],
+      "files": [
+        {
+          "id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e",
+          "category": "concept_agreement",
+          "name": "Понятийное соглашение.pdf",
+          "size": 204800,
+          "mime": "application/pdf",
+          "sha256": "95425e1e243983045e709a7cd39012b6fb4d4b2d27959fb377bdaffcb876981f",
+          "uploadedAt": "2026-12-10T08:00:00.000Z",
+          "uploadedBy": {
+            "id": "2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c",
+            "name": "Сотрудник ОСП"
+          },
+          "note": null
+        }
+      ]
+    },
+    "jcs": "{\"appendices\":[{\"approvedCounterparty\":false,\"approvedObject\":true,\"id\":\"9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a\",\"name\":\"ПСДЦ\",\"notes\":null,\"number\":null,\"parentId\":null,\"sortOrder\":1},{\"approvedCounterparty\":false,\"approvedObject\":false,\"id\":\"8c7b6a59-4e3d-4c2b-9a19-0e9d8c7b6a58\",\"name\":\"Смета № 1 — «фасад»\",\"notes\":\"Расчёт в ₽\",\"number\":\"1.1\",\"parentId\":\"9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a\",\"sortOrder\":2}],\"contract\":{\"acceptedDate\":\"2026-12-11\",\"counterparties\":[{\"id\":\"4d3c2b1a-0f9e-4d8c-9b7a-6f5e4d3c2b1a\",\"inn\":\"7700000000\",\"name\":\"ООО «Тестовый фасад»\"}],\"createdAt\":\"2026-12-10T07:12:31.900Z\",\"date\":\"2026-12-10\",\"deletedAt\":null,\"displayId\":2168,\"id\":\"6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168\",\"number\":\"3\",\"objectId\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"parentId\":\"1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134\",\"requestId\":\"8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051\",\"rootId\":\"1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134\",\"signedDate\":null,\"status\":\"in_work\",\"subject\":\"Устройство навесного фасада «Северный парк»\",\"tenderId\":null,\"type\":\"ds_extra\"},\"files\":[{\"category\":\"concept_agreement\",\"id\":\"b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e\",\"mime\":\"application/pdf\",\"name\":\"Понятийное соглашение.pdf\",\"note\":null,\"sha256\":\"95425e1e243983045e709a7cd39012b6fb4d4b2d27959fb377bdaffcb876981f\",\"size\":204800,\"uploadedAt\":\"2026-12-10T08:00:00.000Z\",\"uploadedBy\":{\"id\":\"2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c\",\"name\":\"Сотрудник ОСП\"}}],\"schema\":1}",
+    "hash": "f2470ae3e80b459d6b5de7707210ecc33e10a596e709d9d1e7700e3352499273"
+  },
+  {
+    "name": "Индекс (ТЗ, п. 4.2): без верхнего hash, у элементов hash совпадает с хешем пакета",
+    "input": {
+      "schema": 1,
+      "requests": [
+        {
+          "id": "8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051",
+          "number": 1051,
+          "hash": "2845289b6a0caa3595518c70e4d1db5defa9ebff8d8a595288a7bece94cff790"
+        },
+        {
+          "id": "3b9e7a10-5c2d-4f48-8e61-7a0d9c4b1052",
+          "number": 1052,
+          "hash": "cb980cdae36200623504f12f32fc9649e539cca9c88c6eea7b777db2a40ac5e2"
+        },
+        {
+          "id": "c47a2e95-0d18-4b6f-a3c9-52e8f1d70933",
+          "number": 1053,
+          "hash": "3b81a2dcb6c9b8e06ceaa729b04ff278b07f8a1c4777a991370e0b718370841f"
+        }
+      ],
+      "contracts": [
+        {
+          "id": "1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134",
+          "displayId": 134,
+          "hash": "f3a9e7d79a6f2a6be7a1e5af460ee374d671a898a4c9b870f9ec84017b11ec0e"
+        },
+        {
+          "id": "6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168",
+          "displayId": 2168,
+          "hash": "f2470ae3e80b459d6b5de7707210ecc33e10a596e709d9d1e7700e3352499273"
+        },
+        {
+          "id": "f2a81d36-9b4c-4e07-b5d2-6c3e9a1f0777",
+          "displayId": 2169,
+          "hash": "cb7a9c4c9363955ad6927fc7e74d6ad74097088b5021bde3cb14de4528978e8a"
+        }
+      ]
+    },
+    "jcs": "{\"contracts\":[{\"displayId\":134,\"hash\":\"f3a9e7d79a6f2a6be7a1e5af460ee374d671a898a4c9b870f9ec84017b11ec0e\",\"id\":\"1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134\"},{\"displayId\":2168,\"hash\":\"f2470ae3e80b459d6b5de7707210ecc33e10a596e709d9d1e7700e3352499273\",\"id\":\"6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168\"},{\"displayId\":2169,\"hash\":\"cb7a9c4c9363955ad6927fc7e74d6ad74097088b5021bde3cb14de4528978e8a\",\"id\":\"f2a81d36-9b4c-4e07-b5d2-6c3e9a1f0777\"}],\"requests\":[{\"hash\":\"2845289b6a0caa3595518c70e4d1db5defa9ebff8d8a595288a7bece94cff790\",\"id\":\"8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051\",\"number\":1051},{\"hash\":\"cb980cdae36200623504f12f32fc9649e539cca9c88c6eea7b777db2a40ac5e2\",\"id\":\"3b9e7a10-5c2d-4f48-8e61-7a0d9c4b1052\",\"number\":1052},{\"hash\":\"3b81a2dcb6c9b8e06ceaa729b04ff278b07f8a1c4777a991370e0b718370841f\",\"id\":\"c47a2e95-0d18-4b6f-a3c9-52e8f1d70933\",\"number\":1053}],\"schema\":1}",
+    "hash": "707dc15a3c3a6927934e1df5b6d5dd90d7f43e8097f6624663797c43617532e9"
+  },
+  {
+    "name": "Пустой индекс",
+    "input": {
+      "schema": 1,
+      "requests": [],
+      "contracts": []
+    },
+    "jcs": "{\"contracts\":[],\"requests\":[],\"schema\":1}",
+    "hash": "885e326d37de70b659a9a323ea4e4056624bd799b6b8684a7477311bddc40b3b"
+  }
+]

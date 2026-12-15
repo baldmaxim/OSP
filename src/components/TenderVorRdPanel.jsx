@@ -75,19 +75,23 @@ export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange, 
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
 
+  const reloadRequest=useRef(0)
   const reload = useCallback(async ({ notify = false } = {}) => {
+    const request=++reloadRequest.current
     setError(null)
     try {
       const next = await loadVorRd(tenderId)
+      if(request!==reloadRequest.current)return
       setData(next)
       if (notify) onChangeRef.current?.()
     } catch (err) {
+      if(request!==reloadRequest.current)return
       console.error('Ошибка загрузки ВОРов и РД:', err.message)
       setError(isMissingTableError(err, 'tender_rd_codes')
         ? 'Раздел недоступен: не применена миграция 20260901_tender_rd_codes.'
         : err.message)
     } finally {
-      setLoading(false)
+      if(request===reloadRequest.current)setLoading(false)
     }
   }, [tenderId])
 
@@ -99,7 +103,7 @@ export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange, 
   useEffect(() => {
     if (seenToken.current === refreshToken) return
     seenToken.current = refreshToken
-    reload()
+    setLoading(true);reload()
   }, [refreshToken, reload])
 
   // Шифры не загрузились (сеть/таймаут) — файлы показываем, но загрузку РД и правку

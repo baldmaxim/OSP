@@ -350,7 +350,9 @@ function readFile(body) {
   }
 }
 
-const sameFile = (row, file) => FINGERPRINT.every((k) => String(row[k] ?? '') === String(file[k] ?? ''))
+// Отпечаток SHA-256 сравнивается, только если клиент его заявил: пустой отпечаток досчитывает сервер (src/lib/docReviewHashes.js), и повтор
+// подтверждения без отпечатка (файл больше 256 МБ, сбой расчёта в браузере) после этого остаётся тем же файлом. Заявленный иной — другой файл.
+const sameFile = (row, file) => FINGERPRINT.every((k) => (k === 'sha256' && file.sha256 == null) || String(row[k] ?? '') === String(file[k] ?? ''))
 
 // Ключ объекта задан ключом операции: повтор пишет в тот же объект, а не плодит новые.
 const keyFor = (file) =>
@@ -531,7 +533,10 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
     // одного файла попадают в одну группу (вторая перечитывает строку). Ответ — id группы или [код, ответ].
     const ensureVersionGroup = async (doc) => {
       if (doc.version_group_id) return doc.version_group_id
-      const { data, error } = await supabase.from('s3_documents').update({ version_group_id: randomUUID() })
+      // У одиночной ВОР тендера id файла — будущий id живого слота.
+      // Остальные списки не меняют своё правило случайного id группы.
+      const groupId = doc.owner_type === 'tender' && ['vor', 'vor_statement'].includes(doc.doc_category) ? doc.id : randomUUID()
+      const { data, error } = await supabase.from('s3_documents').update({ version_group_id: groupId })
         .eq('id', doc.id).is('version_group_id', null).select('version_group_id')
       if (error) {
         if (error.code === '42501') return [403, { error: NO_RIGHT }]

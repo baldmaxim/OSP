@@ -193,6 +193,155 @@ describe('osp-api: обёртка транзакции — единственн�
       assert.ok(db.stats().total <= 2)
     } finally { await db.close() }
   })
+  it('абсолютный срок включает очередь pool; поздно выданное соединение не начинает транзакцию', async () => {
+    const db = open({ max: 1, connectionTimeoutMs: 2000 })
+    let entered, release, ran = false
+    const held = new Promise(resolve => { entered = resolve }), hold = new Promise(resolve => { release = resolve })
+    const owner = db.read(null, async () => { entered(); await hold })
+    try {
+      await held
+      const begin = performance.now()
+      await assert.rejects(db.write(null, async tx => { ran = true; await tx.query("insert into notes values(90,$1,'поздно')", [ADMIN.userId]) },
+        { deadlineAt: begin + 80 }), { code: 'OSP_DB_DEADLINE' })
+      assert.ok(performance.now() - begin < 600, 'не ждём штатный pool timeout')
+      assert.equal(ran, false)
+      release(); await owner
+      assert.equal((await db.read(null, tx => tx.query('select count(*)::int as n from notes where id=90'))).rows[0].n, 0)
+      assert.equal(ran, false)
+    } finally { release(); await owner.catch(() => {}); await db.close() }
+  })
+  it('абсолютный срок включает ожидание блокировки, откат и последующие команды', async () => {
+    const db = open({ max: 2, statementTimeoutMs: 15_000, lockTimeoutMs: 5000 })
+    let entered, release
+    const held = new Promise(resolve => { entered = resolve }), hold = new Promise(resolve => { release = resolve })
+    const owner = db.write(null, async tx => { await tx.query('select id from notes where id=1 for update'); entered(); await hold })
+    try {
+      await held
+      const begin = performance.now()
+      await assert.rejects(db.write(null, async tx => {
+        await tx.query("insert into notes values(91,$1,'откат')", [ADMIN.userId])
+        await tx.query("update notes set body='не записать' where id=1")
+      }, { deadlineAt: begin + 100 }), err => ['OSP_DB_DEADLINE','55P03','57014'].includes(err.code))
+      assert.ok(performance.now() - begin < 700)
+      release(); await owner
+      assert.equal((await db.read(null, tx => tx.query('select count(*)::int as n from notes where id=91'))).rows[0].n, 0)
+      assert.equal((await db.read(null, tx => tx.query('select body from notes where id=1'))).rows[0].body, 'админа')
+      const deadlineAt = performance.now() + 150
+      await db.read(null, tx => tx.query('select pg_sleep(0.09)'), { deadlineAt })
+      await assert.rejects(db.write(null, async tx => {
+        await tx.query('select pg_sleep(0.09)')
+        await tx.query("insert into notes values(92,$1,'поздно')", [ADMIN.userId])
+      }, { deadlineAt }), err => ['OSP_DB_DEADLINE','57014'].includes(err.code))
+      assert.equal((await db.read(null, tx => tx.query('select count(*)::int as n from notes where id=92'))).rows[0].n, 0)
+    } finally { release(); await owner.catch(() => {}); await db.close() }
+  })
+  it('срок/отмена в callback и барьер перед COMMIT не оставляют поздних записей', async () => {
+    const db = open()
+    let entered, release
+    const held = new Promise(resolve => { entered = resolve }), hold = new Promise(resolve => { release = resolve })
+    const controller = new AbortController()
+    let lateQuery = false
+    const pending = db.write(null, async tx => {
+      await tx.query("insert into notes values(93,$1,'откат')", [ADMIN.userId]); entered(); await hold
+      try { await tx.query("insert into notes values(94,$1,'поздно')", [ADMIN.userId]); lateQuery = true } catch { /* отмена */ }
+    }, { deadlineAt: performance.now()+1000, signal: controller.signal })
+    try {
+      await held; const refused = assert.rejects(pending, { code: 'OSP_DB_CANCELLED' }); controller.abort(); await refused
+      release(); await new Promise(resolve => setImmediate(resolve))
+      assert.equal(lateQuery, false)
+      let allowed = true
+      await assert.rejects(db.write(null, async tx => {
+        await tx.query("insert into notes values(95,$1,'откат')", [ADMIN.userId]); allowed = false
+      }, { deadlineAt: performance.now()+1000, canStart: () => allowed }), { code: 'OSP_DB_CANCELLED' })
+      assert.equal((await db.read(null, tx => tx.query('select count(*)::int as n from notes where id between 93 and 95'))).rows[0].n, 0)
+    } finally { release(); await pending.catch(() => {}); await db.close() }
+  })
+  it('абсолютный срок ограничивает recovery probe раньше его штатного тайм-аута', async () => {
+    const db = open({ connectionTimeoutMs: 1000, recoveryProbe: () => new Promise(() => {}) })
+    try {
+      const begin = performance.now()
+      await assert.rejects(db.read(null, () => assert.fail('нельзя начинать транзакцию'), { deadlineAt: begin + 90 }), { code: 'OSP_DB_DEADLINE' })
+      assert.ok(performance.now() - begin < 600)
+    } finally { await db.close() }
+  })
+  it('COMMIT: явный SQLSTATE не является неопределённым, потеря ACK после отправки COMMIT помечается отдельно', async () => {
+    pgdb.exec(`create table public.commit_probe(id int unique deferrable initially deferred);
+      alter table public.commit_probe owner to api_login;
+      create function public.commit_probe_delay() returns trigger language plpgsql as $$ begin
+        if new.id=42 then perform pg_sleep(0.5); end if;
+        if new.id=43 then raise exception using errcode='40003',message='Синтетический unknown'; end if;
+        return new; end $$;
+      create constraint trigger commit_probe_delay after insert on public.commit_probe deferrable initially deferred
+        for each row execute function public.commit_probe_delay();`)
+    const db=open()
+    try {
+      await assert.rejects(db.write(null,async tx=>{
+        await tx.query('insert into commit_probe values (1),(1)')
+      },{deadlineAt:performance.now()+1000,reportCommitUncertain:true}),{code:'23505'})
+      assert.equal((await db.read(null,tx=>tx.query('select count(*)::int n from commit_probe'))).rows[0].n,0)
+      await assert.rejects(db.write(null,tx=>tx.query('insert into commit_probe values (43)'),
+        {deadlineAt:performance.now()+1000,reportCommitUncertain:true}),{code:'OSP_DB_COMMIT_UNCERTAIN'})
+      // Срок прерывает именно COMMIT, где выполняется deferred trigger,
+      // а не callback с INSERT. Исход неизвестен вызывающему до повтора.
+      await assert.rejects(db.write(null,async tx=>{
+        await tx.query('insert into commit_probe values (42)')
+        // Только тест: не дать серверному statement_timeout превратить потерю
+        // ACK в явный SQLSTATE раньше дедлайна клиента.
+        await tx.query("select set_config('statement_timeout','0',true)")
+      },{deadlineAt:performance.now()+100,reportCommitUncertain:true}),{code:'OSP_DB_COMMIT_UNCERTAIN'})
+    } finally {await db.close()}
+  })
+  it('COMMIT: неизвестные системные и TLS ошибки после отправки не являются доказательством отката', async t => {
+    const {default: pg}=await import(path.join(SERVER,'node_modules','pg','esm','index.mjs'))
+    const db=open(),original=pg.Client.prototype.query
+    let simulated=null,dispatched=0
+    // Реальный COMMIT на временном PG успешно завершён. Моделируется лишь
+    // потеря его ответа между драйвером и обёрткой транзакции.
+    const probe=t.mock.method(pg.Client.prototype,'query',async function(query,...args){
+      const result=await original.call(this,query,...args)
+      if(query==='COMMIT'&&simulated){dispatched++;throw simulated}
+      return result
+    })
+    try {
+      const fatal=Object.assign(new pg.DatabaseError('Синтетический FATAL',0,'error'),{severity:'FATAL',code:'23505'})
+      for(const [i,err] of [
+        Object.assign(new Error('Синтетический TLS'),{code:'ERR_SSL_UNEXPECTED_EOF_WHILE_READING'}),
+        Object.assign(new Error('Синтетическая ошибка ОС'),{code:'EDQUOT'}),
+        Object.assign(new Error('Синтетическая ошибка ОС'),{code:'ENOSR'}),
+        fatal,
+      ].entries()){
+        simulated=err
+        await assert.rejects(db.write(null,tx=>tx.query('insert into notes values($1,$2,$3)',[110+i,ADMIN.userId,'записано']),
+          {deadlineAt:performance.now()+1000,reportCommitUncertain:true}),{code:'OSP_DB_COMMIT_UNCERTAIN'})
+        simulated=null
+        assert.equal((await db.read(null,tx=>tx.query('select count(*)::int n from notes where id=$1',[110+i]))).rows[0].n,1)
+      }
+      assert.equal(dispatched,4)
+      // Подтверждённый тег ROLLBACK не маскируется под успешный результат
+      // и не требует неопределённого HTTP-исхода.
+      await assert.rejects(db.write(null,async tx=>{
+        await tx.query('insert into notes values($1,$2,$3)',[120,ADMIN.userId,'откат'])
+        await assert.rejects(tx.query('insert into notes values($1,$2,$3)',[120,ADMIN.userId,'дубль']),{code:'23505'})
+      },{deadlineAt:performance.now()+1000,reportCommitUncertain:true}),{code:'OSP_DB_COMMIT_NOT_CONFIRMED'})
+      assert.equal((await db.read(null,tx=>tx.query('select count(*)::int n from notes where id=120'))).rows[0].n,0)
+    } finally {probe.mock.restore();await db.close()}
+  })
+  it('onOutstanding удерживает реальное завершение отсоединённого callback после срока', async () => {
+    const db=open();let enter,release,settlement,late=false,done=false
+    const entered=new Promise(r=>{enter=r}),hold=new Promise(r=>{release=r})
+    const pending=db.write(null,async tx=>{
+      await tx.query("insert into notes values(96,$1,'откат')",[ADMIN.userId]);enter();await hold
+      try{await tx.query("insert into notes values(97,$1,'поздно')",[ADMIN.userId]);late=true}catch{/* срок */}
+      done=true
+    },{deadlineAt:performance.now()+100,onOutstanding:promise=>{settlement=promise}})
+    try {
+      await entered;await assert.rejects(pending,{code:'OSP_DB_DEADLINE'})
+      assert.ok(settlement instanceof Promise);assert.equal(done,false)
+      release();await settlement
+      assert.equal(done,true);assert.equal(late,false)
+      assert.equal((await db.read(null,tx=>tx.query('select count(*)::int n from notes where id in (96,97)'))).rows[0].n,0)
+    } finally {release();await pending.catch(()=>{});await settlement;await db.close()}
+  })
 
   it('запись на реплике (25006) уничтожает соединение: следующая транзакция проходит на новом', async () => {
     const db = open({ max: 1 })

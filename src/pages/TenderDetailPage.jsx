@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import * as XLSX from 'xlsx'
 import { db } from '../api'
 import { fetchAllRowsParallel } from '../utils/fetchAllRows'
@@ -37,6 +37,10 @@ import TenderParticipantsSection from '../components/tender-screen/staff/TenderP
 import TenderDocLinks from '../components/tender-screen/staff/TenderDocLinks'
 import { countVorRdDocsByCategory, RD_CATEGORY, VOR_STATEMENT_CATEGORY, LEGACY_VOR_CATEGORY } from '../services/tenderVorRd'
 import { fetchTenderDocsBrief } from '../services/tenderDocs'
+import { replaceTenderEstimate, replaceSummary, loadEditorEstimateSnapshot } from '../services/tenderEstimate'
+import { isCurrentEstimateRow } from '../utils/tenderEstimateVersions'
+import { useEstimatLiveSummary, useEstimatPublicationRefresh } from '../hooks/useEstimatLive'
+import { liveSlotFromHash, liveCounts, canViewLivePrices } from '../utils/estimatLiveUiModel'
 // Порядок CSS важен: базовые стили таблиц (Tenders.css) → карточка (TenderDetail.css) → экран тендера (TenderScreen.css,
 // перебивает прежние правила шапки и вкладок) → шрифт и рабочий слой (workUi.css — последним).
 // Базовые стили таблиц (.data-table: ширина 100 %, шапка, выравнивание) — из реестра тендеров. Без этого
@@ -110,7 +114,10 @@ function numberDepth(s) {
 function TenderDetailPage() {
   const { tenderId } = useParams()
   const navigate = useNavigate()
-  const { userProfile, canEdit, scopedObjectIds, role } = useRole()
+  const location = useLocation()
+  const activeTenderId = useRef(tenderId)
+  activeTenderId.current = tenderId
+  const { userProfile, canEdit, canView, scopedObjectIds, role, isEmployee, previewActive, user } = useRole()
   // Рабочий слой экрана: окна и меню, вынесенные в <body>, оформляются под ui-work (workUi.css).
   useBodyClass('ui-work-portal')
   // Вкладка и подвкладка — в адресе (?tab=…&sub=…): F5 и прямая ссылка открывают то же место.
@@ -119,6 +126,16 @@ function TenderDetailPage() {
   const canEditTenders = canEdit('tenders')
 
   const [tender, setTender] = useState(null)
+  const liveAllowed = !!(isEmployee && tender?.id === tenderId && tender.tender_type !== 'materials'
+    && (canView('tenders') || canView('vors')) && !previewActive && (!scopedObjectIds.length || scopedObjectIds.includes(tender.object_id)))
+  const canLivePrices = canViewLivePrices({ allowed: liveAllowed && canView('estimat_prices'), previewActive,
+    scopeIds: scopedObjectIds, objectId: tender?.object_id })
+  const canLiveEdit = canEditTenders || canEdit('vors')
+  const liveAccessKey = JSON.stringify([role, user?.id || null, !!previewActive, !!liveAllowed, !!canLivePrices, !!canLiveEdit, !!canEditTenders, [...scopedObjectIds].sort()])
+  const liveRead = useEstimatLiveSummary({ tenderId, allowed: liveAllowed, status: tender?.status,
+    deletedAt: tender?.deleted_at, accessKey: liveAccessKey })
+  const selectedSlotId = activeTab === 'pkg' && activeSub === 'vor' ? liveSlotFromHash(location.hash) : null
+  const liveSummary = liveRead.data?.tenderId === tenderId && liveRead.data?.objectId === tender?.object_id ? liveRead.data : null
   // Примечания участников (utils/tenderNotesAccess.js): привязанный к объектам сотрудник их не видит. Руководитель
   // строительства в тендере основного строительства видит оба примечания — тендера и участников — только для чтения
   // (просьба пользователя 04.12.2026, как в реестре /tenders/construction).
@@ -146,7 +163,17 @@ function TenderDetailPage() {
   const [otherDocsMounted, setOtherDocsMounted] = useState(false)
 
   // task 259: смета тендера (импорт из Excel → проверка → сохранение)
-  const [estimateItems, setEstimateItems] = useState([])
+  // Все строки — только для КП по версиям. Для вкладки ВОР, экспорта и анализа
+  // расценок используем отдельную производную текущего состава.
+  const [editor,setEditor] = useState(null)
+  const editorReady=editor?.tenderId===tenderId && editor.status==='ready'
+  const confirmedEstimateTender=editorReady?tenderId:null
+  const allEstimateItems=useMemo(()=>editorReady?editor.snapshot.rows:[],[editorReady,editor])
+  const estimateItems = useMemo(() => allEstimateItems.filter(isCurrentEstimateRow), [allEstimateItems])
+  const previewBasis=useRef(null)
+  const estimateFileAttempt=useRef(0)
+  const estimateWrite=useRef(false)
+  const estimateRequest = useRef(0)
   const estimateFileRef = useRef(null)
   const [pendingWorkbook, setPendingWorkbook] = useState(null)
   const [estSheetNames, setEstSheetNames] = useState([])
@@ -222,6 +249,7 @@ function TenderDetailPage() {
   // категория 'vor' — «ВОРы и РД», 'tender_package' — «Тендерный пакет»
   // Файлы раздела «ВОРы и РД» по категориям: total — «Документы (N)» архива, rd — «РД k» на карточке и в подвкладке.
   const [vorRdCounts, setVorRdCounts] = useState({ total: 0, rd: 0, vor: 0 })
+  const vorRdCountRequest=useRef(0)
   const [packageDocsModalOpen, setPackageDocsModalOpen] = useState(false)
   // Окно «Документы (N)» строки архива «ВОРы и РД»: списки РД, ВОР и прежних файлов.
   const [vorRdDocsModalOpen, setVorRdDocsModalOpen] = useState(false)
@@ -245,11 +273,17 @@ function TenderDetailPage() {
   }
   // «ВОРы и РД» считаем по всем категориям раздела: РД (PDF), ВОР и файлы,
   // загруженные до разделения (миграция 20260918); тем же запросом — отдельно РД.
-  const refreshVorDocCount = async () => {
+  const refreshVorDocCount = async (invalidateOnError=false) => {
+    const request=++vorRdCountRequest.current
     try {
-      setVorRdCounts(await countVorRdDocsByCategory(tenderId))
+      const counts = await countVorRdDocsByCategory(tenderId)
+      if (activeTenderId.current===tenderId&&request===vorRdCountRequest.current){setVorRdCounts(counts);return true}
+      return false
     } catch (err) {
-      console.error('Ошибка загрузки счётчика ВОРов и РД:', err.message)
+      if(invalidateOnError===true){
+        if(activeTenderId.current===tenderId&&request===vorRdCountRequest.current)setVorRdCounts(v=>({...v,total:null,vor:null}))
+      }else console.error('Ошибка загрузки счётчика ВОРов и РД:', err.message)
+      return false
     }
   }
   const refreshPackageDocCount = () => refreshDocCount('tender_package', setPackageDocCount)
@@ -273,6 +307,10 @@ function TenderDetailPage() {
       setAuditLog([])
       setAuditLogError(null)
       setProposalsCount(null)
+      setEditor(null)
+      previewBasis.current=null
+      estimateFileAttempt.current++
+      setParsedEstimate(null)
       setSupplyPositions(null)
       setOtherDocsOpen(false)
       setOtherDocsMounted(false)
@@ -327,18 +365,19 @@ function TenderDetailPage() {
   // Страницы грузятся параллельно. Сортировка с тай-брейком по id обязательна:
   // row_number уникален только внутри одного ВОРа, и при нескольких ВОРах порядок
   // по нему одному неоднозначен — на границах страниц строки терялись/дублировались.
+  // Версии ВОР: намеренно читаем все (включая прежние для сравнения КП).
+  // Остальные потребители страницы получают только estimateItems (текущие).
   const fetchEstimateItems = async () => {
+    if(activeTenderId.current!==tenderId)return false
+    const request = ++estimateRequest.current
+    setEditor({tenderId,status:'loading'})
     try {
-      const all = await fetchAllRowsParallel((from, to, withCount) => db
-        .from('tender_estimate_items')
-        .select('*', withCount ? { count: 'exact' } : undefined)
-        .eq('tender_id', tenderId)
-        .order('row_number', { ascending: true })
-        .order('id', { ascending: true })
-        .range(from, to))
-      setEstimateItems(all)
-    } catch (err) {
-      console.error('Ошибка загрузки сметы:', err.message)
+      const snapshot = await loadEditorEstimateSnapshot(tenderId)
+      if (request === estimateRequest.current && activeTenderId.current===tenderId) { setEditor({tenderId,status:'ready',snapshot}); return true }
+      return false
+    } catch {
+      if (request === estimateRequest.current && activeTenderId.current===tenderId) setEditor({tenderId,status:'error'})
+      return false
     }
   }
 
@@ -387,11 +426,16 @@ function TenderDetailPage() {
 
   const handleEstimateFileSelect = async (e) => {
     const file = e.target.files[0]
-    if (!file) return
+    if (!file || !editorReady) return
+    const basis=editor.snapshot, attempt=++estimateFileAttempt.current
+    previewBasis.current=null
+    setParsedEstimate(null);setPendingWorkbook(null)
     try {
       const data = new Uint8Array(await file.arrayBuffer())
+      if (activeTenderId.current!==tenderId||attempt!==estimateFileAttempt.current) return
       const workbook = XLSX.read(data, { type: 'array' })
       const names = workbook.SheetNames || []
+      previewBasis.current=basis
       setPendingWorkbook(workbook)
       setEstSheetNames(names)
       setEstSelectedSheet(names[0] || '')
@@ -406,9 +450,9 @@ function TenderDetailPage() {
       setEstDocName(baseName)
       setShowEstimateModal(true)
     } catch (error) {
-      alert('Ошибка чтения файла: ' + error.message)
+      if(attempt===estimateFileAttempt.current&&activeTenderId.current===tenderId)alert('Ошибка чтения файла: ' + error.message)
     }
-    if (estimateFileRef.current) estimateFileRef.current.value = ''
+    if (attempt===estimateFileAttempt.current&&estimateFileRef.current) estimateFileRef.current.value = ''
   }
 
   // Распознаём строки в предпросмотр (БД ещё не трогаем — пользователь проверяет)
@@ -530,90 +574,77 @@ function TenderDetailPage() {
   }
 
   // Сохранение проверенной сметы в тендер.
-  // task 348: каждый ВОР сохраняется со своим estimate_name → несколько
-  // документов сосуществуют. Перезаписываем только items с этим же именем.
-  // task 366: batched insert to handle 2000+ row estimates safely.
+  // task 348: каждый ВОР сохраняется со своим estimate_name → несколько документов сосуществуют; заменяется только ВОР с этим
+  // именем. Версии ВОР (миграция 20270317): замена — одной функцией базы; на прежний состав есть КП — он остаётся прежней
+  // версией вместе с КП. Версия, которую видел пользователь, — из согласованного снимка редактора: ВОР успели изменить — отказ, страницу
+  // перечитываем.
   const handleSaveEstimate = async () => {
-    if (!parsedEstimate || parsedEstimate.length === 0) return
+    if (!editorReady || !previewBasis.current || !parsedEstimate || parsedEstimate.length === 0 || estimateWrite.current) return
+    const basis=previewBasis.current
+    estimateWrite.current=true
     const docName = (estDocName || '').trim() || 'Основная смета'
     setEstimateSaving(true)
+    estimateRequest.current++;setEditor({tenderId,status:'writing'})
     try {
-      const { error: delErr } = await db
-        .from('tender_estimate_items')
-        .delete()
-        .eq('tender_id', tenderId)
-        .eq('estimate_name', docName)
-      if (delErr) throw delErr
-      const payload = parsedEstimate.map(it => ({
-        ...it,
-        tender_id: tenderId,
-        estimate_name: docName,
-      }))
-      // task 366: chunk insert into 500-row batches
-      const CHUNK = 500
-      let insErr = null
-      for (let i = 0; i < payload.length; i += CHUNK) {
-        const chunk = payload.slice(i, i + CHUNK)
-        let { error: chunkErr } = await db
-          .from('tender_estimate_items')
-          .insert(chunk)
-        // Подстраховка: миграция outline_level ещё не применена — сохраняем без него
-        if (chunkErr && /outline_level/i.test(chunkErr.message || '')) {
-          const stripped = chunk.map(({ outline_level, ...rest }) => rest) // eslint-disable-line no-unused-vars
-          const retry = await db.from('tender_estimate_items').insert(stripped)
-          chunkErr = retry.error
-        }
-        // task 348: подстраховка для миграции original_row_number VARCHAR(20) → TEXT.
-        // Если ещё не применена, обрезаем длинные значения до 20 символов и пробуем снова.
-        if (chunkErr && /character varying\(20\)|value too long/i.test(chunkErr.message || '')) {
-          const truncated = chunk.map(it => ({
-            ...it,
-            original_row_number: it.original_row_number
-              ? String(it.original_row_number).slice(0, 20)
-              : it.original_row_number,
-          }))
-          const retry = await db.from('tender_estimate_items').insert(truncated)
-          chunkErr = retry.error
-        }
-        if (chunkErr) {
-          insErr = chunkErr
-          break
-        }
-      }
-      if (insErr) throw insErr
+      const result = await replaceTenderEstimate({
+        tenderId,
+        estimateName: docName,
+        rows: parsedEstimate,
+        expectedVersion: basis.docs.find(d=>d.name===docName)?.versionId ?? null,
+        versioned:basis.versioned,
+      })
+      if(activeTenderId.current!==tenderId)return
       setParsedEstimate(null)
       setPendingWorkbook(null)
-      await fetchEstimateItems()
+      previewBasis.current=null
+      const reloaded=await fetchEstimateItems()
       setSelectedDocName(docName) // показать только что сохранённый документ
-      alert(`ВОР «${docName}» сохранён: ${payload.length} позиций`)
+      alert((replaceSummary(docName, result) || `ВОР «${docName}» сохранён`)+(reloaded?'':'\nЗапись выполнена, но текущий состав не удалось перечитать. Повторите чтение.'))
     } catch (error) {
       console.error('Ошибка сохранения ВОР:', error.message)
       alert('Ошибка сохранения ВОР: ' + error.message)
+      if (activeTenderId.current===tenderId) {
+        if(error.kind==='error')setEditor({tenderId,status:'error'})
+        else await fetchEstimateItems()
+      }
     } finally {
+      estimateWrite.current=false
       setEstimateSaving(false)
     }
   }
 
-  // task 348: удаляем либо выбранный документ, либо все ВОРы тендера.
+  // task 348: удаляем либо выбранный документ, либо все ВОРы тендера — той же функцией замены с пустым составом: на ВОР
+  // с КП прежняя версия и КП остаются.
   const handleClearEstimate = async () => {
+    if (!editorReady || estimateWrite.current) return
+    const basis=editor.snapshot
     const isAll = selectedDocName === 'all'
     const msg = isAll
-      ? 'Удалить ВСЕ ВОРы тендера? Это действие нельзя отменить.'
-      : `Удалить ВОР «${selectedDocName}»? Остальные документы останутся.`
+      ? 'Удалить ВСЕ ВОРы тендера? Это действие нельзя отменить. Версии, на которые есть КП, сохранятся вместе с КП.'
+      : `Удалить ВОР «${selectedDocName}»? Остальные документы останутся. Если на него есть КП, он сохранится прежней версией вместе с КП.`
     if (!window.confirm(msg)) return
+    const docs = basis.docs.filter(d=>isAll || d.name===selectedDocName)
+    estimateWrite.current=true
+    setEstimateSaving(true)
+    estimateRequest.current++;setEditor({tenderId,status:'writing'})
+    const done = []
     try {
-      let q = db.from('tender_estimate_items').delete().eq('tender_id', tenderId)
-      if (!isAll) q = q.eq('estimate_name', selectedDocName)
-      const { error } = await q
-      if (error) throw error
-      if (isAll) {
-        setEstimateItems([])
-      } else {
-        setEstimateItems(prev => prev.filter(it => it.estimate_name !== selectedDocName))
-        setSelectedDocName('all')
+      for (const doc of docs) {
+        done.push(replaceSummary(doc.name, await replaceTenderEstimate({
+          tenderId, estimateName: doc.name, rows: [], expectedVersion: doc.versionId, versioned:basis.versioned,
+        })))
       }
+      if(activeTenderId.current!==tenderId)return
+      setSelectedDocName('all')
+      // Итог показываем, только если прежняя версия осталась (на неё есть КП) — обычное удаление видно по таблице.
+      const kept = done.filter((line) => /сохранена/.test(line))
+      if (kept.length) alert(kept.join('\n'))
     } catch (error) {
-      alert('Ошибка удаления ВОР: ' + error.message)
+      alert('Ошибка удаления ВОР: ' + error.message + (done.length ? `\n\nУже выполнено:\n${done.join('\n')}` : ''))
+    } finally {
+      if (!await fetchEstimateItems() && done.length) alert('Удаление выполнено, но состав не удалось перечитать. Повторите чтение.')
+      estimateWrite.current=false
+      setEstimateSaving(false)
     }
   }
 
@@ -828,6 +859,50 @@ function TenderDetailPage() {
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'))
   }, [estimateItems])
 
+  const editorDocNames=useMemo(()=>editorReady?editor.snapshot.docs.map(d=>d.name).sort((a,b)=>a.localeCompare(b,'ru')):[],[editor,editorReady])
+  const liveLoadedVersions=useMemo(()=>new Map(editorReady?editor.snapshot.docs.filter(d=>d.seq!=null).map(d=>[d.name,d.seq]):[]),[editor,editorReady])
+
+  useEffect(() => {
+    const slot = liveSummary?.slots?.find(s => s.slotId === selectedSlotId)
+    if (slot?.estimateName && editorDocNames.includes(slot.estimateName)) setSelectedDocName(slot.estimateName)
+  }, [selectedSlotId, liveSummary, editorDocNames])
+
+  const selectLiveSlot = (slotId, docName) => {
+    if (docName) setSelectedDocName(docName)
+    const search = new URLSearchParams(location.search)
+    search.set('tab', 'package'); search.set('sub', 'vor')
+    navigate({ pathname: location.pathname, search: '?' + search.toString(), hash: '#vor-' + slotId }, { replace: true })
+  }
+  const selectManualVor = name => {
+    const linkedSlot = name !== 'all' && liveSummary?.slots?.find(s => s.estimateName === name && s.links?.some(l=>l.state!=='ended'))
+    if (linkedSlot) { selectLiveSlot(linkedSlot.slotId, name); return }
+    setSelectedDocName(name)
+    if (liveSlotFromHash(location.hash)) navigate({ pathname: location.pathname, search: location.search, hash: '' }, { replace: true })
+  }
+  // Выпуск/публикация и загрузка состава — разные операции. Обновляем
+  // только существующие потребители страницы, не трогаем старые КП.
+  const rereadPublishedVor = async () => {
+    if(activeTenderId.current!==tenderId)return
+    // Обычная версия файла могла появиться даже при потерянном HTTP-ответе.
+    // Переоткрытый/смонтированный список перечитываем независимо от счётчика.
+    setVorRdCounts(v=>({...v,total:null,vor:null}))
+    setVorRdFilesVersion(v=>v+1)
+    if(!await refreshVorDocCount(true))throw new Error('Не удалось перечитать счётчик файлов ВОР')
+  }
+  const refreshPublishedVor=useEstimatPublicationRefresh({summary:liveSummary,loading:liveRead.loading,error:liveRead.error,
+    allowed:liveAllowed,accessKey:JSON.stringify([tenderId,tender?.object_id,liveAccessKey]),onRefresh:rereadPublishedVor})
+  const refreshLoadedVor = async name => {
+    if (activeTenderId.current!==tenderId) return
+    const ok = await fetchEstimateItems()
+    if (activeTenderId.current !== tenderId) return
+    await loadKpUploadedAt(tenderCounterparties)
+    if (activeTenderId.current !== tenderId) return
+    setProposalsCount(null)
+    setSupplyRefreshToken(v => v + 1)
+    setSelectedDocName(name)
+    if (!ok) throw new Error('Выпуск загружен, но состав не удалось перечитать. Повторите чтение.')
+  }
+
   // Материалов во вкладке «ВОР» (по наименованию и ед. изм., как собирает таблица расценки) — счётчик подвкладки «Материалы»,
   // пока сама таблица не открыта и не сообщила своё число.
   const vorMaterialsCount = useMemo(() => aggregateEstimate(estimateItems, 'materials').length, [estimateItems])
@@ -852,9 +927,9 @@ function TenderDetailPage() {
 
   // Если активный документ удалён или ещё не выбран — переключаемся на 'all'.
   useEffect(() => {
-    if (selectedDocName === 'all') return
-    if (!docNames.includes(selectedDocName)) setSelectedDocName('all')
-  }, [docNames, selectedDocName])
+    if (!editorReady || selectedDocName === 'all') return
+    if (!editorDocNames.includes(selectedDocName)) setSelectedDocName('all')
+  }, [editorReady, editorDocNames, selectedDocName])
 
   // task 262: ключи всех свёртываемых заголовков (учитывает группировку Excel)
   const estimateSectionKeys = useMemo(() => getHeaderKeys(currentEstimate), [currentEstimate])
@@ -876,6 +951,7 @@ function TenderDetailPage() {
   // дерева выгружает позиции этого документа ('all' — «Объединённый»), а не выбранного в таблице. Лист «Работы» — объёмы без цен
   // работ (решение владельца).
   const handleExportEstimate = async (docName = 'all') => {
+    if (!editorReady) return
     const exportItems = docName === 'all'
       ? concatCombinedEstimate(estimateItems)
       : estimateItems.filter(it => (it.estimate_name || 'Основная смета') === docName)
@@ -1029,7 +1105,7 @@ function TenderDetailPage() {
     } catch (err) {
       console.warn('Не удалось получить даты загрузки КП:', err.message || err)
     }
-    setKpUploadedAt(map)
+    if (activeTenderId.current === tenderId) setKpUploadedAt(map)
   }
 
   const fetchTenderData = async () => {
@@ -1531,7 +1607,8 @@ function TenderDetailPage() {
   const tenderCompleted = tender.status === 'Завершен'
   const docCounts = docSectionCounts(tenderDocsBrief, { includeFinal: !tenderCompleted })
   const summaries = tabSummaries({
-    estimateCount: estimateItems.length,
+    estimateCount: editorReady?estimateItems.length:null,
+    live: liveSummary && !liveRead.error ? liveCounts(liveSummary,liveRead.now) : null,
     rdCount: vorRdCounts.rd,
     docSections: docCounts,
     costPlanText: phaseSummaryText(view.costPlan.statusText),
@@ -1569,11 +1646,16 @@ function TenderDetailPage() {
         sub={sub}
         tenderId={tenderId}
         canEdit={canEditTenders}
+        live={liveAllowed ? { summary:liveSummary, now:liveRead.now, loading:liveRead.loading, error:liveRead.error, reload:liveRead.reload,
+          selectedSlotId, onSelectSlot:selectLiveSlot, loadedVersions:liveLoadedVersions, canPrices:canLivePrices, canEdit:canLiveEdit, canLoad:canEditTenders&&editorReady&&editor.snapshot.versioned, accessKey:liveAccessKey,
+          onLoadPending:()=>{if(activeTenderId.current===tenderId){estimateRequest.current++;setEditor({tenderId,status:'writing'})}},
+          onLoadFailed:err=>{if(activeTenderId.current===tenderId){if(err?.status===409)return fetchEstimateItems();setEditor({tenderId,status:'error'})}},
+          loadVersions:()=>{if(!editorReady) throw new Error('Текущий состав не подтверждён'); return editor.snapshot.versions}, onLoaded:refreshLoadedVor, onPublished:refreshPublishedVor } : null}
         vor={{
           items: estimateItems,
-          docNames,
+          docNames:editorDocNames,
           selectedDoc: selectedDocName,
-          onSelectDoc: setSelectedDocName,
+          onSelectDoc: selectManualVor,
           shown: currentEstimate,
           preview: parsedEstimate,
           collapsed: collapsedSections,
@@ -1581,7 +1663,9 @@ function TenderDetailPage() {
           canCollapse: estimateSectionKeys.length > 0,
           onCollapseAll: collapseAllSections,
           onExpandAll: expandAllSections,
-          onExport: exportEstimateDoc,
+          onExport: editorReady?exportEstimateDoc:null,
+          confirmed:editorReady,
+          hasVersions:editorReady&&editor.snapshot.docs.length>0,
           onClear: handleClearEstimate,
           fileRef: estimateFileRef,
           onFileSelect: handleEstimateFileSelect,
@@ -1619,6 +1703,8 @@ function TenderDetailPage() {
         }}
         compare={{
           estimateItems,
+          confirmed:editorReady,
+          allEstimateItems,
           docNames,
           tenderCounterparties,
           onCountChange: setProposalsCount,
@@ -1658,10 +1744,11 @@ function TenderDetailPage() {
 
   // Таблица расценки снабжения: после первого открытия подвкладки «Материалы» остаётся смонтированной (скрытой) — возврат
   // на неё не грузит всё заново и не теряет незаконченный ввод (см. keepAlive экрана).
-  const supplyNode = (
+  const supplyNode = !editorReady ? <div className="lv-note">Состав ВОР не подтверждён</div> : (
     <TenderMaterialsPane
       tenderId={tenderId}
       estimateItems={estimateItems}
+      estimateConfirmed={confirmedEstimateTender === tenderId}
       active={supplyShown}
       onRatesChange={onSupplyRates}
       onCounts={setSupplyPositions}
@@ -1674,7 +1761,7 @@ function TenderDetailPage() {
 
   // Расценка работ: после первого открытия подвкладки «Работы» остаётся смонтированной (скрытой), как «Материалы». Правка — только
   // «Тендеры» с правом правки и неудалённый тендер; «Тендеры на материалы» цен работ не дают.
-  const worksNode = (
+  const worksNode = !editorReady ? <div className="lv-note">Состав ВОР не подтверждён</div> : (
     <TenderWorksPane tenderId={tenderId} estimateItems={estimateItems} tender={tender} editable={canEditTenders && !tender.deleted_at} active={worksShown} />
   )
 
@@ -1737,7 +1824,7 @@ function TenderDetailPage() {
       marks={<TenderRestartHeaderMark tender={tender} />}
       links={<TenderDocLinks tender={tender} />}
       actions={actions}
-      notes={notes}
+      notes={<>{notes}{!editorReady && <div className="lv-alert" role={editor?.status==='error'?'alert':'status'}>{editor?.status==='error'?'Текущий состав ВОР не подтверждён: не удалось перечитать.':editor?.status==='writing'?'Выполняется запись состава ВОР…':'Чтение текущего состава ВОР…'} {editor?.status==='error'&&<button className="btn-secondary btn-sm" onClick={fetchEstimateItems}>Повторить чтение</button>}</div>}</>}
       tabs={tabs}
       active={{ tab: activeTab, sub: activeSub }}
       onTab={setTab}
@@ -2013,9 +2100,9 @@ function TenderDetailPage() {
                 placeholder="Например: Электрика, ОВ, ВК, Слаботочные системы"
                 required
               />
-              {docNames.includes((estDocName || '').trim()) && (
+              {editorDocNames.includes((estDocName || '').trim()) && (
                 <small style={{ color: '#dc2626', fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                  ⚠ ВОР с таким названием уже есть — будет перезаписан.
+                  ⚠ ВОР с таким названием уже есть — будет заменён. Если на него есть КП, прежний состав сохранится версией вместе с КП.
                 </small>
               )}
             </div>

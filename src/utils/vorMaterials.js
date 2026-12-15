@@ -1,6 +1,7 @@
 // Материалы ВОР: сложение строк ВОР по наименованию и единице (подвкладки «Материалы» / «Работы» карточки
 // тендера и их выгрузка) и позиции для расценки снабжением на сайте (страница расценки, миграция 20261020).
 import { normName, supplyKey } from './supplyRateHelpers.js'
+import { isCurrentEstimateRow, estimateDocName } from './tenderEstimateVersions.js'
 
 // task 260: КОД «Р» / «Р-…» → работа, «мат.» и прочее → материал (как в «Анализе КП» и БСМ).
 export const isWorkItem = (it) => {
@@ -22,6 +23,7 @@ export function isSupplyMaterial({ code, unit, volume }) {
   return !!String(unit ?? '').trim() && v != null && v > 0
 }
 
+// Только текущие строки ВОР (прежние версии нужны сравнению КП, не потребности).
 // task 260 / 398: строки одного вида (materials | works), сложенные по наименованию + ед. изм. без регистра.
 // ratesMap (supplyKey → цена за единицу) — для материалов добавляет «стоимость от снабжения» (Σ объём × цена).
 // Разделы и разделители документов (_isDocDivider) не участвуют.
@@ -29,7 +31,7 @@ export function aggregateEstimate(items, type, ratesMap = null) {
   const withSupply = type === 'materials' && !!ratesMap
   const map = new Map()
   for (const it of items) {
-    if (it.is_section || it._isDocDivider) continue
+    if (!isCurrentEstimateRow(it) || it.is_section || it._isDocDivider) continue
     const work = isWorkItem(it)
     if (type === 'works' && !work) continue
     if (type === 'materials' && work) continue
@@ -97,7 +99,8 @@ function roundVolume(v) {
 export function positionsFromEstimate(items) {
   const byDoc = new Map()
   for (const it of items) {
-    const doc = it.estimate_name || 'Основная смета'
+    if (!isCurrentEstimateRow(it)) continue
+    const doc = estimateDocName(it)
     if (!byDoc.has(doc)) byDoc.set(doc, [])
     if (it.is_section || !isSupplyMaterial({ code: it.code, unit: it.unit, volume: it.material_consumption })) continue
     byDoc.get(doc).push({ name: it.cost_name, unit: it.unit, volume: it.material_consumption })

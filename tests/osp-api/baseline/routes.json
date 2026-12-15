@@ -461,6 +461,199 @@
     "body": null
   },
   {
+    "method": "GET",
+    "url": "/api/doc-review/v1/contracts/:id",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: пакет записи реестра; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.4)",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-review/v1/files/:id",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: оригинал файла из пакета с докачкой (Range); межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.6)",
+    "body": null
+  },
+  {
+    "method": "HEAD",
+    "url": "/api/doc-review/v1/files/:id",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: заголовки оригинала файла из пакета без содержимого; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.6)",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-review/v1/index",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: индекс заявок и записей реестра с хешами; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.2)",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-review/v1/me",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: проверка ключа; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.1)",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-review/v1/requests/:id",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: пакет заявки; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.3)",
+    "body": null
+  },
+  {
+    "method": "DELETE",
+    "url": "/api/estimat/admin/bindings/:objectId",
+    "kind": "user",
+    "require": "admin",
+    "reason": null,
+    "body": []
+  },
+  {
+    "method": "PUT",
+    "url": "/api/estimat/admin/bindings/:objectId",
+    "kind": "user",
+    "require": "admin",
+    "reason": null,
+    "body": [
+      "projectId"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "url": "/api/estimat/admin/bindings/:objectId/live",
+    "kind": "user",
+    "require": "admin",
+    "reason": null,
+    "body": [
+      "liveEnabled"
+    ]
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/admin/projects",
+    "kind": "user",
+    "require": "admin",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/estimat/links/:id/acknowledge",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": [
+      "expectedContentToken"
+    ]
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/links/:id/live",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/estimat/links/:id/releases",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": [
+      "batchId",
+      "expectedContentToken"
+    ]
+  },
+  {
+    "method": "POST",
+    "url": "/api/estimat/links/:id/unlink",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": [
+      "expectedTargetVersion"
+    ]
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/notifications",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/releases/:id/download",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/estimat/releases/:id/load-estimate",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": [
+      "estimateName",
+      "expectedEstimateVersion",
+      "expectedTargetVersion"
+    ]
+  },
+  {
+    "method": "POST",
+    "url": "/api/estimat/releases/:id/publish",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": [
+      "expectedTargetVersion"
+    ]
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/status",
+    "kind": "user",
+    "require": "admin",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/tenders/:id/live",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/estimat/tenders/:id/live/refresh",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": []
+  },
+  {
+    "method": "GET",
+    "url": "/api/estimat/tenders/:id/supply-mapping",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
     "method": "POST",
     "url": "/api/fn/ai-assist",
     "kind": "user",
@@ -555,6 +748,32 @@
     "require": null,
     "reason": "Проверка «служба жива» для выкладки и мониторинга: отдаёт только признаки настройки, без данных",
     "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/integration/v1/tenders",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Контракт EstiMat v1: отдельный ключ estimat и сопоставленный sub сотрудника; только тендеры его охвата",
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/integration/v1/tenders/:tenderId/vor-links",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Контракт EstiMat v1: отдельный ключ estimat, действительный actor и идемпотентная проверенная связь ВОР",
+    "body": [
+      "actorName",
+      "estimatProjectId",
+      "estimateId",
+      "expectedTargetVersion",
+      "name",
+      "replaceConfirmed",
+      "sourceContentToken",
+      "sourceVorId",
+      "targetVorId"
+    ]
   },
   {
     "method": "GET",

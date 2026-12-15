@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx'
 import { getColumnPreviews } from '../../utils/parseProposalExcel'
 import { normName } from '../../utils/supplyRateHelpers'
 import { buildSupplyPositions, positionsFromEstimate } from '../../utils/vorMaterials'
-import { targetNameForFile } from '../../utils/supplyAutoImport'
+import { targetNameForFile, fileEstimateHint, shadowedTabNames, planShadowRecovery, versionGroupIndex } from '../../utils/supplyAutoImport'
 import { MATERIALS_COLUMN_FIELDS, readMaterialsFromWorkbook } from '../../utils/vorMaterialsSheet'
 import {
   estimateSignatures, estimateVersion, fetchVorWorkbook, fileVersion, loadEstimateItems, saveSource,
@@ -31,7 +31,7 @@ export function positionsDiff(oldPositions, newPositions) {
 // Окно «Загрузить позиции из ВОР». Сначала — файлы из «ВОРов и РД» основного тендера (лист «Материалы»);
 // если ни в одном файле листа нет — ВОР из вкладки «ВОР» карточки. Каждый ВОР привязывается к имени ВОР
 // карточки (estimate_name): по нему карточка сопоставит цены со своими строками. Цены не трогаются.
-export default function SupplyImportDialog({ mainId, files, sources, onClose, onSaved }) {
+export default function SupplyImportDialog({ mainId, files, allFiles = files, sources, onClose, onSaved }) {
   const [items, setItems] = useState(() => files.map((doc) => ({ doc, status: 'pending', selected: false })))
   const [estimate, setEstimate] = useState({ loading: true, docs: new Map(), signatures: new Map(), error: '' })
   const [tabSelected, setTabSelected] = useState(() => new Set())
@@ -67,7 +67,7 @@ export default function SupplyImportDialog({ mainId, files, sources, onClose, on
   }, [mainId])
 
   // Имя ВОР для файла — как у автозагрузки (utils/supplyAutoImport).
-  const defaultName = (doc) => targetNameForFile(doc, sources, cardDocNames)
+  const defaultName = (doc) => targetNameForFile(doc, sources, cardDocNames, versionGroupIndex(allFiles))
 
   // Разбор файлов по очереди (книги бывают тяжёлыми). Сохранённое сопоставление колонок того же ВОР —
   // если шапка не распознаётся сама.
@@ -79,9 +79,10 @@ export default function SupplyImportDialog({ mainId, files, sources, onClose, on
         if (!alive) return
         setItems((prev) => prev.map((it) => (it.doc.id === doc.id && it.status === 'pending' ? { ...it, status: 'loading' } : it)))
         try {
+          const estimateName = defaultName(doc)
+          if (!estimateName) throw new Error('Имя сметы занято другой линией файла ВОР')
           const wb = await fetchVorWorkbook(doc)
           workbooks.current.set(doc.id, wb)
-          const estimateName = defaultName(doc)
           let result = readMaterialsFromWorkbook(wb)
           const saved = sourceByName.get(estimateName)?.column_map
           if (result.error === 'no_header' && saved?.columns && wb.Sheets[saved.sheetName]) result = readMaterialsFromWorkbook(wb, saved)
@@ -123,11 +124,14 @@ export default function SupplyImportDialog({ mainId, files, sources, onClose, on
   const parsing = estimate.loading || items.some((it) => it.status === 'pending' || it.status === 'loading')
   const filesUsable = items.some((it) => ['ok', 'no_header', 'empty'].includes(it.status))
   // Решение пользователя: сначала файлы из «ВОРов и РД», вкладка «ВОР» — только если файлов с листом нет.
+  const shadowNames = shadowedTabNames(allFiles,sources)
+  const recovery = planShadowRecovery(sources,estimate.signatures,shadowNames)
+  const tabAllowed = name => !shadowNames.has(name)&&!recovery.blockedNames.has(name)
   const showTab = !parsing && !filesUsable && estimate.docs.size > 0
 
   const chosen = [
     ...items.filter((it) => it.selected && it.status === 'ok').map((it) => ({ kind: 'file', name: (it.estimateName || '').trim(), it })),
-    ...(showTab ? [...tabSelected].map((name) => ({ kind: 'tab', name })) : []),
+    ...(showTab ? [...tabSelected].filter(tabAllowed).map((name) => ({ kind: 'tab', name })) : []),
   ]
   const nameCounts = chosen.reduce((m, c) => m.set(c.name, (m.get(c.name) || 0) + 1), new Map())
   const duplicateNames = [...nameCounts.entries()].filter(([, n]) => n > 1).map(([n]) => n)
@@ -140,6 +144,7 @@ export default function SupplyImportDialog({ mainId, files, sources, onClose, on
     for (const c of chosen) {
       try {
         if (c.kind === 'file') {
+          if (fileEstimateHint(c.it.doc) && c.name !== defaultName(c.it.doc)) throw new Error('Связанное имя сметы изменилось — перечитайте список файлов')
           await saveSource({
             existing: sourceByName.get(c.name) || null, mainId, estimateName: c.name, source: 'vor_file', doc: c.it.doc,
             sheetName: c.it.result.sheetName, columnMap: c.it.result.map, sourceVersion: fileVersion(c.it.doc), positions: c.it.positions,
@@ -216,7 +221,7 @@ export default function SupplyImportDialog({ mainId, files, sources, onClose, on
                           type="text"
                           list="sp-import-names"
                           value={it.estimateName || ''}
-                          disabled={saving}
+                          disabled={saving || !!fileEstimateHint(it.doc)}
                           onChange={(e) => update(it.doc.id, { estimateName: e.target.value })}
                         />
                       </label>
@@ -252,7 +257,7 @@ export default function SupplyImportDialog({ mainId, files, sources, onClose, on
             <div className="sp-import-tab">
               <p>Листа «Материалы» в файлах ВОР нет — можно взять материалы из вкладки «ВОР» карточки тендера:</p>
               <ul className="sp-import-list">
-                {[...estimate.docs.entries()].map(([name, positions]) => {
+                {[...estimate.docs.entries()].filter(([name])=>tabAllowed(name)).map(([name, positions]) => {
                   const existing = sourceByName.get(name)
                   const diff = existing ? positionsDiff(existing.positions, positions) : null
                   return (

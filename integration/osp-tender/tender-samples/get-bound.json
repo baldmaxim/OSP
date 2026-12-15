@@ -1,0 +1,72 @@
+{
+  "about": "Реальная привязка и охват в PostgreSQL.",
+  "request": {
+    "method": "GET",
+    "url": "/api/integration/v1/tenders?estimatProjectId=000026b8-0000-4000-8000-0000000003d6&active=true",
+    "headers": {
+      "Authorization": "Bearer <синтетический ключ>",
+      "X-Actor-Kc-Sub": "000026b8-0000-4000-8000-0000000003d9",
+      "X-Correlation-Id": "000026b8-0000-4000-8000-000000000033",
+      "Idempotency-Key": "000026b8-0000-4000-8000-0000000003e1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "X-Correlation-Id": "000026b8-0000-4000-8000-000000000033"
+    },
+    "body": {
+      "binding": {
+        "state": "bound",
+        "objectId": "000026b8-0000-4000-8000-0000000003d4",
+        "objectName": "Синтетический объект"
+      },
+      "items": [
+        {
+          "tenderId": "000026b8-0000-4000-8000-0000000003db",
+          "number": "999",
+          "name": "Синтетический тендер",
+          "status": {
+            "code": "procedure",
+            "label": "Идёт тендерная процедура"
+          },
+          "type": "main",
+          "url": "https://tender.example.invalid/tenders/000026b8-0000-4000-8000-0000000003db",
+          "canAttach": true,
+          "canCreateVor": true,
+          "vors": [
+            {
+              "targetVorId": "97fcb0af-4428-4386-8603-01e5d1a5c513",
+              "name": "Новый слот",
+              "kind": "linked",
+              "canAttach": true,
+              "targetVersion": "3",
+              "link": {
+                "linkId": "31faccce-af45-47ce-9935-8112b893119b",
+                "linkedAt": "2026-12-11T10:25:46.585297+00:00",
+                "sourceVorId": "000026b8-0000-4000-8000-0000000000b5",
+                "sourceVorNo": 82,
+                "linkedByName": "Сотрудник теста",
+                "lastSeenToken": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+                "releasedToken": null,
+                "sourceProjectId": "000026b8-0000-4000-8000-0000000003d6",
+                "sourceEstimateId": "90000000-0000-4000-8000-000000000001"
+              },
+              "actuality": "not_released"
+            },
+            {
+              "targetVorId": "000026b8-0000-4000-8000-0000000003de",
+              "name": "Ручная ВОР",
+              "kind": "manual",
+              "canAttach": true,
+              "targetVersion": "0",
+              "link": null,
+              "actuality": null
+            }
+          ]
+        }
+      ],
+      "nextCursor": null
+    }
+  }
+}
