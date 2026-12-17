@@ -5,6 +5,8 @@ import { estimat } from '../api/estimat'
 import { loadEstimatNotifications } from '../services/estimatLive'
 import { liveNotifications } from '../utils/estimatLiveUiModel'
 import { chunkList } from '../utils/inChunks'
+import { allowedTenderDepts, withDeptsFilter } from '../utils/tenderDeptSelection'
+import { DEPARTMENT_KEYS } from '../utils/tenderMove'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { revisionTitle } from '../utils/supplyVorVersions'
 import {
@@ -94,6 +96,10 @@ export function NotificationsProvider({ children }) {
   // canView — нестабильная функция (пересоздаётся каждый рендер). Забираем нужные
   // права как примитивы, чтобы refresh/useEffect не уходили в цикл перезапросов.
   const canTenders = canView('tenders')
+  // Права по направлениям (17.12.2026): уведомления о тендерах и проверке КП — только по направлениям, открытым роли («Права
+  // доступа» → «Тендеры: …»). Строкой — чтобы refresh не пересоздавался на каждый рендер; пусто — тендерных уведомлений нет.
+  const allowedDeptsKey = allowedTenderDepts(canView).join(',')
+  const canTendersNotify = canTenders && allowedDeptsKey !== ''
   const canContracts = canView('contracts')
   // task 433: задачи уведомляют конкретного человека, поэтому нужен его user_id.
   const canTasks = canView('tasks')
@@ -153,30 +159,31 @@ export function NotificationsProvider({ children }) {
 
       // Тендеры и договоры независимы — грузим параллельно (быстрее старт приложения).
       let tendersQ = null
+      const allowedDepts = allowedDeptsKey ? allowedDeptsKey.split(',') : []
       const recentSince = todayMidnight()
       recentSince.setDate(recentSince.getDate() - RECENT_DAYS)
       if (siteStaff) {
         // Тендеры своих объектов — все, кроме давно закрытых (их отбирает tenderStatusNotifications). Объектов нет —
         // «своих» тендеров тоже нет. Постранично: у нескольких объектов тендеров бывает больше 1000 за всё время.
-        tendersQ = canTenders && scopedObjectIds.length > 0
-          ? fetchAllRows((from, to) => db
+        tendersQ = canTendersNotify && scopedObjectIds.length > 0
+          ? fetchAllRows((from, to) => withDeptsFilter(db
             .from('tenders')
             .select('id, public_tender_number, work_description, status, department, tender_type, tender_end_date, updated_at, object_id, objects(name)')
             .is('deleted_at', null)
-            .in('object_id', scopedObjectIds)
+            .in('object_id', scopedObjectIds), allowedDepts)
             .order('updated_at', { ascending: false })
             .order('id', { ascending: true })
             .range(from, to))
             .then((data) => ({ data, error: null }), (error) => ({ data: null, error }))
           : null
-      } else if (canTenders) {
-        tendersQ = db
+      } else if (canTendersNotify) {
+        tendersQ = withDeptsFilter(db
           .from('tenders')
           .select('id, public_tender_number, work_description, tender_end_date, status, object_id, objects(name)')
           .is('deleted_at', null)
           .not('tender_end_date', 'is', null)
           .gte('tender_end_date', todayStr)
-          .lte('tender_end_date', horizonStr)
+          .lte('tender_end_date', horizonStr), allowedDepts)
           .order('tender_end_date', { ascending: true })
           .limit(1000)
         if (scopedObjectIds.length > 0) tendersQ = tendersQ.in('object_id', scopedObjectIds)
@@ -196,7 +203,7 @@ export function NotificationsProvider({ children }) {
       // task 431: недавно завершённые проверки КП (approved/has_remarks) — уведомляем
       // ответственного по тендеру, чтобы он направил результат контрагенту.
       let kpReviewQ = null
-      if (canTenders && !siteStaff) {
+      if (canTendersNotify && !siteStaff) {
         const reviewSince = todayMidnight()
         reviewSince.setDate(reviewSince.getDate() - REVIEW_LOOKBACK_DAYS)
         kpReviewQ = db
@@ -209,6 +216,7 @@ export function NotificationsProvider({ children }) {
           .order('reviewed_at', { ascending: false })
           .limit(1000)
         if (scopedObjectIds.length > 0) kpReviewQ = kpReviewQ.in('tenders.object_id', scopedObjectIds)
+        if (allowedDepts.length < DEPARTMENT_KEYS.length) kpReviewQ = kpReviewQ.in('tenders.department', allowedDepts)
       }
 
       // task 433: мои задачи с приближающимся/прошедшим сроком и задачи, которые
@@ -449,7 +457,7 @@ export function NotificationsProvider({ children }) {
     } finally {
       setLoading(false)
     }
-  }, [isLoggedIn, isEmployee, canTenders, canContracts, canTasks, canSupply, siteStaff, canDocCheck, userId, scopedObjectIds, refreshLive])
+  }, [isLoggedIn, isEmployee, canTendersNotify, allowedDeptsKey, canContracts, canTasks, canSupply, siteStaff, canDocCheck, userId, scopedObjectIds, refreshLive])
 
   useEffect(() => { refresh() }, [refresh])
 

@@ -11,7 +11,8 @@ import {
 } from '../../src/contexts/roleConstants.js'
 import {
   DEPTS_STORAGE_KEY, allDeptsSelected, allowedTenderDepts, defaultDepts, deptFromParam, deptsQueryFilter, deptsTitle,
-  loadDepts, normalizeDepts, saveDepts, tenderInDepts, toggleDept,
+  kpTenderAllowed, kpTenderDeptKey, loadDepts, materialsTendersAllowed, normalizeDepts, saveDepts, tenderInDepts, tenderOpenAllowed,
+  toggleDept, withDeptsFilter,
 } from '../../src/utils/tenderDeptSelection.js'
 import { DEPARTMENT_KEYS } from '../../src/utils/tenderMove.js'
 
@@ -130,8 +131,43 @@ describe('Выбор направлений по разрешённым', () => 
     assert.equal(tenderInDepts({ department: null }, GO), false, 'пустое направление — ОС, роли ГО она не видна')
     assert.equal(tenderInDepts({ department: '' }, ['construction']), true)
   })
-})
 
+  it('«Проверка КП»: направление строки — tenders.department, у старых записей — по статусу объекта; не определилось — ОС', () => {
+    assert.equal(kpTenderDeptKey({ department: 'joint', objects: { status: 'warranty_service' } }), 'joint')
+    assert.equal(kpTenderDeptKey({ department: null, objects: { status: 'warranty_service' } }), 'warranty')
+    assert.equal(kpTenderDeptKey({ department: null, objects: { status: 'main_construction' } }), 'construction')
+    assert.equal(kpTenderDeptKey({ department: null, objects: null }), null)
+    assert.equal(kpTenderAllowed({ department: 'warranty' }, GO), true)
+    assert.equal(kpTenderAllowed({ department: 'construction' }, GO), false)
+    assert.equal(kpTenderAllowed({ department: null, objects: { status: 'warranty_service' } }, GO), true)
+    assert.equal(kpTenderAllowed({ department: null, objects: null }, GO), false, 'не определилось — ОС, роли ГО не видна')
+    assert.equal(kpTenderAllowed({ department: null, objects: null }, ALL), true)
+  })
+
+  it('карточка и тендеры на материалы: основной — по направлению; на материалы — право «Тендеры на материалы» или ОС', () => {
+    assert.equal(tenderOpenAllowed({ department: 'warranty', tender_type: 'main' }, viewer(), GO), true)
+    assert.equal(tenderOpenAllowed({ department: 'construction', tender_type: 'main' }, viewer(), GO), false)
+    assert.equal(tenderOpenAllowed({ department: null }, viewer(), ['construction']), true, 'пустое направление — ОС')
+    assert.equal(tenderOpenAllowed({ department: 'construction', tender_type: 'materials' }, viewer(), GO), false)
+    assert.equal(tenderOpenAllowed({ department: 'construction', tender_type: 'materials' }, viewer('tenders_materials'), GO), true)
+    assert.equal(tenderOpenAllowed({ department: 'construction', tender_type: 'materials' }, viewer(), ['construction']), true)
+    assert.equal(materialsTendersAllowed(viewer(), GO), false)
+    assert.equal(materialsTendersAllowed(viewer('tenders_materials'), []), true)
+  })
+
+  it('запрос к tenders у смежных экранов и уведомлений: открыты все четыре — без отбора; иначе только разрешённые', () => {
+    const calls = []
+    const query = { or: (v) => { calls.push(['or', v]); return query }, in: (c, v) => { calls.push(['in', c, v]); return query } }
+    assert.equal(withDeptsFilter(query, ALL), query)
+    assert.deepEqual(calls, [])
+    withDeptsFilter(query, GO)
+    withDeptsFilter(query, ['construction', 'joint'])
+    assert.deepEqual(calls, [
+      ['in', 'department', ['warranty']],
+      ['or', 'department.is.null,department.eq.construction,department.eq.joint'],
+    ])
+  })
+})
 
 // ── Интерфейс: стенд tests/tender/ui, роль без администратора (?asRole=…&noView=…) ───────────────────────────────────────
 // tendersDept=mixed: направления строк по кругу ОС, ГО, совместные, прочее (tender-1 — ОС, tender-2 — ГО, tender-3 — совместные,
@@ -174,6 +210,11 @@ describe('Права по направлениям: реестр, хаб и ка
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
   const queries = (page) => page.evaluate(() => window.__queries)
+  // «Проверка КП»: вкладка «Все» — КП всех этапов (на «Новых» тендеров других направлений могло бы просто не быть).
+  const openAllStages = async (page) => {
+    await page.locator('.kprv-stage[data-stage="all"]').click()
+    await page.locator('.kprv-stage[data-stage="all"][aria-selected="true"]').waitFor()
+  }
   const tenderSelects = async (page) => (await queries(page)).filter((q) => q.table === 'tenders' && q.op === 'select')
   const waitRows = (page) => page.locator('table.tenders-registry > tbody > tr').first().waitFor({ timeout: 120000 })
   const numbers = async (page) => (await page.locator('table.tenders-registry > tbody > tr .tp-num-value').allInnerTexts()).map(Number)
@@ -315,6 +356,97 @@ describe('Права по направлениям: реестр, хаб и ка
       assert.equal(await page.locator('.tender-detail-page').count(), 0)
       assert.deepEqual(errors, [])
     } finally { await close() }
+  })
+
+  it('«Проверка КП»: у роли только с ГО — КП тендеров ГО, галочек направлений нет, запрос отбирает направление на сервере', async () => {
+    const { page, errors, close } = await open(`route=/kp-review&kpReview=1&latency=10&${only(['warranty'])}`)
+    try {
+      await page.locator('.kprv-table, .kprv-empty').first().waitFor({ timeout: 60000 })
+      await page.waitForFunction(() => !document.querySelector('.kprv-stage-count.is-wait'))
+      await openAllStages(page)
+      const groups = await page.locator('.kprv-table tbody tr[data-tender]').evaluateAll((trs) => trs.map((tr) => tr.dataset.tender))
+      assert.deepEqual(groups, ['kt-2'], 'остался единственный тендер ГО')
+      assert.equal(await page.locator('.kprv-depts').count(), 0, 'одно направление — без галочек')
+      const requests = (await queries(page)).filter((q) => q.table === 'tender_proposal_files' && q.op === 'select')
+      assert.ok(requests.length > 0)
+      for (const q of requests) {
+        assert.ok(q.filters.some((f) => f.col === 'tenders.department' && f.op === 'in' && f.val.join() === 'warranty'), JSON.stringify(q.filters))
+      }
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Проверка КП»: у роли с ГО и совместными — галочки только этих направлений; без направлений — сообщение, запросов нет', async () => {
+    const two = await open(`route=/kp-review&kpReview=1&latency=10&${only(['warranty', 'joint'])}`)
+    try {
+      await two.page.locator('.kprv-table').waitFor({ timeout: 60000 })
+      await two.page.waitForFunction(() => !document.querySelector('.kprv-stage-count.is-wait'))
+      assert.deepEqual(await two.page.locator('.kprv-dept-chip').evaluateAll((els) => els.map((e) => e.title)), ['Гарантийный отдел', 'Совместные тендеры'])
+      await openAllStages(two.page)
+      const groups = await two.page.locator('.kprv-table tbody tr[data-tender]').evaluateAll((trs) => trs.map((tr) => tr.dataset.tender).sort())
+      assert.deepEqual(groups, ['kt-2', 'kt-3'])
+      assert.deepEqual(two.errors, [])
+    } finally { await two.close() }
+    const none = await open(`route=/kp-review&kpReview=1&latency=10&${only()}`)
+    try {
+      await none.page.getByText('Нет доступа к тендерам', { exact: true }).waitFor({ timeout: 60000 })
+      await none.page.waitForTimeout(500)
+      assert.deepEqual((await queries(none.page)).filter((q) => q.table === 'tender_proposal_files' || q.table === 'tenders'), [])
+      assert.deepEqual(none.errors, [])
+    } finally { await none.close() }
+  })
+
+  it('«Планы затрат» без ОС: сообщение вместо таблицы, тендеры не запрашиваются', async () => {
+    const { page, errors, close } = await open(`route=/cost-plans&${MIXED}&${only(['warranty', 'joint'])}`)
+    try {
+      await page.getByText('Нет доступа к планам затрат', { exact: true }).waitFor({ timeout: 60000 })
+      await page.waitForTimeout(500)
+      assert.deepEqual((await queries(page)).filter((q) => q.table === 'tenders'), [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«ВОРы и РД»: без права «ВОРы и РД» — только открытые направления (ОС / совместные); с правом — оба, как раньше', async () => {
+    const joint = await open(`route=/vors&${MIXED}&${only(['joint', 'warranty'])}`)
+    try {
+      await joint.page.locator('.page-header-vors').waitFor({ timeout: 60000 })
+      await joint.page.waitForTimeout(800)
+      assert.equal(await joint.page.locator('.vor-scope-switch').count(), 0, 'видно одно направление — переключателя нет')
+      const filters = JSON.stringify((await tenderSelects(joint.page)).map((q) => q.filters))
+      assert.ok(filters.includes('joint') && !filters.includes('construction') && !filters.includes('is.null'), filters)
+      assert.deepEqual(joint.errors, [])
+    } finally { await joint.close() }
+    const withRight = await open(`route=/vors&${MIXED}&${only(['warranty'], ['vors'])}`)
+    try {
+      await withRight.page.locator('.vor-scope-switch').waitFor({ timeout: 60000 })
+      assert.deepEqual(await withRight.page.locator('.vor-scope-btn').allInnerTexts(), ['Основное строительство', 'Совместные тендеры'])
+      assert.deepEqual(withRight.errors, [])
+    } finally { await withRight.close() }
+    const none = await open(`route=/vors&${MIXED}&${only(['warranty'])}`)
+    try {
+      await none.page.getByText('Нет доступа к ВОРам и РД', { exact: true }).waitFor({ timeout: 60000 })
+      assert.deepEqual((await queries(none.page)).filter((q) => q.table === 'tenders'), [])
+      assert.deepEqual(none.errors, [])
+    } finally { await none.close() }
+  })
+
+  it('колокольчик: уведомления о тендерах и проверке КП запрашиваются только по направлениям роли; без направлений — не запрашиваются', async () => {
+    const go = await open(`route=/notifications&latency=0&${only(['warranty'])}`)
+    try {
+      await go.page.waitForFunction(() => window.__queries.some((q) => q.table === 'tenders'), null, { timeout: 60000 })
+      await go.page.waitForTimeout(500)
+      const tendersQ = await tenderSelects(go.page)
+      assert.ok(tendersQ.length > 0 && tendersQ.every((q) => q.filters.some((f) => f.col === 'department' && f.op === 'in' && f.val.join() === 'warranty')), JSON.stringify(tendersQ))
+      const kpQ = (await queries(go.page)).filter((q) => q.table === 'tender_proposal_files')
+      assert.ok(kpQ.every((q) => q.filters.some((f) => f.col === 'tenders.department' && f.op === 'in' && f.val.join() === 'warranty')), JSON.stringify(kpQ))
+      assert.deepEqual(go.errors, [])
+    } finally { await go.close() }
+    const none = await open(`route=/notifications&latency=0&${only()}`)
+    try {
+      await none.page.waitForTimeout(2500)
+      assert.deepEqual((await queries(none.page)).filter((q) => q.table === 'tenders' || q.table === 'tender_proposal_files'), [])
+      assert.deepEqual(none.errors, [])
+    } finally { await none.close() }
   })
 
   it('форма правки чужого тендера (?edit=) не открывается: переход в карточку, где отказ', async () => {

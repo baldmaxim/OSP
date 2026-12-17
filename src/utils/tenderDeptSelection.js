@@ -122,6 +122,14 @@ export function deptsQueryFilter(depts, allowed = DEPARTMENT_KEYS) {
 
 export const tenderInDepts = (tender, depts) => depts.includes(tenderDepartmentKey(tender))
 
+// Отбор по направлениям роли в запросе к `tenders` (смежные экраны и уведомления). Открыты все четыре — запрос не меняется;
+// иначе — только разрешённые (пустое направление — ОС, как в реестре). Нет разрешённых — вызывающий запрос не делает вовсе.
+export function withDeptsFilter(query, allowed) {
+  if (allowed.length >= DEPARTMENT_KEYS.length) return query
+  const f = deptsQueryFilter(allowed, allowed)
+  return f.or ? query.or(f.or) : query.in('department', f.in)
+}
+
 // Направление строки «Проверки КП» и очереди КП: tenders.department; у тендеров, заведённых до этого поля, — по статусу объекта (так
 // раньше считался отдел); не определилось — null (для отбора по правам это ОС, как пустое направление реестра).
 export function kpTenderDeptKey(tender) {

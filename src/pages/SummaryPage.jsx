@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { db } from '../api'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { useRole } from '../contexts/RoleContext'
+import TenderDeptsGate from '../components/TenderDeptsGate'
+import { tenderInDepts, withDeptsFilter } from '../utils/tenderDeptSelection'
 import { vorResponsibleName, withStoColumns } from '../services/stoEmployees'
 import { vorStartDate } from '../utils/vorDates'
 import './SummaryPage.css'
@@ -60,7 +62,17 @@ const daysBetween = (fromIso, toIso) => {
   return Math.round((to - from) / (1000 * 60 * 60 * 24))
 }
 
+// Права по направлениям (17.12.2026): в сводке — тендеры направлений, открытых роли («Права доступа» → «Тендеры: …»); запрещённые
+// не запрашиваются. Нет ни одного — сообщение вместо сводки.
 function SummaryPage() {
+  return (
+    <TenderDeptsGate>
+      {(allowed) => <SummaryTable allowed={allowed} />}
+    </TenderDeptsGate>
+  )
+}
+
+function SummaryTable({ allowed }) {
   const navigate = useNavigate()
   const { scopedObjectIds } = useRole()
   const [tenders, setTenders] = useState([])
@@ -81,7 +93,7 @@ function SummaryPage() {
         let q = db
         .from('tenders')
         .select(`
-          id, object_id, status, start_date, end_date,
+          id, object_id, department, status, start_date, end_date,
           vor_status, vor_start_date, vor_end_date, created_at,
           tender_start_date, tender_end_date,
           work_description${stoCols},
@@ -94,11 +106,11 @@ function SummaryPage() {
         .order('start_date', { ascending: false })
         .order('id', { ascending: true })
         if (scopedObjectIds.length > 0) q = q.in('object_id', scopedObjectIds)
-        return q.range(from, to)
+        return withDeptsFilter(q, allowed).range(from, to)
       }
       // Колонки СТО (миграция 20260922) — если их ещё нет, сводка грузится без них.
       const data = await withStoColumns((stoCols) => fetchAllRows(makeQuery(stoCols)))
-      const filtered = (data || []).filter(t => t.objects?.status === 'main_construction')
+      const filtered = (data || []).filter(t => t.objects?.status === 'main_construction' && tenderInDepts(t, allowed))
       setTenders(filtered)
     } catch (err) {
       console.error('Ошибка загрузки сводки:', err.message)

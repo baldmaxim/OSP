@@ -4,6 +4,8 @@ import { db } from '../api'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import VirtualTableBody from '../components/VirtualTableBody'
 import { useRole } from '../contexts/RoleContext'
+import AccessDenied from '../components/AccessDenied'
+import { allowedTenderDepts } from '../utils/tenderDeptSelection'
 import VorRdModal from '../components/VorRdModal'
 import VorRequestModal from '../components/VorRequestModal'
 import VorRdSetsPanel from '../components/VorRdSetsPanel'
@@ -62,8 +64,13 @@ const SCOPES = [
   { key: 'construction', label: 'Основное строительство' },
   { key: 'joint', label: 'Совместные тендеры' },
 ]
-const SCOPE_KEYS = SCOPES.map(x => x.key)
 const SCOPE_STORAGE_KEY = 'vors:scope'
+
+// Отбор тендеров по видимым направлениям в запросе (пустое направление — старые записи ОС).
+const scopesFilter = (keys) => [
+  ...(keys.includes('construction') ? ['department.is.null', 'department.eq.construction'] : []),
+  ...(keys.includes('joint') ? ['department.eq.joint'] : []),
+].join(',')
 
 // Относится ли строка к направлению. Тендеры — по isConstructionTender (нужен
 // объект основного строительства), заявки без тендера — по своему department.
@@ -153,7 +160,29 @@ function initialsOf(name) {
   return (parts[0][0] + (parts[1]?.[0] || '')).toUpperCase()
 }
 
+// Права по направлениям (17.12.2026): «ВОРы и РД» — свой раздел прав, направлениями он не режется: с правом «ВОРы и РД» видны оба
+// направления страницы, как раньше. Без него — только ОС и совместные, открытые роли («Права доступа» → «Тендеры: …»). Одно видимое
+// направление — без переключателя; ни одного — сообщение вместо страницы.
 function VorsPage() {
+  const { canView } = useRole()
+  const allowed = allowedTenderDepts(canView)
+  const vorsRight = canView('vors')
+  const scopeKeysText = SCOPES.filter(x => vorsRight || allowed.includes(x.key)).map(x => x.key).join(',')
+  const scopes = useMemo(() => SCOPES.filter(x => scopeKeysText.split(',').includes(x.key)), [scopeKeysText])
+  if (scopes.length === 0) {
+    return (
+      <AccessDenied
+        title="Нет доступа к ВОРам и РД"
+        message="ВОРы и РД ведутся по основному строительству и совместным тендерам, а они вашей роли не открыты. Обратитесь к администратору: направления отмечаются в «Администрирование» → «Права доступа»."
+        backTo="/"
+      />
+    )
+  }
+  return <VorsRegistry key={scopeKeysText} scopes={scopes} />
+}
+
+function VorsRegistry({ scopes }) {
+  const scopeKeys = useMemo(() => scopes.map(x => x.key), [scopes])
   const { scopedObjectIds, userProfile, canEdit, canView } = useRole()
   // Править ВОРы может тот, у кого есть правка «Тендеров» или «ВОРов и РД».
   const canEditVors = canEdit('tenders') || canEdit('vors')
@@ -192,9 +221,9 @@ function VorsPage() {
   const [scope, setScope] = useState(() => {
     try {
       const saved = localStorage.getItem(SCOPE_STORAGE_KEY)
-      return SCOPES.some(x => x.key === saved) ? saved : 'construction'
+      return scopes.some(x => x.key === saved) ? saved : scopes[0].key
     } catch {
-      return 'construction'
+      return scopes[0].key
     }
   })
   useEffect(() => {
@@ -269,9 +298,9 @@ function VorsPage() {
           vor_responsible:contacts!vor_responsible_id(id, full_name, position),
           responsible_contact:contacts!responsible_contact_id(id, full_name)
         `)
-        // Оба направления раздела сразу; какое показать — решает inScope в
-        // памяти. Гарантийные и «прочие» тендеры отсекаются здесь же.
-        .or('department.is.null,department.eq.construction,department.eq.joint')
+        // Видимые направления раздела сразу; какое показать — решает inScope в
+        // памяти. Гарантийные и «прочие» тендеры (и закрытые роли направления) отсекаются здесь же.
+        .or(scopesFilter(scopeKeys))
         // Дочерние тендеры на материалы разделу не нужны — раньше они ехали с
         // сервера и отбрасывались на странице (лишние строки в каждом ответе).
         // Колонка NOT NULL DEFAULT 'main' (миграция 20260515), поэтому обычное
@@ -282,7 +311,7 @@ function VorsPage() {
         .range(from, to))
       // Заявки без тендера идут параллельно с реестром, а не после него:
       // это отдельная таблица, ждать ответа по тендерам ей незачем.
-      const requestsPromise = fetchVorRequests(SCOPE_KEYS).catch((err) => {
+      const requestsPromise = fetchVorRequests(scopeKeys).catch((err) => {
         console.error('Ошибка загрузки заявок на ВОР:', err.message)
         return { rows: [], supported: true }
       })
@@ -316,7 +345,7 @@ function VorsPage() {
       const tenderRows = (data || [])
         .filter(t => !t.tender_type || t.tender_type === 'main')
         .map(t => ({ ...t, _kind: 'tender' }))
-        .filter(t => SCOPE_KEYS.some(key => inScope(t, key)))
+        .filter(t => scopeKeys.some(key => inScope(t, key)))
 
       // Заявки на ВОР без тендера — обоих направлений (миграция 20261003).
       const { rows: requestRows, supported } = await requestsPromise
@@ -335,7 +364,7 @@ function VorsPage() {
     } finally {
       setLoading(false)
     }
-  }, [scopedObjectIds])
+  }, [scopedObjectIds, scopeKeys])
 
   // Счётчики документов раздела (РД, ВОР и ранее загруженные) — для бейджа и
   // статус-гейта «Завершён». Порциями: сотни UUID одним IN-списком роняют запрос.
@@ -962,8 +991,9 @@ function VorsPage() {
             шапкой нет: что в списке и тендеры, и заявки на ВОР без тендера, видно
             по значку заявки в строке, а в ответственные СТО выпадашка и так
             подставляет только сметно-технический отдел. */}
+        {scopes.length > 1 && (
         <div className="vor-scope-switch" role="tablist" aria-label="Направление">
-          {SCOPES.map(x => (
+          {scopes.map(x => (
             <button
               key={x.key}
               type="button"
@@ -976,6 +1006,7 @@ function VorsPage() {
             </button>
           ))}
         </div>
+        )}
         {/* Дежурного по тендерам в шапке нет (10.12.2026, владелец): он задаётся в /admin → «Ответственные». */}
       </div>
 
