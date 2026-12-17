@@ -1,7 +1,7 @@
 // Счётчики для страницы-хаба «Тендеры» (индикаторы «сколько сейчас в работе»).
 //
 // Считаем на стороне БД через count: 'exact' + head: true — строки не передаются,
-// приезжает только число. Шесть независимых запросов уходят параллельно.
+// приезжает только число. Двенадцать независимых запросов уходят параллельно.
 //
 // ВАЖНО: условия обязаны совпадать с фильтрами самих страниц, иначе бейдж покажет
 // одно число, а страница — другое:
@@ -15,6 +15,10 @@ import { DEPARTMENT_KEYS } from '../utils/tenderMove'
 // Статусы тендера (tenders.status) — текстовые, как в БД.
 const STATUS_NOT_STARTED = 'Не начат'
 const STATUS_IN_PROGRESS = 'Идет тендерная процедура'
+// У тендеров на материалы свой набор статусов — materialsStatusOptions в TendersPage.jsx
+// ('Не начат', 'В работе', 'Завершён', 'Не требуется'); со статусами основного тендера он не пересекается.
+// Вкладка «В работе» реестра материалов — это status === 'В работе', поэтому и счётчик хаба считаем по нему.
+const MATERIALS_STATUS_IN_PROGRESS = 'В работе'
 
 // Выполнить count-запрос. Возвращает 0 при ошибке: индикатор декоративный и не
 // должен ломать страницу, поэтому ошибку только логируем.
@@ -98,7 +102,7 @@ export async function fetchTenderHubCounters(objectIds = [], { allowed = DEPARTM
     ifAllowed(construct, 'планы затрат: в работе', () => construction().eq('cost_plan_status', 'in_progress')),
     ifAllowed(construct, 'планы затрат: ожидание КП', () => construction().eq('cost_plan_status', 'awaiting_kp')),
     ifAllowed(materialsOk, 'материалы: не начат', () => materials().eq('status', STATUS_NOT_STARTED)),
-    ifAllowed(materialsOk, 'материалы: в работе', () => materials().eq('status', STATUS_IN_PROGRESS)),
+    ifAllowed(materialsOk, 'материалы: в работе', () => materials().eq('status', MATERIALS_STATUS_IN_PROGRESS)),
   ])
 
   return {
