@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { db } from '../api'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { useRole } from '../contexts/RoleContext'
+import TenderDeptsGate from '../components/TenderDeptsGate'
 import FolderPathCell from '../components/FolderPathCell'
 import IconTile from '../components/IconTile'
 import FilterDropdown from '../components/FilterDropdown'
@@ -33,7 +34,21 @@ const STATUS_OPTIONS = ['not_started', 'in_progress', 'awaiting_kp', 'completed'
 // Статусы, при которых план затрат считается «закрытым» (вкладка «Завершено»)
 const DONE_STATUSES = ['completed', 'not_required']
 
+// Права по направлениям (17.12.2026): планы затрат ведутся только по основному строительству — роли без ОС («Права доступа» →
+// «Тендеры: ОС») страница показывает сообщение и тендеры не запрашивает.
 function CostPlansPage() {
+  return (
+    <TenderDeptsGate
+      need="construction"
+      deniedTitle="Нет доступа к планам затрат"
+      deniedMessage="Планы затрат ведутся по основному строительству, а оно вашей роли не открыто. Обратитесь к администратору: направления отмечаются в «Администрирование» → «Права доступа»."
+    >
+      {() => <CostPlansRegistry />}
+    </TenderDeptsGate>
+  )
+}
+
+function CostPlansRegistry() {
   const { scopedObjectIds, userProfile, canEdit, isAdmin } = useRole()
   // Путь к папке — поле самого тендера, поэтому и право на правку от тендеров.
   const canEditTenders = canEdit('tenders')

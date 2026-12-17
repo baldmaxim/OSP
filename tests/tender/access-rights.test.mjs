@@ -133,6 +133,40 @@ describe('Вкладка «Права доступа»', { skip: !launch && 'Н�
     } finally { await close() }
   })
 
+  it('направления тендеров — четыре строки только с просмотром: правка недоступна, галочка пишет can_view без can_edit', async () => {
+    const { page, role, errors, close } = await open()
+    try {
+      const labels = {
+        tenders_dept_construction: 'Тендеры: ОС (основное строительство)',
+        tenders_dept_warranty: 'Тендеры: ГО (гарантийный отдел)',
+        tenders_dept_joint: 'Тендеры: совместные',
+        tenders_dept_other: 'Тендеры: прочее',
+      }
+      await page.getByLabel('Тендеры: просмотр').waitFor()
+      for (const label of Object.values(labels)) {
+        assert.equal(await page.getByRole('row', { name: new RegExp(`^${label.replace(/[().]/g, '\\$&')}`) }).count(), 1, `строка «${label}»`)
+        const edit = page.getByLabel(`${label}: редактирование`)
+        assert.equal(await edit.isDisabled(), true, `${label}: правка недоступна`)
+        assert.equal(await edit.isChecked(), false)
+        assert.equal(await page.getByLabel(`${label}: просмотр`).isChecked(), false, `${label}: новой роли галочки не ставятся сами`)
+      }
+      // Общее «Тендеры: редактирование» остаётся обычной галочкой.
+      assert.equal(await page.getByLabel('Тендеры: редактирование').isDisabled(), false)
+      const warrantyView = page.getByLabel(`${labels.tenders_dept_warranty}: просмотр`)
+      await warrantyView.click()
+      await page.waitForFunction(() => window.__fakeDb.role_permissions.some(p => p.section === 'tenders_dept_warranty'))
+      await page.locator('.perm-feedback.ok').waitFor()
+      const row = (await dbRows(page, 'role_permissions')).find(p => p.section === 'tenders_dept_warranty')
+      assert.deepEqual([row.role, row.can_view, row.can_edit], ['engineer', true, false])
+      // Нажатие на недоступную «Редактирование» ничего не пишет.
+      await page.getByLabel(`${labels.tenders_dept_warranty}: редактирование`).click({ force: true }).catch(() => {})
+      assert.equal((await dbRows(page, 'role_permissions')).find(p => p.section === 'tenders_dept_warranty').can_edit, false)
+      await role.selectOption('smetno')
+      assert.equal(await warrantyView.isChecked(), false, 'для другой роли выдачи нет')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('сметные цены EstiMat — отдельный ручной просмотр, без редактирования', async () => {
     const { page, role, errors, close } = await open()
     try {

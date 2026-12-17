@@ -16,8 +16,11 @@
 // Чтение помечено "read": "sensitive" (проверяется всегда) или "reference" (справочник: режим OSP_DB_SECTIONS_READ_REFERENCE).
 import fs from 'node:fs'
 
+// Направления тендеров (tenders_dept_*, хотфикс 17.12.2026) — только допустимые имена разделов: правил карты на них пока нет (запрет по
+// строкам — отдельный этап), список совпадает с SECTIONS интерфейса (tests/osp-api/db-sections.test.mjs).
 export const SECTION_KEYS = new Set([
-  'objects', 'kp_estimate', 'contacts', 'counterparties', 'general_documents', 'tasks', 'tenders', 'vors', 'estimat_prices', 'tenders_materials',
+  'objects', 'kp_estimate', 'contacts', 'counterparties', 'general_documents', 'tasks', 'tenders',
+  'tenders_dept_construction', 'tenders_dept_warranty', 'tenders_dept_joint', 'tenders_dept_other', 'vors', 'estimat_prices', 'tenders_materials',
   'cost_plan_docs', 'contracts', 'dc_requests', 'dp_requests', 'dp_requests_create', 'doc_check_requests',
   'doc_check_requests_create', 'analysis_kp', 'rates_registry', 'reports', 'reports_full', 'admin',
 ])

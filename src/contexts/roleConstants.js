@@ -21,6 +21,20 @@ export const ROLE_LABELS = {
   contractor: 'Подрядчик'
 }
 
+// Ключ раздела прав по направлению тендера (tenders.department; ключи — utils/tenderDepartments.js). Объявлено до SECTIONS: тест
+// шлюза (tests/osp-api/db-sections.test.mjs) разбирает текст файла от SECTIONS и до конца, и ключи направлений («construction: …»)
+// после него приняло бы за разделы.
+export const TENDER_DEPT_SECTIONS = Object.freeze({
+  construction: 'tenders_dept_construction',
+  warranty: 'tenders_dept_warranty',
+  joint: 'tenders_dept_joint',
+  other: 'tenders_dept_other',
+})
+
+// Разделы с одной галочкой «Просмотр»: в «Правах доступа» «Редактирование» недоступно и не пишется. В отличие от
+// VIEW_ONLY_SECTIONS не влияет на «Просмотр от имени роли»: там направления должны быть теми же, что у самой роли.
+export const NO_EDIT_SECTIONS = new Set(Object.values(TENDER_DEPT_SECTIONS))
+
 // Разделы приложения
 export const SECTIONS = {
   objects: 'Объекты',
@@ -34,6 +48,13 @@ export const SECTIONS = {
   // task 433: задачи сотрудникам (канбан-доска + реестр).
   tasks: 'Задачи',
   tenders: 'Тендеры',
+  // Направления тендеров (хотфикс 17.12.2026, после объединения реестров 08.12): «Просмотр» — видеть тендеры этого направления в
+  // реестре, хабе, карточке, «Проверке КП», «Сводке», «ВОРах и РД» и колокольчике. Без галочки направление скрыто. Правки у
+  // направлений нет (NO_EDIT_SECTIONS): править тендеры даёт общая «Тендеры: редактирование». Запрет по строкам в базе — отдельный этап.
+  tenders_dept_construction: 'Тендеры: ОС (основное строительство)',
+  tenders_dept_warranty: 'Тендеры: ГО (гарантийный отдел)',
+  tenders_dept_joint: 'Тендеры: совместные',
+  tenders_dept_other: 'Тендеры: прочее',
   // ВОРы и РД — отдельный раздел (миграция 20260921): сметно-технический отдел
   // работает только здесь, без доступа к самим тендерам.
   vors: 'ВОРы и РД',

@@ -8,7 +8,7 @@
 // ошибку с кодом (new Error + { code, hint }): ответ — { data: null, error: { code, message, hint } }, строка остаётся прежней (как RAISE
 // EXCEPTION в базе: 40001 «строку изменили», 23514 «проверка»);
 // window.__fakeErrors[таблица] — ответ ошибкой на любой запрос к таблице (например, «таблицы нет»).
-// window.__fakeHold({ table, op, filters, payload, patch }) → { delay?, wait?, error?, stale? } — задержать (wait — обещание теста: ответ ждёт его,
+// window.__fakeHold({ table, op, cols, filters, payload, patch }) → { delay?, wait?, error?, stale? } — задержать (wait — обещание теста: ответ ждёт его,
 // без фиксированных пауз) или уронить отдельный запрос
 // (например, одну из двух частей очереди «Проверки КП»); stale — выборка со строками на момент запроса; payload / patch —
 // что пишется (уникальность по вычисляемому ключу, как индекс базы).
@@ -129,17 +129,20 @@ const touch = (table) => { versions[table] = (versions[table] || 0) + 1 }
 window.__fakeTouch = (table) => { touch(table); sortedCache.clear() }
 const tableRows = (name) => (db[name] ||= [])
 
+// Столбец условия; «tenders.department» — поле встроенной связи (как у PostgREST для tenders!inner).
+const colValue = (r, col) => (col.includes('.') ? col.split('.').reduce((o, k) => o?.[k], r) : r[col])
+
 function applyFilters(rows, filters) {
   return rows.filter((r) => filters.every((f) => {
-    if (f.op === 'eq') return String(r[f.col]) === String(f.val)
-    if (f.op === 'is') return f.val === null ? r[f.col] == null : r[f.col] === f.val
-    if (f.op === 'notnull') return r[f.col] != null
-    if (f.op === 'in') return f.val.map(String).includes(String(r[f.col]))
-    if (f.op === 'gt') return r[f.col] > f.val
-    if (f.op === 'gte') return r[f.col] >= f.val
-    if (f.op === 'lt') return r[f.col] < f.val
-    if (f.op === 'lte') return r[f.col] <= f.val
-    if (f.op === 'ilike') return String(r[f.col] ?? '').toLowerCase().includes(String(f.val).replace(/^%|%$/g, '').toLowerCase())
+    if (f.op === 'eq') return String(colValue(r, f.col)) === String(f.val)
+    if (f.op === 'is') return f.val === null ? colValue(r, f.col) == null : colValue(r, f.col) === f.val
+    if (f.op === 'notnull') return colValue(r, f.col) != null
+    if (f.op === 'in') return f.val.map(String).includes(String(colValue(r, f.col)))
+    if (f.op === 'gt') return colValue(r, f.col) > f.val
+    if (f.op === 'gte') return colValue(r, f.col) >= f.val
+    if (f.op === 'lt') return colValue(r, f.col) < f.val
+    if (f.op === 'lte') return colValue(r, f.col) <= f.val
+    if (f.op === 'ilike') return String(colValue(r, f.col) ?? '').toLowerCase().includes(String(f.val).replace(/^%|%$/g, '').toLowerCase())
     if (f.op === 'or') return f.conds.some((c) => testCond(r, c))
     return true
   }))
@@ -305,7 +308,7 @@ async function run(q) {
   // ids — сколько значений в фильтре .in(...): по нему видно, перечитан один тендер или все.
   const inFilter = q.filters.find((f) => f.op === 'in')
   stats.requests.push({ table: q.table, op: q.op, range: q.range || null, count: q.count, ids: inFilter ? inFilter.val.map(String) : null })
-  const hold = window.__fakeHold?.({ table: q.table, op: q.op, filters: q.filters, payload: q.payload, patch: q.patch }) || {}
+  const hold = window.__fakeHold?.({ table: q.table, op: q.op, cols: q.cols, filters: q.filters, payload: q.payload, patch: q.patch }) || {}
   // hold.stale — выборка отвечает строками на момент запроса (база отдала снимок, задержалась сеть): записанное
   // за время задержки в ответ не попадёт.
   const snapshot = hold.stale && q.op === 'select' ? tableRows(q.table).map((r) => ({ ...r })) : null

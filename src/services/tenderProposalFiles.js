@@ -251,7 +251,7 @@ export async function setRemarksSent(fileId, { sent, sender = '' }) {
 // трети ответа.
 const REVIEW_FILE_COLS = 'id, s3_key, file_name, mime_type'
 
-export async function fetchProposalFilesForReview({ statuses = null, objectIds = null, part = null } = {}) {
+export async function fetchProposalFilesForReview({ statuses = null, objectIds = null, part = null, departments = null } = {}) {
   return fetchAllRows((from, to) => {
     let q = db
       .from('tender_proposal_files')
@@ -274,6 +274,8 @@ export async function fetchProposalFilesForReview({ statuses = null, objectIds =
     else if (part === 'done') q = q.eq('summary_added', true).or(DONE_PART_OR)
     if (statuses && statuses.length) q = q.in('review_status', statuses)
     if (objectIds && objectIds.length) q = q.in('tenders.object_id', objectIds)
+    // Права по направлениям: только КП тендеров этих направлений (tenders.department — NOT NULL, по умолчанию 'construction').
+    if (departments && departments.length) q = q.in('tenders.department', departments)
     return q.order('created_at', { ascending: false }).order('id', { ascending: true }).range(from, to)
   })
 }

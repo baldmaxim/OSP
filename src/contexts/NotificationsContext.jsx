@@ -5,6 +5,8 @@ import { estimat } from '../api/estimat'
 import { loadEstimatNotifications } from '../services/estimatLive'
 import { liveNotifications } from '../utils/estimatLiveUiModel'
 import { chunkList } from '../utils/inChunks'
+import { allowedTenderDepts, keepTenderDeptItems, withDeptsFilter } from '../utils/tenderDeptSelection'
+import { DEPARTMENT_KEYS } from '../utils/tenderMove'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { revisionTitle } from '../utils/supplyVorVersions'
 import {
@@ -89,11 +91,28 @@ function loadReadSet() {
   }
 }
 
+// Направления тендеров по их id — для отбора живых ВОР EstiMat по правам направлений; ошибка запроса — исключение (отбор тогда
+// отбрасывает все пункты).
+async function loadTenderDepartments(ids) {
+  const parts = await Promise.all(chunkList(ids).map((chunk) => db.from('tenders').select('id, department').in('id', chunk)))
+  const failed = parts.find((p) => p.error)
+  if (failed) throw failed.error
+  return parts.flatMap((p) => p.data || [])
+}
+
 export function NotificationsProvider({ children }) {
   const { isLoggedIn, isEmployee, canView, canEdit, scopedObjectIds, user, role, previewActive } = useRole()
   // canView — нестабильная функция (пересоздаётся каждый рендер). Забираем нужные
   // права как примитивы, чтобы refresh/useEffect не уходили в цикл перезапросов.
   const canTenders = canView('tenders')
+  // Права по направлениям (17.12.2026): уведомления о тендерах и проверке КП — только по направлениям, открытым роли («Права
+  // доступа» → «Тендеры: …»). Строкой — чтобы refresh не пересоздавался на каждый рендер; пусто — тендерных уведомлений нет.
+  const allowedDeptsKey = allowedTenderDepts(canView).join(',')
+  const canTendersNotify = canTenders && allowedDeptsKey !== ''
+  // «ВОРы и РД» — свой раздел прав, направлениями не режется (П4): с ним живые ВОР — как раньше. Без него и без разрешённых
+  // направлений живых пунктов нет; при части направлений пункты отбираются по направлению тендера (refreshLive).
+  const vorsRight = canView('vors')
+  const liveDeptRestricted = !vorsRight && allowedDeptsKey.split(',').filter(Boolean).length < DEPARTMENT_KEYS.length
   const canContracts = canView('contracts')
   // task 433: задачи уведомляют конкретного человека, поэтому нужен его user_id.
   const canTasks = canView('tasks')
@@ -107,8 +126,8 @@ export function NotificationsProvider({ children }) {
   // Предпросмотр роли ходит от реального администратора, поэтому отдельный
   // реестр EstiMat в нём не запрашиваем. В обычной роли проверяем охват ещё
   // раз при формировании ссылок, не доверяя одному лишь экрану.
-  const liveAllowed = isLoggedIn && isEmployee && !previewActive && (canTenders || canView('vors'))
-  const liveKey = JSON.stringify([userId, role, !!liveAllowed, [...scopedObjectIds].sort()])
+  const liveAllowed = isLoggedIn && isEmployee && !previewActive && (canTendersNotify || vorsRight)
+  const liveKey = JSON.stringify([userId, role, !!liveAllowed, [...scopedObjectIds].sort(), liveDeptRestricted ? allowedDeptsKey : '*'])
   const liveRequest = useRef(0), liveAbort = useRef(null)
   const [liveState, setLiveState] = useState(null)
   const refreshLive = useCallback(async () => {
@@ -117,13 +136,14 @@ export function NotificationsProvider({ children }) {
     if (!liveAllowed) { setLiveState(null); return }
     const ac = new AbortController(); liveAbort.current = ac
     try {
-      const items = await loadEstimatNotifications(estimat, ac.signal)
+      const loaded = await loadEstimatNotifications(estimat, ac.signal)
+      const items = liveDeptRestricted ? await keepTenderDeptItems(loaded, allowedDeptsKey.split(',').filter(Boolean), loadTenderDepartments) : loaded
       if (!ac.signal.aborted && n === liveRequest.current) setLiveState({ key: liveKey, items:liveNotifications(items,scopedObjectIds) })
     } catch {
       // Старый сервер/нет схемы/отказ доступа — не ломаем остальные уведомления.
       if (!ac.signal.aborted && n === liveRequest.current) setLiveState({ key:liveKey,items:[] })
     }
-  }, [liveAllowed,liveKey,scopedObjectIds])
+  }, [liveAllowed,liveKey,scopedObjectIds,liveDeptRestricted,allowedDeptsKey])
   useEffect(() => () => { liveRequest.current++; liveAbort.current?.abort() }, [liveKey])
   const notifications = useMemo(() => [...baseNotifications, ...(liveAllowed && liveState?.key===liveKey ? liveState.items : [])]
     .sort((a,b)=>a.days-b.days), [baseNotifications,liveAllowed,liveState,liveKey])
@@ -153,30 +173,31 @@ export function NotificationsProvider({ children }) {
 
       // Тендеры и договоры независимы — грузим параллельно (быстрее старт приложения).
       let tendersQ = null
+      const allowedDepts = allowedDeptsKey ? allowedDeptsKey.split(',') : []
       const recentSince = todayMidnight()
       recentSince.setDate(recentSince.getDate() - RECENT_DAYS)
       if (siteStaff) {
         // Тендеры своих объектов — все, кроме давно закрытых (их отбирает tenderStatusNotifications). Объектов нет —
         // «своих» тендеров тоже нет. Постранично: у нескольких объектов тендеров бывает больше 1000 за всё время.
-        tendersQ = canTenders && scopedObjectIds.length > 0
-          ? fetchAllRows((from, to) => db
+        tendersQ = canTendersNotify && scopedObjectIds.length > 0
+          ? fetchAllRows((from, to) => withDeptsFilter(db
             .from('tenders')
             .select('id, public_tender_number, work_description, status, department, tender_type, tender_end_date, updated_at, object_id, objects(name)')
             .is('deleted_at', null)
-            .in('object_id', scopedObjectIds)
+            .in('object_id', scopedObjectIds), allowedDepts)
             .order('updated_at', { ascending: false })
             .order('id', { ascending: true })
             .range(from, to))
             .then((data) => ({ data, error: null }), (error) => ({ data: null, error }))
           : null
-      } else if (canTenders) {
-        tendersQ = db
+      } else if (canTendersNotify) {
+        tendersQ = withDeptsFilter(db
           .from('tenders')
           .select('id, public_tender_number, work_description, tender_end_date, status, object_id, objects(name)')
           .is('deleted_at', null)
           .not('tender_end_date', 'is', null)
           .gte('tender_end_date', todayStr)
-          .lte('tender_end_date', horizonStr)
+          .lte('tender_end_date', horizonStr), allowedDepts)
           .order('tender_end_date', { ascending: true })
           .limit(1000)
         if (scopedObjectIds.length > 0) tendersQ = tendersQ.in('object_id', scopedObjectIds)
@@ -196,7 +217,7 @@ export function NotificationsProvider({ children }) {
       // task 431: недавно завершённые проверки КП (approved/has_remarks) — уведомляем
       // ответственного по тендеру, чтобы он направил результат контрагенту.
       let kpReviewQ = null
-      if (canTenders && !siteStaff) {
+      if (canTendersNotify && !siteStaff) {
         const reviewSince = todayMidnight()
         reviewSince.setDate(reviewSince.getDate() - REVIEW_LOOKBACK_DAYS)
         kpReviewQ = db
@@ -209,6 +230,7 @@ export function NotificationsProvider({ children }) {
           .order('reviewed_at', { ascending: false })
           .limit(1000)
         if (scopedObjectIds.length > 0) kpReviewQ = kpReviewQ.in('tenders.object_id', scopedObjectIds)
+        if (allowedDepts.length < DEPARTMENT_KEYS.length) kpReviewQ = kpReviewQ.in('tenders.department', allowedDepts)
       }
 
       // task 433: мои задачи с приближающимся/прошедшим сроком и задачи, которые
@@ -449,7 +471,7 @@ export function NotificationsProvider({ children }) {
     } finally {
       setLoading(false)
     }
-  }, [isLoggedIn, isEmployee, canTenders, canContracts, canTasks, canSupply, siteStaff, canDocCheck, userId, scopedObjectIds, refreshLive])
+  }, [isLoggedIn, isEmployee, canTendersNotify, allowedDeptsKey, canContracts, canTasks, canSupply, siteStaff, canDocCheck, userId, scopedObjectIds, refreshLive])
 
   useEffect(() => { refresh() }, [refresh])
 

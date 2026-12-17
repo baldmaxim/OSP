@@ -101,6 +101,28 @@ export function startSnapshot() {
   }
 }
 
+// Пустая база PostgreSQL 17 без схемы прода (одноразовый контейнер): для небольших миграций, которым нужна одна-две таблицы.
+export function startEmpty() {
+  const port = 21000 + Math.floor(Math.random() * 1000) // ниже портов исходящих соединений (32768–60999)
+  const container = `osp-test-empty-${process.pid}-${port}`
+  const run = spawnSync('docker', ['run', '-d', '--rm', '--name', container, '-p', `127.0.0.1:${port}:5432`,
+    '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', 'postgres:17-alpine', '-c', 'fsync=off'], { encoding: 'utf8' })
+  if (run.status !== 0) throw new Error(`docker run: ${run.stderr}`)
+  const stop = () => spawnSync('docker', ['rm', '-fv', container], { stdio: 'ignore' })
+  try {
+    const deadline = Date.now() + 120000
+    for (;;) {
+      try { if (psqlAt(port, 'select 1') === '1') break } catch { /* ещё стартует */ }
+      if (Date.now() > deadline) throw new Error('PostgreSQL в Docker не поднялся')
+      spawnSync('sleep', ['0.5'])
+    }
+    return { port, stop }
+  } catch (e) {
+    stop()
+    throw e
+  }
+}
+
 // Копия прода «как в базе Яндекса»: одна учётка-владелец без прав суперпользователя, ролей Supabase нет;
 // загрузка и права — настоящими инструментами переноса (migration/target: pin.sh, load.sh --single-owner,
 // rights.sh). Возвращает порт, учётку и psql под ней.

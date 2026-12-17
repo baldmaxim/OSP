@@ -19,6 +19,9 @@ import S3DocumentPreview from '../components/S3DocumentPreview'
 import VirtualTableBody from '../components/VirtualTableBody'
 import PersonName from '../components/PersonName'
 import ClampText from '../components/ClampText'
+import TenderDeptsGate from '../components/TenderDeptsGate'
+import { DEPARTMENT_KEYS } from '../utils/tenderMove'
+import { mergeSavedDepts } from '../utils/tenderDeptSelection'
 import useBodyClass from '../hooks/useBodyClass'
 import './KpReviewPage.css'
 // Рабочий стиль (docs/UI_GUIDELINES.md) — после CSS страницы.
@@ -163,10 +166,10 @@ const DEPT_FILTER_KEYS = ['construction', 'warranty', 'other', 'joint']
 // Выбор переживает обновление страницы — хранится в браузере пользователя.
 const DEPTS_STORAGE_KEY = 'kpReview:depts'
 
-function loadSavedDepts() {
+function loadSavedDepts(keys = DEPT_FILTER_KEYS) {
   try {
     const saved = JSON.parse(localStorage.getItem(DEPTS_STORAGE_KEY) || '[]')
-    return new Set(Array.isArray(saved) ? saved.filter(k => DEPT_FILTER_KEYS.includes(k)) : [])
+    return new Set(Array.isArray(saved) ? saved.filter(k => keys.includes(k)) : [])
   } catch {
     return new Set()
   }
@@ -531,9 +534,19 @@ const EMPTY_TEXT = {
   nosend_done: 'Нет отработанных КП с замечаниями без отправки подрядчику.',
 }
 
+// Права по направлениям (17.12.2026): очередь — только КП тендеров направлений, открытых роли («Права доступа»); запрещённые
+// не запрашиваются, галочек им нет. Одно разрешённое направление — без галочек. Нет ни одного — сообщение вместо очереди.
 function KpReviewPage() {
+  return (
+    <TenderDeptsGate>
+      {(allowed) => <KpReviewQueue allowed={allowed} />}
+    </TenderDeptsGate>
+  )
+}
+
+function KpReviewQueue({ allowed }) {
   useBodyClass('ui-work-portal')
-  const { isAdmin, isSuperAdmin, role, scopedObjectIds, userProfile, user, canEdit } = useRole()
+  const { isAdmin, isSuperAdmin, role, scopedObjectIds, userProfile, user, canEdit, previewActive } = useRole()
   // Аналитик-экономист (или админ) проставляет вердикт/замечания.
   // isSuperAdmin — доступ по e-mail (RoleContext): суперпользователь проверяет КП
   // всегда, даже когда переключился на другую роль для проверки интерфейса.
@@ -550,7 +563,10 @@ function KpReviewPage() {
   const colCount = 7
   const actor = userProfile?.full_name || user?.email || ''
 
-  const cacheKey = `${user?.id || ''}|${scopedObjectIds.join(',')}`
+  // Направления роли — часть ключа: очередь одной роли из памяти не показывается другой (просмотр от имени роли).
+  const cacheKey = `${user?.id || ''}|${scopedObjectIds.join(',')}|${allowed.join(',')}`
+  const deptKeys = useMemo(() => DEPT_FILTER_KEYS.filter(k => allowed.includes(k)), [allowed])
+  const departments = allowed.length < DEPARTMENT_KEYS.length ? allowed : null
   const [cachedRows] = useState(() => readQueueCache(cacheKey))
   const [rows, setRows] = useState(() => cachedRows || [])
   // loading / error — рабочая часть очереди; history — завершённая:
@@ -562,10 +578,16 @@ function KpReviewPage() {
   const [tab, setTab] = useState('pending')
   const [search, setSearch] = useState('')
   // Отмеченные направления (ключи DEPT_BADGE); пустой набор — без отбора.
-  const [depts, setDepts] = useState(loadSavedDepts)
+  const [depts, setDepts] = useState(() => loadSavedDepts(deptKeys))
+  // Выбор запоминается только при галочках (два и больше направления) и вне «Просмотра от имени роли»; направления, скрытые от
+  // роли, в сохранённом наборе остаются как были — суженный выбор роли не затирает выбор самого пользователя (mergeSavedDepts).
   useEffect(() => {
-    try { localStorage.setItem(DEPTS_STORAGE_KEY, JSON.stringify([...depts])) } catch { /* приватный режим */ }
-  }, [depts])
+    if (previewActive || deptKeys.length < 2) return
+    try {
+      const saved = JSON.parse(localStorage.getItem(DEPTS_STORAGE_KEY) || '[]')
+      localStorage.setItem(DEPTS_STORAGE_KEY, JSON.stringify(mergeSavedDepts(saved, [...depts], deptKeys)))
+    } catch { /* приватный режим */ }
+  }, [depts, previewActive, deptKeys])
   // Раскрыта ли схема веток под шапкой (галочка «Схема веток»).
   const [showFlow, setShowFlow] = useState(loadSavedFlow)
   useEffect(() => {
@@ -636,8 +658,8 @@ function KpReviewPage() {
     }
     setError(null)
     const objectIds = scopedObjectIds.length ? scopedObjectIds : null
-    const activeReq = fetchProposalFilesForReview({ objectIds, part: 'active' })
-    const doneReq = fetchProposalFilesForReview({ objectIds, part: 'done' })
+    const activeReq = fetchProposalFilesForReview({ objectIds, part: 'active', departments })
+    const doneReq = fetchProposalFilesForReview({ objectIds, part: 'done', departments })
     doneReq.catch(() => { /* разбирается ниже; без этого — «необработанный отказ», если первой упала рабочая */ })
     let active
     try {
@@ -678,7 +700,7 @@ function KpReviewPage() {
         setHistory('error')
       }
     }
-  }, [scopedObjectIds])
+  }, [scopedObjectIds, departments])
 
   // Очередь из памяти — уже на экране, её только перечитываем тихо.
   const silentFirstLoad = useRef(!!cachedRows)
@@ -1226,17 +1248,19 @@ function KpReviewPage() {
             onChange={(e) => setSearch(e.target.value)}
           />
         </label>
-        <div className="kprv-depts" role="group" aria-label="Направление тендера">
-          {DEPT_FILTER_KEYS.map(key => (
-            <DeptFilter
-              key={key}
-              deptKey={key}
-              checked={depts.has(key)}
-              count={deptCounts[key] ?? 0}
-              onToggle={toggleDept}
-            />
-          ))}
-        </div>
+        {deptKeys.length > 1 && (
+          <div className="kprv-depts" role="group" aria-label="Направление тендера">
+            {deptKeys.map(key => (
+              <DeptFilter
+                key={key}
+                deptKey={key}
+                checked={depts.has(key)}
+                count={deptCounts[key] ?? 0}
+                onToggle={toggleDept}
+              />
+            ))}
+          </div>
+        )}
         {!loading && !error && !waitHistory && (
           <span className="kprv-shown" aria-live="polite">
             <b>{shownCount}</b> КП · <b>{groups.length}</b> {plural(groups.length, 'тендер', 'тендера', 'тендеров')}

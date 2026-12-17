@@ -197,7 +197,7 @@ const routes = (
     <Route path="/rates-registry" element={<Suspense fallback={null}><KpRegistryStand /></Suspense>} />
     <Route path="/notifications" element={<Suspense fallback={null}><NotificationsStand /></Suspense>} />
     <Route path="/tenders/materials/:tenderId/pricing" element={<SupplyPricingPage />} />
-    <Route path="/tenders/:tenderId" element={params.has('liveVor') ? <Suspense fallback={null}><TenderDetailEntry /></Suspense> : <TenderDetailPage />} />
+    <Route path="/tenders/:tenderId" element={params.has('liveVor') || params.has('deptGate') ? <Suspense fallback={null}><TenderDetailEntry /></Suspense> : <TenderDetailPage />} />
   </Routes>
 )
 
