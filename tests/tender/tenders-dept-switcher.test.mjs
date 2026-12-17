@@ -6,6 +6,7 @@
 // Помощники — без браузера; реестр — стенд tests/tender/ui (tendersDept=mixed: направления строк по кругу ОС, ГО,
 // совместные, прочее — у tender-1 ОС, у tender-2 ГО, у tender-3 совместные, у tender-4 прочее; стенд добавляет и свои
 // тендеры ГО — № 291 и 301, поэтому ожидания считаются по данным стенда).
+// Вид и ссылки хаба /tenders (в нём нет карточек ГО, совместных и прочих) — tests/tender/tenders-hub.test.mjs.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
@@ -418,65 +419,6 @@ describe('Тендеры: направления переключателем в
       await page.waitForTimeout(300)
       assert.equal(await expanded.locator('.tender-notes-block').count(), 0, 'совместные — примечаний не видно')
       assert.equal(await expanded.locator('th.tc-col-notes').count(), 0)
-      assert.deepEqual(errors, [])
-    } finally {
-      await close()
-    }
-  })
-
-  it('хаб /tenders — столбец слева: «Тендеры» сверху, под ним разделы одного размера; без цветов, кроме предупреждений; без ГО, совместных, прочих и описаний', async () => {
-    const { page, errors, close } = await open(`route=/tenders&${MIXED}`, { wait: 'none' })
-    try {
-      const main = page.locator('.tenders-home .thm-main')
-      await main.waitFor({ timeout: 120000 })
-      assert.equal(await main.locator('.thm-main-title').innerText(), 'Тендеры')
-      assert.equal(await main.getAttribute('href'), '/tenders/construction')
-      assert.match(await main.getAttribute('title'), /переключателем/, 'где теперь ГО и прочие — в подсказке')
-      assert.deepEqual(await page.locator('.tenders-home .thm-tile-title').allInnerTexts(),
-        ['ВОРы и РД', 'Тендеры на материалы', 'Планы затрат', 'Проверка КП'])
-      // 14.12.2026 (владелец): без цветов — ни тонов разделов, ни цветных значков; цвет только у предупреждений.
-      const grey = (rgb) => { const [r, g, b] = rgb.match(/\d+/g).map(Number); return Math.max(r, g, b) - Math.min(r, g, b) <= 40 }
-      assert.equal(await page.locator('.tenders-home [class*="thm-tone"]').count(), 0, 'тонов нет')
-      const icons = await page.locator('.tenders-home .thm-tile-icon, .tenders-home .thm-main-icon').evaluateAll((els) => els.map((e) => {
-        const cs = getComputedStyle(e)
-        return `${cs.color}|${cs.backgroundColor}`
-      }))
-      assert.equal(icons.length, 5)
-      assert.equal(new Set(icons).size, 1, `значки одного вида: ${[...new Set(icons)].join(' ; ')}`)
-      assert.ok(icons[0].split('|').every(grey), `значки серые: ${icons[0]}`)
-      // Плитки, «Тендеры» и кнопка «Перейти» — серые: фон и рамка без оттенка, одного вида; полосы тона сверху нет.
-      const looks = await page.locator('.tenders-home .thm-tile, .tenders-home .thm-main').evaluateAll((els) => els.map((e) => {
-        const cs = getComputedStyle(e)
-        return { look: `${cs.backgroundColor}|${cs.borderTopColor}`, bg: cs.backgroundColor, image: cs.backgroundImage, border: cs.borderTopColor, shadow: cs.boxShadow }
-      }))
-      assert.equal(new Set(looks.map((l) => l.look)).size, 1, `плитки одного вида: ${[...new Set(looks.map((l) => l.look))].join(' ; ')}`)
-      assert.ok(looks.every((l) => grey(l.bg) && grey(l.border)), `без цветной заливки и рамки: ${looks.map((l) => l.look).join(' ; ')}`)
-      assert.ok(looks.every((l) => !/inset/.test(l.shadow)), 'без полосы тона сверху')
-      assert.ok(looks.every((l) => l.image === 'none'), `без розовой подложки-градиента: ${looks.map((l) => l.image).join(' ; ')}`)
-      const go = await main.locator('.thm-main-go').evaluate((e) => { const cs = getComputedStyle(e); return [cs.backgroundColor, cs.borderTopColor, cs.color] })
-      assert.ok(go.every(grey), `«Перейти» — без цвета: ${go.join(' ; ')}`)
-      // Цвета предупреждений («ожидание КП», «на проверке») — прежние, оранжевые (на стенде они нулевые — проверяем как ненулевые).
-      const warn = await page.locator('.tenders-home .thm-count.is-warn').evaluateAll((els) => els.map((e) => {
-        e.classList.remove('is-zero')
-        return getComputedStyle(e).backgroundColor
-      }))
-      assert.equal(warn.length, 2)
-      assert.ok(warn.every((c) => c === 'rgba(217, 119, 6, 0.12)'), `предупреждения — оранжевые: ${warn.join(' ; ')}`)
-      assert.equal(await page.locator('.tenders-home p, .tenders-home small').count(), 0, 'без описаний')
-      // Один столбец у левого края, не шире 30rem: сверху «Тендеры», под ними разделы друг под другом, одного размера.
-      const box = (sel) => page.locator(sel).evaluate((e) => { const r = e.getBoundingClientRect(); return { left: r.left, top: r.top, bottom: r.bottom, width: r.width, height: r.height } })
-      const [hub, mainBox, grid] = await Promise.all(['.tenders-home', '.tenders-home .thm-main', '.tenders-home .thm-grid'].map(box))
-      assert.ok(Math.abs(mainBox.left - hub.left) < 1 && Math.abs(grid.left - hub.left) < 1, 'столбец — у левого края')
-      assert.ok(mainBox.bottom <= grid.top + 1, `«Тендеры» — над разделами: ${mainBox.bottom} / ${grid.top}`)
-      assert.ok(Math.abs(mainBox.width - grid.width) < 1 && mainBox.width <= 30 * 16 + 1, `одна ширина, не больше 30rem: ${mainBox.width} / ${grid.width}`)
-      assert.ok(mainBox.height < 240, `«Тендеры» — небольшая карточка: ${mainBox.width}×${mainBox.height}`)
-      const tiles = await page.locator('.tenders-home .thm-tile').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { top: r.top, left: r.left, width: r.width, height: r.height } }))
-      assert.ok(tiles.every((t, i) => i === 0 || t.top > tiles[i - 1].top), `разделы — друг под другом: ${tiles.map((t) => t.top).join(', ')}`)
-      assert.equal(new Set(tiles.map((t) => `${Math.round(t.width)}×${Math.round(t.height)}`)).size, 1,
-        `разделы одного размера: ${tiles.map((t) => `${t.width}×${t.height}`).join(', ')}`)
-      for (const gone of ['warranty', 'joint', 'other']) {
-        assert.equal(await page.locator(`.tenders-home a[href$="/tenders/${gone}"]`).count(), 0, `${gone} — ссылки-карточки нет`)
-      }
       assert.deepEqual(errors, [])
     } finally {
       await close()
