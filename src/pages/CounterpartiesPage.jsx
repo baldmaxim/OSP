@@ -296,7 +296,8 @@ function CounterpartiesPage() {
   // Контакты, которые добавляются при создании/редактировании контрагента
   const [tempContacts, setTempContacts] = useState([])
   const [editingTempContactIndex, setEditingTempContactIndex] = useState(null)
-  // Карточка контрагента и выбранная вкладка.
+  // Detail-модалка контрагента (по клику на строку): общая информация, документы, история тендеров,
+  // журнал правок, «Контур.Фокус» + редактирование.
   const [detailCp, setDetailCp] = useState(null)
   const [detailTab, setDetailTab] = useState('general') // 'general' | 'documents' | 'history' | 'changes' | 'focus'
   // История изменений контрагента: { counterpartyId: [события] }, ленивая загрузка.
@@ -2353,7 +2354,8 @@ function CounterpartiesPage() {
         </>
       )}
 
-      {/* Карточка контрагента закрывается кнопкой «Закрыть». */}
+      {/* Detail-модалка контрагента: история участия + документы + кнопка редактирования.
+          Клик по подложке не закрывает — только крестик. */}
       {detailCp && (
         <div className="modal-overlay cp-detail-overlay">
           <div className="modal cp-detail-modal">

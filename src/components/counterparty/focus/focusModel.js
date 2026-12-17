@@ -77,7 +77,10 @@ const INITIAL_CHECK_COUNT = 3
 const SPACE = '\u00a0'
 const MONEY_PATTERN = /^(-?)(\d+)(?:\.(\d+))?$/
 const NUMBER_FORMAT = new Intl.NumberFormat('ru-RU')
-const COMPACT_FORMAT = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
+const COMPACT_FRACTION_DIGITS = 2
+// С этого значения округление в текущей единице даёт 1 000.
+const COMPACT_UNIT_LIMIT = 1000 - 0.5 * 10 ** -COMPACT_FRACTION_DIGITS
+const COMPACT_FORMAT = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: COMPACT_FRACTION_DIGITS })
 const SMALL_AMOUNT_FORMAT = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 3 })
 const PLURAL_RULES = new Intl.PluralRules('ru-RU')
 const IMPORTED_AT_FORMAT = new Intl.DateTimeFormat('ru-RU', {
@@ -98,15 +101,21 @@ export function hasValue(value) {
  * @returns {FocusState}
  */
 export function getFocusState({ inn, status, report }) {
-  if (status === 'ready' && !report) return 'empty'
-  if (status != null) return status
+  if (status === 'ready') return report ? 'ready' : 'empty'
+  if (typeof status === 'string' && Object.hasOwn(FOCUS_STATE_TEXT, status)) return status
   if (!hasValue(inn)) return 'no-inn'
   return report ? 'ready' : 'empty'
 }
 
-/** @param {FocusCheck[]} checks */
+/** @param {FocusCheck[] | null} [checks] */
 export function getVisibleChecks(checks, expanded = false) {
-  const sorted = [...checks].sort((a, b) => CHECK_PRIORITY[a.tone] - CHECK_PRIORITY[b.tone])
+  const sorted = (Array.isArray(checks) ? checks : [])
+    .map((check) => {
+      const tone = check?.tone
+      if (typeof tone === 'string' && Object.hasOwn(CHECK_PRIORITY, tone)) return check
+      return { ...check, tone: 'neutral' }
+    })
+    .sort((a, b) => CHECK_PRIORITY[a.tone] - CHECK_PRIORITY[b.tone])
   return {
     visible: expanded ? sorted : sorted.slice(0, INITIAL_CHECK_COUNT),
     extraCount: Math.max(0, sorted.length - INITIAL_CHECK_COUNT),
@@ -132,7 +141,11 @@ export function formatCompactMoney(value) {
 
   const amount = Math.abs(Number(value))
   const sign = parts[1] ? '−' : ''
-  const [divisor, unit] = amount >= 1e9 ? [1e9, 'млрд'] : amount >= 1e6 ? [1e6, 'млн'] : [1e3, 'тыс.']
+  const [divisor, unit] = amount / 1e6 >= COMPACT_UNIT_LIMIT
+    ? [1e9, 'млрд']
+    : amount / 1e3 >= COMPACT_UNIT_LIMIT
+      ? [1e6, 'млн']
+      : [1e3, 'тыс.']
   const scaled = amount / divisor
   if (!Number.isFinite(scaled) || scaled === 0) return formatExactMoney(value)
 

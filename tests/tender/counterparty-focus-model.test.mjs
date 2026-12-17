@@ -35,6 +35,16 @@ describe('Денежные показатели отчёта', () => {
     assert.equal(formatCompactMoney('-0.00'), '0\u00a0₽')
   })
 
+  it('Переходит к следующей единице при округлении до тысячи', () => {
+    assert.equal(formatCompactMoney('999994999'), '999,99\u00a0млн\u00a0₽')
+    assert.equal(formatCompactMoney('999995000'), '1\u00a0млрд\u00a0₽')
+    assert.equal(formatCompactMoney('999999999'), '1\u00a0млрд\u00a0₽')
+    assert.equal(formatCompactMoney('-999999999'), '−1\u00a0млрд\u00a0₽')
+    assert.equal(formatCompactMoney('999994'), '999,99\u00a0тыс.\u00a0₽')
+    assert.equal(formatCompactMoney('999995'), '1\u00a0млн\u00a0₽')
+    assert.equal(formatCompactMoney('999999'), '1\u00a0млн\u00a0₽')
+  })
+
   it('Для отсутствующих и неверных сумм показывает «Нет данных»', () => {
     for (const amount of [null, undefined, '', ' \t', ' 1', '1\n', '1 000', '12,40', '+1', '1e3', '1.', '₽', 0]) {
       assert.equal(formatExactMoney(amount), 'Нет данных')
@@ -116,6 +126,37 @@ describe('Отметки автоматической проверки', () => {
     assert.deepEqual(getVisibleChecks(checks).visible, [critical, firstWarning, secondWarning])
     assert.deepEqual(checks, [firstWarning, critical, secondWarning])
   })
+
+  it('Приводит неизвестные и пустые тона к нейтральному и сохраняет порядок выгрузки', () => {
+    const warning = { text: 'Требуется внимание', tone: 'warning' }
+    const neutral = { text: 'Нейтральная отметка', tone: 'neutral' }
+    const checks = [
+      { text: 'Неизвестный тон', tone: 'info' },
+      warning,
+      neutral,
+      { text: 'Пустой тон', tone: '' },
+      { text: 'Тон не передан' },
+      { text: 'Имя свойства прототипа', tone: 'constructor' },
+    ]
+
+    assert.deepEqual(getVisibleChecks(checks, true), {
+      visible: [
+        warning,
+        { text: 'Неизвестный тон', tone: 'neutral' },
+        neutral,
+        { text: 'Пустой тон', tone: 'neutral' },
+        { text: 'Тон не передан', tone: 'neutral' },
+        { text: 'Имя свойства прототипа', tone: 'neutral' },
+      ],
+      extraCount: 3,
+    })
+  })
+
+  it('Возвращает пустой список для отсутствующих отметок и других значений вне массива', () => {
+    for (const checks of [null, undefined, {}, 'отметка']) {
+      assert.deepEqual(getVisibleChecks(checks), { visible: [], extraCount: 0 })
+    }
+  })
 })
 
 describe('Состояния вкладки «Контур.Фокус»', () => {
@@ -138,6 +179,14 @@ describe('Состояния вкладки «Контур.Фокус»', () => 
     assert.equal(getFocusState({ status: 'loading' }), 'loading')
     assert.equal(getFocusState({ status: 'ready', report }), 'ready')
     assert.equal(getFocusState({ inn, status: 'ready' }), 'empty')
+  })
+
+  it('Определяет состояние по ИНН и отчёту при неизвестном статусе', () => {
+    for (const status of ['неизвестно', '', 'constructor']) {
+      assert.equal(getFocusState({ status, report }), 'no-inn')
+      assert.equal(getFocusState({ inn, status }), 'empty')
+      assert.equal(getFocusState({ inn, status, report }), 'ready')
+    }
   })
 
   it('Возвращает утверждённые сообщения состояний', () => {
