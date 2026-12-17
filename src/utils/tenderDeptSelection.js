@@ -122,6 +122,26 @@ export function deptsQueryFilter(depts, allowed = DEPARTMENT_KEYS) {
 
 export const tenderInDepts = (tender, depts) => depts.includes(tenderDepartmentKey(tender))
 
+// Направление строки «Проверки КП» и очереди КП: tenders.department; у тендеров, заведённых до этого поля, — по статусу объекта (так
+// раньше считался отдел); не определилось — null (для отбора по правам это ОС, как пустое направление реестра).
+export function kpTenderDeptKey(tender) {
+  return tender?.department
+    || (tender?.objects?.status === 'warranty_service' ? 'warranty' : null)
+    || (tender?.objects?.status === 'main_construction' ? 'construction' : null)
+}
+
+// Строка с тендером «Проверки КП» разрешена роли: по направлению тендера (не определилось — ОС).
+export const kpTenderAllowed = (tender, allowed) => allowed.includes(kpTenderDeptKey(tender) || 'construction')
+
+// «Тендеры на материалы» ведутся по основному строительству: реестр и карточка — при праве «Тендеры на материалы» (снабжение),
+// иначе только если роли разрешена ОС.
+export const materialsTendersAllowed = (canView, allowed) => canView('tenders_materials') || allowed.includes('construction')
+
+// Можно ли открыть тендер (карточка, форма правки из карточки): основной — по его направлению, на материалы — как реестр материалов.
+export const tenderOpenAllowed = (tender, canView, allowed) => (tender?.tender_type === 'materials'
+  ? materialsTendersAllowed(canView, allowed)
+  : tenderInDepts(tender, allowed))
+
 // Статусы вкладок и фильтра — объединение по выбранным, в общем порядке («Заявка на тендер» — если выбрано не только ОС).
 export function deptsStatuses(depts) {
   const union = new Set(normalizeDepts(depts).flatMap(k => mainTenderStatuses(k)))

@@ -73,10 +73,11 @@ import {
   tenderDepartmentKey,
 } from '../utils/tenderMove'
 import {
-  LEGACY_COMPACT_KEY, LEGACY_FILTERS_KEY, REGISTRY_COMPACT_KEY, REGISTRY_FILTERS_KEY, allDeptsSelected, deptFromParam,
-  deptsColumns, deptsQueryFilter, deptsStatuses, deptsTitle, loadDepts, readWithLegacy, rowHasVorPhase, rowIsConstruction,
-  saveDepts, statusesForDepts, tabForDepts, tenderInDepts, toggleDept,
+  LEGACY_COMPACT_KEY, LEGACY_FILTERS_KEY, REGISTRY_COMPACT_KEY, REGISTRY_FILTERS_KEY, allDeptsSelected, allowedTenderDepts,
+  deptFromParam, deptsColumns, deptsQueryFilter, deptsStatuses, deptsTitle, loadDepts, materialsTendersAllowed, readWithLegacy,
+  rowHasVorPhase, rowIsConstruction, saveDepts, statusesForDepts, tabForDepts, tenderInDepts, tenderOpenAllowed, toggleDept,
 } from '../utils/tenderDeptSelection'
+import AccessDenied from '../components/AccessDenied'
 import { moveMaterialsWithParent } from '../services/tenderMove'
 import {
   mainTenderStatuses, initialMainTenderStatus, shownMainTenderStatus, isClosedMainStatus, RESTART_STATUS, TENDER_PROCEDURE_STATUS,
@@ -162,16 +163,41 @@ const HistoryIcon = () => (
 // Поля тендера для реестра и формы редактирования.
 const TENDER_LIST_SELECT = '*, objects(name, status, address, map_link), winner:counterparties!winner_counterparty_id(id, name, status), tender_winners(counterparty_id, scope_note, counterparties(id, name, status)), responsible_contact:contacts!responsible_contact_id(id, full_name), cost_plan_responsible:contacts!cost_plan_responsible_id(id, full_name), vor_responsible:contacts!vor_responsible_id(id, full_name), materials_tender:tenders!parent_tender_id(id, status, summary_proposal_link, cost_plan_status, cost_plan_link, materials_proposal_deadline, materials_proposal_link)'
 
+// Права по направлениям (хотфикс 17.12.2026, «Права доступа» → «Тендеры: ОС / ГО / совместные / прочее»): реестр видит только
+// разрешённые роли направления. Нет ни одного (при праве «Тендеры») — сообщение вместо реестра: ни строки, ни счётчики не
+// запрашиваются. Тендеры на материалы — как раньше при праве «Тендеры на материалы», иначе только если разрешена ОС.
+// Набор направлений роли меняется (просмотр от имени роли) — реестр собирается заново (key), с выбором по новым правам.
 function TendersPage({ tenderType = 'main' }) {
+  const { canView } = useRole()
+  const allowed = allowedTenderDepts(canView)
+  const allowedKey = allowed.join(',')
+  const stableAllowed = useMemo(() => allowed, [allowedKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const denied = tenderType === 'materials' ? !materialsTendersAllowed(canView, stableAllowed) : stableAllowed.length === 0
+  if (denied) {
+    return (
+      <AccessDenied
+        title={tenderType === 'materials' ? 'Нет доступа к тендерам на материалы' : 'Нет доступа к тендерам'}
+        message={tenderType === 'materials'
+          ? 'Тендеры на материалы ведутся по основному строительству, а оно вашей роли не открыто. Обратитесь к администратору, если доступ нужен.'
+          : 'Вашей роли не открыто ни одно направление тендеров (основное строительство, гарантийный отдел, совместные, прочее). Обратитесь к администратору: направления отмечаются в «Администрирование» → «Права доступа».'}
+        backTo="/"
+      />
+    )
+  }
+  return <TendersRegistry key={allowedKey} tenderType={tenderType} allowed={stableAllowed} />
+}
+
+function TendersRegistry({ tenderType = 'main', allowed }) {
   const isMaterialsView = tenderType === 'materials'
   // Направления реестра основных тендеров (08.12.2026, utils/tenderDeptSelection.js): ОС, ГО, совместные и прочие — в одном
   // реестре, выбор — переключателем в шапке, хранится в браузере (при первом входе — только ОС). ?dept=<направление>
   // (старый адрес /tenders/warranty|joint|other) выбирает только его. У «Тендеров на материалы» выбора нет — они ведутся
-  // только по основному строительству.
+  // только по основному строительству. Права по направлениям: выбор, ?dept=, галочки, запрос и счётчики — только по
+  // разрешённым роли (allowed); одно разрешённое — прежняя страница этого направления: без переключателя, его заголовок.
   const [searchParams, setSearchParams] = useSearchParams()
   const [depts, setDepts] = useState(() => (isMaterialsView
     ? ['construction']
-    : deptFromParam(searchParams.get('dept')) || loadDepts()))
+    : deptFromParam(searchParams.get('dept'), allowed) || loadDepts(undefined, allowed)))
   const deptsKey = depts.join(',')
   // Повторное «Все» снимает выбор (10.12.2026): галочки пусты, под шапкой пусто (без подсказки — владелец); данные не
   // перечитываются, в браузере остаётся прежний выбор (после F5 — он). Следующая галочка выбирает только своё направление.
@@ -596,7 +622,7 @@ ${ATTACHMENT_BLOCK}
   const deptParam = isMaterialsView ? null : searchParams.get('dept')
   useEffect(() => {
     if (!deptParam) return
-    const picked = deptFromParam(deptParam)
+    const picked = deptFromParam(deptParam, allowed)
     if (picked) {
       setDepts(prev => (prev.join(',') === picked.join(',') ? prev : picked))
       setDeptsNone(false)
@@ -609,7 +635,7 @@ ${ATTACHMENT_BLOCK}
   const [deptsSwitching, setDeptsSwitching] = useState(false)
   useEffect(() => {
     if (isMaterialsView) return
-    saveDepts(depts)
+    saveDepts(depts, undefined, allowed)
     if (deptsSeenRef.current === deptsKey) return
     deptsSeenRef.current = deptsKey
     setActiveTab(prev => tabForDepts(prev, depts))
@@ -767,12 +793,14 @@ ${ATTACHMENT_BLOCK}
   }, [supplyParentKey])
 
   // Счётчики галочек направлений: живые тендеры каждого направления (с охватом объектов руководителя). У выбранных —
-  // по загруженному списку (deptChipCount), у остальных — этим запросом, после каждой загрузки реестра.
+  // по загруженному списку (deptChipCount), у остальных — этим запросом, после каждой загрузки реестра. Только разрешённые
+  // роли направления; у роли с одним разрешённым переключателя нет — счётчики не нужны.
   const [deptCounts, setDeptCounts] = useState({})
   const fetchDeptCounts = async () => {
+    if (allowed.length < 2) return
     try {
-      const entries = await Promise.all(DEPARTMENT_KEYS.map(async (key) => {
-        const f = deptsQueryFilter([key])
+      const entries = await Promise.all(allowed.map(async (key) => {
+        const f = deptsQueryFilter([key], allowed)
         let q = db.from('tenders').select('id', { count: 'exact', head: true }).eq('tender_type', 'main').is('deleted_at', null)
         q = f.or ? q.or(f.or) : q.in('department', f.in)
         if (scopedObjectIds.length > 0) q = q.in('object_id', scopedObjectIds)
@@ -811,7 +839,7 @@ ${ATTACHMENT_BLOCK}
         if (isMaterialsView) {
           query = query.or('department.eq.construction,department.is.null')
         } else {
-          const f = deptsQueryFilter(reqDepts)
+          const f = deptsQueryFilter(reqDepts, allowed)
           query = f.or ? query.or(f.or) : query.in('department', f.in)
         }
         if (scopedObjectIds.length > 0) query = query.in('object_id', scopedObjectIds)
@@ -1077,17 +1105,19 @@ ${ATTACHMENT_BLOCK}
     if (depts.includes(key)) return tenders.filter(t => !t.deleted_at && tenderDepartmentKey(t) === key).length
     return deptCounts[key]
   }
-  // Переключатель направлений в шапке (как в «Проверке КП»): «Все» — четыре направления сразу; галочки — любые сочетания,
-  // последнее выбранное не снимается. У каждого направления свой цвет, «Все» отделён чертой.
+  // Переключатель направлений в шапке (как в «Проверке КП»): «Все» — все разрешённые роли направления сразу; галочки — любые
+  // сочетания, последнее выбранное не снимается. У каждого направления свой цвет, «Все» отделён чертой.
   // Повторное нажатие (10.12.2026): на единственное выбранное направление — выбрать все; на «Все» — снять выбор.
+  // Права по направлениям: только разрешённые; одно разрешённое — переключателя нет (как на прежней странице направления).
   const renderDeptSwitch = () => {
-    const allOn = !deptsNone && allDeptsSelected(depts)
-    const counts = DEPARTMENT_KEYS.map(deptChipCount)
+    if (allowed.length < 2) return null
+    const allOn = !deptsNone && allDeptsSelected(depts, allowed)
+    const counts = allowed.map(deptChipCount)
     const total = counts.every(c => typeof c === 'number') ? counts.reduce((a, c) => a + c, 0) : null
     const pickAll = () => {
       if (allOn) { setDeptsNone(true); return }
       setDeptsNone(false)
-      setDepts([...DEPARTMENT_KEYS])
+      setDepts([...allowed])
     }
     const pickDept = (key) => {
       if (deptsNone) {
@@ -1095,7 +1125,7 @@ ${ATTACHMENT_BLOCK}
         setDepts(prev => (prev.length === 1 && prev[0] === key ? prev : [key]))
         return
       }
-      setDepts(prev => toggleDept(prev, key))
+      setDepts(prev => toggleDept(prev, key, allowed))
     }
     return (
       <div className={`tp-depts${deptsSwitching ? ' is-busy' : ''}`} role="group" aria-label="Направления тендеров">
@@ -1104,13 +1134,13 @@ ${ATTACHMENT_BLOCK}
           className={`tp-dept-all${allOn ? ' is-on' : ''}`}
           aria-pressed={allOn}
           onClick={pickAll}
-          title="Тендеры всех направлений"
+          title={allowed.length === DEPARTMENT_KEYS.length ? 'Тендеры всех направлений' : 'Тендеры всех доступных направлений'}
         >
           Все
           {total !== null && <span className="tp-dept-chip-count">{total}</span>}
         </button>
         <span className="tp-depts-sep" aria-hidden />
-        {TENDER_DEPARTMENTS.map((d, i) => {
+        {TENDER_DEPARTMENTS.filter(d => allowed.includes(d.key)).map((d, i) => {
           const on = !deptsNone && depts.includes(d.key)
           const count = counts[i]
           const only = on && depts.length === 1
@@ -2566,6 +2596,11 @@ ${ATTACHMENT_BLOCK}
           ...data,
           materials_tender: Array.isArray(data.materials_tender) ? (data.materials_tender[0] || null) : (data.materials_tender || null),
         }
+      }
+      // Права по направлениям: форму чужого направления открывать нельзя — карточка покажет отказ.
+      if (!tenderOpenAllowed(target, canView, allowed)) {
+        navigate(`/tenders/${editFromCardId}`, { replace: true })
+        return
       }
       returnToCardRef.current = editFromCardId
       // Убираем параметр, чтобы обновление страницы не открывало форму повторно.
@@ -5493,8 +5528,9 @@ ${ATTACHMENT_BLOCK}
                 {editingTender && <div className="form-group full-width te-section-title">Основное</div>}
 
                 {/* Направление нового тендера (08.12.2026): по умолчанию ОС, если оно выбрано в реестре, иначе первое
-                    выбранное. От него — объекты, обязательность объекта и начальный статус. */}
-                {!editingTender && !materialsParentTender && !isMaterialsView && (
+                    выбранное; в списке — только разрешённые роли направления, а при одном разрешённом поля нет (как на
+                    прежней странице направления). От него — объекты, обязательность объекта и начальный статус. */}
+                {!editingTender && !materialsParentTender && !isMaterialsView && allowed.length > 1 && (
                   <div className="form-group full-width">
                     <label htmlFor="tender-new-dept">Направление</label>
                     <select
@@ -5503,7 +5539,7 @@ ${ATTACHMENT_BLOCK}
                       value={newDeptDraft}
                       onChange={(e) => handleMoveDeptChange(e.target.value)}
                     >
-                      {TENDER_DEPARTMENTS.map(d => (
+                      {TENDER_DEPARTMENTS.filter(d => allowed.includes(d.key)).map(d => (
                         <option key={d.key} value={d.key}>{d.label}</option>
                       ))}
                     </select>

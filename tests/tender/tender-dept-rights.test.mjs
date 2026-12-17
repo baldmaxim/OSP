@@ -2,8 +2,10 @@
 // роль видит только отмеченные направления. Правила без браузера: ключи разделов, разрешённые направления, выбор в реестре и
 // ?dept= по разрешённым, запрос по разрешённым, отбор строк смежных экранов. Реестр, хаб, карточка и «Права доступа» — стенд
 // tests/tender/ui (ниже, этап интерфейса).
-import { describe, it } from 'node:test'
+import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
   NO_EDIT_SECTIONS, ROLES, SECTIONS, TENDER_DEPT_SECTIONS, VIEW_ONLY_SECTIONS, hasSectionPermission,
 } from '../../src/contexts/roleConstants.js'
@@ -127,5 +129,202 @@ describe('Выбор направлений по разрешённым', () => 
     assert.equal(tenderInDepts({ department: 'joint' }, GO), false)
     assert.equal(tenderInDepts({ department: null }, GO), false, 'пустое направление — ОС, роли ГО она не видна')
     assert.equal(tenderInDepts({ department: '' }, ['construction']), true)
+  })
+})
+
+
+// ── Интерфейс: стенд tests/tender/ui, роль без администратора (?asRole=…&noView=…) ───────────────────────────────────────
+// tendersDept=mixed: направления строк по кругу ОС, ГО, совместные, прочее (tender-1 — ОС, tender-2 — ГО, tender-3 — совместные,
+// tender-4 — прочее; стенд добавляет и свои тендеры ГО — № 291 и 301, поэтому ожидания считаются по данным стенда).
+const launch = browserLaunchOptions()
+const MIXED = 'tendersDept=mixed&tenders=12&items=20&cps=2&latency=0'
+const ALL_DEPT_SECTIONS = ['tenders_dept_construction', 'tenders_dept_warranty', 'tenders_dept_joint', 'tenders_dept_other']
+// Роль, которой отмечены только перечисленные направления; без особых прав «ВОРы и РД» и «Тендеры на материалы» (extra — какие оставить).
+const only = (depts = [], extra = []) => `asRole=go_dept&noView=${[
+  ...ALL_DEPT_SECTIONS.filter((s) => !depts.includes(s.replace('tenders_dept_', ''))),
+  ...['vors', 'tenders_materials'].filter((s) => !extra.includes(s)),
+].join(',')}`
+
+describe('Права по направлениям: реестр, хаб и карточка', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 900000 }, () => {
+  let stand
+  let browser
+  before(async () => {
+    stand = await startStand(REPO)
+    browser = await chromium.launch({ ...launch, headless: true })
+  })
+  after(async () => {
+    await browser?.close()
+    await stand?.server.close()
+  })
+
+  // Запросы стенда пишутся до загрузки страницы: что именно ушло на «сервер» (таблица, действие, условия).
+  async function open(query, { init, viewport = { width: 1600, height: 1000 } } = {}) {
+    const context = await browser.newContext({ locale: 'ru-RU', viewport })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
+    page.on('dialog', (d) => d.accept().catch(() => {}))
+    await page.addInitScript(() => {
+      window.__queries = []
+      window.__fakeHold = ({ table, op, filters }) => { window.__queries.push({ table, op, filters: JSON.parse(JSON.stringify(filters || [])) }); return {} }
+    })
+    if (init) await page.addInitScript(init)
+    await page.goto(`${stand.url}?${query}`)
+    return { page, errors, close: () => context.close().catch(() => {}) }
+  }
+  const queries = (page) => page.evaluate(() => window.__queries)
+  const tenderSelects = async (page) => (await queries(page)).filter((q) => q.table === 'tenders' && q.op === 'select')
+  const waitRows = (page) => page.locator('table.tenders-registry > tbody > tr').first().waitFor({ timeout: 120000 })
+  const numbers = async (page) => (await page.locator('table.tenders-registry > tbody > tr .tp-num-value').allInnerTexts()).map(Number)
+  const numbersOf = (page, depts) => page.evaluate((keys) => window.__fakeDb.tenders
+    .filter((t) => (t.tender_type || 'main') === 'main' && !t.deleted_at && keys.includes(t.department || 'construction'))
+    .map((t) => t.public_tender_number).sort((a, b) => a - b), depts)
+  const title = (page) => page.locator('.page-header-tenders h2').innerText()
+  const mentionsOnly = (list, allowedKeys) => list.every((q) => {
+    const text = JSON.stringify(q.filters)
+    return ['construction', 'warranty', 'joint', 'other'].filter((k) => !allowedKeys.includes(k)).every((k) => !text.includes(k))
+  })
+
+  it('роль только с ГО: в реестре строки ГО, переключателя и меток нет, заголовок прежнего раздела; запрос и счётчики — только ГО', async () => {
+    // В браузере остался выбор прежнего входа — с запрещёнными направлениями.
+    const { page, errors, close } = await open(`route=/tenders/construction&${MIXED}&${only(['warranty'])}`, {
+      init: () => localStorage.setItem('tenders:depts', JSON.stringify(['construction', 'joint'])),
+    })
+    try {
+      await waitRows(page)
+      assert.equal(await title(page), 'Тендеры — Гарантийный отдел')
+      assert.deepEqual([...await numbers(page)].sort((a, b) => a - b), await numbersOf(page, ['warranty']))
+      assert.equal(await page.locator('.tp-depts').count(), 0, 'одно направление — переключателя нет')
+      assert.equal(await page.locator('.tp-dept-badge').count(), 0)
+      await page.waitForTimeout(500)
+      const selects = await tenderSelects(page)
+      assert.ok(selects.length > 0)
+      assert.ok(mentionsOnly(selects, ['warranty']), `в запросах тендеров только ГО: ${JSON.stringify(selects)}`)
+      assert.ok(!JSON.stringify(selects).includes('is.null'), 'пустое направление (ОС) не запрашивается')
+      assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem('tenders:depts'))), ['warranty'], 'запрещённый выбор не сохраняется')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('форма нового тендера у роли с одним направлением: поля «Направление» нет; создаётся тендер ГО', async () => {
+    const { page, errors, close } = await open(`route=/tenders/construction&${MIXED}&${only(['warranty'])}`)
+    try {
+      await waitRows(page)
+      await page.getByRole('button', { name: '+ Добавить тендер' }).click()
+      await page.locator('form').first().waitFor()
+      assert.equal(await page.locator('select[name="new_department"]').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('старый адрес /tenders/joint у роли без совместных: запрещённое направление отбрасывается, виден только ГО', async () => {
+    const { page, errors, close } = await open(`route=/tenders/joint&${MIXED}&${only(['warranty'])}`)
+    try {
+      await waitRows(page)
+      assert.equal(await title(page), 'Тендеры — Гарантийный отдел')
+      assert.deepEqual([...await numbers(page)].sort((a, b) => a - b), await numbersOf(page, ['warranty']))
+      assert.ok(mentionsOnly(await tenderSelects(page), ['warranty']))
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('два разрешённых направления: галочки и «Все» только по ним, счётчики запрашиваются только по ним; в форме два направления', async () => {
+    const { page, errors, close } = await open(`route=/tenders/construction&${MIXED}&${only(['warranty', 'joint'])}`)
+    try {
+      await waitRows(page)
+      const chips = await page.locator('.tp-depts label.tp-dept-chip').evaluateAll((els) => els.map((e) => e.dataset.dept))
+      assert.deepEqual(chips, ['warranty', 'joint'])
+      assert.equal(await page.locator('.tp-dept-all').count(), 1)
+      // Первый вход роли без ОС — все её направления.
+      assert.deepEqual([...await numbers(page)].sort((a, b) => a - b), await numbersOf(page, ['warranty', 'joint']))
+      assert.equal(await title(page), 'Тендеры — ГО, Совместные')
+      await page.locator('.tp-dept-chip[data-dept="joint"]').click()
+      await page.waitForFunction(() => document.querySelectorAll('.tp-dept-badge').length === 0)
+      assert.equal(await title(page), 'Тендеры — Гарантийный отдел')
+      await page.waitForTimeout(500)
+      assert.ok(mentionsOnly(await tenderSelects(page), ['warranty', 'joint']))
+      await page.getByRole('button', { name: '+ Добавить тендер' }).click()
+      const options = await page.locator('select[name="new_department"] option').allInnerTexts()
+      assert.deepEqual(options, ['Гарантийный отдел', 'Совместные тендеры'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('роль без отмеченных направлений: сообщение вместо реестра, тендеры не запрашиваются', async () => {
+    const { page, errors, close } = await open(`route=/tenders/construction&${MIXED}&${only()}`)
+    try {
+      await page.getByText('Нет доступа к тендерам', { exact: true }).waitFor({ timeout: 60000 })
+      assert.equal(await page.locator('table.tenders-registry').count(), 0)
+      assert.match(await page.locator('body').innerText(), /не открыто ни одно направление тендеров/)
+      await page.waitForTimeout(500)
+      assert.deepEqual((await queries(page)).filter((q) => q.table === 'tenders'), [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('хаб: у роли только с ГО счётчики и плитки без чужих направлений; запросы тендеров — только ГО', async () => {
+    const { page, errors, close } = await open(`route=/tenders&${MIXED}&${only(['warranty'])}`)
+    try {
+      await page.locator('.thm-main').waitFor({ timeout: 60000 })
+      await page.waitForFunction(() => document.querySelector('.thm-main-count') || document.querySelector('.thm-count'), null, { timeout: 30000 }).catch(() => {})
+      await page.waitForTimeout(800)
+      const tiles = await page.locator('.thm-tile-title').allInnerTexts()
+      assert.deepEqual(tiles, ['Проверка КП'], 'у роли без ОС нет планов затрат, ВОРов и материалов')
+      const hint = await page.locator('.thm-main-count').getAttribute('title').catch(() => null)
+      if (hint) assert.doesNotMatch(hint, /ОС|Совместные|Прочее/)
+      const selects = await tenderSelects(page)
+      assert.ok(selects.length > 0, 'счётчик ГО запрошен')
+      assert.ok(mentionsOnly(selects, ['warranty']), `чужие направления не запрашивались: ${JSON.stringify(selects)}`)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('карточка: тендер ОС у роли только с ГО — отказ без запросов данных; тендер ГО открывается', async () => {
+    const denied = await open(`route=/tenders/tender-1&deptGate=1&${MIXED}&${only(['warranty'])}`)
+    try {
+      await denied.page.getByText('Нет доступа к тендерам этого направления').waitFor({ timeout: 60000 })
+      await denied.page.waitForTimeout(500)
+      const tables = [...new Set((await queries(denied.page)).map((q) => q.table))]
+      assert.deepEqual(tables.filter((t) => t !== 'tenders'), [], `карточка не запрашивала данные: ${tables}`)
+      assert.equal(await denied.page.locator('.tender-detail-page').count(), 0)
+      assert.deepEqual(denied.errors, [])
+    } finally { await denied.close() }
+    const ok = await open(`route=/tenders/tender-2&deptGate=1&${MIXED}&${only(['warranty'])}`)
+    try {
+      await ok.page.locator('.tender-detail-page').first().waitFor({ timeout: 120000 })
+      assert.equal(await ok.page.getByText('Нет доступа к тендерам этого направления').count(), 0)
+      assert.deepEqual(ok.errors, [])
+    } finally { await ok.close() }
+  })
+
+  it('хаб: ГО с особыми правами «ВОРы и РД» и «Тендеры на материалы» — плитки этих разделов есть, планов затрат (ОС) нет', async () => {
+    const { page, errors, close } = await open(`route=/tenders&${MIXED}&${only(['warranty'], ['vors', 'tenders_materials'])}`)
+    try {
+      await page.locator('.thm-main').waitFor({ timeout: 60000 })
+      await page.waitForTimeout(800)
+      assert.deepEqual(await page.locator('.thm-tile-title').allInnerTexts(), ['ВОРы и РД', 'Тендеры на материалы', 'Проверка КП'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('карточка тендера ОС у роли с ГО и правом «ВОРы и РД»: сокращённая страница ВОР и РД, полной карточки нет', async () => {
+    const { page, errors, close } = await open(`route=/tenders/tender-1&deptGate=1&${MIXED}&${only(['warranty'], ['vors'])}`)
+    try {
+      await page.getByText('Полная карточка тендера недоступна вашей роли').waitFor({ timeout: 60000 })
+      assert.equal(await page.locator('.tender-detail-page').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('форма правки чужого тендера (?edit=) не открывается: переход в карточку, где отказ', async () => {
+    const { page, errors, close } = await open(`route=/tenders/construction&${MIXED}&${only(['warranty'])}&deptGate=1`)
+    try {
+      await waitRows(page)
+      await page.evaluate(() => window.__navigate('/tenders/construction?edit=tender-1'))
+      await page.getByText('Нет доступа к тендерам этого направления').waitFor({ timeout: 60000 })
+      assert.equal(await page.locator('.modal-content, .tender-form').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
   })
 })
