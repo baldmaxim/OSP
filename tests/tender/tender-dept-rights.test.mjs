@@ -314,15 +314,15 @@ describe('Права по направлениям: реестр, хаб и ка
     } finally { await close() }
   })
 
-  it('хаб: у роли только с ГО счётчики и плитки без чужих направлений; запросы тендеров — только ГО', async () => {
+  it('хаб: у роли только с ГО счётчики и строки разделов без чужих направлений; запросы тендеров — только ГО', async () => {
     const { page, errors, close } = await open(`route=/tenders&${MIXED}&${only(['warranty'])}`)
     try {
-      await page.locator('.thm-main').waitFor({ timeout: 60000 })
-      await page.waitForFunction(() => document.querySelector('.thm-main-count') || document.querySelector('.thm-count'), null, { timeout: 30000 }).catch(() => {})
+      await page.locator('.thp .sh-link-banner').waitFor({ timeout: 60000 })
+      await page.waitForFunction(() => document.querySelector('.thp [data-counter="bannerInWork"]'), null, { timeout: 30000 }).catch(() => {})
       await page.waitForTimeout(800)
-      const tiles = await page.locator('.thm-tile-title').allInnerTexts()
-      assert.deepEqual(tiles, ['Проверка КП'], 'у роли без ОС нет планов затрат, ВОРов и материалов')
-      const hint = await page.locator('.thm-main-count').getAttribute('title').catch(() => null)
+      const rows = await page.locator('.thp .sh-link-list__title').allInnerTexts()
+      assert.deepEqual(rows, ['Проверка КП'], 'у роли без ОС нет планов затрат, ВОРов и материалов')
+      const hint = await page.locator('.thp [data-counter="bannerInWork"]').getAttribute('title').catch(() => null)
       if (hint) assert.doesNotMatch(hint, /ОС|Совместные|Прочее/)
       const selects = await tenderSelects(page)
       assert.ok(selects.length > 0, 'счётчик ГО запрошен')
@@ -349,12 +349,12 @@ describe('Права по направлениям: реестр, хаб и ка
     } finally { await ok.close() }
   })
 
-  it('хаб: ГО с особыми правами «ВОРы и РД» и «Тендеры на материалы» — плитки этих разделов есть, планов затрат (ОС) нет', async () => {
+  it('хаб: ГО с особыми правами «ВОРы и РД» и «Тендеры на материалы» — строки этих разделов есть, планов затрат (ОС) нет', async () => {
     const { page, errors, close } = await open(`route=/tenders&${MIXED}&${only(['warranty'], ['vors', 'tenders_materials'])}`)
     try {
-      await page.locator('.thm-main').waitFor({ timeout: 60000 })
+      await page.locator('.thp .sh-link-banner').waitFor({ timeout: 60000 })
       await page.waitForTimeout(800)
-      assert.deepEqual(await page.locator('.thm-tile-title').allInnerTexts(), ['ВОРы и РД', 'Тендеры на материалы', 'Проверка КП'])
+      assert.deepEqual(await page.locator('.thp .sh-link-list__title').allInnerTexts(), ['ВОРы и РД', 'Тендеры на материалы', 'Проверка КП'])
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

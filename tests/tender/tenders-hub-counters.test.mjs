@@ -1,7 +1,7 @@
 // Хаб «Тендеры» (/tenders): счётчик «Тендеры на материалы → в работе» считает по статусам реестра материалов
 // (решение владельца 17.12.2026). Раньше хаб брал статус основного тендера «Идет тендерная процедура», хотя у тендеров
 // на материалы свой набор: «Не начат», «В работе», «Завершён», «Не требуется» (materialsStatusOptions в TendersPage.jsx).
-// Проверяем в браузере на стенде tests/tender/ui: что ушло на «сервер» и совпало ли число плитки с вкладкой реестра.
+// Проверяем в браузере на стенде tests/tender/ui: что ушло на «сервер» и совпало ли число строки хаба с вкладкой реестра.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
@@ -44,12 +44,12 @@ describe('Хаб «Тендеры»: счётчик материалов «в р
   }
   const queries = (page) => page.evaluate(() => window.__queries)
 
-  // Число «в работе» на плитке «Тендеры на материалы» хаба. Единственное место, знающее разметку плитки.
+  // Число «в работе» у строки «Тендеры на материалы» хаба — по ключу счётчика сервиса (data-counter), не по подписям.
+  // Единственное место, знающее разметку чипа.
   const hubMaterialsInProgress = async (page) => {
-    const tile = page.locator('.thm-tile', { has: page.locator('.thm-tile-title', { hasText: 'Тендеры на материалы' }) })
-    const counter = tile.locator('.thm-count', { hasText: 'в работе' })
-    await counter.waitFor({ timeout: 60000 })
-    return Number(await counter.locator('strong').innerText())
+    const value = page.locator('[data-counter="materialsInProgress"] .sh-count-chip__value')
+    await value.waitFor({ timeout: 60000 })
+    return Number((await value.innerText()).replace(/\s/g, ''))
   }
 
   // Реестр материалов: вкладка «В работе» — число на ней и число строк в таблице после выбора вкладки.
@@ -81,13 +81,13 @@ describe('Хаб «Тендеры»: счётчик материалов «в р
         [['department', 'construction'], ['status', 'В работе'], ['tender_type', 'materials']])
       assert.ok(filters.some((f) => f.op === 'is' && f.col === 'deleted_at' && f.val === null), 'удалённые не считаются')
       assert.ok(!found.some((q) => statusOf(q) === 'Идет тендерная процедура'), 'статус основного тендера для материалов не запрашивается')
-      // Второй счётчик плитки («не начат») не тронут.
+      // Второй счётчик строки («не начаты») не тронут.
       assert.deepEqual(found.map(statusOf).sort(), ['В работе', 'Не начат'])
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('число на плитке «Тендеры на материалы» равно числу строк вкладки «В работе» реестра и не нулевое', async () => {
+  it('число у строки «Тендеры на материалы» равно числу строк вкладки «В работе» реестра и не нулевое', async () => {
     const hub = await open(`route=/tenders&${CONSTRUCTION}`)
     let onHub
     try {
@@ -98,7 +98,7 @@ describe('Хаб «Тендеры»: счётчик материалов «в р
     try {
       const { onTab, rows } = await registryInProgress(registry.page)
       assert.ok(onHub > 0, 'на стенде есть тендеры на материалы «В работе» — иначе сравнение бессмысленно')
-      assert.equal(rows, onHub, 'строк во вкладке «В работе» реестра столько же, сколько на плитке хаба')
+      assert.equal(rows, onHub, 'строк во вкладке «В работе» реестра столько же, сколько у строки хаба')
       assert.equal(onTab, onHub, 'и число на самой вкладке тоже')
       assert.deepEqual(registry.errors, [])
     } finally { await registry.close() }
