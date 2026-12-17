@@ -13,7 +13,7 @@
 | counterparties | CounterpartiesPage |
 | general_documents | GeneralDocumentsPage |
 | tasks | TasksPage |
-| tenders | TendersHubPage, TendersPage (стройка/гарантия/совместные/прочие), TenderDetailPage, CostPlansPage, KpReviewPage, SummaryPage |
+| tenders | tenders-hub (src/pages/tenders-hub), TendersPage (стройка/гарантия/совместные/прочие), TenderDetailPage, CostPlansPage, KpReviewPage, SummaryPage |
 | tenders **или** tenders_materials | TendersPage — тендеры на материалы |
 | tenders **или** vors | VorsPage |
 | analysis_kp | окно «Анализ ВОР/КП» в «Проверке КП» — KpAnalysisDialog (к базе не обращается) |
