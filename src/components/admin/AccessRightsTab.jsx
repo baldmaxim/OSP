@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { db } from '../../api'
 import { useRole, SECTIONS } from '../../contexts/RoleContext'
-import { RETIRED_SECTIONS, VIEW_ONLY_SECTIONS } from '../../contexts/roleConstants'
+import { NO_EDIT_SECTIONS, RETIRED_SECTIONS, VIEW_ONLY_SECTIONS } from '../../contexts/roleConstants'
 import FilterDropdown from '../FilterDropdown'
 import { IconPencil, IconTrash } from '../icons/ActionIcons'
 import { IconObject, IconUser } from '../icons/ToolbarIcons'
@@ -168,7 +168,7 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
   // ── Права ───────────────────────────────────────────────────────────────
   const togglePermission = async (section, field) => {
     if (selected === ADMIN || isContractor || loading || loadError || mutationBusy) return
-    const viewOnly = VIEW_ONLY_SECTIONS.has(section)
+    const viewOnly = VIEW_ONLY_SECTIONS.has(section) || NO_EDIT_SECTIONS.has(section)
     if (viewOnly && field !== 'can_view') return
     const existing = permissions.find(p => p.role === selected && p.section === section)
     const currentView = existing?.can_view ?? false
@@ -366,12 +366,15 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
               <tbody>
                 {sectionKeys.map(section => {
                   const perm = permissions.find(p => p.role === selected && p.section === section)
-                  const viewOnly = VIEW_ONLY_SECTIONS.has(section)
+                  const viewOnly = VIEW_ONLY_SECTIONS.has(section) || NO_EDIT_SECTIONS.has(section)
+                  const viewOnlyHint = NO_EDIT_SECTIONS.has(section)
+                    ? 'У направления только просмотр; править тендеры — «Тендеры: редактирование»'
+                    : 'Только просмотр, изменение цен недоступно'
                   return (
                     <tr key={section}>
                       <td className="section-name">{SECTIONS[section]}</td>
                       <td className="perm-cell"><input type="checkbox" aria-label={`${SECTIONS[section]}: просмотр`} checked={perm?.can_view ?? false} disabled={mutationBusy} onChange={() => togglePermission(section, 'can_view')} /></td>
-                      <td className="perm-cell"><input type="checkbox" aria-label={`${SECTIONS[section]}: редактирование`} checked={!viewOnly && (perm?.can_edit ?? false)} disabled={viewOnly || mutationBusy} title={viewOnly ? 'Только просмотр, изменение цен недоступно' : undefined} onChange={() => togglePermission(section, 'can_edit')} /></td>
+                      <td className="perm-cell"><input type="checkbox" aria-label={`${SECTIONS[section]}: редактирование`} checked={!viewOnly && (perm?.can_edit ?? false)} disabled={viewOnly || mutationBusy} title={viewOnly ? viewOnlyHint : undefined} onChange={() => togglePermission(section, 'can_edit')} /></td>
                     </tr>
                   )
                 })}
