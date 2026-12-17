@@ -373,7 +373,7 @@ describe('Хаб «Тендеры» /tenders: баннер и список ра�
   })
 
   // ── Декор и тема ──────────────────────────────────────────────────────────────────────────────────────────
-  it('декор: только CSS — нет svg, img, url(); aria-hidden, pointer-events: none; текст баннера не перекрыт', async () => {
+  it('декор: встроенный рисунок (один svg), без img и url(); aria-hidden, pointer-events: none; текст баннера не перекрыт', async () => {
     const { page, errors, close } = await open()
     try {
       const result = await page.locator('.thp .sh-link-banner').evaluate((banner) => {
@@ -391,9 +391,10 @@ describe('Хаб «Тендеры» /tenders: баннер и список ра�
         const title = banner.querySelector('.sh-link-banner__title').getBoundingClientRect()
         const hit = document.elementFromPoint(title.left + title.width / 2, title.top + title.height / 2)
         return {
-          media: banner.querySelectorAll('svg:not(.sh-link-banner__cta svg), img, image, picture, canvas, object, embed, video').length,
-          decorMedia: root.querySelectorAll('svg, img, image, picture, canvas, object, embed, video').length,
-          html: /<svg|<img|url\(|data:/i.test(root.outerHTML),
+          media: banner.querySelectorAll('svg:not(.sh-link-banner__cta svg, .sh-blueprint svg), img, image, picture, canvas, object, embed, video').length,
+          decorSvg: root.querySelectorAll('svg').length,
+          decorMedia: root.querySelectorAll('img, image, picture, canvas, object, embed, video').length,
+          html: /<img|<image|url\(|data:/i.test(root.outerHTML),
           urls,
           ariaHidden: root.getAttribute('aria-hidden'),
           pointerEvents: getComputedStyle(root).pointerEvents,
@@ -401,9 +402,10 @@ describe('Хаб «Тендеры» /tenders: баннер и список ра�
           decorBehindText: all.every((el) => !el.contains(hit)),
         }
       })
-      assert.equal(result.media, 0, 'в баннере нет картинок (кроме стрелки кнопки)')
-      assert.equal(result.decorMedia, 0, 'в декоре нет svg/img')
-      assert.equal(result.html, false, 'разметка декора без svg, img, url(, data:')
+      assert.equal(result.media, 0, 'в баннере нет картинок (кроме стрелки кнопки и рисунка декора)')
+      assert.equal(result.decorSvg, 1, 'в декоре ровно один встроенный svg (рисунок заказчика)')
+      assert.equal(result.decorMedia, 0, 'в декоре нет img, image, picture, canvas, object, embed, video')
+      assert.equal(result.html, false, 'разметка декора без img, url(, data:')
       assert.deepEqual(result.urls, [], 'url() в стилях декора')
       assert.equal(result.ariaHidden, 'true')
       assert.equal(result.pointerEvents, 'none')
