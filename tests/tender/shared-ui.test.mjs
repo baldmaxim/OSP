@@ -1,5 +1,5 @@
 // Слой общих UI-примитивов src/shared/ui: чип счётчика, баннер-ссылка, список ссылок, декор «калька».
-// Первая часть — правила слоя без браузера (порядок импорта стилей, нет доменных слов, нет SVG и url() в стилях).
+// Первая часть — правила слоя без браузера (порядок импорта стилей, нет доменных слов, нет url(), data-URI и картинок; единственный рисунок — blueprint.svg).
 // Вторая — Chromium и стенд tests/tender/ui, страница /__shared-ui (shared-ui-stand.jsx): компоненты в обёртках
 // фиксированной ширины 20rem, 35.9rem, 36.1rem, 60rem, вне среза хаба и без CSS страницы. Тема — data-theme на <html>.
 import { describe, it, before, after } from 'node:test'
@@ -57,11 +57,38 @@ describe('Слой src/shared/ui: правила без браузера', () =>
     }
   })
 
-  it('в слое нет SVG, картинок, data-URI и url(); декор укладывается в бюджет (≤ 150 строк CSS)', () => {
+  it('в слое нет картинок, data-URI и url(); единственный рисунок — blueprint.svg (встроенный через ?raw); бюджет: CSS декора ≤ 150 строк, SVG ≤ 40 000 байт', () => {
+    const DECOR = path.join('src', 'shared', 'ui', 'blueprint-decor')
+    const drawing = path.join(DECOR, 'blueprint.svg')
+    const drawingImport = "import siteDrawing from './blueprint.svg?raw'"
+    // Все файлы слоя: кроме кода допустим ровно один неисполняемый файл — рисунок; растровых и прочих картинок нет.
+    const files = []
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name)
+        if (entry.isDirectory()) walk(file)
+        else files.push(path.relative(REPO, file))
+      }
+    }
+    walk(LAYER)
+    const images = files.filter((file) => /\.(svg|png|jpe?g|gif|webp|avif|ico|bmp)$/i.test(file))
+    assert.deepEqual(images, [drawing], 'в слое единственный рисунок — blueprint.svg')
+
     for (const { file, text } of readLayerFiles(['.css', '.jsx', '.js'])) {
-      const code = noComments(text)
+      let code = noComments(text)
+      if (file === path.join(DECOR, 'BlueprintDecor.jsx')) {
+        assert.equal(code.split(drawingImport).length - 1, 1, 'BlueprintDecor.jsx импортирует blueprint.svg?raw ровно один раз')
+        code = code.replace(drawingImport, '') // единственная допустимая ссылка на .svg
+      }
       assert.ok(!/url\(|data:|<svg|<img|<image|\.svg|\.png/i.test(code), `${file}: url()/svg/img/data:`)
     }
+
+    const svg = fs.readFileSync(path.join(REPO, drawing), 'utf8')
+    assert.ok(Buffer.byteLength(svg) <= 40000, `blueprint.svg: ${Buffer.byteLength(svg)} байт`)
+    assert.match(svg, /^<svg\b/, 'blueprint.svg начинается с корня <svg>')
+    assert.equal((svg.match(/<svg\b/g) || []).length, 1, 'в blueprint.svg один корень <svg>')
+    assert.ok(!/url\(|data:|<image|<script|<style|<foreignObject|href=|\son[a-z]+\s*=/i.test(svg), 'blueprint.svg: нет url(), data:, <image, <script, <style, <foreignObject, href=, обработчиков on*')
+
     const decorCss = fs.readFileSync(path.join(LAYER, 'blueprint-decor', 'BlueprintDecor.css'), 'utf8')
     assert.ok(decorCss.split('\n').length <= 150, `строк CSS декора: ${decorCss.split('\n').length}`)
   })
@@ -250,19 +277,21 @@ describe('Общие UI-примитивы на стенде /__shared-ui', { sk
       assert.ok(below.paddingLeft < above.paddingLeft, `порог 36rem: ${below.paddingLeft} / ${above.paddingLeft}`)
       for (const g of [narrow, below, above, wide]) assert.ok(g.scrollOverflow <= 0, 'баннер без горизонтального выхода')
 
+      // Разметка декора: у grid — только корень (сетка в ::before); у site — корень, сцена и ровно один встроенный svg
+      // (рисунок заказчика), в нём нет вложенных svg; никаких img и прочих картинок.
       const parts = (width, kind) => section(page, width).locator(`[data-case="banner-${kind}"] .sh-blueprint`).evaluate((root) => ({
+        rootChildren: root.children.length,
         scene: root.querySelectorAll('.sh-blueprint__scene').length,
-        mast: root.querySelectorAll('.sh-blueprint__mast').length,
-        jib: root.querySelectorAll('.sh-blueprint__jib').length,
-        load: root.querySelectorAll('.sh-blueprint__load').length,
-        buildings: root.querySelectorAll('.sh-blueprint__b').length,
-        elements: root.querySelectorAll('*').length + 1,
+        sceneChildren: [...root.querySelectorAll('.sh-blueprint__scene')].map((el) => el.children.length),
+        svg: root.querySelectorAll('svg').length,
+        svgDirect: root.querySelectorAll('.sh-blueprint__scene > svg').length,
+        svgAriaHidden: root.querySelector('svg')?.getAttribute('aria-hidden') ?? null,
+        viewBox: root.querySelector('svg')?.getAttribute('viewBox') ?? null,
+        otherMedia: root.querySelectorAll('img, image, picture, canvas, object, embed, video').length,
       }))
       for (const width of WIDTHS) {
-        assert.deepEqual(await parts(width, 'grid'), { scene: 0, mast: 0, jib: 0, load: 0, buildings: 0, elements: 1 }, `grid ${width}: только сетка`)
-        const site = await parts(width, 'site')
-        assert.deepEqual({ ...site, elements: 0 }, { scene: 1, mast: 1, jib: 1, load: 1, buildings: 4, elements: 0 }, `site ${width}`)
-        assert.ok(site.elements <= 12, `site ${width}: элементов ${site.elements}`)
+        assert.deepEqual(await parts(width, 'grid'), { rootChildren: 0, scene: 0, sceneChildren: [], svg: 0, svgDirect: 0, svgAriaHidden: null, viewBox: null, otherMedia: 0 }, `grid ${width}: только сетка`)
+        assert.deepEqual(await parts(width, 'site'), { rootChildren: 1, scene: 1, sceneChildren: [1], svg: 1, svgDirect: 1, svgAriaHidden: 'true', viewBox: '0 0 560 220', otherMedia: 0 }, `site ${width}: сцена с одним встроенным svg`)
       }
       // site: сцена видна и привязана к правому нижнему углу баннера, на узком — меньше.
       const scene = (width) => section(page, width).locator('[data-case="banner-site"]').evaluate((wrap) => {
@@ -279,7 +308,7 @@ describe('Общие UI-примитивы на стенде /__shared-ui', { sk
     } finally { await close() }
   })
 
-  it('декор: только CSS — нет svg, img, url(), data-URI; aria-hidden, pointer-events: none; не перекрывает текст баннера', async () => {
+  it('декор: встроенный рисунок (у site один svg, у grid ни одного), без картинок, url() и data-URI; aria-hidden, pointer-events: none; не перекрывает текст баннера', async () => {
     const { page, errors, close } = await open()
     try {
       for (const width of WIDTHS) {
@@ -302,8 +331,9 @@ describe('Общие UI-примитивы на стенде /__shared-ui', { sk
             const hit = document.elementFromPoint(title.left + title.width / 2, title.top + title.height / 2)
             const rs = getComputedStyle(root)
             return {
-              media: root.querySelectorAll('svg, img, image, picture, canvas, object, embed, video').length,
-              html: /<svg|<img|url\(|data:/i.test(root.outerHTML),
+              svg: root.querySelectorAll('svg').length,
+              media: root.querySelectorAll('img, image, picture, canvas, object, embed, video').length,
+              html: /<img|<image|url\(|data:/i.test(root.outerHTML),
               urls,
               ariaHidden: root.getAttribute('aria-hidden'),
               pointerEvents: rs.pointerEvents,
@@ -315,8 +345,9 @@ describe('Общие UI-примитивы на стенде /__shared-ui', { sk
             }
           })
           const at = `${kind} ${width}`
-          assert.equal(result.media, 0, `${at}: svg/img`)
-          assert.equal(result.html, false, `${at}: разметка декора`)
+          assert.equal(result.svg, kind === 'site' ? 1 : 0, `${at}: число встроенных svg`)
+          assert.equal(result.media, 0, `${at}: img, image, picture, canvas, object, embed, video`)
+          assert.equal(result.html, false, `${at}: разметка декора без img, url(, data:`)
           assert.deepEqual(result.urls, [], `${at}: url() в стилях`)
           assert.equal(result.ariaHidden, 'true', at)
           assert.equal(result.pointerEvents, 'none', at)
@@ -510,12 +541,13 @@ describe('Общие UI-примитивы на стенде /__shared-ui', { sk
           const banner = sec.querySelector('[data-case="banner-site"] .sh-link-banner')
           const decor = banner.querySelector('.sh-blueprint')
           const root = getComputedStyle(document.documentElement)
-          const mast = decor.querySelector('.sh-blueprint__mast')
+          const drawing = decor.querySelector('svg')
+          const face = drawing.querySelector('[fill^="var(--elevation"]')
           return {
             bannerBg: getComputedStyle(banner).backgroundImage,
             lineColor: getComputedStyle(decor).color,
-            mastBorder: getComputedStyle(mast).borderTopColor,
-            faceBg: getComputedStyle(decor.querySelector('.sh-blueprint__b--rear')).backgroundImage,
+            drawingStroke: getComputedStyle(drawing).stroke,
+            faceFill: getComputedStyle(face).fill,
             accentChip: getComputedStyle(sec.querySelector('[data-counter="a-accent"]')).backgroundColor,
             listBg: getComputedStyle(sec.querySelector('[data-case="list-ready"] ul')).backgroundColor,
             tokens: ['--sh-accent', '--sh-accent-ink', '--sh-accent-soft', '--sh-line', '--sh-display', '--sh-display-lh', '--sh-display-lg', '--sh-display-lg-lh']
@@ -526,7 +558,7 @@ describe('Общие UI-примитивы на стенде /__shared-ui', { sk
     }
     const light = await read('light')
     const dark = await read('dark')
-    for (const key of ['bannerBg', 'lineColor', 'mastBorder', 'faceBg', 'accentChip', 'listBg']) assert.notEqual(light[key], dark[key], key)
+    for (const key of ['bannerBg', 'lineColor', 'drawingStroke', 'faceFill', 'accentChip', 'listBg']) assert.notEqual(light[key], dark[key], key)
     for (const [name, value] of [...light.tokens, ...dark.tokens]) assert.ok(value, name)
     const byName = (tokens) => Object.fromEntries(tokens)
     assert.equal(byName(light.tokens)['--sh-accent'], '#245fe4')
