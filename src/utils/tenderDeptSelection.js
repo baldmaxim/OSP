@@ -130,16 +130,32 @@ export function withDeptsFilter(query, allowed) {
   return f.or ? query.or(f.or) : query.in('department', f.in)
 }
 
-// Направление строки «Проверки КП» и очереди КП: tenders.department; у тендеров, заведённых до этого поля, — по статусу объекта (так
-// раньше считался отдел); не определилось — null (для отбора по правам это ОС, как пустое направление реестра).
-export function kpTenderDeptKey(tender) {
-  return tender?.department
-    || (tender?.objects?.status === 'warranty_service' ? 'warranty' : null)
-    || (tender?.objects?.status === 'main_construction' ? 'construction' : null)
+// Выбор в браузере при сохранении: в «Проверке КП» хранится набор ключей направлений; направления, скрытые от роли (visible — видимые
+// ей), в сохранённом наборе остаются как были, а не затираются суженным выбором роли.
+export function mergeSavedDepts(saved, selected, visible) {
+  const hidden = (Array.isArray(saved) ? saved : []).filter(k => DEPARTMENT_KEYS.includes(k) && !visible.includes(k))
+  return [...hidden, ...selected]
 }
 
-// Строка с тендером «Проверки КП» разрешена роли: по направлению тендера (не определилось — ОС).
-export const kpTenderAllowed = (tender, allowed) => allowed.includes(kpTenderDeptKey(tender) || 'construction')
+// Живые уведомления EstiMat (ВОР тендеров): право «ВОРы и РД» направлениями не режется, поэтому отбор нужен только роли без него.
+// Пункты, чей тендер не из разрешённых направлений, отбрасываются; loadDepartments(ids) возвращает строки { id, department }.
+// Ошибка загрузки направлений или тендер, которого нет в ответе, — пункта нет (fail-closed): лучше пропустить уведомление, чем
+// показать чужое направление.
+export async function keepTenderDeptItems(items, allowed, loadDepartments) {
+  const list = items || []
+  const ids = [...new Set(list.map(i => i?.tenderId).filter(Boolean))]
+  if (!ids.length || !allowed.length) return []
+  try {
+    const rows = await loadDepartments(ids)
+    const byId = new Map((rows || []).map(r => [String(r.id), r]))
+    return list.filter(i => {
+      const tender = byId.get(String(i?.tenderId))
+      return !!tender && tenderInDepts(tender, allowed)
+    })
+  } catch {
+    return []
+  }
+}
 
 // «Тендеры на материалы» ведутся по основному строительству: реестр и карточка — при праве «Тендеры на материалы» (снабжение),
 // иначе только если роли разрешена ОС.

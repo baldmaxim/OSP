@@ -11,7 +11,7 @@ import {
 } from '../../src/contexts/roleConstants.js'
 import {
   DEPTS_STORAGE_KEY, allDeptsSelected, allowedTenderDepts, defaultDepts, deptFromParam, deptsQueryFilter, deptsTitle,
-  kpTenderAllowed, kpTenderDeptKey, loadDepts, materialsTendersAllowed, normalizeDepts, saveDepts, tenderInDepts, tenderOpenAllowed,
+  keepTenderDeptItems, loadDepts, materialsTendersAllowed, mergeSavedDepts, normalizeDepts, saveDepts, tenderInDepts, tenderOpenAllowed,
   toggleDept, withDeptsFilter,
 } from '../../src/utils/tenderDeptSelection.js'
 import { DEPARTMENT_KEYS } from '../../src/utils/tenderMove.js'
@@ -132,16 +132,25 @@ describe('Выбор направлений по разрешённым', () => 
     assert.equal(tenderInDepts({ department: '' }, ['construction']), true)
   })
 
-  it('«Проверка КП»: направление строки — tenders.department, у старых записей — по статусу объекта; не определилось — ОС', () => {
-    assert.equal(kpTenderDeptKey({ department: 'joint', objects: { status: 'warranty_service' } }), 'joint')
-    assert.equal(kpTenderDeptKey({ department: null, objects: { status: 'warranty_service' } }), 'warranty')
-    assert.equal(kpTenderDeptKey({ department: null, objects: { status: 'main_construction' } }), 'construction')
-    assert.equal(kpTenderDeptKey({ department: null, objects: null }), null)
-    assert.equal(kpTenderAllowed({ department: 'warranty' }, GO), true)
-    assert.equal(kpTenderAllowed({ department: 'construction' }, GO), false)
-    assert.equal(kpTenderAllowed({ department: null, objects: { status: 'warranty_service' } }, GO), true)
-    assert.equal(kpTenderAllowed({ department: null, objects: null }, GO), false, 'не определилось — ОС, роли ГО не видна')
-    assert.equal(kpTenderAllowed({ department: null, objects: null }, ALL), true)
+  it('выбор в браузере при сохранении: скрытые от роли направления остаются в сохранённом наборе «Проверки КП»', () => {
+    assert.deepEqual(mergeSavedDepts(['construction', 'warranty'], ['warranty', 'joint'], ['warranty', 'joint']), ['construction', 'warranty', 'joint'])
+    assert.deepEqual(mergeSavedDepts(null, ['joint'], ['warranty', 'joint']), ['joint'])
+    assert.deepEqual(mergeSavedDepts(['x', 'other'], [], ['warranty', 'joint']), ['other'], 'неизвестные ключи не сохраняются')
+    assert.deepEqual(mergeSavedDepts(['construction', 'warranty'], ['warranty'], ALL), ['warranty'], 'все видимы — как прежде')
+  })
+
+  it('живые ВОР EstiMat в колокольчике: пункты тендеров неразрешённых направлений отбрасываются, ошибка и неизвестный тендер — тоже', async () => {
+    const items = [{ tenderId: 't-go' }, { tenderId: 't-os' }, { tenderId: 't-null' }, { tenderId: 't-gone' }, { tenderId: 't-go', slot: 2 }]
+    const rows = [{ id: 't-go', department: 'warranty' }, { id: 't-os', department: 'construction' }, { id: 't-null', department: null }]
+    const seen = []
+    const load = async (ids) => { seen.push(ids); return rows }
+    assert.deepEqual((await keepTenderDeptItems(items, GO, load)).map((i) => i.tenderId), ['t-go', 't-go'])
+    assert.deepEqual((await keepTenderDeptItems(items, ['construction'], load)).map((i) => i.tenderId), ['t-os', 't-null'], 'пустое направление — ОС')
+    assert.deepEqual(seen[0], ['t-go', 't-os', 't-null', 't-gone'], 'один запрос по уникальным тендерам')
+    assert.deepEqual(await keepTenderDeptItems(items, [], load), [], 'нет разрешённых — не запрашиваем')
+    assert.equal(seen.length, 2)
+    assert.deepEqual(await keepTenderDeptItems(items, GO, async () => { throw new Error('сеть') }), [], 'ошибка — пунктов нет')
+    assert.deepEqual(await keepTenderDeptItems([], GO, load), [])
   })
 
   it('карточка и тендеры на материалы: основной — по направлению; на материалы — право «Тендеры на материалы» или ОС', () => {
@@ -203,7 +212,7 @@ describe('Права по направлениям: реестр, хаб и ка
     page.on('dialog', (d) => d.accept().catch(() => {}))
     await page.addInitScript(() => {
       window.__queries = []
-      window.__fakeHold = ({ table, op, filters }) => { window.__queries.push({ table, op, filters: JSON.parse(JSON.stringify(filters || [])) }); return {} }
+      window.__fakeHold = ({ table, op, cols, filters }) => { window.__queries.push({ table, op, cols, filters: JSON.parse(JSON.stringify(filters || [])) }); return {} }
     })
     if (init) await page.addInitScript(init)
     await page.goto(`${stand.url}?${query}`)
@@ -243,7 +252,8 @@ describe('Права по направлениям: реестр, хаб и ка
       assert.ok(selects.length > 0)
       assert.ok(mentionsOnly(selects, ['warranty']), `в запросах тендеров только ГО: ${JSON.stringify(selects)}`)
       assert.ok(!JSON.stringify(selects).includes('is.null'), 'пустое направление (ОС) не запрашивается')
-      assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem('tenders:depts'))), ['warranty'], 'запрещённый выбор не сохраняется')
+      // Переключателя нет — выбор не запоминается: прежний выбор в этом браузере (например, администратора) не затирается.
+      assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem('tenders:depts'))), ['construction', 'joint'], 'сохранённый выбор не перезаписан')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -447,6 +457,70 @@ describe('Права по направлениям: реестр, хаб и ка
       assert.deepEqual((await queries(none.page)).filter((q) => q.table === 'tenders' || q.table === 'tender_proposal_files'), [])
       assert.deepEqual(none.errors, [])
     } finally { await none.close() }
+  })
+
+  it('выбор в браузере не затирается суженным: «Просмотр от имени роли» и роль с одним направлением ничего не пишут; при галочках — скрытые ключи остаются', async () => {
+    // Реестр: предпросмотр роли с двумя направлениями.
+    const preview = await open(`route=/tenders/construction&${MIXED}&${only(['warranty', 'joint'])}&rolePreview=1`, {
+      init: () => localStorage.setItem('tenders:depts', JSON.stringify(['construction', 'other'])),
+    })
+    try {
+      await waitRows(preview.page)
+      await preview.page.locator('.tp-dept-chip[data-dept="joint"]').click()
+      // Первый вход роли без ОС — оба направления (метки в строках); снятие совместных оставляет одно — меток нет.
+      await preview.page.waitForFunction(() => document.querySelectorAll('.tp-dept-badge').length === 0)
+      assert.deepEqual(JSON.parse(await preview.page.evaluate(() => localStorage.getItem('tenders:depts'))), ['construction', 'other'])
+      assert.deepEqual(preview.errors, [])
+    } finally { await preview.close() }
+    // «Проверка КП»: при галочках запрещённый ключ остаётся в сохранённом наборе; в предпросмотре набор не меняется.
+    const kp = await open(`route=/kp-review&kpReview=1&latency=10&${only(['warranty', 'joint'])}`, {
+      init: () => localStorage.setItem('kpReview:depts', JSON.stringify(['construction', 'warranty'])),
+    })
+    try {
+      await kp.page.locator('.kprv-table').waitFor({ timeout: 60000 })
+      await kp.page.locator('.kprv-dept-chip[title="Совместные тендеры"]').click()
+      await kp.page.waitForFunction(() => JSON.parse(localStorage.getItem('kpReview:depts')).includes('joint'))
+      assert.deepEqual(JSON.parse(await kp.page.evaluate(() => localStorage.getItem('kpReview:depts'))).sort(), ['construction', 'joint', 'warranty'])
+      assert.deepEqual(kp.errors, [])
+    } finally { await kp.close() }
+    const kpPreview = await open(`route=/kp-review&kpReview=1&latency=10&${only(['warranty', 'joint'])}&rolePreview=1`, {
+      init: () => localStorage.setItem('kpReview:depts', JSON.stringify(['construction', 'warranty'])),
+    })
+    try {
+      await kpPreview.page.locator('.kprv-table').waitFor({ timeout: 60000 })
+      await kpPreview.page.locator('.kprv-dept-chip[title="Совместные тендеры"]').click()
+      await kpPreview.page.waitForTimeout(400)
+      assert.deepEqual(JSON.parse(await kpPreview.page.evaluate(() => localStorage.getItem('kpReview:depts'))), ['construction', 'warranty'])
+    } finally { await kpPreview.close() }
+    // «ВОРы и РД»: переключатель с правом «ВОРы и РД» — пишет вне предпросмотра, в предпросмотре — нет.
+    for (const [extra, expected] of [['', 'joint'], ['&rolePreview=1', 'construction']]) {
+      const vors = await open(`route=/vors&${MIXED}&${only(['warranty'], ['vors'])}${extra}`, {
+        init: () => localStorage.setItem('vors:scope', 'construction'),
+      })
+      try {
+        await vors.page.locator('.vor-scope-switch').waitFor({ timeout: 60000 })
+        await vors.page.getByRole('tab', { name: 'Совместные тендеры' }).click()
+        await vors.page.waitForTimeout(400)
+        assert.equal(await vors.page.evaluate(() => localStorage.getItem('vors:scope')), expected, extra || 'без предпросмотра')
+        assert.deepEqual(vors.errors, [])
+      } finally { await vors.close() }
+    }
+  })
+
+  it('форма правки чужого тендера (?edit=): сначала только направление и тип, полные данные тендера не читаются', async () => {
+    const { page, errors, close } = await open(`route=/tenders/construction&${MIXED}&${only(['warranty'])}&deptGate=1`)
+    try {
+      await waitRows(page)
+      await page.evaluate(() => { window.__queries.length = 0 })
+      await page.evaluate(() => window.__navigate('/tenders/construction?edit=tender-1'))
+      await page.getByText('Нет доступа к тендерам этого направления').waitFor({ timeout: 60000 })
+      const byId = (await queries(page)).filter((q) => q.table === 'tenders' && q.op === 'select'
+        && q.filters.some((f) => f.col === 'id' && f.op === 'eq' && f.val === 'tender-1'))
+      assert.ok(byId.length > 0)
+      // Полный select реестра (со связями объекта, победителей и ответственных) для чужого тендера не выполнялся.
+      assert.ok(byId.every((q) => q.cols === 'id, department, tender_type'), JSON.stringify(byId.map((q) => q.cols)))
+      assert.deepEqual(errors, [])
+    } finally { await close() }
   })
 
   it('форма правки чужого тендера (?edit=) не открывается: переход в карточку, где отказ', async () => {

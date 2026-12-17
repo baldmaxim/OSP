@@ -5,7 +5,7 @@ import { estimat } from '../api/estimat'
 import { loadEstimatNotifications } from '../services/estimatLive'
 import { liveNotifications } from '../utils/estimatLiveUiModel'
 import { chunkList } from '../utils/inChunks'
-import { allowedTenderDepts, withDeptsFilter } from '../utils/tenderDeptSelection'
+import { allowedTenderDepts, keepTenderDeptItems, withDeptsFilter } from '../utils/tenderDeptSelection'
 import { DEPARTMENT_KEYS } from '../utils/tenderMove'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { revisionTitle } from '../utils/supplyVorVersions'
@@ -91,6 +91,15 @@ function loadReadSet() {
   }
 }
 
+// Направления тендеров по их id — для отбора живых ВОР EstiMat по правам направлений; ошибка запроса — исключение (отбор тогда
+// отбрасывает все пункты).
+async function loadTenderDepartments(ids) {
+  const parts = await Promise.all(chunkList(ids).map((chunk) => db.from('tenders').select('id, department').in('id', chunk)))
+  const failed = parts.find((p) => p.error)
+  if (failed) throw failed.error
+  return parts.flatMap((p) => p.data || [])
+}
+
 export function NotificationsProvider({ children }) {
   const { isLoggedIn, isEmployee, canView, canEdit, scopedObjectIds, user, role, previewActive } = useRole()
   // canView — нестабильная функция (пересоздаётся каждый рендер). Забираем нужные
@@ -100,6 +109,10 @@ export function NotificationsProvider({ children }) {
   // доступа» → «Тендеры: …»). Строкой — чтобы refresh не пересоздавался на каждый рендер; пусто — тендерных уведомлений нет.
   const allowedDeptsKey = allowedTenderDepts(canView).join(',')
   const canTendersNotify = canTenders && allowedDeptsKey !== ''
+  // «ВОРы и РД» — свой раздел прав, направлениями не режется (П4): с ним живые ВОР — как раньше. Без него и без разрешённых
+  // направлений живых пунктов нет; при части направлений пункты отбираются по направлению тендера (refreshLive).
+  const vorsRight = canView('vors')
+  const liveDeptRestricted = !vorsRight && allowedDeptsKey.split(',').filter(Boolean).length < DEPARTMENT_KEYS.length
   const canContracts = canView('contracts')
   // task 433: задачи уведомляют конкретного человека, поэтому нужен его user_id.
   const canTasks = canView('tasks')
@@ -113,8 +126,8 @@ export function NotificationsProvider({ children }) {
   // Предпросмотр роли ходит от реального администратора, поэтому отдельный
   // реестр EstiMat в нём не запрашиваем. В обычной роли проверяем охват ещё
   // раз при формировании ссылок, не доверяя одному лишь экрану.
-  const liveAllowed = isLoggedIn && isEmployee && !previewActive && (canTenders || canView('vors'))
-  const liveKey = JSON.stringify([userId, role, !!liveAllowed, [...scopedObjectIds].sort()])
+  const liveAllowed = isLoggedIn && isEmployee && !previewActive && (canTendersNotify || vorsRight)
+  const liveKey = JSON.stringify([userId, role, !!liveAllowed, [...scopedObjectIds].sort(), liveDeptRestricted ? allowedDeptsKey : '*'])
   const liveRequest = useRef(0), liveAbort = useRef(null)
   const [liveState, setLiveState] = useState(null)
   const refreshLive = useCallback(async () => {
@@ -123,13 +136,14 @@ export function NotificationsProvider({ children }) {
     if (!liveAllowed) { setLiveState(null); return }
     const ac = new AbortController(); liveAbort.current = ac
     try {
-      const items = await loadEstimatNotifications(estimat, ac.signal)
+      const loaded = await loadEstimatNotifications(estimat, ac.signal)
+      const items = liveDeptRestricted ? await keepTenderDeptItems(loaded, allowedDeptsKey.split(',').filter(Boolean), loadTenderDepartments) : loaded
       if (!ac.signal.aborted && n === liveRequest.current) setLiveState({ key: liveKey, items:liveNotifications(items,scopedObjectIds) })
     } catch {
       // Старый сервер/нет схемы/отказ доступа — не ломаем остальные уведомления.
       if (!ac.signal.aborted && n === liveRequest.current) setLiveState({ key:liveKey,items:[] })
     }
-  }, [liveAllowed,liveKey,scopedObjectIds])
+  }, [liveAllowed,liveKey,scopedObjectIds,liveDeptRestricted,allowedDeptsKey])
   useEffect(() => () => { liveRequest.current++; liveAbort.current?.abort() }, [liveKey])
   const notifications = useMemo(() => [...baseNotifications, ...(liveAllowed && liveState?.key===liveKey ? liveState.items : [])]
     .sort((a,b)=>a.days-b.days), [baseNotifications,liveAllowed,liveState,liveKey])

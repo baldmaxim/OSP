@@ -21,6 +21,7 @@ import PersonName from '../components/PersonName'
 import ClampText from '../components/ClampText'
 import TenderDeptsGate from '../components/TenderDeptsGate'
 import { DEPARTMENT_KEYS } from '../utils/tenderMove'
+import { mergeSavedDepts } from '../utils/tenderDeptSelection'
 import useBodyClass from '../hooks/useBodyClass'
 import './KpReviewPage.css'
 // Рабочий стиль (docs/UI_GUIDELINES.md) — после CSS страницы.
@@ -545,7 +546,7 @@ function KpReviewPage() {
 
 function KpReviewQueue({ allowed }) {
   useBodyClass('ui-work-portal')
-  const { isAdmin, isSuperAdmin, role, scopedObjectIds, userProfile, user, canEdit } = useRole()
+  const { isAdmin, isSuperAdmin, role, scopedObjectIds, userProfile, user, canEdit, previewActive } = useRole()
   // Аналитик-экономист (или админ) проставляет вердикт/замечания.
   // isSuperAdmin — доступ по e-mail (RoleContext): суперпользователь проверяет КП
   // всегда, даже когда переключился на другую роль для проверки интерфейса.
@@ -578,9 +579,15 @@ function KpReviewQueue({ allowed }) {
   const [search, setSearch] = useState('')
   // Отмеченные направления (ключи DEPT_BADGE); пустой набор — без отбора.
   const [depts, setDepts] = useState(() => loadSavedDepts(deptKeys))
+  // Выбор запоминается только при галочках (два и больше направления) и вне «Просмотра от имени роли»; направления, скрытые от
+  // роли, в сохранённом наборе остаются как были — суженный выбор роли не затирает выбор самого пользователя (mergeSavedDepts).
   useEffect(() => {
-    try { localStorage.setItem(DEPTS_STORAGE_KEY, JSON.stringify([...depts])) } catch { /* приватный режим */ }
-  }, [depts])
+    if (previewActive || deptKeys.length < 2) return
+    try {
+      const saved = JSON.parse(localStorage.getItem(DEPTS_STORAGE_KEY) || '[]')
+      localStorage.setItem(DEPTS_STORAGE_KEY, JSON.stringify(mergeSavedDepts(saved, [...depts], deptKeys)))
+    } catch { /* приватный режим */ }
+  }, [depts, previewActive, deptKeys])
   // Раскрыта ли схема веток под шапкой (галочка «Схема веток»).
   const [showFlow, setShowFlow] = useState(loadSavedFlow)
   useEffect(() => {

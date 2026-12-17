@@ -4,9 +4,10 @@
 //   • файлы: у Supabase — BEGIN/COMMIT, у Яндекса — без транзакции, команд psql и ролей Supabase; тело вставки одно;
 //     проверки только читают; откат удаляет только четыре раздела направлений;
 //   • проверка до миграции — FAIL, а не ошибка; после — только OK; повтор безопасен и ручную настройку (снятая галочка) не затирает;
+//     роль без направлений (строгий режим, заведена после миграции) проверку не краснит — число таких ролей только сведением;
 //   • строки получают роли с просмотром «Тендеров» (в том числе без правки) и не получают роли без просмотра и без права «Тендеры»;
 //   • вариант Яндекса даёт тот же набор строк; откат убирает ровно четыре раздела, остальные права на месте; миграция ложится снова;
-//   • проверка отмечает FAIL у роли без направлений и у направления с правкой.
+//   • проверка отмечает FAIL у строки направления с правкой; роль без направлений — OK со сведением, миграция повтором выдаёт ей все четыре.
 // Нужны Docker и psql. Роли и их ключи вымышлены.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -99,14 +100,13 @@ describe('Права по направлениям тендеров: мигра�
   })
   after(() => db?.stop())
 
-  it('до миграции проверка отвечает FAIL, а не ошибкой (roles с просмотром «Тендеров» без направлений)', () => {
+  it('до миграции проверка отвечает FAIL, а не ошибкой (строк направлений ещё нет)', () => {
     for (const f of [YANDEX_CHECK, BACKUP_CHECK]) {
       let out
       assert.doesNotThrow(() => { out = run(f) }, f)
       const lines = out.split('\n').filter(Boolean)
       assert.ok(lines.every((l) => /^(OK|FAIL) /.test(l)), lines.join(' | '))
-      assert.match(out, /^FAIL у каждой роли с «Тендеры: просмотр»/m, 'направлений ещё нет')
-      assert.match(out, /не хватает строк: 12/, 'три роли с просмотром × четыре направления')
+      assert.match(out, /^FAIL направления тендеров выданы: строк 0, ролей с «Тендеры: просмотр» без направлений 3/m, 'направлений ещё нет')
     }
   })
 
@@ -121,7 +121,7 @@ describe('Права по направлениям тендеров: мигра�
     for (const f of [YANDEX_CHECK, BACKUP_CHECK]) {
       const out = run(f)
       assert.doesNotMatch(out, /^FAIL/m, out)
-      assert.match(out, /^OK у каждой роли с «Тендеры: просмотр».*ролей: 3, не хватает строк: 0/m)
+      assert.match(out, /^OK направления тендеров выданы: строк 12, ролей с «Тендеры: просмотр» без направлений 0/m)
       assert.match(out, /^OK у строк направлений нет «Редактирования»/m)
     }
   })
@@ -139,12 +139,19 @@ describe('Права по направлениям тендеров: мигра�
     assert.doesNotMatch(run(BACKUP_CHECK), /^FAIL/m)
   })
 
-  it('роль, заведённая после миграции с просмотром «Тендеров» без направлений, проверкой отмечается; строка с правкой — тоже', () => {
+  it('роль без направлений после миграции — строгий режим, проверка OK со сведением (restore-copy.sh не накатит миграцию заново); строка с правкой — FAIL', () => {
     sql(`insert into public.roles (key, label) values ('late', 'Новая роль');
          insert into public.role_permissions (role, section, can_view, can_edit) values ('late', 'tenders', true, false)`)
-    assert.match(run(BACKUP_CHECK), /^FAIL у каждой роли с «Тендеры: просмотр».*не хватает строк: 4/m)
+    for (const f of [YANDEX_CHECK, BACKUP_CHECK]) {
+      const out = run(f)
+      assert.doesNotMatch(out, /^FAIL/m, out)
+      assert.match(out, /^OK направления тендеров выданы: строк 12, ролей с «Тендеры: просмотр» без направлений 1 \(/m)
+    }
+    assert.deepEqual(rowsOf('late'), [], 'проверка роль не меняет')
+    // Повтор самой миграции выдаёт такой роли все четыре направления (его запускает администратор осознанно).
     run(MIGRATION)
-    assert.doesNotMatch(run(BACKUP_CHECK), /^FAIL/m)
+    assert.equal(rowsOf('late').length, 4)
+    assert.match(run(BACKUP_CHECK), /без направлений 0 \(/)
     sql(`update public.role_permissions set can_edit = true where role = 'late' and section = 'tenders_dept_joint'`)
     assert.match(run(BACKUP_CHECK), /^FAIL у строк направлений нет «Редактирования»/m)
     sql(`update public.role_permissions set can_edit = false where role = 'late' and section = 'tenders_dept_joint'`)
@@ -171,7 +178,7 @@ describe('Права по направлениям тендеров: мигра�
     run(ROLLBACK)
     assert.equal(sql(`select count(*) from public.role_permissions where section like 'tenders_dept_%'`), '0')
     assert.equal(others(), before)
-    assert.match(run(BACKUP_CHECK), /^FAIL у каждой роли с «Тендеры: просмотр»/m, 'после отката направлений нет')
+    assert.match(run(BACKUP_CHECK), /^FAIL направления тендеров выданы: строк 0/m, 'после отката направлений нет')
     run(MIGRATION)
     assert.doesNotMatch(run(BACKUP_CHECK), /^FAIL/m)
   })

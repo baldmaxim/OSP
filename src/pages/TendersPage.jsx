@@ -219,7 +219,7 @@ function TendersRegistry({ tenderType = 'main', allowed }) {
   // Подразделение ВОР (плашка под описанием и фильтр в заголовке) — когда выбрано ОС: в «ВОРах и РД» только тендеры
   // основного строительства (плашка в строке — только у них, isConstructionTender).
   const divisionUi = denseRegistry && hasConstruction
-  const { scopedObjectIds, userProfile, isAdmin, canEdit, canView, role } = useRole()
+  const { scopedObjectIds, userProfile, isAdmin, canEdit, canView, role, previewActive } = useRole()
   // Цены снабжения подрядчикам на сайте открывает инженер ОСП или администратор — в «Тендерах на материалы», по позициям (решение
   // пользователя 25.11.2026, миграция 20270303; база других не пускает). Снабжению и остальным кнопки нет.
   const supplyEngineer = isMaterialsView && (isAdmin || role === 'engineer')
@@ -635,7 +635,9 @@ ${ATTACHMENT_BLOCK}
   const [deptsSwitching, setDeptsSwitching] = useState(false)
   useEffect(() => {
     if (isMaterialsView) return
-    saveDepts(depts, undefined, allowed)
+    // Выбор запоминается только при переключателе (два и больше направлений) и вне «Просмотра от имени роли»: иначе суженный выбор
+    // роли затирал бы сохранённый выбор самого пользователя (администратора) в этом браузере.
+    if (!previewActive && allowed.length > 1) saveDepts(depts, undefined, allowed)
     if (deptsSeenRef.current === deptsKey) return
     deptsSeenRef.current = deptsKey
     setActiveTab(prev => tabForDepts(prev, depts))
@@ -2585,6 +2587,15 @@ ${ATTACHMENT_BLOCK}
       if (!target) {
         // Тендера может не быть в списке раздела (удалён, другое направление) —
         // берём его напрямую, форма от этого не зависит.
+        // Права по направлениям: когда открыты не все, сначала только направление и тип — полные данные чужого тендера не читаем.
+        if (allowed.length < DEPARTMENT_KEYS.length) {
+          const { data: head, error: headError } = await db.from('tenders').select('id, department, tender_type').eq('id', editFromCardId).maybeSingle()
+          if (!alive) return
+          if (headError || (head && !tenderOpenAllowed(head, canView, allowed))) {
+            navigate(`/tenders/${editFromCardId}`, { replace: true })
+            return
+          }
+        }
         const { data, error } = await db.from('tenders').select(TENDER_LIST_SELECT).eq('id', editFromCardId).maybeSingle()
         if (!alive) return
         if (error || !data) {

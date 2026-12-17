@@ -183,7 +183,7 @@ function VorsPage() {
 
 function VorsRegistry({ scopes }) {
   const scopeKeys = useMemo(() => scopes.map(x => x.key), [scopes])
-  const { scopedObjectIds, userProfile, canEdit, canView } = useRole()
+  const { scopedObjectIds, userProfile, canEdit, canView, previewActive } = useRole()
   // Править ВОРы может тот, у кого есть правка «Тендеров» или «ВОРов и РД».
   const canEditVors = canEdit('tenders') || canEdit('vors')
   // Без доступа к тендерам (сметно-технический отдел) карточку тендера не
@@ -226,9 +226,12 @@ function VorsRegistry({ scopes }) {
       return scopes[0].key
     }
   })
+  // Запоминается только при переключателе (два направления) и вне «Просмотра от имени роли»: суженный выбор роли не затирает
+  // сохранённый выбор самого пользователя в этом браузере.
   useEffect(() => {
+    if (previewActive || scopes.length < 2) return
     try { localStorage.setItem(SCOPE_STORAGE_KEY, scope) } catch { /* приватный режим */ }
-  }, [scope])
+  }, [scope, previewActive, scopes])
   // Видимые строки направления — отбор в памяти, без запроса к базе.
   const tenders = useMemo(() => allRows.filter(row => inScope(row, scope)), [allRows, scope])
   const tendersRef = useRef([])

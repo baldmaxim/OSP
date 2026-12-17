@@ -8,7 +8,7 @@
 // ошибку с кодом (new Error + { code, hint }): ответ — { data: null, error: { code, message, hint } }, строка остаётся прежней (как RAISE
 // EXCEPTION в базе: 40001 «строку изменили», 23514 «проверка»);
 // window.__fakeErrors[таблица] — ответ ошибкой на любой запрос к таблице (например, «таблицы нет»).
-// window.__fakeHold({ table, op, filters, payload, patch }) → { delay?, wait?, error?, stale? } — задержать (wait — обещание теста: ответ ждёт его,
+// window.__fakeHold({ table, op, cols, filters, payload, patch }) → { delay?, wait?, error?, stale? } — задержать (wait — обещание теста: ответ ждёт его,
 // без фиксированных пауз) или уронить отдельный запрос
 // (например, одну из двух частей очереди «Проверки КП»); stale — выборка со строками на момент запроса; payload / patch —
 // что пишется (уникальность по вычисляемому ключу, как индекс базы).
@@ -308,7 +308,7 @@ async function run(q) {
   // ids — сколько значений в фильтре .in(...): по нему видно, перечитан один тендер или все.
   const inFilter = q.filters.find((f) => f.op === 'in')
   stats.requests.push({ table: q.table, op: q.op, range: q.range || null, count: q.count, ids: inFilter ? inFilter.val.map(String) : null })
-  const hold = window.__fakeHold?.({ table: q.table, op: q.op, filters: q.filters, payload: q.payload, patch: q.patch }) || {}
+  const hold = window.__fakeHold?.({ table: q.table, op: q.op, cols: q.cols, filters: q.filters, payload: q.payload, patch: q.patch }) || {}
   // hold.stale — выборка отвечает строками на момент запроса (база отдала снимок, задержалась сеть): записанное
   // за время задержки в ответ не попадёт.
   const snapshot = hold.stale && q.op === 'select' ? tableRows(q.table).map((r) => ({ ...r })) : null
