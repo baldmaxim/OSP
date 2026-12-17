@@ -1,0 +1,22 @@
+/* Токены слоя src/shared/ui: акцент, линии «кальки» и две крупные ступени шрифта хабов.
+   Остальное берётся у портала: цвета — переменные темы (--bg-*, --text-*, --border-color, --card-shadow,
+   --primary-color из src/index.css), текст — шкала --ui-* из src/styles/workUi.css.
+   Тема портала — атрибут data-theme на <html>, не prefers-color-scheme и не light-dark(). */
+:root {
+  /* Фон кнопки «Открыть реестр», точка «в работе»; белый текст на нём — около 5,3:1. */
+  --sh-accent: #245fe4;
+  /* Текст акцентных чипов и стрелка строки при наведении (на --sh-accent-soft — не ниже 4,5:1). */
+  --sh-accent-ink: color-mix(in srgb, #245fe4 80%, #172950);
+  --sh-accent-soft: color-mix(in srgb, var(--sh-accent) 10%, var(--bg-secondary));
+  /* Линии декора «калька». */
+  --sh-line: #3371dd;
+  /* Две крупные ступени хабов (исключение к шкале --ui-*): заголовок страницы и название баннера. */
+  --sh-display: 1.5rem;
+  --sh-display-lh: 2rem;
+  --sh-display-lg: 1.75rem;
+  --sh-display-lg-lh: 2.25rem;
+}
+[data-theme='dark'] {
+  --sh-accent-ink: color-mix(in srgb, #245fe4 40%, #dcebff);
+  --sh-line: #8fbafb;
+}

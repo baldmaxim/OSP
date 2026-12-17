@@ -49,6 +49,8 @@
 //             kpRegistryLegacy=1 — колонок миграции 20261122 ещё нет);
 //             /notifications (уведомления; с asRole=construction_manager&scope=… — вид рукстроя: свои тендеры и заявки;
 //             с docCheck=1 — переход в заявку на проверку ДП/ДС), см. notifications-stand.jsx;
+//             /__shared-ui (общие UI-примитивы src/shared/ui: баннер-ссылка с декором grid и site, список ссылок с чипами-счётчиками
+//             всех тонов и состояний, в обёртках 20rem, 35.9rem, 36.1rem и 60rem; вне среза хаба), см. shared-ui-stand.jsx;
 //   items   — позиций ВОР (по умолчанию 5000, три документа, разделы),
 //   cps     — подрядчиков с КП (по умолчанию 10),
 //   tenders — тендеров в реестре (по умолчанию 40),
@@ -127,6 +129,8 @@ const ObjectDetailPage = lazy(() => import('../../../src/pages/ObjectDetailPage'
 const KpRegistryStand = lazy(() => import('./kp-registry-stand.jsx'))
 // «Уведомления» (провайдер и страница) — со своими данными (notifications-stand.jsx).
 const NotificationsStand = lazy(() => import('./notifications-stand.jsx'))
+// Общие UI-примитивы src/shared/ui — без страницы и её CSS (shared-ui-stand.jsx; адрес — /__shared-ui).
+const SharedUiStand = lazy(() => import('./shared-ui-stand.jsx'))
 import { weekKey } from '../../../src/utils/weeks'
 
 const params = new URLSearchParams(window.location.search)
@@ -196,6 +200,7 @@ const routes = (
     <Route path="/cost-plans" element={<Suspense fallback={null}><CostPlansPage /></Suspense>} />
     <Route path="/rates-registry" element={<Suspense fallback={null}><KpRegistryStand /></Suspense>} />
     <Route path="/notifications" element={<Suspense fallback={null}><NotificationsStand /></Suspense>} />
+    <Route path="/__shared-ui" element={<Suspense fallback={null}><SharedUiStand /></Suspense>} />
     <Route path="/tenders/materials/:tenderId/pricing" element={<SupplyPricingPage />} />
     <Route path="/tenders/:tenderId" element={params.has('liveVor') || params.has('deptGate') ? <Suspense fallback={null}><TenderDetailEntry /></Suspense> : <TenderDetailPage />} />
   </Routes>

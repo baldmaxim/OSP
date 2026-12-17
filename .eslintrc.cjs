@@ -38,6 +38,36 @@ module.exports = {
           patterns: [
             { group: ['@supabase/*'], message: 'Клиент Supabase — только в src/api/. Используйте db, auth, objectPhotos, invokeFunction, subscribeTable из src/api.' },
             { group: ['**/api/supabaseClient', '**/api/supabaseClient.js'], message: 'Клиент напрямую не импортируется — используйте адаптеры из src/api.' },
+            // Публичный API компонента слоя общих примитивов — только его index.js: shared/ui/<компонент>.
+            { group: ['**/shared/ui/*/*'], message: 'Импортируйте компонент через shared/ui/<компонент> (index.js), без глубоких путей.' },
+          ],
+        }],
+      },
+    },
+    {
+      // Слой общих UI-примитивов src/shared — без знаний о предметной области (src/shared/ui/README.md).
+      // Правило no-restricted-imports в override ЗАМЕНЯЕТ опции предыдущего, а не сливает их, поэтому запреты Supabase
+      // повторены. Override стоит после общего для src/**, иначе для src/shared/** сработал бы тот набор.
+      files: ['src/shared/**/*.{js,jsx}'],
+      rules: {
+        'no-restricted-imports': ['error', {
+          patterns: [
+            { group: ['@supabase/*'], message: 'Клиент Supabase — только в src/api/. Используйте db, auth, objectPhotos, invokeFunction, subscribeTable из src/api.' },
+            { group: ['**/api/supabaseClient', '**/api/supabaseClient.js'], message: 'Клиент напрямую не импортируется — используйте адаптеры из src/api.' },
+            {
+              group: [
+                '**/pages', '**/pages/**', '**/services', '**/services/**', '**/api', '**/api/**',
+                '**/contexts', '**/contexts/**', '**/hooks', '**/hooks/**', '**/utils', '**/utils/**',
+              ],
+              message: 'Слой src/shared не знает о страницах, сервисах, API, контекстах, хуках и утилитах приложения: данные и поведение приходят через props.',
+            },
+            {
+              // Иконки components/icons — временное исключение до переноса иконок в слой (src/shared/ui/README.md).
+              // Gitignore-стиль: вложенное из исключённой папки не вернуть, поэтому запрещены прямые потомки components,
+              // а затем папка icons возвращается целиком.
+              group: ['**/components/*', '!**/components/icons'],
+              message: 'Слой src/shared не импортирует прочие компоненты приложения; разрешены только иконки из components/icons (временно).',
+            },
           ],
         }],
       },

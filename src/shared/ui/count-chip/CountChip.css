@@ -1,0 +1,60 @@
+/* Чип «число + подпись». Собственных @container нет: высоту и боковой отступ задаёт хозяин через
+   --sh-chip-h и --sh-chip-px (LinkList.css), без них — значения по умолчанию. */
+.sh-count-chip {
+  --sh-chip-bg: var(--bg-tertiary);
+  --sh-chip-fg: var(--text-secondary);
+  --sh-chip-num: var(--sh-chip-fg);
+  position: relative; /* скрытый текст .ui-sr-only позиционируется внутри чипа */
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  gap: 0.3125rem;
+  height: var(--sh-chip-h, 1.75rem);
+  padding: 0 var(--sh-chip-px, 0.625rem);
+  border-radius: 0.5rem;
+  background: var(--sh-chip-bg);
+  color: var(--sh-chip-fg);
+  font-size: var(--ui-hint);
+  line-height: var(--ui-hint-lh);
+  font-weight: var(--ui-regular);
+  white-space: nowrap;
+}
+.sh-count-chip__value {
+  color: var(--sh-chip-num);
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+  font-weight: var(--ui-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.sh-count-chip--accent {
+  --sh-chip-bg: var(--sh-accent-soft);
+  --sh-chip-fg: var(--sh-accent-ink);
+}
+.sh-count-chip--neutral,
+.sh-count-chip--failed {
+  --sh-chip-bg: var(--bg-tertiary);
+  --sh-chip-fg: var(--text-secondary);
+}
+/* Предупреждение — прежние янтарные значения хаба: весь текст #92400e на светлом фоне. */
+.sh-count-chip--warn {
+  --sh-chip-bg: rgba(217, 119, 6, 0.12);
+  --sh-chip-fg: #92400e;
+}
+[data-theme='dark'] .sh-count-chip--warn {
+  --sh-chip-bg: rgba(245, 158, 11, 0.16);
+  --sh-chip-fg: #fbbf24;
+  --sh-chip-num: #fcd34d;
+}
+/* Ноль: нейтральный тон при любом tone, светлее обычного нейтрального; цвет текста — смесь токенов темы
+   (контраст не ниже 4,5:1 в обеих темах), не opacity. */
+.sh-count-chip--zero {
+  --sh-chip-bg: color-mix(in srgb, var(--bg-tertiary) 50%, var(--bg-secondary));
+  --sh-chip-fg: color-mix(in srgb, var(--text-tertiary) 85%, var(--text-secondary));
+}
+
+/* Заглушка загрузки: та же высота, что у готового чипа. */
+.sh-count-chip--loading {
+  min-width: 4.75rem;
+  --sh-chip-bg: var(--bg-tertiary);
+}

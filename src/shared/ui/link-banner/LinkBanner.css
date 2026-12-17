@@ -1,0 +1,115 @@
+/* Баннер-ссылка. Адаптив — только по собственному контейнеру: корень объявляет container-type, отступы и
+   min-height — у внутренней обёртки __body (элемент не может запрашивать свой же контейнер).
+   Пороги: ≥60rem / 36–60rem / ≤36rem. Декор (BlueprintDecor) — соседний с __body слой, его пороги — в его CSS. */
+.sh-link-banner {
+  position: relative;
+  display: block;
+  container-type: inline-size;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: linear-gradient(110deg, var(--bg-secondary), color-mix(in srgb, var(--sh-accent) 10%, var(--bg-secondary)));
+  box-shadow: var(--card-shadow);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+/* Рамка — слоем поверх декора, а не border: у элемента-контейнера граница сужала бы область запросов @container,
+   и пороги 36rem и 60rem сработали бы не на ширине баннера, а на две точки позже. */
+.sh-link-banner::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sh-accent) 15%, var(--border-color));
+  pointer-events: none;
+}
+.sh-link-banner:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+
+.sh-link-banner__body {
+  position: relative; /* над декором, который лежит соседним слоем */
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 11rem;
+  padding: 1.25rem 1.5rem;
+}
+/* Текстовый блок поверх декора, в левой части. */
+.sh-link-banner__text {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: min(28rem, 62%);
+}
+.sh-link-banner__title {
+  font-size: var(--sh-display);
+  line-height: var(--sh-display-lh);
+  font-weight: var(--ui-semibold);
+  overflow-wrap: anywhere;
+}
+.sh-link-banner__meta {
+  display: flex;
+  align-items: center;
+  margin-top: 0.5rem;
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+  font-weight: var(--ui-medium);
+}
+
+/* «Кнопка»: span внутри ссылки. */
+.sh-link-banner__cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.875rem;
+  box-sizing: border-box;
+  height: 2.5rem;
+  margin-top: 1.5rem;
+  padding: 0 1rem;
+  border-radius: 0.5rem;
+  background: var(--sh-accent);
+  color: #fff;
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+  font-weight: var(--ui-semibold);
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.18);
+}
+.sh-link-banner__cta svg {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+@container (min-width: 60rem) {
+  .sh-link-banner__body { min-height: 12rem; padding: 1.5rem 2.25rem; }
+  .sh-link-banner__title { font-size: var(--sh-display-lg); line-height: var(--sh-display-lg-lh); }
+}
+@container (max-width: 36rem) {
+  .sh-link-banner__body { min-height: 9.5rem; padding: 1.125rem; }
+  .sh-link-banner__text { max-width: 72%; }
+  .sh-link-banner__title { font-size: var(--ui-title); line-height: var(--ui-title-lh); }
+  .sh-link-banner__meta { font-size: var(--ui-th); line-height: var(--ui-th-lh); }
+  .sh-link-banner__cta { height: 2.25rem; margin-top: 1rem; }
+}
+
+/* Наведение — только там, где оно есть; без движения при prefers-reduced-motion. */
+@media (hover: hover) {
+  .sh-link-banner__cta svg { transition: transform 0.18s ease; }
+  .sh-link-banner:hover .sh-link-banner__cta svg { transform: translateX(3px); }
+  .sh-link-banner:hover .sh-link-banner__cta { background: color-mix(in srgb, var(--sh-accent) 90%, #000); }
+}
+@media (hover: hover) and (prefers-reduced-motion: reduce) {
+  .sh-link-banner__cta svg { transition: none; }
+  .sh-link-banner:hover .sh-link-banner__cta svg { transform: none; }
+}
+/* Палец: цель касания «кнопки» не ниже 2.75rem. */
+@media (pointer: coarse) {
+  .sh-link-banner__cta { min-height: 2.75rem; }
+}
