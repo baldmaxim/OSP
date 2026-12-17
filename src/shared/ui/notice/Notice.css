@@ -1,0 +1,67 @@
+.sh-notice {
+  --sh-notice-bg: var(--bg-tertiary);
+  --sh-notice-text: var(--text-secondary);
+  --sh-notice-icon: var(--sh-notice-text);
+  container-type: inline-size;
+}
+
+.sh-notice--success {
+  --sh-notice-bg: var(--success-light);
+  --sh-notice-text: var(--text-primary);
+  --sh-notice-icon: var(--success-color);
+}
+
+.sh-notice--warning {
+  --sh-notice-bg: color-mix(in srgb, #d97706 12%, var(--bg-secondary));
+  --sh-notice-text: #92400e;
+}
+
+[data-theme='dark'] .sh-notice--warning {
+  --sh-notice-bg: color-mix(in srgb, #f59e0b 16%, var(--bg-secondary));
+  --sh-notice-text: #fbbf24;
+}
+
+.sh-notice--danger {
+  --sh-notice-bg: var(--danger-light);
+  --sh-notice-text: color-mix(in srgb, var(--danger-color) 85%, var(--text-primary));
+  --sh-notice-icon: var(--danger-color);
+}
+
+.sh-notice__body {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+  background: var(--sh-notice-bg);
+  color: var(--sh-notice-text);
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+}
+
+.sh-notice__icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 1rem;
+  height: var(--ui-text-lh);
+  color: var(--sh-notice-icon);
+}
+
+.sh-notice__icon > * {
+  width: 1rem;
+  height: 1rem;
+}
+
+.sh-notice__text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sh-notice__text--multiline {
+  white-space: pre-line;
+}
+
+@container (min-width: 36rem) {
+  .sh-notice__body { padding: 0.625rem 0.75rem; }
+}

@@ -1,0 +1,37 @@
+.sh-field-list {
+  container-type: inline-size;
+  margin: 0;
+  font-size: var(--ui-th);
+  line-height: var(--ui-text-lh);
+}
+
+.sh-field-list__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.125rem;
+  padding: 0.4375rem 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.sh-field-list__row:last-child {
+  border-bottom: 0;
+}
+
+.sh-field-list__row > dt { color: var(--text-secondary); }
+
+.sh-field-list__row > dd {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.sh-field-list__value--multiline {
+  white-space: pre-line;
+}
+
+@container (min-width: 32rem) {
+  .sh-field-list__row {
+    grid-template-columns: minmax(0, 12rem) minmax(0, 1fr);
+    column-gap: 0.75rem;
+  }
+}

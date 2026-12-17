@@ -15,6 +15,8 @@ const COMPONENTS = {
   'link-banner': 'LinkBanner',
   'link-list': 'LinkList',
   'blueprint-decor': 'BlueprintDecor',
+  'notice': 'Notice',
+  'field-list': 'FieldList',
 }
 const readLayerFiles = (exts) => {
   const out = []

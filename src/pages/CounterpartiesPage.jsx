@@ -22,6 +22,7 @@ const SELF_REGISTERED_HINT = 'Компанию завели по заявке с
 import { docTitle } from '../utils/counterpartyDocs'
 import { counterpartySearchIndex, searchCounterparties } from '../utils/counterpartySearch'
 import CounterpartyGeneralTab from '../components/counterparty/CounterpartyGeneralTab'
+import { CounterpartyFocusTab } from '../components/counterparty/focus'
 import { loadCounterpartyContractSummary, loadCounterpartySiteAccounts } from '../services/counterpartyContracts'
 import {
   compareByNumber, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingSiteAccounts,
@@ -295,10 +296,9 @@ function CounterpartiesPage() {
   // Контакты, которые добавляются при создании/редактировании контрагента
   const [tempContacts, setTempContacts] = useState([])
   const [editingTempContactIndex, setEditingTempContactIndex] = useState(null)
-  // Detail-модалка контрагента (по клику на строку): общая информация, документы, история тендеров,
-  // журнал правок + редактирование.
+  // Карточка контрагента и выбранная вкладка.
   const [detailCp, setDetailCp] = useState(null)
-  const [detailTab, setDetailTab] = useState('general') // 'general' | 'documents' | 'history' | 'changes'
+  const [detailTab, setDetailTab] = useState('general') // 'general' | 'documents' | 'history' | 'changes' | 'focus'
   // История изменений контрагента: { counterpartyId: [события] }, ленивая загрузка.
   const [auditMap, setAuditMap] = useState({})
   const [auditLoadingId, setAuditLoadingId] = useState(null)
@@ -2353,10 +2353,9 @@ function CounterpartiesPage() {
         </>
       )}
 
-      {/* Detail-модалка контрагента: история участия + документы + кнопка редактирования.
-          Клик по подложке не закрывает — только крестик. */}
+      {/* Карточка контрагента закрывается кнопкой «Закрыть». */}
       {detailCp && (
-        <div className="modal-overlay">
+        <div className="modal-overlay cp-detail-overlay">
           <div className="modal cp-detail-modal">
             <div className="modal-header cp-detail-header">
               <div className="cp-detail-title">
@@ -2380,6 +2379,7 @@ function CounterpartiesPage() {
               <button
                 type="button"
                 className={`cp-detail-tab ${detailTab === 'general' ? 'active' : ''}`}
+                aria-pressed={detailTab === 'general'}
                 onClick={() => setDetailTab('general')}
               >
                 Общая информация
@@ -2387,6 +2387,7 @@ function CounterpartiesPage() {
               <button
                 type="button"
                 className={`cp-detail-tab ${detailTab === 'documents' ? 'active' : ''}`}
+                aria-pressed={detailTab === 'documents'}
                 onClick={() => setDetailTab('documents')}
               >
                 Документы
@@ -2394,6 +2395,7 @@ function CounterpartiesPage() {
               <button
                 type="button"
                 className={`cp-detail-tab ${detailTab === 'history' ? 'active' : ''}`}
+                aria-pressed={detailTab === 'history'}
                 onClick={() => setDetailTab('history')}
               >
                 История участия{tenderHistoryMap[detailCp.id]?.length ? ` (${tenderHistoryMap[detailCp.id].length})` : ''}
@@ -2402,13 +2404,24 @@ function CounterpartiesPage() {
               <button
                 type="button"
                 className={`cp-detail-tab ${detailTab === 'changes' ? 'active' : ''}`}
+                aria-pressed={detailTab === 'changes'}
                 onClick={() => { setDetailTab('changes'); fetchCpAudit(detailCp.id) }}
               >
                 Изменения{auditMap[detailCp.id]?.length ? ` (${auditMap[detailCp.id].length})` : ''}
               </button>
+              <button
+                type="button"
+                className={`cp-detail-tab ${detailTab === 'focus' ? 'active' : ''}`}
+                aria-pressed={detailTab === 'focus'}
+                onClick={() => setDetailTab('focus')}
+              >
+                Контур.Фокус
+              </button>
             </div>
 
             <div className="cp-detail-body">
+              {detailTab === 'focus' && <CounterpartyFocusTab key={detailCp.id} inn={detailCpLive?.inn} />}
+
               {detailTab === 'general' && (
                 <CounterpartyGeneralTab
                   counterparty={detailCpLive}
