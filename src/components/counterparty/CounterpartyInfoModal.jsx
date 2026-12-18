@@ -19,7 +19,8 @@ import './CounterpartyInfoModal.css'
 //   грузится в окне; returnFocus — элемент или функция, возвращающая его: куда вернуть фокус при закрытии (по умолчанию — элемент,
 //   бывший в фокусе при открытии; нет его в странице — никуда).
 // Шапка: название, ИНН, статус, значки «Согласование СБ» и «Должная осмотрительность» с датами и «Открыть в «Контрагентах»»
-// (/general/counterparties?cp=<id>; только при праве просмотра «Контрагентов»). Вкладки: «Общая информация» (CounterpartyGeneralTab
+// (/general/counterparties?cp=<id>). Кнопка, значки и вкладка «Документы» — только при праве просмотра «Контрагентов»: строки файлов
+// контрагента база отдаёт только ему, без права сводка была бы пустой и значки показали бы ложное «нет документа». Вкладки: «Общая информация» (CounterpartyGeneralTab
 // без правки и без поиска аффилированных) и «Документы» (два списка S3DocumentList без загрузки и удаления). «Истории участия»,
 // «Изменений» и «Контур.Фокус» нет — они остаются на странице «Контрагенты».
 // Права не расширяются (utils/counterpartyInfoAccess.js): что роли не отдаёт шлюз, окно не запрашивает и не показывает.
@@ -47,7 +48,7 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
 
   // Что роли можно читать — примитивами: canView в контексте новая функция на каждый рендер.
   const access = counterpartyInfoAccess(canView)
-  const { contacts: readContacts, affiliates: readAffiliates } = access
+  const { contacts: readContacts, affiliates: readAffiliates, documents: readDocuments } = access
 
   // Открытое из окна «аффилированное» — следующий контрагент в окне; «Назад» возвращает к предыдущему.
   const [trail, setTrail] = useState([counterpartyId])
@@ -56,14 +57,16 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
 
   const [tab, setTab] = useState('general')
   const [info, setInfo] = useState({ state: 'loading', cp: null, message: '' })
-  const [affiliates, setAffiliates] = useState([])
-  // undefined — сводка ещё не пришла (значков нет, а не «нет документов»), null — документов СБ и ДО у контрагента нет.
+  // Аффилированные: loading — «Загрузка…» (а не «Не указаны»), error — «Не удалось загрузить» с «Повторить».
+  const [aff, setAff] = useState({ status: 'loading', list: [] })
+  // undefined — сводки нет (идёт запрос, роли нельзя или запрос не удался): значков в шапке нет, а не серых «нет документа»;
+  // null — документов СБ и ДО у контрагента нет.
   const [summary, setSummary] = useState(undefined)
   const [attempt, setAttempt] = useState(0)
+  const [affAttempt, setAffAttempt] = useState(0)
 
   useEffect(() => {
     let alive = true
-    setAffiliates([])
     setSummary(undefined)
     if (!currentId) {
       setInfo({ state: 'missing', cp: null, message: '' })
@@ -76,31 +79,57 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
         console.warn('Окно контрагента: не удалось загрузить карточку:', err?.message || err)
         if (alive) setInfo({ state: 'error', cp: null, message: err?.message || 'ошибка запроса' })
       })
-    fetchCounterpartyDocSummary([currentId])
-      .then((map) => { if (alive) setSummary(map.get(currentId) || null) })
-      .catch((err) => console.warn('Окно контрагента: не удалось загрузить сводку документов:', err?.message || err))
-    if (readAffiliates) {
-      loadCounterpartyAffiliates(currentId)
-        .then((list) => { if (alive) setAffiliates(list) })
-        .catch((err) => console.warn('Окно контрагента: не удалось загрузить аффилированных:', err?.message || err))
+    // Строки файлов контрагента база отдаёт только при праве на «Контрагентов» (migration/yandex/20270120_object_scope_files.sql):
+    // без него сводка пришла бы пустой и значки соврали бы «нет документа» — не запрашиваем и значков не показываем.
+    if (readDocuments) {
+      fetchCounterpartyDocSummary([currentId])
+        .then((map) => { if (alive) setSummary(map.get(currentId) || null) })
+        .catch((err) => console.warn('Окно контрагента: не удалось загрузить сводку документов:', err?.message || err))
     }
     return () => { alive = false }
-  }, [currentId, readContacts, readAffiliates, attempt])
+  }, [currentId, readContacts, readDocuments, attempt])
+
+  useEffect(() => {
+    if (!readAffiliates || !currentId) {
+      setAff({ status: 'ready', list: [] })
+      return undefined
+    }
+    let alive = true
+    setAff({ status: 'loading', list: [] })
+    loadCounterpartyAffiliates(currentId)
+      .then((list) => { if (alive) setAff({ status: 'ready', list }) })
+      .catch((err) => {
+        console.warn('Окно контрагента: не удалось загрузить аффилированных:', err?.message || err)
+        if (alive) setAff({ status: 'error', list: [] })
+      })
+    return () => { alive = false }
+  }, [currentId, readAffiliates, affAttempt])
 
   const close = useCallback(() => { onCloseRef.current?.() }, [])
 
-  // Фокус — в окно (на название), при закрытии — на того, кто открыл.
+  // Фокус — в окно (на название), при закрытии — на того, кто открыл. Возврат отложен до конца размонтирования; повторный запуск
+  // эффекта (StrictMode: очистка и сразу новый запуск) его отменяет, иначе фокус ушёл бы за подложку.
+  const backTimer = useRef(null)
   useEffect(() => {
+    clearTimeout(backTimer.current)
     const opener = openerRef.current
     titleRef.current?.focus({ preventScroll: true })
     return () => {
-      setTimeout(() => {
+      backTimer.current = setTimeout(() => {
         const back = typeof returnFocusRef.current === 'function' ? returnFocusRef.current() : returnFocusRef.current
         const target = back?.isConnected ? back : opener?.isConnected ? opener : null
         target?.focus?.()
       }, 0)
     }
   }, [])
+
+  // Другой контрагент в том же окне (аффилированный, «Назад»): кнопка, по которой щёлкнули, исчезла вместе со вкладкой — фокус на название.
+  const shownId = useRef(currentId)
+  useEffect(() => {
+    if (shownId.current === currentId) return
+    shownId.current = currentId
+    titleRef.current?.focus({ preventScroll: true })
+  }, [currentId])
 
   // Escape закрывает окно (просмотр файла внутри окна закрывается своим Escape), Tab ходит по кругу внутри окна.
   useEffect(() => {
@@ -120,7 +149,14 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
       const first = items[0]
       const last = items[items.length - 1]
       const active = document.activeElement
-      if (!dialog.contains(active) || active === titleRef.current) {
+      // Фокус за окном (подложка, страница под ней) — возвращаем в окно, а не пропускаем на страницу.
+      if (!dialog.contains(active)) {
+        e.preventDefault()
+        if (e.shiftKey) last.focus()
+        else first.focus()
+        return
+      }
+      if (active === titleRef.current) {
         if (e.shiftKey) { e.preventDefault(); last.focus() }
         return
       }
@@ -182,7 +218,9 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
       canViewDcRequests={access.dcRequests}
       isPhone={isPhone}
       vatSupported={Object.prototype.hasOwnProperty.call(cp, 'vat_exempt')}
-      affiliates={affiliates}
+      affiliates={aff.list}
+      affiliatesStatus={aff.status}
+      onRetryAffiliates={() => setAffAttempt((n) => n + 1)}
       showAffiliates={access.affiliates}
       manualLinks={access.manualLinks}
       onOpenCounterparty={(other) => setTrail((t) => [...t, other.id])}
@@ -220,11 +258,11 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
                 </span>
               )}
               {cp?.deleted_at && <span className="cpim-status is-deleted" title="Контрагента убрали в корзину">Удалён</span>}
-              {summary !== undefined && (
+              {readDocuments && summary !== undefined && (
                 <CounterpartyDocBadges
                   summary={summary || { sb: null, other: null }}
                   showDate
-                  onOpen={access.documents ? () => setTab('documents') : undefined}
+                  onOpen={() => setTab('documents')}
                 />
               )}
             </div>

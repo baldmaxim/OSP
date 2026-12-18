@@ -7,7 +7,7 @@ body.cpim-open { overflow: hidden; }
 .cpim-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1350;
+  z-index: 1290; /* выше полосы меню телефона (1250), ниже плашек скачивания и подсказок (1300); просмотр файла — внутри окна */
   display: flex;
   align-items: center;
   justify-content: center;

@@ -26,7 +26,8 @@ function Field({ label, children }) {
 // у неё список контрагентов и журнал правок; договоры прикрепляет и открепляет само дерево.
 // Окно контрагента реестра договоров (CounterpartyInfoModal) показывает вкладку без правки и только то, что роли читать можно:
 // showAffiliates={false} прячет блок аффилированных (нет права на counterparty_relations), manualLinks={false} — не читает
-// ручные привязки договоров (counterparty_contract_links). По умолчанию — как на странице «Контрагенты».
+// ручные привязки договоров (counterparty_contract_links). affiliatesStatus: 'loading' — вместо списка «Загрузка…», 'error' —
+// «Не удалось загрузить» и «Повторить» (onRetryAffiliates): окно грузит группу само. По умолчанию — как на странице «Контрагенты».
 export default function CounterpartyGeneralTab({
   counterparty,
   counterparties,
@@ -36,6 +37,8 @@ export default function CounterpartyGeneralTab({
   canViewDcRequests = false,
   showAffiliates = true,
   manualLinks = true,
+  affiliatesStatus = 'ready',
+  onRetryAffiliates,
   isPhone,
   vatSupported,
   affiliates,
@@ -168,7 +171,14 @@ export default function CounterpartyGeneralTab({
               <p className="cpg-hint">
                 Компании группы связаны между собой: добавленная видна в карточке каждой.
               </p>
-              {affiliates.length === 0 ? (
+              {affiliatesStatus === 'loading' ? (
+                <div className="cpg-muted" role="status">Загрузка…</div>
+              ) : affiliatesStatus === 'error' ? (
+                <div className="cpg-muted">
+                  Не удалось загрузить аффилированные компании.{' '}
+                  <button type="button" className="cpg-link-btn" onClick={onRetryAffiliates}>Повторить</button>
+                </div>
+              ) : affiliates.length === 0 ? (
                 <div className="cpg-muted">Не указаны.</div>
               ) : (
                 <ul className="cpg-affiliates">

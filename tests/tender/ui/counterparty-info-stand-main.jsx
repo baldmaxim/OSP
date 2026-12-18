@@ -6,13 +6,17 @@
 //   open=1        — окно открыто сразу (без щелчка по имени);
 //   preview=1     — окну передана уже известная запись контрагента (шапка до загрузки);
 //   cpInfoDocs=1  — у «Подрядчика 01» файлы: «Согласование СБ» (1) и «Должная осмотрительность» (2);
-//   cpInfoStatus=blacklist|inactive — статус контрагента в шапке.
+//   cpInfoStatus=blacklist|inactive — статус контрагента в шапке;
+//   strict=1      — стенд в React.StrictMode (двойной запуск эффектов, как в приложении: src/main.jsx).
+// У файлов cpInfoDocs=1 есть содержимое в «хранилище» стенда (window.__fakeFiles): скачивание работает; медленное — window.__fakeFileDelay
+// и window.__fakeRemoteFiles = true (init-скрипт теста), как в tests/tender/file-download.test.mjs.
+// window.__cpInfoHold({ table, op, cols, filters }) → { delay?, wait?, error? } — тест задерживает или роняет отдельный запрос окна.
 // Что окно просило у «базы» — window.__cpInfoQueries ([{ table, op, cols, filterCols }]): тест сверяет их с настоящими правилами
 // шлюза (server/osp-api/src/data/db-sections.json) под правами выбранной роли. window.__rowClicks — сколько раз щелчок дошёл до
 // строки-заглушки (окно в <body>, но по дереву React лежит в строке: щелчки внутри окна строку трогать не должны).
 // window.__location — текущий адрес стенда; адрес «/general/counterparties…» отдаётся текстом (страницы «Контрагенты» здесь нет).
 import './seed.js'
-import { useEffect, useState } from 'react'
+import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 import '../../../src/index.css'
@@ -30,11 +34,13 @@ if (params.get('cpInfoDocs') === '1') {
     id, owner_type: 'counterparty', owner_id: 'cp-1', doc_category: category, file_name: name, s3_key: `counterparty/cp-1/${id}-${name}`,
     size_bytes: 2048, mime_type: 'application/pdf', created_at: createdAt, uploaded_by_name: 'Иванов И. И.',
   })
-  fdb.s3_documents.push(
+  const docs = [
     file('cpi-sb-1', 'sb_approval', 'Согласование СБ.pdf', '2026-11-05T10:00:00Z'),
     file('cpi-do-1', 'other', 'Выписка ЕГРЮЛ.pdf', '2026-11-19T10:00:00Z'),
     file('cpi-do-2', 'other', 'Устав.pdf', '2026-12-02T10:00:00Z'),
-  )
+  ]
+  fdb.s3_documents.push(...docs)
+  window.__fakeFiles = Object.fromEntries(docs.map((d) => [d.s3_key, `data:application/pdf;base64,${btoa(`file ${d.id}`)}`]))
 }
 
 window.__cpInfoQueries = []
@@ -45,7 +51,7 @@ window.__fakeHold = ({ table, op, cols, filters }) => {
     cols: cols ?? '*',
     filterCols: (filters || []).map((f) => (f.op === 'or' ? 'or' : f.col)),
   })
-  return {}
+  return window.__cpInfoHold?.({ table, op, cols, filters }) || {}
 }
 window.__rowClicks = 0
 
@@ -80,12 +86,13 @@ function Row() {
   )
 }
 
-createRoot(document.getElementById('root')).render(
+const app = (
   <MemoryRouter initialEntries={['/contracts/registry']}>
     <LocationBridge />
     <Routes>
       <Route path="/contracts/registry" element={<Row />} />
       <Route path="*" element={<Where />} />
     </Routes>
-  </MemoryRouter>,
+  </MemoryRouter>
 )
+createRoot(document.getElementById('root')).render(params.get('strict') === '1' ? <StrictMode>{app}</StrictMode> : app)
