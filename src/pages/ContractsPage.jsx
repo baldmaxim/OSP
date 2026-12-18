@@ -29,16 +29,21 @@ const ContractsImportModal = lazy(() => import('../components/ContractsImportMod
 import { fetchCounterpartyDocSummary, deleteDocument } from '../services/s3'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { chunkList } from '../utils/inChunks'
-import { LARIX_LINK_FIELD, LARIX_LINK_LABEL } from '../utils/contractLarix'
 import { kindCounts, registryCounts, registryRows, signalReviewCountShown, signalReviewIds } from '../utils/contractRegistryTabs'
 import { STATE_LABEL, isReviewState, markFromMatch, markLook, matchNotice, pendingMark, softWarningText, stateLabel, staleNotice } from '../utils/signalReview'
 import { ruDateTime } from '../utils/signalPathRow'
 import { contractParties, counterpartyFilterOptions, hasCounterparty, matchCounterpartyOption } from '../utils/contractCounterpartyFilter'
 import { docTender, tenderChoices, tenderOptionLabel, tenderTitle } from '../utils/contractTender'
 import { VOR_DIVISIONS, VOR_DIVISION_LABEL, NO_VOR_DIVISION } from '../utils/vorDivisions'
-import { contractDivisionEnabled, contractDivisionOf, contractDivisionSaveError } from '../utils/contractDivision'
-import { LAWYER_FIELD, LAWYER_LABEL, contractLawyerName, contractLawyerSaveError, lawyerNameById, lawyerOptions, shownLawyerId } from '../utils/contractLawyer'
+import { contractDivisionEnabled, contractDivisionOf } from '../utils/contractDivision'
+import { LAWYER_FIELD, contractLawyerName, contractLawyerSaveError, lawyerNameById, lawyerOptions, shownLawyerId } from '../utils/contractLawyer'
 import { fetchOspLawyers, employeesById } from '../services/employees'
+import { logContractEvent as writeContractEvent, saveContractField, saveContractStatus } from '../services/contractFields'
+import { STATUS_LABEL, STATUS_OPTIONS } from '../utils/contractStatus'
+import { formatPercent, gpMarkup } from '../utils/contractAmounts'
+import { formatDateRu } from '../utils/contractDates'
+import { formatPersonShortName } from '../utils/personName'
+import InlineDateCell from '../components/contracts/InlineDateCell'
 import {
   DOC_TYPE,
   DOC_TYPES,
@@ -96,20 +101,6 @@ const VAT_RATE_OPTIONS = ['', '0', '5', '7', '10', '20', '22']
 // utils/contractAmendments (одна реализация на форму, реестр и импорт).
 const RECORD_TYPE_OPTIONS = DOC_TYPES.map(t => ({ value: t.value, label: t.label }))
 
-// Task 174 + 190: статусы договоров
-const STATUS_OPTIONS = [
-  { value: 'new_request', label: 'Новая заявка', className: 'status-new-request' },
-  { value: 'in_work', label: 'В работе', className: 'status-in-work' },
-  // Согласование закончено, ждём живые подписи на бумаге. Значение уложено в
-  // VARCHAR(20) колонки contracts.status — миграция не нужна.
-  // short — подпись для бейджа в таблице: полное название занимает три строки и
-  // растягивает строку реестра. Полное остаётся в выпадающем списке и подсказке.
-  { value: 'awaiting_paper_sign', label: 'Ожидание подписания в бум. виде', short: 'Ожидание подписания', className: 'status-awaiting-paper' },
-  { value: 'paused', label: 'Приостановка', className: 'status-paused' },
-  { value: 'completed', label: 'Завершено', className: 'status-completed' },
-]
-const STATUS_LABEL = Object.fromEntries(STATUS_OPTIONS.map(s => [s.value, s.label]))
-
 // Отдел (03.11, решение пользователя): реестр делится на основное строительство и гарантийное обслуживание — по объекту
 // документа. 11.11.2026 (реестр разгружен): «ОС и ГО» вместо «Все договоры», чисел на отделе нет — их показывают вкладки вида
 // документа ниже. 24.11.2026 (решение пользователя): отдел — один выпадающий список в шапке, по умолчанию «ОС и ГО» при каждом
@@ -161,20 +152,6 @@ function compareDocNumbers(a, b, dir) {
   const nb = (b.contract_number || '').trim()
   if (!na || !nb) return na ? -1 : nb ? 1 : 0
   return na.localeCompare(nb, 'ru', { numeric: true, sensitivity: 'base' }) * dir
-}
-
-// Генподрядный коэффициент — наценка: во сколько сумма генподряда больше суммы
-// подряда. 100 млн генподряда против 93 млн подряда → 107,5%.
-function gpMarkup(contract) {
-  const dp = Number(effectiveDocumentAmount(contract))
-  const dgp = Number(contract?.gp_amount)
-  if (!Number.isFinite(dp) || !Number.isFinite(dgp) || dp === 0 || !dgp) return null
-  return (dgp / dp) * 100
-}
-
-function formatPercent(value) {
-  if (value == null) return null
-  return `${value.toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
 }
 
 // Ячейка суммы: подряд и генподряд одной колонкой, чтобы разницу было видно без
@@ -285,14 +262,6 @@ const EMPTY_FORM = {
   division: '',
 }
 
-// ДД.ММ.ГГГГ из ISO-даты (или null, если пусто/некорректно)
-function formatDateRu(iso) {
-  if (!iso) return null
-  const [y, m, d] = String(iso).slice(0, 10).split('-')
-  if (!y || !m || !d) return null
-  return `${d}.${m}.${y}`
-}
-
 // Читаемое обозначение договора для сообщений и истории (номера может не быть).
 function contractLabel(contractNumber) {
   return contractNumber ? `№ ${contractNumber}` : 'без номера'
@@ -301,21 +270,6 @@ function contractLabel(contractNumber) {
 // Нормализация ФИО для дедупликации: trim + сжать пробелы (сравнение — без регистра).
 function normalizeName(s) {
   return String(s || '').trim().replace(/\s+/g, ' ')
-}
-
-// Краткое ФИО для таблицы: «Фамилия И.О.» (одна строка). Полное ФИО — в title/dropdown.
-// Только визуальное отображение; в payload/БД уходит исходный id, а не эта строка.
-function formatPersonShortName(fullName) {
-  const normalized = String(fullName || '').trim().replace(/\s+/g, ' ')
-  if (!normalized || normalized === '—') return '—'
-  const parts = normalized.split(' ')
-  // Уже сокращённый формат («Иванов И.И.», «Егорова О.Ю.», «Россолов И.») — как есть.
-  if (parts.length <= 2 && /[А-ЯЁA-Za-z]\./.test(normalized)) return normalized
-  const [lastName, firstName, middleName] = parts
-  const initial = (p) => (p ? p.charAt(0).toUpperCase() + '.' : '')
-  if (parts.length >= 3) return `${lastName} ${initial(firstName)}${initial(middleName)}`
-  if (parts.length === 2) return `${lastName} ${initial(firstName)}`
-  return normalized
 }
 
 // Склонение для счётчика пагинации: в реестре ДС считаем соглашения, не договоры.
@@ -360,44 +314,6 @@ const RestoreIcon = () => (
     <path d="M3.51 13a9 9 0 1 0 2.13-9.36L3 7" />
   </svg>
 )
-
-const CalendarIcon = () => (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-    <rect x="3" y="4" width="18" height="18" rx="2" />
-    <path d="M16 2v4M8 2v4M3 10h18" />
-  </svg>
-)
-
-// Аккуратная инлайн-дата: показывает форматированную дату (или «—») кнопкой,
-// клик открывает нативный календарь (showPicker) через визуально скрытый input.
-// task 426 — замена «сырых» <input type="date"> в реестре договоров.
-function InlineDateCell({ value, onChange, disabled, overdue }) {
-  const ref = useRef(null)
-  const openPicker = () => {
-    if (disabled) return
-    const el = ref.current
-    if (!el) return
-    try { el.showPicker() } catch { el.focus() }
-  }
-  return (
-    <span className={`inline-date${value ? ' has-value' : ' is-empty'}${overdue ? ' is-overdue' : ''}${disabled ? ' is-disabled' : ''}`}>
-      <button type="button" className="inline-date-btn" onClick={openPicker} disabled={disabled} title={value ? 'Изменить дату' : 'Указать дату'}>
-        <CalendarIcon />
-        <span className="inline-date-text">{value ? formatDateRu(value) : '—'}</span>
-      </button>
-      <input
-        ref={ref}
-        type="date"
-        className="inline-date-native"
-        value={value || ''}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={disabled}
-        tabIndex={-1}
-        aria-hidden="true"
-      />
-    </span>
-  )
-}
 
 function ContractRegistry() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -549,25 +465,9 @@ function ContractRegistry() {
   // иначе договор, заведённый на объект ГО, пропадал бы из реестра сразу после сохранения.
   // Разделение по отделам, если понадобится, делается фильтром «Объект».
 
-  // Универсальная запись в аудит-лог (task 187)
-  const logContractEvent = async (contractId, eventType, payload = {}) => {
-    if (!contractId || !eventType) return
-    try {
-      const role = localStorage.getItem('userRole') || null
-      await db.from('contract_audit_log').insert([{
-        contract_id: contractId,
-        event_type: eventType,
-        field_name: payload.fieldName || null,
-        old_value: payload.oldValue ?? null,
-        new_value: payload.newValue ?? null,
-        description: payload.description || null,
-        changed_by_role: role,
-        changed_by_name: userProfile?.full_name || null,
-      }])
-    } catch (err) {
-      console.error('Ошибка записи истории договора:', err.message)
-    }
-  }
+  // Универсальная запись в аудит-лог (task 187): строка — services/contractFields (та же, что пишет карточка договора).
+  const logContractEvent = (contractId, eventType, payload = {}) =>
+    writeContractEvent(contractId, eventType, payload, userProfile?.full_name)
 
   useEffect(() => {
     // Сразу — только то, без чего не нарисовать сам реестр: договоры, объекты
@@ -2142,78 +2042,46 @@ function ContractRegistry() {
 
   const handleStatusChange = async (contractId, newStatus) => {
     const contract = contracts.find(c => c.id === contractId)
-    const oldStatus = contract?.status
-    try {
-      const { error } = await db
-        .from('contracts')
-        .update({ status: newStatus })
-        .eq('id', contractId)
-      if (error) throw error
-      await logContractEvent(contractId, 'status_changed', {
-        fieldName: 'status',
-        oldValue: oldStatus,
-        newValue: newStatus,
-        description: `Статус изменён: ${STATUS_LABEL[oldStatus] || oldStatus} → ${STATUS_LABEL[newStatus] || newStatus}`,
-      })
-      fetchContracts()
-    } catch (error) {
-      console.error('Ошибка изменения статуса:', error.message)
-      alert('Ошибка изменения статуса: ' + error.message)
+    const res = await saveContractStatus({
+      contractId,
+      status: newStatus,
+      oldStatus: contract?.status,
+      actorName: userProfile?.full_name,
+    })
+    if (!res.ok) {
+      alert(res.message)
+      return
     }
+    fetchContracts()
   }
 
   // Задача 391: инлайн-правка поля договора прямо в таблице (юрист, даты, примечание).
-  const INLINE_FIELD_LABEL = {
-    [LAWYER_FIELD]: LAWYER_LABEL,
-    accepted_date: 'Дата принятия в работу ДП',
-    signed_date: 'Дата подписания',
-    notes: 'Примечание',
-    folder_path: 'Путь к папке',
-    signal_link: 'Путь к Signal',
-    [LARIX_LINK_FIELD]: LARIX_LINK_LABEL,
-    division: 'Подразделение',
-  }
   // Плашки «Estimat» в реестре нет (10.12.2026, владелец): отметка в базе (миграция 20261211) не тронута.
   // Пути документа (папка — миграция 20260904, Signal — 20260919, Larix.CPM — по нему же «внесён в Larix»,
-  // utils/contractLarix.js) пишутся тоже здесь, из окна значков путей (DocLinkMarks). Возвращает false, если не
-  // сохранилось (сообщение уже показано) — окно правки остаётся открытым.
+  // utils/contractLarix.js) пишутся тоже здесь, из окна значков путей (DocLinkMarks). Запись и «История» —
+  // services/contractFields (общие с карточкой договора). Возвращает false, если не сохранилось (сообщение уже
+  // показано) — окно правки остаётся открытым.
   const handleInlineField = async (contractId, field, rawValue) => {
-    const value = rawValue === '' ? null : rawValue
     const contract = contracts.find(c => c.id === contractId)
-    if (!contract || (contract[field] ?? null) === value) return true
-    try {
-      const { error } = await db.from('contracts').update({ [field]: value }).eq('id', contractId)
-      if (error) throw error
-      setContracts(prev => prev.map(c => c.id === contractId ? { ...c, [field]: value } : c))
-      // Подразделение и юрист — подписями, а не кодами: история читается людьми.
-      const shown = (v) => (field === 'division' ? (VOR_DIVISION_LABEL[v] || null)
-        : field === LAWYER_FIELD ? (lawyerNameById(employees, v) || null) : v)
-      const before = shown(contract[field] ?? null)
-      const after = shown(value)
-      await logContractEvent(contractId, 'field_updated', {
-        fieldName: field,
-        oldValue: before,
-        newValue: after,
-        description: field === LAWYER_FIELD
-          ? `${LAWYER_LABEL}: ${before || '—'} → ${after || '—'}`
-          : `Изменено: ${INLINE_FIELD_LABEL[field] || field}`,
-      })
-      // Новую ссылку на Signal сервер сверяет сразу (Р8): сохранение не ждёт. До ответа значок — «не сверялась» (С-9).
-      if (field === 'signal_link') {
-        markSignalPending(contractId, !!value)
-        checkSignalAfterSave(contractId, 'Ссылка на Signal сохранена')
-      }
-      return true
-    } catch (error) {
-      console.error('Ошибка сохранения:', error.message)
-      // Колонки ещё нет в базе — называем миграцию, а не сырой текст PostgREST.
-      if (field === 'division') alert(contractDivisionSaveError(error))
-      else if (field === LAWYER_FIELD) alert(contractLawyerSaveError(error))
-      else alert(field === 'signal_link' && (error.code === 'PGRST204' || /signal_link/.test(error.message || ''))
-        ? 'Не удалось сохранить путь к Signal: в базе не применена миграция 20260919_contract_signal_link.'
-        : 'Ошибка: ' + error.message)
+    const res = await saveContractField({
+      contractId,
+      field,
+      value: rawValue,
+      contract,
+      employees,
+      actorName: userProfile?.full_name,
+      onSaved: (value) => setContracts(prev => prev.map(c => c.id === contractId ? { ...c, [field]: value } : c)),
+    })
+    if (!res.ok) {
+      alert(res.message)
       return false
     }
+    // Новую ссылку на Signal сервер сверяет сразу (Р8): сохранение не ждёт. До ответа значок — «не сверялась» (С-9).
+    if (res.changed && field === 'signal_link') {
+      markSignalPending(contractId, !!res.value)
+      checkSignalAfterSave(contractId, 'Ссылка на Signal сохранена')
+    }
+    return true
   }
 
   // Управление приложениями

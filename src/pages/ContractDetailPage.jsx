@@ -30,28 +30,10 @@ import { LARIX_LINK_LABEL, LARIX_NAME, isInLarix, larixLink } from '../utils/con
 import { docTender, tenderTitle } from '../utils/contractTender'
 import { CONTRACTS_REGISTRY_PATH } from '../utils/contractsHub'
 import { contractLawyerName } from '../utils/contractLawyer'
+import { STATUS_CLASS, STATUS_LABEL } from '../utils/contractStatus'
+import { logContractEvent } from '../services/contractFields'
 import { fetchOspLawyers, employeesById } from '../services/employees'
 import '../components/ContractRegistry.css'
-
-// Держать в согласии со STATUS_OPTIONS в ContractsPage.jsx.
-const STATUS_LABEL = {
-  new_request: 'Новая заявка',
-  in_work: 'В работе',
-  awaiting_paper_sign: 'Ожидание подписания в бум. виде',
-  paused: 'Приостановка',
-  completed: 'Завершено',
-}
-
-// CSS-классы статусов пишутся через дефис, а значения — через подчёркивание,
-// поэтому шаблон `status-${status}` промахивался мимо стилей для new_request
-// и in_work. Явное соответствие вместо склейки строк.
-const STATUS_CLASS = {
-  new_request: 'status-new-request',
-  in_work: 'status-in-work',
-  awaiting_paper_sign: 'status-awaiting-paper',
-  paused: 'status-paused',
-  completed: 'status-completed',
-}
 
 const EVENT_LABEL = {
   created: '🆕 Создание',
@@ -115,23 +97,11 @@ function ContractDetailPage() {
   const [advForm, setAdvForm] = useState({ planned_date: '', amount: '', description: '', paid_date: '' })
   const [editingAdvId, setEditingAdvId] = useState(null)
 
-  // Универсальная запись в аудит-лог
-  const logEvent = useCallback(async (eventType, payload = {}) => {
-    try {
-      await db.from('contract_audit_log').insert([{
-        contract_id: contractId,
-        event_type: eventType,
-        field_name: payload.fieldName || null,
-        old_value: payload.oldValue ?? null,
-        new_value: payload.newValue ?? null,
-        description: payload.description || null,
-        changed_by_role: localStorage.getItem('userRole') || null,
-        changed_by_name: userProfile?.full_name || null,
-      }])
-    } catch (err) {
-      console.error('Не удалось записать в аудит-лог:', err.message)
-    }
-  }, [contractId, userProfile])
+  // Универсальная запись в аудит-лог: строка — services/contractFields (та же, что пишет реестр договоров).
+  const logEvent = useCallback(
+    (eventType, payload = {}) => logContractEvent(contractId, eventType, payload, userProfile?.full_name),
+    [contractId, userProfile],
+  )
 
   const fetchContract = useCallback(async () => {
     try {
