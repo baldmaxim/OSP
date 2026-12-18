@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { checkSchema } from './lib/openapi-check.mjs'
 import { NULLABLE, ME, INDEX, REQUEST_PACKAGE, CONTRACT_PACKAGE, REQUEST_TYPES, REQUEST_STATUSES, RECORD_TYPES } from './lib/doc-review-shapes.mjs'
 import { stateHash, etagOf } from '../../server/osp-api/src/lib/docReviewHash.js'
+import { STATUS_OPTIONS } from '../../src/utils/contractStatus.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SERVER = path.join(ROOT, 'server', 'osp-api')
@@ -234,9 +235,7 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
   })
 
   it('словари: статус записи реестра — STATUS_OPTIONS из utils/contractStatus; роли — ROLES портала; категории файлов — константы кода и умолчание базы', () => {
-    const options = read('src', 'utils', 'contractStatus.js')
-    const block = options.slice(options.indexOf('export const STATUS_OPTIONS = ['), options.indexOf(']', options.indexOf('export const STATUS_OPTIONS = [')))
-    assert.deepEqual(dictionary('ContractStatus'), [...block.matchAll(/value: '([a-z_]+)'/g)].map((m) => m[1]))
+    assert.deepEqual(dictionary('ContractStatus'), STATUS_OPTIONS.map((s) => s.value))
     const roles = read('src', 'contexts', 'roleConstants.js')
     assert.deepEqual(sorted(dictionary('ActorRole')), sorted([...roles.slice(roles.indexOf('export const ROLES'), roles.indexOf('}', roles.indexOf('export const ROLES'))).matchAll(/'([a-z_]+)'/g)].map((m) => m[1])))
     // Категории: у заявки — две константы кода и «general» (загрузка без категории, умолчание колонки); у записи реестра — понятийное соглашение,

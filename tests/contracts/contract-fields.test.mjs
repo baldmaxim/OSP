@@ -71,7 +71,9 @@ const people = new Map([
 
 let role = null
 let consoleErrors
+let consoleWarns
 const realConsoleError = console.error
+const realConsoleWarn = console.warn
 beforeEach(() => {
   role = 'lawyer'
   Object.defineProperty(globalThis, 'localStorage', {
@@ -79,10 +81,13 @@ beforeEach(() => {
     value: { getItem: (k) => (k === 'userRole' ? role : null) },
   })
   consoleErrors = []
+  consoleWarns = []
   console.error = (...args) => { consoleErrors.push(args.join(' ')) }
+  console.warn = (...args) => { consoleWarns.push(args.join(' ')) }
 })
 afterEach(() => {
   console.error = realConsoleError
+  console.warn = realConsoleWarn
   delete globalThis.localStorage
   delete globalThis[DB_KEY]
 })
@@ -129,11 +134,13 @@ describe('«История» договора: logContractEvent', () => {
     assert.match(consoleErrors[0], /журнал недоступен/)
   })
 
-  it('ответ базы { error } на запись журнала молча пропускается, как в прежних копиях: консоль чиста', async () => {
+  it('ответ базы { error } на запись журнала: действие не падает, след — одно предупреждение, а не ошибка консоли', async () => {
     const fake = useDb(makeDb({ insertError: { code: '42501', message: 'нет права на журнал' } }))
     await assert.doesNotReject(svc.logContractEvent('c-1', 'created', { description: 'x' }))
     assert.equal(fake.calls.length, 1, 'запись пробовали')
-    assert.deepEqual(consoleErrors, [], 'тесты страниц падают на ошибках консоли — поведение закреплено')
+    assert.deepEqual(consoleErrors, [], 'тесты страниц падают на ошибках консоли (console.error)')
+    assert.equal(consoleWarns.length, 1)
+    assert.match(consoleWarns[0], /Ошибка записи истории договора:.*нет права на журнал/)
   })
 })
 
@@ -248,12 +255,14 @@ describe('запись поля: saveContractField', () => {
     assert.equal(consoleErrors.length, 1)
   })
 
-  it('ответ { error } на запись журнала не ломает результат: поле записано, консоль чиста', async () => {
+  it('ответ { error } на запись журнала не ломает результат: поле записано, одно предупреждение, ошибок консоли нет', async () => {
     const fake = useDb(makeDb({ insertError: { code: '42501', message: 'нет права на журнал' } }))
     const res = await svc.saveContractField({ contractId: 'c-1', field: 'notes', value: 'новое', contract, employees: people })
     assert.deepEqual(res, { ok: true, changed: true, value: 'новое' })
     assert.deepEqual(fake.calls.map((c) => c.op), ['update', 'insert'])
     assert.deepEqual(consoleErrors, [])
+    assert.equal(consoleWarns.length, 1)
+    assert.match(consoleWarns[0], /нет права на журнал/)
   })
 
   it('отказ базы — { ok: false, message }: журнала и onSaved нет', async () => {
@@ -358,12 +367,14 @@ describe('смена статуса: saveContractStatus', () => {
     assert.deepEqual(res, { ok: true })
   })
 
-  it('ответ { error } на запись журнала не ломает результат, консоль чиста', async () => {
+  it('ответ { error } на запись журнала не ломает результат: одно предупреждение, ошибок консоли нет', async () => {
     const fake = useDb(makeDb({ insertError: { code: '42501', message: 'нет права на журнал' } }))
     const res = await svc.saveContractStatus({ contractId: 'c-1', status: 'completed', oldStatus: 'in_work' })
     assert.deepEqual(res, { ok: true })
     assert.deepEqual(fake.calls.map((c) => c.op), ['update', 'insert'])
     assert.deepEqual(consoleErrors, [])
+    assert.equal(consoleWarns.length, 1)
+    assert.match(consoleWarns[0], /нет права на журнал/)
   })
 })
 

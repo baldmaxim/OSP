@@ -31,14 +31,14 @@ const currentRole = () => {
   try { return localStorage.getItem('userRole') || null } catch { return null }
 }
 
-// Универсальная запись в аудит-лог (task 187): одна строка «Истории» договора. Исключение при записи (сеть, сбой клиента)
-// не роняет действие: оно ловится и уходит в консоль. Ответ базы `{ error }` адаптер db НЕ бросает — такая ошибка журнала
-// молча пропускается (как было в прежних копиях реестра и карточки; тесты страниц падают на ошибках консоли, поэтому
-// поведение не менялось). payload: { fieldName, oldValue, newValue, description }; actorName — ФИО автора.
+// Универсальная запись в аудит-лог (task 187): одна строка «Истории» договора. Сбой журнала не роняет действие.
+// Исключение при записи (сеть, сбой клиента) ловится и уходит в консоль как ошибка. Ответ базы `{ error }` адаптер db не
+// бросает: строка «Истории» тогда не записана, а след — предупреждение (console.warn) в консоли; не ошибка, потому что
+// тесты страниц падают на ошибках консоли. payload: { fieldName, oldValue, newValue, description }; actorName — ФИО автора.
 export async function logContractEvent(contractId, eventType, payload = {}, actorName = null) {
   if (!contractId || !eventType) return
   try {
-    await db.from('contract_audit_log').insert([{
+    const res = await db.from('contract_audit_log').insert([{
       contract_id: contractId,
       event_type: eventType,
       field_name: payload.fieldName || null,
@@ -48,6 +48,7 @@ export async function logContractEvent(contractId, eventType, payload = {}, acto
       changed_by_role: currentRole(),
       changed_by_name: actorName || null,
     }])
+    if (res?.error) console.warn('Ошибка записи истории договора:', res.error.message)
   } catch (err) {
     console.error('Ошибка записи истории договора:', err.message)
   }
