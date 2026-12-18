@@ -54,12 +54,16 @@ const normalKey=(t,d,name)=>{
 // списка. Одинаковое «ВОР — выпуск 1» двух слотов пропустило бы один список.
 // Имя линии стабильно для всех выпусков, даже при одинаковых подписях
 // слотов; наружу не включаем идентификаторы проекта/источника или raw id.
+// Метка — 8 знаков хеша слота: различает слоты тендера с одинаковой подписью
+// (линию следующих публикаций снабжение узнаёт по группе версий, не по имени).
+// «ВОР» не дублируется, если подпись слота уже начинается с него (2026-12-18).
 function publicationFileName(c) {
-  const mark=createHash('sha256').update(uuid(c.slotId)).digest('hex').slice(0,32)
+  const mark=createHash('sha256').update(uuid(c.slotId)).digest('hex').slice(0,8)
   const label=Array.from(String(c.slotName||'ВОР').replace(/[\\/<>:"|?*\r\n\t]/g,' ').trim()).slice(0,80)
   let fileName
   do {
-    fileName='ВОР '+(label.join('').trim()||'слот')+' — '+mark+'.xlsx'
+    const title=label.join('').trim()||'слот'
+    fileName=(/^ВОР(?![А-Яа-яЁё])/i.test(title)?'':'ВОР ')+title+' — '+mark+'.xlsx'
     if(sanitizeFileName(fileName).endsWith('.xlsx'))return fileName
     label.pop()
   }while(label.length)

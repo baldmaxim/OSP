@@ -64,7 +64,8 @@ async function readBody(res, onProgress) {
 }
 
 // open(signal) → { res, name? }: ответ с телом файла (уже проверенный) и имя, если его сообщил сервер.
-async function transfer(fileName, open) {
+// transform(blob, name) → { blob, name } — необязательная пересборка файла перед сохранением (выпуск живого ВОР).
+async function transfer(fileName, open, transform = null) {
   ensureHost()
   const id = ++seq
   const controller = new AbortController()
@@ -73,14 +74,17 @@ async function transfer(fileName, open) {
   // Плашку перерисовываем по процентам (или по 256 КБ без размера), а не на каждый кусок.
   let mark = -1
   try {
-    const { res, name = fileName } = await open(controller.signal)
-    if (name !== fileName) patchItem(id, { name })
-    const blob = await readBody(res, (loaded, total) => {
+    const { res, name: served = fileName } = await open(controller.signal)
+    if (served !== fileName) patchItem(id, { name: served })
+    let name = served
+    let blob = await readBody(res, (loaded, total) => {
       const next = total ? Math.floor((loaded * 100) / total) : Math.floor(loaded / 262144)
       if (next === mark) return
       mark = next
       patchItem(id, { loaded, total })
     })
+    if (controller.signal.aborted) return false
+    if (transform) ({ blob, name } = await transform(blob, name))
     if (controller.signal.aborted) return false
     saveAs(blob, name)
     return true
@@ -112,14 +116,14 @@ export function downloadS3File(s3Key, fileName) {
 }
 
 // Файл по ссылке, которую выдаёт сервер по id (getUrl → { presigned_url, file_name }): ключа файла у браузера нет, сервер проверяет
-// доступ и сообщает имя. onceKey — повторное нажатие на тот же файл второй не качает.
-export function downloadSignedFile(onceKey, fallbackName, getUrl) {
+// доступ и сообщает имя. onceKey — повторное нажатие на тот же файл второй не качает. transform — см. transfer.
+export function downloadSignedFile(onceKey, fallbackName, getUrl, transform = null) {
   return once(onceKey, () => transfer(fallbackName, async (signal) => {
     const { presigned_url, file_name } = await getUrl()
     const res = await fetch(presigned_url, { signal })
     if (!res.ok) throw new Error(res.status === 404 ? 'файла нет в хранилище' : `хранилище ответило ${res.status}`)
     return { res, name: file_name || fallbackName }
-  }))
+  }, transform))
 }
 
 // Файл ВОР подрядчику с регистрации: ключа файла у него нет, сервер проверяет доступ к тендеру и сообщает имя.

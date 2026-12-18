@@ -4,6 +4,7 @@ import { ESTIMAT_ERROR_TEXT } from '../../../api/estimatClient'
 import { useEstimatLiveDetail } from '../../../hooks/useEstimatLive'
 import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, observedPublication, liveScopeDenied, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
 import { downloadSignedFile } from '../../FileDownload'
+import { buildReleaseVorWorkbook, releaseFileName } from '../../../utils/liveVorXlsx'
 import VirtualTableBody from '../../VirtualTableBody'
 import './LiveVor.css'
 
@@ -144,8 +145,19 @@ function DiffSummary({ detail }) {
   </div>
 }
 
-function download(release) {
-  return downloadSignedFile(`estimat-release:${release.releaseId}`, `ВОР выпуск №${release.seq}.xlsx`, () => estimat.downloadRelease(release.releaseId))
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+// Выпуск — в оформлении книги ВОР EstiMat: сохранённая машинная книга пересобирается в браузере (liveVorXlsx.js).
+// Не узнана или не собралась — отдаём исходный файл. source — { name, vorNo } связи на случай неузнанной книги.
+function download(release, source, documentName) {
+  const fallback = releaseFileName({ ...source, seq: release.seq, createdAt: release.createdAt })
+  return downloadSignedFile(`estimat-release:${release.releaseId}`, fallback, () => estimat.downloadRelease(release.releaseId), async blob => {
+    try {
+      const built = await buildReleaseVorWorkbook(new Uint8Array(await blob.arrayBuffer()), { documentName, seq: release.seq, createdAt: dt(release.createdAt) })
+      if (built) return { blob: new Blob([built.bytes], { type: XLSX_MIME }),
+        name: releaseFileName({ name: built.content.name, vorNo: built.content.vorNo, seq: release.seq, createdAt: release.createdAt }) }
+    } catch (err) { console.error('Оформление выпуска ВОР:', err) }
+    return { blob, name: fallback }
+  })
 }
 export default function LiveVorCard({ summary, summaryLoading=false, slot, accessKey, canEdit, canLoad, canPrices, onReload, loadVersions, onLoadPending, onLoadFailed, onLoaded, onPublished, onActionMessage, blockedReleaseLinks, onPointerResult, loadedContent, loadedCount, loadedVersionSeq, onBusyChange, allowLoadedView = true }) {
   const [baselineChoice,setBaselineChoice]=useState(null)
@@ -245,8 +257,8 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
       return result
     })
   }
-  const downloadRelease = async r => {
-    try { await download(r) }
+  const downloadRelease = async (r, source) => {
+    try { await download(r, source, slot.name) }
     catch { notify({ok:false,text:'Не удалось скачать выпуск. Повторите скачивание.'}) }
   }
   const prepareLoad = async () => {
@@ -295,7 +307,7 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
       {summary.publicationReady===true&&summary.publicationEnabled===true&&summary.canPublish!==true&&summary.publicationStorageReady!==true&&<div className="lv-warn">Хранилище публикаций недоступно.</div>}
       {publicationReason(release) && <div className="lv-warn">{publicationReason(release)}</div>}
       <div className="lv-actions">
-        <button className="btn-secondary btn-sm" onClick={()=>downloadRelease(release)}>Скачать выпуск</button>
+        <button className="btn-secondary btn-sm" onClick={()=>downloadRelease(release,{name:link?.source?.name||link?.sourceName,vorNo:link?.sourceVorNo})}>Скачать выпуск</button>
         <button className="btn-secondary btn-sm" disabled={!actions.publish||blockReleaseActions} onClick={()=>window.confirm('Опубликовать этот выпуск участникам? Файл станет новой версией документа сразу; позиции появятся после штатного разбора (до очередного такта, около 10 минут). Прежние файлы и КП сохранятся.') && run('publish',signal=>estimat.publish(release.releaseId,slot.targetVersion,{signal}),onPublished)}>{release.publishedAt && !actions.samePublication ? 'Повторно опубликовать' : 'Опубликовать участникам'}</button>
         {allowLoadedView && <button className="btn-secondary btn-sm" disabled={!actions.load||blockReleaseActions} onClick={prepareLoad}>{release.empty ? 'Очистить загруженный состав' : 'Загрузить выпуск во вкладку ВОР'}</button>}
       </div>
@@ -332,7 +344,7 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
     </>}
     {history.length>0 && <div className="lv-history"><button className="btn-secondary btn-sm" aria-expanded={historyOpen} onClick={()=>setHistoryOpen(v=>!v)}>История выпусков ({history.length})</button>
       {historyOpen && history.map(r=><div className="lv-history-row" key={r.releaseId}><span>№{r.seq} · {r.sourceName} · {dt(r.createdAt)}{r.publishedAt && ` · опубликован ${dt(r.publishedAt)}`}</span>
-        <button className="btn-secondary btn-sm" onClick={()=>downloadRelease(r)}>Скачать</button>
+        <button className="btn-secondary btn-sm" onClick={()=>downloadRelease(r,{name:r.sourceName,vorNo:slot.links?.find(l=>l.linkId===r.linkId)?.sourceVorNo})}>Скачать</button>
         {Array.isArray(r.publications)&&r.publications.length>0&&<div className="lv-note">Публикации: {r.publications.map(p=>dt(p.publishedAt)+(p.publicationId===slot.currentPublication?.publicationId?' (текущая)':'')).join('; ')}</div>}
         </div>)}</div> }
   </section>
