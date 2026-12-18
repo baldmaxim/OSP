@@ -36,6 +36,9 @@ const DR_MIGRATION = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270327_
 const DR_CHECK = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270327_api_keys_doc_review.check.sql'), 'utf8')
 const DR_BACKUP_CHECK = fs.readFileSync(path.join(ROOT, 'migration/backup/checks/20270327_api_keys_doc_review.sql'), 'utf8')
 const DR_ROLLBACK = fs.readFileSync(path.join(ROOT, 'migration/rollback/20270327_api_keys_doc_review_rollback.sql'), 'utf8')
+const CP_MIGRATION = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270331_api_keys_counterparties.sql'), 'utf8')
+const CP_CHECK = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270331_api_keys_counterparties.check.sql'), 'utf8')
+const CP_ROLLBACK = fs.readFileSync(path.join(ROOT, 'migration/rollback/20270331_api_keys_counterparties_rollback.sql'), 'utf8')
 
 // Последняя миграция, задающая api_keys_scopes_check: новый вид ключа меняет это ограничение новым файлом, и список прав
 // сервера должен совпасть с ним, а не с исходной миграцией 20261111.
@@ -199,13 +202,13 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     for (const line of lines) assert.match(line, /^OK /, line)
     const listed = /scopes <@ ARRAY\[([^\]]+)\]/.exec(fs.readFileSync(MIGRATION, 'utf8'))[1].match(/'([a-z]+)'/g).map((s) => s.slice(1, -1))
     assert.deepEqual(listed, lib.RATE_RESOURCE_CODES, 'права прежних ключей расценок совпадают с прежним CHECK')
-    assert.deepEqual(lib.RESOURCE_CODES, [...lib.RATE_RESOURCE_CODES, 'estimat', 'doc_review'])
+    assert.deepEqual(lib.RESOURCE_CODES, [...lib.RATE_RESOURCE_CODES, 'estimat', 'doc_review', ...lib.COUNTERPARTIES_SCOPES])
     // Перечень сервера — по последней миграции ограничения (в имени раздела бывает «_»).
     const latest = latestScopesMigration()
     assert.deepEqual(latest.rates, lib.RATE_RESOURCE_CODES, latest.name)
     assert.deepEqual(latest.dedicated, lib.DEDICATED_SCOPES, latest.name)
-    assert.deepEqual(latest.counterparties, ['counterparties_read', 'counterparties_focus_read', 'counterparties_focus_import'], latest.name)
-    assert.deepEqual(lib.RESOURCE_CODES, [...latest.rates, ...latest.dedicated], `${latest.name}: перечень прав сервера совпадает с ограничением базы`)
+    assert.deepEqual(latest.counterparties, lib.COUNTERPARTIES_SCOPES, `${latest.name}: права семейства «Контрагенты» совпадают с константой сервера`)
+    assert.deepEqual(lib.RESOURCE_CODES, [...latest.rates, ...latest.dedicated, ...latest.counterparties], `${latest.name}: перечень прав сервера совпадает с ограничением базы`)
 
     await issue({ name: 'Проверка правил', scopes: ['kp'] })
     assert.notEqual(internal('select count(*) from osp_private.api_keys'), '0')
@@ -475,7 +478,7 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     const state = await list()
     assert.ok(!JSON.stringify(state).includes(secret))
     const byCode = Object.fromEntries(state.resources.map((r) => [r.code, r]))
-    assert.deepEqual(Object.keys(byCode), ['kp', 'supply', 'larix', 'estimat', 'doc_review'])
+    assert.deepEqual(Object.keys(byCode), ['kp', 'supply', 'larix', 'estimat', 'doc_review', ...lib.COUNTERPARTIES_SCOPES])
     assert.deepEqual([byCode.doc_review.label, byCode.doc_review.path, byCode.doc_review.checkPath, byCode.doc_review.examplePath],
       ['Заявки на проверку ДП/ДС: выгрузка', '/api/doc-review/v1', '/api/doc-review/v1/me', '/api/doc-review/v1/index'])
     for (const code of lib.RATE_RESOURCE_CODES) {
@@ -545,6 +548,140 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     assert.doesNotMatch(sql(DR_CHECK), /^FAIL /m)
     assert.equal(internal(`select count(*) from osp_private.api_keys where id = '${key.id}' and deleted_at is not null and scopes = array['doc_review']`), '1')
     assert.equal(internal(`select count(*) from osp_private.api_key_calls where key_id = '${key.id}'`), '8')
+  })
+
+  it('миграция «Контрагенты» 20270331: до применения выпуск отказывает, повтор безопасен, проверка зелёная, откат до выпуска возвращает 20270327', async () => {
+    const verify = () => {
+      const result = sql(CP_CHECK)
+      assert.doesNotMatch(result, /^FAIL /m, result)
+      assert.equal(result.split('\n').filter((l) => l.startsWith('OK ')).length, 4)
+    }
+    assert.match(sql(CP_CHECK), /^FAIL .*Контрагенты/m, 'до миграции прав «Контрагентов» нет')
+    const early = await adminPost('/api/admin/api-keys', { name: 'До миграции «Контрагентов»', scopes: ['counterparties_read'] })
+    assert.equal(early.statusCode, 503, early.body)
+    assert.equal(early.json().code, 'OSP_API_KEY_SCOPE_MISSING')
+    assert.match(early.json().error, /20270331_api_keys_counterparties/)
+    assert.equal((await adminPost('/api/admin/api-keys', { name: 'Выгрузка до миграции «Контрагентов»', scopes: ['doc_review'] })).statusCode, 200)
+
+    sql(CP_MIGRATION)
+    sql(CP_MIGRATION)
+    verify()
+    // Прежние проверки остаются зелёными, прежние ключи — на месте.
+    assert.doesNotMatch(sql(DR_CHECK), /^FAIL /m)
+    assert.doesNotMatch(sql(SCOPE_CHECK), /^FAIL /m)
+    // Откат до выпуска — состояние 20270327; повтор — снова 20270331.
+    sql(CP_ROLLBACK)
+    assert.match(sql(CP_CHECK), /^FAIL /m)
+    assert.equal((await adminPost('/api/admin/api-keys', { name: 'После отката «Контрагентов»', scopes: ['counterparties_read'] })).statusCode, 503)
+    sql(CP_MIGRATION)
+    verify()
+    assert.equal(internal("select count(*) from osp_private.api_keys where name = 'Выгрузка до миграции «Контрагентов»' and scopes = array['doc_review']"), '1')
+  })
+
+  it('«Контрагенты»: ключ портала с любым непустым подмножеством трёх прав, без смешения; расценок, EstiMat и выгрузку не открывает и они его не открывают', async () => {
+    const [read, focusRead, focusImport] = lib.COUNTERPARTIES_SCOPES
+    // Недопустимые наборы не проходят проверку формата (zod): смесь с другими семействами, неизвестное право, пусто.
+    for (const scopes of [['kp', read], [focusRead, 'larix'], ['doc_review', read], [read, 'estimat'], [], ['counterparties_all'], [read, read, read, read]]) {
+      const bad = await adminPost('/api/admin/api-keys', { name: 'Недопустимая смесь', scopes })
+      assert.equal(bad.statusCode, 400, scopes.join('+'))
+    }
+    assert.equal((await adminPost('/api/admin/api-keys', { name: 'Не администратор', scopes: [read] }, ENGINEER)).statusCode, 403)
+    const all = await issue({ name: 'Система закупок: всё', scopes: [focusImport, read, focusRead], note: 'Сверка контрагентов' })
+    assert.match(all.secret, /^osp_[A-Za-z0-9_-]{43}$/)
+    assert.deepEqual(all.key.scopes, [read, focusRead, focusImport], 'порядок — как в перечне ресурсов')
+    assert.deepEqual([all.key.source, all.key.status], ['portal', 'active'])
+    assert.equal(internal(`select count(*) from osp_private.api_keys where key_hash = '${lib.hashKey(all.secret)}' and scopes = array['${read}','${focusRead}','${focusImport}'] and source = 'portal'`), '1')
+    const subsets = [[read], [focusRead], [focusImport], [read, focusRead], [read, focusImport], [focusRead, focusImport]]
+    const issued = []
+    for (const [i, scopes] of subsets.entries()) issued.push(await issue({ name: `Подмножество ${i + 1}`, scopes }))
+    assert.deepEqual(issued.map((k) => k.key.scopes), subsets, 'любое непустое подмножество допустимо')
+
+    // Перечень ресурсов для вкладки: подписи по-русски, один адрес проверки у трёх прав.
+    const byCode = Object.fromEntries((await list()).resources.map((r) => [r.code, r]))
+    assert.deepEqual([read, focusRead, focusImport].map((c) => byCode[c].label), ['Контрагенты — чтение', 'Отчёт Контур.Фокуса — чтение', 'Отчёт Контур.Фокуса — загрузка'])
+    for (const c of lib.COUNTERPARTIES_SCOPES) assert.equal(byCode[c].checkPath, '/api/counterparties/v1/me', c)
+
+    // Разрешение ключа для нового API: источник portal, семейство и точное право маршрута.
+    const only = issued[0]
+    assert.deepEqual((await app.apiKeys.resolveCounterparties(only.secret, read)).key.resources, [read])
+    assert.equal((await app.apiKeys.resolveCounterparties(only.secret, null)).ok, true, 'любое право семейства — для /me')
+    const noRight = await app.apiKeys.resolveCounterparties(only.secret, focusRead)
+    assert.deepEqual([noRight.ok, noRight.reason, noRight.missing], [false, 'forbidden_resource', 'right'])
+    assert.equal(await app.apiKeys.resolveCounterparties(`${only.secret}x`, read), null, 'неизвестный ключ')
+    await assert.rejects(app.apiKeys.resolveCounterparties(only.secret, 'kp'), /неизвестное право/)
+    // Чужие семейства «Контрагентов» не открывают — и наоборот.
+    const rate = await issue({ name: 'Расценки рядом', scopes: ['kp'] })
+    const est = await issue({ name: 'EstiMat рядом', scopes: ['estimat'] })
+    const docs = await issue({ name: 'Выгрузка рядом', scopes: ['doc_review'] })
+    for (const other of [rate, est, docs]) {
+      const refused = await app.apiKeys.resolveCounterparties(other.secret, read)
+      assert.deepEqual([refused.ok, refused.reason, refused.missing], [false, 'forbidden_resource', 'family'], other.key.name)
+      assert.equal((await app.apiKeys.resolveCounterparties(other.secret, null)).ok, false, `${other.key.name}: и /me`)
+    }
+    assert.equal((await app.apiKeys.resolveDocReview(only.secret)).reason, 'forbidden_resource')
+    assert.equal((await app.apiKeys.resolveEstimat(only.secret)).reason, 'forbidden_resource')
+    // Ключ из настроек сервера «Контрагентов» не получает: он семейства rates.
+    assert.equal((await app.apiKeys.resolveCounterparties(rate.secret, null)).missing, 'family')
+
+    // /api/rates/*: ключ «Контрагентов» не открывает ничего, даже health; данные расценок не читаются; отказ — в журнале.
+    supa.reset()
+    for (const resource of ['health', 'kp', 'supply', 'larix', 'counterparties_read', 'counterparties']) {
+      const r = await rates(resource, all.secret)
+      assert.equal(r.statusCode, 403, resource)
+      assert.equal(r.json().code, 'OSP_API_KEY_SCOPE', resource)
+      assert.match(r.json().error, /«Контрагентов»/)
+    }
+    assert.equal((await app.inject({ method: 'GET', url: '/api/rates', headers: { 'x-api-key': all.secret } })).statusCode, 403)
+    assert.equal((await app.inject({ method: 'GET', url: `/api/rates/kp?key=${all.secret}` })).statusCode, 403, 'ключ в адресе тем более')
+    assert.ok(!supa.requests.some((r) => /rates_registry/.test(r.path)))
+    const journal = (await calls(`?key=${all.key.id}`)).calls
+    assert.equal(journal.length, 8)
+    assert.ok(journal.every((c) => c.status === 403 && c.reason === 'forbidden_resource'))
+    assert.ok(!logs.join('\n').includes(all.secret.slice(12)), 'ключа нет в журнале службы')
+    // Ключ расценок по-прежнему работает (в том числе health).
+    assert.deepEqual((await rates('health', rate.secret)).json(), { ok: true, resources: ['kp'] })
+
+    // Права правятся внутри семейства — со следующего запроса; тип выданного ключа не меняется ни API, ни базой.
+    assert.equal((await adminPost(`/api/admin/api-keys/${only.key.id}`, { scopes: [read, focusRead] })).statusCode, 200)
+    assert.equal((await app.apiKeys.resolveCounterparties(only.secret, focusRead)).ok, true)
+    assert.equal((await adminPost(`/api/admin/api-keys/${only.key.id}`, { scopes: [focusImport] })).statusCode, 200)
+    assert.equal((await app.apiKeys.resolveCounterparties(only.secret, read)).missing, 'right')
+    for (const [row, scopes] of [[only.key, ['kp']], [only.key, ['doc_review']], [only.key, ['estimat']], [rate.key, [read]], [docs.key, [read]], [est.key, [focusRead]]]) {
+      const r = await adminPost(`/api/admin/api-keys/${row.id}`, { scopes })
+      assert.equal(r.statusCode, 409, `${row.name} → ${scopes}`)
+      assert.equal(r.json().code, 'OSP_API_KEY_SCOPE_FAMILY')
+    }
+    assert.equal((await adminPost(`/api/admin/api-keys/${only.key.id}`, { scopes: ['kp', read] })).statusCode, 400)
+    // База сама не даёт перевести ключ между семействами и смешать права.
+    const set = (name, scopes) => internal(`update osp_private.api_keys set scopes = ${scopes} where name = '${name}'`)
+    for (const [name, to] of [['Подмножество 1', "ARRAY['kp']"], ['Подмножество 1', "ARRAY['doc_review']"], ['Расценки рядом', `ARRAY['${read}']`], ['Выгрузка рядом', `ARRAY['${read}']`]]) {
+      assert.throws(() => set(name, to), /api_keys_scope_family|api_keys_scopes_check|Тип ключа API нельзя менять/, `${name} → ${to}`)
+    }
+    set('Подмножество 2', `ARRAY['${read}','${focusImport}']`)
+    for (const [scopes, source] of [
+      ["ARRAY['counterparties_read']", 'env'], ["ARRAY['counterparties_read','kp']", 'portal'], ["ARRAY['counterparties_read','estimat']", 'portal'],
+      ["ARRAY['counterparties_all']", 'portal'], ["ARRAY[]::text[]", 'portal'], ["ARRAY['counterparties_read',null]::text[]", 'portal'],
+    ]) {
+      assert.throws(() => internal(`insert into osp_private.api_keys(name,key_prefix,key_hash,scopes,source)
+        values ('Недопустимо ${source}','test','${lib.hashKey(`${scopes}${source}`)}',${scopes},'${source}')`), /api_keys_scopes_check/, `${scopes} ${source}`)
+    }
+
+    // Срок (по Москве), отзыв, удаление — как у остальных ключей.
+    internal(`update osp_private.api_keys set expires_on = (now() at time zone 'Europe/Moscow')::date - 1 where id = '${all.key.id}'`)
+    assert.equal((await app.apiKeys.resolveCounterparties(all.secret, read)).reason, 'expired')
+    internal(`update osp_private.api_keys set expires_on = (now() at time zone 'Europe/Moscow')::date where id = '${all.key.id}'`)
+    assert.equal((await app.apiKeys.resolveCounterparties(all.secret, read)).ok, true, 'последний день действия — сегодня по Москве')
+    internal(`update osp_private.api_keys set expires_on = null where id = '${all.key.id}'`)
+    assert.equal((await adminPost(`/api/admin/api-keys/${all.key.id}/revoke`, { reason: 'Замена системы' })).statusCode, 200)
+    assert.equal((await app.apiKeys.resolveCounterparties(all.secret, read)).reason, 'revoked')
+    assert.equal((await adminPost(`/api/admin/api-keys/${all.key.id}`, { scopes: [read] })).statusCode, 409, 'права отозванного не меняются')
+    assert.equal((await adminPost(`/api/admin/api-keys/${all.key.id}/delete`)).statusCode, 200)
+    assert.equal((await app.apiKeys.resolveCounterparties(all.secret, read)).reason, 'revoked')
+
+    // Откат 20270331 после выпуска (даже отозванного и удалённого ключа) отказывает: данные не удаляются.
+    assert.throws(() => sql(CP_ROLLBACK), /Откат запрещён.*Контрагенты/)
+    assert.doesNotMatch(sql(CP_CHECK), /^FAIL /m)
+    assert.equal(internal(`select count(*) from osp_private.api_keys where id = '${all.key.id}' and deleted_at is not null and scopes @> array['${read}']`), '1')
   })
 
   it('срок, отзыв, удаление: отказ 401 с причиной, в журнале — причина', async () => {
@@ -661,6 +798,24 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     assert.deepEqual((await rates('health', 'rk-doc-env-three')).json(), { ok: true, resources: ['kp'] })
     assert.equal((await app.apiKeys.resolveDocReview('rk-doc-env-three')).reason, 'forbidden_resource', 'ключ из настроек выгрузку не открывает')
     assert.equal(internal("select count(*) from osp_private.api_keys where source = 'env' and scopes @> array['doc_review']"), '0')
+  })
+
+  it('ключ из настроек сервера не получает права «Контрагентов»: запись с counterparties_* пропускается, а не становится ключом расценок', async () => {
+    await makeApp(['rk-cp-env:counterparties_read', 'rk-cp-env-two:kp+counterparties_focus_read', 'rk-cp-env-three:counterparties_focus_import+counterparties_read', 'rk-cp-env-four:kp'])
+    assert.equal((await app.apiKeys.syncEnv()).registered, 1)
+    const skipped = logs.filter((line) => line.includes('запись пропущена — EstiMat и выгрузка заявок'))
+    assert.equal(skipped.length, 3)
+    assert.ok(skipped.every((line) => !line.includes('rk-cp-env')), 'ключей в журнале службы нет')
+    const env = (await list()).keys.filter((k) => k.source === 'env')
+    assert.ok(env.every((k) => k.scopes.every((s) => !s.startsWith('counterparties_'))), 'в правах ключей из настроек «Контрагентов» нет')
+    // Ни ключ целиком, ни его часть до «:» права расценок не получают.
+    for (const secret of ['rk-cp-env:counterparties_read', 'rk-cp-env', 'rk-cp-env-two:kp+counterparties_focus_read', 'rk-cp-env-two', 'rk-cp-env-three']) {
+      assert.equal((await rates('health', secret)).statusCode, 401, secret)
+      assert.equal(await app.apiKeys.resolveCounterparties(secret, null), null, secret)
+    }
+    assert.deepEqual((await rates('health', 'rk-cp-env-four')).json(), { ok: true, resources: ['kp'] })
+    assert.equal((await app.apiKeys.resolveCounterparties('rk-cp-env-four', null)).missing, 'family', 'ключ из настроек «Контрагентов» не открывает')
+    assert.equal(internal("select count(*) from osp_private.api_keys where source = 'env' and scopes && array['counterparties_read','counterparties_focus_read','counterparties_focus_import']"), '0')
   })
 
   it('журнал старше 90 дней чистится', async () => {

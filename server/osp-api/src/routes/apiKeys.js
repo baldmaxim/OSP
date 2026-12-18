@@ -10,7 +10,7 @@
 // маршрута, код и время.
 import { z } from 'zod'
 import { access } from '../lib/access.js'
-import { API_RESOURCES, RESOURCE_CODES, RATE_RESOURCE_CODES, scopeFamily, ApiKeyError, moscowToday } from '../lib/apiKeys.js'
+import { API_RESOURCES, RESOURCE_CODES, RATE_RESOURCE_CODES, COUNTERPARTIES_SCOPES, scopeFamily, ApiKeyError, moscowToday } from '../lib/apiKeys.js'
 import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -18,7 +18,8 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const realDate = (s) => ISO_DATE.test(s) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s
 
 const name = z.string().trim().min(1).max(200)
-const scopes = z.array(z.enum(RESOURCE_CODES)).min(1).max(RATE_RESOURCE_CODES.length).refine((list) => scopeFamily(list) !== null).transform((list) => RESOURCE_CODES.filter((r) => list.includes(r)))
+// Не больше прав, чем у самого большого семейства (расценки и «Контрагенты» — по три); семейство и смешение проверяет scopeFamily.
+const scopes = z.array(z.enum(RESOURCE_CODES)).min(1).max(Math.max(RATE_RESOURCE_CODES.length, COUNTERPARTIES_SCOPES.length)).refine((list) => scopeFamily(list) !== null).transform((list) => RESOURCE_CODES.filter((r) => list.includes(r)))
 const expiresOn = z.string().refine(realDate).nullable()
 const note = z.string().trim().max(1000).nullable()
 

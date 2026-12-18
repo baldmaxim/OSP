@@ -42,6 +42,7 @@ import { registerBidFiles } from './routes/bidFiles.js'
 import { registerAiAssist } from './routes/aiAssist.js'
 import { registerRates, parseRatesKeys } from './routes/rates.js'
 import { registerDocReview } from './routes/docReview.js'
+import { registerCounterparties } from './routes/counterparties.js'
 import { registerApiKeys } from './routes/apiKeys.js'
 import { createApiKeyStore } from './lib/apiKeys.js'
 import { registerCovers } from './routes/covers.js'
@@ -792,6 +793,9 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     estimatRefresh: createRateLimit(limits.estimatRefreshPerUser || { max: 10, windowMs: 60_000 }),
     estimatInboundRead: createRateLimit(limits.estimatInboundReadPerKey || { max: 120, windowMs: 60_000 }),
     estimatInboundWrite: createRateLimit(limits.estimatInboundWritePerKey || { max: 30, windowMs: 60_000 }),
+    // Внешний API «Контрагенты» (routes/counterparties.js): запросы на ключ и одновременные запросы на ключ — как у расценок.
+    counterpartiesRate: createRateLimit(limits.counterpartiesPerKey || DEFAULT_LIMITS.counterpartiesPerKey),
+    counterpartiesBusy: createConcurrency(limits.counterpartiesConcurrentPerKey || DEFAULT_LIMITS.counterpartiesConcurrentPerKey),
   }
 
   app.setErrorHandler((err, request, reply) => {
@@ -1030,6 +1034,8 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerAiAssist(app, ctx)
   registerRates(app, ctx)
   registerDocReview(app, { config, db, limiters, apiKeys, getS3, options: deps.docReview, now: deps.now })
+  // Только новый портал (своя база и шлюз): так же фильтруется утверждённый список (OPEN_ROUTES.newPortalOnly выше).
+  if (estimatDb) registerCounterparties(app, { db: estimatDb, apiKeys, limiters })
   registerApiKeys(app, ctx)
   registerCovers(app, ctx)
   return app

@@ -414,6 +414,38 @@
   },
   {
     "method": "GET",
+    "url": "/api/counterparties/v1",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Контрагенты» для смежных систем: поиск и список контрагентов (id, наименование, ИНН, КПП, статус); межсистемный ключ API портала семейства counterparties в заголовке X-API-Key с правом counterparties_read, только чтение",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/counterparties/v1/:id",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Контрагенты» для смежных систем: карточка контрагента по ID; межсистемный ключ API портала семейства counterparties в заголовке X-API-Key с правом counterparties_read, только чтение",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/counterparties/v1/:id/focus",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Контрагенты» для смежных систем: актуальный отчёт Контур.Фокуса по ID контрагента; межсистемный ключ API портала семейства counterparties в заголовке X-API-Key с правом counterparties_focus_read, только чтение",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/counterparties/v1/me",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Контрагенты» для смежных систем: проверка ключа и его прав; межсистемный ключ API портала семейства counterparties в заголовке X-API-Key (любое право семейства), только чтение",
+    "body": null
+  },
+  {
+    "method": "GET",
     "url": "/api/covers/:name",
     "kind": "open",
     "require": null,

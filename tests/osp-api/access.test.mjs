@@ -125,7 +125,10 @@ describe('osp-api: права объявлены на маршруте, закр
     await app.ready() // шлюз данных регистрируется со своим разбором тела — виден после запуска
     await newPortalApp.ready()
     const conditional = newPortalApp.accessTable.filter(r => OPEN_ROUTES.some(o => o.newPortalOnly && o.method === r.method && o.url === r.url))
-    assert.equal(conditional.length, 2)
+    // Два адреса EstiMat и четыре внешнего API «Контрагенты» — только на новом портале (OPEN_ROUTES.newPortalOnly).
+    assert.equal(conditional.length, 6)
+    assert.equal(OPEN_ROUTES.filter(o => o.newPortalOnly && o.url.startsWith('/api/counterparties/v1')).length, 4)
+    assert.equal(app.accessTable.filter(r => r.url.startsWith('/api/counterparties/')).length, 0, 'на прежнем портале адресов «Контрагентов» нет')
     const table = [...app.accessTable, ...conditional].sort((a, b) => `${a.url} ${a.method}`.localeCompare(`${b.url} ${b.method}`))
     compareWithBaseline('routes.json', table)
     // Утверждённый список и зарегистрированные открытые маршруты совпадают в обе стороны.
@@ -325,6 +328,27 @@ describe('osp-api: права объявлены на маршруте, закр
         'включена: ключ только в ?key=': await on({}, '?key=dr-synthetic-key'),
         'включена: токен пользователя вместо ключа': await on({ authorization: `Bearer ${U.admin.token}` }),
         'включена: неизвестный ключ': await on({ 'x-api-key': 'dr-synthetic-key' }),
+      }
+    }
+    // Внешний API «Контрагенты» (src/routes/counterparties.js): только новый портал (на прежнем адресов нет — 404); ключ — только в заголовке
+    // X-API-Key, ?key= не принимается, вход пользователя не при чём. База фальшивая и ключей в ней нет: без ключа, с ключом только
+    // в адресе и с токеном пользователя — 401 (ключ не передан), неизвестный ключ — 401. Права на настоящей базе —
+    // tests/osp-api/counterparties-api.test.mjs.
+    for (const [title, url] of [
+      ['GET /api/counterparties/v1', '/api/counterparties/v1'],
+      ['GET /api/counterparties/v1/me', '/api/counterparties/v1/me'],
+      ['GET /api/counterparties/v1/:id', `/api/counterparties/v1/${REQ_ID}`],
+      ['GET /api/counterparties/v1/:id/focus', `/api/counterparties/v1/${REQ_ID}/focus`],
+    ]) {
+      const off = async (headers = {}) => (await app.inject({ method: 'GET', url, headers })).statusCode
+      const on = async (headers = {}, query = '') => (await newPortalApp.inject({ method: 'GET', url: url + query, headers })).statusCode
+      measured[title] = {
+        'прежний портал: без ключа': await off(),
+        'прежний портал: ключ в заголовке': await off({ 'x-api-key': 'cp-synthetic-key' }),
+        'новый портал: без ключа': await on(),
+        'новый портал: ключ только в ?key=': await on({}, '?key=cp-synthetic-key'),
+        'новый портал: токен пользователя вместо ключа': await on({ authorization: `Bearer ${U.admin.token}` }),
+        'новый портал: неизвестный ключ': await on({ 'x-api-key': 'cp-synthetic-key' }),
       }
     }
     // Шлюз данных здесь не настроен (данные в Supabase): маршрут закрыт для всех. Права самого шлюза —

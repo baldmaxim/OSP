@@ -1,0 +1,178 @@
+// Чтение для внешнего API «Контрагенты» (/api/counterparties/v1, src/routes/counterparties.js): список с поиском и курсором,
+// карточка и актуальный отчёт Контур.Фокуса в форме FocusReport (src/components/counterparty/focus/focusModel.js).
+// Данные читаются прямым SQL по OSP_DB_URL (db.read, служебная транзакция только для чтения), не через шлюз /api/db: защищённые
+// колонки шлюза (ogrn, full_name, focus_*) наружу ему не нужны.
+//
+// Правила выдачи:
+//   • только неудалённые карточки (deleted_at IS NULL): удалённая и несуществующая — одинаково «нет» (404);
+//   • ИНН, КПП и ОГРН отдаются без пробельных символов (в том числе неразрывных) — так же их сравнивает триггер инвалидации отчёта
+//     (20270330) и поиск; пустые — null. Поиск inn — точное равенство нормализованному ИНН (10 или 12 цифр), q — часть наименования
+//     без учёта регистра;
+//   • порядок списка — наименование, затем id (индекс idx_counterparties_active_name_id); курсор — «после (name, id)» и привязан
+//     к параметрам поиска и порядку: курсор от другого запроса отклоняется (BadCursorError);
+//   • даты — строками «ГГГГ-ММ-ДД» из самой базы (date::text): пояс процесса и клиента их не сдвигает; время загрузки отчёта —
+//     ISO 8601 с поясом (UTC);
+//   • отчёт собирается по явному списку полей, а не копированием focus_data: лишнее в JSON (в том числе source.jobId) не
+//     выдаётся, неожиданный тип значения — null.
+import { createHash } from 'node:crypto'
+
+export const LIST_MAX = 100
+export const LIST_DEFAULT = 50
+export const LIST_ORDER = 'name,id'
+const CURSOR_VERSION = 1
+// Наименование — до 255 знаков (до 4 байт каждый, в JSON — до 6 знаков экранирования на знак): с запасом.
+export const MAX_CURSOR_CHARS = 4096
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const isUuid = (v) => typeof v === 'string' && UUID.test(v)
+
+// Пробельные знаки — как в триггере counterparties_focus_invalidate (20270330) и в \s JavaScript клиента, включая U+00A0.
+const WS_CLASS = String.raw`[\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+`
+const WS_JS = /[\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/g
+export const stripSpaces = (value) => String(value ?? '').replace(WS_JS, '')
+// Без пробельных знаков; пусто — null.
+const norm = (column) => `nullif(regexp_replace(coalesce(${column}, ''), '${WS_CLASS}', '', 'g'), '')`
+
+export class BadCursorError extends Error {
+  constructor() {
+    super('Курсор не подходит к этому запросу')
+    this.code = 'OSP_BAD_CURSOR'
+  }
+}
+
+// «Отпечаток» запроса: курсор от других параметров поиска или другого порядка не принимается.
+function fingerprint({ inn, q }) {
+  return createHash('sha256').update(JSON.stringify({ order: LIST_ORDER, inn: inn ?? null, q: q ?? null })).digest('hex').slice(0, 16)
+}
+
+export function encodeCursor(query, row) {
+  const body = { v: CURSOR_VERSION, f: fingerprint(query), n: row.name, i: row.id }
+  return Buffer.from(JSON.stringify(body), 'utf8').toString('base64url')
+}
+
+export function decodeCursor(query, cursor) {
+  if (typeof cursor !== 'string' || cursor.length === 0 || cursor.length > MAX_CURSOR_CHARS || !/^[A-Za-z0-9_-]+$/.test(cursor)) throw new BadCursorError()
+  let body
+  try {
+    body = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
+  } catch {
+    throw new BadCursorError()
+  }
+  const keys = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body).sort().join(',') : ''
+  if (keys !== 'f,i,n,v' || body.v !== CURSOR_VERSION || body.f !== fingerprint(query) || typeof body.n !== 'string' || [...body.n].length > 255 || body.n.includes('\u0000') || !isUuid(body.i)) {
+    throw new BadCursorError()
+  }
+  return { name: body.n, id: body.i.toLowerCase() }
+}
+
+// Образец для ilike: «\», «%» и «_» в строке поиска — обычные знаки.
+const likeEscape = (q) => q.replace(/[\\%_]/g, '\\$&')
+
+const ENTRY = `c.id, c.name, ${norm('c.inn')} as inn, ${norm('c.kpp')} as kpp, c.status::text as status`
+const text = (v) => (typeof v === 'string' && v.trim() !== '' ? v : null)
+const entry = (r) => ({ id: r.id, name: r.name, inn: r.inn ?? null, kpp: r.kpp ?? null, status: r.status ?? null })
+
+// Пустые строки адресов и сайта — «нет значения».
+const card = (r) => ({
+  ...entry(r),
+  ogrn: r.ogrn ?? null,
+  fullName: text(r.full_name),
+  legalAddress: text(r.legal_address),
+  actualAddress: text(r.actual_address),
+  website: text(r.website),
+})
+
+// ── Отчёт по форме FocusReport ────────────────────────────────────────────────────────────────────────────────────────────
+const TONES = new Set(['critical', 'warning', 'positive', 'neutral'])
+const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {})
+const str = (v) => (typeof v === 'string' ? v : null)
+const count = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null)
+const year = (v) => (Number.isSafeInteger(v) ? v : null)
+const money = (v) => (typeof v === 'string' && /^-?\d+(?:\.\d+)?$/.test(v) ? v : null)
+const day = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null)
+const proceedings = (p) => ({ count: count(obj(p).count), amount: money(obj(p).amount) })
+const isoTime = (value) => {
+  const d = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
+
+// row — строка карточки с колонками focus_data, report_date (date::text) и focus_imported_at.
+export function focusReport(row) {
+  const data = obj(row.focus_data)
+  const company = obj(data.company)
+  const source = obj(data.source)
+  const finance = obj(data.finance)
+  const arbitration = obj(data.arbitration)
+  return {
+    reportDate: row.report_date,
+    refreshWarning: null,
+    source: {
+      fileName: str(source.fileName) ?? '',
+      sheet: str(source.sheet) ?? '',
+      row: count(source.row),
+      importedAt: isoTime(row.focus_imported_at),
+    },
+    company: {
+      name: row.name ?? null,
+      inn: row.inn ?? null,
+      kpp: row.kpp ?? null,
+      ogrn: row.ogrn ?? null,
+      status: str(company.status),
+      registeredOn: day(company.registeredOn),
+      liquidatedOn: day(company.liquidatedOn),
+      okvedCode: str(company.okvedCode),
+      okvedName: str(company.okvedName),
+      smeCategory: str(company.smeCategory),
+      staff: count(company.staff),
+      authorizedCapital: money(company.authorizedCapital),
+      otherInfo: str(company.otherInfo),
+    },
+    checks: (Array.isArray(data.checks) ? data.checks : [])
+      .filter((c) => typeof obj(c).text === 'string')
+      .map((c) => ({ text: c.text, tone: TONES.has(c.tone) ? c.tone : 'neutral' })),
+    finance: { year: year(finance.year), revenue: money(finance.revenue), netProfit: money(finance.netProfit), balance: money(finance.balance) },
+    arbitration: { defendant: proceedings(arbitration.defendant), plaintiff: proceedings(arbitration.plaintiff) },
+    enforcement: proceedings(data.enforcement),
+  }
+}
+
+export function createCounterpartiesData(db) {
+  // query — { inn?, q?, limit, cursor? }: inn уже нормализован (10 или 12 цифр), q — непустая строка без краёв.
+  async function list({ inn = null, q = null, limit = LIST_DEFAULT, cursor = null }) {
+    const search = { inn, q }
+    const after = cursor === null ? null : decodeCursor(search, cursor)
+    const args = []
+    const arg = (v) => { args.push(v); return `$${args.length}` }
+    const where = ['c.deleted_at is null']
+    if (inn !== null) where.push(`${norm('c.inn')} = ${arg(inn)}`)
+    if (q !== null) where.push(`c.name ilike ${arg(`%${likeEscape(q)}%`)} escape '\\'`)
+    if (after) where.push(`(c.name, c.id) > (${arg(after.name)}, ${arg(after.id)}::uuid)`)
+    const sql = `select ${ENTRY} from public.counterparties c where ${where.join(' and ')} order by c.name, c.id limit ${arg(limit + 1)}`
+    const rows = await db.read(null, async (tx) => (await tx.query(sql, args)).rows)
+    const page = rows.slice(0, limit)
+    return {
+      items: page.map(entry),
+      nextCursor: rows.length > limit ? encodeCursor(search, page[page.length - 1]) : null,
+    }
+  }
+
+  async function get(id) {
+    const row = await db.read(null, async (tx) => (await tx.query(
+      `select ${ENTRY}, ${norm('c.ogrn')} as ogrn, c.full_name, c.legal_address, c.actual_address, c.website
+         from public.counterparties c where c.id = $1::uuid and c.deleted_at is null`, [id])).rows[0] || null)
+    return row ? card(row) : null
+  }
+
+  // null — карточки нет или она удалена. Иначе { id, state, report }: no-inn — в карточке нет ИНН; empty — отчёта ещё нет.
+  async function focus(id) {
+    const row = await db.read(null, async (tx) => (await tx.query(
+      `select c.id, c.name, ${norm('c.inn')} as inn, ${norm('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
+              c.focus_data, c.focus_report_date::text as report_date, c.focus_imported_at
+         from public.counterparties c where c.id = $1::uuid and c.deleted_at is null`, [id])).rows[0] || null)
+    if (!row) return null
+    if (row.inn === null) return { id: row.id, state: 'no-inn', report: null }
+    if (row.focus_data === null || row.focus_data === undefined) return { id: row.id, state: 'empty', report: null }
+    return { id: row.id, state: 'ready', report: focusReport(row) }
+  }
+
+  return { list, get, focus }
+}
