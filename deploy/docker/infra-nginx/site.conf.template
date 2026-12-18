@@ -5,7 +5,8 @@
 # меняют. Проверяется в tests/deploy/docker.test.mjs.
 #
 # Здесь только приём HTTPS и пересылка в контейнер сайта (osp-web:8080 в сети общего nginx).
-# Правила самого сайта и /api — в контейнере (deploy/docker/web/site.conf).
+# Правила самого сайта и /api — в контейнере (deploy/docker/web/site.conf); здесь, помимо общего location /, — один путь загрузки выгрузки «Контур.Фокус»
+# (свой предел тела и таймауты, как в контейнере).
 #
 # Имя osp-web ищется при каждом запросе, а не при запуске nginx: если контейнеры ОСП остановлены, общий
 # nginx запускается и перечитывает настройки как обычно, а 502 получает только сайт ОСП.
@@ -47,6 +48,26 @@ server {
 #@https     resolver 127.0.0.11 valid=10s ipv6=off;
 #@https     set $osp_web http://osp-web:8080;
 #@https
+#@https     # Загрузка выгрузки «Контур.Фокус» (osp-api POST /api/counterparties/v1/imports): ровно этот путь, тело до 25 МиБ (предел файла разбора)
+#@https     # потоком, без накопления здесь: osp-api отказывает, не дочитав тело (ключ, флаг приёма, барьер записи, бюджет памяти), и отказ доходит
+#@https     # клиенту, пока файл ещё передаётся. Остальное — как в location / ниже; общий предел сервера (50m) остаётся у прочих адресов.
+#@https     location = /api/counterparties/v1/imports {
+#@https         client_max_body_size 25m;
+#@https         client_body_timeout 120s;
+#@https         proxy_request_buffering off;
+#@https         proxy_pass $osp_web;
+#@https         proxy_http_version 1.1;
+#@https         proxy_set_header Connection "";
+#@https         proxy_set_header Host $host;
+#@https         proxy_set_header X-Real-IP $remote_addr;
+#@https         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#@https         proxy_set_header X-Forwarded-Proto $scheme;
+#@https         proxy_set_header X-OSP-Client-IP $remote_addr;
+#@https         __EDGE_HEADER__
+#@https         # Чуть дольше, чем ждёт контейнер сайта для этого пути (60 с чтения ответа, 120 с записи тела).
+#@https         proxy_read_timeout 65s;
+#@https         proxy_send_timeout 125s;
+#@https     }
 #@https     location / {
 #@https         proxy_pass $osp_web;
 #@https         proxy_http_version 1.1;
