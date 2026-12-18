@@ -157,6 +157,38 @@ describe('Реестр договоров × SIGNAL: без меток; сооб
     } finally { await close() }
   })
 
+  it('сообщение после формы прокручивается в видимую область, когда форму сохраняли на прокрученной странице (С-13)', async () => {
+    const { page, errors, close } = await open('', { base: BASE.replace('contracts=30', 'contracts=90') })
+    try {
+      const rows = page.locator('.contracts-table tbody tr.contract-row')
+      // Последний договор страницы — в самом низу; форма правки открывается поверх, номер ставим «ПРЕД…»: сервер сверки найдёт папку.
+      await rows.last().scrollIntoViewIfNeeded()
+      await rows.last().locator('.btn-edit').click()
+      await page.locator('#contract-form-number').waitFor()
+      await page.locator('#contract-form-number').fill('ПРЕД-С13')
+      // Ответ сверки придержан: реестр успеет перечитаться («Загрузка…» возвращает страницу наверх), и страницу вернут вниз до сообщения.
+      await page.evaluate(() => window.__signal.hold('POST /api/signal/match'))
+      await page.locator('.modal form button[type="submit"]').click()
+      await page.locator('.modal form').waitFor({ state: 'detached' })
+      await page.waitForFunction(() => window.__signal.held.length === 1, null, { timeout: 5000 })
+      await page.waitForFunction(() => !document.querySelector('.loading') && document.querySelectorAll('.contracts-table tbody tr.contract-row').length > 0)
+      await rows.last().scrollIntoViewIfNeeded()
+      const barBottom = await page.evaluate(() => document.querySelector('.cr-toolbar').getBoundingClientRect().bottom)
+      assert.ok(barBottom < 0, `панель фильтров ушла за верхний край страницы (${barBottom}), сообщение появится выше видимой части`)
+
+      await page.evaluate(() => window.__signal.release())
+      const notice = page.locator('.srd-notice')
+      await notice.waitFor({ timeout: 5000 })
+      assert.match(await notice.innerText(), /Документ сохранён/)
+      await page.waitForFunction(() => {
+        const r = document.querySelector('.srd-notice')?.getBoundingClientRect()
+        return !!r && r.top >= 0 && r.bottom <= window.innerHeight
+      }, null, { timeout: 3000 })
+      assert.equal(await notice.getAttribute('role'), 'status')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('противоречие после формы: «Signal: … — проверьте» с «Сверить»; жёсткое противоречие окно не подтверждает', async () => {
     const { page, errors, close } = await open()
     try {

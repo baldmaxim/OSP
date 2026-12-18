@@ -2583,15 +2583,6 @@
   white-space: nowrap;
 }
 
-/* Постоянный ID портала — компактно, приглушённо, моноширинно. */
-.contract-ds-link .cds-id {
-  font-size: 0.625rem;
-  color: var(--text-tertiary);
-  opacity: 0.85;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
 /* Красной полосы у незаполненного договора нет (24.11.2026): видно по надписям «№ не присвоен» / «дата не указана». */
 
 /* Используется и в реестре, и в шапке карточки договора */

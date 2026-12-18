@@ -124,7 +124,7 @@ describe('Договоры и ДС: числа статусов и итог на
       assert.equal(await tab('completed').getAttribute('aria-pressed'), 'false')
       await waitInfo(page, /из 20 договоров · ДС к ним: 10$/)
       await tab('deleted').click()
-      await page.getByText('Нет договоров под выбранные фильтры.').or(page.getByText('Нет удалённых договоров.')).waitFor()
+      await page.getByText('Нет удалённых договоров.', { exact: true }).waitFor()
       assert.equal(await rows.count(), 0)
 
       // Выбор статуса не запоминается: после обновления — все статусы.

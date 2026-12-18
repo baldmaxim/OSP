@@ -72,7 +72,7 @@ describe('Реестр договоров: юрист — только юрис�
     } finally { await close() }
   })
 
-  it('компактный вид (по умолчанию): столбца «Юрист» нет, юрист меняется в карточке; фильтр «Все юристы» остаётся', async () => {
+  it('компактный вид (по умолчанию): столбца «Юрист» нет; фильтр «Все юристы» остаётся', async () => {
     const { page, errors, close } = await open('&contractsLawyers=1', { compact: true })
     try {
       assert.equal(await page.locator('.contracts-table td.cell-lawyer, .contracts-table th', { hasText: /^Юрист$/ }).count(), 0)

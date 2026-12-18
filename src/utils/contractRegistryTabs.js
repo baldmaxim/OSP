@@ -1,9 +1,8 @@
-// «Реестр по договорам» (/contracts/registry): что попадает во вкладку статуса и что стоит на счётчиках.
-// Вид «Документ»: «Договоры и ДС» (all) — весь реестр, «Договоры» (contracts), «ДС» (amendments). Документ — договор или ДС — попадает во вкладку по СВОЕМУ статусу и отметке
-// удаления, в «Наши договоры» — по своему handled_by_us, в отдел ОС / ГО — по своему объекту. Поэтому на любой вкладке
-// «Договоры и ДС» = договоры + ДС; раньше они считали одни договоры.
-// С 18.12.2026 страница реестра работает только с видом 'all' (вкладок вида нет); остальные виды остаются для кабинета
-// подрядчика (registryRows) и счётчиков.
+// «Реестр по договорам» (/contracts/registry): что попадает на кнопку статуса и что стоит на счётчиках.
+// Строка реестра — договор, его ДС раскрываются списком под ним. Документ — договор или ДС — попадает на статус по СВОЕМУ
+// статусу и отметке удаления, в «Наши договоры» — по своему handled_by_us, в отдел ОС / ГО — по своему объекту. Поэтому число
+// на кнопке статуса — договоры и ДС вместе. Единственный потребитель — страница реестра (src/pages/ContractsPage.jsx); вида
+// «Договоры» / «ДС» отдельными строками (вкладок вида документа) с 18.12.2026 нет, кабинет подрядчика эту утилиту не берёт.
 import { DOC_TYPE } from './contractAmendments.js'
 
 export const TAB_KEYS = ['all', 'in_work', 'paused', 'completed', 'deleted']
@@ -28,7 +27,6 @@ export function inTab(doc, tab) {
 
 export const inScope = (doc, scope) => scope !== 'ours' || !!doc.handled_by_us
 export const inDept = (doc, dept) => !dept || dept === 'all' || doc.objects?.status === dept
-const ofKind = (doc, docKind) => docKind === 'all' || docKindOf(doc) === docKind
 
 // Договор каждого ДС: root_contract_id (заполняет триггер), без него — вверх по родителям.
 // ДС, договор которого не загружен, — null.
@@ -50,12 +48,11 @@ export function dsRoots(docs) {
 
 // Счётчики живых документов: отделы — с учётом «Наших договоров», «Наши договоры» — в выбранном отделе; вкладки — и в том,
 // и в другом.
-export function registryCounts(docs, { docKind, scope, dept = 'all' }) {
+export function registryCounts(docs, { scope, dept = 'all' }) {
   const tabs = Object.fromEntries(TAB_KEYS.map(k => [k, 0]))
   const scopes = { all: 0, ours: 0 }
   const depts = Object.fromEntries(DEPT_KEYS.map(k => [k, 0]))
   for (const d of docs) {
-    if (!ofKind(d, docKind)) continue
     if (!d.deleted_at) {
       if (inDept(d, dept)) {
         scopes.all++
@@ -69,20 +66,13 @@ export function registryCounts(docs, { docKind, scope, dept = 'all' }) {
   return { tabs, scopes, depts }
 }
 
-// Строки вкладки. В «Договорах» и «ДС» — документы своего вида. В «Договорах и ДС» строка — договор,
-// ДС этой вкладки — под ним (nested: id договора → его ДС по порядку). Договор, который сам во вкладку
-// не попадает, но у него есть ДС на ней, — тоже строка (context): иначе ДС «В работе» к завершённому
-// договору или удалённое ДС живого договора видно только в виде «ДС». ДС без договора — своей строкой.
-// only — необязательный набор id: документ вне набора на вкладку не попадает, как будто он в другом статусе. Применяется ДО
-// построения дерева и не по массиву docs: так ДС из набора остаётся под своим договором, а договор вне набора показан строкой
-// ради него (context) один раз. Страница реестра набор больше не передаёт (фильтр «Сверка Signal» убран 18.12.2026).
-export function registryRows(docs, { docKind, scope, tab, dept = 'all', only = null }) {
+// Строки статуса: строка — договор, ДС этого статуса — под ним (nested: id договора → его ДС по порядку). Договор, который сам
+// на статус не попадает, но у него есть ДС на нём, — тоже строка (context): иначе ДС «В работе» к завершённому договору или
+// удалённое ДС живого договора не было бы видно. ДС без договора — своей строкой.
+export function registryRows(docs, { scope, tab, dept = 'all' }) {
   const nested = new Map()
   const context = new Set()
-  const shown = (d) => inScope(d, scope) && inDept(d, dept) && inTab(d, tab) && (!only || only.has(d.id))
-  if (docKind !== 'all') {
-    return { rows: docs.filter(d => ofKind(d, docKind) && shown(d)), nested, context }
-  }
+  const shown = (d) => inScope(d, scope) && inDept(d, dept) && inTab(d, tab)
   const byId = new Map(docs.map(d => [d.id, d]))
   const roots = dsRoots(docs)
   const rows = []

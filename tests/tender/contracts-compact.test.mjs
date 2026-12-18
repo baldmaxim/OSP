@@ -17,6 +17,20 @@ import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 
 const launch = browserLaunchOptions()
 const BASE = 'route=/contracts/registry&contracts=30&contractsDivision=1&contractsPaths=1&latency=0'
+// Доли столбцов каждого из четырёх наборов, % (те же числа — таблица в docs/UI_GUIDELINES.md и tests/contracts/registry-widths.test.mjs).
+const WIDTHS = {
+  full: { num: 3, object: 9, ds: 15, counterparty: 12, work: 18, amount: 10, status: 9, lawyer: 9, accepted: 7, actions: 8 },
+  narrow: { object: 11, ds: 16, counterparty: 13, work: 21, amount: 11, status: 10, lawyer: 9, actions: 9 },
+  compact: { num: 3, object: 11, ds: 20, counterparty: 19, work: 28, amount: 11, actions: 8 },
+  narrowCompact: { object: 12, ds: 20, counterparty: 20, work: 28, amount: 11, actions: 9 },
+}
+const setName = (cls) => (/\bis-narrow\b/.test(cls) ? (/\bis-compact\b/.test(cls) ? 'narrowCompact' : 'narrow') : (/\bis-compact\b/.test(cls) ? 'compact' : 'full'))
+// Допуск ±0,3 п. п.: ширина столбца в долях таблицы должна совпасть с объявленной, а не растянуться браузером под 100 %.
+const checkShares = (l, name) => {
+  const want = WIDTHS[setName(l.cls)]
+  assert.deepEqual(Object.keys(l.shares).sort(), Object.keys(want).sort(), `${name}: набор столбцов`)
+  for (const [key, pct] of Object.entries(want)) assert.ok(Math.abs(l.shares[key] - pct) <= 0.3, `${name}: столбец ${key} — ${l.shares[key]} %, ожидалось ${pct} %`)
+}
 
 describe('Договоры и ДС: «Компактный вид», ширины, сумма одним числом', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
   let stand
@@ -31,13 +45,24 @@ describe('Договоры и ДС: «Компактный вид», ширин�
     await stand?.server.close()
   })
 
-  const open = async (width = 1600, { wait = '.contracts-table tbody tr.contract-row', query = BASE } = {}) => {
+  const open = async (width = 1600, { wait = '.contracts-table tbody tr.contract-row', query = BASE, spy = false } = {}) => {
     const context = await browser.newContext({ locale: 'ru-RU', viewport: { width, height: 1000 } })
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
     page.on('dialog', (d) => d.accept())
+    // spy — журнал запросов к s3_documents по условиям (owner_type, doc_category): подмена базы пишет в stats.requests только первое
+    // .in(), по которому «сводку документов контрагентов» не узнать. Подмена __fakeHold ничего не задерживает.
+    if (spy) {
+      await page.addInitScript(() => {
+        window.__s3Queries = []
+        window.__fakeHold = (q) => {
+          if (q.table === 's3_documents') window.__s3Queries.push((q.filters || []).map((f) => `${f.col} ${f.op} ${JSON.stringify(f.val)}`))
+          return null
+        }
+      })
+    }
     await page.goto(`${stand.url}?${query}`)
     await page.locator(wait).first().waitFor({ timeout: 120000 })
     return { page, errors, close: () => context.close().catch(() => {}) }
@@ -57,7 +82,7 @@ describe('Договоры и ДС: «Компактный вид», ширин�
       cls: table.className.replace('contracts-table contracts-table-compact', '').trim(),
       cols: cols.map((c) => c.className),
       counts: [cols.length, ths.length, firstRow.cells.length],
-      sumPercent: Math.round(cols.reduce((n, c) => n + c.getBoundingClientRect().width, 0) / tableWidth * 1000) / 10,
+      shares: Object.fromEntries(cols.map((c) => [c.className.replace(/^cg-/, ''), Math.round(c.getBoundingClientRect().width / tableWidth * 1000) / 10])),
       scrollX: box.scrollWidth - box.clientWidth,
       overflowCells: [...table.querySelectorAll('thead th, tbody tr.contract-row td')].filter((td) => td.scrollWidth > td.clientWidth + 1)
         .map((td) => `${td.tagName}.${td.className}: ${td.scrollWidth}>${td.clientWidth}`),
@@ -79,6 +104,7 @@ describe('Договоры и ДС: «Компактный вид», ширин�
       assert.match(compact.cls, /\bis-compact\b/)
       assert.deepEqual(compact.cols, ['cg-num', 'cg-object', 'cg-ds', 'cg-counterparty', 'cg-work', 'cg-amount', 'cg-actions'])
       assert.deepEqual(compact.counts, [7, 7, 7])
+      checkShares(compact, 'компактный, 1600px')
 
       await sw.click()
       assert.equal(await sw.getAttribute('aria-checked'), 'false')
@@ -87,6 +113,7 @@ describe('Договоры и ДС: «Компактный вид», ширин�
       assert.doesNotMatch(full.cls, /\bis-compact\b/)
       assert.deepEqual(full.cols, ['cg-num', 'cg-object', 'cg-ds', 'cg-counterparty', 'cg-work', 'cg-amount', 'cg-status', 'cg-lawyer', 'cg-accepted', 'cg-actions'])
       assert.deepEqual(full.counts, [10, 10, 10])
+      checkShares(full, 'полный, 1600px')
       // Раскрытие строки на всю таблицу — тем же числом столбцов.
       await rowOf(page, '2/26').locator('.ds-toggle').click()
       assert.equal(await page.locator('.contract-expanded-row > td').getAttribute('colspan'), '10')
@@ -149,7 +176,7 @@ describe('Договоры и ДС: «Компактный вид», ширин�
         assert.equal(/\bis-narrow\b/.test(l.cls), narrow, `${name}: узкий набор — ${narrow} (${l.cls})`)
         assert.equal(/\bis-compact\b/.test(l.cls), compact, name)
         assert.deepEqual(l.counts, [count, count, count], `${name}: <col>, <th>, <td> — из одного набора`)
-        assert.ok(Math.abs(l.sumPercent - 100) <= 0.5, `${name}: ширины столбцов в сумме ${l.sumPercent} %`)
+        checkShares(l, name)
         assert.ok(l.scrollX <= 0, `${name}: горизонтальная прокрутка таблицы (${l.scrollX}px)`)
         assert.ok(l.pageScrollX <= 0, `${name}: горизонтальная прокрутка страницы (${l.pageScrollX}px)`)
         assert.deepEqual(l.overflowCells.filter((c) => /actions|amount/.test(c)), [], `${name}: действия и сумма помещаются в ячейку`)
@@ -174,7 +201,7 @@ describe('Договоры и ДС: «Компактный вид», ширин�
   })
 
   it('строка договора: нет ID, значков путей, «ПС», бейджа приложений и второй строки; контрагент — только имена; фильтров «Тендер» и «Сверка Signal» нет', async () => {
-    const { page, errors, close } = await open(1600)
+    const { page, errors, close } = await open(1600, { spy: true })
     try {
       // У ctr-1 — все три пути, у ctr-2 — папка: раньше под номером стояли значки.
       const row = rowOf(page, '1/26')
@@ -189,9 +216,12 @@ describe('Договоры и ДС: «Компактный вид», ширин�
       assert.equal(await cp.innerText().then((t) => t.trim()), 'Подрядчик 01')
       assert.equal(await cp.locator('.cp-doc-badges, .cp-doc-badge, svg').count(), 0)
       assert.match(await cp.locator('li').first().getAttribute('title'), /ИНН \d+/)
-      // Сводка документов контрагентов на весь реестр не грузится (запрос s3_documents по контрагентам).
-      const cpRequests = await page.evaluate(() => window.__supabaseStats.requests.filter((r) => r.table === 's3_documents' && (r.ids || []).some((id) => id.startsWith('cp-'))).length)
-      assert.equal(cpRequests, 0, 'сводка документов контрагентов не запрашивается')
+      // Сводка документов контрагентов на весь реестр не грузится: нет запроса s3_documents с owner_type = counterparty. Журнал
+      // не пустой — понятийные соглашения договоров (owner_type = contract) реестр пока читает, значит, перехват работает.
+      await page.waitForFunction(() => window.__s3Queries.some((f) => f.some((c) => /^owner_type eq "contract"$/.test(c))))
+      await page.waitForTimeout(500)
+      const queries = await page.evaluate(() => window.__s3Queries)
+      assert.deepEqual(queries.filter((f) => f.some((c) => /owner_type eq "counterparty"|doc_category in .*sb_approval/.test(c))), [], 'сводка документов контрагентов не запрашивается')
 
       // Фильтры панели: поиск, объект, контрагент, юрист — «Тендер» и «Сверка Signal» нет.
       assert.equal(await page.locator('.cr-toolbar .cr-tender-filter, .cr-toolbar .qfilter').count(), 0)
@@ -208,13 +238,15 @@ describe('Договоры и ДС: «Компактный вид», ширин�
       assert.match(await amountOf('1/26'), /^1 000 000,00 ₽$/)
       assert.equal(await rowOf(page, '1/26').locator('td.cell-amount > *').count(), 0, 'внутри ячейки — только текст: ни тегов, ни второй строки')
 
-      // Завершённое ДС на изменение ВОР заменяет сумму ветки (1 500 000), завершённые доп. работы прибавляются (80 000) — у договора
-      // ctr-2 (его собственная сумма 1 000 001). У ctr-4 — применённая ПСДЦ, у ctr-5 — ещё и сумма ДГП: на сумму не влияет.
+      // У договора ctr-2 (его собственная сумма 1 000 001): завершённое ДС на изменение ВОР ctr-3 (1 500 000), к нему завершённое ДС
+      // ctr-x2 (1 800 000) заменяют сумму ветки — итог 1 800 000; завершённые доп. работы ctr-x1 (80 000) прибавляются — 1 880 000.
+      // У ctr-4 — применённая ПСДЦ, у ctr-5 — ещё и сумма ДГП: на сумму не влияет.
       await page.evaluate(() => {
         const rows = window.__fakeDb.contracts
         const set = (id, patch) => Object.assign(rows.find((c) => c.id === id), patch)
         set('ctr-3', { status: 'completed', changed_fields: ['contract_amount'], contract_amount: 1500000 })
         set('ctr-x1', { status: 'completed' })
+        set('ctr-x2', { status: 'completed', changed_fields: ['contract_amount'], contract_amount: 1800000 })
         set('ctr-4', { psdc_total: 2000000 })
         set('ctr-5', { gp_amount: 3000000 })
       })
@@ -222,30 +254,31 @@ describe('Договоры и ДС: «Компактный вид», ширин�
       await rowOf(page, '7/26').locator('.btn-edit').click()
       await page.locator('.modal button[type="submit"]').click()
       await page.locator('.modal form').waitFor({ state: 'detached' })
-      await page.waitForFunction(() => /1\s580\s000,00/.test([...document.querySelectorAll('.contracts-table tbody tr.contract-row')].find((r) => /№ 2\/26(?![0-9])/.test(r.innerText))?.querySelector('td.cell-amount')?.innerText || ''))
+      await page.waitForFunction(() => /1\s880\s000,00/.test([...document.querySelectorAll('.contracts-table tbody tr.contract-row')].find((r) => /№ 2\/26(?![0-9])/.test(r.innerText))?.querySelector('td.cell-amount')?.innerText || ''))
 
-      assert.match(await amountOf('2/26'), /^1 580 000,00 ₽$/, 'договор + завершённое ДС + завершённые доп. работы')
+      assert.match(await amountOf('2/26'), /^1 880 000,00 ₽$/, 'договор + цепочка завершённых ДС на изменение ВОР + завершённые доп. работы')
       assert.match(await amountOf('4/26'), /^2 000 000,00 ₽$/, 'ПСДЦ — просто число, без тега')
       assert.match(await amountOf('5/26'), /^1 000 004,00 ₽$/, 'сумма ДГП в строке не показывается')
       const cells = await page.locator('.contracts-table td.cell-amount').allInnerTexts()
       for (const t of cells) assert.doesNotMatch(t, /ДП|ДГП|ПСДЦ|Актуальная|% ГП|\n/, t)
       assert.equal(await page.locator('.contracts-table .amt-pair, .contracts-table .amt-tag, .contracts-table .amt-markup').count(), 0)
 
-      // Сортировка по «Сумме» — по тому же числу: 2/26 (1 580 000) выше собственной суммы 1 000 001.
+      // Сортировка по «Сумме» — по тому же числу: 2/26 (1 880 000) выше собственной суммы 1 000 001.
       const th = page.locator('.contracts-table thead th.th-col-amount')
       const order = async () => page.locator('.contracts-table tbody tr.contract-row td.cell-contract-num .cds-main').allInnerTexts()
       await th.click()
       await page.waitForFunction(() => document.querySelector('.th-col-amount.th-sorted'))
       const asc = await order()
       assert.equal(asc.at(-1), '№ 4/26', 'по возрастанию последний — с ПСДЦ 2 000 000')
-      assert.equal(asc.at(-2), '№ 2/26', 'перед ним — договор с завершённым ДС (1 580 000), а не по собственной сумме')
+      assert.equal(asc.at(-2), '№ 2/26', 'перед ним — договор с завершёнными ДС (1 880 000), а не по собственной сумме')
       await th.click()
       const desc = await order()
       assert.deepEqual(desc.slice(0, 2), ['№ 4/26', '№ 2/26'])
-      // Строка ДС в раскрытом списке — тот же расчёт (одно число, без «ПСДЦ»).
+      // Строка ДС в раскрытом списке — собственная сумма документа одним числом (не итог ветки): ДС 3/26 — 1 500 000, доп. работы ДР-1 — 80 000,
+      // ДС 2 (к ДС 3/26) — 1 800 000, хотя договор показывает 1 880 000.
       await rowOf(page, '2/26').locator('.ds-toggle').click()
       const dsAmounts = await page.locator('.contract-expanded-row .ce2-ds-amount').allInnerTexts()
-      assert.ok(dsAmounts.length === 3 && dsAmounts.every((t) => /^\d[\d\s]*,\d\d\s₽$/.test(t.trim())), dsAmounts.join(' | '))
+      assert.deepEqual(dsAmounts.map((t) => t.replace(/\s+/g, ' ').trim()), ['1 500 000,00 ₽', '80 000,00 ₽', '1 800 000,00 ₽'])
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

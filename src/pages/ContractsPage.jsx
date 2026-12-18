@@ -52,6 +52,7 @@ import {
   buildDocIndex,
   collectChangedFields,
   currentTerms,
+  effectiveDocumentAmount,
   effectiveValues,
   flattenTree,
   hasAppliedPsdc,
@@ -110,10 +111,9 @@ const DEPTS = [
 // Прежний ключ запомненного отдела: убираем, чтобы реестр не открывался выбранным когда-то отделом.
 const DEPT_STORAGE_KEY = 'contracts-dept'
 
-// Договоры и ДС лежат в одной таблице: строки — договоры, ДС раскрываются списком под своим договором (registryRows с видом
-// 'all'). Вкладок вида «Договоры и ДС / Договоры / ДС» нет с 18.12.2026 (решение владельца); числа на кнопках статуса —
-// договоры и ДС вместе (registryCounts), над таблицей — «Показано … договоров · ДС к ним: M».
-const REGISTRY_KIND = 'all'
+// Договоры и ДС лежат в одной таблице: строки — договоры, ДС раскрываются списком под своим договором (registryRows). Вкладок
+// вида «Договоры и ДС / Договоры / ДС» нет с 18.12.2026 (решение владельца); числа на кнопках статуса — договоры и ДС вместе
+// (registryCounts), над таблицей — «Показано … договоров · ДС к ним: M».
 // Прежний ключ запомненного вида документа: убираем, чтобы старый выбор не остался в браузере мёртвым грузом.
 const DOC_KIND_STORAGE_KEY = 'contracts-doc-kind'
 // «Компактный вид» (18.12.2026): включён по умолчанию, убирает столбцы «Статус», «Юрист» и «Принят в работу». Выбор помнит
@@ -1113,10 +1113,14 @@ function ContractRegistry() {
   // реестру (актуальная сумма, счётчик ДС), и форме (наследование условий).
   // Считаем по ЖИВЫМ документам — удалённый ДС на условия не влияет.
   const docIndex = useMemo(() => buildDocIndex(contracts.filter(c => !c.deleted_at)), [contracts])
+  // Одно число «Сумма» строк верхнего уровня (договор; ДС без договора своей строкой) — действующая сумма ДП: id → сумма. Один
+  // расчёт на строку, карточку телефона и сортировку по столбцу (в компараторе не пересчитывается). Строка ДС в раскрытом списке под
+  // договором показывает собственную сумму документа (effectiveDocumentAmount).
+  const amountById = useMemo(() => new Map(contracts.map(c => [c.id, registryAmount(c, docIndex)])), [contracts, docIndex])
 
   // Числа на кнопках статуса — договоры и ДС вместе (вид 'all'), с учётом отдела.
   const { tabs: tabCounts } = useMemo(
-    () => registryCounts(contracts, { docKind: REGISTRY_KIND, scope, dept }),
+    () => registryCounts(contracts, { scope, dept }),
     [contracts, scope, dept])
 
   // Сверка с Signal: сервер выключен, не настроен или недоступен — { enabled: false }, остальное остаётся прежним. Право вести
@@ -1165,7 +1169,7 @@ function ContractRegistry() {
   // Реестр загружается целиком; по вкладкам фильтруем в памяти (мгновенно). Под договором — его ДС этой вкладки (nested);
   // договор в другом статусе, у которого есть ДС на вкладке, — строкой ради них (context).
   const tabView = useMemo(
-    () => registryRows(contracts, { docKind: REGISTRY_KIND, scope, tab: activeTab, dept }),
+    () => registryRows(contracts, { scope, tab: activeTab, dept }),
     [contracts, scope, activeTab, dept])
   const tabContracts = tabView.rows
   const nestedDsOf = (contractId) => tabView.nested.get(contractId) || []
@@ -1280,7 +1284,7 @@ function ContractRegistry() {
     const getVal = (c) => {
       switch (sortKey) {
         case 'counterparty': return (contractParties(c)[0]?.name || '').toLowerCase()
-        case 'amount': return registryAmount(c, docIndex) || 0
+        case 'amount': return amountById.get(c.id) || 0
         case 'status': return c.status || ''
         case 'accepted': return c.accepted_date || ''
         case 'object':
@@ -1298,7 +1302,7 @@ function ContractRegistry() {
       if (so !== 0) return so
       return (a.contract_date || '').localeCompare(b.contract_date || '')
     })
-  }, [filteredBeforeDivision, passesDivision, sortKey, sortDir, docIndex])
+  }, [filteredBeforeDivision, passesDivision, sortKey, sortDir, amountById])
 
   const hasActiveFilters = !!(focusDoc || filterObjectIds.length || filterCounterpartyIds.length || filterLawyerId || searchText || divisionFilterOn)
 
@@ -2364,7 +2368,7 @@ function ContractRegistry() {
     const date = formatDateRu(ds.contract_date)
     const parentDoc = ds.parent_contract_id ? docIndex.byId.get(ds.parent_contract_id) : null
     const opt = STATUS_OPTIONS.find(o => o.value === (ds.status || 'new_request'))
-    const amount = formatMoney(registryAmount(ds, docIndex), ds.currency)
+    const amount = formatMoney(effectiveDocumentAmount(ds), ds.currency)
     const hit = !!q && [ds.contract_number, ds.display_id != null ? String(ds.display_id) : '', ds.work_name]
       .filter(Boolean).join(' ').toLowerCase().includes(q)
     const bodyId = `ce2-ds-body-${ds.id}`
@@ -2781,7 +2785,7 @@ function ContractRegistry() {
                         ПСДЦ — в карточке договора. */}
                     <div className="mcard-row">
                       <span className="mcard-label">Сумма</span>
-                      <span className="mcard-value">{formatMoney(registryAmount(contract, docIndex), shown.currency) || '—'}</span>
+                      <span className="mcard-value">{formatMoney(amountById.get(contract.id), shown.currency) || '—'}</span>
                     </div>
                     <div className="mcard-row">
                       <span className="mcard-label">Юрист</span>
@@ -2869,7 +2873,7 @@ function ContractRegistry() {
                 // Договор можно завести без номера/даты — подсвечиваем такие в реестре.
                 const missingLabel = [!dsNum && 'номер', !dsDate && 'дата договора'].filter(Boolean).join(', ')
                 const parties = contractParties(contract)
-                // Условия с учётом завершённых ДС на изменение ВОР; сумма — одним числом (registryAmount).
+                // Условия с учётом завершённых ДС на изменение ВОР; сумма — одним числом (amountById).
                 const shown = liveChildren(contract, docIndex).length > 0 ? currentTerms(contract, docIndex).view : contract
                 // «ДС: N» — сколько ДС в правой области раскрытого документа; кнопка раскрывает строку.
                 const dsCount = dsListOf(contract).length
@@ -2996,7 +3000,7 @@ function ContractRegistry() {
                   {/* Сумма — одним числом: действующая сумма ДП (с учётом завершённых ДС, без них — сумма документа: ПСДЦ, иначе
                       ручная). Ни подписей, ни тегов, ни второй строки; ДГП, % ГП и ПСДЦ — в карточке договора. */}
                   <td className="cell-amount">
-                    {formatMoney(registryAmount(contract, docIndex), shown.currency) || '—'}
+                    {formatMoney(amountById.get(contract.id), shown.currency) || '—'}
                   </td>
                   {showStatus && (
                     <td className="cell-status" onClick={(e) => e.stopPropagation()}>
