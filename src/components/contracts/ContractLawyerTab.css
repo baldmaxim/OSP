@@ -1,0 +1,102 @@
+/* Вкладка «Работа юриста» карточки договора и ДС (ContractLawyerTab.jsx): статус, юрист, даты, примечание юриста. Правила
+   перенесены копией из ContractRegistryExpanded.css (поля работы юриста раскрытой строки) и ContractRegistry.css (.ce-note,
+   .overdue-note): реестр этих полей больше не показывает и свои правила удалит, а карточке они нужны. */
+
+/* Страница вкладки — сетка вкладок карточки (.contract-detail-grid) с двумя блоками: поля работы юриста и приложения.
+   Блок с широкой таблицей не должен растягивать колонку сетки: таблица прокручивается в своей обёртке. */
+.cl-tab { min-width: 0; }
+.cl-tab > .contract-section { min-width: 0; }
+@media (max-width: 900px) {
+  .cl-tab.contract-detail-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ── Поля: статус, юрист, даты, примечание в одну строку ─────────────────── */
+.ce2-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.5rem 1.5rem;
+}
+/* Примечание юриста — остаток строки (не уже 18rem; иначе — своей строкой под полями). */
+.ce2-field-note { flex: 1 1 18rem; }
+.ce2-field-note .ce2-label { display: inline-flex; align-items: center; gap: 0.5rem; }
+.ce2-field-note .ce-saving { text-transform: none; letter-spacing: normal; }
+.ce2-field-note .ce-note {
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.625rem;
+  line-height: 1.25rem;
+  box-sizing: border-box;
+}
+.ce2-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+.ce2-field-lawyer { min-width: 12rem; }
+/* Выбор юриста — поле во всю ширину подписи, а не квадрат «— ▾». */
+.ce2-field-lawyer .fdrop .fdrop-trigger {
+  width: 100%;
+  min-width: 12rem;
+  justify-content: space-between;
+}
+.ce2-label {
+  font-size: 0.6875rem;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.ce-saving {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--primary-color);
+}
+
+/* ===== Просроченная плановая дата — мягкий красный + подпись ===== */
+.ce2-field .overdue-note {
+  display: block;
+  margin-top: 0;
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: var(--danger-color);
+}
+
+/* ===== Примечание юриста ===== */
+.ce-note {
+  width: 100%;
+  min-height: 68px;
+  padding: 0.5rem 0.625rem;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-sizing: border-box;
+  /* Авторасширение (AutoGrowTextarea): высота задаётся из JS, без скролла/ручного ресайза */
+  resize: none;
+  overflow: hidden;
+}
+.ce-note:focus { outline: none; border-color: var(--primary-color); }
+.ce-note-ro {
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ce-empty {
+  font-size: 0.8125rem;
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+
+/* Телефон (390): поля — столбиком на всю ширину. */
+@media (max-width: 640px) {
+  .ce2-fields { flex-direction: column; align-items: stretch; gap: 0.75rem; }
+  .ce2-field-lawyer, .ce2-field-lawyer .fdrop .fdrop-trigger { min-width: 0; }
+  .ce2-field-note { flex: 1 1 auto; }
+}

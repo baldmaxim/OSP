@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import AnchoredPopover from './AnchoredPopover'
+import DocPathsPopover from './DocPathsPopover'
 import SignalReviewDialog from './SignalReviewDialog'
 import { openFolder } from './FolderOpen'
 import { copyWithToast } from './CopyToast'
@@ -16,7 +16,8 @@ import './DocLinkMarks.css'
 // окном на все три пути: карандаш (если что-то уже указано) или пустой красный значок — у права правки «Договоров»;
 // без права пустой значок — только отметка.
 //
-// onSave(поле, значение) — промис; false — не сохранилось (сообщение показал вызывающий), окно остаётся открытым.
+// onSave(поле, значение) — промис; false — не сохранилось (сообщение показал вызывающий), окно остаётся открытым. Само окно правки
+// путей — DocPathsPopover.jsx (его же открывает карточка договора).
 //
 // «Signal» (23.11.2026, сверка с папками SIGNAL): если сервер сверки включён, у значка Signal есть метка (signalMark) — красный
 // с синей точкой («предложена папка») или жёлтый с «!» (противоречие, папка или файл не виден, файл удалён); «ссылка принята,
@@ -25,12 +26,6 @@ import './DocLinkMarks.css'
 // как раньше (переход, копирование, окно путей). Без метки значок прежний.
 // После решения в окне значок меняет вид (кнопка → ссылка), узел заменяется, и фокус терялся (С-12): после перерисовки он
 // возвращается на новый значок, а если строка исчезла из реестра (фильтр «Сверка Signal») — на focusFallback() страницы.
-
-const FIELDS = [
-  { key: 'folder_path', label: 'Путь к папке', placeholder: '\\\\su10-fs\\Договоры\\ЖК Алия\\СУ-2-АЛ' },
-  { key: 'signal_link', label: 'Ссылка на Signal', placeholder: 'https://… папка договора в Signal' },
-  { key: LARIX_LINK_FIELD, label: `Ссылка на ${LARIX_NAME}`, placeholder: 'https://cpm.su10.larix.ru/contract/…' },
-]
 
 const isWebUrl = (v) => /^https?:\/\/\S+$/i.test(String(v || '').trim())
 const valueOf = (doc, key) => String(doc?.[key] ?? '').trim()
@@ -69,9 +64,8 @@ function Mark({ kind, on, extra = '', title, href, onActivate, onAdd, onReview, 
 export default function DocLinkMarks({ doc, canEdit = false, onSave, label = 'документа', signalMark = null, signalReview = false, onSignalChanged, focusFallback = null }) {
   const groupRef = useRef(null)
   const [editor, setEditor] = useState(null) // { anchor, focus }
+  const [editorBusy, setEditorBusy] = useState(false) // окно путей пишет: закрыть его нельзя ни карандашом, ни чем-то ещё
   const [review, setReview] = useState(null) // { anchor } — окно сверки Signal
-  const [draft, setDraft] = useState({})
-  const [saving, setSaving] = useState(false)
   const decided = useRef(false) // в окне сверки принято решение
   const refocus = useRef(false) // окно закрыто после решения: после перерисовки вернуть фокус на значок Signal
   const fallbackRef = useRef(focusFallback)
@@ -101,28 +95,10 @@ export default function DocLinkMarks({ doc, canEdit = false, onSave, label = 'д
 
   const openEditor = (focus) => {
     if (!canEdit || editor) return
-    setDraft(Object.fromEntries(FIELDS.map(f => [f.key, valueOf(doc, f.key)])))
     setEditor({ anchor: groupRef.current, focus })
   }
   const add = (key) => (canEdit ? () => openEditor(key) : null)
-  const dirty = !!editor && FIELDS.some(f => (draft[f.key] || '').trim() !== valueOf(doc, f.key))
-  const close = () => { if (!saving) setEditor(null) }
-
-  const save = async (e) => {
-    e.preventDefault()
-    if (saving) return
-    setSaving(true)
-    try {
-      for (const f of FIELDS) {
-        const next = (draft[f.key] || '').trim()
-        if (next === valueOf(doc, f.key)) continue
-        if (await onSave(f.key, next) === false) return
-      }
-      setEditor(null)
-    } finally {
-      setSaving(false)
-    }
-  }
+  const close = () => { if (!editorBusy) setEditor(null) }
 
   const copy = (value, what) => copyWithToast(value, `${what} скопирован`)
 
@@ -175,6 +151,7 @@ export default function DocLinkMarks({ doc, canEdit = false, onSave, label = 'д
           title="Изменить пути: папка, Signal, Larix.CPM"
           aria-label={`Изменить пути ${label}`}
           aria-expanded={!!editor}
+          disabled={editorBusy}
           onClick={(e) => { e.stopPropagation(); if (editor) close(); else openEditor(null) }}
         ><IconPencil /></button>
       )}
@@ -189,31 +166,7 @@ export default function DocLinkMarks({ doc, canEdit = false, onSave, label = 'д
         />
       )}
       {editor && (
-        <AnchoredPopover anchor={editor.anchor} onClose={close} canClose={() => !dirty && !saving} label={`Пути ${label}`} className="dlm-pop">
-          <form onSubmit={save}>
-            <div className="dlm-pop-title">Пути {label}</div>
-            {FIELDS.map((f, i) => (
-              <label key={f.key} className="dlm-pop-field">
-                <span className="dlm-pop-label">{f.label}</span>
-                <input
-                  type="text"
-                  className="dlm-pop-input"
-                  value={draft[f.key] || ''}
-                  onChange={(e) => setDraft(prev => ({ ...prev, [f.key]: e.target.value }))}
-                  placeholder={f.placeholder}
-                  autoFocus={editor.focus ? editor.focus === f.key : i === 0}
-                  disabled={saving}
-                  spellCheck={false}
-                />
-              </label>
-            ))}
-            <div className="dlm-pop-actions">
-              <button type="submit" className="dlm-pop-save" disabled={saving || !dirty}>{saving ? 'Сохраняем…' : 'Сохранить'}</button>
-              <button type="button" className="dlm-pop-cancel" onClick={close} disabled={saving}>Отмена</button>
-              <span className="dlm-pop-hint">Пустое поле — путь не указан</span>
-            </div>
-          </form>
-        </AnchoredPopover>
+        <DocPathsPopover doc={doc} anchor={editor.anchor} focus={editor.focus} label={label} onSave={onSave} onClose={() => setEditor(null)} onBusyChange={setEditorBusy} />
       )}
     </span>
   )
