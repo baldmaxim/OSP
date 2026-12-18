@@ -76,7 +76,10 @@ export function canonicalMoney(value) {
 //     counterparties.ogrn и full_name). Не переданы, null, undefined и пустая строка — одно и то же («нет значения»);
 //   • деньги (company.authorizedCapital, finance.revenue/netProfit/balance, *.amount) — канонически (canonicalMoney);
 //   • ключи объектов — по алфавиту (jsonb порядок не хранит), null и отсутствие ключа — одно и то же;
-//   • порядок и тон отметок checks значимы; 0 и null различаются.
+//   • отметки checks сравниваются только по тексту (text), порядок значим; тон (tone) в сравнение НЕ входит: он вычисляется по правилам
+//     CHECK_TONE_RULES, которые расширяют по оригиналу выгрузки, и повторная загрузка той же даты после обновления правил не должна
+//     давать ложный same_date_conflict. Цена: при той же дате выгрузка с другим тоном — «без изменений» (unchanged), сохранённый тон
+//     остаётся прежним до отчёта более поздней даты; 0 и null различаются.
 export function comparableFocusData(focusData, requisites = null) {
   const { ogrn = null, fullName = null } = requisites ?? {}
   const canon = (x) => {
@@ -93,6 +96,7 @@ export function comparableFocusData(focusData, requisites = null) {
   }
   const block = structuredClone({ ...focusData })
   delete block.source
+  if (Array.isArray(block.checks)) block.checks = block.checks.map((c) => (c && typeof c === 'object' ? { text: c.text } : c))
   for (const path of MONEY_PATHS) {
     let node = block
     for (const key of path.slice(0, -1)) node = node?.[key]

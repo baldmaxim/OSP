@@ -118,7 +118,7 @@ describe('comparableFocusData', () => {
     delete withoutNull.company.liquidatedOn
     assert.equal(comparableFocusData(withoutNull), comparableFocusData({ ...a, company: { ...a.company, liquidatedOn: null } }))
   })
-  it('любое различие значений, порядка и тона отметок, null против 0 — различие', async () => {
+  it('любое различие значений, текста и порядка отметок, null против 0 — различие; тон отметок в сравнение не входит', async () => {
     const a = buildFocusData(await fullRow(), { fileName: 'a.xlsx', sheet: 'S' })
     const change = (fn) => { const c = structuredClone(a); fn(c); return comparableFocusData(c) }
     const base = comparableFocusData(a)
@@ -126,7 +126,13 @@ describe('comparableFocusData', () => {
     assert.notEqual(change((c) => { c.finance.balance = null }), base)
     assert.notEqual(change((c) => { c.arbitration.plaintiff.count = null }), base, '0 и пусто различаются')
     assert.notEqual(change((c) => { c.checks.reverse() }), base)
-    assert.notEqual(change((c) => { c.checks[1].tone = 'warning' }), base)
+    assert.notEqual(change((c) => { c.checks[1].text += '!' }), base, 'другой текст отметки — различие')
+    assert.notEqual(change((c) => { c.checks.pop() }), base, 'меньше отметок — различие')
+    // Тон вычисляется по правилам CHECK_TONE_RULES, которые расширяют: повторная выгрузка той же даты после обновления правил — то же содержание.
+    const tones = a.checks.map((c) => c.tone)
+    assert.equal(change((c) => { c.checks[1].tone = tones[1] === 'warning' ? 'neutral' : 'warning' }), base, 'другой тон одной отметки — то же значение')
+    assert.equal(change((c) => { for (const check of c.checks) check.tone = 'warning' }), base, 'другой тон всех отметок — то же значение')
+    assert.equal(change((c) => { for (const check of c.checks) delete check.tone }), base, 'сохранённая отметка без тона — то же значение')
     assert.notEqual(change((c) => { c.company.otherInfo += ' ' }), base)
     assert.equal(typeof base, 'string')
     assert.ok(!base.includes('fileName'))

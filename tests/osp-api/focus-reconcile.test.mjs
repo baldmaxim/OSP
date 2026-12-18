@@ -209,12 +209,22 @@ describe('сверка выгрузки Контур.Фокус с реестр�
       const res = run([fileRow({ values: { finance: { revenue: '1250.4' } } })], [a])
       assert.equal(res.unchanged, 1)
     })
-    it('та же дата, другое содержание — same_date_conflict; тон и порядок отметок значимы; 0 и null различаются', () => {
+    it('та же дата, другое содержание — same_date_conflict; текст и порядок отметок значимы; 0 и null различаются', () => {
       const base = old('2026-12-10')
       assert.deepEqual(codes(run([fileRow({ values: { finance: { revenue: '9' } } })], [base])), ['2:same_date_conflict'])
-      assert.deepEqual(codes(run([fileRow({ values: { checks: [{ text: 'Активность в течение года', tone: 'warning' }] } })], [base])), ['2:same_date_conflict'])
+      assert.deepEqual(codes(run([fileRow({ values: { checks: [{ text: 'Другая отметка', tone: 'neutral' }] } })], [base])), ['2:same_date_conflict'], 'другой текст отметки')
       assert.deepEqual(codes(run([fileRow({ values: { checks: [{ text: 'Б', tone: 'neutral' }, { text: 'А', tone: 'neutral' }] } })], [old('2026-12-10', { values: { checks: [{ text: 'А', tone: 'neutral' }, { text: 'Б', tone: 'neutral' }] } })])), ['2:same_date_conflict'])
       assert.deepEqual(codes(run([fileRow({ values: { enforcement: { count: 0, amount: null } } })], [old('2026-12-10', { values: { enforcement: { count: null, amount: null } } })])), ['2:same_date_conflict'])
+    })
+    it('та же дата, различается только тон отметок (правила тона расширили) — unchanged, а не same_date_conflict; запись не нужна', () => {
+      const stored = old('2026-12-10', { values: { checks: [{ text: 'Активность в течение года', tone: 'neutral' }, { text: 'Б', tone: 'neutral' }] } })
+      const res = run([fileRow({ values: { checks: [{ text: 'Активность в течение года', tone: 'warning' }, { text: 'Б', tone: 'warning' }] } })], [stored])
+      assert.equal(res.unchanged, 1)
+      assert.equal(res.updates.length, 0)
+      assert.equal(res.skips.length, 0)
+      assert.deepEqual(res.counts, { rows: 1, updated: 0, unchanged: 1, skippedRows: 0, byCode: {} })
+      // Порядок и текст по-прежнему значимы даже при том же тоне.
+      assert.deepEqual(codes(run([fileRow({ values: { checks: [{ text: 'Б', tone: 'warning' }, { text: 'Активность в течение года', tone: 'warning' }] } })], [stored])), ['2:same_date_conflict'])
     })
     it('та же дата: сравнение включает ОГРН и полное наименование результата — «заполнил бы ОГРН» уже конфликт, «осталось бы как есть» — нет', () => {
       const base = old('2026-12-10')
