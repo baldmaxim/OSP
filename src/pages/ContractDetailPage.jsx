@@ -21,6 +21,7 @@ import {
 import S3DocumentList from '../components/S3DocumentList'
 import ContractClausesTab from '../components/ContractClausesTab'
 import AccessDenied from '../components/AccessDenied'
+import ContractLawyerTab from '../components/contracts/ContractLawyerTab'
 import PsdcPanel from '../components/psdc/PsdcPanel'
 import FolderPathCell from '../components/FolderPathCell'
 import SignalLinkCell from '../components/SignalLinkCell'
@@ -54,6 +55,7 @@ const EVENT_LABEL = {
 
 const TABS = [
   { key: 'info', label: 'Информация' },
+  { key: 'lawyer', label: 'Работа юриста' },
   { key: 'psdc', label: 'ПСДЦ / ВОР' },
   { key: 'advances', label: 'Авансирование' },
   { key: 'clauses', label: 'Согласование' },
@@ -79,8 +81,6 @@ function ContractDetailPage() {
   // Сверка с Signal (интеграция 23.11.2026): включена на сервере и у человека есть доступ — строка «Путь к Signal» с состоянием,
   // списком файлов папки и действиями; иначе (и при сбое сервера) — прежняя ссылка SignalLinkCell.
   const [signalOn, setSignalOn] = useState(false)
-  const [notesDraft, setNotesDraft] = useState('')
-  const [savingNotes, setSavingNotes] = useState(false)
   // Всё дерево документа: сам договор и его ДС. Нужно и для сумм, и для навигации.
   const [family, setFamily] = useState([])
   // Юрист — учётка действующего юриста ОСП (utils/contractLawyer.js, 20270226): ФИО — из list_osp_lawyers.
@@ -103,6 +103,20 @@ function ContractDetailPage() {
     [contractId, userProfile],
   )
 
+  // «История» договора: читается отдельно — после каждой записи из вкладок карточки.
+  const fetchAuditLog = useCallback(async () => {
+    try {
+      const { data: logRows } = await db
+        .from('contract_audit_log')
+        .select('*')
+        .eq('contract_id', contractId)
+        .order('changed_at', { ascending: false })
+      setAuditLog(logRows || [])
+    } catch (err) {
+      console.warn('Не удалось обновить историю договора:', err.message)
+    }
+  }, [contractId])
+
   const fetchContract = useCallback(async () => {
     try {
       const { data, error } = await db
@@ -112,7 +126,6 @@ function ContractDetailPage() {
         .single()
       if (error) throw error
       setContract(data)
-      setNotesDraft(data?.notes || '')
 
       const { data: caRows } = await db
         .from('contract_attachments')
@@ -124,16 +137,11 @@ function ContractDetailPage() {
         .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0))
       setAttachments(list)
 
-      const { data: logRows } = await db
-        .from('contract_audit_log')
-        .select('*')
-        .eq('contract_id', contractId)
-        .order('changed_at', { ascending: false })
-      setAuditLog(logRows || [])
+      await fetchAuditLog()
     } catch (err) {
       console.error('Ошибка загрузки договора:', err.message)
     }
-  }, [contractId])
+  }, [contractId, fetchAuditLog])
 
   // Дерево документа грузим одним запросом по корню: и договор, и все его ДС.
   // Пока миграция с root_contract_id не применена, запрос падает — тогда просто
@@ -164,13 +172,22 @@ function ContractDetailPage() {
   }, [])
 
   // Ссылку на папку Signal меняет решение человека в строке «Путь к Signal»: перечитываем только её, остальная карточка
-  // (черновик примечания и т.п.) не трогается.
+  // (вкладки с несохранённым вводом и т.п.) не трогается.
   const refreshSignalLink = useCallback(async () => {
     try {
       const { data } = await db.from('contracts').select('signal_link').eq('id', contractId).single()
       if (data) setContract((prev) => (prev ? { ...prev, signal_link: data.signal_link ?? null } : prev))
     } catch { /* ссылка в карточке обновится при следующей загрузке */ }
   }, [contractId])
+
+  // Запись из вкладок карточки прошла: поля показанного документа (шапка, строки «Информации») меняются сразу, без перезагрузки.
+  const patchContract = useCallback((patch) => {
+    setContract((prev) => (prev ? { ...prev, ...patch } : prev))
+  }, [])
+  // …и вместе с «Историей»: журнал и дерево ДС (статусы) перечитываются.
+  const afterWrite = useCallback(async () => {
+    await Promise.all([fetchAuditLog(), fetchFamily()])
+  }, [fetchAuditLog, fetchFamily])
 
   const docIndex = useMemo(() => buildDocIndex(family), [family])
   const rootDoc = rootId ? docIndex.byId.get(rootId) : null
@@ -235,30 +252,6 @@ function ContractDetailPage() {
 
   const currency = shown?.currency || 'RUB'
   const money = (amount) => formatMoney(amount, currency) || '—'
-
-  // --- Примечание (task 185) ---
-  const handleSaveNotes = async () => {
-    const next = notesDraft.trim() || null
-    if ((contract?.notes || null) === next) return
-    setSavingNotes(true)
-    try {
-      const { error } = await db.from('contracts').update({ notes: next }).eq('id', contractId)
-      if (error) throw error
-      await logEvent('field_updated', {
-        fieldName: 'notes',
-        oldValue: contract?.notes ?? null,
-        newValue: next,
-        description: next ? (contract?.notes ? 'Примечание обновлено' : 'Добавлено примечание') : 'Примечание удалено',
-      })
-      setContract(prev => ({ ...prev, notes: next }))
-      fetchContract()
-    } catch (err) {
-      console.error('Ошибка сохранения примечания:', err.message)
-      alert('Ошибка: ' + err.message)
-    } finally {
-      setSavingNotes(false)
-    }
-  }
 
   // --- Авансирование ---
   const handleSaveAdvance = async (e) => {
@@ -599,30 +592,22 @@ function ContractDetailPage() {
             </div>
           )}
 
-          {!hideNotes && (
-          <div className="contract-section contract-section-wide">
-            <h3>Примечание</h3>
-            <textarea
-              className="contract-notes"
-              value={notesDraft}
-              onChange={(e) => setNotesDraft(e.target.value)}
-              placeholder="Свободный текст: важные нюансы, договорённости, статус согласования и т.п."
-              rows={4}
-              readOnly={!canEditContracts}
-              disabled={!canEditContracts}
-            />
-            {canEditContracts && (
-              <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', alignItems: 'center' }}>
-                <button type="button" className="btn-primary" onClick={handleSaveNotes} disabled={savingNotes || (contract.notes || '') === notesDraft.trim()}>
-                  {savingNotes ? 'Сохранение…' : 'Сохранить'}
-                </button>
-                {contract.notes && contract.notes !== notesDraft && (
-                  <button type="button" className="btn-secondary" onClick={() => setNotesDraft(contract.notes || '')}>Отменить</button>
-                )}
-              </div>
-            )}
-          </div>
-          )}
+        </div>
+      )}
+
+      {/* ВКЛАДКА: Работа юриста (статус, юрист, даты, примечание юриста, приложения) — и у договора, и у ДС */}
+      {activeTab === 'lawyer' && (
+        <div className="contract-detail-grid cl-tab">
+          <ContractLawyerTab
+            key={contract.id}
+            contract={contract}
+            employees={employees}
+            canEdit={canEditContracts && !isDeleted}
+            hideNotes={hideNotes}
+            actorName={userProfile?.full_name}
+            onPatch={patchContract}
+            onWritten={afterWrite}
+          />
         </div>
       )}
 

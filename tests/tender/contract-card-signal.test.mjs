@@ -183,7 +183,9 @@ describe('Путь к Signal в карточке договора', { skip: !lau
     const { page, errors, close } = await open('ctr-25')
     try {
       assert.equal((await rowOf(page).locator('.info-value').textContent()).trim(), '—')
-      assert.equal(await rowOf(page).locator('button').count(), 0)
+      // Кнопок Signal («Сверить…», «Отвязать») нет; кнопка «Указать» (правка путей, с 18.12.2026 есть у каждой строки пути) — не Signal.
+      assert.equal(await rowOf(page).locator('.info-value button').count(), 0)
+      assert.equal(await rowOf(page).locator('button:not(.cd-path-edit)').count(), 0)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
