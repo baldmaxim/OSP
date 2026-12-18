@@ -233,9 +233,9 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     assert.deepEqual(components.schemas.RequestType.enum, ['dp', 'ds', 'dp_conclusion'])
   })
 
-  it('словари: статус записи реестра — STATUS_OPTIONS страницы реестра; роли — ROLES портала; категории файлов — константы кода и умолчание базы', () => {
-    const options = read('src', 'pages', 'ContractsPage.jsx')
-    const block = options.slice(options.indexOf('const STATUS_OPTIONS = ['), options.indexOf(']', options.indexOf('const STATUS_OPTIONS = [')))
+  it('словари: статус записи реестра — STATUS_OPTIONS из utils/contractStatus; роли — ROLES портала; категории файлов — константы кода и умолчание базы', () => {
+    const options = read('src', 'utils', 'contractStatus.js')
+    const block = options.slice(options.indexOf('export const STATUS_OPTIONS = ['), options.indexOf(']', options.indexOf('export const STATUS_OPTIONS = [')))
     assert.deepEqual(dictionary('ContractStatus'), [...block.matchAll(/value: '([a-z_]+)'/g)].map((m) => m[1]))
     const roles = read('src', 'contexts', 'roleConstants.js')
     assert.deepEqual(sorted(dictionary('ActorRole')), sorted([...roles.slice(roles.indexOf('export const ROLES'), roles.indexOf('}', roles.indexOf('export const ROLES'))).matchAll(/'([a-z_]+)'/g)].map((m) => m[1])))

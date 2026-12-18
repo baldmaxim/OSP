@@ -31,8 +31,10 @@ const currentRole = () => {
   try { return localStorage.getItem('userRole') || null } catch { return null }
 }
 
-// Универсальная запись в аудит-лог (task 187): одна строка «Истории» договора. Сбой журнала не роняет действие —
-// пишем в консоль и идём дальше. payload: { fieldName, oldValue, newValue, description }; actorName — ФИО автора.
+// Универсальная запись в аудит-лог (task 187): одна строка «Истории» договора. Исключение при записи (сеть, сбой клиента)
+// не роняет действие: оно ловится и уходит в консоль. Ответ базы `{ error }` адаптер db НЕ бросает — такая ошибка журнала
+// молча пропускается (как было в прежних копиях реестра и карточки; тесты страниц падают на ошибках консоли, поэтому
+// поведение не менялось). payload: { fieldName, oldValue, newValue, description }; actorName — ФИО автора.
 export async function logContractEvent(contractId, eventType, payload = {}, actorName = null) {
   if (!contractId || !eventType) return
   try {

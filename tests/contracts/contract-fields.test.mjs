@@ -37,7 +37,8 @@ before(async () => {
 })
 
 // Записывающая база: contracts.update(patch).eq('id', id) и contract_audit_log.insert(rows). Порядок вызовов — в calls.
-function makeDb({ updateError = null, updateThrows = null, insertThrows = null } = {}) {
+// insertThrows — запись журнала бросает исключение; insertError — адаптер db возвращает { error } и не бросает.
+function makeDb({ updateError = null, updateThrows = null, insertThrows = null, insertError = null } = {}) {
   const calls = []
   return {
     calls,
@@ -55,7 +56,7 @@ function makeDb({ updateError = null, updateThrows = null, insertThrows = null }
         async insert(rows) {
           calls.push({ op: 'insert', table, rows })
           if (insertThrows) throw insertThrows
-          return { error: null }
+          return { error: insertError }
         },
       }
     },
@@ -121,11 +122,18 @@ describe('«История» договора: logContractEvent', () => {
     assert.deepEqual(fake.calls, [])
   })
 
-  it('сбой журнала не роняет действие: ошибка уходит в консоль', async () => {
+  it('исключение при записи журнала не роняет действие: оно уходит в консоль', async () => {
     useDb(makeDb({ insertThrows: new Error('журнал недоступен') }))
     await assert.doesNotReject(svc.logContractEvent('c-1', 'created', { description: 'x' }))
     assert.equal(consoleErrors.length, 1)
     assert.match(consoleErrors[0], /журнал недоступен/)
+  })
+
+  it('ответ базы { error } на запись журнала молча пропускается, как в прежних копиях: консоль чиста', async () => {
+    const fake = useDb(makeDb({ insertError: { code: '42501', message: 'нет права на журнал' } }))
+    await assert.doesNotReject(svc.logContractEvent('c-1', 'created', { description: 'x' }))
+    assert.equal(fake.calls.length, 1, 'запись пробовали')
+    assert.deepEqual(consoleErrors, [], 'тесты страниц падают на ошибках консоли — поведение закреплено')
   })
 })
 
@@ -232,12 +240,20 @@ describe('запись поля: saveContractField', () => {
     assert.deepEqual(fake.calls.map((c) => c.op), ['update', 'insert'])
   })
 
-  it('сбой журнала не ломает результат: поле записано', async () => {
+  it('исключение журнала не ломает результат: поле записано', async () => {
     const fake = useDb(makeDb({ insertThrows: new Error('журнал недоступен') }))
     const res = await svc.saveContractField({ contractId: 'c-1', field: 'notes', value: 'новое', contract, employees: people })
     assert.deepEqual(res, { ok: true, changed: true, value: 'новое' })
     assert.equal(fake.calls[0].op, 'update')
     assert.equal(consoleErrors.length, 1)
+  })
+
+  it('ответ { error } на запись журнала не ломает результат: поле записано, консоль чиста', async () => {
+    const fake = useDb(makeDb({ insertError: { code: '42501', message: 'нет права на журнал' } }))
+    const res = await svc.saveContractField({ contractId: 'c-1', field: 'notes', value: 'новое', contract, employees: people })
+    assert.deepEqual(res, { ok: true, changed: true, value: 'новое' })
+    assert.deepEqual(fake.calls.map((c) => c.op), ['update', 'insert'])
+    assert.deepEqual(consoleErrors, [])
   })
 
   it('отказ базы — { ok: false, message }: журнала и onSaved нет', async () => {
@@ -336,10 +352,18 @@ describe('смена статуса: saveContractStatus', () => {
     assert.equal(consoleErrors.length, 1)
   })
 
-  it('сбой журнала не ломает результат', async () => {
+  it('исключение журнала не ломает результат', async () => {
     useDb(makeDb({ insertThrows: new Error('журнал недоступен') }))
     const res = await svc.saveContractStatus({ contractId: 'c-1', status: 'completed', oldStatus: 'in_work' })
     assert.deepEqual(res, { ok: true })
+  })
+
+  it('ответ { error } на запись журнала не ломает результат, консоль чиста', async () => {
+    const fake = useDb(makeDb({ insertError: { code: '42501', message: 'нет права на журнал' } }))
+    const res = await svc.saveContractStatus({ contractId: 'c-1', status: 'completed', oldStatus: 'in_work' })
+    assert.deepEqual(res, { ok: true })
+    assert.deepEqual(fake.calls.map((c) => c.op), ['update', 'insert'])
+    assert.deepEqual(consoleErrors, [])
   })
 })
 
