@@ -5,15 +5,16 @@
 //   • представления из allow.tables (в том числе через другие представления): information_schema.view_column_usage × пять защищённых колонок — пусто;
 //   • функции из allow.rpc: pg_proc.prorettype = public.counterparties (и SETOF, и массив, и OUT-параметр такого типа) — пусто; тела, которые отдают строку
 //     контрагента как json (to_jsonb(c), row_to_json(cp)), — пусто.
-// Стенд — слепок схемы прода (startSnapshot) + миграции, применённые после него. Пять колонок в слепке ещё нет (их добавит миграция 20270330 шага A1, на этой
-// ветке её пока нет), поэтому тест добавляет их к counterparties сам: уже созданные представления «*» не расширяют, а вот новые «SELECT *» — расширяют.
-// Когда миграция будет на ветке, проверка на её схеме — тот же audit(): назвать нужную базу в startSnapshot и накатить миграции. Самопроверка: на заведомо
-// плохих представлениях и функциях, созданных в той же базе, audit() находит их — иначе «пусто» ничего не значит. Нужен Docker; под flock тяжёлых прогонов.
+// Стенд — слепок схемы прода с мини-заготовкой базы Яндекса (startFocusBaseStand: реестры, ключи API, «Обмен справочников», журнал действий) и НАСТОЯЩИМИ
+// миграциями этапа 2 — 20270330 (пять колонок counterparties, таблица заданий, триггеры) и 20270331 (семейство ключей), как на базе после выкладки. Ранее колонки
+// добавлялись вручную, потому что миграции на ветке не было. Самопроверка: на заведомо плохих представлениях и функциях, созданных в той же базе, audit() находит
+// их — иначе «пусто» ничего не значит. Нужен Docker; под flock тяжёлых прогонов.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter } from './lib/stand.mjs'
+import { ROOT, skipReason, psqlAt } from './lib/stand.mjs'
+import { startFocusBaseStand } from './lib/focus-stand.mjs'
 
 const DATA = path.join(ROOT, 'server', 'osp-api', 'src', 'data')
 const read = (name) => JSON.parse(fs.readFileSync(path.join(DATA, name), 'utf8'))
@@ -61,19 +62,28 @@ function audit(port, { views, functions }) {
 
 describe('представления и функции шлюза не отдают строки counterparties: проверка по каталогу базы', { skip: skipReason(), timeout: 900000 }, () => {
   let db
+  let tmp
   before(() => {
-    db = startSnapshot()
+    const stand = startFocusBaseStand()
+    ;({ db, tmp } = stand)
     try {
-      for (const m of appliedAfter()) psqlAt(db.port, null, { file: path.join(ROOT, 'supabase', 'migrations', m) })
-      // Колонки миграции A1 — как на базе после неё. Уже созданные представления «*» не расширяют.
-      psqlAt(db.port, `alter table public.counterparties add column if not exists focus_data jsonb, add column if not exists focus_report_date date,
-        add column if not exists focus_imported_at timestamptz, add column if not exists ogrn text, add column if not exists full_name text`)
+      // Статус «Неактивна» (20270317) — как у воркера: слепок прода его ещё не знает; затем миграции этапа 2 как есть.
+      for (const m of ['20270317_counterparty_status_inactive', '20270330_counterparty_focus', '20270331_api_keys_counterparties']) {
+        psqlAt(db.port, null, { file: path.join(ROOT, 'migration', 'yandex', `${m}.sql`) })
+      }
+      const columns = psqlAt(db.port, `select column_name from information_schema.columns where table_schema = 'public' and table_name = 'counterparties'
+        and column_name = any(${array(PROTECTED)}) order by 1`).split('\n').filter(Boolean)
+      if (columns.join(',') !== [...PROTECTED].sort().join(',')) throw new Error(`после миграции 20270330 у counterparties нет всех защищённых колонок: ${columns}`)
     } catch (e) {
       db.stop()
+      fs.rmSync(tmp, { recursive: true, force: true })
       throw e
     }
   })
-  after(() => db?.stop())
+  after(() => {
+    db?.stop()
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true })
+  })
 
   it('самопроверка: заведомо плохие представления и функции находятся, хорошие — нет', () => {
     psqlAt(db.port, `

@@ -14,7 +14,7 @@
 //   • журнал вызовов не ждёт блокировки ключа (FOR SHARE применения импорта): запись журнала есть, ожидания lock_timeout нет.
 // Нужны зависимости сервера (npm ci --prefix server/osp-api) и PostgreSQL 17 (Docker: PG_TEST_MODE=docker). Без них БД-часть пропускается — это
 // не прохождение; проверки заголовков (без базы) идут всегда.
-import { describe, it, before, after } from 'node:test'
+import { describe, it, before, after, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -29,6 +29,7 @@ import { SECRET, projectKey } from './lib/tokens.mjs'
 import { DEFAULT_LIMITS } from '../../server/osp-api/src/lib/limits.js'
 import { GUARD_CAPABILITY } from '../../server/osp-api/src/lib/dbProtectedColumns.js'
 import { FOCUS_PARSE_LIMITS } from '../../server/osp-api/src/lib/focus/limits.js'
+import { safeFileName, MAX_FILE_NAME_CHARS } from '../../server/osp-api/src/lib/focus/focusData.js'
 import { focusBook, text, num, STYLE, fakeInn10, fakeOgrn13 } from './lib/focus-xlsx-builder.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -85,12 +86,21 @@ describe('приём выгрузки: имя файла, дата отчёта 
     assert.notEqual(nfd, 'Мой_отчёт-2026-12-10.xlsx')
     assert.equal(mod.decodeFileName(enc(nfd)), 'Мой_отчёт-2026-12-10.xlsx')
     assert.equal(mod.decodeFileName('%20a.xlsx%20'), 'a.xlsx', 'пробелы по краям отбрасываются')
-    assert.equal(mod.decodeFileName(enc('х'.repeat(255))).length, 255)
+    // Предел — предел хранилища (200): имя длиннее оно резало бы вместе с расширением. Принятое имя хранилище не меняет ни на знак.
+    assert.equal(MAX_FILE_NAME_CHARS, 200)
+    const longest = `${'х'.repeat(MAX_FILE_NAME_CHARS - 5)}.xlsx`
+    assert.equal(mod.decodeFileName(enc(longest)), longest)
+    assert.equal(safeFileName(longest), longest)
+    const emoji = '😀'.repeat(MAX_FILE_NAME_CHARS)
+    assert.equal(mod.decodeFileName(enc(emoji)), emoji, 'знаки по четыре байта (по 12 знаков в percent-кодировке) укладываются в предел заголовка')
+    assert.equal(safeFileName(emoji), emoji)
+    assert.equal(mod.decodeFileName(enc(`${longest}х`)), null, 'на знак длиннее — отказ, а не обрезка с потерей «.xlsx»')
+    for (const ok of ['Мои_контрагенты-2026-12-10.xlsx', 'a b.xlsx', 'а.xlsx', 'file(1).xlsx', "o'brien.xlsx"]) assert.equal(safeFileName(ok), ok)
   })
 
   it('имя: неверная кодировка, пустое, путь, управляющие и невидимые знаки, слишком длинное, не ASCII в заголовке — отказ', () => {
     for (const bad of ['%FF.xlsx', '%C0%AF.xlsx', '%ED%A0%80.xlsx', 'a%.xlsx', 'a%2.xlsx', '', '%20%20', '%09', '%2E%2E%2Fx.xlsx', 'a%5Cb.xlsx', '%2Fetc%2Fpasswd',
-      '%00a.xlsx', 'a%0Ab.xlsx', 'a%0D%0Ab.xlsx', 'a%E2%80%AEgnp.xlsx', 'a%E2%80%8Bb.xlsx', 'a%E2%80%A8b.xlsx', 'a%C2%85b.xlsx', '..', '.', enc('х'.repeat(256)),
+      '%00a.xlsx', 'a%0Ab.xlsx', 'a%0D%0Ab.xlsx', 'a%E2%80%AEgnp.xlsx', 'a%E2%80%8Bb.xlsx', 'a%E2%80%A8b.xlsx', 'a%C2%85b.xlsx', '..', '.', enc('х'.repeat(201)),
       'Мои_контрагенты.xlsx', 'a\tb', 'a\u0001b']) {
       assert.equal(mod.decodeFileName(bad), null, JSON.stringify(bad))
     }
@@ -108,6 +118,12 @@ describe('приём выгрузки: имя файла, дата отчёта 
     assert.equal(parse({ 'x-focus-file-name': enc('выгрузка.xlsx'), 'x-focus-report-date': '2026-12-18' }).ok, true, 'сегодня по Москве — не будущее')
     assert.match(parse({ 'x-focus-file-name': enc('выгрузка.xlsx'), 'x-focus-report-date': '2026-12-19' }).text, /в будущем/)
     assert.match(parse({ 'x-focus-file-name': enc(NAME_OF('2027-01-01')) }).text, /в будущем/)
+    // Нижняя граница — 2000-01-01: год 0000 календарно «верен», но PostgreSQL отвечает 22008 уже после всего тела.
+    for (const old of ['0000-01-01', '0001-06-15', '1999-12-31']) {
+      assert.match(parse({ 'x-focus-file-name': enc('выгрузка.xlsx'), 'x-focus-report-date': old }).text, /раньше 2000-01-01/, old)
+    }
+    assert.equal(parse({ 'x-focus-file-name': enc('выгрузка.xlsx'), 'x-focus-report-date': '2000-01-01' }).ok, true)
+    assert.match(parse({ 'x-focus-file-name': enc('Мои_контрагенты-0000-01-01.xlsx') }).text, /раньше 2000-01-01/)
     for (const bad of ['2026-1-1', '2026-02-30', '2026-13-01', '10.12.2026', '2026-12-10T00:00:00Z', '', '2026-12-10, 2026-12-10']) {
       assert.match(parse({ 'x-focus-file-name': enc('выгрузка.xlsx'), 'x-focus-report-date': bad }).text, /ГГГГ-ММ-ДД/, JSON.stringify(bad))
     }
@@ -220,7 +236,7 @@ describe('внешний API «Контрагенты»: загрузка выг
   }
 
   // Приложение. flag/pinned — приём и граница выпуска; worker — настройки воркера; parse — свой разбор (по умолчанию настоящий, с ожиданием parseGate).
-  async function makeApp({ limits = {}, createDb = null, flag = true, pinned = true, worker = {}, schemaTtl = 0 } = {}) {
+  async function makeApp({ limits = {}, createDb = null, flag = true, pinned = true, worker = {}, schemaTtl = 0, imports = {} } = {}) {
     const dir = fs.mkdtempSync(path.join(tmp, 'app-'))
     const readOnlyFile = path.join(dir, 'db-readonly')
     if (pinned) fs.writeFileSync(path.join(dir, 'required-capabilities'), `${GUARD_CAPABILITY}\n`)
@@ -237,7 +253,7 @@ describe('внешний API «Контрагенты»: загрузка выг
       deps: {
         ...defaultDeps, ...(createDb ? { createDb } : {}),
         focusImport: { parseChild: (bytes, options) => Promise.resolve(parseGate).then(() => runFocusParseChild(bytes, options)), options: { worker: { firstDelayMs: 20, tickMs: 60, schemaRecheckMs: 100, retryDelaysMs: [0, 0], ...worker } } },
-        counterpartiesImports: { schemaCheckMs: { ok: schemaTtl, miss: schemaTtl } },
+        counterpartiesImports: { schemaCheckMs: { ok: schemaTtl, miss: schemaTtl }, ...imports },
       },
       limits: {
         ...DEFAULT_LIMITS, counterpartiesPerKey: { max: 1e6, windowMs: 60_000 }, counterpartiesImportPerKey: { max: 1e6, windowMs: 60_000 },
@@ -314,6 +330,7 @@ describe('внешний API «Контрагенты»: загрузка выг
       socket.on('error', () => settle({ status: null, ms: Date.now() - t0 }))
       socket.on('close', () => settle({ status: null, ms: Date.now() - t0 }))
     })
+    const closed = new Promise((resolve) => socket.on('close', () => resolve(Date.now() - t0)))
     const lines = [`POST ${urlPath} HTTP/1.1`, 'Host: 127.0.0.1', ...(keyHeader !== null ? [keyHeader] : key ? [`X-API-Key: ${key.secret}`] : []),
       ...(type ? [`Content-Type: ${type}`] : []), ...(name !== null ? [`X-Focus-File-Name: ${encodeURIComponent(name)}`] : []),
       declared === null ? 'Transfer-Encoding: chunked' : `Content-Length: ${declared}`, ...extra]
@@ -323,7 +340,7 @@ describe('внешний API «Контрагенты»: загрузка выг
       socket.write(declared === null ? Buffer.concat([Buffer.from(`${n.toString(16)}\r\n`), junk(n), Buffer.from('\r\n')]) : junk(n))
     }
     send(sendBytes)
-    return { socket, response, send, destroy: () => socket.destroy() }
+    return { socket, response, send, closed, destroy: () => socket.destroy() }
   }
   // Отказ приходит до конца тела: заявлено много, передано мало, ответ — сразу.
   async function refusedBeforeBody(target, key, status, code, opts = {}) {
@@ -397,6 +414,11 @@ describe('внешний API «Контрагенты»: загрузка выг
     K.rates = await issue('Расценки', ['kp', 'supply', 'larix'])
     K.estimat = await issue('EstiMat', ['estimat'])
     K.docs = await issue('Выгрузка заявок', ['doc_review'])
+  })
+
+  // Каждому тесту — свои дополнительные приложения (у каждого свой пул подключений): без закрытия они исчерпали бы max_connections базы (53300).
+  afterEach(async () => {
+    for (const instance of apps.splice(1)) await instance.close().catch(() => {})
   })
 
   after(async () => {
@@ -713,6 +735,8 @@ describe('внешний API «Контрагенты»: загрузка выг
     await refusedBeforeBody(app, K.import, 400, 'OSP_BAD_REQUEST', { name: null })
     await refusedBeforeBody(app, K.import, 400, 'OSP_BAD_REQUEST', { name: 'книга.xlsx' }) // даты нет ни в имени, ни в заголовке
     await refusedBeforeBody(app, K.import, 400, 'OSP_BAD_REQUEST', { name: 'книга.xlsx', extra: ['X-Focus-Report-Date: 2999-01-01'] }) // будущая дата
+    await refusedBeforeBody(app, K.import, 400, 'OSP_BAD_REQUEST', { name: 'книга.xlsx', extra: ['X-Focus-Report-Date: 0000-01-01'] }) // год 0000: PostgreSQL отвечал бы 22008 после тела
+    await refusedBeforeBody(app, K.import, 400, 'OSP_BAD_REQUEST', { name: `${'х'.repeat(196)}.xlsx`, extra: ['X-Focus-Report-Date: 2026-12-10'] }) // 201 знак: хранилище отрезало бы «.xlsx»
     await refusedBeforeBody(app, K.import, 400, 'OSP_BAD_REQUEST', { extra: ['X-Focus-Report-Date: 2026-12-09'] }) // имя говорит 2026-12-10
     await refusedBeforeBody(app, K.import, 400, 'OSP_BAD_REQUEST', { extra: ['Idempotency-Key: ' + 'k'.repeat(201)] })
     await refusedBeforeBody(app, K.import, 400, 'OSP_BAD_REQUEST', { extra: ['X-Focus-Report-Date: 2026-12-10', 'X-Focus-Report-Date: 2026-12-10'] })
@@ -940,6 +964,158 @@ describe('внешний API «Контрагенты»: загрузка выг
     assert.ok(!logs.join('\n').includes('osp_fake-key'), 'ключа нет в журнале службы')
   })
 
+  it('место не освобождается, пока тело держит обработчик: клиент оборвал запрос во время постановки — байты и место ключа свободны только после её конца, а отменённая запись задания не создаёт', async () => {
+    await idle()
+    let armed = null
+    // База, которая «зависает» на постановке и не слышит отмену (запись, которую нельзя оборвать вовремя): держит тело файла в памяти.
+    const wrapDb = (opts) => {
+      const real = defaultDeps.createDb(opts)
+      return { ...real, write: async (who, fn, o) => {
+        if (armed && o?.reportCommitUncertain && !armed.taken) {
+          armed.taken = true
+          armed.entered()
+          await armed.gate
+        }
+        return real.write(who, fn, o)
+      } }
+    }
+    const held = await makeApp({ createDb: wrapDb, limits: { counterpartiesImportBodyBudgetBytes: 30 * MIB, counterpartiesImportConcurrentPerKey: 1 } })
+    let entered
+    let open
+    armed = { taken: false, entered: () => entered(), gate: new Promise((resolve) => { open = resolve }) }
+    const inQueue = new Promise((resolve) => { entered = resolve })
+    const before = jobsOf(K.import)
+    // A: файл 20 МиБ передан целиком, постановка зависла; клиент уходит.
+    const a = raw(held, { key: K.import, declared: 20 * MIB, sendBytes: 20 * MIB })
+    await Promise.race([inQueue, sleep(10000).then(() => { throw new Error('постановка не началась') })])
+    a.destroy()
+    await a.closed
+    await sleep(200)
+    // Соединение закрыто, но тело ещё в памяти: бюджет (30 − 20 < 20) и место ключа (одна одновременная загрузка) заняты.
+    const noBudget = await refusedBeforeBody(held, K.import2, 429, 'OSP_RATE_LIMIT', { declared: 20 * MIB })
+    assert.match(noBudget.body.error, /принимает другие файлы/, 'общий бюджет держится за тело, а не за соединение')
+    const noSlot = await refusedBeforeBody(held, K.import, 429, 'OSP_RATE_LIMIT', { declared: 1024, sendBytes: 512 })
+    assert.match(noSlot.body.error, /ещё выполняются/, 'место ключа держится, пока тело в памяти')
+    // Постановка закончилась (запись отменена обрывом клиента) — место свободно; задания для ушедшего клиента нет.
+    open()
+    let freed = null
+    for (let i = 0; i < 60 && !freed; i++) {
+      const res = await upload(K.import2, junk(20 * MIB, 5), { target: held })
+      if (res.status === 202) freed = res
+      else { assert.equal(res.status, 429); await sleep(100) }
+    }
+    assert.ok(freed, 'после конца постановки бюджет освобождён')
+    assert.equal(jobsOf(K.import), before, 'обрыв клиента отменил запись: задания нет')
+    assert.equal((await upload(K.import, junk(1024, 6), { target: held })).status, 202, 'место ключа освобождено')
+    await idle()
+  })
+
+  it('общий срок постановки меньше срока прокси: зависшая запись отменяется по сроку — 503 OSP_UNAVAILABLE, задание не создано, место свободно', async () => {
+    await idle()
+    let armed = false
+    const wrapDb = (opts) => {
+      const real = defaultDeps.createDb(opts)
+      return { ...real, write: async (who, fn, o) => {
+        if (armed && o?.reportCommitUncertain) {
+          await new Promise((resolve, reject) => {
+            o.signal.addEventListener('abort', () => reject(Object.assign(new Error('отмена'), { code: 'OSP_DB_CANCELLED' })), { once: true })
+          })
+        }
+        return real.write(who, fn, o)
+      } }
+    }
+    const slow = await makeApp({ createDb: wrapDb, imports: { enqueueDeadlineMs: 400 } })
+    const before = jobsOf(K.import3)
+    armed = true
+    const t0 = Date.now()
+    const res = await upload(K.import3, focusBook([companyRow({ name: 'Срок', inn: nextInn() })]), { target: slow, idem: 'deadline-1' })
+    armed = false
+    assertError(res, 503, 'OSP_UNAVAILABLE')
+    assert.equal(res.headers['retry-after'], '60')
+    assert.ok(Date.now() - t0 < 5000, 'ответ службы пришёл по сроку, а не после 60 секунд прокси')
+    assert.equal(jobsOf(K.import3), before)
+    // Повтор с тем же ключом повтора — обычная постановка.
+    const again = await upload(K.import3, focusBook([companyRow({ name: 'Срок', inn: nextInn() })]), { target: slow, idem: 'deadline-1' })
+    assert.equal(again.status, 202, again.text)
+    await waitJob(K.import3, again.json().jobId)
+    // Значение по умолчанию — меньше proxy_read_timeout обоих nginx (60 и 65 с).
+    const code = read('server', 'osp-api', 'src', 'routes', 'counterpartiesImports.js')
+    assert.match(code, /ENQUEUE_DEADLINE_MS = 45_000/)
+    await idle()
+  })
+
+  it('срок на передачу тела: стоящая и «капающая» по килобайту передача обрывается по сроку (а не по паузе между чтениями), место освобождается, в журнале — 408 body_timeout; быстрая загрузка не затронута', async () => {
+    // Срок = база 300 мс + заявленный размер при 10 МиБ/с: 20 МиБ → 2,3 с; без длины — предел файла: 25 МиБ → 3,3 с.
+    const quick = await makeApp({ limits: { counterpartiesImportBodyBaseMs: 300, counterpartiesImportBodyMinBytesPerSec: 10 * MIB } })
+    const key = await issue('Срок тела', ['counterparties_focus_import'])
+    // 1. Стоит: заголовки и 64 КиБ, дальше тишина.
+    const idleOne = raw(quick, { key, declared: 20 * MIB, sendBytes: 64 * 1024 })
+    const idleMs = await Promise.race([idleOne.closed, sleep(8000).then(() => null)])
+    assert.ok(idleMs !== null, 'соединение закрыто службой')
+    assert.ok(idleMs >= 2000 && idleMs < 5000, `закрыто через ${idleMs} мс (срок — около 2300)`)
+    // 2. Капает: 1 КиБ каждые 50 мс — паузы короткие (client_body_timeout не сработал бы), но срок общий.
+    const drip = raw(quick, { key, declared: 20 * MIB, sendBytes: 1024 })
+    const tick = setInterval(() => { try { drip.send(1024) } catch { /* соединение уже закрыто */ } }, 50)
+    const dripMs = await Promise.race([drip.closed, sleep(8000).then(() => null)])
+    clearInterval(tick)
+    assert.ok(dripMs !== null && dripMs >= 2000 && dripMs < 5000, `капающая передача закрыта через ${dripMs} мс`)
+    // 3. Без Content-Length срок — как для предела файла (25 МиБ → около 3,3 с).
+    const chunked = raw(quick, { key, declared: null, sendBytes: 1024 })
+    const chunkedMs = await Promise.race([chunked.closed, sleep(9000).then(() => null)])
+    assert.ok(chunkedMs !== null && chunkedMs >= 3000 && chunkedMs < 6000, `chunked закрыт через ${chunkedMs} мс`)
+    // Место ключа и бюджет свободны: полный файл принимается сразу.
+    const body = focusBook([companyRow({ name: 'Срок тела', inn: nextInn() })])
+    const ok = await upload(key, body, { target: quick })
+    assert.equal(ok.status, 202, ok.text)
+    // Журнал: три записи 408 с причиной body_timeout (строка пишется сразу — ответа у оборванного запроса нет).
+    const log = await calls(key, 4)
+    assert.deepEqual(log.filter((c) => c.status === 408).map((c) => [c.resource, c.reason]), Array(3).fill(['counterparties_focus_import', 'body_timeout']))
+    await waitJob(key, ok.json().jobId, { target: quick })
+    await idle()
+  })
+
+  it('доля одного ключа в бюджете — не больше одного предела файла: ключ с файлом на 25 МиБ в передаче не выбирает весь бюджет (50 МиБ), другой ключ принимается', async () => {
+    await idle()
+    // Ключ A передаёт файл без длины (резерв 25 МиБ из 50).
+    const a1 = raw(app, { key: K.import, declared: null, sendBytes: 1024 })
+    await sleep(200)
+    // Второй такой же у A — у ключа уже предельная доля (одновременных загрузок по настройке две, но байт больше нет).
+    const second = await refusedBeforeBody(app, K.import, 429, 'OSP_RATE_LIMIT', { declared: null, sendBytes: 1024 })
+    assert.match(second.body.error, /уже передаёт файл/)
+    // Даже небольшой файл сверх предельной доли отказан, пока она занята.
+    await refusedBeforeBody(app, K.import, 429, 'OSP_RATE_LIMIT', { declared: 1024, sendBytes: 512 })
+    // Ключ B: 20 МиБ помещаются (25 + 20 ≤ 50) — запрос ждёт тело, а не получает отказ.
+    const b = raw(app, { key: K.import2, declared: 20 * MIB, sendBytes: 64 * 1024 })
+    assert.equal(await Promise.race([b.response, sleep(400).then(() => 'ждёт тело')]), 'ждёт тело')
+    // Ключ C: ещё 20 МиБ — общий бюджет (25 + 20 + 20 > 50) отказывает по общей причине, не по доле ключа.
+    const c = await refusedBeforeBody(app, K.import3, 429, 'OSP_RATE_LIMIT', { declared: 20 * MIB })
+    assert.match(c.body.error, /принимает другие файлы/)
+    // Журнал: отказ по доле ключа — причина busy.
+    const log = await calls(K.import)
+    assert.ok(log.some((c2) => c2.status === 429 && c2.reason === 'busy'))
+    a1.destroy()
+    b.destroy()
+    await a1.closed
+    await sleep(100)
+    assert.equal((await upload(K.import, focusBook([companyRow({ name: 'Доля ключа', inn: nextInn() })]))).status, 202, 'после освобождения доля свободна')
+    await idle()
+  })
+
+  it('дата отчёта: год 0000 и раньше 2000-01-01 отказаны до тела (400) и самим хранилищем (invalid_request), а не 500 после всего тела', async () => {
+    const before = jobsOf(K.import)
+    for (const date of ['0000-01-01', '0001-12-31', '1999-12-31']) {
+      const res = await upload(K.import, junk(100), { name: 'книга.xlsx', date })
+      assert.match(assertError(res, 400, 'OSP_BAD_REQUEST').error, /раньше 2000-01-01/, date)
+      await assert.rejects(app.focusImport.enqueue({ apiKeyId: K.import.key.id, idempotencyKey: null, fileName: 'a.xlsx', reportDate: date, bytes: junk(10), sha256: sha(junk(10)) }),
+        (e) => e.code === 'invalid_request' && e.why === 'report_date', date)
+    }
+    assert.equal(jobsOf(K.import), before)
+    const edge = await upload(K.import, junk(100, 4), { name: 'книга.xlsx', date: '2000-01-01' })
+    assert.equal(edge.status, 202, edge.text)
+    assert.equal(table(`select to_char(report_date, 'YYYY-MM-DD') from osp_private.counterparty_focus_import_jobs where id = '${edge.json().jobId}'`)[0][0], '2000-01-01')
+    await idle()
+  })
+
   it('схемы нет: таблицы заданий нет — 503 OSP_SCHEMA_MISSING до тела и при чтении хода; после возврата таблицы приём работает без перезапуска', async () => {
     await idle()
     try {
@@ -991,11 +1167,22 @@ describe('внешний API «Контрагенты»: загрузка выг
     await idle()
   })
 
-  it('посторонние потребители журнала не задеты: выгрузка заявок, EstiMat и расценки пишут журнал тем же logCall (их проверяют api-keys, doc-review-routes, estimat-inbound-routes)', () => {
-    const code = read('server', 'osp-api', 'src', 'lib', 'apiKeys.js')
-    assert.equal((code.match(/function logCall\(/g) || []).length, 1, 'один общий logCall')
-    assert.match(code, /update osp_private\.api_keys set last_used_at = now\(\) where id = \(select id from osp_private\.api_keys where id = \$1 for no key update skip locked\)/)
-    assert.match(code, /await tx\.query\(CALL_SQL,/)
+  it('посторонние потребители журнала не задеты: расценки, EstiMat, выгрузка заявок и «Контрагенты» пишут вызовы тем же logCall — строки есть, метка «последнее использование» ставится (и без блокировки, и при ней — строка всё равно записана)', async () => {
+    // Поведение, а не текст: по одному ключу на каждое семейство, вызов с ресурсом этого семейства, как его пишут их маршруты.
+    const cases = [
+      [K.rates, 'kp', 200], [K.rates, 'health', 200], [K.estimat, 'estimat', 200], [K.docs, 'doc_review:index', 200], [K.docs, 'doc_review:file', 206],
+      [K.read, 'counterparties_read', 200], [K.focus, 'counterparties_focus_read', 404], [K.import2, 'counterparties_focus_import', 202],
+    ]
+    for (const [key, resource, status] of cases) {
+      const before = table(`select count(*) from osp_private.api_key_calls where key_id = '${key.key.id}' and resource = '${resource}'`)[0][0]
+      app.apiKeys.logCall({ keyId: key.key.id, resource, status, rows: 1, ms: 4, ip: '203.0.113.9', reason: null })
+      await app.apiKeys.idle()
+      assert.equal(Number(table(`select count(*) from osp_private.api_key_calls where key_id = '${key.key.id}' and resource = '${resource}'`)[0][0]), Number(before) + 1, resource)
+      assert.notEqual(internal(`select coalesce(last_used_at::text, '') from osp_private.api_keys where id = '${key.key.id}'`), '', `${resource}: last_used_at`)
+    }
+    // Ключ из настроек сервера без базы и отключённый барьером журнал по-прежнему не пишут (прежнее поведение logCall).
+    app.apiKeys.logCall({ keyId: null, resource: 'kp', status: 200 })
+    await app.apiKeys.idle()
   })
 
   it('журнал службы: запросы загрузки не оставляют в нём ключ, имя файла и данные организаций', async () => {

@@ -18,8 +18,12 @@
 //      схема базы (таблица заданий) — 503 OSP_SCHEMA_MISSING; база недоступна — 503 OSP_UNAVAILABLE. Причина отказа по флагу и границе в ответ
 //      не попадает (это устройство выкладки): в журнале вызовов — import_disabled;
 //   3. тип содержимого, Content-Length, заголовки имени, даты и ключа повтора — 400, 413, 415;
-//   4. бюджет принимаемых байтов (limiters.counterpartiesImportBudget): по Content-Length, без него (chunked) — весь предел файла; 429 при
-//      нехватке. Освобождается по закрытию соединения ответа — ответ, ошибка чтения тела и обрыв клиента освобождают одинаково.
+//   4. бюджет принимаемых байтов: общий (limiters.counterpartiesImportBudget) и доля одного ключа (counterpartiesImportKeyBudget — не больше одного
+//      предела файла, чтобы один ключ не выбрал весь общий бюджет): по Content-Length, без него (chunked) — весь предел файла; 429 при нехватке;
+//   5. срок на передачу тела (limiters.counterpartiesImportBodyTimeout): базовый + размер при минимальной скорости; истёк — соединение закрывается.
+// Место (байты, одновременная загрузка ключа) освобождается, когда ответ закрыт И обработчик больше не держит тело (createLease, lib/limits.js):
+// ответ, ошибка чтения тела и обрыв клиента освобождают одинаково, но клиент, оборвавший запрос во время постановки, не освобождает память раньше,
+// чем её покинет тело файла (иначе при бюджете 30 МиБ в памяти оказалось бы 40).
 // После тела: SHA-256 и enqueue. Квоты активных заданий (ключ — 3 задания и 60 МиБ, очередь — 10 и 150 МиБ) проверяет постановка внутри транзакции
 // (после тела: состояние очереди меняется параллельными постановками, и заранее его не узнать без той же транзакции).
 // Ошибки — { error, code }, Cache-Control: no-store; Retry-After — у 429 и 503. Журнал вызовов — ресурс counterparties_focus_import.
@@ -29,8 +33,10 @@ import { access } from '../lib/access.js'
 import { createCounterpartiesGuard, sendError, RETRY_AFTER_SECONDS } from '../lib/counterpartiesGuard.js'
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT } from '../lib/db.js'
 import { CP_FOCUS_IMPORT, moscowToday } from '../lib/apiKeys.js'
+import { MIN_REPORT_DATE } from '../lib/focusImportStore.js'
+import { createLease } from '../lib/limits.js'
 import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
-import { FOCUS_PARSE_LIMITS } from '../lib/focus/index.js'
+import { FOCUS_PARSE_LIMITS, MAX_FILE_NAME_CHARS } from '../lib/focus/index.js'
 import { isUuid } from '../lib/counterpartiesData.js'
 import { COUNTERPARTIES_BASE, SCHEMA_MISSING, SCHEMA_MISSING_TEXT, codeOf, schemaMissing, unavailable } from './counterparties.js'
 
@@ -46,14 +52,16 @@ const BODY_TYPES = new Set([XLSX_TYPE, 'application/octet-stream'])
 export const FILE_NAME_HEADER = 'x-focus-file-name'
 export const REPORT_DATE_HEADER = 'x-focus-report-date'
 export const IDEMPOTENCY_HEADER = 'idempotency-key'
-// Имя файла в percent-кодировке: до 255 знаков имени по 6 знаков на кириллическую букву с запасом.
-const FILE_NAME_RAW_MAX = 2048
-const FILE_NAME_CHARS_MAX = 255
+// Имя файла: предел хранилища (focusData.js) — длиннее оно резалось бы вместе с расширением; в percent-кодировке знак занимает до 12 знаков (UTF-8, 4 байта).
+const FILE_NAME_CHARS_MAX = MAX_FILE_NAME_CHARS
+const FILE_NAME_RAW_MAX = FILE_NAME_CHARS_MAX * 12
 const IDEMPOTENCY_KEY_PATTERN = /^[\x20-\x7e]{1,200}$/
 const NAME_DATE = /^Мои_контрагенты-(\d{4})-(\d{2})-(\d{2})\.xlsx$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
 const BUSY_RETRY_SECONDS = 5
+// Общий срок постановки (ожидание общего замка очереди и запись): меньше proxy_read_timeout (60 с у контейнера сайта, 65 с у общего nginx).
+const ENQUEUE_DEADLINE_MS = 45_000
 
 export const TEXT = Object.freeze({
   disabled: 'Приём выгрузок сейчас выключен на сервере. Повторите позже или обратитесь к администратору портала',
@@ -61,12 +69,14 @@ export const TEXT = Object.freeze({
   empty: 'Тело запроса пусто: передайте файл XLSX в теле запроса',
   tooLarge: (limit) => `Файл больше предела ${Math.floor(limit / 1024 / 1024)} МиБ`,
   budget: 'Сервер сейчас принимает другие файлы — повторите через несколько секунд',
-  fileName: 'Укажите имя файла в заголовке X-Focus-File-Name: UTF-8 в percent-кодировке, без пути и управляющих знаков, не длиннее 255 знаков',
+  keyBudget: 'Этот ключ уже передаёт файл предельного размера: дождитесь окончания передачи и повторите',
+  fileName: `Укажите имя файла в заголовке X-Focus-File-Name: UTF-8 в percent-кодировке, без пути и управляющих знаков, не длиннее ${FILE_NAME_CHARS_MAX} знаков`,
   duplicateHeader: (name) => `Заголовок ${name} передан несколько раз`,
   dateFormat: 'Дата отчёта — календарный день ГГГГ-ММ-ДД (заголовок X-Focus-Report-Date или имя «Мои_контрагенты-ГГГГ-ММ-ДД.xlsx»)',
   dateMissing: 'Не указана дата отчёта: передайте её в заголовке X-Focus-Report-Date (ГГГГ-ММ-ДД) или назовите файл «Мои_контрагенты-ГГГГ-ММ-ДД.xlsx»',
   dateMismatch: 'Дата в заголовке X-Focus-Report-Date не совпадает с датой в имени файла',
   dateFuture: 'Дата отчёта не может быть в будущем (по московскому дню)',
+  dateOld: `Дата отчёта не может быть раньше ${MIN_REPORT_DATE}`,
   idempotency: 'Idempotency-Key — от 1 до 200 печатных знаков ASCII',
   conflict: 'Этот Idempotency-Key уже использован с другим файлом, датой отчёта или именем: для новой выгрузки возьмите новый ключ',
   keyChanged: 'Ключ больше не действует (отозван, удалён, истёк срок) или у него нет права на загрузку',
@@ -138,6 +148,7 @@ export function parseUploadHeaders(request, today) {
     reportDate = fromName
   }
   if (reportDate === null) return { ok: false, text: TEXT.dateMissing }
+  if (reportDate < MIN_REPORT_DATE) return { ok: false, text: TEXT.dateOld }
   if (reportDate > today) return { ok: false, text: TEXT.dateFuture }
   let idempotencyKey = null
   const key = request.headers[IDEMPOTENCY_HEADER]
@@ -210,7 +221,8 @@ const jobView = (job) => ({
   skips: { total: job.skips.total, items: job.skips.items.map((s) => ({ row: s.row, code: s.code, field: s.field ?? null })), nextAfter: job.skips.nextAfter },
 })
 
-// options.schemaCheckMs — { ok, miss } (мс): как долго помнить результат проверки таблицы заданий (тесты ставят 0).
+// options.schemaCheckMs — { ok, miss } (мс): как долго помнить результат проверки таблицы заданий (тесты ставят 0);
+// options.enqueueDeadlineMs — общий срок постановки (по умолчанию 45 с — меньше proxy_read_timeout 60 с у обоих nginx: клиент получает ответ службы, а не 504 прокси).
 export function registerCounterpartiesImports(app, { db, apiKeys, limiters, isReadOnly = () => false, now = Date.now, options = {} }) {
   if (!app.hasRequestDecorator('counterparties')) app.decorateRequest('counterparties', null)
   app.decorateRequest('focusUpload', null)
@@ -219,6 +231,9 @@ export function registerCounterpartiesImports(app, { db, apiKeys, limiters, isRe
   const schemaReady = createSchemaProbe(db, { okMs: options.schemaCheckMs?.ok, missMs: options.schemaCheckMs?.miss })
   const fileLimit = FOCUS_PARSE_LIMITS.fileBytes
   const budget = limiters.counterpartiesImportBudget
+  const keyBudget = limiters.counterpartiesImportKeyBudget
+  const bodyTimeout = limiters.counterpartiesImportBodyTimeout
+  const enqueueDeadlineMs = options.enqueueDeadlineMs ?? ENQUEUE_DEADLINE_MS
 
   const refuse = (guard, request, reply, { status, code, text, retry = null, reason = null }) => {
     if (reason) guard.note(request, { reason })
@@ -266,9 +281,62 @@ export function registerCounterpartiesImports(app, { db, apiKeys, limiters, isRe
     // Бюджет памяти — последней проверкой: отказу выше место занимать незачем. Клиент мог уйти, пока шли проверки выше (await): тогда «close»
     // уже был, и место осталось бы занятым навсегда — проверка и занятие места идут синхронно, без await между ними.
     if (reply.raw.destroyed) return reply
-    const release = budget.acquire(size ?? fileLimit)
-    if (!release) return fail({ status: 429, code: 'OSP_RATE_LIMIT', text: TEXT.budget, retry: BUSY_RETRY_SECONDS, reason: 'body_budget' })
-    reply.raw.once('close', release)
+    const reserve = size ?? fileLimit
+    const ownRelease = keyBudget.acquire(request.counterparties.key.id, reserve)
+    if (!ownRelease) return fail({ status: 429, code: 'OSP_RATE_LIMIT', text: TEXT.keyBudget, retry: BUSY_RETRY_SECONDS, reason: 'busy' })
+    const totalRelease = budget.acquire(reserve)
+    if (!totalRelease) {
+      ownRelease()
+      return fail({ status: 429, code: 'OSP_RATE_LIMIT', text: TEXT.budget, retry: BUSY_RETRY_SECONDS, reason: 'body_budget' })
+    }
+    const lease = createLease(() => { totalRelease(); ownRelease() })
+    request.focusUpload.lease = lease
+    reply.raw.once('close', lease.close)
+    // Срок на передачу тела: с этой минуты и до конца тела. Истёк — соединение закрывается (ответ не нужен: клиент уже не укладывается), «close»
+    // освободит место; строка в журнал вызовов пишется сразу — при закрытом сокете onResponse не вызывается.
+    const deadline = bodyTimeout.baseMs + Math.ceil(reserve / bodyTimeout.bytesPerSec) * 1000
+    const timer = setTimeout(() => {
+      uploadGuard.note(request, { reason: 'body_timeout' })
+      uploadGuard.logNow(request, 408)
+      request.raw.destroy()
+    }, deadline)
+    timer.unref?.()
+    request.raw.once('end', () => clearTimeout(timer))
+    reply.raw.once('close', () => clearTimeout(timer))
+  }
+
+  // Тело принято целиком: хеш, постановка, ответ. signal — обрыв клиента или срок постановки.
+  const accept = async (request, reply, signal) => {
+    const { fileName, reportDate, idempotencyKey } = request.focusUpload
+    const focus = app.focusImport
+    const bytes = request.body
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0) return refuse(uploadGuard, request, reply, { status: 400, code: 'OSP_BAD_REQUEST', text: TEXT.empty, reason: 'bad_param' })
+    // Клиент ушёл, пока читалось тело: задание никому не нужно (повтор с тем же ключом создаст его).
+    if (reply.raw.destroyed) return reply
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
+    let result
+    try {
+      result = await focus.enqueue({ apiKeyId: request.counterparties.key.id, idempotencyKey, fileName, reportDate, bytes, sha256 }, { signal })
+    } catch (err) {
+      const failure = importFailure(err, focus.store)
+      if (failure) return refuse(uploadGuard, request, reply, failure)
+      if (dbDown(request, reply, err, uploadGuard)) return reply
+      throw err
+    }
+    uploadGuard.note(request, { rows: 1 })
+    const location = `${COUNTERPARTIES_IMPORTS_URL}/${result.jobId}`
+    if (result.status === 'created') return reply.code(202).header('cache-control', 'no-store').header('location', location).send({ jobId: result.jobId, status: 'queued' })
+    // Повтор: задание уже есть — отдаём его текущий статус (оно могло уже завершиться).
+    let current
+    try {
+      current = await focus.getJob({ apiKeyId: request.counterparties.key.id, jobId: result.jobId, skipsLimit: 1 })
+    } catch (err) {
+      if (dbDown(request, reply, err, uploadGuard)) return reply
+      throw err
+    }
+    // Задание убрали по сроку хранения между двумя запросами: пусть клиент повторит запрос — ключ повтора уже свободен.
+    if (!current) return refuse(uploadGuard, request, reply, { status: 503, code: DB_UNAVAILABLE, text: DB_UNAVAILABLE_TEXT, retry: BUSY_RETRY_SECONDS })
+    return reply.code(200).header('cache-control', 'no-store').header('location', location).send({ jobId: result.jobId, status: current.status, repeated: true })
   }
 
   // Ошибки разбора тела и прочие, что не поймал сам обработчик: те же { error, code } и no-store, что у остальных ответов.
@@ -299,37 +367,24 @@ export function registerCounterpartiesImports(app, { db, apiKeys, limiters, isRe
       onResponse: uploadGuard.log,
       handler: async (request, reply) => {
         // Клиент ушёл, пока шла проверка до тела (admit вернулся, не заполнив данные загрузки): отвечать некому.
-        if (!request.focusUpload) return reply
-        const { fileName, reportDate, idempotencyKey } = request.focusUpload
-        const focus = app.focusImport
-        const bytes = request.body
-        if (!Buffer.isBuffer(bytes) || bytes.length === 0) return refuse(uploadGuard, request, reply, { status: 400, code: 'OSP_BAD_REQUEST', text: TEXT.empty, reason: 'bad_param' })
-        // Клиент ушёл, пока читалось тело: задание никому не нужно (повтор с тем же ключом создаст его).
-        if (reply.raw.destroyed) return reply
-        const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
-        let result
+        if (!request.focusUpload?.lease) return reply
+        // С этой минуты тело файла держит обработчик: байты и место ключа освободятся, когда ответ закрыт И обработчик закончил (finally ниже).
+        const { lease } = request.focusUpload
+        lease.hold()
+        const releaseSlot = uploadGuard.hold(request)
+        // Обрыв клиента и общий срок постановки отменяют запись, пока она не началась (или откатывают её).
+        const abort = new AbortController()
+        const onClose = () => { if (!reply.raw.writableEnded) abort.abort() }
+        reply.raw.once('close', onClose)
+        const deadline = setTimeout(() => abort.abort(), enqueueDeadlineMs)
         try {
-          result = await focus.enqueue({ apiKeyId: request.counterparties.key.id, idempotencyKey, fileName, reportDate, bytes, sha256 })
-        } catch (err) {
-          const failure = importFailure(err, focus.store)
-          if (failure) return refuse(uploadGuard, request, reply, failure)
-          if (dbDown(request, reply, err, uploadGuard)) return reply
-          throw err
+          return await accept(request, reply, abort.signal)
+        } finally {
+          clearTimeout(deadline)
+          reply.raw.off('close', onClose)
+          lease.done()
+          releaseSlot()
         }
-        uploadGuard.note(request, { rows: 1 })
-        const location = `${COUNTERPARTIES_IMPORTS_URL}/${result.jobId}`
-        if (result.status === 'created') return reply.code(202).header('cache-control', 'no-store').header('location', location).send({ jobId: result.jobId, status: 'queued' })
-        // Повтор: задание уже есть — отдаём его текущий статус (оно могло уже завершиться).
-        let current
-        try {
-          current = await focus.getJob({ apiKeyId: request.counterparties.key.id, jobId: result.jobId, skipsLimit: 1 })
-        } catch (err) {
-          if (dbDown(request, reply, err, uploadGuard)) return reply
-          throw err
-        }
-        // Задание убрали по сроку хранения между двумя запросами: пусть клиент повторит запрос — ключ повтора уже свободен.
-        if (!current) return refuse(uploadGuard, request, reply, { status: 503, code: DB_UNAVAILABLE, text: DB_UNAVAILABLE_TEXT, retry: BUSY_RETRY_SECONDS })
-        return reply.code(200).header('cache-control', 'no-store').header('location', location).send({ jobId: result.jobId, status: current.status, repeated: true })
       },
     })
 

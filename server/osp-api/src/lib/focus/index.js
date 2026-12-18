@@ -10,7 +10,7 @@
 // Коды ошибок файла — FOCUS_FILE_ERRORS; пределы — FOCUS_PARSE_LIMITS; поля и заголовки — FOCUS_FIELDS.
 export { parseFocusWorkbook } from './parse.js'
 export { runFocusParseChild } from './child.js'
-export { buildFocusData, comparableFocusData, canonicalMoney, safeFileName, FOCUS_DATA_KEYS } from './focusData.js'
+export { buildFocusData, comparableFocusData, canonicalMoney, safeFileName, MAX_FILE_NAME_CHARS, FOCUS_DATA_KEYS } from './focusData.js'
 export { FOCUS_PARSE_LIMITS, resolveLimits } from './limits.js'
 export {
   FOCUS_SKIP_CODES, reconcileRows, prepareRows, isHistoricalInnForm, normalizeInn, normalizeKpp, normalizeOgrn,

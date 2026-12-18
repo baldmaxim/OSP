@@ -64,6 +64,8 @@ const SCHEMA_CODES = new Set(['42P01', '42703', '3F000'])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA256 = /^[0-9a-f]{64}$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
+// Нижняя граница даты отчёта: год 0000 календарно «верен» для JS, но PostgreSQL отвечает 22008 (после всего тела и 500 клиенту).
+export const MIN_REPORT_DATE = '2000-01-01'
 const JOBS = 'osp_private.counterparty_focus_import_jobs'
 // Пробельные знаки — те же, что в триггере инвалидации (20270330).
 const WS = String.raw`[\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+`
@@ -132,7 +134,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     if (typeof apiKeyId !== 'string' || !UUID.test(apiKeyId)) throw bad('api_key_id')
     if (idempotencyKey !== null && (typeof idempotencyKey !== 'string' || idempotencyKey.length < 1 || idempotencyKey.length > 200)) throw bad('idempotency_key')
     if (typeof fileName !== 'string') throw bad('file_name')
-    if (!validDate(reportDate)) throw bad('report_date')
+    if (!validDate(reportDate) || reportDate < MIN_REPORT_DATE) throw bad('report_date')
     if (reportDate > moscowToday(now())) throw bad('report_date_future')
     if (!Buffer.isBuffer(bytes) || bytes.length < 1 || bytes.length > o.maxFileBytes) throw bad('bytes')
     if (typeof sha256 !== 'string' || !SHA256.test(sha256) || crypto.createHash('sha256').update(bytes).digest('hex') !== sha256) throw bad('sha256')

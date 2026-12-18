@@ -4,7 +4,8 @@
 
 export const FOCUS_DATA_KEYS = Object.freeze(['company', 'checks', 'finance', 'arbitration', 'enforcement', 'source'])
 export const UNNAMED_FILE = 'файл без имени'
-const MAX_FILE_NAME_CHARS = 200
+// Имя файла длиннее этого предела хранилище режет (с потерей расширения): приём (routes/counterpartiesImports.js) отказывает до тела.
+export const MAX_FILE_NAME_CHARS = 200
 const MAX_SHEET_NAME_CHARS = 100
 
 // Однострочный текст без управляющих и невидимых знаков, не длиннее предела (в code points).

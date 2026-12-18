@@ -37,6 +37,7 @@
 // ключа в журнале нет.
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT } from './db.js'
 import { REFUSALS, API_RESOURCES, COUNTERPARTIES_SCOPES } from './apiKeys.js'
+import { createLease } from './limits.js'
 
 export const ME_RESOURCE = 'counterparties_me'
 export const RETRY_AFTER_SECONDS = 60
@@ -135,13 +136,17 @@ export function createCounterpartiesGuard({ apiKeys, limiters, rate = 'counterpa
         sendError(reply, 429, 'OSP_RATE_LIMIT', TEXT.busy, BUSY_RETRY_AFTER_SECONDS)
         return false
       }
-      // «close» приходит у любого завершения ответа (в том числе обрыва клиента, когда onResponse не вызывается).
-      reply.raw.once('close', release)
+      // «close» приходит у любого завершения ответа (в том числе обрыва клиента, когда onResponse не вызывается). Место освобождает аренда
+      // (lib/limits.js, createLease): по «close», а если обработчик держит данные запроса (hold) — когда он закончит (done). Так клиент, оборвавший
+      // запрос посреди обработки, не освобождает место раньше, чем службу покинули его данные.
+      const lease = createLease(release)
+      state.lease = lease
+      reply.raw.once('close', lease.close)
       // Но клиент мог уйти, пока шла проверка ключа (await выше): «close» уже был, второго не будет — без этой проверки место
       // оставалось бы занятым до перезапуска службы, а два таких обрыва закрывали бы ключ целиком. Занятие места и подписка —
       // синхронно, между ними «close» прийти не может.
       if (reply.raw.destroyed) {
-        release()
+        lease.close()
         sendError(reply, 499, 'OSP_CLIENT_CLOSED', TEXT.aborted)
         return false
       }
@@ -164,5 +169,22 @@ export function createCounterpartiesGuard({ apiKeys, limiters, rate = 'counterpa
     })
   }
 
-  return { check, note, log }
+  // Обработчик начинает держать данные запроса (тело файла в памяти): место ключа не освобождается по «close», пока не вызвана возвращённая
+  // функция (в finally обработчика). Без места (проверка не прошла) — пустая функция.
+  const hold = (request) => {
+    const lease = request.counterparties?.lease
+    if (!lease) return () => {}
+    lease.hold()
+    return () => lease.done()
+  }
+
+  // Строка журнала сейчас, без ответа: запрос оборван службой (срок передачи тела), onResponse не будет. Пишется один раз, как log.
+  const logNow = (request, status) => {
+    const state = request.counterparties
+    if (!state?.key?.id || state.logged) return
+    state.logged = true
+    apiKeys.logCall({ keyId: state.key.id, resource: state.right ?? ME_RESOURCE, status, rows: state.rows, ms: null, ip: request.ip, reason: state.reason })
+  }
+
+  return { check, note, log, hold, logNow }
 }

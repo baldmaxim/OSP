@@ -34,7 +34,7 @@ import { createTokenVerifier } from './lib/token.js'
 import { createUserStatus, STATUS_DEFAULTS } from './lib/userStatus.js'
 import { createSectionRights } from './lib/sectionRights.js'
 import { cleanupUploadIntents } from './lib/uploadIntents.js'
-import { createRateLimit, createConcurrency, createByteBudget, DEFAULT_LIMITS } from './lib/limits.js'
+import { createRateLimit, createConcurrency, createByteBudget, createKeyedByteBudget, DEFAULT_LIMITS } from './lib/limits.js'
 import { access, installAccess } from './lib/access.js'
 import { OPEN_ROUTES } from './open-routes.js'
 import { registerS3Presign } from './routes/s3Presign.js'
@@ -801,6 +801,12 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     counterpartiesImportRate: createRateLimit(limits.counterpartiesImportPerKey || DEFAULT_LIMITS.counterpartiesImportPerKey),
     counterpartiesImportBusy: createConcurrency(limits.counterpartiesImportConcurrentPerKey || DEFAULT_LIMITS.counterpartiesImportConcurrentPerKey),
     counterpartiesImportBudget: createByteBudget(limits.counterpartiesImportBodyBudgetBytes || DEFAULT_LIMITS.counterpartiesImportBodyBudgetBytes),
+    counterpartiesImportKeyBudget: createKeyedByteBudget(limits.counterpartiesImportKeyBytes || DEFAULT_LIMITS.counterpartiesImportKeyBytes),
+    // Срок на передачу тела загрузки (не ограничитель, а настройки): routes/counterpartiesImports.js.
+    counterpartiesImportBodyTimeout: {
+      baseMs: limits.counterpartiesImportBodyBaseMs ?? DEFAULT_LIMITS.counterpartiesImportBodyBaseMs,
+      bytesPerSec: limits.counterpartiesImportBodyMinBytesPerSec || DEFAULT_LIMITS.counterpartiesImportBodyMinBytesPerSec,
+    },
   }
 
   app.setErrorHandler((err, request, reply) => {
