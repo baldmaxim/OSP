@@ -3,7 +3,9 @@ import { estimat } from '../../../api/estimat'
 import { ESTIMAT_ERROR_TEXT } from '../../../api/estimatClient'
 import { useEstimatLiveDetail } from '../../../hooks/useEstimatLive'
 import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, observedPublication, liveScopeDenied, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
+import { saveAs } from 'file-saver'
 import { downloadSignedFile } from '../../FileDownload'
+import { buildLiveVorWorkbook, liveVorFileName } from '../../../utils/liveVorXlsx'
 import VirtualTableBody from '../../VirtualTableBody'
 import './LiveVor.css'
 
@@ -249,6 +251,17 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
     try { await download(r) }
     catch { notify({ok:false,text:'Не удалось скачать выпуск. Повторите скачивание.'}) }
   }
+  // Текущий живой состав — xlsx в оформлении книги ВОР EstiMat (без цен). Не выпуск.
+  const [exporting, setExporting] = useState(false)
+  const exportXlsx = async () => {
+    if (!currentContent?.rows?.length || exporting) return
+    setExporting(true)
+    try {
+      const bytes = await buildLiveVorWorkbook(currentContent, { documentName: slot.name, okAt: detail.data?.link?.source?.okAt ? dt(detail.data.link.source.okAt) : null })
+      saveAs(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), liveVorFileName(currentContent))
+    } catch { notify({ ok: false, text: 'Не удалось выгрузить состав ВОР в xlsx. Повторите выгрузку.' }) }
+    finally { if (alive.current) setExporting(false) }
+  }
   const prepareLoad = async () => {
     if (busyRef.current || !actions.load || blockReleaseActions) return
     busyRef.current = true; setBusy('load-prepare'); setMessage(null)
@@ -320,7 +333,9 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
       </select></label>}
       <div className="lv-compare"><label>Сравнение <select aria-label="Базис сравнения" value={baseline} onChange={e=>setBaselineChoice({linkId:link.linkId,value:e.target.value})} disabled={!!busy}>
         <option value="ack">С принятыми изменениями</option><option value="release" disabled={!lastReleaseOf(link)}>С последним выпуском</option></select></label>
-        <label><input type="checkbox" checked={onlyChanges} onChange={e=>setOnlyChanges(e.target.checked)}/> Только изменения</label></div>
+        <label><input type="checkbox" checked={onlyChanges} onChange={e=>setOnlyChanges(e.target.checked)}/> Только изменения</label>
+        {currentContent?.rows?.length > 0 && <button type="button" className="btn-secondary btn-sm" disabled={exporting} onClick={exportXlsx}
+          title="Текущий живой состав в оформлении книги ВОР EstiMat, без цен. Это не выпуск.">{exporting ? 'Выгрузка…' : 'Скачать xlsx'}</button>}</div>
       {detail.loading && !detail.data && <div className="lv-note">Загрузка состава…</div>}
       {detail.data&&!contextValid&&<div role="alert" className="lv-alert">Контекст связи изменился. Повторите чтение. <button className="btn-secondary btn-sm" onClick={()=>onReload()}>Повторить</button></div>}
       {detail.data && contextValid && <>
