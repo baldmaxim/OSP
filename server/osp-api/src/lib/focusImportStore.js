@@ -48,6 +48,7 @@ export const FOCUS_IMPORT_DEFAULTS = Object.freeze({
   queueActiveJobs: 10, // активных заданий во всей очереди
   queueActiveBytes: 150 * MIB, // и их файлов
   maxAttempts: 3, // попыток разбора на задание (claim расходует попытку)
+  fileReadChunkBytes: 2 * MIB, // порция чтения файла задания при захвате (см. readJobFile)
   retainDays: 30, // срок хранения итога и ключа повтора после завершения
   leaseSeconds: 300, // срок захвата: разбор (≈120 с) + применение + запас
   lockWaitMs: 10_000, // ожидание блокировки таблицы и строк на фазу сверки и записи (lock_timeout)
@@ -228,7 +229,29 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     `select exists (select 1 from ${JOBS} where attempts < max_attempts
         and ((status = 'queued' and not_before <= clock_timestamp()) or (status = 'running' and lease_expires_at <= clock_timestamp()))) as work`)).rows[0].work))
 
+  // Файл задания читается порциями SUBSTRING по bytea в той же транзакции захвата (строка заблокирована нашим UPDATE, токен свой), а не
+  // столбцом целиком: драйвер получает bytea текстом (hex), и файл в 25 МиБ одним значением давал всплеск памяти процесса ≈11× от размера
+  // (замер 2026-12-18: VmHWM +275 МиБ). Порциями hex-строка и её копии занимают память только на размер порции. Итог проверяется: размер
+  // и SHA-256 должны совпасть с принятыми при постановке; иначе файл повреждён при хранении — null (задание закрывает claim).
+  async function readJobFile(tx, row) {
+    const size = row.file_size
+    const chunk = Math.max(1, Math.floor(o.fileReadChunkBytes))
+    const out = Buffer.allocUnsafe(size)
+    const hash = crypto.createHash('sha256')
+    for (let offset = 0; offset < size;) {
+      const want = Math.min(chunk, size - offset)
+      const part = (await tx.query(`select substring(file_bytes from $2::int for $3::int) as part from ${JOBS} where id = $1`, [row.id, offset + 1, want])).rows[0]?.part
+      if (!Buffer.isBuffer(part) || part.length !== want) return null
+      part.copy(out, offset)
+      hash.update(part)
+      offset += want
+    }
+    return hash.digest('hex') === row.file_sha256 ? out : null
+  }
+
   // Атомарно берёт одно задание (FOR UPDATE SKIP LOCKED): новый токен, срок захвата, attempts + 1. → задание с файлом или null.
+  // Файл, не прошедший проверку размера и хэша, закрывает задание (failed/file_corrupted, попытка израсходована) и даёт null: иначе
+  // повреждённое первое по очереди задание захватывалось бы снова и снова.
   const claim = () => guarded(async () => {
     requireOpen()
     barrier()
@@ -244,16 +267,23 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
          update ${JOBS} j set status = 'running', lease_token = gen_random_uuid(),
            lease_expires_at = clock_timestamp() + make_interval(secs => $1::int), attempts = j.attempts + 1, started_at = clock_timestamp()
           from next where j.id = next.id
-         returning j.id, j.api_key_id, ${ISO_DATE('j.report_date')} as report_date, j.file_name, j.file_bytes, j.attempts, j.max_attempts,
+         returning j.id, j.api_key_id, ${ISO_DATE('j.report_date')} as report_date, j.file_name, j.file_size, j.file_sha256, j.attempts, j.max_attempts,
            j.lease_token, ${ISO_TS('j.lease_expires_at')} as lease_expires_at, coalesce((j.result ->> 'deferrals')::int, 0) as deferrals`, [o.leaseSeconds])).rows[0]
-      barrier()
-      if (!row) return null
+      if (!row) { barrier(); return null }
+      const bytes = await readJobFile(tx, row)
+      if (bytes === null) {
+        const closed = await failInTx(tx, { id: row.id, leaseToken: row.lease_token }, 'file_corrupted')
+        log?.warn?.({ job: row.id, written: closed }, 'focus import: файл задания не прошёл проверку размера и хэша, задание закрыто')
+        barrier()
+        return null
+      }
+      barrier() // после последней SQL-команды перед COMMIT
       return {
         id: row.id,
         apiKeyId: row.api_key_id,
         reportDate: row.report_date,
         fileName: row.file_name,
-        bytes: row.file_bytes,
+        bytes,
         attempts: row.attempts,
         maxAttempts: row.max_attempts,
         leaseToken: row.lease_token,

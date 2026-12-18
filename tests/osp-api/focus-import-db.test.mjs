@@ -7,7 +7,7 @@
 // Организации, ИНН (с верными контрольными цифрами), ключи и файлы вымышлены.
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -791,6 +791,52 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.equal(raw.status, 'running')
       assert.equal(raw.lease_token, jobB.leaseToken)
       assert.equal(raw.attempts, 2)
+    })
+
+    it('захват читает файл порциями SUBSTRING без hex-всплеска: байты, размер и хэш целы при любом соотношении порции и размера', async () => {
+      const texts = []
+      const ctx = makeFocus({ db: hookedDb((t) => { texts.push(t) }), options: { store: { fileReadChunkBytes: 1000 } } })
+      const claimed = async (size) => {
+        const buf = randomBytes(size)
+        const { jobId } = await put(ctx.focus, { bytes: buf })
+        texts.length = 0
+        const job = await ctx.store.claim()
+        assert.equal(job.id, jobId)
+        assert.ok(Buffer.isBuffer(job.bytes))
+        assert.equal(Buffer.compare(job.bytes, buf), 0, `размер ${size}: байты совпали`)
+        assert.equal(job.attempts, 1)
+        const parts = texts.filter((t) => /substring\(file_bytes/i.test(t)).length
+        const claimUpdate = texts.find((t) => /set status = 'running'/i.test(t))
+        assert.ok(claimUpdate && !/file_bytes/.test(claimUpdate), 'захватывающая команда не возвращает файл целиком')
+        // завершаем задание: захваченное running не должно мешать следующему размеру (порядок захвата, квоты)
+        await ctx.store.fail(job, 'test_cleanup')
+        return parts
+      }
+      assert.equal(await claimed(5003), 6, '5 полных порций и остаток')
+      assert.equal(await claimed(3000), 3, 'размер кратен порции')
+      assert.equal(await claimed(1000), 1, 'ровно одна порция')
+      assert.equal(await claimed(1), 1, 'один байт')
+      const whole = makeFocus({ db: hookedDb((t) => { texts.push(t) }) })
+      const big = randomBytes(5003)
+      await put(whole.focus, { bytes: big })
+      texts.length = 0
+      assert.equal(Buffer.compare((await whole.store.claim()).bytes, big), 0)
+      assert.equal(texts.filter((t) => /substring\(file_bytes/i.test(t)).length, 1, 'порция по умолчанию (2 МиБ) больше файла — одно чтение')
+    })
+
+    it('файл задания, не совпавший с принятым по хэшу, закрывает задание (failed/file_corrupted) и не блокирует очередь; воркер берёт следующее', async () => {
+      const ctx = makeFocus({ options: { store: { fileReadChunkBytes: 1000 } } })
+      const bad = await put(ctx.focus, { rows: [fr(nextInn())] })
+      const card = await seedCard()
+      const good = await put(ctx.focus, { rows: [fr(card.inn, { row: 2 })] })
+      // тот же размер (проверка размера в базе проходит), другое содержимое: хэш не сойдётся
+      await q(`update osp_private.counterparty_focus_import_jobs set file_bytes = decode(repeat('00', file_size), 'hex') where id = $1`, [bad.jobId])
+      assert.equal(await ctx.store.claim(), null, 'повреждённый файл не отдаётся воркеру')
+      const raw = await jobRow(bad.jobId)
+      assert.deepEqual([raw.status, raw.error_code, raw.attempts, raw.file_bytes, raw.lease_token], ['failed', 'file_corrupted', 1, null, null])
+      assert.ok(ctx.logs.some(([level, o, msg]) => level === 'warn' && o.job === bad.jobId && /не прошёл проверку/.test(msg)))
+      assert.deepEqual((await ctx.worker.tick()).outcomes, ['succeeded'], 'очередь не заблокирована: следующее задание обработано')
+      assert.equal((await jobRow(good.jobId)).status, 'succeeded')
     })
 
     it('рестарт на последней попытке: просроченное running без остатка попыток не берётся — его закрывает уборка (failed/attempts_exhausted, файл очищен); с остатком — берётся заново', async () => {
