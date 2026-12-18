@@ -276,7 +276,8 @@ describe('внешний API «Контрагенты»: чтение на на�
   })
 
   it('маршруты: четыре адреса, только GET, каждый объявлен ключом с причиной из утверждённого списка; сессии пользователей не принимаются', async () => {
-    const mine = app.accessTable.filter((r) => r.url.startsWith('/api/counterparties/'))
+    // Загрузка выгрузки (POST /imports, GET /imports/:jobId) — отдельный файл и тест (counterparties-imports.test.mjs); здесь — четыре адреса чтения.
+    const mine = app.accessTable.filter((r) => r.url.startsWith('/api/counterparties/') && !r.url.startsWith('/api/counterparties/v1/imports'))
     assert.deepEqual(mine.map((r) => `${r.method} ${r.url} ${r.kind}`).sort(), [
       'GET /api/counterparties/v1 apiKey', 'GET /api/counterparties/v1/:id apiKey', 'GET /api/counterparties/v1/:id/focus apiKey', 'GET /api/counterparties/v1/me apiKey',
     ])

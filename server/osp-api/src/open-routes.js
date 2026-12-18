@@ -17,6 +17,9 @@ import {
   COUNTERPARTIES_LIST_URL, COUNTERPARTIES_ME_URL, COUNTERPARTIES_CARD_URL, COUNTERPARTIES_FOCUS_URL,
   COUNTERPARTIES_LIST_REASON, COUNTERPARTIES_ME_REASON, COUNTERPARTIES_CARD_REASON, COUNTERPARTIES_FOCUS_REASON,
 } from './routes/counterparties.js'
+import {
+  COUNTERPARTIES_IMPORTS_URL, COUNTERPARTIES_IMPORT_JOB_URL, COUNTERPARTIES_IMPORTS_REASON, COUNTERPARTIES_IMPORT_JOB_REASON,
+} from './routes/counterpartiesImports.js'
 
 export const OPEN_ROUTES = [
   // В-доп.8: владелец утвердил отдельный scope/key, только собственная БД + шлюз.
@@ -32,12 +35,16 @@ export const OPEN_ROUTES = [
   // выгрузки с HEAD: клиент проверяет размер и ETag, не читая объект.
   { method: 'GET', url: DOC_REVIEW_FILE_URL, kind: 'apiKey', reason: DOC_REVIEW_FILE_REASON },
   { method: 'HEAD', url: DOC_REVIEW_FILE_URL, kind: 'apiKey', reason: DOC_REVIEW_FILE_HEAD_REASON },
-  // Внешний API «Контрагенты» (этап 2 «Контур.Фокус»): ключ API портала семейства counterparties только в заголовке X-API-Key,
-  // только чтение; данные — своя база нового портала, поэтому на старом портале (Supabase) адресов нет.
+  // Внешний API «Контрагенты» (этап 2 «Контур.Фокус»): ключ API портала семейства counterparties только в заголовке X-API-Key;
+  // чтение (четыре GET) и загрузка выгрузки (POST /imports, GET /imports/:jobId — ниже); данные — своя база нового портала, поэтому на старом портале (Supabase) адресов нет.
   { method: 'GET', url: COUNTERPARTIES_LIST_URL, kind: 'apiKey', reason: COUNTERPARTIES_LIST_REASON, newPortalOnly: true },
   { method: 'GET', url: COUNTERPARTIES_ME_URL, kind: 'apiKey', reason: COUNTERPARTIES_ME_REASON, newPortalOnly: true },
   { method: 'GET', url: COUNTERPARTIES_CARD_URL, kind: 'apiKey', reason: COUNTERPARTIES_CARD_REASON, newPortalOnly: true },
   { method: 'GET', url: COUNTERPARTIES_FOCUS_URL, kind: 'apiKey', reason: COUNTERPARTIES_FOCUS_REASON, newPortalOnly: true },
+  // Загрузка выгрузки «Контур.Фокус» тем же ключом с правом counterparties_focus_import: POST принимает файл XLSX в очередь (тело — после проверок
+  // ключа, флага приёма, границы выпуска и бюджета памяти), GET отдаёт ход и итог задания этого ключа. Приём включается флагом OSP_FOCUS_IMPORT.
+  { method: 'POST', url: COUNTERPARTIES_IMPORTS_URL, kind: 'apiKey', reason: COUNTERPARTIES_IMPORTS_REASON, newPortalOnly: true },
+  { method: 'GET', url: COUNTERPARTIES_IMPORT_JOB_URL, kind: 'apiKey', reason: COUNTERPARTIES_IMPORT_JOB_REASON, newPortalOnly: true },
   {
     method: 'GET', url: '/api/health', kind: 'open',
     reason: 'Проверка «служба жива» для выкладки и мониторинга: отдаёт только признаки настройки, без данных',

@@ -437,6 +437,22 @@
     "body": null
   },
   {
+    "method": "POST",
+    "url": "/api/counterparties/v1/imports",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Контрагенты» для смежных систем: приём одной выгрузки XLSX «Мои контрагенты» в очередь обработки (тело — файл, ответ 202 с ID задания); межсистемный ключ API портала семейства counterparties в заголовке X-API-Key с правом counterparties_focus_import",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/counterparties/v1/imports/:jobId",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Контрагенты» для смежных систем: статус и итог задания загрузки (счётчики, причины пропусков по строкам), только задание этого ключа; только чтение; межсистемный ключ API портала семейства counterparties в заголовке X-API-Key с правом counterparties_focus_import",
+    "body": null
+  },
+  {
     "method": "GET",
     "url": "/api/counterparties/v1/me",
     "kind": "apiKey",

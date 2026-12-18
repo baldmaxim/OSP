@@ -11,6 +11,7 @@
 | `GET /api/rates/{kp,supply,larix,health}` | Edge Function `rates-api` (+ `larix` — только здесь) | ключ `X-API-Key` или `?key=`: выпущенный в «Администрировании» (права и срок — в базе) или из `RATES_API_KEYS` (`ключ:kp+larix` — только перечисленные ресурсы, ключ без «:» — kp и supply) | 60 в минуту и 2 одновременно на ключ |
 | `GET`, `HEAD /api/doc-review/v1/{me,index,requests/:id,contracts/:id,files/:id}` | — (новый API, ТЗ «API выгрузки заявок ДП/ДС», ниже) | ключ API портала с разделом `doc_review` только в заголовке `X-API-Key` (`?key=` не принимается), только база Яндекса; включается `OSP_DOC_REVIEW=1` | 300 в минуту на ключ и 4 одновременных скачивания |
 | `GET /api/counterparties/v1{,/me,/:id,/:id/focus}` | — (новый API «Контрагенты», этап 2 «Контур.Фокус», ниже) | ключ API портала семейства `counterparties` только в заголовке `X-API-Key`, точное право на метод (`counterparties_read`, `counterparties_focus_read`; `/me` — любое право семейства); только новый портал (своя база), только чтение | 60 в минуту и 2 одновременно на ключ |
+| `POST /api/counterparties/v1/imports`, `GET /api/counterparties/v1/imports/:jobId` | — (приём выгрузки «Контур.Фокус», этап 2, ниже) | ключ API портала семейства `counterparties` с правом `counterparties_focus_import` только в заголовке `X-API-Key`; только новый портал; приём включает флаг `OSP_FOCUS_IMPORT` и граница выпуска | загрузка — 20 в минуту и 2 одновременно на ключ, тело до 25 МиБ, общий бюджет 50 МиБ; ход задания — как у чтения (60 и 2) |
 | `GET`, `POST /api/admin/api-keys…` | — | токен или своя сессия; **только администратор**: ключи API — список, выпуск, правка, отзыв, удаление, журнал вызовов (ниже) | выпуск и правка — 30 в минуту на пользователя |
 | `POST /api/fn/cover-upload` | бакет обложек `object-photos` Supabase | токен; **сотрудник с правом правки объектов** (`osp_can('objects','edit')`); только изображение до 20 МБ, тип файла подписан, занятое имя — 409 | 300 в минуту на пользователя (общий с файлами) |
 | `GET /api/covers/<имя>` | общедоступный адрес обложки в Supabase | без входа, как раньше: `<img>` токен не передаёт; только `UUID.расширение` в каталоге `covers/`, ответ — подписанная ссылка на 10 минут | — |
@@ -1244,7 +1245,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 Поиск и постраничный список контрагентов, карточка по ID и актуальный отчёт Контур.Фокуса в форме `FocusReport` — для смежных систем.
 Маршруты — `src/routes/counterparties.js`, проверка ключа и журнал вызовов — `src/lib/counterpartiesGuard.js`, данные прямым SQL —
 `src/lib/counterpartiesData.js`. Для потребителя и администратора — [`docs/COUNTERPARTIES_API.md`](../../docs/COUNTERPARTIES_API.md).
-Приём файлов по HTTP (`POST /imports`, `GET /imports/:jobId`, право `counterparties_focus_import`) в этой части не заведён; очередь и воркер, куда он будет класть задания, — в разделе «Импорт выгрузок «Контур.Фокус»» ниже.
+Приём файлов по HTTP (`POST /imports`, `GET /imports/:jobId`, право `counterparties_focus_import`) — следующий раздел; очередь и воркер, куда он кладёт задания, — в разделе «Импорт выгрузок «Контур.Фокус»» ниже.
 
 | Маршрут | Право | Что отдаёт |
 |---|---|---|
@@ -1270,6 +1271,43 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   `forbidden_resource`, `rate_limit`, `busy`, `bad_param`, `not_found`.
 - **Тесты.** `tests/osp-api/counterparties-api.test.mjs` (настоящий PostgreSQL), `tests/osp-api/api-keys.test.mjs` (семейство, миграция, перекрёстные отказы),
   `tests/osp-api/access.test.mjs` (права и снимок), `tests/tender/api-keys.test.mjs` (вкладка «Доступ к API»).
+
+### Внешний API «Контрагенты»: загрузка выгрузки (этап 2 «Контур.Фокус»)
+
+`POST /api/counterparties/v1/imports` ставит один файл XLSX «Мои контрагенты» в очередь (`app.focusImport.enqueue`), `GET /api/counterparties/v1/imports/:jobId` отдаёт ход и итог
+задания (`app.focusImport.getJob`). Маршруты — `src/routes/counterpartiesImports.js` (HTTP: ключ, предел памяти, заголовки, тело, ответы), проверка ключа — `src/lib/counterpartiesGuard.js` (тот же,
+что у чтения, с отдельными пределами), очередь, воркер и весь SQL заданий — в следующем разделе. Для потребителя — [`docs/COUNTERPARTIES_API.md`](../../docs/COUNTERPARTIES_API.md), раздел 7.
+
+- **Что решается до чтения тела** (хук `onRequest` маршрута; `config.access` принимает уже проведённую проверку — ключ второй раз не ищется и место второй раз не занимается). Порядок — от дешёвого к дорогому, каждый
+  отказ приходит, пока файл ещё передаётся: (1) ключ и право: `401`/`403`/`429`; (2) `app.focusImport.gate.resolve()` — флаг `OSP_FOCUS_IMPORT` и граница выпуска (`503 OSP_IMPORT_DISABLED`, причина — только в
+  журнале вызовов: `import_disabled`); (3) барьер записи со **свежим** чтением файла (`503 OSP_READONLY`); (4) есть ли таблица заданий — запрос `to_regclass` с памятью на 3 с («нет») и 30 с («есть»):
+  образ выложен до `migrate` → `503 OSP_SCHEMA_MISSING`; база не ответила → `503 OSP_UNAVAILABLE`; (5) тип содержимого (`415`), Content-Length (`413` больше предела файла разбора, `400` пусто), заголовки
+  `X-Focus-File-Name`, `X-Focus-Report-Date`, `Idempotency-Key` (`400`); (6) бюджет принимаемых байтов `limiters.counterpartiesImportBudget` — по Content-Length, без него (chunked) резервируется весь
+  предел файла (25 МиБ); нехватка — `429 OSP_RATE_LIMIT`, `Retry-After: 5`. Бюджет и место ключа освобождаются по событию `close` ответа: ответ, ошибка чтения тела и обрыв клиента — одинаково.
+- **Тело.** Свой разбор сырых байт в отдельной области (`removeAllContentTypeParsers`, один разбор `*` с `bodyLimit` = `FOCUS_PARSE_LIMITS.fileBytes`): JSON и текст здесь не принимаются; допустимый тип
+  проверяет `onRequest`. Ошибки разбора тела (`413`, неверная длина) отвечают тем же `{ error, code }`, прочее — `500 OSP_INTERNAL`. После тела — SHA-256 и `enqueue`.
+- **Ответы.** Новое задание — `202 { jobId, status: 'queued' }` и `Location`; повтор с тем же `Idempotency-Key` и данными — **`200 { jobId, status: <текущий>, repeated: true }`** (код 200, а не 202:
+  «принято сейчас» и «принято раньше» различимы; `status` — из `getJob`); расхождение — `409 OSP_IDEMPOTENCY_CONFLICT`. Коды ошибок постановки (`FocusImportError.code` → ответ): `disabled` → `503 OSP_IMPORT_DISABLED`,
+  `barrier` → `503 OSP_READONLY`, `schema_missing` → `503 OSP_SCHEMA_MISSING`, `conflict` → `409`, `quota` → `429 OSP_IMPORT_QUOTA` (ключ или очередь; `Retry-After: 60`), `busy` → `503 OSP_BUSY`,
+  `api_key_invalid` → `401 OSP_API_KEY_INVALID`, `commit_uncertain` → `503 OSP_COMMIT_UNCERTAIN` (повторить с тем же ключом повтора), `invalid_request` → `400`/`413`. Недоступность базы — `503 OSP_UNAVAILABLE`.
+  Квоты проверяет постановка внутри транзакции, поэтому `429 OSP_IMPORT_QUOTA` приходит после тела (заранее состояние очереди без той же транзакции не узнать).
+- **Заголовки.** `X-Focus-File-Name` — только печатный ASCII (percent-кодировка UTF-8), декодируется один раз (`decodeURIComponent`: неверный UTF-8 → `400`), результат приводится к NFC (macOS отдаёт
+  имена в NFD); путь (`/`, `\`), управляющие и невидимые знаки (`\p{Cc}`, `\p{Cf}`, `\p{Zl}`, `\p{Zp}`), `.`/`..`, пустое имя и длиннее 255 знаков — `400`. Дата — `X-Focus-Report-Date` (`ГГГГ-ММ-ДД`, календарная) и/или из имени
+  `Мои_контрагенты-ГГГГ-ММ-ДД.xlsx`; обе — совпадают; позже сегодняшнего московского дня — `400`. Повтор любого из трёх заголовков — `400` (сравнение по `rawHeaders`: Node склеивает повторы через запятую).
+- **Пределы** (`src/lib/limits.js`): `counterpartiesImportPerKey` (20 в минуту на ключ), `counterpartiesImportConcurrentPerKey` (2 одновременные загрузки на ключ), `counterpartiesImportBodyBudgetBytes`
+  (50 МиБ — два файла предельного размера на всю службу; тело в памяти — куски, склейка и параметр записи в базу, пик 2–3 размера файла). Чтение хода задания идёт по обычным пределам чтения («Контрагенты»: 60 и 2).
+- **Журнал вызовов** — ресурс `counterparties_focus_import`; причины: `forbidden_resource`, `rate_limit`, `busy`, `body_budget`, `bad_param`, `too_large`, `not_found`, `import_disabled`, `read_only`, `schema_missing`, `quota`,
+  `conflict`, `db_busy`, `key_changed`, `commit_uncertain` (подписи — `src/utils/apiKeys.js`, `CALL_REASONS`). **Запись журнала не ждёт блокировки строки ключа:** `logCall` обновляет `last_used_at`
+  командой `where id = (select id … for no key update skip locked)`; применение импорта держит на ключе `FOR SHARE` до конца транзакции, и обычный `UPDATE` встал бы за ним на `lock_timeout` вместе со вставкой
+  записи вызова (транзакция одна). Занятая строка пропускается (метка обновится следующим вызовом), вставка в `api_key_calls` берёт только `FOR KEY SHARE` и проходит. Журнал по-прежнему не пишется при барьере записи. Общий `logCall` у расценок,
+  выгрузки заявок, EstiMat и «Контрагентов» один.
+- **Прокси.** Путь загрузки — отдельный `location =` в `deploy/docker/web/site.conf` и в записи общего nginx (`deploy/docker/infra-nginx/site.conf.template`): `client_max_body_size 25m`, `proxy_request_buffering off`,
+  HTTP/1.1, прежние защиты и перезапись адреса, таймауты 60 с (контейнер) и 65 с (общий nginx); общий `/api/` — 2 МиБ. Прежний `deploy/nginx/osp.root.sx.conf` (старый портал, Supabase) не менялся: адресов «Контрагентов» там нет.
+- **`Expect: 100-continue`.** Его отвечает сам nginx (оба прокси), до службы заголовок не доходит (проверяет `tests/deploy/counterparties-import-nginx.test.mjs`). Без nginx (прямое обращение к службе, в выкладке
+  невозможное: замок сайта `X-OSP-Web`) Node ответил бы `100 Continue` до наших проверок — такой клиент отправил бы тело зря, но принято оно не будет.
+- **Тесты.** `tests/osp-api/counterparties-imports.test.mjs` (настоящая служба, сокет, воркер и PostgreSQL: сквозной сценарий, повтор, параллельные запросы, потеря COMMIT, квоты, бюджет байтов, барьер, перекрёстные
+  отказы, журнал), `tests/deploy/counterparties-import-nginx.test.mjs` (настройки обоих прокси и настоящий nginx в Docker: отказ приходит до конца тела), `tests/osp-api/access.test.mjs` (снимок прав),
+  `tests/osp-api/counterparties-api.test.mjs` (чтение), `tests/osp-api/api-keys.test.mjs`.
 
 ## Импорт выгрузок «Контур.Фокус»: очередь и воркер (`OSP_FOCUS_IMPORT=1`)
 

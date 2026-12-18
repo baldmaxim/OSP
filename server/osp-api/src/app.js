@@ -43,6 +43,7 @@ import { registerAiAssist } from './routes/aiAssist.js'
 import { registerRates, parseRatesKeys } from './routes/rates.js'
 import { registerDocReview } from './routes/docReview.js'
 import { registerCounterparties } from './routes/counterparties.js'
+import { registerCounterpartiesImports } from './routes/counterpartiesImports.js'
 import { registerApiKeys } from './routes/apiKeys.js'
 import { createApiKeyStore } from './lib/apiKeys.js'
 import { registerCovers } from './routes/covers.js'
@@ -796,6 +797,10 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     // Внешний API «Контрагенты» (routes/counterparties.js): запросы на ключ и одновременные запросы на ключ — как у расценок.
     counterpartiesRate: createRateLimit(limits.counterpartiesPerKey || DEFAULT_LIMITS.counterpartiesPerKey),
     counterpartiesBusy: createConcurrency(limits.counterpartiesConcurrentPerKey || DEFAULT_LIMITS.counterpartiesConcurrentPerKey),
+    // Загрузка выгрузки «Контур.Фокус» (routes/counterpartiesImports.js): свои запросы и одновременные загрузки на ключ и общий бюджет памяти под тела.
+    counterpartiesImportRate: createRateLimit(limits.counterpartiesImportPerKey || DEFAULT_LIMITS.counterpartiesImportPerKey),
+    counterpartiesImportBusy: createConcurrency(limits.counterpartiesImportConcurrentPerKey || DEFAULT_LIMITS.counterpartiesImportConcurrentPerKey),
+    counterpartiesImportBudget: createByteBudget(limits.counterpartiesImportBodyBudgetBytes || DEFAULT_LIMITS.counterpartiesImportBodyBudgetBytes),
   }
 
   app.setErrorHandler((err, request, reply) => {
@@ -1035,7 +1040,11 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerRates(app, ctx)
   registerDocReview(app, { config, db, limiters, apiKeys, getS3, options: deps.docReview, now: deps.now })
   // Только новый портал (своя база и шлюз): так же фильтруется утверждённый список (OPEN_ROUTES.newPortalOnly выше).
-  if (estimatDb) registerCounterparties(app, { db: estimatDb, apiKeys, limiters })
+  if (estimatDb) {
+    registerCounterparties(app, { db: estimatDb, apiKeys, limiters })
+    // Приём XLSX и ход задания (при своей базе app.focusImport есть всегда; приём включается флагом и границей выпуска).
+    registerCounterpartiesImports(app, { db: estimatDb, apiKeys, limiters, isReadOnly, now: deps.now, options: deps.counterpartiesImports })
+  }
   registerApiKeys(app, ctx)
   registerCovers(app, ctx)
   return app

@@ -1,6 +1,6 @@
 // GET /api/counterparties/v1{,/me,/:id,/:id/focus} — внешний API «Контрагенты» (этап 2 «Контур.Фокус», план ред. 4, §5): поиск и
 // постраничный список контрагентов, карточка по ID и актуальный отчёт Контур.Фокуса в форме FocusReport. Только чтение. Приём
-// XLSX (POST /imports, GET /imports/:jobId) — отдельная часть, здесь его нет. Описание для потребителя — docs/COUNTERPARTIES_API.md.
+// XLSX (POST /imports, GET /imports/:jobId) — отдельный файл routes/counterpartiesImports.js. Описание для потребителя — docs/COUNTERPARTIES_API.md.
 //
 //   GET /                 — counterparties_read: список (id, name, inn, kpp, status); ?inn= точный ИНН, ?q= часть наименования,
 //                           ?limit= до 100 (по умолчанию 50), ?cursor= — продолжение; порядок name, id; { items, nextCursor };
@@ -36,13 +36,13 @@ export const COUNTERPARTIES_ME_REASON = reasonOf('проверка ключа и
 // Ошибки схемы базы (нет таблицы, схемы, колонки или функции — миграции не применены): клиенту «данные ещё не готовы», повтор позже;
 // администратору — запись в журнале службы (только код).
 const SCHEMA_CODES = new Set(['42P01', '3F000', '42703', '42883'])
-const SCHEMA_MISSING = 'OSP_SCHEMA_MISSING'
-const SCHEMA_MISSING_TEXT = 'Данные контрагентов ещё не подготовлены на сервере: не применены миграции базы. Повторите позже'
+export const SCHEMA_MISSING = 'OSP_SCHEMA_MISSING'
+export const SCHEMA_MISSING_TEXT = 'Данные контрагентов ещё не подготовлены на сервере: не применены миграции базы. Повторите позже'
 // Временные отказы базы (срок запроса, блокировка во время migrate, откат из-за гонки, закрытый по простою сеанс): запрос безопасно повторить.
 const TRANSIENT_CODES = new Set(['57014', '55P03', '40001', '40P01', '25P03'])
-const codeOf = (err) => String(err?.code || '')
-const schemaMissing = (err) => SCHEMA_CODES.has(codeOf(err)) || SCHEMA_CODES.has(codeOf(err?.cause))
-const unavailable = (err) => dbUnavailable(err) || dbUnavailable(err?.cause) || dbDeadlineError(err) || TRANSIENT_CODES.has(codeOf(err)) || TRANSIENT_CODES.has(codeOf(err?.cause))
+export const codeOf = (err) => String(err?.code || '')
+export const schemaMissing = (err) => SCHEMA_CODES.has(codeOf(err)) || SCHEMA_CODES.has(codeOf(err?.cause))
+export const unavailable = (err) => dbUnavailable(err) || dbUnavailable(err?.cause) || dbDeadlineError(err) || TRANSIENT_CODES.has(codeOf(err)) || TRANSIENT_CODES.has(codeOf(err?.cause))
 
 const ID_PARAMS = z.strictObject({ id: z.string().refine(isUuid) })
 const NO_PARAMS = z.strictObject({})

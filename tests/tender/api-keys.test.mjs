@@ -214,14 +214,14 @@ describe('Доступ к API: помощники и адаптер', () => {
       for (const status of [200, 409, 429, 503]) assert.equal(callReasonText({ status, reason }), text, `${reason} при ${status}`)
       assert.doesNotMatch(text, /\d|_/)
     }
-    // Все причины, которые пишут маршруты выгрузки и охрана ключа, названы: новая причина без подписи — отказ теста.
+    // Все причины, которые пишут маршруты выгрузки заявок, охрана ключа и загрузка «Контур.Фокус», названы: новая причина без подписи — отказ теста.
     const SERVER = path.join(REPO, 'server', 'osp-api', 'src')
     const written = new Set()
-    for (const file of [['routes', 'docReview.js'], ['lib', 'docReviewGuard.js']]) {
+    for (const file of [['routes', 'docReview.js'], ['lib', 'docReviewGuard.js'], ['routes', 'counterpartiesImports.js']]) {
       const code = fs.readFileSync(path.join(SERVER, ...file), 'utf8')
       for (const m of code.matchAll(/reason: '([a-z_]+)'/g)) written.add(m[1])
     }
-    assert.ok(written.has('aborted') && written.has('file_changed'), 'условие теста: причины из исходного текста найдены')
+    assert.ok(written.has('aborted') && written.has('file_changed') && written.has('import_disabled') && written.has('quota'), 'условие теста: причины из исходного текста найдены')
     for (const reason of written) assert.match(callReasonText({ status: 400, reason }), /[а-яё]/i, `нет подписи причины «${reason}»`)
     // Неизвестная причина не ломает журнал: код ответа решает, есть ли подпись.
     assert.equal(callReasonText({ status: 503, reason: 'новая_причина' }), 'ошибка сервера')

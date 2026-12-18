@@ -325,7 +325,11 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
     const job = db.write(null, async (tx) => {
       await tx.query(CALL_SQL, [keyId, String(resource).slice(0, 40), status, rows, ms === null ? null : Math.max(0, Math.round(ms)),
         ip ? String(ip).slice(0, 64) : null, reason])
-      await tx.query('update osp_private.api_keys set last_used_at = now() where id = $1', [keyId])
+      // «Последнее использование» — подсказка администратору, а не запись, ради которой стоит ждать: применение импорта «Контур.Фокус» держит
+      // FOR SHARE на строке ключа на всё время транзакции (до минуты и больше), и обычный UPDATE встал бы за ней на lock_timeout — вместе со
+      // вставкой журнала в той же транзакции. Занятая строка пропускается (skip locked): вставка в журнал (она берёт только FOR KEY SHARE,
+      // совместимый с FOR SHARE) проходит без ожидания, метка обновится следующим вызовом.
+      await tx.query('update osp_private.api_keys set last_used_at = now() where id = (select id from osp_private.api_keys where id = $1 for no key update skip locked)', [keyId])
     }).catch((err) => {
       if (!noteMissing(err)) log?.warn({ code: err?.code || err?.name }, 'api key call log')
     }).finally(() => pending.delete(job))

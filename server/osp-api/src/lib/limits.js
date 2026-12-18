@@ -111,6 +111,14 @@ export const DEFAULT_LIMITS = {
   // вкладке «Доступ к API» (src/utils/apiKeys.js, KEY_LIMITS) сверяется с этими числами тестом tests/tender/api-keys.test.mjs.
   counterpartiesPerKey: { max: 60, windowMs: 60_000 },
   counterpartiesConcurrentPerKey: 2,
+  // Загрузка выгрузки «Контур.Фокус» (POST /api/counterparties/v1/imports): своё окно и свои одновременные запросы — редкая тяжёлая
+  // операция не делит предел с чтением. Тело файла держится в памяти целиком (пик — около двух-трёх размеров файла: куски, склейка,
+  // параметр записи в базу), поэтому всего принимается не больше бюджета — два файла предельного размера (25 МиБ каждый). Тело без
+  // Content-Length резервирует весь предел файла. Подпись во вкладке «Доступ к API» (src/utils/apiKeys.js) — по числам чтения;
+  // пределы загрузки описаны в docs/COUNTERPARTIES_API.md.
+  counterpartiesImportPerKey: { max: 20, windowMs: 60_000 },
+  counterpartiesImportConcurrentPerKey: 2,
+  counterpartiesImportBodyBudgetBytes: 50 * 1024 * 1024,
   // Выгрузка заявок ДП/ДС (ТЗ, п. 4.8; ключ программы на ПК): 300 запросов в минуту на ключ по всем методам и не больше 4
   // одновременных скачиваний файлов на ключ (второй предел использует GET /files/:id). Подпись во вкладке «Доступ к API»
   // (src/utils/apiKeys.js, KEY_LIMITS) сверяется с этими числами тестом tests/tender/api-keys.test.mjs.

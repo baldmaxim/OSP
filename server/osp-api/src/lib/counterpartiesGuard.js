@@ -2,12 +2,17 @@
 // counterparties с точным правом маршрута (src/lib/apiKeys.js, resolveCounterparties); ключи расценок, EstiMat и выгрузки заявок
 // эти маршруты не открывают, а «Контрагенты» — их.
 //
-//   const guard = createCounterpartiesGuard({ apiKeys, limiters })
+//   const guard = createCounterpartiesGuard({ apiKeys, limiters })   // пределы запросов — limiters.counterpartiesRate и counterpartiesBusy;
+//   // загрузка XLSX: { rate: 'counterpartiesImportRate', busy: 'counterpartiesImportBusy' } — свои пределы, чтобы поток чтения и редкие
+//   // тяжёлые загрузки не делили одно окно
 //   app.route({ method: 'GET', url,
 //     config: { access: access.apiKey({ reason, check: guard.check(CP_READ) }) },   // право маршрута; null — любое право семейства (/me)
 //     onResponse: guard.log, handler })
 //
-// check(right) — проверка маршрута (lib/access.js): true — можно в обработчик; false — отказ уже отправлен. Порядок:
+// check(right) — проверка маршрута (lib/access.js): true — можно в обработчик; false — отказ уже отправлен. Вызвать её можно до чтения тела
+// (хук onRequest маршрута с телом, routes/counterpartiesImports.js): проверка запоминается в состоянии запроса (passed), и повторный вызов
+// из config.access (preHandler, уже после тела) принимает уже проведённую проверку — ключ не ищется второй раз, место не занимается второй
+// раз. Порядок:
 //   1. ключа нет в заголовке X-API-Key → 401 OSP_API_KEY_MISSING. Ключ в параметре адреса (?key=) НЕ принимается: адреса попадают
 //      в журналы nginx и прокси; параметры адреса для ключа не читаются;
 //   2. адрес исчерпал предел неверных ключей (limiters.authFail) → 429 OSP_RATE_LIMIT + Retry-After;
@@ -64,11 +69,16 @@ function providedKey(request) {
   return String(Array.isArray(raw) ? raw.join(',') : raw).trim()
 }
 
-export function createCounterpartiesGuard({ apiKeys, limiters }) {
+export function createCounterpartiesGuard({ apiKeys, limiters, rate = 'counterpartiesRate', busy = 'counterpartiesBusy' }) {
+  const rateLimiter = limiters[rate]
+  const busyLimiter = limiters[busy]
+  if (!rateLimiter?.take || !busyLimiter?.acquire) throw new Error(`counterpartiesGuard: нет пределов ${rate} и ${busy}`)
   const check = (right = null) => {
     if (right !== null && !COUNTERPARTIES_SCOPES.includes(right)) throw new Error(`counterpartiesGuard: неизвестное право ${right}`)
     return async (request, reply) => {
-      request.counterparties = { right, key: null, rows: null, reason: null, logged: false }
+      // Проверка уже проведена в onRequest этого же запроса (до чтения тела): та же причина права и тот же ключ.
+      if (request.counterparties?.passed === true && request.counterparties.right === right && request.counterparties.key?.id) return true
+      request.counterparties = { right, key: null, rows: null, reason: null, logged: false, passed: false }
       const state = request.counterparties
       const provided = providedKey(request)
       if (!provided) {
@@ -101,7 +111,7 @@ export function createCounterpartiesGuard({ apiKeys, limiters }) {
         state.reason = found.reason
         if (found.reason === 'forbidden_resource' && found.missing === 'right') {
           // Подлинный ключ этого семейства без нужного права: считается в пределе запросов самого ключа, а не общем пределе адреса.
-          if (!limiters.counterpartiesRate.take(found.key.limitKey)) {
+          if (!rateLimiter.take(found.key.limitKey)) {
             state.reason = 'rate_limit'
             sendError(reply, 429, 'OSP_RATE_LIMIT', TEXT.rate, RETRY_AFTER_SECONDS)
           } else {
@@ -114,12 +124,12 @@ export function createCounterpartiesGuard({ apiKeys, limiters }) {
         else sendError(reply, 401, `OSP_API_KEY_${String(found.reason).toUpperCase()}`, REFUSALS[found.reason] || TEXT.invalid)
         return false
       }
-      if (!limiters.counterpartiesRate.take(found.key.limitKey)) {
+      if (!rateLimiter.take(found.key.limitKey)) {
         state.reason = 'rate_limit'
         sendError(reply, 429, 'OSP_RATE_LIMIT', TEXT.rate, RETRY_AFTER_SECONDS)
         return false
       }
-      const release = limiters.counterpartiesBusy.acquire(found.key.limitKey)
+      const release = busyLimiter.acquire(found.key.limitKey)
       if (!release) {
         state.reason = 'busy'
         sendError(reply, 429, 'OSP_RATE_LIMIT', TEXT.busy, BUSY_RETRY_AFTER_SECONDS)
@@ -135,6 +145,7 @@ export function createCounterpartiesGuard({ apiKeys, limiters }) {
         sendError(reply, 499, 'OSP_CLIENT_CLOSED', TEXT.aborted)
         return false
       }
+      state.passed = true
       return true
     }
   }
