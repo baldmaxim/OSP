@@ -8,6 +8,7 @@
 //   • сборка не удалась — сборщик всё равно остановлен, выкладки нет;
 //   • migrate: сначала только чтение; новых нет — ничего не пишется; есть — без терминала нужен --yes;
 //     после — PostgREST перечитывает структуру; клон и подключение к базе — только на чтение;
+//     миграция колонок «Контур.Фокус» (20270330) не применяется, пока в границе выкладки нет counterparty-focus-guard;
 //   • скрипт обновился в репозитории — выкладка продолжается новой версией;
 //   • buildx — свой, из каталога портала (DOCKER_CONFIG только у команд сборки): ставится из заранее
 //     положенного файла или скачиванием, всегда со сверкой суммы; compose его не видит;
@@ -277,6 +278,40 @@ describe('deploy-server.sh: выкладка на общем сервере — 
     assert.match(res.all, /миграции остановлены \(код 4\)/)
     assert.ok(res.log.some((l) => /SIGUSR1/.test(l)), 'применённое до отказа PostgREST тоже должен увидеть')
     assert.equal(run(['migrate', '--force']).status, 1)
+  })
+
+  it('migrate: миграция колонок «Контур.Фокус» без защиты в границе выкладки — отказ до вопроса и до записи; с защитой — допустима', () => {
+    const dry = { FAKE_DRY: 'ИНФО к применению: 20270330_counterparty_focus (с проверкой)\\nИНФО к применению: 20270331_api_keys_counterparties\\nИТОГ: к применению 2 — запуск с --yes применит их по порядку.' }
+    const floor = path.join(home, 'state', 'required-capabilities')
+    const applied = (res) => res.log.some((l) => / --yes$/.test(l))
+    try {
+      fs.rmSync(floor, { force: true })
+      let res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 1, res.all)
+      assert.match(res.all, /миграция 20270330_counterparty_focus добавляет колонки/)
+      assert.match(res.all, /require-capability counterparty-focus-guard/)
+      assert.match(res.all, /База не менялась/)
+      assert.equal(applied(res), false, 'без защиты миграция не применялась')
+      assert.ok(!res.log.some((l) => /SIGUSR1/.test(l)))
+      // Граница есть, но без нужной возможности.
+      fs.mkdirSync(path.dirname(floor), { recursive: true })
+      fs.writeFileSync(floor, 'other-cap\n')
+      res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 1, res.all)
+      assert.equal(applied(res), false)
+      // Возможность закреплена (допустим и конец строки Windows).
+      fs.writeFileSync(floor, 'other-cap\r\ncounterparty-focus-guard\r\n')
+      res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 0, res.all)
+      assert.match(res.all, /граница выкладки содержит «counterparty-focus-guard»/)
+      assert.equal(applied(res), true)
+      // Другие миграции границу не спрашивают.
+      fs.rmSync(floor)
+      res = run(['migrate', '--yes'], { FAKE_DRY: 'ИНФО к применению: 20990101_x\\nИТОГ: к применению 1 — запуск с --yes применит их по порядку.' })
+      assert.equal(res.status, 0, res.all)
+    } finally {
+      fs.rmSync(floor, { force: true })
+    }
   })
 
   it('скрипт обновился в репозитории — выкладка продолжается новой версией без повторного git sync', () => {

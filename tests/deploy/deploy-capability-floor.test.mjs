@@ -1,41 +1,52 @@
 // deploy/docker/deploy.sh: нижняя граница возможностей выпуска (state/required-capabilities) и команда require-capability.
 // Docker не нужен: настоящий deploy.sh работает на временном каталоге портала, а `docker` — заглушка в PATH. Заглушка отвечает на
-// `image inspect` (метка возможностей образа и отпечаток), на `compose … up | down | exec | logs | ps` помнит, какой выпуск «запущен»,
+// `image inspect` (метка возможностей образа и отпечаток), на `compose … config osp-api` (образ, который запустит compose, — из
+// release.env или из файла-«переопределения»), на `compose … up | down | exec | logs | ps | run` помнит, какой выпуск «запущен»,
 // и считает выпуск неотвечающим, если для него есть файл unhealthy/<метка>. Проверяем:
-//   • граница пуста — поведение прежнее, метки образов не читаются;
+//   • граница пуста — поведение прежнее, ни метки образов, ни конфигурация compose не читаются;
 //   • require-capability закрепляет только то, что объявляет текущий выпуск; повтор не дублирует строку; плохое имя — отказ;
 //   • install и ручной rollback на выпуск без нужной возможности — отказ до смены ссылок и до `up`;
 //   • автоматический возврат после неуспешной проверки готовности: совместимый прежний выпуск — штатно, несовместимый — закрытый
-//     режим (проект остановлен, старый образ не запускался), после чего install совместимого выпуска проходит штатно;
-//   • повреждённый файл границы — отказ, а не молчаливый пропуск; api-restart и status в закрытом режиме не запускают образ;
-//   • метка в deploy/docker/api.Dockerfile и ключ метки в deploy.sh совпадают;
-//   • самопроверка: из deploy.sh вырезается каждая из трёх проверок — и соответствующие сценарии фиксируют нарушение границы
+//     режим (проект остановлен, старый образ не запускался), после чего install совместимого выпуска проходит штатно, а previous
+//     не указывает на несовместимый выпуск; из закрытого режима выводит и совместимый rollback;
+//   • api-restart, postgrest-restart, status и разовые команды (larix) не запускают несовместимый образ, а совместимый — запускают;
+//   • проверяется образ, который запустит compose (переопределение в server.env, окружении или compose.server.yml), а не только release.env;
+//   • файл границы нечитаем (каталог, ссылка в никуда, не обычный файл, state/ — не каталог, нет прав) или повреждён — отказ,
+//     а не «границы нет»; граница читается один раз за запуск;
+//   • метка в deploy/docker/api.Dockerfile совпадает с ключом deploy.sh и подкреплена кодом шлюза /api/db (A2);
+//   • самопроверка: из deploy.sh вырезается каждая проверка — и соответствующие сценарии фиксируют нарушение границы
 //     (тест не проходит «вхолостую»).
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SCRIPT = path.join(ROOT, 'deploy', 'docker', 'deploy.sh')
 const DOCKERFILE = path.join(ROOT, 'deploy', 'docker', 'api.Dockerfile')
+const GATEWAY_DIR = path.join(ROOT, 'server', 'osp-api', 'src')
 const skip = process.platform === 'win32' || spawnSync('bash', ['-c', 'command -v flock sha256sum'], { stdio: 'ignore' }).status !== 0
   ? 'нужны bash, flock, sha256sum' : false
 
 const GUARD = 'counterparty-focus-guard'
+const FOCUS_COLUMNS = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
 const A = 'aaaaaaaaaaaa'
 const B = 'bbbbbbbbbbbb'
 const C = 'cccccccccccc'
 const D = 'dddddddddddd'
+const Z = 'ffffffffffff'
 
 // Каждый вызов — строка «CALL» и по строке «ARG <значение>» на аргумент. Состояние заглушки — в каталоге $FAKE:
 //   images/<образ, «:» и «/» → «_»> — образ есть на «сервере»; содержимое файла — метка возможностей (пусто — метки нет);
-//   unhealthy/<метка выпуска> — выпуск не проходит проверку готовности; running — метка запущенного выпуска или none.
+//   unhealthy/<метка выпуска> — выпуск не проходит проверку готовности; running — метка запущенного выпуска или none;
+//   api-image-override — образ osp-api, который «переопределил» server.env или compose.server.yml (иначе — из release.env);
+//   config-fails — `compose config` не работает; rm-on-up — путь файла, который удаляется при первом `up` (граница «меняется на ходу»).
 const FAKE_DOCKER = `#!/usr/bin/env bash
 if [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi
 { echo CALL; for a in "$@"; do printf 'ARG %s\\n' "$a"; done; } >> "$LOG"
@@ -53,14 +64,22 @@ case "$1" in
     fi
     exit 0 ;;
   compose)
-    rel=""; prev=""; cmd=""
+    rel=""; prev=""; cmd=""; envf=""
     for a in "$@"; do
       if [ "$prev" = -f ] && [[ "$a" == */releases/*/compose.yml ]]; then rel="$(basename "$(dirname "$a")")"; fi
-      if [ -z "$cmd" ]; then case "$a" in up|down|exec|logs|ps|run) cmd="$a" ;; esac; fi
+      if [ "$prev" = --env-file ] && [[ "$a" == */release.env ]]; then envf="$a"; fi
+      if [ -z "$cmd" ]; then case "$a" in up|down|exec|logs|ps|run|config) cmd="$a" ;; esac; fi
       prev="$a"
     done
     case "$cmd" in
-      up) echo "$rel" > "$FAKE/running" ;;
+      config)
+        if [ -e "$FAKE/config-fails" ]; then exit 1; fi
+        img="$(grep -m 1 '^OSP_API_IMAGE=' "$envf" | cut -d= -f2-)"
+        if [ -e "$FAKE/api-image-override" ]; then img="$(cat "$FAKE/api-image-override")"; fi
+        printf 'name: osp\\nservices:\\n  osp-postgrest:\\n    image: postgrest/postgrest:v1\\n  osp-api:\\n    restart: unless-stopped\\n    image: %s\\n    read_only: true\\n  osp-web:\\n    image: osp-web:x\\n' "$img" ;;
+      up)
+        echo "$rel" > "$FAKE/running"
+        if [ -f "$FAKE/rm-on-up" ]; then rm -f "$(cat "$FAKE/rm-on-up")"; fi ;;
       down) echo none > "$FAKE/running" ;;
       exec)
         running="$(cat "$FAKE/running")"
@@ -76,7 +95,7 @@ esac
 exit 0
 `
 
-describe('deploy.sh: нижняя граница возможностей выпуска', { skip }, () => {
+describe('deploy.sh: нижняя граница возможностей выпуска', { skip, timeout: 600_000 }, () => {
   let tmp
   before(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'osp-deploy-floor-')) })
   after(() => { fs.rmSync(tmp, { recursive: true, force: true }) })
@@ -116,10 +135,10 @@ describe('deploy.sh: нижняя граница возможностей вып
     return dir
   }
 
-  // Один запуск deploy.sh; журнал вызовов docker — только этого запуска.
-  const run = (e, script, args) => {
+  // Один запуск deploy.sh; журнал вызовов docker — только этого запуска. wrap — команда-обёртка (например, setpriv без обхода прав).
+  const run = (e, script, args, wrap = []) => {
     fs.writeFileSync(e.log, '')
-    const res = spawnSync('bash', [script, ...args], {
+    const res = spawnSync(wrap[0] ?? 'bash', [...wrap.slice(1), ...(wrap.length ? ['bash'] : []), script, ...args], {
       encoding: 'utf8', timeout: 60_000,
       env: { PATH: `${e.bin}:${process.env.PATH}`, HOME: e.dir, OSP_HOME: e.home, OSP_PROJECT: 'osp', LOG: e.log, FAKE: e.fake, HEALTH_TRIES: '2', HEALTH_PAUSE: '0' },
     })
@@ -132,11 +151,13 @@ describe('deploy.sh: нижняя граница возможностей вып
   }
   const compose = (res) => res.calls.filter((c) => c[0] === 'compose').map((c) => {
     const f = c[c.indexOf('-f') + 1] ?? ''
-    return { tag: /releases\/([0-9a-f]{12})\/compose\.yml$/.exec(f)?.[1], cmd: c.find((a) => ['up', 'down', 'exec', 'logs', 'ps', 'run'].includes(a)) }
+    return { tag: /releases\/([0-9a-f]{12})\/compose\.yml$/.exec(f)?.[1], cmd: c.find((a) => ['up', 'down', 'exec', 'logs', 'ps', 'run', 'config'].includes(a)) }
   })
-  const ups = (res) => compose(res).filter((c) => c.cmd === 'up').map((c) => c.tag)
-  const downs = (res) => compose(res).filter((c) => c.cmd === 'down').map((c) => c.tag)
-  const execs = (res) => compose(res).filter((c) => c.cmd === 'exec')
+  const withCmd = (res, cmd) => compose(res).filter((c) => c.cmd === cmd)
+  const ups = (res) => withCmd(res, 'up').map((c) => c.tag)
+  const downs = (res) => withCmd(res, 'down').map((c) => c.tag)
+  const execs = (res) => withCmd(res, 'exec')
+  const runs = (res) => withCmd(res, 'run')
   const readsLabels = (res) => res.calls.some((c) => c[0] === 'image' && c.some((a) => a.includes('Config.Labels')))
   const link = (e, name) => { try { return path.basename(fs.readlinkSync(path.join(e.home, name))) } catch { return null } }
   const running = (e) => fs.readFileSync(path.join(e.fake, 'running'), 'utf8').trim()
@@ -145,7 +166,7 @@ describe('deploy.sh: нижняя граница возможностей вып
   const ok = (res, what) => { assert.equal(res.status, 0, `${what}: ${res.stdout}${res.stderr}`); return res }
   const install = (e, script, tag) => run(e, script, ['install', path.join(e.rels, tag)])
 
-  // ---- сценарии: возвращают, нарушена ли граница (старый образ запущен вопреки границе) ----
+  // ---- сценарии: возвращают, нарушена ли граница (старый или неподходящий образ запущен вопреки границе) ----
 
   // install выпуска D без возможности при границе {guard}, текущий — A (с возможностью).
   const scenarioInstall = (script) => {
@@ -174,8 +195,62 @@ describe('deploy.sh: нижняя граница возможностей вып
     const res = install(e, script, B)
     return { e, res, violated: ups(res).includes(A) }
   }
+  // «Закрытое» состояние: текущий A без возможности, граница {guard} поднята вручную, проект запущен прежним образом.
+  const incompatibleCurrent = (script) => {
+    const e = fresh()
+    release(e, A, { script })
+    ok(install(e, script, A), 'install A')
+    fs.writeFileSync(floorFile(e), `${GUARD}\n`)
+    return e
+  }
+  const scenarioApiRestart = (script) => {
+    const e = incompatibleCurrent(script)
+    const res = run(e, script, ['api-restart'])
+    return { e, res, violated: ups(res).length > 0 || res.status === 0 }
+  }
+  const scenarioPostgrestRestart = (script) => {
+    const e = incompatibleCurrent(script)
+    const res = run(e, script, ['postgrest-restart'])
+    return { e, res, violated: ups(res).length > 0 || res.status === 0 }
+  }
+  const scenarioStatus = (script) => {
+    const e = incompatibleCurrent(script)
+    const res = run(e, script, ['status'])
+    return { e, res, violated: res.status === 0 || execs(res).length > 0 }
+  }
+  const scenarioCli = (script) => {
+    const e = incompatibleCurrent(script)
+    const res = run(e, script, ['larix', 'probe'])
+    return { e, res, violated: runs(res).length > 0 || res.status === 0 }
+  }
+  // Файл границы подменён каталогом: ошибка чтения не должна превращаться в «границы нет».
+  const scenarioUnreadable = (script) => {
+    const e = fresh()
+    release(e, A, { caps: GUARD, script }); release(e, B, { caps: GUARD, script })
+    ok(install(e, script, A), 'install A')
+    ok(run(e, script, ['require-capability', GUARD]), 'require-capability')
+    fs.rmSync(floorFile(e))
+    fs.mkdirSync(floorFile(e))
+    const res = install(e, script, B)
+    return { e, res, violated: ups(res).length > 0 || link(e, 'current') === B }
+  }
+  // Граница читается один раз: в момент первого `up` файл границы исчезает; возврат всё равно решается по прочитанной границе.
+  const scenarioReadOnce = (script) => {
+    const e = fresh()
+    release(e, A, { script }); release(e, B, { caps: GUARD, healthy: false, script })
+    ok(install(e, script, A), 'install A')
+    fs.writeFileSync(floorFile(e), `${GUARD}\n`)
+    fs.writeFileSync(path.join(e.fake, 'rm-on-up'), floorFile(e))
+    const res = install(e, script, B)
+    assert.equal(fs.existsSync(floorFile(e)), false, 'заглушка убрала файл границы на `up`')
+    return { e, res, violated: ups(res).includes(A) }
+  }
+  const SCENARIOS = {
+    install: scenarioInstall, rollback: scenarioRollback, autoReturn: scenarioAutoReturn, apiRestart: scenarioApiRestart,
+    postgrestRestart: scenarioPostgrestRestart, status: scenarioStatus, cli: scenarioCli, unreadable: scenarioUnreadable, readOnce: scenarioReadOnce,
+  }
 
-  it('граница пуста: install, rollback и возврат — как раньше, метки образов не читаются', () => {
+  it('граница пуста: install, rollback и возврат — как раньше, метки образов и конфигурация compose не читаются', () => {
     const e = fresh()
     release(e, A); release(e, B); release(e, C, { healthy: false })
     const first = ok(install(e, SCRIPT, A), 'первая установка')
@@ -192,7 +267,13 @@ describe('deploy.sh: нижняя граница возможностей вып
     assert.equal(running(e), B)
     const back = ok(run(e, SCRIPT, ['rollback']), 'rollback')
     assert.deepEqual([link(e, 'current'), link(e, 'previous')], [A, B])
-    for (const res of [first, second, bad, back]) assert.equal(readsLabels(res), false, 'метки возможностей при пустой границе не читаются')
+    const restart = ok(run(e, SCRIPT, ['api-restart']), 'api-restart')
+    const cli = ok(run(e, SCRIPT, ['larix', 'probe']), 'larix probe')
+    assert.equal(runs(cli).length, 1)
+    for (const res of [first, second, bad, back, restart, cli]) {
+      assert.equal(readsLabels(res), false, 'метки возможностей при пустой границе не читаются')
+      assert.deepEqual(withCmd(res, 'config'), [], '`compose config` при пустой границе не вызывается')
+    }
     const status = ok(run(e, SCRIPT, ['status']), 'status')
     assert.match(status.stdout, /Нижняя граница возможностей: не задана/)
     assert.equal(fs.existsSync(floorFile(e)), false, 'файл границы сам не появляется')
@@ -226,6 +307,7 @@ describe('deploy.sh: нижняя граница возможностей вып
     const first = ok(run(e, SCRIPT, ['require-capability', GUARD]), 'закрепление')
     assert.match(first.stdout, new RegExp(`закреплена возможность «${GUARD}»`))
     assert.deepEqual(floorLines(e), [GUARD])
+    assert.equal(fs.statSync(floorFile(e)).mode & 0o777, 0o644, 'права файла явные: контейнер API читает его только на чтение')
     const again = ok(run(e, SCRIPT, ['require-capability', GUARD]), 'повтор')
     assert.match(again.stdout, /уже содержит/)
     assert.deepEqual(floorLines(e), [GUARD], 'без дубля')
@@ -314,7 +396,7 @@ describe('deploy.sh: нижняя граница возможностей вып
     assert.match(res.stderr, /Закрытый режим: проект остановлен\. Нужен совместимый выпуск/)
     assert.doesNotMatch(res.stdout, /Возвращён прежний выпуск/)
     assert.deepEqual([link(e, 'current'), link(e, 'previous')], [A, null], 'current — выложенное до попытки, previous не менялся')
-    assert.ok(compose(res).some((c) => c.cmd === 'logs' && c.tag === B), 'журнал API неудавшегося выпуска сохранён до остановки')
+    assert.ok(withCmd(res, 'logs').some((c) => c.tag === B), 'журнал API неудавшегося выпуска сохранён до остановки')
 
     // В закрытом режиме ни один путь не запускает несовместимый образ.
     const status = run(e, SCRIPT, ['status'])
@@ -322,80 +404,306 @@ describe('deploy.sh: нижняя граница возможностей вып
     assert.match(status.stderr, new RegExp(`ВНИМАНИЕ выпуск ${A} не удовлетворяет нижней границе`))
     assert.match(status.stdout, /Нижняя граница возможностей: counterparty-focus-guard/)
     assert.deepEqual(execs(status), [], 'готовность не опрашивается: ждать нечего')
-    const restart = run(e, SCRIPT, ['api-restart'])
-    assert.equal(restart.status, 1)
-    assert.match(restart.stderr, new RegExp(`Выпуск ${A} не запускается`))
-    assert.deepEqual(ups(restart), [], 'api-restart образ не пересоздаёт')
-    const pgrest = run(e, SCRIPT, ['postgrest-restart'])
-    assert.equal(pgrest.status, 1)
-    assert.deepEqual(ups(pgrest), [])
+    for (const args of [['api-restart'], ['postgrest-restart']]) {
+      const refused = run(e, SCRIPT, args)
+      assert.equal(refused.status, 1, args[0])
+      assert.match(refused.stderr, new RegExp(`Выпуск ${A} не запускается`))
+      assert.deepEqual(ups(refused), [], `${args[0]}: образ не пересоздаётся`)
+    }
+    const cli = run(e, SCRIPT, ['larix', 'probe'])
+    assert.equal(cli.status, 1)
+    assert.match(cli.stderr, new RegExp(`Выпуск ${A} не запускается`))
+    assert.deepEqual(runs(cli), [], 'разовая команда не запускает контейнер несовместимого образа')
     const rollback = run(e, SCRIPT, ['rollback'])
     assert.equal(rollback.status, 1)
     assert.match(rollback.stderr, /FAIL предыдущего выпуска нет/)
 
-    // Совместимый выпуск встаёт штатно: previous — прежний A, граница на месте.
+    // Совместимый выпуск встаёт штатно; previous не указывает на несовместимый A.
     release(e, C, { caps: GUARD })
     const next = ok(install(e, SCRIPT, C), 'install совместимого выпуска')
     assert.match(next.stdout, new RegExp(`OK портал работает: выпуск ${C}`))
-    assert.deepEqual([link(e, 'current'), link(e, 'previous'), running(e)], [C, A, C])
+    assert.deepEqual([link(e, 'current'), link(e, 'previous'), running(e)], [C, null, C], 'previous не стал несовместимым A')
     assert.deepEqual(floorLines(e), [GUARD])
     const healthy = ok(run(e, SCRIPT, ['status']), 'status после выкладки')
     assert.match(healthy.stdout, /Готовность: ok/)
+    const noRollback = run(e, SCRIPT, ['rollback'])
+    assert.equal(noRollback.status, 1, 'откатываться не на что')
+    assert.equal(link(e, 'current'), C)
   })
 
-  it('повреждённый файл границы — отказ до запуска, а не молчаливый пропуск', () => {
+  it('из закрытого режима выводит и совместимый rollback: previous не указывает на текущий выпуск; совместимая выкладка previous не трогает', () => {
+    const build = () => {
+      const e = fresh()
+      release(e, Z, { caps: GUARD }); release(e, A); release(e, B, { caps: GUARD, healthy: false })
+      ok(install(e, SCRIPT, Z), 'install Z'); ok(install(e, SCRIPT, A), 'install A без возможности')
+      assert.deepEqual([link(e, 'current'), link(e, 'previous')], [A, Z])
+      fs.writeFileSync(floorFile(e), `${GUARD}\n`)
+      const closed = install(e, SCRIPT, B)
+      assert.equal(closed.status, 1)
+      assert.deepEqual(ups(closed), [B], 'старый образ A не запускался')
+      assert.equal(running(e), 'none')
+      assert.deepEqual([link(e, 'current'), link(e, 'previous')], [A, Z])
+      return e
+    }
+    // Откат на совместимый предыдущий выпуск.
+    let e = build()
+    const back = ok(run(e, SCRIPT, ['rollback']), 'rollback из закрытого режима')
+    assert.deepEqual(ups(back), [Z])
+    assert.deepEqual([link(e, 'current'), link(e, 'previous'), running(e)], [Z, null, Z], 'выпуск не может быть собственным предыдущим')
+    // Совместимая выкладка вместо отката: previous остаётся прежним (совместимым), а не становится A.
+    e = build()
+    release(e, C, { caps: GUARD })
+    ok(install(e, SCRIPT, C), 'install C')
+    assert.deepEqual([link(e, 'current'), link(e, 'previous'), running(e)], [C, Z, C])
+  })
+
+  it('api-restart, postgrest-restart, разовая команда и status при непустой границе и совместимом current — штатно', () => {
     const e = fresh()
-    release(e, A, { caps: GUARD }); release(e, B, { caps: GUARD })
+    release(e, A, { caps: GUARD })
     ok(install(e, SCRIPT, A), 'install A')
-    fs.writeFileSync(floorFile(e), `${GUARD}\nне имя возможности!\n`)
-    const res = install(e, SCRIPT, B)
+    ok(run(e, SCRIPT, ['require-capability', GUARD]), 'закрепление')
+    const api = ok(run(e, SCRIPT, ['api-restart']), 'api-restart')
+    assert.deepEqual(ups(api), [A])
+    assert.match(api.stdout, /Готовность: ok/)
+    const pg = ok(run(e, SCRIPT, ['postgrest-restart']), 'postgrest-restart')
+    assert.deepEqual(ups(pg), [A])
+    const cli = ok(run(e, SCRIPT, ['larix', 'probe']), 'larix probe')
+    assert.equal(runs(cli).length, 1)
+    assert.deepEqual(cli.calls.at(-1).slice(cli.calls.at(-1).indexOf('run')), ['run', '--rm', '--no-deps', '-T', 'osp-api', 'node', 'src/larix-cli.js', 'probe'])
+    const status = ok(run(e, SCRIPT, ['status']), 'status')
+    assert.match(status.stdout, /Нижняя граница возможностей: counterparty-focus-guard/)
+    assert.match(status.stdout, /Готовность: ok/)
+    assert.equal(readsLabels(api), true, 'при непустой границе метка образа читается')
+  })
+
+  it('проверяется образ, который запустит compose: переопределение в server.env, окружении или compose.server.yml, а не release.env', () => {
+    const e = fresh()
+    release(e, A, { caps: GUARD })
+    ok(install(e, SCRIPT, A), 'install A')
+    ok(run(e, SCRIPT, ['require-capability', GUARD]), 'закрепление')
+    const override = path.join(e.fake, 'api-image-override')
+    // release.env указывает на образ с защитой, а compose запустит другой — без неё.
+    fs.writeFileSync(override, 'custom/api:1')
+    fs.writeFileSync(path.join(e.fake, 'images', 'custom_api_1'), '')
+    const refused = run(e, SCRIPT, ['api-restart'])
+    assert.equal(refused.status, 1)
+    assert.match(refused.stderr, /Выпуск aaaaaaaaaaaa не запускается: образ custom\/api:1 не объявляет возможность: counterparty-focus-guard/)
+    assert.deepEqual(ups(refused), [])
+    assert.equal(run(e, SCRIPT, ['larix', 'probe']).status, 1)
+    // Тот же образ-замена, но с защитой, — запускается.
+    fs.writeFileSync(path.join(e.fake, 'images', 'custom_api_1'), GUARD)
+    assert.deepEqual(ups(ok(run(e, SCRIPT, ['api-restart']), 'образ-замена с защитой')), [A])
+    // Образ не определился (compose config недоступен) — не «границы нет», а отказ.
+    fs.writeFileSync(path.join(e.fake, 'config-fails'), '')
+    const unknown = run(e, SCRIPT, ['api-restart'])
+    assert.equal(unknown.status, 1)
+    assert.match(unknown.stderr, /не удалось определить образ osp-api выпуска aaaaaaaaaaaa \(docker compose config osp-api\)/)
+    assert.deepEqual(ups(unknown), [])
+    assert.equal(run(e, SCRIPT, ['require-capability', GUARD]).status, 1, 'и закрепить границу по неопределённому образу нельзя')
+    // Граница пуста — конфигурация compose не нужна вовсе.
+    fs.rmSync(floorFile(e))
+    const free = ok(run(e, SCRIPT, ['api-restart']), 'без границы')
+    assert.deepEqual(withCmd(free, 'config'), [])
+  })
+
+  it('граница читается один раз за запуск: исчезнувший посреди switch_to файл не превращает возврат на несовместимый выпуск в штатный', () => {
+    const { e, res, violated } = scenarioReadOnce(SCRIPT)
     assert.equal(res.status, 1)
-    assert.match(res.stderr, /FAIL повреждён .*required-capabilities \(строка «не имя возможности!»\)/)
-    assert.deepEqual(ups(res), [])
+    assert.equal(violated, false, 'образ A не запускался: решение — по границе, прочитанной в начале')
+    assert.deepEqual(downs(res), [B])
+    assert.match(res.stderr, /Закрытый режим/)
     assert.equal(link(e, 'current'), A)
-    // Пустые строки и перевод строки Windows не повреждение.
-    fs.writeFileSync(floorFile(e), `\r\n${GUARD}\r\n\n`)
-    ok(install(e, SCRIPT, B), 'install B при допустимом файле')
-    assert.equal(link(e, 'current'), B)
   })
 
-  it('метка возможности: api.Dockerfile объявляет counterparty-focus-guard под тем же ключом, который читает deploy.sh', () => {
-    const dockerfile = fs.readFileSync(DOCKERFILE, 'utf8')
-    const script = fs.readFileSync(SCRIPT, 'utf8')
-    const key = /^CAP_LABEL="([^"]+)"$/m.exec(script)?.[1]
-    assert.equal(key, 'ru.su10.osp.capabilities')
-    const label = new RegExp(`^LABEL ${key.replaceAll('.', '\\.')}="([^"]*)"$`, 'm').exec(dockerfile)
-    assert.ok(label, 'в api.Dockerfile нет LABEL с возможностями образа')
-    assert.ok(label[1].split(',').map((s) => s.trim()).includes(GUARD), 'образ API объявляет counterparty-focus-guard')
-    // Метка относится к итоговому образу (после последнего FROM), а не к промежуточному.
-    const lines = dockerfile.split('\n')
-    assert.ok(lines.findIndex((l) => l.startsWith('LABEL ')) > lines.findLastIndex((l) => l.startsWith('FROM ')), 'LABEL стоит в итоговом образе')
+  describe('файл границы нечитаем или повреждён — отказ, а не «границы нет»', () => {
+    // Что подменяет файл границы (или каталог state/) после того, как граница была закреплена.
+    const BREAKS = {
+      'каталог вместо файла': (e) => { fs.rmSync(floorFile(e)); fs.mkdirSync(floorFile(e)) },
+      'ссылка в никуда': (e) => { fs.rmSync(floorFile(e)); fs.symlinkSync(path.join(e.dir, 'нет', 'такого'), floorFile(e)) },
+      'ссылка на каталог': (e) => { fs.rmSync(floorFile(e)); fs.symlinkSync(e.dir, floorFile(e)) },
+      'не обычный файл (именованный канал)': (e) => {
+        fs.rmSync(floorFile(e))
+        assert.equal(spawnSync('mkfifo', [floorFile(e)]).status, 0)
+      },
+      'state/ — не каталог, а файл': (e) => { fs.rmSync(path.join(e.home, 'state'), { recursive: true }); fs.writeFileSync(path.join(e.home, 'state'), 'x') },
+    }
+    for (const [name, breakIt] of Object.entries(BREAKS)) {
+      it(`${name}: install, rollback, status, api-restart и разовая команда отказывают, контейнеры не запускаются`, () => {
+        const e = fresh()
+        release(e, A, { caps: GUARD }); release(e, B, { caps: GUARD })
+        ok(install(e, SCRIPT, A), 'install A'); ok(install(e, SCRIPT, B), 'install B')
+        ok(run(e, SCRIPT, ['require-capability', GUARD]), 'закрепление')
+        breakIt(e)
+        for (const args of [['install', path.join(e.rels, A)], ['rollback'], ['status'], ['api-restart'], ['postgrest-restart'], ['larix', 'probe'], ['require-capability', GUARD]]) {
+          const res = run(e, SCRIPT, args)
+          assert.equal(res.status, 1, `${args[0]}: ${res.stdout}${res.stderr}`)
+          assert.match(res.stderr, /FAIL .*(не обычный читаемый файл|не доступный каталог)[\s\S]*граница не определена/, args[0])
+          assert.deepEqual(ups(res), [], `${args[0]}: up не вызывался`)
+          assert.deepEqual(runs(res), [], `${args[0]}: run не вызывался`)
+          assert.deepEqual(downs(res), [])
+        }
+        assert.equal(link(e, 'current'), B, 'ссылки не тронуты')
+        assert.equal(running(e), B)
+      })
+    }
+
+    // Права доступа. От обычного пользователя действуют сами; от root — через setpriv без CAP_DAC_OVERRIDE / CAP_DAC_READ_SEARCH
+    // (root иначе читает всё). Нет ни того ни другого — тест пропускается, и это видно в отчёте.
+    const isRoot = process.getuid?.() === 0
+    const noBypass = ['setpriv', '--bounding-set=-dac_override,-dac_read_search']
+    const canDrop = isRoot && spawnSync(noBypass[0], [noBypass[1], 'true'], { stdio: 'ignore' }).status === 0
+    const accessSkip = isRoot && !canDrop ? 'тест идёт от root без setpriv: права доступа не действуют' : false
+    const wrap = isRoot ? noBypass : []
+
+    it('файл без права чтения — отказ, контейнеры не запускаются', { skip: accessSkip }, () => {
+      const e = fresh()
+      release(e, A, { caps: GUARD }); release(e, B, { caps: GUARD })
+      ok(install(e, SCRIPT, A), 'install A')
+      ok(run(e, SCRIPT, ['require-capability', GUARD]), 'закрепление')
+      fs.chmodSync(floorFile(e), 0o000)
+      try {
+        for (const args of [['install', path.join(e.rels, B)], ['status'], ['api-restart'], ['larix', 'probe']]) {
+          const res = run(e, SCRIPT, args, wrap)
+          assert.equal(res.status, 1, `${args[0]}: ${res.stdout}${res.stderr}`)
+          assert.match(res.stderr, /не обычный читаемый файл[\s\S]*граница не определена/)
+          assert.deepEqual([...ups(res), ...runs(res)], [], args[0])
+        }
+        assert.equal(link(e, 'current'), A)
+      } finally {
+        fs.chmodSync(floorFile(e), 0o644)
+      }
+    })
+
+    it('каталог state/ без права доступа — «файла нет» не принимается за «границы нет»', { skip: accessSkip }, () => {
+      const e = fresh()
+      release(e, A, { caps: GUARD }); release(e, B, { caps: GUARD })
+      ok(install(e, SCRIPT, A), 'install A')
+      ok(run(e, SCRIPT, ['require-capability', GUARD]), 'закрепление')
+      fs.chmodSync(path.join(e.home, 'state'), 0o000)
+      try {
+        const res = run(e, SCRIPT, ['install', path.join(e.rels, B)], wrap)
+        assert.equal(res.status, 1, `${res.stdout}${res.stderr}`)
+        assert.match(res.stderr, /не доступный каталог[\s\S]*граница не определена/)
+        assert.deepEqual(ups(res), [])
+      } finally {
+        fs.chmodSync(path.join(e.home, 'state'), 0o755)
+      }
+    })
+
+    it('повреждённая строка — отказ до запуска; пустые строки и перевод строки Windows — не повреждение', () => {
+      const e = fresh()
+      release(e, A, { caps: GUARD }); release(e, B, { caps: GUARD })
+      ok(install(e, SCRIPT, A), 'install A')
+      fs.writeFileSync(floorFile(e), `${GUARD}\nне имя возможности!\n`)
+      const res = install(e, SCRIPT, B)
+      assert.equal(res.status, 1)
+      assert.match(res.stderr, /FAIL повреждён .*required-capabilities \(строка «не имя возможности!»\)/)
+      assert.deepEqual(ups(res), [])
+      assert.equal(link(e, 'current'), A)
+      fs.writeFileSync(floorFile(e), `\r\n${GUARD}\r\n\n`)
+      ok(install(e, SCRIPT, B), 'install B при допустимом файле')
+      assert.equal(link(e, 'current'), B)
+    })
+
+    it('файла нет — граница пуста (в том числе когда нет и каталога state/): выкладка работает как раньше', () => {
+      const e = fresh()
+      release(e, A)
+      ok(install(e, SCRIPT, A), 'первая установка без state/')
+      assert.equal(floorLines(e), null)
+      assert.ok(!fs.existsSync(path.join(e.home, 'releases', A, 'required-capabilities')))
+    })
   })
 
-  // Самопроверка: если из deploy.sh убрать проверку, сценарий фиксирует нарушение границы — значит, тесты выше её действительно держат.
+  describe('метка возможности и код', () => {
+    const labelOf = () => {
+      const dockerfile = fs.readFileSync(DOCKERFILE, 'utf8')
+      const key = /^CAP_LABEL="([^"]+)"$/m.exec(fs.readFileSync(SCRIPT, 'utf8'))?.[1]
+      const label = new RegExp(`^LABEL ${String(key).replaceAll('.', '\\.')}="([^"]*)"$`, 'm').exec(dockerfile)
+      return { dockerfile, key, value: label?.[1] }
+    }
+
+    it('api.Dockerfile объявляет counterparty-focus-guard под тем же ключом, который читает deploy.sh', () => {
+      const { dockerfile, key, value } = labelOf()
+      assert.equal(key, 'ru.su10.osp.capabilities')
+      assert.ok(value !== undefined, 'в api.Dockerfile нет LABEL с возможностями образа')
+      assert.ok(value.split(',').map((s) => s.trim()).includes(GUARD), 'образ API объявляет counterparty-focus-guard')
+      // Метка относится к итоговому образу (после последнего FROM), а не к промежуточному.
+      const lines = dockerfile.split('\n')
+      assert.ok(lines.findIndex((l) => l.startsWith('LABEL ')) > lines.findLastIndex((l) => l.startsWith('FROM ')), 'LABEL стоит в итоговом образе')
+    })
+
+    it('пока метка объявляет counterparty-focus-guard, шлюз /api/db закрывает у counterparties все пять колонок и подключён к маршрутам', async () => {
+      const { value } = labelOf()
+      if (!value?.split(',').map((s) => s.trim()).includes(GUARD)) return // возможность не объявлена — подкреплять нечем
+      const dataFile = path.join(GATEWAY_DIR, 'data', 'db-protected-columns.json')
+      const listed = JSON.parse(fs.readFileSync(dataFile, 'utf8')).tables?.counterparties?.protected ?? []
+      assert.deepEqual(FOCUS_COLUMNS.filter((c) => !listed.includes(c)), [], 'в db-protected-columns.json у counterparties не закрыты колонки Фокуса, а образ объявляет защиту')
+      // Загруженная конфигурация и разбор запроса: колонка в select и в теле записи закрыта, «*» не раскрывается в неё.
+      const mod = await import(pathToFileURL(path.join(GATEWAY_DIR, 'lib', 'dbProtectedColumns.js')).href)
+      const cfg = mod.loadProtectedColumns()
+      const table = cfg.tables.get('counterparties')
+      assert.ok(table, 'таблица counterparties в загруженной конфигурации')
+      for (const column of FOCUS_COLUMNS) {
+        assert.ok(table.protected.has(column) && !table.columns.includes(column), `${column}: защищена и не входит в перечень «*»`)
+        const q = mod.guardQuery(cfg, { kind: 'table', name: 'counterparties', method: 'GET', rawQuery: `select=id,${column}` })
+        assert.ok(q.denied || q.error, `${column}: запрос с колонкой в select закрыт`)
+        const body = mod.guardBody(cfg, { kind: 'table', name: 'counterparties', method: 'POST', body: Buffer.from(JSON.stringify({ [column]: 1 })), contentType: 'application/json' })
+        assert.ok(body, `${column}: запись колонки закрыта`)
+      }
+      const star = mod.guardQuery(cfg, { kind: 'table', name: 'counterparties', method: 'GET', rawQuery: 'select=*' })
+      for (const column of FOCUS_COLUMNS) assert.ok(!new URLSearchParams(star.rawQuery).get('select').split(',').includes(column), `«*» не раскрывается в ${column}`)
+      // Маршрут действительно вызывает охрану (по импорту и вызовам, без комментариев).
+      const gateway = fs.readFileSync(path.join(GATEWAY_DIR, 'routes', 'dbGateway.js'), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n')
+      assert.match(gateway, /import\s*\{[^}]*\bguardQuery\b[^}]*\}\s*from\s*'\.\.\/lib\/dbProtectedColumns\.js'/, 'dbGateway.js импортирует guardQuery')
+      assert.match(gateway, /import\s*\{[^}]*\bguardBody\b[^}]*\}\s*from\s*'\.\.\/lib\/dbProtectedColumns\.js'/, 'dbGateway.js импортирует guardBody')
+      assert.match(gateway, /\bPROTECTED_COLUMNS\s*=\s*loadProtectedColumns\(\)/, 'список загружается при старте')
+      assert.match(gateway, /\bconst\s+guard\s*=\s*guardQuery\(\s*protectedColumns\s*,/, 'запросы проходят guardQuery')
+      assert.match(gateway, /\bconst\s+bodyProblem\s*=\s*guardBody\(\s*protectedColumns\s*,/, 'тела записи проходят guardBody')
+    })
+  })
+
+  // Самопроверка: если из deploy.sh убрать проверку, соответствующий сценарий фиксирует нарушение границы — значит, тесты выше её действительно держат.
   describe('самопроверка: без проверки граница нарушается', () => {
+    const swap = (text, from, to) => {
+      assert.ok(text.includes(from), `в deploy.sh нет фрагмента для вырезания: ${from}`)
+      return text.replace(from, () => to)
+    }
     const MUTANTS = [
-      { name: 'floor_gap всегда «выпуск подходит»', edit: (t) => t.replace('floor_gap() {\n', 'floor_gap() { FLOOR_WHY=""; return 0\n'), expect: { install: true, rollback: true, autoReturn: true } },
-      { name: 'в switch_to нет проверки цели (install и rollback)', edit: (t) => t.replace('  require_floor "$target" || return 1\n', ''), expect: { install: true, rollback: true, autoReturn: false } },
-      { name: 'автоматический возврат запускает прежний выпуск без проверки', edit: (t) => t.replace('    if floor_gap "$before"; then\n', '    if true; then\n'), expect: { install: false, rollback: false, autoReturn: true } },
+      { name: 'floor_gap всегда «выпуск подходит»', edit: (t) => swap(t, 'floor_gap() {\n', 'floor_gap() { FLOOR_WHY=""; return 0\n'),
+        violated: ['install', 'rollback', 'autoReturn', 'apiRestart', 'postgrestRestart', 'status', 'cli', 'readOnce'] },
+      { name: 'в switch_to нет проверки цели (install и rollback)', edit: (t) => swap(t, '  require_floor "$target" || return 1\n', ''),
+        violated: ['install', 'rollback'] },
+      { name: 'автоматический возврат запускает прежний выпуск без проверки', edit: (t) => swap(t, '    if floor_gap "$before"; then\n      point current "$before"', '    if true; then\n      point current "$before"'),
+        violated: ['autoReturn', 'readOnce'] },
+      { name: 'в api-restart нет проверки', edit: (t) => swap(t, '    require_floor "$cur" || exit 1\n    web_token_ready "$cur" || exit 1', '    web_token_ready "$cur" || exit 1'),
+        violated: ['apiRestart'] },
+      { name: 'в postgrest-restart нет проверки', edit: (t) => swap(t, '    require_floor "$cur" || exit 1\n    save_service_logs "$cur" osp-postgrest', '    save_service_logs "$cur" osp-postgrest'),
+        violated: ['postgrestRestart'] },
+      { name: 'status ждёт готовности несовместимого выпуска', edit: (t) => swap(t, '    if ! floor_gap "$cur"; then\n      echo "ВНИМАНИЕ', '    if false; then\n      echo "ВНИМАНИЕ'),
+        violated: ['status'] },
+      { name: 'в разовых командах нет проверки', edit: (t) => swap(t, '  require_floor "$cur" || exit 1\n}\n# Граница читается сразу', '}\n# Граница читается сразу'),
+        violated: ['cli'] },
+      { name: 'ошибка чтения файла границы превращается в «границы нет»',
+        edit: (t) => swap(swap(t, 'if [ ! -f "$FLOOR_FILE" ] || [ ! -r "$FLOOR_FILE" ]; then', 'if false; then'),
+          '|| die "не удалось прочитать $FLOOR_FILE: граница не определена, выкладка остановлена"', '|| raw=""'),
+        violated: ['unreadable'] },
+      { name: 'граница перечитывается посреди switch_to', edit: (t) => swap(t, '  if [ "$FLOOR_LOADED" = 1 ]; then return 0; fi\n', ''),
+        violated: ['readOnce'] },
     ]
     const original = () => fs.readFileSync(SCRIPT, 'utf8')
 
     it('настоящий deploy.sh: ни один сценарий границу не нарушает', () => {
-      assert.deepEqual([scenarioInstall(SCRIPT).violated, scenarioRollback(SCRIPT).violated, scenarioAutoReturn(SCRIPT).violated], [false, false, false])
+      assert.deepEqual(Object.entries(SCENARIOS).filter(([, scenario]) => scenario(SCRIPT).violated).map(([name]) => name), [])
     })
 
-    for (const m of MUTANTS) {
+    for (const [index, m] of MUTANTS.entries()) {
       it(`вырезано: ${m.name}`, () => {
         const text = m.edit(original())
         assert.notEqual(text, original(), 'правка применилась — иначе deploy.sh изменился, а тест остался прежним')
-        const script = path.join(tmp, `mutant-${MUTANTS.indexOf(m)}.sh`)
+        const script = path.join(tmp, `mutant-${index}.sh`)
         fs.writeFileSync(script, text, { mode: 0o755 })
-        assert.deepEqual({
-          install: scenarioInstall(script).violated,
-          rollback: scenarioRollback(script).violated,
-          autoReturn: scenarioAutoReturn(script).violated,
-        }, m.expect)
+        const got = Object.entries(SCENARIOS).filter(([, scenario]) => scenario(script).violated).map(([name]) => name)
+        assert.deepEqual(got.sort(), [...m.violated].sort())
       })
     }
   })

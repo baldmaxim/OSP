@@ -35,9 +35,12 @@
 # Нижняя граница возможностей. Образ API объявляет, что он умеет, меткой ru.su10.osp.capabilities (deploy/docker/
 # api.Dockerfile; список через запятую). Закреплённая require-capability возможность записывается в
 # state/required-capabilities — вне releases/, current и previous, поэтому она переживает выпуски. Выпуск, чей образ API
-# не объявляет все возможности границы, не запускается: ни install, ни rollback. Автоматический возврат после неуспешной
-# проверки готовности тоже не запускает такой прежний выпуск: проект останавливается (закрытый режим) до выкладки
-# совместимого. Граница пуста — проверок нет. Читается метка образа (docker image inspect), контейнер не запускается.
+# не объявляет все возможности границы, не запускается: ни install, ни rollback, ни api-restart / postgrest-restart, ни разовые
+# команды (larix, signal, identity, docreview, covers-copy). Автоматический возврат после неуспешной проверки готовности тоже
+# не запускает такой прежний выпуск: проект останавливается (закрытый режим) до выкладки совместимого. Граница пуста — проверок
+# нет. Проверяется образ, который запустит compose (docker compose config osp-api: release.env, server.env, окружение и
+# compose.server.yml), его метка читается docker image inspect — контейнер не запускается. Файл границы читается один раз за
+# запуск; он нечитаем, не обычный файл или повреждён — отказ, а не «граница пуста».
 set -euo pipefail
 
 OSP_HOME="${OSP_HOME:-/opt/portals/osp}"
@@ -87,26 +90,43 @@ dc() { # dc <метка> <команда compose…>
 CAP_LABEL="ru.su10.osp.capabilities"
 FLOOR_FILE="$OSP_HOME/state/required-capabilities"
 CAP_RE='^[a-z0-9][a-z0-9-]*$'
-FLOOR=()      # возможности границы (load_floor)
-FLOOR_WHY=""  # причина, по которой floor_gap отказал
+FLOOR=()          # возможности границы (load_floor)
+FLOOR_LOADED=0    # граница прочитана в этом запуске скрипта: читается один раз, посреди switch_to не перечитывается
+FLOOR_WHY=""      # причина, по которой floor_gap отказал
 
-# Читает границу в FLOOR. Не подоболочка: отказ (die) должен остановить скрипт. Повреждённая строка — отказ, а не
-# пропуск: граница не должна молча «слабеть». Файла нет или он пуст — граница пуста.
+# Читает границу в FLOOR — один раз за запуск скрипта (ниже вызывается сразу после замка, вне условий). Не подоболочка: отказ (die)
+# должен остановить скрипт. Файла нет — граница пуста. Файл есть, но это не обычный читаемый файл (каталог, ссылка в никуда,
+# нет прав), не читается или повреждён — отказ: ошибка чтения не должна превращаться в «границы нет». Если файла нет, то и каталог
+# state/ — если он есть — должен быть доступным каталогом: иначе «файла нет» и «файл не виден» неразличимы.
 load_floor() {
+  if [ "$FLOOR_LOADED" = 1 ]; then return 0; fi
+  local state="$OSP_HOME/state" raw line
   FLOOR=()
-  [ -f "$FLOOR_FILE" ] || return 0
-  local line
-  while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%$'\r'}"
-    if [[ "$line" =~ ^[[:space:]]*$ ]]; then continue; fi
-    [[ "$line" =~ $CAP_RE ]] || die "повреждён $FLOOR_FILE (строка «$line»): одна возможность на строку, латиница, цифры и дефис"
-    FLOOR+=("$line")
-  done < "$FLOOR_FILE"
+  if [ -L "$FLOOR_FILE" ] || [ -e "$FLOOR_FILE" ]; then
+    if [ ! -f "$FLOOR_FILE" ] || [ ! -r "$FLOOR_FILE" ]; then
+      die "$FLOOR_FILE — не обычный читаемый файл (каталог, ссылка в никуда или нет прав): граница не определена, выкладка остановлена"
+    fi
+    raw="$(cat -- "$FLOOR_FILE" 2>/dev/null)" || die "не удалось прочитать $FLOOR_FILE: граница не определена, выкладка остановлена"
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      if [[ "$line" =~ ^[[:space:]]*$ ]]; then continue; fi
+      [[ "$line" =~ $CAP_RE ]] || die "повреждён $FLOOR_FILE (строка «$line»): одна возможность на строку, латиница, цифры и дефис"
+      FLOOR+=("$line")
+    done <<<"$raw"
+  elif [ -L "$state" ] || [ -e "$state" ]; then
+    if [ ! -d "$state" ] || [ ! -r "$state" ] || [ ! -x "$state" ]; then
+      die "$state — не доступный каталог: файл границы не виден, граница не определена, выкладка остановлена"
+    fi
+  fi
+  FLOOR_LOADED=1
 }
 floor_text() { local c out=""; for c in ${FLOOR[@]+"${FLOOR[@]}"}; do out="${out:+$out, }$c"; done; printf '%s' "$out"; }
 
-release_api_image() { # образ API выпуска — из его release.env; пусто — записи нет
-  grep -m 1 -E '^OSP_API_IMAGE=' "$OSP_HOME/releases/$1/release.env" 2>/dev/null | cut -d= -f2- || true
+# Образ osp-api, который запустит compose для выпуска: тот, что получается после release.env, server.env, окружения и
+# compose.server.yml (`config osp-api` — итоговая конфигурация, а не отдельные файлы). Пусто — определить не удалось.
+# Вывод `config` — канонический YAML: берётся строка image в блоке службы osp-api.
+release_api_image() { # release_api_image <метка>
+  dc "$1" config osp-api 2>/dev/null | awk '/^  osp-api:$/ { f = 1; next } /^  [^ ]/ { f = 0 } f && /^    image: / { v = $2; gsub(/"/, "", v); print v }' || true
 }
 # Возможности, объявленные образом, по строке. Образа на сервере нет — код 1.
 image_caps() {
@@ -114,15 +134,18 @@ image_caps() {
   raw="$(docker image inspect "$1" --format "{{index .Config.Labels \"$CAP_LABEL\"}}" 2>/dev/null)" || return 1
   printf '%s\n' "$raw" | tr ', ' '\n\n' | sed '/^$/d'
 }
-# floor_gap <метка> — 0, если образ API выпуска объявляет все возможности границы (граница пуста — тоже 0).
-# Иначе 1, а в FLOOR_WHY — чего не хватает. Образа нет, записи об образе нет — недостаточно: граница не открывается по умолчанию.
+# floor_gap <метка> — 0, если образ API выпуска объявляет все возможности границы (граница пуста — тоже 0, без вызовов docker).
+# Иначе 1, а в FLOOR_WHY — чего не хватает. Образ не определился или его нет — недостаточно: граница не открывается по умолчанию.
 floor_gap() {
   local ref have cap missing=""
   load_floor
   FLOOR_WHY=""
   [ "${#FLOOR[@]}" -gt 0 ] || return 0
   ref="$(release_api_image "$1")"
-  if [ -z "$ref" ]; then FLOOR_WHY="в release.env выпуска $1 нет образа API"; return 1; fi
+  if [ -z "$ref" ] || [[ "$ref" == *$'\n'* ]]; then
+    FLOOR_WHY="не удалось определить образ osp-api выпуска $1 (docker compose config osp-api)"
+    return 1
+  fi
   if ! have="$(image_caps "$ref")"; then FLOOR_WHY="образа $ref на сервере нет"; return 1; fi
   for cap in "${FLOOR[@]}"; do
     if ! grep -qxF -- "$cap" <<<"$have"; then missing="${missing:+$missing, }$cap"; fi
@@ -137,6 +160,15 @@ require_floor() { # require_floor <метка>
   echo "Выпуск $1 не запускается: $FLOOR_WHY. Нижняя граница возможностей ($(floor_text)) — $FLOOR_FILE; нужен выпуск, который их объявляет." >&2
   return 1
 }
+# Выпуск current для разовой команды в контейнере API (`run --rm`): его образ должен проходить границу так же, как при запуске службы.
+# Результат — в cur (не подоболочка: отказ должен остановить скрипт).
+current_for_cli() {
+  cur="$(release_of current)"
+  [ -n "$cur" ] || die "портал не выложен: сначала bash deploy.sh install <каталог выпуска>"
+  require_floor "$cur" || exit 1
+}
+# Граница читается сразу, до любой команды и вне условий: нечитаемый файл останавливает скрипт, а не «открывает» границу.
+load_floor
 
 # Что должно лежать на сервере до выкладки. Значения ключей не читаются и не выводятся.
 preflight() {
@@ -227,7 +259,15 @@ switch_to() { # switch_to <метка>; при отказе — назад на 
   point current "$target"
   dc "$target" up -d --remove-orphans
   if healthy "$target"; then
-    if [ -n "$before" ] && [ "$before" != "$target" ]; then point previous "$before"; fi
+    if [ -n "$before" ] && [ "$before" != "$target" ]; then
+      if floor_gap "$before"; then
+        point previous "$before"
+      elif [ "$(release_of previous || true)" = "$target" ]; then
+        # Выход из закрытого режима откатом: прежний выпуск границе не удовлетворяет и предыдущим не становится; а выпуск не
+        # может быть собственным предыдущим — ссылка снимается.
+        rm -f "$OSP_HOME/previous"
+      fi
+    fi
     echo "OK портал работает: выпуск $target"
     return 0
   fi
@@ -328,6 +368,7 @@ case "${1:-}" in
     printf '%s\n' ${FLOOR[@]+"${FLOOR[@]}"} "$cap" | LC_ALL=C sort -u > "$OSP_HOME/state/.required-capabilities.tmp"
     chmod 644 "$OSP_HOME/state/.required-capabilities.tmp"
     mv -f "$OSP_HOME/state/.required-capabilities.tmp" "$FLOOR_FILE"
+    FLOOR_LOADED=0
     load_floor
     echo "OK закреплена возможность «$cap» (текущий выпуск $cur её объявляет). Нижняя граница возможностей: $(floor_text)"
     prev="$(release_of previous || true)"
@@ -407,8 +448,7 @@ case "${1:-}" in
     LIST="${2:-}"
     [ -n "$LIST" ] && [ -f "$LIST" ] || die "укажите список обложек копии: bash deploy.sh covers-copy <копия>.covers.csv"
     head -n 1 "$LIST" | grep -qx 'name,size,mimetype,created_at,updated_at' || die "это не список обложек копии (.covers.csv)"
-    cur="$(release_of current)"
-    [ -n "$cur" ] || die "портал не выложен: сначала bash deploy.sh install <каталог выпуска>"
+    current_for_cli
     mkdir -p "$OSP_HOME/covers"; chmod 700 "$OSP_HOME/covers"
     journal="$OSP_HOME/covers/journal-$(date -u +%Y%m%d-%H%M%S).json"
     rc=0
@@ -429,8 +469,7 @@ case "${1:-}" in
     # договоры); sync — внеочередная загрузка (--force — принять ответ, отложенный защитой). Логин, пароль и
     # токен не печатаются. Выход: 0 — готово, 3 — отложено защитой, 4 — сбой.
     case "${2:-}" in probe | sync) ;; *) die "укажите команду: bash deploy.sh larix probe | sync [--force] [--target db|supabase]" ;; esac
-    cur="$(release_of current)"
-    [ -n "$cur" ] || die "портал не выложен: сначала bash deploy.sh install <каталог выпуска>"
+    current_for_cli
     dc "$cur" run --rm --no-deps -T osp-api node src/larix-cli.js "${@:2}"
     ;;
 
@@ -441,8 +480,7 @@ case "${1:-}" in
     # accept-held — принять отложенный защитой прогон (--run <id> --expected-generation <n> --reason <текст>; причина
     # попадает в журнал прогона). Секрет и токен не печатаются. Выход: 0 — готово, 3 — прогон отложен защитой, 4 — сбой.
     case "${2:-}" in probe | sync | accept-held) ;; *) die "укажите команду: bash deploy.sh signal probe | sync | accept-held --run <id> --expected-generation <n> --reason <текст>" ;; esac
-    cur="$(release_of current)"
-    [ -n "$cur" ] || die "портал не выложен: сначала bash deploy.sh install <каталог выпуска>"
+    current_for_cli
     dc "$cur" run --rm --no-deps -T osp-api node src/signal-cli.js "${@:2}"
     ;;
 
@@ -453,8 +491,7 @@ case "${1:-}" in
     # verify-sha256 — сверка записанных значений с байтами (без --fix только отчёт; --fix — по решению владельца). В отчёте — числа и
     # ID строк, имён файлов и содержимого нет. Выход: 0 — готово, 3 — нужны решения владельца, 4 — сбой или барьер записи, 1 — аргументы.
     case "${2:-}" in backfill-sha256 | verify-sha256) ;; *) die "укажите команду: bash deploy.sh docreview backfill-sha256 [--dry-run] [--limit N] | verify-sha256 [--limit N] [--fix]" ;; esac
-    cur="$(release_of current)"
-    [ -n "$cur" ] || die "портал не выложен: сначала bash deploy.sh install <каталог выпуска>"
+    current_for_cli
     dc "$cur" run --rm --no-deps -T osp-api node src/doc-review-cli.js "${@:2}"
     ;;
 
@@ -463,8 +500,7 @@ case "${1:-}" in
     # stdin и stdout: secrets/ в контейнер не монтируется). Почта и ФИО — только в выводе export-users; удобнее звать через
     # scripts/deploy-server.sh identity …, он пишет файлы с правами 600. Выход: 0 — готово, 3 — конфликты, 4 — сбой.
     case "${2:-}" in export-users | links-apply | links-report | sync | revoke-sessions | orgs-sync) ;; *) die "укажите команду: bash deploy.sh identity export-users | links-apply [--apply] | links-report | sync [--force] | revoke-sessions --kind keycloak|password | orgs-sync [--check] [--force]" ;; esac
-    cur="$(release_of current)"
-    [ -n "$cur" ] || die "портал не выложен: сначала bash deploy.sh install <каталог выпуска>"
+    current_for_cli
     dc "$cur" run --rm --no-deps -T osp-api node src/identity-cli.js "${@:2}"
     ;;
 

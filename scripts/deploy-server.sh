@@ -344,6 +344,20 @@ cleanup_backups() {
   done < <(find "$OSP_HOME/backups" -mindepth 1 -maxdepth 1 -type d -name 'yandex-*' -printf '%f\n' | sort -r)
 }
 
+# Миграция, которая добавляет колонки, закрываемые только образом API с нужной возможностью (Контур.Фокус): пока граница выкладки
+# её не содержит, применять миграцию нельзя — старый образ API отдал бы эти колонки. Проверка локальная: файл границы в каталоге
+# портала (deploy/docker/deploy.sh require-capability), без обращений к серверу и базе.
+GUARDED_MIGRATION=20270330_counterparty_focus
+GUARDED_CAPABILITY=counterparty-focus-guard
+require_guard_before_migrate() { # require_guard_before_migrate <план --dry-run>
+  printf '%s\n' "$1" | grep -qE "(^|[[:space:]])$GUARDED_MIGRATION([[:space:]]|\$)" || return 0
+  if [ -f "$OSP_HOME/state/required-capabilities" ] && tr -d '\r' < "$OSP_HOME/state/required-capabilities" | grep -qxF -- "$GUARDED_CAPABILITY"; then
+    ok "граница выкладки содержит «$GUARDED_CAPABILITY» — миграция $GUARDED_MIGRATION допустима"
+    return 0
+  fi
+  fail "миграция $GUARDED_MIGRATION добавляет колонки, которые закрывает только образ API с возможностью «$GUARDED_CAPABILITY», а граница выкладки её не содержит ($OSP_HOME/state/required-capabilities). Сначала: bash scripts/deploy-server.sh backend (или both) и bash $OSP_HOME/deploy.sh require-capability $GUARDED_CAPABILITY. База не менялась"
+}
+
 do_migrate() {
   local yes="$1" plan rc=0
   need_db_files
@@ -355,6 +369,7 @@ do_migrate() {
     ok "новых миграций нет — база не менялась"
     return 0
   fi
+  require_guard_before_migrate "$plan"
   if [ "$yes" != 1 ]; then
     [ -t 0 ] || fail "нет терминала для вопроса — запустите: bash scripts/deploy-server.sh migrate --yes"
     local answer
