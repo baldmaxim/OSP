@@ -67,13 +67,56 @@ describe('ZIP: структура', () => {
 
 describe('ZIP: пределы и «бомба»', () => {
   const bomb = (size) => zlib.deflateRawSync(Buffer.alloc(size))
-  it('объявлено мало, распаковывается много — zip_limit, распаковка останавливается', async () => {
-    const raw = bomb(30 * 1024 * 1024)
-    assert.ok(raw.length < 100 * 1024)
+  // Сжатый поток нулей заданного размера: пишем порциями, не собирая в памяти несколько ГиБ.
+  async function bombRaw(totalBytes) {
+    const deflate = zlib.createDeflateRaw()
+    const out = []
+    deflate.on('data', (c) => out.push(c))
+    const piece = Buffer.alloc(64 * 1024 * 1024)
+    for (let done = 0; done < totalBytes; done += piece.length) {
+      if (!deflate.write(piece)) await new Promise((resolve) => deflate.once('drain', resolve))
+    }
+    await new Promise((resolve) => { deflate.on('end', resolve); deflate.end() })
+    return Buffer.concat(out)
+  }
+  // Сколько байт реально выдала распаковка: подменяем фабрику потока в zlib (её вызывает читатель ZIP) счётчиком вывода.
+  async function withInflateCounter(fn) {
+    const descriptor = Object.getOwnPropertyDescriptor(zlib, 'createInflateRaw')
+    let produced = 0
+    Object.defineProperty(zlib, 'createInflateRaw', {
+      ...descriptor,
+      value: (...args) => {
+        const stream = descriptor.value.apply(zlib, args)
+        stream.on('data', (chunk) => { produced += chunk.length })
+        return stream
+      },
+    })
+    try { return { result: await fn(), produced: () => produced } } finally { Object.defineProperty(zlib, 'createInflateRaw', descriptor) }
+  }
+  it('объявлено мало, распаковывается много — zip_limit, распаковка останавливается после первой порции входа', async () => {
+    const raw = await bombRaw(1024 * 1024 * 1024) // 1 ГиБ нулей
+    assert.ok(raw.length < 4 * 1024 * 1024, `сжатая бомба: ${raw.length}`)
     const buf = focusBook([row()], { buildOptions: { overrides: { [SHEET]: { raw, size: 100, crc: 0 } } } })
-    const started = Date.now()
-    assert.equal(await code(buf), 'zip_limit')
-    assert.ok(Date.now() - started < 3000, 'остановка не ждёт распаковки всего вывода')
+    const counted = await withInflateCounter(() => parseFocusWorkbook(buf))
+    assert.equal(counted.result.code, 'zip_limit')
+    // Вход подаётся порциями по 4 КиБ: перерасход ограничен сжатием одной порции (≈1000:1), а не размером бомбы.
+    assert.ok(counted.produced() <= 8 * 1024 * 1024, `распаковано ${counted.produced()} байт при объявленных 100`)
+    assert.ok(counted.produced() > 100, 'счётчик действительно считает вывод')
+  })
+  it('бомба с честным большим размером, но выше предела части: до распаковки', async () => {
+    const raw = await bombRaw(256 * 1024 * 1024)
+    const buf = focusBook([row()], { buildOptions: { overrides: { [SHEET]: { raw, size: 256 * 1024 * 1024, crc: 0 } } } })
+    const counted = await withInflateCounter(() => parseFocusWorkbook(buf, { limits: { partBytes: 64 * 1024 * 1024 } }))
+    assert.equal(counted.result.code, 'zip_limit')
+    assert.ok(counted.produced() < 64 * 1024, `распаковано ${counted.produced()} байт: объявленный размер больше предела — часть не распаковывалась (учтены только малые части книги)`)
+  })
+  it('бомба укладывается в объявленный размер, но превышает предел части во время распаковки', async () => {
+    const size = 48 * 1024 * 1024
+    const raw = await bombRaw(size)
+    const buf = focusBook([row()], { buildOptions: { overrides: { [SHEET]: { raw, size, crc: 0 } } } })
+    const counted = await withInflateCounter(() => parseFocusWorkbook(buf, { limits: { partBytes: 100 * 1024 * 1024, totalBytes: 8 * 1024 * 1024 } }))
+    assert.equal(counted.result.code, 'zip_limit')
+    assert.ok(counted.produced() <= 8 * 1024 * 1024 + 8 * 1024 * 1024, `распаковано ${counted.produced()} байт при пределе суммы 8 МиБ`)
   })
   it('объявлено слишком много: часть, сумма частей, файл, число записей', async () => {
     assert.equal(await code(good(), { partBytes: 500 }), 'zip_limit')

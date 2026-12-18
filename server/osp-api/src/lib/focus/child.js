@@ -3,7 +3,8 @@
 // Образец — parseInChild из supplyImport.js (fork, потолок памяти, SIGKILL по таймауту, ответ — по close).
 // Отличия от него (по брифу этапа 2): явное минимальное окружение вместо унаследованного (в нём нет переменных
 // родителя — строк подключения к БД, ключей, NODE_OPTIONS); байты книги — через stdin; результат приходит порциями,
-// и родитель считает размер и снимает процесс при превышении предела, не накапливая весь ответ.
+// родитель сам считает размер каждой порции (JSON; заявленному дочерним процессом размеру не верит), ограничивает размер
+// одного сообщения и снимает процесс при превышении предела, не накапливая весь ответ.
 // Промис завершается ТОЛЬКО после close процесса: вызывающий держит слот withWorkbookResource до этого момента.
 import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +14,8 @@ import { resolveLimits } from './limits.js'
 const CHILD = fileURLToPath(new URL('./parseChild.js', import.meta.url))
 const STDERR_KEEP = 4000
 const STDERR_REPORT = 300
+// Одно сообщение дочернего процесса: честная порция — ≈256 КиБ и одна строка (до нескольких МБ при длинных ячейках).
+const MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 
 // Хвост stderr для журнала: обрезан, одной строкой, без управляющих знаков. Данные ячеек в stderr не пишутся.
 function stderrTail(text) {
@@ -47,6 +50,7 @@ export function runFocusParseChild(buffer, options = {}) {
     let result = null
     let head = null
     const rows = []
+    // Размер результата считает родитель по самим сообщениям (JSON), а не по тому, что сообщает дочерний процесс.
     let bytes = 0
     let stderr = ''
     let exitInfo = null
@@ -73,12 +77,15 @@ export function runFocusParseChild(buffer, options = {}) {
       if (result) return
       const protocolError = () => finish(fileError('parse_crashed', 'процесс разбора вернул неверный ответ', { stderr: stderrTail(stderr) }))
       if (!msg || typeof msg !== 'object') { protocolError(); return }
+      if (msg.k === 'head' || msg.k === 'rows') {
+        const size = Buffer.byteLength(JSON.stringify(msg))
+        if (size > MAX_MESSAGE_BYTES) { finish(fileError('result_too_large', 'результат разбора больше предела')); return }
+        bytes += size
+      }
       if (msg.k === 'head' && head === null && msg.head && typeof msg.head === 'object') {
         head = msg.head
-        bytes += Number(msg.bytes) || 0
       } else if (msg.k === 'rows' && head !== null && Array.isArray(msg.rows)) {
         for (const row of msg.rows) rows.push(row)
-        bytes += Number(msg.bytes) || 0
       } else if (msg.k === 'end' && head !== null) {
         finish({ ...head, rows })
         return

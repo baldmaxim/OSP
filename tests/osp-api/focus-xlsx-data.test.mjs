@@ -2,12 +2,12 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseFocusWorkbook } from '../../server/osp-api/src/lib/focus/parse.js'
-import { FOCUS_DATA_KEYS, UNNAMED_FILE, buildFocusData, comparableFocusData, safeFileName } from '../../server/osp-api/src/lib/focus/focusData.js'
+import { FOCUS_DATA_KEYS, UNNAMED_FILE, buildFocusData, canonicalMoney, comparableFocusData, safeFileName } from '../../server/osp-api/src/lib/focus/focusData.js'
 import { CHECK_TONE_RULES, checkTone } from '../../server/osp-api/src/lib/focus/fields.js'
 import {
   formatCalendarDate, formatCompactMoney, formatExactMoney, formatNumber, formatStaffCount, getVisibleChecks, NO_DATA,
 } from '../../src/components/counterparty/focus/focusModel.js'
-import { INN_A, focusBook, num, text } from './lib/focus-xlsx-builder.mjs'
+import { INN_A, OGRNIP_A, OGRN_A, focusBook, num, text } from './lib/focus-xlsx-builder.mjs'
 
 // Та же проверка денег, что и в модели интерфейса (MONEY_PATTERN не экспортируется).
 const MONEY = /^(-?)(\d+)(?:\.(\d+))?$/
@@ -130,6 +130,44 @@ describe('comparableFocusData', () => {
     assert.notEqual(change((c) => { c.company.otherInfo += ' ' }), base)
     assert.equal(typeof base, 'string')
     assert.ok(!base.includes('fileName'))
+  })
+})
+
+describe('comparableFocusData: реквизиты и деньги', () => {
+  it('ogrn и полное наименование входят в сравнимое значение; пусто, null и отсутствие — одно и то же', async () => {
+    const fd = buildFocusData(await fullRow(), { fileName: 'a.xlsx', sheet: 'S' })
+    const base = comparableFocusData(fd)
+    assert.equal(comparableFocusData(fd, {}), base)
+    assert.equal(comparableFocusData(fd, null), base)
+    assert.equal(comparableFocusData(fd, { ogrn: null, fullName: '' }), base)
+    assert.equal(comparableFocusData(fd, { ogrn: '  ', fullName: undefined }), base)
+    const withOgrn = comparableFocusData(fd, { ogrn: OGRN_A })
+    assert.notEqual(withOgrn, base)
+    assert.notEqual(comparableFocusData(fd, { ogrn: OGRN_A, fullName: 'Общество «Ромашка»' }), withOgrn)
+    assert.notEqual(comparableFocusData(fd, { ogrn: OGRNIP_A }), withOgrn)
+    assert.equal(comparableFocusData(fd, { ogrn: OGRN_A }), withOgrn)
+    // Новое значение из строки против сохранённого из колонок: те же значения — то же сравнимое значение.
+    const stored = JSON.parse(JSON.stringify({ ...fd, source: { fileName: 'z', sheet: 'Z', row: 9, jobId: 'x' } }))
+    assert.equal(comparableFocusData(stored, { ogrn: OGRN_A, fullName: 'Общество' }), comparableFocusData(fd, { ogrn: OGRN_A, fullName: 'Общество' }))
+  })
+  it('деньги сравниваются по значению: «1250.40» и «1250.4» — одно и то же, различие в значении — различие', async () => {
+    const fd = buildFocusData(await fullRow(), { fileName: 'a.xlsx', sheet: 'S' })
+    const withMoney = (m) => ({ ...fd, enforcement: { ...fd.enforcement, amount: m }, finance: { ...fd.finance, balance: m }, arbitration: { ...fd.arbitration, plaintiff: { count: 1, amount: m } } })
+    assert.equal(comparableFocusData(withMoney('1250.40')), comparableFocusData(withMoney('1250.4')))
+    assert.equal(comparableFocusData(withMoney('1250.00')), comparableFocusData(withMoney('1250')))
+    assert.equal(comparableFocusData(withMoney('-0.0')), comparableFocusData(withMoney('0')))
+    assert.notEqual(comparableFocusData(withMoney('1250.4')), comparableFocusData(withMoney('1250.41')))
+    assert.notEqual(comparableFocusData(withMoney('0')), comparableFocusData(withMoney(null)), '0 и пусто различаются')
+    assert.notEqual(comparableFocusData(withMoney('-5')), comparableFocusData(withMoney('5')))
+  })
+  it('текстовые поля, похожие на сумму, не нормализуются', async () => {
+    const fd = buildFocusData(await fullRow(), { fileName: 'a.xlsx', sheet: 'S' })
+    const a = { ...fd, company: { ...fd.company, otherInfo: '12.50' } }
+    const b = { ...fd, company: { ...fd.company, otherInfo: '12.5' } }
+    assert.notEqual(comparableFocusData(a), comparableFocusData(b))
+    assert.equal(canonicalMoney('007.500'), '7.5')
+    assert.equal(canonicalMoney('abc'), 'abc')
+    assert.equal(canonicalMoney(null), null)
   })
 })
 

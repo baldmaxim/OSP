@@ -3,7 +3,7 @@
 import { FocusParseError } from './errors.js'
 import { scanXml } from './xml.js'
 import { columnIndex } from './fields.js'
-import { decodeOoxmlEscapes, normalizeLabel } from './values.js'
+import { decodeOoxmlEscapes, isBlankText, normalizeLabel } from './values.js'
 
 export const WORKBOOK_MAIN_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
 const MAX_COLUMN = 16384
@@ -154,14 +154,21 @@ export async function readZeroFormats(zip, partName, limits) {
   const xfs = []
   if (partName) {
     if (!zip.has(partName)) throw notXlsx('в файле нет таблицы стилей')
+    let inNumFmts = false
     let inCellXfs = false
     await scanXml(zip.readPart(partName), {
       open(name, a) {
-        if (name === 'numFmt' && a.numFmtId !== undefined && a.formatCode !== undefined) custom.set(Number(a.numFmtId), a.formatCode)
-        else if (name === 'cellXfs') inCellXfs = true
+        // numFmt бывает и в <dxfs> (условное форматирование, свой смысл того же id): берём только <numFmts>, при повторе — первый.
+        if (name === 'numFmts') inNumFmts = true
+        else if (name === 'numFmt' && inNumFmts && a.numFmtId !== undefined && a.formatCode !== undefined) {
+          if (!custom.has(Number(a.numFmtId))) custom.set(Number(a.numFmtId), a.formatCode)
+        } else if (name === 'cellXfs') inCellXfs = true
         else if (inCellXfs && name === 'xf') xfs.push(Number(a.numFmtId ?? 0))
       },
-      close(name) { if (name === 'cellXfs') inCellXfs = false },
+      close(name) {
+        if (name === 'numFmts') inNumFmts = false
+        else if (name === 'cellXfs') inCellXfs = false
+      },
       text() {},
     }, limits)
   }
@@ -177,34 +184,55 @@ export async function readZeroFormats(zip, partName, limits) {
 }
 
 // ── Лист ────────────────────────────────────────────────────────────────────────────────────────────────
-// Ячейка листа → { kind, text, style }: empty | text | number | bool | error | formula | toolong.
+// Ячейка листа → { kind, text, style }: empty | text | number | bool | error | formula | invalid.
+//   empty — нет значения или после удаления пробельных, управляющих и невидимых форматирующих знаков (\p{Cf}) ничего не осталось;
+//   invalid — значение есть, но читать его нельзя: слишком длинное, одиночный суррогат (после _xHHHH_), неизвестный тип
+//   ячейки (t) или не число в числовой ячейке.
+const NUMBER_LEXEME = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+
 function makeCell(raw, sst) {
   const cell = { kind: 'empty', text: '', style: raw.style }
   if (raw.hasFormula) { cell.kind = 'formula'; return cell }
   const type = raw.type
   if (type === 'e') { cell.kind = 'error'; return cell }
-  if (raw.long) { cell.kind = 'toolong'; return cell }
-  if (type === 'b') { cell.kind = raw.value.trim() === '' ? 'empty' : 'bool'; return cell }
+  if (raw.long) { cell.kind = 'invalid'; return cell }
   let text
   let kind = 'text'
-  if (type === 's') {
-    if (raw.value.trim() === '') return cell
-    const index = /^\d+$/.test(raw.value.trim()) ? Number(raw.value.trim()) : -1
-    const found = sst[index]
-    if (found === undefined) throw invalid('индекс общей строки вне таблицы')
-    if (found === TOO_LONG) { cell.kind = 'toolong'; return cell }
-    text = found
-  } else if (type === 'inlineStr') {
-    text = decodeOoxmlEscapes(raw.inline)
-  } else if (type === 'str' || type === 'd') {
-    text = decodeOoxmlEscapes(raw.value)
-  } else {
-    text = raw.value
-    kind = 'number'
+  switch (type) {
+    case 's': {
+      if (isBlankText(raw.value)) return cell
+      const index = /^\d+$/.test(raw.value.trim()) ? Number(raw.value.trim()) : -1
+      const found = sst[index]
+      if (found === undefined) throw invalid('индекс общей строки вне таблицы')
+      if (found === TOO_LONG) { cell.kind = 'invalid'; return cell }
+      text = found
+      break
+    }
+    case 'inlineStr':
+      text = decodeOoxmlEscapes(raw.inline)
+      break
+    case 'str':
+    case 'd':
+      text = decodeOoxmlEscapes(raw.value)
+      break
+    case 'b':
+      text = raw.value
+      kind = 'bool'
+      break
+    case 'n':
+      text = raw.value
+      kind = 'number'
+      break
+    default: // неизвестный тип ячейки числом не считаем
+      text = raw.value
+      kind = 'invalid'
   }
-  if (text.trim() === '') return cell
+  if (isBlankText(text)) return cell
+  if (kind === 'number' && !NUMBER_LEXEME.test(text.trim())) kind = 'invalid'
+  // Одиночный суррогат (из _xD800_) не записать в jsonb: значение целиком — ошибка поля, а не отказ всего пакета.
+  if (kind === 'text' && !text.isWellFormed()) kind = 'invalid'
   cell.kind = kind
-  cell.text = text
+  cell.text = kind === 'invalid' ? '' : text
   return cell
 }
 

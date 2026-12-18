@@ -15,9 +15,8 @@ await send({
       stdinBytes: input.length, stdinSha256: crypto.createHash('sha256').update(input).digest('hex'), pid: process.pid,
     },
   },
-  bytes: 10,
 })
-await send({ k: 'rows', rows: [{ row: 2 }], bytes: 10 })
+await send({ k: 'rows', rows: [{ row: 2 }] })
 await send({ k: 'end' })
 // Живём ещё немного: родитель всё равно обязан дождаться закрытия процесса.
 setTimeout(() => process.exit(0), 500)

@@ -254,6 +254,96 @@ describe('текст, отметки, формулы и ошибки ячеек'
   })
 })
 
+describe('значения, которые нельзя читать (раунд исправлений по судейству)', () => {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  // Лист вручную: заголовки в строке 1 (встроенные строки), данные — произвольные <c>.
+  const sheetXml = (headers, cellsXml) => `<worksheet xmlns="${NS}"><sheetData><row r="1">${headers.map((h, i) => `<c r="${'ABCDEFGH'[i]}1" t="inlineStr"><is><t>${h}</t></is></c>`).join('')}</row><row r="2">${cellsXml}</row></sheetData></worksheet>`
+  const manual = (headers, cellsXml, extra = {}) => buildXlsx({ sheets: [{ name: 'Список организаций', rows: [] }], overrides: { 'xl/worksheets/sheet1.xml': { data: sheetXml(headers, cellsXml) }, ...extra } })
+
+  it('ИНН из одних невидимых знаков (\\u200b, \\u2060, пробелы) — inn_missing, а не строка без ошибок', async () => {
+    for (const hidden of ['\u200b', '\u2060', '\u200b \u00a0', '\ufeff\u200d', '\u202e']) {
+      const row = await one({ B: text(hidden), Z: num('10') })
+      assert.equal(row.inn, null, JSON.stringify(hidden))
+      assert.deepEqual(row.errors, [{ code: 'inn_missing', field: 'inn', column: 'B' }], JSON.stringify(hidden))
+    }
+    const empty = await one({ B: inline('\u200b'), A: text('\u2060') })
+    assert.deepEqual(codes(empty), ['inn_missing'])
+    assert.equal(empty.name, null, 'и обычные поля из невидимых знаков — пусто')
+  })
+  it('строка из одних невидимых знаков — пустая и пропускается; невидимые знаки внутри ИНН убираются', async () => {
+    const res = await parseRows([{ B: text('\u200b'), A: text('\u2060'), BD: text('\u200b\n \u2060') }, { B: text(`${INN_A.slice(0, 4)}\u200b${INN_A.slice(4)}\u2060`) }])
+    assert.deepEqual(res.rows.map((r) => r.row), [3])
+    assert.equal(res.rows[0].inn, INN_A)
+    assert.equal(res.stats.blankRows, 1)
+    const checks = await one({ BD: text('Первая\n\u200b\n\u2060 \nВторая') })
+    assert.deepEqual(checks.values.checks.map((c) => c.text), ['Первая', 'Вторая'])
+  })
+  it('одиночные суррогаты из _xHHHH_ — ошибка поля (иначе jsonb отклонил бы весь пакет), пара суррогатов допустима', async () => {
+    const row = await one({ F: text('Действует_xD800_'), BE: inline('Текст _xDC00_ конец'), BD: text('Отметка_xD83D_\nХорошая'), I: text('_xD83D__xDE00_ пара') })
+    assert.deepEqual(codes(row), ['status_invalid', 'checks_invalid', 'otherInfo_invalid'])
+    assert.equal(row.values.company.status, null)
+    assert.equal(row.values.company.okvedName, '😀 пара')
+    assert.deepEqual(row.values.checks, [])
+    for (const value of JSON.stringify(row).match(/\\ud[89a-f][0-9a-f]{2}/gi) ?? []) assert.fail(`одиночный суррогат в результате: ${value}`)
+    assert.ok(JSON.stringify(row).isWellFormed())
+    const withinInn = await one({ B: text('_xD800_') })
+    assert.deepEqual(codes(withinInn), ['inn_invalid'])
+    assert.equal(withinInn.innRaw, null)
+  })
+  it('NUL и другие управляющие знаки из _x0000_ в тексте убираются', async () => {
+    const row = await one({ F: text('Дей_x0000_ствует'), B: text(`${INN_A}_x0000_`) })
+    assert.equal(row.values.company.status, 'Действует')
+    assert.equal(row.inn, INN_A)
+    assert.doesNotMatch(row.innRaw, /\u0000/)
+  })
+  it('неизвестный тип ячейки (t) не читается как число', async () => {
+    const headers = ['ИНН', 'Статус', 'Автоматическая проверка', 'Выручка, тыс. руб', 'Баланс, тыс. руб']
+    const book = manual(headers, `<c r="A2" t="inlineStr"><is><t>${INN_A}</t></is></c><c r="B2" t="zzz"><v>Да</v></c><c r="D2" t="zzz"><v>12</v></c><c r="E2" t="n"><v>7</v></c>`)
+    const res = await parseFocusWorkbook(book)
+    assert.equal(res.ok, true)
+    assert.deepEqual(res.rows[0].errors, [
+      { code: 'status_invalid', field: 'status', column: 'B' },
+      { code: 'revenue_invalid', field: 'revenue', column: 'D' },
+    ])
+    assert.equal(res.rows[0].values.finance.balance, '7000')
+  })
+  it('в числовой ячейке не число (t="n" и без t) — ошибка поля; пустое значение неизвестного типа — пусто', async () => {
+    const headers = ['ИНН', 'Статус', 'Автоматическая проверка', 'Выручка, тыс. руб', 'Баланс, тыс. руб', 'Код ОКВЭД']
+    const book = manual(headers, `<c r="A2" t="inlineStr"><is><t>${INN_A}</t></is></c><c r="B2"><v>NaN</v></c><c r="D2" t="n"><v>12abc</v></c><c r="E2" t="zzz"/><c r="F2" t="zzz"><v> </v></c>`)
+    const res = await parseFocusWorkbook(book)
+    assert.deepEqual(codes(res.rows[0]), ['status_invalid', 'revenue_invalid'])
+  })
+  it('numFmt из <dxfs> не перекрывает формат ячейки: ведущие нули — только из <numFmts>', async () => {
+    const lost = String(Number(INN_LEADING_ZERO))
+    const stylesOf = (numFmts, dxfs) => `<?xml version="1.0"?><styleSheet xmlns="${NS}">${numFmts}<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs>${dxfs}</styleSheet>`
+    const dxf = (code) => `<dxfs count="1"><dxf><numFmt numFmtId="164" formatCode="${code}"/></dxf></dxfs>`
+    const headers = ['ИНН', 'Статус', 'Автоматическая проверка', 'КПП']
+    const cells = `<c r="A2" s="1"><v>${lost}</v></c><c r="D2" s="1"><v>77010100</v></c>`
+    // В <numFmts> нули, в <dxfs> тот же id — «General»: формат ячейки не отменяется.
+    const ok = await parseFocusWorkbook(manual(headers, cells, { 'xl/styles.xml': { data: stylesOf('<numFmts count="1"><numFmt numFmtId="164" formatCode="0000000000"/></numFmts>', dxf('General')) } }))
+    assert.equal(ok.rows[0].inn, INN_LEADING_ZERO)
+    // В <numFmts> формата с нулями нет, в <dxfs> есть — нули не выдумываются.
+    const fake = await parseFocusWorkbook(manual(headers, cells, { 'xl/styles.xml': { data: stylesOf('<numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0"/></numFmts>', dxf('0000000000')) } }))
+    assert.deepEqual(codes(fake.rows[0]), ['inn_digits_lost', 'kpp_digits_lost'])
+    // Повтор id в <numFmts> — первый.
+    const dup = await parseFocusWorkbook(manual(headers, cells, { 'xl/styles.xml': { data: stylesOf('<numFmts count="2"><numFmt numFmtId="164" formatCode="General"/><numFmt numFmtId="164" formatCode="0000000000"/></numFmts>', '') } }))
+    assert.deepEqual(codes(dup.rows[0]), ['inn_digits_lost', 'kpp_digits_lost'])
+  })
+  it('дробь денег ограничена: «1E-999» и шум двойной точности — ошибка поля, а не строка из тысячи знаков', async () => {
+    const row = await one({ AC: num('1E-999'), Z: num('0.' + '0'.repeat(5000) + '1'), AA: num('1234.5600000000002'), AB: num('0.30000000000000004') })
+    assert.deepEqual(codes(row), ['balance_invalid', 'revenue_invalid', 'netProfit_invalid', 'enforcementAmount_invalid'])
+    assert.equal(row.values.enforcement.amount, null)
+    // В пределах — принимается: 6 знаков после перевода в рубли и копейки.
+    const ok = await one({ AC: num('0.123456'), Z: num('0.001234567'), AA: text('1,2345678'), AB: num('1E-3'), AE: num('5E-9'), AG: num('5E-10') })
+    assert.equal(ok.values.enforcement.amount, '0.123456')
+    assert.equal(ok.values.finance.balance, '1.234567')
+    assert.equal(ok.values.finance.revenue, '1234.5678')
+    assert.equal(ok.values.finance.netProfit, '1')
+    assert.equal(ok.values.arbitration.defendant.amount, '0.000005', 'ровно 6 знаков — предел включительно')
+    assert.deepEqual(codes(ok), ['plaintiffAmount_invalid'], '7 знаков — за пределом')
+  })
+})
+
 describe('строки', () => {
   it('пустые строки пропускаются и не считаются; номера строк — файловые', async () => {
     const res = await parseRows([

@@ -9,6 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseFocusWorkbook } from '../../server/osp-api/src/lib/focus/parse.js'
 import { runFocusParseChild } from '../../server/osp-api/src/lib/focus/child.js'
+import { FOCUS_PARSE_LIMITS } from '../../server/osp-api/src/lib/focus/limits.js'
 import { INN_A, INN_B, focusBook, num, text, buildZip } from './lib/focus-xlsx-builder.mjs'
 
 const fixture = (name) => fileURLToPath(new URL(`./lib/focus-child/${name}.mjs`, import.meta.url))
@@ -137,10 +138,23 @@ describe('запуск: окружение, аргументы, вход, зак
     assert.equal((await runFocusParseChild(Buffer.from('x'), { childFile: fixture('garbage') })).code, 'parse_crashed')
     assert.equal((await runFocusParseChild(Buffer.from('x'), { childFile: fixture('fail') })).code, 'parse_crashed')
   })
-  it('родитель сам снимает процесс, не соблюдающий предел результата', async () => {
+  it('родитель сам снимает процесс, не соблюдающий предел результата (честные порции без конца)', async () => {
     const res = await runFocusParseChild(Buffer.from('x'), { childFile: fixture('flood'), childArgs: [pidFile('flood')], limits: { resultBytes: 50_000 }, timeoutMs: 20_000 })
     assert.equal(res.code, 'result_too_large')
     assert.equal(alive(readPid('flood')), false)
+  })
+  it('размер результата считает родитель: поле bytes от дочернего процесса (0, отрицательное) не учитывается', async () => {
+    const res = await runFocusParseChild(Buffer.from('x'), { childFile: fixture('liar'), childArgs: [pidFile('liar')], limits: { resultBytes: 5_000_000 }, timeoutMs: 20_000 })
+    assert.equal(res.code, 'result_too_large')
+    assert.equal(alive(readPid('liar')), false)
+  })
+  it('одно слишком большое сообщение — result_too_large', async () => {
+    const res = await runFocusParseChild(Buffer.from('x'), { childFile: fixture('huge-message'), childArgs: [pidFile('huge')], limits: { resultBytes: 512 * 1024 * 1024 }, timeoutMs: 20_000 })
+    assert.equal(res.code, 'result_too_large')
+    assert.equal(alive(readPid('huge')), false)
+  })
+  it('предел результата по умолчанию — 32 МиБ', () => {
+    assert.equal(FOCUS_PARSE_LIMITS.resultBytes, 32 * 1024 * 1024)
   })
   it('нет файла дочернего процесса — parse_crashed, промис завершается', async () => {
     const res = await runFocusParseChild(Buffer.from('x'), { childFile: path.join(dir, 'нет-такого.mjs') })

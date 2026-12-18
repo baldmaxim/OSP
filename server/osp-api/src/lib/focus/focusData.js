@@ -49,9 +49,35 @@ export function buildFocusData(row, { fileName, sheet }) {
   }
 }
 
-// Каноническая запись без source для сравнения отчётов одной даты: ключи по алфавиту, null и отсутствие ключа — одно и то же
-// (jsonb не хранит порядок ключей). Возвращает строку JSON: равенство строк — равенство отчётов.
-export function comparableFocusData(focusData) {
+// Денежные поля focus_data (пути в объекте): сравниваются по значению, а не по записи («1250.40» и «1250.4» — одно число).
+const MONEY_PATHS = [
+  ['company', 'authorizedCapital'], ['finance', 'revenue'], ['finance', 'netProfit'], ['finance', 'balance'],
+  ['arbitration', 'defendant', 'amount'], ['arbitration', 'plaintiff', 'amount'], ['enforcement', 'amount'],
+]
+const MONEY_TEXT = /^(-?)(\d+)(?:\.(\d+))?$/
+
+// Каноническая запись суммы: без ведущих нулей и без нулей справа в дроби, «-0» → «0». Не сумма — как есть.
+export function canonicalMoney(value) {
+  if (typeof value !== 'string') return value
+  const m = MONEY_TEXT.exec(value)
+  if (!m) return value
+  const whole = m[2].replace(/^0+(?=\d)/, '')
+  const frac = (m[3] ?? '').replace(/0+$/, '')
+  if (whole === '0' && frac === '') return '0'
+  return `${m[1]}${whole}${frac ? `.${frac}` : ''}`
+}
+
+// Значение для сравнения отчётов ОДНОЙ даты: «импортируемый блок» отчёта — focus_data (без source) вместе с импортируемыми
+// реквизитами карточки ogrn и полным наименованием. Возвращает строку JSON: равенство строк — равенство блоков.
+//   comparableFocusData(focusData, { ogrn, fullName })
+//   • source не входит (имя файла, лист, строка, jobId, время загрузки — не содержание отчёта);
+//   • ogrn и fullName — значения реквизитов этого отчёта (для нового — row.ogrn, row.fullName; для сохранённого — колонки
+//     counterparties.ogrn и full_name). Не переданы, null, undefined и пустая строка — одно и то же («нет значения»);
+//   • деньги (company.authorizedCapital, finance.revenue/netProfit/balance, *.amount) — канонически (canonicalMoney);
+//   • ключи объектов — по алфавиту (jsonb порядок не хранит), null и отсутствие ключа — одно и то же;
+//   • порядок и тон отметок checks значимы; 0 и null различаются.
+export function comparableFocusData(focusData, requisites = null) {
+  const { ogrn = null, fullName = null } = requisites ?? {}
   const canon = (x) => {
     if (Array.isArray(x)) return x.map(canon)
     if (x && typeof x === 'object') {
@@ -64,7 +90,16 @@ export function comparableFocusData(focusData) {
     }
     return x
   }
-  const rest = { ...focusData }
-  delete rest.source
-  return JSON.stringify(canon(rest))
+  const block = structuredClone({ ...focusData })
+  delete block.source
+  for (const path of MONEY_PATHS) {
+    let node = block
+    for (const key of path.slice(0, -1)) node = node?.[key]
+    const last = path[path.length - 1]
+    if (node && typeof node === 'object' && typeof node[last] === 'string') node[last] = canonicalMoney(node[last])
+  }
+  const text = (v) => (typeof v === 'string' && v.trim() !== '' ? v : null)
+  block.ogrn = text(ogrn)
+  block.fullName = text(fullName)
+  return JSON.stringify(canon(block))
 }

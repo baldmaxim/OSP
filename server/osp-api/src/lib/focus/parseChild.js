@@ -3,9 +3,9 @@
 // По образцу supplyParseChild.js / coverThumbChild.js: низкий приоритет, свой потолок памяти (--max-old-space-size
 // задаёт родитель), родитель снимает процесс по таймауту. Отличия: байты книги приходят в stdin (не копируются через
 // структурное клонирование IPC), пределы — первым аргументом (JSON), окружение пустое, а результат уходит порциями
-// по IPC — родитель считает размер и снимает процесс, как только предел превышен.
+// по IPC — родитель сам считает размер сообщений и снимает процесс, как только предел превышен (чужим словам не верит).
 //
-// Сообщения родителю: { k: 'head', head, bytes } → { k: 'rows', rows, bytes } … → { k: 'end' }
+// Сообщения родителю: { k: 'head', head } → { k: 'rows', rows } … → { k: 'end' }
 // либо { k: 'fail', result } (ошибка файла). Содержимое ячеек в stderr и в тексты ошибок не попадает.
 import fs from 'node:fs'
 import os from 'node:os'
@@ -54,7 +54,7 @@ async function main() {
   const { rows, ...head } = result
   const headJson = JSON.stringify(head)
   let total = Buffer.byteLength(headJson)
-  await send({ k: 'head', head, bytes: total })
+  await send({ k: 'head', head })
   let batch = []
   let batchBytes = 0
   for (const row of rows) {
@@ -67,12 +67,12 @@ async function main() {
     batch.push(row)
     batchBytes += size
     if (batchBytes >= BATCH_BYTES) {
-      await send({ k: 'rows', rows: batch, bytes: batchBytes })
+      await send({ k: 'rows', rows: batch })
       batch = []
       batchBytes = 0
     }
   }
-  if (batch.length) await send({ k: 'rows', rows: batch, bytes: batchBytes })
+  if (batch.length) await send({ k: 'rows', rows: batch })
   await send({ k: 'end' })
 }
 

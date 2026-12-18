@@ -97,6 +97,7 @@ function buildRow(rowNumber, cells, plan, ctx) {
   for (const { field, col } of plan) {
     const cell = cells.get(col) ?? { kind: 'empty', text: '', style: null }
     if (cell.kind !== 'empty') blank = false
+    const errorsBefore = errors.length
     const error = (suffix) => errors.push({ code: `${field.id}_${suffix}`, field: field.id, column: columnLetters(col) })
     let result
     if (cell.kind === 'formula') {
@@ -105,7 +106,7 @@ function buildRow(rowNumber, cells, plan, ctx) {
     } else if (cell.kind === 'error') {
       errors.push({ code: 'cell_error', field: field.id, column: columnLetters(col) })
       result = { value: field.kind === 'checks' ? [] : null }
-    } else if (cell.kind === 'toolong' || cell.kind === 'bool') {
+    } else if (cell.kind === 'invalid' || cell.kind === 'bool') {
       error('invalid')
       result = { value: field.kind === 'checks' ? [] : null }
     } else {
@@ -121,7 +122,8 @@ function buildRow(rowNumber, cells, plan, ctx) {
       case 'inn':
         out.inn = value
         out.innRaw = result.raw ?? null
-        if (cell.kind === 'empty') error('missing')
+        // Нет значения и нет другой ошибки — значит, ИНН не указан (пустая ячейка или одни невидимые знаки).
+        if (value === null && errors.length === errorsBefore) error('missing')
         break
       case 'kpp': out.kpp = value; break
       case 'ogrn': out.ogrn = value; break

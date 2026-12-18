@@ -8,6 +8,9 @@ export const INVALID = Symbol('invalid')
 export const DIGITS_LOST = Symbol('digits_lost')
 
 const MAX_DECIMAL_DIGITS = 40
+// Знаков дроби у денег после перевода в рубли: источник — Excel (≤17 значащих цифр), копейки — 2; запас на тысячные доли
+// тыс. руб. Больше — не деньги, а шум («1E-999», «0.30000000000000004»): ошибка поля, а не строка в тысячу знаков.
+export const MAX_MONEY_FRACTION_DIGITS = 6
 
 // ── Десятичные числа без Number ─────────────────────────────────────────────────────────────────────────
 // Значение = ±digits × 10^(−scale); digits — все цифры мантиссы, включая нули справа (они — знаки записи, их не теряем).
@@ -89,7 +92,8 @@ export function moneyValue(cell, { thousands = false } = {}) {
   const dec = decimalOf(cell)
   if (!dec) return INVALID
   const scaled = thousands ? shiftDecimal(dec, 3) : dec
-  return scaled ? formatDecimal(scaled) : INVALID
+  if (!scaled || scaled.scale > MAX_MONEY_FRACTION_DIGITS) return INVALID
+  return formatDecimal(scaled)
 }
 
 // Целое число ≥ min (и ≤ max) → Number.
@@ -179,21 +183,30 @@ export const ID_SPECS = Object.freeze({
   ogrn: { lengths: [13, 15], valid: isValidOgrn, normalize: (s) => s },
 })
 
-const ID_NOISE = /[\s\u200b-\u200d\u2060\ufeff]+/g
+// Пробельные, управляющие (\p{Cc}) и невидимые форматирующие знаки (\p{Cf}: нулевой ширины, направление текста, BOM): в
+// идентификаторе их нет, а ячейка из одних таких знаков — пустая.
+const ID_NOISE = /[\s\p{Cc}\p{Cf}]+/gu
+const BLANK = /^[\s\p{Cc}\p{Cf}]*$/u
+
+// Ячейка «пустая»: после удаления пробельных, управляющих и \p{Cf} ничего не осталось.
+export const isBlankText = (s) => BLANK.test(s)
+
+// Подпись идентификатора для диагностики: без управляющих знаков и не длиннее 64 знаков.
+const rawLabel = (s) => (cleanText(s) ?? '').slice(0, 64) || null
 
 // Идентификатор из ячейки → { value, raw, error }. Текст: пробельные знаки убираются. Число: ведущие нули — только
 // из явного формата ячейки с нулями (zeroWidth — число нулей в формате «0000000000»), иначе нехватка цифр — ошибка.
 export function identifierValue(cell, spec, zeroWidth = 0) {
   if (cell.kind === 'empty') return { value: null, raw: null, error: null }
   if (cell.kind === 'text') {
-    const raw = cell.text.trim()
-    const value = spec.normalize(raw.replace(ID_NOISE, ''))
+    const value = spec.normalize(cell.text.replace(ID_NOISE, ''))
     if (value === '') return { value: null, raw: null, error: null }
+    const raw = rawLabel(cell.text)
     return spec.valid(value) ? { value, raw, error: null } : { value: null, raw, error: INVALID }
   }
   if (cell.kind !== 'number') return { value: null, raw: null, error: INVALID }
-  const raw = cell.text.trim()
-  const dec = parseDecimal(raw)
+  const raw = rawLabel(cell.text)
+  const dec = parseDecimal(cell.text.trim())
   const digits = dec && !dec.negative ? wholeDigits(dec) : null
   if (digits === null) return { value: null, raw, error: INVALID }
   const value = zeroWidth > digits.length ? digits.padStart(zeroWidth, '0') : digits
@@ -216,7 +229,7 @@ export function cleanText(raw) {
     .replace(/\r\n?/g, '\n')
     .replace(/\p{Cc}/gu, (ch) => (ch === '\n' || ch === '\t' ? ch : ''))
     .trim()
-  return s === '' ? null : s
+  return BLANK.test(s) ? null : s
 }
 
 export function textValue(cell, { allowNumber = true } = {}) {
