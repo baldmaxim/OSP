@@ -47,9 +47,13 @@ function latestScopesMigration() {
   const literals = (list) => [...list.matchAll(/'([a-z_]+)'/g)].map((m) => m[1])
   const from = body.indexOf('ADD CONSTRAINT api_keys_scopes_check')
   const arrays = [...body.slice(from, body.indexOf(';', from)).matchAll(/scopes\s*(<@|=)\s*ARRAY\[([^\]]*)\]/g)]
+  // Подмножества прав: набор расценок и (с 20270331) семейство «Контрагенты» — оно отдельная группа, не часть расценок.
+  const subsets = arrays.filter((m) => m[1] === '<@').map((m) => literals(m[2]))
+  const isCounterparties = (list) => list.every((s) => s.startsWith('counterparties_'))
   return {
     name,
-    rates: arrays.filter((m) => m[1] === '<@').flatMap((m) => literals(m[2])),
+    rates: subsets.filter((list) => !isCounterparties(list)).flat(),
+    counterparties: subsets.filter(isCounterparties).flat(),
     dedicated: arrays.filter((m) => m[1] === '=').flatMap((m) => literals(m[2])),
   }
 }
