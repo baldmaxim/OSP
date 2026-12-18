@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Link, useParams, useNavigate } from 'react-router-dom'
 import { db, signal } from '../api'
 import { useRole } from '../contexts/RoleContext'
@@ -21,20 +21,29 @@ import {
 import S3DocumentList from '../components/S3DocumentList'
 import ContractClausesTab from '../components/ContractClausesTab'
 import AccessDenied from '../components/AccessDenied'
-import ContractLawyerTab from '../components/contracts/ContractLawyerTab'
 import PsdcPanel from '../components/psdc/PsdcPanel'
 import FolderPathCell from '../components/FolderPathCell'
 import SignalLinkCell from '../components/SignalLinkCell'
 import SignalPathRow from '../components/SignalPathRow'
+import SignalReviewDialog from '../components/SignalReviewDialog'
 import LarixLinkCell from '../components/LarixLinkCell'
-import { LARIX_LINK_LABEL, LARIX_NAME, isInLarix, larixLink } from '../utils/contractLarix'
+import ConceptAgreementCell from '../components/ConceptAgreementCell'
+import DocPathsPopover from '../components/DocPathsPopover'
+import ContractLawyerTab from '../components/contracts/ContractLawyerTab'
+import { LARIX_LINK_FIELD, LARIX_LINK_LABEL, LARIX_NAME, isInLarix, larixLink } from '../utils/contractLarix'
+import { formatPercent, gpMarkup } from '../utils/contractAmounts'
+import { matchNotice, softWarningText } from '../utils/signalReview'
 import { docTender, tenderTitle } from '../utils/contractTender'
 import { CONTRACTS_REGISTRY_PATH } from '../utils/contractsHub'
 import { contractLawyerName } from '../utils/contractLawyer'
 import { STATUS_CLASS, STATUS_LABEL } from '../utils/contractStatus'
-import { logContractEvent } from '../services/contractFields'
+import { logContractEvent, saveContractField } from '../services/contractFields'
 import { fetchOspLawyers, employeesById } from '../services/employees'
 import '../components/ContractRegistry.css'
+import '../components/contracts/ContractCard.css'
+
+// Понятийные соглашения — файлы договора в s3_documents (ConceptAgreementCell).
+const CONCEPT_DOC_COLUMNS = 'id, owner_id, file_name, s3_key, mime_type, size_bytes, created_at'
 
 const EVENT_LABEL = {
   created: '🆕 Создание',
@@ -79,8 +88,19 @@ function ContractDetailPage() {
   const [advances, setAdvances] = useState([])
   const [loading, setLoading] = useState(true)
   // Сверка с Signal (интеграция 23.11.2026): включена на сервере и у человека есть доступ — строка «Путь к Signal» с состоянием,
-  // списком файлов папки и действиями; иначе (и при сбое сервера) — прежняя ссылка SignalLinkCell.
-  const [signalOn, setSignalOn] = useState(false)
+  // списком файлов папки и действиями; иначе (и при сбое сервера) — прежняя ссылка SignalLinkCell. signalStatus — ответ
+  // /api/signal/status (null — ещё не пришёл или сервер сверки недоступен).
+  const [signalStatus, setSignalStatus] = useState(null)
+  // Сообщение после смены ссылки Signal в окне путей (Р8): «Найдена папка…» или противоречие — с «Сверить» и «Позже».
+  const [signalNotice, setSignalNotice] = useState(null)
+  const [signalDialog, setSignalDialog] = useState(null) // { opener } — окно сверки по сообщению
+  const [signalRev, setSignalRev] = useState(0) // растёт — строка «Путь к Signal» перечитывает данные сервера
+  const signalSeq = useRef(0)
+  const signalNoticeRef = useRef(null)
+  // Окно правки трёх путей: { anchor — кнопка строки, focus — поле, куда ставится фокус }.
+  const [pathsEditor, setPathsEditor] = useState(null)
+  // Понятийные соглашения договора (s3_documents, doc_category = 'concept_agreement').
+  const [conceptDocs, setConceptDocs] = useState([])
   // Всё дерево документа: сам договор и его ДС. Нужно и для сумм, и для навигации.
   const [family, setFamily] = useState([])
   // Юрист — учётка действующего юриста ОСП (utils/contractLawyer.js, 20270226): ФИО — из list_osp_lawyers.
@@ -167,9 +187,12 @@ function ContractDetailPage() {
 
   useEffect(() => {
     let alive = true
-    signal.status().then((st) => { if (alive) setSignalOn(st.enabled === true && (st.canView === true || st.canEdit === true)) })
+    signal.status().then((st) => { if (alive) setSignalStatus(st) })
     return () => { alive = false }
   }, [])
+  const signalOn = signalStatus?.enabled === true && (signalStatus.canView === true || signalStatus.canEdit === true)
+  // Сверка после смены ссылки — только у того, кто может править Signal и «Договоры» (как в реестре: signalCanEdit).
+  const signalCanEdit = signalStatus?.enabled === true && signalStatus.canEdit === true && canEditContracts
 
   // Ссылку на папку Signal меняет решение человека в строке «Путь к Signal»: перечитываем только её, остальная карточка
   // (вкладки с несохранённым вводом и т.п.) не трогается.
@@ -180,6 +203,26 @@ function ContractDetailPage() {
     } catch { /* ссылка в карточке обновится при следующей загрузке */ }
   }, [contractId])
 
+  // Файлы понятийного соглашения договора — только этого документа (после загрузки и удаления перечитываются они одни).
+  const fetchConceptDocs = useCallback(async () => {
+    try {
+      const { data, error } = await db
+        .from('s3_documents')
+        .select(CONCEPT_DOC_COLUMNS)
+        .eq('owner_type', 'contract')
+        .eq('doc_category', 'concept_agreement')
+        .eq('owner_id', contractId)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+      if (error) throw error
+      setConceptDocs(data || [])
+    } catch (err) {
+      console.warn('Не удалось загрузить понятийные соглашения:', err.message)
+      setConceptDocs([])
+    }
+  }, [contractId])
+  useEffect(() => { fetchConceptDocs() }, [fetchConceptDocs])
+
   // Запись из вкладок карточки прошла: поля показанного документа (шапка, строки «Информации») меняются сразу, без перезагрузки.
   const patchContract = useCallback((patch) => {
     setContract((prev) => (prev ? { ...prev, ...patch } : prev))
@@ -188,6 +231,34 @@ function ContractDetailPage() {
   const afterWrite = useCallback(async () => {
     await Promise.all([fetchAuditLog(), fetchFamily()])
   }, [fetchAuditLog, fetchFamily])
+
+  // Сверка после смены ссылки на Signal (Р8): по снимку, без SIGNAL; ждём не дольше 3 с, сохранение не задерживаем (вызов не
+  // ждут). Нашлась папка или противоречие — сообщение с «Сверить» / «Позже»; ничего — без сообщения. Строка «Путь к Signal»
+  // перечитывается в любом случае: сервер мог пересчитать состояние по новой ссылке.
+  const checkSignalAfterSave = useCallback(async (headline) => {
+    if (!signalCanEdit) return
+    const mine = ++signalSeq.current
+    const res = await signal.match([contractId], { timeoutMs: 3000 })
+    if (mine !== signalSeq.current) return
+    const item = res.items.find((i) => i.id === contractId)
+    const notice = item ? matchNotice(item) : null
+    setSignalNotice(notice ? { headline, ...notice } : null)
+    setSignalRev((v) => v + 1)
+  }, [signalCanEdit, contractId])
+  // Сообщение появилось сверху страницы, а человек мог менять путь внизу — страница прокручивается к нему; фокус не забираем.
+  useEffect(() => {
+    if (signalNotice) signalNoticeRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [signalNotice])
+  // Решение человека в окне сверки сохранено сервером: ссылка договора (если сменилась) и строка Signal обновляются сразу.
+  const handleSignalDecided = useCallback((r) => {
+    if (!r?.contractId) return
+    if ('signalLink' in r) patchContract({ signal_link: r.signalLink || null })
+    // Папка подтверждена, но корпус, очередь или секция не совпали / это папка допсоглашения — человек должен это увидеть.
+    const warned = softWarningText(r.warning)
+    setSignalNotice(warned ? { headline: 'Папка в Signal подтверждена', text: warned, kind: 'warn', info: true } : null)
+    setSignalRev((v) => v + 1)
+    fetchAuditLog()
+  }, [patchContract, fetchAuditLog])
 
   const docIndex = useMemo(() => buildDocIndex(family), [family])
   const rootDoc = rootId ? docIndex.byId.get(rootId) : null
@@ -306,6 +377,26 @@ function ContractDetailPage() {
 
   const advancesTotal = advances.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0)
 
+  // Правка пути в окне трёх путей: запись и «История» — services/contractFields (как у реестра). Сообщение об отказе показывает
+  // само окно (оно остаётся открытым). Новую ссылку на Signal сервер сверяет сразу: сохранение не ждёт.
+  const savePath = async (field, value) => {
+    const res = await saveContractField({
+      contractId,
+      field,
+      value,
+      contract,
+      employees,
+      actorName: userProfile?.full_name,
+      onSaved: (saved) => patchContract({ [field]: saved }),
+    })
+    if (!res.ok) return { ok: false, message: res.message }
+    if (res.changed) {
+      fetchAuditLog()
+      if (field === 'signal_link') checkSignalAfterSave('Ссылка на Signal сохранена')
+    }
+    return { ok: true }
+  }
+
   if (loading) {
     return <div className="contract-registry"><div className="loading" style={{ padding: '3rem', textAlign: 'center' }}>Загрузка...</div></div>
   }
@@ -337,6 +428,12 @@ function ContractDetailPage() {
   // Сумма документа: применённая ПСДЦ, иначе ручная (одно правило с реестром).
   const documentAmount = effectiveDocumentAmount(contract)
   const psdcApplied = hasAppliedPsdc(contract)
+  // Генподряд: сумма ДГП и наценка относительно суммы подряда (в реестре они были второй и третьей строкой суммы).
+  const dgpText = formatMoney(contract.gp_amount, currency)
+  const markupText = formatPercent(gpMarkup(contract))
+  // Пути и понятийное соглашение правят при праве правки «Договоров»; у удалённого документа — только показ.
+  const canEditPaths = canEditContracts && !isDeleted
+  const openPaths = (anchor, focus) => setPathsEditor({ anchor, focus })
 
   return (
     <div className="contract-registry contract-detail">
@@ -356,6 +453,11 @@ function ContractDetailPage() {
             <span className="cd-chip">
               {contract.contract_date ? `от ${formatDate(contract.contract_date)}` : <span className="cds-missing">дата не указана</span>}
             </span>
+            {contract.display_id != null && (
+              <span className="cd-chip cd-chip-id" title="Постоянный ID документа в портале">
+                <span className="cd-chip-l">ID</span> {contract.display_id}
+              </span>
+            )}
             {contract.objects?.name && <span className="cd-chip"><span className="cd-chip-l">Объект</span> {contract.objects.name}</span>}
             {parties[0]?.name && <span className="cd-chip"><span className="cd-chip-l">Контрагент</span> {parties[0].name}</span>}
             {branchCurrentAmount != null
@@ -367,12 +469,31 @@ function ContractDetailPage() {
         </div>
       </div>
 
+      {signalNotice && (
+        <div ref={signalNoticeRef} className={`srd-notice is-${signalNotice.kind}`} role="status" aria-live="polite" tabIndex={-1}>
+          <div className="srd-notice-text">
+            <strong>{signalNotice.headline}</strong>
+            <span>{signalNotice.text}</span>
+          </div>
+          <div className="srd-notice-actions">
+            {signalNotice.info ? (
+              <button type="button" className="srd-btn" onClick={() => setSignalNotice(null)}>Понятно</button>
+            ) : (
+              <>
+                <button type="button" className="srd-btn is-primary" onClick={(e) => setSignalDialog({ opener: e.currentTarget })}>Сверить</button>
+                <button type="button" className="srd-btn" onClick={() => setSignalNotice(null)}>Позже</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="contract-tabs">
         {TABS.map(t => (
           <button
             key={t.key}
             className={`contract-tab${activeTab === t.key ? ' active' : ''}`}
-            onClick={() => setActiveTab(t.key)}
+            onClick={() => { setPathsEditor(null); setActiveTab(t.key) }}
           >
             {t.label}
             {t.key === 'advances' && advances.length > 0 && <span className="contract-tab-badge">{advances.length}</span>}
@@ -449,16 +570,28 @@ function ContractDetailPage() {
               {!isAmendment(contract) && actualAmount != null && Number(actualAmount) !== Number(documentAmount || 0) && (
                 <InfoRow label="Актуальная сумма" value={money(actualAmount)} />
               )}
+              {/* Генподряд (раньше — вторая строка суммы в реестре): сумма ДГП и наценка относительно суммы подряда. */}
+              {dgpText && (
+                <InfoRow label="Сумма ДГП" title="Договор генподряда — сумма по тем же работам от заказчика" value={dgpText} />
+              )}
+              {markupText && (
+                <InfoRow label="% ГП" title="Генподрядный коэффициент: сумма ДГП / сумма ДП" value={markupText} />
+              )}
               <InfoRow label="Валюта" value={withSource('currency', shown.currency || 'RUB')} />
               <InfoRow label="Ставка НДС" value={terms.sources.vat_rate || terms.sources.amount_includes_vat
                 ? withSource(terms.sources.vat_rate ? 'vat_rate' : 'amount_includes_vat', vatLabel)
                 : vatLabel} />
               <InfoRow label="Статус" value={statusLabel} />
               <InfoRow label="Ответственный юрист" value={lawyerName} />
-              {/* Три пути документа — только для сведения: вносят и меняют их в
-                  реестре, под номером договора. Значения те же, второго места
-                  ввода нет. */}
-              <InfoRow label="Путь к папке" value={contract.folder_path ? <FolderPathCell value={contract.folder_path} /> : null} />
+              {/* Три пути документа и понятийное соглашение (с 18.12.2026 их вносят и меняют здесь, а не в реестре): у каждой строки
+                  пути — кнопка, она открывает одно окно на все три пути (DocPathsPopover) и ставит фокус в свою строку; пустая строка —
+                  «Указать». Запись и «История» — services/contractFields. Без права правки «Договоров» (и у удалённого документа) —
+                  только показ. */}
+              <InfoRow
+                label="Путь к папке"
+                value={contract.folder_path ? <FolderPathCell value={contract.folder_path} /> : null}
+                action={<PathEditButton canEdit={canEditPaths} filled={!!contract.folder_path} field="folder_path" name="путь к папке" onEdit={openPaths} />}
+              />
               <InfoRow
                 label="Путь к Signal"
                 value={signalOn
@@ -469,12 +602,24 @@ function ContractDetailPage() {
                       canEdit={canEditContracts && !isDeleted}
                       fallback={contract.signal_link ? <SignalLinkCell value={contract.signal_link} /> : null}
                       onLinkChanged={refreshSignalLink}
+                      refreshKey={signalRev}
                     />
                   )
                   : (contract.signal_link ? <SignalLinkCell value={contract.signal_link} /> : null)}
+                action={<PathEditButton canEdit={canEditPaths} filled={!!contract.signal_link} field="signal_link" name="путь к Signal" onEdit={openPaths} />}
               />
-              <InfoRow label={LARIX_LINK_LABEL} value={larixLink(contract) ? <LarixLinkCell value={larixLink(contract)} /> : null} />
+              <InfoRow
+                label={LARIX_LINK_LABEL}
+                value={larixLink(contract) ? <LarixLinkCell value={larixLink(contract)} /> : null}
+                action={<PathEditButton canEdit={canEditPaths} filled={!!larixLink(contract)} field={LARIX_LINK_FIELD} name={`путь к ${LARIX_NAME}`} onEdit={openPaths} />}
+              />
               <InfoRow label={`Внесён в ${LARIX_NAME}`} value={isInLarix(contract) ? 'Да' : 'Нет'} />
+              <InfoRow
+                label="Понятийное соглашение"
+                value={conceptDocs.length > 0 || canEditPaths
+                  ? <ConceptAgreementCell files={conceptDocs} contractId={contract.id} canEdit={canEditPaths} onChanged={fetchConceptDocs} />
+                  : null}
+              />
             </div>
           </div>
 
@@ -735,16 +880,53 @@ function ContractDetailPage() {
         </div>
       )}
 
+      {pathsEditor && (
+        <DocPathsPopover
+          doc={contract}
+          anchor={pathsEditor.anchor}
+          focus={pathsEditor.focus}
+          label={`${isAmendment(contract) ? 'ДС' : 'договора'}${contract.contract_number ? ` № ${contract.contract_number}` : ''}`}
+          onSave={savePath}
+          onClose={() => setPathsEditor(null)}
+        />
+      )}
+
+      {signalDialog && (
+        <SignalReviewDialog
+          contractId={contract.id}
+          contract={contract}
+          returnFocus={() => (signalDialog.opener?.isConnected ? signalDialog.opener : (signalNoticeRef.current?.querySelector('button') || null))}
+          onClose={() => setSignalDialog(null)}
+          onChanged={handleSignalDecided}
+        />
+      )}
     </div>
   )
 }
 
-function InfoRow({ label, value, mono }) {
+function InfoRow({ label, value, mono, title, action }) {
   return (
     <div className="info-row">
-      <span className="info-label">{label}</span>
+      <span className="info-label" title={title}>{label}</span>
       <span className={`info-value${mono ? ' mono' : ''}`}>{value || '—'}</span>
+      {action}
     </div>
+  )
+}
+
+// Кнопка правки пути у строки: открывает одно окно на все три пути (DocPathsPopover) и ставит фокус в поле своей строки. Та же
+// кнопка и у пустой строки («Указать»), и у заполненной («Изменить»): окно встаёт у неё и не теряет опору, пока открыто.
+function PathEditButton({ canEdit, filled, field, name, onEdit }) {
+  if (!canEdit) return null
+  return (
+    <button
+      type="button"
+      className="cd-path-edit"
+      data-path-field={field}
+      title={filled ? 'Изменить пути: папка, Signal, Larix.CPM' : `Указать ${name} (в одном окне с остальными путями)`}
+      aria-label={filled ? `Изменить ${name}` : `Указать ${name}`}
+      onClick={(e) => onEdit(e.currentTarget, field)}
+    >{filled ? 'Изменить' : 'Указать'}</button>
   )
 }
 

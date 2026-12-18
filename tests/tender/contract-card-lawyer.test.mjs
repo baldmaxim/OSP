@@ -151,9 +151,15 @@ describe('Карточка договора: «Работа юриста»', { s
       await page.waitForTimeout(100)
       assert.equal((await log(page, 'ctr-5')).length, 0, 'ничего не менялось — записи нет')
 
+      // Пока запись идёт — отметка «Сохранение…» у подписи поля; после ответа базы она исчезает.
+      await page.evaluate(() => { window.__fakeHold = (q) => (q.table === 'contracts' && q.op === 'update' ? { delay: 600 } : {}) })
       await note.fill('Договор согласован, ждём подпись')
       await note.blur()
+      await page.locator('.ce2-field-note .ce-saving').waitFor()
+      assert.equal(await page.locator('.ce2-field-note .ce-saving').innerText(), 'Сохранение…')
       await page.waitForFunction(() => window.__fakeDb.contracts.find((c) => c.id === 'ctr-5').notes === 'Договор согласован, ждём подпись')
+      await page.locator('.ce2-field-note .ce-saving').waitFor({ state: 'detached' })
+      await page.evaluate(() => { window.__fakeHold = null })
       assert.equal((await log(page, 'ctr-5')).at(-1).description, 'Изменено: Примечание')
       assert.equal((await row(page, 'ctr-6')).notes, 'Примечание ДС', 'ДС примечание не получило')
 

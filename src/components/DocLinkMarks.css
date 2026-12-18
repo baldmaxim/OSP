@@ -92,45 +92,6 @@
 .dlm.dlm-edit:hover,
 .dlm.dlm-edit[aria-expanded='true'] { color: var(--text-primary); background: var(--hover-bg); border-color: var(--border-color); }
 
-/* Окно правки путей. */
-.apop.dlm-pop { width: 26rem; }
-.dlm-pop-title { margin: 0 0 0.5rem; font-size: 0.8125rem; font-weight: 600; color: var(--text-primary); }
-.dlm-pop-field { display: flex; flex-direction: column; gap: 0.1875rem; margin: 0 0 0.5rem; }
-.dlm-pop-label { color: var(--text-secondary); font-size: 0.75rem; line-height: 1rem; }
-.dlm-pop-input {
-  width: 100%;
-  height: 2rem;
-  padding: 0 0.5rem;
-  border: 1px solid var(--border-color-dark);
-  border-radius: 6px;
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 0.8125rem;
-}
-.dlm-pop-input:focus { outline: none; border-color: var(--primary-color); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 25%, transparent); }
-.dlm-pop-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.25rem; }
-.dlm-pop-actions button {
-  height: 2rem;
-  padding: 0 0.75rem;
-  border-radius: 6px;
-  font: inherit;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-.dlm-pop-save { border: 1px solid #0e7490; background: #0e7490; color: #fff; }
-.dlm-pop-save:disabled { opacity: 0.5; cursor: default; }
-.dlm-pop-cancel { border: 1px solid var(--border-color-dark); background: var(--bg-secondary); color: var(--text-primary); }
-.dlm-pop-cancel:hover:not(:disabled) { background: var(--hover-bg); }
-.dlm-pop-hint { margin-left: auto; color: var(--text-tertiary); font-size: 0.6875rem; }
-[data-theme='dark'] .dlm-pop-save { background: var(--primary-color); border-color: var(--primary-color); color: #0f172a; }
-@media (max-width: 640px) {
-  .apop.dlm-pop { width: calc(100vw - 16px); }
-  .dlm-pop-input { height: 2.5rem; font-size: 1rem; }
-  .dlm-pop-hint { margin-left: 0; flex-basis: 100%; }
-}
-
 /* Телефон: в карточке договора нет значков путей, поэтому предложение и замечание Signal — отдельной кнопкой (открывает окно
    сверки на весь экран). Подпись — подсказка сервера; цвет и точка дополняют её, не заменяют. */
 .dlm-card {
