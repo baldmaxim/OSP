@@ -1,7 +1,8 @@
-// «Реестр по договорам» (/contracts/registry): разделение на ОС и ГО, вид документа — вкладками с числами, статус — переключателями
-// (11.11.2026: вкладки «Все» нет), тендер у договора и ДС (03.11). 24.11.2026 (решение пользователя): отдел — один список, по
-// умолчанию «ОС и ГО» при каждом открытии; «Наши договоры», «Просрочено», «Не в Larix» убраны; «Тендер» — список: все / есть / без;
-// «Открыть в реестре» из заявки ДП/ДС — адрес ?id=<ID документа>.
+// «Реестр по договорам» (/contracts/registry): разделение на ОС и ГО, статус — переключателями с числами (11.11.2026: вкладки «Все»
+// нет), тендер у договора (03.11). 24.11.2026 (решение пользователя): отдел — один список, по умолчанию «ОС и ГО» при каждом
+// открытии; «Наши договоры», «Просрочено», «Не в Larix» убраны. 18.12.2026 (решение владельца): вкладок вида «Договоры и ДС /
+// Договоры / ДС» и фильтра «Тендер» нет — ссылка на тендер под работами в строке остаётся; «Открыть в реестре» из заявки ДП/ДС —
+// адрес ?id=<ID документа>.
 // Правила — tests/contracts/registry-tabs.test.mjs.
 // Стенд: 24 документа, 16 договоров и 8 ДС; каждый четвёртый — по объекту ГО; у ctr-2 — тендер, ДС ctr-3 берёт его же.
 import { describe, it, before, after } from 'node:test'
@@ -27,9 +28,11 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
     await stand?.server.close()
   })
 
-  const open = async (viewport = { width: 1600, height: 1000 }) => {
+  const open = async (viewport = { width: 1600, height: 1000 }, { compact = true } = {}) => {
     const context = await browser.newContext({ locale: 'ru-RU', viewport })
     const page = await context.newPage()
+    // Столбец «Статус» есть только без компактного вида (по умолчанию он включён).
+    if (!compact) await page.addInitScript(() => { try { localStorage.setItem('contracts-compact', '0') } catch { /* нет */ } })
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
@@ -40,17 +43,16 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
   const counts = (page, sel) => page.locator(sel).evaluateAll((els) => Object.fromEntries(els.map((b) => [
     b.firstChild.textContent.trim(), Number(b.querySelector('[class$="-count"]')?.textContent),
   ])))
-  const kindCount = async (page, kind) => Number(await page.locator(`.cr-kind-tab[data-kind="${kind}"] .tab-count`).innerText())
+  // Живые документы (договоры и ДС вместе) — сумма чисел на кнопках статуса без «Удаленных».
+  const liveTotal = async (page) => {
+    const tabs = await counts(page, '.cr-status-chip')
+    return tabs['В работе'] + tabs['Приостановка'] + tabs['Завершено']
+  }
   const chip = (page, tab) => page.locator(`.cr-status-chip[data-tab="${tab}"]`)
   const deptTrigger = (page) => page.locator('.registry-header .registry-dept .fdrop-trigger')
   const pickDept = async (page, label) => {
     await deptTrigger(page).click()
     await page.locator('.fdrop-panel .fdrop-option', { hasText: new RegExp(`^${label}$`) }).click()
-  }
-  const tenderTrigger = (page) => page.locator('.cr-toolbar .cr-tender-filter .fdrop-trigger')
-  const pickTender = async (page, label) => {
-    await tenderTrigger(page).click()
-    await page.locator('.fdrop-panel .fdrop-option', { hasText: label }).click()
   }
   const rowCount = (page) => page.locator('.contracts-table tbody tr.contract-row').count()
   // Строка договора по номеру: «2/26» не должно находить «12/26».
@@ -68,9 +70,9 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
       assert.equal(await page.evaluate(() => localStorage.getItem('contracts-dept')), null, 'прежний ключ убран')
       await deptTrigger(page).click()
       assert.deepEqual(await page.locator('.fdrop-panel .fdrop-option').allInnerTexts().then((l) => l.map((t) => t.replace('✓', '').trim())),
-        ['ОС и ГО', 'ОС', 'ГО'], 'выбор раскрывается по нажатию; чисел на отделе нет — они на вкладках вида')
+        ['ОС и ГО', 'ОС', 'ГО'], 'выбор раскрывается по нажатию; чисел на отделе нет — они на кнопках статуса')
       await page.keyboard.press('Escape')
-      assert.equal(await kindCount(page, 'all'), 24)
+      assert.equal(await liveTotal(page), 24)
 
       await pickDept(page, 'ГО')
       assert.equal(await deptTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'ГО')
@@ -78,7 +80,7 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
       assert.equal(await rowCount(page) > 0, true)
       const shownObjects = await page.locator('.contracts-table tbody tr.contract-row td.cell-object').allInnerTexts()
       assert.ok(shownObjects.length > 0 && shownObjects.every((t) => /Гарантийный/.test(t)), shownObjects.join(' | '))
-      assert.equal(await kindCount(page, 'all'), 6, 'вкладки считают выбранный отдел')
+      assert.equal(await liveTotal(page), 6, 'числа на кнопках статуса считают выбранный отдел')
 
       // Объекты в фильтре — только этого отдела.
       await page.locator('.cr-toolbar .fdrop-trigger').first().click()
@@ -94,38 +96,35 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
     } finally { await close() }
   })
 
-  it('вид — вкладки «Договоры и ДС», «Договоры», «ДС», вкладки «Все» нет; статусов четыре; заявка и ожидание подписания — в «В работе»', async () => {
-    const { page, errors, close } = await open()
+  it('вкладок вида нет, статусов четыре; заявка и ожидание подписания — в «В работе»; числа — договоры и ДС вместе', async () => {
+    const { page, errors, close } = await open(undefined, { compact: false })
     try {
-      assert.deepEqual(
-        await page.locator('.cr-kind-tab').evaluateAll((els) => els.map((b) => b.firstChild.textContent.trim())),
-        ['Договоры и ДС', 'Договоры', 'ДС'],
-      )
+      assert.equal(await page.locator('.cr-kind-tabs, .cr-kind-tab').count(), 0, 'вкладок «Договоры и ДС / Договоры / ДС» нет')
+      assert.equal(await page.locator('.registry-header, .status-tabs, .cr-toolbar').getByText(/^ДС$/).count(), 0)
       assert.deepEqual(
         await page.locator('.cr-status-chip').evaluateAll((els) => els.map((b) => b.firstChild.textContent.trim())),
         ['В работе', 'Приостановка', 'Завершено', 'Удаленные'],
       )
-      assert.equal(await page.locator('.status-tabs button', { hasText: /^Все/ }).count(), 0, 'кнопки «Все» нет: это «Договоры и ДС»')
+      assert.equal(await page.locator('.status-tabs button', { hasText: /^Все/ }).count(), 0, 'кнопки «Все» нет')
       assert.equal(await page.getByText('Общий реестр').count(), 0)
-      assert.match(await page.locator('.registry-pagination.is-top .rp-info').innerText(), /договоров · ДС к ним: 8/, 'сколько договоров и ДС — видно над таблицей')
+      assert.match(await page.locator('.registry-pagination.is-top .rp-info').innerText(), /из 16 договоров · ДС к ним: 8/, 'сколько договоров и ДС — видно над таблицей')
 
       const tabs = await counts(page, '.cr-status-chip')
       assert.equal(tabs['Приостановка'], 1)
       assert.equal(tabs['Завершено'], 2)
-      assert.equal(tabs['В работе'], 21, 'новая заявка и ожидание подписания — в «В работе»')
+      assert.equal(tabs['В работе'], 21, 'новая заявка и ожидание подписания — в «В работе»; число — договоры и ДС вместе')
       await chip(page, 'in_work').click()
       assert.equal(await chip(page, 'in_work').getAttribute('aria-pressed'), 'true')
-      assert.equal(await kindCount(page, 'all'), 21, 'число вида — при выбранном статусе')
       const statuses = (await page.locator('.contracts-table tbody tr.contract-row .cell-status').allInnerTexts()).join(' ')
       assert.match(statuses, /Новая заявка/)
-      assert.match(statuses, /Ожидание подписания/, 'точный статус виден в строке')
+      assert.match(statuses, /Ожидание подписания/, 'точный статус виден в строке (без компактного вида)')
       const clipped = await page.locator('.contracts-table tbody tr.contract-row td.cell-status .status-badge')
         .evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent))
       assert.deepEqual(clipped, [], 'статус не обрезан')
       // Повторное нажатие снимает статус — снова все.
       await chip(page, 'in_work').click()
       assert.equal(await chip(page, 'in_work').getAttribute('aria-pressed'), 'false')
-      assert.equal(await kindCount(page, 'all'), 24)
+      assert.equal(await liveTotal(page), 24)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -139,42 +138,26 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
       }
       assert.match(await page.locator('.registry-pagination.is-top .rp-info').innerText(), /из 16 договоров/, '«наш» договор не сужает реестр')
       await pickDept(page, 'ОС')
-      await pickTender(page, 'Без тендера')
+      await page.locator('.cr-toolbar .cr-search').fill('нет такого документа')
       await page.locator('.cr-toolbar .cr-filter-clear').click()
       assert.equal(await deptTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'ОС', 'отдел — не фильтр, «Сбросить» его не снимает')
-      assert.equal(await tenderTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'Тендер: все')
+      assert.equal(await page.locator('.cr-toolbar .cr-search').inputValue(), '')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('тендер: ссылка в строке, ДС — от договора; список «Тендер»: есть — один, без — остальные; раскрытый документ тоже показывает', async () => {
+  it('тендер: ссылка под работами в строке договора; фильтра «Тендер» нет; раскрытый документ тендер не повторяет', async () => {
     const { page, errors, close } = await open()
     try {
       const link = rowOf(page, 2).locator('a.ctender')
       assert.match(await link.innerText(), /^Тендер № \d+$/)
       assert.match(await link.getAttribute('href'), /\/tenders\/.+/)
-      assert.equal(await page.locator('a.ctender').count(), 1, 'в виде «Договоры и ДС» строка — договор')
+      assert.equal(await page.locator('a.ctender').count(), 1, 'в реестре строка — договор; у остальных тендера нет')
 
-      await page.locator('.cr-kind-tab[data-kind="amendments"]').click()
-      const inherited = rowOf(page, 3).locator('a.ctender')
-      assert.match(await inherited.getAttribute('title'), /^Тендер договора: /, 'ДС берёт тендер договора')
-      await page.locator('.cr-kind-tab[data-kind="all"]').click()
-
-      await tenderTrigger(page).click()
-      assert.deepEqual(await page.locator('.fdrop-panel .fdrop-option').allInnerTexts().then((l) => l.map((t) => t.replace('✓', '').trim())),
-        ['Тендер: все', 'Есть тендер · 1', 'Без тендера · 15'], 'из 16 договоров один с тендером')
-      await page.keyboard.press('Escape')
-      await pickTender(page, 'Без тендера')
-      assert.equal(await tenderTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'Без тендера', 'в кнопке — без числа')
-      assert.equal(await page.locator('.contracts-table tbody tr.contract-row', { hasText: /(?<![0-9])2\/26/ }).count(), 0)
-      assert.equal(await page.locator('.registry-pagination.is-top .rp-info').innerText().then((t) => /из 15 договоров/.test(t)), true)
-      await pickTender(page, 'Есть тендер')
-      assert.equal(await rowCount(page), 1)
-      assert.match(await page.locator('.contracts-table tbody tr.contract-row').first().innerText(), /(?<![0-9])2\/26/)
-      await page.locator('.cr-kind-tab[data-kind="amendments"]').click()
-      assert.match(await page.locator('.contracts-table tbody tr.contract-row').first().innerText(), /(?<![0-9])3\/26/, 'ДС — с тендером своего договора')
-      await page.locator('.cr-kind-tab[data-kind="all"]').click()
-      await page.locator('.cr-toolbar .cr-filter-clear').click()
+      // Фильтра «Тендер» нет ни в панели, ни среди фильтров вообще.
+      assert.equal(await page.locator('.cr-tender-filter').count(), 0)
+      assert.equal(await page.locator('.cr-toolbar').innerText().then((t) => /Тендер/.test(t)), false)
+      assert.equal(await page.locator('.cr-toolbar .fdrop-trigger').count(), 3, 'объекты, контрагенты, юристы')
 
       // Раскрытый документ тендер не повторяет: он — ссылкой в строке.
       await rowOf(page, 2).locator('td.cell-work .work-text').click()
@@ -187,12 +170,14 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
   it('«Открыть в реестре» (?id=): договор — своей строкой, раскрыт; ДС — под договором; прежние фильтры не мешают', async () => {
     const { page, errors, close } = await open()
     try {
-      // Браузер помнит вид «ДС» — в нём договора нет: переход переключает на «Договоры и ДС».
-      await page.locator('.cr-kind-tab[data-kind="amendments"]').click()
-      await page.goto(`${stand.url}?${withId(10)}`)
+      // Прежние фильтры не мешают: выбран отдел ГО, статус «Завершено», в поиске — чужое.
+      await pickDept(page, 'ГО')
+      await chip(page, 'completed').click()
+      await page.locator('.cr-toolbar .cr-search').fill('нет такого')
+      // Переход без перезагрузки страницы: прежние фильтры остаются в памяти и должны сброситься.
+      await page.evaluate(() => window.__navigate('/contracts/registry?id=10'))
       const row = rowOf(page, 10)
       await row.waitFor({ timeout: 60000 })
-      assert.equal(await page.locator('.cr-kind-tab[data-kind="all"]').getAttribute('aria-selected'), 'true')
       assert.equal(await deptTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'ОС и ГО')
       assert.equal(await page.locator('.cr-toolbar .cr-search').inputValue(), '', 'не поиском: «10» нашёл бы и другие')
       assert.equal(await page.locator('.cr-toolbar .cr-focus-chip').innerText().then((t) => t.replace('×', '').trim()), 'Договор ID 10')

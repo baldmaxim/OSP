@@ -2,10 +2,9 @@
 // Вид «Документ»: «Договоры и ДС» (all) — весь реестр, «Договоры» (contracts), «ДС» (amendments). Документ — договор или ДС — попадает во вкладку по СВОЕМУ статусу и отметке
 // удаления, в «Наши договоры» — по своему handled_by_us, в отдел ОС / ГО — по своему объекту. Поэтому на любой вкладке
 // «Договоры и ДС» = договоры + ДС; раньше они считали одни договоры.
+// С 18.12.2026 страница реестра работает только с видом 'all' (вкладок вида нет); остальные виды остаются для кабинета
+// подрядчика (registryRows) и счётчиков.
 import { DOC_TYPE } from './contractAmendments.js'
-
-// Набор id для фильтра «Сверка Signal» (registryRows → only): документы с предложением, противоречием, пропавшей папкой.
-export { signalReviewIds } from './signalReview.js'
 
 export const TAB_KEYS = ['all', 'in_work', 'paused', 'completed', 'deleted']
 
@@ -70,26 +69,13 @@ export function registryCounts(docs, { docKind, scope, dept = 'all' }) {
   return { tabs, scopes, depts }
 }
 
-// Числа на вкладках вида документа (11.11.2026, решение пользователя: вкладки «Все» больше нет — «Договоры и ДС» и есть
-// весь реестр): сколько документов каждого вида при выбранном статусе (tab, 'all' — любой, кроме удалённых), отделе и
-// «Наших договорах». «Договоры и ДС» = договоры + ДС, как счётчики статусов.
-export function kindCounts(docs, { scope, dept = 'all', tab = 'all' }) {
-  const out = { all: 0, contracts: 0, amendments: 0 }
-  for (const d of docs) {
-    if (!inScope(d, scope) || !inDept(d, dept) || !inTab(d, tab)) continue
-    out.all++
-    out[docKindOf(d)]++
-  }
-  return out
-}
-
 // Строки вкладки. В «Договорах» и «ДС» — документы своего вида. В «Договорах и ДС» строка — договор,
 // ДС этой вкладки — под ним (nested: id договора → его ДС по порядку). Договор, который сам во вкладку
 // не попадает, но у него есть ДС на ней, — тоже строка (context): иначе ДС «В работе» к завершённому
 // договору или удалённое ДС живого договора видно только в виде «ДС». ДС без договора — своей строкой.
-// only — необязательный набор id (фильтр «Сверка Signal», 23.11.2026): документ вне набора на вкладку не попадает, как будто
-// он в другом статусе. Применяется ДО построения дерева и не по массиву docs: так ДС с замечанием остаётся под своим
-// договором, а договор без замечаний показан строкой ради него (context) один раз.
+// only — необязательный набор id: документ вне набора на вкладку не попадает, как будто он в другом статусе. Применяется ДО
+// построения дерева и не по массиву docs: так ДС из набора остаётся под своим договором, а договор вне набора показан строкой
+// ради него (context) один раз. Страница реестра набор больше не передаёт (фильтр «Сверка Signal» убран 18.12.2026).
 export function registryRows(docs, { docKind, scope, tab, dept = 'all', only = null }) {
   const nested = new Map()
   const context = new Set()
@@ -122,28 +108,3 @@ export function registryRows(docs, { docKind, scope, tab, dept = 'all', only = n
   return { rows, nested, context }
 }
 
-// Сколько документов вкладки в наборе only (число на «Сверке Signal») — без фильтров реестра: сами документы — договоры и ДС, без
-// договоров, показанных только ради ДС (context). Вид документа, отдел, «Наши договоры» и статус — как у строк.
-export function signalReviewCount(docs, only, { docKind, scope, tab, dept = 'all' }) {
-  if (!only || only.size === 0) return 0
-  let n = 0
-  for (const d of docs) {
-    if (only.has(d.id) && ofKind(d, docKind) && inScope(d, scope) && inDept(d, dept) && inTab(d, tab)) n++
-  }
-  return n
-}
-
-// То же число, но с фильтрами реестра (С-8, объект, поиск, контрагент, юрист…): по строкам view = registryRows(…, only) — тем
-// самым, что покажет реестр при включённом переключателе. rowOk(строка) — прошла ли строка остальные фильтры страницы (без самого
-// переключателя). Считаются документы: сама строка, если она в наборе (не договор «ради ДС»), и её ДС этой вкладки (nested) — а
-// ДС показан, только если прошла фильтры строка его договора.
-export function signalReviewCountShown(view, only, rowOk = () => true) {
-  if (!view || !only || only.size === 0) return 0
-  let n = 0
-  for (const row of view.rows) {
-    if (!rowOk(row)) continue
-    if (only.has(row.id) && !view.context.has(row.id)) n++
-    n += (view.nested.get(row.id) || []).length
-  }
-  return n
-}

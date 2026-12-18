@@ -150,7 +150,7 @@ describe('Договоры и ДС: страница-хаб', { skip: !launch &&
       assert.ok(Object.values(shown).every((n) => n > 0), JSON.stringify(shown))
 
       await card(page, 'Реестр по договорам').locator('.thub-btn').click()
-      await page.locator('.contracts-page-v2 .status-tab').first().waitFor({ timeout: 120000 })
+      await page.locator('.contracts-page-v2 .cr-status-chip').first().waitFor({ timeout: 120000 })
       assert.equal(await tabCount(page, 'В работе'), shown.registry)
 
       await page.evaluate(() => window.__navigate('/dc-requests'))
@@ -174,7 +174,7 @@ describe('Договоры и ДС: страница-хаб', { skip: !launch &&
       await countersLoaded(page)
       const shown = await badge(page, 'Реестр по договорам', 'в работе')
       await card(page, 'Реестр по договорам').locator('.thub-btn').click()
-      await page.locator('.contracts-page-v2 .status-tab').first().waitFor({ timeout: 120000 })
+      await page.locator('.contracts-page-v2 .cr-status-chip').first().waitFor({ timeout: 120000 })
       assert.equal(await tabCount(page, 'В работе'), shown)
     } finally { await close() }
   })

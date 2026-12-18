@@ -1,9 +1,10 @@
 // Реестр «Реестр по договорам» (/contracts/registry): вкладки статусов и счётчики для вида «Документ».
 // Раньше «Договоры и ДС» считали одни договоры — то же число, что «Договоры», а ДС «В работе» к
-// завершённому договору на вкладке «В работе» не было видно вовсе.
+// завершённому договору на вкладке «В работе» не было видно вовсе. С 18.12.2026 страница работает только с видом 'all'
+// (вкладок вида нет): числа на кнопках статуса — договоры и ДС вместе, как строки и вложенные ДС вкладки.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { TAB_KEYS, kindCounts, registryCounts, registryRows, signalReviewCount, signalReviewCountShown, signalReviewIds } from '../../src/utils/contractRegistryTabs.js'
+import { TAB_KEYS, registryCounts, registryRows } from '../../src/utils/contractRegistryTabs.js'
 import { docTender, tenderChoices, tenderOptionLabel, tenderTitle } from '../../src/utils/contractTender.js'
 
 const doc = (id, over = {}) => ({
@@ -52,21 +53,17 @@ describe('счётчики', () => {
   })
 })
 
-// Вкладки вида документа (11.11.2026: вкладки «Все» нет — её число теперь у «Договоров и ДС»): то же, что счётчик статуса
-// выбранного вида, при любом статусе, охвате и отделе.
-describe('числа вида документа', () => {
-  it('совпадают со счётчиком статуса своего вида; «Договоры и ДС» = договоры + ДС', () => {
+// Число на кнопке статуса (Р6) совпадает с тем, что покажет таблица: договоры вкладки (кроме показанных ради ДС) плюс ДС под
+// ними и ДС без договора. Так «Показано … договоров · ДС к ним: M» и числа на кнопках не расходятся.
+describe('числа на кнопках статуса совпадают со строками вида «Договоры и ДС»', () => {
+  it('на каждой вкладке и в каждом охвате', () => {
     for (const scope of ['all', 'ours']) {
       for (const tab of TAB_KEYS) {
-        const k = kindCounts(DOCS, { scope, tab })
-        for (const docKind of ['all', 'contracts', 'amendments']) {
-          assert.equal(k[docKind], registryCounts(DOCS, { docKind, scope }).tabs[tab], `${scope}/${tab}/${docKind}`)
-        }
-        assert.equal(k.all, k.contracts + k.amendments)
+        const v = registryRows(DOCS, { docKind: 'all', scope, tab })
+        const nested = [...v.nested.values()].reduce((n, l) => n + l.length, 0)
+        assert.equal(v.rows.length - v.context.size + nested, registryCounts(DOCS, { docKind: 'all', scope }).tabs[tab], `${scope}/${tab}`)
       }
     }
-    assert.deepEqual(kindCounts(DOCS, { scope: 'all' }), { all: 8, contracts: 2, amendments: 6 })
-    assert.deepEqual(kindCounts(DOCS, { scope: 'all', tab: 'in_work' }), { all: 5, contracts: 1, amendments: 4 })
   })
 })
 
@@ -111,55 +108,22 @@ describe('строки вкладки', () => {
   })
 })
 
-// «Сверка Signal» (23.11.2026): набор id (only) применяется ДО построения дерева. ДС с замечанием остаётся под своим договором,
-// договор без замечаний показан один раз строкой «ради ДС» (context); число — по документам, без таких договоров.
-describe('«Сверка Signal»: фильтр до дерева и число', () => {
-  const marks = new Map([
-    ['k1', { id: 'k1', state: 'verified' }],
-    ['d12', { id: 'd12', state: 'conflict' }],
-    ['d11', { id: 'd11', state: 'suggested' }],
-    ['k2', { id: 'k2', state: 'attention' }],
-    ['d21', { id: 'd21', state: 'unverified', pending: true }],
-    ['d22', { id: 'd22', state: 'missing' }],
-    ['d31', { id: 'd31', state: 'suggested', pending: true }],
-    ['k3', { id: 'k3', state: 'none' }],
-  ])
+// Необязательный набор id (only) применяется ДО построения дерева: ДС из набора остаётся под своим договором, договор вне набора
+// показан один раз строкой «ради ДС» (context). Страница реестра набор больше не передаёт (фильтр «Сверка Signal» убран
+// 18.12.2026), поведение функции сохранено.
+describe('набор id (only) применяется до дерева', () => {
+  const only = new Set(['d11', 'd12', 'd22', 'k2'])
 
-  it('набор: предложение, противоречие, папка не видна, файл удалён; сверено, не сверено, нет ссылки и «ожидает» — нет', () => {
-    assert.deepEqual([...signalReviewIds(marks)].sort(), ['d11', 'd12', 'd22', 'k2'])
-    assert.deepEqual([...signalReviewIds([{ id: 'a', state: 'suggested' }, { id: 'b', state: 'verified' }, null])], ['a'])
-    assert.equal(signalReviewIds(null).size, 0)
-  })
-
-  it('ДС с замечанием — под своим договором; договор без замечаний — один раз «ради ДС»; ДС без замечаний не показан', () => {
-    const only = signalReviewIds(marks)
+  it('ДС из набора — под своим договором; договор вне набора — один раз «ради ДС»; ДС вне набора не показан', () => {
     const v = registryRows(DOCS, { docKind: 'all', scope: 'all', tab: 'all', only })
-    // k1 — сверен (без замечаний), но у него ДС d11 и d12 с замечаниями; k2 — с замечанием, его d22 тоже; d21 — «ожидает».
     assert.deepEqual(ids(v.rows), ['k1', 'k2'])
     assert.deepEqual(v.nested.get('k1').map(d => d.id), ['d11', 'd12'])
     assert.deepEqual(v.nested.get('k2').map(d => d.id), ['d22'])
     assert.deepEqual([...v.context], ['k1'], 'k1 показан ради ДС, k2 — сам по себе')
     assert.equal(v.rows.filter(r => r.id === 'k1').length, 1)
-    // Фильтр по массиву до вызова потерял бы договор ДС: d22 стал бы строкой без родителя.
+    // Фильтр по массиву до вызова потерял бы договор ДС: d12 стал бы строкой без родителя.
     const naive = registryRows(DOCS.filter(d => only.has(d.id)), { docKind: 'all', scope: 'all', tab: 'all' })
     assert.ok(naive.rows.some(r => r.id === 'd12'), 'так нельзя: ДС потерял договор')
-  })
-
-  it('число — по документам вкладки (договор ради ДС не считается), вид документа, статус и «Наши» — как у строк', () => {
-    const only = signalReviewIds(marks)
-    const count = (o) => signalReviewCount(DOCS, only, { scope: 'all', tab: 'all', docKind: 'all', ...o })
-    assert.equal(count(), 4)
-    assert.equal(count({ docKind: 'contracts' }), 1, 'k2')
-    assert.equal(count({ docKind: 'amendments' }), 3)
-    // Вкладка «В работе»: k2 и d12; d22 — приостановлен, d11 — завершён.
-    assert.equal(count({ tab: 'in_work' }), 2)
-    assert.equal(count({ scope: 'ours' }), 3, 'k2 — не наш договор')
-    assert.equal(signalReviewCount(DOCS, null, { scope: 'all', tab: 'all', docKind: 'all' }), 0)
-    assert.equal(signalReviewCount(DOCS, new Set(), { scope: 'all', tab: 'all', docKind: 'all' }), 0)
-    // Число совпадает со строками: договоры и ДС набора на вкладке минус договоры «ради ДС».
-    const v = registryRows(DOCS, { docKind: 'all', scope: 'all', tab: 'all', only })
-    const docs = v.rows.length - v.context.size + [...v.nested.values()].reduce((n, l) => n + l.length, 0)
-    assert.equal(docs, count())
   })
 
   it('без набора (only не задан) строки прежние', () => {
@@ -168,63 +132,11 @@ describe('«Сверка Signal»: фильтр до дерева и число'
     assert.deepEqual(ids(same.rows), ids(base.rows))
     assert.deepEqual([...same.context], [...base.context])
   })
-})
-
-// С-8: число на «Сверке Signal» учитывает фильтры реестра (объект, поиск, контрагент…) — оно равно числу документов, которые
-// покажет реестр при включённом переключателе. Договоры здесь — как в базе: у ДП root_contract_id = его id (триггер 20270122, С-14).
-describe('«Сверка Signal»: число с фильтрами реестра (С-8)', () => {
-  const dp = (id, over = {}) => doc(id, { root_contract_id: id, ...over })
-  const DOCS2 = [
-    dp('k1', { object_id: 'A', cp: 'x' }), ds('d11', 'k1', { object_id: 'A', cp: 'x' }), ds('d12', 'k1', { object_id: 'A', cp: 'x' }),
-    dp('k2', { object_id: 'B', cp: 'y' }), ds('d21', 'k2', { object_id: 'B', cp: 'y' }),
-    dp('k3', { object_id: 'A', cp: 'y' }),
-    dp('k4', { object_id: 'B', cp: 'x' }),
-  ]
-  // В набор: ДС d11 и d12 (договор k1 — «ради ДС»), договор k2 и его ДС d21, договор k3. k4 — без замечаний.
-  const only = new Set(['d11', 'd12', 'k2', 'd21', 'k3'])
-  const view = registryRows(DOCS2, { docKind: 'all', scope: 'all', tab: 'all', only })
-  const byField = (field, value) => (row) => row[field] === value
-
-  it('без фильтров — как прежнее число по документам набора', () => {
-    assert.equal(signalReviewCountShown(view, only), 5)
-    assert.equal(signalReviewCountShown(view, only), signalReviewCount(DOCS2, only, { docKind: 'all', scope: 'all', tab: 'all' }))
-  })
-
-  it('объект: ДС и договор считаются, если прошла строка договора; договор «ради ДС» не считается', () => {
-    assert.equal(signalReviewCountShown(view, only, byField('object_id', 'A')), 3, 'k1 (ради ДС): d11, d12; k3')
-    assert.equal(signalReviewCountShown(view, only, byField('object_id', 'B')), 2, 'k2 и d21')
-    assert.equal(signalReviewCountShown(view, only, byField('object_id', 'C')), 0)
-  })
-
-  it('поиск и контрагент: те же правила, число сходится с числом показанных документов', () => {
-    const shownDocs = (rowOk) => {
-      const v = registryRows(DOCS2, { docKind: 'all', scope: 'all', tab: 'all', only })
-      const rows = v.rows.filter(rowOk)
-      return rows.filter((r) => !v.context.has(r.id)).length + rows.reduce((n, r) => n + (v.nested.get(r.id) || []).length, 0)
-    }
-    for (const rowOk of [byField('cp', 'x'), byField('cp', 'y'), (r) => r.id === 'k2', () => false, () => true]) {
-      assert.equal(signalReviewCountShown(view, only, rowOk), shownDocs(rowOk))
-    }
-    assert.equal(signalReviewCountShown(view, only, byField('cp', 'x')), 2, 'только d11 и d12 под k1')
-  })
-
-  it('виды «Договоры» и «ДС» — число по документам своего вида после фильтра', () => {
-    const contracts = registryRows(DOCS2, { docKind: 'contracts', scope: 'all', tab: 'all', only })
-    const amendments = registryRows(DOCS2, { docKind: 'amendments', scope: 'all', tab: 'all', only })
-    assert.equal(signalReviewCountShown(contracts, only), 2, 'k2, k3')
-    assert.equal(signalReviewCountShown(amendments, only), 3, 'd11, d12, d21')
-    assert.equal(signalReviewCountShown(contracts, only, byField('object_id', 'A')), 1)
-    assert.equal(signalReviewCountShown(amendments, only, byField('object_id', 'A')), 2)
-  })
-
-  it('нет набора или он пуст — 0', () => {
-    assert.equal(signalReviewCountShown(view, null), 0)
-    assert.equal(signalReviewCountShown(view, new Set()), 0)
-    assert.equal(signalReviewCountShown(null, only), 0)
-  })
 
   it('ДП с root_contract_id = id остаётся договором: ДС находит его, сам он не становится ДС', () => {
-    const v = registryRows(DOCS2, { docKind: 'all', scope: 'all', tab: 'all' })
+    const dp = (id, over = {}) => doc(id, { root_contract_id: id, ...over })
+    const docs = [dp('k1'), ds('d11', 'k1'), ds('d12', 'k1'), dp('k3')]
+    const v = registryRows(docs, { docKind: 'all', scope: 'all', tab: 'all' })
     assert.deepEqual(v.nested.get('k1').map((d) => d.id), ['d11', 'd12'])
     assert.ok(!v.nested.has('k3') && v.rows.some((r) => r.id === 'k3'))
   })

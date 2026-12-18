@@ -9,6 +9,8 @@
 //   • подразделение договора, как у тендеров (contracts.division, миграция 20261112): плашка под «Работами»,
 //     фильтр в заголовке колонки; у ДС — подразделение договора, только показ. Колонки ещё нет — ни плашки, ни
 //     фильтра, и форма не шлёт division (иначе PostgREST отказал бы во всей записи).
+//   • 18.12.2026: «Компактный вид» включён по умолчанию (нет «Статуса», «Юриста», «Принят в работу»), поэтому проверки, которым нужны
+//     столбцы строки, идут с выключенным видом; раскрытие списком ДС без области работы юриста — этап Р-б волны.
 // Стенд: contracts=30 (у каждого третьего — ДС), contractsDivision=1 — колонка есть, у договора ctr-2 три ДС.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -39,8 +41,8 @@ describe('Договоры и ДС: раскрытый договор и под�
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
     page.on('dialog', (d) => { dialogs.push(d.message()); d.accept() })
-    // «Договоры и ДС» — вид по умолчанию; выбор вида живёт в localStorage.
-    await page.addInitScript(() => { try { localStorage.removeItem('contracts-doc-kind') } catch { /* нет */ } })
+    // Столбцы «Статус», «Юрист» и «Принят в работу» есть только без компактного вида (по умолчанию он включён).
+    await page.addInitScript(() => { try { localStorage.setItem('contracts-compact', '0') } catch { /* нет */ } })
     await page.goto(`${stand.url}?${BASE}${extra}`)
     await page.locator('.contracts-table tbody tr.contract-row').first().waitFor({ timeout: 120000 })
     return { page, errors, dialogs, close: () => context.close().catch(() => {}) }
@@ -108,11 +110,12 @@ describe('Договоры и ДС: раскрытый договор и под�
       assert.equal(await page.locator('.contracts-table tbody tr.contract-expanded-row').count(), 1, 'договор остался раскрыт')
 
       // «Компактный вид» убирает юриста и даты из строки — они появляются в работе юриста.
-      await page.locator('.cr-header-actions .btn-view-toggle', { hasText: 'Компактный вид' }).click()
-      await page.locator('.contracts-table.is-slim').waitFor()
+      await page.locator('.cr-header-actions [role="switch"]', { hasText: 'Компактный вид' }).click()
+      await page.locator('.contracts-table.is-compact').waitFor()
       assert.deepEqual(await expanded.locator('.ce2-area-lawyer > .ce2-fields .ce2-label').allInnerTexts(),
         ['ЮРИСТ', 'ПРИНЯТ В РАБОТУ', 'ПЛАН. ПОДПИСАНИЯ', 'ПРИМЕЧАНИЕ ЮРИСТА'])
-      await page.locator('.cr-header-actions .btn-view-toggle.active').click()
+      await page.locator('.cr-header-actions [role="switch"][aria-checked="true"]').click()
+      await page.locator('.contracts-table:not(.is-compact)').waitFor()
 
       // Раскрытых договоров может быть несколько.
       await row(page, 'ctr-5').locator('.cell-counterparty').click()
@@ -124,7 +127,7 @@ describe('Договоры и ДС: раскрытый договор и под�
     } finally { await close() }
   })
 
-  it('подразделение: плашка под работами у договора, у его ДС — то же, только показ; фильтр в заголовке', async () => {
+  it('подразделение: плашка под работами у договора, правка пишет «Историю»; фильтр в заголовке', async () => {
     const { page, errors, close } = await open('&contractsDivision=1')
     try {
       const r = row(page, 'ctr-2')
@@ -146,13 +149,6 @@ describe('Договоры и ДС: раскрытый договор и под�
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => document.querySelectorAll('.contracts-table tbody tr.contract-row').length === 1)
       assert.ok(await page.locator('.contracts-table thead th.th-filtered').count() === 1, 'заголовок помечен')
-
-      // Вид «ДС»: ДС договора ctr-2 показывают его подразделение без выбора.
-      await page.locator('.cr-kind-tab[data-kind="amendments"]').click()
-      const ds = row(page, 'ctr-3')
-      await ds.waitFor()
-      assert.match(await ds.locator('.cdiv').innerText(), /Отделка/)
-      assert.equal(await ds.locator('.cdiv .fdrop-trigger').count(), 0, 'у ДС — только показ')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

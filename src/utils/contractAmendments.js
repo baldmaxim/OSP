@@ -244,6 +244,17 @@ export function contractActualAmount(contract, index) {
   return total
 }
 
+// Одно число «Сумма» в реестре договоров (18.12.2026, решение владельца): действующая сумма документа. Есть живые ДС —
+// contractActualAmount (завершённые ДС на изменение ВОР заменяют сумму ветки, завершённые доп. работы добавляются); нет —
+// сумма самого документа (effectiveDocumentAmount: применённая ПСДЦ, иначе ручная). null — суммы нет совсем (в таблице «—»,
+// а не «0»). Одна функция на строку договора, строку ДС, карточку телефона и сортировку по столбцу «Сумма».
+export function registryAmount(doc, index) {
+  const own = effectiveDocumentAmount(doc)
+  if (!doc || !index || liveChildren(doc, index).length === 0) return own
+  const actual = contractActualAmount(doc, index)
+  return own == null && actual === 0 ? null : actual
+}
+
 // Сумма каждой строки реестра для сводных отчётов (сумма по валютам, по объектам, по подрядчикам) → Map id → сумма.
 // Договор — актуальная сумма всего дерева (contractActualAmount: последнее завершённое состояние ветки, ПСДЦ, завершённые доп.
 // работы); ДС — 0: её сумма уже в договоре (ДС на изменение ВОР хранит полную новую сумму ветки, и простое сложение строк

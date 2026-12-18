@@ -866,7 +866,7 @@
   color: var(--text-tertiary);
 }
 
-/* Список сторон в ячейке «Контрагент» реестра */
+/* Список сторон в ячейке «Контрагент» реестра: только имена (значки документов СБ и ДО — в окне контрагента) */
 .contracts-table-compact .cp-list {
   margin: 0;
   padding: 0;
@@ -875,27 +875,11 @@
 
 .contracts-table-compact .cp-list li {
   overflow-wrap: anywhere;
-  /* Имя на своей строке, бейджи документов (СБ / должная осмотрительность) —
-     отдельной строкой ниже, чтобы в узкой колонке не вылезать на соседний столбец. */
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 0.1875rem;
   min-width: 0;
-}
-/* task 426 fix: бейджи с датами переносятся и стекаются внутри колонки, не выходя за неё */
-.contracts-table-compact .cp-list .cp-doc-badges {
-  flex-wrap: wrap;
-  max-width: 100%;
-  gap: 0.1875rem 0.25rem;
-}
-.contracts-table-compact .cp-list .cp-doc-badge {
-  font-size: 0.625rem;
-  padding: 0.0625rem 0.25rem;
-}
-.contracts-table-compact .cp-list .cp-doc-badge svg {
-  width: 12px;
-  height: 12px;
 }
 
 .contracts-table-compact .cp-list li + li {
@@ -1056,22 +1040,47 @@
   min-width: 1080px;
 }
 
-/* Пропорциональные ширины колонок (сумма = 100%) — без горизонтального ползунка */
-.contracts-table-compact col.cg-num { width: 3.5%; }
-.contracts-table-compact col.cg-object { width: 8.5%; }
-.contracts-table-compact col.cg-ds { width: 13%; }
-.contracts-table-compact col.cg-counterparty { width: 10.5%; }
-.contracts-table-compact col.cg-work { width: 21.5%; }
-/* Только в представлении «Дополнительные соглашения» — изменяемый документ. */
-.contracts-table-compact col.cg-parent { width: 9%; }
+/* Пропорциональные ширины колонок (сумма = 100%) — без горизонтального ползунка. Четыре набора по тому, какие столбцы есть
+   (ContractsPage: showRowNumber / «Компактный вид»); столбцы не рендерятся, а не прячутся стилем, поэтому каждый набор — ровно
+   те <col>, что в таблице. Плотный вариант (ContractRegistryPolish.css) повторяет те же числа. */
+/* Полный: № · Объект · Договор · Контрагент · Работы · Сумма · Статус · Юрист · Принят в работу · действия */
+.contracts-table-compact col.cg-num { width: 3%; }
+.contracts-table-compact col.cg-object { width: 9%; }
+.contracts-table-compact col.cg-ds { width: 15%; }
+.contracts-table-compact col.cg-counterparty { width: 12%; }
+.contracts-table-compact col.cg-work { width: 18%; }
 /* Суммы бывают миллиардные («1 960 000 000,00 ₽») — колонке нужен запас, иначе ₽ вылезает */
-.contracts-table-compact col.cg-amount { width: 9%; }
+.contracts-table-compact col.cg-amount { width: 10%; }
 .contracts-table-compact col.cg-status { width: 9%; }
 .contracts-table-compact col.cg-lawyer { width: 9%; }
-.contracts-table-compact col.cg-accepted { width: 7.5%; }
-/* Три иконки по 30px + зазоры ≈ 100px: колонке нужен запас, иначе кнопки вылезают
+.contracts-table-compact col.cg-accepted { width: 7%; }
+/* Три иконки по 24px + зазоры ≈ 90px: колонке нужен запас, иначе кнопки вылезают
    за ячейку и контейнер (overflow-x: auto) показывает горизонтальный ползунок. */
-.contracts-table-compact col.cg-actions { width: 8.5%; }
+.contracts-table-compact col.cg-actions { width: 8%; }
+/* Узкий (место под таблицу < 1240px): без «№» и «Принят в работу» */
+.contracts-table-compact.is-narrow col.cg-object { width: 11%; }
+.contracts-table-compact.is-narrow col.cg-ds { width: 16%; }
+.contracts-table-compact.is-narrow col.cg-counterparty { width: 13%; }
+.contracts-table-compact.is-narrow col.cg-work { width: 21%; }
+.contracts-table-compact.is-narrow col.cg-amount { width: 11%; }
+.contracts-table-compact.is-narrow col.cg-status { width: 10%; }
+.contracts-table-compact.is-narrow col.cg-lawyer { width: 9%; }
+.contracts-table-compact.is-narrow col.cg-actions { width: 9%; }
+/* Компактный: без «Статуса», «Юриста» и «Принят в работу» */
+.contracts-table-compact.is-compact col.cg-num { width: 3%; }
+.contracts-table-compact.is-compact col.cg-object { width: 11%; }
+.contracts-table-compact.is-compact col.cg-ds { width: 20%; }
+.contracts-table-compact.is-compact col.cg-counterparty { width: 19%; }
+.contracts-table-compact.is-compact col.cg-work { width: 28%; }
+.contracts-table-compact.is-compact col.cg-amount { width: 11%; }
+.contracts-table-compact.is-compact col.cg-actions { width: 8%; }
+/* Узкий + компактный: ещё и без «№» */
+.contracts-table-compact.is-narrow.is-compact col.cg-object { width: 12%; }
+.contracts-table-compact.is-narrow.is-compact col.cg-ds { width: 20%; }
+.contracts-table-compact.is-narrow.is-compact col.cg-counterparty { width: 20%; }
+.contracts-table-compact.is-narrow.is-compact col.cg-work { width: 28%; }
+.contracts-table-compact.is-narrow.is-compact col.cg-amount { width: 11%; }
+.contracts-table-compact.is-narrow.is-compact col.cg-actions { width: 9%; }
 
 .contracts-table-compact thead th {
   padding: 0.7rem 0.75rem;
@@ -1350,21 +1359,6 @@
 .expand-chev.open {
   transform: rotate(90deg);
   color: var(--primary-color);
-}
-
-.expand-badge {
-  display: inline-block;
-  margin-left: 0.25rem;
-  min-width: 1rem;
-  padding: 0 0.3125rem;
-  background: var(--primary-color, #0891b2);
-  color: #fff;
-  border-radius: 8px;
-  font-size: 0.625rem;
-  font-weight: 700;
-  line-height: 1rem;
-  text-align: center;
-  vertical-align: middle;
 }
 
 .contract-expanded-row > td {
@@ -2395,41 +2389,6 @@
   color: var(--text-primary);
 }
 
-/* ===== Сумма: подряд и генподряд одной колонкой (миграция 20260827) ===== */
-.amt-pair {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  align-items: flex-end;
-}
-/* Метка ДП/ДГП прижата влево, сумма — вправо: цифры остаются в одной колонке
-   и читаются столбиком, как в любой денежной таблице. */
-.amt-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem;
-  width: 100%;
-}
-.amt-tag {
-  flex: 0 0 auto;
-  font-size: 0.625rem;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  color: var(--text-tertiary);
-}
-.amt-value { white-space: nowrap; }
-.amt-markup {
-  align-self: flex-end;
-  padding: 0.05rem 0.35rem;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--primary-color, #2563eb) 12%, transparent);
-  color: var(--primary-color, #2563eb);
-  font-size: 0.65rem;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
 /* Галочка в форме договора */
 .contract-form .inline-check,
 .inline-check {
@@ -2963,7 +2922,7 @@
   line-height: 1.3;
 }
 
-/* ===== Колонка «№» + бейдж числа приложений (вместо отдельной колонки) ===== */
+/* ===== Колонка «№» (порядковый номер и стрелка раскрытия) ===== */
 /* ВАЖНО: ячейка «№» — обычный table-cell (НЕ flex), иначе выпадает из общей
    сетки border-collapse и рисуется отдельной «карточкой» с собственной рамкой. */
 .contracts-table-compact .cell-num {
@@ -2976,22 +2935,6 @@
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-.contracts-table-compact .expand-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 15px;
-  height: 15px;
-  margin-left: 0.2rem;
-  padding: 0 0.2rem;
-  font-size: 0.5625rem;
-  font-weight: 600;
-  color: #fff;
-  background: var(--primary-color);
-  border-radius: 999px;
-  vertical-align: middle;
-}
-.contracts-table-compact tr.is-expanded .expand-badge { filter: brightness(1.1); }
 
 /* ===== Ответственный юрист: краткое ФИО «Фамилия И.О.» в одну строку ===== */
 .contracts-table-compact .cell-lawyer {
@@ -3251,40 +3194,6 @@
   font-size: 0.6875rem;
   color: var(--text-tertiary);
   white-space: nowrap;
-}
-
-/* Ссылка на изменяемый документ (колонка представления ДС). */
-.parent-doc-link {
-  display: flex;
-  flex-direction: column;
-  gap: 0.1rem;
-  text-decoration: none;
-  color: inherit;
-}
-.parent-doc-link:hover .cds-main { text-decoration: underline; }
-.parent-doc-link .cds-main { font-weight: 600; font-size: 0.75rem; }
-.parent-doc-link .cds-id,
-.parent-doc-link .cds-sub {
-  font-size: 0.625rem;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
-
-/* Актуальная сумма с учётом завершённых ДС — рядом с исходной. */
-.amt-actual .amt-tag {
-  background: rgba(5, 150, 105, 0.14);
-  color: #047857;
-}
-[data-theme='dark'] .amt-actual .amt-tag { color: #6ee7b7; }
-.amt-actual .amt-value { font-weight: 700; }
-.amt-solo.amt-original { color: var(--text-tertiary); }
-/* Сумма документа взята из применённой ПСДЦ. */
-.amt-tag.amt-psdc {
-  margin-left: 0.35rem;
-  padding: 0.05rem 0.3rem;
-  border-radius: 4px;
-  background: var(--info-light);
-  color: var(--info-color);
 }
 
 /* Форма ДС: поле, которое соглашение переопределяет. */
