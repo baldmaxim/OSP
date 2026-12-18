@@ -110,13 +110,13 @@ describe('ZIP: пределы и «бомба»', () => {
     assert.equal(counted.result.code, 'zip_limit')
     assert.ok(counted.produced() < 64 * 1024, `распаковано ${counted.produced()} байт: объявленный размер больше предела — часть не распаковывалась (учтены только малые части книги)`)
   })
-  it('бомба укладывается в объявленный размер, но превышает предел части во время распаковки', async () => {
+  it('объявленный размер выше предела суммы частей — отсечение до распаковки', async () => {
     const size = 48 * 1024 * 1024
     const raw = await bombRaw(size)
     const buf = focusBook([row()], { buildOptions: { overrides: { [SHEET]: { raw, size, crc: 0 } } } })
     const counted = await withInflateCounter(() => parseFocusWorkbook(buf, { limits: { partBytes: 100 * 1024 * 1024, totalBytes: 8 * 1024 * 1024 } }))
     assert.equal(counted.result.code, 'zip_limit')
-    assert.ok(counted.produced() <= 8 * 1024 * 1024 + 8 * 1024 * 1024, `распаковано ${counted.produced()} байт при пределе суммы 8 МиБ`)
+    assert.ok(counted.produced() < 64 * 1024, `распаковано ${counted.produced()} байт при пределе суммы 8 МиБ (учтены только малые части книги)`)
   })
   it('объявлено слишком много: часть, сумма частей, файл, число записей', async () => {
     assert.equal(await code(good(), { partBytes: 500 }), 'zip_limit')

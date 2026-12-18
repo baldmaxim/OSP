@@ -7,6 +7,7 @@ import {
   DIGITS_LOST, ID_SPECS, INVALID, checkLines, cleanText, dateValue, decodeOoxmlEscapes, identifierValue, integerValue, isValidOgrn,
   moneyValue, normalizeLabel, parseDecimal, serialToDate, textValue,
 } from '../../server/osp-api/src/lib/focus/values.js'
+import { canonicalMoney } from '../../server/osp-api/src/lib/focus/focusData.js'
 import { INN_A, INN_IP, INN_LEADING_ZERO, KPP_A, OGRN_A, OGRNIP_A, fakeOgrn13 } from './lib/focus-xlsx-builder.mjs'
 
 const num = (text) => ({ kind: 'number', text })
@@ -49,6 +50,39 @@ describe('деньги: каноническая десятичная строк
     assert.equal(moneyValue(num('1.50E+3'), {}), '1500')
     assert.equal(moneyValue(num('1E+3'), {}), '1000')
     assert.equal(moneyValue(num('-2.5E3'), {}), '-2500')
+  })
+  it('шум записи double у числовой ячейки округляется до 15 значащих цифр (точность Excel)', () => {
+    assert.equal(moneyValue(num('1234.5678900000001'), k), '1234567.89')
+    assert.equal(moneyValue(num('1234.5600000000002'), k), '1234560')
+    assert.equal(moneyValue(num('0.30000000000000004'), {}), '0.3')
+    assert.equal(moneyValue(num('-0.30000000000000004'), {}), '-0.3')
+    assert.equal(moneyValue(num('0.30000000000000004'), k), '300')
+    assert.equal(moneyValue(num('0.99999999999999999'), {}), '1', 'перенос в старший разряд')
+    assert.equal(moneyValue(num('2.499999999999995'), {}), '2.5', 'половина — от нуля')
+    assert.equal(moneyValue(num('-2.499999999999995'), {}), '-2.5')
+    assert.equal(moneyValue(num('2.499999999999994'), {}), INVALID, 'округление вниз не даёт короткой дроби')
+  })
+  it('шум не округляется: текст, 18+ значащих цифр и дробь, остающаяся длинной после округления', () => {
+    assert.equal(moneyValue(txt('0.30000000000000004'), {}), INVALID, 'текстовая ячейка — строго')
+    assert.equal(moneyValue(txt('1234,5678900000001'), k), INVALID)
+    assert.equal(moneyValue(num('0.300000000000000044'), {}), INVALID, '18 значащих цифр')
+    assert.equal(moneyValue(num('1234.56789000000001'), k), INVALID)
+    assert.equal(moneyValue(num('0.1234567'), {}), INVALID, '7 знаков при ≤15 цифрах — не шум')
+    assert.equal(moneyValue(num('0.123456789012345'), {}), INVALID, 'после округления дробь всё ещё длинная')
+    assert.equal(moneyValue(num('1E-999'), {}), INVALID)
+    assert.equal(moneyValue(num(`0.${'0'.repeat(5000)}1`), {}), INVALID)
+    assert.equal(moneyValue(num('9007199254740993'), {}), '9007199254740993', 'целое — точный путь, без округления')
+    assert.equal(moneyValue(num('123456789012345678.91'), {}), '123456789012345678.91', 'точный путь: дробь в пределах, цифр больше 17 не мешает')
+  })
+  it('суммы с копейками через double (рубли/1000 и рубли×0.001) читаются без ложных ошибок', () => {
+    let seed = 12345
+    const next = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+    for (let i = 0; i < 20_000; i++) {
+      const kopecks = Math.floor(next() * 1e11) + 1
+      const want = canonicalMoney((kopecks / 100).toFixed(2))
+      assert.equal(moneyValue(num(String(kopecks / 100 / 1000)), k), want, `${kopecks} копеек: /1000`)
+      assert.equal(moneyValue(num(String((kopecks / 100) * 0.001)), k), want, `${kopecks} копеек: ×0.001`)
+    }
   })
   it('текст: группы через пробел/U+00A0/U+202F, дробь через «,» или «.»', () => {
     assert.equal(moneyValue(txt('1 234 567,50'), {}), '1234567.50')

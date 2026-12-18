@@ -8,9 +8,13 @@ export const INVALID = Symbol('invalid')
 export const DIGITS_LOST = Symbol('digits_lost')
 
 const MAX_DECIMAL_DIGITS = 40
-// Знаков дроби у денег после перевода в рубли: источник — Excel (≤17 значащих цифр), копейки — 2; запас на тысячные доли
-// тыс. руб. Больше — не деньги, а шум («1E-999», «0.30000000000000004»): ошибка поля, а не строка в тысячу знаков.
+// Знаков дроби у денег после перевода в рубли: копейки — 2, запас на тысячные доли тыс. руб. Больше — ошибка поля, а не
+// строка в тысячу знаков («1E-999»). Шум записи двойной точности у числовых ячеек сначала убирается (roundSignificant).
 export const MAX_MONEY_FRACTION_DIGITS = 6
+// Excel хранит число с точностью 15 значащих цифр, а в файл пишет double целиком — до 17 цифр («0.30000000000000004» вместо
+// «0.3», «1234.5678900000001» вместо «1234.56789»). Цифры после пятнадцатой — шум представления, а не введённое значение.
+const EXCEL_SIGNIFICANT_DIGITS = 15
+const DOUBLE_SIGNIFICANT_DIGITS = 17
 
 // ── Десятичные числа без Number ─────────────────────────────────────────────────────────────────────────
 // Значение = ±digits × 10^(−scale); digits — все цифры мантиссы, включая нули справа (они — знаки записи, их не теряем).
@@ -38,6 +42,26 @@ function normalizeDecimal(dec) {
   }
   if (digits.length > MAX_DECIMAL_DIGITS) return null
   return { negative: dec.negative, digits, scale }
+}
+
+function incrementDigits(digits) {
+  const a = digits.split('')
+  let i = a.length - 1
+  while (i >= 0 && a[i] === '9') { a[i] = '0'; i-- }
+  if (i < 0) return `1${a.join('')}`
+  a[i] = String(Number(a[i]) + 1)
+  return a.join('')
+}
+
+// Округление до significant значащих цифр строковой арифметикой, половина — от нуля (по модулю). Нули справа в дроби,
+// появившиеся при округлении, отбрасываются: они — не записанные знаки.
+export function roundSignificant(dec, significant) {
+  if (dec.digits.length <= significant) return dec
+  let digits = dec.digits.slice(0, significant)
+  let scale = dec.scale - (dec.digits.length - significant)
+  if (dec.digits.charCodeAt(significant) >= 0x35) digits = incrementDigits(digits)
+  while (scale > 0 && digits.length > 1 && digits.endsWith('0')) { digits = digits.slice(0, -1); scale-- }
+  return normalizeDecimal({ negative: dec.negative, digits, scale })
 }
 
 // Десятичный сдвиг запятой на places знаков вправо.
@@ -91,9 +115,18 @@ export function moneyValue(cell, { thousands = false } = {}) {
   if (cell.kind === 'empty') return null
   const dec = decimalOf(cell)
   if (!dec) return INVALID
-  const scaled = thousands ? shiftDecimal(dec, 3) : dec
-  if (!scaled || scaled.scale > MAX_MONEY_FRACTION_DIGITS) return INVALID
-  return formatDecimal(scaled)
+  const scale = (d) => {
+    const scaled = thousands ? shiftDecimal(d, 3) : d
+    return scaled && scaled.scale <= MAX_MONEY_FRACTION_DIGITS ? scaled : null
+  }
+  // Сначала точный путь: лексема как есть. Дробь слишком длинная — смотрим, не шум ли это записи double: у ЧИСЛОВОЙ ячейки
+  // (текст — строго, там ничего не пишет Excel) с не более чем 17 значащими цифрами (ровно столько пишет double) цифры за
+  // пятнадцатой — шум; округляем до точности Excel (15 цифр) и повторяем. Не получилось или цифр больше 17 — ошибка поля.
+  let scaled = scale(dec)
+  if (!scaled && cell.kind === 'number' && dec.digits.length <= DOUBLE_SIGNIFICANT_DIGITS) {
+    scaled = scale(roundSignificant(dec, EXCEL_SIGNIFICANT_DIGITS))
+  }
+  return scaled ? formatDecimal(scaled) : INVALID
 }
 
 // Целое число ≥ min (и ≤ max) → Number.
@@ -192,7 +225,8 @@ const BLANK = /^[\s\p{Cc}\p{Cf}]*$/u
 export const isBlankText = (s) => BLANK.test(s)
 
 // Подпись идентификатора для диагностики: без управляющих знаков и не длиннее 64 знаков.
-const rawLabel = (s) => (cleanText(s) ?? '').slice(0, 64) || null
+// Режется по кодовым точкам (не посреди суррогатной пары) и остаётся корректной строкой UTF-16.
+const rawLabel = (s) => [...(cleanText(s) ?? '')].slice(0, 64).join('').toWellFormed() || null
 
 // Идентификатор из ячейки → { value, raw, error }. Текст: пробельные знаки убираются. Число: ведущие нули — только
 // из явного формата ячейки с нулями (zeroWidth — число нулей в формате «0000000000»), иначе нехватка цифр — ошибка.

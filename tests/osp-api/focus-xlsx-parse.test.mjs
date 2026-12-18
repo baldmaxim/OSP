@@ -329,8 +329,8 @@ describe('значения, которые нельзя читать (раунд
     const dup = await parseFocusWorkbook(manual(headers, cells, { 'xl/styles.xml': { data: stylesOf('<numFmts count="2"><numFmt numFmtId="164" formatCode="General"/><numFmt numFmtId="164" formatCode="0000000000"/></numFmts>', '') } }))
     assert.deepEqual(codes(dup.rows[0]), ['inn_digits_lost', 'kpp_digits_lost'])
   })
-  it('дробь денег ограничена: «1E-999» и шум двойной точности — ошибка поля, а не строка из тысячи знаков', async () => {
-    const row = await one({ AC: num('1E-999'), Z: num('0.' + '0'.repeat(5000) + '1'), AA: num('1234.5600000000002'), AB: num('0.30000000000000004') })
+  it('дробь денег ограничена: «1E-999» и очень длинные дроби — ошибка поля, а не строка из тысячи знаков', async () => {
+    const row = await one({ AC: num('1E-999'), Z: num('0.' + '0'.repeat(5000) + '1'), AA: num('1234.56789000000001'), AB: num('0.300000000000000044') })
     assert.deepEqual(codes(row), ['balance_invalid', 'revenue_invalid', 'netProfit_invalid', 'enforcementAmount_invalid'])
     assert.equal(row.values.enforcement.amount, null)
     // В пределах — принимается: 6 знаков после перевода в рубли и копейки.
@@ -341,6 +341,31 @@ describe('значения, которые нельзя читать (раунд
     assert.equal(ok.values.finance.netProfit, '1')
     assert.equal(ok.values.arbitration.defendant.amount, '0.000005', 'ровно 6 знаков — предел включительно')
     assert.deepEqual(codes(ok), ['plaintiffAmount_invalid'], '7 знаков — за пределом')
+  })
+  it('шум двойной точности в числовых ячейках: округление до 15 значащих цифр; в текстовых — строго', async () => {
+    const row = await one({ Z: num('1234.5678900000001'), AC: num('0.30000000000000004'), AA: num('1234.5600000000002'), AB: num('-0.30000000000000004') })
+    assert.deepEqual(row.errors, [])
+    assert.equal(row.values.finance.balance, '1234567.89')
+    assert.equal(row.values.enforcement.amount, '0.3')
+    assert.equal(row.values.finance.revenue, '1234560')
+    assert.equal(row.values.finance.netProfit, '-300')
+    const strict = await one({ AC: text('0.30000000000000004'), Z: num('0.300000000000000044') })
+    assert.deepEqual(codes(strict), ['balance_invalid', 'enforcementAmount_invalid'])
+    const exact = await one({ AG: num('9007199254740993'), AC: num('123456789012345678.91') })
+    assert.equal(exact.values.arbitration.plaintiff.amount, '9007199254740993000')
+    assert.equal(exact.values.enforcement.amount, '123456789012345678.91')
+  })
+  it('innRaw режется по кодовым точкам и остаётся корректной строкой (суррогатная пара не рвётся)', async () => {
+    const cases = ['7'.repeat(63) + '😀', '7'.repeat(63) + '😀😀', '😀'.repeat(100), '7'.repeat(70)]
+    for (const value of cases) {
+      const row = await one({ B: text(value) })
+      assert.equal(row.inn, null)
+      assert.ok(row.innRaw.isWellFormed(), JSON.stringify(row.innRaw.slice(-4)))
+      assert.ok([...row.innRaw].length <= 64)
+      assert.equal(row.innRaw, [...value].slice(0, 64).join(''))
+      assert.ok(JSON.stringify(row).isWellFormed())
+    }
+    assert.deepEqual(codes(await one({ B: text('7'.repeat(63) + '😀') })), ['inn_invalid'])
   })
 })
 
