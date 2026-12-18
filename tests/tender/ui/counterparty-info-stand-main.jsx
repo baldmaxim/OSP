@@ -11,12 +11,15 @@
 // У файлов cpInfoDocs=1 есть содержимое в «хранилище» стенда (window.__fakeFiles): скачивание работает; медленное — window.__fakeFileDelay
 // и window.__fakeRemoteFiles = true (init-скрипт теста), как в tests/tender/file-download.test.mjs.
 // window.__cpInfoHold({ table, op, cols, filters }) → { delay?, wait?, error? } — тест задерживает или роняет отдельный запрос окна.
+// window.__openOther() — поверх окна открывается чужое модальное окно (role="dialog" aria-modal, z-index 3000, две кнопки и свой круг Tab,
+// без Escape), как DpRequestAlert и ReloginModal: окно контрагента не должно перехватывать в нём клавиши.
 // Что окно просило у «базы» — window.__cpInfoQueries ([{ table, op, cols, filterCols }]): тест сверяет их с настоящими правилами
 // шлюза (server/osp-api/src/data/db-sections.json) под правами выбранной роли. window.__rowClicks — сколько раз щелчок дошёл до
 // строки-заглушки (окно в <body>, но по дереву React лежит в строке: щелчки внутри окна строку трогать не должны).
 // window.__location — текущий адрес стенда; адрес «/general/counterparties…» отдаётся текстом (страницы «Контрагенты» здесь нет).
 import './seed.js'
 import { StrictMode, useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 import '../../../src/index.css'
@@ -68,13 +71,36 @@ function Where() {
   return <div data-testid="stand-location">{`${pathname}${search}`}</div>
 }
 
+// Чужое модальное окно (как DpRequestAlert): фокус на первой кнопке, Tab ходит по двум кнопкам, Escape ничего не делает.
+function OtherModal() {
+  const keepFocus = (e) => {
+    if (e.key !== 'Tab') return
+    const buttons = [...e.currentTarget.querySelectorAll('button')]
+    const at = buttons.indexOf(document.activeElement)
+    e.preventDefault()
+    buttons[(at + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus()
+  }
+  return createPortal(
+    <div style={{ position: 'fixed', inset: 0, zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,.3)' }}>
+      <div role="alertdialog" aria-modal="true" aria-label="Чужое окно" onKeyDown={keepFocus} style={{ background: '#fff', color: '#000', padding: '1rem' }}>
+        <button id="other-a" type="button" autoFocus>Первая</button>
+        <button id="other-b" type="button">Вторая</button>
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
 function Row() {
   const [open, setOpen] = useState(params.get('open') === '1')
+  const [other, setOther] = useState(false)
+  window.__openOther = () => setOther(true)
   const shown = fdb.counterparties.find((c) => c.id === cpId)
   return (
     <div className="stand-row" style={{ padding: '2rem' }} onClick={() => { window.__rowClicks += 1 }}>
       <p>Строка реестра договоров (заглушка)</p>
       <button id="cpim-opener" type="button" onClick={(e) => { e.stopPropagation(); setOpen(true) }}>{shown?.name || cpId}</button>
+      {other && <OtherModal />}
       {open && (
         <CounterpartyInfoModal
           counterpartyId={cpId}

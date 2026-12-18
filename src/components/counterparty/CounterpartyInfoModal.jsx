@@ -50,9 +50,11 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
   const access = counterpartyInfoAccess(canView)
   const { contacts: readContacts, affiliates: readAffiliates, documents: readDocuments } = access
 
-  // Открытое из окна «аффилированное» — следующий контрагент в окне; «Назад» возвращает к предыдущему.
+  // Открытое из окна «аффилированное» — следующий контрагент в окне; «Назад» возвращает к предыдущему. known — записи, которые окно
+  // уже видело (аффилированная из списка, контрагент, от которого ушли): шапка показывает их, пока грузится новая карточка.
   const [trail, setTrail] = useState([counterpartyId])
-  useEffect(() => { setTrail([counterpartyId]) }, [counterpartyId])
+  const [known, setKnown] = useState({})
+  useEffect(() => { setTrail([counterpartyId]); setKnown({}) }, [counterpartyId])
   const currentId = trail[trail.length - 1]
 
   const [tab, setTab] = useState('general')
@@ -131,32 +133,36 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
     titleRef.current?.focus({ preventScroll: true })
   }, [currentId])
 
-  // Escape закрывает окно (просмотр файла внутри окна закрывается своим Escape), Tab ходит по кругу внутри окна.
+  // Escape закрывает окно, Tab ходит по кругу внутри окна. Просмотр файла внутри окна закрывается своим Escape, а Tab в нём держим
+  // в круге просмотра. Клавиши в чужом модальном окне поверх нашего (DpRequestAlert, ReloginModal: aria-modal) — не наши.
   useEffect(() => {
     const onKey = (e) => {
       const dialog = dialogRef.current
       if (!dialog) return
-      const previewOpen = Boolean(dialog.querySelector('.s3-doc-preview-overlay'))
+      const foreign = e.target instanceof Element ? e.target.closest('[aria-modal="true"]') : null
+      if (foreign && !dialog.contains(foreign)) return
+      const preview = dialog.querySelector('.s3-doc-preview-overlay')
       if (e.key === 'Escape') {
-        if (e.defaultPrevented || previewOpen) return
+        if (e.defaultPrevented || preview) return
         e.stopPropagation()
         close()
         return
       }
-      if (e.key !== 'Tab' || previewOpen) return
-      const items = [...dialog.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent !== null)
+      if (e.key !== 'Tab') return
+      const scope = preview || dialog
+      const items = [...scope.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent !== null)
       if (!items.length) return
       const first = items[0]
       const last = items[items.length - 1]
       const active = document.activeElement
-      // Фокус за окном (подложка, страница под ней) — возвращаем в окно, а не пропускаем на страницу.
-      if (!dialog.contains(active)) {
+      // Фокус вне круга (подложка, страница под ней, body) — возвращаем в круг, а не пропускаем на страницу.
+      if (!scope.contains(active)) {
         e.preventDefault()
         if (e.shiftKey) last.focus()
         else first.focus()
         return
       }
-      if (active === titleRef.current) {
+      if (!preview && active === titleRef.current) {
         if (e.shiftKey) { e.preventDefault(); last.focus() }
         return
       }
@@ -167,7 +173,9 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
     return () => document.removeEventListener('keydown', onKey, true)
   }, [close])
 
-  const shown = info.cp || (counterparty && counterparty.id === currentId ? counterparty : null)
+  // Ответ о прежнем контрагенте, пока идёт загрузка нового, за ответ не считаем: в шапке — известная запись нового.
+  const infoNow = info.cp && info.cp.id !== currentId ? { state: 'loading', cp: null, message: '' } : info
+  const shown = infoNow.cp || known[currentId] || (counterparty && counterparty.id === currentId ? counterparty : null)
   const tabNow = tab === 'documents' && access.documents ? 'documents' : 'general'
   const tabs = TABS.filter(([key]) => key === 'general' || access.documents)
 
@@ -180,14 +188,14 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
     document.getElementById(`${uid}-tab-${next}`)?.focus()
   }
 
-  const cp = info.cp
-  const body = info.state === 'loading' ? (
+  const cp = infoNow.cp
+  const body = infoNow.state === 'loading' ? (
     <p className="cpim-note" role="status">Загрузка…</p>
-  ) : info.state === 'missing' ? (
+  ) : infoNow.state === 'missing' ? (
     <p className="cpim-note">Контрагент не найден: запись удалена или недоступна.</p>
-  ) : info.state === 'error' ? (
+  ) : infoNow.state === 'error' ? (
     <p className="cpim-note">
-      Не удалось загрузить контрагента: {info.message}{' '}
+      Не удалось загрузить контрагента: {infoNow.message}{' '}
       <button type="button" className="cpim-link-btn" onClick={() => setAttempt((n) => n + 1)}>Повторить</button>
     </p>
   ) : tabNow === 'documents' ? (
@@ -223,7 +231,10 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
       onRetryAffiliates={() => setAffAttempt((n) => n + 1)}
       showAffiliates={access.affiliates}
       manualLinks={access.manualLinks}
-      onOpenCounterparty={(other) => setTrail((t) => [...t, other.id])}
+      onOpenCounterparty={(other) => {
+        setKnown((k) => ({ ...k, [other.id]: other, ...(info.cp ? { [info.cp.id]: info.cp } : {}) }))
+        setTrail((t) => [...t, other.id])
+      }}
     />
   )
 

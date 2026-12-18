@@ -44,9 +44,19 @@ describe('Окно контрагента: права окна совпадаю�
     assert.deepEqual(READ_RULES.counterparties, [['counterparties', 'view']], 'скачивание файла контрагента — право просмотра «Контрагентов»')
     // Шлюз пускает к s3_documents любого сотрудника, но строки файлов контрагента база Яндекса отдаёт только при «Контрагентах»:
     // от этого правила зависят вкладка «Документы» и значки СБ и ДО (без права сводка пуста и значки врут «нет документа»).
-    const rowRule = fs.readFileSync(path.join(REPO, 'migration', 'yandex', '20270120_object_scope_files.sql'), 'utf8')
-    assert.match(rowRule, /WHEN 'counterparty' THEN \(SELECT public\.osp_can\('counterparties', 'view'\)\) OR \(SELECT public\.osp_can\('counterparties', 'edit'\)\)/,
-      'правило чтения s3_documents для владельца-контрагента: «Контрагенты» (просмотр или правка)')
+    // Правило — ветка 'counterparty' в правиле чтения s3_documents.portal_employee_all: берём последнее по имени определение ветки
+    // среди migration/yandex/*.sql; миграции после него, меняющие это правило, обязаны пересобирать его из текущего текста базы.
+    const migrations = fs.readdirSync(path.join(REPO, 'migration', 'yandex')).filter((f) => f.endsWith('.sql') && !f.endsWith('.check.sql')).sort()
+    const text = (f) => fs.readFileSync(path.join(REPO, 'migration', 'yandex', f), 'utf8')
+    const BRANCH = /WHEN 'counterparty' THEN ([^\n]*)/
+    const definedIn = migrations.filter((f) => BRANCH.test(text(f)))
+    assert.ok(definedIn.length >= 1, 'ветка правила чтения файлов контрагента найдена в миграциях')
+    const lastDef = definedIn[definedIn.length - 1]
+    const branchRules = [...BRANCH.exec(text(lastDef))[1].matchAll(/osp_can\('([a-z_]+)', '(view|edit)'\)/g)].map((m) => [m[1], m[2]])
+    assert.deepEqual(branchRules, [['counterparties', 'view'], ['counterparties', 'edit']], `${lastDef}: правило для владельца-контрагента`)
+    for (const f of migrations.filter((m) => m > lastDef && /ALTER POLICY portal_employee_all ON public\.s3_documents/.test(text(m)))) {
+      assert.match(text(f), /regexp_replace\(v_qual/, `${f} переписывает правило s3_documents, но не из текущего текста — ветка контрагента могла пропасть`)
+    }
     assert.equal(deniedFor(new Set(['contracts']), { table: 's3_documents', cols: 'owner_id, doc_category, created_at' }).length, 0, 'шлюз сам пускает любого сотрудника')
     for (let mask = 0; mask < 1 << RELEVANT.length; mask += 1) {
       const views = new Set(RELEVANT.filter((_, i) => mask & (1 << i)))
@@ -59,6 +69,11 @@ describe('Окно контрагента: права окна совпадаю�
       assert.equal(access.contracts, open('contracts'), `договоры ${label}`)
       assert.equal(access.dcRequests, open('dc_requests', DC_FIELDS), `заявки на ДС ${label}`)
       assert.equal(access.documents, READ_RULES.counterparties.some(([s, k]) => rightsOf(views).can(s, k)), `документы ${label}`)
+      // «Документы» и значки СБ и ДО открыты окну только там, где роль проходит и правило строк базы, и выдачу ссылки на файл.
+      if (access.documents) {
+        assert.ok(branchRules.some(([s, k]) => rightsOf(views).can(s, k)), `правило базы по файлам контрагента не пустило бы роль ${label}`)
+        assert.ok(READ_RULES.counterparties.some(([s, k]) => rightsOf(views).can(s, k)), `выдача ссылки на файл не пустила бы роль ${label}`)
+      }
       assert.equal(access.openInCounterparties, views.has('counterparties'), `кнопка ${label}`)
       // Запись контрагента читает каждый, кому открыты «Договоры».
       if (views.has('contracts')) assert.equal(open('counterparties'), true, `запись контрагента ${label}`)
@@ -305,7 +320,23 @@ describe('Окно контрагента: реестр договоров', { s
       await openWindow(page)
       assert.equal(await page.locator('.cpim-status').innerText(), 'Чёрный список')
       assert.equal(await page.locator('.cpim-back').count(), 0)
+      // Карточку новой компании держим «в пути»: сразу после перехода в шапке и в фокусе уже её имя, а не имя прежней.
+      await page.evaluate(() => {
+        // Что стояло в названии в миг, когда оно получило фокус (так его прочтёт чтец экрана).
+        window.__focusLog = []
+        document.addEventListener('focusin', (e) => {
+          if (e.target.classList?.contains('cpim-title')) window.__focusLog.push(e.target.textContent)
+        })
+        const gate = new Promise((resolve) => { window.__release = resolve })
+        window.__cpInfoHold = ({ table, filters }) => (table === 'counterparties' && filters.some((f) => f.col === 'id' && f.val === 'cp-2') ? { wait: gate } : {})
+      })
       await page.locator('.cpg-affiliate-name', { hasText: 'Подрядчик 02' }).click()
+      await page.locator('.cpim-note[role="status"]').waitFor({ timeout: 5000 })
+      assert.deepEqual(await page.evaluate(() => ({ title: document.querySelector('.cpim-title').textContent, active: document.activeElement?.textContent, activeIsTitle: document.activeElement?.classList.contains('cpim-title') })),
+        { title: 'Подрядчик 02', active: 'Подрядчик 02', activeIsTitle: true }, 'пока карточка грузится: имя новой компании в шапке, фокус на нём')
+      assert.deepEqual(await page.evaluate(() => window.__focusLog), ['Подрядчик 02'], 'название получило фокус уже с именем новой компании')
+      assert.equal(await page.locator('.cpim-inn').innerText(), 'ИНН 123456789012')
+      await page.evaluate(() => window.__release())
       await page.waitForFunction(() => document.querySelector('.cpim-title')?.textContent === 'Подрядчик 02')
       await page.waitForFunction(() => document.activeElement?.classList.contains('cpim-title'), null, { timeout: 5000 })
       assert.equal(await page.locator('.cpim-overlay').count(), 1, 'окно одно')
@@ -314,6 +345,7 @@ describe('Окно контрагента: реестр договоров', { s
       await page.locator('.cpim-back').click()
       await page.waitForFunction(() => document.querySelector('.cpim-title')?.textContent === 'Подрядчик 01')
       await page.waitForFunction(() => document.activeElement?.classList.contains('cpim-title'), null, { timeout: 5000 })
+      assert.deepEqual(await page.evaluate(() => window.__focusLog), ['Подрядчик 02', 'Подрядчик 01'], '«Назад»: фокус на названии с именем прежней компании')
       assert.equal(await page.locator('.cpim-back').count(), 0)
       assert.deepEqual(errors, [])
     } finally { await close() }
@@ -397,6 +429,25 @@ describe('Окно контрагента: реестр договоров', { s
     } finally { await close() }
   })
 
+  it('чужое модальное окно поверх (как DpRequestAlert): Tab и Shift+Tab ходят по его кнопкам, Esc окно контрагента не закрывает', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}`)
+    try {
+      await openWindow(page)
+      await page.evaluate(() => window.__openOther())
+      await page.waitForFunction(() => document.activeElement?.id === 'other-a')
+      const activeId = () => page.evaluate(() => document.activeElement?.id)
+      for (const [keys, expected] of [['Tab', 'other-b'], ['Tab', 'other-a'], ['Shift+Tab', 'other-b'], ['Shift+Tab', 'other-a'], ['Tab', 'other-b']]) {
+        await page.keyboard.press(keys)
+        assert.equal(await activeId(), expected, `${keys}: фокус ушёл из чужого окна под подложку окна контрагента`)
+      }
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(200)
+      assert.equal(await page.locator('.cpim-modal').count(), 1, 'Esc в чужом окне закрыл окно контрагента')
+      assert.equal(await activeId(), 'other-b')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('Esc в просмотре файла закрывает только просмотр, окно остаётся', async () => {
     const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}`)
     try {
@@ -405,6 +456,16 @@ describe('Окно контрагента: реестр договоров', { s
       await page.locator('.cpim-doc-section button[aria-label="Просмотр"]').first().waitFor({ timeout: 60000 })
       await page.locator('.cpim-doc-section button[aria-label="Просмотр"]').first().click()
       await page.locator('.s3-doc-preview-overlay').waitFor({ timeout: 60000 })
+      // Tab держится внутри просмотра: у просмотра круга нет, окно контрагента не выпускает фокус на страницу и в окно под ним.
+      const inPreview = () => page.evaluate(() => Boolean(document.activeElement?.closest('.s3-doc-preview-overlay')))
+      for (let i = 0; i < 20; i += 1) {
+        await page.keyboard.press('Tab')
+        assert.equal(await inPreview(), true, `Tab ${i + 1}: фокус вышел из просмотра файла`)
+      }
+      for (let i = 0; i < 6; i += 1) {
+        await page.keyboard.press('Shift+Tab')
+        assert.equal(await inPreview(), true, `Shift+Tab ${i + 1}: фокус вышел из просмотра файла`)
+      }
       await page.keyboard.press('Escape')
       await page.locator('.s3-doc-preview-overlay').waitFor({ state: 'detached' })
       assert.equal(await page.locator('.cpim-modal').count(), 1, 'окно контрагента не закрылось вместе с просмотром')
