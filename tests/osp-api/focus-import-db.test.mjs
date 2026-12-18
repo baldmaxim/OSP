@@ -1265,7 +1265,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.equal((await jobRow(jobId)).status, 'running')
     })
 
-    it('временный сбой применения не оставляет задание «висеть» до конца срока захвата: тайм-аут — повтор на той же попытке, недоступность базы и выключение импорта — возврат с попыткой', async () => {
+    it('временный сбой применения не оставляет задание «висеть» до конца срока захвата: тайм-аут — повтор с задержкой без возврата попытки, недоступность базы и выключение импорта — возврат с попыткой', async () => {
       const failOnce = (code, match) => {
         let fired = false
         return (text_) => { if (!fired && match.test(text_)) { fired = true; throw Object.assign(new Error('test: сбой'), { code }) } }
@@ -1300,6 +1300,21 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.equal((await cardRow(card3.id)).focus_data, null)
       pin(true)
       assert.deepEqual((await disabled.worker.tick()).outcomes, ['succeeded'])
+    })
+
+    it('нехватка ресурсов сервера (53300) — временная неготовность: отложения общим лимитом, затем failed/apply_unavailable (не apply_busy и не apply_failed)', async () => {
+      const ctx = makeFocus({ db: hookedDb((t) => { if (/for no key update nowait/i.test(t)) throw Object.assign(new Error('test: too many connections'), { code: '53300' }) }),
+        options: { worker: { maxJobsPerTick: 1, maxDeferrals: 1 } } })
+      const card = await seedCard()
+      const { jobId, stats } = await importFile(ctx, { rows: [fr(card.inn, { row: 2 })] })
+      assert.deepEqual(stats.outcomes, ['deferred'])
+      let raw = await jobRow(jobId)
+      assert.deepEqual([raw.status, raw.attempts, raw.result], ['queued', 0, { deferrals: 1 }])
+      await dueNow(jobId)
+      assert.deepEqual((await ctx.worker.tick()).outcomes, ['failed'])
+      raw = await jobRow(jobId)
+      assert.deepEqual([raw.status, raw.error_code, raw.file_bytes], ['failed', 'apply_unavailable', null])
+      assert.equal((await cardRow(card.id)).focus_data, null)
     })
 
     it('уборка по сроку хранения идёт и при выключенном импорте, и при незакреплённой границе — без захвата, разбора и применения; при барьере — нет', async () => {

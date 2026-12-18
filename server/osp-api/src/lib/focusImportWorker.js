@@ -19,9 +19,11 @@
 //     захвата продлевается) с паузами applyRetryDelaysMs; не помогло — задание уходит в очередь с отложением и ВОЗВРАТОМ попытки (бюджет попыток
 //     не тратится), число отложений ограничено (maxDeferrals, хранится в result задания до завершения): затем failed/apply_busy;
 //   • ошибка данных или ограничения базы при применении (SQLSTATE классов 22 и 23) — failed/apply_failed сразу, пакет откатился целиком;
-//   • прочие сбои применения не оставляют задание «висеть» до конца срока захвата: база недоступна или импорт выключили — возврат в очередь с
-//     попыткой; тайм-аут, взаимная блокировка, ошибка кода — повтор с задержкой на той же попытке, исчерпаны — failed/apply_failed. Исключение —
-//     барьер записи: писать нельзя, задание ждёт конца срока захвата;
+//   • прочие сбои применения не оставляют задание «висеть» до конца срока захвата: база недоступна (обрыв, перегрузка и т. п., см.
+//     unavailable) или импорт выключили — возврат в очередь с попыткой; обрывы связи расходуют тот же лимит отложений, что и занятые карточки,
+//     и по его исчерпании дают failed/apply_unavailable (занятые карточки — apply_busy); тайм-аут, взаимная блокировка, ошибка кода — повтор
+//     с задержкой, попытка НЕ возвращается (следующий захват — новая попытка), исчерпаны — failed/apply_failed. Исключение — барьер записи:
+//     писать нельзя, задание ждёт конца срока захвата;
 //   • запись воркера допустима, только пока задание running, токен свой и срок не истёк; иначе попытка завершается локально;
 //   • журнал: id задания, коды и счётчики — без ключа, байтов, значений ячеек и ИНН.
 import { dbUnavailable } from './db.js'
@@ -51,6 +53,17 @@ export const FOCUS_WORKER_DEFAULTS = Object.freeze({
 // Временные сбои разбора: повтор, пока есть попытки. Остальные коды ошибок файла — постоянные.
 const TRANSIENT_PARSE = new Set(['parse_timeout', 'parse_memory', 'parse_crashed'])
 const silent = { info() {}, warn() {} }
+
+// База «недоступна» для применения — временная неготовность, а не вина файла: общий классификатор db.js (обрыв связи, реплика, остановка сервера) плюс
+// то, что он не охватывает, потому что для других модулей это обычная ошибка запроса: нехватка ресурсов сервера (класс 53: число подключений,
+// диск, память), сбой оператора или системы (класс 58), 57P04/57P05 (база удалена, сеанс закрыт по простою), 25P03 (простой в транзакции) и
+// соединение прошлого поколения (OSP_DB_STALE). db.js не меняем: его classifier решает судьбу запросов пользователей.
+const UNAVAILABLE_EXTRA = new Set(['57P04', '57P05', '25P03', 'OSP_DB_STALE'])
+export function unavailable(err) {
+  if (dbUnavailable(err)) return true
+  const code = String(err?.code ?? '')
+  return code.startsWith('53') || code.startsWith('58') || UNAVAILABLE_EXTRA.has(code)
+}
 
 export function createFocusImportWorker({ store, gate, isReadOnly = () => false, log = null, now = Date.now, parseChild = runFocusParseChild, options = {} }) {
   if (!store || !gate) throw new Error('focusImportWorker: нужны store и gate')
@@ -94,23 +107,32 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
     return ok ? 'failed' : 'lost'
   }
 
-  async function deferApply(job) {
+  // Отложение через очередь с возвратом попытки. Лимит отложений общий (result.deferrals); по исчерпании код называет причину последнего сбоя:
+  // apply_busy — карточки или таблица заняты, apply_unavailable — база недоступна.
+  async function deferApply(job, kind = 'busy') {
     if (job.deferrals >= o.maxDeferrals) {
-      const ok = await store.fail(job, 'apply_busy')
-      logger.warn({ job: job.id, deferrals: job.deferrals, written: ok }, 'focus import: карточки заняты слишком долго, задание закрыто')
+      const code = kind === 'unavailable' ? 'apply_unavailable' : 'apply_busy'
+      const ok = await store.fail(job, code)
+      logger.warn({ job: job.id, code, deferrals: job.deferrals, written: ok }, 'focus import: лимит отложений исчерпан, задание закрыто')
       return ok ? 'failed' : 'lost'
     }
     const delay = Math.min(o.deferralMaxMs, o.deferralBaseMs * 2 ** job.deferrals)
     const ok = await store.requeue(job, { delayMs: delay, refund: true, deferral: true })
-    logger.info({ job: job.id, deferrals: job.deferrals + 1, delayMs: delay, written: ok }, 'focus import: карточки заняты, применение отложено')
+    logger.info({ job: job.id, kind, deferrals: job.deferrals + 1, delayMs: delay, written: ok }, kind === 'unavailable' ? 'focus import: база недоступна, применение отложено' : 'focus import: карточки заняты, применение отложено')
     return ok ? 'deferred' : 'lost'
   }
 
-  // Пауза, которую прерывает остановка службы.
+  // Пауза, которую прерывает остановка службы. Подписка на abort снимается при любом исходе, иначе она копилась бы на каждую паузу.
   const pause = (ms) => new Promise((resolve) => {
-    const t = setTimeout(resolve, ms)
+    let t
+    const done = () => {
+      clearTimeout(t)
+      controller.signal.removeEventListener('abort', done)
+      resolve()
+    }
+    t = setTimeout(done, ms)
     t.unref?.()
-    controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve() }, { once: true })
+    controller.signal.addEventListener('abort', done, { once: true })
   })
 
   // Применение с повторами в процессе, пока карточка или таблица заняты («Обмен справочников» и др.): файл уже разобран и лежит в памяти,
@@ -131,9 +153,10 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
   // Сбой применения, которого нет среди обычных исходов. Что безопасно записать, зависит от причины:
   //   • барьер записи — писать нельзя вовсе (так задумано: переносу данных не должна мешать запись состояния очереди); задание остаётся
   //     running до конца срока захвата, и попытка расходуется — редкий случай, повторять нечем;
-  //   • база недоступна — вернуть задание с попыткой, если запись пройдёт (нет — срок захвата истечёт сам);
+  //   • база недоступна (unavailable) — вернуть задание с попыткой, если запись пройдёт (нет — срок захвата истечёт сам); общий лимит отложений;
   //   • импорт выключили (флаг, граница) — вернуть задание с попыткой: оно дождётся включения;
-  //   • прочее (тайм-аут команды, взаимная блокировка, ошибка кода) — повтор с задержкой на ту же попытку: пока есть попытки, затем apply_failed.
+  //   • прочее (тайм-аут команды, взаимная блокировка, ошибка кода) — повтор с задержкой; попытка не возвращается (следующий захват — новая
+  //     попытка): пока попытки есть, затем apply_failed.
   async function onApplyError(job, err) {
     if (err?.code === 'barrier' || err?.code === 'schema_missing') throw err
     const safe = async (write) => { try { return await write() } catch { return null } }
@@ -141,8 +164,8 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
       await safe(() => store.requeue(job, { delayMs: 0, refund: true }))
       throw err
     }
-    if (dbUnavailable(err)) {
-      const outcome = await safe(() => deferApply(job))
+    if (unavailable(err)) {
+      const outcome = await safe(() => deferApply(job, 'unavailable'))
       if (outcome) return outcome
       throw err
     }
