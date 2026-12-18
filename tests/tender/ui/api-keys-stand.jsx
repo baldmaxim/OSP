@@ -20,9 +20,18 @@ const RESOURCES = [
     checkPath: '/api/integration/v1/tenders', examplePath: '/api/integration/v1/tenders?estimatProjectId=<UUID-проекта>&active=true' },
   { code: 'doc_review', label: 'Заявки на проверку ДП/ДС: выгрузка', path: '/api/doc-review/v1', hint: 'Отдельный ключ для программы выгрузки заявок и документов на ПК: только чтение, один ключ на одну установку',
     checkPath: '/api/doc-review/v1/me', examplePath: '/api/doc-review/v1/index' },
+  { code: 'counterparties_read', label: 'Контрагенты — чтение', path: '/api/counterparties/v1', hint: 'Поиск, список и карточка контрагента: наименование, ИНН, КПП, статус, адреса',
+    checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1?limit=10' },
+  { code: 'counterparties_focus_read', label: 'Отчёт Контур.Фокуса — чтение', path: '/api/counterparties/v1/{id}/focus', hint: 'Актуальный отчёт Контур.Фокуса по карточке контрагента: сведения, проверки, финансы, арбитраж',
+    checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1/<UUID-контрагента>/focus' },
+  { code: 'counterparties_focus_import', label: 'Отчёт Контур.Фокуса — загрузка', path: '/api/counterparties/v1/imports', hint: 'Загрузка выгрузки XLSX и ход её обработки; приём файлов включается отдельно',
+    checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1/me' },
 ]
 const DEDICATED = ['estimat', 'doc_review']
-const kindOf = (scopes) => DEDICATED.find((s) => scopes.includes(s)) || 'rates'
+const COUNTERPARTIES = ['counterparties_read', 'counterparties_focus_read', 'counterparties_focus_import']
+// Тип ключа — как scopeFamily сервера: отдельный вид, «Контрагенты» или расценки; несколько типов сразу — null.
+const kindOf = (scopes) => DEDICATED.find((s) => scopes.includes(s)) || (scopes.some((s) => COUNTERPARTIES.includes(s)) ? 'counterparties' : 'rates')
+const mixed = (scopes) => new Set(scopes.map((s) => (DEDICATED.includes(s) ? s : COUNTERPARTIES.includes(s) ? 'counterparties' : 'rates'))).size > 1 || (scopes.some((s) => DEDICATED.includes(s)) && scopes.length !== 1)
 const TODAY = '2026-10-29'
 const at = (min) => new Date(Date.UTC(2026, 9, 29, 7, 0) - min * 60_000).toISOString()
 const base = (over) => ({
@@ -34,6 +43,7 @@ const state = {
     base({ id: 'k-tender', name: 'Тендерный отдел', prefix: 'osp_Ab12Cd34', scopes: ['kp', 'larix'], createdAt: at(3000), lastUsedAt: at(5), callsDay: 702, errorsDay: 3, note: 'Петров, доб. 214' }),
     base({ id: 'k-env', name: 'Ключ из настроек сервера № 1', prefix: 'a1b2', scopes: ['kp', 'supply'], source: 'env', createdByName: 'Настройки сервера', createdAt: at(9000), lastUsedAt: at(60), callsDay: 12 }),
     base({ id: 'k-docs', name: 'ПК юриста ОСП, к. 305', prefix: 'osp_Dr45Ef67', scopes: ['doc_review'], createdAt: at(1500), lastUsedAt: at(2), callsDay: 288, errorsDay: 2, note: 'Программа выгрузки заявок' }),
+    base({ id: 'k-cp', name: 'Система закупок', prefix: 'osp_Cp78Gh90', scopes: ['counterparties_read', 'counterparties_focus_read'], createdAt: at(1000), lastUsedAt: at(8), callsDay: 41, errorsDay: 1, note: 'Сверка контрагентов' }),
     base({ id: 'k-old', name: 'Старый расчётчик', prefix: 'osp_Zz99Yy88', scopes: ['supply'], status: 'revoked', revokedAt: at(2000), revokedByName: 'Админов А. А.', revokeReason: 'Сотрудник уволился', createdAt: at(20000) }),
   ],
   calls: [],
@@ -55,6 +65,13 @@ for (const [i, [resource, status, reason]] of [
 ].entries()) {
   state.calls.push({ id: 2990 + i, at: at(10 - i), keyId: 'k-docs', keyName: 'ПК юриста ОСП, к. 305', keyPrefix: 'osp_Dr45Ef67', keyDeleted: false,
     resource, status, rows: status === 200 && resource !== 'doc_review:file' ? 1 : null, ms: 15 + i, ip: '10.0.0.31', reason })
+}
+// Вызовы внешнего API «Контрагенты»: ресурс — код права маршрута, у проверки ключа — counterparties_me.
+for (const [i, [resource, status, reason]] of [
+  ['counterparties_me', 200, ''], ['counterparties_read', 200, ''], ['counterparties_focus_read', 200, ''], ['counterparties_focus_import', 403, 'forbidden_resource'],
+].entries()) {
+  state.calls.push({ id: 2900 + i, at: at(20 - i), keyId: 'k-cp', keyName: 'Система закупок', keyPrefix: 'osp_Cp78Gh90', keyDeleted: false,
+    resource, status, rows: status === 200 && resource !== 'counterparties_me' ? 1 : null, ms: 9 + i, ip: '10.0.0.41', reason })
 }
 state.calls.push({ id: 1, at: at(5000), keyId: 'k-old', keyName: 'Старый расчётчик', keyPrefix: 'osp_Zz99Yy88', keyDeleted: false,
   resource: 'kp', status: 401, rows: null, ms: 4, ip: '10.0.0.77', reason: 'revoked' })
@@ -81,7 +98,7 @@ async function handle(url, init) {
     return json(200, { calls: rows.slice(0, limit), hasMore: rows.length > limit })
   }
   if (method === 'POST' && path === '') {
-    if (DEDICATED.some((c) => body.scopes?.includes(c)) && body.scopes.length !== 1) return json(400, { error: 'Права ключа не смешиваются' })
+    if (mixed(body.scopes || [])) return json(400, { error: 'Права ключа не смешиваются' })
     if (body.expiresOn && body.expiresOn < TODAY) return json(400, { error: 'Срок действия — сегодня или позже', code: 'OSP_API_KEY_DATE' })
     issued += 1
     const estimat = body.scopes.includes('estimat')

@@ -1,8 +1,9 @@
 // «Администрирование» → «Доступ к API»: помощники и адаптер (без браузера) и вкладка в Chromium (стенд
 // tests/tender/ui, route=/stand/api-keys — «сервер» ключей в памяти). Сервер и база — tests/osp-api/api-keys.test.mjs.
 //   • список: права, срок, статус, использование, ключи из настроек сервера;
-//   • три типа ключа — расценки, EstiMat, выгрузка заявок ДП/ДС: у каждого свой адрес проверки, пример запроса и пределы,
-//     права не смешиваются и после выпуска не меняются; подписи вызовов выгрузки в журнале;
+//   • четыре типа ключа — расценки, EstiMat, выгрузка заявок ДП/ДС, «Контрагенты» (три права внутри семейства): у каждого свой адрес
+//     проверки, пример запроса и пределы, права не смешиваются и тип после выпуска не меняется; подписи вызовов выгрузки и
+//     «Контрагентов» в журнале; список показывает тип ключа;
 //   • выпуск: проверка формы, ключ — в окне один раз, закрывается только кнопкой, в запросе ключа нет;
 //   • правка: только изменённые поля; у ключа из настроек сервера права и срок не правятся;
 //   • отзыв с причиной, удаление; журнал вызовов: по ключу, «только отказы», «Показать ещё»;
@@ -15,11 +16,11 @@ import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
   accessEditable, callReasonText, callResourceText, checkUrl, curlExample, exampleUrl, formatDate, keyFormError, keyLimits, keyPatch, keyResource,
-  resourceLabel, scopeChoiceAllowed, usageText,
+  kindLabel, resourceLabel, scopeChoiceAllowed, scopeKind, usageText, COUNTERPARTIES_SCOPES,
 } from '../../src/utils/apiKeys.js'
 import { createApiKeysClient } from '../../src/api/apiKeysClient.js'
 // Список ресурсов — настоящий, с сервера: адреса проверки и примера у каждой записи.
-import { API_RESOURCES } from '../../server/osp-api/src/lib/apiKeys.js'
+import { API_RESOURCES, COUNTERPARTIES_SCOPES as SERVER_COUNTERPARTIES_SCOPES } from '../../server/osp-api/src/lib/apiKeys.js'
 import { DEFAULT_LIMITS } from '../../server/osp-api/src/lib/limits.js'
 
 const ORIGIN = 'https://portal.example.invalid'
@@ -137,6 +138,67 @@ describe('Доступ к API: помощники и адаптер', () => {
     assert.equal(callResourceText(API_RESOURCES, 'kp'), resourceLabel(API_RESOURCES, 'kp'))
   })
 
+  it('«Контрагенты»: тип ключа, выбор прав внутри семейства без смешения, адреса, пример без ключа и пределы как на сервере', () => {
+    assert.deepEqual(COUNTERPARTIES_SCOPES, [...SERVER_COUNTERPARTIES_SCOPES], 'права семейства — те же, что на сервере')
+    const form = { name: 'Система закупок', scopes: ['counterparties_read', 'counterparties_focus_read'], expiresOn: '', note: '' }
+    assert.equal(keyFormError(form, '2026-12-18'), '', 'любое непустое подмножество трёх прав допустимо')
+    assert.equal(keyFormError({ ...form, scopes: [...COUNTERPARTIES_SCOPES] }, '2026-12-18'), '')
+    assert.equal(keyFormError({ ...form, scopes: ['counterparties_focus_import'] }, '2026-12-18'), '')
+    for (const scopes of [['kp', 'counterparties_read'], ['counterparties_focus_read', 'larix'], ['doc_review', 'counterparties_read'], ['counterparties_read', 'estimat']]) {
+      assert.match(keyFormError({ ...form, scopes }, '2026-12-18'), /отдельные типы/, scopes.join('+'))
+    }
+    assert.equal(scopeKind(form.scopes), 'counterparties')
+    assert.equal(scopeKind(['kp']), 'rates')
+    assert.equal(kindLabel(form.scopes), 'Контрагенты')
+    assert.equal(kindLabel(['kp', 'larix']), 'Расценки')
+    assert.equal(kindLabel(['doc_review']), 'Выгрузка заявок ДП/ДС')
+
+    // Выпуск: внутри семейства права добавляются и снимаются, чужие — закрыты; наоборот — расценки и отдельные виды закрывают «Контрагентов».
+    assert.equal(scopeChoiceAllowed([], 'counterparties_read'), true)
+    assert.equal(scopeChoiceAllowed(['counterparties_read'], 'counterparties_focus_import'), true)
+    assert.equal(scopeChoiceAllowed(['counterparties_read'], 'counterparties_read'), true, 'при выпуске можно снять выбор')
+    for (const code of ['kp', 'supply', 'larix', 'estimat', 'doc_review']) assert.equal(scopeChoiceAllowed(['counterparties_read'], code), false, code)
+    for (const scopes of [['kp'], ['larix', 'supply'], ['estimat'], ['doc_review']]) {
+      for (const code of COUNTERPARTIES_SCOPES) assert.equal(scopeChoiceAllowed(scopes, code), false, `${scopes.join('+')} → ${code}`)
+    }
+    // Правка: права меняются только внутри семейства, тип выданного ключа закрыт.
+    const own = { ...form, source: 'portal', status: 'active' }
+    assert.equal(scopeChoiceAllowed(own.scopes, 'counterparties_focus_import', own), true)
+    assert.equal(scopeChoiceAllowed(own.scopes, 'kp', own), false)
+    assert.equal(scopeChoiceAllowed(own.scopes, 'doc_review', own), false)
+    const rate = { ...own, scopes: ['kp'] }
+    assert.equal(scopeChoiceAllowed(rate.scopes, 'counterparties_read', rate), false, 'у ключа расценок «Контрагентов» не добавить')
+    assert.equal(scopeChoiceAllowed(rate.scopes, 'larix', rate), true)
+    assert.match(keyFormError(form, '2026-12-18', { originalScopes: ['kp'] }), /Тип ключа/)
+    assert.match(keyFormError({ ...form, scopes: ['kp'] }, '2026-12-18', { originalScopes: form.scopes }), /Тип ключа/)
+    assert.throws(() => keyPatch(rate, form, { accessEditable: true }), /Тип ключа/)
+    assert.deepEqual(keyPatch(own, { ...form, scopes: ['counterparties_read'], expiresOn: '2027-01-01' }, { accessEditable: true }),
+      { scopes: ['counterparties_read'], expiresOn: '2027-01-01' })
+    assert.deepEqual(keyPatch(own, { ...form, scopes: ['counterparties_focus_read', 'counterparties_read'] }, { accessEditable: true }), {}, 'порядок прав не важен')
+
+    // Адреса проверки и примера — у записей ресурсов сервера; подписи — по-русски, как в задании.
+    const cp = API_RESOURCES.filter((r) => COUNTERPARTIES_SCOPES.includes(r.code))
+    assert.deepEqual(cp.map((r) => r.label), ['Контрагенты — чтение', 'Отчёт Контур.Фокуса — чтение', 'Отчёт Контур.Фокуса — загрузка'])
+    for (const r of cp) assert.equal(checkUrl(ORIGIN, r), `${ORIGIN}/api/counterparties/v1/me`, r.code)
+    assert.equal(exampleUrl(ORIGIN, resourceOf('counterparties_read')), `${ORIGIN}/api/counterparties/v1?limit=10`)
+    assert.equal(keyResource(API_RESOURCES, form.scopes), resourceOf('counterparties_read'))
+    // В примере настоящего ключа нет, только заполнитель; ключ — заголовком, не параметром адреса.
+    const example = curlExample(ORIGIN, resourceOf('counterparties_read'), 'synthetic')
+    assert.equal(example, `curl -H "X-API-Key: <ключ>" "${ORIGIN}/api/counterparties/v1?limit=10"`)
+    assert.doesNotMatch(example, /synthetic|\?key=|\/api\/rates/)
+    // Пределы подписи — те же, что у сервера (limits.js), и те же, что у расценок.
+    assert.equal(DEFAULT_LIMITS.counterpartiesPerKey.windowMs, 60_000)
+    assert.equal(DEFAULT_LIMITS.counterpartiesPerKey.max, DEFAULT_LIMITS.ratesPerKey.max, 'как у расценок')
+    assert.equal(DEFAULT_LIMITS.counterpartiesConcurrentPerKey, DEFAULT_LIMITS.ratesConcurrentPerKey, 'как у расценок')
+    assert.equal(keyLimits(form.scopes), `не чаще ${DEFAULT_LIMITS.counterpartiesPerKey.max} запросов в минуту, до ${DEFAULT_LIMITS.counterpartiesConcurrentPerKey} запросов одновременно`)
+    assert.equal(keyLimits(form.scopes), keyLimits(['kp']), 'подпись пределов та же, что у расценок')
+    // Журнал: ресурс вызова — код права (подпись из списка ресурсов), у проверки ключа — counterparties_me.
+    assert.equal(callResourceText(API_RESOURCES, 'counterparties_read'), 'Контрагенты — чтение')
+    assert.equal(callResourceText(API_RESOURCES, 'counterparties_focus_read'), 'Отчёт Контур.Фокуса — чтение')
+    assert.equal(callResourceText(API_RESOURCES, 'counterparties_focus_import'), 'Отчёт Контур.Фокуса — загрузка')
+    assert.equal(callResourceText(API_RESOURCES, 'counterparties_me'), 'Контрагенты: проверка ключа')
+  })
+
   it('журнал: у каждой причины отказа выгрузки (как её пишет сервер) есть подпись словами, без кода и чисел', () => {
     const expected = {
       file_changed: 'файл в хранилище изменён после загрузки',
@@ -244,7 +306,7 @@ describe('Доступ к API: вкладка', { skip: !launch && 'Нет Chrom
     const { page, errors, close } = await open()
     try {
       await page.locator('.ak-keys-table tbody tr').first().waitFor({ timeout: 120000 })
-      assert.equal(await page.locator('.ak-keys-table tbody tr').count(), 4)
+      assert.equal(await page.locator('.ak-keys-table tbody tr').count(), 5)
       const tender = rowOf(page, 'Тендерный отдел')
       assert.deepEqual(await tender.locator('.ak-chip').allInnerTexts(), ['Расценки от подрядчиков (КП)', 'Договорные расценки (Larix)'])
       assert.match(await tender.locator('.ak-usage').innerText(), /702 за сутки[\s\S]*отказов: 3/)
@@ -254,16 +316,23 @@ describe('Доступ к API: вкладка', { skip: !launch && 'Нет Chrom
       const docs = rowOf(page, 'ПК юриста ОСП')
       assert.deepEqual(await docs.locator('.ak-chip').allInnerTexts(), ['Заявки на проверку ДП/ДС: выгрузка'])
       assert.match(await docs.locator('.ak-usage').innerText(), /288 за сутки[\s\S]*отказов: 2/)
+      // Список показывает тип ключа подписью над правами.
+      assert.equal((await tender.locator('.ak-kind').textContent()).trim(), 'Расценки')
+      assert.equal((await docs.locator('.ak-kind').textContent()).trim(), 'Выгрузка заявок ДП/ДС')
+      const cpRow = rowOf(page, 'Система закупок')
+      assert.equal((await cpRow.locator('.ak-kind').textContent()).trim(), 'Контрагенты')
+      assert.deepEqual(await cpRow.locator('.ak-chip').allInnerTexts(), ['Контрагенты — чтение', 'Отчёт Контур.Фокуса — чтение'])
       const old = rowOf(page, 'Старый расчётчик')
       assert.equal((await old.locator('.ak-status').innerText()).trim(), 'Отозван')
       assert.match(await old.locator('.ak-status').getAttribute('title'), /Сотрудник уволился/)
       assert.equal(await old.getByRole('button', { name: /Отозвать/ }).count(), 0, 'отозванный не отзывается снова')
-      assert.match(await page.locator('.ak-subtitle').innerText(), /Доступ к расценкам и отдельные ключи интеграций\. Действующих: 3 из 4/)
+      assert.match(await page.locator('.ak-subtitle').innerText(), /Доступ к расценкам, API «Контрагенты» и отдельные ключи интеграций\. Действующих: 4 из 5/)
       const help = await page.locator('.ak-help').innerText()
       assert.match(help, /X-API-Key[\s\S]*\/api\/rates\/kp[\s\S]*один раз/)
       // Расценки — свой адрес проверки и пределы, выгрузка заявок — свои.
       assert.match(help, /проверка ключа — \S*\/api\/rates\/health\. Пределы на ключ: не чаще 60 запросов в минуту, до 2 запросов одновременно/)
       assert.match(help, /\/api\/doc-review\/v1\/me[\s\S]*\/api\/doc-review\/v1\/index[\s\S]*до 300 запросов в минуту, до 4 скачиваний одновременно/)
+      assert.match(help, /«Контрагенты — чтение», «Отчёт Контур\.Фокуса — чтение», «Отчёт Контур\.Фокуса — загрузка»[\s\S]*\/api\/counterparties\/v1\/me[\s\S]*не чаще 60 запросов в минуту, до 2 запросов одновременно\./)
       // Подсказку можно скрыть — и она не возвращается после перезагрузки.
       await page.getByRole('button', { name: 'Скрыть подсказку' }).click()
       await page.reload()
@@ -425,6 +494,87 @@ describe('Доступ к API: вкладка', { skip: !launch && 'Нет Chrom
       await rowOf(page, 'Тендерный отдел').first().getByRole('button', { name: /Изменить: Тендерный отдел$/ }).click()
       const old = page.getByRole('dialog', { name: 'Изменить ключ' })
       assert.equal(await old.getByLabel(/Заявки на проверку ДП\/ДС: выгрузка/).isDisabled(), true)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Контрагенты»: отдельный тип без расценок и отдельных видов, любое подмножество прав, свой адрес проверки и пример; тип после выпуска закрыт', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.getByRole('button', { name: /Выпустить ключ/ }).click()
+      const drawer = page.getByRole('dialog', { name: 'Выпустить ключ доступа' })
+      const read = drawer.getByLabel(/Контрагенты — чтение/)
+      const focusRead = drawer.getByLabel(/Отчёт Контур\.Фокуса — чтение/)
+      const focusImport = drawer.getByLabel(/Отчёт Контур\.Фокуса — загрузка/)
+      const others = [/Расценки от подрядчиков/, /Расценки от снабжения/, /Договорные расценки/, /Интеграция EstiMat/, /Заявки на проверку ДП\/ДС: выгрузка/]
+      // С расценками «Контрагенты» не сочетаются — и наоборот.
+      const rate = drawer.getByLabel(/Расценки от подрядчиков/)
+      await rate.check()
+      for (const label of [read, focusRead, focusImport]) assert.equal(await label.isDisabled(), true)
+      await rate.uncheck()
+      await read.check()
+      await focusImport.check()
+      for (const label of others) assert.equal(await drawer.getByLabel(label).isDisabled(), true, String(label))
+      assert.equal(await focusRead.isDisabled(), false, 'третье право семейства доступно')
+      assert.match(await drawer.getByLabel(/Название/).getAttribute('placeholder'), /Система закупок/)
+      assert.match(await drawer.locator('.ak-scopes').innerText(), /внешний API «Контрагенты»/i)
+      await drawer.getByLabel(/Название/).fill('Сверка контрагентов — закупки')
+      await drawer.getByRole('button', { name: 'Выпустить ключ' }).click()
+
+      const dialog = page.getByRole('dialog', { name: 'Ключ выпущен' })
+      await dialog.waitFor()
+      const secret = (await dialog.getByTestId('api-key-secret').innerText()).trim()
+      assert.match(secret, /^osp_StandSecret/)
+      const origin = new URL(stand.url).origin
+      const text = await dialog.innerText()
+      assert.match(text, /X-API-Key/)
+      assert.ok(text.includes(`${origin}/api/counterparties/v1/me`), 'проверка ключа — /me')
+      assert.ok(text.includes(`${origin}/api/counterparties/v1?limit=10`), 'пример запроса — список')
+      assert.match(text, /не чаще 60 запросов в минуту/)
+      assert.doesNotMatch(text, /\/api\/rates|\/api\/doc-review|Authorization: Bearer/)
+      await dialog.getByRole('button', { name: 'Скопировать пример запроса' }).click()
+      await dialog.getByRole('button', { name: 'Пример скопирован' }).waitFor()
+      assert.equal(await clipboard(page), `curl -H "X-API-Key: <ключ>" "${origin}/api/counterparties/v1?limit=10"`)
+      assert.ok(!(await clipboard(page)).includes(secret), 'в буфер уходит заполнитель, а не ключ')
+      const issue = (await requests(page)).find((r) => r.method === 'POST' && r.path === '/api/admin/api-keys')
+      assert.deepEqual(issue.body.scopes, ['counterparties_read', 'counterparties_focus_import'])
+      await dialog.getByRole('button', { name: 'Я сохранил ключ' }).click()
+      await dialog.waitFor({ state: 'detached' })
+
+      const fresh = rowOf(page, 'Сверка контрагентов — закупки')
+      assert.equal((await fresh.locator('.ak-kind').textContent()).trim(), 'Контрагенты')
+      assert.deepEqual(await fresh.locator('.ak-chip').allInnerTexts(), ['Контрагенты — чтение', 'Отчёт Контур.Фокуса — загрузка'])
+      // Правка: права меняются внутри семейства, чужие типы закрыты.
+      await fresh.getByRole('button', { name: /Изменить/ }).click()
+      const own = page.getByRole('dialog', { name: 'Изменить ключ' })
+      assert.equal(await own.getByLabel(/Контрагенты — чтение/).isChecked(), true)
+      assert.equal(await own.getByLabel(/Отчёт Контур\.Фокуса — чтение/).isDisabled(), false)
+      for (const label of others) assert.equal(await own.getByLabel(label).isDisabled(), true, String(label))
+      await own.getByLabel(/Отчёт Контур\.Фокуса — чтение/).check()
+      await own.getByRole('button', { name: 'Сохранить' }).click()
+      await own.waitFor({ state: 'detached' })
+      assert.deepEqual((await requests(page)).find((r) => r.path === '/api/admin/api-keys/k-new-1').body,
+        { scopes: ['counterparties_read', 'counterparties_focus_import', 'counterparties_focus_read'] }) // в порядке отметок формы
+      // У ключа расценок «Контрагентов» в правах тоже нет.
+      await rowOf(page, 'Тендерный отдел').first().getByRole('button', { name: /Изменить: Тендерный отдел$/ }).click()
+      const old = page.getByRole('dialog', { name: 'Изменить ключ' })
+      for (const label of [/Контрагенты — чтение/, /Отчёт Контур\.Фокуса — чтение/, /Отчёт Контур\.Фокуса — загрузка/]) {
+        assert.equal(await old.getByLabel(label).isDisabled(), true, String(label))
+      }
+      // Журнал: ресурс вызова — код права с подписью.
+      await old.getByRole('button', { name: 'Отмена' }).click()
+      await rowOf(page, 'Система закупок').getByRole('button', { name: /Журнал вызовов/ }).click()
+      await page.locator('.ak-calls-table tbody tr').first().waitFor()
+      const journal = await page.locator('.ak-calls-table tbody tr').evaluateAll((trs) => trs.map((tr) => [
+        tr.querySelectorAll('td')[2].innerText.trim(), tr.querySelector('.ak-code').innerText.trim(), tr.querySelector('.ak-reason')?.innerText.trim() ?? '']))
+      assert.deepEqual(journal, [
+        ['Отчёт Контур.Фокуса — загрузка', '403', 'ресурс ключу не открыт'],
+        ['Отчёт Контур.Фокуса — чтение', '200', ''],
+        ['Контрагенты — чтение', '200', ''],
+        ['Контрагенты: проверка ключа', '200', ''],
+      ])
       assert.deepEqual(errors, [])
     } finally {
       await close()
