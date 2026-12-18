@@ -442,8 +442,9 @@ const EMPTY_DOCS = { loading: false, error: '', docs: [], manual: new Map(), lin
 
 // Монтируется заново на каждого контрагента (key в CounterpartyGeneralTab): открытый выбор договора не
 // переезжает в карточку другой компании.
+// manualLinks: false — ручные привязки договоров не читаются (окно контрагента у роли без права на counterparty_contract_links).
 export default function CounterpartyContracts({
-  counterpartyId, isPhone, canEdit, isAdmin, canViewContracts = true, canViewDcRequests = false, onLinkChange,
+  counterpartyId, isPhone, canEdit, isAdmin, canViewContracts = true, canViewDcRequests = false, manualLinks = true, onLinkChange,
 }) {
   const [docsState, setDocsState] = useState({ ...EMPTY_DOCS, loading: canViewContracts })
   const [reqState, setReqState] = useState({ ...EMPTY_REQUESTS, loading: canViewDcRequests })
@@ -459,13 +460,13 @@ export default function CounterpartyContracts({
     const request = ++docsRequestRef.current
     if (!quiet) setDocsState(s => ({ ...s, loading: true, error: '', docs: [] }))
     try {
-      const data = await loadCounterpartyDocs(counterpartyId)
+      const data = await loadCounterpartyDocs(counterpartyId, { links: manualLinks })
       if (request === docsRequestRef.current) setDocsState({ loading: false, error: '', ...data })
     } catch (err) {
       console.error('Договоры контрагента:', err?.message || err)
       if (request === docsRequestRef.current) setDocsState(s => ({ ...s, loading: false, error: err?.message || 'ошибка запроса', docs: [] }))
     }
-  }, [counterpartyId, canViewContracts])
+  }, [counterpartyId, canViewContracts, manualLinks])
 
   const loadRequests = useCallback(async () => {
     if (!canViewDcRequests) return

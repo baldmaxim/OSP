@@ -55,6 +55,9 @@ export const LIST_SITES = [
   { file: 'src/components/VorDocsModal.jsx', count: 1, owner: 'tender', table: 'tenders' },
   { file: 'src/pages/ContractDetailPage.jsx', count: 1, owner: 'contract', table: 'contracts' },
   { file: 'src/pages/CounterpartiesPage.jsx', count: 2, owner: 'counterparty', table: 'counterparties' },
+  // Окно контрагента реестра договоров, вкладка «Документы»: два списка (СБ и должная осмотрительность), только чтение
+  // (canEdit={false}, canDelete={false}) — загрузки из окна нет; ownerId — id контрагента из counterparties.
+  { file: 'src/components/counterparty/CounterpartyInfoModal.jsx', count: 2, owner: 'counterparty', table: 'counterparties' },
   { file: 'src/components/VorRequestModal.jsx', count: 2, owner: 'general', table: 'vor_requests' }, // REQUEST_OWNER_TYPE
   { file: 'src/components/tasks/TaskDetailModal.jsx', count: 1, owner: 'task', table: 'tasks' },
 ]
