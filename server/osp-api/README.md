@@ -1322,7 +1322,8 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 цикл — [`src/lib/focusImportWorker.js`](src/lib/focusImportWorker.js), сверка с реестром (чистые функции) — [`src/lib/focus/reconcile.js`](src/lib/focus/reconcile.js),
 разбор XLSX — [`src/lib/focus/`](src/lib/focus). Маршрутов у этого слоя нет: приём и чтение задания вызывают `app.focusImport.enqueue` и `.getJob`.
 
-- **Включение.** Работает, только если выполнены оба условия, и проверяются они при **каждой** постановке и каждом захвате (без перезапуска):
+- **Включение.** Работает, только если выполнены оба условия. Флаг читается **один раз при запуске службы** (изменение `secrets/osp-api.env` вступает в силу после
+  `bash deploy.sh api-restart`), файл границы — заново при **каждой** постановке и каждом захвате (`gate.resolve()`, перезапуск не нужен):
   1. `OSP_FOCUS_IMPORT=1` (пусто или `0` — выключено, по умолчанию; другое значение и отсутствие `OSP_DB_URL` — ошибка запуска);
   2. **граница выпуска закрепляет защиту колонок**: в файле `required-capabilities` рядом с `OSP_DB_READONLY_FILE` (в контейнере — `/var/lib/osp-api/required-capabilities`,
      каталог `state/` выкладки, `deploy/docker/README.md`) есть строка `counterparty-focus-guard` (`GUARD_CAPABILITY` из `src/lib/dbProtectedColumns.js`).

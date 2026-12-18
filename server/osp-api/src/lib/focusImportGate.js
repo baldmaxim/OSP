@@ -1,7 +1,8 @@
 // Включение приёма и воркера импорта «Контур.Фокус» (этап 2): флаг окружения и нижняя граница выпуска.
 //
 //   const gate = createFocusImportGate({ enabled, readOnlyFile, capabilitiesFile })
-//   gate.resolve()   → { ok: true } | { ok: false, reason }   — читает файл границы при КАЖДОМ вызове (файл маленький)
+//   gate.resolve()   → { ok: true } | { ok: false, reason }   — читает файл границы при КАЖДОМ вызове (файл маленький); флаг (enabled)
+//                       задан при создании шлюза, то есть при запуске службы: смена OSP_FOCUS_IMPORT вступает в силу после перезапуска (deploy.sh api-restart)
 //
 // Приём (POST /imports), постановка в очередь и воркер работают, только если
 //   1. флаг OSP_FOCUS_IMPORT=1 (по умолчанию выключено) и

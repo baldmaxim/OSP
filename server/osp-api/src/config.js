@@ -512,6 +512,7 @@ export function parseDocReview(env) {
 // Приём и воркер работают, только если и флаг включён, и граница выпуска закрепляет защиту колонок (файл required-capabilities рядом с
 // OSP_DB_READONLY_FILE, src/lib/focusImportGate.js). OSP_FOCUS_CAPABILITIES_FILE — путь к этому файлу, когда OSP_DB_READONLY_FILE не задан
 // (разработка, тесты); если заданы оба, берётся путь рядом с OSP_DB_READONLY_FILE. Нужна своя база (OSP_DB_URL).
+// Флаг читается при запуске службы (перезапуск: deploy.sh api-restart); файл границы — при каждой постановке и захвате.
 export function parseFocusImport(env) {
   const raw = String(env.OSP_FOCUS_IMPORT ?? '').trim()
   if (raw && raw !== '0' && raw !== '1') throw new Error('OSP_FOCUS_IMPORT: допустимы 0 или 1')
