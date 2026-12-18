@@ -22,7 +22,7 @@
 //      в журнале — busy. Место занимается синхронно после проверки ключа и освобождается по событию «close» ответа: нормальный ответ,
 //      ошибка и обрыв клиента — одинаково. Клиент мог уйти, пока шла проверка ключа (await выше): тогда «close» уже был и второго не
 //      будет, поэтому после занятия места проверяется reply.raw.destroyed — место освобождается сразу, запрос не выполняется
-//      (код 499, причина aborted в журнале).
+//      (ответ 499 уходит в закрытый сокет; в журнал вызовов такой запрос не попадает: при сброшенном сокете onResponse не вызывается).
 // Тело ошибки — { error: 'текст по-русски', code: 'OSP_…' }, Cache-Control: no-store; Retry-After — у 429 и 503.
 //
 // Состояние вызова — request.counterparties = { right, key, rows, reason, logged }: key — найденный ключ (после шага 3), rows —
@@ -132,7 +132,6 @@ export function createCounterpartiesGuard({ apiKeys, limiters }) {
       // синхронно, между ними «close» прийти не может.
       if (reply.raw.destroyed) {
         release()
-        state.reason = 'aborted'
         sendError(reply, 499, 'OSP_CLIENT_CLOSED', TEXT.aborted)
         return false
       }

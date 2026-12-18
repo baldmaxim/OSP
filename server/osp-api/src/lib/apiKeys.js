@@ -122,7 +122,7 @@ const NO_TABLE = () => new ApiKeyError(503, 'OSP_API_KEYS_MISSING', 'Ключи 
 const NOT_FOUND = () => new ApiKeyError(404, 'OSP_API_KEY_NOT_FOUND', 'Ключ не найден — обновите список')
 
 // Строка ключа для списка: без отпечатка. Состояние считает база (срок — по Москве).
-const KEY_COLUMNS = `k.id, k.name, k.key_prefix, k.scopes, k.source, k.note, k.expires_on::text as expires_on,
+const KEY_COLUMNS = `k.id, k.name, k.key_prefix, k.scopes, k.source, k.note, to_char(k.expires_on, 'YYYY-MM-DD') as expires_on,
   k.created_at, k.created_by_name, k.updated_at, k.updated_by_name, k.revoked_at, k.revoked_by_name, k.revoke_reason,
   k.env_missing_at, k.last_used_at,
   case when k.revoked_at is not null then 'revoked'

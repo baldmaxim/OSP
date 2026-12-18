@@ -792,12 +792,16 @@ describe('внешний API «Контрагенты»: чтение на на�
         pgdb.exec(`alter role api_login set datestyle = '${style}'`)
         await settle()
         const styled = await makeApp({ limits: { counterpartiesPerKey: { max: 1e6, windowMs: 60_000 } } })
-        const key = await styled.apiKeys.issue({ actor: ACTOR, name: `DateStyle ${style}`, scopes: ['counterparties_focus_read'] })
-        internal(`update osp_private.api_keys set expires_on = date '2031-02-03' where id = '${key.key.id}'`)
+        const key = await styled.apiKeys.issue({ actor: ACTOR, name: `DateStyle ${style}`, scopes: ['counterparties_focus_read'], expiresOn: '2031-02-03' })
         const report = ok(await get(`${BASE}/${ids.ready}/focus`, key, { target: styled })).report
         assert.equal(report.reportDate, '2026-12-17', style)
         assert.equal(report.source.importedAt, '2026-12-17T23:30:00.000Z', style)
         assert.equal(ok(await get(`${BASE}/me`, key, { target: styled })).key.expiresOn, '2031-02-03', style)
+        // Вкладка «Доступ к API»: ответ выпуска, список и ответ правки показывают срок ключа в ISO при любом DateStyle.
+        assert.equal(key.key.expiresOn, '2031-02-03', `выпуск: ${style}`)
+        assert.equal((await styled.apiKeys.list()).find((k) => k.id === key.key.id).expiresOn, '2031-02-03', `список: ${style}`)
+        assert.equal((await styled.apiKeys.update(key.key.id, { note: 'правка' }, ACTOR)).expiresOn, '2031-02-03', `правка: ${style}`)
+        assert.equal((await styled.apiKeys.resolveCounterparties(key.secret, null)).key.expiresOn, '2031-02-03', `проверка: ${style}`)
       }
       // Контроль: при таком стиле «date::text» действительно не ISO — тест различает (прежний код падал на нём с «17/12/2026»).
       const raw = pgdb.exec("set datestyle = 'SQL, DMY'; select (date '2026-12-17')::text").trim().split('\n').at(-1)

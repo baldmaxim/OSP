@@ -1257,7 +1257,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   `401 OSP_API_KEY_MISSING`, неверный — `401 OSP_API_KEY_INVALID`, отозванный, удалённый, истёкший (по Москве) — `401 …_REVOKED`, `…_EXPIRED`;
   ключ другого семейства (расценки, EstiMat, выгрузка заявок, из `RATES_API_KEYS`) или без нужного права — `403 OSP_API_KEY_SCOPE` (отказ «не хватает права» у ключа этого семейства считается в пределе запросов самого ключа, чужой ключ — в пределе неверных ключей адреса). Сессии сотрудников и
   подрядчиков эти адреса не открывают (вид доступа `apiKey`). Пределы — `counterpartiesPerKey` (60 в минуту на ключ), `counterpartiesConcurrentPerKey` (2 одновременно,
-  место занимается после проверки ключа и освобождается по закрытию соединения ответа; клиент, ушедший во время проверки ключа, место не занимает — `499`) — оба `429 OSP_RATE_LIMIT` — и `authFailPerIp` (неверные ключи с одного адреса). Все ответы — `Cache-Control: no-store`, ошибки — `{ error, code }`, у `429` и `503` — `Retry-After`.
+  место занимается после проверки ключа и освобождается по закрытию соединения ответа; клиент, ушедший во время проверки ключа, место не занимает: запрос не выполняется и в журнал вызовов не попадает) — оба `429 OSP_RATE_LIMIT` — и `authFailPerIp` (неверные ключи с одного адреса). Все ответы — `Cache-Control: no-store`, ошибки — `{ error, code }`, у `429` и `503` — `Retry-After`.
 - **Только новый портал.** Адреса регистрируются при своей базе и шлюзе (`OSP_DB_URL`, `OSP_PGRST_URL`), в `src/open-routes.js` — с `newPortalOnly`; на прежнем портале
   (Supabase) их нет (404), как у EstiMat. Включающего флага нет: доступ даёт только выданный ключ.
 - **Чтение.** `db.read(null)` — служебная транзакция только для чтения, не шлюз `/api/db`; писать эти файлы не умеют (сторожит тест). Только неудалённые карточки;
@@ -1267,7 +1267,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   нельзя (`503 OSP_API_KEY_SCOPE_MISSING`), запрос с любым ключом — `401 OSP_API_KEY_INVALID`; нет таблицы ключей или база недоступна — `503 OSP_UNAVAILABLE`.
   Служба не падает, после применения миграций ответы возвращаются сами.
 - **Журнал.** `api_key_calls.resource` — код права метода (`counterparties_read`, `counterparties_focus_read`), у `/me` — `counterparties_me`; причина —
-  `forbidden_resource`, `rate_limit`, `busy`, `bad_param`, `not_found`, `aborted`.
+  `forbidden_resource`, `rate_limit`, `busy`, `bad_param`, `not_found`.
 - **Тесты.** `tests/osp-api/counterparties-api.test.mjs` (настоящий PostgreSQL), `tests/osp-api/api-keys.test.mjs` (семейство, миграция, перекрёстные отказы),
   `tests/osp-api/access.test.mjs` (права и снимок), `tests/tender/api-keys.test.mjs` (вкладка «Доступ к API»).
 
