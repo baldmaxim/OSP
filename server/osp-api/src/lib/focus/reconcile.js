@@ -1,0 +1,173 @@
+// Сверка строк выгрузки «Контур.Фокус» с реестром контрагентов и решение по актуальности отчёта (план этапа 2, §4 пп. 3–4).
+// Чистые функции: без БД, сети и часов. Карточки приходят готовым списком (их читает хранилище очереди, focusImportStore.js),
+// результат — решения по строкам: что записать, что не изменилось и что пропущено с машинным кодом причины.
+//
+//   reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet })
+//     → { updates, unchanged, skips, counts }
+//   rows       — строки результата parseFocusWorkbook (row, inn, kpp, ogrn, fullName, values, errors);
+//   reportDate — дата выгрузки «ГГГГ-ММ-ДД»;
+//   cards      — неудалённые карточки, найденные по ИНН файла: { id, inn, kpp, ogrn, fullName, focusReportDate, focusData }; focusData нужен
+//                только у карточек той же даты отчёта (для сравнения содержания), у остальных достаточно focusReportDate;
+//   updates    — [{ row, cardId, ogrn, fullName, focusData }] — значения, которые станут значениями карточки (focusData с source.jobId);
+//   unchanged  — число строк, где та же дата и то же содержание (запись не нужна);
+//   skips      — [{ row, code, field }] — причины пропуска; у строки их может быть несколько (по одной на причину).
+//
+// Правила:
+//   • ИНН строки уже проверен разбором; здесь он проверяется ещё раз (10/12 цифр и контрольные цифры, isValidInn);
+//   • дубли ИНН считаются по всему файлу ДО исключения строк с прочими ошибками: обе строки пары получают inn_duplicate;
+//   • карточка — по ТОЧНОМУ ИНН (без пробельных знаков): ровно одна строка файла и ровно одна карточка. Исторические формы
+//     (ИНН без ведущего нуля, с КПП через «/», несколько ИНН в одной ячейке — SAME_INN из lib/auth/signup.js) только
+//     признак неоднозначности, но не основание для записи;
+//   • КПП и ОГРН/ОГРНИП, заполненные с обеих сторон, должны совпасть; пустой ОГРН карточки заполняется значением файла;
+//     полное наименование (столбец E) обновляется при непустом значении;
+//   • актуальность: более ранняя дата — пропуск; та же дата — сравнение содержания (comparableFocusData): равно — unchanged,
+//     иначе same_date_conflict; более свежая или первая — замена блока целиком (включая пустые поля).
+import { isValidInn } from '../../shared/contractorSignupRules.js'
+import { buildFocusData, comparableFocusData } from './focusData.js'
+
+// Причины пропуска, которые называет эта сверка. Остальные коды строки приходят из разбора (<поле>_invalid, <поле>_digits_lost,
+// inn_missing, formula_cell, cell_error) и передаются как есть, с полем файла.
+export const FOCUS_SKIP_CODES = Object.freeze([
+  'inn_duplicate', // тот же ИНН в нескольких строках файла
+  'card_not_found', // в реестре нет неудалённой карточки с таким ИНН
+  'card_historical_form', // точной карточки нет, ИНН найден только в исторической записи (без нуля, с КПП, среди нескольких)
+  'card_ambiguous', // несколько карточек с точным ИНН, либо кроме точной есть карточка с этим ИНН в исторической форме
+  'kpp_mismatch', // КПП файла и карточки заполнены и различаются
+  'ogrn_mismatch', // ОГРН/ОГРНИП файла и карточки заполнены и различаются
+  'report_older', // в карточке отчёт с более поздней датой
+  'same_date_conflict', // в карточке отчёт той же даты, но другого содержания
+])
+
+// Пробельные знаки — как \s в JavaScript и как в триггере инвалидации базы (20270330): в ИНН, КПП и ОГРН их нет.
+const stripSpaces = (v) => String(v ?? '').replace(/\s+/g, '')
+const emptyToNull = (s) => (s === '' ? null : s)
+export const normalizeInn = (v) => emptyToNull(stripSpaces(v))
+export const normalizeKpp = (v) => emptyToNull(stripSpaces(v).toUpperCase())
+export const normalizeOgrn = (v) => emptyToNull(stripSpaces(v))
+const nonEmptyText = (v) => (typeof v === 'string' && v.trim() !== '' ? v : null)
+const trimZeros = (s) => s.replace(/^0+/, '')
+
+// Тот же ИНН в реестре, в каком бы виде его ни записали — зеркало SAME_INN из lib/auth/signup.js (проверяется тестом на базе):
+// только цифры карточки равны ИНН, либо ИНН (с точностью до ведущих нулей) стоит в записи отдельным числом.
+export function isHistoricalInnForm(cardInn, inn) {
+  const text = String(cardInn ?? '')
+  if (text.replace(/[^0-9]/g, '') === inn) return true
+  const trimmed = trimZeros(inn)
+  if (trimmed === '') return false
+  return new RegExp(`(^|[^0-9])0*${trimmed}([^0-9]|$)`).test(text)
+}
+
+// ИНН строки для запроса карточек: строки с ошибками и дубли не сверяются, значит и карточки для них не нужны.
+export function prepareRows(rows) {
+  const counts = new Map()
+  for (const row of rows) {
+    const inn = normalizeInn(row.inn)
+    if (inn !== null && isValidInn(inn)) counts.set(inn, (counts.get(inn) ?? 0) + 1)
+  }
+  const duplicates = new Set([...counts].filter(([, n]) => n > 1).map(([inn]) => inn))
+  const matchable = []
+  const seen = new Set()
+  for (const row of rows) {
+    const inn = normalizeInn(row.inn)
+    if (inn === null || !isValidInn(inn) || duplicates.has(inn) || (row.errors?.length ?? 0) > 0) continue
+    if (!seen.has(inn)) { seen.add(inn); matchable.push(inn) }
+  }
+  return { duplicates, matchableInns: matchable }
+}
+
+// Индекс карточек: точный ИНН и ключи исторических форм. Лишние карточки (не относящиеся ни к одному ИНН) безвредны.
+function indexCards(cards) {
+  const exact = new Map()
+  const loose = new Map() // ключ → карточки: «T:<число без ведущих нулей>» для чисел внутри записи и «D:<все цифры>»
+  const add = (map, key, card) => {
+    const list = map.get(key)
+    if (!list) map.set(key, [card])
+    else if (!list.includes(card)) list.push(card)
+  }
+  for (const card of cards) {
+    const inn = normalizeInn(card.inn)
+    if (inn !== null) add(exact, inn, card)
+    const text = String(card.inn ?? '')
+    for (const token of text.match(/[0-9]+/g) ?? []) {
+      const key = trimZeros(token)
+      if (key !== '') add(loose, `T:${key}`, card)
+    }
+    const digits = text.replace(/[^0-9]/g, '')
+    if (digits !== '') add(loose, `D:${digits}`, card)
+  }
+  return {
+    // → { exact: [карточки], historical: [карточки] }
+    lookup(inn) {
+      const exactCards = exact.get(inn) ?? []
+      const near = new Set([...(loose.get(`D:${inn}`) ?? []), ...(loose.get(`T:${trimZeros(inn)}`) ?? [])])
+      const historical = [...near].filter((card) => !exactCards.includes(card) && isHistoricalInnForm(card.inn, inn))
+      return { exact: exactCards, historical }
+    },
+  }
+}
+
+export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet }) {
+  const { duplicates } = prepareRows(rows)
+  const index = indexCards(cards)
+  const updates = []
+  const skips = []
+  const skippedRows = new Set()
+  let unchanged = 0
+  const skip = (row, code, field = null) => { skips.push({ row: row.row, code, field }); skippedRows.add(row.row) }
+
+  for (const row of rows) {
+    const inn = normalizeInn(row.inn)
+    const validInn = inn !== null && isValidInn(inn)
+    const errors = row.errors ?? []
+    // Ошибки самой строки: по одной записи на причину, с полем файла.
+    for (const err of errors) skip(row, err.code, err.field ?? null)
+    if (validInn && duplicates.has(inn)) skip(row, 'inn_duplicate', 'inn')
+    if (errors.length > 0 || (validInn && duplicates.has(inn))) continue
+    if (!validInn) { skip(row, inn === null ? 'inn_missing' : 'inn_invalid', 'inn'); continue } // защита: разбор уже пометил такую строку
+
+    const { exact, historical } = index.lookup(inn)
+    if (exact.length === 0) { skip(row, historical.length === 0 ? 'card_not_found' : 'card_historical_form', 'inn'); continue }
+    if (exact.length > 1 || historical.length > 0) { skip(row, 'card_ambiguous', 'inn'); continue }
+    const card = exact[0]
+
+    const mismatch = []
+    const fileKpp = normalizeKpp(row.kpp)
+    const cardKpp = normalizeKpp(card.kpp)
+    if (fileKpp !== null && cardKpp !== null && fileKpp !== cardKpp) mismatch.push(['kpp_mismatch', 'kpp'])
+    const fileOgrn = normalizeOgrn(row.ogrn)
+    const cardOgrn = normalizeOgrn(card.ogrn)
+    if (fileOgrn !== null && cardOgrn !== null && fileOgrn !== cardOgrn) mismatch.push(['ogrn_mismatch', 'ogrn'])
+    if (mismatch.length > 0) { for (const [code, field] of mismatch) skip(row, code, field); continue }
+
+    // Значения карточки после записи: ОГРН — свой, если заполнен, иначе из файла; полное наименование — из файла, если оно есть.
+    const ogrn = cardOgrn ?? fileOgrn
+    const fullName = nonEmptyText(row.fullName) ?? nonEmptyText(card.fullName)
+    const data = buildFocusData(row, { fileName, sheet })
+    data.source.jobId = jobId
+
+    // Порядок решает дата отчёта; блок отчёта нужен только для сравнения содержания при той же дате (хранилище читает его лишь тогда).
+    const reportDateOfCard = card.focusReportDate ?? null
+    if (reportDateOfCard !== null) {
+      if (reportDate < reportDateOfCard) { skip(row, 'report_older'); continue }
+      if (reportDate === reportDateOfCard) {
+        // Блока при той же дате быть не может (CHECK базы); если его нет — сравнить нечем, консервативно не пишем.
+        const before = card.focusData ? comparableFocusData(card.focusData, { ogrn: card.ogrn, fullName: card.fullName }) : null
+        const after = comparableFocusData(data, { ogrn, fullName })
+        if (before === after) unchanged += 1
+        else skip(row, 'same_date_conflict')
+        continue
+      }
+    }
+    updates.push({ row: row.row, cardId: card.id, ogrn, fullName, focusData: data })
+  }
+
+  skips.sort((a, b) => a.row - b.row || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
+  const byCode = {}
+  for (const s of skips) byCode[s.code] = (byCode[s.code] ?? 0) + 1
+  return {
+    updates,
+    unchanged,
+    skips,
+    counts: { rows: rows.length, updated: updates.length, unchanged, skippedRows: skippedRows.size, byCode },
+  }
+}
