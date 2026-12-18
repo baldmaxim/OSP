@@ -349,13 +349,20 @@ cleanup_backups() {
 # портала (deploy/docker/deploy.sh require-capability), без обращений к серверу и базе.
 GUARDED_MIGRATION=20270330_counterparty_focus
 GUARDED_CAPABILITY=counterparty-focus-guard
+# Ошибка самой проверки — отказ, а не пропуск: grep без конвейера (под pipefail конвейер с `grep -q` мог бы вернуть код SIGPIPE).
 require_guard_before_migrate() { # require_guard_before_migrate <план --dry-run>
-  printf '%s\n' "$1" | grep -qE "(^|[[:space:]])$GUARDED_MIGRATION([[:space:]]|\$)" || return 0
-  if [ -f "$OSP_HOME/state/required-capabilities" ] && tr -d '\r' < "$OSP_HOME/state/required-capabilities" | grep -qxF -- "$GUARDED_CAPABILITY"; then
+  local rc=0 floor="" floor_file="$OSP_HOME/state/required-capabilities"
+  grep -qF -- "$GUARDED_MIGRATION" <<<"$1" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) return 0 ;;
+    *) fail "не удалось разобрать план миграций (код $rc): без этого нельзя убедиться, что граница выкладки закреплена. База не менялась" ;;
+  esac
+  if [ -f "$floor_file" ] && floor="$(tr -d '\r' < "$floor_file")" && grep -qxF -- "$GUARDED_CAPABILITY" <<<"$floor"; then
     ok "граница выкладки содержит «$GUARDED_CAPABILITY» — миграция $GUARDED_MIGRATION допустима"
     return 0
   fi
-  fail "миграция $GUARDED_MIGRATION добавляет колонки, которые закрывает только образ API с возможностью «$GUARDED_CAPABILITY», а граница выкладки её не содержит ($OSP_HOME/state/required-capabilities). Сначала: bash scripts/deploy-server.sh backend (или both) и bash $OSP_HOME/deploy.sh require-capability $GUARDED_CAPABILITY. База не менялась"
+  fail "миграция $GUARDED_MIGRATION добавляет колонки, которые закрывает только образ API с возможностью «$GUARDED_CAPABILITY», а граница выкладки её не содержит или не читается ($floor_file). Сначала: bash scripts/deploy-server.sh backend (или both) и bash $OSP_HOME/deploy.sh require-capability $GUARDED_CAPABILITY. База не менялась"
 }
 
 do_migrate() {

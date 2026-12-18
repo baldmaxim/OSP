@@ -124,7 +124,8 @@ floor_text() { local c out=""; for c in ${FLOOR[@]+"${FLOOR[@]}"}; do out="${out
 
 # Образ osp-api, который запустит compose для выпуска: тот, что получается после release.env, server.env, окружения и
 # compose.server.yml (`config osp-api` — итоговая конфигурация, а не отдельные файлы). Пусто — определить не удалось.
-# Вывод `config` — канонический YAML: берётся строка image в блоке службы osp-api.
+# Вывод `config` — канонический YAML: берётся строка image в блоке службы osp-api. ВНИМАНИЕ: в этом выводе развёрнуты значения
+# из env_file (секреты secrets/osp-api.env) — он идёт только в awk, на экран и в журналы не попадает (stderr — в /dev/null).
 release_api_image() { # release_api_image <метка>
   dc "$1" config osp-api 2>/dev/null | awk '/^  osp-api:$/ { f = 1; next } /^  [^ ]/ { f = 0 } f && /^    image: / { v = $2; gsub(/"/, "", v); print v }' || true
 }
@@ -134,6 +135,16 @@ image_caps() {
   raw="$(docker image inspect "$1" --format "{{index .Config.Labels \"$CAP_LABEL\"}}" 2>/dev/null)" || return 1
   printf '%s\n' "$raw" | tr ', ' '\n\n' | sed '/^$/d'
 }
+# Образ osp-api выпуска — в API_IMAGE. Не определился или их несколько — код 1 и причина в FLOOR_WHY.
+API_IMAGE=""
+resolve_api_image() { # resolve_api_image <метка>
+  API_IMAGE="$(release_api_image "$1")"
+  if [ -z "$API_IMAGE" ] || [[ "$API_IMAGE" == *$'\n'* ]]; then
+    API_IMAGE=""
+    FLOOR_WHY="не удалось определить образ osp-api выпуска $1 (docker compose config osp-api)"
+    return 1
+  fi
+}
 # floor_gap <метка> — 0, если образ API выпуска объявляет все возможности границы (граница пуста — тоже 0, без вызовов docker).
 # Иначе 1, а в FLOOR_WHY — чего не хватает. Образ не определился или его нет — недостаточно: граница не открывается по умолчанию.
 floor_gap() {
@@ -141,11 +152,8 @@ floor_gap() {
   load_floor
   FLOOR_WHY=""
   [ "${#FLOOR[@]}" -gt 0 ] || return 0
-  ref="$(release_api_image "$1")"
-  if [ -z "$ref" ] || [[ "$ref" == *$'\n'* ]]; then
-    FLOOR_WHY="не удалось определить образ osp-api выпуска $1 (docker compose config osp-api)"
-    return 1
-  fi
+  resolve_api_image "$1" || return 1
+  ref="$API_IMAGE"
   if ! have="$(image_caps "$ref")"; then FLOOR_WHY="образа $ref на сервере нет"; return 1; fi
   for cap in "${FLOOR[@]}"; do
     if ! grep -qxF -- "$cap" <<<"$have"; then missing="${missing:+$missing, }$cap"; fi
@@ -250,7 +258,7 @@ web_token_ready() { # web_token_ready <метка>
 }
 
 switch_to() { # switch_to <метка>; при отказе — назад на прежнюю
-  local target="$1" before
+  local target="$1" before prev
   # До смены ссылок и до любого `up`: образ без нужных возможностей не запускается ни при install, ни при rollback.
   require_floor "$target" || return 1
   web_token_ready "$target" || return 1
@@ -262,10 +270,12 @@ switch_to() { # switch_to <метка>; при отказе — назад на 
     if [ -n "$before" ] && [ "$before" != "$target" ]; then
       if floor_gap "$before"; then
         point previous "$before"
-      elif [ "$(release_of previous || true)" = "$target" ]; then
-        # Выход из закрытого режима откатом: прежний выпуск границе не удовлетворяет и предыдущим не становится; а выпуск не
-        # может быть собственным предыдущим — ссылка снимается.
-        rm -f "$OSP_HOME/previous"
+      else
+        # Прежний выпуск границе не удовлетворяет и предыдущим не становится. Ссылка previous остаётся, только если она сама
+        # границу проходит и не совпадает с новым current (выпуск не бывает собственным предыдущим); иначе снимается:
+        # откатываться на несовместимое всё равно нельзя.
+        prev="$(release_of previous || true)"
+        if [ -n "$prev" ] && { [ "$prev" = "$target" ] || ! floor_gap "$prev"; }; then rm -f "$OSP_HOME/previous"; fi
       fi
     fi
     echo "OK портал работает: выпуск $target"
@@ -286,7 +296,7 @@ switch_to() { # switch_to <метка>; при отказе — назад на 
       dc "$target" down
       point current "$before"
       echo "Прежний выпуск $before не запускается: $FLOOR_WHY" >&2
-      echo "Закрытый режим: проект остановлен. Нужен совместимый выпуск: bash deploy.sh install <каталог выпуска>; журнал API неудавшегося выпуска сохранён в $OSP_HOME/logs" >&2
+      echo "Закрытый режим: проект остановлен. Нужен совместимый выпуск: bash deploy.sh install <каталог выпуска> (или bash deploy.sh rollback, если предыдущий выпуск совместим); журнал API неудавшегося выпуска сохранён в $OSP_HOME/logs" >&2
       return 1
     fi
   elif [ -z "$before" ]; then
@@ -308,7 +318,7 @@ case "${1:-}" in
     dc "$cur" ps
     # Закрытый режим (или граница поднята вручную): выпуск не удовлетворяет границе — ждать его готовности незачем.
     if ! floor_gap "$cur"; then
-      echo "ВНИМАНИЕ выпуск $cur не удовлетворяет нижней границе: $FLOOR_WHY. Проект этим выпуском не запускается — нужен совместимый выпуск: bash deploy.sh install <каталог выпуска>" >&2
+      echo "ВНИМАНИЕ выпуск $cur не удовлетворяет нижней границе: $FLOOR_WHY. Проект этим выпуском не запускается — нужен совместимый выпуск: bash deploy.sh install <каталог выпуска> (или bash deploy.sh rollback, если предыдущий выпуск совместим)" >&2
       exit 1
     fi
     healthy "$cur"
@@ -355,8 +365,8 @@ case "${1:-}" in
     [[ "$cap" =~ $CAP_RE ]] || die "укажите имя возможности: bash deploy.sh require-capability <имя> (латиница, цифры и дефис)"
     cur="$(release_of current)"
     [ -n "$cur" ] || die "портал не выложен: сначала bash deploy.sh install <каталог выпуска>"
-    ref="$(release_api_image "$cur")"
-    [ -n "$ref" ] || die "в release.env выпуска $cur нет образа API"
+    resolve_api_image "$cur" || die "$FLOOR_WHY"
+    ref="$API_IMAGE"
     have="$(image_caps "$ref")" || die "образа $ref на сервере нет"
     grep -qxF -- "$cap" <<<"$have" \
       || die "текущий выпуск $cur не объявляет возможность «$cap»: закрепить её нельзя — граница закрыла бы работающий портал. Сначала выложите выпуск, который её объявляет"

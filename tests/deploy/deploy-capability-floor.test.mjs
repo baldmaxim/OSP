@@ -245,9 +245,25 @@ describe('deploy.sh: нижняя граница возможностей вып
     assert.equal(fs.existsSync(floorFile(e)), false, 'заглушка убрала файл границы на `up`')
     return { e, res, violated: ups(res).includes(A) }
   }
+  // Путь судьи: A (без защиты) → B (с защитой) → граница {guard} → поднята до {guard, x-cap} → C не отвечает (закрытый режим) → D совместим.
+  // Нарушение — previous остаётся на несовместимом выпуске.
+  const scenarioPrevious = (script) => {
+    const e = fresh()
+    release(e, A, { script }); release(e, B, { caps: GUARD, script })
+    release(e, C, { caps: `${GUARD}, x-cap`, healthy: false, script }); release(e, D, { caps: `${GUARD}, x-cap`, script })
+    ok(install(e, script, A), 'install A без защиты'); ok(install(e, script, B), 'install B с защитой')
+    ok(run(e, script, ['require-capability', GUARD]), 'закрепление')
+    const before = [link(e, 'current'), link(e, 'previous')]
+    fs.writeFileSync(floorFile(e), `${GUARD}\nx-cap\n`)
+    const closed = install(e, script, C)
+    const afterClosed = [link(e, 'current'), link(e, 'previous')]
+    const res = install(e, script, D)
+    return { e, res, before, closed, afterClosed, violated: link(e, 'previous') !== null }
+  }
   const SCENARIOS = {
     install: scenarioInstall, rollback: scenarioRollback, autoReturn: scenarioAutoReturn, apiRestart: scenarioApiRestart,
     postgrestRestart: scenarioPostgrestRestart, status: scenarioStatus, cli: scenarioCli, unreadable: scenarioUnreadable, readOnce: scenarioReadOnce,
+    previous: scenarioPrevious,
   }
 
   it('граница пуста: install, rollback и возврат — как раньше, метки образов и конфигурация compose не читаются', () => {
@@ -393,7 +409,7 @@ describe('deploy.sh: нижняя граница возможностей вып
     assert.equal(running(e), 'none')
     assert.match(res.stdout, new RegExp(`Выпуск ${B} не прошёл проверку`))
     assert.match(res.stderr, new RegExp(`Прежний выпуск ${A} не запускается: образ osp-api:${A} не объявляет возможность: ${GUARD}`))
-    assert.match(res.stderr, /Закрытый режим: проект остановлен\. Нужен совместимый выпуск/)
+    assert.match(res.stderr, /Закрытый режим: проект остановлен\. Нужен совместимый выпуск[^\n]*или bash deploy\.sh rollback/)
     assert.doesNotMatch(res.stdout, /Возвращён прежний выпуск/)
     assert.deepEqual([link(e, 'current'), link(e, 'previous')], [A, null], 'current — выложенное до попытки, previous не менялся')
     assert.ok(withCmd(res, 'logs').some((c) => c.tag === B), 'журнал API неудавшегося выпуска сохранён до остановки')
@@ -457,6 +473,22 @@ describe('deploy.sh: нижняя граница возможностей вып
     assert.deepEqual([link(e, 'current'), link(e, 'previous'), running(e)], [C, Z, C])
   })
 
+  it('previous не указывает на несовместимый выпуск и после цепочки «граница поднята → закрытый режим → совместимая выкладка»: rollback откатывать не на что', () => {
+    const { e, res, before, closed, afterClosed } = scenarioPrevious(SCRIPT)
+    assert.deepEqual(before, [B, A], 'A — несовместимый предыдущий (require-capability об этом предупреждал)')
+    assert.equal(closed.status, 1)
+    assert.deepEqual(ups(closed), [C], 'B не запускался: закрытый режим')
+    assert.deepEqual(afterClosed, [B, A], 'закрытый режим ссылки не трогает')
+    // Совместимая выкладка: B (прежний) границе не удовлетворяет, A — тоже; previous снимается, а не остаётся на A.
+    assert.equal(res.status, 0, res.stdout + res.stderr)
+    assert.deepEqual([link(e, 'current'), link(e, 'previous'), running(e)], [D, null, D])
+    const back = run(e, SCRIPT, ['rollback'])
+    assert.equal(back.status, 1)
+    assert.match(back.stderr, /FAIL предыдущего выпуска нет/)
+    assert.deepEqual(ups(back), [])
+    assert.equal(running(e), D)
+  })
+
   it('api-restart, postgrest-restart, разовая команда и status при непустой границе и совместимом current — штатно', () => {
     const e = fresh()
     release(e, A, { caps: GUARD })
@@ -499,7 +531,9 @@ describe('deploy.sh: нижняя граница возможностей вып
     assert.equal(unknown.status, 1)
     assert.match(unknown.stderr, /не удалось определить образ osp-api выпуска aaaaaaaaaaaa \(docker compose config osp-api\)/)
     assert.deepEqual(ups(unknown), [])
-    assert.equal(run(e, SCRIPT, ['require-capability', GUARD]).status, 1, 'и закрепить границу по неопределённому образу нельзя')
+    const pin = run(e, SCRIPT, ['require-capability', GUARD])
+    assert.equal(pin.status, 1, 'и закрепить границу по неопределённому образу нельзя')
+    assert.match(pin.stderr, /FAIL не удалось определить образ osp-api выпуска aaaaaaaaaaaa \(docker compose config osp-api\)/)
     // Граница пуста — конфигурация compose не нужна вовсе.
     fs.rmSync(floorFile(e))
     const free = ok(run(e, SCRIPT, ['api-restart']), 'без границы')
@@ -670,7 +704,7 @@ describe('deploy.sh: нижняя граница возможностей вып
     }
     const MUTANTS = [
       { name: 'floor_gap всегда «выпуск подходит»', edit: (t) => swap(t, 'floor_gap() {\n', 'floor_gap() { FLOOR_WHY=""; return 0\n'),
-        violated: ['install', 'rollback', 'autoReturn', 'apiRestart', 'postgrestRestart', 'status', 'cli', 'readOnce'] },
+        violated: ['install', 'rollback', 'autoReturn', 'apiRestart', 'postgrestRestart', 'status', 'cli', 'readOnce', 'previous'] },
       { name: 'в switch_to нет проверки цели (install и rollback)', edit: (t) => swap(t, '  require_floor "$target" || return 1\n', ''),
         violated: ['install', 'rollback'] },
       { name: 'автоматический возврат запускает прежний выпуск без проверки', edit: (t) => swap(t, '    if floor_gap "$before"; then\n      point current "$before"', '    if true; then\n      point current "$before"'),
@@ -687,6 +721,8 @@ describe('deploy.sh: нижняя граница возможностей вып
         edit: (t) => swap(swap(t, 'if [ ! -f "$FLOOR_FILE" ] || [ ! -r "$FLOOR_FILE" ]; then', 'if false; then'),
           '|| die "не удалось прочитать $FLOOR_FILE: граница не определена, выкладка остановлена"', '|| raw=""'),
         violated: ['unreadable'] },
+      { name: 'previous остаётся на несовместимом выпуске', edit: (t) => swap(t, '[ "$prev" = "$target" ] || ! floor_gap "$prev"', '[ "$prev" = "$target" ] || false'),
+        violated: ['previous'] },
       { name: 'граница перечитывается посреди switch_to', edit: (t) => swap(t, '  if [ "$FLOOR_LOADED" = 1 ]; then return 0; fi\n', ''),
         violated: ['readOnce'] },
     ]
