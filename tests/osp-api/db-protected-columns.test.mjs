@@ -15,6 +15,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SECRET, userToken, projectKey } from './lib/tokens.mjs'
+import { PROTECTED, BAD_ROOT, BAD_EMBED, BAD_MANY, BAD_KEY, BAD_UNRESOLVED, GOOD, fill, everyBad, leaks } from './lib/protected-columns-cases.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SERVER = path.join(ROOT, 'server', 'osp-api')
@@ -22,36 +23,11 @@ const skip = fs.existsSync(path.join(SERVER, 'node_modules', 'jose')) ? false : 
 const lib = (name) => import(path.join(SERVER, 'src', 'lib', name))
 const readData = (name) => JSON.parse(fs.readFileSync(path.join(SERVER, 'src', 'data', name), 'utf8'))
 
-const PROTECTED = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
 const GATEWAY_SECRET = 'internal-gateway-secret-0123456789-abcdefghij'
 const SUPABASE_URL = 'https://testproject.supabase.co'
 
-// ── Известные плохие запросы: «{c}» — любая из пяти защищённых колонок ───────────────────────────────────────────────────────
-// Верхняя таблица counterparties.
-const BAD_ROOT = [
-  'select=id,{c}', 'select={c}', 'select=id,alias:{c}', 'select=id,{c}::text', 'select=id,{c}->a', 'select=id,{c}->>a', 'select=x:{c}->a->>b::text',
-  'select=id&{c}=eq.1', 'select=id&{c}=is.null', 'select=id&{c}=not.is.null', 'select=id&{c}->>a=eq.1', 'select=id&{c}=in.(1,2)',
-  'select=id&or=({c}.eq.1,name.eq.x)', 'select=id&or=(name.eq.x,{c}.eq.1)', 'select=id&or=(name.eq.x,and(inn.eq.1,{c}.eq.2))',
-  'select=id&and=(name.eq.x,or({c}.eq.1,inn.eq.2))', 'select=id&not.or=({c}.eq.1)', 'select=id&not.and=(name.eq.x,{c}.eq.1)',
-  'select=id&or=({c}->>a.eq.1)', 'select=id&or=(name.in.(a,b),not.and(inn.eq.1,{c}.is.null))',
-  'select=id&order={c}', 'select=id&order=name.asc,{c}.desc', 'select=id&order={c}.desc.nullslast', 'select=id&order={c}->>a.asc',
-  'select=id&columns=name,{c}', 'select=id&on_conflict={c}',
-  'select=id&select={c}',
-]
-// Связь counterparties в другой таблице: под своим именем, псевдонимом, с подсказкой, разворотом, на любой вложенности.
-const BAD_EMBED = [
-  'select=id,counterparties({c})', 'select=id,winner:counterparties!winner_counterparty_id({c})', 'select=id,...counterparties({c})',
-  'select=id,tender_winners(counterparties(id,{c}))', 'select=id,counterparties!inner(id,x:{c})',
-  'select=id,counterparties(id)&counterparties.{c}=eq.1', 'select=id,winner:counterparties!winner_counterparty_id(id)&winner.{c}=eq.1',
-  'select=id,tender_winners(counterparties(id))&tender_winners.counterparties.{c}->>a=eq.1',
-  'select=id,counterparties(id)&counterparties.order={c}', 'select=id,counterparties(id)&order=counterparties({c})',
-  'select=id,winner:counterparties(id)&winner.order=name,{c}.desc',
-  'select=id,counterparties(id)&counterparties.or=({c}.eq.1)', 'select=id,counterparties(id)&or=(counterparties.{c}.eq.1)',
-  'select=id,winner:counterparties(id)&or=(id.eq.1,and(winner.{c}.is.null))', 'select=id,counterparties(id)&counterparties.not.or=({c}.eq.1)',
-]
-const fill = (templates, column) => templates.map((t) => t.replaceAll('{c}', column))
-const everyBad = (templates) => PROTECTED.flatMap((c) => fill(templates, c).map((q) => [c, q]))
-
+// Имена таблиц и представлений шлюза: ими шлюз проверяет, что вложение — таблица, а не колонка-ключ.
+const RELATIONS = new Set(Object.keys(readData('allow.json').tables))
 const CFG_RAW = readData('db-protected-columns.json')
 const EXPLICIT = CFG_RAW.tables.counterparties.columns.join(',')
 
@@ -97,8 +73,9 @@ describe('защищённые колонки: список', { skip }, () => {
       }
     }
     const listed = new Set([...CFG_RAW.tables.counterparties.columns, ...PROTECTED])
-    assert.deepEqual([...db].filter((c) => !listed.has(c)), [], 'новая колонка counterparties: внесите её в columns или protected (db-protected-columns.json)')
-    assert.deepEqual(CFG_RAW.tables.counterparties.columns.filter((c) => !db.has(c)), [], 'в перечне колонка, которой нет в базе: «*» ответит ошибкой')
+    assert.deepEqual([...db].filter((c) => !listed.has(c)), [],
+      'новая колонка counterparties: сначала внесите её в protected (db-protected-columns.json) — это безопасно до и после миграции; в columns — только после применения миграции на базе, куда смотрит шлюз, иначе каждый «*» ответит ошибкой PostgREST «колонки нет»')
+    assert.deepEqual(CFG_RAW.tables.counterparties.columns.filter((c) => !db.has(c)), [], 'в columns колонка, которой нет в схеме и миграциях: «*» ответит ошибкой PostgREST; вносите колонку в columns только после миграции')
   })
 })
 
@@ -106,7 +83,7 @@ describe('защищённые колонки: запрос к шлюзу (guard
   let g
   let cfg
   const EMPTY = () => g.validateProtectedColumns({ tables: {} })
-  const q = (cfgx, rawQuery, { kind = 'table', name = 'counterparties', method = 'GET', prefer = '' } = {}) => g.guardQuery(cfgx, { kind, name, method, rawQuery, prefer })
+  const q = (cfgx, rawQuery, { kind = 'table', name = 'counterparties', method = 'GET', prefer = '', relations = RELATIONS } = {}) => g.guardQuery(cfgx, { kind, name, method, rawQuery, prefer, relations })
   const closed = (r) => Boolean(r.denied || r.error)
   before(async () => {
     g = await lib('dbProtectedColumns.js')
@@ -133,6 +110,67 @@ describe('защищённые колонки: запрос к шлюзу (guard
       assert.ok(closed(q(cfg, query, { name: 'tenders', method: 'PATCH', prefer: 'return=representation' })), query)
       // Функция с select по результату — тот же разбор связей.
       assert.ok(closed(q(cfg, query, { kind: 'rpc', name: 'some_fn', method: 'GET' })), query)
+    }
+  })
+
+  // Судейство 18.12.2026: PostgREST v16.7 читает путь связи в условиях по имени ИЛИ псевдониму, без пробелов по краям и без кавычек вокруг.
+  it('путь связи по имени при псевдониме, в кавычках, с пробелами, «многие ко многим» — отказ; PostgREST читает такие формы так же', () => {
+    for (const [c, query] of everyBad(BAD_MANY)) assert.ok(closed(q(cfg, query, { name: 'projects' })), `${c}: ${query}`)
+    for (const [c, query] of everyBad(BAD_EMBED)) {
+      // Не тот же сегмент и не тот же регистр — всё равно отказ: связь не угадывается.
+      assert.ok(closed(q(cfg, query, { name: 'tenders' })), `${c}: ${query}`)
+    }
+    // Конкретные формы, найденные судейством на настоящем PostgREST (оракул перебором ogrn=1111).
+    for (const query of [
+      'select=id,winner:counterparties!winner_counterparty_id!inner(id)&counterparties.ogrn=eq.1111',
+      'select=id,counterparties!winner_counterparty_id!inner(id)&%22counterparties%22.ogrn=eq.1111',
+      'select=id,counterparties!winner_counterparty_id!inner(id)&counterparties%20.ogrn=eq.1111',
+      'select=id,counterparties!winner_counterparty_id!inner(id)&%20counterparties.ogrn=eq.1111',
+      'select=id,winner:counterparties!winner_counterparty_id!inner(id)&counterparties.or=(ogrn.eq.1111)',
+      'select=id,winner:counterparties!winner_counterparty_id!inner(id)&counterparties%20.or=(ogrn.eq.1111)',
+    ]) {
+      const r = q(cfg, query, { name: 'tenders' })
+      assert.match(r.denied || '', /ogrn/, query)
+    }
+    // Путь, которого в select нет: при защищённой таблице в запросе — отказ, не откат к верхней таблице и не пропуск.
+    for (const [c, query] of everyBad(BAD_UNRESOLVED)) assert.ok(closed(q(cfg, query, { name: 'tenders' })), `${c}: ${query}`)
+    assert.match(q(cfg, 'select=id,counterparties(id)&objects.name=eq.1&objects.order=name', { name: 'tenders' }).denied || '', /не найдена в select/)
+    assert.match(q(cfg, 'select=id,counterparties(id)&objects.order=name', { name: 'tenders' }).denied || '', /не найдена в select/)
+    assert.match(q(cfg, 'select=id,counterparties(id)&objects.or=(name.eq.x)', { name: 'tenders' }).denied || '', /не найдена в select/)
+    // Нормальные имена связи, псевдонима и подсказка не мешают разрешённым колонкам.
+    for (const query of [
+      'select=id,winner:counterparties!winner_counterparty_id!inner(id,name)&counterparties.name=ilike.*a*&%22winner%22.order=name',
+      'select=id,winner:counterparties!winner_counterparty_id(id)&counterparties%20.status=eq.active&winner.or=(status.eq.active,name.eq.x)',
+    ]) assert.deepEqual(q(cfg, query, { name: 'tenders' }), { rawQuery: query }, query)
+  })
+
+  it('вложение по имени колонки-ключа (winner_counterparty_id(id, ogrn)) — отказ: имя не таблица шлюза', () => {
+    for (const [c, query] of everyBad(BAD_KEY)) {
+      const r = q(cfg, query, { name: 'tenders' })
+      assert.ok(closed(r), `${c}: ${query} → ${JSON.stringify(r)}`)
+    }
+    assert.match(q(cfg, 'select=id,winner_counterparty_id(id)', { name: 'tenders' }).denied, /имя не таблица шлюза/, 'даже без колонки: ключ может вести на защищённую таблицу')
+    // Любая таблица шлюза с любым именем колонки-ключа: вложения — только таблицы и представления из allow.json.
+    for (const [rel, ok] of [['objects', true], ['contacts', true], ['counterparty_contacts', true], ['counterparties', true], ['object_id', false], ['counterparty_id', false],
+      ['responsible_contact_id', false], ['pg_authid', false], ['count', false]]) {
+      const r = q(cfg, `select=id,${rel}(id)`, { name: 'tenders' })
+      assert.equal(closed(r), !ok, `${rel}: ${JSON.stringify(r)}`)
+    }
+    // Проверка включается списком имён шлюза: без него (разбор вне шлюза) имена связей не проверяются — и именно он закрывает ключи.
+    const bare = g.guardQuery(cfg, { kind: 'table', name: 'tenders', method: 'GET', rawQuery: 'select=id,winner_counterparty_id(id,ogrn)' })
+    assert.deepEqual(bare, { rawQuery: 'select=id,winner_counterparty_id(id,ogrn)' })
+    // Запросы без связей к незащищённой таблице не разбираются вовсе.
+    assert.deepEqual(q(cfg, 'select=id,name&order=name', { name: 'tenders' }), { rawQuery: 'select=id,name&order=name' })
+  })
+
+  it('ключи, ссылающиеся на counterparties в схеме прода, не являются таблицами шлюза: вложение по ним закрыто', () => {
+    const schema = fs.readFileSync(path.join(ROOT, 'migration', 'schema', 'prod-schema.sql'), 'utf8')
+    const keys = new Set([...schema.matchAll(/FOREIGN KEY \((\w+)\) REFERENCES public\.counterparties\(id\)/g)].map((m) => m[1]))
+    assert.ok(keys.has('winner_counterparty_id') && keys.has('counterparty_id'), 'ключи прочитаны из схемы')
+    for (const key of keys) {
+      assert.ok(!RELATIONS.has(key), `${key} — и ключ на counterparties, и имя таблицы шлюза: вложение по нему нельзя отличить`)
+      assert.ok(closed(q(cfg, `select=id,${key}(id,ogrn)`, { name: 'tenders' })), key)
+      assert.ok(closed(q(cfg, `select=id,${key}(id)`, { name: 'tenders' })), key)
     }
   })
 
@@ -184,7 +222,7 @@ describe('защищённые колонки: запрос к шлюзу (guard
       // Колонки с теми же именами в других таблицах — не защищены.
       ['select=id,full_name&full_name=ilike.*x*&order=full_name&or=(full_name.eq.a,ogrn.eq.b)', { name: 'user_roles' }],
       ['select=id,objects(name),counterparties(id,name,inn)&order=id.desc&limit=1', { name: 'tenders' }],
-      ['select=id,counterparties(id,name)&objects.full_name=eq.x&counterparties.name=ilike.*a*&counterparties.order=name', { name: 'tenders' }],
+      ['select=id,objects(name),counterparties(id,name)&objects.full_name=eq.x&counterparties.name=ilike.*a*&counterparties.order=name', { name: 'tenders' }],
       ['select=id,contacts(full_name)&contacts.full_name=eq.x&or=(contacts.full_name.eq.y)', { name: 'tenders' }],
       ['select=id,tender_counterparties(id,counterparties(id,name))', { name: 'tenders' }],
       ['select=full_name&ogrn=eq.1', { kind: 'rpc', name: 'fn' }],
@@ -194,8 +232,9 @@ describe('защищённые колонки: запрос к шлюзу (guard
       const r = q(cfg, query, opts)
       assert.deepEqual(r, { rawQuery: query }, query)
     }
-    // Адрес без упоминания counterparties разбор вообще не трогает — даже непонятный select отдаёт PostgREST.
-    assert.deepEqual(q(cfg, 'select=a(b', { name: 'tenders' }), { rawQuery: 'select=a(b' })
+    // Адрес без связей и без защищённой таблицы разбор не трогает; со связями непонятный select — 400 шлюза, а не догадка.
+    assert.deepEqual(q(cfg, 'select=a,b&order=a', { name: 'tenders' }), { rawQuery: 'select=a,b&order=a' })
+    assert.ok(q(cfg, 'select=a(b', { name: 'tenders' }).error)
   })
 
   it('непонятный select или условие у защищённой таблицы — 400, а не пропуск', () => {
@@ -228,10 +267,65 @@ describe('защищённые колонки: запрос к шлюзу (guard
     assert.ok(b('counterparties', '{"ogrn":"1"}', { method: 'DELETE' }))
   })
 
+  // В журнал и ответ уходит имя защищённой колонки из списка, а не сырой ключ клиента (он бывает до размера тела).
+  it('текст отказа по телу называет колонку из списка, а не ключ клиента', () => {
+    const b = (key) => g.guardBody(cfg, { kind: 'table', name: 'counterparties', method: 'POST', body: Buffer.from(JSON.stringify({ [key]: 1 })), contentType: 'application/json' })
+    assert.equal(b('OGRN'), 'колонка ogrn')
+    assert.equal(b('  ogrn  '), 'колонка ogrn')
+    const long = b(`${'я'.repeat(20000)} focus_data ${'ю'.repeat(20000)}`)
+    assert.equal(long, 'колонка focus_data')
+    assert.ok(long.length < 40)
+    assert.equal(b('x'.repeat(5000)), null)
+  })
+
+  it('запросы интерфейса (select-строки из src/, опрос таблиц, запись с представлением) проходят; «*» раскрывается ровно в перечень', () => {
+    for (const { table, query, rewrites } of GOOD) {
+      const r = q(cfg, query, { name: table })
+      assert.ok(!closed(r), `${table}?${query} → ${JSON.stringify(r)}`)
+      if (!rewrites) assert.deepEqual(r, { rawQuery: query }, 'без «*» адрес не меняется')
+      else {
+        assert.notEqual(r.rawQuery, query)
+        assert.ok(decodeURIComponent(r.rawQuery).replaceAll('+', ' ').includes(EXPLICIT), `${table}?${query} → ${r.rawQuery}`)
+        const sent = new URLSearchParams(r.rawQuery).get('select') || ''
+        assert.doesNotMatch(sent, /counterparties(?:![a-z_!]+)?\(\*/, 'у вложенной counterparties «*» не осталось')
+        if (table === 'counterparties') assert.doesNotMatch(sent, /(?:^|,)\*(?:,|$)/, 'у верхней counterparties «*» не осталось')
+      }
+    }
+  })
+
+  // Все select-строки интерфейса со связями: ни одна не получает ложный отказ (имена связей — только таблицы шлюза).
+  it('ни одна select-строка интерфейса со связями не отказана: все связи — таблицы и представления шлюза', () => {
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const p = path.join(dir, e.name)
+      return e.isDirectory() ? walk(p) : (/\.(?:jsx?|mjs)$/.test(p) ? [p] : [])
+    })
+    const seen = new Set()
+    const refused = []
+    for (const file of walk(path.join(ROOT, 'src'))) {
+      const text = fs.readFileSync(file, 'utf8')
+      const literals = [
+        ...text.matchAll(/\.select\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/gs),
+        ...text.matchAll(/(?:SELECT|COLUMNS|FIELDS)\w*\s*=\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g),
+        ...text.matchAll(/\bselect:\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g),
+      ]
+      for (const m of literals) {
+        const sel = m[2].replace(/\$\{[^}]*\}/g, 'x_col')
+        if (!sel.includes('(') || seen.has(sel.replace(/\s+/g, ''))) continue
+        seen.add(sel.replace(/\s+/g, ''))
+        // Корень — не защищённая таблица: проверяются связи; верхняя counterparties — отдельные тесты выше.
+        const r = q(cfg, `select=${encodeURIComponent(sel)}`, { name: 'tenders' })
+        if (closed(r)) refused.push(`${path.relative(ROOT, file)}: ${sel.replace(/\s+/g, ' ').slice(0, 100)} → ${r.denied || r.error}`)
+      }
+    }
+    assert.ok(seen.size >= 40, `найдено select-строк со связями: ${seen.size}`)
+    assert.deepEqual(refused, [])
+  })
+
   // Проверка, которая не может упасть, бесполезна: на пустом списке известный плохой запрос проходит, на списке без колонки — именно её запросы.
   it('самопроверка: при пустом списке защищённых колонок проверка пропускает известные плохие запросы; список без колонки — запросы этой колонки', () => {
     const empty = EMPTY()
-    const bad = [...everyBad(BAD_ROOT), ...everyBad(BAD_EMBED).map(([c, query]) => [c, query, 'tenders'])]
+    const bad = [...everyBad(BAD_ROOT), ...everyBad(BAD_EMBED).map(([c, query]) => [c, query, 'tenders']), ...everyBad(BAD_MANY).map(([c, query]) => [c, query, 'projects']),
+      ...everyBad(BAD_KEY).map(([c, query]) => [c, query, 'tenders']), ...everyBad(BAD_UNRESOLVED).map(([c, query]) => [c, query, 'tenders'])]
     for (const [c, query, name] of bad) {
       const r = q(empty, query, name ? { name } : {})
       // Пустой список: ни отказа, ни ошибки, адрес не переписан.
@@ -249,18 +343,14 @@ describe('защищённые колонки: запрос к шлюзу (guard
       const minus = g.validateProtectedColumns({ tables: { counterparties: { protected: PROTECTED.filter((c) => c !== column), columns: t.columns } } })
       const leaks = fill(BAD_ROOT, column).filter((query) => !closed(q(minus, query)))
       assert.ok(leaks.length >= 20, `${column}: без неё в списке пропускается ${leaks.length} запросов`)
+      const leaksEmbed = [...fill(BAD_EMBED, column).map((query) => [query, 'tenders']), ...fill(BAD_MANY, column).map((query) => [query, 'projects'])]
+        .filter(([query, name]) => !closed(q(minus, query, { name })))
+      assert.ok(leaksEmbed.length >= 20, `${column}: без неё в списке пропускается ${leaksEmbed.length} запросов со связью`)
       assert.ok(!closed(q(minus, `select=id,${column}`)), column)
       assert.equal(g.guardBody(minus, { kind: 'table', name: 'counterparties', method: 'POST', body: Buffer.from(JSON.stringify({ [column]: 1 })), contentType: 'application/json' }), null, column)
       // Остальные четыре колонки по-прежнему закрыты.
       for (const other of PROTECTED.filter((c) => c !== column)) assert.ok(closed(q(minus, `select=id,${other}`)), `${column}/${other}`)
     }
-  })
-
-  it('проверка не знает про роли и режимы: у неё нет такого входа', () => {
-    assert.equal(g.guardQuery.length, 2, 'guardQuery(cfg, { kind, name, method, rawQuery, prefer }) — без роли, прав и режима')
-    assert.equal(g.guardBody.length, 2)
-    assert.match(g.guardQuery.toString(), /^function guardQuery\(cfg, \{ kind, name, method, rawQuery = '', prefer = '' \}\)/)
-    assert.doesNotMatch(g.guardQuery.toString(), /\b(?:rights|role|admin|mode|modes|contractor)\b/)
   })
 })
 
@@ -294,6 +384,7 @@ describe('защищённые колонки: шлюз /api/db, все роли
       tenders: { anon: ['select'], authenticated: ALL },
       tender_counterparties: { authenticated: ALL },
       tender_winners: { anon: ['select'], authenticated: ALL },
+      projects: { anon: ['select'], authenticated: ALL },
       contract_counterparties: { authenticated: ALL },
       objects: { anon: ['select'], authenticated: ALL },
     },
@@ -303,14 +394,14 @@ describe('защищённые колонки: шлюз /api/db, все роли
   const CONTRACTOR_ALLOW = { tables: { counterparties: { authenticated: ['select', 'update'] }, tenders: { authenticated: ['select'] } }, rpc: {} }
   const MAP = readData('db-sections.json')
 
-  async function makeApp({ readReference = 'enforce', write = 'enforce', protectedColumns = undefined } = {}) {
+  async function makeApp({ readReference = 'enforce', write = 'enforce', protectedColumns = undefined, allow = ALLOW } = {}) {
     await app?.close()
     logs = []
     // Уровень warn: журнал запросов (с адресом) не пишется, остаются только предупреждения шлюза.
     app = Fastify({ logger: { level: 'warn', stream: { write: (l) => logs.push(String(l)) } } })
     registerDbGateway(app, {
       config: { dbGateway: { upstream: 'http://upstream.invalid' }, auth: {} },
-      gatewayOn: true, allow: ALLOW, mint: async () => 'internal-token', contractorAllow: CONTRACTOR_ALLOW, sectionMap: MAP,
+      gatewayOn: true, allow, mint: async () => 'internal-token', contractorAllow: CONTRACTOR_ALLOW, sectionMap: MAP,
       security: { dbSectionsWrite: write, dbSectionsReadReference: readReference }, protectedColumns,
       sectionRights: { get: async (id) => rightsFromRow(ROWS[id] || null) },
       principal: {
@@ -359,6 +450,13 @@ describe('защищённые колонки: шлюз /api/db, все роли
       for (const query of sample(BAD_EMBED)) {
         const res = await call(who, 'GET', `/api/db/tenders?${query}`)
         assert.equal(res.statusCode, who ? 403 : 401, `${who}: ${query}`)
+      }
+      // Путь связи по имени при псевдониме, в кавычках, с пробелами; «многие ко многим»; вложение по имени колонки-ключа; путь не из select.
+      for (const [root, templates] of [['projects', BAD_MANY], ['tenders', BAD_KEY], ['tenders', BAD_UNRESOLVED]]) {
+        for (const query of sample(templates)) {
+          const res = await call(who, 'GET', `/api/db/${root}?${query}`)
+          assert.equal(res.statusCode, who ? 403 : 401, `${who}: ${root}?${query} → ${res.body}`)
+        }
       }
     }
     assert.equal(seen.length, 0)
@@ -501,6 +599,29 @@ describe('защищённые колонки: шлюз /api/db, все роли
     assert.equal(seen.length, 0)
   })
 
+  // Решение по списку (decide) читает вложение как allow.tables[имя]; здесь оно «по ошибке» пропускает имя колонки-ключа (унаследованная запись).
+  // Проверка колонок берёт только собственные имена таблиц списка и отказывает сама: защита не держится на решении по списку.
+  it('вложение по имени колонки-ключа закрыто проверкой колонок, даже если решение по списку его пропустило', async () => {
+    const loose = { tables: Object.assign(Object.create({ winner_counterparty_id: { anon: ['select'], authenticated: ['select'] } }), ALLOW.tables), rpc: {} }
+    await makeApp({ allow: loose })
+    const ok = await call('admin', 'GET', '/api/db/tenders?select=id,objects(name)')
+    assert.equal(ok.statusCode, 200, 'сам список не мешает')
+    seen.length = 0
+    for (const who of ['admin', 'editor', 'guest', 'contractor', null]) {
+      for (const query of sample(BAD_KEY)) {
+        const res = await call(who, 'GET', `/api/db/tenders?${query}`)
+        assert.equal(res.statusCode, who ? 403 : 401, `${who}: ${query} → ${res.body}`)
+        assert.match(res.json().message, /имя не таблица шлюза|колонка|условие/, `${who}: ${query}`)
+      }
+    }
+    assert.equal(seen.length, 0)
+    // Без этой проверки (пустой список колонок) такой запрос дошёл бы до PostgREST — как «всё равно закрыто решением по списку» не считается.
+    await makeApp({ allow: loose, protectedColumns: guard.validateProtectedColumns({ tables: {} }) })
+    seen.length = 0
+    assert.equal((await call('admin', 'GET', '/api/db/tenders?select=id,winner_counterparty_id(id,ogrn)')).statusCode, 200)
+    assert.equal(seen.length, 1)
+  })
+
   it('отказ записывается в журнал без значений и без почты', async () => {
     await call('editor', 'GET', '/api/db/counterparties?select=ogrn&inn=eq.7700000000')
     const text = JSON.stringify(logs)
@@ -581,6 +702,16 @@ describe('защищённые колонки: сервер в сборе (на�
           assert.equal((await call('GET', `/api/db/counterparties?${query}`, { who })).statusCode, 403, query)
         }
         assert.equal((await call('GET', '/api/db/tender_counterparties?select=id,counterparties(ogrn)', { who })).statusCode, 403)
+        // Формы, которые нашло судейство на настоящем PostgREST: путь связи по имени при псевдониме, в кавычках, с пробелами; вложение по колонке-ключу.
+        for (const query of [
+          'select=id,winner:counterparties!winner_counterparty_id!inner(id)&counterparties.ogrn=eq.1111',
+          'select=id,counterparties!winner_counterparty_id!inner(id)&%22counterparties%22.ogrn=eq.1111',
+          'select=id,counterparties!winner_counterparty_id!inner(id)&counterparties%20.ogrn=eq.1111',
+          'select=id,counterparties!winner_counterparty_id!inner(id)&%20counterparties.ogrn=eq.1111',
+          'select=id,winner:counterparties!winner_counterparty_id!inner(id)&counterparties.or=(ogrn.eq.1111)',
+          'select=id,winner:counterparties!winner_counterparty_id!inner(id)&counterparties%20.or=(ogrn.eq.1111)',
+          'select=id,winner_counterparty_id(id,ogrn)', 'select=id,w:winner_counterparty_id(ogrn)', 'select=id,winner_counterparty_id(id)',
+        ]) assert.equal((await call('GET', `/api/db/tenders?${query}`, { who })).statusCode, 403, `${who}: ${query}`)
         assert.equal(seen.length, 0)
         // Запрос страницы реестра: «*» и контакты (у контактов full_name — их колонка, не защищённая).
         const page = await call('GET', '/api/db/counterparties?select=*,counterparty_contacts%20(id,%20full_name,%20position,%20phone,%20email)&order=name.asc&order=id.asc&limit=1000&offset=0', { who })

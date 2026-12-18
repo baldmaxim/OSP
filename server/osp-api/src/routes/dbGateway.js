@@ -32,7 +32,8 @@
 // Защищённые колонки (src/lib/dbProtectedColumns.js, список src/data/db-protected-columns.json): колонки Контур.Фокус, ОГРН и полное
 // наименование контрагента обычным путём шлюза не читаются и не пишутся ни у кого — любая роль, любой режим проверки разделов,
 // включая администратора и аноним. «*» у таких таблиц переписывается в явный перечень базовых колонок. Проверка стоит сразу после
-// списка allow.json, до прав разделов и профиля недоверенного: ни один из них её не отключает.
+// списка allow.json, до прав разделов и профиля недоверенного: ни один из них её не отключает. Вложение, чьё имя не таблица шлюза
+// (например, имя колонки-ключа: «winner_counterparty_id(id, ogrn)»), она отказывает сама, не полагаясь на список allow.json.
 //
 // Отказы шлюза имеют тот же вид и коды, что отказы PostgREST: портал уже умеет их показывать.
 import { createHash } from 'node:crypto'
@@ -191,6 +192,8 @@ export function registerDbGateway(app, ctx) {
   const sectionMap = ctx.sectionMap || SECTION_MAP
   const contractorAllow = ctx.contractorAllow || CONTRACTOR_ALLOW
   const protectedColumns = ctx.protectedColumns || PROTECTED_COLUMNS
+  // Имена таблиц и представлений шлюза: вложение с другим именем (колонка-ключ, функция) PostgREST тоже принимает за связь — проверка колонок его не пропускает.
+  const relations = new Set(Object.keys(allow?.tables || {}))
   // Режимы (src/config.js, parseSecurity): запись — enforce, справочное чтение — log первую неделю, чувствительное — всегда enforce.
   const modes = {
     write: ctx.security?.dbSectionsWrite || 'enforce',
@@ -303,7 +306,7 @@ export function registerDbGateway(app, ctx) {
       || (who.selfRegistered ? decide(SELF_REGISTERED_ALLOW, who.role, method, kind, name, { select: params.get('select') || '', prefer }) : null)
     if (denied) return send(reply, denied.status, denied.body)
     // Защищённые колонки — для всех ролей, до прав разделов; «*» у защищённых таблиц здесь же переписывается (адрес уйдёт в PostgREST уже таким).
-    const guard = guardQuery(protectedColumns, { kind, name, method, rawQuery, prefer })
+    const guard = guardQuery(protectedColumns, { kind, name, method, rawQuery, prefer, relations })
     if (guard.error) return send(reply, 400, pgError('PGRST100', guard.error))
     if (guard.denied) return denyProtected(request, reply, who, guard.denied)
     if (who.role === 'authenticated') {

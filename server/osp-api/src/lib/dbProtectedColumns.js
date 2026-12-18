@@ -5,19 +5,25 @@
 // зовёт эту проверку до прав разделов и не смотрит на роль. Список только сужает доступ: allow*.json и db-sections.json он
 // не расширяет. Читают такие колонки отдельные серверные методы, не шлюз.
 //
-// Чего не пропускает запрос к защищённой таблице (верхней или связанной в select на любой глубине, под псевдонимом, с подсказкой
-// связи и в развороте «...»):
-//   • колонку в select — по имени, с псевдонимом, приведением типа, json-путём, агрегатом; любой токен-идентификатор в записи
-//     колонки считается упоминанием (лишнее срабатывание на странной записи лучше пропуска);
-//   • колонку в фильтре — прямом, вложенном («связь.колонка»), внутри or / and / not.or / not.and на любой вложенности;
-//   • колонку в order (в том числе «связь(колонка)» и вложенный «связь.order»), в columns и on_conflict;
+// Что проверяется. Запрос разбирается, если у него есть связи в select (любой таблицы) или верхняя таблица защищена; запрос без
+// связей к незащищённой таблице уходит как есть. Для защищённой таблицы (верхней или связанной в select на любой глубине — под
+// псевдонимом, с подсказкой связи, в развороте «...») отказ получает:
+//   • колонка в select — по имени, с псевдонимом, приведением типа, json-путём; любой токен-идентификатор в записи колонки
+//     считается упоминанием (лишнее срабатывание на странной записи лучше пропуска);
+//   • колонка в фильтре — прямом, вложенном («связь.колонка»), внутри or / and / not.or / not.and на любой вложенности;
+//   • колонка в order (и «связь(колонка)», и вложенный «связь.order»), в columns и on_conflict;
 //   • ключ тела записи (объект или любой элемент массива); тело не JSON — тоже отказ.
+// Путь связи в условии, order, or и and PostgREST читает по имени ИЛИ псевдониму связи, без пробелов по краям и без двойных кавычек
+// вокруг имени: такие сегменты приводятся к одному виду, связь ищется и по псевдониму, и по имени отношения. Сегмент, который в select не
+// нашёлся, при защищённой таблице в запросе — отказ, а не откат к верхней таблице и не пропуск.
+// Связь по имени колонки-ключа («winner_counterparty_id(id, ogrn)») PostgREST тоже принимает за вложение в таблицу этого ключа.
+// Поэтому вложение, чьё имя не входит в известные таблицы шлюза (relations: allow.json), — отказ в любом запросе.
 // «*» в select (и пустой select у верхней таблицы) не отказ, а переписывается в явный перечень базовых колонок таблицы:
 // прежний интерфейс и закэшированные сборки продолжают работать. Ответ записи (Prefer: return=representation) без select
 // получает тот же перечень. Колонки, которых нет ни в перечне, ни в защищённых, «*» не раскрывает: новая колонка скрыта,
 // пока её не внесут (fail-closed).
 //
-// Чего проверка не делает: не трогает запросы, в которых защищённая таблица не упоминается, и не пересобирает их адрес.
+// Проверка сверена с настоящим PostgREST той версии, что на сервере: tests/db/protected-columns-postgrest.test.mjs.
 import fs from 'node:fs'
 
 const IDENT = /^[a-z_][a-z0-9_]*$/
@@ -66,6 +72,18 @@ export function loadProtectedColumns(url = PROTECTED_COLUMNS_URL) {
 // ── Разбор ───────────────────────────────────────────────────────────────────
 const tokensOf = (text) => String(text).toLowerCase().match(TOKEN) || []
 const hitIn = (table, text) => tokensOf(text).find((t) => table.protected.has(t)) || null
+const protectedIn = (cfg, text) => {
+  const tokens = tokensOf(text)
+  for (const t of cfg.tables.values()) { const hit = tokens.find((x) => t.protected.has(x)); if (hit) return hit }
+  return null
+}
+
+// Имя в пути связи как его читает PostgREST: без пробелов по краям и без двойных кавычек вокруг; регистр не различаем (лишнее совпадение — отказ).
+function normName(seg) {
+  let name = String(seg).trim()
+  if (name.length >= 2 && name.startsWith('"') && name.endsWith('"')) name = name.slice(1, -1).replace(/\\(.)/g, '$1').trim()
+  return name.toLowerCase()
+}
 
 // Разделение по запятым верхнего уровня: скобки и двойные кавычки (со слешем-экранированием) вложены.
 function splitTop(text) {
@@ -98,7 +116,7 @@ function splitTop(text) {
   return out.filter((s) => s !== '')
 }
 
-// Дерево select: { items: [{ raw } | { head, child }], byKey: Map(ключ связи → [узлы]) }. Пробелы убраны (как в dbSections.parseSelect).
+// Дерево select: { items: [{ raw } | { head, key, rel, child }], byName: Map(имя связи → [узлы]) }. Пробелы убраны (как в dbSections.parseSelect).
 function parseSelectTree(select) {
   const text = String(select ?? '').replace(/\s+/g, '') || '*'
   let i = 0
@@ -137,16 +155,16 @@ function headOf(head) {
   return { key: alias || name, rel: name }
 }
 
-// Узлам — имя таблицы, её запись в списке (или null), путь из ключей и индекс связей по ключу.
+// Узлам — имя таблицы, её запись в списке (или null), путь из ключей и индекс связей: по псевдониму и по имени отношения (как читает PostgREST).
 function annotate(cfg, node, rel, path) {
   node.tableName = rel
   node.table = cfg.tables.get(rel.toLowerCase()) || null
   node.path = path
-  node.byKey = new Map()
+  node.byName = new Map()
   for (const item of node.items) {
     if (!item.child) continue
     annotate(cfg, item.child, item.rel, [...path, item.key])
-    node.byKey.set(item.key, [...(node.byKey.get(item.key) || []), item.child])
+    for (const name of new Set([normName(item.key), normName(item.rel)])) node.byName.set(name, [...(node.byName.get(name) || []), item.child])
   }
 }
 
@@ -157,12 +175,12 @@ function eachNode(node, fn) {
 
 const reason = (node, what) => (node.path.length ? `${node.tableName} (связь ${node.path.join('.')}: ${what})` : `${node.tableName} (${what})`)
 
-// Дальше по ключам связей от этих узлов; keepLast — последний сегмент оставить колонке. → { nodes, used }.
+// Дальше по именам связей (сегменты уже приведены normName) от этих узлов; keepLast — последний сегмент оставить колонке. → { nodes, used }.
 function walk(from, segs, keepLast) {
   let nodes = from
   let used = 0
   while (used < segs.length - (keepLast ? 1 : 0)) {
-    const next = nodes.flatMap((n) => n.byKey.get(segs[used]) || [])
+    const next = nodes.flatMap((n) => n.byName.get(segs[used]) || [])
     if (next.length === 0) break
     nodes = next
     used += 1
@@ -170,20 +188,22 @@ function walk(from, segs, keepLast) {
   return { nodes, used }
 }
 
-// Условие or / and: «(поле.оператор.значение, and(…), not.or(…))». Поле — «колонка» или «связь.колонка». → текст отказа | null.
+// Условие or / and: «(поле.оператор.значение, and(…), not.or(…))». Поле — «колонка» (PostgREST путь связи внутри условия не разбирает, но
+// «связь.колонка» здесь тоже проверяется). → текст отказа | null.
 function logicProblem(nodes, value, depth = 0) {
   if (depth > MAX_DEPTH) throw new Error('слишком глубокая вложенность')
   const v = String(value).trim()
   if (!(v.startsWith('(') && v.endsWith(')'))) throw new Error('условие не в скобках')
-  for (const piece of splitTop(v.slice(1, -1))) {
+  for (const raw of splitTop(v.slice(1, -1))) {
+    const piece = raw.trim()
     const nested = /^(?:not\.)?(?:and|or)\((.*)\)$/s.exec(piece)
     if (nested) {
       const inner = logicProblem(nodes, `(${nested[1]})`, depth + 1)
       if (inner) return inner
       continue
     }
-    const segs = piece.split('.')
-    const op = segs.findIndex((s, idx) => idx >= 1 && FILTER_OPS.has(s.toLowerCase()))
+    const segs = piece.split('.').map(normName)
+    const op = segs.findIndex((s, idx) => idx >= 1 && FILTER_OPS.has(s))
     const field = op === -1 ? segs : segs.slice(0, op)
     const { nodes: reached, used } = walk(nodes, field, true)
     const spec = field.slice(used).join('.')
@@ -191,6 +211,8 @@ function logicProblem(nodes, value, depth = 0) {
       const hit = n.table && hitIn(n.table, spec)
       if (hit) return reason(n, `условие по колонке ${hit}`)
     }
+    // Путь связи внутри условия, которого в select нет: не угадываем, к какой таблице он относится.
+    if (field.length - used > 1) return reason(reached[0], `условие: связь ${field.slice(used, -1).join('.')} не найдена в select`)
   }
   return null
 }
@@ -198,11 +220,12 @@ function logicProblem(nodes, value, depth = 0) {
 // ── Запрос ───────────────────────────────────────────────────────────────────
 // Порядок order: «колонка[.asc|.desc][.nullsfirst|.nullslast]» и «связь(колонка)» (порядок по колонке связи). → текст отказа | null.
 function orderProblem(node, value) {
-  for (const item of splitTop(value)) {
+  for (const raw of splitTop(value)) {
+    const item = raw.trim()
     const own = node.table && hitIn(node.table, item)
     if (own) return reason(node, `order: колонка ${own}`)
-    const rel = /^([A-Za-z_][A-Za-z0-9_]*)\(([^)]*)\)/.exec(item)
-    for (const child of rel ? node.byKey.get(rel[1]) || [] : []) {
+    const rel = /^([^()]+)\(([^)]*)\)/.exec(item)
+    for (const child of rel ? node.byName.get(normName(rel[1])) || [] : []) {
       const inner = child.table && hitIn(child.table, rel[2])
       if (inner) return reason(child, `order: колонка ${inner}`)
     }
@@ -211,23 +234,29 @@ function orderProblem(node, value) {
 }
 
 // Параметры запроса, кроме select: условия, order, columns, on_conflict. → текст отказа | null; разбор условия может бросить ошибку.
-function paramsProblem(tree, rootTable, pairs) {
+// guarded — в запросе есть защищённая таблица (верхняя или связанная): проверяется всё. Без неё — только условия на колонку: путь связи,
+// которого в select нет, и колонка, названная защищённой у любой таблицы, — отказ (PostgREST такой путь отклоняет сам, но не полагаемся).
+// Путь связи, которого в select нет, при защищённой таблице — отказ: нельзя угадать, к какой из связей его отнесёт PostgREST.
+function paramsProblem(cfg, tree, rootTable, pairs, guarded) {
+  const unresolved = (what, path, columnText) => (guarded || protectedIn(cfg, columnText)
+    ? `${tree.tableName || 'запрос'} (${what}: связь ${path} не найдена в select)` : null)
   for (const [key, value] of pairs) {
     if (key === 'select') continue
-    const segs = key.split('.')
-    const last = segs[segs.length - 1].toLowerCase()
+    const segs = key.split('.').map(normName)
+    const last = segs[segs.length - 1]
     if (last === 'limit' || last === 'offset') continue
+    const logic = last === 'and' || last === 'or'
     if (segs.length === 1 && (last === 'columns' || last === 'on_conflict')) {
-      const hit = rootTable && hitIn(rootTable, value)
+      const hit = guarded && rootTable && hitIn(rootTable, value)
       if (hit) return reason(tree, `${last}: колонка ${hit}`)
       continue
     }
-    const logic = last === 'and' || last === 'or'
     if (logic || last === 'order') {
+      if (!guarded) continue
       // «связь.связь.order», «связь.or», «not.or»: путь — всё до последнего слова (и до not).
-      const pathLen = segs.length - 1 - (logic && segs[segs.length - 2]?.toLowerCase() === 'not' ? 1 : 0)
+      const pathLen = segs.length - 1 - (logic && segs[segs.length - 2] === 'not' ? 1 : 0)
       const { nodes, used } = walk([tree], segs.slice(0, pathLen), false)
-      if (used < pathLen) continue // связи с таким ключом в select нет — PostgREST отказывает сам
+      if (used < pathLen) return unresolved(logic ? 'условие' : 'order', segs.slice(used, pathLen).join('.'), value)
       for (const n of nodes) {
         const problem = logic ? logicProblem([n], value) : orderProblem(n, value)
         if (problem) return problem
@@ -241,23 +270,27 @@ function paramsProblem(tree, rootTable, pairs) {
       const hit = n.table && hitIn(n.table, spec)
       if (hit) return reason(n, `условие по колонке ${hit}`)
     }
+    if (segs.length - used > 1) {
+      const bad = unresolved('условие', segs.slice(used, -1).join('.'), last)
+      if (bad) return bad
+    }
   }
   return null
 }
 
 // Решение по запросу к шлюзу. → { rawQuery } (можно; адрес — возможно, переписанный), { denied } (отказ 403/401) или
-// { error } (запрос не разобрался — 400). Колонки защищённой таблицы в select, фильтрах, order, columns и on_conflict — отказ.
-export function guardQuery(cfg, { kind, name, method, rawQuery = '', prefer = '' }) {
+// { error } (запрос не разобрался — 400). relations — имена таблиц и представлений шлюза (allow.json): связь с другим именем
+// (в том числе имя колонки-ключа) — отказ; не задано — имена связей не проверяются (разбор без шлюза).
+export function guardQuery(cfg, { kind, name, method, rawQuery = '', prefer = '', relations = null }) {
   if (!cfg?.tables?.size) return { rawQuery }
   const rootTable = kind === 'table' ? cfg.tables.get(String(name).toLowerCase()) || null : null
   const pairs = [...new URLSearchParams(rawQuery)]
   const selects = pairs.filter(([k]) => k === 'select').map(([, v]) => v)
-  const mentioned = (text) => {
-    const flat = text.replace(/\s+/g, '').toLowerCase()
-    return [...cfg.tables.keys()].some((t) => flat.includes(t))
-  }
-  // Защищённая таблица не упоминается ни верхней, ни в select — запрос не наш: ни разбора, ни правки адреса.
-  if (!rootTable && !selects.some(mentioned)) return { rawQuery }
+  const embeds = selects.some((s) => s.includes('('))
+  // Условие на колонку связи («связь.колонка»); or, and, order, limit и offset этой связи в запросе без защищённой таблицы ничего не читают.
+  const dotted = pairs.some(([k]) => k !== 'select' && k.includes('.') && !/(?:^|\.)(?:not\.)?(?:and|or|order|limit|offset)$/i.test(k.trim()))
+  // Нет защищённой верхней таблицы, связей и условий с путём — разбирать нечего.
+  if (!rootTable && !embeds && !dotted) return { rawQuery }
   if (selects.length > 1) return { denied: `${rootTable ? String(name) : 'select'} (повторный параметр select)` }
 
   let tree
@@ -268,11 +301,15 @@ export function guardQuery(cfg, { kind, name, method, rawQuery = '', prefer = ''
   }
   annotate(cfg, tree, rootTable ? String(name) : '', [])
 
-  // select: колонки защищённых узлов (верхнего и связанных); «*» — запоминаем для переписывания.
+  // select: связи только с известными именами; колонки защищённых узлов (верхнего и связанных); «*» — запоминаем для переписывания.
   let star = false
+  let guarded = Boolean(rootTable)
   let problem = null
   eachNode(tree, (n) => {
-    if (problem || !n.table) return
+    if (problem) return
+    if (n !== tree && relations && !relations.has(n.tableName)) { problem = `${n.tableName} (связь ${n.path.join('.')}: имя не таблица шлюза)`; return }
+    if (!n.table) return
+    guarded = true
     for (const item of n.items) {
       if (item.child) continue
       if (item.raw === '*') { star = true; continue }
@@ -282,8 +319,9 @@ export function guardQuery(cfg, { kind, name, method, rawQuery = '', prefer = ''
     }
   })
   if (problem) return { denied: problem }
+  if (!guarded && !dotted) return { rawQuery }
   try {
-    problem = paramsProblem(tree, rootTable, pairs)
+    problem = paramsProblem(cfg, tree, rootTable, pairs, guarded)
   } catch (err) {
     return { error: `условие: ${err.message}` }
   }
@@ -342,7 +380,7 @@ export function guardBody(cfg, { kind, name, method, body, contentType = '' }) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return 'тело — не объект'
     for (const key of Object.keys(row)) {
       const hit = hitIn(table, key)
-      if (hit) return `колонка ${key}`
+      if (hit) return `колонка ${hit}`
     }
   }
   return null
