@@ -8,8 +8,13 @@
 --      пробельных символов (в том числе неразрывных), поэтому правка одного форматирования отчёт не трогает. Триггер срабатывает в
 --      той же транзакции, что и правка карточки или запись «Обмена справочников».
 --   3. Журнал базы (osp_private.data_audit_log, 20270121). Триггер таблицы сам решает, какие столбцы в журнал не попадают:
---      список исключений — аргументы триггера (TG_ARGV). Для public.counterparties исключены пять новых столбцов на INSERT, UPDATE и
---      DELETE; обновление, затронувшее только их, записи в журнале не оставляет. Остальные таблицы и столбцы журналируются как раньше.
+--      список исключений — аргументы триггера (TG_ARGV). Для public.counterparties пять новых столбцов исключены из значений на
+--      INSERT, UPDATE и DELETE: в changes нет ни ключей, ни старых и новых значений этих столбцов. Вместо них пишется ключ
+--      _hidden_columns — список ИМЁН столбцов по возрастанию кодов символов (COLLATE "C"): при UPDATE изменившихся исключённых, при INSERT и DELETE заполненных.
+--      Так по журналу видно, когда и кем (автор, программа, время — как у любой записи) менялись ogrn, full_name и отчёт, в том числе
+--      после того как запись задания импорта удалена по сроку хранения, но не что в них было. Обновление, затронувшее только эти
+--      столбцы, записывается (changes = {"_hidden_columns": [...]}); одинаковая форма на все три операции. Ключа нет, если список
+--      пуст: запись обычной карточки и записи других таблиц — как до миграции. Остальные столбцы журналируются как раньше.
 --   4. «Обмен справочников» (20270316) пять новых столбцов не пишет и не читает как отслеживаемые: список столбцов вида задан явно
 --      (osp_private.rx_spec), неизвестное поле строки — ошибка строки. Отдельной правки не нужно.
 --   5. osp_private.counterparty_focus_import_jobs — закрытая таблица заданий импорта XLSX: ход обработки, захват воркером, итог и
@@ -48,6 +53,9 @@ ALTER TABLE public.counterparties ADD CONSTRAINT counterparties_focus_consistent
 -- ── 2. Инвалидация при смене ИНН и КПП ─────────────────────────────────────────────────────────────────────────────────────
 -- Пробельные символы — как \s в JavaScript клиента (в том числе U+00A0, U+202F, U+FEFF): \s самой базы неразрывные пробелы
 -- не всегда считает. Пустое значение и NULL равны: пустой ИНН без отчёта сравнивать не с чем.
+-- ЛОВУШКА для записи отчёта (воркер, этап C): триггер срабатывает по значениям NEW, и если один UPDATE одновременно меняет ИНН или
+-- КПП (по нормализованному значению) и пишет отчёт, то записанные отчёт, даты, ogrn и full_name он обнулит — как при правке
+-- карточки. Отчёт пишется отдельным UPDATE, без смены ИНН и КПП в нём (смена идентификатора — до записи, не вместе с ней).
 CREATE OR REPLACE FUNCTION osp_private.counterparties_focus_invalidate() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, pg_temp
@@ -77,7 +85,7 @@ CREATE TRIGGER counterparties_focus_invalidate BEFORE UPDATE OF inn, kpp ON publ
   FOR EACH ROW EXECUTE FUNCTION osp_private.counterparties_focus_invalidate();
 
 -- ── 3. Журнал базы: столбцы, которые в него не попадают ──────────────────────────────────────────────────────────────────────
--- Тело — прежнее (20270121) плюс список исключений из аргументов триггера. Без аргументов поведение прежнее.
+-- Тело — прежнее (20270121) плюс список исключений из аргументов триггера и перечень их имён. Без аргументов поведение прежнее.
 CREATE OR REPLACE FUNCTION osp_private.data_audit_row() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = public, pg_temp
@@ -87,21 +95,30 @@ DECLARE
   v_row uuid;
   v_skip text[] := ARRAY['updated_at', 'row_version'];
   v_hide text[] := CASE WHEN TG_NARGS > 0 THEN TG_ARGV ELSE ARRAY[]::text[] END;
+  v_hidden text[];
 BEGIN
   IF TG_OP = 'UPDATE' THEN
-    SELECT jsonb_object_agg(n.key, jsonb_build_array(o.value, n.value)) INTO v_changes
+    SELECT jsonb_object_agg(n.key, jsonb_build_array(o.value, n.value)) FILTER (WHERE NOT (n.key = ANY (v_hide))),
+           array_agg(n.key ORDER BY n.key COLLATE "C") FILTER (WHERE n.key = ANY (v_hide))
+      INTO v_changes, v_hidden
       FROM jsonb_each(to_jsonb(NEW)) n
       JOIN jsonb_each(to_jsonb(OLD)) o ON o.key = n.key
-     WHERE n.value IS DISTINCT FROM o.value AND NOT (n.key = ANY (v_skip)) AND NOT (n.key = ANY (v_hide));
-    IF v_changes IS NULL THEN RETURN NULL; END IF;
+     WHERE n.value IS DISTINCT FROM o.value AND NOT (n.key = ANY (v_skip));
     v_row := NEW.id;
   ELSIF TG_OP = 'INSERT' THEN
     v_changes := to_jsonb(NEW) - v_hide;
+    SELECT array_agg(h ORDER BY h COLLATE "C") INTO v_hidden FROM unnest(v_hide) h WHERE coalesce(jsonb_typeof(to_jsonb(NEW) -> h), 'null') <> 'null';
     v_row := NEW.id;
   ELSE
     v_changes := to_jsonb(OLD) - v_hide;
+    SELECT array_agg(h ORDER BY h COLLATE "C") INTO v_hidden FROM unnest(v_hide) h WHERE coalesce(jsonb_typeof(to_jsonb(OLD) -> h), 'null') <> 'null';
     v_row := OLD.id;
   END IF;
+  -- Исключённые столбцы — только именами, без значений.
+  IF v_hidden IS NOT NULL THEN
+    v_changes := coalesce(v_changes, '{}'::jsonb) || jsonb_build_object('_hidden_columns', to_jsonb(v_hidden));
+  END IF;
+  IF v_changes IS NULL THEN RETURN NULL; END IF;
   PERFORM osp_private.data_audit_write(TG_TABLE_NAME, v_row, TG_OP, auth.uid(),
                                        current_setting('application_name', true), v_changes);
   RETURN NULL;
@@ -146,7 +163,14 @@ CREATE TABLE IF NOT EXISTS osp_private.counterparty_focus_import_jobs (
   CONSTRAINT counterparty_focus_import_jobs_result_check CHECK (status <> 'succeeded' OR result IS NOT NULL),
   CONSTRAINT counterparty_focus_import_jobs_sha256_check CHECK (file_sha256 ~ '^[0-9a-f]{64}$'),
   CONSTRAINT counterparty_focus_import_jobs_size_check CHECK (file_size > 0),
-  CONSTRAINT counterparty_focus_import_jobs_attempts_check CHECK (attempts >= 0 AND attempts <= max_attempts)
+  CONSTRAINT counterparty_focus_import_jobs_attempts_check CHECK (attempts >= 0 AND attempts <= max_attempts),
+  CONSTRAINT counterparty_focus_import_jobs_max_attempts_check CHECK (max_attempts >= 1),
+  -- Ожидающее и выполняющееся задание держит файл, размер которого записан; завершённое — срок хранения итога и ключа повтора.
+  CONSTRAINT counterparty_focus_import_jobs_file_check CHECK (status IN ('succeeded', 'failed') OR (file_bytes IS NOT NULL AND octet_length(file_bytes) = file_size)),
+  CONSTRAINT counterparty_focus_import_jobs_retain_check CHECK (status NOT IN ('succeeded', 'failed') OR retain_until IS NOT NULL),
+  CONSTRAINT counterparty_focus_import_jobs_failed_check CHECK (status <> 'failed' OR error_code IS NOT NULL),
+  -- Ключ повтора без отпечатка запроса не даёт отличить повтор от конфликта.
+  CONSTRAINT counterparty_focus_import_jobs_idempotency_check CHECK (idempotency_key IS NULL OR (request_fingerprint IS NOT NULL AND char_length(idempotency_key) BETWEEN 1 AND 200))
 );
 COMMENT ON TABLE osp_private.counterparty_focus_import_jobs IS
   'Задания импорта отчёта Контур.Фокус (XLSX): ход обработки воркером, итог и временный файл; закрытая схема, только служебные операции';

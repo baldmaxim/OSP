@@ -204,6 +204,7 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     const latest = latestScopesMigration()
     assert.deepEqual(latest.rates, lib.RATE_RESOURCE_CODES, latest.name)
     assert.deepEqual(latest.dedicated, lib.DEDICATED_SCOPES, latest.name)
+    assert.deepEqual(latest.counterparties, ['counterparties_read', 'counterparties_focus_read', 'counterparties_focus_import'], latest.name)
     assert.deepEqual(lib.RESOURCE_CODES, [...latest.rates, ...latest.dedicated], `${latest.name}: перечень прав сервера совпадает с ограничением базы`)
 
     await issue({ name: 'Проверка правил', scopes: ['kp'] })

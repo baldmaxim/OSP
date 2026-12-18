@@ -62,11 +62,12 @@ checks(n, ok, what) as (
        'смена ИНН или КПП: триггер BEFORE UPDATE OF inn, kpp сравнивает значения без пробельных символов (в том числе неразрывных)'
   union all
   select 4, exists (select 1 from fn where name = 'data_audit_row' and not prosecdef
-                      and prosrc like '%TG_ARGV%' and prosrc like '%v_hide%' and prosrc like '%to_jsonb(NEW) - v_hide%' and prosrc like '%to_jsonb(OLD) - v_hide%')
+                      and prosrc like '%TG_ARGV%' and prosrc like '%v_hide%' and prosrc like '%to_jsonb(NEW) - v_hide%' and prosrc like '%to_jsonb(OLD) - v_hide%'
+                      and prosrc like '%_hidden_columns%')
        and exists (select 1 from trg where name = 'osp_data_audit' and tgenabled in ('O', 'A') and tgtype = 29
                    and tgfoid = to_regprocedure('osp_private.data_audit_row()')
                    and def like '%data_audit_row(''focus_data'', ''focus_report_date'', ''focus_imported_at'', ''ogrn'', ''full_name'')%'),
-       'журнал базы: у public.counterparties в журнал не попадают focus_data, focus_report_date, focus_imported_at, ogrn, full_name (INSERT, UPDATE, DELETE)'
+       'журнал базы: у public.counterparties значения focus_data, focus_report_date, focus_imported_at, ogrn, full_name в журнал не попадают (INSERT, UPDATE, DELETE) — только имена в _hidden_columns'
   union all
   select 5, (select count(*) from jobs where relrowsecurity and relforcerowsecurity and relacl is null
        and (select count(*) from pg_policy p where p.polrelid = jobs.oid) = 1
@@ -87,7 +88,7 @@ checks(n, ok, what) as (
        and (select count(*) from jcols) = 21,
        'таблица заданий импорта: 21 столбец по контракту этапов'
   union all
-  select 7, (select count(*) from cons where valid and contype = 'c' and name like 'counterparty\_focus\_import\_jobs\_%') = 7
+  select 7, (select count(*) from cons where valid and contype = 'c' and name like 'counterparty\_focus\_import\_jobs\_%') = 12
        and exists (select 1 from cons where name = 'counterparty_focus_import_jobs_status_check' and def like '%status=ANY(ARRAY[''queued''::text,''running''::text,''succeeded''::text,''failed''::text])%')
        and exists (select 1 from cons where name = 'counterparty_focus_import_jobs_terminal_check'
                    and def like '%status<>ALL(ARRAY[''succeeded''::text,''failed''::text])%file_bytesISNULL%finished_atISNOTNULL%')
@@ -98,8 +99,17 @@ checks(n, ok, what) as (
        and exists (select 1 from cons where name = 'counterparty_focus_import_jobs_sha256_check' and def like '%file_sha256~''^[0-9a-f]{64}$''%')
        and exists (select 1 from cons where name = 'counterparty_focus_import_jobs_size_check' and def like '%file_size>0%')
        and exists (select 1 from cons where name = 'counterparty_focus_import_jobs_attempts_check' and def like '%attempts>=0%attempts<=max_attempts%')
+       and exists (select 1 from cons where name = 'counterparty_focus_import_jobs_max_attempts_check' and def like '%max_attempts>=1%')
+       and exists (select 1 from cons where name = 'counterparty_focus_import_jobs_file_check'
+                   and def like '%status=ANY(ARRAY[''succeeded''::text,''failed''::text])%file_bytesISNOTNULL%octet_length(file_bytes)=file_size%')
+       and exists (select 1 from cons where name = 'counterparty_focus_import_jobs_retain_check'
+                   and def like '%status<>ALL(ARRAY[''succeeded''::text,''failed''::text])%retain_untilISNOTNULL%')
+       and exists (select 1 from cons where name = 'counterparty_focus_import_jobs_failed_check'
+                   and def like '%status<>''failed''::text%error_codeISNOTNULL%')
+       and exists (select 1 from cons where name = 'counterparty_focus_import_jobs_idempotency_check'
+                   and def like '%idempotency_keyISNULL%request_fingerprintISNOTNULL%char_length(idempotency_key)>=1%char_length(idempotency_key)<=200%')
        and exists (select 1 from cons where contype = 'f' and valid and confdeltype = 'c' and confrelid = to_regclass('osp_private.api_keys')),
-       'задания импорта: статус из четырёх, конечный — без файла и с временем завершения, running — с токеном и сроком, succeeded — с итогом, sha256, размер, попытки; ключ API — каскадом'
+       'задания импорта: статус из четырёх; ожидающее и выполняющееся — с файлом нужного размера; конечное — без файла, с временем завершения и сроком хранения; failed — с кодом ошибки; running — с токеном и сроком; succeeded — с итогом; sha256, размер, попытки, ключ повтора с отпечатком запроса; ключ API — каскадом'
   union all
   select 8, exists (select 1 from idx where name = 'counterparty_focus_import_jobs_idem_idx' and def like '%UNIQUE INDEX%(api_key_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)%')
        and exists (select 1 from idx where name = 'counterparty_focus_import_jobs_claim_idx' and def like '%(status, not_before, created_at)%')

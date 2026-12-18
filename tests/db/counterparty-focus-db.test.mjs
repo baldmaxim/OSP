@@ -9,11 +9,13 @@
 //   • согласованность отчёта: три поля вместе; объект ровно с шестью ключами; частично заполненный отчёт и другие формы отклоняются;
 //   • инвалидация: смена ИНН очищает отчёт, даты, ОГРН и полное наименование; смена КПП — отчёт и даты; правка форматирования
 //     (обычные и неразрывные пробелы) и других полей — ничего; то же при записи через ref_exchange_apply; обмен новые поля не пишет;
-//   • журнал базы: после двух «импортов», смены ИНН и удаления в нём нет ни ключей, ни значений новых полей; штатные поля и другие
-//     таблицы журналируются как прежде; обновление только новых полей записи не оставляет;
-//   • таблица заданий: ограничения, уникальность ключа повтора, каскад от ключа, закрытость (FORCE RLS, без выдач), индексы;
+//   • журнал базы: после двух «импортов», смены ИНН и удаления в нём нет значений новых полей и их ключей, но есть записи о смене с
+//     именами столбцов (changes._hidden_columns); штатные поля и другие таблицы журналируются как прежде;
+//   • таблица заданий: ограничения и инварианты статусов, файла, срока хранения и ключа повтора, уникальность ключа повтора, каскад от
+//     ключа, закрытость (FORCE RLS, без выдач), индексы;
 //   • индекс списка внешнего API;
 //   • семейство ключей «Контрагенты»: допустимые подмножества, смешение, source = 'env', смена семейства, прежние семейства;
+//     статический сторож: последние миграции с api_keys_scopes_check и триггерной функцией семейств содержат права всех прежних;
 //   • откаты: порядок (сначала ключи), отказ при каждом виде данных отдельно, чистая схема — прежние определения функции журнала,
 //     триггеров и ограничения ключей совпадают с теми, что были до наката; повторный накат после отката.
 // Нужны Docker и psql. Организации, ИНН (с верными контрольными цифрами), люди, ключи и файлы вымышлены.
@@ -111,6 +113,36 @@ describe('Контур.Фокус, схема: файлы миграций, пр
     assert.match(read(F.focusRollback), /сначала выполните откат 20270331_api_keys_counterparties/)
   })
 
+  it('семейства ключей: последняя миграция ограничения и триггерной функции содержит права всех прежних (чужая ветка не выкинет семейство молча)', () => {
+    const dir = file('migration', 'yandex')
+    const names = fs.readdirSync(dir).filter((f) => /^\d{8}_[a-z0-9_]+\.sql$/.test(f)).sort()
+    const literals = (text) => new Set([...text.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]))
+    const constraintOf = (n) => {
+      const body = stripComments(read(path.join(dir, n)))
+      const from = body.indexOf('ADD CONSTRAINT api_keys_scopes_check')
+      return from < 0 ? null : literals(body.slice(from, body.indexOf(';', from)))
+    }
+    const guardOf = (n) => {
+      const body = stripComments(read(path.join(dir, n)))
+      const from = body.indexOf('CREATE OR REPLACE FUNCTION osp_private.api_key_scope_family_guard()')
+      if (from < 0) return null
+      const start = body.indexOf('AS $$', from)
+      return literals(body.slice(start, body.indexOf('$$;', start + 5)))
+    }
+    const checks = [
+      ['ограничение api_keys_scopes_check', constraintOf, ['kp', 'supply', 'larix', 'estimat', 'doc_review', ...SCOPES]],
+      ['триггерная функция api_key_scope_family_guard', guardOf, ['estimat', 'doc_review', ...SCOPES]],
+    ]
+    for (const [what, pick, required] of checks) {
+      const defs = names.map((n) => [n, pick(n)]).filter(([, set]) => set)
+      assert.ok(defs.length >= 3, `${what}: определений ${defs.length}`)
+      const [lastName, last] = defs.at(-1)
+      const union = new Set(defs.slice(0, -1).flatMap(([, set]) => [...set]))
+      assert.deepEqual([...union].filter((l) => !last.has(l)), [], `${what}: в ${lastName} нет прав из прежних миграций — пересоберите список семейств`)
+      assert.deepEqual(required.filter((l) => !last.has(l)), [], `${what}: в ${lastName} нет известных семейств`)
+    }
+  })
+
   it('таблица заданий импорта шлюзу не открыта: нет ни в списке таблиц, ни в карте разделов, ни в списках подрядчика', () => {
     const dir = file('server', 'osp-api', 'src', 'data')
     for (const name of ['allow.json', 'db-sections.json', 'allow-contractor.json', 'allow-self-contractor.json']) {
@@ -182,8 +214,8 @@ describe('Контур.Фокус, схема: миграции на слепк�
       return id
     },
     // Карточка с принятым отчётом — как после записи воркера.
-    reported(id, { mark = 'метка-отчёта', ogrn = ogrn13('102770000001'), fullName = 'Общество с ограниченной ответственностью «Тест-Фокус»' } = {}) {
-      internal(`UPDATE public.counterparties SET focus_data = ${jlit(report(mark))}, focus_report_date = '2026-12-01', focus_imported_at = now(),
+    reported(id, { mark = 'метка-отчёта', ogrn = ogrn13('102770000001'), fullName = 'Общество с ограниченной ответственностью «Тест-Фокус»', date = '2026-12-01' } = {}) {
+      internal(`UPDATE public.counterparties SET focus_data = ${jlit(report(mark))}, focus_report_date = ${lit(date)}, focus_imported_at = now(),
         ogrn = ${lit(ogrn)}, full_name = ${lit(fullName)} WHERE id = ${lit(id)}`)
     },
     key(scopes, { source = 'portal', name = 'Ключ теста' } = {}) {
@@ -387,6 +419,17 @@ describe('Контур.Фокус, схема: миграции на слепк�
     internal(`UPDATE public.counterparties SET inn = CASE WHEN id = ${lit(cp)} THEN ${lit(inn10('770200204'))} ELSE inn END WHERE id IN (${lit(cp)}, ${lit(other)})`)
     assert.deepEqual(focusOf(cp), EMPTY)
     assert.deepEqual(focusOf(other), FULL(ogrn13('102770000005'), 'Полное имя Б'))
+    // Ловушка для записи отчёта: UPDATE, который меняет ИНН (или КПП) и пишет отчёт, получит пустой отчёт — триггер обнуляет записанное.
+    // Воркер пишет отчёт отдельным UPDATE, без смены ИНН и КПП.
+    const trap = seed.counterparty({ inn: inn10('770200205'), kpp: '770201005' })
+    internal(`UPDATE public.counterparties SET inn = ${lit(inn10('770200206'))}, ogrn = ${lit(ogrn13('102770000011'))}, full_name = 'Полное имя В',
+      focus_data = ${jlit(report('метка'))}, focus_report_date = '2026-12-01', focus_imported_at = now() WHERE id = ${lit(trap)}`)
+    assert.deepEqual(focusOf(trap), EMPTY, 'записанное вместе со сменой ИНН обнулено')
+    internal(`UPDATE public.counterparties SET kpp = '770201006', focus_data = ${jlit(report('метка'))}, focus_report_date = '2026-12-01',
+      focus_imported_at = now() WHERE id = ${lit(trap)}`)
+    assert.deepEqual(focusOf(trap), EMPTY, 'то же при смене КПП')
+    seed.reported(trap, { ogrn: ogrn13('102770000011'), fullName: 'Полное имя В' })
+    assert.deepEqual(focusOf(trap), FULL(ogrn13('102770000011'), 'Полное имя В'), 'отдельный UPDATE без смены ИНН и КПП — отчёт записан')
   })
 
   it('«Обмен справочников»: смена ИНН и КПП очищает отчёт в той же записи, прочие правки — нет; новые поля обмен не пишет', () => {
@@ -431,44 +474,68 @@ describe('Контур.Фокус, схема: миграции на слепк�
       and (r.after ?| array['ogrn', 'full_name', 'focus_data', 'focus_report_date', 'focus_imported_at'] or coalesce(r.before ?| array['ogrn', 'full_name', 'focus_data'], false))`), '0')
   })
 
-  it('журнал базы: после двух импортов, смены ИНН и удаления в нём нет новых полей; штатные поля и другие таблицы журналируются как прежде', () => {
-    const marks = ['МЕТКА-ИМПОРТ-1', 'МЕТКА-ИМПОРТ-2', 'МЕТКА-ПОЛНОЕ-1', 'МЕТКА-ПОЛНОЕ-2', 'МЕТКА-ВСТАВКА', 'МЕТКА-УДАЛЕНИЕ']
+  it('журнал базы: значения новых полей в нём не хранятся, но записи о смене есть и называют столбцы; штатные поля и другие таблицы — как прежде', () => {
+    const marks = ['МЕТКА-ИМПОРТ-1', 'МЕТКА-ИМПОРТ-2', 'МЕТКА-ПОЛНОЕ-1', 'МЕТКА-ПОЛНОЕ-2', 'МЕТКА-ВСТАВКА', 'МЕТКА-УДАЛЕНИЕ', 'МЕТКА-СМЕШАННАЯ']
+    const HIDDEN = [...FOCUS_COLUMNS].sort()
     const cp = seed.counterparty({ name: 'ООО «Тест-Журнал»', inn: inn10('770300001'), kpp: '770301001', notes: 'первая заметка' })
-    // Два «импорта» подряд — UPDATE полей отчёта, как у воркера.
+    // Два «импорта» подряд — UPDATE полей отчёта, как у воркера: каждый оставляет запись с именами столбцов, без значений.
     seed.reported(cp, { mark: marks[0], ogrn: ogrn13('102770000003'), fullName: marks[2] })
-    seed.reported(cp, { mark: marks[1], ogrn: ogrn13('102770000004'), fullName: marks[3] })
-    assert.equal(auditOf(cp).length, 1, 'импорты записей в журнале не оставили: только вставка карточки')
+    seed.reported(cp, { mark: marks[1], ogrn: ogrn13('102770000004'), fullName: marks[3], date: '2026-12-02' })
+    assert.deepEqual(auditOf(cp).map((e) => e.op), ['INSERT', 'UPDATE', 'UPDATE'])
+    assert.deepEqual(auditOf(cp)[1].changes, { _hidden_columns: HIDDEN }, 'первый импорт: только имена пяти столбцов')
+    assert.deepEqual(auditOf(cp)[2].changes, { _hidden_columns: HIDDEN }, 'второй импорт: то же')
+    // Штатное поле — как прежде; штатное вместе со скрытым — оба вида в одной записи; повтор тех же значений записи не оставляет.
     internal(`UPDATE public.counterparties SET notes = 'вторая заметка' WHERE id = ${lit(cp)}`)
-    seed.reported(cp, { mark: marks[0], ogrn: ogrn13('102770000003'), fullName: marks[2] })
+    internal(`UPDATE public.counterparties SET notes = 'третья заметка', ogrn = ${lit(ogrn13('102770000010'))} WHERE id = ${lit(cp)}`)
+    internal(`UPDATE public.counterparties SET ogrn = ogrn, focus_data = focus_data, updated_at = now() WHERE id = ${lit(cp)}`)
+    seed.reported(cp, { mark: marks[0], ogrn: ogrn13('102770000003'), fullName: marks[2], date: '2026-12-03' })
     internal(`UPDATE public.counterparties SET inn = ${lit(inn10('770300002'))} WHERE id = ${lit(cp)}`)
     assert.deepEqual(focusOf(cp), EMPTY)
     internal(`DELETE FROM public.counterparties WHERE id = ${lit(cp)}`)
     const entries = auditOf(cp)
-    assert.deepEqual(entries.map((e) => e.op), ['INSERT', 'UPDATE', 'UPDATE', 'DELETE'])
-    assert.deepEqual(Object.keys(entries[1].changes), ['notes'])
-    assert.deepEqual(entries[1].changes.notes, ['первая заметка', 'вторая заметка'])
-    assert.deepEqual(Object.keys(entries[2].changes), ['inn'], 'смена ИНН: в журнале только ИНН, очищенный отчёт не виден')
-    for (const e of [entries[0], entries[3]]) {
+    assert.deepEqual(entries.map((e) => e.op), ['INSERT', 'UPDATE', 'UPDATE', 'UPDATE', 'UPDATE', 'UPDATE', 'UPDATE', 'DELETE'])
+    assert.deepEqual(entries[3].changes, { notes: ['первая заметка', 'вторая заметка'] })
+    assert.deepEqual(entries[4].changes, { notes: ['вторая заметка', 'третья заметка'], _hidden_columns: ['ogrn'] })
+    assert.deepEqual(entries[5].changes, { _hidden_columns: HIDDEN }, 'третий импорт после правок — снова только имена')
+    assert.deepEqual(entries[6].changes, { inn: [inn10('770300001'), inn10('770300002')], _hidden_columns: HIDDEN },
+      'смена ИНН: ИНН со значениями, очищенный отчёт — именами столбцов')
+    for (const e of [entries[0], entries[7]]) {
       assert.equal(e.changes.name, 'ООО «Тест-Журнал»')
+      assert.equal('_hidden_columns' in e.changes, false, `${e.op}: у карточки без отчёта списка скрытых столбцов нет`)
       for (const col of FOCUS_COLUMNS) assert.equal(col in e.changes, false, `${e.op}: ${col} в журнале`)
     }
-    // Вставка и удаление строки с заполненным отчётом.
+    // Вставка и удаление строки с заполненным отчётом: значения не попадают, имена заполненных столбцов — да.
     const full = newId('cp')
     internal(`INSERT INTO public.counterparties (id, name, inn, ogrn, full_name, focus_data, focus_report_date, focus_imported_at)
       VALUES (${lit(full)}, 'ООО «Тест-Журнал-2»', ${lit(inn10('770300003'))}, ${lit(ogrn13('102770000007'))}, ${lit(marks[4])},
               ${jlit(report(marks[4]))}, '2026-12-01', now())`)
     assert.equal(focusOf(full).data, true)
     internal(`UPDATE public.counterparties SET full_name = ${lit(marks[5])}, focus_data = ${jlit(report(marks[5]))} WHERE id = ${lit(full)}`)
+    internal(`UPDATE public.counterparties SET full_name = NULL, focus_data = NULL, focus_report_date = NULL, focus_imported_at = NULL WHERE id = ${lit(full)}`)
+    internal(`UPDATE public.counterparties SET ogrn = ${lit(marks[6])}, full_name = ${lit(marks[6])}, focus_data = ${jlit(report(marks[6]))},
+      focus_report_date = '2026-12-02', focus_imported_at = now() WHERE id = ${lit(full)}`)
     internal(`DELETE FROM public.counterparties WHERE id = ${lit(full)}`)
-    assert.deepEqual(auditOf(full).map((e) => e.op), ['INSERT', 'DELETE'], 'обновление только полей отчёта записи не оставило')
-    // В журнале базы и в журнале карточки нет ни меток, ни имён новых полей.
+    const fullEntries = auditOf(full)
+    assert.deepEqual(fullEntries.map((e) => e.op), ['INSERT', 'UPDATE', 'UPDATE', 'UPDATE', 'DELETE'])
+    assert.deepEqual(fullEntries[0].changes._hidden_columns, HIDDEN, 'вставка: заполнены все пять')
+    assert.deepEqual(fullEntries[1].changes, { _hidden_columns: ['focus_data', 'full_name'] }, 'изменились только два из пяти')
+    assert.deepEqual(fullEntries[2].changes, { _hidden_columns: ['focus_data', 'focus_imported_at', 'focus_report_date', 'full_name'] }, 'очистка — тоже изменение')
+    assert.deepEqual(fullEntries[3].changes, { _hidden_columns: HIDDEN })
+    assert.deepEqual(fullEntries[4].changes._hidden_columns, HIDDEN, 'удаление: заполнены все пять')
+    for (const e of fullEntries) {
+      for (const col of FOCUS_COLUMNS) assert.equal(col in e.changes, false, `${e.op}: ${col} как ключ`)
+    }
+    // Ни значений, ни меток в журнале базы и в журнале карточки; в списках имён — только пять названных столбцов.
     for (const table of ['osp_private.data_audit_log', 'public.counterparty_audit_log']) {
       const text = sql(`select coalesce(string_agg(to_jsonb(l)::text, E'\\n'), '') from ${table} l`)
       for (const m of marks) assert.equal(text.includes(m), false, `${table}: метка ${m}`)
     }
     assert.equal(sql(`select count(*) from osp_private.data_audit_log where table_name = 'counterparties'
       and (changes ?| array['ogrn', 'full_name', 'focus_data', 'focus_report_date', 'focus_imported_at'])`), '0')
-    // Список исключений — аргумент триггера: без него функция пишет как прежде, с ним скрывает только названное.
+    assert.equal(sql(`select count(*) from osp_private.data_audit_log l where l.table_name = 'counterparties' and l.changes ? '_hidden_columns'
+      and (jsonb_typeof(l.changes -> '_hidden_columns') <> 'array' or exists (select 1 from jsonb_array_elements(l.changes -> '_hidden_columns') e
+           where jsonb_typeof(e) <> 'string' or (e #>> '{}') <> all (array['ogrn', 'full_name', 'focus_data', 'focus_report_date', 'focus_imported_at'])))`), '0')
+    // Список исключений — аргумент триггера: без него функция пишет как прежде, с ним скрывает значения только названного столбца.
     internal(`CREATE TABLE public.cf_audit_probe (id uuid PRIMARY KEY, secret text, note text);
       CREATE TABLE public.cf_audit_probe_hidden (id uuid PRIMARY KEY, secret text, note text);
       CREATE TRIGGER osp_data_audit AFTER INSERT OR UPDATE OR DELETE ON public.cf_audit_probe
@@ -480,18 +547,23 @@ describe('Контур.Фокус, схема: миграции на слепк�
       internal(`INSERT INTO public.${t} (id, secret, note) VALUES (${lit(pid)}, 'СЕКРЕТ-1', 'заметка')`)
       internal(`UPDATE public.${t} SET secret = 'СЕКРЕТ-2' WHERE id = ${lit(pid)}`)
       internal(`UPDATE public.${t} SET note = 'другая' WHERE id = ${lit(pid)}`)
+      internal(`UPDATE public.${t} SET note = note WHERE id = ${lit(pid)}`)
       internal(`DELETE FROM public.${t} WHERE id = ${lit(pid)}`)
     }
     const probe = (t) => internalJson(`select coalesce(jsonb_agg(jsonb_build_object('op', op, 'changes', changes) order by id), '[]'::jsonb)
       from osp_private.data_audit_log where table_name = '${t}' and row_id = ${lit(pid)}`)
     const plain = probe('cf_audit_probe')
-    assert.deepEqual(plain.map((e) => e.op), ['INSERT', 'UPDATE', 'UPDATE', 'DELETE'])
+    assert.deepEqual(plain.map((e) => e.op), ['INSERT', 'UPDATE', 'UPDATE', 'DELETE'], 'без аргументов — как прежде, пустое обновление не пишется')
     assert.deepEqual(plain[1].changes, { secret: ['СЕКРЕТ-1', 'СЕКРЕТ-2'] })
     assert.equal(plain[0].changes.secret, 'СЕКРЕТ-1')
+    assert.equal(JSON.stringify(plain).includes('_hidden_columns'), false)
     const hidden = probe('cf_audit_probe_hidden')
-    assert.deepEqual(hidden.map((e) => e.op), ['INSERT', 'UPDATE', 'DELETE'], 'правка только скрытого столбца записи не оставляет')
-    assert.deepEqual(hidden[1].changes, { note: ['заметка', 'другая'] })
-    for (const e of [hidden[0], hidden[2]]) assert.equal('secret' in e.changes, false)
+    assert.deepEqual(hidden.map((e) => e.op), ['INSERT', 'UPDATE', 'UPDATE', 'DELETE'])
+    assert.deepEqual(hidden[0].changes._hidden_columns, ['secret'])
+    assert.deepEqual(hidden[1].changes, { _hidden_columns: ['secret'] }, 'правка только скрытого столбца — запись с именем, без значений')
+    assert.deepEqual(hidden[2].changes, { note: ['заметка', 'другая'] })
+    assert.deepEqual(hidden[3].changes._hidden_columns, ['secret'])
+    for (const e of [hidden[0], hidden[3]]) assert.equal('secret' in e.changes, false)
     assert.equal(JSON.stringify(hidden).includes('СЕКРЕТ'), false)
     internal(`DROP TABLE public.cf_audit_probe; DROP TABLE public.cf_audit_probe_hidden`)
     // Единственный путь копирования строки контрагента целиком в базе — журнал базы (триггеры таблицы).
@@ -511,9 +583,10 @@ describe('Контур.Фокус, схема: миграции на слепк�
   it('таблица заданий: ограничения, ключ повтора, каскад от ключа API', () => {
     S.rateKey = seed.key(['kp'], { name: 'Ключ расценок' })
     S.rateKey2 = seed.key(['supply'], { name: 'Ключ расценок 2' })
+    // Файл из четырёх байт и его размер; конечное задание — без файла, с временем завершения и сроком хранения.
     const job = (o = {}) => {
       const d = { api_key_id: lit(S.rateKey), report_date: `'2026-12-01'`, file_name: `'тест.xlsx'`, file_sha256: lit(sha('тест')),
-        file_size: '10', file_bytes: `decode('504b0304', 'hex')`, ...o }
+        file_size: '4', file_bytes: `decode('504b0304', 'hex')`, ...o }
       const cols = Object.keys(d)
       return `INSERT INTO osp_private.counterparty_focus_import_jobs (${cols.join(', ')}) VALUES (${cols.map((c) => d[c]).join(', ')}) RETURNING id`
     }
@@ -524,32 +597,51 @@ describe('Контур.Фокус, схема: миграции на слепк�
       'nb', not_before <= now(), 'lease', lease_token) from osp_private.counterparty_focus_import_jobs where id = ${lit(queued)}`),
       { status: 'queued', attempts: 0, max: 3, bytes: true, nb: true, lease: null })
     const token = newId('lease')
-    const done = { finished_at: 'now()', file_bytes: 'NULL' }
+    const keep = `now() + interval '30 days'`
+    const done = { finished_at: 'now()', file_bytes: 'NULL', retain_until: keep }
+    const failed = { status: `'failed'`, error_code: `'file_invalid'`, ...done }
     bad({ status: `'paused'` }, 'status_check')
-    bad({ status: `'succeeded'`, finished_at: 'now()', result: `'{}'::jsonb` }, 'terminal_check')
-    bad({ status: `'failed'`, file_bytes: 'NULL' }, 'terminal_check')
-    bad({ status: `'failed'`, finished_at: 'now()' }, 'terminal_check')
+    // Конечный статус: без файла, с временем завершения.
+    bad({ status: `'succeeded'`, finished_at: 'now()', result: `'{}'::jsonb`, retain_until: keep }, 'terminal_check')
+    bad({ ...failed, finished_at: 'NULL' }, 'terminal_check')
+    bad({ ...failed, file_bytes: `decode('504b0304', 'hex')` }, 'terminal_check')
+    // running — с токеном и сроком захвата.
     bad({ status: `'running'`, lease_expires_at: `now() + interval '5 minutes'` }, 'running_check')
     bad({ status: `'running'`, lease_token: lit(token) }, 'running_check')
+    // succeeded — с итогом; конечные — со сроком хранения; failed — с кодом ошибки.
     bad({ status: `'succeeded'`, ...done }, 'result_check')
+    bad({ status: `'succeeded'`, ...done, result: `'{}'::jsonb`, retain_until: 'NULL' }, 'retain_check')
+    bad({ ...failed, retain_until: 'NULL' }, 'retain_check')
+    bad({ ...failed, error_code: 'NULL' }, 'failed_check')
+    // Ожидающее и выполняющееся — с файлом, размер которого записан.
+    bad({ file_bytes: 'NULL' }, 'file_check')
+    bad({ file_size: '5' }, 'file_check')
+    bad({ status: `'running'`, lease_token: lit(token), lease_expires_at: `now() + interval '5 minutes'`, file_bytes: 'NULL' }, 'file_check')
     bad({ file_sha256: lit(sha('тест').toUpperCase()) }, 'sha256_check')
     bad({ file_sha256: lit(sha('тест').slice(1)) }, 'sha256_check')
     bad({ file_sha256: lit(`${sha('тест').slice(1)}z`) }, 'sha256_check')
-    bad({ file_size: '0' }, 'size_check')
-    bad({ file_size: '-5' }, 'size_check')
+    bad({ file_size: '0', file_bytes: `decode('', 'hex')` }, 'size_check')
+    bad({ ...failed, file_size: '-5' }, 'size_check')
     bad({ attempts: '-1' }, 'attempts_check')
     bad({ attempts: '4' }, 'attempts_check')
     bad({ attempts: '2', max_attempts: '1' }, 'attempts_check')
+    bad({ attempts: '0', max_attempts: '0' }, 'max_attempts_check')
     bad({ api_key_id: lit(newId('key')) }, 'api_key_id_fkey', '23503')
     ok({ status: `'running'`, lease_token: lit(token), lease_expires_at: `now() + interval '5 minutes'`, attempts: '1' })
-    ok({ status: `'succeeded'`, result: `'{"updated": 0}'::jsonb`, ...done, retain_until: `now() + interval '30 days'` })
-    ok({ status: `'failed'`, error_code: `'file_invalid'`, ...done })
+    ok({ status: `'succeeded'`, result: `'{"updated": 0}'::jsonb`, ...done })
+    ok({ ...failed })
     ok({ attempts: '3', max_attempts: '3' })
+    // Ключ повтора — только с отпечатком запроса и непустой, не длиннее 200 знаков.
+    const fp = lit(sha('тело'))
+    bad({ idempotency_key: lit('idem-0') }, 'idempotency_check')
+    bad({ idempotency_key: lit(''), request_fingerprint: fp }, 'idempotency_check')
+    bad({ idempotency_key: lit('к'.repeat(201)), request_fingerprint: fp }, 'idempotency_check')
+    ok({ idempotency_key: lit('к'.repeat(200)), request_fingerprint: fp })
     // Ключ повтора: уникален у одного ключа API, у другого — свободен; без ключа повторов сколько угодно.
-    ok({ idempotency_key: lit('idem-1'), request_fingerprint: lit(sha('тело')) })
-    failsWith(job({ idempotency_key: lit('idem-1') }), /23505.*counterparty_focus_import_jobs_idem_idx/)
-    ok({ idempotency_key: lit('idem-1'), api_key_id: lit(S.rateKey2) })
-    ok({ idempotency_key: lit('idem-2') })
+    ok({ idempotency_key: lit('idem-1'), request_fingerprint: fp })
+    failsWith(job({ idempotency_key: lit('idem-1'), request_fingerprint: fp }), /23505.*counterparty_focus_import_jobs_idem_idx/)
+    ok({ idempotency_key: lit('idem-1'), request_fingerprint: fp, api_key_id: lit(S.rateKey2) })
+    ok({ idempotency_key: lit('idem-2'), request_fingerprint: fp })
     ok({ idempotency_key: 'NULL' })
     ok({ idempotency_key: 'NULL' })
     // Ключ API удаляется — задания уходят вместе с ним.
