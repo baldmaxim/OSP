@@ -17,6 +17,7 @@
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TestDatabase, pgAvailable } from '../psdc/lib/pg.mjs'
@@ -49,6 +50,7 @@ const inn12 = (base10) => {
   return `${d11}${([...d11].reduce((a, c, i) => a + Number(c) * w12[i], 0) % 11) % 10}`
 }
 const ogrn13 = (base12) => `${base12}${Number(BigInt(base12) % 11n) % 10}`
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const lit = (v) => (v === null || v === undefined ? 'null' : `'${String(v).replace(/'/g, "''")}'`)
 
 const INN = {
@@ -91,12 +93,12 @@ create function osp_private.data_audit_write(p_table text, p_row uuid, p_op text
 create type counterparty_status as enum ('active', 'limited', 'blacklist');
 create table public.counterparties (
   id uuid primary key default gen_random_uuid(),
-  name varchar(255) not null,
-  inn varchar(12),
-  kpp varchar(9),
+  name text not null,
+  inn text,
+  kpp text,
   legal_address text,
   actual_address text,
-  website varchar(500),
+  website text,
   status counterparty_status default 'active',
   deleted_at timestamptz,
   created_at timestamptz default now(),
@@ -235,13 +237,16 @@ describe('внешний API «Контрагенты»: чтение на на�
       legal: 'г. Тестоград, ул. Вымышленная, д. 1', actual: 'г. Тестоград, ул. Придуманная, д. 2', website: 'https://alpha.example.invalid', status: 'limited' })
     ids.beta1 = insertCard(0x21, { name: 'ООО «Бета Монтаж»', inn: INN.beta, kpp: '770301001' })
     ids.beta2 = insertCard(0x22, { name: 'ООО «Бета Монтаж» филиал', inn: INN.beta, kpp: '770302002', status: 'blacklist' })
-    ids.spaced = insertCard(0x23, { name: 'ООО «Пробелы в ИНН»', inn: `${INN.spaced.slice(0, 4)} ${INN.spaced.slice(4, 7)}\u00a0${INN.spaced.slice(7)}`, kpp: '7704 0100' })
+    ids.spaced = insertCard(0x23, { name: 'ООО «Пробелы в ИНН»', inn: `${INN.spaced.slice(0, 4)} ${INN.spaced.slice(4, 7)}\u00a0${INN.spaced.slice(7)}`, kpp: ' 7704 01001\u00a0' })
     ids.empty = insertCard(0x24, { name: 'ООО «Отчёта нет»', inn: INN.empty, kpp: '770501001' })
     ids.noInn = insertCard(0x25, { name: 'ООО «Без ИНН»', inn: null })
     ids.blankInn = insertCard(0x26, { name: 'ООО «ИНН из пробелов»', inn: '   ' })
     ids.deleted = insertCard(0x27, { name: 'ООО «Удалённая»', inn: INN.deleted, deleted: true })
     ids.person = insertCard(0x28, { name: 'ИП Тестов Т. Т.', inn: INN.person })
     ids.special = insertCard(0x29, { name: 'ООО «Скидка 100% на _всё_»', inn: INN.odd })
+    // Наименования длиннее 255 знаков (name — text): курсор обязан их переносить, страница может кончаться на таком наименовании.
+    ids.long1 = insertCard(0x2a, { name: `ООО «Очень длинное наименование ${'Х'.repeat(330)}»`, inn: inn10('770000011') })
+    ids.long2 = insertCard(0x2b, { name: `ООО «Очень длинное наименование ${'Х'.repeat(330)}Ы»`, inn: inn10('770000012') })
     ids.ready = insertCard(0x30, { name: 'ООО «Отчёт готов»', inn: INN.ready, kpp: '770601001', ogrn: ogrn13('102770000002'),
       report: REPORT, reportDate: '2026-12-17', importedAt: IMPORTED_AT })
     ids.broken = insertCard(0x31, { name: 'ООО «Отчёт повреждён»', inn: inn10('770000009'), kpp: null, ogrn: ogrn13('102770000003'),
@@ -299,7 +304,7 @@ describe('внешний API «Контрагенты»: чтение на на�
 
   it('список: страницы по курсору при одинаковых наименованиях — без пропусков и повторов, порядок «наименование, id», удалённых нет', async () => {
     const expected = table(`select id from public.counterparties where deleted_at is null order by name, id`).map(([id]) => id)
-    assert.equal(expected.length, 16)
+    assert.equal(expected.length, 18)
     for (const limit of [1, 2, 3, 5, 6, 100]) {
       const { items, pages } = await walk({}, limit)
       assert.deepEqual(items.map((i) => i.id), expected, `limit=${limit}`)
@@ -315,14 +320,14 @@ describe('внешний API «Контрагенты»: чтение на на�
     const all = (await walk({}, 100)).items
     for (const item of all) assert.deepEqual(Object.keys(item), ['id', 'name', 'inn', 'kpp', 'status'])
     assert.ok(!all.some((i) => i.id === ids.deleted))
-    assert.deepEqual(all.find((i) => i.id === ids.spaced), { id: ids.spaced, name: 'ООО «Пробелы в ИНН»', inn: INN.spaced, kpp: '77040100', status: 'active' })
+    assert.deepEqual(all.find((i) => i.id === ids.spaced), { id: ids.spaced, name: 'ООО «Пробелы в ИНН»', inn: INN.spaced, kpp: '770401001', status: 'active' })
     assert.deepEqual(all.find((i) => i.id === ids.blankInn), { id: ids.blankInn, name: 'ООО «ИНН из пробелов»', inn: null, kpp: null, status: 'active' })
     assert.equal(all.find((i) => i.id === ids.alpha).status, 'limited')
     assert.equal(all.find((i) => i.id === ids.beta2).status, 'blacklist')
     // Размер страницы по умолчанию и предел.
-    assert.equal(ok(await get(BASE, K.read)).items.length, 16)
+    assert.equal(ok(await get(BASE, K.read)).items.length, 18)
     for (const limit of ['0', '101', '-1', '1.5', 'много', '', '1000']) assertError(await get(`${BASE}?limit=${limit}`, K.read), 400, 'OSP_BAD_REQUEST')
-    assert.equal(ok(await get(`${BASE}?limit=100`, K.read)).items.length, 16)
+    assert.equal(ok(await get(`${BASE}?limit=100`, K.read)).items.length, 18)
   })
 
   it('поиск по ИНН: точный нормализованный, неуникальный ИНН — список совпадений; поиск по части наименования без учёта регистра; оба условия вместе', async () => {
@@ -392,11 +397,17 @@ describe('внешний API «Контрагенты»: чтение на на�
     const body = JSON.parse(Buffer.from(plain.nextCursor, 'base64url').toString('utf8'))
     const forge = (patch) => Buffer.from(JSON.stringify({ ...body, ...patch }), 'utf8').toString('base64url')
     for (const bad of ['abc', 'AAAA', Buffer.from('не json').toString('base64url'), Buffer.from('[]').toString('base64url'), Buffer.from('{}').toString('base64url'),
-      forge({ v: 2 }), forge({ f: '0'.repeat(16) }), forge({ i: 'не-uuid' }), forge({ n: 7 }), forge({ n: 'я'.repeat(256) }), forge({ extra: 1 }),
+      forge({ v: 2 }), forge({ f: '0'.repeat(16) }), forge({ i: 'не-uuid' }), forge({ n: 7 }), forge({ extra: 1 }),
       Buffer.from(JSON.stringify({ v: 1, f: body.f, n: body.n })).toString('base64url')]) {
       assertError(await get(`${BASE}?limit=1&cursor=${bad}`, K.read), 400, 'OSP_BAD_CURSOR')
     }
-    for (const bad of ['a'.repeat(4097), 'не+base64', 'a b', 'a=']) assertError(await get(`${BASE}?cursor=${encodeURIComponent(bad)}`, K.read), 400, 'OSP_BAD_REQUEST')
+    // Длина курсора ограничена 16 КиБ (nginx по умолчанию пропускает строку запроса до 8 КиБ); длинное наименование — не повод для отказа.
+    for (const bad of ['a'.repeat(16385), 'не+base64', 'a b', 'a=']) assertError(await get(`${BASE}?cursor=${encodeURIComponent(bad)}`, K.read), 400, 'OSP_BAD_REQUEST')
+    // Наименование длиннее 255 знаков (name — text) в курсоре допустимо: страницы, кончающиеся на таком наименовании, продолжаются.
+    const long = (await walk({ q: 'Очень длинное' }, 1)).items
+    assert.deepEqual(long.map((i) => i.id), [ids.long1, ids.long2])
+    assert.ok([...long[0].name].length > 300)
+    assert.equal(ok(await get(`${BASE}?limit=1&cursor=${forge({ n: 'Я'.repeat(300), i: ids.long1 })}`, K.read)).items.length, 0, 'после любого наименования «Я…» строк нет')
     // Курсор подделать можно, но выдаёт он ту же таблицу: любой «после (name, id)» даёт только строки после него.
     const mid = forge({ n: 'ООО «Бета Монтаж»', i: ids.beta1 })
     const rest = ok(await get(`${BASE}?limit=100&cursor=${mid}`, K.read)).items.map((i) => i.name)
@@ -410,9 +421,9 @@ describe('внешний API «Контрагенты»: чтение на на�
       fullName: 'Общество с ограниченной ответственностью «Альфа-Строй»', legalAddress: 'г. Тестоград, ул. Вымышленная, д. 1',
       actualAddress: 'г. Тестоград, ул. Придуманная, д. 2', website: 'https://alpha.example.invalid',
     })
-    // Пустое — null; пробелы в ИНН и КПП убраны (КПП шире столбца с пробелом не записать — здесь восемь цифр и пробел).
+    // Пустое — null; пробелы (в том числе неразрывные) в ИНН и КПП убраны.
     assert.deepEqual(ok(await get(`${BASE}/${ids.spaced}`, K.read)), {
-      id: ids.spaced, name: 'ООО «Пробелы в ИНН»', inn: INN.spaced, kpp: '77040100', status: 'active', ogrn: null, fullName: null,
+      id: ids.spaced, name: 'ООО «Пробелы в ИНН»', inn: INN.spaced, kpp: '770401001', status: 'active', ogrn: null, fullName: null,
       legalAddress: null, actualAddress: null, website: null,
     })
     // ID в верхнем регистре — та же карточка.
@@ -682,6 +693,136 @@ describe('внешний API «Контрагенты»: чтение на на�
     assert.equal(logged.filter((e) => e.status === 200).length, 4)
   })
 
+  it('место одновременных запросов не теряется при обрыве клиента — ни во время проверки ключа, ни во время чтения данных (настоящий сервер)', async () => {
+    const lookup = { id: UUID(0x902), name: 'Ключ с обрывами', key_prefix: 'osp_Fake9012', expires_on: null, scopes: ['counterparties_read'],
+      source: 'portal', revoked: false, expired: false }
+    let keyDelay = 300
+    let dataGate = null
+    const fakeDb = () => ({
+      read: async (_who, fn) => fn({ query: async (text) => {
+        if (/osp_private\.api_keys/.test(text)) {
+          await sleep(keyDelay)
+          return { rows: [lookup] }
+        }
+        if (dataGate) await dataGate
+        return { rows: [] }
+      } }),
+      write: async () => { throw Object.assign(new Error('Нет схемы'), { code: '42P01' }) },
+      close: async () => {}, recovery: () => null, stats: () => ({}),
+    })
+    const live = await makeApp({ createDb: fakeDb })
+    await live.listen({ port: 0, host: '127.0.0.1' })
+    const { port } = live.server.address()
+    const headers = { 'x-api-key': 'osp_fake-key-with-aborts' }
+    const fetchList = () => fetch(`http://127.0.0.1:${port}${BASE}?limit=1`, { headers })
+    // Клиент уходит через ms после отправки запроса: сокет закрыт, «close» ответа уже был, когда обработчик получит управление.
+    const abortAfter = (ms) => new Promise((resolve) => {
+      const req = http.request({ port, host: '127.0.0.1', path: `${BASE}?limit=1`, headers })
+      req.on('error', () => {})
+      req.end()
+      setTimeout(() => { req.destroy(); resolve() }, ms)
+    })
+    // 1. Два обрыва за время проверки ключа (мест у ключа — два): после них запросы идут как обычно.
+    await abortAfter(50)
+    await abortAfter(50)
+    await sleep(700)
+    keyDelay = 0
+    const parallel = await Promise.all([fetchList(), fetchList()])
+    assert.deepEqual(parallel.map((r) => r.status), [200, 200], 'два обрыва во время проверки ключа место не заняли')
+    for (const r of parallel) await r.text()
+    // 2. Четыре обрыва подряд, по два одновременно: мест нет в утечке и через несколько кругов.
+    keyDelay = 200
+    for (let i = 0; i < 4; i++) await Promise.all([abortAfter(30), abortAfter(30)])
+    await sleep(600)
+    keyDelay = 0
+    assert.equal((await fetchList()).status, 200)
+    // 3. Обрыв во время чтения данных (место занято, ответа ещё нет): освобождается по закрытию соединения.
+    let open
+    dataGate = new Promise((resolve) => { open = resolve })
+    await Promise.all([abortAfter(150), abortAfter(150)])
+    open()
+    dataGate = null
+    await sleep(100)
+    const after = await Promise.all([fetchList(), fetchList()])
+    assert.deepEqual(after.map((r) => r.status), [200, 200], 'обрыв во время чтения данных место не оставил занятым')
+    for (const r of after) await r.text()
+    // 4. Запросы по одному соединению (keep-alive), подряд, — тоже без потерь.
+    for (let i = 0; i < 6; i++) {
+      const r = await fetchList()
+      assert.equal(r.status, 200, `подряд ${i}`)
+      await r.text()
+    }
+  })
+
+  it('отказ «не хватает права» у подлинного ключа считается в пределе самого ключа, а не в общем пределе неверных ключей адреса', async () => {
+    const limited = await makeApp({ limits: { counterpartiesPerKey: { max: 4, windowMs: 60_000 }, authFailPerIp: { max: 2, windowMs: 60_000 } } })
+    const key = await limited.apiKeys.issue({ actor: ACTOR, name: 'Только чтение', scopes: ['counterparties_read'] })
+    const ip = '203.0.113.50'
+    // Три отказа по праву с одного адреса: общий предел неверных ключей (2) они не тратят — иначе третий стал бы 429 «неверный ключ».
+    for (let i = 0; i < 3; i++) {
+      const res = await get(`${BASE}/${ids.ready}/focus`, key, { target: limited, remoteAddress: ip })
+      assertError(res, 403, 'OSP_API_KEY_SCOPE')
+    }
+    // Адрес не заблокирован: неверные ключи проходят до своего предела (2), и только они его тратят.
+    assertError(await get(BASE, null, { target: limited, remoteAddress: ip, headers: { 'x-api-key': 'osp_неверный-1' } }), 401, 'OSP_API_KEY_INVALID')
+    assertError(await get(BASE, null, { target: limited, remoteAddress: ip, headers: { 'x-api-key': 'osp_неверный-2' } }), 401, 'OSP_API_KEY_INVALID')
+    assertError(await get(BASE, null, { target: limited, remoteAddress: ip, headers: { 'x-api-key': 'osp_неверный-3' } }), 429, 'OSP_RATE_LIMIT')
+    // С другого адреса: у ключа осталось одно место в окне (три отказа по праву уже посчитаны), затем отказы по праву тоже упираются в предел ключа.
+    const other = '203.0.113.51'
+    assert.equal((await get(`${BASE}?limit=1`, key, { target: limited, remoteAddress: other })).statusCode, 200)
+    const over = await get(`${BASE}/${ids.ready}/focus`, key, { target: limited, remoteAddress: other })
+    assertError(over, 429, 'OSP_RATE_LIMIT')
+    assert.equal(over.headers['retry-after'], '60')
+    const journal = await calls(key)
+    assert.deepEqual(journal.map((c) => [c.resource, c.status, c.reason]), [
+      ['counterparties_focus_read', 403, 'forbidden_resource'], ['counterparties_focus_read', 403, 'forbidden_resource'], ['counterparties_focus_read', 403, 'forbidden_resource'],
+      ['counterparties_read', 200, ''], ['counterparties_focus_read', 429, 'rate_limit'],
+    ])
+    // Ключ другого семейства по-прежнему тратит предел неверных ключей адреса (он не «подлинный» для этого API).
+    const blockedIp = '203.0.113.52'
+    for (let i = 0; i < 2; i++) assertError(await get(BASE, K.rates, { target: limited, remoteAddress: blockedIp }), 403, 'OSP_API_KEY_SCOPE')
+    assertError(await get(BASE, K.rates, { target: limited, remoteAddress: blockedIp }), 429, 'OSP_RATE_LIMIT')
+  })
+
+  it('дата и время отчёта не зависят от DateStyle сеанса базы (SQL, DMY; German, DMY; Postgres, MDY), срок ключа в /me — тоже', async () => {
+    const styles = ['SQL, DMY', 'German, DMY', 'Postgres, MDY']
+    try {
+      for (const style of styles) {
+        // Новое приложение — новый пул: соединения получают DateStyle роли при подключении.
+        pgdb.exec(`alter role api_login set datestyle = '${style}'`)
+        await settle()
+        const styled = await makeApp({ limits: { counterpartiesPerKey: { max: 1e6, windowMs: 60_000 } } })
+        const key = await styled.apiKeys.issue({ actor: ACTOR, name: `DateStyle ${style}`, scopes: ['counterparties_focus_read'] })
+        internal(`update osp_private.api_keys set expires_on = date '2031-02-03' where id = '${key.key.id}'`)
+        const report = ok(await get(`${BASE}/${ids.ready}/focus`, key, { target: styled })).report
+        assert.equal(report.reportDate, '2026-12-17', style)
+        assert.equal(report.source.importedAt, '2026-12-17T23:30:00.000Z', style)
+        assert.equal(ok(await get(`${BASE}/me`, key, { target: styled })).key.expiresOn, '2031-02-03', style)
+      }
+      // Контроль: при таком стиле «date::text» действительно не ISO — тест различает (прежний код падал на нём с «17/12/2026»).
+      const raw = pgdb.exec("set datestyle = 'SQL, DMY'; select (date '2026-12-17')::text").trim().split('\n').at(-1)
+      assert.notEqual(raw, '2026-12-17', `контроль DateStyle: ${raw}`)
+    } finally {
+      pgdb.exec('alter role api_login reset datestyle')
+    }
+  })
+
+  it('до миграций: без ключей «Контрагентов» запрос — 401 OSP_API_KEY_INVALID; без таблицы ключей — 503 OSP_UNAVAILABLE', async () => {
+    // Ключ, которого нет в базе (миграция 20270331 не применена — выпустить ключ нельзя вовсе, это проверяет api-keys.test.mjs).
+    assertError(await get(BASE, { secret: 'osp_ключа-нет-в-базе' }), 401, 'OSP_API_KEY_INVALID')
+    await settle()
+    try {
+      internal('alter table osp_private.api_keys rename to api_keys_moved')
+      const res = await get(BASE, K.all)
+      assertError(res, 503, 'OSP_UNAVAILABLE')
+      assert.equal(res.headers['retry-after'], '60')
+      assertError(await get(`${BASE}/me`, K.all), 503, 'OSP_UNAVAILABLE')
+    } finally {
+      internal(`do $$ begin if to_regclass('osp_private.api_keys') is null then alter table osp_private.api_keys_moved rename to api_keys; end if; end $$`)
+    }
+    assert.equal((await get(BASE, K.all)).statusCode, 200)
+  })
+
   it('отказ базы: нет подключения — 503 OSP_UNAVAILABLE с Retry-After (и при проверке ключа, и при чтении), служба не падает', async () => {
     const lookup = { id: UUID(0x900), name: 'Ключ без базы', key_prefix: 'osp_Fake1234', expires_on: null, scopes: ['counterparties_read', 'counterparties_focus_read'],
       source: 'portal', revoked: false, expired: false }
@@ -739,7 +880,7 @@ describe('внешний API «Контрагенты»: чтение на на�
   })
 
   it('только чтение: после всех проверок карточки не изменились, а запросы журнала — только в таблице вызовов', async () => {
-    assert.equal(internal(`select count(*) from public.counterparties where deleted_at is null`), '16')
+    assert.equal(internal(`select count(*) from public.counterparties where deleted_at is null`), '18')
     assert.equal(internal(`select count(*) from public.counterparties where focus_data is not null`), '2')
     assert.equal(internal(`select count(*) from osp_private.counterparty_focus_import_jobs`), '0', 'задания импорта этот API не создаёт')
   })

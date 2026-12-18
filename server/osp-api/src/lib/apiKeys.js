@@ -134,7 +134,8 @@ const KEY_COLUMNS = `k.id, k.name, k.key_prefix, k.scopes, k.source, k.note, k.e
 const LIST_SQL = `select ${KEY_COLUMNS} from osp_private.api_keys k
   where k.deleted_at is null and ($1::uuid is null or k.id = $1)
   order by (k.revoked_at is null) desc, k.created_at desc, k.id`
-const LOOKUP_SQL = `select id, name, key_prefix, expires_on::text as expires_on, scopes, source,
+// expires_on — to_char, а не ::text: вид date::text зависит от DateStyle сеанса, а срок ключа отдают /me выгрузки заявок и «Контрагентов».
+const LOOKUP_SQL = `select id, name, key_prefix, to_char(expires_on, 'YYYY-MM-DD') as expires_on, scopes, source,
   (revoked_at is not null or deleted_at is not null) as revoked,
   coalesce(expires_on < (now() at time zone 'Europe/Moscow')::date, false) as expired
   from osp_private.api_keys where key_hash = $1`

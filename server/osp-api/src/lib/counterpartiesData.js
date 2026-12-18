@@ -10,8 +10,8 @@
 //     без учёта регистра;
 //   • порядок списка — наименование, затем id (индекс idx_counterparties_active_name_id); курсор — «после (name, id)» и привязан
 //     к параметрам поиска и порядку: курсор от другого запроса отклоняется (BadCursorError);
-//   • даты — строками «ГГГГ-ММ-ДД» из самой базы (date::text): пояс процесса и клиента их не сдвигает; время загрузки отчёта —
-//     ISO 8601 с поясом (UTC);
+//   • даты — строками «ГГГГ-ММ-ДД» из самой базы (to_char, а не date::text: вид date::text зависит от DateStyle сеанса): пояс процесса и
+//     клиента их не сдвигает; время загрузки отчёта — ISO 8601 с поясом (UTC), тоже из to_char: драйвер разбирает только ISO-вид;
 //   • отчёт собирается по явному списку полей, а не копированием focus_data: лишнее в JSON (в том числе source.jobId) не
 //     выдаётся, неожиданный тип значения — null.
 import { createHash } from 'node:crypto'
@@ -20,8 +20,11 @@ export const LIST_MAX = 100
 export const LIST_DEFAULT = 50
 export const LIST_ORDER = 'name,id'
 const CURSOR_VERSION = 1
-// Наименование — до 255 знаков (до 4 байт каждый, в JSON — до 6 знаков экранирования на знак): с запасом.
-export const MAX_CURSOR_CHARS = 4096
+// Курсор несёт наименование последней строки, а name в базе — text без предела длины (migration/schema/prod-schema.sql), поэтому длина
+// наименования не проверяется, а длина самого курсора ограничена защитным пределом 16 КиБ. Он не меньше предела строки запроса у
+// nginx (по умолчанию large_client_header_buffers — 8 КиБ): всё, что доходит до службы через прокси, она принимает. Наименование,
+// не помещающееся в строку запроса прокси (порядка 3 тысяч знаков кириллицей), список продолжить не даст — таких карточек нет.
+export const MAX_CURSOR_CHARS = 16384
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const isUuid = (v) => typeof v === 'string' && UUID.test(v)
 
@@ -58,7 +61,7 @@ export function decodeCursor(query, cursor) {
     throw new BadCursorError()
   }
   const keys = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body).sort().join(',') : ''
-  if (keys !== 'f,i,n,v' || body.v !== CURSOR_VERSION || body.f !== fingerprint(query) || typeof body.n !== 'string' || [...body.n].length > 255 || body.n.includes('\u0000') || !isUuid(body.i)) {
+  if (keys !== 'f,i,n,v' || body.v !== CURSOR_VERSION || body.f !== fingerprint(query) || typeof body.n !== 'string' || body.n.includes('\u0000') || !isUuid(body.i)) {
     throw new BadCursorError()
   }
   return { name: body.n, id: body.i.toLowerCase() }
@@ -90,12 +93,10 @@ const year = (v) => (Number.isSafeInteger(v) ? v : null)
 const money = (v) => (typeof v === 'string' && /^-?\d+(?:\.\d+)?$/.test(v) ? v : null)
 const day = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null)
 const proceedings = (p) => ({ count: count(obj(p).count), amount: money(obj(p).amount) })
-const isoTime = (value) => {
-  const d = value instanceof Date ? value : new Date(value)
-  return Number.isNaN(d.getTime()) ? null : d.toISOString()
-}
+// Время загрузки уже в ISO 8601 UTC из самой базы («2026-12-17T23:30:00.123Z»): другое — null.
+const isoUtc = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v) ? v : null)
 
-// row — строка карточки с колонками focus_data, report_date (date::text) и focus_imported_at.
+// row — строка карточки с колонками focus_data, report_date («ГГГГ-ММ-ДД») и imported_at (ISO 8601, UTC, «…Z»).
 export function focusReport(row) {
   const data = obj(row.focus_data)
   const company = obj(data.company)
@@ -109,7 +110,7 @@ export function focusReport(row) {
       fileName: str(source.fileName) ?? '',
       sheet: str(source.sheet) ?? '',
       row: count(source.row),
-      importedAt: isoTime(row.focus_imported_at),
+      importedAt: isoUtc(row.imported_at),
     },
     company: {
       name: row.name ?? null,
@@ -143,6 +144,8 @@ export function createCounterpartiesData(db) {
     const args = []
     const arg = (v) => { args.push(v); return `$${args.length}` }
     const where = ['c.deleted_at is null']
+    // Индекса по выражению нормализованного ИНН нет сознательно: реестр — порядка двух тысяч карточек, полный просмотр дёшев (решение
+    // оркестратора 2026-12-18; план §6 — «при необходимости», замер EXPLAIN — отдельно).
     if (inn !== null) where.push(`${norm('c.inn')} = ${arg(inn)}`)
     if (q !== null) where.push(`c.name ilike ${arg(`%${likeEscape(q)}%`)} escape '\\'`)
     if (after) where.push(`(c.name, c.id) > (${arg(after.name)}, ${arg(after.id)}::uuid)`)
@@ -166,7 +169,8 @@ export function createCounterpartiesData(db) {
   async function focus(id) {
     const row = await db.read(null, async (tx) => (await tx.query(
       `select c.id, c.name, ${norm('c.inn')} as inn, ${norm('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
-              c.focus_data, c.focus_report_date::text as report_date, c.focus_imported_at
+              c.focus_data, to_char(c.focus_report_date, 'YYYY-MM-DD') as report_date,
+              to_char(c.focus_imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as imported_at
          from public.counterparties c where c.id = $1::uuid and c.deleted_at is null`, [id])).rows[0] || null)
     if (!row) return null
     if (row.inn === null) return { id: row.id, state: 'no-inn', report: null }

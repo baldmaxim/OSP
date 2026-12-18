@@ -13,11 +13,16 @@
 //   2. адрес исчерпал предел неверных ключей (limiters.authFail) → 429 OSP_RATE_LIMIT + Retry-After;
 //   3. resolveCounterparties: ключ неизвестен → 401 OSP_API_KEY_INVALID; отозван или удалён → 401 …_REVOKED; срок истёк (по Москве)
 //      → 401 …_EXPIRED; другое семейство (расценки, EstiMat, выгрузка заявок, ключ из настроек сервера) или не хватает права →
-//      403 OSP_API_KEY_SCOPE; нет базы, таблицы ключей или база не ответила → 503 OSP_UNAVAILABLE + Retry-After. Каждый отказ
-//      неверным или чужим ключом тратит предел неверных ключей адреса;
+//      403 OSP_API_KEY_SCOPE; нет базы, таблицы ключей или база не ответила → 503 OSP_UNAVAILABLE + Retry-After. Отказ неверным,
+//      отозванным, просроченным или чужим (другого семейства) ключом тратит предел неверных ключей адреса; отказ «не хватает права» у
+//      подлинного ключа этого семейства — предел запросов самого ключа (шаг 4): общий предел адреса делят все, кто вводит неверные
+//      ключи, cookie и токены, и один ключ без права не должен его выбирать;
 //   4. предел запросов на ключ (limiters.counterpartiesRate, как у расценок: 60 в минуту) → 429 OSP_RATE_LIMIT + Retry-After;
 //   5. предел одновременных запросов на ключ (limiters.counterpartiesBusy, как у расценок: 2) → 429 OSP_RATE_LIMIT + Retry-After, причина
-//      в журнале — busy. Место освобождается, когда соединение ответа закрыто: нормальный ответ, ошибка и обрыв клиента — одинаково.
+//      в журнале — busy. Место занимается синхронно после проверки ключа и освобождается по событию «close» ответа: нормальный ответ,
+//      ошибка и обрыв клиента — одинаково. Клиент мог уйти, пока шла проверка ключа (await выше): тогда «close» уже был и второго не
+//      будет, поэтому после занятия места проверяется reply.raw.destroyed — место освобождается сразу, запрос не выполняется
+//      (код 499, причина aborted в журнале).
 // Тело ошибки — { error: 'текст по-русски', code: 'OSP_…' }, Cache-Control: no-store; Retry-After — у 429 и 503.
 //
 // Состояние вызова — request.counterparties = { right, key, rows, reason, logged }: key — найденный ключ (после шага 3), rows —
@@ -41,6 +46,7 @@ export const TEXT = Object.freeze({
   right: (right) => `${REFUSALS.forbidden_resource}: ключу не хватает права «${labelOf(right)}» (${right})`,
   failBlocked: 'Слишком много запросов с неверным ключом — повторите через минуту',
   rate: 'Слишком много запросов по этому ключу — повторите через минуту',
+  aborted: 'Клиент закрыл соединение до ответа',
   busy: 'Предыдущие запросы этого ключа ещё выполняются — повторите позже',
 })
 
@@ -92,9 +98,19 @@ export function createCounterpartiesGuard({ apiKeys, limiters }) {
       }
       state.key = found.key
       if (!found.ok) {
-        failLimit?.take(request.ip)
         state.reason = found.reason
-        if (found.reason === 'forbidden_resource') sendError(reply, 403, 'OSP_API_KEY_SCOPE', found.missing === 'right' ? TEXT.right(right) : TEXT.family)
+        if (found.reason === 'forbidden_resource' && found.missing === 'right') {
+          // Подлинный ключ этого семейства без нужного права: считается в пределе запросов самого ключа, а не общем пределе адреса.
+          if (!limiters.counterpartiesRate.take(found.key.limitKey)) {
+            state.reason = 'rate_limit'
+            sendError(reply, 429, 'OSP_RATE_LIMIT', TEXT.rate, RETRY_AFTER_SECONDS)
+          } else {
+            sendError(reply, 403, 'OSP_API_KEY_SCOPE', TEXT.right(right))
+          }
+          return false
+        }
+        failLimit?.take(request.ip)
+        if (found.reason === 'forbidden_resource') sendError(reply, 403, 'OSP_API_KEY_SCOPE', TEXT.family)
         else sendError(reply, 401, `OSP_API_KEY_${String(found.reason).toUpperCase()}`, REFUSALS[found.reason] || TEXT.invalid)
         return false
       }
@@ -109,8 +125,17 @@ export function createCounterpartiesGuard({ apiKeys, limiters }) {
         sendError(reply, 429, 'OSP_RATE_LIMIT', TEXT.busy, BUSY_RETRY_AFTER_SECONDS)
         return false
       }
-      // «close» приходит у любого завершения ответа (в том числе обрыва клиента, когда onResponse не вызывается): место не утечёт.
+      // «close» приходит у любого завершения ответа (в том числе обрыва клиента, когда onResponse не вызывается).
       reply.raw.once('close', release)
+      // Но клиент мог уйти, пока шла проверка ключа (await выше): «close» уже был, второго не будет — без этой проверки место
+      // оставалось бы занятым до перезапуска службы, а два таких обрыва закрывали бы ключ целиком. Занятие места и подписка —
+      // синхронно, между ними «close» прийти не может.
+      if (reply.raw.destroyed) {
+        release()
+        state.reason = 'aborted'
+        sendError(reply, 499, 'OSP_CLIENT_CLOSED', TEXT.aborted)
+        return false
+      }
       return true
     }
   }
