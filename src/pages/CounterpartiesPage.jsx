@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useDeferredValue, useTransition, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { db } from '../api'
 import { fetchAllRows, fetchAllRowsParallel } from '../utils/fetchAllRows'
 import { chunkList } from '../utils/inChunks'
@@ -1658,6 +1659,24 @@ function CounterpartiesPage() {
   const vatSupported = counterparties.length === 0 || Object.prototype.hasOwnProperty.call(counterparties[0], 'vat_exempt')
   // Карточка открыта со снимком строки; правки (примечание, НДС) идут в список — показываем свежую.
   const detailCpLive = detailCp ? (counterpartyById.get(detailCp.id) || detailCp) : null
+
+  // Прямая ссылка /general/counterparties?cp=<id> (кнопка «Открыть в «Контрагентах»» окна контрагента реестра договоров): после
+  // загрузки списка открывает карточку этого контрагента и убирает параметр из адреса без новой записи в истории. Неизвестный
+  // или удалённый id — тихо остаётся список. Право на раздел проверяет маршрут (PermissionRoute).
+  const [searchParams, setSearchParams] = useSearchParams()
+  const cpParam = searchParams.get('cp')
+  useEffect(() => {
+    if (!cpParam || loading) return
+    const target = counterpartyById.get(cpParam)
+    if (target && !target.deleted_at) openDetail(target)
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      next.delete('cp')
+      return next
+    }, { replace: true })
+    // openDetail пересоздаётся на каждый рендер; нужное — раз на параметр и загруженный список.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cpParam, loading, counterpartyById])
 
   return (
     <div className="counterparties-page">

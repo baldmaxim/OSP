@@ -1,0 +1,222 @@
+/* Окно контрагента (CounterpartyInfoModal.jsx): карточка только для чтения, открывается из реестра договоров.
+   Окно — в <body>, поэтому стили свои целиком (класс cpim-) и ничего из CSS страницы «Контрагенты» не тянут; вкладка «Общая
+   информация» оформлена своим CounterpartyGeneral.css (cpg-), списки файлов — S3DocumentList.css. Токены портала, обе темы.
+   Контраст текста — не ниже 4,5:1. На телефоне (≤ 640) — на весь экран, без прокрутки вбок. */
+body.cpim-open { overflow: hidden; }
+
+.cpim-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1350;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(15, 23, 42, 0.45);
+}
+.cpim-modal {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(72rem, 100%);
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-color-dark, var(--border-color));
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.28);
+  font-family: inherit;
+  text-align: left;
+}
+.cpim-modal, .cpim-modal *, .cpim-modal *::before, .cpim-modal *::after { box-sizing: border-box; }
+
+/* ── Шапка ─────────────────────────────────────────────────────────────── */
+.cpim-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: 'main open close';
+  align-items: start;
+  gap: 0.5rem 0.75rem;
+  padding: 0.875rem 1rem 0.625rem;
+  flex-shrink: 0;
+}
+.cpim-head-main { grid-area: main; display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+.cpim-title {
+  margin: 0;
+  font-size: 1.125rem;
+  line-height: 1.5rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+/* Название получает фокус при открытии, чтобы чтец экрана прочитал окно с него; это не элемент управления — рамки у него нет. */
+.cpim-title:focus, .cpim-title:focus-visible { outline: none; }
+.cpim-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.625rem; min-width: 0; }
+.cpim-inn {
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  font-variant-numeric: tabular-nums;
+}
+.cpim-status {
+  display: inline-block;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cpim-status.is-active { background: rgba(22, 163, 74, 0.12); color: #166534; }
+.cpim-status.is-blacklist { background: rgba(220, 38, 38, 0.1); color: #b91c1c; }
+.cpim-status.is-inactive { background: #1f2937; color: #f9fafb; }
+.cpim-status.is-deleted { background: var(--hover-bg, #f3f4f6); color: var(--text-secondary); box-shadow: inset 0 0 0 1px var(--border-color-dark, var(--border-color)); }
+[data-theme='dark'] .cpim-status.is-active { background: rgba(22, 163, 74, 0.2); color: #86efac; }
+[data-theme='dark'] .cpim-status.is-blacklist { background: rgba(248, 113, 113, 0.16); color: #fca5a5; }
+[data-theme='dark'] .cpim-status.is-inactive { background: #000; color: #e5e7eb; box-shadow: inset 0 0 0 1px #4b5563; }
+
+.cpim-open-link {
+  grid-area: open;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0.3125rem 0.75rem;
+  border: 1px solid var(--border-color-dark, var(--border-color));
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--ui-link, #0e7490);
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+[data-theme='dark'] .cpim-open-link { color: var(--primary-color); }
+.cpim-open-link:hover { background: var(--hover-bg); }
+.cpim-open-link:focus-visible,
+.cpim-x:focus-visible,
+.cpim-tab:focus-visible,
+.cpim-back:focus-visible,
+.cpim-link-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.cpim-x {
+  grid-area: close;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.cpim-x:hover { background: var(--hover-bg); color: var(--text-primary); }
+.cpim-back {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ui-link, #0e7490);
+  font: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  cursor: pointer;
+}
+[data-theme='dark'] .cpim-back { color: var(--primary-color); }
+.cpim-back:hover { text-decoration: underline; }
+
+/* ── Вкладки ───────────────────────────────────────────────────────────── */
+.cpim-tabs {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0 1rem;
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cpim-tabs::-webkit-scrollbar { display: none; }
+.cpim-tab {
+  flex: 0 0 auto;
+  padding: 0.5rem 0.875rem;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cpim-tab:hover { color: var(--text-primary); }
+.cpim-tab.is-active { color: var(--text-primary); border-bottom-color: var(--primary-color); }
+
+/* ── Содержимое ────────────────────────────────────────────────────────── */
+.cpim-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  padding: 1rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.cpim-note { margin: 0; color: var(--text-secondary); font-size: 0.8125rem; line-height: 1.125rem; }
+.cpim-link-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ui-link, #0e7490);
+  font: inherit;
+  cursor: pointer;
+}
+[data-theme='dark'] .cpim-link-btn { color: var(--primary-color); }
+.cpim-link-btn:hover { text-decoration: underline; }
+.cpim-docs { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+.cpim-doc-section {
+  min-width: 0;
+  padding: 0.75rem 0.875rem 0.875rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-primary);
+}
+
+/* ── Телефон: окно на весь экран ───────────────────────────────────────── */
+@media (max-width: 640px) {
+  .cpim-overlay { padding: 0; align-items: stretch; }
+  .cpim-modal {
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    border: none;
+    border-radius: 0;
+  }
+  .cpim-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'main close' 'open open';
+    gap: 0 0.5rem;
+    padding: 0.75rem 0.75rem 0.5rem;
+  }
+  .cpim-title { font-size: 1rem; line-height: 1.375rem; }
+  .cpim-open-link { justify-content: center; margin-top: 0.5rem; min-height: 2.5rem; white-space: normal; text-align: center; }
+  .cpim-x { width: 2.5rem; height: 2.5rem; }
+  .cpim-tabs { padding: 0 0.5rem; }
+  .cpim-tab { min-height: 2.5rem; padding: 0.5rem 0.75rem; }
+  .cpim-body { padding: 0.75rem 0.75rem 1rem; }
+  .cpim-doc-section { padding: 0.625rem; }
+  /* Списки файлов: «Размер» и «Кто загрузил» на телефоне не нужны (как у списка с версиями, S3DocumentList.css) — таблица
+     помещается в окно без прокрутки вбок. Строка папки дня (colspan) остаётся целой. */
+  .cpim-doc-section .s3-doc-table th:nth-child(2),
+  .cpim-doc-section .s3-doc-table th:nth-child(3),
+  .cpim-doc-section .s3-doc-table td:nth-child(2):not([colspan]),
+  .cpim-doc-section .s3-doc-table td:nth-child(3):not([colspan]) { display: none; }
+  .cpim-doc-section .s3-doc-actions-col { width: 5.5rem; }
+}

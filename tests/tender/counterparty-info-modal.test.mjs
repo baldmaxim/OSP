@@ -1,0 +1,552 @@
+// Окно контрагента реестра договоров (src/components/counterparty/CounterpartyInfoModal.jsx) и прямая ссылка /general/counterparties?cp=<id>:
+//   • окно — карточка контрагента только для чтения: шапка (название, ИНН, статус, значки СБ и ДО с датами), вкладки «Общая
+//     информация» и «Документы», кнопка «Открыть в «Контрагентах»» — только при праве просмотра «Контрагентов»; «Истории участия»,
+//     «Изменений» и «Контур.Фокус» в нём нет;
+//   • права не расширяются: роль только с «Договорами» не получает ни кнопки, ни вкладки «Документы», ни контактов, ни
+//     аффилированных, ни ручных привязок договоров, и окно не запрашивает таблицы, которых шлюз ей не отдаёт (запросы окна
+//     сверяются с настоящими правилами server/osp-api/src/data/db-sections.json через decideSections);
+//   • Esc, крестик и подложка закрывают окно, фокус уходит внутрь и возвращается на имя; на ширине 390 — на весь экран без прокрутки вбок;
+//   • ?cp=<id> открывает карточку контрагента на странице «Контрагенты» и убирает параметр из адреса (замена записи истории);
+//     неизвестный и удалённый id — тихо остаётся список.
+// Стенд окна — tests/tender/ui/counterparty-info-stand.html (общий main.jsx не правится); ?cp= — общий стенд страницы «Контрагенты».
+import { describe, it, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { chromium } from 'playwright'
+import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+import { counterpartyInfoAccess } from '../../src/utils/counterpartyInfoAccess.js'
+
+const SERVER = path.join(REPO, 'server', 'osp-api')
+const { loadSectionMap, decideSections, SECTION_KEYS } = await import(path.join(SERVER, 'src', 'lib', 'dbSections.js'))
+const MAP = loadSectionMap()
+const ALL = [...SECTION_KEYS]
+const MODES = { readReference: 'enforce', write: 'enforce' }
+
+// Что шлюз скажет про запрос роли с этими разделами просмотра: список отказов (пустой — разрешено).
+const rightsOf = (views) => ({ admin: false, employee: true, role: 'lawyer', roleLabel: '', can: (s, k) => k === 'view' && views.has(s) })
+const deniedFor = (views, { table, cols = '*', filterCols = [] }) => decideSections(MAP, rightsOf(views), {
+  kind: 'table', name: table, method: 'GET', actions: ['select'], select: cols,
+  params: new URLSearchParams(filterCols.map((c) => [c, 'eq.x'])), modes: MODES,
+}).denied
+
+const noServerDeps = fs.existsSync(path.join(SERVER, 'node_modules', '@aws-sdk')) ? false : 'нет зависимостей: npm ci --prefix server/osp-api'
+
+describe('Окно контрагента: права окна совпадают с правилами шлюза', { skip: noServerDeps }, () => {
+  // Любое сочетание разделов, от которых зависят запросы окна: что окно считает разрешённым, то шлюз и разрешает, и наоборот.
+  const RELEVANT = ['contracts', 'counterparties', 'tenders', 'tenders_materials', 'dc_requests', 'doc_check_requests', 'reports', 'reports_full']
+  const DC_FIELDS = 'id, request_number, ds_number, works_description, status, amount_before, amount_after, vor_amount_before, vor_amount_after, created_at, object_id, objects(name), contract_id, amendment_id'
+
+  it('контакты, аффилированные, привязки договоров, договоры и заявки — как у шлюза; «Документы» — как у выдачи ссылки на файл', async () => {
+    const { READ_RULES } = await import(path.join(SERVER, 'src', 'routes', 's3Presign.js'))
+    assert.deepEqual(READ_RULES.counterparties, [['counterparties', 'view']], 'скачивание файла контрагента — право просмотра «Контрагентов»')
+    for (let mask = 0; mask < 1 << RELEVANT.length; mask += 1) {
+      const views = new Set(RELEVANT.filter((_, i) => mask & (1 << i)))
+      const access = counterpartyInfoAccess((s) => views.has(s))
+      const open = (table, cols) => deniedFor(views, { table, cols }).length === 0
+      const label = `[${[...views].join(', ') || 'ничего'}]`
+      assert.equal(access.contacts, open('counterparty_contacts'), `контакты ${label}`)
+      assert.equal(access.affiliates, open('counterparty_relations'), `аффилированные ${label}`)
+      assert.equal(access.manualLinks, open('counterparty_contract_links'), `привязки договоров ${label}`)
+      assert.equal(access.contracts, open('contracts'), `договоры ${label}`)
+      assert.equal(access.dcRequests, open('dc_requests', DC_FIELDS), `заявки на ДС ${label}`)
+      assert.equal(access.documents, READ_RULES.counterparties.some(([s, k]) => rightsOf(views).can(s, k)), `документы ${label}`)
+      assert.equal(access.openInCounterparties, views.has('counterparties'), `кнопка ${label}`)
+      // Список файлов (шапка: значки СБ и ДО) читает любой сотрудник, запись контрагента — каждый, кому открыты «Договоры».
+      assert.equal(open('s3_documents', 'owner_id, doc_category, created_at'), true, `s3_documents ${label}`)
+      if (views.has('contracts')) assert.equal(open('counterparties'), true, `запись контрагента ${label}`)
+    }
+  })
+})
+
+const launch = browserLaunchOptions()
+// «Подрядчик 01» — с НДС, примечанием, аффилированным «Подрядчик 02», договорами (два ДС, вторая сторона, привязанный вручную «Л-3»),
+// контактом; файлы СБ и ДО — cpInfoDocs=1.
+const BASE = 'cps=6&cpContacts=1&cpCard=1&items=20&latency=0&cpInfoDocs=1'
+const roleQuery = (views) => `asRole=lawyer&noView=${ALL.filter((s) => !views.has(s)).join(',')}`
+const EVERYTHING = new Set(ALL)
+const CONTRACTS_ONLY = new Set(['contracts'])
+const CLOSED_TABLES = ['counterparty_contacts', 'counterparty_relations', 'counterparty_contract_links', 'counterparty_audit_log']
+
+// Контраст текста окна: цвет поверх слоёв фона предков (canvas разбирает и rgb, и color-mix).
+const CONTRAST = () => {
+  const cv = document.createElement('canvas')
+  cv.width = 1
+  cv.height = 1
+  const ctx = cv.getContext('2d', { willReadFrequently: true })
+  const rgba = (c) => {
+    ctx.clearRect(0, 0, 1, 1)
+    ctx.fillStyle = '#000'
+    ctx.fillStyle = c
+    ctx.fillRect(0, 0, 1, 1)
+    const d = ctx.getImageData(0, 0, 1, 1).data
+    return [d[0], d[1], d[2], d[3] / 255]
+  }
+  const over = (top, bottom) => [0, 1, 2].map((i) => top[i] * top[3] + bottom[i] * (1 - top[3])).concat(1)
+  const lum = ([r, g, b]) => [r, g, b].map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4 })
+    .reduce((acc, v, i) => acc + v * [0.2126, 0.7152, 0.0722][i], 0)
+  const bgOf = (el) => {
+    const layers = []
+    for (let n = el; n; n = n.parentElement) {
+      layers.push(rgba(getComputedStyle(n).backgroundColor))
+      if (layers[layers.length - 1][3] >= 1) break
+    }
+    return layers.reduceRight((acc, layer) => (acc ? over(layer, acc) : layer), null)
+  }
+  const dimmed = (el) => { for (let n = el; n; n = n.parentElement) if (Number(getComputedStyle(n).opacity) < 1) return true; return false }
+  return (root) => {
+    const out = []
+    for (const el of root.querySelectorAll('*')) {
+      const own = [...el.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim()).map((n) => n.textContent.trim()).join(' ')
+      if (!own || !el.getClientRects().length || dimmed(el)) continue
+      const bg = bgOf(el)
+      const fg = over(rgba(getComputedStyle(el).color), bg)
+      const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a)
+      out.push({ text: own.slice(0, 40), cls: String(el.className).slice(0, 60), own: /\bcpim-/.test(String(el.className)), ratio: (hi + 0.05) / (lo + 0.05) })
+    }
+    return out
+  }
+}
+
+describe('Окно контрагента: реестр договоров', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 900000 }, () => {
+  let stand
+  let browser
+  let standUrl
+
+  before(async () => {
+    stand = await startStand(REPO)
+    standUrl = stand.url.replace('index.html', 'counterparty-info-stand.html')
+    browser = await chromium.launch({ ...launch, headless: true })
+    // Прогрев: первая загрузка компилирует модули dev-сервером.
+    const page = await browser.newPage()
+    await page.goto(`${standUrl}?${BASE}&open=1`)
+    await page.locator('.cpim-modal').waitFor({ timeout: 120000 })
+    await page.close()
+  })
+  after(async () => {
+    await browser?.close()
+    await stand?.server.close()
+  })
+
+  async function openStand(query, { viewport = { width: 1440, height: 900 }, url = standUrl } = {}) {
+    const context = await browser.newContext({ locale: 'ru-RU', timezoneId: 'Europe/Moscow', viewport })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
+    page.on('dialog', (d) => d.accept())
+    await page.goto(`${url}?${query}`)
+    return { page, errors, close: () => context.close().catch(() => {}) }
+  }
+  // Щелчок по имени в строке-заглушке реестра → окно.
+  async function openWindow(page) {
+    await page.locator('#cpim-opener').click()
+    await page.locator('.cpim-modal').waitFor({ timeout: 60000 })
+    // Загрузка: сначала «Загрузка…», затем вкладка.
+    await page.locator('.cpim-body .cpg, .cpim-body .cpim-note:not([role="status"])').first().waitFor({ timeout: 60000 })
+  }
+  const queriesOf = (page) => page.evaluate(() => window.__cpInfoQueries)
+  const tabsOf = (page) => page.locator('.cpim-tab').allInnerTexts()
+  const tableOf = (q) => q.table
+  const treeLoaded = (page) => page.locator('.cpg-contracts-table, .cpg-object-cards, .cpg-contracts .cpg-muted').first().waitFor({ timeout: 60000 })
+
+  it('роль с «Контрагентами»: шапка, обе вкладки, контакты, аффилированные, дерево договоров и привязанный вручную договор; без правки', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}`)
+    try {
+      await openWindow(page)
+      await treeLoaded(page)
+      const dialog = page.locator('.cpim-modal')
+      assert.equal(await dialog.getAttribute('role'), 'dialog')
+      assert.equal(await dialog.getAttribute('aria-modal'), 'true')
+      const titleId = await dialog.getAttribute('aria-labelledby')
+      assert.equal(await page.evaluate((id) => document.getElementById(id)?.textContent, titleId), 'Подрядчик 01', 'aria-labelledby — на название')
+      assert.equal(await page.evaluate(() => document.querySelector('.cpim-overlay').parentElement === document.body), true, 'окно — в <body>')
+
+      assert.equal(await page.locator('.cpim-inn').innerText(), 'ИНН 123456789012')
+      assert.equal(await page.locator('.cpim-status').innerText(), 'Активный')
+      const badges = page.locator('.cpim-meta .cp-doc-badge')
+      assert.equal(await badges.count(), 2)
+      assert.equal(await page.locator('.cpim-meta .cp-doc-badge.is-on').count(), 2)
+      assert.deepEqual(await page.locator('.cpim-meta .cp-doc-badge-text').allInnerTexts(), ['05.11.2026', '02.12.2026'], 'даты СБ и ДО')
+
+      assert.deepEqual(await tabsOf(page), ['Общая информация', 'Документы'], 'без «Истории участия», «Изменений» и «Контур.Фокус»')
+      assert.equal(await page.locator('.cpim-tab.is-active').innerText(), 'Общая информация')
+
+      // «Общая информация»: реквизиты, контакты, аффилированные — только чтение.
+      assert.equal(await page.locator('.cpg-contact-name').first().innerText().then((t) => t.includes('Сапаров Ержан Болатович')), true)
+      assert.deepEqual(await page.locator('.cpg-affiliate-name').allInnerTexts(), ['Подрядчик 02'])
+      assert.equal(await page.locator('.cpg-notes-text').innerText(), 'Работает только по предоплате')
+      assert.equal(await page.locator('textarea, select.cpg-vat-select, input.cpg-search, .cpg-icon-btn, .cpg-attach-btn').count(), 0, 'ничего не правится и не добавляется')
+      assert.equal(await page.getByText('Прикрепить договор').count(), 0)
+      const tree = await page.locator('.cpg-contracts-table').innerText()
+      for (const doc of ['П-15/26', 'ДС-1', 'ДС-2', 'Т-7', 'Л-3']) assert.ok(tree.includes(doc), `в дереве нет «${doc}»: ${tree}`)
+      assert.ok(!tree.includes('ЧУЖОЙ-1'), 'чужой договор не попал в дерево')
+
+      // «Открыть в «Контрагентах»» — ссылка на раздел с ?cp=.
+      const link = page.locator('a.cpim-open-link')
+      assert.equal(await link.innerText(), 'Открыть в «Контрагентах»')
+      assert.equal(await link.getAttribute('href'), '/general/counterparties?cp=cp-1')
+      await link.click()
+      await page.locator('[data-testid="stand-location"]').waitFor()
+      assert.equal(await page.locator('[data-testid="stand-location"]').innerText(), '/general/counterparties?cp=cp-1')
+
+      // Все запросы окна разрешены шлюзу этой роли; в базу ничего не пишется.
+      const queries = await queriesOf(page)
+      assert.ok(queries.every((q) => q.op === 'select'), 'окно только читает')
+      for (const q of queries) assert.deepEqual(deniedFor(EVERYTHING, q), [], `${q.table} (${q.cols})`)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Документы»: «Согласование СБ» и «Должная осмотрительность» только для чтения; значок в шапке открывает вкладку', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}`)
+    try {
+      await openWindow(page)
+      await page.locator('.cpim-meta button.cp-doc-badge').first().click()
+      assert.equal(await page.locator('.cpim-tab.is-active').innerText(), 'Документы')
+      await page.locator('.cpim-doc-section .s3-doc-table').first().waitFor({ timeout: 60000 })
+      assert.deepEqual(await page.locator('.cpim-doc-section .s3-doc-title').allInnerTexts().then((t) => t.map((x) => x.replace(/\s*\(\d+\)\s*$/, '').trim())),
+        ['Согласование СБ', 'Должная осмотрительность'])
+      // «Должная осмотрительность» — папками по дню загрузки (dateFolders): новая раскрыта, прежняя — по щелчку.
+      let names = await page.locator('.s3-doc-name').allInnerTexts()
+      for (const n of ['Согласование СБ.pdf', 'Устав.pdf']) assert.ok(names.some((x) => x.includes(n)), `нет файла «${n}»: ${names.join(' | ')}`)
+      assert.ok(!names.some((x) => x.includes('Выписка ЕГРЮЛ.pdf')), 'прежняя папка свёрнута')
+      await page.locator('.s3-doc-folder-head', { hasText: '19.11.2026' }).click()
+      names = await page.locator('.s3-doc-name').allInnerTexts()
+      assert.ok(names.some((x) => x.includes('Выписка ЕГРЮЛ.pdf')), `нет файла «Выписка ЕГРЮЛ.pdf»: ${names.join(' | ')}`)
+      // Только чтение: ни загрузки, ни удаления, ни переименования; скачать и просмотреть можно.
+      assert.equal(await page.locator('.cpim-doc-section .s3-doc-btn-primary, .cpim-doc-section .s3-doc-btn-secondary').filter({ hasText: /Загрузить|в папку/ }).count(), 0)
+      assert.equal(await page.locator('.cpim-doc-section button[aria-label="Удалить"]').count(), 0)
+      assert.ok(await page.locator('.cpim-doc-section button[aria-label="Скачать"]').count() >= 3)
+      assert.ok(await page.locator('.cpim-doc-section button[aria-label="Просмотр"]').count() >= 3)
+      assert.ok(await page.getByRole('button', { name: /Скачать всё/ }).count() >= 1, 'архив «Должной осмотрительности» остаётся')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('роль только с «Договорами»: без кнопки, вкладки «Документы», контактов, аффилированных и привязанных вручную; закрытых таблиц не запрашивает, ошибок нет', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(CONTRACTS_ONLY)}`)
+    try {
+      await openWindow(page)
+      await treeLoaded(page)
+      assert.equal(await page.locator('a.cpim-open-link').count(), 0, 'кнопки «Открыть в «Контрагентах»» нет')
+      assert.deepEqual(await tabsOf(page), ['Общая информация'], 'вкладки «Документы» нет')
+      assert.equal(await page.locator('.cpim-title').innerText(), 'Подрядчик 01')
+      assert.equal(await page.locator('.cpg-field-value', { hasText: '123456789012' }).count(), 1, 'реквизиты на месте')
+      assert.equal(await page.locator('.cpg-contacts, .cpg-contact').count(), 0, 'контактных лиц нет, хотя у записи они есть')
+      assert.equal(await page.getByText('Аффилированные компании').count(), 0, 'блока аффилированных нет')
+      assert.equal(await page.getByText('Подрядчик 02').count(), 0)
+      const tree = await page.locator('.cpg-contracts-table').innerText()
+      for (const doc of ['П-15/26', 'ДС-1', 'ДС-2', 'Т-7']) assert.ok(tree.includes(doc), `в дереве нет «${doc}»`)
+      assert.ok(!tree.includes('Л-3'), 'договор, прикреплённый вручную, без права на привязки не виден')
+      // Значки СБ и ДО — по списку файлов, который читает любой сотрудник; открыть вкладку по ним нельзя.
+      assert.equal(await page.locator('.cpim-meta .cp-doc-badge.is-on').count(), 2)
+      assert.equal(await page.locator('.cpim-meta button.cp-doc-badge').count(), 0)
+
+      const queries = await queriesOf(page)
+      const tables = [...new Set(queries.map(tableOf))].sort()
+      assert.deepEqual(tables, ['contract_counterparties', 'contracts', 'counterparties', 's3_documents'], `запрошены: ${tables.join(', ')}`)
+      for (const q of queries) {
+        assert.ok(!CLOSED_TABLES.includes(q.table), `запрос закрытой таблицы ${q.table}`)
+        assert.ok(!/counterparty_(contacts|relations|contract_links|audit_log)/.test(String(q.cols)), `встраивание закрытой таблицы: ${q.cols}`)
+        assert.deepEqual(deniedFor(CONTRACTS_ONLY, q), [], `шлюз отказал бы: ${q.table} (${q.cols})`)
+      }
+      // Проверка проверяющего: запрос контактов шлюз этой роли отклоняет.
+      assert.notDeepEqual(deniedFor(CONTRACTS_ONLY, { table: 'counterparty_relations' }), [])
+      assert.notDeepEqual(deniedFor(CONTRACTS_ONLY, { table: 'counterparties', cols: '*, counterparty_contacts (id, full_name)' }), [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Тендеры» без «Контрагентов»: контакты есть, аффилированных, привязок и документов нет; «Заявки на ДС» без «Договоров» — заявки, без договоров', async () => {
+    const tenders = new Set(['contracts', 'tenders'])
+    const first = await openStand(`${BASE}&${roleQuery(tenders)}`)
+    try {
+      await openWindow(first.page)
+      await treeLoaded(first.page)
+      assert.equal(await first.page.locator('.cpg-contact-name').first().innerText().then((t) => t.includes('Сапаров Ержан Болатович')), true, 'контакты — по праву «Тендеров»')
+      assert.equal(await first.page.getByText('Аффилированные компании').count(), 0)
+      assert.deepEqual(await tabsOf(first.page), ['Общая информация'])
+      assert.equal(await first.page.locator('a.cpim-open-link').count(), 0)
+      const queries = await queriesOf(first.page)
+      assert.ok(!queries.some((q) => ['counterparty_relations', 'counterparty_contract_links'].includes(q.table)))
+      for (const q of queries) assert.deepEqual(deniedFor(tenders, q), [], `${q.table} (${q.cols})`)
+      assert.deepEqual(first.errors, [])
+    } finally { await first.close() }
+
+    const requests = new Set(['dc_requests'])
+    const second = await openStand(`${BASE}&${roleQuery(requests)}`)
+    try {
+      await openWindow(second.page)
+      await second.page.locator('.cpg-contracts .cpg-muted, .cpg-contracts-bar').first().waitFor({ timeout: 60000 })
+      assert.equal(await second.page.locator('.cpg-contact-name').first().innerText().then((t) => t.includes('Сапаров Ержан Болатович')), true, 'контакты — по праву «Заявок на ДС»')
+      const queries = await queriesOf(second.page)
+      assert.ok(!queries.some((q) => q.table === 'contracts' && q.filterCols.includes('counterparty_id')), 'договоры по сторонам не читаются без «Договоров»')
+      for (const q of queries) assert.deepEqual(deniedFor(requests, q), [], `${q.table} (${q.cols})`)
+      assert.deepEqual(second.errors, [])
+    } finally { await second.close() }
+  })
+
+  it('аффилированная компания открывается в том же окне, «Назад» возвращает; статус, «в корзине» и несуществующий контрагент', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&cpInfoStatus=blacklist`)
+    try {
+      await openWindow(page)
+      assert.equal(await page.locator('.cpim-status').innerText(), 'Чёрный список')
+      assert.equal(await page.locator('.cpim-back').count(), 0)
+      await page.locator('.cpg-affiliate-name', { hasText: 'Подрядчик 02' }).click()
+      await page.waitForFunction(() => document.querySelector('.cpim-title')?.textContent === 'Подрядчик 02')
+      assert.equal(await page.locator('.cpim-overlay').count(), 1, 'окно одно')
+      assert.equal(await page.locator('.cpim-status').innerText(), 'Активный')
+      assert.deepEqual(await page.locator('.cpg-affiliate-name').allInnerTexts(), ['Подрядчик 01'], 'группа видна с обеих сторон')
+      await page.locator('.cpim-back').click()
+      await page.waitForFunction(() => document.querySelector('.cpim-title')?.textContent === 'Подрядчик 01')
+      assert.equal(await page.locator('.cpim-back').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+
+    const gone = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&cp=cp-404&open=1`)
+    try {
+      await gone.page.locator('.cpim-modal').waitFor({ timeout: 60000 })
+      await gone.page.getByText('Контрагент не найден').waitFor({ timeout: 60000 })
+      assert.deepEqual(await tabsOf(gone.page), ['Общая информация', 'Документы'])
+      assert.deepEqual(gone.errors, [])
+    } finally { await gone.close() }
+  })
+
+  it('известная запись — название в шапке сразу, пока остальное грузится', async () => {
+    const { page, errors, close } = await openStand(`cps=6&cpContacts=1&cpCard=1&items=20&latency=400&${roleQuery(EVERYTHING)}&preview=1`)
+    try {
+      await page.locator('#cpim-opener').click()
+      await page.locator('.cpim-title', { hasText: 'Подрядчик 01' }).waitFor({ timeout: 60000 })
+      assert.equal(await page.locator('.cpim-note[role="status"]').count(), 1, 'тело ещё грузится')
+      assert.equal(await page.locator('.cpim-inn').innerText(), 'ИНН 123456789012')
+      await page.locator('.cpim-body .cpg').waitFor({ timeout: 60000 })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('Esc, крестик и подложка закрывают; фокус — в окно и обратно на имя; клики внутри не доходят до строки; Tab не выходит из окна', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}`)
+    try {
+      const opener = page.locator('#cpim-opener')
+      const focusIn = () => page.evaluate(() => document.querySelector('.cpim-modal').contains(document.activeElement))
+
+      await opener.focus()
+      await opener.press('Enter')
+      await page.locator('.cpim-modal').waitFor({ timeout: 60000 })
+      await page.locator('.cpg').waitFor({ timeout: 60000 })
+      await page.waitForFunction(() => document.activeElement?.classList.contains('cpim-title'))
+      await treeLoaded(page)
+
+      // Щелчок внутри окна: окно открыто, строка заглушки (по дереву React — предок окна) его не получила.
+      await page.locator('.cpim-title').click()
+      await page.locator('.cpg-field-label').first().click()
+      assert.equal(await page.locator('.cpim-modal').count(), 1)
+      assert.equal(await page.evaluate(() => window.__rowClicks), 0, 'щелчок внутри окна дошёл до строки реестра')
+
+      // Tab по кругу внутри окна — и вперёд, и назад.
+      for (let i = 0; i < 40; i += 1) {
+        await page.keyboard.press('Tab')
+        assert.equal(await focusIn(), true, `Tab ${i + 1}: фокус вышел из окна`)
+      }
+      for (let i = 0; i < 12; i += 1) {
+        await page.keyboard.press('Shift+Tab')
+        assert.equal(await focusIn(), true, `Shift+Tab ${i + 1}: фокус вышел из окна`)
+      }
+
+      await page.keyboard.press('Escape')
+      await page.locator('.cpim-modal').waitFor({ state: 'detached' })
+      await page.waitForFunction(() => document.activeElement?.id === 'cpim-opener')
+      assert.equal(await page.evaluate(() => document.body.classList.contains('cpim-open')), false, 'прокрутка страницы за окном снова включена')
+
+      // Крестик.
+      await opener.click()
+      await page.locator('.cpim-modal').waitFor()
+      await page.locator('.cpim-x').click()
+      await page.locator('.cpim-modal').waitFor({ state: 'detached' })
+      await page.waitForFunction(() => document.activeElement?.id === 'cpim-opener')
+
+      // Подложка: щелчок мимо окна закрывает и не задевает строку под ним; нажатие внутри и отпускание снаружи — не закрывает.
+      await opener.click()
+      await page.locator('.cpim-modal').waitFor()
+      const box = await page.locator('.cpim-modal').boundingBox()
+      await page.mouse.move(box.x + 40, box.y + 20)
+      await page.mouse.down()
+      await page.mouse.move(3, 3)
+      await page.mouse.up()
+      assert.equal(await page.locator('.cpim-modal').count(), 1, 'выделение текста, закончившееся над подложкой, окно не закрывает')
+      await page.mouse.click(5, 5)
+      await page.locator('.cpim-modal').waitFor({ state: 'detached' })
+      await page.waitForFunction(() => document.activeElement?.id === 'cpim-opener')
+      assert.equal(await page.evaluate(() => window.__rowClicks), 0, 'закрытие подложкой не задело строку реестра')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('Esc в просмотре файла закрывает только просмотр, окно остаётся', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}`)
+    try {
+      await openWindow(page)
+      await page.locator('.cpim-tab', { hasText: 'Документы' }).click()
+      await page.locator('.cpim-doc-section button[aria-label="Просмотр"]').first().waitFor({ timeout: 60000 })
+      await page.locator('.cpim-doc-section button[aria-label="Просмотр"]').first().click()
+      await page.locator('.s3-doc-preview-overlay').waitFor({ timeout: 60000 })
+      await page.keyboard.press('Escape')
+      await page.locator('.s3-doc-preview-overlay').waitFor({ state: 'detached' })
+      assert.equal(await page.locator('.cpim-modal').count(), 1, 'окно контрагента не закрылось вместе с просмотром')
+      await page.keyboard.press('Escape')
+      await page.locator('.cpim-modal').waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('телефон 390: окно на весь экран, без прокрутки вбок; договоры карточками; обе вкладки; кнопка раздела видна', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}`, { viewport: { width: 390, height: 844 } })
+    try {
+      await openWindow(page)
+      await page.locator('.cpg-object-cards').waitFor({ timeout: 60000 })
+      const check = async (where) => {
+        const m = await page.evaluate(() => {
+          const modal = document.querySelector('.cpim-modal').getBoundingClientRect()
+          const body = document.querySelector('.cpim-body')
+          const head = document.querySelector('.cpim-head')
+          const link = document.querySelector('a.cpim-open-link')?.getBoundingClientRect()
+          const x = document.querySelector('.cpim-x').getBoundingClientRect()
+          const wide = [...document.querySelectorAll('.cpim-modal *')].filter((el) => {
+            if (el.closest('.cpim-tabs')) return false
+            const r = el.getBoundingClientRect()
+            return r.width > 0 && r.right > 390.5
+          }).map((el) => `${el.tagName}.${String(el.className).slice(0, 40)}`)
+          return {
+            modal: { x: modal.x, y: modal.y, w: modal.width, h: modal.height },
+            docW: document.documentElement.scrollWidth,
+            bodyScrollW: body.scrollWidth,
+            bodyClientW: body.clientWidth,
+            headFits: head.scrollWidth <= head.clientWidth + 1,
+            link: link && { x: link.x, right: link.right, h: link.height },
+            xBox: { x: x.x, right: x.right, w: x.width, h: x.height },
+            wide,
+          }
+        })
+        assert.deepEqual(m.modal, { x: 0, y: 0, w: 390, h: 844 }, `${where}: окно не на весь экран`)
+        assert.ok(m.docW <= 390, `${where}: страница шире экрана (${m.docW})`)
+        assert.ok(m.bodyScrollW <= m.bodyClientW + 1, `${where}: прокрутка вбок внутри окна (${m.bodyScrollW} > ${m.bodyClientW})`)
+        assert.ok(m.headFits, `${where}: шапка шире окна`)
+        assert.ok(m.link && m.link.x >= 0 && m.link.right <= 390 && m.link.h >= 40, `${where}: кнопка раздела: ${JSON.stringify(m.link)}`)
+        assert.ok(m.xBox.right <= 390 && m.xBox.w >= 40 && m.xBox.h >= 40, `${where}: крестик: ${JSON.stringify(m.xBox)}`)
+        assert.deepEqual(m.wide, [], `${where}: элементы за правым краем`)
+      }
+      await check('общая информация')
+      assert.equal(await page.locator('table.cpg-contracts-table').count(), 0, 'на телефоне договоры карточками')
+      await page.locator('.cpim-tab', { hasText: 'Документы' }).click()
+      await page.locator('.cpim-doc-section .s3-doc-table').first().waitFor({ timeout: 60000 })
+      await check('документы')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('светлая и тёмная тема: текст шапки не слабее 4,5:1, остальной — не слабее 3:1', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&cpInfoStatus=inactive`)
+    try {
+      await openWindow(page)
+      await treeLoaded(page)
+      for (const theme of ['light', 'dark']) {
+        await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
+        for (const tab of ['Общая информация', 'Документы']) {
+          await page.locator('.cpim-tab', { hasText: tab }).click()
+          if (tab === 'Документы') await page.locator('.cpim-doc-section .s3-doc-table').first().waitFor({ timeout: 60000 })
+          const rows = await page.evaluate(`(${CONTRAST.toString()})()(document.querySelector('.cpim-modal'))`)
+          assert.ok(rows.length > 8, `${theme}/${tab}: найдено текстов ${rows.length}`)
+          const weak = rows.filter((r) => r.ratio < (r.own ? 4.5 : 3))
+          assert.deepEqual(weak.map((r) => `${r.text} [${r.cls}] ${r.ratio.toFixed(2)}`), [], `${theme}/${tab}: нечитаемые сочетания`)
+        }
+      }
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+})
+
+describe('Страница «Контрагенты»: прямая ссылка ?cp=<id>', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
+  let stand
+  let browser
+
+  before(async () => {
+    stand = await startStand(REPO)
+    browser = await chromium.launch({ ...launch, headless: true })
+    const page = await browser.newPage()
+    await page.goto(`${stand.url}?route=/general/counterparties&cps=6&cpContacts=1&items=20&latency=0`)
+    await page.locator('table.compact-table tbody tr.table-row').first().waitFor({ timeout: 120000 })
+    await page.close()
+  })
+  after(async () => {
+    await browser?.close()
+    await stand?.server.close()
+  })
+
+  async function openRoute(route, extra = {}) {
+    const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
+    page.on('dialog', (d) => d.accept())
+    const query = new URLSearchParams({ route, cps: '6', cpContacts: '1', cpCard: '1', items: '20', latency: '0', ...extra })
+    await page.goto(`${stand.url}?${query}`)
+    return { page, errors, close: () => context.close().catch(() => {}) }
+  }
+  const location = (page) => page.evaluate(() => window.__location)
+
+  it('открывает карточку контрагента и убирает параметр из адреса без новой записи в истории; чужие параметры остаются', async () => {
+    const { page, errors, close } = await openRoute('/general/counterparties?cp=cp-2&x=1')
+    try {
+      await page.locator('.cp-detail-modal').waitFor({ timeout: 60000 })
+      assert.equal(await page.locator('.cp-detail-title h3').innerText(), 'Подрядчик 02')
+      assert.match(await page.locator('.cp-detail-tab.active').innerText(), /Общая информация/)
+      await page.waitForFunction(() => window.__location?.search === '?x=1')
+      assert.equal(await page.evaluate(() => window.__historyIdx), 0, 'параметр заменён, а не добавлен записью истории')
+      assert.equal((await location(page)).pathname, '/general/counterparties')
+      // Карточка — та же, что по щелчку в списке: редактирование и документы на месте, «История участия» — тоже.
+      assert.deepEqual(await page.locator('.cp-detail-tab').allInnerTexts().then((t) => t.map((x) => x.replace(/\s*\(\d+\)$/, ''))), ['Общая информация', 'Документы', 'История участия', 'Изменения'])
+      assert.equal(await page.locator('.cp-detail-edit').count(), 1)
+      await page.locator('.cp-detail-modal .modal-close').click()
+      await page.locator('.cp-detail-modal').waitFor({ state: 'detached' })
+      assert.equal((await location(page)).search, '?x=1', 'закрытая карточка параметр не возвращает')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('неизвестный id — тихо остаётся список, параметр убран, ошибок нет', async () => {
+    const { page, errors, close } = await openRoute('/general/counterparties?cp=cp-404')
+    try {
+      await page.locator('table.compact-table tbody tr.table-row').first().waitFor({ timeout: 60000 })
+      await page.waitForFunction(() => window.__location?.search === '')
+      assert.equal(await page.locator('.cp-detail-modal').count(), 0)
+      assert.equal(await page.locator('table.compact-table tbody tr.table-row').count(), 5, 'активные: шестой контрагент в чёрном списке — на своей вкладке')
+      assert.equal(await page.evaluate(() => window.__historyIdx), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('удалённый контрагент — тоже список без карточки', async () => {
+    const { page, errors, close } = await openRoute('/general/counterparties?cp=cp-8', { cpFilters: '1', cps: '8' })
+    try {
+      await page.locator('table.compact-table tbody tr.table-row').first().waitFor({ timeout: 60000 })
+      await page.waitForFunction(() => window.__location?.search === '')
+      assert.equal(await page.locator('.cp-detail-modal').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('без параметра ничего не открывается; обычный щелчок по строке работает как раньше', async () => {
+    const { page, errors, close } = await openRoute('/general/counterparties')
+    try {
+      const row = page.locator('table.compact-table tbody tr.table-row', { hasText: 'Подрядчик 01' })
+      await row.waitFor({ timeout: 60000 })
+      assert.equal(await page.locator('.cp-detail-modal').count(), 0)
+      await row.locator('.company-name').click()
+      await page.locator('.cp-detail-modal').waitFor()
+      assert.equal((await location(page)).search, '')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+})
