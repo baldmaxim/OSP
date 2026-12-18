@@ -58,6 +58,7 @@ import { createSignalWriteApi, SIGNAL_WRITE_ALLOW, SIGNAL_WRITE_SCOPES } from '.
 import { createSignalUpload, createUploadStorage } from './lib/signalUpload.js'
 import { createSignalSync } from './lib/signalSync.js'
 import { createDocReviewHashes, createDocReviewHashTick } from './lib/docReviewHashes.js'
+import { createFocusImport } from './lib/focusImportWorker.js'
 import { createSignalJobs, createSignalCapability, createDisabledCapability } from './lib/signalJobs.js'
 import { createEstimatRuntime } from './lib/estimatRuntime.js'
 import { createEstimatLiveStore } from './lib/estimatLiveStore.js'
@@ -985,6 +986,24 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     // До закрытия базы: начатый расчёт прерывается, ожидается его окончание.
     app.addHook('preClose', async () => stopDocReviewHashes())
     app.decorate('docReviewHashes', docReviewHashes)
+  }
+  // Импорт выгрузок «Контур.Фокус» (src/lib/focusImportWorker.js): очередь заданий и воркер внутри службы. Объект app.focusImport есть, когда есть своя
+  // база: приём (enqueue) и воркер включаются флагом OSP_FOCUS_IMPORT=1 и закреплённой границей выпуска (файл required-capabilities рядом с
+  // OSP_DB_READONLY_FILE); иначе enqueue отказывает кодом «disabled», воркер не стартует. Нет таблицы заданий (образ выложен до migrate) —
+  // воркер простаивает с одним предупреждением. Маршруты приёма и чтения — отдельный слой, он берёт app.focusImport.
+  if (db) {
+    const focusImport = createFocusImport({
+      db, isReadOnly, log: app.log, now: deps.now,
+      config: { ...config.focusImport, readOnlyFile: config.dbGateway?.readOnlyFile || '' },
+      ...deps.focusImport,
+    })
+    if (focusImport.gate.enabled && !focusImport.gate.file) {
+      app.log.warn({ reason: 'no_file_configured' }, 'focus import: флаг включён, но не задан путь к файлу границы выпуска (OSP_DB_READONLY_FILE или OSP_FOCUS_CAPABILITIES_FILE): приём и воркер выключены')
+    }
+    focusImport.start()
+    // До закрытия базы: начатое применение дорабатывает, новые задания не берутся.
+    app.addHook('preClose', async () => { await focusImport.stop() })
+    app.decorate('focusImport', focusImport)
   }
   if (mailOutbox) app.decorate('mailOutbox', mailOutbox)
 

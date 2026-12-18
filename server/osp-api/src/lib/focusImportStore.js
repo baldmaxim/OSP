@@ -1,0 +1,412 @@
+// Хранилище очереди импорта «Контур.Фокус»: весь SQL заданий osp_private.counterparty_focus_import_jobs и атомарное применение
+// отчёта к карточкам (этап 2, план §4). HTTP-маршруты (приём тела, права, ответы) — отдельный слой; он вызывает enqueue и getJob.
+//
+//   const store = createFocusImportStore({ db, gate, isReadOnly, now, options })
+//   await store.enqueue({ apiKeyId, idempotencyKey|null, fileName, reportDate, bytes, sha256 }, { signal }) → { status: 'created'|'existing', jobId }
+//   await store.getJob({ apiKeyId, jobId, skipsAfter, skipsLimit })  → задание ключа или null (чужое задание — «не найдено»)
+//   дальше — для воркера: hasWork, claim, apply, fail, requeue, cleanup, outcome
+//
+// Ошибки — FocusImportError с машинным кодом (см. FOCUS_IMPORT_ERRORS). Всё, что пишется в базу, идёт через db.write(null, …):
+// служебная операция без пользователя; каждая запись воркера проверяет статус running, свой токен и действующий срок захвата по
+// clock_timestamp() базы; барьер записи (файл-переключатель) перечитывается без кэша перед записью и после последней SQL-команды
+// перед COMMIT (isReadOnly({ fresh: true })), чтобы файл, созданный сразу после последнего DML, откатил транзакцию.
+// Журнал сервера: без ключа, байтов файла, значений ячеек и ИНН — только id задания, коды и счётчики.
+import crypto from 'node:crypto'
+import { DB_COMMIT_UNCERTAIN } from './db.js'
+import { moscowToday } from './apiKeys.js'
+import { FOCUS_PARSE_LIMITS, reconcileRows, prepareRows, safeFileName } from './focus/index.js'
+
+export const FOCUS_IMPORT_ERRORS = Object.freeze({
+  disabled: 'Импорт выключен: флаг не включён или граница выпуска не закрепляет защиту колонок (err.reason)',
+  barrier: 'Идёт перенос данных: запись временно недоступна',
+  schema_missing: 'Схема «Контур.Фокус» ещё не применена (образ выложен до migrate)',
+  conflict: 'Тот же ключ повтора использован с другими данными',
+  quota: 'Очередь импорта заполнена (err.scope: key — для этого ключа, queue — для всей очереди)',
+  busy: 'База занята (блокировка не получена вовремя), повторите позже',
+  invalid_request: 'Неверные данные постановки',
+  api_key_invalid: 'Ключ API не действует или у него нет права на импорт',
+  lease_lost: 'Захват задания потерян: статус, токен или срок уже не те',
+  commit_uncertain: 'Результат записи неизвестен (потеряно подтверждение COMMIT)',
+})
+
+export class FocusImportError extends Error {
+  constructor(code, extra = null) {
+    super(FOCUS_IMPORT_ERRORS[code] ?? code)
+    this.name = 'FocusImportError'
+    this.code = code
+    if (extra) Object.assign(this, extra)
+  }
+}
+
+const MIB = 1024 * 1024
+export const FOCUS_IMPORT_DEFAULTS = Object.freeze({
+  maxFileBytes: FOCUS_PARSE_LIMITS.fileBytes, // размер одного файла
+  keyActiveJobs: 3, // активных (queued + running) заданий на ключ
+  keyActiveBytes: 60 * MIB, // и их файлов
+  queueActiveJobs: 10, // активных заданий во всей очереди
+  queueActiveBytes: 150 * MIB, // и их файлов
+  maxAttempts: 3, // попыток разбора на задание (claim расходует попытку)
+  retainDays: 30, // срок хранения итога и ключа повтора после завершения
+  leaseSeconds: 300, // срок захвата: разбор (≈120 с) + применение + запас
+  lockWaitMs: 10_000, // ожидание блокировки таблицы и строк на фазу сверки и записи (lock_timeout)
+  applyStatementTimeoutMs: 120_000, // предел одной команды применения
+  maxStoredSkips: 20_000, // причин пропуска, хранимых в итоге (счётчики по кодам — всегда полные)
+  updateChunk: 500, // карточек в одной команде UPDATE
+  candidateChunk: 5000, // ИНН в одном запросе кандидатов
+  maxDeferrals: 20, // отложенных повторов из-за занятых строк на задание (не расходуют попытки)
+  deferralBaseMs: 5_000,
+  deferralMaxMs: 60_000,
+  cleanupBatch: 200,
+  maxSkipsPage: 1000,
+})
+
+// Нет таблицы, столбца или схемы: образ выложен до migrate (или после отката).
+const SCHEMA_CODES = new Set(['42P01', '42703', '3F000'])
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SHA256 = /^[0-9a-f]{64}$/
+const DATE = /^\d{4}-\d{2}-\d{2}$/
+const JOBS = 'osp_private.counterparty_focus_import_jobs'
+// Пробельные знаки — те же, что в триггере инвалидации (20270330).
+const WS = String.raw`[\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+`
+
+const KEY_ALLOWED = `select id from osp_private.api_keys
+  where id = $1 and source = 'portal' and revoked_at is null and deleted_at is null
+    and scopes @> array['counterparties_focus_import']::text[]
+    and (expires_on is null or expires_on >= (clock_timestamp() at time zone 'Europe/Moscow')::date)
+  for share`
+
+const LEASE_OK = `status = 'running' and lease_token = $2 and lease_expires_at > clock_timestamp()`
+
+function validDate(text) {
+  if (typeof text !== 'string' || !DATE.test(text)) return false
+  const d = new Date(`${text}T00:00:00Z`)
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === text
+}
+
+const chunks = (list, size) => {
+  const out = []
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size))
+  return out
+}
+
+export function createFocusImportStore({ db, gate, isReadOnly = () => false, now = Date.now, log = null, options = {} }) {
+  if (!db || !gate) throw new Error('focusImportStore: нужны db и gate')
+  const o = { ...FOCUS_IMPORT_DEFAULTS, ...options }
+  const iso = (v) => (v ? new Date(v).toISOString() : null)
+
+  // Любая ошибка базы «нет схемы» и «блокировка не получена» — коды хранилища; остальное — как есть (недоступность базы и т. п.).
+  async function guarded(fn) {
+    try {
+      return await fn()
+    } catch (err) {
+      if (err instanceof FocusImportError) throw err
+      if (SCHEMA_CODES.has(String(err?.code || ''))) throw new FocusImportError('schema_missing')
+      if (err?.code === '55P03') throw new FocusImportError('busy')
+      throw err
+    }
+  }
+  // Свежая проверка барьера: файл читается сейчас, а не из секундного кэша.
+  const barrier = () => { if (isReadOnly({ fresh: true })) throw new FocusImportError('barrier') }
+  const requireOpen = () => {
+    const g = gate.resolve()
+    if (!g.ok) throw new FocusImportError('disabled', { reason: g.reason })
+  }
+
+  // ── Постановка ────────────────────────────────────────────────────────────────────────────────────────
+  async function enqueue(input, { signal } = {}) {
+    const { apiKeyId, idempotencyKey = null, fileName, reportDate, bytes, sha256 } = input ?? {}
+    const bad = (why) => new FocusImportError('invalid_request', { why })
+    if (typeof apiKeyId !== 'string' || !UUID.test(apiKeyId)) throw bad('api_key_id')
+    if (idempotencyKey !== null && (typeof idempotencyKey !== 'string' || idempotencyKey.length < 1 || idempotencyKey.length > 200)) throw bad('idempotency_key')
+    if (typeof fileName !== 'string') throw bad('file_name')
+    if (!validDate(reportDate)) throw bad('report_date')
+    if (reportDate > moscowToday(now())) throw bad('report_date_future')
+    if (!Buffer.isBuffer(bytes) || bytes.length < 1 || bytes.length > o.maxFileBytes) throw bad('bytes')
+    if (typeof sha256 !== 'string' || !SHA256.test(sha256) || crypto.createHash('sha256').update(bytes).digest('hex') !== sha256) throw bad('sha256')
+    const name = safeFileName(fileName)
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify([sha256, reportDate, name])).digest('hex')
+
+    requireOpen()
+    barrier()
+    const run = () => db.write(null, async (tx) => {
+      // Общий замок постановки: квоты и повтор проверяются на одном и том же состоянии, параллельные постановки идут по очереди.
+      await tx.query("select pg_advisory_xact_lock(hashtextextended('osp:counterparty-focus-import:enqueue', 0))")
+      requireOpen()
+      barrier() // после ожидания замка: переключатель мог появиться, пока ждали
+      if (!(await tx.query(KEY_ALLOWED, [apiKeyId])).rowCount) throw new FocusImportError('api_key_invalid')
+      if (idempotencyKey !== null) {
+        // Срок хранения итога истёк — ключ повтора свободен.
+        await tx.query(`delete from ${JOBS} where api_key_id = $1 and idempotency_key = $2 and retain_until is not null and retain_until <= clock_timestamp()`,
+          [apiKeyId, idempotencyKey])
+        const same = (await tx.query(`select id, request_fingerprint from ${JOBS} where api_key_id = $1 and idempotency_key = $2`, [apiKeyId, idempotencyKey])).rows[0]
+        if (same) {
+          if (same.request_fingerprint !== fingerprint) throw new FocusImportError('conflict')
+          return { status: 'existing', jobId: same.id }
+        }
+      }
+      const q = (await tx.query(`select count(*) filter (where api_key_id = $1)::int as key_jobs,
+          coalesce(sum(file_size) filter (where api_key_id = $1), 0)::bigint as key_bytes,
+          count(*)::int as all_jobs, coalesce(sum(file_size), 0)::bigint as all_bytes
+        from ${JOBS} where status in ('queued', 'running')`, [apiKeyId])).rows[0]
+      if (q.key_jobs + 1 > o.keyActiveJobs || Number(q.key_bytes) + bytes.length > o.keyActiveBytes) throw new FocusImportError('quota', { scope: 'key' })
+      if (q.all_jobs + 1 > o.queueActiveJobs || Number(q.all_bytes) + bytes.length > o.queueActiveBytes) throw new FocusImportError('quota', { scope: 'queue' })
+      const row = (await tx.query(`insert into ${JOBS}
+          (api_key_id, idempotency_key, request_fingerprint, report_date, file_name, file_sha256, file_size, file_bytes, max_attempts)
+        values ($1, $2, $3, $4::date, $5, $6, $7, $8, $9) returning id`,
+      [apiKeyId, idempotencyKey, idempotencyKey === null ? null : fingerprint, reportDate, name, sha256, bytes.length, bytes, o.maxAttempts])).rows[0]
+      barrier() // после записи, до COMMIT — свежим чтением файла
+      return { status: 'created', jobId: row.id }
+    }, { signal, reportCommitUncertain: true })
+    try {
+      return await guarded(run)
+    } catch (err) {
+      if (err?.code !== DB_COMMIT_UNCERTAIN) throw err
+      // Подтверждение COMMIT потеряно: с ключом повтора исход читается по нему, без ключа — неизвестен.
+      if (idempotencyKey !== null) {
+        const found = await guarded(() => db.read(null, async (tx) => (await tx.query(
+          `select id from ${JOBS} where api_key_id = $1 and idempotency_key = $2 and request_fingerprint = $3`, [apiKeyId, idempotencyKey, fingerprint])).rows[0]))
+        if (found) return { status: 'created', jobId: found.id }
+      }
+      throw new FocusImportError('commit_uncertain')
+    }
+  }
+
+  // ── Чтение задания ключом ──────────────────────────────────────────────────────────────────────────────
+  async function getJob({ apiKeyId, jobId, skipsAfter = 0, skipsLimit = 100 }) {
+    if (typeof apiKeyId !== 'string' || !UUID.test(apiKeyId) || typeof jobId !== 'string' || !UUID.test(jobId)) return null
+    const after = Number.isSafeInteger(skipsAfter) && skipsAfter > 0 ? skipsAfter : 0
+    const limit = Number.isSafeInteger(skipsLimit) ? Math.min(Math.max(skipsLimit, 1), o.maxSkipsPage) : 100
+    const row = await guarded(() => db.read(null, async (tx) => (await tx.query(
+      `select id, status, report_date::text as report_date, file_name, file_size, attempts, max_attempts, created_at, started_at, finished_at, error_code,
+         case when status = 'succeeded' then result - 'skips' end as result,
+         case when status = 'succeeded' then coalesce(jsonb_array_length(result -> 'skips'), 0) else 0 end as skips_total,
+         case when status = 'succeeded' then (select coalesce(jsonb_agg(t.e order by t.n), '[]'::jsonb)
+           from jsonb_array_elements(result -> 'skips') with ordinality as t(e, n) where t.n > $3::bigint and t.n <= $3::bigint + $4::bigint) else '[]'::jsonb end as skips
+       from ${JOBS} where id = $1 and api_key_id = $2`, [jobId, apiKeyId, after, limit])).rows[0]))
+    if (!row) return null
+    const total = Number(row.skips_total)
+    return {
+      id: row.id,
+      status: row.status,
+      reportDate: row.report_date,
+      fileName: row.file_name,
+      fileSize: row.file_size,
+      attempts: row.attempts,
+      maxAttempts: row.max_attempts,
+      createdAt: iso(row.created_at),
+      startedAt: iso(row.started_at),
+      finishedAt: iso(row.finished_at),
+      errorCode: row.error_code,
+      result: row.result,
+      skips: {
+        total,
+        items: row.skips.map(([r, code, field]) => ({ row: r, code, field })),
+        nextAfter: after + limit < total ? after + limit : null,
+      },
+    }
+  }
+
+  // ── Захват ────────────────────────────────────────────────────────────────────────────────────────────
+  // Есть ли что брать: ожидающее задание, чей срок ожидания наступил, либо просроченное running с остатком попыток.
+  const hasWork = () => guarded(() => db.read(null, async (tx) => (await tx.query(
+    `select exists (select 1 from ${JOBS} where attempts < max_attempts
+        and ((status = 'queued' and not_before <= clock_timestamp()) or (status = 'running' and lease_expires_at <= clock_timestamp()))) as work`)).rows[0].work))
+
+  // Атомарно берёт одно задание (FOR UPDATE SKIP LOCKED): новый токен, срок захвата, attempts + 1. → задание с файлом или null.
+  const claim = () => guarded(async () => {
+    requireOpen()
+    barrier()
+    return db.write(null, async (tx) => {
+      const row = (await tx.query(
+        `with next as (
+           select id from ${JOBS}
+            where attempts < max_attempts
+              and ((status = 'queued' and not_before <= clock_timestamp()) or (status = 'running' and lease_expires_at <= clock_timestamp()))
+            order by created_at, id
+            limit 1
+            for update skip locked)
+         update ${JOBS} j set status = 'running', lease_token = gen_random_uuid(),
+           lease_expires_at = clock_timestamp() + make_interval(secs => $1::int), attempts = j.attempts + 1, started_at = clock_timestamp()
+          from next where j.id = next.id
+         returning j.id, j.api_key_id, j.report_date::text as report_date, j.file_name, j.file_bytes, j.attempts, j.max_attempts,
+           j.lease_token, j.lease_expires_at, coalesce((j.result ->> 'deferrals')::int, 0) as deferrals`, [o.leaseSeconds])).rows[0]
+      barrier()
+      if (!row) return null
+      return {
+        id: row.id,
+        apiKeyId: row.api_key_id,
+        reportDate: row.report_date,
+        fileName: row.file_name,
+        bytes: row.file_bytes,
+        attempts: row.attempts,
+        maxAttempts: row.max_attempts,
+        leaseToken: row.lease_token,
+        leaseExpiresAt: iso(row.lease_expires_at),
+        deferrals: row.deferrals,
+      }
+    })
+  })
+
+  // Конец задания ошибкой: файл очищается, итог хранится retainDays. false — захват уже не наш (запись не сделана).
+  async function failInTx(tx, job, code) {
+    const res = await tx.query(
+      `update ${JOBS} set status = 'failed', error_code = $3, file_bytes = null, result = null, finished_at = clock_timestamp(),
+         retain_until = clock_timestamp() + make_interval(days => $4::int), lease_token = null, lease_expires_at = null
+       where id = $1 and ${LEASE_OK}`, [job.id, job.leaseToken, code, o.retainDays])
+    return res.rowCount === 1
+  }
+  const fail = (job, code) => guarded(() => {
+    barrier()
+    return db.write(null, async (tx) => {
+      const ok = await failInTx(tx, job, String(code).slice(0, 100))
+      barrier()
+      return ok
+    })
+  })
+
+  // Вернуть задание в очередь с задержкой: временный сбой разбора (попытка потрачена) или отложенный повтор (попытка возвращается,
+  // счётчик отложений растёт) и остановка службы (попытка возвращается). false — захват уже не наш.
+  const requeue = (job, { delayMs = 0, refund = false, deferral = false } = {}) => guarded(() => {
+    barrier()
+    return db.write(null, async (tx) => {
+      const res = await tx.query(
+        `update ${JOBS} set status = 'queued', not_before = clock_timestamp() + make_interval(secs => $3::float8 / 1000),
+           lease_token = null, lease_expires_at = null,
+           attempts = case when $4::boolean then greatest(attempts - 1, 0) else attempts end,
+           result = case when $5::boolean then jsonb_build_object('deferrals', coalesce((result ->> 'deferrals')::int, 0) + 1) else result end
+         where id = $1 and ${LEASE_OK}`, [job.id, job.leaseToken, Math.max(0, Math.round(delayMs)), refund, deferral])
+      barrier()
+      return res.rowCount === 1
+    })
+  })
+
+  // Терминальный статус задания (для разрешения потери ответа после COMMIT) или null, пока оно не завершено.
+  const outcome = (jobId) => guarded(() => db.read(null, async (tx) => {
+    const row = (await tx.query(`select status, error_code from ${JOBS} where id = $1`, [jobId])).rows[0]
+    return row && (row.status === 'succeeded' || row.status === 'failed') ? { status: row.status, errorCode: row.error_code } : null
+  }))
+
+  // ── Применение ────────────────────────────────────────────────────────────────────────────────────────
+  // Кандидаты — неудалённые карточки по ИНН файла: точное совпадение (без пробельных знаков) или историческая форма записи
+  // (все цифры равны ИНН либо ИНН стоит отдельным числом, как SAME_INN в lib/auth/signup.js). Статус карточки не важен.
+  // Блок отчёта читается только у карточек той же даты: для остальных решает дата.
+  async function fetchCandidates(tx, inns, reportDate) {
+    const found = new Map()
+    for (const part of chunks(inns, o.candidateChunk)) {
+      const trimmed = part.map((inn) => inn.replace(/^0+/, ''))
+      const rows = (await tx.query(
+        `select c.id, c.inn, c.kpp, c.ogrn, c.full_name as "fullName", c.focus_report_date::text as "focusReportDate",
+           case when c.focus_report_date = $3::date then c.focus_data end as "focusData"
+         from public.counterparties c
+         where c.deleted_at is null and c.inn is not null
+           and (regexp_replace(c.inn, '${WS}', '', 'g') = any($1::text[])
+             or regexp_replace(c.inn, '[^0-9]', '', 'g') = any($1::text[])
+             or exists (select 1 from regexp_matches(c.inn, '[0-9]+', 'g') as m(t) where ltrim(m.t[1], '0') = any($2::text[])))`,
+        [part, trimmed, reportDate])).rows
+      for (const r of rows) found.set(r.id, r)
+    }
+    return [...found.values()]
+  }
+
+  // Применение разобранного файла одной транзакцией: пакет карточек, итог задания и очистка файла публикуются вместе.
+  // → { outcome: 'succeeded', counts } | { outcome: 'failed', code } (ключ перестал действовать — задание закрыто, карточки не тронуты).
+  // Ошибки: busy (не получена блокировка таблицы или занята строка карточки — повтор с задержкой), lease_lost, barrier, disabled,
+  // schema_missing, commit_uncertain.
+  async function apply(job, parsed, { signal } = {}) {
+    const { matchableInns } = prepareRows(parsed.rows)
+    const run = () => db.write(null, async (tx) => {
+      requireOpen()
+      barrier()
+      // Таблица закрывается от вставок, правок и удалений на время сверки и записи; чтение остаётся. Ожидание ограничено.
+      await tx.query("select set_config('lock_timeout', $1, true)", [String(o.lockWaitMs)])
+      await tx.query('lock table public.counterparties in share row exclusive mode')
+      // Строка задания: захват должен быть действующим на момент получения блокировок (часы базы).
+      const own = (await tx.query(`select id from ${JOBS} where id = $1 and ${LEASE_OK} for update`, [job.id, job.leaseToken])).rowCount
+      if (!own) throw new FocusImportError('lease_lost')
+      // Ключ: срок (московский день по clock_timestamp()), отзыв, удаление и право на импорт — после взятия блокировки.
+      if (!(await tx.query(KEY_ALLOWED, [job.apiKeyId])).rowCount) {
+        if (!(await failInTx(tx, job, 'api_key_invalid'))) throw new FocusImportError('lease_lost')
+        barrier()
+        return { outcome: 'failed', code: 'api_key_invalid' }
+      }
+      // Кандидаты читаются здесь, под блокировкой таблицы: ничего не может измениться до конца транзакции. Решения принимаются заново.
+      const cards = await fetchCandidates(tx, matchableInns, job.reportDate)
+      const plan = reconcileRows({ rows: parsed.rows, reportDate: job.reportDate, cards, jobId: job.id, fileName: job.fileName, sheet: parsed.sheet })
+      const ids = plan.updates.map((u) => u.cardId).sort()
+      if (ids.length > 0) {
+        // Строки карточек пакета — по порядку id, без ожидания: занято «Обменом справочников» — откат и повтор с задержкой,
+        // иначе он, держа строку и ожидая записи в таблицу, и мы, держа таблицу и ожидая строку, заблокировали бы друг друга.
+        const locked = await tx.query(
+          'select id from public.counterparties where id = any($1::uuid[]) and deleted_at is null order by id for no key update nowait', [ids])
+        if (locked.rowCount !== ids.length) throw new Error('focusImport: карточка пакета исчезла под блокировкой таблицы')
+        barrier() // перед пакетным UPDATE
+        const importedAt = (await tx.query('select clock_timestamp() as t')).rows[0].t
+        const byId = new Map(plan.updates.map((u) => [u.cardId, u]))
+        let written = 0
+        for (const part of chunks(ids, o.updateChunk)) {
+          const items = part.map((id) => byId.get(id))
+          // inn и kpp в SET нет: триггер инвалидации (BEFORE UPDATE OF inn, kpp) обнулил бы только что записанный отчёт.
+          const res = await tx.query(
+            `update public.counterparties c
+                set ogrn = u.ogrn, full_name = u.full_name, focus_data = u.focus_data::jsonb, focus_report_date = $5::date, focus_imported_at = $6::timestamptz
+               from unnest($1::uuid[], $2::text[], $3::text[], $4::text[]) as u(id, ogrn, full_name, focus_data)
+              where c.id = u.id and c.deleted_at is null
+             returning c.id, (c.focus_imported_at is not null) as ok`,
+            [part, items.map((u) => u.ogrn), items.map((u) => u.fullName), items.map((u) => JSON.stringify(u.focusData)), job.reportDate, importedAt])
+          if (res.rowCount !== part.length || res.rows.some((r) => r.ok !== true)) throw new Error('focusImport: запись карточек не подтверждена (RETURNING)')
+          written += res.rowCount
+        }
+        if (written !== ids.length) throw new Error('focusImport: записано не столько карточек, сколько решено')
+      }
+      const skips = plan.skips.slice(0, o.maxStoredSkips)
+      const result = {
+        v: 1,
+        sheet: parsed.sheet ?? null,
+        rows: plan.counts.rows,
+        updated: plan.counts.updated,
+        unchanged: plan.counts.unchanged,
+        skipped: plan.counts.skippedRows,
+        codes: plan.counts.byCode,
+        skipsTruncated: plan.skips.length > skips.length,
+        missingOptional: parsed.missingOptional ?? [],
+        skips: skips.map((s) => [s.row, s.code, s.field]),
+      }
+      // Финализация: ровно одно running-задание с нашим токеном и действующим сроком; иначе откат всего пакета.
+      const fin = await tx.query(
+        `update ${JOBS} set status = 'succeeded', result = $3::jsonb, file_bytes = null, error_code = null, finished_at = clock_timestamp(),
+           retain_until = clock_timestamp() + make_interval(days => $4::int), lease_token = null, lease_expires_at = null
+         where id = $1 and ${LEASE_OK}`, [job.id, job.leaseToken, JSON.stringify(result), o.retainDays])
+      if (fin.rowCount !== 1) throw new FocusImportError('lease_lost')
+      barrier() // после последней SQL-команды, до COMMIT — свежим чтением файла
+      return { outcome: 'succeeded', counts: { ...plan.counts, skippedEntries: plan.skips.length } }
+    }, { signal, statementTimeoutMs: o.applyStatementTimeoutMs, reportCommitUncertain: true })
+    try {
+      return await guarded(run)
+    } catch (err) {
+      if (err?.code === DB_COMMIT_UNCERTAIN) throw new FocusImportError('commit_uncertain')
+      throw err
+    }
+  }
+
+  // ── Уборка ────────────────────────────────────────────────────────────────────────────────────────────
+  // Задание с исчерпанными попытками (просроченное running либо ожидающее) → failed с очисткой файла (одна команда); завершённые задания после retain_until
+  // удаляются. Карточек не касается. Барьер останавливает уборку.
+  const cleanup = () => guarded(async () => {
+    barrier()
+    return db.write(null, async (tx) => {
+      const failed = await tx.query(
+        `update ${JOBS} set status = 'failed', error_code = 'attempts_exhausted', file_bytes = null, result = null, finished_at = clock_timestamp(),
+           retain_until = clock_timestamp() + make_interval(days => $1::int), lease_token = null, lease_expires_at = null
+         where id in (select id from ${JOBS} where attempts >= max_attempts
+                        and (status = 'queued' or (status = 'running' and lease_expires_at <= clock_timestamp()))
+                      order by created_at limit $2 for update skip locked)`, [o.retainDays, o.cleanupBatch])
+      const removed = await tx.query(
+        `delete from ${JOBS} where id in (select id from ${JOBS} where status in ('succeeded', 'failed') and retain_until <= clock_timestamp()
+                                          order by retain_until limit $1 for update skip locked)`, [o.cleanupBatch])
+      barrier()
+      return { failed: failed.rowCount, removed: removed.rowCount }
+    })
+  })
+
+  return Object.freeze({ options: o, enqueue, getJob, hasWork, claim, apply, fail, requeue, outcome, cleanup, log })
+}
