@@ -72,6 +72,28 @@ describe('сверка выгрузки Контур.Фокус с реестр�
       assert.equal(res.updates.length, 0, 'вторая строка не должна «выиграть» только потому, что соседняя исключена по ошибке')
       assert.equal(res.counts.skippedRows, 2)
     })
+    it('строка с потерянным нулём (inn_digits_lost) дублирует годную строку того же ИНН: обе пропущены, карточка не пишется', () => {
+      const lost = { code: 'inn_digits_lost', field: 'inn', column: 'B' }
+      const dropped = INN_ZERO.replace(/^0+/, '')
+      const a = fileRow({ row: 2, inn: INN_ZERO, innRaw: INN_ZERO })
+      const b = fileRow({ row: 3, inn: null, innRaw: dropped, errors: [lost] })
+      const res = run([a, b], [card({ inn: INN_ZERO })])
+      assert.deepEqual(codes(res), ['2:inn_duplicate', '3:inn_digits_lost', '3:inn_duplicate'])
+      assert.equal(res.updates.length, 0)
+      assert.equal(res.counts.skippedRows, 2)
+      // Порядок строк не важен, пробелы в innRaw тоже.
+      assert.deepEqual(codes(run([b, a], [card({ inn: INN_ZERO })])), ['2:inn_duplicate', '3:inn_digits_lost', '3:inn_duplicate'])
+      assert.deepEqual(codes(run([a, { ...b, innRaw: ` ${dropped} ` }], [card({ inn: INN_ZERO })])), ['2:inn_duplicate', '3:inn_digits_lost', '3:inn_duplicate'])
+      // Потерянный ноль другого ИНН ничему не мешает; innRaw не из цифр — тоже.
+      const other = fileRow({ row: 3, inn: null, innRaw: INN2.replace(/^0+/, '').slice(1), errors: [lost] })
+      assert.deepEqual(codes(run([a, other], [card({ inn: INN_ZERO })])), ['3:inn_digits_lost'])
+      assert.deepEqual(codes(run([a, { ...b, innRaw: 'abc' }], [card({ inn: INN_ZERO })])), ['3:inn_digits_lost'])
+      assert.deepEqual(codes(run([a, { ...b, errors: [{ code: 'inn_invalid', field: 'inn', column: 'B' }] }], [card({ inn: INN_ZERO })])), ['3:inn_invalid'], 'другие ошибки ИНН — не повод считать дублем')
+      const prep = prepareRows([a, b])
+      assert.deepEqual([...prep.duplicates], [INN_ZERO])
+      assert.deepEqual([...prep.lostDuplicateRows], [3])
+      assert.deepEqual(prep.matchableInns, [])
+    })
     it('в реестре: две карточки с точным ИНН — card_ambiguous', () => {
       const res = run([fileRow()], [card({ id: 'a' }), card({ id: 'b' })])
       assert.deepEqual(codes(res), ['2:card_ambiguous'])
@@ -227,7 +249,7 @@ describe('сверка выгрузки Контур.Фокус с реестр�
         fileRow({ row: 2 }), // обновится
         fileRow({ row: 3, inn: INN2 }), // unchanged
         fileRow({ row: 4, inn: fakeInn10('990100077') }), // нет карточки
-        fileRow({ row: 5, inn: fakeInn10('990100088'), errors: [{ code: 'inn_digits_lost', field: 'inn', column: 'B' }] }),
+        fileRow({ row: 5, inn: fakeInn10('990100088'), innRaw: '99010008', errors: [{ code: 'inn_digits_lost', field: 'inn', column: 'B' }] }),
       ]
       const cards = [card({ id: 'a' }), card({ id: 'b', inn: INN2, focusReportDate: '2026-12-10', focusData: { ...same, source: { ...same.source, row: 9 } } })]
       const res = run(rows, cards)

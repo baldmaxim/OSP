@@ -2,23 +2,29 @@
 // в дочернем процессе и применяет отчёт к карточкам одной транзакцией (focusImportStore.apply).
 //
 //   const focus = createFocusImport({ db, isReadOnly, config: config.focusImport, log })
-//   focus.start()                        // такт OSP_FOCUS_IMPORT=1: первый через 3 с, далее каждые 5 с; wake() — сразу после постановки
+//   focus.start()                        // такт: первый через 3 с, далее каждые 5 с (реже — 30 с, пока импорт не может работать); wake() — сразу после постановки
 //   await focus.worker.tick()            // один такт (тесты)
 //   await focus.enqueue(…) / focus.getJob(…)   // для маршрутов; enqueue будит воркер
 //   await focus.stop()
 //
-// Что обещано (tests/osp-api/focus-import-worker.test.mjs):
-//   • воркер работает, только если включён флаг и граница выпуска закрепляет защиту колонок (gate); барьер записи и отсутствие схемы
-//     (образ выложен до migrate) — простой с одним предупреждением в журнале, процесс не падает;
+// Что обещано (tests/osp-api/focus-import-db.test.mjs, focus-import-app.test.mjs):
+//   • захват и применение работают, только если включён флаг и граница выпуска закрепляет защиту колонок (gate); барьер записи и отсутствие
+//     схемы (образ выложен до migrate) — простой с одним предупреждением в журнале, процесс не падает. УБОРКА по сроку хранения идёт и когда
+//     импорт выключен или граница не закреплена (без захвата, разбора и применения), но не при барьере записи;
 //   • сначала слот withWorkbookResource с ограниченным ожиданием, потом атомарный захват задания (SKIP LOCKED); занятый слот — разбор
-//     не начинается; слот держится до close дочернего процесса (holdUntil);
+//     не начинается; слот держится до close дочернего процесса (holdUntil) и освобождается сразу после разбора: применение идёт вне слота;
 //   • постоянная ошибка файла (не XLSX, нет обязательных столбцов, пределы) — failed сразу; временный сбой разбора (время, память,
 //     падение процесса) — повтор с задержкой, пока есть попытки; остановка службы возвращает задание с попыткой;
+//   • занятая карточка («Обмен справочников») или таблица: применение откатывается и повторяется В ПРОЦЕССЕ (разобранный файл в памяти, срок
+//     захвата продлевается) с паузами applyRetryDelaysMs; не помогло — задание уходит в очередь с отложением и ВОЗВРАТОМ попытки (бюджет попыток
+//     не тратится), число отложений ограничено (maxDeferrals, хранится в result задания до завершения): затем failed/apply_busy;
 //   • ошибка данных или ограничения базы при применении (SQLSTATE классов 22 и 23) — failed/apply_failed сразу, пакет откатился целиком;
-//   • занятая карточка («Обмен справочников») или таблица — откат применения и отложенный повтор с ВОЗВРАТОМ попытки: бюджет попыток
-//     не тратится, но число отложений ограничено (maxDeferrals, хранится в result задания до завершения): затем failed apply_busy;
+//   • прочие сбои применения не оставляют задание «висеть» до конца срока захвата: база недоступна или импорт выключили — возврат в очередь с
+//     попыткой; тайм-аут, взаимная блокировка, ошибка кода — повтор с задержкой на той же попытке, исчерпаны — failed/apply_failed. Исключение —
+//     барьер записи: писать нельзя, задание ждёт конца срока захвата;
 //   • запись воркера допустима, только пока задание running, токен свой и срок не истёк; иначе попытка завершается локально;
 //   • журнал: id задания, коды и счётчики — без ключа, байтов, значений ячеек и ИНН.
+import { dbUnavailable } from './db.js'
 import { WorkbookResourceError, withWorkbookResource } from './workbookResource.js'
 import { runFocusParseChild } from './focus/index.js'
 import { createFocusImportGate } from './focusImportGate.js'
@@ -34,9 +40,13 @@ export const FOCUS_WORKER_DEFAULTS = Object.freeze({
   schemaRecheckMs: 60_000,
   stopWaitMs: 30_000,
   retryDelaysMs: Object.freeze([60_000, 300_000]), // после 1-й и 2-й неудачной попытки разбора
-  deferralBaseMs: 5_000, // отложенный повтор: 5, 10, 20, 40 с … не больше deferralMaxMs
+  // Занята карточка или таблица: применение повторяется в процессе (разобранный файл в памяти, срок захвата продлевается) с этими паузами,
+  // и только потом задание уходит в очередь с отложением — иначе каждое отложение заново разбирало бы файл под общим слотом книг.
+  applyRetryDelaysMs: Object.freeze([2_000, 4_000, 8_000, 15_000, 30_000]),
+  deferralBaseMs: 5_000, // отложение: 5, 10, 20, 40 с … не больше deferralMaxMs
   deferralMaxMs: 60_000,
   maxDeferrals: 20,
+  idleTickMs: 30_000, // такт, пока импорт не включён (идёт только уборка)
 })
 // Временные сбои разбора: повтор, пока есть попытки. Остальные коды ошибок файла — постоянные.
 const TRANSIENT_PARSE = new Set(['parse_timeout', 'parse_memory', 'parse_crashed'])
@@ -55,6 +65,7 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
   let lastCleanup = -Infinity
   let schemaMissingUntil = 0
   let idleReason = null
+  let quiet = false // последний такт ничего не мог делать (импорт выключен, барьер, нет схемы): следующий — реже
 
   // Простой пишет одно предупреждение на смену причины, а не по строке на такт.
   const idle = (reason) => {
@@ -95,9 +106,61 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
     return ok ? 'deferred' : 'lost'
   }
 
+  // Пауза, которую прерывает остановка службы.
+  const pause = (ms) => new Promise((resolve) => {
+    const t = setTimeout(resolve, ms)
+    t.unref?.()
+    controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve() }, { once: true })
+  })
+
+  // Применение с повторами в процессе, пока карточка или таблица заняты («Обмен справочников» и др.): файл уже разобран и лежит в памяти,
+  // срок захвата продлевается отдельной записью с проверкой токена и срока. Не вышло — отложение через очередь (с новым разбором).
+  async function applyWithRetries(job, parsed) {
+    for (let i = 0; ; i++) {
+      try {
+        return await store.apply(job, parsed)
+      } catch (err) {
+        if (err?.code !== 'busy' || i >= o.applyRetryDelaysMs.length || controller.signal.aborted) throw err
+        if (!(await store.extendLease(job))) throw Object.assign(new Error('lease lost'), { code: 'lease_lost' })
+        await pause(o.applyRetryDelaysMs[i])
+        if (controller.signal.aborted) throw err
+      }
+    }
+  }
+
+  // Сбой применения, которого нет среди обычных исходов. Что безопасно записать, зависит от причины:
+  //   • барьер записи — писать нельзя вовсе (так задумано: переносу данных не должна мешать запись состояния очереди); задание остаётся
+  //     running до конца срока захвата, и попытка расходуется — редкий случай, повторять нечем;
+  //   • база недоступна — вернуть задание с попыткой, если запись пройдёт (нет — срок захвата истечёт сам);
+  //   • импорт выключили (флаг, граница) — вернуть задание с попыткой: оно дождётся включения;
+  //   • прочее (тайм-аут команды, взаимная блокировка, ошибка кода) — повтор с задержкой на ту же попытку: пока есть попытки, затем apply_failed.
+  async function onApplyError(job, err) {
+    if (err?.code === 'barrier' || err?.code === 'schema_missing') throw err
+    const safe = async (write) => { try { return await write() } catch { return null } }
+    if (err?.code === 'disabled') {
+      await safe(() => store.requeue(job, { delayMs: 0, refund: true }))
+      throw err
+    }
+    if (dbUnavailable(err)) {
+      const outcome = await safe(() => deferApply(job))
+      if (outcome) return outcome
+      throw err
+    }
+    logger.warn({ job: job.id, code: errorCode(err), attempt: job.attempts }, 'focus import: применение не удалось')
+    if (job.attempts < job.maxAttempts) {
+      const delay = o.retryDelaysMs[Math.min(job.attempts - 1, o.retryDelaysMs.length - 1)] ?? 0
+      const ok = await safe(() => store.requeue(job, { delayMs: delay }))
+      if (ok === null) throw err
+      return ok ? 'requeued' : 'lost'
+    }
+    const ok = await safe(() => store.fail(job, 'apply_failed'))
+    if (ok === null) throw err
+    return ok ? 'failed' : 'lost'
+  }
+
   async function applyJob(job, parsed) {
     try {
-      const res = await store.apply(job, parsed)
+      const res = await applyWithRetries(job, parsed)
       logger.info({ job: job.id, outcome: res.outcome, ...(res.counts ? { rows: res.counts.rows, updated: res.counts.updated, unchanged: res.counts.unchanged, skipped: res.counts.skippedRows } : { code: res.code }) },
         'focus import: задание завершено')
       return res.outcome
@@ -114,13 +177,13 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
         return done ? done.status : 'unknown'
       }
       // Ошибка данных или ограничения базы (классы 22 и 23) для этого файла детерминирована: повтор даст то же, а ждать конца срока захвата
-      // и израсходованных попыток незачем — задание закрывается сразу, пакет откатился целиком. Блокировки, обрывы и прочее — временные.
+      // и израсходованных попыток незачем — задание закрывается сразу, пакет откатился целиком.
       if (/^(22|23)/.test(String(err?.code ?? ''))) {
         const ok = await store.fail(job, 'apply_failed')
         logger.warn({ job: job.id, code: errorCode(err), written: ok }, 'focus import: база отвергла запись, задание закрыто')
         return ok ? 'failed' : 'lost'
       }
-      throw err
+      return onApplyError(job, err)
     }
   }
 
@@ -158,13 +221,21 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
 
   async function run() {
     const stats = { processed: 0, outcomes: [] }
+    quiet = false
     if (stopped) return stats
+    // Барьер записи останавливает всё, в том числе уборку.
+    if (isReadOnly({ fresh: true })) { idle('barrier'); quiet = true; return stats }
+    if (now() < schemaMissingUntil) { quiet = true; return stats }
     const g = gate.resolve()
-    if (!g.ok) { idle(`gate_${g.reason}`); return stats }
-    if (isReadOnly({ fresh: true })) { idle('barrier'); return stats }
-    if (now() < schemaMissingUntil) return stats
     try {
+      // Уборка по сроку хранения — всегда, даже если импорт выключен или граница не закреплена (без захвата, разбора и применения): файлы
+      // и записи заданий не должны жить дольше срока из-за того, что воркер сейчас не работает.
       await maybeCleanup()
+      if (!g.ok) {
+        if (g.reason !== 'flag_off') idle(`gate_${g.reason}`)
+        quiet = true
+        return stats
+      }
       for (let i = 0; i < o.maxJobsPerTick && !stopped; i++) {
         if (!(await store.hasWork())) break
         const outcome = await processOne()
@@ -174,9 +245,11 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
       }
       active()
     } catch (err) {
+      quiet = true
       if (err?.code === 'schema_missing') {
-        schemaMissingUntil = now() + o.schemaRecheckMs
-        idle('schema_missing')
+        // Выключенному импорту схема не обязана быть: без предупреждений и с редкой повторной проверкой.
+        schemaMissingUntil = now() + (g.reason === 'flag_off' ? o.cleanupEveryMs : o.schemaRecheckMs)
+        if (g.reason !== 'flag_off') idle('schema_missing')
       } else if (err?.code === 'barrier') idle('barrier')
       else if (err?.code === 'disabled') idle(`gate_${err.reason || 'disabled'}`)
       else if (!controller.signal.aborted) logger.warn({ code: errorCode(err) }, 'focus import: такт не удался')
@@ -196,7 +269,7 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
         // Такт уже ловит свои ошибки; сюда попадает только непредвиденное — служба из-за него не падает.
         if (!controller.signal.aborted) logger.warn({ code: errorCode(err) }, 'focus import: такт прерван')
       } finally {
-        const wait = wakeRequested ? 0 : o.tickMs
+        const wait = wakeRequested ? 0 : quiet ? o.idleTickMs : o.tickMs
         wakeRequested = false
         schedule(wait)
       }
@@ -256,7 +329,8 @@ export function createFocusImport({ db, isReadOnly = () => false, config = {}, l
       return res
     },
     getJob: store.getJob,
-    start: () => { if (gate.enabled) worker.start() },
+    // Воркер запускается и при выключенном импорте: он только убирает записи заданий и файлы по сроку хранения.
+    start: () => worker.start(),
     stop: () => worker.stop(),
   })
 }

@@ -78,7 +78,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       db, log, now, parseChild,
       isReadOnly: isReadOnly ?? createWriteBarrier({ file: barrierFile, intervalMs: 1000 }),
       config: { enabled, readOnlyFile: barrierFile },
-      options: { store: options.store, worker: { slotWaitMs: 300, retryDelaysMs: [0, 0], cleanupEveryMs: 1e12, stopWaitMs: 5000, ...options.worker } },
+      options: { store: options.store, worker: { slotWaitMs: 300, retryDelaysMs: [0, 0], applyRetryDelaysMs: [30, 30], cleanupEveryMs: 1e12, stopWaitMs: 5000, ...options.worker } },
     })
     return { focus, store: focus.store, worker: focus.worker, logs }
   }
@@ -817,31 +817,34 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.equal((await jobRow(again.jobId)).error_code, 'attempts_exhausted')
     })
 
-    it('откат до COMMIT вместе с итогом задания: сбой финализации откатывает пакет карточек; после устранения задание завершается', async () => {
-      const ctx = makeFocus()
+    it('откат до COMMIT вместе с итогом задания: сбой финализации откатывает пакет карточек; задание не висит до конца срока захвата, а возвращается в очередь', async () => {
+      const ctx = makeFocus({ options: { worker: { maxJobsPerTick: 1, retryDelaysMs: [60000, 60000] } } })
       const card = await seedCard()
       await q(`create function osp_private.test_fail_job() returns trigger language plpgsql as $$ begin
         if new.status = 'succeeded' then raise exception 'test: сбой финализации'; end if; return new; end $$`)
       await q(`create trigger test_fail_job before update on osp_private.counterparty_focus_import_jobs for each row execute function osp_private.test_fail_job()`)
+      let jobId
       try {
-        const { jobId, stats } = await importFile(ctx, { rows: [fr(card.inn, { row: 2 })] })
-        assert.deepEqual(stats.outcomes, [])
+        const res = await importFile(ctx, { rows: [fr(card.inn, { row: 2 })] })
+        jobId = res.jobId
+        assert.deepEqual(res.stats.outcomes, ['requeued'])
         assert.equal((await cardRow(card.id)).focus_data, null, 'карточка откатилась вместе с итогом')
         const raw = await jobRow(jobId)
-        assert.equal(raw.status, 'running')
+        assert.deepEqual([raw.status, raw.attempts, raw.lease_token], ['queued', 1, null], 'задание в очереди сразу, без ожидания срока захвата')
+        assert.ok(raw.not_before.getTime() > Date.now() + 50_000, 'повтор с задержкой')
         assert.ok(raw.file_bytes, 'файл не очищен: итог не опубликован')
-        assert.ok(ctx.logs.some(([lvl, , msg]) => lvl === 'warn' && /такт не удался/.test(msg)))
+        assert.ok(ctx.logs.some(([lvl, , msg]) => lvl === 'warn' && /применение не удалось/.test(msg)))
       } finally {
         await q(`drop trigger test_fail_job on osp_private.counterparty_focus_import_jobs`)
         await q(`drop function osp_private.test_fail_job()`)
       }
-      const [{ id }] = await q(`select id from osp_private.counterparty_focus_import_jobs where status = 'running'`)
-      await expireLease(id)
+      await dueNow(jobId)
       assert.deepEqual((await ctx.worker.tick()).outcomes, ['succeeded'])
       assert.ok((await cardRow(card.id)).focus_data)
+      assert.equal((await jobRow(jobId)).attempts, 2)
     })
 
-    it('запись карточки не подтверждена (RETURNING: отчёт обнулён чужим триггером): пакет откатывается', async () => {
+    it('запись карточки не подтверждена (RETURNING: отчёт обнулён чужим триггером): пакет откатывается, попытки расходуются, затем failed/apply_failed', async () => {
       const ctx = makeFocus()
       const card = await seedCard()
       await q(`create function public.test_wipe_focus() returns trigger language plpgsql as $$ begin
@@ -849,9 +852,11 @@ describe('очередь и воркер «Контур.Фокус» на нас
       await q(`create trigger test_wipe_focus before update on public.counterparties for each row execute function public.test_wipe_focus()`)
       try {
         const { jobId, stats } = await importFile(ctx, { rows: [fr(card.inn, { row: 2 })] })
-        assert.deepEqual(stats.outcomes, [])
-        assert.equal((await jobRow(jobId)).status, 'running')
-        assert.ok(ctx.logs.some(([lvl, o, msg]) => lvl === 'warn' && /такт не удался/.test(msg) && o.code))
+        assert.deepEqual(stats.outcomes, ['requeued', 'requeued', 'failed'], 'три попытки без ожидания срока захвата')
+        const raw = await jobRow(jobId)
+        assert.deepEqual([raw.status, raw.error_code, raw.attempts, raw.file_bytes], ['failed', 'apply_failed', 3, null])
+        assert.equal((await cardRow(card.id)).focus_data, null)
+        assert.ok(ctx.logs.some(([lvl, o, msg]) => lvl === 'warn' && /применение не удалось/.test(msg) && o.code))
       } finally {
         await q(`drop trigger test_wipe_focus on public.counterparties`)
         await q(`drop function public.test_wipe_focus()`)
@@ -953,12 +958,15 @@ describe('очередь и воркер «Контур.Фокус» на нас
         barrierOn(false)
         await q(`delete from osp_private.counterparty_focus_import_jobs`)
       }
-      // Контроль: барьер, чей ответ секунду назад был «чисто» (кэш), появление файла не замечает — запись прошла бы. Значит, откат выше —
-      // заслуга свежего чтения файла, а не самого файла.
-      const stale = makeFocus({ db: hookedDb((text_) => { if (/set status = 'succeeded'/i.test(text_)) barrierOn(true) }), isReadOnly: () => false })
+      // Контроль: настоящий барьер, но вызов без fresh (как у прочих потребителей): его кэш на секунду «чистый» — с замороженными часами навсегда,
+      // — и появление файла он не замечает, запись прошла бы. Значит, откат выше — заслуга свежего чтения файла, а не самого файла.
+      const cached = createWriteBarrier({ file: barrierFile, intervalMs: 1000, now: () => 0 })
+      assert.equal(cached(), false)
+      const stale = makeFocus({ db: hookedDb((text_) => { if (/set status = 'succeeded'/i.test(text_)) barrierOn(true) }), isReadOnly: () => cached() })
       const control = await importFile(stale, { rows: [fr(card.inn, { row: 2 })] })
       assert.deepEqual(control.stats.outcomes, ['succeeded'])
       assert.ok((await cardRow(card.id)).focus_data)
+      assert.equal(cached(), false, 'кэш так и не увидел файл')
     })
 
     it('барьер останавливает захват и уборку; после снятия задание подбирается по правилам захвата', async () => {
@@ -1143,6 +1151,218 @@ describe('очередь и воркер «Контур.Фокус» на нас
       await waitFor(async () => (await jobRow(pending.jobId)).status === 'succeeded', 'подбор после перезапуска')
       assert.equal((await jobRow(pending.jobId)).attempts, 2)
       await restarted.focus.stop()
+    })
+
+    it('DateStyle сеанса (German, SQL, Postgres с DMY) не влияет на сверку: старая выгрузка не пишется поверх свежей, даты наружу — ISO', async () => {
+      const styles = [['ds_german', 'German, DMY'], ['ds_sql', 'SQL, DMY'], ['ds_postgres', 'Postgres, DMY']]
+      for (const [role, style] of styles) {
+        await q(`create role ${role} login superuser`)
+        await q(`alter role ${role} set datestyle = '${style}'`)
+        const session = createDbFn({ url: `postgres://${role}@127.0.0.1:${stand.db.port}/postgres`, max: 3, lockTimeoutMs: 15000 })
+        try {
+          const shown = (await session.read(null, (tx) => tx.query('show datestyle'))).rows[0].DateStyle
+          assert.match(shown, new RegExp(style.split(',')[0], 'i'), `сеанс действительно в ${style}: ${shown}`)
+          const ctx = makeFocus({ db: session })
+          const card = await seedCard()
+          const rows = [fr(card.inn, { row: 2 })]
+          const first = await importFile(ctx, { rows, date: '2026-12-01' })
+          assert.equal(first.job.result.updated, 1, style)
+          // В виде ДД.ММ.ГГГГ «20.11.2026» > «01.12.2026»: сравнение строк записало бы старую выгрузку поверх свежей.
+          const older = await importFile(ctx, { rows, date: '2026-11-20' })
+          assert.deepEqual(skipsOf(older.job), ['2:report_older'], style)
+          assert.equal(older.job.result.updated, 0)
+          assert.equal((await cardRow(card.id)).report_date_text, '2026-12-01', 'карточка не перезаписана более старой выгрузкой')
+          const same = await importFile(ctx, { rows, date: '2026-12-01' })
+          assert.equal(same.job.result.unchanged, 1, style)
+          const newer = await importFile(ctx, { rows, date: '2026-12-02' })
+          assert.equal(newer.job.result.updated, 1, style)
+          assert.equal((await cardRow(card.id)).report_date_text, '2026-12-02')
+          for (const j of [first, older, same, newer]) {
+            assert.match(j.job.reportDate, /^\d{4}-\d{2}-\d{2}$/, 'getJob.reportDate — ГГГГ-ММ-ДД')
+            for (const field of ['createdAt', 'startedAt', 'finishedAt']) {
+              assert.match(j.job[field], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, `${field} — ISO в UTC`)
+              assert.ok(Math.abs(Date.parse(j.job[field]) - Date.now()) < 60_000, `${field} — настоящее время`)
+            }
+          }
+          const updated = await cardRow(card.id)
+          assert.ok(Math.abs(updated.focus_imported_at.getTime() - Date.now()) < 60_000, 'время записи отчёта не исказилось')
+        } finally { await session.close() }
+      }
+    })
+
+    it('карточка занята ненадолго: применение повторяется в процессе без нового разбора, слот книг свободен, срок захвата продлевается, попытка одна', async () => {
+      let parses = 0
+      const ctx = makeFocus({ parse: (buf) => { parses += 1; return Promise.resolve(JSON.parse(buf.toString('utf8'))) }, options: { worker: { applyRetryDelaysMs: [200, 200, 200, 200, 200] } } })
+      const card = await seedCard()
+      const { jobId } = await put(ctx.focus, { rows: [fr(card.inn, { row: 2 })] })
+      const exchange = await holder()
+      await exchange.query('begin')
+      await exchange.query(`select id from public.counterparties where id = $1 for no key update`, [card.id])
+      const ticking = ctx.worker.tick()
+      await sleep(120)
+      const lease1 = (await jobRow(jobId)).lease_expires_at.getTime()
+      assert.equal((await jobRow(jobId)).status, 'running')
+      // Пока идут повторы, разобранный файл ждёт в памяти, а слот книг уже свободен.
+      assert.equal(await withWorkbookResource(async () => 'свободен', { waitMs: 50 }), 'свободен')
+      await sleep(300)
+      assert.ok((await jobRow(jobId)).lease_expires_at.getTime() >= lease1, 'срок захвата не сократился')
+      await exchange.query('commit')
+      assert.deepEqual((await ticking).outcomes, ['succeeded'])
+      assert.equal(parses, 1, 'файл разобран один раз')
+      const raw = await jobRow(jobId)
+      assert.deepEqual([raw.status, raw.attempts], ['succeeded', 1])
+      assert.ok((await cardRow(card.id)).focus_data)
+    })
+
+    it('карточка занята дольше повторов: одно отложение через очередь с возвратом попытки; новый разбор — только при следующем захвате', async () => {
+      let parses = 0
+      const ctx = makeFocus({ parse: (buf) => { parses += 1; return Promise.resolve(JSON.parse(buf.toString('utf8'))) }, options: { worker: { applyRetryDelaysMs: [30, 30, 30] } } })
+      const card = await seedCard()
+      const { jobId } = await put(ctx.focus, { rows: [fr(card.inn, { row: 2 })] })
+      const exchange = await holder()
+      await exchange.query('begin')
+      await exchange.query(`select id from public.counterparties where id = $1 for no key update`, [card.id])
+      assert.deepEqual((await ctx.worker.tick()).outcomes, ['deferred'])
+      assert.equal(parses, 1, 'повторы применения не разбирали файл заново')
+      const raw = await jobRow(jobId)
+      assert.deepEqual([raw.status, raw.attempts, raw.result], ['queued', 0, { deferrals: 1 }])
+      await exchange.query('commit')
+      await dueNow(jobId)
+      assert.deepEqual((await ctx.worker.tick()).outcomes, ['succeeded'])
+      assert.equal(parses, 2)
+    })
+
+    it('повторы применения продлевают срок захвата: задание, чей срок подходил к концу, доживает до освобождения карточки', async () => {
+      const ctx = makeFocus({ options: { worker: { applyRetryDelaysMs: [400, 400, 400, 400, 400] } } })
+      const card = await seedCard()
+      const { jobId } = await put(ctx.focus, { rows: [fr(card.inn, { row: 2 })] })
+      const exchange = await holder()
+      await exchange.query('begin')
+      await exchange.query(`select id from public.counterparties where id = $1 for no key update`, [card.id])
+      const ticking = ctx.worker.tick()
+      await sleep(150)
+      // Срок захвата почти вышел (0,7 с): без продления на каждом повторе попытка потеряла бы захват раньше, чем освободится карточка.
+      await q(`update osp_private.counterparty_focus_import_jobs set lease_expires_at = clock_timestamp() + interval '700 milliseconds' where id = $1`, [jobId])
+      await sleep(1300)
+      await exchange.query('commit')
+      assert.deepEqual((await ticking).outcomes, ['succeeded'])
+      assert.equal((await jobRow(jobId)).attempts, 1)
+    })
+
+    it('срок захвата истёк на паузе между повторами: попытка завершается локально, карточка не записана', async () => {
+      const ctx = makeFocus({ options: { worker: { applyRetryDelaysMs: [300, 300], maxJobsPerTick: 1 } } })
+      const card = await seedCard()
+      const { jobId } = await put(ctx.focus, { rows: [fr(card.inn, { row: 2 })] })
+      const exchange = await holder()
+      await exchange.query('begin')
+      await exchange.query(`select id from public.counterparties where id = $1 for no key update`, [card.id])
+      const ticking = ctx.worker.tick()
+      await sleep(100)
+      await expireLease(jobId)
+      assert.deepEqual((await ticking).outcomes, ['lost'])
+      await exchange.query('commit')
+      assert.equal((await cardRow(card.id)).focus_data, null)
+      assert.equal((await jobRow(jobId)).status, 'running')
+    })
+
+    it('временный сбой применения не оставляет задание «висеть» до конца срока захвата: тайм-аут — повтор на той же попытке, недоступность базы и выключение импорта — возврат с попыткой', async () => {
+      const failOnce = (code, match) => {
+        let fired = false
+        return (text_) => { if (!fired && match.test(text_)) { fired = true; throw Object.assign(new Error('test: сбой'), { code }) } }
+      }
+      const card = await seedCard()
+      const rows = [fr(card.inn, { row: 2 })]
+      // 57014 — тайм-аут команды: попытка потрачена, повтор с задержкой.
+      const timeout = makeFocus({ db: hookedDb(failOnce('57014', /for no key update nowait/i)), options: { worker: { maxJobsPerTick: 1, retryDelaysMs: [60000, 60000] } } })
+      const a = await importFile(timeout, { rows })
+      assert.deepEqual(a.stats.outcomes, ['requeued'])
+      let raw = await jobRow(a.jobId)
+      assert.deepEqual([raw.status, raw.attempts, raw.lease_token], ['queued', 1, null])
+      assert.ok(raw.not_before.getTime() > Date.now() + 50_000)
+      await dueNow(a.jobId)
+      assert.deepEqual((await timeout.worker.tick()).outcomes, ['succeeded'])
+      assert.equal((await jobRow(a.jobId)).attempts, 2)
+      // 08006 — обрыв связи: попытка возвращается, отложение посчитано.
+      const card2 = await seedCard()
+      const lost = makeFocus({ db: hookedDb(failOnce('08006', /for no key update nowait/i)), options: { worker: { maxJobsPerTick: 1 } } })
+      const b = await importFile(lost, { rows: [fr(card2.inn, { row: 2 })] })
+      assert.deepEqual(b.stats.outcomes, ['deferred'])
+      raw = await jobRow(b.jobId)
+      assert.deepEqual([raw.status, raw.attempts, raw.result], ['queued', 0, { deferrals: 1 }])
+      // Импорт выключили между захватом и применением (границу сняли): попытка возвращается, задание ждёт включения.
+      const card3 = await seedCard()
+      let unpinned = false
+      const disabled = makeFocus({ db: hookedDb((t) => { if (!unpinned && /set status = 'running'/i.test(t)) { unpinned = true; pin(false) } }), options: { worker: { maxJobsPerTick: 1 } } })
+      const c = await put(disabled.focus, { rows: [fr(card3.inn, { row: 2 })] })
+      assert.deepEqual((await disabled.worker.tick()).outcomes, [])
+      raw = await jobRow(c.jobId)
+      assert.deepEqual([raw.status, raw.attempts, raw.lease_token], ['queued', 0, null], 'без попытки и без «висящего» захвата')
+      assert.equal((await cardRow(card3.id)).focus_data, null)
+      pin(true)
+      assert.deepEqual((await disabled.worker.tick()).outcomes, ['succeeded'])
+    })
+
+    it('уборка по сроку хранения идёт и при выключенном импорте, и при незакреплённой границе — без захвата, разбора и применения; при барьере — нет', async () => {
+      const setup = async (ctx) => {
+        const old = await put(ctx.focus, { rows: [fr(nextInn())] })
+        await q(`update osp_private.counterparty_focus_import_jobs set status = 'failed', error_code = 'x', file_bytes = null, finished_at = now(),
+          retain_until = now() - interval '1 day' where id = $1`, [old.jobId])
+        const stuck = await put(ctx.focus, { rows: [fr(nextInn())] })
+        await q(`update osp_private.counterparty_focus_import_jobs set status = 'running', lease_token = gen_random_uuid(), attempts = max_attempts,
+          lease_expires_at = clock_timestamp() - interval '1 minute' where id = $1`, [stuck.jobId])
+        const waiting = await put(ctx.focus, { rows: [fr(nextInn())] })
+        return { old, stuck, waiting }
+      }
+      for (const how of ['флаг выключен', 'граница не закреплена']) {
+        await q(`delete from osp_private.counterparty_focus_import_jobs`)
+        // Задания ставит включённый экземпляр (выключенный их не примет), а убирает выключенный.
+        const enabled = makeFocus()
+        const jobs = await setup(enabled)
+        if (how === 'граница не закреплена') pin(false)
+        const ctx = makeFocus({ enabled: how !== 'флаг выключен' })
+        assert.deepEqual(await ctx.worker.tick(), { processed: 0, outcomes: [] })
+        assert.equal(await jobRow(jobs.old.jobId), undefined, `${how}: просроченное задание удалено`)
+        const stuck = await jobRow(jobs.stuck.jobId)
+        assert.deepEqual([stuck.status, stuck.error_code, stuck.file_bytes], ['failed', 'attempts_exhausted', null], `${how}: исчерпанное закрыто, файл очищен`)
+        const waiting = await jobRow(jobs.waiting.jobId)
+        assert.deepEqual([waiting.status, waiting.attempts], ['queued', 0], `${how}: ожидающее не захвачено`)
+        pin(true)
+      }
+      // Барьер записи останавливает и уборку.
+      await q(`delete from osp_private.counterparty_focus_import_jobs`)
+      const ctx = makeFocus()
+      const jobs = await setup(ctx)
+      barrierOn(true)
+      await ctx.worker.tick()
+      assert.ok(await jobRow(jobs.old.jobId), 'при барьере уборка стоит')
+    })
+
+    it('квота считает только задания, которые ещё могут идти: просроченное running без попыток и ожидающее без попыток место не держат', async () => {
+      const ctx = makeFocus({ options: { store: { keyActiveJobs: 1, queueActiveJobs: 50 } } })
+      const dead = await put(ctx.focus, { rows: [fr(nextInn())] })
+      await q(`update osp_private.counterparty_focus_import_jobs set status = 'running', lease_token = gen_random_uuid(), attempts = max_attempts,
+        lease_expires_at = clock_timestamp() - interval '1 minute' where id = $1`, [dead.jobId])
+      const next = await put(ctx.focus, { rows: [fr(nextInn())] })
+      assert.equal(next.status, 'created', 'упавшая на последней попытке служба не занимает квоту ключа')
+      await assert.rejects(put(ctx.focus, { rows: [fr(nextInn())] }), (e) => e.code === 'quota' && e.scope === 'key', 'ожидающее задание место держит')
+      await q(`update osp_private.counterparty_focus_import_jobs set attempts = max_attempts where id = $1`, [next.jobId])
+      assert.equal((await put(ctx.focus, { rows: [fr(nextInn())] })).status, 'created', 'ожидающее без попыток не занимает место')
+      const live = await put(ctx.focus, { rows: [fr(nextInn())], key: otherKeyId })
+      await q(`update osp_private.counterparty_focus_import_jobs set status = 'running', lease_token = gen_random_uuid(), attempts = max_attempts,
+        lease_expires_at = clock_timestamp() + interval '1 minute' where id = $1`, [live.jobId])
+      await assert.rejects(put(ctx.focus, { rows: [fr(nextInn())], key: otherKeyId }), (e) => e.code === 'quota', 'running под действующим сроком место держит даже на последней попытке')
+    })
+
+    it('срок ключа проверяется после взятия блокировки строки ключа, отдельной командой', async () => {
+      const texts = []
+      const ctx = makeFocus({ db: hookedDb((t) => { texts.push(t) }) })
+      const card = await seedCard()
+      await importFile(ctx, { rows: [fr(card.inn, { row: 2 })] })
+      const lockAt = texts.map((t, i) => (/from osp_private\.api_keys/i.test(t) && /for share/i.test(t) ? i : -1)).filter((i) => i >= 0)
+      const termAt = texts.map((t, i) => (/expires_on is null or expires_on >=/i.test(t) && !/for share/i.test(t) ? i : -1)).filter((i) => i >= 0)
+      assert.equal(lockAt.length, 2, 'постановка и применение')
+      assert.equal(termAt.length, 2)
+      for (let k = 0; k < 2; k++) assert.equal(termAt[k], lockAt[k] + 1, 'срок — следующей командой после блокировки')
     })
 
     it('настоящий разбор XLSX в дочернем процессе: книга → задание succeeded; сломанная книга — failed с кодом файла', async () => {

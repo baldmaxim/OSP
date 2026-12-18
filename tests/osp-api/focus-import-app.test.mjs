@@ -44,7 +44,10 @@ async function startApp(env, { pinned = null } = {}) {
 }
 
 describe('osp-api: импорт «Контур.Фокус» в службе', { skip }, () => {
-  it('по умолчанию выключен: объект есть, приём отказывает кодом disabled, воркер в базу не ходит', async () => {
+  // Уборка по сроку хранения: две команды (закрыть исчерпанные, удалить просроченные). Больше ничего воркер при выключенном импорте не делает.
+  const onlyCleanup = (calls) => calls.length > 0 && calls.every((c) => /^(update|delete)/i.test(c)) && !calls.some((c) => /exists|insert|skip locked/i.test(c))
+
+  it('по умолчанию выключен: объект есть, приём отказывает кодом disabled, воркер не берёт задания — только убирает по сроку хранения', async () => {
     const s = await startApp({}, { pinned: `${GUARD_CAPABILITY}\n` })
     try {
       assert.ok(s.app.focusImport)
@@ -53,8 +56,9 @@ describe('osp-api: импорт «Контур.Фокус» в службе', { 
       const buf = Buffer.from('x')
       await assert.rejects(s.app.focusImport.enqueue({ apiKeyId: '11111111-1111-4111-8111-111111111111', fileName: 'a.xlsx', reportDate: '2026-12-10', bytes: buf, sha256: crypto.createHash('sha256').update(buf).digest('hex') }),
         (e) => e.code === 'disabled' && e.reason === 'flag_off')
-      await sleep(100)
-      assert.deepEqual(s.calls, [], 'выключенный воркер и отказ приёма в базу не ходят')
+      await sleep(150)
+      assert.equal(onlyCleanup(s.calls), true, `выключенный импорт: только уборка (${JSON.stringify(s.calls)})`)
+      assert.equal(s.logs.filter((l) => /воркер простаивает/.test(l.msg ?? '')).length, 0, 'выключенный импорт не шумит в журнале')
     } finally { await s.close() }
   })
 
@@ -71,12 +75,12 @@ describe('osp-api: импорт «Контур.Фокус» в службе', { 
     assert.equal(s.calls.length, after, 'после закрытия службы воркер молчит')
   })
 
-  it('флаг включён, граница не закреплена (нет файла, чужое имя, повреждён): воркер простаивает с одним предупреждением, без обращений к базе', async () => {
+  it('флаг включён, граница не закреплена (нет файла, чужое имя, повреждён): воркер простаивает с одним предупреждением, из базы только уборка', async () => {
     for (const pinned of [null, 'other-capability\n', 'не имя!\n']) {
       const s = await startApp({ OSP_FOCUS_IMPORT: '1' }, { pinned })
       try {
         await sleep(150)
-        assert.deepEqual(s.calls, [], String(pinned))
+        assert.equal(onlyCleanup(s.calls), true, `${pinned}: ${JSON.stringify(s.calls)}`)
         const idle = s.logs.filter((l) => /воркер простаивает/.test(l.msg ?? ''))
         assert.equal(idle.length, 1, String(pinned))
         assert.ok(['gate_missing', 'gate_not_pinned', 'gate_corrupt'].includes(idle[0].reason))
@@ -90,7 +94,7 @@ describe('osp-api: импорт «Контур.Фокус» в службе', { 
       await sleep(100)
       assert.deepEqual(s.app.focusImport.gate.resolve(), { ok: false, reason: 'no_file_configured' })
       assert.ok(s.logs.some((l) => /путь к файлу границы выпуска/.test(l.msg ?? '')))
-      assert.deepEqual(s.calls, [])
+      assert.equal(onlyCleanup(s.calls), true)
     } finally { await s.close() }
   })
 

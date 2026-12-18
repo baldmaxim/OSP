@@ -4,12 +4,14 @@
 //   const store = createFocusImportStore({ db, gate, isReadOnly, now, options })
 //   await store.enqueue({ apiKeyId, idempotencyKey|null, fileName, reportDate, bytes, sha256 }, { signal }) → { status: 'created'|'existing', jobId }
 //   await store.getJob({ apiKeyId, jobId, skipsAfter, skipsLimit })  → задание ключа или null (чужое задание — «не найдено»)
-//   дальше — для воркера: hasWork, claim, apply, fail, requeue, cleanup, outcome
+//   дальше — для воркера: hasWork, claim, apply, fail, requeue, extendLease, cleanup, outcome
 //
 // Ошибки — FocusImportError с машинным кодом (см. FOCUS_IMPORT_ERRORS). Всё, что пишется в базу, идёт через db.write(null, …):
 // служебная операция без пользователя; каждая запись воркера проверяет статус running, свой токен и действующий срок захвата по
 // clock_timestamp() базы; барьер записи (файл-переключатель) перечитывается без кэша перед записью и после последней SQL-команды
 // перед COMMIT (isReadOnly({ fresh: true })), чтобы файл, созданный сразу после последнего DML, откатил транзакцию.
+// Даты и время из базы читаются только через to_char (ISO): вид date::text и timestamptz зависит от DateStyle сеанса (German, SQL, DMY…), а
+// актуальность отчёта решается сравнением строк «ГГГГ-ММ-ДД», и драйвер разбирает лишь ISO-вид времени.
 // Журнал сервера: без ключа, байтов файла, значений ячеек и ИНН — только id задания, коды и счётчики.
 import crypto from 'node:crypto'
 import { DB_COMMIT_UNCERTAIN } from './db.js'
@@ -53,9 +55,6 @@ export const FOCUS_IMPORT_DEFAULTS = Object.freeze({
   maxStoredSkips: 20_000, // причин пропуска, хранимых в итоге (счётчики по кодам — всегда полные)
   updateChunk: 500, // карточек в одной команде UPDATE
   candidateChunk: 5000, // ИНН в одном запросе кандидатов
-  maxDeferrals: 20, // отложенных повторов из-за занятых строк на задание (не расходуют попытки)
-  deferralBaseMs: 5_000,
-  deferralMaxMs: 60_000,
   cleanupBatch: 200,
   maxSkipsPage: 1000,
 })
@@ -69,12 +68,21 @@ const JOBS = 'osp_private.counterparty_focus_import_jobs'
 // Пробельные знаки — те же, что в триггере инвалидации (20270330).
 const WS = String.raw`[\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+`
 
-const KEY_ALLOWED = `select id from osp_private.api_keys
+// Ключ: действующий (портал, не отозван, не удалён) с правом на импорт — под FOR SHARE: отзыв и правка прав ждут конца нашей транзакции.
+const KEY_LOCK = `select id from osp_private.api_keys
   where id = $1 and source = 'portal' and revoked_at is null and deleted_at is null
     and scopes @> array['counterparties_focus_import']::text[]
-    and (expires_on is null or expires_on >= (clock_timestamp() at time zone 'Europe/Moscow')::date)
   for share`
+// Срок — московским днём по clock_timestamp() ПОСЛЕ взятия блокировки отдельной командой: условие в той же команде вычислилось бы до
+// блокировки (при ожидании отзыв перечитывается, а время — нет), и ключ, истёкший в полночь за время ожидания, прошёл бы.
+const KEY_TERM = `select (expires_on is null or expires_on >= (clock_timestamp() at time zone 'Europe/Moscow')::date) as ok
+  from osp_private.api_keys where id = $1`
+const ISO_DATE = (col) => `to_char(${col}, 'YYYY-MM-DD')`
+const ISO_TS = (col) => `to_char(${col} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
 
+// Активное задание (для квот): ещё можно взять в работу (остались попытки) либо сейчас обрабатывается под действующим сроком захвата.
+// Просроченное running без остатка попыток (служба упала на последней попытке) и ожидающее без попыток уборка закроет, а место не держит.
+const ACTIVE = `status in ('queued', 'running') and (attempts < max_attempts or (status = 'running' and lease_expires_at > clock_timestamp()))`
 const LEASE_OK = `status = 'running' and lease_token = $2 and lease_expires_at > clock_timestamp()`
 
 function validDate(text) {
@@ -92,7 +100,12 @@ const chunks = (list, size) => {
 export function createFocusImportStore({ db, gate, isReadOnly = () => false, now = Date.now, log = null, options = {} }) {
   if (!db || !gate) throw new Error('focusImportStore: нужны db и gate')
   const o = { ...FOCUS_IMPORT_DEFAULTS, ...options }
-  const iso = (v) => (v ? new Date(v).toISOString() : null)
+  // Ключ может быть записью с блокировкой FOR SHARE на всё время транзакции, поэтому берётся и в постановке, и в применении одним порядком:
+  // сначала блокировка и права, потом срок.
+  async function keyAllowed(tx, keyId) {
+    if (!(await tx.query(KEY_LOCK, [keyId])).rowCount) return false
+    return (await tx.query(KEY_TERM, [keyId])).rows[0]?.ok === true
+  }
 
   // Любая ошибка базы «нет схемы» и «блокировка не получена» — коды хранилища; остальное — как есть (недоступность базы и т. п.).
   async function guarded(fn) {
@@ -133,7 +146,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       await tx.query("select pg_advisory_xact_lock(hashtextextended('osp:counterparty-focus-import:enqueue', 0))")
       requireOpen()
       barrier() // после ожидания замка: переключатель мог появиться, пока ждали
-      if (!(await tx.query(KEY_ALLOWED, [apiKeyId])).rowCount) throw new FocusImportError('api_key_invalid')
+      if (!(await keyAllowed(tx, apiKeyId))) throw new FocusImportError('api_key_invalid')
       if (idempotencyKey !== null) {
         // Срок хранения итога истёк — ключ повтора свободен.
         await tx.query(`delete from ${JOBS} where api_key_id = $1 and idempotency_key = $2 and retain_until is not null and retain_until <= clock_timestamp()`,
@@ -147,7 +160,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       const q = (await tx.query(`select count(*) filter (where api_key_id = $1)::int as key_jobs,
           coalesce(sum(file_size) filter (where api_key_id = $1), 0)::bigint as key_bytes,
           count(*)::int as all_jobs, coalesce(sum(file_size), 0)::bigint as all_bytes
-        from ${JOBS} where status in ('queued', 'running')`, [apiKeyId])).rows[0]
+        from ${JOBS} where ${ACTIVE}`, [apiKeyId])).rows[0]
       if (q.key_jobs + 1 > o.keyActiveJobs || Number(q.key_bytes) + bytes.length > o.keyActiveBytes) throw new FocusImportError('quota', { scope: 'key' })
       if (q.all_jobs + 1 > o.queueActiveJobs || Number(q.all_bytes) + bytes.length > o.queueActiveBytes) throw new FocusImportError('quota', { scope: 'queue' })
       const row = (await tx.query(`insert into ${JOBS}
@@ -177,7 +190,8 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     const after = Number.isSafeInteger(skipsAfter) && skipsAfter > 0 ? skipsAfter : 0
     const limit = Number.isSafeInteger(skipsLimit) ? Math.min(Math.max(skipsLimit, 1), o.maxSkipsPage) : 100
     const row = await guarded(() => db.read(null, async (tx) => (await tx.query(
-      `select id, status, report_date::text as report_date, file_name, file_size, attempts, max_attempts, created_at, started_at, finished_at, error_code,
+      `select id, status, ${ISO_DATE('report_date')} as report_date, file_name, file_size, attempts, max_attempts,
+         ${ISO_TS('created_at')} as created_at, ${ISO_TS('started_at')} as started_at, ${ISO_TS('finished_at')} as finished_at, error_code,
          case when status = 'succeeded' then result - 'skips' end as result,
          case when status = 'succeeded' then coalesce(jsonb_array_length(result -> 'skips'), 0) else 0 end as skips_total,
          case when status = 'succeeded' then (select coalesce(jsonb_agg(t.e order by t.n), '[]'::jsonb)
@@ -193,9 +207,9 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       fileSize: row.file_size,
       attempts: row.attempts,
       maxAttempts: row.max_attempts,
-      createdAt: iso(row.created_at),
-      startedAt: iso(row.started_at),
-      finishedAt: iso(row.finished_at),
+      createdAt: row.created_at,
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
       errorCode: row.error_code,
       result: row.result,
       skips: {
@@ -228,8 +242,8 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
          update ${JOBS} j set status = 'running', lease_token = gen_random_uuid(),
            lease_expires_at = clock_timestamp() + make_interval(secs => $1::int), attempts = j.attempts + 1, started_at = clock_timestamp()
           from next where j.id = next.id
-         returning j.id, j.api_key_id, j.report_date::text as report_date, j.file_name, j.file_bytes, j.attempts, j.max_attempts,
-           j.lease_token, j.lease_expires_at, coalesce((j.result ->> 'deferrals')::int, 0) as deferrals`, [o.leaseSeconds])).rows[0]
+         returning j.id, j.api_key_id, ${ISO_DATE('j.report_date')} as report_date, j.file_name, j.file_bytes, j.attempts, j.max_attempts,
+           j.lease_token, ${ISO_TS('j.lease_expires_at')} as lease_expires_at, coalesce((j.result ->> 'deferrals')::int, 0) as deferrals`, [o.leaseSeconds])).rows[0]
       barrier()
       if (!row) return null
       return {
@@ -241,7 +255,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
         attempts: row.attempts,
         maxAttempts: row.max_attempts,
         leaseToken: row.lease_token,
-        leaseExpiresAt: iso(row.lease_expires_at),
+        leaseExpiresAt: row.lease_expires_at,
         deferrals: row.deferrals,
       }
     })
@@ -280,6 +294,19 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     })
   })
 
+  // Продлить срок захвата (воркер повторяет применение в процессе и ждёт блокировок дольше прежнего срока): только своему действующему
+  // захвату, срок не сокращается. false — захват уже не наш.
+  const extendLease = (job, seconds = o.leaseSeconds) => guarded(() => {
+    barrier()
+    return db.write(null, async (tx) => {
+      const res = await tx.query(
+        `update ${JOBS} set lease_expires_at = greatest(lease_expires_at, clock_timestamp() + make_interval(secs => $3::int))
+         where id = $1 and ${LEASE_OK}`, [job.id, job.leaseToken, seconds])
+      barrier()
+      return res.rowCount === 1
+    })
+  })
+
   // Терминальный статус задания (для разрешения потери ответа после COMMIT) или null, пока оно не завершено.
   const outcome = (jobId) => guarded(() => db.read(null, async (tx) => {
     const row = (await tx.query(`select status, error_code from ${JOBS} where id = $1`, [jobId])).rows[0]
@@ -295,7 +322,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     for (const part of chunks(inns, o.candidateChunk)) {
       const trimmed = part.map((inn) => inn.replace(/^0+/, ''))
       const rows = (await tx.query(
-        `select c.id, c.inn, c.kpp, c.ogrn, c.full_name as "fullName", c.focus_report_date::text as "focusReportDate",
+        `select c.id, c.inn, c.kpp, c.ogrn, c.full_name as "fullName", ${ISO_DATE('c.focus_report_date')} as "focusReportDate",
            case when c.focus_report_date = $3::date then c.focus_data end as "focusData"
          from public.counterparties c
          where c.deleted_at is null and c.inn is not null
@@ -324,7 +351,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       const own = (await tx.query(`select id from ${JOBS} where id = $1 and ${LEASE_OK} for update`, [job.id, job.leaseToken])).rowCount
       if (!own) throw new FocusImportError('lease_lost')
       // Ключ: срок (московский день по clock_timestamp()), отзыв, удаление и право на импорт — после взятия блокировки.
-      if (!(await tx.query(KEY_ALLOWED, [job.apiKeyId])).rowCount) {
+      if (!(await keyAllowed(tx, job.apiKeyId))) {
         if (!(await failInTx(tx, job, 'api_key_invalid'))) throw new FocusImportError('lease_lost')
         barrier()
         return { outcome: 'failed', code: 'api_key_invalid' }
@@ -340,7 +367,8 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
           'select id from public.counterparties where id = any($1::uuid[]) and deleted_at is null order by id for no key update nowait', [ids])
         if (locked.rowCount !== ids.length) throw new Error('focusImport: карточка пакета исчезла под блокировкой таблицы')
         barrier() // перед пакетным UPDATE
-        const importedAt = (await tx.query('select clock_timestamp() as t')).rows[0].t
+        // Время записи — одно на пакет; строкой ISO (Date через драйвер не гоняем: его разбор зависит от DateStyle сеанса).
+        const importedAt = (await tx.query(`select ${ISO_TS('clock_timestamp()')} as t`)).rows[0].t
         const byId = new Map(plan.updates.map((u) => [u.cardId, u]))
         let written = 0
         for (const part of chunks(ids, o.updateChunk)) {
@@ -408,5 +436,5 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     })
   })
 
-  return Object.freeze({ options: o, enqueue, getJob, hasWork, claim, apply, fail, requeue, outcome, cleanup, log })
+  return Object.freeze({ options: o, enqueue, getJob, hasWork, claim, apply, fail, requeue, extendLease, outcome, cleanup, log })
 }

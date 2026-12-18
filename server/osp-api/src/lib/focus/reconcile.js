@@ -14,7 +14,8 @@
 //
 // Правила:
 //   • ИНН строки уже проверен разбором; здесь он проверяется ещё раз (10/12 цифр и контрольные цифры, isValidInn);
-//   • дубли ИНН считаются по всему файлу ДО исключения строк с прочими ошибками: обе строки пары получают inn_duplicate;
+//   • дубли ИНН считаются по всему файлу ДО исключения строк с прочими ошибками: обе строки пары получают inn_duplicate; строка с
+//     потерянным нулём (inn_digits_lost) дублирует годную, если их цифры совпадают с точностью до ведущих нулей;
 //   • карточка — по ТОЧНОМУ ИНН (без пробельных знаков): ровно одна строка файла и ровно одна карточка. Исторические формы
 //     (ИНН без ведущего нуля, с КПП через «/», несколько ИНН в одной ячейке — SAME_INN из lib/auth/signup.js) только
 //     признак неоднозначности, но не основание для записи;
@@ -57,14 +58,34 @@ export function isHistoricalInnForm(cardInn, inn) {
   return new RegExp(`(^|[^0-9])0*${trimmed}([^0-9]|$)`).test(text)
 }
 
-// ИНН строки для запроса карточек: строки с ошибками и дубли не сверяются, значит и карточки для них не нужны.
+// Подготовка строк файла до обращения к реестру (чистая, без карточек): дубли ИНН и ИНН для запроса карточек.
+//   • дубли считаются по всему файлу ДО исключения строк с прочими ошибками;
+//   • строка с «потерянным нулём» (inn_digits_lost: число в ячейке без формата с нулями, innRaw — то, что осталось) по ИНН не годится,
+//     но «ровно одна строка XLSX» относится и к ней: если её цифры без ведущих нулей совпадают с годным ИНН другой строки, обе строки
+//     дубли (lostDuplicateRows — номера строк с потерянным нулём; годный ИНН попадает в duplicates).
+// → { duplicates: Set ИНН, lostDuplicateRows: Set номеров строк, matchableInns: [ИНН для запроса карточек] }
 export function prepareRows(rows) {
   const counts = new Map()
+  const byTrimmed = new Map() // ИНН без ведущих нулей → годные ИНН файла с таким видом
   for (const row of rows) {
     const inn = normalizeInn(row.inn)
-    if (inn !== null && isValidInn(inn)) counts.set(inn, (counts.get(inn) ?? 0) + 1)
+    if (inn === null || !isValidInn(inn)) continue
+    counts.set(inn, (counts.get(inn) ?? 0) + 1)
+    const key = trimZeros(inn)
+    if (!byTrimmed.has(key)) byTrimmed.set(key, new Set())
+    byTrimmed.get(key).add(inn)
   }
   const duplicates = new Set([...counts].filter(([, n]) => n > 1).map(([inn]) => inn))
+  const lostDuplicateRows = new Set()
+  for (const row of rows) {
+    if (!row.errors?.some((e) => e.code === 'inn_digits_lost')) continue
+    const digits = stripSpaces(row.innRaw)
+    if (!/^\d{1,12}$/.test(digits)) continue
+    const same = byTrimmed.get(trimZeros(digits))
+    if (!same) continue
+    lostDuplicateRows.add(row.row)
+    for (const inn of same) duplicates.add(inn)
+  }
   const matchable = []
   const seen = new Set()
   for (const row of rows) {
@@ -72,7 +93,7 @@ export function prepareRows(rows) {
     if (inn === null || !isValidInn(inn) || duplicates.has(inn) || (row.errors?.length ?? 0) > 0) continue
     if (!seen.has(inn)) { seen.add(inn); matchable.push(inn) }
   }
-  return { duplicates, matchableInns: matchable }
+  return { duplicates, lostDuplicateRows, matchableInns: matchable }
 }
 
 // Индекс карточек: точный ИНН и ключи исторических форм. Лишние карточки (не относящиеся ни к одному ИНН) безвредны.
@@ -107,7 +128,7 @@ function indexCards(cards) {
 }
 
 export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet }) {
-  const { duplicates } = prepareRows(rows)
+  const { duplicates, lostDuplicateRows } = prepareRows(rows)
   const index = indexCards(cards)
   const updates = []
   const skips = []
@@ -121,7 +142,7 @@ export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet 
     const errors = row.errors ?? []
     // Ошибки самой строки: по одной записи на причину, с полем файла.
     for (const err of errors) skip(row, err.code, err.field ?? null)
-    if (validInn && duplicates.has(inn)) skip(row, 'inn_duplicate', 'inn')
+    if ((validInn && duplicates.has(inn)) || lostDuplicateRows.has(row.row)) skip(row, 'inn_duplicate', 'inn')
     if (errors.length > 0 || (validInn && duplicates.has(inn))) continue
     if (!validInn) { skip(row, inn === null ? 'inn_missing' : 'inn_invalid', 'inn'); continue } // защита: разбор уже пометил такую строку
 
