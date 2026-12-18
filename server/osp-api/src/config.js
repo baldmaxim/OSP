@@ -508,6 +508,17 @@ export function parseDocReview(env) {
   return { enabled: raw === '1', maxIndexItems: max ? Number(max) : DOC_REVIEW_MAX_ITEMS }
 }
 
+// Импорт выгрузок «Контур.Фокус» (этап 2): очередь заданий и воркер внутри службы (src/lib/focusImportWorker.js). По умолчанию выключен.
+// Приём и воркер работают, только если и флаг включён, и граница выпуска закрепляет защиту колонок (файл required-capabilities рядом с
+// OSP_DB_READONLY_FILE, src/lib/focusImportGate.js). OSP_FOCUS_CAPABILITIES_FILE — путь к этому файлу, когда OSP_DB_READONLY_FILE не задан
+// (разработка, тесты); если заданы оба, берётся путь рядом с OSP_DB_READONLY_FILE. Нужна своя база (OSP_DB_URL).
+export function parseFocusImport(env) {
+  const raw = String(env.OSP_FOCUS_IMPORT ?? '').trim()
+  if (raw && raw !== '0' && raw !== '1') throw new Error('OSP_FOCUS_IMPORT: допустимы 0 или 1')
+  if (raw === '1' && !env.OSP_DB_URL) throw new Error('OSP_FOCUS_IMPORT=1: нужен OSP_DB_URL')
+  return { enabled: raw === '1', capabilitiesFile: String(env.OSP_FOCUS_CAPABILITIES_FILE ?? '').trim() }
+}
+
 export function parseSupplyImport(env) {
   if (env.OSP_SUPPLY_IMPORT !== '1') return false
   if (!env.OSP_DB_URL) throw new Error('OSP_SUPPLY_IMPORT=1: нужен OSP_DB_URL')
@@ -575,6 +586,8 @@ export function loadConfig(env = process.env, { strictSignal = false, strictEsti
     estimat: parseEstimat(env, { strict: strictEstimat }),
     // Выгрузка заявок ДП/ДС для программы на ПК (src/routes/docReview.js): включается OSP_DOC_REVIEW=1.
     docReview: parseDocReview(env),
+    // Импорт выгрузок «Контур.Фокус»: очередь и воркер (src/lib/focusImportWorker.js); выключен, пока нет OSP_FOCUS_IMPORT=1 и закреплённой границы.
+    focusImport: parseFocusImport(env),
     // Вход: supabase — как раньше; both — пилот своего входа; own — только свой вход (src/lib/auth/); keycloak — единый вход СУ-10.
     authMode: parseAuthMode(env.AUTH_MODE),
     oidc: parseOidc(env),

@@ -5,6 +5,10 @@
 //
 // Файл проверяется не чаще раза в секунду. Каталог файла должен быть доступен службе: иначе «файла нет»
 // и «файл не виден» неразличимы, и барьер молча не сработал бы — такая настройка останавливает запуск.
+//
+// Свежая проверка: isReadOnly({ fresh: true }) читает файл прямо сейчас, минуя секундный кэш (и обновляет его). Нужна там, где
+// запись публикуется одной транзакцией и после последней SQL-команды перед COMMIT нельзя полагаться на ответ секундной давности
+// (очередь импорта «Контур.Фокус»). Вызов без аргументов и любой другой аргумент работают как прежде — с кэшем.
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -19,8 +23,8 @@ export function createWriteBarrier({ file = '', enabled = true, intervalMs = 100
     throw new Error('osp-api: каталог файла-переключателя барьера записи (OSP_DB_READONLY_FILE) недоступен службе')
   }
   let state = { at: -Infinity, value: false }
-  return () => {
-    if (now() - state.at > intervalMs) state = { at: now(), value: fs.existsSync(file) }
+  return (options) => {
+    if (options?.fresh === true || now() - state.at > intervalMs) state = { at: now(), value: fs.existsSync(file) }
     return state.value
   }
 }
