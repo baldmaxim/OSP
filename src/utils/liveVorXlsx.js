@@ -1,15 +1,18 @@
-// Выгрузка ТЕКУЩЕГО состава живого ВОР EstiMat в xlsx с оформлением книги ВОР EstiMat.
+// Выпуск живого ВОР EstiMat в xlsx с оформлением книги ВОР EstiMat («Скачать выпуск» и «Скачать» в истории выпусков).
 //
 // Раскладка и стили повторяют лист «КП» шаблона EstiMat (server/src/templates/kp-export-template.xlsx,
 // lib/estimate-export/layout.ts и writer.ts): шапка B2:D6, двухстрочная шапка таблицы 8–9 со строкой
 // номеров колонок 10, разделы «категория → вид работ → место» с заливками 7F7F7F / 969696 / AEABAB и
 // отступом в «Наименовании», строки «Работа» (EEE9DB) и «Мат», колонки подрядчика (E, I у материала —
 // 9CC2E5), живые формулы стоимости, подытоги SUBTOTAL(9) у разделов и строка ИТОГО (FFE598).
-// Внешний API EstiMat книгу ВОР не отдаёт (только внутренний портал), поэтому оформление повторено здесь;
-// когда EstiMat выдаст книгу по API, кнопку переключить на неё (решение владельца 2026-12-18).
+// Внешний API EstiMat книгу ВОР не отдаёт (только внутренний портал), поэтому оформление повторено здесь
+// (решения владельца 2026-12-18).
 //
-// Цены не выгружаются: колонки цен пустые, как в книге EstiMat для подрядчика. Это не выпуск: книга
-// выпуска для КП подрядчика (estimatVorBook.js) не меняется.
+// Источник — сохранённая сервером машинная книга выпуска (estimatVorBook.js: листы «ВОР», «Работы»,
+// «Материалы» с ID). Она не меняется: её же получают участники при публикации и в неё вписываются цены
+// подрядчика. При скачивании браузер разбирает её лист «ВОР» и собирает оформленную книгу; не узнал
+// форму — отдаёт файл как есть. Коэффициента расхода в машинной книге нет — колонка H пустая. Цены не
+// выгружаются: колонки цен пустые, как в книге EstiMat для подрядчика.
 // Сборка — чистая (tests/tender/live-vor-xlsx.test.mjs); xlsx-js-style грузится лениво.
 
 const FONT = { name: 'Times New Roman', sz: 12, color: { rgb: 'FF000000' } }
@@ -77,11 +80,59 @@ export function planLiveVorRows(content) {
 }
 
 const ciphersOf = content => [...new Set((content?.rows || []).flatMap(r => (r.rdCiphers || []).map(c => text(c?.code)).filter(Boolean)))]
-
-// Книга xlsx (ArrayBuffer). meta: { documentName, okAt } — подписи шапки.
-export async function buildLiveVorWorkbook(content, meta = {}) {
+const loadXlsx = async () => {
   const mod = await import('xlsx-js-style')
-  const XLSX = mod.utils ? mod : mod.default
+  return mod.utils ? mod : mod.default
+}
+
+// Машинная книга выпуска → состав для листа. Лист «ВОР»: A1 «ВОР EstiMat № N», B1 — название ВОР, B2 — состояние
+// источника, строка 3 — шапка; далее разделы «Категория: …» / «Вид: …» (КОД пуст), работы «Р» (F место, G категория,
+// H вид работ, I тип, J шифры «код — дата» через перенос строки, K примечание, M состав) и материалы «мат.».
+// null — не форма генератора выпуска.
+const RELEASE_SHEETS = ['ВОР', 'Работы', 'Материалы']
+export function releaseBookContent(wb, XLSX) {
+  const names = wb?.SheetNames || []
+  if (names.length !== RELEASE_SHEETS.length || !RELEASE_SHEETS.every((n, i) => names[i] === n)) return null
+  const aoa = XLSX.utils.sheet_to_json(wb.Sheets['ВОР'], { header: 1, raw: true, defval: null, blankrows: true })
+  const title = /^ВОР EstiMat № (-?[0-9]+)$/.exec(text(aoa[0]?.[0]))
+  const head = aoa[2] || []
+  if (!title || text(head[0]) !== '№ п/п' || text(head[1]) !== 'КОД' || text(head[2]) !== 'Наименование') return null
+  const rows = [], ciphers = new Set()
+  let work = null
+  for (const r of aoa.slice(3)) {
+    const code = text(r?.[1])
+    if (code === 'Р') {
+      work = { description: text(r[2]), unit: text(r[3]), quantity: num(r[4]), materials: [],
+        printed: { locationLabel: text(r[5]), costCategoryName: text(r[6]), costTypeName: text(r[7]), typeName: text(r[8]),
+          notes: text(r[10]), composition: text(r[12]) } }
+      for (const line of text(r[9]).split('\n')) {
+        const cipher = line.split(' — ')[0].trim()
+        if (cipher) ciphers.add(cipher)
+      }
+      rows.push(work)
+    } else if (code === 'мат.') {
+      if (!work) return null
+      work.materials.push({ description: text(r[2]), unit: text(r[3]), quantity: num(r[4]), qtyRatio: null })
+    } else if (code) return null
+  }
+  return { vorNo: Number(title[1]), name: text(aoa[0]?.[1]), archived: text(aoa[1]?.[1]) === 'В архиве', rows, ciphers: [...ciphers] }
+}
+
+// Байты книги выпуска → { content, bytes } оформленной книги; null — форма не узнана (тогда отдаётся исходный файл).
+// meta: { documentName, seq, createdAt } — подписи шапки (createdAt — уже строкой).
+export async function buildReleaseVorWorkbook(input, meta = {}) {
+  const XLSX = await loadXlsx()
+  const content = releaseBookContent(XLSX.read(input, { type: 'array' }), XLSX)
+  if (!content) return null
+  const stamp = [meta.seq != null ? `№${meta.seq}` : '', meta.createdAt ? `от ${meta.createdAt}` : '',
+    content.archived ? '· источник в архиве' : ''].filter(Boolean).join(' ')
+  const bytes = await buildLiveVorWorkbook(content, { documentName: meta.documentName, ciphers: content.ciphers, stamp: ['Выпуск:', stamp] })
+  return { content, bytes }
+}
+
+// Книга xlsx (ArrayBuffer). meta: { documentName, ciphers?, stamp?: [подпись, значение] } — шапка.
+export async function buildLiveVorWorkbook(content, meta = {}) {
+  const XLSX = await loadXlsx()
   const ws = {}
   const rowsMeta = []
   const merges = []
@@ -97,8 +148,8 @@ export async function buildLiveVorWorkbook(content, meta = {}) {
   const head = [
     ['ВОР EstiMat:', [content?.vorNo != null ? `№${content.vorNo}` : '', text(content?.name)].filter(Boolean).join(' · ')],
     ['Документ ВОР:', meta.documentName],
-    ['Шифр рабочей документации', ciphersOf(content).join('; ')],
-    ['Состав на:', meta.okAt ? `${meta.okAt} · живой состав EstiMat, не выпуск` : 'живой состав EstiMat, не выпуск'],
+    ['Шифр рабочей документации', (meta.ciphers || ciphersOf(content)).join('; ')],
+    meta.stamp || ['Состав:', 'живой состав EstiMat'],
   ]
   head.forEach(([label, value], i) => {
     const r = 1 + i
@@ -212,8 +263,12 @@ export async function buildLiveVorWorkbook(content, meta = {}) {
   return XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
 }
 
-export function liveVorFileName(content, date = new Date()) {
-  const parts = ['ВОР EstiMat', content?.vorNo != null ? `№${content.vorNo}` : '', text(content?.name), 'живой состав',
-    date.toLocaleDateString('ru-RU')].filter(Boolean)
-  return `${parts.join(' — ').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180)}.xlsx`
+// «ВОР 2026-12-18 — EstiMat №1656 — выпуск 1 от 18.12.2026.xlsx» (решение владельца 2026-12-18). «ВОР» не дублируется,
+// если название ВОР уже начинается с него.
+export function releaseFileName({ name, vorNo, seq, createdAt } = {}) {
+  const title = text(name).trim() || 'ВОР'
+  const date = createdAt && Number.isFinite(Date.parse(createdAt)) ? new Date(createdAt).toLocaleDateString('ru-RU') : ''
+  const parts = [/^ВОР(?![А-Яа-яЁё])/i.test(title) ? title : `ВОР ${title}`, vorNo != null ? `EstiMat №${vorNo}` : '',
+    seq != null ? `выпуск ${seq}${date ? ` от ${date}` : ''}` : '']
+  return `${parts.filter(Boolean).join(' — ').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180)}.xlsx`
 }

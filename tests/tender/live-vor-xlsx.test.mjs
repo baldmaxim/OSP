@@ -1,10 +1,13 @@
-// Выгрузка текущего состава живого ВОР EstiMat в xlsx (src/utils/liveVorXlsx.js): раскладка и оформление листа «КП»
-// книги ВОР EstiMat — шапка, разделы «категория → вид → место» с заливками и отступами, строки «Работа»/«Мат», формулы
-// стоимости, подытоги SUBTOTAL и ИТОГО; цен нет. Данные — вымышленные.
+// Выпуск живого ВОР EstiMat в xlsx с оформлением книги EstiMat (src/utils/liveVorXlsx.js): раскладка и оформление листа
+// «КП» — шапка, разделы «категория → вид → место» с заливками и отступами, строки «Работа»/«Мат», формулы стоимости,
+// подытоги SUBTOTAL и ИТОГО; цен нет. Разбор машинной книги выпуска — на книге настоящего генератора (estimatVorBook.js)
+// из образца ответа EstiMat; остальные данные — вымышленные.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import XLSX from 'xlsx-js-style'
-import { buildLiveVorWorkbook, liveVorFileName, planLiveVorRows } from '../../src/utils/liveVorXlsx.js'
+import { buildLiveVorWorkbook, buildReleaseVorWorkbook, planLiveVorRows, releaseBookContent, releaseFileName } from '../../src/utils/liveVorXlsx.js'
+import { buildEstimatVorBook, createEstimatReleaseSnapshot } from '../../src/utils/estimatVorBook.js'
 
 const work = (id, cat, type, place, extra = {}) => ({
   itemId: id, description: `Работа ${id}`, unit: 'м2', quantity: 12.5, costCategoryId: cat, costTypeId: type,
@@ -34,7 +37,7 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
   })
 
   it('книга: шапка, формулы, подытоги, стили и форматы', async () => {
-    const wb = XLSX.read(await buildLiveVorWorkbook(content, { documentName: 'ВОР отделка', okAt: '18.12.2026, 10:00' }),
+    const wb = XLSX.read(await buildLiveVorWorkbook(content, { documentName: 'ВОР отделка', stamp: ['Выпуск:', '№1 от 18.12.2026, 10:00'] }),
       { type: 'array', cellFormula: true, cellStyles: true })
     assert.deepEqual(wb.SheetNames, ['ВОР'])
     const ws = wb.Sheets['ВОР']
@@ -43,7 +46,8 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
     assert.equal(v('C2'), '№7 · Отделка')
     assert.equal(v('C3'), 'ВОР отделка')
     assert.equal(v('C4'), 'РД-01')
-    assert.match(v('C5'), /не выпуск/)
+    assert.equal(v('B5'), 'Выпуск:')
+    assert.equal(v('C5'), '№1 от 18.12.2026, 10:00')
     assert.equal(v('D8'), 'Наименование затрат')
     assert.equal(v('I9'), 'Материалы/\nоборудование')
     assert.equal(v('O10'), 15)
@@ -80,7 +84,40 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
     for (const r of [14, 15, 16, 18, 22]) for (const c of 'IJK') assert.ok(!ws[`${c}${r}`]?.v, `${c}${r}`)
   })
 
-  it('имя файла без запрещённых символов', () => {
-    assert.equal(liveVorFileName({ vorNo: 3, name: 'А/Б: "В"' }, new Date(2026, 11, 18)), 'ВОР EstiMat — №3 — А Б В — живой состав — 18.12.2026.xlsx')
+  it('книга выпуска генератора → разбор и оформленная книга', async () => {
+    const data = JSON.parse(fs.readFileSync(new URL('../../integration/osp-tender/samples/content-200-regular.json', import.meta.url), 'utf8')).response.body.data
+    const snapshot = createEstimatReleaseSnapshot(data)
+    const machine = buildEstimatVorBook(snapshot)
+    const parsed = releaseBookContent(XLSX.read(machine, { type: 'array' }), XLSX)
+    assert.equal(parsed.vorNo, data.vorNo)
+    assert.equal(parsed.name, data.name)
+    assert.equal(parsed.rows.length, snapshot.rows.length)
+    assert.deepEqual(parsed.rows.map(r => [r.description, r.unit, r.quantity, r.materials.length]),
+      snapshot.rows.map(r => [r.description, r.unit, r.quantity, r.materials.length]))
+    assert.deepEqual(parsed.rows.map(r => r.printed.costCategoryName), snapshot.rows.map(r => r.printed.costCategoryName))
+    const codes = [...new Set(snapshot.rows.flatMap(r => r.rdCiphers.map(c => c.code)))]
+    assert.deepEqual(parsed.ciphers, codes)
+
+    const built = await buildReleaseVorWorkbook(machine, { documentName: 'Документ', seq: 2, createdAt: '18.12.2026, 12:41' })
+    const ws = XLSX.read(built.bytes, { type: 'array', cellFormula: true }).Sheets['ВОР']
+    assert.equal(ws.C2.v, `№${data.vorNo} · ${data.name}`)
+    assert.equal(ws.C5.v, '№2 от 18.12.2026, 12:41')
+    const works = Object.keys(ws).filter(k => /^B\d+$/.test(k) && ws[k].v === 'Работа').length
+    const mats = Object.keys(ws).filter(k => /^B\d+$/.test(k) && ws[k].v === 'Мат').length
+    assert.equal(works, snapshot.rows.length)
+    assert.equal(mats, snapshot.rows.reduce((n, r) => n + r.materials.length, 0))
+  })
+
+  it('чужая книга не узнаётся — отдаётся исходный файл', async () => {
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['№', 'Наименование']]), 'КП')
+    assert.equal(await buildReleaseVorWorkbook(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), null)
+  })
+
+  it('имя файла выпуска: название, EstiMat №, выпуск и дата; «ВОР» не дублируется', () => {
+    const at = new Date(2026, 11, 18, 12, 41).toISOString()
+    assert.equal(releaseFileName({ name: 'ВОР 2026-12-18', vorNo: 1656, seq: 1, createdAt: at }), 'ВОР 2026-12-18 — EstiMat №1656 — выпуск 1 от 18.12.2026.xlsx')
+    assert.equal(releaseFileName({ name: 'Отделка: А/Б', vorNo: 7, seq: 3, createdAt: at }), 'ВОР Отделка А Б — EstiMat №7 — выпуск 3 от 18.12.2026.xlsx')
+    assert.equal(releaseFileName({ name: 'ВОРота', seq: 1 }), 'ВОР ВОРота — выпуск 1.xlsx')
   })
 })
