@@ -1002,7 +1002,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.ok(ctx.logs.some(([, , msg]) => /подтверждение COMMIT потеряно/.test(msg)))
     })
 
-    it('разбор: постоянная ошибка файла — failed сразу с кодом и очисткой файла; временный сбой — повтор с задержкой, пока есть попытки; остановка возвращает попытку', async () => {
+    it('разбор: постоянная ошибка файла (в том числе предел кучи parse_memory) — failed сразу с кодом и очисткой файла; временный сбой (время, падение, SIGKILL извне) — повтор с задержкой, пока есть попытки; остановка возвращает попытку', async () => {
       const results = []
       const ctx = makeFocus({ parse: () => Promise.resolve(results.shift()), options: { worker: { retryDelaysMs: [60000, 300000], maxJobsPerTick: 1 } } })
       const row = fr(nextInn())
@@ -1012,6 +1012,12 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.deepEqual(perm.stats.outcomes, ['failed'])
       assert.deepEqual([perm.job.status, perm.job.errorCode, perm.job.attempts], ['failed', 'header_missing', 1])
       assert.equal((await jobRow(perm.jobId)).file_bytes, null)
+      // предел кучи V8 — тоже постоянная: тот же файл упрётся в него снова, повторы были бы тремя тяжёлыми прогонами
+      results.push({ ok: false, code: 'parse_memory' })
+      const heavy = await importFile(ctx, { rows: [row] })
+      assert.deepEqual(heavy.stats.outcomes, ['failed'])
+      assert.deepEqual([heavy.job.status, heavy.job.errorCode, heavy.job.attempts], ['failed', 'parse_memory', 1])
+      assert.equal((await jobRow(heavy.jobId)).file_bytes, null)
       // временная: попытка 1 — в очередь с задержкой, попытка 3 — конец
       results.push({ ok: false, code: 'parse_timeout' })
       const { jobId } = await put(ctx.focus, { rows: [row] })
@@ -1021,7 +1027,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.ok(raw.not_before.getTime() > Date.now() + 50_000)
       assert.deepEqual((await ctx.worker.tick()).outcomes, [], 'до срока задание не берётся')
       await dueNow(jobId)
-      results.push({ ok: false, code: 'parse_memory' })
+      results.push({ ok: false, code: 'parse_crashed' }) // в том числе процесс, снятый внешним SIGKILL (OOM-killer контейнера)
       assert.deepEqual((await ctx.worker.tick()).outcomes, ['requeued'])
       raw = await jobRow(jobId)
       assert.ok(raw.not_before.getTime() > Date.now() + 250_000, 'вторая задержка длиннее')

@@ -128,11 +128,19 @@ describe('запуск: окружение, аргументы, вход, зак
     assert.ok(res.stderr.length <= 300)
     assert.equal((await runFocusParseChild(Buffer.from('x'), { childFile: fixture('silent') })).code, 'parse_crashed')
   })
-  it('нехватка памяти кучи — parse_memory; процесс снят системой (SIGKILL) — тоже', async () => {
+  it('предел кучи V8 — parse_memory (окончательная ошибка файла, воркер не повторяет)', async () => {
     const res = await runFocusParseChild(Buffer.from('x'), { childFile: fixture('memory'), limits: { heapMb: 24 }, timeoutMs: 30_000 })
     assert.equal(res.code, 'parse_memory')
+    assert.match(res.detail, /предел кучи/)
     assert.ok(res.stderr.length <= 300)
-    assert.equal((await runFocusParseChild(Buffer.from('x'), { childFile: fixture('sigkill') })).code, 'parse_memory')
+  })
+  it('процесс снят внешним сигналом (SIGKILL, как OOM-killer контейнера) без признаков кучи — parse_crashed, временный сбой', async () => {
+    const killed = await runFocusParseChild(Buffer.from('x'), { childFile: fixture('sigkill') })
+    assert.equal(killed.code, 'parse_crashed')
+    assert.match(killed.detail, /SIGKILL/)
+    // Слова «heap», «out of memory», «allocation failed» в stderr сами по себе — не предел кучи V8.
+    const noisy = await runFocusParseChild(Buffer.from('x'), { childFile: fixture('sigkill-noise') })
+    assert.equal(noisy.code, 'parse_crashed')
   })
   it('неверный ответ и неизвестный код ошибки — parse_crashed, а не пропуск наружу', async () => {
     assert.equal((await runFocusParseChild(Buffer.from('x'), { childFile: fixture('garbage') })).code, 'parse_crashed')
@@ -153,8 +161,10 @@ describe('запуск: окружение, аргументы, вход, зак
     assert.equal(res.code, 'result_too_large')
     assert.equal(alive(readPid('huge')), false)
   })
-  it('предел результата по умолчанию — 32 МиБ', () => {
+  it('предел результата по умолчанию — 32 МиБ, куча дочернего процесса — 384 МиБ, срок — 60 с (воркер передаёт свой)', () => {
     assert.equal(FOCUS_PARSE_LIMITS.resultBytes, 32 * 1024 * 1024)
+    assert.equal(FOCUS_PARSE_LIMITS.heapMb, 384)
+    assert.equal(FOCUS_PARSE_LIMITS.timeMs, 60_000)
   })
   it('нет файла дочернего процесса — parse_crashed, промис завершается', async () => {
     const res = await runFocusParseChild(Buffer.from('x'), { childFile: path.join(dir, 'нет-такого.mjs') })

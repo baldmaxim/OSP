@@ -19,6 +19,9 @@ const STDERR_REPORT = 300
 // дочерний процесс — наш код, а не чужой, и сам режет порции; суммарный предел результата соблюдается всегда (родитель
 // считает размер каждого сообщения и снимает процесс), одно сверхкрупное сообщение лишь однократно занимает память.
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+// Предел кучи V8 (--max-old-space-size): процесс печатает «… JavaScript heap out of memory» в stderr и падает по abort(). Другое «не хватило
+// памяти» (без этих слов) — не признак предела кучи.
+const HEAP_EXHAUSTED = /JavaScript heap out of memory|Reached heap limit|near heap limit/i
 
 // Хвост stderr для журнала: обрезан, одной строкой, без управляющих знаков. Данные ячеек в stderr не пишутся.
 function stderrTail(text) {
@@ -27,7 +30,8 @@ function stderrTail(text) {
 
 // buffer — байты XLSX. options: limits (см. FOCUS_PARSE_LIMITS), timeoutMs (по умолчанию limits.timeMs), signal (отмена),
 // childFile и childArgs (только для тестов: подмена исполняемого файла дочернего процесса и его дополнительные аргументы).
-// Результат — как у parseFocusWorkbook; ошибки процесса: parse_timeout, parse_memory, parse_crashed, parse_aborted, result_too_large.
+// Результат — как у parseFocusWorkbook; ошибки процесса: parse_timeout, parse_memory (предел кучи), parse_crashed (падение, SIGKILL
+// извне, неверный ответ), parse_aborted, result_too_large.
 export function runFocusParseChild(buffer, options = {}) {
   const limits = resolveLimits(options.limits)
   const timeoutMs = options.timeoutMs ?? limits.timeMs
@@ -113,11 +117,17 @@ export function runFocusParseChild(buffer, options = {}) {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
       if (result) { resolve(result); return }
-      // Ответа нет: SIGKILL не от нас или нехватка кучи — память; иначе — падение.
-      const memory = exitInfo?.sig === 'SIGKILL' || /heap|out of memory|allocation failed/i.test(stderr)
-      resolve(fileError(memory ? 'parse_memory' : 'parse_crashed',
-        memory ? 'не хватило памяти на разбор' : `процесс разбора завершился без ответа (${exitInfo?.code ?? exitInfo?.sig ?? 'нет кода'})`,
-        { stderr: stderrTail(stderr) }))
+      // Ответа нет. Предел кучи V8 — свойство файла (повтор даст то же): parse_memory, воркер его не повторяет. SIGKILL без признаков
+      // исчерпания кучи не от нас (OOM-killer контрольной группы контейнера, оператор) — свойство момента, а не файла: parse_crashed,
+      // временный сбой с повтором. Прочее падение — тоже parse_crashed.
+      if (HEAP_EXHAUSTED.test(stderr)) {
+        resolve(fileError('parse_memory', 'не хватило памяти на разбор (предел кучи)', { stderr: stderrTail(stderr) }))
+        return
+      }
+      const detail = exitInfo?.sig === 'SIGKILL'
+        ? 'процесс разбора снят внешним сигналом (SIGKILL)'
+        : `процесс разбора завершился без ответа (${exitInfo?.code ?? exitInfo?.sig ?? 'нет кода'})`
+      resolve(fileError('parse_crashed', detail, { stderr: stderrTail(stderr) }))
     }
     // close — после exit и закрытия stdio и канала IPC: все сообщения дочернего процесса уже обработаны.
     child.once('close', settle)
