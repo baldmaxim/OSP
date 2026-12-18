@@ -1,0 +1,37 @@
+/* Карточка договора и ДС (ContractDetailPage.jsx): добавления 18.12.2026 — плашка ID в шапке и кнопки правки путей. Остальные
+   правила карточки (.cd-*, .contract-section, .info-row) — в ContractRegistry.css. */
+
+/* ID документа — плашкой в шапке рядом с датой (в реестре ID больше нет). */
+.cd-chip-id { font-variant-numeric: tabular-nums; }
+.cd-chip-id .cd-chip-l { margin-right: 0.25rem; }
+
+/* Кнопка правки пути в конце строки «Путь к …»: «Указать» у пустой строки, «Изменить» у заполненной. Рядом с длинным
+   значением остаётся справа, у короткого — после него. */
+.contract-section .info-row > .cd-path-edit {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-left: auto;
+  padding: 0.1875rem 0.625rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.contract-section .info-row > .cd-path-edit:hover { color: var(--text-primary); border-color: var(--primary-color); }
+.contract-section .info-row > .cd-path-edit:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+
+@media (max-width: 640px) {
+  /* Телефон: строка — столбиком (ContractRegistry.css), кнопка под значением, под палец. */
+  .contract-section .info-row > .cd-path-edit {
+    margin-left: 0;
+    align-self: flex-start;
+    min-height: 2.25rem;
+    padding: 0.25rem 0.875rem;
+    font-size: 0.8125rem;
+  }
+}
