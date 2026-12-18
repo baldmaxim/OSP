@@ -116,3 +116,54 @@ export function leaks(json) {
   visit(json, '$')
   return found
 }
+
+// ── Порождаемая матрица: написание сегмента пути связи × где он стоит ─────────────────────────────────────────────────
+// PostgREST читает «связь.колонка», «связь.or», «связь.and», «связь.order» по имени ИЛИ псевдониму, без пробелов по краям и в кавычках. Какие ещё
+// написания он принимает, заранее неизвестно, поэтому на настоящем PostgREST (tests/db/protected-columns-postgrest.test.mjs) каждое написание
+// пробуется с РАЗРЕШЁННОЙ колонкой (name): если PostgREST его принял и условие сработало, то же написание с защищённой колонкой проверка обязана отказать.
+export const SPELLINGS = (name) => [
+  name, `"${name}"`, ` ${name}`, `${name} `, `\t${name}`, `${name}\t`, `\n${name}`, '\r' + name, `\u00a0${name}`, `${name}\u00a0`, `\u200b${name}`, `\ufeff${name}`,
+  `" ${name} "`, `"${name}" `, ` "${name}"`, `"\\${name[0]}${name.slice(1)}"`, name.toUpperCase(), name[0].toUpperCase() + name.slice(1),
+  `${name}\\`, `'${name}'`, `\`${name}\``, `[${name}]`, `${name}$`, `${name}%`, `${name}\u0000`,
+]
+export const SEPARATORS = ['.', '%2E']
+export const FAMILIES = ['filter', 'or', 'and', 'order']
+const EMBEDS = [
+  { id: 'm2m', table: 'projects', embed: 'counterparties!inner(id,name)', path: [['counterparties']], toMany: true },
+  { id: 'm2m-alias', table: 'projects', embed: 'c:counterparties!inner(id,name)', path: [['c', 'counterparties']], toMany: true },
+  { id: 'fk', table: 'tenders', embed: 'counterparties!winner_counterparty_id!inner(id,name)', path: [['counterparties']] },
+  { id: 'fk-alias', table: 'tenders', embed: 'w:counterparties!winner_counterparty_id!inner(id,name)', path: [['w', 'counterparties']] },
+  { id: 'nested', table: 'tenders', embed: 'tender_winners!inner(id,c:counterparties!inner(id,name))', path: [['tender_winners'], ['c', 'counterparties']] },
+]
+// → [{ id, table, family, embed, toMany, query(column) }]: query(column) — адрес с этой колонкой в условии (или порядке) связи.
+export function pathMatrix() {
+  const out = []
+  for (const e of EMBEDS) {
+    // Названия сегментов: для вложенной связи перебираются и имя, и псевдоним последнего сегмента; написание — одно на все сегменты пути.
+    const lasts = e.path[e.path.length - 1]
+    for (const last of lasts) {
+      const names = [...e.path.slice(0, -1).map((alts) => alts[0]), last]
+      for (let i = 0; i < SPELLINGS('x').length; i += 1) {
+        for (const sep of SEPARATORS) {
+          const prefix = names.map((n) => encodeURIComponent(SPELLINGS(n)[i])).join(sep)
+          for (const family of FAMILIES) {
+            if (family === 'order' && !e.toMany) continue
+            const param = (column) => {
+              if (family === 'filter') return `${prefix}${sep}${column}=eq.NOSUCH`
+              if (family === 'or') return `${prefix}${sep}or=(${column}.eq.NOSUCH)`
+              if (family === 'and') return `${prefix}${sep}and=(${column}.eq.NOSUCH)`
+              return `${prefix}${sep}order=${column}.desc`
+            }
+            out.push({
+              id: `${e.id}/${last}/${i}/${sep === '.' ? 'dot' : 'enc'}/${family}`, table: e.table, family, embed: e.embed, toMany: Boolean(e.toMany),
+              query: (column) => `select=id,${e.embed}&${param(column)}`,
+              // Тот же запрос с порядком по возрастанию (для сравнения с «desc»).
+              ascending: (column) => `select=id,${e.embed}&${param(column).replace('.desc', '.asc')}`,
+            })
+          }
+        }
+      }
+    }
+  }
+  return out
+}

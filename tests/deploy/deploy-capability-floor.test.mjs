@@ -34,6 +34,14 @@ const GATEWAY_DIR = path.join(ROOT, 'server', 'osp-api', 'src')
 const skip = process.platform === 'win32' || spawnSync('bash', ['-c', 'command -v flock sha256sum'], { stdio: 'ignore' }).status !== 0
   ? 'нужны bash, flock, sha256sum' : false
 
+// Метка возможностей образа API: ключ — из deploy.sh (CAP_LABEL), значение — из api.Dockerfile.
+const labelOf = () => {
+  const dockerfile = fs.readFileSync(DOCKERFILE, 'utf8')
+  const key = /^CAP_LABEL="([^"]+)"$/m.exec(fs.readFileSync(SCRIPT, 'utf8'))?.[1]
+  const label = new RegExp(`^LABEL ${String(key).replaceAll('.', '\\.')}="([^"]*)"$`, 'm').exec(dockerfile)
+  return { dockerfile, key, value: label?.[1] }
+}
+
 const GUARD = 'counterparty-focus-guard'
 const FOCUS_COLUMNS = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
 const A = 'aaaaaaaaaaaa'
@@ -649,18 +657,16 @@ describe('deploy.sh: нижняя граница возможностей вып
   })
 
   describe('метка возможности и код', () => {
-    const labelOf = () => {
-      const dockerfile = fs.readFileSync(DOCKERFILE, 'utf8')
-      const key = /^CAP_LABEL="([^"]+)"$/m.exec(fs.readFileSync(SCRIPT, 'utf8'))?.[1]
-      const label = new RegExp(`^LABEL ${String(key).replaceAll('.', '\\.')}="([^"]*)"$`, 'm').exec(dockerfile)
-      return { dockerfile, key, value: label?.[1] }
-    }
-
-    it('api.Dockerfile объявляет counterparty-focus-guard под тем же ключом, который читает deploy.sh', () => {
+    it('api.Dockerfile объявляет GUARD_CAPABILITY из кода шлюза под тем же ключом, который читает deploy.sh', async () => {
       const { dockerfile, key, value } = labelOf()
       assert.equal(key, 'ru.su10.osp.capabilities')
       assert.ok(value !== undefined, 'в api.Dockerfile нет LABEL с возможностями образа')
-      assert.ok(value.split(',').map((s) => s.trim()).includes(GUARD), 'образ API объявляет counterparty-focus-guard')
+      // Имя задаёт код: при исправлении обхода защиты оно меняется (…-2, …-3), прежние имена остаются в метке (deploy/docker/README.md).
+      const { GUARD_CAPABILITY } = await import(pathToFileURL(path.join(GATEWAY_DIR, 'lib', 'dbProtectedColumns.js')).href)
+      assert.match(GUARD_CAPABILITY, /^counterparty-focus-guard(?:-[2-9]|-[1-9]\d+)?$/, 'имя — counterparty-focus-guard или с номером исправления')
+      const names = value.split(',').map((x) => x.trim())
+      assert.ok(names.includes(GUARD_CAPABILITY), `метка образа API не содержит текущее имя защиты ${GUARD_CAPABILITY}: ${value}`)
+      assert.ok(names.includes(GUARD), 'прежнее (первое) имя остаётся в метке')
       // Метка относится к итоговому образу (после последнего FROM), а не к промежуточному.
       const lines = dockerfile.split('\n')
       assert.ok(lines.findIndex((l) => l.startsWith('LABEL ')) > lines.findLastIndex((l) => l.startsWith('FROM ')), 'LABEL стоит в итоговом образе')
@@ -693,6 +699,137 @@ describe('deploy.sh: нижняя граница возможностей вып
       assert.match(gateway, /\bPROTECTED_COLUMNS\s*=\s*loadProtectedColumns\(\)/, 'список загружается при старте')
       assert.match(gateway, /\bconst\s+guard\s*=\s*guardQuery\(\s*protectedColumns\s*,/, 'запросы проходят guardQuery')
       assert.match(gateway, /\bconst\s+bodyProblem\s*=\s*guardBody\(\s*protectedColumns\s*,/, 'тела записи проходят guardBody')
+    })
+  })
+
+  // Поведение, а не текст: настоящий шлюз (Fastify, настоящие allow.json, карта разделов и список защищённых колонок) перед поддельным PostgREST,
+  // который честно режет ответ по select. Метка, объявляющая защиту, обязана означать: пять колонок наружу не выходят ни у администратора, ни у сотрудника.
+  describe('поведение шлюза за меткой возможности', () => {
+    const SERVER_DIR = path.join(ROOT, 'server', 'osp-api')
+    const depsMissing = ['fastify', 'jose'].some((m) => !fs.existsSync(path.join(SERVER_DIR, 'node_modules', m)))
+    const FULL_COUNTERPARTY = {
+      id: 'c0000000-0000-4000-8000-000000000001', name: 'Вымышленный подрядчик', inn: '7700000001', kpp: null, legal_address: null, actual_address: null,
+      created_at: null, updated_at: null, website: null, work_type: null, status: 'active', notes: null, department: null, deleted_at: null,
+      vat_rate: null, vat_exempt: false, registered_via: null, registered_at: null, counterparty_number: 1,
+      focus_data: { company: { status: 'active' } }, focus_report_date: '2026-12-01', focus_imported_at: '2026-12-02T00:00:00+03:00', ogrn: '1111', full_name: 'ООО «Полное имя»',
+    }
+    // Ответ PostgREST по select: «*» — все колонки таблицы, имя — колонка, «связь(…)» — вложенная строка; остальное (псевдонимы, подсказки) — не нужно.
+    const project = (scalars, embeds, select) => {
+      const items = []
+      let depth = 0
+      let cur = ''
+      for (const ch of select.replace(/\s+/g, '')) {
+        if (ch === '(') depth += 1
+        if (ch === ')') depth -= 1
+        if (ch === ',' && depth === 0) { items.push(cur); cur = ''; continue }
+        cur += ch
+      }
+      if (cur) items.push(cur)
+      const out = {}
+      for (const item of items) {
+        const nested = /^(?:\.\.\.)?(?:(\w+):)?(\w+)(?:![\w!]+)?\((.*)\)$/.exec(item)
+        if (item === '*') Object.assign(out, scalars)
+        else if (nested) { if (embeds[nested[2]]) out[nested[1] || nested[2]] = project(embeds[nested[2]], {}, nested[3]) }
+        else if (item in scalars) out[item] = scalars[item]
+      }
+      return out
+    }
+    const WORLD = {
+      counterparties: { scalars: FULL_COUNTERPARTY, embeds: {} },
+      tenders: { scalars: { id: 'a0000000-0000-4000-8000-000000000001', work_description: 'Вымышленная работа' }, embeds: { counterparties: FULL_COUNTERPARTY } },
+    }
+    const U = { admin: '11111111-1111-4111-8111-111111111111', employee: '22222222-2222-4222-8222-222222222222' }
+    const ROWS = {
+      [U.admin]: { role: 'admin', is_approved: true, perms: {} },
+      [U.employee]: { role: 'viewer', is_approved: true, perms: { counterparties: [true, true], tenders: [true, false] } },
+    }
+    let app
+    let seen
+    const call = (who, method, url, { body, headers = {} } = {}) => app.inject({
+      method, url, payload: body === undefined ? undefined : JSON.stringify(body),
+      headers: { 'x-test-user': U[who], ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
+    })
+    const urlOf = (r) => decodeURIComponent(r.url)
+
+    before(async () => {
+      if (depsMissing) return
+      const { default: Fastify } = await import(pathToFileURL(path.join(SERVER_DIR, 'node_modules', 'fastify', 'fastify.js')).href)
+      const { registerDbGateway } = await import(pathToFileURL(path.join(GATEWAY_DIR, 'routes', 'dbGateway.js')).href)
+      const { rightsFromRow } = await import(pathToFileURL(path.join(GATEWAY_DIR, 'lib', 'sectionRights.js')).href)
+      seen = []
+      app = Fastify({ logger: false })
+      // Настоящие списки и карта, свои — только вход, права по пользователю и PostgREST: ни protectedColumns, ни allow, ни sectionMap не подменяются.
+      registerDbGateway(app, {
+        config: { dbGateway: { upstream: 'http://postgrest.invalid' }, auth: {} }, gatewayOn: true,
+        allow: JSON.parse(fs.readFileSync(path.join(GATEWAY_DIR, 'data', 'allow.json'), 'utf8')), mint: async () => 'internal-token',
+        sectionRights: { get: async (id) => rightsFromRow(ROWS[id] || null) },
+        principal: { resolve: async (request) => (request.headers['x-test-user'] ? { kind: 'user', user: { id: request.headers['x-test-user'], email: '' }, roleRow: {} } : { kind: 'anon' }) },
+        fetch: async (url, init = {}) => {
+          const u = new URL(url)
+          seen.push({ method: init.method, url: `${u.pathname}${u.search}` })
+          const world = WORLD[u.pathname.slice(1)]
+          const select = u.searchParams.get('select') ?? '*'
+          const rows = world ? [project(world.scalars, world.embeds, select)] : []
+          return new Response(JSON.stringify(rows), { status: 200, headers: { 'content-type': 'application/json' } })
+        },
+      })
+      await app.ready()
+    })
+    after(async () => { await app?.close() })
+
+    it('select=*, запрос без select и вложенное counterparties(*): ответ — без пяти колонок, у администратора и у сотрудника', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
+      if (!labelOf().value?.split(',').map((x) => x.trim()).includes(GUARD)) return // возможность не объявлена — подкреплять нечем
+      for (const who of ['admin', 'employee']) {
+        for (const [url, pick] of [
+          ['/api/db/counterparties?select=*', (rows) => rows[0]],
+          ['/api/db/counterparties', (rows) => rows[0]],
+          ['/api/db/counterparties?select=*&order=name.asc&order=id.asc&limit=1000&offset=0', (rows) => rows[0]],
+          ['/api/db/tenders?select=*,counterparties(*)', (rows) => rows[0].counterparties],
+          ['/api/db/tenders?select=id,winner:counterparties!winner_counterparty_id(*)', (rows) => rows[0].winner],
+        ]) {
+          seen.length = 0
+          const res = await call(who, 'GET', url)
+          assert.equal(res.statusCode, 200, `${who}: ${url} → ${res.body}`)
+          const row = pick(res.json())
+          assert.ok(row && row.id, `${who}: ${url}: строка контрагента есть`)
+          assert.deepEqual(FOCUS_COLUMNS.filter((c) => c in row), [], `${who}: ${url}: в ответе нет колонок Фокуса`)
+          assert.equal(row.name, 'Вымышленный подрядчик', 'обычные колонки на месте')
+          assert.equal(seen.length, 1)
+          assert.ok(FOCUS_COLUMNS.every((c) => !urlOf(seen[0]).split(/[,&(=)]/).includes(c)), `${who}: ${url}: в PostgREST ушёл перечень без колонок Фокуса (${urlOf(seen[0])})`)
+        }
+      }
+    })
+
+    it('колонка в select, фильтре, порядке (в том числе по связи под псевдонимом) и в теле записи — отказ до PostgREST; ответ записи — без колонок', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
+      if (!labelOf().value?.split(',').map((x) => x.trim()).includes(GUARD)) return
+      seen.length = 0
+      for (const who of ['admin', 'employee']) {
+        for (const column of FOCUS_COLUMNS) {
+          for (const url of [
+            `/api/db/counterparties?select=id,${column}`, `/api/db/counterparties?select=id&${column}=not.is.null`, `/api/db/counterparties?select=id&order=${column}.desc`,
+            `/api/db/tenders?select=id,counterparties(${column})`,
+            `/api/db/tenders?select=id,winner:counterparties!winner_counterparty_id!inner(id)&counterparties.${column}=eq.1111`,
+            `/api/db/tenders?select=id,winner:counterparties!winner_counterparty_id!inner(id)&%22counterparties%22.${column}=eq.1111`,
+            `/api/db/tenders?select=id,winner:counterparties!winner_counterparty_id!inner(id)&counterparties%20.or=(${column}.eq.1111)`,
+            `/api/db/tenders?select=id,counterparties(id)&counterparties.order=${column}.desc`,
+          ]) {
+            const res = await call(who, 'GET', url)
+            assert.equal(res.statusCode, 403, `${who}: ${url} → ${res.statusCode} ${res.body.slice(0, 120)}`)
+          }
+          for (const [method, url] of [['POST', '/api/db/counterparties'], ['PATCH', '/api/db/counterparties?id=eq.c0000000-0000-4000-8000-000000000001']]) {
+            for (const body of [{ name: 'Вымышленный', [column]: 'x' }, [{ name: 'А' }, { name: 'Б', [column]: null }]]) {
+              const res = await call(who, method, url, { body })
+              assert.equal(res.statusCode, 403, `${who}: ${method} с ключом ${column}`)
+            }
+          }
+        }
+      }
+      assert.equal(seen.length, 0, 'ни один запрос с колонкой Фокуса до PostgREST не дошёл')
+      // Обычная запись проходит, а её ответ с представлением — перечень без колонок Фокуса.
+      const res = await call('employee', 'PATCH', '/api/db/counterparties?id=eq.c0000000-0000-4000-8000-000000000001', { body: { notes: 'правка' }, headers: { prefer: 'return=representation' } })
+      assert.equal(res.statusCode, 200, res.body)
+      assert.deepEqual(FOCUS_COLUMNS.filter((c) => c in res.json()[0]), [])
+      assert.equal(seen.length, 1)
     })
   })
 

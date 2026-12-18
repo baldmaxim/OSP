@@ -311,7 +311,16 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
   из `allow.json` строк контрагентов не отдают; опрос таблиц клиента идёт через тот же шлюз.
 - Сверка с настоящим PostgREST: `tests/db/protected-columns-postgrest.test.mjs` (Docker; мини-схема на PostgreSQL 17 и образ из
   `deploy/docker/postgrest.image`). Каждый плохой запрос — отказ проверки или ошибка PostgREST, ответ 200 — провал; запросы интерфейса проходят.
+  Чтобы сверка находила и **новые** формы, у каждого плохого шаблона есть двойник с разрешённой колонкой (`name`), а написания сегмента пути
+  (кавычки, пробелы, табуляция, неразрывный пробел, регистр, `%2E`, псевдоним или имя) × условие / `or` / `and` / `order` порождаются матрицей
+  (`tests/osp-api/lib/protected-columns-cases.mjs`): что PostgREST принял и применил, то же с защищённой колонкой обязано быть отказано.
   Запускать под `flock` общих тяжёлых прогонов. Без Docker и образа набор пропускается (пропуск — не прохождение).
+- Представления и функции из `allow.json` проверяются и по каталогу базы: `tests/db/gateway-relations-audit.test.mjs` (`view_column_usage` × пять
+  колонок — пусто; `pg_proc.prorettype = counterparties` и тела, отдающие строку контрагента как json, — пусто; самопроверка на плохих объектах).
+  Стенд — слепок схемы прода; на базе после миграции этапа 2 та же проверка (`audit()`) покажет представления, созданные «SELECT *» после неё.
+- **Версия возможности образа.** Имя защиты — `GUARD_CAPABILITY` в `dbProtectedColumns.js` (метка `ru.su10.osp.capabilities` в `deploy/docker/api.Dockerfile`);
+  при каждом исправлении обхода защиты оно меняется (`counterparty-focus-guard-2`, …), прежние имена остаются в метке, владелец закрепляет новое имя
+  (`deploy.sh require-capability`). Правило и порядок — `deploy/docker/README.md`.
 
 Тесты: `tests/osp-api/db-gateway.test.mjs`, `tests/osp-api/db-protected-columns.test.mjs`, `tests/db/protected-columns-postgrest.test.mjs`, `tests/osp-api/load-status.test.mjs`,
 `tests/osp-api/client-db.test.mjs`; вся цепочка с настоящим PostgREST на копии прода —

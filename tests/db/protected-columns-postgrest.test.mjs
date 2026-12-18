@@ -18,7 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { ROOT, skipReason, startEmpty, psqlAt } from './lib/stand.mjs'
 import {
-  PROTECTED, BAD_ROOT, BAD_EMBED, BAD_MANY, BAD_KEY, BAD_UNRESOLVED, GOOD, everyBad, leaks,
+  PROTECTED, BAD_ROOT, BAD_EMBED, BAD_MANY, BAD_KEY, BAD_UNRESOLVED, GOOD, everyBad, leaks, fill, pathMatrix, SPELLINGS,
 } from '../osp-api/lib/protected-columns-cases.mjs'
 
 const SERVER = path.join(ROOT, 'server', 'osp-api')
@@ -218,6 +218,85 @@ describe('защищённые колонки на настоящем PostgREST:
     assert.ok(stat.total >= 400, `запросов: ${stat.total}`)
     assert.ok(stat.wouldLeak >= 150, `без проверки PostgREST выполнил бы ${stat.wouldLeak} запросов — стенд видит утечки`)
     assert.ok(stat.guard > stat.postgrest, `большую часть закрывает проверка, а не ошибка PostgREST: ${JSON.stringify(stat)}`)
+  })
+
+  // Проверка может закрывать все плохие запросы только потому, что знает именно эти написания: тогда PostgREST как «вторая сторона» ничего не находит
+  // (раньше его ответов 4xx было 0 из 440). Здесь у каждого плохого шаблона есть двойник с РАЗРЕШЁННОЙ колонкой (name): если PostgREST выполняет его
+  // и условие или порядок по связи сработали (ответ отличается от ответа без условия), то шаблон с каждой защищённой колонкой обязан быть отказан,
+  // а сам двойник — пропущен (иначе проверка закрывает нужную форму «вслепую»).
+  it('двойники плохих запросов с разрешённой колонкой: выполнил PostgREST и условие сработало — защищённый вариант отказан, двойник пропущен', async (t) => {
+    const groups = [['counterparties', BAD_ROOT], ['tenders', BAD_EMBED], ['projects', BAD_MANY]]
+    const stripConditions = (query) => query.split('&').filter((p) => p.startsWith('select=')).join('&')
+    const stat = { templates: 0, executed: 0, effective: 0 }
+    const failed = []
+    const overblocked = []
+    for (const [table, templates] of groups) {
+      for (const template of templates) {
+        stat.templates += 1
+        const double = fill([template], 'name')[0]
+        const res = await rawGet(table, double)
+        if (res.status !== 200) continue
+        stat.executed += 1
+        const base = await rawGet(table, stripConditions(double))
+        if (base.status !== 200 || JSON.stringify(res.json) === JSON.stringify(base.json)) continue
+        stat.effective += 1
+        for (const column of PROTECTED) {
+          const protectedQuery = fill([template], column)[0]
+          const r = g.guardQuery(cfg, { kind: 'table', name: table, method: 'GET', rawQuery: protectedQuery, relations })
+          if (!(r.denied || r.error)) failed.push(`${table}?${protectedQuery}: условие по связи сработало на PostgREST, проверка пропустила`)
+        }
+        const pass = g.guardQuery(cfg, { kind: 'table', name: table, method: 'GET', rawQuery: double, relations })
+        if (pass.denied || pass.error) overblocked.push(`${table}?${double} → ${pass.denied || pass.error}`)
+      }
+    }
+    t.diagnostic(`шаблонов ${stat.templates}: двойник выполнен ${stat.executed}, условие сработало ${stat.effective}; двойник отказан проверкой: ${overblocked.length}`)
+    assert.deepEqual(failed, [])
+    assert.ok(stat.effective >= 15, `двойников с сработавшим условием: ${stat.effective} — без них сверка ничего не показывает`)
+    assert.deepEqual(overblocked, [], 'проверка не отказывает допустимую колонку тем же написанием')
+  })
+
+  // Порождаемая матрица: написание сегмента пути (кавычки, пробелы, табуляция, перевод строки, неразрывный пробел, регистр, %2E, псевдоним или имя)
+  // × где стоит (условие, or, and, order). Что из этого принимает PostgREST, не известно заранее — это и ищется.
+  it('матрица написаний пути связи: что PostgREST принял и применил с разрешённой колонкой, то с защищённой отказано', async (t) => {
+    const matrix = pathMatrix()
+    const stat = { cases: matrix.length, executed: 0, effective: 0, spellings: new Set() }
+    const failed = []
+    const overblocked = []
+    const baseCache = new Map()
+    const rows = async (table, embedSelect) => {
+      const key = `${table}|${embedSelect}`
+      if (!baseCache.has(key)) baseCache.set(key, await rawGet(table, `select=id,${embedSelect}`))
+      return baseCache.get(key)
+    }
+    for (const c of matrix) {
+      const double = c.query('name')
+      const res = await rawGet(c.table, double)
+      if (res.status !== 200) continue
+      stat.executed += 1
+      let effective = false
+      if (c.family === 'order') {
+        const asc = await rawGet(c.table, c.ascending('name'))
+        effective = asc.status === 200 && JSON.stringify(res.json) !== JSON.stringify(asc.json)
+      } else {
+        const base = await rows(c.table, c.embed)
+        effective = base.status === 200 && Array.isArray(res.json) && res.json.length < base.json.length
+      }
+      if (!effective) continue
+      stat.effective += 1
+      stat.spellings.add(JSON.stringify(SPELLINGS('x')[Number(c.id.split('/')[2])]))
+      for (const column of PROTECTED) {
+        const query = c.query(column)
+        const r = g.guardQuery(cfg, { kind: 'table', name: c.table, method: 'GET', rawQuery: query, relations })
+        if (!(r.denied || r.error)) failed.push(`${c.id} ${column}: ${c.table}?${query}`)
+      }
+      const pass = g.guardQuery(cfg, { kind: 'table', name: c.table, method: 'GET', rawQuery: double, relations })
+      if (pass.denied || pass.error) overblocked.push(`${c.id}: ${c.table}?${double} → ${pass.denied || pass.error}`)
+    }
+    t.diagnostic(`вариантов ${stat.cases}: PostgREST выполнил ${stat.executed}, условие сработало ${stat.effective} (написания: ${[...stat.spellings].join(' ')}); допустимая колонка отказана проверкой в ${overblocked.length}`)
+    assert.deepEqual(failed, [], 'PostgREST применил написание пути, а проверка с защищённой колонкой его пропустила')
+    assert.ok(stat.effective >= 40, `сработавших вариантов: ${stat.effective}`)
+    assert.ok(stat.spellings.size >= 3, 'PostgREST принимает несколько написаний (простое, кавычки, пробелы)')
+    assert.deepEqual(overblocked, [], 'допустимая колонка тем же написанием проходит')
   })
 
   it('хорошие запросы интерфейса: проходят на настоящем PostgREST, «*» раскрыт в перечень, защищённых колонок в ответе нет', async () => {

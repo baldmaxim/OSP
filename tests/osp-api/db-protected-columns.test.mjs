@@ -15,7 +15,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SECRET, userToken, projectKey } from './lib/tokens.mjs'
-import { PROTECTED, BAD_ROOT, BAD_EMBED, BAD_MANY, BAD_KEY, BAD_UNRESOLVED, GOOD, fill, everyBad, leaks } from './lib/protected-columns-cases.mjs'
+import { PROTECTED, BAD_ROOT, BAD_EMBED, BAD_MANY, BAD_KEY, BAD_UNRESOLVED, GOOD, fill, everyBad, leaks, pathMatrix } from './lib/protected-columns-cases.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SERVER = path.join(ROOT, 'server', 'osp-api')
@@ -144,6 +144,24 @@ describe('защищённые колонки: запрос к шлюзу (guard
     ]) assert.deepEqual(q(cfg, query, { name: 'tenders' }), { rawQuery: query }, query)
   })
 
+  // Порождаемая матрица: написание сегмента пути (кавычки, пробелы, табуляция, перевод строки, неразрывный пробел, регистр, «%2E», псевдоним или имя)
+  // × условие, or, and, order. Здесь — без базы: проверка закрывает защищённую колонку при любом написании; допустимые колонки в тех написаниях, которые
+  // понимает и PostgREST, проверяет tests/db/protected-columns-postgrest.test.mjs.
+  it('матрица написаний пути связи × условие, or, and, order: защищённая колонка отказана при любом написании', () => {
+    const matrix = pathMatrix()
+    assert.ok(matrix.length >= 1000, `вариантов: ${matrix.length}`)
+    const open = []
+    for (const c of matrix) {
+      for (const column of PROTECTED) {
+        const r = q(cfg, c.query(column), { name: c.table })
+        if (!closed(r)) open.push(`${c.id} ${column}: ${c.table}?${c.query(column)}`)
+      }
+    }
+    assert.deepEqual(open, [])
+    // Простое написание с допустимой колонкой — проходит (проверка не закрывает всё подряд).
+    for (const c of matrix.filter((x) => x.id.includes('/0/dot/'))) assert.deepEqual(q(cfg, c.query('name'), { name: c.table }), { rawQuery: c.query('name') }, c.id)
+  })
+
   it('вложение по имени колонки-ключа (winner_counterparty_id(id, ogrn)) — отказ: имя не таблица шлюза', () => {
     for (const [c, query] of everyBad(BAD_KEY)) {
       const r = q(cfg, query, { name: 'tenders' })
@@ -163,12 +181,26 @@ describe('защищённые колонки: запрос к шлюзу (guard
     assert.deepEqual(q(cfg, 'select=id,name&order=name', { name: 'tenders' }), { rawQuery: 'select=id,name&order=name' })
   })
 
-  it('ключи, ссылающиеся на counterparties в схеме прода, не являются таблицами шлюза: вложение по ним закрыто', () => {
+  // Вложение по имени колонки-ключа PostgREST принимает за связь с таблицей, на которую ссылается ключ. Ключи ищутся и в слепке прода, и во всех
+  // миграциях базы Яндекса: «колонка тип … REFERENCES public.counterparties» (в той же и в следующей строке) и «FOREIGN KEY (колонки) REFERENCES …».
+  it('ключи, ссылающиеся на counterparties в схеме прода и миграциях Яндекса, не являются таблицами шлюза: вложение по ним закрыто', () => {
+    const keys = new Map()
+    const add = (name, where) => keys.set(name, [...(keys.get(name) || []), where])
     const schema = fs.readFileSync(path.join(ROOT, 'migration', 'schema', 'prod-schema.sql'), 'utf8')
-    const keys = new Set([...schema.matchAll(/FOREIGN KEY \((\w+)\) REFERENCES public\.counterparties\(id\)/g)].map((m) => m[1]))
+    for (const m of schema.matchAll(/FOREIGN KEY \(([^)]+)\) REFERENCES public\.counterparties\(id\)/g)) for (const c of m[1].split(',')) add(c.trim(), 'prod-schema.sql')
+    const dir = path.join(ROOT, 'migration', 'yandex')
+    const inline = /(?:^|[,(]|ADD COLUMN\s+(?:IF NOT EXISTS\s+)?)\s*"?([a-z_][a-z0-9_]*)"?\s+(?:uuid|UUID)\b[^,;]*?REFERENCES\s+(?:public\.)?counterparties\b/gim
+    const foreign = /FOREIGN KEY\s*\(([^)]+)\)\s*REFERENCES\s+(?:public\.)?counterparties\b/gi
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.sql') && !f.endsWith('.check.sql')).sort()) {
+      const sql = fs.readFileSync(path.join(dir, file), 'utf8')
+      for (const m of sql.matchAll(inline)) add(m[1].toLowerCase(), file)
+      for (const m of sql.matchAll(foreign)) for (const c of m[1].split(',')) add(c.trim().replace(/"/g, '').toLowerCase(), file)
+    }
     assert.ok(keys.has('winner_counterparty_id') && keys.has('counterparty_id'), 'ключи прочитаны из схемы')
-    for (const key of keys) {
-      assert.ok(!RELATIONS.has(key), `${key} — и ключ на counterparties, и имя таблицы шлюза: вложение по нему нельзя отличить`)
+    assert.ok([...keys.values()].flat().some((w) => w.endsWith('.sql') && w !== 'prod-schema.sql'), 'ключи прочитаны и из миграций Яндекса')
+    assert.ok(keys.get('counterparty_id').some((w) => /^2027\d+_/.test(w)), 'в том числе из новых миграций')
+    for (const [key, where] of keys) {
+      assert.ok(!RELATIONS.has(key), `${key} (${where[0]}) — и ключ на counterparties, и имя таблицы шлюза: вложение по нему нельзя отличить`)
       assert.ok(closed(q(cfg, `select=id,${key}(id,ogrn)`, { name: 'tenders' })), key)
       assert.ok(closed(q(cfg, `select=id,${key}(id)`, { name: 'tenders' })), key)
     }

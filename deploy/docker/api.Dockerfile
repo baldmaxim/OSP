@@ -22,6 +22,8 @@ COPY server/osp-api/src ./src
 #   counterparty-focus-guard — шлюз /api/db закрывает колонки отчёта «Контур.Фокус» таблицы counterparties
 #   (focus_data, focus_report_date, focus_imported_at, ogrn, full_name); прежний образ отдал бы их через select=*.
 # Добавлять возможность сюда можно только вместе с кодом, который её обеспечивает.
+# Имя защиты — GUARD_CAPABILITY в server/osp-api/src/lib/dbProtectedColumns.js; при исправлении обхода защиты оно меняется (…-2, …-3), а прежние
+# имена остаются в метке (правило — deploy/docker/README.md, «Нижняя граница возможностей выпуска»).
 LABEL ru.su10.osp.capabilities="counterparty-focus-guard"
 USER node
 EXPOSE 8787
