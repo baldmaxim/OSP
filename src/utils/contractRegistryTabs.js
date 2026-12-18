@@ -107,4 +107,3 @@ export function registryRows(docs, { docKind, scope, tab, dept = 'all', only = n
   }
   return { rows, nested, context }
 }
-
