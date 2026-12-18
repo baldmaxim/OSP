@@ -24,6 +24,11 @@
   **Новая таблица или функция в `allow.json` — запись в карте** (иначе падает `tests/osp-api/db-sections.test.mjs`), для кабинета —
   ещё строка в `allow-contractor.json`. Режимы: `OSP_DB_SECTIONS_WRITE=enforce`, `OSP_DB_SECTIONS_READ_REFERENCE=log` (через неделю
   по журналу `db section would deny` — `enforce`). Наборы, которые проверяют не права, подставляют `tests/osp-api/lib/open-sections.mjs`.
+- **Защищённые колонки шлюза** (этап 2 «Контур.Фокус», 18.12.2026): `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`,
+  `full_name` таблицы `counterparties` закрыты во всех обычных путях `/api/db` для всех ролей (включая администратора, подрядчика, аноним) и
+  при любом режиме проверки разделов: `server/osp-api/src/lib/dbProtectedColumns.js`, список — `src/data/db-protected-columns.json`. `select=*` и
+  вложенное `counterparties(*)` переписываются в явный перечень базовых колонок (`columns` в том же файле; новая колонка таблицы — внести туда
+  или в `protected`, иначе тест сверки со схемой падает). Тесты — `tests/osp-api/db-protected-columns.test.mjs`.
 - **Охват по объектам** — одно правило `osp_object_scope()` (20270120): `object_ids`, иначе прежний `object_id`, иначе роль
   `roles.object_scoped` (рукстрой, экономист объекта) — ни одного объекта, иначе все. Им считают и `dp_request_scope()`,
   `doc_check_scope()`, `psdc_object_in_scope()`. Договоры и всё, что к ним привязано (дочерние таблицы, пункты и споры согласования,

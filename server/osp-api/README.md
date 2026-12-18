@@ -279,7 +279,29 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 - Новая таблица или функция в `allow.json` — запись в карте (иначе `tests/osp-api/db-sections.test.mjs` упадёт); для
   кабинета подрядчика — ещё и строка в `allow-contractor.json`.
 
-Тесты: `tests/osp-api/db-gateway.test.mjs`, `tests/osp-api/load-status.test.mjs`,
+### Защищённые колонки (этап 2 «Контур.Фокус», 18.12.2026)
+
+Колонки `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name` таблицы `counterparties` обычный путь шлюза не
+читает и не пишет **ни у кого**: сотрудник, администратор, подрядчик, учётка с регистрации и аноним получают отказ
+(`42501`, 403 / 401 у анонима), и **режимы проверки разделов** (`OSP_DB_SECTIONS_*=log`) его не отключают. Проверка
+([src/lib/dbProtectedColumns.js](src/lib/dbProtectedColumns.js), список [src/data/db-protected-columns.json](src/data/db-protected-columns.json))
+стоит в шлюзе сразу после списка `allow.json`, до прав разделов, и не знает ни роли, ни режима. Список только сужает доступ.
+
+- Закрыто: колонка в `select` (псевдоним, приведение типа, json-путь), в фильтрах (прямых, вложенных «связь.колонка», внутри
+  `or` / `and` / `not.or` / `not.and`), в `order` (и «связь(колонка)»), в `columns` и `on_conflict`; то же — у связанной
+  `counterparties` в `select` любой другой таблицы (псевдоним, подсказка связи, разворот «...»); ключ тела записи (объект или любой
+  элемент массива); тело не JSON.
+- **«*» не отказ, а перепись.** `select=*` (и запрос без `select`) верхней `counterparties` и вложенное `counterparties(*)` шлюз
+  переписывает в явный перечень базовых колонок (`columns` в json-файле): портал и закэшированные сборки работают как раньше.
+  Ответ записи (`Prefer: return=representation`, в том числе `DELETE`) без `select` получает тот же перечень. Колонка, которой нет ни
+  в `columns`, ни в `protected`, «*» не раскрывается — новая колонка скрыта, пока её не внесут (проверяет
+  `tests/osp-api/db-protected-columns.test.mjs`: список сверяется со схемой и миграциями базы Яндекса).
+- Отчёт Контур.Фокус, `ogrn` и `full_name` читают только отдельные серверные методы с проверкой права (следующие шаги этапа 2), не шлюз.
+- Запрос, который защищённую таблицу не упоминает, не разбирается и не переписывается: адрес уходит в PostgREST как есть.
+- Другие пути: серверный код читает контрагентов явным списком колонок (проверяет тот же тест); `osp_private.data_audit_log` и функции
+  из `allow.json` строк контрагентов не отдают; опрос таблиц клиента идёт через тот же шлюз.
+
+Тесты: `tests/osp-api/db-gateway.test.mjs`, `tests/osp-api/db-protected-columns.test.mjs`, `tests/osp-api/load-status.test.mjs`,
 `tests/osp-api/client-db.test.mjs`; вся цепочка с настоящим PostgREST на копии прода —
 `tests/db/single-owner.test.mjs`. Порядок переноса — `migration/CUTOVER.md`.
 
