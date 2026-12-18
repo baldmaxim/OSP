@@ -64,6 +64,7 @@ function Mark({ kind, on, extra = '', title, href, onActivate, onAdd, onReview, 
 export default function DocLinkMarks({ doc, canEdit = false, onSave, label = 'документа', signalMark = null, signalReview = false, onSignalChanged, focusFallback = null }) {
   const groupRef = useRef(null)
   const [editor, setEditor] = useState(null) // { anchor, focus }
+  const [editorBusy, setEditorBusy] = useState(false) // окно путей пишет: закрыть его нельзя ни карандашом, ни чем-то ещё
   const [review, setReview] = useState(null) // { anchor } — окно сверки Signal
   const decided = useRef(false) // в окне сверки принято решение
   const refocus = useRef(false) // окно закрыто после решения: после перерисовки вернуть фокус на значок Signal
@@ -97,7 +98,7 @@ export default function DocLinkMarks({ doc, canEdit = false, onSave, label = 'д
     setEditor({ anchor: groupRef.current, focus })
   }
   const add = (key) => (canEdit ? () => openEditor(key) : null)
-  const close = () => setEditor(null)
+  const close = () => { if (!editorBusy) setEditor(null) }
 
   const copy = (value, what) => copyWithToast(value, `${what} скопирован`)
 
@@ -150,6 +151,7 @@ export default function DocLinkMarks({ doc, canEdit = false, onSave, label = 'д
           title="Изменить пути: папка, Signal, Larix.CPM"
           aria-label={`Изменить пути ${label}`}
           aria-expanded={!!editor}
+          disabled={editorBusy}
           onClick={(e) => { e.stopPropagation(); if (editor) close(); else openEditor(null) }}
         ><IconPencil /></button>
       )}
@@ -164,7 +166,7 @@ export default function DocLinkMarks({ doc, canEdit = false, onSave, label = 'д
         />
       )}
       {editor && (
-        <DocPathsPopover doc={doc} anchor={editor.anchor} focus={editor.focus} label={label} onSave={onSave} onClose={close} />
+        <DocPathsPopover doc={doc} anchor={editor.anchor} focus={editor.focus} label={label} onSave={onSave} onClose={() => setEditor(null)} onBusyChange={setEditorBusy} />
       )}
     </span>
   )

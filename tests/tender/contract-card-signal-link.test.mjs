@@ -5,6 +5,9 @@
 //     перечитывает данные и показывает новое состояние;
 //   • противоречие или найденная папка — сообщение под шапкой «Сверить» / «Позже»: «Сверить» открывает окно сверки этого договора,
 //     Escape возвращает фокус на «Сверить», «Позже» убирает сообщение; ссылка принята без замечаний — сообщения нет;
+//   • подтверждение с мягким замечанием (корпус, очередь или секция не совпали) — и из окна по сообщению, и из строки «Путь к Signal» —
+//     даёт сообщение «Папка в Signal подтверждена» с замечанием, как в реестре; решение в строке (в том числе «Отвязать») прежнее
+//     сообщение о сверке снимает;
 //   • без права правки Signal, при выключенном сервере сверки и при сбое сервера — сверки нет, сохранение проходит, ошибок нет.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -150,5 +153,72 @@ describe('Карточка договора: сверка после смены 
         assert.deepEqual(errors, [], name)
       } finally { await close() }
     }
+  })
+
+  // ctr-3 — ДС ctr-2 (стенд): у сервера по нему предложена папка с флагом building_mismatch; подтверждение несёт warning.
+  const WARN = /Папка в Signal подтверждена[\s\S]*Корпус, очередь или секция не совпали — проверьте/
+
+  it('мягкое замечание корпуса после подтверждения в окне по сообщению: «Папка в Signal подтверждена» с замечанием, без «Сверить»', async () => {
+    const { page, errors, close } = await open('ctr-3', 'signal=1')
+    try {
+      await signalRow(page).locator('.spr-badge').waitFor()
+      await setLink(page, 'https://signal.su10.ru/folder/old-3')
+      const notice = page.locator('.srd-notice')
+      await notice.waitFor({ timeout: 5000 })
+      assert.match(await notice.innerText(), /Найдена папка в Signal/)
+      await notice.getByRole('button', { name: 'Сверить' }).click()
+      const modal = page.locator('.srd-modal')
+      await modal.waitFor()
+      await modal.getByRole('button', { name: /Подтвердить|Заменить на предложенную/ }).first().click()
+      await modal.waitFor({ state: 'detached' })
+      const warn = page.locator('.srd-notice.is-warn')
+      await warn.waitFor({ timeout: 5000 })
+      assert.match(await warn.innerText(), WARN)
+      assert.equal(await page.locator('.srd-notice').count(), 1, 'прежнее сообщение заменено, а не дополнено')
+      assert.equal(await warn.getByRole('button', { name: 'Сверить' }).count(), 0, 'это уведомление, а не предложение сверить')
+      await warn.getByRole('button', { name: 'Понятно' }).click()
+      await warn.waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('мягкое замечание после подтверждения из строки «Путь к Signal» («Сверить…»): то же сообщение; прежнее сообщение о сверке снято', async () => {
+    const { page, errors, close } = await open('ctr-3', 'signal=1')
+    try {
+      await signalRow(page).locator('.spr-badge').waitFor()
+      // Сначала сообщение после смены ссылки — оно должно уйти, когда человек решит в строке.
+      await setLink(page, 'https://signal.su10.ru/folder/old-3')
+      await page.locator('.srd-notice').waitFor({ timeout: 5000 })
+      assert.match(await page.locator('.srd-notice').innerText(), /Найдена папка в Signal/)
+
+      await signalRow(page).locator('button', { hasText: 'Сверить…' }).click()
+      const modal = page.locator('.srd-modal')
+      await modal.waitFor()
+      await modal.getByRole('button', { name: /Подтвердить|Заменить на предложенную/ }).first().click()
+      await modal.waitFor({ state: 'detached' })
+      const warn = page.locator('.srd-notice.is-warn')
+      await warn.waitFor({ timeout: 5000 })
+      assert.match(await warn.innerText(), WARN)
+      assert.doesNotMatch(await warn.innerText(), /Найдена папка/)
+      assert.equal(await page.locator('.srd-notice').count(), 1)
+      assert.match((await doc(page, 'ctr-3')).signal_link, /^https:\/\/signal\.su10\.ru\/folder\//)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('решение в строке («Отвязать») снимает прежнее сообщение о сверке; без замечания нового сообщения нет', async () => {
+    const { page, errors, close } = await open('ctr-5', SIGNAL)
+    try {
+      await signalRow(page).locator('.spr-badge').waitFor()
+      await setLink(page, 'https://signal.su10.ru/folder/conflict-5')
+      const notice = page.locator('.srd-notice')
+      await notice.waitFor({ timeout: 5000 })
+      await signalRow(page).locator('button', { hasText: 'Отвязать' }).click()
+      await signalRow(page).locator('button', { hasText: 'Да, отвязать' }).click()
+      await notice.waitFor({ state: 'detached' })
+      await page.waitForFunction(() => window.__fakeDb.contracts.find((c) => c.id === 'ctr-5').signal_link === null)
+      assert.equal(await signalRow(page).locator('.cd-path-edit').innerText(), 'Указать')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
   })
 })

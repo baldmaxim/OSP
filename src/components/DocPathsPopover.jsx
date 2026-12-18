@@ -13,7 +13,9 @@ import './DocPathsPopover.css'
 //   onSave(поле, значение) — промис записи одного пути: false — не сохранилось, сообщение уже показал вызывающий (так у
 //     реестра — alert), окно остаётся открытым; { ok: false, message } — не сохранилось, сообщение показывает само окно (в
 //     нём же, красным); всё остальное — сохранилось;
-//   onClose  — закрыть окно (после записи, «Отмена», Escape, нажатие мимо, если ничего не набрано).
+//   onClose  — закрыть окно (после записи, «Отмена», Escape, нажатие мимо, если ничего не набрано);
+//   onDirtyChange(bool) — в полях набрано то, чего ещё нет в договоре (вызывающий не уводит человека, не спросив);
+//   onBusyChange(bool)  — идёт запись: окно не закрывается, вызывающий не закрывает его своей кнопкой (карандаш у значков).
 // Нажатие мимо окна с набранным текстом его не закрывает: набранное не пропадает, закрывают «Отмена» или Escape.
 
 export const PATH_FIELDS = [
@@ -24,7 +26,7 @@ export const PATH_FIELDS = [
 
 const valueOf = (doc, key) => String(doc?.[key] ?? '').trim()
 
-export default function DocPathsPopover({ doc, anchor, focus = null, label = 'документа', onSave, onClose }) {
+export default function DocPathsPopover({ doc, anchor, focus = null, label = 'документа', onSave, onClose, onDirtyChange, onBusyChange }) {
   const [draft, setDraft] = useState(() => Object.fromEntries(PATH_FIELDS.map(f => [f.key, valueOf(doc, f.key)])))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -33,6 +35,16 @@ export default function DocPathsPopover({ doc, anchor, focus = null, label = 'д
 
   const dirty = PATH_FIELDS.some(f => (draft[f.key] || '').trim() !== valueOf(doc, f.key))
   const close = () => { if (!saving) onClose() }
+
+  // Состояние окна — наверх: «есть несохранённое» и «идёт запись». Окно закрылось — оба сняты.
+  const notify = useRef({})
+  notify.current = { onDirtyChange, onBusyChange }
+  useEffect(() => { notify.current.onDirtyChange?.(dirty) }, [dirty])
+  useEffect(() => { notify.current.onBusyChange?.(saving) }, [saving])
+  useEffect(() => () => {
+    notify.current.onDirtyChange?.(false)
+    notify.current.onBusyChange?.(false)
+  }, [])
 
   const save = async (e) => {
     e.preventDefault()

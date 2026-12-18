@@ -72,8 +72,16 @@ const TABS = [
   { key: 'history', label: 'История' },
 ]
 
+// Страница — тонкая обёртка: вид документа пересоздаётся при каждой смене contractId (key). Переход по ссылкам дерева ДС,
+// «Основной договор», «Изменяемый документ» и «изм. ДС» держит ту же страницу маршрута /contracts/:contractId, и без key у
+// карточки другого документа остались бы чужие сообщение о сверке Signal, окно сверки и окно правки путей с набранным текстом,
+// счётчики запросов и открытая вкладка, а ответы запросов предыдущего документа ложились бы в новый.
 function ContractDetailPage() {
   const { contractId } = useParams()
+  return <ContractDetailView key={contractId} contractId={contractId} />
+}
+
+function ContractDetailView({ contractId }) {
   const navigate = useNavigate()
   const { userProfile, canEdit, scopedObjectIds } = useRole()
   // Руководитель строительства (привязан к объекту) не видит примечание юриста.
@@ -97,8 +105,14 @@ function ContractDetailPage() {
   const [signalRev, setSignalRev] = useState(0) // растёт — строка «Путь к Signal» перечитывает данные сервера
   const signalSeq = useRef(0)
   const signalNoticeRef = useRef(null)
+  // Вид снят (ушли на другой документ): ответы запросов этого документа ничего не меняют, и сообщение им не показывается.
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   // Окно правки трёх путей: { anchor — кнопка строки, focus — поле, куда ставится фокус }.
   const [pathsEditor, setPathsEditor] = useState(null)
+  // В окне путей набран текст, которого ещё нет в договоре: вкладку не переключают молча.
+  const [pathsDirty, setPathsDirty] = useState(false)
+  const [pathsBusy, setPathsBusy] = useState(false) // окно путей пишет
   // Понятийные соглашения договора (s3_documents, doc_category = 'concept_agreement').
   const [conceptDocs, setConceptDocs] = useState([])
   // Всё дерево документа: сам договор и его ДС. Нужно и для сумм, и для навигации.
@@ -123,15 +137,19 @@ function ContractDetailPage() {
     [contractId, userProfile],
   )
 
-  // «История» договора: читается отдельно — после каждой записи из вкладок карточки.
+  // «История» договора: читается отдельно — после каждой записи из вкладок карточки. Запись трёх путей одним окном читает её
+  // трижды подряд: у запросов — номера, применяется ответ последнего начатого (запоздавший, прочитанный раньше, свежую
+  // «Историю» не затирает).
+  const auditSeq = useRef(0)
   const fetchAuditLog = useCallback(async () => {
+    const mine = ++auditSeq.current
     try {
       const { data: logRows } = await db
         .from('contract_audit_log')
         .select('*')
         .eq('contract_id', contractId)
         .order('changed_at', { ascending: false })
-      setAuditLog(logRows || [])
+      if (mine === auditSeq.current) setAuditLog(logRows || [])
     } catch (err) {
       console.warn('Не удалось обновить историю договора:', err.message)
     }
@@ -199,7 +217,7 @@ function ContractDetailPage() {
   const refreshSignalLink = useCallback(async () => {
     try {
       const { data } = await db.from('contracts').select('signal_link').eq('id', contractId).single()
-      if (data) setContract((prev) => (prev ? { ...prev, signal_link: data.signal_link ?? null } : prev))
+      if (data) setContract((prev) => (prev && prev.id === contractId ? { ...prev, signal_link: data.signal_link ?? null } : prev))
     } catch { /* ссылка в карточке обновится при следующей загрузке */ }
   }, [contractId])
 
@@ -224,8 +242,9 @@ function ContractDetailPage() {
   useEffect(() => { fetchConceptDocs() }, [fetchConceptDocs])
 
   // Запись из вкладок карточки прошла: поля показанного документа (шапка, строки «Информации») меняются сразу, без перезагрузки.
-  const patchContract = useCallback((patch) => {
-    setContract((prev) => (prev ? { ...prev, ...patch } : prev))
+  // id — документ, в который писали: запись в другой документ показанную карточку не меняет.
+  const patchContract = useCallback((id, patch) => {
+    setContract((prev) => (prev && prev.id === id ? { ...prev, ...patch } : prev))
   }, [])
   // …и вместе с «Историей»: журнал и дерево ДС (статусы) перечитываются.
   const afterWrite = useCallback(async () => {
@@ -234,12 +253,13 @@ function ContractDetailPage() {
 
   // Сверка после смены ссылки на Signal (Р8): по снимку, без SIGNAL; ждём не дольше 3 с, сохранение не задерживаем (вызов не
   // ждут). Нашлась папка или противоречие — сообщение с «Сверить» / «Позже»; ничего — без сообщения. Строка «Путь к Signal»
-  // перечитывается в любом случае: сервер мог пересчитать состояние по новой ссылке.
+  // перечитывается в любом случае: сервер мог пересчитать состояние по новой ссылке. Ответ, пришедший после ухода на другой
+  // документ (вид снят) или после более нового решения (signalSeq), сообщения не ставит.
   const checkSignalAfterSave = useCallback(async (headline) => {
     if (!signalCanEdit) return
     const mine = ++signalSeq.current
     const res = await signal.match([contractId], { timeoutMs: 3000 })
-    if (mine !== signalSeq.current) return
+    if (!mounted.current || mine !== signalSeq.current) return
     const item = res.items.find((i) => i.id === contractId)
     const notice = item ? matchNotice(item) : null
     setSignalNotice(notice ? { headline, ...notice } : null)
@@ -249,16 +269,29 @@ function ContractDetailPage() {
   useEffect(() => {
     if (signalNotice) signalNoticeRef.current?.scrollIntoView?.({ block: 'nearest' })
   }, [signalNotice])
-  // Решение человека в окне сверки сохранено сервером: ссылка договора (если сменилась) и строка Signal обновляются сразу.
-  const handleSignalDecided = useCallback((r) => {
-    if (!r?.contractId) return
-    if ('signalLink' in r) patchContract({ signal_link: r.signalLink || null })
-    // Папка подтверждена, но корпус, очередь или секция не совпали / это папка допсоглашения — человек должен это увидеть.
+  // Решение человека в окне сверки сохранено сервером (окно по сообщению и окно из строки «Путь к Signal» — одно и то же):
+  // ссылка договора (если сменилась) обновляется сразу; прежнее сообщение о сверке снято (решение его закрыло), а если папка
+  // подтверждена с мягким замечанием (корпус, очередь или секция не совпали; папка допсоглашения) — на его месте сообщение
+  // «Папка в Signal подтверждена» с этим замечанием, как в реестре (handleSignalChanged).
+  const applySignalDecision = useCallback((r) => {
+    if (!mounted.current || !r?.contractId || r.contractId !== contractId) return
+    signalSeq.current++ // запоздавший ответ сверки прежнюю ссылку уже не покажет
+    if ('signalLink' in r) patchContract(contractId, { signal_link: r.signalLink || null })
     const warned = softWarningText(r.warning)
     setSignalNotice(warned ? { headline: 'Папка в Signal подтверждена', text: warned, kind: 'warn', info: true } : null)
-    setSignalRev((v) => v + 1)
     fetchAuditLog()
-  }, [patchContract, fetchAuditLog])
+  }, [contractId, patchContract, fetchAuditLog])
+  // Окно по сообщению: строка «Путь к Signal» об этом решении ещё не знает — перечитывается.
+  const handleSignalDecided = useCallback((r) => {
+    applySignalDecision(r)
+    setSignalRev((v) => v + 1)
+  }, [applySignalDecision])
+  // Строка «Путь к Signal» сама перечитала данные после решения (подтвердили, заменили, отвязали) или «Обновить»: перечитываем
+  // ссылку договора и показываем то же сообщение; простое «Обновить» сообщений не касается.
+  const handleSignalRowChanged = useCallback((info) => {
+    refreshSignalLink()
+    if (info?.action !== 'refresh') applySignalDecision(info)
+  }, [refreshSignalLink, applySignalDecision])
 
   const docIndex = useMemo(() => buildDocIndex(family), [family])
   const rootDoc = rootId ? docIndex.byId.get(rootId) : null
@@ -387,7 +420,7 @@ function ContractDetailPage() {
       contract,
       employees,
       actorName: userProfile?.full_name,
-      onSaved: (saved) => patchContract({ [field]: saved }),
+      onSaved: (saved) => patchContract(contractId, { [field]: saved }),
     })
     if (!res.ok) return { ok: false, message: res.message }
     if (res.changed) {
@@ -434,6 +467,17 @@ function ContractDetailPage() {
   // Пути и понятийное соглашение правят при праве правки «Договоров»; у удалённого документа — только показ.
   const canEditPaths = canEditContracts && !isDeleted
   const openPaths = (anchor, focus) => setPathsEditor({ anchor, focus })
+  // Вкладка меняется — окно путей закрывается (оно живёт на «Информации»). Пока оно пишет — вкладка не переключается; набранное,
+  // но не сохранённое молча не теряется: человека спрашивают.
+  const switchTab = (key) => {
+    if (key === activeTab) return
+    if (pathsEditor) {
+      if (pathsBusy) return
+      if (pathsDirty && !window.confirm('В окне путей есть несохранённые изменения. Перейти на другую вкладку и закрыть окно без сохранения?')) return
+    }
+    setPathsEditor(null)
+    setActiveTab(key)
+  }
 
   return (
     <div className="contract-registry contract-detail">
@@ -493,7 +537,7 @@ function ContractDetailPage() {
           <button
             key={t.key}
             className={`contract-tab${activeTab === t.key ? ' active' : ''}`}
-            onClick={() => { setPathsEditor(null); setActiveTab(t.key) }}
+            onClick={() => switchTab(t.key)}
           >
             {t.label}
             {t.key === 'advances' && advances.length > 0 && <span className="contract-tab-badge">{advances.length}</span>}
@@ -601,7 +645,7 @@ function ContractDetailPage() {
                       contract={contract}
                       canEdit={canEditContracts && !isDeleted}
                       fallback={contract.signal_link ? <SignalLinkCell value={contract.signal_link} /> : null}
-                      onLinkChanged={refreshSignalLink}
+                      onLinkChanged={handleSignalRowChanged}
                       refreshKey={signalRev}
                     />
                   )
@@ -888,6 +932,8 @@ function ContractDetailPage() {
           label={`${isAmendment(contract) ? 'ДС' : 'договора'}${contract.contract_number ? ` № ${contract.contract_number}` : ''}`}
           onSave={savePath}
           onClose={() => setPathsEditor(null)}
+          onDirtyChange={setPathsDirty}
+          onBusyChange={setPathsBusy}
         />
       )}
 

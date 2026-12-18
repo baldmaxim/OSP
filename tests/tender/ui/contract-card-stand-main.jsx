@@ -4,7 +4,8 @@
 //   contract=<id> — какая карточка (по умолчанию ctr-5); открывается маршрутом /contracts/<id> в MemoryRouter.
 //   Параметры данных — как у реестра: contracts=30, contractsPaths=1, contractsLawyers=1, contractsDivision=1, signal=1,
 //   signalPending=1, signalEdit=0; роль — fake-role.jsx (canEdit=0, noEdit=contracts, scope=obj-1 — руководитель строительства).
-//   cardJournalDown=1 — запись в «Историю» (contract_audit_log) отвечает ошибкой базы: правка поля при этом проходит.
+//   cardJournalDown=1 — запись в «Историю» (contract_audit_log) отвечает ошибкой базы: правка поля при этом проходит;
+//   cardDupContact=1, cardContacts=N — справочник «Сотрудники» для «Ответственного» приложений (повтор ФИО; больше 1000 строк).
 // Дополнения этого стенда к данным реестра (после seed.js):
 //   ctr-5  договор ДП: «В работе», юрист law-1, принят 10.09.2026, план. подписания 15.01.2020 (просрочено), примечание, ДГП 1 250 000
 //          при сумме 1 000 000 (% ГП = 125,0%), сведения (ген. директор, телефон, почта, БСМ, комментарии); приложения: 1 «Календарный
@@ -49,6 +50,16 @@ fdb.contract_appendices = [
   ap('ap-ds-1', 'ctr-6', { name: 'Дополнительная смета', sort_order: 10 }),
 ]
 fdb.contract_audit_log = []
+// cardDupContact=1 — в справочнике «Сотрудники» ещё одна запись того же ФИО (с лишними пробелами): в «Ответственном» приложений
+// вариант один (регистр — в юнит-тесте appendix-responsible). Данные кладутся до первого показа страницы.
+if (params.get('cardDupContact') === '1') fdb.contacts.push({ id: 'ct-3', full_name: '  Архипов  Антон   Михайлович ' })
+// cardContacts=N — ещё N сотрудников «Алфавитов NNNN Иван» и последний по алфавиту «Ярцев Яков Яковлевич»; с maxRows=1000 («потолок»
+// PostgREST) последний виден, только если справочник читается страницами.
+const manyContacts = Number(params.get('cardContacts') || 0)
+if (manyContacts > 0) {
+  for (let i = 0; i < manyContacts; i++) fdb.contacts.push({ id: `ctm-${i}`, full_name: `Алфавитов ${String(i).padStart(4, '0')} Иван` })
+  fdb.contacts.push({ id: 'ctm-last', full_name: 'Ярцев Яков Яковлевич' })
+}
 if (params.get('cardJournalDown') === '1') {
   window.__fakeHold = (q) => (q.table === 'contract_audit_log' ? { error: { code: '42501', message: 'Журнал недоступен' } } : {})
 }

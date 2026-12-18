@@ -56,16 +56,17 @@ export default function ContractAppendices({ contractId, isAmendment = false, ca
   useEffect(() => { load() }, [load])
 
   // «Ответственный» — сотрудники из справочника; сбой загрузки не мешает остальному (список остаётся с «Не назначен»).
+  // Справочник может быть длиннее потолка PostgREST (1000 строк на запрос) — читаем страницами, с устойчивым порядком.
   useEffect(() => {
     let alive = true
-    db.from('contacts')
-      .select('id, full_name, position, object_id')
+    fetchAllRows((from, to) => db
+      .from('contacts')
+      .select('id, full_name')
       .order('full_name', { ascending: true })
-      .then(({ data, error }) => {
-        if (!alive) return
-        if (error) console.warn('Не удалось загрузить сотрудников для приложений:', error.message)
-        else setContacts(data || [])
-      })
+      .order('id', { ascending: true })
+      .range(from, to))
+      .then((data) => { if (alive) setContacts(data) })
+      .catch((err) => { if (alive) console.warn('Не удалось загрузить сотрудников для приложений:', err.message) })
     return () => { alive = false }
   }, [])
   const responsibleOptions = useMemo(() => appendixResponsibleOptions(contacts), [contacts])

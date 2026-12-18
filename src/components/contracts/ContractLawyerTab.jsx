@@ -21,7 +21,7 @@ import './ContractLawyerTab.css'
 //   canEdit       — право правки раздела «Договоры» и документ не удалён; без него — всё только чтением;
 //   hideNotes     — примечание юриста и примечания приложений скрыты (руководитель строительства);
 //   actorName     — ФИО автора для «Истории»;
-//   onPatch(поля) — запись в contracts прошла: карточка обновляет шапку и показанные значения сразу;
+//   onPatch(id, поля) — запись в contracts прошла: карточка обновляет шапку и показанные значения сразу (id — документ записи);
 //   onWritten()   — запись прошла вместе с «Историей»: карточка перечитывает «Историю» и дерево ДС.
 // Запись и «История» — services/contractFields (одна реализация с реестром). Сбой — сообщением (alert), как в реестре.
 // Разметка — два блока подряд; страница оборачивает их сеткой вкладок (.contract-detail-grid.cl-tab).
@@ -43,7 +43,7 @@ export default function ContractLawyerTab({ contract, employees, canEdit = false
       contract,
       employees,
       actorName,
-      onSaved: (saved) => onPatch?.({ [field]: saved }),
+      onSaved: (saved) => onPatch?.(contract.id, { [field]: saved }),
     })
     if (!res.ok) {
       alert(res.message)
@@ -59,7 +59,7 @@ export default function ContractLawyerTab({ contract, employees, canEdit = false
       alert(res.message)
       return
     }
-    onPatch?.({ status })
+    onPatch?.(contract.id, { status })
     await onWritten?.()
   }
 

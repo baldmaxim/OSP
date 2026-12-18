@@ -311,12 +311,10 @@ describe('Карточка договора: «Работа юриста»', { s
   })
 
   it('приложения: ответственный (сотрудники без повторов, ФИО вне справочника — отдельным вариантом), согласования, примечание строки', async () => {
-    const { page, errors, close } = await open()
+    // Повтор ФИО в справочнике (cardDupContact=1 кладёт его в стенд ДО первого показа страницы) не даёт двух вариантов.
+    const { page, errors, close } = await open('ctr-5', 'cardDupContact=1')
     try {
-      // Повтор ФИО в справочнике не даёт двух вариантов.
-      await page.evaluate(() => window.__fakeDb.contacts.push({ id: 'ct-3', full_name: '  архипов  антон михайлович ' }))
-      await page.reload()
-      await page.locator('.contract-tab', { hasText: 'Работа юриста' }).click()
+      assert.equal(await page.evaluate(() => window.__fakeDb.contacts.length), 3, 'повтор в справочнике есть')
       await apRow(page, 'ap-2').locator('.ce-ap-resp .fdrop-trigger').click()
       assert.deepEqual((await page.locator('.fdrop-panel .fdrop-option-text').allTextContents()).map((t) => t.trim()),
         ['Не назначен', 'Архипов Антон Михайлович', 'Крюкова Юлия Денисовна', 'Сидоров С. С. (вне реестра)'])
@@ -382,16 +380,31 @@ describe('Карточка договора: «Работа юриста»', { s
     } finally { await close() }
   })
 
-  it('приложения: удаление строки с подтверждением (с подпунктами), выбор строк и «Удалить выбранные»', async () => {
-    const { page, errors, dialogs, close } = await open()
+  it('приложения: справочник «Сотрудники» длиннее потолка PostgREST (1000 строк) читается страницами — последний по алфавиту виден', async () => {
+    const { page, errors, close } = await open('ctr-5', 'cardContacts=1100&maxRows=1000')
     try {
+      assert.equal(await page.evaluate(() => window.__fakeDb.contacts.length), 1103, 'в справочнике больше тысячи записей')
+      await page.waitForFunction(() => window.__supabaseStats.requests.filter((r) => r.table === 'contacts' && r.op === 'select').length >= 2)
+      await apRow(page, 'ap-2').locator('.ce-ap-resp .fdrop-trigger').click()
+      await page.locator('.fdrop-panel .fdrop-search').fill('Ярцев')
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'Ярцев Яков Яковлевич' }).click()
+      await page.waitForFunction(() => window.__fakeDb.contract_appendices.find((a) => a.id === 'ap-2').responsible === 'Ярцев Яков Яковлевич')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('приложения: удаление строки с подтверждением (с подпунктами), выбор строк и «Удалить выбранные»', async () => {
+    const first = await open()
+    try {
+      const { page, dialogs } = first
       // Удаление строки с подпунктом — в подтверждении число подпунктов; строка и подпункт уходят из таблицы.
       await apRow(page, 'ap-1').locator('.ce-ap-del').click()
       await page.waitForFunction(() => !window.__fakeDb.contract_appendices.some((a) => a.id === 'ap-1'))
       assert.deepEqual(dialogs.at(-1), 'Удалить приложение и его 1 подпункт(а)?')
       assert.deepEqual(await names(page), ['Ведомость объёмов'])
       assert.match(await page.locator('.cla-block .ce-count').innerText(), /1 шт\./)
-    } finally { await close() }
+      assert.deepEqual(first.errors, [])
+    } finally { await first.close() }
 
     const sel = await open()
     try {

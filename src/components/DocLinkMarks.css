@@ -89,7 +89,8 @@
 
 /* Карандаш — правка всех трёх путей; серым и узким, чтобы не спорить с отметками. */
 .dlm.dlm-edit { min-width: 1rem; width: 1rem; padding: 0; color: var(--text-tertiary); }
-.dlm.dlm-edit:hover,
+.dlm.dlm-edit:disabled { opacity: 0.5; cursor: default; }
+.dlm.dlm-edit:hover:not(:disabled),
 .dlm.dlm-edit[aria-expanded='true'] { color: var(--text-primary); background: var(--hover-bg); border-color: var(--border-color); }
 
 /* Телефон: в карточке договора нет значков путей, поэтому предложение и замечание Signal — отдельной кнопкой (открывает окно
