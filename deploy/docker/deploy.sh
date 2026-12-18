@@ -11,6 +11,7 @@
 #   bash deploy.sh api-restart                 # пересоздать API того же выпуска (перечитать secrets/osp-api.env)
 #   bash deploy.sh postgrest-restart           # пересоздать только PostgREST (перечитать secrets/postgrest.env)
 #   bash deploy.sh auth-config                 # режим входа, который отдаёт API (/api/auth/config)
+#   bash deploy.sh require-capability <имя>    # закрепить возможность образа API как нижнюю границу выпуска (state/required-capabilities)
 #
 # Каталог выпуска собирает deploy/docker/build.sh на машине сборки; на сервере ничего не собирается.
 # Первый раз скрипт запускается из каталога выпуска; после установки он же (и neighbors.sh) лежит в
@@ -21,7 +22,8 @@
 #   secrets/osp-api.env, secrets/postgrest.env — настройки с ключами, права 600
 #   certs/yandex-root.crt      — корневой сертификат базы (не секрет)
 #   shared/config.json         — флаги портала (необязателен)
-#   state/                     — барьер записи: файл state/db-readonly
+#   state/                     — барьер записи: файл state/db-readonly; нижняя граница возможностей выпуска:
+#                                state/required-capabilities (по строке на возможность; пишет require-capability)
 #   compose.server.yml         — необязательные правки под этот сервер (добавляются к compose.yml выпуска)
 #   releases/<метка>/, current, previous — выложенные выпуски; пишет этот скрипт
 #
@@ -29,6 +31,13 @@
 # своими метками: общих команд Docker (prune, остановка всех контейнеров, удаление томов) в нём нет,
 # общий nginx сервера он не трогает. Новый выпуск не прошёл проверку — возвращается прежний; прежнего
 # нет (первая установка) — проект останавливается: непроверенный выпуск не работает.
+#
+# Нижняя граница возможностей. Образ API объявляет, что он умеет, меткой ru.su10.osp.capabilities (deploy/docker/
+# api.Dockerfile; список через запятую). Закреплённая require-capability возможность записывается в
+# state/required-capabilities — вне releases/, current и previous, поэтому она переживает выпуски. Выпуск, чей образ API
+# не объявляет все возможности границы, не запускается: ни install, ни rollback. Автоматический возврат после неуспешной
+# проверки готовности тоже не запускает такой прежний выпуск: проект останавливается (закрытый режим) до выкладки
+# совместимого. Граница пуста — проверок нет. Читается метка образа (docker image inspect), контейнер не запускается.
 set -euo pipefail
 
 OSP_HOME="${OSP_HOME:-/opt/portals/osp}"
@@ -72,6 +81,61 @@ dc() { # dc <метка> <команда compose…>
   if [ -f "$OSP_HOME/compose.server.yml" ]; then extra=(-f "$OSP_HOME/compose.server.yml"); fi
   docker compose -p "$PROJECT" --project-directory "$OSP_HOME" -f "$rel/compose.yml" "${extra[@]}" \
     --env-file "$rel/release.env" --env-file "$OSP_HOME/server.env" "${@:2}"
+}
+
+# Нижняя граница возможностей выпуска (описание — в шапке). Возможности образа API читаются без запуска контейнера.
+CAP_LABEL="ru.su10.osp.capabilities"
+FLOOR_FILE="$OSP_HOME/state/required-capabilities"
+CAP_RE='^[a-z0-9][a-z0-9-]*$'
+FLOOR=()      # возможности границы (load_floor)
+FLOOR_WHY=""  # причина, по которой floor_gap отказал
+
+# Читает границу в FLOOR. Не подоболочка: отказ (die) должен остановить скрипт. Повреждённая строка — отказ, а не
+# пропуск: граница не должна молча «слабеть». Файла нет или он пуст — граница пуста.
+load_floor() {
+  FLOOR=()
+  [ -f "$FLOOR_FILE" ] || return 0
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ ^[[:space:]]*$ ]]; then continue; fi
+    [[ "$line" =~ $CAP_RE ]] || die "повреждён $FLOOR_FILE (строка «$line»): одна возможность на строку, латиница, цифры и дефис"
+    FLOOR+=("$line")
+  done < "$FLOOR_FILE"
+}
+floor_text() { local c out=""; for c in ${FLOOR[@]+"${FLOOR[@]}"}; do out="${out:+$out, }$c"; done; printf '%s' "$out"; }
+
+release_api_image() { # образ API выпуска — из его release.env; пусто — записи нет
+  grep -m 1 -E '^OSP_API_IMAGE=' "$OSP_HOME/releases/$1/release.env" 2>/dev/null | cut -d= -f2- || true
+}
+# Возможности, объявленные образом, по строке. Образа на сервере нет — код 1.
+image_caps() {
+  local raw
+  raw="$(docker image inspect "$1" --format "{{index .Config.Labels \"$CAP_LABEL\"}}" 2>/dev/null)" || return 1
+  printf '%s\n' "$raw" | tr ', ' '\n\n' | sed '/^$/d'
+}
+# floor_gap <метка> — 0, если образ API выпуска объявляет все возможности границы (граница пуста — тоже 0).
+# Иначе 1, а в FLOOR_WHY — чего не хватает. Образа нет, записи об образе нет — недостаточно: граница не открывается по умолчанию.
+floor_gap() {
+  local ref have cap missing=""
+  load_floor
+  FLOOR_WHY=""
+  [ "${#FLOOR[@]}" -gt 0 ] || return 0
+  ref="$(release_api_image "$1")"
+  if [ -z "$ref" ]; then FLOOR_WHY="в release.env выпуска $1 нет образа API"; return 1; fi
+  if ! have="$(image_caps "$ref")"; then FLOOR_WHY="образа $ref на сервере нет"; return 1; fi
+  for cap in "${FLOOR[@]}"; do
+    if ! grep -qxF -- "$cap" <<<"$have"; then missing="${missing:+$missing, }$cap"; fi
+  done
+  if [ -z "$missing" ]; then return 0; fi
+  FLOOR_WHY="образ $ref не объявляет возможность: $missing"
+  return 1
+}
+# Перед любым запуском образа выпуска. Отказ — до смены ссылок и до `up`.
+require_floor() { # require_floor <метка>
+  floor_gap "$1" && return 0
+  echo "Выпуск $1 не запускается: $FLOOR_WHY. Нижняя граница возможностей ($(floor_text)) — $FLOOR_FILE; нужен выпуск, который их объявляет." >&2
+  return 1
 }
 
 # Что должно лежать на сервере до выкладки. Значения ключей не читаются и не выводятся.
@@ -155,6 +219,8 @@ web_token_ready() { # web_token_ready <метка>
 
 switch_to() { # switch_to <метка>; при отказе — назад на прежнюю
   local target="$1" before
+  # До смены ссылок и до любого `up`: образ без нужных возможностей не запускается ни при install, ни при rollback.
+  require_floor "$target" || return 1
   web_token_ready "$target" || return 1
   before="$(release_of current)"
   save_api_logs "$before"
@@ -167,9 +233,22 @@ switch_to() { # switch_to <метка>; при отказе — назад на 
   fi
   echo "Выпуск $target не прошёл проверку"
   if [ -n "$before" ] && [ "$before" != "$target" ]; then
-    point current "$before"
-    dc "$before" up -d --remove-orphans
-    if healthy "$before"; then echo "Возвращён прежний выпуск $before — работает"; else echo "Прежний выпуск $before тоже не отвечает"; fi
+    if floor_gap "$before"; then
+      point current "$before"
+      dc "$before" up -d --remove-orphans
+      if healthy "$before"; then echo "Возвращён прежний выпуск $before — работает"; else echo "Прежний выпуск $before тоже не отвечает"; fi
+    else
+      # Закрытый режим: прежний выпуск не удовлетворяет границе — его образ API открыл бы то, что граница закрывает.
+      # Не запускаем его: проект останавливается. current возвращается на прежний выпуск (как при обычном возврате:
+      # current — то, что выложено до неудачной попытки; previous не меняется), поэтому следующий install совместимого
+      # выпуска проходит штатно, а status видит, что current границе не удовлетворяет.
+      save_api_logs "$target"
+      dc "$target" down
+      point current "$before"
+      echo "Прежний выпуск $before не запускается: $FLOOR_WHY" >&2
+      echo "Закрытый режим: проект остановлен. Нужен совместимый выпуск: bash deploy.sh install <каталог выпуска>; журнал API неудавшегося выпуска сохранён в $OSP_HOME/logs" >&2
+      return 1
+    fi
   elif [ -z "$before" ]; then
     dc "$target" down
     rm -f "$OSP_HOME/current"
@@ -184,7 +263,14 @@ case "${1:-}" in
     cur="$(release_of current)"
     [ -n "$cur" ] || { echo "Портал не выложен"; exit 1; }
     echo "Выпуск: $cur; предыдущий: $(release_of previous || true)"
+    load_floor
+    echo "Нижняя граница возможностей: $([ "${#FLOOR[@]}" -gt 0 ] && floor_text || echo 'не задана')"
     dc "$cur" ps
+    # Закрытый режим (или граница поднята вручную): выпуск не удовлетворяет границе — ждать его готовности незачем.
+    if ! floor_gap "$cur"; then
+      echo "ВНИМАНИЕ выпуск $cur не удовлетворяет нижней границе: $FLOOR_WHY. Проект этим выпуском не запускается — нужен совместимый выпуск: bash deploy.sh install <каталог выпуска>" >&2
+      exit 1
+    fi
     healthy "$cur"
     ;;
 
@@ -195,6 +281,7 @@ case "${1:-}" in
     preflight
     cur="$(release_of current)"
     [ -n "$cur" ] || die "портал не выложен"
+    require_floor "$cur" || exit 1
     web_token_ready "$cur" || exit 1
     save_api_logs "$cur"
     dc "$cur" up -d --no-deps --force-recreate osp-api
@@ -206,6 +293,7 @@ case "${1:-}" in
     preflight
     cur="$(release_of current)"
     [ -n "$cur" ] || die "портал не выложен"
+    require_floor "$cur" || exit 1
     save_service_logs "$cur" osp-postgrest
     dc "$cur" up -d --no-deps --force-recreate osp-postgrest
     healthy "$cur"
@@ -216,6 +304,36 @@ case "${1:-}" in
     [ -n "$cur" ] || die "портал не выложен"
     dc "$cur" exec -T osp-api node -e 'fetch("http://127.0.0.1:8787/api/auth/config").then(async (r) => { process.stdout.write(await r.text()); process.exit(r.ok ? 0 : 3) }).catch(() => process.exit(4))'
     echo
+    ;;
+
+  require-capability)
+    # Закрепляет возможность образа API как нижнюю границу выпуска: с этого момента install, rollback и автоматический возврат
+    # не запускают выпуск, чей образ её не объявляет (state/required-capabilities, вне releases/ и current). Закрепить можно только
+    # то, что объявляет ТЕКУЩИЙ выпуск: иначе граница закрыла бы работающий портал. Повтор безопасен: дубля строки нет.
+    # Снимать границу команды нет: файл правит владелец вручную, когда возможность больше не нужна (deploy/docker/README.md).
+    cap="${2:-}"
+    [[ "$cap" =~ $CAP_RE ]] || die "укажите имя возможности: bash deploy.sh require-capability <имя> (латиница, цифры и дефис)"
+    cur="$(release_of current)"
+    [ -n "$cur" ] || die "портал не выложен: сначала bash deploy.sh install <каталог выпуска>"
+    ref="$(release_api_image "$cur")"
+    [ -n "$ref" ] || die "в release.env выпуска $cur нет образа API"
+    have="$(image_caps "$ref")" || die "образа $ref на сервере нет"
+    grep -qxF -- "$cap" <<<"$have" \
+      || die "текущий выпуск $cur не объявляет возможность «$cap»: закрепить её нельзя — граница закрыла бы работающий портал. Сначала выложите выпуск, который её объявляет"
+    load_floor
+    for c in ${FLOOR[@]+"${FLOOR[@]}"}; do
+      if [ "$c" = "$cap" ]; then echo "Граница уже содержит «$cap» — без изменений. Нижняя граница возможностей: $(floor_text)"; exit 0; fi
+    done
+    mkdir -p "$OSP_HOME/state"
+    printf '%s\n' ${FLOOR[@]+"${FLOOR[@]}"} "$cap" | LC_ALL=C sort -u > "$OSP_HOME/state/.required-capabilities.tmp"
+    chmod 644 "$OSP_HOME/state/.required-capabilities.tmp"
+    mv -f "$OSP_HOME/state/.required-capabilities.tmp" "$FLOOR_FILE"
+    load_floor
+    echo "OK закреплена возможность «$cap» (текущий выпуск $cur её объявляет). Нижняя граница возможностей: $(floor_text)"
+    prev="$(release_of previous || true)"
+    if [ -n "$prev" ] && ! floor_gap "$prev"; then
+      echo "ВНИМАНИЕ предыдущий выпуск $prev границе не удовлетворяет ($FLOOR_WHY): bash deploy.sh rollback на него теперь откажет" >&2
+    fi
     ;;
 
   rollback)
@@ -351,7 +469,7 @@ case "${1:-}" in
     ;;
 
   *)
-    echo "Использование: bash deploy.sh install <каталог выпуска> | rollback | status | api-restart | postgrest-restart | auth-config | covers-copy <копия>.covers.csv | larix probe|sync | signal probe|sync|accept-held | identity … | docreview backfill-sha256|verify-sha256" >&2
+    echo "Использование: bash deploy.sh install <каталог выпуска> | rollback | status | api-restart | postgrest-restart | auth-config | covers-copy <копия>.covers.csv | larix probe|sync | signal probe|sync|accept-held | identity … | docreview backfill-sha256|verify-sha256 | require-capability <имя>" >&2
     exit 1
     ;;
 esac

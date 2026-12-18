@@ -24,6 +24,9 @@
 #   bash scripts/deploy-server.sh transfer-key-destroy       # после переноса: удалить ключ переноса и файлы выгрузок
 #
 # Если меняется и база: сначала migrate, потом backend или both (список шлюза — в образе API).
+# Исключение — миграция, которая добавляет колонки, закрываемые только новым образом API (Контур.Фокус, 20270330): сначала
+# backend или both с защитой, затем `bash $OSP_HOME/deploy.sh require-capability counterparty-focus-guard` и только потом migrate
+# (deploy/docker/README.md, «Нижняя граница возможностей выпуска»).
 #
 # На сервере работают соседние порталы — они не должны почувствовать ничего (deploy/docker/README.md):
 #   • сборка — в своём сборщике buildx «osp-builder»: потолок памяти OSP_BUILD_MEMORY (1280m), одно ядро,
@@ -101,6 +104,9 @@ usage() {
   transfer-key-destroy  удалить ключ переноса и файлы выгрузок
 
 Если меняется и база: сначала migrate, потом backend или both.
+Исключение — миграция колонок «Контур.Фокус» (20270330): сначала backend или both с защитой, затем
+  bash /opt/portals/osp/deploy.sh require-capability counterparty-focus-guard
+и только потом migrate (deploy/docker/README.md, «Нижняя граница возможностей выпуска»).
 EOF
 }
 
