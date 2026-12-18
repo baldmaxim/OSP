@@ -348,6 +348,9 @@ cleanup_backups() {
 # её не содержит, применять миграцию нельзя — старый образ API отдал бы эти колонки. Проверка локальная: файл границы в каталоге
 # портала (deploy/docker/deploy.sh require-capability), без обращений к серверу и базе.
 GUARDED_MIGRATION=20270330_counterparty_focus
+# Это закрепление ПЕРВОГО имени защиты (server/osp-api/src/lib/dbProtectedColumns.js, GUARD_CAPABILITY без номера). При повышении имени
+# (counterparty-focus-guard-2, -3…) литерал НЕ меняется: граница копит имена (deploy.sh require-capability добавляет строку), метка образа
+# сохраняет первое имя, а миграции нужна защита не слабее первого выпуска. Связь с кодом держит tests/deploy/deploy-capability-floor.test.mjs.
 GUARDED_CAPABILITY=counterparty-focus-guard
 # Ошибка самой проверки — отказ, а не пропуск: grep без конвейера (под pipefail конвейер с `grep -q` мог бы вернуть код SIGPIPE).
 require_guard_before_migrate() { # require_guard_before_migrate <план --dry-run>

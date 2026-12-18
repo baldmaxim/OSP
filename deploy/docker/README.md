@@ -255,9 +255,14 @@ bash /opt/portals/osp/deploy.sh require-capability <имя>     # закрепи
   задаёт `GUARD_CAPABILITY` в `server/osp-api/src/lib/dbProtectedColumns.js` (сейчас `counterparty-focus-guard` — первый выпуск уйдёт после всех
   исправлений, имя без номера). **При каждом исправлении обхода защиты значение меняется** (`counterparty-focus-guard-2`, `-3`, …), прежние имена
   в метке `api.Dockerfile` остаются (список через запятую), а владелец после выкладки закрепляет новое имя командой
-  `bash /opt/portals/osp/deploy.sh require-capability counterparty-focus-guard-2` — с этого момента образы без него не запускаются. Тест
-  `tests/deploy/deploy-capability-floor.test.mjs` требует, чтобы метка содержала именно значение `GUARD_CAPABILITY`, и проверяет поведение шлюза,
-  а не только текст кода.
+  `bash /opt/portals/osp/deploy.sh require-capability counterparty-focus-guard-2` — с этого момента образы без него не запускаются. **Проверка `migrate`
+  (`GUARDED_CAPABILITY` в `scripts/deploy-server.sh`) относится к закреплению первого имени `counterparty-focus-guard` и при повышении версии не
+  меняется:** граница копит имена (`require-capability` добавляет строку, прежние не убирает), метка образа сохраняет первое имя, а миграции `20270330`
+  нужно лишь, чтобы защита была закреплена не слабее первого выпуска. Поэтому на сервере, где границы ещё нет (первая выкладка, восстановление),
+  всегда закрепляют первое имя (шаг 2 порядка для владельца ниже), даже если образ объявляет и более новые; одно только `-2` не годится — `migrate`
+  откажет. Тест `tests/deploy/deploy-capability-floor.test.mjs` требует, чтобы метка содержала `GUARD_CAPABILITY` и первое имя, чтобы
+  `GUARDED_CAPABILITY` совпадал с первым именем (`GUARD_CAPABILITY` без номера), и проверяет поведение шлюза, а не только текст кода. Команда
+  «Снятие границы» (ниже) убирает все имена семейства.
 - **Граница — файл `/opt/portals/osp/state/required-capabilities`**, по строке на возможность. Он лежит вне `releases/`,
   `current` и `previous`, поэтому переживает выпуски и откаты. Файла нет (и каталога `state/` нет или он доступен) — проверок
   нет, выкладка работает как раньше. Файл читается **один раз за запуск скрипта**, до любой команды. Если он есть, но не обычный
@@ -374,7 +379,7 @@ set -eu
 cd /opt/portals/osp/state || exit 1
 exec 9>/opt/portals/osp/.deploy.lock
 flock -n 9 || { echo "выкладка идёт — повторите позже" >&2; exit 1; }
-grep -vxF counterparty-focus-guard required-capabilities > required-capabilities.new || [ $? -eq 1 ]   # 1 — «строк не осталось»; ошибка чтения (2) файл не обнуляет
+grep -vxE 'counterparty-focus-guard(-[0-9]+)?' required-capabilities > required-capabilities.new || [ $? -eq 1 ]   # всё семейство имён защиты; 1 — «строк не осталось», ошибка чтения (2) файл не обнуляет
 chmod 644 required-capabilities.new
 mv -f required-capabilities.new required-capabilities
 cat required-capabilities

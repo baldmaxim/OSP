@@ -305,6 +305,17 @@ describe('deploy-server.sh: выкладка на общем сервере — 
       assert.equal(res.status, 0, res.all)
       assert.match(res.all, /граница выкладки содержит «counterparty-focus-guard»/)
       assert.equal(applied(res), true)
+      // Имя защиты повышено (…-2): граница копит имена, первое остаётся — проверка migrate его и ищет (deploy/docker/README.md, «Версия возможности защиты»).
+      fs.writeFileSync(floor, 'counterparty-focus-guard\ncounterparty-focus-guard-2\n')
+      res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 0, res.all)
+      assert.equal(applied(res), true)
+      // Закреплено только новое имя без первого — отказ: на чистой границе владелец закрепляет первое имя (README), оно остаётся в метке образа.
+      fs.writeFileSync(floor, 'counterparty-focus-guard-2\n')
+      res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 1, res.all)
+      assert.equal(applied(res), false)
+      assert.match(res.all, /require-capability counterparty-focus-guard\b/)
       // Файл границы не читается как файл (каталог) — отказ, а не пропуск.
       fs.rmSync(floor)
       fs.mkdirSync(floor)

@@ -672,6 +672,22 @@ describe('deploy.sh: нижняя граница возможностей вып
       assert.ok(lines.findIndex((l) => l.startsWith('LABEL ')) > lines.findLastIndex((l) => l.startsWith('FROM ')), 'LABEL стоит в итоговом образе')
     })
 
+    // Проверка migrate (scripts/deploy-server.sh) — литерал, а не импорт из кода: скрипт выкладки не читает код API. Эта связь — единственное, что не даёт им разойтись.
+    // Выбрано закрепление ПЕРВОГО имени, а не «любого имени семейства»: граница копит имена (require-capability добавляет строку), метка образа сохраняет первое имя
+    // (проверка выше), поэтому повышение GUARD_CAPABILITY (…-2, …-3) литерал менять не требует; миграции 20270330 нужна защита не слабее первого выпуска.
+    it('GUARDED_CAPABILITY в scripts/deploy-server.sh — первое имя защиты (GUARD_CAPABILITY без номера исправления), а миграция существует', async () => {
+      const server = fs.readFileSync(path.join(ROOT, 'scripts', 'deploy-server.sh'), 'utf8')
+      const literal = /^GUARDED_CAPABILITY=(\S+)$/m.exec(server)?.[1]
+      assert.ok(literal, 'в scripts/deploy-server.sh не найден GUARDED_CAPABILITY=…')
+      const { GUARD_CAPABILITY } = await import(pathToFileURL(path.join(GATEWAY_DIR, 'lib', 'dbProtectedColumns.js')).href)
+      assert.equal(literal, GUARD, 'литерал проверки migrate — первое имя защиты')
+      assert.equal(literal, GUARD_CAPABILITY.replace(/-[1-9]\d*$/, ''), 'литерал совпадает с GUARD_CAPABILITY без номера исправления: при повышении имени он не меняется')
+      const migration = /^GUARDED_MIGRATION=(\S+)$/m.exec(server)?.[1]
+      assert.ok(migration && fs.existsSync(path.join(ROOT, 'migration', 'yandex', `${migration}.sql`)), `GUARDED_MIGRATION (${migration}) — существующая миграция`)
+      // Первое имя остаётся в метке образа, поэтому `require-capability <первое имя>` проходит и у образа с более новым именем.
+      assert.ok(labelOf().value.split(',').map((x) => x.trim()).includes(literal), 'метка образа объявляет имя, которое закрепляет шаг 2 порядка для владельца')
+    })
+
     it('пока метка объявляет counterparty-focus-guard, шлюз /api/db закрывает у counterparties все пять колонок и подключён к маршрутам', async () => {
       const { value } = labelOf()
       if (!value?.split(',').map((s) => s.trim()).includes(GUARD)) return // возможность не объявлена — подкреплять нечем
