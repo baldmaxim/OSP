@@ -24,6 +24,10 @@ function Field({ label, children }) {
 // Аффилированные — группа связанных контрагентов (counterparty_relations, читается группами —
 // utils/counterpartyGroups.js). Записи делает страница (onSave…, onAdd…, onRemove…, onContractLinkChange):
 // у неё список контрагентов и журнал правок; договоры прикрепляет и открепляет само дерево.
+// Окно контрагента реестра договоров (CounterpartyInfoModal) показывает вкладку без правки и только то, что роли читать можно:
+// showAffiliates={false} прячет блок аффилированных (нет права на counterparty_relations), manualLinks={false} — не читает
+// ручные привязки договоров (counterparty_contract_links). affiliatesStatus: 'loading' — вместо списка «Загрузка…», 'error' —
+// «Не удалось загрузить» и «Повторить» (onRetryAffiliates): окно грузит группу само. По умолчанию — как на странице «Контрагенты».
 export default function CounterpartyGeneralTab({
   counterparty,
   counterparties,
@@ -31,6 +35,10 @@ export default function CounterpartyGeneralTab({
   isAdmin,
   canViewContracts,
   canViewDcRequests = false,
+  showAffiliates = true,
+  manualLinks = true,
+  affiliatesStatus = 'ready',
+  onRetryAffiliates,
   isPhone,
   vatSupported,
   affiliates,
@@ -155,68 +163,77 @@ export default function CounterpartyGeneralTab({
             )}
           </section>
 
-          <section className="cpg-section">
-            <h4 className="cpg-section-title">
-              Аффилированные компании{affiliates.length > 0 ? ` (${affiliates.length})` : ''}
-            </h4>
-            <p className="cpg-hint">
-              Компании группы связаны между собой: добавленная видна в карточке каждой.
-            </p>
-            {affiliates.length === 0 ? (
-              <div className="cpg-muted">Не указаны.</div>
-            ) : (
-              <ul className="cpg-affiliates">
-                {affiliates.map(a => (
-                  <li key={a.id} className="cpg-affiliate">
-                    <button type="button" className="cpg-affiliate-name" onClick={() => onOpenCounterparty(a)}
-                            title="Открыть карточку компании">
-                      {a.name}
-                    </button>
-                    {a.status === 'blacklist' && <span className="cpg-bl-badge" title="Чёрный список">ЧС</span>}
-                    {a.status === 'inactive' && <span className="cpg-inactive-badge" title={CP_INACTIVE_HINT}>{CP_INACTIVE_LABEL}</span>}
-                    {a.inn && <span className="cpg-affiliate-inn">ИНН {a.inn}</span>}
-                    {canEdit && (
-                      <button
-                        type="button"
-                        className="cpg-icon-btn"
-                        onClick={() => onRemoveAffiliate(a)}
-                        title="Исключить из группы аффилированных"
-                        aria-label={`Исключить ${a.name} из аффилированных`}
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          {showAffiliates && (
+            <section className="cpg-section">
+              <h4 className="cpg-section-title">
+                Аффилированные компании{affiliates.length > 0 ? ` (${affiliates.length})` : ''}
+              </h4>
+              <p className="cpg-hint">
+                Компании группы связаны между собой: добавленная видна в карточке каждой.
+              </p>
+              {affiliatesStatus === 'loading' ? (
+                <div className="cpg-muted" role="status">Загрузка…</div>
+              ) : affiliatesStatus === 'error' ? (
+                <div className="cpg-muted">
+                  Не удалось загрузить аффилированные компании.{' '}
+                  <button type="button" className="cpg-link-btn" onClick={onRetryAffiliates}>Повторить</button>
+                </div>
+              ) : affiliates.length === 0 ? (
+                <div className="cpg-muted">Не указаны.</div>
+              ) : (
+                <ul className="cpg-affiliates">
+                  {affiliates.map(a => (
+                    <li key={a.id} className="cpg-affiliate">
+                      <button type="button" className="cpg-affiliate-name" onClick={() => onOpenCounterparty(a)}
+                              title="Открыть карточку компании">
+                        {a.name}
                       </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {canEdit && (
-              <div className="cpg-affiliate-add">
-                <input
-                  type="text"
-                  className="cpg-search"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Добавить: название или ИНН из реестра контрагентов"
-                  aria-label="Поиск компании для добавления в аффилированные"
-                />
-                {search.trim() && (
-                  <ul className="cpg-search-results">
-                    {candidates.length === 0 ? (
-                      <li className="cpg-muted cpg-search-empty">Не найдено в реестре контрагентов</li>
-                    ) : candidates.map(c => (
-                      <li key={c.id}>
-                        <button type="button" className="cpg-search-option" onClick={() => handleAdd(c)}>
-                          <span className="cpg-search-name">{c.name}</span>
-                          {c.inn && <span className="cpg-search-inn">ИНН {c.inn}</span>}
+                      {a.status === 'blacklist' && <span className="cpg-bl-badge" title="Чёрный список">ЧС</span>}
+                      {a.status === 'inactive' && <span className="cpg-inactive-badge" title={CP_INACTIVE_HINT}>{CP_INACTIVE_LABEL}</span>}
+                      {a.inn && <span className="cpg-affiliate-inn">ИНН {a.inn}</span>}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          className="cpg-icon-btn"
+                          onClick={() => onRemoveAffiliate(a)}
+                          title="Исключить из группы аффилированных"
+                          aria-label={`Исключить ${a.name} из аффилированных`}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
                         </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-          </section>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {canEdit && (
+                <div className="cpg-affiliate-add">
+                  <input
+                    type="text"
+                    className="cpg-search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Добавить: название или ИНН из реестра контрагентов"
+                    aria-label="Поиск компании для добавления в аффилированные"
+                  />
+                  {search.trim() && (
+                    <ul className="cpg-search-results">
+                      {candidates.length === 0 ? (
+                        <li className="cpg-muted cpg-search-empty">Не найдено в реестре контрагентов</li>
+                      ) : candidates.map(c => (
+                        <li key={c.id}>
+                          <button type="button" className="cpg-search-option" onClick={() => handleAdd(c)}>
+                            <span className="cpg-search-name">{c.name}</span>
+                            {c.inn && <span className="cpg-search-inn">ИНН {c.inn}</span>}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Организация СУ-10: по ней подрядчик входит через СУ-10 с этим контрагентом (только администратор). */}
           {isAdmin && <CounterpartySu10Org counterpartyId={cp.id} />}
@@ -228,7 +245,7 @@ export default function CounterpartyGeneralTab({
         <h4 className="cpg-section-title">Объекты, договоры и ДС</h4>
         {canViewContracts || canViewDcRequests
           ? <CounterpartyContracts key={cp.id} counterpartyId={cp.id} isPhone={isPhone} canEdit={canEdit}
-              isAdmin={isAdmin} canViewContracts={canViewContracts} canViewDcRequests={canViewDcRequests}
+              isAdmin={isAdmin} canViewContracts={canViewContracts} canViewDcRequests={canViewDcRequests} manualLinks={manualLinks}
               onLinkChange={onContractLinkChange} />
           : <div className="cpg-muted">Нет доступа к разделу «Реестр по договорам».</div>}
       </section>

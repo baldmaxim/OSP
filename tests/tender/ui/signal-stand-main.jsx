@@ -1,6 +1,7 @@
 // Стенд «Signal»: карточка договора со строкой «Путь к Signal» и «Администрирование» → «Signal» (пакет P5b, 23.11.2026).
 // Своя точка входа (signal-stand.html): данные — seed.js (?contracts=30), «сервер сверки» — signal-fake.js (P5a) и надстройки
-// signal-card-fake.js (договоры ctr-16…ctr-29 с состояниями и деревом файлов) и signal-admin-fake.js (администрирование).
+// signal-card-fake.js (договоры ctr-16…ctr-29 с состояниями и деревом файлов), signal-review-fake.js (?sigReview=1 — два договора для
+// окна сверки, ctr-17 и ctr-24) и signal-admin-fake.js (администрирование).
 //   page=card (по умолчанию) — карточка договора /contracts/<contract> (по умолчанию ctr-16);
 //   page=admin — страница «Администрирование» целиком (вкладка «Signal» — если сервер её отдаёт и вошёл администратор);
 //   page=tab   — только вкладка «Signal» в обвязке страницы «Администрирование».
@@ -8,6 +9,7 @@
 //   параметры — в шапках signal-fake.js, signal-card-fake.js и signal-admin-fake.js; canEdit=0 и asRole=… — fake-role.jsx.
 import './seed.js'
 import './signal-card-fake.js'
+import './signal-review-fake.js'
 import './signal-admin-fake.js'
 import { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
