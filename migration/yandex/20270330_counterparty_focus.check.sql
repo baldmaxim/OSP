@@ -58,8 +58,9 @@ checks(n, ok, what) as (
          and trg.cols = array['inn', 'kpp']::text[]
          and not fn.prosecdef and coalesce(fn.proconfig::text, '') like '%search_path=pg_catalog, pg_temp%'
          and fn.prosrc like '%OLD.inn%NEW.inn%' and fn.prosrc like '%OLD.kpp%NEW.kpp%'
-         and position('u00a0' in fn.prosrc) > 0 and position('u202f' in fn.prosrc) > 0),
-       'смена ИНН или КПП: триггер BEFORE UPDATE OF inn, kpp сравнивает значения без пробельных символов (в том числе неразрывных)'
+         and position('u00a0' in fn.prosrc) > 0 and position('u202f' in fn.prosrc) > 0
+         and position('upper(regexp_replace(coalesce(OLD.kpp' in fn.prosrc) > 0 and position('upper(regexp_replace(coalesce(NEW.kpp' in fn.prosrc) > 0),
+       'смена ИНН или КПП: триггер BEFORE UPDATE OF inn, kpp сравнивает значения без пробельных символов (в том числе неразрывных), КПП — ещё и без учёта регистра'
   union all
   select 4, exists (select 1 from fn where name = 'data_audit_row' and not prosecdef
                       and prosrc like '%TG_ARGV%' and prosrc like '%v_hide%' and prosrc like '%to_jsonb(NEW) - v_hide%' and prosrc like '%to_jsonb(OLD) - v_hide%'

@@ -5,8 +5,8 @@
 //
 // Правила выдачи:
 //   • только неудалённые карточки (deleted_at IS NULL): удалённая и несуществующая — одинаково «нет» (404);
-//   • ИНН, КПП и ОГРН отдаются без пробельных символов (в том числе неразрывных) — так же их сравнивает триггер инвалидации отчёта
-//     (20270330) и поиск; пустые — null. Поиск inn — точное равенство нормализованному ИНН (10 или 12 цифр), q — часть наименования
+//   • ИНН, КПП и ОГРН отдаются без пробельных символов (в том числе неразрывных), КПП — ещё и прописными буквами: так же их сравнивают
+//     триггер инвалидации отчёта (20270330), сверка воркера (lib/focus/reconcile.js) и поиск; пустые — null. Поиск inn — точное равенство нормализованному ИНН (10 или 12 цифр), q — часть наименования
 //     без учёта регистра;
 //   • порядок списка — наименование, затем id (индекс idx_counterparties_active_name_id); курсор — «после (name, id)» и привязан
 //     к параметрам поиска и порядку: курсор от другого запроса отклоняется (BadCursorError);
@@ -36,6 +36,8 @@ const WS_JS = /[\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]
 export const stripSpaces = (value) => String(value ?? '').replace(WS_JS, '')
 // Без пробельных знаков; пусто — null.
 const norm = (column) => `nullif(regexp_replace(coalesce(${column}, ''), '${WS_CLASS}', '', 'g'), '')`
+// КПП — ещё и прописными буквами (в КПП бывают латинские буквы): так его сравнивают триггер 20270330 и сверка воркера (normalizeKpp).
+const normKpp = (column) => `nullif(upper(regexp_replace(coalesce(${column}, ''), '${WS_CLASS}', '', 'g')), '')`
 
 export class BadCursorError extends Error {
   constructor() {
@@ -72,7 +74,7 @@ export function decodeCursor(query, cursor) {
 // Образец для ilike: «\», «%» и «_» в строке поиска — обычные знаки.
 const likeEscape = (q) => q.replace(/[\\%_]/g, '\\$&')
 
-const ENTRY = `c.id, c.name, ${norm('c.inn')} as inn, ${norm('c.kpp')} as kpp, c.status::text as status`
+const ENTRY = `c.id, c.name, ${norm('c.inn')} as inn, ${normKpp('c.kpp')} as kpp, c.status::text as status`
 const text = (v) => (typeof v === 'string' && v.trim() !== '' ? v : null)
 const entry = (r) => ({ id: r.id, name: r.name, inn: r.inn ?? null, kpp: r.kpp ?? null, status: r.status ?? null })
 
@@ -170,7 +172,7 @@ export function createCounterpartiesData(db) {
   // null — карточки нет или она удалена. Иначе { id, state, report }: no-inn — в карточке нет ИНН; empty — отчёта ещё нет.
   async function focus(id) {
     const row = await db.read(null, async (tx) => (await tx.query(
-      `select c.id, c.name, ${norm('c.inn')} as inn, ${norm('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
+      `select c.id, c.name, ${norm('c.inn')} as inn, ${normKpp('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
               c.focus_data, to_char(c.focus_report_date, 'YYYY-MM-DD') as report_date,
               to_char(c.focus_imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as imported_at
          from public.counterparties c where c.id = $1::uuid and c.deleted_at is null`, [id])).rows[0] || null)

@@ -237,7 +237,7 @@ describe('внешний API «Контрагенты»: чтение на на�
       legal: 'г. Тестоград, ул. Вымышленная, д. 1', actual: 'г. Тестоград, ул. Придуманная, д. 2', website: 'https://alpha.example.invalid', status: 'limited' })
     ids.beta1 = insertCard(0x21, { name: 'ООО «Бета Монтаж»', inn: INN.beta, kpp: '770301001' })
     ids.beta2 = insertCard(0x22, { name: 'ООО «Бета Монтаж» филиал', inn: INN.beta, kpp: '770302002', status: 'blacklist' })
-    ids.spaced = insertCard(0x23, { name: 'ООО «Пробелы в ИНН»', inn: `${INN.spaced.slice(0, 4)} ${INN.spaced.slice(4, 7)}\u00a0${INN.spaced.slice(7)}`, kpp: ' 7704 01001\u00a0' })
+    ids.spaced = insertCard(0x23, { name: 'ООО «Пробелы в ИНН»', inn: `${INN.spaced.slice(0, 4)} ${INN.spaced.slice(4, 7)}\u00a0${INN.spaced.slice(7)}`, kpp: ' 7704 a1001\u00a0' })
     ids.empty = insertCard(0x24, { name: 'ООО «Отчёта нет»', inn: INN.empty, kpp: '770501001' })
     ids.noInn = insertCard(0x25, { name: 'ООО «Без ИНН»', inn: null })
     ids.blankInn = insertCard(0x26, { name: 'ООО «ИНН из пробелов»', inn: '   ' })
@@ -321,7 +321,7 @@ describe('внешний API «Контрагенты»: чтение на на�
     const all = (await walk({}, 100)).items
     for (const item of all) assert.deepEqual(Object.keys(item), ['id', 'name', 'inn', 'kpp', 'status'])
     assert.ok(!all.some((i) => i.id === ids.deleted))
-    assert.deepEqual(all.find((i) => i.id === ids.spaced), { id: ids.spaced, name: 'ООО «Пробелы в ИНН»', inn: INN.spaced, kpp: '770401001', status: 'active' })
+    assert.deepEqual(all.find((i) => i.id === ids.spaced), { id: ids.spaced, name: 'ООО «Пробелы в ИНН»', inn: INN.spaced, kpp: '7704A1001', status: 'active' })
     assert.deepEqual(all.find((i) => i.id === ids.blankInn), { id: ids.blankInn, name: 'ООО «ИНН из пробелов»', inn: null, kpp: null, status: 'active' })
     assert.equal(all.find((i) => i.id === ids.alpha).status, 'limited')
     assert.equal(all.find((i) => i.id === ids.beta2).status, 'blacklist')
@@ -424,7 +424,7 @@ describe('внешний API «Контрагенты»: чтение на на�
     })
     // Пустое — null; пробелы (в том числе неразрывные) в ИНН и КПП убраны.
     assert.deepEqual(ok(await get(`${BASE}/${ids.spaced}`, K.read)), {
-      id: ids.spaced, name: 'ООО «Пробелы в ИНН»', inn: INN.spaced, kpp: '770401001', status: 'active', ogrn: null, fullName: null,
+      id: ids.spaced, name: 'ООО «Пробелы в ИНН»', inn: INN.spaced, kpp: '7704A1001', status: 'active', ogrn: null, fullName: null,
       legalAddress: null, actualAddress: null, website: null,
     })
     // ID в верхнем регистре — та же карточка.

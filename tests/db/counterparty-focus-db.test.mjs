@@ -368,6 +368,36 @@ describe('Контур.Фокус, схема: миграции на слепк�
     assert.deepEqual(focusOf(trap), FULL(ogrn13('102770000011'), 'Полное имя В'), 'отдельный UPDATE без смены ИНН и КПП — отчёт записан')
   })
 
+  it('КПП сравнивается без учёта регистра: смена одного регистра (и пробелов) отчёт не очищает, смена буквы или цифры — очищает', () => {
+    // Сверка воркера (normalizeKpp) и вывод API приводят КПП к верхнему регистру: правка регистра в карточке — не смена КПП.
+    const ogrn = ogrn13('102770000012')
+    const cp = seed.counterparty({ inn: inn10('770200211'), kpp: '7702A1001' })
+    const keep = FULL(ogrn, 'Полное имя Г')
+    const upd = (assign) => internal(`UPDATE public.counterparties SET ${assign} WHERE id = ${lit(cp)}`)
+    seed.reported(cp, { ogrn, fullName: 'Полное имя Г' })
+    assert.deepEqual(focusOf(cp), keep)
+    upd('kpp = lower(kpp)')
+    assert.equal(card(cp).kpp, '7702a1001', 'в карточке лежит строчное написание')
+    assert.deepEqual(focusOf(cp), keep, 'смена только регистра КПП отчёт не очищает')
+    upd(`kpp = ' 7702 ' || chr(160) || 'a1001' || E'\\t'`)
+    assert.deepEqual(focusOf(cp), keep, 'регистр вместе с пробелами — то же')
+    upd(`kpp = '7702A1001'`)
+    assert.deepEqual(focusOf(cp), keep, 'возврат к прописным — то же')
+    // Другая буква или цифра — настоящая смена КПП: отчёт и даты очищены, ОГРН и полное наименование остались.
+    upd(`kpp = '7702b1001'`)
+    assert.deepEqual(focusOf(cp), { ...EMPTY, ogrn, full_name: 'Полное имя Г' }, 'смена буквы КПП очищает отчёт')
+    seed.reported(cp, { ogrn, fullName: 'Полное имя Г' })
+    upd(`kpp = '7702B1002'`)
+    assert.deepEqual(focusOf(cp), { ...EMPTY, ogrn, full_name: 'Полное имя Г' }, 'смена цифры КПП очищает отчёт')
+    // КПП → NULL → КПП: пустое значение и NULL равны, смена на непустое — смена.
+    seed.reported(cp, { ogrn, fullName: 'Полное имя Г' })
+    upd(`kpp = ''`)
+    assert.deepEqual(focusOf(cp), { ...EMPTY, ogrn, full_name: 'Полное имя Г' }, 'КПП убрали — отчёт очищен')
+    seed.reported(cp, { ogrn, fullName: 'Полное имя Г' })
+    upd('kpp = NULL')
+    assert.deepEqual(focusOf(cp), keep, 'пустая строка и NULL равны: отчёт на месте')
+  })
+
   it('«Обмен справочников»: смена ИНН и КПП очищает отчёт в той же записи, прочие правки — нет; новые поля обмен не пишет', () => {
     const inn = inn10('770200301')
     const ogrn = ogrn13('102770000006')
