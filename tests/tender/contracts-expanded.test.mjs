@@ -319,6 +319,19 @@ describe('Договоры и ДС: раскрытый договор — спи
       await r.waitFor()
       assert.equal(await page.evaluate(() => window.__fakeDb.s3_documents.some((d) => d.id === 'ca-ctr-1')), true)
       assert.equal((await tablesRequested(page)).includes('s3_documents'), false, 'до удаления файлы не читаются')
+      // Файлы не прочитались (отказ базы) — договор НЕ удаляется: иначе файлы остались бы в хранилище без договора. Сообщение — и
+      // повторить удаление можно.
+      await page.evaluate(() => { window.__fakeHold = ({ table, op }) => (table === 's3_documents' && op === 'select' ? { error: { message: 'Хранилище не ответило' } } : {}) })
+      await r.getByRole('button', { name: 'Удалить безвозвратно' }).click()
+      const refusal = /^Не удалось проверить файлы понятийного соглашения — договор не удалён\. Повторите удаление\.$/
+      for (let i = 0; i < 100 && !dialogs.some((d) => refusal.test(d)); i++) await page.waitForTimeout(100)
+      assert.ok(dialogs.some((d) => refusal.test(d)), `сообщение об отказе не показано: ${dialogs.join(' | ')}`)
+      assert.equal(await page.evaluate(() => window.__fakeDb.contracts.some((c) => c.id === 'ctr-1')), true, 'договор на месте')
+      assert.equal(await page.evaluate(() => window.__fakeDb.s3_documents.some((d) => d.id === 'ca-ctr-1')), true, 'файл на месте')
+      assert.equal(await r.count(), 1, 'строка в «Удалённых» осталась')
+
+      // Отказ прошёл — повтор удаляет договор и файл.
+      await page.evaluate(() => { window.__fakeHold = null })
       await r.getByRole('button', { name: 'Удалить безвозвратно' }).click()
       await page.waitForFunction(() => !window.__fakeDb.contracts.some((c) => c.id === 'ctr-1'))
       await page.waitForFunction(() => !window.__fakeDb.s3_documents.some((d) => d.id === 'ca-ctr-1'))

@@ -1433,7 +1433,8 @@ function ContractRegistry() {
     try {
       // Понятийные соглашения не удаляются каскадом (s3_documents.owner_id — свободный UUID) — сносим явно, иначе останутся
       // orphan-файлы в S3 после удаления договора. Реестр понятийные соглашения не грузит (они — в карточке договора), поэтому
-      // файлы читаем здесь, до удаления; не прочитались — договор всё равно удаляется (сносим «по возможности», как и раньше).
+      // файлы читаем здесь, до удаления. Не прочитались — договор НЕ удаляется: иначе файлы остались бы в S3 без договора и без
+      // возможности их потом найти; человеку — сообщение, удаление можно повторить.
       const { data: caRows, error: caError } = await db
         .from('s3_documents')
         .select('id, owner_id, file_name, s3_key, mime_type, size_bytes, created_at')
@@ -1442,7 +1443,11 @@ function ContractRegistry() {
         .eq('owner_id', id)
         .order('created_at', { ascending: true })
         .order('id', { ascending: true })
-      if (caError) console.warn('Не удалось прочитать понятийные соглашения перед удалением:', caError.message)
+      if (caError) {
+        console.warn('Не удалось прочитать понятийные соглашения перед удалением:', caError.message)
+        alert('Не удалось проверить файлы понятийного соглашения — договор не удалён. Повторите удаление.')
+        return
+      }
       const caDocs = caRows || []
       const { error } = await db.from('contracts').delete().eq('id', id)
       if (error) throw error
@@ -1583,7 +1588,7 @@ function ContractRegistry() {
   const showStatus = !compact
   const showLawyer = !compact
   const showAcceptedDate = !narrowView && !compact
-  // Столбца «План. подписания» нет (10.12.2026, владелец): плановая дата и «Просрочено» — в раскрытой строке.
+  // Столбца «План. подписания» нет (10.12.2026, владелец): плановая дата и «Просрочено» — в карточке договора (вкладка «Работа юриста») и в карточке телефона.
   const tableColCount = 10
     - (showRowNumber ? 0 : 1)
     - (showStatus ? 0 : 1)
