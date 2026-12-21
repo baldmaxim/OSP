@@ -3,6 +3,7 @@
 import { describe,it } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { Buffer } from 'node:buffer'
 import Fastify from '../../server/osp-api/node_modules/fastify/fastify.js'
 import { createRateLimit } from '../../server/osp-api/src/lib/limits.js'
 import { installAccess } from '../../server/osp-api/src/lib/access.js'
@@ -326,5 +327,54 @@ describe('Э6b: реальные HTTP-конверты и проверка по�
     assert.equal(old.app.hasRoute({method:'GET',url:ESTIMAT_LIST_URL}),false)
     assert.equal(old.app.hasRoute({method:'HEAD',url:ESTIMAT_LIST_URL}),false)
     assert.equal((await old.request('GET',GET)).statusCode,404);assert.equal((await old.request('POST',POST,body())).statusCode,404)
+  })
+})
+
+describe('F6: курсор входящего списка — отпечаток поиска вместо текста, ≤ 296 знаков',()=>{
+  // Прод EstiMat до хотфикса курсора принимает не больше 500 знаков. Худший допустимый курсор v:2:
+  // UUID ×3, отпечаток 22 знака, время с микросекундами и +00:00 — ровно 296 знаков при любом q.
+  const MAX_CURSOR=296
+  const Q=Array.from({length:300},(_,i)=>'абвгдежзийклмнопрстуфхцчшщъыьэюя'[i%32]).join('')
+  const OBJ=id(20),AT='2026-12-01T12:00:00.123456+00:00'
+  const row=n=>({tenderId:id(100+n),createdAt:AT,number:String(n),name:Q,status:'Подготовка ВОР',department:null,canAttach:true,vors:[]})
+  const fake=()=>{
+    const calls=[]
+    const store=createEstimatIntegrationStore({db:{read:async(_who,fn)=>fn({query:async(_sql,args)=>{calls.push(args)
+      return{rows:[{r:{binding:{state:'bound',objectId:OBJ,objectName:'Объект'},items:Array.from({length:51},(_,i)=>row(i))}}]}}})},
+    liveStore:{},publicOrigin:origin,isReadOnly:()=>false})
+    return{calls,list:(query={},project=dto.projectId)=>store.listTenders({userId:USER},{estimatProjectId:project,...query})}
+  }
+  const decode=c=>JSON.parse(Buffer.from(c,'base64url').toString('utf8'))
+  const encode=o=>Buffer.from(JSON.stringify(o),'utf8').toString('base64url')
+  it('q из 300 кириллических знаков: курсор v:2 ≤ 296 знаков без текста поиска, вторая страница по нему',async()=>{
+    const f=fake(),first=await f.list({q:Q})
+    assert.equal(first.items.length,50)
+    assert.ok(first.nextCursor.length<=MAX_CURSOR,'длина курсора '+first.nextCursor.length)
+    assert.equal(first.nextCursor.length,MAX_CURSOR,'худший случай записан в тест')
+    const c=decode(first.nextCursor)
+    assert.deepEqual(Object.keys(c).sort(),['at','id','objectId','projectId','qh','v'])
+    assert.equal(c.v,2);assert.match(c.qh,/^[A-Za-z0-9_-]{22}$/)
+    assert.ok(!JSON.stringify(c).includes(Q.slice(0,8)),'текст поиска не попадает в курсор')
+    assert.equal((await f.list({cursor:(await f.list()).nextCursor})).items.length,50,'пустой q тоже даёт рабочий курсор')
+    const q2=Q.slice(0,290),c2=(await f.list({q:q2})).nextCursor
+    f.calls.length=0
+    await f.list({q:'  '+q2+'  ',cursor:c2})
+    assert.deepEqual(f.calls[0],[dto.projectId,q2,AT,id(149),OBJ],'q сравнивается после обрезки пробелов, как в SQL')
+  })
+  it('чужой q, проект или подделанный отпечаток — invalid_request; v:1 принимается на переходный период',async()=>{
+    const f=fake(),first=await f.list({q:Q}),c=decode(first.nextCursor)
+    await assert.rejects(f.list({q:Q.slice(1),cursor:first.nextCursor}),{code:'invalid_request'})
+    await assert.rejects(f.list({cursor:first.nextCursor}),{code:'invalid_request'})
+    await assert.rejects(f.list({q:Q,cursor:first.nextCursor},id(21)),{code:'invalid_request'})
+    for(const bad of [{...c,qh:c.qh.slice(0,21)+(c.qh.endsWith('A')?'B':'A')},{...c,qh:c.qh+'A'},{...c,v:1},{...c,v:3},{...c,q:Q},
+      Object.fromEntries(Object.entries({...c,q:Q}).filter(([k])=>k!=='qh'))])
+      await assert.rejects(f.list({q:Q,cursor:encode(bad)}),{code:'invalid_request'},JSON.stringify(bad).slice(0,80))
+    const v1={v:1,projectId:c.projectId,q:Q,objectId:c.objectId,at:c.at,id:c.id}
+    f.calls.length=0
+    assert.equal((await f.list({q:Q,cursor:encode(v1)})).items.length,50)
+    assert.deepEqual(f.calls[0],[dto.projectId,Q,AT,id(149),OBJ])
+    await assert.rejects(f.list({q:Q.slice(1),cursor:encode(v1)}),{code:'invalid_request'})
+    await assert.rejects(f.list({q:Q,cursor:encode({...v1,qh:c.qh})}),{code:'invalid_request'})
+    assert.equal(f.calls.length,1,'отклонённый курсор не доходит до SQL')
   })
 })
