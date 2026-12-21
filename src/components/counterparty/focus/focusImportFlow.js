@@ -12,12 +12,13 @@
 // открытие (start) восстанавливает незавершённые попытки. Окончательный итог опрос останавливает.
 import { FOCUS_ERROR_TEXT } from '../../../api/counterpartyFocusClient.js'
 import {
-  MAX_FILE_BYTES, SKIPS_PAGE, backoffDelay, classifyUploadError, createAttemptStore, dateFromFileName, fileNameProblem, fingerprintOf,
+  MAX_FILE_BYTES, SKIPS_PAGE, SSO_REAUTH_CODE, backoffDelay, classifyUploadError, createAttemptStore, dateFromFileName, fileNameProblem, fingerprintOf,
   moscowToday, normalizeFileName, pollDelay, reportDateProblem, sha256Hex, skipsPage,
 } from './focusImportModel.js'
 
 export const STOP_TEXT = 'Учётная запись или сессия изменилась: операция остановлена, ответ сервера не показан. Войдите заново и выберите файл ещё раз.'
 export const SESSION_ENDED_TEXT = 'Сессия завершилась. Войдите снова: незавершённые загрузки продолжатся при следующем открытии окна.'
+export const SSO_REAUTH_TEXT = 'Доступ через СУ-10 закрыт или истёк: войдите заново и выберите файл ещё раз.'
 export const UNKNOWN_TEXT = 'Исход неизвестен: связь оборвалась, и неясно, принял ли сервер файл. Идёт поиск принятого задания по ключу повтора.'
 export const NOT_FOUND_TEXT = 'Сервер не нашёл задание с этим ключом: файл, вероятно, не дошёл. Отправьте его снова — повтор тем же ключом не создаст дубликат.'
 export const GONE_TEXT = 'Результат больше не хранится на сервере: срок хранения итога (30 суток) истёк или задание недоступно. Выберите файл ещё раз, если нужно повторить загрузку.'
@@ -82,7 +83,7 @@ export function createImportFlow({
   const clearTimer = (op) => { if (op.timer != null) { cancel(op.timer); op.timer = null } }
   const abort = (op) => { op.ctl?.abort(); op.ctl = null }
   // Остановить продолжения операции (поколение run сменилось — запоздавшие ответы выбрасываются).
-  const settle = (op) => { op.run += 1; abort(op); clearTimer(op) }
+  const settle = (op) => { op.run += 1; abort(op); clearTimer(op); op.finding = false }
   const halt = (op, text) => { settle(op); op.phase = 'stopped'; op.message = text; op.notice = ''; emit() }
 
   // Продолжение операции допустимо, если окно открыто, операция в списке, поколение то же и сессия не сменилась.
@@ -128,7 +129,7 @@ export function createImportFlow({
       return
     }
     if ((error.status === 401 && !error.idle) || error.status === 403) {
-      halt(op, error.status === 403 ? 'Недостаточно прав для просмотра хода загрузки.' : SESSION_ENDED_TEXT)
+      halt(op, error.code === SSO_REAUTH_CODE ? SSO_REAUTH_TEXT : error.status === 403 ? 'Недостаточно прав для просмотра хода загрузки.' : SESSION_ENDED_TEXT)
       return
     }
     op.failures += 1
@@ -250,7 +251,7 @@ export function createImportFlow({
   async function uploadFailed(op, run, error) {
     const kind = classifyUploadError(error)
     if (kind === 'session') {
-      halt(op, error.code === 'OSP_SESSION_MISMATCH' ? FOCUS_ERROR_TEXT.OSP_SESSION_MISMATCH : SESSION_ENDED_TEXT)
+      halt(op, error.code === 'OSP_SESSION_MISMATCH' ? FOCUS_ERROR_TEXT.OSP_SESSION_MISMATCH : error.code === SSO_REAUTH_CODE ? SSO_REAUTH_TEXT : SESSION_ENDED_TEXT)
       return
     }
     if (kind === 'uncertain') {
@@ -279,6 +280,7 @@ export function createImportFlow({
     const run = op.run += 1
     abort(op)
     clearTimer(op)
+    op.finding = false
     if (!alive(op, run)) return
     op.phase = 'sending'
     op.message = ''

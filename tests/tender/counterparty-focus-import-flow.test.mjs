@@ -17,7 +17,7 @@ const xlsx = (name = NAME, size = 64) => new File([new Uint8Array(size).fill(7)]
 // «Сервер» внутреннего API по HTTP-контракту: ключ повтора, ход задания по шагам, пауза приёма, потеря ответа, удержание ответа на POST.
 function makeServer() {
   const server = {
-    jobs: {}, keys: {}, calls: { upload: [], get: [], find: [] }, paused: false, loseNext: false, dropNext: false, pauseOnLoss: false, findError: null, gate: null, getGate: null, aborted: 0, expectedUser: 'user-1', readError: null, getHold: null,
+    jobs: {}, keys: {}, calls: { upload: [], get: [], find: [] }, paused: false, loseNext: false, dropNext: false, pauseOnLoss: false, findError: null, reauth: false, gate: null, getGate: null, aborted: 0, expectedUser: 'user-1', readError: null, getHold: null,
     seq: 0,
     newJob(plan = {}) { // задание, созданное в обход POST (для восстановления)
       const jobId = `job-${++server.seq}`
@@ -35,6 +35,7 @@ function makeServer() {
       const headers = new Headers(init.headers)
       server.calls.upload.push({ key: headers.get('idempotency-key'), user: headers.get('x-osp-expected-user'), date: headers.get('x-focus-report-date'), name: decodeURIComponent(headers.get('x-focus-file-name')), size: init.body.size })
       if (server.gate) await server.gate
+      if (server.reauth) return json({ error: 'допуск закрыт', code: 'OSP_SSO_REAUTH_REQUIRED' }, 403)
       if (server.dropNext) { server.dropNext = false; throw new TypeError('Failed to fetch') } // обрыв до коммита: задания нет
       if (headers.get('x-osp-expected-user') !== server.expectedUser) return json({ error: 'сессия', code: 'OSP_SESSION_MISMATCH' }, 409)
       if (server.paused) return json({ error: 'выключен', code: 'OSP_IMPORT_DISABLED' }, 503, { 'retry-after': '30' })
@@ -246,6 +247,24 @@ describe('Импорт Контур.Фокуса: привязка к учётк
     assert.equal(owner.unfinished()[0].jobId, 'job-1', 'ID принятого задания записан владельцу попытки')
     const other = createAttemptStore({ storage: t.storage, userId: 'user-2', now: () => 1_800_000_000_000 })
     assert.deepEqual(other.unfinished(), [])
+  })
+
+  it('403 OSP_SSO_REAUTH_REQUIRED (допуск СУ-10 закрыт): «войдите заново», без повторов и поиска по ключу; тот же код при опросе — остановка', async () => {
+    const t = setup()
+    t.server.reauth = true
+    await t.pickAndSend()
+    assert.equal(t.op().phase, 'stopped')
+    assert.match(t.op().message, /Доступ через СУ-10 закрыт или истёк: войдите заново/)
+    assert.equal(t.server.calls.find.length, 0)
+    await t.advance(120_000)
+    assert.equal(t.server.calls.upload.length, 1)
+
+    const poll = setup()
+    await poll.pickAndSend()
+    poll.server.readError = () => json({ error: 'допуск закрыт', code: 'OSP_SSO_REAUTH_REQUIRED' }, 403)
+    await poll.advance(2000)
+    assert.equal(poll.op().phase, 'stopped')
+    assert.match(poll.op().message, /войдите заново/)
   })
 
   it('409 OSP_SESSION_MISMATCH: операция остановлена с пояснением, повторов нет', async () => {
