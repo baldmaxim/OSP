@@ -41,3 +41,27 @@ export const resultRank = (result) => (result === undefined ? 5 : (RESULT_RANK[r
 
 // Сколько итогов читать одновременно: по строке на запрос, но не толпой (у шлюза предел одновременных запросов).
 export const RESULT_CONCURRENCY = 4
+
+// Очередь чтения итогов при смене видимых строк. queue — тендеры, итог которых ждёт в очереди; asked — тендеры, итог которых уже запрошен
+// или ждёт в очереди; wanted — идентификаторы видимых строк. Ушедшие из видимых и ещё не начатые — из очереди и из asked (вернутся —
+// прочитаются); идущие запросы в asked остаются (дочитаются и сохранятся); новые видимые, ещё не запрошенные, — в конец очереди.
+// → { queue, asked } (новые значения, исходные не меняются).
+export function reconcileResultQueue({ queue, asked }, wanted) {
+  const wantedSet = new Set(wanted)
+  const nextAsked = new Set(asked)
+  const nextQueue = []
+  for (const id of queue) {
+    if (wantedSet.has(id)) nextQueue.push(id)
+    else nextAsked.delete(id)
+  }
+  for (const id of wantedSet) {
+    if (nextAsked.has(id)) continue
+    nextAsked.add(id)
+    nextQueue.push(id)
+  }
+  return { queue: nextQueue, asked: nextAsked }
+}
+
+// Чьи это итоги: организация, учётка просмотра (у подрядчика пуста) и версия списка реестра (растёт при каждом перечитывании). С новым
+// значением прочитанные итоги и очередь сбрасываются.
+export const resultScope = (counterpartyId, accountId, listVersion) => `${counterpartyId || ''}|${accountId || ''}|${listVersion || 0}`

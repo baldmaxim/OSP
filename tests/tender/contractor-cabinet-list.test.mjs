@@ -5,6 +5,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   HISTORY_STATUSES, isCurrentTender, isDeclined, isOpenListTender, isHistoryTender, splitCabinetTenders, resultRank, RESULT_CONCURRENCY,
+  reconcileResultQueue, resultScope,
 } from '../../src/utils/cabinetTenderList.js'
 
 // Строка кабинета в виде страницы (fromCabinetRow): статус тендера, признак приёма, доступ организации, отметка участия.
@@ -80,5 +81,30 @@ describe('Реестр кабинета подрядчика: вкладки «�
     const order = [{ kind: 'win' }, { kind: 'second' }, { kind: 'summing' }, { kind: 'restart' }, { kind: 'closed' }, null, undefined].map(resultRank)
     assert.deepEqual(order, [0, 1, 2, 3, 4, 4, 5])
     assert.ok(RESULT_CONCURRENCY >= 1 && RESULT_CONCURRENCY <= 6, 'итоги читаются не толпой')
+  })
+
+  it('очередь итогов: ушедшая из видимых и не начатая строка снимается с очереди и с «запрошенных», идущая остаётся запрошенной, новая — в конец', () => {
+    // Идут 640–643 (в asked, не в очереди), ждут 646 и 704.
+    const state = { queue: ['t-646', 't-704'], asked: new Set(['t-640', 't-641', 't-642', 't-643', 't-646', 't-704']) }
+    const narrowed = reconcileResultQueue(state, ['t-642'])
+    assert.deepEqual(narrowed.queue, [], 'ждавшие в очереди сняты')
+    assert.deepEqual([...narrowed.asked].sort(), ['t-640', 't-641', 't-642', 't-643'], 'идущие запросы остаются запрошенными, снятые — нет')
+    assert.deepEqual(state.queue, ['t-646', 't-704'], 'исходное состояние не меняется')
+    // Вернулись все шесть: снятые читаются заново, идущие и прочитанные — нет.
+    const back = reconcileResultQueue(narrowed, ['t-640', 't-641', 't-642', 't-643', 't-646', 't-704'])
+    assert.deepEqual(back.queue, ['t-646', 't-704'])
+    assert.equal(back.asked.size, 6)
+    // Те же строки ещё раз — ничего нового.
+    assert.deepEqual(reconcileResultQueue(back, ['t-646', 't-704', 't-640']).queue, ['t-646', 't-704'])
+    // Часть очереди видна, часть нет; порядок видимых сохраняется.
+    assert.deepEqual(reconcileResultQueue({ queue: ['a', 'b', 'c'], asked: new Set(['a', 'b', 'c']) }, ['c', 'a', 'd']).queue, ['a', 'c', 'd'])
+  })
+
+  it('чьи итоги: организация, учётка просмотра и версия списка — разные ключи; у подрядчика учётки нет', () => {
+    assert.equal(resultScope('cp-1', null, 2), 'cp-1||2')
+    assert.notEqual(resultScope('cp-1', 'acc-1', 2), resultScope('cp-1', 'acc-2', 2), 'другая учётка — итоги заново')
+    assert.notEqual(resultScope('cp-1', 'acc-1', 2), resultScope('cp-2', 'acc-1', 2), 'другая организация — итоги заново')
+    assert.notEqual(resultScope('cp-1', 'acc-1', 2), resultScope('cp-1', 'acc-1', 3), 'реестр перечитан — итоги заново')
+    assert.equal(resultScope(null, undefined, 0), '||0')
   })
 })

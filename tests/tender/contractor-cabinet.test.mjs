@@ -1916,7 +1916,7 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  it('просмотр: переключение между двумя учётками одной организации и F5 — у каждой свой реестр; без выбранной учётки — по организации (первая), как раньше', async () => {
+  it('просмотр: переключение между двумя учётками одной организации и F5 — у каждой свой реестр; без выбранной учётки — по организации, но итог не спрашивается (первая учётка — не та, от чьего имени смотрят)', async () => {
     const { page, errors, close } = await open(`${ACC}&account=acc-alpha-dept`)
     try {
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
@@ -1938,12 +1938,17 @@ describe('Кабинет подрядчика: расценка на сайте'
       await listTab(page, 'Завершённые').click()
       await doneCell(page, 640).getByText('Вы победили').waitFor()
       assert.ok((await resultCalls(page)).length > 0 && (await resultCalls(page)).every((c) => c.p_account === 'acc-alpha-dept'))
-      // Учётка не выбрана (у организации они есть — берётся первая): как у обычной, итог спрашивается по первой учётке.
+      // Учётка не выбрана (у организации они есть): реестр — по организации, как раньше (признак «с регистрации» — только если так заведены все
+      // учётки), но итог не спрашивается: «первая учётка» — не та, от чьего имени смотрят. Строки и экран — «Тендер завершён».
       await go(ACC)
       assert.equal(await page.locator('.cab-registry .tender-tabs').count(), 1, 'признак «с регистрации» — только если так заведены все учётки')
       await listTab(page, 'Завершённые').click()
-      await doneCell(page, 641).getByText('Вы на 2-м месте').waitFor()
-      assert.ok((await resultCalls(page)).length > 0 && (await resultCalls(page)).every((c) => c.p_account === 'acc-alpha-dept'))
+      await page.locator('table.tenders-registry tbody td[data-label="Ваше участие"]').first().waitFor()
+      assert.deepEqual(await page.locator('table.tenders-registry tbody td[data-label="Ваше участие"]').allInnerTexts(), Array(6).fill('Тендер завершён'))
+      await openTender(page, 641)
+      await page.locator('.tsc-head .ctp-result').waitFor()
+      assert.equal(await text(page.locator('.tsc-head .ctp-result')), 'Тендер завершён')
+      assert.equal((await resultCalls(page)).length, 0, 'bid_tender_result не вызывается ни строками, ни экраном')
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -1952,10 +1957,85 @@ describe('Кабинет подрядчика: расценка на сайте'
     const gone = await open(`${ACC}&account=acc-gone`)
     try {
       await gone.page.locator('.cab-state-error', { hasText: 'Учётка организации не найдена' }).waitFor({ timeout: 120000 })
+      assert.match(await text(gone.page.locator('.cab-state-error')), /Откройте просмотр заново\.$/)
       assert.equal(await gone.page.locator('table.tenders-registry').count(), 0)
       assert.deepEqual(gone.errors, [])
     } finally {
       await gone.close()
+    }
+  })
+
+  it('просмотр: выбранную учётку прочитать не удалось (сбой чтения) — только сообщение, без молчаливого перехода на организацию; без выбранной учётки сбой реестру не мешает', async () => {
+    const failRead = () => { window.__fakeErrors = { ...(window.__fakeErrors || {}), user_roles: { code: 'XX000', message: 'сбой чтения учёток' } } }
+    // Консоль: сбой чтения самой учётки пишется (console.error), других ошибок быть не должно.
+    const rest = (errors) => errors.filter((m) => !/Учётка организации/.test(m))
+    const chosen = await open(`${ACC}&account=acc-alpha-dept`, undefined, { init: failRead })
+    try {
+      await chosen.page.locator('.cab-state-error', { hasText: 'Не удалось прочитать учётку — откройте просмотр заново' }).waitFor({ timeout: 120000 })
+      assert.equal(await chosen.page.locator('table.tenders-registry').count(), 0, 'реестра «по организации» вместо учётки нет')
+      assert.equal((await resultCalls(chosen.page)).length, 0)
+      assert.deepEqual(rest(chosen.errors), [])
+    } finally {
+      await chosen.close()
+    }
+    const byOrg = await open('&preview=1', undefined, { init: failRead })
+    try {
+      await byOrg.page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      assert.deepEqual(await registryOrder(byOrg.page), ['857', '905', '911'])
+      assert.deepEqual(rest(byOrg.errors), [])
+    } finally {
+      await byOrg.close()
+    }
+  })
+
+  it('итоги в строках: ушедшая из видимых до начала чтения строка снимается с очереди и при возврате читается; идущий запрос дочитывается; новое чтение реестра — итоги заново', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      // Ответы функции держим вручную: четыре запроса идут, два ждут в очереди (читается не больше четырёх сразу).
+      await page.evaluate(() => {
+        window.__started = []
+        window.__pending = []
+        const real = window.__fakeRpc.bid_tender_result
+        window.__fakeRpc.bid_tender_result = (args) => new Promise((resolve) => {
+          window.__started.push(args.p_tender)
+          if (window.__auto) resolve(real(args))
+          else window.__pending.push(() => resolve(real(args)))
+        })
+      })
+      const release = () => page.evaluate(() => window.__pending.splice(0).forEach((f) => f()))
+      const started = () => page.evaluate(() => window.__started.length)
+      await listTab(page, 'Завершённые').click()
+      await page.waitForFunction(() => window.__started.length === 4)
+      // Поиск оставляет одну строку («сети» — № 642): № 646 и № 704 ждали в очереди — их там больше нет.
+      const search = page.locator('.cab-registry .tp-search')
+      await search.fill('сети')
+      assert.deepEqual(await registryOrder(page), ['642'])
+      await release()
+      await doneCell(page, 642).getByText('Тендер завершён').waitFor()
+      await page.waitForTimeout(500)
+      assert.equal(await started(), 4, 'снятые с очереди строки не читались')
+      // Вернулись — прочитались (остальные четыре, уже идущие, дочитаны и сохранены, повторно не спрашиваются).
+      await search.fill('')
+      await page.waitForFunction(() => window.__started.length === 6)
+      await release()
+      await doneCell(page, 704).getByText('Итоги подводятся').waitFor()
+      await doneCell(page, 640).getByText('Вы победили').waitFor()
+      assert.deepEqual((await resultCalls(page)).map((c) => c.p_tender).sort(), ['t-fin-closed', 't-fin-req', 't-fin-second', 't-fin-win', 't-mine', 't-restart'])
+
+      // Реестр перечитан (отказ от участия в открытом тендере → loadAll): итоги относятся к прежнему списку и читаются заново.
+      await page.evaluate(() => { window.__auto = true })
+      await listTab(page, 'Открытые').click()
+      await openTender(page, 905)
+      await openOffer(page)
+      await page.getByRole('button', { name: 'Отказаться от участия' }).click()
+      await page.locator('table.tenders-registry').waitFor()
+      await listTab(page, 'Завершённые').click()
+      await doneCell(page, 641).getByText('Вы на 2-м месте').waitFor({ timeout: 30000 })
+      assert.equal(await page.evaluate(() => window.__started.length), 12, 'итоги прочитаны заново для нового списка')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
     }
   })
 
@@ -1965,7 +2045,9 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
       assert.deepEqual(await registryOrder(page), ['857', '905', '911'])
       await listTab(page, 'Завершённые').click()
+      // № 647 — завершённый тендер на материалы, где организация участник: в таблицах он есть, в «Завершённых» просмотра его быть не должно.
       assert.deepEqual(await registryOrder(page), ['640', '641', '642', '643', '646', '704'])
+      assert.equal(await page.getByRole('link', { name: 'Перейти к тендеру № 647' }).count(), 0)
       assert.deepEqual(await page.locator('table.tenders-registry tbody td[data-label="Ваше участие"]').allInnerTexts(), Array(6).fill('Тендер завершён'))
       assert.equal((await resultCalls(page)).length, 0)
       assert.deepEqual(errors, [])

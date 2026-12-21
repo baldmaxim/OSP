@@ -131,7 +131,8 @@ export async function loadCabinetTenders() {
 // него нет организации, и функция кабинета отказывает. Поэтому те же строки — чтением таблиц, по тому же правилу, что
 // bid_contractor_tenders (20261102, 20261204): идущие (bid_tender_open: идёт процедура, не удалён, основной, объект стройки или
 // гарантии) — все; и, если учётка не с регистрации, ещё те, где организация участник (tender_counterparties) или подавала заявку
-// (tender_bid_requests), в любом статусе и со своим доступом — отсюда и берётся «Завершённые» кабинета (страница отбирает их сама).
+// (tender_bid_requests), в любом статусе, но только основные (не тендеры на материалы), и со своим доступом — отсюда и берётся «Завершённые»
+// кабинета (страница отбирает их сама).
 // Учётка с регистрации (selfRegistered — признак выбранной учётки, он известен до чтения) получает только идущие — как у функции
 // (`WHERE NOT v_self OR bid_tender_open(...)`): ни строк своих прошлых тендеров, ни их файлов в просмотр не попадает.
 const OPEN_OBJECT_STATUSES = new Set(['main_construction', 'warranty_service'])
@@ -177,7 +178,9 @@ export async function loadCabinetTendersPreview(counterpartyId, { selfRegistered
     for (const part of chunkList(ownIds)) {
       const { data, error } = await db.from('tenders').select(CABINET_TENDER_COLUMNS).in('id', part).is('deleted_at', null)
       if (error) throw error
-      rows.push(...(data || []))
+      // Только основные тендеры (tender_type IS NULL OR 'main'): тендеры на материалы в «Завершённые» подрядчика не попадают (итог функции
+      // bid_tender_result для них пуст). У самого подрядчика тип из bid_contractor_tenders не приходит — это отдельная доработка функции.
+      rows.push(...(data || []).filter((t) => t.tender_type == null || t.tender_type === 'main'))
     }
   }
   const inviteOf = new Map(invites.map((r) => [r.tender_id, r.status]))

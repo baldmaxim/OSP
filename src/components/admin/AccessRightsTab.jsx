@@ -57,6 +57,8 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
   // Учётки выбранной организации (user_roles.user_id): { cp — чьи, status: 'loading' | 'ready' | 'error', rows }.
   const [previewAccounts, setPreviewAccounts] = useState({ cp: '', status: 'ready', rows: [] })
   const [previewAccount, setPreviewAccount] = useState('')
+  // «Повторить» после сбоя чтения учёток: счётчик перечитывает их.
+  const [accountsRevision, setAccountsRevision] = useState(0)
   const [previewError, setPreviewError] = useState('')
   const [previewBusy, setPreviewBusy] = useState(false)
 
@@ -114,7 +116,7 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
       })
       .catch(() => { if (!cancelled) setPreviewAccounts({ cp: previewCounterparty, status: 'error', rows: [] }) })
     return () => { cancelled = true }
-  }, [isContractor, previewCounterparty])
+  }, [isContractor, previewCounterparty, accountsRevision])
 
   useEffect(() => () => clearTimeout(feedbackTimer.current), [])
 
@@ -236,6 +238,8 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
   // Учётки организации ещё читаются — просмотр не начинаем: без учётки он пошёл бы по организации, а не по выбранной.
   const accountsLoading = isContractor && !!previewCounterparty && (previewAccounts.cp !== previewCounterparty || previewAccounts.status === 'loading')
   const accountsShown = isContractor && previewAccounts.cp === previewCounterparty && previewAccounts.rows.length > 0
+  // Учётки не прочитались — просмотр не начинаем: без них он пошёл бы по организации, а не по учётке, которую администратор не смог выбрать.
+  const accountsFailed = isContractor && !!previewCounterparty && previewAccounts.cp === previewCounterparty && previewAccounts.status === 'error'
   const startPreview = async () => {
     setPreviewError('')
     // Кабинет подрядчика фильтруется по организации — без неё показывать нечего.
@@ -243,7 +247,7 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
       setPreviewError('Выберите организацию: кабинет подрядчика показывает её тендеры и договоры.')
       return
     }
-    if (accountsLoading) return
+    if (accountsLoading || accountsFailed) return
     setPreviewBusy(true)
     try {
       const cp = counterparties.find(c => c.id === previewCounterparty)
@@ -386,13 +390,16 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
                 />
               </div>
             )}
-            <button type="button" className="btn-primary" onClick={startPreview} disabled={previewBusy || accountsLoading}>
+            <button type="button" className="btn-primary" onClick={startPreview} disabled={previewBusy || accountsLoading || accountsFailed}>
               {previewBusy ? 'Включение…' : isContractor ? 'Посмотреть как подрядчик' : `Посмотреть как «${label}»`}
             </button>
           </div>
           {previewError && <div className="perm-preview-error" role="alert">{previewError}</div>}
-          {isContractor && previewCounterparty && previewAccounts.cp === previewCounterparty && previewAccounts.status === 'error' && (
-            <p className="perm-preview-note">Учётки организации не загрузились — кабинет откроется по организации (первая учётка).</p>
+          {accountsFailed && (
+            <p className="perm-preview-error perm-accounts-error" role="alert">
+              Не удалось прочитать учётки организации — просмотр недоступен.
+              {' '}<button type="button" className="btn-soft" onClick={() => setAccountsRevision((n) => n + 1)}>Повторить</button>
+            </p>
           )}
           {isContractor && previewCounterparty && previewAccounts.cp === previewCounterparty && previewAccounts.status === 'ready' && previewAccounts.rows.length === 0 && (
             <p className="perm-preview-note">У организации нет одобренных учёток — кабинет откроется по организации.</p>

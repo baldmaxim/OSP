@@ -400,6 +400,39 @@ describe('Вкладка «Права доступа»', { skip: !launch && 'Н�
     } finally { await close() }
   })
 
+  it('«Подрядчик»: учётки организации не прочитались — сообщение, просмотр недоступен (на организацию молча не переходит); «Повторить» перечитывает', async () => {
+    const { page, role, errors, close } = await open({
+      extra: '&accounts=1',
+      init: () => { window.__fakeErrors = { user_roles: { code: 'XX000', message: 'сбой чтения учёток' } } },
+    })
+    try {
+      await role.selectOption('contractor')
+      await page.locator('.perm-preview .fdrop-trigger').first().click()
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'ООО Подрядчик Два' }).click()
+      const alert = page.locator('.perm-accounts-error')
+      await alert.waitFor()
+      assert.match(await alert.innerText(), /Не удалось прочитать учётки организации — просмотр недоступен/)
+      const go = page.getByRole('button', { name: 'Посмотреть как подрядчик' })
+      assert.equal(await go.isDisabled(), true, 'без учёток просмотр не начать')
+      assert.equal(await page.locator('.perm-preview-field', { hasText: 'Учётка организации' }).count(), 0)
+      assert.equal(await page.evaluate(() => window.__rolePreview || null), null)
+
+      // Сбой прошёл — «Повторить»: учётки появились, первая выбрана, просмотр доступен.
+      await page.evaluate(() => { delete window.__fakeErrors.user_roles })
+      await alert.getByRole('button', { name: 'Повторить' }).click()
+      const field = page.locator('.perm-preview-field', { hasText: 'Учётка организации' })
+      await field.waitFor()
+      assert.equal(await page.locator('.perm-accounts-error').count(), 0)
+      assert.equal(await go.isDisabled(), false)
+      await go.click()
+      await page.waitForFunction(() => window.__rolePreview)
+      assert.deepEqual(await page.evaluate(() => window.__rolePreview), {
+        role: 'contractor', objectIds: [], counterparty: { id: 'cp-2', name: 'ООО Подрядчик Два' }, accountId: 'acc-2-dept',
+      })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('«Подрядчик»: учётка не выбирается, пока читаются учётки организации; смена организации сбрасывает выбор', async () => {
     const { page, role, errors, close } = await open({
       extra: '&accounts=1',

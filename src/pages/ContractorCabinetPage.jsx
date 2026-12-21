@@ -11,7 +11,7 @@ import {
   loadCabinetTenders, loadCabinetTendersPreview, loadOrgCard, loadOrgCardPreview, loadCompanyAnswers, setCabinetPreview, loadPreviewAccount,
 } from '../services/contractorBids'
 import useCabinetTenderResults from '../hooks/useCabinetTenderResults'
-import { splitCabinetTenders, resultRank } from '../utils/cabinetTenderList'
+import { splitCabinetTenders, resultRank, resultScope } from '../utils/cabinetTenderList'
 // Подпись итога завершённого тендера — та же, что у плашки в шапке экрана тендера (модель среза, без экрана).
 import { resultChip } from './contractor-tender/model/contractorTenderModel'
 import { TENDER_MAILBOX } from '../utils/siteContacts'
@@ -74,8 +74,9 @@ const ContractorCompanyTab = lazy(() => import('../components/contractor/Contrac
 // но записи идут в черновик просмотра в памяти страницы, а не в базу (setCabinetPreview, services/contractorBids.js). Просмотр — по
 // учётке, а не по организации (волна 18.12.2026): администратор выбирает учётку организации (окно «Права доступа», RoleContext:
 // previewAccountId), и страница сначала читает её (loadPreviewAccount) — признак «с регистрации» применяется до чтения реестра, а
-// её идентификатор уходит в итог (bid_tender_result(p_tender, p_account)). Учётка не выбрана (у организации их нет) — просмотр по
-// организации, как раньше. Сведения учётки («Моя компания») и вид кабинета учётки с регистрации — по этой учётке.
+// её идентификатор уходит в итог (bid_tender_result(p_tender, p_account)). Выбранную учётку прочитать не удалось — только сообщение
+// («откройте просмотр заново»), без перехода на организацию. Учётка не выбрана (у организации их нет) — просмотр по организации, как
+// раньше, но итог не спрашивается: «Тендер завершён». Сведения учётки («Моя компания») и вид кабинета учётки с регистрации — по этой учётке.
 //
 // Экран тендера (src/pages/contractor-tender, решение 18.12.2026: две вкладки «Тендерный пакет» и «Отправка КП», отмена решения
 // 08.12.2026 о четырёх вкладках): страница передаёт ему тендер, организацию и данные «Моей компании», а изменения получает назад
@@ -195,8 +196,10 @@ function ContractorCabinetPage() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
 
-  // Все строки кабинета (открытые и прошлые); что из них показывать — splitCabinetTenders.
+  // Все строки кабинета (открытые и прошлые); что из них показывать — splitCabinetTenders. listVersion растёт при каждом перечитывании
+  // реестра: прочитанные итоги относятся к прежнему списку и читаются заново.
   const [allTenders, setAllTenders] = useState([])
+  const [listVersion, setListVersion] = useState(0)
 
   // Реестр: переключатель «Участвую», поиск, сортировка (адрес всегда второй строкой — раскрывать нечего).
   const [onlyMine, setOnlyMine] = useState(false)
@@ -213,8 +216,10 @@ function ContractorCabinetPage() {
   const [previewAccountError, setPreviewAccountError] = useState('')
   // Учётка с регистрации на сайте: без файлов тендера, «Отказаться» и завершённых тендеров. В просмотре — как у выбранной учётки.
   const selfView = selfRegistered || (previewActive && previewAccount?.selfRegistered === true)
-  // Учётка, от имени которой читается итог: выбранная администратором (у подрядчика — пусто, итог читается по его сессии).
-  const effectiveAccountId = previewActive ? (previewAccount?.id || null) : null
+  // Учётка, от имени которой читается итог: только выбранная администратором. Просмотр по организации (учётка не выбрана — у организации их
+  // нет или администратор её не выбирал) итога не спрашивает: «первая учётка» — не та, от чьего имени смотрят. У подрядчика — пусто, итог
+  // читается по его сессии.
+  const effectiveAccountId = previewActive ? (previewAccountId || null) : null
   const [bidsEnabled, setBidsEnabled] = useState(false)
   // Сведения о компании нужны вкладке «Моя компания» и расценке. undefined — ещё читаются.
   const [orgCard, setOrgCard] = useState(undefined)
@@ -229,9 +234,14 @@ function ContractorCabinetPage() {
       .then((account) => { if (!cancelled) setPreviewAccount(account) })
       .catch((e) => {
         if (cancelled) return
-        // Выбранной учётки уже нет — показать вместо неё «организацию» значило бы показать больше, чем видит учётка: только сообщение.
-        if (e?.code === 'ACCOUNT_NOT_FOUND') setPreviewAccountError(e.message)
-        else console.error('Учётка организации:', e)
+        // Выбрана конкретная учётка, а прочитать её не удалось (её уже нет, сбой чтения): молча перейти на «организацию» значило бы показать
+        // больше, чем видит учётка, — только сообщение. Учётка не выбрана — просмотр по организации, сбой чтения сведений не мешает.
+        if (previewAccountId) {
+          if (e?.code !== 'ACCOUNT_NOT_FOUND') console.error('Учётка организации:', e)
+          setPreviewAccountError(e?.code === 'ACCOUNT_NOT_FOUND'
+            ? `${e.message}. Откройте просмотр заново.`
+            : 'Не удалось прочитать учётку — откройте просмотр заново.')
+        } else console.error('Учётка организации:', e)
         setPreviewAccount(null)
       })
     return () => { cancelled = true }
@@ -302,6 +312,7 @@ function ContractorCabinetPage() {
       const tenderList = await loadTenderList()
       setBidsEnabled(tenderList.bids)
       setAllTenders(tenderList.list)
+      setListVersion((v) => v + 1)
     } catch (err) {
       console.error('Кабинет подрядчика:', err)
       setLoadError(err.message || 'Не удалось загрузить данные кабинета.')
@@ -359,12 +370,13 @@ function ContractorCabinetPage() {
     return tabRows.filter(t => (isDone || !onlyMine || t.access || t.participationStatus) && (!q || tenderSearchText(t).includes(q)))
   }, [tabRows, isDone, onlyMine, searchQuery])
 
-  // Итоги — только видимым строкам вкладки «Завершённые» (после поиска) и только пока открыт реестр. В просмотре без учётки итог не
-  // спросить (функция администратору без учётки отказывает) — строки пишут «Тендер завершён».
+  // Итоги — только видимым строкам вкладки «Завершённые» (после поиска) и только пока открыт реестр. В просмотре без выбранной учётки итог
+  // не спрашивается (функция администратору без учётки отказывает, а чужую учётку подставлять нельзя) — строки пишут «Тендер завершён».
+  // Прочитанные итоги помнятся для организации, учётки и версии списка: смена любой из них или перечитывание реестра начинает заново.
   const noResults = previewActive && !effectiveAccountId
   const results = useCabinetTenderResults(
     isDone && tab === 'tenders' && !activeTenderId && !loading && !noResults ? filteredRows.map(t => t.id) : [],
-    { accountId: effectiveAccountId })
+    { accountId: effectiveAccountId, scope: resultScope(cpId, effectiveAccountId, listVersion) })
   // Итог строки: undefined — читается, null — итога нет, иначе результат.
   const resultOf = useCallback((t) => (noResults ? null : results.get(t.id)), [noResults, results])
 
@@ -410,7 +422,7 @@ function ContractorCabinetPage() {
       {loading ? (
         <div className="cab-state">Загрузка…</div>
       ) : previewAccountError ? (
-        <div className="cab-state cab-state-error">{previewAccountError}. Вернитесь к своей роли и выберите учётку заново.</div>
+        <div className="cab-state cab-state-error">{previewAccountError}</div>
       ) : loadError ? (
         <div className="cab-state cab-state-error">{loadError}</div>
       ) : tab === 'company' ? (

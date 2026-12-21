@@ -10,7 +10,7 @@
 //   Завершённые тендеры (волна 18.12.2026, решение В6): № 704 — «Подведение итогов» (итог — «Итоги подводятся»; &done704=win|second|closed —
 //   после итогов: статус «Завершен» и итог), № 640 — победил (часть работ — монолитные), № 641 — второе место (победитель дешевле на 7 %),
 //   № 642 — отказались от участия («Тендер завершён»), № 643 — «Перезапуск», № 646 — заявка отклонена; № 644 «Приостановка тендера» и № 645
-//   «Подготовка ВОР» — не показываются; &resultFn=none — функции bid_tender_result в базе нет (прежняя база).
+//   «Подготовка ВОР» — не показываются; № 647 — завершённый тендер на материалы (только в таблицах, для просмотра): в «Завершённые» не попадает; &resultFn=none — функции bid_tender_result в базе нет (прежняя база).
 //   &previewPositions=1 — миграция 20270304: bid_positions отдаёт разбор службы и ему (без проверки организации), без параметра — отказ 42501;
 //   ?legacyItems=1 — у тендера № 905 есть смета во вкладке «ВОР» (прежний путь: шаблон и загрузка КП).
 //   ?soonDays=N — срок приёма № 857 — через N дней от сегодняшнего (по часам браузера), № 905 — через N + 5: «осталось N дн.» в реестре.
@@ -293,6 +293,12 @@ db.user_roles = ACCOUNTS ? [
 ] : []
 db.tender_counterparties = TENDERS.filter((t) => t.invite).map((t) => ({ id: `tc-${t.id}`, tender_id: t.id, counterparty_id: CP.id, status: t.invite }))
   .concat({ id: 'tc-foreign', tender_id: 't-open', counterparty_id: 'cp-beta', status: 'proposal_provided' })
+// Тендер на материалы, где организация участник, завершён (№ 647): таблицами (просмотр) он читается, но в «Завершённые» не попадает — только
+// основные тендеры. В bid_contractor_tenders стенда (у подрядчика) его нет: тип оттуда не приходит, это отдельная доработка функции.
+db.tenders.push({ id: 't-fin-mat', public_tender_number: 647, work_description: 'Материалы для секции 3', status: 'Завершен', tender_type: 'materials', deleted_at: null,
+  tender_start_date: '2026-08-01', tender_end_date: '2026-09-05', start_date: null, end_date: null, tender_package_link: null, custom_object_name: null,
+  objects: { name: 'ЖК Старый квартал', address: null, status: 'main_construction' }, responsible: null })
+db.tender_counterparties.push({ id: 'tc-fin-mat', tender_id: 't-fin-mat', counterparty_id: CP.id, status: 'proposal_provided' })
 db.counterparties = [{ id: CP.id, name: CP.name, inn: '7707083893', kpp: '770701001', legal_address: 'Москва, ул. Строителей, 1', actual_address: null,
   website: null, work_type: 'Монолитные работы', status: 'active', notes: 'служебное примечание', counterparty_number: 1234, vat_rate: 22, vat_exempt: false }]
 const CONTACT_PERSONS = [
