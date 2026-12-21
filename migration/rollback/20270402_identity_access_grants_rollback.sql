@@ -1,0 +1,41 @@
+-- ОТКАТ 20270402_identity_access_grants (только Яндекс).
+-- Убирает идентификатор допуска и отметку отзыва со связей учётки СУ-10 — состояние после 20270112: отзыв доступа снова закрывает
+-- только сессии. Нужен лишь вместе с возвратом службы osp-api, выпущенной ДО этапа 3 (новая служба обращается к колонкам и без
+-- них не входит): сначала вернуть прежний образ, потом откат. Прежней службе колонки не мешают — без причины откат не нужен.
+-- ОТКАЗЫВАЕТ, ничего не меняя, если в очереди импорта «Контур.Фокус» есть задание сотрудника, запомнившее идентификатор допуска
+-- (owner_access_grant, 20270401): без колонки воркер не отличил бы живое задание от задания, чей допуск уже закрыт. Порядок:
+-- сначала откат 20270401_counterparty_focus_user_jobs, затем этот.
+-- Запускать только по согласованию владельца под учёткой базы Яндекса. Данные связей (issuer, subject, user_id) не меняются; теряются
+-- лишь идентификаторы допуска и сведения о закрытых допусках (после повторной выкладки все допуски снова действуют, а сессии
+-- и так отозваны). После успешного отката для повторной выкладки удалить запись этой миграции из osp_meta.schema_migrations отдельно.
+BEGIN;
+SET LOCAL lock_timeout = '10s';
+SET LOCAL application_name = 'osp:internal';
+LOCK TABLE osp_auth.identity_links IN ACCESS EXCLUSIVE MODE;
+
+DO $$
+DECLARE
+  v_has boolean := false;
+BEGIN
+  IF NOT osp_private.bypass() THEN
+    RAISE EXCEPTION 'Откат допуска СУ-10 требует служебного пропуска';
+  END IF;
+  -- Очередь и колонка владельца появляются миграцией 20270401: на более раннем состоянии базы проверять нечего.
+  IF to_regclass('osp_private.counterparty_focus_import_jobs') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM pg_attribute a
+                  WHERE a.attrelid = 'osp_private.counterparty_focus_import_jobs'::regclass
+                    AND a.attname = 'owner_access_grant' AND a.attnum > 0 AND NOT a.attisdropped) THEN
+    EXECUTE 'SELECT EXISTS (SELECT 1 FROM osp_private.counterparty_focus_import_jobs WHERE owner_access_grant IS NOT NULL)' INTO v_has;
+    IF v_has THEN
+      RAISE EXCEPTION 'Откат запрещён: в очереди импорта есть задания сотрудников с идентификатором допуска СУ-10 (owner_access_grant); сначала откат 20270401_counterparty_focus_user_jobs';
+    END IF;
+  END IF;
+END
+$$;
+
+ALTER TABLE osp_auth.identity_links DROP CONSTRAINT IF EXISTS identity_links_access_check;
+ALTER TABLE osp_auth.identity_links
+  DROP COLUMN IF EXISTS access_revoked_reason,
+  DROP COLUMN IF EXISTS access_revoked_at,
+  DROP COLUMN IF EXISTS access_grant;
+COMMIT;
