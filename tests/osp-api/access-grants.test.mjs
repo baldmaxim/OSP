@@ -1084,14 +1084,94 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     sql(GRANTS_ROLLBACK)
     assert.equal(authSql(`select count(*) from information_schema.columns where table_schema = 'osp_auth' and table_name = 'identity_links' and column_name like 'access_%'`), '0')
     assert.equal(authSql(`select count(*) from osp_auth.identity_links`), String(LINKED.length), 'связи остались')
-    // Служба выложена раньше миграции (колонок нет): в журнал — понятная причина с названием миграции, код 42703 сохранён.
-    await assert.rejects(() => unitDb.write(null, (tx) => mods.grants.readGrantTx(tx, ISSUER, KC.emp.sub)),
-      (err) => err.code === '42703' && /20270402_identity_access_grants/.test(err.message) && err.cause?.code === '42703')
+    // Служба выложена раньше миграции (колонок нет): не ошибка базы, а деградация — связь без допуска (legacy), прежнее поведение входа (отдельный тест ниже).
+    assert.deepEqual(await unitDb.write(null, (tx) => mods.grants.readGrantTx(tx, ISSUER, KC.emp.sub)),
+      { userId: U.emp.id, grant: null, revokedAt: null, legacy: true })
     sql(GRANTS_ROLLBACK) // повтор безопасен
     sql(GRANTS_SQL)
     assert.equal(authSql(`select count(*) from osp_auth.identity_links where access_revoked_at is null`), String(LINKED.length))
     const out2 = sql(`set application_name = 'osp:internal';\n${GRANTS_CHECK}`)
     assert.ok(!/^FAIL/m.test(out2), out2)
     internal('drop table osp_private.counterparty_focus_import_jobs; select 1')
+  })
+
+  it('служба на базе без 20270402 (образ выложен раньше migrate или миграцию откатили): вход, перепроверка (группа, организация), сверка группы, отказ организации при входе и снятие исключения работают как до этапа 3 — отзывают сессии и ничего не пишут в колонки допуска', async () => {
+    const { readGrantTx, restoreGrantTx } = mods.grants
+    sql(GRANTS_ROLLBACK)
+    try {
+      assert.equal(authSql(`select count(*) from information_schema.columns where table_schema = 'osp_auth' and table_name = 'identity_links' and column_name like 'access_%'`), '0')
+      const revokeEvents = () => events('sso.access.revoke') + events('sso.access.restore')
+      const eventsBefore = revokeEvents()
+
+      // Чтение и восстановление: допуска нет — отдаётся связь с признаком legacy, записи нет.
+      const link = await unitDb.write(null, (tx) => readGrantTx(tx, ISSUER, KC.emp.sub, { lock: 'update' }))
+      assert.deepEqual(link, { userId: U.emp.id, grant: null, revokedAt: null, legacy: true })
+      assert.equal(await unitDb.write(null, (tx) => readGrantTx(tx, ISSUER, crypto.randomUUID())), null, 'связи нет — null, как раньше')
+      assert.deepEqual(await unitDb.write(null, (tx) => restoreGrantTx(tx, ISSUER, KC.emp.sub, { checkStartedAt: new Date() })), { restored: false, why: 'legacy' })
+
+      // Вход через СУ-10: сессия выдана (прежде здесь был сбой 42703), восстанавливать нечего.
+      const login1 = await loginAs(KC.emp)
+      assert.equal(login1.res.statusCode, 302)
+      assert.equal(login1.location, `${ORIGIN}/tenders`, 'вход без колонок допуска проходит')
+      assert.equal((await me(login1.c)).statusCode, 200)
+      assert.equal(sessionsOf('emp', 'keycloak'), 1)
+
+      // Перепроверка с проверкой организации: отказ по организации закрывает сессию (допуск не пишется).
+      setOrg(KC.emp, [ORG_A])
+      ageCheck(login1.c)
+      const orgDenied = await me(login1.c, { activity: true })
+      assert.equal(orgDenied.statusCode, 403, orgDenied.body)
+      assert.equal(orgDenied.json().code, 'OSP_ORG_DENIED')
+      assert.equal(sessionsOf('emp', 'keycloak'), 0)
+      // Перепроверка: отказ по группе доступа — те же последствия.
+      kc.orgOf.clear()
+      const login2 = (await loginAs(KC.emp)).c
+      kc.noAccess.add(KC.emp.sub)
+      ageCheck(login2)
+      const noAccess = await me(login2, { activity: true })
+      assert.equal(noAccess.statusCode, 403, noAccess.body)
+      assert.equal(noAccess.json().code, 'OSP_NO_PORTAL_ACCESS')
+      assert.equal(sessionsOf('emp', 'keycloak'), 0)
+      kc.noAccess.clear()
+      // Перепроверка, успешная: сессия живёт.
+      const login3 = (await loginAs(KC.emp)).c
+      ageCheck(login3)
+      assert.equal((await me(login3, { activity: true })).statusCode, 200)
+
+      // Отказ организации при входе: сессии нет, без ошибки базы.
+      setOrg(KC.emp, [ORG_A])
+      assert.equal((await loginAs(KC.emp)).location, '/login?sso_error=org_denied')
+      kc.orgOf.clear()
+      assert.equal(sessionsOf('emp', 'keycloak'), 0, 'отказ организации при входе закрыл прежние сессии')
+
+      // Снятие исключения: сессии учётки закрыты, допуска нет — запись не нужна.
+      const boss = (await loginAs(KC.boss)).c
+      setOrg(KC.emp, [ORG_A])
+      assert.equal((await adminCall(boss, 'POST', '/api/admin/su10-org-exceptions', { subject: KC.emp.sub, reason: 'Совместитель' })).statusCode, 200)
+      await sleep(30)
+      const excepted = (await loginAs(KC.emp)).c
+      assert.equal((await me(excepted)).statusCode, 200)
+      const del = await adminCall(boss, 'DELETE', `/api/admin/su10-org-exceptions/${KC.emp.sub}`)
+      assert.equal(del.statusCode, 200, del.body)
+      assert.equal(del.json().revoked, 1)
+      assert.equal((await me(excepted)).statusCode, 401)
+      kc.orgOf.clear()
+
+      // Сверка группы: учётка не из группы — сессия отозвана, допусков нет (ни закрытых, ни «ожидающих»), предохранитель допусков не срабатывает.
+      await loginAs(KC.emp)
+      assert.equal(sessionsOf('emp', 'keycloak'), 1)
+      kc.members = allMembers().filter((m) => m.id !== KC.emp.sub && m.id !== KC.ghost.sub)
+      const sync = await app.accessSync.run({ force: false })
+      assert.equal(sync.held, false, JSON.stringify(sync))
+      assert.equal(sync.revoked, 1)
+      assert.equal(sync.grantsClosed, 0)
+      assert.equal(sync.grantsPending, 0)
+      assert.equal(sessionsOf('emp', 'keycloak'), 0)
+
+      assert.equal(revokeEvents(), eventsBefore, 'события допуска не пишутся')
+    } finally {
+      sql(GRANTS_SQL)
+    }
+    assert.equal(authSql(`select count(*) from information_schema.columns where table_schema = 'osp_auth' and table_name = 'identity_links' and column_name like 'access_%'`), '3')
   })
 })

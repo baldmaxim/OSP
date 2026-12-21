@@ -27,7 +27,7 @@
 import { randomUUID } from 'node:crypto'
 import { normEmail } from './identity.js'
 import { fullNameOf } from './oidc.js'
-import { createAccessGrants, grantsSchemaHint } from './accessGrants.js'
+import { createAccessGrants } from './accessGrants.js'
 
 export const SYNC_DEFAULTS = { throttleMs: 15_000, leaseMs: 120_000, startDelayMs: 5_000 }
 const LEASE_KEY = 'kc_sync_lease'
@@ -77,14 +77,14 @@ export function createAccessSync({ db, kcAdmin, identity, sessions, issuer, link
     const enabledIds = new Set(enabled.map((m) => m.id))
     return db.write(null, async (tx) => {
       await tx.mark('auth')
-      let linkRows
-      try {
-        linkRows = (await tx.query('select subject, user_id, access_revoked_at from osp_auth.identity_links where issuer = $1', [issuer])).rows
-      } catch (err) {
-        throw grantsSchemaHint(err)
-      }
+      // Колонки допуска — через to_jsonb строки: у базы без миграции 20270402 (образ выложен раньше migrate или миграцию откатили) запрос не
+      // падает, а отдаёт признак «колонок нет» (accessGrants.js, «Деградация»): сверка работает как до этапа 3 — отзывает только сессии.
+      const linkRows = (await tx.query(`select subject, user_id, (to_jsonb(l) ? 'access_revoked_at') as has_grant,
+          (to_jsonb(l) ->> 'access_revoked_at')::timestamptz as access_revoked_at
+        from osp_auth.identity_links l where issuer = $1`, [issuer])).rows
+      const legacy = linkRows.some((r) => r.has_grant !== true)
       const links = new Map(linkRows.map((r) => [String(r.subject).toLowerCase(), r.user_id]))
-      const grantOpen = new Set(linkRows.filter((r) => r.access_revoked_at === null).map((r) => String(r.subject).toLowerCase()))
+      const grantOpen = new Set(linkRows.filter((r) => r.has_grant === true && r.access_revoked_at === null).map((r) => String(r.subject).toLowerCase()))
       const requests = new Map((await tx.query(`select id, subject, status, origin, email, full_name, first_seen_at
         from osp_auth.identity_requests where issuer = $1`, [issuer])).rows.map((r) => [String(r.subject).toLowerCase(), r]))
       const stateRow = (await tx.query('select value from osp_auth.meta where key = $1', [STATE_KEY])).rows[0]
@@ -135,8 +135,9 @@ export function createAccessSync({ db, kcAdmin, identity, sessions, issuer, link
       // сдвигается), действующие без сессий (свой предохранитель: их может оказаться сразу много).
       const bySubject = ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)
       const withSession = gone.filter(([, userId]) => withSessions.has(userId))
-      const alreadyClosed = gone.filter(([subject, userId]) => !grantOpen.has(subject) && !withSessions.has(userId))
-      const grantOnly = gone.filter(([subject, userId]) => grantOpen.has(subject) && !withSessions.has(userId))
+      // Без колонок допуска закрывать нечего: ни «уже закрытых», ни «действующих без сессий» нет (только сессии, как прежде).
+      const alreadyClosed = legacy ? [] : gone.filter(([subject, userId]) => !grantOpen.has(subject) && !withSessions.has(userId))
+      const grantOnly = legacy ? [] : gone.filter(([subject, userId]) => grantOpen.has(subject) && !withSessions.has(userId))
       out.grantsPending = grantOnly.length
       out.grantsHeld = !out.held && !force && grantsBreaker({ pending: grantOnly.length, links: links.size })
 

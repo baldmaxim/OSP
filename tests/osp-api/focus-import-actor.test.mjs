@@ -512,6 +512,37 @@ describe('задания сотрудников «Контур.Фокус»: п�
       assert.ok((await cardRow(card.id)).focus_data)
     })
 
+    it('база без колонок допуска (образ выложен раньше migrate или 20270402 откатили): задание СУ-10 откладывается (access_unavailable), а не отклоняется: попытка не потрачена, связь и карточка не тронуты; после migrate допуск читается снова', async () => {
+      const run_ = (kind, name) => psqlAt(stand.db.port, null, { file: path.join(ROOT, 'migration', kind, `${name}.sql`) })
+      const u = await seedEmployee({ sso: true })
+      const owner = await ssoOwner(u) // идентификатор допуска, как его запомнила бы постановка до отката
+      const ctx = makeFocus()
+      const card = await seedCard()
+      run_('rollback', '20270402_identity_access_grants_rollback')
+      try {
+        const { jobId } = await put(ctx.focus, { rows: [fr(card.inn)], owner })
+        const stats = await ctx.worker.tick()
+        assert.deepEqual(stats.outcomes, ['deferred'], 'применение отложено, задание не закрыто отказом')
+        const raw = await jobRow(jobId)
+        assert.equal(raw.status, 'queued')
+        assert.equal(raw.attempts, 0, 'попытка возвращена')
+        assert.ok(raw.file_bytes, 'файл на месте')
+        assert.equal((await cardRow(card.id)).focus_data, null)
+        assert.equal(Number((await one(`select count(*)::int as n from information_schema.columns where table_schema = 'osp_auth' and table_name = 'identity_links' and column_name like 'access_%'`)).n), 0)
+        assert.equal((await one('select count(*)::int as n from osp_auth.identity_links where issuer = $1 and subject = $2', [ISSUER, u.subject])).n, 1, 'связь цела')
+        // Повторный такт — то же: допуска нет, значит, ни отказа, ни применения.
+        await dueNow(jobId)
+        assert.deepEqual((await ctx.worker.tick()).outcomes, ['deferred'])
+      } finally {
+        run_('yandex', '20270402_identity_access_grants')
+        await q('delete from osp_private.counterparty_focus_import_jobs')
+      }
+      // После migrate допуск читается: новое задание с актуальным идентификатором применяется.
+      const { jobId } = await put(ctx.focus, { rows: [fr(card.inn)], owner: await ssoOwner(u) })
+      assert.deepEqual((await ctx.worker.tick()).outcomes, ['succeeded'])
+      assert.equal((await jobRow(jobId)).status, 'succeeded')
+    })
+
     it('лимит отложений при недоступном СУ-10 исчерпан — failed/apply_unavailable (не actor_forbidden), файл очищен, допуск цел', async () => {
       const ctx = makeFocus({ options: { worker: { maxDeferrals: 1 } } })
       const u = await seedEmployee({ sso: true })

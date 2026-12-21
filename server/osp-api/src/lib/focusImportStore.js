@@ -500,6 +500,8 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     }, { signal }))
     if (!pre) throw new FocusImportError('lease_lost')
     const link = pre.link
+    // В базе нет колонок допуска (миграция 20270402 не применена): допуск проверить нечем — не отказ, а отложенный повтор (после migrate заработает).
+    if (link?.legacy) throw new FocusImportError('access_unavailable')
     if (!grantHolds(link, owner)) return refuseOwner(job, 'actor_forbidden')
     // Срок проверки вписан в остаток захвата: после неё должна поместиться транзакция применения.
     const timeoutMs = Math.min(CHECK_TIMEOUT_MS, pre.leftMs - o.accessReserveMs)
@@ -542,7 +544,10 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
   // и допуск (порядок блокировок: связь, затем роль и права), затем права. false — подтверждённый отказ (задание закрывается actor_forbidden).
   async function ownerMayApplyTx(tx, owner) {
     if (owner.authSource === 'keycloak') {
-      if (!grantHolds(await readGrantTx(tx, owner.kcIssuer, owner.kcSubject, { lock: 'share' }), owner)) return false
+      const link = await readGrantTx(tx, owner.kcIssuer, owner.kcSubject, { lock: 'share' })
+      // Колонок допуска нет (20270402 не применена): решение о человеке не принято — откат применения и отложенный повтор, а не отказ.
+      if (link?.legacy) throw new FocusImportError('access_unavailable')
+      if (!grantHolds(link, owner)) return false
     }
     return mayEditCounterpartiesTx(tx, owner.id)
   }
