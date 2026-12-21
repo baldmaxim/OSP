@@ -462,6 +462,39 @@
   },
   {
     "method": "GET",
+    "url": "/api/counterparty-focus/cards/:id",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/counterparty-focus/imports",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/counterparty-focus/imports",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null,
+    "preBody": true
+  },
+  {
+    "method": "GET",
+    "url": "/api/counterparty-focus/imports/:jobId",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
     "url": "/api/covers/:name",
     "kind": "open",
     "require": null,

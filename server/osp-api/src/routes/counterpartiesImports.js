@@ -48,20 +48,20 @@ export const COUNTERPARTIES_IMPORTS_REASON = reasonOf('приём одной в�
 export const COUNTERPARTIES_IMPORT_JOB_REASON = reasonOf('статус и итог задания загрузки (счётчики, причины пропусков по строкам), только задание этого ключа; только чтение')
 
 export const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-const BODY_TYPES = new Set([XLSX_TYPE, 'application/octet-stream'])
+export const BODY_TYPES = new Set([XLSX_TYPE, 'application/octet-stream'])
 export const FILE_NAME_HEADER = 'x-focus-file-name'
 export const REPORT_DATE_HEADER = 'x-focus-report-date'
 export const IDEMPOTENCY_HEADER = 'idempotency-key'
 // Имя файла: предел хранилища (focusData.js) — длиннее оно резалось бы вместе с расширением; в percent-кодировке знак занимает до 12 знаков (UTF-8, 4 байта).
 const FILE_NAME_CHARS_MAX = MAX_FILE_NAME_CHARS
 const FILE_NAME_RAW_MAX = FILE_NAME_CHARS_MAX * 12
-const IDEMPOTENCY_KEY_PATTERN = /^[\x20-\x7e]{1,200}$/
+export const IDEMPOTENCY_KEY_PATTERN = /^[\x20-\x7e]{1,200}$/
 const NAME_DATE = /^Мои_контрагенты-(\d{4})-(\d{2})-(\d{2})\.xlsx$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
-const BUSY_RETRY_SECONDS = 5
+export const BUSY_RETRY_SECONDS = 5
 // Общий срок постановки (ожидание общего замка очереди и запись): меньше proxy_read_timeout (60 с у контейнера сайта, 65 с у общего nginx).
-const ENQUEUE_DEADLINE_MS = 45_000
+export const ENQUEUE_DEADLINE_MS = 45_000
 
 export const TEXT = Object.freeze({
   disabled: 'Приём выгрузок сейчас выключен на сервере. Повторите позже или обратитесь к администратору портала',
@@ -159,17 +159,23 @@ export function parseUploadHeaders(request, today) {
   return { ok: true, fileName, reportDate, idempotencyKey }
 }
 
-const mediaType = (header) => String(header || '').split(';', 1)[0].trim().toLowerCase()
+export const mediaType = (header) => String(header || '').split(';', 1)[0].trim().toLowerCase()
 
 // Есть ли таблица заданий: запрос к базе не чаще раза в несколько секунд (ответ «есть» держится дольше), одновременные вызовы делят один запрос.
 // Нужна до чтения тела: образ выложен до migrate — принимать файл, который некуда записать, незачем.
-export function createSchemaProbe(db, { okMs = 30_000, missMs = 3_000, now = Date.now } = {}) {
+// userColumns: true — приём от сотрудников портала (routes/counterpartyFocus.js): мало таблицы заданий этапа 2, нужны ещё столбцы владельца-сотрудника
+// из миграции 20270401 (user_id, owner_access_grant); образ, выложенный до неё, получил бы ошибку базы уже после чтения всего файла.
+const JOBS_TABLE_SQL = "select to_regclass('osp_private.counterparty_focus_import_jobs') is not null as ok"
+const JOBS_USER_COLUMNS_SQL = `select (select count(*) from pg_catalog.pg_attribute
+    where attrelid = to_regclass('osp_private.counterparty_focus_import_jobs') and attname in ('user_id', 'owner_access_grant') and not attisdropped) = 2 as ok`
+export function createSchemaProbe(db, { okMs = 30_000, missMs = 3_000, now = Date.now, userColumns = false } = {}) {
+  const sql = userColumns ? JOBS_USER_COLUMNS_SQL : JOBS_TABLE_SQL
   // undefined (не задано) → значения по умолчанию; 0 — не помнить вовсе.
   let state = { at: -Infinity, ok: false }
   let flight = null
   return async function schemaReady() {
     if (now() - state.at < (state.ok ? okMs : missMs)) return state.ok
-    flight ||= db.read(null, async (tx) => (await tx.query("select to_regclass('osp_private.counterparty_focus_import_jobs') is not null as ok")).rows[0].ok)
+    flight ||= db.read(null, async (tx) => (await tx.query(sql)).rows[0].ok)
       .then((ok) => { state = { at: now(), ok: ok === true }; return state.ok })
       .finally(() => { flight = null })
     return flight
@@ -177,7 +183,7 @@ export function createSchemaProbe(db, { okMs = 30_000, missMs = 3_000, now = Dat
 }
 
 // Ошибка постановки (FocusImportError) → ответ. null — не наша ошибка: пусть обработает общий слой.
-function importFailure(err, store) {
+export function importFailure(err, store) {
   if (err?.name !== 'FocusImportError') return null
   const o = store.options
   switch (err.code) {
@@ -189,11 +195,15 @@ function importFailure(err, store) {
       const mib = (n) => Math.floor(n / 1024 / 1024)
       const text = err.scope === 'queue'
         ? 'Очередь обработки сейчас заполнена: повторите позже'
-        : `У ключа уже есть незавершённые задания (не больше ${o.keyActiveJobs} заданий и ${mib(o.keyActiveBytes)} МиБ): дождитесь их завершения (GET /imports/{jobId}) и повторите`
+        : err.scope === 'user'
+          ? `У вас уже есть незавершённые загрузки (не больше ${o.keyActiveJobs} и ${mib(o.keyActiveBytes)} МиБ): дождитесь их окончания и повторите`
+          : `У ключа уже есть незавершённые задания (не больше ${o.keyActiveJobs} заданий и ${mib(o.keyActiveBytes)} МиБ): дождитесь их завершения (GET /imports/{jobId}) и повторите`
       return { status: 429, code: 'OSP_IMPORT_QUOTA', text, retry: RETRY_AFTER_SECONDS, reason: 'quota' }
     }
     case 'busy': return { status: 503, code: 'OSP_BUSY', text: TEXT.busy, retry: BUSY_RETRY_SECONDS, reason: 'db_busy' }
     case 'api_key_invalid': return { status: 401, code: 'OSP_API_KEY_INVALID', text: TEXT.keyChanged, reason: 'key_changed' }
+    // Задание сотрудника портала (routes/counterpartyFocus.js): учётку удалили, пока шла передача файла.
+    case 'user_invalid': return { status: 403, code: 'OSP_ACCOUNT_DISABLED', text: 'Учётная запись не найдена или отключена', reason: 'user_invalid' }
     case 'commit_uncertain': return { status: 503, code: 'OSP_COMMIT_UNCERTAIN', text: TEXT.commitUncertain, retry: BUSY_RETRY_SECONDS, reason: 'commit_uncertain' }
     case 'invalid_request': {
       const bad = (text, status = 400) => ({ status, code: status === 413 ? 'OSP_PAYLOAD_TOO_LARGE' : 'OSP_BAD_REQUEST', text, reason: 'bad_param' })
@@ -208,13 +218,13 @@ function importFailure(err, store) {
   }
 }
 
-const GET_QUERY = z.strictObject({
+export const GET_QUERY = z.strictObject({
   skipsAfter: z.string().regex(/^\d{1,9}$/).transform(Number).optional(),
   skipsLimit: z.string().regex(/^\d{1,4}$/).transform(Number).pipe(z.number().int().min(1).max(1000)).optional(),
 })
 
 // Явный перечень полей ответа: байтов файла и чужих данных в нём быть не может, что бы ни вернуло хранилище.
-const jobView = (job) => ({
+export const jobView = (job) => ({
   jobId: job.id, status: job.status, reportDate: job.reportDate, fileName: job.fileName, fileSize: job.fileSize,
   attempts: job.attempts, maxAttempts: job.maxAttempts, createdAt: job.createdAt, startedAt: job.startedAt, finishedAt: job.finishedAt,
   errorCode: job.errorCode ?? null, result: job.result ?? null,

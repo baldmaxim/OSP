@@ -115,14 +115,25 @@ describe('граница выпуска: файл required-capabilities', () => 
 
 describe('настройки окружения импорта «Контур.Фокус»', () => {
   it('по умолчанию выключено; допустимы 0 и 1; включённому нужна своя база', () => {
-    assert.deepEqual(parseFocusImport({}), { enabled: false, capabilitiesFile: '' })
-    assert.deepEqual(parseFocusImport({ OSP_FOCUS_IMPORT: '0' }), { enabled: false, capabilitiesFile: '' })
-    assert.deepEqual(parseFocusImport({ OSP_FOCUS_IMPORT: '1', OSP_DB_URL: 'postgres://u@h/d', OSP_FOCUS_CAPABILITIES_FILE: ' /x/caps ' }), { enabled: true, capabilitiesFile: '/x/caps' })
+    assert.deepEqual(parseFocusImport({}), { enabled: false, userImport: false, capabilitiesFile: '' })
+    assert.deepEqual(parseFocusImport({ OSP_FOCUS_IMPORT: '0' }), { enabled: false, userImport: false, capabilitiesFile: '' })
+    assert.deepEqual(parseFocusImport({ OSP_FOCUS_IMPORT: '1', OSP_DB_URL: 'postgres://u@h/d', OSP_FOCUS_CAPABILITIES_FILE: ' /x/caps ' }), { enabled: true, userImport: false, capabilitiesFile: '/x/caps' })
     assert.throws(() => parseFocusImport({ OSP_FOCUS_IMPORT: 'yes' }), /OSP_FOCUS_IMPORT: допустимы 0 или 1/)
     assert.throws(() => parseFocusImport({ OSP_FOCUS_IMPORT: '1' }), /нужен OSP_DB_URL/)
   })
+  it('OSP_FOCUS_USER_IMPORT — отдельный переключатель приёма файлов сотрудников: по умолчанию выключен, 0 и 1, включённому нужна своя база, от OSP_FOCUS_IMPORT не зависит при разборе', () => {
+    const env = { OSP_DB_URL: 'postgres://u@h/d' }
+    assert.equal(parseFocusImport({}).userImport, false)
+    assert.equal(parseFocusImport({ ...env, OSP_FOCUS_USER_IMPORT: '0' }).userImport, false)
+    assert.deepEqual(parseFocusImport({ ...env, OSP_FOCUS_USER_IMPORT: '1' }), { enabled: false, userImport: true, capabilitiesFile: '' })
+    assert.deepEqual(parseFocusImport({ ...env, OSP_FOCUS_IMPORT: '1', OSP_FOCUS_USER_IMPORT: '1' }), { enabled: true, userImport: true, capabilitiesFile: '' })
+    assert.throws(() => parseFocusImport({ OSP_FOCUS_USER_IMPORT: 'yes' }), /OSP_FOCUS_USER_IMPORT: допустимы 0 или 1/)
+    assert.throws(() => parseFocusImport({ OSP_FOCUS_USER_IMPORT: '1' }), /OSP_FOCUS_USER_IMPORT=1: нужен OSP_DB_URL/)
+  })
   it('loadConfig несёт разобранное значение', () => {
     assert.equal(loadConfig({}).focusImport.enabled, false)
+    assert.equal(loadConfig({}).focusImport.userImport, false)
     assert.equal(loadConfig({ OSP_FOCUS_IMPORT: '1', OSP_DB_URL: 'postgres://u@h/d' }).focusImport.enabled, true)
+    assert.equal(loadConfig({ OSP_FOCUS_USER_IMPORT: '1', OSP_DB_URL: 'postgres://u@h/d' }).focusImport.userImport, true)
   })
 })

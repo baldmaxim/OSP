@@ -141,9 +141,19 @@ describe('osp-api: права объявлены на маршруте, закр
     // разрешённого (allow.json) и правила по строкам в базе — принятое исключение, docs/API_RULES.md.
     // Второе исключение — приём выгрузки XLSX (POST /api/counterparties/v1/imports): тело — бинарный файл, не JSON; ключ, флаг, граница выпуска, бюджет памяти и
     // заголовки проверяются до чтения тела (routes/counterpartiesImports.js, tests/osp-api/counterparties-imports.test.mjs), содержимое — воркером.
-    const BINARY_BODY = ['/api/db/*', '/api/counterparties/v1/imports']
+    // Третье — тот же приём от сотрудника портала (POST /api/counterparty-focus/imports): сессия, защита запроса, право и переключатели — до чтения тела
+    // (режим access.user({ preBody: true }), routes/counterpartyFocus.js, tests/osp-api/counterparty-focus-routes.test.mjs).
+    const BINARY_BODY = ['/api/db/*', '/api/counterparties/v1/imports', '/api/counterparty-focus/imports']
     for (const r of table.filter((x) => x.method === 'POST' && !BINARY_BODY.includes(x.url))) assert.ok(Array.isArray(r.body), `у ${r.url} нет схемы тела`)
     assert.equal(table.find((x) => x.method === 'POST' && x.url === '/api/counterparties/v1/imports').body, null, 'схемы тела у приёма выгрузки нет: тело бинарное')
+    // «Контур.Фокус» портала: четыре маршрута сотрудника есть всегда (и на прежнем портале — тогда 503), открытых среди них нет; режим «проверка до тела» объявил только приём.
+    const focusRoutes = table.filter((x) => x.url.startsWith('/api/counterparty-focus/'))
+    assert.deepEqual(focusRoutes.map((x) => `${x.method} ${x.url}`).sort(), [
+      'GET /api/counterparty-focus/cards/:id', 'GET /api/counterparty-focus/imports', 'GET /api/counterparty-focus/imports/:jobId', 'POST /api/counterparty-focus/imports'])
+    assert.ok(focusRoutes.every((x) => x.kind === 'user' && x.require === 'employee'), 'только вошедший сотрудник')
+    assert.deepEqual(focusRoutes.filter((x) => x.preBody).map((x) => `${x.method} ${x.url}`), ['POST /api/counterparty-focus/imports'])
+    assert.equal(focusRoutes.find((x) => x.method === 'POST').body, null, 'схемы тела у приёма файла нет: тело бинарное')
+    assert.ok(table.filter((x) => !x.url.startsWith('/api/counterparty-focus/')).every((x) => !('preBody' in x)), 'режим preBody — только у приёма файла')
   })
 
   it('замер «кто → маршрут → код ответа»: каждый класс пользователей на каждом маршруте, включая запрос без входа', async () => {
@@ -268,6 +278,17 @@ describe('osp-api: права объявлены на маршруте, закр
         documentId: '0f0e0d0c-0b0a-4908-8706-050403020101', parentNodeId: '0f0e0d0c-0b0a-4908-8706-050403020102', newPath: [], fileName: 'Акт.pdf',
         idempotencyKey: '0f0e0d0c-0b0a-4908-8706-050403020103', expectedSignalLink: null } },
     }
+    // «Контур.Фокус» портала (src/routes/counterpartyFocus.js): здесь прежний портал (режим supabase, своей базы нет) — сотрудник проходит права и получает
+    // 503 OSP_FOCUS_UNAVAILABLE; остальные — отказ раньше. Приём файла проверяет вход ДО чтения тела: тело бинарное, схемы нет. Работа на настоящей базе —
+    // tests/osp-api/counterparty-focus-routes.test.mjs.
+    const FOCUS_ID = '0f0e0d0c-0b0a-4908-8706-050403020100'
+    Object.assign(requests, {
+      'GET /api/counterparty-focus/cards/:id': { method: 'GET', url: `/api/counterparty-focus/cards/${FOCUS_ID}` },
+      'POST /api/counterparty-focus/imports': { method: 'POST', url: '/api/counterparty-focus/imports', payload: Buffer.from('PK-synthetic'),
+        headers: { 'content-type': 'application/octet-stream', 'x-osp-expected-user': FOCUS_ID, 'x-focus-file-name': encodeURIComponent('Мои_контрагенты-2026-12-10.xlsx') } },
+      'GET /api/counterparty-focus/imports/:jobId': { method: 'GET', url: `/api/counterparty-focus/imports/${FOCUS_ID}` },
+      'GET /api/counterparty-focus/imports': { method: 'GET', url: '/api/counterparty-focus/imports?idempotencyKey=synthetic-key' },
+    })
     const measured = {}
     for (const [title, req] of Object.entries(requests)) {
       measured[title] = {}
@@ -399,6 +420,18 @@ describe('osp-api: права объявлены на маршруте, закр
       for (const denied of ['employee', 'unapproved', 'contractor', 'contractor_noorg', 'no_user_roles', 'blocked']) assert.equal(row[denied], 403, `${title}: ${denied}`)
       assert.ok(row.admin !== 401 && row.admin !== 403, `${title}: администратор`)
     }
+    // «Контур.Фокус» портала: без входа и с чужим токеном — 401; неодобренный, заблокированный, без роли, подрядчик (в том числе без организации) — 403; сотрудник и
+    // администратор прошли права и на прежнем портале получили 503 (нет базы), а не 404: маршруты есть всегда.
+    const focusTitles = Object.keys(measured).filter((t) => t.includes(' /api/counterparty-focus/'))
+    assert.equal(focusTitles.length, 4)
+    for (const title of focusTitles) {
+      const row = measured[title]
+      assert.equal(row['без токена'], 401, title)
+      assert.equal(row['неверный токен'], 401, title)
+      for (const denied of ['unapproved', 'contractor', 'contractor_noorg', 'no_user_roles', 'blocked']) assert.equal(row[denied], 403, `${title}: ${denied}`)
+      assert.equal(row.employee, 503, `${title}: сотрудник`)
+      assert.equal(row.admin, 503, `${title}: администратор`)
+    }
     // Сверка с Signal: все 20 маршрутов и 3 маршрута загрузки файла заявки — только вошедший сотрудник (ни одного открытого), подрядчик и
     // неодобренный — отказ, администраторские — только администратор.
     const signalTitles = Object.keys(measured).filter((t) => t.includes(' /api/signal/'))
@@ -482,5 +515,50 @@ describe('osp-api: права объявлены на маршруте, закр
     assert.equal((await post({ title: 'x' }, {})).statusCode, 401, 'без входа до схемы дело не доходит')
     assert.equal((await post({ title: 'x' })).statusCode, 429, 'лимит объявлен на маршруте и срабатывает до обработчика')
     await mini.close()
+  })
+
+  it('режим preBody: вход, защита запроса и право проверяются до чтения тела, один раз; без него те же проверки идут после тела', async () => {
+    const { default: Fastify } = await import(path.join(SERVER, 'node_modules', 'fastify', 'fastify.js'))
+    const order = []
+    const build = async (preBody) => {
+      const mini = Fastify()
+      mini.removeAllContentTypeParsers()
+      mini.addContentTypeParser('*', { parseAs: 'buffer' }, (req, body, done) => { order.push('body'); done(null, body) })
+      const fakeSupabase = { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: roles[U.employee.id] }) }) }) }) }
+      installAccess(mini, {
+        openRoutes: [], limiters: {},
+        authenticate: async (request, reply, opts = {}) => {
+          order.push(`auth:${opts.preBody === true}`)
+          if (request.headers['x-osp-csrf'] !== 'good') { reply.code(403).send({ code: 'OSP_CSRF' }); return null }
+          return { supabase: fakeSupabase, user: { id: U.employee.id }, session: { authSource: 'password' }, who: { userId: U.employee.id } }
+        },
+      })
+      mini.route({ method: 'POST', url: '/bin', config: { access: access.user({ require: 'employee', preBody }) },
+        onRequest: async (request) => { order.push(`own:${request.auth ? 'auth-ready' : 'no-auth'}`) },
+        handler: async (request) => { order.push('handler'); return { size: request.body.length, user: request.auth.user.id } } })
+      await mini.ready()
+      return mini
+    }
+    const send = (mini, csrf) => mini.inject({ method: 'POST', url: '/bin', payload: Buffer.alloc(1024), headers: { 'content-type': 'application/octet-stream', 'x-osp-csrf': csrf } })
+
+    const pre = await build(true)
+    order.length = 0
+    const refused = await send(pre, 'bad')
+    assert.equal(refused.statusCode, 403)
+    assert.deepEqual(order, ['auth:true'], 'неверная защита запроса: тело не читалось, обработчик не вызывался')
+    order.length = 0
+    const ok = await send(pre, 'good')
+    assert.equal(ok.statusCode, 200, ok.body)
+    assert.deepEqual(ok.json(), { size: 1024, user: U.employee.id })
+    assert.deepEqual(order, ['auth:true', 'own:auth-ready', 'body', 'handler'], 'вход — один раз, до собственных проверок маршрута и до тела')
+    assert.equal(pre.accessTable.find((r) => r.url === '/bin').preBody, true, 'режим виден в снимке прав')
+    await pre.close()
+
+    const post = await build(false)
+    order.length = 0
+    assert.equal((await send(post, 'bad')).statusCode, 403)
+    assert.deepEqual(order, ['own:no-auth', 'body', 'auth:false'], 'обычный маршрут: сначала тело, потом вход')
+    assert.ok(!('preBody' in post.accessTable.find((r) => r.url === '/bin')), 'у обычного маршрута поля нет')
+    await post.close()
   })
 })

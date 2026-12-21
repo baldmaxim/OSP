@@ -44,6 +44,7 @@ import { registerRates, parseRatesKeys } from './routes/rates.js'
 import { registerDocReview } from './routes/docReview.js'
 import { registerCounterparties } from './routes/counterparties.js'
 import { registerCounterpartiesImports } from './routes/counterpartiesImports.js'
+import { registerCounterpartyFocus } from './routes/counterpartyFocus.js'
 import { registerApiKeys } from './routes/apiKeys.js'
 import { createApiKeyStore } from './lib/apiKeys.js'
 import { registerCovers } from './routes/covers.js'
@@ -405,7 +406,9 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
 
   // Кто вошёл: своя сессия (cookie) или токен Supabase (заголовок); клиент данных — от его имени, чтобы
   // действовали правила по строкам.
-  const authenticate = async (request, reply) => {
+  // preBody — вызов до чтения тела (маршруты с access.user({ preBody: true }), lib/access.js): тело бинарное и ещё не прочитано, его форма
+  // не проверяется (для обычных маршрутов тело — объект JSON).
+  const authenticate = async (request, reply, { preBody = false } = {}) => {
     const authHeader = request.headers.authorization
     if (!authHeader && ownAuth) {
       const p = await principal.resolve(request)
@@ -413,7 +416,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
       if (p.kind === 'anon') { reply.code(401).send({ error: 'Unauthorized' }); return null }
       const bad = csrfProblem(request, p, config.auth.publicOrigin)
       if (bad) { reply.code(403).send({ error: bad, code: 'OSP_CSRF' }); return null }
-      if (!bodyIsObject(request)) { reply.code(400).send({ error: 'Invalid JSON' }); return null }
+      if (!preBody && !bodyIsObject(request)) { reply.code(400).send({ error: 'Invalid JSON' }); return null }
       return { supabase: dataClient({ role: 'authenticated', user: p.user }), user: p.user, session: p.session,
         who: { userId: p.user.id, email: p.user.email || '' } }
     }
@@ -448,7 +451,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
         user = data.user
       }
     }
-    if (!bodyIsObject(request)) { reply.code(400).send({ error: 'Invalid JSON' }); return null }
+    if (!preBody && !bodyIsObject(request)) { reply.code(400).send({ error: 'Invalid JSON' }); return null }
     return { supabase, user, session: null, who: { userId: user.id, email: user.email || '' } }
   }
 
@@ -802,6 +805,11 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     counterpartiesImportBusy: createConcurrency(limits.counterpartiesImportConcurrentPerKey || DEFAULT_LIMITS.counterpartiesImportConcurrentPerKey),
     counterpartiesImportBudget: createByteBudget(limits.counterpartiesImportBodyBudgetBytes || DEFAULT_LIMITS.counterpartiesImportBodyBudgetBytes),
     counterpartiesImportKeyBudget: createKeyedByteBudget(limits.counterpartiesImportKeyBytes || DEFAULT_LIMITS.counterpartiesImportKeyBytes),
+    // «Контур.Фокус», приём файла сотрудником портала (routes/counterpartyFocus.js): свои пределы на сотрудника (запросы в минуту, одновременные загрузки,
+    // доля сотрудника в общем бюджете) — числа те же, что у ключа API; сам общий бюджет памяти под тела (counterpartiesImportBudget) — один с внешним API.
+    focusUserImportRate: createRateLimit(limits.focusUserImportPerUser || DEFAULT_LIMITS.counterpartiesImportPerKey),
+    focusUserImportBusy: createConcurrency(limits.focusUserImportConcurrentPerUser || DEFAULT_LIMITS.counterpartiesImportConcurrentPerKey),
+    focusUserImportBudget: createKeyedByteBudget(limits.focusUserImportBytes || DEFAULT_LIMITS.counterpartiesImportKeyBytes),
     // Срок на передачу тела загрузки (не ограничитель, а настройки): routes/counterpartiesImports.js.
     counterpartiesImportBodyTimeout: {
       baseMs: limits.counterpartiesImportBodyBaseMs ?? DEFAULT_LIMITS.counterpartiesImportBodyBaseMs,
@@ -1052,6 +1060,16 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     // Приём XLSX и ход задания (при своей базе app.focusImport есть всегда; приём включается флагом и границей выпуска).
     registerCounterpartiesImports(app, { db: estimatDb, apiKeys, limiters, isReadOnly, now: deps.now, options: deps.counterpartiesImports })
   }
+  // «Контур.Фокус» в карточке контрагента (этап 3): внутренние маршруты сотрудников — регистрируются всегда, чтобы попасть в снимок прав; без своей базы и
+  // шлюза (старый портал) и без схемы отвечают 503 OSP_FOCUS_UNAVAILABLE. Приём файла — только при OSP_FOCUS_USER_IMPORT=1 (вместе с OSP_FOCUS_IMPORT=1 и
+  // закреплённой границей выпуска); служебный канал допуска СУ-10 (Admin API и правила организаций) нужен воркеру для заданий сотрудников из СУ-10.
+  if (config.focusImport?.userImport && !config.focusImport?.enabled) {
+    app.log.warn({ reason: 'flag_off' }, 'focus import: OSP_FOCUS_USER_IMPORT=1 действует только вместе с OSP_FOCUS_IMPORT=1: приём файлов сотрудников выключен')
+  }
+  registerCounterpartyFocus(app, {
+    db: estimatDb, sectionRights, limiters, isReadOnly, now: deps.now, userImport: config.focusImport?.userImport === true,
+    ssoCheckReady: Boolean(kcAdmin && o.issuer && orgs), options: deps.counterpartyFocus,
+  })
   registerApiKeys(app, ctx)
   registerCovers(app, ctx)
   return app

@@ -182,5 +182,41 @@ export function createCounterpartiesData(db) {
     return { id: row.id, state: 'ready', report: focusReport(row) }
   }
 
-  return { list, get, focus }
+  // Отчёт для вкладки портала (routes/counterpartyFocus.js): то же состояние, что у focus(), плюс version — updated_at карточки как текст ISO 8601
+  // с микросекундами («2026-12-17T23:30:00.123456Z»); триггер БД двигает updated_at при любой правке строки, в том числе при импорте отчёта.
+  // Строка — непрозрачная отметка: клиент возвращает её как есть, а сервер сравнивает её уже как timestamptz (равенство с полной точностью
+  // базы), не как текст. version совпала — ответ «не менялась» без отчёта; тяжёлое поле focus_data тогда даже не читается (CASE ленивый).
+  // null — карточки нет или она удалена; version (если передана) должна быть уже проверена вызывающим (VERSION_PATTERN).
+  // → { id, version, state, report } | { id, version, unchanged: true } | null.
+  async function focusCard(id, { version = null } = {}) {
+    const row = await db.read(null, async (tx) => (await tx.query(
+      `select c.id, c.name, ${norm('c.inn')} as inn, ${normKpp('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
+              to_char(u.v at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as version,
+              coalesce(u.v = $2::timestamptz, false) as same,
+              case when u.v = $2::timestamptz then null else c.focus_data end as focus_data,
+              to_char(c.focus_report_date, 'YYYY-MM-DD') as report_date,
+              to_char(c.focus_imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as imported_at
+         from public.counterparties c
+        cross join lateral (select coalesce(c.updated_at, 'epoch'::timestamptz) as v) u
+        where c.id = $1::uuid and c.deleted_at is null`, [id, version])).rows[0] || null)
+    if (!row) return null
+    if (row.same === true) return { id: row.id, version: row.version, unchanged: true }
+    if (row.inn === null) return { id: row.id, version: row.version, state: 'no-inn', report: null }
+    if (row.focus_data === null || row.focus_data === undefined) return { id: row.id, version: row.version, state: 'empty', report: null }
+    return { id: row.id, version: row.version, state: 'ready', report: focusReport(row) }
+  }
+
+  return { list, get, focus, focusCard }
+}
+
+// Отметка версии карточки в запросе: ISO 8601 в UTC с «Z» и 0–6 знаками секунды (так её отдаёт focusCard). Другой вид или несуществующая дата
+// (30 февраля, час 24) — не версия: 400 до обращения к базе (PostgreSQL ответил бы 22008 уже на запросе).
+const VERSION_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?Z$/
+export function isVersion(v) {
+  const m = typeof v === 'string' && v.length <= 32 ? VERSION_PATTERN.exec(v) : null
+  if (!m) return false
+  const [y, mo, d, h, mi, sec] = m.slice(1, 7).map(Number)
+  if (y < 1000 || h > 23 || mi > 59 || sec > 59) return false
+  const t = new Date(Date.UTC(y, mo - 1, d))
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d
 }

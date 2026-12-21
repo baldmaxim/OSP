@@ -513,11 +513,17 @@ export function parseDocReview(env) {
 // OSP_DB_READONLY_FILE, src/lib/focusImportGate.js). OSP_FOCUS_CAPABILITIES_FILE — путь к этому файлу, когда OSP_DB_READONLY_FILE не задан
 // (разработка, тесты); если заданы оба, берётся путь рядом с OSP_DB_READONLY_FILE. Нужна своя база (OSP_DB_URL).
 // Флаг читается при запуске службы (перезапуск: deploy.sh api-restart); файл границы — при каждой постановке и захвате.
+// OSP_FOCUS_USER_IMPORT (этап 3) — отдельный переключатель приёма файлов от сотрудников портала (POST /api/counterparty-focus/imports,
+// src/routes/counterpartyFocus.js); по умолчанию выключен и действует только вместе с OSP_FOCUS_IMPORT=1 и закреплённой границей выпуска.
+// Порядок включения — deploy/docker/README.md: сначала OSP_FOCUS_IMPORT (приём ключей API), затем OSP_FOCUS_USER_IMPORT.
 export function parseFocusImport(env) {
-  const raw = String(env.OSP_FOCUS_IMPORT ?? '').trim()
-  if (raw && raw !== '0' && raw !== '1') throw new Error('OSP_FOCUS_IMPORT: допустимы 0 или 1')
-  if (raw === '1' && !env.OSP_DB_URL) throw new Error('OSP_FOCUS_IMPORT=1: нужен OSP_DB_URL')
-  return { enabled: raw === '1', capabilitiesFile: String(env.OSP_FOCUS_CAPABILITIES_FILE ?? '').trim() }
+  const flag = (name) => {
+    const raw = String(env[name] ?? '').trim()
+    if (raw && raw !== '0' && raw !== '1') throw new Error(`${name}: допустимы 0 или 1`)
+    if (raw === '1' && !env.OSP_DB_URL) throw new Error(`${name}=1: нужен OSP_DB_URL`)
+    return raw === '1'
+  }
+  return { enabled: flag('OSP_FOCUS_IMPORT'), userImport: flag('OSP_FOCUS_USER_IMPORT'), capabilitiesFile: String(env.OSP_FOCUS_CAPABILITIES_FILE ?? '').trim() }
 }
 
 export function parseSupplyImport(env) {
