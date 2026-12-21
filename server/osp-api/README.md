@@ -1313,6 +1313,28 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   отказы, журнал), `tests/deploy/counterparties-import-nginx.test.mjs` (настройки обоих прокси и настоящий nginx в Docker: отказ приходит до конца тела), `tests/osp-api/access.test.mjs` (снимок прав),
   `tests/osp-api/counterparties-api.test.mjs` (чтение), `tests/osp-api/api-keys.test.mjs`.
 
+## Внутренний API «Контур.Фокус» для сотрудников (`/api/counterparty-focus`, `OSP_FOCUS_USER_IMPORT=1`)
+
+Этап 3. Код — [`src/routes/counterpartyFocus.js`](src/routes/counterpartyFocus.js); вход — сессия сотрудника (пароль или СУ-10), `access.user({ require: 'employee' })`. Маршруты регистрируются **всегда**
+(попадают в снимок прав): на старом портале и без схемы они отвечают `503 OSP_FOCUS_UNAVAILABLE`, подрядчик получает `403`.
+
+| Метод | Право | Что делает |
+|---|---|---|
+| `GET /cards/:id[?version=]` | «Контрагенты: просмотр» | `{ id, version, state, report }` или `{ id, version, unchanged: true }`; `404 OSP_NOT_FOUND`. Читает прямым SQL (`counterpartiesData.focusCard`), не через шлюз |
+| `POST /imports` | «Контрагенты: изменение» (свежее чтение) | один XLSX в очередь; ответы и заголовки — как у внешнего приёма, плюс `X-OSP-Expected-User` |
+| `GET /imports/:jobId`, `GET /imports?idempotencyKey=` | «Контрагенты: изменение» | ход задания; поиск `{ jobId }` по ключу повтора; только свои, при выключенном приёме доступны |
+
+- **Проверки до тела** — режим `access.user({ …, preBody: true })` ([`src/lib/access.js`](src/lib/access.js)): сессия, `X-OSP-CSRF`, смена временного пароля, статус и требование идут в `onRequest`, `preHandler` их не повторяет;
+  режим виден в `tests/osp-api/baseline/routes.json` (`preBody: true`). Дальше хук `admit` маршрута: база и очередь → сессия в cookie (`403 OSP_SESSION_REQUIRED`) → переключатели `OSP_FOCUS_IMPORT` и
+  `OSP_FOCUS_USER_IMPORT` и граница выпуска, барьер, схема с владельцем-сотрудником (`503 OSP_IMPORT_DISABLED` / `OSP_READONLY` / `OSP_SCHEMA_MISSING`) → предел 20 загрузок в минуту → `X-OSP-Expected-User`
+  (`409 OSP_SESSION_MISMATCH`) → право → для СУ-10 допуск связи (`403 OSP_SSO_REAUTH_REQUIRED`) и служебный канал (`503 OSP_SSO_CHECK_UNAVAILABLE`) → тип, размер, заголовки → бюджет.
+  После тела право и допуск проверяются заново, `enqueue` проверяет границу и барьер в транзакции.
+- **Владелец задания** — только из сессии: `{ type: 'user', id, authSource, kcIssuer, kcSubject, accessGrant }`; `accessGrant` — действующий идентификатор допуска (`readGrantTx`), воркер сверяет его при применении.
+- **Бюджет.** Общий бюджет тел — `limiters.counterpartiesImportBudget` (один с внешним API); свои — `focusUserImportRate`, `focusUserImportBusy`, `focusUserImportBudget` (числа как у ключа,
+  переопределяются `limits.focusUserImportPerUser`, `…ConcurrentPerUser`, `…Bytes`). Место освобождается один раз: когда ответ закрыт и обработчик отпустил тело (`createLease`).
+- **Прокси.** Точный `location = /api/counterparty-focus/imports` в `deploy/docker/web/site.conf` и общем nginx (`infra-nginx/site.conf.template`): 25m, поток, HTTP/1.1; прочие адреса — общий `/api/` (2m).
+- Тесты — `tests/osp-api/counterparty-focus-routes.test.mjs` (настоящая служба и база), режим `preBody` — `tests/osp-api/access.test.mjs`, прокси — `tests/deploy/counterparties-import-nginx.test.mjs`.
+
 ## Импорт выгрузок «Контур.Фокус»: очередь и воркер (`OSP_FOCUS_IMPORT=1`)
 
 Этап 2 «Контур.Фокус» (только база Яндекса, миграции `20270330_counterparty_focus` и `20270331_api_keys_counterparties`). Служба принимает файл XLSX
