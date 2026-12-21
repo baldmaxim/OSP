@@ -84,6 +84,12 @@ function ContractDetailPage() {
 function ContractDetailView({ contractId }) {
   const navigate = useNavigate()
   const location = useLocation()
+  // Пришли из реестра: его ссылки несут state { fromRegistry: true } (глубина — число записей истории до реестра: у первой карточки 1).
+  // Ссылки внутри карточек (дерево ДС, «Основной договор», «Изменяемый документ», источник условия) передают признак дальше с глубиной
+  // на единицу больше, чтобы «←» вернулась в реестр на нужное число записей назад, а не открыла чистый реестр новой записью.
+  const depthState = Number(location.state?.depth)
+  const registryDepth = location.state?.fromRegistry ? (Number.isInteger(depthState) && depthState >= 1 && depthState <= 100 ? depthState : 1) : 0
+  const cardLinkState = registryDepth ? { fromRegistry: true, depth: registryDepth + 1 } : undefined
   const { userProfile, canEdit, scopedObjectIds } = useRole()
   // Руководитель строительства (привязан к объекту) не видит примечание юриста.
   const hideNotes = scopedObjectIds.length > 0
@@ -348,7 +354,7 @@ function ContractDetailView({ contractId }) {
     return (
       <>
         {value || '—'}
-        <Link to={`/contracts/${src.id}`} className="cd-term-src" title={`Условие изменено дополнительным соглашением ID ${src.display_id}`}>
+        <Link to={`/contracts/${src.id}`} state={cardLinkState} className="cd-term-src" title={`Условие изменено дополнительным соглашением ID ${src.display_id}`}>
           изм. ДС ID {src.display_id}
         </Link>
       </>
@@ -483,11 +489,12 @@ function ContractDetailView({ contractId }) {
   return (
     <div className="contract-registry contract-detail">
       <div className="registry-header cd-header">
-        {/* «←»: пришли из реестра (его ссылка несёт state.fromRegistry) — на запись истории назад, тот же вид, что и «Назад» браузера;
-            иначе (прямая ссылка, переход по дереву ДС) — открыть реестр, его вид восстановится из sessionStorage вкладки. */}
+        {/* «←»: пришли из реестра (его ссылка несёт state.fromRegistry, ссылки внутри карточек — дальше, с глубиной) — на столько записей
+            истории назад, сколько карточек открыто с реестра, тот же вид, что и «Назад» браузера; иначе (прямая ссылка) — открыть
+            реестр новой записью: он чистый. */}
         <button
           className="cd-back"
-          onClick={() => (location.state?.fromRegistry ? navigate(-1) : navigate(CONTRACTS_REGISTRY_PATH))}
+          onClick={() => (registryDepth ? navigate(-registryDepth) : navigate(CONTRACTS_REGISTRY_PATH))}
           aria-label="Назад к списку"
         >←</button>
         <div className="cd-header-info">
@@ -564,7 +571,7 @@ function ContractDetailView({ contractId }) {
               {isAmendment(contract) && rootDoc && rootDoc.id !== contract.id && (
                 <InfoRow
                   label="Основной договор"
-                  value={<Link to={`/contracts/${rootDoc.id}`} style={{ color: 'var(--primary-color)' }}>
+                  value={<Link to={`/contracts/${rootDoc.id}`} state={cardLinkState} style={{ color: 'var(--primary-color)' }}>
                     ID {rootDoc.display_id}{rootDoc.contract_number ? ` · № ${rootDoc.contract_number}` : ''}
                   </Link>}
                 />
@@ -572,7 +579,7 @@ function ContractDetailView({ contractId }) {
               {isAmendment(contract) && parentDoc && (
                 <InfoRow
                   label="Изменяемый документ"
-                  value={<Link to={`/contracts/${parentDoc.id}`} style={{ color: 'var(--primary-color)' }}>
+                  value={<Link to={`/contracts/${parentDoc.id}`} state={cardLinkState} style={{ color: 'var(--primary-color)' }}>
                     ID {parentDoc.display_id} · {DOC_TYPE_SHORT[parentDoc.record_type] || 'Договор'}
                   </Link>}
                 />
@@ -591,7 +598,7 @@ function ContractDetailView({ contractId }) {
                     {terms.applied.map((d, i) => (
                       <span key={d.id}>
                         {i > 0 && ', '}
-                        <Link to={`/contracts/${d.id}`} style={{ color: 'var(--primary-color)' }}>ID {d.display_id}</Link>
+                        <Link to={`/contracts/${d.id}`} state={cardLinkState} style={{ color: 'var(--primary-color)' }}>ID {d.display_id}</Link>
                       </span>
                     ))}
                   </span>}
@@ -705,6 +712,7 @@ function ContractDetailView({ contractId }) {
                   <Link
                     key={doc.id}
                     to={`/contracts/${doc.id}`}
+                    state={cardLinkState}
                     className={`cd-ds-item${doc.id === contract.id ? ' is-current' : ''}`}
                     style={{ marginLeft: `${depth * 1.25}rem` }}
                   >

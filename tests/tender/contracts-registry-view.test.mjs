@@ -2,7 +2,7 @@
 // Работа по ДС идёт в карточке, поэтому реестр часто монтируется заново («←» карточки, «Назад» браузера); без сохранения поиск, фильтры,
 // статус, отдел, страница, сортировка и раскрытые договоры сбрасывались.
 //   • вид лежит в sessionStorage вкладки, под записью истории (разбор и правила — src/utils/contractRegistryView.js, tests/contracts/
-//     registry-view.test.mjs): «←» карточки (ссылки реестра несут state.fromRegistry → navigate(-1)), «Назад» браузера и обновление
+//     registry-view.test.mjs): «←» карточки (ссылки реестра несут state.fromRegistry, ссылки внутри карточек передают его дальше с глубиной → navigate(-глубина)), «Назад» браузера и обновление
 //     страницы (F5) возвращают реестр как был, в том числе отбор одного документа («Открыть в реестре»);
 //   • вход из меню, хаба и ссылок (в том числе «←» карточки без fromRegistry), новая вкладка и «Открыть в реестре» (?id=) — чистый реестр
 //     (решения 24.11 и 11.11: «ОС и ГО», все статусы); вход новой записью вид прежней не затирает: «Назад» к ней его возвращает;
@@ -171,6 +171,72 @@ describe('Договоры и ДС: вид реестра переживает �
       await back(page)
       await waitRegistry(page)
       assert.deepEqual(await snapshot(page), before, '«Назад» к прежней записи — её вид, а не чистый')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«←» после переходов внутри карточек (ДС → «Основной договор» → дерево ДС) возвращает в реестр на нужное число записей назад; без реестра в начале — чистый реестр', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await arrange(page)
+      const before = await snapshot(page)
+      const idxBefore = await historyIdx(page)
+      const dsLink = () => page.locator('.contracts-table tbody tr.contract-expanded-row a.ce2-ds-open').first()
+      const dsPath = await dsLink().getAttribute('href')
+      // Карточка загружена: ID в шапке — тот, что в адресе (на стенде ctr-N → ID N).
+      const onCard = (path) => page.waitForFunction(
+        (id) => (document.querySelector('.cd-header .cd-chip-id')?.textContent || '').replace(/\s+/g, ' ').trim() === `ID ${id}`,
+        path.split('-').pop(), { timeout: 60000 })
+      const rootLink = page.locator('.info-row', { hasText: 'Основной договор' }).locator('a')
+      // Из дерева ДС — ссылка на этот ДС в «Информации» договора.
+      const treeDs = () => page.locator(`.cd-ds-item[href="${dsPath}"]`)
+
+      // Реестр → ДС → «Основной договор» → «←»: два шага назад, вид реестра на месте (без передачи state ссылкой «Основной договор»
+      // «←» открыла бы чистый реестр новой записью).
+      await dsLink().click()
+      await onCard(dsPath)
+      const rootPath = await rootLink.getAttribute('href')
+      await rootLink.click()
+      await onCard(rootPath)
+      assert.equal(await historyIdx(page), idxBefore + 2)
+      await page.locator('.cd-back').click()
+      await waitRegistry(page)
+      assert.equal(await historyIdx(page), idxBefore + 2, '«←» — шаги назад по истории, а не новая запись')
+      assert.deepEqual(await snapshot(page), before, '«←» после «Основного договора»: вид реестра на месте')
+
+      // Реестр → ДС → «Основной договор» → дерево ДС (то же ДС) → «←»: три шага назад.
+      await dsLink().click()
+      await onCard(dsPath)
+      await rootLink.click()
+      await onCard(rootPath)
+      await treeDs().click()
+      await onCard(dsPath)
+      assert.equal(await historyIdx(page), idxBefore + 5)
+      await page.locator('.cd-back').click()
+      await waitRegistry(page)
+      assert.equal(await historyIdx(page), idxBefore + 5)
+      assert.deepEqual(await snapshot(page), before, '«←» после дерева ДС: вид реестра на месте')
+
+      // «Назад» браузера из такой цепочки по-прежнему на запись назад: карточка ДС, не реестр.
+      await dsLink().click()
+      await onCard(dsPath)
+      await rootLink.click()
+      await onCard(rootPath)
+      await back(page)
+      await onCard(dsPath)
+
+      // Карточка открыта не из реестра (прямой адрес): ссылки внутри карточек признака не получают, «←» — чистый реестр новой записью.
+      await go(page, dsPath)
+      await onCard(dsPath)
+      await rootLink.click()
+      await onCard(rootPath)
+      await treeDs().click()
+      await onCard(dsPath)
+      const idxCard = await historyIdx(page)
+      await page.locator('.cd-back').click()
+      await waitRegistry(page)
+      assert.equal(await historyIdx(page), idxCard + 1, 'без реестра в начале цепочки — переход вперёд к реестру')
+      await clean(page, '«←» без fromRegistry после перехода внутри карточек — чистый реестр')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
