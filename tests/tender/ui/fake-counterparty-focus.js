@@ -23,6 +23,7 @@
 import { createCounterpartyFocusClient } from '../../../src/api/counterpartyFocusClient'
 // Тот же экземпляр модуля событий, что у вкладки: «импорт применён» отправляется отсюда (диалог импорта — шаг C2).
 import { emitFocusImportApplied } from '../../../src/components/counterparty/focus/focusEvents'
+import { createImportsFake } from './fake-counterparty-focus-imports.js'
 
 const params = new URLSearchParams(location.search)
 const LATENCY = Number(params.get('focusLatency') || 0)
@@ -79,14 +80,7 @@ const bytesOf = (text) => new TextEncoder().encode(text).length
 const jobs = {}
 const jobKeys = {}
 const uuid = (n) => `9a000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-const user = () => String(window.__testRole?.user?.id ?? '')
-function jobView(job) {
-  return {
-    jobId: job.jobId, status: job.status, reportDate: job.reportDate, fileName: job.fileName, fileSize: job.fileSize,
-    attempts: job.attempts, maxAttempts: 3, createdAt: job.createdAt, startedAt: job.startedAt, finishedAt: job.finishedAt,
-    errorCode: job.errorCode, result: job.result, skips: job.skips,
-  }
-}
+const user = () => String(window.__focusServerUser ?? window.__testRole?.user?.id ?? '')
 
 function answer(body, status = 200, extra = {}) {
   const text = JSON.stringify(body)
@@ -94,6 +88,16 @@ function answer(body, status = 200, extra = {}) {
 }
 const failWith = (status, code, text = 'Сбой синтетического сервера') => answer({ error: text, code }, status)
 const notFound = () => failWith(404, 'OSP_NOT_FOUND', 'Не найдено')
+
+// Задания импорта (шаг C2) — fake-counterparty-focus-imports.js; успех задания кладёт вымышленный отчёт в карточки из applies.
+const imports = createImportsFake({
+  answer, failWith, notFound, user, jobs, jobKeys, uuid,
+  applyReport: (id, reportDate) => {
+    const card = cardOf(id)
+    card.report = makeReport(id, { reportDate, company: { status: `Обновлено импортом ${reportDate} (вымышленный отчёт ${id})` } })
+    card.version = nextVersion()
+  },
+})
 
 function cardAnswer(id, version) {
   const card = cardOf(id)
@@ -122,34 +126,8 @@ function route(request, url) {
       return cardAnswer(id, version)
     } }
   }
-  if (method === 'POST' && path === '/imports') {
-    return { kind: 'import', id: null, version: null, respond: () => {
-      const headers = new Headers(request.headers)
-      if (headers.get('x-osp-expected-user') !== user()) return failWith(409, 'OSP_SESSION_MISMATCH')
-      const key = headers.get('idempotency-key')
-      if (key && jobKeys[key]) return answer({ jobId: jobKeys[key], status: jobs[jobKeys[key]].status, repeated: true })
-      const jobId = uuid(Object.keys(jobs).length + 1)
-      const now = new Date().toISOString()
-      jobs[jobId] = {
-        jobId, status: 'queued', reportDate: headers.get('x-focus-report-date'), fileName: decodeURIComponent(headers.get('x-focus-file-name') || ''),
-        fileSize: request.body?.size ?? null, attempts: 0, createdAt: now, startedAt: null, finishedAt: null, errorCode: null, result: null,
-        skips: { total: 0, items: [], nextAfter: null },
-      }
-      if (key) jobKeys[key] = jobId
-      return answer({ jobId, status: 'queued' }, 202, { location: `/api/counterparty-focus/imports/${jobId}` })
-    } }
-  }
-  const jobMatch = /^\/imports\/([^/]+)$/.exec(path)
-  if (method === 'GET' && jobMatch) {
-    return { kind: 'job', id: decodeURIComponent(jobMatch[1]), version: null, respond: () => {
-      const job = jobs[decodeURIComponent(jobMatch[1])]
-      return job ? answer(jobView(job)) : notFound()
-    } }
-  }
-  if (method === 'GET' && path === '/imports') {
-    const key = url.searchParams.get('idempotencyKey')
-    return { kind: 'find', id: key, version: null, respond: () => (key && jobKeys[key] ? answer({ jobId: jobKeys[key] }) : notFound()) }
-  }
+  const imported = imports.route(request, url, path, method)
+  if (imported) return imported
   return { kind: 'other', id: null, version: null, respond: () => failWith(404, null) }
 }
 
@@ -169,6 +147,7 @@ async function fakeFetch(input, init = {}) {
   let result = null
   let thrown = null
   try { result = entry.respond() } catch (error) { thrown = error }
+  if (entry.gate) await entry.gate(signal) // удержание ответа на запрос импорта (fake-counterparty-focus-imports.js)
   const card = entry.kind === 'card' ? cardOf(entry.id) : null
   if (card?.hold) {
     record.held = true
@@ -220,6 +199,7 @@ window.__focusFake = {
   setJob(jobId, patch) { Object.assign(jobs[jobId], patch) },
   user,
 }
+window.__focusImports = imports.api
 
 export const counterpartyFocus = createCounterpartyFocusClient({ fetchImpl: fakeFetch })
 // Как в src/api/counterpartyFocus.js: отчёты есть только на новом портале; ?focusOldPortal=1 — «старый портал».

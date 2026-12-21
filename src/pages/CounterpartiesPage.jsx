@@ -33,6 +33,8 @@ import {
   WORK_TYPE_DIVISIONS, WORK_TYPE_DIVISION_LABEL, divisionByWorkType, divisionCounts, hasDivisionColumn,
   matchesDivisions, mergeDivisions, splitWorkTypes, workTypeDivisionSaveError, workTypesDivisions,
 } from '../utils/workTypeDivisions'
+import { counterpartyFocusAvailable } from '../api/counterpartyFocus'
+import { FocusImportDialog } from '../components/counterparty/focus'
 import './CounterpartiesPage.css'
 import '../components/GeneralInfo.css'
 
@@ -263,6 +265,8 @@ function CounterpartiesPage() {
   const [showCounterpartyModal, setShowCounterpartyModal] = useState(false)
   const [showContactModal, setShowContactModal] = useState(false)
   const [showImportInstructionsModal, setShowImportInstructionsModal] = useState(false)
+  const [showImportDialog, setShowImportDialog] = useState(false) // выбор сценария импорта и загрузка выгрузки Контур.Фокуса
+  const importButtonRef = useRef(null)
   const [editingCounterparty, setEditingCounterparty] = useState(null)
   const [selectedCounterparty, setSelectedCounterparty] = useState(null)
   const [editingContact, setEditingContact] = useState(null)
@@ -1205,7 +1209,9 @@ function CounterpartiesPage() {
   }
 
   const handleImportClick = () => {
-    setShowImportInstructionsModal(true)
+    // Новый портал: сначала выбор сценария («Реквизиты контрагентов» или «Контур.Фокус»); иначе — прежний импорт реквизитов.
+    if (counterpartyFocusAvailable()) setShowImportDialog(true)
+    else setShowImportInstructionsModal(true)
   }
 
   const handleExportToExcel = () => {
@@ -1797,7 +1803,7 @@ function CounterpartiesPage() {
               {canEditCp && (
                 <>
                   <button className="btn-add" onClick={handleAddNewCounterparty}>+ Добавить</button>
-                  <button className="btn-import" onClick={handleImportClick} disabled={importing}>
+                  <button className="btn-import" onClick={handleImportClick} disabled={importing} ref={importButtonRef}>
                     {importing ? '...' : 'Импорт'}
                   </button>
                 </>
@@ -3216,6 +3222,15 @@ function CounterpartiesPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Выбор сценария импорта и загрузка выгрузки Контур.Фокуса (новый портал) */}
+      {showImportDialog && (
+        <FocusImportDialog
+          opener={importButtonRef.current}
+          onClose={() => setShowImportDialog(false)}
+          onChooseRequisites={() => setShowImportInstructionsModal(true)}
+        />
       )}
 
       {/* Modal с инструкцией по импорту */}
