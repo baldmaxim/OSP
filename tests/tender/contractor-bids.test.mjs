@@ -596,8 +596,8 @@ describe('Книга EstiMat: кабинет подрядчика читает �
     for (const s of samples) {
       const ws = kpSheet(s)
       const det = detectKpColumns(ws)
-      // A № п/п, B КОД, D наименование, F ед. изм., G объём; H «Коэф. расхода» — не «расход»: поля consumption нет.
-      assert.deepEqual(det.columns, { num: 0, code: 1, name: 3, unit: 5, volume: 6, consumption: null }, s.name)
+      // A № п/п, B КОД, D наименование, F ед. изм., G объём; H «Коэф. расхода» — не «расход»: поля consumption нет, колонка — factor.
+      assert.deepEqual(det.columns, { num: 0, code: 1, name: 3, unit: 5, volume: 6, consumption: null, factor: 7 }, s.name)
       assert.equal(det.headerRow, 8, s.name)
       assert.equal(parseKpSheet(ws, det).consumptionFactor, false, s.name)
 
@@ -707,8 +707,26 @@ describe('Разбор «КП»: причины пропуска наимено�
       ],
     }).Sheets['КП']
     const det = detectKpColumns(ws)
-    assert.deepEqual(det.columns, { num: 0, code: 1, name: 2, unit: 3, volume: 4, consumption: 6 }, '«Коэф.» — не consumption')
+    assert.deepEqual(det.columns, { num: 0, code: 1, name: 2, unit: 3, volume: 4, consumption: 6, factor: 5 }, '«Коэф.» — factor, не consumption')
     assert.deepEqual(parseKpSheet(ws, det).rows.filter((x) => x.type === 'material').map((x) => x.volume), [120, 52.5])
+  })
+
+  it('«Общий расход (с коэффициентом потерь)» — по-прежнему расход: «Коэф.» — только заголовок, который с этого слова начинается', () => {
+    const ws = book({
+      'КП': [
+        ['№ п/п', 'КОД', 'Наименование затрат', 'Ед. изм.', 'Объем по виду работ', 'Общий расход (с коэффициентом потерь)'],
+        ['1', 'Р', 'Прокладка кабеля', 'м', 100, ''],
+        ['', 'Мат', 'Кабель ВВГ', 'м', 100, 105],
+      ],
+    }).Sheets['КП']
+    const det = detectKpColumns(ws)
+    assert.deepEqual(det.columns, { num: 0, code: 1, name: 2, unit: 3, volume: 4, consumption: 5, factor: null })
+    assert.deepEqual(parseKpSheet(ws, det).rows.filter((x) => x.type === 'material').map((x) => x.volume), [105])
+    // «Коэффициент расхода» и «Коэф. расхода» (с пробелами и регистром) — коэффициент.
+    for (const head of ['Коэффициент расхода', '  КОЭФ. расхода', 'коэф']) {
+      const w = book({ x: [['№ п/п', 'КОД', 'Наименование затрат', 'Объем по виду работ', head]] }).Sheets.x
+      assert.deepEqual([detectKpColumns(w).columns.consumption, detectKpColumns(w).columns.factor], [null, 4], head)
+    }
   })
 
   it('«Коэф. расхода» без «Общий расход»: объём материала — «Объём по виду работ» (G книги EstiMat), коэффициент объёмом не становится даже в малой книге', () => {
