@@ -95,9 +95,11 @@ describe('estimat-cli probe против поддельного EstiMat', () => 
   it('ключ годится: роль, права, охват, срок, волна EstiMat, число проектов; код 0', async () => {
     fake.seedProject({ n: 1 })
     fake.seedProject({ n: 2 })
+    fake.state.role = 'engineer'
     assert.equal(await run(['probe']), 0)
     const text = out.join('\n')
-    assert.match(text, /ключ принят, роль rp, API 1\.18\.0, контракт c0ffee00c0ff…/)
+    assert.match(text, /ключ принят, роль engineer, API 1\.18\.0, контракт c0ffee00c0ff…/)
+    assert.doesNotMatch(text, /WARN роль/)
     assert.match(text, /нужные есть/)
     assert.match(text, /Охват ключа: все объекты/)
     assert.match(text, /Срок ключа: бессрочный/)
@@ -125,13 +127,15 @@ describe('estimat-cli probe против поддельного EstiMat', () => 
     assert.equal(await run(['probe', '--project', seed.projectId]), 0)
     assert.match(out.join('\n'), /Проект 100004: сметы нет/)
   })
-  it('нет права роли — FAIL с перечнем, код 4; сужение и срок ключа — WARN', async () => {
+  it('нет права роли — FAIL с перечнем и ролью engineer, код 4; чужая роль, сужение и срок ключа — WARN', async () => {
     fake.state.scopes = ['estimates:read']
     fake.state.projectId = fake.seedProject().projectId
     fake.state.expiresAt = '2027-01-01T00:00:00.000Z'
     assert.equal(await run(['probe']), 4)
     const text = out.join('\n')
-    assert.match(text, /FAIL нет прав: vor:read, catalog:read/)
+    assert.match(text, /FAIL нет прав: vor:read, catalog:read — нужна роль engineer, «Инженер-сметчик»/)
+    assert.match(text, /WARN роль rp: живые ВОР служба включает только с ролью engineer/)
+    assert.doesNotMatch(text, /роль rp \(/, 'подсказка не советует роль УОК-офиса')
     assert.match(text, /WARN ключ сужен до одного объекта/)
     assert.match(text, /WARN ключ действует до 2027-01-01/)
     noSecrets()

@@ -707,7 +707,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 | Файл | Что делает |
 |---|---|
 | [src/lib/estimatClient.js](src/lib/estimatClient.js), [src/lib/estimatApi.js](src/lib/estimatApi.js) | Исходящий HTTP только GET, проверка контракта/DTO, ключ в Authorization, точные допустимые хосты, без перенаправлений, ограничения времени и размера, Retry-After и recovery |
-| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий последовательный limiter (45/мин по умолчанию, 1–60, burst 1), проверка ключа, scopes, схемы и `getVorContent`; отдельный признак книги ВОР `getVorBook` (`bookAvailable`, `releaseBook`) и `readBook` — скачивание книги вне очереди содержимого; отмена при остановке службы |
+| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий последовательный limiter (45/мин по умолчанию, 1–60, burst 1), проверка ключа и scopes по `/capabilities`, схемы и наличия `getVorContent` по `openapi.json`; отдельный признак книги ВОР `getVorBook` по тому же `openapi.json` (`bookAvailable`, `releaseBook`) и `readBook` — скачивание книги вне очереди содержимого; отмена при остановке службы |
 | [src/lib/estimatLiveStore.js](src/lib/estimatLiveStore.js), [src/lib/estimatLiveJobs.js](src/lib/estimatLiveJobs.js) | Опрос источников, атомарный кэш DTO с контрольной суммой, ETag и временем успешного чтения; базисы и состояние связи |
 | [src/routes/estimat.js](src/routes/estimat.js), [src/routes/estimatIntegration.js](src/routes/estimatIntegration.js), [src/routes/estimatLive.js](src/routes/estimatLive.js) | Административная привязка объекта, входящие связи по отдельному ключу и актору, защищённые чтение/проверка/отвязка под фактическими правами сотрудника |
 | [src/lib/estimatReleaseStore.js](src/lib/estimatReleaseStore.js), [src/routes/estimatRelease.js](src/routes/estimatRelease.js), [../../src/utils/estimatVorBook.js](../../src/utils/estimatVorBook.js) | Принятие, идемпотентный выпуск и самопроверка XLSX, разрешённое скачивание и компактные уведомления; общий генератор книги, без сметных цен |
@@ -733,7 +733,9 @@ EstiMat (роль `engineer`, не УОК-офис `rp`), права `estimates:
 Нет операции в спецификации EstiMat — живые ВОР работают, сводка отдаёт `releaseBook: 'not_in_api'`.
 Прочие настройки — `osp-api.env.example`.
 
-**Проверка готовности.** Схема, ключ и контракт проверяются при запуске и раз в 5 минут (после неудачи — через 30 с);
+**Проверка готовности.** Схема, ключ и контракт проверяются при запуске и раз в 5 минут (после неудачи — через 30 с):
+роль, права, срок, версию API и отпечаток контракта ключа даёт `GET /capabilities`, наличие операций `getVorContent` и
+`getVorBook` — только `openapi.json` (в `/capabilities` списка операций нет);
 схему дополнительно проверяет каждый запрос. Интеграцию выключают доказанно отсутствующая схема (`42P01`, `42883`,
 `3F000`, `42703`, откат миграции) и отказ ключа. Временный сбой БД (обрыв, лимит соединений) даёт `db_error`, пока
 длится, но подтверждённый ключ не снимает: готовность возвращается с первой удачной проверкой схемы, фоновая
@@ -764,7 +766,7 @@ UUID `Idempotency-Key`, оба маршрута возвращают `X-Correlat
 
 | Метод и путь | Тело / результат |
 |---|---|
-| GET /api/integration/v1/tenders | `?estimatProjectId=<uuid>&active=true[&q=…][&cursor=…]`, только доступные актору активные тендеры связанного проекта и их метаданные/слоты, без цен |
+| GET /api/integration/v1/tenders | `?estimatProjectId=<uuid>&active=true[&q=…][&cursor=…]`, только доступные актору активные тендеры связанного проекта и их метаданные/слоты, без цен. Курсор `v:2` хранит отпечаток `q`, а не текст: не длиннее 296 знаков при любом `q`; `v:1` с текстом внутри принимается на переходный период |
 | POST /api/integration/v1/tenders/:tenderId/vor-links | `estimatProjectId`, `estimateId`, `sourceVorId`, `sourceContentToken`, `targetVorId`, `expectedTargetVersion`, `replaceConfirmed`, `name`, `actorName`; новый слот задаётся `targetVorId:null` и именем, замена — с ожидаемой версией и явным подтверждением. Точный повтор ключа возвращает тот же подтверждённый результат |
 
 **Создание и замена связи с ВОР — только из EstiMat по этим двум адресам.** В ОСП нет выбора/подключения
