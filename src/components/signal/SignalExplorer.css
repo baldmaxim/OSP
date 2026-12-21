@@ -1,0 +1,134 @@
+/* «Экспорт в Signal» как проводник (SignalExplorer.jsx; утверждённое превью П3). Классы sgx-; основа — srd- из SignalReviewDialog.css
+   (кнопки 32px, поля, подписи) и srd-up- из SignalUploadDialog.css (метка «новая», ошибка поля). Дерево окна сверки (SignalTree.jsx) не затронуто.
+   Контраст текста — не ниже 4,5:1 в обеих темах; на телефоне (до 640px) — одна панель, кнопки 40px. */
+.srd-up-modal.sgx-modal { width: min(60rem, 100%); }
+
+/* Строка пути: «Вверх», крошки, «Новая папка». */
+.sgx-bar { display: flex; align-items: center; gap: 0.5rem; margin: 0.25rem 0 0.5rem; }
+.sgx-up { flex: none; width: 2rem; padding: 0; justify-content: center; }
+.sgx-crumbs {
+  display: flex; align-items: center; flex-wrap: nowrap; gap: 0.125rem; flex: 1 1 auto; min-width: 0;
+  min-height: 2rem; padding: 0 0.5rem; border: 1px solid var(--border-color); border-radius: 6px;
+  background: var(--bg-secondary); overflow-x: auto; scrollbar-width: thin;
+}
+.sgx-crumb {
+  flex: none; max-width: 16rem; padding: 0.125rem 0.375rem; border: 0; border-radius: 4px; background: none;
+  color: var(--text-primary); font: inherit; font-size: 0.8125rem; line-height: 1.125rem; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sgx-crumb:hover { background: var(--hover-bg); }
+.sgx-crumb[aria-current='location'] { font-weight: 600; cursor: default; }
+.sgx-crumb:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
+.sgx-crumb-sep { flex: none; color: var(--text-tertiary); }
+.sgx-crumb-new { display: inline-flex; align-items: center; flex: none; gap: 0.125rem; }
+.sgx-crumb-new .srd-up-new { margin: 0; }
+.sgx-crumb-drop { width: 1.5rem; height: 1.5rem; min-height: 0; padding: 0; justify-content: center; }
+
+/* Две панели: дерево папок и содержимое папки. */
+.sgx-panes {
+  display: grid; grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr); gap: 0;
+  height: min(22rem, 46vh); border: 1px solid var(--border-color); border-radius: 8px; overflow: hidden;
+  background: var(--bg-secondary);
+}
+.sgx-tree { overflow: auto; padding: 0.375rem; border-right: 1px solid var(--border-color); background: var(--bg-primary); }
+.sgx-tree ul { list-style: none; margin: 0; padding: 0; }
+.sgx-tree ul ul { padding-left: 0.875rem; }
+.sgx-node { display: flex; align-items: center; gap: 0.125rem; }
+.sgx-twisty {
+  display: inline-flex; flex: none; align-items: center; justify-content: center; width: 1.25rem; height: 1.5rem;
+  padding: 0; border: 0; background: none; color: var(--text-tertiary); cursor: pointer;
+}
+.sgx-twisty[aria-expanded='true'] svg { transform: rotate(90deg); }
+.sgx-twisty:disabled { visibility: hidden; }
+.sgx-tree-btn {
+  display: flex; align-items: center; gap: 0.375rem; flex: 1 1 auto; min-width: 0; padding: 0.1875rem 0.375rem;
+  border: 0; border-radius: 4px; background: none; color: var(--text-primary); font: inherit; font-size: 0.8125rem;
+  line-height: 1.125rem; text-align: left; cursor: pointer;
+}
+.sgx-tree-btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sgx-tree-btn:hover { background: var(--hover-bg); }
+.sgx-tree-btn.is-current { background: color-mix(in srgb, var(--primary-color) 14%, var(--bg-secondary)); font-weight: 600; }
+.sgx-tree-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+
+.sgx-list { overflow: auto; }
+.sgx-list table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 0.8125rem; line-height: 1.125rem; }
+.sgx-list thead th {
+  position: sticky; top: 0; z-index: 1; padding: 0.375rem 0.625rem; border-bottom: 1px solid var(--border-color);
+  background: var(--bg-tertiary); color: var(--text-secondary); font-size: 0.75rem; font-weight: 500; text-align: left;
+}
+.sgx-list thead th + th { border-left: 1px solid var(--table-divider, var(--border-color)); }
+.sgx-list .sgx-c-type { width: 7.5rem; }
+.sgx-list tbody td { padding: 0.3125rem 0.625rem; border-bottom: 1px solid var(--border-color); vertical-align: middle; }
+.sgx-list tbody td + td { border-left: 1px solid var(--table-divider, var(--border-color)); color: var(--text-secondary); }
+.sgx-row-folder { cursor: pointer; }
+.sgx-row-folder:hover { background: var(--hover-bg); }
+.sgx-open {
+  display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0; border: 0; background: none;
+  color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
+}
+.sgx-open:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; border-radius: 3px; }
+.sgx-name { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.sgx-name > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sgx-row-file { color: var(--text-secondary); }
+.sgx-row-file .sgx-name { color: var(--text-primary); }
+.sgx-row-file.is-same { background: color-mix(in srgb, #eab308 16%, var(--bg-secondary)); }
+.sgx-row-file.is-same .sgx-same { margin-left: auto; flex: none; color: #92400e; font-size: 0.6875rem; font-weight: 600; }
+[data-theme='dark'] .sgx-row-file.is-same .sgx-same { color: #fcd34d; }
+.sgx-empty { padding: 1.25rem 0.75rem; color: var(--text-secondary); text-align: center; }
+
+/* Значки: папка и файл с меткой расширения. */
+.sgx-ic-folder { flex: none; color: #ca8a04; }
+[data-theme='dark'] .sgx-ic-folder { color: #facc15; }
+.sgx-ext {
+  display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 2.25rem; height: 1.125rem;
+  padding: 0 0.25rem; border-radius: 3px; background: #64748b; color: #fff; font-size: 0.625rem; font-weight: 700;
+  letter-spacing: 0.02em; line-height: 1;
+}
+.sgx-ext.is-pdf { background: #b91c1c; }
+.sgx-ext.is-xls { background: #15803d; }
+.sgx-ext.is-doc { background: #1d4ed8; }
+.sgx-ext.is-dwg { background: #7c3aed; }
+
+/* Новая папка — строка ввода в начале списка. */
+.sgx-new-row td { background: color-mix(in srgb, var(--primary-color) 7%, var(--bg-secondary)); }
+.sgx-new-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+.sgx-new-form .srd-input { flex: 1 1 12rem; min-width: 0; }
+.sgx-new-err { flex: 1 1 100%; }
+
+/* Низ: имя в Signal и подсказка о совпадении. */
+.sgx-name-field { margin-top: 0.625rem; }
+.sgx-hint {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.625rem; margin: 0.375rem 0 0; padding: 0.375rem 0.625rem;
+  border: 1px solid color-mix(in srgb, #ca8a04 55%, transparent); border-left-width: 3px; border-radius: 6px;
+  background: color-mix(in srgb, #eab308 12%, var(--bg-secondary)); font-size: 0.8125rem; line-height: 1.125rem;
+}
+.sgx-dest { margin: 0.5rem 0 0; color: var(--text-secondary); font-size: 0.75rem; line-height: 1rem; overflow-wrap: anywhere; }
+.sgx-dest b { color: var(--text-primary); font-weight: 600; }
+
+/* Телефон: окно на весь экран (srd-), одна панель — содержимое папки; дерево скрыто, вверх — кнопкой и крошками. */
+@media (max-width: 640px) {
+  .sgx-panes { grid-template-columns: minmax(0, 1fr); height: auto; max-height: none; min-height: 14rem; }
+  .sgx-tree { display: none; }
+  /* Тип на телефоне не нужен — его показывает метка расширения. */
+  .sgx-list .sgx-c-type, .sgx-list thead th:nth-child(2), .sgx-list tbody td:nth-child(2) { display: none; }
+  .sgx-list table { table-layout: auto; }
+  /* «Вверх» и «Новая папка» — в строку, путь — во всю ширину под ними. */
+  .sgx-bar { flex-wrap: wrap; }
+  .sgx-crumbs { order: 3; flex: 1 1 100%; }
+  .sgx-new-btn { margin-left: auto; }
+  .sgx-up { width: 2.5rem; }
+  /* Строки списка — цель нажатия не ниже 40px. */
+  .sgx-list tbody td { padding: 0.6875rem 0.625rem; }
+  .sgx-crumbs { min-height: 2.5rem; }
+  .sgx-crumb { min-height: 2rem; }
+}
+
+/* Строки состояния: чтение дерева и списка, ошибка с «Повторить», подсказки под таблицей. */
+.sgx-tree-note { margin: 0; padding: 0.25rem 0.375rem; color: var(--text-secondary); font-size: 0.8125rem; line-height: 1.125rem; list-style: none; }
+.sgx-note { padding: 0.375rem 0.625rem; color: var(--text-secondary); font-size: 0.8125rem; line-height: 1.125rem; }
+.sgx-list tbody td.sgx-note, .sgx-list tbody td.sgx-empty { border-left: 0; }
+.sgx-crumb-item { display: inline-flex; align-items: center; flex: none; gap: 0.125rem; }
+.sgx-crumb-hint { padding: 0 0.375rem; color: var(--text-secondary); font-size: 0.8125rem; }
+.sgx-list:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+.sgx-open:disabled, .sgx-tree-btn:disabled, .sgx-crumb:disabled { cursor: default; opacity: 0.75; }
+.sgx-crumb:disabled[aria-current='location'] { opacity: 1; }

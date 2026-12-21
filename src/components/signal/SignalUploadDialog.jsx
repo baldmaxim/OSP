@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { signal } from '../../api'
 import { CONTRACTS_REGISTRY_PATH } from '../../utils/contractsHub'
 import { ruDateTime } from '../../utils/signalPathRow'
 import {
-  UPLOAD_MAX_CHAIN, addLink, attemptKeyFor, dropLastLink, pathSegments, pathText, uploadFailure, uploadNameError, uploadOutcome,
+  UPLOAD_MAX_CHAIN, addLink, attemptKeyFor, dropLastLink, pathText, suggestUploadName, uploadFailure, uploadNameError, uploadNameKey, uploadOutcome,
 } from '../../utils/signalUpload'
-import { TargetBranch } from './SignalTree'
+import SignalExplorer from './SignalExplorer'
+import { useExplorerData } from './signalExplorerData'
 import '../SignalReviewDialog.css'
 import './SignalUploadDialog.css'
 
@@ -15,8 +16,10 @@ import './SignalUploadDialog.css'
 // К-12). Окно — в <body>, выше окна заявки (.srd-overlay), на телефоне — на весь экран, кнопки 40px; стили srd- (SignalReviewDialog.css).
 //   <SignalUploadDialog requestId doc context canViewContracts onClose onUploaded [returnFocus] />
 // context — ответ GET /api/signal/requests/:id/upload (договор, текущая ссылка, дата данных); окно заявки читает его один раз.
-// Дерево — только папки объекта договора (src/components/signal/SignalTree.jsx), предвыбора нет. «Новая папка» добавляет звено
-// черновой цепочки внутри выбранной папки (до пяти), «✕» убирает последнее; в Signal они уходят только по «Загрузить файл».
+// Папку выбирают «как в проводнике» (SignalExplorer: крошки, дерево папок, содержимое папки со списком файлов из снимка; файл выбрать нельзя),
+// предвыбора нет: папка назначения — та, в которую вошли. «Новая папка» добавляет звено черновой цепочки внутри неё (до пяти), «✕» убирает
+// последнее; в Signal они уходят только по «Загрузить файл». Файл с тем же именем в выбранной папке (по снимку) подсвечен, а у поля «Имя в Signal» —
+// предложение «… (2)»; окончательно имя проверяет сервер (409 name_taken и suggestedName).
 // Ход: пока идёт запрос — «Загрузка в Signal…», окно не закрывается. Отказ — шаг и причина; «Повторить» и «Проверить» шлют тот же
 // ключ (сервер не создаст второй файл), изменили папку, цепочку или имя — новый ключ; «Данные изменились» — окно перечитывает
 // контекст и следующая попытка идёт с новым ключом. Итог — текст и ↗ на файл; противоречие с договором (Р-9) — предупреждение;
@@ -44,13 +47,22 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
   const [failure, setFailure] = useState(null)
   const [notice, setNotice] = useState('')
   const [result, setResult] = useState(null)
+  const [uploadedPath, setUploadedPath] = useState('')
 
-  const loadPage = useCallback((opts) => signal.upload.folders(requestId, { parentId: opts.parentId, after: opts.after }), [requestId])
-  const canPickFolder = useCallback(() => !busy && !result, [busy, result])
+  const data = useExplorerData(requestId, { filesEnabled: ctx?.filesList === true })
 
-  const draftError = adding && draft.trim() ? uploadNameError(draft) : null
+  // Имя первого звена цепочки не должно совпадать с подпапкой выбранной папки (по снимку): такую папку открывают, а не создают.
+  const siblings = folder && !chain.length ? (data.children(folder.nodeId)?.items || []).map((n) => n.name) : []
+  const draftError = adding && draft.trim()
+    ? uploadNameError(draft) || (siblings.some((n) => uploadNameKey(n) === uploadNameKey(draft)) ? `«${draft.trim()}» уже есть в этой папке — откройте её` : null)
+    : null
   const fileError = uploadNameError(fileName)
   const canUpload = !!folder && !fileError && !adding && !busy && !result
+  // Совпадение имени с файлом выбранной папки по снимку (подсказка до загрузки; список — только если база его отдаёт).
+  const listed = folder && !chain.length ? data.files(folder.nodeId) : null
+  const taken = listed?.status === 'ready' ? listed.items.map((f) => f.name) : []
+  const sameHere = !fileError && taken.some((n) => uploadNameKey(n) === uploadNameKey(fileName))
+  const suggestion = sameHere ? suggestUploadName(fileName.trim(), taken) : null
 
   const focusBack = () => {
     const back = typeof returnFocus === 'function' ? returnFocus() : returnFocus
@@ -87,12 +99,17 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
     return () => document.removeEventListener('keydown', onKey, true)
   })
 
-  const pick = (node) => {
-    setFolder({ nodeId: node.nodeId, name: node.name, path: node.path })
+  // Вошли в папку (или «вверх» из верхней — folder: null): она и есть папка назначения, черновая цепочка относилась к прежней и сбрасывается.
+  const openFolder = (node) => {
+    setFolder(node ? { nodeId: node.nodeId, name: node.name, path: node.path } : null)
+    setChain([])
+    setAdding(false)
+    setDraft('')
     setFailure(null)
   }
+  const dropLink = () => { setChain(dropLastLink); setFailure(null) }
   const confirmDraft = () => {
-    if (uploadNameError(draft) || chain.length >= UPLOAD_MAX_CHAIN) return
+    if (draftError || uploadNameError(draft) || chain.length >= UPLOAD_MAX_CHAIN) return
     setChain((c) => addLink(c, draft))
     setDraft('')
     setAdding(false)
@@ -105,6 +122,7 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
       const fresh = await signal.upload.context(requestId)
       if (!mounted.current) return
       setCtx(fresh)
+      data.reset()
       attemptRef.current = null
       setNotice('Данные договора обновлены — проверьте и загрузите снова')
     } catch (err) {
@@ -125,8 +143,10 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
     try {
       const res = await signal.upload.send(requestId, { ...body, idempotencyKey: attemptRef.current.key })
       if (!mounted.current) return
+      const path = `${pathText(folder, chain).replace(/ \(новая\)/g, '')} / ${body.fileName}`
       setResult(res)
-      onUploaded?.(res, { path: `${pathText(folder, chain).replace(/ \(новая\)/g, '')} / ${body.fileName}` })
+      setUploadedPath(path)
+      onUploaded?.(res, { path })
     } catch (err) {
       if (!mounted.current) return
       const f = uploadFailure(err)
@@ -142,7 +162,14 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
   const linkChoice = ctx?.linkChoice === true
   const linking = !linkChoice || linkWanted
   const current = ctx?.signalLink ? (ctx.current?.path || ctx.signalLink) : null
-  const segments = pathSegments(folder, chain)
+  const destination = folder ? [folder.path || folder.name, ...chain].join(' / ') : ''
+  const draftProps = {
+    adding, value: draft, error: draftError, inputRef: draftRef,
+    onStart: () => setAdding(true),
+    onChange: setDraft,
+    onConfirm: confirmDraft,
+    onCancel: () => { setAdding(false); setDraft('') },
+  }
 
   const body = (
     <div className="srd srd-up">
@@ -169,73 +196,11 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
       )}
       {linkChoice && !linking && !result && <p className="srd-muted srd-up-nolink">Ссылка договора не изменится: файл только загрузится в Signal</p>}
 
-      <div className="srd-up-path" aria-live="polite">
-        <span className="srd-k">Путь в Signal</span>
-        {segments.length ? (
-          <span className="srd-v srd-up-crumbs" title={pathText(folder, chain)}>
-            {segments.map((s, i) => (
-              <span key={i} className="srd-up-crumb">
-                {i > 0 && <span className="srd-up-sep" aria-hidden="true"> / </span>}
-                <span className="srd-path">{s.text}</span>
-                {s.isNew && <span className="srd-up-new">новая</span>}
-              </span>
-            ))}
-          </span>
-        ) : <span className="srd-v srd-muted">Выберите папку в дереве</span>}
-      </div>
-
       {!result && (
         <>
-          <div className="srd-tree srd-up-tree" role="region" aria-label="Папки Signal">
-            <TargetBranch loadPage={loadPage} onPick={pick} canPick={canPickFolder} selectedId={folder?.nodeId ?? null} emptyText="Нет папок" />
-          </div>
+          <SignalExplorer data={data} folder={folder} chain={chain} fileName={fileName} draft={draftProps} locked={busy} onFolder={openFolder} onDropLink={dropLink} />
 
-          <div className="srd-up-chain" role="group" aria-label="Новые папки">
-            {chain.length > 0 && (
-              <ol className="srd-up-links">
-                {chain.map((name, i) => (
-                  <li key={`${i}-${name}`} className="srd-up-link">
-                    <span className="srd-path">{name}</span><span className="srd-up-new">новая</span>
-                    {i === chain.length - 1 && (
-                      <button type="button" className="srd-btn is-quiet srd-up-drop" aria-label={`Убрать новую папку ${name}`} disabled={busy}
-                        onClick={() => { setChain(dropLastLink); setFailure(null) }}>✕</button>
-                    )}
-                  </li>
-                ))}
-              </ol>
-            )}
-            {adding ? (
-              <div className="srd-up-add">
-                <label className="srd-field">
-                  <span className="srd-k">Имя новой папки</span>
-                  <input
-                    ref={draftRef}
-                    type="text"
-                    className="srd-input"
-                    value={draft}
-                    maxLength={300}
-                    aria-invalid={!!draftError}
-                    aria-describedby={draftError ? `${titleId}-draft` : undefined}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); confirmDraft() } }}
-                    spellCheck={false}
-                  />
-                </label>
-                {draftError && <span id={`${titleId}-draft`} className="srd-up-err">{draftError}</span>}
-                <div className="srd-panel-actions">
-                  <button type="button" className="srd-btn" disabled={!draft.trim() || !!draftError} onClick={confirmDraft}>Добавить</button>
-                  <button type="button" className="srd-btn is-quiet" onClick={() => { setAdding(false); setDraft('') }}>Отмена</button>
-                </div>
-              </div>
-            ) : (
-              <button type="button" className="srd-btn" disabled={!folder || busy || chain.length >= UPLOAD_MAX_CHAIN} onClick={() => setAdding(true)}>
-                Новая папка
-              </button>
-            )}
-            {chain.length >= UPLOAD_MAX_CHAIN && <span className="srd-muted">Не больше {UPLOAD_MAX_CHAIN} новых папок</span>}
-          </div>
-
-          <label className="srd-field srd-up-field">
+          <label className="srd-field srd-up-field sgx-name-field">
             <span className="srd-k">Имя в Signal</span>
             <input
               type="text"
@@ -250,6 +215,15 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
             />
           </label>
           {fileError && <span id={`${titleId}-file`} className="srd-up-err">{fileError}</span>}
+          {sameHere && (
+            <div className="sgx-hint" role="status">
+              <span>В этой папке уже есть «{fileName.trim()}».</span>
+              {suggestion && <button type="button" className="srd-btn" disabled={busy} onClick={() => { setFileName(suggestion); setFailure(null) }}>Взять «{suggestion}»</button>}
+            </div>
+          )}
+          <p className="sgx-dest" aria-live="polite">
+            {folder ? <>Загрузить в: <b>{destination}</b>{chain.length > 0 && <> (новые папки: {chain.length})</>}</> : 'Выберите папку в Signal: откройте её в дереве или в списке справа'}
+          </p>
         </>
       )}
 
@@ -279,6 +253,7 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
               )}
             </span>
             {outcome.warning && <small>{outcome.warning}</small>}
+            {uploadedPath && <small>{uploadedPath}</small>}
           </span>
           {canViewContracts && displayId != null && (
             <span className="srd-notice-actions">
@@ -303,7 +278,7 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
       onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) close() }}
       onClick={(e) => e.stopPropagation()}
     >
-      <div ref={modalRef} className="srd-modal srd-up-modal" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={busy}
+      <div ref={modalRef} className="srd-modal srd-up-modal sgx-modal" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={busy}
         onMouseDown={(e) => e.stopPropagation()}>
         {body}
       </div>

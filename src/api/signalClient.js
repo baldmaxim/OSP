@@ -179,6 +179,10 @@ export function createSignalClient({ fetchImpl, newKey = newIdempotencyKey, getT
       context: (requestId) => call(`/api/signal/requests/${encodeURIComponent(requestId)}/upload`, { timeoutMs: 15000 }),
       folders: (requestId, { parentId, after } = {}) => call(`/api/signal/requests/${encodeURIComponent(requestId)}/upload/folders${query({ parentId, after })}`,
         { timeoutMs: 20000 }),
+      // Файлы одной папки (подсказка о совпадении имени): { items: [{ name, ext }], more }; только имя и расширение. Базе без 20270403 сервер
+      // отвечает 503 files_unavailable, а контекст — filesList: false: окно тогда не спрашивает.
+      files: (requestId, { parent } = {}) => call(`/api/signal/requests/${encodeURIComponent(requestId)}/upload/files${query({ parent })}`,
+        { timeoutMs: 20000 }),
       // Попытка на сервере — не дольше 170 с; браузер ждёт чуть дольше (nginx — 180 с).
       send: (requestId, body) => call(`/api/signal/requests/${encodeURIComponent(requestId)}/upload`, { method: 'POST', body, timeoutMs: 185000 }),
     },
