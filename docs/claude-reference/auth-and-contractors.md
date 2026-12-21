@@ -37,7 +37,7 @@
   (`restrictedQueryProblem` в dbGateway.js): только простые сравнения и имена колонок. Новому экрану кабинета или публичной страницы нужен поиск — функция базы, а не фильтр.
 - **Позиции ВОР — с сервера** (`bid_positions`, разбор — [bidPositions.js](server/osp-api/src/lib/bidPositions.js)): `BidWorkspace` с `serverPositions`. Подрядчик от администратора — по-прежнему из файла.
 - **Миграция 20261226** (только база Яндекса, нужны 20261204 и 20261225): `contractor_org_card` с новыми полями и `bid_vor_file`; `migration/yandex/20261226_contractor_org_card_vor_file.sql`, откат — `migration/rollback/20261226_contractor_org_card_vor_file_rollback.sql`. До неё кабинет работает: нет номера, НДС и контактных лиц, скачивание ВОР у учётки с регистрации отвечает ошибкой. Порядок: `migrate`, затем `both`. Тесты — `tests/tender/contractor-self-access-db.test.mjs`, `tests/osp-api/db-gateway.test.mjs`, `contractor-signup-ui.test.mjs`.
-- **Колонки таблицы подрядчику, итог тендера и просмотр по учётке (волна 18.12.2026, миграция 20270402, только база Яндекса).**
+- **Колонки таблицы подрядчику, итог тендера и просмотр по учётке (волна 18.12.2026, миграция 20270404, только база Яндекса).**
   - **`readColumns`** — необязательный раздел `allow-contractor.json`: `{ таблица: [колонки] }`. Таблица остаётся в `tables`, но подрядчик (учётка от
     администратора и с регистрации — всё, что шлюз признал `who.contractor`) обязан перечислить колонки из списка в `select` (без `*`), а условия и `order` —
     только по ним: иначе закрытое значение можно было бы вытянуть фильтром или порядком строк. Проверка —
@@ -56,8 +56,8 @@
     `-- osp:allow` миграции, наложенной скриптом (`applyAnnotations` из `scripts/build-db-allow.mjs`) без копии прода — полная пересборка по проверенной
     копии и `tests/db/gateway-allow.test.mjs` ещё впереди; `db-sections.json` — `read: sensitive`, `call: admin` (сотрудник — только администратор в
     просмотре). Отказавшаяся организация цены и анкету не пишет — `bid_can_edit` (`contractors.md`, «Права, закрытые 18.12.2026»). Откат —
-    `migration/rollback/20270402_contractor_tender_result_rollback.sql` (функции нет, прежнее тело `bid_can_edit`); закрытие имён в шлюзе откатывается образом
-    API. Проверка — `migration/yandex/20270402_contractor_tender_result.check.sql`; порядок: `migrate`, затем `both`. Нет функции в базе — экран показывает
+    `migration/rollback/20270404_contractor_tender_result_rollback.sql` (функции нет, прежнее тело `bid_can_edit`); закрытие имён в шлюзе откатывается образом
+    API. Проверка — `migration/yandex/20270404_contractor_tender_result.check.sql`; порядок: `migrate`, затем `both`. Нет функции в базе — экран показывает
     «Тендер завершён» без ошибки; списки шлюза раньше миграции работают, вызов ответит ошибкой отсутствия функции.
   - **Просмотр «как подрядчик» — по учётке.** Администратор выбирает организацию и её учётку (`AccessRightsTab` → `loadPreviewAccounts`), учётка уходит в
     `RoleContext.startRolePreview(…, { accountId })` и читается как `previewAccountId` (только в просмотре роли «подрядчик»; вне него — `null`). Права на

@@ -416,7 +416,7 @@ describe('права разделов: настоящая карта и спис
     assert.deepEqual([...SECTION_KEYS].sort(), [...uiSections].sort(), 'список разделов = SECTIONS интерфейса')
   })
 
-  it('итог тендера (20270402): подрядчику — да, учётке с регистрации — нет, сотруднику — только администратору; имена в разрешении снабжения закрыты', async () => {
+  it('итог тендера (20270404): подрядчику — да, учётке с регистрации — нет, сотруднику — только администратору; имена в разрешении снабжения закрыты', async () => {
     const { decide, SELF_REGISTERED_ALLOW } = await import(path.join(SERVER, 'src', 'routes', 'dbGateway.js'))
     const contractor = read('allow-contractor.json')
     const map = read('db-sections.json')

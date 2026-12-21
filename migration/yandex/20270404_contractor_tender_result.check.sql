@@ -1,4 +1,4 @@
--- После 20270402_contractor_tender_result: итог тендера для подрядчика (bid_tender_result) и отказ отказавшейся организации в bid_can_edit.
+-- После 20270404_contractor_tender_result: итог тендера для подрядчика (bid_tender_result) и отказ отказавшейся организации в bid_can_edit.
 -- Строки «OK …» / «FAIL …»; выполняется в транзакции миграции (migrate.sh), с отметкой служебной операции.
 with
 res as (select p.prosecdef, p.proconfig, p.prosrc from pg_proc p where p.oid = to_regprocedure('public.bid_tender_result(uuid,uuid)')),

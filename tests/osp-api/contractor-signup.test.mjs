@@ -667,7 +667,7 @@ describe('регистрация подрядчика на настоящей б
     upstream.seen.length = 0
 
     // Каждая таблица и функция портала, кроме короткого списка, — отказ и запрос до базы не доходит. У таблицы со списком колонок
-    // (readColumns, 20270402: имена сотрудников подрядчику закрыты) читаются только они — «*» там отказ.
+    // (readColumns, 20270404: имена сотрудников подрядчику закрыты) читаются только они — «*» там отказ.
     for (const table of Object.keys(allow.tables)) {
       const columns = contractor.readColumns?.[table]
       const res = await app.inject({ method: 'GET', url: `/api/db/${table}?select=${columns ? columns.join(',') : '*'}`, headers: as(c) })

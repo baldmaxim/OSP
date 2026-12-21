@@ -1,4 +1,4 @@
-// Экран тендера подрядчика (поток B2a, миграция 20270402_contractor_tender_result, только база Яндекса) — база:
+// Экран тендера подрядчика (поток B2a, миграция 20270404_contractor_tender_result, только база Яндекса) — база:
 //   • bid_tender_result(p_tender, p_account): вид итога (win / second / summing / restart / closed), «победитель дешевле на N %»
 //     (округление, минимум 1, null при нескольких победителях / без суммы / у победителя дороже / у сумм разного вида),
 //     сумма организации — КП из файла по текущему составу ВОР, иначе расценка с сайта без цен снабжения (решение 21.12.2026);
@@ -18,7 +18,7 @@ import path from 'node:path'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
 
-const NAME = '20270402_contractor_tender_result'
+const NAME = '20270404_contractor_tender_result'
 const MIGRATION = path.join(ROOT, 'migration', 'yandex', `${NAME}.sql`)
 const CHECK = path.join(ROOT, 'migration', 'yandex', `${NAME}.check.sql`)
 const ROLLBACK = path.join(ROOT, 'migration', 'rollback', `${NAME}_rollback.sql`)
