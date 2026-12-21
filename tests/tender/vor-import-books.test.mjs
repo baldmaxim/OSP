@@ -2,7 +2,9 @@
 // актуальная и когда состав ведёт EstiMat. Без браузера; окна и сценарии — vor-auto-import-ui.test.mjs.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { isExcelFileName, estimateNameFromFile, currentExcelBook, liveManagedEstimate, LIVE_MANAGED_HINT } from '../../src/utils/vorImportBooks.js'
+import {
+  isExcelFileName, estimateNameFromFile, currentExcelBook, liveManagedEstimate, liveLinkCheck, LIVE_MANAGED_HINT, LIVE_UNKNOWN_HINT, BOOK_UNRESOLVED_HINT,
+} from '../../src/utils/vorImportBooks.js'
 
 describe('Книги ВОР для импорта', () => {
   it('Excel — xlsx, xlsm, xls в любом регистре; PDF и прочее — нет', () => {
@@ -43,5 +45,25 @@ describe('Книги ВОР для импорта', () => {
     assert.equal(liveManagedEstimate(slots, ''), false)
     assert.equal(liveManagedEstimate(null, 'Корпус 1'), false)
     assert.equal(LIVE_MANAGED_HINT, 'Состав ВОР ведёт EstiMat — загрузите выпуск в карточке связи')
+  })
+
+  it('проверка связей EstiMat: нет живых ВОР / прочитана / читается / не удалось', () => {
+    const summary = { slots: [] }
+    assert.equal(liveLinkCheck({ allowed: false }), 'absent', 'у экрана нет живых ВОР')
+    assert.equal(liveLinkCheck({ allowed: true, summary }), 'ready')
+    assert.equal(liveLinkCheck({ allowed: true }), 'loading', 'сводку ещё читают — окно ждёт')
+    assert.equal(liveLinkCheck({ allowed: true, hasData: true }), 'unknown', 'пришла сводка не этого тендера или объекта — проверить нельзя')
+    // Интеграции нет — связей быть не может: автоимпорт не блокируется (в том числе на прежнем портале — 404 без кода).
+    for (const error of [{ status: 404, code: null }, { status: 404, code: 'no_schema' }, { status: 503, code: 'not_configured' }, { status: 403, code: 'integration_disabled' }]) {
+      assert.equal(liveLinkCheck({ allowed: true, error }), 'absent', JSON.stringify(error))
+    }
+    // Не удалось прочитать (сеть, EstiMat недоступен, отказ шлюза) — связи могут быть: окно не открываем.
+    for (const error of [{ status: 0, code: null }, { status: 503, code: 'estimat_unavailable' }, { status: 502, code: null }, { status: 500, code: 'db_error' }, { status: 403, code: 'forbidden' }]) {
+      assert.equal(liveLinkCheck({ allowed: true, error }), 'unknown', JSON.stringify(error))
+    }
+    assert.equal(liveLinkCheck({ allowed: true, summary, error: { status: 503, code: 'estimat_unavailable' } }), 'ready', 'прочитанная сводка важнее прежней ошибки')
+    assert.equal(liveLinkCheck(), 'absent')
+    assert.equal(LIVE_UNKNOWN_HINT, 'Не удалось проверить связь с EstiMat — загрузите позиции позже или через «Импорт из Excel»')
+    assert.match(BOOK_UNRESOLVED_HINT, /Не удалось определить ВОР/)
   })
 })

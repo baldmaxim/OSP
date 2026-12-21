@@ -8,7 +8,7 @@ import { DOC_SECTIONS } from '../../../utils/tenderScreenModel'
 import LiveVorCard from './LiveVorCard'
 import LiveVorBatch from './LiveVorBatch'
 import { fetchDocuments } from '../../../services/s3'
-import { VOR_STATEMENT_CATEGORY } from '../../../services/tenderVorRd'
+import { VOR_STATEMENT_CATEGORY, LEGACY_VOR_CATEGORY } from '../../../services/tenderVorRd'
 import { currentExcelBook } from '../../../utils/vorImportBooks'
 
 // Вкладка «Тендерный пакет» (2.1) экрана тендера сотрудника: подвкладки «ВОР», «РД», «ТЗ», «График», «БСМ». Разметка перенесена из
@@ -36,19 +36,27 @@ const VOR_COLUMNS_HINT = 'Ожидаемые столбцы: A — № п/п, B 
 function VorEmptyState({ tenderId, canEdit, vor }) {
   const filesCount = vor.filesCount
   const hasFiles = filesCount > 0
-  const [book, setBook] = useState(null)
+  // Актуальная книга Excel среди файлов ВОР: { status: 'loading' | 'ready' | 'error', book }. «Нет книги» — только при status ready.
+  const [found, setFound] = useState({ status: 'loading', book: null })
   const [busy, setBusy] = useState(false)
   const canLoad = !!(canEdit && hasFiles && vor.onLoadFromFile)
 
-  // Книгу читаем только для кнопки (при праве правки); файлы ВОР изменили — читаем заново.
+  // Книгу читаем только для кнопки (при праве правки); файлы ВОР изменили — читаем заново. Файлы ВОР — «ведомость объёмов» и прежняя
+  // общая категория «Загружены ранее» (в счётчике файлов ВОР они вместе).
   useEffect(() => {
-    if (!canLoad) { setBook(null); return undefined }
+    if (!canLoad) return undefined
     let alive = true
-    fetchDocuments('tender', tenderId, VOR_STATEMENT_CATEGORY)
-      .then((docs) => { if (alive) setBook(currentExcelBook(docs)) })
-      .catch(() => { if (alive) setBook(null) })
+    setFound({ status: 'loading', book: null })
+    Promise.all([
+      fetchDocuments('tender', tenderId, VOR_STATEMENT_CATEGORY),
+      fetchDocuments('tender', tenderId, LEGACY_VOR_CATEGORY),
+    ])
+      .then(([statements, legacy]) => { if (alive) setFound({ status: 'ready', book: currentExcelBook([...statements, ...legacy]) }) })
+      .catch(() => { if (alive) setFound({ status: 'error', book: null }) })
     return () => { alive = false }
   }, [canLoad, tenderId, filesCount, vor.filesToken])
+  const book = canLoad && found.status === 'ready' ? found.book : null
+  const noBook = canLoad && found.status === 'ready' && !found.book
 
   const load = async () => {
     if (!book || busy) return
@@ -73,7 +81,7 @@ function VorEmptyState({ tenderId, canEdit, vor }) {
       <p>Файл ВОР загружен, позиции из него не загружены</p>
       {canEdit ? (
         <>
-          {canLoad && book && (
+          {book && (
             <p>
               <button type="button" className="btn-primary" onClick={load} disabled={busy || vor.saving}>
                 {busy ? 'Чтение файла…' : `Загрузить позиции из «${book.file_name}»`}
@@ -81,8 +89,9 @@ function VorEmptyState({ tenderId, canEdit, vor }) {
             </p>
           )}
           <p className="hint">
-            {canLoad && book ? 'Откроется выбор листа и строк; позиции появятся в таблице после сохранения. Или нажмите «Импорт из Excel» и загрузите другую книгу. '
-              : 'Нажмите «Импорт из Excel» и загрузите ВОР в формате Excel. '}
+            {book ? 'Откроется выбор листа и строк; позиции появятся в таблице после сохранения. Или нажмите «Импорт из Excel» и загрузите другую книгу. '
+              : noBook ? 'Среди файлов ВОР нет книги Excel — загрузите её в «Файлы ВОР» или через «Импорт из Excel». '
+                : 'Нажмите «Импорт из Excel» и загрузите ВОР в формате Excel. '}
             {VOR_COLUMNS_HINT}
           </p>
         </>

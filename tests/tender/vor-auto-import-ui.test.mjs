@@ -16,6 +16,8 @@ const launch = browserLaunchOptions()
 const BASE = 'screen=1&items=90&cps=6'
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const LIVE_HINT = 'Состав ВОР ведёт EstiMat — загрузите выпуск в карточке связи'
+const UNKNOWN_HINT = 'Не удалось проверить связь с EstiMat — загрузите позиции позже или через «Импорт из Excel»'
+const LIVE_ROUTE = '/tenders/tender-1?tab=package&sub=vor'
 
 // Подмена функции замены: версия, которую видел пользователь; вызовы — в window.__estimateCalls (с p_document, если он передан).
 function installFakeReplace() {
@@ -88,7 +90,8 @@ describe('Вкладка «ВОР»: автоимпорт книги Excel и п
         const groups = new Map()
         for (const r of all.filter((x) => x.tender_id === 'tender-1')) {
           Object.assign(r, { version_id: `v-${r.estimate_name}`, superseded_at: null })
-          if (!groups.has(r.version_id)) groups.set(r.version_id, { id: r.version_id, tender_id: 'tender-1', estimate_name: r.estimate_name, seq: 1, rows_count: 0, superseded_at: null, created_at: '2026-12-01T10:00:00+03:00' })
+          // Версию «Корпус 1» загрузили из вложения «ВОР Корпус 1.xlsx» (s3_document_id, миграция 20270317); остальные — с компьютера.
+          if (!groups.has(r.version_id)) groups.set(r.version_id, { id: r.version_id, tender_id: 'tender-1', estimate_name: r.estimate_name, seq: 1, rows_count: 0, superseded_at: null, created_at: '2026-12-01T10:00:00+03:00', s3_document_id: r.estimate_name === 'Корпус 1' ? 'doc-vor-1' : null })
           groups.get(r.version_id).rows_count++
         }
         window.__fakeDb.tender_estimate_versions = [...groups.values()]
@@ -249,7 +252,7 @@ describe('Вкладка «ВОР»: автоимпорт книги Excel и п
     }
   })
 
-  it('новая версия книги кнопкой у файла: окно импорта; сохранение передаёт id новой версии, версия остаётся в группе файла', async () => {
+  it('новая версия книги с другим именем файла — тот же ВОР: в окне название прежнего ВОР, ВОР не прибавилось, позиции заменены, p_document — id новой версии', async () => {
     const { page, errors, close } = await open()
     try {
       const panel = await openFiles(page)
@@ -259,12 +262,49 @@ describe('Вкладка «ВОР»: автоимпорт книги Excel и п
       await row.getByRole('button', { name: /Загрузить новую версию/ }).click()
       await (await chooser).setFiles(xlsxFile('ВОР Корпус 1 изм.2.xlsx', ['Новая 1', 'Новая 2']))
       await importWindow(page).waitFor()
-      assert.equal(await docName(page), 'ВОР Корпус 1 изм.2')
+      assert.equal(await docName(page), 'Корпус 1', 'название ВОР, в который вошла прежняя версия книги, а не имя файла')
+      assert.match(await importWindow(page).innerText(), /ВОР с таким названием уже есть — будет заменён/)
+      await parseAndSave(page)
+      const all = await calls(page)
+      assert.equal(all.length, 1)
+      const fresh = await doc(page, 'ВОР Корпус 1 изм.2.xlsx')
+      assert.deepEqual([all[0].p_estimate_name, all[0].p_expected_version, all[0].p_document], ['Корпус 1', 'v-Корпус 1', fresh.id],
+        'сохранение идёт с версией прежнего состава — новой версией того же ВОР')
+      assert.deepEqual(all[0].p_rows.map((r) => r.cost_name), ['Новая 1', 'Новая 2'])
+      assert.equal(fresh.version_group_id, 'vg-vor-1', 'загружена новой версией «ВОР Корпус 1.xlsx»')
+      const state = await page.evaluate(() => ({
+        names: window.__fakeDb.tender_estimate_versions.filter((v) => v.tender_id === 'tender-1' && v.superseded_at == null).map((v) => v.estimate_name).sort(),
+        items: window.__fakeDb.tender_estimate_items.filter((r) => r.tender_id === 'tender-1' && r.estimate_name === 'Корпус 1').map((r) => r.cost_name),
+        second: window.__fakeDb.tender_estimate_items.filter((r) => r.tender_id === 'tender-1' && r.estimate_name === 'ВОР Корпус 1 изм.2').length,
+      }))
+      assert.deepEqual(state.names, ['Корпус 1', 'Корпус 2', 'Паркинг'], 'число ВОР не выросло')
+      assert.deepEqual(state.items, ['Новая 1', 'Новая 2'], 'позиции «Корпуса 1» заменены')
+      assert.equal(state.second, 0, 'второго ВОР по имени файла нет')
+      assert.equal(await tabText(page), 'Тендерный пакет ВОР: файлов 1 · позиций 62 · РД 2 · ТЗ · График')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('новая версия книги, из которой ВОР не загружался, — имя файла: отдельный ВОР', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.evaluate(() => {
+        for (const v of window.__fakeDb.tender_estimate_versions) v.s3_document_id = null
+        window.__fakeTouch('tender_estimate_versions')
+      })
+      const panel = await openFiles(page)
+      const row = panel.locator('.s3-doc-table tbody tr', { has: page.locator('.s3-ver-file', { hasText: 'ВОР Корпус 1.xlsx' }) })
+      await row.waitFor()
+      const chooser = page.waitForEvent('filechooser')
+      await row.getByRole('button', { name: /Загрузить новую версию/ }).click()
+      await (await chooser).setFiles(xlsxFile('ВОР Корпус 1 изм.3.xlsx', ['Н1']))
+      await importWindow(page).waitFor()
+      assert.equal(await docName(page), 'ВОР Корпус 1 изм.3')
       await parseAndSave(page)
       const [call] = await calls(page)
-      const fresh = await doc(page, 'ВОР Корпус 1 изм.2.xlsx')
-      assert.equal(call.p_document, fresh.id)
-      assert.equal(fresh.version_group_id, 'vg-vor-1', 'загружена новой версией «ВОР Корпус 1.xlsx»')
+      assert.deepEqual([call.p_estimate_name, call.p_expected_version, call.p_document], ['ВОР Корпус 1 изм.3', null, (await doc(page, 'ВОР Корпус 1 изм.3.xlsx')).id])
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -315,6 +355,55 @@ describe('Вкладка «ВОР»: автоимпорт книги Excel и п
     }
   })
 
+  it('сводка EstiMat ещё читается: книги ждут в очереди без окна; сводка пришла — живой ВОР получает подсказку, обычная книга — окно', async () => {
+    const { page, errors, close } = await open({ live: true, route: LIVE_ROUTE, query: 'liveHold=1' })
+    try {
+      const panel = await openFiles(page)
+      await upload(panel, page, [xlsxFile('Корпус 1.xlsx'), xlsxFile('Отдельная книга.xlsx', ['О1'])])
+      await panel.getByText('Отдельная книга.xlsx').waitFor()
+      await page.waitForTimeout(600)
+      assert.equal(await importWindow(page).count(), 0, 'пока связи EstiMat не проверены, окна нет — даже у книги, которая «живой» не названа')
+      assert.equal(await page.locator('.lv-note[role="status"]').count(), 0, 'подсказки тоже нет: решение примет проверка')
+      await page.evaluate(() => window.__liveHoldRelease())
+      await importWindow(page).waitFor()
+      assert.equal(await docName(page), 'Отдельная книга', 'очередь не потеряна: «Корпус 1» отсеян замком, следующая книга открылась')
+      assert.equal(text(await page.locator('.lv-note[role="status"]').innerText()), `${LIVE_HINT} Скрыть`)
+      assert.equal((await calls(page)).length, 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('связь с EstiMat проверить не удалось: окна нет, подсказка «Не удалось проверить связь…»; EstiMat у портала нет — окно как обычно', async () => {
+    const failed = await open({ live: true, route: LIVE_ROUTE, query: 'liveFail=unavailable' })
+    try {
+      const panel = await openFiles(failed.page)
+      await upload(panel, failed.page, xlsxFile('Любая книга.xlsx', ['Л1']))
+      await failed.page.locator('.lv-note[role="status"]', { hasText: UNKNOWN_HINT }).waitFor()
+      await panel.getByText('Любая книга.xlsx').waitFor()
+      await failed.page.waitForTimeout(400)
+      assert.equal(await importWindow(failed.page).count(), 0, 'сводка не прочитана — окно не открываем')
+      assert.equal(text(await failed.page.locator('.lv-note[role="status"]').innerText()), `${UNKNOWN_HINT} Скрыть`)
+      assert.equal((await calls(failed.page)).length, 0)
+      assert.deepEqual(failed.errors, [])
+    } finally {
+      await failed.close()
+    }
+    // Интеграции EstiMat нет (404 integration_disabled — как на прежнем портале): связей быть не может, автоимпорт не блокируется.
+    const absent = await open({ live: true, route: LIVE_ROUTE, query: 'liveFail=disabled' })
+    try {
+      const panel = await openFiles(absent.page)
+      await upload(panel, absent.page, xlsxFile('Любая книга.xlsx', ['Л1']))
+      await importWindow(absent.page).waitFor()
+      assert.equal(await docName(absent.page), 'Любая книга')
+      assert.equal(await absent.page.locator('.lv-note[role="status"]').count(), 0)
+      assert.deepEqual(absent.errors, [])
+    } finally {
+      await absent.close()
+    }
+  })
+
   it('файлов нет: «ВОР ещё не загружен», прежняя подсказка, кнопки «Загрузить позиции» нет; сводка «файлов 0 · позиций 0»', async () => {
     const { page, errors, close } = await open()
     try {
@@ -324,6 +413,41 @@ describe('Вкладка «ВОР»: автоимпорт книги Excel и п
       assert.match(text(await empty.locator('.hint').innerText()), /^Нажмите «Импорт из Excel» и загрузите исходный ВОР\. Ожидаемые столбцы: A — № п\/п, B — КОД/)
       assert.equal(await empty.getByRole('button').count(), 0)
       assert.equal(await tabText(page), 'Тендерный пакет ВОР: файлов 0 · позиций 0 · РД 2 · ТЗ · График')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('файл есть, а книги Excel среди файлов ВОР нет (только PDF): текст «Среди файлов ВОР нет книги Excel…», кнопки нет; прежняя категория с Excel — кнопка есть', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await clearEstimate(page)
+      // Среди файлов ВОР остался только PDF.
+      await page.evaluate(() => {
+        const d = window.__fakeDb
+        d.s3_documents = d.s3_documents.filter((x) => !(x.owner_id === 'tender-1' && x.doc_category === 'vor_statement'))
+        d.s3_documents.push({ id: 'doc-pdf-1', owner_type: 'tender', owner_id: 'tender-1', doc_category: 'vor_statement', file_name: 'ВОР скан.pdf',
+          s3_key: 'tenders/tender-1/scan.pdf', created_at: '2026-12-01T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 9000, mime_type: null })
+        window.__fakeTouch('s3_documents')
+      })
+      await renav(page)
+      await page.locator('.empty-state').waitFor()
+      const empty = page.locator('.empty-state')
+      assert.equal(text(await empty.locator('p').first().innerText()), 'Файл ВОР загружен, позиции из него не загружены')
+      await empty.getByText('Среди файлов ВОР нет книги Excel — загрузите её в «Файлы ВОР» или через «Импорт из Excel»', { exact: false }).waitFor()
+      assert.equal(await empty.getByRole('button').count(), 0)
+
+      // Excel нашёлся только среди прежних файлов (категория «Загружены ранее») — это тоже файл ВОР: кнопка предлагает его.
+      await page.evaluate(() => {
+        window.__fakeDb.s3_documents.push({ id: 'doc-old-2', owner_type: 'tender', owner_id: 'tender-1', doc_category: 'vor', file_name: 'Старый ВОР.xlsx',
+          s3_key: 'tenders/tender-1/old2.xlsx', created_at: '2026-07-01T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 9000, mime_type: null })
+        window.__fakeTouch('s3_documents')
+      })
+      await renav(page)
+      await page.locator('.empty-state').waitFor()
+      await page.locator('.empty-state').getByRole('button', { name: 'Загрузить позиции из «Старый ВОР.xlsx»' }).waitFor()
+      assert.equal(await page.locator('.empty-state').getByText('Среди файлов ВОР нет книги Excel').count(), 0)
       assert.deepEqual(errors, [])
     } finally {
       await close()

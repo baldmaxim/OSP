@@ -217,6 +217,21 @@ const fail = (error) => {
   throw Object.assign(new Error(c?.message || error?.message || 'Не удалось сохранить ВОР'), { cause: error, kind: c?.kind || 'error' })
 }
 
+// Названия текущих ВОР, чья текущая версия загружена из одного из файлов documentIds (tender_estimate_versions.s3_document_id).
+// Новая версия книги «ВОР Корпус 1 изм.2.xlsx» к файлу «ВОР Корпус 1.xlsx» — это тот же ВОР «Корпус 1», а не новый. Таблицы или столбца
+// ещё нет (прежняя база) — пусто: имя тогда берётся из файла. Прочие ошибки — наверх: молча заводить второй ВОР нельзя.
+export async function findCurrentEstimateNamesByDocuments(tenderId, documentIds) {
+  const ids = [...new Set((documentIds || []).filter(Boolean))]
+  if (!ids.length) return []
+  const { data, error } = await db.from('tender_estimate_versions').select('estimate_name')
+    .eq('tender_id', tenderId).is('superseded_at', null).in('s3_document_id', ids)
+  if (error) {
+    if (['42P01', 'PGRST205', '42703', 'PGRST204'].includes(String(error.code))) return []
+    throw error
+  }
+  return [...new Set((data || []).map((r) => r.estimate_name).filter(Boolean))]
+}
+
 // Заменить состав ВОР. rows — строки разбора Excel (пустой список — удалить ВОР). expectedVersion — текущая версия этого ВОР
 // из загруженных строк (null — ВОР ещё нет). Ответ функции: { version_id, seq, rows, previous_version_id, previous_seq,
 // previous_kept, kp_counterparties }; по-старому — { legacy: true, rows }.
