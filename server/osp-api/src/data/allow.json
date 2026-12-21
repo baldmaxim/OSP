@@ -1375,6 +1375,9 @@
     ],
     "tender_proposal_replace": [
       "authenticated"
+    ],
+    "bid_tender_result": [
+      "authenticated"
     ]
   }
 }

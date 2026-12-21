@@ -404,18 +404,10 @@ describe('права разделов: шлюз', { skip }, () => {
 
 describe('права разделов: настоящая карта и списки', { skip }, () => {
   const read = (p) => JSON.parse(fs.readFileSync(path.join(SERVER, 'src', 'data', p), 'utf8'))
-  // allow.json пересобирает скрипт по проверенной копии прода, а строки «-- osp:allow …» миграций Яндекса накладывает поверх копии
-  // (scripts/build-db-allow.mjs, applyAnnotations). Пока список не пересобран (копии прода нет), сверяем с ним же плюс то же
-  // наложение: карты и список подрядчика не отстают от миграций, а пропущенная строка по-прежнему ловится. После пересборки
-  // наложение ничего не меняет.
-  const finalAllow = async () => {
-    const { applyAnnotations } = await import(path.join(ROOT, 'scripts', 'build-db-allow.mjs'))
-    return applyAnnotations(read('allow.json'))
-  }
 
   it('у каждой таблицы и функции allow.json есть правило, и наоборот; разделы — из списка интерфейса', async () => {
     const { validateSectionMap, SECTION_KEYS } = await lib('dbSections.js')
-    const allow = await finalAllow()
+    const allow = read('allow.json')
     const map = validateSectionMap(read('db-sections.json'))
     assert.deepEqual(Object.keys(map.tables).sort(), Object.keys(allow.tables).sort(), 'таблицы')
     assert.deepEqual(Object.keys(map.rpc).sort(), Object.keys(allow.rpc).sort(), 'функции')
@@ -457,8 +449,8 @@ describe('права разделов: настоящая карта и спис
     assert.equal(map.tables.contracts.read, 'sensitive')
   })
 
-  it('список подрядчика — часть allow.json; учётка с регистрации — часть списка подрядчика', async () => {
-    const allow = await finalAllow()
+  it('список подрядчика — часть allow.json; учётка с регистрации — часть списка подрядчика', () => {
+    const allow = read('allow.json')
     const contractor = read('allow-contractor.json')
     const self = read('allow-self-contractor.json')
     for (const [t, roles] of Object.entries(contractor.tables)) {
