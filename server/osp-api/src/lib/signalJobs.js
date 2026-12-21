@@ -437,6 +437,7 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
   let documentTargets = false
   let upload = false // функции загрузки файла заявки в SIGNAL (20270308_signal_upload): есть — маршруты загрузки работают
   let uploadLinkChoice = false // итог без привязки к договору (20270312_signal_upload_link_choice, метка link-choice:1 в функции)
+  let uploadFiles = false // файлы папки для окна загрузки (20270403_signal_upload_files_order, функция signal_upload_files)
 
   // data_at — дата данных (наименьший last_ok_at включённых готовых корней); схема без таблицы корней сюда не доходит.
   const readMeta = () => db.read(null, async (tx) => (await tx.query(
@@ -446,6 +447,7 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
               and to_regprocedure('osp_private.signal_upload_finish(text,text,jsonb)') is not null as upload,
             exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                      where n.nspname = 'osp_private' and p.proname = 'signal_upload_finish' and p.prosrc like '%link-choice:1%') as upload_link_choice,
+            to_regprocedure('osp_private.signal_upload_files(uuid,uuid)') is not null as upload_files,
             (select min(s.last_ok_at) from osp_private.signal_sources s where s.enabled and s.ready) as data_at
        from osp_private.signal_meta where id = 1`)).rows[0] ?? null)
 
@@ -470,6 +472,7 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
         documentTargets = row?.document_targets === true
         upload = row?.upload === true
         uploadLinkChoice = row?.upload_link_choice === true
+        uploadFiles = row?.upload_files === true
         set(Boolean(row) && Number(row.schema_version) === SIGNAL_SCHEMA_VERSION, 'no_schema')
         return active
       } catch (err) {
@@ -503,6 +506,7 @@ export function createSignalCapability({ db, log = silent, onChange = () => {}, 
     documentTargets: () => active && documentTargets,
     upload: () => active && documentTargets && upload,
     uploadLinkChoice: () => active && documentTargets && upload && uploadLinkChoice,
+    uploadFiles: () => active && documentTargets && upload && uploadFiles,
     checked: () => checked,
     reason: () => (active ? null : why),
     refresh,
@@ -524,6 +528,7 @@ export function createDisabledCapability(reason) {
     documentTargets: () => false,
     upload: () => false,
     uploadLinkChoice: () => false,
+    uploadFiles: () => false,
     checked: () => true,
     reason: () => reason,
     refresh: async () => false,

@@ -1057,6 +1057,14 @@
   },
   {
     "method": "GET",
+    "url": "/api/signal/requests/:requestId/upload/files",
+    "kind": "user",
+    "require": "employeeOrSuperadmin",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
     "url": "/api/signal/requests/:requestId/upload/folders",
     "kind": "user",
     "require": "employeeOrSuperadmin",

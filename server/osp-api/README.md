@@ -575,16 +575,18 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
   службы, ни в журнал загрузок. Портал в SIGNAL ничего не удаляет: после сбоя пустые папки и брошенные объекты остаются.
 - **Права.** На маршруте — `employeeOrSuperadmin` (подрядчик — 403), решает база: `osp_private.signal_upload_allowed(договор, заявка)` → `editor` (правка
   «Договоров» и договор в охвате; администратор — везде) или `executor` (исполнитель заявки — в том числе назначивший себя, — просмотр «Заявок на проверку»,
-  заявка в `doc_check_scope()`); договор — созданный из этой заявки (`contracts.doc_check_request_id`). Иначе — 404 без деталей. Исполнитель видит только
-  папки объекта своего договора (без файлов и их числа) и не получает действий сверки: `confirm`, `unlink`, `match` и окно сверки — 403.
+  заявка в `doc_check_scope()`); договор — созданный из этой заявки (`contracts.doc_check_request_id`). Иначе — 404 без деталей. Исполнитель видит папки
+  объекта своего договора и **имена файлов** выбранной папки (решение В7: все, кто может загружать, в границах Р-5; только `name` и `ext`, без пути и `node_id`;
+  список папок `/folders` файлов и их числа по-прежнему не показывает) и не получает действий сверки: `confirm`, `unlink`, `match` и окно сверки — 403.
 
 | Маршрут | Что делает |
 |---|---|
-| `GET /api/signal/requests/:requestId/upload` | контекст окна: `{ contract: { id, displayId, recordType }, current: { path } \| null, signalLink, dataAt, linkChoice }`; значок у файлов — только после него; `linkChoice` — база умеет загрузку без привязки (20270312) |
-| `GET /api/signal/requests/:requestId/upload/folders` | папки объекта договора из снимка: без `parentId` — верхний уровень объекта, с ним — дети; `after` — следующая страница (по 100); поля `nodeId`, `name`, `path` (от границы объекта), `hasChildren` (по подпапкам) |
+| `GET /api/signal/requests/:requestId/upload` | контекст окна: `{ contract: { id, displayId, recordType }, current: { path } \| null, signalLink, dataAt, linkChoice, filesList }`; значок у файлов — только после него; `linkChoice` — база умеет загрузку без привязки (20270312); `filesList` — база умеет список файлов папки (20270403), иначе окно показывает только папки и пишет «Список файлов недоступен» |
+| `GET /api/signal/requests/:requestId/upload/folders` | папки объекта договора из снимка: без `parentId` — верхний уровень объекта, с ним — дети; `after` — следующая страница (по 100); поля `nodeId`, `name`, `path` (от границы объекта), `hasChildren` (по подпапкам); порядок — «по имени, числа как числа» (ниже); курсор — `k1`-вида, курсор прежнего вида — 400 `invalid` (клиент читает список с начала) |
+| `GET /api/signal/requests/:requestId/upload/files?parent=<папка>` | файлы одной папки из снимка (`parent` обязателен): `{ items: [{ name, ext }], more }`; **только имя и расширение** (расширение — без точки, нижний регистр, `""` — нет), без пути и `node_id`; до 500 строк, `more` — есть ещё; порядок как у папок; файл — как у сверки: тип `File` или без типа (ссылки, группы и удалённые не входят); чужая заявка, чужая папка, нет права загружать — 404, подрядчик — 403; базы без `signal_upload_files` — 503 `files_unavailable` |
 | `POST /api/signal/requests/:requestId/upload` | `{ documentId, parentNodeId, newPath[≤5], fileName, idempotencyKey, expectedSignalLink, link? }` → `{ status: linked \| uploaded_not_linked \| uploaded, itemId, url, contract: { id, displayId }, conflict: { reason, text } \| null, repeated }` |
 
-Все три — `config.access`, zod, лимит `signalUpload` (60 в минуту на пользователя), `Cache-Control: private, no-store`. Загрузка недоступна — 503
+Все четыре — `config.access`, zod, лимит `signalUpload` (60 в минуту на пользователя), `Cache-Control: private, no-store`. Загрузка недоступна — 503
 `upload_unavailable` (причина — в журнале службы): нет `SIGNAL_UPLOAD=1` или ошибка его настроек, нет ключа чтения или хранилища, нет функций миграции или выбора
 документов (`20270301`), нет годного `SIGNAL_UI_FILE_URL`. `status`, `signal_targets` и `contracts/:id/*` не меняются; `schema_version` прежняя (поддержка —
 `to_regprocedure` в проверке возможности).
@@ -632,9 +634,19 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 (`migration/rollback/20270308_signal_upload_rollback.sql`) удаляет функции — загрузка выключается; непустой журнал **не удаляется**: это единственный след
 созданного в SIGNAL — выгрузить и удалить вручную.
 
+- **Порядок «как в Signal»** (миграция `20270403_signal_upload_files_order`, **только база Яндекса**; в Signal порядок «по имени, числа как числа» — слова владельца,
+  сверка с живой папкой — отдельно). Ключ — `osp_private.signal_order_key(text)` (`IMMUTABLE`): нижний регистр, `ё` → `е`, цепочки цифр дополняются нулями слева до 20 знаков;
+  сравнение — `COLLATE "C"`, ничьи — `node_id`. Ключом идут все шесть выдач: `signal_upload_folders` (окно загрузки), `signal_targets` и `signal_folders_search`
+  (окно сверки и привязки), `signal_contract_view` (карточка договора), `signal_tree` и `signal_unassigned` (вкладка «Signal»); там, где в одной выдаче и папки, и файлы,
+  папки идут первыми. Курсор — «ключ + node_id»; у `signal_upload_folders` — с префиксом версии `k1` (старый вид — SG422 → 400). Хранимого столбца ключа нет: ключ считается в запросе.
+  Список файлов папки — `osp_private.signal_upload_files(заявка, папка)`; проба возможности (`signalJobs.js`) проверяет её `to_regprocedure`. Откат
+  `migration/rollback/20270403_signal_upload_files_order_rollback.sql` возвращает прежние тела (порядок по строке) и удаляет обе новые функции.
+  Совместимость: новый сервер со старой базой — список папок, контекст и обе проверки перед загрузкой работают, файлы — «недоступно»; старый сервер с новой базой — тот же набор.
+
 Тесты: `tests/osp-api/signal-upload-client.test.mjs` (клиент записи, Р-8, `signedUrl`, настройки), `signal-upload.test.mjs` (попытка на поддельном SIGNAL:
 проверки, цепочка, двойное нажатие, повтор, потерянный ответ, гонка папки, барьер, 170 с), `signal-upload-db.test.mjs` (PostgreSQL 17: права, Р-1/2/3/9,
-К-1, `stale`, `uploaded_not_linked`, равенство с подтверждением, гонка с обходом, проверка и откат миграции); `tests/contracts/signal-upload.test.mjs`;
+К-1, `stale`, `uploaded_not_linked`, равенство с подтверждением, гонка с обходом, проверка и откат миграции; `SIGNAL_UPLOAD_ORDER=1` — тот же набор на базе с 20270403),
+`signal-upload-files.test.mjs` (маршрут файлов, права, предел, курсор, старая база), `signal-db-order.test.mjs` (ключ и шесть выдач, границы страниц, откат); `tests/contracts/signal-upload.test.mjs`;
 `tests/tender/doc-check-signal-upload.test.mjs` (Chromium, подмена `tests/tender/ui/signal-upload-fake.js`).
 
 ### Включение: порядок

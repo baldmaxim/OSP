@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { Buffer } from 'node:buffer'
+import process from 'node:process'
 import { startSignalDb, signalDbSkip } from './lib/signal-db.mjs'
 import { startSignalApp, nodeTree, FOLDER_FORMAT } from './lib/signal-app.mjs'
 import { startFakeSignal, WRITE_CLIENT_ID, WRITE_CLIENT_SECRET } from './lib/fake-signal.mjs'
@@ -103,7 +104,9 @@ describe('Загрузка файла заявки в SIGNAL: база и мар
       const res = await h.get(uid, ctxUrl(s.request))
       assert.equal(res.statusCode, 200, `${uid}: ${res.body}`)
       const ctx = res.json()
-      assert.deepEqual(Object.keys(ctx).sort(), ['contract', 'current', 'dataAt', 'linkChoice', 'signalLink'])
+      assert.deepEqual(Object.keys(ctx).sort(), ['contract', 'current', 'dataAt', 'filesList', 'linkChoice', 'signalLink'])
+      // Файлы папки есть только у базы с 20270403 (здесь — без неё, если не включён SIGNAL_UPLOAD_ORDER=1: тот же набор на новой базе).
+      assert.equal(ctx.filesList, process.env.SIGNAL_UPLOAD_ORDER === '1')
       assert.equal(ctx.contract.id, s.contract)
       assert.equal(typeof ctx.contract.displayId, 'number')
       assert.equal(ctx.current, null)

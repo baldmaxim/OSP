@@ -13,6 +13,7 @@
 // это проверяет шлюз, здесь достаточно, что маршрут читает строку от имени вошедшего).
 import fs from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
 import { ROOT } from './signal-db.mjs'
 
 export const UPLOAD_MIGRATION = path.join(ROOT, 'migration', 'yandex', '20270308_signal_upload.sql')
@@ -25,6 +26,12 @@ export const LINK_MIGRATION = path.join(ROOT, 'migration', 'yandex', '20270312_s
 export const LINK_CHECK = path.join(ROOT, 'migration', 'yandex', '20270312_signal_upload_link_choice.check.sql')
 export const LINK_BACKUP_CHECK = path.join(ROOT, 'migration', 'backup', 'checks', '20270312_signal_upload_link_choice.sql')
 export const LINK_ROLLBACK = path.join(ROOT, 'migration', 'rollback', '20270312_signal_upload_link_choice_rollback.sql')
+
+// Порядок «как в Signal» и файлы папки для окна загрузки (20270403): ключ имени, шесть выдач, signal_upload_files.
+export const ORDER_MIGRATION = path.join(ROOT, 'migration', 'yandex', '20270403_signal_upload_files_order.sql')
+export const ORDER_CHECK = path.join(ROOT, 'migration', 'yandex', '20270403_signal_upload_files_order.check.sql')
+export const ORDER_BACKUP_CHECK = path.join(ROOT, 'migration', 'backup', 'checks', '20270403_signal_upload_files_order.sql')
+export const ORDER_ROLLBACK = path.join(ROOT, 'migration', 'rollback', '20270403_signal_upload_files_order_rollback.sql')
 
 const lit = (v) => (v === null || v === undefined ? 'null' : `'${String(v).replace(/'/g, "''")}'`)
 const arr = (a, type) => `array[${(a || []).map(lit).join(',')}]::${type}[]`
@@ -56,11 +63,14 @@ AS $$ SELECT public.osp_object_scope() $$;
 `
 }
 
-export function installSignalUpload(db, { migrate = true, targets = true, linkChoice = true } = {}) {
+// order: true — поверх ещё 20270403 (файлы папки и порядок «как в Signal»); по умолчанию — база без неё («старая база»: файлов нет, порядок
+// по строке). SIGNAL_UPLOAD_ORDER=1 включает его для всех, кто не задал order явно: так прежний набор проверяется и на новой базе.
+export function installSignalUpload(db, { migrate = true, targets = true, linkChoice = true, order = process.env.SIGNAL_UPLOAD_ORDER === '1' } = {}) {
   db.sql(uploadPrelude())
   if (targets) db.sql(fs.readFileSync(TARGETS_MIGRATION, 'utf8'))
   if (migrate) db.sql(fs.readFileSync(UPLOAD_MIGRATION, 'utf8'))
   if (migrate && linkChoice) db.sql(fs.readFileSync(LINK_MIGRATION, 'utf8'))
+  if (migrate && order) db.sql(fs.readFileSync(ORDER_MIGRATION, 'utf8'))
   let n = 0
   const nextId = (p) => `${p}-0000-4000-8000-${String(++n).padStart(12, '0')}`
   const up = {

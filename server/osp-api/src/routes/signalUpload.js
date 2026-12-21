@@ -2,15 +2,20 @@
 // исполнителя заявки. Регистрирует routes/signal.js (registerSignal) — общие помощники маршрутов передаются оттуда.
 //
 //   GET  /api/signal/requests/:requestId/upload           — контекст окна: {contract:{id, displayId, recordType}, current:{path}|null,
-//                                                            signalLink, dataAt}; значок «Экспортировать в Signal» — только после него;
+//                                                            signalLink, dataAt, linkChoice, filesList}; значок «Экспортировать в
+//                                                            Signal» — только после него;
 //   GET  /api/signal/requests/:requestId/upload/folders   — папки объекта договора (?parentId, ?after): {items:[{nodeId, name, path,
-//                                                            hasChildren}], next}; только папки, ни файлов, ни их числа (Р-5);
+//                                                            hasChildren}], next}; только папки, ни файлов, ни их числа (Р-5); порядок —
+//                                                            «по имени, числа как числа» (20270403); курсор прежнего вида — 400 invalid;
+//   GET  /api/signal/requests/:requestId/upload/files     — файлы одной папки (?parent, обязательно): {items:[{name, ext}], more};
+//                                                            только имя и расширение (ни пути, ни nodeId), до 500, more — есть ещё; нет
+//                                                            функции в базе (20270403) — 503 files_unavailable;
 //   POST /api/signal/requests/:requestId/upload           — загрузка: {documentId, parentNodeId, newPath[≤5], fileName, idempotencyKey,
 //                                                            expectedSignalLink, link?} → итог или отказ с шагом (check | folders | upload |
 //                                                            link). link: false — без привязки к договору (20270312; иначе 503).
 //                                                            Контекст несёт linkChoice — умеет ли база загрузку без привязки.
 //
-// Права решает база: osp_private.signal_upload_allowed (editor | executor) — в чтении папок, begin и finish. Маршрут: config.access
+// Права решает база: osp_private.signal_upload_allowed (editor | executor) — в чтении папок и файлов, begin и finish. Маршрут: config.access
 // (сотрудник или суперадминистратор; подрядчик — 403), zod, лимит signalUpload, Cache-Control: private, no-store. Недоступна загрузка
 // (выключатель, настройки, ключ чтения, хранилище — решает app.js; шаблон адреса файла, нет функций в базе или выбора документов) —
 // 503 upload_unavailable, причина — только в журнале службы. status, signal_targets и contracts/:id/* не меняются.
@@ -25,6 +30,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const uuid = z.string().regex(UUID_RE).transform((v) => v.toLowerCase())
 const PARAMS = z.object({ requestId: uuid })
 const FOLDERS_QUERY = z.object({ parentId: uuid.optional(), after: z.string().max(8100).optional() })
+const FILES_QUERY = z.object({ parent: uuid })
+const FILES_MAX = 500
 const UPLOAD_BODY = z.object({
   documentId: uuid,
   parentNodeId: uuid,
@@ -46,6 +53,7 @@ export const UPLOAD_ROUTE_TEXT = Object.freeze({
   forbidden: 'Недостаточно прав',
   nodeUnavailable: UPLOAD_TEXT.node_unavailable,
   linkChoiceUnavailable: 'Загрузка без привязки к договору появится после обновления базы портала',
+  filesUnavailable: 'Список файлов недоступен',
 })
 
 // Отказы функций загрузки в базе (MESSAGE — машинный код) → ответ.
@@ -93,6 +101,7 @@ export function registerSignalUpload(app, h) {
   const folders = (who, requestId, parentId, after, limit) => readFn(who, 'signal_upload_folders', [
     a(requestId, 'uuid'), a(parentId ?? null, 'uuid'), a(after ?? null, 'text'), a(limit, 'int'),
   ])
+  const files = (who, requestId, parent) => readFn(who, 'signal_upload_files', [a(requestId, 'uuid'), a(parent, 'uuid')])
   const guard = async (reply, work) => {
     try {
       return await work()
@@ -121,6 +130,8 @@ export function registerSignalUpload(app, h) {
           dataAt: meta.dataAt ?? meta.publishedAt ?? null,
           // Отметка «Привязать к договору» в окне: база умеет итог без привязки (20270312). Нет — все загрузки привязываются.
           linkChoice: Boolean(capability.uploadLinkChoice?.()),
+          // Список файлов папки: база умеет signal_upload_files (20270403). Нет — окно показывает только папки.
+          filesList: Boolean(capability.uploadFiles?.()),
         }
       })
     },
@@ -136,11 +147,44 @@ export function registerSignalUpload(app, h) {
       const q = FOLDERS_QUERY.safeParse(request.query || {})
       if (!p.success || !q.success) return bad(reply)
       return guard(reply, async () => {
-        const r = await folders(whoOf(request), p.data.requestId, q.data.parentId, q.data.after, 100)
+        let r
+        try {
+          r = await folders(whoOf(request), p.data.requestId, q.data.parentId, q.data.after, 100)
+        } catch (err) {
+          // Единственное, что база здесь считает неверным, — курсор (прежнего вида после 20270403): клиент читает список с начала.
+          if (sqlCode(err) === 'invalid') return bad(reply)
+          throw err
+        }
         return {
           items: (r.items || []).map((f) => ({ nodeId: f.nodeId, name: f.name, path: f.path, hasChildren: Boolean(f.hasChildren) })),
           next: r.next ?? null,
         }
+      })
+    },
+  })
+
+  // ── 2а. Файлы папки ────────────────────────────────────────────────────────────────────────────────────────────────
+  // Те же права и граница, что у списка папок (решает база). Строка — только имя и расширение: ни пути, ни nodeId наружу не уходят.
+  route({
+    method: 'GET', url: '/api/signal/requests/:requestId/upload/files', access: ACCESS,
+    handler: async (request, reply) => {
+      if (!on()) return off(reply)
+      if (unavailable()) return refuse503(reply)
+      const p = PARAMS.safeParse(request.params)
+      const q = FILES_QUERY.safeParse(request.query || {})
+      if (!p.success || !q.success) return bad(reply)
+      if (!capability.uploadFiles?.()) return problem(reply, 503, 'files_unavailable', UPLOAD_ROUTE_TEXT.filesUnavailable)
+      return guard(reply, async () => {
+        let r
+        try {
+          r = await files(whoOf(request), p.data.requestId, q.data.parent)
+        } catch (err) {
+          // Функцию успели убрать (откат 20270403) раньше, чем проба возможности это заметила.
+          if (String(err?.code || err?.cause?.code || '') === '42883') return problem(reply, 503, 'files_unavailable', UPLOAD_ROUTE_TEXT.filesUnavailable)
+          throw err
+        }
+        const items = (r.items || []).slice(0, FILES_MAX).map((f) => ({ name: String(f.name ?? ''), ext: String(f.ext ?? '') }))
+        return { items, more: Boolean(r.more) || (r.items || []).length > FILES_MAX }
       })
     },
   })
