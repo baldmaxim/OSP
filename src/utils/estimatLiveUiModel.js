@@ -44,9 +44,12 @@ export function liveBadge(link,intervalSec,now=Date.now()) {
   if (!link.current || link.state === 'frozen') return { text: 'Заморожена', tone: 'muted' }
   if (link.actuality === 'source_unavailable') return { text: 'Источник недоступен', tone: 'danger' }
   if (!freshLiveLink(link,intervalSec,now) || link.actuality === 'unknown') return { text: 'Данные не актуализированы', tone: 'warn' }
-  if (link.actuality === 'actual') return { text: 'Актуально', tone: 'ok' }
+  if (link.actuality === 'actual') {
+    const release = lastReleaseOf(link)
+    return { text: release ? `Совпадает с выпуском №${release.seq}` : 'Состав совпадает с выпуском', tone: 'ok' }
+  }
   if (link.actuality === 'changed') return { text: 'Есть изменения', tone: 'warn' }
-  return { text: 'Не выгружено', tone: 'warn' }
+  return { text: 'Выпуск ещё не создан', tone: 'warn' }
 }
 export function mergeLiveVorTree(docNames = [], items = [], slots = []) {
   const count = new Map()
@@ -105,7 +108,7 @@ export function liveActions({ summary, slot, link, detail, canEdit, canLoad = ca
     typeof publication.s3DocumentId === 'string' && typeof publication.publicationId === 'string' && typeof publication.publishedAt === 'string')
   const publicationKnown = release && release.publicationChecked === true && release.empty === false && release.publicationError === null &&
     publicationStateKnown
-  const samePublication = slot?.currentPublication?.releaseId === release?.releaseId && !!slot?.currentPublication?.s3DocumentId
+  const samePublication = !!(publicationStateKnown && release && publication?.releaseId === release.releaseId)
   // Готовый выпуск принадлежит локальному контуру: ему не нужен новый
   // ответ внешнего EstiMat. SQL25 и отдельные права должны быть подтверждены
   // именно текущей сводкой. Старый ответ без этих полей — запрет.
@@ -125,6 +128,7 @@ export function liveActions({ summary, slot, link, detail, canEdit, canLoad = ca
     publish: !!(localReady && canEdit && summary.canPublish===true && summary.publicationStorageReady===true && publicationKnown && !samePublication),
     load: !!(localReady && canLoad && summary.canLoad===true && release.publicationChecked===true),
     releaseRecord: release,
+    publication: publicationStateKnown ? publication : undefined,
     samePublication,
   }
 }

@@ -159,7 +159,7 @@ function download(release, source, documentName) {
     return { blob, name: fallback }
   })
 }
-export default function LiveVorCard({ summary, summaryLoading=false, slot, accessKey, canEdit, canLoad, canPrices, onReload, loadVersions, onLoadPending, onLoadFailed, onLoaded, onPublished, onActionMessage, blockedReleaseLinks, onPointerResult, loadedContent, loadedCount, loadedVersionSeq, onBusyChange, allowLoadedView = true }) {
+export default function LiveVorCard({ summary, summaryLoading=false, slot, accessKey, canEdit, canLoad, canPrices, onReload, loadVersions, onLoadPending, onLoadFailed, onLoaded, onPublished, onActionMessage, blockedReleaseLinks, onPointerResult, loadedContent, loadedCount, loadedVersionSeq, loadedConfirmed, onBusyChange, allowLoadedView = true }) {
   const [baselineChoice,setBaselineChoice]=useState(null)
   const [mode, setMode] = useState('live')
   const [onlyChanges, setOnlyChanges] = useState(false)
@@ -175,6 +175,11 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
   const alive = useRef(true)
   const [message, setMessage] = useState(null)
   const [loadDialog, setLoadDialog] = useState(null)
+  const loadDialogRef = useRef(null)
+  const loadDialogOpen = !!loadDialog
+  useEffect(() => {
+    if (loadDialogOpen) loadDialogRef.current?.focus()
+  }, [loadDialogOpen])
   useEffect(() => { alive.current = true; return () => { alive.current = false; actionAbort.current?.abort() } }, [])
   const [historyOpen, setHistoryOpen] = useState(false)
   useEffect(() => { onBusyChange?.(!!busy); return () => onBusyChange?.(false) }, [busy, onBusyChange])
@@ -230,7 +235,7 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
       let readError=false
       if(name!=='publish')try { await after?.() } catch { readError=true }
       if(!alive.current||ac.signal.aborted)return
-      const text={ack:'Изменения приняты',release:'Выпуск сформирован',publish:'Выпуск опубликован',load:'Выпуск загружен',unlink:'Связь отвязана',
+      const text={ack:'Просмотр отмечен',release:'Выпуск сформирован',publish:'Выпуск опубликован',load:release?.empty ? 'ВОР для сравнения КП очищена' : 'ВОР для сравнения КП обновлена',unlink:'Связь отвязана',
         refresh:result?.refreshedCount>0?'Проверка поставлена в очередь':'Проверка уже выполнена или не поставлена в очередь'}[name]
       const actual=await onReload()
       if(name==='publish')try { await after?.(actual) } catch { readError=true }
@@ -283,42 +288,81 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
     }, { signal }), () => onLoaded(name))
   }
   const history = (slot.links || []).flatMap(l => (l.releases || []).map(r => ({ ...r, sourceName: l.sourceName, linkId: l.linkId }))).sort((a,b)=>b.seq-a.seq)
+  const { publication } = actions
+  const publishedRelease = publication && history.find(r => r.releaseId === publication.releaseId)
+  let publicationText = 'Публикация не подтверждена'
+  if (publication === null) publicationText = 'Выпуск ещё не опубликован'
+  else if (publication) publicationText = publishedRelease ? `Выпуск №${publishedRelease.seq} опубликован` : 'Файл опубликован'
+
+  let comparisonText = 'Версия не подтверждена'
+  if (loadedConfirmed) {
+    if (loadedVersionSeq != null) comparisonText = `Версия ${loadedVersionSeq}`
+    else comparisonText = loadedCount > 0 ? 'ВОР загружена' : 'ВОР ещё не загружена'
+  }
+  const releasePrimary = actions.release && (!release || release.contentToken !== link?.source?.contentToken)
+  const canPublishRelease = actions.publish && !blockReleaseActions
+  const publishPrimary = canPublishRelease && !releasePrimary
+  const loadTitle = loadDialog?.release.empty ? 'Очистить текущий состав' : 'Обновить ВОР для сравнения КП'
   return <section className="lv-card" aria-label="Живая ВОР EstiMat">
-    <div className="lv-title-row"><div><h3>{slot.name}</h3><span className="lv-subtitle">Живая ВОР · связь задаётся в EstiMat</span></div><LiveBadge link={currentContent&&contextValid&&!detail.loading&&!detail.error&&!freshContent?{...link,fresh:false}:link} intervalSec={summary.intervalSec} now={now}/></div>
+    <div className="lv-title-row"><div><h3>{slot.name}</h3><span className="lv-subtitle">Живая ВОР · связь задаётся в EstiMat</span></div></div>
     {!summary.enabled && <div className="lv-alert">{summary.publicationEnabled===true?'Чтение EstiMat недоступно. Готовые выпуски доступны в пределах разрешённых действий.':ESTIMAT_ERROR_TEXT[summary.disabledReason] || 'Интеграция недоступна. Сохранённые данные доступны для просмотра.'}</div>}
+    <dl className="lv-statuses" aria-label="Состояние ВОР">
+      <div className="lv-status lv-status-source">
+        <dt>Состав EstiMat</dt>
+        <dd><LiveBadge link={currentContent&&contextValid&&!detail.loading&&!detail.error&&!freshContent?{...link,fresh:false}:link} intervalSec={summary.intervalSec} now={now}/></dd>
+        {link?.source?.okAt && <dd className="lv-note">Успешная проверка {dt(link.source.okAt)}</dd>}
+        <dd className="lv-status-action"><button type="button" className={releasePrimary ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'} disabled={!actions.release} onClick={create}>Сформировать выпуск</button></dd>
+      </div>
+      <div className="lv-status lv-status-publication">
+        <dt>Файл участникам</dt>
+        <dd><span className={`lv-badge ${publication ? 'lv-ok' : 'lv-muted'}`}>{publicationText}</span></dd>
+        {release && !actions.samePublication && <>
+          <dd className="lv-note">Сформирован выпуск №{release.seq}</dd>
+          <dd className="lv-status-action"><button type="button" className={publishPrimary ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'} disabled={!canPublishRelease}
+            onClick={()=>window.confirm(`Опубликовать выпуск №${release.seq} участникам? Файл ВОР «${slot.name}» станет новой версией документа сразу. Позиции появятся после штатного разбора (около 10 минут). Прежние файлы и КП сохранятся.`) && run('publish',signal=>estimat.publish(release.releaseId,slot.targetVersion,{signal}),onPublished)}>
+            {release.publishedAt ? 'Повторно опубликовать' : 'Опубликовать участникам'}
+          </button></dd>
+        </>}
+      </div>
+      {allowLoadedView && <div className="lv-status lv-status-comparison">
+        <dt>ВОР для сравнения КП</dt>
+        <dd><span className="lv-badge lv-muted">{comparisonText}</span></dd>
+        {loadedConfirmed && loadedVersionSeq != null && loadedCount === 0 && <dd className="lv-note">В версии нет строк</dd>}
+        {release && <dd className="lv-status-action"><button type="button" className="btn-secondary btn-sm" disabled={!actions.load||blockReleaseActions} onClick={prepareLoad}>
+          {release.empty ? 'Очистить загруженный состав' : 'Обновить ВОР для сравнения КП'}
+        </button></dd>}
+      </div>}
+    </dl>
     {link && <div className="lv-meta">
       <div><b>Источник:</b> ВОР EstiMat №{link.sourceVorNo} · {link.source?.name || link.sourceName}</div>
       <div><b>Связь получена:</b> {dt(link.linkedAt)}{link.linkedByName && ` · ${link.linkedByName}`}</div>
-      <div><b>Проверено:</b> {dt(link.source?.checkedAt)} · <b>Успешно:</b> {dt(link.source?.okAt)}</div>
-      <div><b>Принято:</b> {link.acknowledgedAt ? dt(link.acknowledgedAt) : '—'}{link.acknowledgedByName && ` · ${link.acknowledgedByName}`}</div>
-      {!summaryLoading&&freshContent&&confirmedAcknowledgement(summary,slot,link,detail.data,now)&& <div className="lv-note">Изменения приняты; состав отличается от последнего выпуска (или ещё не выпущен).</div>}
+      <div><b>Просмотрено:</b> {link.acknowledgedAt ? dt(link.acknowledgedAt) : '—'}{link.acknowledgedByName && ` · ${link.acknowledgedByName}`}</div>
+      {!summaryLoading&&freshContent&&confirmedAcknowledgement(summary,slot,link,detail.data,now)&& <div className="lv-note">Просмотр отмечен. Состав отличается от последнего выпуска или ещё не выпущен.</div>}
       {link.priceChanged && <div className="lv-warn">Сметные цены изменились</div>}
     </div>}
     <div className="lv-actions">
       <button className="btn-secondary btn-sm" disabled={!actions.refresh} onClick={()=>run('refresh',signal=>estimat.refresh(summary.tenderId,{signal}))}>Проверить сейчас</button>
-      <button className="btn-secondary btn-sm" disabled={!actions.acknowledge} onClick={()=>run('ack',signal=>estimat.acknowledge(link.linkId,detail.data.link.source.contentToken,{signal}))}>Принять изменения</button>
-      <button className="btn-primary btn-sm" disabled={!actions.release} onClick={create}>Сформировать выпуск</button>
+      <button className="btn-secondary btn-sm" disabled={!actions.acknowledge} onClick={()=>run('ack',signal=>estimat.acknowledge(link.linkId,detail.data.link.source.contentToken,{signal}))}>Отметить просмотренным</button>
       <button className="btn-secondary btn-sm" disabled={!actions.unlink} onClick={()=>window.confirm('Отвязать источник EstiMat? Загруженный состав и история выпусков сохранятся.') && run('unlink',signal=>estimat.unlink(link.linkId,slot.targetVersion,{signal}))}>Отвязать</button>
     </div>
     {release && <div className="lv-release">
-      <div><strong>Выпуск №{release.seq}</strong> · {dt(release.createdAt)}{release.createdByName && ` · ${release.createdByName}`}
-        {actions.samePublication ? <span className="lv-badge lv-ok">Опубликован</span> : release.publishedAt ? <span className="lv-badge lv-muted">Ранее опубликован</span> : <span className="lv-badge lv-warn">Не опубликован</span>}</div>
+      <div><strong>Выпуск №{release.seq}</strong> · {dt(release.createdAt)}{release.createdByName && ` · ${release.createdByName}`}</div>
       {summary.publicationReady!==true&&<div className="lv-warn">Схема публикации и загрузки выпуска недоступна.</div>}
       {summary.publicationReady===true&&summary.publicationEnabled===true&&summary.canPublish!==true&&summary.publicationStorageReady!==true&&<div className="lv-warn">Хранилище публикаций недоступно.</div>}
       {publicationReason(release) && <div className="lv-warn">{publicationReason(release)}</div>}
       <div className="lv-actions">
         <button className="btn-secondary btn-sm" onClick={()=>downloadRelease(release,{name:link?.source?.name||link?.sourceName,vorNo:link?.sourceVorNo})}>Скачать выпуск</button>
-        <button className="btn-secondary btn-sm" disabled={!actions.publish||blockReleaseActions} onClick={()=>window.confirm('Опубликовать этот выпуск участникам? Файл станет новой версией документа сразу; позиции появятся после штатного разбора (до очередного такта, около 10 минут). Прежние файлы и КП сохранятся.') && run('publish',signal=>estimat.publish(release.releaseId,slot.targetVersion,{signal}),onPublished)}>{release.publishedAt && !actions.samePublication ? 'Повторно опубликовать' : 'Опубликовать участникам'}</button>
-        {allowLoadedView && <button className="btn-secondary btn-sm" disabled={!actions.load||blockReleaseActions} onClick={prepareLoad}>{release.empty ? 'Очистить загруженный состав' : 'Загрузить выпуск во вкладку ВОР'}</button>}
       </div>
     </div>}
     {busy && <div role="status" className="lv-note">Выполняется операция…</div>}
     {detail.error && <div role="alert" className="lv-alert">{detail.error.message} <button className="btn-secondary btn-sm" onClick={()=>detail.reload()}>Повторить</button></div>}
     {message && <div role={message.ok ? 'status' : 'alert'} className={message.ok ? 'lv-note' : 'lv-alert'}>{message.text}</div>}
-    {loadDialog && <div className="lv-dialog" role="dialog" aria-label="Загрузить состав выпуска">
-      <h4>{loadDialog.release.empty ? 'Очистить текущий состав' : 'Загрузить состав выпуска'}</h4>
+    {loadDialog && <div className="lv-dialog" role="dialog" aria-label={loadTitle} ref={loadDialogRef} tabIndex={-1}>
+      <h4>{loadTitle}</h4>
       <label>Документ ВОР <input value={loadDialog.name} onChange={e=>setLoadDialog(v=>({...v,name:e.target.value}))} disabled={!!slot.estimateName} maxLength={500}/></label>
-      <p>Будет {loadDialog.versions.some(v=>v.estimate_name===loadDialog.name.trim() && v.superseded_at==null) ? 'заменена текущая версия этого документа' : 'создан новый текущий состав'}. КП прежних версий сохранятся. {loadDialog.release.empty && 'Текущие позиции будут очищены.'}</p>
+      <p>Выпуск №{loadDialog.release.seq}. {loadDialog.release.empty ? 'Текущие позиции будут очищены.' : (
+        loadDialog.versions.some(v=>v.estimate_name===loadDialog.name.trim() && v.superseded_at==null) ? 'Текущая версия для сравнения КП будет заменена.' : 'Будет создана версия для сравнения КП.'
+      )} КП прежних версий сохранятся.</p>
       <div className="lv-actions"><button className="btn-secondary" onClick={()=>setLoadDialog(null)}>Отмена</button>
         <button className="btn-primary" disabled={!loadDialog.name.trim() || !!busy || loadDialog.targetVersion!==slot.targetVersion || !actions.load||blockReleaseActions} onClick={performLoad}>Подтвердить</button></div>
     </div>}
@@ -331,7 +375,7 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
         {slot.links.map(l=><option key={l.linkId} value={l.linkId}>{l.sourceName} · {l.state==='active'?'текущая':l.state==='frozen'?'заморожена':'история'}</option>)}
       </select></label>}
       <div className="lv-compare"><label>Сравнение <select aria-label="Базис сравнения" value={baseline} onChange={e=>setBaselineChoice({linkId:link.linkId,value:e.target.value})} disabled={!!busy}>
-        <option value="ack">С принятыми изменениями</option><option value="release" disabled={!lastReleaseOf(link)}>С последним выпуском</option></select></label>
+        <option value="ack">С последней отметкой о просмотре</option><option value="release" disabled={!lastReleaseOf(link)}>С последним выпуском</option></select></label>
         <label><input type="checkbox" checked={onlyChanges} onChange={e=>setOnlyChanges(e.target.checked)}/> Только изменения</label></div>
       {detail.loading && !detail.data && <div className="lv-note">Загрузка состава…</div>}
       {detail.data&&!contextValid&&<div role="alert" className="lv-alert">Контекст связи изменился. Повторите чтение. <button className="btn-secondary btn-sm" onClick={()=>onReload()}>Повторить</button></div>}

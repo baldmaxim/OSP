@@ -46,7 +46,7 @@ describe('Внутренний клиент EstiMat',()=>{
 })
 describe('Модель живого слота',()=>{
   const token='sha256:'+'2'.repeat(64),priorToken='sha256:'+'1'.repeat(64),checked=Date.now()
-  const release={releaseId:'latest',publicationChecked:true,publicationError:null,empty:false,publishedAt:'old'}
+  const release={releaseId:'latest',seq:2,publicationChecked:true,publicationError:null,empty:false,publishedAt:'old'}
   const link={linkId:'l',tenderId:'t',objectId:'o',current:true,state:'active',fresh:true,actuality:'changed',source:{status:'ok',hasPayload:true,contentToken:token,okAt:new Date(checked).toISOString(),intervalMultiplier:1},releasedToken:priorToken,lastReleaseId:'latest',releases:[{releaseId:'higher',seq:99},release]}
   const slot={slotId:id,name:'Корпус',estimateName:'А',targetVersion:'3',currentPublication:{publicationId:'pub',releaseId:'other',s3DocumentId:'doc',publishedAt:'now'},links:[link]}
   const summary={tenderId:'t',objectId:'o',intervalSec:300,enabled:true,canEdit:true,publicationReady:true,publicationEnabled:true,publicationStorageReady:true,canPublish:true,canLoad:true,readOnly:false,status:'Подготовка ВОР',binding:{liveEnabled:true},slots:[slot]}
@@ -54,6 +54,8 @@ describe('Модель живого слота',()=>{
   it('состав загруженных документов один раз, pointer не max seq, ссылка после F5',()=>{
     assert.deepEqual(mergeLiveVorTree(['А','Б'],[{estimate_name:'А'},{estimate_name:'Б'}],[slot,{slotId:'x',name:'Новая',links:[]}]).map(r=>[r.key,r.count]),[['live:'+id,1],['Б',1],['live:x',null]])
     assert.equal(lastReleaseOf(link),release)
+    const current={...link,actuality:'actual',releasedToken:token}
+    assert.equal(liveBadge(current,300,checked).text,'Совпадает с выпуском №2')
     assert.deepEqual(liveCounts(summary),{live:1,attention:1})
     assert.equal(liveSlotFromHash('#vor-'+id),id)
     assert.equal(liveVorHref('t',id),'/tenders/t?tab=package#vor-'+id)
@@ -63,6 +65,9 @@ describe('Модель живого слота',()=>{
   it('действия разделены; readonly, stale, frozen unlink, повтор публикации, пустой выпуск',()=>{
     const get=(over={})=>liveActions({summary,slot,link,detail,canEdit:true,...over})
     assert.equal(get().acknowledge,true);assert.equal(get().release,true);assert.equal(get().publish,true);assert.equal(get().load,true)
+    assert.equal(get().publication,slot.currentPublication)
+    assert.equal(get({slot:{...slot,currentPublication:null}}).publication,null)
+    assert.equal(get({slot:{...slot,currentPublication:{releaseId:'latest'}}}).publication,undefined)
     assert.equal(get({slot:{...slot,currentPublication:{publicationId:'pub',releaseId:'latest',s3DocumentId:'doc',publishedAt:'now'}}}).publish,false)
     assert.equal(get({slot:{...slot,currentPublication:undefined}}).publish,false)
     assert.equal(get({slot:(({currentPublication,...rest})=>rest)(slot)}).publish,false)
