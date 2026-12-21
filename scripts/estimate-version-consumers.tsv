@@ -205,6 +205,13 @@ current	migration/yandex/20270318_tender_estimate_consumers.sql	DELETE FROM publ
 current	migration/yandex/20270318_tender_estimate_consumers.sql	DELETE FROM public.tender_counterparty_proposals p USING public.tender_estimate_items i
 current	migration/yandex/20270318_tender_estimate_consumers.sql	SELECT count(*) FROM public.tender_estimate_items i WHERE i.tender_id = p_tender
 
+# migration/yandex/20270404_contractor_tender_result.check.sql — проверка каталога: колонка superseded_at у строк ВОР есть.
+all	migration/yandex/20270404_contractor_tender_result.check.sql	and exists (select 1 from pg_attribute a where a.attrelid = 'public.tender_estimate_items'::regclass
+
+# migration/yandex/20270404_contractor_tender_result.sql — итог тендера подрядчику: сумма КП из файла только по текущему составу ВОР (superseded_at IS NULL в том же запросе).
+all	migration/yandex/20270404_contractor_tender_result.sql	--      по текущему составу ВОР (tender_estimate_items.superseded_at IS NULL, без заголовков разделов); берётся, если она > 0;
+current	migration/yandex/20270404_contractor_tender_result.sql	JOIN public.tender_estimate_items i ON i.id = p.estimate_item_id AND i.tender_id = p.tender_id
+
 # server/osp-api/src/data/allow-contractor.json — метаданные доступа: все строки сотруднику, текущие подрядчику (RLS Э2).
 current	server/osp-api/src/data/allow-contractor.json	"tender_estimate_items": {
 
@@ -234,6 +241,9 @@ all	src/services/tenderEstimate.js	const probe=await db.from('tender_estimate_it
 
 # src/utils/tenderEstimateVersions.js
 all	src/utils/tenderEstimateVersions.js	// Строка ВОР (tender_estimate_items) принадлежит версии (version_id). Текущая строка — superseded_at пусто; прежняя версия остаётся,
+
+# src/utils/vorImportBooks.js — пояснение в комментарии: позиции ВОР появляются после импорта книги (запроса к таблице нет).
+all	src/utils/vorImportBooks.js	// Файл ВОР (вложение s3_documents) и позиции ВОР (строки tender_estimate_items) — разные вещи: позиции появляются только после
 
 # supabase/migrations/20241208_multiple_estimates.sql — определение до Э1: реестр по ссылке КП, кабинет на прежней схеме, DDL/откат.
 all	supabase/migrations/20241208_multiple_estimates.sql	ALTER TABLE tender_estimate_items

@@ -8,6 +8,7 @@
 // Пока миграции нет, функции и таблицы отвечают «не найдено» — сервис возвращает null, страницы работают как раньше.
 import { db, requestBidFile, requestBidFileAdmin, requestBidSupplyDoc } from '../api'
 import { fetchAllRows } from '../utils/fetchAllRows'
+import { chunkList } from '../utils/inChunks'
 import { isMissingVersionColumn, withoutOlderVersions } from '../utils/docVersions'
 import { fetchFileBytes, requestDownloadUrl, unwrapFunction } from './s3'
 import { cabinetSandbox, setCabinetPreview } from './cabinetPreview'
@@ -60,24 +61,59 @@ const withSandboxAnswers = (answers, patch) => {
   return out
 }
 
-// Учётка организации для просмотра: кому кабинет показывается на деле — ФИО, телефон и почта входа (как contractor_org_card) и
-// заведена ли учётка регистрацией на сайте (тогда в кабинете нет файлов тендера и «Отказаться»). Учёток несколько — первая; признак
-// регистрации — только если так заведены все. Учёток нет — null (кабинет как у подрядчика, заведённого отделом).
-export async function loadPreviewAccount(counterpartyId) {
-  if (!counterpartyId) return null
-  const read = (cols) => db.from('user_roles').select(cols).eq('counterparty_id', counterpartyId).eq('is_approved', true)
-    .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(20)
-  let { data, error } = await read('id, full_name, work_phone, email, self_registered')
-  if (error?.code === '42703') ({ data, error } = await read('id, full_name, work_phone, email'))
-  if (error) throw error
-  if (!data?.length) return null
-  const first = data[0]
-  return {
-    contact_name: first.full_name || null,
-    contact_phone: first.work_phone || null,
-    contact_email: first.email || null,
-    selfRegistered: data.every((r) => r.self_registered === true),
+// Учётки организации для просмотра «как подрядчик». Просмотр — по учётке, а не по организации (волна 18.12.2026): у организации бывают и
+// учётки, заведённые отделом, и учётки с регистрации на сайте, а видят они разное (учётке с регистрации — только идущие тендеры,
+// расценка и «Моя компания», завершённых нет), поэтому администратор выбирает конкретную. Идентификатор учётки — user_roles.user_id: так
+// её называет функция итога bid_tender_result(p_tender, p_account). Берутся одобренные и не заблокированные (как их видит база:
+// osp_counterparty_id()). Колонок self_registered / is_blocked в базе раньше миграций 20261204 / 20260920 нет — тогда без них.
+const ACCOUNT_COLUMNS = 'id, user_id, full_name, work_phone, email, self_registered, is_blocked'
+const ACCOUNT_COLUMNS_OLD = 'id, user_id, full_name, work_phone, email'
+const MAX_ACCOUNTS = 50
+
+async function readAccounts(counterpartyId, accountId = null) {
+  const read = (cols) => {
+    let q = db.from('user_roles').select(cols).eq('counterparty_id', counterpartyId).eq('is_approved', true)
+    if (accountId) q = q.eq('user_id', accountId)
+    return q.order('created_at', { ascending: true }).order('id', { ascending: true }).limit(accountId ? 1 : MAX_ACCOUNTS)
   }
+  let { data, error } = await read(ACCOUNT_COLUMNS)
+  if (error?.code === '42703') ({ data, error } = await read(ACCOUNT_COLUMNS_OLD))
+  if (error) throw error
+  return (data || []).filter((r) => r.is_blocked !== true)
+}
+
+const accountView = (r) => ({
+  id: r.user_id || null,
+  contact_name: r.full_name || null,
+  contact_phone: r.work_phone || null,
+  contact_email: r.email || null,
+  selfRegistered: r.self_registered === true,
+})
+
+// Список учёток организации для выбора в окне «Права доступа»: [{ id, name, phone, email, selfRegistered }]; id — идентификатор учётки.
+export async function loadPreviewAccounts(counterpartyId) {
+  if (!counterpartyId) return []
+  return (await readAccounts(counterpartyId)).filter((r) => r.user_id).map((r) => {
+    const a = accountView(r)
+    return { id: a.id, name: a.contact_name, phone: a.contact_phone, email: a.contact_email, selfRegistered: a.selfRegistered }
+  })
+}
+
+// Учётка организации для просмотра: кому кабинет показывается на деле — ФИО, телефон и почта входа (как contractor_org_card) и
+// заведена ли учётка регистрацией на сайте (тогда в кабинете нет файлов тендера, «Отказаться» и завершённых тендеров). Выбрана учётка
+// (accountId) — её сведения и её признак; не нашлась (удалена, не одобрена, заблокирована) — ошибка с кодом ACCOUNT_NOT_FOUND: показать
+// кабинет «как организации» значило бы показать больше, чем видит учётка. Учётка не выбрана — как раньше, по организации: первая учётка,
+// а признак регистрации — только если так заведены все. Учёток нет — null (кабинет как у подрядчика, заведённого отделом).
+// → { id (идентификатор учётки для итога), contact_name, contact_phone, contact_email, selfRegistered } | null.
+export async function loadPreviewAccount(counterpartyId, accountId = null) {
+  if (!counterpartyId) return null
+  const rows = await readAccounts(counterpartyId, accountId)
+  if (accountId) {
+    if (!rows.length) throw Object.assign(new Error('Учётка организации не найдена: она удалена, не одобрена или заблокирована'), { code: 'ACCOUNT_NOT_FOUND' })
+    return accountView(rows[0])
+  }
+  if (!rows.length) return null
+  return { ...accountView(rows[0]), selfRegistered: rows.every((r) => r.self_registered === true) }
 }
 
 // ── Подрядчик ────────────────────────────────────────────────────────────────────────────────────────
@@ -92,10 +128,17 @@ export async function loadCabinetTenders() {
 }
 
 // Тендеры кабинета в просмотре от имени подрядчика (администратор, «Посмотреть как подрядчик»): запросы идут под его учёткой, у
-// него нет организации, и функция кабинета отказывает. Поэтому те же строки — чтением таблиц, тот же отбор, что bid_tender_open
-// (идёт процедура, не удалён, основной, объект стройки или гарантии), и только идущие: прошлые кабинет всё равно не показывает.
+// него нет организации, и функция кабинета отказывает. Поэтому те же строки — чтением таблиц, по тому же правилу, что
+// bid_contractor_tenders (20261102, 20261204): идущие (bid_tender_open: идёт процедура, не удалён, основной, объект стройки или
+// гарантии) — все; и, если учётка не с регистрации, ещё те, где организация участник (tender_counterparties) или подавала заявку
+// (tender_bid_requests), в любом статусе, но только основные (не тендеры на материалы), и со своим доступом — отсюда и берётся «Завершённые»
+// кабинета (страница отбирает их сама).
+// Учётка с регистрации (selfRegistered — признак выбранной учётки, он известен до чтения) получает только идущие — как у функции
+// (`WHERE NOT v_self OR bid_tender_open(...)`): ни строк своих прошлых тендеров, ни их файлов в просмотр не попадает.
 const OPEN_OBJECT_STATUSES = new Set(['main_construction', 'warranty_service'])
 export const TENDER_OPEN_STATUS = 'Идет тендерная процедура'
+const CABINET_TENDER_COLUMNS = 'id, public_tender_number, work_description, status, tender_type, custom_object_name, tender_start_date, tender_end_date, start_date, end_date, tender_package_link, objects(name, address, status), responsible:contacts!responsible_contact_id(full_name, phone)'
+const isOpenTenderRow = (t) => t.status === TENDER_OPEN_STATUS && (t.tender_type == null || t.tender_type === 'main') && OPEN_OBJECT_STATUSES.has(t.objects?.status)
 
 // Таблиц заявок и цен может ещё не быть (база раньше миграции 20261102) — это не ошибка кабинета.
 const readOptional = async (read) => {
@@ -107,15 +150,15 @@ const readOptional = async (read) => {
   }
 }
 
-export async function loadCabinetTendersPreview(counterpartyId) {
+export async function loadCabinetTendersPreview(counterpartyId, { selfRegistered = false } = {}) {
   const tenders = await fetchAllRows((from, to) => db
     .from('tenders')
-    .select('id, public_tender_number, work_description, status, tender_type, custom_object_name, tender_start_date, tender_end_date, start_date, end_date, tender_package_link, objects(name, address, status), responsible:contacts!responsible_contact_id(full_name, phone)')
+    .select(CABINET_TENDER_COLUMNS)
     .eq('status', TENDER_OPEN_STATUS)
     .is('deleted_at', null)
     .order('id', { ascending: true })
     .range(from, to))
-  const open = (tenders || []).filter((t) => (t.tender_type == null || t.tender_type === 'main') && OPEN_OBJECT_STATUSES.has(t.objects?.status))
+  const open = (tenders || []).filter(isOpenTenderRow)
   const mine = (table, columns) => fetchAllRows((from, to) => db
     .from(table)
     .select(columns)
@@ -127,6 +170,19 @@ export async function loadCabinetTendersPreview(counterpartyId) {
     readOptional(() => mine('tender_bid_requests', 'id, tender_id, status')),
     readOptional(() => mine('tender_bid_rates', 'id, tender_id, price, total')),
   ])
+  // Строки своих тендеров, которых нет среди идущих: участник или заявка, в любом статусе. Читаются порциями по id (адрес запроса).
+  const rows = [...open]
+  if (!selfRegistered) {
+    const known = new Set(open.map((t) => t.id))
+    const ownIds = [...new Set([...invites, ...requests].map((r) => r.tender_id))].filter((id) => !known.has(id))
+    for (const part of chunkList(ownIds)) {
+      const { data, error } = await db.from('tenders').select(CABINET_TENDER_COLUMNS).in('id', part).is('deleted_at', null)
+      if (error) throw error
+      // Только основные тендеры (tender_type IS NULL OR 'main'): тендеры на материалы в «Завершённые» подрядчика не попадают (итог функции
+      // bid_tender_result для них пуст). У самого подрядчика тип из bid_contractor_tenders не приходит — это отдельная доработка функции.
+      rows.push(...(data || []).filter((t) => t.tender_type == null || t.tender_type === 'main'))
+    }
+  }
   const inviteOf = new Map(invites.map((r) => [r.tender_id, r.status]))
   const requestOf = new Map(requests.map((r) => [r.tender_id, r.status]))
   const pricedOf = new Map()
@@ -137,12 +193,12 @@ export async function loadCabinetTendersPreview(counterpartyId) {
     pricedOf.set(r.tender_id, sum)
   }
   const clean = (v) => String(v ?? '').trim() || null
-  return open.map((t) => ({
+  return rows.map((t) => ({
     id: t.id,
     public_tender_number: t.public_tender_number,
     work_description: t.work_description,
     tender_status: t.status,
-    is_open: true,
+    is_open: isOpenTenderRow(t),
     object_name: t.objects?.name || t.custom_object_name || null,
     object_address: t.objects?.address || null,
     responsible_name: clean(t.responsible?.full_name),

@@ -633,6 +633,10 @@ export function RoleProvider({ children }) {
       objectIds: Array.isArray(options.objectIds) ? options.objectIds : [],
       // Для подрядчика нужна организация — под неё фильтруется весь кабинет.
       counterparty: options.counterparty || null,
+      // Учётка организации (user_roles.user_id), от имени которой смотрит администратор: список кабинета применяет её правило (с
+      // регистрации или обычная), итог завершённого тендера — bid_tender_result(p_tender, p_account). Пусто — просмотр по организации,
+      // как раньше (первая учётка организации). Переживает F5 вместе со всем состоянием просмотра (sessionStorage).
+      accountId: previewRoleKey === ROLES.CONTRACTOR && options.accountId ? String(options.accountId) : null,
       startedAt: new Date().toISOString(),
     })
   }, [canPreviewRoles])
@@ -692,6 +696,8 @@ export function RoleProvider({ children }) {
       contractorInfo: previewActive && preview.role === ROLES.CONTRACTOR
         ? preview.counterparty
         : contractorInfo,
+      // Учётка, от имени которой смотрят кабинет подрядчика (см. startRolePreview); вне такого просмотра — null.
+      previewAccountId: previewActive && preview.role === ROLES.CONTRACTOR ? (preview.accountId || null) : null,
       permissions: effectivePermissions,
       isAdmin,
       isSuperAdmin,

@@ -7,6 +7,7 @@ import FilterDropdown from '../FilterDropdown'
 import { IconPencil, IconTrash } from '../icons/ActionIcons'
 import { IconObject, IconUser } from '../icons/ToolbarIcons'
 import { roleKeyFromLabel, sameRoleLabel } from '../../utils/roleKey'
+import { loadPreviewAccounts } from '../../services/contractorBids'
 
 // «Администрирование» → «Права доступа» (03.11, решение пользователя): одна вкладка вместо трёх — «Роли», «Права доступа» и
 // «Просмотр от имени роли». Всё про выбранную роль — рядом с её выбором:
@@ -14,13 +15,20 @@ import { roleKeyFromLabel, sameRoleLabel } from '../../utils/roleKey'
 //     заведённых администратором, системные не меняются;
 //   • права по разделам — как раньше, сохраняются сразу;
 //   • посмотреть от имени роли — в том числе подрядчика: у него нет разделов с галочками, только кабинет, поэтому вместо
-//     таблицы — выбор организации, под которую кабинет фильтруется.
+//     таблицы — выбор организации, под которую кабинет фильтруется, и учётки этой организации: у неё бывают учётки, заведённые
+//     отделом, и учётки с регистрации на сайте, а видят они разное (волна 18.12.2026). Учётка передаётся в просмотр (accountId):
+//     по ней кабинет применяет правило списка и спрашивает итог завершённого тендера. У организации без учёток — просмотр по
+//     организации, как раньше.
 
 const ADMIN = 'admin'
 const CONTRACTOR = 'contractor'
 // Без разделов, которых в интерфейсе нет (RETIRED_SECTIONS: их галочки ничего не открывают).
 const sectionKeys = Object.keys(SECTIONS).filter((s) => !RETIRED_SECTIONS.has(s))
 const permissionColumns = 'id, role, section, can_view, can_edit'
+
+// Подпись учётки в списке: имя, почта входа и отметка «с регистрации» — по ним администратор узнаёт нужную.
+const accountLabel = (a) => [a.name || a.email || 'Учётка без имени', a.name && a.email ? a.email : null, a.selfRegistered ? 'с регистрации на сайте' : null]
+  .filter(Boolean).join(' · ')
 
 export default function AccessRightsTab({ objects, counterparties, onNeedCounterparties }) {
   const navigate = useNavigate()
@@ -46,6 +54,11 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewObjects, setPreviewObjects] = useState([])
   const [previewCounterparty, setPreviewCounterparty] = useState('')
+  // Учётки выбранной организации (user_roles.user_id): { cp — чьи, status: 'loading' | 'ready' | 'error', rows }.
+  const [previewAccounts, setPreviewAccounts] = useState({ cp: '', status: 'ready', rows: [] })
+  const [previewAccount, setPreviewAccount] = useState('')
+  // «Повторить» после сбоя чтения учёток: счётчик перечитывает их.
+  const [accountsRevision, setAccountsRevision] = useState(0)
   const [previewError, setPreviewError] = useState('')
   const [previewBusy, setPreviewBusy] = useState(false)
 
@@ -88,6 +101,22 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
 
   // Контрагентов — тысячи: только когда выбрали подрядчика.
   useEffect(() => { if (isContractor) onNeedCounterparties() }, [isContractor, onNeedCounterparties])
+
+  // Учётки выбранной организации: первая — выбрана сразу (просмотр — по учётке); нет учёток — выбора нет, просмотр по организации.
+  useEffect(() => {
+    setPreviewAccount('')
+    if (!isContractor || !previewCounterparty) { setPreviewAccounts({ cp: '', status: 'ready', rows: [] }); return undefined }
+    let cancelled = false
+    setPreviewAccounts({ cp: previewCounterparty, status: 'loading', rows: [] })
+    loadPreviewAccounts(previewCounterparty)
+      .then((rows) => {
+        if (cancelled) return
+        setPreviewAccounts({ cp: previewCounterparty, status: 'ready', rows })
+        setPreviewAccount(rows[0]?.id || '')
+      })
+      .catch(() => { if (!cancelled) setPreviewAccounts({ cp: previewCounterparty, status: 'error', rows: [] }) })
+    return () => { cancelled = true }
+  }, [isContractor, previewCounterparty, accountsRevision])
 
   useEffect(() => () => clearTimeout(feedbackTimer.current), [])
 
@@ -206,6 +235,11 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
   }
 
   // ── Просмотр от имени роли ──────────────────────────────────────────────
+  // Учётки организации ещё читаются — просмотр не начинаем: без учётки он пошёл бы по организации, а не по выбранной.
+  const accountsLoading = isContractor && !!previewCounterparty && (previewAccounts.cp !== previewCounterparty || previewAccounts.status === 'loading')
+  const accountsShown = isContractor && previewAccounts.cp === previewCounterparty && previewAccounts.rows.length > 0
+  // Учётки не прочитались — просмотр не начинаем: без них он пошёл бы по организации, а не по учётке, которую администратор не смог выбрать.
+  const accountsFailed = isContractor && !!previewCounterparty && previewAccounts.cp === previewCounterparty && previewAccounts.status === 'error'
   const startPreview = async () => {
     setPreviewError('')
     // Кабинет подрядчика фильтруется по организации — без неё показывать нечего.
@@ -213,12 +247,14 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
       setPreviewError('Выберите организацию: кабинет подрядчика показывает её тендеры и договоры.')
       return
     }
+    if (accountsLoading || accountsFailed) return
     setPreviewBusy(true)
     try {
       const cp = counterparties.find(c => c.id === previewCounterparty)
       await startRolePreview(selected, {
         objectIds: isContractor ? [] : previewObjects,
         counterparty: isContractor && cp ? { id: cp.id, name: cp.name } : null,
+        ...(isContractor && previewAccount ? { accountId: previewAccount } : {}),
       })
       navigate(isContractor ? '/contractor' : '/general')
     } catch (err) {
@@ -310,19 +346,34 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
         <div className="perm-preview">
           <div className="perm-preview-fields">
             {isContractor ? (
-              <div className="perm-preview-field">
-                <span className="perm-preview-label">Организация подрядчика</span>
-                <FilterDropdown
-                  label=""
-                  searchable
-                  searchPlaceholder="Поиск организации…"
-                  allLabel="Выберите организацию"
-                  icon={<IconUser size={15} />}
-                  value={previewCounterparty}
-                  onChange={(v) => setPreviewCounterparty(v || '')}
-                  options={counterparties.map(c => ({ value: c.id, label: c.name }))}
-                />
-              </div>
+              <>
+                <div className="perm-preview-field">
+                  <span className="perm-preview-label">Организация подрядчика</span>
+                  <FilterDropdown
+                    label=""
+                    searchable
+                    searchPlaceholder="Поиск организации…"
+                    allLabel="Выберите организацию"
+                    icon={<IconUser size={15} />}
+                    value={previewCounterparty}
+                    onChange={(v) => setPreviewCounterparty(v || '')}
+                    options={counterparties.map(c => ({ value: c.id, label: c.name }))}
+                  />
+                </div>
+                {accountsShown && (
+                  <div className="perm-preview-field">
+                    <span className="perm-preview-label">Учётка организации</span>
+                    <FilterDropdown
+                      label=""
+                      allLabel="Выберите учётку"
+                      icon={<IconUser size={15} />}
+                      value={previewAccount}
+                      onChange={(v) => setPreviewAccount(v || '')}
+                      options={previewAccounts.rows.map(a => ({ value: a.id, label: accountLabel(a) }))}
+                    />
+                  </div>
+                )}
+              </>
             ) : (
               <div className="perm-preview-field">
                 <span className="perm-preview-label">Привязка к объектам</span>
@@ -339,11 +390,20 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
                 />
               </div>
             )}
-            <button type="button" className="btn-primary" onClick={startPreview} disabled={previewBusy}>
+            <button type="button" className="btn-primary" onClick={startPreview} disabled={previewBusy || accountsLoading || accountsFailed}>
               {previewBusy ? 'Включение…' : isContractor ? 'Посмотреть как подрядчик' : `Посмотреть как «${label}»`}
             </button>
           </div>
           {previewError && <div className="perm-preview-error" role="alert">{previewError}</div>}
+          {accountsFailed && (
+            <p className="perm-preview-error perm-accounts-error" role="alert">
+              Не удалось прочитать учётки организации — просмотр недоступен.
+              {' '}<button type="button" className="btn-soft" onClick={() => setAccountsRevision((n) => n + 1)}>Повторить</button>
+            </p>
+          )}
+          {isContractor && previewCounterparty && previewAccounts.cp === previewCounterparty && previewAccounts.status === 'ready' && previewAccounts.rows.length === 0 && (
+            <p className="perm-preview-note">У организации нет одобренных учёток — кабинет откроется по организации.</p>
+          )}
           <p className="perm-preview-note">
             Показывается интерфейс роли: меню, разделы и кнопки. Запросы идут под вашей учётной записью, поэтому ограничения самой
             базы остаются вашими, а изменения сохранятся от вашего имени.

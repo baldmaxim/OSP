@@ -26,6 +26,10 @@
   --text-tertiary: #64748b;
   --border-color: #e2e8f0;
   --border-color-dark: #cbd5e1;
+  /* Вертикальный разделитель столбцов таблиц. Не --border-color: в тёмной теме тот равен фону шапки таблицы
+     (--bg-tertiary), и линия в шапке пропадала бы. Токен лежит здесь, а не в shared/ui/tokens.css: тот подключается
+     только компонентами слоя, а таблицы есть и на страницах без него. */
+  --table-divider: #d3dbe6;
   --hover-bg: #f1f5f9;
   --scrollbar-track: #f1f5f9;
   --scrollbar-thumb: #cbd5e1;
@@ -65,6 +69,7 @@
   --text-tertiary: #94a3b8;
   --border-color: #334155;
   --border-color-dark: #475569;
+  --table-divider: #4d5e75;
   --hover-bg: #334155;
   --scrollbar-track: #1e293b;
   --scrollbar-thumb: #475569;

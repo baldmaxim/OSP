@@ -300,6 +300,11 @@ a.public-contact-line:hover {
   word-wrap: break-word;
 }
 
+/* Описание — общая ячейка (ClampText, до трёх строк): кнопка «Показать полностью» — цветом ссылок страницы (контраст ≥ 4,5:1,
+   а не --primary-color, которым ClampText красит её по умолчанию). */
+.public-tenders-table .ui-clamp-toggle { color: var(--pt-link); }
+.public-tenders-table .ui-clamp-toggle:focus-visible { outline: 2px solid var(--pt-link); outline-offset: 2px; border-radius: 4px; }
+
 /* Кнопка «Скачать»: только надпись, без значка; ровная, без подпрыгивания при наведении. */
 .public-tender-package-btn {
   display: inline-flex;
@@ -475,5 +480,12 @@ a.public-contact-line:hover {
   }
   .public-intro h2 {
     font-size: 1.25rem;
+  }
+}
+
+/* Карточки телефона (до 768px) — без линий: правило действует только на широком экране. */
+@media (min-width: 769px) {
+  .public-tenders-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 1px solid var(--table-divider);
   }
 }

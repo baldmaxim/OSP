@@ -126,9 +126,10 @@ function MenuIcon() {
 }
 
 // contractorMode — кабинет подрядчика (маршрут /contractor, ContractorLayout): свой короткий набор пунктов вместо меню
-// сотрудника и название организации под подписью «Кабинет подрядчика». Включается явным признаком, роль для этого не угадывается.
-// Решения пользователя 04.12.2026: счётчика у «Тендеров» нет; «Профиль» пока открывает «Мою компанию» — там учётная запись и
-// смена пароля (общий ProfilePage подрядчику не открывается: маршрут /profile — только для сотрудника, EmployeeLayout).
+// сотрудника; под логотипом — только название организации, подписи («Кабинет подрядчика») нет ни в панели, ни в мобильной
+// полосе (у сотрудника под логотипом остаётся «Тендеры»). Включается явным признаком, роль для этого не угадывается.
+// Решения пользователя: счётчика у «Тендеров» нет (04.12.2026); учётная запись и смена пароля — в «Моей компании» (отдельного
+// «Профиля» в меню нет; общий ProfilePage подрядчику не открывается: маршрут /profile — только для сотрудника, EmployeeLayout).
 function Sidebar({ contractorMode = false }) {
   const location = useLocation()
   const navigate = useNavigate()
@@ -160,8 +161,8 @@ function Sidebar({ contractorMode = false }) {
   }
 
   // Закрываем drawer при переходе (клик по пункту → навигация) и по Escape.
-  // Подрядчик: «Профиль» и «Моя компания» ведут на один адрес — нажатие на уже открытый раздел меняет только location.key
-  // (ссылка на тот же адрес — замена записи истории), меню закрывается и тогда. У сотрудника — как было.
+  // Подрядчик: нажатие на уже открытый раздел («Моя компания» — тот же адрес) меняет только location.key (ссылка на тот же
+  // адрес — замена записи истории), меню закрывается и тогда. У сотрудника — как было.
   const contractorNavKey = contractorMode ? location.key : ''
   useEffect(() => { setOpen(false) }, [location.pathname, location.search, contractorNavKey])
   useEffect(() => {
@@ -335,7 +336,8 @@ function Sidebar({ contractorMode = false }) {
           </button>
           <div className="mobile-topbar-brand">
             <BrandLogo />
-            <span className="mobile-topbar-sub">{contractorMode ? 'Кабинет подрядчика' : 'Тендеры'}</span>
+            {/* У подрядчика под логотипом подписи нет — только логотип (условный рендер: у класса свой display). */}
+            {!contractorMode && <span className="mobile-topbar-sub">Тендеры</span>}
           </div>
           {isEmployee && (
             <NavLink to="/notifications" className="mobile-topbar-bell" title="Уведомления" aria-label="Уведомления">
@@ -364,7 +366,7 @@ function Sidebar({ contractorMode = false }) {
         <div className="sidebar-brand">
           <div className="sidebar-brand-inner">
             <h1 className="sidebar-title"><BrandLogo /></h1>
-            <p className="sidebar-subtitle">{contractorMode ? 'Кабинет подрядчика' : 'Тендеры'}</p>
+            {!contractorMode && <p className="sidebar-subtitle">Тендеры</p>}
             {contractorOrgName && (
               // Длинное название обрезается (Sidebar.css, .sidebar--contractor .sidebar-org) — целиком в подсказке.
               <p className="sidebar-org" title={contractorOrgName}>{contractorOrgName}</p>
@@ -439,10 +441,8 @@ function Sidebar({ contractorMode = false }) {
             )}
           </NavLink>
         )}
-        {contractorMode ? (
-          // Подрядчику — «Моя компания» (решение 04.12.2026); подсвечивается только сам пункт «Моя компания».
-          <NavItem footer to="/contractor?tab=company" label="Профиль" tone="slate" Icon={IconProfile} active={false} />
-        ) : (
+        {/* Подрядчику «Профиля» нет: учётная запись и смена пароля — в «Моей компании» (пункт выше). */}
+        {!contractorMode && (
           <NavLink to="/profile" className={({ isActive }) => `nav-item nav-item--footer ${isActive ? 'active' : ''}`} title="Профиль">
             <IconContainer tone="slate"><IconProfile /></IconContainer>
             <span className="nav-label">Профиль</span>

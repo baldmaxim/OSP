@@ -238,14 +238,10 @@
   color: var(--text-primary);
   vertical-align: middle;
 }
-/* Аккуратные вертикальные разделители колонок (кроме последней) */
-.gd-table th,
-.gd-table td {
-  border-right: 1px solid var(--border-color);
-}
-.gd-table th:last-child,
-.gd-table td:last-child {
-  border-right: none;
+/* Вертикальный разделитель колонок — общий токен --table-divider: слева у каждой ячейки, кроме первой.
+   Прежняя рамка справа --border-color в тёмной шапке не была видна. */
+.gd-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
 }
 /* Зебра-полоски + hover (отдельно настроены для тёмной темы) */
 .gd-table tbody tr:nth-child(even) { background: rgba(71, 85, 105, 0.025); }

@@ -433,3 +433,10 @@
   .psdc-picker { min-width: 0; width: 100%; }
   .psdc-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
+.psdc-issues-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td),
+.psdc-rows-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td),
+.psdc-batch-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}

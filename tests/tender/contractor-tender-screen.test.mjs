@@ -1,0 +1,680 @@
+// Экран тендера подрядчика (src/pages/contractor-tender, решения владельца 2026-12-18 В6, превью П2) на своём стенде
+// tests/tender/ui/contractor-tender-stand.html (данные в памяти, contractor-tender-stand.seed.js); в кабинет экран пока не включён:
+//   • две вкладки — «Тендерный пакет» (по умолчанию) и «Отправка КП»; вкладка — в адресе ?view=, подвкладка пакета — ?sub=;
+//   • вход до заявки: «Отправка КП» недоступна (подсказка), «Участвовать и расценить» в шапке → заявка → вкладка доступна и открыта;
+//   • прямая ссылка ?view=offer и F5; у отклонённой заявки ссылка ведёт в пакет с объяснением;
+//   • один экземпляр рабочего места на тендер; цены и анкета не теряются при смене вкладки во время записи; отказ сервера → повтор;
+//   • завершённый тендер — только чтение и каждый вид итога; старая база без функции итога — «Тендер завершён» без ошибки в консоли;
+//   • нет предпросмотров (кроме счёта снабжения), скачивание — downloadS3File; учётка с регистрации — файлы ВОР отдельным маршрутом;
+//   • 1280 и 390, обе темы, страница не шире окна.
+import { describe, it, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+
+const launch = browserLaunchOptions()
+
+describe('Экран тендера подрядчика', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
+  let stand
+  let browser
+  before(async () => {
+    stand = await startStand(REPO)
+    browser = await chromium.launch({ ...launch, headless: true })
+  })
+  after(async () => {
+    await browser?.close()
+    await stand?.server.close()
+  })
+
+  // Ошибки консоли браузера — отказ теста (expectErrors — те, что тест вызывает сам: сбой чтения итога).
+  // clock — часы страницы подменены (page.clock): паузы автоповтора проверяются прокруткой времени, без ожидания.
+  async function open(query = '', { viewport = { width: 1500, height: 950 }, theme = null, clock = false } = {}) {
+    const context = await browser.newContext({ locale: 'ru-RU', viewport, acceptDownloads: true })
+    if (theme) await context.addInitScript((t) => localStorage.setItem('theme', t), theme)
+    await context.addInitScript(() => {
+      window.__opened = 0
+      const original = window.open
+      window.open = (...args) => { window.__opened += 1; return original?.apply(window, args) }
+    })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()) })
+    page.on('dialog', (d) => d.accept())
+    if (clock) await page.clock.install()
+    await page.goto(`${stand.url.replace('index.html', 'contractor-tender-stand.html')}?latency=0${query ? `&${query}` : ''}`)
+    await page.locator('.tsc-head').waitFor({ timeout: 120000 })
+    return { page, context, errors, close: () => context.close().catch(() => {}) }
+  }
+  const text = async (loc) => (await loc.innerText()).replace(/\s+/g, ' ').trim()
+  const calls = (page, fn) => page.evaluate((name) => window.__bidCalls.filter((c) => c.fn === name), fn)
+  const tab = (page, key) => page.locator(`.tsc-tab[data-tab="${key}"]`)
+  const activeTab = (page) => page.locator('.tsc-tab.active').getAttribute('data-tab')
+  const view = (page) => new URL(page.url()).searchParams.get('view')
+  const waitCalls = (page, fn, n) => page.waitForFunction(([name, count]) => window.__bidCalls.filter((c) => c.fn === name).length >= count, [fn, n], { timeout: 30000 })
+  const concreteRow = (page) => page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+  const openOffer = async (page) => {
+    await tab(page, 'offer').click()
+    await page.locator('.bid-ws').waitFor({ timeout: 60000 })
+    await concreteRow(page).waitFor({ timeout: 60000 })
+  }
+  const requestedTables = (page) => page.evaluate(() => [...new Set(window.__supabaseStats.requests.map((r) => r.table))])
+
+  it('две вкладки, по умолчанию «Тендерный пакет»: шапка по превью П2, подвкладки со счётчиками, без служебного', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      assert.equal(await page.locator('.tsc-tab').count(), 2)
+      assert.deepEqual(await page.locator('.tsc-tab b').allTextContents(), ['Тендерный пакет', 'Отправка КП'])
+      assert.equal(await activeTab(page), 'package')
+      assert.equal(view(page), null, 'адрес без ?view= — открывается пакет')
+      await page.locator('.tsc-seg').waitFor()
+      assert.equal(await page.locator('.tsc-seg [data-sub="vor"] .tender-tab-count').textContent(), '2')
+      assert.equal(await page.locator('.tsc-seg [data-sub="rd"] .tender-tab-count').textContent(), '4', 'РД: три файла «rd» и PDF категории «vor»')
+      assert.equal(await page.locator('.tsc-seg [data-sub="docs"] .tender-tab-count').textContent(), '2')
+      assert.match(await text(tab(page, 'package').locator('small')), /^ВОР 2 · РД 4 · документов 2$/)
+
+      const head = page.locator('.tsc-head')
+      assert.equal(await text(head.locator('.tsc-crumbs')), 'Тендеры / № 451')
+      assert.equal(await text(head.locator('h1')), 'ЖК «Северный квартал»')
+      assert.equal(await text(head.locator('.tsc-addr')), 'г. Москва, ул. Лесная, вл. 12, корп. 1–3')
+      assert.match(await head.locator('.tsc-addr a').getAttribute('href'), /^https:\/\/yandex\.ru\/maps\/\?text=/)
+      assert.match(await text(head.locator('.tsc-works')), /Выполняемые работы Устройство вентилируемого фасада/)
+      assert.deepEqual(await head.locator('.tsc-facts th').allTextContents(), ['Начало работ', 'Окончание работ', 'Приём КП', 'Ответственный инженер'])
+      assert.equal(await text(head.locator('td[data-col="start"]')), '10.01.2027')
+      assert.match(await text(head.locator('td[data-col="tenderEnd"]')), /^до \d{2}\.\d{2}\.\d{4}( через \d+ дн\.| сегодня)?$/)
+      assert.equal(await head.locator('a[href^="tel:"]').getAttribute('href'), 'tel:+79000000001')
+      assert.match(await text(head.locator('td[data-col="responsible"]')), /Иванов И\. И\..*\+7 \(900\) 000-00-01/)
+      assert.equal(await head.locator('td[data-col="responsible"] .tsc-person').getAttribute('title'), 'Иванов Иван Иванович', 'полное имя — в подсказке')
+      assert.equal(await text(head.locator('[data-chip]')), 'Участник')
+      assert.equal(await page.getByRole('button', { name: 'Участвовать и расценить' }).count(), 0, 'участник уже участвует')
+
+      // Служебного нет: ни «Создан», ни ✎ и ⟲, ни примечания, ни почты ответственного, ни статуса тендера.
+      const screen = await text(page.locator('.tsc'))
+      assert.doesNotMatch(screen, /Создан|Редактировать|История|Примечание|Комментарий|Идёт тендерная процедура|Идет тендерная процедура|mailto/i)
+      assert.equal(await head.locator('a[href^="mailto:"]').count(), 0)
+      // Права не расширяются: экран читает только то, что разрешено подрядчику (файлы пакета, функции кабинета), но не тендеры и контакты.
+      const tables = await requestedTables(page)
+      for (const forbidden of ['tenders', 'contacts', 'tender_counterparties', 'tender_estimate_items', 'tender_docs']) assert.ok(!tables.includes(forbidden), `читается ${forbidden}: ${tables}`)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('файлы пакета: ВОР, РД раскрывающимся списком, документы — только имя и «Скачать»; ссылка на пакет отдела; подвкладка — в адресе и после F5', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      await page.locator('.ctp-files').waitFor()
+      const rows = page.locator('.ctp-files tbody tr')
+      assert.deepEqual(await rows.locator('.ctp-fname-text').allTextContents(), ['ВОР Корпус 1.xlsx', 'ВОР Корпус 2.xlsx'])
+      assert.deepEqual(await page.locator('.ctp-files button').allTextContents(), ['Скачать', 'Скачать'])
+      const link = page.getByRole('link', { name: 'Тендерный пакет целиком (ссылка отдела)' })
+      assert.equal(await link.getAttribute('href'), 'https://disk.example.ru/pack')
+      assert.equal(await link.getAttribute('target'), '_blank')
+      assert.match(await link.getAttribute('rel'), /noopener/)
+
+      await page.locator('.tsc-seg [data-sub="rd"]').click()
+      assert.match(new URL(page.url()).search, /view=package&sub=rd/)
+      const details = page.locator('details.ctp-rd-group')
+      assert.equal(await details.count(), 1)
+      assert.match(await text(details.locator('summary')), /^Рабочая документация · 4 файла$/)
+      assert.deepEqual(await details.locator('.ctp-fname-text').allTextContents(), ['Ведомость по корпусам.pdf', 'РД КЖ лист 1.pdf', 'РД КЖ лист 2.pdf', 'РД КЖ лист 3.pdf'])
+      await page.locator('.tsc-seg [data-sub="docs"]').click()
+      assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['Техническое задание.pdf', 'График производства работ.pdf'])
+
+      // F5 — на той же подвкладке.
+      await page.reload()
+      await page.locator('.ctp-files').waitFor()
+      assert.equal(await page.locator('.tsc-seg [data-sub="docs"]').getAttribute('aria-selected'), 'true')
+      assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['Техническое задание.pdf', 'График производства работ.pdf'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('вход до заявки: «Отправка КП» недоступна; «Участвовать и расценить» → заявка → вкладка доступна и открыта', async () => {
+    const { page, errors, close } = await open('s=open&openDocs=1')
+    try {
+      assert.equal(await page.locator('.tsc-head [data-chip]').count(), 0, 'у «Не участвуете» нет плашки-чипа')
+      assert.equal(await text(page.locator('.tsc-head .ctp-none')), 'Не участвуете')
+      const offer = tab(page, 'offer')
+      assert.equal(await offer.getAttribute('aria-disabled'), 'true')
+      assert.equal(await offer.getAttribute('title'), 'Доступно после заявки на участие')
+      assert.equal(await text(offer.locator('small')), 'после заявки')
+      assert.equal(await activeTab(page), 'package')
+      assert.equal(await page.locator('.tsc-seg').count(), 0, 'без заявки подвкладок и файлов нет')
+      assert.equal(await page.locator('.ctp-files').count(), 0)
+      assert.match(await text(page.locator('[data-note="join"]')), /Файлы тендера откроются после заявки на участие\. Чтобы расценить ВОР и отправить КП, нажмите «Участвовать и расценить»/)
+      assert.equal(await text(tab(page, 'package').locator('small')), 'файлы — после заявки')
+      // Файлы лежат в базе, но экран их не читает: без доступа строки s3_documents не отдаются.
+      assert.ok(!(await requestedTables(page)).includes('s3_documents'), 'без заявки файлы не запрашиваются')
+      assert.equal(await page.locator('.tsc-head').getByRole('button', { name: 'Участвовать и расценить' }).count(), 1, 'кнопка — в шапке')
+
+      // Щелчок по недоступной вкладке её не открывает (кнопка помечена aria-disabled, не disabled: Playwright без force считает её недоступной).
+      await offer.click({ force: true })
+      assert.equal(await activeTab(page), 'package')
+      assert.equal(await page.locator('.bid-ws').count(), 0)
+
+      await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
+      await page.locator('.bid-ws').waitFor({ timeout: 60000 })
+      assert.equal((await calls(page, 'bid_request')).length, 1)
+      assert.equal(await offer.getAttribute('aria-disabled'), null)
+      assert.equal(await activeTab(page), 'offer')
+      assert.equal(view(page), 'offer')
+      assert.equal(await text(page.locator('.tsc-head [data-chip]')), 'Заявка на рассмотрении')
+      assert.equal(await page.getByRole('button', { name: /Участвовать и расценить/ }).count(), 0, 'кнопка исчезает после заявки')
+      assert.match(await text(page.locator('[data-note="offer"]')), /Заявка на рассмотрении: отдел решит/)
+      assert.deepEqual(await page.evaluate(() => window.__tenderChanges), [{ access: 'pending' }], 'страница узнаёт о заявке')
+      await concreteRow(page).waitFor({ timeout: 60000 })
+      assert.equal(await page.getByRole('button', { name: 'Отказаться от участия' }).count(), 0, 'заявку отказом не отзывают')
+      // Заявка открыла и файлы тендера: подвкладки пакета со счётчиками.
+      await tab(page, 'package').click()
+      await page.locator('.tsc-seg [data-sub="vor"] .tender-tab-count').waitFor()
+      assert.equal(await page.locator('.tsc-seg [data-sub="vor"] .tender-tab-count').textContent(), '2')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('прямая ссылка ?view=offer и F5; неизвестное значение — пакет; ?tab=company вкладку экрана не меняет', async () => {
+    const { page, errors, close } = await open('s=participant&view=offer')
+    try {
+      await page.locator('.bid-ws').waitFor({ timeout: 60000 })
+      assert.equal(await activeTab(page), 'offer')
+      assert.equal(await page.locator('.tsc-seg').count(), 0, 'у «Отправки КП» подвкладок нет')
+      await page.reload()
+      await page.locator('.bid-ws').waitFor({ timeout: 60000 })
+      assert.equal(await activeTab(page), 'offer')
+      assert.equal(view(page), 'offer')
+      // Переход по вкладкам пишет только свой параметр view: чужие параметры адреса остаются.
+      await tab(page, 'package').click()
+      assert.equal(view(page), 'package')
+      assert.equal(new URL(page.url()).searchParams.get('s'), 'participant')
+      assert.equal(new URL(page.url()).searchParams.get('tab'), null, '?tab= экран не пишет')
+      await page.goto(page.url().replace(/view=package/, 'view=мусор'))
+      await page.locator('.tsc-head').waitFor()
+      assert.equal(await activeTab(page), 'package')
+      await page.goto(page.url().replace(/view=[^&]*/, 'tab=offer'))
+      await page.locator('.tsc-head').waitFor()
+      assert.equal(await activeTab(page), 'package', '?tab=offer экран подрядчика не читает')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('отклонённая заявка: «Отправка КП» недоступна, прямая ссылка ведёт в пакет с объяснением, файлов нет', async () => {
+    const { page, errors, close } = await open('s=rejected&view=offer&openDocs=1')
+    try {
+      assert.equal(await activeTab(page), 'package')
+      const note = page.locator('[data-note="rejected"]')
+      assert.match(await text(note), /^Заявка на участие отклонена, отправка КП недоступна\. Вопросы — tender\.osp@su10\.ru\.$/)
+      assert.equal(await note.locator('a').getAttribute('href'), 'mailto:tender.osp@su10.ru')
+      assert.equal(await tab(page, 'offer').getAttribute('aria-disabled'), 'true')
+      assert.equal(await tab(page, 'offer').getAttribute('title'), 'Заявка отклонена — отправка КП недоступна')
+      assert.equal(await text(tab(page, 'offer').locator('small')), 'заявка отклонена')
+      assert.equal(await text(page.locator('.tsc-head [data-chip]')), 'Заявка отклонена')
+      assert.equal(await page.getByRole('button', { name: /Участвовать и расценить/ }).count(), 0, 'отклонённая заявка заново не подаётся')
+      assert.equal(await page.locator('.bid-ws').count(), 0)
+      assert.equal(await page.locator('.ctp-files').count(), 0)
+      assert.ok(!(await requestedTables(page)).includes('s3_documents'), 'файлы отклонённой заявки не запрашиваются')
+      // Сведения и ссылка на пакет отдела остаются.
+      assert.equal(await page.getByRole('link', { name: 'Тендерный пакет целиком (ссылка отдела)' }).count(), 1)
+
+      // Без ?view=offer пояснения нет, пока подрядчик сам не нажмёт недоступную карточку.
+      await page.goto(page.url().replace(/&view=offer/, ''))
+      await page.locator('.tsc-head').waitFor()
+      assert.equal(await page.locator('[data-note="rejected"]').count(), 0)
+      await tab(page, 'offer').click({ force: true })
+      await page.locator('[data-note="rejected"]').waitFor()
+      assert.equal(await activeTab(page), 'package')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('один экземпляр рабочего места: при смене вкладки не пересоздаётся и не читает ведомости заново', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      assert.equal(await page.locator('.bid-ws').count(), 0, 'пока вкладку не открывали, рабочего места нет')
+      await openOffer(page)
+      assert.equal(await page.locator('.bid-ws').count(), 1)
+      assert.equal((await calls(page, 'bid_positions')).length, 1)
+      const kept = page.locator('.tsc-pane[data-kept-tab="offer"]')
+      for (let i = 0; i < 3; i++) {
+        await tab(page, 'package').click()
+        assert.equal(await activeTab(page), 'package')
+        assert.equal(await page.locator('.bid-ws').count(), 1, 'в пакете рабочее место остаётся в странице, скрытое')
+        assert.equal(await kept.getAttribute('hidden'), '')
+        assert.equal(await page.locator('.bid-ws:visible').count(), 0)
+        await tab(page, 'offer').click()
+        assert.equal(await page.locator('.bid-ws').count(), 1, 'ровно один экземпляр — не два')
+        assert.equal(await kept.getAttribute('hidden'), null)
+      }
+      assert.equal((await calls(page, 'bid_positions')).length, 1, 'ведомости читались один раз')
+      assert.equal(await page.locator('.tsc-pane').count(), 1, 'в панели — только сохранённая «Отправка КП»')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('цена, набранная во время записи, не теряется при смене вкладки; запись доходит, ввод на месте', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      await openOffer(page)
+      // Запись «зависает» на сервере: пока она идёт, подрядчик уходит в пакет и возвращается.
+      await page.evaluate(() => { window.__hold = { bid_rates_save: new Promise((resolve) => { window.__release = resolve }) } })
+      const input = concreteRow(page).locator('.bid-money-input')
+      await input.fill('7800,5')
+      await input.press('Enter')
+      await waitCalls(page, 'bid_rates_save', 1)
+      await tab(page, 'package').click()
+      assert.equal(await activeTab(page), 'package')
+      await page.evaluate(() => window.__release())
+      await page.waitForFunction(() => window.__fakeDb.tender_bid_rates.length === 1)
+      await tab(page, 'offer').click()
+      assert.match((await input.inputValue()).replace(/\s/g, ''), /^7800,50?$/, 'цена на месте (после записи — с копейками)')
+      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      const saves = await calls(page, 'bid_rates_save')
+      assert.equal(saves.length, 1)
+      assert.equal(saves[0].rows[0].price, 7800.5)
+      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_rates[0].price), 7800.5)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('отказ сервера при записи цены: вкладки меняются, ввод и очередь остаются, «Повторить» дописывает', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      await openOffer(page)
+      await page.evaluate(() => { window.__fail = { bid_rates_save: { times: 1, code: '42501', message: 'Приём предложений закрыт' } } })
+      const input = concreteRow(page).locator('.bid-money-input')
+      await input.fill('7800,5')
+      await input.press('Enter')
+      const bar = page.locator('.bid-save.is-error')
+      await bar.waitFor({ timeout: 15000 })
+      assert.match(await text(bar), /Не сохранено: 1 — Приём предложений закрыт/)
+      await tab(page, 'package').click()
+      await tab(page, 'offer').click()
+      assert.match((await input.inputValue()).replace(/\s/g, ''), /^7800,50?$/, 'после ухода в пакет и возврата ввод на месте')
+      assert.match(await text(page.locator('.bid-save.is-error')), /Не сохранено: 1/, 'очередь не потеряна')
+      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_rates.length), 0, 'в базе цены ещё нет')
+      await page.locator('.bid-save.is-error').getByRole('button', { name: 'Повторить' }).click()
+      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 15000 })
+      assert.equal((await calls(page, 'bid_rates_save')).length, 2)
+      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_rates[0].price), 7800.5)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('анкета: ответ, который записывается во время смены вкладки, не теряется', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      await openOffer(page)
+      await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
+      const field = page.locator('textarea#bid-f-f-visit')
+      await field.waitFor()
+      await page.evaluate(() => { window.__hold = { bid_form_save: new Promise((resolve) => { window.__release = resolve }) } })
+      await field.fill('Объект посетили 12.12')
+      await field.blur()
+      await waitCalls(page, 'bid_form_save', 1)
+      await tab(page, 'package').click()
+      await page.evaluate(() => window.__release())
+      await page.waitForFunction(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'])
+      await tab(page, 'offer').click()
+      assert.equal(await field.inputValue(), 'Объект посетили 12.12')
+      await page.locator('.bid-form-row', { hasText: 'Информация о посещении' }).locator('.bid-form-state.is-saved').waitFor()
+      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Объект посетили 12.12')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('анкета: отказ сервера — ответ остаётся, панель не закрывается вместе с подвкладкой, запись повторяется (по потере фокуса и по «Повторить»)', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      await openOffer(page)
+      const formTab = page.locator('.bid-tab', { hasText: 'Анкета' })
+      await formTab.click()
+      const field = page.locator('textarea#bid-f-f-visit')
+      await field.waitFor()
+      await page.evaluate(() => { window.__fail = { bid_form_save: { times: 2, code: '42501', message: 'Нет доступа к анкете' } } })
+      await field.fill('Объект посетили 12.12')
+      await field.blur()
+      const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
+      await row.locator('.bid-form-state.is-error').waitFor()
+      assert.match(await text(row.locator('.bid-form-state')), /не сохранено/)
+      assert.match(await text(page.locator('.bid-form .bid-note.is-warn')), /Нет доступа к анкете/)
+
+      // Уход на другую подвкладку расценки и в «Тендерный пакет»: панель остаётся смонтированной (скрытой), вкладка помечена «!».
+      await page.locator('.bid-tab', { hasText: 'Материалы' }).click()
+      assert.equal(await formTab.locator('.bid-tab-warn').getAttribute('title'), 'Часть ответов анкеты не записалась')
+      await tab(page, 'package').click()
+      await tab(page, 'offer').click()
+      assert.equal(await page.locator('.bid-form').count(), 1)
+      assert.equal(await field.inputValue(), 'Объект посетили 12.12', 'ответ на месте')
+      await formTab.click()
+      assert.equal(await row.locator('.bid-form-state.is-error').count(), 1, 'ошибка ещё видна')
+
+      // 1) Потеря фокуса без правки повторяет запись (раньше — только у «изменённого» поля): вторая попытка тоже отказана.
+      await field.focus()
+      await field.blur()
+      await waitCalls(page, 'bid_form_save', 2)
+      await row.locator('.bid-form-state.is-error').waitFor()
+      // 2) «Повторить» — третья попытка проходит.
+      await page.locator('.bid-form .bid-note.is-warn').getByRole('button', { name: 'Повторить' }).click()
+      await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
+      assert.equal((await calls(page, 'bid_form_save')).length, 3)
+      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Объект посетили 12.12')
+      assert.equal(await formTab.locator('.bid-tab-warn').count(), 0, 'отметка снимается (ставка НДС у № 451 указана)')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('анкета: сбой связи — запись повторяется сама с растущей паузой 3 → 6 → 12 → 30 → 30 с, не больше пяти раз; дальше только «Повторить»', async () => {
+    const { page, errors, close } = await open('s=participant', { clock: true })
+    try {
+      await openOffer(page)
+      await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
+      const field = page.locator('textarea#bid-f-f-visit')
+      await field.waitFor()
+      // Шесть отказов подряд (первая запись и пять автоповторов), седьмая попытка — по кнопке — проходит.
+      await page.evaluate(() => { window.__fail = { bid_form_save: { times: 6, message: 'Failed to fetch' } } })
+      await field.fill('Ответ после сбоя')
+      await field.blur()
+      const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
+      const note = page.locator('.bid-form .bid-note.is-warn')
+      const saves = async () => (await calls(page, 'bid_form_save')).length
+      // n-й отказ получен и показан (плашка и состояние поля), повтор по таймеру назначен.
+      const refused = async (n) => {
+        await page.waitForFunction((k) => (window.__refused || []).length >= k, n)
+        await page.waitForTimeout(200)
+        await row.locator('.bid-form-state.is-error').waitFor()
+        await note.waitFor()
+      }
+      // Время страницы идёт вперёд: до паузы повтора нет, после неё — ровно один.
+      const notYet = async (ms, n) => { await page.clock.fastForward(ms); await page.waitForTimeout(300); assert.equal(await saves(), n, `за ${ms} мс повтора ещё быть не должно`) }
+      const due = async (ms, n) => { await page.clock.fastForward(ms); await waitCalls(page, 'bid_form_save', n); await refused(n) }
+
+      await refused(1)
+      assert.equal(await note.getAttribute('role'), 'alert', 'первый сбой объявляется как alert')
+      await notYet(1000, 1)
+      await due(2500, 2) // пауза 3 с
+      assert.equal(await note.getAttribute('role'), 'status', 'повторные сбои — status, а не новый alert')
+      await notYet(4000, 2)
+      await due(2500, 3) // пауза 6 с
+      await notYet(8000, 3)
+      await due(5000, 4) // пауза 12 с
+      await notYet(20000, 4)
+      await due(11000, 5) // пауза 30 с
+      await notYet(20000, 5)
+      await due(11000, 6) // пауза 30 с — пятый и последний автоповтор
+      assert.equal(await note.getAttribute('role'), 'status')
+      // Автоповторов больше нет: сколько бы времени ни прошло.
+      await notYet(10 * 60 * 1000, 6)
+      assert.equal(await row.locator('.bid-form-state.is-error').count(), 1, 'ошибка остаётся на виду')
+      assert.equal(await page.locator('.bid-tab', { hasText: 'Анкета' }).locator('.bid-tab-warn').count(), 1, 'вкладка помечена')
+      // «Повторить» — работает и после последнего автоповтора.
+      await note.getByRole('button', { name: 'Повторить' }).click()
+      await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
+      assert.equal(await saves(), 7)
+      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Ответ после сбоя')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('анкета: успешный автоповтор записывает ответ без нажатий', async () => {
+    const { page, errors, close } = await open('s=participant', { clock: true })
+    try {
+      await openOffer(page)
+      await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
+      const field = page.locator('textarea#bid-f-f-visit')
+      await field.waitFor()
+      await page.evaluate(() => { window.__fail = { bid_form_save: { times: 1, message: 'Failed to fetch' } } })
+      await field.fill('Ответ после сбоя')
+      await field.blur()
+      const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
+      await row.locator('.bid-form-state.is-error').waitFor()
+      await page.waitForTimeout(200)
+      await page.clock.fastForward(3500)
+      await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
+      assert.equal((await calls(page, 'bid_form_save')).length, 2)
+      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Ответ после сбоя')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('переход к другому тендеру: цена, не дожидавшаяся записи, дописывается; экран начинается заново', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      await openOffer(page)
+      const input = concreteRow(page).locator('.bid-money-input')
+      await input.fill('7800,5')
+      await input.press('Enter')
+      // Не дожидаясь записи (пауза 600 мс) — к другому тендеру.
+      await page.evaluate(() => window.__standSetScenario('other'))
+      await page.waitForFunction(() => document.querySelector('.tsc-crumb-cur')?.textContent === '№ 452')
+      await waitCalls(page, 'bid_rates_save', 1)
+      const saves = await calls(page, 'bid_rates_save')
+      assert.equal(saves.length, 1, 'прощальная запись ушла')
+      assert.equal(saves[0].p_tender, 't-part')
+      assert.equal(saves[0].rows[0].price, 7800.5)
+      assert.equal(await page.locator('.bid-ws').count() <= 1, true)
+      assert.equal(await text(page.locator('.tsc-head h1')), 'ЖК «Лесной»')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('отказ от участия: участнику — кнопка в «Отправке КП»; после подтверждения расценка становится только для чтения', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      await openOffer(page)
+      await page.getByRole('button', { name: 'Отказаться от участия' }).click()
+      await page.locator('.tsc-head [data-chip]', { hasText: 'Вы отказались от участия' }).waitFor()
+      const rpc = await calls(page, 'contractor_set_participation')
+      assert.deepEqual(rpc.map((c) => c.p_status), ['declined'])
+      assert.equal(await page.evaluate(() => window.__declined), 1)
+      assert.deepEqual(await page.evaluate(() => window.__tenderChanges), [{ participationStatus: 'declined' }])
+      assert.equal(await page.getByRole('button', { name: 'Отказаться от участия' }).count(), 0)
+      assert.match(await text(page.locator('[data-note="offer"]')), /Вы отказались от участия в тендере — расценка и анкета только для чтения/)
+      await page.waitForFunction(() => document.querySelectorAll('.bid-money-input:not([disabled])').length === 0)
+      assert.equal(await text(tab(page, 'offer').locator('small')), 'только чтение')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('завершённый тендер: только чтение; итог «Вы на 2-м месте · победитель дешевле на 7 %»; срок без отсчёта; ни отказа, ни заявки', async () => {
+    const { page, errors, close } = await open('s=completed&result=second')
+    try {
+      const chip = page.locator('.tsc-head [data-chip="place"]')
+      await chip.waitFor()
+      assert.equal(await text(chip), 'Вы на 2-м месте победитель дешевле на 7 %')
+      assert.equal(await text(page.locator('.tsc-head td[data-col="tenderEnd"]')), 'до 12.11.2026', 'срок без «через N дн.»')
+      assert.equal(await page.getByRole('button', { name: /Участвовать и расценить/ }).count(), 0)
+      const resultCalls = await calls(page, 'bid_tender_result')
+      assert.equal(resultCalls.length, 1)
+      assert.equal(resultCalls[0].p_tender, 't-done')
+      assert.equal(resultCalls[0].p_account, undefined, 'подрядчик вызывает без учётки: организацию определяет сервер')
+      await openOffer(page)
+      assert.match(await text(page.locator('[data-note="offer"]')), /^Приём КП завершён — расценка и анкета только для чтения\.$/)
+      assert.equal(await page.locator('.bid-money-input:not([disabled])').count(), 0)
+      assert.ok(await page.locator('.bid-money-input[disabled]').count() > 0)
+      assert.match(await text(page.locator('.bid-save')), /Только просмотр/)
+      assert.equal(await page.getByRole('button', { name: 'Отказаться от участия' }).count(), 0)
+      assert.equal(await page.getByRole('button', { name: 'Загрузить файл с ценами' }).count(), 0)
+      assert.equal(await text(tab(page, 'offer').locator('small')), 'только чтение')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('каждый вид итога: победа (со своей частью работ), 2-е место без процента, итоги подводятся, перезапуск, итога нет', async () => {
+    const cases = [
+      ['win', 'Вы победили', null],
+      ['win-scope', 'Вы победили', 'часть работ: монтаж оконных блоков, секции 1–2'],
+      ['second', 'Вы на 2-м месте', 'победитель дешевле на 7 %'],
+      ['second-nopct', 'Вы на 2-м месте', null],
+      ['summing', 'Итоги подводятся', null],
+      ['restart', 'Тендер перезапущен', null],
+      ['closed', 'Тендер завершён', null],
+      ['empty', 'Тендер завершён', null],
+    ]
+    for (const [mode, label, note] of cases) {
+      const { page, errors, close } = await open(`s=completed&result=${mode}`)
+      try {
+        const box = page.locator('.tsc-head .ctp-result')
+        await box.waitFor()
+        assert.equal(await text(box.locator('.cab-chip')), label, mode)
+        assert.equal(await box.locator('small').count() ? await text(box.locator('small')) : null, note, mode)
+        assert.doesNotMatch(await text(page.locator('.tsc-head')), /(победител[ья]|Победител).*(Ромашк|ООО)/, 'имени победителя нет')
+        assert.deepEqual(errors, [], mode)
+      } finally { await close() }
+    }
+  })
+
+  it('старая база без функции итога: «Тендер завершён» без итога и без ошибки в консоли; сбой чтения — тоже без итога, экран работает', async () => {
+    const old = await open('s=completed&result=missing')
+    try {
+      await old.page.locator('.tsc-head .ctp-result').waitFor()
+      assert.equal(await text(old.page.locator('.tsc-head .cab-chip')), 'Тендер завершён')
+      assert.equal(await old.page.locator('.tsc-head .ctp-result small').count(), 0)
+      assert.equal((await calls(old.page, 'bid_tender_result')).length, 1)
+      await openOffer(old.page)
+      assert.deepEqual(old.errors, [], 'нет функции — это не ошибка')
+    } finally { await old.close() }
+    const broken = await open('s=completed&result=error')
+    try {
+      await broken.page.locator('.tsc-head .ctp-result').waitFor()
+      assert.equal(await text(broken.page.locator('.tsc-head .cab-chip')), 'Тендер завершён')
+      assert.ok(broken.errors.some((e) => /Итог тендера/.test(e)), 'настоящий сбой в консоль пишется')
+    } finally { await broken.close() }
+  })
+
+  it('идущий тендер итога не запрашивает; учётка с регистрации — тоже (функции ей нет, завершённые не показываются)', async () => {
+    const running = await open('s=participant')
+    try {
+      await running.page.locator('.tsc-head [data-chip]').waitFor()
+      assert.equal((await calls(running.page, 'bid_tender_result')).length, 0)
+    } finally { await running.close() }
+    const self = await open('s=completed&selfReg=1')
+    try {
+      await self.page.locator('.tsc-head .ctp-result').waitFor()
+      assert.equal(await text(self.page.locator('.tsc-head .cab-chip')), 'Тендер завершён')
+      assert.equal((await calls(self.page, 'bid_tender_result')).length, 0)
+      assert.deepEqual(self.errors, [])
+    } finally { await self.close() }
+  })
+
+  it('нет предпросмотров: в пакете у файла только «Скачать», ни веса, ни окна; счёт снабжения в расценке открывается окном', async () => {
+    const { page, context, errors, close } = await open('s=participant&supply=1&supplyTaken=1')
+    try {
+      await page.locator('.ctp-files').waitFor()
+      for (const sub of ['vor', 'rd', 'docs']) {
+        await page.locator(`.tsc-seg [data-sub="${sub}"]`).click()
+        await page.locator('.ctp-files').waitFor()
+        const pane = await text(page.locator('.tsc-panel'))
+        assert.doesNotMatch(pane, /Открыть|Просмотр|Предпросмотр|\d\s?(КБ|МБ|Б)\b|\d+[.,]\d+\s?МБ/, `в «${sub}» есть предпросмотр или вес файла`)
+        assert.equal(await page.getByRole('button', { name: /Открыть|Просмотр|Предпросмотр/ }).count(), 0)
+        for (const name of await page.locator('.ctp-fname-text').all()) {
+          await name.click()
+          assert.equal(await page.locator('[role="dialog"], .s3-doc-modal, .s3-doc-preview-overlay').count(), 0, 'щелчок по имени файла окна не открывает')
+        }
+        assert.equal(await page.locator('.ctp-files a').count(), 0, 'имя файла — не ссылка')
+      }
+      assert.equal(await page.locator('iframe, embed, object').count(), 0)
+      // Единственное исключение — просмотр счёта снабжения в расценке.
+      await openOffer(page)
+      await page.getByRole('button', { name: /^Счёт снабжения «Счёт ПСК № 072813\.pdf»/ }).first().click()
+      const viewer = page.getByRole('dialog', { name: /Счёт снабжения «Счёт ПСК № 072813\.pdf»/ })
+      await viewer.waitFor({ timeout: 30000 })
+      assert.equal((await page.evaluate(() => window.__supplyDocCalls)).some((c) => c.view === true), true)
+      await page.keyboard.press('Escape')
+      await viewer.waitFor({ state: 'detached' })
+      assert.equal(context.pages().length, 1)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('скачивание — downloadS3File: файл сохраняется со своим именем, новых вкладок и window.open нет', async () => {
+    const { page, context, errors, close } = await open('s=participant')
+    try {
+      await page.locator('.ctp-files').waitFor()
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «ВОР Корпус 2.xlsx»' }).click()])
+      assert.equal(saved.suggestedFilename(), 'ВОР Корпус 2.xlsx')
+      const presign = await page.evaluate(() => window.__fakeLastPresign)
+      assert.equal(presign.download, true, 'ссылка на скачивание, а не на просмотр')
+      assert.equal(presign.file_name, 'ВОР Корпус 2.xlsx')
+      assert.match(presign.s3_key, /^tenders\/t-part\/.*ВОР Корпус 2\.xlsx$/)
+      await page.locator('.tsc-seg [data-sub="docs"]').click()
+      const [pdf] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «Техническое задание.pdf»' }).click()])
+      assert.equal(pdf.suggestedFilename(), 'Техническое задание.pdf')
+      assert.equal(await page.evaluate(() => window.__opened), 0, 'window.open не вызывался')
+      assert.equal(context.pages().length, 1, 'новых вкладок нет')
+      assert.equal(await page.locator('.ctp-note.is-warn').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('скачивание не удалось — сообщение в пакете, а не окно alert', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      await page.locator('.ctp-files').waitFor()
+      await page.evaluate(() => { window.__fakeRemoteFiles = 'missing' })
+      await page.getByRole('button', { name: 'Скачать «ВОР Корпус 1.xlsx»' }).click()
+      const note = page.locator('.ctp-note.is-warn[role="alert"]')
+      await note.waitFor()
+      assert.match(await text(note), /^«ВОР Корпус 1\.xlsx» не скачался: /)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('учётка с регистрации: в пакете только файлы ВОР отдельным маршрутом, документов s3_documents нет, расценка читает ведомости службы', async () => {
+    const { page, errors, close } = await open('s=participant&selfReg=1')
+    try {
+      await page.locator('.ctp-files').waitFor()
+      assert.equal(await page.locator('.tsc-seg').count(), 0, 'подвкладок (РД, документы) нет')
+      assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['ВОР Корпус 1.xlsx', 'ВОР Корпус 2.xlsx'])
+      assert.equal(await text(tab(page, 'package').locator('small')), 'ВОР 2')
+      assert.ok(!(await requestedTables(page)).includes('s3_documents'), 's3_documents учётке с регистрации не открыты — и не запрашиваются')
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «ВОР Корпус 1.xlsx»' }).click()])
+      assert.match(saved.suggestedFilename(), /\.xlsx$/)
+      assert.deepEqual(await page.evaluate(() => window.__vorFileCalls), [{ file_id: 't-part-vor1' }], 'файл — по id, маршрутом /api/fn/bid-vor-file')
+      assert.ok(await page.evaluate(() => !window.__fakeLastPresign), 'прямой ссылки по ключу файла нет')
+      assert.equal(await page.getByRole('link', { name: 'Тендерный пакет целиком (ссылка отдела)' }).count(), 1)
+      await openOffer(page)
+      assert.ok((await calls(page, 'bid_positions')).length >= 1)
+      assert.equal(await page.getByRole('button', { name: 'Отказаться от участия' }).count(), 0, 'учётке с регистрации отказ не нужен')
+      assert.ok(!(await requestedTables(page)).includes('s3_documents'))
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  for (const [name, query, tabKey] of [
+    ['без заявки (№ 741)', 's=open', 'package'],
+    ['участник (№ 451)', 's=participant', 'package'],
+    ['участник, «Отправка КП» (№ 451)', 's=participant&view=offer', 'offer'],
+    ['отклонённая заявка (№ 823)', 's=rejected&view=offer', 'package'],
+    ['завершённый (№ 355)', 's=completed&view=offer', 'offer'],
+  ]) {
+    for (const [width, height, theme] of [[1280, 900, 'light'], [1280, 900, 'dark'], [390, 844, 'light'], [390, 844, 'dark']]) {
+      it(`${name}: ${width}×${height}, тема «${theme}» — страница не шире окна, вкладки и шапка помещаются`, async () => {
+        const { page, errors, close } = await open(query, { viewport: { width, height }, theme })
+        try {
+          await page.locator('.tsc-tab.active').waitFor()
+          if (tabKey === 'offer') await page.locator('.bid-ws').waitFor({ timeout: 60000 })
+          else await page.locator('.ctp-files, .ctp-empty, [data-note]').first().waitFor({ timeout: 30000 })
+          assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme)
+          assert.equal(await activeTab(page), tabKey)
+          const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+          assert.ok(over <= 0, `страница шире окна на ${over}px`)
+          const tabs = await page.locator('.tsc-tabs').evaluate((el) => ({ inner: el.scrollWidth, outer: el.clientWidth }))
+          assert.ok(tabs.inner <= tabs.outer, `вкладки прокручиваются вбок: ${tabs.inner} > ${tabs.outer}`)
+          // Обе карточки видны целиком и в одной полосе.
+          const boxes = await page.locator('.tsc-tab').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right } }))
+          assert.ok(boxes[0].r <= boxes[1].l + 1 && boxes[1].r <= width, JSON.stringify(boxes))
+          const join = page.getByRole('button', { name: 'Участвовать и расценить' })
+          if (await join.count()) {
+            const box = await join.boundingBox()
+            assert.ok(box.height < 48, `кнопка не в одну строку: высота ${box.height}`)
+            if (width === 390) assert.ok(box.width > width * 0.7, `на телефоне кнопка не во всю ширину: ${box.width}`)
+          }
+          if (width === 390) {
+            const title = await page.locator('.tsc-title h1').boundingBox()
+            assert.ok(title.x + title.width <= width, 'заголовок не вылезает за окно')
+          }
+          assert.deepEqual(errors, [])
+        } finally { await close() }
+      })
+    }
+  }
+})

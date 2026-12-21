@@ -86,7 +86,7 @@ function fakeDb() {
   const db = {
     rpc: async (name, args) => { calls.push({ op: 'rpc', name, args }); return state.rpc(name, args) },
     from: (table) => ({
-      select:(cols)=>{const q={eq:()=>q,order:()=>q,is:()=>q,range:async(from,to)=>{calls.push({op:'select',table});const r=state.read(table,cols);return {...r,data:r.data?.slice(from,to+1),count:r.error?null:r.data?.length}}};return q},
+      select:(cols)=>{const filters=[];const q={eq:(c,v)=>{filters.push(['eq',c,v]);return q},order:()=>q,is:(c,v)=>{filters.push(['is',c,v]);return q},in:(c,v)=>{filters.push(['in',c,v]);return q},range:async(from,to)=>{calls.push({op:'select',table});const r=state.read(table,cols);return {...r,data:r.data?.slice(from,to+1),count:r.error?null:r.data?.length}},then:(resolve,reject)=>{calls.push({op:'select',table,cols,filters});return Promise.resolve(state.read(table,cols)).then(resolve,reject)}};return q},
       delete: () => {
         const filters = []
         const q = {
@@ -175,6 +175,54 @@ describe('Версии ВОР: сервис записи (поддельная �
     // У нового ВОР видимой версии нет — null, а не undefined (функция сравнивает с текущей).
     await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'Новый', rows: parsed(1) })
     assert.equal(fake.calls[1].args.p_expected_version, null)
+  })
+
+  it('файл ВОР (импорт из «Файлов ВОР»): p_document — id вложения; без файла ключа нет', async () => {
+    reset()
+    const answer = { version_id: 'v1', seq: 1, rows: 2, previous_version_id: null, previous_seq: null, previous_kept: false, kp_counterparties: 0 }
+    fake.state.rpc = () => ({ data: answer, error: null })
+    await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(2), expectedVersion: null, documentId: 'doc-7' })
+    assert.deepEqual(Object.keys(fake.calls[0].args), ['p_tender', 'p_estimate_name', 'p_rows', 'p_expected_version', 'p_document'])
+    assert.equal(fake.calls[0].args.p_document, 'doc-7')
+    await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(2), expectedVersion: null, documentId: null })
+    await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(2), expectedVersion: null })
+    assert.ok(!('p_document' in fake.calls[1].args) && !('p_document' in fake.calls[2].args), 'файл с компьютера — прежний вызов, без p_document')
+  })
+
+  it('функция прежней сигнатуры (без p_document): повтор без файла — состав записан; другие отказы не повторяются', async () => {
+    reset()
+    const answer = { version_id: 'v1', seq: 1, rows: 1, previous_version_id: null, previous_seq: null, previous_kept: false, kp_counterparties: 0 }
+    fake.state.rpc = (name, args) => ('p_document' in args
+      ? { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.tender_estimate_replace(p_document, ...) in the schema cache' } }
+      : { data: answer, error: null })
+    const res = await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(1), expectedVersion: null, documentId: 'doc-7' })
+    assert.deepEqual(res, answer)
+    assert.deepEqual(fake.calls.map((c) => 'p_document' in c.args), [true, false])
+    // Файл чужого тендера и прочие отказы базы — без повтора: человек видит причину.
+    reset()
+    fake.state.rpc = () => ({ data: null, error: { code: '22023', message: 'tender_estimate_document: файл ВОР — не этого тендера' } })
+    await assert.rejects(svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(1), expectedVersion: null, documentId: 'doc-x' }),
+      (e) => e.kind === 'invalid' && /не этого тендера/.test(e.message))
+    assert.equal(fake.calls.length, 1)
+  })
+
+  it('ВОР книги: названия текущих ВОР, загруженных из файлов группы; нет таблицы или столбца — пусто, прочие ошибки — наверх', async () => {
+    reset()
+    fake.state.read = () => ({ data: [{ estimate_name: 'Корпус 1' }, { estimate_name: 'Корпус 1' }, { estimate_name: 'ОВ' }], error: null })
+    assert.deepEqual(await svc.findCurrentEstimateNamesByDocuments('t1', ['d1', 'd2', 'd1', null]), ['Корпус 1', 'ОВ'])
+    const q = fake.calls.find((c) => c.table === 'tender_estimate_versions')
+    assert.equal(q.cols, 'estimate_name')
+    assert.deepEqual(q.filters, [['eq', 'tender_id', 't1'], ['is', 'superseded_at', null], ['in', 's3_document_id', ['d1', 'd2']]],
+      'только текущие версии этого тендера, файлы без повторов и пустых')
+    fake.calls.length = 0
+    assert.deepEqual(await svc.findCurrentEstimateNamesByDocuments('t1', []), [])
+    assert.equal(fake.calls.length, 0, 'без файлов запроса нет')
+    for (const code of ['42P01', 'PGRST205', '42703', 'PGRST204']) {
+      fake.state.read = () => ({ data: null, error: { code, message: 'нет таблицы или столбца' } })
+      assert.deepEqual(await svc.findCurrentEstimateNamesByDocuments('t1', ['d1']), [], code)
+    }
+    fake.state.read = () => ({ data: null, error: { code: '57014', message: 'timeout' } })
+    await assert.rejects(svc.findCurrentEstimateNamesByDocuments('t1', ['d1']), { code: '57014' })
   })
 
   it('«ВОР уже изменили» — отказ conflict без прежней записи', async () => {

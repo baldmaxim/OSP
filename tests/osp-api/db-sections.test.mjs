@@ -55,8 +55,9 @@ const ALLOW = {
     s3_documents: { authenticated: ['delete', 'insert', 'select', 'update'] },
     contract_audit_log: { authenticated: ['delete', 'insert', 'select', 'update'] },
     tender_bid_rates: { authenticated: ['select'] },
+    tender_bid_supply_access: { authenticated: ['select'] },
   },
-  rpc: { psdc_apply: ['authenticated'], osp_can: ['authenticated'], bid_rates_save: ['authenticated'] },
+  rpc: { psdc_apply: ['authenticated'], osp_can: ['authenticated'], bid_rates_save: ['authenticated'], bid_tender_result: ['authenticated'] },
 }
 const C_VIEW = [['contracts', 'view']]
 const MAP = {
@@ -75,14 +76,22 @@ const MAP = {
     s3_documents: { read: 'sensitive', select: 'employee', insert: 'none', update: 'none', delete: 'none' },
     contract_audit_log: { read: 'sensitive', select: [{ any: C_VIEW }], insert: [{ any: [['contracts', 'edit']] }], update: 'none', delete: 'none' },
     tender_bid_rates: { read: 'sensitive', select: 'admin' },
+    tender_bid_supply_access: { read: 'sensitive', select: [{ any: [['tenders', 'edit']] }] },
   },
   rpc: {
     psdc_apply: { kind: 'write', read: 'sensitive', call: [{ any: [['contracts', 'edit']] }] },
     osp_can: { kind: 'read', read: 'reference', call: 'employee' },
     bid_rates_save: { kind: 'write', read: 'sensitive', call: 'admin' },
+    bid_tender_result: { kind: 'read', read: 'sensitive', call: 'admin' },
   },
 }
-const CONTRACTOR_ALLOW = { tables: { tender_bid_rates: { authenticated: ['select'] } }, rpc: { bid_rates_save: ['authenticated'] } }
+// Колонки, которые подрядчику можно читать у таблицы разрешения на цены снабжения, — настоящий список из allow-contractor.json.
+const REAL_CONTRACTOR = JSON.parse(fs.readFileSync(path.join(SERVER, 'src', 'data', 'allow-contractor.json'), 'utf8'))
+const CONTRACTOR_ALLOW = {
+  tables: { tender_bid_rates: { authenticated: ['select'] }, tender_bid_supply_access: { authenticated: ['select'] } },
+  rpc: { bid_rates_save: ['authenticated'], bid_tender_result: ['authenticated'] },
+  readColumns: REAL_CONTRACTOR.readColumns,
+}
 
 describe('права разделов: правила и разбор запроса', { skip }, () => {
   it('select разбирается в дерево: колонки, псевдонимы, связи; непонятное — отказ', async () => {
@@ -294,6 +303,50 @@ describe('права разделов: шлюз', { skip }, () => {
     assert.equal(reached(), 0)
   })
 
+  it('В11: подрядчик читает разрешение на цены снабжения только по колонкам списка — имён сотрудников (decided_by…) не видит', async () => {
+    const table = '/api/db/tender_bid_supply_access'
+    // Запрос кабинета (loadSupplyAccess): колонки перечислены, условия — по организации и тендеру.
+    for (const url of [
+      `${table}?select=status%2Crequested_at%2Cdecided_at&tender_id=eq.t&counterparty_id=eq.c&limit=1`,
+      `${table}?select=status,%20requested_at,%20decided_at&tender_id=eq.t&counterparty_id=eq.c&order=decided_at.desc.nullslast&limit=1`,
+      `${table}?select=tender_id,status&status=eq.requested`,
+    ]) assert.equal((await call('GET', url, { who: U.contractor })).statusCode, 200, url)
+    assert.equal(reached(), 3)
+    seen.length = 0
+    // Без перечня колонок, «*», закрытая колонка в select, в условии, в сортировке — отказ до PostgREST: по значению имени можно было бы
+    // подобрать фамилию фильтром или порядком строк.
+    for (const url of [
+      table,
+      `${table}?select=*`,
+      `${table}?select=status,decided_by_name`,
+      `${table}?select=decided_by`,
+      `${table}?select=requested_by_name&tender_id=eq.t`,
+      `${table}?select=status&decided_by_name=eq.Иванов`,
+      `${table}?select=status&decided_by_name=gt.A`,
+      `${table}?select=status&decided_by=not.is.null`,
+      `${table}?select=status&order=decided_by_name.asc`,
+      `${table}?select=status&order=status.asc,requested_by.desc`,
+    ]) {
+      const res = await call('GET', url, { who: U.contractor })
+      assert.equal(res.statusCode, 403, url)
+      assert.equal(res.json().code, '42501', url)
+    }
+    assert.equal(reached(), 0, 'ни один запрос с закрытыми колонками до PostgREST не дошёл')
+    // Сотрудника (и администратора в просмотре «как подрядчик») список колонок не касается; у таблиц без списка подрядчик читает как раньше.
+    assert.equal((await call('GET', `${table}?select=*`, { who: U.admin })).statusCode, 200)
+    assert.equal((await call('GET', '/api/db/tender_bid_rates?select=*&tender_id=eq.t', { who: U.contractor })).statusCode, 200)
+  })
+
+  it('bid_tender_result: подрядчику по его списку; сотрудник — только администратор (просмотр «как подрядчик»); остальным — 403', async () => {
+    const rpc = (who) => call('POST', '/api/db/rpc/bid_tender_result', { who, body: { p_tender: 't' } })
+    assert.equal((await rpc(U.contractor)).statusCode, 200)
+    assert.equal((await call('POST', '/api/db/rpc/bid_tender_result', { who: U.admin, body: { p_tender: 't', p_account: 'a' } })).statusCode, 200)
+    seen.length = 0
+    for (const who of [U.viewer, U.editor, U.economist, U.guest, U.unapproved]) assert.equal((await rpc(who)).statusCode, 403, who)
+    assert.equal((await call('POST', '/api/db/rpc/bid_tender_result', { body: { p_tender: 't' } })).statusCode, 401, 'без входа')
+    assert.equal(reached(), 0)
+  })
+
   it('подрядчик от администратора — профиль недоверенного (25.11.2026): простые условия, тело до 2 МБ, свой лимит; сотрудника не касается', async () => {
     // Форма запроса кабинета проходит: простые условия, порядок, диапазон, not.is.null.
     for (const url of [
@@ -361,6 +414,26 @@ describe('права разделов: настоящая карта и спис
     const ui = fs.readFileSync(path.join(ROOT, 'src', 'contexts', 'roleConstants.js'), 'utf8')
     const uiSections = new Set([...ui.slice(ui.indexOf('export const SECTIONS')).matchAll(/^\s+([a-z_]+):/gm)].map((m) => m[1]))
     assert.deepEqual([...SECTION_KEYS].sort(), [...uiSections].sort(), 'список разделов = SECTIONS интерфейса')
+  })
+
+  it('итог тендера (20270404): подрядчику — да, учётке с регистрации — нет, сотруднику — только администратору; имена в разрешении снабжения закрыты', async () => {
+    const { decide, SELF_REGISTERED_ALLOW } = await import(path.join(SERVER, 'src', 'routes', 'dbGateway.js'))
+    const contractor = read('allow-contractor.json')
+    const map = read('db-sections.json')
+    assert.deepEqual(contractor.rpc.bid_tender_result, ['authenticated'])
+    assert.equal(read('allow-self-contractor.json').rpc.bid_tender_result, undefined, 'учётке с регистрации функция не нужна: ей итога нет')
+    assert.equal(decide(SELF_REGISTERED_ALLOW, 'authenticated', 'POST', 'rpc', 'bid_tender_result').status, 404)
+    assert.equal(map.rpc.bid_tender_result.call, 'admin', 'сотрудник — только просмотр «как подрядчик»')
+    assert.equal(map.rpc.bid_tender_result.read, 'sensitive')
+    const open = contractor.readColumns.tender_bid_supply_access
+    assert.ok(contractor.tables.tender_bid_supply_access, 'список колонок — у таблицы из списка подрядчика')
+    for (const closed of ['decided_by', 'decided_by_name', 'requested_by', 'requested_by_name']) assert.ok(!open.includes(closed), `${closed} подрядчику закрыт`)
+    // То, что читает кабинет (contractorBids.js, loadSupplyAccess), в списке есть.
+    const client = fs.readFileSync(path.join(ROOT, 'src', 'services', 'contractorBids.js'), 'utf8')
+    const read1 = client.slice(client.indexOf('export async function loadSupplyAccess'))
+    const cols = /\.from\('tender_bid_supply_access'\)\s*\.select\('([^']+)'\)/.exec(read1)[1].split(',').map((c) => c.trim())
+    for (const c of cols) assert.ok(open.includes(c), `кабинет читает ${c}`)
+    for (const c of ['tender_id', 'counterparty_id']) assert.ok(open.includes(c), `условие по ${c}`)
   })
 
   it('решения, принятые явно: роли и права — администратор; журналы и строки файлов через шлюз не меняются', () => {

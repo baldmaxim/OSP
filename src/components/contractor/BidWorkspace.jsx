@@ -53,6 +53,10 @@ const BidSupplyDocViewer = lazy(() => import('./BidSupplyDocViewer'))
 //
 // canEdit — тендер открыт и у организации есть доступ (участник или заявка не отклонена): иначе только просмотр.
 //
+// keepInput (экран тендера подрядчика, 12.2026): ввод не теряется. Анкета после первого открытия остаётся смонтированной (скрытой) при
+// смене подвкладки расценки и сама повторяет запись после отказа (BidFormPanel); цены пишет очередь рабочего места, которая живёт, пока
+// живёт само оно, — экран держит его смонтированным при смене вкладки «Тендерный пакет» / «Отправка КП». Без keepInput всё как раньше.
+//
 // Порядок страницы (27.11.2026, просьба пользователя «слишком много информации — сделать такой же простой вид, как в „Сравнении КП“»):
 // сводка ВОР одной таблицей (строка на ведомость, ИТОГО и ставка НДС внизу, скачать — значками слева, «КП — письмом» одной строкой),
 // затем одна строка — вкладки капсулами, как «Исходный КП / Материалы / Работы» в «Сравнении КП», справа сохранение, «Загрузить файл
@@ -165,7 +169,7 @@ const rateEntry = (r) => ({
 
 export default function BidWorkspace({
   tender, canEdit, counterpartyName, counterpartyId = null, tenderNumbers, onSummary, serverOnly = false, previewCounterpartyId = null,
-  companyCard, companyAnswers, onCompanyAnswers,
+  companyCard, companyAnswers, onCompanyAnswers, keepInput = false,
 }) {
   const tenderId = tender.id
   const preview = !!previewCounterpartyId
@@ -179,6 +183,10 @@ export default function BidWorkspace({
   const [ratesState, setRatesState] = useState('loading') // loading | ok | error
   const [history, setHistory] = useState(null)
   const [tab, setTab] = useState('material')
+  // keepInput: анкета открывалась — она остаётся смонтированной при смене подвкладки (записи и повтор живут в ней).
+  const [formOpened, setFormOpened] = useState(false)
+  useEffect(() => { if (tab === 'form') setFormOpened(true) }, [tab])
+  const [formFailed, setFormFailed] = useState(false) // keepInput: в анкете есть поле, которое не записалось
   const [vorId, setVorId] = useState('')
   const [importOpen, setImportOpen] = useState(false)
   // Загрузка цен из файла: { at, files, items: [{ key, name, unit, old: { price, source } | null, file }] } — для «вернуть прежние».
@@ -566,7 +574,11 @@ export default function BidWorkspace({
   // ── Сводка ─────────────────────────────────────────────────────────────────────────────────────────
   const totals = useMemo(() => vorTotals(view, rates), [view, rates])
   useEffect(() => {
-    onSummary?.({ priced: totals.total.material.priced + totals.total.work.priced, total: totals.total.total })
+    onSummary?.({
+      priced: totals.total.material.priced + totals.total.work.priced,
+      total: totals.total.total,
+      items: totals.total.material.items + totals.total.work.items,
+    })
   }, [totals, onSummary])
 
   // Цены без позиции: позицию убрали или переименовали в новой версии ВОР (и не в ведомости, ждущей подтверждения).
@@ -755,7 +767,7 @@ export default function BidWorkspace({
     { key: 'material', label: BID_KIND_LABEL.material, count: kindCount('material'), missing: kindMissing('material') },
     { key: 'work', label: BID_KIND_LABEL.work, count: kindCount('work'), missing: kindMissing('work') },
     { key: 'kp', label: 'Структура КП' },
-    { key: 'form', label: 'Анкета', warn: needVat && canEdit },
+    { key: 'form', label: 'Анкета', warn: (needVat && canEdit) || formFailed, warnTitle: formFailed ? 'Часть ответов анкеты не записалась' : 'Не указана ставка НДС' },
   ]
   const shownVors = view.vors.filter((v) => !v.held)
   const allTotal = totals.total.total
@@ -765,6 +777,24 @@ export default function BidWorkspace({
     vatLine = needVat ? { missing: true }
       : { label: vatLabel(vat), value: vat.exempt ? '—' : `в т. ч. ${formatAmount(vatIncluded(allTotal, vat))} ₽` }
   }
+
+  const formPanel = (
+    <BidFormPanel
+      tenderId={tenderId}
+      canEdit={canEdit}
+      fields={formFields}
+      answers={shownAnswers}
+      card={companyReady ? companyCard : null}
+      companyAnswers={companyReady ? companyAnswers : null}
+      onCompanyAnswers={onCompanyAnswers}
+      previous={previousForm}
+      error={formError}
+      onAnswers={setAnswers}
+      onPreviousUsed={() => setPreviousForm(null)}
+      keepInput={keepInput}
+      onFailed={setFormFailed}
+    />
+  )
 
   return (
     <div className="bid-ws">
@@ -824,7 +854,7 @@ export default function BidWorkspace({
                 {t.label}
                 {t.count != null && <span className="bid-tab-count">{t.count}</span>}
                 {t.missing > 0 && <span className="bid-tab-missing" title={`Без цены: ${t.missing}`}>без цены {t.missing}</span>}
-                {t.warn && <span className="bid-tab-warn" title="Не указана ставка НДС">!</span>}
+                {t.warn && <span className="bid-tab-warn" title={t.warnTitle || 'Не указана ставка НДС'}>!</span>}
               </button>
             ))}
           </nav>
@@ -867,21 +897,8 @@ export default function BidWorkspace({
           <BidImportLog log={importLog} rates={rates} canEdit={editable} busy={supply.busy} onRestore={restoreImport} onHide={() => saveImportLog(null)} />
         )}
 
-        {tab === 'form' && (
-          <BidFormPanel
-            tenderId={tenderId}
-            canEdit={canEdit}
-            fields={formFields}
-            answers={shownAnswers}
-            card={companyReady ? companyCard : null}
-            companyAnswers={companyReady ? companyAnswers : null}
-            onCompanyAnswers={onCompanyAnswers}
-            previous={previousForm}
-            error={formError}
-            onAnswers={setAnswers}
-            onPreviousUsed={() => setPreviousForm(null)}
-          />
-        )}
+        {!keepInput && tab === 'form' && formPanel}
+        {keepInput && (formOpened || tab === 'form') && <div hidden={tab !== 'form'}>{formPanel}</div>}
         {(tab === 'material' || tab === 'work') && (
           <BidPositionsTable
             key={tab}

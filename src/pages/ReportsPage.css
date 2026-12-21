@@ -1504,3 +1504,8 @@
   .cs-kpi-value { font-size: 1.125rem; }
   .cs-table .cs-col-name { min-width: 14rem; }
 }
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
+.dense-table > :is(thead, tbody, tfoot) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}

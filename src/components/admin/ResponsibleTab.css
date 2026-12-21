@@ -160,3 +160,10 @@
   font-size: 0.75rem;
   color: var(--text-secondary);
 }
+
+/* Карточки телефона (до 720px) — без линий: правило действует только на широком экране. */
+@media (min-width: 721px) {
+  .rsp-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 1px solid var(--table-divider);
+  }
+}

@@ -199,7 +199,7 @@ button.kpe-sum--btn[aria-expanded="true"] .kpe-sum-caret { transform: rotate(180
 .kpe-table-wrap.is-brush { cursor: cell; user-select: none; }
 .kpe-table { table-layout: fixed; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
 .kpe-table th, .kpe-table td {
-  height: var(--kpe-row-h); padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border-color); border-right: 1px solid var(--border-color);
+  height: var(--kpe-row-h); padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border-color);
   vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--bg-secondary);
 }
 /* Строки с переносом наименования (27.11.2026): данные — по первой строке наименования, а не по середине. */
@@ -212,6 +212,11 @@ button.kpe-sum--btn[aria-expanded="true"] .kpe-sum-caret { transform: rotate(180
 .kpe-table thead th.kpe-pin-l, .kpe-table thead th.kpe-pin-r { z-index: 4; }
 /* Слева закреплены флажок и код, справа — столбцы после наименования: длинное наименование уходит под них. */
 .kpe-table td.kpe-pin-l, .kpe-table th.kpe-pin-l, .kpe-table td.kpe-pin-r, .kpe-table th.kpe-pin-r { position: sticky; z-index: 2; }
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. Прежняя рамка справа --border-color
+   в тёмной шапке не была видна. */
+.kpe-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}
 .kpe-table .kpe-pin-edge { box-shadow: -6px 0 6px -4px rgba(15, 23, 42, 0.18), inset 1px 0 0 var(--border-color-dark); }
 .kpe-table td.kpe-c-name { text-overflow: clip; white-space: normal; }
 .kpe-num { text-align: right; }
@@ -572,4 +577,14 @@ button.kpe-sum--btn[aria-expanded="true"] .kpe-sum-caret { transform: rotate(180
   .kpe-rd-res-table { min-width: 46rem; }
   .kpe-rd-res-wrap { max-height: none; }
   .kpe-rd-mode button { min-height: 2rem; padding: 0 0.75rem; }
+}
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
+.kpe-plain > :is(thead, tbody) > tr > :is(th, td) + :is(th, td),
+.kpe-pd-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td),
+.kpe-alloc-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}
+.kpe-rd-res-table > :is(thead, tbody, tfoot) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
 }

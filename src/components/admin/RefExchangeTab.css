@@ -154,3 +154,10 @@
   .rx-dialog-foot .rx-btn, .rx-foot-group { flex: 1 1 auto; }
   .rx-dialog-foot .rx-btn { white-space: normal; }
 }
+
+/* Карточки телефона (до 640px) — без линий: правило действует только на широком экране. */
+@media (min-width: 641px) {
+  .rx-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 1px solid var(--table-divider);
+  }
+}

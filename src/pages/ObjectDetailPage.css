@@ -964,8 +964,14 @@ tr.doc-just-added > td,
 .cost-table th,
 .cost-table td {
   padding: 0.5rem;
-  border: 1px solid var(--border-color);
+  border: 0;
+  border-bottom: 1px solid var(--border-color);
   text-align: left;
+}
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. Внешней рамки у ячеек нет
+   (прежняя полная сетка --border-color в тёмной шапке не читалась). */
+.cost-table > :is(thead, tbody, tfoot) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
 }
 
 .cost-table th {
@@ -1088,8 +1094,14 @@ tr.doc-just-added > td,
 .estimate-table th,
 .estimate-table td {
   padding: 0.5rem 0.6rem;
-  border: 1px solid var(--border-color);
+  border: 0;
+  border-bottom: 1px solid var(--border-color);
   text-align: left;
+}
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. Внешней рамки у ячеек нет
+   (прежняя полная сетка --border-color в тёмной шапке не читалась). */
+.estimate-table > :is(thead, tbody, tfoot) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
 }
 
 .estimate-table th {

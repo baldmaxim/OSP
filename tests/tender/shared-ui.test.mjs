@@ -699,3 +699,226 @@ describe('Общие UI-примитивы на стенде /__shared-ui', { sk
     } finally { await close() }
   })
 })
+
+// ── Чип контакта `ContactChip` (волна 18.12.2026, реестр кабинета подрядчика) — отдельный блок ──────────────────────────────────
+describe('Слой src/shared/ui: чип контакта — правила без браузера', () => {
+  it('index.js: базовый слой → токены слоя → свой CSS; экспорт компонента; нет доменных слов, ui-work, @import и prefers-color-scheme', () => {
+    const dir = path.join(LAYER, 'contact-chip')
+    const index = fs.readFileSync(path.join(dir, 'index.js'), 'utf8')
+    assert.deepEqual([...index.matchAll(/^import '([^']+)'/gm)].map((m) => m[1]), ['../../../styles/workUi.css', '../tokens.css', './ContactChip.css'])
+    assert.match(index, /export \{ default as ContactChip \} from '\.\/ContactChip\.jsx'/)
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['ContactChip.css', 'ContactChip.jsx', 'index.js'])
+    const css = noComments(fs.readFileSync(path.join(dir, 'ContactChip.css'), 'utf8'))
+    assert.ok(!/@import|prefers-color-scheme|light-dark\(/.test(css), 'тема — только data-theme')
+    assert.match(css, /container-type:\s*inline-size/)
+    assert.match(css, /@container \(max-width: 36rem\)/)
+    // Классы слоя — с префиксом sh-.
+    for (const cls of css.matchAll(/\.([a-z][\w-]*)/gi)) {
+      if (/^\d/.test(cls[1])) continue
+      assert.match(cls[1], /^sh-contact-chip|^is-(done|failed)$/, `класс «${cls[1]}» без префикса слоя`)
+    }
+    const jsx = fs.readFileSync(path.join(dir, 'ContactChip.jsx'), 'utf8')
+    assert.ok(!/from '\.\.\/\.\.\/\.\.\/(utils|services|api|contexts|hooks|pages)/.test(jsx), 'слой не импортирует приложение')
+  })
+
+  it('README слоя описывает чип контакта', () => {
+    const readme = fs.readFileSync(path.join(LAYER, 'README.md'), 'utf8')
+    for (const part of ['ContactChip', 'contact-chip', 'copyAriaLabel', 'navigator.clipboard']) assert.ok(readme.includes(part), part)
+  })
+})
+
+describe('Чип контакта на стенде /__shared-ui', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
+  let stand
+  let browser
+  before(async () => {
+    stand = await startStand(REPO)
+    browser = await chromium.launch({ ...launch, headless: true })
+  })
+  after(async () => {
+    await browser?.close()
+    await stand?.server.close()
+  })
+
+  async function openChips({ theme = 'light', viewport = { width: 1100, height: 900 }, mobile } = {}) {
+    const context = await browser.newContext({ locale: 'ru-RU', viewport, ...(mobile ? { hasTouch: true, isMobile: true } : {}) })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()) })
+    await page.goto(`${stand.url}?route=/__shared-ui`)
+    await page.locator('[data-stand-block="contact-chip"]').waitFor({ timeout: 120000 })
+    await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
+    // Буфер обмена — подмена: стенду не нужны разрешения браузера; запись — в window.__copied.
+    await page.evaluate(() => {
+      window.__copied = []
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (v) => { window.__copied.push(v) } } })
+    })
+    return { page, errors, close: () => context.close().catch(() => {}) }
+  }
+  // Текст элемента без крайних пробелов — как и в labelIs ниже, по textContent (скрытая подпись для диктора тоже учитывается).
+  const text = async (locator) => (await locator.textContent() ?? '').trim()
+  // Контраст по WCAG (свой помощник блока: цвета rgb()/rgba() и color(srgb …), фон — слои предков до первого непрозрачного).
+  const contrastHelper = () => {
+    const parse = (css) => {
+      let m = /^rgba?\(([\d.]+)[ ,]+([\d.]+)[ ,]+([\d.]+)(?:[ ,/]+([\d.]+%?))?\)$/.exec(css.trim())
+      if (m) return [+m[1], +m[2], +m[3], m[4] == null ? 1 : (m[4].endsWith('%') ? parseFloat(m[4]) / 100 : +m[4])]
+      m = /^color\(srgb ([\d.e-]+) ([\d.e-]+) ([\d.e-]+)(?: \/ ([\d.e-]+%?))?\)$/.exec(css.trim())
+      if (m) return [+m[1] * 255, +m[2] * 255, +m[3] * 255, m[4] == null ? 1 : (m[4].endsWith('%') ? parseFloat(m[4]) / 100 : +m[4])]
+      throw new Error(`цвет не разобран: ${css}`)
+    }
+    const over = (top, bottom) => {
+      const a = top[3] + bottom[3] * (1 - top[3])
+      return [0, 1, 2].map((i) => (top[i] * top[3] + bottom[i] * bottom[3] * (1 - top[3])) / a).concat(a)
+    }
+    const lum = ([r, g, b]) => {
+      const f = (v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4 }
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+    }
+    const bgOf = (el) => {
+      const layers = []
+      for (let node = el; node; node = node.parentElement) {
+        layers.push(parse(getComputedStyle(node).backgroundColor))
+        if (layers[layers.length - 1][3] >= 1) break
+      }
+      return layers.reduceRight((acc, layer) => (acc ? over(layer, acc) : layer), null)
+    }
+    return (el) => {
+      const bg = bgOf(el)
+      const fg = over(parse(getComputedStyle(el).color), bg)
+      const [hi, lo] = [lum(fg), lum(bg)].sort((x, y) => y - x)
+      return (hi + 0.05) / (lo + 0.05)
+    }
+  }
+  const wrap = (page, name) => page.locator(`[data-chip-width="${name}"]`)
+  const geometry = (loc) => loc.evaluate((root) => {
+    const r = (el) => { const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, width: b.width, height: b.height } }
+    const text = root.querySelector('.sh-contact-chip__copy-text').getBoundingClientRect()
+    return {
+      wrap: r(root.parentElement), body: r(root.querySelector('.sh-contact-chip__body')), copy: r(root.querySelector('.sh-contact-chip__copy')),
+      copyTextW: text.width, copyTextVisible: text.width > 2,
+      valueCut: root.querySelector('.sh-contact-chip__value').scrollWidth - root.querySelector('.sh-contact-chip__value').clientWidth,
+    }
+  })
+
+  it('пороги контейнера: в 35.9rem чип на всю ширину, копирование значком; в 36.1rem и 60rem — таблетка по содержимому справа, с подписью «Скопировать»', async () => {
+    const { page, errors, close } = await openChips({ viewport: { width: 1100, height: 900 } })
+    try {
+      const narrow = await geometry(wrap(page, '20rem').locator('.sh-contact-chip'))
+      const edge = await geometry(wrap(page, '35.9rem').locator('.sh-contact-chip'))
+      assert.ok(Math.abs(narrow.body.width - narrow.wrap.width) <= 1, `20rem: на всю ширину ${narrow.body.width} из ${narrow.wrap.width}`)
+      assert.ok(Math.abs(edge.body.width - edge.wrap.width) <= 1, `35.9rem: на всю ширину ${edge.body.width} из ${edge.wrap.width}`)
+      for (const g of [narrow, edge]) {
+        assert.ok(!g.copyTextVisible && g.copy.width <= 33, `узкий: копирование значком (кнопка ${g.copy.width}, подпись ${g.copyTextW})`)
+        assert.equal(g.valueCut, 0, 'адрес целиком')
+      }
+      for (const name of ['36.1rem', '60rem']) {
+        const wide = await geometry(wrap(page, name).locator('.sh-contact-chip'))
+        assert.ok(wide.body.width < wide.wrap.width - 40, `${name}: таблетка по содержимому, а не на всю ширину (${wide.body.width} из ${wide.wrap.width})`)
+        assert.ok(Math.abs(wide.body.right - wide.wrap.right) <= 1, `${name}: прижата вправо (align="end")`)
+        assert.ok(wide.copyTextVisible, `${name}: у кнопки видна подпись`)
+      }
+      assert.equal(await text(wrap(page, '60rem').locator('.sh-contact-chip__copy')), 'Скопировать')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('ссылка: mailto, доступное имя кнопки содержит видимую подпись; без href значение — не ссылка; значок и подпись левее значения', async () => {
+    const { page, errors, close } = await openChips()
+    try {
+      const chip = wrap(page, '60rem').locator('[data-chip="mail"]')
+      assert.equal(await chip.getByRole('link', { name: 'desk@example.ru' }).getAttribute('href'), 'mailto:desk@example.ru')
+      assert.equal(await text(chip.locator('.sh-contact-chip__label')), 'Связь с отделом')
+      const copy = chip.getByRole('button', { name: 'Скопировать адрес desk@example.ru' })
+      assert.equal(await copy.count(), 1)
+      assert.ok((await copy.getAttribute('aria-label')).includes(await text(copy)), 'видимая подпись входит в имя (WCAG 2.5.3)')
+      assert.equal(await chip.locator('.sh-contact-chip__icon').getAttribute('aria-hidden'), 'true')
+      const plain = wrap(page, 'plain').locator('[data-chip="plain"]')
+      assert.equal(await plain.locator('a').count(), 0, 'без href — не ссылка')
+      assert.equal(await plain.locator('.sh-contact-chip__icon').count(), 0, 'без значка — без пустого кружка')
+      assert.equal(await plain.getByRole('button', { name: 'Копировать +7 495 000-00-00' }).count(), 1, 'своя подпись копирования и имя по умолчанию «<подпись> <значение>»')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('копирование: значение — в буфер, подпись «Скопировано» и сообщение для диктора, затем прежняя; сбой буфера — «Не удалось скопировать»', async () => {
+    const { page, errors, close } = await openChips()
+    try {
+      const chip = wrap(page, '60rem').locator('[data-chip="mail"]')
+      const copy = chip.locator('.sh-contact-chip__copy')
+      const labelIs = (width, label) => page.waitForFunction(([w, l]) => document.querySelector(`[data-chip-width="${w}"] .sh-contact-chip__copy`).textContent.trim() === l, [width, label], { timeout: 5000 })
+      await copy.click()
+      await labelIs('60rem', 'Скопировано')
+      assert.deepEqual(await page.evaluate(() => window.__copied), ['desk@example.ru'])
+      assert.ok(await copy.evaluate((el) => el.classList.contains('is-done')))
+      assert.equal(await chip.locator('[role="status"]').getAttribute('aria-live'), 'polite')
+      assert.equal(await text(chip.locator('[role="status"]')), 'Скопировано')
+      await labelIs('60rem', 'Скопировать')
+      assert.equal(await text(chip.locator('[role="status"]')), '')
+      // Свои подписи и сбой: copy возвращает false.
+      const plain = wrap(page, 'plain').locator('[data-chip="plain"] .sh-contact-chip__copy')
+      await plain.click()
+      await labelIs('plain', 'Готово')
+      const failing = wrap(page, 'failing').locator('[data-chip="failing"] .sh-contact-chip__copy')
+      await failing.click()
+      await labelIs('failing', 'Не удалось скопировать')
+      assert.ok(await failing.evaluate((el) => el.classList.contains('is-failed')))
+      assert.deepEqual(await page.evaluate(() => window.__copied), ['desk@example.ru', '+7 495 000-00-00'], 'при сбое в буфер ничего не попало')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('длинный адрес в 20rem: чип в пределах обёртки, адрес обрезан многоточием, кнопка на месте, полный адрес — в подсказке', async () => {
+    const { page, errors, close } = await openChips()
+    try {
+      const g = await geometry(wrap(page, 'long').locator('.sh-contact-chip'))
+      assert.ok(g.body.right <= g.wrap.right + 1 && g.body.left >= g.wrap.left - 1, `чип в пределах обёртки: ${JSON.stringify(g.body)} / ${JSON.stringify(g.wrap)}`)
+      assert.ok(g.valueCut > 0, `длинный адрес обрезан многоточием, а не вылезает (запас ${g.valueCut}px)`)
+      assert.ok(g.copy.right <= g.wrap.right + 1, 'кнопка копирования осталась на месте, внутри обёртки')
+      assert.equal(await wrap(page, 'long').locator('.sh-contact-chip__value').getAttribute('title'), 'very.long.mailbox.name.for.requests@subdomain.example-company-name.ru')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('контраст подписи, значения и кнопки ≥ 4,5:1 в обеих темах; в тёмной цвета отличаются от светлой', async () => {
+    const seen = {}
+    for (const theme of ['light', 'dark']) {
+      const { page, errors, close } = await openChips({ theme })
+      try {
+        seen[theme] = await wrap(page, '60rem').locator('[data-chip="mail"]').evaluate((root, source) => {
+          const contrast = (new Function(`return (${source})()`))()
+          const q = (sel) => root.querySelector(sel)
+          return {
+            label: contrast(q('.sh-contact-chip__label')), value: contrast(q('.sh-contact-chip__value')), copy: contrast(q('.sh-contact-chip__copy')),
+            bodyBg: getComputedStyle(q('.sh-contact-chip__body')).backgroundColor,
+          }
+        }, contrastHelper.toString())
+        for (const key of ['label', 'value', 'copy']) assert.ok(seen[theme][key] >= 4.5, `${theme}: контраст «${key}» ${seen[theme][key].toFixed(2)}`)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    }
+    assert.notEqual(seen.light.bodyBg, seen.dark.bodyBg, 'фон таблетки зависит от темы')
+  })
+
+  it('фокус с клавиатуры: у ссылки и кнопки outline 2px; касание (pointer: coarse): кнопка копирования не меньше 2,5rem', async () => {
+    const { page, errors, close } = await openChips()
+    try {
+      const chip = wrap(page, '60rem').locator('[data-chip="mail"]')
+      await chip.locator('a').focus()
+      await page.keyboard.press('Tab')
+      const info = await chip.locator('.sh-contact-chip__copy').evaluate((el) => ({ focused: el === document.activeElement, outline: getComputedStyle(el).outlineWidth, style: getComputedStyle(el).outlineStyle }))
+      assert.deepEqual(info, { focused: true, outline: '2px', style: 'solid' })
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => window.__copied.length === 1, null, { timeout: 5000 })
+      assert.deepEqual(await page.evaluate(() => window.__copied), ['desk@example.ru'], 'Enter на кнопке копирует')
+      await page.keyboard.press('Shift+Tab')
+      assert.equal(await chip.locator('a').evaluate((el) => el === document.activeElement && getComputedStyle(el).outlineWidth), '2px', 'у ссылки при фокусе с клавиатуры — outline 2px')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+    const touch = await openChips({ viewport: { width: 390, height: 844 }, mobile: true })
+    try {
+      const g = await geometry(wrap(touch.page, '20rem').locator('.sh-contact-chip'))
+      assert.ok(g.copy.width >= 2.5 * REM - 0.5 && g.copy.height >= 2.5 * REM - 0.5, `касание: кнопка ${g.copy.width}×${g.copy.height}`)
+      assert.deepEqual(touch.errors, [])
+    } finally { await touch.close() }
+  })
+})

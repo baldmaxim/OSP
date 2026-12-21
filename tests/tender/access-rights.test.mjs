@@ -361,10 +361,109 @@ describe('Вкладка «Права доступа»', { skip: !launch && 'Н�
 
       await page.locator('.perm-preview .fdrop-trigger').click()
       await page.locator('.fdrop-panel .fdrop-option', { hasText: 'ООО Подрядчик Два' }).click()
+      // У организации без учёток выбора учётки нет — просмотр по организации, как раньше (в состоянии просмотра учётки нет).
+      assert.equal(await page.locator('.perm-preview-field', { hasText: 'Учётка организации' }).count(), 0)
+      await page.locator('.perm-preview-note', { hasText: 'нет одобренных учёток' }).waitFor()
       await go.click()
       await page.waitForFunction(() => window.__rolePreview)
       assert.deepEqual(await page.evaluate(() => window.__rolePreview), {
         role: 'contractor', objectIds: [], counterparty: { id: 'cp-2', name: 'ООО Подрядчик Два' },
+      })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  // Волна 18.12.2026, поток B2b: просмотр от имени подрядчика — по учётке организации (она видит свой кабинет: с регистрации — без завершённых
+  // тендеров и итога, заведённая отделом — со всем). Учётка идёт в состояние просмотра (accountId) и оттуда — в кабинет и в итог тендера.
+  it('«Подрядчик»: у организации есть учётки — просмотр по выбранной (первая выбрана сразу, заблокированной в списке нет), в просмотр уходит её идентификатор', async () => {
+    const { page, role, errors, close } = await open({ extra: '&accounts=1' })
+    try {
+      await role.selectOption('contractor')
+      await page.locator('.perm-preview .fdrop-trigger').first().click()
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'ООО Подрядчик Два' }).click()
+      const field = page.locator('.perm-preview-field', { hasText: 'Учётка организации' })
+      await field.waitFor()
+      assert.match(await field.locator('.fdrop-trigger').innerText(), /Петров П\. П\./, 'первая учётка выбрана сразу')
+      await field.locator('.fdrop-trigger').click()
+      const options = await page.locator('.fdrop-panel .fdrop-option').allInnerTexts()
+      assert.equal(options.length, 2, 'заблокированной учётки в списке нет')
+      assert.ok(options.some((o) => /Сайтов С\. С\./.test(o) && /с регистрации на сайте/.test(o)), options.join(' | '))
+      assert.ok(!options.some((o) => /Блоков/.test(o)))
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'Сайтов' }).click()
+
+      await page.getByRole('button', { name: 'Посмотреть как подрядчик' }).click()
+      await page.waitForFunction(() => window.__rolePreview)
+      assert.deepEqual(await page.evaluate(() => window.__rolePreview), {
+        role: 'contractor', objectIds: [], counterparty: { id: 'cp-2', name: 'ООО Подрядчик Два' }, accountId: 'acc-2-site',
+      })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Подрядчик»: учётки организации не прочитались — сообщение, просмотр недоступен (на организацию молча не переходит); «Повторить» перечитывает', async () => {
+    const { page, role, errors, close } = await open({
+      extra: '&accounts=1',
+      init: () => { window.__fakeErrors = { user_roles: { code: 'XX000', message: 'сбой чтения учёток' } } },
+    })
+    try {
+      await role.selectOption('contractor')
+      await page.locator('.perm-preview .fdrop-trigger').first().click()
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'ООО Подрядчик Два' }).click()
+      const alert = page.locator('.perm-accounts-error')
+      await alert.waitFor()
+      assert.match(await alert.innerText(), /Не удалось прочитать учётки организации — просмотр недоступен/)
+      const go = page.getByRole('button', { name: 'Посмотреть как подрядчик' })
+      assert.equal(await go.isDisabled(), true, 'без учёток просмотр не начать')
+      assert.equal(await page.locator('.perm-preview-field', { hasText: 'Учётка организации' }).count(), 0)
+      assert.equal(await page.evaluate(() => window.__rolePreview || null), null)
+
+      // Сбой прошёл — «Повторить»: учётки появились, первая выбрана, просмотр доступен.
+      await page.evaluate(() => { delete window.__fakeErrors.user_roles })
+      await alert.getByRole('button', { name: 'Повторить' }).click()
+      const field = page.locator('.perm-preview-field', { hasText: 'Учётка организации' })
+      await field.waitFor()
+      assert.equal(await page.locator('.perm-accounts-error').count(), 0)
+      assert.equal(await go.isDisabled(), false)
+      await go.click()
+      await page.waitForFunction(() => window.__rolePreview)
+      assert.deepEqual(await page.evaluate(() => window.__rolePreview), {
+        role: 'contractor', objectIds: [], counterparty: { id: 'cp-2', name: 'ООО Подрядчик Два' }, accountId: 'acc-2-dept',
+      })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Подрядчик»: учётка не выбирается, пока читаются учётки организации; смена организации сбрасывает выбор', async () => {
+    const { page, role, errors, close } = await open({
+      extra: '&accounts=1',
+      // Чтение учёток задержано — кнопка просмотра до его конца недоступна (иначе просмотр пошёл бы по организации, а не по учётке).
+      init: () => {
+        let release
+        window.__releaseAccounts = () => release?.()
+        window.__fakeHold = ({ table }) => (table === 'user_roles' ? { wait: new Promise((resolve) => { release = resolve }) } : {})
+      },
+    })
+    try {
+      await role.selectOption('contractor')
+      await page.locator('.perm-preview .fdrop-trigger').first().click()
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'ООО Подрядчик Два' }).click()
+      const go = page.getByRole('button', { name: 'Посмотреть как подрядчик' })
+      await page.waitForFunction(() => document.querySelector('.perm-preview .btn-primary')?.disabled === true)
+      assert.equal(await go.isDisabled(), true, 'пока учётки читаются, просмотр не начать')
+      await page.evaluate(() => window.__releaseAccounts())
+      await page.locator('.perm-preview-field', { hasText: 'Учётка организации' }).waitFor()
+      assert.equal(await go.isDisabled(), false)
+
+      // Другая организация (без учёток): поле учётки уходит, выбор не тянется за новой организацией.
+      await page.evaluate(() => { window.__fakeHold = null })
+      await page.locator('.perm-preview .fdrop-trigger').first().click()
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'ООО Подрядчик Один' }).click()
+      await page.locator('.perm-preview-note', { hasText: 'нет одобренных учёток' }).waitFor()
+      assert.equal(await page.locator('.perm-preview-field', { hasText: 'Учётка организации' }).count(), 0)
+      await go.click()
+      await page.waitForFunction(() => window.__rolePreview)
+      assert.deepEqual(await page.evaluate(() => window.__rolePreview), {
+        role: 'contractor', objectIds: [], counterparty: { id: 'cp-1', name: 'ООО Подрядчик Один' },
       })
       assert.deepEqual(errors, [])
     } finally { await close() }

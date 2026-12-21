@@ -19,6 +19,25 @@ export function uploadNameError(raw) {
   return null
 }
 
+// Сравнение имён — как на сервере (server/osp-api/src/lib/signalUpload.js, nameKey): NFC, обрезка пробелов, без регистра.
+export const uploadNameKey = (s) => String(s ?? '').normalize('NFC').trim().toLowerCase()
+
+// «Акт.pdf» → «Акт (2).pdf», «Акт (3).pdf»… — первое имя, которого нет среди занятых (то же правило, что у сервера: suggestName). null — не нашлось.
+export function suggestUploadName(fileName, takenNames, max = UPLOAD_NAME_MAX) {
+  const taken = new Set([...takenNames].map(uploadNameKey))
+  const m = /^(.*?)(\.[^.\s]{1,10})?$/u.exec(fileName) || [fileName, fileName, '']
+  const base = m[1] || fileName
+  const ext = m[2] || ''
+  for (let n = 2; n < 1000; n++) {
+    const tail = ` (${n})${ext}`
+    let head = [...base]
+    if (head.length + [...tail].length > max) head = head.slice(0, Math.max(1, max - [...tail].length))
+    const candidate = `${head.join('').trimEnd()}${tail}`
+    if (!taken.has(uploadNameKey(candidate))) return candidate
+  }
+  return null
+}
+
 // Черновая цепочка: добавить звено (не больше пяти) или убрать последнее. Переименования нет.
 export function addLink(chain, raw) {
   const name = String(raw ?? '').trim()

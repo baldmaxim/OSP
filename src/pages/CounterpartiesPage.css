@@ -278,8 +278,6 @@
 .compact-table td {
   padding: 0.4375rem 0.5rem;
   border-bottom: 1px solid var(--border-color);
-  /* task 200: тонкие, почти прозрачные вертикальные полоски между столбцами */
-  border-right: 1px solid color-mix(in srgb, var(--border-color) 50%, transparent);
   vertical-align: top;
   color: var(--text-primary);
   font-size: 0.8125rem;
@@ -287,14 +285,10 @@
   text-overflow: ellipsis;
 }
 
-.compact-table th {
-  /* разделители шапки — на её фоне полупрозрачная полоска не видна, и подписи «плывут» над столбцами */
-  border-right: 1px solid var(--border-color);
-}
-
-.compact-table th:last-child,
-.compact-table td:last-child {
-  border-right: none;
+/* Вертикальный разделитель — общий токен --table-divider (src/index.css), слева у каждой ячейки, кроме первой: виден
+   и на фоне шапки, и в тёмной теме (прежние рамки справа 50 % / 100 % --border-color там не читались). */
+.compact-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
 }
 
 /* task 200: Наименование, Вид работ, ИНН — по центру вертикально (как просил пользователь) */

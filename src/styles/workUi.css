@@ -335,9 +335,13 @@ body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal, .d
 .ui-work.ui-work .cp-shown b { font-weight: var(--ui-semibold); font-variant-numeric: tabular-nums; }
 
 /* ── Таблица ────────────────────────────────────────────────────────────────
-   Тонкие горизонтальные разделители и подсветка строки под курсором. Без
-   зебры и вертикальных линий: одного вида разделения достаточно. Заголовки —
-   обычным регистром (ВОР, РД, КП, ДС пишутся прописными в самом тексте). */
+   Тонкие горизонтальные разделители, тонкая вертикальная линия между
+   столбцами (--table-divider) и подсветка строки под курсором. Без зебры.
+   Заголовки — обычным регистром (ВОР, РД, КП, ДС пишутся прописными в самом
+   тексте). Линия вертикальная — слева у каждой ячейки, кроме первой в строке
+   (см. правило после тела таблицы): у крайних столбцов внешней черты нет, а
+   строка из одной ячейки с colSpan («Нет данных», раскрытая область) линий
+   не получает. */
 .ui-work.ui-work :is(.data-table, .dcr-table) {
   border-collapse: collapse;
   font-size: var(--ui-text);
@@ -373,6 +377,21 @@ body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal, .d
   /* Слово длиннее колонки («Многофункциональный») переносится по слогам с
      дефисом (lang="ru" в index.html), а не рвётся в случайном месте. */
   hyphens: auto;
+}
+/* Вертикальный разделитель столбцов: слева у каждой ячейки, кроме первой в строке. Стоит после сброса «border: 0»
+   шапки и тела и выше него по специфичности. Цвет — токен --table-divider (src/index.css), не --border-color: в тёмной
+   теме тот равен фону шапки, и линия в шапке пропадала бы. Старые полупрозрачные рамки справа у плотных реестров
+   (TendersRegistryPolish.css, CostPlansPage.css, DcRequestsPage.css) убраны — линия одна. */
+.ui-work.ui-work :is(.data-table, .dcr-table) > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}
+/* Карточки телефона (≤ 640px): строка стала карточкой, «столбцов» нет — линий тоже. Здесь перечислены семейства, чьи
+   правила превращают ячейки в блоки (SupplyPricing.css, ContractorCabinetPage.css); новое карточное семейство
+   дописывать сюда. Проверка — tests/tender/table-dividers.test.mjs. */
+@media (max-width: 640px) {
+  .ui-work.ui-work :is(.sp-table, .sp-tf-table, .sp-td-table, .cab-registry .tp-grid) > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 0;
+  }
 }
 .ui-work.ui-work :is(.data-table, .dcr-table) > tbody > tr:nth-child(even) { background: none; }
 .ui-work.ui-work :is(.data-table, .dcr-table) > tbody > tr:hover { background: var(--hover-bg); }

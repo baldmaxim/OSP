@@ -32,10 +32,36 @@
 - **Учётка с регистрации** (`user_roles.self_registered`) — только подрядчик (ограничение базы), только короткий список шлюза
   [allow-self-contractor.json](server/osp-api/src/data/allow-self-contractor.json): кабинет — тендеры, расценка, анкета, «Моя компания»
   ([ContractorCompanyTab](src/components/contractor/ContractorCompanyTab.jsx), `contractor_org_card`: с 20261226 ещё номер на сайте, НДС и контактные лица). Договоров, сметы, загрузки КП, пакета и РД файлами нет. **Файл ВОР — с 05.11.2026, решение пользователя** (подрядчику он нужен для расценки): маршрут `POST /api/fn/bid-vor-file` по id файла из `bid_positions`, решает функция базы `bid_vor_file` под входом подрядчика: только Excel-файл ВОР идущего тендера и только при доступе организации (участник или заявка не отклонена). Функции нет в списках шлюза, ключ файла наружу не выходит, `/api/fn/s3-presign` для такой учётки по-прежнему закрыт (требование `approved`). **Новая таблица или функция для
-  кабинета — строка в этом списке, это решение о том, что видит подрядчик.** Что страница запрашивает, сверяет `tests/tender/contractor-signup-ui.test.mjs`. У неё и у запросов без входа ограничена форма запроса
+  кабинета — строка в этом списке, это решение о том, что видит подрядчик.** Что страница запрашивает, сверяет `tests/tender/contractor-signup-ui.test.mjs`. Итога завершённого тендера (`bid_tender_result`) и завершённых тендеров ей нет:
+  функции в этом списке нет (шлюз отвечает 404), а функция кабинета отдаёт ей только идущие. У неё и у запросов без входа ограничена форма запроса
   (`restrictedQueryProblem` в dbGateway.js): только простые сравнения и имена колонок. Новому экрану кабинета или публичной страницы нужен поиск — функция базы, а не фильтр.
 - **Позиции ВОР — с сервера** (`bid_positions`, разбор — [bidPositions.js](server/osp-api/src/lib/bidPositions.js)): `BidWorkspace` с `serverPositions`. Подрядчик от администратора — по-прежнему из файла.
 - **Миграция 20261226** (только база Яндекса, нужны 20261204 и 20261225): `contractor_org_card` с новыми полями и `bid_vor_file`; `migration/yandex/20261226_contractor_org_card_vor_file.sql`, откат — `migration/rollback/20261226_contractor_org_card_vor_file_rollback.sql`. До неё кабинет работает: нет номера, НДС и контактных лиц, скачивание ВОР у учётки с регистрации отвечает ошибкой. Порядок: `migrate`, затем `both`. Тесты — `tests/tender/contractor-self-access-db.test.mjs`, `tests/osp-api/db-gateway.test.mjs`, `contractor-signup-ui.test.mjs`.
+- **Колонки таблицы подрядчику, итог тендера и просмотр по учётке (волна 18.12.2026, миграция 20270404, только база Яндекса).**
+  - **`readColumns`** — необязательный раздел `allow-contractor.json`: `{ таблица: [колонки] }`. Таблица остаётся в `tables`, но подрядчик (учётка от
+    администратора и с регистрации — всё, что шлюз признал `who.contractor`) обязан перечислить колонки из списка в `select` (без `*`), а условия и `order` —
+    только по ним: иначе закрытое значение можно было бы вытянуть фильтром или порядком строк. Проверка —
+    `contractorReadColumnsProblem(allow, table, params)` в `server/osp-api/src/routes/dbGateway.js`, после `restrictedQueryProblem` (в `select` уже только
+    имена колонок и `*`); отказ — 403 `42501` («перечислите колонки в select» / «permission denied for column …»). Сотрудников, в том числе в
+    просмотре «как подрядчик», она не касается. Сейчас так закрыта `tender_bid_supply_access`: открыты `tender_id`, `counterparty_id`, `status`,
+    `requested_at`, `decided_at`; имена сотрудников (`decided_by(_name)`, `requested_by(_name)`) — нет (В11, аудит прав 08.12). Правила по строкам и
+    функции `bid_supply_*` не менялись. Новая таблица с «служебными» колонками для кабинета — запись в `readColumns`, а не строка в `tables` целиком (это
+    решение о доступе, как и любая строка списка). Тесты — `tests/osp-api/db-gateway.test.mjs` (правило), `db-sections.test.mjs`, `contractor-signup.test.mjs`
+    (учётка с регистрации читает только перечисленные колонки).
+  - **`bid_tender_result(p_tender, p_account)`** (устройство и правило сумм — `contractors.md`, «Итог завершённого тендера»). Кто вызывает решает сама функция
+    (`SECURITY DEFINER`, `application_name=osp:internal`): подрядчик — организация из сессии, `p_account` обязан быть пустым (иначе `42501`);
+    администратор без организации (`is_admin()`) — только с `p_account`, организация и признак «с регистрации» берутся у этой учётки (одобренной и не
+    заблокированной), правила те же, что у неё самой; прочие сотрудники и вошедшие без организации — `42501`; учётке с регистрации и организации
+    без доступа к тендеру — пусто. Список шлюза: `allow-contractor.json` (`rpc`) — есть; `allow-self-contractor.json` — нет; `allow.json` — строкой
+    `-- osp:allow` миграции, наложенной скриптом (`applyAnnotations` из `scripts/build-db-allow.mjs`) без копии прода — полная пересборка по проверенной
+    копии и `tests/db/gateway-allow.test.mjs` ещё впереди; `db-sections.json` — `read: sensitive`, `call: admin` (сотрудник — только администратор в
+    просмотре). Отказавшаяся организация цены и анкету не пишет — `bid_can_edit` (`contractors.md`, «Права, закрытые 18.12.2026»). Откат —
+    `migration/rollback/20270404_contractor_tender_result_rollback.sql` (функции нет, прежнее тело `bid_can_edit`); закрытие имён в шлюзе откатывается образом
+    API. Проверка — `migration/yandex/20270404_contractor_tender_result.check.sql`; порядок: `migrate`, затем `both`. Нет функции в базе — экран показывает
+    «Тендер завершён» без ошибки; списки шлюза раньше миграции работают, вызов ответит ошибкой отсутствия функции.
+  - **Просмотр «как подрядчик» — по учётке.** Администратор выбирает организацию и её учётку (`AccessRightsTab` → `loadPreviewAccounts`), учётка уходит в
+    `RoleContext.startRolePreview(…, { accountId })` и читается как `previewAccountId` (только в просмотре роли «подрядчик»; вне него — `null`). Права на
+    просмотр — те же (`canPreviewRoles`: администратор); итог по учётке запрашивает только он. Подробности — `contractors.md`, «Просмотр от имени подрядчика».
 - **Сотрудникам:** заявки, которые нельзя решить автоматически, — «Администрирование» → «Регистрации подрядчиков»
   ([ContractorSignupsTab](src/components/admin/ContractorSignupsTab.jsx)); компания с регистрации — пометка «с сайта» в реестре контрагентов и в «Заявках с сайта»; её цены попадают в реестр расценок, только если сделать её участником.
 - **Тесты:** `tests/osp-api/contractor-signup.test.mjs`, `signup-rules.test.mjs`, `tests/tender/contractor-signup-ui.test.mjs` (стенд `cabinet.html`: `selfReg=1`, `page=signup&view=…`, `page=signups`),

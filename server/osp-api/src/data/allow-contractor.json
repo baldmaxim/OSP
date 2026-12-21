@@ -1,5 +1,5 @@
 {
-  "_readme": "Подрядчик (учётка с организацией или роль contractor) через /api/db — только это; см. src/routes/dbGateway.js",
+  "_readme": "Подрядчик (учётка с организацией или роль contractor) через /api/db — только это; readColumns — колонки таблицы, которые ему можно читать (остальные закрыты); см. src/routes/dbGateway.js",
   "tables": {
     "bid_company_answers": {
       "authenticated": [
@@ -96,6 +96,9 @@
     "bid_supply_take": [
       "authenticated"
     ],
+    "bid_tender_result": [
+      "authenticated"
+    ],
     "bid_vor_changes": [
       "authenticated"
     ],
@@ -119,6 +122,15 @@
     ],
     "touch_last_login": [
       "authenticated"
+    ]
+  },
+  "readColumns": {
+    "tender_bid_supply_access": [
+      "tender_id",
+      "counterparty_id",
+      "status",
+      "requested_at",
+      "decided_at"
     ]
   }
 }

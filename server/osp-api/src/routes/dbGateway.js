@@ -134,6 +134,26 @@ export function restrictedQueryProblem(params) {
   return null
 }
 
+// Колонки таблицы, которые подрядчику можно читать (allow-contractor.json, readColumns): остальное в строке — служебное
+// (например, кто из сотрудников разрешил цены снабжения) — закрыто. Запрос к такой таблице обязан перечислить колонки в select,
+// а условия и сортировка — только по ним: иначе значение закрытой колонки можно было бы вытянуть фильтром или порядком строк.
+// Вызывается после restrictedQueryProblem: в select уже только имена колонок и «*». null — можно; иначе текст отказа.
+export function contractorReadColumnsProblem(allow, table, params) {
+  const cols = allow?.readColumns?.[table]
+  if (!cols) return null
+  const open = new Set(cols)
+  const select = (params.get('select') || '').split(',').map((c) => c.trim()).filter(Boolean)
+  if (!select.length || select.includes('*')) return `permission denied for table ${table}: перечислите колонки в select`
+  const used = [...select]
+  for (const [key, value] of params) {
+    if (key === 'select' || key === 'limit' || key === 'offset') continue
+    if (key === 'order') { used.push(...value.split(',').map((o) => o.split('.')[0])); continue }
+    used.push(key)
+  }
+  const closed = used.find((c) => !open.has(c))
+  return closed ? `permission denied for column ${closed} of table ${table}` : null
+}
+
 // Решение по списку: null — можно; иначе { status, body } отказа в виде PostgREST.
 export function decide(allow, role, method, kind, name, { select = '', prefer = '' } = {}) {
   const deny = (what) => ({ status: role === 'anon' ? 401 : 403, body: pgError('42501', `permission denied for ${what}`) })
@@ -358,6 +378,11 @@ export function registerDbGateway(app, ctx) {
     if (restricted) {
       const problem = restrictedQueryProblem(params)
       if (problem) return send(reply, 400, pgError('PGRST100', problem))
+    }
+    // Подрядчик читает из таблиц со списком колонок (readColumns) только их.
+    if (who.contractor && kind === 'table') {
+      const closed = contractorReadColumnsProblem(contractorAllow, name, params)
+      if (closed) return send(reply, 403, pgError('42501', closed))
     }
     if (who.selfRegistered || managedContractor) {
       const rate = who.selfRegistered ? ctx.limiters?.dbSelf : ctx.limiters?.dbContractor

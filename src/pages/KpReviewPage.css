@@ -1141,3 +1141,10 @@ a.kprv-tender-link:hover {
   .kprv-kp > td.kprv-step-sent:has(> .kprv-na)::before { content: none; }
   .kprv-step-cell { padding-top: 0; }
 }
+
+/* Карточки телефона (до 640px) — без линий: правило действует только на широком экране. */
+@media (min-width: 641px) {
+  .kprv-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 1px solid var(--table-divider);
+  }
+}

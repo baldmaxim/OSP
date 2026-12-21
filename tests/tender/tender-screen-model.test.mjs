@@ -1,5 +1,5 @@
-// Модель экрана тендера (сотрудник): путь, отсчёт до окончания тендера, сводки на карточках, вкладка в адресе, строки
-// архива — чистые функции без браузера. Граница общих частей экрана — статический тест в конце файла.
+// Модель экрана тендера (сотрудник и подрядчик): путь, отсчёт до окончания тендера, сводки на карточках, вкладка в адресе, строки
+// архива, вид подрядчика — чистые функции без браузера. Граница общих частей экрана — статический тест в конце файла.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -9,6 +9,7 @@ import {
   toTenderView, tabSummaries, parseTabParam, defaultSub, tenderEndCountdown, tenderCrumbs, archiveRows, costPlanView,
   moscowDateKey, daysBetween, participantStats, pluralRu, formatTenderDate, tenderWinners, tenderResponsible, TENDER_RESPONSIBLE_EMAIL, safeHttpUrl,
   editRegistryPath, phaseSummaryText, STAFF_TABS, DOC_SECTIONS, docSectionOfSub, docSectionCounts, parseSummaryLinkInput,
+  CONTRACTOR_TABS, CONTRACTOR_TAB_PARAM, contractorMapLink,
 } from '../../src/utils/tenderScreenModel.js'
 
 const REPO = path.resolve(import.meta.dirname, '..', '..')
@@ -137,22 +138,35 @@ describe('Сводки на карточках', () => {
   })
 
   it('пакет: ВОР и РД; анализ: статус ПЗ; КП: число и сводная', () => {
-    const s = tabSummaries({ ...base, participants: [] })
-    assert.equal(s.pkg.text, 'ВОР 90 поз. · РД 2')
+    const s = tabSummaries({ ...base, vorFilesCount: 1, participants: [] })
+    assert.equal(s.pkg.text, 'ВОР: файлов 1 · позиций 90 · РД 2')
     assert.equal(s.anl.text, 'ПЗ: ожидание КП')
     assert.equal(s.kp.text, 'КП 6 · сводной нет')
     assert.equal(tabSummaries({ ...base, hasSummaryLink: true }).kp.text, 'КП 6 · сводная есть')
-    assert.equal(tabSummaries({}).pkg.text, 'ВОР 0 поз. · РД 0')
+    assert.equal(tabSummaries({ vorFilesCount: 0 }).pkg.text, 'ВОР: файлов 0 · позиций 0 · РД 0')
+  })
+
+  it('пакет: файл ВОР загружен, позиций нет — «файлов N · позиций 0», а не «ВОР 0 поз.»', () => {
+    const pkg = (extra) => tabSummaries({ ...base, ...extra }).pkg
+    assert.equal(pkg({ estimateCount: 0, vorFilesCount: 3 }).text, 'ВОР: файлов 3 · позиций 0 · РД 2')
+    assert.equal(pkg({ estimateCount: 0, vorFilesCount: 0 }).text, 'ВОР: файлов 0 · позиций 0 · РД 2')
+    assert.equal(pkg({ estimateCount: 12, vorFilesCount: 2 }).text, 'ВОР: файлов 2 · позиций 12 · РД 2')
+    // Число файлов ещё не прочитано — файлов не называем и «0 файлов» не утверждаем.
+    assert.equal(pkg({ vorFilesCount: null }).text, 'ВОР: позиций 90 · РД 2')
+    assert.equal(pkg({ vorFilesCount: undefined }).text, 'ВОР: позиций 90 · РД 2')
+    // Состав не подтверждён — позиций не знаем: файлы в сводку не подмешиваем.
+    assert.equal(pkg({ estimateCount: null, vorFilesCount: 3 }).text, 'ВОР: не подтверждено · РД 2')
+    assert.ok(!/ВОР \d+ поз\./.test(pkg({ estimateCount: 0, vorFilesCount: 1 }).text))
   })
 
   it('пакет: слова «ТЗ», «График», «БСМ» — только при документах раздела, в этом порядке', () => {
-    const pkg = (docSections) => tabSummaries({ ...base, docSections }).pkg.text
-    assert.equal(pkg({ tz: 1, schedule: 1, bsm: 0 }), 'ВОР 90 поз. · РД 2 · ТЗ · График')
-    assert.equal(pkg({ tz: 0, schedule: 3, bsm: 2 }), 'ВОР 90 поз. · РД 2 · График · БСМ')
-    assert.equal(pkg({ tz: 1, schedule: 1, bsm: 1 }), 'ВОР 90 поз. · РД 2 · ТЗ · График · БСМ')
-    assert.equal(pkg({}), 'ВОР 90 поз. · РД 2', 'без разделов — слов нет (в том числе без столбца раздела в базе)')
-    assert.equal(pkg({ tz: 0, schedule: 0, bsm: 0 }), 'ВОР 90 поз. · РД 2')
-    assert.equal(pkg(undefined), 'ВОР 90 поз. · РД 2')
+    const pkg = (docSections) => tabSummaries({ ...base, vorFilesCount: 1, docSections }).pkg.text
+    assert.equal(pkg({ tz: 1, schedule: 1, bsm: 0 }), 'ВОР: файлов 1 · позиций 90 · РД 2 · ТЗ · График')
+    assert.equal(pkg({ tz: 0, schedule: 3, bsm: 2 }), 'ВОР: файлов 1 · позиций 90 · РД 2 · График · БСМ')
+    assert.equal(pkg({ tz: 1, schedule: 1, bsm: 1 }), 'ВОР: файлов 1 · позиций 90 · РД 2 · ТЗ · График · БСМ')
+    assert.equal(pkg({}), 'ВОР: файлов 1 · позиций 90 · РД 2', 'без разделов — слов нет (в том числе без столбца раздела в базе)')
+    assert.equal(pkg({ tz: 0, schedule: 0, bsm: 0 }), 'ВОР: файлов 1 · позиций 90 · РД 2')
+    assert.equal(pkg(undefined), 'ВОР: файлов 1 · позиций 90 · РД 2')
   })
 
   it('статус ПЗ в сводке — без значков и со строчной буквы', () => {
@@ -383,12 +397,14 @@ describe('Строки архива', () => {
 })
 
 describe('Вид тендера', () => {
-  it('аудитория не «staff» — ошибка, а не молчаливая подмена', () => {
-    assert.throws(() => toTenderView(tender(), { audience: 'contractor' }), /неизвестная аудитория «contractor»/)
+  it('аудитория не «staff» и не «contractor» — ошибка, а не молчаливая подмена', () => {
+    assert.throws(() => toTenderView(tender(), { audience: 'moderator' }), /неизвестная аудитория «moderator»/)
+    assert.throws(() => toTenderView(tender(), { audience: 'contractor ' }), /неизвестная аудитория/)
     assert.throws(() => toTenderView(tender(), { audience: undefined }), /неизвестная аудитория/)
     assert.throws(() => toTenderView(tender()), /неизвестная аудитория/)
     assert.throws(() => toTenderView(tender(), { audience: '' }), /неизвестная аудитория/)
     assert.throws(() => toTenderView(null, { audience: 'staff' }), /нет данных тендера/)
+    assert.throws(() => toTenderView(null, { audience: 'contractor' }), /нет данных тендера/)
   })
 
   it('заголовок, статус, адрес, ссылка на карту, даты и ответственный', () => {
@@ -474,6 +490,83 @@ describe('Вид тендера', () => {
 // Общие части экрана подрядчик возьмёт потом: серверу и разделам сотрудника они не принадлежат. Проверка идёт по всей цепочке
 // локальных импортов: файл читается целиком (многострочные import { … } from, динамические import('…'), side-effect import '…',
 // export … from, require), комментарии не считаются, каждый локальный импорт (./, ../) обходится рекурсивно.
+// Тендер так, как его отдаёт кабинет подрядчика (fromCabinetRow): только поля функции bid_contractor_tenders.
+const cabinetTender = (extra = {}) => ({
+  id: 'ct-1', public_tender_number: 451, work_description: 'Устройство вентилируемого фасада', status: 'Идет тендерная процедура', isOpen: true,
+  objects: { name: 'ЖК «Северный квартал»', address: 'г. Москва, ул. Лесная, вл. 12' }, start_date: '2027-01-10', end_date: '2027-06-20',
+  tender_end_date: '2026-12-10', responsible_name: 'Иванов Иван Иванович', responsible_phone: '+7 (900) 000-00-01', access: 'invited', ...extra,
+})
+
+describe('Вид тендера для подрядчика (аудитория contractor)', () => {
+  it('две вкладки: «Тендерный пакет» (подвкладки ВОР, РД, Документы) и «Отправка КП»; вкладка — в параметре view, не tab', () => {
+    assert.deepEqual(CONTRACTOR_TABS.map((t) => [t.key, t.title]), [['package', 'Тендерный пакет'], ['offer', 'Отправка КП']])
+    assert.deepEqual(CONTRACTOR_TABS[0].subs.map((s) => s.key), ['vor', 'rd', 'docs'])
+    assert.deepEqual(CONTRACTOR_TABS[1].subs, [])
+    assert.equal(CONTRACTOR_TAB_PARAM, 'view')
+  })
+
+  it('вид: путь, заголовок, адрес, сроки и ответственный — из тендера кабинета; служебного нет', () => {
+    const v = toTenderView(cabinetTender(), { audience: 'contractor', now: NOW })
+    assert.equal(v.audience, 'contractor')
+    assert.deepEqual(v.crumbs, [{ key: 'root', label: 'Тендеры', to: '/contractor' }, { key: 'current', label: '№ 451', current: true }])
+    assert.equal(v.title, 'ЖК «Северный квартал»')
+    assert.equal(v.address, 'г. Москва, ул. Лесная, вл. 12')
+    assert.equal(v.mapLink, 'https://yandex.ru/maps/?text=%D0%B3.%20%D0%9C%D0%BE%D1%81%D0%BA%D0%B2%D0%B0%2C%20%D1%83%D0%BB.%20%D0%9B%D0%B5%D1%81%D0%BD%D0%B0%D1%8F%2C%20%D0%B2%D0%BB.%2012')
+    assert.deepEqual([v.facts.works, v.facts.start, v.facts.end, v.facts.tenderEnd], ['Устройство вентилируемого фасада', '10.01.2027', '20.06.2027', '10.12.2026'])
+    assert.equal(v.facts.countdown.text, 'через 2 дн.')
+    assert.deepEqual(v.facts.responsible, { name: 'Иванов Иван Иванович', position: '', phone: '+7 (900) 000-00-01', tel: '+79000000001', email: '' })
+    assert.deepEqual(v.facts.winners, [])
+    // Служебные поля сотрудника в вид подрядчика не попадают: ни «Создан», ни статус тендера, ни «Редактировать», ни архив, ни план затрат.
+    assert.equal(v.createdAt, '')
+    assert.deepEqual(v.status, { text: '', tone: '' })
+    for (const key of ['editPath', 'archive', 'costPlan', 'isMainConstruction', 'deleted']) assert.equal(key in v, false, key)
+  })
+
+  it('путь «Тендеры» ведёт, куда скажет страница (backTo); без номера — «Тендер»; без объекта — «Объект не указан»', () => {
+    assert.equal(toTenderView(cabinetTender(), { audience: 'contractor', backTo: '/contractor?x=1' }).crumbs[0].to, '/contractor?x=1')
+    const bare = toTenderView(cabinetTender({ public_tender_number: null, objects: {}, responsible_name: '', responsible_phone: null, work_description: null }), { audience: 'contractor' })
+    assert.equal(bare.crumbs.at(-1).label, 'Тендер')
+    assert.equal(bare.title, 'Объект не указан')
+    assert.equal(bare.address, '')
+    assert.equal(bare.mapLink, '')
+    assert.deepEqual(bare.facts.responsible, { name: '', position: '', phone: '', tel: '', email: '' })
+    assert.equal(bare.facts.works, '')
+  })
+
+  it('отсчёт «через N дн.» — только пока идёт приём КП: у «Подведения итогов» срок мог не наступить, но приём закрыт', () => {
+    assert.equal(toTenderView(cabinetTender(), { audience: 'contractor', now: NOW }).facts.countdown.text, 'через 2 дн.')
+    assert.equal(toTenderView(cabinetTender({ isOpen: false, status: 'Подведение итогов' }), { audience: 'contractor', now: NOW }).facts.countdown, null)
+    // Без признака приёма (прежняя база) — по статусу тендера.
+    assert.equal(toTenderView(cabinetTender({ isOpen: undefined }), { audience: 'contractor', now: NOW }).facts.countdown.text, 'через 2 дн.')
+    assert.equal(toTenderView(cabinetTender({ isOpen: undefined, status: 'Завершен' }), { audience: 'contractor', now: NOW }).facts.countdown, null)
+    assert.equal(toTenderView(cabinetTender({ tender_end_date: '2026-12-01' }), { audience: 'contractor', now: NOW }).facts.countdown, null)
+  })
+
+  it('ссылка на карту — поиск по адресу; без адреса её нет', () => {
+    assert.equal(contractorMapLink(''), '')
+    assert.equal(contractorMapLink('  '), '')
+    assert.equal(contractorMapLink('Химки, ул. Совхозная'), 'https://yandex.ru/maps/?text=%D0%A5%D0%B8%D0%BC%D0%BA%D0%B8%2C%20%D1%83%D0%BB.%20%D0%A1%D0%BE%D0%B2%D1%85%D0%BE%D0%B7%D0%BD%D0%B0%D1%8F')
+  })
+
+  it('вкладка в адресе — ?view=, ?tab= (у кабинета это «Моя компания») на неё не влияет', () => {
+    const only = (disabled) => [{ key: 'package', subs: CONTRACTOR_TABS[0].subs }, { key: 'offer', subs: [], disabled }]
+    const opt = { param: 'view', fallback: 'package' }
+    assert.deepEqual(parseTabParam('?view=offer', only(false), opt), { tab: 'offer', sub: null })
+    assert.deepEqual(parseTabParam('?view=package&sub=rd', only(false), opt), { tab: 'package', sub: 'rd' })
+    assert.deepEqual(parseTabParam('', only(false), opt), { tab: 'package', sub: 'vor' }, 'по умолчанию — «Тендерный пакет»')
+    assert.deepEqual(parseTabParam('?view=мусор', only(false), opt), { tab: 'package', sub: 'vor' })
+    assert.deepEqual(parseTabParam('?view=package&sub=мусор', only(false), opt), { tab: 'package', sub: 'vor' })
+    assert.deepEqual(parseTabParam('?tab=offer', only(false), opt), { tab: 'package', sub: 'vor' }, '?tab= экран подрядчика не читает')
+    assert.deepEqual(parseTabParam('?tab=company&view=offer', only(false), opt), { tab: 'offer', sub: null })
+    // Недоступная «Отправка КП» (нет заявки, заявка отклонена): прямая ссылка ведёт в пакет.
+    assert.deepEqual(parseTabParam('?view=offer', only(true), opt), { tab: 'package', sub: 'vor' })
+    assert.deepEqual(parseTabParam('?view=offer&sub=docs', only(true), opt), { tab: 'package', sub: 'docs' })
+    // Без параметра param — по-прежнему tab (сотрудник).
+    assert.deepEqual(parseTabParam('?tab=part'), { tab: 'part', sub: null })
+    assert.deepEqual(parseTabParam('?view=part'), { tab: 'pkg', sub: 'vor' })
+  })
+})
+
 describe('Граница общих частей экрана тендера', () => {
   const dir = path.join(REPO, 'src', 'components', 'tender-screen')
   // Запрещено на любой глубине цепочки: сервер (src/api), сервисы, разделы сотрудника, роль и клиент Supabase.

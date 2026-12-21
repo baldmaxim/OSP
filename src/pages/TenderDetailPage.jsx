@@ -37,7 +37,11 @@ import TenderParticipantsSection from '../components/tender-screen/staff/TenderP
 import TenderDocLinks from '../components/tender-screen/staff/TenderDocLinks'
 import { countVorRdDocsByCategory, RD_CATEGORY, VOR_STATEMENT_CATEGORY, LEGACY_VOR_CATEGORY } from '../services/tenderVorRd'
 import { fetchTenderDocsBrief } from '../services/tenderDocs'
-import { replaceTenderEstimate, replaceSummary, loadEditorEstimateSnapshot } from '../services/tenderEstimate'
+import { replaceTenderEstimate, replaceSummary, loadEditorEstimateSnapshot, findCurrentEstimateNamesByDocuments } from '../services/tenderEstimate'
+import { fetchDocuments, fetchFileBytes } from '../services/s3'
+import {
+  isExcelFileName, estimateNameFromFile, liveManagedEstimate, liveLinkCheck, LIVE_MANAGED_HINT, LIVE_UNKNOWN_HINT, BOOK_UNRESOLVED_HINT,
+} from '../utils/vorImportBooks'
 import { isCurrentEstimateRow } from '../utils/tenderEstimateVersions'
 import { useEstimatLiveSummary, useEstimatPublicationRefresh } from '../hooks/useEstimatLive'
 import { liveSlotFromHash, liveCounts, canViewLivePrices } from '../utils/estimatLiveUiModel'
@@ -178,6 +182,18 @@ function TenderDetailPage() {
   const estimateRequest = useRef(0)
   const estimateFileRef = useRef(null)
   const [pendingWorkbook, setPendingWorkbook] = useState(null)
+  // id вложения «Файлы ВОР», из которого разобран предпросмотр (null — файл с компьютера, «Импорт из Excel»): уходит в сохранение
+  // как p_document, версия ВОР запоминает файл. Ставится вместе с previewBasis.
+  const estimateDocumentId = useRef(null)
+  // Книги Excel, только что загруженные в «Файлы ВОР» (или выбранные кнопкой пустой вкладки): окна импорта открываются по одному;
+  // «Отмена» оставляет файл вложением и переходит к следующей. Элемент — { file | book, documentId, estimateName }: file — файл с
+  // компьютера, book — вложение, байты которого ещё читать из хранилища; estimateName — название ВОР (имя файла или прежнего ВОР, если
+  // это новая версия его книги). queueOpening — следующая книга читается (второе окно не открываем), queueTick перезапускает очередь.
+  const [importQueue, setImportQueue] = useState([])
+  const queueOpening = useRef(false)
+  const [queueTick, setQueueTick] = useState(0)
+  // Подсказка вместо окна импорта (состав ВОР ведёт EstiMat).
+  const [vorImportHint, setVorImportHint] = useState(null)
   const [estSheetNames, setEstSheetNames] = useState([])
   const [estSelectedSheet, setEstSelectedSheet] = useState('')
   const [estStartRow, setEstStartRow] = useState('2')
@@ -250,7 +266,8 @@ function TenderDetailPage() {
   // task 396/397: документы тендера внутри карточки (S3, owner_type='tender')
   // категория 'vor' — «ВОРы и РД», 'tender_package' — «Тендерный пакет»
   // Файлы раздела «ВОРы и РД» по категориям: total — «Документы (N)» архива, rd — «РД k» на карточке и в подвкладке.
-  const [vorRdCounts, setVorRdCounts] = useState({ total: 0, rd: 0, vor: 0 })
+  // vor: null — число файлов ВОР ещё не прочитано (не «0 файлов»: от него зависит текст пустой вкладки «ВОР» и сводка).
+  const [vorRdCounts, setVorRdCounts] = useState({ total: 0, rd: 0, vor: null })
   const vorRdCountRequest=useRef(0)
   const [packageDocsModalOpen, setPackageDocsModalOpen] = useState(false)
   // Окно «Документы (N)» строки архива «ВОРы и РД»: списки РД, ВОР и прежних файлов.
@@ -312,6 +329,10 @@ function TenderDetailPage() {
       setEditor(null)
       previewBasis.current=null
       estimateFileAttempt.current++
+      estimateDocumentId.current=null
+      setImportQueue([])
+      setVorImportHint(null)
+      setVorRdCounts(v=>({...v,vor:null}))
       setParsedEstimate(null)
       setSupplyPositions(null)
       setOtherDocsOpen(false)
@@ -426,11 +447,16 @@ function TenderDetailPage() {
     }
   }
 
-  const handleEstimateFileSelect = async (e) => {
-    const file = e.target.files[0]
+  // Открыть окно импорта книги Excel: чтение файла → выбор листа, строк и столбцов → предпросмотр → «Сохранить ВОР в тендер».
+  // file — файл с компьютера или вложение «Файлы ВОР», прочитанное из хранилища (File); documentId — id этого вложения: в сохранение
+  // уходит как p_document. estimateName — название ВОР в окне: у новой версии книги это название ВОР, в который вошла прежняя версия
+  // (тогда сохранение идёт с его p_expected_version новой версией того же состава), иначе имя файла. Одно окно за раз: следующий
+  // вызов заменяет прежнее состояние импорта (очередь книг ждёт свободного окна).
+  const openEstimateImport = async (file, { documentId = null, estimateName = null } = {}) => {
     if (!file || !editorReady) return
     const basis=editor.snapshot, attempt=++estimateFileAttempt.current
     previewBasis.current=null
+    estimateDocumentId.current=null
     setParsedEstimate(null);setPendingWorkbook(null)
     try {
       const data = new Uint8Array(await file.arrayBuffer())
@@ -438,6 +464,7 @@ function TenderDetailPage() {
       const workbook = XLSX.read(data, { type: 'array' })
       const names = workbook.SheetNames || []
       previewBasis.current=basis
+      estimateDocumentId.current=documentId
       setPendingWorkbook(workbook)
       setEstSheetNames(names)
       setEstSelectedSheet(names[0] || '')
@@ -448,7 +475,7 @@ function TenderDetailPage() {
       setEstEndAuto(!!autoEnd)
       // task 348: дефолт названия документа — имя файла без расширения.
       // Пользователь может переименовать перед сохранением.
-      const baseName = file.name.replace(/\.[^.]+$/, '').trim() || 'ВОР'
+      const baseName = estimateName || file.name.replace(/\.[^.]+$/, '').trim() || 'ВОР'
       setEstDocName(baseName)
       setShowEstimateModal(true)
     } catch (error) {
@@ -456,6 +483,101 @@ function TenderDetailPage() {
     }
     if (attempt===estimateFileAttempt.current&&estimateFileRef.current) estimateFileRef.current.value = ''
   }
+
+  // «Импорт из Excel» / «+ Добавить ВОР»: файл с компьютера, без привязки к вложению.
+  const handleEstimateFileSelect = async (e) => {
+    const file = e.target.files[0]
+    if (!file || !editorReady) return
+    await openEstimateImport(file)
+  }
+
+  // К какому ВОР относится книга. Новая версия файла, из которого загружена текущая версия какого-либо ВОР, — тот же ВОР (его
+  // название): иначе сохранение не нашло бы p_expected_version и завело второй состав. Остальные книги — имя файла. Не удалось
+  // прочитать — null (окно не открываем: второй ВОР молча заводить нельзя). Несколько разных ВОР — неоднозначно, берём имя файла.
+  const resolveBookEstimateName = async (doc, { uploaded }) => {
+    const fallback = estimateNameFromFile(doc.file_name)
+    if (uploaded && !doc.version_group_id) return fallback
+    try {
+      const siblings = doc.version_group_id
+        ? (await fetchDocuments('tender', tenderId, VOR_STATEMENT_CATEGORY)).filter((d) => d.version_group_id === doc.version_group_id) : []
+      const names = await findCurrentEstimateNamesByDocuments(tenderId, [doc.id, ...siblings.map((d) => d.id)])
+      return names.length === 1 ? names[0] : fallback
+    } catch {
+      return null
+    }
+  }
+
+  // Поставить книги в очередь импорта (без повторов по вложению); не удалось определить ВОР — подсказка.
+  const enqueueBooks = (items, unresolved) => {
+    if (activeTenderId.current!==tenderId) return
+    if (unresolved) setVorImportHint(BOOK_UNRESOLVED_HINT)
+    if (items.length) setImportQueue((queue) => [...queue, ...items.filter((it) => !queue.some((q) => q.documentId === it.documentId))])
+  }
+
+  // После загрузки в «Файлы ВОР» (docs — созданные вложения, files — те же файлы): книги Excel — в очередь импорта, одна за другой.
+  // Только при праве правки «Тендеров» и подтверждённом составе. PDF и прочее — вложением. Окно открывается, когда проверена связь с
+  // EstiMat: состав этого ВОР ведёт EstiMat — окна нет, вместо него подсказка (см. очередь ниже). Страница «ВОР», окно «ВОРы и РД»
+  // и снабжение сюда не подключены: отклик ставит только вкладка «ВОР».
+  const handleVorFilesUploaded = async (docs, files) => {
+    if (!canEditTenders || !editorReady) return
+    const books = (docs || []).map((doc, i) => ({ doc, file: files?.[i] })).filter(({ doc, file }) => doc?.id && file && isExcelFileName(file.name))
+    if (!books.length) return
+    setVorImportHint(null)
+    const items = []
+    let unresolved = false
+    for (const { doc, file } of books) {
+      const estimateName = await resolveBookEstimateName(doc, { uploaded: true })
+      if (estimateName == null) unresolved = true
+      else items.push({ file, documentId: doc.id, estimateName })
+    }
+    enqueueBooks(items, unresolved)
+  }
+
+  // Пустая вкладка «ВОР», файл есть, позиций нет: «Загрузить позиции из «<книга>»» — книга в очередь импорта; байты вложения читаются
+  // из хранилища, когда очередь дойдёт до неё (после проверки связи с EstiMat).
+  const handleLoadVorPositions = async (doc) => {
+    if (!canEditTenders || !editorReady || !doc?.id) return
+    setVorImportHint(null)
+    const estimateName = await resolveBookEstimateName(doc, { uploaded: false })
+    enqueueBooks(estimateName == null ? [] : [{ book: doc, documentId: doc.id, estimateName }], estimateName == null)
+  }
+
+  // Открыть книгу из очереди: вложение сначала читаем из хранилища.
+  const openQueuedBook = async (item) => {
+    let file = item.file
+    if (!file) {
+      try {
+        file = new File([await fetchFileBytes(item.book.s3_key)], item.book.file_name)
+      } catch (error) {
+        alert(`Не удалось прочитать файл «${item.book.file_name}»: ${error.message || error}`)
+        return
+      }
+      if (activeTenderId.current!==tenderId) return
+    }
+    await openEstimateImport(file, { documentId: item.documentId, estimateName: item.estimateName })
+  }
+
+  // Связи EstiMat: пока сводка не прочитана, книга ждёт в очереди; не удалось прочитать — окно не открываем (подсказка), чтобы не
+  // затереть состав, который ведёт EstiMat.
+  const liveCheck = liveLinkCheck({ allowed: liveAllowed, summary: liveSummary, hasData: !!liveRead.data, error: liveRead.error })
+
+  // Очередь книг: следующая открывается, когда окно импорта свободно (нет окна, предпросмотра, записи), состав подтверждён и связи
+  // EstiMat проверены.
+  useEffect(() => {
+    if (queueOpening.current || !importQueue.length) return
+    if (!editorReady || showEstimateModal || parsedEstimate || pendingWorkbook || estimateSaving) return
+    if (liveCheck === 'loading') return
+    const [next, ...rest] = importQueue
+    setImportQueue(rest)
+    if (liveCheck === 'unknown') { setVorImportHint(LIVE_UNKNOWN_HINT); return }
+    if (liveManagedEstimate(liveSummary?.slots, next.estimateName)) { setVorImportHint(LIVE_MANAGED_HINT); return }
+    queueOpening.current = true
+    openQueuedBook(next).finally(() => { queueOpening.current = false; setQueueTick((n) => n + 1) })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [importQueue, queueTick, editorReady, showEstimateModal, parsedEstimate, pendingWorkbook, estimateSaving, liveCheck, liveSummary])
+
+  // Подсказка про EstiMat относится к вкладке «ВОР»: ушли с неё — снимаем.
+  useEffect(() => { setVorImportHint(null) }, [activeTab, activeSub])
 
   // Распознаём строки в предпросмотр (БД ещё не трогаем — пользователь проверяет)
   const handleParseEstimate = () => {
@@ -594,6 +716,7 @@ function TenderDetailPage() {
         rows: parsedEstimate,
         expectedVersion: basis.docs.find(d=>d.name===docName)?.versionId ?? null,
         versioned:basis.versioned,
+        documentId: estimateDocumentId.current,
       })
       if(activeTenderId.current!==tenderId)return
       setParsedEstimate(null)
@@ -1621,6 +1744,7 @@ function TenderDetailPage() {
     estimateCount: editorReady?estimateItems.length:null,
     live: liveSummary && !liveRead.error ? liveCounts(liveSummary,liveRead.now) : null,
     rdCount: vorRdCounts.rd,
+    vorFilesCount: vorRdCounts.vor,
     docSections: docCounts,
     costPlanText: phaseSummaryText(view.costPlan.statusText),
     kpCount: proposalsCount ?? Object.keys(kpUploadedAt).length,
@@ -1686,6 +1810,10 @@ function TenderDetailPage() {
           filesCount: vorRdCounts.vor,
           onFilesChange: refreshVorDocCount,
           filesToken: vorRdFilesVersion,
+          onFilesUploaded: handleVorFilesUploaded,
+          onLoadFromFile: handleLoadVorPositions,
+          importHint: vorImportHint,
+          onDismissHint: () => setVorImportHint(null),
         }}
         rd={{ onChange: refreshVorDocCount, refreshToken: vorRdFilesVersion }}
         docs={docsProps}

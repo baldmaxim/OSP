@@ -65,6 +65,12 @@ if(publicationMode){
 }
 const detailStatus=Number(params.get('detailStatus'))
 if(detailStatus)state.fail=c=>/\/links\/[^/]+\/live$/.test(c.path)?{status:detailStatus,code:detailStatus===503?'estimat_unavailable':detailStatus===404?'not_found':'forbidden'}:null
+// liveHold=1 — ответ сводки тендера (/tenders/tender-1/live) ждёт window.__liveHoldRelease(): сводка ещё читается;
+// liveFail=unavailable — сводка отвечает 503 estimat_unavailable (прочитать не удалось), liveFail=disabled — 404 integration_disabled (интеграции нет).
+const SUMMARY_PATH='/api/estimat/tenders/tender-1/live'
+if(params.get('liveHold')==='1'){let release;const gate=new Promise(r=>{release=r});window.__liveHoldRelease=()=>release();state.delay=c=>c.path===SUMMARY_PATH?gate:null}
+const liveFail=params.get('liveFail')
+if(liveFail){const prev=state.fail,failure=liveFail==='disabled'?{status:404,code:'integration_disabled'}:{status:503,code:'estimat_unavailable'};state.fail=c=>c.path===SUMMARY_PATH?failure:prev?.(c)}
 window.__estimatState=state
 let seeded=false, seq=200
 export function seedVersions(){

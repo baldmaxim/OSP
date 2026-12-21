@@ -355,3 +355,10 @@ textarea.cpc-input { min-height: 3.25rem; resize: vertical; }
 @media (max-width: 640px) {
   .tdm-modal.tdm-modal--fit.cpd-modal { width: 100vw; }
 }
+
+/* Карточки телефона (до 640px) — без линий: правило действует только на широком экране. */
+@media (min-width: 641px) {
+  .cpc-log > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 1px solid var(--table-divider);
+  }
+}

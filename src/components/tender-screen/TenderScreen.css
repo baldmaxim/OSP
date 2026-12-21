@@ -261,3 +261,12 @@
 @media (max-width: 768px) {
   .tsc-files .s3-doc-list { overflow-x: auto; }
 }
+
+/* Карточки телефона (до 768px) — без линий: правило действует только на широком экране. */
+/* У ячеек архива слева нет внутреннего отступа (текст у края) — рядом с линией он нужен. */
+@media (min-width: 769px) {
+  .tsc-arch-t > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 1px solid var(--table-divider);
+    padding-left: 0.5rem;
+  }
+}

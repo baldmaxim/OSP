@@ -34,19 +34,27 @@
   background-color: var(--bg-tertiary);
 }
 
+/* Горизонтальные линии между строками и тонкая вертикальная (--table-divider, src/index.css) между столбцами; у
+   крайних столбцов и по краю таблицы внешней рамки нет. В рабочем слое (.ui-work) то же делает workUi.css. */
 .data-table th {
   padding: 1rem;
   text-align: left;
   font-weight: 600;
   color: var(--text-secondary);
-  border: 2px solid var(--border-color);
+  border: 0;
+  border-bottom: 2px solid var(--border-color);
   white-space: nowrap;
 }
 
 .data-table td {
   padding: 1rem;
-  border: 1px solid var(--border-color);
+  border: 0;
+  border-bottom: 1px solid var(--border-color);
   color: var(--text-secondary);
+}
+
+.data-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
 }
 
 /* task 182: «Открыть» сверху, кнопка ✏️ снизу — чтобы слово влезало в узкую колонку */

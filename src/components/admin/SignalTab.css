@@ -114,3 +114,10 @@
   .sg-input, .sg-check { font-size: 1rem; }
   .sg-code { flex-basis: 100%; }
 }
+
+/* Карточки телефона (до 640px) — без линий: правило действует только на широком экране. */
+@media (min-width: 641px) {
+  .sg-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 1px solid var(--table-divider);
+  }
+}

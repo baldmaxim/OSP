@@ -510,3 +510,8 @@
 
 /* Плитка-ссылка («Загрузка ПСДЦ» в «Документах» договоров) — как кнопка-плитка, без подчёркивания. */
 a.tdm-card.tdm-card--link { color: inherit; text-decoration: none; }
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
+.tdm-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}

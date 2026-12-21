@@ -73,3 +73,10 @@
   .so-table .so-num::before { content: attr(data-label) ': '; color: var(--text-tertiary); }
   .so-toolbar .so-search, .so-search-input, .so-create-row input, .so-exc-form input { font-size: 1rem; }
 }
+
+/* Карточки телефона (до 640px) — без линий: правило действует только на широком экране. */
+@media (min-width: 641px) {
+  .so-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 1px solid var(--table-divider);
+  }
+}

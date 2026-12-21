@@ -102,6 +102,7 @@ import { describeSupabaseError, isAuthError, SESSION_EXPIRED_MESSAGE } from '../
 import { useIsPhone } from '../hooks/useMediaQuery'
 import useBodyClass from '../hooks/useBodyClass'
 import ClampText from '../components/ClampText'
+import { TenderDescCell } from '../components/tender-registry'
 import PersonName from '../components/PersonName'
 import { tenderWinnersOf } from '../utils/tenderWinners'
 import BlacklistMark from '../components/BlacklistMark'
@@ -3934,23 +3935,23 @@ ${ATTACHMENT_BLOCK}
                     )}
                   </div>
                 </td>
-                <td className="tender-desc-cell">
-                  {/* До трёх строк; длиннее — «Показать полностью» под текстом.
-                      Переход в тендер — по самому тексту, раскрытие — отдельной
-                      кнопкой, полный текст в DOM (поиск, выгрузка не затронуты). */}
-                  <ClampText
-                    text={tender.work_description}
-                    empty=""
-                    wrap={canOpenTenderCard ? (body) => (
-                      <Link
-                        to={`/tenders/${tender.id}`}
-                        className={`row-link primary tender-desc-link${uiWork ? ' ui-title-link' : ''}`}
-                        title={`${tender.work_description || ''}\n\nОткрыть тендер (Ctrl+клик или средняя кнопка — в новой вкладке)`}
-                      >
-                        {body}
-                      </Link>
-                    ) : (body) => <span className="tender-desc-link">{body}</span>}
-                  />
+                {/* Общая ячейка описания (components/tender-registry): до трёх строк; длиннее — «Показать полностью»
+                    под текстом. Переход в тендер — по самому тексту, раскрытие — отдельной кнопкой, полный текст в DOM
+                    (поиск, выгрузка не затронуты). Подпись для телефона у реестра сотрудника не нужна (label={null}). */}
+                <TenderDescCell
+                  label={null}
+                  text={tender.work_description}
+                  empty=""
+                  wrap={canOpenTenderCard ? (body) => (
+                    <Link
+                      to={`/tenders/${tender.id}`}
+                      className={`row-link primary tender-desc-link${uiWork ? ' ui-title-link' : ''}`}
+                      title={`${tender.work_description || ''}\n\nОткрыть тендер (Ctrl+клик или средняя кнопка — в новой вкладке)`}
+                    >
+                      {body}
+                    </Link>
+                  ) : (body) => <span className="tender-desc-link">{body}</span>}
+                >
                   {/* Путь к папке — сразу под наименованием: с него начинают
                       поиск документов, отметки ниже относятся к ходу тендера.
                       Открыть проводник кликом браузер не даёт, поэтому путь
@@ -3988,7 +3989,7 @@ ${ATTACHMENT_BLOCK}
                       short
                     />
                   </div>
-                </td>
+                </TenderDescCell>
                 {!isCompletedTab && (
                   <td>
                     {canEditTenders ? (

@@ -4,10 +4,11 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  UPLOAD_MAX_CHAIN, UPLOAD_STEP_TEXT, addLink, attemptKeyFor, dropLastLink, pathSegments, pathText, uploadFailure, uploadNameError, uploadOutcome,
+  UPLOAD_MAX_CHAIN, UPLOAD_STEP_TEXT, addLink, attemptKeyFor, dropLastLink, pathSegments, pathText, suggestUploadName, uploadFailure, uploadNameError,
+  uploadNameKey, uploadOutcome,
 } from '../../src/utils/signalUpload.js'
 import { SignalApiError, createSignalClient } from '../../src/api/signalClient.js'
-import { uploadName } from '../../server/osp-api/src/lib/signalUpload.js'
+import { nameKey, suggestName, uploadName } from '../../server/osp-api/src/lib/signalUpload.js'
 
 describe('правила имён: окно и сервер одинаковы', () => {
   it('годные и негодные имена', () => {
@@ -22,6 +23,25 @@ describe('правила имён: окно и сервер одинаковы',
     }
     assert.equal(uploadNameError(''), 'Введите имя')
     assert.match(uploadNameError('a/b'), /«\/»/)
+  })
+})
+
+describe('совпадение имени в окне — то же правило, что у сервера (nameKey, suggestName)', () => {
+  it('ключ имени и свободное имя «… (2)»: окно и сервер дают одно и то же', () => {
+    for (const n of ['Акт.pdf', '  АКТ.PDF ', 'Ёлка', 'Ёлка', 'e\u0301.pdf', 'é.pdf', '']) assert.equal(uploadNameKey(n), nameKey(n), JSON.stringify(n))
+    const cases = [
+      ['Акт.pdf', ['акт.PDF']],
+      ['Акт.pdf', ['Акт.pdf', 'Акт (2).pdf', 'акт (3).PDF']],
+      ['Пояснительная записка', ['пояснительная записка']],
+      ['Схема.v1.2.dwg', ['схема.v1.2.dwg']],
+      ['я'.repeat(255) + '.pdf', ['я'.repeat(255) + '.pdf']],
+      ['Архив.tar.gz', ['архив.tar.gz', 'Архив (2).tar.gz']],
+      ['Файл.pdf', []],
+    ]
+    for (const [name, taken] of cases) assert.equal(suggestUploadName(name, taken), suggestName(name, taken), name.slice(0, 40))
+    assert.equal(suggestUploadName('Акт.pdf', ['акт.PDF']), 'Акт (2).pdf')
+    assert.equal(suggestUploadName('Акт.pdf', ['Акт.pdf', 'Акт (2).pdf']), 'Акт (3).pdf')
+    assert.ok([...suggestUploadName('я'.repeat(255) + '.pdf', ['я'.repeat(255) + '.pdf'])].length <= 255, 'не длиннее предела имени')
   })
 })
 
@@ -98,22 +118,25 @@ describe('клиент /api/signal/requests/:id/upload', () => {
     }
     return { calls, fetchImpl }
   }
-  it('контекст, папки и загрузка — пути, параметры и тело; отказ несёт шаг и свободное имя', async () => {
+  it('контекст, папки, файлы папки и загрузка — пути, параметры и тело; отказ несёт шаг и свободное имя', async () => {
     const f = fakeFetch([
       { status: 200, body: { contract: { id: 'c', displayId: 5 } } },
       { status: 200, body: { items: [], next: null } },
+      { status: 200, body: { items: [{ name: 'Акт.pdf', ext: 'pdf' }], more: false } },
       { status: 409, body: { error: 'занято', code: 'name_taken', step: 'check', suggestedName: 'Акт (2).pdf' } },
     ])
     const c = createSignalClient({ fetchImpl: f.fetchImpl })
     assert.equal((await c.upload.context('r/1')).contract.displayId, 5)
     await c.upload.folders('r1', { parentId: 'p1', after: 'x y' })
+    await c.upload.files('r1', { parent: 'p 1' })
     const body = { documentId: 'd', parentNodeId: 'p', newPath: [], fileName: 'Акт.pdf', idempotencyKey: 'k', expectedSignalLink: null }
     await assert.rejects(() => c.upload.send('r1', body), (e) => e instanceof SignalApiError && e.code === 'name_taken' && e.step === 'check' && e.suggestedName === 'Акт (2).pdf')
     assert.deepEqual(f.calls.map((x) => `${x.method || 'GET'} ${x.path}`), [
       'GET /api/signal/requests/r%2F1/upload',
       'GET /api/signal/requests/r1/upload/folders?parentId=p1&after=x%20y',
+      'GET /api/signal/requests/r1/upload/files?parent=p%201',
       'POST /api/signal/requests/r1/upload',
     ])
-    assert.deepEqual(f.calls[2].body, body)
+    assert.deepEqual(f.calls[3].body, body)
   })
 })

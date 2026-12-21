@@ -850,7 +850,7 @@ components:
         - { value: new, title: Новые заявки }
         - { value: in_progress, title: В работе }
         - { value: edo, title: Выгрузка по ЭДО }
-        - { value: signal, title: Загрузка в Signal }
+        - { value: signal, title: Загрузка в Signal и Orix }
         - { value: accounting, title: Загрузка в 1С }
         - { value: done, title: Завершено }
         - { value: awaiting_scan, title: "Ожидаем скан ДП/ДС, подписанного в бумажном виде" }

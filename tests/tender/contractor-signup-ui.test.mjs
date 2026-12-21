@@ -56,17 +56,24 @@ describe('Регистрация подрядчика на сайте: стра�
     const { page, errors, close } = await open('&selfReg=1')
     try {
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
-      assert.equal(await page.getByRole('link', { name: 'Открыть тендер № 704' }).count(), 0, 'завершённых тендеров нет')
+      assert.equal(await page.getByRole('link', { name: 'Перейти к тендеру № 704' }).count(), 0, 'завершённых тендеров нет')
+      assert.equal(await page.locator('.cab-registry .tender-tabs').count(), 0, 'вкладки «Завершённые» учётке с регистрации не показываются (решение В6, 18.12.2026)')
       const navItems = await page.locator('aside.sidebar .nav-item, aside.sidebar .logout-btn').allTextContents()
       assert.ok(navItems.some((t) => t.startsWith('Тендеры')) && navItems.some((t) => t.includes('Моя компания')), navItems.join())
       assert.ok(!navItems.some((t) => t.startsWith('Договоры')), 'договоров нет')
 
-      await page.getByRole('link', { name: 'Открыть тендер № 857' }).click()
-      assert.match(await page.locator('.cab-join').textContent(), /Откроются файлы ВОР для расценки/)
+      await page.getByRole('link', { name: 'Перейти к тендеру № 857' }).click()
+      await page.locator('.tsc-head').waitFor({ timeout: 60000 })
+      assert.match(await page.locator('[data-note="join"]').textContent(), /Файлы тендера откроются после заявки на участие/)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
       await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 30000 })
-      assert.equal(await page.locator('.cab-docs').count(), 0, 'списка файлов нет')
-      assert.equal(await page.locator('.cab-section h3', { hasText: 'Документы тендера' }).count(), 0)
+      // «Тендерный пакет» учётки с регистрации — только файлы ВОР (по ведомостям службы): ни РД, ни документов пакета, ни подвкладок.
+      await page.locator('.tsc-tab[data-tab="package"]').click()
+      await page.locator('.ctp-files').waitFor()
+      assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['ВОР паркинга.xlsx'])
+      assert.equal(await page.locator('.tsc-seg').count(), 0, 'подвкладок пакета нет')
+      assert.equal(await page.locator('details.ctp-rd-group').count(), 0)
+      await page.locator('.tsc-tab[data-tab="offer"]').click()
 
       // Файл ВОР — по id, через свой маршрут сервера (ключа и строк s3_documents у этой учётки нет).
       const asked = []
@@ -96,10 +103,11 @@ describe('Регистрация подрядчика на сайте: стра�
       await page.locator('.bid-kp-table').waitFor()
 
       // Разобрать ещё не успели — подсказка, а не ошибка.
-      await page.locator('.cab-back').click()
-      await page.getByRole('link', { name: 'Открыть тендер № 905' }).click()
+      await page.locator('.tsc-crumbs').getByRole('link', { name: 'Тендеры' }).click()
+      await page.getByRole('link', { name: 'Перейти к тендеру № 905' }).click()
+      await page.locator('.tsc-tab[data-tab="offer"]').click()
       await page.locator('.bid-note', { hasText: 'Готовим позиции ВОР' }).waitFor()
-      assert.equal(await page.locator('.cab-decline').count(), 0, 'отказа от участия у учётки с регистрации нет')
+      assert.equal(await page.getByRole('button', { name: 'Отказаться от участия' }).count(), 0, 'отказа от участия у учётки с регистрации нет')
 
       await page.locator('aside.sidebar a', { hasText: 'Моя компания' }).click()
       const company = page.locator('.cab-org')
@@ -129,12 +137,11 @@ describe('Регистрация подрядчика на сайте: стра�
     try {
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
       assert.equal(await page.locator('aside.sidebar .nav-item', { hasText: 'Договоры' }).count(), 0, 'договоров в панели нет')
-      assert.equal(await page.getByRole('link', { name: 'Открыть тендер № 704' }).count(), 0)
-      await page.getByRole('link', { name: 'Открыть тендер № 857' }).click()
+      assert.equal(await page.getByRole('link', { name: 'Перейти к тендеру № 704' }).count(), 0)
+      await page.getByRole('link', { name: 'Перейти к тендеру № 857' }).click()
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      // Файл ВОР — в расценке (решение пользователя 11.11.2026: второго показа в «Документах тендера» нет).
+      // Файл ВОР — в расценке; в «Тендерном пакете» он тоже есть (решение 18.12.2026 отменило «только в расценке» от 11.11.2026).
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга.xlsx»' }).waitFor({ timeout: 60000 })
-      assert.equal(await page.locator('.cab-doc-name', { hasText: 'ВОР паркинга.xlsx' }).count(), 0)
       await page.locator('.bid-tab', { hasText: 'Работы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
       assert.equal((await page.evaluate(() => window.__bidCalls.filter((c) => c.fn === 'bid_positions'))).length, 1, 'позиции — с сервера')
       assert.deepEqual(await page.evaluate(() => (window.__fakeFileRequests || []).filter((k) => k.endsWith('vor.xlsx'))), [], 'книгу ВОР не скачивали')
