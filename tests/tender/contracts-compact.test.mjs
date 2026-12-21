@@ -7,7 +7,7 @@
 //   • «Сумма» — одно число: действующая сумма ДП (с учётом завершённых ДС, без них — сумма документа: ПСДЦ, иначе ручная); ни
 //     подписей, ни тегов, ни второй строки; сортировка — по тому же числу;
 //   • в строке нет ID, значков путей и «ПС», нижней строки отметок, бейджа числа приложений; контрагент — только имена, сводку
-//     документов контрагентов реестр не грузит; фильтров «Тендер» и «Сверка Signal» нет;
+//     документов контрагентов реестр не грузит (с этапа Р-б файлов — понятийных соглашений — тоже); фильтров «Тендер» и «Сверка Signal» нет;
 //   • телефон: те же правила — без ID, «ПСДЦ», значков документов контрагента и строки «Сумма ДГП», сумма одним числом.
 // Стенд: contracts=30 (у каждого третьего — ДС), contractsDivision=1 (у договора ctr-2 три ДС), contractsPaths=1 (пути у ctr-1, 2, 4).
 import { describe, it, before, after } from 'node:test'
@@ -45,24 +45,13 @@ describe('Договоры и ДС: «Компактный вид», ширин�
     await stand?.server.close()
   })
 
-  const open = async (width = 1600, { wait = '.contracts-table tbody tr.contract-row', query = BASE, spy = false } = {}) => {
+  const open = async (width = 1600, { wait = '.contracts-table tbody tr.contract-row', query = BASE } = {}) => {
     const context = await browser.newContext({ locale: 'ru-RU', viewport: { width, height: 1000 } })
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
     page.on('dialog', (d) => d.accept())
-    // spy — журнал запросов к s3_documents по условиям (owner_type, doc_category): подмена базы пишет в stats.requests только первое
-    // .in(), по которому «сводку документов контрагентов» не узнать. Подмена __fakeHold ничего не задерживает.
-    if (spy) {
-      await page.addInitScript(() => {
-        window.__s3Queries = []
-        window.__fakeHold = (q) => {
-          if (q.table === 's3_documents') window.__s3Queries.push((q.filters || []).map((f) => `${f.col} ${f.op} ${JSON.stringify(f.val)}`))
-          return null
-        }
-      })
-    }
     await page.goto(`${stand.url}?${query}`)
     await page.locator(wait).first().waitFor({ timeout: 120000 })
     return { page, errors, close: () => context.close().catch(() => {}) }
@@ -201,7 +190,7 @@ describe('Договоры и ДС: «Компактный вид», ширин�
   })
 
   it('строка договора: нет ID, значков путей, «ПС», бейджа приложений и второй строки; контрагент — только имена; фильтров «Тендер» и «Сверка Signal» нет', async () => {
-    const { page, errors, close } = await open(1600, { spy: true })
+    const { page, errors, close } = await open(1600)
     try {
       // У ctr-1 — все три пути, у ctr-2 — папка: раньше под номером стояли значки.
       const row = rowOf(page, '1/26')
@@ -216,12 +205,12 @@ describe('Договоры и ДС: «Компактный вид», ширин�
       assert.equal(await cp.innerText().then((t) => t.trim()), 'Подрядчик 01')
       assert.equal(await cp.locator('.cp-doc-badges, .cp-doc-badge, svg').count(), 0)
       assert.match(await cp.locator('li').first().getAttribute('title'), /ИНН \d+/)
-      // Сводка документов контрагентов на весь реестр не грузится: нет запроса s3_documents с owner_type = counterparty. Журнал
-      // не пустой — понятийные соглашения договоров (owner_type = contract) реестр пока читает, значит, перехват работает.
-      await page.waitForFunction(() => window.__s3Queries.some((f) => f.some((c) => /^owner_type eq "contract"$/.test(c))))
+      // Файлы реестр не читает вовсе: ни сводку документов контрагентов на весь реестр (s3_documents, owner_type = counterparty), ни
+      // понятийные соглашения договоров (с этапа Р-б они — в карточке договора). Журнал не пустой — договоры читаются.
+      await page.waitForFunction(() => window.__supabaseStats.requests.some((r) => r.table === 'contracts'))
       await page.waitForTimeout(500)
-      const queries = await page.evaluate(() => window.__s3Queries)
-      assert.deepEqual(queries.filter((f) => f.some((c) => /owner_type eq "counterparty"|doc_category in .*sb_approval/.test(c))), [], 'сводка документов контрагентов не запрашивается')
+      const tables = await page.evaluate(() => [...new Set(window.__supabaseStats.requests.map((r) => r.table))])
+      assert.equal(tables.includes('s3_documents'), false, 'запросов к s3_documents нет')
 
       // Фильтры панели: поиск, объект, контрагент, юрист — «Тендер» и «Сверка Signal» нет.
       assert.equal(await page.locator('.cr-toolbar .cr-tender-filter, .cr-toolbar .qfilter').count(), 0)

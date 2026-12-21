@@ -159,7 +159,7 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
       assert.equal(await page.locator('.cr-toolbar').innerText().then((t) => /Тендер/.test(t)), false)
       assert.equal(await page.locator('.cr-toolbar .fdrop-trigger').count(), 3, 'объекты, контрагенты, юристы')
 
-      // Раскрытый документ тендер не повторяет: он — ссылкой в строке.
+      // Раскрытый договор (у договора 2 есть ДС) тендер не повторяет: он — ссылкой в строке.
       await rowOf(page, 2).locator('td.cell-work .work-text').click()
       await page.locator('.contracts-table tr.contract-expanded-row').first().waitFor()
       assert.equal(await page.locator('.contracts-table tr.contract-expanded-row a[href^="/tenders/"]').count(), 0)
@@ -167,7 +167,7 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
     } finally { await close() }
   })
 
-  it('«Открыть в реестре» (?id=): договор — своей строкой, раскрыт; ДС — под договором; прежние фильтры не мешают', async () => {
+  it('«Открыть в реестре» (?id=): договор — своей строкой (раскрыт, если у него есть ДС); ДС — под договором, подсвечен; прежние фильтры не мешают', async () => {
     const { page, errors, close } = await open()
     try {
       // Прежние фильтры не мешают: выбран отдел ГО, статус «Завершено», в поиске — чужое.
@@ -182,21 +182,25 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
       assert.equal(await page.locator('.cr-toolbar .cr-search').inputValue(), '', 'не поиском: «10» нашёл бы и другие')
       assert.equal(await page.locator('.cr-toolbar .cr-focus-chip').innerText().then((t) => t.replace('×', '').trim()), 'Договор ID 10')
       assert.equal(await rowCount(page), 1, 'ровно этот документ')
-      assert.match(await row.getAttribute('class'), /\bis-expanded\b/, 'строка раскрыта')
+      // У договора 10 ДС нет — раскрывать нечего (раскрывается только договор с ДС).
+      assert.doesNotMatch(await row.getAttribute('class'), /is-expanded|is-expandable/, 'договор без ДС не раскрыт')
+      assert.equal(await page.locator('.contracts-table tr.contract-expanded-row').count(), 0)
       assert.equal(await row.getAttribute('data-doc-row'), 'ctr-10')
       // Плашка снимает отбор — снова весь реестр.
       await page.locator('.cr-toolbar .cr-focus-chip').click()
       assert.equal(await page.locator('.cr-toolbar .cr-focus-chip').count(), 0)
       assert.ok(await rowCount(page) > 1)
 
-      // ДС ctr-3 (ID 3) — под договором ctr-2, его строка в правой области раскрыта.
+      // ДС ctr-3 (ID 3) — под договором ctr-2: договор раскрыт, строка ДС в списке подсвечена.
       await page.goto(`${stand.url}?${withId(3)}`)
       const parent = rowOf(page, 2)
       await parent.waitFor({ timeout: 60000 })
       await page.locator('.contracts-table tr.contract-expanded-row').first().waitFor()
       assert.equal(await page.locator('.cr-toolbar .cr-focus-chip').innerText().then((t) => t.replace('×', '').trim()), 'ДС ID 3')
       assert.equal(await rowCount(page), 1, 'строка — договор этого ДС; «2» поиском нашёл бы все «N/26»')
+      assert.match(await parent.getAttribute('class'), /\bis-expanded\b/, 'договор с ДС раскрыт')
       assert.match(await page.locator('.contracts-table tr.contract-expanded-row').first().innerText(), /3\/26/)
+      assert.equal(await page.locator('.contracts-table tr.contract-expanded-row .ce2-ds.is-hit .ce2-ds-num').innerText(), '№ 3/26')
 
       // Нет такого документа — понятное сообщение.
       const dialog = page.waitForEvent('dialog')

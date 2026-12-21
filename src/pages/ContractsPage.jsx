@@ -4,9 +4,6 @@ import { db, signal } from '../api'
 import { useRole } from '../contexts/RoleContext'
 import { CURRENCY_OPTIONS, formatMoney } from '../utils/estimateImport'
 import FilterDropdown from '../components/FilterDropdown'
-import AutoGrowTextarea from '../components/AutoGrowTextarea'
-import ConceptAgreementCell from '../components/ConceptAgreementCell'
-import DocLinkMarks from '../components/DocLinkMarks'
 import SignalReviewDialog from '../components/SignalReviewDialog'
 import VorDivisionChip from '../components/VorDivisionChip'
 import VorDivisionFilter from '../components/VorDivisionFilter'
@@ -27,7 +24,6 @@ import useBodyClass from '../hooks/useBodyClass'
 const ContractsImportModal = lazy(() => import('../components/ContractsImportModal'))
 import { deleteDocument } from '../services/s3'
 import { fetchAllRows } from '../utils/fetchAllRows'
-import { chunkList } from '../utils/inChunks'
 import { registryCounts, registryRows } from '../utils/contractRegistryTabs'
 import { matchNotice, softWarningText } from '../utils/signalReview'
 import { contractParties, counterpartyFilterOptions, hasCounterparty, matchCounterpartyOption } from '../utils/contractCounterpartyFilter'
@@ -37,7 +33,8 @@ import { contractDivisionEnabled, contractDivisionOf } from '../utils/contractDi
 import { LAWYER_FIELD, contractLawyerName, contractLawyerSaveError, lawyerNameById, lawyerOptions, shownLawyerId } from '../utils/contractLawyer'
 import { fetchOspLawyers, employeesById } from '../services/employees'
 import { logContractEvent as writeContractEvent, saveContractField, saveContractStatus } from '../services/contractFields'
-import { STATUS_LABEL, STATUS_OPTIONS } from '../utils/contractStatus'
+import { STATUS_LABEL, STATUS_OPTIONS, statusOption } from '../utils/contractStatus'
+import { isContractOverdue, todayIso } from '../utils/contractOverdue'
 import { formatPercent, gpMarkup } from '../utils/contractAmounts'
 import { formatDateRu } from '../utils/contractDates'
 import { formatPersonShortName } from '../utils/personName'
@@ -74,7 +71,7 @@ import '../components/ContractRegistry.css'
 // Оформление реестра — отдельным файлом и ПОСЛЕ базовых стилей: при равной
 // специфичности перекрывает их (шапка, выравнивание, ширины колонок).
 import '../components/ContractRegistryPolish.css'
-// Раскрытый документ (две области: работа юриста и ДС) и подразделение договора.
+// Раскрытый договор (список его ДС) и подразделение договора.
 import '../components/ContractRegistryExpanded.css'
 import '../components/MobileCards.css'
 // Рабочий стиль разделов (шапка, вкладки, панель — как у «Тендеров» и «Заявки на ДС»):
@@ -120,8 +117,6 @@ const DOC_KIND_STORAGE_KEY = 'contracts-doc-kind'
 // браузер; прежний ключ кнопки «Скрыть столбцы» убирается.
 const COMPACT_STORAGE_KEY = 'contracts-compact'
 const OLD_COMPACT_STORAGE_KEY = 'contracts-hide-tail-columns'
-// Понятийные соглашения — файлы договора в s3_documents (ConceptAgreementCell).
-const CONCEPT_DOC_COLUMNS = 'id, owner_id, file_name, s3_key, mime_type, size_bytes, created_at'
 
 // Сортировка по номеру: «2» раньше «10», документы без номера — в конце при
 // любом направлении.
@@ -185,11 +180,6 @@ function contractLabel(contractNumber) {
   return contractNumber ? `№ ${contractNumber}` : 'без номера'
 }
 
-// Нормализация ФИО для дедупликации: trim + сжать пробелы (сравнение — без регистра).
-function normalizeName(s) {
-  return String(s || '').trim().replace(/\s+/g, ' ')
-}
-
 // Склонение для счётчика пагинации: «договор / договора / договоров».
 function pluralContracts(n) {
   const mod10 = n % 10
@@ -241,9 +231,6 @@ function ContractRegistry() {
   const isPhone = useIsPhone()
   // Всплывающие списки (фильтры, статус) рисуются порталом в <body> — им рабочий стиль через body-класс.
   useBodyClass('ui-work-portal')
-  // Руководитель строительства (привязан к объекту) не видит внутренние примечания
-  // (примечание юриста и примечания в приложениях к договору).
-  const hideNotes = scopedObjectIds.length > 0
   // Сотрудник объекта — руководитель строительства или экономист объекта, привязанный к объектам в «Ролях» (10.11.2026, решение
   // пользователя): видит только договоры своих объектов (fetchContracts), в фильтре — только свои объекты; общая папка
   // раздела, «Структура хранения» и «Стандартные приложения» (они для заведения договоров) ему не нужны. Договоры он не
@@ -268,7 +255,6 @@ function ContractRegistry() {
   const [contracts, setContracts] = useState([])
   const [objects, setObjects] = useState([])
   const [counterparties, setCounterparties] = useState([])
-  const [contacts, setContacts] = useState([])
   // Действующие юристы ОСП (list_osp_lawyers, 20270226): «Ответственный юрист» — только они (utils/contractLawyer.js).
   const [employees, setEmployees] = useState(() => new Map())
   const [tenders, setTenders] = useState([])
@@ -310,27 +296,12 @@ function ContractRegistry() {
   const [objAttDragOver, setObjAttDragOver] = useState(null)   // { id, position }
   const [formAttachments, setFormAttachments] = useState(new Set())
   const [availableAttachments, setAvailableAttachments] = useState([])
-  // Задача 419: «Приложения к Договору»: contract_id → массив строк
-  const [contractAppendicesMap, setContractAppendicesMap] = useState({})
-  // Понятийные соглашения (несколько файлов на договор): contractId → [s3_documents].
-  const [conceptDocsByContract, setConceptDocsByContract] = useState({})
-  // DnD-переупорядочивание приложений договора (внутри одного уровня)
-  const [draggedAppendix, setDraggedAppendix] = useState(null) // { contractId, id }
-  const [appendixDragOver, setAppendixDragOver] = useState(null) // { id, position }
-  // Множественный выбор приложений для массового удаления. Раскрытых документов бывает несколько —
-  // «выбрать все» и «Удалить выбранные» каждого считают только его приложения (id приложений уникальны).
-  const [selectedAppendices, setSelectedAppendices] = useState(() => new Set())
-
   // Task 188: dropdown состояние для приложений в форме
   const [attachmentsDropdownOpenForm, setAttachmentsDropdownOpenForm] = useState(false)
-  // Раскрытый договор (29.10.2026): под строкой две области — «Работа юриста» (юрист, сроки, примечание,
-  // приложения-задачи) и «Дополнительные соглашения» (выпадающий список ДС с подробностями). Раскрывает
-  // щелчок по строке или по «ДС: N»; раскрытых может быть несколько. Какие раскрыты — ниже (isRowOpen):
-  // здесь только переключённые человеком.
+  // Раскрытый договор (18.12.2026, владелец): под строкой — только список его ДС (область ce2-area-ds); работа юриста, приложения,
+  // пути и сведения — в карточке договора. Раскрывает щелчок по строке или по «ДС: N»; раскрытых может быть несколько, у договора без
+  // ДС раскрывать нечего. Какие раскрыты — ниже (isRowOpen): здесь только переключённые человеком.
   const [rowToggled, setRowToggled] = useState(() => new Set())
-  // Раскрытые ДС в списке правой области (id ДС).
-  const [openDsItems, setOpenDsItems] = useState(() => new Set())
-  const [noteSavingId, setNoteSavingId] = useState(null)
 
   const [formData, setFormData] = useState(EMPTY_FORM)
   // Форма ДС: документ, к которому его создают, и унаследованный снимок условий.
@@ -380,10 +351,9 @@ function ContractRegistry() {
 
   useEffect(() => {
     // Сразу — только то, без чего не нарисовать сам реестр: договоры, объекты
-    // (фильтр), юристы ОСП (юрист в строке) и «Сотрудники» (ответственный у приложений).
+    // (фильтр) и юристы ОСП (юрист в строке).
     fetchContracts()
     fetchObjects()
-    fetchContacts()
     fetchOspLawyers()
       .then(list => setEmployees(employeesById(list)))
       .catch(err => console.error('Ошибка загрузки юристов ОСП:', err.message))
@@ -431,92 +401,12 @@ function ContractRegistry() {
         })
       setContracts(filtered)
       setContractsLoaded(true)
-      // Таблицу показываем сразу; приложения и понятийные соглашения догружаем в фоне, чтобы реестр не ждал их.
+      // Приложения к договору и понятийные соглашения реестр не грузит (18.12.2026): они — в карточке договора.
       setLoading(false)
-
-      const ids = filtered.map(c => c.id)
-      // Порциями id: все договоры реестра одним .in() не проходят по длине адреса (inChunks.js).
-      // Строки одного договора — в одной порции, порядок внутри договора сохраняется.
-      const idChunks = chunkList(ids)
-      // «Приложения к Договору» — единая таблица (task 419).
-      if (ids.length > 0) {
-        try {
-          const apRows = (await Promise.all(idChunks.map(chunk => fetchAllRows((from, to) => db
-            .from('contract_appendices')
-            .select('*')
-            .in('contract_id', chunk)
-            .order('sort_order', { ascending: true })
-            .order('created_at', { ascending: true })
-            .order('id', { ascending: true })
-            .range(from, to))))).flat()
-          const apMap = {}
-          for (const r of apRows || []) {
-            if (!apMap[r.contract_id]) apMap[r.contract_id] = []
-            apMap[r.contract_id].push(r)
-          }
-          setContractAppendicesMap(apMap)
-        } catch (apError) {
-          console.warn('Не удалось загрузить приложения договоров:', apError.message)
-          setContractAppendicesMap({})
-        }
-      } else {
-        setContractAppendicesMap({})
-      }
-
-      // Понятийные соглашения (несколько файлов на договор) — s3_documents по категории.
-      if (ids.length > 0) {
-        try {
-          const caRows = (await Promise.all(idChunks.map(chunk => fetchAllRows((from, to) => db
-            .from('s3_documents')
-            .select(CONCEPT_DOC_COLUMNS)
-            .eq('owner_type', 'contract')
-            .eq('doc_category', 'concept_agreement')
-            .in('owner_id', chunk)
-            .order('created_at', { ascending: true })
-            .order('id', { ascending: true })
-            .range(from, to))))).flat()
-          const caMap = {}
-          for (const r of caRows || []) {
-            if (!caMap[r.owner_id]) caMap[r.owner_id] = []
-            caMap[r.owner_id].push(r)
-          }
-          setConceptDocsByContract(caMap)
-        } catch (caError) {
-          console.warn('Не удалось загрузить понятийные соглашения:', caError.message)
-          setConceptDocsByContract({})
-        }
-      } else {
-        setConceptDocsByContract({})
-      }
     } catch (error) {
       console.error('Ошибка загрузки договоров:', error.message)
       setLoading(false)
     }
-  }
-
-  // После загрузки или удаления понятийного соглашения — файлы только этого договора.
-  // Раньше перечитывался весь реестр (fetchContracts): таблица пропадала под «Загрузка...»,
-  // заново шли все договоры, приложения и файлы (на 5 тыс. договоров — больше сотни
-  // запросов), затем полная перерисовка — браузер на секунды переставал отвечать.
-  const refreshConceptDocs = async (contractId) => {
-    const { data, error } = await db
-      .from('s3_documents')
-      .select(CONCEPT_DOC_COLUMNS)
-      .eq('owner_type', 'contract')
-      .eq('doc_category', 'concept_agreement')
-      .eq('owner_id', contractId)
-      .order('created_at', { ascending: true })
-      .order('id', { ascending: true })
-    if (error) {
-      console.warn('Не удалось обновить понятийные соглашения:', error.message)
-      return
-    }
-    setConceptDocsByContract(prev => {
-      const next = { ...prev }
-      if (data?.length) next[contractId] = data
-      else delete next[contractId]
-      return next
-    })
   }
 
   const fetchObjects = async () => {
@@ -595,19 +485,6 @@ function ContractRegistry() {
       })
     return formRefsRef.current.promise
   }, [])
-
-  const fetchContacts = async () => {
-    try {
-      const { data, error } = await db
-        .from('contacts')
-        .select('id, full_name, position, object_id')
-        .order('full_name', { ascending: true })
-      if (error) throw error
-      setContacts(data || [])
-    } catch (error) {
-      console.error('Ошибка загрузки контактов:', error.message)
-    }
-  }
 
   const fetchTenders = async () => {
     try {
@@ -762,210 +639,6 @@ function ContractRegistry() {
   }
 
 
-  // ── Задача 419: «Приложения к Договору» (ручные строки, иерархия 2 уровня) ──
-  // Добавление строки на нужном уровне. parentId=null → верхний уровень.
-  const addAppendixRow = async (contractId, parentId) => {
-    const list = contractAppendicesMap[contractId] || []
-    try {
-      const { data, error } = await db
-        .from('contract_appendices')
-        .insert([{
-          contract_id: contractId,
-          parent_id: parentId || null,
-          appendix_number: null,        // номер считается автоматически
-          number_manual: false,
-          name: '', responsible: '', status: '',
-          sort_order: nextSortOrder(list, parentId),
-        }])
-        .select('*')
-        .single()
-      if (error) throw error
-      setContractAppendicesMap(prev => ({ ...prev, [contractId]: [...(prev[contractId] || []), data] }))
-    } catch (err) {
-      console.error('Ошибка добавления приложения:', err.message)
-      alert('Не удалось добавить приложение: ' + err.message)
-    }
-  }
-  const handleAddAppendix = (contractId) => addAppendixRow(contractId, null)
-  const handleAddChildAppendix = (contractId, parentId) => addAppendixRow(contractId, parentId)
-
-  // Обновление одного/нескольких полей строки (оптимистично + запись).
-  const patchAppendix = async (contractId, appendixId, patch) => {
-    setContractAppendicesMap(prev => ({
-      ...prev,
-      [contractId]: (prev[contractId] || []).map(a => a.id === appendixId ? { ...a, ...patch } : a),
-    }))
-    try {
-      const { error } = await db
-        .from('contract_appendices')
-        .update({ ...patch, updated_at: new Date().toISOString() })
-        .eq('id', appendixId)
-      if (error) throw error
-    } catch (err) {
-      console.error('Ошибка сохранения приложения:', err.message)
-      alert('Ошибка сохранения приложения: ' + err.message)
-    }
-  }
-
-  // Галочки согласования (approved_object / approved_counterparty).
-  const handleToggleAppendixApproval = (contractId, appendixId, field, checked) => {
-    patchAppendix(contractId, appendixId, { [field]: checked })
-  }
-
-  const handleUpdateAppendix = (contractId, appendixId, field, rawValue) => {
-    const value = (rawValue ?? '').toString()
-    const ap = (contractAppendicesMap[contractId] || []).find(a => a.id === appendixId)
-    if (!ap) return
-    // Ручной номер: непустое значение → override (number_manual=true), пусто → снова авто.
-    if (field === 'appendix_number') {
-      const trimmed = value.trim()
-      if ((ap.appendix_number || '') === trimmed && !!ap.number_manual === !!trimmed) return
-      patchAppendix(contractId, appendixId, { appendix_number: trimmed || null, number_manual: !!trimmed })
-      return
-    }
-    if ((ap[field] || '') === value) return
-    patchAppendix(contractId, appendixId, { [field]: value })
-  }
-
-  // Вложить строку подпунктом / поднять на верхний уровень.
-  const persistAppendixUpdates = async (contractId, updates) => {
-    if (!updates || updates.length === 0) return
-    setContractAppendicesMap(prev => ({
-      ...prev,
-      [contractId]: (prev[contractId] || []).map(a => {
-        const u = updates.find(x => x.id === a.id)
-        return u ? { ...a, ...u } : a
-      }),
-    }))
-    try {
-      await Promise.all(updates.map(u => {
-        const { id, ...fields } = u
-        return db.from('contract_appendices').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', id)
-      }))
-    } catch (err) {
-      alert('Не удалось изменить структуру приложений: ' + (err.message || err))
-      fetchContracts()
-    }
-  }
-  const handleIndentAppendix = (contractId, appendixId) => {
-    const upd = indentUpdates(contractAppendicesMap[contractId] || [], appendixId)
-    if (upd) persistAppendixUpdates(contractId, upd)
-  }
-  const handleOutdentAppendix = (contractId, appendixId) => {
-    const upd = outdentUpdates(contractAppendicesMap[contractId] || [], appendixId)
-    if (upd) persistAppendixUpdates(contractId, upd)
-  }
-
-  // DnD-переупорядочивание внутри одного уровня.
-  const handleAppendixDrop = async (contractId, draggedId, targetId) => {
-    const position = appendixDragOver?.position || 'before'
-    setDraggedAppendix(null)
-    setAppendixDragOver(null)
-    const pairs = reorderSiblings(contractAppendicesMap[contractId] || [], draggedId, targetId, position)
-    if (!pairs) return
-    setContractAppendicesMap(prev => ({
-      ...prev,
-      [contractId]: (prev[contractId] || []).map(a => {
-        const p = pairs.find(x => x.id === a.id)
-        return p ? { ...a, sort_order: p.sort_order } : a
-      }),
-    }))
-    try {
-      await Promise.all(pairs.map(p =>
-        db.from('contract_appendices').update({ sort_order: p.sort_order }).eq('id', p.id)
-      ))
-    } catch (err) {
-      alert('Не удалось сохранить порядок приложений: ' + (err.message || err))
-      fetchContracts()
-    }
-  }
-
-  const handleDeleteAppendix = async (contractId, appendixId) => {
-    const list = contractAppendicesMap[contractId] || []
-    const childCount = list.filter(a => a.parent_id === appendixId).length
-    const msg = childCount > 0
-      ? `Удалить приложение и его ${childCount} подпункт(а)?`
-      : 'Удалить это приложение?'
-    if (!window.confirm(msg)) return
-    try {
-      // ON DELETE CASCADE удалит подпункты в БД; локально убираем строку и её детей.
-      const { error } = await db.from('contract_appendices').delete().eq('id', appendixId)
-      if (error) throw error
-      setContractAppendicesMap(prev => ({
-        ...prev,
-        [contractId]: (prev[contractId] || []).filter(a => a.id !== appendixId && a.parent_id !== appendixId),
-      }))
-    } catch (err) {
-      console.error('Ошибка удаления приложения:', err.message)
-      alert('Не удалось удалить приложение: ' + err.message)
-    }
-  }
-
-  // ── Множественный выбор приложений ─────────────────────────────────────────
-  const toggleAppendixSelected = (appendixId) => {
-    setSelectedAppendices(prev => {
-      const next = new Set(prev)
-      if (next.has(appendixId)) next.delete(appendixId)
-      else next.add(appendixId)
-      return next
-    })
-  }
-  // «Выбрать все» — по всем строкам этого документа (родители и подпункты); выбор в других раскрытых
-  // документах не трогаем.
-  const toggleAllAppendices = (contractId, checked) => {
-    const list = contractAppendicesMap[contractId] || []
-    setSelectedAppendices(prev => {
-      const next = new Set(prev)
-      for (const a of list) {
-        if (checked) next.add(a.id)
-        else next.delete(a.id)
-      }
-      return next
-    })
-  }
-
-  // Массовое удаление выбранных. Подпункты выбранного родителя уходят каскадом в БД,
-  // поэтому их не нужно удалять отдельно — но в подсчёт и локальную чистку включаем.
-  const handleDeleteSelectedAppendices = async (contractId) => {
-    const list = contractAppendicesMap[contractId] || []
-    const selected = list.filter(a => selectedAppendices.has(a.id))
-    if (selected.length === 0) return
-    const selectedIds = new Set(selected.map(a => a.id))
-    // Реально исчезнут выбранные + дети выбранных родителей (ON DELETE CASCADE).
-    const doomed = new Set(selectedIds)
-    list.forEach(a => { if (a.parent_id && selectedIds.has(a.parent_id)) doomed.add(a.id) })
-    // Запрос шлём только по «корневым» — дети удалятся каскадом.
-    const rootIds = [...selectedIds].filter(id => {
-      const row = list.find(a => a.id === id)
-      return !(row?.parent_id && selectedIds.has(row.parent_id))
-    })
-    const extra = doomed.size - selectedIds.size
-    const msg = extra > 0
-      ? `Удалить выбранные приложения (${selectedIds.size}) и их подпункты (${extra})?`
-      : `Удалить выбранные приложения (${selectedIds.size})?`
-    if (!window.confirm(msg)) return
-    try {
-      // Чанкуем: длинный список id в .in() раздувает URL до отказа (задача 402).
-      const CHUNK = 100
-      for (let i = 0; i < rootIds.length; i += CHUNK) {
-        const { error } = await db
-          .from('contract_appendices')
-          .delete()
-          .in('id', rootIds.slice(i, i + CHUNK))
-        if (error) throw error
-      }
-      setContractAppendicesMap(prev => ({
-        ...prev,
-        [contractId]: (prev[contractId] || []).filter(a => !doomed.has(a.id)),
-      }))
-      setSelectedAppendices(prev => new Set([...prev].filter(id => !doomed.has(id))))
-    } catch (err) {
-      console.error('Ошибка удаления приложений:', err.message)
-      alert('Не удалось удалить приложения: ' + err.message)
-      fetchContracts()
-    }
-  }
-
   const handleDeleteAttachment = async (id) => {
     if (!window.confirm('Удалить приложение из списка объекта?')) return
     try {
@@ -1049,25 +722,9 @@ function ContractRegistry() {
   }, [counterparties, formCounterpartyIds])
 
   // ── Реестр: фильтры, сортировка, просрочка ─────────────────────────────
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), [])
-
-  // Просрочено = есть план-дата подписания (signed_date), она в прошлом и договор не завершён
-  const isOverdue = useCallback((c) => {
-    if (!c?.signed_date || c.status === 'completed') return false
-    return String(c.signed_date).slice(0, 10) < todayStr
-  }, [todayStr])
-
-  // Дедуплицированный список «Сотрудников» (одно ФИО = одна запись) — для «Ответственного» у приложений.
-  const dedupContacts = useMemo(() => {
-    const byName = new Map()
-    contacts.forEach(c => {
-      const name = normalizeName(c.full_name)
-      if (!name) return
-      const key = name.toLowerCase()
-      if (!byName.has(key)) byName.set(key, { id: c.id, name })
-    })
-    return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru'))
-  }, [contacts])
+  // «Просрочено» — общее правило реестра и карточки договора (utils/contractOverdue.js): плановая дата подписания в прошлом, документ
+  // не «Завершено». Сегодняшняя дата считается один раз, а не на каждую строку.
+  const todayStr = useMemo(() => todayIso(), [])
 
   // Опции фильтра «Объект» — объекты выбранного отдела, по алфавиту; при «Все договоры» отдел виден по бейджу в списке.
   // Сотруднику объекта — только его объекты (чужие дали бы пустой реестр и показали бы, какие ещё объекты есть).
@@ -1099,15 +756,9 @@ function ContractRegistry() {
     () => [{ value: '', label: 'Все юристы' }, ...lawyerFilterOptions.map(l => ({ value: l.id, label: l.name }))],
     [lawyerFilterOptions])
 
-  // Выбор юриста (строка, раскрытый блок, форма): только действующие юристы ОСП (решение пользователя 23.11.2026).
+  // Выбор юриста (строка, форма): только действующие юристы ОСП (решение пользователя 23.11.2026).
   const lawyerChoices = useMemo(() => lawyerOptions(employees), [employees])
   const lawyerDropdownChoices = useMemo(() => [{ value: '', label: '—' }, ...lawyerChoices], [lawyerChoices])
-
-  // Ответственный в «Приложениях к Договору»: поле хранит ФИО (TEXT), поэтому опции
-  // ключуются по имени сотрудника из реестра «Сотрудники» (contacts).
-  const appendixResponsibleOptions = useMemo(
-    () => [{ value: '', label: 'Не назначен' }, ...dedupContacts.map(c => ({ value: c.name, label: c.name }))],
-    [dedupContacts])
 
   // Дерево документов строим один раз из уже загруженного реестра: связи нужны и
   // реестру (актуальная сумма, счётчик ДС), и форме (наследование условий).
@@ -1191,25 +842,21 @@ function ContractRegistry() {
   }, [searchText])
   const dsSearchHits = useMemo(() => searchHitsOf(tabView), [searchHitsOf, tabView])
 
-  // Раскрытые договоры: найденные поиском по их ДС и договоры, показанные ради своих ДС, раскрыты
-  // сразу (ДС — в правой области), щелчок по строке или «ДС: N» переключает от этого состояния.
-  // Новый поиск, вкладка, фильтр или страница — заново (сброс rowToggled ниже, у пагинации).
+  // Раскрытые договоры: найденные поиском по их ДС и договоры, показанные ради своих ДС, раскрыты сразу, щелчок по строке или «ДС: N»
+  // переключает от этого состояния. Раскрывается только договор с ДС этого статуса (hasDs): у остальных раскрывать нечего — ни стрелки,
+  // ни щелчка. Новый поиск, вкладка, фильтр или страница — заново (сброс rowToggled ниже, у пагинации).
+  const hasDs = (docId) => nestedDsOf(docId).length > 0
   const isRowOpen = (docId) =>
-    (dsSearchHits.has(docId) || tabView.context.has(docId)) !== rowToggled.has(docId)
-  const toggleRow = (docId) => setRowToggled(prev => {
-    const next = new Set(prev)
-    if (next.has(docId)) next.delete(docId)
-    else next.add(docId)
-    return next
-  })
-  const toggleDsItem = (dsId) => setOpenDsItems(prev => {
-    const next = new Set(prev)
-    if (next.has(dsId)) next.delete(dsId)
-    else next.add(dsId)
-    return next
-  })
-  // ДС правой области раскрытого документа — ДС этой вкладки (как на счётчиках).
-  const dsListOf = (doc) => nestedDsOf(doc.id)
+    hasDs(docId) && ((dsSearchHits.has(docId) || tabView.context.has(docId)) !== rowToggled.has(docId))
+  const toggleRow = (docId) => {
+    if (!hasDs(docId)) return
+    setRowToggled(prev => {
+      const next = new Set(prev)
+      if (next.has(docId)) next.delete(docId)
+      else next.add(docId)
+      return next
+    })
+  }
 
   // Подразделение договора (миграция 20261112): колонки ещё нет — ни плашки, ни фильтра.
   const divisionEnabled = useMemo(() => contractDivisionEnabled(contracts), [contracts])
@@ -1316,19 +963,6 @@ function ContractRegistry() {
     setFilterDivisions([]); setFocusDoc(null)
   }
 
-  // Сохранение примечания юриста из раскрытого блока (по blur), с индикатором «Сохранение…».
-  const handleSaveNote = async (contractId, rawValue) => {
-    const contract = contracts.find(c => c.id === contractId)
-    const next = (rawValue || '').trim()
-    if (!contract || (contract.notes || '') === next) return
-    setNoteSavingId(contractId)
-    try {
-      await handleInlineField(contractId, 'notes', next)
-    } finally {
-      setNoteSavingId(null)
-    }
-  }
-
   // Пагинация: считаем страницу от отфильтрованного/отсортированного списка.
   const totalCount = filteredSortedContracts.length
   const pageCount = Math.max(1, Math.ceil(totalCount / pageSize))
@@ -1384,9 +1018,11 @@ function ContractRegistry() {
   // «Открыть в реестре» из окна заявки ДП/ДС (решение пользователя 24.11.2026): /contracts/registry?id=<ID документа>. Документ
   // показывается при любых прежних фильтрах: отдел «ОС и ГО», статусы — все (удалённый — «Удаленные»), отбор — одна строка
   // (focusDoc, плашка «… ID N ×» в панели снимает его); договор — своей строкой, ДС — под своим договором (ДС без договора —
-  // своей строкой). Строку раскрываем и прокручиваем к ней, когда фильтры применились (эффект ниже — после сброса раскрытия выше,
-  // иначе тот закрыл бы её).
+  // своей строкой). Договор с ДС раскрываем, у ДС подсвечена строка в списке (focusDoc.dsId), к строке прокручиваем, когда фильтры
+  // применились (эффект ниже — после сброса раскрытия выше, иначе тот закрыл бы её). Договор без ДС не раскрывается: к нему только
+  // прокрутка.
   const [openTarget, setOpenTarget] = useState(null) // { rowId, dsId }
+  const [scrollTarget, setScrollTarget] = useState(null) // { rowId, dsId } — прокрутить после перерисовки раскрытой строки
   useEffect(() => {
     const raw = (searchParams.get('id') || '').trim()
     if (!raw || !contractsLoaded) return
@@ -1405,9 +1041,10 @@ function ContractRegistry() {
     setDept('all')
     // Вкладка — по самому документу: удалённый — «Удаленные», остальные — все статусы.
     setActiveTab(doc.deleted_at ? 'deleted' : 'all')
-    setFocusDoc({ id: row.id, label: `${isDs ? 'ДС' : 'Договор'} ID ${doc.display_id}` })
+    const dsId = row.id === doc.id ? null : doc.id
+    setFocusDoc({ id: row.id, dsId, label: `${isDs ? 'ДС' : 'Договор'} ID ${doc.display_id}` })
     setPage(1)
-    setOpenTarget({ rowId: row.id, dsId: row.id === doc.id ? null : doc.id })
+    setOpenTarget({ rowId: row.id, dsId })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, contractsLoaded])
   useEffect(() => {
@@ -1417,13 +1054,18 @@ function ContractRegistry() {
     if (!pagedContracts.some(c => c.id === rowId)) return
     // Раскрыта ли строка сама (найдена поиском по своим ДС, показана ради них) — тогда отметка не нужна (isRowOpen — «или-или»).
     const autoOpen = dsSearchHits.has(rowId) || tabView.context.has(rowId)
-    setRowToggled(autoOpen ? new Set() : new Set([rowId]))
-    if (dsId) setOpenDsItems(prev => new Set(prev).add(dsId))
-    requestAnimationFrame(() => {
-      document.querySelector(`[data-doc-row="${rowId}"]`)?.scrollIntoView({ block: 'center' })
-    })
+    setRowToggled(autoOpen || !hasDs(rowId) ? new Set() : new Set([rowId]))
+    setScrollTarget({ rowId, dsId })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openTarget])
+  // Строка ДС рисуется только в раскрытом договоре, поэтому прокручиваем не сразу, а после перерисовки, в которой раскрытие применено.
+  useEffect(() => {
+    if (!scrollTarget) return
+    const { rowId, dsId } = scrollTarget
+    setScrollTarget(null)
+    const target = (dsId && document.querySelector(`[data-ds-row="${dsId}"]`)) || document.querySelector(`[data-doc-row="${rowId}"]`)
+    target?.scrollIntoView({ block: 'center' })
+  }, [scrollTarget])
 
   // Заголовок с сортировкой по клику (не вложенный компонент — обычная функция-рендер)
   const sortableTh = (col, label, style) => (
@@ -1789,11 +1431,21 @@ function ContractRegistry() {
     }
     if (!window.confirm(`Безвозвратно удалить договор ${contractLabel(contractNumber)}? Это действие нельзя отменить.`)) return
     try {
-      const caDocs = conceptDocsByContract[id] || []
+      // Понятийные соглашения не удаляются каскадом (s3_documents.owner_id — свободный UUID) — сносим явно, иначе останутся
+      // orphan-файлы в S3 после удаления договора. Реестр понятийные соглашения не грузит (они — в карточке договора), поэтому
+      // файлы читаем здесь, до удаления; не прочитались — договор всё равно удаляется (сносим «по возможности», как и раньше).
+      const { data: caRows, error: caError } = await db
+        .from('s3_documents')
+        .select('id, owner_id, file_name, s3_key, mime_type, size_bytes, created_at')
+        .eq('owner_type', 'contract')
+        .eq('doc_category', 'concept_agreement')
+        .eq('owner_id', id)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+      if (caError) console.warn('Не удалось прочитать понятийные соглашения перед удалением:', caError.message)
+      const caDocs = caRows || []
       const { error } = await db.from('contracts').delete().eq('id', id)
       if (error) throw error
-      // Понятийные соглашения не удаляются каскадом (s3_documents.owner_id — свободный
-      // UUID) — сносим явно, иначе останутся orphan-файлы в S3 после удаления договора.
       for (const d of caDocs) {
         if (d?.id && d?.s3_key) { try { await deleteDocument(d) } catch { /* best effort */ } }
       }
@@ -1860,10 +1512,9 @@ function ContractRegistry() {
 
   // Задача 391: инлайн-правка поля договора прямо в таблице (юрист, даты, примечание).
   // Плашки «Estimat» в реестре нет (10.12.2026, владелец): отметка в базе (миграция 20261211) не тронута.
-  // Пути документа (папка — миграция 20260904, Signal — 20260919, Larix.CPM — по нему же «внесён в Larix»,
-  // utils/contractLarix.js) пишутся тоже здесь, из окна значков путей (DocLinkMarks). Запись и «История» —
-  // services/contractFields (общие с карточкой договора). Возвращает false, если не сохранилось (сообщение уже
-  // показано) — окно правки остаётся открытым.
+  // Пути документа (папка, Signal, Larix.CPM) с 18.12.2026 правятся только в карточке договора; здесь — юрист, «Принят в работу» и
+  // подразделение. Запись и «История» — services/contractFields (общие с карточкой договора). Возвращает false, если не
+  // сохранилось (сообщение уже показано).
   const handleInlineField = async (contractId, field, rawValue) => {
     const contract = contracts.find(c => c.id === contractId)
     const res = await saveContractField({
@@ -1879,8 +1530,6 @@ function ContractRegistry() {
       alert(res.message)
       return false
     }
-    // Новую ссылку на Signal сервер сверяет сразу (Р8): сохранение не ждёт.
-    if (res.changed && field === 'signal_link') checkSignalAfterSave(contractId, 'Ссылка на Signal сохранена')
     return true
   }
 
@@ -1992,12 +1641,9 @@ function ContractRegistry() {
     handleAddAmendment(target, type)
   }
 
-  // ── Раскрытый документ: «Работа юриста» и «Дополнительные соглашения» (29.10.2026) ───────────────
-  // Решение пользователя: ДС не вываливаются под договором полными строками таблицы, а под строкой
-  // договора две области — слева работа юриста (юрист, сроки, примечание, приложения-задачи), справа
-  // выпадающий список ДС: строка ДС — номер, дата, тип, статус, сумма и предмет, по стрелке — работа
-  // юриста по этому ДС, его пути и действия. Функции-рендеры общие для договора и ДС: работа юриста
-  // у ДС та же, что у договора.
+  // ── Раскрытый договор: список его ДС (29.10.2026, с 18.12.2026 — только список) ─────────────────
+  // ДС не вываливаются под договором полными строками таблицы: под строкой договора — список ДС, по строке на ДС. Работа юриста
+  // (статус, юрист, сроки, примечание, приложения), пути и «ПС», сведения и ID — в карточке договора и ДС (/contracts/:id).
 
   // Статус документа — выпадающий список с короткой подписью (полное название — в списке и подсказке).
   const renderStatusPicker = (doc) => (
@@ -2020,372 +1666,26 @@ function ContractRegistry() {
     />
   )
 
-  // Отметки документа одной строкой: пути — значками (DocLinkMarks) и понятийное соглашение — отметкой «ПС». Из строки договора
-  // и карточек телефона они ушли 18.12.2026 (в карточку договора); пока остаются у ДС в раскрытом списке — этап Р-б их уберёт.
-  // Меток Signal реестр не загружает: значок Signal без метки показывает только, указана ссылка или нет.
-  const renderDocMarks = (doc) => {
-    const docLabel = `${isAmendment(doc) ? 'ДС' : 'договора'}${doc.contract_number ? ` № ${doc.contract_number}` : ''}`
-    return (
-      <div className="cmarks">
-        <DocLinkMarks
-          doc={doc}
-          canEdit={canEditContracts}
-          onSave={(field, value) => handleInlineField(doc.id, field, value)}
-          label={docLabel}
-          focusFallback={focusRegistryToolbar}
-        />
-        <ConceptAgreementCell
-          files={conceptDocsByContract[doc.id] || []}
-          contractId={doc.id}
-          canEdit={canEditContracts}
-          onChanged={() => refreshConceptDocs(doc.id)}
-        />
-      </div>
-    )
-  }
-
-  // Приложения документа (task 419): строки ведут юристы — ответственный, согласования, примечание.
-  const renderAppendices = (doc) => {
-    const appendices = contractAppendicesMap[doc.id] || []
-    const ro = !canEditContracts || !!doc.deleted_at
-    const pickedCount = appendices.reduce((n, a) => n + (selectedAppendices.has(a.id) ? 1 : 0), 0)
-    return (
-      <section className="ce-block">
-        <div className="ce-block-title">
-          {isAmendment(doc) ? 'Приложения к ДС' : 'Приложения к Договору'}
-          {appendices.length > 0 && <span className="ce-count">{appendices.length} шт.</span>}
-          {!ro && pickedCount > 0 && (
-            <button
-              type="button"
-              className="ce-del-selected"
-              onClick={() => handleDeleteSelectedAppendices(doc.id)}
-            >
-              Удалить выбранные ({pickedCount})
-            </button>
-          )}
-          {!ro && (
-            <button type="button" className="ce-add-appendix" onClick={() => handleAddAppendix(doc.id)}>
-              + Добавить приложение
-            </button>
-          )}
-        </div>
-        {appendices.length === 0 ? (
-          <div className="ce-empty">
-            Приложения не добавлены.{!ro ? ' Нажмите «+ Добавить приложение».' : ''}
-          </div>
-        ) : (() => {
-          const apTree = buildAppendixTree(appendices, { numberField: 'appendix_number' })
-          return (
-          <div className="ce-appendix-wrap">
-            <table className="ce-appendix-table">
-              <thead>
-                <tr>
-                  {!ro && (
-                    <th className="ce-ap-pick">
-                      <input
-                        type="checkbox"
-                        className="ce-ap-check"
-                        title="Выбрать все приложения"
-                        checked={appendices.length > 0 && pickedCount === appendices.length}
-                        ref={(el) => {
-                          if (el) el.indeterminate = pickedCount > 0 && pickedCount < appendices.length
-                        }}
-                        onChange={(e) => toggleAllAppendices(doc.id, e.target.checked)}
-                      />
-                    </th>
-                  )}
-                  {!ro && <th className="ce-ap-drag" aria-label="Порядок"></th>}
-                  <th className="ce-ap-num">№</th>
-                  <th>Наименование приложения</th>
-                  <th>Ответственный</th>
-                  <th className="ce-ap-appr">Согл. с объектом</th>
-                  <th className="ce-ap-appr">Согл. с контрагентом</th>
-                  {!hideNotes && <th className="ce-ap-notes">Примечание</th>}
-                  {!ro && <th className="ce-ap-actions" aria-label="Действия"></th>}
-                </tr>
-              </thead>
-              <tbody>
-                {apTree.map(node => {
-                  const ap = node.row
-                  const isChild = node.level === 1
-                  const dragOverCls = appendixDragOver?.id === ap.id ? `ce-ap-drop-${appendixDragOver.position}` : ''
-                  const fullyApproved = !!ap.approved_object && !!ap.approved_counterparty
-                  const picked = selectedAppendices.has(ap.id)
-                  return (
-                    <tr
-                      key={ap.id}
-                      className={`${isChild ? 'ce-ap-child' : ''} ${draggedAppendix?.id === ap.id ? 'ce-ap-dragging' : ''} ${dragOverCls} ${fullyApproved ? 'ce-ap-approved' : ''} ${picked ? 'ce-ap-picked' : ''}`}
-                      onDragOver={ro ? undefined : (e) => {
-                        e.preventDefault()
-                        e.dataTransfer.dropEffect = 'move'
-                        const rect = e.currentTarget.getBoundingClientRect()
-                        const isAbove = (e.clientY - rect.top) < rect.height / 2
-                        const position = isAbove ? 'before' : 'after'
-                        if (ap.id === draggedAppendix?.id) { setAppendixDragOver(null); return }
-                        setAppendixDragOver(prev => (prev?.id === ap.id && prev?.position === position) ? prev : { id: ap.id, position })
-                      }}
-                      onDragLeave={ro ? undefined : () => setAppendixDragOver(prev => prev?.id === ap.id ? null : prev)}
-                      onDrop={ro ? undefined : (e) => {
-                        e.preventDefault()
-                        const draggedId = e.dataTransfer.getData('text/plain')
-                        handleAppendixDrop(doc.id, draggedId, ap.id)
-                      }}
-                    >
-                      {!ro && (
-                        <td className="ce-ap-pick">
-                          <input
-                            type="checkbox"
-                            className="ce-ap-check"
-                            title="Выбрать приложение"
-                            checked={selectedAppendices.has(ap.id)}
-                            onChange={() => toggleAppendixSelected(ap.id)}
-                          />
-                        </td>
-                      )}
-                      {!ro && (
-                        <td className="ce-ap-drag">
-                          <span
-                            className="ce-ap-handle"
-                            role="button"
-                            tabIndex={-1}
-                            draggable
-                            title="Перетащите для изменения порядка"
-                            onDragStart={(e) => {
-                              e.dataTransfer.effectAllowed = 'move'
-                              e.dataTransfer.setData('text/plain', ap.id)
-                              setDraggedAppendix({ contractId: doc.id, id: ap.id })
-                            }}
-                            onDragEnd={() => { setDraggedAppendix(null); setAppendixDragOver(null) }}
-                          >⋮⋮</span>
-                        </td>
-                      )}
-                      <td className="ce-ap-num">
-                        <input
-                          className="ce-ap-input ce-ap-input-num"
-                          defaultValue={node.displayNumber}
-                          key={`num-${ap.id}-${node.displayNumber}`}
-                          readOnly={ro}
-                          title="№ приложения (авто; можно вписать вручную)"
-                          onBlur={(e) => handleUpdateAppendix(doc.id, ap.id, 'appendix_number', e.target.value)}
-                        />
-                      </td>
-                      <td className="ce-ap-name-cell">
-                        <div className="ce-ap-name-inner">
-                          {isChild && <span className="ce-ap-child-marker" aria-hidden>└</span>}
-                          <input
-                            className="ce-ap-input"
-                            defaultValue={ap.name || ''}
-                            placeholder="Наименование приложения"
-                            readOnly={ro}
-                            onBlur={(e) => handleUpdateAppendix(doc.id, ap.id, 'name', e.target.value)}
-                          />
-                        </div>
-                      </td>
-                      <td className="ce-ap-resp">
-                        {(() => {
-                          // Существующее «вне реестра» значение показываем как опцию, чтобы не потерять.
-                          const val = ap.responsible || ''
-                          const known = val === '' || appendixResponsibleOptions.some(o => o.value === val)
-                          const opts = known ? appendixResponsibleOptions : [...appendixResponsibleOptions, { value: val, label: `${val} (вне реестра)` }]
-                          return (
-                            <FilterDropdown
-                              label=""
-                              value={val}
-                              onChange={(v) => handleUpdateAppendix(doc.id, ap.id, 'responsible', v)}
-                              options={opts}
-                              searchable
-                              searchPlaceholder="Поиск сотрудника…"
-                              allLabel="Не назначен"
-                              disabled={ro}
-                            />
-                          )
-                        })()}
-                      </td>
-                      <td className="ce-ap-appr">
-                        <input
-                          type="checkbox"
-                          className="ce-ap-check"
-                          checked={!!ap.approved_object}
-                          disabled={ro}
-                          title="Согласовано с объектом"
-                          onChange={(e) => handleToggleAppendixApproval(doc.id, ap.id, 'approved_object', e.target.checked)}
-                        />
-                      </td>
-                      <td className="ce-ap-appr">
-                        <input
-                          type="checkbox"
-                          className="ce-ap-check"
-                          checked={!!ap.approved_counterparty}
-                          disabled={ro}
-                          title="Согласовано с контрагентом"
-                          onChange={(e) => handleToggleAppendixApproval(doc.id, ap.id, 'approved_counterparty', e.target.checked)}
-                        />
-                      </td>
-                      {!hideNotes && (
-                      <td className="ce-ap-notes">
-                        {ro ? (
-                          <div className="ce-ap-notes-ro">{ap.notes || '—'}</div>
-                        ) : (
-                          <AutoGrowTextarea
-                            className="ce-ap-input ce-ap-textarea"
-                            minHeight={32}
-                            defaultValue={ap.notes || ''}
-                            placeholder="Примечание по статусу приложения"
-                            onBlur={(e) => handleUpdateAppendix(doc.id, ap.id, 'notes', e.target.value)}
-                          />
-                        )}
-                      </td>
-                      )}
-                      {!ro && (
-                        <td className="ce-ap-actions">
-                          <div className="ce-ap-actions-inner">
-                            {isChild ? (
-                              <button type="button" className="ce-ap-hier" title="Поднять на верхний уровень"
-                                onClick={() => handleOutdentAppendix(doc.id, ap.id)}>←</button>
-                            ) : (
-                              <button type="button" className="ce-ap-hier" title="Сделать подпунктом предыдущего приложения"
-                                disabled={node.isFirstTopLevel || node.hasChildren}
-                                onClick={() => handleIndentAppendix(doc.id, ap.id)}>→</button>
-                            )}
-                            {!isChild && (
-                              <button type="button" className="ce-ap-hier" title="Добавить подпункт"
-                                onClick={() => handleAddChildAppendix(doc.id, ap.id)}>+</button>
-                            )}
-                            <button
-                              type="button"
-                              className="ce-ap-del"
-                              title="Удалить приложение"
-                              aria-label="Удалить приложение"
-                              onClick={() => handleDeleteAppendix(doc.id, ap.id)}
-                            >×</button>
-                          </div>
-                        </td>
-                      )}
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-          )
-        })()}
-      </section>
-    )
-  }
-
-  // Работа юриста по документу: юрист, сроки, примечание юриста (руководителю строительства не видно)
-  // и приложения. withStatus — у ДС: своей строки в таблице у них нет, статус меняется здесь.
-  // 29.10.2026: область — во всю ширину, примечание — полем в одной строке с юристом и сроками
-  // (занимает остаток строки), приложения — под ними во всю ширину.
-  // inRow — поля, которые и так стоят столбцами в строке документа (11.11.2026: не повторяем; «Компактный вид»
-  // и узкое окно столбцы убирают — тогда поля здесь). У ДС в списке строки нет — у них все поля.
-  const renderLawyerWork = (doc, { withStatus = false, inRow = {} } = {}) => {
-    const docDeleted = !!doc.deleted_at
-    const ro = !canEditContracts || docDeleted
-    const overdue = !docDeleted && isOverdue(doc)
-    return (
-      <>
-        <div className="ce2-fields">
-          {withStatus && (
-            <div className="ce2-field">
-              <span className="ce2-label">Статус</span>
-              {docDeleted ? <span className="status-badge status-deleted">Удалён</span> : renderStatusPicker(doc)}
-            </div>
-          )}
-          {!inRow.lawyer && (
-            <div className="ce2-field ce2-field-lawyer">
-              <span className="ce2-label">Юрист</span>
-              <FilterDropdown
-                label=""
-                value={shownLawyerId(doc, employees)}
-                onChange={(v) => handleInlineField(doc.id, LAWYER_FIELD, v)}
-                options={lawyerDropdownChoices}
-                searchable
-                searchPlaceholder="Поиск юриста…"
-                allLabel="—"
-                formatTrigger={formatPersonShortName}
-                disabled={ro}
-              />
-            </div>
-          )}
-          {!inRow.accepted && (
-            <div className="ce2-field">
-              <span className="ce2-label">Принят в работу</span>
-              <InlineDateCell
-                value={doc.accepted_date}
-                onChange={(v) => handleInlineField(doc.id, 'accepted_date', v)}
-                disabled={ro}
-              />
-            </div>
-          )}
-          {!inRow.planned && (
-            <div className={`ce2-field${overdue ? ' is-overdue' : ''}`}>
-              <span className="ce2-label">План. подписания</span>
-              <InlineDateCell
-                value={doc.signed_date}
-                onChange={(v) => handleInlineField(doc.id, 'signed_date', v)}
-                disabled={ro}
-                overdue={overdue}
-              />
-              {overdue && <span className="overdue-note">Просрочено</span>}
-            </div>
-          )}
-          {!hideNotes && (
-            <div className="ce2-field ce2-field-note">
-              <span className="ce2-label">
-                Примечание юриста
-                {noteSavingId === doc.id && <span className="ce-saving">Сохранение…</span>}
-              </span>
-              {!ro ? (
-                <AutoGrowTextarea
-                  className="ce-note"
-                  minHeight={34}
-                  defaultValue={doc.notes || ''}
-                  placeholder={isAmendment(doc) ? 'Добавьте примечание по ДС' : 'Добавьте примечание по договору'}
-                  onBlur={(e) => handleSaveNote(doc.id, e.target.value)}
-                />
-              ) : doc.notes ? (
-                <div className="ce-note-ro">{doc.notes}</div>
-              ) : (
-                <div className="ce-empty">Примечание пока не заполнено</div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {renderAppendices(doc)}
-      </>
-    )
-  }
-
-  // ДС в выпадающем списке области ДС. Шапка — кнопка-переключатель одной строкой (номер, дата, тип, статус,
-  // предмет, сумма), за ней отметки ДС (пути значками, «Estimat», понятийное соглашение) и ссылка на карточку;
-  // раскрытое — работа юриста по ДС и действия. q — строка поиска: ДС, которое нашёл поиск, подсвечено.
+  // ДС в списке раскрытого договора — одна строка без своего раскрытия (18.12.2026, владелец): номер, дата, тип, «к ДС №…», статус,
+  // «просрочено», предмет (многоточием) и сумма — собственная сумма документа, а не итог ветки; справа «Открыть» (карточка ДС) и
+  // действия значками, как у строки договора. Работа юриста, пути, «ПС», приложения и ID ДС — в карточке ДС. q — строка поиска: ДС,
+  // которое нашёл поиск, и ДС из «Открыть в реестре» (?id=, focusDoc.dsId) подсвечено.
   const renderDsItem = (ds, q) => {
-    const open = openDsItems.has(ds.id)
     const dsDeleted = !!ds.deleted_at
-    const overdue = !dsDeleted && isOverdue(ds)
+    const overdue = !dsDeleted && isContractOverdue(ds, todayStr)
     const date = formatDateRu(ds.contract_date)
     const parentDoc = ds.parent_contract_id ? docIndex.byId.get(ds.parent_contract_id) : null
-    const opt = STATUS_OPTIONS.find(o => o.value === (ds.status || 'new_request'))
+    const opt = statusOption(ds.status || 'new_request')
     const amount = formatMoney(effectiveDocumentAmount(ds), ds.currency)
-    const hit = !!q && [ds.contract_number, ds.display_id != null ? String(ds.display_id) : '', ds.work_name]
-      .filter(Boolean).join(' ').toLowerCase().includes(q)
-    const bodyId = `ce2-ds-body-${ds.id}`
+    const hit = focusDoc?.dsId === ds.id || (!!q && [ds.contract_number, ds.display_id != null ? String(ds.display_id) : '', ds.work_name]
+      .filter(Boolean).join(' ').toLowerCase().includes(q))
+    const numLabel = ds.contract_number ? `№ ${ds.contract_number}` : ''
     return (
-      <li key={ds.id} className={`ce2-ds${open ? ' is-open' : ''}${hit ? ' is-hit' : ''}${dsDeleted ? ' is-deleted' : ''}`}>
+      <li key={ds.id} data-ds-row={ds.id} className={`ce2-ds${hit ? ' is-hit' : ''}${dsDeleted ? ' is-deleted' : ''}`}>
         <div className="ce2-ds-head">
-          <button
-            type="button"
-            className="ce2-ds-toggle"
-            aria-expanded={open}
-            aria-controls={open ? bodyId : undefined}
-            onClick={() => toggleDsItem(ds.id)}
-            title={open ? 'Свернуть' : 'Подробнее: работа юриста по ДС и действия'}
-          >
-            <span className="ce2-ds-chev" aria-hidden>▸</span>
+          <div className="ce2-ds-line">
             <span className="ce2-ds-num">
-              {ds.contract_number ? `№ ${ds.contract_number}` : <span className="cds-missing">№ не присвоен</span>}
+              {numLabel || <span className="cds-missing">№ не присвоен</span>}
             </span>
             <span className="ce2-ds-date">{date ? `от ${date}` : 'дата не указана'}</span>
             <span className={`ds-type-badge is-${ds.record_type}`} title={DOC_TYPE_LABEL[ds.record_type]}>
@@ -2403,90 +1703,82 @@ function ContractRegistry() {
             {overdue && <span className="ce2-ds-overdue" title="Просрочена плановая дата подписания">просрочено</span>}
             <span className="ce2-ds-work" title={ds.work_name || ''}>{ds.work_name || 'предмет не указан'}</span>
             <span className="ce2-ds-amount">{amount || '—'}</span>
-          </button>
-          {/* Не внутри кнопки строки: кнопка в кнопке недопустима. */}
-          {!dsDeleted && renderDocMarks(ds)}
+          </div>
           <Link
             to={`/contracts/${ds.id}`}
             className="ce2-ds-open"
-            title={`Открыть карточку ДС${ds.display_id != null ? ` (ID ${ds.display_id})` : ''} — колёсиком мыши в новой вкладке`}
+            aria-label={`Открыть карточку ДС${numLabel ? ` ${numLabel}` : ''}`}
+            title="Открыть карточку ДС — колёсиком мыши в новой вкладке"
           >Открыть</Link>
-        </div>
-        {open && (
-          <div className="ce2-ds-body" id={bodyId}>
-            {renderLawyerWork(ds, { withStatus: true })}
-            <div className="ce-actions ce2-ds-actions">
-              {dsDeleted ? (
-                <>
-                  {canEditContracts && (
-                    <button type="button" className="ce-edit-link" onClick={() => handleRestoreContract(ds.id, ds.contract_number)}>
-                      Восстановить
-                    </button>
-                  )}
-                  {isAdmin && (
-                    <button type="button" className="ce-edit-link is-danger" onClick={() => handleHardDeleteContract(ds.id, ds.contract_number)}>
-                      Удалить безвозвратно
-                    </button>
-                  )}
-                </>
-              ) : canEditContracts ? (
-                <>
-                  <button type="button" className="ce-edit-link" onClick={() => handleEditContract(ds)}>
-                    Редактировать ДС
-                  </button>
-                  <button type="button" className="ce-edit-link" onClick={() => handleAddAmendment(ds)}>
-                    + ДС к этому соглашению
-                  </button>
-                  <button type="button" className="ce-edit-link is-danger" onClick={() => handleSoftDeleteContract(ds.id, ds.contract_number)}>
-                    Удалить
-                  </button>
-                </>
-              ) : null}
-              {ds.display_id != null && (
-                <span className="cds-id ce2-ds-id" title="Постоянный ID документа в портале">ID {ds.display_id}</span>
-              )}
-            </div>
+          <div className="ce2-ds-actions">
+            {dsDeleted ? (
+              <>
+                {canEditContracts && (
+                  <button
+                    type="button"
+                    className="btn-icon btn-restore"
+                    onClick={() => handleRestoreContract(ds.id, ds.contract_number)}
+                    title="Восстановить"
+                    aria-label="Восстановить"
+                  ><RestoreIcon /></button>
+                )}
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="btn-icon btn-delete"
+                    onClick={() => handleHardDeleteContract(ds.id, ds.contract_number)}
+                    title="Удалить безвозвратно (админ)"
+                    aria-label="Удалить безвозвратно"
+                  ><TrashIcon /></button>
+                )}
+              </>
+            ) : canEditContracts ? (
+              <>
+                <button
+                  type="button"
+                  className="btn-icon btn-add-ds"
+                  onClick={() => handleAddAmendment(ds)}
+                  title="Создать ДС к этому соглашению"
+                  aria-label="Создать ДС к этому соглашению"
+                ><AddDocIcon /></button>
+                <button
+                  type="button"
+                  className="btn-icon btn-edit"
+                  onClick={() => handleEditContract(ds)}
+                  title="Редактировать ДС"
+                  aria-label="Редактировать ДС"
+                ><EditIcon /></button>
+                <button
+                  type="button"
+                  className="btn-icon btn-delete"
+                  onClick={() => handleSoftDeleteContract(ds.id, ds.contract_number)}
+                  title="Удалить ДС"
+                  aria-label="Удалить ДС"
+                ><TrashIcon /></button>
+              </>
+            ) : null}
           </div>
-        )}
+        </div>
       </li>
     )
   }
 
-  // Строка под раскрытым документом (29.10.2026, по просьбе пользователя: «рабочая область юриста слишком
-  // маленькая»): сверху во всю ширину — работа юриста, под ней — полоса ДС (по строке на ДС), внизу
-  // одной строкой — сведения, которых нет в строке таблицы. 11.11.2026 (реестр разгружен): здесь нет того, что уже есть
-  // в строке, — «Открыть карточку» (номер — ссылка), «Редактировать» и «+ Создать ДС» (действия строки), юриста и
-  // дат, если они стоят столбцами, ID, типа, тендера, подразделения и сторон договора (столбец «Контрагент»).
+  // Строка под раскрытым договором: только список его ДС (область ce2-area-ds). Раньше здесь были ещё работа юриста, приложения и
+  // сведения договора — с 18.12.2026 они в карточке договора. Вызывается только у договора с ДС (hasDs).
   const renderExpandedRow = (contract) => {
-    const isDs = isAmendment(contract)
-    const shown = liveChildren(contract, docIndex).length > 0 ? currentTerms(contract, docIndex).view : contract
-    const dsList = dsListOf(contract)
+    const dsList = nestedDsOf(contract.id)
     // Выбран статус — ДС только этого статуса: говорим, сколько их у договора ещё.
     const totalDs = flattenTree(contract, docIndex).length
     const q = searchText.trim().toLowerCase()
-    const details = [
-      shown.gen_director_name && ['Ген.директор', shown.gen_director_name],
-      shown.phone && ['Телефон', shown.phone],
-      shown.email && ['Email', shown.email],
-      shown.bsm && ['БСМ', shown.bsm],
-    ].filter(Boolean)
-    const inRow = { lawyer: showLawyer, accepted: showAcceptedDate, planned: false }
     return (
       <tr className="contract-expanded-row" onClick={(e) => e.stopPropagation()}>
         <td colSpan={tableColCount}>
-          {/* ce2-wrap — контейнер для @container: раскладка полей и строк ДС — по ширине таблицы, а не
-              окна (слева меню, у браузера свой масштаб). */}
+          {/* ce2-wrap — контейнер для @container: раскладка строк ДС — по ширине таблицы, а не окна (слева меню, у браузера свой
+              масштаб). */}
           <div className="ce2-wrap">
-            <section className="ce2-area ce2-area-lawyer" aria-label="Работа юриста">
-              <div className="ce2-area-head">
-                <span className="ce2-area-title">Работа юриста</span>
-              </div>
-              {renderLawyerWork(contract, { inRow })}
-            </section>
-
             <section className="ce2-area ce2-area-ds" aria-label="Дополнительные соглашения">
               <div className="ce2-area-head">
-                <span className="ce2-area-title">{isDs ? 'ДС к этому соглашению' : 'Дополнительные соглашения'}</span>
+                <span className="ce2-area-title">Дополнительные соглашения</span>
                 <span className="ce2-area-count">{dsList.length}</span>
                 {totalDs > dsList.length && (
                   <span className="ce2-area-sub" title="Остальные ДС договора — в других статусах: без выбранного статуса видны все">
@@ -2494,38 +1786,10 @@ function ContractRegistry() {
                   </span>
                 )}
               </div>
-              {dsList.length === 0 ? (
-                <div className="ce-empty">
-                  {isDs ? 'Соглашений к этому ДС нет.' : 'Дополнительных соглашений к договору нет.'}
-                </div>
-              ) : (
-                <ul className="ce2-ds-list">
-                  {dsList.map(ds => renderDsItem(ds, q))}
-                </ul>
-              )}
+              <ul className="ce2-ds-list">
+                {dsList.map(ds => renderDsItem(ds, q))}
+              </ul>
             </section>
-
-            {/* Сведения договора, которых нет в строке, — только для просмотра, одной строкой под областями. */}
-            {(details.length > 0 || shown.comments) && (
-              <section className="ce2-info" aria-label="Сведения">
-                {details.length > 0 && (
-                  <dl className="ce2-info-list">
-                    {details.map(([label, value]) => (
-                      <div key={label} className="ce2-info-item">
-                        <dt>{label}</dt>
-                        <dd>{value}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                )}
-                {shown.comments && (
-                  <div className="ce2-info-row">
-                    <span className="ce2-info-label">Комментарии</span>
-                    <span className="ce2-info-text">{shown.comments}</span>
-                  </div>
-                )}
-              </section>
-            )}
           </div>
         </td>
       </tr>
@@ -2736,10 +2000,10 @@ function ContractRegistry() {
             {pagedContracts.map((contract) => {
               // Удалён ли сам документ, а не вкладка: на вкладке бывает договор в другом состоянии, показанный ради своих ДС.
               const docDeleted = !!contract.deleted_at
-              const overdue = !docDeleted && isOverdue(contract)
+              const overdue = !docDeleted && isContractOverdue(contract, todayStr)
               const dsNum = contract.contract_number
               const dsDate = formatDateRu(contract.contract_date)
-              const opt = STATUS_OPTIONS.find(o => o.value === (contract.status || 'new_request'))
+              const opt = statusOption(contract.status || 'new_request')
               const partiesText = contractParties(contract).map(p => p.name).join(', ') || '—'
               const lawyerName = contractLawyerName(contract, employees) || '—'
               const shown = liveChildren(contract, docIndex).length > 0 ? currentTerms(contract, docIndex).view : contract
@@ -2801,7 +2065,7 @@ function ContractRegistry() {
                   <div className="mcard-foot">
                     <span className="mcard-chip">{dsDate ? `от ${dsDate}` : 'дата не указана'}</span>
                     {/* ДС на телефоне — в карточке договора, здесь только их число. */}
-                    {nestedDsOf(contract.id).length > 0 && (
+                    {hasDs(contract.id) && (
                       <span className="mcard-chip">
                         ДС: {nestedDsOf(contract.id).length}{tabView.context.has(contract.id) ? ' · показан ради ДС' : ''}
                       </span>
@@ -2864,7 +2128,10 @@ function ContractRegistry() {
               </tr>
             ) : (
               pagedContracts.map((contract, index) => {
-                const isExpanded = isRowOpen(contract.id)
+                // Раскрывается только договор с ДС (hasDs): у остальных ни стрелки, ни щелчка по строке.
+                const dsCount = nestedDsOf(contract.id).length
+                const canExpand = dsCount > 0
+                const isExpanded = canExpand && isRowOpen(contract.id)
                 const toggleExpand = () => toggleRow(contract.id)
                 // Удалён ли сам документ, а не вкладка: на вкладке бывает договор в другом состоянии, показанный ради своих ДС.
                 const docDeleted = !!contract.deleted_at
@@ -2875,8 +2142,6 @@ function ContractRegistry() {
                 const parties = contractParties(contract)
                 // Условия с учётом завершённых ДС на изменение ВОР; сумма — одним числом (amountById).
                 const shown = liveChildren(contract, docIndex).length > 0 ? currentTerms(contract, docIndex).view : contract
-                // «ДС: N» — сколько ДС в правой области раскрытого документа; кнопка раскрывает строку.
-                const dsCount = dsListOf(contract).length
                 const rowDivision = divisionEnabled ? divisionOf(contract) : null
                 const rowTender = docTender(contract, docIndex.byId)
                 // «Показан ради ДС»: договор в другом статусе, показанный из-за своих ДС. В столбце «Статус», а при скрытом
@@ -2890,22 +2155,20 @@ function ContractRegistry() {
                   data-doc-row={contract.id}
                   // is-alt — каждый второй договор подложкой: так договоры отделяются друг от друга
                   // (раскрытая область под строкой не сбивает чередование — считается по договорам).
-                  className={`contract-row ${docDeleted ? 'row-deleted' : ''} ${isExpanded ? 'is-expanded' : ''}${index % 2 ? ' is-alt' : ''}`}
-                  onClick={toggleExpand}
-                  title={isAmendment(contract)
-                    ? 'Нажмите, чтобы раскрыть соглашение: работа юриста и ДС к нему'
-                    : 'Нажмите, чтобы раскрыть договор: работа юриста и дополнительные соглашения'}
+                  className={`contract-row ${docDeleted ? 'row-deleted' : ''} ${isExpanded ? 'is-expanded' : ''}${canExpand ? ' is-expandable' : ''}${index % 2 ? ' is-alt' : ''}`}
+                  onClick={canExpand ? toggleExpand : undefined}
+                  title={canExpand ? 'Нажмите, чтобы показать дополнительные соглашения к договору' : undefined}
                 >
                   {showRowNumber && (
                     <td className="cell-num">
-                      <span className={`expand-chev ${isExpanded ? 'open' : ''}`} aria-hidden>▸</span>
+                      <span className={`expand-chev ${isExpanded ? 'open' : ''}${canExpand ? '' : ' is-none'}`} aria-hidden>▸</span>
                       <span className="cell-num-value">{pageStart + index + 1}</span>
                     </td>
                   )}
                   <td className="cell-object">
                     {/* Стрелка раскрытия переезжает сюда, когда колонки «№» нет. */}
                     {!showRowNumber && (
-                      <span className={`expand-chev ${isExpanded ? 'open' : ''}`} aria-hidden>▸</span>
+                      <span className={`expand-chev ${isExpanded ? 'open' : ''}${canExpand ? '' : ' is-none'}`} aria-hidden>▸</span>
                     )}
                     {contract.objects?.name || '—'}
                     {/* Бейдж только у ГО: объектов ОС большинство, метка на каждом — визуальный шум. */}
@@ -2919,8 +2182,8 @@ function ContractRegistry() {
                     onClick={(e) => e.stopPropagation()}
                     title={missingLabel ? `Не заполнено: ${missingLabel}` : undefined}
                   >
-                    {/* Номер (ссылка на карточку) и дата; справа — тип ДС и «ДС: N» (раскрывает строку). ID, пути значками и «ПС»
-                        ушли в карточку договора (18.12.2026). */}
+                    {/* Номер (ссылка на карточку) и дата; справа — тип ДС и «ДС: N» (раскрывает список ДС). Щелчок по ячейке строку не
+                        раскрывает. ID, пути значками и «ПС» ушли в карточку договора (18.12.2026). */}
                     <div className="cnum-head">
                       <Link
                         to={`/contracts/${contract.id}`}
@@ -2949,8 +2212,8 @@ function ContractRegistry() {
                               onClick={toggleExpand}
                               aria-expanded={isExpanded}
                               title={isExpanded
-                                ? 'Свернуть: работа юриста и дополнительные соглашения'
-                                : 'Показать дополнительные соглашения и работу юриста под строкой'}
+                                ? 'Свернуть список дополнительных соглашений'
+                                : 'Показать дополнительные соглашения под строкой'}
                             >
                               <span className="ds-toggle-chev" aria-hidden>▸</span>
                               ДС: {dsCount}

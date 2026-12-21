@@ -279,14 +279,6 @@
   font-variant-numeric: tabular-nums;
   font-size: 0.8125rem;
 }
-.contracts-table-compact .overdue-note {
-  display: block;
-  margin-top: 0.15rem;
-  font-size: 0.625rem;
-  font-weight: 600;
-  color: #b91c1c;
-}
-[data-theme='dark'] .contracts-table-compact .overdue-note { color: #fca5a5; }
 
 /* ── Действия ───────────────────────────────────────────────────────────────
    В покое приглушены, при наведении на строку — обычной яркости. */
@@ -425,7 +417,6 @@
 .contracts-table-compact .cell-lawyer .fdrop-trigger { font-size: 0.75rem; }
 .contracts-table-compact .cell-date { padding-top: 0.45rem; }
 .contracts-table-compact .cell-date .inline-date-text { font-size: 0.75rem; }
-.contracts-table-compact .overdue-note { font-size: 0.5625rem; }
 .contracts-table-compact .actions-cell .btn-icon { width: 24px; height: 24px; border-radius: 6px; }
 .contracts-table-compact .actions-cell .btn-icon svg { width: 14px; height: 14px; }
 .contracts-table-compact.is-narrow .cell-amount { font-size: 0.6875rem; }
@@ -881,7 +872,7 @@
   line-height: var(--ui-th-lh);
   font-weight: var(--ui-medium);
 }
-.contracts-page-v2.ui-work.cr-dense .contracts-table-compact :is(.ctx-ds-note, .overdue-note) {
+.contracts-page-v2.ui-work.cr-dense .contracts-table-compact .ctx-ds-note {
   font-size: var(--ui-hint);
   line-height: var(--ui-hint-lh);
 }
@@ -1002,15 +993,6 @@
   padding-bottom: 0;
 }
 .contracts-page-v2.ui-work .contracts-table-compact .cnum-side:empty { display: none; }
-
-/* Отметки документа: пути значками и понятийное соглашение (у ДС в списке — ещё «Estimat») — одной строкой, высота 20px. */
-.contracts-page-v2.ui-work .cmarks {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem;
-}
-.contracts-page-v2.ui-work .cmarks .tgpub.estimat-chip { height: 1.25rem; padding: 0 0.25rem; gap: 0.1875rem; }
 
 /* ── Телефон: статусы — одной строкой с прокруткой вбок (кнопки за краем были бы не видны). ──────────── */
 @media (max-width: 640px) {
