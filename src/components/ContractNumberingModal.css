@@ -169,3 +169,10 @@
   .cnum-edit input { font-size: 16px; height: 36px; }
   .cnum-btn { height: 36px; }
 }
+
+/* Карточки телефона (до 640px) — без линий: правило действует только на широком экране. */
+@media (min-width: 641px) {
+  .cnum-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 1px solid var(--table-divider);
+  }
+}

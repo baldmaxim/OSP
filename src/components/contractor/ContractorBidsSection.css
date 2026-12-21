@@ -175,3 +175,8 @@
   .cbp-field-inputs, .cbp-field-add, .cbp-answers > div { grid-template-columns: 1fr; }
   .cbp-field-add { padding-left: 0; }
 }
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
+.cbp-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}

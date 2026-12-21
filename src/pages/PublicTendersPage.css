@@ -482,3 +482,10 @@ a.public-contact-line:hover {
     font-size: 1.25rem;
   }
 }
+
+/* Карточки телефона (до 768px) — без линий: правило действует только на широком экране. */
+@media (min-width: 769px) {
+  .public-tenders-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+    border-left: 1px solid var(--table-divider);
+  }
+}

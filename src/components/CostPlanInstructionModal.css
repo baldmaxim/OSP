@@ -141,7 +141,7 @@
   background: color-mix(in srgb, var(--primary-color, #2563eb) 6%, transparent);
   font-weight: 700;
   color: var(--text-primary);
-  border-left: 1px solid var(--border-color);
+  border-left: 1px solid var(--table-divider);
 }
 
 /* Разделы — самостоятельные модули в сетке: на широком экране 2–3 колонки, на
@@ -398,4 +398,9 @@
   color: var(--primary-color, #2563eb);
   border-color: color-mix(in srgb, var(--primary-color, #2563eb) 45%, transparent);
   background: var(--bg-secondary);
+}
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
+.cpi-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
 }

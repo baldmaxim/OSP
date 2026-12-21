@@ -32,3 +32,8 @@
 .css-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .css-actions button { padding: 0.25rem 0.6rem; font-size: 0.75rem; white-space: nowrap; }
 .css-more { align-self: flex-start; }
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
+.css-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}

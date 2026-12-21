@@ -301,3 +301,8 @@
   .ak-toolbar-hint { margin-left: 0; width: 100%; }
   .ak-filter select { max-width: calc(100vw - 7rem); }
 }
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
+.ak-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}
