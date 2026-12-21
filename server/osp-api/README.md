@@ -733,7 +733,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 | [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий последовательный limiter (45/мин по умолчанию, 1–60, burst 1), проверка ключа и scopes по `/capabilities`, схемы и наличия `getVorContent` по `openapi.json`; отдельный признак книги ВОР `getVorBook` по тому же `openapi.json` (`bookAvailable`, `releaseBook`) и `readBook` — скачивание книги вне очереди содержимого; отмена при остановке службы |
 | [src/lib/estimatLiveStore.js](src/lib/estimatLiveStore.js), [src/lib/estimatLiveJobs.js](src/lib/estimatLiveJobs.js) | Опрос источников, атомарный кэш DTO с контрольной суммой, ETag и временем успешного чтения; базисы и состояние связи |
 | [src/routes/estimat.js](src/routes/estimat.js), [src/routes/estimatIntegration.js](src/routes/estimatIntegration.js), [src/routes/estimatLive.js](src/routes/estimatLive.js) | Административная привязка объекта, входящие связи по отдельному ключу и актору, защищённые чтение/проверка/отвязка под фактическими правами сотрудника |
-| [src/lib/estimatReleaseStore.js](src/lib/estimatReleaseStore.js), [src/routes/estimatRelease.js](src/routes/estimatRelease.js), [../../src/utils/estimatVorBook.js](../../src/utils/estimatVorBook.js) | Принятие, идемпотентный выпуск и самопроверка XLSX, разрешённое скачивание и компактные уведомления; общий генератор книги, без сметных цен |
+| [src/lib/estimatReleaseStore.js](src/lib/estimatReleaseStore.js), [src/routes/estimatRelease.js](src/routes/estimatRelease.js), [src/lib/estimatBookCheckRun.js](src/lib/estimatBookCheckRun.js), [../../src/utils/estimatBookCheck.js](../../src/utils/estimatBookCheck.js) | Принятие, идемпотентный выпуск из книги EstiMat (`getVorBook`) с проверкой по якорю `_ESTIMAT` в дочернем процессе, разрешённое скачивание и компактные уведомления; снимок для базиса — [../../src/utils/estimatVorBook.js](../../src/utils/estimatVorBook.js), машинная книга ОСП для новых выпусков не строится |
 | [src/routes/estimatPublication.js](src/routes/estimatPublication.js), [src/lib/estimatPublicationStore.js](src/lib/estimatPublicationStore.js) | Отдельные публикация и загрузка готового выпуска; точное сопоставление снабжения без удвоения состава |
 | [src/estimat-cli.js](src/estimat-cli.js) | Ручная диагностика `probe [--project <uuid>]`, без вывода ключа или состава |
 
@@ -752,8 +752,10 @@ EstiMat (роль `engineer`, не УОК-офис `rp`), права `estimates:
 `ESTIMAT_CONTENT_MAX_BYTES` 32–64 МиБ (по умолчанию 32), `ESTIMAT_LIVE_INTERVAL_SEC` 60–1800 (300),
 `ESTIMAT_LIVE_RATE_PER_MIN` 1–60 (45); прежние переменные и отдельный `ESTIMAT_RATE_PER_MIN` для CLI сохранены.
 Книга ВОР EstiMat для выпуска (`getVorBook`, API 1.38.0): `ESTIMAT_BOOK_TIMEOUT_MS` 10 000–120 000 (45 000) — срок
-скачивания вместе с ожиданием общего limiter, `ESTIMAT_BOOK_MAX_BYTES` 1–30 МиБ (30) — предел тела, без автоповторов.
-Нет операции в спецификации EstiMat — живые ВОР работают, сводка отдаёт `releaseBook: 'not_in_api'`.
+скачивания вместе с ожиданием общего limiter, `ESTIMAT_BOOK_MAX_BYTES` 1–30 МиБ (30) — предел тела, без автоповторов. При
+выпуске срок скачивания дополнительно ограничен остатком срока операции за вычетом резервов (см. «Выпуск» ниже).
+Нет операции в спецификации EstiMat — живые ВОР работают, сводка отдаёт `releaseBook: 'not_in_api'`, а «Сформировать выпуск»
+отвечает `book_not_in_api`.
 Прочие настройки — `osp-api.env.example`.
 
 **Проверка готовности.** Схема, ключ и контракт проверяются при запуске и раз в 5 минут (после неудачи — через 30 с):
@@ -808,7 +810,7 @@ UUID `Idempotency-Key`, оба маршрута возвращают `X-Correlat
 | GET /api/estimat/links/:id/live | `?baseline=ack` или `release`: безопасный состав, выбранный базис и разница по ID работ/экземпляров материалов; без сырых токенов цен |
 | POST /api/estimat/tenders/:id/live/refresh | `{}`: ускорить следующий опрос, `{refreshedCount}`, без ожидания полного ответа EstiMat |
 | POST /api/estimat/links/:id/acknowledge | `{expectedContentToken}`: принятие свежего снимка, не публикация; конфликт токена — перечитать |
-| POST /api/estimat/links/:id/releases | `{expectedContentToken,batchId?}`, обязательный UUID `Idempotency-Key`: неизменяемая книга и запись выпуска, 201/200; повтор потерянного ответа — тот же ключ, новое явное действие — новый ключ |
+| POST /api/estimat/links/:id/releases | `{expectedContentToken,batchId?}`, обязательный UUID `Idempotency-Key`: неизменяемая копия книги EstiMat и запись выпуска, 201/200; повтор потерянного ответа — тот же ключ, новое явное действие — новый ключ; отказы и их поля — «Отказы выпуска» ниже |
 | GET /api/estimat/releases/:id/download | После проверки права `{presigned_url,expires_in,file_name}`; скачивание в том же окне, не публикация; история доступна и при выключенном live, если доступно хранилище |
 | POST /api/estimat/links/:id/unlink | `{expectedTargetVersion}`: отвязать, история выпусков и ранее загруженный состав остаются |
 | GET /api/estimat/notifications | `?cursor=<uuid>`: `{items,nextCursor}`, максимум 100 компактных записей об изменениях доступных текущих связей, без цен |
@@ -824,11 +826,61 @@ UUID `Idempotency-Key`, оба маршрута возвращают `X-Correlat
 правам, прочие роли без выдачи по умолчанию. Никаких цен EstiMat или ценовых токенов у подрядчика, в книге,
 КП, реестрах, уведомлениях, внешнем API или исторических базисах.
 
-**Выпуск и обычные ВОР/КП (Э7–Э8).** Формирование не публикует файл. Книга без цен (`Работы`, `Материалы`,
-`ВОР`) самопроверяется настоящим разборщиком позиций, сохраняется в закрытом хранилище и атомарно становится
-готовым выпуском; свежий токен повторно проверяется перед завершением нового выпуска. Сбой генерации или
-самопроверки не подменяет прежние базисы. Совместимость с кабинетом проверяется отдельно: пустой успешный
-состав или несовместимый архивный выпуск можно скачать, но нельзя опубликовать. Явная загрузка пустого выпуска может очистить текущую редакцию ВОР, не старые КП.
+**Выпуск и обычные ВОР/КП (Э7–Э8, этап 2.3).** Формирование не публикует файл. Выпуск хранит **байты книги EstiMat**
+(`getVorBook`, API 1.38.0) как есть: копия в закрытом хранилище, `file_sha256`/`file_size` — от байтов EstiMat, `generator_version`
+новых выпусков — `estimat-book-1` (версия обработки ОСП; поколение генератора EstiMat из `_ESTIMAT!C2` — только в журнале службы).
+Машинная книга ОСП для новых выпусков не строится (`estimatVorBook.js` остаётся для снимка базиса и старых выпусков
+`estimat-vor-1`). Запасного пути нет: нет операции книги, занятость, 429, тайм-аут EstiMat — отказ выпуска.
+
+Поток `formRelease` (порядок захвата «ресурс книг → очередь содержимого» везде один):
+1. аренда ключа повтора, флаг `forming`, ресурс книг (один тяжёлый разбор на контейнер);
+2. `/content` №1 с `expectedToken` под очередью содержимого — только лёгкая работа: строка `pending` и след уборки, снимок для
+   базиса, ожидание якоря (`estimatBookExpectation`: id ВОР, id версии, порядок `[вид, itemId, materialId, наименование пусто]`);
+   готовый выпуск `estimat-book-1` того же токена отдаётся сразу, книга не запрашивается;
+3. остаток срока меньше `RESERVE_AFTER_BOOK` — `integration_disabled` **до** запроса книги; пауза темпа; `getVorBook` с тем же
+   `expectedToken` (корзина `search`, без автоповторов, **вне очереди содержимого**), срок — `min(ESTIMAT_BOOK_TIMEOUT_MS, остаток −
+   резерв)`; перед HTTP резерв памяти `2 × ESTIMAT_BOOK_MAX_BYTES + 6 × ESTIMAT_CONTENT_MAX_BYTES` (нехватка — `release_busy`);
+   тело `0 < размер ≤ ESTIMAT_BOOK_MAX_BYTES`, zip-сигнатура, `X-Vor-Content-Token` = токену;
+4. проверка книги дочерним процессом (`runCheckChild`, якорь `_ESTIMAT` — биекция с ожиданием, читатели кабинета и снабжения) —
+   **единственное, что держит очередь содержимого**: пока идёт проверка, полный декод `/content` в процессе не начнётся (входящая
+   привязка EstiMat и просмотр связи ждут очередь), скачивание книги и PUT/HEAD очередь не держат. Срок `withContent` — только
+   ожидание очереди; сразу после захвата — резерв памяти процесса (`ESTIMAT_BOOK_CHECK_RSS_MB`, нехватка — `release_busy`) и
+   проверка срока: остаток − `RESERVE_AFTER_CHECK` ≥ max(20 с, 2 с × МиБ книги), иначе `integration_disabled` до запуска.
+   Отмена (клиент, срок, остановка службы) снимает процесс, очередь и ресурс освобождаются только после `close`;
+5. S3 PUT + HEAD своей копии — уже без очереди, срок каждого вызова `min(90 с, остаток − RESERVE_AFTER_PUT)`;
+6. пауза темпа, `/content` №2 (доказательство свежести, `saveProof`), базис, `ready`, указатель, журнал — одним COMMIT.
+
+Резервы срока операции (170 с) — константы ядра рядом с `PUT_MS`: `RESERVE_AFTER_PUT` 20 с (темп + `/content` №2 + COMMIT),
+`RESERVE_AFTER_CHECK` 50 с (PUT/HEAD книги ≤ 30 МиБ + предыдущий резерв), `RESERVE_AFTER_BOOK` 70 с (+ минимум проверки 20 с).
+Остатка меньше резерва не хватает — отказ до тяжёлой работы, а не после неё. Значение `CHECK_MS_PER_MIB` (2 с на МиБ)
+предварительное: замер проверки — 6 МиБ книга за ≈ 5 с.
+
+*Отказы выпуска* (ответ `{code,error,details?}`; `details` — белый список по коду, значения ячеек и наименования в ответ и журнал не идут):
+
+| Код | HTTP | Когда | Поля |
+|---|---|---|---|
+| `book_not_in_api` | 503 | в подтверждённой спецификации EstiMat нет `getVorBook`; только **новая** работа формирования — повтор готового ответа по ключу и «Принять изменения» работают | — |
+| `book_too_heavy` | 422 | дочерняя проверка не уложилась в память или срок (`memory`/`timeout`) — постоянный отказ, выпуск не создаётся (повтор не поможет — разделить ВОР в EstiMat) | — |
+| `unsupported_content` | 422 | читатель кабинета пропускает строку «КП» из-за наименования («Итого…», одни цифры, слово «наименование») | `details: {kpRow, reason}`, `reason` — `total_word`/`digits_only`/`header_word` |
+| `estimat_unavailable` | 503 | занятость/429/тайм-аут/сбой EstiMat, не xlsx, 400 | `Retry-After`; срок EstiMat — `details.retryAfter` 1…120 с, иначе заголовок 5 |
+| `release_busy` | 503 | нехватка памяти ОСП для скачивания или проверки, другой выпуск в работе | `Retry-After: 5` |
+| `verification_failed` | 503 | якорь не сошёлся с составом, сбой процесса проверки, несогласованная сводка | — (вид расхождения — в журнал службы) |
+| `source_changed` | 409 | токен заголовка книги ≠ токену, 409 EstiMat | `details.currentContentToken` |
+| `source_too_large` | 413 | тело книги больше `ESTIMAT_BOOK_MAX_BYTES` или пустое | — |
+| `integration_disabled` | 503 | отмена клиента, остаток срока меньше резерва, интеграция остановлена | — |
+| `storage_unavailable` | 503 | сбой PUT/HEAD в S3 | — |
+
+После любого отказа аренда ключа снимается, `pending` выпуск помечается `failed`; повтор кнопкой допустим.
+
+*Журнал службы* (`app.log`): удачная проверка — `info` «estimat: книга выпуска проверена» с поколением генератора, признаками «порядок
+не совпал» и «id версии не совпал» и счётчиками; отказ проверки — `warn` с кодом, видом расхождения и номером строки «КП». Только
+коды, виды, номера строк и числа — без значений ячеек, наименований, ключей и токенов.
+
+Совместимость с кабинетом проверяется той же проверкой: пустой успешный состав или несовместимый архивный выпуск
+(`publicationError`) можно скачать, но нельзя опубликовать. Выпуск книги, которую проверка не может прочитать в пределах памяти
+и срока, не создаётся (`book_too_heavy`); обещания сохранить «тяжёлую» книгу с `too_large` нет. Явная загрузка пустого выпуска
+может очистить текущую редакцию ВОР, не старые КП. Шапка книги (объект, адрес, шифры), изменённая в EstiMat без смены токена, в
+готовый выпуск того же токена не попадёт — новая книга появится со следующим изменением состава.
 
 Публикация — отдельная подтверждённая команда, новая обычная версия файла (`vor_statement`) видна участникам
 после записи; позиции кабинета/снабжения обрабатывает прежний разбор в свой такт (около 10 мин). Возврат к прежнему
@@ -856,8 +908,10 @@ UUID `Idempotency-Key`, оба маршрута возвращают `X-Correlat
 
 **Тесты.** `tests/osp-api/estimat-vor-contract.test.mjs`, `estimat-tender-samples.test.mjs` (контракт 1.32.0 и
 образцы), `estimat-inbound-routes`, `estimat-live-routes`, `estimat-release-routes`, `estimat-{runtime,live-transport,live-jobs}`;
-настоящий временный PG — `estimat-{integration,live,release}-store.test.mjs` и миграционные тесты; Э8 — отдельные
-проверки публикации/снабжения. Интерфейс — `tests/tender/estimat-live-ui.test.mjs`, книги и версии — целевые
+настоящий временный PG — `estimat-{integration,live,release}-store.test.mjs` и миграционные тесты (выпуск книги EstiMat: порядок
+content → book → content, очередь содержимого только вокруг проверки, отказы, резервы срока и памяти, образцы
+`integration/osp-tender/book-samples/` с настоящим процессом проверки); проверка книги — `tests/tender/estimat-book-check.test.mjs`;
+Э8 — отдельные проверки публикации/снабжения (в том числе выпуск `estimat-book-1`). Интерфейс — `tests/tender/estimat-live-ui.test.mjs`, книги и версии — целевые
 `estimat-vor-book`, `estimate-versions`, `estimate-consumers`. Синтетические заглушки не заменяют проверку реального
 ключа, проверенной копии и RSS пилота; пропущенный стенд не считается пройденным тестом.
 
