@@ -47,9 +47,10 @@ describe('Экспорт файла заявки в Signal в браузере',
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
-    if (theme) await context.addInitScript((t) => { try { localStorage.setItem('theme', t) } catch { /* без хранилища */ } }, theme)
     await page.goto(`${stand.url}?route=/doc-check-requests&docCheck=1&latency=0${extra}`)
     await page.locator('.dc-board, .dc-error').first().waitFor({ timeout: 120000 })
+    // Стенд не подключает ThemeProvider: тему ставим на <html> после загрузки (addInitScript выполнился бы, когда documentElement ещё null).
+    if (theme) await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
   const openCard = async (page, id) => {
