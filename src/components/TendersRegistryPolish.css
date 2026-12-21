@@ -491,13 +491,9 @@ tr:hover .mat-notes-tools { opacity: 1; }
 .ui-work.ui-work.tp-dense .tp-filters .ui-search { flex: 1 1 14rem; min-width: 12rem; max-width: 22rem; }
 .ui-work.ui-work.tp-dense .tp-filters .fdrop-trigger { padding: 0 0.5rem; }
 
-/* Таблица: тонкие вертикальные разделители — малоконтрастные, между колонками. */
-.ui-work.ui-work.tp-dense .tp-grid > thead > tr > th,
-.ui-work.ui-work.tp-dense .tp-grid > tbody > tr > td {
-  border-right: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
-}
-.ui-work.ui-work.tp-dense .tp-grid > thead > tr > th:last-child,
-.ui-work.ui-work.tp-dense .tp-grid > tbody > tr > td:last-child { border-right: 0; }
+/* Таблица: вертикальные разделители между колонками — общие для всех таблиц рабочего слоя (workUi.css, цвет
+   --table-divider: виден и в тёмной шапке). Прежняя полупрозрачная рамка справа (75 % --border-color) здесь убрана,
+   иначе рядом с общей линией слева получилась бы двойная. */
 .ui-work.ui-work.tp-dense .tp-grid > thead > tr > th { padding: 0.375rem var(--ui-cell-px); }
 
 /* Сетка плотного варианта. Ширины — по замеру содержимого при 12px
@@ -689,12 +685,7 @@ tr:hover .mat-notes-tools { opacity: 1; }
   line-height: var(--ui-text-lh);
   vertical-align: top;
 }
-.ui-work.ui-work.tp-dense .expanded-cp-table-wrap .data-table > thead > tr > th,
-.ui-work.ui-work.tp-dense .expanded-cp-table-wrap .data-table > tbody > tr > td {
-  border-right: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
-}
-.ui-work.ui-work.tp-dense .expanded-cp-table-wrap .data-table > thead > tr > th:last-child,
-.ui-work.ui-work.tp-dense .expanded-cp-table-wrap .data-table > tbody > tr > td:last-child { border-right: 0; }
+/* Вертикальные разделители списка участников — общие (workUi.css, --table-divider). */
 /* Статус участника — плашка 12/16, 500 (цвета — прежние, через --tc-color). */
 .ui-work.ui-work.tp-dense .expanded-cp-table-wrap .tc-status-fdrop .fdrop-trigger {
   padding: 0.1875rem 0.5rem;
@@ -742,15 +733,8 @@ tr:hover .mat-notes-tools { opacity: 1; }
 .ui-work.ui-work.tp-dense-mat .tp-filters .ui-search { flex: 1 1 14rem; min-width: 12rem; max-width: 22rem; }
 .ui-work.ui-work.tp-dense-mat .tp-filters .fdrop-trigger { padding: 0 0.5rem; }
 
-/* Таблица: тонкие вертикальные разделители между колонками — реестр читается
-   построчно и по колонкам; заголовки отделены подложкой и линией (workUi).
-   Переносов по слогам нет («огра-/ждений»), длинное слово всё же переносится. */
-.ui-work.ui-work.tp-dense-mat .tp-grid > thead > tr > th,
-.ui-work.ui-work.tp-dense-mat .tp-grid > tbody > tr > td {
-  border-right: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
-}
-.ui-work.ui-work.tp-dense-mat .tp-grid > thead > tr > th:last-child,
-.ui-work.ui-work.tp-dense-mat .tp-grid > tbody > tr > td:last-child { border-right: 0; }
+/* Таблица: вертикальные разделители между колонками — общие (workUi.css, --table-divider); заголовки отделены
+   подложкой и линией (workUi). Переносов по слогам нет («огра-/ждений»), длинное слово всё же переносится. */
 .ui-work.ui-work.tp-dense-mat .tp-grid > thead > tr > th { padding: 0.375rem var(--ui-cell-px); }
 .ui-work.ui-work.tp-dense-mat .table-container :is(td, th) { hyphens: manual; }
 
