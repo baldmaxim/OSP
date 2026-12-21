@@ -1,10 +1,14 @@
 // Хранилище очереди импорта «Контур.Фокус»: весь SQL заданий osp_private.counterparty_focus_import_jobs и атомарное применение
-// отчёта к карточкам (этап 2, план §4). HTTP-маршруты (приём тела, права, ответы) — отдельный слой; он вызывает enqueue и getJob.
+// отчёта к карточкам (этап 2, план §4; этап 3 — второй владелец, сотрудник портала, миграция 20270401). HTTP-маршруты (приём тела,
+// права, ответы) — отдельный слой; он вызывает enqueue, getJob и findJobByKey.
 //
+//   Владелец задания — owner: { type: 'apiKey', id } | { type: 'user', id, authSource, kcIssuer?, kcSubject?, accessGrant? }
+//   (authSource — как у сессии: 'password' | 'keycloak'; для 'keycloak' нужны kcIssuer, kcSubject и accessGrant, для 'password' их нет).
 //   const store = createFocusImportStore({ db, gate, isReadOnly, now, options })
-//   await store.enqueue({ apiKeyId, idempotencyKey|null, fileName, reportDate, bytes, sha256 }, { signal }) → { status: 'created'|'existing', jobId }
-//   await store.getJob({ apiKeyId, jobId, skipsAfter, skipsLimit })  → задание ключа или null (чужое задание — «не найдено»)
-//   дальше — для воркера: hasWork, claim, apply, fail, requeue, extendLease, cleanup, outcome
+//   await store.enqueue({ owner, idempotencyKey|null, fileName, reportDate, bytes, sha256 }, { signal }) → { status: 'created'|'existing', jobId }
+//   await store.getJob({ owner, jobId, skipsAfter, skipsLimit })  → задание владельца или null (чужое и просроченное по сроку хранения — «не найдено»)
+//   await store.findJobByKey({ owner, idempotencyKey })           → { jobId, status } | null (в пределах владельца и срока хранения; приём может быть выключен)
+//   дальше — для воркера: hasWork, claim (отдаёт owner), apply, fail, requeue, extendLease, cleanup, outcome
 //
 // Ошибки — FocusImportError с машинным кодом (см. FOCUS_IMPORT_ERRORS). Всё, что пишется в базу, идёт через db.write(null, …):
 // служебная операция без пользователя; каждая запись воркера проверяет статус running, свой токен и действующий срок захвата по
@@ -23,10 +27,11 @@ export const FOCUS_IMPORT_ERRORS = Object.freeze({
   barrier: 'Идёт перенос данных: запись временно недоступна',
   schema_missing: 'Схема «Контур.Фокус» ещё не применена (образ выложен до migrate)',
   conflict: 'Тот же ключ повтора использован с другими данными',
-  quota: 'Очередь импорта заполнена (err.scope: key — для этого ключа, queue — для всей очереди)',
+  quota: 'Очередь импорта заполнена (err.scope: key — для этого ключа, user — для этого сотрудника, queue — для всей очереди)',
   busy: 'База занята (блокировка не получена вовремя), повторите позже',
   invalid_request: 'Неверные данные постановки',
   api_key_invalid: 'Ключ API не действует или у него нет права на импорт',
+  user_invalid: 'Учётная запись сотрудника не найдена',
   lease_lost: 'Захват задания потерян: статус, токен или срок уже не те',
   commit_uncertain: 'Результат записи неизвестен (потеряно подтверждение COMMIT)',
 })
@@ -68,6 +73,12 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/
 // Нижняя граница даты отчёта: год 0000 календарно «верен» для JS, но PostgreSQL отвечает 22008 (после всего тела и 500 клиенту).
 export const MIN_REPORT_DATE = '2000-01-01'
 const JOBS = 'osp_private.counterparty_focus_import_jobs'
+// Столбец владельца по типу (константы — в SQL подставляются только они).
+const OWNER_COL = Object.freeze({ apiKey: 'api_key_id', user: 'user_id' })
+const AUTH_SOURCES = new Set(['password', 'keycloak'])
+const MAX_ISSUER = 2000
+// Срок хранения проверяется в самом запросе: запись, чей срок вышел, не видна, даже пока её не убрала фоновая уборка.
+const RETAINED = '(retain_until is null or retain_until > clock_timestamp())'
 // Пробельные знаки — те же, что в триггере инвалидации (20270330).
 const WS = String.raw`[\s\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+`
 
@@ -100,6 +111,36 @@ const chunks = (list, size) => {
   return out
 }
 
+// Владелец задания: проверка и приведение к одному виду. Ошибка формы — invalid_request (why называет поле): владельца собирает код
+// маршрута из данных сессии или ключа, неверная форма — ошибка кода, а не клиента.
+export function normalizeFocusOwner(owner) {
+  const bad = (why) => new FocusImportError('invalid_request', { why })
+  if (!owner || typeof owner !== 'object') throw bad('owner')
+  const uuid = (v) => typeof v === 'string' && UUID.test(v)
+  if (owner.type === 'apiKey') {
+    if (!uuid(owner.id)) throw bad('api_key_id')
+    return { type: 'apiKey', id: owner.id }
+  }
+  if (owner.type === 'user') {
+    if (!uuid(owner.id)) throw bad('user_id')
+    if (!AUTH_SOURCES.has(owner.authSource)) throw bad('owner_auth_source')
+    if (owner.authSource === 'keycloak') {
+      if (typeof owner.kcIssuer !== 'string' || owner.kcIssuer.length < 1 || owner.kcIssuer.length > MAX_ISSUER) throw bad('owner_kc_issuer')
+      if (!uuid(owner.kcSubject)) throw bad('owner_kc_subject')
+      if (!uuid(owner.accessGrant)) throw bad('owner_access_grant')
+      return { type: 'user', id: owner.id, authSource: 'keycloak', kcIssuer: owner.kcIssuer, kcSubject: owner.kcSubject, accessGrant: owner.accessGrant }
+    }
+    if (owner.kcIssuer != null || owner.kcSubject != null || owner.accessGrant != null) throw bad('owner_fields')
+    return { type: 'user', id: owner.id, authSource: 'password', kcIssuer: null, kcSubject: null, accessGrant: null }
+  }
+  throw bad('owner')
+}
+
+// Владелец из строки задания (столбцы api_key_id, user_id, owner_*).
+const ownerOfRow = (row) => (row.api_key_id
+  ? { type: 'apiKey', id: row.api_key_id }
+  : { type: 'user', id: row.user_id, authSource: row.owner_auth_source, kcIssuer: row.owner_kc_issuer, kcSubject: row.owner_kc_subject, accessGrant: row.owner_access_grant })
+
 export function createFocusImportStore({ db, gate, isReadOnly = () => false, now = Date.now, log = null, options = {} }) {
   if (!db || !gate) throw new Error('focusImportStore: нужны db и gate')
   const o = { ...FOCUS_IMPORT_DEFAULTS, ...options }
@@ -108,6 +149,13 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
   async function keyAllowed(tx, keyId) {
     if (!(await tx.query(KEY_LOCK, [keyId])).rowCount) return false
     return (await tx.query(KEY_TERM, [keyId])).rows[0]?.ok === true
+  }
+
+  // Сотрудник: учётка существует. Строка берётся под KEY SHARE (как сама вставка задания по внешнему ключу): удаление учётки
+  // ждёт конца транзакции постановки и затем убирает задание каскадом. Права сотрудника (раздел «Контрагенты», изменение) проверяет
+  // маршрут до постановки, а воркер — при применении; здесь они не дублируются.
+  async function userAllowed(tx, userId) {
+    return (await tx.query('select id from auth.users where id = $1 for key share', [userId])).rowCount > 0
   }
 
   // Любая ошибка базы «нет схемы» и «блокировка не получена» — коды хранилища; остальное — как есть (недоступность базы и т. п.).
@@ -130,9 +178,10 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
 
   // ── Постановка ────────────────────────────────────────────────────────────────────────────────────────
   async function enqueue(input, { signal } = {}) {
-    const { apiKeyId, idempotencyKey = null, fileName, reportDate, bytes, sha256 } = input ?? {}
+    const { owner: rawOwner, idempotencyKey = null, fileName, reportDate, bytes, sha256 } = input ?? {}
     const bad = (why) => new FocusImportError('invalid_request', { why })
-    if (typeof apiKeyId !== 'string' || !UUID.test(apiKeyId)) throw bad('api_key_id')
+    const owner = normalizeFocusOwner(rawOwner)
+    const col = OWNER_COL[owner.type]
     if (idempotencyKey !== null && (typeof idempotencyKey !== 'string' || idempotencyKey.length < 1 || idempotencyKey.length > 200)) throw bad('idempotency_key')
     if (typeof fileName !== 'string') throw bad('file_name')
     if (!validDate(reportDate) || reportDate < MIN_REPORT_DATE) throw bad('report_date')
@@ -149,27 +198,37 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       await tx.query("select pg_advisory_xact_lock(hashtextextended('osp:counterparty-focus-import:enqueue', 0))")
       requireOpen()
       barrier() // после ожидания замка: переключатель мог появиться, пока ждали
-      if (!(await keyAllowed(tx, apiKeyId))) throw new FocusImportError('api_key_invalid')
+      if (owner.type === 'apiKey') {
+        if (!(await keyAllowed(tx, owner.id))) throw new FocusImportError('api_key_invalid')
+      } else if (!(await userAllowed(tx, owner.id))) {
+        throw new FocusImportError('user_invalid')
+      }
       if (idempotencyKey !== null) {
-        // Срок хранения итога истёк — ключ повтора свободен.
-        await tx.query(`delete from ${JOBS} where api_key_id = $1 and idempotency_key = $2 and retain_until is not null and retain_until <= clock_timestamp()`,
-          [apiKeyId, idempotencyKey])
-        const same = (await tx.query(`select id, request_fingerprint from ${JOBS} where api_key_id = $1 and idempotency_key = $2`, [apiKeyId, idempotencyKey])).rows[0]
+        // Срок хранения итога истёк — ключ повтора свободен. Повтор ищется только у того же владельца (тип и id), до квот.
+        await tx.query(`delete from ${JOBS} where ${col} = $1 and idempotency_key = $2 and retain_until is not null and retain_until <= clock_timestamp()`,
+          [owner.id, idempotencyKey])
+        const same = (await tx.query(`select id, request_fingerprint from ${JOBS} where ${col} = $1 and idempotency_key = $2`, [owner.id, idempotencyKey])).rows[0]
         if (same) {
           if (same.request_fingerprint !== fingerprint) throw new FocusImportError('conflict')
           return { status: 'existing', jobId: same.id }
         }
       }
-      const q = (await tx.query(`select count(*) filter (where api_key_id = $1)::int as key_jobs,
-          coalesce(sum(file_size) filter (where api_key_id = $1), 0)::bigint as key_bytes,
+      // Квота владельца (сотрудник — те же значения, что ключ) и общие квоты очереди (оба типа владельцев вместе).
+      const q = (await tx.query(`select count(*) filter (where ${col} = $1)::int as own_jobs,
+          coalesce(sum(file_size) filter (where ${col} = $1), 0)::bigint as own_bytes,
           count(*)::int as all_jobs, coalesce(sum(file_size), 0)::bigint as all_bytes
-        from ${JOBS} where ${ACTIVE}`, [apiKeyId])).rows[0]
-      if (q.key_jobs + 1 > o.keyActiveJobs || Number(q.key_bytes) + bytes.length > o.keyActiveBytes) throw new FocusImportError('quota', { scope: 'key' })
+        from ${JOBS} where ${ACTIVE}`, [owner.id])).rows[0]
+      if (q.own_jobs + 1 > o.keyActiveJobs || Number(q.own_bytes) + bytes.length > o.keyActiveBytes) {
+        throw new FocusImportError('quota', { scope: owner.type === 'apiKey' ? 'key' : 'user' })
+      }
       if (q.all_jobs + 1 > o.queueActiveJobs || Number(q.all_bytes) + bytes.length > o.queueActiveBytes) throw new FocusImportError('quota', { scope: 'queue' })
       const row = (await tx.query(`insert into ${JOBS}
-          (api_key_id, idempotency_key, request_fingerprint, report_date, file_name, file_sha256, file_size, file_bytes, max_attempts)
-        values ($1, $2, $3, $4::date, $5, $6, $7, $8, $9) returning id`,
-      [apiKeyId, idempotencyKey, idempotencyKey === null ? null : fingerprint, reportDate, name, sha256, bytes.length, bytes, o.maxAttempts])).rows[0]
+          (api_key_id, user_id, owner_auth_source, owner_kc_issuer, owner_kc_subject, owner_access_grant,
+           idempotency_key, request_fingerprint, report_date, file_name, file_sha256, file_size, file_bytes, max_attempts)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13, $14) returning id`,
+      [owner.type === 'apiKey' ? owner.id : null, owner.type === 'user' ? owner.id : null, owner.authSource ?? null, owner.kcIssuer ?? null,
+        owner.kcSubject ?? null, owner.accessGrant ?? null, idempotencyKey, idempotencyKey === null ? null : fingerprint, reportDate, name, sha256,
+        bytes.length, bytes, o.maxAttempts])).rows[0]
       barrier() // после записи, до COMMIT — свежим чтением файла
       return { status: 'created', jobId: row.id }
     }, { signal, reportCommitUncertain: true })
@@ -180,16 +239,18 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       // Подтверждение COMMIT потеряно: с ключом повтора исход читается по нему, без ключа — неизвестен.
       if (idempotencyKey !== null) {
         const found = await guarded(() => db.read(null, async (tx) => (await tx.query(
-          `select id from ${JOBS} where api_key_id = $1 and idempotency_key = $2 and request_fingerprint = $3`, [apiKeyId, idempotencyKey, fingerprint])).rows[0]))
+          `select id from ${JOBS} where ${col} = $1 and idempotency_key = $2 and request_fingerprint = $3`, [owner.id, idempotencyKey, fingerprint])).rows[0]))
         if (found) return { status: 'created', jobId: found.id }
       }
       throw new FocusImportError('commit_uncertain')
     }
   }
 
-  // ── Чтение задания ключом ──────────────────────────────────────────────────────────────────────────────
-  async function getJob({ apiKeyId, jobId, skipsAfter = 0, skipsLimit = 100 }) {
-    if (typeof apiKeyId !== 'string' || !UUID.test(apiKeyId) || typeof jobId !== 'string' || !UUID.test(jobId)) return null
+  // ── Чтение задания владельцем ──────────────────────────────────────────────────────────────────────────
+  // Только своё задание (тип и id владельца) и только в пределах срока хранения: срок проверяется в запросе, независимо от уборки.
+  async function getJob({ owner: rawOwner, jobId, skipsAfter = 0, skipsLimit = 100 }) {
+    const owner = normalizeFocusOwner(rawOwner)
+    if (typeof jobId !== 'string' || !UUID.test(jobId)) return null
     const after = Number.isSafeInteger(skipsAfter) && skipsAfter > 0 ? skipsAfter : 0
     const limit = Number.isSafeInteger(skipsLimit) ? Math.min(Math.max(skipsLimit, 1), o.maxSkipsPage) : 100
     const row = await guarded(() => db.read(null, async (tx) => (await tx.query(
@@ -199,7 +260,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
          case when status = 'succeeded' then coalesce(jsonb_array_length(result -> 'skips'), 0) else 0 end as skips_total,
          case when status = 'succeeded' then (select coalesce(jsonb_agg(t.e order by t.n), '[]'::jsonb)
            from jsonb_array_elements(result -> 'skips') with ordinality as t(e, n) where t.n > $3::bigint and t.n <= $3::bigint + $4::bigint) else '[]'::jsonb end as skips
-       from ${JOBS} where id = $1 and api_key_id = $2`, [jobId, apiKeyId, after, limit])).rows[0]))
+       from ${JOBS} where id = $1 and ${OWNER_COL[owner.type]} = $2 and ${RETAINED}`, [jobId, owner.id, after, limit])).rows[0]))
     if (!row) return null
     const total = Number(row.skips_total)
     return {
@@ -221,6 +282,16 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
         nextAfter: after + limit < total ? after + limit : null,
       },
     }
+  }
+
+  // Задание владельца по ключу повтора: { jobId, status } или null. Работает при выключенном приёме (клиент, потерявший ответ на постановку,
+  // находит своё задание и после выключения приёма); чужие ключи и задания вне срока хранения не видны.
+  async function findJobByKey({ owner: rawOwner, idempotencyKey }) {
+    const owner = normalizeFocusOwner(rawOwner)
+    if (typeof idempotencyKey !== 'string' || idempotencyKey.length < 1 || idempotencyKey.length > 200) return null
+    const row = await guarded(() => db.read(null, async (tx) => (await tx.query(
+      `select id, status from ${JOBS} where ${OWNER_COL[owner.type]} = $1 and idempotency_key = $2 and ${RETAINED}`, [owner.id, idempotencyKey])).rows[0]))
+    return row ? { jobId: row.id, status: row.status } : null
   }
 
   // ── Захват ────────────────────────────────────────────────────────────────────────────────────────────
@@ -249,7 +320,8 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     return hash.digest('hex') === row.file_sha256 ? out : null
   }
 
-  // Атомарно берёт одно задание (FOR UPDATE SKIP LOCKED): новый токен, срок захвата, attempts + 1. → задание с файлом или null.
+  // Атомарно берёт одно задание (FOR UPDATE SKIP LOCKED): новый токен, срок захвата, attempts + 1. → задание с файлом и владельцем
+  // (owner — в виде, который принимает normalizeFocusOwner; у задания сотрудника с входом СУ-10 — издатель, субъект и допуск при постановке) или null.
   // Файл, не прошедший проверку размера и хэша, закрывает задание (failed/file_corrupted, попытка израсходована) и даёт null: иначе
   // повреждённое первое по очереди задание захватывалось бы снова и снова.
   const claim = () => guarded(async () => {
@@ -267,7 +339,8 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
          update ${JOBS} j set status = 'running', lease_token = gen_random_uuid(),
            lease_expires_at = clock_timestamp() + make_interval(secs => $1::int), attempts = j.attempts + 1, started_at = clock_timestamp()
           from next where j.id = next.id
-         returning j.id, j.api_key_id, ${ISO_DATE('j.report_date')} as report_date, j.file_name, j.file_size, j.file_sha256, j.attempts, j.max_attempts,
+         returning j.id, j.api_key_id, j.user_id, j.owner_auth_source, j.owner_kc_issuer, j.owner_kc_subject, j.owner_access_grant,
+           ${ISO_DATE('j.report_date')} as report_date, j.file_name, j.file_size, j.file_sha256, j.attempts, j.max_attempts,
            j.lease_token, ${ISO_TS('j.lease_expires_at')} as lease_expires_at, coalesce((j.result ->> 'deferrals')::int, 0) as deferrals`, [o.leaseSeconds])).rows[0]
       if (!row) { barrier(); return null }
       const bytes = await readJobFile(tx, row)
@@ -280,7 +353,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       barrier() // после последней SQL-команды перед COMMIT
       return {
         id: row.id,
-        apiKeyId: row.api_key_id,
+        owner: ownerOfRow(row),
         reportDate: row.report_date,
         fileName: row.file_name,
         bytes,
@@ -367,27 +440,43 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     return [...found.values()]
   }
 
+  // Задание сотрудника до воркера шага S3 этапа 3 (применение со свежими правами сотрудника, допуском СУ-10 и автором записи): ПРОМЕЖУТОЧНОЕ,
+  // не выпускается. Задание закрывается отказом owner_unsupported с очисткой файла, карточки не трогаются. Заменяется веткой S3 в apply.
+  async function refuseUnsupportedOwner(tx, job) {
+    const own = (await tx.query(`select id from ${JOBS} where id = $1 and ${LEASE_OK} for update`, [job.id, job.leaseToken])).rowCount
+    if (!own) throw new FocusImportError('lease_lost')
+    if (!(await failInTx(tx, job, 'owner_unsupported'))) throw new FocusImportError('lease_lost')
+    barrier()
+    return { outcome: 'failed', code: 'owner_unsupported' }
+  }
+
   // Применение разобранного файла одной транзакцией: пакет карточек, итог задания и очистка файла публикуются вместе.
-  // → { outcome: 'succeeded', counts } | { outcome: 'failed', code } (ключ перестал действовать — задание закрыто, карточки не тронуты).
+  // → { outcome: 'succeeded', counts } | { outcome: 'failed', code } (ключ перестал действовать — задание закрыто, карточки не тронуты;
+  // у задания сотрудника — пока owner_unsupported, см. refuseUnsupportedOwner). job.owner — из claim.
   // Ошибки: busy (не получена блокировка таблицы или занята строка карточки — повтор с задержкой), lease_lost, barrier, disabled,
   // schema_missing, commit_uncertain.
   async function apply(job, parsed, { signal } = {}) {
+    const owner = normalizeFocusOwner(job?.owner)
     const { matchableInns } = prepareRows(parsed.rows)
     const run = () => db.write(null, async (tx) => {
       requireOpen()
       barrier()
       // Таблица закрывается от вставок, правок и удалений на время сверки и записи; чтение остаётся. Ожидание ограничено.
       await tx.query("select set_config('lock_timeout', $1, true)", [String(o.lockWaitMs)])
+      // Задание сотрудника: до блокировки таблицы карточек (она ему не нужна), под одной блокировкой своей строки.
+      if (owner.type !== 'apiKey') return refuseUnsupportedOwner(tx, job)
       await tx.query('lock table public.counterparties in share row exclusive mode')
       // Строка задания: захват должен быть действующим на момент получения блокировок (часы базы).
       const own = (await tx.query(`select id from ${JOBS} where id = $1 and ${LEASE_OK} for update`, [job.id, job.leaseToken])).rowCount
       if (!own) throw new FocusImportError('lease_lost')
       // Ключ: срок (московский день по clock_timestamp()), отзыв, удаление и право на импорт — после взятия блокировки.
-      if (!(await keyAllowed(tx, job.apiKeyId))) {
+      if (!(await keyAllowed(tx, owner.id))) {
         if (!(await failInTx(tx, job, 'api_key_invalid'))) throw new FocusImportError('lease_lost')
         barrier()
         return { outcome: 'failed', code: 'api_key_invalid' }
       }
+      // Журнал базы: записи об изменении карточек этой транзакции называют задание (osp.focus_import_job, миграция 20270401).
+      await tx.query("select set_config('osp.focus_import_job', $1, true)", [job.id])
       // Кандидаты читаются здесь, под блокировкой таблицы: ничего не может измениться до конца транзакции. Решения принимаются заново.
       const cards = await fetchCandidates(tx, matchableInns, job.reportDate)
       const plan = reconcileRows({ rows: parsed.rows, reportDate: job.reportDate, cards, jobId: job.id, fileName: job.fileName, sheet: parsed.sheet })
@@ -468,5 +557,5 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     })
   })
 
-  return Object.freeze({ options: o, enqueue, getJob, hasWork, claim, apply, fail, requeue, extendLease, outcome, cleanup, log })
+  return Object.freeze({ options: o, enqueue, getJob, findJobByKey, hasWork, claim, apply, fail, requeue, extendLease, outcome, cleanup, log })
 }

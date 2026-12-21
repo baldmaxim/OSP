@@ -20,7 +20,7 @@ function fakeStore({ outcomes, job = {} }) {
     claim: async () => {
       if (given) return null
       given = true
-      return { id: 'job-1', apiKeyId: 'key', reportDate: '2026-12-10', fileName: 'a.xlsx', bytes: Buffer.from('x'), attempts: 1, maxAttempts: 3, leaseToken: 't', deferrals: 0, ...job }
+      return { id: 'job-1', owner: { type: 'apiKey', id: 'key' }, reportDate: '2026-12-10', fileName: 'a.xlsx', bytes: Buffer.from('x'), attempts: 1, maxAttempts: 3, leaseToken: 't', deferrals: 0, ...job }
     },
     apply: async () => {
       const next = outcomes.shift()

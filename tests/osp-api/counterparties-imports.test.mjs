@@ -167,7 +167,7 @@ describe('приём выгрузки: имя файла, дата отчёта 
 
 // ── Настоящая служба и база ──────────────────────────────────────────────────────────────────────────────────
 // База — как в Яндексе под одной учёткой: всё принадлежит api_login. Таблица карточек — столбцы реестра, нужные API; поля этапа 2, таблица заданий
-// и ключи API — из настоящих миграций.
+// (с владельцем-сотрудником, 20270401; таблица учёток — заглушка из одного столбца) и ключи API — из настоящих миграций.
 const SETUP_SQL = `
 create role api_login login password '${DB_PASSWORD}';
 grant create, connect on database psdc_test to api_login;
@@ -200,6 +200,8 @@ ${read('migration', 'yandex', '20270320_estimat_api_key_scope.sql')}
 ${read('migration', 'yandex', '20270327_api_keys_doc_review.sql')}
 ${read('migration', 'yandex', '20270330_counterparty_focus.sql')}
 ${read('migration', 'yandex', '20270331_api_keys_counterparties.sql')}
+create table auth.users (id uuid primary key default gen_random_uuid(), email text);
+${read('migration', 'yandex', '20270401_counterparty_focus_user_jobs.sql')}
 `
 
 describe('внешний API «Контрагенты»: загрузка выгрузки на настоящей службе и базе', { skip, timeout: 1800000 }, () => {
@@ -1106,7 +1108,7 @@ describe('внешний API «Контрагенты»: загрузка выг
     for (const date of ['0000-01-01', '0001-12-31', '1999-12-31']) {
       const res = await upload(K.import, junk(100), { name: 'книга.xlsx', date })
       assert.match(assertError(res, 400, 'OSP_BAD_REQUEST').error, /раньше 2000-01-01/, date)
-      await assert.rejects(app.focusImport.enqueue({ apiKeyId: K.import.key.id, idempotencyKey: null, fileName: 'a.xlsx', reportDate: date, bytes: junk(10), sha256: sha(junk(10)) }),
+      await assert.rejects(app.focusImport.enqueue({ owner: { type: 'apiKey', id: K.import.key.id }, idempotencyKey: null, fileName: 'a.xlsx', reportDate: date, bytes: junk(10), sha256: sha(junk(10)) }),
         (e) => e.code === 'invalid_request' && e.why === 'report_date', date)
     }
     assert.equal(jobsOf(K.import), before)

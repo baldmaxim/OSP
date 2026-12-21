@@ -26,6 +26,7 @@ const skip = skipReason() || (!depsOk && 'нет зависимостей: npm c
 const GUARD = 'counterparty-focus-guard'
 const IMPORT = 'counterparties_focus_import'
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
+const apiKey = (id) => ({ type: 'apiKey', id })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let counter = 0
 // Уникальные вымышленные ИНН: каждому тесту — свои, чтобы остатки прежних тестов не влияли на сверку.
@@ -63,6 +64,17 @@ describe('очередь и воркер «Контур.Фокус» на нас
     [id, sha(Buffer.from(id)), scopes, source, expiresOn, revoked])
     return id
   }
+  // Сотрудник — строка auth.users (внешний ключ владельца задания); способ входа — как у сессии.
+  async function seedUser() {
+    const id = (await one(`select gen_random_uuid() as id`)).id
+    await q(`insert into auth.users (id, aud, role, email) values ($1, 'authenticated', 'authenticated', $2)`, [id, `${id}@example.invalid`])
+    return id
+  }
+  const userOwner = (id) => ({ type: 'user', id, authSource: 'password' })
+  const ssoOwner = (id, over = {}) => ({
+    type: 'user', id, authSource: 'keycloak', kcIssuer: 'https://sso.example.invalid/realms/test',
+    kcSubject: '5b1f0c2e-7d3a-4c58-9a46-0d2e8f6b1a01', accessGrant: '9c4e7a10-2b6d-4f83-8e15-3a7d0b9c5e22', ...over,
+  })
   async function seedCard({ inn = nextInn(), kpp = null, name = 'ООО «Тест»', status = 'active', ogrn = null, deleted = false } = {}) {
     const row = await one(`insert into public.counterparties (name, inn, kpp, status, ogrn, deleted_at)
       values ($1, $2, $3, $4::public.counterparty_status, $5, case when $6::boolean then now() end) returning id`, [name, inn, kpp, status, ogrn, deleted])
@@ -83,14 +95,14 @@ describe('очередь и воркер «Контур.Фокус» на нас
     return { focus, store: focus.store, worker: focus.worker, logs }
   }
   const book = (rows, over) => Buffer.from(JSON.stringify(parsedBook(rows, over)))
-  const put = (focus, { rows, date = '2026-12-10', key = keyId, idem = null, name = 'Мои_контрагенты.xlsx', bytes } = {}) => {
+  const put = (focus, { rows, date = '2026-12-10', key = keyId, owner = apiKey(key), idem = null, name = 'Мои_контрагенты.xlsx', bytes } = {}) => {
     const buf = bytes ?? book(rows)
-    return focus.enqueue({ apiKeyId: key, idempotencyKey: idem, fileName: name, reportDate: date, bytes: buf, sha256: sha(buf) })
+    return focus.enqueue({ owner, idempotencyKey: idem, fileName: name, reportDate: date, bytes: buf, sha256: sha(buf) })
   }
   const importFile = async (ctx, args) => {
     const { jobId } = await put(ctx.focus, args)
     const stats = await ctx.worker.tick()
-    return { jobId, stats, job: await ctx.focus.getJob({ apiKeyId: args?.key ?? keyId, jobId, skipsLimit: 1000 }) }
+    return { jobId, stats, job: await ctx.focus.getJob({ owner: args?.owner ?? apiKey(args?.key ?? keyId), jobId, skipsLimit: 1000 }) }
   }
   const skipsOf = (job) => job.skips.items.map((s) => `${s.row}:${s.code}`)
 
@@ -119,7 +131,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
     tmp = stand.tmp
     // Статус «Неактивна» (20270317): слепок схемы прода его ещё не знает, а сверка обязана находить и неактивные карточки.
     psqlAt(stand.db.port, null, { file: path.join(ROOT, 'migration', 'yandex', '20270317_counterparty_status_inactive.sql') })
-    for (const m of ['20270330_counterparty_focus', '20270331_api_keys_counterparties']) {
+    for (const m of ['20270330_counterparty_focus', '20270331_api_keys_counterparties', '20270401_counterparty_focus_user_jobs']) {
       psqlAt(stand.db.port, null, { file: path.join(ROOT, 'migration', 'yandex', `${m}.sql`) })
     }
     barrierFile = path.join(tmp, 'db-readonly')
@@ -153,7 +165,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       const ctx = makeFocus()
       const rows = [fileRow({ inn: nextInn() })]
       const buf = book(rows)
-      const res = await ctx.focus.enqueue({ apiKeyId: keyId, idempotencyKey: null, fileName: 'a/b\\Мои.xlsx', reportDate: '2026-12-10', bytes: buf, sha256: sha(buf) })
+      const res = await ctx.focus.enqueue({ owner: apiKey(keyId), idempotencyKey: null, fileName: 'a/b\\Мои.xlsx', reportDate: '2026-12-10', bytes: buf, sha256: sha(buf) })
       assert.equal(res.status, 'created')
       const raw = await jobRow(res.jobId)
       assert.equal(raw.status, 'queued')
@@ -162,21 +174,21 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.equal(Buffer.compare(raw.file_bytes, buf), 0)
       assert.equal(raw.attempts, 0)
       assert.equal(raw.report_date_text, '2026-12-10')
-      const job = await ctx.focus.getJob({ apiKeyId: keyId, jobId: res.jobId })
+      const job = await ctx.focus.getJob({ owner: apiKey(keyId), jobId: res.jobId })
       assert.equal(job.status, 'queued')
       assert.equal(job.fileName, 'Мои.xlsx')
       assert.equal(job.reportDate, '2026-12-10')
       assert.equal(job.result, null)
       assert.deepEqual(job.skips, { total: 0, items: [], nextAfter: null })
       assert.ok(!JSON.stringify(job).includes('file_bytes') && !('bytes' in job))
-      assert.equal(await ctx.focus.getJob({ apiKeyId: otherKeyId, jobId: res.jobId }), null, 'чужое задание')
-      assert.equal(await ctx.focus.getJob({ apiKeyId: keyId, jobId: '00000000-0000-4000-8000-000000000000' }), null)
-      assert.equal(await ctx.focus.getJob({ apiKeyId: keyId, jobId: 'не-uuid' }), null)
+      assert.equal(await ctx.focus.getJob({ owner: apiKey(otherKeyId), jobId: res.jobId }), null, 'чужое задание')
+      assert.equal(await ctx.focus.getJob({ owner: apiKey(keyId), jobId: '00000000-0000-4000-8000-000000000000' }), null)
+      assert.equal(await ctx.focus.getJob({ owner: apiKey(keyId), jobId: 'не-uuid' }), null)
     })
 
     it('неверные данные: хэш не тот, пустой или слишком большой файл, дата не календарная, ключ не UUID', async () => {
       const ctx = makeFocus({ options: { store: { maxFileBytes: 100 } } })
-      const ok = { apiKeyId: keyId, idempotencyKey: null, fileName: 'a.xlsx', reportDate: '2026-12-10', bytes: Buffer.from('x'), sha256: sha(Buffer.from('x')) }
+      const ok = { owner: apiKey(keyId), idempotencyKey: null, fileName: 'a.xlsx', reportDate: '2026-12-10', bytes: Buffer.from('x'), sha256: sha(Buffer.from('x')) }
       await ctx.focus.enqueue(ok)
       const bad = async (over, why) => assert.rejects(ctx.focus.enqueue({ ...ok, ...over }), (e) => e.code === 'invalid_request' && e.why === why, why)
       await bad({ sha256: sha(Buffer.from('y')) }, 'sha256')
@@ -186,7 +198,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       await bad({ bytes: 'строка' }, 'bytes')
       await bad({ reportDate: '2026-02-30' }, 'report_date')
       await bad({ reportDate: '2026/12/10' }, 'report_date')
-      await bad({ apiKeyId: 'ключ' }, 'api_key_id')
+      await bad({ owner: apiKey('ключ') }, 'api_key_id')
       await bad({ idempotencyKey: '' }, 'idempotency_key')
       await bad({ idempotencyKey: 'x'.repeat(201) }, 'idempotency_key')
       await bad({ fileName: 5 }, 'file_name')
@@ -196,7 +208,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
     it('дата отчёта не в будущем по деловому дню Europe/Moscow: граница суток', async () => {
       const at = (iso) => makeFocus({ now: () => Date.parse(iso) }).focus
       const buf = book([fileRow({ inn: nextInn() })])
-      const call = (focus, reportDate) => focus.enqueue({ apiKeyId: keyId, fileName: 'a.xlsx', reportDate, bytes: buf, sha256: sha(buf) })
+      const call = (focus, reportDate) => focus.enqueue({ owner: apiKey(keyId), fileName: 'a.xlsx', reportDate, bytes: buf, sha256: sha(buf) })
       // 20:59:59 UTC 18 декабря — ещё 23:59:59 по Москве, 18-е; 19-е в будущем.
       const before = at('2026-12-18T20:59:59Z')
       await assert.rejects(call(before, '2026-12-19'), (e) => e.code === 'invalid_request' && e.why === 'report_date_future')
@@ -354,6 +366,268 @@ describe('очередь и воркер «Контур.Фокус» на нас
     })
   })
 
+  // ── Владельцы заданий: ключ API и сотрудник (миграция 20270401) ───────────────────────────────────────────
+  describe('владельцы заданий: ключ API и сотрудник', () => {
+    let userA
+    let userB
+    beforeEach(async () => {
+      userA = await seedUser()
+      userB = await seedUser()
+    })
+    const mk = () => ({ rows: [fileRow({ inn: nextInn() })] })
+    const countAudit = async () => (await one(`select count(*)::int as n from osp_private.data_audit_log where table_name = 'counterparties'`)).n
+    const countJobs = async (where = 'true', values = []) => (await one(`select count(*)::int as n from osp_private.counterparty_focus_import_jobs where ${where}`, values)).n
+
+    it('задание сотрудника ставится, читается и находится по ключу повтора только своим владельцем; поля владельца записаны', async () => {
+      const ctx = makeFocus()
+      const a = await put(ctx.focus, { ...mk(), owner: userOwner(userA), idem: 'мой-запрос' })
+      assert.equal(a.status, 'created')
+      const raw = await jobRow(a.jobId)
+      assert.deepEqual([raw.api_key_id, raw.user_id, raw.owner_auth_source, raw.owner_kc_issuer, raw.owner_kc_subject, raw.owner_access_grant],
+        [null, userA, 'password', null, null, null])
+      assert.equal(raw.status, 'queued')
+      assert.equal((await ctx.focus.getJob({ owner: userOwner(userA), jobId: a.jobId })).status, 'queued')
+      // Чужие владельцы: другой сотрудник, ключ API и сотрудник с тем же id, но ключом API, — «не найдено».
+      for (const other of [userOwner(userB), apiKey(keyId), apiKey(userA)]) {
+        assert.equal(await ctx.focus.getJob({ owner: other, jobId: a.jobId }), null, JSON.stringify(other))
+        assert.equal(await ctx.store.findJobByKey({ owner: other, idempotencyKey: 'мой-запрос' }), null, JSON.stringify(other))
+      }
+      assert.deepEqual(await ctx.store.findJobByKey({ owner: userOwner(userA), idempotencyKey: 'мой-запрос' }), { jobId: a.jobId, status: 'queued' })
+      assert.equal(await ctx.store.findJobByKey({ owner: userOwner(userA), idempotencyKey: 'другой-ключ' }), null)
+      assert.equal(await ctx.store.findJobByKey({ owner: userOwner(userA), idempotencyKey: '' }), null)
+      assert.equal(await ctx.store.findJobByKey({ owner: userOwner(userA), idempotencyKey: 'я'.repeat(201) }), null)
+      // Вход через СУ-10: издатель, субъект и допуск при постановке хранятся в задании и отдаются захватом.
+      const sso = ssoOwner(userB)
+      const b = await put(ctx.focus, { ...mk(), owner: sso, idem: 'через-су10' })
+      const rawB = await jobRow(b.jobId)
+      assert.deepEqual([rawB.user_id, rawB.owner_auth_source, rawB.owner_kc_issuer, rawB.owner_kc_subject, rawB.owner_access_grant],
+        [userB, 'keycloak', sso.kcIssuer, sso.kcSubject, sso.accessGrant])
+      assert.equal((await ctx.focus.getJob({ owner: userOwner(userB), jobId: b.jobId })).status, 'queued', 'читает владелец по id, а не по способу входа')
+      // Задание ключа API читается только ключом; захват отдаёт владельца в виде, который принимает хранилище.
+      const k = await put(ctx.focus, { ...mk(), idem: 'ключ-1' })
+      assert.equal(await ctx.focus.getJob({ owner: userOwner(userA), jobId: k.jobId }), null)
+      const claimed = []
+      for (let i = 0; i < 3; i++) claimed.push(await ctx.store.claim())
+      const byId = new Map(claimed.map((j) => [j.id, j.owner]))
+      assert.deepEqual(byId.get(a.jobId), { type: 'user', id: userA, authSource: 'password', kcIssuer: null, kcSubject: null, accessGrant: null })
+      assert.deepEqual(byId.get(b.jobId), sso)
+      assert.deepEqual(byId.get(k.jobId), apiKey(keyId))
+    })
+
+    it('повтор сотрудника — до квот и только в пределах его же id; ключ повтора не конфликтует между сотрудниками и с ключом API', async () => {
+      const ctx = makeFocus({ options: { store: { keyActiveJobs: 1, queueActiveJobs: 10 } } })
+      const rows = [fileRow({ inn: nextInn() })]
+      const a = await put(ctx.focus, { rows, owner: userOwner(userA), idem: 'общий-ключ' })
+      assert.equal(a.status, 'created')
+      // Квота сотрудника исчерпана, но повтор того же запроса отвечает прежним заданием, а не квотой.
+      const again = await put(ctx.focus, { rows, owner: userOwner(userA), idem: 'общий-ключ' })
+      assert.deepEqual([again.status, again.jobId], ['existing', a.jobId])
+      await assert.rejects(put(ctx.focus, { ...mk(), owner: userOwner(userA), idem: 'новый-ключ' }), (e) => e.code === 'quota' && e.scope === 'user')
+      await assert.rejects(put(ctx.focus, { rows: mk().rows, owner: userOwner(userA), idem: 'общий-ключ' }), (e) => e.code === 'conflict', 'другие данные с тем же ключом')
+      // Тот же ключ у другого сотрудника и у ключа API — отдельные задания; у каждого свой повтор и свой конфликт.
+      const b = await put(ctx.focus, { rows, owner: ssoOwner(userB), idem: 'общий-ключ' })
+      const k = await put(ctx.focus, { rows, idem: 'общий-ключ' })
+      assert.deepEqual([b.status, k.status], ['created', 'created'])
+      assert.equal(new Set([a.jobId, b.jobId, k.jobId]).size, 3)
+      assert.deepEqual([(await put(ctx.focus, { rows, owner: ssoOwner(userB), idem: 'общий-ключ' })).jobId, (await put(ctx.focus, { rows, idem: 'общий-ключ' })).jobId], [b.jobId, k.jobId])
+      await assert.rejects(put(ctx.focus, { rows: mk().rows, idem: 'общий-ключ' }), (e) => e.code === 'conflict')
+      assert.equal(await countJobs(), 3)
+      // Один и тот же сотрудник при другом способе входа остаётся тем же владельцем: повтор находит его задание.
+      const viaSso = await put(ctx.focus, { rows, owner: ssoOwner(userA), idem: 'общий-ключ' })
+      assert.deepEqual([viaSso.status, viaSso.jobId], ['existing', a.jobId])
+    })
+
+    it('квоты: сотрудник — те же значения, что ключ (3 задания, 60 МиБ); общие квоты очереди — на оба типа владельцев вместе', async () => {
+      const dflt = makeFocus().store.options
+      assert.deepEqual([dflt.keyActiveJobs, dflt.keyActiveBytes], [3, 60 * 1024 * 1024], 'сотруднику — те же значения, что ключу')
+      const ctx = makeFocus({ options: { store: { keyActiveJobs: 2, queueActiveJobs: 4 } } })
+      await put(ctx.focus, { ...mk(), owner: userOwner(userA) })
+      await put(ctx.focus, { ...mk(), owner: userOwner(userA) })
+      await assert.rejects(put(ctx.focus, { ...mk(), owner: userOwner(userA) }), (e) => e.code === 'quota' && e.scope === 'user')
+      await put(ctx.focus, { ...mk() })
+      await put(ctx.focus, { ...mk() })
+      await assert.rejects(put(ctx.focus, { ...mk() }), (e) => e.code === 'quota' && e.scope === 'key')
+      // Очередь: два задания сотрудника и два ключа API заполнили её; другому сотруднику и другому ключу места нет.
+      await assert.rejects(put(ctx.focus, { ...mk(), owner: ssoOwner(userB) }), (e) => e.code === 'quota' && e.scope === 'queue')
+      await assert.rejects(put(ctx.focus, { ...mk(), key: otherKeyId }), (e) => e.code === 'quota' && e.scope === 'queue')
+      // Завершённое место освобождает; байты считаются и у сотрудника.
+      await q(`update osp_private.counterparty_focus_import_jobs set status = 'failed', error_code = 'x', file_bytes = null, finished_at = now(), retain_until = now() + interval '1 day' where user_id = $1`, [userA])
+      assert.equal((await put(ctx.focus, { ...mk(), owner: ssoOwner(userB) })).status, 'created')
+      const bytesCtx = makeFocus({ options: { store: { keyActiveJobs: 100, queueActiveJobs: 100, keyActiveBytes: 5000 } } })
+      await q(`delete from osp_private.counterparty_focus_import_jobs`)
+      const big = (n) => ({ bytes: Buffer.from(JSON.stringify(parsedBook([fileRow({ inn: nextInn(), fullName: 'я'.repeat(n) })]))) })
+      await put(bytesCtx.focus, { ...big(1500), owner: userOwner(userA) }) // ≈ 3 КБ в UTF-8
+      await assert.rejects(put(bytesCtx.focus, { ...big(1500), owner: userOwner(userA) }), (e) => e.code === 'quota' && e.scope === 'user')
+      assert.equal((await put(bytesCtx.focus, { ...big(1500), owner: userOwner(userB) })).status, 'created', 'квота байтов — на сотрудника')
+    })
+
+    it('владелец проверяется до постановки: учётки нет — user_invalid без записи; неверная форма владельца — invalid_request с названием поля', async () => {
+      const ctx = makeFocus()
+      const ghost = (await one(`select gen_random_uuid() as id`)).id
+      await assert.rejects(put(ctx.focus, { ...mk(), owner: userOwner(ghost) }), (e) => e.code === 'user_invalid')
+      assert.equal(await countJobs(), 0)
+      const bad = async (owner, why) => {
+        const buf = book(mk().rows)
+        await assert.rejects(ctx.focus.enqueue({ owner, fileName: 'a.xlsx', reportDate: '2026-12-10', bytes: buf, sha256: sha(buf) }), (e) => e.code === 'invalid_request' && e.why === why, why)
+        await assert.rejects(ctx.focus.getJob({ owner, jobId: ghost }), (e) => e.code === 'invalid_request' && e.why === why, `getJob: ${why}`)
+        await assert.rejects(ctx.store.findJobByKey({ owner, idempotencyKey: 'к' }), (e) => e.code === 'invalid_request' && e.why === why, `findJobByKey: ${why}`)
+      }
+      await bad(undefined, 'owner')
+      await bad(null, 'owner')
+      await bad({ type: 'service', id: userA }, 'owner')
+      await bad({ type: 'apiKey', id: 'не-uuid' }, 'api_key_id')
+      await bad({ type: 'user', id: 'не-uuid', authSource: 'password' }, 'user_id')
+      await bad({ type: 'user', id: userA }, 'owner_auth_source')
+      await bad({ type: 'user', id: userA, authSource: 'sso' }, 'owner_auth_source')
+      await bad(ssoOwner(userA, { kcIssuer: '' }), 'owner_kc_issuer')
+      await bad(ssoOwner(userA, { kcSubject: 'не-uuid' }), 'owner_kc_subject')
+      await bad(ssoOwner(userA, { accessGrant: undefined }), 'owner_access_grant')
+      await bad({ ...userOwner(userA), kcSubject: '5b1f0c2e-7d3a-4c58-9a46-0d2e8f6b1a01' }, 'owner_fields')
+      assert.equal(await countJobs(), 0)
+    })
+
+    it('срок хранения проверяется в самом запросе: getJob и findJobByKey не видят завершённое задание после retain_until, пока уборка его не удалила', async () => {
+      const ctx = makeFocus()
+      const owners = [userOwner(userA), apiKey(keyId)]
+      for (const [i, owner] of owners.entries()) {
+        const idem = `срок-${i}`
+        const { jobId } = await put(ctx.focus, { ...mk(), owner, idem })
+        await ctx.worker.tick()
+        assert.ok(['succeeded', 'failed'].includes((await jobRow(jobId)).status))
+        assert.ok(await ctx.focus.getJob({ owner, jobId }))
+        assert.deepEqual((await ctx.store.findJobByKey({ owner, idempotencyKey: idem })).jobId, jobId)
+        await q(`update osp_private.counterparty_focus_import_jobs set retain_until = clock_timestamp() - interval '1 second' where id = $1`, [jobId])
+        assert.equal(await ctx.focus.getJob({ owner, jobId }), null, 'срок вышел — «не найдено»')
+        assert.equal(await ctx.store.findJobByKey({ owner, idempotencyKey: idem }), null)
+        assert.ok(await jobRow(jobId), 'строку фоновая уборка ещё не убрала: проверка не зависит от неё')
+      }
+    })
+
+    it('findJobByKey работает при выключенном приёме и незакреплённой границе: постановка — нет', async () => {
+      const ctx = makeFocus()
+      const { jobId } = await put(ctx.focus, { ...mk(), owner: userOwner(userA), idem: 'потеря-ответа' })
+      pin(false)
+      await assert.rejects(put(ctx.focus, { ...mk(), owner: userOwner(userA) }), (e) => e.code === 'disabled')
+      assert.deepEqual(await ctx.store.findJobByKey({ owner: userOwner(userA), idempotencyKey: 'потеря-ответа' }), { jobId, status: 'queued' })
+      assert.equal((await ctx.focus.getJob({ owner: userOwner(userA), jobId })).id, jobId)
+      const off = makeFocus({ enabled: false })
+      assert.equal((await off.store.findJobByKey({ owner: userOwner(userA), idempotencyKey: 'потеря-ответа' })).jobId, jobId)
+    })
+
+    it('потеря подтверждения COMMIT: задание сотрудника с ключом повтора находится по владельцу и ключу, без ключа — commit_uncertain', async () => {
+      const lossy = { ...app, write: async (who, fn, opts) => { await app.write(who, fn, opts); throw Object.assign(new Error('ack lost'), { code: DB_COMMIT_UNCERTAIN }) } }
+      const ctx = makeFocus({ db: lossy })
+      const withKey = await put(ctx.focus, { ...mk(), owner: userOwner(userA), idem: 'коммит-1' })
+      assert.equal(withKey.status, 'created')
+      assert.deepEqual(await ctx.store.findJobByKey({ owner: userOwner(userA), idempotencyKey: 'коммит-1' }), { jobId: withKey.jobId, status: 'queued' })
+      await assert.rejects(put(ctx.focus, { ...mk(), owner: userOwner(userA) }), (e) => e.code === 'commit_uncertain')
+    })
+
+    it('таблица заданий: «ровно один владелец» и согласованность способа входа проверяет сама база', async () => {
+      const raw = (cols) => {
+        const base = { report_date: '2026-12-10', file_name: 'a.xlsx', file_sha256: 'a'.repeat(64), file_size: 1, file_bytes: Buffer.from('x'), ...cols }
+        const names = Object.keys(base)
+        return q(`insert into osp_private.counterparty_focus_import_jobs (${names.join(', ')}) values (${names.map((_, i) => `$${i + 1}`).join(', ')}) returning id`, names.map((n) => base[n]))
+      }
+      const refused = (cols, what) => assert.rejects(raw(cols), (e) => e.code === '23514', what)
+      const sso = ssoOwner(userA)
+      const kc = { owner_auth_source: 'keycloak', owner_kc_issuer: sso.kcIssuer, owner_kc_subject: sso.kcSubject, owner_access_grant: sso.accessGrant }
+      await refused({}, 'ни одного владельца')
+      await refused({ api_key_id: keyId, user_id: userA, owner_auth_source: 'password' }, 'оба владельца')
+      await refused({ user_id: userA }, 'сотрудник без способа входа')
+      await refused({ user_id: userA, owner_auth_source: 'sso' }, 'неизвестный способ входа')
+      await refused({ user_id: userA, owner_auth_source: 'password', owner_kc_issuer: sso.kcIssuer }, 'password со связью СУ-10')
+      await refused({ user_id: userA, owner_auth_source: 'password', owner_access_grant: sso.accessGrant }, 'password с допуском')
+      await refused({ user_id: userA, ...kc, owner_access_grant: null }, 'keycloak без допуска')
+      await refused({ user_id: userA, ...kc, owner_kc_subject: null }, 'keycloak без субъекта')
+      await refused({ user_id: userA, ...kc, owner_kc_issuer: null }, 'keycloak без издателя')
+      await refused({ user_id: userA, ...kc, owner_kc_issuer: '' }, 'keycloak с пустым издателем')
+      await refused({ api_key_id: keyId, owner_auth_source: 'password' }, 'ключ API со способом входа')
+      await refused({ api_key_id: keyId, owner_kc_issuer: sso.kcIssuer }, 'ключ API с издателем')
+      assert.equal(await countJobs(), 0, 'ни одна смешанная строка не записана')
+      for (const cols of [{ api_key_id: keyId }, { user_id: userA, owner_auth_source: 'password' }, { user_id: userA, ...kc }]) await raw(cols)
+      assert.equal(await countJobs(), 3)
+      // Внешний ключ: несуществующая учётка не может владеть заданием.
+      await assert.rejects(raw({ user_id: (await one(`select gen_random_uuid() as id`)).id, owner_auth_source: 'password' }), (e) => e.code === '23503')
+    })
+
+    it('уникальность ключа повтора — отдельно у каждого типа владельца; у одного сотрудника дубль отклоняется базой', async () => {
+      const raw = (cols) => {
+        const base = { report_date: '2026-12-10', file_name: 'a.xlsx', file_sha256: 'a'.repeat(64), file_size: 1, file_bytes: Buffer.from('x'), idempotency_key: 'один', request_fingerprint: 'f', ...cols }
+        const names = Object.keys(base)
+        return q(`insert into osp_private.counterparty_focus_import_jobs (${names.join(', ')}) values (${names.map((_, i) => `$${i + 1}`).join(', ')})`, names.map((n) => base[n]))
+      }
+      await raw({ user_id: userA, owner_auth_source: 'password' })
+      await raw({ user_id: userB, owner_auth_source: 'password' })
+      await raw({ api_key_id: keyId })
+      await raw({ api_key_id: otherKeyId })
+      await assert.rejects(raw({ user_id: userA, owner_auth_source: 'password' }), (e) => e.code === '23505' && /user_idem_idx/.test(e.constraint ?? e.message))
+      await assert.rejects(raw({ api_key_id: keyId }), (e) => e.code === '23505' && /idem_idx/.test(e.constraint ?? e.message))
+      assert.equal(await countJobs(), 4)
+    })
+
+    it('удаление учётки: задания сотрудника уходят каскадом, задания ключей API целы; воркер, чьё задание исчезло, получает «захват потерян»', async () => {
+      const ctx = makeFocus()
+      const queued = await put(ctx.focus, { ...mk(), owner: userOwner(userA), idem: 'в-очереди' })
+      const other = await put(ctx.focus, { ...mk(), owner: userOwner(userB) })
+      const byKey = await put(ctx.focus, { ...mk() })
+      await q(`delete from auth.users where id = $1`, [userA])
+      assert.equal(await jobRow(queued.jobId), undefined, 'задание удалённой учётки убрано вместе с файлом')
+      assert.equal(await ctx.store.findJobByKey({ owner: userOwner(userA), idempotencyKey: 'в-очереди' }), null)
+      assert.ok(await jobRow(other.jobId) && await jobRow(byKey.jobId))
+      // Учётку удалили, пока задание выполнялось (после захвата, до применения): применение — штатный lease_lost, записи нет, воркер не падает.
+      await q(`delete from osp_private.counterparty_focus_import_jobs`)
+      const second = await seedUser()
+      const rows = mk().rows
+      const running = await put(ctx.focus, { rows, owner: userOwner(second) })
+      const claimed = await ctx.store.claim()
+      assert.equal(claimed.id, running.jobId)
+      await q(`delete from auth.users where id = $1`, [second])
+      await assert.rejects(ctx.store.apply(claimed, parsedBook(rows)), (e) => e.code === 'lease_lost')
+      assert.equal(await jobRow(running.jobId), undefined)
+      // То же через воркер: разбор в процессе, учётка удалена до применения — исход «lost», без исключения.
+      const third = await seedUser()
+      const gate = (() => { let release; const wait = new Promise((r) => { release = r }); return { wait, release } })()
+      const slow = makeFocus({ parse: async (buf) => { await gate.wait; return JSON.parse(buf.toString('utf8')) } })
+      await put(slow.focus, { rows, owner: userOwner(third) })
+      const tick = slow.worker.tick()
+      for (let i = 0; i < 200 && !(await one(`select 1 as x from osp_private.counterparty_focus_import_jobs where user_id = $1 and status = 'running'`, [third])); i++) await sleep(25)
+      await q(`delete from auth.users where id = $1`, [third])
+      gate.release()
+      assert.deepEqual((await tick).outcomes, ['lost'])
+    })
+
+    it('задание сотрудника в apply (до воркера S3): отказ owner_unsupported, файл очищен, карточки и журнал не тронуты; итог читает владелец', async () => {
+      const ctx = makeFocus()
+      for (const owner of [userOwner(userA), ssoOwner(userB)]) {
+        const card = await seedCard()
+        const auditBefore = await countAudit()
+        const { jobId, stats, job } = await importFile(ctx, { rows: [fileRow({ inn: card.inn })], owner })
+        assert.deepEqual(stats.outcomes, ['failed'])
+        assert.equal(job.status, 'failed')
+        assert.equal(job.errorCode, 'owner_unsupported')
+        assert.equal(job.result, null)
+        const raw = await jobRow(jobId)
+        assert.equal(raw.file_bytes, null, 'файл очищен')
+        assert.equal(raw.lease_token, null)
+        assert.ok(raw.retain_until > raw.finished_at)
+        assert.equal((await cardRow(card.id)).focus_data, null, 'карточка не записана')
+        assert.equal(await countAudit(), auditBefore, 'в журнале базы записей о карточках нет')
+        assert.equal(await ctx.focus.getJob({ owner: apiKey(keyId), jobId }), null, 'чужой ключ итога не видит')
+      }
+    })
+
+    it('задание ключа API в apply — как прежде: succeeded; соседнее задание сотрудника закрывается отказом, не мешая ему', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard()
+      const user = await put(ctx.focus, { ...mk(), owner: userOwner(userA) })
+      const key = await put(ctx.focus, { rows: [fileRow({ inn: card.inn })] })
+      assert.deepEqual((await ctx.worker.tick()).outcomes.slice().sort(), ['failed', 'succeeded'], 'такт разбирает очередь до конца: оба задания')
+      assert.equal((await jobRow(user.jobId)).error_code, 'owner_unsupported')
+      assert.equal((await jobRow(key.jobId)).status, 'succeeded')
+      assert.ok((await cardRow(card.id)).focus_data)
+    })
+  })
 
   // ── Захват, сверка и применение ───────────────────────────────────────────────────────────────────────
   describe('воркер: захват, сверка с реестром и атомарное применение', () => {
@@ -415,6 +689,17 @@ describe('очередь и воркер «Контур.Фокус» на нас
       const audit = (await q(`select changes::text as t from osp_private.data_audit_log where table_name = 'counterparties' and row_id = $1 and op = 'UPDATE' order by id desc limit 1`, [a.id]))[0]
       assert.ok(audit.t.includes('_hidden_columns'))
       assert.ok(!audit.t.includes('Общество «Альфа»') && !audit.t.includes(ogrn) && !audit.t.includes('Строительство'))
+      // Миграция 20270401: запись о каждой записанной карточке называет задание (параметр транзакции osp.focus_import_job), рядом с именами столбцов.
+      for (const card of [a, b, c]) {
+        const changes = JSON.parse((await q(`select changes::text as t from osp_private.data_audit_log where table_name = 'counterparties' and row_id = $1 and op = 'UPDATE' order by id desc limit 1`, [card.id]))[0].t)
+        assert.equal(changes._focus_import_job, jobId)
+        for (const name of ['focus_data', 'focus_imported_at', 'focus_report_date']) assert.ok(changes._hidden_columns.includes(name), `${name} назван среди скрытых столбцов`)
+      }
+      // Параметр действует только внутри транзакции применения: правка карточки после него в журнале задания не называет.
+      await q(`update public.counterparties set notes = 'правка после импорта' where id = $1`, [a.id])
+      const later = JSON.parse((await q(`select changes::text as t from osp_private.data_audit_log where table_name = 'counterparties' and row_id = $1 and op = 'UPDATE' order by id desc limit 1`, [a.id]))[0].t)
+      assert.equal(later._focus_import_job, undefined)
+      assert.ok(later.notes)
     })
 
     it('пакетный UPDATE не содержит inn и kpp в SET (иначе триггер инвалидации обнулил бы записанный отчёт); пишутся ровно пять столбцов', async () => {
@@ -585,13 +870,13 @@ describe('очередь и воркер «Контур.Фокус» на нас
       const pages = []
       let after = 0
       for (;;) {
-        const page = await ctx.focus.getJob({ apiKeyId: keyId, jobId, skipsAfter: after, skipsLimit: 2 })
+        const page = await ctx.focus.getJob({ owner: apiKey(keyId), jobId, skipsAfter: after, skipsLimit: 2 })
         pages.push(page.skips.items.map((s) => s.row))
         if (page.skips.nextAfter === null) break
         after = page.skips.nextAfter
       }
       assert.deepEqual(pages, [[2, 3], [4, 5], [6]])
-      assert.ok(!JSON.stringify(await ctx.focus.getJob({ apiKeyId: keyId, jobId })).includes(rows[0].inn))
+      assert.ok(!JSON.stringify(await ctx.focus.getJob({ owner: apiKey(keyId), jobId })).includes(rows[0].inn))
     })
 
     it('смена ИНН карточки между постановкой и применением (правка и «Обмен справочников»): старая запись не совпадает, отчёт очищен, новый ИНН не получает чужой отчёт', async () => {
@@ -617,7 +902,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
         const cleared = await cardRow(card.id)
         assert.equal(cleared.focus_data, null, `${how}: смена ИНН очистила отчёт`)
         await ctx.worker.tick()
-        const job = await ctx.focus.getJob({ apiKeyId: keyId, jobId })
+        const job = await ctx.focus.getJob({ owner: apiKey(keyId), jobId })
         assert.deepEqual(skipsOf(job), ['2:card_not_found'], how)
         const after = await cardRow(card.id)
         assert.equal(after.inn, newInn)
@@ -637,7 +922,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       await q(`update public.counterparties set inn = $2 where id = $1`, [card.id, other])
       gate.calls[0].resolve(parsedBook(rows))
       await ticking
-      const job = await ctx.focus.getJob({ apiKeyId: keyId, jobId })
+      const job = await ctx.focus.getJob({ owner: apiKey(keyId), jobId })
       assert.deepEqual(skipsOf(job), ['2:card_not_found'])
       assert.equal((await cardRow(card.id)).focus_data, null)
     })
@@ -665,7 +950,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       await waitForTableWait()
       await h.query('commit')
       await ticking
-      const job = await ctx.focus.getJob({ apiKeyId: keyId, jobId })
+      const job = await ctx.focus.getJob({ owner: apiKey(keyId), jobId })
       assert.deepEqual(skipsOf(job), ['2:card_ambiguous'])
       assert.equal((await cardRow(card.id)).focus_data, null)
     })
@@ -684,7 +969,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       await h.query('commit')
       const stats = await ticking
       assert.deepEqual(stats.outcomes, ['failed'])
-      const job = await ctx.focus.getJob({ apiKeyId: keyId, jobId })
+      const job = await ctx.focus.getJob({ owner: apiKey(keyId), jobId })
       assert.equal(job.status, 'failed')
       assert.equal(job.errorCode, 'api_key_invalid')
       assert.equal((await jobRow(jobId)).file_bytes, null)
@@ -702,7 +987,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       await q(`update osp_private.api_keys set expires_on = (now() at time zone 'Europe/Moscow')::date - 1 where id = $1`, [expired])
       await q(`update osp_private.api_keys set scopes = array['counterparties_read']::text[] where id = $1`, [lost])
       await ctx.worker.tick()
-      for (const [id, key] of [[j1.jobId, expired], [j2.jobId, lost]]) assert.equal((await ctx.focus.getJob({ apiKeyId: key, jobId: id })).errorCode, 'api_key_invalid')
+      for (const [id, key] of [[j1.jobId, expired], [j2.jobId, lost]]) assert.equal((await ctx.focus.getJob({ owner: apiKey(key), jobId: id })).errorCode, 'api_key_invalid')
       for (const card of [c1, c2]) assert.equal((await cardRow(card.id)).focus_data, null)
     })
 
@@ -727,7 +1012,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.equal(settledEarly, 'pending', 'отзыв не мог завершиться, пока применение держит строку ключа')
       await revoke
       assert.ok((await one(`select revoked_at from osp_private.api_keys where id = $1`, [keyId])).revoked_at)
-      assert.equal((await ctx.focus.getJob({ apiKeyId: keyId, jobId })).status, 'succeeded')
+      assert.equal((await ctx.focus.getJob({ owner: apiKey(keyId), jobId })).status, 'succeeded')
     })
 
     it('перехват попытки во время ожидания блокировки: запоздавшая попытка не пишет ничего, перехватившая завершает задание', async () => {
@@ -950,7 +1235,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.deepEqual([raw.status, raw.attempts, raw.result], ['queued', 0, { deferrals: 1 }], 'попытка возвращена, отложение посчитано')
       assert.ok(raw.not_before > new Date(), 'повтор с задержкой')
       assert.ok(raw.file_bytes)
-      assert.equal((await ctx.focus.getJob({ apiKeyId: keyId, jobId })).result, null, 'внутренний счётчик отложений наружу не идёт')
+      assert.equal((await ctx.focus.getJob({ owner: apiKey(keyId), jobId })).result, null, 'внутренний счётчик отложений наружу не идёт')
       await dueNow(jobId)
       assert.deepEqual((await ctx.worker.tick()).outcomes, ['succeeded'])
       const after = await cardRow(card.id)
@@ -1154,7 +1439,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
         assert.equal(warns.length, 1)
         assert.equal(warns[0][1].reason, 'schema_missing')
         await assert.rejects(put(ctx.focus, { rows: [fr(nextInn())] }), (e) => e.code === 'schema_missing')
-        await assert.rejects(ctx.focus.getJob({ apiKeyId: keyId, jobId: '00000000-0000-4000-8000-000000000000' }), (e) => e.code === 'schema_missing')
+        await assert.rejects(ctx.focus.getJob({ owner: apiKey(keyId), jobId: '00000000-0000-4000-8000-000000000000' }), (e) => e.code === 'schema_missing')
       } finally { await bare.close() }
     })
 

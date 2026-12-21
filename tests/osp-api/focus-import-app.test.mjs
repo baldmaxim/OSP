@@ -54,7 +54,7 @@ describe('osp-api: импорт «Контур.Фокус» в службе', { 
       assert.equal(s.app.focusImport.gate.enabled, false)
       assert.deepEqual(s.app.focusImport.gate.resolve(), { ok: false, reason: 'flag_off' })
       const buf = Buffer.from('x')
-      await assert.rejects(s.app.focusImport.enqueue({ apiKeyId: '11111111-1111-4111-8111-111111111111', fileName: 'a.xlsx', reportDate: '2026-12-10', bytes: buf, sha256: crypto.createHash('sha256').update(buf).digest('hex') }),
+      await assert.rejects(s.app.focusImport.enqueue({ owner: { type: 'apiKey', id: '11111111-1111-4111-8111-111111111111' }, fileName: 'a.xlsx', reportDate: '2026-12-10', bytes: buf, sha256: crypto.createHash('sha256').update(buf).digest('hex') }),
         (e) => e.code === 'disabled' && e.reason === 'flag_off')
       await sleep(150)
       assert.equal(onlyCleanup(s.calls), true, `выключенный импорт: только уборка (${JSON.stringify(s.calls)})`)

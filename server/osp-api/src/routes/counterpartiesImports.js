@@ -202,7 +202,7 @@ function importFailure(err, store) {
       if (err.why === 'report_date_future') return bad(TEXT.dateFuture)
       if (err.why === 'idempotency_key') return bad(TEXT.idempotency)
       if (err.why === 'bytes') return bad(TEXT.tooLarge(o.maxFileBytes), 413)
-      return null // api_key_id, sha256 — ошибка кода, не клиента
+      return null // owner (api_key_id, user_id, owner_*), sha256 — ошибка кода, не клиента
     }
     default: return null
   }
@@ -316,7 +316,7 @@ export function registerCounterpartiesImports(app, { db, apiKeys, limiters, isRe
     const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
     let result
     try {
-      result = await focus.enqueue({ apiKeyId: request.counterparties.key.id, idempotencyKey, fileName, reportDate, bytes, sha256 }, { signal })
+      result = await focus.enqueue({ owner: { type: 'apiKey', id: request.counterparties.key.id }, idempotencyKey, fileName, reportDate, bytes, sha256 }, { signal })
     } catch (err) {
       const failure = importFailure(err, focus.store)
       if (failure) return refuse(uploadGuard, request, reply, failure)
@@ -329,7 +329,7 @@ export function registerCounterpartiesImports(app, { db, apiKeys, limiters, isRe
     // Повтор: задание уже есть — отдаём его текущий статус (оно могло уже завершиться).
     let current
     try {
-      current = await focus.getJob({ apiKeyId: request.counterparties.key.id, jobId: result.jobId, skipsLimit: 1 })
+      current = await focus.getJob({ owner: { type: 'apiKey', id: request.counterparties.key.id }, jobId: result.jobId, skipsLimit: 1 })
     } catch (err) {
       if (dbDown(request, reply, err, uploadGuard)) return reply
       throw err
@@ -401,7 +401,7 @@ export function registerCounterpartiesImports(app, { db, apiKeys, limiters, isRe
         if (!focus) return refuse(readGuard, request, reply, { status: 503, code: 'OSP_IMPORT_DISABLED', text: TEXT.disabled, retry: RETRY_AFTER_SECONDS, reason: 'import_disabled' })
         let job
         try {
-          job = await focus.getJob({ apiKeyId: request.counterparties.key.id, jobId: request.params.jobId.toLowerCase(), skipsAfter: query.data.skipsAfter ?? 0, skipsLimit: query.data.skipsLimit ?? 100 })
+          job = await focus.getJob({ owner: { type: 'apiKey', id: request.counterparties.key.id }, jobId: request.params.jobId.toLowerCase(), skipsAfter: query.data.skipsAfter ?? 0, skipsLimit: query.data.skipsLimit ?? 100 })
         } catch (err) {
           const failure = importFailure(err, focus.store)
           if (failure) return refuse(readGuard, request, reply, failure)
