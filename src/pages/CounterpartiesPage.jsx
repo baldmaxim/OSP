@@ -22,7 +22,7 @@ const SELF_REGISTERED_HINT = 'Компанию завели по заявке с
 import { docTitle } from '../utils/counterpartyDocs'
 import { counterpartySearchIndex, searchCounterparties } from '../utils/counterpartySearch'
 import CounterpartyGeneralTab from '../components/counterparty/CounterpartyGeneralTab'
-import { CounterpartyFocusTab } from '../components/counterparty/focus'
+import { CounterpartyFocusTab, clearFocusStore } from '../components/counterparty/focus'
 import { loadCounterpartyContractSummary, loadCounterpartySiteAccounts } from '../services/counterpartyContracts'
 import {
   compareByNumber, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingSiteAccounts,
@@ -1659,6 +1659,9 @@ function CounterpartiesPage() {
   const vatSupported = counterparties.length === 0 || Object.prototype.hasOwnProperty.call(counterparties[0], 'vat_exempt')
   // Карточка открыта со снимком строки; правки (примечание, НДС) идут в список — показываем свежую.
   const detailCpLive = detailCp ? (counterpartyById.get(detailCp.id) || detailCp) : null
+  // Отчёт «Контур.Фокус» живёт, пока открыта карточка (вкладки сменяются — отчёт остаётся); закрыли или открыли другую — забыт.
+  const detailCpId = detailCp?.id ?? null
+  useEffect(() => () => clearFocusStore(), [detailCpId])
 
   return (
     <div className="counterparties-page">

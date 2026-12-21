@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { setImmediate } from 'node:timers'
-import { createFocusLoader } from '../../src/components/counterparty/focus/focusLoader.js'
+import { BACKOFF_EVERY, createFocusLoader } from '../../src/components/counterparty/focus/focusLoader.js'
+import { IDLE_EVERY } from '../../src/api/tablePolling.js'
 import { emitFocusImportApplied, subscribeFocusImportApplied } from '../../src/components/counterparty/focus/focusEvents.js'
 
 const CARD = 'cp-a'
@@ -13,16 +14,17 @@ const failure = (status, code = null, extra = {}) => Object.assign(new Error(`с
 
 // Транспорт с ручным управлением ответами: каждый вызов — отложенный ответ; отмена по сигналу рвёт запрос, как fetch.
 // ignoreAbort — транспорт, не заметивший отмену: ответ всё равно приходит (так проверяется защита самого загрузчика).
-function harness(cardId = CARD, { ignoreAbort = false } = {}) {
+function harness(cardId = CARD, { ignoreAbort = false, initial } = {}) {
   const calls = []
   const views = []
+  const states = []
   const getCard = (id, { version, signal } = {}) => new Promise((resolve, reject) => {
     const call = { id, version, signal, resolve, reject }
     calls.push(call)
     if (!ignoreAbort) signal?.addEventListener('abort', () => reject(new DOMException('Запрос отменён', 'AbortError')))
   })
-  const loader = createFocusLoader({ getCard, cardId, onChange: (view) => views.push(view) })
-  return { calls, views, loader, last: () => views.at(-1), tick: () => new Promise((resolve) => setImmediate(resolve)) }
+  const loader = createFocusLoader({ getCard, cardId, initial, onChange: (view) => views.push(view), onState: (state) => states.push(state) })
+  return { calls, views, states, loader, last: () => views.at(-1), tick: () => new Promise((resolve) => setImmediate(resolve)) }
 }
 
 describe('Загрузчик «Контур.Фокус»: первое чтение', () => {
@@ -339,5 +341,159 @@ describe('Загрузчик «Контур.Фокус»: отмена и зап
       console.error = quiet
     }
     assert.equal(reached, true)
+  })
+})
+
+describe('Загрузчик «Контур.Фокус»: память открытой карточки', () => {
+  it('отчёт из памяти показан сразу, первое чтение идёт сверкой по его version', async () => {
+    const h = harness(CARD, { initial: { status: 'ready', report: REPORT_1, version: 'v1' } })
+    assert.deepEqual(h.loader.snapshot(), { status: 'ready', report: REPORT_1 })
+    h.loader.load()
+    assert.equal(h.calls[0].version, 'v1')
+    h.calls[0].resolve({ id: CARD, version: 'v1', unchanged: true })
+    await h.tick()
+    assert.deepEqual(h.loader.snapshot(), { status: 'ready', report: REPORT_1 })
+    assert.equal(h.views.length, 0, 'экран не перерисовывается')
+    assert.equal(h.states.length, 0, 'и память не переписывается')
+  })
+
+  it('изменившийся отчёт заменяет память целиком, версия в состоянии обновляется', async () => {
+    const h = harness(CARD, { initial: { status: 'ready', report: REPORT_1, version: 'v1' } })
+    h.loader.load()
+    h.calls[0].resolve(ready(REPORT_2, 'v2'))
+    await h.tick()
+    assert.deepEqual(h.states, [{ status: 'ready', report: REPORT_2, version: 'v2' }])
+  })
+
+  it('смена одной лишь версии при том же состоянии тоже попадает в память («нет отчёта» → «нет отчёта»)', async () => {
+    const h = harness(CARD, { initial: { status: 'empty', report: null, version: 'v1' } })
+    h.loader.load()
+    h.calls[0].resolve({ id: CARD, version: 'v2', state: 'empty', report: null })
+    await h.tick()
+    assert.deepEqual(h.states, [{ status: 'empty', report: null, version: 'v2' }])
+    assert.equal(h.views.length, 0)
+  })
+
+  it('403, 404 и «Повторить» меняют состояние на не-данные: память можно очистить', async () => {
+    const h = harness(CARD, { initial: { status: 'ready', report: REPORT_1, version: 'v1' } })
+    h.loader.load()
+    h.calls[0].reject(failure(403))
+    await h.tick()
+    assert.equal(h.states.at(-1).status, 'forbidden')
+    assert.equal(h.states.at(-1).version, null)
+    h.loader.retry()
+    assert.equal(h.states.at(-1).status, 'loading')
+  })
+
+  it('«ready» без отчёта и чужие состояния в памяти не принимаются — загрузчик начинает с загрузки', () => {
+    for (const initial of [{ status: 'ready', report: null, version: 'v1' }, { status: 'error', report: null, version: 'v1' }, { status: 'weird' }]) {
+      const h = harness(CARD, { initial })
+      assert.deepEqual(h.loader.snapshot(), { status: 'loading', report: null })
+    }
+  })
+})
+
+describe('Загрузчик «Контур.Фокус»: темп сверки', () => {
+  async function shown(h) {
+    h.loader.load()
+    h.calls.at(-1).resolve(ready(REPORT_1, 'v1'))
+    await h.tick()
+  }
+  const ticks = (h, count, options) => { for (let i = 0; i < count; i += 1) h.loader.poll({ interval: true, ...options }) }
+
+  it('оставленная без действий вкладка сверяется каждый IDLE_EVERY-й такт, как опрос таблиц', async () => {
+    const h = harness()
+    await shown(h)
+    ticks(h, IDLE_EVERY * 2, { idle: true })
+    // Ответы не приходят, поэтому дубли склеены; считаем отправленные запросы по отменам: сверка одна на пять тактов.
+    assert.equal(h.calls.length, 2, 'один запрос из первых IDLE_EVERY тактов — и он ещё ожидает ответа')
+    h.calls[1].resolve({ id: CARD, version: 'v1', unchanged: true })
+    await h.tick()
+    ticks(h, IDLE_EVERY - 1, { idle: true })
+    assert.equal(h.calls.length, 2, 'в пределах следующей пятёрки — молчание до пятого такта')
+    ticks(h, 1, { idle: true })
+    assert.equal(h.calls.length, 3)
+  })
+
+  it('на каждом такте при действиях пользователя — сверка; ожившая вкладка сразу возвращается к обычному темпу', async () => {
+    const h = harness()
+    await shown(h)
+    ticks(h, 3, { idle: true })
+    assert.equal(h.calls.length, 1, 'три такта простоя ещё ничего не отправили')
+    h.loader.poll({ interval: true, idle: false })
+    assert.equal(h.calls.length, 2)
+    h.calls[1].resolve({ id: CARD, version: 'v1', unchanged: true })
+    await h.tick()
+    h.loader.poll({ interval: true, idle: false })
+    assert.equal(h.calls.length, 3, 'счёт простоя сброшен действием пользователя')
+  })
+
+  it('простой не замедляет первое чтение и повтор после сбоя', async () => {
+    const h = harness()
+    h.loader.load()
+    h.calls[0].reject(failure(500))
+    await h.tick()
+    h.loader.poll({ interval: true, idle: true })
+    assert.equal(h.calls.length, 2, 'в «error» без данных простой такты не пропускает')
+  })
+
+  it('«error» при недоступном сервере: отступ BACKOFF_EVERY тактов, возврат из фона и «Повторить» его снимают', async () => {
+    const reasons = [failure(0, null, { network: true, unavailable: true }), failure(503, 'OSP_FOCUS_UNAVAILABLE', { unavailable: true }), failure(502, null, { unavailable: true }), failure(401, null)]
+    for (const reason of reasons) {
+      const h = harness()
+      h.loader.load()
+      h.calls[0].reject(reason)
+      await h.tick()
+      assert.equal(h.last().status, 'error')
+      ticks(h, BACKOFF_EVERY - 1)
+      assert.equal(h.calls.length, 1, `${reason.status}: до пятого такта запросов нет`)
+      h.loader.poll({ interval: true })
+      assert.equal(h.calls.length, 2, `${reason.status}: на пятом такте — один запрос`)
+      h.calls[1].reject(reason)
+      await h.tick()
+
+      // Вернулись из фона: сразу запрос, и темп снова обычный.
+      h.loader.poll()
+      assert.equal(h.calls.length, 3, 'возврат из фона не ждёт тактов')
+      h.calls[2].reject(failure(500))
+      await h.tick()
+      h.loader.poll({ interval: true })
+      assert.equal(h.calls.length, 4, 'после прочего сбоя (500) отступа нет')
+    }
+  })
+
+  it('401 с кодом сессии и 500 — не отступ: сверка каждый такт', async () => {
+    for (const reason of [failure(500), failure(401, 'OSP_SESSION_REVOKED'), failure(429)]) {
+      const h = harness()
+      h.loader.load()
+      h.calls[0].reject(reason)
+      await h.tick()
+      h.loader.poll({ interval: true })
+      assert.equal(h.calls.length, 2, String(reason.status))
+    }
+  })
+
+  it('«Повторить» снимает отступ и после успеха он не возвращается', async () => {
+    const h = harness()
+    h.loader.load()
+    h.calls[0].reject(failure(503, 'OSP_FOCUS_UNAVAILABLE', { unavailable: true }))
+    await h.tick()
+    h.loader.poll({ interval: true })
+    assert.equal(h.calls.length, 1, 'отступ действует')
+    h.loader.retry()
+    h.calls[1].reject(failure(500))
+    await h.tick()
+    h.loader.poll({ interval: true })
+    assert.equal(h.calls.length, 3, 'после «Повторить» и обычного сбоя — каждый такт')
+  })
+
+  it('отступ действует только в «error»: показанный отчёт сверяется в обычном темпе даже при недоступном сервере', async () => {
+    const h = harness()
+    await shown(h)
+    h.loader.poll({ interval: true })
+    h.calls[1].reject(failure(503, 'OSP_FOCUS_UNAVAILABLE', { unavailable: true }))
+    await h.tick()
+    h.loader.poll({ interval: true })
+    assert.equal(h.calls.length, 3)
   })
 })

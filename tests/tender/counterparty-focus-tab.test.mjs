@@ -106,13 +106,30 @@ describe('Карточка контрагента: вкладка «Контур
       await page.clock.fastForward(POLL_MS * 3)
       assert.equal((await cardRequests(page)).length, 1, 'на другой вкладке сверок нет')
 
-      // Вернулись — один новый запрос без версии (вкладка читает отчёт заново), затем закрыли карточку — сверок нет.
+      // Вернулись в той же карточке: отчёт виден сразу (он в памяти открытой карточки), а запрос — сверка по version.
+      await page.evaluate(() => window.__focusFake.hold('cp-1'))
       await openTab(page)
-      await waitState(page, 'ready')
-      assert.equal((await cardRequests(page)).length, 2)
+      assert.equal(await state(page), 'ready', 'отчёт показан без загрузки')
+      assert.match(await statusText(page), /вымышленный отчёт cp-1/)
+      await page.waitForFunction(() => window.__focusFake.held('cp-1') === 1)
+      assert.equal((await cardRequests(page))[1].version, first[0].answerVersion, 'запрос несёт version из памяти карточки')
+      await page.evaluate(() => window.__focusFake.release('cp-1'))
+      await page.waitForFunction(() => window.__focusStats.card('cp-1')[1].status === 200)
+      assert.equal((await cardRequests(page))[1].unchanged, true)
+      assert.equal(await state(page), 'ready')
+
+      // Закрыли карточку — память очищена и сверок нет; открыли снова — загрузка и запрос без версии.
       await closeCard(page)
       await page.clock.fastForward(POLL_MS * 3)
       assert.equal((await cardRequests(page)).length, 2, 'после закрытия карточки сверок нет')
+      await page.evaluate(() => window.__focusFake.hold('cp-1'))
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      assert.equal(await state(page), 'loading', 'память прежней карточки очищена закрытием')
+      await page.waitForFunction(() => window.__focusFake.held('cp-1') === 1)
+      assert.equal((await cardRequests(page))[2].version, null)
+      await page.evaluate(() => window.__focusFake.release('cp-1'))
+      await waitState(page, 'ready')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -177,6 +194,39 @@ describe('Карточка контрагента: вкладка «Контур
     } finally { await close() }
   })
 
+  it('второе направление расхождения ИНН: в списке ИНН пуст, на сервере он есть — отчёт показан, вкладка не сбрасывается', async () => {
+    const { page, errors, close } = await openPage(q(), { clock: true })
+    try {
+      // ИНН убран через форму реестра: список страницы знает карточку без ИНН.
+      await page.locator('table.compact-table tr.table-row', { hasText: 'Подрядчик 05' }).locator('.btn-action-card').click()
+      await page.locator('form input[placeholder="1234567890"]').waitFor()
+      await page.locator('form input[placeholder="1234567890"]').fill('')
+      await page.evaluate(() => document.querySelector('form button[type="submit"].btn-primary').click())
+      await page.locator('form input[placeholder="1234567890"]').waitFor({ state: 'detached' })
+      await page.waitForFunction(() => window.__fakeDb.counterparties.find((c) => c.id === 'cp-5').inn === '')
+
+      await openCard(page, 'Подрядчик 05')
+      assert.equal(await page.locator('.cp-detail-header .cp-detail-inn', { hasText: 'ИНН' }).count(), 0, 'в карточке страницы ИНН пуст')
+      await openTab(page)
+      await waitState(page, 'no-inn')
+
+      // На сервере ИНН и отчёт появились (правка в другом окне, импорт): страница об этом не знает.
+      await page.evaluate((inn) => {
+        window.__fakeDb.counterparties.find((c) => c.id === 'cp-5').inn = inn
+        window.__focusFake.setReport('cp-5', window.__focusFake.report('cp-5'))
+      }, NEW_INN)
+      await page.clock.fastForward(POLL_MS)
+      await waitState(page, 'ready')
+      const requests = await cardRequests(page, 'cp-5')
+      assert.equal(requests.length, 2, 'одна сверка, без повторного чтения с нуля')
+      assert.ok(requests[1].version, 'сверка шла по version')
+      assert.equal(await page.locator('.cp-detail-header .cp-detail-inn', { hasText: 'ИНН' }).count(), 0, 'список страницы по-прежнему без ИНН')
+      await page.locator('.cpf-details > summary').click()
+      assert.equal(await page.locator('.cpf-details dt', { hasText: /^ИНН$/ }).locator('xpath=following-sibling::dd[1]').innerText(), NEW_INN)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('невидимая страница не сверяется; возврат из фона — сразу одна сверка, без дублей от visibilitychange и focus', async () => {
     const { page, errors, close } = await openPage(q(), { clock: true })
     try {
@@ -222,6 +272,33 @@ describe('Карточка контрагента: вкладка «Контур
       assert.match(await statusText(page), /вымышленный отчёт cp-2/, 'запоздалый ответ по А не показан')
       assert.equal(await page.locator('.cpf', { hasText: 'cp-1' }).count(), 0)
       assert.equal((await cardRequests(page, 'cp-2')).length, 1)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('переход А → Б: транспорт не заметил отмену — ответ по А всё равно приходит, но не показывается', async () => {
+    const { page, errors, close } = await openPage(q())
+    try {
+      await page.evaluate(() => window.__focusFake.hold('cp-1', { ignoreAbort: true }))
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'loading')
+      await page.waitForFunction(() => window.__focusFake.held('cp-1') === 1)
+
+      await closeCard(page)
+      assert.equal(await page.evaluate(() => window.__focusFake.held('cp-1')), 1, 'транспорт запрос не снял')
+      await openCard(page, 'Подрядчик 02')
+      await openTab(page)
+      await waitState(page, 'ready')
+      assert.match(await statusText(page), /вымышленный отчёт cp-2/)
+
+      await page.evaluate(() => window.__focusFake.release('cp-1'))
+      await page.waitForFunction(() => window.__focusStats.card('cp-1')[0].status === 200)
+      await page.waitForTimeout(300)
+      assert.equal((await cardRequests(page, 'cp-1'))[0].status, 200, 'ответ по А был доставлен')
+      assert.match(await statusText(page), /вымышленный отчёт cp-2/, 'на экране только Б')
+      assert.equal(await page.locator('.cpf', { hasText: 'cp-1' }).count(), 0)
+      assert.equal(await state(page), 'ready')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -335,6 +412,8 @@ describe('Карточка контрагента: вкладка «Контур
       assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('cpf-state')), true, 'фокус на блоке состояния')
       await page.evaluate(() => window.__focusFake.release('cp-1'))
       await waitState(page, 'ready')
+      assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.cpf')), true, 'после успешного повтора фокус внутри вкладки, а не в начале страницы')
+      assert.equal(await page.evaluate(() => document.activeElement === document.body), false)
       assert.equal((await cardRequests(page, 'cp-1')).length, 2)
 
       // Сетевой сбой — тоже «error» с повтором.
@@ -373,6 +452,75 @@ describe('Карточка контрагента: вкладка «Контур
       const last = (await cardRequests(page, 'cp-1')).at(-1)
       assert.ok(last.version, 'версия сохранена')
       assert.equal(last.unchanged, true)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('оставленная без действий вкладка сверяется реже, действие пользователя возвращает обычный темп', async () => {
+    const { page, errors, close } = await openPage(q(), { clock: true })
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      assert.equal((await cardRequests(page, 'cp-1')).length, 1)
+
+      // Пять минут без нажатий — вкладка «оставлена» (признак опроса таблиц). Десять тактов — две сверки, а не десять.
+      await page.clock.fastForward(5 * 60_000 + 2000)
+      for (let i = 0; i < 9; i += 1) await page.clock.fastForward(POLL_MS)
+      await page.waitForTimeout(200)
+      assert.equal((await cardRequests(page, 'cp-1')).length, 3, 'на десять тактов простоя — две сверки')
+
+      // Действие пользователя — следующий такт сверяет сразу.
+      await page.evaluate(() => window.dispatchEvent(new Event('keydown')))
+      await page.clock.fastForward(POLL_MS)
+      await page.waitForFunction(() => window.__focusStats.card('cp-1').length === 4)
+      assert.equal(await state(page), 'ready')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('сервер недоступен: в «error» сверка реже; возврат из фона и «Повторить» повторяют сразу', async () => {
+    for (const failure of [{ status: 503, code: 'OSP_FOCUS_UNAVAILABLE' }, { status: 401 }]) {
+      const { page, errors, close } = await openPage(q(), { clock: true })
+      try {
+        await page.evaluate((f) => window.__focusFake.fail('cp-1', f), failure)
+        await openCard(page, 'Подрядчик 01')
+        await openTab(page)
+        await waitState(page, 'error')
+        assert.equal((await cardRequests(page, 'cp-1')).length, 1)
+
+        for (let i = 0; i < 4; i += 1) await page.clock.fastForward(POLL_MS)
+        await page.waitForTimeout(200)
+        assert.equal((await cardRequests(page, 'cp-1')).length, 1, `${failure.status}: четыре такта отступа без запросов`)
+        await page.clock.fastForward(POLL_MS)
+        await page.waitForFunction(() => window.__focusStats.card('cp-1').length === 2)
+
+        // Вернулись из фона — сразу запрос, без ожидания тактов.
+        await setVisibility(page, 'visible')
+        await page.waitForFunction(() => window.__focusStats.card('cp-1').length === 3)
+
+        // Сервер ожил, «Повторить» — сразу.
+        await page.evaluate(() => window.__focusFake.fail('cp-1', null))
+        await page.locator('.cpf-retry').click()
+        await waitState(page, 'ready')
+        assert.equal((await cardRequests(page, 'cp-1')).length, 4)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    }
+  })
+
+  it('старый портал (вход Supabase): отчёт не запрашивается, вкладка сообщает, где отчёты доступны', async () => {
+    const { page, errors, close } = await openPage(q('focusOldPortal=1'), { clock: true })
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'unsupported')
+      assert.equal((await page.locator('.cpf').innerText()).trim(), 'Отчёты Контур.Фокуса доступны в новом портале.')
+      assert.equal(await page.locator('.cpf button').count(), 0, 'повторять нечего')
+      await page.clock.fastForward(POLL_MS * 3)
+      await setVisibility(page, 'visible')
+      await page.waitForTimeout(300)
+      assert.equal((await cardRequests(page)).length, 0, 'ни при открытии, ни по интервалу, ни при возврате из фона запросов нет')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -540,10 +688,10 @@ describe('Карточка контрагента: вкладка «Контур
         assert.deepEqual(errors, [])
       } finally { await close() }
     }
-    const line = (r) => `${String(r.cps).padStart(3)} карточек | ${r.step.padEnd(31)} | запросов отчёта: ${r.focusRequests} | байт ответа: ${String(r.focusBytes).padStart(4)} | запросов данных страницы: ${String(r.dataRequests).padStart(2)} | ${String(r.ms).padStart(5)} мс`
+    const line = (r) => `${String(r.cps).padStart(3)} карточек | ${r.step.padEnd(31)} | запросов отчёта: ${r.focusRequests} | байт ответа: ${String(r.focusBytes).padStart(4)} | запросов данных страницы: ${String(r.dataRequests).padStart(2)} (байты не измерены) | ${String(r.ms).padStart(5)} мс`
     const table = rows.map(line).join('\n')
-    t.diagnostic(`Замеры на стенде (байты — тело ответа синтетического сервера, без сжатия; задержка сети 0):\n${table}`)
-    console.log(`# Замеры на стенде (байты — тело ответа синтетического сервера, без сжатия; задержка сети 0):\n${table.split('\n').map((l) => `# ${l}`).join('\n')}`)
+    t.diagnostic(`Замеры на стенде (байты — тело ответа синтетического сервера, без сжатия; байты запросов данных страницы не измерены: подмена шлюза их не считает; задержка сети 0):\n${table}`)
+    console.log(`# Замеры на стенде (байты — тело ответа синтетического сервера, без сжатия; байты запросов данных страницы не измерены: подмена шлюза их не считает; задержка сети 0):\n${table.split('\n').map((l) => `# ${l}`).join('\n')}`)
     for (const cps of [6, 200]) {
       const full = rows.find((r) => r.cps === cps && r.step.startsWith('открытие вкладки'))
       const unchanged = rows.find((r) => r.cps === cps && r.step.startsWith('сверка «не'))

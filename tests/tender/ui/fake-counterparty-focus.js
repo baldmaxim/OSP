@@ -7,12 +7,15 @@
 //
 // Параметры адреса стенда:
 //   focusReady=cp-1,cp-2 — у этих карточек отчёт уже есть (у остальных — «нет отчёта»);
-//   focusLatency=N       — задержка ответов, мс (по умолчанию 0; при page.clock — не использовать, ответы удерживает hold).
+//   focusLatency=N       — задержка ответов, мс (по умолчанию 0; при page.clock — не использовать, ответы удерживает hold);
+//   focusOldPortal=1     — «старый портал» (вход Supabase): counterpartyFocusAvailable() — false, вкладка отчёт не запрашивает.
 // Управление из теста — window.__focusFake:
 //   setReport(id, report | null) — положить/убрать отчёт карточки (version меняется); report(id, patch) — вымышленный отчёт;
 //   bump(id)                     — только новая version (карточка «изменилась» без правки отчёта);
 //   fail(id, { status, code } | { network: true } | { idle: true } | null) — ответ-сбой на запросы карточки (null — снять);
-//   hold(id) / release(id)       — удержать ответы по карточке / отдать все удержанные; held(id) — сколько удержано;
+//   hold(id, { ignoreAbort }) / release(id) — удержать ответы по карточке / отдать все удержанные; held(id) — сколько удержано.
+//                                   По умолчанию отмена запроса снимает его с удержания (как fetch); ignoreAbort — транспорт отмену
+//                                   не заметил: запрос остаётся и после release получает ответ (запоздалый ответ прежней области);
 //   importApplied()              — событие среза «импорт применён» (вкладка перечитывает отчёт);
 //   jobs, setJob(jobId, patch), user() — ход заданий импорта (для шага C2) и UUID вошедшего.
 // Учёт запросов — window.__focusStats: requests[{ kind: 'card'|'import'|'job'|'find', id, version (запрошенная), answerVersion, status, bytes, unchanged, held, at }],
@@ -169,18 +172,27 @@ async function fakeFetch(input, init = {}) {
   const card = entry.kind === 'card' ? cardOf(entry.id) : null
   if (card?.hold) {
     record.held = true
+    const ignoreAbort = card.hold.ignoreAbort === true
+    let lateAbort = false
     await new Promise((resolve, reject) => {
       const item = { resolve }
       card.held.push(item)
       signal?.addEventListener('abort', () => {
+        if (ignoreAbort) { lateAbort = true; return }
         card.held = card.held.filter((h) => h !== item)
         reject(new DOMException('Запрос отменён', 'AbortError'))
       })
     })
+    // Транспорт, не заметивший отмену, всё равно доставляет ответ: клиент отвечает за него сам.
+    if (lateAbort) return deliver(record, result, thrown)
   }
   if (LATENCY) await wait(LATENCY, signal)
   else await Promise.resolve()
   if (signal?.aborted) throw new DOMException('Запрос отменён', 'AbortError')
+  return deliver(record, result, thrown)
+}
+
+function deliver(record, result, thrown) {
   if (thrown) throw thrown
   record.status = result.status
   record.bytes = result.bytes
@@ -194,10 +206,10 @@ window.__focusFake = {
   report: makeReport,
   bump(id) { cardOf(id).version = nextVersion() },
   fail(id, error) { cardOf(id).error = error },
-  hold(id) { cardOf(id).hold = true },
+  hold(id, options = {}) { cardOf(id).hold = { ignoreAbort: options.ignoreAbort === true } },
   release(id) {
     const card = cardOf(id)
-    card.hold = false
+    card.hold = null
     const items = card.held
     card.held = []
     for (const item of items) item.resolve()
@@ -210,3 +222,5 @@ window.__focusFake = {
 }
 
 export const counterpartyFocus = createCounterpartyFocusClient({ fetchImpl: fakeFetch })
+// Как в src/api/counterpartyFocus.js: отчёты есть только на новом портале; ?focusOldPortal=1 — «старый портал».
+export const counterpartyFocusAvailable = () => !params.has('focusOldPortal')

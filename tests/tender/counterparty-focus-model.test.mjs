@@ -163,7 +163,7 @@ describe('Состояния вкладки «Контур.Фокус»', () => 
   const report = { reportDate: '2026-12-17' }
 
   it('Принимает состояние от сервера как есть, отчёт нужен только для «ready»', () => {
-    for (const status of ['no-inn', 'empty', 'loading', 'unavailable', 'forbidden', 'error']) {
+    for (const status of ['no-inn', 'empty', 'loading', 'unavailable', 'forbidden', 'unsupported', 'error']) {
       assert.equal(getFocusState({ status }), status)
       assert.equal(getFocusState({ status, report }), status, 'отчёт не меняет состояние-сообщение')
     }
@@ -190,6 +190,7 @@ describe('Состояния вкладки «Контур.Фокус»', () => 
       loading: 'Загружаем отчёт…',
       unavailable: 'Карточка недоступна: возможно, её уже удалили.',
       forbidden: 'Нет прав на просмотр отчёта Контур.Фокуса.',
+      unsupported: 'Отчёты Контур.Фокуса доступны в новом портале.',
       error: 'Не удалось прочитать отчёт Контур.Фокуса.',
     })
     assert.equal(Object.hasOwn(FOCUS_STATE_TEXT, 'not-found'), false)

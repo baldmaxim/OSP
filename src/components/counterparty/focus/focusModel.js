@@ -1,5 +1,5 @@
 /**
- * @typedef {'no-inn' | 'empty' | 'loading' | 'unavailable' | 'forbidden' | 'error' | 'ready'} FocusState
+ * @typedef {'no-inn' | 'empty' | 'loading' | 'unavailable' | 'forbidden' | 'unsupported' | 'error' | 'ready'} FocusState
  * @typedef {'critical' | 'warning' | 'positive' | 'neutral'} FocusCheckTone
  * @typedef {string} CalendarDate Дата в формате YYYY-MM-DD.
  * @typedef {string} Rubles Десятичная строка в рублях без разделителей групп, с точкой перед дробью.
@@ -69,6 +69,7 @@ export const FOCUS_STATE_TEXT = {
   loading: 'Загружаем отчёт…',
   unavailable: 'Карточка недоступна: возможно, её уже удалили.',
   forbidden: 'Нет прав на просмотр отчёта Контур.Фокуса.',
+  unsupported: 'Отчёты Контур.Фокуса доступны в новом портале.',
   error: 'Не удалось прочитать отчёт Контур.Фокуса.',
 }
 

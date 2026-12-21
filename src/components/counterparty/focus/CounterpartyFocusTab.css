@@ -57,6 +57,7 @@
 }
 
 .cpf .cpf-state > .sh-notice { align-self: stretch; }
+.cpf:focus,
 .cpf .cpf-state:focus { outline: none; }
 
 .cpf .cpf-state > button.btn-secondary {

@@ -6,12 +6,19 @@
 // Состояния: loading → ready | empty | no-inn (ответ сервера), forbidden (403), unavailable (404 OSP_NOT_FOUND), error (сбой
 // первого чтения). Сбой при сверке уже показанного отчёта состояние не меняет: сервер недостижим, но отзыв права или
 // удаление карточки ему не подтверждены. Синтетический 401 простоя (error.idle) — пауза: ничего не меняется.
+//
+// Частота сверки по интервалу (poll({ interval: true })): у оставленной без действий вкладки — каждый IDLE_EVERY-й такт, как у
+// опроса таблиц (tablePolling.js); в «error» при недоступном сервере (сеть, 502–504, 404 без кода) или 401 без кода — каждый
+// BACKOFF_EVERY-й такт, пока не вернулись из фона (poll() без interval) или не нажали «Повторить»; закрытые состояния (403, 404)
+// по интервалу не опрашиваются вовсе.
 import { NOT_FOUND_CODE } from '../../../api/counterpartyFocusClient.js'
+import { IDLE_EVERY } from '../../../api/tablePolling.js'
 
 // Состояния, в которых у клиента есть версия: по ней серверу достаточно ответить «не изменилось».
-const DATA_STATES = new Set(['ready', 'empty', 'no-inn'])
+export const DATA_STATES = new Set(['ready', 'empty', 'no-inn'])
 // Состояния, где регулярная сверка по интервалу не нужна (повторяется только при возврате из фона и по явному действию).
 const CLOSED_STATES = new Set(['forbidden', 'unavailable'])
+export const BACKOFF_EVERY = 5
 const LOADING = Object.freeze({ status: 'loading', report: null })
 
 const isReport = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -20,9 +27,13 @@ const isReport = (value) => !!value && typeof value === 'object' && !Array.isArr
  * @param {object} options
  * @param {(id: string, options: {version?: string, signal: AbortSignal}) => Promise<object>} options.getCard
  * @param {string} options.cardId
- * @param {(view: {status: string, report: object | null}) => void} options.onChange
+ * @param {(view: {status: string, report: object | null}) => void} options.onChange Что показывать (меняется статус или отчёт).
+ * @param {(state: {status: string, report: object | null, version: string | null}) => void} [options.onState] Полное состояние,
+ *   включая version: по нему хук сохраняет отчёт открытой карточки (focusStore.js).
+ * @param {{status: string, report: object | null, version: string | null}} [options.initial] Отчёт из памяти открытой карточки:
+ *   показан сразу, первое чтение (load) идёт сверкой по его version.
  */
-export function createFocusLoader({ getCard, cardId, onChange }) {
+export function createFocusLoader({ getCard, cardId, onChange, onState, initial }) {
   let disposed = false
   let seq = 0
   let controller = null
@@ -30,21 +41,34 @@ export function createFocusLoader({ getCard, cardId, onChange }) {
   let status = 'loading'
   let report = null
   let version = null
+  let idleTicks = 0
+  let backoff = false
+  let backoffTicks = 0
+  if (initial && DATA_STATES.has(initial.status) && (initial.status !== 'ready' || isReport(initial.report))) {
+    status = initial.status
+    report = initial.status === 'ready' ? initial.report : null
+    version = typeof initial.version === 'string' && initial.version ? initial.version : null
+  }
 
   const knownVersion = () => (DATA_STATES.has(status) ? version : null)
 
   function set(next) {
+    const nextVersion = DATA_STATES.has(next.status) ? next.version ?? null : null
     const same = next.status === status && next.report === report
+    const sameVersion = nextVersion === version
     status = next.status
     report = next.report
-    version = DATA_STATES.has(status) ? next.version ?? null : null
-    if (!same && !disposed) onChange({ status, report })
+    version = nextVersion
+    if (DATA_STATES.has(status)) backoff = false
+    if (disposed) return
+    if (!same) onChange({ status, report })
+    if (!same || !sameVersion) onState?.({ status, report, version })
   }
 
   function onData(data, sentVersion) {
     if (data.unchanged === true) {
       // Только метаданные сверки: показанное остаётся. Короткий ответ без отправленной версии — ответ не по запросу.
-      if (sentVersion !== null && DATA_STATES.has(status)) return
+      if (sentVersion !== null && DATA_STATES.has(status)) { backoff = false; return }
       return onFailure(new Error('Короткий ответ без известной версии'))
     }
     if (data.id !== undefined && String(data.id).toLowerCase() !== String(cardId).toLowerCase()) return onFailure(new Error('Ответ относится к другой карточке'))
@@ -60,6 +84,8 @@ export function createFocusLoader({ getCard, cardId, onChange }) {
     if (error?.status === 404 && error.code === NOT_FOUND_CODE) return set({ status: 'unavailable', report: null })
     // Показанное (отчёт, «нет ИНН», «нет отчёта», закрытый доступ, карточка недоступна) временный сбой не стирает.
     if (status !== 'loading' && status !== 'error') return
+    // Сервер недоступен или сессия не принята без кода: опрашивать каждые 20 секунд незачем.
+    backoff = error?.unavailable === true || (error?.status === 401 && !error.code)
     set({ status: 'error', report: null })
   }
 
@@ -90,16 +116,44 @@ export function createFocusLoader({ getCard, cardId, onChange }) {
     return entry.promise
   }
 
+  function resetPace() {
+    backoff = false
+    backoffTicks = 0
+    idleTicks = 0
+  }
+
   return {
-    /** Первое чтение при открытии вкладки. */
+    /** Первое чтение при открытии вкладки (с отчётом из памяти карточки — сверка по его version). */
     load: () => run({ replace: true }),
-    /** Сверка: по интервалу (interval) или при возврате из фона. Одинаковый ожидающий запрос не дублируется. */
-    poll: ({ interval = false } = {}) => (interval && CLOSED_STATES.has(status) ? null : run({ replace: false })),
+    /**
+     * Сверка. Без interval — возврат из фона: сразу, темп сбрасывается. С interval — такт таймера: закрытые состояния молчат,
+     * оставленная без действий вкладка (idle) и «error» при недоступном сервере пропускают такты. Одинаковый ожидающий запрос
+     * не дублируется.
+     */
+    poll({ interval = false, idle = false } = {}) {
+      if (!interval) {
+        resetPace()
+        return run({ replace: false })
+      }
+      if (CLOSED_STATES.has(status)) return null
+      if (idle && DATA_STATES.has(status)) {
+        idleTicks += 1
+        if (idleTicks % IDLE_EVERY !== 0) return null
+      } else {
+        idleTicks = 0
+      }
+      if (backoff && status === 'error') {
+        backoffTicks += 1
+        if (backoffTicks % BACKOFF_EVERY !== 0) return null
+      }
+      return run({ replace: false })
+    },
     /** Отчёт мог измениться (импорт применён): начатый запрос отменяется, запускается один новый. */
     refresh: () => run({ replace: true }),
-    /** «Повторить» после сбоя: показывается загрузка, версия забыта. */
+    /** «Повторить» после сбоя: показывается загрузка, версия забыта, темп сверки обычный. */
     retry() {
       if (disposed) return null
+      resetPace()
       set(LOADING)
       return run({ replace: true })
     },
