@@ -12,11 +12,11 @@
 import { fileURLToPath } from 'node:url'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { parseInChild } from './supplyImport.js'
+import { BID_PARSER_VERSION } from './bidParserVersion.js'
 
-// Меняется вместе с разбором (shared/bidVor.js): файлы разберутся заново.
-// bid:2 — «Коэф. расхода» в «КП» больше не принимается за «Общий расход» (книга EstiMat: объём материала — колонка G). Сохранённые
-// разборы перечитываются постепенно, порядок очереди — DUE_SQL.
-export const BID_PARSER_VERSION = 'bid:2'
+// Версия разбора — в bidParserVersion.js (без зависимостей: её берут и стенды тестов). Меняется вместе с разбором (shared/bidVor.js):
+// файлы разберутся заново, в порядке DUE_SQL.
+export { BID_PARSER_VERSION }
 export const BID_POSITIONS_DEFAULTS = {
   intervalMs: 10 * 60_000,
   firstDelayMs: 120_000,
@@ -36,8 +36,10 @@ const isNotFound = (e) => e?.name === 'NoSuchKey' || e?.name === 'NotFound' || e
 // Очередь: сначала файлы, ни разу не разобранные (новая публикация, новый файл), затем файлы открытых тендеров, затем прежний
 // порядок (по сроку тендера). Иначе после смены BID_PARSER_VERSION новый файл ждал бы за перечитыванием всей базы: прошедшие
 // тендеры шли первыми, по 40 файлов за такт в 10 минут.
+// prev_status — прежний статус разбора файла (null — ни разу не разбирался); due_total — сколько файлов ждут разбора всего, до limit
+// (оконная функция считается до limit, лишнего запроса нет): после смены версии видно, сколько осталось перечитать.
 const DUE_SQL = `
-select d.id, d.owner_id as tender_id, d.s3_key
+select d.id, d.owner_id as tender_id, d.s3_key, f.status as prev_status, count(*) over () as due_total
 from public.s3_documents d
 join public.tenders t on t.id = d.owner_id and t.deleted_at is null
 left join osp_private.bid_vor_files f on f.s3_document_id = d.id
@@ -81,6 +83,24 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
   [doc.id, doc.tender_id, BID_PARSER_VERSION, status, error, JSON.stringify(positions), JSON.stringify(structure), JSON.stringify(conditions)]),
   { statementTimeoutMs: 60_000 })
 
+  // У файла уже есть рабочий разбор (status 'ok'), а перечитать его после смены версии не вышло (таймаут, нехватка памяти, файл
+  // стал слишком большим…): позиции действующей расценки не затираем. Обновляем только версию (иначе файл крутился бы в каждом
+  // проходе) и время — status, error, positions, structure, conditions остаются прежними. Исключение — файла в хранилище больше
+  // нет (missing): разбор уходит, как и раньше. Нет прежнего ok (не разбирался или была ошибка) — пишется ошибка, как всегда.
+  const keep = (doc) => db.write(null, (tx) => tx.query(
+    'update osp_private.bid_vor_files set source_version = $2, parsed_at = now() where s3_document_id = $1',
+    [doc.id, BID_PARSER_VERSION]), { statementTimeoutMs: 60_000 })
+
+  async function fail(doc, error) {
+    if (doc.prev_status === 'ok' && error !== 'missing') {
+      await keep(doc)
+      log.warn({ doc: doc.id, error }, 'bid positions: файл не перечитан — прежний разбор оставлен')
+      return 'kept'
+    }
+    await save(doc, { status: 'error', error })
+    return 'failed'
+  }
+
   async function processFile(doc) {
     let got
     try {
@@ -89,11 +109,11 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
       if (isNotFound(err)) got = { error: 'missing' }
       else throw err // связь с хранилищем — следующий проход
     }
-    if (got.error) { await save(doc, { status: 'error', error: got.error }); return 'failed' }
+    if (got.error) return fail(doc, got.error)
     const parsed = await parse(got.bytes, null, { timeoutMs: o.parseTimeoutMs, heapMb: o.parseHeapMb, childFile: CHILD })
-    if (parsed?.error) { await save(doc, { status: 'error', error: String(parsed.error).slice(0, 40) }); return 'failed' }
+    if (parsed?.error) return fail(doc, String(parsed.error).slice(0, 40))
     const payload = positionsPayload(parsed, o)
-    if (payload.error) { await save(doc, { status: 'error', error: payload.error }); return 'failed' }
+    if (payload.error) return fail(doc, payload.error)
     await save(doc, { status: 'ok', ...payload })
     return 'ok'
   }
@@ -106,12 +126,13 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
       if (err?.code === '42P01' || err?.code === '42883' || err?.code === '3F000') {
         if (!idle) log.warn({ code: err.code }, 'bid positions: миграция 20261204 не применена')
         idle = true
-        return { ok: 0, failed: 0, retry: 0 }
+        return { ok: 0, failed: 0, retry: 0, kept: 0, due: 0 }
       }
       throw err
     }
     idle = false
-    const stats = { ok: 0, failed: 0, retry: 0 }
+    // due — сколько файлов ждало разбора на начало прохода (до предела maxFilesPerRun); kept — прежний разбор оставлен при сбое.
+    const stats = { ok: 0, failed: 0, retry: 0, kept: 0, due: Number(due[0]?.due_total ?? 0) }
     const deadline = Date.now() + o.maxRunMs
     for (const doc of due) {
       if (Date.now() > deadline) break
@@ -133,7 +154,7 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
   function start({ isReadOnly = () => false } = {}) {
     const tick = () => {
       if (isReadOnly()) return
-      runOnce().then((s) => { if (s.ok || s.failed) log.info(s, 'bid positions') })
+      runOnce().then((s) => { if (s.ok || s.failed || s.kept) log.info(s, 'bid positions') })
         .catch((err) => log.warn({ code: err?.code, msg: String(err?.message || err).slice(0, 120) }, 'bid positions'))
     }
     const first = setTimeout(tick, o.firstDelayMs)

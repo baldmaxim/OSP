@@ -729,6 +729,21 @@ describe('Разбор «КП»: причины пропуска наимено�
     }
   })
 
+  it('«К-т расхода» — тоже коэффициент; «Общий расход с учётом коэф.» — расход, «Объём с коэф. запаса» — объём (заголовок не с «коэф» / «к-т»)', () => {
+    const columns = (head, volumeHead = 'Объем по виду работ') => detectKpColumns(book({
+      x: [['№ п/п', 'КОД', 'Наименование затрат', volumeHead, head]],
+    }).Sheets.x).columns
+    for (const head of ['К-т расхода', 'к-т расхода по материалу', ' К-Т. расхода']) {
+      assert.deepEqual([columns(head).consumption, columns(head).factor], [null, 4], head)
+    }
+    assert.deepEqual([columns('Общий расход с учётом коэф.').consumption, columns('Общий расход с учётом коэф.').factor], [4, null])
+    // Единственная колонка с количеством: «Объём с коэф. запаса» — объём, не коэффициент.
+    const w = book({ x: [['№ п/п', 'КОД', 'Наименование затрат', 'Объём с коэф. запаса'], ['1', 'Р', 'Кладка', 55]] }).Sheets.x
+    const det = detectKpColumns(w)
+    assert.deepEqual([det.columns.volume, det.columns.factor, det.columns.consumption], [3, null, null])
+    assert.deepEqual(parseKpSheet(w, det).rows.map((x) => [x.name, x.volume]), [['Кладка', 55]])
+  })
+
   it('«Коэф. расхода» без «Общий расход»: объём материала — «Объём по виду работ» (G книги EstiMat), коэффициент объёмом не становится даже в малой книге', () => {
     const ws = book({
       'КП': [

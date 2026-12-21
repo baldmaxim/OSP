@@ -16,6 +16,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { ROOT, skipReason, startSingleOwner, latestVerifiedCopy } from '../db/lib/stand.mjs'
+import { BID_PARSER_VERSION } from '../../server/osp-api/src/lib/bidParserVersion.js'
 
 const MIG = '20270301_bid_site_pricing'
 const file = (dir, name) => path.join(ROOT, 'migration', dir, name)
@@ -30,7 +31,7 @@ const DOC = { v1: id(41), v2: id(42), vk: id(43), other: id(44), done: id(45) }
 const pos = (kind, name, unit, volume) => `jsonb_build_object('kind', '${kind}', 'key', '${kind}|' || public.supply_norm_name('${name}') || '|' || public.kp_norm_unit('${unit}'),
   'itemKey', public.supply_norm_name('${name}'), 'unitKey', public.kp_norm_unit('${unit}'), 'name', '${name}', 'unit', '${unit}', 'volume', ${volume}, 'rows', 1)`
 const parsed = (doc, tender, list) => `insert into osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, positions)
-  values ('${doc}', '${tender}', 'bid:1', 'ok', jsonb_build_array(${list.join(', ')}));`
+  values ('${doc}', '${tender}', '${BID_PARSER_VERSION}', 'ok', jsonb_build_array(${list.join(', ')}));`
 
 const SEED = `
   insert into auth.users (id, aud, role, email) select u, 'authenticated', 'authenticated', u || '@example.invalid'

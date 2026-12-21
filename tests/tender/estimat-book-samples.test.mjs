@@ -71,6 +71,24 @@ describe('Образцы книги EstiMat: набор — один снимо�
     })
   }
 
+  // regular существует ради двух расхождений порядка: пересобранный образец, потерявший их, молча лишил бы силы тесты биекции
+  // проверки книги (порядок работ и материалов сверять нельзя — сверяются множества).
+  it('regular держит расхождения порядка: работы в якоре ≠ порядку rows /content, материалы первой работы с ≥ 2 материалами ≠ порядку materials[]', () => {
+    const { bytes, content } = bookSample('regular')
+    const anchor = readBookAnchor(bytes)
+    const rows = contentRows(content)
+    const anchorWorks = anchor.rows.filter((r) => r.kind === 'work').map((r) => r.itemId)
+    const contentWorks = rows.map((r) => r.id)
+    assert.deepEqual([...anchorWorks].sort(), [...contentWorks].sort(), 'те же работы')
+    assert.notDeepEqual(anchorWorks, contentWorks, 'порядок работ в книге иной, чем в /content')
+    const first = rows.find((r) => r.materials.length >= 2)
+    assert.ok(first, 'в regular есть работа с двумя и более материалами')
+    const anchored = anchor.rows.filter((r) => r.kind === 'material' && r.itemId === first.id).map((r) => r.materialId)
+    const listed = first.materials.map((m) => m.id)
+    assert.deepEqual([...anchored].sort(), [...listed].sort(), 'те же материалы')
+    assert.notDeepEqual(anchored, listed, 'порядок материалов в книге иной, чем в /content')
+  })
+
   it('bookSamples() отдаёт все наборы, bookSample() на неизвестное имя — ошибка', () => {
     assert.deepEqual(bookSamples().map((s) => s.name), BOOK_SAMPLE_NAMES)
     assert.throws(() => bookSample('large'), /нет набора/)

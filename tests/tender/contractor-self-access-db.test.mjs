@@ -15,6 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import * as XLSX from 'xlsx'
 import { ROOT, skipReason, startSingleOwner, latestVerifiedCopy } from '../db/lib/stand.mjs'
+import { BID_PARSER_VERSION } from '../../server/osp-api/src/lib/bidParserVersion.js'
 
 const SERVER = path.join(ROOT, 'server', 'osp-api')
 const skip = skipReason({ needCopy: true }) || (fs.existsSync(path.join(SERVER, 'node_modules', 'pg')) ? false : 'нет зависимостей: npm ci --prefix server/osp-api')
@@ -74,7 +75,7 @@ const SEED = `
     ('${DOC.pack}', 'tender', '${T.open}', 'tenders/open/pack.zip', 'Пакет.zip', 'tender_package'),
     ('${DOC.contract}', 'contract', '${C.old}', 'contracts/old/dp.pdf', 'ДП.pdf', 'general');
   insert into osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, positions, structure, conditions) values
-    ('${DOC.vor}', '${T.open}', 'bid:1', 'ok', '${JSON.stringify(POSITIONS)}'::jsonb, '[{"type":"section","name":"Плита"}]'::jsonb, '["ГУ 5 %"]'::jsonb);`
+    ('${DOC.vor}', '${T.open}', '${BID_PARSER_VERSION}', 'ok', '${JSON.stringify(POSITIONS)}'::jsonb, '[{"type":"section","name":"Плита"}]'::jsonb, '["ГУ 5 %"]'::jsonb);`
 
 describe('Учётка с регистрации на сайте: база (копия прода под одной учёткой)', { skip, timeout: 1800000 }, () => {
   let db
@@ -278,7 +279,7 @@ describe('Учётка с регистрации на сайте: база (ко
   })
 
   it('служба разбора ВОР: настоящий разбор в отдельном процессе; лишнее не хранится; файл не разбирается заново', async () => {
-    const { createBidPositions, BID_PARSER_VERSION } = await import(path.join(SERVER, 'src', 'lib', 'bidPositions.js'))
+    const { createBidPositions } = await import(path.join(SERVER, 'src', 'lib', 'bidPositions.js'))
     const { createDb } = await import(path.join(SERVER, 'src', 'lib', 'db.js'))
     const pool = createDb({ url: db.url, max: 2, logger: { warn() {}, error() {}, info() {} } })
     try {
@@ -335,7 +336,7 @@ describe('Учётка с регистрации на сайте: база (ко
   // тендер попадает в очередь только с заявкой (или ценами) подрядчика. Открытость — настоящая public.bid_tender_open. Тот же порядок
   // на заготовке таблиц без копии прода — tests/osp-api/bid-positions-queue.test.mjs.
   it('очередь разбора: ни разу не разобранные раньше разобранных, открытые тендеры раньше закрытых, затем срок тендера', async () => {
-    const { createBidPositions, BID_PARSER_VERSION } = await import(path.join(SERVER, 'src', 'lib', 'bidPositions.js'))
+    const { createBidPositions } = await import(path.join(SERVER, 'src', 'lib', 'bidPositions.js'))
     const { createDb } = await import(path.join(SERVER, 'src', 'lib', 'db.js'))
     const pool = createDb({ url: db.url, max: 2, logger: { warn() {}, error() {}, info() {} } })
     // а — закрытый тендер с заявкой, разобран прежней версией, самый ранний срок; б — открытый, разобран прежней версией;
