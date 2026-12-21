@@ -2,10 +2,11 @@
 //   • реестр как у сотрудника («Тендеры — Основное строительство»), только идущие тендеры: № , объект, участие, приём КП,
 //     ответственный (телефон под именем), кнопка «Перейти →»; сортировка по любому столбцу, кроме кнопки (по умолчанию — по №,
 //     aria-sort), «Участвую» — переключатель (role="switch"), поиск ищет и по описанию работ; прошлых тендеров и раздела договоров нет;
-//   • решения пользователя 04.12.2026: шапки и вкладок нет — боковая панель в режиме подрядчика (стенд — тот же ContractorLayout, что
-//     в App.jsx): название организации под «Кабинет подрядчика», «Тендеры» без счётчика, нижним блоком «Моя компания», «Профиль» (пока
-//     ведёт в «Мою компанию»), «Выйти»; уведомлений у подрядчика нет; «Моя компания» — адрес ?tab=company (прямая ссылка и F5 открывают
-//     её же); описание, срок работ и тендерный пакет — в окне тендера; плашка «Идёт тендерная процедура» — в шапке тендера, не в строке;
+//   • решения пользователя 04.12.2026 и волны 18.12.2026: шапки и вкладок нет — боковая панель в режиме подрядчика (стенд — тот же
+//     ContractorLayout, что в App.jsx): под логотипом только название организации (подписи «Кабинет подрядчика» нет ни в панели, ни в
+//     мобильной полосе), «Тендеры» без счётчика, нижним блоком «Моя компания» и «Выйти» (пункта «Профиль» нет); уведомлений у подрядчика
+//     нет; «Моя компания» — адрес ?tab=company (прямая ссылка и F5 открывают её же); описание, срок работ и тендерный пакет — в окне
+//     тендера; плашка «Идёт тендерная процедура» — в шапке тендера, не в строке;
 //   • открытый тендер без заявки: файлов и расценки нет, «Участвовать и расценить» — заявка, затем файл ВОР
 //     скачивается и разбирается: «Материалы» и «Работы» — по листам, «Структура КП» — по листу «КП»;
 //   • цена пишется сама (bid_rates_save) — с ключами позиции и объёмом; сумма и итоги пересчитываются;
@@ -942,7 +943,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(await table.getByText('Слаботочные системы').count(), 0, 'прошлый тендер (704) не показан')
       // Шапки и вкладок нет: «Тендеры» и «Моя компания» — в боковой панели, раздела договоров нет и там.
       assert.equal(await page.locator('.cab-header, .cab-tabs, .cab-tab, [role="tablist"], .tender-tabs').count(), 0, 'ни шапки, ни вкладок')
-      assert.deepEqual(await sidebar(page).locator('.nav-label').allTextContents(), ['Тендеры', 'Моя компания', 'Профиль'], 'раздела договоров нет')
+      assert.deepEqual(await sidebar(page).locator('.nav-label').allTextContents(), ['Тендеры', 'Моя компания'], 'раздела договоров и «Профиля» нет')
 
       // Столбцы: № , Объект, Ваше участие, Приём КП, Ответственный и столбец кнопки (подпись — только для диктора).
       const heads = table.locator('thead th')
@@ -1106,30 +1107,32 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  it('боковая панель кабинета: название организации; «Тендеры» без счётчика; нижним блоком «Моя компания», «Профиль» (ведёт в «Мою компанию»), «Выйти»; уведомлений нет; раздел — в адресе, из окна тендера «Тендеры» возвращает реестр', async () => {
+  it('боковая панель кабинета: под логотипом только название организации, без подписи; «Тендеры» без счётчика; нижним блоком «Моя компания» и «Выйти», «Профиля» нет; уведомлений нет; раздел — в адресе, из окна тендера «Тендеры» возвращает реестр', async () => {
     const { page, errors, close } = await open()
     try {
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
       const side = sidebar(page)
-      // Под «Кабинет подрядчика» — название организации (решение пользователя 04.12.2026), целиком — и в подсказке.
+      // Под логотипом — только название организации (решение 04.12.2026), целиком — и в подсказке. Подписи «Кабинет подрядчика» нет
+      // (п. 3 волны 18.12.2026): условный рендер, а не скрытый элемент.
       const org = side.locator('.sidebar-brand .sidebar-org')
-      assert.equal(await text(side.locator('.sidebar-subtitle')), 'Кабинет подрядчика')
+      assert.equal(await side.locator('.sidebar-subtitle').count(), 0, 'подписи под логотипом нет')
+      assert.equal(await side.getByText('Кабинет подрядчика').count(), 0, 'слов «Кабинет подрядчика» в панели нет')
       assert.equal(await text(org), 'ООО Альфа')
       assert.equal(await org.getAttribute('title'), 'ООО Альфа')
-      assert.ok(await org.evaluate((el) => el.getBoundingClientRect().top >= el.previousElementSibling.getBoundingClientRect().bottom - 1),
-        'название — строкой под подписью')
-      // Основной раздел — «Тендеры», счётчика у него нет (решение пользователя 04.12.2026); нижний блок — «Моя компания», «Профиль», «Выйти».
+      assert.ok(await org.evaluate((el) => el.getBoundingClientRect().top >= el.parentElement.querySelector('.sidebar-title').getBoundingClientRect().bottom - 1),
+        'название — строкой под логотипом')
+      // Основной раздел — «Тендеры», счётчика у него нет (решение пользователя 04.12.2026); нижний блок — «Моя компания» и «Выйти».
       assert.deepEqual(await side.locator('nav.sidebar-nav .nav-label').allTextContents(), ['Тендеры'])
       assert.equal(await side.locator('.nav-badge').count(), 0, 'счётчиков в панели подрядчика нет')
       assert.equal(await text(side.getByRole('link', { name: /^Тендеры/ })), 'Тендеры')
       assert.deepEqual((await side.locator('.sidebar-footer .nav-label, .sidebar-footer .logout-label').allTextContents()).map((t) => t.trim()),
-        ['Моя компания', 'Профиль', 'Выйти'])
+        ['Моя компания', 'Выйти'])
+      assert.equal(await side.getByText('Профиль').count(), 0, 'пункта «Профиль» нет (учётная запись и пароль — в «Моей компании»)')
       assert.equal(await side.getByText('Уведомления').count(), 0, 'уведомлений у подрядчика нет')
       assert.equal(await side.locator('a[href="/notifications"]').count(), 0)
-      // Разделы — ссылками; у «Моей компании» адрес с ?tab=company; «Профиль» подрядчику — тоже «Моя компания» (/profile — только сотруднику).
+      // Разделы — ссылками; у «Моей компании» адрес с ?tab=company; на /profile подрядчик не ведёт (только сотруднику).
       assert.equal(await side.getByRole('link', { name: /^Тендеры/ }).getAttribute('href'), '/contractor')
       assert.equal(await side.getByRole('link', { name: 'Моя компания' }).getAttribute('href'), '/contractor?tab=company')
-      assert.equal(await side.getByRole('link', { name: 'Профиль' }).getAttribute('href'), '/contractor?tab=company')
       assert.equal(await side.locator('a[href="/profile"]').count(), 0, 'на /profile подрядчика вернуло бы в кабинет')
       assert.equal(await side.getByRole('link', { name: /^Тендеры/ }).getAttribute('aria-current'), 'page')
       assert.equal(await side.getByRole('link', { name: 'Моя компания' }).getAttribute('aria-current'), null)
@@ -1140,7 +1143,6 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(await page.locator('table.tenders-registry').count(), 0)
       assert.equal(await side.getByRole('link', { name: 'Моя компания' }).getAttribute('aria-current'), 'page')
       assert.equal(await side.getByRole('link', { name: /^Тендеры/ }).getAttribute('aria-current'), null)
-      assert.equal(await side.getByRole('link', { name: 'Профиль' }).getAttribute('aria-current'), null, 'активен один пункт — «Моя компания»')
       assert.equal(await side.locator('.nav-item.active').count(), 1)
 
       // «Тендеры» — снова реестр; открытый тендер: «Тендеры» ведёт из окна тендера в реестр.
@@ -1153,12 +1155,11 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.locator('table.tenders-registry').waitFor()
       assert.equal(await page.locator('.cab-head-block').count(), 0)
 
-      // «Профиль» открывает «Мою компанию» (учётная запись и пароль — там); подсвечена только «Моя компания».
-      await side.getByRole('link', { name: 'Профиль' }).click()
+      // «Моя компания» (учётная запись и пароль — там): подсвечен только этот пункт.
+      await goCompany(page)
       await page.locator('.cab-org').waitFor({ timeout: 30000 })
       assert.equal(await page.locator('table.tenders-registry').count(), 0)
       assert.equal(await side.getByRole('link', { name: 'Моя компания' }).getAttribute('aria-current'), 'page')
-      assert.equal(await side.getByRole('link', { name: 'Профиль' }).getAttribute('aria-current'), null)
       assert.equal(await side.locator('.nav-item.active').count(), 1)
       assert.equal(await page.getByTestId('stand-location').count(), 0, 'кабинет не покинут')
 
@@ -1226,24 +1227,30 @@ describe('Кабинет подрядчика: расценка на сайте'
     try {
       await page.getByRole('link', { name: 'Открыть тендер № 857' }).waitFor({ timeout: 120000 })
       const side = sidebar(page)
-      assert.equal(await page.locator('.mobile-topbar .mobile-topbar-sub').textContent(), 'Кабинет подрядчика')
+      // В верхней полосе — только логотип: подписи «Кабинет подрядчика» нет (п. 3.1 волны 18.12.2026).
+      assert.equal(await page.locator('.mobile-topbar .mobile-topbar-sub').count(), 0, 'подписи под логотипом в полосе нет')
+      assert.equal(await page.locator('.mobile-topbar').getByText('Кабинет подрядчика').count(), 0)
+      assert.equal(await page.locator('.mobile-topbar .mobile-topbar-brand .brand-logo').count(), 1, 'логотип на месте')
       const topbar = await page.locator('.mobile-topbar').evaluate((el) => ({ scroll: el.scrollWidth, width: el.clientWidth }))
       assert.ok(topbar.scroll <= topbar.width + 1, `верхняя полоса не шире экрана: ${JSON.stringify(topbar)}`)
       assert.equal(await side.evaluate((el) => el.classList.contains('is-open')), false, 'меню закрыто')
       await page.getByRole('button', { name: 'Открыть меню' }).click()
       assert.equal(await side.evaluate((el) => el.classList.contains('is-open')), true)
-      // В выезжающей панели — название организации под подписью.
+      // В выезжающей панели — название организации под логотипом, без подписи и без «Профиля».
       await side.locator('.sidebar-org').waitFor({ state: 'visible' })
       assert.equal(await text(side.locator('.sidebar-org')), 'ООО Альфа')
+      assert.equal(await side.locator('.sidebar-subtitle').count(), 0)
+      assert.equal(await side.getByText('Профиль').count(), 0)
       await goCompany(page)
       await page.locator('.cab-org').waitFor({ timeout: 30000 })
       assert.equal(await side.evaluate((el) => el.classList.contains('is-open')), false, 'после выбора раздела меню закрылось')
-      // «Профиль» из уже открытой «Моей компании» — тот же адрес, но меню всё равно закрывается (иначе нажатие выглядит пустым).
+      assert.equal(await side.getByRole('link', { name: 'Моя компания' }).getAttribute('aria-current'), 'page', '«Моя компания» подсвечена')
+      // «Моя компания» из уже открытой «Моей компании» — тот же адрес, но меню всё равно закрывается (иначе нажатие выглядит пустым).
       await page.getByRole('button', { name: 'Открыть меню' }).click()
       assert.equal(await side.evaluate((el) => el.classList.contains('is-open')), true)
-      await side.getByRole('link', { name: 'Профиль' }).click()
+      await goCompany(page)
       await page.waitForFunction(() => !document.querySelector('aside.sidebar').classList.contains('is-open'), null, { timeout: 5000 })
-      assert.equal(await page.locator('.cab-org').count(), 1, '«Профиль» — та же «Моя компания»')
+      assert.equal(await page.locator('.cab-org').count(), 1, 'раздел тот же — «Моя компания»')
       assert.deepEqual(errors, [])
     } finally {
       await close()

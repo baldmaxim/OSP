@@ -42,6 +42,8 @@ describe('Боковое меню: свернуть до иконок', { skip: 
   it('шеврон в шапке сворачивает меню до иконок и разворачивает обратно; выбор переживает обновление', async () => {
     const { page, errors, close } = await open()
     try {
+      // У сотрудника под логотипом подпись «Тендеры» остаётся (у подрядчика её нет — п. 3 волны 18.12.2026).
+      assert.equal((await page.locator('.sidebar-brand .sidebar-subtitle').textContent()).trim(), 'Тендеры')
       const btn = page.locator('.sidebar-header .sidebar-collapse-btn')
       assert.equal(await btn.getAttribute('aria-label'), 'Свернуть меню')
       assert.equal((await btn.textContent()).trim(), '', 'только значок, без текста')
@@ -207,6 +209,8 @@ describe('Боковое меню: свернуть до иконок', { skip: 
       await page.locator('.sidebar .nav-item').first().waitFor({ state: 'attached' })
       assert.equal(await page.locator('.sidebar-collapse-btn').count(), 0)
       assert.equal(await page.locator('.sidebar.is-collapsed').count(), 0)
+      // В верхней полосе телефона у сотрудника подпись «Тендеры» остаётся.
+      assert.equal((await page.locator('.mobile-topbar .mobile-topbar-sub').textContent()).trim(), 'Тендеры')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
