@@ -664,3 +664,8 @@
   .s3-doc-list.has-version-ui .s3-doc-table td:nth-child(3) { display: none; }
   .s3-doc-list.has-version-ui .s3-doc-actions-col { width: 5.5rem; }
 }
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
+.s3-doc-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}

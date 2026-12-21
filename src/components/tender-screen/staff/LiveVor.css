@@ -82,3 +82,8 @@
 [data-theme='dark'] .lv-warn { background:#4c3820; color:#ffdd99; }
 [data-theme='dark'] .lv-danger { background:#4e2930; color:#fecaca; }
 [data-theme='dark'] .lv-muted { background:#334155; color:#dce5f1; }
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
+.lv-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}

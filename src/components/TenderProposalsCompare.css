@@ -109,7 +109,7 @@
 .proposals-summary-matrix-table .psmt-th-cp {
   position: relative;
   text-align: center;
-  border-left: 2px solid var(--border-color);
+  border-left: 2px solid var(--table-divider);
   padding: 0.625rem 0.5rem 0.4375rem;
 }
 .proposals-summary-matrix-table .psmt-th-cp-name {
@@ -176,7 +176,7 @@
   white-space: nowrap;
 }
 .proposals-summary-matrix-table .psmt-th-sub-total {
-  border-right: 2px solid var(--border-color);
+  border-right: 2px solid var(--table-divider);
 }
 .proposals-summary-matrix-table tbody td {
   padding: 0.4375rem 0.625rem;
@@ -204,12 +204,12 @@
   color: var(--text-secondary);
 }
 .proposals-summary-matrix-table .psmt-td-mat {
-  border-left: 2px solid var(--border-color);
+  border-left: 2px solid var(--table-divider);
 }
 .proposals-summary-matrix-table .psmt-td-total {
   font-weight: 700;
   color: var(--text-primary);
-  border-right: 2px solid var(--border-color);
+  border-right: 2px solid var(--table-divider);
 }
 .proposals-summary-matrix-table .psmt-td-total.is-min {
   background: rgba(22, 163, 74, 0.10);
@@ -240,7 +240,7 @@
 .proposals-summary-matrix-table .psmt-tf-total {
   font-weight: 800;
   font-size: 0.9375rem;
-  border-right: 2px solid var(--border-color);
+  border-right: 2px solid var(--table-divider);
 }
 .proposals-summary-matrix-table .psmt-tf-total.is-min {
   background: rgba(22, 163, 74, 0.15);
@@ -326,7 +326,7 @@
 }
 .proposals-table thead .th-cp {
   text-align: center;
-  border-left: 2px solid var(--border-color);
+  border-left: 2px solid var(--table-divider);
   text-transform: none;
   letter-spacing: 0;
   font-size: 0.75rem;
@@ -370,7 +370,7 @@
   white-space: nowrap;
 }
 .proposals-table thead .th-sub-total {
-  border-right: 2px solid var(--border-color);
+  border-right: 2px solid var(--table-divider);
 }
 
 .proposals-table tbody td {
@@ -423,7 +423,7 @@
   white-space: nowrap;
 }
 .proposals-table .td-cp-first {
-  border-left: 2px solid var(--border-color);
+  border-left: 2px solid var(--table-divider);
 }
 .proposals-table .td-sum {
   color: var(--text-secondary);
@@ -432,7 +432,7 @@
 .proposals-table .td-total {
   font-weight: 700;
   color: var(--text-primary);
-  border-right: 2px solid var(--border-color);
+  border-right: 2px solid var(--table-divider);
 }
 .proposals-table .td-total.is-min {
   background: rgba(22, 163, 74, 0.10);
@@ -454,8 +454,8 @@
 }
 .proposals-table tfoot .td-total-cp {
   text-align: right;
-  border-left: 2px solid var(--border-color);
-  border-right: 2px solid var(--border-color);
+  border-left: 2px solid var(--table-divider);
+  border-right: 2px solid var(--table-divider);
 }
 .proposals-table tfoot .td-total-cp.is-min {
   background: rgba(22, 163, 74, 0.15);
@@ -469,7 +469,7 @@
 /* task 408/409: блок «Снабжение» — два первых ценовых столбца-ориентира (Цена/ед + Итого),
    НЕ КП подрядчика. Отделён рамками от колонок подрядчиков, не участвует в подсветке минимума. */
 .proposals-table .th-supply-group {
-  border-left: 2px solid var(--border-color);
+  border-left: 2px solid var(--table-divider);
 }
 .proposals-table thead .th-sub.th-supply {
   background: rgba(59, 130, 246, 0.08);
@@ -480,11 +480,11 @@
   font-variant-numeric: tabular-nums;
 }
 .proposals-table .td-supply.td-cp-first {
-  border-left: 2px solid var(--border-color);
+  border-left: 2px solid var(--table-divider);
 }
 .proposals-table .td-supply.td-supply-total {
   font-weight: 600;
-  border-right: 2px solid var(--border-color);
+  border-right: 2px solid var(--table-divider);
 }
 [data-theme='dark'] .proposals-table .td-supply {
   background: rgba(59, 130, 246, 0.12);
@@ -505,15 +505,15 @@
 }
 /* task 409: столбец «Снабжение» в верхней сводной таблице по системам */
 .proposals-summary-matrix-table .psmt-th-supply {
-  border-left: 2px solid var(--border-color);
-  border-right: 2px solid var(--border-color);
+  border-left: 2px solid var(--table-divider);
+  border-right: 2px solid var(--table-divider);
   text-align: right;
   background: rgba(59, 130, 246, 0.08);
   white-space: nowrap;
 }
 .proposals-summary-matrix-table .psmt-td-supply {
-  border-left: 2px solid var(--border-color);
-  border-right: 2px solid var(--border-color);
+  border-left: 2px solid var(--table-divider);
+  border-right: 2px solid var(--table-divider);
   background: rgba(59, 130, 246, 0.05);
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -600,8 +600,8 @@
 }
 .proposals-group-subtotal .td-group-subtotal {
   text-align: right;
-  border-left: 2px solid var(--border-color);
-  border-right: 2px solid var(--border-color);
+  border-left: 2px solid var(--table-divider);
+  border-right: 2px solid var(--table-divider);
   color: var(--text-primary);
 }
 .proposals-group-subtotal .td-group-subtotal.is-min {
@@ -771,3 +771,11 @@
   color: var(--text-secondary);
 }
 .proposals-version-notice { margin-bottom: 0.75rem; }
+
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет.
+   Групповые границы блоков подрядчика (2px) выше по специфичности и остаются; они тоже на токене — в тёмной шапке
+   --border-color их не показывал. */
+.proposals-table > :is(thead, tbody, tfoot) > tr > :is(th, td) + :is(th, td),
+.proposals-summary-matrix-table > :is(thead, tbody, tfoot) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}
