@@ -153,6 +153,11 @@ const validCursorTime=s=>{
   return [d.getUTCFullYear(),d.getUTCMonth()+1,d.getUTCDate(),d.getUTCHours(),d.getUTCMinutes(),d.getUTCSeconds()]
     .every((n,i)=>n===Number(m[i+1]))
 }
+// Курсор непрозрачен для EstiMat. v:2 хранит вместо текста поиска его отпечаток: длина не зависит
+// от q (худший случай — 296 знаков), а прод EstiMat до хотфикса курсора принимает не больше 500.
+// v:1 (весь q внутри, до 1066 знаков) принимаем на переходный период: курсор, выданный до выкладки.
+const cursorQ=q=>createHash('sha256').update(q,'utf8').digest('base64url').slice(0,22)
+const CURSOR_KEYS=new Map([[1,'at,id,objectId,projectId,q,v'],[2,'at,id,objectId,projectId,qh,v']])
 const cursorOf=(raw,{projectId,q})=>{
   if (raw==null) return {at:null,id:null,objectId:null}
   if (typeof raw!=='string'||raw.length<1||raw.length>4096||!/^[A-Za-z0-9_-]+$/.test(raw)) throw fail('invalid_request')
@@ -162,14 +167,14 @@ const cursorOf=(raw,{projectId,q})=>{
     if (buf.toString('base64url')!==raw) throw Error()
     v=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf))
   } catch { throw fail('invalid_request') }
-  if (!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!=='at,id,objectId,projectId,q,v'
-      ||v.v!==1||v.projectId!==projectId||v.q!==q||typeof v.id!=='string'||typeof v.objectId!=='string'
+  if (!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!==CURSOR_KEYS.get(v.v)
+      ||v.projectId!==projectId||(v.v===1?v.q!==q:v.qh!==cursorQ(q))||typeof v.id!=='string'||typeof v.objectId!=='string'
       ||!validCursorTime(v.at)) throw fail('invalid_request')
   const id=uuidOf(v.id), objectId=uuidOf(v.objectId)
   if (id!==v.id||objectId!==v.objectId) throw fail('invalid_request')
   return {at:v.at,id,objectId}
 }
-const nextCursor=(t,projectId,q,objectId)=>Buffer.from(JSON.stringify({v:1,projectId,q,objectId,at:t.createdAt,id:t.tenderId}),'utf8').toString('base64url')
+const nextCursor=(t,projectId,q,objectId)=>Buffer.from(JSON.stringify({v:2,projectId,qh:cursorQ(q),objectId,at:t.createdAt,id:t.tenderId}),'utf8').toString('base64url')
 
 const KEY_LOCK=`select id from osp_private.api_keys where id=$1 and source='portal' and scopes=array['estimat']::text[]
   and revoked_at is null and deleted_at is null and (expires_on is null or expires_on>=($2::timestamptz at time zone 'Europe/Moscow')::date)

@@ -42,6 +42,15 @@ describe('Сопоставление файлов EstiMat: транспорт б
     await assert.rejects(make(async()=>response({mappings:[{documentId:id(2),estimateName:'А',boundSourceId:null},{documentId:id(2),estimateName:'Б',boundSourceId:null}]}))(id(1)),
       {code:'mapping_unavailable'})
   })
+  it('409 mapping_conflict — свой код и короткий текст сервера, а не общий сбой', async () => {
+    const make = (fetchImpl) => createEstimatSupplyMappingClient({ enabled: () => true, getToken: async () => null, fetchImpl })
+    const text = 'Сопоставление файлов неоднозначно — проверьте списки снабжения'
+    await assert.rejects(make(async () => response({ code: 'mapping_conflict', error: text }, 409))(id(1)),
+      { code: 'mapping_conflict', status: 409, message: text })
+    await assert.rejects(make(async () => response({ code: 'mapping_conflict', error: 'x'.repeat(301) }, 409))(id(1)),
+      { code: 'mapping_conflict', message: /неоднозначно/ })
+    await assert.rejects(make(async () => response({ code: 'conflict', error: text }, 409))(id(1)), { code: 'mapping_unavailable' })
+  })
 })
 
 for(const [name,planner] of [['браузер',browser],['служба',server]])describe('Авторитетный planner: '+name,()=>{

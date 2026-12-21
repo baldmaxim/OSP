@@ -86,7 +86,10 @@ export default function TenderProposalsSection({ tenderId, canEdit, status, summ
           />
         )}
       </details>
-      {compare.confirmed===false ? <div className="proposals-section"><div className="proposals-toolbar"><h3 className="proposals-title">Сравнение КП</h3><div className="proposals-actions"><KpToolbarActions tenderId={tenderId} canEdit={summary.canEdit} completed={completed} summary={summary} docs={docs}/></div></div><div className="lv-note">Состав ВОР не подтверждён. Сравнение КП недоступно до повторного чтения.</div></div> : <TenderProposalsCompare
+      {compare.confirmed===false ? <div className="proposals-section"><div className="proposals-toolbar"><h3 className="proposals-title">Сравнение КП</h3><div className="proposals-actions"><KpToolbarActions tenderId={tenderId} canEdit={summary.canEdit} completed={completed} summary={summary} docs={docs}/></div></div><div className="lv-note">Состав ВОР не подтверждён. Сравнение КП недоступно до повторного чтения.</div></div> : <>
+        {/* После первой готовности сравнение не размонтируется: при сбое чтения — заблокировано, выбор сохраняется. */}
+        {compare.blocked && <div className="lv-note" role="status">Состав ВОР не подтверждён. Сравнение КП недоступно до повторного чтения.</div>}
+        <div className="tsc-kept-pane" style={{ display: 'contents' }} inert={compare.blocked ? '' : undefined} aria-busy={compare.blocked || undefined}><TenderProposalsCompare
         tenderId={tenderId}
         canEdit={canEdit}
         estimateItems={compare.estimateItems}
@@ -98,7 +101,8 @@ export default function TenderProposalsSection({ tenderId, canEdit, status, summ
         toolbarActions={(
           <KpToolbarActions tenderId={tenderId} canEdit={summary.canEdit} completed={completed} summary={summary} docs={docs} />
         )}
-      />}
+      /></div>
+      </>}
     </>
   )
 }

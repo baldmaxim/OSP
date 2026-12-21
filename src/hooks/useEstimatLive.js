@@ -5,7 +5,10 @@ import { isLiveTenderOpen, observeReleaseIntents, currentPublicationSignature, l
 // Каждый ресурс помечен полным ключом экрана. При смене связи/тендера,
 // просмотра или права сразу показываем состояние нового ресурса, не старые
 // данные; abort плюс номер запроса защищают и от позднего ответа транспорта.
-function useResource(key, enabled, fetcher) {
+// refreshKey — новое состояние того же ресурса: перечитываем в фоне, прежние
+// данные остаются до ответа. Временный сбой (сеть, 5xx) тоже оставляет
+// последние данные с ошибкой; отказ доступа (401/403/404) их сбрасывает.
+function useResource(key, enabled, fetcher, refreshKey = '') {
   const [state, setState] = useState(null)
   const request = useRef(0)
   const controller = useRef(null)
@@ -24,13 +27,19 @@ function useResource(key, enabled, fetcher) {
       return data
     } catch (error) {
       if (n !== request.current || ac.signal.aborted || active.current !== key) return null
-      setState({ key, data: null, loading: false, error })
+      const kept = !liveScopeDenied(error)
+      setState(prev => ({ key, data: kept && prev?.key === key ? prev.data : null, loading: false, error }))
       return null
     }
   }, [enabled, key, fetcher])
+  const seenRefresh = useRef(refreshKey)
+  const latestRefresh = useRef(refreshKey)
+  latestRefresh.current = refreshKey
   useEffect(() => {
     if (!enabled) { active.current = null; setState(null); return }
     active.current = key
+    // Полное чтение нового ключа уже учитывает текущее состояние источника.
+    seenRefresh.current = latestRefresh.current
     reload()
     return () => {
       active.current = null
@@ -38,6 +47,11 @@ function useResource(key, enabled, fetcher) {
       controller.current?.abort()
     }
   }, [enabled, key, reload])
+  useEffect(() => {
+    if (seenRefresh.current === refreshKey) return
+    seenRefresh.current = refreshKey
+    if (enabled && active.current === key) reload()
+  }, [enabled, key, refreshKey, reload])
   return enabled && state?.key === key
     ? { ...state, reload }
     : { data: null, loading: enabled, error: null, reload }
@@ -104,10 +118,12 @@ export function useEstimatLiveSummary({ tenderId, allowed, status, deletedAt, ac
   return {...resource,now}
 }
 
-export function useEstimatLiveDetail({ linkId, baseline, allowed, accessKey = '' }) {
+// accessKey — контекст детали (смена — полный сброс), refreshKey — состояние
+// источника и связи (смена — фоновое перечитывание без сброса таблицы).
+export function useEstimatLiveDetail({ linkId, baseline, allowed, accessKey = '', refreshKey = '' }) {
   const fetcher = useCallback(signal => estimat.detail(linkId, { baseline, signal }), [linkId, baseline])
   const enabled=!!(allowed&&linkId)
-  const resource=useResource(`${linkId}:${baseline}:${accessKey}`,enabled,fetcher)
+  const resource=useResource(`${linkId}:${baseline}:${accessKey}`,enabled,fetcher,refreshKey)
   const now=useLiveFreshnessClock(resource.data?.link?[resource.data.link]:[],resource.data?.intervalSec,enabled)
   return {...resource,now}
 }

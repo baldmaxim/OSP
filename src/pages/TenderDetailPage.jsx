@@ -166,8 +166,10 @@ function TenderDetailPage() {
   // Все строки — только для КП по версиям. Для вкладки ВОР, экспорта и анализа
   // расценок используем отдельную производную текущего состава.
   const [editor,setEditor] = useState(null)
+  // Чтение, запись и сбой чтения сохраняют последний подтверждённый снимок того же тендера: «Работы», «Материалы» и
+  // «Сравнение КП» остаются с ним смонтированными (ввод и выбор не теряются). Текущий состав — по-прежнему только editorReady.
+  const setEditorStatus = status => setEditor(prev => ({ tenderId, status, snapshot: prev?.tenderId === tenderId ? prev.snapshot ?? null : null }))
   const editorReady=editor?.tenderId===tenderId && editor.status==='ready'
-  const confirmedEstimateTender=editorReady?tenderId:null
   const allEstimateItems=useMemo(()=>editorReady?editor.snapshot.rows:[],[editorReady,editor])
   const estimateItems = useMemo(() => allEstimateItems.filter(isCurrentEstimateRow), [allEstimateItems])
   const previewBasis=useRef(null)
@@ -370,13 +372,13 @@ function TenderDetailPage() {
   const fetchEstimateItems = async () => {
     if(activeTenderId.current!==tenderId)return false
     const request = ++estimateRequest.current
-    setEditor({tenderId,status:'loading'})
+    setEditorStatus('loading')
     try {
       const snapshot = await loadEditorEstimateSnapshot(tenderId)
       if (request === estimateRequest.current && activeTenderId.current===tenderId) { setEditor({tenderId,status:'ready',snapshot}); return true }
       return false
     } catch {
-      if (request === estimateRequest.current && activeTenderId.current===tenderId) setEditor({tenderId,status:'error'})
+      if (request === estimateRequest.current && activeTenderId.current===tenderId) setEditorStatus('error')
       return false
     }
   }
@@ -584,7 +586,7 @@ function TenderDetailPage() {
     estimateWrite.current=true
     const docName = (estDocName || '').trim() || 'Основная смета'
     setEstimateSaving(true)
-    estimateRequest.current++;setEditor({tenderId,status:'writing'})
+    estimateRequest.current++;setEditorStatus('writing')
     try {
       const result = await replaceTenderEstimate({
         tenderId,
@@ -604,7 +606,7 @@ function TenderDetailPage() {
       console.error('Ошибка сохранения ВОР:', error.message)
       alert('Ошибка сохранения ВОР: ' + error.message)
       if (activeTenderId.current===tenderId) {
-        if(error.kind==='error')setEditor({tenderId,status:'error'})
+        if(error.kind==='error')setEditorStatus('error')
         else await fetchEstimateItems()
       }
     } finally {
@@ -626,7 +628,7 @@ function TenderDetailPage() {
     const docs = basis.docs.filter(d=>isAll || d.name===selectedDocName)
     estimateWrite.current=true
     setEstimateSaving(true)
-    estimateRequest.current++;setEditor({tenderId,status:'writing'})
+    estimateRequest.current++;setEditorStatus('writing')
     const done = []
     try {
       for (const doc of docs) {
@@ -858,6 +860,15 @@ function TenderDetailPage() {
     const set = new Set(estimateItems.map(it => it.estimate_name || 'Основная смета'))
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'))
   }, [estimateItems])
+  // Последний подтверждённый состав для панелей, которые не должны размонтироваться (см. setEditorStatus). Пока состав
+  // подтверждён — те же массивы, что и у остальных потребителей.
+  const keptSnapshot = editor?.tenderId === tenderId ? editor.snapshot ?? null : null
+  const keptAllItems = useMemo(() => editorReady ? allEstimateItems : keptSnapshot?.rows ?? [], [editorReady, allEstimateItems, keptSnapshot])
+  const keptItems = useMemo(() => editorReady ? estimateItems : keptAllItems.filter(isCurrentEstimateRow), [editorReady, estimateItems, keptAllItems])
+  const keptDocNames = useMemo(() => editorReady ? docNames
+    : [...new Set(keptItems.map(it => it.estimate_name || 'Основная смета'))].sort((a, b) => a.localeCompare(b, 'ru')), [editorReady, docNames, keptItems])
+  // Чтение не удалось: панели остаются с прежним составом, но недоступны до повторного чтения.
+  const panelsBlocked = !!keptSnapshot && !editorReady && editor.status === 'error'
 
   const editorDocNames=useMemo(()=>editorReady?editor.snapshot.docs.map(d=>d.name).sort((a,b)=>a.localeCompare(b,'ru')):[],[editor,editorReady])
   const liveLoadedVersions=useMemo(()=>new Map(editorReady?editor.snapshot.docs.filter(d=>d.seq!=null).map(d=>[d.name,d.seq]):[]),[editor,editorReady])
@@ -1648,8 +1659,8 @@ function TenderDetailPage() {
         canEdit={canEditTenders}
         live={liveAllowed ? { summary:liveSummary, now:liveRead.now, loading:liveRead.loading, error:liveRead.error, reload:liveRead.reload,
           selectedSlotId, onSelectSlot:selectLiveSlot, loadedVersions:liveLoadedVersions, canPrices:canLivePrices, canEdit:canLiveEdit, canLoad:canEditTenders&&editorReady&&editor.snapshot.versioned, accessKey:liveAccessKey,
-          onLoadPending:()=>{if(activeTenderId.current===tenderId){estimateRequest.current++;setEditor({tenderId,status:'writing'})}},
-          onLoadFailed:err=>{if(activeTenderId.current===tenderId){if(err?.status===409)return fetchEstimateItems();setEditor({tenderId,status:'error'})}},
+          onLoadPending:()=>{if(activeTenderId.current===tenderId){estimateRequest.current++;setEditorStatus('writing')}},
+          onLoadFailed:err=>{if(activeTenderId.current===tenderId){if(err?.status===409)return fetchEstimateItems();setEditorStatus('error')}},
           loadVersions:()=>{if(!editorReady) throw new Error('Текущий состав не подтверждён'); return editor.snapshot.versions}, onLoaded:refreshLoadedVor, onPublished:refreshPublishedVor } : null}
         vor={{
           items: estimateItems,
@@ -1702,10 +1713,11 @@ function TenderDetailPage() {
           },
         }}
         compare={{
-          estimateItems,
-          confirmed:editorReady,
-          allEstimateItems,
-          docNames,
+          estimateItems: keptItems,
+          confirmed: !!keptSnapshot,
+          blocked: panelsBlocked,
+          allEstimateItems: keptAllItems,
+          docNames: keptDocNames,
           tenderCounterparties,
           onCountChange: setProposalsCount,
           supplyRatesMap,
@@ -1742,13 +1754,22 @@ function TenderDetailPage() {
     render: renderers[def.key],
   }))
 
+  // После первой готовности состава панели «Материалы» и «Работы» не размонтируются при чтении и записи ВОР (прежний
+  // подтверждённый состав); при сбое чтения они заблокированы с пояснением, но ввод в них сохраняется.
+  const keptPane = (pane) => (
+    <>
+      {panelsBlocked && <div className="lv-note" role="status">Состав ВОР не подтверждён — таблица недоступна до повторного чтения.</div>}
+      <div className="tsc-kept-pane" style={{ display: 'contents' }} inert={panelsBlocked ? '' : undefined} aria-busy={panelsBlocked || undefined}>{pane}</div>
+    </>
+  )
+
   // Таблица расценки снабжения: после первого открытия подвкладки «Материалы» остаётся смонтированной (скрытой) — возврат
   // на неё не грузит всё заново и не теряет незаконченный ввод (см. keepAlive экрана).
-  const supplyNode = !editorReady ? <div className="lv-note">Состав ВОР не подтверждён</div> : (
+  const supplyNode = !keptSnapshot ? <div className="lv-note">Состав ВОР не подтверждён</div> : keptPane(
     <TenderMaterialsPane
       tenderId={tenderId}
-      estimateItems={estimateItems}
-      estimateConfirmed={confirmedEstimateTender === tenderId}
+      estimateItems={keptItems}
+      estimateConfirmed={!panelsBlocked}
       active={supplyShown}
       onRatesChange={onSupplyRates}
       onCounts={setSupplyPositions}
@@ -1761,8 +1782,8 @@ function TenderDetailPage() {
 
   // Расценка работ: после первого открытия подвкладки «Работы» остаётся смонтированной (скрытой), как «Материалы». Правка — только
   // «Тендеры» с правом правки и неудалённый тендер; «Тендеры на материалы» цен работ не дают.
-  const worksNode = !editorReady ? <div className="lv-note">Состав ВОР не подтверждён</div> : (
-    <TenderWorksPane tenderId={tenderId} estimateItems={estimateItems} tender={tender} editable={canEditTenders && !tender.deleted_at} active={worksShown} />
+  const worksNode = !keptSnapshot ? <div className="lv-note">Состав ВОР не подтверждён</div> : keptPane(
+    <TenderWorksPane tenderId={tenderId} estimateItems={keptItems} tender={tender} editable={canEditTenders && !tender.deleted_at} active={worksShown} />
   )
 
   // Заметки: примечание тендера в шапке — как раньше (с «Сохранено»), без права правки — только чтение. Поле — от 4 строк,

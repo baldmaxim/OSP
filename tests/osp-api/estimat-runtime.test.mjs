@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import Fastify from '../../server/osp-api/node_modules/fastify/fastify.js'
 import { parseEstimat, loadConfig } from '../../server/osp-api/src/config.js'
 import { createEstimatRuntime } from '../../server/osp-api/src/lib/estimatRuntime.js'
-import { createEstimatCapability, ESTIMAT_SCHEMA_QUERY, ESTIMAT_LIVE_SCOPES } from '../../server/osp-api/src/lib/estimatCapability.js'
+import { createEstimatCapability, ESTIMAT_SCHEMA_QUERY, ESTIMAT_LIVE_SCOPES, ESTIMAT_CAPABILITY_DEFAULTS } from '../../server/osp-api/src/lib/estimatCapability.js'
 import { EstimatError, ESTIMAT_API_PREFIX, sleepAbortable } from '../../server/osp-api/src/lib/estimatClient.js'
 import { createEstimatApi } from '../../server/osp-api/src/lib/estimatApi.js'
 import { installAccess } from '../../server/osp-api/src/lib/access.js'
@@ -109,8 +109,42 @@ describe('Обнаружение: схема, ключ и операция жи�
     state.dbError = null
     await c.refresh({ external: false })
     assert.equal(c.schemaReady(), true)
-    assert.equal(c.active(), false, 'схема восстановилась, но ключ ещё не подтверждён заново')
+    assert.equal(c.active(), true, 'сбой БД не опровергает ключ: готовность возвращается с первой удачной проверкой схемы')
+    state.dbError = dbErr('42P01')
+    await c.refresh({ external: false })
+    assert.equal(c.reason(), 'no_schema')
+    state.dbError = null
+    await c.refresh({ external: false })
+    assert.equal(c.schemaReady(), true)
+    assert.equal(c.active(), false, 'после доказанного отсутствия схемы ключ подтверждается заново')
     await c.stop()
+  })
+  it('временный сбой БД в проверке из запроса не держит интеграцию выключенной дольше retryMs', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)) }
+    const { c, state } = discovery()
+    try {
+      c.start()
+      t.mock.timers.tick(0)
+      await flush()
+      assert.equal(c.active(), true)
+      // Фоновый такт уже назначен через intervalMs; сбой приходит из входящего запроса.
+      state.dbError = dbErr('08006')
+      await c.refresh({ external: false, dbOptions: {} })
+      assert.equal(c.active(), false)
+      assert.equal(c.reason(), 'db_error')
+      state.dbError = null
+      t.mock.timers.tick(ESTIMAT_CAPABILITY_DEFAULTS.retryMs)
+      await flush()
+      assert.equal(c.active(), true, 'фоновая проверка вернула готовность не позже retryMs')
+      // После восстановления — обычный интервал, а не частые повторы.
+      const capsCalls = state.calls.filter((call) => call === 'capabilities').length
+      t.mock.timers.tick(ESTIMAT_CAPABILITY_DEFAULTS.intervalMs - 1)
+      await flush()
+      assert.equal(state.calls.filter((call) => call === 'capabilities').length, capsCalls)
+    } finally {
+      await c.stop()
+    }
   })
   it('готовность Э7 и ленты отдельна от опроса, входящего API и друг друга',async()=>{
     const {c,state}=discovery()

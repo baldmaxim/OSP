@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { estimat } from '../../../api/estimat'
 import { ESTIMAT_ERROR_TEXT } from '../../../api/estimatClient'
 import { useEstimatLiveDetail } from '../../../hooks/useEstimatLive'
-import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, observedPublication, liveScopeDenied, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
+import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, observedPublication, liveScopeDenied, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext, sameLiveDetailState } from '../../../utils/estimatLiveUiModel'
 import { downloadSignedFile } from '../../FileDownload'
 import { releaseFileName } from '../../../utils/liveVorXlsx'
 import { releaseView } from '../../../utils/estimatReleaseView'
@@ -159,6 +159,8 @@ function download(release, source, documentName) {
     return { blob, name: fallback }
   })
 }
+// summaryLoading — сводка не подтверждена (ошибка последнего чтения): цены и действия ждут успешного чтения.
+// Фоновый опрос сводки сам по себе его не включает.
 export default function LiveVorCard({ summary, summaryLoading=false, slot, accessKey, canEdit, canLoad, canPrices, onReload, loadVersions, onLoadPending, onLoadFailed, onLoaded, onPublished, onActionMessage, blockedReleaseLinks, onPointerResult, loadedContent, loadedCount, loadedVersionSeq, loadedConfirmed, onBusyChange, allowLoadedView = true }) {
   const [baselineChoice,setBaselineChoice]=useState(null)
   const [mode, setMode] = useState('live')
@@ -167,8 +169,13 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
   const link = slot.links?.find(x => x.linkId === historyLinkId) || displayLinkOf(slot)
   const current = currentLinkOf(slot)
   const baseline=baselineChoice?.linkId===link?.linkId&&lastReleaseOf(link)?baselineChoice.value:'ack'
+  // Контекст детали (доступ, объект, целевая версия, состояние связи) — полный сброс. Очередная проверка
+  // источника и смена базисов — перечитывание в фоне: таблица и прокрутка остаются до нового ответа.
   const detail = useEstimatLiveDetail({ linkId: link?.linkId, baseline, allowed: !!link,
-    accessKey: JSON.stringify([accessKey,summary.enabled,summary.readOnly,slot.targetVersion,link?.state,link?.current,link?.source?.checkedAt,link?.source?.okAt,link?.source?.status,link?.source?.contentToken,link?.source?.archived,link?.source?.deletionMarked,link?.fresh,link?.acknowledgedToken,link?.acknowledgedAt,link?.releasedToken,link?.lastReleaseId,link?.priceChanged]) })
+    accessKey: JSON.stringify([accessKey, summary.enabled, summary.readOnly, summary.objectId, slot.targetVersion, link?.state, link?.current]),
+    refreshKey: JSON.stringify([link?.source?.checkedAt, link?.source?.okAt, link?.source?.status, link?.source?.contentToken,
+      link?.source?.archived, link?.source?.deletionMarked, link?.fresh, link?.acknowledgedToken, link?.acknowledgedAt,
+      link?.releasedToken, link?.lastReleaseId, link?.priceChanged]) })
   const [busy, setBusy] = useState(null)
   const busyRef = useRef(false)
   const actionAbort = useRef(null)
@@ -185,16 +192,18 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
   useEffect(() => { onBusyChange?.(!!busy); return () => onBusyChange?.(false) }, [busy, onBusyChange])
   const now=Date.now() // любой из таймеров сводки/детали обновляет возраст
   const contextValid=sameLiveDetailContext(summary,slot,link,detail.data)
+  // Деталь подтверждена: прочитана без ошибки, а при фоновом перечитывании — совпадает со сводкой по состоянию.
+  const detailSettled = !detail.error && (!detail.loading || sameLiveDetailState(link, detail.data))
   // Повтор детали не отменяет уже полученный отказ в доступе. Только
   // подтверждённая деталь той же связи снимает его.
   const detailAccess=useRef(new Set())
   if(liveScopeDenied(detail.error))detailAccess.current.add(link?.linkId)
   else if(contextValid&&!detail.error&&!detail.loading)detailAccess.current.delete(link?.linkId)
-  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && !detail.error && !detail.loading ? detail.data : null, canEdit, canLoad, detailConfirmed:contextValid&&!detail.error&&!detail.loading, detailDenied:detailAccess.current.has(link?.linkId)||!!(detail.data&&!contextValid), busy: !!busy||summaryLoading, now })
+  const actions = liveActions({ summary, slot, link, detail: mode === 'live' && detailSettled ? detail.data : null, canEdit, canLoad, detailConfirmed: contextValid && detailSettled, detailDenied:detailAccess.current.has(link?.linkId)||!!(detail.data&&!contextValid), busy: !!busy||summaryLoading, now })
   const release = actions.releaseRecord
   const blockReleaseActions=!!blockedReleaseLinks?.has(link?.linkId)
   const currentContent = contextValid?detail.data?.content:null
-  const freshContent=!detail.loading&&!detail.error&&freshLiveDetail(summary,slot,link,detail.data,now)
+  const freshContent = detailSettled && freshLiveDetail(summary, slot, link, detail.data, now)
   const shownPrices = !summaryLoading && canPrices && freshContent && canShowLivePrices(summary,slot,link,detail.data,now) ? detail.data.prices : null
   const notify=(value)=>{if(alive.current)setMessage(value);onActionMessage?.(value)}
   const run = async (name, operation, after) => {
@@ -309,7 +318,7 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
     <dl className="lv-statuses" aria-label="Состояние ВОР">
       <div className="lv-status lv-status-source">
         <dt>Состав EstiMat</dt>
-        <dd><LiveBadge link={currentContent&&contextValid&&!detail.loading&&!detail.error&&!freshContent?{...link,fresh:false}:link} intervalSec={summary.intervalSec} now={now}/></dd>
+        <dd><LiveBadge link={currentContent && contextValid && detailSettled && !freshContent ? { ...link, fresh: false } : link} intervalSec={summary.intervalSec} now={now}/></dd>
         {link?.source?.okAt && <dd className="lv-note">Успешная проверка {dt(link.source.okAt)}</dd>}
         <dd className="lv-status-action"><button type="button" className={releasePrimary ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'} disabled={!actions.release} onClick={create}>Сформировать выпуск</button></dd>
       </div>

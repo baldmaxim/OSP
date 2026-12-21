@@ -54,7 +54,7 @@ export default function EstimatVorOnlyPage() {
       <LiveVorBatch key={accessKey} summary={summary} summaryError={resource.error} allowed={canEdit('vors')&&!resource.loading&&!resource.error} reload={resource.reload}
         blocked={cardBusy} onBusyChange={setBatchBusy} onPointerResult={onPointerResult} accessKey={accessKey}/>
       {selected&&!slot&&!resource.loading&&<div className="lv-note">Связь не найдена в этом тендере</div>}
-      {slot&&<LiveVorCard key={slot.slotId+accessKey} summary={summary} summaryLoading={resource.loading||!!resource.error} slot={slot}
+      {slot&&<LiveVorCard key={slot.slotId+accessKey} summary={summary} summaryLoading={!!resource.error} slot={slot}
         accessKey={accessKey} canEdit={canEdit('vors')&&!batchBusy} canLoad={false} allowLoadedView={false} canPrices={canPrices}
         onReload={resource.reload} onActionMessage={setActionMessage} blockedReleaseLinks={blockedReleaseLinks} onPointerResult={onPointerResult} onBusyChange={setCardBusy} onPublished={refreshPublishedVor}/>}
       <div className="lv-actions"><button className="btn-secondary btn-sm" onClick={()=>setFiles(v=>v==='vor'?null:'vor')}>Файлы ВОР</button>

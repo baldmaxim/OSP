@@ -3,10 +3,11 @@
 //   node src/estimat-cli.js probe
 //   node src/estimat-cli.js probe --project <uuid проекта EstiMat>
 //
-//   probe — только чтение, в базу не ходит: ключ принят ли, роль, права (нужны estimates:read, vor:read, catalog:read), версия
-//           API и отпечаток контракта, сужен ли ключ до объекта и есть ли у него срок, есть ли в спецификации операции волны
-//           EstiMat (карточка и состав ВОР), сколько проектов видно. С --project — ещё код проекта, есть ли смета (и не одна
-//           ли), сколько строк на первой странице состава, справочников, шифров и ВОР. Названий, ФИО и строк сметы не печатает.
+//   probe — только чтение, в базу не ходит: ключ принят ли, роль (живым ВОР нужна engineer), права (нужны estimates:read,
+//           vor:read, catalog:read), версия API и отпечаток контракта, сужен ли ключ до объекта и есть ли у него срок, есть
+//           ли в спецификации операции волны EstiMat (карточка и состав ВОР), сколько проектов видно. С --project — ещё код
+//           проекта, есть ли смета (и не одна ли), сколько строк на первой странице состава, справочников, шифров и ВОР.
+//           Названий, ФИО и строк сметы не печатает.
 //
 // Настройки — те же переменные, что у службы (ESTIMAT_*); ESTIMAT_SYNC для команды не нужен, опечатка в ESTIMAT_* — отказ с
 // именем переменной. Ключ не печатается. Выход: 0 — готово; 4 — сбой или ключ не годится (нет прав, отказ EstiMat);
@@ -21,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { loadConfig } from './config.js'
 import { createEstimatClient, redact, tokenSecrets } from './lib/estimatClient.js'
 import { createEstimatApi, checkCapabilities, ESTIMAT_VOR_DETAIL_OPERATIONS } from './lib/estimatApi.js'
+import { ESTIMAT_LIVE_ROLE } from './lib/estimatCapability.js'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const fmt = (n) => Number(n).toLocaleString('ru-RU')
@@ -53,9 +55,10 @@ async function probe({ api, io }, { projectId }) {
   let code = 0
   if (check.ok) io.out(`Права: ${caps.scopes.length} — нужные есть`)
   else {
-    io.out(`FAIL нет прав: ${check.missing.join(', ')} — нужна роль rp (estimates:read, vor:read, catalog:read)`)
+    io.out(`FAIL нет прав: ${check.missing.join(', ')} — нужна роль ${ESTIMAT_LIVE_ROLE}, «Инженер-сметчик» (estimates:read, vor:read, catalog:read)`)
     code = 4
   }
+  if (caps.role !== ESTIMAT_LIVE_ROLE) io.out(`WARN роль ${caps.role}: живые ВОР служба включает только с ролью ${ESTIMAT_LIVE_ROLE} («Инженер-сметчик»)`)
   io.out(check.narrowed ? 'WARN ключ сужен до одного объекта: остальные объекты ОСП он не увидит' : 'Охват ключа: все объекты')
   io.out(check.expiresAt ? `WARN ключ действует до ${check.expiresAt}: нужен бессрочный` : 'Срок ключа: бессрочный')
 

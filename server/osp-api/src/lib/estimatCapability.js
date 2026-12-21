@@ -103,7 +103,11 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   let schemaEpoch = 0, schemaSerial = 0, appliedSchemaSerial = 0
   let externalChecking = null
   let externalAdminRequested = false
+  // Последнее удачно прочитанное состояние живой схемы: сбой БД его не меняет.
+  let liveConfirmed = false
   let timer = null
+  let timerArmed = false
+  let timerDue = 0
   let generation = 0 // не восстановить готовность устаревшим ответом после отказа ключа/отката схемы
   const controller = new AbortController()
   const signal = controller.signal
@@ -128,7 +132,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   function checkSchema(dbOptions) {
     if (!db || signal.aborted) return Promise.resolve(false)
     const check = async () => {
-      const wasLiveReady = liveSchemaReady
+      const wasLiveReady = liveConfirmed
       const epoch = schemaEpoch, serial = ++schemaSerial
       const current = () => epoch === schemaEpoch && serial >= appliedSchemaSerial && !signal.aborted
       try {
@@ -146,6 +150,7 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
         mappingSchemaKnown = typeof row?.mappingReady === 'boolean'
         mappingSchemaReady = row?.mappingReady === true
         schemaReason = schemaReady ? null : 'no_schema'
+        liveConfirmed = liveSchemaReady
       } catch (err) {
         // Срок отдельного входящего запроса не доказывает исчезновение схемы.
         if (dbDeadlineError(err)) throw err
@@ -158,6 +163,12 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
         publicationSchemaReady = false; mappingSchemaReady = false; mappingSchemaKnown = false
         schemaReason = noSchema(err) ? 'no_schema' : 'db_error'
         log.warn({ reason: schemaReason }, 'estimat: не удалось подтвердить схему живых ВОР')
+        if (schemaReason === 'db_error') {
+          // Сбой БД не опровергает ни схему, ни ключ: готовность вернётся с первой удачной
+          // проверкой (запрос или такт), а такт назначается не позже retryMs.
+          retrySoon()
+          return false
+        }
       }
       if (!schemaReady || (wasLiveReady && !liveSchemaReady)) {
         invalidate(configInvalid ? 'config_invalid' : api?.configured ? 'not_checked' : 'not_configured', false)
@@ -282,10 +293,19 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
 
   function schedule(ms) {
     if (signal.aborted || !db || !config.live || configInvalid) return
+    timerArmed = true
+    timerDue = now() + ms
     timer = setTimeout(async () => {
+      timerArmed = false
       try { await refresh() } finally { schedule(active() || specState === 'not_in_api' ? o.intervalMs : o.retryMs) }
     }, ms)
     timer.unref?.()
+  }
+  // Идущий такт сам назначит повтор через retryMs; переносим только ожидающий таймер.
+  function retrySoon() {
+    if (!timerArmed || timerDue - now() <= o.retryMs) return
+    clearTimeout(timer)
+    schedule(o.retryMs)
   }
   return {
     abortSignal: signal,

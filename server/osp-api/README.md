@@ -707,7 +707,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 | Файл | Что делает |
 |---|---|
 | [src/lib/estimatClient.js](src/lib/estimatClient.js), [src/lib/estimatApi.js](src/lib/estimatApi.js) | Исходящий HTTP только GET, проверка контракта/DTO, ключ в Authorization, точные допустимые хосты, без перенаправлений, ограничения времени и размера, Retry-After и recovery |
-| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий последовательный limiter (45/мин по умолчанию, 1–60, burst 1), проверка ключа, scopes, схемы и `getVorContent`; отдельный признак книги ВОР `getVorBook` (`bookAvailable`, `releaseBook`) и `readBook` — скачивание книги вне очереди содержимого; отмена при остановке службы |
+| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий последовательный limiter (45/мин по умолчанию, 1–60, burst 1), проверка ключа и scopes по `/capabilities`, схемы и наличия `getVorContent` по `openapi.json`; отдельный признак книги ВОР `getVorBook` по тому же `openapi.json` (`bookAvailable`, `releaseBook`) и `readBook` — скачивание книги вне очереди содержимого; отмена при остановке службы |
 | [src/lib/estimatLiveStore.js](src/lib/estimatLiveStore.js), [src/lib/estimatLiveJobs.js](src/lib/estimatLiveJobs.js) | Опрос источников, атомарный кэш DTO с контрольной суммой, ETag и временем успешного чтения; базисы и состояние связи |
 | [src/routes/estimat.js](src/routes/estimat.js), [src/routes/estimatIntegration.js](src/routes/estimatIntegration.js), [src/routes/estimatLive.js](src/routes/estimatLive.js) | Административная привязка объекта, входящие связи по отдельному ключу и актору, защищённые чтение/проверка/отвязка под фактическими правами сотрудника |
 | [src/lib/estimatReleaseStore.js](src/lib/estimatReleaseStore.js), [src/routes/estimatRelease.js](src/routes/estimatRelease.js), [../../src/utils/estimatVorBook.js](../../src/utils/estimatVorBook.js) | Принятие, идемпотентный выпуск и самопроверка XLSX, разрешённое скачивание и компактные уведомления; общий генератор книги, без сметных цен |
@@ -732,6 +732,14 @@ EstiMat (роль `engineer`, не УОК-офис `rp`), права `estimates:
 скачивания вместе с ожиданием общего limiter, `ESTIMAT_BOOK_MAX_BYTES` 1–30 МиБ (30) — предел тела, без автоповторов.
 Нет операции в спецификации EstiMat — живые ВОР работают, сводка отдаёт `releaseBook: 'not_in_api'`.
 Прочие настройки — `osp-api.env.example`.
+
+**Проверка готовности.** Схема, ключ и контракт проверяются при запуске и раз в 5 минут (после неудачи — через 30 с):
+роль, права, срок, версию API и отпечаток контракта ключа даёт `GET /capabilities`, наличие операций `getVorContent` и
+`getVorBook` — только `openapi.json` (в `/capabilities` списка операций нет);
+схему дополнительно проверяет каждый запрос. Интеграцию выключают доказанно отсутствующая схема (`42P01`, `42883`,
+`3F000`, `42703`, откат миграции) и отказ ключа. Временный сбой БД (обрыв, лимит соединений) даёт `db_error`, пока
+длится, но подтверждённый ключ не снимает: готовность возвращается с первой удачной проверкой схемы, фоновая
+проверка — не позже чем через 30 с ([src/lib/estimatCapability.js](src/lib/estimatCapability.js)).
 
 **Административные маршруты** (только администратору, всегда no-store; при отсутствии схемы status сообщает причину, другие — 503):
 
@@ -758,7 +766,7 @@ UUID `Idempotency-Key`, оба маршрута возвращают `X-Correlat
 
 | Метод и путь | Тело / результат |
 |---|---|
-| GET /api/integration/v1/tenders | `?estimatProjectId=<uuid>&active=true[&q=…][&cursor=…]`, только доступные актору активные тендеры связанного проекта и их метаданные/слоты, без цен |
+| GET /api/integration/v1/tenders | `?estimatProjectId=<uuid>&active=true[&q=…][&cursor=…]`, только доступные актору активные тендеры связанного проекта и их метаданные/слоты, без цен. Курсор `v:2` хранит отпечаток `q`, а не текст: не длиннее 296 знаков при любом `q`; `v:1` с текстом внутри принимается на переходный период |
 | POST /api/integration/v1/tenders/:tenderId/vor-links | `estimatProjectId`, `estimateId`, `sourceVorId`, `sourceContentToken`, `targetVorId`, `expectedTargetVersion`, `replaceConfirmed`, `name`, `actorName`; новый слот задаётся `targetVorId:null` и именем, замена — с ожидаемой версией и явным подтверждением. Точный повтор ключа возвращает тот же подтверждённый результат |
 
 **Создание и замена связи с ВОР — только из EstiMat по этим двум адресам.** В ОСП нет выбора/подключения
@@ -783,7 +791,7 @@ UUID `Idempotency-Key`, оба маршрута возвращают `X-Correlat
 | GET /api/estimat/notifications | `?cursor=<uuid>`: `{items,nextCursor}`, максимум 100 компактных записей об изменениях доступных текущих связей, без цен |
 | POST /api/estimat/releases/:id/publish (Э8) | `{expectedTargetVersion}`: явная публикация готового текущего выпуска в обычную линию файлов ВОР |
 | POST /api/estimat/releases/:id/load-estimate (Э8) | `{expectedTargetVersion,expectedEstimateVersion,estimateName?}` (`expectedEstimateVersion:null`, если редакции нет): явная загрузка неизменяемого базиса выпуска во вкладку «ВОР» |
-| GET /api/estimat/tenders/:id/supply-mapping (Э8) | `{mappings:[{documentId,estimateName,boundSourceId}]}` (`boundSourceId` может быть null): обычная привязка файлов снабжения, просмотр «Тендеров» или «Тендеров на материалы» и охват. Независимо от live/ключа; прежний путь только при доказанно отсутствующей схеме (503 `mapping_schema_missing`) или на действительно старом портале, без угадывания при сбое |
+| GET /api/estimat/tenders/:id/supply-mapping (Э8) | `{mappings:[{documentId,estimateName,boundSourceId}]}` (`boundSourceId` может быть null): обычная привязка файлов снабжения, просмотр «Тендеров» или «Тендеров на материалы» и охват. Независимо от live/ключа; прежний путь только при доказанно отсутствующей схеме (503 `mapping_schema_missing`) или на действительно старом портале, без угадывания при сбое. В расценке снабжения сбой не закрывает таблицу: предупреждение (409 `mapping_conflict` — с текстом сервера), остановлена только автозагрузка; временный сбой фоновой проверки панель не меняет |
 
 Опрос сохраняет время успешного чтения; ошибочный ответ/устаревший кэш не считается свежим (два интервала,
 для всех приостановленных связей интервал увеличивается втрое). Изменения состава — по `contentToken` и

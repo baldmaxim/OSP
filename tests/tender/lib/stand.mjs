@@ -31,6 +31,7 @@ export async function startStand(srcRoot) {
   const roleCtx = norm(path.join(srcRoot, 'src', 'contexts', 'RoleContext'))
   const estimatApi = norm(path.join(srcRoot, 'src', 'api', 'estimat'))
   const counterpartyFocusApi = norm(path.join(srcRoot, 'src', 'api', 'counterpartyFocus'))
+  const supplyMapping = norm(path.join(srcRoot, 'src', 'api', 'estimatSupplyMapping'))
   const port = 32000 + Math.floor(Math.random() * 300) // ниже портов исходящих соединений (32768–60999)
   const server = await createServer({
     configFile: false,
@@ -53,6 +54,7 @@ export async function startStand(srcRoot) {
         if (resolved === roleCtx) return path.join(UI, 'fake-role.jsx')
         if (resolved === estimatApi) return path.join(UI, 'fake-estimat.js')
         if (resolved === counterpartyFocusApi) return path.join(UI, 'fake-counterparty-focus.js')
+        if (resolved === supplyMapping) return path.join(UI, 'fake-supply-mapping.js')
         return null
       },
     }],
