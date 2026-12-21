@@ -28,6 +28,12 @@ export function readCookie(name, cookieString) {
   return null
 }
 
+// Отметка текущей сессии — значение cookie CSRF: оно стабильно весь срок сессии и меняется при новом входе. Нужна только для сравнения
+// («та же ли сессия, что при выборе файла»): наружу не уходит, в журнал не пишется. Нет cookie (старый портал, стенд) — null.
+export function readCsrfMark(getCookies = () => (typeof document === 'undefined' ? '' : document.cookie)) {
+  return readCookie(CSRF_COOKIE, getCookies())
+}
+
 function ownApiPath(input, origin) {
   try {
     const url = new URL(typeof input === 'string' ? input : input?.url, origin)
