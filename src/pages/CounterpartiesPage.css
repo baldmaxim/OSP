@@ -664,6 +664,13 @@
   display: flex;
   flex-direction: column;
 }
+
+/* Поднимаем карточку над мобильной верхней панелью (1250).
+   Два класса сохраняют приоритет над общим правилом .modal-overlay при поздней загрузке его стилей. */
+@media (max-width: 768px) {
+  .modal-overlay.cp-detail-overlay { z-index: 1260; }
+}
+
 /* ФИО контрагента показываем полностью (не обрезаем и не прячем за кнопкой). */
 .cp-detail-title h3 {
   line-height: 1.25;
@@ -689,14 +696,18 @@
 .cp-detail-header-actions { display: flex; align-items: center; gap: 0.75rem; flex-shrink: 0; }
 .cp-detail-edit { white-space: nowrap; }
 
-.cp-detail-tabs {
+.cp-detail-modal .cp-detail-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.25rem;
   padding: 0 1.5rem;
   border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
+  overflow: visible;
 }
-.cp-detail-tab {
+.cp-detail-modal .cp-detail-tab {
+  flex: 0 0 auto;
+  max-width: 100%;
   padding: 0.625rem 0.875rem;
   font-size: 0.8125rem;
   font-weight: 600;
@@ -705,13 +716,30 @@
   border: none;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
   transition: color 0.12s ease, border-color 0.12s ease;
 }
-.cp-detail-tab:hover { color: var(--text-primary); }
-.cp-detail-tab.active {
-  color: var(--primary-color);
+.cp-detail-modal .cp-detail-tab.active {
+  color: var(--text-primary);
   border-bottom-color: var(--primary-color);
+}
+.cp-detail-modal .cp-detail-tab:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .cp-detail-modal .cp-detail-tab:hover { color: var(--text-primary); }
+}
+
+@media (pointer: coarse) {
+  .cp-detail-modal .cp-detail-tab { min-height: 2.75rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cp-detail-modal .cp-detail-tab { transition: none; }
 }
 
 .cp-detail-body {
@@ -1678,14 +1706,8 @@
   .cp-detail-title h3 { font-size: 1rem; }
   .cp-detail-header-actions { display: flex; align-items: center; gap: 0.375rem; flex-shrink: 0; }
   .cp-detail-edit { padding: 0.375rem 0.625rem !important; font-size: 0.8125rem !important; }
-  .cp-detail-tabs {
-    padding: 0 0.5rem;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-  .cp-detail-tabs::-webkit-scrollbar { display: none; }
-  .cp-detail-tab { flex: 0 0 auto; white-space: nowrap; padding: 0.625rem 0.625rem; }
+  .cp-detail-modal .cp-detail-tabs { padding: 0 0.5rem; }
+  .cp-detail-modal .cp-detail-tab { padding-inline: 0.625rem; }
   .cp-detail-body { padding: 0.75rem 0.75rem 1rem; }
   .cp-audit-meta { flex-wrap: wrap; gap: 0.25rem 0.75rem; }
 

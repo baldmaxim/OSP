@@ -29,6 +29,12 @@
 // (src/lib/sectionRights.js). Подрядчик проходит вместо карты свой явный список (src/data/allow-contractor.json): всё
 // остальное ему закрыто, даже если правило базы ошибочно разрешило бы.
 //
+// Защищённые колонки (src/lib/dbProtectedColumns.js, список src/data/db-protected-columns.json): колонки Контур.Фокус, ОГРН и полное
+// наименование контрагента обычным путём шлюза не читаются и не пишутся ни у кого — любая роль, любой режим проверки разделов,
+// включая администратора и аноним. «*» у таких таблиц переписывается в явный перечень базовых колонок. Проверка стоит сразу после
+// списка allow.json, до прав разделов и профиля недоверенного: ни один из них её не отключает. Вложение, чьё имя не таблица шлюза
+// (например, имя колонки-ключа: «winner_counterparty_id(id, ogrn)»), она отказывает сама, не полагаясь на список allow.json.
+//
 // Служебный ключ API «Тендеры» (заголовок X-API-Key, src/lib/tendersApi.js): вместо пользователя — роль service_role, права —
 // карта разделов по правилам ключа (только разделы тендеров, справочное чтение — короткий список, всегда enforce). Ключ и вход
 // пользователя одновременно — отказ. Вызов пишется в журнал ключа.
@@ -44,6 +50,7 @@ import { bearerToken } from '../lib/keys.js'
 import { csrfProblem, clearSessionCookies } from '../lib/principal.js'
 import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import { bodyColumnsProblem, decideSections, loadSectionMap } from '../lib/dbSections.js'
+import { guardBody, guardQuery, loadProtectedColumns } from '../lib/dbProtectedColumns.js'
 import { hasKeyHeader, TEXT as TENDERS_TEXT } from '../lib/tendersApi.js'
 
 export const GATEWAY_METHODS = ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE']
@@ -70,6 +77,7 @@ export const SELF_REGISTERED_BODY_LIMIT = 2 * 1024 * 1024
 // Подрядчик (учётка с организацией или роль contractor): только то, что вызывает его кабинет.
 export const CONTRACTOR_ALLOW = JSON.parse(fs.readFileSync(new URL('../data/allow-contractor.json', import.meta.url), 'utf8'))
 export const SECTION_MAP = loadSectionMap()
+export const PROTECTED_COLUMNS = loadProtectedColumns()
 
 // Какие действия нужны запросу к таблице (то же, что проверяет decide): вставка с заменой — ещё и изменение; ответ со
 // строками — ещё и чтение.
@@ -188,6 +196,9 @@ export function registerDbGateway(app, ctx) {
   const { config, verifyUserToken, allow, mint } = ctx
   const sectionMap = ctx.sectionMap || SECTION_MAP
   const contractorAllow = ctx.contractorAllow || CONTRACTOR_ALLOW
+  const protectedColumns = ctx.protectedColumns || PROTECTED_COLUMNS
+  // Имена таблиц и представлений шлюза: вложение с другим именем (колонка-ключ, функция) PostgREST тоже принимает за связь — проверка колонок его не пропускает.
+  const relations = new Set(Object.keys(allow?.tables || {}))
   // Режимы (src/config.js, parseSecurity): запись — enforce, справочное чтение — log первую неделю, чувствительное — всегда enforce.
   const modes = {
     write: ctx.security?.dbSectionsWrite || 'enforce',
@@ -248,6 +259,14 @@ export function registerDbGateway(app, ctx) {
   const isReadOnly = ctx.isReadOnly || (() => false)
 
   const send = (reply, status, body) => reply.code(status).type('application/json; charset=utf-8').send(body)
+
+  // Отказ по защищённой колонке: аноним — 401, вошедший — 403, код PostgREST. В журнал — что отказано (без значений и почты).
+  const denyProtected = (request, reply, who, what) => {
+    request.log.warn({ db: what, role: who.role }, 'db protected column denied')
+    // Вызов служебного ключа «Тендеры» с отказом по колонке в журнале ключа — с причиной, как отказ карты разделов.
+    if (request.tendersCall) request.tendersCall.reason = 'forbidden_resource'
+    return send(reply, who.role === 'anon' ? 401 : 403, pgError('42501', `permission denied: ${what}`))
+  }
 
   // Всё, что решается без тела, — до его чтения: запрос, которому нельзя, не занимает память службы (тело до 50 МБ).
   const admit = async (request, reply) => {
@@ -322,6 +341,10 @@ export function registerDbGateway(app, ctx) {
       // Учётка с регистрации: тот же разбор (и связанных таблиц в select), но по её короткому списку.
       || (who.selfRegistered ? decide(SELF_REGISTERED_ALLOW, who.role, method, kind, name, { select: params.get('select') || '', prefer }) : null)
     if (denied) return send(reply, denied.status, denied.body)
+    // Защищённые колонки — для всех ролей, до прав разделов; «*» у защищённых таблиц здесь же переписывается (адрес уйдёт в PostgREST уже таким).
+    const guard = guardQuery(protectedColumns, { kind, name, method, rawQuery, prefer, relations })
+    if (guard.error) return send(reply, 400, pgError('PGRST100', guard.error))
+    if (guard.denied) return denyProtected(request, reply, who, guard.denied)
     if (who.role === 'authenticated') {
       const stop = await sectionsCheck(request, who, { method, kind, name, params, prefer })
       if (stop) return send(reply, stop.status, stop.body)
@@ -385,12 +408,16 @@ export function registerDbGateway(app, ctx) {
       }
     }
     if (releases.length) reply.raw.once('close', releaseAll)
-    request.dbCall = { kind, name, rawQuery, who, bodyColumns: request.sectionBody || null, release: releases.length ? releaseAll : null }
+    request.dbCall = { kind, name, rawQuery: guard.rawQuery, who, bodyColumns: request.sectionBody || null, release: releases.length ? releaseAll : null }
   }
 
   const handler = async (request, reply) => {
     const { kind, name, rawQuery, who } = request.dbCall
     const method = request.method
+
+    // Ключи тела у защищённой таблицы (объект или любой элемент массива) — не защищённые колонки; для любой роли.
+    const bodyProblem = guardBody(protectedColumns, { kind, name, method, body: request.body, contentType: request.headers['content-type'] || '' })
+    if (bodyProblem) return denyProtected(request, reply, who, `${name} (${bodyProblem})`)
 
     // Запись, разрешённая только частью колонок (правило раздела с columns): ключи тела — из разрешённых.
     const bc = request.dbCall.bodyColumns

@@ -24,7 +24,7 @@ import { createFakeKeycloak, orgGroup, userGroupsOf } from './lib/fake-keycloak.
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SERVER = path.join(ROOT, 'server', 'osp-api')
-const MIGRATIONS = ['20261019_own_auth.sql', '20270112_keycloak_identity.sql', '20270201_su10_org_links.sql']
+const MIGRATIONS = ['20261019_own_auth.sql', '20270112_keycloak_identity.sql', '20270201_su10_org_links.sql', '20270402_identity_access_grants.sql']
   .map((f) => path.join(ROOT, 'migration', 'yandex', f))
 const depsOk = ['openid-client', 'jose', 'pg', 'fastify'].every((m) => fs.existsSync(path.join(SERVER, 'node_modules', m)))
 const skip = !depsOk ? 'нет зависимостей: npm ci --prefix server/osp-api' : pgAvailable() ? false : 'нет PostgreSQL (бинарники или Docker)'

@@ -10,6 +10,8 @@
 | `POST /api/fn/ai-assist` | Edge Function `ai-assist` | токен; **только одобренный сотрудник** (функция пускала любого вошедшего) | 6 в минуту и 1 одновременно на пользователя, 4 одновременно всего |
 | `GET /api/rates/{kp,supply,larix,health}` | Edge Function `rates-api` (+ `larix` — только здесь) | ключ `X-API-Key` или `?key=`: выпущенный в «Администрировании» (права и срок — в базе) или из `RATES_API_KEYS` (`ключ:kp+larix` — только перечисленные ресурсы, ключ без «:» — kp и supply) | 60 в минуту и 2 одновременно на ключ |
 | `GET`, `HEAD /api/doc-review/v1/{me,index,requests/:id,contracts/:id,files/:id}` | — (новый API, ТЗ «API выгрузки заявок ДП/ДС», ниже) | ключ API портала с разделом `doc_review` только в заголовке `X-API-Key` (`?key=` не принимается), только база Яндекса; включается `OSP_DOC_REVIEW=1` | 300 в минуту на ключ и 4 одновременных скачивания |
+| `GET /api/counterparties/v1{,/me,/:id,/:id/focus}` | — (новый API «Контрагенты», этап 2 «Контур.Фокус», ниже) | ключ API портала семейства `counterparties` только в заголовке `X-API-Key`, точное право на метод (`counterparties_read`, `counterparties_focus_read`; `/me` — любое право семейства); только новый портал (своя база), только чтение | 60 в минуту и 2 одновременно на ключ |
+| `POST /api/counterparties/v1/imports`, `GET /api/counterparties/v1/imports/:jobId` | — (приём выгрузки «Контур.Фокус», этап 2, ниже) | ключ API портала семейства `counterparties` с правом `counterparties_focus_import` только в заголовке `X-API-Key`; только новый портал; приём включает флаг `OSP_FOCUS_IMPORT` и граница выпуска | загрузка — 20 в минуту и 2 одновременно на ключ, тело до 25 МиБ, общий бюджет 50 МиБ; ход задания — как у чтения (60 и 2) |
 | `GET`, `POST /api/admin/api-keys…` | — | токен или своя сессия; **только администратор**: ключи API — список, выпуск, правка, отзыв, удаление, журнал вызовов (ниже) | выпуск и правка — 30 в минуту на пользователя |
 | `POST /api/fn/cover-upload` | бакет обложек `object-photos` Supabase | токен; **сотрудник с правом правки объектов** (`osp_can('objects','edit')`); только изображение до 20 МБ, тип файла подписан, занятое имя — 409 | 300 в минуту на пользователя (общий с файлами) |
 | `GET /api/covers/<имя>` | общедоступный адрес обложки в Supabase | без входа, как раньше: `<img>` токен не передаёт; только `UUID.расширение` в каталоге `covers/`, ответ — подписанная ссылка на 10 минут | — |
@@ -279,7 +281,50 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 - Новая таблица или функция в `allow.json` — запись в карте (иначе `tests/osp-api/db-sections.test.mjs` упадёт); для
   кабинета подрядчика — ещё и строка в `allow-contractor.json`.
 
-Тесты: `tests/osp-api/db-gateway.test.mjs`, `tests/osp-api/load-status.test.mjs`,
+### Защищённые колонки (этап 2 «Контур.Фокус», 18.12.2026)
+
+Колонки `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name` таблицы `counterparties` обычный путь шлюза не
+читает и не пишет **ни у кого**: сотрудник, администратор, подрядчик, учётка с регистрации и аноним получают отказ
+(`42501`, 403 / 401 у анонима), и **режимы проверки разделов** (`OSP_DB_SECTIONS_*=log`) его не отключают. Проверка
+([src/lib/dbProtectedColumns.js](src/lib/dbProtectedColumns.js), список [src/data/db-protected-columns.json](src/data/db-protected-columns.json))
+стоит в шлюзе сразу после списка `allow.json`, до прав разделов, и не знает ни роли, ни режима. Список только сужает доступ.
+
+- Закрыто: колонка в `select` (псевдоним, приведение типа, json-путь), в фильтрах (прямых, вложенных «связь.колонка», внутри
+  `or` / `and` / `not.or` / `not.and`), в `order` (и «связь(колонка)»), в `columns` и `on_conflict`; то же — у связанной
+  `counterparties` в `select` любой другой таблицы (псевдоним, подсказка связи, разворот «...», любая глубина); ключ тела записи
+  (объект или любой элемент массива); тело не JSON.
+- **Путь связи в условии.** PostgREST читает «связь.колонка», «связь.order», «связь.or» по имени ИЛИ псевдониму связи, без пробелов по краям и
+  без двойных кавычек вокруг имени. Проверка приводит сегменты к одному виду и ищет связь и по псевдониму, и по имени; путь, которого
+  нет в `select`, при защищённой таблице в запросе — отказ, а не пропуск.
+- **Вложение по имени колонки-ключа** (`tenders?select=id,winner_counterparty_id(id,ogrn)`) PostgREST принимает за связь с таблицей, на
+  которую ссылается ключ. Поэтому вложение, чьё имя не входит в список таблиц и представлений шлюза (`allow.json`), отказывается
+  самой проверкой колонок, а не только решением по списку.
+- **«*» не отказ, а перепись.** `select=*` (и запрос без `select`) верхней `counterparties` и вложенное `counterparties(*)` шлюз
+  переписывает в явный перечень базовых колонок (`columns` в json-файле): портал и закэшированные сборки работают как раньше.
+  Ответ записи (`Prefer: return=representation`, в том числе `DELETE`) без `select` получает тот же перечень. Колонка, которой нет ни
+  в `columns`, ни в `protected`, «*» не раскрывается — новая колонка скрыта, пока её не внесут.
+- **Новая колонка `counterparties`:** сначала в `protected` (безопасно до и после миграции — шлюз её не показывает), в `columns` — только
+  **после** применения миграции на базе, куда смотрит шлюз: иначе каждый `select=*` ответит ошибкой PostgREST «колонки нет».
+  `tests/osp-api/db-protected-columns.test.mjs` сверяет оба списка со схемой и миграциями базы Яндекса.
+- Отчёт Контур.Фокус, `ogrn` и `full_name` читают только отдельные серверные методы с проверкой права (следующие шаги этапа 2), не шлюз.
+- Какие запросы разбираются. Запрос без связей в `select` к незащищённой таблице шлюз не разбирает и не меняет (адрес уходит как есть).
+  Запрос со связями разбирается всегда: непонятный `select` — 400, а не пропуск. Адрес меняется только там, где раскрыт «*» защищённой таблицы.
+- Другие пути: серверный код читает контрагентов явным списком колонок (проверяет тот же тест); `osp_private.data_audit_log` и функции
+  из `allow.json` строк контрагентов не отдают; опрос таблиц клиента идёт через тот же шлюз.
+- Сверка с настоящим PostgREST: `tests/db/protected-columns-postgrest.test.mjs` (Docker; мини-схема на PostgreSQL 17 и образ из
+  `deploy/docker/postgrest.image`). Каждый плохой запрос — отказ проверки или ошибка PostgREST, ответ 200 — провал; запросы интерфейса проходят.
+  Чтобы сверка находила и **новые** формы, у каждого плохого шаблона есть двойник с разрешённой колонкой (`name`), а написания сегмента пути
+  (кавычки, пробелы, табуляция, неразрывный пробел, регистр, `%2E`, псевдоним или имя) × условие / `or` / `and` / `order` порождаются матрицей
+  (`tests/osp-api/lib/protected-columns-cases.mjs`): что PostgREST принял и применил, то же с защищённой колонкой обязано быть отказано.
+  Запускать под `flock` общих тяжёлых прогонов. Без Docker и образа набор пропускается (пропуск — не прохождение).
+- Представления и функции из `allow.json` проверяются и по каталогу базы: `tests/db/gateway-relations-audit.test.mjs` (`view_column_usage` × пять
+  колонок — пусто; `pg_proc.prorettype = counterparties` и тела, отдающие строку контрагента как json, — пусто; самопроверка на плохих объектах).
+  Стенд — слепок схемы прода; на базе после миграции этапа 2 та же проверка (`audit()`) покажет представления, созданные «SELECT *» после неё.
+- **Версия возможности образа.** Имя защиты — `GUARD_CAPABILITY` в `dbProtectedColumns.js` (метка `ru.su10.osp.capabilities` в `deploy/docker/api.Dockerfile`);
+  при каждом исправлении обхода защиты оно меняется (`counterparty-focus-guard-2`, …), прежние имена остаются в метке, владелец закрепляет новое имя
+  (`deploy.sh require-capability`). Правило и порядок — `deploy/docker/README.md`.
+
+Тесты: `tests/osp-api/db-gateway.test.mjs`, `tests/osp-api/db-protected-columns.test.mjs`, `tests/db/protected-columns-postgrest.test.mjs`, `tests/osp-api/load-status.test.mjs`,
 `tests/osp-api/client-db.test.mjs`; вся цепочка с настоящим PostgREST на копии прода —
 `tests/db/single-owner.test.mjs`. Порядок переноса — `migration/CUTOVER.md`.
 
@@ -662,7 +707,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 | Файл | Что делает |
 |---|---|
 | [src/lib/estimatClient.js](src/lib/estimatClient.js), [src/lib/estimatApi.js](src/lib/estimatApi.js) | Исходящий HTTP только GET, проверка контракта/DTO, ключ в Authorization, точные допустимые хосты, без перенаправлений, ограничения времени и размера, Retry-After и recovery |
-| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий последовательный limiter (45/мин по умолчанию, 1–60, burst 1), проверка ключа, scopes, схемы и `getVorContent`; отмена при остановке службы |
+| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий последовательный limiter (45/мин по умолчанию, 1–60, burst 1), проверка ключа, scopes, схемы и `getVorContent`; отдельный признак книги ВОР `getVorBook` (`bookAvailable`, `releaseBook`) и `readBook` — скачивание книги вне очереди содержимого; отмена при остановке службы |
 | [src/lib/estimatLiveStore.js](src/lib/estimatLiveStore.js), [src/lib/estimatLiveJobs.js](src/lib/estimatLiveJobs.js) | Опрос источников, атомарный кэш DTO с контрольной суммой, ETag и временем успешного чтения; базисы и состояние связи |
 | [src/routes/estimat.js](src/routes/estimat.js), [src/routes/estimatIntegration.js](src/routes/estimatIntegration.js), [src/routes/estimatLive.js](src/routes/estimatLive.js) | Административная привязка объекта, входящие связи по отдельному ключу и актору, защищённые чтение/проверка/отвязка под фактическими правами сотрудника |
 | [src/lib/estimatReleaseStore.js](src/lib/estimatReleaseStore.js), [src/routes/estimatRelease.js](src/routes/estimatRelease.js), [../../src/utils/estimatVorBook.js](../../src/utils/estimatVorBook.js) | Принятие, идемпотентный выпуск и самопроверка XLSX, разрешённое скачивание и компактные уведомления; общий генератор книги, без сметных цен |
@@ -683,6 +728,9 @@ EstiMat (роль `engineer`, не УОК-офис `rp`), права `estimates:
 может подготовить привязку до включения live. Ошибочные настройки не роняют портал. Предел распакованного
 `ESTIMAT_CONTENT_MAX_BYTES` 32–64 МиБ (по умолчанию 32), `ESTIMAT_LIVE_INTERVAL_SEC` 60–1800 (300),
 `ESTIMAT_LIVE_RATE_PER_MIN` 1–60 (45); прежние переменные и отдельный `ESTIMAT_RATE_PER_MIN` для CLI сохранены.
+Книга ВОР EstiMat для выпуска (`getVorBook`, API 1.38.0): `ESTIMAT_BOOK_TIMEOUT_MS` 10 000–120 000 (45 000) — срок
+скачивания вместе с ожиданием общего limiter, `ESTIMAT_BOOK_MAX_BYTES` 1–30 МиБ (30) — предел тела, без автоповторов.
+Нет операции в спецификации EstiMat — живые ВОР работают, сводка отдаёт `releaseBook: 'not_in_api'`.
 Прочие настройки — `osp-api.env.example`.
 
 **Административные маршруты** (только администратору, всегда no-store; при отсутствии схемы status сообщает причину, другие — 503):
@@ -725,7 +773,7 @@ UUID `Idempotency-Key`, оба маршрута возвращают `X-Correlat
 
 | Метод и путь | Тело / результат |
 |---|---|
-| GET /api/estimat/tenders/:id/live | Сводка слотов и связей, состояние/время проверки, актуальность и указатели выпусков; отдельные `publicationReady/Enabled/StorageReady`, `canPublish/canLoad` для готового локального выпуска, без загрузки строк по каждому слоту |
+| GET /api/estimat/tenders/:id/live | Сводка слотов и связей, состояние/время проверки, актуальность и указатели выпусков; отдельные `publicationReady/Enabled/StorageReady`, `canPublish/canLoad` для готового локального выпуска; `releaseBook` — `available`, `not_in_api` или `unknown` (есть ли книга ВОР в подтверждённой спецификации EstiMat); без загрузки строк по каждому слоту |
 | GET /api/estimat/links/:id/live | `?baseline=ack` или `release`: безопасный состав, выбранный базис и разница по ID работ/экземпляров материалов; без сырых токенов цен |
 | POST /api/estimat/tenders/:id/live/refresh | `{}`: ускорить следующий опрос, `{refreshedCount}`, без ожидания полного ответа EstiMat |
 | POST /api/estimat/links/:id/acknowledge | `{expectedContentToken}`: принятие свежего снимка, не публикация; конфликт токена — перечитать |
@@ -1062,7 +1110,8 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 Ключи выпускает администратор портала (`src/routes/apiKeys.js`, хранилище и проверка — `src/lib/apiKeys.js`,
 таблицы — `migration/yandex/20261111_api_keys.sql`, только база Яндекса;
 отдельное право интеграции EstiMat — `20270320_estimat_api_key_scope.sql`, отдельное право выгрузки заявок на проверку
-ДП/ДС (`doc_review`) — `20270327_api_keys_doc_review.sql`):
+ДП/ДС (`doc_review`) — `20270327_api_keys_doc_review.sql`, семейство «Контрагенты» (три права внешнего API
+`/api/counterparties/v1`) — `20270331_api_keys_counterparties.sql`):
 
 | Маршрут | Что делает |
 |---|---|
@@ -1075,17 +1124,24 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 
 - **В базе — только sha256 ключа** и префикс + 8 знаков для узнавания; таблицы — в `osp_private`, правило
   по строкам пускает только служебные операции (отметка `osp:internal`), права проверяет маршрут (`require: 'admin'`).
-- **Три семейства ключей**: непустой набор ресурсов расценок (`kp`, `supply`, `larix`), ровно `estimat` (EstiMat) или
-  ровно `doc_review` (выгрузка заявок на проверку ДП/ДС, программа на ПК, `/api/doc-review/v1`) — два последних только у
-  ключа, выпущенного в портале. Смешанный набор запрещён в форме, API (400: тело запроса не прошло проверку формата;
+- **Пять семейств ключей**: непустой набор ресурсов расценок (`kp`, `supply`, `larix`), ровно `estimat` (EstiMat),
+  ровно `doc_review` (выгрузка заявок на проверку ДП/ДС, программа на ПК, `/api/doc-review/v1`), ровно `tenders` (служебный ключ
+  «Тендеры», шлюз `/api/db/*` и файлы тендеров) или любое непустое подмножество
+  прав «Контрагентов» (`counterparties_read`, `counterparties_focus_read`, `counterparties_focus_import`, `/api/counterparties/v1`) —
+  четыре последних только у ключа, выпущенного в портале. Смешанный набор запрещён в форме, API (400: тело запроса не прошло проверку формата;
   код `OSP_API_KEY_SCOPES` — у самого хранилища, если вызвать его минуя маршрут), хранилище и CHECK;
   ранее выданный ключ нельзя превратить в ключ другого семейства (блокировка в БД, 409 `OSP_API_KEY_SCOPE_FAMILY`),
-  нужно отозвать и выпустить новый. Права решает записанная область, не префикс. Ключ с `estimat` или `doc_review` не
-  получает доступ ни к одной операции `/api/rates/*`, включая health (403 `OSP_API_KEY_SCOPE`); `RATES_API_KEYS` их не выдаёт
-  (запись вида `ключ:doc_review` или `ключ:kp+doc_review` пропускается с ошибкой в журнале службы, без ключа).
+  нужно отозвать и выпустить новый (внутри семейства права правятся). Права решает записанная область, не префикс. API расценок открывает
+  только семейство `rates`: ключ с `estimat`, `doc_review`, `tenders` или правами «Контрагентов» не получает доступ ни к одной операции `/api/rates/*`,
+  включая health (403 `OSP_API_KEY_SCOPE`); `RATES_API_KEYS` их не выдаёт (запись вида `ключ:doc_review`, `ключ:kp+doc_review`,
+  `ключ:tenders` или `ключ:counterparties_read` пропускается с ошибкой в журнале службы, без ключа). Миграции `20270328` (`tenders`) и
+  `20270331` (`counterparties`) пересоздают CHECK и сторожа семейств полным списком литералов: поздняя обязана включать семейства ранних
+  (сторожат `tests/db/counterparty-focus-db.test.mjs` и `tests/osp-api/api-keys.test.mjs`).
   Проверка ключа выгрузки — `apiKeys.resolveDocReview` (только `source = 'portal'` и ровно `doc_review`, иначе
-  `forbidden_resource`; без запасного пути через окружение): её вызывают маршруты выгрузки. Откат `20270327` после выпуска
-  такого ключа (даже отозванного или удалённого) отказывает.
+  `forbidden_resource`; без запасного пути через окружение): её вызывают маршруты выгрузки. Проверка ключа «Контрагентов» —
+  `apiKeys.resolveCounterparties(ключ, право)` (только `source = 'portal'`, семейство `counterparties` и точное право маршрута; `null` —
+  любое право семейства, для `/me`; иначе `forbidden_resource` с признаком `family` или `right`; тоже без запасного пути через окружение).
+  Откат `20270327` и `20270331` после выпуска такого ключа (даже отозванного или удалённого) отказывает.
 - **Проверка ключа** на `/api/rates/*`: отпечаток есть в базе — решает строка (отозван, удалён, срок истёк по Москве —
   401 с `code`); в режиме `OSP_API_KEYS_SOURCE=db` (по умолчанию) без подтверждения БД допуска нет. Старый режим
   `env` разрешает fallback только ключам расценок из `RATES_API_KEYS`. Записи с правом estimat или формой
@@ -1203,11 +1259,216 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 - **Данные** — `/api/db/*` (`src/routes/dbGateway.js`). **Файлы** — `POST /api/tenders-api/v1/files` (обработчик общий с
   `/api/fn/s3-presign`, `src/routes/s3Presign.js`): владельцы — тендер, документ тендера, заявка на ВОР (`FILE_OWNER_TABLES`),
   плюс действие `list`. Проверка ключа — `GET /api/tenders-api/v1/me`. Без шлюза (прежний портал) — 503.
+- **Защищённые колонки отчёта «Контур.Фокус»** (`src/lib/dbProtectedColumns.js`) действуют и на путь ключа: справочное чтение
+  `counterparties` у ключа открыто, но `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name` он не читает и не
+  пишет: явное имя колонки (в `select`, фильтре, `order`, связи) — отказ `403`, `*` раскрывается в перечень без этих колонок; проверка
+  стоит до карты разделов и для `service_role` ничем не отключается.
+- **Семейства ключей в миграциях.** `20270331_api_keys_counterparties` применяется после `20270328_api_keys_tenders` и пересоздаёт
+  CHECK семейств и сторожа `api_key_scope_family_guard` списком, который включает и `tenders`; откат `20270331` возвращает состояние `20270328`.
 - **Журнал** — `osp_private.api_key_calls`, ресурс `tenders:<таблица>` | `tenders:rpc/<функция>` | `tenders:files:<действие>`.
 - Миграция `migration/yandex/20270328_api_keys_tenders.sql` (+ `.check.sql`, `migration/backup/checks/`), откат —
   `migration/rollback/20270328_api_keys_tenders_rollback.sql` (после выпуска ключа отказывает). Порядок: `migrate`, затем `both`.
 - Тесты — `tests/osp-api/tenders-api.test.mjs` (права ключа по карте, шлюз), `api-keys.test.mjs` (миграция, выпуск),
   `access.test.mjs` (эталоны).
+
+### Внешний API «Контрагенты»: чтение (этап 2 «Контур.Фокус»)
+
+Поиск и постраничный список контрагентов, карточка по ID и актуальный отчёт Контур.Фокуса в форме `FocusReport` — для смежных систем.
+Маршруты — `src/routes/counterparties.js`, проверка ключа и журнал вызовов — `src/lib/counterpartiesGuard.js`, данные прямым SQL —
+`src/lib/counterpartiesData.js`. Для потребителя и администратора — [`docs/COUNTERPARTIES_API.md`](../../docs/COUNTERPARTIES_API.md).
+Приём файлов по HTTP (`POST /imports`, `GET /imports/:jobId`, право `counterparties_focus_import`) — следующий раздел; очередь и воркер, куда он кладёт задания, — в разделе «Импорт выгрузок «Контур.Фокус»» ниже.
+
+| Маршрут | Право | Что отдаёт |
+|---|---|---|
+| `GET /api/counterparties/v1` | `counterparties_read` | `{ items: [{ id, name, inn, kpp, status }], nextCursor }`; `?inn=` точный ИНН, `?q=` часть наименования, `?limit=` до 100, `?cursor=` |
+| `GET /api/counterparties/v1/:id` | `counterparties_read` | карточка: поля списка плюс `ogrn`, `fullName`, `legalAddress`, `actualAddress`, `website` |
+| `GET /api/counterparties/v1/:id/focus` | `counterparties_focus_read` | `{ id, state: ready \| empty \| no-inn, report }` — `report` по форме `FocusReport` |
+| `GET /api/counterparties/v1/me` | любое право семейства | ключ (`id`, `name`, `prefix`, `expiresOn`) и его права |
+
+- **Доступ.** Только `X-API-Key` (параметр `?key=` не принимается), ключ портала семейства `counterparties` с точным правом метода: нет ключа —
+  `401 OSP_API_KEY_MISSING`, неверный — `401 OSP_API_KEY_INVALID`, отозванный, удалённый, истёкший (по Москве) — `401 …_REVOKED`, `…_EXPIRED`;
+  ключ другого семейства (расценки, EstiMat, выгрузка заявок, из `RATES_API_KEYS`) или без нужного права — `403 OSP_API_KEY_SCOPE` (отказ «не хватает права» у ключа этого семейства считается в пределе запросов самого ключа, чужой ключ — в пределе неверных ключей адреса). Сессии сотрудников и
+  подрядчиков эти адреса не открывают (вид доступа `apiKey`). Пределы — `counterpartiesPerKey` (60 в минуту на ключ), `counterpartiesConcurrentPerKey` (2 одновременно,
+  место занимается после проверки ключа и освобождается по закрытию соединения ответа; клиент, ушедший во время проверки ключа, место не занимает: запрос не выполняется и в журнал вызовов не попадает) — оба `429 OSP_RATE_LIMIT` — и `authFailPerIp` (неверные ключи с одного адреса). Все ответы — `Cache-Control: no-store`, ошибки — `{ error, code }`, у `429` и `503` — `Retry-After`.
+- **Только новый портал.** Адреса регистрируются при своей базе и шлюзе (`OSP_DB_URL`, `OSP_PGRST_URL`), в `src/open-routes.js` — с `newPortalOnly`; на прежнем портале
+  (Supabase) их нет (404), как у EstiMat. Включающего флага нет: доступ даёт только выданный ключ.
+- **Чтение.** `db.read(null)` — служебная транзакция только для чтения, не шлюз `/api/db`; писать эти файлы не умеют (сторожит тест). Только неудалённые карточки;
+  ИНН, КПП и ОГРН — без пробельных знаков, КПП ещё и прописными буквами (как у триггера инвалидации и сверки воркера). Даты отчёта — `to_char` из самой базы (пояс службы и DateStyle сеанса не влияют), время загрузки — ISO UTC (тоже `to_char`).
+  Отчёт собирается по явному списку полей: лишнее в `focus_data` (в том числе `source.jobId`) наружу не выходит.
+- **Нет схемы.** Без `20270330` (колонок `ogrn`, `full_name`, `focus_*`) список работает, карточка и отчёт — `503 OSP_SCHEMA_MISSING`; без `20270331` ключ «Контрагентов» выпустить
+  нельзя (`503 OSP_API_KEY_SCOPE_MISSING`), запрос с любым ключом — `401 OSP_API_KEY_INVALID`; нет таблицы ключей или база недоступна — `503 OSP_UNAVAILABLE`.
+  Служба не падает, после применения миграций ответы возвращаются сами.
+- **Журнал.** `api_key_calls.resource` — код права метода (`counterparties_read`, `counterparties_focus_read`), у `/me` — `counterparties_me`; причина —
+  `forbidden_resource`, `rate_limit`, `busy`, `bad_param`, `not_found`.
+- **Тесты.** `tests/osp-api/counterparties-api.test.mjs` (настоящий PostgreSQL), `tests/osp-api/api-keys.test.mjs` (семейство, миграция, перекрёстные отказы),
+  `tests/osp-api/access.test.mjs` (права и снимок), `tests/tender/api-keys.test.mjs` (вкладка «Доступ к API»).
+
+### Внешний API «Контрагенты»: загрузка выгрузки (этап 2 «Контур.Фокус»)
+
+`POST /api/counterparties/v1/imports` ставит один файл XLSX «Мои контрагенты» в очередь (`app.focusImport.enqueue`), `GET /api/counterparties/v1/imports/:jobId` отдаёт ход и итог
+задания (`app.focusImport.getJob`). Маршруты — `src/routes/counterpartiesImports.js` (HTTP: ключ, предел памяти, заголовки, тело, ответы), проверка ключа — `src/lib/counterpartiesGuard.js` (тот же,
+что у чтения, с отдельными пределами), очередь, воркер и весь SQL заданий — в следующем разделе. Для потребителя — [`docs/COUNTERPARTIES_API.md`](../../docs/COUNTERPARTIES_API.md), раздел 7.
+
+- **Что решается до чтения тела** (хук `onRequest` маршрута; `config.access` принимает уже проведённую проверку — ключ второй раз не ищется и место второй раз не занимается). Порядок — от дешёвого к дорогому, каждый
+  отказ приходит, пока файл ещё передаётся: (1) ключ и право: `401`/`403`/`429`; (2) `app.focusImport.gate.resolve()` — флаг `OSP_FOCUS_IMPORT` и граница выпуска (`503 OSP_IMPORT_DISABLED`, причина — только в
+  журнале вызовов: `import_disabled`); (3) барьер записи со **свежим** чтением файла (`503 OSP_READONLY`); (4) есть ли таблица заданий — запрос `to_regclass` с памятью на 3 с («нет») и 30 с («есть»):
+  образ выложен до `migrate` → `503 OSP_SCHEMA_MISSING`; база не ответила → `503 OSP_UNAVAILABLE`; (5) тип содержимого (`415`), Content-Length (`413` больше предела файла разбора, `400` пусто), заголовки
+  `X-Focus-File-Name`, `X-Focus-Report-Date`, `Idempotency-Key` (`400`); (6) бюджет принимаемых байтов: доля ключа (`limiters.counterpartiesImportKeyBudget`, не больше одного предела файла — один ключ не выбирает весь бюджет) и общий (`counterpartiesImportBudget`) — по Content-Length, без него (chunked)
+  резервируется весь предел файла (25 МиБ); нехватка — `429 OSP_RATE_LIMIT`, `Retry-After: 5` (причины журнала `busy` и `body_budget`); (7) срок на передачу тела (`limiters.counterpartiesImportBodyTimeout`): база 30 с + заявленный размер при
+  256 КиБ/с (25 МиБ — 130 с; chunked — как 25 МиБ), с начала запроса до конца тела — не «пауза между чтениями», как `client_body_timeout` nginx; истёк — `request.raw.destroy()`, строка журнала `408`/`body_timeout`.
+  **Место (байты, одновременная загрузка ключа) освобождает аренда (`createLease`, `src/lib/limits.js`)** — когда ответ закрыт **и** обработчик больше не держит тело (`hold()` в начале обработчика, `done()` в `finally`):
+  клиент, оборвавший запрос во время постановки, не освобождает память, пока тело ещё в ней. Обрыв клиента и общий срок постановки (`ENQUEUE_DEADLINE_MS`, 45 с — меньше `proxy_read_timeout` 60 и 65 с) отменяют запись через `signal`
+  (`enqueue(…, { signal })` → `db.write`): запись, не начавшаяся к этому моменту, не выполняется — задания для ушедшего клиента нет; срок вышел → `503 OSP_UNAVAILABLE`.
+- **Тело.** Свой разбор сырых байт в отдельной области (`removeAllContentTypeParsers`, один разбор `*` с `bodyLimit` = `FOCUS_PARSE_LIMITS.fileBytes`): JSON и текст здесь не принимаются; допустимый тип
+  проверяет `onRequest`. Ошибки разбора тела (`413`, неверная длина) отвечают тем же `{ error, code }`, прочее — `500 OSP_INTERNAL`. После тела — SHA-256 и `enqueue`.
+- **Ответы.** Новое задание — `202 { jobId, status: 'queued' }` и `Location`; повтор с тем же `Idempotency-Key` и данными — **`200 { jobId, status: <текущий>, repeated: true }`** (код 200, а не 202:
+  «принято сейчас» и «принято раньше» различимы; `status` — из `getJob`); расхождение — `409 OSP_IDEMPOTENCY_CONFLICT`. Коды ошибок постановки (`FocusImportError.code` → ответ): `disabled` → `503 OSP_IMPORT_DISABLED`,
+  `barrier` → `503 OSP_READONLY`, `schema_missing` → `503 OSP_SCHEMA_MISSING`, `conflict` → `409`, `quota` → `429 OSP_IMPORT_QUOTA` (ключ или очередь; `Retry-After: 60`), `busy` → `503 OSP_BUSY`,
+  `api_key_invalid` → `401 OSP_API_KEY_INVALID`, `commit_uncertain` → `503 OSP_COMMIT_UNCERTAIN` (повторить с тем же ключом повтора), `invalid_request` → `400`/`413`. Недоступность базы — `503 OSP_UNAVAILABLE`.
+  Квоты проверяет постановка внутри транзакции, поэтому `429 OSP_IMPORT_QUOTA` приходит после тела (заранее состояние очереди без той же транзакции не узнать).
+- **Заголовки.** `X-Focus-File-Name` — только печатный ASCII (percent-кодировка UTF-8), декодируется один раз (`decodeURIComponent`: неверный UTF-8 → `400`), результат приводится к NFC (macOS отдаёт
+  имена в NFD); путь (`/`, `\`), управляющие и невидимые знаки (`\p{Cc}`, `\p{Cf}`, `\p{Zl}`, `\p{Zp}`), `.`/`..`, пустое имя и длиннее **200** знаков (`MAX_FILE_NAME_CHARS` из `src/lib/focus/focusData.js` — предел хранилища: длиннее оно резало бы имя вместе с «.xlsx») — `400`. Дата — `X-Focus-Report-Date` (`ГГГГ-ММ-ДД`, календарная) и/или из имени
+  `Мои_контрагенты-ГГГГ-ММ-ДД.xlsx`; обе — совпадают; позже сегодняшнего московского дня и раньше `MIN_REPORT_DATE` (2000-01-01, `src/lib/focusImportStore.js`: год 0000 PostgreSQL отвергает кодом 22008 уже после тела) — `400`; хранилище отказывает так же (`invalid_request`, `why: report_date`). Повтор любого из трёх заголовков — `400` (сравнение по `rawHeaders`: Node склеивает повторы через запятую).
+- **Пределы** (`src/lib/limits.js`): `counterpartiesImportPerKey` (20 в минуту на ключ), `counterpartiesImportConcurrentPerKey` (2 одновременные загрузки на ключ), `counterpartiesImportBodyBudgetBytes`
+  (50 МиБ — два файла предельного размера на всю службу; доля одного ключа в нём — `counterpartiesImportKeyBytes`, 25 МиБ: иначе два ключа с двумя файлами каждый занимали бы весь бюджет; срок тела — `counterpartiesImportBodyBaseMs` 30 с и `counterpartiesImportBodyMinBytesPerSec` 256 КиБ/с; тело в памяти — куски, склейка и параметр записи в базу, пик 2–3 размера файла). Чтение хода задания идёт по обычным пределам чтения («Контрагенты»: 60 и 2).
+- **Журнал вызовов** — ресурс `counterparties_focus_import`; причины: `forbidden_resource`, `rate_limit`, `busy`, `body_budget`, `body_timeout`, `bad_param`, `too_large`, `not_found`, `import_disabled`, `read_only`, `schema_missing`, `quota`,
+  `conflict`, `db_busy`, `key_changed`, `commit_uncertain` (подписи — `src/utils/apiKeys.js`, `CALL_REASONS`). **Запись журнала не ждёт блокировки строки ключа:** `logCall` обновляет `last_used_at`
+  командой `where id = (select id … for no key update skip locked)`; применение импорта держит на ключе `FOR SHARE` до конца транзакции, и обычный `UPDATE` встал бы за ним на `lock_timeout` вместе со вставкой
+  записи вызова (транзакция одна). Занятая строка пропускается (метка обновится следующим вызовом), вставка в `api_key_calls` берёт только `FOR KEY SHARE` и проходит. Журнал по-прежнему не пишется при барьере записи. Общий `logCall` у расценок,
+  выгрузки заявок, EstiMat и «Контрагентов» один.
+- **Прокси.** Путь загрузки — отдельный `location =` в `deploy/docker/web/site.conf` и в записи общего nginx (`deploy/docker/infra-nginx/site.conf.template`): `client_max_body_size 25m`, `proxy_request_buffering off`,
+  HTTP/1.1, прежние защиты и перезапись адреса, таймауты 60 с (контейнер) и 65 с (общий nginx); общий `/api/` — 2 МиБ. Прежний `deploy/nginx/osp.root.sx.conf` (старый портал, Supabase) не менялся: адресов «Контрагентов» там нет.
+- **`Expect: 100-continue`.** Его отвечает сам nginx (оба прокси), до службы заголовок не доходит (проверяет `tests/deploy/counterparties-import-nginx.test.mjs`). Без nginx (прямое обращение к службе, в выкладке
+  невозможное: замок сайта `X-OSP-Web`) Node ответил бы `100 Continue` до наших проверок — такой клиент отправил бы тело зря, но принято оно не будет.
+- **Тесты.** `tests/osp-api/counterparties-imports.test.mjs` (настоящая служба, сокет, воркер и PostgreSQL: сквозной сценарий, повтор, параллельные запросы, потеря COMMIT, квоты, бюджет байтов, барьер, перекрёстные
+  отказы, журнал), `tests/deploy/counterparties-import-nginx.test.mjs` (настройки обоих прокси и настоящий nginx в Docker: отказ приходит до конца тела), `tests/osp-api/access.test.mjs` (снимок прав),
+  `tests/osp-api/counterparties-api.test.mjs` (чтение), `tests/osp-api/api-keys.test.mjs`.
+
+## Внутренний API «Контур.Фокус» для сотрудников (`/api/counterparty-focus`, `OSP_FOCUS_USER_IMPORT=1`)
+
+Этап 3. Код — [`src/routes/counterpartyFocus.js`](src/routes/counterpartyFocus.js); вход — сессия сотрудника (пароль или СУ-10), `access.user({ require: 'employee' })`. Маршруты регистрируются **всегда**
+(попадают в снимок прав): на старом портале и без схемы они отвечают `503 OSP_FOCUS_UNAVAILABLE`, подрядчик получает `403`.
+
+| Метод | Право | Что делает |
+|---|---|---|
+| `GET /cards/:id[?version=]` | «Контрагенты: просмотр» | `{ id, version, state, report }` или `{ id, version, unchanged: true }`; `404 OSP_NOT_FOUND`. Читает прямым SQL (`counterpartiesData.focusCard`), не через шлюз |
+| `POST /imports` | «Контрагенты: изменение» (свежее чтение) | один XLSX в очередь; ответы и заголовки — как у внешнего приёма, плюс `X-OSP-Expected-User` |
+| `GET /imports/:jobId`, `GET /imports?idempotencyKey=` | «Контрагенты: изменение» | ход задания; поиск `{ jobId }` по ключу повтора; только свои, при выключенном приёме доступны |
+
+- **Проверки до тела** — режим `access.user({ …, preBody: true })` ([`src/lib/access.js`](src/lib/access.js)): сессия, `X-OSP-CSRF`, смена временного пароля, статус и требование идут в `onRequest`, `preHandler` их не повторяет;
+  режим виден в `tests/osp-api/baseline/routes.json` (`preBody: true`). Дальше хук `admit` маршрута: база и очередь → сессия в cookie (`403 OSP_SESSION_REQUIRED`) → переключатели `OSP_FOCUS_IMPORT` и
+  `OSP_FOCUS_USER_IMPORT` и граница выпуска, барьер, схема с владельцем-сотрудником (`503 OSP_IMPORT_DISABLED` / `OSP_READONLY` / `OSP_SCHEMA_MISSING`) → предел 20 загрузок в минуту → `X-OSP-Expected-User`
+  (`409 OSP_SESSION_MISMATCH`) → право → для СУ-10 допуск связи (`403 OSP_SSO_REAUTH_REQUIRED`) и служебный канал (`503 OSP_SSO_CHECK_UNAVAILABLE`) → тип, размер, заголовки → бюджет.
+  После тела право и допуск проверяются заново, `enqueue` проверяет границу и барьер в транзакции.
+- **Владелец задания** — только из сессии: `{ type: 'user', id, authSource, kcIssuer, kcSubject, accessGrant }`; `accessGrant` — действующий идентификатор допуска (`readGrantTx`), воркер сверяет его при применении.
+- **Бюджет.** Общий бюджет тел — `limiters.counterpartiesImportBudget` (один с внешним API); свои — `focusUserImportRate`, `focusUserImportBusy`, `focusUserImportBudget` (числа как у ключа,
+  переопределяются `limits.focusUserImportPerUser`, `…ConcurrentPerUser`, `…Bytes`). Место освобождается один раз: когда ответ закрыт и обработчик отпустил тело (`createLease`).
+- **Прокси.** Точный `location = /api/counterparty-focus/imports` в `deploy/docker/web/site.conf` и общем nginx (`infra-nginx/site.conf.template`): 25m, поток, HTTP/1.1; прочие адреса — общий `/api/` (2m).
+- Тесты — `tests/osp-api/counterparty-focus-routes.test.mjs` (настоящая служба и база), режим `preBody` — `tests/osp-api/access.test.mjs`, прокси — `tests/deploy/counterparties-import-nginx.test.mjs`.
+
+## Импорт выгрузок «Контур.Фокус»: очередь и воркер (`OSP_FOCUS_IMPORT=1`)
+
+Этап 2 «Контур.Фокус» (только база Яндекса, миграции `20270330_counterparty_focus` и `20270331_api_keys_counterparties`). Служба принимает файл XLSX
+«Мои контрагенты» в очередь, фоновый **воркер внутри процесса osp-api** разбирает его в дочернем процессе и одной транзакцией обновляет карточки
+`public.counterparties` (`ogrn`, `full_name`, `focus_data`, `focus_report_date`, `focus_imported_at`). Код: границы выпуска —
+[`src/lib/focusImportGate.js`](src/lib/focusImportGate.js), весь SQL заданий и применение — [`src/lib/focusImportStore.js`](src/lib/focusImportStore.js),
+цикл — [`src/lib/focusImportWorker.js`](src/lib/focusImportWorker.js), сверка с реестром (чистые функции) — [`src/lib/focus/reconcile.js`](src/lib/focus/reconcile.js),
+разбор XLSX — [`src/lib/focus/`](src/lib/focus). Маршрутов у этого слоя нет: приём и чтение задания вызывают `app.focusImport.enqueue` и `.getJob`.
+
+- **Включение.** Работает, только если выполнены оба условия. Флаг читается **один раз при запуске службы** (изменение `secrets/osp-api.env` вступает в силу после
+  `bash deploy.sh api-restart`), файл границы — заново при **каждой** постановке и каждом захвате (`gate.resolve()`, перезапуск не нужен):
+  1. `OSP_FOCUS_IMPORT=1` (пусто или `0` — выключено, по умолчанию; другое значение и отсутствие `OSP_DB_URL` — ошибка запуска);
+  2. **граница выпуска закрепляет защиту колонок**: в файле `required-capabilities` рядом с `OSP_DB_READONLY_FILE` (в контейнере — `/var/lib/osp-api/required-capabilities`,
+     каталог `state/` выкладки, `deploy/docker/README.md`) есть строка `counterparty-focus-guard` (`GUARD_CAPABILITY` из `src/lib/dbProtectedColumns.js`).
+     Файла нет, он не читается, повреждён (строка не в формате «латиница, цифры, дефис») или нужной строки нет — «не закреплено»: приём отказывает кодом `disabled`
+     (причина `err.reason`: `flag_off`, `no_file_configured`, `missing`, `unreadable`, `corrupt`, `not_pinned`), воркер простаивает с одним предупреждением в журнале.
+     Без `OSP_DB_READONLY_FILE` путь к файлу границы задаёт `OSP_FOCUS_CAPABILITIES_FILE` (разработка, тесты); если не задан и он — импорт выключен, при запуске
+     пишется предупреждение. Если заданы оба, берётся путь рядом с `OSP_DB_READONLY_FILE`.
+  **Уборка по сроку хранения идёт и при выключенном импорте, и при незакреплённой границе** (без захвата, разбора и применения): воркер запускается вместе со службой всегда,
+  такт реже (30 с), уборка раз в 10 минут; не идёт только при барьере записи. Выключенному импорту схема не обязана быть: нет таблицы — тихая повторная проверка раз в 10 минут,
+  без предупреждений.
+  Новый образ выкладывается **до** `migrate`: нет таблицы или столбцов (`42P01`, `42703`, схема `3F000`) — воркер простаивает (одно предупреждение, повторная проверка раз в
+  минуту), процесс не падает, `enqueue` и `getJob` отвечают кодом `schema_missing`.
+- **Барьер записи.** Файл-переключатель `OSP_DB_READONLY_FILE` останавливает постановку, захват, применение и уборку. Проверка — **свежим чтением файла** (`isReadOnly({ fresh: true })`,
+  минуя секундный кэш) до записи и после последней SQL-команды перед `COMMIT`: файл, созданный сразу после последнего DML, откатывает транзакцию (карточки и итог задания). Прежний вызов
+  `isReadOnly()` без аргументов работает с кэшем, как раньше.
+- **Очередь** (`osp_private.counterparty_focus_import_jobs`, всё — служебные транзакции `db.write(null, …)`):
+  - *Постановка* `enqueue({ apiKeyId, idempotencyKey|null, fileName, reportDate, bytes, sha256 }, { signal })` → `{ status: 'created'|'existing', jobId }`. Короткая транзакция: общий
+    замок постановки (`pg_advisory_xact_lock`) → повторная проверка границы и барьера → ключ API (`FOR SHARE`: портал, не отозван, не удалён, срок по московскому дню, право
+    `counterparties_focus_import`) → повтор по `(api_key_id, idempotency_key)` и отпечатку (хэш файла, дата, имя) → квоты → запись → свежая проверка барьера до `COMMIT`.
+    Дата отчёта — календарная, не в будущем по деловому дню `Europe/Moscow`. Имя файла хранится безопасным (без пути и управляющих знаков). Срок хранения итога и ключа повтора —
+    30 суток после завершения (`retain_until`); по истечении ключ свободен. Потеря подтверждения `COMMIT` при ключе повтора разрешается чтением по ключу.
+  - *Квоты* (активные — те, что ещё могут идти: остались попытки либо `running` под действующим сроком захвата; просроченное `running` без попыток после падения службы и ожидающее без попыток место не держат): на ключ — 3 задания и 60 МиБ, на всю очередь — 10 заданий и 150 МиБ; файл — не больше 25 МиБ (`FOCUS_PARSE_LIMITS.fileBytes`).
+  - *Коды ошибок* (`FocusImportError.code`): `disabled`, `barrier`, `schema_missing`, `conflict`, `quota` (`err.scope`: `key` или `queue`), `busy`, `invalid_request` (`err.why`: `api_key_id`,
+    `idempotency_key`, `file_name`, `report_date`, `report_date_future`, `bytes`, `sha256`), `api_key_invalid`, `lease_lost`, `commit_uncertain`.
+  - *Даты и время* из базы читаются только через `to_char` (`ГГГГ-ММ-ДД`; время — ISO в UTC): вид `date::text` и `timestamptz` зависит от `DateStyle` сеанса, а актуальность отчёта решается
+    сравнением строк — при `German`, `SQL, DMY` старая выгрузка иначе записалась бы поверх свежей (тест на ролях с `DateStyle`).
+  - *Чтение* `getJob({ apiKeyId, jobId, skipsAfter, skipsLimit })` → задание **только своего ключа** (чужое и неизвестное — `null`): статус, даты, счётчики итога, постраничный список
+    пропусков `{ row, code, field }`; байтов файла нет.
+  - *Захват*: сначала слот `withWorkbookResource` с ожиданием 5 с (занят — разбор не начинается), затем атомарно `queued` с `not_before <= now()` либо просроченное `running` с остатком
+    попыток (`FOR UPDATE SKIP LOCKED`): новый `lease_token`, срок 300 с (разбор — до 120 с, остальное — применение и запас), `attempts + 1`. Слот держится до `close` дочернего процесса.
+    **Файл читается порциями** (`SUBSTRING` по `file_bytes`, `fileReadChunkBytes` — 2 МиБ) в той же транзакции захвата, а не столбцом целиком: драйвер получает `bytea` текстом (hex), и файл в 25 МиБ
+    одним значением давал всплеск памяти ≈11× от размера (замер 2026-12-18: пик процесса +275 МиБ; порциями — +66…90 МиБ, из них 25 МиБ — сам файл, остальное — порции до сборки мусора). Размер и SHA-256
+    собранного файла сверяются с принятыми при постановке; расхождение (повреждение при хранении) закрывает задание `failed`/`file_corrupted` — иначе первое в очереди повреждённое задание захватывалось бы снова и снова.
+  - *Любая запись воркера* (итог, ошибка с очисткой файла, отложенный повтор) требует `status = 'running'`, свой токен и действующий срок по `clock_timestamp()` базы; иначе попытка
+    завершается локально без записи. Попыток на задание — 3.
+  - *Сбои разбора*: постоянная ошибка файла (`not_zip`, `header_missing`, пределы и т. д. — `FOCUS_FILE_ERRORS`, **в том числе `parse_memory`** — предел кучи V8) — `failed` сразу с этим кодом; временные
+    (`parse_timeout`, `parse_crashed` — падение, снятие процесса внешним сигналом, сбой запуска) — повтор через 60 с и 300 с, пока есть попытки, затем `failed`; остановка службы возвращает задание с попыткой.
+    Ошибка данных или ограничения базы при применении (SQLSTATE классов 22 и 23) для файла детерминирована: пакет откатывается, задание закрывается `failed`/`apply_failed`.
+    Прочие сбои применения не оставляют задание «висеть» до конца срока захвата (300 с) с израсходованной попыткой:
+    - база **недоступна** — обрыв связи, реплика, остановка сервера (`db.js`: `dbUnavailable`), а также нехватка ресурсов сервера (класс `53`: `53100`, `53200`, `53300`), сбой системы (класс `58`),
+      `57P04`, `57P05`, `25P03` и `OSP_DB_STALE` (классификатор воркера `unavailable()` шире общего: для запросов пользователей это обычные ошибки, для импорта — временная неготовность);
+      или импорт **выключили** (флаг, граница) — задание сразу возвращается в очередь **с возвратом попытки** (если запись не прошла — срок захвата истечёт сам);
+    - тайм-аут команды, взаимная блокировка, ошибка кода — возврат в очередь с задержкой 60 с и 300 с; попытка **не возвращается** (следующий захват — новая попытка), по исчерпании попыток — `failed`/`apply_failed`;
+    - **лимит отложений общий** (20, `result.deferrals`): его расходуют и занятые карточки, и обрывы связи, и недоступность базы (с возвратом попытки). По исчерпании код называет причину последнего
+      сбоя: `apply_busy` — карточки или таблица заняты, `apply_unavailable` — база недоступна;
+    - исключение — барьер записи: писать нельзя вообще (так задумано), задание остаётся `running` до конца срока захвата, и попытка расходуется.
+    Коды `error_code` заданий: коды файла (`FOCUS_FILE_ERRORS`), `api_key_invalid`, `apply_busy`, `apply_unavailable`, `apply_failed`, `attempts_exhausted`, `file_corrupted`.
+  - *Уборка* (раз в 10 минут и при запуске): задания с исчерпанными попытками (просроченное `running` или ожидающее) → `failed`/`attempts_exhausted` с очисткой `file_bytes` одной
+    командой; завершённые после `retain_until` удаляются. Карточек уборка не касается.
+- **Разбор XLSX: срок, память, пределы** (`src/lib/focus/limits.js`, `child.js`; пределы — параметр `options.limits` у `parseFocusWorkbook` и `runFocusParseChild`). Разбор идёт в дочернем процессе
+  с пустым окружением и `oom_score_adj` 1000 (при нехватке памяти система снимает прежде всего его), байты книги — через stdin, результат — порциями по IPC; размер порций считает родитель.
+  - *Срок.* **Рабочий срок разбора воркера — 120 с** (`FOCUS_WORKER_DEFAULTS.parseTimeoutMs`; воркер передаёт его как `timeoutMs`, по исходу процесс снимается — `parse_timeout`). Предел `limits.timeMs`
+    (60 с) — срок **по умолчанию для прямых вызовов** `runFocusParseChild` без `timeoutMs` (тесты, скрипты): **на воркер он не действует**. Срок захвата (300 с) покрывает 120 с разбора с запасом на применение;
+    `createFocusImport` проверяет это при сборке.
+  - *Память.* Куча дочернего процесса `heapMb` — **384 МиБ** (`--max-old-space-size`; было 512). Замер 2026-12-18 на реалистичных формах книги: принимаемые файлы держат кучу до ≈145 МиБ, самые тяжёлые
+    формы — до 316 МиБ, RSS процесса — до ≈450 МиБ; при 512 МиБ потолок процесса — ≈620–650 МиБ, а контейнер osp-api ограничен `mem_limit` 1024m (`deploy/docker/compose.yml`): при совпадении худших условий
+    с работой API снимался бы весь контейнер. Исчерпание кучи — `parse_memory`: **постоянная** ошибка файла (`failed` сразу, без повторов: тот же файл упрётся снова, а каждый повтор — тяжёлый прогон под общим слотом
+    книг). Процесс, снятый внешним сигналом (SIGKILL: OOM-killer контрольной группы) без признаков исчерпания кучи в stderr, — `parse_crashed`, временный сбой с повтором.
+  - *Результат.* `resultBytes` — 32 МиБ (результат целиком держится в куче API-процесса ≈1,7× от размера JSON); больше — `result_too_large`.
+  - *Калибровка — долг.* `fileBytes` (25 МиБ), `partBytes` (100 МиБ), `totalBytes` (200 МиБ), `rows` (200 000), `cells`, `zipEntries`, `xml*`, `cellChars`, `resultBytes` и `heapMb` — **предварительные**:
+    оригинальной выгрузки «Мои контрагенты» ещё нет, разбор проверен на вымышленных книгах. Их нужно откалибровать по оригиналу (размер файла, распакованные части, число строк и ячеек, куча при разборе).
+- **Сверка** (`src/lib/focus/reconcile.js`; коды причин пропуска — стабильные и машинные). У строки может быть несколько причин (по записи на причину); итог — число **строк**:
+  `rows = updated + unchanged + skipped`.
+  - из разбора файла (как есть, с полем): `<поле>_invalid`, `<поле>_digits_lost`, `inn_missing`, `formula_cell`, `cell_error`;
+  - `inn_duplicate` — тот же ИНН в нескольких строках файла (считается по всему файлу **до** исключения строк с прочими ошибками);
+  - `card_not_found` — нет неудалённой карточки с таким ИНН (неактивные и из чёрного списка участвуют);
+  - `card_historical_form` — точной карточки нет, ИНН найден только в исторической записи (без ведущего нуля, с КПП через «/», среди нескольких, `SAME_INN` из `lib/auth/signup.js`);
+  - `card_ambiguous` — несколько карточек с точным ИНН либо кроме точной есть карточка с этим ИНН в исторической форме;
+  - `kpp_mismatch`, `ogrn_mismatch` — заполнены с обеих сторон и различаются;
+  - `report_older` — в карточке отчёт с более поздней датой; `same_date_conflict` — отчёт той же даты, но другого содержания (`comparableFocusData`: без `source`, деньги канонически, отметки `checks` — только по тексту и порядку, тон не сравнивается: правила тона расширяют по образцу выгрузки, и повторная загрузка той же даты не должна давать ложного конфликта; при совпадении текста сохранённый тон остаётся прежним — `unchanged`).
+  Та же дата и то же содержание — не пропуск, а `unchanged` (карточка не пишется). Запись — только по точному ИНН; ОГРН пустой карточки заполняется из файла, полное наименование (`E`)
+  обновляется при непустом значении; более свежий отчёт заменяет блок целиком (включая пустые поля); внутренний статус, ИНН, КПП и прочие поля не меняются.
+- **Применение** (одна транзакция `db.write`, `statement_timeout` 120 с): `LOCK TABLE public.counterparties IN SHARE ROW EXCLUSIVE MODE` с `lock_timeout` 10 с (только на эту фазу) → строка
+  задания `FOR UPDATE` и проверка токена и срока → ключ `FOR SHARE` (отзыв, удаление, право на импорт — той же командой, срок по московскому дню по `clock_timestamp()` — отдельной командой **после** блокировки, чтобы ключ, истёкший в полночь за время ожидания, не прошёл: иначе задание закрывается `failed`/`api_key_invalid`, карточки
+  не тронуты) → кандидаты читаются **здесь**, под блокировкой таблицы, решения принимаются по свежим данным → карточки пакета `FOR NO KEY UPDATE NOWAIT` по порядку `id` → свежая проверка барьера
+  → пакетный `UPDATE` (в `SET` нет `inn` и `kpp`: триггер инвалидации обнулил бы только что записанное; `RETURNING focus_imported_at IS NOT NULL` по каждой карточке, расхождение — откат) →
+  финализация ровно одного `running`-задания с токеном и сроком (иначе откат всего пакета) → свежая проверка барьера → `COMMIT`. Итог, пакет и очистка `file_bytes` — одна транзакция;
+  потеря подтверждения `COMMIT` разрешается чтением терминального статуса. Импорт меняет `updated_at` карточки (существующий триггер) — принято; журнал базы пишет имена скрытых
+  столбцов без значений (`_hidden_columns`, миграция 20270330).
+  - *Карточка занята* («Обмен справочников» держит строку до своей записи) или таблица не отдана за `lock_timeout` (`55P03`): транзакция откатывается без ожидания (иначе взаимная
+    блокировка с обменом). Дальше **применение повторяется в процессе**, без нового разбора: разобранный файл лежит в памяти, срок захвата продлевается отдельной записью с проверкой
+    токена и срока, паузы 2, 4, 8, 15, 30 с (`applyRetryDelaysMs`); слот книг к этому времени уже свободен (он держится только до `close` дочернего процесса разбора). Не помогло — задание уходит
+    в очередь **с отложением** (задержка 5, 10, 20, … до 60 с) и **возвратом попытки**; следующий захват разбирает файл заново. Число отложений (`result.deferrals` у ожидающего задания,
+    наружу не отдаётся) ограничено 20 (общий лимит с недоступностью базы, см. выше) — затем `failed`/`apply_busy`.
+  - *Ключ под `FOR SHARE` на всё применение*: правка того же ключа (отзыв, и `last_used_at` в журнале вызовов `logCall` ключа-импортёра) ждёт конца применения. Замер на стенде: 5 тыс. карточек —
+    ≈1 с, 20 тыс. — ≈4,4 с; пока применение короче `lock_timeout` (5 с), запись журнала вызовов лишь задерживается, при более долгом — теряется с предупреждением службы
+    (`api key call log`). Это касается только вызовов самого ключа-импортёра за время применения (например, опрос статуса); другие ключи не затронуты.
+- **Итог задания** (`succeeded`): `result = { v: 1, sheet, rows, updated, unchanged, skipped, codes: { код: число }, skipsTruncated, missingOptional }` и до 20 000 записей пропусков
+  (`[строка, код, поле]`; счётчики по кодам всегда полные).
+- **Журнал службы**: id задания, коды и счётчики; ключа, байтов файла, значений ячеек и ИНН в нём нет.
+- **Тесты.** `tests/osp-api/focus-reconcile.test.mjs` (сверка, без базы), `focus-import-gate.test.mjs` (граница, барьер, настройки), `focus-import-worker.test.mjs` (паузы повтора, классификация сбоев применения; без базы), `focus-import-app.test.mjs` (подключение к службе),
+  `focus-import-db.test.mjs` (очередь и воркер на настоящей PostgreSQL в Docker: слепок схемы и миграции этапа 2; общий стенд — `tests/db/lib/focus-stand.mjs`).
 
 ## Запуск
 

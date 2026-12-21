@@ -5,9 +5,12 @@
 // Ключи из RATES_API_KEYS (настройки сервера) действуют как раньше и заносятся в тот же список (source = 'env'):
 // права у них — из строки, администратор может их переименовать и отозвать; убранный из строки ключ не действует.
 //
-// Три вида ключа, права не смешиваются: расценки (kp, supply, larix), EstiMat (ровно estimat) и выгрузка заявок на
-// проверку ДП/ДС (ровно doc_review, программа на ПК). Два последних выдаются только в портале (source = 'portal'):
-// ключ из настроек сервера их получить не может. Права решает запись в базе, не префикс ключа.
+// Пять видов (семейств) ключа, права не смешиваются: расценки (kp, supply, larix), EstiMat (ровно estimat), выгрузка
+// заявок на проверку ДП/ДС (ровно doc_review, программа на ПК), «Тендеры» (ровно tenders, служебный ключ шлюза /api/db)
+// и «Контрагенты» (любое непустое подмножество counterparties_read, counterparties_focus_read,
+// counterparties_focus_import — внешний API /api/counterparties/v1).
+// Все, кроме расценок, выдаются только в портале (source = 'portal'): ключ из настроек сервера их получить не может.
+// Права решает запись в базе, не префикс ключа.
 //
 // Проверка ключа на запросе к /api/rates/*:
 //   • отпечаток есть в базе — решает строка: отозван или удалён — отказ; срок истёк — отказ; ключ из настроек
@@ -30,6 +33,15 @@ export const TENDERS_SCOPE = 'tenders'
 export const RATE_RESOURCE_CODES = Object.freeze(['kp', 'supply', 'larix'])
 // Отдельные виды ключа: право одно, ключ выдаётся только в портале.
 export const DEDICATED_SCOPES = Object.freeze([ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, TENDERS_SCOPE])
+// Семейство «Контрагенты» (миграция 20270331): три права, ключу можно открыть любое непустое подмножество; только портал.
+// Право маршрута — ровно одно из них; api_key_calls.resource пишется кодом права.
+export const COUNTERPARTIES_FAMILY = 'counterparties'
+export const CP_READ = 'counterparties_read'
+export const CP_FOCUS_READ = 'counterparties_focus_read'
+export const CP_FOCUS_IMPORT = 'counterparties_focus_import'
+export const COUNTERPARTIES_SCOPES = Object.freeze([CP_READ, CP_FOCUS_READ, CP_FOCUS_IMPORT])
+// Права, которые не бывают у ключа расценок и ключа из настроек сервера (RATES_API_KEYS их не задаёт).
+export const NON_RATES_SCOPES = Object.freeze([...DEDICATED_SCOPES, ...COUNTERPARTIES_SCOPES])
 // checkPath — адрес проверки ключа, examplePath — адрес примера запроса (вкладка «Доступ к API» берёт их отсюда);
 // path — адрес раздела целиком.
 export const API_RESOURCES = [
@@ -45,6 +57,12 @@ export const API_RESOURCES = [
     checkPath: '/api/doc-review/v1/me', examplePath: '/api/doc-review/v1/index' },
   { code: TENDERS_SCOPE, label: 'Тендеры: полный доступ (служебный ключ)', path: '/api/db', hint: 'Всё, что раздел «Тендеры» (с тендерами на материалы и ВОР) делает в веб-версии: шлюз данных /api/db/* и файлы тендеров. Служебный: без учётки, правила базы по строкам не действуют',
     checkPath: '/api/tenders-api/v1/me', examplePath: '/api/db/tenders?select=id,public_tender_number,description,status&order=created_at.desc&limit=10' },
+  { code: CP_READ, label: 'Контрагенты — чтение', path: '/api/counterparties/v1', hint: 'Поиск, список и карточка контрагента: наименование, ИНН, КПП, статус, адреса',
+    checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1?limit=10' },
+  { code: CP_FOCUS_READ, label: 'Отчёт Контур.Фокуса — чтение', path: '/api/counterparties/v1/{id}/focus', hint: 'Актуальный отчёт Контур.Фокуса по карточке контрагента: сведения, проверки, финансы, арбитраж',
+    checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1/<UUID-контрагента>/focus' },
+  { code: CP_FOCUS_IMPORT, label: 'Отчёт Контур.Фокуса — загрузка', path: '/api/counterparties/v1/imports', hint: 'Загрузка выгрузки XLSX и ход её обработки; приём файлов включается отдельно',
+    checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1/me' },
 ]
 export const RESOURCE_CODES = Object.freeze(API_RESOURCES.map((r) => r.code))
 
@@ -52,11 +70,12 @@ export const RESOURCE_CODES = Object.freeze(API_RESOURCES.map((r) => r.code))
 export function scopeFamily(scopes) {
   if (!Array.isArray(scopes) || !scopes.length) return null
   if (scopes.length === 1 && DEDICATED_SCOPES.includes(scopes[0])) return scopes[0]
-  return [...scopes].every((s) => RATE_RESOURCE_CODES.includes(s)) ? 'rates' : null
+  if ([...scopes].every((s) => RATE_RESOURCE_CODES.includes(s))) return 'rates'
+  return [...scopes].every((s) => COUNTERPARTIES_SCOPES.includes(s)) ? COUNTERPARTIES_FAMILY : null
 }
 const validScopes = (scopes) => {
   if (!scopeFamily(scopes)) {
-    throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок ДП/ДС и «Тендеры» — отдельные типы ключей')
+    throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок ДП/ДС, «Тендеры» и «Контрагенты» — отдельные типы ключей')
   }
   return RESOURCE_CODES.filter((s) => scopes.includes(s))
 }
@@ -65,6 +84,7 @@ const SCOPE_MIGRATIONS = {
   [ESTIMAT_SCOPE]: ['Ключи EstiMat', '20270320_estimat_api_key_scope'],
   [DOC_REVIEW_SCOPE]: ['Ключи выгрузки заявок ДП/ДС', '20270327_api_keys_doc_review'],
   [TENDERS_SCOPE]: ['Ключи API «Тендеры»', '20270328_api_keys_tenders'],
+  [COUNTERPARTIES_FAMILY]: ['Ключи «Контрагентов»', '20270331_api_keys_counterparties'],
 }
 
 export const KEY_PREFIX = 'osp_'
@@ -109,7 +129,7 @@ const NO_TABLE = () => new ApiKeyError(503, 'OSP_API_KEYS_MISSING', 'Ключи 
 const NOT_FOUND = () => new ApiKeyError(404, 'OSP_API_KEY_NOT_FOUND', 'Ключ не найден — обновите список')
 
 // Строка ключа для списка: без отпечатка. Состояние считает база (срок — по Москве).
-const KEY_COLUMNS = `k.id, k.name, k.key_prefix, k.scopes, k.source, k.note, k.expires_on::text as expires_on,
+const KEY_COLUMNS = `k.id, k.name, k.key_prefix, k.scopes, k.source, k.note, to_char(k.expires_on, 'YYYY-MM-DD') as expires_on,
   k.created_at, k.created_by_name, k.updated_at, k.updated_by_name, k.revoked_at, k.revoked_by_name, k.revoke_reason,
   k.env_missing_at, k.last_used_at,
   case when k.revoked_at is not null then 'revoked'
@@ -121,7 +141,8 @@ const KEY_COLUMNS = `k.id, k.name, k.key_prefix, k.scopes, k.source, k.note, k.e
 const LIST_SQL = `select ${KEY_COLUMNS} from osp_private.api_keys k
   where k.deleted_at is null and ($1::uuid is null or k.id = $1)
   order by (k.revoked_at is null) desc, k.created_at desc, k.id`
-const LOOKUP_SQL = `select id, name, key_prefix, expires_on::text as expires_on, scopes, source,
+// expires_on — to_char, а не ::text: вид date::text зависит от DateStyle сеанса, а срок ключа отдают /me выгрузки заявок и «Контрагентов».
+const LOOKUP_SQL = `select id, name, key_prefix, to_char(expires_on, 'YYYY-MM-DD') as expires_on, scopes, source,
   (revoked_at is not null or deleted_at is not null) as revoked,
   coalesce(expires_on < (now() at time zone 'Europe/Moscow')::date, false) as expired
   from osp_private.api_keys where key_hash = $1`
@@ -250,10 +271,10 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
     return { ok: true, key: { ...key, resources: RESOURCE_CODES.filter((r) => row.scopes.includes(r)) } }
   }
 
-  // Ключи отдельного вида (EstiMat — входящий API Э6, doc_review — выгрузка заявок на проверку ДП/ДС): только
-  // сохранённый ключ портала ровно с этим правом. Даже при OSP_API_KEYS_SOURCE=env не доверяем строке окружения,
-  // нет допуска без базы. id — обязательный для журнала/идемпотентности; префикс ключа не является правом.
-  async function resolveDedicated(provided, scope, dbOptions) {
+  // Ключ из базы по отпечатку для нового API (отдельный вид или «Контрагенты»): только строка портала, без доверия окружению
+  // сервера даже при OSP_API_KEYS_SOURCE=env. Нет подключения — ошибка 503 вызывающему; ключа нет или id не UUID — null;
+  // отозван или срок истёк — { ok: false, reason }. Иначе — { row, key } для проверки семейства и права.
+  async function lookupPortal(provided, dbOptions) {
     if (!db) throw NO_DB()
     let row
     try {
@@ -263,10 +284,21 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
       throw err
     }
     if (!row || typeof row.id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row.id)) return null
-    // prefix и expiresOn — для GET /api/doc-review/v1/me (ТЗ, п. 4.1): первые знаки ключа и последний день действия.
+    // prefix и expiresOn — для GET /api/doc-review/v1/me (ТЗ, п. 4.1) и GET /api/counterparties/v1/me: первые знаки ключа и последний день действия.
     const key = { id: row.id, limitKey: row.id, name: row.name, source: row.source, prefix: row.key_prefix ?? null, expiresOn: row.expires_on ?? null }
-    if (row.revoked) return { ok: false, key, reason: 'revoked' }
-    if (row.expired) return { ok: false, key, reason: 'expired' }
+    if (row.revoked) return { refused: { ok: false, key, reason: 'revoked' } }
+    if (row.expired) return { refused: { ok: false, key, reason: 'expired' } }
+    return { row, key }
+  }
+
+  // Ключи отдельного вида (EstiMat — входящий API Э6, doc_review — выгрузка заявок на проверку ДП/ДС): только
+  // сохранённый ключ портала ровно с этим правом. Даже при OSP_API_KEYS_SOURCE=env не доверяем строке окружения,
+  // нет допуска без базы. id — обязательный для журнала/идемпотентности; префикс ключа не является правом.
+  async function resolveDedicated(provided, scope, dbOptions) {
+    const found = await lookupPortal(provided, dbOptions)
+    if (!found) return null
+    if (found.refused) return found.refused
+    const { row, key } = found
     if (row.source !== 'portal' || scopeFamily(row.scopes) !== scope) return { ok: false, key, reason: 'forbidden_resource' }
     return { ok: true, key: { ...key, resources: [scope] } }
   }
@@ -275,6 +307,21 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   const resolveDocReview = (provided, dbOptions) => resolveDedicated(provided, DOC_REVIEW_SCOPE, dbOptions)
   // API «Тендеры»: шлюз данных и файлы тендеров по ключу (src/lib/tendersApi.js).
   const resolveTenders = (provided, dbOptions) => resolveDedicated(provided, TENDERS_SCOPE, dbOptions)
+
+  // «Контрагенты» (/api/counterparties/v1/*): ключ портала семейства counterparties; right — точное право маршрута (одно из
+  // COUNTERPARTIES_SCOPES), null — любое право семейства (проверка ключа /me). Нет семейства или права — forbidden_resource,
+  // а в ответе key.resources — все права ключа (RESOURCE_CODES-порядком), missing — чего не хватило: 'family' | 'right'.
+  async function resolveCounterparties(provided, right = null, dbOptions) {
+    if (right !== null && !COUNTERPARTIES_SCOPES.includes(right)) throw new Error(`apiKeys: неизвестное право «Контрагентов» ${right}`)
+    const found = await lookupPortal(provided, dbOptions)
+    if (!found) return null
+    if (found.refused) return found.refused
+    const { row, key } = found
+    if (row.source !== 'portal' || scopeFamily(row.scopes) !== COUNTERPARTIES_FAMILY) return { ok: false, key, reason: 'forbidden_resource', missing: 'family' }
+    const resources = RESOURCE_CODES.filter((r) => row.scopes.includes(r))
+    if (right !== null && !resources.includes(right)) return { ok: false, key: { ...key, resources }, reason: 'forbidden_resource', missing: 'right' }
+    return { ok: true, key: { ...key, resources } }
+  }
 
   // Запись журнала — после ответа, без ожидания. Ключа нет в базе (только в настройках сервера) — не пишется.
   function logCall({ keyId, resource, status, rows = null, ms = null, ip = null, reason = null }) {
@@ -287,7 +334,11 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
     const job = db.write(null, async (tx) => {
       await tx.query(CALL_SQL, [keyId, String(resource).slice(0, 40), status, rows, ms === null ? null : Math.max(0, Math.round(ms)),
         ip ? String(ip).slice(0, 64) : null, reason])
-      await tx.query('update osp_private.api_keys set last_used_at = now() where id = $1', [keyId])
+      // «Последнее использование» — подсказка администратору, а не запись, ради которой стоит ждать: применение импорта «Контур.Фокус» держит
+      // FOR SHARE на строке ключа на всё время транзакции (до минуты и больше), и обычный UPDATE встал бы за ней на lock_timeout — вместе со
+      // вставкой журнала в той же транзакции. Занятая строка пропускается (skip locked): вставка в журнал (она берёт только FOR KEY SHARE,
+      // совместимый с FOR SHARE) проходит без ожидания, метка обновится следующим вызовом.
+      await tx.query('update osp_private.api_keys set last_used_at = now() where id = (select id from osp_private.api_keys where id = $1 for no key update skip locked)', [keyId])
     }).catch((err) => {
       if (!noteMissing(err)) log?.warn({ code: err?.code || err?.name }, 'api key call log')
     }).finally(() => pending.delete(job))
@@ -434,7 +485,7 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   }
 
   return {
-    resolve, resolveEstimat, resolveDocReview, resolveTenders, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
+    resolve, resolveEstimat, resolveDocReview, resolveTenders, resolveCounterparties, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
     // Дождаться записей журнала (тесты, остановка службы).
     idle: () => Promise.allSettled([...pending]),
   }

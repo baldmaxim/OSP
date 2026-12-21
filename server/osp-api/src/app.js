@@ -34,7 +34,7 @@ import { createTokenVerifier } from './lib/token.js'
 import { createUserStatus, STATUS_DEFAULTS } from './lib/userStatus.js'
 import { createSectionRights } from './lib/sectionRights.js'
 import { cleanupUploadIntents } from './lib/uploadIntents.js'
-import { createRateLimit, createConcurrency, createByteBudget, DEFAULT_LIMITS } from './lib/limits.js'
+import { createRateLimit, createConcurrency, createByteBudget, createKeyedByteBudget, DEFAULT_LIMITS } from './lib/limits.js'
 import { access, installAccess } from './lib/access.js'
 import { OPEN_ROUTES } from './open-routes.js'
 import { registerS3Presign } from './routes/s3Presign.js'
@@ -43,6 +43,9 @@ import { registerBidFiles } from './routes/bidFiles.js'
 import { registerAiAssist } from './routes/aiAssist.js'
 import { registerRates, parseRatesKeys } from './routes/rates.js'
 import { registerDocReview } from './routes/docReview.js'
+import { registerCounterparties } from './routes/counterparties.js'
+import { registerCounterpartiesImports } from './routes/counterpartiesImports.js'
+import { registerCounterpartyFocus } from './routes/counterpartyFocus.js'
 import { registerApiKeys } from './routes/apiKeys.js'
 import { createApiKeyStore } from './lib/apiKeys.js'
 import { registerCovers } from './routes/covers.js'
@@ -59,6 +62,7 @@ import { createSignalWriteApi, SIGNAL_WRITE_ALLOW, SIGNAL_WRITE_SCOPES } from '.
 import { createSignalUpload, createUploadStorage } from './lib/signalUpload.js'
 import { createSignalSync } from './lib/signalSync.js'
 import { createDocReviewHashes, createDocReviewHashTick } from './lib/docReviewHashes.js'
+import { createFocusImport } from './lib/focusImportWorker.js'
 import { createSignalJobs, createSignalCapability, createDisabledCapability } from './lib/signalJobs.js'
 import { createEstimatRuntime } from './lib/estimatRuntime.js'
 import { createEstimatLiveStore } from './lib/estimatLiveStore.js'
@@ -84,6 +88,7 @@ import { createOidc } from './lib/auth/oidc.js'
 import { createRecheck } from './lib/auth/oidcRecheck.js'
 import { createIdentity } from './lib/auth/identity.js'
 import { createKcAdmin } from './lib/auth/kcAdmin.js'
+import { createSsoCheckReadiness } from './lib/auth/ssoCheckReadiness.js'
 import { createAccessSync } from './lib/auth/accessSync.js'
 import { registerOidc, rewriteOidcUrl } from './routes/oidc.js'
 import { registerIdentityAdmin } from './routes/identityAdmin.js'
@@ -403,7 +408,9 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
 
   // Кто вошёл: своя сессия (cookie) или токен Supabase (заголовок); клиент данных — от его имени, чтобы
   // действовали правила по строкам.
-  const authenticate = async (request, reply) => {
+  // preBody — вызов до чтения тела (маршруты с access.user({ preBody: true }), lib/access.js): тело бинарное и ещё не прочитано, его форма
+  // не проверяется (для обычных маршрутов тело — объект JSON).
+  const authenticate = async (request, reply, { preBody = false } = {}) => {
     const authHeader = request.headers.authorization
     if (!authHeader && ownAuth) {
       const p = await principal.resolve(request)
@@ -411,7 +418,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
       if (p.kind === 'anon') { reply.code(401).send({ error: 'Unauthorized' }); return null }
       const bad = csrfProblem(request, p, config.auth.publicOrigin)
       if (bad) { reply.code(403).send({ error: bad, code: 'OSP_CSRF' }); return null }
-      if (!bodyIsObject(request)) { reply.code(400).send({ error: 'Invalid JSON' }); return null }
+      if (!preBody && !bodyIsObject(request)) { reply.code(400).send({ error: 'Invalid JSON' }); return null }
       return { supabase: dataClient({ role: 'authenticated', user: p.user }), user: p.user, session: p.session,
         who: { userId: p.user.id, email: p.user.email || '' } }
     }
@@ -446,7 +453,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
         user = data.user
       }
     }
-    if (!bodyIsObject(request)) { reply.code(400).send({ error: 'Invalid JSON' }); return null }
+    if (!preBody && !bodyIsObject(request)) { reply.code(400).send({ error: 'Invalid JSON' }); return null }
     return { supabase, user, session: null, who: { userId: user.id, email: user.email || '' } }
   }
 
@@ -795,6 +802,24 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     estimatRefresh: createRateLimit(limits.estimatRefreshPerUser || { max: 10, windowMs: 60_000 }),
     estimatInboundRead: createRateLimit(limits.estimatInboundReadPerKey || { max: 120, windowMs: 60_000 }),
     estimatInboundWrite: createRateLimit(limits.estimatInboundWritePerKey || { max: 30, windowMs: 60_000 }),
+    // Внешний API «Контрагенты» (routes/counterparties.js): запросы на ключ и одновременные запросы на ключ — как у расценок.
+    counterpartiesRate: createRateLimit(limits.counterpartiesPerKey || DEFAULT_LIMITS.counterpartiesPerKey),
+    counterpartiesBusy: createConcurrency(limits.counterpartiesConcurrentPerKey || DEFAULT_LIMITS.counterpartiesConcurrentPerKey),
+    // Загрузка выгрузки «Контур.Фокус» (routes/counterpartiesImports.js): свои запросы и одновременные загрузки на ключ и общий бюджет памяти под тела.
+    counterpartiesImportRate: createRateLimit(limits.counterpartiesImportPerKey || DEFAULT_LIMITS.counterpartiesImportPerKey),
+    counterpartiesImportBusy: createConcurrency(limits.counterpartiesImportConcurrentPerKey || DEFAULT_LIMITS.counterpartiesImportConcurrentPerKey),
+    counterpartiesImportBudget: createByteBudget(limits.counterpartiesImportBodyBudgetBytes || DEFAULT_LIMITS.counterpartiesImportBodyBudgetBytes),
+    counterpartiesImportKeyBudget: createKeyedByteBudget(limits.counterpartiesImportKeyBytes || DEFAULT_LIMITS.counterpartiesImportKeyBytes),
+    // «Контур.Фокус», приём файла сотрудником портала (routes/counterpartyFocus.js): свои пределы на сотрудника (запросы в минуту, одновременные загрузки,
+    // доля сотрудника в общем бюджете) — числа те же, что у ключа API; сам общий бюджет памяти под тела (counterpartiesImportBudget) — один с внешним API.
+    focusUserImportRate: createRateLimit(limits.focusUserImportPerUser || DEFAULT_LIMITS.counterpartiesImportPerKey),
+    focusUserImportBusy: createConcurrency(limits.focusUserImportConcurrentPerUser || DEFAULT_LIMITS.counterpartiesImportConcurrentPerKey),
+    focusUserImportBudget: createKeyedByteBudget(limits.focusUserImportBytes || DEFAULT_LIMITS.counterpartiesImportKeyBytes),
+    // Срок на передачу тела загрузки (не ограничитель, а настройки): routes/counterpartiesImports.js.
+    counterpartiesImportBodyTimeout: {
+      baseMs: limits.counterpartiesImportBodyBaseMs ?? DEFAULT_LIMITS.counterpartiesImportBodyBaseMs,
+      bytesPerSec: limits.counterpartiesImportBodyMinBytesPerSec || DEFAULT_LIMITS.counterpartiesImportBodyMinBytesPerSec,
+    },
   }
 
   app.setErrorHandler((err, request, reply) => {
@@ -990,6 +1015,25 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     app.addHook('preClose', async () => stopDocReviewHashes())
     app.decorate('docReviewHashes', docReviewHashes)
   }
+  // Импорт выгрузок «Контур.Фокус» (src/lib/focusImportWorker.js): очередь заданий и воркер внутри службы. Объект app.focusImport есть, когда есть своя
+  // база: приём (enqueue) и воркер включаются флагом OSP_FOCUS_IMPORT=1 и закреплённой границей выпуска (файл required-capabilities рядом с
+  // OSP_DB_READONLY_FILE); иначе enqueue отказывает кодом «disabled», воркер не стартует. Нет таблицы заданий (образ выложен до migrate) —
+  // воркер простаивает с одним предупреждением. Маршруты приёма и чтения — отдельный слой, он берёт app.focusImport.
+  if (db) {
+    const focusImport = createFocusImport({
+      db, isReadOnly, log: app.log, now: deps.now,
+      config: { ...config.focusImport, readOnlyFile: config.dbGateway?.readOnlyFile || '' },
+      kcAdmin, orgs, sessions, issuer: o.issuer || null, // задания сотрудников со входом СУ-10: допуск и ответ СУ-10 перед применением
+      ...deps.focusImport,
+    })
+    if (focusImport.gate.enabled && !focusImport.gate.file) {
+      app.log.warn({ reason: 'no_file_configured' }, 'focus import: флаг включён, но не задан путь к файлу границы выпуска (OSP_DB_READONLY_FILE или OSP_FOCUS_CAPABILITIES_FILE): приём и воркер выключены')
+    }
+    focusImport.start()
+    // До закрытия базы: начатое применение дорабатывает, новые задания не берутся.
+    app.addHook('preClose', async () => { await focusImport.stop() })
+    app.decorate('focusImport', focusImport)
+  }
   if (mailOutbox) app.decorate('mailOutbox', mailOutbox)
 
   // Внешний API «Тендеры» — служебный ключ в шлюзе и маршруте файлов (src/lib/tendersApi.js); только своя база.
@@ -997,7 +1041,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   const ctx = { signup, signupAdmin, pow, config, getS3, getAnthropic, getServiceClient, limiters, db,
     verifyUserToken, allow: deps.allow || ALLOW, mint, beforeGateway, gatewayOn, isReadOnly, loadStatus,
     principal, authService, sessions, isSuperadmin, apiKeys, coverThumbs: deps.coverThumbs, coverThumbWaitMs: deps.coverThumbWaitMs,
-    oidc, identity, accessSync, orgs, orgAdmin, sectionRights, security, sectionMap: deps.sectionMap, contractorAllow: deps.contractorAllow,
+    oidc, identity, accessSync, orgs, orgAdmin, sectionRights, security, sectionMap: deps.sectionMap, contractorAllow: deps.contractorAllow, protectedColumns: deps.protectedColumns,
     signal: signalCtx, estimat: estimatCtx, tendersApi }
   registerAuth(app, ctx)
   registerOidc(app, ctx)
@@ -1017,6 +1061,28 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerAiAssist(app, ctx)
   registerRates(app, ctx)
   registerDocReview(app, { config, db, limiters, apiKeys, getS3, options: deps.docReview, now: deps.now })
+  // Только новый портал (своя база и шлюз): так же фильтруется утверждённый список (OPEN_ROUTES.newPortalOnly выше).
+  if (estimatDb) {
+    registerCounterparties(app, { db: estimatDb, apiKeys, limiters })
+    // Приём XLSX и ход задания (при своей базе app.focusImport есть всегда; приём включается флагом и границей выпуска).
+    registerCounterpartiesImports(app, { db: estimatDb, apiKeys, limiters, isReadOnly, now: deps.now, options: deps.counterpartiesImports })
+  }
+  // «Контур.Фокус» в карточке контрагента (этап 3): внутренние маршруты сотрудников — регистрируются всегда, чтобы попасть в снимок прав; без своей базы и
+  // шлюза (старый портал) и без схемы отвечают 503 OSP_FOCUS_UNAVAILABLE. Приём файла — только при OSP_FOCUS_USER_IMPORT=1 (вместе с OSP_FOCUS_IMPORT=1 и
+  // закреплённой границей выпуска); служебный канал допуска СУ-10 (Admin API и правила организаций) нужен воркеру для заданий сотрудников из СУ-10.
+  if (config.focusImport?.userImport && !config.focusImport?.enabled) {
+    app.log.warn({ reason: 'flag_off' }, 'focus import: OSP_FOCUS_USER_IMPORT=1 действует только вместе с OSP_FOCUS_IMPORT=1: приём файлов сотрудников выключен')
+  }
+  // Готовность служебного канала СУ-10 — по живой пробе Admin API (шаг user_access), а не по наличию настроек: неверный секрет или нет права
+  // view-users дают «не готов» (приём — 503 OSP_SSO_CHECK_UNAVAILABLE до тела). Первая проба — при запуске, дальше раз в несколько минут.
+  // Нужна только при включённом приёме сотрудников: иначе к СУ-10 лишний раз не обращаемся.
+  const ssoReadiness = config.focusImport?.userImport === true && kcAdmin && o.issuer && orgs
+    ? createSsoCheckReadiness({ kcAdmin, log: app.log, ...deps.ssoReadiness }) : null
+  if (ssoReadiness) app.addHook('onReady', async () => ssoReadiness.start())
+  registerCounterpartyFocus(app, {
+    db: estimatDb, sectionRights, sessions, limiters, isReadOnly, now: deps.now, userImport: config.focusImport?.userImport === true,
+    ssoCheckReady: ssoReadiness ? () => ssoReadiness.ready() : false, options: deps.counterpartyFocus,
+  })
   registerApiKeys(app, ctx)
   registerCovers(app, ctx)
   return app

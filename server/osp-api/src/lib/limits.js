@@ -46,6 +46,48 @@ export function createByteBudget(total) {
   }
 }
 
+// Байты одного ключа внутри общего бюджета: acquire(key, n) → функция освобождения или null, если у ключа уже заняло бы больше max.
+// Один ключ не выбирает весь общий бюджет (createByteBudget): остальным остаётся место.
+export function createKeyedByteBudget(max) {
+  const used = new Map()
+  return {
+    acquire(key, n) {
+      const size = Math.max(0, Number(n) || 0)
+      const now = used.get(key) || 0
+      if (now + size > max) return null
+      used.set(key, now + size)
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        const left = (used.get(key) || 0) - size
+        if (left <= 0) used.delete(key)
+        else used.set(key, left)
+      }
+    },
+    used: (key) => used.get(key) || 0,
+  }
+}
+
+// Место (бюджет байт, одновременный запрос), которое нельзя отдавать, пока им пользуется обработчик, даже если соединение уже закрыто:
+// клиент ушёл, а тело файла остаётся в памяти службы до конца постановки. close() — по закрытию ответа; hold() — обработчик начал держать
+// данные; done() — закончил (всегда в finally). Освобождение — один раз: когда ответ закрыт И обработчик не держит.
+export function createLease(release) {
+  let closed = false
+  let held = false
+  let freed = false
+  const free = () => {
+    if (freed) return
+    freed = true
+    release()
+  }
+  return {
+    close() { closed = true; if (!held) free() },
+    hold() { held = true },
+    done() { held = false; if (closed) free() },
+  }
+}
+
 // acquire(key) → функция освобождения или null, если по ключу уже max одновременных запросов.
 export function createConcurrency(max) {
   const active = new Map()
@@ -107,6 +149,27 @@ export const DEFAULT_LIMITS = {
   presignPerUser: { max: 300, windowMs: 60_000 },
   ratesPerKey: { max: 60, windowMs: 60_000 }, // тяжёлый реестр
   ratesConcurrentPerKey: 2,
+  // Внешний API «Контрагенты» (/api/counterparties/v1): запросы на ключ — как у расценок (60 в минуту и 2 одновременно). Подпись во
+  // вкладке «Доступ к API» (src/utils/apiKeys.js, KEY_LIMITS) сверяется с этими числами тестом tests/tender/api-keys.test.mjs.
+  counterpartiesPerKey: { max: 60, windowMs: 60_000 },
+  counterpartiesConcurrentPerKey: 2,
+  // Загрузка выгрузки «Контур.Фокус» (POST /api/counterparties/v1/imports): своё окно и свои одновременные запросы — редкая тяжёлая
+  // операция не делит предел с чтением. Тело файла держится в памяти целиком (пик — около двух-трёх размеров файла: куски, склейка,
+  // параметр записи в базу), поэтому всего принимается не больше бюджета — два файла предельного размера (25 МиБ каждый). Тело без
+  // Content-Length резервирует весь предел файла. Подпись во вкладке «Доступ к API» (src/utils/apiKeys.js) — по числам чтения;
+  // пределы загрузки описаны в docs/COUNTERPARTIES_API.md.
+  counterpartiesImportPerKey: { max: 20, windowMs: 60_000 },
+  counterpartiesImportConcurrentPerKey: 2,
+  counterpartiesImportBodyBudgetBytes: 50 * 1024 * 1024,
+  // Доля одного ключа в этом бюджете — не больше одного предела файла (25 МиБ): два ключа с двумя одновременными файлами каждый занимали бы весь
+  // бюджет (2 × 25 МиБ = 50 МиБ), и третий ключ не принимался бы вовсе. Теперь один ключ держит в приёме не больше одного файла предельного размера
+  // (или нескольких поменьше на ту же сумму), второй такой же — у другого ключа.
+  counterpartiesImportKeyBytes: 25 * 1024 * 1024,
+  // Срок на передачу тела: с начала запроса и до конца тела (а не пауза между чтениями, как у client_body_timeout nginx) — медленная передача
+  // занимает память и место ключа, пока идёт. Срок = базовый + заявленный размер при скорости не ниже минимальной; тело без Content-Length — как
+  // предельный размер файла. 25 МиБ при 256 КиБ/с и базе 30 с — 130 с. Истёк — соединение закрывается (в журнале вызовов — 408 body_timeout).
+  counterpartiesImportBodyBaseMs: 30_000,
+  counterpartiesImportBodyMinBytesPerSec: 256 * 1024,
   // Выгрузка заявок ДП/ДС (ТЗ, п. 4.8; ключ программы на ПК): 300 запросов в минуту на ключ по всем методам и не больше 4
   // одновременных скачиваний файлов на ключ (второй предел использует GET /files/:id). Подпись во вкладке «Доступ к API»
   // (src/utils/apiKeys.js, KEY_LIMITS) сверяется с этими числами тестом tests/tender/api-keys.test.mjs.

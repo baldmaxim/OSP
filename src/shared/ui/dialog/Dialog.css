@@ -1,0 +1,110 @@
+/* Модальное окно слоя src/shared/ui. Шрифт остаётся шрифтом портала (корневой класс рабочего слоя не ставится), текст — ступени --ui-*. */
+.sh-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(15, 23, 42, 0.5);
+  overscroll-behavior: contain;
+}
+
+.sh-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 40rem;
+  max-width: 100%;
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  box-sizing: border-box;
+  border: 1px solid var(--border-color);
+  border-radius: 0.75rem;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  box-shadow: 0 1.5rem 3.75rem rgba(15, 23, 42, 0.3);
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+  outline: none;
+}
+
+.sh-dialog--wide { width: 56rem; }
+
+.sh-dialog__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem 0.5rem;
+}
+
+.sh-dialog__title {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--ui-block);
+  line-height: var(--ui-block-lh);
+  font-weight: var(--ui-semibold);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.sh-dialog__close {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sh-dialog__close:hover:not(:disabled) { background: var(--bg-tertiary); color: var(--text-primary); }
+.sh-dialog__close:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
+.sh-dialog__close:disabled { opacity: 0.5; cursor: default; }
+
+.sh-dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 0;
+  min-width: 0;
+  padding: 0.5rem 1.25rem 1rem;
+  overflow: auto;
+}
+
+.sh-dialog__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.75rem 1.25rem;
+  border-top: 1px solid var(--border-color);
+}
+
+@media (pointer: coarse) {
+  .sh-dialog__close { width: 2.75rem; height: 2.75rem; }
+}
+
+/* Телефон: окно на весь экран, содержимое прокручивается внутри. */
+@media (max-width: 40rem) {
+  .sh-dialog-overlay { padding: 0; align-items: stretch; }
+  .sh-dialog,
+  .sh-dialog--wide {
+    width: 100%;
+    max-height: 100vh;
+    max-height: 100dvh;
+    border-width: 0;
+    border-radius: 0;
+  }
+  .sh-dialog__head { padding: 0.75rem 0.75rem 0.25rem; }
+  .sh-dialog__body { padding: 0.5rem 0.75rem 0.75rem; }
+  .sh-dialog__foot { padding: 0.625rem 0.75rem; }
+}

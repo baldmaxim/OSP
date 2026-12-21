@@ -147,6 +147,8 @@ export function registerEstimatLive(app, { estimat, isReadOnly, now = Date.now, 
       enabled, disabledReason: enabled ? null : readOnly ? 'read_only' : abortSignal.aborted ? 'estimat_stopping' : capability.reason() || 'estimat_unavailable',
       readOnly, intervalSec: config.liveIntervalSec, publicationReady, publicationEnabled,
       publicationStorageReady: estimat.publicationStorageReady?.() === true,
+      // Есть ли в подтверждённой спецификации EstiMat книга ВОР: без неё «Сформировать выпуск» недоступен.
+      releaseBook: capability.releaseBook?.() ?? 'unknown',
     }
   }
   async function requireSchema(reply) {

@@ -140,3 +140,147 @@ describe('API «Тендеры»: шлюз /api/db/* по ключу', { skip },
     assert.equal(upstream.length, 0)
   })
 })
+
+// Слияние с «Контур.Фокус»: справочное чтение counterparties ключу «Тендеры» открыто (REFERENCE_TABLES), но защищённые колонки отчёта
+// (src/data/db-protected-columns.json) закрыты на всех путях шлюза, в том числе на пути служебного ключа без учётки: проверка колонок стоит
+// до карты разделов и роль service_role её не отключает.
+describe('API «Тендеры»: защищённые колонки counterparties на пути ключа', { skip }, () => {
+  const HIDDEN = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
+  let app
+  let guard
+  let upstream
+  const logged = []
+  const makeApp = async ({ protectedColumns } = {}) => {
+    await app?.close()
+    upstream = []
+    const { default: Fastify } = await import(path.join(SERVER, 'node_modules', 'fastify', 'fastify.js'))
+    const { registerDbGateway, createInternalTokens } = await import(path.join(SERVER, 'src', 'routes', 'dbGateway.js'))
+    const { createTendersApi } = await import(path.join(SERVER, 'src', 'lib', 'tendersApi.js'))
+    const apiKeys = {
+      resolveTenders: async (k) => (k === 'tn-good' ? { ok: true, key: { id: KEY_ID, limitKey: KEY_ID, name: 'Робот', source: 'portal' } } : null),
+      logCall: (row) => logged.push(row),
+    }
+    app = Fastify({ logger: false })
+    registerDbGateway(app, {
+      config: { dbGateway: { upstream: 'http://127.0.0.1:9' }, auth: {} },
+      gatewayOn: true,
+      allow: {
+        tables: Object.fromEntries(['tenders', 'tender_counterparties', 'counterparties', 'objects'].map((t) => [t, { authenticated: ['select', 'insert', 'update', 'delete'] }])),
+        rpc: {},
+      },
+      mint: createInternalTokens({ secret: SECRET, dbRole: 'api_login' }),
+      tendersApi: createTendersApi({ apiKeys, limiters: {} }),
+      ...(protectedColumns ? { protectedColumns } : {}),
+      fetch: async (url, init) => {
+        upstream.push({ url, method: init.method })
+        return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })
+      },
+    })
+    await app.ready()
+  }
+  before(async () => {
+    guard = await import(path.join(SERVER, 'src', 'lib', 'dbProtectedColumns.js'))
+    await makeApp()
+  })
+  after(async () => { await app?.close() })
+
+  const key = { 'x-api-key': 'tn-good' }
+  const get = (url) => app.inject({ method: 'GET', url, headers: key })
+  const send = (method, url, body) => app.inject({ method, url, headers: { ...key, 'content-type': 'application/json' }, payload: JSON.stringify(body) })
+
+  it('справочное чтение counterparties ключу открыто, обычные колонки уходят в PostgREST как есть', async () => {
+    upstream.length = 0
+    const res = await get('/api/db/counterparties?select=id,name,inn&order=name')
+    assert.equal(res.statusCode, 200, res.body)
+    assert.equal(upstream.length, 1)
+    assert.equal(decodeURIComponent(upstream[0].url), 'http://127.0.0.1:9/counterparties?select=id,name,inn&order=name')
+  })
+
+  it('явная колонка отчёта — отказ 403 до PostgREST: в select, фильтре, order, во вложенной связи (все пять колонок)', async () => {
+    for (const col of HIDDEN) {
+      for (const url of [
+        `/api/db/counterparties?select=id,${col}`,
+        `/api/db/counterparties?select=id&${col}=not.is.null`,
+        `/api/db/counterparties?select=id&order=${col}.desc`,
+        `/api/db/counterparties?select=id&or=(${col}.eq.1,name.eq.x)`,
+        `/api/db/tenders?select=id,counterparties(id,${col})`,
+        `/api/db/tenders?select=id,cp:counterparties(${col})`,
+        `/api/db/tenders?select=id,tender_counterparties(counterparties(${col}))`,
+        `/api/db/tenders?select=id,counterparties(id)&counterparties.${col}=eq.1`,
+      ]) {
+        upstream.length = 0
+        const res = await get(url)
+        assert.equal(res.statusCode, 403, `${col}: ${url} → ${res.statusCode} ${res.body}`)
+        assert.equal(res.json().code, '42501', url)
+        assert.doesNotMatch(res.json().message, /ключ API «Тендеры»/, `${url}: отказ даёт проверка колонок, а не карта разделов`)
+        assert.equal(upstream.length, 0, `${url}: до PostgREST не дошло`)
+      }
+    }
+  })
+
+  it('отказ по защищённой колонке пишется в журнал ключа с причиной «ресурс ключу не открыт»', async () => {
+    logged.length = 0
+    const res = await get('/api/db/counterparties?select=id,ogrn')
+    assert.equal(res.statusCode, 403)
+    await new Promise((r) => setImmediate(r))
+    assert.deepEqual(logged.map((l) => [l.keyId, l.resource, l.status, l.reason]), [[KEY_ID, 'tenders:counterparties', 403, 'forbidden_resource']])
+  })
+
+  it('«*» (верхний, вложенный, пустой select) раскрывается в явный перечень без защищённых колонок', async () => {
+    const listed = guard.loadProtectedColumns().tables.get('counterparties').columns
+    for (const url of [
+      '/api/db/counterparties?select=*',
+      '/api/db/counterparties',
+      '/api/db/tenders?select=id,counterparties(*)',
+      '/api/db/tenders?select=*,tender_counterparties(counterparties(*))',
+    ]) {
+      upstream.length = 0
+      const res = await get(url)
+      assert.equal(res.statusCode, 200, `${url}: ${res.body}`)
+      assert.equal(upstream.length, 1)
+      const sent = decodeURIComponent(upstream[0].url)
+      for (const col of HIDDEN) assert.ok(!sent.includes(col), `${url}: «${col}» ушла в PostgREST: ${sent}`)
+      assert.ok(sent.includes(listed.join(',')), `${url}: явный перечень базовых колонок: ${sent}`)
+    }
+  })
+
+  it('запись: добавление контрагента ключу открыто (правило раздела), но ключ защищённой колонки в теле — отказ 403, ответ записи — без этих колонок', async () => {
+    const send = (method, url, body, headers = {}) => app.inject({ method, url, headers: { ...key, 'content-type': 'application/json', ...headers }, payload: JSON.stringify(body) })
+    upstream.length = 0
+    const ok = await send('POST', '/api/db/counterparties', { name: 'ООО «Вымышленная»' })
+    assert.equal(ok.statusCode, 200, ok.body)
+    assert.equal(upstream.length, 1, 'обычное добавление уходит в PostgREST')
+    for (const col of HIDDEN) {
+      for (const body of [{ name: 'ООО', [col]: 'x' }, [{ name: 'ООО А' }, { name: 'ООО Б', [col]: 'x' }]]) {
+        upstream.length = 0
+        const res = await send('POST', '/api/db/counterparties', body)
+        assert.equal(res.statusCode, 403, `${col}: ${res.body}`)
+        assert.match(res.json().message, new RegExp(`колонка ${col}`), 'отказ называет колонку из списка')
+        assert.equal(upstream.length, 0, `${col}: до PostgREST не дошло`)
+      }
+      // Правка и удаление контрагента ключу не открыты вовсе (правило «любой сотрудник» — только чтение).
+      assert.equal((await send('PATCH', '/api/db/counterparties?id=eq.1', { [col]: 'x' })).statusCode, 403, `PATCH ${col}`)
+    }
+    assert.equal((await app.inject({ method: 'DELETE', url: '/api/db/counterparties?id=eq.1', headers: key })).statusCode, 403)
+    // Ответ записи без select получает явный перечень: защищённые колонки не возвращаются «с телом».
+    upstream.length = 0
+    const rep = await send('POST', '/api/db/counterparties', { name: 'ООО «Ответ»' }, { prefer: 'return=representation' })
+    assert.equal(rep.statusCode, 200, rep.body)
+    const sent = decodeURIComponent(upstream[0].url)
+    assert.match(sent, /[?&]select=/, 'у ответа записи появился явный select')
+    for (const col of HIDDEN) assert.ok(!sent.includes(col), `«${col}» ушла в PostgREST: ${sent}`)
+  })
+
+  it('самопроверка: без списка защищённых колонок те же запросы ключа доходят до PostgREST (проверка выше держится на этом списке, не на карте разделов)', async () => {
+    await makeApp({ protectedColumns: guard.validateProtectedColumns({ tables: {} }) })
+    upstream.length = 0
+    assert.equal((await get('/api/db/counterparties?select=id,ogrn,full_name,focus_data')).statusCode, 200)
+    assert.equal((await get('/api/db/tenders?select=id,counterparties(id,ogrn)')).statusCode, 200)
+    assert.equal(upstream.length, 2, 'с пустым списком запросы ушли в базу')
+    await makeApp()
+    upstream.length = 0
+    assert.equal((await get('/api/db/counterparties?select=id,ogrn,full_name,focus_data')).statusCode, 403)
+    assert.equal((await get('/api/db/tenders?select=id,counterparties(id,ogrn)')).statusCode, 403)
+    assert.equal(upstream.length, 0)
+  })
+})

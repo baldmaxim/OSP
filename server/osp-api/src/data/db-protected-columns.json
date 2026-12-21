@@ -1,0 +1,35 @@
+{
+  "why": "Защищённые колонки шлюза данных /api/db (этап 2 «Контур.Фокус»). Эти колонки обычный путь шлюза не отдаёт и не принимает у всех: у сотрудника, администратора, подрядчика, учётки с регистрации и без входа — и независимо от режимов проверки разделов. Читает их только отдельный серверный метод, не шлюз. Список только сужает доступ: права разделов (db-sections.json) и списки allow*.json он не расширяет. columns — явный перечень базовых колонок таблицы: «*» в select (верхнем и во вложенном) раскрывается ровно в него, поэтому будущая колонка, которой нет ни здесь, ни в protected, скрыта, пока её не внесут. Оба списка сверяет tests/osp-api/db-protected-columns.test.mjs со схемой и миграциями базы Яндекса. Новая колонка таблицы: сначала в protected (безопасно до и после миграции), в columns — только после применения миграции на базе шлюза, иначе каждый «*» ответит ошибкой PostgREST «колонки нет».",
+  "tables": {
+    "counterparties": {
+      "protected": [
+        "focus_data",
+        "focus_report_date",
+        "focus_imported_at",
+        "ogrn",
+        "full_name"
+      ],
+      "columns": [
+        "id",
+        "name",
+        "inn",
+        "kpp",
+        "legal_address",
+        "actual_address",
+        "created_at",
+        "updated_at",
+        "website",
+        "work_type",
+        "status",
+        "notes",
+        "department",
+        "deleted_at",
+        "vat_rate",
+        "vat_exempt",
+        "registered_via",
+        "registered_at",
+        "counterparty_number"
+      ]
+    }
+  }
+}

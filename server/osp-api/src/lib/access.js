@@ -2,6 +2,8 @@
 //   • Закрыто по умолчанию: маршрут без config.access не регистрируется — сервер не стартует.
 //   • Маршруты без входа пользователя — только из утверждённого списка (src/open-routes.js).
 //   • Вошедший пользователь: токен → лимит, если объявлен → требование к учётке → схема тела.
+//   • Бинарные маршруты (тело — файл, а не JSON) объявляют preBody: все проверки входа (сессия, защита запроса, смена пароля, статус,
+//     требование) идут в onRequest, ДО чтения тела: отказавшему запросу память службы под тело не нужна (src/routes/counterpartyFocus.js).
 //   • Тело — по схеме zod с явным перечнем полей; лишние поля отбрасываются.
 // Право на конкретную запись (чей договор, чей файл) решает обработчик: для него нужны данные записи.
 //
@@ -56,7 +58,9 @@ export const access = {
   // Вошедший пользователь. require — имя из REQUIREMENTS; deny — текст отказа 403;
   // rate — { limiter: имя лимита, deny: текст 429 }, проверяется до обращения к базе за ролью;
   // allowMustChange — маршрут доступен и тому, кто обязан сменить временный пароль (смена пароля, профиль, выход).
-  user: ({ require, deny = 'Forbidden', rate = null, allowMustChange = false }) => ({ kind: 'user', require, deny, rate, allowMustChange }),
+  // preBody — проверки идут в onRequest, до чтения тела (для маршрутов, где тело — большой бинарный файл); тело здесь не JSON, поэтому его
+  // форма при входе не проверяется. Результат помечается, preHandler его не повторяет. Только то, что маршрут объявил сам.
+  user: ({ require, deny = 'Forbidden', rate = null, allowMustChange = false, preBody = false }) => ({ kind: 'user', require, deny, rate, allowMustChange, preBody: preBody === true }),
 }
 
 // HEAD, который Fastify создаёт сам из GET, — тот же маршрут: ключ списка и строка снимка у них общие (GET). HEAD, который маршрут
@@ -64,6 +68,10 @@ export const access = {
 // своя запись в утверждённом списке (src/open-routes.js) и своя строка снимка прав.
 const routeKey = (method, url, own = false) => `${method === 'HEAD' && !own ? 'GET' : method} ${url}`
 const ownHead = (method, route) => method === 'HEAD' && route.exposeHeadRoute === false
+
+// Запросы, у которых проверка входа уже пройдена в onRequest (маршруты с preBody): preHandler её не повторяет. Метка живёт в памяти процесса,
+// а не в запросе: ни заголовок, ни тело клиента её подделать не могут.
+const PRE_BODY_PASSED = new WeakSet()
 
 // userStatus (src/lib/userStatus.js) — статус учётки из своей базы; не задан — строка читается из
 // Supabase под токеном пользователя, как раньше.
@@ -92,8 +100,8 @@ export function installAccess(app, { authenticate, limiters, openRoutes, userSta
       if (declared.rate && !limiters[declared.rate.limiter]) {
         throw new Error(`osp-api: у маршрута ${where} неизвестный лимит: ${declared.rate.limiter}`)
       }
-      guards.push(async (request, reply) => {
-        const auth = await authenticate(request, reply)
+      const userGuard = async (request, reply) => {
+        const auth = await authenticate(request, reply, { preBody: declared.preBody === true })
         if (!auth) return reply
         // Временный пароль: до смены доступны только смена пароля, профиль и выход.
         if (auth.session?.mustChange && !declared.allowMustChange) {
@@ -117,7 +125,22 @@ export function installAccess(app, { authenticate, limiters, openRoutes, userSta
         }
         if (!(await requirement(roleRow, { auth, isSuperadmin }))) return reply.code(403).send({ error: declared.deny })
         request.auth = { ...auth, roleRow }
-      })
+      }
+      if (declared.preBody) {
+        // До тела: проверка в onRequest, раньше собственных onRequest маршрута (они опираются на request.auth). Прошла — запрос помечается.
+        const early = async (request, reply) => {
+          const refused = await userGuard(request, reply)
+          if (refused) return refused
+          PRE_BODY_PASSED.add(request)
+        }
+        route.onRequest = [early, ...[].concat(route.onRequest ?? [])]
+        // Страховка: до preHandler запрос без метки дойти не должен (отказ в onRequest отвечает сам), но если дошёл — проверяется здесь.
+        guards.push(async (request, reply) => {
+          if (!PRE_BODY_PASSED.has(request)) return userGuard(request, reply)
+        })
+      } else {
+        guards.push(userGuard)
+      }
     } else {
       for (const method of methods) {
         const listed = approved.get(routeKey(method, route.url, ownHead(method, route)))
@@ -150,6 +173,8 @@ export function installAccess(app, { authenticate, limiters, openRoutes, userSta
         require: declared.kind === 'user' ? declared.require : null,
         reason: declared.reason ?? null,
         body: schema?.shape ? Object.keys(schema.shape).sort() : null,
+        // Режим «проверки до тела» виден в снимке прав строкой: его выбор — решение о доступе. У прочих маршрутов поля нет.
+        ...(declared.kind === 'user' && declared.preBody ? { preBody: true } : {}),
       })
     }
   })

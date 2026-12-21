@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiKeys } from '../../api'
 import {
-  DEDICATED_SCOPES, DOC_REVIEW_SCOPE, ESTIMAT_SCOPE, TENDERS_SCOPE, KEY_LIMITS, KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, callResourceText, checkUrl,
-  curlExample, exampleUrl, formatDate, formatDateTime, keyFormError, keyLimits, keyPatch, keyResource, resourceLabel, scopeChoiceAllowed, scopeKind, usageText,
+  COUNTERPARTIES_KIND, DOC_REVIEW_SCOPE, ESTIMAT_SCOPE, TENDERS_SCOPE, KEY_LIMITS, KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, callResourceText, checkUrl,
+  curlExample, exampleUrl, formatDate, formatDateTime, kindLabel, keyFormError, keyLimits, keyPatch, keyResource, resourceLabel, scopeChoiceAllowed, scopeKind, usageText,
 } from '../../utils/apiKeys'
 import './ApiKeysTab.css'
 
-// «Администрирование» → «Доступ к API»: ключи для реестра расценок и отдельные ключи — EstiMat и выгрузка заявок
-// на проверку ДП/ДС. Выпуск, права, срок, отзыв, журнал вызовов. Сам ключ виден один раз — в окне после выпуска; в списке — только первые знаки.
+// «Администрирование» → «Доступ к API»: ключи для реестра расценок, ключи семейства «Контрагенты» (внешний API
+// /api/counterparties/v1) и отдельные ключи — EstiMat и выгрузка заявок на проверку ДП/ДС. Выпуск, права, срок, отзыв,
+// журнал вызовов. Сам ключ виден один раз — в окне после выпуска; в списке — только первые знаки.
 // Ключи из настроек сервера (RATES_API_KEYS) тоже здесь: их можно переименовать и отозвать, права — строкой на сервере.
 
 const HELP_KEY = 'osp:apiKeysHelpHidden'
@@ -48,6 +49,11 @@ function ScopeChips({ scopes, resources }) {
   )
 }
 
+// Тип (семейство) ключа — подписью над правами: «Расценки», «Контрагенты», «EstiMat», «Выгрузка заявок ДП/ДС».
+function KindCaption({ scopes }) {
+  return <div className="ak-kind" data-kind={scopeKind(scopes)}>{kindLabel(scopes)}</div>
+}
+
 // Выпуск и правка ключа — одно окно. keyRow — правка, без него — выпуск.
 function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
   const editing = Boolean(keyRow)
@@ -66,7 +72,7 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
     return { ...f, scopes: f.scopes.includes(code) ? f.scopes.filter((c) => c !== code) : [...f.scopes, code] }
   })
   const kind = scopeKind(form.scopes)
-  const canIssueDedicated = resources.some((r) => DEDICATED_SCOPES.includes(r.code))
+  const canIssueOtherKinds = resources.some((r) => scopeKind([r.code]) !== 'rates')
 
   const submit = async (e) => {
     e.preventDefault()
@@ -106,7 +112,8 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
             <span>Название <b className="ak-req">*</b></span>
             <input type="text" value={form.name} maxLength={NAME_MAX} autoFocus={!editing}
               onChange={(e) => set({ name: e.target.value })}
-              placeholder={kind === DOC_REVIEW_SCOPE ? 'Например: ПК юриста ОСП, к. 305' : 'Например: Тендерный отдел — расчёты для заказчиков'} />
+              placeholder={kind === DOC_REVIEW_SCOPE ? 'Например: ПК юриста ОСП, к. 305'
+                : kind === COUNTERPARTIES_KIND ? 'Например: Система закупок — сверка контрагентов' : 'Например: Тендерный отдел — расчёты для заказчиков'} />
           </label>
 
           <fieldset className="ak-scopes" disabled={!editableAccess}>
@@ -124,13 +131,14 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
             <p className="adm-drawer-note">
               {kind === ESTIMAT_SCOPE && 'Отдельный ключ только для интеграции живых ВОР. Расценки ему недоступны. Входящий API и пилотный объект включаются владельцем отдельно.'}
               {kind === DOC_REVIEW_SCOPE && 'Отдельный ключ для программы выгрузки заявок на ПК: один ключ на одну установку, только чтение. Расценки и интеграция EstiMat ему недоступны.'}
+              {kind === COUNTERPARTIES_KIND && 'Внешний API «Контрагенты»: поиск и карточки (чтение), отчёт Контур.Фокуса (чтение, загрузка). Каждое право открывает только свои адреса, не отмеченное ключ получить не сможет (ответ 403). Расценки, EstiMat и выгрузка заявок этому ключу недоступны.'}
               {kind === TENDERS_SCOPE && 'Служебный ключ без учётки: читает и меняет всё в «Тендерах», «Тендерах на материалы» и «ВОРах и РД», как веб-версия. Правила базы по строкам, запреты закрытия тендера ОС без понятийного соглашения и переноса раздела к нему не применяются; автор в журналах пуст. Выдавайте только доверенной системе.'}
               {kind === 'rates' && 'Расценки — только чтение. Не отмеченный ресурс ключ получить не сможет (ответ 403).'}
             </p>
-            {canIssueDedicated && <p className="adm-drawer-note">
+            {canIssueOtherKinds && <p className="adm-drawer-note">
               {editing
                 ? 'Тип уже выданного ключа нельзя менять. Для другого типа отзовите ключ и выпустите новый.'
-                : 'Выберите либо права расценок, либо один из отдельных типов — EstiMat, выгрузку заявок или «Тендеры». Для них нужен отдельный ключ.'}
+                : 'Выберите права одного типа: расценки, «Контрагенты» или один из отдельных типов — EstiMat, выгрузку заявок либо «Тендеры». Для каждого типа нужен свой ключ.'}
             </p>}
           </fieldset>
 
@@ -206,6 +214,9 @@ function SecretDialog({ issued, resources, onClose }) {
           {kind === DOC_REVIEW_SCOPE && <> Это ключ программы выгрузки заявок на ПК: один ключ на одну установку. Он передаёт его только в заголовке
             {' '}<code>X-API-Key</code> (в адресе ключ не принимается); проверка — <code>{checkUrl(origin, resource)}</code>, пример запроса —
             {' '}<code>{exampleUrl(origin, resource)}</code>; пределы: {keyLimits(issued.key.scopes)}. API расценок и интеграция EstiMat этому ключу недоступны.</>}
+          {kind === COUNTERPARTIES_KIND && <> Это ключ внешнего API «Контрагенты»: он передаётся только в заголовке <code>X-API-Key</code> (в адресе ключ не
+            принимается); проверка — <code>{checkUrl(origin, resource)}</code>, пример запроса — <code>{exampleUrl(origin, resource)}</code>; пределы: {keyLimits(issued.key.scopes)}.
+            {' '}API расценок, интеграция EstiMat и выгрузка заявок этому ключу недоступны.</>}
           {kind === TENDERS_SCOPE && <> Это служебный ключ API «Тендеры»: передаётся только в заголовке <code>X-API-Key</code> к
             {' '}<code>{origin}/api/db/…</code> и <code>{origin}/api/tenders-api/v1/files</code>; проверка — <code>{checkUrl(origin, resource)}</code>;
             {' '}пределы: {keyLimits(issued.key.scopes)}. Ключ меняет данные без автора — храните его как пароль администратора.</>}
@@ -390,6 +401,7 @@ export default function ApiKeysTab({ notify = () => {} }) {
   const rateResources = resources.filter((r) => scopeKind([r.code]) === 'rates')
   const estimatResource = resources.find((r) => r.code === ESTIMAT_SCOPE)
   const docReviewResource = resources.find((r) => r.code === DOC_REVIEW_SCOPE)
+  const counterpartiesResources = resources.filter((r) => scopeKind([r.code]) === COUNTERPARTIES_KIND)
   const tendersResource = resources.find((r) => r.code === TENDERS_SCOPE)
 
   const hideHelp = () => {
@@ -421,7 +433,7 @@ export default function ApiKeysTab({ notify = () => {} }) {
         <div>
           <h3 className="ak-title">Ключи доступа</h3>
           <p className="ak-subtitle">
-            Доступ к расценкам и отдельные ключи интеграций. Действующих: {activeCount} из {keys.length}.
+            Доступ к расценкам, API «Контрагенты» и отдельные ключи интеграций. Действующих: {activeCount} из {keys.length}.
           </p>
         </div>
         <button type="button" className="btn-primary ak-issue" onClick={() => setDrawer({ mode: 'issue' })}>
@@ -452,6 +464,13 @@ export default function ApiKeysTab({ notify = () => {} }) {
               установку программы на ПК. Он передаётся только в заголовке <code>X-API-Key</code> (в адресе ключ не принимается);
               проверка — <code>{checkUrl(origin, docReviewResource)}</code>, пример — <code>{exampleUrl(origin, docReviewResource)}</code>.
               Пределы на ключ: {KEY_LIMITS[DOC_REVIEW_SCOPE]}. Ключ только читает; в API расценок он не работает.
+            </p>}
+            {counterpartiesResources.length > 0 && <p>
+              Для внешнего API «Контрагенты» нужен отдельный ключ с правами семейства: {counterpartiesResources.map((r, i) => (
+                <span key={r.code}>{i ? ', ' : ''}«{r.label}»</span>
+              ))}. Он передаётся только в заголовке <code>X-API-Key</code> (в адресе ключ не принимается); проверка —
+              {' '}<code>{checkUrl(origin, counterpartiesResources[0])}</code>, пример — <code>{exampleUrl(origin, counterpartiesResources[0])}</code>.
+              Пределы на ключ: {KEY_LIMITS[COUNTERPARTIES_KIND]}. Права расценок, EstiMat и выгрузки заявок с ним не сочетаются и его не заменяют.
             </p>}
             {tendersResource && <p>
               Для внешних процессов, работающих с тендерами, — служебный ключ «{tendersResource.label}». Передаётся только в заголовке
@@ -499,7 +518,7 @@ export default function ApiKeysTab({ notify = () => {} }) {
                     {k.source === 'env' && <span className="ak-tag" title="Ключ задан строкой RATES_API_KEYS на сервере">из настроек сервера</span>}
                     {k.note && <div className="ak-note">{k.note}</div>}
                   </td>
-                  <td><ScopeChips scopes={k.scopes} resources={resources} /></td>
+                  <td><KindCaption scopes={k.scopes} /><ScopeChips scopes={k.scopes} resources={resources} /></td>
                   <td className="ak-nowrap ak-tabular">{k.expiresOn ? `до ${formatDate(k.expiresOn)}` : 'бессрочно'}</td>
                   <td><StatusBadge keyRow={k} /></td>
                   <td className="ak-usage">

@@ -750,6 +750,7 @@ describe('site.conf: у каждого location ^~ /api — защиты /api/ (
     'proxy_set_header X-OSP-Web $osp_web_token', 'proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto',
     'include /etc/nginx/osp/security-headers.conf']
   const NO_STORE = ['proxy_hide_header Cache-Control', 'add_header Cache-Control "no-store" always']
+  const directive = (statements, name) => statements.filter((st) => st === name || st.startsWith(`${name} `))
   // Что у каждого блока своё: зона limit_req (null — нет) и no-store (false — правило решает osp-api).
   const EXPECTED = {
     '/api/': { zone: 'osp_api', noStore: true },
@@ -760,6 +761,35 @@ describe('site.conf: у каждого location ^~ /api — защиты /api/ (
 
   it('блоков ровно столько, сколько названо: новый location ^~ /api… требует решения о защитах и записи в этом тесте', () => {
     assert.deepEqual(Object.keys(blocks).sort(), Object.keys(EXPECTED).sort())
+  })
+
+  // Не только «^~»: точный «location = …», регулярный «location ~ …» и «location /api…» без модификатора тоже ведут в osp-api (или закрывают адрес) и обходят
+  // правило «^~ /api/» (точный и регулярный выбираются раньше префикса). Новый такой блок — отказ теста, пока он не назван здесь и не получил защиты.
+  it('прочие location под /api (точные, регулярные, без модификатора): ровно названные; проксирующий — с теми же защитами /api/, закрывающий — только «return»', () => {
+    const text = conf()
+    const others = []
+    for (const head of text.matchAll(/location\s+(?:(=|~\*?)\s+)?(\S+)\s*\{/g)) {
+      if (/^\^~$/.test(head[1] ?? '') || /\^~/.test(head[0])) continue
+      if (!/api/i.test(head[2])) continue
+      const body = text.slice(head.index + head[0].length)
+      let depth = 1
+      let i = 0
+      for (; i < body.length && depth > 0; i++) depth += body[i] === '{' ? 1 : body[i] === '}' ? -1 : 0
+      others.push({ name: `${head[1] ?? ''} ${head[2]}`.trim(), statements: [...body.slice(0, i - 1).matchAll(/([^;{}]+?)\s*(;|\{[^{}]*\})/g)].map((m) => (m[1] + (m[2] === ';' ? '' : ` ${m[2]}`)).replace(/\s+/g, ' ').trim()) })
+    }
+    assert.deepEqual(others.map((o) => o.name).sort(), ['= /api', '= /api/counterparties/v1/imports', '= /api/counterparty-focus/imports'].sort())
+    const deny = others.find((o) => o.name === '= /api')
+    assert.deepEqual(deny.statements, ['return 404'], '/api без косой черты — не API: только отказ, в osp-api он не идёт')
+    // Два пути загрузки: внешний API по ключу и сотрудник портала по сессии (этап 3) — одинаковые блоки.
+    for (const name of ['= /api/counterparties/v1/imports', '= /api/counterparty-focus/imports']) {
+      const upload = others.find((o) => o.name === name)
+      for (const need of COMMON) assert.ok(upload.statements.includes(need), `${upload.name}: нет «${need}»`)
+      assert.equal(upload.statements.filter((s) => s.startsWith('limit_req zone=osp_api ')).length, 1)
+      assert.ok(upload.statements.includes('limit_req_status 429'))
+      assert.deepEqual(upload.statements.filter((s) => /^(?:proxy_hide_header|add_header) Cache-Control\b/i.test(s)).sort(), [...NO_STORE].sort(), `${upload.name}: no-store ровно один`)
+      // Для точного блока отличия от /api/ перечислены в tests/deploy/counterparties-import-nginx.test.mjs (25m, поток, свои таймауты).
+      assert.deepEqual(directive(upload.statements, 'client_max_body_size'), ['client_max_body_size 25m'])
+    }
   })
 
   for (const [name, want] of Object.entries(EXPECTED)) {

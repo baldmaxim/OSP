@@ -69,7 +69,7 @@ describe('ключ API из настроек сервера при сбое пр
   })
 
   it('новый ресурс не становится ресурсом расценок или ключом из RATES_API_KEYS', async () => {
-    const { createApiKeyStore, isDedicatedEstimatKey, RATE_RESOURCE_CODES, RESOURCE_CODES } = await import(path.join(SERVER, 'src/lib/apiKeys.js'))
+    const { createApiKeyStore, isDedicatedEstimatKey, RATE_RESOURCE_CODES, RESOURCE_CODES, COUNTERPARTIES_SCOPES } = await import(path.join(SERVER, 'src/lib/apiKeys.js'))
     const { parseRatesKeys, RESOURCES } = await import(path.join(SERVER, 'src/routes/rates.js'))
     const est = 'osp_est_' + 'E'.repeat(43)
     const oldSimilar = 'osp_est_' + 'R'.repeat(39) // 47 знаков, прежний формат osp_ + 43
@@ -77,7 +77,8 @@ describe('ключ API из настроек сервера при сбое пр
     assert.equal(isDedicatedEstimatKey(est), true)
     assert.equal(isDedicatedEstimatKey(oldSimilar), false)
     assert.deepEqual(RESOURCES, RATE_RESOURCE_CODES)
-    assert.deepEqual(RESOURCE_CODES, ['kp','supply','larix','estimat','doc_review','tenders'])
+    assert.deepEqual(RESOURCE_CODES, ['kp','supply','larix','estimat','doc_review','tenders', ...COUNTERPARTIES_SCOPES])
+    assert.deepEqual(COUNTERPARTIES_SCOPES, ['counterparties_read', 'counterparties_focus_read', 'counterparties_focus_import'])
     const logs = []
     const parsed = parseRatesKeys([est, est + ':kp', 'legacy:estimat', 'legacy:kp+estimat', oldSimilar + ':kp', wholeLegacy, ENV_KEY],
       { error: (...args) => logs.push(args) })
@@ -108,6 +109,18 @@ describe('ключ API из настроек сервера при сбое пр
       { key: 'old_secret:some_text', resources: ['kp', 'supply'] },
     ])
     assert.deepEqual(mixedLogs.map(([meta]) => meta), [{ entry: 1 }], 'пропущена только запись с отдельным видом ключа')
+    // Права «Контрагентов» (суффикс с «_», как у doc_review) тоже не превращают запись в целый «старый секрет» расценок: запись
+    // пропускается, в журнале — номер записи без ключа; ключи семейства выдаются только в портале.
+    const cpLogs = []
+    assert.deepEqual(parseRatesKeys(['secretF:counterparties_read', 'secretG:kp+counterparties_focus_read', 'secretH:counterparties_focus_import+counterparties_read', 'secretI:kp'],
+      { error: (...args) => cpLogs.push(args) }), [{ key: 'secretI', resources: ['kp'] }])
+    assert.deepEqual(cpLogs.map(([meta]) => meta), [{ entry: 1 }, { entry: 2 }, { entry: 3 }])
+    assert.ok(!JSON.stringify(cpLogs).includes('secret'), 'ключей в журнале нет')
+    const badCp = createApiKeyStore({ db: null, source: 'env',
+      envEntries: [{ key: 'cp-only', resources: ['counterparties_read'] }, { key: 'cp-mixed', resources: ['kp', 'counterparties_focus_read'] }, { key: ENV_KEY, resources: ['kp'] }] })
+    assert.equal(await badCp.resolve('cp-only'), null)
+    assert.equal(await badCp.resolve('cp-mixed'), null)
+    assert.equal((await badCp.resolve(ENV_KEY)).ok, true)
     const badDocs = createApiKeyStore({ db: null, source: 'env',
       envEntries: [{ key: 'docs-only', resources: ['doc_review'] }, { key: 'docs-mixed', resources: ['kp', 'doc_review'] }, { key: ENV_KEY, resources: ['kp'] }] })
     assert.equal(await badDocs.resolve('docs-only'), null)

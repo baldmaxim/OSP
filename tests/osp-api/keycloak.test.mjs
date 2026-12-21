@@ -31,6 +31,8 @@ const IDENTITY = path.join(ROOT, 'migration', 'yandex', '20270112_keycloak_ident
 // Организации СУ-10 (20270201): сотрудник входит только со своей организацией — у тестовых учёток claim своей по умолчанию,
 // реестр засеян (подробно — tests/osp-api/su10-orgs.test.mjs).
 const ORGS = path.join(ROOT, 'migration', 'yandex', '20270201_su10_org_links.sql')
+// Допуск СУ-10 на связи (20270402): идентификатор допуска и отметка отзыва; службе нужны колонки (подробно — access-grants.test.mjs).
+const GRANTS = path.join(ROOT, 'migration', 'yandex', '20270402_identity_access_grants.sql')
 const OWN_ORG = 'f0000000-0000-4000-8000-000000000001'
 const depsOk = ['openid-client', 'jose', 'pg', 'fastify'].every((m) => fs.existsSync(path.join(SERVER, 'node_modules', m)))
 const skip = !depsOk ? 'нет зависимостей: npm ci --prefix server/osp-api' : pgAvailable() ? false : 'нет PostgreSQL (бинарники или Docker)'
@@ -209,6 +211,7 @@ create policy osp_internal on public.superadmins for all to public using ((selec
 ${fs.readFileSync(OWN_AUTH, 'utf8')}
 ${fs.readFileSync(IDENTITY, 'utf8')}
 ${fs.readFileSync(ORGS, 'utf8')}
+${fs.readFileSync(GRANTS, 'utf8')}
 `
 
 describe('вход через Keycloak su10 на настоящей базе', { skip, timeout: 600000 }, () => {

@@ -22,6 +22,7 @@ const SELF_REGISTERED_HINT = 'Компанию завели по заявке с
 import { docTitle } from '../utils/counterpartyDocs'
 import { counterpartySearchIndex, searchCounterparties } from '../utils/counterpartySearch'
 import CounterpartyGeneralTab from '../components/counterparty/CounterpartyGeneralTab'
+import { CounterpartyFocusTab, clearFocusStore } from '../components/counterparty/focus'
 import { loadCounterpartyContractSummary, loadCounterpartySiteAccounts } from '../services/counterpartyContracts'
 import {
   compareByNumber, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingSiteAccounts,
@@ -32,6 +33,8 @@ import {
   WORK_TYPE_DIVISIONS, WORK_TYPE_DIVISION_LABEL, divisionByWorkType, divisionCounts, hasDivisionColumn,
   matchesDivisions, mergeDivisions, splitWorkTypes, workTypeDivisionSaveError, workTypesDivisions,
 } from '../utils/workTypeDivisions'
+import { counterpartyFocusAvailable } from '../api/counterpartyFocus'
+import { FocusImportDialog } from '../components/counterparty/focus'
 import './CounterpartiesPage.css'
 import '../components/GeneralInfo.css'
 
@@ -262,6 +265,8 @@ function CounterpartiesPage() {
   const [showCounterpartyModal, setShowCounterpartyModal] = useState(false)
   const [showContactModal, setShowContactModal] = useState(false)
   const [showImportInstructionsModal, setShowImportInstructionsModal] = useState(false)
+  const [showImportDialog, setShowImportDialog] = useState(false) // выбор сценария импорта и загрузка выгрузки Контур.Фокуса
+  const importButtonRef = useRef(null)
   const [editingCounterparty, setEditingCounterparty] = useState(null)
   const [selectedCounterparty, setSelectedCounterparty] = useState(null)
   const [editingContact, setEditingContact] = useState(null)
@@ -296,9 +301,9 @@ function CounterpartiesPage() {
   const [tempContacts, setTempContacts] = useState([])
   const [editingTempContactIndex, setEditingTempContactIndex] = useState(null)
   // Detail-модалка контрагента (по клику на строку): общая информация, документы, история тендеров,
-  // журнал правок + редактирование.
+  // журнал правок, «Контур.Фокус» + редактирование.
   const [detailCp, setDetailCp] = useState(null)
-  const [detailTab, setDetailTab] = useState('general') // 'general' | 'documents' | 'history' | 'changes'
+  const [detailTab, setDetailTab] = useState('general') // 'general' | 'documents' | 'history' | 'changes' | 'focus'
   // История изменений контрагента: { counterpartyId: [события] }, ленивая загрузка.
   const [auditMap, setAuditMap] = useState({})
   const [auditLoadingId, setAuditLoadingId] = useState(null)
@@ -1204,7 +1209,9 @@ function CounterpartiesPage() {
   }
 
   const handleImportClick = () => {
-    setShowImportInstructionsModal(true)
+    // Новый портал: сначала выбор сценария («Реквизиты контрагентов» или «Контур.Фокус»); иначе — прежний импорт реквизитов.
+    if (counterpartyFocusAvailable()) setShowImportDialog(true)
+    else setShowImportInstructionsModal(true)
   }
 
   const handleExportToExcel = () => {
@@ -1658,6 +1665,9 @@ function CounterpartiesPage() {
   const vatSupported = counterparties.length === 0 || Object.prototype.hasOwnProperty.call(counterparties[0], 'vat_exempt')
   // Карточка открыта со снимком строки; правки (примечание, НДС) идут в список — показываем свежую.
   const detailCpLive = detailCp ? (counterpartyById.get(detailCp.id) || detailCp) : null
+  // Отчёт «Контур.Фокус» живёт, пока открыта карточка (вкладки сменяются — отчёт остаётся); закрыли или открыли другую — забыт.
+  const detailCpId = detailCp?.id ?? null
+  useEffect(() => () => clearFocusStore(), [detailCpId])
 
   return (
     <div className="counterparties-page">
@@ -1793,7 +1803,7 @@ function CounterpartiesPage() {
               {canEditCp && (
                 <>
                   <button className="btn-add" onClick={handleAddNewCounterparty}>+ Добавить</button>
-                  <button className="btn-import" onClick={handleImportClick} disabled={importing}>
+                  <button className="btn-import" onClick={handleImportClick} disabled={importing} ref={importButtonRef}>
                     {importing ? '...' : 'Импорт'}
                   </button>
                 </>
@@ -2356,7 +2366,7 @@ function CounterpartiesPage() {
       {/* Detail-модалка контрагента: история участия + документы + кнопка редактирования.
           Клик по подложке не закрывает — только крестик. */}
       {detailCp && (
-        <div className="modal-overlay">
+        <div className="modal-overlay cp-detail-overlay">
           <div className="modal cp-detail-modal">
             <div className="modal-header cp-detail-header">
               <div className="cp-detail-title">
@@ -2380,6 +2390,7 @@ function CounterpartiesPage() {
               <button
                 type="button"
                 className={`cp-detail-tab ${detailTab === 'general' ? 'active' : ''}`}
+                aria-pressed={detailTab === 'general'}
                 onClick={() => setDetailTab('general')}
               >
                 Общая информация
@@ -2387,6 +2398,7 @@ function CounterpartiesPage() {
               <button
                 type="button"
                 className={`cp-detail-tab ${detailTab === 'documents' ? 'active' : ''}`}
+                aria-pressed={detailTab === 'documents'}
                 onClick={() => setDetailTab('documents')}
               >
                 Документы
@@ -2394,6 +2406,7 @@ function CounterpartiesPage() {
               <button
                 type="button"
                 className={`cp-detail-tab ${detailTab === 'history' ? 'active' : ''}`}
+                aria-pressed={detailTab === 'history'}
                 onClick={() => setDetailTab('history')}
               >
                 История участия{tenderHistoryMap[detailCp.id]?.length ? ` (${tenderHistoryMap[detailCp.id].length})` : ''}
@@ -2402,13 +2415,24 @@ function CounterpartiesPage() {
               <button
                 type="button"
                 className={`cp-detail-tab ${detailTab === 'changes' ? 'active' : ''}`}
+                aria-pressed={detailTab === 'changes'}
                 onClick={() => { setDetailTab('changes'); fetchCpAudit(detailCp.id) }}
               >
                 Изменения{auditMap[detailCp.id]?.length ? ` (${auditMap[detailCp.id].length})` : ''}
               </button>
+              <button
+                type="button"
+                className={`cp-detail-tab ${detailTab === 'focus' ? 'active' : ''}`}
+                aria-pressed={detailTab === 'focus'}
+                onClick={() => setDetailTab('focus')}
+              >
+                Контур.Фокус
+              </button>
             </div>
 
             <div className="cp-detail-body">
+              {detailTab === 'focus' && <CounterpartyFocusTab key={detailCp.id} counterpartyId={detailCp.id} inn={detailCpLive?.inn} kpp={detailCpLive?.kpp} />}
+
               {detailTab === 'general' && (
                 <CounterpartyGeneralTab
                   counterparty={detailCpLive}
@@ -3198,6 +3222,15 @@ function CounterpartiesPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Выбор сценария импорта и загрузка выгрузки Контур.Фокуса (новый портал) */}
+      {showImportDialog && (
+        <FocusImportDialog
+          opener={importButtonRef.current}
+          onClose={() => setShowImportDialog(false)}
+          onChooseRequisites={() => setShowImportInstructionsModal(true)}
+        />
       )}
 
       {/* Modal с инструкцией по импорту */}

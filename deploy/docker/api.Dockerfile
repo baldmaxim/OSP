@@ -16,6 +16,15 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY server/osp-api/package.json ./
 COPY server/osp-api/src ./src
+# Возможности образа — список через запятую; их читает выкладка (deploy/docker/deploy.sh, нижняя граница возможностей) без запуска
+# контейнера и не запускает образ, которому нужной не хватает. Метка, а не файл выпуска: объявление едёт вместе с образом
+# (docker save/load, --reuse в build.sh) и не зависит от того, как собран каталог выпуска.
+#   counterparty-focus-guard — шлюз /api/db закрывает колонки отчёта «Контур.Фокус» таблицы counterparties
+#   (focus_data, focus_report_date, focus_imported_at, ogrn, full_name); прежний образ отдал бы их через select=*.
+# Добавлять возможность сюда можно только вместе с кодом, который её обеспечивает.
+# Имя защиты — GUARD_CAPABILITY в server/osp-api/src/lib/dbProtectedColumns.js; при исправлении обхода защиты оно меняется (…-2, …-3), а прежние
+# имена остаются в метке (правило — deploy/docker/README.md, «Нижняя граница возможностей выпуска»).
+LABEL ru.su10.osp.capabilities="counterparty-focus-guard"
 USER node
 EXPOSE 8787
 # Жив ли процесс. Готовность зависимостей (/api/ready) проверяет выкладка — deploy/docker/deploy.sh.

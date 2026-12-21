@@ -1,0 +1,3479 @@
+{
+  "about": "Выжимка спецификации внешнего API EstiMat для ОСП. Не править руками: node scripts/estimat-openapi-digest.mjs <openapi.json>",
+  "source": "EstiMat server/openapi.snapshot.json",
+  "apiVersion": "1.38.0",
+  "operations": {
+    "GET /capabilities": {
+      "path": "/capabilities",
+      "operationId": "getCapabilities",
+      "requiredScopes": [],
+      "parameters": [],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "role": {
+                    "type": "string"
+                  },
+                  "scopes": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ApiScopeName"
+                    },
+                    "description": "Действующие права — права роли владельца ключа"
+                  },
+                  "projectId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "nullable": true,
+                    "description": "Токен сужен до этого объекта; null — доступны все"
+                  },
+                  "expiresAt": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "Срок действия токена; null — бессрочный"
+                  },
+                  "apiVersion": {
+                    "type": "string"
+                  },
+                  "contractSha256": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "Отпечаток действующей спецификации. Положите его в манифест скилла (skill.compatibleOpenApiSha256): по нему портал поймёт, под какой контракт вы собраны, и проверит, задели ли последующие изменения ваши операции"
+                  },
+                  "features": {
+                    "type": "object",
+                    "properties": {
+                      "paymentRequests": {
+                        "type": "string",
+                        "enum": [
+                          "hidden",
+                          "readonly",
+                          "on"
+                        ],
+                        "description": "Режим модуля заявок на оплату (рубильник, меняет администратор): hidden — модуль скрыт, заявки видят только администратор и руководитель; readonly — только чтение, создавать и менять нельзя; on — включён. Одинаков для всех ролей"
+                      }
+                    },
+                    "required": [
+                      "paymentRequests"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Включённые возможности портала, влияющие на то, что видит и может интегратор"
+                  }
+                },
+                "required": [
+                  "role",
+                  "scopes",
+                  "projectId",
+                  "expiresAt",
+                  "apiVersion",
+                  "contractSha256",
+                  "features"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /projects": {
+      "path": "/projects",
+      "operationId": "listProjects",
+      "requiredScopes": [
+        "estimates:read"
+      ],
+      "parameters": [],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /projects/{}": {
+      "path": "/projects/{id}",
+      "operationId": "getProject",
+      "requiredScopes": [
+        "estimates:read"
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/Project"
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /projects/{}/estimate": {
+      "path": "/projects/{id}/estimate",
+      "operationId": "getProjectEstimate",
+      "requiredScopes": [
+        "estimates:read"
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/ResolvedEstimate"
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /estimates/{}/items": {
+      "path": "/estimates/{id}/items",
+      "operationId": "listEstimateItems",
+      "requiredScopes": [
+        "estimates:read"
+      ],
+      "parameters": [
+        {
+          "in": "query",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "in": "query",
+          "name": "cursor",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "query",
+          "name": "include",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "materials"
+            ]
+          }
+        },
+        {
+          "in": "query",
+          "name": "costTypeId",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "query",
+          "name": "zoneId",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "query",
+          "name": "locationTagId",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "query",
+          "name": "rateId",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "query",
+          "name": "source",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "ai",
+              "catalog",
+              "api"
+            ]
+          }
+        },
+        {
+          "in": "query",
+          "name": "needsReview",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ]
+          }
+        },
+        {
+          "in": "query",
+          "name": "mine",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "true"
+            ]
+          }
+        },
+        {
+          "in": "query",
+          "name": "externalRefPrefix",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/EstimateItem"
+                }
+              },
+              "meta": {
+                "$ref": "#/components/schemas/PageMeta"
+              }
+            },
+            "required": [
+              "data",
+              "meta"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "400": {
+          "description": "Запрос не прошёл проверку: тело, строка запроса или обязательный заголовок. Повтор без правок не поможет — подробности в details.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /estimates/{}/changes": {
+      "path": "/estimates/{id}/changes",
+      "operationId": "listEstimateChanges",
+      "requiredScopes": [
+        "estimates:read"
+      ],
+      "parameters": [
+        {
+          "in": "query",
+          "name": "since",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        {
+          "in": "query",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/EstimateItem"
+                    }
+                  },
+                  "materials": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/EstimateMaterial"
+                    }
+                  },
+                  "deleted": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "item",
+                            "material"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "items",
+                  "materials",
+                  "deleted"
+                ],
+                "additionalProperties": false
+              },
+              "meta": {
+                "type": "object",
+                "properties": {
+                  "limit": {
+                    "type": "integer"
+                  },
+                  "nextSince": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "warnings": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "limit_clamped — размер страницы приведён к предельному; поля нет, когда сказать нечего"
+                  }
+                },
+                "required": [
+                  "limit",
+                  "nextSince",
+                  "truncated"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data",
+              "meta"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "400": {
+          "description": "Запрос не прошёл проверку: тело, строка запроса или обязательный заголовок. Повтор без правок не поможет — подробности в details.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /projects/{}/zones": {
+      "path": "/projects/{id}/zones",
+      "operationId": "listProjectZones",
+      "requiredScopes": [
+        "estimates:read"
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Zone"
+                }
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /projects/{}/location-types": {
+      "path": "/projects/{id}/location-types",
+      "operationId": "listLocationTypes",
+      "requiredScopes": [
+        "estimates:read"
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /projects/{}/location-tags": {
+      "path": "/projects/{id}/location-tags",
+      "operationId": "listLocationTags",
+      "requiredScopes": [
+        "estimates:read"
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /catalog/categories": {
+      "path": "/catalog/categories",
+      "operationId": "listCostCategories",
+      "requiredScopes": [
+        "catalog:read"
+      ],
+      "parameters": [],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Category"
+                }
+              },
+              "meta": {
+                "type": "object",
+                "properties": {
+                  "catalogSource": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "catalogSource"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data",
+              "meta"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "304": {
+          "description": "Содержимое не изменилось с момента, указанного в If-None-Match.",
+          "notModified": true,
+          "headers": [
+            "ETag"
+          ]
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /catalog/types": {
+      "path": "/catalog/types",
+      "operationId": "listCostTypes",
+      "requiredScopes": [
+        "catalog:read"
+      ],
+      "parameters": [
+        {
+          "in": "query",
+          "name": "categoryId",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CostType"
+                }
+              },
+              "meta": {
+                "type": "object",
+                "properties": {
+                  "catalogSource": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "catalogSource"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data",
+              "meta"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "304": {
+          "description": "Содержимое не изменилось с момента, указанного в If-None-Match.",
+          "notModified": true,
+          "headers": [
+            "ETag"
+          ]
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /projects/{}/ciphers": {
+      "path": "/projects/{id}/ciphers",
+      "operationId": "listCiphers",
+      "requiredScopes": [
+        "estimates:read"
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "date": {
+                            "type": "string",
+                            "description": "Дата издания документации, YYYY-MM-DD"
+                          },
+                          "source": {
+                            "type": "string",
+                            "description": "Откуда версия: manual — человек в портале, api — внешняя система, migrated — перенос"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "date",
+                          "source"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Версии шифра — даты изданий, от самой поздней"
+                    },
+                    "latestDate": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "Дата актуальной версии; null — версий нет"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "code",
+                    "versions",
+                    "latestDate"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /estimates/{}/ciphers": {
+      "path": "/estimates/{id}/ciphers",
+      "operationId": "listCostTypeCiphers",
+      "requiredScopes": [
+        "estimates:read"
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "costTypeId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "costTypeName": {
+                      "type": "string"
+                    },
+                    "hasItems": {
+                      "type": "boolean",
+                      "description": "У вида работ есть строки в этой смете"
+                    },
+                    "ciphers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "code": {
+                            "type": "string"
+                          },
+                          "versions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "format": "uuid"
+                                },
+                                "date": {
+                                  "type": "string",
+                                  "description": "Дата издания документации, YYYY-MM-DD"
+                                },
+                                "source": {
+                                  "type": "string",
+                                  "description": "Откуда версия: manual — человек в портале, api — внешняя система, migrated — перенос"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "date",
+                                "source"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "description": "Версии шифра — даты изданий, от самой поздней"
+                          },
+                          "latestDate": {
+                            "type": "string",
+                            "nullable": true,
+                            "description": "Дата актуальной версии; null — версий нет"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "code",
+                          "versions",
+                          "latestDate"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "costTypeId",
+                    "costTypeName",
+                    "hasItems",
+                    "ciphers"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /estimates/{}/vors": {
+      "path": "/estimates/{id}/vors",
+      "operationId": "listEstimateVors",
+      "requiredScopes": [
+        "vor:read"
+      ],
+      "parameters": [
+        {
+          "in": "query",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "in": "query",
+          "name": "cursor",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "vorNo": {
+                      "type": "integer",
+                      "description": "Сквозной номер ВОР по порталу — им ВОР называют в переписке"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "estimateNumber1c": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "Номер сметы в 1С, если он сопоставлен"
+                    },
+                    "estimateId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "projectId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "createdAt": {
+                      "type": "string"
+                    },
+                    "createdByName": {
+                      "type": "string"
+                    },
+                    "archived": {
+                      "type": "boolean",
+                      "description": "ВОР убран в архив — состав его больше не меняется"
+                    },
+                    "deletionMarked": {
+                      "type": "boolean",
+                      "description": "ВОР помечен «на удаление»: разбор дублей"
+                    },
+                    "contractors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "contractorId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "contractorName": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "contractNumber": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "contractDate": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "contractorId",
+                          "contractorName",
+                          "contractNumber",
+                          "contractDate"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Подрядчики, за которыми закреплён ВОР: одна запись на подрядчика. Реквизиты — у его единственного действующего договора по этому ВОР; если договоров несколько, номер и дата — null (используйте contracts)."
+                    },
+                    "contracts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "contractId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "contractorId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "contractorName": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "contractNumber": {
+                            "type": "string",
+                            "nullable": true,
+                            "description": "null — договор в процессе заключения без номера"
+                          },
+                          "contractDate": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "isPending": {
+                            "type": "boolean",
+                            "description": "Договор в процессе заключения"
+                          }
+                        },
+                        "required": [
+                          "contractId",
+                          "contractorId",
+                          "contractorName",
+                          "contractNumber",
+                          "contractDate",
+                          "isPending"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "Действующие договоры подряда по этому ВОР: содержат его документом или держат хотя бы одну его строку. С версии 1.27.0 строку сметы могут делить несколько договоров, в том числе разных подрядчиков, поэтому в списке бывает несколько договоров и у строк, которые раньше принадлежали одному: договор попадает сюда, если у него есть текущая доля хотя бы одной строки ВОР. Какая доля у какого договора — объём договора по строке, contractQty работы в ПДЦ договора (getContractKits)."
+                    },
+                    "currentRevision": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "seq": {
+                          "type": "integer",
+                          "description": "Номер версии: 1 — первая выгрузка, дальше растёт с каждой новой версией"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "initial",
+                            "accept",
+                            "addendum",
+                            "refresh",
+                            "reissue"
+                          ],
+                          "description": "Чем создана версия: initial — выгрузка, refresh — обновление по смете, accept — приёмка изменений, addendum — доп.соглашение, reissue — перевыпуск с другим отбором"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "seq",
+                        "mode",
+                        "createdAt"
+                      ],
+                      "additionalProperties": false,
+                      "nullable": true,
+                      "description": "Текущая версия ВОР (с API 1.29.0); null — у ВОР старого формата версии нет. Новая версия появляется по решению человека в портале; что изменилось в смете после выпуска — живой состав ВОР, GET /vors/{vorId}/live (метки строк)."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "vorNo",
+                    "name",
+                    "estimateNumber1c",
+                    "estimateId",
+                    "projectId",
+                    "createdAt",
+                    "createdByName",
+                    "archived",
+                    "deletionMarked",
+                    "contractors",
+                    "contracts",
+                    "currentRevision"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "meta": {
+                "$ref": "#/components/schemas/PageMeta"
+              }
+            },
+            "required": [
+              "data",
+              "meta"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "400": {
+          "description": "Запрос не прошёл проверку: тело, строка запроса или обязательный заголовок. Повтор без правок не поможет — подробности в details.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /vors/{}": {
+      "path": "/vors/{vorId}",
+      "operationId": "getVor",
+      "requiredScopes": [
+        "vor:read"
+      ],
+      "parameters": [
+        {
+          "in": "path",
+          "name": "vorId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "vorNo": {
+                    "type": "integer",
+                    "description": "Сквозной номер ВОР по порталу — им ВОР называют в переписке"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "estimateNumber1c": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "Номер сметы в 1С, если он сопоставлен"
+                  },
+                  "estimateId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "projectId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "createdAt": {
+                    "type": "string"
+                  },
+                  "createdByName": {
+                    "type": "string"
+                  },
+                  "archived": {
+                    "type": "boolean",
+                    "description": "ВОР убран в архив — состав его больше не меняется"
+                  },
+                  "deletionMarked": {
+                    "type": "boolean",
+                    "description": "ВОР помечен «на удаление»: разбор дублей"
+                  },
+                  "contractors": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "contractorId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "contractorName": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "contractNumber": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "contractDate": {
+                          "type": "string",
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "contractorId",
+                        "contractorName",
+                        "contractNumber",
+                        "contractDate"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "description": "Подрядчики, за которыми закреплён ВОР: одна запись на подрядчика. Реквизиты — у его единственного действующего договора по этому ВОР; если договоров несколько, номер и дата — null (используйте contracts)."
+                  },
+                  "contracts": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "contractId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "contractorId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "contractorName": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "contractNumber": {
+                          "type": "string",
+                          "nullable": true,
+                          "description": "null — договор в процессе заключения без номера"
+                        },
+                        "contractDate": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "isPending": {
+                          "type": "boolean",
+                          "description": "Договор в процессе заключения"
+                        }
+                      },
+                      "required": [
+                        "contractId",
+                        "contractorId",
+                        "contractorName",
+                        "contractNumber",
+                        "contractDate",
+                        "isPending"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "description": "Действующие договоры подряда по этому ВОР: содержат его документом или держат хотя бы одну его строку. С версии 1.27.0 строку сметы могут делить несколько договоров, в том числе разных подрядчиков, поэтому в списке бывает несколько договоров и у строк, которые раньше принадлежали одному: договор попадает сюда, если у него есть текущая доля хотя бы одной строки ВОР. Какая доля у какого договора — объём договора по строке, contractQty работы в ПДЦ договора (getContractKits)."
+                  },
+                  "currentRevision": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "seq": {
+                        "type": "integer",
+                        "description": "Номер версии: 1 — первая выгрузка, дальше растёт с каждой новой версией"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "initial",
+                          "accept",
+                          "addendum",
+                          "refresh",
+                          "reissue"
+                        ],
+                        "description": "Чем создана версия: initial — выгрузка, refresh — обновление по смете, accept — приёмка изменений, addendum — доп.соглашение, reissue — перевыпуск с другим отбором"
+                      },
+                      "createdAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "seq",
+                      "mode",
+                      "createdAt"
+                    ],
+                    "additionalProperties": false,
+                    "nullable": true,
+                    "description": "Текущая версия ВОР (с API 1.29.0); null — у ВОР старого формата версии нет. Новая версия появляется по решению человека в портале; что изменилось в смете после выпуска — живой состав ВОР, GET /vors/{vorId}/live (метки строк)."
+                  },
+                  "filters": {
+                    "type": "object",
+                    "properties": {
+                      "categories": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "default": []
+                      },
+                      "types": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "default": []
+                      },
+                      "zones": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "default": []
+                      },
+                      "floorsText": {
+                        "type": "string",
+                        "default": ""
+                      },
+                      "locationTypes": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "default": []
+                      },
+                      "locationTags": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "volumeType": {
+                        "type": "string",
+                        "enum": [
+                          "all",
+                          "main",
+                          "additional"
+                        ],
+                        "default": "all"
+                      },
+                      "onlyUnreconciled": {
+                        "type": "boolean",
+                        "default": false
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": [
+                          "all",
+                          "api"
+                        ],
+                        "default": "all"
+                      }
+                    },
+                    "required": [
+                      "locationTags"
+                    ],
+                    "additionalProperties": false,
+                    "nullable": true,
+                    "description": "Отбор строк сметы: разделы (categories, types), зоны, этажи (floorsText), типы и метки местоположения, вид объёма (volumeType), только несогласованные строки (onlyUnreconciled), источник строк (source). null — отбора нет: у ВОР нет сохранённого снимка отбора (в живом составе это filtersKnown: false) либо снимок старого формата не читается."
+                  },
+                  "ciphers": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "cipherId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "nullable": true,
+                          "description": "Шифр справочника объекта (GET /projects/{id}/ciphers); null у старых наборов"
+                        },
+                        "versionId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "nullable": true,
+                          "description": "Версия шифра; null — набор собран до версий шифров"
+                        },
+                        "code": {
+                          "type": "string"
+                        },
+                        "date": {
+                          "type": "string",
+                          "nullable": true,
+                          "description": "Дата версии шифра, ГГГГ-ММ-ДД"
+                        }
+                      },
+                      "required": [
+                        "cipherId",
+                        "versionId",
+                        "code",
+                        "date"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "description": "Шифры РД текущей версии ВОР — те, что напечатаны в шапке его книги. Как набор собран (выбран вручную или подобран по видам работ), не сообщается. Пусто — у версии нет сохранённого набора."
+                  },
+                  "revisions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "seq": {
+                          "type": "integer"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "initial",
+                            "accept",
+                            "addendum",
+                            "refresh",
+                            "reissue"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "createdByName": {
+                          "type": "string"
+                        },
+                        "comment": {
+                          "type": "string",
+                          "nullable": true,
+                          "description": "Комментарий автора версии"
+                        },
+                        "itemsCount": {
+                          "type": "integer",
+                          "nullable": true,
+                          "description": "Строк в версии; null у версий, где счётчик не вёлся"
+                        },
+                        "filters": {
+                          "type": "object",
+                          "properties": {
+                            "categories": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "default": []
+                            },
+                            "types": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "default": []
+                            },
+                            "zones": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "default": []
+                            },
+                            "floorsText": {
+                              "type": "string",
+                              "default": ""
+                            },
+                            "locationTypes": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "default": []
+                            },
+                            "locationTags": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "format": "uuid"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "volumeType": {
+                              "type": "string",
+                              "enum": [
+                                "all",
+                                "main",
+                                "additional"
+                              ],
+                              "default": "all"
+                            },
+                            "onlyUnreconciled": {
+                              "type": "boolean",
+                              "default": false
+                            },
+                            "source": {
+                              "type": "string",
+                              "enum": [
+                                "all",
+                                "api"
+                              ],
+                              "default": "all"
+                            }
+                          },
+                          "required": [
+                            "locationTags"
+                          ],
+                          "additionalProperties": false,
+                          "nullable": true,
+                          "description": "Отбор строк сметы: разделы (categories, types), зоны, этажи (floorsText), типы и метки местоположения, вид объёма (volumeType), только несогласованные строки (onlyUnreconciled), источник строк (source). null — отбора нет: у ВОР нет сохранённого снимка отбора (в живом составе это filtersKnown: false) либо снимок старого формата не читается."
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "seq",
+                        "mode",
+                        "createdAt",
+                        "createdByName",
+                        "comment",
+                        "itemsCount",
+                        "filters"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "description": "Все версии ВОР, от новой к старой"
+                  }
+                },
+                "required": [
+                  "id",
+                  "vorNo",
+                  "name",
+                  "estimateNumber1c",
+                  "estimateId",
+                  "projectId",
+                  "createdAt",
+                  "createdByName",
+                  "archived",
+                  "deletionMarked",
+                  "contractors",
+                  "contracts",
+                  "currentRevision",
+                  "filters",
+                  "ciphers",
+                  "revisions"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "400": {
+          "description": "Запрос не прошёл проверку: тело, строка запроса или обязательный заголовок. Повтор без правок не поможет — подробности в details.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        }
+      }
+    },
+    "GET /vors/{}/content": {
+      "path": "/vors/{vorId}/content",
+      "operationId": "getVorContent",
+      "requiredScopes": [
+        "vor:read",
+        "estimates:read"
+      ],
+      "parameters": [
+        {
+          "in": "query",
+          "name": "expectedToken",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        {
+          "in": "path",
+          "name": "vorId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Default Response",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "projectId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "estimateId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "vorId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "vorNo": {
+                    "type": "integer",
+                    "description": "Сквозной номер ВОР по порталу"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "archived": {
+                    "type": "boolean",
+                    "description": "ВОР убран в архив — состав его больше не меняется"
+                  },
+                  "deletionMarked": {
+                    "type": "boolean",
+                    "description": "ВОР помечен «на удаление»: разбор дублей"
+                  },
+                  "currentRevision": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "seq": {
+                        "type": "integer",
+                        "description": "Номер версии: 1 — первая выгрузка, дальше растёт с каждой новой версией"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "initial",
+                          "accept",
+                          "addendum",
+                          "refresh",
+                          "reissue"
+                        ],
+                        "description": "Чем создана версия: initial — выгрузка, refresh — обновление по смете, accept — приёмка изменений, addendum — доп.соглашение, reissue — перевыпуск с другим отбором"
+                      },
+                      "createdAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "seq",
+                      "mode",
+                      "createdAt"
+                    ],
+                    "additionalProperties": false,
+                    "nullable": true,
+                    "description": "Текущая версия ВОР (с API 1.29.0); null — у ВОР старого формата версии нет. Новая версия появляется по решению человека в портале; что изменилось в смете после выпуска — живой состав ВОР, GET /vors/{vorId}/live (метки строк)."
+                  },
+                  "filters": {
+                    "type": "object",
+                    "properties": {
+                      "categories": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "default": []
+                      },
+                      "types": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "default": []
+                      },
+                      "zones": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "default": []
+                      },
+                      "floorsText": {
+                        "type": "string",
+                        "default": ""
+                      },
+                      "locationTypes": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "default": []
+                      },
+                      "locationTags": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "volumeType": {
+                        "type": "string",
+                        "enum": [
+                          "all",
+                          "main",
+                          "additional"
+                        ],
+                        "default": "all"
+                      },
+                      "onlyUnreconciled": {
+                        "type": "boolean",
+                        "default": false
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": [
+                          "all",
+                          "api"
+                        ],
+                        "default": "all"
+                      }
+                    },
+                    "required": [
+                      "locationTags"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Отбор, которым собран живой состав, — как filters карточки ВОР (GET /vors/{vorId}); здесь никогда не null"
+                  },
+                  "hashSchemaVersion": {
+                    "type": "integer",
+                    "description": "Схема хэша строки (rowHash); её смена меняет все токены разом и объявляется в журнале изменений API"
+                  },
+                  "contentToken": {
+                    "type": "string",
+                    "description": "sha256:<hex> содержимого: отбор, состав и порядок строк, rowHash каждой строки, шифры РД вида работ (код и дата актуальной версии). Не зависит от цен, сумм, версий строк, имени и признаков ВОР, removed[], времени и ключа"
+                  },
+                  "priceToken": {
+                    "type": "string",
+                    "description": "sha256:<hex> цен за единицу работ и их материалов (строки и материалы — по id). Не зависит от порядка строк и сумм: они меняются с составом и объёмом, это contentToken"
+                  },
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "costTypeId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "nullable": true
+                        },
+                        "costCategoryId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "nullable": true
+                        },
+                        "rateId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "nullable": true
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "unit": {
+                          "type": "string"
+                        },
+                        "unitId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "nullable": true,
+                          "description": "Единица справочника (GET /catalog/units); null — строка ещё не сопоставлена, единица — в unit"
+                        },
+                        "quantity": {
+                          "type": "number"
+                        },
+                        "unitPrice": {
+                          "type": "number"
+                        },
+                        "total": {
+                          "type": "number"
+                        },
+                        "sortOrder": {
+                          "type": "number"
+                        },
+                        "locations": {},
+                        "locationTypeName": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "locationTagName": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "volumeType": {
+                          "type": "string"
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "needsReview": {
+                          "type": "boolean"
+                        },
+                        "externalRef": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "version": {
+                          "type": "integer",
+                          "description": "Версия строки: передавайте её в expectedVersion при правке и удалении"
+                        },
+                        "materials": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/EstimateMaterial"
+                          },
+                          "description": "Материалы строки — как в составе сметы. Опознавать материал — по id (экземпляр в строке сметы); materialId — позиция справочника, может быть null"
+                        },
+                        "rdCiphers": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/AssignedCipher"
+                          },
+                          "description": "Шифры РД вида работ строки — как в составе сметы"
+                        },
+                        "printed": {
+                          "type": "object",
+                          "properties": {
+                            "costCategoryName": {
+                              "type": "string",
+                              "description": "Раздел «Категория работ», как он напечатан в книге; у строки без категории — «Без категории»"
+                            },
+                            "costTypeName": {
+                              "type": "string",
+                              "description": "Раздел «Вид работ», как он напечатан в книге; у строки без вида работ — «Без вида работ»"
+                            },
+                            "locationLabel": {
+                              "type": "string",
+                              "description": "Подпись местоположения по смете сейчас — как locationLabel живого состава (GET /vors/{vorId}/live); у строки без местоположения — «Без местоположения». В книге выпущенной версии подпись может отличаться (bookLocationLabel живого состава)"
+                            },
+                            "typeName": {
+                              "type": "string",
+                              "nullable": true,
+                              "description": "Тип (маркировка позиции) — колонка «Тип» книги; null — не задан"
+                            },
+                            "notes": {
+                              "type": "string",
+                              "nullable": true,
+                              "description": "Тексты комментариев строки через перевод строки; null — комментариев нет"
+                            },
+                            "files": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              },
+                              "description": "Имена невычеркнутых файлов, приложенных к комментариям строки, в порядке печати. Только имена: сами файлы через API не выдаются"
+                            },
+                            "composition": {
+                              "type": "string",
+                              "nullable": true,
+                              "description": "Состав работы из справочника расценок, печатается в «Примечании»; null — не задан"
+                            }
+                          },
+                          "required": [
+                            "costCategoryName",
+                            "costTypeName",
+                            "locationLabel",
+                            "typeName",
+                            "notes",
+                            "files",
+                            "composition"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "rowHash": {
+                          "type": "string",
+                          "description": "sha256:<hex> печатного содержания строки по схеме hashSchemaVersion: наименование, ед., объём, тип, места, примечание, файлы, состав, названия разделов, материалы (наименование, ед., количество, расход). Цен, id материалов и версий строк в нём нет"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "costTypeId",
+                        "costCategoryId",
+                        "rateId",
+                        "description",
+                        "unit",
+                        "unitId",
+                        "quantity",
+                        "unitPrice",
+                        "total",
+                        "sortOrder",
+                        "locationTypeName",
+                        "locationTagName",
+                        "volumeType",
+                        "source",
+                        "needsReview",
+                        "externalRef",
+                        "version",
+                        "materials",
+                        "rdCiphers",
+                        "printed",
+                        "rowHash"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "description": "Живой состав ВОР в каноническом порядке сметы — тот же отбор, что у «Обновить ВОР» и живого состава"
+                  },
+                  "removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "itemId": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "mark": {
+                          "type": "string",
+                          "enum": [
+                            "dropped",
+                            "deleted"
+                          ],
+                          "description": "dropped — строка текущей версии жива в смете, но отбор её больше не даёт; deleted — строка версии удалена из сметы"
+                        },
+                        "description": {
+                          "type": "string",
+                          "description": "Наименование: у dropped — по смете сейчас, у deleted — из снимка версии («Строка удалена из сметы», если снимок не прочитан)"
+                        }
+                      },
+                      "required": [
+                        "itemId",
+                        "mark",
+                        "description"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "description": "Строки текущей версии ВОР вне живого отбора: выпавшие из отбора (в порядке сметы), затем удалённые из сметы"
+                  }
+                },
+                "required": [
+                  "projectId",
+                  "estimateId",
+                  "vorId",
+                  "vorNo",
+                  "name",
+                  "archived",
+                  "deletionMarked",
+                  "currentRevision",
+                  "filters",
+                  "hashSchemaVersion",
+                  "contentToken",
+                  "priceToken",
+                  "rows",
+                  "removed"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "304": {
+          "description": "Содержимое не изменилось с момента, указанного в If-None-Match.",
+          "notModified": true,
+          "headers": [
+            "ETag"
+          ]
+        },
+        "400": {
+          "description": "Запрос не прошёл проверку: тело, строка запроса или обязательный заголовок. Повтор без правок не поможет — подробности в details.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "409": {
+          "description": "Конфликт состояния: строку изменили после чтения, смета занята другим пакетом, сессия закрыта, ключ идемпотентности повторён с другим телом. Это разные отказы с разными действиями — ветвитесь по error и recovery, а не по статусу: version_conflict лечится немедленным перечитыванием строки (пауза не нужна, Retry-After не приходит), estimate_busy — повтором того же запроса после паузы из Retry-After.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "503": {
+          "description": "Портал перегружен или не успел применить пакет; транзакция откачена целиком, поэтому повтор с тем же Idempotency-Key безопасен.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        }
+      }
+    },
+    "GET /vors/{}/book": {
+      "path": "/vors/{vorId}/book",
+      "operationId": "getVorBook",
+      "requiredScopes": [
+        "vor:read"
+      ],
+      "parameters": [
+        {
+          "in": "query",
+          "name": "expectedToken",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        {
+          "in": "path",
+          "name": "vorId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Файл .xlsx книги ВОР; имя файла — в заголовке Content-Disposition",
+          "content": {
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+              "type": "string",
+              "format": "binary"
+            }
+          },
+          "headers": [
+            "Content-Disposition",
+            "X-Vor-Content-Token"
+          ]
+        },
+        "400": {
+          "description": "Запрос не прошёл проверку: тело, строка запроса или обязательный заголовок. Повтор без правок не поможет — подробности в details.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "401": {
+          "description": "Токен отсутствует, повреждён, отозван или истёк.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "WWW-Authenticate"
+          ]
+        },
+        "403": {
+          "description": "Роли владельца токена недоступно право, которого требует операция: своих прав у ключа нет, он действует с правами роли. Какого именно не хватает — всегда в details.missing. В x-required-scope перечислены безусловные права операции: те, что нужны любому её вызову. Право, требуемое только при определённом теле запроса (например estimates:append_unmatched), туда не входит и описано в тексте операции.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "404": {
+          "description": "Объект не найден или недоступен этому токену — эти случаи намеренно неразличимы.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "409": {
+          "description": "Конфликт состояния: строку изменили после чтения, смета занята другим пакетом, сессия закрыта, ключ идемпотентности повторён с другим телом. Это разные отказы с разными действиями — ветвитесь по error и recovery, а не по статусу: version_conflict лечится немедленным перечитыванием строки (пауза не нужна, Retry-After не приходит), estimate_busy — повтором того же запроса после паузы из Retry-After.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "429": {
+          "description": "Превышен лимит обращений. Корзина, которая исчерпана, — в details.bucket: read (чтение), search (поиск и задача агента), apply (применение и проверка пакета), edit (правка и удаление одной строки), upload (загрузка файла, 30 в минуту). Корзины независимы: расход одной не уменьшает другую.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        },
+        "500": {
+          "description": "Сбой портала. Запрос можно повторить с задержкой; requestId — в теле ответа.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          }
+        },
+        "503": {
+          "description": "Портал перегружен или не успел применить пакет; транзакция откачена целиком, поэтому повтор с тем же Idempotency-Key безопасен.",
+          "schema": {
+            "$ref": "#/components/schemas/ApiError"
+          },
+          "headers": [
+            "Retry-After"
+          ]
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "api_token_required",
+              "api_token_invalid",
+              "api_token_revoked",
+              "api_token_expired",
+              "insufficient_scope",
+              "validation_failed",
+              "not_found",
+              "estimate_not_editable",
+              "session_closed",
+              "idempotency_key_required",
+              "idempotency_conflict",
+              "unprocessable",
+              "rate_limited",
+              "internal_error",
+              "invalid_json",
+              "payload_too_large",
+              "unsupported_media_type",
+              "estimate_busy",
+              "operation_timeout",
+              "database_busy",
+              "version_conflict",
+              "row_locked",
+              "invalid_cursor",
+              "agent_run_required",
+              "agent_run_not_found",
+              "agent_run_closed",
+              "agent_run_expired",
+              "agent_skill_blocked",
+              "agent_skill_incompatible",
+              "forbidden",
+              "state_conflict",
+              "dependency_exists",
+              "name_change_decision_required",
+              "cost_type_mismatch",
+              "over_requested",
+              "mail_unavailable",
+              "feature_disabled",
+              "vor_selection_unknown"
+            ],
+            "description": "Машинный код: ветвиться следует по нему, а не по message"
+          },
+          "message": {
+            "type": "string",
+            "description": "Текст для человека, может меняться"
+          },
+          "failureClass": {
+            "type": "string",
+            "enum": [
+              "input_validation",
+              "authorization",
+              "not_found",
+              "business_rule",
+              "concurrency",
+              "idempotency",
+              "rate_limit",
+              "capacity",
+              "database",
+              "dependency",
+              "timeout",
+              "contract",
+              "serialization",
+              "data_integrity",
+              "configuration",
+              "model_transport",
+              "model_parse",
+              "model_quality",
+              "agent_workflow",
+              "security",
+              "application",
+              "unknown"
+            ],
+            "description": "Машинный тип отказа: по нему группируют, а не разбирают частный случай"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/Recovery"
+          },
+          "requestId": {
+            "type": "string",
+            "description": "Сопоставление с журналом соединений портала"
+          },
+          "details": {}
+        },
+        "required": [
+          "error",
+          "message",
+          "failureClass",
+          "recovery",
+          "requestId"
+        ],
+        "additionalProperties": false
+      },
+      "ApiScopeName": {
+        "type": "string",
+        "enum": [
+          "catalog:read",
+          "estimates:read",
+          "estimates:append",
+          "estimates:comment",
+          "estimates:append_unmatched",
+          "estimates:update",
+          "estimates:delete",
+          "estimates:manage",
+          "materials:create",
+          "materials:manage",
+          "rates:create",
+          "rates:manage",
+          "project-meta:write",
+          "references:read",
+          "references:write",
+          "files:read",
+          "files:write",
+          "vor:read",
+          "vor:write",
+          "vor:accept",
+          "contract-kits:read",
+          "contract-kits:write",
+          "requests:read",
+          "requests:write",
+          "requests:approve",
+          "purchases:read",
+          "purchases:write",
+          "purchases:approve",
+          "contracts:read",
+          "contracts:write",
+          "procurement:read",
+          "procurement:assign",
+          "task-boards:read",
+          "task-boards:write"
+        ]
+      },
+      "AssignedCipher": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "code": {
+            "type": "string"
+          },
+          "latestDate": {
+            "type": "string",
+            "nullable": true,
+            "description": "Дата актуальной версии шифра; null — версий нет"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "latestDate"
+        ],
+        "additionalProperties": false
+      },
+      "Category": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "nullable": true
+          },
+          "sortOrder": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "code",
+          "sortOrder"
+        ],
+        "additionalProperties": false
+      },
+      "CostType": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "nullable": true
+          },
+          "sortOrder": {
+            "type": "number"
+          },
+          "categoryId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "code",
+          "sortOrder",
+          "categoryId"
+        ],
+        "additionalProperties": false
+      },
+      "EstimateItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "costTypeId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "costCategoryId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "rateId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "description": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unitId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Единица справочника (GET /catalog/units); null — строка ещё не сопоставлена, единица — в unit"
+          },
+          "quantity": {
+            "type": "number"
+          },
+          "unitPrice": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          },
+          "sortOrder": {
+            "type": "number"
+          },
+          "locations": {},
+          "locationTypeName": {
+            "type": "string",
+            "nullable": true
+          },
+          "locationTagName": {
+            "type": "string",
+            "nullable": true
+          },
+          "volumeType": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "needsReview": {
+            "type": "boolean"
+          },
+          "externalRef": {
+            "type": "string",
+            "nullable": true
+          },
+          "version": {
+            "type": "integer",
+            "description": "Версия строки: передавайте её в expectedVersion при правке и удалении"
+          },
+          "materials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EstimateMaterial"
+            },
+            "description": "Только при include=materials"
+          },
+          "rdCiphers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssignedCipher"
+            },
+            "description": "Шифры РД вида работ строки — набор назначается виду работ сметы, у строки он только виден. Приходит в чтении состава сметы (GET /estimates/{id}/items); в ответах правки и /changes его нет"
+          }
+        },
+        "required": [
+          "id",
+          "costTypeId",
+          "costCategoryId",
+          "rateId",
+          "description",
+          "unit",
+          "unitId",
+          "quantity",
+          "unitPrice",
+          "total",
+          "sortOrder",
+          "locationTypeName",
+          "locationTagName",
+          "volumeType",
+          "source",
+          "needsReview",
+          "externalRef",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "EstimateMaterial": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "itemId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "materialId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "description": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "unitId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Единица справочника (GET /catalog/units); null — строка ещё не сопоставлена, единица — в unit"
+          },
+          "quantity": {
+            "type": "number"
+          },
+          "unitPrice": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          },
+          "qtyRatio": {
+            "type": "number",
+            "nullable": true,
+            "description": "Расход на единицу объёма работы"
+          },
+          "qtyBase": {
+            "type": "number",
+            "nullable": true,
+            "description": "Базовое количество; вместе с isBase задаёт объём работы"
+          },
+          "isBase": {
+            "type": "boolean"
+          },
+          "acquirer": {
+            "type": "string",
+            "nullable": true,
+            "description": "Приобретатель по договору: gc — генподрядчик, contractor — подрядчик, null — не выбрано"
+          },
+          "status": {
+            "type": "string"
+          },
+          "needsReview": {
+            "type": "boolean"
+          },
+          "sortOrder": {
+            "type": "number"
+          },
+          "externalRef": {
+            "type": "string",
+            "nullable": true
+          },
+          "version": {
+            "type": "integer",
+            "description": "Версия строки: передавайте её в expectedVersion при правке и удалении"
+          }
+        },
+        "required": [
+          "id",
+          "itemId",
+          "materialId",
+          "description",
+          "unit",
+          "unitId",
+          "quantity",
+          "unitPrice",
+          "total",
+          "qtyRatio",
+          "qtyBase",
+          "isBase",
+          "acquirer",
+          "status",
+          "needsReview",
+          "sortOrder",
+          "externalRef",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "PageMeta": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true,
+            "description": "null — данные кончились"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Что портал сделал не так, как просили, в виде «код: пояснение». limit_clamped — размер страницы приведён к предельному; cursor_ignored — курсор прежнего формата не учтён и отдана ПЕРВАЯ страница. Поля нет, когда сказать нечего"
+          }
+        },
+        "required": [
+          "limit",
+          "nextCursor"
+        ],
+        "additionalProperties": false
+      },
+      "Project": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "name",
+          "address",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "Recovery": {
+        "type": "object",
+        "properties": {
+          "strategy": {
+            "type": "string",
+            "enum": [
+              "none",
+              "fix_input",
+              "reread_then_retry",
+              "retry_same_key",
+              "retry_new_key",
+              "escalate_to_human"
+            ],
+            "description": "Что делать дальше: none — восстановления нет; fix_input — исправить запрос; reread_then_retry — перечитать состояние портала и решать по нему; retry_same_key — повторить тот же запрос с тем же Idempotency-Key; retry_new_key — повторить как новую попытку (прежний ключ не переиспользовать); escalate_to_human — передать человеку"
+          },
+          "sameIdempotencyKey": {
+            "type": "boolean",
+            "description": "Повтор обязан идти с тем же Idempotency-Key. Правка тела с прежним ключом даст idempotency_conflict"
+          },
+          "retryAfterSec": {
+            "type": "integer",
+            "description": "Пауза перед повтором; совпадает с заголовком Retry-After"
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "description": "Сколько попыток одной операции имеет смысл сделать всего, включая уже сделанную"
+          }
+        },
+        "required": [
+          "strategy",
+          "sameIdempotencyKey"
+        ],
+        "additionalProperties": false
+      },
+      "ResolvedEstimate": {
+        "type": "object",
+        "properties": {
+          "estimateId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "multiple": {
+            "type": "boolean",
+            "description": "У объекта несколько смет — выбрана самая ранняя, лишние разбирает администратор"
+          }
+        },
+        "required": [
+          "estimateId",
+          "status",
+          "created",
+          "multiple"
+        ],
+        "additionalProperties": false
+      },
+      "Zone": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "parentId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "nullable": true
+          },
+          "floorMin": {
+            "type": "number",
+            "nullable": true
+          },
+          "floorMax": {
+            "type": "number",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "parentId",
+          "name",
+          "kind",
+          "code",
+          "floorMin",
+          "floorMax"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

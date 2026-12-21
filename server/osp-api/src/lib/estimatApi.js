@@ -14,6 +14,7 @@
 //   await api.listZones / listLocationTypes / listLocationTags (projectId), listCategories(), listCostTypes()
 //   await api.listCiphers(projectId), listCostTypeCiphers(estimateId)
 //   await api.listVorsPage(estimateId, { cursor }) / readAllVors(estimateId)
+//   await api.getVorBook(vorId, { expectedToken }) // { bytes, contentToken, contractSha256 } — книга ВОР (.xlsx) снимка expectedToken
 //
 // Каждая операция принимает необязательный { signal } последним аргументом. Ответ проверяется по типам: идентификаторы — uuid,
 // числа — конечные, обязательные поля на месте; иное — EstimatError('invalid'). Тексты не отвергают ответ: непарные суррогаты
@@ -22,7 +23,7 @@
 // Курсор (meta.nextCursor) действует только для своего набора фильтров; 400 invalid_cursor или предупреждение cursor_ignored
 // посреди обхода — обход начинается заново (один раз), onRestart сообщает об этом. limit больше 100 EstiMat урезает и пишет limit_clamped в meta.warnings —
 // предупреждения собираются и возвращаются вызвавшему. Повтор курсора и бесконечный обход — invalid.
-import { EstimatError } from './estimatClient.js'
+import { EstimatError, ESTIMAT_XLSX_TYPE } from './estimatClient.js'
 import { ESTIMAT_VOR_CONTENT_REFUSALS, isEstimatContentToken, validateVorContent } from './estimatVorContract.js'
 
 export const ESTIMAT_PAGE_MAX = 100
@@ -49,6 +50,8 @@ export const ESTIMAT_OPERATIONS = Object.freeze([
 export const ESTIMAT_VOR_DETAIL_OPERATIONS = Object.freeze(['GET /vors/{}', 'GET /vors/{}/items'])
 // Контракт живых ВОР (ред. 4): не требование прежнего адаптера или CLI.
 export const ESTIMAT_VOR_CONTENT_OPERATIONS = Object.freeze(['GET /vors/{}/content'])
+// Книга ВОР EstiMat (API 1.38.0) для выпуска живой ВОР. Её отсутствие не выключает живые ВОР — только формирование выпуска.
+export const ESTIMAT_VOR_BOOK_OPERATIONS = Object.freeze(['GET /vors/{}/book'])
 export const ESTIMAT_API_LIMITS = Object.freeze({ nameChars: 1_000, textChars: 20_000, pages: 10_000, locations: 500, floors: 500 })
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -75,6 +78,11 @@ export const isEstimatContentEtag = (v) => typeof v === 'string' && v.length <= 
   && /^(?:W\/)?"[\x21\x23-\x7e]*"$/.exec(v)?.[0] === v
 const weakEtag = (v) => v.replace(/^W\//, '')
 const contentFault = (code, message, extra) => new EstimatError(code, message, extra)
+const contractShaOf = (v) => (typeof v === 'string' && /^[0-9a-f]{64}$/.exec(v)?.[0] === v ? v : null)
+// Тип ответа без параметров (charset и т. п.), в нижнем регистре.
+const mediaTypeOf = (v) => String(v ?? '').split(';')[0].trim().toLowerCase()
+// Книга .xlsx — zip: первая запись локального заголовка «PK\x03\x04». Пустой архив и иные данные книгой не считаются.
+const isZip = (bytes) => bytes?.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
 
 function contentRefusal(err) {
   if (!(err instanceof EstimatError)) return err
@@ -532,7 +540,7 @@ export function createEstimatApi({ client, strictCapabilities = false }) {
         }
         if (etag !== null && !isEstimatContentEtag(etag)) throw invalid('ETag содержимого')
         const res = await client.get(`/vors/${id}/content`, { query: { expectedToken }, ifNoneMatch: etag }, { signal, content: true, onRequest })
-        const sha = typeof res.contractSha256 === 'string' && /^[0-9a-f]{64}$/.exec(res.contractSha256)?.[0] === res.contractSha256 ? res.contractSha256 : null
+        const sha = contractShaOf(res.contractSha256)
         if (res.status === 304) {
           if (etag === null || (res.etag != null && (!isEstimatContentEtag(res.etag) || weakEtag(res.etag) !== weakEtag(etag)))) {
             throw contentFault('cache_corrupt', 'EstiMat: ответ 304 не подтверждает снимок', { status: 304 })
@@ -546,6 +554,25 @@ export function createEstimatApi({ client, strictCapabilities = false }) {
           throw contentFault('source_changed', 'EstiMat: содержимое ВОР изменилось', { reason: 'content_changed', contentToken: data.contentToken })
         }
         return { notModified: false, etag: res.etag ?? null, data, contractSha256: sha }
+      } catch (err) { throw contentRefusal(err) }
+    },
+    // Книга ВОР (.xlsx) того снимка, который вызывающий уже прочитал из getVorContent: expectedToken обязателен. Байты не
+    // разбираются (это делает проверка книги); здесь — статус 200, тип xlsx, сигнатура zip и X-Vor-Content-Token, равный
+    // expectedToken. Другой токен в заголовке или 409 content_changed — source_changed с текущим токеном; нет заголовка — invalid.
+    // Отказы — те же, что у содержимого (ESTIMAT_VOR_CONTENT_REFUSALS). X-Contract-Sha256 у книги EstiMat не ставит: null.
+    async getVorBook(vorId, { expectedToken, signal, onRequest } = {}) {
+      try {
+        const id = argUuid(vorId, 'id ВОР')
+        if (!isEstimatContentToken(expectedToken)) throw new EstimatError('invalid', 'EstiMat: книга ВОР — только для известного снимка (expectedToken)')
+        const res = await client.getBinary(`/vors/${id}/book`, { query: { expectedToken } }, { signal, onRequest })
+        if (res.status !== 200) throw invalid('статус книги ВОР')
+        if (mediaTypeOf(res.contentType) !== ESTIMAT_XLSX_TYPE) throw invalid('тип книги ВОР')
+        if (!isEstimatContentToken(res.contentToken)) throw invalid('токен снимка книги ВОР')
+        if (res.contentToken !== expectedToken) {
+          throw contentFault('source_changed', 'EstiMat: содержимое ВОР изменилось', { reason: 'content_changed', contentToken: res.contentToken })
+        }
+        if (!isZip(res.bytes)) throw invalid('книга ВОР — не xlsx')
+        return { bytes: res.bytes, contentToken: res.contentToken, contractSha256: contractShaOf(res.contractSha256) }
       } catch (err) { throw contentRefusal(err) }
     },
     // Реестр ВОР сметы целиком (десятки записей): в памяти. → { vors, warnings, restarts }

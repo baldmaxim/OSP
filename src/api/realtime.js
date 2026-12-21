@@ -16,6 +16,7 @@ let activityWatched = false
 function watchActivity() {
   if (activityWatched) return
   activityWatched = true
+  lastActivityAt = Date.now() // слежение началось сейчас: до этого действий никто не отмечал
   const note = () => { lastActivityAt = Date.now() }
   // capture: страницы гасят всплытие; passive: обработчик не должен влиять на прокрутку.
   for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
@@ -23,6 +24,9 @@ function watchActivity() {
   }
 }
 const userIdle = () => Date.now() - lastActivityAt >= IDLE_AFTER_MS
+// Тот же признак простоя для других опросов (вкладка «Контур.Фокус»): начать слежение, спросить, отметить действие.
+export { watchActivity as watchUserActivity, userIdle as isUserIdle }
+export const markUserActive = () => { lastActivityAt = Date.now() }
 
 // Подписка на изменения одной таблицы. onChange(payload) — событие как у supabase-js
 // (eventType, new, old); onStatus(status) — 'SUBSCRIBED' и т. п. Возвращает отписку.
@@ -48,7 +52,7 @@ export function subscribeTable({ channelName, schema = 'public', table, filter =
   // Вернулись на вкладку — сверяемся сразу, не дожидаясь очередного шага.
   const onVisible = () => {
     if (document.visibilityState !== 'visible') return
-    lastActivityAt = Date.now()
+    markUserActive()
     poller.tick()
   }
   document.addEventListener('visibilitychange', onVisible)

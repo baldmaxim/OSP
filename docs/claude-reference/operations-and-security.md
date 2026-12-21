@@ -24,6 +24,16 @@
   **Новая таблица или функция в `allow.json` — запись в карте** (иначе падает `tests/osp-api/db-sections.test.mjs`), для кабинета —
   ещё строка в `allow-contractor.json`. Режимы: `OSP_DB_SECTIONS_WRITE=enforce`, `OSP_DB_SECTIONS_READ_REFERENCE=log` (через неделю
   по журналу `db section would deny` — `enforce`). Наборы, которые проверяют не права, подставляют `tests/osp-api/lib/open-sections.mjs`.
+- **Защищённые колонки шлюза** (этап 2 «Контур.Фокус», 18.12.2026): `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`,
+  `full_name` таблицы `counterparties` закрыты во всех обычных путях `/api/db` для всех ролей (включая администратора, подрядчика, аноним) и
+  при любом режиме проверки разделов: `server/osp-api/src/lib/dbProtectedColumns.js`, список — `src/data/db-protected-columns.json`. Путь связи в
+  условиях читается по имени или псевдониму (с пробелами и кавычками), вложение по имени колонки-ключа отказано (имя не таблица шлюза);
+  `select=*` и вложенное `counterparties(*)` переписываются в явный перечень (`columns` в том же файле). Новая колонка таблицы: сначала в
+  `protected`, в `columns` — только после миграции на базе шлюза. Тесты — `tests/osp-api/db-protected-columns.test.mjs` и сверка на настоящем
+  PostgREST `tests/db/protected-columns-postgrest.test.mjs` (двойники с разрешённой колонкой и матрица написаний пути связи; Docker, под `flock` тяжёлых
+  прогонов), а также проверка представлений и функций `allow.json` по каталогу базы `tests/db/gateway-relations-audit.test.mjs`. Имя возможности образа —
+  `GUARD_CAPABILITY` (`dbProtectedColumns.js`): при исправлении обхода защиты оно меняется (`counterparty-focus-guard-2`, …), прежние имена остаются в метке
+  образа, владелец закрепляет новое (`deploy.sh require-capability`; `deploy/docker/README.md`).
 - **Охват по объектам** — одно правило `osp_object_scope()` (20270120): `object_ids`, иначе прежний `object_id`, иначе роль
   `roles.object_scoped` (рукстрой, экономист объекта) — ни одного объекта, иначе все. Им считают и `dp_request_scope()`,
   `doc_check_scope()`, `psdc_object_in_scope()`. Договоры и всё, что к ним привязано (дочерние таблицы, пункты и споры согласования,
@@ -65,6 +75,12 @@
   `source='portal'`, формат обычный (`osp_` + 43 знака), смешивать и переводить из другого семейства нельзя (CHECK и триггер),
   `/api/rates/*` (включая health) — 403 `OSP_API_KEY_SCOPE`. Вкладка «Доступ к API» берёт адреса проверки и примера из
   `checkPath`/`examplePath` записи ресурса, пределы — по типу ключа (`KEY_LIMITS` в `utils/apiKeys.js`).
+- **Семейство ключей «Контрагенты» (20270331, этап 2 «Контур.Фокус»):** любое непустое подмножество `counterparties_read`,
+  `counterparties_focus_read`, `counterparties_focus_import`, только `source='portal'`, формат обычный; с другими семействами не смешивается
+  (CHECK, триггер, форма, API), внутри семейства права правятся. Внешний API `/api/counterparties/v1` (чтение: список, карточка, отчёт,
+  `/me`) — `routes/counterparties.js`, проверка — `apiKeys.resolveCounterparties(ключ, право)`; `/api/rates/*` (включая health) такому ключу —
+  403, а ключам расценок, EstiMat и выгрузки заявок — 403 на адресах «Контрагентов». Адреса — `newPortalOnly` в `open-routes.js`
+  (только новый портал); `api_key_calls.resource` — код права. Инструкция потребителя — `docs/COUNTERPARTIES_API.md`.
 - **Ключ** (расценки — `osp_` + 43 знака, EstiMat — формат выше) показывается один раз — окно после выпуска
   закрывается только кнопкой; в базе — sha256 и префикс + 8 знаков (`osp_private.api_keys`, правило по строкам — только служебные операции osp-api). Срок «Действует
   до» — последний день по Москве. Отзыв — сразу и навсегда; «Удалить» — убрать из списка (ключ отзывается, журнал

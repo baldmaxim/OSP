@@ -372,6 +372,14 @@ export const ESTIMAT_LIVE_DEFAULTS = Object.freeze({
   contentMaxBytes: 32 * 1024 * 1024,
   liveIntervalSec: 300,
   ratePerMinute: 45,
+  // Книга ВОР EstiMat (getVorBook) для выпуска: срок HTTP-стадии и предел тела (= пределу заполненного ВОР, FILL_MAX_BYTES).
+  bookTimeoutMs: 45_000,
+  bookMaxBytes: 30 * 1024 * 1024,
+})
+// Допустимые границы настроек книги ВОР: [min, max].
+export const ESTIMAT_BOOK_LIMITS = Object.freeze({
+  timeoutMs: Object.freeze([10_000, 120_000]),
+  maxBytes: Object.freeze([1024 * 1024, 30 * 1024 * 1024]),
 })
 const ESTIMAT_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/
 export function parseEstimat(env, { strict = false } = {}) {
@@ -429,6 +437,8 @@ export function parseEstimat(env, { strict = false } = {}) {
   estimat.contentMaxBytes = runtimeInt('ESTIMAT_CONTENT_MAX_BYTES', 32 * 1024 * 1024, 64 * 1024 * 1024, ESTIMAT_LIVE_DEFAULTS.contentMaxBytes)
   estimat.liveIntervalSec = runtimeInt('ESTIMAT_LIVE_INTERVAL_SEC', 60, 1800, ESTIMAT_LIVE_DEFAULTS.liveIntervalSec)
   estimat.liveRatePerMinute = runtimeInt('ESTIMAT_LIVE_RATE_PER_MIN', 1, 60, ESTIMAT_LIVE_DEFAULTS.ratePerMinute)
+  estimat.bookTimeoutMs = runtimeInt('ESTIMAT_BOOK_TIMEOUT_MS', ...ESTIMAT_BOOK_LIMITS.timeoutMs, ESTIMAT_LIVE_DEFAULTS.bookTimeoutMs)
+  estimat.bookMaxBytes = runtimeInt('ESTIMAT_BOOK_MAX_BYTES', ...ESTIMAT_BOOK_LIMITS.maxBytes, ESTIMAT_LIVE_DEFAULTS.bookMaxBytes)
   if (estimat.live || estimat.inbound || estimat.token) {
     try { estimatBaseUrl(estimat.baseUrl, { hosts: estimat.hosts }) } catch { runtimeFail('ESTIMAT_BASE_URL') }
     if (estimat.hosts.some((h) => !ESTIMAT_HOST_RE.test(h))) runtimeFail('ESTIMAT_HOSTS')
@@ -498,6 +508,24 @@ export function parseDocReview(env) {
   return { enabled: raw === '1', maxIndexItems: max ? Number(max) : DOC_REVIEW_MAX_ITEMS }
 }
 
+// Импорт выгрузок «Контур.Фокус» (этап 2): очередь заданий и воркер внутри службы (src/lib/focusImportWorker.js). По умолчанию выключен.
+// Приём и воркер работают, только если и флаг включён, и граница выпуска закрепляет защиту колонок (файл required-capabilities рядом с
+// OSP_DB_READONLY_FILE, src/lib/focusImportGate.js). OSP_FOCUS_CAPABILITIES_FILE — путь к этому файлу, когда OSP_DB_READONLY_FILE не задан
+// (разработка, тесты); если заданы оба, берётся путь рядом с OSP_DB_READONLY_FILE. Нужна своя база (OSP_DB_URL).
+// Флаг читается при запуске службы (перезапуск: deploy.sh api-restart); файл границы — при каждой постановке и захвате.
+// OSP_FOCUS_USER_IMPORT (этап 3) — отдельный переключатель приёма файлов от сотрудников портала (POST /api/counterparty-focus/imports,
+// src/routes/counterpartyFocus.js); по умолчанию выключен и действует только вместе с OSP_FOCUS_IMPORT=1 и закреплённой границей выпуска.
+// Порядок включения — deploy/docker/README.md: сначала OSP_FOCUS_IMPORT (приём ключей API), затем OSP_FOCUS_USER_IMPORT.
+export function parseFocusImport(env) {
+  const flag = (name) => {
+    const raw = String(env[name] ?? '').trim()
+    if (raw && raw !== '0' && raw !== '1') throw new Error(`${name}: допустимы 0 или 1`)
+    if (raw === '1' && !env.OSP_DB_URL) throw new Error(`${name}=1: нужен OSP_DB_URL`)
+    return raw === '1'
+  }
+  return { enabled: flag('OSP_FOCUS_IMPORT'), userImport: flag('OSP_FOCUS_USER_IMPORT'), capabilitiesFile: String(env.OSP_FOCUS_CAPABILITIES_FILE ?? '').trim() }
+}
+
 export function parseSupplyImport(env) {
   if (env.OSP_SUPPLY_IMPORT !== '1') return false
   if (!env.OSP_DB_URL) throw new Error('OSP_SUPPLY_IMPORT=1: нужен OSP_DB_URL')
@@ -565,6 +593,8 @@ export function loadConfig(env = process.env, { strictSignal = false, strictEsti
     estimat: parseEstimat(env, { strict: strictEstimat }),
     // Выгрузка заявок ДП/ДС для программы на ПК (src/routes/docReview.js): включается OSP_DOC_REVIEW=1.
     docReview: parseDocReview(env),
+    // Импорт выгрузок «Контур.Фокус»: очередь и воркер (src/lib/focusImportWorker.js); выключен, пока нет OSP_FOCUS_IMPORT=1 и закреплённой границы.
+    focusImport: parseFocusImport(env),
     // Вход: supabase — как раньше; both — пилот своего входа; own — только свой вход (src/lib/auth/); keycloak — единый вход СУ-10.
     authMode: parseAuthMode(env.AUTH_MODE),
     oidc: parseOidc(env),

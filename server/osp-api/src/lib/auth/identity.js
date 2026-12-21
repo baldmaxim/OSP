@@ -9,6 +9,11 @@
 //     суперадминистратор (решение пользователя 10.11.2026; в базе — триггер user_roles_admin_guard: транзакции здесь идут
 //     от имени администратора, триггер видит его).
 //   • osp_auth читается и пишется только с отметкой 'auth', учётки — с 'internal' (как пароли, src/lib/auth/service.js).
+//   • Допуск СУ-10 живёт на связи (src/lib/auth/accessGrants.js): вход берёт связь под замок ПЕРВОЙ (порядок блокировок: связь,
+//     затем организация, роль и строки прав) и восстанавливает закрытый допуск, если отзыв был до начала проверки.
+import { performance } from 'node:perf_hooks'
+import { createAccessGrants, readGrantTx } from './accessGrants.js'
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export const IDENTITY_ERRORS = {
@@ -34,6 +39,7 @@ const normName = (v) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').t
 const localPart = (email) => (email && email.includes('@') ? email.slice(0, email.indexOf('@')) : '')
 
 export function createIdentity({ db, issuer, linkByEmail = false, sessions, createUserTx, isSuperadmin, orgs = null, log = null }) {
+  const grants = createAccessGrants({ sessions })
   const event = (tx, userId, kind, detail = {}) =>
     tx.query('insert into osp_auth.events (user_id, kind, detail) values ($1, $2, $3)', [userId, kind, JSON.stringify(detail)])
 
@@ -118,11 +124,12 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
 
   // Вход: кто это. Внутри транзакции вызывающего (создание сессии — там же). → { kind: 'user', userId } | { kind: 'requested' | 'rejected' }
   async function resolveLoginTx(tx, { subject, email, fullName }) {
-    await tx.mark('auth')
-    const link = (await tx.query('select user_id from osp_auth.identity_links where issuer = $1 and subject = $2', [issuer, subject])).rows[0]
+    // Связь — под замок первой (порядок блокировок — accessGrants.js): параллельный отзыв допуска дожидается этого входа (или вход —
+    // отзыва), но ни тот ни другой не держит организацию и роль раньше связи — взаимоблокировки нет.
+    const link = await readGrantTx(tx, issuer, subject, { lock: 'update' })
     if (link) {
       await tx.query('update osp_auth.identity_links set last_login_at = now() where issuer = $1 and subject = $2', [issuer, subject])
-      return { kind: 'user', userId: link.user_id }
+      return { kind: 'user', userId: link.userId }
     }
     const byEmail = await linkByEmailTx(tx, { subject, email, via: 'login' })
     if (byEmail?.userId) {
@@ -145,10 +152,31 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
     return (await tx.query('select 1 from public.superadmins where user_id = $1', [userId])).rows.length > 0
   }
 
-  // Вход через СУ-10 целиком — одной транзакцией: кто это, действует ли учётка, организация (src/lib/auth/orgs.js), новая
-  // сессия, отметки входа, событие. keycloak — { subject, sid, refreshToken, idToken }; orgIds — claim su10_org_id.
+  // Допуск СУ-10 при входе. Успешный вход — это успешная проверка (обмен кода, роль доступа и организация из токена), начатая в
+  // момент начала входа: startedMono — performance.now() службы перед обменом кода (монотонные часы: шаг системных часов давность
+  // не искажает). Допуск, закрытый ДО этого момента, восстанавливается (новый идентификатор); закрытый позже — нет: отзыв новее
+  // проверки (запоздалый ответ; сессия при этом выдаётся, а допуск остаётся закрытым — потребители проверяют revokedAt, см.
+  // accessGrants.js). Отметка пересчитывается в часы базы: из часов базы берётся «сейчас», а давность — по монотонным часам службы.
+  // Без отметки начала (и с негодной) допуск не восстанавливается вовсе (закрыто по умолчанию). → результат restoreGrantTx | null
+  async function restoreAccessTx(tx, subject, startedMono) {
+    // Давность по монотонным часам не бывает отрицательной: «начало в будущем» (в том числе Date.now() вместо performance.now())
+    // — ошибка вызова; закрыто по умолчанию, допуск не восстанавливается.
+    if (typeof startedMono !== 'number' || !(startedMono <= performance.now())) return null
+    await tx.mark('auth')
+    const dbNow = (await tx.query('select clock_timestamp() as t')).rows[0].t
+    const elapsed = performance.now() - startedMono
+    return grants.restoreGrantTx(tx, issuer, subject, { checkStartedAt: new Date(dbNow.getTime() - elapsed) })
+  }
+
+  // Подтверждённый отказ при входе: токен выдан, а роли доступа к порталу в нём нет (/no-access). Допуск связи закрывается (и все
+  // сессии СУ-10 пользователя) отдельной транзакцией; связи нет — ничего. → результат revokeGrantTx | null
+  const revokeAccess = (subject, reason = 'sso_access_revoked') => db.write(null, (tx) => grants.revokeGrantTx(tx, issuer, subject, reason))
+
+  // Вход через СУ-10 целиком — одной транзакцией: кто это, действует ли учётка, организация (src/lib/auth/orgs.js), допуск
+  // СУ-10, новая сессия, отметки входа, событие. keycloak — { subject, sid, refreshToken, idToken }; orgIds — claim su10_org_id;
+  // checkStartedMono — performance.now() перед обменом кода (начало проверки, монотонные часы службы).
   // → { kind: 'user', userId, session } | { kind: 'requested' | 'rejected' | 'disabled' } | { kind: 'org_denied', error }
-  async function completeLogin({ subject, email, fullName, keycloak, orgIds = [] }) {
+  async function completeLogin({ subject, email, fullName, keycloak, orgIds = [], checkStartedMono = null }) {
     if (orgs) await orgs.ensureKnown(orgIds)
     return db.write(null, async (tx) => {
       const who = await resolveLoginTx(tx, { subject, email, fullName })
@@ -167,6 +195,8 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
         const org = await orgs.applyTx(tx, { userId: who.userId, subject, orgIds, via: 'login' })
         if (!org.ok) return { kind: 'org_denied', error: org.error }
       }
+      // Допуск — после отказа организации (отказ закрыл бы его заново) и до выпуска сессии.
+      await restoreAccessTx(tx, subject, checkStartedMono)
       await tx.mark('internal')
       const session = await sessions.createInTx(tx, { userId: who.userId, keycloak: { issuer, subject, ...keycloak } })
       await tx.query('update auth.users set last_sign_in_at = now() where id = $1', [who.userId])
@@ -410,5 +440,5 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
     })
   }
 
-  return { completeLogin, resolveLoginTx, linkByEmailTx, accountActiveTx, userBySubject, userBySubjectTx, listRequests, listLinks, createUser, link, reject, reopen, unlink, issuer, log }
+  return { completeLogin, revokeAccess, resolveLoginTx, linkByEmailTx, accountActiveTx, userBySubject, userBySubjectTx, listRequests, listLinks, createUser, link, reject, reopen, unlink, issuer, log }
 }

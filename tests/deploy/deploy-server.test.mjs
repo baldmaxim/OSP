@@ -8,6 +8,7 @@
 //   • сборка не удалась — сборщик всё равно остановлен, выкладки нет;
 //   • migrate: сначала только чтение; новых нет — ничего не пишется; есть — без терминала нужен --yes;
 //     после — PostgREST перечитывает структуру; клон и подключение к базе — только на чтение;
+//     миграция колонок «Контур.Фокус» (20270330) не применяется, пока в границе выкладки нет counterparty-focus-guard;
 //   • скрипт обновился в репозитории — выкладка продолжается новой версией;
 //   • buildx — свой, из каталога портала (DOCKER_CONFIG только у команд сборки): ставится из заранее
 //     положенного файла или скачиванием, всегда со сверкой суммы; compose его не видит;
@@ -277,6 +278,76 @@ describe('deploy-server.sh: выкладка на общем сервере — 
     assert.match(res.all, /миграции остановлены \(код 4\)/)
     assert.ok(res.log.some((l) => /SIGUSR1/.test(l)), 'применённое до отказа PostgREST тоже должен увидеть')
     assert.equal(run(['migrate', '--force']).status, 1)
+  })
+
+  it('migrate: миграция колонок «Контур.Фокус» без защиты в границе выкладки — отказ до вопроса и до записи; с защитой — допустима', () => {
+    const dry = { FAKE_DRY: 'ИНФО к применению: 20270330_counterparty_focus (с проверкой)\\nИНФО к применению: 20270331_api_keys_counterparties\\nИТОГ: к применению 2 — запуск с --yes применит их по порядку.' }
+    const floor = path.join(home, 'state', 'required-capabilities')
+    const applied = (res) => res.log.some((l) => / --yes$/.test(l))
+    try {
+      fs.rmSync(floor, { force: true })
+      let res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 1, res.all)
+      assert.match(res.all, /миграция 20270330_counterparty_focus добавляет колонки/)
+      assert.match(res.all, /require-capability counterparty-focus-guard/)
+      assert.match(res.all, /База не менялась/)
+      assert.equal(applied(res), false, 'без защиты миграция не применялась')
+      assert.ok(!res.log.some((l) => /SIGUSR1/.test(l)))
+      // Граница есть, но без нужной возможности.
+      fs.mkdirSync(path.dirname(floor), { recursive: true })
+      fs.writeFileSync(floor, 'other-cap\n')
+      res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 1, res.all)
+      assert.equal(applied(res), false)
+      // Возможность закреплена (допустим и конец строки Windows).
+      fs.writeFileSync(floor, 'other-cap\r\ncounterparty-focus-guard\r\n')
+      res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 0, res.all)
+      assert.match(res.all, /граница выкладки содержит «counterparty-focus-guard»/)
+      assert.equal(applied(res), true)
+      // Имя защиты повышено (…-2): граница копит имена, первое остаётся — проверка migrate его и ищет (deploy/docker/README.md, «Версия возможности защиты»).
+      fs.writeFileSync(floor, 'counterparty-focus-guard\ncounterparty-focus-guard-2\n')
+      res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 0, res.all)
+      assert.equal(applied(res), true)
+      // Закреплено только новое имя без первого — отказ: на чистой границе владелец закрепляет первое имя (README), оно остаётся в метке образа.
+      fs.writeFileSync(floor, 'counterparty-focus-guard-2\n')
+      res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 1, res.all)
+      assert.equal(applied(res), false)
+      assert.match(res.all, /require-capability counterparty-focus-guard\b/)
+      // Файл границы не читается как файл (каталог) — отказ, а не пропуск.
+      fs.rmSync(floor)
+      fs.mkdirSync(floor)
+      res = run(['migrate', '--yes'], dry)
+      assert.equal(res.status, 1, res.all)
+      assert.equal(applied(res), false)
+      fs.rmSync(floor, { recursive: true })
+      // Другие миграции границу не спрашивают.
+      res = run(['migrate', '--yes'], { FAKE_DRY: 'ИНФО к применению: 20990101_x\\nИТОГ: к применению 1 — запуск с --yes применит их по порядку.' })
+      assert.equal(res.status, 0, res.all)
+    } finally {
+      fs.rmSync(floor, { recursive: true, force: true })
+    }
+  })
+
+  it('проверка границы перед migrate опирается на то, что печатает migrate.sh: формат плана и имя миграции — в одном месте', () => {
+    // План — строки «ИНФО к применению: <имя миграции>» (migration/target/migrate.sh, режим --dry-run): по ним ищет проверка.
+    const migrate = fs.readFileSync(path.join(ROOT, 'migration', 'target', 'migrate.sh'), 'utf8')
+    assert.match(migrate, /say "ИНФО к применению: \$\{f%\.sql\}/, 'migrate.sh печатает «ИНФО к применению: <имя>» для каждой новой миграции')
+    const code = fs.readFileSync(SCRIPT, 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
+    const name = /^GUARDED_MIGRATION=(\S+)$/m.exec(code)?.[1]
+    assert.match(name ?? '', /^\d{8}_[a-z0-9_]+$/, 'имя миграции задано константой GUARDED_MIGRATION')
+    assert.equal(code.split(name).length - 1, 1, 'полное имя миграции — только в определении константы')
+    assert.match(code, /grep -qF -- "\$GUARDED_MIGRATION" <<<"\$1"/, 'план разбирается без конвейера (под pipefail он мог бы вернуть код SIGPIPE)')
+  })
+
+  const GUARDED_FILE = (() => {
+    const name = /^GUARDED_MIGRATION=(\S+)$/m.exec(fs.readFileSync(SCRIPT, 'utf8'))?.[1]
+    return path.join(ROOT, 'migration', 'yandex', `${name}.sql`)
+  })()
+  it('имя защищаемой миграции — настоящий файл migration/yandex', { skip: fs.existsSync(GUARDED_FILE) ? false : `файла ${path.basename(GUARDED_FILE)} на этой ветке нет (миграция в подветке схемы): проверка включится после интеграции` }, () => {
+    assert.ok(fs.existsSync(GUARDED_FILE), GUARDED_FILE)
   })
 
   it('скрипт обновился в репозитории — выкладка продолжается новой версией без повторного git sync', () => {

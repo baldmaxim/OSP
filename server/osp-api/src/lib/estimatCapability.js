@@ -1,6 +1,6 @@
 // Обнаружение живых ВОР EstiMat (контракт v1 ред. 4, этап Э4б).
 // Только наличие схемы/проверка подключения; ни обхода сметы, ни опроса содержимого ВОР.
-import { checkCapabilities, ESTIMAT_VOR_CONTENT_OPERATIONS } from './estimatApi.js'
+import { checkCapabilities, ESTIMAT_VOR_BOOK_OPERATIONS, ESTIMAT_VOR_CONTENT_OPERATIONS } from './estimatApi.js'
 import { EstimatError } from './estimatClient.js'
 import { dbDeadlineError } from './db.js'
 
@@ -226,10 +226,12 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
         if (!Array.isArray(spec.operations) || (version && key.apiVersion && version !== key.apiVersion)
           || (sha && key.contractSha256 && sha !== key.contractSha256)) throw new Error('спецификация не подтверждена')
         const available = ESTIMAT_VOR_CONTENT_OPERATIONS.every((op) => spec.operations.includes(op))
+        // Книга ВОР — отдельный признак той же проверенной спецификации: без неё живые ВОР работают, нет только выпуска.
+        const book = ESTIMAT_VOR_BOOK_OPERATIONS.every((op) => spec.operations.includes(op))
         // В актуальной версии API действительная спецификация имеет и версию, и отпечаток;
         // неполный ответ не объявляет новую возможность готовой.
         if (available && (!key.apiVersion || !key.contractSha256 || !version || !sha)) throw new Error('спецификация не подтверждена')
-        cachedSpec = { etag: spec.etag || null, apiVersion: key.apiVersion, contractSha256: key.contractSha256, available }
+        cachedSpec = { etag: spec.etag || null, apiVersion: key.apiVersion, contractSha256: key.contractSha256, available, book }
       }
       specState = cachedSpec.available ? 'available' : 'not_in_api'
     } catch (err) {
@@ -263,6 +265,11 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
   const keyReady = () => Boolean(!signal.aborted && key.ok && (key.expiresAt == null || Date.parse(key.expiresAt) > now()))
   const liveVor = () => !config.live ? 'off' : liveSchemaReady ? specState : 'unknown'
   const active = () => !signal.aborted && schemaReady && liveSchemaReady && !configInvalid && config.live === true && keyReady() && specState === 'available'
+  // Формирование выпуска из книги EstiMat: живые ВОР готовы и подтверждённая спецификация содержит getVorBook.
+  const bookAvailable = () => active() && cachedSpec?.book === true
+  // Для сводки: available | not_in_api (спецификация подтверждена, книги в ней нет) | unknown (не проверено или недоступно).
+  const releaseBook = () => bookAvailable() ? 'available'
+    : cachedSpec && specState !== 'unknown' && cachedSpec.book === false ? 'not_in_api' : 'unknown'
   const reason = () => {
     if (!schemaReady) return schemaReason
     if (!liveSchemaReady) return 'no_schema'
@@ -292,6 +299,8 @@ export function createEstimatCapability({ db = null, api = null, config = {}, lo
     mappingSchemaKnown: () => mappingSchemaKnown,
     schemaReason: () => schemaReason,
     active,
+    bookAvailable,
+    releaseBook,
     reason,
     liveVor,
     keyReady,
