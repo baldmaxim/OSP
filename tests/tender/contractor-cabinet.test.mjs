@@ -1959,7 +1959,7 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  it('просмотр по организации без учёток (как раньше): реестр и «Завершённые» открываются, итог не спрашивается (администратору без учётки функция отказывает) — «Тендер завершён»', async () => {
+  it('просмотр по организации без учёток (как раньше): реестр, «Завершённые» и завершённый тендер по прямой ссылке открываются, итог не спрашивается (администратору без учётки функция отказывает) — «Тендер завершён»', async () => {
     const { page, errors, close } = await open('&preview=1')
     try {
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
@@ -1971,6 +1971,17 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.deepEqual(errors, [])
     } finally {
       await close()
+    }
+    // Завершённый тендер по прямой ссылке: экран тоже не зовёт функцию без учётки — «Тендер завершён», без итога и без ошибки в консоли.
+    const direct = await open(`&preview=1${routeTo('/contractor?tender=t-fin-second')}`)
+    try {
+      await direct.page.locator('.tsc-head .ctp-result').waitFor({ timeout: 120000 })
+      assert.equal(await text(direct.page.locator('.tsc-head .ctp-result')), 'Тендер завершён')
+      assert.equal(await direct.page.locator('.tsc-head [data-chip="place"]').count(), 0)
+      assert.equal((await resultCalls(direct.page)).length, 0, 'bid_tender_result не вызывается')
+      assert.deepEqual(direct.errors, [])
+    } finally {
+      await direct.close()
     }
   })
 

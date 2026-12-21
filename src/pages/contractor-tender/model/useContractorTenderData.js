@@ -48,10 +48,11 @@ export function useTenderFiles({ tender, contractorId, selfRegistered }) {
 
 // Итог завершённого тендера (bid_tender_result). Идущему тендеру и учётке с регистрации он не нужен (ей функция пуста и вне списка
 // шлюза). undefined — читается, null — итога нет (старая база без функции, нет права на итог, сбой чтения), иначе результат.
-// accountId — учётка, от имени которой смотрит администратор (просмотр от имени подрядчика).
-export function useTenderResult({ tender, selfRegistered, accountId = null }) {
+// accountId — учётка, от имени которой смотрит администратор (просмотр от имени подрядчика); previewing — идёт такой просмотр. Просмотр без
+// учётки (у организации их нет): администратору без p_account функция отказывает (42501), поэтому её не зовут — итога нет, «Тендер завершён».
+export function useTenderResult({ tender, selfRegistered, accountId = null, previewing = false }) {
   const tenderId = tender.id
-  const wanted = !isTenderOpen(tender) && !selfRegistered
+  const wanted = !isTenderOpen(tender) && !selfRegistered && !(previewing && !accountId)
   const [result, setResult] = useState(undefined)
 
   useEffect(() => {

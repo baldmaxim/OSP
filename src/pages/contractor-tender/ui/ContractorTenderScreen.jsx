@@ -112,7 +112,7 @@ function ContractorTenderBody({
   const offerOn = canOpenOffer(access)
 
   const files = useTenderFiles({ tender, contractorId, selfRegistered })
-  const result = useTenderResult({ tender, selfRegistered, accountId: previewAccountId })
+  const result = useTenderResult({ tender, selfRegistered, accountId: previewAccountId, previewing: !!previewCounterpartyId })
   const [bid, setBid] = useState(null) // сводка рабочего места: { priced, total, items }
   const handleSummary = useCallback((s) => {
     setBid((prev) => (prev && prev.priced === s.priced && prev.total === s.total && prev.items === s.items ? prev : s))
