@@ -201,7 +201,9 @@ describe('задания сотрудников «Контур.Фокус»: п�
   })
   const liveSessions = async (u) => (await one(`select count(*)::int as n from osp_session.sessions where user_id = $1 and revoked_at is null`, [u.id])).n
   const restore = async (u) => {
-    const startedAt = (await one('select clock_timestamp() as t')).t
+    // Отметка начала проверки — «уже после отзыва». Date из драйвера отбрасывает микросекунды (до 1 мс вниз), а отзыв пишется часами базы с микросекундами:
+    // без запаса отметка, снятая сразу после отзыва, оказывалась раньше него и допуск не восстанавливался (в ~20 % прогонов). Запас — одна миллисекунда вверх.
+    const startedAt = new Date((await one('select clock_timestamp() as t')).t.getTime() + 1)
     return app.write(null, async (tx) => { await tx.mark('auth'); return grants.restoreGrantTx(tx, ISSUER, u.subject, { checkStartedAt: startedAt }) })
   }
 
