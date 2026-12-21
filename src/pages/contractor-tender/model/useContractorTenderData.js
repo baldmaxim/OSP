@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { loadTenderFiles, loadServerPositions, VOR_CATEGORIES } from '../../../services/contractorBids'
 import { fetchTenderResult } from '../../../services/contractorTenderResult'
 import { downloadS3File, downloadVorFile } from '../../../components/FileDownload'
+import { releaseDownloadTransform, releaseTransformFor } from '../../../utils/estimatReleaseView'
 import { groupTenderFiles, fileCounts, hasAccess, isTenderOpen } from './contractorTenderModel'
 
 // Файлы «Тендерного пакета». Читаются, когда у организации есть доступ (участник или заявка, не отклонённая): правило строк
@@ -35,8 +36,10 @@ export function useTenderFiles({ tender, contractorId, selfRegistered }) {
   const download = useCallback(async (file) => {
     setDownloadError('')
     try {
-      if (file.viaServer) await downloadVorFile(file.id, file.file_name)
-      else await downloadS3File(file.s3_key, file.file_name)
+      // Выпуск живого ВОР EstiMat — в оформлении EstiMat (estimatReleaseView.js): у файла s3_documents — по категории, у файла учётки
+      // с регистрации (в её списке только книги ВОР) — всегда.
+      if (file.viaServer) await downloadVorFile(file.id, file.file_name, releaseDownloadTransform)
+      else await downloadS3File(file.s3_key, file.file_name, releaseTransformFor(file))
     } catch (e) {
       setDownloadError(`«${file.file_name}» не скачался: ${e.message || e}`)
     }
