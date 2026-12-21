@@ -5,6 +5,7 @@ import { useRole } from '../contexts/RoleContext'
 import { CURRENCY_OPTIONS, formatMoney } from '../utils/estimateImport'
 import FilterDropdown from '../components/FilterDropdown'
 import SignalReviewDialog from '../components/SignalReviewDialog'
+import CounterpartyInfoModal from '../components/counterparty/CounterpartyInfoModal'
 import VorDivisionChip from '../components/VorDivisionChip'
 import VorDivisionFilter from '../components/VorDivisionFilter'
 import DocStorageStructureModal from '../components/DocStorageStructureModal'
@@ -326,6 +327,9 @@ function ContractRegistry() {
   const [signalNotice, setSignalNotice] = useState(null) // сообщение после сохранения (Р8)
   const signalNoticeRef = useRef(null)
   const signalSeq = useRef(0)
+  // Окно контрагента (18.12.2026, этап Р-в): открывает имя контрагента в строке таблицы. { party — запись стороны, rowId — строка, из
+  // которой открыли }: по ним окно возвращает фокус на кнопку имени, даже если таблица перерисовала её. На телефоне имя — текст.
+  const [cpWindow, setCpWindow] = useState(null)
   // Один документ — переход «Открыть в реестре» (?id=): { id — строка реестра (у ДС — его договор, у ДС без договора — само
   // ДС), label — «договор ID N» / «ДС ID N» }. Отбор по самой строке, а не по тексту ID: «42» нашёл бы десятки документов.
   const [focusDoc, setFocusDoc] = useState(null)
@@ -380,7 +384,7 @@ function ContractRegistry() {
       const data = await fetchAllRows((from, to) => {
         let q = db
           .from('contracts')
-          .select('*, objects(name, status), counterparties(id, name, inn), contract_counterparties(counterparty_id, sort_order, counterparties(id, name, inn)), tenders(work_description, public_tender_number)')
+          .select('*, objects(name, status), counterparties(id, name, inn, status), contract_counterparties(counterparty_id, sort_order, counterparties(id, name, inn, status)), tenders(work_description, public_tender_number)')
         if (scopedObjectIds.length > 0) q = q.in('object_id', scopedObjectIds)
         return q
           .order('contract_date', { ascending: true, nullsFirst: false })
@@ -2230,13 +2234,20 @@ function ContractRegistry() {
                     {!showStatus && ctxNote}
                   </td>
                   {/* Контрагент — только имена: значки документов СБ и ДО, сводка и ИНН — в окне контрагента (подсказка с ИНН
-                      и пометкой основной стороны остаётся). */}
+                      и пометкой основной стороны остаётся). Каждое имя — кнопка: открывает окно контрагента; щелчок строку не
+                      раскрывает. */}
                   <td className="cell-counterparty">
                     {parties.length === 0 ? '—' : (
                       <ul className="cp-list">
                         {parties.map((p, i) => (
                           <li key={p.id} title={[parties.length > 1 && i === 0 && 'Основная сторона', p.inn && `ИНН ${p.inn}`].filter(Boolean).join(' · ') || undefined}>
-                            <span>{p.name}</span>
+                            <button
+                              type="button"
+                              className="cp-name-btn"
+                              data-cp-open={`${contract.id}:${p.id}`}
+                              aria-haspopup="dialog"
+                              onClick={(e) => { e.stopPropagation(); setCpWindow({ party: p, rowId: contract.id }) }}
+                            >{p.name}</button>
                           </li>
                         ))}
                       </ul>
@@ -2373,6 +2384,16 @@ function ContractRegistry() {
             onImported={() => { setShowImportModal(false); fetchContracts() }}
           />
         </Suspense>
+      )}
+
+      {cpWindow && (
+        <CounterpartyInfoModal
+          counterpartyId={cpWindow.party.id}
+          counterparty={{ id: cpWindow.party.id, name: cpWindow.party.name, inn: cpWindow.party.inn, status: cpWindow.party.status }}
+          // Кнопка имени могла быть пересоздана (перерисовка таблицы) — ищем актуальную по строке и стороне.
+          returnFocus={() => [...document.querySelectorAll('[data-cp-open]')].find((b) => b.dataset.cpOpen === `${cpWindow.rowId}:${cpWindow.party.id}`) || null}
+          onClose={() => setCpWindow(null)}
+        />
       )}
 
       {signalDialog && (

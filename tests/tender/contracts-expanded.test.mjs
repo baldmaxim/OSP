@@ -54,7 +54,12 @@ describe('Договоры и ДС: раскрытый договор — спи
     // Столбцы «Статус», «Юрист» и «Принят в работу» есть только без компактного вида (по умолчанию он включён).
     if (!compact) await page.addInitScript(() => { try { localStorage.setItem('contracts-compact', '0') } catch { /* нет */ } })
     await page.goto(`${stand.url}?route=${encodeURIComponent(route)}&${DATA}${extra}`)
-    await page.locator(wait).first().waitFor({ timeout: 120000 })
+    // Сервер разработки перезагружает страницу, когда рядом правят исходники или находит новую зависимость: одна повторная загрузка —
+    // не ошибка теста (так же — в contracts-signal.test.mjs).
+    try { await page.locator(wait).first().waitFor({ timeout: 40000 }) } catch {
+      await page.reload()
+      await page.locator(wait).first().waitFor({ timeout: 80000 })
+    }
     return { page, errors, dialogs, close: () => context.close().catch(() => {}) }
   }
   // Реестр с правленой базой: хаб → правка данных в памяти → переход в реестр (path) — он читает базу заново.
@@ -147,7 +152,7 @@ describe('Договоры и ДС: раскрытый договор — спи
       }
 
       // Раскрытых договоров может быть несколько; второй щелчок по «ДС: 3» сворачивает.
-      await row(page, 'ctr-5').locator('.cell-counterparty').click()
+      await row(page, 'ctr-5').locator('td.cell-work .work-text').click()
       await page.waitForFunction(() => document.querySelectorAll('.contracts-table tbody tr.contract-expanded-row').length === 2)
       await row(page, 'ctr-2').locator('.ds-toggle').click()
       await page.waitForFunction(() => document.querySelectorAll('.contracts-table tbody tr.contract-expanded-row').length === 1)
@@ -187,7 +192,8 @@ describe('Договоры и ДС: раскрытый договор — спи
         assert.equal(await cursor(plain), 'default', name)
         await plain.locator('td.cell-work .work-text').click()
         await plain.locator('td.cell-object').click()
-        await plain.locator('td.cell-counterparty').click()
+        // Имя контрагента — кнопка (окно контрагента, Р-в), поэтому по ячейке — в её поле, мимо имени.
+        await plain.locator('td.cell-counterparty').click({ position: { x: 2, y: 2 } })
         assert.equal(await expandedCount(), 0, `${name}: щелчок по строке без ДС ничего не раскрывает`)
         assert.doesNotMatch(await plain.getAttribute('class'), /is-expanded/, name)
 
@@ -319,6 +325,7 @@ describe('Договоры и ДС: раскрытый договор — спи
       await r.waitFor()
       assert.equal(await page.evaluate(() => window.__fakeDb.s3_documents.some((d) => d.id === 'ca-ctr-1')), true)
       assert.equal((await tablesRequested(page)).includes('s3_documents'), false, 'до удаления файлы не читаются')
+
       // Файлы не прочитались (отказ базы) — договор НЕ удаляется: иначе файлы остались бы в хранилище без договора. Сообщение — и
       // повторить удаление можно.
       await page.evaluate(() => { window.__fakeHold = ({ table, op }) => (table === 's3_documents' && op === 'select' ? { error: { message: 'Хранилище не ответило' } } : {}) })

@@ -165,6 +165,33 @@
   list-style: none;
 }
 
+/* Имя контрагента — кнопка, открывает окно контрагента (18.12.2026, этап Р-в). Вид текста-ссылки, как у номера договора: цвет ссылки,
+   тонкое подчёркивание, сильнее при наведении; размер и вес — от ячейки (500). Фокус виден рамкой. Ширину столбца кнопка не меняет:
+   длинное имя переносится внутри ячейки. */
+.contracts-page-v2.ui-work .contracts-table-compact .cell-counterparty .cp-name-btn {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  color: var(--ui-link, var(--primary-color));
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--ui-link, var(--primary-color)) 40%, transparent);
+  cursor: pointer;
+}
+.contracts-page-v2.ui-work .contracts-table-compact .cell-counterparty .cp-name-btn:hover { text-decoration-color: currentColor; }
+.contracts-page-v2.ui-work .contracts-table-compact .cell-counterparty .cp-name-btn:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 /* ── Работы ─────────────────────────────────────────────────────────────────
    Пояснительный текст: мельче и тише основного значения строки. */
 .contracts-table-compact .cell-work {
