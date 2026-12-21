@@ -66,6 +66,8 @@
   vertical-align: middle;
 }
 .ce-appendix-table tbody tr:last-child td { border-bottom: none; }
+/* Вертикальная линия между столбцами — общая (docs/UI_GUIDELINES.md, «Таблицы»): слева у каждой ячейки, кроме первой в строке. */
+.ce-appendix-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) { border-left: 1px solid var(--table-divider); }
 .ce-appendix-table .ce-ap-pick { width: 32px; text-align: center; }
 .ce-appendix-table .ce-ap-drag { width: 26px; text-align: center; }
 .ce-appendix-table .ce-ap-num { width: 64px; }

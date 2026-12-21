@@ -1851,11 +1851,15 @@
 }
 .psdc-table th,
 .psdc-table td {
-  border: 1px solid var(--border-color);
+  border: 0;
+  border-bottom: 1px solid var(--border-color);
   padding: 0.3rem 0.5rem;
   text-align: left;
   vertical-align: top;
 }
+/* Вертикальная линия между столбцами — общая для таблиц данных (docs/UI_GUIDELINES.md, «Таблицы»): слева у каждой ячейки, кроме
+   первой в строке, токеном --table-divider; внешней черты нет, строка из одной ячейки (colSpan: «Траншей пока нет») линий не получает. */
+.psdc-table > :is(thead, tbody, tfoot) > tr > :is(th, td) + :is(th, td) { border-left: 1px solid var(--table-divider); }
 .psdc-table thead th {
   background: var(--bg-tertiary, var(--bg-primary));
   color: var(--text-secondary);
@@ -2416,6 +2420,8 @@
 }
 
 .oa-table tbody tr:last-child td { border-bottom: none; }
+/* Вертикальная линия между столбцами — общая (docs/UI_GUIDELINES.md, «Таблицы»): слева у каждой ячейки, кроме первой в строке. */
+.oa-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) { border-left: 1px solid var(--table-divider); }
 .oa-table tbody tr:hover { background: var(--bg-tertiary); }
 
 .oa-table .oa-col-drag { width: 26px; text-align: center; }

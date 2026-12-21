@@ -754,7 +754,6 @@
   padding: 0.375rem var(--ui-cell-px);
   border: 0;
   border-bottom: 1px solid var(--border-color-dark);
-  border-right: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
   background: var(--bg-tertiary);
   color: var(--text-secondary);
   font-size: var(--ui-th);
@@ -764,7 +763,14 @@
   text-transform: none;
   vertical-align: bottom;
 }
-.contracts-page-v2.ui-work.cr-dense .contracts-table-compact > thead > tr > th:last-child { border-right: 0; }
+/* Вертикальная линия между столбцами — общая для таблиц данных (docs/UI_GUIDELINES.md, «Таблицы»): слева у каждой ячейки, кроме
+   первой в строке, токеном --table-divider (в тёмной теме --border-color равен фону шапки и линия пропадала бы). Внешней черты нет,
+   раскрытая область (одна ячейка с colSpan) и «Нет данных» линий не получают. Прежние рамки справа 75 % / 55 % --border-color
+   убраны — рядом с общей линией они дали бы двойную. Правило стоит после сброса «border: 0» шапки и тела и выше него по
+   специфичности. Телефон таблицы не видит: там карточки. */
+.contracts-page-v2.ui-work.cr-dense .contracts-table-compact > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}
 /* Выравнивание заголовка — по самой колонке, а не по её номеру: в виде «ДС» есть
    лишняя колонка «Изменяемый документ», без «№» (узкое окно) — на одну меньше, и
    правила nth-child выше ставили вправо не «Сумму», а соседние заголовки. */
@@ -776,7 +782,7 @@
 /* ── Разделение договоров ─────────────────────────────────────────────────────
    Раньше сетка была одинаковой во все стороны, и строка договора не отделялась
    от соседней: глаз уезжал по вертикальным линиям. Теперь:
-     • граница между договорами — сплошная, вертикальные — светлее (55%);
+     • граница между договорами — сплошная, вертикальные — общая линия --table-divider (см. выше);
      • каждый второй договор — едва заметной подложкой (класс is-alt);
      • раскрытый договор и его область (работа юриста, ДС) — один блок: полоса
        акцентом слева у обеих строк, под блоком — граница толще. */
@@ -784,15 +790,12 @@
   padding: var(--ui-cell-py) var(--ui-cell-px);
   border: 0;
   border-bottom: 1px solid var(--border-color-dark);
-  border-right: 1px solid color-mix(in srgb, var(--border-color) 55%, transparent);
   background: transparent;
   color: var(--text-primary);
   font-size: var(--ui-text);
   line-height: var(--ui-text-lh);
   hyphens: manual;
 }
-.contracts-page-v2.ui-work.cr-dense .contracts-table-compact > tbody > tr > td:last-child,
-.contracts-page-v2.ui-work.cr-dense .contracts-table-compact > tbody > tr > td[colspan] { border-right: 0; }
 .contracts-page-v2.ui-work.cr-dense .contracts-table-compact > tbody > tr.contract-row.is-alt > td {
   background: color-mix(in srgb, var(--bg-tertiary) 55%, var(--bg-secondary));
 }
