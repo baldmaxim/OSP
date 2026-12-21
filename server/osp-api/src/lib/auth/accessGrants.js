@@ -15,9 +15,11 @@
 //   • S4 (приём задания) до чтения тела отвечает отказом «войдите заново» (OSP_SSO_REAUTH_REQUIRED), если revokedAt !== null;
 //   • S3 (воркер) применяет задание сотрудника, только если revokedAt === null И grant === owner_access_grant задания.
 // Следующий вход, начатый после отзыва, допуск восстанавливает (новый идентификатор).
+// Запоздалый отказ (S3: проверка начата при одном допуске, ответ «denied» пришёл после нового входа) — revokeGrantTx(…, { expectedGrant }):
+// восстановленный допуск он не закрывает (stale: true).
 //
 // ОТЗЫВ СДВИГАЕТ ОТМЕТКУ. Каждый подтверждённый отказ — и первый, и повторный по уже закрытому допуску — ставит
-// access_revoked_at = clock_timestamp() под замком связи (и новый идентификатор). Иначе вход, начатый после первого отзыва и
+// access_revoked_at = clock_timestamp() под замком связи (и новый идентификатор; причина остаётся первой). Иначе вход, начатый после первого отзыва и
 // ждущий связь, восстановил бы допуск после более нового отказа: отметка отзыва осталась бы старее начала проверки.
 //
 // Только вход через СУ-10 (AUTH_MODE=keycloak). В режиме входа по паролю (own, both) допуска СУ-10 нет: связей с входом нет,
@@ -138,23 +140,32 @@ export async function checkSubjectAccess({ db, orgs, kcAdmin = null, issuer, sub
 export function createAccessGrants({ sessions = null } = {}) {
   // Закрыть допуск связи (issuer, subject) и отозвать сессии СУ-10 этого пользователя — одной транзакцией вызывающего.
   //   • строка связи — под FOR UPDATE; точка вступления отзыва — коммит этой транзакции;
-  //   • каждый вызов — подтверждённый отказ: access_revoked_at = clock_timestamp() (под замком), новый идентификатор допуска,
-  //     причина. Допуск уже закрыт — отметка сдвигается вперёд (иначе вход, начатый после первого отзыва, восстановил бы допуск
-  //     после более нового отказа), событие журнала пишется только при переходе «действует → закрыт» (без дублей);
+  //   • каждый вызов — подтверждённый отказ: access_revoked_at = clock_timestamp() (под замком) и новый идентификатор допуска.
+  //     Допуск уже закрыт — отметка и идентификатор сдвигаются вперёд (иначе вход, начатый после первого отзыва, восстановил бы
+  //     допуск после более нового отказа), а причина остаётся ПЕРВОЙ (она объясняет, почему допуск закрыт; повтор её не затирает);
+  //     событие журнала пишется только при переходе «действует → закрыт» (без дублей);
+  //   • expectedGrant — идентификатор допуска, прочитанный ДО проверки, на которой основан отказ (воркер: допуск из задания). Допуск
+  //     действует, но идентификатор другой, — допуск успели восстановить (новый вход) после начала проверки: запоздалый отказ
+  //     восстановленного допуска не закрывает и ничего не меняет (в том числе сессии), результат с stale: true. Закрытый допуск
+  //     подтверждается по-прежнему (сдвиг отметки). Не задан — без сверки (сверка группы, перепроверка, организация);
   //   • работает и без активных сессий (сессии при этом отзываются всегда: после «запоздалого» входа сессия могла появиться
   //     при закрытом допуске); связи нет — ничего;
   //   • отметка для сессий — 'internal', на выходе 'auth'.
-  // → { userId, changed, sessions } | null (связи нет). changed — допуск перешёл из «действует» в «закрыт» этим вызовом;
-  //   sessions — сколько сессий СУ-10 отозвано.
-  async function revokeGrantTx(tx, issuer, subject, reason) {
+  // → { userId, changed, sessions } | { userId, changed: false, sessions: 0, stale: true } | null (связи нет). changed — допуск
+  //   перешёл из «действует» в «закрыт» этим вызовом; sessions — сколько сессий СУ-10 отозвано.
+  async function revokeGrantTx(tx, issuer, subject, reason, { expectedGrant = null } = {}) {
     const link = await readGrantTx(tx, issuer, subject, { lock: 'update' })
     if (!link) return null
+    if (expectedGrant !== null && link.revokedAt === null && String(expectedGrant).toLowerCase() !== link.grant) {
+      return { userId: link.userId, changed: false, sessions: 0, stale: true }
+    }
     // Модуль сессий нужен только отзыву: identity без сессий (межсистемный запрос userBySubject) создаётся и так.
     if (!sessions?.revokeKeycloakInTx) throw new TypeError('accessGrants: для отзыва нужен модуль сессий')
     const why = String(reason || 'revoked').slice(0, REASON_MAX)
     const changed = link.revokedAt === null
     await tx.query(`update osp_auth.identity_links
-        set access_revoked_at = clock_timestamp(), access_revoked_reason = $3, access_grant = gen_random_uuid()
+        set access_revoked_at = clock_timestamp(), access_grant = gen_random_uuid(),
+          access_revoked_reason = case when access_revoked_at is null then $3 else access_revoked_reason end
       where issuer = $1 and subject = $2`, [issuer, norm(subject), why])
     if (changed) await event(tx, link.userId, 'sso.access.revoke', { reason: why })
     await tx.mark('internal')

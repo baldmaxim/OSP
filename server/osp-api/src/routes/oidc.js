@@ -96,7 +96,7 @@ export function registerOidc(app, ctx) {
 
       // Начало проверки допуска: вход — успешная проверка, начатая здесь; отзыв допуска СУ-10 новее этой отметки вход не восстановит.
       // Монотонные часы (performance.now): давность входа не зависит от шага системных часов.
-      const checkStartedAt = performance.now()
+      const checkStartedMono = performance.now()
       let r
       try {
         r = await oidc.finish({ rawQuery: raw, pendingState: pending })
@@ -113,7 +113,7 @@ export function registerOidc(app, ctx) {
 
       const outcome = await identity.completeLogin({
         subject: r.access.subject, email: r.email, fullName: r.fullName,
-        keycloak: { sid: r.sid, refreshToken: r.refreshToken, idToken: r.idToken }, orgIds: r.access.orgIds || [], checkStartedAt,
+        keycloak: { sid: r.sid, refreshToken: r.refreshToken, idToken: r.idToken }, orgIds: r.access.orgIds || [], checkStartedMono,
       })
       if (outcome.kind === 'requested') { reply.header('set-cookie', [clearState]); return reply.redirect('/access-requested', 302) }
       if (outcome.kind === 'rejected') { reply.header('set-cookie', [clearState]); return reply.redirect('/no-access', 302) }

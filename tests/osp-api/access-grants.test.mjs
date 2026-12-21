@@ -382,7 +382,7 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.equal(shared.userId, U.emp.id, 'без конкурента share читает')
   })
 
-  it('revokeGrantTx: без сессий закрывает допуск (новый идентификатор, причина, событие); повтор сдвигает отметку и идентификатор без нового события; сессии СУ-10 отзывает, парольные нет; связи нет — null', async () => {
+  it('revokeGrantTx: без сессий закрывает допуск (новый идентификатор, причина, событие); повтор сдвигает отметку и идентификатор, причина остаётся первой, без нового события; сессии СУ-10 отзывает, парольные нет; связи нет — null', async () => {
     const before0 = linkRow('ghost')
     assert.equal(sessionsOf('ghost', 'keycloak'), 0, 'сессий нет')
     const revokes = events('sso.access.revoke')
@@ -395,7 +395,7 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.equal(events('sso.access.revoke'), revokes + 1)
     assert.equal(authSql(`select detail->>'reason' from osp_auth.events where kind = 'sso.access.revoke' order by id desc limit 1`), 'sso_access_revoked')
 
-    // Повторный отзыв закрытого допуска — подтверждённый отказ: отметка и идентификатор сдвигаются, причина обновляется, события
+    // Повторный отзыв закрытого допуска — подтверждённый отказ: отметка и идентификатор сдвигаются, причина остаётся первой, события
     // «закрыт» повторно нет; сессии СУ-10, появившиеся при закрытом допуске, отзываются.
     await addSession('ghost')
     await addSession('ghost', 'password')
@@ -405,7 +405,7 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     const after2 = linkRow('ghost')
     assert.ok(Date.parse(after2.at) > Date.parse(after1.at), 'отметка отзыва сдвинулась вперёд')
     assert.notEqual(after2.grant, after1.grant, 'идентификатор допуска сменился')
-    assert.equal(after2.reason, 'org_denied')
+    assert.equal(after2.reason, 'sso_access_revoked', 'причина — первая, повтор её не затирает')
     assert.equal(events('sso.access.revoke'), revokes + 1, 'события без дублей')
     assert.equal(sessionsOf('ghost', 'keycloak'), 0)
     assert.equal(sessionsOf('ghost', 'password'), 1, 'парольная сессия не затронута')
@@ -503,6 +503,54 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.deepEqual(await restore({ checkStartedAt: started2 }), { restored: false, why: 'late' }, 'без сверки допуска решает время: отзыв новее начала проверки')
     assert.notEqual(linkRow('emp').grant, closed2.grant)
     assert.ok(closed('emp'))
+  })
+
+  it('повторный отзыв не затирает причину: после org_exception_removed сверка группы причину не меняет, а отметка и идентификатор сдвигаются', async () => {
+    await unitDb.write(null, (tx) => grants.revokeGrantTx(tx, ISSUER, KC.emp.sub, 'org_exception_removed'))
+    const first = linkRow('emp')
+    assert.equal(first.reason, 'org_exception_removed')
+    kc.members = allMembers().filter((m) => m.id !== KC.emp.sub)
+    await sleep(20)
+    const r = await app.accessSync.run({ force: false })
+    assert.equal(r.grantsClosed, 0, 'допуск уже был закрыт')
+    const second = linkRow('emp')
+    assert.equal(second.reason, 'org_exception_removed', 'причина первая')
+    assert.ok(Date.parse(second.at) > Date.parse(first.at))
+    assert.notEqual(second.grant, first.grant)
+  })
+
+  it('revokeGrantTx с expectedGrant: запоздалый отказ восстановленного допуска не закрывает (stale), сессии целы; закрытый допуск подтверждается; допуск тот же — закрывается', async () => {
+    const { readGrantTx, restoreGrantTx } = mods.grants
+    const revoke = (opts) => unitDb.write(null, (tx) => grants.revokeGrantTx(tx, ISSUER, KC.emp.sub, 'sso_access_revoked', opts))
+    // Допуск был закрыт; проверка начата, допуск до неё прочитан (закрытый).
+    await revoke()
+    const beforeCheck = (await unitDb.write(null, (tx) => readGrantTx(tx, ISSUER, KC.emp.sub))).grant
+    assert.equal(beforeCheck, linkRow('emp').grant)
+    // Идёт проверка (ответ «denied» ещё не пришёл); новый вход восстанавливает допуск.
+    await sleep(20)
+    const startedAfter = (await unitDb.read(null, (tx) => tx.query('select clock_timestamp() as t'))).rows[0].t
+    const restored = await unitDb.write(null, (tx) => restoreGrantTx(tx, ISSUER, KC.emp.sub, { checkStartedAt: startedAfter }))
+    assert.equal(restored.restored, true)
+    await addSession('emp')
+    const open = linkRow('emp')
+    assert.equal(open.at, null)
+    // Запоздалый отказ с прежним expectedGrant: допуск действует и идентификатор другой — ничего не меняется.
+    const stale = await revoke({ expectedGrant: beforeCheck })
+    assert.deepEqual(stale, { userId: U.emp.id, changed: false, sessions: 0, stale: true })
+    assert.deepEqual(linkRow('emp'), open, 'допуск действует, идентификатор прежний')
+    assert.equal(sessionsOf('emp', 'keycloak'), 1, 'сессии целы')
+    // Регистр идентификатора не важен; допуск тот же, что прочитан до проверки, — отказ закрывает.
+    const fresh = await revoke({ expectedGrant: open.grant.toUpperCase() })
+    assert.equal(fresh.stale, undefined)
+    assert.equal(fresh.changed, true)
+    assert.equal(fresh.sessions, 1)
+    assert.ok(closed('emp'))
+    // Закрытый допуск подтверждается и при чужом expectedGrant (сдвиг отметки), без пометки stale.
+    const closedBefore = linkRow('emp')
+    await sleep(20)
+    const confirmed = await revoke({ expectedGrant: crypto.randomUUID() })
+    assert.deepEqual(confirmed, { userId: U.emp.id, changed: false, sessions: 0 })
+    assert.ok(Date.parse(linkRow('emp').at) > Date.parse(closedBefore.at))
   })
 
   // ── Сессия ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -902,12 +950,12 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.notEqual(linkRow('emp').grant, revoked.grant)
   })
 
-  it('completeLogin: без отметки начала проверки и с отметкой до отзыва допуск не восстанавливается; с отметкой после — восстанавливается', async () => {
+  it('completeLogin: без отметки начала проверки, с негодной (Date.now(), будущее) и с отметкой до отзыва допуск не восстанавливается; с отметкой после — восстанавливается', async () => {
     const identity = mods.identity.createIdentity({
       db: unitDb, issuer: ISSUER, sessions: unitSessions, createUserTx: async () => ({ ok: false }), isSuperadmin: async () => false, orgs: app.orgs,
     })
-    const login = (checkStartedAt) => identity.completeLogin({
-      subject: KC.emp.sub, email: KC.emp.email, fullName: 'Иванов Иван', orgIds: [OWN], checkStartedAt,
+    const login = (checkStartedMono) => identity.completeLogin({
+      subject: KC.emp.sub, email: KC.emp.email, fullName: 'Иванов Иван', orgIds: [OWN], checkStartedMono,
       keycloak: { sid: 'sid-c', refreshToken: 'rt-complete', idToken: null },
     })
     await unitDb.write(null, (tx) => grants.revokeGrantTx(tx, ISSUER, KC.emp.sub, 'sso_access_revoked'))
@@ -920,6 +968,12 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     const early = await login(performance.now() - 60_000)
     assert.equal(early.kind, 'user')
     assert.deepEqual(linkRow('emp'), revoked, 'проверка начата до отзыва — не восстанавливается')
+    // Негодная отметка — ошибка вызова, закрыто по умолчанию: Date.now() вместо performance.now(), начало «в будущем», не число.
+    for (const wrong of [Date.now(), performance.now() + 60_000, '12', NaN, undefined]) {
+      const w = await login(wrong)
+      assert.equal(w.kind, 'user', String(wrong))
+      assert.deepEqual(linkRow('emp'), revoked, `${String(wrong)} — допуск не восстановлен`)
+    }
     const fresh = await login(performance.now())
     assert.equal(fresh.kind, 'user')
     assert.equal(linkRow('emp').at, null)

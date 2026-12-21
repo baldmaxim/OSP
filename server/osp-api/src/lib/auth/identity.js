@@ -157,12 +157,14 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
   // не искажает). Допуск, закрытый ДО этого момента, восстанавливается (новый идентификатор); закрытый позже — нет: отзыв новее
   // проверки (запоздалый ответ; сессия при этом выдаётся, а допуск остаётся закрытым — потребители проверяют revokedAt, см.
   // accessGrants.js). Отметка пересчитывается в часы базы: из часов базы берётся «сейчас», а давность — по монотонным часам службы.
-  // Без отметки начала допуск не восстанавливается вовсе (закрыто по умолчанию). → результат restoreGrantTx | null
+  // Без отметки начала (и с негодной) допуск не восстанавливается вовсе (закрыто по умолчанию). → результат restoreGrantTx | null
   async function restoreAccessTx(tx, subject, startedMono) {
-    if (!Number.isFinite(startedMono)) return null
+    // Давность по монотонным часам не бывает отрицательной: «начало в будущем» (в том числе Date.now() вместо performance.now())
+    // — ошибка вызова; закрыто по умолчанию, допуск не восстанавливается.
+    if (typeof startedMono !== 'number' || !(startedMono <= performance.now())) return null
     await tx.mark('auth')
     const dbNow = (await tx.query('select clock_timestamp() as t')).rows[0].t
-    const elapsed = Math.max(0, performance.now() - startedMono)
+    const elapsed = performance.now() - startedMono
     return grants.restoreGrantTx(tx, issuer, subject, { checkStartedAt: new Date(dbNow.getTime() - elapsed) })
   }
 
@@ -172,9 +174,9 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
 
   // Вход через СУ-10 целиком — одной транзакцией: кто это, действует ли учётка, организация (src/lib/auth/orgs.js), допуск
   // СУ-10, новая сессия, отметки входа, событие. keycloak — { subject, sid, refreshToken, idToken }; orgIds — claim su10_org_id;
-  // checkStartedAt — performance.now() перед обменом кода (начало проверки).
+  // checkStartedMono — performance.now() перед обменом кода (начало проверки, монотонные часы службы).
   // → { kind: 'user', userId, session } | { kind: 'requested' | 'rejected' | 'disabled' } | { kind: 'org_denied', error }
-  async function completeLogin({ subject, email, fullName, keycloak, orgIds = [], checkStartedAt = null }) {
+  async function completeLogin({ subject, email, fullName, keycloak, orgIds = [], checkStartedMono = null }) {
     if (orgs) await orgs.ensureKnown(orgIds)
     return db.write(null, async (tx) => {
       const who = await resolveLoginTx(tx, { subject, email, fullName })
@@ -194,7 +196,7 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
         if (!org.ok) return { kind: 'org_denied', error: org.error }
       }
       // Допуск — после отказа организации (отказ закрыл бы его заново) и до выпуска сессии.
-      await restoreAccessTx(tx, subject, checkStartedAt)
+      await restoreAccessTx(tx, subject, checkStartedMono)
       await tx.mark('internal')
       const session = await sessions.createInTx(tx, { userId: who.userId, keycloak: { issuer, subject, ...keycloak } })
       await tx.query('update auth.users set last_sign_in_at = now() where id = $1', [who.userId])
