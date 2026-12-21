@@ -380,6 +380,44 @@ describe('Карточка договора: «Работа юриста»', { s
     } finally { await close() }
   })
 
+  it('приложения: отказ базы при сдвиге уровня и при перетаскивании — сообщение и возврат к сохранённому (адаптер базы отказ не бросает, а возвращает { error })', async () => {
+    const { page, errors, dialogs, close } = await open()
+    try {
+      const saved = async () => JSON.stringify((await appendices(page, 'ctr-5')).map((a) => [a.id, a.parent_id, a.sort_order]))
+      const startNumbers = await numbers(page)
+      const startNames = await names(page)
+      const startSaved = await saved()
+      assert.deepEqual(startNumbers, ['1', '1.1', '2'])
+      await page.evaluate(() => { window.__fakeHold = (q) => (q.table === 'contract_appendices' && q.op === 'update' ? { error: { message: 'База не ответила' } } : {}) })
+      const shown = (re) => dialogs.some((d) => re.test(d))
+      const waitDialog = async (re) => {
+        for (let i = 0; i < 100 && !shown(re); i++) await page.waitForTimeout(100)
+        assert.ok(shown(re), `сообщения нет: ${dialogs.join(' | ')}`)
+      }
+
+      // Сдвиг: «→» у «2» не сохранился — сообщение, строка «2» снова верхняя.
+      await apRow(page, 'ap-2').locator('.ce-ap-hier[title^="Сделать подпунктом"]').click()
+      await waitDialog(/^Не удалось изменить структуру приложений: База не ответила$/)
+      await page.waitForFunction(() => document.querySelector('tr[data-appendix-id="ap-2"]') && !/ce-ap-child/.test(document.querySelector('tr[data-appendix-id="ap-2"]').className))
+      assert.deepEqual(await numbers(page), startNumbers, 'экран вернулся к сохранённому порядку')
+      assert.equal(await saved(), startSaved, 'в базе ничего не изменилось')
+
+      // Перетаскивание: «График платежей» вверх не сохранился — сообщение, прежний порядок.
+      await apRow(page, 'ap-2').locator('.ce-ap-handle').dragTo(apRow(page, 'ap-1'), { targetPosition: { x: 40, y: 3 } })
+      await waitDialog(/^Не удалось сохранить порядок приложений: База не ответила$/)
+      await page.waitForFunction((want) => JSON.stringify([...document.querySelectorAll('.ce-appendix-table .ce-ap-name')].map((e) => e.value)) === want, JSON.stringify(startNames))
+      assert.equal(await saved(), startSaved)
+
+      // Отказ прошёл — те же действия сохраняются без сообщений.
+      await page.evaluate(() => { window.__fakeHold = null })
+      const messages = dialogs.length
+      await apRow(page, 'ap-2').locator('.ce-ap-hier[title^="Сделать подпунктом"]').click()
+      await page.waitForFunction(() => window.__fakeDb.contract_appendices.find((a) => a.id === 'ap-2').parent_id === 'ap-1')
+      assert.equal(dialogs.length, messages, 'без отказа сообщений нет')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('приложения: справочник «Сотрудники» длиннее потолка PostgREST (1000 строк) читается страницами — последний по алфавиту виден', async () => {
     const { page, errors, close } = await open('ctr-5', 'cardContacts=1100&maxRows=1000')
     try {

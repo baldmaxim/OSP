@@ -2,7 +2,8 @@
 // объекта видят договоры только своих объектов, без общей папки раздела, без «+ Добавить договор», без «Структуры хранения» и
 // «Стандартных приложений»; заявку на заключение ДП подают кнопкой «+ Заявка на заключение ДП» — с 19.11.2026 это форма доски
 // «Заявки на проверку ДП/ДС» с типом «Заключение ДП»: заявка встаёт в «Новые заявки» доски (раздела /dp-requests нет).
-// 11.11.2026 вкладки «Все» не стало (это «Договоры и ДС») — кнопка среди действий шапки реестра, не между вкладками.
+// 11.11.2026 вкладки «Все» не стало — кнопка среди действий шапки реестра, не между вкладками (18.12.2026 нет и вкладок вида: остались
+// переключатели статуса).
 // У администратора и сотрудника без привязки к объектам — всё как раньше, плюс та же кнопка, если есть право подавать заявки.
 // Стенд tests/tender/ui (route=/contracts/registry), Chromium. Люди и объекты вымышленные.
 import { describe, it, before, after } from 'node:test'
@@ -37,7 +38,7 @@ describe('Реестр по договорам: сотрудник объект�
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
     page.on('dialog', (d) => d.accept())
     await page.goto(`${stand.url}?${BASE}${query ? `&${query}` : ''}`)
-    await page.locator('.contracts-page-v2 .status-tabs .status-tab').first().waitFor({ timeout: 120000 })
+    await page.locator('.contracts-page-v2 .status-tabs .cr-status-chip').first().waitFor({ timeout: 120000 })
     await page.locator('.contracts-page-v2 .loading').waitFor({ state: 'detached' }).catch(() => {})
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
