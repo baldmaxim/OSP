@@ -1,6 +1,7 @@
 // Стенд общих частей экрана тендера без страницы и без сервера: вкладки-карточки с недоступными вкладками (TenderTabCards,
-// disabled / disabledReason / onDisabledSelect) и окошко под кнопкой (TenderPopover). Экрана подрядчика пока нет — недоступные
-// вкладки проверяются здесь. ?route=/stand/tab-cards. Журнал событий — window.__tabLog.
+// disabled / disabledReason / onDisabledSelect) и окошко под кнопкой (TenderPopover). Недоступные вкладки у экрана подрядчика
+// (src/pages/contractor-tender) проверяет contractor-tender-stand.html; здесь — сами общие части. ?route=/stand/tab-cards.
+// Журнал событий — window.__tabLog.
 import { useRef, useState } from 'react'
 import '../../../src/index.css'
 import '../../../src/App.css'

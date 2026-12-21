@@ -91,24 +91,32 @@ function TenderWorks({ works }) {
 //   active    — { tab, sub }; onTab(tab), onSub(tab, sub); onDisabledTab(tab) — щелчок по недоступной вкладке (disabled у
 //               элемента tabs; у сотрудника таких нет);
 //   keepAlive — [{ tab, sub, mounted, node }]: подвкладка, которая после первого открытия остаётся смонтированной (скрытой),
-//               чтобы возврат не грузил всё заново и не терял незаконченный ввод;
+//               чтобы возврат не грузил всё заново и не терял незаконченный ввод. Без sub — вся верхняя вкладка без подвкладок
+//               (экран подрядчика, «Отправка КП»): пока она выбрана, обычный рендер tabs[i].render() подавлен — иначе в панели
+//               были бы два экземпляра (своя очередь записи у каждого); node показывается после первого открытия, скрытый
+//               (hidden), пока выбрана другая вкладка;
+//   facts     — столбцы таблицы сведений (TenderFacts); без них — столбцы сотрудника (factColumns из view.facts);
+//   className — класс корня сверх базовых (стили экрана подрядчика);
 //   onArchiveDocs(row) — «Документы (N)» архивной строки; children — окна, им нужен корень экрана (стили ui-work).
 export default function TenderScreen({
   view, marks = null, links = null, actions = null, notes = null, tabs, active, onTab, onDisabledTab, onSub, keepAlive = [], onArchiveDocs, children,
+  facts = null, className = '',
 }) {
   const [archiveOpen, setArchiveOpen] = useState({})
   const tab = tabs.find((t) => t.key === active.tab && !t.disabled) || tabs.find((t) => !t.disabled) || tabs[0]
   const subs = tab.subs || []
   const archive = tab.archive || []
   const isKept = (sub) => keepAlive.some((k) => k.tab === tab.key && k.sub === sub)
-  const content = tab.render(active.sub)
+  // Верхняя вкладка без подвкладок, сохраняемая целиком: её узел рисует список keepAlive, обычный рендер — нет.
+  const topKept = keepAlive.some((k) => k.tab === tab.key && k.sub == null)
+  const content = topKept ? null : tab.render(active.sub)
 
   return (
-    <div className="tender-detail-page tsc ui-work" data-audience={view.audience}>
+    <div className={`tender-detail-page tsc ui-work${className ? ` ${className}` : ''}`} data-audience={view.audience}>
       <header className="tsc-head">
         <TenderHead view={view} marks={marks} links={links} actions={actions} />
         <TenderWorks works={view.facts.works} />
-        <TenderFacts columns={factColumns(view.facts)} />
+        <TenderFacts columns={facts || factColumns(view.facts)} />
         {notes}
       </header>
 
@@ -143,7 +151,14 @@ export default function TenderScreen({
             {...(subs.length ? { id: `tsc-pane-${tab.key}-${active.sub}`, role: 'tabpanel', 'aria-labelledby': `tsc-sub-${tab.key}-${active.sub}` } : {})}
           >{content}</div>
         )}
-        {keepAlive.filter((k) => k.mounted).map((k) => (
+        {keepAlive.filter((k) => k.mounted).map((k) => (k.sub == null ? (
+          <div
+            key={`${k.tab}:`}
+            className="tsc-pane"
+            data-kept-tab={k.tab}
+            hidden={k.tab !== tab.key}
+          >{k.node}</div>
+        ) : (
           <div
             key={`${k.tab}:${k.sub}`}
             className="tsc-pane"
@@ -153,7 +168,7 @@ export default function TenderScreen({
             aria-labelledby={`tsc-sub-${k.tab}-${k.sub}`}
             hidden={!(k.tab === tab.key && k.sub === active.sub)}
           >{k.node}</div>
-        ))}
+        )))}
       </section>
 
       {children}

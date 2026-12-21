@@ -1,13 +1,15 @@
-// Модель экрана тендера (сотрудник): чистые функции, без обращений к серверу и к React.
+// Модель экрана тендера (сотрудник и подрядчик): чистые функции, без обращений к серверу и к React.
 // Её берёт TenderDetailPage и общие части src/components/tender-screen/*.jsx; тесты — tests/tender/tender-screen-model.test.mjs.
 //
-// Аудитория (audience) задаёт, чей это экран. Здесь реализован только 'staff'; всё остальное — ошибка, а не молчаливая
-// подмена: экран подрядчика строится отдельной задачей и вернёт свою ветку, но не угадывается по умолчанию.
+// Аудитория (audience) задаёт, чей это экран: 'staff' — сотрудник, 'contractor' — подрядчик (кабинет, две вкладки: «Тендерный
+// пакет» и «Отправка КП»; ветка читает только поля, которые функция кабинета отдаёт подрядчику). Всё остальное — ошибка, а не
+// молчаливая подмена: аудитория не угадывается по умолчанию.
 import { TENDER_DEPARTMENTS, tenderObjectName } from './tenderDepartments.js'
 import { isClosedMainStatus, shownMainTenderStatus } from './tenderStatuses.js'
 import { vorStartDate } from './vorDates.js'
 
 export const AUDIENCE_STAFF = 'staff'
+export const AUDIENCE_CONTRACTOR = 'contractor'
 
 // Отсчёт до окончания тендера показываем в пределах месяца: дальше он только шумит.
 export const COUNTDOWN_MAX_DAYS = 30
@@ -60,9 +62,23 @@ export function docSectionCounts(rows, { includeFinal = true } = {}) {
   return counts
 }
 
+// Вкладки экрана подрядчика (12.2026, решение владельца В6): две. «Тендерный пакет» — умолчание; «Отправка КП» доступна после заявки
+// на участие или приглашения (disabled выставляет экран по доступу организации). Подвкладки пакета — файлы по виду: у учётки с
+// регистрации их нет (её пакет — только ВОР, экран сам убирает подвкладки).
+export const CONTRACTOR_TABS = [
+  {
+    key: 'package',
+    title: 'Тендерный пакет',
+    subs: [{ key: 'vor', label: 'ВОР' }, { key: 'rd', label: 'РД' }, { key: 'docs', label: 'Документы' }],
+  },
+  { key: 'offer', title: 'Отправка КП', subs: [] },
+]
+// Параметр адреса вкладки экрана подрядчика: ?tab= занят «Моей компанией» кабинета (?tab=company).
+export const CONTRACTOR_TAB_PARAM = 'view'
+
 export function assertAudience(audience) {
-  if (audience !== AUDIENCE_STAFF) {
-    throw new Error(`Экран тендера: неизвестная аудитория «${String(audience)}», поддерживается только «${AUDIENCE_STAFF}»`)
+  if (audience !== AUDIENCE_STAFF && audience !== AUDIENCE_CONTRACTOR) {
+    throw new Error(`Экран тендера: неизвестная аудитория «${String(audience)}», поддерживаются «${AUDIENCE_STAFF}» и «${AUDIENCE_CONTRACTOR}»`)
   }
 }
 
@@ -76,12 +92,13 @@ function readParam(raw, name) {
 }
 
 // Вкладка и подвкладка из адреса. Неизвестное значение молча заменяется умолчанием: ссылка из старого письма или
-// опечатка не должны ронять экран. raw — строка запроса, URLSearchParams или { tab, sub }.
+// опечатка не должны ронять экран. raw — строка запроса, URLSearchParams или { tab, sub } (у экрана подрядчика — { view, sub }).
 // Вкладка может быть недоступной (tabs[i].disabled — у сотрудника таких нет): ?tab= на недоступную или неизвестную вкладку
 // даёт options.fallback, если он указан и доступен, иначе первую доступную. Подвкладка разбирается как обычно.
-export function parseTabParam(raw, tabs = STAFF_TABS, { fallback = null } = {}) {
+// options.param — имя параметра вкладки (умолчание «tab»; у экрана подрядчика «view»: ?tab= занят «Моей компанией»).
+export function parseTabParam(raw, tabs = STAFF_TABS, { fallback = null, param = 'tab' } = {}) {
   const usable = tabs.filter((t) => !t.disabled)
-  const requested = readParam(raw, 'tab')
+  const requested = readParam(raw, param)
   const wanted = requested === 'package' && tabs === STAFF_TABS ? 'pkg' : requested
   // Все вкладки недоступны — экран всё равно должен на чём-то стоять: первая в списке.
   const tab = usable.length
@@ -433,11 +450,62 @@ export function tenderResponsible(tender) {
   }
 }
 
+// ── Экран подрядчика ──────────────────────────────────────────────────────────────────────────────────
+
+// Ссылка «Открыть в Яндекс.Картах» у адреса подрядчика: поля с готовой ссылкой функция кабинета не отдаёт (объект — только имя и
+// адрес), поэтому ссылка — поиск по адресу. Без адреса ссылки нет.
+export function contractorMapLink(address) {
+  const text = String(address || '').trim()
+  return text ? `https://yandex.ru/maps/?text=${encodeURIComponent(text)}` : ''
+}
+
+// Вид экрана подрядчика из тендера кабинета (ContractorCabinetPage: fromCabinetRow — id, public_tender_number, work_description,
+// objects { name, address }, start_date, end_date, tender_end_date, responsible_name, responsible_phone, isOpen). Только то, что функция
+// кабинета отдаёт подрядчику (bid_contractor_tenders): без «Создан», статуса тендера, примечания, плана затрат, архива, победителей,
+// пути «Редактировать» и почты ответственного. Статус участия и итог — не здесь, их рисует экран (плашка в шапке).
+// opts: now (для отсчёта), backTo (куда ведёт «Тендеры» в пути; умолчание — реестр кабинета).
+function toContractorTenderView(tender, opts) {
+  const address = String(tender.objects?.address || '').trim()
+  const phone = String(tender.responsible_phone || '').trim()
+  // Отсчёт — только пока идёт приём КП: у «Подведения итогов» срок мог не наступить, но приём закрыт.
+  const open = tender.isOpen ?? tender.status === 'Идет тендерная процедура'
+  return {
+    audience: AUDIENCE_CONTRACTOR,
+    id: tender.id,
+    crumbs: [
+      { key: 'root', label: 'Тендеры', to: opts.backTo || '/contractor' },
+      { key: 'current', label: tender.public_tender_number != null ? `№ ${tender.public_tender_number}` : 'Тендер', current: true },
+    ],
+    title: tenderObjectName(tender, 'Объект не указан'),
+    createdAt: '',
+    status: { text: '', tone: '' },
+    address,
+    mapLink: contractorMapLink(address),
+    facts: {
+      works: tender.work_description || '',
+      start: formatTenderDate(tender.start_date),
+      end: formatTenderDate(tender.end_date),
+      tenderEnd: formatTenderDate(tender.tender_end_date),
+      countdown: open ? tenderEndCountdown({ tender_end_date: tender.tender_end_date, status: '' }, opts.now || new Date()) : null,
+      responsible: {
+        name: String(tender.responsible_name || '').trim(),
+        position: '',
+        phone,
+        tel: phone ? phone.replace(/[^\d+]/g, '') : '',
+        email: '',
+      },
+      winners: [],
+    },
+  }
+}
+
 // Вид экрана из строки тендера: всё, что рисуют общие части, — готовыми значениями.
-// opts: audience (обязателен), now (для отсчёта), packageDocCount / vorRdDocCount / canEditPackage (для архива).
+// opts: audience (обязателен), now (для отсчёта), packageDocCount / vorRdDocCount / canEditPackage (для архива, только staff),
+// backTo (только contractor).
 export function toTenderView(tender, opts = {}) {
   assertAudience(opts.audience)
   if (!tender) throw new Error('Экран тендера: нет данных тендера')
+  if (opts.audience === AUDIENCE_CONTRACTOR) return toContractorTenderView(tender, opts)
   const shownStatus = tender.tender_type === MATERIALS_TYPE
     ? tender.status
     : shownMainTenderStatus(tender.status, tender.department)
