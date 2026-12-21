@@ -1,5 +1,5 @@
 import { Fragment, useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigationType, useSearchParams } from 'react-router-dom'
 import { db, signal } from '../api'
 import { useRole } from '../contexts/RoleContext'
 import { CURRENCY_OPTIONS, formatMoney } from '../utils/estimateImport'
@@ -26,7 +26,10 @@ const ContractsImportModal = lazy(() => import('../components/ContractsImportMod
 import { deleteDocument } from '../services/s3'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { registryCounts, registryRows } from '../utils/contractRegistryTabs'
-import { DEFAULT_SORT, defaultRegistryView, pruneRegistryView, readRegistryView, sortableKeys, writeRegistryView } from '../utils/contractRegistryView'
+import {
+  DEFAULT_SORT, defaultRegistryView, pruneRegistryView, readRegistryView, registryViewKey, releaseRestoreDecision, removeLegacyRegistryView,
+  shouldRestoreView, sortableKeys, writeRegistryView,
+} from '../utils/contractRegistryView'
 import { matchNotice, softWarningText } from '../utils/signalReview'
 import { contractParties, counterpartyFilterOptions, hasCounterparty, matchCounterpartyOption } from '../utils/contractCounterpartyFilter'
 import { docTender, tenderChoices, tenderOptionLabel, tenderTitle } from '../utils/contractTender'
@@ -230,7 +233,9 @@ const RestoreIcon = () => (
 
 function ContractRegistry() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const { isAdmin, isSuperAdmin, userProfile, canEdit, scopedObjectIds } = useRole()
+  const location = useLocation()
+  const navigationType = useNavigationType()
+  const { isAdmin, isSuperAdmin, userProfile, canEdit, scopedObjectIds, user, previewActive, previewRole, previewInfo } = useRole()
   // task 333: гейт add/edit/delete для раздела «contracts»
   const canEditContracts = canEdit('contracts')
   // Телефон: реестр рендерим карточками вместо широкой таблицы
@@ -243,11 +248,21 @@ function ContractRegistry() {
   // заводит — это право правки раздела, его у этих ролей нет; заявку на заключение ДП подаёт плюсиком у вкладки «Все».
   const siteStaff = scopedObjectIds.length > 0
 
-  // Вид реестра на время вкладки браузера (18.12.2026, решение владельца): поиск, фильтры, статус, отдел, страница, сортировка и раскрытые
-  // договоры лежат в sessionStorage (utils/contractRegistryView.js) и восстанавливаются при открытии — «←» карточки договора и «Назад»
-  // браузера монтируют реестр заново. Новая вкладка — чистый реестр. Переход «Открыть в реестре» (?id=) важнее сохранённого вида: с ним
-  // реестр открывается чистым, как раньше. Читается один раз, при первой отрисовке.
-  const [initialView] = useState(() => (searchParams.get('id') ? defaultRegistryView() : readRegistryView()))
+  // Вид реестра на время вкладки браузера (решение владельца 21.12.2026): поиск, фильтры, статус, отдел, страница, сортировка, раскрытые
+  // договоры и отбор одного документа лежат в sessionStorage (utils/contractRegistryView.js), по записи истории: восстанавливаются при
+  // возврате («←» карточки через navigate(-1), «Назад» браузера) и при обновлении страницы (F5). Вход из меню, хаба и ссылок, новая
+  // вкладка и «Открыть в реестре» (?id=) — чистый реестр, как до этого решения. Ключ хранилища — с пользователем и режимом «как роль».
+  // Читается один раз, при первой отрисовке.
+  const viewKey = registryViewKey({ userId: user?.id, previewRole: previewActive ? (previewRole || previewInfo?.role || 'preview') : null })
+  const entryKey = location.key
+  const [initialView] = useState(() => {
+    const restore = shouldRestoreView({ hasId: !!searchParams.get('id'), navigationType, entryKey })
+    return (restore && readRegistryView(viewKey, entryKey)) || defaultRegistryView()
+  })
+  useEffect(() => {
+    releaseRestoreDecision()
+    removeLegacyRegistryView()
+  }, [])
   // Раздел — единый реестр без выбора отдела: договоры ведутся и по объектам
   // основного строительства, и по объектам гарантийного обслуживания.
   const [activeTab, setActiveTab] = useState(initialView.activeTab)
@@ -342,7 +357,7 @@ function ContractRegistry() {
   const [cpWindow, setCpWindow] = useState(null)
   // Один документ — переход «Открыть в реестре» (?id=): { id — строка реестра (у ДС — его договор, у ДС без договора — само
   // ДС), label — «договор ID N» / «ДС ID N» }. Отбор по самой строке, а не по тексту ID: «42» нашёл бы десятки документов.
-  const [focusDoc, setFocusDoc] = useState(null)
+  const [focusDoc, setFocusDoc] = useState(initialView.focusDoc)
   // Подразделение договора (коды подразделений ВОР, NO_VOR_DIVISION — «Не указано»); пусто — все.
   const [filterDivisions, setFilterDivisions] = useState(initialView.filterDivisions)
 
@@ -1038,30 +1053,38 @@ function ContractRegistry() {
     setRowToggled(new Set())
   }, [page])
 
-  // Вид реестра — в sessionStorage вкладки (см. initialView). focusDoc (?id=) не сохраняется: это переход к одному документу, а не вид.
+  // Вид реестра — в sessionStorage вкладки, под записью истории (см. initialView). Новая запись (вход из меню, ссылки) пишет свой вид и
+  // вид прежней записи не трогает: «Назад» к ней вернёт её вид. Отбор одного документа (focusDoc, «Открыть в реестре») — часть вида.
   useEffect(() => {
-    writeRegistryView({
+    writeRegistryView(viewKey, entryKey, {
       searchText, filterObjectIds, filterCounterpartyIds, filterLawyerId, filterDivisions, activeTab, dept, page, pageSize, sortKey, sortDir,
       rowToggled: [...rowToggled],
+      focusDoc: focusDoc ? { id: focusDoc.id, dsId: focusDoc.dsId ?? null, label: focusDoc.label || '' } : null,
     })
-  }, [searchText, filterObjectIds, filterCounterpartyIds, filterLawyerId, filterDivisions, activeTab, dept, page, pageSize, sortKey, sortDir, rowToggled])
+  }, [viewKey, entryKey, searchText, filterObjectIds, filterCounterpartyIds, filterLawyerId, filterDivisions, activeTab, dept, page, pageSize, sortKey, sortDir, rowToggled, focusDoc])
 
-  // Объекты, контрагенты и юрист из восстановленного вида, которых больше нет, из фильтров уходят — когда справочники загружены: иначе
-  // реестр был бы пуст «по невидимому фильтру». Справочник, который ещё не пришёл, поле не трогает.
+  // Объекты, контрагенты, юрист и отобранный документ из восстановленного вида, которых больше нет, из вида уходят — когда справочники
+  // загружены: иначе реестр был бы пуст «по невидимому фильтру». Сотруднику объекта (siteStaff) объекты доступны только свои
+  // (scopedObjectIds), а не весь справочник. Справочник, который ещё не пришёл, поле не трогает.
   useEffect(() => {
     if (!contractsLoaded) return
+    const objectIds = objects.length > 0
+      ? new Set(objects.filter((o) => !siteStaff || scopedObjectIds.includes(o.id)).map((o) => o.id))
+      : null
     const pruned = pruneRegistryView(
-      { ...defaultRegistryView(), filterObjectIds, filterCounterpartyIds, filterLawyerId },
+      { ...defaultRegistryView(), filterObjectIds, filterCounterpartyIds, filterLawyerId, focusDoc },
       {
-        objectIds: objects.length > 0 ? new Set(objects.map((o) => o.id)) : null,
+        objectIds,
         counterpartyIds: new Set(contracts.flatMap((c) => contractParties(c).map((p) => String(p.id)))),
         lawyerIds: employees.size > 0 ? new Set(contracts.map((c) => shownLawyerId(c, employees)).filter(Boolean)) : null,
+        docIds: new Set(contracts.map((c) => c.id)),
       },
     )
     if (pruned.filterObjectIds.length !== filterObjectIds.length) setFilterObjectIds(pruned.filterObjectIds)
     if (pruned.filterCounterpartyIds.length !== filterCounterpartyIds.length) setFilterCounterpartyIds(pruned.filterCounterpartyIds)
     if (pruned.filterLawyerId !== filterLawyerId) setFilterLawyerId(pruned.filterLawyerId)
-  }, [contractsLoaded, contracts, objects, employees, filterObjectIds, filterCounterpartyIds, filterLawyerId])
+    if (focusDoc && !pruned.focusDoc) setFocusDoc(null)
+  }, [contractsLoaded, contracts, objects, employees, filterObjectIds, filterCounterpartyIds, filterLawyerId, focusDoc, siteStaff, scopedObjectIds])
 
   // «Открыть в реестре» из окна заявки ДП/ДС (решение пользователя 24.11.2026): /contracts/registry?id=<ID документа>. Документ
   // показывается при любых прежних фильтрах: отдел «ОС и ГО», статусы — все (удалённый — «Удаленные»), отбор — одна строка

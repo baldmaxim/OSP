@@ -9,6 +9,7 @@ import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+import { stubDocumentPath } from './lib/doc-load-stub.mjs'
 
 const launch = browserLaunchOptions()
 const BASE = 'route=/contracts/registry&contracts=24&contractsDept=1&latency=0'
@@ -31,6 +32,8 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
   const open = async (viewport = { width: 1600, height: 1000 }, { compact = true } = {}) => {
     const context = await browser.newContext({ locale: 'ru-RU', viewport })
     const page = await context.newPage()
+    // Адрес «документа» при загрузке — реестр: от него зависит, восстанавливается ли вид при F5 (lib/doc-load-stub.mjs).
+    await page.addInitScript(stubDocumentPath, '/contracts/registry')
     // Столбец «Статус» есть только без компактного вида (по умолчанию он включён).
     if (!compact) await page.addInitScript(() => { try { localStorage.setItem('contracts-compact', '0') } catch { /* нет */ } })
     const errors = []
@@ -89,12 +92,25 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
       assert.ok(!options.some((o) => /Северный|Нурлы/.test(o)), options.join(' | '))
       await page.keyboard.press('Escape')
 
-      // Отдел входит в вид реестра на время вкладки (sessionStorage, с 21.12.2026 — для возврата из карточки): после обновления страницы в
-      // этой же вкладке он на месте, в новой вкладке — снова «ОС и ГО» (подробнее — tests/tender/contracts-registry-view.test.mjs).
+      // Отдел входит в вид реестра на время вкладки (sessionStorage, с 21.12.2026): обновление страницы (F5) его сохраняет, а каждый
+      // новый вход — из меню, хаба, ссылки, в новой вкладке — снова «ОС и ГО» (решение 24.11.2026; подробнее —
+      // tests/tender/contracts-registry-view.test.mjs).
       await page.reload()
       await page.locator('.contracts-table tbody tr.contract-row').first().waitFor()
-      assert.equal(await deptTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'ГО', 'после обновления в той же вкладке — выбранный отдел')
+      assert.equal(await deptTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'ГО', 'F5 в той же вкладке — выбранный отдел')
       assert.equal(await liveTotal(page), 6)
+      // Вход из меню: хаб «Договоры и ДС» → «Реестр по договорам» (новая запись истории) — «ОС и ГО».
+      await page.evaluate(() => window.__navigate('/contracts'))
+      await page.locator('.contracts-hub .thub-card', { hasText: 'Реестр по договорам' }).locator('.thub-btn').click()
+      await page.locator('.contracts-table tbody tr.contract-row').first().waitFor()
+      assert.equal(await deptTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'ОС и ГО', 'вход из хаба — снова «ОС и ГО»')
+      assert.equal(await liveTotal(page), 24)
+      // «Назад» к прежней записи реестра возвращает её вид.
+      await page.evaluate(() => window.__navigate(-1))
+      await page.locator('.contracts-hub').waitFor()
+      await page.evaluate(() => window.__navigate(-1))
+      await page.locator('.contracts-table tbody tr.contract-row').first().waitFor()
+      assert.equal(await deptTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'ГО', '«Назад» — отдел той записи')
       const fresh = await open()
       try {
         assert.equal(await deptTrigger(fresh.page).innerText().then((t) => t.replace('▾', '').trim()), 'ОС и ГО', 'новая вкладка — «ОС и ГО»')

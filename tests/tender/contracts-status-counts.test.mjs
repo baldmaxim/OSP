@@ -11,6 +11,7 @@ import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+import { stubDocumentPath } from './lib/doc-load-stub.mjs'
 
 const launch = browserLaunchOptions()
 const BASE = 'route=/contracts/registry&contracts=30&contractsMixed=1&latency=0'
@@ -34,6 +35,8 @@ describe('Договоры и ДС: числа статусов и итог на
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
+    // Адрес «документа» при загрузке — реестр: от него зависит, восстанавливается ли вид при F5 (lib/doc-load-stub.mjs).
+    await page.addInitScript(stubDocumentPath, '/contracts/registry')
     // Прежняя память вида документа: реестр её не читает и убирает.
     await page.addInitScript(() => { try { localStorage.setItem('contracts-doc-kind', 'amendments') } catch { /* нет */ } })
     await page.goto(`${stand.url}?${BASE}`)
@@ -127,14 +130,25 @@ describe('Договоры и ДС: числа статусов и итог на
       await page.getByText('Нет удалённых договоров.', { exact: true }).waitFor()
       assert.equal(await rows.count(), 0)
 
-      // Выбор статуса входит в вид реестра на время вкладки (sessionStorage, с 21.12.2026 — для возврата из карточки): после обновления в
-      // этой же вкладке он на месте, в новой вкладке — все статусы (tests/tender/contracts-registry-view.test.mjs).
+      // Выбор статуса входит в вид реестра на время вкладки (sessionStorage, с 21.12.2026): обновление страницы (F5) его сохраняет, а
+      // каждый новый вход — из меню, хаба, ссылки, в новой вкладке — все статусы (решение 11.11.2026; подробнее —
+      // tests/tender/contracts-registry-view.test.mjs).
       await page.reload()
       await page.getByText('Нет удалённых договоров.', { exact: true }).waitFor({ timeout: 60000 })
-      assert.equal(await tab('deleted').getAttribute('aria-pressed'), 'true')
-      await tab('deleted').click()
+      assert.equal(await tab('deleted').getAttribute('aria-pressed'), 'true', 'F5 в той же вкладке — выбранный статус')
+      // Вход из меню: хаб «Договоры и ДС» → «Реестр по договорам» — все статусы; числа на кнопках те же, что у чистого реестра.
+      await page.evaluate(() => window.__navigate('/contracts'))
+      await page.locator('.contracts-hub .thub-card', { hasText: 'Реестр по договорам' }).locator('.thub-btn').click()
       await rows.first().waitFor({ timeout: 60000 })
-      assert.equal(await tab('deleted').getAttribute('aria-pressed'), 'false')
+      assert.equal(await tab('deleted').getAttribute('aria-pressed'), 'false', 'вход из хаба — все статусы')
+      assert.equal(await page.locator('.cr-status-chip[aria-pressed="true"]').count(), 0)
+      assert.deepEqual(await counts(page), { in_work: 25, paused: 0, completed: 5, deleted: 0 })
+      // «Назад» к прежней записи реестра возвращает её статус.
+      await page.evaluate(() => window.__navigate(-1))
+      await page.locator('.contracts-hub').waitFor()
+      await page.evaluate(() => window.__navigate(-1))
+      await page.getByText('Нет удалённых договоров.', { exact: true }).waitFor({ timeout: 60000 })
+      assert.equal(await tab('deleted').getAttribute('aria-pressed'), 'true', '«Назад» — статус той записи')
       const fresh = await open()
       try {
         assert.equal(await fresh.page.locator('.cr-status-chip[aria-pressed="true"]').count(), 0, 'новая вкладка — все статусы')
