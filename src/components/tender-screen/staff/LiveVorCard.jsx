@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { estimat } from '../../../api/estimat'
 import { ESTIMAT_ERROR_TEXT } from '../../../api/estimatClient'
 import { useEstimatLiveDetail } from '../../../hooks/useEstimatLive'
-import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, observedPublication, liveScopeDenied, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext, sameLiveDetailState } from '../../../utils/estimatLiveUiModel'
+import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, observedPublication, liveScopeDenied, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext, sameLiveDetailState, estimatUnitWarning, releaseOriginLabel, releaseHeaderHint } from '../../../utils/estimatLiveUiModel'
 import { downloadSignedFile } from '../../FileDownload'
 import { releaseFileName } from '../../../utils/liveVorXlsx'
 import { releaseView } from '../../../utils/estimatReleaseView'
@@ -11,6 +11,7 @@ import './LiveVor.css'
 
 const lower = value => String(value ?? '').toLowerCase()
 const dt = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
+const dateOnly = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleDateString('ru-RU') : ''
 const num = value => value == null ? '—' : Number(value).toLocaleString('ru-RU', { maximumFractionDigits: 15 })
 const plural = (n, forms) => forms[n % 100 >= 11 && n % 100 <= 14 ? 2 : n % 10 === 1 ? 0 : n % 10 >= 2 && n % 10 <= 4 ? 1 : 2]
 const fieldLabels = {
@@ -37,6 +38,16 @@ function showValue(value) {
 export function LiveBadge({ link,intervalSec,now }) {
   const badge = liveBadge(link,intervalSec,now)
   return <span className={`lv-badge lv-${badge.tone}`}>{badge.text}</span>
+}
+// Происхождение выпуска: «Книга EstiMat» у новых выпусков (estimat-book-1), у прежних — без подписи.
+function ReleaseOrigin({ release }) {
+  const label = releaseOriginLabel(release)
+  return label ? <span className="lv-badge lv-muted lv-origin">{label}</span> : null
+}
+// Шапка книги читается в момент выпуска; повтор готового выпуска того же состава отдаёт прежний файл.
+function ReleaseHeaderHint({ release }) {
+  const hint = releaseHeaderHint(release, dateOnly(release?.createdAt))
+  return hint ? <div className="lv-note lv-header-hint">{hint}</div> : null
 }
 function ChangeValues({ changes = [] }) {
   return changes.length > 0 && <ul className="lv-changes">{changes.map(c => (
@@ -203,6 +214,9 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
   const release = actions.releaseRecord
   const blockReleaseActions=!!blockedReleaseLinks?.has(link?.linkId)
   const currentContent = contextValid?detail.data?.content:null
+  // Разные единицы у одного наименования: справочник книги EstiMat берёт первую. Предупреждение, не блокировка.
+  const unitWarning = useMemo(() => estimatUnitWarning(currentContent), [currentContent])
+  const bookNoteId = `lv-book-note-${slot.slotId}`
   const freshContent = detailSettled && freshLiveDetail(summary, slot, link, detail.data, now)
   const shownPrices = !summaryLoading && canPrices && freshContent && canShowLivePrices(summary,slot,link,detail.data,now) ? detail.data.prices : null
   const notify=(value)=>{if(alive.current)setMessage(value);onActionMessage?.(value)}
@@ -320,7 +334,8 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
         <dt>Состав EstiMat</dt>
         <dd><LiveBadge link={currentContent && contextValid && detailSettled && !freshContent ? { ...link, fresh: false } : link} intervalSec={summary.intervalSec} now={now}/></dd>
         {link?.source?.okAt && <dd className="lv-note">Успешная проверка {dt(link.source.okAt)}</dd>}
-        <dd className="lv-status-action"><button type="button" className={releasePrimary ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'} disabled={!actions.release} onClick={create}>Сформировать выпуск</button></dd>
+        {actions.releaseBookNote && <dd className="lv-note lv-release-reason" id={bookNoteId}>{actions.releaseBookNote}</dd>}
+        <dd className="lv-status-action"><button type="button" className={releasePrimary ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'} disabled={!actions.release} aria-describedby={actions.releaseBookNote ? bookNoteId : undefined} onClick={create}>Сформировать выпуск</button></dd>
       </div>
       <div className="lv-status lv-status-publication">
         <dt>Файл участникам</dt>
@@ -342,6 +357,7 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
         </button></dd>}
       </div>}
     </dl>
+    {unitWarning && <div className="lv-warn lv-unit-warning" role="note">{unitWarning}</div>}
     {link && <div className="lv-meta">
       <div><b>Источник:</b> ВОР EstiMat №{link.sourceVorNo} · {link.source?.name || link.sourceName}</div>
       <div><b>Связь получена:</b> {dt(link.linkedAt)}{link.linkedByName && ` · ${link.linkedByName}`}</div>
@@ -355,7 +371,8 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
       <button className="btn-secondary btn-sm" disabled={!actions.unlink} onClick={()=>window.confirm('Отвязать источник EstiMat? Загруженный состав и история выпусков сохранятся.') && run('unlink',signal=>estimat.unlink(link.linkId,slot.targetVersion,{signal}))}>Отвязать</button>
     </div>
     {release && <div className="lv-release">
-      <div><strong>Выпуск №{release.seq}</strong> · {dt(release.createdAt)}{release.createdByName && ` · ${release.createdByName}`}</div>
+      <div><strong>Выпуск №{release.seq}</strong> · {dt(release.createdAt)}{release.createdByName && ` · ${release.createdByName}`}<ReleaseOrigin release={release}/></div>
+      <ReleaseHeaderHint release={release}/>
       {summary.publicationReady!==true&&<div className="lv-warn">Схема публикации и загрузки выпуска недоступна.</div>}
       {summary.publicationReady===true&&summary.publicationEnabled===true&&summary.canPublish!==true&&summary.publicationStorageReady!==true&&<div className="lv-warn">Хранилище публикаций недоступно.</div>}
       {publicationReason(release) && <div className="lv-warn">{publicationReason(release)}</div>}
@@ -396,8 +413,9 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
       </>}
     </>}
     {history.length>0 && <div className="lv-history"><button className="btn-secondary btn-sm" aria-expanded={historyOpen} onClick={()=>setHistoryOpen(v=>!v)}>История выпусков ({history.length})</button>
-      {historyOpen && history.map(r=><div className="lv-history-row" key={r.releaseId}><span>№{r.seq} · {r.sourceName} · {dt(r.createdAt)}{r.publishedAt && ` · опубликован ${dt(r.publishedAt)}`}</span>
+      {historyOpen && history.map(r=><div className="lv-history-row" key={r.releaseId}><span>№{r.seq} · {r.sourceName} · {dt(r.createdAt)}{r.publishedAt && ` · опубликован ${dt(r.publishedAt)}`}<ReleaseOrigin release={r}/></span>
         <button className="btn-secondary btn-sm" onClick={()=>downloadRelease(r,{name:r.sourceName,vorNo:slot.links?.find(l=>l.linkId===r.linkId)?.sourceVorNo})}>Скачать</button>
+        <ReleaseHeaderHint release={r}/>
         {Array.isArray(r.publications)&&r.publications.length>0&&<div className="lv-note">Публикации: {r.publications.map(p=>dt(p.publishedAt)+(p.publicationId===slot.currentPublication?.publicationId?' (текущая)':'')).join('; ')}</div>}
         </div>)}</div> }
   </section>

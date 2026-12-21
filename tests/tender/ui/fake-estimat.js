@@ -20,11 +20,15 @@ changed.rows[0].materials.pop()
 changed.removed=[{itemId:changed.rows[1].id,mark:'dropped',description:changed.rows[1].description}]
 changed.rows.pop()
 const added={...structuredClone(original.rows[1]),id:uuid(50),description:'Добавленная работа',quantity:7,materials:[]}
+// unitConflict=1 — наименование в двух единицах (другое написание, другие пробелы и регистр): карточка предупреждает о справочнике книги.
+if(params.has('unitConflict')){added.description='ЖИВАЯ  штукатурка';added.unit='м3'}
 changed.rows.push(added)
 const slotId=uuid(1),linkId=uuid(2),releaseId=uuid(3),oldVersion=uuid(4)
 const slot2=uuid(5),link2=uuid(6),frozenSlot=uuid(7),frozenLink=uuid(8)
 const binding={projectId:original.projectId,liveEnabled:true}
-const release=(id,seq,token,over={})=>({releaseId:id,seq,contentToken:token,generatorVersion:'estimat-vor-1',fileSize:1000,createdAt:now,
+// generator=estimat-book-1 — выпуски книги EstiMat (подпись и подсказка в истории); без параметра — прежняя машинная книга.
+const generatorVersion=params.get('generator')||'estimat-vor-1'
+const release=(id,seq,token,over={})=>({releaseId:id,seq,contentToken:token,generatorVersion,fileSize:1000,createdAt:now,
   createdByName:'Сотрудник',publishedAt:null,publishedBy:null,s3DocumentId:null,publicationChecked:true,publicationError:null,empty:false,...over})
 const firstRelease=release(releaseId,1,original.contentToken,{publishedAt:now,s3DocumentId:uuid(99)})
 const source=(data,over={})=>({status:'ok',errorCode:null,checkedAt:now,okAt:now,contentToken:data.contentToken,hashSchemaVersion:4,
@@ -53,6 +57,10 @@ const projects=[{id:original.projectId,code:'П-1',name:'Проект А',boundO
   {id:uuid(80),code:'П-2',name:'Свободный проект',boundObjectId:null},{id:uuid(81),code:'П-3',name:'Занятой проект',boundObjectId:'obj-2',boundObjectName:'Объект Б'}]
 const state={summary,adminStatus,projects,calls:[],slotId,linkId,slot2,link2,frozenSlot,frozenLink,releaseId,oldVersion,
   nextRelease:{},fail:null,delay:null}
+// releaseBook=not_in_api|unknown — сводка сообщает, что книги ВОР в EstiMat нет или это не проверено: «Сформировать выпуск» и
+// «Сформировать все» неактивны. Режим publicationMode=old (старый сервер) убирает поле целиком.
+const releaseBookParam=params.get('releaseBook')
+if(releaseBookParam)summary.releaseBook=releaseBookParam
 // Раздельная готовность локального контура не зависит от ключа EstiMat.
 const publicationMode=params.get('publicationMode')
 if(publicationMode){
@@ -61,7 +69,7 @@ if(publicationMode){
   if(publicationMode==='schema-off')Object.assign(summary,{publicationReady:false,publicationEnabled:false,canPublish:false,canLoad:false})
   if(publicationMode==='storage-off')Object.assign(summary,{publicationStorageReady:false,canPublish:false})
   if(publicationMode==='readonly')Object.assign(summary,{readOnly:true,publicationEnabled:false,canPublish:false,canLoad:false})
-  if(publicationMode==='old')for(const key of ['publicationReady','publicationEnabled','publicationStorageReady','canPublish','canLoad'])delete summary[key]
+  if(publicationMode==='old')for(const key of ['publicationReady','publicationEnabled','publicationStorageReady','releaseBook','canPublish','canLoad'])delete summary[key]
 }
 const detailStatus=Number(params.get('detailStatus'))
 if(detailStatus)state.fail=c=>/\/links\/[^/]+\/live$/.test(c.path)?{status:detailStatus,code:detailStatus===503?'estimat_unavailable':detailStatus===404?'not_found':'forbidden'}:null

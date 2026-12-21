@@ -9,6 +9,8 @@ const safeDetails = value => {
     'currentEstimateVersion', 'publicationError', 'reason', 'retryAfter']) {
     if (typeof value[key] === 'string' && value[key].length <= 160 || Number.isFinite(value[key]) || value[key] === null) out[key] = value[key]
   }
+  // Номер строки листа «КП» из отказа unsupported_content — только целое ≥ 1 (иначе поле не передаётся).
+  if (Number.isSafeInteger(value.kpRow) && value.kpRow >= 1) out.kpRow = value.kpRow
   return out
 }
 export const ESTIMAT_ERROR_TEXT = {
@@ -25,17 +27,40 @@ export const ESTIMAT_ERROR_TEXT = {
   empty: 'Пустой выпуск нельзя опубликовать', bid_position_limits: 'Позиции не соответствуют ограничениям кабинета',
   invalid: 'Неверные данные запроса', rate_limited: 'Слишком часто — повторите позже',
   estimat_unavailable: 'EstiMat временно недоступен', db_error: 'Не удалось прочитать или сохранить данные',
+  // Выпуск из книги EstiMat (getVorBook).
+  unsupported_content: 'Состав нельзя сохранить без искажения',
+  book_too_heavy: 'Книга EstiMat слишком тяжела для кабинета подрядчика — разделите ВОР в EstiMat',
+  book_not_in_api: 'EstiMat пока не отдаёт книгу ВОР — выпуск недоступен',
+  verification_failed: 'Не удалось проверить книгу EstiMat — повторите позже',
+  release_busy: 'Формируется другой выпуск — повторите позже',
 }
-function failure(status, body) {
-  const code = safeCode(body?.code)
-  const text = ESTIMAT_ERROR_TEXT[code] || (status === 409 ? ESTIMAT_ERROR_TEXT.conflict :
+// Причины отказа unsupported_content (details.reason) — наименование работы, которое читатель кабинета пропускает.
+const KP_REASON_TEXT = {
+  total_word: 'начинается с «Итого» или «Всего»', digits_only: 'только цифры', header_word: 'содержит слово «наименование»',
+}
+// «Строка N листа «КП»…» — только при целом kpRow ≥ 1 и известной причине; иначе общий текст отказа.
+function unsupportedContentText(details) {
+  const reason = typeof details?.reason === 'string' && Object.hasOwn(KP_REASON_TEXT, details.reason) ? KP_REASON_TEXT[details.reason] : null
+  if (!reason || !Number.isSafeInteger(details.kpRow) || details.kpRow < 1) return ESTIMAT_ERROR_TEXT.unsupported_content
+  return `Строка ${details.kpRow} листа «КП»: наименование не читается кабинетом подрядчика (${reason}) — измените его в EstiMat`
+}
+// Срок, который назвал EstiMat: целые секунды 1…120 (контракт); иное — текст без срока.
+const retrySeconds = details => Number.isSafeInteger(details?.retryAfter) && details.retryAfter >= 1 && details.retryAfter <= 120 ? details.retryAfter : null
+function errorText(status, code, details) {
+  if (code === 'unsupported_content') return unsupportedContentText(details)
+  if (code === 'estimat_unavailable' && retrySeconds(details)) return `EstiMat временно недоступен — повторите через ${retrySeconds(details)} с`
+  return (code && Object.hasOwn(ESTIMAT_ERROR_TEXT, code) && ESTIMAT_ERROR_TEXT[code]) || (status === 409 ? ESTIMAT_ERROR_TEXT.conflict :
     status === 403 ? ESTIMAT_ERROR_TEXT.forbidden : status === 429 ? ESTIMAT_ERROR_TEXT.rate_limited :
       status === 401 ? 'Сессия завершилась. Войдите снова' : status === 0 ? 'Не удалось связаться с сервером' :
         status === 404 && !code ? ESTIMAT_ERROR_TEXT.no_schema : 'Не удалось выполнить операцию EstiMat')
-  const error = new Error(text)
+}
+function failure(status, body) {
+  const code = safeCode(body?.code)
+  const details = safeDetails(body?.details)
+  const error = new Error(errorText(status, code, details))
   error.status = status
   error.code = code
-  error.details = safeDetails(body?.details)
+  error.details = details
   error.unavailable = status === 0 || (status === 404 && !code) || [502, 504].includes(status) ||
     ['no_schema', 'not_configured', 'integration_disabled', 'estimat_unavailable'].includes(code)
   return error

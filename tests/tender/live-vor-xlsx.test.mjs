@@ -6,13 +6,14 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import XLSX from 'xlsx-js-style'
-import { buildLiveVorWorkbook, formatReleaseBook, planLiveVorRows, releaseBookContent, releaseFileName } from '../../src/utils/liveVorXlsx.js'
-import { releaseArchiveTransform, releaseView, isVorWorkbookDoc } from '../../src/utils/estimatReleaseView.js'
+import { buildLiveVorWorkbook, formatReleaseBook, isReleaseSheetNames, planLiveVorRows, releaseBookContent, releaseFileName } from '../../src/utils/liveVorXlsx.js'
+import { releaseArchiveTransform, releaseDownloadTransform, releaseView, isVorWorkbookDoc } from '../../src/utils/estimatReleaseView.js'
 import { buildTenderArchive } from '../../src/utils/tenderFilesArchive.js'
 import { pricedVor } from '../../src/utils/bidVorArchive.js'
 import { bidKey } from '../../src/utils/bidPrice.js'
 import PizZip from 'pizzip'
 import { buildEstimatVorBook, createEstimatReleaseSnapshot } from '../../src/utils/estimatVorBook.js'
+import { bookSample, bookSamples } from './lib/estimat-book-samples.mjs'
 
 const work = (id, cat, type, place, extra = {}) => ({
   itemId: id, description: `Работа ${id}`, unit: 'м2', quantity: 12.5, costCategoryId: cat, costTypeId: type,
@@ -189,6 +190,59 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
     assert.ok(Math.abs(ws[`M${workRow}`].v - 100 * w.quantity) < 1e-6)
     const itogo = Object.keys(ws).find(k => /^D\d+$/.test(k) && ws[k].v === 'ИТОГО').slice(1)
     assert.ok(Math.abs(ws[`N${itogo}`].v - (matCost + 100 * w.quantity)) < 1e-6)
+  })
+
+  // Выпуск нового образца — книга EstiMat (getVorBook, generatorVersion 'estimat-book-1'): ОСП хранит и публикует её как есть,
+  // поэтому оформление пересобирает только машинную книгу прежних выпусков. Книга EstiMat узнаётся по именам листов — до чтения листов.
+  describe('книга EstiMat (getVorBook) не пересобирается', () => {
+    const sheetNames = bytes => XLSX.read(bytes, { type: 'buffer', bookSheets: true }).SheetNames
+    const same = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0
+
+    it('образцы: имена листов — не формы выпуска; releaseView, формат и преобразователи отдают null / исходный файл', async () => {
+      const samples = bookSamples()
+      assert.ok(samples.length >= 5, 'образцы книг на месте')
+      for (const { name, bytes } of samples) {
+        const names = sheetNames(bytes)
+        assert.ok(names.includes('КП') && names.includes('_ESTIMAT'), `${name}: книга EstiMat — листы «КП» и «_ESTIMAT»`)
+        assert.equal(isReleaseSheetNames(names), false, name)
+        assert.equal(await formatReleaseBook(bytes), null, name)
+        assert.equal(await releaseView(bytes), null, name)
+        const before = Buffer.from(bytes)
+        const blob = new Blob([bytes])
+        const out = await releaseDownloadTransform(blob, `ВОР ${name} — 0123abcd.xlsx`)
+        assert.equal(out.blob, blob, `${name}: тот же Blob`)
+        assert.equal(out.name, `ВОР ${name} — 0123abcd.xlsx`)
+        assert.ok(same(Buffer.from(await out.blob.arrayBuffer()), before), `${name}: байты те же`)
+        assert.equal(await releaseArchiveTransform({ path: `ВОР/ВОР ${name} — 0123abcd.xlsx` }, new Uint8Array(bytes)), null, name)
+      }
+    })
+
+    it('отказ по именам листов до чтения листов: книга с нечитаемыми листами не вызывает ошибки и не разбирается', async () => {
+      const { bytes } = bookSample('regular')
+      const zip = new PizZip(bytes)
+      const sheets = Object.keys(zip.files).filter(n => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))
+      assert.ok(sheets.length >= 5, 'листов книги')
+      for (const n of sheets) zip.file(n, '<не xml &&& <<')
+      const broken = zip.generate({ type: 'uint8array' })
+      assert.deepEqual(sheetNames(broken), sheetNames(bytes))
+      assert.equal(await formatReleaseBook(broken), null)
+      assert.equal(await releaseView(broken), null)
+      // Для сравнения: машинная книга прежних выпусков узнаётся по тем же именам листов — её и пересобирает оформление.
+      const data = JSON.parse(fs.readFileSync(new URL('../../integration/osp-tender/samples/content-200-regular.json', import.meta.url), 'utf8')).response.body.data
+      assert.equal(isReleaseSheetNames(sheetNames(buildEstimatVorBook(createEstimatReleaseSnapshot(data)))), true)
+    })
+
+    it('имя скачивания — releaseFileName по названию и номеру ВОР из состава того же снимка', () => {
+      const createdAt = new Date(2026, 11, 21, 12, 0).toISOString()
+      for (const { name, content } of bookSamples()) {
+        const data = content.data
+        const expected = releaseFileName({ name: data.name, vorNo: data.vorNo, seq: 3, createdAt })
+        assert.match(expected, /^ВОР .+ — EstiMat №\d+ — выпуск 3 от 21\.12\.2026\.xlsx$/, name)
+        assert.ok(!/[\\/:*?"<>|]/.test(expected), `${name}: в имени файла нет запрещённых символов`)
+        // Без номера выпуска (нет записи выпуска) — имя без «выпуск N»; запасное имя карточки собирается тем же помощником.
+        assert.equal(releaseFileName({ name: data.name, vorNo: data.vorNo }), expected.replace(' — выпуск 3 от 21.12.2026', ''), name)
+      }
+    })
   })
 
   it('имя файла выпуска: название, EstiMat №, выпуск и дата; «ВОР» не дублируется', () => {
