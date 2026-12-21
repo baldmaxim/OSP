@@ -876,6 +876,9 @@ describe('внешний API «Контрагенты»: загрузка выг
     assert.ok(released, 'после обрыва бюджет освобождён')
     // 4. Ответ освобождает резерв: два файла по 20 МиБ подряд при бюджете 30 МиБ (оба идут целиком, второй — после ответа на первый).
     for (let i = 0; i < 2; i++) assert.equal((await upload(K.import3, junk(20 * MIB, 10 + i), { target: small })).status, 202, `файл ${i}`)
+    // К шагу 5 у ключа K.import3 ≈ 46 МиБ мусорных заданий (шаги 3 и 4); новый файл на весь предел (25 МиБ) не помещается в квоту ключа (60 МиБ),
+    // пока воркер их не закрыл. Бюджет тела здесь ни при чём — ждём пустую очередь, иначе исход зависит от скорости воркера (429 вместо 202).
+    await idle()
     // 5. Ошибка чтения: заявлено 10 МиБ, передано меньше и сокет закрыт — резерв освобождён.
     const cut = raw(small, { key: K.import, declared: 10 * MIB, sendBytes: 2 * MIB })
     await sleep(200)
@@ -883,6 +886,7 @@ describe('внешний API «Контрагенты»: загрузка выг
     await sleep(100)
     assert.equal((await upload(K.import3, junk(25 * MIB, 7), { target: small })).status, 202, 'после обрыва поместился файл на весь предел')
     // 6. Отказ до тела (неверный тип) резерва не занимает.
+    await idle() // файл шага 5 (25 МиБ) мог ещё лежать в очереди; вместе с новым — 50 МиБ из 60 квоты ключа, но исход не должен зависеть от воркера
     await refusedBeforeBody(small, K.import, 415, 'OSP_UNSUPPORTED_MEDIA_TYPE', { type: 'text/plain', declared: 25 * MIB })
     assert.equal((await upload(K.import3, junk(25 * MIB, 8), { target: small })).status, 202)
     const log = await calls(K.import2)

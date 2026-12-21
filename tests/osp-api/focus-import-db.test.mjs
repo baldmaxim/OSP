@@ -466,17 +466,23 @@ describe('очередь и воркер «Контур.Фокус» на нас
       const ghost = (await one(`select gen_random_uuid() as id`)).id
       await assert.rejects(put(ctx.focus, { ...mk(), owner: userOwner(ghost) }), (e) => e.code === 'user_invalid')
       assert.equal(await countJobs(), 0)
-      const bad = async (owner, why) => {
+      // onRead: форма негодна и для чтения (тип и id); иначе чтению хватает { type, id }, а поля входа не проверяются и игнорируются.
+      const bad = async (owner, why, { onRead = false } = {}) => {
         const buf = book(mk().rows)
         await assert.rejects(ctx.focus.enqueue({ owner, fileName: 'a.xlsx', reportDate: '2026-12-10', bytes: buf, sha256: sha(buf) }), (e) => e.code === 'invalid_request' && e.why === why, why)
-        await assert.rejects(ctx.focus.getJob({ owner, jobId: ghost }), (e) => e.code === 'invalid_request' && e.why === why, `getJob: ${why}`)
-        await assert.rejects(ctx.store.findJobByKey({ owner, idempotencyKey: 'к' }), (e) => e.code === 'invalid_request' && e.why === why, `findJobByKey: ${why}`)
+        if (onRead) {
+          await assert.rejects(ctx.focus.getJob({ owner, jobId: ghost }), (e) => e.code === 'invalid_request' && e.why === why, `getJob: ${why}`)
+          await assert.rejects(ctx.store.findJobByKey({ owner, idempotencyKey: 'к' }), (e) => e.code === 'invalid_request' && e.why === why, `findJobByKey: ${why}`)
+        } else {
+          assert.equal(await ctx.focus.getJob({ owner, jobId: ghost }), null, `getJob: ${why}`)
+          assert.equal(await ctx.store.findJobByKey({ owner, idempotencyKey: 'к' }), null, `findJobByKey: ${why}`)
+        }
       }
-      await bad(undefined, 'owner')
-      await bad(null, 'owner')
-      await bad({ type: 'service', id: userA }, 'owner')
-      await bad({ type: 'apiKey', id: 'не-uuid' }, 'api_key_id')
-      await bad({ type: 'user', id: 'не-uuid', authSource: 'password' }, 'user_id')
+      await bad(undefined, 'owner', { onRead: true })
+      await bad(null, 'owner', { onRead: true })
+      await bad({ type: 'service', id: userA }, 'owner', { onRead: true })
+      await bad({ type: 'apiKey', id: 'не-uuid' }, 'api_key_id', { onRead: true })
+      await bad({ type: 'user', id: 'не-uuid', authSource: 'password' }, 'user_id', { onRead: true })
       await bad({ type: 'user', id: userA }, 'owner_auth_source')
       await bad({ type: 'user', id: userA, authSource: 'sso' }, 'owner_auth_source')
       await bad(ssoOwner(userA, { kcIssuer: '' }), 'owner_kc_issuer')
@@ -517,10 +523,51 @@ describe('очередь и воркер «Контур.Фокус» на нас
     it('потеря подтверждения COMMIT: задание сотрудника с ключом повтора находится по владельцу и ключу, без ключа — commit_uncertain', async () => {
       const lossy = { ...app, write: async (who, fn, opts) => { await app.write(who, fn, opts); throw Object.assign(new Error('ack lost'), { code: DB_COMMIT_UNCERTAIN }) } }
       const ctx = makeFocus({ db: lossy })
-      const withKey = await put(ctx.focus, { ...mk(), owner: userOwner(userA), idem: 'коммит-1' })
+      // Чужие владельцы с тем же ключом повтора и тем же отпечатком (те же байты, дата и имя): восстановление обязано вернуть своё задание.
+      const buf = book(mk().rows)
+      const foreign = [await put(makeFocus().focus, { bytes: buf, owner: userOwner(userB), idem: 'коммит-1' }), await put(makeFocus().focus, { bytes: buf, idem: 'коммит-1' })]
+      const withKey = await put(ctx.focus, { bytes: buf, owner: userOwner(userA), idem: 'коммит-1' })
       assert.equal(withKey.status, 'created')
+      assert.ok(!foreign.some((f) => f.jobId === withKey.jobId), 'свой jobId, а не чужой с тем же ключом и отпечатком')
+      assert.equal((await jobRow(withKey.jobId)).user_id, userA)
       assert.deepEqual(await ctx.store.findJobByKey({ owner: userOwner(userA), idempotencyKey: 'коммит-1' }), { jobId: withKey.jobId, status: 'queued' })
       await assert.rejects(put(ctx.focus, { ...mk(), owner: userOwner(userA) }), (e) => e.code === 'commit_uncertain')
+    })
+
+    it('чтение по краткому владельцу { type, id }: задание входа СУ-10 читается и находится без издателя, субъекта и допуска; чужой id — «не найдено»', async () => {
+      const ctx = makeFocus()
+      const sso = ssoOwner(userA)
+      const a = await put(ctx.focus, { ...mk(), owner: sso, idem: 'краткая-форма' })
+      const pw = await put(ctx.focus, { ...mk(), owner: userOwner(userB), idem: 'краткая-форма' })
+      const k = await put(ctx.focus, { ...mk(), idem: 'краткая-форма' })
+      const short = (type, id) => ({ type, id })
+      for (const [owner, job] of [[short('user', userA), a], [short('user', userB), pw], [short('apiKey', keyId), k], [sso, a]]) {
+        assert.equal((await ctx.focus.getJob({ owner, jobId: job.jobId })).id, job.jobId, JSON.stringify(owner))
+        assert.deepEqual(await ctx.store.findJobByKey({ owner, idempotencyKey: 'краткая-форма' }), { jobId: job.jobId, status: 'queued' }, JSON.stringify(owner))
+      }
+      // Чужой id (и тот же id другого типа) — «не найдено»; лишние поля не расширяют доступ.
+      assert.equal(await ctx.focus.getJob({ owner: short('user', userB), jobId: a.jobId }), null)
+      assert.equal(await ctx.focus.getJob({ owner: short('apiKey', userA), jobId: a.jobId }), null)
+      assert.equal(await ctx.store.findJobByKey({ owner: { ...short('user', userB), kcSubject: sso.kcSubject, accessGrant: sso.accessGrant }, idempotencyKey: 'краткая-форма' }).then((r) => r.jobId), pw.jobId)
+    })
+
+    it('взаимная блокировка (40P01) при постановке и применении — штатный busy: постановка отвечает busy и ничего не оставляет, применение повторяется без траты попытки', async () => {
+      const deadlockOnce = (match) => {
+        let fired = false
+        return (text_) => { if (!fired && match.test(text_)) { fired = true; throw Object.assign(new Error('deadlock detected'), { code: '40P01' }) } }
+      }
+      const enq = makeFocus({ db: hookedDb(deadlockOnce(/insert into osp_private\.counterparty_focus_import_jobs/i)) })
+      await assert.rejects(put(enq.focus, { ...mk(), owner: userOwner(userA) }), (e) => e.code === 'busy')
+      assert.equal(await countJobs(), 0, 'транзакция откатилась: задания нет')
+      assert.equal((await put(enq.focus, { ...mk(), owner: userOwner(userA) })).status, 'created', 'повтор проходит')
+      await q(`delete from osp_private.counterparty_focus_import_jobs`)
+      // Применение (задание ключа API): взаимная блокировка на записи карточек — повтор в процессе, попытка одна.
+      const card = await seedCard()
+      const apply = makeFocus({ db: hookedDb(deadlockOnce(/for no key update nowait/i)) })
+      const { jobId, stats } = await importFile(apply, { rows: [fileRow({ inn: card.inn })] })
+      assert.deepEqual(stats.outcomes, ['succeeded'])
+      assert.equal((await jobRow(jobId)).attempts, 1)
+      assert.ok((await cardRow(card.id)).focus_data)
     })
 
     it('таблица заданий: «ровно один владелец» и согласованность способа входа проверяет сама база', async () => {

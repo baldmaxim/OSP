@@ -37,6 +37,8 @@ const F = {
   check: file('migration', 'yandex', `${USER_JOBS}.check.sql`),
   backup: file('migration', 'backup', 'checks', `${USER_JOBS}.sql`),
   rollback: file('migration', 'rollback', `${USER_JOBS}_rollback.sql`),
+  focusRollback: file('migration', 'rollback', `${FOCUS}_rollback.sql`),
+  keysRollback: file('migration', 'rollback', `${KEYS}_rollback.sql`),
 }
 const JOBS = 'osp_private.counterparty_focus_import_jobs'
 // Названия пунктов проверки 20270401 (начало текста после OK/FAIL) — по ним видно, какой пункт покраснел.
@@ -95,6 +97,10 @@ describe('Контур.Фокус, очередь сотрудников: фай
     assert.match(rb, /LOCK TABLE osp_private\.counterparty_focus_import_jobs IN ACCESS EXCLUSIVE MODE/)
     assert.match(rb, /RAISE EXCEPTION 'Откат запрещён/)
     assert.match(read(F.rollback), /сначала этот откат, затем откат 20270330_counterparty_focus/)
+    // Откат 20270330 сам отказывает при расширенной очереди; откат 20270401 ставит прежнюю функцию журнала только поверх своей.
+    assert.match(read(F.focusRollback), /сначала выполните её откат/)
+    assert.match(read(F.focusRollback), /a\.attname = 'user_id'/)
+    assert.match(read(F.rollback), /prosrc LIKE '%_focus_import_job%'/)
   })
 })
 
@@ -186,6 +192,7 @@ describe('Контур.Фокус, очередь сотрудников: миг
 
   before(() => {
     ;({ db, tmp } = startFocusBaseStand())
+    S.defsBase = defs() // функция журнала до этапа 2 (20270121)
     // Проверка 20270401 без схемы этапа 2 (нет ни таблицы заданий, ни полей карточки): строки OK/FAIL, а не ошибка.
     S.checkNoSchema = fileOut(F.check)
     psqlAt(db.port, null, { file: F.focus })
@@ -436,5 +443,35 @@ describe('Контур.Фокус, очередь сотрудников: миг
     // Откат без заданий сотрудников проходит.
     fileOut(F.rollback)
     assert.equal(shape(), S.shapeStage2)
+  })
+
+  it('порядок откатов: откат 20270330 отказывает, пока очередь расширена 20270401, и ничего не меняет; после отката 20270401 проходит; повторный откат 20270401 функцию журнала не трогает', () => {
+    psqlAt(db.port, null, { file: F.migration })
+    const stage3 = shape()
+    const auditFn = defs().audit
+    // Неверный порядок: отказывает первым, даже когда есть и другие причины отказа (ключи «Контрагенты» и их журнал, данные отчётов).
+    const wrong = errOf(run(read(F.focusRollback)))
+    assert.match(wrong.message, /Откат запрещён: очередь заданий расширена миграцией 20270401_counterparty_focus_user_jobs.*сначала выполните её откат/)
+    assert.equal(shape(), stage3, 'отказ ничего не менял')
+    assert.equal(defs().audit, auditFn)
+    assert.equal(oks(fileOut(F.check)), 8)
+    // Верный порядок: 20270401 → 20270331 → 20270330.
+    internal(`DELETE FROM ${JOBS}`)
+    fileOut(F.rollback)
+    assert.equal(shape(), S.shapeStage2)
+    internal(`DELETE FROM osp_private.api_key_calls WHERE resource LIKE 'counterparties%';
+      DELETE FROM osp_private.api_keys WHERE scopes && ARRAY['counterparties_read', 'counterparties_focus_read', 'counterparties_focus_import']::text[];
+      UPDATE public.counterparties SET focus_data = NULL, focus_report_date = NULL, focus_imported_at = NULL, ogrn = NULL, full_name = NULL`)
+    fileOut(F.keysRollback)
+    fileOut(F.focusRollback)
+    assert.equal(sql(`select to_regclass('${JOBS}') is null`), 't', 'таблица заданий убрана откатом 20270330')
+    assert.equal(defs().audit, S.defsBase.audit, 'функция журнала — как в 20270121')
+    // Повторный откат 20270401 после отката 20270330: таблицы нет, функция журнала остаётся прежней (не 20270330), триггеры — тоже.
+    for (let i = 0; i < 2; i++) {
+      fileOut(F.rollback)
+      assert.equal(defs().audit, S.defsBase.audit, `повтор ${i + 1}: тело 20270330 поверх 20270121 не ставится`)
+      assert.equal(defs().auditTriggers, S.defsBase.auditTriggers)
+    }
+    assert.doesNotMatch(defs().audit, /_hidden_columns|_focus_import_job/)
   })
 })

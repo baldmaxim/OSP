@@ -31,7 +31,7 @@ BEGIN
   -- Столбца может не быть, если прежний запуск отката уже его убрал: тогда и заданий сотрудников нет.
   IF to_regclass('osp_private.counterparty_focus_import_jobs') IS NOT NULL
      AND EXISTS (SELECT 1 FROM pg_attribute a
-                  WHERE a.attrelid = 'osp_private.counterparty_focus_import_jobs'::regclass AND a.attname = 'user_id' AND a.attnum > 0 AND NOT a.attisdropped) THEN
+                  WHERE a.attrelid = to_regclass('osp_private.counterparty_focus_import_jobs') AND a.attname = 'user_id' AND a.attnum > 0 AND NOT a.attisdropped) THEN
     EXECUTE 'SELECT EXISTS (SELECT 1 FROM osp_private.counterparty_focus_import_jobs WHERE user_id IS NOT NULL)' INTO v_has;
     IF v_has THEN
       RAISE EXCEPTION 'Откат запрещён: в osp_private.counterparty_focus_import_jobs есть задания сотрудников; данные не удаляются (дождитесь срока хранения и уборки, не принимая новых)';
@@ -40,8 +40,13 @@ BEGIN
 END
 $$;
 
--- Журнал базы: функция — версия 20270330 (список исключённых столбцов из аргументов триггера, без ID задания импорта).
--- Привязка триггеров не меняется.
+-- Журнал базы: функция — версия 20270330 (список исключённых столбцов из аргументов триггера, без ID задания импорта); привязка триггеров не
+-- меняется. Заменяется ТОЛЬКО если сейчас стоит версия 20270401 (в теле есть _focus_import_job): после повторного запуска или после отката
+-- 20270330 (он уже вернул функцию 20270121) тело 20270330 поверх прежнего ставить нельзя.
+DO $audit$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('osp_private.data_audit_row()') AND p.prosrc LIKE '%_focus_import_job%') THEN
+    EXECUTE $fn$
 CREATE OR REPLACE FUNCTION osp_private.data_audit_row() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = public, pg_temp
@@ -80,6 +85,10 @@ BEGIN
   RETURN NULL;
 END
 $$;
+    $fn$;
+  END IF;
+END
+$audit$;
 
 -- Ограничения, индексы и поля сотрудника (заданий сотрудников нет — проверено выше). Без CASCADE: зависимости не скрываем.
 -- Внешний ключ на учётку уходит вместе со столбцом user_id.

@@ -8,6 +8,7 @@
 //   await store.enqueue({ owner, idempotencyKey|null, fileName, reportDate, bytes, sha256 }, { signal }) → { status: 'created'|'existing', jobId }
 //   await store.getJob({ owner, jobId, skipsAfter, skipsLimit })  → задание владельца или null (чужое и просроченное по сроку хранения — «не найдено»)
 //   await store.findJobByKey({ owner, idempotencyKey })           → { jobId, status } | null (в пределах владельца и срока хранения; приём может быть выключен)
+//   (чтение — по краткому владельцу { type, id }: способ входа и связь с СУ-10 нужны только постановке и применению)
 //   дальше — для воркера: hasWork, claim (отдаёт owner), apply, fail, requeue, extendLease, cleanup, outcome
 //
 // Ошибки — FocusImportError с машинным кодом (см. FOCUS_IMPORT_ERRORS). Всё, что пишется в базу, идёт через db.write(null, …):
@@ -28,7 +29,7 @@ export const FOCUS_IMPORT_ERRORS = Object.freeze({
   schema_missing: 'Схема «Контур.Фокус» ещё не применена (образ выложен до migrate)',
   conflict: 'Тот же ключ повтора использован с другими данными',
   quota: 'Очередь импорта заполнена (err.scope: key — для этого ключа, user — для этого сотрудника, queue — для всей очереди)',
-  busy: 'База занята (блокировка не получена вовремя), повторите позже',
+  busy: 'База занята (блокировка не получена вовремя или взаимная блокировка), повторите позже',
   invalid_request: 'Неверные данные постановки',
   api_key_invalid: 'Ключ API не действует или у него нет права на импорт',
   user_invalid: 'Учётная запись сотрудника не найдена',
@@ -113,10 +114,19 @@ const chunks = (list, size) => {
 
 // Владелец задания: проверка и приведение к одному виду. Ошибка формы — invalid_request (why называет поле): владельца собирает код
 // маршрута из данных сессии или ключа, неверная форма — ошибка кода, а не клиента.
-export function normalizeFocusOwner(owner) {
+// read: true — владелец для чтения (getJob, findJobByKey): достаточно { type, id }; способ входа и связь с СУ-10 для выборки не нужны (читает
+// владелец по id, а не по входу), лишние поля игнорируются. Постановка и применение требуют полной формы.
+export function normalizeFocusOwner(owner, { read = false } = {}) {
   const bad = (why) => new FocusImportError('invalid_request', { why })
   if (!owner || typeof owner !== 'object') throw bad('owner')
   const uuid = (v) => typeof v === 'string' && UUID.test(v)
+  if (read) {
+    if (owner.type === 'apiKey' || owner.type === 'user') {
+      if (!uuid(owner.id)) throw bad(owner.type === 'apiKey' ? 'api_key_id' : 'user_id')
+      return { type: owner.type, id: owner.id }
+    }
+    throw bad('owner')
+  }
   if (owner.type === 'apiKey') {
     if (!uuid(owner.id)) throw bad('api_key_id')
     return { type: 'apiKey', id: owner.id }
@@ -158,14 +168,15 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     return (await tx.query('select id from auth.users where id = $1 for key share', [userId])).rowCount > 0
   }
 
-  // Любая ошибка базы «нет схемы» и «блокировка не получена» — коды хранилища; остальное — как есть (недоступность базы и т. п.).
+  // Любая ошибка базы «нет схемы», «блокировка не получена» (55P03) и «взаимная блокировка» (40P01: база откатила транзакцию, повтор безопасен) —
+  // коды хранилища (busy — штатный повтор позже); остальное — как есть (недоступность базы и т. п.).
   async function guarded(fn) {
     try {
       return await fn()
     } catch (err) {
       if (err instanceof FocusImportError) throw err
       if (SCHEMA_CODES.has(String(err?.code || ''))) throw new FocusImportError('schema_missing')
-      if (err?.code === '55P03') throw new FocusImportError('busy')
+      if (err?.code === '55P03' || err?.code === '40P01') throw new FocusImportError('busy')
       throw err
     }
   }
@@ -249,7 +260,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
   // ── Чтение задания владельцем ──────────────────────────────────────────────────────────────────────────
   // Только своё задание (тип и id владельца) и только в пределах срока хранения: срок проверяется в запросе, независимо от уборки.
   async function getJob({ owner: rawOwner, jobId, skipsAfter = 0, skipsLimit = 100 }) {
-    const owner = normalizeFocusOwner(rawOwner)
+    const owner = normalizeFocusOwner(rawOwner, { read: true })
     if (typeof jobId !== 'string' || !UUID.test(jobId)) return null
     const after = Number.isSafeInteger(skipsAfter) && skipsAfter > 0 ? skipsAfter : 0
     const limit = Number.isSafeInteger(skipsLimit) ? Math.min(Math.max(skipsLimit, 1), o.maxSkipsPage) : 100
@@ -287,7 +298,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
   // Задание владельца по ключу повтора: { jobId, status } или null. Работает при выключенном приёме (клиент, потерявший ответ на постановку,
   // находит своё задание и после выключения приёма); чужие ключи и задания вне срока хранения не видны.
   async function findJobByKey({ owner: rawOwner, idempotencyKey }) {
-    const owner = normalizeFocusOwner(rawOwner)
+    const owner = normalizeFocusOwner(rawOwner, { read: true })
     if (typeof idempotencyKey !== 'string' || idempotencyKey.length < 1 || idempotencyKey.length > 200) return null
     const row = await guarded(() => db.read(null, async (tx) => (await tx.query(
       `select id, status from ${JOBS} where ${OWNER_COL[owner.type]} = $1 and idempotency_key = $2 and ${RETAINED}`, [owner.id, idempotencyKey])).rows[0]))
@@ -442,6 +453,9 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
 
   // Задание сотрудника до воркера шага S3 этапа 3 (применение со свежими правами сотрудника, допуском СУ-10 и автором записи): ПРОМЕЖУТОЧНОЕ,
   // не выпускается. Задание закрывается отказом owner_unsupported с очисткой файла, карточки не трогаются. Заменяется веткой S3 в apply.
+  // Для S3: удаление учётки (каскад по user_id) держит строку учётки и ждёт строку задания, а применение держит строку задания; поэтому после
+  // неё нельзя ждать блокировку auth.users, прав и ролей — только читать без блокировки или брать FOR SHARE NOWAIT (иначе взаимная блокировка 40P01,
+  // которую guarded переводит в штатный busy, но лучше её не создавать).
   async function refuseUnsupportedOwner(tx, job) {
     const own = (await tx.query(`select id from ${JOBS} where id = $1 and ${LEASE_OK} for update`, [job.id, job.leaseToken])).rowCount
     if (!own) throw new FocusImportError('lease_lost')
