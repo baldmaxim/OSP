@@ -14,12 +14,13 @@ import { companyFieldState, fieldGroups, isCompanyField, sourceOf } from '../../
 // о компании подрядчик заполняет один раз: ответ пишется и в «Мою компанию» (bid_company_save — она же поправляет анкеты идущих
 // тендеров), и в анкету этого тендера. Без миграции — одна группа, как раньше.
 //
-// keepInput (экран тендера подрядчика, 12.2026): ввод не теряется. Поле, которое не записалось (отказ сервера), повторяется само через
-// RETRY_MS (кроме отказов, которые повтором не лечатся — приём закрыт, нет доступа), по «Повторить» и при следующей потере фокуса
-// (не только поле в состоянии «изменено»); не записанное при закрытии панели (уход к другому тендеру) пытается записаться. Без него —
-// как раньше: запись только по потере фокуса, повтора нет.
+// keepInput (экран тендера подрядчика, 12.2026): ввод не теряется. Поле, которое не записалось (отказ сервера), повторяется само при сбое
+// связи (кроме отказов, которые повтором не лечатся — приём закрыт, нет доступа): пауза растёт 3 → 6 → 12 → 30 → 30 с, всего пять
+// автоповторов, дальше — только «Повторить» и следующая потеря фокуса (не только у поля в состоянии «изменено»; любое такое действие
+// начинает счёт автоповторов заново). Плашка с ошибкой объявляется как alert только при первом сбое подряд, затем как status. Не записанное
+// при закрытии панели (уход к другому тендеру) пытается записаться. Без keepInput — как раньше: запись только по потере фокуса, повтора нет.
 
-const RETRY_MS = 3000
+const RETRY_DELAYS_MS = [3000, 6000, 12000, 30000, 30000]
 // Отказы, которые повтором не лечатся (приём закрыт, нет доступа, неверные данные): ждём человека, а не повторяем по таймеру.
 const PERMANENT_FORM = new Set(['42501', '22023', 'P0001', 'P0002'])
 
@@ -43,18 +44,21 @@ export default function BidFormPanel({
   live.current = { answers, status, fields }
   const retryTimer = useRef(null)
   const commitRef = useRef(null)
+  const autoRetries = useRef(0) // сколько автоповторов подряд уже было (сбрасывается успехом и любым действием человека)
+  const [failStreak, setFailStreak] = useState(0) // сколько записей подряд отказано: alert — только у первой
 
-  // Записать заново всё, что не записалось: поля в состоянии «не сохранено» — их текущими значениями.
-  const retryFailed = useCallback(() => {
+  // Записать заново всё, что не записалось: поля в состоянии «не сохранено» — их текущими значениями. auto — повтор по таймеру.
+  const retryFailed = useCallback((auto = false) => {
     clearTimeout(retryTimer.current)
     retryTimer.current = null
     const { answers: now, status: st } = live.current
     const patch = {}
     for (const [id, state] of Object.entries(st)) if (state === 'error') patch[id] = now[id] || ''
-    if (Object.keys(patch).length) commitRef.current(patch)
+    if (Object.keys(patch).length) commitRef.current(patch, auto === true)
   }, [])
 
-  const commit = async (patch) => {
+  const commit = async (patch, auto = false) => {
+    if (!auto) autoRetries.current = 0
     const ids = Object.keys(patch)
     setStatus((s) => ({ ...s, ...Object.fromEntries(ids.map((id) => [id, 'saving'])) }))
     setError('')
@@ -75,13 +79,20 @@ export default function BidFormPanel({
         })
       }
       setStatus((s) => ({ ...s, ...Object.fromEntries(ids.map((id) => [id, 'saved'])) }))
+      autoRetries.current = 0
+      setFailStreak(0)
     } catch (e) {
       setStatus((s) => ({ ...s, ...Object.fromEntries(ids.map((id) => [id, 'error'])) }))
       setError(e.message || String(e))
-      // Повтор сам — только при сбое связи; отказ, который повтором не лечится, ждёт «Повторить» или следующей правки.
-      if (keepInput && !PERMANENT_FORM.has(String(e?.code || ''))) {
+      setFailStreak((n) => n + 1)
+      // Повтор сам — только при сбое связи и не больше пяти раз с растущей паузой; отказ, который повтором не лечится, и исчерпанные
+      // автоповторы ждут «Повторить» или следующей потери фокуса.
+      if (keepInput && !PERMANENT_FORM.has(String(e?.code || '')) && autoRetries.current < RETRY_DELAYS_MS.length) {
         clearTimeout(retryTimer.current)
-        retryTimer.current = setTimeout(() => retryFailed(), RETRY_MS)
+        retryTimer.current = setTimeout(() => {
+          autoRetries.current += 1
+          retryFailed(true)
+        }, RETRY_DELAYS_MS[autoRetries.current])
       }
     }
   }
@@ -214,9 +225,9 @@ export default function BidFormPanel({
         )}
       </div>
       {(error || loadError) && (
-        <div className="bid-note is-warn" role={keepInput ? 'alert' : undefined}>
+        <div className="bid-note is-warn" role={keepInput ? (failStreak > 1 ? 'status' : 'alert') : undefined}>
           {error || loadError}
-          {keepInput && error && <> <button type="button" className="bid-link" onClick={retryFailed}>Повторить</button></>}
+          {keepInput && error && <> <button type="button" className="bid-link" onClick={() => retryFailed(false)}>Повторить</button></>}
         </div>
       )}
       {linked ? (

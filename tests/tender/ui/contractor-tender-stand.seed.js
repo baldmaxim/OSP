@@ -11,7 +11,7 @@
 //   ?openDocs=1 — у № 741 (без заявки) в базе лежат файлы: проверка, что экран их не читает.
 // Журналы: window.__bidCalls (вызовы функций), window.__tenderChanges (onTenderChange), window.__summaries (onSummary), window.__declined.
 // Сбои и задержки (тест ставит их на лету): window.__fail = { bid_rates_save: { times: 1, code: '42501', message: '…' }, bid_form_save: {…} } — первые
-// times вызовов отвечают отказом; window.__hold = { bid_rates_save: промис } — запись ждёт его выполнения.
+// times вызовов отвечают отказом (window.__refused — имена функций по порядку отказов); window.__hold = { bid_rates_save: промис } — запись ждёт его выполнения.
 import * as XLSX from 'xlsx'
 import { readBidFileBytes } from '../../../src/utils/bidVor'
 
@@ -147,6 +147,7 @@ const failure = (name) => {
   const f = window.__fail?.[name]
   if (!f || !(f.times > 0)) return null
   f.times -= 1
+  ;(window.__refused ||= []).push(name) // сколько отказов уже отдано (тест ждёт n-й)
   return { data: null, error: { code: f.code || '', message: f.message || 'Нет связи с сервером' } }
 }
 const held = async (name) => { if (window.__hold?.[name]) await window.__hold[name] }

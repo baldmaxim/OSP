@@ -27,7 +27,8 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
   })
 
   // Ошибки консоли браузера — отказ теста (expectErrors — те, что тест вызывает сам: сбой чтения итога).
-  async function open(query = '', { viewport = { width: 1500, height: 950 }, theme = null } = {}) {
+  // clock — часы страницы подменены (page.clock): паузы автоповтора проверяются прокруткой времени, без ожидания.
+  async function open(query = '', { viewport = { width: 1500, height: 950 }, theme = null, clock = false } = {}) {
     const context = await browser.newContext({ locale: 'ru-RU', viewport, acceptDownloads: true })
     if (theme) await context.addInitScript((t) => localStorage.setItem('theme', t), theme)
     await context.addInitScript(() => {
@@ -40,6 +41,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()) })
     page.on('dialog', (d) => d.accept())
+    if (clock) await page.clock.install()
     await page.goto(`${stand.url.replace('index.html', 'contractor-tender-stand.html')}?latency=0${query ? `&${query}` : ''}`)
     await page.locator('.tsc-head').waitFor({ timeout: 120000 })
     return { page, context, errors, close: () => context.close().catch(() => {}) }
@@ -360,8 +362,60 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     } finally { await close() }
   })
 
-  it('анкета: сбой связи — запись повторяется сама, без нажатий', async () => {
-    const { page, errors, close } = await open('s=participant')
+  it('анкета: сбой связи — запись повторяется сама с растущей паузой 3 → 6 → 12 → 30 → 30 с, не больше пяти раз; дальше только «Повторить»', async () => {
+    const { page, errors, close } = await open('s=participant', { clock: true })
+    try {
+      await openOffer(page)
+      await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
+      const field = page.locator('textarea#bid-f-f-visit')
+      await field.waitFor()
+      // Шесть отказов подряд (первая запись и пять автоповторов), седьмая попытка — по кнопке — проходит.
+      await page.evaluate(() => { window.__fail = { bid_form_save: { times: 6, message: 'Failed to fetch' } } })
+      await field.fill('Ответ после сбоя')
+      await field.blur()
+      const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
+      const note = page.locator('.bid-form .bid-note.is-warn')
+      const saves = async () => (await calls(page, 'bid_form_save')).length
+      // n-й отказ получен и показан (плашка и состояние поля), повтор по таймеру назначен.
+      const refused = async (n) => {
+        await page.waitForFunction((k) => (window.__refused || []).length >= k, n)
+        await page.waitForTimeout(200)
+        await row.locator('.bid-form-state.is-error').waitFor()
+        await note.waitFor()
+      }
+      // Время страницы идёт вперёд: до паузы повтора нет, после неё — ровно один.
+      const notYet = async (ms, n) => { await page.clock.fastForward(ms); await page.waitForTimeout(300); assert.equal(await saves(), n, `за ${ms} мс повтора ещё быть не должно`) }
+      const due = async (ms, n) => { await page.clock.fastForward(ms); await waitCalls(page, 'bid_form_save', n); await refused(n) }
+
+      await refused(1)
+      assert.equal(await note.getAttribute('role'), 'alert', 'первый сбой объявляется как alert')
+      await notYet(1000, 1)
+      await due(2500, 2) // пауза 3 с
+      assert.equal(await note.getAttribute('role'), 'status', 'повторные сбои — status, а не новый alert')
+      await notYet(4000, 2)
+      await due(2500, 3) // пауза 6 с
+      await notYet(8000, 3)
+      await due(5000, 4) // пауза 12 с
+      await notYet(20000, 4)
+      await due(11000, 5) // пауза 30 с
+      await notYet(20000, 5)
+      await due(11000, 6) // пауза 30 с — пятый и последний автоповтор
+      assert.equal(await note.getAttribute('role'), 'status')
+      // Автоповторов больше нет: сколько бы времени ни прошло.
+      await notYet(10 * 60 * 1000, 6)
+      assert.equal(await row.locator('.bid-form-state.is-error').count(), 1, 'ошибка остаётся на виду')
+      assert.equal(await page.locator('.bid-tab', { hasText: 'Анкета' }).locator('.bid-tab-warn').count(), 1, 'вкладка помечена')
+      // «Повторить» — работает и после последнего автоповтора.
+      await note.getByRole('button', { name: 'Повторить' }).click()
+      await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
+      assert.equal(await saves(), 7)
+      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Ответ после сбоя')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('анкета: успешный автоповтор записывает ответ без нажатий', async () => {
+    const { page, errors, close } = await open('s=participant', { clock: true })
     try {
       await openOffer(page)
       await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
@@ -372,6 +426,8 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       await field.blur()
       const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
       await row.locator('.bid-form-state.is-error').waitFor()
+      await page.waitForTimeout(200)
+      await page.clock.fastForward(3500)
       await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
       assert.equal((await calls(page, 'bid_form_save')).length, 2)
       assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Ответ после сбоя')
