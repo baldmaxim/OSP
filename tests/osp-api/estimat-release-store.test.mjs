@@ -159,7 +159,7 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
       assert.equal(await probe(),false,'книга скачивается без FIFO содержимого')
       assert.ok(opts.deadlineMs>0&&opts.deadlineMs<=45_000,'срок скачивания ≤ ESTIMAT_BOOK_TIMEOUT_MS')
       assert.equal(opts.canStart(),true)
-      bookReads++;calls.push(['book',opts.expectedToken])
+      bookReads++;calls.push(['book',opts.expectedToken]);pins.book.push(opts.deadlineMs)
       const data=contents.get(sourceVorId),entry=books.get(sourceVorId)??{},checkedAt=tick()
       await bookHook?.(sourceVorId,opts)
       if(entry.error)throw entry.error
@@ -168,10 +168,11 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
   }
   // Подставная проверка: под FIFO содержимого, с обязательными hold/signal/deadlineAt; итог по умолчанию — «годится».
   const defaultCheck=async(bytes,expectation,opts)=>{
-    calls.push(['check',bytes.length]);checkLog.push({bytes,expectation,opts})
+    calls.push(['check',bytes.length]);checkLog.push({bytes,expectation,opts});pins.process.push(opts.deadlineAt-performance.now())
     assert.equal(typeof opts.hold,'function');assert.ok(Number.isFinite(opts.deadlineAt));assert.ok(opts.signal instanceof AbortSignal)
     return okSummary(expectation)
   }
+  const pins={book:[],process:[]} // сроки, фактически выданные скачиванию книги (мс) и процессу проверки (мс до deadlineAt)
   const log={info:(fields,text)=>journal.push(['info',fields,text]),warn:(fields,text)=>journal.push(['warn',fields,text])}
   const makeStore=(over={})=>createEstimatReleaseStore({db,liveStore,runtime,storage,checkBook:(...a)=>(checkHook??defaultCheck)(...a),log,
     now:()=>time,isReadOnly:()=>readOnly,intervalSec:60,memoryInfo:()=>({}),sleep:async ms=>{tick(ms)},...over})
@@ -537,7 +538,7 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
       ['заголовок книги ≠ токену',{token},{code:'source_changed',status:409,details:{currentContentToken:token}}],
       ['нет сохранённого отбора (409)',{error:fault({tenderError:'source_selection_unknown'})},{code:'source_selection_unknown',status:409}],
       ['ВОР не найдена (404)',{error:fault({tenderError:'source_not_found'})},{code:'source_not_found',status:409}],
-      ['пустое тело',{bytes:Buffer.alloc(0)},{code:'source_too_large',status:413}],
+      ['пустое тело',{bytes:Buffer.alloc(0)},{code:'estimat_unavailable',status:503}],
       ['тело больше ESTIMAT_BOOK_MAX_BYTES',{bytes:Buffer.concat([SIGNATURE,Buffer.alloc(runtime.config.bookMaxBytes-3)])},{code:'source_too_large',status:413}],
       ['тело — не zip',{bytes:Buffer.from('это не книга xlsx')},{code:'estimat_unavailable',status:503}],
     ]
@@ -569,6 +570,12 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
     f=await newLink();opts=params(f);b0=bookReads;const c0=checks()
     used=600
     await refusedRelease(f,opts,busy,{s});assert.equal(bookReads,b0+1,'книга скачана');assert.equal(checks(),c0,'проверка не запускалась')
+    used=100
+    // Резерв проверки — 480 МиБ процесса + 2 × размер книги: при used=380 доступно ≈ 516 МиБ — малая книга проходит, книга 30 МиБ (480+60) — нет.
+    used=380
+    f=await newLink();assert.equal((await form(f,params(f),U.edit,s)).httpStatus,201,'малая книга: резерв 480 МиБ помещается')
+    f=await newLink();opts=params(f);books.set(f.data.vorId,{bytes:Buffer.concat([SIGNATURE,Buffer.alloc(30*MiB-4)])});const c1=checks()
+    await refusedRelease(f,opts,busy,{s});assert.equal(checks(),c1,'проверка книги 30 МиБ не запускалась')
     used=100
     // После HEAD перед вторым /content действует прежний резерв: source_too_large, второго обращения нет.
     f=await newLink();opts=params(f);const n=reads,before=await pointers(f)
@@ -659,27 +666,32 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
       fs.rmSync(tmp,{recursive:true,force:true})
     }
   })
-  it('срок: остатка меньше резерва — отказ до запроса книги, до проверки и до PUT/HEAD; срок PUT/HEAD ограничен остатком',async()=>{
+  it('срок: нет времени — release_deadline до запроса книги, до запуска проверки и до PUT/HEAD; срок PUT/HEAD ограничен остатком',async()=>{
     const deadline=ms=>performance.now()+ms
-    const disabled=err=>assert.equal(err.code,'integration_disabled')
-    // 1) 60 с < RESERVE_AFTER_BOOK (70 с): книга не запрашивалась, ничего не сохранено.
+    const noTime=err=>{
+      assert.equal(err.code,'release_deadline');assert.equal(err.status,503);assert.equal(err.retryAfter,5);assert.equal(err.details,undefined)
+      assert.equal(err.message,'Не хватило времени сформировать выпуск — повторите позже')
+    }
+    // 1) Порог до запроса книги — RESERVE_AFTER_BOOK + MIN_BOOK_MS = 75 с: при 60 с книга не запрашивается, ничего не сохранено.
     let f=await newLink(),b0=bookReads,c0=checks()
-    await refusedRelease(f,params(f,{deadlineAt:deadline(60_000)}),disabled)
+    await refusedRelease(f,params(f,{deadlineAt:deadline(60_000)}),noTime)
     assert.equal(bookReads,b0,'книга не запрашивалась');assert.equal(checks(),c0)
-    // 2) Книга 30 МиБ: ожидаемое время проверки 2 с/МиБ = 60 с; при остатке 100 с на проверку остаётся 50 с — процесс не запускается.
-    f=await newLink();books.set(f.data.vorId,{bytes:Buffer.concat([SIGNATURE,Buffer.alloc(30*MiB-4)])})
-    b0=bookReads
-    await refusedRelease(f,params(f,{deadlineAt:deadline(100_000)}),disabled)
+    // 2) Книга 10 МиБ: ожидаемое время проверки 5 с/МиБ = 50 с. При остатке 90 с на проверку остаётся 40 с — процесс не запускается.
+    f=await newLink();books.set(f.data.vorId,{bytes:Buffer.concat([SIGNATURE,Buffer.alloc(10*MiB-4)])});b0=bookReads
+    await refusedRelease(f,params(f,{deadlineAt:deadline(90_000)}),noTime)
     assert.equal(bookReads,b0+1,'книга скачана');assert.equal(checks(),c0,'проверка не запускалась')
+    //    Контроль: при остатке 110 с (на проверку 60 ≥ 50) та же книга проверяется.
+    f=await newLink();books.set(f.data.vorId,{bytes:Buffer.concat([SIGNATURE,Buffer.alloc(10*MiB-4)])})
+    assert.equal((await form(f,params(f,{deadlineAt:deadline(110_000)}))).httpStatus,201);assert.equal(checks(),c0+1)
     // 3) Проверка заняла почти всё: остаток < RESERVE_AFTER_PUT (20 с) — отказ до PUT.
     f=await newLink()
     checkHook=async(_b,expectation)=>{skew+=85_000;return okSummary(expectation)}
-    try{await refusedRelease(f,params(f,{deadlineAt:deadline(100_000)}),disabled)}finally{checkHook=null;skew=0}
+    try{await refusedRelease(f,params(f,{deadlineAt:deadline(100_000)}),noTime)}finally{checkHook=null;skew=0}
     // 4) PUT занял время: HEAD уже нельзя уложить в резерв — отказ до HEAD; файл остаётся следом уборки.
     f=await newLink();const o0=(await one('select count(*)::int n from osp_private.estimat_release_orphans')).n
     putHook=()=>{skew+=85_000}
     try {
-      await assert.rejects(form(f,params(f,{deadlineAt:deadline(100_000)})),err=>{disabled(err);return true})
+      await assert.rejects(form(f,params(f,{deadlineAt:deadline(100_000)})),err=>{noTime(err);return true})
     } finally {putHook=null;skew=0}
     assert.equal((await releases(f))[0].status,'failed');assert.equal((await one('select count(*)::int n from osp_private.estimat_release_orphans')).n,o0+1)
     // 5) Срок PUT — min(PUT_MS, остаток − RESERVE_AFTER_PUT): при остатке ≈ 21 с вызов обрывается примерно через секунду, а не через 90 с.
@@ -693,6 +705,62 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
     const took=realNow()-began
     assert.ok(took>=400&&took<5_000,'PUT оборван по остатку, а не по PUT_MS: '+Math.round(took)+' мс')
     assert.equal((await releases(f))[0].status,'failed')
+    // 6) Сроки закреплены числами: скачивание — min(ESTIMAT_BOOK_TIMEOUT_MS, остаток − 70 с); процесс — min(120 с, остаток − 50 с).
+    const pin=async ms=>{
+      const g=await newLink();pins.book.length=pins.process.length=0
+      assert.equal((await form(g,params(g,ms===null?{}:{deadlineAt:deadline(ms)}))).httpStatus,201)
+      return {book:pins.book.at(-1),process:pins.process.at(-1)}
+    }
+    let got=await pin(100_000)
+    assert.ok(got.book<=30_000&&got.book>25_000,'остаток 100 с: книге ≤ 30 с (100 − 70), получила '+got.book)
+    assert.ok(got.process<=50_000&&got.process>45_000,'остаток 100 с: процессу ≤ 50 с (100 − 50), получил '+Math.round(got.process))
+    got=await pin(200_000)
+    assert.equal(got.book,45_000,'остаток 200 с: книге ESTIMAT_BOOK_TIMEOUT_MS')
+    assert.ok(got.process<=120_000&&got.process>115_000,'остаток 200 с: процессу ESTIMAT_BOOK_CHECK_TIMEOUT_MS, получил '+Math.round(got.process))
+    got=await pin(null)
+    assert.equal(got.book,45_000);assert.ok(got.process<=120_000&&got.process>115_000,'без срока операции — пределы настроек')
+  })
+  it('timeout проверки: book_too_heavy только при щедром сроке процесса (≥ 60 с и ≥ 2 × ожидаемого по размеру), memory — всегда',async()=>{
+    const timeoutVerdict=kind=>(_b,expectation)=>verdictOf(expectation,{ok:false,code:'verification_failed',mismatch:{kind},empty:null,publicationError:null})
+    const heavy=err=>{assert.equal(err.code,'book_too_heavy');assert.equal(err.status,422);assert.equal(err.details,undefined);assert.equal(err.retryAfter,undefined)}
+    const transient=err=>{assert.equal(err.code,'verification_failed');assert.equal(err.status,503);assert.equal(err.details,undefined)}
+    const big=n=>Buffer.concat([SIGNATURE,Buffer.alloc(n*MiB-4)])
+    const run=async(label,kind,{ms,megabytes},check)=>{
+      const f=await newLink();if(megabytes)books.set(f.data.vorId,{bytes:big(megabytes)});journal.length=0
+      checkHook=timeoutVerdict(kind)
+      try{await refusedRelease(f,params(f,ms===undefined?{}:{deadlineAt:performance.now()+ms}),check)}finally{checkHook=null}
+      const warn=journal.find(j=>j[0]==='warn')
+      assert.equal(warn[1].kind,kind,label);assert.ok(Number.isFinite(warn[1].processMs),label+': в журнале срок процесса')
+      return warn[1].processMs
+    }
+    // Малая книга: порог — max(60 с, 2 × 20 с) = 60 с. Остаток 200 с даёт процессу 120 с — «тяжёлая»; остаток 100 с — 50 с — временный отказ.
+    assert.ok(await run('щедрый срок','timeout',{ms:200_000},heavy)>=110_000)
+    assert.ok(await run('срок урезан остатком','timeout',{ms:100_000},transient)<=50_000)
+    assert.ok(await run('без срока операции','timeout',{},heavy)===120_000)
+    // Книга 11 МиБ: ожидаемое 55 с, порог 110 с. Остаток 150 с → процессу 100 с (временный отказ), 175 с → 120 с («тяжёлая»).
+    assert.ok(await run('11 МиБ, процессу 100 с','timeout',{ms:150_000,megabytes:11},transient)<110_000)
+    assert.ok(await run('11 МиБ, процессу 120 с','timeout',{ms:175_000,megabytes:11},heavy)>=110_000)
+    // memory доказывает тяжесть при любом сроке процесса.
+    assert.ok(await run('memory на коротком сроке','memory',{ms:100_000},heavy)<=50_000)
+    assert.ok(await run('memory без срока','memory',{},heavy)===120_000)
+  })
+  it('очередь содержимого занята дольше ожидания перед проверкой — release_busy, а не «EstiMat недоступен»; проверка не запускалась',async()=>{
+    const f=await newLink(),gate=deferred(),inside=deferred(),c0=checks()
+    let holder
+    // После скачивания книги очередь занимает чужая работа (привязка EstiMat или просмотр связи); остатка хватает лишь на ≈ 2 с ожидания.
+    bookHook=async()=>{
+      holder=base.withContent(async()=>{inside.resolve();await gate.promise})
+      await inside.promise;skew+=28_000
+    }
+    const began=realNow()
+    try {
+      await refusedRelease(f,params(f,{deadlineAt:performance.now()+100_000}),err=>{
+        assert.equal(err.code,'release_busy');assert.equal(err.status,503);assert.equal(err.retryAfter,5);assert.equal(err.details,undefined)
+      })
+    } finally {bookHook=null;skew=0;gate.resolve();await holder}
+    const took=realNow()-began
+    assert.ok(took>=1_000&&took<8_000,'ждали очередь в пределах остатка, а не CHECK_QUEUE_MS (15 с): '+Math.round(took)+' мс')
+    assert.equal(checks(),c0,'проверка не запускалась');assert.equal(await probe(),false)
   })
   it('отмена клиента во время проверки: процесс снимается, очередь содержимого и ресурс книг свободны только после close',async()=>{
     const f=await newLink(),opts=params(f),ac=new AbortController(),closed=deferred(),inCheck=deferred()

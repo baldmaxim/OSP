@@ -183,7 +183,7 @@ describe('Э7c: защищённые маршруты выпуска и увед
     assert.equal(r.statusCode,503);assert.equal(r.json().code,'estimat_unavailable');assert.equal(r.headers['retry-after'],'5');assert.equal(r.json().details,undefined)
     assert.doesNotMatch(r.body,/секрет/)
   })
-  it('книга слишком тяжела — 422 без повтора; verification_failed — 503 без деталей; «занято» — Retry-After 5, детали других кодов отброшены',async t=>{
+  it('книга слишком тяжела — 422 без повтора; verification_failed — 503 без деталей; «занято» и «не хватило времени» — Retry-After 5, детали других кодов отброшены',async t=>{
     const f=await harness(t),post=()=>f.request('POST',FORM,body)
     f.state.error=refuse('book_too_heavy',{kind:'memory',kpRow:9});let r=await post()
     assert.equal(r.statusCode,422,r.body)
@@ -196,6 +196,12 @@ describe('Э7c: защищённые маршруты выпуска и увед
       f.state.error=refuse(code,{retryAfter:99,kpRow:1});r=await post()
       assert.equal(r.headers['retry-after'],'5');assert.equal(r.json().details,undefined)
     }
+    // Не хватило времени: явная проверка остатка срока ядра; Retry-After 5, без details, отдельно от «интеграция отключена».
+    f.state.error=refuse('release_deadline',{kpRow:1,retryAfter:99});r=await post()
+    assert.equal(r.statusCode,503);assert.equal(r.headers['retry-after'],'5')
+    assert.deepEqual(r.json(),{code:'release_deadline',error:'Не хватило времени сформировать выпуск — повторите позже'})
+    f.state.error=refuse('integration_disabled');r=await post()
+    assert.equal(r.json().code,'integration_disabled');assert.equal(r.headers['retry-after'],undefined)
     f.state.error=refuse('release_busy');r=await post()
     assert.equal(r.statusCode,503);assert.deepEqual(r.json(),{code:'release_busy',error:'Формируется другой выпуск — повторите позже'})
     f.state.error=refuse('source_changed',{currentContentToken:NEW,kpRow:1});assert.deepEqual((await post()).json().details,{currentContentToken:NEW})

@@ -116,7 +116,12 @@ describe('Э8b: защищённое действие и сопоставлен�
     const missing=await f.request('GET',MAPPING);assert.equal(missing.statusCode,503);assert.deepEqual(missing.json(),{error:'mapping_schema_missing'})
   })
   it('лимит команд отдельный от GET и передаётся отмена истёкшего запроса',async t=>{
-    const f=await harness(t,{limit:1,operationMs:20});f.state.wait=signal=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(refuse('integration_disabled')),{once:true}))
+    const f=await harness(t,{limit:1,operationMs:20});// Таймер срока маршрута снят с учёта цикла событий (unref): ждущий обработчик сам держит цикл живым, иначе процесс теста завершается
+    // раньше срока и отменяет остальные тесты файла («Promise resolution is still pending…»).
+    f.state.wait=signal=>new Promise((_,reject)=>{
+      const keep=setInterval(()=>{},50)
+      signal.addEventListener('abort',()=>{clearInterval(keep);reject(refuse('integration_disabled'))},{once:true})
+    })
     assert.equal((await f.request('POST',PUBLISH,pubBody)).statusCode,503)
     assert.equal((await f.request('POST',LOAD,loadBody)).statusCode,429)
     assert.equal((await f.request('GET',MAPPING)).statusCode,200)
