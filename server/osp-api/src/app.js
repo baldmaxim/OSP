@@ -87,6 +87,7 @@ import { createOidc } from './lib/auth/oidc.js'
 import { createRecheck } from './lib/auth/oidcRecheck.js'
 import { createIdentity } from './lib/auth/identity.js'
 import { createKcAdmin } from './lib/auth/kcAdmin.js'
+import { createSsoCheckReadiness } from './lib/auth/ssoCheckReadiness.js'
 import { createAccessSync } from './lib/auth/accessSync.js'
 import { registerOidc, rewriteOidcUrl } from './routes/oidc.js'
 import { registerIdentityAdmin } from './routes/identityAdmin.js'
@@ -1066,9 +1067,15 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   if (config.focusImport?.userImport && !config.focusImport?.enabled) {
     app.log.warn({ reason: 'flag_off' }, 'focus import: OSP_FOCUS_USER_IMPORT=1 действует только вместе с OSP_FOCUS_IMPORT=1: приём файлов сотрудников выключен')
   }
+  // Готовность служебного канала СУ-10 — по живой пробе Admin API (шаг user_access), а не по наличию настроек: неверный секрет или нет права
+  // view-users дают «не готов» (приём — 503 OSP_SSO_CHECK_UNAVAILABLE до тела). Первая проба — при запуске, дальше раз в несколько минут.
+  // Нужна только при включённом приёме сотрудников: иначе к СУ-10 лишний раз не обращаемся.
+  const ssoReadiness = config.focusImport?.userImport === true && kcAdmin && o.issuer && orgs
+    ? createSsoCheckReadiness({ kcAdmin, log: app.log, ...deps.ssoReadiness }) : null
+  if (ssoReadiness) app.addHook('onReady', async () => ssoReadiness.start())
   registerCounterpartyFocus(app, {
-    db: estimatDb, sectionRights, limiters, isReadOnly, now: deps.now, userImport: config.focusImport?.userImport === true,
-    ssoCheckReady: Boolean(kcAdmin && o.issuer && orgs), options: deps.counterpartyFocus,
+    db: estimatDb, sectionRights, sessions, limiters, isReadOnly, now: deps.now, userImport: config.focusImport?.userImport === true,
+    ssoCheckReady: ssoReadiness ? () => ssoReadiness.ready() : false, options: deps.counterpartyFocus,
   })
   registerApiKeys(app, ctx)
   registerCovers(app, ctx)

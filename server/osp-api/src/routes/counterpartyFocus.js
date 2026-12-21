@@ -76,6 +76,7 @@ export const TEXT = Object.freeze({
   expectedUser: 'Укажите заголовок X-OSP-Expected-User: UUID сотрудника, выбравшего файл',
   mismatch: 'Сессия изменилась: войдите заново и повторите загрузку',
   reauth: 'Доступ к порталу через СУ-10 закрыт или обновился: войдите заново',
+  sessionRevoked: 'Сессия завершена — войдите заново',
   ssoCheck: 'Не удалось проверить доступ в СУ-10: повторите позже или обратитесь к администратору портала',
   rate: 'Слишком много загрузок — повторите через минуту',
   ownBudget: 'Вы уже передаёте файл предельного размера: дождитесь окончания передачи и повторите',
@@ -97,11 +98,12 @@ const KEY_QUERY = z.strictObject({ idempotencyKey: z.string().regex(IDEMPOTENCY_
 const EMPLOYEE = { require: 'employee', deny: 'Только сотрудники' }
 
 // db — своя база нового портала (null на старом: маршруты есть, но отвечают 503); sectionRights — кэш прав разделов (lib/sectionRights.js);
-// limiters — пределы загрузки сотрудника и общий бюджет (app.js); userImport — OSP_FOCUS_USER_IMPORT; ssoCheckReady — настроен ли служебный канал
-// СУ-10 для воркера (Admin API и правило организации): bool или функция.
+// limiters — пределы загрузки сотрудника и общий бюджет (app.js); userImport — OSP_FOCUS_USER_IMPORT; ssoCheckReady — готов ли служебный канал
+// СУ-10 для воркера (Admin API и правило организации): bool или функция (в том числе async) — app.js отдаёт результат живой пробы
+// (lib/auth/ssoCheckReadiness.js), а не наличие настроек; sessions — модуль сессий (повторная проверка сессии после тела).
 // options.schemaCheckMs — { ok, miss } (мс), как у внешнего API (тесты ставят 0); options.enqueueDeadlineMs — общий срок постановки.
 export function registerCounterpartyFocus(app, {
-  db = null, sectionRights = null, limiters, isReadOnly = () => false, now = Date.now, userImport = false, ssoCheckReady = false, options = {},
+  db = null, sectionRights = null, sessions = null, limiters, isReadOnly = () => false, now = Date.now, userImport = false, ssoCheckReady = false, options = {},
 }) {
   app.decorateRequest('focusUserUpload', null)
   const data = db ? createCounterpartiesData(db) : null
@@ -113,7 +115,7 @@ export function registerCounterpartyFocus(app, {
   const ownBusy = limiters.focusUserImportBusy
   const bodyTimeout = limiters.counterpartiesImportBodyTimeout
   const enqueueDeadlineMs = options.enqueueDeadlineMs ?? ENQUEUE_DEADLINE_MS
-  const ssoReady = () => (typeof ssoCheckReady === 'function' ? Boolean(ssoCheckReady()) : Boolean(ssoCheckReady))
+  const ssoReady = async () => (typeof ssoCheckReady === 'function' ? Boolean(await ssoCheckReady()) : Boolean(ssoCheckReady))
 
   const failWith = (reply, status, code, text, retry = null) => {
     sendError(reply, status, code, text, retry)
@@ -180,11 +182,43 @@ export function registerCounterpartyFocus(app, {
       if (dbFailure(request, reply, err, SCHEMA_MISSING)) return false
       throw err
     }
-    if (!link || String(link.userId).toLowerCase() !== String(who.userId).toLowerCase() || link.revokedAt !== null) {
+    if (!link || String(link.userId).toLowerCase() !== String(who.userId).toLowerCase()) {
+      failWith(reply, 403, 'OSP_SSO_REAUTH_REQUIRED', TEXT.reauth)
+      return false
+    }
+    // Колонок допуска в базе нет (образ выложен раньше migrate или 20270402 откатили): допуска нет, а принять задание, которое воркер не сможет
+    // подтвердить, нельзя — как при отсутствии схемы (после migrate заработает без перезапуска).
+    if (link.legacy) {
+      request.log.warn({ reason: 'grant_columns_missing' }, 'counterparty focus: приём отклонён — в базе нет колонок допуска СУ-10')
+      failWith(reply, 503, SCHEMA_MISSING, SCHEMA_MISSING_TEXT, RETRY_AFTER_SECONDS)
+      return false
+    }
+    if (link.revokedAt !== null) {
       failWith(reply, 403, 'OSP_SSO_REAUTH_REQUIRED', TEXT.reauth)
       return false
     }
     return { grant: link.grant }
+  }
+
+  // Сессия запроса ещё действует — свежим чтением базы по idHash: запись из кэша модуля сессий выбрасывается, и lookup идёт в базу. Закрыта (выход,
+  // отзыв по группе или организации, статус учётки, истечение) или принадлежит другой учётке → 401 OSP_SESSION_REVOKED (как у обычных маршрутов).
+  async function sessionAlive(request, reply) {
+    if (!sessions) return true
+    const { session, who } = request.auth
+    let fresh
+    try {
+      sessions.forget(session.idHash)
+      fresh = await sessions.lookup(session.token)
+    } catch (err) {
+      if (dbFailure(request, reply, err)) return false
+      throw err
+    }
+    if (!fresh || String(fresh.userId).toLowerCase() !== String(who.userId).toLowerCase()) {
+      request.log.warn({ reason: 'session_revoked' }, 'counterparty focus: сессия закрыта за время передачи файла')
+      failWith(reply, 401, 'OSP_SESSION_REVOKED', TEXT.sessionRevoked)
+      return false
+    }
+    return true
   }
 
   // ── Чтение отчёта карточки ──────────────────────────────────────────────────────────────────────────────
@@ -296,7 +330,7 @@ export function registerCounterpartyFocus(app, {
     if (!(await allowed(request, reply, 'edit', { fresh: true, schemaCode: SCHEMA_MISSING }))) return reply
     if (session.authSource === 'keycloak') {
       // Воркер подтверждает допуск живым вопросом к СУ-10: без служебного канала задание не принять (его не к чему применить).
-      if (!ssoReady()) {
+      if (!(await ssoReady())) {
         logRefusal('sso_check_unavailable')
         return failWith(reply, 503, 'OSP_SSO_CHECK_UNAVAILABLE', TEXT.ssoCheck, RETRY_AFTER_SECONDS)
       }
@@ -355,6 +389,8 @@ export function registerCounterpartyFocus(app, {
     const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
     // Право и допуск за время передачи файла могли измениться: решает состояние на момент постановки.
     if (!(await allowed(request, reply, 'edit', { fresh: true, schemaCode: SCHEMA_MISSING }))) return reply
+    // Сессию могли закрыть за время передачи файла (выход, отзыв, истечение): читается из базы, а не из кэша службы (его срок — секунды).
+    if (!(await sessionAlive(request, reply))) return reply
     const owner = { type: 'user', id: who.userId, authSource: session.authSource }
     if (session.authSource === 'keycloak') {
       const granted = await sessionGrant(request, reply)

@@ -8,7 +8,11 @@
 //     ожидаемая учётка (обе очереди без изменений), закрытый допуск и ненастроенный служебный канал СУ-10, неверные заголовки, предел загрузок;
 //   • обрыв клиента во время проверки сессии и во время передачи тела освобождает бюджет; право и допуск, отозванные за время передачи, проверяются заново;
 //   • 202 / 200 повтор / 409 конфликт / 429 квота, общие квоты и общий бюджет с внешним API, владелец задания сотрудника (пароль и СУ-10);
-//   • ход задания и поиск по ключу — только своё, при выключенном приёме доступны; Cache-Control: no-store; в журнале службы нет имени файла и ключа повтора.
+//   • ход задания и поиск по ключу — только своё, при выключенном приёме доступны; Cache-Control: no-store; в журнале службы нет имени файла и ключа повтора;
+//   • сквозное применение настоящего XLSX под учёткой службы с принудительными правилами по строкам (метки транзакции действуют): пароль и СУ-10 — succeeded, отчёт в
+//     карточке, автор в журнале базы — сотрудник, ID задания в журнале; право или допуск, отозванные после постановки, — actor_forbidden;
+//   • готовность служебного канала СУ-10 — по живой пробе Admin API, а не по наличию настроек (неверный секрет, нет права view-users — 503 до тела);
+//   • сессия, закрытая за время передачи файла, — 401, задания нет; база без колонок допуска (20270402) — приём сотрудника СУ-10 отвечает 503 OSP_SCHEMA_MISSING до тела.
 // Нужны зависимости сервера (npm ci --prefix server/osp-api) и PostgreSQL 17 (Docker: PG_TEST_MODE=docker). Без них набор пропускается — это не прохождение.
 import { describe, it, before, after, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -21,7 +25,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TestDatabase, pgAvailable } from '../psdc/lib/pg.mjs'
 import { SECRET, projectKey } from './lib/tokens.mjs'
-import { createFakeKeycloak } from './lib/fake-keycloak.mjs'
+import { createFakeKeycloak, orgGroup, userGroupsOf } from './lib/fake-keycloak.mjs'
+import { focusBook, text, num, STYLE, fakeInn10 } from './lib/focus-xlsx-builder.mjs'
 import { DEFAULT_LIMITS } from '../../server/osp-api/src/lib/limits.js'
 import { GUARD_CAPABILITY } from '../../server/osp-api/src/lib/dbProtectedColumns.js'
 
@@ -61,6 +66,17 @@ const U = {
   sso2: { id: '78787878-7878-4878-8878-787878787878', role: 'cp_edit', approved: true },
 }
 const KC = { sso: 'a7777777-7777-4777-8777-777777777777', sso2: 'a7878787-7878-4878-8878-787878787878' }
+const OWN_ORG = 'f0000000-0000-4000-8000-000000000001'
+const OWN_GROUP = orgGroup({ id: OWN_ORG, kind: 'own', name: 'СУ-10' })
+const member = (subject) => ({ id: subject, username: `${subject}@su10.test`, email: `${subject}@su10.test`, firstName: 'Тест', lastName: 'Тестов', enabled: true })
+// Вымышленные ИНН с верными контрольными цифрами: у каждого теста свои карточки.
+let innSeq = 0
+const nextInn = () => fakeInn10(String(993000000 + ++innSeq))
+// Строка выгрузки образца: деньги в тысячах рублей, значения вымышленные.
+const companyRow = ({ name, inn }) => ({
+  A: text(name), B: text(inn), E: text(`Общество «${name}»`), F: text('Действующая организация'), G: num('44197', STYLE.date), J: text('41.20'),
+  Y: num('2025'), Z: num('327500'), AA: num('125000'), AB: num('-310'), BD: text('Активность в течение года'),
+})
 
 const SETUP_SQL = `
 create role api_login login password '${DB_PASSWORD}';
@@ -71,8 +87,9 @@ ${read('migration', 'target', 'compat', 'auth.sql')}
 create schema osp_private;
 create function osp_private.bypass() returns boolean language sql stable
   as $$ select coalesce(pg_catalog.current_setting('application_name', true), '') = 'osp:internal' or coalesce(auth.role(), '') = 'service_role' $$;
+create table osp_private.data_audit_log (id bigserial primary key, table_name text, row_id uuid, op text, actor uuid, program text, changes jsonb);
 create function osp_private.data_audit_write(p_table text, p_row uuid, p_op text, p_actor uuid, p_program text, p_changes jsonb)
-  returns void language sql as $$ select $$;
+  returns void language sql as $$ insert into osp_private.data_audit_log (table_name, row_id, op, actor, program, changes) values (p_table, p_row, p_op, p_actor, p_program, p_changes) $$;
 create table auth.users (id uuid primary key, aud text, role text, email text, email_confirmed_at timestamptz,
   last_sign_in_at timestamptz, created_at timestamptz, updated_at timestamptz, raw_user_meta_data jsonb);
 create type counterparty_status as enum ('active', 'limited', 'blacklist', 'inactive');
@@ -106,6 +123,14 @@ ${read('migration', 'yandex', '20270330_counterparty_focus.sql')}
 ${read('migration', 'yandex', '20270331_api_keys_counterparties.sql')}
 ${read('migration', 'yandex', '20270401_counterparty_focus_user_jobs.sql')}
 ${read('migration', 'yandex', '20270402_identity_access_grants.sql')}
+-- Правила по строкам на таблицах прав (как на проде): читать их можно только под служебной отметкой, поэтому метка транзакции (tx.mark) в применении задания
+-- сотрудника — не формальность: без неё воркер не видит роль и права владельца.
+alter table public.user_roles enable row level security; alter table public.user_roles force row level security;
+create policy osp_internal on public.user_roles for all to public using ((select osp_private.bypass())) with check ((select osp_private.bypass()));
+alter table public.role_permissions enable row level security; alter table public.role_permissions force row level security;
+create policy osp_internal on public.role_permissions for all to public using ((select osp_private.bypass())) with check ((select osp_private.bypass()));
+alter table public.superadmins enable row level security; alter table public.superadmins force row level security;
+create policy osp_internal on public.superadmins for all to public using ((select osp_private.bypass())) with check ((select osp_private.bypass()));
 `
 
 describe('внутренний API «Контур.Фокус»: маршруты сотрудников на настоящей службе и базе', { skip, timeout: 1800000 }, () => {
@@ -126,7 +151,7 @@ describe('внутренний API «Контур.Фокус»: маршруты
   let logs = []
   let parseGate = null // не null — разбор ждёт (задания остаются активными)
   const K = {}
-  const hooks = { before: null, fake: null } // подмена базы: задержка запроса и подставной ответ
+  const hooks = { before: null, fake: null, kcFetch: null } // подмена базы (задержка запроса, подставной ответ) и ответов СУ-10 (kcFetch → Response | undefined)
 
   const sql = (query) => pgdb.exec(`set role api_login;\n${query}`).trim()
   const internal = (query) => sql(`set application_name = 'osp:internal';\n${query}`).split('\n').filter(Boolean).at(-1) ?? ''
@@ -189,7 +214,9 @@ describe('внутренний API «Контур.Фокус»: маршруты
         ...(oidc ? { oidc } : {}),
       },
       deps: {
-        ...defaultDeps, ...(createDb ? { createDb } : {}), ...(authMode === 'keycloak' ? { oidcFetch: kc.fetch } : {}),
+        ...defaultDeps, ...(createDb ? { createDb } : {}), ...(authMode === 'keycloak' ? { oidcFetch: (input, init) => hooks.kcFetch?.(input, init) ?? kc.fetch(input, init) } : {}),
+        // Готовность служебного канала СУ-10 — проба при запуске, «не готов» перепроверяется на каждом приёме (в тестах), «готов» держится долго.
+        ssoReadiness: { okMs: 3_600_000, missMs: 0 },
         focusImport: { parseChild: (bytes, options) => Promise.resolve(parseGate).then(() => runFocusParseChild(bytes, options)), options: { worker: { firstDelayMs: 20, tickMs: 60, schemaRecheckMs: 100, retryDelaysMs: [0, 0], ...worker } } },
         counterpartyFocus: { schemaCheckMs: { ok: schemaTtl, miss: schemaTtl } },
       },
@@ -296,6 +323,22 @@ describe('внутренний API «Контур.Фокус»: маршруты
     const res = await upload(s, junk(64), { target, chunked: true, idem: `probe-${crypto.randomUUID()}` })
     assert.equal(res.status, 202, `бюджет не освобождён: ${res.text}`)
   }
+  // Ход задания до конца: succeeded | failed (GET /imports/:jobId от имени владельца), с пределом ожидания.
+  async function waitJob(s, jobId, { target = app, timeoutMs = 30000 } = {}) {
+    const until = Date.now() + timeoutMs
+    for (;;) {
+      const res = await get(s, `${UPLOAD}/${jobId}`, { target })
+      assert.equal(res.status, 200, res.text)
+      const job = res.json()
+      if (job.status === 'succeeded' || job.status === 'failed') return job
+      if (Date.now() > until) throw new Error(`задание не завершилось: ${res.text}`)
+      await sleep(100)
+    }
+  }
+  // Записи журнала базы об изменении карточки с ID задания импорта: [[автор, ID задания]].
+  const importAudit = (cardId) => table(`select coalesce(actor::text, ''), changes ->> '_focus_import_job' from osp_private.data_audit_log
+    where table_name = 'counterparties' and row_id = '${cardId}' and op = 'UPDATE' and changes ? '_focus_import_job' order by id`)
+  const focusOf = (cardId) => internal(`select coalesce(focus_data ->> 'source', '') from public.counterparties where id = '${cardId}'`)
   let releaseGate = null
   const holdParse = () => {
     let release
@@ -347,8 +390,13 @@ describe('внутренний API «Контур.Фокус»: маршруты
     }
     unitDb = mods.db.createDb({ url: dbUrl, max: 8, logger: { warn() {}, error() {} } })
     unitSessions = mods.sessions.createSessions({ db: unitDb, box })
+    // СУ-10: сотрудники в группе доступа и в своей организации (проба готовности и служебная проверка воркера).
+    kc.members = [member(KC.sso), member(KC.sso2)]
+    kc.orgGroups = [OWN_GROUP]
+    for (const subject of [KC.sso, KC.sso2]) kc.userGroups.set(subject, userGroupsOf(OWN_GROUP))
     app = await makeApp()
     appKc = await makeApp({ authMode: 'keycloak' })
+    await appKc.orgs.refreshRegistry({ force: true })
     K.import = await app.apiKeys.issue({ actor: ACTOR, name: 'Загрузка', scopes: ['counterparties_focus_import'] })
     K.import2 = await app.apiKeys.issue({ actor: ACTOR, name: 'Загрузка, второй ключ', scopes: ['counterparties_focus_import'] })
     K.import3 = await app.apiKeys.issue({ actor: ACTOR, name: 'Загрузка, третий ключ', scopes: ['counterparties_focus_import'] })
@@ -359,6 +407,9 @@ describe('внутренний API «Контур.Фокус»: маршруты
     parseGate = null
     hooks.before = null
     hooks.fake = null
+    hooks.kcFetch = null
+    kc.forbid.clear()
+    kc.members = [member(KC.sso), member(KC.sso2)]
     for (const instance of apps.splice(2)) await instance.close().catch(() => {})
     await idle().catch(() => {})
     internal('delete from osp_private.counterparty_focus_import_jobs')
@@ -617,6 +668,50 @@ describe('внутренний API «Контур.Фокус»: маршруты
       assert.equal((await upload(await asUser('editor'), junk(100), { idem: 'pw-2' })).status, 202)
     })
 
+    it('служебный канал настроен, но проба не проходит (неверный секрет клиента, нет права view-users, нет участника группы): 503 OSP_SSO_CHECK_UNAVAILABLE до тела, задания нет; после исправления — 202', async () => {
+      const s = await asUser('sso', { source: 'keycloak' })
+      // Служебный токен не выдаётся (401): настройки есть, а канал не работает — прежняя проверка «настроено ли» ответила бы 202, воркер потом откладывал бы задание.
+      // Подмена действует с запуска службы: первая проба (при старте) уже не проходит.
+      const denyToken = (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input.url)
+        return url.pathname.endsWith('/protocol/openid-connect/token') && String(init?.body).includes('grant_type=client_credentials')
+          ? new Response(JSON.stringify({ error: 'invalid_client' }), { status: 401, headers: { 'content-type': 'application/json' } }) : undefined
+      }
+      hooks.kcFetch = denyToken
+      const fresh = await makeApp({ authMode: 'keycloak' })
+      const body = await refusedBeforeBody(fresh, s, 503, 'OSP_SSO_CHECK_UNAVAILABLE')
+      assert.match(body.error, /СУ-10/)
+      assert.equal(jobsOf(U.sso.id), 0)
+      hooks.kcFetch = null
+      // Нет права view-users: Admin API отвечает 403 на чтение учётки — шаг user_access пробы не проходит.
+      kc.forbid.add('user_get')
+      await refusedBeforeBody(fresh, s, 503, 'OSP_SSO_CHECK_UNAVAILABLE')
+      kc.forbid.delete('user_get')
+      // В группе доступа нет включённого участника: допуск проверить нечем.
+      kc.members = []
+      await refusedBeforeBody(fresh, s, 503, 'OSP_SSO_CHECK_UNAVAILABLE')
+      kc.members = [member(KC.sso), member(KC.sso2)]
+      assert.equal(jobsOf(U.sso.id), 0)
+      // Канал исправлен — приём открыт без перезапуска службы.
+      const ok = await upload(s, junk(100), { target: fresh, idem: 'probe-ready' })
+      assert.equal(ok.status, 202, ok.text)
+      assert.ok(logs.some((l) => /служебный канал СУ-10 не готов/.test(l)), 'смена состояния — в журнале службы')
+      assert.ok(!logs.some((l) => l.includes(ADMIN_SECRET)), 'секрет клиента не в журнале')
+    })
+
+    it('база без колонок допуска (20270402 не применена): приём сотрудника СУ-10 — 503 OSP_SCHEMA_MISSING до тела, задания нет; пароль принимается; после миграции — 202', async () => {
+      const s = await asUser('sso', { source: 'keycloak' })
+      const p = await asUser('editor')
+      sql(read('migration', 'rollback', '20270402_identity_access_grants_rollback.sql'))
+      try {
+        await refusedBeforeBody(appKc, s, 503, 'OSP_SCHEMA_MISSING')
+        assert.equal((await upload(p, junk(100), { idem: 'legacy-pw' })).status, 202, 'пароль допуска не требует')
+      } finally {
+        sql(read('migration', 'yandex', '20270402_identity_access_grants.sql'))
+      }
+      assert.equal((await upload(s, junk(100), { target: appKc, idem: 'legacy-sso' })).status, 202)
+    })
+
     it('допуск закрыт за время передачи файла: 403 после тела, задания нет; право отозвано за время передачи — то же', async () => {
       const s = await asUser('sso', { source: 'keycloak' })
       const r = raw(appKc, { headers: uploadHeaders(s), declared: 1024, sendBytes: 100 })
@@ -636,6 +731,85 @@ describe('внутренний API «Контур.Фокус»: маршруты
       assert.equal(res2.status, 403, res2.head)
       assert.equal(res2.json().code, 'OSP_FORBIDDEN')
       assert.equal(jobsOf(a.id), 0)
+    })
+  })
+
+  describe('POST /imports: сессия за время передачи файла', () => {
+    it('сессия закрыта (выход, отзыв) пока шла передача тела: 401 OSP_SESSION_REVOKED, задания нет; у действующей — 202', async () => {
+      for (const [target, key, source] of [[app, 'editor', 'password'], [appKc, 'sso', 'keycloak']]) {
+        const s = await asUser(key, { source })
+        const r = raw(target, { headers: uploadHeaders(s), declared: 1024, sendBytes: 100 })
+        await sleep(300)
+        internal(`update osp_session.sessions set revoked_at = now(), revoke_reason = 'test_logout' where id_hash = '${s.idHash}'`)
+        r.send(924)
+        const res = await r.response
+        assert.equal(res.status, 401, `${source}: ${res.head}`)
+        assert.equal(res.json().code, 'OSP_SESSION_REVOKED')
+        assert.equal(jobsOf(U[key].id), 0, `${source}: задания нет`)
+        // Новая сессия того же сотрудника — принимается.
+        assert.equal((await upload(await asUser(key, { source }), junk(100), { target, idem: `alive-${source}` })).status, 202, source)
+      }
+    })
+  })
+
+  // ── Сквозное применение: настоящий XLSX, воркер и база под учёткой службы (метки транзакции действуют) ─────────
+  describe('сквозное применение задания сотрудника', () => {
+    it('пароль: 202 → воркер → succeeded; отчёт в карточке; автор в журнале базы — сотрудник, ID задания в журнале; чужой сотрудник задание не видит', async () => {
+      const s = await asUser('editor')
+      const inn = nextInn()
+      const cardId = card({ inn, name: 'ООО «Сквозная пароль»' })
+      const res = await upload(s, focusBook([companyRow({ name: 'Сквозная пароль', inn })]), { idem: 'e2e-password' })
+      assert.equal(res.status, 202, res.text)
+      const { jobId } = res.json()
+      const job = await waitJob(s, jobId)
+      assert.equal(job.status, 'succeeded', JSON.stringify(job))
+      assert.equal(job.result.updated, 1)
+      assert.deepEqual(importAudit(cardId), [[U.editor.id, jobId]], 'автор — сотрудник, а не служебная операция; задание названо')
+      const report = (await get(s, `${BASE}/cards/${cardId}`)).json()
+      assert.equal(report.state, 'ready')
+      assert.match(focusOf(cardId), /Мои_контрагенты|fileName/)
+      assert.equal((await get(await asUser('editor2'), `${UPLOAD}/${jobId}`)).status, 404)
+    })
+
+    it('СУ-10: 202 → служебная проверка допуска → succeeded; допуск и отчёт на месте, автор — сотрудник, ID задания в журнале', async () => {
+      const s = await asUser('sso', { source: 'keycloak' })
+      const inn = nextInn()
+      const cardId = card({ inn, name: 'ООО «Сквозная СУ-10»' })
+      const grantBefore = grantOf(KC.sso)
+      const res = await upload(s, focusBook([companyRow({ name: 'Сквозная СУ-10', inn })]), { target: appKc, idem: 'e2e-sso' })
+      assert.equal(res.status, 202, res.text)
+      const { jobId } = res.json()
+      const job = await waitJob(s, jobId, { target: appKc })
+      assert.equal(job.status, 'succeeded', JSON.stringify(job))
+      assert.equal(job.result.updated, 1)
+      assert.deepEqual(importAudit(cardId), [[U.sso.id, jobId]])
+      assert.equal(grantOf(KC.sso), grantBefore, 'успешное применение допуск не меняет')
+      assert.equal((await get(s, `${BASE}/cards/${cardId}`, { target: appKc })).json().state, 'ready')
+    })
+
+    it('право отозвано после постановки — actor_forbidden: карточка не тронута, файл очищен; допуск СУ-10 закрыт после постановки — то же', async () => {
+      for (const [key, source, target, close] of [
+        ['editor', 'password', app, () => setRight('cp_edit', true, false)],
+        ['sso', 'keycloak', appKc, () => closeGrant(KC.sso)],
+        ['sso', 'keycloak', appKc, () => setRight('cp_edit', true, false)],
+      ]) {
+        const s = await asUser(key, { source })
+        const inn = nextInn()
+        const cardId = card({ inn, name: `ООО «Отзыв ${key}»` })
+        const release = holdParse()
+        const res = await upload(s, focusBook([companyRow({ name: 'Отзыв', inn })]), { target, idem: `revoke-${key}-${inn}` })
+        assert.equal(res.status, 202, res.text)
+        close()
+        release()
+        await idle()
+        const row = table(`select status, coalesce(error_code, ''), file_bytes is null from osp_private.counterparty_focus_import_jobs where id = '${res.json().jobId}'`)[0]
+        assert.deepEqual(row, ['failed', 'actor_forbidden', 't'], source)
+        assert.equal(focusOf(cardId), '', 'карточка не тронута')
+        assert.deepEqual(importAudit(cardId), [])
+        setRight('cp_edit', true, true)
+        openGrant(KC.sso)
+        internal('delete from osp_private.counterparty_focus_import_jobs')
+      }
     })
   })
 
