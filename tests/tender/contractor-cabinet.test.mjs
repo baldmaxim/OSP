@@ -1,7 +1,9 @@
 // Кабинет подрядчика в браузере (миграция 20261102, стенд tests/tender/ui/cabinet.html, данные в памяти):
-//   • реестр как у сотрудника («Тендеры — Основное строительство»), только идущие тендеры: № , объект, участие, приём КП,
-//     ответственный (телефон под именем), кнопка «Перейти →»; сортировка по любому столбцу, кроме кнопки (по умолчанию — по №,
-//     aria-sort), «Участвую» — переключатель (role="switch"), поиск ищет и по описанию работ; прошлых тендеров и раздела договоров нет;
+//   • реестр как у сотрудника («Тендеры — Основное строительство»), только идущие тендеры; семь столбцов (решение 18.12.2026, превью П1):
+//     №, объект (адрес всегда второй строкой), описание работ (до трёх строк), участие, приём КП («до дд.мм.гггг»), ответственный
+//     инженер (телефон под именем), кнопка «Перейти к тендеру» в одну строку; сортировка по любому столбцу, кроме кнопки (по умолчанию —
+//     по №, aria-sort), «Участвую» — переключатель (role="switch"), поиск ищет по №, объекту, адресу и описанию работ; над реестром —
+//     заголовок и чип почты тендерного отдела (письмо и «Скопировать»), он остаётся и без тендеров; прошлых тендеров и раздела договоров нет;
 //   • решения пользователя 04.12.2026 и волны 18.12.2026: шапки и вкладок нет — боковая панель в режиме подрядчика (стенд — тот же
 //     ContractorLayout, что в App.jsx): под логотипом только название организации (подписи «Кабинет подрядчика» нет ни в панели, ни в
 //     мобильной полосе), «Тендеры» без счётчика, нижним блоком «Моя компания» и «Выйти» (пункта «Профиль» нет); уведомлений у подрядчика
@@ -178,7 +180,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       // Столбца «Тендерный пакет» нет: ссылка на пакет — только в окне тендера (ниже), в строке её не должно быть.
       assert.equal(await row(857).locator('a[href="https://disk.example.ru/pack"]').count(), 0, 'пакет — в окне тендера, не в реестре')
       // Ответственный: имя, телефон — отдельной строкой под именем.
-      const resp = row(857).locator('td[data-label="Ответственный"]')
+      const resp = row(857).locator('td[data-label="Ответственный инженер"]')
       assert.match(await resp.textContent(), /Иванов/)
       assert.equal(await resp.locator('a[href^="tel:"]').getAttribute('href'), 'tel:+77010000000')
       assert.match(await resp.textContent(), /\+7 701 000-00-00/)
@@ -932,7 +934,7 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  it('реестр: как у сотрудника, только идущие тендеры; шесть столбцов без описания, срока работ и пакета; прошлых тендеров и договоров нет; «Перейти →» — контурная кнопка', async () => {
+  it('реестр: как у сотрудника, только идущие тендеры; семь столбцов (№, Объект, Описание работ, Ваше участие, Приём КП, Ответственный инженер, кнопка); срока работ и пакета нет; прошлых тендеров и договоров нет; поиск, «Участвую»', async () => {
     const { page, errors, close } = await open()
     try {
       const table = page.locator('table.tenders-registry')
@@ -941,45 +943,54 @@ describe('Кабинет подрядчика: расценка на сайте'
       const rows = table.locator('tbody > tr')
       assert.equal(await rows.count(), 3, 'три идущих тендера, отказавшегося нет')
       assert.equal(await table.getByText('Слаботочные системы').count(), 0, 'прошлый тендер (704) не показан')
-      // Шапки и вкладок нет: «Тендеры» и «Моя компания» — в боковой панели, раздела договоров нет и там.
+      // Шапки страницы и вкладок нет: «Тендеры» и «Моя компания» — в боковой панели, раздела договоров нет и там.
       assert.equal(await page.locator('.cab-header, .cab-tabs, .cab-tab, [role="tablist"], .tender-tabs').count(), 0, 'ни шапки, ни вкладок')
       assert.deepEqual(await sidebar(page).locator('.nav-label').allTextContents(), ['Тендеры', 'Моя компания'], 'раздела договоров и «Профиля» нет')
 
-      // Столбцы: № , Объект, Ваше участие, Приём КП, Ответственный и столбец кнопки (подпись — только для диктора).
+      // Семь столбцов в этом порядке; последний — столбец кнопки (подпись — только для диктора).
       const heads = table.locator('thead th')
-      assert.equal(await heads.count(), 6)
+      assert.equal(await heads.count(), 7)
+      assert.equal(await table.locator('colgroup col').count(), 7)
       const titles = (await heads.allTextContents()).map((h) => h.replace(/[↑↓]/g, '').trim())
-      assert.deepEqual(titles.slice(0, 5), ['№', 'Объект', 'Ваше участие', 'Приём КП', 'Ответственный'])
-      for (const gone of ['Описание работ', 'Срок работ', 'Срок тендерных', 'Тендерный пакет', 'Участник', 'ВОР', 'План', 'материал', 'Примечание', 'Победител']) {
+      assert.deepEqual(titles.slice(0, 6), ['№', 'Объект', 'Описание работ', 'Ваше участие', 'Приём КП', 'Ответственный инженер'])
+      for (const gone of ['Срок работ', 'Срок тендерных', 'Тендерный пакет', 'Участник', 'ВОР', 'План', 'материал', 'Примечание', 'Победител']) {
         assert.ok(!titles.join('|').includes(gone), `столбец «${gone}» в реестре подрядчика не показывается: ${titles.join('|')}`)
       }
       assert.ok(!titles.includes('КП'), 'столбца «КП» нет (есть «Приём КП»)')
-      const last = heads.nth(5)
+      const last = heads.nth(6)
       assert.equal(await last.getAttribute('class'), null, 'столбец кнопки не сортируется')
       assert.equal(await last.locator('button').count(), 0)
       assert.equal(await last.evaluate((th) => th.innerText.replace(/\s+/g, ' ').trim()), 'Открыть', 'подпись только для диктора (ui-sr-only)')
       assert.equal(await last.locator('.ui-sr-only').count(), 1)
 
       const row = rows.filter({ has: page.getByRole('link', { name: 'Открыть тендер № 857' }) })
+      assert.equal(await row.locator('td').count(), 7)
       assert.match(await row.locator('td').first().textContent(), /857/)
       assert.match(await row.textContent(), /ЖК Primavera к14/)
       assert.match(await row.textContent(), /Не участвуете/)
-      assert.match(await row.textContent(), /20\.10.*30\.11\.2026/, 'срок приёма')
+      // Приём КП — «до дд.мм.гггг» по сроку окончания; начала срока («20.10») в строке нет.
+      assert.match(await text(row.locator('td[data-label="Приём КП"]')), /^до 30\.11\.2026( осталось \d+ дн\.)?$/)
+      assert.doesNotMatch(await row.textContent(), /20\.10/, 'срок «с … по …» заменён на «до …»')
       assert.equal(await row.locator('a[href^="tel:"]').getAttribute('href'), 'tel:+77010000000')
-      assert.doesNotMatch(await row.textContent(), /Бетонные полы паркинга/, 'описание работ — в окне тендера, не в строке')
+      // Описание работ — теперь в строке (решение 18.12.2026; прежнее «в окне тендера, не в строке» отменено).
+      assert.equal(await text(row.locator('td[data-label="Описание работ"]')), 'Бетонные полы паркинга')
       assert.equal(await row.locator('a[target="_blank"]').count(), 0, 'пакета в строке нет')
-      await row.getByRole('button', { name: 'Показать адрес' }).click()
+      // Адрес — всегда второй строкой, без кнопки «Показать адрес».
+      assert.equal(await row.getByRole('button', { name: /адрес/i }).count(), 0, 'кнопки «Показать адрес» нет')
+      assert.equal(await page.locator('.tp-addr-toggle, .tp-addr-block').count(), 0)
       assert.equal(await row.locator('.tp-obj-address').textContent(), 'Москва')
 
-      // Кнопка «Перейти →»: контурная (рамка, без заливки, цвет ссылки), в одну строку, помещается в свою ячейку.
+      // Кнопка «Перейти к тендеру»: контурная (рамка, без заливки, цвет ссылки), подпись в одну строку, помещается в свою ячейку.
       const btn = row.getByRole('link', { name: 'Открыть тендер № 857' })
-      assert.equal((await btn.textContent()).trim(), 'Перейти →')
+      assert.equal((await btn.textContent()).trim(), 'Перейти к тендеру')
       const look = await btn.evaluate((el) => {
         const cs = getComputedStyle(el)
         const box = el.getBoundingClientRect()
         const cell = el.parentElement.getBoundingClientRect()
+        const lineHeight = parseFloat(cs.lineHeight)
         return { background: cs.backgroundColor, color: cs.color, border: cs.borderTopWidth, borderColor: cs.borderTopColor, line: cs.textDecorationLine,
-          fits: box.left >= cell.left && box.right <= cell.right, height: box.height }
+          fits: box.left >= cell.left && box.right <= cell.right, height: box.height, lineHeight,
+          padY: parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + 2 * parseFloat(cs.borderTopWidth), scroll: el.scrollWidth - el.clientWidth }
       })
       assert.equal(look.background, 'rgba(0, 0, 0, 0)', 'кнопка контурная: без заливки')
       assert.equal(look.border, '1px', 'рамка')
@@ -988,14 +999,20 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(look.line, 'none')
       assert.ok(look.fits, 'кнопка в пределах ячейки')
       assert.ok(look.height >= 28, `высота ${look.height}`)
+      assert.ok(look.scroll <= 0, `подпись помещается в кнопку: ${look.scroll}`)
+      // Одна строка: высота кнопки — минимум (2rem) или строка + отступы, но не две строки текста.
+      assert.ok(look.height < look.lineHeight * 2 + look.padY - 1, `подпись в одну строку, высота кнопки ${look.height}`)
 
-      // Поиск — и по описанию работ, которого в строке нет.
+      // Поиск — и по описанию работ (оно теперь и в строке), и по адресу.
       const search = page.locator('.cab-registry .tp-search')
       await search.fill('фасад')
       assert.equal(await rows.count(), 1)
       assert.deepEqual(await registryOrder(page), ['905'], 'найден по описанию «Фасадные работы»')
+      await search.fill('дорогомиловская')
+      assert.deepEqual(await registryOrder(page), ['905'], 'найден по адресу')
       await search.fill('нет такого')
       assert.equal(await text(rows.first()), 'По запросу ничего не найдено.')
+      assert.equal(await rows.first().locator('td').getAttribute('colspan'), '7', 'пустая строка — на все семь столбцов')
       await search.fill('')
       assert.equal(await rows.count(), 3)
 
@@ -1034,7 +1051,103 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  it('реестр: сортировка по № (сразу, по возрастанию), объекту, участию, приёму КП и ответственному; aria-sort у одного столбца; кнопка «Перейти →» не сортирует; с клавиатуры', async () => {
+  it('реестр, 1280: столбцы в нужном порядке и ширинах; адрес — второй строкой под названием (длинный переносится в своей ячейке); описание — до трёх строк с «Показать полностью»; срок «до дд.мм.гггг»; без выхода за окно', async () => {
+    const { page, errors, close } = await open('', { width: 1280, height: 900 })
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      const grid = await page.evaluate(() => {
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+        const table = document.querySelector('table.tenders-registry')
+        const ths = [...table.querySelectorAll('thead th')].map((th) => th.getBoundingClientRect())
+        const wrap = table.parentElement
+        return {
+          lefts: ths.map((r) => Math.round(r.left)), widths: ths.map((r) => +(r.width / rem).toFixed(2)),
+          tableMinRem: parseFloat(getComputedStyle(table).minWidth) / rem,
+          pageOver: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          wrapOver: wrap.scrollWidth - wrap.clientWidth,
+        }
+      })
+      assert.deepEqual(grid.lefts, [...grid.lefts].sort((x, y) => x - y), 'столбцы идут слева направо в порядке шапки')
+      // Ширины в rem: 3,25 / 11,5 / авто / 8,25 / 6,75 / 9 / 9 (допуск 0,2rem на границы ячеек); описание берёт остаток.
+      const fixed = [3.25, 11.5, null, 8.25, 6.75, 9, 9]
+      fixed.forEach((w, i) => { if (w != null) assert.ok(Math.abs(grid.widths[i] - w) < 0.25, `столбец ${i + 1}: ${grid.widths[i]}rem вместо ${w}rem (${grid.widths})`) })
+      assert.ok(grid.widths[2] > 12, `описанию остаётся не меньше 12rem: ${grid.widths[2]}`)
+      assert.equal(grid.tableMinRem, 56, 'min-width таблицы 56rem')
+      assert.ok(grid.pageOver <= 1, `страница шире окна на ${grid.pageOver}px`)
+      assert.ok(grid.wrapOver <= 1, `таблица прокручивается внутри обёртки на ${grid.wrapOver}px при 1280`)
+
+      // 905: длинный адрес — второй строкой под названием, внутри своей ячейки; кнопки «Показать адрес» нет.
+      const row = page.locator('table.tenders-registry tbody tr', { has: page.getByRole('link', { name: 'Открыть тендер № 905' }) })
+      const obj = await row.locator('td').nth(1).evaluate((td) => {
+        const name = td.firstElementChild.getBoundingClientRect()
+        const addr = td.querySelector('.tp-obj-address').getBoundingClientRect()
+        const cell = td.getBoundingClientRect()
+        return { below: addr.top >= name.bottom - 1, within: addr.right <= cell.right + 0.5 && addr.left >= cell.left - 0.5,
+          lines: Math.round(addr.height / (parseFloat(getComputedStyle(td.querySelector('.tp-obj-address')).lineHeight) || 16)), nameText: td.firstElementChild.textContent }
+      })
+      assert.equal(obj.nameText, 'ЖК Примавера')
+      assert.ok(obj.below, 'адрес — под названием')
+      assert.ok(obj.within, 'адрес не выходит за ячейку')
+      assert.ok(obj.lines >= 3, `длинный адрес переносится на несколько строк: ${obj.lines}`)
+      assert.equal(await row.locator('.tp-obj-address').textContent(), 'Москва, Большая Дорогомиловская улица, дом 10, корпус 2, строение 5, подъезд 3, этаж 12')
+      // 911 — без адреса: второй строки нет.
+      const noAddr = page.locator('table.tenders-registry tbody tr', { has: page.getByRole('link', { name: 'Открыть тендер № 911' }) })
+      assert.equal(await noAddr.locator('.tp-obj-address').count(), 0)
+
+      // Описание 905 — три строки и «Показать полностью»; полный текст в DOM; раскрытие и сворачивание.
+      const desc = row.locator('td[data-label="Описание работ"]')
+      const clamp = desc.locator('.ui-clamp')
+      const full = await clamp.textContent()
+      assert.match(full, /гарантийное обслуживание фасада\.$/, 'полный текст — в DOM')
+      const lines = () => clamp.evaluate((el) => {
+        const cs = getComputedStyle(el)
+        const lineHeight = Number.isFinite(parseFloat(cs.lineHeight)) ? parseFloat(cs.lineHeight) : parseFloat(cs.fontSize) * 1.3
+        return Math.round(el.clientHeight / lineHeight)
+      })
+      assert.equal(await lines(), 3, 'до трёх строк')
+      const toggle = desc.getByRole('button', { name: 'Показать полностью' })
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      await toggle.click()
+      assert.ok((await lines()) > 3, 'раскрыто целиком')
+      await desc.getByRole('button', { name: 'Свернуть' }).click()
+      assert.equal(await lines(), 3)
+      // Короткое описание — без кнопки.
+      const short = page.locator('table.tenders-registry tbody tr', { has: page.getByRole('link', { name: 'Открыть тендер № 857' }) }).locator('td[data-label="Описание работ"]')
+      assert.equal(await short.getByRole('button').count(), 0)
+
+      // Срок — «до дд.мм.гггг» целиком в одной строке; 911 (2020) — просрочка без красного и без «осталось».
+      const dates = await page.locator('table.tenders-registry tbody td[data-label="Приём КП"]').allInnerTexts()
+      assert.deepEqual(dates.map((d) => d.replace(/\s+/g, ' ').trim()).sort(), ['до 01.12.2026', 'до 15.01.2020', 'до 30.11.2026'])
+      assert.equal(await page.locator('table.tenders-registry tbody .rg-until').evaluateAll((els) => els.every((e) => getComputedStyle(e).whiteSpace === 'nowrap')), true)
+      assert.equal(await page.locator('table.tenders-registry tbody .rg-soon').count(), 0, 'срок не близко — «осталось N дн.» нет')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('реестр: срок близко — под «до дд.мм.гггг» строка «осталось N дн.» (по свойству ячейки); дальше трёх дней и прошёл — нет', async () => {
+    // Стенд ?soonDays=N: срок приёма № 857 — через N дней от сегодняшнего (по часам браузера), № 905 — через N + 5.
+    const soon = async (days) => {
+      const { page, errors, close } = await open(`&soonDays=${days}`, { width: 1280, height: 900 })
+      try {
+        await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+        const cell = (num) => page.locator('table.tenders-registry tbody tr', { has: page.getByRole('link', { name: `Открыть тендер № ${num}` }) }).locator('td[data-label="Приём КП"]')
+        const result = { c857: await text(cell(857)), c905: await text(cell(905)), c911: await text(cell(911)), errors }
+        await close()
+        return result
+      } catch (e) { await close(); throw e }
+    }
+    const two = await soon(2)
+    assert.match(two.c857, /^до \d{2}\.\d{2}\.\d{4} осталось 2 дн\.$/, 'срок через два дня — предупреждение')
+    assert.match(two.c905, /^до \d{2}\.\d{2}\.\d{4}$/, 'через семь дней — без предупреждения')
+    assert.equal(two.c911, 'до 15.01.2020', 'срок прошёл — без «осталось» (и без красного: статус идущего тендера)')
+    assert.deepEqual(two.errors, [])
+    const four = await soon(4)
+    assert.match(four.c857, /^до \d{2}\.\d{2}\.\d{4}$/, 'через четыре дня — ещё не близко (предупреждение с трёх)')
+  })
+
+  it('реестр: сортировка по № (сразу, по возрастанию), объекту, участию, приёму КП и ответственному; aria-sort у одного столбца; кнопка «Перейти к тендеру» не сортирует; с клавиатуры', async () => {
     const { page, errors, close } = await open()
     try {
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
@@ -1044,12 +1157,12 @@ describe('Кабинет подрядчика: расценка на сайте'
 
       // По умолчанию — № по возрастанию.
       assert.deepEqual(await registryOrder(page), ['857', '905', '911'])
-      assert.deepEqual(await sortState(), [['ascending', true], NONE, NONE, NONE, NONE, NONE])
+      assert.deepEqual(await sortState(), [['ascending', true], NONE, NONE, NONE, NONE, NONE, NONE])
       assert.match(await text(th('№')), /↑/)
 
       await th('№').click()
       assert.deepEqual(await registryOrder(page), ['911', '905', '857'])
-      assert.deepEqual(await sortState(), [['descending', true], NONE, NONE, NONE, NONE, NONE])
+      assert.deepEqual(await sortState(), [['descending', true], NONE, NONE, NONE, NONE, NONE, NONE])
       assert.match(await text(th('№')), /↓/)
       await th('№').click()
       assert.deepEqual(await registryOrder(page), ['857', '905', '911'])
@@ -1057,7 +1170,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       // Приём КП — по сроку окончания: 911 (2020), 857 (30.11.2026), 905 (01.12.2026); второй щелчок — наоборот.
       await th('Приём КП').click()
       assert.deepEqual(await registryOrder(page), ['911', '857', '905'])
-      assert.deepEqual(await sortState(), [NONE, NONE, NONE, ['ascending', true], NONE, NONE], 'признак — у нового столбца, у № снят')
+      assert.deepEqual(await sortState(), [NONE, NONE, NONE, NONE, ['ascending', true], NONE, NONE], 'признак — у нового столбца, у № снят')
       await th('Приём КП').click()
       assert.deepEqual(await registryOrder(page), ['905', '857', '911'])
       assert.equal(await th('Приём КП').getAttribute('aria-sort'), 'descending')
@@ -1076,17 +1189,25 @@ describe('Кабинет подрядчика: расценка на сайте'
       await th('Объект').click()
       assert.deepEqual(await registryOrder(page), ['857', '905', '911'])
 
-      // Ответственный: Иванов, Петров, Сидоров.
-      await th('Ответственный').click()
+      // Описание работ: «Бетонные полы паркинга» (857), «Благоустройство» (911), «Фасадные работы…» (905) — по алфавиту.
+      await th('Описание работ').click()
+      assert.deepEqual(await registryOrder(page), ['857', '911', '905'])
+      assert.deepEqual(await sortState(), [NONE, NONE, ['ascending', true], NONE, NONE, NONE, NONE])
+      await th('Описание работ').click()
+      assert.deepEqual(await registryOrder(page), ['905', '911', '857'])
+      assert.equal(await th('Описание работ').getAttribute('aria-sort'), 'descending')
+
+      // Ответственный инженер: Иванов, Петров, Сидоров.
+      await th('Ответственный инженер').click()
       assert.deepEqual(await registryOrder(page), ['857', '905', '911'])
-      assert.deepEqual(await sortState(), [NONE, NONE, NONE, NONE, ['ascending', true], NONE])
-      await th('Ответственный').click()
+      assert.deepEqual(await sortState(), [NONE, NONE, NONE, NONE, NONE, ['ascending', true], NONE])
+      await th('Ответственный инженер').click()
       assert.deepEqual(await registryOrder(page), ['911', '905', '857'])
 
       // Столбец кнопки не сортирует: порядок и признак прежние.
-      await page.locator('table.tenders-registry thead th').nth(5).click()
+      await page.locator('table.tenders-registry thead th').nth(6).click()
       assert.deepEqual(await registryOrder(page), ['911', '905', '857'])
-      assert.deepEqual(await sortState(), [NONE, NONE, NONE, NONE, ['descending', true], NONE])
+      assert.deepEqual(await sortState(), [NONE, NONE, NONE, NONE, NONE, ['descending', true], NONE])
 
       // С клавиатуры: в заголовке — кнопка (Tab, Enter, пробел); нажатие переключает сортировку один раз.
       const btn = th('Приём КП').locator('button.cab-sort-btn')
@@ -1277,7 +1398,7 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  it('телефон: реестр карточками с подписями и кнопкой «Перейти →», без прокрутки страницы вбок', async () => {
+  it('телефон: реестр карточками с подписями (семь ячеек, «Описание работ» и «Ответственный инженер»), адрес второй строкой, кнопка «Перейти к тендеру» в одну строку на всю карточку; без прокрутки страницы вбок', async () => {
     const { page, errors, close } = await open('', { width: 390, height: 844 })
     try {
       await page.getByRole('link', { name: 'Открыть тендер № 857' }).waitFor({ timeout: 60000 })
@@ -1286,13 +1407,25 @@ describe('Кабинет подрядчика: расценка на сайте'
       const button = await page.getByRole('link', { name: 'Открыть тендер № 857' }).boundingBox()
       assert.ok(button.width > 200, `кнопка на всю карточку, ширина ${button.width}`)
       assert.ok(button.height >= 40, `кнопка под палец, высота ${button.height}`)
-      // Ячейки карточки — с подписями (data-label): шапки таблицы на телефоне нет; описания, срока работ и пакета среди них нет.
+      assert.ok(button.height < 56, `подпись «Перейти к тендеру» в одну строку, высота ${button.height}`)
+      // Ячейки карточки — с подписями (data-label): шапки таблицы на телефоне нет; срока работ и пакета среди них нет.
       const card = page.locator('table.tenders-registry tbody tr').filter({ has: page.getByRole('link', { name: 'Открыть тендер № 857' }) })
       assert.deepEqual(await card.locator('td').evaluateAll((els) => els.map((e) => e.getAttribute('data-label'))),
-        ['№', 'Объект', 'Ваше участие', 'Приём КП', 'Ответственный', null])
+        ['№', 'Объект', 'Описание работ', 'Ваше участие', 'Приём КП', 'Ответственный инженер', null])
       assert.deepEqual(await card.locator('td[data-label]').evaluateAll((els) => els.map((e) => getComputedStyle(e, '::before').content)),
-        ['"№"', '"Объект"', '"Ваше участие"', '"Приём КП"', '"Ответственный"'], 'подписи видны над значениями')
+        ['"№"', '"Объект"', '"Описание работ"', '"Ваше участие"', '"Приём КП"', '"Ответственный инженер"'], 'подписи видны над значениями')
       assert.equal(await page.locator('table.tenders-registry thead').evaluate((el) => getComputedStyle(el).display), 'none')
+      // Адрес — второй строкой под названием и в пределах карточки (905 — длинный).
+      const long = page.locator('table.tenders-registry tbody tr').filter({ has: page.getByRole('link', { name: 'Открыть тендер № 905' }) })
+      const geo = await long.locator('td[data-label="Объект"]').evaluate((td) => {
+        const name = td.firstElementChild.getBoundingClientRect()
+        const addr = td.querySelector('.tp-obj-address').getBoundingClientRect()
+        const cell = td.getBoundingClientRect()
+        return { below: addr.top >= name.bottom - 1, within: addr.right <= cell.right + 0.5 }
+      })
+      assert.ok(geo.below && geo.within, `адрес под названием и внутри карточки: ${JSON.stringify(geo)}`)
+      // Карточки без вертикальных линий (разделители столбцов — только на компьютере).
+      assert.deepEqual(await card.locator('td').evaluateAll((els) => els.map((e) => getComputedStyle(e).borderLeftWidth)), Array(7).fill('0px'))
       const mine = await page.getByRole('switch', { name: /Участвую/ }).boundingBox()
       assert.ok(mine.height >= 40 && mine.x + mine.width <= 390, `переключатель под палец и в пределах экрана: ${JSON.stringify(mine)}`)
       await openTender(page, 857)
@@ -1300,6 +1433,138 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       assert.ok(overflow <= 1, `страница шире экрана на ${overflow}px`)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  // Чип почты тендерного отдела над реестром (shared/ui/contact-chip): письмо — mailto:, «Скопировать» — буфер обмена
+  // (navigator.clipboard подменён: стенду не нужны разрешения браузера). На телефоне — во всю ширину под заголовком, копирование значком.
+  const fakeClipboard = () => {
+    window.__copied = []
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value) => { window.__copied.push(value) } } })
+  }
+
+  it('почта тендерного отдела: чип справа от заголовка; письмо — mailto:tender.osp@su10.ru; «Скопировать» кладёт адрес в буфер и подтверждает', async () => {
+    const { page, errors, close } = await open('', { width: 1280, height: 900 }, { init: fakeClipboard })
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      const chip = page.locator('.cab-registry .sh-contact-chip')
+      assert.equal(await chip.count(), 1)
+      assert.equal(await text(chip.locator('.sh-contact-chip__label')), 'Связь с тендерным отделом')
+      const mail = chip.getByRole('link', { name: 'tender.osp@su10.ru' })
+      assert.equal(await mail.getAttribute('href'), 'mailto:tender.osp@su10.ru')
+      // Справа от заголовка в одной строке шапки.
+      const pos = await page.evaluate(() => {
+        const h2 = document.querySelector('.cab-registry .page-header h2').getBoundingClientRect()
+        const c = document.querySelector('.cab-registry .sh-contact-chip__body').getBoundingClientRect()
+        const headEl = document.querySelector('.cab-registry .page-header')
+        const head = headEl.getBoundingClientRect()
+        const cs = getComputedStyle(headEl)
+        const inner = head.right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth)
+        return { sameRow: c.top < h2.bottom && c.bottom > h2.top, right: c.left > h2.right, flush: inner - c.right }
+      })
+      assert.ok(pos.sameRow && pos.right, `чип справа от заголовка: ${JSON.stringify(pos)}`)
+      assert.ok(Math.abs(pos.flush) <= 2, `чип прижат к правому краю содержимого шапки: ${pos.flush}px`)
+
+      const copy = chip.getByRole('button', { name: 'Скопировать адрес tender.osp@su10.ru' })
+      assert.equal(await text(copy), 'Скопировать', 'на компьютере у кнопки видна подпись')
+      await copy.click()
+      await page.waitForFunction(() => document.querySelector('.cab-registry .sh-contact-chip__copy').textContent.trim() === 'Скопировано', null, { timeout: 5000 })
+      assert.deepEqual(await page.evaluate(() => window.__copied), ['tender.osp@su10.ru'])
+      assert.equal(await text(chip.locator('[role="status"]')), 'Скопировано', 'итог — и для диктора')
+      await page.waitForFunction(() => document.querySelector('.cab-registry .sh-contact-chip__copy').textContent.trim() === 'Скопировать', null, { timeout: 5000 })
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('почта тендерного отдела, телефон: чип во всю ширину под заголовком, копирование значком (имя — в aria-label), адрес целиком', async () => {
+    const { page, errors, close } = await open('', { width: 390, height: 844 }, { init: fakeClipboard })
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      const geo = await page.evaluate(() => {
+        const h2 = document.querySelector('.cab-registry .page-header h2').getBoundingClientRect()
+        const body = document.querySelector('.cab-registry .sh-contact-chip__body').getBoundingClientRect()
+        const slot = document.querySelector('.cab-registry .cab-head-contact').getBoundingClientRect()
+        const headEl = document.querySelector('.cab-registry .page-header')
+        const cs = getComputedStyle(headEl)
+        const headInner = headEl.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth)
+        const value = document.querySelector('.cab-registry .sh-contact-chip__value')
+        const copy = document.querySelector('.cab-registry .sh-contact-chip__copy')
+        const copyText = copy.querySelector('.sh-contact-chip__copy-text').getBoundingClientRect()
+        return { below: body.top >= h2.bottom - 1, full: Math.round(body.width), head: Math.round(headInner), slot: Math.round(slot.width),
+          valueCut: value.scrollWidth - value.clientWidth, copyW: Math.round(copy.getBoundingClientRect().width), copyTextW: copyText.width,
+          over: document.documentElement.scrollWidth - document.documentElement.clientWidth }
+      })
+      assert.ok(geo.below, 'чип — под заголовком')
+      assert.ok(Math.abs(geo.full - geo.head) <= 2 && Math.abs(geo.slot - geo.head) <= 2, `чип во всю ширину содержимого шапки: чип ${geo.full}, место ${geo.slot}, шапка ${geo.head}`)
+      assert.equal(geo.valueCut, 0, 'адрес помещается целиком, без многоточия')
+      assert.ok(geo.copyW <= 40, `копирование — значком, ширина кнопки ${geo.copyW}`)
+      assert.ok(geo.copyTextW <= 1, 'подпись «Скопировать» на экране не занимает места')
+      assert.ok(geo.over <= 1, `страница шире экрана на ${geo.over}px`)
+      const copy = page.getByRole('button', { name: 'Скопировать адрес tender.osp@su10.ru' })
+      await copy.click()
+      assert.deepEqual(await page.evaluate(() => window.__copied), ['tender.osp@su10.ru'])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('тендеров нет: шапка реестра и чип почты остаются, под ними сообщение; поиска и таблицы нет', async () => {
+    for (const [width, height] of [[1280, 900], [390, 844]]) {
+      const { page, errors, close } = await open('&noTenders=1', { width, height }, { init: fakeClipboard })
+      try {
+        await page.locator('.cab-registry .cab-state').waitFor({ timeout: 120000 })
+        assert.equal(await text(page.locator('.cab-registry .page-header h2')), 'Открытые тендеры', `${width}: заголовок`)
+        assert.equal(await page.locator('.cab-registry .sh-contact-chip').count(), 1, `${width}: чип почты на месте`)
+        assert.equal(await page.getByRole('link', { name: 'tender.osp@su10.ru' }).getAttribute('href'), 'mailto:tender.osp@su10.ru')
+        assert.equal(await text(page.locator('.cab-registry .cab-state')), 'Открытых тендеров сейчас нет. Как только отдел объявит тендер, он появится здесь.')
+        assert.equal(await page.locator('table.tenders-registry, .tp-filters').count(), 0, `${width}: без таблицы и поиска`)
+        const order = await page.evaluate(() => {
+          const head = document.querySelector('.cab-registry .page-header').getBoundingClientRect()
+          const state = document.querySelector('.cab-registry .cab-state').getBoundingClientRect()
+          return { under: state.top >= head.bottom - 1, over: document.documentElement.scrollWidth - document.documentElement.clientWidth }
+        })
+        assert.ok(order.under, `${width}: сообщение под шапкой`)
+        assert.ok(order.over <= 1, `${width}: страница шире окна на ${order.over}px`)
+        await page.getByRole('button', { name: 'Скопировать адрес tender.osp@su10.ru' }).click()
+        assert.deepEqual(await page.evaluate(() => window.__copied), ['tender.osp@su10.ru'], `${width}: копирование работает и без тендеров`)
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+  })
+
+  it('реестр в тёмной теме: разметка и кнопка те же, текст читается (у подрядчика переключателя нет — тема из браузера), чип почты с контрастной подписью', async () => {
+    const { page, errors, close } = await open('', { width: 1280, height: 900 }, { init: () => localStorage.setItem('theme', 'dark') })
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark')
+      const info = await page.evaluate(() => {
+        // Цвет: rgb()/rgba() — 0…255, color(srgb …) (так Chromium отдаёт color-mix) — 0…1.
+        const lum = (css) => {
+          const m = css.match(/-?[\d.]+(?:e-?\d+)?/g).map(Number).slice(0, 3)
+          const [r, g, b] = css.startsWith('color(') ? m.map((v) => v * 255) : m
+          const f = (v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4 }
+          return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+        }
+        const bgOf = (el) => { for (let n = el; n; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (!/(rgba\(.*, 0\)|transparent|\/ 0\))$/.test(c)) return c } return 'rgb(0, 0, 0)' }
+        const ratio = (el) => { const [a, b] = [lum(getComputedStyle(el).color), lum(bgOf(el))].sort((x, y) => y - x); return (a + 0.05) / (b + 0.05) }
+        const q = (sel) => document.querySelector(sel)
+        return {
+          desc: ratio(q('table.tenders-registry tbody td[data-label="Описание работ"] .ui-clamp')),
+          addr: ratio(q('table.tenders-registry tbody .tp-obj-address')),
+          btn: ratio(q('table.tenders-registry a.rg-open-btn')),
+          label: ratio(q('.cab-registry .sh-contact-chip__label')),
+          value: ratio(q('.cab-registry .sh-contact-chip__value')),
+        }
+      })
+      for (const key of ['desc', 'addr', 'btn', 'label', 'value']) assert.ok(info[key] >= 4.5, `контраст «${key}» ${info[key].toFixed(2)} < 4,5`)
       assert.deepEqual(errors, [])
     } finally {
       await close()

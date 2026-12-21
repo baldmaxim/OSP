@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo } from 'react'
 import { db } from '../api'
 import {
-  TENDER_MAILBOX, formatShortDate, formatShortRange, safeHttpUrl, phoneHref, mailHref, normalizeSearch, searchText,
+  TENDER_MAILBOX, formatShortRange, safeHttpUrl, phoneHref, mailHref, normalizeSearch, searchText,
 } from '../utils/publicTenders'
+import { TenderObjectCell, TenderDescCell, TenderDeadlineCell } from '../components/tender-registry'
 import './PublicTendersPage.css'
 
 // Гость читает ТОЛЬКО представление public_open_tenders: в нём одни публичные поля и уже применён
@@ -147,35 +148,32 @@ function PublicTendersPage() {
                     <td className="col-num" data-label="№">
                       {t.public_tender_number ?? '—'}
                     </td>
-                    <td className="col-object" data-label="Объект">
-                      <div className="public-tender-object">{t.object_name || 'Объект не указан'}</div>
-                      {/* task 195: адрес как гиперссылка на карту вместо отдельного столбца */}
-                      {t.object_address && (
-                        t.mapUrl ? (
-                          <a
-                            href={t.mapUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="public-tender-address-link"
-                            title="Открыть на карте"
-                          >
-                            <PinIcon />
-                            <span>{t.object_address}</span>
-                          </a>
-                        ) : (
-                          <div className="public-tender-address">{t.object_address}</div>
-                        )
-                      )}
-                    </td>
-                    <td className="col-desc" data-label="Описание работ">
-                      <div className="public-tender-description">{t.work_description || '—'}</div>
-                    </td>
+                    {/* Ячейки объекта, описания и срока — общие с реестром кабинета подрядчика (решение 18.12.2026);
+                        адрес у гостя — ссылка на карту со значком, если карта есть (task 195). */}
+                    <TenderObjectCell
+                      className="col-object"
+                      name={t.object_name}
+                      address={t.object_address}
+                      nameClassName="public-tender-object"
+                      addressClassName="public-tender-address"
+                      renderAddress={t.mapUrl ? (address) => (
+                        <a
+                          href={t.mapUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="public-tender-address-link"
+                          title="Открыть на карте"
+                        >
+                          <PinIcon />
+                          <span>{address}</span>
+                        </a>
+                      ) : undefined}
+                    />
+                    <TenderDescCell className="col-desc" text={t.work_description} textClassName="public-tender-description" />
                     <td className="col-dates" data-label="Сроки выполнения работ">
                       {formatShortRange(t.start_date, t.end_date)}
                     </td>
-                    <td className="col-dates" data-label="Приём КП">
-                      {t.tender_end_date ? `до ${formatShortDate(t.tender_end_date)}` : '—'}
-                    </td>
+                    <TenderDeadlineCell className="col-dates" date={t.tender_end_date} />
                     <td className="col-contact" data-label="Контакты">
                       <TenderContacts tender={t} />
                     </td>

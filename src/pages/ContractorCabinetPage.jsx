@@ -7,16 +7,18 @@ import { downloadS3File } from '../components/FileDownload'
 import { releaseTransformFor } from '../utils/estimatReleaseView'
 import S3DocumentPreview from '../components/S3DocumentPreview'
 import IconTile from '../components/IconTile'
-import PersonName from '../components/PersonName'
 import { IconHardHat, IconChevronDown } from '../components/icons/TenderHubIcons'
-import { IconSearch } from '../components/icons/ToolbarIcons'
+import { IconSearch, IconMail } from '../components/icons/ToolbarIcons'
+import { TenderNumCell, TenderObjectCell, TenderDescCell, TenderDeadlineCell, ResponsibleCell, TenderOpenCell } from '../components/tender-registry'
+import { ContactChip } from '../shared/ui/contact-chip'
 import {
   loadCabinetTenders, loadCabinetTendersPreview, loadOrgCard, loadOrgCardPreview, requestParticipation, setParticipationStatus, TENDER_OPEN_STATUS,
   VOR_CATEGORIES, loadCompanyAnswers, setCabinetPreview, loadPreviewAccount, loadTenderFiles,
 } from '../services/contractorBids'
 import { isWorkbookFileName } from '../utils/vorFiles'
-import { phoneHref } from '../utils/siteContacts'
-import { breakAfterDash, formatDateRange } from '../utils/dateRange'
+import { phoneHref, TENDER_MAILBOX } from '../utils/siteContacts'
+import { copyToClipboard } from '../utils/clipboard'
+import { formatDateRange } from '../utils/dateRange'
 import '../components/Tenders.css'
 import '../components/TendersRegistryPolish.css'
 import '../styles/fonts.css'
@@ -30,18 +32,25 @@ const ContractorCompanyTab = lazy(() => import('../components/contractor/Contrac
 
 // Кабинет подрядчика: идущие тендеры и своя компания.
 //
-// Решения пользователя 03.11.2026: раздела договоров нет, истории участия нет — только тендеры, по которым идёт приём;
-// список — как реестр «Тендеры — Основное строительство» (те же стили .tenders-page.ui-work.tp-dense), без того, что подрядчику
-// видеть нельзя: участников и КП, ВОРов и РД, плана затрат, тендера на материалы, сводной КП, примечаний. Тендер открывается
-// кнопкой «Перейти →» (адрес ?tender=<id>, назад — кнопкой браузера): его документы, расценка и анкета.
+// Решения пользователя 03.11.2026: раздела договоров нет; список — как реестр «Тендеры — Основное строительство» (те же стили
+// .tenders-page.ui-work.tp-dense), без того, что подрядчику видеть нельзя: участников и КП, ВОРов и РД, плана затрат, тендера на
+// материалы, сводной КП, примечаний. Тендер открывается кнопкой «Перейти к тендеру» (адрес ?tender=<id>, назад — кнопкой
+// браузера): его документы, расценка и анкета. Решение «истории участия нет — только тендеры, по которым идёт приём» отменено
+// 18.12.2026: завершённые тендеры с итогом (вкладки «Открытые / Завершённые», кто и что видит) — отдельным этапом волны; пока
+// реестр показывает только идущие (isCurrentTender).
 //
-// Шапки и вкладок у страницы нет (решения пользователя 04.12.2026): название организации, «Тендеры» (без счётчика), «Моя компания»,
-// «Профиль» (пока ведёт в «Мою компанию») и «Выйти» — в боковой панели каркаса (components/ContractorLayout.jsx, Sidebar
-// contractorMode); номер на сайте — во вкладке «Моя компания». Раздел — в адресе: ?tab=company — «Моя компания», иначе тендеры;
-// ?tender=<id> — открытый тендер.
-// Реестр — шесть столбцов (№, Объект, Ваше участие, Приём КП, Ответственный, «Перейти →»), сортировка по любому, кроме кнопки;
-// «Участвую» — переключатель (role="switch"). Описание работ, срок работ и тендерный пакет — в окне тендера; поиск ищет и по описанию.
-// Плашка «Идёт тендерная процедура» — только в шапке открытого тендера: в реестре только идущие тендеры, в строке она одинакова у всех.
+// Шапки и вкладок у страницы нет (решения пользователя 04.12.2026 и волны 18.12.2026): название организации (подписи «Кабинет
+// подрядчика» над ним нет — решение 04.12.2026 отменено), «Тендеры» (без счётчика), «Моя компания» и «Выйти» — в боковой панели
+// каркаса (components/ContractorLayout.jsx, Sidebar contractorMode); пункта «Профиль» нет — решение 04.12.2026 «ведёт в „Мою
+// компанию“» отменено 18.12.2026, долг «Профиль подрядчика отдельно от „Моей компании“» остаётся отложенным; номер на сайте — во
+// вкладке «Моя компания». Раздел — в адресе: ?tab=company — «Моя компания», иначе тендеры; ?tender=<id> — открытый тендер.
+// Реестр (решение 18.12.2026, превью П1) — семь столбцов: №, Объект (адрес всегда второй строкой, без «Показать адрес»),
+// Описание работ (до трёх строк), Ваше участие, Приём КП («до дд.мм.гггг», срок работ не показывается), Ответственный инженер
+// (имя и телефон) и кнопка «Перейти к тендеру» в одну строку. Ячейки и сетка — общие, src/components/tender-registry (их же
+// берёт /public/tenders); сортировка по любому столбцу, кроме кнопки; «Участвую» — переключатель (role="switch"); поиск ищет по №,
+// объекту, адресу и описанию. Над таблицей — заголовок и справа чип с общей почтой тендерного отдела (письмо и «Скопировать»,
+// shared/ui/contact-chip): он остаётся и тогда, когда тендеров нет. Тендерный пакет — в окне тендера. Плашка «Идёт тендерная
+// процедура» — только в шапке открытого тендера: в реестре только идущие тендеры, в строке она одинакова у всех.
 //
 // Тендеры (миграция 20261102): открытые — как на /public/tenders — и те, где организация участник или подала заявку
 // (bid_contractor_tenders); функция отдаёт и прошлые, страница их отбрасывает (isCurrentTender). Расценивать на сайте может
@@ -64,10 +73,11 @@ const ContractorCompanyTab = lazy(() => import('../components/contractor/Contrac
 // но записи идут в черновик просмотра в памяти страницы, а не в базу (setCabinetPreview, services/contractorBids.js). Сведения
 // учётки («Моя компания») и вид кабинета учётки с регистрации — по учётке организации (loadPreviewAccount).
 //
-// Решения пользователя 11.11.2026 (окно тендера): файлы ВОР — только в «Расценке», в «Документах тендера» их больше нет; РД —
-// раскрывающимся списком; шаблона КП нет. Решение 24.11.2026: расценка на сайте — основной путь, по каждой ведомости сразу, как
-// только есть доступ к тендеру; файл с ценами — загрузить, чтобы расценить разом, и скачать (BidWorkspace). Без расценки в кабинете
-// (база раньше 20261102) — всё как было: ВОР в документах и прежний шаблон КП.
+// Окно тендера (прежний вид, до экрана на две вкладки — решение 18.12.2026, отмена решения 08.12.2026 о четырёх вкладках): РД —
+// раскрывающимся списком; шаблона КП нет. Решение 11.11.2026 «файлы ВОР — только в „Расценке“» отменено 18.12.2026: файлы ВОР —
+// и в тендерном пакете (скачивание), и в «Отправке КП»; пока окно работает по-старому. Решение 24.11.2026: расценка на сайте —
+// основной путь, по каждой ведомости сразу, как только есть доступ к тендеру; файл с ценами — загрузить, чтобы расценить разом, и
+// скачать (BidWorkspace). Без расценки в кабинете (база раньше 20261102) — всё как было: ВОР в документах и прежний шаблон КП.
 
 const PARTICIPATION_LABEL = {
   request_sent: 'Приглашение отправлено',
@@ -139,6 +149,7 @@ const participationRank = (t, bidsEnabled) => (bidsEnabled ? ACCESS_RANK[t.acces
 const SORTERS = {
   public_tender_number: (t) => t.public_tender_number,
   object: (t) => t.objects?.name,
+  work_description: (t) => t.work_description,
   participation: (t, bidsEnabled) => participationRank(t, bidsEnabled),
   tender_end_date: (t) => t.tender_end_date,
   responsible_name: (t) => t.responsible_name,
@@ -207,11 +218,10 @@ function ContractorCabinetPage() {
   const [uploading, setUploading] = useState(false)
   const [uploadNote, setUploadNote] = useState(null)   // { kind: 'ok'|'warn', text }
 
-  // Реестр: переключатель «Участвую», поиск, сортировка, раскрытые адреса (как в реестре сотрудника).
+  // Реестр: переключатель «Участвую», поиск, сортировка (адрес всегда второй строкой — раскрывать нечего).
   const [onlyMine, setOnlyMine] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [sort, setSort] = useState({ key: 'public_tender_number', dir: 'asc' })
-  const [openAddressIds, setOpenAddressIds] = useState(() => new Set())
 
   const [previewDoc, setPreviewDoc] = useState(null)
 
@@ -493,12 +503,6 @@ function ContractorCabinetPage() {
 
   const toggleSort = (key) => setSort(prev => ({ key, dir: prev.key === key && prev.dir === 'asc' ? 'desc' : 'asc' }))
   const sortIndicator = (key) => (sort.key === key ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : '')
-  const toggleAddress = (id) => setOpenAddressIds(prev => {
-    const next = new Set(prev)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
-    return next
-  })
   const tenderHref = (id) => `?tender=${encodeURIComponent(id)}`
   // Заголовок сортируемого столбца: нажатие в любом месте ячейки, а с клавиатуры — кнопка внутри (её нажатие всплывает к ячейке).
   const sortableTh = (key, label, title, className = '') => {
@@ -748,129 +752,116 @@ function ContractorCabinetPage() {
                 </>
           )}
         </main>
-      ) : invitations.length === 0 ? (
-        <div className="cab-state">
-          {bidsEnabled
-            ? 'Открытых тендеров сейчас нет. Как только отдел объявит тендер, он появится здесь.'
-            : 'Приглашений в тендеры пока нет. Как только вас пригласят, тендер появится здесь.'}
-        </div>
       ) : (
         <div className="tenders-page ui-work tp-dense cab-registry">
-          <div className="page-header page-header-tenders hdr-tone--sky">
+          <div className="page-header page-header-tenders hdr-tone--sky cab-head">
             <h2>
               <IconTile tone="sky" className="page-icon-tile"><IconHardHat size={17} /></IconTile>
               Открытые тендеры
             </h2>
-          </div>
-          <div className="tp-filters">
-            <div className="tenders-search-wrap ui-search">
-              <IconSearch />
-              <input
-                type="search"
-                className="tp-search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="№, объект, адрес, описание"
-                aria-label="Поиск по номеру тендера, объекту, адресу и описанию работ"
+            {/* Почта тендерного отдела — всегда, и когда тендеров нет: подрядчику есть куда написать. */}
+            <div className="cab-head-contact">
+              <ContactChip
+                align="end"
+                label="Связь с тендерным отделом"
+                value={TENDER_MAILBOX}
+                href={`mailto:${TENDER_MAILBOX}`}
+                icon={<IconMail size={16} />}
+                copyAriaLabel={`Скопировать адрес ${TENDER_MAILBOX}`}
+                copy={copyToClipboard}
               />
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={onlyMine}
-              aria-label="Участвую"
-              title={mineCount > 0 ? `Тендеров с вашим участием: ${mineCount}` : undefined}
-              className="cab-switch"
-              onClick={() => setOnlyMine((prev) => !prev)}
-            >
-              <span className="cab-switch-track" aria-hidden="true" />
-              Участвую
-              {mineCount > 0 && <span className="cab-switch-count">{mineCount}</span>}
-            </button>
-            <span className="cab-shown">Показано {registryRows.length} из {invitations.length}</span>
           </div>
-          <div className="table-container">
-            <table className="data-table tenders-registry tp-grid">
-              <colgroup>
-                <col className="tp-c-num" />
-                <col className="tp-c-object" />
-                <col className="tp-c-status" />
-                <col className="tp-c-period" />
-                <col className="tp-c-resp" />
-                <col className="cab-c-open" />
-              </colgroup>
-              <thead>
-                <tr>
-                  {sortableTh('public_tender_number', '№', 'Номер тендера', 'cab-th-num')}
-                  {sortableTh('object', 'Объект', 'Объект')}
-                  {sortableTh('participation', 'Ваше участие', 'Ваше участие')}
-                  {sortableTh('tender_end_date', 'Приём КП', 'Приём предложений')}
-                  {sortableTh('responsible_name', 'Ответственный', 'Ответственный по тендеру')}
-                  <th><span className="ui-sr-only">Открыть</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {registryRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="no-data">
-                      {searchQuery.trim() ? 'По запросу ничего не найдено.' : 'Вы пока не участвуете в открытых тендерах.'}
-                    </td>
-                  </tr>
-                ) : registryRows.map(t => {
-                  const left = daysLeft(t.tender_end_date)
-                  const chip = participationChip(t, bidsEnabled)
-                  const number = t.public_tender_number ?? '—'
-                  const phone = t.responsible_phone
-                  return (
-                    <tr key={t.id}>
-                      <td className="tp-num" data-label="№">{number}</td>
-                      <td data-label="Объект">
-                        <span className="row-link primary cab-object">{t.objects?.name || 'Объект не указан'}</span>
-                        {t.objects?.address ? (
-                          <>
-                            <button
-                              type="button"
-                              className={`tp-addr-toggle${openAddressIds.has(t.id) ? ' is-open' : ''}`}
-                              aria-expanded={openAddressIds.has(t.id)}
-                              aria-controls={`cab-addr-${t.id}`}
-                              onClick={() => toggleAddress(t.id)}
-                            >
-                              <IconChevronDown size={12} />
-                              {openAddressIds.has(t.id) ? 'Скрыть адрес' : 'Показать адрес'}
-                            </button>
-                            <div id={`cab-addr-${t.id}`} className="tp-addr-block" hidden={!openAddressIds.has(t.id)}>
-                              <div className="tp-obj-address">{t.objects.address}</div>
-                            </div>
-                          </>
-                        ) : null}
-                      </td>
-                      <td data-label="Ваше участие">
-                        {chip
-                          ? <span className={`cab-chip ${chip.cls}`}>{chip.label}</span>
-                          : <span className="cab-muted">Не участвуете</span>}
-                        {t.pricedCount > 0 && <div className="cab-priced">расценено {t.pricedCount}</div>}
-                      </td>
-                      <td className="tender-period-cell ui-num" data-label="Приём КП">
-                        {breakAfterDash(formatDateRange(t.tender_start_date, t.tender_end_date)) || '—'}
-                        {left != null && left >= 0 && left <= 3 && <div className="cab-soon">осталось {left} дн.</div>}
-                      </td>
-                      <td data-label="Ответственный">
-                        {t.responsible_name ? <PersonName full={t.responsible_name} /> : <span className="tp-dash">—</span>}
-                        {phone && (
-                          <div className="tp-sub-line ui-num">
-                            {phoneHref(phone) ? <a href={phoneHref(phone)} className="link">{phone}</a> : phone}
-                          </div>
-                        )}
-                      </td>
-                      <td className="cab-open-cell">
-                        <Link to={tenderHref(t.id)} className="cab-open-btn" aria-label={`Открыть тендер № ${number}`}>Перейти →</Link>
-                      </td>
+          {invitations.length === 0 ? (
+            <div className="cab-state">
+              {bidsEnabled
+                ? 'Открытых тендеров сейчас нет. Как только отдел объявит тендер, он появится здесь.'
+                : 'Приглашений в тендеры пока нет. Как только вас пригласят, тендер появится здесь.'}
+            </div>
+          ) : (
+            <>
+              <div className="tp-filters">
+                <div className="tenders-search-wrap ui-search">
+                  <IconSearch />
+                  <input
+                    type="search"
+                    className="tp-search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="№, объект, адрес, описание"
+                    aria-label="Поиск по номеру тендера, объекту, адресу и описанию работ"
+                  />
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={onlyMine}
+                  aria-label="Участвую"
+                  title={mineCount > 0 ? `Тендеров с вашим участием: ${mineCount}` : undefined}
+                  className="cab-switch"
+                  onClick={() => setOnlyMine((prev) => !prev)}
+                >
+                  <span className="cab-switch-track" aria-hidden="true" />
+                  Участвую
+                  {mineCount > 0 && <span className="cab-switch-count">{mineCount}</span>}
+                </button>
+                <span className="cab-shown">Показано {registryRows.length} из {invitations.length}</span>
+              </div>
+              <div className="table-container">
+                <table className="data-table tenders-registry tp-grid rg-grid">
+                  <colgroup>
+                    <col className="rg-c-num" />
+                    <col className="rg-c-object" />
+                    <col className="rg-c-desc" />
+                    <col className="rg-c-status" />
+                    <col className="rg-c-deadline" />
+                    <col className="rg-c-resp" />
+                    <col className="rg-c-open" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      {sortableTh('public_tender_number', '№', 'Номер тендера', 'cab-th-num')}
+                      {sortableTh('object', 'Объект', 'Объект')}
+                      {sortableTh('work_description', 'Описание работ', 'Описание работ')}
+                      {sortableTh('participation', 'Ваше участие', 'Ваше участие')}
+                      {sortableTh('tender_end_date', 'Приём КП', 'Приём предложений')}
+                      {sortableTh('responsible_name', 'Ответственный инженер', 'Ответственный инженер по тендеру')}
+                      <th><span className="ui-sr-only">Открыть</span></th>
                     </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>
+                    {registryRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="no-data">
+                          {searchQuery.trim() ? 'По запросу ничего не найдено.' : 'Вы пока не участвуете в открытых тендерах.'}
+                        </td>
+                      </tr>
+                    ) : registryRows.map(t => {
+                      const left = daysLeft(t.tender_end_date)
+                      const chip = participationChip(t, bidsEnabled)
+                      const number = t.public_tender_number ?? '—'
+                      return (
+                        <tr key={t.id}>
+                          <TenderNumCell number={t.public_tender_number} />
+                          <TenderObjectCell name={t.objects?.name} address={t.objects?.address} />
+                          <TenderDescCell text={t.work_description} textClassName="rg-desc" />
+                          <td data-label="Ваше участие">
+                            {chip
+                              ? <span className={`cab-chip ${chip.cls}`}>{chip.label}</span>
+                              : <span className="cab-muted">Не участвуете</span>}
+                            {t.pricedCount > 0 && <div className="cab-priced">расценено {t.pricedCount}</div>}
+                          </td>
+                          <TenderDeadlineCell date={t.tender_end_date} remaining={left != null && left >= 0 && left <= 3 ? left : null} />
+                          <ResponsibleCell name={t.responsible_name} phone={t.responsible_phone} />
+                          <TenderOpenCell to={tenderHref(t.id)} ariaLabel={`Открыть тендер № ${number}`} />
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
       )}
 

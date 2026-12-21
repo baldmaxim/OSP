@@ -35,22 +35,23 @@
 .cab-state-error { color: #b91c1c; }
 
 /* ── Реестр тендеров: тот же плотный реестр, что у сотрудника (TendersRegistryPolish.css, .tp-dense) ──
-   Шесть столбцов: №, Объект, Ваше участие, Приём КП, Ответственный, «Перейти →». Все правила — только под .cab-registry:
-   класс .tp-dense общий с реестром сотрудника и здесь не меняется. */
+   Семь столбцов: №, Объект, Описание работ, Ваше участие, Приём КП, Ответственный инженер, «Перейти к тендеру». Ячейки и ширины —
+   общие (src/components/tender-registry/registryGrid.css, классы .rg-*); здесь — только то, что относится к самому кабинету:
+   поля страницы, шапка с чипом почты, сортировка, «Участвую», телефон. Все правила — под .cab-registry: класс .tp-dense общий с
+   реестром сотрудника и здесь не меняется. */
 .tenders-page.cab-registry { flex: 1; min-width: 0; padding: 1rem 1.5rem 2rem; }
-/* Общий минимум реестра сотрудника (92rem) здесь не нужен: таблица не уже суммы столбцов (≈ 55,5rem — в окне 1280px с боковой
-   панелью помещается), а при нехватке места прокручивается внутри обёртки; шире — столбцы растут пропорционально. */
-.ui-work.ui-work.tp-dense.cab-registry .tp-grid { min-width: 0; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-num { width: 4rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-object { width: 14rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-status { width: 10rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-period { width: 9.5rem; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-c-resp { width: 10rem; }
-.ui-work.ui-work.tp-dense.cab-registry .cab-c-open { width: 8rem; }
+/* Шапка: заголовок слева, чип почты справа. Строка с переносом на всех ширинах, кроме телефона (≤ 640px: mobile.css ставит шапкам
+   колонку !important — чип встаёт под заголовок на всю ширину). Ширину чипа задаёт обёртка: чип — контейнер (ширина по содержимому
+   у него нулевая), поэтому минимум 20rem (но не шире шапки) и рост на остаток строки. Правило workUi.css «последний элемент шапки —
+   margin-left: auto» для обёртки снято: оно мешало бы растяжению. */
+.cab-registry .page-header.cab-head { display: flex; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem 1rem; }
+.cab-registry .page-header.cab-head > h2 { margin: 0; }
+.tenders-page.cab-registry .page-header.cab-head > .cab-head-contact { flex: 1 1 auto; min-width: min(20rem, 100%); margin-left: 0; }
+/* Тендеров нет: заголовок и чип остаются, под ними — сообщение. */
+.cab-registry .cab-state { padding: 2.5rem 1rem; }
 /* № — по центру столбца, как и его заголовок. */
 .ui-work.ui-work.tp-dense.cab-registry .tp-grid > thead > tr > th.cab-th-num,
 .ui-work.ui-work.tp-dense.cab-registry .tp-grid > tbody > tr > td.tp-num { text-align: center; }
-.cab-registry .cab-object { display: block; cursor: default; }
 .cab-registry .sortable-th { cursor: pointer; user-select: none; }
 /* Заголовок сортируемого столбца: кнопка нужна клавиатуре (Tab, Enter, пробел); нажатие всплывает к ячейке, где и сортировка. */
 .cab-registry .cab-sort-btn {
@@ -145,28 +146,6 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* «Перейти →» — контурная кнопка: рамка без заливки, цвет ссылки. Селектор сильнее правил ссылок таблицы (workUi.css). */
-.ui-work.ui-work.tp-dense.cab-registry .tp-grid a.cab-open-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 2rem;
-  padding: 0.25rem 0.625rem;
-  border: 1px solid var(--border-color-dark);
-  border-radius: var(--ui-radius);
-  background: transparent;
-  color: var(--ui-link);
-  font-size: 0.75rem;
-  font-weight: var(--ui-medium);
-  line-height: 1rem;
-  text-align: center;
-  text-decoration: none;
-  white-space: nowrap;
-  box-sizing: border-box;
-}
-.ui-work.ui-work.tp-dense.cab-registry .tp-grid a.cab-open-btn:hover { background: var(--hover-bg); border-color: var(--ui-link); text-decoration: none; }
-.ui-work.ui-work.tp-dense.cab-registry .tp-grid a.cab-open-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
-
 .cab-soon { color: #b45309; }
 
 .cab-chip {
@@ -359,6 +338,8 @@ a.cab-package-btn { margin-left: auto; text-decoration: none; }
   .tenders-page.cab-registry { padding: 0.75rem; }
   .cab-registry .tp-grid colgroup, .cab-registry .tp-grid thead { display: none; }
   .cab-registry .tp-grid, .cab-registry .tp-grid tbody { display: block; width: 100%; }
+  /* Минимум ширины таблицы (56rem, registryGrid.css) нужен только столбцам; карточкам он не нужен. */
+  .ui-work.ui-work.tp-dense.cab-registry .tp-grid.rg-grid { min-width: 0; }
   .cab-registry .tp-grid tbody > tr {
     display: block;
     margin-bottom: 0.625rem;
@@ -369,6 +350,7 @@ a.cab-package-btn { margin-left: auto; text-decoration: none; }
   .ui-work.ui-work.tp-dense.cab-registry .tp-grid > tbody > tr > td {
     display: block;
     width: auto;
+    border-left: 0;
     border-right: 0;
     border-bottom: 1px solid color-mix(in srgb, var(--border-color) 60%, transparent);
     padding: 0.5rem 0.75rem;
@@ -387,9 +369,9 @@ a.cab-package-btn { margin-left: auto; text-decoration: none; }
   /* Поиск — на всю строку, переключатель и «Показано» — под ним (в одной строке поиск сжимался до иконки). !important — потому
      что телефонные правила Tenders.css (flex: 1 1 0 у поиска панели) тоже с ним. */
   .tenders-page.cab-registry .tp-filters .tenders-search-wrap { flex: 1 1 100% !important; }
-  /* Переключатель и «Перейти →» — под палец: не ниже 2,5rem, кнопка на всю карточку. */
+  /* Переключатель и «Перейти к тендеру» — под палец: не ниже 2,5rem, кнопка на всю карточку (ширина — registryGrid.css). */
   .cab-registry .cab-switch { min-height: 2.5rem; }
-  .ui-work.ui-work.tp-dense.cab-registry .tp-grid a.cab-open-btn { width: 100%; min-height: 2.5rem; }
+  .ui-work.ui-work.tp-dense.cab-registry .tp-grid a.rg-open-btn { min-height: 2.5rem; }
   .cab-kp-row { flex-direction: column; align-items: stretch; gap: 0.5rem; }
   .cab-kp-actions { justify-content: flex-start; }
   a.cab-package-btn { margin-left: 0; }

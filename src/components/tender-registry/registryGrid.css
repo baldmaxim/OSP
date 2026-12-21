@@ -1,0 +1,48 @@
+/* Сетка и ячейки общих реестров тендеров (src/components/tender-registry): кабинет подрядчика и, где указано, /public/tenders.
+   Реестр сотрудника своих ширин не меняет — у него прежние .tp-c-* (TendersRegistryPolish.css). Селекторы на один «шаг»
+   сильнее общих правил плотного реестра (.ui-work.ui-work.tp-dense .tp-grid { min-width: 92rem }), поэтому порядок
+   подключения файлов не важен. */
+
+/* Кабинет подрядчика: семь столбцов (по замеру текста, окно 1280 с боковой панелью 200px). Описание берёт остаток ширины.
+   min-width: уже — таблица прокручивается внутри обёртки, шрифт не мельчает. */
+.ui-work.ui-work.tp-dense .tp-grid.rg-grid { min-width: 56rem; }
+.ui-work.ui-work.tp-dense .rg-grid .rg-c-num { width: 3.25rem; }        /* «№ ↑», до четырёх цифр */
+.ui-work.ui-work.tp-dense .rg-grid .rg-c-object { width: 11.5rem; }
+.ui-work.ui-work.tp-dense .rg-grid .rg-c-desc { width: auto; }          /* остаток ширины — описанию */
+.ui-work.ui-work.tp-dense .rg-grid .rg-c-status { width: 8.25rem; }     /* «Заявка на рассмотрении» — в две строки */
+.ui-work.ui-work.tp-dense .rg-grid .rg-c-deadline { width: 6.75rem; }   /* «до 25.12.2026» */
+.ui-work.ui-work.tp-dense .rg-grid .rg-c-resp { width: 9rem; }          /* имя и телефон в строку */
+.ui-work.ui-work.tp-dense .rg-grid .rg-c-open { width: 9rem; }          /* «Перейти к тендеру» в одну строку */
+
+/* Объект: название блоком (кликабельным оно здесь не бывает — переход по кнопке), адрес — всегда второй строкой. */
+.rg-object-name { display: block; cursor: default; }
+.ui-work.ui-work .rg-grid .tp-obj-address { margin-top: 0.125rem; }
+/* Описание работ — до трёх строк (ClampText). */
+.rg-desc { color: var(--text-primary); }
+/* Срок «до dd.mm.yyyy» — дата не переносится; «осталось N дн.» — предупреждение, когда срок близко. */
+.rg-until { white-space: nowrap; }
+.rg-soon { color: #b45309; }
+
+/* «Перейти к тендеру» — контурная кнопка: рамка без заливки, цвет ссылки, подпись в одну строку на всю ширину столбца.
+   Селектор сильнее правил ссылок таблицы (workUi.css). */
+.ui-work.ui-work.tp-dense .tp-grid a.rg-open-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 2rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--border-color-dark);
+  border-radius: var(--ui-radius);
+  background: transparent;
+  color: var(--ui-link);
+  font-size: 0.75rem;
+  font-weight: var(--ui-medium);
+  line-height: 1rem;
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+.ui-work.ui-work.tp-dense .tp-grid a.rg-open-btn:hover { background: var(--hover-bg); border-color: var(--ui-link); text-decoration: none; }
+.ui-work.ui-work.tp-dense .tp-grid a.rg-open-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }

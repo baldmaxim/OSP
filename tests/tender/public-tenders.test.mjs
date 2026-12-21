@@ -7,7 +7,9 @@
 //   • страница читает только представление; колонок ответственного ещё нет (сайт раньше миграции) — список
 //     без них, без ошибки;
 //   • поиск — по номеру, объекту, адресу, работам и ответственному, без учёта «ё»;
-//   • на телефоне — карточки без прокрутки вбок, кнопка во всю ширину.
+//   • на телефоне — карточки без прокрутки вбок, кнопка во всю ширину;
+//   • «Приём КП» — «до дд.мм.гггг» с годом (решение 18.12.2026, как в реестре кабинета подрядчика), а не «до 15 июня»; ячейки объекта,
+//     описания и срока — общие с реестром кабинета (components/tender-registry), сроки выполнения работ — прежней короткой датой.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
@@ -184,6 +186,51 @@ describe('Публичные тендеры: страница', { skip: !launch 
     }
   })
 
+  it('«Приём КП» — «до дд.мм.гггг» из даты окончания приёма (не «до 15 июня»); сроки выполнения работ — прежней короткой датой; нет срока — «—»', async () => {
+    const { page, errors, row, close } = await openPublic()
+    try {
+      const deadline = (num) => row(num).locator('td[data-label="Приём КП"]').innerText()
+      assert.equal(await deadline(369), 'до 30.10.2026')
+      assert.equal(await deadline(370), 'до 05.11.2026')
+      assert.equal(await deadline(371), '—')
+      assert.equal(await row(369).locator('td[data-label="Сроки выполнения работ"]').innerText(), '1 ноября — 15 декабря', 'сроки работ без изменений')
+      assert.equal(await row(371).locator('td[data-label="Сроки выполнения работ"]').innerText(), '—')
+      const text = await page.locator('.public-tenders-table tbody').innerText()
+      assert.ok(!/до \d{1,2} (января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)/.test(text), 'формата «до 15 июня» нет')
+      // Дата целиком в одной строке.
+      assert.equal(await row(369).locator('td[data-label="Приём КП"] .rg-until').evaluate((el) => getComputedStyle(el).whiteSpace), 'nowrap')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('объект, адрес и описание — общие ячейки реестров: название и адрес второй строкой (карта — ссылкой со значком), описание — до трёх строк', async () => {
+    const { page, errors, row, close } = await openPublic()
+    try {
+      const object = row(369).locator('td.col-object')
+      assert.equal(await object.getAttribute('data-label'), 'Объект')
+      assert.equal(await object.locator('.public-tender-object').innerText(), 'ЖК «Тёплый стан»')
+      const geo = await object.evaluate((td) => {
+        const name = td.querySelector('.public-tender-object').getBoundingClientRect()
+        const addr = td.querySelector('.public-tender-address-link').getBoundingClientRect()
+        return { below: addr.top >= name.bottom - 1 }
+      })
+      assert.ok(geo.below, 'адрес — второй строкой под названием')
+      assert.equal(await object.locator('.public-tender-address-link').getAttribute('href'), 'https://yandex.ru/maps/?pt=37.5,55.6')
+      assert.equal(await row(370).locator('td.col-object .public-tender-address').innerText(), 'Москва, ул. Северная, 5', 'без карты — обычный текст')
+
+      const desc = row(369).locator('td.col-desc')
+      assert.equal(await desc.getAttribute('data-label'), 'Описание работ')
+      assert.equal(await desc.locator('.ui-clamp.public-tender-description').innerText(), 'Устройство кровли корпуса 2')
+      assert.equal(await desc.locator('.ui-clamp').evaluate((el) => getComputedStyle(el).getPropertyValue('--ui-clamp-lines').trim()), '3', 'до трёх строк')
+      assert.equal(await desc.getByRole('button').count(), 0, 'короткое описание — без «Показать полностью»')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   it('ссылки — только http(s): javascript: и сетевой путь ссылкой не становятся', async () => {
     const { page, errors, row, close } = await openPublic()
     try {
@@ -250,6 +297,7 @@ describe('Публичные тендеры: страница', { skip: !launch 
       assert.ok(sizes.btn >= sizes.card - 1, `кнопка ${sizes.btn} из ${sizes.card}`)
       assert.ok(await row(369).locator('.public-contact-block').isVisible())
       assert.match(await row(369).locator('td.col-contact').innerText(), /Крюкова Юлия Денисовна[\s\S]*8 \(916\) 123-45-67[\s\S]*tender\.osp@su10\.ru/)
+      assert.equal(await row(369).locator('td[data-label="Приём КП"]').innerText(), 'до 30.10.2026', 'срок «до дд.мм.гггг» и на карточке')
       assert.deepEqual(errors, [])
     } finally {
       await close()

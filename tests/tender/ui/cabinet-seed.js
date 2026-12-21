@@ -7,6 +7,10 @@
 //   ?preview=1 — администратор смотрит кабинет от имени подрядчика: функции кабинета ему отказывают, данные — из таблиц;
 //   &previewPositions=1 — миграция 20270304: bid_positions отдаёт разбор службы и ему (без проверки организации), без параметра — отказ 42501;
 //   ?legacyItems=1 — у тендера № 905 есть смета во вкладке «ВОР» (прежний путь: шаблон и загрузка КП).
+//   ?soonDays=N — срок приёма № 857 — через N дней от сегодняшнего (по часам браузера), № 905 — через N + 5: «осталось N дн.» в реестре.
+//   ?noTenders=1 — функция кабинета отдаёт пустой список (идущих тендеров нет): реестр показывает шапку, чип почты и сообщение.
+//   Реестр (волна 18.12.2026): у тендера № 905 длинные адрес и описание работ — адрес второй строкой в узком столбце, описание
+//   до трёх строк с «Показать полностью»; у остальных описание короткое, у № 911 адреса нет.
 //   ?bidFiles=1 — миграция 20270113 применена: свой ВОР с расценками рядом с каждой ведомостью (расценка на сайте скрыта); у тендера
 //   № 857 две ведомости (корпуса), в базе лежит и файл чужой организации — кабинет его не показывает. Маршрут /api/fn/bid-file
 //   (и /api/admin/bid-file) подделан здесь: ключ — в каталоге организации, файл — в «хранилище» стенда. Без параметра таблицы файлов
@@ -40,6 +44,8 @@ const FORM_LINKS = params.get('formLinks') === '1'
 const SUPPLY = params.get('supply')
 const VOR_CHANGES = params.get('vorChanges') === '1'
 const HELD_VOR = params.get('heldVor') === '1'
+const NO_TENDERS = params.get('noTenders') === '1'
+const SOON_DAYS = params.get('soonDays')
 const CP = { id: 'cp-alpha', name: params.get('orgName') || 'ООО Альфа', ...(SELF_REGISTERED ? { selfRegistered: true } : {}) }
 
 window.__fakeRole = PAGE === 'admin' && EMPLOYEE
@@ -181,8 +187,11 @@ const TENDERS = [
   { id: 't-mine', public_tender_number: 704, work_description: 'Слаботочные системы', tender_status: 'Подведение итогов', is_open: false,
     object_name: 'ЖК Примавера', object_address: 'Москва', responsible_name: 'Петров П. П.', responsible_phone: null,
     tender_start_date: null, tender_end_date: '2026-10-01', start_date: null, end_date: null, tender_package_link: null, invite: 'proposal_provided' },
-  { id: 't-inv', public_tender_number: 905, work_description: 'Фасадные работы', tender_status: 'Идет тендерная процедура', is_open: true,
-    object_name: 'ЖК Примавера', object_address: 'Москва', responsible_name: 'Петров П. П.', responsible_phone: null,
+  { id: 't-inv', public_tender_number: 905, tender_status: 'Идет тендерная процедура', is_open: true,
+    work_description: 'Фасадные работы: монтаж навесной вентилируемой фасадной системы по корпусам 1–3, утепление минеральной ватой в два слоя, '
+      + 'устройство подсистемы из оцинкованной стали, облицовка керамогранитом и фиброцементными панелями, монтаж откосов, отливов и '
+      + 'примыканий к кровле, сдача скрытых работ по актам, исполнительная документация и гарантийное обслуживание фасада.',
+    object_name: 'ЖК Примавера', object_address: 'Москва, Большая Дорогомиловская улица, дом 10, корпус 2, строение 5, подъезд 3, этаж 12', responsible_name: 'Петров П. П.', responsible_phone: null,
     tender_start_date: null, tender_end_date: '2026-12-01', start_date: null, end_date: null, tender_package_link: null, invite: 'request_sent' },
   // Организация отказалась: тендер идёт, но кабинет его не показывает.
   { id: 't-decl', public_tender_number: 910, work_description: 'Кровля', tender_status: 'Идет тендерная процедура', is_open: true,
@@ -190,9 +199,20 @@ const TENDERS = [
     tender_start_date: null, tender_end_date: '2026-12-01', start_date: null, end_date: null, tender_package_link: null, invite: 'declined' },
   // Срок прошёл, статус тот же: тендер идёт, это не просрочка.
   { id: 't-late', public_tender_number: 911, work_description: 'Благоустройство', tender_status: 'Идет тендерная процедура', is_open: true,
-    object_name: 'ЖК Примавера', object_address: 'Москва', responsible_name: 'Сидоров С. С.', responsible_phone: '+7 701 000-00-01',
+    object_name: 'ЖК Примавера', object_address: null, responsible_name: 'Сидоров С. С.', responsible_phone: '+7 701 000-00-01',
     tender_start_date: '2020-01-01', tender_end_date: '2020-01-15', start_date: null, end_date: null, tender_package_link: 'https://disk.example.ru/late' },
 ]
+
+// Срок приёма «через N дней» — для проверки предупреждения «осталось N дн.» в реестре (локальная дата, как у страницы).
+if (SOON_DAYS != null) {
+  const isoIn = (add) => {
+    const d = new Date()
+    d.setDate(d.getDate() + add)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+  TENDERS.find((t) => t.id === 't-open').tender_end_date = isoIn(Number(SOON_DAYS))
+  TENDERS.find((t) => t.id === 't-inv').tender_end_date = isoIn(Number(SOON_DAYS) + 5)
+}
 
 // Те же сведения таблицами: их читает просмотр от имени подрядчика (встраивания стенд не разбирает — поля уже в строке).
 db.tenders = [
@@ -258,7 +278,7 @@ window.__fakeRpc = {
     return ok(null)
   },
   // Как функция базы: учётке с регистрации — только идущие тендеры.
-  bid_contractor_tenders: () => ok(TENDERS.filter((t) => !SELF_REGISTERED || t.is_open).map((t) => {
+  bid_contractor_tenders: () => ok(TENDERS.filter((t) => !NO_TENDERS && (!SELF_REGISTERED || t.is_open)).map((t) => {
     const req = db.tender_bid_requests.find((r) => r.tender_id === t.id && r.counterparty_id === CP.id)
     const rates = db.tender_bid_rates.filter((r) => r.tender_id === t.id && r.price != null)
     return {
