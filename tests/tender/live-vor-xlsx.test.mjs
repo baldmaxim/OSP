@@ -44,7 +44,19 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
   it('книга: шапка, формулы, подытоги, стили и форматы', async () => {
     const wb = XLSX.read(await buildLiveVorWorkbook(content, { documentName: 'ВОР отделка', stamp: ['Выпуск:', '№1 от 18.12.2026, 10:00'] }),
       { type: 'array', cellFormula: true, cellStyles: true })
-    assert.deepEqual(wb.SheetNames, ['ВОР'])
+    assert.deepEqual(wb.SheetNames, ['Главный лист', 'ВОР', 'Работы', 'Материалы'])
+    // «Главный лист» — снимок шаблона EstiMat: шапка, ссылки на справочники, анкета со ставкой НДС, перечень.
+    const main = wb.Sheets['Главный лист']
+    assert.equal(main.B1.v, 'Общая информация по тендеру')
+    assert.equal(main.B2.v, 'Предмет тендера:')
+    assert.equal(main.C5.v, 'РД-01')
+    assert.equal(main.C26.v, 22)
+    assert.equal(main.B68.v, '29. Иные непредвиденные расходы.')
+    assert.equal(main.B8.l.Target, "#'Материалы'!A1")
+    const zip = new PizZip(await buildLiveVorWorkbook(content, { documentName: 'ВОР отделка' }))
+    assert.match(zip.file('xl/worksheets/sheet1.xml').asText(), /<dataValidation type="list"[^>]*sqref="C26"><formula1>"0,5,7,10,22,Без НДС"<\/formula1>/)
+    for (const n of [3, 4]) assert.match(zip.file(`xl/worksheets/sheet${n}.xml`).asText(), /<sheetPr><tabColor rgb="FFFFFF00"\/>/)
+    assert.match(zip.file('xl/workbook.xml').asText(), /<workbookView activeTab="1"\/>/)
     const ws = wb.Sheets['ВОР']
     const v = ref => ws[ref]?.v
     assert.equal(v('B2'), 'ВОР EstiMat:')
@@ -78,6 +90,20 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
     assert.equal(v('H15'), 1.05)
     assert.equal(ws.I15.s.fgColor.rgb, '9CC2E5')
     assert.equal(ws.L15?.f, undefined)
+    assert.equal(ws.J14.f, "IFERROR(LOOKUP(2,1/(('Работы'!$B$4:$B$6=D14)*('Работы'!$C$4:$C$6=F14)),'Работы'!$E$4:$E$6),0)")
+    assert.match(ws.I15.f, /^IFERROR\(LOOKUP\(2,1\/\(\('Материалы'!\$B\$4:\$B\$5=D15\)/)
+    // Справочники: позиции сведены, объём — формула массива по «ВОР» со значением, ИТОГО — цена × объём, SUBTOTAL.
+    const works = wb.Sheets['Работы'], mats = wb.Sheets['Материалы']
+    assert.equal(works.A1.v, 'Стоимость работ')
+    assert.equal(works.B2.v, 'Наименование работ')
+    assert.deepEqual([works.B4.v, works.B5.v, works.B6.v], ['Работа w1', 'Работа w2', 'Работа w3'])
+    assert.equal(works.D4.v, 12.5)
+    assert.match(works.D4.f, /^SUMPRODUCT\(IFERROR\(\('ВОР'!\$D\$11:\$D\$22=B4\)\*\('ВОР'!\$F\$11:\$F\$22=C4\)\*\('ВОР'!\$B\$11:\$B\$22="Работа"\),0\)/)
+    assert.equal(works.D4.F, 'D4:D4')
+    assert.equal(works.F4.f, 'E4*D4')
+    assert.equal(works.F7.f, 'SUBTOTAL(9,F4:F6)')
+    assert.equal(mats.A1.v, 'Стоимость материалов')
+    assert.deepEqual([mats.B4.v, mats.D4.v, mats.B5.v], ['Клей', 0.0014, 'Грунт'])
     // ИТОГО — строка за таблицей (11 + 12 строк плана = 23).
     assert.equal(v('D23'), 'ИТОГО')
     assert.equal(ws.N23.f, 'SUBTOTAL(9,N11:N22)')
@@ -153,7 +179,10 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
     const ws = XLSX.read(priced.bytes, { type: 'array', cellFormula: true }).Sheets['ВОР']
     const workRow = Object.keys(ws).find(k => /^B\d+$/.test(k) && ws[k].v === 'Работа').slice(1)
     assert.equal(ws[`J${workRow}`].v, 100)
-    assert.equal(ws[`E${workRow}`].v, 'с НДС')
+    const works = XLSX.read(priced.bytes, { type: 'array' }).Sheets['Работы']
+    assert.equal(works.E4.v, 100)
+    assert.equal(works.G4.v, 'с НДС')
+    assert.ok(Math.abs(works.F4.v - 100 * w.quantity) < 1e-6)
     assert.equal(ws[`I${+workRow + 1}`].v, 10)
     const matCost = w.materials[0].quantity * 10
     assert.ok(Math.abs(ws[`L${workRow}`].v - matCost) < 1e-6)
