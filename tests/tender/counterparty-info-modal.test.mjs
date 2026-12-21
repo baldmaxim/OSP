@@ -682,8 +682,8 @@ describe('Страница «Контрагенты»: прямая ссылка
       await page.waitForFunction(() => window.__location?.search === '?x=1')
       assert.equal(await page.evaluate(() => window.__historyIdx), 0, 'параметр заменён, а не добавлен записью истории')
       assert.equal((await location(page)).pathname, '/general/counterparties')
-      // Карточка — та же, что по щелчку в списке: редактирование и документы на месте, «История участия» — тоже.
-      assert.deepEqual(await page.locator('.cp-detail-tab').allInnerTexts().then((t) => t.map((x) => x.replace(/\s*\(\d+\)$/, ''))), ['Общая информация', 'Документы', 'История участия', 'Изменения'])
+      // Карточка — та же, что по щелчку в списке: редактирование и документы на месте, «История участия» — тоже. Вкладка «Контур.Фокус» пришла из main.
+      assert.deepEqual(await page.locator('.cp-detail-tab').allInnerTexts().then((t) => t.map((x) => x.replace(/\s*\(\d+\)$/, ''))), ['Общая информация', 'Документы', 'История участия', 'Изменения', 'Контур.Фокус'])
       assert.equal(await page.locator('.cp-detail-edit').count(), 1)
       await page.locator('.cp-detail-modal .modal-close').click()
       await page.locator('.cp-detail-modal').waitFor({ state: 'detached' })
