@@ -9,6 +9,17 @@
 // Допуск — быстрый заслон, а не единственная проверка: воркер перед применением ещё и спрашивает СУ-10 вживую
 // (checkSubjectAccess ниже). Заслон закрывает окно, когда живой ответ ещё не получен или СУ-10 недоступен.
 //
+// ПРАВИЛО ДЛЯ ПОТРЕБИТЕЛЕЙ (маршруты S4, воркер S3). Допуск действует, только когда readGrantTx отдаёт revokedAt === null
+// (revokedAt — Date | null, null не подменяется ничем другим). Вход с итогом «late» (отзыв пришёл после начала проверки, restoreGrantTx →
+// why: 'late') сессию всё равно выдаёт — вход не менялся, — а допуск остаётся закрытым. Поэтому:
+//   • S4 (приём задания) до чтения тела отвечает отказом «войдите заново» (OSP_SSO_REAUTH_REQUIRED), если revokedAt !== null;
+//   • S3 (воркер) применяет задание сотрудника, только если revokedAt === null И grant === owner_access_grant задания.
+// Следующий вход, начатый после отзыва, допуск восстанавливает (новый идентификатор).
+//
+// ОТЗЫВ СДВИГАЕТ ОТМЕТКУ. Каждый подтверждённый отказ — и первый, и повторный по уже закрытому допуску — ставит
+// access_revoked_at = clock_timestamp() под замком связи (и новый идентификатор). Иначе вход, начатый после первого отзыва и
+// ждущий связь, восстановил бы допуск после более нового отказа: отметка отзыва осталась бы старее начала проверки.
+//
 // Только вход через СУ-10 (AUTH_MODE=keycloak). В режиме входа по паролю (own, both) допуска СУ-10 нет: связей с входом нет,
 // сессии парольные, сверка группы и перепроверка не работают — checkSubjectAccess там не применяется (служебного клиента нет или
 // он нужен только вкладке «Организации СУ-10»), задания сотрудника по паролю воркер принимает по правилам своего входа.
@@ -41,9 +52,25 @@ export async function readGrantTx(tx, issuer, subject, { lock = null } = {}) {
   const sub = norm(subject)
   if (!sub) return null
   await tx.mark('auth')
-  const row = (await tx.query(`select user_id, access_grant, access_revoked_at from osp_auth.identity_links
-    where issuer = $1 and subject = $2${lock ? LOCKS[lock] : ''}`, [issuer, sub])).rows[0]
+  let rows
+  try {
+    rows = (await tx.query(`select user_id, access_grant, access_revoked_at from osp_auth.identity_links
+      where issuer = $1 and subject = $2${lock ? LOCKS[lock] : ''}`, [issuer, sub])).rows
+  } catch (err) {
+    throw grantsSchemaHint(err)
+  }
+  const row = rows[0]
   return row ? { userId: row.user_id, grant: row.access_grant, revokedAt: row.access_revoked_at ?? null } : null
+}
+
+// Служба выложена раньше миграции 20270402: колонок допуска нет (42703) — вместо «column does not exist» в журнал уходит причина
+// и что делать. Код SQLSTATE сохраняется, исходная ошибка — в cause.
+export function grantsSchemaHint(err) {
+  if (err?.code === '42703' && /access_(grant|revoked)/.test(String(err.message))) {
+    return Object.assign(new Error('допуск СУ-10: в базе нет колонок identity_links.access_* — сначала миграция 20270402_identity_access_grants (deploy-server.sh migrate), потом backend'),
+      { code: '42703', cause: err })
+  }
+  return err
 }
 
 // Восстановить допуск — только если он закрыт ДО начала успешной проверки (access_revoked_at < checkStartedAt) и, когда
@@ -75,7 +102,10 @@ export async function restoreGrantTx(tx, issuer, subject, { checkStartedAt, gran
 // исключения); unavailable — ответа нет (служебный клиент не настроен, сбой, срок): решение о человеке не принято, вызывающий
 // откладывает задание, а не отклоняет его. Правило организации — то же, что при входе (orgs.verdictTx): сотрудник — своя
 // организация или исключение суперадминистратора для той же организации; подрядчик — свой контрагент из связи.
-export async function checkSubjectAccess({ db, orgs = null, kcAdmin = null, issuer, subject, userId, timeoutMs = CHECK_TIMEOUT_MS, log = null }) {
+export async function checkSubjectAccess({ db, orgs, kcAdmin = null, issuer, subject, userId, timeoutMs = CHECK_TIMEOUT_MS, log = null }) {
+  // Правило организации обязательно: молчаливый пропуск (orgs забыли передать) открыл бы доступ всем из группы. Отключить его
+  // можно только явно — orgs: false (режим без таблиц организаций); экземпляр createOrgs(…) без verdictTx — тоже ошибка.
+  if (orgs !== false && typeof orgs?.verdictTx !== 'function') throw new TypeError('accessGrants: нужен orgs (createOrgs) или orgs: false')
   if (!kcAdmin || !issuer) return 'unavailable'
   const sub = norm(subject)
   if (!sub || !userId) return 'denied'
@@ -84,7 +114,7 @@ export async function checkSubjectAccess({ db, orgs = null, kcAdmin = null, issu
   const work = (async () => {
     try {
       if (!(await kcAdmin.hasAccess(sub))) return 'denied'
-      if (orgs && await orgs.enabled()) {
+      if (orgs !== false && await orgs.enabled()) {
         const orgIds = await kcAdmin.userOrgs(sub)
         const verdict = await db.read(null, (tx) => orgs.verdictTx(tx, { userId, subject: sub, orgIds }), { repeatableRead: true })
         if (!verdict.ok) return 'denied'
@@ -108,25 +138,25 @@ export async function checkSubjectAccess({ db, orgs = null, kcAdmin = null, issu
 export function createAccessGrants({ sessions = null } = {}) {
   // Закрыть допуск связи (issuer, subject) и отозвать сессии СУ-10 этого пользователя — одной транзакцией вызывающего.
   //   • строка связи — под FOR UPDATE; точка вступления отзыва — коммит этой транзакции;
-  //   • допуск уже закрыт — идентификатор, время и причина не меняются (повтор не затирает первый отзыв), события нет;
-  //     сессии при этом всё равно отзываются (после «запоздалого» входа сессия могла появиться при закрытом допуске);
-  //   • работает и без активных сессий; связи нет — ничего.
+  //   • каждый вызов — подтверждённый отказ: access_revoked_at = clock_timestamp() (под замком), новый идентификатор допуска,
+  //     причина. Допуск уже закрыт — отметка сдвигается вперёд (иначе вход, начатый после первого отзыва, восстановил бы допуск
+  //     после более нового отказа), событие журнала пишется только при переходе «действует → закрыт» (без дублей);
+  //   • работает и без активных сессий (сессии при этом отзываются всегда: после «запоздалого» входа сессия могла появиться
+  //     при закрытом допуске); связи нет — ничего;
   //   • отметка для сессий — 'internal', на выходе 'auth'.
-  // → { userId, changed, sessions } | null (связи нет). changed — допуск закрыт именно этим вызовом; sessions — сколько отозвано.
+  // → { userId, changed, sessions } | null (связи нет). changed — допуск перешёл из «действует» в «закрыт» этим вызовом;
+  //   sessions — сколько сессий СУ-10 отозвано.
   async function revokeGrantTx(tx, issuer, subject, reason) {
     const link = await readGrantTx(tx, issuer, subject, { lock: 'update' })
     if (!link) return null
     // Модуль сессий нужен только отзыву: identity без сессий (межсистемный запрос userBySubject) создаётся и так.
     if (!sessions?.revokeKeycloakInTx) throw new TypeError('accessGrants: для отзыва нужен модуль сессий')
     const why = String(reason || 'revoked').slice(0, REASON_MAX)
-    let changed = false
-    if (link.revokedAt === null) {
-      await tx.query(`update osp_auth.identity_links
-          set access_revoked_at = clock_timestamp(), access_revoked_reason = $3, access_grant = gen_random_uuid()
-        where issuer = $1 and subject = $2`, [issuer, norm(subject), why])
-      changed = true
-      await event(tx, link.userId, 'sso.access.revoke', { reason: why })
-    }
+    const changed = link.revokedAt === null
+    await tx.query(`update osp_auth.identity_links
+        set access_revoked_at = clock_timestamp(), access_revoked_reason = $3, access_grant = gen_random_uuid()
+      where issuer = $1 and subject = $2`, [issuer, norm(subject), why])
+    if (changed) await event(tx, link.userId, 'sso.access.revoke', { reason: why })
     await tx.mark('internal')
     const revoked = await sessions.revokeKeycloakInTx(tx, link.userId, why)
     await tx.mark('auth')

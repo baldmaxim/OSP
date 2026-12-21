@@ -3,8 +3,9 @@
 // (tests/osp-api/lib/fake-keycloak.mjs). Этап 3 «Контур.Фокус», шаг S2. Проверяем обещанное в плане (§2 п. 3–4, §6 п. 3):
 //   • миграция: прежние связи — действующий допуск с собственным идентификатором; проверка до применения отвечает FAIL, а не
 //     ошибкой; откат отказывает, пока в очереди есть задание сотрудника с идентификатором допуска;
-//   • readGrantTx / revokeGrantTx / restoreGrantTx на настоящей базе: отзыв без сессий, новый идентификатор, повторный отзыв без
-//     изменений, восстановление только проверкой, начатой после отзыва, запоздалый ответ — без восстановления;
+//   • readGrantTx / revokeGrantTx / restoreGrantTx на настоящей базе: отзыв без сессий, новый идентификатор, повторный отзыв
+//     сдвигает отметку (вход, начатый между отзывами, не восстанавливает допуск), восстановление только проверкой, начатой после
+//     отзыва, запоздалый ответ — без восстановления; потребители смотрят revokedAt (S4 — отказ «войдите заново», S3 — допуск и grant);
 //   • каждый путь отзыва закрывает допуск: сверка группы (в том числе у учёток без сессий), перепроверка (группа, организация),
 //     отказ организации при входе, снятие исключения; предохранитель сверки действует и для допусков;
 //   • вход восстанавливает допуск по правилу; отзыв во время входа (запоздалый ответ) не восстанавливается;
@@ -15,6 +16,7 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
+import { spawn } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TestDatabase, pgAvailable } from '../psdc/lib/pg.mjs'
@@ -324,6 +326,8 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     kc.delayMs = 0
     kc.groupFillers = 0
     kc.groupMissing = false
+    kc.userGetMode = 'ok'
+    kc.userGroupsMode = 'ok'
     gate.hold = null
     resetCon()
   })
@@ -378,7 +382,7 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.equal(shared.userId, U.emp.id, 'без конкурента share читает')
   })
 
-  it('revokeGrantTx: без сессий закрывает допуск (новый идентификатор, причина, событие); сессии СУ-10 отзывает, парольные нет; повтор — без изменений; связи нет — null', async () => {
+  it('revokeGrantTx: без сессий закрывает допуск (новый идентификатор, причина, событие); повтор сдвигает отметку и идентификатор без нового события; сессии СУ-10 отзывает, парольные нет; связи нет — null', async () => {
     const before0 = linkRow('ghost')
     assert.equal(sessionsOf('ghost', 'keycloak'), 0, 'сессий нет')
     const revokes = events('sso.access.revoke')
@@ -391,16 +395,26 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.equal(events('sso.access.revoke'), revokes + 1)
     assert.equal(authSql(`select detail->>'reason' from osp_auth.events where kind = 'sso.access.revoke' order by id desc limit 1`), 'sso_access_revoked')
 
-    // Повторный отзыв закрытого допуска — без изменений (первая причина и время сохраняются, события нет), но сессии отзываются.
+    // Повторный отзыв закрытого допуска — подтверждённый отказ: отметка и идентификатор сдвигаются, причина обновляется, события
+    // «закрыт» повторно нет; сессии СУ-10, появившиеся при закрытом допуске, отзываются.
     await addSession('ghost')
     await addSession('ghost', 'password')
+    await sleep(20)
     const again = await unitDb.write(null, (tx) => grants.revokeGrantTx(tx, ISSUER, KC.ghost.sub, 'org_denied'))
-    assert.equal(again.changed, false)
-    assert.equal(again.sessions, 1, 'появившаяся при закрытом допуске сессия СУ-10 отзывается')
-    assert.deepEqual(linkRow('ghost'), after1)
-    assert.equal(events('sso.access.revoke'), revokes + 1)
+    assert.deepEqual(again, { userId: U.ghost.id, changed: false, sessions: 1 })
+    const after2 = linkRow('ghost')
+    assert.ok(Date.parse(after2.at) > Date.parse(after1.at), 'отметка отзыва сдвинулась вперёд')
+    assert.notEqual(after2.grant, after1.grant, 'идентификатор допуска сменился')
+    assert.equal(after2.reason, 'org_denied')
+    assert.equal(events('sso.access.revoke'), revokes + 1, 'события без дублей')
     assert.equal(sessionsOf('ghost', 'keycloak'), 0)
     assert.equal(sessionsOf('ghost', 'password'), 1, 'парольная сессия не затронута')
+    // readGrantTx отдаёт revokedAt надёжно: Date у закрытого допуска, null — у действующего (на этом строится отказ S4 и проверка S3).
+    const { readGrantTx } = mods.grants
+    const closedRead = await unitDb.write(null, (tx) => readGrantTx(tx, ISSUER, KC.ghost.sub))
+    assert.ok(closedRead.revokedAt instanceof Date)
+    assert.equal(closedRead.grant, after2.grant)
+    assert.equal((await unitDb.write(null, (tx) => readGrantTx(tx, ISSUER, KC.emp.sub))).revokedAt, null)
 
     assert.equal(await unitDb.write(null, (tx) => grants.revokeGrantTx(tx, ISSUER, crypto.randomUUID(), 'x')), null)
     assert.equal(await unitDb.write(null, (tx) => grants.revokeGrantTx(tx, 'https://other.test/realms/x', KC.ghost.sub, 'x')), null)
@@ -408,6 +422,34 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     openGrant('ghost')
     await unitDb.write(null, (tx) => grants.revokeGrantTx(tx, ISSUER, KC.ghost.sub, 'я'.repeat(300)))
     assert.equal(linkRow('ghost').reason.length, 100)
+  })
+
+  it('повторный отзыв, пока вход ждёт связь: отметка новее начала проверки — вход допуск не восстанавливает (restored: false, why: late)', async () => {
+    const { restoreGrantTx } = mods.grants
+    const dbNow = async () => (await unitDb.read(null, (tx) => tx.query('select clock_timestamp() as t'))).rows[0].t
+    await unitDb.write(null, (tx) => grants.revokeGrantTx(tx, ISSUER, KC.emp.sub, 'sso_access_revoked')) // R1 (T1)
+    await sleep(20)
+    const startedAt = await dbNow() // начало входа (TL > T1)
+    await sleep(20)
+    let locked
+    const lockedP = new Promise((r) => { locked = r })
+    let commit
+    const hold = new Promise((r) => { commit = r })
+    // R2: подтверждённый отказ после начала входа; держит связь до COMMIT, вход встаёт в очередь.
+    const second = unitDb.write(null, async (tx) => {
+      await grants.revokeGrantTx(tx, ISSUER, KC.emp.sub, 'sso_access_revoked')
+      locked()
+      await hold
+    })
+    await lockedP
+    const login = unitDb.write(null, (tx) => restoreGrantTx(tx, ISSUER, KC.emp.sub, { checkStartedAt: startedAt }))
+    const waiting = async () => Number(sql(`select count(*) from pg_stat_activity where wait_event_type = 'Lock' and query ilike '%identity_links%'`).trim().split('\n').at(-1))
+    for (let i = 0; i < 100 && (await waiting()) === 0; i++) await sleep(50)
+    assert.equal(await waiting(), 1, 'вход ждёт связь')
+    commit()
+    await second
+    assert.deepEqual(await login, { restored: false, why: 'late' })
+    assert.ok(closed('emp'), 'допуск остался закрытым')
   })
 
   it('restoreGrantTx: только проверкой, начатой после отзыва и при том же допуске; запоздалый ответ и смена допуска за время проверки — без восстановления', async () => {
@@ -486,11 +528,11 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
   })
 
   // ── Служебная проверка ─────────────────────────────────────────────────────────────────────────────────────────
-  it('hasAccess: член группы — true; не член, отключён, нет в realm — false; 403, сбой, нет группы, не UUID — исключение; страницы по 100', async () => {
+  it('hasAccess: член группы — true; не член, отключён, нет в realm — false; 403, сбой, нет группы, неверный вид ответа, не UUID — исключение; страницы по 100', async () => {
     const stranger = crypto.randomUUID()
     assert.equal(await kcAdmin.hasAccess(KC.emp.sub), true)
     assert.equal(await kcAdmin.hasAccess(KC.emp.sub.toUpperCase()), true)
-    assert.equal(await kcAdmin.hasAccess(stranger), false, 'нет в realm — 404')
+    assert.equal(await kcAdmin.hasAccess(stranger), false, 'нет в realm — 404 после успешного поиска группы')
     kc.users.set(stranger, { enabled: true })
     assert.equal(await kcAdmin.hasAccess(stranger), false, 'учётка есть, в группе доступа не состоит')
     kc.members = [...allMembers(), member({ sub: stranger, email: 'x@su10.ru', given: 'И', family: 'Ф' }, false)]
@@ -509,11 +551,48 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     kc.forbid.clear()
     kc.groupMissing = true
     await assert.rejects(() => kcAdmin.hasAccess(KC.emp.sub), (err) => err.code === 'group_not_found')
+    // Группа не найдена — решение о человеке не принято, даже если учётки в realm нет (раньше первым шёл поиск учётки и отвечал false).
+    await assert.rejects(() => kcAdmin.hasAccess(stranger), (err) => err.code === 'group_not_found')
     kc.groupMissing = false
     kc.down = true
     await assert.rejects(() => kcAdmin.hasAccess(KC.emp.sub), (err) => /^(network|token|discovery)/.test(err.code))
     kc.down = false
     await assert.rejects(() => kcAdmin.hasAccess('не-uuid'), (err) => err.code === 'subject_shape')
+    // Неверный вид ответа — исключение, а не «нет допуска».
+    for (const mode of ['array', 'string', 'no_enabled']) {
+      kc.userGetMode = mode
+      await assert.rejects(() => kcAdmin.hasAccess(KC.emp.sub), (err) => err.code === 'user_shape', mode)
+    }
+    kc.userGetMode = 'ok'
+    kc.userGroupsMode = 'object'
+    await assert.rejects(() => kcAdmin.hasAccess(KC.emp.sub), (err) => err.code === 'user_groups_shape')
+    kc.userGroupsMode = 'ok'
+  })
+
+  it('проба прав (probe): включённый участник группы обязан получить true — ложное «нет» (неверный путь учётки) проваливает шаг user_access; пропуск отключённых', async () => {
+    const stepOf = (res, name) => res.steps.find((x) => x.step === name)
+    const good = await kcAdmin.probe()
+    assert.equal(stepOf(good, 'user_access')?.ok, true, JSON.stringify(good.steps))
+    assert.equal(good.ok, true, JSON.stringify(good.steps))
+    // Первый участник — отключённый: проба берёт первого ВКЛЮЧЁННОГО (для отключённого «нет» — верный ответ).
+    kc.members = [{ ...member(KC.ghost), enabled: false }, member(KC.emp)]
+    const withDisabledFirst = await kcAdmin.probe()
+    assert.equal(stepOf(withDisabledFirst, 'user_access')?.ok, true, JSON.stringify(withDisabledFirst.steps))
+    kc.members = allMembers()
+    // Адрес учётки отвечает 404 для всех (чужой путь): hasAccess вернул бы false каждому — проба это ловит.
+    kc.userGetMode = 'not_found_all'
+    assert.equal(await kcAdmin.hasAccess(KC.emp.sub), false, 'сам вызов не отличает это от «учётки нет»')
+    const broken = await kcAdmin.probe()
+    assert.equal(broken.ok, false)
+    const step = stepOf(broken, 'user_access')
+    assert.equal(step.ok, false)
+    assert.equal(step.code, 'access_check_false_negative')
+    kc.userGetMode = 'ok'
+    // Группа без включённых участников: проверять нечего — шаг не запускается.
+    kc.members = [{ ...member(KC.ghost), enabled: false }]
+    const none = await kcAdmin.probe()
+    assert.equal(stepOf(none, 'user_access'), undefined)
+    kc.members = allMembers()
   })
 
   it('checkSubjectAccess: allowed / denied / unavailable; организация с исключением и без; срок; без служебного клиента', async () => {
@@ -567,14 +646,18 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.equal(await check('emp', { kcAdmin: null }), 'unavailable', 'служебный клиент не настроен')
     assert.equal(await check('emp'), 'allowed', 'после сбоя Keycloak снова отвечает')
     assert.equal(await check('emp', { subject: 'не-uuid' }), 'denied')
-    // Без таблиц организаций правило организации пропускается, как при входе.
-    assert.equal(await check('emp', { orgs: null }), 'allowed')
+    // Правило организации отключается только явно (orgs: false).
+    assert.equal(await check('emp', { orgs: false }), 'allowed', 'явное отключение правила организации')
+    // Правило организации нельзя пропустить молча: без orgs (забыли передать) — ошибка, а не «allowed».
+    await assert.rejects(() => check('emp', { orgs: null }), TypeError)
+    await assert.rejects(() => check('emp', { orgs: undefined }), TypeError)
+    await assert.rejects(() => check('emp', { orgs: {} }), TypeError)
     assert.ok(warns.length >= 3, 'сбои записаны')
     assert.ok(warns.every((w) => Object.keys(w.fields).every((key) => ['code', 'status'].includes(key))), 'в журнал — только код и статус, без ответов Admin API')
   })
 
   // ── Пути отзыва ────────────────────────────────────────────────────────────────────────────────────────────────
-  it('сверка группы: допуск закрывается у ВСЕХ не из группы — и без сессий; остальные не тронуты; повторная сверка — без изменений', async () => {
+  it('сверка группы: допуск закрывается у ВСЕХ не из группы — и без сессий; остальные не тронуты; повторная сверка подтверждает отказ (отметка вперёд, без новых событий)', async () => {
     await loginAs(KC.emp)
     assert.equal(sessionsOf('emp', 'keycloak'), 1)
     assert.equal(sessionsOf('ghost', 'keycloak'), 0)
@@ -592,19 +675,23 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.deepEqual(linkRow('admin'), adminBefore, 'остальные не тронуты')
     const revokes = events('sso.access.revoke')
     const snapshot = [linkRow('emp'), linkRow('ghost')]
+    await sleep(20)
     const r2 = await app.accessSync.run({ force: false })
     assert.equal(r2.grantsClosed, 0)
     assert.equal(r2.revoked, 0)
-    assert.equal(events('sso.access.revoke'), revokes, 'повторная сверка не пишет отзывов')
-    assert.deepEqual([linkRow('emp'), linkRow('ghost')], snapshot)
+    assert.equal(events('sso.access.revoke'), revokes, 'повторная сверка не пишет событий закрытия')
+    const again = [linkRow('emp'), linkRow('ghost')]
+    again.forEach((row, i) => {
+      assert.ok(Date.parse(row.at) > Date.parse(snapshot[i].at), 'подтверждённый отказ сдвинул отметку отзыва')
+      assert.notEqual(row.grant, snapshot[i].grant)
+    })
     // Возврат в группу допуск сам не восстанавливает — только вход.
     kc.members = allMembers()
     await app.accessSync.run({ force: false })
     assert.ok(closed('emp') && closed('ghost'))
   })
 
-  it('предохранитель сверки действует и для допусков без сессий: массового закрытия нет, --force принимает', async () => {
-    // 15 связанных учёток, которых нет в группе, — без единой сессии: больше max(10, 20 % связей).
+  it('предохранитель допусков без сессий — отдельный: 15 связей без сессий и одна с живой сессией вне группы — сессия отозвана, допуски без сессий задержаны; --force принимает', async () => {
     const bulk = Array.from({ length: 15 }, (_, i) => ({ id: crypto.randomUUID(), sub: crypto.randomUUID(), email: `bulk${i}@su10.ru` }))
     internal(`insert into auth.users (id, aud, role, email, email_confirmed_at, created_at, updated_at, raw_user_meta_data) values
       ${bulk.map((b) => `('${b.id}', 'authenticated', 'authenticated', '${b.email}', now(), now(), now(), '{}')`).join(',')};
@@ -612,16 +699,57 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
       select 1`)
     authSql(`insert into osp_auth.identity_links (issuer, subject, user_id, source) values ${bulk.map((b) => `('${ISSUER}', '${b.sub}', '${b.id}', 'link_file')`).join(',')}`)
     try {
+      await loginAs(KC.emp)
+      assert.equal(sessionsOf('emp', 'keycloak'), 1)
+      kc.members = allMembers().filter((m) => m.id !== KC.emp.sub) // emp — с живой сессией вне группы; 15 bulk — без сессий
+      const warnsBefore = logs.length
+      const held = await app.accessSync.run({ force: false })
+      assert.equal(held.held, false, 'прежний предохранитель (по сессиям) не сработал: ' + JSON.stringify(held))
+      assert.equal(held.revoked, 1, 'сессия отозвана, как до допусков')
+      assert.equal(sessionsOf('emp', 'keycloak'), 0)
+      assert.equal(held.grantsHeld, true, JSON.stringify(held))
+      assert.equal(held.grantsPending, 15, 'без сессий и с действующим допуском — 15 bulk (emp закрывается вместе с сессией): ' + JSON.stringify(held))
+      assert.equal(held.grantsClosed, 1, 'закрыт только допуск учётки с сессией')
+      assert.ok(closed('emp'))
+      assert.equal(authSql(`select count(*) from osp_auth.identity_links where access_revoked_at is not null`), '1', 'допуски без сессий не тронуты')
+      assert.equal(events('sso.sync.grants_held'), 1, 'заметное событие в журнале')
+      assert.ok(logs.slice(warnsBefore).some((l) => /закрытие допусков СУ-10 без сессий задержано/.test(l)), 'предупреждение в журнале службы')
+      const forced = await app.accessSync.run({ force: true })
+      assert.equal(forced.held, false)
+      assert.equal(forced.grantsHeld, false)
+      assert.equal(forced.grantsClosed, 15)
+      assert.equal(authSql(`select count(*) from osp_auth.identity_links where access_revoked_at is not null`), '16')
+    } finally {
+      authSql(`delete from osp_auth.identity_links where subject = any(array[${bulk.map((b) => `'${b.sub}'::uuid`).join(',')}])`)
+      internal(`delete from public.user_roles where user_id = any(array[${bulk.map((b) => `'${b.id}'::uuid`).join(',')}]);
+        delete from auth.users where id = any(array[${bulk.map((b) => `'${b.id}'::uuid`).join(',')}]); select 1`)
+    }
+  })
+
+  it('прежний предохранитель по сессиям остаётся: массовый отзыв сессий задерживает всё (в том числе допуски), --force принимает', async () => {
+    const bulk = Array.from({ length: 12 }, (_, i) => ({ id: crypto.randomUUID(), sub: crypto.randomUUID(), email: `sess${i}@su10.ru` }))
+    internal(`insert into auth.users (id, aud, role, email, email_confirmed_at, created_at, updated_at, raw_user_meta_data) values
+      ${bulk.map((b) => `('${b.id}', 'authenticated', 'authenticated', '${b.email}', now(), now(), now(), '{}')`).join(',')};
+      insert into public.user_roles (user_id, role, is_approved, email) values ${bulk.map((b) => `('${b.id}', 'engineer', true, '${b.email}')`).join(',')};
+      select 1`)
+    authSql(`insert into osp_auth.identity_links (issuer, subject, user_id, source) values ${bulk.map((b) => `('${ISSUER}', '${b.sub}', '${b.id}', 'link_file')`).join(',')}`)
+    try {
+      for (const b of bulk) {
+        await unitDb.write(null, async (tx) => {
+          await tx.mark('internal')
+          await unitSessions.createInTx(tx, { userId: b.id, keycloak: { issuer: ISSUER, subject: b.sub, sid: 's', refreshToken: 'rt', idToken: null } })
+        })
+      }
       kc.members = allMembers()
       const held = await app.accessSync.run({ force: false })
       assert.equal(held.held, true, JSON.stringify(held))
-      assert.ok(held.reasons.includes('revoke'), held.reasons.join())
+      assert.ok(held.reasons.includes('revoke'))
+      assert.equal(held.revoked, 0)
       assert.equal(held.grantsClosed, 0)
-      assert.equal(authSql(`select count(*) from osp_auth.identity_links where access_revoked_at is not null`), '0', 'массового закрытия допусков нет')
+      assert.equal(authSql(`select count(*) from osp_auth.identity_links where access_revoked_at is not null`), '0')
       const forced = await app.accessSync.run({ force: true })
-      assert.equal(forced.held, false)
-      assert.equal(forced.grantsClosed, 15)
-      assert.equal(authSql(`select count(*) from osp_auth.identity_links where access_revoked_at is not null`), '15')
+      assert.equal(forced.revoked, 12)
+      assert.equal(forced.grantsClosed, 12)
     } finally {
       authSql(`delete from osp_auth.identity_links where subject = any(array[${bulk.map((b) => `'${b.sub}'::uuid`).join(',')}])`)
       internal(`delete from public.user_roles where user_id = any(array[${bulk.map((b) => `'${b.id}'::uuid`).join(',')}]);
@@ -701,6 +829,26 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.equal(events('sso.access.restore'), restores + 1)
   })
 
+  it('вход без роли доступа в токене (/no-access): подтверждённый отказ закрывает допуск и сессии СУ-10; учётка без связи — просто /no-access', async () => {
+    const live = (await loginAs(KC.emp)).c
+    assert.ok(!closed('emp'))
+    const revokes = events('sso.access.revoke')
+    kc.noAccess.add(KC.emp.sub)
+    const r = await loginAs(KC.emp)
+    assert.equal(r.location, '/no-access')
+    assert.equal(r.c.session, null, 'сессии нет')
+    assert.ok(closed('emp'))
+    assert.equal(linkRow('emp').reason, 'sso_access_revoked')
+    assert.equal(events('sso.access.revoke'), revokes + 1)
+    assert.equal((await me(live)).statusCode, 401, 'сессии СУ-10 пользователя закрыты')
+    // Нет связи (чужая учётка без заявки) — отказ без ошибок.
+    const stranger = { sub: crypto.randomUUID(), email: 'nobody@su10.ru', given: 'Н', family: 'Икто', org: [OWN] }
+    kc.noAccess.add(stranger.sub)
+    const r2 = await loginAs(stranger)
+    assert.equal(r2.location, '/no-access')
+    assert.equal(events('sso.access.revoke'), revokes + 1)
+  })
+
   it('снятие исключения закрывает допуск и сессии СУ-10', async () => {
     const boss = (await loginAs(KC.boss)).c
     setOrg(KC.emp, [ORG_A])
@@ -726,7 +874,7 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.ok(closed('ghost'))
   })
 
-  it('запоздалый ответ: отзыв во время входа — вход проходит, допуск остаётся закрытым; следующий вход (начатый после отзыва) восстанавливает', async () => {
+  it('запоздалый ответ: отзыв во время входа — вход выдаёт сессию (вход не менялся), допуск остаётся закрытым (revokedAt !== null: S4 откажет «войдите заново», S3 не применит); следующий вход, начатый после отзыва, восстанавливает', async () => {
     let reached
     const reachedP = new Promise((r) => { reached = r })
     let release
@@ -742,6 +890,11 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     const r = await login
     assert.equal(r.location, `${ORIGIN}/tenders`, 'вход прошёл: токен был выдан до отзыва')
     assert.deepEqual(linkRow('emp'), revoked, 'отзыв новее начала проверки — вход его не снимает')
+    // Правило потребителей: сессия есть, а допуск закрыт — это видно по revokedAt, и только по нему.
+    assert.equal((await me(r.c)).statusCode, 200, 'сессия выдана')
+    const seen = await unitDb.write(null, (tx) => mods.grants.readGrantTx(tx, ISSUER, KC.emp.sub))
+    assert.ok(seen.revokedAt instanceof Date, 'revokedAt !== null')
+    assert.equal(seen.grant, revoked.grant)
     kc.members = allMembers()
     await sleep(30)
     await loginAs(KC.emp)
@@ -764,10 +917,10 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
     assert.equal(none.kind, 'user')
     assert.ok(none.session, 'сессия выдана')
     assert.deepEqual(linkRow('emp'), revoked, 'без отметки начала — не восстанавливается')
-    const early = await login(Date.now() - 60_000)
+    const early = await login(performance.now() - 60_000)
     assert.equal(early.kind, 'user')
     assert.deepEqual(linkRow('emp'), revoked, 'проверка начата до отзыва — не восстанавливается')
-    const fresh = await login(Date.now())
+    const fresh = await login(performance.now())
     assert.equal(fresh.kind, 'user')
     assert.equal(linkRow('emp').at, null)
     assert.notEqual(linkRow('emp').grant, revoked.grant)
@@ -844,21 +997,47 @@ describe('допуск СУ-10 на связи: отзыв, восстановл
   })
 
   // ── Откат миграции (последним: меняет схему) ───────────────────────────────────────────────────────────────────
-  it('откат миграции: отказывает при задании сотрудника с идентификатором допуска; иначе убирает колонки, повторная выкладка возвращает их', () => {
-    internal(`create table osp_private.counterparty_focus_import_jobs (id uuid primary key default gen_random_uuid(), owner_access_grant uuid);
-      insert into osp_private.counterparty_focus_import_jobs (owner_access_grant) values (gen_random_uuid());
-      select 1`)
-    assert.throws(() => sql(GRANTS_ROLLBACK), /Откат запрещён: в очереди импорта есть задания сотрудников/)
+  it('откат миграции: очередь закрыта от записи на время проверки; отказывает при задании сотрудника с идентификатором допуска; иначе убирает колонки, повторная выкладка возвращает их', async () => {
+    internal(`create table osp_private.counterparty_focus_import_jobs (id uuid primary key default gen_random_uuid(), owner_access_grant uuid); select 1`)
+    // Задание ставится параллельно откату: вставка в очередь не закоммичена — откат ждёт (LOCK … SHARE MODE), а после COMMIT видит строку и отказывает.
+    let committed
+    const holdInsert = new Promise((r) => { committed = r })
+    let inserted
+    const insertedP = new Promise((r) => { inserted = r })
+    const writer = unitDb.write(null, async (tx) => {
+      await tx.query('insert into osp_private.counterparty_focus_import_jobs (owner_access_grant) values (gen_random_uuid())')
+      inserted()
+      await holdInsert
+    })
+    await insertedP
+    const bin = process.env.PG_BIN ? path.join(process.env.PG_BIN, 'psql') : 'psql'
+    const child = spawn(bin, pgdb.args(), { env: pgdb.env })
+    let out = ''
+    child.stdout.on('data', (d) => { out += d })
+    child.stderr.on('data', (d) => { out += d })
+    const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)))
+    let done = false
+    exited.then(() => { done = true })
+    child.stdin.end(`set role api_login;\n${GRANTS_ROLLBACK}`)
+    await sleep(800)
+    assert.equal(done, false, 'откат ждёт закрытия записи в очередь, а не проверяет, не дождавшись её')
+    committed()
+    await writer
+    assert.notEqual(await exited, 0)
+    assert.match(out, /Откат запрещён: в очереди импорта есть задания сотрудников/)
     assert.equal(authSql(`select count(*) from information_schema.columns where table_schema = 'osp_auth' and table_name = 'identity_links' and column_name like 'access_%'`), '3')
     internal('delete from osp_private.counterparty_focus_import_jobs; select 1')
     sql(GRANTS_ROLLBACK)
     assert.equal(authSql(`select count(*) from information_schema.columns where table_schema = 'osp_auth' and table_name = 'identity_links' and column_name like 'access_%'`), '0')
     assert.equal(authSql(`select count(*) from osp_auth.identity_links`), String(LINKED.length), 'связи остались')
+    // Служба выложена раньше миграции (колонок нет): в журнал — понятная причина с названием миграции, код 42703 сохранён.
+    await assert.rejects(() => unitDb.write(null, (tx) => mods.grants.readGrantTx(tx, ISSUER, KC.emp.sub)),
+      (err) => err.code === '42703' && /20270402_identity_access_grants/.test(err.message) && err.cause?.code === '42703')
     sql(GRANTS_ROLLBACK) // повтор безопасен
     sql(GRANTS_SQL)
     assert.equal(authSql(`select count(*) from osp_auth.identity_links where access_revoked_at is null`), String(LINKED.length))
-    const out = sql(`set application_name = 'osp:internal';\n${GRANTS_CHECK}`)
-    assert.ok(!/^FAIL/m.test(out), out)
+    const out2 = sql(`set application_name = 'osp:internal';\n${GRANTS_CHECK}`)
+    assert.ok(!/^FAIL/m.test(out2), out2)
     internal('drop table osp_private.counterparty_focus_import_jobs; select 1')
   })
 })

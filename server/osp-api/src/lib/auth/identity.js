@@ -11,6 +11,7 @@
 //   • osp_auth читается и пишется только с отметкой 'auth', учётки — с 'internal' (как пароли, src/lib/auth/service.js).
 //   • Допуск СУ-10 живёт на связи (src/lib/auth/accessGrants.js): вход берёт связь под замок ПЕРВОЙ (порядок блокировок: связь,
 //     затем организация, роль и строки прав) и восстанавливает закрытый допуск, если отзыв был до начала проверки.
+import { performance } from 'node:perf_hooks'
 import { createAccessGrants, readGrantTx } from './accessGrants.js'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -152,21 +153,26 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
   }
 
   // Допуск СУ-10 при входе. Успешный вход — это успешная проверка (обмен кода, роль доступа и организация из токена), начатая в
-  // момент начала входа: startedMs — Date.now() службы перед обменом кода. Допуск, закрытый ДО этого момента, восстанавливается
-  // (новый идентификатор); закрытый позже — нет: отзыв новее проверки (запоздалый ответ). Отметка пересчитывается в часы базы:
-  // из часов базы берётся «сейчас», а давность — по часам службы (расхождение часов службы и базы сокращается). Без отметки
-  // начала допуск не восстанавливается вовсе (закрыто по умолчанию). → результат restoreGrantTx | null
-  async function restoreAccessTx(tx, subject, startedMs) {
-    if (!Number.isFinite(startedMs)) return null
+  // момент начала входа: startedMono — performance.now() службы перед обменом кода (монотонные часы: шаг системных часов давность
+  // не искажает). Допуск, закрытый ДО этого момента, восстанавливается (новый идентификатор); закрытый позже — нет: отзыв новее
+  // проверки (запоздалый ответ; сессия при этом выдаётся, а допуск остаётся закрытым — потребители проверяют revokedAt, см.
+  // accessGrants.js). Отметка пересчитывается в часы базы: из часов базы берётся «сейчас», а давность — по монотонным часам службы.
+  // Без отметки начала допуск не восстанавливается вовсе (закрыто по умолчанию). → результат restoreGrantTx | null
+  async function restoreAccessTx(tx, subject, startedMono) {
+    if (!Number.isFinite(startedMono)) return null
     await tx.mark('auth')
     const dbNow = (await tx.query('select clock_timestamp() as t')).rows[0].t
-    const elapsed = Math.max(0, Date.now() - startedMs)
+    const elapsed = Math.max(0, performance.now() - startedMono)
     return grants.restoreGrantTx(tx, issuer, subject, { checkStartedAt: new Date(dbNow.getTime() - elapsed) })
   }
 
+  // Подтверждённый отказ при входе: токен выдан, а роли доступа к порталу в нём нет (/no-access). Допуск связи закрывается (и все
+  // сессии СУ-10 пользователя) отдельной транзакцией; связи нет — ничего. → результат revokeGrantTx | null
+  const revokeAccess = (subject, reason = 'sso_access_revoked') => db.write(null, (tx) => grants.revokeGrantTx(tx, issuer, subject, reason))
+
   // Вход через СУ-10 целиком — одной транзакцией: кто это, действует ли учётка, организация (src/lib/auth/orgs.js), допуск
   // СУ-10, новая сессия, отметки входа, событие. keycloak — { subject, sid, refreshToken, idToken }; orgIds — claim su10_org_id;
-  // checkStartedAt — Date.now() перед обменом кода (начало проверки).
+  // checkStartedAt — performance.now() перед обменом кода (начало проверки).
   // → { kind: 'user', userId, session } | { kind: 'requested' | 'rejected' | 'disabled' } | { kind: 'org_denied', error }
   async function completeLogin({ subject, email, fullName, keycloak, orgIds = [], checkStartedAt = null }) {
     if (orgs) await orgs.ensureKnown(orgIds)
@@ -432,5 +438,5 @@ export function createIdentity({ db, issuer, linkByEmail = false, sessions, crea
     })
   }
 
-  return { completeLogin, resolveLoginTx, linkByEmailTx, accountActiveTx, userBySubject, userBySubjectTx, listRequests, listLinks, createUser, link, reject, reopen, unlink, issuer, log }
+  return { completeLogin, revokeAccess, resolveLoginTx, linkByEmailTx, accountActiveTx, userBySubject, userBySubjectTx, listRequests, listLinks, createUser, link, reject, reopen, unlink, issuer, log }
 }

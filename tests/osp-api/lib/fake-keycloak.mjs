@@ -6,7 +6,8 @@
 //   • kc.forbid — Set('children' | 'user_groups' | 'members' | 'user_get') → 403; kc.failChildrenPage — номер страницы с 500;
 //   • допуск одной учётки (kcAdmin.hasAccess): GET /users/{sub} — kc.users.get(sub) = { enabled } (иначе — участник группы из
 //     kc.members, иначе 404); GET /users/{sub}/groups — группа доступа, если учётка в kc.members, плюс kc.userGroups; kc.delayMs —
-//     задержка ответов Admin API (проверка срока), kc.groupFillers — сколько групп-пустышек добавить перед нужной (постраничность), kc.groupMissing — группы доступа в realm нет;
+//     задержка ответов Admin API (проверка срока), kc.groupFillers — сколько групп-пустышек добавить перед нужной (постраничность), kc.groupMissing — группы доступа в realm нет; kc.userGetMode ('ok' | 'not_found_all' | 'array' | 'string' | 'no_enabled') и
+//     kc.userGroupsMode ('ok' | 'object') — неверный путь или вид ответа Admin API;
 //   • kc.noAccess — Set(sub): у этих учёток в access token нет роли доступа к порталу (отзыв доступа на /manage).
 import crypto from 'node:crypto'
 
@@ -39,7 +40,7 @@ export async function createFakeKeycloak(jose, { issuer, clientSecret, adminSecr
   const kc = {
     codes: new Map(), refresh: new Map(), members: [], down: false, refreshMode: 'ok',
     orgGroups: [], userGroups: new Map(), orgOf: new Map(), forbid: new Set(), failChildrenPage: null, orgRootMissing: false,
-    users: new Map(), delayMs: 0, groupFillers: 0, groupMissing: false, noAccess: new Set(),
+    users: new Map(), delayMs: 0, groupFillers: 0, groupMissing: false, noAccess: new Set(), userGetMode: 'ok', userGroupsMode: 'ok',
     calls: { refresh: 0, code: 0, admin: 0, children: 0, userGroups: 0, members: 0, userGet: 0 },
   }
   const now = () => Math.floor(Date.now() / 1000)
@@ -141,6 +142,7 @@ export async function createFakeKeycloak(jose, { issuer, clientSecret, adminSecr
       if (m) {
         if (kc.forbid.has('user_groups')) return json(403, { error: 'forbidden' })
         kc.calls.userGroups++
+        if (kc.userGroupsMode === 'object') return json(200, {}) // неверный вид ответа (не массив)
         // Членство в группе доступа — из того же списка участников, что отдаёт /groups/{id}/members; остальные группы — kc.userGroups.
         const rest = (kc.userGroups.get(m[1]) || []).filter((g) => g.path !== '/osp-access')
         const access = kc.members.some((u) => u.id === m[1]) ? [{ id: GROUP_ID, name: 'osp-access', path: '/osp-access' }] : []
@@ -151,6 +153,11 @@ export async function createFakeKeycloak(jose, { issuer, clientSecret, adminSecr
       if (u) {
         if (kc.forbid.has('user_get')) return json(403, { error: 'forbidden' })
         kc.calls.userGet++
+        // Неверный путь или вид ответа (проверка ложного «нет»): not_found_all — 404 всем; array / string / no_enabled — не учётка.
+        if (kc.userGetMode === 'not_found_all') return json(404, { error: 'Not found' })
+        if (kc.userGetMode === 'array') return json(200, [])
+        if (kc.userGetMode === 'string') return json(200, 'user')
+        if (kc.userGetMode === 'no_enabled') return json(200, { id: u[1] })
         const member = kc.members.find((x) => x.id === u[1])
         const entry = kc.users.has(u[1]) ? kc.users.get(u[1]) : member ? { enabled: member.enabled } : null
         return entry ? json(200, { id: u[1], username: 'fake', enabled: entry.enabled }) : json(404, { error: 'User not found' })

@@ -118,13 +118,16 @@ export function createKcAdmin({ issuer, admin, fetch: fetchImpl = globalThis.fet
   }
 
   // Допуск одной учётки сейчас: учётка включена и состоит в группе доступа (как участник при сверке группы: отключённый — нет).
-  // Спрашиваются только учётка и её группы (view-users) — участников группы целиком читать не нужно. Учётки в realm нет (404) — false.
+  // Спрашиваются только группа, учётка и её группы (view-users) — участников группы целиком читать не нужно.
+  // Порядок важен: сначала группа доступа (поиск группы подтверждает адрес Admin API и права клиента), и только потом учётка. Тогда
+  // «учётки нет» (404) — настоящий ответ realm, а не следствие неверного пути или чужого realm; сбой поиска группы — исключение.
   // Ответы Admin API не сохраняются и не журналируются: берутся только признак «включена» и идентификаторы групп.
   // → true | false; сбой (сеть, 5xx, срок, нет группы доступа, неожиданный вид ответа) — исключение KcAdminError: решение
-  // о человеке не принято, вызывающий не отклоняет, а откладывает.
+  // о человеке не принято, вызывающий не отклоняет, а откладывает. Ложное «нет» ловит проба (probe, шаг user_access).
   async function hasAccess(subject, name = admin.group) {
     if (!UUID.test(String(subject))) throw new KcAdminError('subject_shape')
     const sub = String(subject).toLowerCase()
+    const id = (await groupId(name)).toLowerCase()
     let user
     try {
       user = await get(`/users/${encodeURIComponent(sub)}`)
@@ -132,9 +135,8 @@ export function createKcAdmin({ issuer, admin, fetch: fetchImpl = globalThis.fet
       if (err instanceof KcAdminError && err.code === 'http' && err.status === 404) return false
       throw err
     }
-    if (!user || typeof user !== 'object' || Array.isArray(user)) throw new KcAdminError('user_shape')
+    if (!user || typeof user !== 'object' || Array.isArray(user) || typeof user.enabled !== 'boolean') throw new KcAdminError('user_shape')
     if (user.enabled !== true) return false
-    const id = (await groupId(name)).toLowerCase()
     for (let page = 0; page < MAX_PAGES; page++) {
       const rows = await get(`/users/${encodeURIComponent(sub)}/groups?briefRepresentation=true&first=${page * KC_PAGE}&max=${KC_PAGE}`)
       if (!Array.isArray(rows)) throw new KcAdminError('user_groups_shape')
@@ -199,12 +201,18 @@ export function createKcAdmin({ issuer, admin, fetch: fetchImpl = globalThis.fet
     if (rootId) await step('org_children', () => get(`/groups/${encodeURIComponent(rootId)}/children?briefRepresentation=false&first=0&max=1`))
     await step('access_group_members', async () => {
       const id = await groupId(name)
-      const rows = await get(`/groups/${encodeURIComponent(id)}/members?briefRepresentation=true&first=0&max=1`)
-      memberId = Array.isArray(rows) && typeof rows[0]?.id === 'string' ? rows[0].id : null
+      const rows = await get(`/groups/${encodeURIComponent(id)}/members?briefRepresentation=true&first=0&max=${KC_PAGE}`)
+      // Первый ВКЛЮЧЁННЫЙ участник: для отключённого «нет допуска» — правильный ответ, проверять на нём нечего.
+      memberId = Array.isArray(rows) ? (rows.find((u) => u && u.enabled === true && typeof u.id === 'string' && UUID.test(u.id))?.id ?? null) : null
     })
     if (memberId) await step('user_groups', () => userOrgs(memberId))
-    // Служебная проверка допуска воркера импорта: учётка (GET /users/{sub}) и её группы.
-    if (memberId) await step('user_access', () => hasAccess(memberId, name))
+    // Служебная проверка допуска воркера импорта (GET /users/{sub}, /users/{sub}/groups): включённый участник группы обязан получить
+    // true. false здесь — ложное «нет» (неверный путь или формат ответа, чужой realm), и воркер отклонял бы всех подряд.
+    if (memberId) {
+      await step('user_access', async () => {
+        if ((await hasAccess(memberId, name)) !== true) throw new KcAdminError('access_check_false_negative')
+      })
+    }
     return { ok: steps.every((s) => s.ok), steps }
   }
 

@@ -6,6 +6,7 @@
 //                                          новая сессия портала. Параметры ответа (code, state) до маршрута снимает rewriteUrl
 //                                          (src/app.js): в журнал и тексты ошибок Fastify они не попадают.
 // Устройство и проверки — src/lib/auth/oidc.js, src/lib/auth/identity.js.
+import { performance } from 'node:perf_hooks'
 import { access } from '../lib/access.js'
 import { OidcError, errorCode } from '../lib/auth/oidc.js'
 import { SESSION_COOKIE, readToken, sessionCookies } from '../lib/auth/cookies.js'
@@ -94,7 +95,8 @@ export function registerOidc(app, ctx) {
       if (kcError) return toLogin(reply, /^[a-z_]{1,40}$/.test(kcError) ? kcError : 'error', [clearState])
 
       // Начало проверки допуска: вход — успешная проверка, начатая здесь; отзыв допуска СУ-10 новее этой отметки вход не восстановит.
-      const checkStartedAt = Date.now()
+      // Монотонные часы (performance.now): давность входа не зависит от шага системных часов.
+      const checkStartedAt = performance.now()
       let r
       try {
         r = await oidc.finish({ rawQuery: raw, pendingState: pending })
@@ -103,6 +105,8 @@ export function registerOidc(app, ctx) {
         return toLogin(reply, err instanceof OidcError ? err.code : 'exchange', [clearState])
       }
       if (!r.access.hasAccess) {
+        // Подтверждённый отказ: токен выдан без роли доступа — допуск СУ-10 связи закрывается (сбой записи вход не ломает).
+        await identity.revokeAccess(r.access.subject).catch((err) => request.log.warn({ code: err?.code }, 'oidc no-access: допуск не закрыт'))
         reply.header('set-cookie', [clearState])
         return reply.redirect('/no-access', 302)
       }

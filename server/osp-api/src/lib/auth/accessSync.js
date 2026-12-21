@@ -9,20 +9,25 @@
 //     заявки с входами не удаляются никогда;
 //   • быстрый отзыв — у связанных учёток не из группы закрывается допуск СУ-10 (accessGrants.revokeGrantTx: новый идентификатор,
 //     причина, отзыв сессий СУ-10) — у ВСЕХ, а не только у тех, у кого сейчас есть сессии: допуск нужен воркеру импорта, а задание
-//     живёт дольше сессии. Связь остаётся: вернут доступ — войдут, и вход восстановит допуск.
+//     живёт дольше сессии. Связь остаётся: вернут доступ — войдут, и вход восстановит допуск. Уже закрытый допуск подтверждается
+//     заново (отметка отзыва сдвигается: вход, начатый раньше этой сверки, не восстановит допуск после более нового отказа).
 //
 // Предохранитель: ошибка или сбой на стороне СУ-10 не должны массово выгнать людей и стереть заявки. Ни отзыва, ни чистки
-// (новые заявки и обновление почты — можно), если: отзыв (учётки не из группы с действующим допуском или сессией) больше
+// (новые заявки и обновление почты — можно), если: отзыв (учётки не из группы с живой сессией СУ-10 — как до допусков) больше
 // max(10, 20 % связанных); чистка больше max(10, 20 % заявок
 // kc_sync); участников стало меньше на 30 % и больше против прошлой успешной сверки (от 10 участников); пришла пустая группа
 // после непустой. Принять новое состояние — scripts/deploy-server.sh identity sync --force.
+// Закрытие допусков у связей БЕЗ живых сессий (после миграции 20270402 у всех прежних связей допуск действует, и давно ушедшие
+// из группы дали бы сразу сотни закрытий) — под отдельным предохранителем (grantsBreaker): больше max(10, 20 % связанных) —
+// закрытие допусков задерживается (событие sso.sync.grants_held и предупреждение в журнале), а отзыв сессий и остальное идут как
+// раньше. Принять — identity sync --force, как и для остального.
 //
 // Одна сверка на все экземпляры службы — аренда в osp_auth.meta (пулер базы в режиме транзакций: блокировка на подключение
 // здесь не держится). Группа читается вне транзакции, запись — одной короткой транзакцией.
 import { randomUUID } from 'node:crypto'
 import { normEmail } from './identity.js'
 import { fullNameOf } from './oidc.js'
-import { createAccessGrants } from './accessGrants.js'
+import { createAccessGrants, grantsSchemaHint } from './accessGrants.js'
 
 export const SYNC_DEFAULTS = { throttleMs: 15_000, leaseMs: 120_000, startDelayMs: 5_000 }
 const LEASE_KEY = 'kc_sync_lease'
@@ -36,6 +41,9 @@ export function breakerReasons({ prevMembers, members, links, revoke, kcSyncRequ
   if (withdraw > Math.max(10, kcSyncRequests * 0.2)) reasons.push('withdraw')
   return reasons
 }
+
+// Допуски без сессий: слишком много закрытий за раз — подозрение на сбой СУ-10 (или первая сверка после миграции допусков).
+export const grantsBreaker = ({ pending, links }) => pending > Math.max(10, links * 0.2)
 
 export function createAccessSync({ db, kcAdmin, identity, sessions, issuer, linkByEmail = false, orgs = null, log = null, now = Date.now,
   owner = randomUUID(), options = {} }) {
@@ -69,7 +77,12 @@ export function createAccessSync({ db, kcAdmin, identity, sessions, issuer, link
     const enabledIds = new Set(enabled.map((m) => m.id))
     return db.write(null, async (tx) => {
       await tx.mark('auth')
-      const linkRows = (await tx.query('select subject, user_id, access_revoked_at from osp_auth.identity_links where issuer = $1', [issuer])).rows
+      let linkRows
+      try {
+        linkRows = (await tx.query('select subject, user_id, access_revoked_at from osp_auth.identity_links where issuer = $1', [issuer])).rows
+      } catch (err) {
+        throw grantsSchemaHint(err)
+      }
       const links = new Map(linkRows.map((r) => [String(r.subject).toLowerCase(), r.user_id]))
       const grantOpen = new Set(linkRows.filter((r) => r.access_revoked_at === null).map((r) => String(r.subject).toLowerCase()))
       const requests = new Map((await tx.query(`select id, subject, status, origin, email, full_name, first_seen_at
@@ -78,7 +91,7 @@ export function createAccessSync({ db, kcAdmin, identity, sessions, issuer, link
       let prevMembers = 0
       try { prevMembers = Number(JSON.parse(stateRow?.value || '{}').members) || 0 } catch { prevMembers = 0 }
 
-      const out = { created: 0, linked: 0, updated: 0, withdrawn: 0, revoked: 0, grantsClosed: 0, members: enabled.length, held: false, reasons: [] }
+      const out = { created: 0, linked: 0, updated: 0, withdrawn: 0, revoked: 0, grantsClosed: 0, grantsPending: 0, grantsHeld: false, members: enabled.length, held: false, reasons: [] }
       for (const m of enabled) {
         if (links.has(m.id)) continue
         const email = normEmail(m.email)
@@ -115,19 +128,31 @@ export function createAccessSync({ db, kcAdmin, identity, sessions, issuer, link
         ? (await tx.query(`select distinct user_id from osp_session.sessions where auth_source = 'keycloak' and revoked_at is null
             and user_id = any($1::uuid[])`, [goneUsers])).rows.map((r) => r.user_id)
         : [])
-      // К отзыву — не из группы, у кого допуск ещё действует или есть живая сессия (закрытый допуск без сессий трогать нечем).
-      const toRevoke = gone.filter(([subject, userId]) => grantOpen.has(subject) || withSessions.has(userId)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      out.reasons = breakerReasons({ prevMembers, members: enabled.length, links: links.size, revoke: toRevoke.length, kcSyncRequests, withdraw: withdrawIds.length })
+      // Отзыв сессий — как до допусков: учётки не из группы с живой сессией СУ-10 (их число — прежний предохранитель).
+      out.reasons = breakerReasons({ prevMembers, members: enabled.length, links: links.size, revoke: withSessions.size, kcSyncRequests, withdraw: withdrawIds.length })
       out.held = !force && out.reasons.length > 0
+      // Допуски — по подпорядку: с живой сессией (закрываются вместе с сессией), уже закрытые (подтверждаются заново — отметка
+      // сдвигается), действующие без сессий (свой предохранитель: их может оказаться сразу много).
+      const bySubject = ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)
+      const withSession = gone.filter(([, userId]) => withSessions.has(userId))
+      const alreadyClosed = gone.filter(([subject, userId]) => !grantOpen.has(subject) && !withSessions.has(userId))
+      const grantOnly = gone.filter(([subject, userId]) => grantOpen.has(subject) && !withSessions.has(userId))
+      out.grantsPending = grantOnly.length
+      out.grantsHeld = !out.held && !force && grantsBreaker({ pending: grantOnly.length, links: links.size })
 
       if (!out.held) {
         // Каждый допуск — своей блокировкой связи (порядок по subject, чтобы не мешать друг другу); вход и перепроверка берут
         // только одну связь, поэтому взаимоблокировки нет (порядок блокировок — src/lib/auth/accessGrants.js).
-        for (const [subject] of toRevoke) {
+        const todo = [...withSession, ...alreadyClosed, ...(out.grantsHeld ? [] : grantOnly)].sort(bySubject)
+        for (const [subject] of todo) {
           const r = await grants.revokeGrantTx(tx, issuer, subject, 'sso_access_revoked')
           if (!r) continue
           if (r.sessions) out.revoked++
           if (r.changed) out.grantsClosed++
+        }
+        if (out.grantsHeld) {
+          await tx.mark('auth')
+          await event(tx, 'sso.sync.grants_held', { pending: grantOnly.length, links: links.size, limit: Math.max(10, links.size * 0.2) })
         }
         await tx.mark('auth')
         if (withdrawIds.length) {
@@ -152,6 +177,9 @@ export function createAccessSync({ db, kcAdmin, identity, sessions, issuer, link
       const members = await kcAdmin.groupMembers()
       const result = await apply(members, force)
       log?.info({ ...result }, 'kc access sync')
+      if (result.grantsHeld) {
+        log?.warn({ pending: result.grantsPending }, 'kc access sync: закрытие допусков СУ-10 без сессий задержано предохранителем — identity sync --force')
+      }
       // Реестр организаций СУ-10 и организации участников (src/lib/auth/orgs.js): ошибка — сверка организаций пропускается,
       // прежний кэш остаётся, сверка группы не страдает.
       if (orgs) {
