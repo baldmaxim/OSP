@@ -755,6 +755,8 @@ describe('Чип контакта на стенде /__shared-ui', { skip: !laun
     })
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
+  // Текст элемента без крайних пробелов — как и в labelIs ниже, по textContent (скрытая подпись для диктора тоже учитывается).
+  const text = async (locator) => (await locator.textContent() ?? '').trim()
   // Контраст по WCAG (свой помощник блока: цвета rgb()/rgba() и color(srgb …), фон — слои предков до первого непрозрачного).
   const contrastHelper = () => {
     const parse = (css) => {

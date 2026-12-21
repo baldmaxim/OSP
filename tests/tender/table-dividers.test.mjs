@@ -98,8 +98,10 @@ describe('Таблицы: вертикальные разделители сто
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()) })
     page.on('dialog', (d) => d.accept())
-    await page.addInitScript((t) => document.documentElement.setAttribute('data-theme', t), theme)
     await page.goto(`${stand.url.replace('index.html', pageName)}?${query}`)
+    // Тему ставим после загрузки: в init-скрипте document.documentElement ещё null («Cannot read properties of null»).
+    // Стенд ThemeProvider не подключает — атрибут никто не сбросит.
+    await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
 
