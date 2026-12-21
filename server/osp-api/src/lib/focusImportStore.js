@@ -509,10 +509,9 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     const verdict = await access.check({ issuer: owner.kcIssuer, subject: owner.kcSubject, userId: owner.id, timeoutMs })
     if (verdict === 'allowed') return null
     if (verdict !== 'denied') throw new FocusImportError('access_unavailable')
-    const revoked = await guarded(() => db.write(null, async (tx) => {
-      await tx.mark('auth')
-      return access.grants.revokeGrantTx(tx, owner.kcIssuer, owner.kcSubject, 'sso_access_revoked', { expectedGrant: link.grant })
-    }, { signal }))
+    // Отметку входа не ставим: её ставит только модуль входа (lib/auth/**) — readGrantTx и revokeGrantTx делают это сами.
+    const revoked = await guarded(() => db.write(null,
+      (tx) => access.grants.revokeGrantTx(tx, owner.kcIssuer, owner.kcSubject, 'sso_access_revoked', { expectedGrant: link.grant }), { signal }))
     log?.warn?.({ job: job.id, closed: revoked?.stale ? false : Boolean(revoked) }, 'focus import: СУ-10 не подтвердил доступ сотрудника, задание закрыто')
     return refuseOwner(job, 'actor_forbidden')
   }
