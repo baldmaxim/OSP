@@ -38,6 +38,8 @@ export async function startStand(srcRoot) {
     // Файлы сайта: языки распознавателя (public/ocr).
     publicDir: path.join(srcRoot, 'public'),
     logLevel: 'error',
+    // PSDC_VITE_CACHE — свой каталог кэша Vite: параллельные прогоны разных деревьев не делят общий node_modules/.vite.
+    ...(process.env.PSDC_VITE_CACHE ? { cacheDir: process.env.PSDC_VITE_CACHE } : {}),
     plugins: [react(), {
       name: 'tender-stand',
       enforce: 'pre',
