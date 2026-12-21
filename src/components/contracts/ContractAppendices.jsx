@@ -133,10 +133,13 @@ export default function ContractAppendices({ contractId, isAmendment = false, ca
       return u ? { ...a, ...u } : a
     }))
     try {
-      await Promise.all(updates.map(u => {
+      const results = await Promise.all(updates.map(u => {
         const { id, ...fields } = u
         return db.from('contract_appendices').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', id)
       }))
+      // Адаптер базы при отказе не бросает исключение, а возвращает { error }: без проверки экран остался бы с несохранённым сдвигом.
+      const failed = results.find(r => r?.error)
+      if (failed) throw failed.error
     } catch (err) {
       alert('Не удалось изменить структуру приложений: ' + (err.message || err))
       load()
@@ -157,9 +160,12 @@ export default function ContractAppendices({ contractId, isAmendment = false, ca
       return p ? { ...a, sort_order: p.sort_order } : a
     }))
     try {
-      await Promise.all(pairs.map(p =>
+      const results = await Promise.all(pairs.map(p =>
         db.from('contract_appendices').update({ sort_order: p.sort_order }).eq('id', p.id)
       ))
+      // То же: отказ базы приходит как { error }, а не исключением.
+      const failed = results.find(r => r?.error)
+      if (failed) throw failed.error
     } catch (err) {
       alert('Не удалось сохранить порядок приложений: ' + (err.message || err))
       load()
