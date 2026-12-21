@@ -35,7 +35,7 @@ const link=(id,slot,data,over={})=>({linkId:id,slotId:slot,tenderId:'tender-1',o
   lastReleaseId:null,priceChanged:true,releases:[],actuality:'not_released',fresh:true,...over})
 const data2={...structuredClone(changed),vorId:uuid(70),name:'Отдельный источник',contentToken:tok(4)}
 const summary={enabled:true,disabledReason:null,readOnly:false,intervalSec:300,tenderId:'tender-1',objectId:'obj-1',status:'Идет тендерная процедура',
-  deletedAt:null,canEdit:true,publicationReady:true,publicationEnabled:true,publicationStorageReady:true,canPublish:true,canLoad:true,binding,slots:[
+  deletedAt:null,canEdit:true,publicationReady:true,publicationEnabled:true,publicationStorageReady:true,releaseBook:'available',canPublish:true,canLoad:true,binding,slots:[
     {slotId,name:'Корпус 1',estimateName:'Корпус 1',versionGroupId:slotId,targetVersion:'2',archivedAt:null,currentPublication:{publicationId:uuid(100),releaseId,s3DocumentId:uuid(99),publishedAt:now},
       links:[link(linkId,slotId,changed,{actuality:'changed',releasedToken:original.contentToken,lastReleaseId:releaseId,releases:[firstRelease]})]},
     {slotId:slot2,name:'Новая живая ВОР',estimateName:null,versionGroupId:null,targetVersion:'1',archivedAt:null,currentPublication:null,links:[link(link2,slot2,data2)]},
@@ -140,7 +140,7 @@ if(params.has('persistEstimat')){
 const safePrices=data=>({works:data.rows.map(r=>({itemId:r.id,unitPrice:98765.43,total:123456.78})),
   materials:data.rows.flatMap(r=>r.materials.map(m=>({itemId:r.id,materialId:m.id,unitPrice:98765.43,total:123456.78})))})
 const context=()=>({enabled:summary.enabled,disabledReason:summary.disabledReason,readOnly:summary.readOnly,intervalSec:summary.intervalSec,tenderId:summary.tenderId,
-  objectId:summary.objectId,status:summary.status,deletedAt:summary.deletedAt,canEdit:summary.canEdit,binding:summary.binding,publicationReady:summary.publicationReady,publicationEnabled:summary.publicationEnabled,publicationStorageReady:summary.publicationStorageReady,canPublish:summary.canPublish,canLoad:summary.canLoad})
+  objectId:summary.objectId,status:summary.status,deletedAt:summary.deletedAt,canEdit:summary.canEdit,binding:summary.binding,publicationReady:summary.publicationReady,publicationEnabled:summary.publicationEnabled,publicationStorageReady:summary.publicationStorageReady,releaseBook:summary.releaseBook,canPublish:summary.canPublish,canLoad:summary.canLoad})
 async function fakeFetch(url,init={}){
   const path=new URL(url,location.origin)
   const call={path:path.pathname,query:Object.fromEntries(path.searchParams),method:init.method||'GET',body:init.body?JSON.parse(init.body):null,idempotencyKey:init.headers?.['Idempotency-Key']}

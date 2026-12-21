@@ -1,16 +1,18 @@
-// Общий runtime для обнаружения, админских команд и чтения content.
+// Общий runtime для обнаружения, админских команд, чтения content и книги ВОР.
 // Один ограничитель корзины search и не более одного полного снимка в обработке на процесс.
-import { ESTIMAT_LIVE_DEFAULTS } from '../config.js'
+import { ESTIMAT_BOOK_LIMITS, ESTIMAT_LIVE_DEFAULTS } from '../config.js'
 import { createEstimatClient, createRateLimiter, EstimatError } from './estimatClient.js'
 import { createEstimatApi } from './estimatApi.js'
 import { createEstimatCapability } from './estimatCapability.js'
 
 const EXPECTED_READ_MS = 12_000
-const timeoutError = err => Object.assign(new EstimatError('timeout', 'Истекло время чтения живой ВОР', {
+const timeoutError = (err, text = 'Истекло время чтения живой ВОР') => Object.assign(new EstimatError('timeout', text, {
   status: err?.status, retryAfterMs: err?.retryAfterMs,
 }), { tenderError: 'estimat_unavailable' })
 const cancelled = () => Object.assign(new EstimatError('aborted', 'Чтение живой ВОР отменено'), { tenderError: 'estimat_unavailable' })
 const disabled = () => Object.assign(new EstimatError('integration_disabled', 'Живые ВОР недоступны'), { tenderError: 'integration_disabled' })
+const bookMissing = () => Object.assign(new EstimatError('book_not_in_api', 'EstiMat пока не отдаёт книгу ВОР'), { tenderError: 'book_not_in_api' })
+const inRange = (v, [min, max]) => Number.isInteger(v) && v >= min && v <= max
 const check = signal => { if (signal.aborted) throw cancelled() }
 
 // Отменяемая очередь FIFO. Отмена ожидающего не оставляет отложенную работу;
@@ -47,6 +49,10 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {}, canDisco
   if (!Number.isInteger(contentMaxBytes) || contentMaxBytes < 32 * 1024 * 1024 || contentMaxBytes > 64 * 1024 * 1024) errors.push('ESTIMAT_CONTENT_MAX_BYTES')
   const liveIntervalSec = config.liveIntervalSec ?? ESTIMAT_LIVE_DEFAULTS.liveIntervalSec
   if (!Number.isInteger(liveIntervalSec) || liveIntervalSec < 60 || liveIntervalSec > 1800) errors.push('ESTIMAT_LIVE_INTERVAL_SEC')
+  const bookTimeoutMs = config.bookTimeoutMs ?? ESTIMAT_LIVE_DEFAULTS.bookTimeoutMs
+  if (!inRange(bookTimeoutMs, ESTIMAT_BOOK_LIMITS.timeoutMs)) errors.push('ESTIMAT_BOOK_TIMEOUT_MS')
+  const bookMaxBytes = config.bookMaxBytes ?? ESTIMAT_LIVE_DEFAULTS.bookMaxBytes
+  if (!inRange(bookMaxBytes, ESTIMAT_BOOK_LIMITS.maxBytes)) errors.push('ESTIMAT_BOOK_MAX_BYTES')
   const limiter = createRateLimiter({ ratePerMinute: Math.min(60, Math.max(1, Number.isFinite(rate) ? rate : ESTIMAT_LIVE_DEFAULTS.ratePerMinute)),
     burst: 1, now: deps.now, sleep: deps.estimatClient?.sleep })
   // Не передаём в context ключ/адрес и legacy-настройки обхода. Только безопасные параметры runtime.
@@ -54,11 +60,14 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {}, canDisco
     live: config.live === true, inbound: config.inbound === true,
     contentMaxBytes: errors.includes('ESTIMAT_CONTENT_MAX_BYTES') ? ESTIMAT_LIVE_DEFAULTS.contentMaxBytes : contentMaxBytes,
     liveIntervalSec: errors.includes('ESTIMAT_LIVE_INTERVAL_SEC') ? ESTIMAT_LIVE_DEFAULTS.liveIntervalSec : liveIntervalSec,
+    bookTimeoutMs: errors.includes('ESTIMAT_BOOK_TIMEOUT_MS') ? ESTIMAT_LIVE_DEFAULTS.bookTimeoutMs : bookTimeoutMs,
+    bookMaxBytes: errors.includes('ESTIMAT_BOOK_MAX_BYTES') ? ESTIMAT_LIVE_DEFAULTS.bookMaxBytes : bookMaxBytes,
     ratePerMinute: rate,
     configErrors: errors,
   }
   let api = null
   let contentApi = null
+  let bookApi = null
   // Все экземпляры получают один gate. Параметры content нельзя ослабить через настройки
   // прежнего CLI. deps — только тестовая подмена fetch/таймеров.
   const makeClient = ({ maxBytes, timeoutMs, retries, maxRateRetries, operationTimeoutMs = config.timeoutMs ?? 30_000 } = {}) => {
@@ -77,11 +86,15 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {}, canDisco
       api = Object.freeze({ configured: a.configured, capabilities: a.capabilities, openapi: a.openapi,
         listProjects: a.listProjects, getProject: a.getProject })
       contentApi = createEstimatApi({ client: makeClient({ maxBytes: cfg.contentMaxBytes, retries: 0, maxRateRetries: 0, operationTimeoutMs: null }) })
+      // Книга: своя попытка HTTP (ESTIMAT_BOOK_TIMEOUT_MS, а не ESTIMAT_TIMEOUT_MS), свой предел тела, без автоповторов.
+      bookApi = createEstimatApi({ client: makeClient({ maxBytes: cfg.bookMaxBytes, timeoutMs: cfg.bookTimeoutMs, retries: 0,
+        maxRateRetries: 0, operationTimeoutMs: null }) })
     }
   } catch {
     errors.push('ESTIMAT_CONNECTION')
     api = null
     contentApi = null
+    bookApi = null
   }
   if (errors.length) log?.warn({ vars: errors }, 'estimat: неверные настройки — подключение выключено')
   const capability = createEstimatCapability({ db, api, config: cfg, log, now: deps.now, options: deps.estimatCapability?.options, canDiscover })
@@ -200,7 +213,71 @@ export function createEstimatRuntime({ db, config = {}, log, deps = {}, canDisco
       }
     }, { signal, deadlineMs: budget })
   }
-  return { config: cfg, capability, api, limiter, makeClient, abortSignal: lifecycle, withContent, readContent,
+  // Книга ВОР (getVorBook) снимка expectedToken для выпуска. FIFO содержимого не берёт: это байты, а не разбор снимка;
+  // тяжёлую проверку книги вызывающий сам ставит под withContent. deadlineMs — срок всей стадии от вызова, включая ожидание
+  // общего ограничителя search; не больше ESTIMAT_BOOK_TIMEOUT_MS (по умолчанию — он). canStart() вызывается до очереди и
+  // ещё раз после ограничителя, непосредственно перед HTTP: false — integration_disabled, исключение (например, нехватка
+  // памяти для резерва) уходит вызвавшему как есть. Нет операции в спецификации — book_not_in_api, без HTTP.
+  // → { bytes, contentToken, contractSha256, checkedAt }; ошибки несут tenderError, как у readContent.
+  function readBook(vorId, { expectedToken, signal, deadlineMs, canStart = () => true } = {}) {
+    const work = (async () => {
+      if (deadlineMs !== undefined && (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0)) {
+        throw new EstimatError('invalid', 'Некорректный предел времени чтения книги ВОР')
+      }
+      const budget = Math.min(deadlineMs ?? cfg.bookTimeoutMs, cfg.bookTimeoutMs)
+      const deadline = new AbortController()
+      const combined = AbortSignal.any([lifecycle, deadline.signal, ...(signal ? [signal] : [])])
+      const expires = performance.now() + budget
+      const timer = setTimeout(() => deadline.abort(), budget)
+      // Монотонное время проверяем и после ответа: запоздавший результат не считается успешным чтением.
+      const checkDeadline = () => {
+        if (performance.now() >= expires) deadline.abort()
+        check(combined)
+      }
+      let checkedAt
+      // Отказ canStart внутри onRequest клиент обернул бы в свою ошибку сети: сохраняем исходный и отдаём его.
+      let refused = null
+      try {
+        const beforeRead = () => {
+          checkDeadline()
+          if (!bookApi || !capability.active()) throw disabled()
+          if (!capability.bookAvailable()) throw bookMissing()
+          let allowed
+          try { allowed = canStart() } catch (err) { refused = err; throw disabled() }
+          if (allowed === false) throw disabled()
+        }
+        beforeRead()
+        const result = await bookApi.getVorBook(vorId, { expectedToken, signal: combined,
+          onRequest() {
+            beforeRead()
+            checkedAt = new Date((deps.now || Date.now)())
+          },
+        })
+        checkDeadline()
+        if (!capability.active()) throw disabled()
+        const sha = capability.info().contractSha256
+        if (result.contractSha256 && sha && result.contractSha256 !== sha) {
+          capability.keyFailed()
+          throw Object.assign(new EstimatError('invalid', 'Изменилась спецификация EstiMat'), { tenderError: 'estimat_unavailable' })
+        }
+        return { ...result, checkedAt }
+      } catch (err) {
+        if (refused) throw refused
+        if (performance.now() >= expires) deadline.abort()
+        let out = err
+        if (deadline.signal.aborted && !lifecycle.aborted && !signal?.aborted) out = timeoutError(err, 'Истекло время чтения книги ВОР')
+        if (err?.code === 'auth' || err?.code === 'scope') capability.keyFailed(err)
+        // Клиент и адаптер заменяют tenderError своих отказов; коды runtime восстанавливаем.
+        if (out?.code === 'integration_disabled' || out?.code === 'book_not_in_api') out.tenderError = out.code
+        if (out && typeof out === 'object' && checkedAt) out.checkedAt = checkedAt
+        throw out
+      } finally { clearTimeout(timer) }
+    })()
+    pending.add(work)
+    void work.then(() => pending.delete(work), () => pending.delete(work))
+    return work
+  }
+  return { config: cfg, capability, api, limiter, makeClient, abortSignal: lifecycle, withContent, readContent, readBook,
     async stop() {
       await capability.stop()
       // Отсоединённая DB-функция регистрирует своё реальное завершение

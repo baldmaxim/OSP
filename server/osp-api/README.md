@@ -662,7 +662,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 | Файл | Что делает |
 |---|---|
 | [src/lib/estimatClient.js](src/lib/estimatClient.js), [src/lib/estimatApi.js](src/lib/estimatApi.js) | Исходящий HTTP только GET, проверка контракта/DTO, ключ в Authorization, точные допустимые хосты, без перенаправлений, ограничения времени и размера, Retry-After и recovery |
-| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий последовательный limiter (45/мин по умолчанию, 1–60, burst 1), проверка ключа, scopes, схемы и `getVorContent`; отмена при остановке службы |
+| [src/lib/estimatRuntime.js](src/lib/estimatRuntime.js), [src/lib/estimatCapability.js](src/lib/estimatCapability.js) | Общий последовательный limiter (45/мин по умолчанию, 1–60, burst 1), проверка ключа, scopes, схемы и `getVorContent`; отдельный признак книги ВОР `getVorBook` (`bookAvailable`, `releaseBook`) и `readBook` — скачивание книги вне очереди содержимого; отмена при остановке службы |
 | [src/lib/estimatLiveStore.js](src/lib/estimatLiveStore.js), [src/lib/estimatLiveJobs.js](src/lib/estimatLiveJobs.js) | Опрос источников, атомарный кэш DTO с контрольной суммой, ETag и временем успешного чтения; базисы и состояние связи |
 | [src/routes/estimat.js](src/routes/estimat.js), [src/routes/estimatIntegration.js](src/routes/estimatIntegration.js), [src/routes/estimatLive.js](src/routes/estimatLive.js) | Административная привязка объекта, входящие связи по отдельному ключу и актору, защищённые чтение/проверка/отвязка под фактическими правами сотрудника |
 | [src/lib/estimatReleaseStore.js](src/lib/estimatReleaseStore.js), [src/routes/estimatRelease.js](src/routes/estimatRelease.js), [../../src/utils/estimatVorBook.js](../../src/utils/estimatVorBook.js) | Принятие, идемпотентный выпуск и самопроверка XLSX, разрешённое скачивание и компактные уведомления; общий генератор книги, без сметных цен |
@@ -683,6 +683,9 @@ EstiMat (роль `engineer`, не УОК-офис `rp`), права `estimates:
 может подготовить привязку до включения live. Ошибочные настройки не роняют портал. Предел распакованного
 `ESTIMAT_CONTENT_MAX_BYTES` 32–64 МиБ (по умолчанию 32), `ESTIMAT_LIVE_INTERVAL_SEC` 60–1800 (300),
 `ESTIMAT_LIVE_RATE_PER_MIN` 1–60 (45); прежние переменные и отдельный `ESTIMAT_RATE_PER_MIN` для CLI сохранены.
+Книга ВОР EstiMat для выпуска (`getVorBook`, API 1.38.0): `ESTIMAT_BOOK_TIMEOUT_MS` 10 000–120 000 (45 000) — срок
+скачивания вместе с ожиданием общего limiter, `ESTIMAT_BOOK_MAX_BYTES` 1–30 МиБ (30) — предел тела, без автоповторов.
+Нет операции в спецификации EstiMat — живые ВОР работают, сводка отдаёт `releaseBook: 'not_in_api'`.
 Прочие настройки — `osp-api.env.example`.
 
 **Административные маршруты** (только администратору, всегда no-store; при отсутствии схемы status сообщает причину, другие — 503):
@@ -725,7 +728,7 @@ UUID `Idempotency-Key`, оба маршрута возвращают `X-Correlat
 
 | Метод и путь | Тело / результат |
 |---|---|
-| GET /api/estimat/tenders/:id/live | Сводка слотов и связей, состояние/время проверки, актуальность и указатели выпусков; отдельные `publicationReady/Enabled/StorageReady`, `canPublish/canLoad` для готового локального выпуска, без загрузки строк по каждому слоту |
+| GET /api/estimat/tenders/:id/live | Сводка слотов и связей, состояние/время проверки, актуальность и указатели выпусков; отдельные `publicationReady/Enabled/StorageReady`, `canPublish/canLoad` для готового локального выпуска; `releaseBook` — `available`, `not_in_api` или `unknown` (есть ли книга ВОР в подтверждённой спецификации EstiMat); без загрузки строк по каждому слоту |
 | GET /api/estimat/links/:id/live | `?baseline=ack` или `release`: безопасный состав, выбранный базис и разница по ID работ/экземпляров материалов; без сырых токенов цен |
 | POST /api/estimat/tenders/:id/live/refresh | `{}`: ускорить следующий опрос, `{refreshedCount}`, без ожидания полного ответа EstiMat |
 | POST /api/estimat/links/:id/acknowledge | `{expectedContentToken}`: принятие свежего снимка, не публикация; конфликт токена — перечитать |

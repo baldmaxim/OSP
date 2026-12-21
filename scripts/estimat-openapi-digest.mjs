@@ -1,6 +1,7 @@
 // Выжимка спецификации внешнего API EstiMat — только операции, которыми пользуется ОСП (ESTIMAT_OPERATIONS и, если они уже есть
-// в спецификации, ESTIMAT_VOR_DETAIL_OPERATIONS и ESTIMAT_VOR_CONTENT_OPERATIONS из server/osp-api/src/lib/estimatApi.js),
-// и схемы, на которые они ссылаются.
+// в спецификации, ESTIMAT_VOR_DETAIL_OPERATIONS, ESTIMAT_VOR_CONTENT_OPERATIONS и ESTIMAT_VOR_BOOK_OPERATIONS из
+// server/osp-api/src/lib/estimatApi.js), и схемы, на которые они ссылаются. Ответ не в JSON (книга ВОР .xlsx) — поле content:
+// тип → схема; у ответов только в JSON его нет, поэтому прежние выжимки (1.18.0, 1.32.0) воспроизводятся байт в байт.
 // По выжимке тест сверяет поддельный EstiMat (tests/osp-api/lib/fake-estimat.mjs) и пути адаптера.
 //
 //   node scripts/estimat-openapi-digest.mjs <путь к openapi.snapshot.json или openapi.json> [файл выжимки]
@@ -11,7 +12,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { ESTIMAT_OPERATIONS, ESTIMAT_VOR_DETAIL_OPERATIONS, ESTIMAT_VOR_CONTENT_OPERATIONS } from '../server/osp-api/src/lib/estimatApi.js'
+import {
+  ESTIMAT_OPERATIONS, ESTIMAT_VOR_DETAIL_OPERATIONS, ESTIMAT_VOR_CONTENT_OPERATIONS, ESTIMAT_VOR_BOOK_OPERATIONS,
+} from '../server/osp-api/src/lib/estimatApi.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCHEMA_REF = '#/components/schemas/'
@@ -35,7 +38,7 @@ export function buildDigest(spec, { source = 'EstiMat server/openapi.snapshot.js
   }
   const missing = ESTIMAT_OPERATIONS.filter((k) => !byTemplate.has(k))
   if (missing.length) throw new Error(`в спецификации нет операций ОСП: ${missing.join(', ')}`)
-  const optional = [...ESTIMAT_VOR_DETAIL_OPERATIONS, ...ESTIMAT_VOR_CONTENT_OPERATIONS]
+  const optional = [...ESTIMAT_VOR_DETAIL_OPERATIONS, ...ESTIMAT_VOR_CONTENT_OPERATIONS, ...ESTIMAT_VOR_BOOK_OPERATIONS]
   const wanted = [...ESTIMAT_OPERATIONS, ...optional.filter((k) => byTemplate.has(k))]
   const responses = spec.components?.responses || {}
   const operations = {}
@@ -57,6 +60,8 @@ export function buildDigest(spec, { source = 'EstiMat server/openapi.snapshot.js
       const schema = res.content?.['application/json']?.schema
       if (status === '304') entry.notModified = true
       else if (schema) entry.schema = schema
+      const other = Object.keys(res.content || {}).filter((type) => type !== 'application/json')
+      if (status !== '304' && other.length) entry.content = Object.fromEntries(other.map((type) => [type, res.content[type].schema ?? null]))
       if (res.headers) entry.headers = Object.keys(res.headers)
       out.responses[status] = entry
     }

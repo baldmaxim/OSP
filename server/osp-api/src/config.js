@@ -372,6 +372,14 @@ export const ESTIMAT_LIVE_DEFAULTS = Object.freeze({
   contentMaxBytes: 32 * 1024 * 1024,
   liveIntervalSec: 300,
   ratePerMinute: 45,
+  // Книга ВОР EstiMat (getVorBook) для выпуска: срок HTTP-стадии и предел тела (= пределу заполненного ВОР, FILL_MAX_BYTES).
+  bookTimeoutMs: 45_000,
+  bookMaxBytes: 30 * 1024 * 1024,
+})
+// Допустимые границы настроек книги ВОР: [min, max].
+export const ESTIMAT_BOOK_LIMITS = Object.freeze({
+  timeoutMs: Object.freeze([10_000, 120_000]),
+  maxBytes: Object.freeze([1024 * 1024, 30 * 1024 * 1024]),
 })
 const ESTIMAT_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/
 export function parseEstimat(env, { strict = false } = {}) {
@@ -429,6 +437,8 @@ export function parseEstimat(env, { strict = false } = {}) {
   estimat.contentMaxBytes = runtimeInt('ESTIMAT_CONTENT_MAX_BYTES', 32 * 1024 * 1024, 64 * 1024 * 1024, ESTIMAT_LIVE_DEFAULTS.contentMaxBytes)
   estimat.liveIntervalSec = runtimeInt('ESTIMAT_LIVE_INTERVAL_SEC', 60, 1800, ESTIMAT_LIVE_DEFAULTS.liveIntervalSec)
   estimat.liveRatePerMinute = runtimeInt('ESTIMAT_LIVE_RATE_PER_MIN', 1, 60, ESTIMAT_LIVE_DEFAULTS.ratePerMinute)
+  estimat.bookTimeoutMs = runtimeInt('ESTIMAT_BOOK_TIMEOUT_MS', ...ESTIMAT_BOOK_LIMITS.timeoutMs, ESTIMAT_LIVE_DEFAULTS.bookTimeoutMs)
+  estimat.bookMaxBytes = runtimeInt('ESTIMAT_BOOK_MAX_BYTES', ...ESTIMAT_BOOK_LIMITS.maxBytes, ESTIMAT_LIVE_DEFAULTS.bookMaxBytes)
   if (estimat.live || estimat.inbound || estimat.token) {
     try { estimatBaseUrl(estimat.baseUrl, { hosts: estimat.hosts }) } catch { runtimeFail('ESTIMAT_BASE_URL') }
     if (estimat.hosts.some((h) => !ESTIMAT_HOST_RE.test(h))) runtimeFail('ESTIMAT_HOSTS')

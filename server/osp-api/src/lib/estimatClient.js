@@ -3,6 +3,7 @@
 //   const client = createEstimatClient({ baseUrl, hosts, token })
 //   await client.get('/projects', { query }, { signal })      // → { status: 200, data, etag, contractSha256 }
 //   await client.get('/openapi.json', { ifNoneMatch: etag })  // → { status: 304, data: null, etag } — документ не менялся
+//   await client.getBinary(`/vors/${id}/book`, { query })    // → { status: 200, bytes, contentType, contentToken, contractSha256 }
 //
 // Что гарантирует (tests/osp-api/estimat-client.test.mjs):
 //   • в EstiMat ничего не пишется: у клиента есть только GET, другого метода нет ни в одном пути кода;
@@ -45,6 +46,8 @@ export const ESTIMAT_CLIENT_DEFAULTS = Object.freeze({
   ratePerMinute: 200,
   burst: 10,
 })
+// Тип книги Excel (ответ getVorBook): клиент просит его вместе с JSON — отказы EstiMat приходят в JSON.
+export const ESTIMAT_XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 // Стратегии recovery, при которых EstiMat сам советует повторить запрос.
 export const ESTIMAT_RETRY_STRATEGIES = Object.freeze(['retry_new_key', 'retry_same_key'])
 
@@ -225,13 +228,13 @@ async function drain(res) {
 }
 
 // Тело ответа с пределом размера: объявленный размер проверяется сразу, фактический — по мере чтения.
-async function readText(res, maxBytes, content = false) {
-  const setting = content ? 'ESTIMAT_CONTENT_MAX_BYTES' : 'ESTIMAT_MAX_BYTES'
+// strict — содержимое и книга ВОР: при сжатии объявленный размер не сравниваем (он о сжатом теле), считаем фактические байты.
+async function readBytes(res, maxBytes, setting, strict = false) {
   const tooLarge = () => new EstimatError('too_large', `Ответ EstiMat больше предела ${maxBytes} байт (${setting})`, { limitBytes: maxBytes })
   const declared = Number(res.headers.get('content-length'))
   // fetch прозрачно распаковывает gzip/deflate; Content-Length относится
   // к переданному, а не распакованному телу. Ниже считаем фактические байты.
-  if ((!content || !res.headers.get('content-encoding') || res.headers.get('content-encoding') === 'identity')
+  if ((!strict || !res.headers.get('content-encoding') || res.headers.get('content-encoding') === 'identity')
     && Number.isFinite(declared) && declared > maxBytes) {
     await drain(res)
     throw tooLarge()
@@ -251,7 +254,11 @@ async function readText(res, maxBytes, content = false) {
       chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
     }
   }
-  const bytes = Buffer.concat(chunks, total)
+  return Buffer.concat(chunks, total)
+}
+
+async function readText(res, maxBytes, content = false) {
+  const bytes = await readBytes(res, maxBytes, content ? 'ESTIMAT_CONTENT_MAX_BYTES' : 'ESTIMAT_MAX_BYTES', content)
   if (content) {
     try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch {
       throw new EstimatError('invalid', 'EstiMat: содержимое не в UTF-8')
@@ -350,12 +357,15 @@ export function createEstimatClient({
     return url.toString()
   }
 
-  // Один GET с повторами по правилам EstiMat. → { status, text, etag, contractSha256 }
-  async function exchange(path, { query, ifNoneMatch, content, onRequest, checkOperation }, signal) {
+  // Один GET с повторами по правилам EstiMat. → { status, text, etag, contractSha256 };
+  // binary → { status, bytes, contentType, contentToken, etag, contractSha256 } без разбора тела.
+  async function exchange(path, { query, ifNoneMatch, content, binary, onRequest, checkOperation }, signal) {
     const url = buildUrl(path, query)
-    // Оба метода полного состава ВОР используют search, метаданные объектов
-    // и возможности ключа — read. Прежний CLI не использует /live или /content.
-    const bucket = content || /^\/vors\/[0-9a-f-]+\/(?:live|content)$/i.test(path) ? 'search' : 'read'
+    // Полный состав ВОР (/live, /content) и книга ВОР (/book) — корзина search, метаданные объектов
+    // и возможности ключа — read. Прежний CLI не использует ни один из этих путей.
+    const bucket = content || binary || /^\/vors\/[0-9a-f-]+\/(?:live|content|book)$/i.test(path) ? 'search' : 'read'
+    // Содержимое и книга: без автоповторов, срок Retry-After отдаётся планировщику вызвавшего.
+    const strict = Boolean(content || binary)
     if (ifNoneMatch !== undefined && ifNoneMatch !== null && !HEADER_VALUE_RE.test(String(ifNoneMatch).replace(/ /g, '_'))) {
       throw new EstimatError('invalid', 'EstiMat: недопустимый ETag')
     }
@@ -367,8 +377,10 @@ export function createEstimatClient({
       do { await gate.take(signal, bucket) } while (gate.isDeferred?.(bucket))
       checkOperation?.()
       if (signal?.aborted) throw abortedError(signal)
-      const headers = { accept: 'application/json', authorization: `Bearer ${key}` }
+      const headers = { accept: binary ? `${ESTIMAT_XLSX_TYPE}, application/json` : 'application/json', authorization: `Bearer ${key}` }
       if (content) headers['accept-encoding'] = 'gzip, deflate'
+      // Книга — уже сжатый zip: без сжатия передачи Content-Length равен фактическому размеру тела.
+      if (binary) headers['accept-encoding'] = 'identity'
       if (ifNoneMatch) headers['if-none-match'] = String(ifNoneMatch)
       const timer = AbortSignal.timeout(timeout)
       const attemptSignal = signal ? AbortSignal.any([signal, timer]) : timer
@@ -391,7 +403,7 @@ export function createEstimatClient({
         res = await fetchImpl(url, { method: 'GET', headers, redirect: 'error', signal: attemptSignal })
       } catch (err) {
         const e = fail(err)
-        if (e.code === 'http' && !e.redirect && !content && attempts < maxRetries) {
+        if (e.code === 'http' && !e.redirect && !strict && attempts < maxRetries) {
           attempts += 1
           note('warn', { code: e.code, attempt: attempts }, 'estimat retry')
           await sleep(backoff(attempts), signal)
@@ -403,28 +415,32 @@ export function createEstimatClient({
       const meta = { etag: content ? res.headers.get('etag') : res.headers.get('etag') || null, contractSha256: res.headers.get('x-contract-sha256') || null }
       const retryHeader = res.headers.get('retry-after')
       const overloaded = bucket === 'search' && (status === 429 || status === 503)
-      const explicit = overloaded || content ? parseRetryAfter(retryHeader, {
+      const explicit = overloaded || strict ? parseRetryAfter(retryHeader, {
         now: now(), maxMs: Number.MAX_SAFE_INTEGER, defaultMs: NaN,
       }) : NaN
       const headerRetry = Number.isSafeInteger(explicit) ? explicit : undefined
       // Заголовки уже получены. Даже обрыв/тайм-аут при чтении тела отказа
       // не отменяет объявленную отсрочку search.
       if (overloaded && headerRetry !== undefined) gate.defer?.(headerRetry, bucket)
-      if (content && status === 304 && !ifNoneMatch) {
+      if (strict && status === 304 && !ifNoneMatch) {
         await drain(res)
-        throw new EstimatError('cache_corrupt', 'EstiMat: неожиданный ответ 304', { status })
+        throw new EstimatError(binary ? 'invalid' : 'cache_corrupt', 'EstiMat: неожиданный ответ 304', { status })
       }
       if (status === 304 && ifNoneMatch) { await drain(res); return { status, text: '', ...meta } }
       if (status >= 200 && status < 300) {
         try {
-          if (content && status !== 200) {
+          if (strict && status !== 200) {
             await drain(res)
             throw new EstimatError('invalid', 'EstiMat: неожиданный успешный статус содержимого', { status })
+          }
+          if (binary) {
+            const head = { contentType: res.headers.get('content-type'), contentToken: res.headers.get('x-vor-content-token') }
+            return { status, bytes: await readBytes(res, limit, 'ESTIMAT_BOOK_MAX_BYTES', true), ...head, ...meta }
           }
           return { status, text: await readText(res, limit, content), ...meta }
         } catch (err) {
           const e = fail(err)
-          if (e.code === 'http' && !content && attempts < maxRetries) {
+          if (e.code === 'http' && !strict && attempts < maxRetries) {
             attempts += 1
             note('warn', { code: 'body', attempt: attempts }, 'estimat retry')
             await sleep(backoff(attempts), signal)
@@ -447,7 +463,7 @@ export function createEstimatClient({
         if (overloaded) { error.status = status; error.retryAfterMs = retryAfterMs }
         throw error
       }
-      if (content) {
+      if (strict) {
         // Срок ожидания передаём планировщику без ограничения локальным backoff.
         // При неизвестном заголовке используем recovery.
         throw refusal(status, info, retryAfterMs)
@@ -504,37 +520,48 @@ export function createEstimatClient({
     }
   }
 
+  // Один вызов: ключ настроен, срок всей операции (если задан), последний рубеж redact. finish(out, checkOperation) — разбор ответа.
+  const call = (path, request, { signal, onRequest } = {}, finish) => guarded(async () => {
+    if (!configured) throw new EstimatError('not_configured', 'EstiMat не настроен: нужен ESTIMAT_TOKEN')
+    // Runtime ограничивает и ожидание общей очереди/повторов метаданных.
+    // Старый CLI сохраняет прежние тайм-ауты отдельных попыток.
+    const bound = Number.isSafeInteger(operationTimeoutMs) && operationTimeoutMs > 0
+    const controller = bound ? new AbortController() : null
+    const expires = bound ? performance.now() + operationTimeoutMs : Infinity
+    const timer = bound ? setTimeout(() => controller.abort(), operationTimeoutMs) : null
+    const combined = controller ? AbortSignal.any([controller.signal, ...(signal ? [signal] : [])]) : signal
+    const expire = () => { if (bound && performance.now() >= expires) controller.abort() }
+    const checkOperation = bound ? () => { expire(); if (combined.aborted) throw abortedError(combined) } : undefined
+    try {
+      const out = await exchange(path, { ...request, onRequest, checkOperation }, combined)
+      checkOperation?.()
+      return finish(out, checkOperation)
+    } catch (err) {
+      expire()
+      if (controller?.signal.aborted && !signal?.aborted) {
+        throw new EstimatError('timeout', 'Истекло время операции EstiMat', { status: err?.status, retryAfterMs: err?.retryAfterMs })
+      }
+      throw err
+    } finally { clearTimeout(timer) }
+  })
+
   return {
     configured,
     origin,
     // GET известного пути (без префикса /api/external/v1) → { status, data, etag, contractSha256 }.
     // ifNoneMatch — ETag прежнего ответа: 304 даёт { status: 304, data: null }.
-    get: (path, { query, ifNoneMatch } = {}, { signal, content = false, onRequest } = {}) => guarded(async () => {
-      if (!configured) throw new EstimatError('not_configured', 'EstiMat не настроен: нужен ESTIMAT_TOKEN')
-      // Runtime ограничивает и ожидание общей очереди/повторов метаданных.
-      // Старый CLI сохраняет прежние тайм-ауты отдельных попыток.
-      const bound = Number.isSafeInteger(operationTimeoutMs) && operationTimeoutMs > 0
-      const controller = bound ? new AbortController() : null
-      const expires = bound ? performance.now() + operationTimeoutMs : Infinity
-      const timer = bound ? setTimeout(() => controller.abort(), operationTimeoutMs) : null
-      const combined = controller ? AbortSignal.any([controller.signal, ...(signal ? [signal] : [])]) : signal
-      const expire = () => { if (bound && performance.now() >= expires) controller.abort() }
-      const checkOperation = bound ? () => { expire(); if (combined.aborted) throw abortedError(combined) } : undefined
-      try {
-        const out = await exchange(path, { query, ifNoneMatch, content, onRequest, checkOperation }, combined)
-        checkOperation?.()
+    get: (path, { query, ifNoneMatch } = {}, { signal, content = false, onRequest } = {}) => call(path, { query, ifNoneMatch, content },
+      { signal, onRequest }, (out, checkOperation) => {
         if (out.status === 304) return { status: 304, data: null, etag: out.etag, contractSha256: out.contractSha256 }
         let data
         try { data = JSON.parse(out.text) } catch { throw new EstimatError('invalid', 'EstiMat: ответ — не JSON') }
         checkOperation?.()
         return { status: out.status, data, etag: out.etag, contractSha256: out.contractSha256 }
-      } catch (err) {
-        expire()
-        if (controller?.signal.aborted && !signal?.aborted) {
-          throw new EstimatError('timeout', 'Истекло время операции EstiMat', { status: err?.status, retryAfterMs: err?.retryAfterMs })
-        }
-        throw err
-      } finally { clearTimeout(timer) }
-    }),
+      }),
+    // Двоичный GET (книга ВОР): только 200, тело — байты не больше maxBytes, без разбора и без автоповторов; отказы — как у
+    // содержимого. → { status, bytes, contentType, contentToken, contractSha256 } (заголовки — как пришли или null).
+    getBinary: (path, { query } = {}, { signal, onRequest } = {}) => call(path, { query, binary: true }, { signal, onRequest },
+      (out) => ({ status: out.status, bytes: out.bytes, contentType: out.contentType, contentToken: out.contentToken,
+        contractSha256: out.contractSha256 })),
   }
 }

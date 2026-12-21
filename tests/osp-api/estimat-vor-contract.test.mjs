@@ -12,7 +12,10 @@ import {
   TENDER_LIST_REFUSALS, TENDER_VOR_LINK_REFUSALS,
 } from '../../server/osp-api/src/lib/estimatVorContract.js'
 import { EstimatError } from '../../server/osp-api/src/lib/estimatClient.js'
-import { ESTIMAT_OPERATIONS, ESTIMAT_VOR_DETAIL_OPERATIONS, ESTIMAT_VOR_CONTENT_OPERATIONS } from '../../server/osp-api/src/lib/estimatApi.js'
+import {
+  ESTIMAT_OPERATIONS, ESTIMAT_VOR_DETAIL_OPERATIONS, ESTIMAT_VOR_CONTENT_OPERATIONS, ESTIMAT_VOR_BOOK_OPERATIONS, specOperations,
+} from '../../server/osp-api/src/lib/estimatApi.js'
+import { ESTIMAT_XLSX_TYPE } from '../../server/osp-api/src/lib/estimatClient.js'
 import { buildDigest } from '../../scripts/estimat-openapi-digest.mjs'
 import { checkSchema } from './lib/openapi-check.mjs'
 
@@ -29,6 +32,11 @@ const old = JSON.parse(fs.readFileSync(path.join(HERE, 'fixtures/estimat-openapi
 const contentPath = 'GET /vors/{}/content'
 const op = digest.operations[contentPath]
 const contractText = fs.readFileSync(path.join(dir, 'contract-v1.md'), 'utf8')
+const bookDigestBytes = fs.readFileSync(path.join(HERE, 'fixtures/estimat-openapi-1.38.0.json'))
+const bookDigest = JSON.parse(bookDigestBytes)
+const bookPath = 'GET /vors/{}/book'
+const bookOp = bookDigest.operations[bookPath]
+const snapshotFile = () => process.env.ESTIMAT_OPENAPI_SNAPSHOT || path.resolve(HERE, '../../..', 'EstiMat/server/openapi.snapshot.json')
 
 describe('Контракт EstiMat v1, ред. 4: происхождение и выжимка', () => {
   it('точные SHA-256 договора и всех файлов образцов (не хэши содержимого ВОР)', () => {
@@ -61,11 +69,51 @@ describe('Контракт EstiMat v1, ред. 4: происхождение и 
     assert.deepEqual(Object.keys(op.responses).sort(), ['200', '304', '400', '401', '403', '404', '409', '429', '500', '503'])
   })
   it('выжимка 1.32.0 воспроизводится из снимка EstiMat (при наличии снимка)', (t) => {
-    const snapshot = process.env.ESTIMAT_OPENAPI_SNAPSHOT || path.resolve(HERE, '../../..', 'EstiMat/server/openapi.snapshot.json')
+    const snapshot = snapshotFile()
     if (!fs.existsSync(snapshot)) { t.skip('нет снимка OpenAPI EstiMat'); return }
     const spec = JSON.parse(fs.readFileSync(snapshot, 'utf8'))
     if (spec.info?.version !== digest.apiVersion) { t.skip(`снимок EstiMat версии ${spec.info?.version}`); return }
     assert.deepEqual(buildDigest(spec), digest)
+  })
+})
+
+describe('Книга ВОР getVorBook: выжимка OpenAPI 1.38.0', () => {
+  it('точный SHA-256 выжимки 1.38.0; выжимка 1.32.0 не менялась', () => {
+    const readme = fs.readFileSync(path.join(dir, 'README.md'), 'utf8')
+    const recorded = /SHA-256 выжимки 1\.38\.0 — `([0-9a-f]{64})`/.exec(readme)
+    assert.ok(recorded, 'в README зафиксирована контрольная сумма выжимки 1.38.0')
+    assert.equal(createHash('sha256').update(bookDigestBytes).digest('hex'), recorded[1])
+    assert.equal(bookDigest.apiVersion, '1.38.0')
+  })
+  it('операция книги отдельна от прежних: ключ совпадает с specOperations, прежние операции 1.32.0 — без изменений', () => {
+    assert.deepEqual(ESTIMAT_VOR_BOOK_OPERATIONS, [bookPath])
+    for (const list of [ESTIMAT_OPERATIONS, ESTIMAT_VOR_DETAIL_OPERATIONS, ESTIMAT_VOR_CONTENT_OPERATIONS]) assert.ok(!list.includes(bookPath))
+    assert.ok(!digest.operations[bookPath], 'в 1.32.0 книги нет')
+    assert.deepEqual(specOperations({ paths: { [bookOp.path]: { get: {} } } }), [bookPath])
+    for (const [key, value] of Object.entries(digest.operations)) assert.deepEqual(bookDigest.operations[key], value, key)
+  })
+  it('getVorBook: право vor:read, expectedToken, xlsx в 200 с X-Vor-Content-Token, отказы как у content', () => {
+    assert.equal(bookOp.path, '/vors/{vorId}/book')
+    assert.equal(bookOp.operationId, 'getVorBook')
+    assert.deepEqual(bookOp.requiredScopes, ['vor:read'])
+    assert.deepEqual(bookOp.parameters, op.parameters, 'те же expectedToken и vorId, что у getVorContent')
+    assert.deepEqual(Object.keys(bookOp.responses).sort(), ['200', '400', '401', '403', '404', '409', '429', '500', '503'])
+    const ok = bookOp.responses['200']
+    assert.equal(ok.schema, undefined, '200 — не JSON')
+    assert.deepEqual(ok.content, { [ESTIMAT_XLSX_TYPE]: { type: 'string', format: 'binary' } })
+    assert.ok(ok.headers.includes('X-Vor-Content-Token'))
+    assert.ok(!ok.headers.includes('X-Contract-Sha256'), 'отпечаток контракта у книги не приходит')
+    for (const status of ['400', '401', '403', '404', '409', '429', '500', '503']) {
+      assert.deepEqual(bookOp.responses[status].schema, { $ref: '#/components/schemas/ApiError' }, status)
+    }
+    for (const status of ['429', '503']) assert.ok(bookOp.responses[status].headers.includes('Retry-After'), status)
+  })
+  it('выжимка 1.38.0 воспроизводится из снимка EstiMat (при наличии снимка)', (t) => {
+    const snapshot = snapshotFile()
+    if (!fs.existsSync(snapshot)) { t.skip('нет снимка OpenAPI EstiMat'); return }
+    const spec = JSON.parse(fs.readFileSync(snapshot, 'utf8'))
+    if (spec.info?.version !== bookDigest.apiVersion) { t.skip(`снимок EstiMat версии ${spec.info?.version}`); return }
+    assert.deepEqual(buildDigest(spec), bookDigest)
   })
 })
 

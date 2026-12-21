@@ -67,7 +67,7 @@ const noPrices = obj => {
 }
 
 function response(data, headers = {}) { return new Response(JSON.stringify(data), { headers }) }
-async function harness(t, { live = true, schema = true, activate = true, refreshLimit = 10, detailDeadlineMs } = {}) {
+async function harness(t, { live = true, schema = true, activate = true, refreshLimit = 10, detailDeadlineMs, book = false } = {}) {
   let currentTime = time
   const state = { schema, readOnly: false, requests: [], dbCalls: [], storeCalls: [], wake: 0, link: linkOf(), basis: basisOf(),
     data: structuredClone(dto), refreshedCount: 1, canViewPrices: false }
@@ -88,7 +88,8 @@ async function harness(t, { live = true, schema = true, activate = true, refresh
         state.requests.push(path)
         if (path.endsWith('/capabilities')) return response({ data: { role: 'engineer', scopes: ESTIMAT_LIVE_SCOPES,
           projectId: null, expiresAt: null, apiVersion: '1.32.0', contractSha256: sha } })
-        if (path.endsWith('/openapi.json')) return response({ info: { version: '1.32.0' }, paths: { '/vors/{vorId}/content': { get: {} } } }, { 'x-contract-sha256': sha, etag: '"spec"' })
+        if (path.endsWith('/openapi.json')) return response({ info: { version: '1.32.0' }, paths: { '/vors/{vorId}/content': { get: {} },
+          ...(book ? { '/vors/{vorId}/book': { get: {} } } : {}) } }, { 'x-contract-sha256': sha, etag: '"spec"' })
         assert.fail('Маршрут просмотра не вызывает EstiMat')
       },
     } },
@@ -184,6 +185,25 @@ describe('Э5: просмотр и refresh под реальным who', () => {
     noPrices(body)
     assert.equal((await f.request('GET',summaryUrl,{user:U.editor})).json().canEdit,true)
     assert.equal(f.state.requests.length,2)
+  })
+  it('releaseBook: книга ВОР в спецификации EstiMat — отдельно от готовности живых ВОР, без новых HTTP', async t => {
+    const f = await harness(t)
+    const s = (await f.request('GET', summaryUrl)).json(), d = (await f.request('GET', detailUrl)).json()
+    assert.equal(s.enabled, true, 'живые ВОР работают и без книги')
+    assert.equal(s.releaseBook, 'not_in_api')
+    assert.equal(d.releaseBook, 'not_in_api')
+    const g = await harness(t, { book: true })
+    assert.equal((await g.request('GET', summaryUrl)).json().releaseBook, 'available')
+    assert.equal((await g.request('GET', detailUrl)).json().releaseBook, 'available')
+    g.runtime.capability.keyFailed()
+    const failed = (await g.request('GET', summaryUrl)).json()
+    assert.equal(failed.enabled, false)
+    assert.equal(failed.releaseBook, 'unknown')
+    const fresh = await harness(t, { book: true, activate: false })
+    assert.equal((await fresh.request('GET', summaryUrl)).json().releaseBook, 'unknown')
+    assert.equal(f.state.requests.length, 2)
+    assert.equal(g.state.requests.length, 2)
+    assert.deepEqual(fresh.state.requests, [])
   })
   it('Э8: публикации проецируются только при готовой SQL25; прежний факт и scoped currentPublication не смешиваются',async t=>{
     const f=await harness(t),event={publicationId:id(71),releaseId:R,s3DocumentId:id(72),publishedAt:iso,publishedBy:U.editor,priceToken:dto.priceToken,s3Key:'private'}
