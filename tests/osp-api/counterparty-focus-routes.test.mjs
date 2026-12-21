@@ -217,7 +217,11 @@ describe('внутренний API «Контур.Фокус»: маршруты
         ...defaultDeps, ...(createDb ? { createDb } : {}), ...(authMode === 'keycloak' ? { oidcFetch: (input, init) => hooks.kcFetch?.(input, init) ?? kc.fetch(input, init) } : {}),
         // Готовность служебного канала СУ-10 — проба при запуске, «не готов» перепроверяется на каждом приёме (в тестах), «готов» держится долго.
         ssoReadiness: { okMs: 3_600_000, missMs: 0 },
-        focusImport: { parseChild: (bytes, options) => Promise.resolve(parseGate).then(() => runFocusParseChild(bytes, options)), options: { worker: { firstDelayMs: 20, tickMs: 60, schemaRecheckMs: 100, retryDelaysMs: [0, 0], ...worker } } },
+        // Две службы (own и СУ-10) берут задания из одной очереди. Служба без служебного канала СУ-10 (own) может взять задание сотрудника из СУ-10 раньше
+        // службы СУ-10 (такт 60 мс против пробуждения после постановки): проверить допуск ей нечем, и с паузами по умолчанию (2+4+8+15+30 с) она держала бы
+        // задание около минуты. Короткие паузы и отложение возвращают его в очередь за доли секунды — берёт любая служба, допуск проверяет та, у которой он есть.
+        focusImport: { parseChild: (bytes, options) => Promise.resolve(parseGate).then(() => runFocusParseChild(bytes, options)),
+          options: { worker: { firstDelayMs: 20, tickMs: 60, schemaRecheckMs: 100, retryDelaysMs: [0, 0], applyRetryDelaysMs: [30, 30], deferralBaseMs: 50, deferralMaxMs: 200, ...worker } } },
         counterpartyFocus: { schemaCheckMs: { ok: schemaTtl, miss: schemaTtl } },
       },
       limits: {
@@ -350,7 +354,10 @@ describe('внутренний API «Контур.Фокус»: маршруты
     const until = Date.now() + timeoutMs
     for (;;) {
       if (Number(internal("select count(*) from osp_private.counterparty_focus_import_jobs where status in ('queued', 'running')")) === 0) return
-      if (Date.now() > until) throw new Error('очередь не опустела')
+      if (Date.now() > until) {
+        const rows = table("select status, coalesce(error_code, ''), attempts from osp_private.counterparty_focus_import_jobs where status in ('queued', 'running')")
+        throw new Error(`очередь не опустела: ${JSON.stringify(rows)}`)
+      }
       await sleep(100)
     }
   }
