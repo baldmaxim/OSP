@@ -6,7 +6,12 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import XLSX from 'xlsx-js-style'
-import { buildLiveVorWorkbook, buildReleaseVorWorkbook, planLiveVorRows, releaseBookContent, releaseFileName } from '../../src/utils/liveVorXlsx.js'
+import { buildLiveVorWorkbook, formatReleaseBook, planLiveVorRows, releaseBookContent, releaseFileName } from '../../src/utils/liveVorXlsx.js'
+import { releaseArchiveTransform, releaseView, isVorWorkbookDoc } from '../../src/utils/estimatReleaseView.js'
+import { buildTenderArchive } from '../../src/utils/tenderFilesArchive.js'
+import { pricedVor } from '../../src/utils/bidVorArchive.js'
+import { bidKey } from '../../src/utils/bidPrice.js'
+import PizZip from 'pizzip'
 import { buildEstimatVorBook, createEstimatReleaseSnapshot } from '../../src/utils/estimatVorBook.js'
 
 const work = (id, cat, type, place, extra = {}) => ({
@@ -98,7 +103,8 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
     const codes = [...new Set(snapshot.rows.flatMap(r => r.rdCiphers.map(c => c.code)))]
     assert.deepEqual(parsed.ciphers, codes)
 
-    const built = await buildReleaseVorWorkbook(machine, { documentName: 'Документ', seq: 2, createdAt: '18.12.2026, 12:41' })
+    const built = await formatReleaseBook(machine, { documentName: 'Документ', seq: 2, createdAt: new Date(2026, 11, 18).toISOString(), createdAtText: '18.12.2026, 12:41' })
+    assert.equal(built.name, releaseFileName({ name: data.name, vorNo: data.vorNo, seq: 2, createdAt: new Date(2026, 11, 18).toISOString() }))
     const ws = XLSX.read(built.bytes, { type: 'array', cellFormula: true }).Sheets['ВОР']
     assert.equal(ws.C2.v, `№${data.vorNo} · ${data.name}`)
     assert.equal(ws.C5.v, '№2 от 18.12.2026, 12:41')
@@ -111,7 +117,49 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
   it('чужая книга не узнаётся — отдаётся исходный файл', async () => {
     const wb = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['№', 'Наименование']]), 'КП')
-    assert.equal(await buildReleaseVorWorkbook(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), null)
+    assert.equal(await formatReleaseBook(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), null)
+    assert.equal(await releaseView(new TextEncoder().encode('%PDF-1.7')), null)
+  })
+
+  it('опубликованный выпуск: понятное имя, архив, «ВОР с ценами» с посчитанными итогами', async () => {
+    const data = JSON.parse(fs.readFileSync(new URL('../../integration/osp-tender/samples/content-200-regular.json', import.meta.url), 'utf8')).response.body.data
+    const snapshot = createEstimatReleaseSnapshot(data)
+    const machine = buildEstimatVorBook(snapshot)
+    assert.equal(isVorWorkbookDoc({ doc_category: 'vor_statement', file_name: 'ВОР ВОР 1 — abc.xlsx' }), true)
+    assert.equal(isVorWorkbookDoc({ doc_category: 'vor_statement', file_name: 'ВОР.pdf' }), false)
+    assert.equal(isVorWorkbookDoc({ doc_category: 'rd', file_name: 'ВОР.xlsx' }), false)
+    const view = await releaseView(machine)
+    assert.equal(view.name, releaseFileName({ name: data.name, vorNo: data.vorNo }))
+    assert.equal(XLSX.read(view.bytes, { type: 'array' }).Sheets['ВОР'].B5.v, 'Состояние источника:')
+
+    const swapped = await releaseArchiveTransform({ path: 'ВОР/ВОР ВОР x — 0123.xlsx' }, machine)
+    assert.equal(swapped.path, `ВОР/${view.name}`)
+    const archive = await buildTenderArchive([
+      { path: 'ВОР/ВОР ВОР x — 0123.xlsx', s3Key: 'k1', createdAt: '2026-12-18' },
+      { path: 'ВОР/Отдел.pdf', s3Key: 'k2', createdAt: '2026-12-18' },
+    ], (entry) => (entry.s3Key === 'k1' ? machine : new TextEncoder().encode('%PDF-1.7')), { transform: releaseArchiveTransform })
+    assert.deepEqual(Object.keys(new PizZip(archive.bytes).files).filter(n => !n.endsWith('/')).sort(), [`ВОР/${view.name}`, 'ВОР/Отдел.pdf'].sort())
+
+    // Цены подрядчика: работа — J, материал — I; стоимость работы = Σ(объём·цена материалов) + объём·цена работы.
+    const w = snapshot.rows[0], m = w.materials[0]
+    const clean = v => String(v ?? '').replace(/\s+/g, ' ').trim()
+    const rates = new Map([
+      [bidKey('work', clean(w.description), clean(w.unit)), { price: 100, note: 'с НДС' }],
+      [bidKey('material', clean(m.description), clean(m.unit)), { price: 10 }],
+    ])
+    const priced = await pricedVor({ file_name: 'ВОР ВОР x — 0123.xlsx' }, machine, { rates, fields: [], answers: {} }, 'ООО Альфа')
+    assert.equal(priced.name, `${view.name.replace(/\.xlsx$/, '')} — ООО Альфа.xlsx`)
+    assert.equal(priced.stats.prices, 2)
+    const ws = XLSX.read(priced.bytes, { type: 'array', cellFormula: true }).Sheets['ВОР']
+    const workRow = Object.keys(ws).find(k => /^B\d+$/.test(k) && ws[k].v === 'Работа').slice(1)
+    assert.equal(ws[`J${workRow}`].v, 100)
+    assert.equal(ws[`E${workRow}`].v, 'с НДС')
+    assert.equal(ws[`I${+workRow + 1}`].v, 10)
+    const matCost = w.materials[0].quantity * 10
+    assert.ok(Math.abs(ws[`L${workRow}`].v - matCost) < 1e-6)
+    assert.ok(Math.abs(ws[`M${workRow}`].v - 100 * w.quantity) < 1e-6)
+    const itogo = Object.keys(ws).find(k => /^D\d+$/.test(k) && ws[k].v === 'ИТОГО').slice(1)
+    assert.ok(Math.abs(ws[`N${itogo}`].v - (matCost + 100 * w.quantity)) < 1e-6)
   })
 
   it('имя файла выпуска: название, EstiMat №, выпуск и дата; «ВОР» не дублируется', () => {

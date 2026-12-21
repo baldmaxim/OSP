@@ -4,7 +4,8 @@ import { ESTIMAT_ERROR_TEXT } from '../../../api/estimatClient'
 import { useEstimatLiveDetail } from '../../../hooks/useEstimatLive'
 import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason, estimateVersionFor, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, observedPublication, liveScopeDenied, confirmedAcknowledgement, lastReleaseOf, freshLiveDetail, canShowLivePrices, sameLiveDetailContext } from '../../../utils/estimatLiveUiModel'
 import { downloadSignedFile } from '../../FileDownload'
-import { buildReleaseVorWorkbook, releaseFileName } from '../../../utils/liveVorXlsx'
+import { releaseFileName } from '../../../utils/liveVorXlsx'
+import { releaseView } from '../../../utils/estimatReleaseView'
 import VirtualTableBody from '../../VirtualTableBody'
 import './LiveVor.css'
 
@@ -152,9 +153,8 @@ function download(release, source, documentName) {
   const fallback = releaseFileName({ ...source, seq: release.seq, createdAt: release.createdAt })
   return downloadSignedFile(`estimat-release:${release.releaseId}`, fallback, () => estimat.downloadRelease(release.releaseId), async blob => {
     try {
-      const built = await buildReleaseVorWorkbook(new Uint8Array(await blob.arrayBuffer()), { documentName, seq: release.seq, createdAt: dt(release.createdAt) })
-      if (built) return { blob: new Blob([built.bytes], { type: XLSX_MIME }),
-        name: releaseFileName({ name: built.content.name, vorNo: built.content.vorNo, seq: release.seq, createdAt: release.createdAt }) }
+      const built = await releaseView(await blob.arrayBuffer(), { documentName, seq: release.seq, createdAt: release.createdAt, createdAtText: dt(release.createdAt) })
+      if (built) return { blob: new Blob([built.bytes], { type: XLSX_MIME }), name: built.name }
     } catch (err) { console.error('Оформление выпуска ВОР:', err) }
     return { blob, name: fallback }
   })

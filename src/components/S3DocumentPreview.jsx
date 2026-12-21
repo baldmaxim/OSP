@@ -3,6 +3,7 @@ import { renameDocument, requestDownloadUrl } from '../services/s3'
 import { composeFileName, fileNameProblem, splitFileName } from '../utils/fileRename'
 import { previewKind } from '../utils/filePreview'
 import { downloadS3File } from './FileDownload'
+import { releaseTransformFor } from '../utils/estimatReleaseView'
 import { IconDownload, IconPencil } from './icons/ActionIcons'
 import './S3DocumentList.css'
 
@@ -60,7 +61,7 @@ export default function S3DocumentPreview({ doc, onClose, onRenamed, page = null
   // Скачать — не уходя со страницы (FileDownload): прежняя ссылка открывала вкладку, и окно мигало.
   // Ссылка — свежая: полученная при открытии могла истечь, пока окно было открыто.
   const download = () => {
-    downloadS3File(doc.s3_key, fileName).catch(e => setError(e.message || 'Не удалось скачать файл'))
+    downloadS3File(doc.s3_key, fileName, releaseTransformFor(doc)).catch(e => setError(e.message || 'Не удалось скачать файл'))
   }
 
   const startRename = () => {
@@ -176,7 +177,7 @@ export default function S3DocumentPreview({ doc, onClose, onRenamed, page = null
           {error && <div className="s3-doc-error" style={{ margin: 'auto' }}>Ошибка: {error}</div>}
           {office && (
             <Suspense fallback={<div className="s3-doc-empty" style={{ margin: 'auto' }}>Открываем…</div>}>
-              {kind === 'docx' ? <DocxPreview s3Key={doc.s3_key} /> : <SheetPreview s3Key={doc.s3_key} />}
+              {kind === 'docx' ? <DocxPreview s3Key={doc.s3_key} /> : <SheetPreview s3Key={doc.s3_key} releaseView={releaseTransformFor(doc) != null} />}
             </Suspense>
           )}
           {!office && !url && !error && <div className="s3-doc-empty" style={{ margin: 'auto' }}>Получение ссылки…</div>}

@@ -4,6 +4,7 @@ import { db } from '../api'
 import { loadCurrentEstimateItems, replaceTenderProposal } from '../services/tenderEstimate'
 import { useRole } from '../contexts/RoleContext'
 import { downloadS3File } from '../components/FileDownload'
+import { releaseTransformFor } from '../utils/estimatReleaseView'
 import S3DocumentPreview from '../components/S3DocumentPreview'
 import IconTile from '../components/IconTile'
 import PersonName from '../components/PersonName'
@@ -361,7 +362,7 @@ function ContractorCabinetPage() {
 
   const handleDownloadDoc = async (doc) => {
     try {
-      await downloadS3File(doc.s3_key, doc.file_name)
+      await downloadS3File(doc.s3_key, doc.file_name, releaseTransformFor(doc))
     } catch (err) {
       alert('Не удалось скачать файл: ' + (err.message || err))
     }

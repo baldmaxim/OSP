@@ -12,6 +12,7 @@ import { buildBidView, heldBackFiles, vorChanges, vorTotals, supplyByPosition, c
 import { isWorkbookFileName } from '../../utils/vorFiles'
 import { formatAmount } from '../../utils/money'
 import { downloadS3File, downloadVorFile, downloadSignedFile } from '../FileDownload'
+import { releaseDownloadTransform } from '../../utils/estimatReleaseView'
 import { fetchVorFileBytes } from '../../services/s3'
 import { kpMailHref } from '../../utils/bidMail'
 import { saveAs } from 'file-saver'
@@ -649,8 +650,9 @@ export default function BidWorkspace({
   const downloadVor = async (f) => {
     setVorError('')
     try {
-      if (f.s3_key) await downloadS3File(f.s3_key, f.file_name)
-      else await downloadVorFile(f.id, `${f.file_name}.xlsx`)
+      // Выпуск живого ВОР EstiMat — в оформлении EstiMat (estimatReleaseView.js).
+      if (f.s3_key) await downloadS3File(f.s3_key, f.file_name, releaseDownloadTransform)
+      else await downloadVorFile(f.id, `${f.file_name}.xlsx`, releaseDownloadTransform)
     } catch (e) {
       setVorError(`«${f.file_name}» не скачался: ${e.message || e}`)
     }
@@ -731,7 +733,7 @@ export default function BidWorkspace({
     try {
       if (await vorListChanged()) { setVorError(LIST_CHANGED); return }
       const [archive, bytes] = await Promise.all([import('../../utils/bidVorArchive'), vorBytes(f)])
-      const res = archive.pricedVor(f, bytes, fillOptions(), counterpartyName)
+      const res = await archive.pricedVor(f, bytes, fillOptions(), counterpartyName)
       if (res.error) { setVorError(`В «${fileTitle(f.file_name)}» цены не вписались: ${res.text}. Скачайте файл отдела значком «Исходный ВОР» (файл со стрелкой) слева в строке.`); return }
       saveAs(new Blob([res.bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), res.name)
     } catch (e) {

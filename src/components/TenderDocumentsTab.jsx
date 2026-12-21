@@ -3,6 +3,7 @@ import { db } from '../api'
 import { useRole } from '../contexts/RoleContext'
 import { uploadFile, deleteDocument } from '../services/s3'
 import { downloadS3File } from './FileDownload'
+import { releaseTransformFor } from '../utils/estimatReleaseView'
 import { loadTenderDocs, deleteTenderDoc, isMissingSectionColumn } from '../services/tenderDocs'
 import { DOC_SECTIONS } from '../utils/tenderScreenModel'
 import { CONCEPT_SIGNED_CATEGORY, CONCEPT_TEMPLATE_CATEGORY, isConceptCard, isConceptTitle } from '../utils/tenderConceptAgreement'
@@ -197,7 +198,7 @@ export default function TenderDocumentsTab({
 
   const handleDownload = async (s3doc) => {
     try {
-      await downloadS3File(s3doc.s3_key, s3doc.file_name)
+      await downloadS3File(s3doc.s3_key, s3doc.file_name, releaseTransformFor(s3doc))
     } catch (e) {
       alert('Не удалось получить файл: ' + e.message)
     }

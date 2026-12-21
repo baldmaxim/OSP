@@ -5,6 +5,7 @@ import PizZipNs from 'pizzip'
 import { safeFileName, splitExtension } from './fileNames.js'
 import { archiveBaseName, uniqueName, ENTRY_PATH_MAX, FAILED_LIST_NAME } from './tenderFilesArchive.js'
 import { fillBidVorBytes, FILL_ERROR_TEXT } from './bidVorFill.js'
+import { releaseView } from './estimatReleaseView.js'
 
 const PizZip = typeof PizZipNs === 'function' ? PizZipNs : PizZipNs.default
 
@@ -26,7 +27,11 @@ const withExtension = (name, bytes) => (/\.(xlsx|xlsm|xls)$/i.test(name) ? name 
 const listText = (head, lines) => `\uFEFF${[head, '', ...lines].join('\r\n')}\r\n`
 
 // Один ВОР с ценами: bytes — файл отдела, fill — { rates, fields, answers }. → { bytes, name } | { error, text }.
-export function pricedVor(file, bytes, fill, company) {
+// Опубликованный выпуск живого ВОР EstiMat — оформленной книгой EstiMat с ценами подрядчика и посчитанными итогами
+// (estimatReleaseView.js, решение владельца 2026-12-21); анкеты в нём нет, как и в машинной книге.
+export async function pricedVor(file, bytes, fill, company) {
+  const view = await releaseView(bytes, { prices: fill?.rates })
+  if (view) return { bytes: new Uint8Array(view.bytes), name: pricedFileName(view.name, company), stats: { prices: view.prices } }
   const res = fillBidVorBytes(bytes, fill)
   if (res.error) return { error: res.error, text: FILL_ERROR_TEXT[res.error] || 'цены вписать не удалось' }
   return { bytes: res.bytes, name: pricedFileName(file.file_name, company), stats: res.stats }
@@ -72,11 +77,16 @@ export async function buildVorArchive(files, fetchBytes, { fill = null, company 
         finish(index, null)
         continue
       }
-      if (!fill) { finish(index, { name: withExtension(file.file_name, bytes), bytes }); continue }
+      if (!fill) {
+        // Выпуск живого ВОР EstiMat — в оформлении EstiMat и под понятным именем.
+        const view = await releaseView(bytes)
+        finish(index, view ? { name: view.name, bytes: new Uint8Array(view.bytes) } : { name: withExtension(file.file_name, bytes), bytes })
+        continue
+      }
       // Заполнение нагружает страницу — по одному файлу, с паузой перед каждым, чтобы она успевала отрисоваться.
       filling = filling.then(async () => {
         await pause(0)
-        const res = pricedVor(file, bytes, fill, company)
+        const res = await pricedVor(file, bytes, fill, company)
         if (res.error) {
           unfilled.push({ index, file, text: res.text })
           finish(index, { name: withExtension(file.file_name, bytes), bytes })
