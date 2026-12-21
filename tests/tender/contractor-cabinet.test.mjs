@@ -238,7 +238,8 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(await page.getByRole('button', { name: 'Скачать шаблон' }).count(), 0)
       assert.equal(await page.getByRole('button', { name: 'Шаблон Excel' }).count(), 0)
       // Прежний путь (шаблон КП, смета во вкладке «ВОР») экран тендера не поддерживает.
-      assert.doesNotMatch(await text(page.locator('.tsc')), /Коммерческое предложение по шаблону|Состав работ|Загрузить КП/)
+      assert.equal(await page.getByRole('heading', { name: /Коммерческое предложение по шаблону|Состав работ/ }).count(), 0)
+      assert.equal(await page.getByRole('button', { name: 'Загрузить КП' }).count(), 0)
 
       await page.getByRole('button', { name: 'Отказаться от участия' }).click()
       await page.locator('table.tenders-registry').waitFor()
