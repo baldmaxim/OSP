@@ -43,10 +43,13 @@ const RESERVE_AFTER_PUT=20_000, RESERVE_AFTER_CHECK=50_000, MIN_CHECK_MS=20_000
 const RESERVE_AFTER_BOOK=RESERVE_AFTER_CHECK+MIN_CHECK_MS, MIN_BOOK_MS=5_000
 const CHECK_MS_PER_MIB=5_000, HEAVY_TIMEOUT_MS=60_000, CHECK_QUEUE_MS=15_000
 const expectedCheckMs=size=>Math.max(MIN_CHECK_MS,Math.ceil(CHECK_MS_PER_MIB*size/MiB))
-// HEAVY_BOOK_MS — ожидаемое время проверки, выше которого книга (≈ 20 МиБ при 5 с/МиБ) заведомо не пройдёт проверку с кучей
-// ESTIMAT_BOOK_CHECK_HEAP_MB по замеру (≈ 18–20 МБ кучи на МиБ, предел ≈ 10 МиБ даже у самого компактного профиля), а процессу её не
-// уложить в срок маршрута 170 с с резервами: постоянный book_too_heavy сразу, без очереди и без запуска процесса, а не «повторите позже».
-const HEAVY_BOOK_MS=100_000
+// HEAVY_BOOK_MIB — книга больше этого размера заведомо не пройдёт проверку с кучей ESTIMAT_BOOK_CHECK_HEAP_MB: замер 2026-12-21, куча
+// 192 МБ — книга 2× large (11,4 МиБ) падает `memory` 4 из 4, процессу нужно 18–20 МБ кучи на МиБ даже у самого компактного профиля;
+// 10–12 МиБ решает сама проверка (`memory`). Постоянный book_too_heavy сразу, без очереди и без запуска процесса, а не «повторите
+// позже». Предел тела ESTIMAT_BOOK_MAX_BYTES (по умолчанию 30 МиБ) не меняется: книги 12–30 МиБ скачиваются только ради этого отказа.
+// Память процесса по размеру книги: RSS ≈ 170 + 32 × МиБ (замер), + 80 МиБ запаса, но не больше ESTIMAT_BOOK_CHECK_RSS_MB.
+const HEAVY_BOOK_MIB=12
+const checkMemoryMiB=size=>Math.min(ESTIMAT_BOOK_CHECK_RSS_MB,Math.ceil(170+32*size/MiB+80))
 const BOOK_RETRY_MAX_SEC=120
 const MAX_SHEET_ROW=1_048_576
 const SKIP_REASONS=new Set(ESTIMAT_BOOK_SKIP_REASONS)
@@ -692,14 +695,15 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,createSn
       if (!isZip(bytes)) throw fail('estimat_unavailable')
       if (read.contentToken!==expected) throw changed(read.contentToken)
       read=null
-      // Ожидаемое время проверки больше любого достижимого срока процесса — повтор не поможет: сразу постоянный отказ.
-      if (expectedCheckMs(bytes.byteLength)>HEAVY_BOOK_MS) {
-        journal('warn',{code:'book_too_heavy',kind:'expected_too_long',sizeMiB:Math.round(bytes.byteLength/MiB*10)/10},
-          'estimat: книга выпуска слишком тяжела — ожидаемое время проверки больше предела')
+      // Книга заведомо тяжелее предела памяти проверки — повтор не поможет: сразу постоянный отказ (без очереди и без процесса).
+      if (bytes.byteLength>HEAVY_BOOK_MIB*MiB) {
+        journal('warn',{code:'book_too_heavy',kind:'heavy_by_size',sizeMiB:Math.round(bytes.byteLength/MiB*10)/10},
+          'estimat: книга выпуска больше предела проверки по памяти')
         throw fail('book_too_heavy')
       }
       checkLease(c,signal,deadlineAt,assertCreate)
-      const queueRoom=room(RESERVE_AFTER_CHECK)-MIN_CHECK_MS
+      // В очередь встаём, только если после ожидания останется время на саму проверку (ожидаемое по размеру), иначе — без ожидания.
+      const queueRoom=room(RESERVE_AFTER_CHECK)-expectedCheckMs(bytes.byteLength)
       if (queueRoom<=0) throw fail('release_deadline')
       // FIFO содержимого — только вокруг проверки. Срок withContent ограничивает ожидание очереди (endDeadline сразу после захвата):
       // срок самой проверки — у процесса (deadlineAt), а не у семафора. Не вошли в колбэк к сроку ожидания — очередь занята.
@@ -710,7 +714,7 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,createSn
           endDeadline()
           entered=true
           checkLease(c,fullSignal,deadlineAt,assertCreate)
-          reserveNew(ESTIMAT_BOOK_CHECK_RSS_MB*MiB+2*bytes.byteLength) // процесс (замер) + копия байтов и буферы распаковки (запас)
+          reserveNew(checkMemoryMiB(bytes.byteLength)*MiB+2*bytes.byteLength) // процесс по размеру книги (замер) + копия байтов и буферы распаковки (запас)
           const left=room(RESERVE_AFTER_CHECK)
           if (left<expectedCheckMs(bytes.byteLength)) throw fail('release_deadline')
           processMs=Math.min(ESTIMAT_BOOK_CHECK_TIMEOUT_MS,left)

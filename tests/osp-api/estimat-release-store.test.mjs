@@ -567,16 +567,19 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
     used=690
     await refusedRelease(f,opts,busy,{s});assert.equal(bookReads,b0,'книга не запрашивалась')
     used=100;assert.equal((await form(f,opts,U.edit,s)).httpStatus,201,'после освобождения памяти тот же ключ повторяется')
-    // До проверки: книга скачана, на процесс проверки (400 МиБ) места нет — процесс не запускался, PUT не было.
-    f=await newLink();opts=params(f);b0=bookReads;const c0=checks()
+    // До проверки: книга 11 МиБ скачана (на книгу 252 МиБ хватает), на процесс проверки (480 + 22 МиБ) места нет — процесс не запускался, PUT не было.
+    f=await newLink();opts=params(f);b0=bookReads;const c0=checks();books.set(f.data.vorId,{bytes:Buffer.concat([SIGNATURE,Buffer.alloc(11*MiB-4)])})
     used=600
     await refusedRelease(f,opts,busy,{s});assert.equal(bookReads,b0+1,'книга скачана');assert.equal(checks(),c0,'проверка не запускалась')
     used=100
-    // Резерв проверки — 480 МиБ процесса + 2 × размер книги: при used=380 доступно ≈ 516 МиБ — малая книга проходит, книга 20 МиБ (480+40) — нет.
-    used=380
-    f=await newLink();assert.equal((await form(f,params(f),U.edit,s)).httpStatus,201,'малая книга: резерв 480 МиБ помещается')
-    f=await newLink();opts=params(f);books.set(f.data.vorId,{bytes:Buffer.concat([SIGNATURE,Buffer.alloc(20*MiB-4)])});const c1=checks()
-    await refusedRelease(f,opts,busy,{s});assert.equal(checks(),c1,'проверка книги 20 МиБ не запускалась')
+    // Резерв проверки — min(480, 250 + 32 × МиБ) МиБ процесса + 2 × размер книги. При used=420 доступно ≈ 476 МиБ: книга 6 МиБ
+    // (442 + 12 = 454 МиБ, меньше прежних 480+) и малая проходят, книга 11 МиБ (480 + 22 = 502 МиБ) — release_busy до запуска процесса.
+    used=420
+    f=await newLink();assert.equal((await form(f,params(f),U.edit,s)).httpStatus,201,'малая книга: резерв ≈ 250 МиБ помещается')
+    f=await newLink();books.set(f.data.vorId,{bytes:Buffer.concat([SIGNATURE,Buffer.alloc(6*MiB-4)])});const c1=checks()
+    assert.equal((await form(f,params(f),U.edit,s)).httpStatus,201,'книга 6 МиБ: резерв по размеру меньше потолка 480 МиБ');assert.equal(checks(),c1+1)
+    f=await newLink();opts=params(f);books.set(f.data.vorId,{bytes:Buffer.concat([SIGNATURE,Buffer.alloc(11*MiB-4)])})
+    await refusedRelease(f,opts,busy,{s});assert.equal(checks(),c1+1,'проверка книги 11 МиБ не запускалась')
     used=100
     // После HEAD перед вторым /content действует прежний резерв: source_too_large, второго обращения нет.
     f=await newLink();opts=params(f);const n=reads,before=await pointers(f)
@@ -745,30 +748,35 @@ describe('Э7б: PostgreSQL 17, проверка прав и атомарный 
     assert.ok(await run('memory на коротком сроке','memory',{ms:100_000},heavy)<=50_000)
     assert.ok(await run('memory без срока','memory',{},heavy)===120_000)
   })
-  it('тяжёлая книга: ожидаемое время проверки > 100 с (≈ 20 МиБ) — book_too_heavy сразу, без очереди, процесса и PUT; ниже порога проверка идёт',async()=>{
+  it('тяжёлая книга: больше 12 МиБ — book_too_heavy сразу, без очереди, процесса и PUT; до 12 МиБ проверка идёт, при нехватке остатка — release_deadline без очереди',async()=>{
     const big=n=>Buffer.concat([SIGNATURE,Buffer.alloc(n*MiB-4)])
     let waits=0
     const spied=makeStore({runtime:{...runtime,withContent:(...a)=>{waits++;return base.withContent(...a)}}})
-    // 21 МиБ ≈ 105 с ожидаемых: даже при огромном остатке — постоянный отказ, очередь содержимого не занималась, проверка не запускалась.
+    // 13 МиБ: даже при огромном остатке — постоянный отказ, очередь содержимого не занималась, проверка не запускалась.
     for(const [label,deadlineAt] of [['без срока операции',undefined],['остаток 200 с',performance.now()+200_000]]) {
-      const f=await newLink(),c0=checks(),b0=bookReads;books.set(f.data.vorId,{bytes:big(21)});journal.length=0
+      const f=await newLink(),c0=checks(),b0=bookReads;books.set(f.data.vorId,{bytes:big(13)});journal.length=0;waits=0
       await refusedRelease(f,params(f,deadlineAt===undefined?{}:{deadlineAt}),err=>{
         assert.equal(err.code,'book_too_heavy',label);assert.equal(err.status,422);assert.equal(err.details,undefined);assert.equal(err.retryAfter,undefined)
       },{s:spied})
       assert.equal(waits,0,label+': очередь содержимого не занималась');assert.equal(checks(),c0,label+': checkBook не вызывался');assert.equal(bookReads,b0+1)
-      assert.deepEqual(journal.map(j=>[j[0],j[1].code,j[1].kind,j[1].sizeMiB]),[['warn','book_too_heavy','expected_too_long',21]],label)
+      assert.deepEqual(journal.map(j=>[j[0],j[1].code,j[1].kind,j[1].sizeMiB]),[['warn','book_too_heavy','heavy_by_size',13]],label)
     }
-    // Порог — строго больше 100 с: книга 20 МиБ (ровно 100 с) и 19 МиБ проверяются, очередь занимается один раз на проверку.
-    for(const megabytes of [19,20]) {
+    // Порог — строго больше 12 МиБ: книги 11 и 12 МиБ проверяются, очередь занимается на проверку.
+    for(const megabytes of [11,12]) {
       const f=await newLink(),c0=checks();books.set(f.data.vorId,{bytes:big(megabytes)})
       waits=0
       assert.equal((await form(f,params(f),U.edit,spied)).httpStatus,201,megabytes+' МиБ проходит')
       assert.equal(checks(),c0+1,megabytes+' МиБ: проверка запущена');assert.ok(waits>=1)
     }
-    // При нехватке остатка книга ниже порога получает «повторите позже»: 19 МиБ ждёт 95 с проверки, при остатке 130 с на неё остаётся 80 с.
-    const f=await newLink(),c0=checks();books.set(f.data.vorId,{bytes:big(19)})
-    await refusedRelease(f,params(f,{deadlineAt:performance.now()+130_000}),err=>assert.equal(err.code,'release_deadline'))
-    assert.equal(checks(),c0)
+    // 11 МиБ при малом остатке: ожидаемая проверка 55 с, после резерва 50 с её не уложить — release_deadline ДО очереди (без ожидания в ней).
+    const f=await newLink(),c0=checks();books.set(f.data.vorId,{bytes:big(11)});waits=0
+    await refusedRelease(f,params(f,{deadlineAt:performance.now()+100_000}),err=>{
+      assert.equal(err.code,'release_deadline');assert.equal(err.status,503);assert.equal(err.retryAfter,5)
+    },{s:spied})
+    assert.equal(checks(),c0);assert.equal(waits,0,'в очередь не вставали: остаток − резерв ≤ ожидаемого времени проверки')
+    // Контроль: остатка с запасом (200 с) хватает — та же книга проверяется.
+    const g=await newLink();books.set(g.data.vorId,{bytes:big(11)})
+    assert.equal((await form(g,params(g,{deadlineAt:performance.now()+200_000}),U.edit,spied)).httpStatus,201)
   })
   it('очередь содержимого занята дольше ожидания перед проверкой — release_busy, а не «EstiMat недоступен»; проверка не запускалась',async()=>{
     const f=await newLink(),gate=deferred(),inside=deferred(),c0=checks()
