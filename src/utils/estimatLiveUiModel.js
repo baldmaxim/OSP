@@ -186,7 +186,9 @@ function collectUnitConflicts(items, kind, out) {
   for (const entry of byName.values()) if (entry.units.size > 1) out.push({ kind, name: entry.name, units: [...entry.units.values()] })
 }
 // Наименования работ и (отдельно) материалов текущего состава, у которых по ключу EstiMat больше одной единицы.
-// Порядок — по первому появлению: сначала работы, затем материалы. Справочник книги берёт первую единицу.
+// Порядок наименований — по первому появлению в составе: сначала работы, затем материалы. Какая единица останется в справочнике
+// книги, клиент не знает: EstiMat берёт первую по порядку листа «КП» (работы перегруппированы по разделам, материалы — по
+// sort_order, created_at, id), а он клиенту недоступен — поэтому текст не называет победившую единицу.
 export function estimatUnitConflicts(content) {
   const works = Array.isArray(content?.rows) ? content.rows : []
   const out = []
@@ -202,7 +204,7 @@ export function estimatUnitWarning(content) {
   if (!conflicts.length) return null
   const shown = conflicts.slice(0, UNIT_EXAMPLES).map(c => `${c.name} (${c.units.map(u => u || 'без ед.').join(', ')})`)
   const rest = conflicts.length - shown.length
-  return `В книге EstiMat ${conflicts.length} ${pluralName(conflicts.length)} с разными единицами — справочник возьмёт первую: ${shown.join('; ')}${rest > 0 ? `; и ещё ${rest}` : ''}`
+  return `В книге EstiMat ${conflicts.length} ${pluralName(conflicts.length)} с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: ${shown.join('; ')}${rest > 0 ? `; и ещё ${rest}` : ''}`
 }
 
 export function publicationReason(release) {

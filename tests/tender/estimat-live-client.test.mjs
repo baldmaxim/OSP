@@ -73,12 +73,14 @@ describe('Внутренний клиент EstiMat',()=>{
     const error=await refuse(422,{code:'unsupported_content',details:{kpRow:9,reason:'digits_only',name:'ЯЧЕЙКА',values:['ЯЧЕЙКА']}})
     assert.ok(!JSON.stringify(error.details).includes('ЯЧЕЙКА'));assert.ok(!error.message.includes('ЯЧЕЙКА'))
   })
-  it('book_too_heavy, book_not_in_api, verification_failed, release_busy: тексты контракта; книга не делает интеграцию «выключенной»',async()=>{
+  it('book_too_heavy, book_not_in_api, verification_failed, release_busy, release_deadline, source_too_large: тексты контракта; интеграция не «выключена»',async()=>{
     const cases=[
       [422,'book_too_heavy','Книга EstiMat слишком тяжела для кабинета подрядчика — разделите ВОР в EstiMat'],
       [503,'book_not_in_api','EstiMat пока не отдаёт книгу ВОР — выпуск недоступен'],
       [503,'verification_failed','Не удалось проверить книгу EstiMat — повторите позже'],
       [503,'release_busy','Формируется другой выпуск — повторите позже'],
+      [503,'release_deadline','Не хватило времени сформировать выпуск — повторите позже'],
+      [413,'source_too_large','Книга или состав EstiMat больше допустимого предела — разделите ВОР в EstiMat'],
     ]
     for(const [status,code,text] of cases){
       const error=await refuse(status,{code,error:'СЕКРЕТ'})
@@ -378,25 +380,25 @@ describe('Модель живого слота',()=>{
     })
     it('текст: число наименований, примеры «наименование (ед1, ед2)», склонение; пустые наименования пропускаются',()=>{
       assert.equal(estimatUnitWarning({rows:[work('Окраска','м2'),work('Окраска','м3')]}),
-        'В книге EstiMat 1 наименование с разными единицами — справочник возьмёт первую: Окраска (м2, м3)')
+        'В книге EstiMat 1 наименование с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: Окраска (м2, м3)')
       assert.equal(estimatUnitWarning({rows:[work('А','м'),work('А','кг'),work('Б','м',[mat('В','л')]),work('Б','шт',[mat('в','кг'),mat('в','л')])]}),
-        'В книге EstiMat 3 наименования с разными единицами — справочник возьмёт первую: А (м, кг); Б (м, шт); В (л, кг)')
+        'В книге EstiMat 3 наименования с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: А (м, кг); Б (м, шт); В (л, кг)')
       // Пустое наименование (в т.ч. из пробелов и NBSP) в справочник книги не попадает; пустая единица — отдельное значение.
       assert.equal(estimatUnitWarning({rows:[work('','м'),work('  ','кг'),work('\u00a0','шт'),work(null,'л'),work(undefined,'м2')]}),null)
       assert.equal(estimatUnitWarning({rows:[work('Бетон','м3'),work('Бетон','')]}),
-        'В книге EstiMat 1 наименование с разными единицами — справочник возьмёт первую: Бетон (м3, без ед.)')
+        'В книге EstiMat 1 наименование с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: Бетон (м3, без ед.)')
       assert.equal(estimatUnitWarning({rows:[work('Бетон',null),work('Бетон',undefined),work('Бетон','  ')]}),null)
     })
     it('до 5 примеров, остальное — «и ещё M»; порядок — по первому появлению, сначала работы, затем материалы',()=>{
       const rows=[]
       for(const n of [1,2,3,4,5,6,7])rows.push(work(`Работа ${n}`,'м'),work(`Работа ${n}`,'кг'))
       const text=estimatUnitWarning({rows})
-      assert.equal(text,'В книге EstiMat 7 наименований с разными единицами — справочник возьмёт первую: Работа 1 (м, кг); Работа 2 (м, кг); Работа 3 (м, кг); Работа 4 (м, кг); Работа 5 (м, кг); и ещё 2')
+      assert.equal(text,'В книге EstiMat 7 наименований с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: Работа 1 (м, кг); Работа 2 (м, кг); Работа 3 (м, кг); Работа 4 (м, кг); Работа 5 (м, кг); и ещё 2')
       assert.doesNotMatch(text,/Работа 6|Работа 7/)
       const exactlyFive=estimatUnitWarning({rows:rows.slice(0,10)})
       assert.equal((exactlyFive.match(/\(м, кг\)/g)||[]).length,5);assert.doesNotMatch(exactlyFive,/и ещё/)
       const mixed=estimatUnitWarning({rows:[work('Окраска','м2',[mat('Краска','л'),mat('Краска','кг')]),work('Окраска','м3')]})
-      assert.equal(mixed,'В книге EstiMat 2 наименования с разными единицами — справочник возьмёт первую: Окраска (м2, м3); Краска (л, кг)')
+      assert.equal(mixed,'В книге EstiMat 2 наименования с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: Окраска (м2, м3); Краска (л, кг)')
       const eleven=[];for(let n=1;n<=11;n++)eleven.push(work(`Р${n}`,'м'),work(`Р${n}`,'кг'))
       assert.match(estimatUnitWarning({rows:eleven}),/^В книге EstiMat 11 наименований с разными единицами .*; и ещё 6$/)
     })

@@ -33,6 +33,8 @@ export const ESTIMAT_ERROR_TEXT = {
   book_not_in_api: 'EstiMat пока не отдаёт книгу ВОР — выпуск недоступен',
   verification_failed: 'Не удалось проверить книгу EstiMat — повторите позже',
   release_busy: 'Формируется другой выпуск — повторите позже',
+  release_deadline: 'Не хватило времени сформировать выпуск — повторите позже',
+  source_too_large: 'Книга или состав EstiMat больше допустимого предела — разделите ВОР в EstiMat',
 }
 // Причины отказа unsupported_content (details.reason) — наименование работы, которое читатель кабинета пропускает.
 const KP_REASON_TEXT = {

@@ -217,19 +217,34 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
       }
     })
 
-    it('отказ по именам листов до чтения листов: книга с нечитаемыми листами не вызывает ошибки и не разбирается', async () => {
-      const { bytes } = bookSample('regular')
-      const zip = new PizZip(bytes)
-      const sheets = Object.keys(zip.files).filter(n => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))
-      assert.ok(sheets.length >= 5, 'листов книги')
-      for (const n of sheets) zip.file(n, '<не xml &&& <<')
-      const broken = zip.generate({ type: 'uint8array' })
-      assert.deepEqual(sheetNames(broken), sheetNames(bytes))
-      assert.equal(await formatReleaseBook(broken), null)
-      assert.equal(await releaseView(broken), null)
-      // Для сравнения: машинная книга прежних выпусков узнаётся по тем же именам листов — её и пересобирает оформление.
-      const data = JSON.parse(fs.readFileSync(new URL('../../integration/osp-tender/samples/content-200-regular.json', import.meta.url), 'utf8')).response.body.data
-      assert.equal(isReleaseSheetNames(sheetNames(buildEstimatVorBook(createEstimatReleaseSnapshot(data)))), true)
+    it('отказ по именам листов до чтения листов: для книги EstiMat — ровно одно чтение, и только имена листов (bookSheets)', async () => {
+      // Читает книги тот же экземпляр xlsx-js-style, что и liveVorXlsx.loadXlsx (default-экспорт модуля): подменяем его read
+      // записывающей обёрткой и возвращаем на место. Полное чтение такой книги не бросает, поэтому по результату «не читали»
+      // не отличить — считаем вызовы.
+      const original = XLSX.read
+      const recorded = []
+      const run = async fn => {
+        recorded.length = 0
+        XLSX.read = function (data, opts) { recorded.push(opts); return original.call(this, data, opts) }
+        try { return await fn() } finally { XLSX.read = original }
+      }
+      try {
+        for (const { name, bytes } of bookSamples()) {
+          assert.equal(await run(() => formatReleaseBook(bytes)), null, name)
+          assert.equal(recorded.length, 1, `${name}: formatReleaseBook читает книгу EstiMat ровно один раз`)
+          assert.equal(recorded[0].bookSheets, true, `${name}: чтение — только имена листов`)
+          assert.equal(recorded[0].sheets, undefined, `${name}: листы по именам не выбираются`)
+          assert.equal(await run(() => releaseView(bytes)), null, name)
+          assert.equal(recorded.length, 1, `${name}: releaseView — тот же единственный вызов`)
+          assert.equal(recorded[0].bookSheets, true, name)
+        }
+        // Контроль записи: машинная книга прежних выпусков — два чтения (имена листов, затем лист «ВОР»).
+        const data = JSON.parse(fs.readFileSync(new URL('../../integration/osp-tender/samples/content-200-regular.json', import.meta.url), 'utf8')).response.body.data
+        const machine = buildEstimatVorBook(createEstimatReleaseSnapshot(data))
+        assert.ok(await run(() => formatReleaseBook(machine)))
+        assert.deepEqual(recorded.map(o => [o.bookSheets === true, o.sheets?.join()]), [[true, undefined], [false, 'ВОР']])
+      } finally { XLSX.read = original }
+      assert.equal(XLSX.read, original, 'XLSX.read возвращён')
     })
 
     it('имя скачивания — releaseFileName по названию и номеру ВОР из состава того же снимка', () => {
