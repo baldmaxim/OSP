@@ -89,9 +89,16 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
       assert.ok(!options.some((o) => /Северный|Нурлы/.test(o)), options.join(' | '))
       await page.keyboard.press('Escape')
 
+      // Отдел входит в вид реестра на время вкладки (sessionStorage, с 21.12.2026 — для возврата из карточки): после обновления страницы в
+      // этой же вкладке он на месте, в новой вкладке — снова «ОС и ГО» (подробнее — tests/tender/contracts-registry-view.test.mjs).
       await page.reload()
       await page.locator('.contracts-table tbody tr.contract-row').first().waitFor()
-      assert.equal(await deptTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'ОС и ГО', 'после обновления — снова «ОС и ГО»')
+      assert.equal(await deptTrigger(page).innerText().then((t) => t.replace('▾', '').trim()), 'ГО', 'после обновления в той же вкладке — выбранный отдел')
+      assert.equal(await liveTotal(page), 6)
+      const fresh = await open()
+      try {
+        assert.equal(await deptTrigger(fresh.page).innerText().then((t) => t.replace('▾', '').trim()), 'ОС и ГО', 'новая вкладка — «ОС и ГО»')
+      } finally { await fresh.close() }
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

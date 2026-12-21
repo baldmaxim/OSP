@@ -127,10 +127,18 @@ describe('Договоры и ДС: числа статусов и итог на
       await page.getByText('Нет удалённых договоров.', { exact: true }).waitFor()
       assert.equal(await rows.count(), 0)
 
-      // Выбор статуса не запоминается: после обновления — все статусы.
+      // Выбор статуса входит в вид реестра на время вкладки (sessionStorage, с 21.12.2026 — для возврата из карточки): после обновления в
+      // этой же вкладке он на месте, в новой вкладке — все статусы (tests/tender/contracts-registry-view.test.mjs).
       await page.reload()
+      await page.getByText('Нет удалённых договоров.', { exact: true }).waitFor({ timeout: 60000 })
+      assert.equal(await tab('deleted').getAttribute('aria-pressed'), 'true')
+      await tab('deleted').click()
       await rows.first().waitFor({ timeout: 60000 })
       assert.equal(await tab('deleted').getAttribute('aria-pressed'), 'false')
+      const fresh = await open()
+      try {
+        assert.equal(await fresh.page.locator('.cr-status-chip[aria-pressed="true"]').count(), 0, 'новая вкладка — все статусы')
+      } finally { await fresh.close() }
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

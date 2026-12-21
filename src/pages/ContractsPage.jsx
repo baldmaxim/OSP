@@ -26,6 +26,7 @@ const ContractsImportModal = lazy(() => import('../components/ContractsImportMod
 import { deleteDocument } from '../services/s3'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { registryCounts, registryRows } from '../utils/contractRegistryTabs'
+import { DEFAULT_SORT, defaultRegistryView, pruneRegistryView, readRegistryView, sortableKeys, writeRegistryView } from '../utils/contractRegistryView'
 import { matchNotice, softWarningText } from '../utils/signalReview'
 import { contractParties, counterpartyFilterOptions, hasCounterparty, matchCounterpartyOption } from '../utils/contractCounterpartyFilter'
 import { docTender, tenderChoices, tenderOptionLabel, tenderTitle } from '../utils/contractTender'
@@ -79,6 +80,10 @@ import '../components/MobileCards.css'
 // docs/UI_GUIDELINES.md. Импортируется после CSS страницы.
 import '../styles/fonts.css'
 import '../styles/workUi.css'
+
+// Ссылки реестра на карточку несут признак «пришли из реестра»: «←» карточки тогда возвращает на запись истории назад (navigate(-1)), а не
+// открывает реестр заново; вид реестра в любом случае восстанавливается из sessionStorage (utils/contractRegistryView.js).
+const FROM_REGISTRY = { fromRegistry: true }
 
 // Реестр общий для двух отделов, поэтому у объекта показываем, к какому он относится:
 // ОС — основное строительство, ГО — гарантийное обслуживание.
@@ -238,11 +243,16 @@ function ContractRegistry() {
   // заводит — это право правки раздела, его у этих ролей нет; заявку на заключение ДП подаёт плюсиком у вкладки «Все».
   const siteStaff = scopedObjectIds.length > 0
 
+  // Вид реестра на время вкладки браузера (18.12.2026, решение владельца): поиск, фильтры, статус, отдел, страница, сортировка и раскрытые
+  // договоры лежат в sessionStorage (utils/contractRegistryView.js) и восстанавливаются при открытии — «←» карточки договора и «Назад»
+  // браузера монтируют реестр заново. Новая вкладка — чистый реестр. Переход «Открыть в реестре» (?id=) важнее сохранённого вида: с ним
+  // реестр открывается чистым, как раньше. Читается один раз, при первой отрисовке.
+  const [initialView] = useState(() => (searchParams.get('id') ? defaultRegistryView() : readRegistryView()))
   // Раздел — единый реестр без выбора отдела: договоры ведутся и по объектам
   // основного строительства, и по объектам гарантийного обслуживания.
-  const [activeTab, setActiveTab] = useState('all')
-  // Отдел: основное строительство, гарантийное обслуживание или оба; при открытии — «ОС и ГО».
-  const [dept, setDept] = useState('all')
+  const [activeTab, setActiveTab] = useState(initialView.activeTab)
+  // Отдел: основное строительство, гарантийное обслуживание или оба; в новой вкладке — «ОС и ГО».
+  const [dept, setDept] = useState(initialView.dept)
   useEffect(() => {
     try { localStorage.removeItem(DEPT_STORAGE_KEY) } catch { /* noop */ }
   }, [])
@@ -302,7 +312,7 @@ function ContractRegistry() {
   // Раскрытый договор (18.12.2026, владелец): под строкой — только список его ДС (область ce2-area-ds); работа юриста, приложения,
   // пути и сведения — в карточке договора. Раскрывает щелчок по строке или по «ДС: N»; раскрытых может быть несколько, у договора без
   // ДС раскрывать нечего. Какие раскрыты — ниже (isRowOpen): здесь только переключённые человеком.
-  const [rowToggled, setRowToggled] = useState(() => new Set())
+  const [rowToggled, setRowToggled] = useState(() => new Set(initialView.rowToggled))
 
   const [formData, setFormData] = useState(EMPTY_FORM)
   // Форма ДС: документ, к которому его создают, и унаследованный снимок условий.
@@ -314,10 +324,10 @@ function ContractRegistry() {
   // Панель фильтров реестра (over-table, in-memory)
   // Множественный выбор: договоры часто смотрят сразу по нескольким объектам
   // одного комплекса. Пустой массив = фильтр не применён.
-  const [filterObjectIds, setFilterObjectIds] = useState([])
-  const [filterCounterpartyIds, setFilterCounterpartyIds] = useState([])
-  const [filterLawyerId, setFilterLawyerId] = useState('')
-  const [searchText, setSearchText] = useState('')
+  const [filterObjectIds, setFilterObjectIds] = useState(initialView.filterObjectIds)
+  const [filterCounterpartyIds, setFilterCounterpartyIds] = useState(initialView.filterCounterpartyIds)
+  const [filterLawyerId, setFilterLawyerId] = useState(initialView.filterLawyerId)
+  const [searchText, setSearchText] = useState(initialView.searchText)
   // Сверка с Signal (23.11.2026): сервер сверки может быть выключен или не настроен — тогда сообщения после сохранения и
   // окна нет и реестр работает как раньше. signalStatus — ответ /api/signal/status. С 18.12.2026 в реестре нет ни значков
   // путей, ни фильтра «Сверка Signal», ни полосы «данные устарели», ни загрузки меток (signal.allMarks): остаётся сообщение
@@ -334,15 +344,15 @@ function ContractRegistry() {
   // ДС), label — «договор ID N» / «ДС ID N» }. Отбор по самой строке, а не по тексту ID: «42» нашёл бы десятки документов.
   const [focusDoc, setFocusDoc] = useState(null)
   // Подразделение договора (коды подразделений ВОР, NO_VOR_DIVISION — «Не указано»); пусто — все.
-  const [filterDivisions, setFilterDivisions] = useState([])
+  const [filterDivisions, setFilterDivisions] = useState(initialView.filterDivisions)
 
   // Сортировка по клику на заголовок (default — по имени объекта, как раньше)
-  const [sortKey, setSortKey] = useState('object')
-  const [sortDir, setSortDir] = useState('asc')
+  const [sortKey, setSortKey] = useState(initialView.sortKey)
+  const [sortDir, setSortDir] = useState(initialView.sortDir)
 
   // Пагинация реестра
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(100)
+  const [page, setPage] = useState(initialView.page)
+  const [pageSize, setPageSize] = useState(initialView.pageSize)
 
   // Реестр договоров — общий для обоих отделов: и основное строительство (ОС),
   // и гарантийное обслуживание (ГО). Фильтра по статусу объекта здесь нет намеренно —
@@ -1008,16 +1018,50 @@ function ContractRegistry() {
     </div>
   )
 
-  // При смене вкладки/фильтров/сортировки — на первую страницу и закрыть раскрытие.
+  // При смене вкладки/фильтров/сортировки — на первую страницу и закрыть раскрытие. При открытии реестра ничего не сбрасываем: страница
+  // и раскрытые договоры только что восстановлены из сохранённого вида (в том числе при двойном запуске эффектов в StrictMode), поэтому
+  // сравниваем ключ вида с прежним, а не срабатываем на монтирование.
+  const filtersKey = JSON.stringify([activeTab, scope, dept, focusDoc?.id ?? null, focusDoc?.dsId ?? null, filterObjectIds, filterCounterpartyIds, filterLawyerId, filterDivisions, searchText, sortKey, sortDir, pageSize])
+  const lastFiltersKey = useRef(filtersKey)
   useEffect(() => {
+    if (lastFiltersKey.current === filtersKey) return
+    lastFiltersKey.current = filtersKey
     setPage(1)
     setRowToggled(new Set())
-  }, [activeTab, scope, dept, focusDoc, filterObjectIds, filterCounterpartyIds, filterLawyerId, filterDivisions, searchText, sortKey, sortDir, pageSize])
+  }, [filtersKey])
 
-  // Закрываем раскрытие при перелистывании страниц.
+  // Закрываем раскрытие при перелистывании страниц (при открытии — нет: раскрытые договоры восстановлены).
+  const lastPage = useRef(page)
   useEffect(() => {
+    if (lastPage.current === page) return
+    lastPage.current = page
     setRowToggled(new Set())
   }, [page])
+
+  // Вид реестра — в sessionStorage вкладки (см. initialView). focusDoc (?id=) не сохраняется: это переход к одному документу, а не вид.
+  useEffect(() => {
+    writeRegistryView({
+      searchText, filterObjectIds, filterCounterpartyIds, filterLawyerId, filterDivisions, activeTab, dept, page, pageSize, sortKey, sortDir,
+      rowToggled: [...rowToggled],
+    })
+  }, [searchText, filterObjectIds, filterCounterpartyIds, filterLawyerId, filterDivisions, activeTab, dept, page, pageSize, sortKey, sortDir, rowToggled])
+
+  // Объекты, контрагенты и юрист из восстановленного вида, которых больше нет, из фильтров уходят — когда справочники загружены: иначе
+  // реестр был бы пуст «по невидимому фильтру». Справочник, который ещё не пришёл, поле не трогает.
+  useEffect(() => {
+    if (!contractsLoaded) return
+    const pruned = pruneRegistryView(
+      { ...defaultRegistryView(), filterObjectIds, filterCounterpartyIds, filterLawyerId },
+      {
+        objectIds: objects.length > 0 ? new Set(objects.map((o) => o.id)) : null,
+        counterpartyIds: new Set(contracts.flatMap((c) => contractParties(c).map((p) => String(p.id)))),
+        lawyerIds: employees.size > 0 ? new Set(contracts.map((c) => shownLawyerId(c, employees)).filter(Boolean)) : null,
+      },
+    )
+    if (pruned.filterObjectIds.length !== filterObjectIds.length) setFilterObjectIds(pruned.filterObjectIds)
+    if (pruned.filterCounterpartyIds.length !== filterCounterpartyIds.length) setFilterCounterpartyIds(pruned.filterCounterpartyIds)
+    if (pruned.filterLawyerId !== filterLawyerId) setFilterLawyerId(pruned.filterLawyerId)
+  }, [contractsLoaded, contracts, objects, employees, filterObjectIds, filterCounterpartyIds, filterLawyerId])
 
   // «Открыть в реестре» из окна заявки ДП/ДС (решение пользователя 24.11.2026): /contracts/registry?id=<ID документа>. Документ
   // показывается при любых прежних фильтрах: отдел «ОС и ГО», статусы — все (удалённый — «Удаленные»), отбор — одна строка
@@ -1585,6 +1629,11 @@ function ContractRegistry() {
   const changeCompact = (next) => {
     setCompact(next)
     try { localStorage.setItem(COMPACT_STORAGE_KEY, next ? '1' : '0') } catch { /* noop */ }
+    // Сортировка по столбцу, который вид убирает («Статус», «Принят в работу»), невидима: сразу — по умолчанию, не ждём эффекта ниже.
+    if (!sortableKeys({ showStatus: !next, showAcceptedDate: !narrowView && !next }).includes(sortKey)) {
+      setSortKey(DEFAULT_SORT.sortKey)
+      setSortDir(DEFAULT_SORT.sortDir)
+    }
   }
   // Набор столбцов — один на <col>, <th>, <td> и colSpan (tableColCount): так шапка и данные не расходятся. Четыре набора
   // ширин (полный, компактный, узкий, узкий + компактный) — в ContractRegistryPolish.css.
@@ -1592,6 +1641,13 @@ function ContractRegistry() {
   const showStatus = !compact
   const showLawyer = !compact
   const showAcceptedDate = !narrowView && !compact
+  // Столбца, по которому идёт сортировка, в таблице нет (компактный вид, узкое место < 1240, восстановленный вид) — заголовка не видно и
+  // порядок строк необъясним: возвращаем сортировку по умолчанию.
+  useEffect(() => {
+    if (sortableKeys({ showStatus, showAcceptedDate }).includes(sortKey)) return
+    setSortKey(DEFAULT_SORT.sortKey)
+    setSortDir(DEFAULT_SORT.sortDir)
+  }, [sortKey, showStatus, showAcceptedDate])
   // Столбца «План. подписания» нет (10.12.2026, владелец): плановая дата и «Просрочено» — в карточке договора (вкладка «Работа юриста») и в карточке телефона.
   const tableColCount = 10
     - (showRowNumber ? 0 : 1)
@@ -1716,6 +1772,7 @@ function ContractRegistry() {
           </div>
           <Link
             to={`/contracts/${ds.id}`}
+            state={FROM_REGISTRY}
             className="ce2-ds-open"
             aria-label={`Открыть карточку ДС${numLabel ? ` ${numLabel}` : ''}`}
             title="Открыть карточку ДС — колёсиком мыши в новой вкладке"
@@ -2022,6 +2079,7 @@ function ContractRegistry() {
                 <Link
                   key={contract.id}
                   to={`/contracts/${contract.id}`}
+                  state={FROM_REGISTRY}
                   data-doc-row={contract.id}
                   className={`mcard is-tappable${overdue ? ' mcard-overdue' : ''}`}
                 >
@@ -2197,6 +2255,7 @@ function ContractRegistry() {
                     <div className="cnum-head">
                       <Link
                         to={`/contracts/${contract.id}`}
+                        state={FROM_REGISTRY}
                         className={`contract-ds-link ${isExpanded ? 'is-active' : ''}`}
                         onClick={(e) => e.stopPropagation()}
                         title="Открыть карточку договора (колёсиком мыши — в новой вкладке)"

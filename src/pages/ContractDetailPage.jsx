@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
-import { Link, useParams, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useParams, useNavigate } from 'react-router-dom'
 import { db, signal } from '../api'
 import { useRole } from '../contexts/RoleContext'
 import { formatMoney } from '../utils/estimateImport'
@@ -83,6 +83,7 @@ function ContractDetailPage() {
 
 function ContractDetailView({ contractId }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const { userProfile, canEdit, scopedObjectIds } = useRole()
   // Руководитель строительства (привязан к объекту) не видит примечание юриста.
   const hideNotes = scopedObjectIds.length > 0
@@ -482,7 +483,13 @@ function ContractDetailView({ contractId }) {
   return (
     <div className="contract-registry contract-detail">
       <div className="registry-header cd-header">
-        <button className="cd-back" onClick={() => navigate(CONTRACTS_REGISTRY_PATH)} aria-label="Назад к списку">←</button>
+        {/* «←»: пришли из реестра (его ссылка несёт state.fromRegistry) — на запись истории назад, тот же вид, что и «Назад» браузера;
+            иначе (прямая ссылка, переход по дереву ДС) — открыть реестр, его вид восстановится из sessionStorage вкладки. */}
+        <button
+          className="cd-back"
+          onClick={() => (location.state?.fromRegistry ? navigate(-1) : navigate(CONTRACTS_REGISTRY_PATH))}
+          aria-label="Назад к списку"
+        >←</button>
         <div className="cd-header-info">
           <div className="cd-title-row">
             <h2>

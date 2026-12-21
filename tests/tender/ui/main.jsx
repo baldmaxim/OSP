@@ -62,6 +62,8 @@
 //   callReminder=1 — показать вторничное напоминание об обзвоне (TenderCallReminder); без него оно
 //             отмечено закрытым на эту неделю: во вторник окно открывалось поверх реестра и
 //             перекрывало строки — тесты реестра падали раз в неделю.
+//   realCard=1 — маршрут /contracts/<id> открывает настоящую карточку договора (ContractDetailPage), а не текст с адресом: так проверяется
+//             возврат из карточки в реестр («←», «Назад»); «Назад» браузера — window.__navigate(-1).
 // window.__navigate(путь) — переход между разделами без перезагрузки (данные в памяти сохраняются):
 //             так проверяется, что правка в одном разделе видна в другом (/tenders/construction ↔ /vors).
 //   gpr     — вкладка «ГПР» карточки объекта: /general/objects/obj-gpr?tab=gpr и gpr=sample | empty | missing | history | big (src=docx | deleted —
@@ -100,6 +102,8 @@ const KpEstimateStand = lazy(() => import('./kp-estimate-stand.jsx'))
 const ObjectsPage = lazy(() => import('../../../src/pages/ObjectsPage'))
 const ContractsPage = lazy(() => import('../../../src/pages/ContractsPage'))
 const ContractsHubPage = lazy(() => import('../../../src/pages/ContractsHubPage'))
+// Карточка договора — только при ?realCard=1 (её стили и запросы другим тестам стенда не нужны).
+const ContractDetailPage = lazy(() => import('../../../src/pages/ContractDetailPage'))
 // «Проверка КП» — так же: стили страницы и рабочего слоя (workUi.css) не должны задеть другие стенды.
 const KpReviewPage = lazy(() => import('../../../src/pages/KpReviewPage'))
 // Реестр заявок на ДС — так же (DcRequestsPage.css, рабочий слой).
@@ -191,7 +195,7 @@ const routes = (
     <Route path="/general/objects/:objectId" element={<Suspense fallback={null}><ObjectDetailPage /></Suspense>} />
     <Route path="/contracts" element={<Suspense fallback={null}><ContractsHubPage /></Suspense>} />
     <Route path="/contracts/registry" element={<Suspense fallback={null}><ContractsPage /></Suspense>} />
-    <Route path="/contracts/:contractId" element={<StandLocation />} />
+    <Route path="/contracts/:contractId" element={params.get('realCard') === '1' ? <Suspense fallback={null}><ContractDetailPage /></Suspense> : <StandLocation />} />
     <Route path="/kp-review" element={<Suspense fallback={null}><KpReviewPage /></Suspense>} />
     <Route path="/dc-requests" element={<Suspense fallback={null}><DcRequestsPage /></Suspense>} />
     <Route path="/stand/dp-create" element={<Suspense fallback={null}><DpStand button /></Suspense>} />
