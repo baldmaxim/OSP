@@ -27,6 +27,9 @@ import './TenderVorRdPanel.css'
 //   • «Загружены ранее» — файлы прежней общей категории «ВОРы и РД», чтобы
 //      ничего из уже загруженного не пропало. Блок виден, только если такие есть.
 // Файлы всех разделов читаются одним запросом (loadVorRd) и передаются спискам — свой запрос списки не делают.
+// onVorUploaded(docs, files) — необязательный отклик после успешной загрузки в «Файлы ВОР» (только part="vor", явным свойством): так
+// вкладка «ВОР» экрана тендера сотрудника открывает импорт позиций из загруженной книги Excel. В окне «ВОРы и РД» и на странице
+// «ВОР» свойства нет — загрузка остаётся просто вложением.
 
 const Icon = ({ children, size = 15 }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
@@ -57,7 +60,7 @@ function formatDateTime(iso) {
   return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
-export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange, part = 'all', refreshToken = 0 }) {
+export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange, part = 'all', refreshToken = 0, onVorUploaded }) {
   const showRd = part !== 'vor'
   const showVor = part !== 'rd'
   const { userProfile } = useRole()
@@ -332,6 +335,7 @@ export default function TenderVorRdPanel({ tenderId, canEdit = false, onChange, 
           versions
           documents={data.vorDocs}
           onChange={() => reload({ notify: true })}
+          onUploaded={part === 'vor' && onVorUploaded ? onVorUploaded : undefined}
         />
       </section>
       )}

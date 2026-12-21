@@ -186,10 +186,16 @@ const plain = (parts) => parts.map((p) => p.text).join('')
 // Сводки четырёх вкладок. Каждая — { text, parts }: text — одной строкой (подсказка, тесты), parts — куски для вёрстки
 // (число жирным, отказы красным). Сводки считаются без обращений к серверу из того, что страница уже загрузила.
 // docSections — { tz, schedule, bsm }: сколько карточек в разделе; слова «ТЗ», «График», «БСМ» — только при документах раздела.
+// Файл ВОР (вложение) и позиции ВОР (строки состава) — разные вещи: vorFilesCount — число файлов ВОР, estimateCount — позиций. Известны
+// оба — «ВОР: файлов N · позиций M» (файл загружен, а позиций 0 — видно сразу, а не «ВОР 0 поз.»); число файлов ещё не прочитано
+// (null) — «ВОР: позиций M», файлов не называем.
 export function tabSummaries({
-  estimateCount = 0, live = null, rdCount = 0, docSections = {}, costPlanText = '', kpCount = 0, hasSummaryLink = false, participants = [],
+  estimateCount = 0, vorFilesCount = null, live = null, rdCount = 0, docSections = {}, costPlanText = '', kpCount = 0, hasSummaryLink = false, participants = [],
 } = {}) {
-  const pkg = [seg(estimateCount==null?'ВОР: не подтверждено':`ВОР ${estimateCount} поз.`), seg(' · '), seg(`РД ${rdCount}`)]
+  const vor = estimateCount == null ? 'ВОР: не подтверждено'
+    : Number.isFinite(vorFilesCount) ? `ВОР: файлов ${vorFilesCount} · позиций ${estimateCount}`
+      : `ВОР: позиций ${estimateCount}`
+  const pkg = [seg(vor), seg(' · '), seg(`РД ${rdCount}`)]
   if (live?.live > 0) pkg.push(seg(' · '), seg(`живых ${live.live}`), seg(' · '), seg(`требуют внимания ${live.attention}`, { bad: live.attention > 0 }))
   for (const section of DOC_SECTIONS) {
     if (docSections[section.key] > 0) pkg.push(seg(' · '), seg(section.label))

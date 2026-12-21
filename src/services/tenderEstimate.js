@@ -220,13 +220,21 @@ const fail = (error) => {
 // Заменить состав ВОР. rows — строки разбора Excel (пустой список — удалить ВОР). expectedVersion — текущая версия этого ВОР
 // из загруженных строк (null — ВОР ещё нет). Ответ функции: { version_id, seq, rows, previous_version_id, previous_seq,
 // previous_kept, kp_counterparties }; по-старому — { legacy: true, rows }.
-export async function replaceTenderEstimate({ tenderId, estimateName, rows, expectedVersion, versioned = true }) {
-  const { data, error } = await db.rpc('tender_estimate_replace', {
+// documentId — id вложения «Файлы ВОР» (s3_documents), из которого разобран состав: версия запоминает файл (p_document, миграция
+// 20270325). Без него — как прежде. Функция прежней сигнатуры (без p_document, прежний портал) — повтор без файла: состав всё равно
+// записывается, привязки к файлу нет.
+export async function replaceTenderEstimate({ tenderId, estimateName, rows, expectedVersion, versioned = true, documentId = null }) {
+  const args = {
     p_tender: tenderId,
     p_estimate_name: estimateName,
     p_rows: estimateReplaceRows(rows),
     p_expected_version: expectedVersion || null,
-  })
+  }
+  let res = await db.rpc('tender_estimate_replace', documentId ? { ...args, p_document: documentId } : args)
+  if (res.error && documentId && classifyEstimateError(res.error)?.kind === 'missing') {
+    res = await db.rpc('tender_estimate_replace', args)
+  }
+  const { data, error } = res
   if (!error) return data
   if (versioned || classifyEstimateError(error)?.kind !== 'missing') fail(error)
   return legacyReplaceEstimate({ tenderId, estimateName, rows })

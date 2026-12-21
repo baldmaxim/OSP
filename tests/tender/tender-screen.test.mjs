@@ -309,7 +309,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       await tabs.filter({ hasText: 'РД 2' }).waitFor()
       await tabs.filter({ hasText: 'КП 6' }).waitFor()
       assert.deepEqual((await tabs.allInnerTexts()).map(text), [
-        'Тендерный пакет ВОР 90 поз. · РД 2 · ТЗ · График',
+        'Тендерный пакет ВОР: файлов 1 · позиций 90 · РД 2 · ТЗ · График',
         'Анализ расценок и ПЗ ПЗ: ожидание КП',
         'Сводные КП КП 6 · сводной нет',
         'Участники 6 всего · 1 отказ',
@@ -815,7 +815,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.equal(saved.tender_id, 'tender-1')
       assert.equal(saved.is_final, false)
       assert.equal(text(await page.locator('.tsc-seg [data-sub="bsm"]').innerText()), 'БСМ 1')
-      await page.getByRole('tab', { name: /^Тендерный пакет ВОР 90 поз\. · РД 2 · ТЗ · График · БСМ$/ }).waitFor()
+      await page.getByRole('tab', { name: /^Тендерный пакет ВОР: файлов 1 · позиций 90 · РД 2 · ТЗ · График · БСМ$/ }).waitFor()
       // «Прочие» новой карточки не получили.
       await card(page, 'Сводные КП').click()
       assert.equal(text(await page.locator('details.tsc-other summary').innerText()), 'Прочие документы тендера 1')
@@ -851,7 +851,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.deepEqual(await other.locator('.gd-title-text').allInnerTexts(), ['Итоговый документ (решение о выборе подрядчика)'], 'из «Прочих» ушла')
       assert.equal((await fakeRows(page, 'tender_docs')).find((d) => d.id === 'td-1').section, 'tz')
       assert.equal(text(await other.locator('summary').innerText()), 'Прочие документы тендера 1')
-      await page.getByRole('tab', { name: /^Тендерный пакет ВОР 90 поз\. · РД 2 · ТЗ · График$/ }).waitFor()
+      await page.getByRole('tab', { name: /^Тендерный пакет ВОР: файлов 1 · позиций 90 · РД 2 · ТЗ · График$/ }).waitFor()
       // В ТЗ — теперь две карточки; вернуть в «Прочие» из ТЗ.
       await card(page, 'Тендерный пакет').click()
       await page.getByRole('tab', { name: /^ТЗ/ }).click()
@@ -877,7 +877,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     })
     try {
       await page.locator('.tender-docs-tab tbody tr').first().waitFor()
-      await page.getByRole('tab', { name: /^Тендерный пакет ВОР 90 поз\. · РД 2 · ТЗ · График$/ }).waitFor({ timeout: 10000 })
+      await page.getByRole('tab', { name: /^Тендерный пакет ВОР: файлов 1 · позиций 90 · РД 2 · ТЗ · График$/ }).waitFor({ timeout: 10000 })
       await settle(page)
       await page.waitForTimeout(400)
       const docs = await selects(page, 'tender_docs')
@@ -947,7 +947,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     const { page, errors, close } = await open('screenNoSection=1', '/tenders/tender-1?tab=pkg&sub=tz')
     try {
       await settle(page)
-      assert.match(text(await card(page, 'Тендерный пакет').innerText()), /^Тендерный пакет ВОР 90 поз\. · РД 2$/, 'слов разделов нет')
+      assert.match(text(await card(page, 'Тендерный пакет').innerText()), /^Тендерный пакет ВОР: файлов 1 · позиций 90 · РД 2$/, 'слов разделов нет')
       assert.deepEqual((await page.locator('.tsc-seg [role="tab"]').allInnerTexts()).map(text), ['ВОР 90', 'РД 2', 'ТЗ', 'График', 'БСМ'], 'счётчиков разделов нет')
       for (const [sub, label] of [['tz', 'ТЗ'], ['graph', 'График'], ['bsm', 'БСМ']]) {
         await page.getByRole('tab', { name: new RegExp(`^${label}`) }).click()

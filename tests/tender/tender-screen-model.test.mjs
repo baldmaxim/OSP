@@ -137,22 +137,35 @@ describe('Сводки на карточках', () => {
   })
 
   it('пакет: ВОР и РД; анализ: статус ПЗ; КП: число и сводная', () => {
-    const s = tabSummaries({ ...base, participants: [] })
-    assert.equal(s.pkg.text, 'ВОР 90 поз. · РД 2')
+    const s = tabSummaries({ ...base, vorFilesCount: 1, participants: [] })
+    assert.equal(s.pkg.text, 'ВОР: файлов 1 · позиций 90 · РД 2')
     assert.equal(s.anl.text, 'ПЗ: ожидание КП')
     assert.equal(s.kp.text, 'КП 6 · сводной нет')
     assert.equal(tabSummaries({ ...base, hasSummaryLink: true }).kp.text, 'КП 6 · сводная есть')
-    assert.equal(tabSummaries({}).pkg.text, 'ВОР 0 поз. · РД 0')
+    assert.equal(tabSummaries({ vorFilesCount: 0 }).pkg.text, 'ВОР: файлов 0 · позиций 0 · РД 0')
+  })
+
+  it('пакет: файл ВОР загружен, позиций нет — «файлов N · позиций 0», а не «ВОР 0 поз.»', () => {
+    const pkg = (extra) => tabSummaries({ ...base, ...extra }).pkg
+    assert.equal(pkg({ estimateCount: 0, vorFilesCount: 3 }).text, 'ВОР: файлов 3 · позиций 0 · РД 2')
+    assert.equal(pkg({ estimateCount: 0, vorFilesCount: 0 }).text, 'ВОР: файлов 0 · позиций 0 · РД 2')
+    assert.equal(pkg({ estimateCount: 12, vorFilesCount: 2 }).text, 'ВОР: файлов 2 · позиций 12 · РД 2')
+    // Число файлов ещё не прочитано — файлов не называем и «0 файлов» не утверждаем.
+    assert.equal(pkg({ vorFilesCount: null }).text, 'ВОР: позиций 90 · РД 2')
+    assert.equal(pkg({ vorFilesCount: undefined }).text, 'ВОР: позиций 90 · РД 2')
+    // Состав не подтверждён — позиций не знаем: файлы в сводку не подмешиваем.
+    assert.equal(pkg({ estimateCount: null, vorFilesCount: 3 }).text, 'ВОР: не подтверждено · РД 2')
+    assert.ok(!/ВОР \d+ поз\./.test(pkg({ estimateCount: 0, vorFilesCount: 1 }).text))
   })
 
   it('пакет: слова «ТЗ», «График», «БСМ» — только при документах раздела, в этом порядке', () => {
-    const pkg = (docSections) => tabSummaries({ ...base, docSections }).pkg.text
-    assert.equal(pkg({ tz: 1, schedule: 1, bsm: 0 }), 'ВОР 90 поз. · РД 2 · ТЗ · График')
-    assert.equal(pkg({ tz: 0, schedule: 3, bsm: 2 }), 'ВОР 90 поз. · РД 2 · График · БСМ')
-    assert.equal(pkg({ tz: 1, schedule: 1, bsm: 1 }), 'ВОР 90 поз. · РД 2 · ТЗ · График · БСМ')
-    assert.equal(pkg({}), 'ВОР 90 поз. · РД 2', 'без разделов — слов нет (в том числе без столбца раздела в базе)')
-    assert.equal(pkg({ tz: 0, schedule: 0, bsm: 0 }), 'ВОР 90 поз. · РД 2')
-    assert.equal(pkg(undefined), 'ВОР 90 поз. · РД 2')
+    const pkg = (docSections) => tabSummaries({ ...base, vorFilesCount: 1, docSections }).pkg.text
+    assert.equal(pkg({ tz: 1, schedule: 1, bsm: 0 }), 'ВОР: файлов 1 · позиций 90 · РД 2 · ТЗ · График')
+    assert.equal(pkg({ tz: 0, schedule: 3, bsm: 2 }), 'ВОР: файлов 1 · позиций 90 · РД 2 · График · БСМ')
+    assert.equal(pkg({ tz: 1, schedule: 1, bsm: 1 }), 'ВОР: файлов 1 · позиций 90 · РД 2 · ТЗ · График · БСМ')
+    assert.equal(pkg({}), 'ВОР: файлов 1 · позиций 90 · РД 2', 'без разделов — слов нет (в том числе без столбца раздела в базе)')
+    assert.equal(pkg({ tz: 0, schedule: 0, bsm: 0 }), 'ВОР: файлов 1 · позиций 90 · РД 2')
+    assert.equal(pkg(undefined), 'ВОР: файлов 1 · позиций 90 · РД 2')
   })
 
   it('статус ПЗ в сводке — без значков и со строчной буквы', () => {

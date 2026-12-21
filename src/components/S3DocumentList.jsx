@@ -38,6 +38,9 @@ import './S3DocumentList.css'
 // Несколько файлов за раз: ошибка одного не останавливает остальные; в конце — список незагруженных. На кнопке — ход:
 // «Файл 2 из 5 · 45 %» (повтор — «попытка 2 из 3»); встала отправка или молчит сервер — ошибка этого файла (src/api/storagePut.js),
 // а не вечная «Загрузка».
+// onUploaded(docs, files) — необязательный отклик после успешной загрузки: docs — созданные записи s3_documents, files — те же файлы
+// с компьютера в том же порядке (только прошедшие; незагруженные не входят). Вызывается после перечитывания списка. Без свойства
+// список ведёт себя прежним образом (вкладка «ВОР» экрана тендера по нему открывает импорт позиций — TenderVorRdPanel, onVorUploaded).
 
 // Аккуратные inline SVG-иконки (вместо эмодзи, которые на части систем рендерятся криво).
 const Icon = ({ children }) => (
@@ -120,7 +123,7 @@ function placeInGroup(doc, group) {
   return { no: list.findIndex((d) => d.id === doc.id) + 1, count: list.length }
 }
 
-export default function S3DocumentList({ ownerType, ownerId, title = 'Документы', canEdit: canEditProp, canDelete: canDeleteProp, canDeleteDoc = null, category = null, excludeCategory = null, downloadAllOwner = null, dateFolders = false, versions = false, documents: documentsProp = null, onChange }) {
+export default function S3DocumentList({ ownerType, ownerId, title = 'Документы', canEdit: canEditProp, canDelete: canDeleteProp, canDeleteDoc = null, category = null, excludeCategory = null, downloadAllOwner = null, dateFolders = false, versions = false, documents: documentsProp = null, onChange, onUploaded }) {
   const { isEmployee } = useRole()
   const canEdit = canEditProp !== undefined ? canEditProp : isEmployee
   const canDelete = canDeleteProp !== undefined ? canDeleteProp : canEdit
@@ -161,6 +164,8 @@ export default function S3DocumentList({ ownerType, ownerId, title = 'Докум
   // Через ref: колбэк родителя не обязан быть мемоизирован.
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
+  const onUploadedRef = useRef(onUploaded)
+  onUploadedRef.current = onUploaded
 
   // «Загрузка списка…» — только пока списка ещё нет: перечитывание после загрузки, удаления или правки версий таблицу не прячет
   // (раньше она мигала после каждого действия).
@@ -209,11 +214,14 @@ export default function S3DocumentList({ ownerType, ownerId, title = 'Докум
     setUploading(true)
     setUploadProgress({ done: 0, total: files.length, stage: 'prepare', loaded: 0, size: files[0].size })
     const failed = []
+    // Прошедшие файлы и их записи — для onUploaded.
+    const uploaded = { docs: [], files: [] }
     try {
       for (const [i, file] of files.entries()) {
         const onProgress = ({ stage, loaded, attempt, attempts }) => setUploadProgress({ done: i, total: files.length, stage, loaded, size: file.size, attempt, attempts })
         try {
-          await uploadFile({ file, ownerType, ownerId, category, folderDate, versionOf: targets?.[i] || null, onProgress })
+          const doc = await uploadFile({ file, ownerType, ownerId, category, folderDate, versionOf: targets?.[i] || null, onProgress })
+          if (doc) { uploaded.docs.push(doc); uploaded.files.push(file) }
         } catch (err) {
           failed.push({ name: file.name, message: err?.message || String(err) })
         }
@@ -231,6 +239,7 @@ export default function S3DocumentList({ ownerType, ownerId, title = 'Докум
       const opened = (targets || []).map((id) => (id ? versionOf.get(id)?.group.key : null)).filter(Boolean)
       if (opened.length) setOpenGroups((prev) => ({ ...prev, ...Object.fromEntries(opened.map((k) => [k, true])) }))
       await refresh()
+      if (uploaded.docs.length) onUploadedRef.current?.(uploaded.docs, uploaded.files)
     }
     if (failed.length === 1 && files.length === 1) {
       alert('Ошибка загрузки: ' + failed[0].message)

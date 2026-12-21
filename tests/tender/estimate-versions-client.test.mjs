@@ -177,6 +177,35 @@ describe('Версии ВОР: сервис записи (поддельная �
     assert.equal(fake.calls[1].args.p_expected_version, null)
   })
 
+  it('файл ВОР (импорт из «Файлов ВОР»): p_document — id вложения; без файла ключа нет', async () => {
+    reset()
+    const answer = { version_id: 'v1', seq: 1, rows: 2, previous_version_id: null, previous_seq: null, previous_kept: false, kp_counterparties: 0 }
+    fake.state.rpc = () => ({ data: answer, error: null })
+    await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(2), expectedVersion: null, documentId: 'doc-7' })
+    assert.deepEqual(Object.keys(fake.calls[0].args), ['p_tender', 'p_estimate_name', 'p_rows', 'p_expected_version', 'p_document'])
+    assert.equal(fake.calls[0].args.p_document, 'doc-7')
+    await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(2), expectedVersion: null, documentId: null })
+    await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(2), expectedVersion: null })
+    assert.ok(!('p_document' in fake.calls[1].args) && !('p_document' in fake.calls[2].args), 'файл с компьютера — прежний вызов, без p_document')
+  })
+
+  it('функция прежней сигнатуры (без p_document): повтор без файла — состав записан; другие отказы не повторяются', async () => {
+    reset()
+    const answer = { version_id: 'v1', seq: 1, rows: 1, previous_version_id: null, previous_seq: null, previous_kept: false, kp_counterparties: 0 }
+    fake.state.rpc = (name, args) => ('p_document' in args
+      ? { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.tender_estimate_replace(p_document, ...) in the schema cache' } }
+      : { data: answer, error: null })
+    const res = await svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(1), expectedVersion: null, documentId: 'doc-7' })
+    assert.deepEqual(res, answer)
+    assert.deepEqual(fake.calls.map((c) => 'p_document' in c.args), [true, false])
+    // Файл чужого тендера и прочие отказы базы — без повтора: человек видит причину.
+    reset()
+    fake.state.rpc = () => ({ data: null, error: { code: '22023', message: 'tender_estimate_document: файл ВОР — не этого тендера' } })
+    await assert.rejects(svc.replaceTenderEstimate({ tenderId: 't1', estimateName: 'ОВ', rows: parsed(1), expectedVersion: null, documentId: 'doc-x' }),
+      (e) => e.kind === 'invalid' && /не этого тендера/.test(e.message))
+    assert.equal(fake.calls.length, 1)
+  })
+
   it('«ВОР уже изменили» — отказ conflict без прежней записи', async () => {
     reset()
     fake.state.rpc = () => ({ data: null, error: { code: '40001', hint: 'expected_version', message: 'tender_estimate_stale: ВОР «ОВ» уже изменили — обновите страницу' } })

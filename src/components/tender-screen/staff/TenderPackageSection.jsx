@@ -7,6 +7,9 @@ import { DocTabsTree, EstimateTable } from './TenderEstimateTable'
 import { DOC_SECTIONS } from '../../../utils/tenderScreenModel'
 import LiveVorCard from './LiveVorCard'
 import LiveVorBatch from './LiveVorBatch'
+import { fetchDocuments } from '../../../services/s3'
+import { VOR_STATEMENT_CATEGORY } from '../../../services/tenderVorRd'
+import { currentExcelBook } from '../../../utils/vorImportBooks'
 
 // Вкладка «Тендерный пакет» (2.1) экрана тендера сотрудника: подвкладки «ВОР», «РД», «ТЗ», «График», «БСМ». Разметка перенесена из
 // TenderDetailPage; данные, обработчики и права — у страницы (props):
@@ -15,12 +18,80 @@ import LiveVorBatch from './LiveVorBatch'
 //     но не сохранённые позиции или null), collapsed / onToggleSection / canCollapse / onCollapseAll / onExpandAll (разделы таблицы),
 //     onExport(doc) — xlsx выбранного ВОР ('all' — «Объединённый»), onClear, fileRef / onFileSelect (импорт Excel), onCancelPreview,
 //     onSave / saving, filesCount / onFilesChange (файлы ВОР), filesToken — счётчик «файлы изменили снаружи» (окно «Документы (N)»);
+//     onFilesUploaded(docs, files) — после загрузки в «Файлы ВОР» (страница открывает импорт позиций из книги Excel), onLoadFromFile(doc) —
+//     «Загрузить позиции из «<книга>»» в пустом состоянии (файл есть, позиций нет), importHint / onDismissHint — подсказка вместо окна
+//     импорта (состав ведёт EstiMat);
 //   rd — { onChange, refreshToken } после правки файлов РД / то же для панели «РД»;
 //   docs — { version, onChange, sectionsSupported } для таблиц ТЗ / График / БСМ.
 // Файлы ВОР («Файлы ВОР ▾») и РД — на общей панели TenderVorRdPanel (part), «Шифр РД» — под файлами РД.
 
 // Подвкладки документов тендера: ключ подвкладки → раздел в базе, подпись кнопки добавления.
 const DOC_ADD_LABEL = { tz: 'Добавить ТЗ', graph: 'Добавить график', bsm: 'Добавить БСМ' }
+
+// Ожидаемые столбцы Excel — подсказка в пустом состоянии.
+const VOR_COLUMNS_HINT = 'Ожидаемые столбцы: A — № п/п, B — КОД, C — Наименование затрат, D — Ед. изм., E — Объём по виду работ, F — Общий расход.'
+
+// Пустая таблица ВОР. Файл ВОР (вложение) и позиции — разные вещи: файлы есть, позиций нет — так и говорим, а при праве правки
+// предлагаем загрузить позиции из актуальной книги Excel (то же окно импорта, что у «Импорт из Excel»).
+function VorEmptyState({ tenderId, canEdit, vor }) {
+  const filesCount = vor.filesCount
+  const hasFiles = filesCount > 0
+  const [book, setBook] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const canLoad = !!(canEdit && hasFiles && vor.onLoadFromFile)
+
+  // Книгу читаем только для кнопки (при праве правки); файлы ВОР изменили — читаем заново.
+  useEffect(() => {
+    if (!canLoad) { setBook(null); return undefined }
+    let alive = true
+    fetchDocuments('tender', tenderId, VOR_STATEMENT_CATEGORY)
+      .then((docs) => { if (alive) setBook(currentExcelBook(docs)) })
+      .catch(() => { if (alive) setBook(null) })
+    return () => { alive = false }
+  }, [canLoad, tenderId, filesCount, vor.filesToken])
+
+  const load = async () => {
+    if (!book || busy) return
+    setBusy(true)
+    try {
+      await vor.onLoadFromFile(book)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!hasFiles) {
+    return (
+      <div className="empty-state">
+        <p>{filesCount === 0 ? 'ВОР ещё не загружен' : 'Позиции ВОР не загружены'}</p>
+        <p className="hint">Нажмите «Импорт из Excel» и загрузите исходный ВОР. {VOR_COLUMNS_HINT}</p>
+      </div>
+    )
+  }
+  return (
+    <div className="empty-state">
+      <p>Файл ВОР загружен, позиции из него не загружены</p>
+      {canEdit ? (
+        <>
+          {canLoad && book && (
+            <p>
+              <button type="button" className="btn-primary" onClick={load} disabled={busy || vor.saving}>
+                {busy ? 'Чтение файла…' : `Загрузить позиции из «${book.file_name}»`}
+              </button>
+            </p>
+          )}
+          <p className="hint">
+            {canLoad && book ? 'Откроется выбор листа и строк; позиции появятся в таблице после сохранения. Или нажмите «Импорт из Excel» и загрузите другую книгу. '
+              : 'Нажмите «Импорт из Excel» и загрузите ВОР в формате Excel. '}
+            {VOR_COLUMNS_HINT}
+          </p>
+        </>
+      ) : (
+        <p className="hint">Позиции появятся в таблице после импорта книги Excel сотрудником с правом правки.</p>
+      )}
+    </div>
+  )
+}
 
 function VorView({ tenderId, canEdit, vor, live }) {
   const filesId = useId()
@@ -123,9 +194,18 @@ function VorView({ tenderId, canEdit, vor, live }) {
         )}
       </div>
 
+      {/* Состав ВОР ведёт EstiMat: после загрузки книги окно импорта не открывается — вместо него подсказка. */}
+      {vor.importHint && (
+        <div className="lv-note" role="status">
+          {vor.importHint}{' '}
+          <button type="button" className="btn-secondary btn-sm" onClick={vor.onDismissHint}>Скрыть</button>
+        </div>
+      )}
+
       {filesMounted && (
         <div className="tsc-files" id={filesId} hidden={!filesOpen}>
-          <TenderVorRdPanel tenderId={tenderId} canEdit={canEdit} part="vor" onChange={vor.onFilesChange} refreshToken={vor.filesToken} />
+          <TenderVorRdPanel tenderId={tenderId} canEdit={canEdit} part="vor" onChange={vor.onFilesChange} refreshToken={vor.filesToken}
+            onVorUploaded={canEdit ? vor.onFilesUploaded : undefined} />
         </div>
       )}
 
@@ -146,14 +226,7 @@ function VorView({ tenderId, canEdit, vor, live }) {
           onSwitchToDoc={selectedAll ? vor.onSelectDoc : undefined}
         />
       ) : (
-        <div className="empty-state">
-          <p>ВОР ещё не загружен</p>
-          <p className="hint">
-            Нажмите «Импорт из Excel» и загрузите исходный ВОР.
-            Ожидаемые столбцы: A — № п/п, B — КОД, C — Наименование затрат,
-            D — Ед. изм., E — Объём по виду работ, F — Общий расход.
-          </p>
-        </div>
+        <VorEmptyState tenderId={tenderId} canEdit={canEdit} vor={vor} />
       )}
     </div>
   )
