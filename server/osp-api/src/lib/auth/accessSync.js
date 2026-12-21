@@ -7,10 +7,13 @@
 // После полного успешного чтения группы, и только тогда:
 //   • чистка — заявки kc_sync без входов, чьих участников больше нет в группе (выдали и сразу отозвали). Заявки от входа и
 //     заявки с входами не удаляются никогда;
-//   • быстрый отзыв — сессии СУ-10 связанных пользователей не из группы (связь остаётся: вернут доступ — войдут).
+//   • быстрый отзыв — у связанных учёток не из группы закрывается допуск СУ-10 (accessGrants.revokeGrantTx: новый идентификатор,
+//     причина, отзыв сессий СУ-10) — у ВСЕХ, а не только у тех, у кого сейчас есть сессии: допуск нужен воркеру импорта, а задание
+//     живёт дольше сессии. Связь остаётся: вернут доступ — войдут, и вход восстановит допуск.
 //
 // Предохранитель: ошибка или сбой на стороне СУ-10 не должны массово выгнать людей и стереть заявки. Ни отзыва, ни чистки
-// (новые заявки и обновление почты — можно), если: отзыв больше max(10, 20 % связанных); чистка больше max(10, 20 % заявок
+// (новые заявки и обновление почты — можно), если: отзыв (учётки не из группы с действующим допуском или сессией) больше
+// max(10, 20 % связанных); чистка больше max(10, 20 % заявок
 // kc_sync); участников стало меньше на 30 % и больше против прошлой успешной сверки (от 10 участников); пришла пустая группа
 // после непустой. Принять новое состояние — scripts/deploy-server.sh identity sync --force.
 //
@@ -19,6 +22,7 @@
 import { randomUUID } from 'node:crypto'
 import { normEmail } from './identity.js'
 import { fullNameOf } from './oidc.js'
+import { createAccessGrants } from './accessGrants.js'
 
 export const SYNC_DEFAULTS = { throttleMs: 15_000, leaseMs: 120_000, startDelayMs: 5_000 }
 const LEASE_KEY = 'kc_sync_lease'
@@ -36,6 +40,7 @@ export function breakerReasons({ prevMembers, members, links, revoke, kcSyncRequ
 export function createAccessSync({ db, kcAdmin, identity, sessions, issuer, linkByEmail = false, orgs = null, log = null, now = Date.now,
   owner = randomUUID(), options = {} }) {
   const o = { ...SYNC_DEFAULTS, ...options }
+  const grants = createAccessGrants({ sessions })
   let running = null
   let last = null // { at, result }
 
@@ -64,15 +69,16 @@ export function createAccessSync({ db, kcAdmin, identity, sessions, issuer, link
     const enabledIds = new Set(enabled.map((m) => m.id))
     return db.write(null, async (tx) => {
       await tx.mark('auth')
-      const links = new Map((await tx.query('select subject, user_id from osp_auth.identity_links where issuer = $1', [issuer])).rows
-        .map((r) => [String(r.subject).toLowerCase(), r.user_id]))
+      const linkRows = (await tx.query('select subject, user_id, access_revoked_at from osp_auth.identity_links where issuer = $1', [issuer])).rows
+      const links = new Map(linkRows.map((r) => [String(r.subject).toLowerCase(), r.user_id]))
+      const grantOpen = new Set(linkRows.filter((r) => r.access_revoked_at === null).map((r) => String(r.subject).toLowerCase()))
       const requests = new Map((await tx.query(`select id, subject, status, origin, email, full_name, first_seen_at
         from osp_auth.identity_requests where issuer = $1`, [issuer])).rows.map((r) => [String(r.subject).toLowerCase(), r]))
       const stateRow = (await tx.query('select value from osp_auth.meta where key = $1', [STATE_KEY])).rows[0]
       let prevMembers = 0
       try { prevMembers = Number(JSON.parse(stateRow?.value || '{}').members) || 0 } catch { prevMembers = 0 }
 
-      const out = { created: 0, linked: 0, updated: 0, withdrawn: 0, revoked: 0, members: enabled.length, held: false, reasons: [] }
+      const out = { created: 0, linked: 0, updated: 0, withdrawn: 0, revoked: 0, grantsClosed: 0, members: enabled.length, held: false, reasons: [] }
       for (const m of enabled) {
         if (links.has(m.id)) continue
         const email = normEmail(m.email)
@@ -102,18 +108,26 @@ export function createAccessSync({ db, kcAdmin, identity, sessions, issuer, link
         .filter((q) => q.status === 'pending' && q.origin === 'kc_sync' && !q.first_seen_at && !enabledIds.has(String(q.subject).toLowerCase()))
         .map((q) => q.id)
       const kcSyncRequests = [...requests.values()].filter((q) => q.status === 'pending' && q.origin === 'kc_sync' && !q.first_seen_at).length
-      const goneUsers = [...links.entries()].filter(([subject]) => !enabledIds.has(subject)).map(([, userId]) => userId)
+      const gone = [...links.entries()].filter(([subject]) => !enabledIds.has(subject)) // [[subject, userId], …]
+      const goneUsers = gone.map(([, userId]) => userId)
       await tx.mark('internal')
-      const withSessions = goneUsers.length
+      const withSessions = new Set(goneUsers.length
         ? (await tx.query(`select distinct user_id from osp_session.sessions where auth_source = 'keycloak' and revoked_at is null
             and user_id = any($1::uuid[])`, [goneUsers])).rows.map((r) => r.user_id)
-        : []
-      out.reasons = breakerReasons({ prevMembers, members: enabled.length, links: links.size, revoke: withSessions.length, kcSyncRequests, withdraw: withdrawIds.length })
+        : [])
+      // К отзыву — не из группы, у кого допуск ещё действует или есть живая сессия (закрытый допуск без сессий трогать нечем).
+      const toRevoke = gone.filter(([subject, userId]) => grantOpen.has(subject) || withSessions.has(userId)).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      out.reasons = breakerReasons({ prevMembers, members: enabled.length, links: links.size, revoke: toRevoke.length, kcSyncRequests, withdraw: withdrawIds.length })
       out.held = !force && out.reasons.length > 0
 
       if (!out.held) {
-        for (const userId of withSessions) {
-          if (await sessions.revokeKeycloakInTx(tx, userId, 'sso_access_revoked')) out.revoked++
+        // Каждый допуск — своей блокировкой связи (порядок по subject, чтобы не мешать друг другу); вход и перепроверка берут
+        // только одну связь, поэтому взаимоблокировки нет (порядок блокировок — src/lib/auth/accessGrants.js).
+        for (const [subject] of toRevoke) {
+          const r = await grants.revokeGrantTx(tx, issuer, subject, 'sso_access_revoked')
+          if (!r) continue
+          if (r.sessions) out.revoked++
+          if (r.changed) out.grantsClosed++
         }
         await tx.mark('auth')
         if (withdrawIds.length) {

@@ -93,6 +93,8 @@ export function registerOidc(app, ctx) {
       const kcError = params.get('error')
       if (kcError) return toLogin(reply, /^[a-z_]{1,40}$/.test(kcError) ? kcError : 'error', [clearState])
 
+      // Начало проверки допуска: вход — успешная проверка, начатая здесь; отзыв допуска СУ-10 новее этой отметки вход не восстановит.
+      const checkStartedAt = Date.now()
       let r
       try {
         r = await oidc.finish({ rawQuery: raw, pendingState: pending })
@@ -107,7 +109,7 @@ export function registerOidc(app, ctx) {
 
       const outcome = await identity.completeLogin({
         subject: r.access.subject, email: r.email, fullName: r.fullName,
-        keycloak: { sid: r.sid, refreshToken: r.refreshToken, idToken: r.idToken }, orgIds: r.access.orgIds || [],
+        keycloak: { sid: r.sid, refreshToken: r.refreshToken, idToken: r.idToken }, orgIds: r.access.orgIds || [], checkStartedAt,
       })
       if (outcome.kind === 'requested') { reply.header('set-cookie', [clearState]); return reply.redirect('/access-requested', 302) }
       if (outcome.kind === 'rejected') { reply.header('set-cookie', [clearState]); return reply.redirect('/no-access', 302) }

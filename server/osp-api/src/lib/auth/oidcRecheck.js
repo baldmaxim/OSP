@@ -3,7 +3,8 @@
 // всех порталов и отзыв доступа на auth.su10.ru/manage доходят до ОСП не позже чем через 5 минут работы.
 //
 // Отзывают сессию: invalid_grant (SSO истёк, учётка заблокирована, вышли везде) — 401 OSP_SSO_REQUIRED; нет роли доступа к
-// порталу — 403 OSP_NO_PORTAL_ACCESS; чужой sub — 401 OSP_SSO_REQUIRED; организация учётки (src/lib/auth/orgs.js) — 403
+// порталу — 403 OSP_NO_PORTAL_ACCESS (закрывается и допуск СУ-10 связи — accessGrants.revokeGrantTx: все сессии СУ-10
+// пользователя, новый идентификатор допуска); чужой sub — 401 OSP_SSO_REQUIRED; организация учётки (src/lib/auth/orgs.js) — 403
 // OSP_ORG_UNMAPPED / OSP_ORG_DENIED, смена контрагента — 401 OSP_ORG_CHANGED (тогда закрыты все сессии пользователя). Всё остальное (сеть, 5xx, таймаут,
 // ошибка клиента, ключи realm) — сбой контура, а не решение о человеке: работа продолжается до kc_checked_at + час
 // (OIDC_MAX_OFFLINE_SEC), повтор не чаще раза в минуту, потом 503 OSP_SSO_UNAVAILABLE — без отзыва.
@@ -17,6 +18,7 @@
 // порталы контура до 30 дней.
 import { randomUUID } from 'node:crypto'
 import { kcAad } from './sessions.js'
+import { createAccessGrants } from './accessGrants.js'
 
 export const RECHECK_ERRORS = {
   idle: { status: 401, code: 'OSP_IDLE', message: 'Вкладка долго не использовалась — продолжите работу' },
@@ -38,12 +40,16 @@ export function createRecheck({ db, oidc, sessions, box, orgs = null, recheckMs 
   leaseMs = 10_000, retryMs = 60_000, waitMs = 5_000, pollMs = 250, now = Date.now, log = null, owner = randomUUID() }) {
   const inflight = new Map() // id_hash → обещание итога
   const sleep = (t) => new Promise((resolve) => { setTimeout(resolve, t).unref?.() })
+  const grants = createAccessGrants({ sessions })
   const withinGrace = (checkedAt) => checkedAt != null && now() < checkedAt + maxOfflineMs
   const graceOr = (checkedAt) => (withinGrace(checkedAt) ? OK : failWith('unavailable'))
 
-  async function deny(session, reason, key) {
+  // revokeAccess — отказ по группе доступа: вместе с сессией закрывается допуск СУ-10 связи (и все сессии СУ-10 пользователя).
+  // Связь берётся первой, до остального (порядок блокировок — src/lib/auth/accessGrants.js); связи нет — отзывается одна сессия.
+  async function deny(session, reason, key, { revokeAccess = false } = {}) {
     sessions.forget(session.idHash)
     await db.write(null, async (tx) => {
+      if (revokeAccess && session.kcIssuer && session.kcSubject) await grants.revokeGrantTx(tx, session.kcIssuer, session.kcSubject, reason)
       await tx.mark('internal')
       await tx.query(`update osp_session.sessions set revoked_at = now(), revoke_reason = $2 where id_hash = $1 and revoked_at is null`,
         [session.idHash, reason])
@@ -136,7 +142,7 @@ export function createRecheck({ db, oidc, sessions, box, orgs = null, recheckMs 
     }
     const subject = String(step.claimed.kc_subject || '').toLowerCase()
     if (result.access.subject !== subject) return deny(session, 'sso_subject', 'ssoRequired')
-    if (!result.access.hasAccess) return deny(session, 'sso_access_revoked', 'noAccess')
+    if (!result.access.hasAccess) return deny(session, 'sso_access_revoked', 'noAccess', { revokeAccess: true })
 
     // Организация — по новому access token. Отказ и смена контрагента закрывают все сессии пользователя в той же транзакции
     // (src/lib/auth/orgs.js). Сбой базы — не решение о человеке: как прочие сбои, повтор через минуту в пределах часа.

@@ -24,6 +24,7 @@
 // Связь действует только у active + contractor; выбывшая связанная организация — сессии её подрядчиков закрываются в той же
 // транзакции. subject_orgs (организация учётки и членство в группе доступа) — только для показа администратору.
 import { randomUUID } from 'node:crypto'
+import { createAccessGrants, readGrantTx } from './accessGrants.js'
 
 export const ORG_ERRORS = {
   unmapped: { status: 403, code: 'OSP_ORG_UNMAPPED', message: 'Организация не сопоставлена с контрагентом ОСП — обратитесь к администратору ОСП' },
@@ -62,6 +63,7 @@ export async function orgRegistryProblemTx(tx, issuer) {
 
 export function createOrgs({ db, kcAdmin = null, issuer, sessions, userStatus = null, log = null, now = Date.now, options = {} }) {
   const o = { ...ORGS_DEFAULTS, ...options }
+  const grants = createAccessGrants({ sessions })
   let present = null // таблицы есть (true — навсегда; false — перепроверка раз в минуту)
   let presentAt = 0
   let refreshing = null
@@ -77,14 +79,15 @@ export function createOrgs({ db, kcAdmin = null, issuer, sessions, userStatus = 
   }
 
   // ── Решение по организации ──────────────────────────────────────────────────────────────────────────────────────
-  // Внутри транзакции вызывающего; оставляет отметку 'auth'. Блокирует организацию до конца транзакции.
-  async function resolveTx(tx, orgIds) {
+  // Внутри транзакции вызывающего; оставляет отметку 'auth'. Блокирует организацию до конца транзакции; lock: false — без блокировок
+  // (служебная проверка допуска в транзакции только для чтения: FOR SHARE там запрещён, а решение ничего не меняет).
+  async function resolveTx(tx, orgIds, { lock = true } = {}) {
     const ids = [...new Set((orgIds || []).map((x) => String(x).toLowerCase()))]
     if (!ids.length) return { result: 'none', orgId: null }
     if (ids.length > 1) return { result: 'ambiguous', orgId: null, orgIds: ids }
     const orgId = ids[0]
     await tx.mark('auth')
-    await lockOrgsTx(tx, issuer, [orgId])
+    if (lock) await lockOrgsTx(tx, issuer, [orgId])
     const org = (await tx.query('select su10_org_id, kind, name, state from osp_auth.su10_orgs where issuer = $1 and su10_org_id = $2',
       [issuer, orgId])).rows[0]
     if (!org) return { result: 'unknown', orgId }
@@ -93,7 +96,7 @@ export function createOrgs({ db, kcAdmin = null, issuer, sessions, userStatus = 
     const link = (await tx.query('select counterparty_id from osp_auth.org_links where issuer = $1 and su10_org_id = $2', [issuer, orgId])).rows[0]
     if (!link) return { result: 'unmapped', orgId, kind: 'contractor' }
     await tx.mark('internal')
-    const cp = (await tx.query('select id, status::text as status, deleted_at from public.counterparties where id = $1 for share',
+    const cp = (await tx.query(`select id, status::text as status, deleted_at from public.counterparties where id = $1${lock ? ' for share' : ''}`,
       [link.counterparty_id])).rows[0]
     await tx.mark('auth')
     if (!cp || cp.deleted_at || cp.status === 'blacklist') return { result: 'unmapped', orgId, kind: 'contractor', blocked: true }
@@ -113,49 +116,74 @@ export function createOrgs({ db, kcAdmin = null, issuer, sessions, userStatus = 
     await Promise.race([refreshRegistry({ throttle: true }).catch((err) => log?.warn({ code: err?.code }, 'org registry refresh')), wait])
   }
 
-  // Применить итог к учётке портала. Внутри транзакции вызывающего (отметки ставит сама). via — login | recheck.
-  // → { ok: true, changed?: true, result } | { ok: false, error: 'unmapped' | 'denied', result }
-  async function applyTx(tx, { userId, subject, orgIds, via }) {
-    if (!(await tableReadyTx(tx))) return { ok: true, result: { result: 'disabled' } }
-    await recordTx(tx, subject, orgIds)
-    const r = await resolveTx(tx, orgIds)
+  // Решение по роли учётки и организации — одно для входа, перепроверки и служебной проверки допуска (verdictTx).
+  // lockRows: организация под advisory-замком, контрагент FOR SHARE, строка роли FOR UPDATE; false — чтение без блокировок.
+  // Оставляет отметку 'internal' (подрядчик, сотрудник своей организации) или 'auth' (исключение, отказ сотрудника).
+  // → { r, role, kind: 'contractor' | 'employee', verdict: 'ok' | 'exception' | 'change' | 'deny' }
+  async function decideTx(tx, { userId, subject, orgIds, lockRows }) {
+    const r = await resolveTx(tx, orgIds, { lock: lockRows })
     await tx.mark('internal')
-    const role = (await tx.query('select role, counterparty_id, counterparty_source from public.user_roles where user_id = $1 for update', [userId])).rows[0]
+    const role = (await tx.query(`select role, counterparty_id, counterparty_source from public.user_roles where user_id = $1${lockRows ? ' for update' : ''}`, [userId])).rows[0]
     const contractor = Boolean(role && (role.role === 'contractor' || role.counterparty_id))
-
     if (contractor) {
-      if (r.result === 'counterparty') {
-        if (role.counterparty_id === r.counterpartyId) {
-          if (role.counterparty_source !== 'su10') {
-            await tx.query(`update public.user_roles set counterparty_source = 'su10' where user_id = $1`, [userId])
-          }
-          return { ok: true, result: r }
-        }
-        // Другой контрагент: триггер базы закроет все сессии; кэш сессий этой службы — сразу.
-        await tx.query(`update public.user_roles set counterparty_id = $2, counterparty_source = 'su10' where user_id = $1`, [userId, r.counterpartyId])
-        await sessions.revokeAllInTx(tx, userId, 'org_changed')
-        userStatus?.forget?.(userId)
-        await tx.mark('auth')
-        await event(tx, userId, 'org.change', { from: role.counterparty_id || null, to: r.counterpartyId, org: r.orgId, via })
-        return { ok: true, changed: true, result: r }
-      }
-      await sessions.revokeAllInTx(tx, userId, 'org_denied')
-      await tx.mark('auth')
-      await event(tx, userId, 'org.denied', { as: 'contractor', result: r.result, org: r.orgId || null, via })
-      return { ok: false, error: 'unmapped', result: r }
+      const verdict = r.result !== 'counterparty' ? 'deny' : role.counterparty_id === r.counterpartyId ? 'ok' : 'change'
+      return { r, role, kind: 'contractor', verdict }
     }
-
-    if (r.result === 'own') return { ok: true, result: r }
+    if (r.result === 'own') return { r, role, kind: 'employee', verdict: 'ok' }
     await tx.mark('auth')
     if (r.result !== 'ambiguous') {
       const exc = (await tx.query('select su10_org_id from osp_auth.org_exceptions where issuer = $1 and subject = $2', [issuer, subject])).rows[0]
-      if (exc && (exc.su10_org_id || null) === (r.orgId || null)) return { ok: true, result: r, exception: true }
+      if (exc && (exc.su10_org_id || null) === (r.orgId || null)) return { r, role, kind: 'employee', verdict: 'exception' }
     }
+    return { r, role, kind: 'employee', verdict: 'deny' }
+  }
+
+  // Применить итог к учётке портала. Внутри транзакции вызывающего (отметки ставит сама). via — login | recheck.
+  // Порядок блокировок (src/lib/auth/accessGrants.js): связь СУ-10 — первой, затем организация, контрагент и строка роли. Вход
+  // и перепроверка берут одну и ту же связь, поэтому отзыв допуска ниже не встаёт между ними в обратном порядке.
+  // Отказ закрывает ещё и допуск СУ-10 связи (accessGrants.revokeGrantTx); смена контрагента — только при перепроверке
+  // (при входе сессия новая и уже с новым контрагентом, допуск восстанавливает сам вход).
+  // → { ok: true, changed?: true, result } | { ok: false, error: 'unmapped' | 'denied', result }
+  async function applyTx(tx, { userId, subject, orgIds, via }) {
+    if (!(await tableReadyTx(tx))) return { ok: true, result: { result: 'disabled' } }
+    const link = await readGrantTx(tx, issuer, subject, { lock: 'update' })
+    await recordTx(tx, subject, orgIds)
+    const { r, role, kind, verdict } = await decideTx(tx, { userId, subject, orgIds, lockRows: true })
+
+    if (verdict === 'ok' || verdict === 'exception') {
+      if (kind === 'contractor' && role.counterparty_source !== 'su10') {
+        await tx.query(`update public.user_roles set counterparty_source = 'su10' where user_id = $1`, [userId])
+      }
+      return verdict === 'exception' ? { ok: true, result: r, exception: true } : { ok: true, result: r }
+    }
+
+    if (verdict === 'change') {
+      // Другой контрагент: триггер базы закроет все сессии; кэш сессий этой службы — сразу.
+      await tx.query(`update public.user_roles set counterparty_id = $2, counterparty_source = 'su10' where user_id = $1`, [userId, r.counterpartyId])
+      await sessions.revokeAllInTx(tx, userId, 'org_changed')
+      if (link && via !== 'login') await grants.revokeGrantTx(tx, issuer, subject, 'org_changed')
+      userStatus?.forget?.(userId)
+      await tx.mark('auth')
+      await event(tx, userId, 'org.change', { from: role.counterparty_id || null, to: r.counterpartyId, org: r.orgId, via })
+      return { ok: true, changed: true, result: r }
+    }
+
+    // Отказ: подрядчик без действующей связи или сотрудник не в своей организации без исключения.
     await tx.mark('internal')
     await sessions.revokeAllInTx(tx, userId, 'org_denied')
+    if (link) await grants.revokeGrantTx(tx, issuer, subject, 'org_denied')
     await tx.mark('auth')
-    await event(tx, userId, 'org.denied', { as: 'employee', result: r.result, org: r.orgId || null, via })
-    return { ok: false, error: 'denied', result: r }
+    await event(tx, userId, 'org.denied', { as: kind, result: r.result, org: r.orgId || null, via })
+    return { ok: false, error: kind === 'contractor' ? 'unmapped' : 'denied', result: r }
+  }
+
+  // Организация учётки — только решение, без записи и блокировок (служебная проверка допуска воркера, accessGrants.checkSubjectAccess):
+  // то же правило, что у входа. Годен только полный «ok» (или исключение суперадминистратора); смена контрагента подрядчика — отказ:
+  // его сессии вход закрыл бы. Внутри транзакции, в том числе только для чтения. → { ok, verdict, result }
+  async function verdictTx(tx, { userId, subject, orgIds }) {
+    if (!(await tableReadyTx(tx))) return { ok: true, verdict: 'disabled', result: 'disabled' }
+    const { r, verdict } = await decideTx(tx, { userId, subject, orgIds, lockRows: false })
+    return { ok: verdict === 'ok' || verdict === 'exception', verdict, result: r.result }
   }
 
   // Организация учётки из токена — для показа администратору (заявки, вкладка). Внутри транзакции вызывающего; оставляет 'auth'.
@@ -417,7 +445,7 @@ export function createOrgs({ db, kcAdmin = null, issuer, sessions, userStatus = 
   }
 
   return {
-    enabled, resolveTx, applyTx, recordTx, describeSubjectsTx, applyOnRecheck, ensureKnown, refreshRegistry, afterSync, subjectOrgs, fullSync, employeesNotInOwn,
+    enabled, resolveTx, applyTx, verdictTx, recordTx, describeSubjectsTx, applyOnRecheck, ensureKnown, refreshRegistry, afterSync, subjectOrgs, fullSync, employeesNotInOwn,
     revokeCounterpartyUsersTx, lockOrgsTx: (tx, ids) => lockOrgsTx(tx, issuer, ids), lastRefresh: () => lastRefresh,
     configured: () => Boolean(kcAdmin), issuer, owner: randomUUID(), options: o,
   }

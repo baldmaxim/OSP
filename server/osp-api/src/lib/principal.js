@@ -101,7 +101,12 @@ export function createPrincipalResolver({ mode, verifyBearer, sessions, userStat
     }
     return {
       kind: 'user', source: session.authSource === 'keycloak' ? 'keycloak' : 'own', user: { id: session.userId, email: session.email },
-      session: { token: cookie.value, idHash: session.idHash, csrf: session.csrf, mustChange: session.mustChange, authSource: session.authSource },
+      // kcIssuer, kcSubject — учётка СУ-10 сессии (для допуска, accessGrants): у парольной сессии их нет.
+      session: {
+        token: cookie.value, idHash: session.idHash, csrf: session.csrf, mustChange: session.mustChange, authSource: session.authSource,
+        kcIssuer: session.authSource === 'keycloak' ? session.kcIssuer ?? null : null,
+        kcSubject: session.authSource === 'keycloak' ? session.kcSubject ?? null : null,
+      },
       roleRow: row,
     }
   }

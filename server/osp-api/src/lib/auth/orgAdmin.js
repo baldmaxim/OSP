@@ -7,6 +7,7 @@
 //
 // Подсказки «какой это контрагент» — src/lib/orgMatch.js; это подсказки, решает администратор.
 import { lockOrgsTx, isUuid, REGISTRY_META } from './orgs.js'
+import { createAccessGrants } from './accessGrants.js'
 import { buildIndex, candidatesFor, confidentCandidate, searchCounterparties, namesAgree, nameKey, softInn } from '../orgMatch.js'
 import { isValidInn, isPublicMailDomain } from '../../shared/contractorSignupRules.js'
 
@@ -32,6 +33,7 @@ const rollbackWith = (result) => Object.assign(new Error('org admin: rollback'),
 
 export function createOrgAdmin({ db, orgs, issuer, sessions, userStatus = null, log = null, now = Date.now, cacheMs = 60_000 }) {
   let cpCache = null // { at, list } — живые контрагенты для подсказок
+  const grants = createAccessGrants({ sessions })
 
   const event = (tx, userId, kind, detail) =>
     tx.query('insert into osp_auth.events (user_id, kind, detail) values ($1, $2, $3)', [userId, kind, JSON.stringify(detail)])
@@ -346,13 +348,11 @@ export function createOrgAdmin({ db, orgs, issuer, sessions, userStatus = null, 
       await tx.mark('auth')
       const r = await tx.query('delete from osp_auth.org_exceptions where issuer = $1 and subject = $2 returning su10_org_id', [issuer, sub])
       if (!r.rows.length) return fail('exceptionNotFound')
-      const user = (await tx.query('select user_id from osp_auth.identity_links where issuer = $1 and subject = $2', [issuer, sub])).rows[0]
-      let revoked = 0
-      if (user) {
-        await tx.mark('internal')
-        revoked = await sessions.revokeKeycloakInTx(tx, user.user_id, 'org_exception_removed')
-        userStatus?.forget?.(user.user_id)
-      }
+      // Исключение снято: допуск СУ-10 связи закрывается (revokeGrantTx — со всеми сессиями СУ-10 пользователя), как раньше
+      // закрывались одни сессии. Строка связи берётся под замок здесь; организаций и ролей эта транзакция не блокирует.
+      const closed = await grants.revokeGrantTx(tx, issuer, sub, 'org_exception_removed')
+      const revoked = closed?.sessions ?? 0
+      if (closed) userStatus?.forget?.(closed.userId)
       await tx.mark('auth')
       await event(tx, null, 'org.exception.remove', { subject: sub, by: actor.userId, revoked })
       return { ok: true, revoked }
