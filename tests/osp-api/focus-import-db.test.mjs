@@ -644,35 +644,36 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.deepEqual((await tick).outcomes, ['lost'])
     })
 
-    it('задание сотрудника в apply (до воркера S3): отказ owner_unsupported, файл очищен, карточки и журнал не тронуты; итог читает владелец', async () => {
+    it('задание сотрудника без права в apply: отказ actor_forbidden, файл очищен, карточки и журнал не тронуты; итог читает владелец (права, допуск СУ-10 и порядок блокировок — tests/osp-api/focus-import-actor.test.mjs)', async () => {
       const ctx = makeFocus()
-      for (const owner of [userOwner(userA), ssoOwner(userB)]) {
-        const card = await seedCard()
-        const auditBefore = await countAudit()
-        const { jobId, stats, job } = await importFile(ctx, { rows: [fileRow({ inn: card.inn })], owner })
-        assert.deepEqual(stats.outcomes, ['failed'])
-        assert.equal(job.status, 'failed')
-        assert.equal(job.errorCode, 'owner_unsupported')
-        assert.equal(job.result, null)
-        const raw = await jobRow(jobId)
-        assert.equal(raw.file_bytes, null, 'файл очищен')
-        assert.equal(raw.lease_token, null)
-        assert.ok(raw.retain_until > raw.finished_at)
-        assert.equal((await cardRow(card.id)).focus_data, null, 'карточка не записана')
-        assert.equal(await countAudit(), auditBefore, 'в журнале базы записей о карточках нет')
-        assert.equal(await ctx.focus.getJob({ owner: apiKey(keyId), jobId }), null, 'чужой ключ итога не видит')
-      }
+      const card = await seedCard()
+      const auditBefore = await countAudit()
+      const { jobId, stats, job } = await importFile(ctx, { rows: [fileRow({ inn: card.inn })], owner: userOwner(userA) })
+      assert.deepEqual(stats.outcomes, ['failed'])
+      assert.equal(job.status, 'failed')
+      assert.equal(job.errorCode, 'actor_forbidden', 'у учётки нет строки ролей и права «Контрагенты»')
+      assert.equal(job.result, null)
+      const raw = await jobRow(jobId)
+      assert.equal(raw.file_bytes, null, 'файл очищен')
+      assert.equal(raw.lease_token, null)
+      assert.ok(raw.retain_until > raw.finished_at)
+      assert.equal((await cardRow(card.id)).focus_data, null, 'карточка не записана')
+      assert.equal(await countAudit(), auditBefore, 'в журнале базы записей о карточках нет')
+      assert.equal(await ctx.focus.getJob({ owner: apiKey(keyId), jobId }), null, 'чужой ключ итога не видит')
     })
 
-    it('задание ключа API в apply — как прежде: succeeded; соседнее задание сотрудника закрывается отказом, не мешая ему', async () => {
+    it('задание ключа API в apply — как прежде: succeeded, служебная операция без автора; соседнее задание сотрудника без права закрывается отказом, не мешая ему', async () => {
       const ctx = makeFocus()
       const card = await seedCard()
       const user = await put(ctx.focus, { ...mk(), owner: userOwner(userA) })
       const key = await put(ctx.focus, { rows: [fileRow({ inn: card.inn })] })
       assert.deepEqual((await ctx.worker.tick()).outcomes.slice().sort(), ['failed', 'succeeded'], 'такт разбирает очередь до конца: оба задания')
-      assert.equal((await jobRow(user.jobId)).error_code, 'owner_unsupported')
+      assert.equal((await jobRow(user.jobId)).error_code, 'actor_forbidden')
       assert.equal((await jobRow(key.jobId)).status, 'succeeded')
       assert.ok((await cardRow(card.id)).focus_data)
+      const audit = (await q(`select actor, actor_name from osp_private.data_audit_log where table_name = 'counterparties' and row_id = $1 and op = 'UPDATE' order by id desc limit 1`, [card.id]))[0]
+      assert.equal(audit.actor, null, 'ключ API пишет служебной операцией: автора нет')
+      assert.match(audit.actor_name, /служебная операция/)
     })
   })
 

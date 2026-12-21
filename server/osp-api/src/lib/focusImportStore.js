@@ -4,7 +4,7 @@
 //
 //   Владелец задания — owner: { type: 'apiKey', id } | { type: 'user', id, authSource, kcIssuer?, kcSubject?, accessGrant? }
 //   (authSource — как у сессии: 'password' | 'keycloak'; для 'keycloak' нужны kcIssuer, kcSubject и accessGrant, для 'password' их нет).
-//   const store = createFocusImportStore({ db, gate, isReadOnly, now, options })
+//   const store = createFocusImportStore({ db, gate, isReadOnly, now, options, access })
 //   await store.enqueue({ owner, idempotencyKey|null, fileName, reportDate, bytes, sha256 }, { signal }) → { status: 'created'|'existing', jobId }
 //   await store.getJob({ owner, jobId, skipsAfter, skipsLimit })  → задание владельца или null (чужое и просроченное по сроку хранения — «не найдено»)
 //   await store.findJobByKey({ owner, idempotencyKey })           → { jobId, status } | null (в пределах владельца и срока хранения; приём может быть выключен)
@@ -12,15 +12,27 @@
 //   дальше — для воркера: hasWork, claim (отдаёт owner), apply, fail, requeue, extendLease, cleanup, outcome
 //
 // Ошибки — FocusImportError с машинным кодом (см. FOCUS_IMPORT_ERRORS). Всё, что пишется в базу, идёт через db.write(null, …):
-// служебная операция без пользователя; каждая запись воркера проверяет статус running, свой токен и действующий срок захвата по
-// clock_timestamp() базы; барьер записи (файл-переключатель) перечитывается без кэша перед записью и после последней SQL-команды
-// перед COMMIT (isReadOnly({ fresh: true })), чтобы файл, созданный сразу после последнего DML, откатил транзакцию.
+// служебная операция без пользователя; исключение — применение задания сотрудника: карточки пишутся от имени владельца (db.write(who, …),
+// auth.uid() в журнале базы — автор), а таблица заданий и права — под отметкой internal; каждая запись воркера проверяет статус running,
+// свой токен и действующий срок захвата по clock_timestamp() базы; барьер записи (файл-переключатель) перечитывается без кэша перед записью и
+// после последней SQL-команды перед COMMIT (isReadOnly({ fresh: true })), чтобы файл, созданный сразу после последнего DML, откатил транзакцию.
+//
+// Задание сотрудника применяется, только пока у владельца ДЕЙСТВУЮТ права (этап 3, план §2 п. 2–4): право «Контрагенты: изменение» и учётка —
+// по свежему чтению базы под совместными блокировками строк; для входа через СУ-10 ещё допуск связи (идентификатор допуска из задания) и ответ
+// СУ-10 «жив» (служебная проверка до блокировки реестра, access.check). Подтверждённый отказ терминален: failed/actor_forbidden, файл очищен,
+// карточки не тронуты. Временный сбой (СУ-10 не ответил, блокировка занята) — штатный отложенный повтор, задание не закрывается. Выход из
+// системы и конец сессии на уже принятое задание не влияют: решают права и допуск учётки.
+// Коды итога задания сотрудника (errorCode): actor_forbidden (права или допуск не действуют), apply_unavailable / apply_busy (лимит отложений
+// исчерпан: СУ-10 или база недоступны / блокировки заняты), apply_failed, а также общие для всех владельцев — file_corrupted,
+// attempts_exhausted, коды разбора файла. api_key_invalid — только у заданий ключей API.
 // Даты и время из базы читаются только через to_char (ISO): вид date::text и timestamptz зависит от DateStyle сеанса (German, SQL, DMY…), а
 // актуальность отчёта решается сравнением строк «ГГГГ-ММ-ДД», и драйвер разбирает лишь ISO-вид времени.
 // Журнал сервера: без ключа, байтов файла, значений ячеек и ИНН — только id задания, коды и счётчики.
 import crypto from 'node:crypto'
 import { DB_COMMIT_UNCERTAIN } from './db.js'
 import { moscowToday } from './apiKeys.js'
+import { readGrantTx, CHECK_TIMEOUT_MS } from './auth/accessGrants.js'
+import { rightsFromRow } from './sectionRights.js'
 import { FOCUS_PARSE_LIMITS, reconcileRows, prepareRows, safeFileName } from './focus/index.js'
 
 export const FOCUS_IMPORT_ERRORS = Object.freeze({
@@ -33,6 +45,7 @@ export const FOCUS_IMPORT_ERRORS = Object.freeze({
   invalid_request: 'Неверные данные постановки',
   api_key_invalid: 'Ключ API не действует или у него нет права на импорт',
   user_invalid: 'Учётная запись сотрудника не найдена',
+  access_unavailable: 'Допуск сотрудника в СУ-10 проверить сейчас нельзя (служебный канал недоступен или срок вышел): применение отложено',
   lease_lost: 'Захват задания потерян: статус, токен или срок уже не те',
   commit_uncertain: 'Результат записи неизвестен (потеряно подтверждение COMMIT)',
 })
@@ -64,6 +77,8 @@ export const FOCUS_IMPORT_DEFAULTS = Object.freeze({
   candidateChunk: 5000, // ИНН в одном запросе кандидатов
   cleanupBatch: 200,
   maxSkipsPage: 1000,
+  accessReserveMs: 30_000, // запас срока захвата на транзакцию применения после проверки допуска в СУ-10
+  accessMinCheckMs: 1_000, // меньше — проверку не начинают, задание откладывается
 })
 
 // Нет таблицы, столбца или схемы: образ выложен до migrate (или после отката).
@@ -92,6 +107,9 @@ const KEY_LOCK = `select id from osp_private.api_keys
 // блокировки (при ожидании отзыв перечитывается, а время — нет), и ключ, истёкший в полночь за время ожидания, прошёл бы.
 const KEY_TERM = `select (expires_on is null or expires_on >= (clock_timestamp() at time zone 'Europe/Moscow')::date) as ok
   from osp_private.api_keys where id = $1`
+// Права владельца задания: раздел и наличие таблиц (в учебных базах тестов их может не быть — как в sectionRights.js).
+const RIGHTS_SECTION = 'counterparties'
+const RIGHTS_TABLES = `select to_regclass('public.role_permissions') is not null as rp, to_regclass('public.superadmins') is not null as sa`
 const ISO_DATE = (col) => `to_char(${col}, 'YYYY-MM-DD')`
 const ISO_TS = (col) => `to_char(${col} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
 
@@ -151,7 +169,9 @@ const ownerOfRow = (row) => (row.api_key_id
   ? { type: 'apiKey', id: row.api_key_id }
   : { type: 'user', id: row.user_id, authSource: row.owner_auth_source, kcIssuer: row.owner_kc_issuer, kcSubject: row.owner_kc_subject, accessGrant: row.owner_access_grant })
 
-export function createFocusImportStore({ db, gate, isReadOnly = () => false, now = Date.now, log = null, options = {} }) {
+// access — для заданий сотрудников со входом через СУ-10 (создаёт createFocusImport; без него такие задания откладываются, а не применяются):
+//   { grants: createAccessGrants({ sessions }), check({ issuer, subject, userId, timeoutMs }) → 'allowed' | 'denied' | 'unavailable' }
+export function createFocusImportStore({ db, gate, isReadOnly = () => false, now = Date.now, log = null, options = {}, access = null }) {
   if (!db || !gate) throw new Error('focusImportStore: нужны db и gate')
   const o = { ...FOCUS_IMPORT_DEFAULTS, ...options }
   // Ключ может быть записью с блокировкой FOR SHARE на всё время транзакции, поэтому берётся и в постановке, и в применении одним порядком:
@@ -451,43 +471,124 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
     return [...found.values()]
   }
 
-  // Задание сотрудника до воркера шага S3 этапа 3 (применение со свежими правами сотрудника, допуском СУ-10 и автором записи): ПРОМЕЖУТОЧНОЕ,
-  // не выпускается. Задание закрывается отказом owner_unsupported с очисткой файла, карточки не трогаются. Заменяется веткой S3 в apply.
-  // Для S3: удаление учётки (каскад по user_id) держит строку учётки и ждёт строку задания, а применение держит строку задания; поэтому после
-  // неё нельзя ждать блокировку auth.users, прав и ролей — только читать без блокировки или брать FOR SHARE NOWAIT (иначе взаимная блокировка 40P01,
-  // которую guarded переводит в штатный busy, но лучше её не создавать).
-  async function refuseUnsupportedOwner(tx, job) {
-    const own = (await tx.query(`select id from ${JOBS} where id = $1 and ${LEASE_OK} for update`, [job.id, job.leaseToken])).rowCount
-    if (!own) throw new FocusImportError('lease_lost')
-    if (!(await failInTx(tx, job, 'owner_unsupported'))) throw new FocusImportError('lease_lost')
+  // ── Задание сотрудника: допуск и права владельца ───────────────────────────────────────────────────────
+  // Закрыть задание отказом владельцу (терминально): файл очищен, карточки не тронуты. lease_lost — захват уже не наш (в том числе задание
+  // исчезло вместе с учёткой: каскад по user_id).
+  async function refuseOwner(job, code) {
+    if (!(await fail(job, code))) throw new FocusImportError('lease_lost')
+    return { outcome: 'failed', code }
+  }
+
+  // Допуск связи, прочитанный ДО проверки в СУ-10 (без блокировок), остаток срока захвата по часам базы и сама служебная проверка — вне
+  // транзакции записи: сеть не держит ни реестр карточек, ни строку задания. Решения:
+  //   • связи нет, она другого пользователя, допуск закрыт или идентификатор не тот, что при постановке → actor_forbidden сразу (СУ-10 не спрашиваем:
+  //     допуск, закрытый отзывом, после возврата доступа не оживает; новое задание ставится при новом допуске);
+  //   • СУ-10 ответил «нет» → СНАЧАЛА фиксируется отзыв (revokeGrantTx в своей транзакции, expectedGrant — допуск, прочитанный до проверки:
+  //     запоздалый ответ допуск, восстановленный входом за время проверки, не закрывает, stale), потом actor_forbidden;
+  //   • СУ-10 не ответил (нет канала, срок, сбой) → access_unavailable: штатный отложенный повтор, задание не закрывается и допуск не трогается.
+  // → null (можно применять: решающая проверка — в транзакции применения) | результат отказа задания.
+  async function ssoPrecheck(job, owner, signal) {
+    requireOpen()
     barrier()
-    return { outcome: 'failed', code: 'owner_unsupported' }
+    const pre = await guarded(() => db.read(null, async (tx) => {
+      await tx.mark('internal')
+      const lease = (await tx.query(
+        `select floor(extract(epoch from (lease_expires_at - clock_timestamp())) * 1000)::bigint as left_ms from ${JOBS} where id = $1 and ${LEASE_OK}`,
+        [job.id, job.leaseToken])).rows[0]
+      if (!lease) return null
+      return { leftMs: Number(lease.left_ms), link: await readGrantTx(tx, owner.kcIssuer, owner.kcSubject) }
+    }, { signal }))
+    if (!pre) throw new FocusImportError('lease_lost')
+    const link = pre.link
+    if (!grantHolds(link, owner)) return refuseOwner(job, 'actor_forbidden')
+    // Срок проверки вписан в остаток захвата: после неё должна поместиться транзакция применения.
+    const timeoutMs = Math.min(CHECK_TIMEOUT_MS, pre.leftMs - o.accessReserveMs)
+    if (!access?.check || !(timeoutMs >= o.accessMinCheckMs)) throw new FocusImportError('access_unavailable')
+    const verdict = await access.check({ issuer: owner.kcIssuer, subject: owner.kcSubject, userId: owner.id, timeoutMs })
+    if (verdict === 'allowed') return null
+    if (verdict !== 'denied') throw new FocusImportError('access_unavailable')
+    const revoked = await guarded(() => db.write(null, async (tx) => {
+      await tx.mark('auth')
+      return access.grants.revokeGrantTx(tx, owner.kcIssuer, owner.kcSubject, 'sso_access_revoked', { expectedGrant: link.grant })
+    }, { signal }))
+    log?.warn?.({ job: job.id, closed: revoked?.stale ? false : Boolean(revoked) }, 'focus import: СУ-10 не подтвердил доступ сотрудника, задание закрыто')
+    return refuseOwner(job, 'actor_forbidden')
+  }
+
+  // Допуск связи действует для этого задания: связь есть, принадлежит владельцу, не закрыта (revokedAt === null), идентификатор допуска — тот,
+  // что запомнило задание (правило потребителей, accessGrants.js).
+  const grantHolds = (link, owner) => Boolean(link) && link.userId === owner.id && link.revokedAt === null
+    && String(owner.accessGrant).toLowerCase() === link.grant
+
+  // Права владельца на изменение карточек — СВЕЖИМ чтением базы (не из кэша sectionRights: его срок до 30 с), по правилам osp_can / sectionRights
+  // (rightsFromRow). Строки, дающие право (роль и учётка, права роли, запись суперадминистратора), берутся FOR SHARE NOWAIT: отзыв и правка прав ждут
+  // конца транзакции применения (после коммита отзыв законен), занятая такой правкой строка — 55P03 → отложенный повтор. Блокировку НЕ ждём:
+  // применение держит строку задания, а удаление учётки каскадом держит учётку и ждёт эту строку. Отметка internal — на входе и на выходе.
+  async function mayEditCounterpartiesTx(tx, userId) {
+    await tx.mark('internal')
+    const t = (await tx.query(RIGHTS_TABLES)).rows[0]
+    const roles = (await tx.query('select role, counterparty_id, is_approved, is_blocked from public.user_roles where user_id = $1 for share nowait', [userId])).rows
+    const row = roles.length === 1 ? { ...roles[0], perms: {} } : null
+    if (row && t.rp) {
+      for (const p of (await tx.query(
+        `select section, coalesce(can_view, false) as v, coalesce(can_edit, false) as e from public.role_permissions
+          where role = $1 and section = $2 for share nowait`, [row.role, RIGHTS_SECTION])).rows) row.perms[p.section] = [p.v === true, p.e === true]
+    }
+    const superadmin = t.sa ? (await tx.query('select 1 from public.superadmins where user_id = $1 for share nowait', [userId])).rowCount > 0 : false
+    return rightsFromRow(row, superadmin)?.can(RIGHTS_SECTION, 'edit') === true
+  }
+
+  // Решающая проверка владельца в транзакции применения (после блокировки реестра и строки задания): для входа через СУ-10 — связь FOR SHARE NOWAIT
+  // и допуск (порядок блокировок: связь, затем роль и права), затем права. false — подтверждённый отказ (задание закрывается actor_forbidden).
+  async function ownerMayApplyTx(tx, owner) {
+    if (owner.authSource === 'keycloak') {
+      if (!grantHolds(await readGrantTx(tx, owner.kcIssuer, owner.kcSubject, { lock: 'share' }), owner)) return false
+    }
+    return mayEditCounterpartiesTx(tx, owner.id)
   }
 
   // Применение разобранного файла одной транзакцией: пакет карточек, итог задания и очистка файла публикуются вместе.
-  // → { outcome: 'succeeded', counts } | { outcome: 'failed', code } (ключ перестал действовать — задание закрыто, карточки не тронуты;
-  // у задания сотрудника — пока owner_unsupported, см. refuseUnsupportedOwner). job.owner — из claim.
-  // Ошибки: busy (не получена блокировка таблицы или занята строка карточки — повтор с задержкой), lease_lost, barrier, disabled,
-  // schema_missing, commit_uncertain.
+  // → { outcome: 'succeeded', counts } | { outcome: 'failed', code } (задание закрыто, карточки не тронуты: api_key_invalid — ключ перестал
+  // действовать; actor_forbidden — у сотрудника-владельца больше нет права или допуска). job.owner — из claim.
+  // Задание сотрудника: вход через СУ-10 — сначала проверка допуска и ответа СУ-10 до блокировки реестра (ssoPrecheck), затем в транзакции —
+  // связь, учётка и право под блокировками (ownerMayApplyTx); карточки пишутся от имени сотрудника (автор в журнале базы), таблица заданий и
+  // права читаются под отметкой internal.
+  // Ошибки: busy (не получена блокировка таблицы, связи или прав, занята строка карточки — повтор с задержкой), access_unavailable (СУ-10 не
+  // ответил — отложенный повтор), lease_lost, barrier, disabled, schema_missing, commit_uncertain.
   async function apply(job, parsed, { signal } = {}) {
     const owner = normalizeFocusOwner(job?.owner)
     const { matchableInns } = prepareRows(parsed.rows)
-    const run = () => db.write(null, async (tx) => {
+    if (owner.type === 'user' && owner.authSource === 'keycloak') {
+      const refused = await ssoPrecheck(job, owner, signal)
+      if (refused) return refused
+    }
+    const who = owner.type === 'user' ? { userId: owner.id, email: '' } : null
+    const run = () => db.write(who, async (tx) => {
       requireOpen()
       barrier()
+      // С пользователем транзакция начинается под отметкой «от имени вошедшего»; задания, права и связи читаются служебно, а автор записи в
+      // журнале базы — auth.uid() из контекста транзакции.
+      if (who) await tx.mark('internal')
       // Таблица закрывается от вставок, правок и удалений на время сверки и записи; чтение остаётся. Ожидание ограничено.
       await tx.query("select set_config('lock_timeout', $1, true)", [String(o.lockWaitMs)])
-      // Задание сотрудника: до блокировки таблицы карточек (она ему не нужна), под одной блокировкой своей строки.
-      if (owner.type !== 'apiKey') return refuseUnsupportedOwner(tx, job)
       await tx.query('lock table public.counterparties in share row exclusive mode')
       // Строка задания: захват должен быть действующим на момент получения блокировок (часы базы).
       const own = (await tx.query(`select id from ${JOBS} where id = $1 and ${LEASE_OK} for update`, [job.id, job.leaseToken])).rowCount
       if (!own) throw new FocusImportError('lease_lost')
-      // Ключ: срок (московский день по clock_timestamp()), отзыв, удаление и право на импорт — после взятия блокировки.
-      if (!(await keyAllowed(tx, owner.id))) {
-        if (!(await failInTx(tx, job, 'api_key_invalid'))) throw new FocusImportError('lease_lost')
+      if (owner.type === 'apiKey') {
+        // Ключ: срок (московский день по clock_timestamp()), отзыв, удаление и право на импорт — после взятия блокировки.
+        if (!(await keyAllowed(tx, owner.id))) {
+          if (!(await failInTx(tx, job, 'api_key_invalid'))) throw new FocusImportError('lease_lost')
+          barrier()
+          return { outcome: 'failed', code: 'api_key_invalid' }
+        }
+      } else if (!(await ownerMayApplyTx(tx, owner))) {
+        // Сотрудник: права и допуск проверены после блокировки реестра и держатся (FOR SHARE) до конца транзакции — отзыв, пришедший позже,
+        // ждёт коммита и законно не влияет на уже применённый пакет. Отказ окончателен: файл очищен, карточки не тронуты.
+        await tx.mark('internal')
+        if (!(await failInTx(tx, job, 'actor_forbidden'))) throw new FocusImportError('lease_lost')
         barrier()
-        return { outcome: 'failed', code: 'api_key_invalid' }
+        return { outcome: 'failed', code: 'actor_forbidden' }
       }
       // Журнал базы: записи об изменении карточек этой транзакции называют задание (osp.focus_import_job, миграция 20270401).
       await tx.query("select set_config('osp.focus_import_job', $1, true)", [job.id])

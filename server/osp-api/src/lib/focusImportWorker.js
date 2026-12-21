@@ -1,10 +1,10 @@
 // Фоновый воркер импорта «Контур.Фокус» внутри процесса osp-api (этап 2, план §4 пп. 2–6): берёт задания очереди, разбирает XLSX
 // в дочернем процессе и применяет отчёт к карточкам одной транзакцией (focusImportStore.apply).
 //
-//   const focus = createFocusImport({ db, isReadOnly, config: config.focusImport, log })
+//   const focus = createFocusImport({ db, isReadOnly, config: config.focusImport, log, kcAdmin, orgs, sessions })
 //   focus.start()                        // такт: первый через 3 с, далее каждые 5 с (реже — 30 с, пока импорт не может работать); wake() — сразу после постановки
 //   await focus.worker.tick()            // один такт (тесты)
-//   await focus.enqueue(…) / focus.getJob(…)   // для маршрутов; enqueue будит воркер
+//   await focus.enqueue(…) / focus.getJob(…) / focus.findJobByKey(…)   // для маршрутов; enqueue будит воркер
 //   await focus.stop()
 //
 // Что обещано (tests/osp-api/focus-import-db.test.mjs, focus-import-app.test.mjs):
@@ -20,14 +20,19 @@
 //     захвата продлевается) с паузами applyRetryDelaysMs; не помогло — задание уходит в очередь с отложением и ВОЗВРАТОМ попытки (бюджет попыток
 //     не тратится), число отложений ограничено (maxDeferrals, хранится в result задания до завершения): затем failed/apply_busy;
 //   • ошибка данных или ограничения базы при применении (SQLSTATE классов 22 и 23) — failed/apply_failed сразу, пакет откатился целиком;
+//   • задание сотрудника (этап 3) применяется, только пока у владельца действуют права и допуск: подтверждённый отказ (право снято, учётка
+//     выключена, допуск СУ-10 закрыт или сменён, СУ-10 ответил «нет») — failed/actor_forbidden сразу, файл очищен, карточки не тронуты (отзыв
+//     допуска фиксируется до отказа). Временный сбой (СУ-10 не ответил, связь или права заняты чужой правкой) — тот же отложенный повтор
+//     с возвратом попытки, что и занятые карточки; по исчерпании лимита отложений — failed/apply_unavailable (СУ-10) либо apply_busy;
 //   • прочие сбои применения не оставляют задание «висеть» до конца срока захвата: база недоступна (обрыв, перегрузка и т. п., см.
 //     unavailable) или импорт выключили — возврат в очередь с попыткой; обрывы связи расходуют тот же лимит отложений, что и занятые карточки,
-//     и по его исчерпании дают failed/apply_unavailable (занятые карточки — apply_busy); тайм-аут, взаимная блокировка, ошибка кода — повтор
-//     с задержкой, попытка НЕ возвращается (следующий захват — новая попытка), исчерпаны — failed/apply_failed. Исключение — барьер записи:
-//     писать нельзя, задание ждёт конца срока захвата;
+//     и по его исчерпании дают failed/apply_unavailable (занятые карточки — apply_busy); тайм-аут и ошибка кода — повтор с задержкой, попытка НЕ
+//     возвращается (следующий захват — новая попытка), исчерпаны — failed/apply_failed. Взаимная блокировка (40P01) хранилище переводит в busy
+//     (откат и отложенный повтор с возвратом попытки). Исключение — барьер записи: писать нельзя, задание ждёт конца срока захвата;
 //   • запись воркера допустима, только пока задание running, токен свой и срок не истёк; иначе попытка завершается локально;
 //   • журнал: id задания, коды и счётчики — без ключа, байтов, значений ячеек и ИНН.
 import { dbUnavailable } from './db.js'
+import { createAccessGrants, checkSubjectAccess } from './auth/accessGrants.js'
 import { WorkbookResourceError, withWorkbookResource } from './workbookResource.js'
 import { runFocusParseChild } from './focus/index.js'
 import { createFocusImportGate } from './focusImportGate.js'
@@ -56,6 +61,11 @@ export const FOCUS_WORKER_DEFAULTS = Object.freeze({
 // (OOM-killer контейнера) приходит как parse_crashed — это временный сбой.
 const TRANSIENT_PARSE = new Set(['parse_timeout', 'parse_crashed'])
 const silent = { info() {}, warn() {} }
+const DEFER_MESSAGES = Object.freeze({
+  busy: 'focus import: карточки или права заняты, применение отложено',
+  unavailable: 'focus import: база недоступна, применение отложено',
+  access: 'focus import: допуск сотрудника в СУ-10 проверить не удалось, применение отложено',
+})
 
 // База «недоступна» для применения — временная неготовность, а не вина файла: общий классификатор db.js (обрыв связи, реплика, остановка сервера) плюс
 // то, что он не охватывает, потому что для других модулей это обычная ошибка запроса: нехватка ресурсов сервера (класс 53: число подключений,
@@ -111,17 +121,17 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
   }
 
   // Отложение через очередь с возвратом попытки. Лимит отложений общий (result.deferrals); по исчерпании код называет причину последнего сбоя:
-  // apply_busy — карточки или таблица заняты, apply_unavailable — база недоступна.
+  // apply_busy — карточки, таблица, связь или права заняты, apply_unavailable — база или СУ-10 (проверка допуска сотрудника) недоступны.
   async function deferApply(job, kind = 'busy') {
     if (job.deferrals >= o.maxDeferrals) {
-      const code = kind === 'unavailable' ? 'apply_unavailable' : 'apply_busy'
+      const code = kind === 'busy' ? 'apply_busy' : 'apply_unavailable'
       const ok = await store.fail(job, code)
       logger.warn({ job: job.id, code, deferrals: job.deferrals, written: ok }, 'focus import: лимит отложений исчерпан, задание закрыто')
       return ok ? 'failed' : 'lost'
     }
     const delay = Math.min(o.deferralMaxMs, o.deferralBaseMs * 2 ** job.deferrals)
     const ok = await store.requeue(job, { delayMs: delay, refund: true, deferral: true })
-    logger.info({ job: job.id, kind, deferrals: job.deferrals + 1, delayMs: delay, written: ok }, kind === 'unavailable' ? 'focus import: база недоступна, применение отложено' : 'focus import: карточки заняты, применение отложено')
+    logger.info({ job: job.id, kind, deferrals: job.deferrals + 1, delayMs: delay, written: ok }, DEFER_MESSAGES[kind] ?? DEFER_MESSAGES.busy)
     return ok ? 'deferred' : 'lost'
   }
 
@@ -138,14 +148,15 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
     controller.signal.addEventListener('abort', done, { once: true })
   })
 
-  // Применение с повторами в процессе, пока карточка или таблица заняты («Обмен справочников» и др.): файл уже разобран и лежит в памяти,
-  // срок захвата продлевается отдельной записью с проверкой токена и срока. Не вышло — отложение через очередь (с новым разбором).
+  // Применение с повторами в процессе, пока карточка или таблица заняты («Обмен справочников» и др.) или СУ-10 не ответил на проверку допуска
+  // сотрудника: файл уже разобран и лежит в памяти, срок захвата продлевается отдельной записью с проверкой токена и срока. Не вышло — отложение
+  // через очередь (с новым разбором).
   async function applyWithRetries(job, parsed) {
     for (let i = 0; ; i++) {
       try {
         return await store.apply(job, parsed)
       } catch (err) {
-        if (err?.code !== 'busy' || i >= o.applyRetryDelaysMs.length || controller.signal.aborted) throw err
+        if ((err?.code !== 'busy' && err?.code !== 'access_unavailable') || i >= o.applyRetryDelaysMs.length || controller.signal.aborted) throw err
         if (!(await store.extendLease(job))) throw Object.assign(new Error('lease lost'), { code: 'lease_lost' })
         await pause(o.applyRetryDelaysMs[i])
         if (controller.signal.aborted) throw err
@@ -158,8 +169,8 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
   //     running до конца срока захвата, и попытка расходуется — редкий случай, повторять нечем;
   //   • база недоступна (unavailable) — вернуть задание с попыткой, если запись пройдёт (нет — срок захвата истечёт сам); общий лимит отложений;
   //   • импорт выключили (флаг, граница) — вернуть задание с попыткой: оно дождётся включения;
-  //   • прочее (тайм-аут команды, взаимная блокировка, ошибка кода) — повтор с задержкой; попытка не возвращается (следующий захват — новая
-  //     попытка): пока попытки есть, затем apply_failed.
+  //   • прочее (тайм-аут команды, ошибка кода) — повтор с задержкой; попытка не возвращается (следующий захват — новая попытка): пока
+  //     попытки есть, затем apply_failed. Взаимная блокировка (40P01) сюда не доходит: хранилище переводит её в busy (отложение с возвратом попытки).
   async function onApplyError(job, err) {
     if (err?.code === 'barrier' || err?.code === 'schema_missing') throw err
     const safe = async (write) => { try { return await write() } catch { return null } }
@@ -192,6 +203,7 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
       return res.outcome
     } catch (err) {
       if (err?.code === 'busy') return deferApply(job)
+      if (err?.code === 'access_unavailable') return deferApply(job, 'access')
       if (err?.code === 'lease_lost') {
         logger.warn({ job: job.id }, 'focus import: захват потерян, попытка завершена локально')
         return 'lost'
@@ -336,9 +348,20 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
 
 // Хранилище, граница выпуска и воркер вместе: то, что создаёт app.js и чем пользуются маршруты.
 //   config — config.focusImport + readOnlyFile: { enabled, capabilitiesFile, readOnlyFile }
-export function createFocusImport({ db, isReadOnly = () => false, config = {}, log = null, now = Date.now, parseChild, options = {} }) {
+//   Для заданий сотрудников со входом через СУ-10 (применение только при действующем допуске):
+//   kcAdmin — служебный клиент Admin API СУ-10 (createKcAdmin), orgs — createOrgs (правило организации), sessions — createSessions (отзыв сессий
+//   СУ-10 при закрытии допуска), issuer — настроенный издатель СУ-10 (задание другого издателя живьём не проверяется — откладывается).
+//   Чего нет — того канала нет: проверка недоступна, такое задание откладывается, а не применяется и не закрывается. access — готовое
+//   { grants, check } вместо сборки из kcAdmin/orgs/sessions (тесты).
+export function createFocusImport({ db, isReadOnly = () => false, config = {}, log = null, now = Date.now, parseChild, options = {}, kcAdmin = null, orgs = null, sessions = null, issuer = null, access = null }) {
   const gate = createFocusImportGate({ enabled: config.enabled, readOnlyFile: config.readOnlyFile, capabilitiesFile: config.capabilitiesFile })
-  const store = createFocusImportStore({ db, gate, isReadOnly, now, log, options: options.store })
+  const ssoAccess = access ?? (sessions ? {
+    grants: createAccessGrants({ sessions }),
+    check: (args) => (kcAdmin && orgs && (!issuer || issuer === args.issuer)
+      ? checkSubjectAccess({ db, orgs, kcAdmin, log, ...args })
+      : Promise.resolve('unavailable')),
+  } : null)
+  const store = createFocusImportStore({ db, gate, isReadOnly, now, log, options: options.store, access: ssoAccess })
   const worker = createFocusImportWorker({ store, gate, isReadOnly, log, now, parseChild, options: options.worker })
   // Срок захвата обязан покрывать разбор целиком и запас на применение: иначе живую попытку перехватит другая.
   if (store.options.leaseSeconds * 1000 < worker.options.parseTimeoutMs + 60_000) {
@@ -355,6 +378,7 @@ export function createFocusImport({ db, isReadOnly = () => false, config = {}, l
       return res
     },
     getJob: store.getJob,
+    findJobByKey: store.findJobByKey,
     // Воркер запускается и при выключенном импорте: он только убирает записи заданий и файлы по сроку хранения.
     start: () => worker.start(),
     stop: () => worker.stop(),

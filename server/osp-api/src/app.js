@@ -1010,6 +1010,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     const focusImport = createFocusImport({
       db, isReadOnly, log: app.log, now: deps.now,
       config: { ...config.focusImport, readOnlyFile: config.dbGateway?.readOnlyFile || '' },
+      kcAdmin, orgs, sessions, issuer: o.issuer || null, // задания сотрудников со входом СУ-10: допуск и ответ СУ-10 перед применением
       ...deps.focusImport,
     })
     if (focusImport.gate.enabled && !focusImport.gate.file) {
