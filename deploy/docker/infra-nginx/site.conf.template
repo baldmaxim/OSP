@@ -70,6 +70,7 @@ server {
 #@https     }
 #@https     # Загрузка выгрузки «Контур.Фокус» сотрудником портала (osp-api POST /api/counterparty-focus/imports): тот же порядок, что у пути выше — точный
 #@https     # location, тело до 25 МиБ потоком; сессию, защиту запроса, право и переключатели osp-api проверяет до чтения тела.
+#@https     # `location =` сравнивает путь без строки запроса: сюда же попадает и GET /imports?idempotencyKey= (поиск задания по ключу; тела у него нет).
 #@https     location = /api/counterparty-focus/imports {
 #@https         client_max_body_size 25m;
 #@https         client_body_timeout 120s;

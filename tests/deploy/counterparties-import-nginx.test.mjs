@@ -76,6 +76,14 @@ describe('пути загрузки «Контур.Фокус» на прокс�
     assert.ok(!/location\s+(?:\^~|~\*?)\s+\S*counterpart(?:ies|y-focus)/.test(inner), 'префикса или регулярного выражения для «Контрагентов» нет: они захватили бы и чтение')
   })
 
+  it('поиск задания по ключу (GET …/imports?idempotencyKey=) идёт точным блоком загрузки, а не общим /api/: `location =` сравнивает путь без строки запроса — так и описано в настройках', () => {
+    const raw = read('deploy', 'docker', 'web', 'site.conf')
+    assert.match(raw, /GET \/imports\?idempotencyKey=[^\n]*без строки запроса[^\n]*ЭТОТ блок/, 'комментарий называет блок, в который попадает поиск по ключу')
+    assert.ok(!/ход задания, GET \/imports\?idempotencyKey=\) идут общим блоком/.test(raw), 'прежняя неверная формулировка убрана')
+    // У точного блока нет ни префикса, ни регулярного выражения для запроса со строкой: решение принимает сам nginx (проверка на настоящем nginx — ниже).
+    assert.ok(!/location\s+(?:\^~|~\*?)\s+\S*counterparty-focus/.test(inner))
+  })
+
   it('контейнер сайта: предел тела — предел файла разбора (25m), HTTP/1.1, тело потоком; общий /api/ — 2m и с буферизацией', () => {
     const api = blockOf(inner, API)
     assert.equal(FILE_LIMIT, 25 * 1024 * 1024, 'предел файла разбора — 25 МиБ')
@@ -406,6 +414,24 @@ describe('путь загрузки «Контур.Фокус» через на�
       // Остальные адреса этого семейства (чтение, ход задания) — общий блок /api/, 2 МиБ.
       assert.equal(codeOf(direct(`${up.path}/11111111-1111-4111-8111-111111111111`), 3 * 1024 * 1024, asEdge), '413')
       stubLog()
+    })
+
+    it(`${up.title}: GET со строкой запроса (поиск задания по ключу …/imports?idempotencyKey=) попадает в блок загрузки (25m), а адреса ниже по пути и общий /api/ — в блок /api/ (2m)`, () => {
+      // Блоки различает предел тела: у GET тела обычно нет, поэтому проверочный запрос несёт 3 МиБ (Content-Length больше 2m — общий /api/ отвечает 413 ещё до osp-api).
+      // Решает nginx: `location =` не смотрит на строку запроса, значит запрос со строкой к точному пути идёт блоком загрузки.
+      const file = path.join(tmp, 'get-body.bin')
+      fs.writeFileSync(file, Buffer.alloc(3 * 1024 * 1024, 7))
+      stubLog()
+      const getWithBody = (url, extra = []) => curl(['-o', '/dev/null', '-w', '%{http_code}', '-X', 'GET', ...gateHeader, '-H', 'Content-Type: application/octet-stream', '-H', 'Expect:',
+        ...extra, '--data-binary', `@${file}`, url]).stdout
+      assert.equal(getWithBody(direct(`${up.path}?idempotencyKey=search-1`), asEdge), '202', 'контейнер сайта: поиск по ключу — блок загрузки')
+      assert.equal(getWithBody(viaOuter(`${up.path}?idempotencyKey=search-2`), resolve()), '202', 'через общий nginx: тот же путь')
+      assert.equal(getWithBody(direct(`${up.path}/11111111-1111-4111-8111-111111111111?x=1`), asEdge), '413', 'адрес ниже по пути — общий /api/')
+      assert.equal(getWithBody(direct('/api/other/upload?idempotencyKey=search-3'), asEdge), '413', 'общий /api/ со строкой запроса')
+      const reached = stubLog().filter((r) => r.path === up.path)
+      assert.equal(reached.length, 2, 'до osp-api дошли два поиска (путь без строки запроса — путь загрузки)')
+      for (const rec of reached) assert.equal(rec.method, 'GET')
+      fs.rmSync(file, { force: true })
     })
 
     it(`${up.title}: отказ по неверному ключу (защите запроса) приходит ДО конца передачи тела: через общий nginx и контейнер сайта, и через контейнер сайта напрямую`, async () => {
