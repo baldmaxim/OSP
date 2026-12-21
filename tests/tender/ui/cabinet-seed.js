@@ -5,6 +5,12 @@
 //   прямая ссылка на раздел; «Выйти» считается в window.__loggedOut; &orgName=… — своё название организации в боковой панели); ?page=admin — реестр расценок, вкладка
 //   КП → «Актуальные тендеры» (&employee=1 — сотрудник с правом «Реестр расценок», не администратор); ?selfReg=1 — подрядчик, зарегистрировавшийся на сайте (позиции с сервера, файлов нет);
 //   ?preview=1 — администратор смотрит кабинет от имени подрядчика: функции кабинета ему отказывают, данные — из таблиц;
+//   &accounts=1 — у «ООО Альфа» две учётки (user_roles): заведённая отделом (acc-alpha-dept, первая) и с регистрации на сайте (acc-alpha-site);
+//   &account=<user_id> — просмотр от имени этой учётки (RoleContext.previewAccountId); без него — по организации, как раньше (первая учётка);
+//   Завершённые тендеры (волна 18.12.2026, решение В6): № 704 — «Подведение итогов» (итог — «Итоги подводятся»; &done704=win|second|closed —
+//   после итогов: статус «Завершен» и итог), № 640 — победил (часть работ — монолитные), № 641 — второе место (победитель дешевле на 7 %),
+//   № 642 — отказались от участия («Тендер завершён»), № 643 — «Перезапуск», № 646 — заявка отклонена; № 644 «Приостановка тендера» и № 645
+//   «Подготовка ВОР» — не показываются; &resultFn=none — функции bid_tender_result в базе нет (прежняя база).
 //   &previewPositions=1 — миграция 20270304: bid_positions отдаёт разбор службы и ему (без проверки организации), без параметра — отказ 42501;
 //   ?legacyItems=1 — у тендера № 905 есть смета во вкладке «ВОР» (прежний путь: шаблон и загрузка КП).
 //   ?soonDays=N — срок приёма № 857 — через N дней от сегодняшнего (по часам браузера), № 905 — через N + 5: «осталось N дн.» в реестре.
@@ -45,6 +51,9 @@ const SUPPLY = params.get('supply')
 const VOR_CHANGES = params.get('vorChanges') === '1'
 const HELD_VOR = params.get('heldVor') === '1'
 const NO_TENDERS = params.get('noTenders') === '1'
+const ACCOUNTS = params.get('accounts') === '1'
+const DONE_704 = params.get('done704')
+const RESULT_FN_MISSING = params.get('resultFn') === 'none'
 const SOON_DAYS = params.get('soonDays')
 const CP = { id: 'cp-alpha', name: params.get('orgName') || 'ООО Альфа', ...(SELF_REGISTERED ? { selfRegistered: true } : {}) }
 
@@ -63,6 +72,7 @@ window.__fakeRole = PAGE === 'admin' && EMPLOYEE
       role: 'contractor', isAdmin: false, isSuperAdmin: false, isEmployee: false, isContractor: true, isLoggedIn: true,
       canEdit: () => false, canView: () => false, user: { id: 'contractor-1' }, scopedObjectIds: [],
       userProfile: { full_name: 'Альфин А. А.' }, contractorInfo: CP, logout: async () => { window.__loggedOut = (window.__loggedOut || 0) + 1 }, previewActive: PREVIEW,
+      previewAccountId: PREVIEW ? params.get('account') || null : null,
     }
 
 function vorBook() {
@@ -201,7 +211,43 @@ const TENDERS = [
   { id: 't-late', public_tender_number: 911, work_description: 'Благоустройство', tender_status: 'Идет тендерная процедура', is_open: true,
     object_name: 'ЖК Примавера', object_address: null, responsible_name: 'Сидоров С. С.', responsible_phone: '+7 701 000-00-01',
     tender_start_date: '2020-01-01', tender_end_date: '2020-01-15', start_date: null, end_date: null, tender_package_link: 'https://disk.example.ru/late' },
+  // Завершённые (вкладка «Завершённые»): итог каждого — в RESULTS ниже; № 704 (t-mine) — «Подведение итогов», с &done704=… — уже «Завершен».
+  { id: 't-fin-win', public_tender_number: 640, work_description: 'Монолит секции 3', tender_status: 'Завершен', is_open: false,
+    object_name: 'ЖК Старый квартал', object_address: 'Москва, ул. Старая, 3', responsible_name: 'Петров П. П.', responsible_phone: null,
+    tender_start_date: '2026-08-01', tender_end_date: '2026-09-01', start_date: null, end_date: null, tender_package_link: null, invite: 'accepted_for_work' },
+  { id: 't-fin-second', public_tender_number: 641, work_description: 'Кровля секции 1', tender_status: 'Завершен', is_open: false,
+    object_name: 'ЖК Старый квартал', object_address: 'Москва, ул. Старая, 3', responsible_name: 'Сидоров С. С.', responsible_phone: '+7 701 000-00-01',
+    tender_start_date: '2026-08-01', tender_end_date: '2026-09-10', start_date: null, end_date: null, tender_package_link: null, invite: 'proposal_provided' },
+  { id: 't-fin-closed', public_tender_number: 642, work_description: 'Инженерные сети', tender_status: 'Завершен', is_open: false,
+    object_name: 'ЖК Старый квартал', object_address: null, responsible_name: 'Петров П. П.', responsible_phone: null,
+    tender_start_date: '2026-08-01', tender_end_date: '2026-09-15', start_date: null, end_date: null, tender_package_link: null, invite: 'declined' },
+  { id: 't-restart', public_tender_number: 643, work_description: 'Фасад секции 2', tender_status: 'Перезапуск', is_open: false,
+    object_name: 'ЖК Старый квартал', object_address: null, responsible_name: 'Петров П. П.', responsible_phone: null,
+    tender_start_date: '2026-08-01', tender_end_date: '2026-09-20', start_date: null, end_date: null, tender_package_link: null, invite: 'request_sent' },
+  // Не показываются подрядчику нигде: «Приостановка тендера» и «Подготовка ВОР» (организация — участник).
+  { id: 't-susp', public_tender_number: 644, work_description: 'Приостановлен', tender_status: 'Приостановка тендера', is_open: false,
+    object_name: 'ЖК Старый квартал', object_address: null, responsible_name: 'Петров П. П.', responsible_phone: null,
+    tender_start_date: null, tender_end_date: '2026-12-20', start_date: null, end_date: null, tender_package_link: null, invite: 'request_sent' },
+  { id: 't-prep', public_tender_number: 645, work_description: 'Готовится ВОР', tender_status: 'Подготовка ВОР', is_open: false,
+    object_name: 'ЖК Старый квартал', object_address: null, responsible_name: 'Петров П. П.', responsible_phone: null,
+    tender_start_date: null, tender_end_date: '2026-12-25', start_date: null, end_date: null, tender_package_link: null, invite: 'request_sent' },
+  // Заявка с сайта отклонена: тендер завершён, организация — не участник («Тендер завершён», без итога).
+  { id: 't-fin-req', public_tender_number: 646, work_description: 'Отделка мест общего пользования', tender_status: 'Завершен', is_open: false,
+    object_name: 'ЖК Старый квартал', object_address: null, responsible_name: 'Сидоров С. С.', responsible_phone: null,
+    tender_start_date: '2026-08-01', tender_end_date: '2026-09-25', start_date: null, end_date: null, tender_package_link: null },
 ]
+// После итогов № 704: тот же тендер, статус «Завершен» (итог — по &done704=).
+if (DONE_704) TENDERS.find((t) => t.id === 't-mine').tender_status = 'Завершен'
+// Итог каждого завершённого тендера, как его вернула бы bid_tender_result организации «ООО Альфа» (обычной учётке); Подведение итогов и
+// Перезапуск функция отдаёт сама по статусу.
+const RESULTS = {
+  't-fin-win': { kind: 'win', cheaper_pct: null, scope_note: 'монолитные работы' },
+  't-fin-second': { kind: 'second', cheaper_pct: 7, scope_note: null },
+  't-fin-closed': { kind: 'closed', cheaper_pct: null, scope_note: null },
+  't-fin-req': { kind: 'closed', cheaper_pct: null, scope_note: null },
+  't-mine': DONE_704 === 'win' ? { kind: 'win', cheaper_pct: null, scope_note: null }
+    : DONE_704 === 'second' ? { kind: 'second', cheaper_pct: 12, scope_note: null } : { kind: 'closed', cheaper_pct: null, scope_note: null },
+}
 
 // Срок приёма «через N дней» — для проверки предупреждения «осталось N дн.» в реестре (локальная дата, как у страницы).
 if (SOON_DAYS != null) {
@@ -229,6 +275,22 @@ db.tenders = [
   { id: 't-gone', public_tender_number: 951, work_description: 'Удалённый', status: 'Идет тендерная процедура', tender_type: 'main', deleted_at: '2026-10-01T00:00:00Z', objects: { name: 'ЖК', address: null, status: 'main_construction' }, responsible: null },
   { id: 't-mat', public_tender_number: 952, work_description: 'На материалы', status: 'Идет тендерная процедура', tender_type: 'materials', deleted_at: null, objects: { name: 'ЖК', address: null, status: 'main_construction' }, responsible: null },
 ]
+// Файлы завершённого тендера № 641 (в «Тендерном пакете»; чтение — по правилу s3_documents для участника).
+window.__fakeFiles['tenders/t-fin-second/vor.xlsx'] = vorBook()
+db.s3_documents.push(
+  { id: 'doc-fin-vor', owner_type: 'tender', owner_id: 't-fin-second', doc_category: 'vor_statement', file_name: 'ВОР кровли.xlsx', s3_key: 'tenders/t-fin-second/vor.xlsx',
+    mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size_bytes: 9000, created_at: '2026-08-02T10:00:00Z' },
+  { id: 'doc-fin-pack', owner_type: 'tender', owner_id: 't-fin-second', doc_category: 'tender_package', file_name: 'Условия тендера.pdf', s3_key: 'tenders/t-fin-second/conditions.pdf',
+    mime_type: 'application/pdf', size_bytes: 120000, created_at: '2026-08-02T09:00:00Z' },
+)
+db.tender_bid_requests.push({ id: 'req-fin', tender_id: 't-fin-req', counterparty_id: CP.id, status: 'rejected', requested_at: '2026-08-05T10:00:00Z' })
+// Учётки организации (&accounts=1): их читает просмотр от имени подрядчика; у каждой — user_id (идентификатор для bid_tender_result).
+db.user_roles = ACCOUNTS ? [
+  { id: 'ur-alpha-1', user_id: 'acc-alpha-dept', counterparty_id: CP.id, role: 'contractor', is_approved: true, is_blocked: false, full_name: 'Альфин А. А.',
+    work_phone: '+79161234567', email: 'alfin@alpha.ru', self_registered: false, created_at: '2026-01-10T00:00:00Z' },
+  { id: 'ur-alpha-2', user_id: 'acc-alpha-site', counterparty_id: CP.id, role: 'contractor', is_approved: true, is_blocked: false, full_name: 'Сайтова С. С.',
+    work_phone: '+79160000000', email: 'site@alpha.ru', self_registered: true, created_at: '2026-02-10T00:00:00Z' },
+] : []
 db.tender_counterparties = TENDERS.filter((t) => t.invite).map((t) => ({ id: `tc-${t.id}`, tender_id: t.id, counterparty_id: CP.id, status: t.invite }))
   .concat({ id: 'tc-foreign', tender_id: 't-open', counterparty_id: 'cp-beta', status: 'proposal_provided' })
 db.counterparties = [{ id: CP.id, name: CP.name, inn: '7707083893', kpp: '770701001', legal_address: 'Москва, ул. Строителей, 1', actual_address: null,
@@ -334,6 +396,32 @@ window.__fakeRpc = {
       materials_priced: 3, works_priced: 0, materials_total: 1000, works_total: 0, total: 1000, notes_count: 0, form_answers: 0,
       vat: null, updated_at: '2026-09-01T09:00:00Z' },
   ]),
+}
+
+// Как bid_tender_result (20270402): итог завершённого тендера организации — одна строка { kind, cheaper_pct, scope_note } или пусто.
+// Подрядчику — организация из сессии, p_account обязан быть пуст (иначе 42501); администратору (просмотр «как подрядчик») — только с p_account:
+// организация и признак «с регистрации» берутся у этой учётки (одобренной и не заблокированной); учётке с регистрации — пусто.
+// «Подведение итогов» и «Перезапуск» функция отдаёт сама по статусу, «Завершен» — итог из RESULTS. &resultFn=none — функции в базе нет.
+const refusedResult = (text) => ({ data: null, error: { code: '42501', message: text } })
+window.__fakeRpc.bid_tender_result = ({ p_tender, p_account = null }) => {
+  window.__bidCalls.push({ fn: 'bid_tender_result', p_tender, p_account: p_account ?? null })
+  if (RESULT_FN_MISSING) return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.bid_tender_result(p_account, p_tender) in the schema cache' } }
+  let selfReg = SELF_REGISTERED
+  if (PREVIEW) {
+    if (!p_account) return refusedResult('Итог тендера — только для подрядчика')
+    const account = db.user_roles.find((r) => r.user_id === p_account && r.is_approved === true && r.is_blocked === false)
+    if (!account || account.counterparty_id !== CP.id) return ok([])
+    selfReg = account.self_registered === true
+  } else if (p_account) {
+    return refusedResult('Итог тендера от имени учётки — только для администратора')
+  }
+  if (selfReg) return ok([])
+  const t = TENDERS.find((x) => x.id === p_tender)
+  if (!t || !['Подведение итогов', 'Перезапуск', 'Завершен'].includes(t.tender_status)) return ok([])
+  if (!t.invite && !db.tender_bid_requests.some((r) => r.tender_id === p_tender && r.counterparty_id === CP.id)) return ok([])
+  if (t.tender_status === 'Подведение итогов') return ok([{ kind: 'summing', cheaper_pct: null, scope_note: null }])
+  if (t.tender_status === 'Перезапуск') return ok([{ kind: 'restart', cheaper_pct: null, scope_note: null }])
+  return ok([RESULTS[p_tender] || { kind: 'closed', cheaper_pct: null, scope_note: null }])
 }
 
 // Как bid_rate_history (20270302): последняя своя цена по каждой присланной позиции в других тендерах, без цен снабжения.

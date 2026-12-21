@@ -10,7 +10,8 @@
   flex-direction: column;
 }
 
-/* ── Открытый тендер ───────────────────────────────────────────────────── */
+/* ── Тендер недоступен ─────────────────────────────────────────────────── */
+/* Экран тендера (src/pages/contractor-tender) несёт свои отступы; здесь — только сообщение «тендер недоступен» с возвратом в реестр. */
 .cab-main { min-width: 0; display: flex; flex-direction: column; gap: 1rem; }
 .cab-tender { flex: 1; padding: 1rem 1.5rem 2rem; }
 .cab-back {
@@ -47,6 +48,8 @@
 .cab-registry .page-header.cab-head { display: flex; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem 1rem; }
 .cab-registry .page-header.cab-head > h2 { margin: 0; }
 .tenders-page.cab-registry .page-header.cab-head > .cab-head-contact { flex: 1 1 auto; min-width: min(20rem, 100%); margin-left: 0; }
+/* Вкладки «Открытые / Завершённые» — те же, что в реестре сотрудника (.tender-tabs, Tenders.css); на телефоне прокручиваются вбок. */
+.cab-registry .tender-tabs { margin: 0; }
 /* Тендеров нет: заголовок и чип остаются, под ними — сообщение. */
 .cab-registry .cab-state { padding: 2.5rem 1rem; }
 /* № — по центру столбца, как и его заголовок. */
@@ -146,8 +149,6 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.cab-soon { color: #b45309; }
-
 .cab-chip {
   padding: 0.1rem 0.4rem;
   border-radius: 999px;
@@ -166,100 +167,25 @@
 [data-theme='dark'] .cab-chip.is-accent { color: #93c5fd; }
 [data-theme='dark'] .cab-chip.is-off { color: #d1d5db; }
 
+/* Итог завершённого тендера в «Ваше участие» (превью П1): «Вы победили», «Вы на 2-м месте» и пояснение под плашкой. */
+.cab-chip.is-win { background: color-mix(in srgb, #16a34a 16%, transparent); color: #15803d; }
+[data-theme='dark'] .cab-chip.is-win { color: #6ee7b7; }
+.cab-chip.is-place { background: color-mix(in srgb, #2563eb 12%, transparent); color: #1d4ed8; }
+[data-theme='dark'] .cab-chip.is-place { color: #93c5fd; }
+.cab-result-sub { margin-top: 0.1875rem; color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh); }
+
 /* ── Содержимое ────────────────────────────────────────────────────────── */
-.cab-head-top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem; }
-/* Ссылка на тендерный пакет — кнопкой справа в шапке тендера. */
-a.cab-package-btn { margin-left: auto; text-decoration: none; }
-.cab-facts a { color: var(--primary-color); }
-.cab-join { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.cab-head-block,
 .cab-section {
   padding: 1rem 1.15rem;
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: var(--bg-secondary);
 }
-.cab-section-flush { padding-bottom: 0.5rem; }
-.cab-head-block h2 { margin: 0 0 0.3rem; font-size: 1.125rem; }
 .cab-section h3 { margin: 0 0 0.75rem; font-size: 0.9375rem; }
-.cab-work { margin: 0 0 0.6rem; color: var(--text-secondary); font-size: 0.875rem; line-height: 1.45; }
-.cab-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 1.25rem;
-  font-size: 0.8125rem;
-  color: var(--text-secondary);
-}
-.cab-facts b { color: var(--text-tertiary); font-weight: 600; }
 .cab-muted { margin: 0; color: var(--text-tertiary); font-size: 0.8125rem; }
 .cab-hint { margin: 0.6rem 0 0; color: var(--text-tertiary); font-size: 0.75rem; line-height: 1.45; }
 
-/* Документы */
-.cab-docs-group + .cab-docs-group { margin-top: 0.85rem; }
-.cab-docs-title { font-size: 0.75rem; font-weight: 700; color: var(--text-tertiary); margin-bottom: 0.35rem; text-transform: uppercase; letter-spacing: 0.04em; }
-.cab-docs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.35rem; }
-/* Рабочая документация — свёрнута (решение пользователя 11.11.2026): заголовок-кнопка со стрелкой и числом файлов. */
-.cab-docs-fold > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  margin-bottom: 0;
-  padding: 0.3rem 0.1rem;
-  list-style: none;
-  cursor: pointer;
-  user-select: none;
-}
-.cab-docs-fold > summary::-webkit-details-marker { display: none; }
-.cab-docs-fold > summary:hover { color: var(--primary-color); }
-.cab-docs-fold > summary svg { transform: rotate(-90deg); transition: transform 0.15s ease; }
-.cab-docs-fold[open] > summary svg { transform: none; }
-.cab-docs-fold[open] > summary { margin-bottom: 0.35rem; }
-.cab-docs-count {
-  min-width: 1.25rem;
-  padding: 0.05rem 0.4rem;
-  border-radius: 999px;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-  font-size: 0.6875rem;
-  text-align: center;
-  letter-spacing: 0;
-}
-.cab-doc {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.45rem 0.6rem;
-  border: 1px solid var(--border-color);
-  border-radius: 7px;
-  background: var(--bg-primary);
-  font-size: 0.8125rem;
-}
-.cab-doc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cab-doc-meta { color: var(--text-tertiary); font-size: 0.75rem; white-space: nowrap; }
-.cab-doc-btn {
-  padding: 0.25rem 0.55rem;
-  border: 1px solid var(--border-color);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.75rem;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.cab-doc-btn:hover { border-color: var(--primary-color); color: var(--primary-color); }
-
-/* Подача КП по шаблону: основной путь — файл ВОР и расценка, поэтому шаблон — маленькая кнопка. */
-.cab-kp-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.7rem 0.85rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-primary);
-}
-.cab-kp-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; flex-shrink: 0; }
+/* Маленькая кнопка вкладки «Моя компания». */
 .cab-btn-small {
   padding: 0.2rem 0.5rem;
   border: 1px solid var(--border-color);
@@ -273,9 +199,6 @@ a.cab-package-btn { margin-left: auto; text-decoration: none; }
 }
 .cab-btn-small:hover:not(:disabled) { border-color: var(--primary-color); color: var(--primary-color); }
 .cab-btn-small:disabled { opacity: 0.55; cursor: default; }
-.cab-step-text { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
-.cab-step-text b { font-size: 0.875rem; }
-.cab-step-text span { font-size: 0.75rem; color: var(--text-tertiary); }
 
 .cab-btn {
   display: inline-flex;
@@ -301,7 +224,6 @@ a.cab-package-btn { margin-left: auto; text-decoration: none; }
 .cab-btn-primary.is-busy { opacity: 0.7; cursor: default; }
 .cab-btn-ghost { background: transparent; color: var(--text-tertiary); }
 .cab-btn-ghost:hover { border-color: #ef4444; color: #ef4444; }
-.cab-decline { display: flex; justify-content: flex-end; }
 
 .cab-note {
   margin-top: 0.75rem;
@@ -314,22 +236,6 @@ a.cab-package-btn { margin-left: auto; text-decoration: none; }
 .cab-note.is-warn { background: color-mix(in srgb, #d97706 12%, transparent); color: #b45309; }
 [data-theme='dark'] .cab-note.is-ok { color: #6ee7b7; }
 [data-theme='dark'] .cab-note.is-warn { color: #fcd34d; }
-
-/* Состав работ */
-.cab-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.cab-table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }
-.cab-table th {
-  text-align: left;
-  padding: 0.4rem 0.5rem;
-  border-bottom: 1px solid var(--border-color);
-  color: var(--text-tertiary);
-  font-size: 0.6875rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  white-space: nowrap;
-}
-.cab-table td { padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--border-color); }
-.cab-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* ── Телефон ───────────────────────────────────────────────────────────── */
 @media (max-width: 640px) {
@@ -372,11 +278,6 @@ a.cab-package-btn { margin-left: auto; text-decoration: none; }
   /* Переключатель и «Перейти к тендеру» — под палец: не ниже 2,5rem, кнопка на всю карточку (ширина — registryGrid.css). */
   .cab-registry .cab-switch { min-height: 2.5rem; }
   .ui-work.ui-work.tp-dense.cab-registry .tp-grid a.rg-open-btn { min-height: 2.5rem; }
-  .cab-kp-row { flex-direction: column; align-items: stretch; gap: 0.5rem; }
-  .cab-kp-actions { justify-content: flex-start; }
-  a.cab-package-btn { margin-left: 0; }
-  .cab-join { flex-direction: column; align-items: stretch; }
   .cab-btn { width: 100%; }
-  .cab-doc { flex-wrap: wrap; }
-  .cab-doc-name { flex: 1 1 100%; white-space: normal; }
+  .cab-registry .tender-tabs { overflow-x: auto; }
 }

@@ -52,10 +52,19 @@ describe('Правила имени файла', () => {
     assert.equal(fileNameProblem(`${'я'.repeat(251)}.pdf`, 'Старое.pdf'), null)
   })
 
-  it('подрядчику кнопки нет: кабинет не передаёт onRenamed', () => {
-    const text = fs.readFileSync(path.join(REPO, 'src', 'pages', 'ContractorCabinetPage.jsx'), 'utf8')
-    assert.match(text, /<S3DocumentPreview /)
-    assert.doesNotMatch(text, /onRenamed/)
+  // С 18.12.2026 предпросмотра документов пакета у подрядчика нет (решение В6): страница кабинета и экран тендера окна просмотра файла
+  // не открывают вовсе (счёт снабжения смотрят в своём окне BidSupplyDocViewer), значит и кнопки «Переименовать» у подрядчика нет.
+  it('подрядчику кнопки нет: страница кабинета и экран тендера не открывают окно просмотра файла и не передают onRenamed', () => {
+    const files = [
+      ['src', 'pages', 'ContractorCabinetPage.jsx'],
+      ['src', 'pages', 'contractor-tender', 'ui', 'ContractorTenderScreen.jsx'],
+      ['src', 'pages', 'contractor-tender', 'ui', 'ContractorFiles.jsx'],
+    ]
+    for (const parts of files) {
+      const text = fs.readFileSync(path.join(REPO, ...parts), 'utf8')
+      assert.doesNotMatch(text, /<S3DocumentPreview /, parts.join('/'))
+      assert.doesNotMatch(text, /onRenamed/, parts.join('/'))
+    }
   })
 })
 
