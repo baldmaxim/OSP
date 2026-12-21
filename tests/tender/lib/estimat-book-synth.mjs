@@ -91,6 +91,7 @@ export function syntheticBook(works, { vorId = uuid('a', 1), revisionId = uuid('
   const workList = new Map()
   const materialList = new Map()
   const add = (map, name, unit, volume) => {
+    if (String(name).replace(/\s+/g, ' ').trim() === '') return // EstiMat отбрасывает позиции без наименования в списках
     const key = `${String(name).replace(/\s+/g, ' ').trim().toLowerCase()}`
     const cur = map.get(key)
     if (cur) cur.volume += volume

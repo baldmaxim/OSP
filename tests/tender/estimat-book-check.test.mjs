@@ -8,20 +8,22 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { EventEmitter, getEventListeners } from 'node:events'
+import { setImmediate } from 'node:timers'
 import process from 'node:process'
 import { Buffer } from 'node:buffer'
-import { getEventListeners } from 'node:events'
 import * as XLSX from 'xlsx'
 import { bookSample, bookSamples, BOOK_SAMPLE_NAMES, readBookAnchor, contentRows } from './lib/estimat-book-samples.mjs'
 import {
   ANCHOR, mutateBook, editAnchor, setCell, dropSheet, hiddenOf, clearFromRow, syntheticBook,
 } from './lib/estimat-book-synth.mjs'
 import {
-  estimatBookExpectation, checkEstimatBook, ESTIMAT_BOOK_MISMATCH_KINDS, ESTIMAT_BOOK_PROCESS_KINDS, ESTIMAT_BOOK_SKIP_REASONS,
-  ESTIMAT_BOOK_CHECK_CODES,
+  estimatBookExpectation, checkEstimatBook, normalizeEstimatBookCheck, ESTIMAT_BOOK_MISMATCH_KINDS, ESTIMAT_BOOK_PROCESS_KINDS,
+  ESTIMAT_BOOK_SKIP_REASONS, ESTIMAT_BOOK_CHECK_CODES, ESTIMAT_BOOK_PUBLICATION_ERRORS,
 } from '../../src/utils/estimatBookCheck.js'
 import { parseVorFileBytes } from '../../src/utils/vorMaterialsSheet.js'
-import { runCheckChild, ESTIMAT_BOOK_CHECK_HEAP_MB } from '../../server/osp-api/src/lib/estimatBookCheckRun.js'
+import { estimatVorPublicationError } from '../../src/utils/estimatVorBook.js'
+import { runCheckChild, ESTIMAT_BOOK_CHECK_HEAP_MB, ESTIMAT_BOOK_CHECK_RSS_MB } from '../../server/osp-api/src/lib/estimatBookCheckRun.js'
 import { BID_POSITIONS_DEFAULTS } from '../../server/osp-api/src/lib/bidPositions.js'
 
 // ── Помощники ─────────────────────────────────────────────────────────────────────────────────────────
@@ -55,6 +57,15 @@ const rowsOfSheet = (bytes, sheet) => {
   let n = 0
   for (let r = 4; ws[`B${r}`]?.v; r++) n++
   return n
+}
+// Сводка процесса проверки: поля, которые не посчитаны, — null; пример полной сводки удачной проверки.
+const NULL_SUMMARY = {
+  generation: null, revisionMatches: null, orderDiffers: null, empty: null, workPositions: null, materialPositions: null,
+  structureRows: null, supplyPositions: null, invalidBidPositions: null, publicationError: null,
+}
+const OK_SUMMARY = {
+  generation: 12, revisionMatches: true, orderDiffers: false, empty: false, workPositions: 1, materialPositions: 1,
+  structureRows: 3, supplyPositions: 1, invalidBidPositions: false, publicationError: null,
 }
 // Строки якоря образца в порядке книги.
 const anchorOf = (sample) => readBookAnchor(sample.bytes).rows
@@ -390,11 +401,73 @@ describe('Проверка книги EstiMat: читатели кабинета
     assert.ok(rows.filter((x) => x.row > middleWork.row).length > 2)
   })
 
-  it('«Итого…» в работе с пустым наименованием по снимку не блокирует: пустые наименования читатель не видит и не требует', () => {
+  it('строка без наименования по снимку: «Итого…» в её ячейке до первой позиции читатель пропускает без обрыва — книга проходит', () => {
     const s = bookSample('empty-names')
     const exp = estimatBookExpectation(s.content.data)
     assert.equal(exp.rows[0].nameEmpty, true)
-    assert.equal(checkEstimatBook(s.bytes, exp).ok, true)
+    assert.equal(checkEstimatBook(s.bytes, exp).ok, true, 'контроль: образец')
+    const first = readBookAnchor(s.bytes).rows[0]
+    const bytes = mutateBook(s.bytes, (wb) => setCell(wb.Sheets['КП'], `D${first.row}`, 'Итого прочее'))
+    const res = checkEstimatBook(bytes, exp)
+    assert.equal(res.ok, true, JSON.stringify(res))
+  })
+
+  it('строка без наименования по снимку, но с «Итого…» в книге посреди таблицы — обрыв: итог называет эту строку (unsupported_content)', () => {
+    const s = bookSample('empty-names')
+    const exp = estimatBookExpectation(s.content.data)
+    const anchor = readBookAnchor(s.bytes).rows
+    const i = exp.rows.findIndex((r, j) => r.nameEmpty && j > 0)
+    assert.ok(i > 0, 'в образце есть материал без наименования после позиций')
+    const bytes = mutateBook(s.bytes, (wb) => setCell(wb.Sheets['КП'], `D${anchor[i].row}`, 'Итого прочее'))
+    assertUnsupported(checkEstimatBook(bytes, exp), anchor[i].row, 'total_word')
+  })
+
+  describe('подпись раздела «Итого…» / «Всего…» обрывает таблицу — итог называет строку обрыва, а не пропущенную после неё', () => {
+    // Строки «КП» между позициями, у которых нет кода: подписи разделов и пустые строки. Берём по порядку в таблице.
+    const ws0 = XLSX.read(regular.bytes, { type: 'buffer', sheets: ['КП'] }).Sheets['КП']
+    const onAnchor = new Set(rows.map((x) => x.row))
+    const between = []
+    for (let r = rows[0].row; r <= rows.at(-1).row; r++) {
+      if (!onAnchor.has(r) && !ws0[`B${r}`]?.v) between.push({ row: r, titled: Boolean(ws0[`D${r}`]?.v) })
+    }
+    const sections = between.filter((x) => x.titled)
+    const blanks = between.filter((x) => !x.titled)
+    // Прочитанных позиций до строки обрыва должно быть больше одной: иначе «Итого» лишь пропускается (items = 0).
+    const afterPositions = (x) => rows.some((a) => a.row < x.row) && rows.some((a) => a.row > x.row)
+    const cases = [
+      ['подпись раздела «Всего прочее»', sections.find(afterPositions), 'Всего прочее'],
+      ['подпись раздела «Итого-инженерка»', sections.filter(afterPositions).at(-1), 'Итого-инженерка'],
+      ['пустая строка с «Итого 2 корпус»', blanks.find(afterPositions), 'Итого 2 корпус'],
+    ]
+    for (const [title, cell, name] of cases) {
+      it(`${title}: kpRow — строка обрыва, reason total_word`, () => {
+        assert.ok(cell, 'в образце есть такая строка между позициями')
+        const bytes = mutateBook(regular.bytes, (wb) => setCell(wb.Sheets['КП'], `D${cell.row}`, name))
+        const res = checkEstimatBook(bytes, regularExpected())
+        assertUnsupported(res, cell.row, 'total_word')
+        // Строка якоря, названная читателем первой пропущенной, лежит ниже обрыва.
+        assert.ok(rows.find((a) => a.row > cell.row), 'ниже обрыва есть строки якоря')
+      })
+    }
+
+    it('различает обрыв и пропуск строки по другой причине: код «Прочее» ниже читаемых позиций — по-прежнему reader_missed', () => {
+      const cell = sections.find(afterPositions)
+      const lowerWork = rows.find((a) => a.row > cell.row && a.kind === 'work')
+      // Название раздела безобидное (контроль): обрыва нет, строка пропущена из-за кода — не из-за «Итого».
+      const bytes = mutateBook(regular.bytes, (wb) => {
+        setCell(wb.Sheets['КП'], `D${cell.row}`, 'Итоговая отделка')
+        setCell(wb.Sheets['КП'], `B${lowerWork.row}`, 'Прочее')
+      })
+      assertFails(checkEstimatBook(bytes, regularExpected()), 'reader_missed', lowerWork.row)
+    })
+
+    it('«Итого…» выше первой позиции не обрывает таблицу: строка якоря не страдает', () => {
+      const header = XLSX.read(regular.bytes, { type: 'buffer', sheets: ['КП'] }).Sheets['КП']
+      const above = [...Array(rows[0].row - 11).keys()].map((i) => 11 + i).find((r) => header[`D${r}`]?.v)
+      assert.ok(above, 'над первой позицией есть подпись раздела')
+      const bytes = mutateBook(regular.bytes, (wb) => setCell(wb.Sheets['КП'], `D${above}`, 'Итого по разделу'))
+      assert.equal(checkEstimatBook(bytes, regularExpected()).ok, true)
+    })
   })
 
   it('причины пропуска не путаются с обычными строками: «Итого» внутри слова и текст с цифрами проходят', () => {
@@ -474,6 +547,26 @@ describe('Проверка книги EstiMat: пустой состав и publ
     assertFails(checkEstimatBook(book.bytes, exp), 'missing_row')
   })
 
+  it('состав только из строк без наименования — тоже пустой: empty, publicationError = empty, без отказа читателя кабинета', () => {
+    for (const works of [
+      [{ name: '' }],
+      [{ name: ' \u00a0 ', materials: [{ name: '' }, { name: '\t' }] }, { name: '' }],
+    ]) {
+      const book = syntheticBook(works)
+      assert.ok(book.data.rows.length > 0, 'в снимке и якоре строки есть')
+      const res = check(book)
+      assert.equal(res.ok, true, JSON.stringify(res))
+      assert.deepEqual([res.empty, res.publicationError, res.workPositions, res.materialPositions, res.supplyPositions], [true, 'empty', 0, 0, 0])
+    }
+    // Одна строка с наименованием — уже не пустой состав.
+    const mixed = check(syntheticBook([{ name: '' }, { name: 'Работа' }]))
+    assert.equal(mixed.ok, true, JSON.stringify(mixed))
+    assert.deepEqual([mixed.empty, mixed.publicationError, mixed.workPositions], [false, null, 1])
+    // empty-names (есть и пустые, и именованные) — не пустой.
+    const e = bookSample('empty-names')
+    assert.equal(checkEstimatBook(e.bytes, estimatBookExpectation(e.content.data)).empty, false)
+  })
+
   it('пустой состав в книге, где «КП» всё же содержит позицию — reader_count', () => {
     const full = syntheticBook([{ name: 'Работа' }])
     const exp = estimatBookExpectation({ ...full.data, rows: [] })
@@ -514,6 +607,25 @@ describe('Проверка книги EstiMat: пустой состав и publ
     assert.equal(new Set(ESTIMAT_BOOK_MISMATCH_KINDS).size, ESTIMAT_BOOK_MISMATCH_KINDS.length)
     assert.deepEqual([...ESTIMAT_BOOK_PROCESS_KINDS], ['timeout', 'memory', 'crash', 'no_answer'])
   })
+
+  it('перечень publicationError совпадает с тем, что возвращает estimatVorPublicationError', () => {
+    const base = { empty: false, byteLength: 1, workPositions: 1, materialPositions: 0, structureRows: 1, supplyPositions: 0, invalidBidPositions: false }
+    const produced = [{ empty: true }, { byteLength: 26 * 1024 * 1024 }, { workPositions: 20_001 }, { invalidBidPositions: true }]
+      .map((o) => estimatVorPublicationError({ ...base, ...o }))
+    assert.deepEqual([...produced].sort(), [...ESTIMAT_BOOK_PUBLICATION_ERRORS].sort())
+    assert.equal(estimatVorPublicationError(base), null)
+  })
+
+  it('normalizeEstimatBookCheck: результат настоящей проверки проходит без изменений; не объект — null', () => {
+    for (const s of bookSamples()) {
+      const res = checkEstimatBook(s.bytes, estimatBookExpectation(s.content.data))
+      assert.deepEqual(normalizeEstimatBookCheck(res), res, s.name)
+    }
+    const mutated = mutateBook(regular.bytes, (wb) => setCell(wb.Sheets[ANCHOR], 'A2', 'иной'))
+    const failed = checkEstimatBook(mutated, regularExpected())
+    assert.deepEqual(normalizeEstimatBookCheck(failed), failed)
+    for (const bad of [null, undefined, 'ok', 5, [], {}, { ok: 'true' }]) assert.equal(normalizeEstimatBookCheck(bad), null)
+  })
 })
 
 // ── Дочерний процесс ─────────────────────────────────────────────────────────────────────────────────────
@@ -537,13 +649,21 @@ describe('runCheckChild: проверка в дочернем процессе',
     files.garbage = stub('garbage', "process.once('message', () => process.send({ ok: true, code: 'x' }, () => process.exit(0)))\n")
     files.foreignKind = stub('foreign-kind', "process.once('message', () => process.send({ ok: false, code: 'verification_failed', mismatch: { kind: 'Значение ячейки' } }, () => process.exit(0)))\n")
     files.string = stub('string', "process.once('message', () => process.send('готово', () => process.exit(0)))\n")
+    // Отвечает JSON из ESTIMAT_CHECK_TEST_ANSWER как есть.
+    files.answer = stub('answer', "process.once('message', () => process.send(JSON.parse(process.env.ESTIMAT_CHECK_TEST_ANSWER), () => process.exit(0)))\n")
     files.echo = stub('echo', `${pid}process.once('message', (m) => process.send({ ok: false, code: 'unsupported_content', details: { kpRow: m.expected.rows.length, reason: 'total_word' } }, () => process.exit(0)))\n`)
   })
   after(() => { fs.rmSync(dir, { recursive: true, force: true }) })
 
-  const runOne = async (opts, bytes = regular.bytes, expected = regularExpected()) => {
+  const runOne = async (opts, bytes = regular.bytes, expected = regularExpected(), answer) => {
     const holds = []
-    const out = await runCheckChild(bytes, expected, { ...opts, hold: (p) => { holds.push(p) } })
+    if (answer !== undefined) process.env.ESTIMAT_CHECK_TEST_ANSWER = answer
+    let out
+    try {
+      out = await runCheckChild(bytes, expected, { ...opts, hold: (p) => { holds.push(p) } })
+    } finally {
+      delete process.env.ESTIMAT_CHECK_TEST_ANSWER
+    }
     return { out, holds }
   }
   const waitFor = async (check, what, ms = 8000) => {
@@ -565,6 +685,8 @@ describe('runCheckChild: проверка в дочернем процессе',
 
   it('успех на образце: итог совпадает с проверкой в процессе, hold вызван один раз, потолок памяти — как у разбора кабинета', async () => {
     assert.equal(ESTIMAT_BOOK_CHECK_HEAP_MB, BID_POSITIONS_DEFAULTS.parseHeapMb)
+    // Оценка пика RSS для резерва памяти: выше замера на large (372 МБ при куче 192) и всегда выше самой кучи.
+    assert.ok(Number.isInteger(ESTIMAT_BOOK_CHECK_RSS_MB) && ESTIMAT_BOOK_CHECK_RSS_MB >= 372 && ESTIMAT_BOOK_CHECK_RSS_MB > ESTIMAT_BOOK_CHECK_HEAP_MB)
     const { out, holds } = await runOne({})
     assert.deepEqual(out, checkEstimatBook(regular.bytes, regularExpected()))
     assert.equal(out.ok, true)
@@ -669,10 +791,43 @@ describe('runCheckChild: проверка в дочернем процессе',
     }
   })
 
-  it('ответ принимается как есть, если форма и значения из перечней', async () => {
+  it('итог собирается заново по белому списку: недостающие поля сводки при отказе — null', async () => {
     const res = await runOne({ childFile: files.echo })
-    assert.deepEqual(res.out, { ok: false, code: 'unsupported_content', details: { kpRow: regularExpected().rows.length, reason: 'total_word' } })
+    assert.deepEqual(res.out, {
+      ok: false, code: 'unsupported_content', details: { kpRow: regularExpected().rows.length, reason: 'total_word' }, ...NULL_SUMMARY,
+    })
     await res.holds[0]
+  })
+
+  it('ответ процесса: лишние поля и произвольные details отбрасываются; строковый kpRow, неполная сводка при ok, значения вне перечней — no_answer', async () => {
+    const answer = (value) => runOne({ childFile: files.answer }, regular.bytes, regularExpected(), JSON.stringify(value))
+    const noAnswer = { ok: false, code: 'verification_failed', mismatch: { kind: 'no_answer' } }
+    // Полный ответ с лишним: лишнее не проходит, остальное — как есть.
+    const full = await answer({ ...OK_SUMMARY, ok: true, code: null, secret: 'Штукатурка стен', nested: { a: 1 } })
+    assert.deepEqual(full.out, { ok: true, code: null, ...OK_SUMMARY })
+    const details = await answer({ ok: false, code: 'unsupported_content', details: { kpRow: 12, reason: 'total_word', name: 'Секрет' }, extra: 1 })
+    assert.deepEqual(details.out, { ok: false, code: 'unsupported_content', details: { kpRow: 12, reason: 'total_word' }, ...NULL_SUMMARY })
+    const mismatch = await answer({ ok: false, code: 'verification_failed', mismatch: { kind: 'reader_missed', kpRow: 7, text: 'Секрет' }, ...OK_SUMMARY })
+    assert.deepEqual(mismatch.out, { ok: false, code: 'verification_failed', mismatch: { kind: 'reader_missed', kpRow: 7 }, ...OK_SUMMARY })
+    for (const bad of [
+      { ok: true, code: null }, // при ok сводка обязательна
+      { ...OK_SUMMARY, ok: true, code: null, publicationError: undefined },
+      { ...OK_SUMMARY, ok: true, code: null, workPositions: null },
+      { ok: false, code: 'unsupported_content', details: { kpRow: '12', reason: 'total_word' } },
+      { ok: false, code: 'unsupported_content', details: { kpRow: 0, reason: 'total_word' } },
+      { ok: false, code: 'unsupported_content', details: { kpRow: 12, reason: 'Итого' } },
+      { ok: false, code: 'unsupported_content' },
+      { ok: false, code: 'verification_failed', mismatch: { kind: 'reader_missed', kpRow: '7' } },
+      { ok: false, code: 'verification_failed', mismatch: { kind: 'timeout' } }, // сбои процесса ставит родитель, не процесс
+      { ...OK_SUMMARY, ok: true, code: null, publicationError: 'можно публиковать' },
+      { ...OK_SUMMARY, ok: true, code: null, structureRows: 3.5 },
+      { ...OK_SUMMARY, ok: true, code: null, orderDiffers: 'нет' },
+      { ...OK_SUMMARY, ok: true, code: 'verification_failed' },
+      { ok: 1, code: null },
+      [],
+    ]) {
+      assert.deepEqual((await answer(bad)).out, noAnswer, JSON.stringify(bad))
+    }
   })
 
   it('hold обязателен — TypeError; hold, который бросает, снимает процесс и пробрасывает ошибку; неверные параметры — TypeError', async () => {
@@ -688,6 +843,76 @@ describe('runCheckChild: проверка в дочернем процессе',
     }), /семафор освобождён/)
     const stopped = await Promise.race([closed.then(() => true), new Promise((r) => setTimeout(() => r(false), 5000))])
     assert.equal(stopped, true, 'процесс снят, close наступил')
+  })
+
+  describe('сбой запуска процесса — итог crash, а не исключение (подставной fork)', () => {
+    // Подставной процесс: EventEmitter с теми полями ChildProcess, которые читает запуск.
+    const fakeChild = ({ pid, stderr = true, send = true } = {}) => {
+      const c = new EventEmitter()
+      c.pid = pid
+      c.killed = false
+      c.kill = () => { c.killed = true; setImmediate(() => c.emit('close', null, 'SIGKILL')); return true }
+      if (stderr) c.stderr = new EventEmitter()
+      if (send) c.send = (_m, cb) => cb?.()
+      return c
+    }
+    const CRASH = { ok: false, code: 'verification_failed', mismatch: { kind: 'crash' } }
+    const run = async (fork, opts = {}) => {
+      const holds = []
+      const out = await runCheckChild(regular.bytes, regularExpected(), { fork, hold: (p) => { holds.push(p) }, ...opts })
+      return { out, holds }
+    }
+
+    it('fork бросает (нехватка памяти и т. п.) — crash без hold', async () => {
+      const { out, holds } = await run(() => { throw new Error('spawn ENOMEM') })
+      assert.deepEqual(out, CRASH)
+      assert.equal(holds.length, 0)
+    })
+
+    it('fork вернул не процесс — crash без hold', async () => {
+      for (const value of [undefined, null, {}, 'процесс']) {
+        const { out, holds } = await run(() => value)
+        assert.deepEqual(out, CRASH, String(value))
+        assert.equal(holds.length, 0)
+      }
+    })
+
+    it('EMFILE / ENFILE: объект без pid и stdio, ошибка приходит событием — crash без hold, службу ошибка не роняет', async () => {
+      const child = fakeChild({ pid: undefined, stderr: false, send: false })
+      const { out, holds } = await run(() => { process.nextTick(() => child.emit('error', Object.assign(new Error('spawn EMFILE'), { code: 'EMFILE' }))); return child })
+      assert.deepEqual(out, CRASH)
+      assert.equal(holds.length, 0)
+      await new Promise((r) => setImmediate(r))
+      assert.doesNotThrow(() => child.emit('error', new Error('позднее событие')), 'слушатель ошибки остался')
+    })
+
+    it('процесс есть, но без stderr или канала IPC — SIGKILL, crash, hold получает живой close', async () => {
+      for (const opts of [{ pid: 4242, stderr: false }, { pid: 4242, send: false }]) {
+        const child = fakeChild(opts)
+        const { out, holds } = await run(() => child)
+        assert.deepEqual(out, CRASH)
+        assert.equal(child.killed, true)
+        assert.equal(holds.length, 1)
+        await Promise.race([holds[0], new Promise((_, reject) => setTimeout(() => reject(new Error('close не наступил')), 2000))])
+      }
+    })
+
+    it('запуск идёт с потолком кучи, расширенной сериализацией и каналом IPC; ответ подставного процесса принимается, hold — после close', async () => {
+      const calls = []
+      const child = fakeChild({ pid: 4243 })
+      const answer = { ok: true, code: null, ...OK_SUMMARY }
+      child.send = (_m, cb) => { cb?.(); setImmediate(() => child.emit('message', answer)) }
+      const { out, holds } = await run((...args) => { calls.push(args); return child }, { heapMb: 77, childFile: '/нет/файла.mjs' })
+      assert.deepEqual(out, answer)
+      assert.equal(child.killed, true, 'после ответа процесс снимается')
+      assert.deepEqual(calls[0][0], '/нет/файла.mjs')
+      assert.deepEqual(calls[0][2], { execArgv: ['--max-old-space-size=77'], serialization: 'advanced', stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
+      await holds[0]
+    })
+
+    it('fork — только функция', () => {
+      assert.throws(() => runCheckChild(regular.bytes, regularExpected(), { hold: () => {}, fork: 'нет' }), TypeError)
+    })
   })
 
   it('ожидание из /content доходит в процесс без потерь (структурное клонирование IPC)', async () => {

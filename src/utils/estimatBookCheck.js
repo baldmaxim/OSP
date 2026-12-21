@@ -16,7 +16,8 @@
 //      повторов), номера строк «КП» возрастают, материалы стоят сразу за своей работой и занимают подряд идущие строки.
 //      Порядок работ и материалов со /content не сверяется (генератор EstiMat группирует работы по категории и сортирует
 //      материалы иначе) — расхождение порядка и id версии (B2) уходят только в сводку для журнала;
-//   4. пустой состав — книга без позиций (читатель кабинета на ней отвечает no_positions — это норма);
+//   4. пустой состав — нет ни одной строки якоря с наименованием (якорь пуст или все строки без наименования: кабинету нечего
+//      показывать; читатель кабинета на такой книге отвечает no_positions — это норма): empty = true, publicationError = empty;
 //   5. читатель кабинета readBidFileBytes (тот же путь, что у дочернего разбора кабинета): каждая строка якоря с непустым
 //      наименованием должна быть прочитана строкой «КП» того же вида. Строку, которую читатель пропустил из-за наименования
 //      («Итого…», одни цифры, слово «наименование»), книга назвать не может — это unsupported_content с номером строки;
@@ -67,6 +68,8 @@ export const ESTIMAT_BOOK_MISMATCH_KINDS = Object.freeze([
 export const ESTIMAT_BOOK_PROCESS_KINDS = Object.freeze(['timeout', 'memory', 'crash', 'no_answer'])
 // Причины пропуска строки «КП» читателем (bidVor.kpSkipReason).
 export const ESTIMAT_BOOK_SKIP_REASONS = Object.freeze(['total_word', 'digits_only', 'header_word'])
+// Значения publicationError — то, что возвращает estimatVorPublicationError (кроме null).
+export const ESTIMAT_BOOK_PUBLICATION_ERRORS = Object.freeze(['empty', 'too_large', 'too_many', 'bid_position_limits'])
 
 const MAX_SHEET_ROW = 1_048_576
 const SEP = '\u001f'
@@ -121,14 +124,17 @@ function kpRowNumber(v) {
   return Number.isInteger(n) && n >= 1 && n <= MAX_SHEET_ROW ? n : null
 }
 
-// Наименование строки «КП» так, как его читает parseKpSheet (столбец наименования по detectKpColumns, clean()).
-function kpRowName(bytes, sheetName, kpRow) {
+// Наименования строк «КП» так, как их читает parseKpSheet (столбец наименования по detectKpColumns, clean()): row (1-based) → строка.
+// Лист читается заново и только по требованию — когда строку якоря читатель кабинета не увидел.
+function readKpNames(bytes, sheetName) {
   const wb = XLSX.read(bytes, { type: 'array', cellFormula: false, cellStyles: false, bookVBA: false, cellHTML: false, sheets: [sheetName] })
   const ws = wb.Sheets[sheetName]
   const det = ws ? detectKpColumns(ws) : null
-  if (!det) return ''
-  const cell = ws[XLSX.utils.encode_cell({ r: kpRow - 1, c: det.columns.name })]
-  return clean(cell ? (cell.v ?? '') : '')
+  if (!det) return () => ''
+  return (row) => {
+    const cell = ws[XLSX.utils.encode_cell({ r: row - 1, c: det.columns.name })]
+    return clean(cell ? (cell.v ?? '') : '')
+  }
 }
 
 const sameSequence = (a, b) => a.length === b.length && a.every((v, i) => v === b[i])
@@ -136,6 +142,7 @@ const sameSequence = (a, b) => a.length === b.length && a.every((v, i) => v === 
 // bytes — книга (Uint8Array), expected — результат estimatBookExpectation. Не бросает: любое исключение — verification_failed /
 // exception. Сводка: { ok, code, details?, mismatch?, generation, revisionMatches, orderDiffers, empty, workPositions,
 // materialPositions, structureRows, supplyPositions, invalidBidPositions, publicationError }; что не успели посчитать — null.
+// empty — «кабинету нечего показать»: в якоре нет строки с наименованием (якорь пуст или все строки без наименования).
 export function checkEstimatBook(bytes, expected) {
   const summary = {
     generation: null, revisionMatches: null, orderDiffers: null, empty: null,
@@ -152,36 +159,36 @@ export function checkEstimatBook(bytes, expected) {
   }
 }
 
-function run(input, expected, summary, failed) {
-  assertExpectation(expected)
-  const bytes = input instanceof ArrayBuffer ? new Uint8Array(input) : input
-  if (!isZip(bytes)) return failed('broken')
-
-  // Шаги 2–3 одним чтением: лист `_ESTIMAT` даёт и якорь, и флаги видимости всех листов (Workbook.Sheets[].Hidden).
+// Шаги 1–3: лист `_ESTIMAT` читается одним чтением — он даёт и якорь, и флаги видимости всех листов (Workbook.Sheets[].Hidden).
+// Разбор — отдельной функцией: прочитанная книга (общая таблица строк, листы) недоступна после возврата и освобождается до работы
+// читателей кабинета и снабжения. Возвращает { fail: { kind, kpRow? } } или { anchor: [{ kpRow, kind, itemId, nameEmpty }] };
+// generation, revisionMatches и orderDiffers пишет в summary (они нужны журналу и при отказе).
+function readAnchor(bytes, expected, summary) {
   let wb
   try {
     wb = XLSX.read(bytes, { type: 'array', sheets: [ESTIMAT_BOOK_ANCHOR_SHEET], cellFormula: false, cellStyles: false, bookVBA: false, cellHTML: false })
   } catch {
-    return failed('broken')
+    return { fail: { kind: 'broken' } }
   }
+  const fail = (kind, kpRow) => ({ fail: kpRow == null ? { kind } : { kind, kpRow } })
   const names = wb.SheetNames || []
   const hidden = new Map((wb.Workbook?.Sheets || []).map((s) => [s.name, Number(s.Hidden) || 0]))
   const found = findBidSheets(names.filter((n) => !hidden.get(n)))
-  if (!found.main || !found.kp || !found.works || !found.materials) return failed('sheets')
-  if (!names.includes(ESTIMAT_BOOK_ANCHOR_SHEET)) return failed('anchor_missing')
-  if (!hidden.get(ESTIMAT_BOOK_ANCHOR_SHEET)) return failed('anchor_visible')
+  if (!found.main || !found.kp || !found.works || !found.materials) return fail('sheets')
+  if (!names.includes(ESTIMAT_BOOK_ANCHOR_SHEET)) return fail('anchor_missing')
+  if (!hidden.get(ESTIMAT_BOOK_ANCHOR_SHEET)) return fail('anchor_visible')
 
   const ws = wb.Sheets[ESTIMAT_BOOK_ANCHOR_SHEET]
-  if (!ws) return failed('anchor_missing')
+  if (!ws) return fail('anchor_missing')
   // Ячейка по 0-based r, c; ошибка Excel и пустая ячейка — ''.
   const raw = (r, c) => {
     const cell = ws[XLSX.utils.encode_cell({ r, c })]
     return cell && cell.t !== 'e' ? (cell.v ?? '') : ''
   }
-  if (raw(0, 0) !== ESTIMAT_BOOK_ANCHOR_MARKER || !ESTIMAT_BOOK_ANCHOR_HEADER.every((h, c) => raw(2, c) === h)) return failed('anchor_form')
+  if (raw(0, 0) !== ESTIMAT_BOOK_ANCHOR_MARKER || !ESTIMAT_BOOK_ANCHOR_HEADER.every((h, c) => raw(2, c) === h)) return fail('anchor_form')
   const version = raw(0, 1)
-  if (version !== ESTIMAT_BOOK_ANCHOR_VERSION && version !== String(ESTIMAT_BOOK_ANCHOR_VERSION)) return failed('anchor_version')
-  if (String(raw(1, 0)) !== expected.vorId) return failed('vor_id')
+  if (version !== ESTIMAT_BOOK_ANCHOR_VERSION && version !== String(ESTIMAT_BOOK_ANCHOR_VERSION)) return fail('anchor_version')
+  if (String(raw(1, 0)) !== expected.vorId) return fail('vor_id')
   const generation = raw(1, 2)
   summary.generation = Number.isInteger(generation) && generation >= 0 ? generation
     : (typeof generation === 'string' && /^\d{1,6}$/.test(generation) ? Number(generation) : null)
@@ -207,26 +214,38 @@ function run(input, expected, summary, failed) {
     const idsOk = typeof kind === 'string' && (kind === 'work' || kind === 'material')
       && typeof itemId === 'string' && itemId.trim() !== ''
       && typeof materialId === 'string' && (kind === 'material' ? materialId.trim() !== '' : materialId === '')
-    if (kpRow == null || !idsOk) return failed('anchor_row', kpRow ?? r)
-    if (kpRow <= prevRow) return failed('row_order', kpRow)
+    if (kpRow == null || !idsOk) return fail('anchor_row', kpRow ?? r)
+    if (kpRow <= prevRow) return fail('row_order', kpRow)
     const key = keyOf(kind, itemId, materialId)
-    if (seen.has(key)) return failed('duplicate', kpRow)
+    if (seen.has(key)) return fail('duplicate', kpRow)
     const row = wanted.get(key)
-    if (!row) return failed('unexpected_row', kpRow)
+    if (!row) return fail('unexpected_row', kpRow)
     seen.add(key)
     if (kind === 'work') {
       work = { itemId }
     } else if (!work || work.itemId !== itemId || kpRow !== prevRow + 1) {
       // Материал — сразу за своей работой или за предыдущим материалом той же работы, строкой «КП» подряд.
-      return failed('material_orphan', kpRow)
+      return fail('material_orphan', kpRow)
     }
     anchor.push({ kpRow, kind, itemId, nameEmpty: row.nameEmpty })
     prevRow = kpRow
   }
-  if (seen.size !== expected.rows.length) return failed('missing_row')
+  if (seen.size !== expected.rows.length) return fail('missing_row')
   summary.orderDiffers = !sameSequence(anchor.filter((a) => a.kind === 'work').map((a) => a.itemId),
     expected.rows.filter((r) => r.kind === 'work').map((r) => r.itemId))
-  const empty = anchor.length === 0
+  return { anchor }
+}
+
+function run(input, expected, summary, failed) {
+  assertExpectation(expected)
+  const bytes = input instanceof ArrayBuffer ? new Uint8Array(input) : input
+  if (!isZip(bytes)) return failed('broken')
+  const head = readAnchor(bytes, expected, summary)
+  if (head.fail) return failed(head.fail.kind, head.fail.kpRow)
+  const { anchor } = head
+  const named = anchor.filter((a) => !a.nameEmpty) // строки с наименованием: их читатель обязан увидеть
+  // Пустой состав — кабинету нечего показать: в якоре нет строк с наименованием (читатель на такой книге отвечает no_positions).
+  const empty = named.length === 0
   summary.empty = empty
 
   // Шаг 5. Читатель кабинета — тот же вход, что у дочернего разбора кабинета (bidParseChild.js).
@@ -234,14 +253,28 @@ function run(input, expected, summary, failed) {
   if (parsed.error && !(empty && parsed.error === 'no_positions')) return failed('reader_error')
   const structure = parsed.structure || []
   const byRow = new Map(structure.map((s) => [s.row, s]))
-  const named = anchor.filter((a) => !a.nameEmpty) // строки с наименованием: их читатель обязан увидеть
+  // Строки якоря, которую читатель не увидел: причина — наименование («Итого…», цифры, «наименование») либо строка обрыва таблицы.
+  const unsupported = (kpRow, reason) => ({ ok: false, code: 'unsupported_content', details: { kpRow, reason }, ...summary })
+  const missed = (a) => {
+    const nameOf = parsed.sheets?.kp ? readKpNames(bytes, parsed.sheets.kp) : null
+    if (nameOf) {
+      // Первая же строка «Итого…» / «Всего…» после позиций обрывает таблицу (parseKpSheet): все строки якоря ниже не читаются.
+      // Обрыв может дать и подпись раздела (категория, вид работ, местоположение — данные EstiMat), а не наименование самой
+      // пропущенной строки, поэтому ищем её между последней прочитанной позицией и пропущенной строкой. До первой позиции
+      // «Итого…» только пропускается — это причина самой строки.
+      let lastPosition = 0
+      for (const s of structure) if ((s.type === 'work' || s.type === 'material') && s.row > lastPosition) lastPosition = s.row
+      if (lastPosition) {
+        for (let r = lastPosition + 1; r <= a.kpRow; r++) if (kpSkipReason(nameOf(r)) === 'total_word') return unsupported(r, 'total_word')
+      }
+      const reason = kpSkipReason(nameOf(a.kpRow))
+      if (reason) return unsupported(a.kpRow, reason)
+    }
+    return failed('reader_missed', a.kpRow)
+  }
   for (const a of named) {
     const s = byRow.get(a.kpRow)
-    if (!s) {
-      const reason = parsed.sheets?.kp ? kpSkipReason(kpRowName(bytes, parsed.sheets.kp, a.kpRow)) : null
-      if (reason) return { ok: false, code: 'unsupported_content', details: { kpRow: a.kpRow, reason }, ...summary }
-      return failed('reader_missed', a.kpRow)
-    }
+    if (!s) return missed(a)
     if (s.type === 'section') return failed('section_on_anchor', a.kpRow)
     if (s.type !== a.kind) return failed('reader_kind', a.kpRow)
   }
@@ -273,4 +306,46 @@ function run(input, expected, summary, failed) {
     structureRows: structure.length, supplyPositions: supplyPositions.length, invalidBidPositions: summary.invalidBidPositions,
   })
   return { ok: true, code: null, ...summary }
+}
+
+// ── Ответ процесса проверки ────────────────────────────────────────────────────────────────────────────
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0
+const isRow = (v) => Number.isInteger(v) && v >= 1 && v <= MAX_SHEET_ROW
+const SUMMARY_FIELDS = [
+  ['generation', (v) => isCount(v), false],
+  ['revisionMatches', (v) => typeof v === 'boolean', true],
+  ['orderDiffers', (v) => typeof v === 'boolean', true],
+  ['empty', (v) => typeof v === 'boolean', true],
+  ['workPositions', isCount, true],
+  ['materialPositions', isCount, true],
+  ['structureRows', isCount, true],
+  ['supplyPositions', isCount, true],
+  ['invalidBidPositions', (v) => typeof v === 'boolean', true],
+  ['publicationError', (v) => ESTIMAT_BOOK_PUBLICATION_ERRORS.includes(v), false],
+]
+
+// Ответ процесса (пришёл по IPC — доверять форме нельзя) → новый объект только из полей сводки с проверенными значениями; иначе null.
+// Лишние поля, произвольные details и строковые номера не проходят. При ok: true все поля сводки обязательны (generation — целое или
+// null, publicationError — из перечня или null, остальные — не null); при отказе недостающие поля — null.
+export function normalizeEstimatBookCheck(out) {
+  if (!out || typeof out !== 'object' || Array.isArray(out) || typeof out.ok !== 'boolean') return null
+  const summary = {}
+  for (const [field, valid, required] of SUMMARY_FIELDS) {
+    const v = out[field] === undefined ? null : out[field]
+    if (v === null ? (out.ok && (required || !Object.hasOwn(out, field))) : !valid(v)) return null
+    summary[field] = v
+  }
+  if (out.ok) return out.code === null ? { ok: true, code: null, ...summary } : null
+  if (out.code === 'unsupported_content') {
+    const d = out.details
+    if (!d || typeof d !== 'object' || !isRow(d.kpRow) || !ESTIMAT_BOOK_SKIP_REASONS.includes(d.reason)) return null
+    return { ok: false, code: 'unsupported_content', details: { kpRow: d.kpRow, reason: d.reason }, ...summary }
+  }
+  if (out.code === 'verification_failed') {
+    const m = out.mismatch
+    if (!m || typeof m !== 'object' || !ESTIMAT_BOOK_MISMATCH_KINDS.includes(m.kind)) return null
+    if (m.kpRow !== undefined && !isRow(m.kpRow)) return null
+    return { ok: false, code: 'verification_failed', mismatch: m.kpRow === undefined ? { kind: m.kind } : { kind: m.kind, kpRow: m.kpRow }, ...summary }
+  }
+  return null
 }
