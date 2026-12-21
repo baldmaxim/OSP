@@ -1,8 +1,9 @@
 // «Реестр по договорам»: «Юрист» — только действующий юрист ОСП (решение пользователя 23.11.2026, миграция 20270226_registry_osp_lawyers;
 // база — tests/tender/registry-osp-lawyers-db.test.mjs). Юрист — учётка (contracts.responsible_user_id) из справочника сотрудников с
 // ролью «Юрист ОСП»; заблокированного в справочнике нет, не юрист (экономист-администратор) не показывается и не выбирается. Проверяется:
-// столбец, выбор в строке (запись и «История» с ФИО), фильтр, форма договора; правка формы не стирает скрытого юриста; без миграции
-// (колонки нет) форма без юриста сохраняется как раньше. Стенд: contracts=30, contractsLawyers=1.
+// столбец (он виден без «Компактного вида»: с 18.12.2026 вид включён по умолчанию и столбца «Юрист» не показывает), выбор в строке
+// (запись и «История» с ФИО), фильтр, форма договора; правка формы не стирает скрытого юриста; без миграции (колонки нет) форма без
+// юриста сохраняется как раньше. Стенд: contracts=30, contractsLawyers=1.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
@@ -25,7 +26,7 @@ describe('Реестр договоров: юрист — только юрис�
     await stand?.server.close()
   })
 
-  const open = async (extra = '&contractsLawyers=1') => {
+  const open = async (extra = '&contractsLawyers=1', { compact = false } = {}) => {
     const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1600, height: 1000 } })
     const page = await context.newPage()
     const errors = []
@@ -33,9 +34,9 @@ describe('Реестр договоров: юрист — только юрис�
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
     page.on('dialog', (d) => { dialogs.push(d.message()); d.accept() })
-    await page.addInitScript(() => {
-      try { localStorage.removeItem('contracts-doc-kind'); localStorage.removeItem('contracts-hide-tail-columns') } catch { /* нет */ }
-    })
+    await page.addInitScript((on) => {
+      try { localStorage.setItem('contracts-compact', on ? '1' : '0') } catch { /* нет */ }
+    }, compact)
     await page.goto(`${stand.url}?${BASE}${extra}`)
     await page.locator('.contracts-table tbody tr.contract-row').first().waitFor({ timeout: 120000 })
     return { page, errors, dialogs, close: () => context.close().catch(() => {}) }
@@ -67,6 +68,16 @@ describe('Реестр договоров: юрист — только юрис�
       const log = await page.evaluate(() => window.__fakeDb.contract_audit_log.filter((e) => e.contract_id === 'ctr-5'))
       assert.deepEqual(log.map((e) => [e.field_name, e.old_value, e.new_value, e.description]),
         [['responsible_user_id', null, 'Правова Анна Сергеевна', 'Ответственный юрист: — → Правова Анна Сергеевна']])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('компактный вид (по умолчанию): столбца «Юрист» нет; фильтр «Все юристы» остаётся', async () => {
+    const { page, errors, close } = await open('&contractsLawyers=1', { compact: true })
+    try {
+      assert.equal(await page.locator('.contracts-table td.cell-lawyer, .contracts-table th', { hasText: /^Юрист$/ }).count(), 0)
+      assert.equal(await page.locator('.contracts-table td.cell-lawyer').count(), 0)
+      assert.equal(await page.locator('.fdrop', { hasText: 'Все юристы' }).count(), 1)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
