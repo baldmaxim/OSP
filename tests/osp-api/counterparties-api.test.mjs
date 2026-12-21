@@ -461,15 +461,18 @@ describe('внешний API «Контрагенты»: чтение на на�
       },
     })
     assert.ok(!JSON.stringify(body).includes(REPORT.source.jobId), 'идентификатор задания наружу не выходит')
-    // Интерфейс этапа 1 принимает ответ: состояние и отметки вычисляются из него без правок.
-    assert.equal(getFocusState({ inn: body.report.company.inn, report: body.report }), 'ready')
+    // Интерфейс принимает ответ: состояние и отметки вычисляются из него без правок (с этапа 3 состояние называет сервер — поле state).
+    assert.equal(getFocusState({ status: body.state, report: body.report }), 'ready')
     assert.deepEqual(getVisibleChecks(body.report.checks).visible.map((c) => c.tone), ['warning', 'positive'])
 
-    assert.deepEqual(ok(await get(`${BASE}/${ids.empty}/focus`, K.focus)), { id: ids.empty, state: 'empty', report: null })
-    assert.deepEqual(ok(await get(`${BASE}/${ids.noInn}/focus`, K.focus)), { id: ids.noInn, state: 'no-inn', report: null })
+    const empty = ok(await get(`${BASE}/${ids.empty}/focus`, K.focus))
+    assert.deepEqual(empty, { id: ids.empty, state: 'empty', report: null })
+    const noInn = ok(await get(`${BASE}/${ids.noInn}/focus`, K.focus))
+    assert.deepEqual(noInn, { id: ids.noInn, state: 'no-inn', report: null })
     assert.deepEqual(ok(await get(`${BASE}/${ids.blankInn}/focus`, K.focus)), { id: ids.blankInn, state: 'no-inn', report: null }, 'ИНН из одних пробелов — нет ИНН')
-    assert.equal(getFocusState({ inn: null, report: null }), 'no-inn')
-    assert.equal(getFocusState({ inn: INN.empty, report: null }), 'empty')
+    // Клиент берёт состояние из ответа сервера: «нет ИНН» и «отчёта ещё нет» им различаются, а не по снимку ИНН в карточке.
+    assert.equal(getFocusState({ status: noInn.state, report: noInn.report }), 'no-inn')
+    assert.equal(getFocusState({ status: empty.state, report: empty.report }), 'empty')
     assertError(await get(`${BASE}/${ids.deleted}/focus`, K.focus), 404, 'OSP_NOT_FOUND')
     assertError(await get(`${BASE}/${MISSING}/focus`, K.focus), 404, 'OSP_NOT_FOUND')
     assertError(await get(`${BASE}/не-uuid/focus`, K.focus), 400, 'OSP_BAD_REQUEST')
