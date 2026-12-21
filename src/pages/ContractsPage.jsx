@@ -1702,8 +1702,9 @@ function ContractRegistry() {
             </span>
             {/* ДС, которое меняет другое ДС, а не сам договор. */}
             {parentDoc && isAmendment(parentDoc) && (
-              <span className="ds-parent-note" title="Изменяемый документ">
-                к ДС {parentDoc.contract_number ? `№ ${parentDoc.contract_number}` : `ID ${parentDoc.display_id}`}
+              // ID в таблице не показываем (он в карточке): у изменяемого ДС без номера — дата, нет и её — «без номера»; ID — только в подсказке.
+              <span className="ds-parent-note" title={`Изменяемый документ${parentDoc.display_id != null ? ` (ID ${parentDoc.display_id})` : ''}`}>
+                к ДС {parentDoc.contract_number ? `№ ${parentDoc.contract_number}` : formatDateRu(parentDoc.contract_date) ? `от ${formatDateRu(parentDoc.contract_date)}` : 'без номера'}
               </span>
             )}
             {dsDeleted

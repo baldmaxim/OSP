@@ -172,6 +172,26 @@ describe('Договоры и ДС: раскрытый договор — спи
     } finally { await close() }
   })
 
+  it('«к ДС …» у ДС, изменяющего ДС без номера, — дата или «без номера»; ID — только в подсказке, в строке его нет', async () => {
+    for (const [name, mutate, want] of [
+      ['номера нет, дата есть', () => { window.__fakeDb.contracts.find((c) => c.id === 'ctr-3').contract_number = null }, 'к ДС от 01.09.2026'],
+      ['нет ни номера, ни даты', () => { Object.assign(window.__fakeDb.contracts.find((c) => c.id === 'ctr-3'), { contract_number: null, contract_date: null }) }, 'к ДС без номера'],
+    ]) {
+      const { page, errors, close } = await openMutated('&contractsDivision=1', mutate, '/contracts/registry')
+      try {
+        await row(page, 'ctr-2').locator('.ds-toggle').click()
+        const lines = page.locator('.contracts-table tbody tr.contract-expanded-row .ce2-ds-line')
+        await lines.nth(2).waitFor()
+        // Изменяемый ДС — ctr-3 (ID 3); у ДС к нему (ctr-x2, «№ 2») пометка — по номеру, дате или «без номера».
+        const note = page.locator('.ce2-ds', { hasText: '№ 2' }).locator('.ds-parent-note')
+        assert.equal(norm(await note.innerText()), want, name)
+        assert.match(await note.getAttribute('title'), /Изменяемый документ \(ID 3\)/, `${name}: ID — только в подсказке`)
+        for (const text of await lines.allInnerTexts()) assert.doesNotMatch(text, /ID\s*\d/, `${name}: в строке ДС нет ID`)
+        assert.deepEqual(errors, [], name)
+      } finally { await close() }
+    }
+  })
+
   it('договор без ДС не раскрывается: ни стрелки, ни щелчка по строке; номер — ссылка в карточку и строку не раскрывает', async () => {
     for (const [name, viewport] of [['полная таблица', { width: 1600, height: 1000 }], ['узкая, стрелка в «Объекте»', { width: 1100, height: 900 }]]) {
       const { page, errors, close } = await open('&contractsDivision=1', { viewport })
