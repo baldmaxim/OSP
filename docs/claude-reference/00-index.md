@@ -5,13 +5,13 @@
 | При работе с… | Открыть |
 |---|---|
 | Общие команды, среда, старые шаблоны React | [`project-basics.md`](project-basics.md) |
-| Страницы, маршруты, оформление и локальные UI-решения; «Администрирование» → «Обмен справочников» | [`architecture-and-ui.md`](architecture-and-ui.md) |
-| Заявки ДП, проверки, реестр договоров, номера, пути; ответственные по настройке из /admin | [`contracts-and-requests.md`](contracts-and-requests.md) |
-| Завершение тендера и письмо подрядчикам | [`tenders.md`](tenders.md) |
-| Кабинет подрядчика, ВОР, анкета и цены | [`contractors.md`](contractors.md) |
-| Регистрация, собственный вход, Keycloak, организации СУ-10 | [`auth-and-contractors.md`](auth-and-contractors.md) |
+| Страницы, маршруты, оформление и локальные UI-решения; разделители таблиц, общие ячейки реестров тендеров, чип контакта; «Администрирование» → «Обмен справочников» | [`architecture-and-ui.md`](architecture-and-ui.md) |
+| Заявки ДП, проверки (подпись статуса «Загрузка в Signal и Orix»), реестр договоров, номера, пути; окно загрузки в Signal «как проводник» и порядок «как в Signal»; ответственные по настройке из /admin | [`contracts-and-requests.md`](contracts-and-requests.md) |
+| Экран тендера сотрудника и общий каркас (вкладка «ВОР»: автоимпорт книги Excel), завершение тендера и письмо подрядчикам | [`tenders.md`](tenders.md) |
+| Кабинет подрядчика: меню, реестр («Открытые / Завершённые»), экран тендера из двух вкладок, итог тендера, просмотр по учётке; ВОР, анкета и цены | [`contractors.md`](contractors.md) |
+| Регистрация, собственный вход, Keycloak, организации СУ-10; список шлюза подрядчика: `readColumns`, функция итога тендера | [`auth-and-contractors.md`](auth-and-contractors.md) |
 | Права шлюза, нагрузка, ключи API | [`operations-and-security.md`](operations-and-security.md) |
-| Структура БД, RLS, доступ через API, миграции | [`database-and-api.md`](database-and-api.md) |
+| Структура БД, RLS, доступ через API, миграции (в том числе 20270402 и 20270403) | [`database-and-api.md`](database-and-api.md) |
 | S3, документы, предпросмотр, проводник, ИИ-помощник | [`files-and-storage.md`](files-and-storage.md) |
 | Реестры КП, API ставок, Larix, материализованные представления | [`rates-and-larix.md`](rates-and-larix.md) |
 | Материалы ВОР, снабжение, импорт счетов и совпадения | [`supply-pricing.md`](supply-pricing.md) |
