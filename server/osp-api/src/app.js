@@ -666,8 +666,8 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   estimatCtx.releaseStorageReady = releaseStorageReady
   estimatCtx.release = estimatCtx.store ? createEstimatReleaseStore({ db: estimatDb, liveStore: estimatCtx.store,
     runtime: estimatCtx, storage, now: deps.now, isReadOnly: releaseReadOnly, intervalSec: estimatCtx.config.liveIntervalSec,
-    maxBytes: estimatCtx.config.contentMaxBytes, generator: deps.estimatRelease?.generator, memoryInfo: deps.estimatRelease?.memoryInfo,
-    sleep: deps.estimatRelease?.sleep }) : null
+    maxBytes: estimatCtx.config.contentMaxBytes, log: app.log, createSnapshot: deps.estimatRelease?.createSnapshot,
+    checkBook: deps.estimatRelease?.checkBook, memoryInfo: deps.estimatRelease?.memoryInfo, sleep: deps.estimatRelease?.sleep }) : null
   // Публикация уже сформированной книги не делает внешнего чтения EstiMat;
   // загрузка базиса не требует даже S3. Хранилище резервируем лениво.
   const publicationStorageReady = () => Boolean(estimatDb && (deps.estimatPublication?.storage ||
