@@ -84,19 +84,25 @@ export function fingerprintOf({ fileHash, reportDate, fileName }, subtle) {
 // ── Попытки отправки в sessionStorage ───────────────────────────────────────────────────────────────────
 // { v: 1, users: { [userId]: { [fingerprint]: { key, fingerprint, fileName, reportDate, fileSize, firstSentAt, jobId, finished } } } }.
 // finished — null | 'succeeded' | 'failed' | 'gone': задание дошло до окончательного итога (или итог уже не хранится).
+// refusedCode — код отказа сервера, если он не принял файл до создания задания (квота, занят…): такую попытку при открытии окна
+// возвращают как «не принято» без поиска по ключу; пока файл не отправят снова, поле остаётся.
 // Хранятся только метаданные: ни самого файла, ни его содержимого, ни отметки CSRF.
 
 /**
  * @param {{storage?: {getItem: Function, setItem: Function} | null, userId: string | null, now?: () => number, uuid?: () => string, windowMs?: number, key?: string}} options
- *   storage — sessionStorage; нет или сломан (приватный режим) — попытки живут только в памяти этого окна.
+ *   storage — sessionStorage; нет, не читается или не пишется (приватный режим, переполнение) — попытки живут в памяти этого хранилища попыток.
+ *   Один экземпляр на ход импорта и учётку: у каждого экземпляра своя память, и повтор через другой экземпляр прежнего ключа не увидит.
  */
 export function createAttemptStore({ storage = null, userId, now = Date.now, uuid = generateUUID, windowMs = RETRY_WINDOW_MS, key = ATTEMPTS_KEY } = {}) {
   let memory = { v: 1, users: {} }
+  // Хранилище недоступно: источник истины — память (после первого сбоя чтения или записи возврата к хранилищу нет).
+  let inMemory = !storage
   const owner = String(userId ?? '')
   const load = () => {
-    if (!storage) return memory
+    if (inMemory) return memory
+    let raw
+    try { raw = storage.getItem(key) } catch { inMemory = true; return memory }
     try {
-      const raw = storage.getItem(key)
       const parsed = raw ? JSON.parse(raw) : null
       if (parsed && parsed.v === 1 && parsed.users && typeof parsed.users === 'object' && !Array.isArray(parsed.users)) return parsed
     } catch { /* повреждённую запись начинаем заново */ }
@@ -113,8 +119,8 @@ export function createAttemptStore({ storage = null, userId, now = Date.now, uui
     const entries = Object.entries(map).sort((a, b) => Number(b[1].firstSentAt) - Number(a[1].firstSentAt)).slice(0, ATTEMPTS_PER_USER_MAX)
     all.users[owner] = Object.fromEntries(entries)
     memory = all
-    if (!storage) return
-    try { storage.setItem(key, JSON.stringify(all)) } catch { /* память окна остаётся */ }
+    if (inMemory) return
+    try { storage.setItem(key, JSON.stringify(all)) } catch { inMemory = true }
   }
   return {
     /** Попытка перед POST: прежняя (тот же файл и дата в окне повтора, итога ещё нет) или новая с новым ключом повтора. */

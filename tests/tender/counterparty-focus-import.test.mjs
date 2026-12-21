@@ -175,6 +175,8 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
     try {
       const name = nameOf(1)
       await page.locator('.search-container input').fill('Подрядчик 01')
+      // Поиск применяется с задержкой: ждём, пока фильтр сократит реестр, а не считаем строки сразу после ввода.
+      await page.waitForFunction(() => document.querySelectorAll('table.compact-table tbody tr.table-row').length === 1, null, { timeout: 30000 })
       assert.equal(await page.locator('table.compact-table tbody tr.table-row').count(), 1, 'Б скрыт фильтром')
       await page.locator('table.compact-table tbody tr.table-row', { hasText: 'Подрядчик 01' }).locator('.company-name').click()
       await page.locator('.cp-detail-modal').waitFor()
@@ -301,7 +303,7 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
     } finally { await close() }
   })
 
-  it('приём на паузе (503): задание не создано, «Повторить» после включения идёт тем же ключом; «исход неизвестен» отделён от отказа', async () => {
+  it('приём на паузе (503): выключенный приём — решение администратора (без «Повторите через»), «Повторить» после включения создаёт задание; «исход неизвестен» отделён от отказа', async () => {
     const { page, errors, close } = await openPage(q())
     try {
       await openImport(page)
@@ -309,8 +311,9 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
       await chooseFile(page)
       await send(page)
       await waitPhase(page, 'refused')
-      assert.match(await op(page).innerText(), /Приём выгрузок сейчас выключен/)
-      assert.match(await op(page).innerText(), /Повторите через 30 с/)
+      // Выключенный приём — решение выкладки: свой текст, без паузы «Повторите через N с», попытка не хранится.
+      assert.match(await op(page).innerText(), /Приём файлов Контур\.Фокуса сейчас выключен администратором/)
+      assert.doesNotMatch(await op(page).innerText(), /Повторите через/)
       assert.equal((await stats(page, 'find')).length, 0, 'отказ — не потеря ответа')
       const key = (await stats(page, 'import'))[0].id
       await page.evaluate(() => window.__focusImports.pause(false))
@@ -318,7 +321,7 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
       await waitPhase(page, 'queued')
       const imports = await stats(page, 'import')
       assert.equal(imports.length, 2)
-      assert.equal(imports[1].id, key)
+      assert.notEqual(imports[1].id, key, 'забытая попытка — новый ключ повтора (задание не создавалось)')
       assert.equal(await page.evaluate(() => Object.keys(window.__focusImports.jobs).length), 1)
 
       // Допуск СУ-10 закрыт (403 OSP_SSO_REAUTH_REQUIRED): «войдите заново», отдельное сообщение, без повторов и поиска по ключу.
@@ -329,6 +332,96 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
       await waitPhase(page, 'stopped', 0)
       assert.match(await op(page).innerText(), /Доступ через СУ-10 закрыт или истёк: войдите заново/)
       assert.equal((await stats(page, 'find')).length, 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('отказ сервера (503 OSP_BUSY): закрыть и открыть окно — «не принято» без «исхода неизвестен» и поиска по ключу, тот же файл уходит прежним ключом; «Убрать» — записи после открытия нет', async () => {
+    const { page, errors, close } = await openPage(q())
+    try {
+      await openImport(page)
+      await page.evaluate(() => window.__focusImports.refuse({ status: 503, code: 'OSP_BUSY', retryAfter: 5 }))
+      await chooseFile(page)
+      await send(page)
+      await waitPhase(page, 'refused')
+      assert.match(await op(page).innerText(), /Повторите через 5 с/)
+      const key = (await stats(page, 'import'))[0].id
+      await page.keyboard.press('Escape')
+      await dialog(page).waitFor({ state: 'detached' })
+
+      await openImport(page)
+      await waitPhase(page, 'refused')
+      const text = await op(page).innerText()
+      assert.match(text, /Сервер не принял файл, задание не создано/)
+      assert.doesNotMatch(text, /Исход неизвестен|связь оборвалась/)
+      assert.equal((await stats(page, 'find')).length, 0, 'искать по ключу нечего: задание не создавалось')
+      assert.equal(await act(page, 'retry').count(), 0, 'файла в окне нет: «Повторить» недоступна')
+
+      // Тот же файл и дата: операции сливаются, отправка — прежним ключом.
+      await page.evaluate(() => window.__focusImports.refuse(null))
+      await chooseFile(page)
+      await waitPhase(page, 'ready')
+      await act(page, 'send').click()
+      await waitPhase(page, 'queued')
+      assert.equal(await page.locator('.cpfi-op').count(), 1)
+      const imports = await stats(page, 'import')
+      assert.equal(imports.at(-1).id, key)
+
+      // «Убрать» у отказа: после закрытия и открытия записи нет.
+      await page.evaluate(() => window.__focusImports.refuse({ status: 503, code: 'OSP_BUSY', retryAfter: 5 }))
+      await chooseFile(page, nameOf(2), 3000)
+      await waitPhase(page, 'ready', 0)
+      await act(page, 'send').click()
+      await waitPhase(page, 'refused', 0)
+      await act(page, 'dismiss').click()
+      await page.keyboard.press('Escape')
+      await dialog(page).waitFor({ state: 'detached' })
+      await openImport(page)
+      assert.equal(await page.locator('.cpfi-op[data-phase="refused"]').count(), 0, 'убранный отказ не вернулся')
+      assert.equal((await stats(page, 'find')).length, 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Прервать передачу»: во время отправки запрос отменяется, ключ остаётся, исход неизвестен; следующее открытие находит принятое сервером задание по ключу; при проверке файла операция снимается', async () => {
+    const { page, errors, close } = await openPage(q())
+    try {
+      await openImport(page)
+      // Подменный сервер принимает запрос сразу, а ответ удерживает: прерывание — это потерянный ответ уже созданного задания.
+      await page.evaluate(() => window.__focusImports.holdPost())
+      await chooseFile(page)
+      await send(page)
+      await page.waitForFunction(() => window.__focusStats.requests.some((r) => r.kind === 'import'))
+      assert.equal(await phaseOf(page), 'sending')
+      assert.equal(await dialog(page).locator('.sh-dialog__close').isDisabled(), true, 'окно закрыть нельзя, прервать передачу — можно')
+      await act(page, 'cancel').click()
+      await waitPhase(page, 'unknown')
+      assert.match(await op(page).innerText(), /Передача прервана/)
+      assert.equal(await act(page, 'check').count(), 1, 'можно проверить ещё раз')
+      assert.equal(await act(page, 'resend').count(), 1, 'файл в окне есть: можно отправить снова')
+      assert.equal(await dialog(page).locator('.sh-dialog__close').isDisabled(), false, 'после прерывания окно снова закрывается')
+      assert.equal(await page.evaluate(() => Object.keys(window.__focusImports.jobs).length), 1, 'сервер успел принять файл')
+
+      // Запись осталась: закрыли, открыли — поиск по ключу прерванной отправки находит задание.
+      const key = (await stats(page, 'import'))[0].id
+      await page.keyboard.press('Escape')
+      await dialog(page).waitFor({ state: 'detached' })
+      await openImport(page)
+      await waitPhase(page, 'queued')
+      const finds = await stats(page, 'find')
+      assert.equal(finds.length, 1)
+      assert.equal(finds[0].id, key, 'поиск идёт по ключу прерванной отправки')
+      assert.equal(await page.locator('.cpfi-op').count(), 1)
+
+      // Проверка файла: отпечаток ещё считается — операция снимается кнопкой, файл не отправляется.
+      await page.evaluate(() => { window.__digestHold = new Promise((resolve) => { window.__digestRelease = resolve }) })
+      await chooseFile(page, nameOf(2), 3000)
+      await waitPhase(page, 'checking', 0)
+      await act(page, 'cancel', 0).click()
+      assert.equal(await page.locator('.cpfi-op').count(), 1)
+      await page.evaluate(() => { window.__digestHold = null; window.__digestRelease() })
+      assert.equal(await page.locator('.cpfi-op').count(), 1, 'прерванная проверка не оживает')
+      assert.equal((await stats(page, 'import')).length, 1, 'файл после прерывания проверки не отправлен')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -555,6 +648,38 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
       await page.keyboard.press('Escape')
       await dialog(page).waitFor({ state: 'detached' })
       await page.waitForFunction(() => document.activeElement?.matches('.toolbar-actions .btn-import'))
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('чужое модальное окно поверх импорта (вход после истёкшей сессии): Tab остаётся в нём, Escape импорт не закрывает; снято — Escape снова закрывает', async () => {
+    const { page, errors, close } = await openPage(q())
+    try {
+      await openImport(page)
+      await page.evaluate(() => {
+        const box = document.createElement('div')
+        box.id = 'foreign-modal'
+        box.setAttribute('role', 'dialog')
+        box.setAttribute('aria-modal', 'true')
+        box.style.cssText = 'position:fixed;inset:0;z-index:3000;background:rgba(0,0,0,.4)'
+        box.innerHTML = '<button id="f1" type="button">Один</button><button id="f2" type="button">Два</button>'
+        document.body.append(box)
+        document.getElementById('f1').focus()
+      })
+      await page.keyboard.press('Tab')
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'f2', 'Tab не увёл фокус под подложку, в окно импорта')
+      await page.keyboard.press('Escape')
+      assert.equal(await dialog(page).count(), 1, 'Escape в чужом окне импорт не закрывает')
+      // Фокус на странице (клик по подложке чужого окна), чужое окно сверху: клавиши импорта тоже не трогают.
+      await page.evaluate(() => document.activeElement?.blur())
+      await page.keyboard.press('Tab')
+      assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.sh-dialog')), false, 'Tab при фокусе на странице не затягивает фокус в импорт под чужим окном')
+      await page.keyboard.press('Escape')
+      assert.equal(await dialog(page).count(), 1)
+      await page.evaluate(() => document.getElementById('foreign-modal').remove())
+      await dialog(page).focus()
+      await page.keyboard.press('Escape')
+      await dialog(page).waitFor({ state: 'detached' })
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

@@ -8,8 +8,10 @@
 // его вернёт восстановление попыток при следующем открытии окна под той же учёткой.
 //
 // Попытки (sessionStorage, в пределах учётки): до POST — ключ повтора, отпечаток, имя, дата и время первой отправки; после
-// ответа — jobId. Ответ потерян → поиск задания по ключу (он работает и при паузе приёма). Закрытие окна (stop) гасит опрос;
-// открытие (start) восстанавливает незавершённые попытки. Окончательный итог опрос останавливает.
+// ответа — jobId; отказ сервера до создания задания — refusedCode. Ответ потерян → поиск задания по ключу (он работает и при паузе
+// приёма). Закрытие окна (stop) гасит опрос; открытие (start) восстанавливает незавершённые попытки: с jobId — опрос, с отказом —
+// «не принято» без поиска, остальные — поиск по ключу. «Убрать» у операции без jobId забывает попытку. Окончательный итог опрос
+// останавливает. Хранилище попыток одно на учётку в пределах хода: его запасная память держит ключ, если sessionStorage недоступен.
 import { FOCUS_ERROR_TEXT } from '../../../api/counterpartyFocusClient.js'
 import {
   MAX_FILE_BYTES, SESSION_403_CODES, SKIPS_PAGE, backoffDelay, classifyUploadError, createAttemptStore, dateFromFileName, fileNameProblem, fingerprintOf,
@@ -21,7 +23,10 @@ export const SESSION_ENDED_TEXT = 'Сессия завершилась. Войд
 export const UNKNOWN_TEXT = 'Исход неизвестен: связь оборвалась, и неясно, принял ли сервер файл. Идёт поиск принятого задания по ключу повтора.'
 export const NOT_FOUND_TEXT = 'Сервер не нашёл задание с этим ключом: файл, вероятно, не дошёл. Отправьте его снова — повтор тем же ключом не создаст дубликат.'
 export const GONE_TEXT = 'Результат больше не хранится на сервере: срок хранения итога (30 суток) истёк или задание недоступно. Выберите файл ещё раз, если нужно повторить загрузку.'
-export const NO_FILE_TEXT = 'Файл после перезагрузки страницы не сохранён: выберите тот же файл и ту же дату ещё раз — повтор использует прежний ключ.'
+export const NO_FILE_TEXT = 'Файл после закрытия окна или перезагрузки страницы не сохранён: выберите тот же файл и ту же дату ещё раз — повтор использует прежний ключ.'
+export const REFUSED_RESTORED_TEXT = 'Сервер не принял файл, задание не создано. Файл после закрытия окна или перезагрузки страницы не сохранён: выберите тот же файл и ту же дату ещё раз, чтобы отправить его снова, или уберите запись.'
+export const DISABLED_TEXT = 'Приём файлов Контур.Фокуса сейчас выключен администратором: файл не принят, задание не создано. Попробуйте позже.'
+export const ABORTED_TEXT = 'Передача прервана: неясно, успел ли сервер принять файл. Проверьте ещё раз чуть позже или отправьте файл снова — повтор тем же ключом дубликата не создаст.'
 
 // Текст остановки по отказу сессии: известный код — его текст (СУ-10, защита запроса, отключённая учётка…), иначе общий.
 function sessionText(error) {
@@ -66,7 +71,14 @@ export function createImportFlow({
     const session = sessionNow()
     return session.userId === op.userId && session.csrf === op.csrf
   }
-  const storeOf = (op) => createAttemptStore({ storage, userId: op.userId, now, uuid })
+  // Одно хранилище попыток на учётку: у экземпляров своя запасная память, поэтому новый экземпляр на каждый вызов её теряет.
+  const stores = new Map()
+  const storeFor = (userId) => {
+    const owner = String(userId ?? '')
+    if (!stores.has(owner)) stores.set(owner, createAttemptStore({ storage, userId, now, uuid }))
+    return stores.get(owner)
+  }
+  const storeOf = (op) => storeFor(op.userId)
 
   const view = (op) => ({
     id: op.id, phase: op.phase, message: op.message, notice: op.notice, fileName: op.fileName, fileSize: op.fileSize, reportDate: op.reportDate,
@@ -82,7 +94,7 @@ export function createImportFlow({
   const newOp = (init) => ({
     id: `op-${++seq}`, phase: 'checking', message: '', notice: '', file: null, fileName: '', fileSize: 0, reportDate: '', nameDate: false,
     fileHash: null, fingerprint: null, key: null, jobId: null, job: null, skips: { items: [], nextAfter: null, total: 0, loading: false, error: '' },
-    finding: false, restored: false, repeated: false, applied: false, userId: null, csrf: null, run: 0, ctl: null, timer: null, pollCount: 0, failures: 0, ...init,
+    finding: false, restored: false, repeated: false, applied: false, posted: false, notFound: false, userId: null, csrf: null, run: 0, ctl: null, timer: null, pollCount: 0, failures: 0, ...init,
   })
 
   const clearTimer = (op) => { if (op.timer != null) { cancel(op.timer); op.timer = null } }
@@ -212,6 +224,7 @@ export function createImportFlow({
     }
     if (!alive(op, run)) return
     op.finding = false
+    op.notFound = false
     if (found?.jobId) {
       op.jobId = found.jobId
       op.pollCount = 0
@@ -222,6 +235,7 @@ export function createImportFlow({
       track(op, run, 0)
       return
     }
+    op.notFound = true
     op.message = op.file ? NOT_FOUND_TEXT : `${NOT_FOUND_TEXT.split(' Отправьте')[0]} ${NO_FILE_TEXT}`
     emit()
   }
@@ -231,6 +245,7 @@ export function createImportFlow({
     abort(op)
     const ctl = new AbortController()
     op.ctl = ctl
+    op.posted = true
     let answer
     try {
       answer = await client.uploadImport(op.file, {
@@ -264,9 +279,17 @@ export function createImportFlow({
       return
     }
     if (kind === 'refused') {
-      const wait = error.retryAfter ? ` Повторите через ${error.retryAfter} с.` : ''
       op.phase = 'refused'
-      op.message = `${error.message}.${wait}`
+      if (error.code === 'OSP_IMPORT_DISABLED') {
+        // Приём выключен выкладкой — решение администратора, а не временный сбой: паузы для повтора нет, запись не хранится.
+        storeOf(op).forget(op.fingerprint)
+        op.message = DISABLED_TEXT
+      } else {
+        // Задание не создано; ключ остаётся для повтора, а признак отказа не даёт восстановленной записи искать задание по ключу.
+        storeOf(op).update(op.fingerprint, { refusedCode: error.code || (error.idle ? 'idle' : String(error.status ?? 'refused')) })
+        const wait = error.retryAfter ? ` Повторите через ${error.retryAfter} с.` : ''
+        op.message = `${error.message}.${wait}`
+      }
       emit()
       return
     }
@@ -286,6 +309,8 @@ export function createImportFlow({
     abort(op)
     clearTimer(op)
     op.finding = false
+    op.posted = false
+    op.notFound = false
     if (!alive(op, run)) return
     op.phase = 'sending'
     op.message = ''
@@ -306,7 +331,7 @@ export function createImportFlow({
     if (twin) {
       // Тот же файл и дата уже в работе: показываем ту операцию. Восстановленной без файла возвращаем файл — её можно отправить повторно.
       ops = ops.filter((o) => o !== op)
-      if (twin.phase === 'unknown' && !twin.file) {
+      if ((twin.phase === 'unknown' || twin.phase === 'refused') && !twin.file) {
         twin.file = op.file
         twin.fileHash = op.fileHash
         twin.reportDate = op.reportDate
@@ -325,6 +350,7 @@ export function createImportFlow({
     op.fingerprint = fingerprint
     const record = storeOf(op).begin({ fingerprint, fileName: op.fileName, reportDate: op.reportDate, fileSize: op.fileSize })
     op.key = record.key
+    if (record.refusedCode) storeOf(op).update(fingerprint, { refusedCode: null })
     notice = null
     await post(op, run)
   }
@@ -383,11 +409,35 @@ export function createImportFlow({
     find(op, op.run += 1)
   }
 
+  // «Убрать»: операция исчезает из списка. Если задания у неё нет (отказ сервера, файл не отправлялся, поиск по ключу ничего не нашёл),
+  // забывается и попытка — иначе окно при следующем открытии вернуло бы её как «исход неизвестен». Остановленная по смене сессии и
+  // операция с неудавшимся поиском остаются в хранилище: сервер мог принять файл, и их вернёт открытие окна под той же учёткой.
   function dismiss(id) {
     const op = ops.find((o) => o.id === id)
     if (!op || isBusyPhase(op.phase)) return
     settle(op)
+    const noJob = !op.jobId && op.fingerprint
+    if (noJob && (op.phase === 'ready' || op.phase === 'refused' || (op.phase === 'unknown' && op.notFound))) storeOf(op).forget(op.fingerprint)
     ops = ops.filter((o) => o !== op)
+    emit()
+  }
+
+  // «Прервать передачу»: проверка файла — операция снимается; отправка — запрос отменяется. Запись остаётся (ключ сохранён до POST):
+  // сервер мог принять файл, поэтому исход неизвестен, и поиск по ключу сработает при проверке или следующем открытии окна.
+  function cancelTransfer(id) {
+    const op = ops.find((o) => o.id === id)
+    if (!op || !isBusyPhase(op.phase)) return
+    settle(op)
+    if (op.phase === 'checking') {
+      ops = ops.filter((o) => o !== op)
+    } else if (op.posted) {
+      op.phase = 'unknown'
+      op.message = ABORTED_TEXT
+      op.notice = ''
+    } else {
+      op.phase = 'ready' // запрос ещё не уходил (идёт подготовка к отправке): файл выбран, отправить можно снова
+      op.message = ''
+    }
     emit()
   }
 
@@ -395,8 +445,7 @@ export function createImportFlow({
     running = true
     const session = sessionNow()
     if (session.userId) {
-      const store = createAttemptStore({ storage, userId: session.userId, now, uuid })
-      for (const record of store.unfinished()) {
+      for (const record of storeFor(session.userId).unfinished()) {
         if (ops.some((o) => o.fingerprint === record.fingerprint)) continue
         const op = newOp({
           userId: session.userId, csrf: session.csrf, restored: true, key: record.key, fingerprint: record.fingerprint, fileName: record.fileName,
@@ -404,7 +453,14 @@ export function createImportFlow({
         })
         ops.push(op)
         const run = op.run += 1
-        if (record.jobId) { op.phase = 'queued'; track(op, run, 0) } else find(op, run)
+        if (record.jobId) {
+          op.phase = 'queued'
+          track(op, run, 0)
+        } else if (record.refusedCode) {
+          // Сервер отказал до создания задания: искать по ключу нечего, файла после закрытия окна нет.
+          op.phase = 'refused'
+          op.message = REFUSED_RESTORED_TEXT
+        } else find(op, run)
       }
     }
     emit()
@@ -419,7 +475,7 @@ export function createImportFlow({
   }
 
   return {
-    start, stop, select, setDate, send, retry: send, check, dismiss, loadMoreSkips,
+    start, stop, select, setDate, send, retry: send, check, dismiss, cancel: cancelTransfer, loadMoreSkips,
     getState: () => snapshot,
     subscribe(listener) {
       listeners.add(listener)

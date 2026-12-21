@@ -138,6 +138,37 @@ describe('Попытки отправки: хранилище, окно повт
     assert.equal(memoryOnly.begin(attempt).key, first.key)
   })
 
+  it('Хранилище не читается или не пишется: запасная память держит попытку — тот же ключ при повторе, незавершённая видна, итог и забвение работают', () => {
+    const quota = { getItem: () => null, setItem: () => { throw new Error('квота') } }
+    const unreadable = { getItem: () => { throw new Error('нет доступа') }, setItem: () => { throw new Error('квота') } }
+    for (const storage of [quota, unreadable]) {
+      const store = createAttemptStore({ storage, userId: 'u', now: () => 1, uuid: counter() })
+      const first = store.begin(attempt)
+      assert.equal(first.reused, false)
+      const again = store.begin(attempt)
+      assert.equal(again.reused, true)
+      assert.equal(again.key, first.key, 'повтор — прежний ключ')
+      assert.equal(store.unfinished().length, 1)
+      store.update(attempt.fingerprint, { jobId: 'job-1' })
+      assert.equal(store.get(attempt.fingerprint).jobId, 'job-1')
+      store.update(attempt.fingerprint, { finished: 'succeeded' })
+      assert.equal(store.unfinished().length, 0)
+      assert.notEqual(store.begin(attempt).key, first.key, 'после итога — новое задание')
+      store.forget(attempt.fingerprint)
+      assert.equal(store.get(attempt.fingerprint), null)
+    }
+  })
+
+  it('Признак отказа сервера (refusedCode) хранится в записи и доходит до восстановления; отказ другой учётки не виден', () => {
+    const storage = memoryStorage()
+    const store = createAttemptStore({ storage, userId: 'u', now: () => 1, uuid: counter() })
+    store.begin(attempt)
+    store.update(attempt.fingerprint, { refusedCode: 'OSP_BUSY' })
+    assert.equal(store.unfinished()[0].refusedCode, 'OSP_BUSY')
+    const other = createAttemptStore({ storage, userId: 'v', now: () => 1, uuid: counter() })
+    assert.deepEqual(other.unfinished(), [])
+  })
+
   it('Не больше 20 попыток на учётку: старые вытесняются', () => {
     let now = 0
     const store = createAttemptStore({ storage: memoryStorage(), userId: 'u', now: () => ++now, uuid: counter() })

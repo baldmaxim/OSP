@@ -5,11 +5,16 @@ const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled):not([typ
 
 // Сколько окон слоя открыто сейчас: пока открыто другое, закрывшееся окно не возвращает фокус на свою кнопку (её отнимет у нового).
 let openCount = 0
+// Открытые окна слоя от нижнего к верхнему: клавиши обрабатывает только верхнее.
+const stack = []
+const MODAL = '[aria-modal="true"]'
 
 /**
  * Модальное окно в `<body>`: `role="dialog"`, `aria-modal`, доступное имя из заголовка, Tab ходит по кругу внутри окна,
  * Escape закрывает (пока не `busy`), фокус после закрытия возвращается тому, кто открыл окно, прокрутка страницы под ним выключена.
  * Клик по подложке окно не закрывает: кнопка закрытия и Escape — единственные пути.
+ * Клавиши обрабатываются, только если событие — внутри этого окна или окно верхнее в слое, а поверх него нет другого модального
+ * окна (`aria-modal`, например входа после истёкшей сессии): клавиши чужого окна окно не перехватывает.
  *
  * @param {object} props
  * @param {string} props.title Заголовок окна (и его доступное имя).
@@ -34,17 +39,32 @@ export default function Dialog({ title, onClose, busy = false, footer = null, op
     const node = ref.current
     const back = opener || openerRef.current
     openCount += 1
+    if (node) stack.push(node)
     // Начальный фокус — на элементе с data-autofocus (если есть), иначе на самом окне.
     ;(node?.querySelector('[data-autofocus]') || node)?.focus({ preventScroll: true })
     // Окно убрано из страницы (а не перемонтировано, как в StrictMode) — фокус возвращается открывшему.
     return () => {
       openCount -= 1
+      const at = stack.indexOf(node)
+      if (at >= 0) stack.splice(at, 1)
       setTimeout(() => { if (openCount === 0 && !node?.isConnected && back?.isConnected) back.focus() }, 0)
     }
   }, [opener])
 
   useEffect(() => {
     const onKey = (event) => {
+      const node = ref.current
+      if (!node || stack[stack.length - 1] !== node) return
+      // Событие из другого модального окна — не наше. Событие вне любого окна (фокус на странице) — наше, если чужое окно не лежит поверх:
+      // это видно по тому, что лежит в центре экрана (порядок слоёв у окон разных слоёв приложения задают их z-index, а не порядок в DOM).
+      const target = event.target instanceof Element ? event.target : null
+      const owner = target?.closest(MODAL)
+      if (owner) {
+        if (owner !== node) return
+      } else {
+        const topmost = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)?.closest(MODAL)
+        if (topmost && topmost !== node) return
+      }
       if (event.key === 'Escape') {
         if (busyRef.current) return
         event.stopPropagation()

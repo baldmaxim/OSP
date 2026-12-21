@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createCounterpartyFocusClient } from '../../src/api/counterpartyFocusClient.js'
-import { createImportFlow, NOT_FOUND_TEXT, STOP_TEXT } from '../../src/components/counterparty/focus/focusImportFlow.js'
+import { ABORTED_TEXT, DISABLED_TEXT, REFUSED_RESTORED_TEXT, createImportFlow, NOT_FOUND_TEXT, STOP_TEXT } from '../../src/components/counterparty/focus/focusImportFlow.js'
 import { createAttemptStore } from '../../src/components/counterparty/focus/focusImportModel.js'
 
 const NAME = 'Мои_контрагенты-2026-12-18.xlsx'
@@ -17,7 +17,7 @@ const xlsx = (name = NAME, size = 64) => new File([new Uint8Array(size).fill(7)]
 // «Сервер» внутреннего API по HTTP-контракту: ключ повтора, ход задания по шагам, пауза приёма, потеря ответа, удержание ответа на POST.
 function makeServer() {
   const server = {
-    jobs: {}, keys: {}, calls: { upload: [], get: [], find: [] }, paused: false, loseNext: false, dropNext: false, pauseOnLoss: false, findError: null, reauth: null, gate: null, getGate: null, aborted: 0, expectedUser: 'user-1', readError: null, getHold: null,
+    jobs: {}, keys: {}, calls: { upload: [], get: [], find: [] }, paused: false, loseNext: false, dropNext: false, pauseOnLoss: false, findError: null, reauth: null, gate: null, getGate: null, aborted: 0, postAborted: 0, refuse: null, expectedUser: 'user-1', readError: null, getHold: null,
     seq: 0,
     newJob(plan = {}) { // задание, созданное в обход POST (для восстановления)
       const jobId = `job-${++server.seq}`
@@ -34,11 +34,18 @@ function makeServer() {
     if (method === 'POST' && path === '/imports') {
       const headers = new Headers(init.headers)
       server.calls.upload.push({ key: headers.get('idempotency-key'), user: headers.get('x-osp-expected-user'), date: headers.get('x-focus-report-date'), name: decodeURIComponent(headers.get('x-focus-file-name')), size: init.body.size })
-      if (server.gate) await server.gate
+      if (server.gate) {
+        // Удержание ответа на POST; отмена запроса (AbortSignal) обрывает ожидание, как настоящий fetch.
+        await new Promise((resolve, reject) => {
+          init.signal?.addEventListener('abort', () => { server.postAborted += 1; reject(new DOMException('abort', 'AbortError')) })
+          server.gate.then(resolve)
+        })
+      }
       if (server.reauth) return json({ error: 'отказ', code: server.reauth }, 403)
       if (server.dropNext) { server.dropNext = false; throw new TypeError('Failed to fetch') } // обрыв до коммита: задания нет
       if (headers.get('x-osp-expected-user') !== server.expectedUser) return json({ error: 'сессия', code: 'OSP_SESSION_MISMATCH' }, 409)
       if (server.paused) return json({ error: 'выключен', code: 'OSP_IMPORT_DISABLED' }, 503, { 'retry-after': '30' })
+      if (server.refuse) return json({ error: 'сервер занят', code: server.refuse.code }, server.refuse.status, server.refuse.retryAfter ? { 'retry-after': String(server.refuse.retryAfter) } : {})
       const key = headers.get('idempotency-key')
       if (server.keys[key]) return json({ jobId: server.keys[key], status: server.jobs[server.keys[key]].status, repeated: true })
       const job = server.newJob({ reportDate: headers.get('x-focus-report-date'), fileName: decodeURIComponent(headers.get('x-focus-file-name')) })
@@ -353,20 +360,193 @@ describe('Импорт Контур.Фокуса: попытки, потеря �
     assert.equal(t.op().phase, 'queued')
   })
 
-  it('Приём выключен (503 OSP_IMPORT_DISABLED): задание не создано, ключ сохранён, «Повторить» после включения идёт тем же ключом', async () => {
+  it('Приём выключен (503 OSP_IMPORT_DISABLED): решение администратора — без «Повторите через», попытка не хранится, «Повторить» после включения создаёт задание', async () => {
     const t = setup()
     t.server.paused = true
     await t.pickAndSend()
     assert.equal(t.op().phase, 'refused')
-    assert.match(t.op().message, /выключен/)
-    assert.match(t.op().message, /30 с/, 'Retry-After показан')
+    assert.equal(t.op().message, DISABLED_TEXT)
+    assert.match(t.op().message, /выключен администратором/)
+    assert.doesNotMatch(t.op().message, /Повторите через/, 'паузы для повтора нет, Retry-After сервера не показан')
     assert.equal(t.server.calls.find.length, 0)
-    const key = t.server.calls.upload[0].key
+    const store = createAttemptStore({ storage: t.storage, userId: 'user-1', now: () => 1_800_000_000_000 })
+    assert.equal(store.unfinished().length, 0, 'выключенный приём — не «зомби»: запись забыта')
+    // Закрыли и открыли окно: ни «исхода неизвестного», ни поиска по ключу.
+    t.flow.stop()
+    const reopened = setup({ server: t.server, storage: t.storage })
+    await tick()
+    assert.deepEqual(reopened.flow.getState().ops, [])
+    assert.equal(t.server.calls.find.length, 0)
+    // Приём включили: «Повторить» в прежнем окне отправляет файл — задание создаётся.
     t.server.paused = false
+    const again = setup({ server: t.server })
+    again.server.paused = true
+    await again.pickAndSend()
+    again.server.paused = false
+    await again.flow.retry(again.op().id)
+    await tick()
+    assert.equal(again.op().phase, 'queued')
+    assert.equal(Object.keys(t.server.jobs).length, 1)
+  })
+
+  it('Отказ сервера до создания задания (503 OSP_BUSY): ключ остаётся; после закрытия окна запись возвращается как «не принято» без поиска по ключу; тот же файл — повтор прежним ключом', async () => {
+    const t = setup()
+    t.server.refuse = { status: 503, code: 'OSP_BUSY', retryAfter: 5 }
+    await t.pickAndSend()
+    assert.equal(t.op().phase, 'refused')
+    assert.match(t.op().message, /Повторите через 5 с/)
+    const key = t.server.calls.upload[0].key
+    t.flow.stop()
+
+    const reopened = setup({ server: t.server, storage: t.storage })
+    await tick()
+    assert.equal(reopened.op().phase, 'refused', 'не «исход неизвестен»')
+    assert.equal(reopened.op().message, REFUSED_RESTORED_TEXT)
+    assert.equal(reopened.op().restored, true)
+    assert.equal(reopened.op().hasFile, false)
+    assert.equal(t.server.calls.find.length, 0, 'искать по ключу нечего: задание не создавалось')
+    assert.equal(reopened.timers.length, 0)
+
+    // Выбрали тот же файл и ту же дату: операция сливается с восстановленной и уходит прежним ключом.
+    t.server.refuse = null
+    await reopened.pick()
+    await reopened.flow.send(reopened.op(0).id)
+    await tick()
+    assert.equal(reopened.flow.getState().ops.length, 1)
+    assert.equal(t.server.calls.upload.at(-1).key, key)
+    assert.equal(reopened.op().phase, 'queued')
+    assert.equal(reopened.op().restored, false)
+    // После нового отправления признак отказа снят: при потере ответа искать задание нужно.
+    const store = createAttemptStore({ storage: t.storage, userId: 'user-1', now: () => 1_800_000_000_000 })
+    assert.equal(store.unfinished()[0].refusedCode, null)
+  })
+
+  it('«Убрать» у операции без задания забывает попытку: после открытия окна записи нет и поиска нет (отказ, поиск не нашёл); при сбое поиска запись остаётся', async () => {
+    const refused = setup()
+    refused.server.refuse = { status: 429, code: null, retryAfter: 3 }
+    await refused.pickAndSend()
+    assert.equal(refused.op().phase, 'refused')
+    refused.flow.dismiss(refused.op().id)
+    assert.deepEqual(refused.flow.getState().ops, [])
+    refused.flow.stop()
+    const afterRefused = setup({ server: refused.server, storage: refused.storage })
+    await tick()
+    assert.deepEqual(afterRefused.flow.getState().ops, [], 'убранный отказ не возвращается')
+    assert.equal(refused.server.calls.find.length, 0)
+
+    const lost = setup()
+    lost.server.dropNext = true
+    await lost.pickAndSend()
+    assert.equal(lost.op().phase, 'unknown')
+    assert.equal(lost.server.calls.find.length, 1)
+    lost.flow.dismiss(lost.op().id)
+    lost.flow.stop()
+    const afterLost = setup({ server: lost.server, storage: lost.storage })
+    await tick()
+    assert.deepEqual(afterLost.flow.getState().ops, [], 'убранная операция, которую поиск не нашёл на сервере, не возвращается')
+    assert.equal(lost.server.calls.find.length, 1, 'повторного поиска нет')
+
+    // Поиск не удался (нет связи): сервер мог принять файл — запись не забывается, её вернёт следующее открытие.
+    const unsure = setup()
+    unsure.server.loseNext = true
+    unsure.server.findError = () => { throw new TypeError('Failed to fetch') }
+    await unsure.pickAndSend()
+    assert.equal(unsure.op().phase, 'unknown')
+    unsure.flow.dismiss(unsure.op().id)
+    unsure.flow.stop()
+    unsure.server.findError = null
+    const afterUnsure = setup({ server: unsure.server, storage: unsure.storage })
+    await tick()
+    assert.equal(afterUnsure.op().jobId, 'job-1', 'принятое сервером задание найдено по ключу')
+  })
+
+  it('«Прервать передачу»: отправка — запрос отменён, запись остаётся, исход неизвестен, поиск по ключу при следующем открытии; проверка файла — операция снимается; подготовка к отправке — назад к «Отправить»', async () => {
+    const t = setup()
+    await t.pick()
+    let release
+    t.server.gate = new Promise((resolve) => { release = resolve })
+    const sending = t.flow.send(t.op().id)
+    await until(() => t.server.calls.upload.length === 1)
+    assert.equal(t.op().phase, 'sending')
+    t.flow.cancel(t.op().id)
+    await tick()
+    assert.equal(t.server.postAborted, 1, 'запрос отменён')
+    assert.equal(t.op().phase, 'unknown')
+    assert.equal(t.op().message, ABORTED_TEXT)
+    assert.equal(t.op().hasFile, true)
+    release()
+    await sending
+    await tick()
+    assert.equal(t.op().phase, 'unknown', 'запоздалый ответ ход не меняет')
+    const store = createAttemptStore({ storage: t.storage, userId: 'user-1', now: () => 1_800_000_000_000 })
+    assert.equal(store.unfinished().length, 1, 'ключ сохранён до POST и остался')
+    const key = t.server.calls.upload[0].key
+    assert.equal(store.unfinished()[0].key, key)
+    // Сервер успел принять файл: следующее открытие окна находит задание по ключу.
+    t.server.keys[key] = t.server.newJob().jobId
+    t.flow.stop()
+    const reopened = setup({ server: t.server, storage: t.storage })
+    await tick()
+    assert.equal(t.server.calls.find.length, 1)
+    assert.equal(t.server.calls.find[0].key, key)
+    assert.equal(reopened.op().jobId, 'job-1')
+    assert.equal(reopened.op().phase, 'queued')
+
+    // Проверка файла: отпечаток ещё считается — операция снимается, в сеть ничего не уходит.
+    const checking = setup()
+    checking.digestGate.promise = new Promise((resolve) => { release = resolve })
+    const picked = checking.flow.select(xlsx())
+    await tick()
+    assert.equal(checking.op().phase, 'checking')
+    checking.flow.cancel(checking.op().id)
+    assert.deepEqual(checking.flow.getState().ops, [])
+    release()
+    await picked
+    await tick()
+    assert.deepEqual(checking.flow.getState().ops, [])
+    assert.equal(checking.server.calls.upload.length, 0)
+
+    // Отправка ещё готовится (считается отпечаток) — запрос не уходил: файл остаётся выбранным, «Отправить» доступна снова.
+    const preparing = setup()
+    await preparing.pick()
+    preparing.digestGate.promise = new Promise((resolve) => { release = resolve })
+    const preparingSend = preparing.flow.send(preparing.op().id)
+    await tick()
+    assert.equal(preparing.op().phase, 'sending')
+    preparing.flow.cancel(preparing.op().id)
+    assert.equal(preparing.op().phase, 'ready')
+    release()
+    await preparingSend
+    await tick()
+    assert.equal(preparing.op().phase, 'ready')
+    assert.equal(preparing.server.calls.upload.length, 0)
+    assert.equal(createAttemptStore({ storage: preparing.storage, userId: 'user-1', now: () => 1_800_000_000_000 }).unfinished().length, 0, 'до POST записи нет')
+  })
+
+  it('Запасная память: sessionStorage не пишется — повторный выбор того же файла уходит прежним ключом (одно хранилище попыток на учётку в ходе)', async () => {
+    const broken = { getItem: () => { throw new Error('нет доступа') }, setItem: () => { throw new Error('квота') } }
+    const t = setup({ storage: broken })
+    t.server.dropNext = true
+    await t.pickAndSend()
+    assert.equal(t.op().phase, 'unknown')
+    const key = t.server.calls.upload[0].key
     await t.flow.retry(t.op().id)
     await tick()
-    assert.equal(t.server.calls.upload[1].key, key)
+    assert.equal(t.server.calls.upload.length, 2)
+    assert.equal(t.server.calls.upload[1].key, key, 'повтор — прежним ключом из памяти')
     assert.equal(t.op().phase, 'queued')
+    assert.equal(Object.keys(t.server.jobs).length, 1)
+
+    // Запись не удалась после чтения (квота): память тоже ведёт к прежнему ключу.
+    const map = new Map()
+    const quota = { getItem: (k) => (map.has(k) ? map.get(k) : null), setItem: () => { throw new Error('квота') } }
+    const q = setup({ storage: quota })
+    q.server.dropNext = true
+    await q.pickAndSend()
+    const quotaKey = q.server.calls.upload[0].key
+    await q.flow.retry(q.op().id)
+    await tick()
+    assert.equal(q.server.calls.upload[1].key, quotaKey)
   })
 
   it('Тот же файл и дата: повторный выбор не создаёт вторую операцию; конфликт ключа и отказ запроса забывают попытку', async () => {

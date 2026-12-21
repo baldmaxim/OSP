@@ -8,6 +8,7 @@
 //   advance(jobId?)       — задание на следующий шаг своего плана (последнее созданное, если ID не указан); на 'succeeded' карточки из applies получают отчёт;
 //   reauth(code|null)     — POST → 403 с кодом отказа сессии (по умолчанию OSP_SSO_REAUTH_REQUIRED);
 //   pause(on)             — приём выключен: POST → 503 OSP_IMPORT_DISABLED; чтение хода и поиск по ключу работают;
+//   refuse(config|null)   — POST отклонён до создания задания: { status, code, retryAfter } (например 503 OSP_BUSY); null — снять;
 //   loseNext({ pause })   — следующий POST «коммитится» (задание создано), а ответ теряется (сетевой сбой); pause — после этого приём на паузе;
 //   holdPost() / releasePost() — удержать ответ на POST (запрос принят сервером) / отдать удержанные;
 //   expire(jobId?)        — итог задания больше не хранится: GET → 404, поиск по ключу → 404;
@@ -19,7 +20,7 @@ const SKIPS_MAX_LIMIT = 1000
 const PERSIST_KEY = 'osp:focusImportsFake'
 
 export function createImportsFake({ answer, failWith, notFound, user, jobs, jobKeys, uuid, applyReport }) {
-  const cfg = { reauth: null, paused: false, loseNext: false, pauseOnLoss: false, holdPost: false, next: null, readError: null }
+  const cfg = { reauth: null, refuse: null, paused: false, loseNext: false, pauseOnLoss: false, holdPost: false, next: null, readError: null }
   const heldPosts = []
   let lastId = null
   const persist = () => { try { sessionStorage.setItem(PERSIST_KEY, JSON.stringify({ jobs, keys: jobKeys, lastId })) } catch { /* стенд без хранилища */ } }
@@ -89,6 +90,7 @@ export function createImportsFake({ answer, failWith, notFound, user, jobs, jobK
         if (headers.get('x-osp-expected-user') !== user()) return failWith(409, 'OSP_SESSION_MISMATCH', 'Сессия изменилась')
         if (cfg.reauth) return failWith(403, cfg.reauth, 'Нужен повторный вход')
         if (cfg.paused) return answer({ error: 'Приём выгрузок сейчас выключен на сервере', code: 'OSP_IMPORT_DISABLED' }, 503, { 'retry-after': '30' })
+        if (cfg.refuse) return answer({ error: 'Сервер занят', code: cfg.refuse.code }, cfg.refuse.status, cfg.refuse.retryAfter ? { 'retry-after': String(cfg.refuse.retryAfter) } : {})
         const name = decodeURIComponent(headers.get('x-focus-file-name') || '')
         const nameDate = /^Мои_контрагенты-(\d{4}-\d{2}-\d{2})\.xlsx$/.exec(name)?.[1] ?? null
         const headerDate = headers.get('x-focus-report-date')
@@ -155,6 +157,7 @@ export function createImportsFake({ answer, failWith, notFound, user, jobs, jobK
       return job.status
     },
     pause(on = true) { cfg.paused = on },
+    refuse(config) { cfg.refuse = config },
     reauth(code = 'OSP_SSO_REAUTH_REQUIRED') { cfg.reauth = code }, // POST → 403 с этим кодом (допуск СУ-10 закрыт и т. п.); reauth(null) — снять
     loseNext({ pause = false } = {}) { cfg.loseNext = true; cfg.pauseOnLoss = pause },
     holdPost() { cfg.holdPost = true },

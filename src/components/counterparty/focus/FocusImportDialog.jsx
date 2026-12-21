@@ -219,6 +219,9 @@ function Operation({ op, flow, today }) {
       {op.phase === 'succeeded' && <Result op={op} onMore={() => flow.loadMoreSkips(op.id)} />}
 
       <div className="cpfi-actions">
+        {isBusyPhase(op.phase) && (
+          <button type="button" className="btn-secondary cpfi-btn" onClick={() => flow.cancel(op.id)} data-action="cancel">Прервать передачу</button>
+        )}
         {op.phase === 'ready' && (
           <button type="button" className="btn-primary cpfi-btn" onClick={() => flow.send(op.id)} disabled={!canSend} data-action="send">Отправить</button>
         )}
