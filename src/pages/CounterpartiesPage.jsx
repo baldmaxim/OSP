@@ -3272,8 +3272,8 @@ function CounterpartiesPage() {
                   <thead>
                     <tr style={{ borderBottom: '2px solid var(--border-color)' }}>
                       <th style={{ padding: '0.5rem', textAlign: 'left', color: 'var(--text-primary)', fontWeight: '600' }}>Название столбца</th>
-                      <th style={{ padding: '0.5rem', textAlign: 'left', color: 'var(--text-primary)', fontWeight: '600' }}>Обязательно</th>
-                      <th style={{ padding: '0.5rem', textAlign: 'left', color: 'var(--text-primary)', fontWeight: '600' }}>Пример</th>
+                      <th style={{ padding: '0.5rem', textAlign: 'left', color: 'var(--text-primary)', fontWeight: '600', borderLeft: '1px solid var(--table-divider)' }}>Обязательно</th>
+                      <th style={{ padding: '0.5rem', textAlign: 'left', color: 'var(--text-primary)', fontWeight: '600', borderLeft: '1px solid var(--table-divider)' }}>Пример</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -3281,9 +3281,9 @@ function CounterpartiesPage() {
                       <tr key={col.name} style={i < IMPORT_COLUMNS.length - 1 ? { borderBottom: '1px solid var(--border-color)' } : undefined}>
                         <td style={{ padding: '0.5rem', color: 'var(--text-secondary)' }}>{col.name}</td>
                         {col.required
-                          ? <td style={{ padding: '0.5rem' }}><span style={{ color: '#b91c1c', fontWeight: '600' }}>Да</span></td>
-                          : <td style={{ padding: '0.5rem', color: 'var(--text-tertiary)' }}>Нет</td>}
-                        <td style={{ padding: '0.5rem', color: 'var(--text-tertiary)', fontSize: '0.8125rem' }}>{col.example}</td>
+                          ? <td style={{ padding: '0.5rem', borderLeft: '1px solid var(--table-divider)' }}><span style={{ color: '#b91c1c', fontWeight: '600' }}>Да</span></td>
+                          : <td style={{ padding: '0.5rem', color: 'var(--text-tertiary)', borderLeft: '1px solid var(--table-divider)' }}>Нет</td>}
+                        <td style={{ padding: '0.5rem', color: 'var(--text-tertiary)', fontSize: '0.8125rem', borderLeft: '1px solid var(--table-divider)' }}>{col.example}</td>
                       </tr>
                     ))}
                   </tbody>

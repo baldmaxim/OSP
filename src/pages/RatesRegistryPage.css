@@ -371,11 +371,9 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
   border-bottom: 2px solid var(--border-color);
-  border-right: 1px solid var(--border-color);
   text-align: left;
   white-space: nowrap;
 }
-.rr-table thead th:last-child { border-right: 0; }
 .rr-table .rr-th-num          { width: 64px;  text-align: center; }
 .rr-table .rr-th-source       { min-width: 110px; }
 .rr-table .rr-td-source       { max-width: 180px; }
@@ -390,11 +388,14 @@
 .rr-table tbody td {
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--border-color);
-  border-right: 1px solid var(--border-color);
   vertical-align: middle;
   color: var(--text-primary);
 }
-.rr-table tbody td:last-child { border-right: 0; }
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет.
+   Прежняя рамка справа --border-color в тёмной шапке не была видна. */
+.rr-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}
 .rr-table tbody tr:last-child td { border-bottom: 0; }
 .rr-table tbody tr:nth-child(even) td { background: rgba(71, 85, 105, 0.025); }
 .rr-table tbody tr:hover td { background: rgba(71, 85, 105, 0.075); }

@@ -81,7 +81,6 @@
   white-space: normal;
   vertical-align: bottom;
   border-bottom: 1px solid var(--border-color);
-  border-right: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
 }
 .vors-page .vrs-panel table.vrs-table td {
   padding: 0.25rem 0.5rem;
@@ -89,10 +88,13 @@
   color: var(--text-primary);
   font-weight: var(--ui-regular);
   border-bottom: 1px solid var(--border-color);
-  border-right: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
   overflow-wrap: break-word;
 }
-.vors-page .vrs-panel table.vrs-table :is(th, td):last-child { border-right: none; }
+/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет.
+   Прежняя рамка справа 75 % --border-color в тёмной шапке не была видна. */
+.vors-page .vrs-panel table.vrs-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--table-divider);
+}
 .vors-page .vrs-panel table.vrs-table tbody tr:last-child td { border-bottom: none; }
 .vors-page .vrs-panel table.vrs-table tbody tr,
 .vors-page .vrs-panel table.vrs-table tbody tr:hover { background: transparent; }
