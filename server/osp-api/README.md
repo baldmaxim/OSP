@@ -275,6 +275,16 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
   (`profile_update_own`), задачи (правила `tasks_*`), охват по объектам (`osp_object_scope()`, миграция 20270120).
 - **Подрядчик** проходит вместо карты свой явный список [src/data/allow-contractor.json](src/data/allow-contractor.json);
   учётка с регистрации — ещё и `allow-self-contractor.json`.
+- **Колонки подрядчику.** В `allow-contractor.json` у таблицы из списка может быть перечень `readColumns`: подрядчик (и учётка с
+  регистрации) обязан перечислить в `select` колонки из него, а условия и сортировка — только по ним (без `*`; иначе закрытое
+  значение можно было бы отфильтровать или упорядочить): `contractorReadColumnsProblem` в `src/routes/dbGateway.js`, отказ — 403
+  `42501`. Сейчас так закрыты имена сотрудников в `tender_bid_supply_access` (`decided_by`, `decided_by_name`, `requested_by(_name)`;
+  миграция 20270402, решение 08.12 — В11): кабинет читает `status`, `requested_at`, `decided_at`. Сотрудников и просмотр «как подрядчик»
+  это не касается.
+- **Итог тендера** (`bid_tender_result`, 20270402): подрядчику — по списку, сотруднику — только администратору (просмотр «как подрядчик», с
+  `p_account`), учётке с регистрации функция не выдаётся (ей итога нет). Строка `-- osp:allow` в миграции попадёт в `allow.json`
+  пересборкой `node scripts/build-db-allow.mjs`; пока список не пересобран, шлюз отвечает на вызов 404 (клиент показывает завершённый
+  тендер без итога), а `tests/osp-api/db-sections.test.mjs` сверяет карты и список подрядчика с `allow.json` плюс наложение строк миграций.
 - **Режимы:** `OSP_DB_SECTIONS_WRITE=enforce` (по умолчанию; `log` — аварийно), `OSP_DB_SECTIONS_READ_REFERENCE=log|enforce`
   — чтение таблиц с пометкой `"read": "reference"` (справочники); остальное чтение проверяется всегда. В `log` запрос
   проходит, в журнал — `db section would deny` (таблица, действие, ключ роли, правило; без почты).

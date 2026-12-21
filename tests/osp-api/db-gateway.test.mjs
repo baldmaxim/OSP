@@ -51,8 +51,25 @@ const ALLOW = {
 describe('osp-api: разбор select и решение по списку', { skip }, () => {
   let embeddedRelations
   let decide
+  let contractorReadColumnsProblem
   before(async () => {
-    ;({ embeddedRelations, decide } = await import(path.join(SERVER, 'src', 'routes', 'dbGateway.js')))
+    ;({ embeddedRelations, decide, contractorReadColumnsProblem } = await import(path.join(SERVER, 'src', 'routes', 'dbGateway.js')))
+  })
+
+  it('колонки подрядчику (readColumns): только перечисленные в select, условиях и сортировке; таблицы без списка — как раньше', () => {
+    const allow = { readColumns: { t: ['id', 'status', 'decided_at'] } }
+    const p = (query, table = 't') => contractorReadColumnsProblem(allow, table, new URLSearchParams(query))
+    assert.equal(p('select=id,status&id=eq.1&order=decided_at.desc.nullslast&limit=1&offset=0'), null)
+    assert.equal(p('select=id,%20status&status=in.(a,b)&order=id.asc,status'), null)
+    assert.match(p(''), /перечислите колонки/)
+    assert.match(p('select=*'), /перечислите колонки/)
+    assert.match(p('select=id,*'), /перечислите колонки/)
+    assert.match(p('select=id,secret'), /column secret/)
+    assert.match(p('select=id&secret=gt.a'), /column secret/)
+    assert.match(p('select=id&order=secret.asc'), /column secret/)
+    assert.match(p('select=id&order=id.asc,secret.desc'), /column secret/)
+    assert.equal(p('select=*', 'other'), null, 'у таблицы нет списка')
+    assert.equal(contractorReadColumnsProblem({}, 't', new URLSearchParams('select=*')), null, 'списка колонок нет вовсе')
   })
 
   it('связанные таблицы в select: псевдонимы, подсказки, вложенность, разворот', () => {

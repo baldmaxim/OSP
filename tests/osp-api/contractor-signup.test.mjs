@@ -662,12 +662,15 @@ describe('регистрация подрядчика на настоящей б
     const c = await signedIn(form().email)
     const { default: allow } = await import(path.join(SERVER, 'src', 'data', 'allow.json'), { with: { type: 'json' } })
     const { default: own } = await import(path.join(SERVER, 'src', 'data', 'allow-self-contractor.json'), { with: { type: 'json' } })
+    const { default: contractor } = await import(path.join(SERVER, 'src', 'data', 'allow-contractor.json'), { with: { type: 'json' } })
     const passed = (status) => status === 200
     upstream.seen.length = 0
 
-    // Каждая таблица и функция портала, кроме короткого списка, — отказ и запрос до базы не доходит.
+    // Каждая таблица и функция портала, кроме короткого списка, — отказ и запрос до базы не доходит. У таблицы со списком колонок
+    // (readColumns, 20270402: имена сотрудников подрядчику закрыты) читаются только они — «*» там отказ.
     for (const table of Object.keys(allow.tables)) {
-      const res = await app.inject({ method: 'GET', url: `/api/db/${table}?select=*`, headers: as(c) })
+      const columns = contractor.readColumns?.[table]
+      const res = await app.inject({ method: 'GET', url: `/api/db/${table}?select=${columns ? columns.join(',') : '*'}`, headers: as(c) })
       if (own.tables[table]) assert.ok(passed(res.statusCode), `${table}: ${res.statusCode}`)
       else assert.equal(res.statusCode, 404, `${table}: ${res.statusCode}`)
     }
