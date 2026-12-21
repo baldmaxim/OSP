@@ -199,18 +199,26 @@ describe('Очередь разбора ВОР кабинета: порядок 
     assert.deepEqual(taken(), [])
   })
 
-  // Перечитывание после смены версии не должно снимать позиции у действующей расценки из-за преходящего сбоя.
-  it('сбой перечитывания не затирает рабочий разбор: был ok — остаётся, обновляются версия и время; не было ok — error, как раньше; missing — error:missing', async () => {
+  // Перечитывание после смены версии не должно снимать позиции у действующей расценки из-за сбоя — в том числе из-за «объекта нет»
+  // (404 даёт и ошибка настройки бакета). Строка остаётся рабочей (status ok, позиции на месте), версия прежняя — файл по-прежнему
+  // «к перечитыванию»; error = 'stale:<причина>', повтор — только после паузы.
+  it('сбой перечитывания не затирает рабочий разбор: был ok — остаётся с error stale:<причина> и прежней версией, повтор после паузы; не было ok — error, как раньше', async () => {
     const OLD = {
       positions: [{ kind: 'material', key: 'material|бетон|м3', itemKey: 'бетон', unitKey: 'м3', name: 'Бетон', unit: 'м3', volume: 10, rows: 1 }],
       structure: [{ type: 'section', name: 'Плита' }, { type: 'material', name: 'Бетон', unit: 'м3', volume: 10 }],
       conditions: ['ГУ 5 %'],
     }
+    const NEW = {
+      positions: [{ kind: 'material', key: 'material|кирпич|шт', itemKey: 'кирпич', unitKey: 'шт', name: 'Кирпич', unit: 'шт', volume: 3, rows: 1 }],
+      conditions: ['Новое условие'],
+    }
     const tid = id(40)
     q(`INSERT INTO public.tenders (id, work_description, object_id, status, public_tender_number, tender_end_date)
        VALUES ('${tid}', 'Перечитывание', '${OBJ}', '${OPEN}', 9950, '2026-06-01')`)
-    // k* — был ok: timeout, memory, слишком большой файл, слишком много позиций; n — не разбирался; r — раньше была ошибка; m — был ok, файла нет.
-    const names = ['k1', 'k2', 'k3', 'k4', 'n', 'r', 'm']
+    // k* — был ok: timeout, memory, слишком большой файл, слишком много позиций; m — был ok, объекта нет в хранилище;
+    // n — не разбирался; r — раньше была ошибка.
+    const names = ['k1', 'k2', 'k3', 'k4', 'm', 'n', 'r']
+    const stale = ['k1', 'k2', 'k3', 'k4', 'm']
     const docId = (name) => id(60 + names.indexOf(name))
     q(`INSERT INTO public.s3_documents (id, owner_type, owner_id, s3_key, file_name, doc_category) VALUES
        ${names.map((name) => `('${docId(name)}', 'tender', '${tid}', '${keyOf(name)}', 'Секретное имя ${name}.xlsx', 'vor')`).join(', ')}`)
@@ -218,45 +226,98 @@ describe('Очередь разбора ВОР кабинета: порядок 
       '${status === 'ok' ? JSON.stringify(OLD.positions) : '[]'}'::jsonb, '${status === 'ok' ? JSON.stringify(OLD.structure) : '[]'}'::jsonb,
       '${status === 'ok' ? JSON.stringify(OLD.conditions) : '[]'}'::jsonb, '2026-01-01T00:00:00Z')`
     q(`INSERT INTO osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, error, positions, structure, conditions, parsed_at) VALUES
-       ${[prior('k1', 'ok'), prior('k2', 'ok'), prior('k3', 'ok'), prior('k4', 'ok'), prior('r', 'error', 'timeout'), prior('m', 'ok')].join(', ')}`)
+       ${[...stale.map((name) => prior(name, 'ok')), prior('r', 'error', 'timeout')].join(', ')}`)
     const two = [{ kind: 'material', key: 'a' }, { kind: 'material', key: 'b' }]
+    const good = { materials: NEW.positions, works: [], structure: [], conditions: NEW.conditions }
     const behavior = {
       [keyOf('k1')]: { result: { error: 'timeout' } },
       [keyOf('k2')]: { result: { error: 'memory' } },
       [keyOf('k3')]: { size: 5000 },
       [keyOf('k4')]: { result: { materials: two, works: [], structure: [], conditions: [] } },
+      [keyOf('m')]: { missing: true },
       [keyOf('n')]: { result: { error: 'timeout' } },
       [keyOf('r')]: { result: { error: 'memory' } },
-      [keyOf('m')]: { missing: true },
     }
     const warns = []
     const log = { info() {}, error() {}, warn: (...args) => warns.push(args) }
-    const { job, taken } = service({ maxFilesPerRun: 100, maxFileBytes: 1000, maxPositions: 1 }, behavior, log)
-    const stats = await job.runOnce()
-    assert.deepEqual(stats, { ok: 0, failed: 3, retry: 0, kept: 4, due: 7 })
-    assert.deepEqual([...taken()].sort(), [...names].sort().filter((n) => n !== 'm' && n !== 'k3'), 'm — без объекта, k3 — не скачивается (длина по HEAD)')
-
+    const options = { maxFilesPerRun: 100, maxFileBytes: 1000, maxPositions: 1 }
+    const run = async () => { const svc = service(options, behavior, log); const stats = await svc.job.runOnce(); return { stats, taken: svc.taken() } }
     const row = (name) => JSON.parse(q(`SELECT row_to_json(f) FROM osp_private.bid_vor_files f WHERE s3_document_id = '${docId(name)}'`))
-    for (const name of ['k1', 'k2', 'k3', 'k4']) {
+    const reason = { k1: 'timeout', k2: 'memory', k3: 'too_large', k4: 'too_many', m: 'missing' }
+    const assertStale = (name, why, at) => {
       const r = row(name)
       assert.equal(r.status, 'ok', name)
-      assert.equal(r.error, null, name)
+      assert.equal(r.error, `stale:${why}`, name)
       assert.deepEqual([r.positions, r.structure, r.conditions], [OLD.positions, OLD.structure, OLD.conditions], `${name}: рабочий разбор на месте`)
-      assert.equal(r.source_version, BID_PARSER_VERSION, `${name}: версия обновлена — файл не крутится в каждом проходе`)
-      assert.ok(new Date(r.parsed_at) > new Date('2026-06-01'), `${name}: время обновлено`)
+      assert.equal(r.source_version, 'bid:1', `${name}: версия прежняя — файл остаётся к перечитыванию`)
+      assert.ok(new Date(r.parsed_at) > new Date(at), `${name}: время попытки обновлено`)
     }
-    // Не было ok — ошибка, как раньше.
+
+    // 1. Первое перечитывание: все сбои.
+    const first = await run()
+    assert.deepEqual(first.stats, { ok: 0, failed: 2, retry: 0, kept: 5, due: 7 })
+    assert.deepEqual([...first.taken].sort(), ['k1', 'k2', 'k4', 'n', 'r'], 'm — без объекта, k3 — не скачивается (длина по HEAD)')
+    for (const name of stale) assertStale(name, reason[name], '2026-06-01')
+    // Не было ok — ошибка, как раньше (в т.ч. «объекта нет» без прежнего ok — отдельный случай ниже).
     assert.deepEqual([row('n').status, row('n').error, row('n').positions], ['error', 'timeout', []])
-    assert.deepEqual([row('r').status, row('r').error], ['error', 'memory'], 'прежняя ошибка заменена новой')
-    // Файла в хранилище больше нет — разбор уходит, как и раньше.
-    assert.deepEqual([row('m').status, row('m').error, row('m').positions, row('m').structure, row('m').conditions], ['error', 'missing', [], [], []])
+    assert.deepEqual([row('r').status, row('r').error, row('r').source_version], ['error', 'memory', BID_PARSER_VERSION], 'прежняя ошибка заменена новой')
     // В журнал — причина и id документа, без имени файла.
-    assert.deepEqual(warns.map(([fields]) => [fields.doc, fields.error]).sort(), [['k1', 'timeout'], ['k2', 'memory'], ['k3', 'too_large'], ['k4', 'too_many']]
-      .map(([name, error]) => [docId(name), error]).sort())
+    const key = (a, b) => `${a[0]}:${a[1]}`.localeCompare(`${b[0]}:${b[1]}`)
+    assert.deepEqual(warns.map(([fields]) => [fields.doc, fields.error]).sort(key), stale.map((name) => [docId(name), reason[name]]).sort(key))
     assert.ok(!JSON.stringify(warns).includes('Секретное имя'))
-    // Следующий проход их не берёт.
-    const next = service({ maxFilesPerRun: 100, maxFileBytes: 1000, maxPositions: 1 }, behavior, log)
-    assert.deepEqual(await next.job.runOnce(), { ok: 0, failed: 0, retry: 0, kept: 0, due: 0 })
-    assert.deepEqual(next.taken(), [])
+
+    // 2. Сразу же — снова не берутся (пауза), ошибочные текущей версии — тоже.
+    const second = await run()
+    assert.deepEqual(second.stats, { ok: 0, failed: 0, retry: 0, kept: 0, due: 0 })
+    assert.deepEqual(second.taken, [])
+
+    // 3. После паузы — берутся. k1 снова не удаётся (новая причина), остальные читаются.
+    q(`UPDATE osp_private.bid_vor_files SET parsed_at = now() - interval '7 hours' WHERE error LIKE 'stale:%'`)
+    behavior[keyOf('k1')] = { result: { error: 'memory' } }
+    for (const name of ['k2', 'k3', 'k4', 'm']) behavior[keyOf(name)] = { result: good }
+    const third = await run()
+    assert.deepEqual(third.stats, { ok: 4, failed: 0, retry: 0, kept: 1, due: 5 })
+    assertStale('k1', 'memory', Date.now() - 3600_000)
+    for (const name of ['k2', 'k3', 'k4', 'm']) {
+      const r = row(name)
+      assert.deepEqual([r.status, r.error, r.source_version], ['ok', null, BID_PARSER_VERSION], `${name}: успешный повтор — обычный ok с новой версией`)
+      assert.deepEqual([r.positions, r.conditions], [NEW.positions, NEW.conditions], `${name}: позиции новые`)
+    }
+
+    // 4. k1 снова на паузе; остальные разобраны текущей версией.
+    const fourth = await run()
+    assert.deepEqual(fourth.stats, { ok: 0, failed: 0, retry: 0, kept: 0, due: 0 })
+  })
+
+  it('объекта нет в хранилище: у прежнего ok — разбор остаётся (stale:missing), у файла без прежнего ok — error:missing, как раньше', async () => {
+    const tid = id(41)
+    q(`INSERT INTO public.tenders (id, work_description, object_id, status, public_tender_number, tender_end_date)
+       VALUES ('${tid}', 'Нет объекта', '${OBJ}', '${OPEN}', 9951, '2026-06-01')`)
+    const had = id(70)
+    const fresh = id(71)
+    q(`INSERT INTO public.s3_documents (id, owner_type, owner_id, s3_key, file_name, doc_category) VALUES
+       ('${had}', 'tender', '${tid}', '${keyOf('had')}', 'ВОР had.xlsx', 'vor'), ('${fresh}', 'tender', '${tid}', '${keyOf('fresh')}', 'ВОР fresh.xlsx', 'vor');
+       INSERT INTO osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, positions)
+       VALUES ('${had}', '${tid}', 'bid:1', 'ok', '[{"kind":"work","key":"work|кладка|м3","name":"Кладка","volume":5}]'::jsonb)`)
+    const { job } = service({ maxFilesPerRun: 100 }, { [keyOf('had')]: { missing: true }, [keyOf('fresh')]: { missing: true } })
+    assert.deepEqual(await job.runOnce(), { ok: 0, failed: 1, retry: 0, kept: 1, due: 2 })
+    assert.equal(q(`SELECT status || ':' || error || ':' || source_version || ':' || jsonb_array_length(positions) FROM osp_private.bid_vor_files WHERE s3_document_id = '${had}'`), 'ok:stale:missing:bid:1:1')
+    assert.equal(q(`SELECT status || ':' || error || ':' || jsonb_array_length(positions) FROM osp_private.bid_vor_files WHERE s3_document_id = '${fresh}'`), 'error:missing:0')
+  })
+
+  // Хранилище недоступно: ни одного разобранного файла, но очередь есть — сводка прохода должна попасть в журнал (иначе due не виден).
+  it('сводка прохода — в журнал и при retry: недоступное хранилище не прячет размер очереди', async () => {
+    seed(['d'])
+    const infos = []
+    const s3 = { send: async () => { throw Object.assign(new Error('нет связи'), { name: 'TimeoutError' }) } }
+    const log = { ...quiet, info: (...args) => infos.push(args) }
+    const job = createBidPositions({ db: pool, s3, bucket: 'osp', log, parse: async () => ({}), options: { firstDelayMs: 1, intervalMs: 3_600_000 } })
+    const stop = job.start()
+    try {
+      for (let i = 0; i < 100 && !infos.length; i++) await new Promise((resolve) => setTimeout(resolve, 50))
+    } finally {
+      await stop()
+    }
+    assert.deepEqual(infos[0], [{ ok: 0, failed: 0, retry: 1, kept: 0, due: 1 }, 'bid positions'])
   })
 })

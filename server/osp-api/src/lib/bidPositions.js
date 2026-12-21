@@ -23,6 +23,8 @@ export const BID_POSITIONS_DEFAULTS = {
   maxFilesPerRun: 40,
   maxRunMs: 6 * 60_000,
   maxFileBytes: 25 * 1024 * 1024,
+  // Пауза до повтора перечитывания файла с рабочим разбором, у которого оно не удалось (строка status 'ok', error 'stale:<причина>').
+  staleRetryMs: 6 * 60 * 60_000,
   parseTimeoutMs: 120_000,
   parseHeapMb: 192,
   downloadTimeoutMs: 60_000,
@@ -38,6 +40,8 @@ const isNotFound = (e) => e?.name === 'NoSuchKey' || e?.name === 'NotFound' || e
 // тендеры шли первыми, по 40 файлов за такт в 10 минут.
 // prev_status — прежний статус разбора файла (null — ни разу не разбирался); due_total — сколько файлов ждут разбора всего, до limit
 // (оконная функция считается до limit, лишнего запроса нет): после смены версии видно, сколько осталось перечитать.
+// Файл с рабочим разбором, который не удалось перечитать (status 'ok', error 'stale:…', версия прежняя), берётся снова только
+// после паузы $4 секунд от parsed_at — иначе сбойный файл занимал бы место в каждом проходе.
 const DUE_SQL = `
 select d.id, d.owner_id as tender_id, d.s3_key, f.status as prev_status, count(*) over () as due_total
 from public.s3_documents d
@@ -45,7 +49,10 @@ join public.tenders t on t.id = d.owner_id and t.deleted_at is null
 left join osp_private.bid_vor_files f on f.s3_document_id = d.id
 where d.owner_type = 'tender' and d.doc_category = any($1::text[])
   and d.file_name ~* '\\.(xlsx|xlsm|xls)$'
-  and (f.s3_document_id is null or f.source_version <> $2)
+  and (f.s3_document_id is null
+       or (f.source_version <> $2
+           and (not (f.status = 'ok' and coalesce(f.error, '') like 'stale:%')
+                or f.parsed_at < now() - make_interval(secs => $4::double precision))))
   and (public.bid_tender_open(t.id)
        or exists (select 1 from public.tender_bid_requests r where r.tender_id = t.id)
        or exists (select 1 from public.tender_bid_rates b where b.tender_id = t.id))
@@ -84,17 +91,21 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
   { statementTimeoutMs: 60_000 })
 
   // У файла уже есть рабочий разбор (status 'ok'), а перечитать его после смены версии не вышло (таймаут, нехватка памяти, файл
-  // стал слишком большим…): позиции действующей расценки не затираем. Обновляем только версию (иначе файл крутился бы в каждом
-  // проходе) и время — status, error, positions, structure, conditions остаются прежними. Исключение — файла в хранилище больше
-  // нет (missing): разбор уходит, как и раньше. Нет прежнего ok (не разбирался или была ошибка) — пишется ошибка, как всегда.
-  const keep = (doc) => db.write(null, (tx) => tx.query(
-    'update osp_private.bid_vor_files set source_version = $2, parsed_at = now() where s3_document_id = $1',
-    [doc.id, BID_PARSER_VERSION]), { statementTimeoutMs: 60_000 })
+  // стал слишком большим, объекта нет в хранилище…): позиции действующей расценки не затираем — они могут быть единственной копией
+  // (404 даёт и ошибка настройки бакета). Версию НЕ меняем — файл остаётся «к перечитыванию», исправление, ради которого поднята
+  // версия, до него дойдёт; пишем время попытки и причину: error = 'stale:<причина>' при прежних status 'ok', позициях, структуре и
+  // условиях. Повтор — после паузы staleRetryMs (DUE_SQL). Успешный повтор пишет обычный ok с error = null и новой версией.
+  // Подрядчику error при status 'ok' не показывается: bid_positions отдаёт его, но кабинет читает error только у не-ok строк.
+  // Нет прежнего ok (не разбирался или была ошибка) — пишется ошибка, как раньше. До смены версии файлы с ok в хранилище не
+  // перепроверялись, так что «missing» у прежнего ok — новый случай массового перечитывания.
+  const markStale = (doc, error) => db.write(null, (tx) => tx.query(
+    'update osp_private.bid_vor_files set parsed_at = now(), error = $2 where s3_document_id = $1',
+    [doc.id, `stale:${error}`]), { statementTimeoutMs: 60_000 })
 
   async function fail(doc, error) {
-    if (doc.prev_status === 'ok' && error !== 'missing') {
-      await keep(doc)
-      log.warn({ doc: doc.id, error }, 'bid positions: файл не перечитан — прежний разбор оставлен')
+    if (doc.prev_status === 'ok') {
+      await markStale(doc, error)
+      log.warn({ doc: doc.id, error }, 'bid positions: файл не перечитан — прежний разбор оставлен, повтор после паузы')
       return 'kept'
     }
     await save(doc, { status: 'error', error })
@@ -121,7 +132,7 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
   async function runPass() {
     let due
     try {
-      due = await db.read(null, async (tx) => (await tx.query(DUE_SQL, [VOR_CATEGORIES, BID_PARSER_VERSION, o.maxFilesPerRun])).rows)
+      due = await db.read(null, async (tx) => (await tx.query(DUE_SQL, [VOR_CATEGORIES, BID_PARSER_VERSION, o.maxFilesPerRun, o.staleRetryMs / 1000])).rows)
     } catch (err) {
       if (err?.code === '42P01' || err?.code === '42883' || err?.code === '3F000') {
         if (!idle) log.warn({ code: err.code }, 'bid positions: миграция 20261204 не применена')
@@ -154,7 +165,7 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
   function start({ isReadOnly = () => false } = {}) {
     const tick = () => {
       if (isReadOnly()) return
-      runOnce().then((s) => { if (s.ok || s.failed || s.kept) log.info(s, 'bid positions') })
+      runOnce().then((s) => { if (s.ok || s.failed || s.kept || s.retry || s.due) log.info(s, 'bid positions') })
         .catch((err) => log.warn({ code: err?.code, msg: String(err?.message || err).slice(0, 120) }, 'bid positions'))
     }
     const first = setTimeout(tick, o.firstDelayMs)
