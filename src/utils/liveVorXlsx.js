@@ -12,13 +12,17 @@
 //
 // Источник — сохранённая сервером машинная книга выпуска (estimatVorBook.js: листы «ВОР», «Работы»,
 // «Материалы» с ID). Она не меняется: её же получают участники при публикации и в неё вписываются цены
-// подрядчика. При скачивании браузер разбирает её лист «ВОР» и собирает оформленную книгу; не узнал
+// подрядчика. При скачивании браузер разбирает её лист «ВОР» и собирает оформленную книгу из трёх листов, как
+// исходная: «ВОР» (лист «КП» EstiMat) и справочники «Работы» / «Материалы» (листы РАБОТЫ / МАТЕРИАЛЫ EstiMat: позиции
+// сведены по виду, наименованию и ед. изм. — тот же ключ, что у цен кабинета; объём — формула массива SUMPRODUCT по
+// «ВОР» с посчитанным значением; цену вписывает подрядчик; цены «ВОР» берутся из справочников LOOKUP); не узнал
 // форму — отдаёт файл как есть. Коэффициента расхода в машинной книге нет — колонка H пустая. Цены не
-// выгружаются; «ВОР с ценами» подрядчика — его цены (работа — «СМР, ПНР», материал — «Материалы/оборудование»,
-// примечание — колонка контрагента) и посчитанные стоимости и итоги: Excel в защищённом просмотре формулы не пересчитывает.
+// выгружаются; «ВОР с ценами» подрядчика — его цены и примечания в справочниках, на «ВОР» они приходят формулами;
+// сохранённые значения всех формул посчитаны здесь: Excel в защищённом просмотре формулы не пересчитывает.
 // Сборка — чистая (tests/tender/live-vor-xlsx.test.mjs); xlsx-js-style грузится лениво.
 
 import { bidKey } from './bidPrice.js'
+import { ESTIMAT_MAIN_SHEET } from './estimatMainSheet.js'
 
 const FONT = { name: 'Times New Roman', sz: 12, color: { rgb: 'FF000000' } }
 const THIN = { style: 'thin', color: { rgb: 'FF000000' } }
@@ -44,6 +48,12 @@ const HEADER_ROW_1 = 7 // строка 8 Excel
 const INDEX_ROW = 9 //    строка 10 Excel: номера колонок, по ней автофильтр
 const TABLE_START = 10 // строка 11 Excel
 const NOTE_CHARS_PER_LINE = 95
+// Листы книги: «Главный лист» EstiMat, затем те же имена и порядок, что у машинной книги выпуска.
+const MAIN_SHEET = 'Главный лист', VOR_SHEET = 'ВОР', WORKS_SHEET = 'Работы', MATERIALS_SHEET = 'Материалы'
+const VAT_LIST = '"0,5,7,10,22,Без НДС"'
+const BORDER_KIND = { t: 'thin', m: 'medium' }
+const REF_START = 3 // строка 4 Excel: первая позиция справочника
+const REF_WIDTHS = [8.71, 67.71, 14.71, 14.71, 14.71, 14.71, 35.71]
 const LINE_H = 15.75
 // Сохранённый результат формулы — до 1e-6: хвосты сложения float (0.1 + 0.2) не показываются.
 const roundCached = v => (Number.isFinite(v) ? Math.round(v * 1e6) / 1e6 : 0)
@@ -195,14 +205,29 @@ async function buildSheet(XLSX, content, meta) {
 
   const plan = planLiveVorRows(content)
   const last = TABLE_START + plan.length - 1
-  // Цены подрядчика (по ключу «вид + наименование + ед.», как bidVorFill) и посчитанные значения формул строк.
-  let priced = 0
-  const rateOf = row => {
-    const r = meta.prices?.get?.(bidKey(row.kind, clean(row.name), clean(row.unit)))
+  // Справочники: позиции по ключу «вид + наименование + ед.» (как цены кабинета, bidVorFill) в порядке первого
+  // появления. На «ВОР» и в справочнике — одно написание группы (первое): формулы сравнивают текст через «=».
+  const rateOf = key => {
+    const r = meta.prices?.get?.(key)
     const price = r?.price == null ? null : Number(r.price)
     return price != null && Number.isFinite(price) ? { price, note: clean(r.note) } : null
   }
-  const calc = plan.map(row => (row.kind === 'work' || row.kind === 'material' ? { rate: rateOf(row) } : null))
+  const refs = { work: [], material: [] }
+  const byKey = new Map()
+  const groupOf = plan.map(row => {
+    if (row.kind !== 'work' && row.kind !== 'material') return null
+    const key = bidKey(row.kind, clean(row.name), clean(row.unit))
+    let g = byKey.get(key)
+    if (!g) {
+      g = { kind: row.kind, name: row.name, unit: row.unit, volume: 0, rate: rateOf(key), index: refs[row.kind].length }
+      byKey.set(key, g)
+      refs[row.kind].push(g)
+    }
+    g.volume += row.volume || 0
+    return g
+  })
+  const priced = refs.work.filter(g => g.rate).length + refs.material.filter(g => g.rate).length
+  const calc = plan.map((row, i) => (groupOf[i] ? { rate: groupOf[i].rate } : null))
   plan.forEach((row, i) => {
     if (row.kind !== 'work') return
     let mats = 0
@@ -252,11 +277,10 @@ async function buildSheet(XLSX, content, meta) {
     put(r, C.num, { t: 's', v: row.number, z: '@', s: cell({ alignment: center, numFmt: '@' }) })
     str(r, C.code, isWork ? 'Работа' : 'Мат', cell({ alignment: center }))
     str(r, C.type, isWork ? row.typeName : '', cell())
-    str(r, C.name, row.name, cell())
-    const rate = calc[i].rate
-    if (rate) priced++
-    str(r, C.contractorNote, rate?.note || '', cell({ font: { ...FONT, bold: true }, fill: fill(FILL.contractor) }))
-    str(r, C.unit, row.unit, cell({ alignment: center }))
+    const group = groupOf[i]
+    str(r, C.name, group.name, cell())
+    str(r, C.contractorNote, '', cell({ font: { ...FONT, bold: true }, fill: fill(FILL.contractor) }))
+    str(r, C.unit, group.unit, cell({ alignment: center }))
     if (row.volume == null) str(r, C.volume, '', cell({ alignment: center }))
     else put(r, C.volume, { t: 'n', v: row.volume, z: qtyFmt(row.volume), s: cell({ alignment: center, numFmt: qtyFmt(row.volume) }) })
     if (!isWork && row.coef != null) put(r, C.coef, { t: 'n', v: row.coef, z: qtyFmt(row.coef), s: cell({ alignment: center, numFmt: qtyFmt(row.coef) }) })
@@ -264,7 +288,13 @@ async function buildSheet(XLSX, content, meta) {
     const priceStyle = c => cell({ alignment: center, numFmt: c >= C.costMat ? COST_FMT : UNIT_PRICE_FMT,
       ...(!isWork && c === C.priceMat ? { fill: fill(FILL.contractor) } : {}) })
     for (let c = C.priceMat; c <= C.costTotal; c++) str(r, c, '', priceStyle(c))
-    if (rate) put(r, isWork ? C.priceSmr : C.priceMat, { t: 'n', v: rate.price, z: UNIT_PRICE_FMT, s: priceStyle(isWork ? C.priceSmr : C.priceMat) })
+    // Цена единицы — из справочника по наименованию и ед. изм. (refLookup EstiMat): работа — «СМР, ПНР», материал —
+    // «Материалы/оборудование».
+    const refSheet = isWork ? WORKS_SHEET : MATERIALS_SHEET, priceCol = isWork ? C.priceSmr : C.priceMat
+    const refLast = REF_START + refs[row.kind].length - 1
+    const refRange = col => `'${refSheet}'!$${col}$${REF_START + 1}:$${col}$${refLast + 1}`
+    formula(r, priceCol, `IFERROR(LOOKUP(2,1/((${refRange('B')}=${ref(C.name, r)})*(${refRange('C')}=${ref(C.unit, r)})),${refRange('E')}),0)`,
+      priceStyle(priceCol), group.rate?.price || 0)
     if (isWork) {
       const v = calc[i]
       // Цена материалов работы = Σ(объём·цена материала) / объём работы — материалы идут сразу за работой.
@@ -301,9 +331,120 @@ async function buildSheet(XLSX, content, meta) {
   ws['!cols'] = WIDTHS.map(wch => ({ wch }))
   ws['!rows'] = rowsMeta
   if (plan.length) ws['!autofilter'] = { ref: `A${INDEX_ROW + 1}:${L[LAST_COL]}${last + 1}` }
+
+  // Справочники «Работы» / «Материалы» — как листы РАБОТЫ / МАТЕРИАЛЫ EstiMat: строка 1 — заголовок, 2 — шапка,
+  // 3 — номера колонок, с 4-й — позиции, за ними — SUBTOTAL стоимости.
+  const vorRange = col => `'${VOR_SHEET}'!$${col}$${TABLE_START + 1}:$${col}$${last + 1}`
+  const listSheet = kind => {
+    const sh = {}, rows = [], list = refs[kind]
+    const at = (r, c, cell) => { sh[XLSX.utils.encode_cell({ r, c })] = cell }
+    const bold = { ...FONT, bold: true }
+    at(0, 0, { t: 's', v: kind === 'work' ? 'Стоимость работ' : 'Стоимость материалов',
+      s: { font: { ...FONT, bold: true, sz: 16 }, alignment: { horizontal: 'center', vertical: 'center' } } })
+    const head = ['№ п/п', kind === 'work' ? 'Наименование работ' : 'Наименование материала', 'Ед. изм.', 'Объем',
+      kind === 'work' ? 'ЦЕНА руб.' : 'ЦЕНА руб., с учетом доставки', 'ИТОГО, руб.', 'Примечание от контрагента']
+    head.forEach((h, c) => {
+      at(1, c, { t: 's', v: h, s: style({ font: bold, alignment: { horizontal: 'center' } }) })
+      at(2, c, { t: 'n', v: c + 1, s: style({ font: bold, alignment: { horizontal: 'center' } }) })
+    })
+    rows[0] = { hpt: kind === 'work' ? 20.25 : 19.5 }
+    rows[1] = { hpt: kind === 'work' ? 47.25 : 63 }
+    rows[2] = { hpt: LINE_H }
+    const code = kind === 'work' ? 'Работа' : 'Мат'
+    let total = 0
+    list.forEach((g, i) => {
+      const r = REF_START + i, R = r + 1
+      const price = g.rate?.price ?? null
+      total += (price || 0) * g.volume
+      at(r, 0, { t: 'n', v: i + 1, s: style({ alignment: { horizontal: 'center' } }) })
+      at(r, 1, { t: 's', v: text(g.name), s: style({ alignment: { horizontal: 'left' } }) })
+      at(r, 2, { t: 's', v: text(g.unit), s: style({ alignment: { horizontal: 'center' } }) })
+      // Объём — сумма объёмов строк «ВОР» того же наименования, ед. изм. и кода; формула массива со значением (EstiMat).
+      const volume = plan.length
+        ? `SUMPRODUCT(IFERROR((${vorRange('D')}=B${R})*(${vorRange('F')}=C${R})*(${vorRange('B')}="${code}"),0),IFERROR(${vorRange('G')},0))` : '0'
+      at(r, 3, { t: 'n', v: roundCached(g.volume), f: volume, F: `D${R}:D${R}`, z: qtyFmt(g.volume),
+        s: style({ alignment: { horizontal: 'center' }, numFmt: qtyFmt(g.volume) }) })
+      const priceStyle = style({ alignment: { horizontal: 'center' }, numFmt: UNIT_PRICE_FMT })
+      at(r, 4, price == null ? { t: 's', v: '', s: priceStyle } : { t: 'n', v: price, z: UNIT_PRICE_FMT, s: priceStyle })
+      at(r, 5, { t: 'n', v: roundCached((price || 0) * g.volume), f: `E${R}*D${R}`, s: style({ alignment: { horizontal: 'center' }, numFmt: COST_FMT }) })
+      at(r, 6, { t: 's', v: g.rate?.note || '', s: style({ alignment: { horizontal: 'left' } }) })
+      rows[r] = { hpt: LINE_H }
+    })
+    const sub = REF_START + list.length
+    if (list.length) {
+      at(sub, 5, { t: 'n', v: roundCached(total), f: `SUBTOTAL(9,F${REF_START + 1}:F${sub})`,
+        s: style({ font: bold, alignment: { horizontal: 'center' }, numFmt: COST_FMT }) })
+    }
+    rows[sub] = { hpt: LINE_H }
+    sh['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: sub, c: 6 } })
+    sh['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } }]
+    sh['!cols'] = REF_WIDTHS.map(wch => ({ wch }))
+    sh['!rows'] = rows
+    return sh
+  }
+
+  // «Главный лист» — снимок шаблона EstiMat (estimatMainSheet.js): общая информация, ссылки на справочники, особые
+  // условия, анкета подрядчика со ставкой НДС (C26) и перечень «В единичных расценках должно быть учтено». Объекта и
+  // адреса в книге выпуска нет — C3/C4 пустые, C5 — шифры РД. Красная строка B7 — без выделения (SheetJS не пишет
+  // форматированный текст в ячейке).
+  const mainSheet = () => {
+    const sh = {}
+    for (const [addr, value, st] of ESTIMAT_MAIN_SHEET.cells) {
+      const border = st.bd ? Object.fromEntries(['left', 'right', 'top', 'bottom']
+        .map((side, k) => [side, BORDER_KIND[st.bd[k]] ? { style: BORDER_KIND[st.bd[k]], color: { rgb: 'FF000000' } } : null])
+        .filter(([, b]) => b)) : undefined
+      const s = { font: { ...FONT, sz: st.sz || 12, bold: !!st.b, italic: !!st.i, ...(st.c ? { color: { rgb: 'FF' + st.c } } : {}) },
+        alignment: { vertical: 'center', wrapText: !!st.w, ...(st.h ? { horizontal: st.h } : {}) },
+        ...(st.fill ? { fill: fill('FF' + st.fill) } : {}), ...(border ? { border } : {}) }
+      sh[addr] = typeof value === 'number' ? { t: 'n', v: value, s } : { t: 's', v: text(value), s }
+    }
+    sh.C5 = { ...sh.C5, t: 's', v: (meta.ciphers || ciphersOf(content)).join('; ') }
+    for (const [addr, sheet] of [['B8', MATERIALS_SHEET], ['B9', WORKS_SHEET]]) {
+      sh[addr] = { ...sh[addr], l: { Target: `#'${sheet}'!A1`, Tooltip: `Перейти на лист «${sheet}»` } }
+    }
+    sh['!ref'] = 'A1:D68'
+    sh['!merges'] = ESTIMAT_MAIN_SHEET.merges.map(m => XLSX.utils.decode_range(m))
+    sh['!cols'] = ESTIMAT_MAIN_SHEET.cols.map(wch => ({ wch }))
+    sh['!rows'] = Object.entries(ESTIMAT_MAIN_SHEET.rows).reduce((rows, [r, hpt]) => { rows[Number(r) - 1] = { hpt }; return rows }, [])
+    return sh
+  }
+
   const wb = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(wb, ws, 'ВОР')
-  return { bytes: XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), prices: priced }
+  XLSX.utils.book_append_sheet(wb, mainSheet(), MAIN_SHEET)
+  XLSX.utils.book_append_sheet(wb, ws, VOR_SHEET)
+  XLSX.utils.book_append_sheet(wb, listSheet('work'), WORKS_SHEET)
+  XLSX.utils.book_append_sheet(wb, listSheet('material'), MATERIALS_SHEET)
+  return { bytes: await finishBook(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), prices: priced }
+}
+
+// Чего SheetJS не пишет — правкой XML книги, как у EstiMat: выпадающий список ставки НДС в C26 «Главного листа»,
+// жёлтые ярлыки справочников («ЗАПОЛНИТЬ ЖЕЛТЫЕ ВКЛАДКИ»), активный при открытии лист — «ВОР» (как «КП» у EstiMat).
+// Листы SheetJS пишет по порядку: sheet1 — «Главный лист», sheet2 — «ВОР», sheet3/4 — справочники.
+async function finishBook(bytes) {
+  const mod = await import('pizzip')
+  const PizZip = typeof mod.default === 'function' ? mod.default : mod
+  const zip = new PizZip(bytes)
+  const patch = (path, fn) => { const f = zip.file(path); if (f) zip.file(path, fn(f.asText())) }
+  const before = (xml, tags, insert) => {
+    const at = tags.map(t => xml.indexOf(t)).filter(i => i >= 0).sort((a, b) => a - b)[0]
+    return at == null ? xml : xml.slice(0, at) + insert + xml.slice(at)
+  }
+  patch('xl/worksheets/sheet1.xml', xml => before(xml,
+    ['<hyperlinks', '<printOptions', '<pageMargins', '<pageSetup', '<headerFooter', '<drawing', '<legacyDrawing', '<tableParts', '<extLst', '</worksheet>'],
+    `<dataValidations count="1"><dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="C26"><formula1>${VAT_LIST}</formula1></dataValidation></dataValidations>`))
+  for (const n of [3, 4]) {
+    patch(`xl/worksheets/sheet${n}.xml`, xml => (xml.includes('<sheetPr')
+      ? xml.replace(/<sheetPr([^>]*?)\/>/, '<sheetPr$1><tabColor rgb="FFFFFF00"/></sheetPr>').replace(/<sheetPr([^>/]*)>(?!<tabColor)/, '<sheetPr$1><tabColor rgb="FFFFFF00"/>')
+      : xml.replace(/(<worksheet[^>]*>)/, '$1<sheetPr><tabColor rgb="FFFFFF00"/></sheetPr>')))
+  }
+  for (let n = 1; n <= 4; n++) {
+    patch(`xl/worksheets/sheet${n}.xml`, xml => xml.replace(/ tabSelected="1"/g, '')
+      .replace(/<sheetView /, n === 2 ? '<sheetView tabSelected="1" ' : '<sheetView '))
+  }
+  patch('xl/workbook.xml', xml => (/<workbookView\b/.test(xml)
+    ? xml.replace(/<workbookView\b([^>]*?)(\/?)>/, (m, attrs, close) => `<workbookView${attrs.replace(/ activeTab="\d+"/, '')} activeTab="1"${close}>`)
+    : xml.replace('<sheets>', '<bookViews><workbookView activeTab="1"/></bookViews><sheets>')))
+  return zip.generate({ type: 'uint8array', compression: 'DEFLATE' })
 }
 
 // «ВОР 2026-12-18 — EstiMat №1656 — выпуск 1 от 18.12.2026.xlsx» (решение владельца 2026-12-18). «ВОР» не дублируется,
