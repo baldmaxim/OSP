@@ -29,6 +29,16 @@ const WORK_TABLES = [
   ['доска проверок, вкладка «Реестр»', 'route=/doc-check-requests&docCheck=1&latency=0', 'table.dc-table', registryTab],
 ]
 
+// Остальные семейства (этап C1): у каждого своё правило в собственном CSS; здесь — те, что открываются стендом без
+// лишних шагов. [название, адрес стенда, селектор таблицы, селектор готовности, ширина карточек телефона | null]
+const OTHER_FAMILIES = [
+  ['реестр контрагентов (compact-table)', 'route=/general/counterparties&cps=8&cpDivisions=1&cpFilters=1&items=20&latency=0', 'table.compact-table', 'table.compact-table tbody tr.table-row', null],
+  ['пользователи (users-table)', 'route=/admin&latency=0&adminUsers=6', 'table.users-table', '.users-table tbody tr', null],
+  ['ключи API (ak-table)', 'route=/stand/api-keys&latency=0', 'table.ak-keys-table', '.ak-keys-table tbody tr', null],
+  ['организации СУ-10 (so-table)', 'route=/stand/su10-orgs&latency=0', 'table.so-table', '.so-table tbody tr', 390],
+  ['публичные тендеры (public-tenders-table)', 'route=/public/tenders&latency=0', 'table.public-tenders-table', '.public-tenders-table tbody tr', 390],
+]
+
 // Выполняется в браузере: сводка по первой строке шапки и первой «обычной» строке тела таблицы.
 function probeTable(selector) {
   const rgb = (c) => (c.match(/[\d.]+/g) || []).slice(0, 3).map(Number)
@@ -121,6 +131,47 @@ describe('Таблицы: вертикальные разделители сто
         } finally { await close() }
       })
     }
+  }
+
+  for (const theme of ['light', 'dark']) {
+    for (const [name, query, selector, ready] of OTHER_FAMILIES) {
+      it(`${name}: линия между столбцами, внешней черты нет (${theme === 'light' ? 'светлая' : 'тёмная'} тема)`, async () => {
+        const { page, errors, close } = await open(query, { theme })
+        try {
+          await page.locator(ready).first().waitFor({ timeout: 120000 })
+          const r = await page.evaluate(probeTable, selector)
+          for (const part of ['head', 'body']) {
+            const row = r[part]
+            assert.ok(row, `${name}: нет строки ${part}`)
+            assert.equal(row.secondLeft, 1, `${name}, ${part}`)
+            assert.equal(row.secondColor, DIVIDER[theme], `${name}, ${part}: цвет — --table-divider`)
+            assert.ok(row.allLeft, `${name}, ${part}: линия слева у каждой ячейки, кроме первой`)
+            assert.equal(row.firstLeft, 0, `${name}, ${part}: внешней черты слева нет`)
+            assert.equal(row.lastRight, 0, `${name}, ${part}: внешней черты справа нет`)
+            assert.equal(row.anyRight, false, `${name}, ${part}: прежних рамок справа нет`)
+          }
+          assert.ok(r.headDistance >= 25, `${name}: линия в шапке неразличима с фоном ${r.headBg} (${r.headDistance})`)
+          assert.deepEqual(errors, [])
+        } finally { await close() }
+      })
+    }
+  }
+
+  for (const [name, query, selector, ready, width] of OTHER_FAMILIES.filter((f) => f[4])) {
+    it(`${name}: на телефоне (${width}) ячейки-карточки без линий слева`, async () => {
+      const { page, errors, close } = await open(query, { width })
+      try {
+        await page.locator(ready).first().waitFor({ timeout: 120000 })
+        const cards = await page.evaluate((sel) => [...document.querySelectorAll(`${sel} tr`)].flatMap((tr) =>
+          [...tr.children].filter((c) => /^(TD|TH)$/.test(c.tagName)).slice(1)
+            .map((c) => ({ c, s: getComputedStyle(c) }))
+            .filter(({ s }) => s.display !== 'table-cell' && s.display !== 'none')
+            .map(({ s }) => ({ display: s.display, left: parseFloat(s.borderLeftWidth) }))), selector)
+        assert.ok(cards.length > 0, 'карточки на телефоне есть (иначе проверка пуста)')
+        assert.deepEqual(cards.filter((c) => c.left !== 0), [])
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
   }
 
   it('вне рабочего слоя («ВОРы и РД», .data-table без .ui-work) линия та же, внешней черты нет — в обеих темах', async () => {
