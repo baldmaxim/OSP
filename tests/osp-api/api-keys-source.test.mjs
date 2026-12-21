@@ -77,7 +77,7 @@ describe('ключ API из настроек сервера при сбое пр
     assert.equal(isDedicatedEstimatKey(est), true)
     assert.equal(isDedicatedEstimatKey(oldSimilar), false)
     assert.deepEqual(RESOURCES, RATE_RESOURCE_CODES)
-    assert.deepEqual(RESOURCE_CODES, ['kp','supply','larix','estimat','doc_review', ...COUNTERPARTIES_SCOPES])
+    assert.deepEqual(RESOURCE_CODES, ['kp','supply','larix','estimat','doc_review','tenders', ...COUNTERPARTIES_SCOPES])
     assert.deepEqual(COUNTERPARTIES_SCOPES, ['counterparties_read', 'counterparties_focus_read', 'counterparties_focus_import'])
     const logs = []
     const parsed = parseRatesKeys([est, est + ':kp', 'legacy:estimat', 'legacy:kp+estimat', oldSimilar + ':kp', wholeLegacy, ENV_KEY],

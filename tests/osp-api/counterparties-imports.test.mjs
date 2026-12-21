@@ -1,6 +1,6 @@
 // Внешний API «Контрагенты» — загрузка выгрузки «Контур.Фокус» (POST /api/counterparties/v1/imports, GET /imports/:jobId) на настоящем
 // приложении (buildApp, настоящий сокет, настоящий воркер и разбор XLSX в дочернем процессе) и настоящем PostgreSQL: таблицы и ключи — из настоящих
-// миграций Яндекса 20261111, 20270320, 20270327, 20270330 и 20270331 (аудит базы заменён заглушкой записи). Книги вымышленные
+// миграций Яндекса 20261111, 20270320, 20270327, 20270328, 20270330 и 20270331 (аудит базы заменён заглушкой записи). Книги вымышленные
 // (tests/osp-api/lib/focus-xlsx-builder.mjs), ИНН и ОГРН — с верными контрольными цифрами. Проверяем обещанное (план этапа 2, §4 п. 1 и 6, §5, §7 п. 4):
 //   • сквозной сценарий «загрузка → воркер → отчёт»: 202 с ID, воркер в процессе, затем succeeded с тем же ID; обе вымышленные компании получают отчёт,
 //     GET /:id/focus (чтение) отдаёт ready с верными суммами и датами; итог задания — счётчики и постраничные пропуски без содержимого ячеек;
@@ -198,6 +198,7 @@ create index idx_counterparties_inn on public.counterparties (inn);
 ${read('migration', 'yandex', '20261111_api_keys.sql')}
 ${read('migration', 'yandex', '20270320_estimat_api_key_scope.sql')}
 ${read('migration', 'yandex', '20270327_api_keys_doc_review.sql')}
+${read('migration', 'yandex', '20270328_api_keys_tenders.sql')}
 ${read('migration', 'yandex', '20270330_counterparty_focus.sql')}
 ${read('migration', 'yandex', '20270331_api_keys_counterparties.sql')}
 create table auth.users (id uuid primary key default gen_random_uuid(), email text);

@@ -1,11 +1,11 @@
 // 20270330_counterparty_focus и 20270331_api_keys_counterparties (этап 2 «Контур.Фокус», только база Яндекса) на слепке схемы прода
 // (Docker). Слепок — Supabase-вариант, поэтому до миграций на него накатывается мини-заготовка базы Яндекса — та же, что у
 // tests/db/ref-exchange-db.test.mjs: закрытая схема osp_private (bypass, role_in), osp_meta, журналы действий 20270121, реестры, ключи
-// API (20261111, 20270320, 20270327) и «Обмен справочников» (20270316). Проверяем:
+// API (20261111, 20270320, 20270327, 20270328) и «Обмен справочников» (20270316). Проверяем:
 //   • файлы: без BEGIN/COMMIT, команд psql, CONCURRENTLY, ролей Supabase, выдач прав и записей в список шлюза; проверки только читают
 //     каталог; откаты без CASCADE; таблица заданий шлюзу не открыта;
 //   • накат на схему с уже существующими карточками и повторный накат: проверки до — FAIL (а не ошибка), после — только OK, прежние
-//     проверки ключей (20261111, 20270320, 20270327) не краснеют; существующие карточки остаются пустыми;
+//     проверки ключей (20261111, 20270320, 20270327, 20270328) не краснеют; существующие карточки остаются пустыми;
 //   • согласованность отчёта: три поля вместе; объект ровно с шестью ключами; частично заполненный отчёт и другие формы отклоняются;
 //   • инвалидация: смена ИНН очищает отчёт, даты, ОГРН и полное наименование; смена КПП — отчёт и даты; правка форматирования
 //     (обычные и неразрывные пробелы) и других полей — ничего; то же при записи через ref_exchange_apply; обмен новые поля не пишет;
@@ -14,7 +14,7 @@
 //   • таблица заданий: ограничения и инварианты статусов, файла, срока хранения и ключа повтора, уникальность ключа повтора, каскад от
 //     ключа, закрытость (FORCE RLS, без выдач), индексы;
 //   • индекс списка внешнего API;
-//   • семейство ключей «Контрагенты»: допустимые подмножества, смешение, source = 'env', смена семейства, прежние семейства;
+//   • семейство ключей «Контрагенты»: допустимые подмножества, смешение, source = 'env', смена семейства, прежние семейства (в том числе «Тендеры» 20270328);
 //     статический сторож: последние миграции с api_keys_scopes_check и триггерной функцией семейств содержат права всех прежних;
 //   • откаты: порядок (сначала ключи), отказ при каждом виде данных отдельно, чистая схема — прежние определения функции журнала,
 //     триггеров и ограничения ключей совпадают с теми, что были до наката; повторный накат после отката.
@@ -130,8 +130,8 @@ describe('Контур.Фокус, схема: файлы миграций, пр
       return literals(body.slice(start, body.indexOf('$$;', start + 5)))
     }
     const checks = [
-      ['ограничение api_keys_scopes_check', constraintOf, ['kp', 'supply', 'larix', 'estimat', 'doc_review', ...SCOPES]],
-      ['триггерная функция api_key_scope_family_guard', guardOf, ['estimat', 'doc_review', ...SCOPES]],
+      ['ограничение api_keys_scopes_check', constraintOf, ['kp', 'supply', 'larix', 'estimat', 'doc_review', 'tenders', ...SCOPES]],
+      ['триггерная функция api_key_scope_family_guard', guardOf, ['estimat', 'doc_review', 'tenders', ...SCOPES]],
     ]
     for (const [what, pick, required] of checks) {
       const defs = names.map((n) => [n, pick(n)]).filter(([, set]) => set)
@@ -657,7 +657,7 @@ describe('Контур.Фокус, схема: миграции на слепк�
     const once = defs()
     psqlAt(db.port, null, { file: F.keys })
     assert.deepEqual(defs(), once)
-    for (const prior of ['20261111_api_keys', '20270320_estimat_api_key_scope', '20270327_api_keys_doc_review']) {
+    for (const prior of ['20261111_api_keys', '20270320_estimat_api_key_scope', '20270327_api_keys_doc_review', '20270328_api_keys_tenders']) {
       const out = must(`SET application_name = 'osp:internal';\n${read(file('migration', 'yandex', `${prior}.check.sql`))}`).join('\n')
       assert.doesNotMatch(out, /^FAIL/m, `${prior}: ${out}`)
     }
@@ -671,7 +671,7 @@ describe('Контур.Фокус, схема: миграции на слепк�
     for (const s of subsets) assert.ok(seed.key(s, { name: `Контрагенты ${s.length}` }), s.join('+'))
     const bad = (scopes, source = 'portal') => failsWith(`INSERT INTO osp_private.api_keys (name, key_prefix, key_hash, scopes, source)
       VALUES ('Отказ', 'osp_bad', ${lit(sha(newId('k')))}, ARRAY[${scopes.map(lit).join(', ')}]::text[], ${lit(source)})`, /23514.*api_keys_scopes_check/)
-    for (const mix of ['kp', 'supply', 'larix', 'estimat', 'doc_review']) {
+    for (const mix of ['kp', 'supply', 'larix', 'estimat', 'doc_review', 'tenders']) {
       bad([SCOPES[0], mix])
       bad([...SCOPES, mix])
     }
@@ -685,9 +685,14 @@ describe('Контур.Фокус, схема: миграции на слепк�
     assert.ok(seed.key(['kp'], { source: 'env', name: 'Из настроек' }))
     assert.ok(seed.key(['estimat'], { name: 'EstiMat' }))
     assert.ok(seed.key(['doc_review'], { name: 'Заявки' }))
+    // «Тендеры» (20270328) переживают накат 20270331: ключ портала допустим, из настроек сервера и в смеси — нет.
+    assert.ok(seed.key(['tenders'], { name: 'Тендеры' }))
     bad(['estimat'], 'env')
     bad(['doc_review'], 'env')
+    bad(['tenders'], 'env')
     bad(['estimat', 'doc_review'])
+    bad(['tenders', 'doc_review'])
+    bad(['tenders', 'kp'])
   })
 
   it('смена права внутри семейства разрешена, смена семейства при UPDATE OF scopes — нет', () => {
@@ -697,14 +702,14 @@ describe('Контур.Фокус, схема: миграции на слепк�
     must(txn('osp:internal', null, setScopes(cp, [SCOPES[0], SCOPES[1]])))
     must(txn('osp:internal', null, setScopes(cp, [SCOPES[2]])))
     must(txn('osp:internal', null, setScopes(cp, SCOPES)))
-    for (const to of [['kp'], ['kp', 'supply'], ['estimat'], ['doc_review'], [SCOPES[0], 'kp'], []]) failsWith(setScopes(cp, to), family)
+    for (const to of [['kp'], ['kp', 'supply'], ['estimat'], ['doc_review'], ['tenders'], [SCOPES[0], 'kp'], []]) failsWith(setScopes(cp, to), family)
     assert.equal(sql(`select scopes::text from osp_private.api_keys where id = ${lit(cp)}`), `{${SCOPES.join(',')}}`)
     const rates = seed.key(['kp'], { name: 'Расценки для смены' })
     must(txn('osp:internal', null, setScopes(rates, ['kp', 'supply'])))
-    for (const to of [[SCOPES[0]], SCOPES, ['estimat'], ['doc_review']]) failsWith(setScopes(rates, to), family)
-    for (const kind of ['estimat', 'doc_review']) {
+    for (const to of [[SCOPES[0]], SCOPES, ['estimat'], ['doc_review'], ['tenders']]) failsWith(setScopes(rates, to), family)
+    for (const kind of ['estimat', 'doc_review', 'tenders']) {
       const id = seed.key([kind], { name: `Вид ${kind}` })
-      for (const to of [[SCOPES[0]], ['kp'], kind === 'estimat' ? ['doc_review'] : ['estimat']]) failsWith(setScopes(id, to), family)
+      for (const to of [[SCOPES[0]], ['kp'], kind === 'estimat' ? ['doc_review'] : ['estimat'], kind === 'tenders' ? ['doc_review'] : ['tenders']]) failsWith(setScopes(id, to), family)
     }
     // Источник у выданного ключа «Контрагенты» не меняется на env (иначе право осталось бы у ключа из настроек).
     failsWith(`UPDATE osp_private.api_keys SET source = 'env' WHERE id = ${lit(cp)}`, /23514.*api_keys_scopes_check/)
@@ -729,15 +734,20 @@ describe('Контур.Фокус, схема: миграции на слепк�
     internal(`INSERT INTO osp_private.api_key_calls (key_id, resource, status) VALUES (${lit(S.rateKey)}, 'counterparties_focus_read', 200)`)
     refused(/Откат запрещён: существует журнал вызовов API «Контрагенты»/)
     internal(`DELETE FROM osp_private.api_key_calls WHERE resource LIKE 'counterparties%'`)
-    // Прежний вид ключей откат не мешает: ключи расценок, EstiMat и заявок остаются.
+    // Прежний вид ключей откат не мешает: ключи расценок, EstiMat, заявок и «Тендеры» остаются.
+    const tendersKey = seed.key(['tenders'], { name: 'Тендеры на откат' })
     assert.ok(Number(sql(`select count(*) from osp_private.api_keys`)) > 3)
     must(read(F.keysRollback))
     const after = defs()
-    assert.equal(after.scopesCheck, S.before.scopesCheck, 'ограничение прав ключей — как в 20270327')
-    assert.equal(after.guard, S.before.guard, 'триггерная функция семейств — как в 20270327')
+    assert.equal(after.scopesCheck, S.before.scopesCheck, 'ограничение прав ключей — как в 20270328 (с «Тендерами»)')
+    assert.equal(after.guard, S.before.guard, 'триггерная функция семейств — как в 20270328 (с «Тендерами»)')
     assert.equal(after.guardTrigger, S.before.guardTrigger)
     assert.match(fileOut(F.keysCheck), /^FAIL /m)
-    assert.doesNotMatch(must(`SET application_name = 'osp:internal';\n${read(file('migration', 'yandex', '20270327_api_keys_doc_review.check.sql'))}`).join('\n'), /^FAIL/m)
+    for (const prior of ['20270327_api_keys_doc_review', '20270328_api_keys_tenders']) {
+      assert.doesNotMatch(must(`SET application_name = 'osp:internal';\n${read(file('migration', 'yandex', `${prior}.check.sql`))}`).join('\n'), /^FAIL/m, prior)
+    }
+    assert.equal(sql(`select count(*) from osp_private.api_keys where id = ${lit(tendersKey)} and scopes = ARRAY['tenders']::text[]`), '1', 'ключ «Тендеры» пережил откат')
+    assert.ok(seed.key(['tenders'], { name: 'Тендеры после отката' }))
     failsWith(`INSERT INTO osp_private.api_keys (name, key_prefix, key_hash, scopes, source)
       VALUES ('Отказ', 'osp_bad', ${lit(sha('после отката'))}, ARRAY['counterparties_read']::text[], 'portal')`, /23514.*api_keys_scopes_check/)
     assert.ok(seed.key(['estimat'], { name: 'EstiMat после отката' }))

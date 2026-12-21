@@ -197,6 +197,22 @@ export function evaluateRule(rule, rights) {
   return limited ? { columns: limited } : null
 }
 
+// Служебный ключ API (rights.apiKey, src/lib/tendersApi.js): засчитываются только варианты any с разделами ключа (rights.can);
+// варианты по роли и правило "admin" — нет; "employee" — только чтение таблицы из короткого списка ключа (rights.referenceTables).
+// action — действие с таблицей ('select' и т. д.) или 'call' у функции; table — имя таблицы или функции.
+export function evaluateKeyRule(rule, rights, { action, table }) {
+  if (rule === 'employee') return action === 'select' && rights.referenceTables?.has(table) ? { full: true } : null
+  if (!Array.isArray(rule)) return null
+  let limited = null
+  for (const v of rule) {
+    if (!v.any || !v.any.some(([s, k]) => rights.can(s, k))) continue
+    if (!v.columns) return { full: true }
+    limited ??= new Set()
+    for (const c of v.columns) limited.add(c)
+  }
+  return limited ? { columns: limited } : null
+}
+
 // Ограничение колонками для чтения связи: всё запрошенное — из разрешённого, без «*», без сложных колонок и логики.
 function readColumnsProblem(node, allowed, params, path) {
   if (node.star) return 'запрошены все колонки'
@@ -219,6 +235,9 @@ export function decideSections(map, rights, { kind, name, method, actions, selec
   const denied = []
   let bodyColumns = null
   const readMode = (entry) => (entry?.read === 'reference' ? modes.readReference : 'enforce')
+  const evaluate = rights.apiKey
+    ? (rule, action, table) => evaluateKeyRule(rule, rights, { action, table })
+    : (rule) => evaluateRule(rule, rights)
 
   let tree
   try {
@@ -229,13 +248,13 @@ export function decideSections(map, rights, { kind, name, method, actions, selec
 
   if (kind === 'rpc') {
     const f = map.rpc[name]
-    const ok = evaluateRule(f?.call, rights)
+    const ok = evaluate(f?.call, 'call', name)
     const write = f?.kind === 'write' && method === 'POST'
     if (!ok) denied.push({ what: `rpc ${name}`, rule: describe(f?.call), mode: write ? modes.write : readMode(f) })
   } else {
     const t = map.tables[name]
     for (const action of actions) {
-      const res = evaluateRule(t?.[action], rights)
+      const res = evaluate(t?.[action], action, name)
       const mode = action === 'select' ? readMode(t) : modes.write
       if (!res) { denied.push({ what: `${name}.${action}`, rule: describe(t?.[action]), mode }); continue }
       if (res.full) continue
@@ -258,7 +277,7 @@ export function decideSections(map, rights, { kind, name, method, actions, selec
   // Связанные таблицы в select — всегда чтение.
   for (const e of embedsOf(tree)) {
     const t = map.tables[e.rel]
-    const res = evaluateRule(t?.select, rights)
+    const res = evaluate(t?.select, 'select', e.rel)
     const mode = readMode(t)
     if (!res) { denied.push({ what: `${e.rel}.select (связь ${e.path.join('.')})`, rule: describe(t?.select), mode }); continue }
     if (res.full) continue

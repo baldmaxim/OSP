@@ -380,6 +380,22 @@ describe('osp-api: права объявлены на маршруте, закр
         'новый портал: неизвестный ключ': await on({ 'x-api-key': 'cp-synthetic-key' }),
       }
     }
+    // Внешний API «Тендеры» (src/lib/tendersApi.js): служебный ключ только в заголовке X-API-Key. `app` — прежний портал (без шлюза):
+    // 503 на ключ. `newPortalApp` — шлюз есть, ключей в фальшивой базе нет: без ключа — 401, ключ с входом пользователя — 400,
+    // неизвестный ключ — 401. Права ключа в шлюзе — tests/osp-api/tenders-api.test.mjs.
+    for (const [method, url] of [['GET', '/api/tenders-api/v1/me'], ['POST', '/api/tenders-api/v1/files']]) {
+      const payload = method === 'POST' ? { action: 'list', owner_type: 'tender', owner_id: '0f0e0d0c-0b0a-4908-8706-050403020100' } : undefined
+      const off = async (headers = {}) => (await app.inject({ method, url, headers, payload })).statusCode
+      const on = async (headers = {}, query = '') => (await newPortalApp.inject({ method, url: url + query, headers, payload })).statusCode
+      measured[`${method} ${url}`] = {
+        'прежний портал: без ключа': await off(),
+        'прежний портал: ключ в заголовке': await off({ 'x-api-key': 'tn-synthetic-key' }),
+        'новый портал: без ключа': await on(),
+        'новый портал: ключ только в ?key=': await on({}, '?key=tn-synthetic-key'),
+        'новый портал: ключ и токен пользователя': await on({ 'x-api-key': 'tn-synthetic-key', authorization: `Bearer ${U.admin.token}` }),
+        'новый портал: неизвестный ключ': await on({ 'x-api-key': 'tn-synthetic-key' }),
+      }
+    }
     // Шлюз данных здесь не настроен (данные в Supabase): маршрут закрыт для всех. Права самого шлюза —
     // tests/osp-api/db-gateway.test.mjs.
     for (const method of ['GET', 'POST', 'PATCH', 'DELETE']) {

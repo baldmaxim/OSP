@@ -1124,16 +1124,19 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 
 - **В базе — только sha256 ключа** и префикс + 8 знаков для узнавания; таблицы — в `osp_private`, правило
   по строкам пускает только служебные операции (отметка `osp:internal`), права проверяет маршрут (`require: 'admin'`).
-- **Четыре семейства ключей**: непустой набор ресурсов расценок (`kp`, `supply`, `larix`), ровно `estimat` (EstiMat),
-  ровно `doc_review` (выгрузка заявок на проверку ДП/ДС, программа на ПК, `/api/doc-review/v1`) или любое непустое подмножество
+- **Пять семейств ключей**: непустой набор ресурсов расценок (`kp`, `supply`, `larix`), ровно `estimat` (EstiMat),
+  ровно `doc_review` (выгрузка заявок на проверку ДП/ДС, программа на ПК, `/api/doc-review/v1`), ровно `tenders` (служебный ключ
+  «Тендеры», шлюз `/api/db/*` и файлы тендеров) или любое непустое подмножество
   прав «Контрагентов» (`counterparties_read`, `counterparties_focus_read`, `counterparties_focus_import`, `/api/counterparties/v1`) —
-  три последних только у ключа, выпущенного в портале. Смешанный набор запрещён в форме, API (400: тело запроса не прошло проверку формата;
+  четыре последних только у ключа, выпущенного в портале. Смешанный набор запрещён в форме, API (400: тело запроса не прошло проверку формата;
   код `OSP_API_KEY_SCOPES` — у самого хранилища, если вызвать его минуя маршрут), хранилище и CHECK;
   ранее выданный ключ нельзя превратить в ключ другого семейства (блокировка в БД, 409 `OSP_API_KEY_SCOPE_FAMILY`),
   нужно отозвать и выпустить новый (внутри семейства права правятся). Права решает записанная область, не префикс. API расценок открывает
-  только семейство `rates`: ключ с `estimat`, `doc_review` или правами «Контрагентов» не получает доступ ни к одной операции `/api/rates/*`,
-  включая health (403 `OSP_API_KEY_SCOPE`); `RATES_API_KEYS` их не выдаёт (запись вида `ключ:doc_review`, `ключ:kp+doc_review` или
-  `ключ:counterparties_read` пропускается с ошибкой в журнале службы, без ключа).
+  только семейство `rates`: ключ с `estimat`, `doc_review`, `tenders` или правами «Контрагентов» не получает доступ ни к одной операции `/api/rates/*`,
+  включая health (403 `OSP_API_KEY_SCOPE`); `RATES_API_KEYS` их не выдаёт (запись вида `ключ:doc_review`, `ключ:kp+doc_review`,
+  `ключ:tenders` или `ключ:counterparties_read` пропускается с ошибкой в журнале службы, без ключа). Миграции `20270328` (`tenders`) и
+  `20270331` (`counterparties`) пересоздают CHECK и сторожа семейств полным списком литералов: поздняя обязана включать семейства ранних
+  (сторожат `tests/db/counterparty-focus-db.test.mjs` и `tests/osp-api/api-keys.test.mjs`).
   Проверка ключа выгрузки — `apiKeys.resolveDocReview` (только `source = 'portal'` и ровно `doc_review`, иначе
   `forbidden_resource`; без запасного пути через окружение): её вызывают маршруты выгрузки. Проверка ключа «Контрагентов» —
   `apiKeys.resolveCounterparties(ключ, право)` (только `source = 'portal'`, семейство `counterparties` и точное право маршрута; `null` —
@@ -1239,6 +1242,34 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   без изменений. Тесты — `tests/deploy/docker.test.mjs` (защиты у каждого `location ^~ /api…`) и `tests/deploy/doc-review-nginx.test.mjs` (`304` и `206` через
   настоящий nginx).
 - **Тесты.** `tests/osp-api/doc-review-*.test.mjs` (хеш, пакеты и индекс, ключ и методы, файлы, пересчёт SHA-256, OpenAPI и инструкция), `tests/osp-api/access.test.mjs` (снимок прав).
+
+### API «Тендеры» для внешних процессов (служебный ключ `tenders`, миграция 20270328)
+
+Решение владельца 15.12.2026: всё, что делает раздел «Тендеры» веб-версии (с «Тендерами на материалы» и «ВОРами и РД»), — для
+автоматизации по ключу. Инструкция потребителю — [`docs/TENDERS_API.md`](../../docs/TENDERS_API.md).
+
+- **Ключ** — отдельный вид ключа портала (`TENDERS_SCOPE` в `src/lib/apiKeys.js`, как `doc_review`): ровно одно право `tenders`,
+  только выпущенный в портале; из `RATES_API_KEYS` не задаётся, API расценок не открывает. Только заголовок `X-API-Key`; вместе с
+  `Authorization` — 400. Пределы — `tendersApiPerKey` / `tendersApiConcurrentPerKey` (`src/lib/limits.js`).
+- **Служебный, без учётки** (решение владельца после разбора последствий): шлюз отдаёт в PostgREST `osp_role = service_role` без
+  `sub` — правила базы по строкам и запреты «без вошедшего — без проверки» к ключу не применяются, автор пуст. Граница — в шлюзе
+  (`src/lib/tendersApi.js`, `evaluateKeyRule` в `src/lib/dbSections.js`): засчитываются только варианты `any` с разделами
+  `tenders`, `tenders_materials`, `vors`; роль и «администратор» — нет; `"employee"` — только чтение справочников
+  `REFERENCE_TABLES`; справочное чтение — всегда `enforce`. **Новая таблица в карте с правилом этих разделов сразу открыта ключу.**
+- **Данные** — `/api/db/*` (`src/routes/dbGateway.js`). **Файлы** — `POST /api/tenders-api/v1/files` (обработчик общий с
+  `/api/fn/s3-presign`, `src/routes/s3Presign.js`): владельцы — тендер, документ тендера, заявка на ВОР (`FILE_OWNER_TABLES`),
+  плюс действие `list`. Проверка ключа — `GET /api/tenders-api/v1/me`. Без шлюза (прежний портал) — 503.
+- **Защищённые колонки отчёта «Контур.Фокус»** (`src/lib/dbProtectedColumns.js`) действуют и на путь ключа: справочное чтение
+  `counterparties` у ключа открыто, но `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name` он не читает и не
+  пишет: явное имя колонки (в `select`, фильтре, `order`, связи) — отказ `403`, `*` раскрывается в перечень без этих колонок; проверка
+  стоит до карты разделов и для `service_role` ничем не отключается.
+- **Семейства ключей в миграциях.** `20270331_api_keys_counterparties` применяется после `20270328_api_keys_tenders` и пересоздаёт
+  CHECK семейств и сторожа `api_key_scope_family_guard` списком, который включает и `tenders`; откат `20270331` возвращает состояние `20270328`.
+- **Журнал** — `osp_private.api_key_calls`, ресурс `tenders:<таблица>` | `tenders:rpc/<функция>` | `tenders:files:<действие>`.
+- Миграция `migration/yandex/20270328_api_keys_tenders.sql` (+ `.check.sql`, `migration/backup/checks/`), откат —
+  `migration/rollback/20270328_api_keys_tenders_rollback.sql` (после выпуска ключа отказывает). Порядок: `migrate`, затем `both`.
+- Тесты — `tests/osp-api/tenders-api.test.mjs` (права ключа по карте, шлюз), `api-keys.test.mjs` (миграция, выпуск),
+  `access.test.mjs` (эталоны).
 
 ### Внешний API «Контрагенты»: чтение (этап 2 «Контур.Фокус»)
 

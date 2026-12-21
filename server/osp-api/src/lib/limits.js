@@ -175,4 +175,8 @@ export const DEFAULT_LIMITS = {
   // (src/utils/apiKeys.js, KEY_LIMITS) сверяется с этими числами тестом tests/tender/api-keys.test.mjs.
   docReviewPerKey: { max: 300, windowMs: 60_000 },
   docReviewDownloadsPerKey: 4,
+  // API «Тендеры» (служебный ключ, src/lib/tendersApi.js): запросы шлюза и файлов на ключ — в минуту и одновременно. Подпись во
+  // вкладке «Доступ к API» — KEY_LIMITS в src/utils/apiKeys.js.
+  tendersApiPerKey: { max: 600, windowMs: 60_000 },
+  tendersApiConcurrentPerKey: 8,
 }

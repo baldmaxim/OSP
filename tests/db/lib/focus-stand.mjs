@@ -1,5 +1,5 @@
 // Общая основа стенда «Контур.Фокус» (этап 2): слепок схемы прода (Docker) с мини-заготовкой базы Яндекса — закрытая схема osp_private
-// (bypass, role_in), osp_meta, журналы действий 20270121, реестры, ключи API (20261111, 20270320, 20270327) и «Обмен справочников»
+// (bypass, role_in), osp_meta, журналы действий 20270121, реестры, ключи API (20261111, 20270320, 20270327, 20270328) и «Обмен справочников»
 // (20270316) — то есть база Яндекса ДО миграций 20270330 и 20270331. Дальше тест сам накатывает нужные миграции.
 // Используют tests/db/counterparty-focus-db.test.mjs (схема) и tests/osp-api/focus-import-db.test.mjs (очередь и воркер).
 // Нужны Docker и psql. Возвращает { db: { port, stop }, tmp } — каталог tmp тест удаляет сам.
@@ -74,8 +74,8 @@ export function startFocusBaseStand() {
     for (const m of ['20270224_supply_registry_import', '20270227_supply_registry_rate_details', '20270306_supply_registry_doc_lines', '20270313_object_gpr']) {
       psqlAt(db.port, null, { file: file('migration', 'yandex', `${m}.sql`) })
     }
-    // Ключи API (20261111, 20270320, 20270327) и «Обмен справочников» (20270316) — как на базе Яндекса до этапа 2.
-    for (const m of ['20261111_api_keys', '20270320_estimat_api_key_scope', '20270327_api_keys_doc_review']) {
+    // Ключи API (20261111, 20270320, 20270327, 20270328) и «Обмен справочников» (20270316) — как на базе Яндекса до этапа 2.
+    for (const m of ['20261111_api_keys', '20270320_estimat_api_key_scope', '20270327_api_keys_doc_review', '20270328_api_keys_tenders']) {
       psqlAt(db.port, null, { file: file('migration', 'yandex', `${m}.sql`) })
     }
     psqlAt(db.port, null, { file: file('migration', 'yandex', '20270316_ref_exchange.sql') })

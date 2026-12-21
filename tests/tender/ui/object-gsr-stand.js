@@ -10,6 +10,8 @@
 //   gsr=empty   — ГСР не заполнен (админу — «Загрузить из Excel» и «Позиция»);
 //   gsr=missing — таблиц ещё нет (база раньше миграции): PGRST205;
 //   gsr=denied  — отказ 42501 (нет права «Объекты» по охвату объекта);
+//   gsr=big     — как у владельца (ГПР «6.2», 15.12.2026): 17 строк верхнего уровня (14 разделов), 200 позиций до 3 уровней, веха и позиция без сроков
+//                 в верхнем уровне, подрядчиков нет; у объекта застройщик и адрес (шапка в три строки);
 //   gsrNoPos=1  — (вместе с режимом) база с 20270315, но без 20270321: выборка с pos_no / work_type — 42703, запись — PGRST204.
 // window.__gsrColleague(itemId, patch) — правка коллеги прямо в «базе» (с записью в историю); window.__gsrDb — таблицы ГСР стенда.
 const params = new URLSearchParams(window.location.search)
@@ -207,9 +209,55 @@ function importRpc({ p_object: objectId, p_items: list, p_source: source }) {
   return { data: rows.length, error: null }
 }
 
+// gsr=big: разделы [название, начало, окончание, позиций]; позиции — равными долями срока раздела, каждая пятая — с двумя
+// подпозициями. Первая строка — веха, четвёртая — позиция без сроков, пятая — позиция верхнего уровня (как в ГПР «6.2»).
+const BIG_SECTIONS = [
+  ['Подготовительный период', '2026-01-12', '2028-04-22', 6], ['Устройство котлована', '2026-01-05', '2027-03-09', 6],
+  ['Устройство конструкций нулевого цикла', '2026-01-22', '2027-03-20', 4],
+  ['Устройство монолитных ж/б конструкций надземной части', '2026-05-25', '2027-07-11', 11],
+  ['Устройство наружных ограждающих конструкций', '2026-03-30', '2028-05-22', 30],
+  ['Устройство кровли, включая устройство парапетов, установку ограждений', '2027-01-15', '2028-03-22', 4],
+  ['Устройство внутренних стен и перегородок', '2026-12-18', '2028-02-12', 2], ['Внутренние отделочные работы', '2026-07-01', '2028-05-22', 26],
+  ['Устройство металлоконструкций, включая лестницы и ограждения', '2027-11-01', '2028-05-22', 5],
+  ['Внутренние инженерные системы', '2026-09-01', '2028-08-15', 24], ['Наружные сети', '2027-03-01', '2028-07-30', 8],
+  ['Лифты', '2027-09-01', '2028-06-30', 3], ['Благоустройство', '2028-03-01', '2028-09-15', 6], ['Пусконаладочные работы', '2028-04-01', '2028-09-01', 4],
+]
+function bigItems() {
+  const DAY = 86400000
+  const iso = (ms) => new Date(ms).toISOString().slice(0, 10)
+  const out = [
+    { id: 'gb-ms', parent_id: null, name: 'Передача строительной площадки', customer_start: '2026-01-12', customer_end: null },
+  ]
+  BIG_SECTIONS.forEach(([name, s, e, n], si) => {
+    const sid = `gb-${si + 1}`
+    out.push({ id: sid, parent_id: null, name, customer_start: null, customer_end: null })
+    if (si === 1) {
+      out.push({ id: 'gb-nodates', parent_id: null, name: 'Защита существующего газопровода от влияния строительства', customer_start: null, customer_end: null })
+      out.push({ id: 'gb-leaf', parent_id: null, name: 'Обратная засыпка котлована', customer_start: '2026-04-24', customer_end: '2027-04-13' })
+    }
+    const a = Date.parse(s)
+    const span = (Date.parse(e) - a) / n
+    for (let k = 0; k < n; k++) {
+      const ks = a + span * k
+      const ke = Math.min(Date.parse(e), ks + span * 1.6)
+      const id = `${sid}-${k + 1}`
+      const sub = k % 5 === 4
+      out.push({ id, parent_id: sid, name: `${name.split(',')[0]}: этап ${k + 1}`, customer_start: sub ? null : iso(ks), customer_end: sub ? null : iso(ke) })
+      if (sub) {
+        out.push({ id: `${id}-1`, parent_id: id, name: `Захватка 1, этап ${k + 1}`, customer_start: iso(ks), customer_end: iso(ks + (ke - ks) / 2) })
+        out.push({ id: `${id}-2`, parent_id: id, name: `Захватка 2, этап ${k + 1}`, customer_start: iso(ks + (ke - ks) / 2 + DAY), customer_end: iso(ke) })
+      }
+    }
+  })
+  return out
+}
+
 function seed() {
   const d = db()
-  d.objects = [...(d.objects || []).filter((o) => o.id !== OBJECT), { id: OBJECT, name: 'ЖК Пример, корпус 2', status: 'main_construction' }]
+  d.objects = [...(d.objects || []).filter((o) => o.id !== OBJECT), {
+    id: OBJECT, name: 'ЖК Пример, корпус 2', status: 'main_construction',
+    ...(mode === 'big' ? { developer: 'ООО «Пример-Девелопмент»', address: 'г. Москва, ЗАО, муниципальный округ Пример, улица Примерная, земельный участок 1/2' } : {}),
+  }]
   d.counterparties = [
     ...(d.counterparties || []).filter((c) => !String(c.id).startsWith('gc-')),
     ...[['gc-1', 'ООО «Альфа-Дорстрой»', '7702000001'], ['gc-2', 'ООО «Бета-Шпунт»', '7702000002'], ['gc-3', 'АО «Гамма-Монолит»', '7702000003'],
@@ -267,6 +315,14 @@ function seed() {
   if (mode === 'empty') return
 
   const t0 = '2026-11-20T09:00:00Z'
+  if (mode === 'big') {
+    bigItems().forEach((it, n) => d.object_gsr_items.push({
+      object_id: OBJECT, sort_order: n + 1, pos_no: String(n + 1), work_type: null, code: null, caption: null,
+      baseline_start: it.customer_start, baseline_end: it.customer_end,
+      created_by_name: 'Иванова Анна', updated_by_name: 'Иванова Анна', created_at: t0, updated_at: t0, ...it,
+    }))
+    return
+  }
   ITEMS.forEach(([key, parent, code, name, s = null, e = null, bs, be, caption = null], n) => {
     d.object_gsr_items.push({
       id: `gi-${key}`, object_id: OBJECT, parent_id: parent ? `gi-${parent}` : null, sort_order: n + 1, pos_no: String(n + 1), work_type: null, code, name, caption,

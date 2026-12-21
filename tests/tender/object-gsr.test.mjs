@@ -12,7 +12,9 @@
 // прежний ?tab=gsr и F5, поиск,
 // нет таблиц / нет доступа / пусто, 1440 (столбцы, уровни и их запоминание, стрелка, «Позже срока» — фильтр, «Откл.»), 390 (узкие
 // столбцы, «Месяцы», окно во весь экран), только просмотр, правка дат черновиком с записью в историю, «Сгруппировать», загрузка из
-// Excel с предпросмотром. GSR_SHOTS=<папка> — снимки экрана туда. Без Chromium (PSDC_BROWSER) стенд пропускается — это не успех.
+// Excel с предпросмотром; 15.12.2026 — цвет раздела, легенда по нарисованному, одна вертикальная прокрутка (ГПР как у владельца,
+// ?gsr=big), перетаскивание шкалы мышью. GSR_SHOTS=<папка> — снимки экрана туда. Без Chromium (PSDC_BROWSER) стенд
+// пропускается — это не успех.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -24,10 +26,10 @@ import { chromium } from 'playwright'
 import * as XLSX from 'xlsx'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
-  dayOf, isoOf, fmtDay, plural, signedDays, buildGsrTree, contractorDeviation, nodePath, gsrSummary, customerSegments,
+  dayOf, isoOf, fmtDay, plural, signedDays, buildGsrTree, contractorDeviation, nodePath, gsrSummary, customerSegments, lineDots,
   contractorSegments, gsrRange, gsrScale, isGroupOpen, visibleGsrRows, headerLevels, describeGsrLog, parseCellDate,
   guessGsrColumns, codeAncestors, parseGsrRows, importPayload, moveWithinSiblings, nextSortOrder, groupPlan, ungroupPlan,
-  isColumnNumbersRow, gsrSearchHits, gsrSearchCount, gsrExportRows, GSR_EXPORT_HEADER,
+  isColumnNumbersRow, gsrSearchHits, gsrSearchCount, gsrExportRows, GSR_EXPORT_HEADER, GSR_HUES, gsrSectionHues, gsrLegend,
 } from '../../src/utils/objectGsr.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -135,9 +137,46 @@ describe('ГСР объекта — даты и дерево', () => {
     assert.deepEqual(contractorSegments(b, { s: null, e: null }), [])
   })
 
+  it('точки на концах линии — у всего срока, а не у каждого куска (15.12.2026)', () => {
+    const t = buildGsrTree(ITEMS, CTRS)
+    const d = t.byId.get('d')
+    // Исходный кусок слева без точек; срок 05.03–10.06: точка в начале общего куска, в конце добавленного.
+    assert.deepEqual(lineDots(customerSegments(d), d.cs, d.ce), ['', ' dot-s', ' dot-e'])
+    const b = t.byId.get('b')
+    assert.deepEqual(lineDots(customerSegments(b), b.cs, b.ce), [' dot-s dot-e'])
+    assert.deepEqual(lineDots(contractorSegments(b, b.ctrs[1])), [' dot-s', ' dot-e'], 'в срок + позже: точки не на стыке')
+    assert.deepEqual(lineDots(contractorSegments(b, b.ctrs[0])), [' dot-s dot-e'])
+    assert.deepEqual(lineDots([]), [])
+  })
+
   it('сводка: срок по позициям, позже срока, разных подрядчиков', () => {
     const s = gsrSummary(buildGsrTree(ITEMS, CTRS))
     assert.deepEqual([fmtDay(s.start), fmtDay(s.end), s.lateN, s.contractorsN, s.itemsN], ['01.02.2027', '10.06.2027', 2, 3, 5])
+  })
+})
+
+describe('ГПР объекта — цвет раздела и легенда (15.12.2026)', () => {
+  it('цвет — у раздела и всех его подпозиций, по порядку разделов, по кругу; поиск не меняет', () => {
+    const t = buildGsrTree(ITEMS, CTRS)
+    const h = gsrSectionHues(t)
+    assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map((id) => h.get(id)), [0, 0, 0, 1, 2])
+    const many = buildGsrTree(Array.from({ length: GSR_HUES + 2 }, (_, i) => ({ id: `r${i}`, sort_order: i, name: `Раздел ${i}` })), [])
+    assert.deepEqual([...gsrSectionHues(many).values()], [0, 1, 2, 3, 4, 5, 0, 1])
+  })
+  it('легенда — только нарисованное: без подрядчиков нет «Подрядчик» и «Позже срока»; «сегодня» — в пределах шкалы', () => {
+    const t = buildGsrTree(ITEMS, CTRS)
+    const sc = gsrScale(gsrRange(t), { mode: 'months' })
+    assert.deepEqual(gsrLegend(t, sc, dayOf('2027-02-01')),
+      { cust: true, group: true, ctr: true, late: true, shift: true, ms: true, today: true })
+    const bare = buildGsrTree(ITEMS.filter((i) => i.id === 'e' || i.id === 'a'), [])
+    assert.deepEqual(gsrLegend(bare, sc, dayOf('2030-01-01')),
+      { cust: true, group: false, ctr: false, late: false, shift: false, ms: false, today: false })
+    const groupsOnly = buildGsrTree([
+      { id: 'g', sort_order: 1, name: 'Раздел' }, { id: 'g1', parent_id: 'g', sort_order: 2, name: 'Без дат' },
+      { id: 'g2', parent_id: 'g', sort_order: 3, name: 'Этап', customer_start: '2027-01-10', customer_end: '2027-01-20' },
+    ], [])
+    assert.equal(gsrLegend(groupsOnly).group, true)
+    assert.equal(gsrLegend(buildGsrTree([{ id: 'x', name: 'Без дат' }], [])).cust, false, 'без дат полос нет')
   })
 })
 
@@ -667,6 +706,136 @@ describe('ГСР объекта — вкладка (стенд)', { skip: !launc
     }
   })
 
+  // shell=1&sidebar=1 — как в приложении: прокручивает .main-content (у .layout высота окна), а не окно.
+  it('ГПР как у владельца (1680×830, 1366×768; без обвязки и в обвязке приложения): одна вертикальная прокрутка — у диаграммы; без подрядчиков нет «Откл.» и их легенды', async () => {
+    for (const [query, viewport] of [['gsr=big', { width: 1680, height: 830 }], ['gsr=big', { width: 1366, height: 768 }],
+      ['gsr=big&shell=1&sidebar=1', { width: 1680, height: 830 }], ['gsr=big&shell=1&sidebar=1', { width: 1366, height: 768 }]]) {
+      const { page, errors, close } = await open({ query, viewport })
+      try {
+        await page.waitForFunction(() => document.querySelector('.gsr-scroll').style.maxHeight !== '')
+        const m = await page.evaluate(() => {
+          const s = document.querySelector('.gsr-scroll')
+          const doc = document.documentElement
+          const main = document.querySelector('.main-content')
+          return {
+            page: Math.max(doc.scrollHeight - doc.clientHeight, main ? main.scrollHeight - main.clientHeight : 0),
+            inner: s.scrollHeight - s.clientHeight, bottom: s.getBoundingClientRect().bottom, win: innerHeight,
+          }
+        })
+        assert.ok(m.page <= 1, `${query}: страница не прокручивается: ${JSON.stringify(m)}`)
+        assert.ok(m.inner > 0 && m.bottom <= m.win, `диаграмма до низа окна и прокручивается сама: ${JSON.stringify(m)}`)
+        assert.deepEqual(await page.locator('.gsr-head .gsr-l > div').allTextContents(), ['Наименование', 'Начало', 'Окончание'])
+        const legend = await page.locator('.gsr-legend').innerText()
+        assert.match(legend, /Срок заказчика[\s\S]*Общий срок раздела или группы[\s\S]*Веха[\s\S]*Цвет — раздел ГПР/)
+        assert.doesNotMatch(legend, /Подрядчик|Сдвиг/)
+        assert.equal(await page.locator('.gsr-chip').count(), 0, 'без подрядчиков — без плашки «Подрядчики не назначены»')
+        // Соседние разделы — разного цвета; подпозиция — цвета своего раздела.
+        const colors = await page.locator('.gsr-row .gsr-b.is-grp').evaluateAll((els) => els.slice(0, 3).map((e) => getComputedStyle(e, '::before').borderTopColor))
+        assert.equal(new Set(colors).size, 3, colors.join(' | '))
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+  })
+
+  // 15.12.2026, владелец: «слишком толстые и неоновые — тонкие линии, небольшое свечение, небольшие точки на концах».
+  it('полосы — тонкие линии с точками на концах срока; у группы — кольца; подсказка ловится рядом с линией', async () => {
+    const { page, errors, close } = await open({ query: 'gsr=sample' })
+    try {
+      await level(page, 'Все')
+      const look = (sel) => page.locator(sel).evaluateAll((els) => els.map((e) => {
+        const cs = getComputedStyle(e)
+        const pseudo = (p) => { const s = getComputedStyle(e, p); return s.content === 'none' ? null : { w: s.width, ring: s.borderTopWidth, fill: s.backgroundColor } }
+        return { cls: [...e.classList].filter((c) => /^(is-|dot-)/.test(c)).join(' '), size: cs.backgroundSize, shadow: cs.boxShadow, s: pseudo('::before'), e: pseudo('::after') }
+      }))
+      // Позиция: линия 2px без тени у блока, точки 6px на обоих концах.
+      const [cust] = await look('.gsr-row[data-id="gi-g2-1-1"] .gsr-b.is-cust')
+      assert.match(cust.size, /^100% 2px,/, JSON.stringify(cust))
+      assert.equal(cust.shadow, 'none')
+      assert.deepEqual([cust.s?.w, cust.e?.w], ['6px', '6px'], JSON.stringify(cust))
+      // Подрядчик позже срока: точка в начале «в срок» и в конце красного хвоста, на стыке — нет.
+      const ctr = await look('.gsr-row[data-id="gi-g2-1-1"] .gsr-b:is(.is-ctr, .is-late)')
+      assert.deepEqual(ctr.map((b) => b.cls), ['is-ctr dot-s', 'is-late dot-e'])
+      assert.ok(ctr[0].s && !ctr[0].e && !ctr[1].s && ctr[1].e, JSON.stringify(ctr))
+      // Сдвиг от исходного: точки только у концов текущего срока, исходный кусок — без точек.
+      const shifted = await look('.gsr-row[data-id="gi-g2-2"] .gsr-b:is(.is-cust, .is-add, .is-cut)')
+      assert.ok(shifted.length >= 2, JSON.stringify(shifted))
+      assert.equal(shifted.filter((b) => b.s).length, 1, JSON.stringify(shifted))
+      assert.equal(shifted.filter((b) => b.e).length, 1, JSON.stringify(shifted))
+      // Группа: кольца (обводка 2px без заливки), линия — между кольцами.
+      const [grp] = await look('.gsr-row[data-id="gi-g2"] .gsr-b.is-grp')
+      assert.deepEqual([grp.s?.ring, grp.s?.fill, grp.e?.ring], ['2px', 'rgba(0, 0, 0, 0)', '2px'], JSON.stringify(grp))
+      assert.match(grp.size, /^calc\(100% - 8px\) 2px,/, JSON.stringify(grp))
+      // Зона наведения — шире линии: подсказка открывается и в 4px от неё.
+      const bb = await page.locator('.gsr-row[data-id="gi-g2-1-1"] .gsr-b.is-cust').boundingBox()
+      await page.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2 + 4)
+      await page.locator('.gsr-tip').waitFor()
+      assert.match(await page.locator('.gsr-tip').innerText(), /Шпунтовое ограждение/)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+    // «Весь срок» на 1366: неделя — около 10 px; короче двух точек — капсула без точек, а не «гантель».
+    const big = await open({ query: 'gsr=big', viewport: { width: 1366, height: 768 } })
+    try {
+      await level(big.page, 'Все')
+      const bars = await big.page.locator('.gsr-b.gsr-ln.is-cust.dot-s.dot-e').evaluateAll((els) => els.map((e) => ({
+        w: e.getBoundingClientRect().width, short: e.classList.contains('is-short'), after: getComputedStyle(e, '::after').content,
+        pill: getComputedStyle(e, '::before').width,
+      })))
+      const short = bars.filter((b) => b.short)
+      assert.ok(short.length > 0, `есть короткие: ${bars.map((b) => b.w.toFixed(1)).slice(0, 20)}`)
+      for (const b of bars) assert.equal(b.short, b.w < 14, JSON.stringify(b))
+      for (const b of short) assert.ok(b.after === 'none' && parseFloat(b.pill) >= 6, JSON.stringify(b))
+      assert.deepEqual(big.errors, [])
+    } finally {
+      await big.close()
+    }
+  })
+
+  it('шкалу «Месяцы» тянут мышью в обе стороны; после перетаскивания окно не открывается, щелчок — открывает', async () => {
+    const { page, errors, close } = await open({ query: 'gsr=big' })
+    try {
+      await page.locator('.gsr-seg[aria-label="Масштаб"] button[aria-label="Месяцы"]').click()
+      await level(page, 'Все')
+      const pos = () => page.evaluate(() => { const s = document.querySelector('.gsr-scroll'); return [s.scrollLeft, s.scrollTop] })
+      const [x0, y0] = await pos()
+      const b = await page.locator('.gsr-scroll').boundingBox()
+      const at = { x: b.x + b.width - 200, y: b.y + 300 }
+      await page.mouse.move(at.x, at.y)
+      await page.mouse.down()
+      await page.mouse.move(at.x - 150, at.y - 120, { steps: 8 })
+      await page.mouse.up()
+      const [x1, y1] = await pos()
+      assert.ok(x1 - x0 >= 140 && y1 - y0 >= 110, `сдвинулось: ${x0},${y0} → ${x1},${y1}`)
+      await page.waitForTimeout(200)
+      assert.equal(await dialog(page).count(), 0, 'перетаскивание — не щелчок')
+      await page.mouse.click(at.x - 150, at.y)
+      await dialog(page).waitFor()
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('окно позиции без сдвига от исходного: мини-диаграмма без лишнего «0» (подписи не съезжают)', async () => {
+    for (const query of ['gsr=sample', 'gsr=sample&canEdit=0']) {
+      const { page, errors, close } = await open({ query })
+      try {
+        await level(page, 'Все')
+        await page.locator('.gsr-row[data-id="gi-g2-1-2"] .gsr-nm').click()
+        await dialog(page).locator('.gsr-mini').waitFor()
+        const labels = await dialog(page).locator('.gsr-mini .gsr-k').allTextContents()
+        assert.deepEqual(labels, ['Заказчик', 'ООО «Бета-Шпунт»', 'ИП Земляные работы'], query)
+        assert.doesNotMatch(await dialog(page).locator('.gsr-mini').innerText(), /^0$/m, query)
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+  })
+
   it('телефон 390: «Позиция / Откл.», даты строкой, «Месяцы»; окно позиции во весь экран; страница вбок не едет', async () => {
     const { page, errors, close } = await open({ viewport: { width: 390, height: 844 } })
     try {
@@ -676,6 +845,10 @@ describe('ГСР объекта — вкладка (стенд)', { skip: !launc
       await rowCount(page, 17)
       assert.match(await page.locator('.gsr-row[data-id="gi-g1-1"] .gsr-sub').innerText(), /01\.09\.2026 — 27\.11\.2026/)
       assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= 390, 'страница не шире телефона')
+      // Диаграмма не выше окна: докрутили до неё — дальше прокручивается она, шкала месяцев закреплена.
+      const v = await page.evaluate(() => ({ h: document.querySelector('.gsr-scroll').getBoundingClientRect().height, win: innerHeight,
+        head: getComputedStyle(document.querySelector('.gsr-head')).position }))
+      assert.ok(v.h <= v.win && v.head === 'sticky', JSON.stringify(v))
       await page.locator('.gsr-row[data-id="gi-g2-2"] .gsr-nm').click()
       await dialog(page).waitFor()
       const fits = await page.evaluate(() => {

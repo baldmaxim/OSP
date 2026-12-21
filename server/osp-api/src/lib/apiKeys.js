@@ -5,9 +5,10 @@
 // Ключи из RATES_API_KEYS (настройки сервера) действуют как раньше и заносятся в тот же список (source = 'env'):
 // права у них — из строки, администратор может их переименовать и отозвать; убранный из строки ключ не действует.
 //
-// Четыре вида (семейства) ключа, права не смешиваются: расценки (kp, supply, larix), EstiMat (ровно estimat), выгрузка
-// заявок на проверку ДП/ДС (ровно doc_review, программа на ПК) и «Контрагенты» (любое непустое подмножество
-// counterparties_read, counterparties_focus_read, counterparties_focus_import — внешний API /api/counterparties/v1).
+// Пять видов (семейств) ключа, права не смешиваются: расценки (kp, supply, larix), EstiMat (ровно estimat), выгрузка
+// заявок на проверку ДП/ДС (ровно doc_review, программа на ПК), «Тендеры» (ровно tenders, служебный ключ шлюза /api/db)
+// и «Контрагенты» (любое непустое подмножество counterparties_read, counterparties_focus_read,
+// counterparties_focus_import — внешний API /api/counterparties/v1).
 // Все, кроме расценок, выдаются только в портале (source = 'portal'): ключ из настроек сервера их получить не может.
 // Права решает запись в базе, не префикс ключа.
 //
@@ -26,9 +27,12 @@ import { createHash, randomBytes } from 'node:crypto'
 
 export const ESTIMAT_SCOPE = 'estimat'
 export const DOC_REVIEW_SCOPE = 'doc_review'
+// Внешний API «Тендеры» (решение владельца 15.12.2026): служебный ключ без учётки — шлюз /api/db/* и файлы тендеров
+// (src/lib/tendersApi.js), разделы tenders, tenders_materials, vors, полный доступ.
+export const TENDERS_SCOPE = 'tenders'
 export const RATE_RESOURCE_CODES = Object.freeze(['kp', 'supply', 'larix'])
 // Отдельные виды ключа: право одно, ключ выдаётся только в портале.
-export const DEDICATED_SCOPES = Object.freeze([ESTIMAT_SCOPE, DOC_REVIEW_SCOPE])
+export const DEDICATED_SCOPES = Object.freeze([ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, TENDERS_SCOPE])
 // Семейство «Контрагенты» (миграция 20270331): три права, ключу можно открыть любое непустое подмножество; только портал.
 // Право маршрута — ровно одно из них; api_key_calls.resource пишется кодом права.
 export const COUNTERPARTIES_FAMILY = 'counterparties'
@@ -51,6 +55,8 @@ export const API_RESOURCES = [
     checkPath: '/api/integration/v1/tenders', examplePath: '/api/integration/v1/tenders?estimatProjectId=<UUID-проекта>&active=true' },
   { code: DOC_REVIEW_SCOPE, label: 'Заявки на проверку ДП/ДС: выгрузка', path: '/api/doc-review/v1', hint: 'Отдельный ключ для программы выгрузки заявок и документов на ПК: только чтение, один ключ на одну установку',
     checkPath: '/api/doc-review/v1/me', examplePath: '/api/doc-review/v1/index' },
+  { code: TENDERS_SCOPE, label: 'Тендеры: полный доступ (служебный ключ)', path: '/api/db', hint: 'Всё, что раздел «Тендеры» (с тендерами на материалы и ВОР) делает в веб-версии: шлюз данных /api/db/* и файлы тендеров. Служебный: без учётки, правила базы по строкам не действуют',
+    checkPath: '/api/tenders-api/v1/me', examplePath: '/api/db/tenders?select=id,public_tender_number,description,status&order=created_at.desc&limit=10' },
   { code: CP_READ, label: 'Контрагенты — чтение', path: '/api/counterparties/v1', hint: 'Поиск, список и карточка контрагента: наименование, ИНН, КПП, статус, адреса',
     checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1?limit=10' },
   { code: CP_FOCUS_READ, label: 'Отчёт Контур.Фокуса — чтение', path: '/api/counterparties/v1/{id}/focus', hint: 'Актуальный отчёт Контур.Фокуса по карточке контрагента: сведения, проверки, финансы, арбитраж',
@@ -69,7 +75,7 @@ export function scopeFamily(scopes) {
 }
 const validScopes = (scopes) => {
   if (!scopeFamily(scopes)) {
-    throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок ДП/ДС и «Контрагенты» — отдельные типы ключей')
+    throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок ДП/ДС, «Тендеры» и «Контрагенты» — отдельные типы ключей')
   }
   return RESOURCE_CODES.filter((s) => scopes.includes(s))
 }
@@ -77,6 +83,7 @@ const validScopes = (scopes) => {
 const SCOPE_MIGRATIONS = {
   [ESTIMAT_SCOPE]: ['Ключи EstiMat', '20270320_estimat_api_key_scope'],
   [DOC_REVIEW_SCOPE]: ['Ключи выгрузки заявок ДП/ДС', '20270327_api_keys_doc_review'],
+  [TENDERS_SCOPE]: ['Ключи API «Тендеры»', '20270328_api_keys_tenders'],
   [COUNTERPARTIES_FAMILY]: ['Ключи «Контрагентов»', '20270331_api_keys_counterparties'],
 }
 
@@ -298,6 +305,8 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   const resolveEstimat = (provided, dbOptions) => resolveDedicated(provided, ESTIMAT_SCOPE, dbOptions)
   // Выгрузка заявок: проверку вызывают маршруты /api/doc-review/v1/*.
   const resolveDocReview = (provided, dbOptions) => resolveDedicated(provided, DOC_REVIEW_SCOPE, dbOptions)
+  // API «Тендеры»: шлюз данных и файлы тендеров по ключу (src/lib/tendersApi.js).
+  const resolveTenders = (provided, dbOptions) => resolveDedicated(provided, TENDERS_SCOPE, dbOptions)
 
   // «Контрагенты» (/api/counterparties/v1/*): ключ портала семейства counterparties; right — точное право маршрута (одно из
   // COUNTERPARTIES_SCOPES), null — любое право семейства (проверка ключа /me). Нет семейства или права — forbidden_resource,
@@ -476,7 +485,7 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   }
 
   return {
-    resolve, resolveEstimat, resolveDocReview, resolveCounterparties, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
+    resolve, resolveEstimat, resolveDocReview, resolveTenders, resolveCounterparties, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
     // Дождаться записей журнала (тесты, остановка службы).
     idle: () => Promise.allSettled([...pending]),
   }

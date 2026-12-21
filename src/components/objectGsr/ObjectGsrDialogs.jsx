@@ -34,7 +34,8 @@ export const badRange = (a, b) => !!a && !!b && b < a
 // ── Окно ─────────────────────────────────────────────────────────────────────────────────────────────
 const modalStack = []
 
-export function GsrModal({ title, crumbs = null, headExtra = null, headActs = null, onClose, children, footer = null, size = '', label }) {
+// hue — оттенок раздела позиции (gsr-hue-N): им рисуются мини-диаграмма и метки подрядчиков окна.
+export function GsrModal({ title, crumbs = null, headExtra = null, headActs = null, onClose, children, footer = null, size = '', label, hue = null }) {
   const closeRef = useRef(onClose)
   closeRef.current = onClose
   const boxRef = useRef(null)
@@ -59,7 +60,7 @@ export function GsrModal({ title, crumbs = null, headExtra = null, headActs = nu
     }
   }, [])
   return (
-    <div className="gsr-ov" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) closeRef.current() }}>
+    <div className={`gsr-ov${hue !== null ? ` gsr-hue-${hue}` : ''}`} role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) closeRef.current() }}>
       <div
         ref={boxRef} tabIndex={-1}
         className={`gsr-modal${size ? ` is-${size}` : ''}`}

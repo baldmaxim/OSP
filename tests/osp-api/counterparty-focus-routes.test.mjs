@@ -119,6 +119,7 @@ ${read('migration', 'yandex', '20270201_su10_org_links.sql')}
 ${read('migration', 'yandex', '20261111_api_keys.sql')}
 ${read('migration', 'yandex', '20270320_estimat_api_key_scope.sql')}
 ${read('migration', 'yandex', '20270327_api_keys_doc_review.sql')}
+${read('migration', 'yandex', '20270328_api_keys_tenders.sql')}
 ${read('migration', 'yandex', '20270330_counterparty_focus.sql')}
 ${read('migration', 'yandex', '20270331_api_keys_counterparties.sql')}
 ${read('migration', 'yandex', '20270401_counterparty_focus_user_jobs.sql')}

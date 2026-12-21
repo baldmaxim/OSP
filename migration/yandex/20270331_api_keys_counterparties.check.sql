@@ -19,10 +19,11 @@ checks(n, ok, what) as (
        and def like '%scopes<@ARRAY[''kp''%''supply''%''larix''%]%'
        -- набор расценок — ровно три раздела, отдельные виды ключа в него не входят
        and regexp_replace(substring(def from 'scopes<@ARRAY\[([^]]*)\]'), '::text', '', 'g') = '''kp'',''supply'',''larix'''
-       -- прежние отдельные виды — только ключ портала и ровно один раздел
+       -- прежние отдельные виды — только ключ портала и ровно один раздел (tenders — с миграции 20270328)
        and def ~ 'source=''portal''[^)]*\)AND\(scopes=ARRAY\[''estimat''[^],]*\]\)'
-       and def ~ 'source=''portal''[^)]*\)AND\(scopes=ARRAY\[''doc_review''[^],]*\]\)'),
-       'права ключа: прежние виды (расценки, estimat, doc_review) на месте'
+       and def ~ 'source=''portal''[^)]*\)AND\(scopes=ARRAY\[''doc_review''[^],]*\]\)'
+       and def ~ 'source=''portal''[^)]*\)AND\(scopes=ARRAY\[''tenders''[^],]*\]\)'),
+       'права ключа: прежние виды (расценки, estimat, doc_review, tenders) на месте'
   union all
   select 2, exists (select 1 from c where convalidated
        -- «Контрагенты» — только ключ портала, непустое подмножество ровно трёх прав; ветви других видов проверку не краснят
@@ -34,10 +35,10 @@ checks(n, ok, what) as (
        where g.tgrelid = to_regclass('osp_private.api_keys') and g.tgname = 'api_key_scope_family_guard'
           and not g.tgisinternal and g.tgenabled in ('O','A') and g.tgtype = 19
           and not f.prosecdef and f.prosrc like '%OLD.scopes%IS DISTINCT FROM%NEW.scopes%'
-          and f.prosrc like '%''estimat''%' and f.prosrc like '%''doc_review''%'
+          and f.prosrc like '%''estimat''%' and f.prosrc like '%''doc_review''%' and f.prosrc like '%''tenders''%'
           and f.prosrc like '%''counterparties_read''%' and f.prosrc like '%''counterparties_focus_read''%'
           and f.prosrc like '%''counterparties_focus_import''%'),
-       'смену семейства ключа (расценки, EstiMat, выгрузка заявок, контрагенты) блокирует триггер до правки строки'
+       'смену семейства ключа (расценки, EstiMat, выгрузка заявок, «Тендеры», контрагенты) блокирует триггер до правки строки'
   union all
   select 4, (select count(*) from t where relrowsecurity and relforcerowsecurity and relacl is null
        and (select count(*) from pg_policy p where p.polrelid = t.oid) = 1

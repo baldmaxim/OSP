@@ -7,13 +7,15 @@
 // стрелкой у заголовка; «Позже срока: N» — она же фильтр. Нажатие на строку — окно позиции (ObjectGsrItemDialog).
 // Читает право «Объекты» (и охват объекта), правит только администратор — проверяет база. Расчёты — utils/objectGsr.js,
 // запросы — services/objectGsr.js (2 запроса при открытии). Загрузка из Excel — своим чанком по нажатию.
+// 15.12.2026 (владелец): у разделов свои цвета (gsrSectionHues), легенда — только то, что нарисовано (gsrLegend), высота
+// диаграммы — по окну (одна вертикальная прокрутка; см. fitHeight), на телефоне — в высоту окна под полосой меню.
 // data-gsr-state у корня (loading | missing | denied | error | empty | ready) — по нему стенд ждёт вкладку.
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useRole } from '../../contexts/RoleContext'
 import useBodyClass from '../../hooks/useBodyClass'
 import {
-  MONTH_PX, buildGsrTree, fmtDay, groupPlan, gsrExportRows, gsrRange, gsrScale, gsrSearchCount, gsrSummary, headerLevels, isGroupOpen,
-  nodePath, plural, todayDay, ungroupPlan, visibleGsrRows,
+  GSR_HUES, MONTH_PX, buildGsrTree, fmtDay, groupPlan, gsrExportRows, gsrLegend, gsrRange, gsrScale, gsrSearchCount, gsrSectionHues,
+  gsrSummary, headerLevels, isGroupOpen, nodePath, plural, todayDay, ungroupPlan, visibleGsrRows,
 } from '../../utils/objectGsr'
 import { applyGsrPlacement, deleteGsrItem, groupGsrItems, loadGsr } from '../../services/objectGsr'
 import {
@@ -31,6 +33,39 @@ const ObjectGsrImportDialog = lazy(() => import('./ObjectGsrImportDialog'))
 
 const PHONE_W = 640
 const COMPACT_W = 900
+// Диаграмма занимает окно до низа: страница не прокручивается, прокрутка одна — у диаграммы. Если до низа окна осталось
+// меньше FIT_MIN (низкое окно, крупная шапка) и на телефоне — высота в окно под полосой меню: страница сначала докручивает
+// до диаграммы, дальше прокручивается она (шкала месяцев закреплена), у края колесо и палец снова двигают страницу.
+const FIT_MIN = 360
+const FIT_GAP = 16
+
+// Кто прокручивает страницу: в приложении — .main-content (у .layout высота окна и overflow: hidden), без обвязки — окно.
+function scrollParent(el) {
+  for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+    const oy = getComputedStyle(p).overflowY
+    if (oy === 'auto' || oy === 'scroll') return p
+  }
+  return null
+}
+
+// Высота области прокрутки: от её верха до низа видимой части страницы минус то, что под ней (рамка вкладки, отступ
+// страницы). Отступ снизу меряется, только когда страница длиннее видимой части (иначе в нём пустое место) — до того
+// берётся прежний. Положение — в координатах содержимого страницы: прокрутка страницы его не меняет.
+function fitHeight(el, belowRef, phone) {
+  const sp = scrollParent(el)
+  const r = el.getBoundingClientRect()
+  const doc = document.documentElement
+  const origin = sp ? sp.getBoundingClientRect().top - sp.scrollTop : -window.scrollY
+  const scrollH = sp ? sp.scrollHeight : doc.scrollHeight
+  const viewH = sp ? sp.clientHeight : window.innerHeight
+  if (scrollH > (sp ? sp.clientHeight : doc.clientHeight) + 1) belowRef.current = Math.max(0, Math.round(scrollH - (r.bottom - origin)))
+  const below = belowRef.current ?? FIT_GAP
+  const h = Math.floor(viewH - (r.top - origin) - below)
+  if (h >= FIT_MIN && !phone) return h
+  const bar = document.querySelector('.mobile-topbar')
+  const top = bar && getComputedStyle(bar).position === 'fixed' ? bar.getBoundingClientRect().height : 0
+  return Math.max(FIT_MIN - 80, Math.floor(viewH - top - FIT_GAP))
+}
 
 // Уровень сворачивания — в браузере, по объекту: 1–3 или 'all'. Первый экран — уровень 1 (только разделы).
 const levelKey = (objectId) => `osp:gsr-level:${objectId}`
@@ -50,15 +85,23 @@ function saveLevel(objectId, level) {
 
 const EMPTY = { loading: true, loaded: false, available: false, reason: null, items: [], contractors: [], error: '' }
 
-function Legend() {
+// Легенда — образцы линий серым (цвет — раздел, кроме красного «позже срока»); строки — только для того, что есть на диаграмме.
+function Legend({ has }) {
   return (
-    <div className="gsr-legend">
-      <span><i className="gsr-lg is-cust" />Заказчик</span>
-      <span><i className="gsr-lg is-ctr" />Подрядчик</span>
-      <span><i className="gsr-lg is-late" />Подрядчик позже срока заказчика</span>
-      <span><i className="gsr-lg is-base" />Сдвиг сроков заказчика от исходного графика</span>
-      <span><i className="gsr-lg is-ms" />Веха</span>
-      <span><i className="gsr-lg is-today" />Сегодня</span>
+    <div className="gsr-legend" aria-label="Обозначения">
+      {has.cust && <span><i className="gsr-lg gsr-ln is-cust dot-s dot-e" />Срок заказчика</span>}
+      {has.group && <span><i className="gsr-lg gsr-ln is-grp dot-s dot-e" />Общий срок раздела или группы</span>}
+      {has.ctr && <span><i className="gsr-lg gsr-ln is-ctr dot-s dot-e" />Подрядчик</span>}
+      {has.late && <span><i className="gsr-lg gsr-ln is-late dot-e" />Подрядчик позже срока</span>}
+      {has.shift && <span><i className="gsr-lg gsr-ln is-base dot-s dot-e" />Сдвиг от исходного графика</span>}
+      {has.ms && <span><i className="gsr-lg is-ms" />Веха</span>}
+      {has.today && <span><i className="gsr-lg is-today" />Сегодня</span>}
+      <span className="gsr-lg-hues">
+        <i className="gsr-lg-dots" aria-hidden="true">
+          {Array.from({ length: GSR_HUES }, (_, i) => <b key={i} className={`gsr-hue-${i}`} />)}
+        </i>
+        Цвет — раздел ГПР
+      </span>
     </div>
   )
 }
@@ -110,6 +153,7 @@ export default function ObjectGsrTab({ objectId, objectName = '' }) {
   }, [load])
 
   const tree = useMemo(() => buildGsrTree(data.items, data.contractors), [data.items, data.contractors])
+  const hues = useMemo(() => gsrSectionHues(tree), [tree])
   const summary = useMemo(() => gsrSummary(tree), [tree])
   const levelsN = useMemo(() => headerLevels(tree), [tree])
   const today = useMemo(() => todayDay(), [])
@@ -162,13 +206,19 @@ export default function ObjectGsrTab({ objectId, objectName = '' }) {
   // ── Ширина: вкладка (узкая / телефон) и область прокрутки (дорожка «Весь срок») ──
   const gsrRef = useRef(null)
   const scrollRef = useRef(null)
+  const belowRef = useRef(null)
   const [boxW, setBoxW] = useState(0)
   const [scrollW, setScrollW] = useState(0)
+  const [fitH, setFitH] = useState(null)
   const measure = useCallback(() => {
     const g = gsrRef.current
     const s = scrollRef.current
     if (g) setBoxW((w) => (w === g.clientWidth ? w : g.clientWidth))
-    if (s) setScrollW((w) => (w === s.clientWidth ? w : s.clientWidth))
+    if (s) {
+      setScrollW((w) => (w === s.clientWidth ? w : s.clientWidth))
+      const h = fitHeight(s, belowRef, g ? g.clientWidth <= PHONE_W : false)
+      setFitH((v) => (v === h ? v : h))
+    }
   }, [])
   // Каждый проход: после отрисовки строк появляется вертикальная прокрутка — ширина дорожки меньше (второй проход «Весь срок»).
   useLayoutEffect(() => { measure() })
@@ -178,21 +228,28 @@ export default function ObjectGsrTab({ objectId, objectName = '' }) {
     const ro = new ResizeObserver(() => measure())
     if (gsrRef.current) ro.observe(gsrRef.current)
     if (scrollRef.current) ro.observe(scrollRef.current)
-    return () => ro.disconnect()
+    // Окно ниже или выше при той же ширине вкладки ResizeObserver не замечает.
+    window.addEventListener('resize', measure)
+    return () => { ro.disconnect(); window.removeEventListener('resize', measure) }
   }, [measure, hasChart, data.available])
 
   const phone = boxW > 0 && boxW <= PHONE_W
   const compact = boxW > 0 && boxW <= COMPACT_W
+  // «Откл.» — только когда в ГПР есть подрядчики: без них столбец из одних «—», место отдаём наименованию.
+  const dev = summary.contractorsN > 0
   const layout = useMemo(() => ({
     lw: phone ? 216 : compact ? 300 : 552,
-    cols: compact ? '1fr 3.25rem' : '1fr 6.25rem 6.25rem 4rem',
+    cols: compact ? (dev ? '1fr 3.25rem' : '1fr') : (dev ? '1fr 6.25rem 6.25rem 4rem' : '1fr 6.25rem 6.25rem'),
     compact,
-  }), [phone, compact])
+    dev,
+  }), [phone, compact, dev])
+  const scrollStyle = useMemo(() => (fitH ? { maxHeight: fitH } : undefined), [fitH])
   const [scaleMode, setScaleMode] = useState(null) // null — по ширине: телефон — «Месяцы», иначе «Весь срок»
   const mode = scaleMode || (phone ? 'months' : 'fit')
   const range = useMemo(() => gsrRange(tree) || { lo: today - 15, hi: today + 75 }, [tree, today])
   const trackWidth = Math.max(120, scrollW - layout.lw - 2)
   const sc = useMemo(() => gsrScale(range, { mode, trackWidth }), [range, mode, trackWidth])
+  const legend = useMemo(() => gsrLegend(tree, sc, today), [tree, sc, today])
 
   // «Месяцы» — прокрутить к «сегодня» (один раз на переключение).
   const scrolledFor = useRef(null)
@@ -295,9 +352,9 @@ export default function ObjectGsrTab({ objectId, objectName = '' }) {
         >
           <IconArrowUpRight size={16} />Позже срока: <span className="gsr-num">{summary.lateN}</span>
         </button>
-      ) : (
-        <span className="gsr-chip is-muted">{summary.contractorsN ? 'Все подрядчики в сроке' : 'Подрядчики не назначены'}</span>
-      )}
+      ) : summary.contractorsN > 0 ? (
+        <span className="gsr-chip is-muted">Все подрядчики в сроке</span>
+      ) : null}
       {levelsN > 0 && (
         <span className="gsr-seg" role="group" aria-label="Уровни заголовков">
           {Array.from({ length: levelsN }, (_, i) => i + 1).map((l) => (
@@ -380,7 +437,7 @@ export default function ObjectGsrTab({ objectId, objectName = '' }) {
                 <button type="button" className="gsr-btn" onClick={exitSelect}>Готово</button>
               </div>
             )}
-            <Legend />
+            <Legend has={legend} />
             {(notice || (data.error && data.loaded)) && (
               <div className="gsr-notice is-error" role="alert">
                 <span>{notice || `ГПР не обновился: ${data.error}`}</span>
@@ -391,9 +448,9 @@ export default function ObjectGsrTab({ objectId, objectName = '' }) {
             )}
             {searching && rows.length === 0 && <p className="gsr-state">Ничего не найдено по «{deferredQuery.trim()}».</p>}
             <ObjectGsrChart
-              tree={tree} rows={rows} sc={sc} layout={layout} view={view} isOpen={isOpen} today={today}
+              tree={tree} hues={hues} rows={rows} sc={sc} layout={layout} view={view} isOpen={isOpen} today={today}
               selectedId={dialogItem} selectMode={selectMode} checked={checked}
-              scrollRef={scrollRef} tipRef={tipRef} onToggle={onToggle} onOpen={onOpen} onCheck={onCheck}
+              scrollRef={scrollRef} scrollStyle={scrollStyle} tipRef={tipRef} onToggle={onToggle} onOpen={onOpen} onCheck={onCheck}
             />
           </>
         )}
@@ -402,7 +459,7 @@ export default function ObjectGsrTab({ objectId, objectName = '' }) {
 
       {dialog?.kind === 'item' && (
         <ObjectGsrItemDialog
-          key={dialog.id} objectId={objectId} tree={tree} nodeId={dialog.id} admin={admin} positions={data.positions !== false}
+          key={dialog.id} objectId={objectId} tree={tree} nodeId={dialog.id} hue={hues.get(dialog.id) ?? 0} admin={admin} positions={data.positions !== false}
           onClose={closeDialog} reload={load} notify={notify}
           onAddChild={(parentId) => setDialog({ kind: 'new', parentId })}
         />

@@ -10,7 +10,7 @@
 // не логируется (app.js пишет в журнал только шаблон маршрута). Инструкция для потребителя — docs/RATES_API.md.
 import { access } from '../lib/access.js'
 import { dbUnavailable, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT } from '../lib/db.js'
-import { RATE_RESOURCE_CODES, NON_RATES_SCOPES, ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, COUNTERPARTIES_FAMILY, scopeFamily, isDedicatedEstimatKey, REFUSALS } from '../lib/apiKeys.js'
+import { RATE_RESOURCE_CODES, NON_RATES_SCOPES, ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, TENDERS_SCOPE, COUNTERPARTIES_FAMILY, scopeFamily, isDedicatedEstimatKey, REFUSALS } from '../lib/apiKeys.js'
 import { OPEN_ROUTES } from '../open-routes.js'
 
 export const CORS_HEADERS = {
@@ -19,12 +19,13 @@ export const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'x-api-key, content-type',
 }
 
-// API расценок открывает только семейство rates: ключи других семейств (EstiMat, выгрузка заявок, «Контрагенты») не открывают
+// API расценок открывает только семейство rates: ключи других семейств (EstiMat, выгрузка заявок, «Тендеры», «Контрагенты») не открывают
 // даже health. Тексты отказа — по семейству ключа.
 const NOT_FOR_RATES = {
   [ESTIMAT_SCOPE]: 'Ключ EstiMat не предназначен для API расценок',
   [DOC_REVIEW_SCOPE]: 'Ключ выгрузки заявок на проверку ДП/ДС не предназначен для API расценок',
   [COUNTERPARTIES_FAMILY]: 'Ключ «Контрагентов» не предназначен для API расценок',
+  [TENDERS_SCOPE]: 'Ключ API «Тендеры» не предназначен для API расценок',
 }
 const NOT_FOR_RATES_DEFAULT = 'Ключ не предназначен для API расценок'
 
@@ -74,10 +75,10 @@ export function parseRatesKeys(entries, log) {
       return
     }
     // Суффикс с «_» (doc_review, counterparties_read) грамматике прав не соответствует и без этого правила превратил бы запись в
-    // целый «старый секрет» с правами kp и supply. Другие семейства (EstiMat, выгрузка заявок, «Контрагенты») выдаются только в
-    // портале: запись пропускается.
+    // целый «старый секрет» с правами kp и supply. Другие семейства (EstiMat, выгрузка заявок, «Тендеры», «Контрагенты») выдаются
+    // только в портале: запись пропускается.
     if (!scoped && scope && /^[a-z_+]+$/.test(scope) && scope.split('+').some((r) => NON_RATES_SCOPES.includes(r))) {
-      log?.error({ entry: i + 1 }, 'RATES_API_KEYS: запись пропущена — EstiMat и выгрузка заявок (как и «Контрагенты») не задаются ключом из настроек')
+      log?.error({ entry: i + 1 }, 'RATES_API_KEYS: запись пропущена — EstiMat и выгрузка заявок (как и «Тендеры» и «Контрагенты») не задаются ключом из настроек')
       return
     }
     if (!scoped) {
@@ -233,9 +234,9 @@ export function registerRates(app, { config, getServiceClient, limiters, db, gat
       reply.code(401).send({ error: REFUSALS[found.reason], code: `OSP_API_KEY_${found.reason.toUpperCase()}` })
       return false
     }
-    // Расценки открывает только семейство rates: ключ EstiMat, выгрузки заявок и «Контрагентов» не даёт доступа даже к health
+    // Расценки открывает только семейство rates: ключ EstiMat, выгрузки заявок, «Тендеров» и «Контрагентов» не даёт доступа даже к health
     // /api/rates. Проверяем семейство по правам ключа до запроса данных, в том числе если кто-то попытается открыть
-    // /api/rates/estimat, /api/rates/doc_review или /api/rates/counterparties_read.
+    // /api/rates/estimat, /api/rates/doc_review, /api/rates/tenders или /api/rates/counterparties_read.
     const family = scopeFamily(found.key.resources)
     if (family !== 'rates') {
       // Это отказ ключу на данном API, а проверка уже заняла обращение к БД.
