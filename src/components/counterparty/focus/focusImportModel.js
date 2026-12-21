@@ -157,8 +157,8 @@ export function createAttemptStore({ storage = null, userId, now = Date.now, uui
 
 // ── Ошибки отправки ─────────────────────────────────────────────────────────────────────────────────────
 
-/** Допуск через СУ-10 закрыт или истёк (403 OSP_SSO_REAUTH_REQUIRED): запрос отвергнут до тела, нужен повторный вход. */
-export const SSO_REAUTH_CODE = 'OSP_SSO_REAUTH_REQUIRED'
+/** Отказы сессии с кодом 403 (внутренний API): нужен повторный вход или действие пользователя, запрос отвергнут до тела. */
+export const SESSION_403_CODES = new Set(['OSP_SSO_REAUTH_REQUIRED', 'OSP_CSRF', 'OSP_PASSWORD_CHANGE_REQUIRED', 'OSP_ACCOUNT_DISABLED', 'OSP_SESSION_REQUIRED'])
 
 // Отказы, при которых задание точно не создано (проверки до тела и квоты): повтор безопасен, ключ остаётся.
 const REFUSED_CODES = new Set(['OSP_IMPORT_DISABLED', 'OSP_READONLY', 'OSP_SCHEMA_MISSING', 'OSP_FOCUS_UNAVAILABLE', 'OSP_SSO_CHECK_UNAVAILABLE', 'OSP_BUSY', 'OSP_IMPORT_QUOTA', 'OSP_RATE_LIMIT'])
@@ -178,7 +178,7 @@ export function classifyUploadError(error) {
   if (status === 409 && code === 'OSP_SESSION_MISMATCH') return 'session'
   if (status === 409 && code === 'OSP_IDEMPOTENCY_CONFLICT') return 'conflict'
   if (status === 401) return 'session'
-  if (status === 403 && code === SSO_REAUTH_CODE) return 'session'
+  if (status === 403 && SESSION_403_CODES.has(code)) return 'session'
   if (status === 403) return 'rejected'
   if (status === 429) return 'refused'
   if (REFUSED_CODES.has(code)) return 'refused'

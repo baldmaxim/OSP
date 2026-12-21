@@ -156,7 +156,13 @@ describe('Ошибки отправки', () => {
     assert.equal(classifyUploadError(error(401)), 'session')
     assert.equal(classifyUploadError(error(409, 'OSP_IDEMPOTENCY_CONFLICT')), 'conflict')
     assert.equal(classifyUploadError(error(403)), 'rejected')
-    assert.equal(classifyUploadError(error(403, 'OSP_SSO_REAUTH_REQUIRED')), 'session', 'допуск СУ-10 закрыт — нужен повторный вход')
+    for (const code of ['OSP_SSO_REAUTH_REQUIRED', 'OSP_CSRF', 'OSP_PASSWORD_CHANGE_REQUIRED', 'OSP_ACCOUNT_DISABLED', 'OSP_SESSION_REQUIRED']) {
+      assert.equal(classifyUploadError(error(403, code)), 'session', `${code}: нужен повторный вход или действие пользователя`)
+    }
+    assert.equal(classifyUploadError(error(403, 'OSP_FORBIDDEN')), 'rejected', 'нет права — повтор не поможет')
+    assert.equal(classifyUploadError(error(401, 'OSP_AUTH_MODE')), 'session')
+    assert.equal(classifyUploadError(error(429, 'OSP_RATE_LIMIT')), 'refused')
+    assert.equal(classifyUploadError(error(400, 'OSP_BAD_REQUEST')), 'rejected')
     assert.equal(classifyUploadError(error(400, 'OSP_BAD_REQUEST')), 'rejected')
     assert.equal(classifyUploadError(error(413)), 'rejected')
     assert.equal(classifyUploadError(error(415, 'OSP_UNSUPPORTED_MEDIA_TYPE')), 'rejected')

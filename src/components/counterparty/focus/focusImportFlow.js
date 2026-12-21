@@ -12,17 +12,22 @@
 // открытие (start) восстанавливает незавершённые попытки. Окончательный итог опрос останавливает.
 import { FOCUS_ERROR_TEXT } from '../../../api/counterpartyFocusClient.js'
 import {
-  MAX_FILE_BYTES, SKIPS_PAGE, SSO_REAUTH_CODE, backoffDelay, classifyUploadError, createAttemptStore, dateFromFileName, fileNameProblem, fingerprintOf,
+  MAX_FILE_BYTES, SESSION_403_CODES, SKIPS_PAGE, backoffDelay, classifyUploadError, createAttemptStore, dateFromFileName, fileNameProblem, fingerprintOf,
   moscowToday, normalizeFileName, pollDelay, reportDateProblem, sha256Hex, skipsPage,
 } from './focusImportModel.js'
 
 export const STOP_TEXT = 'Учётная запись или сессия изменилась: операция остановлена, ответ сервера не показан. Войдите заново и выберите файл ещё раз.'
 export const SESSION_ENDED_TEXT = 'Сессия завершилась. Войдите снова: незавершённые загрузки продолжатся при следующем открытии окна.'
-export const SSO_REAUTH_TEXT = 'Доступ через СУ-10 закрыт или истёк: войдите заново и выберите файл ещё раз.'
 export const UNKNOWN_TEXT = 'Исход неизвестен: связь оборвалась, и неясно, принял ли сервер файл. Идёт поиск принятого задания по ключу повтора.'
 export const NOT_FOUND_TEXT = 'Сервер не нашёл задание с этим ключом: файл, вероятно, не дошёл. Отправьте его снова — повтор тем же ключом не создаст дубликат.'
 export const GONE_TEXT = 'Результат больше не хранится на сервере: срок хранения итога (30 суток) истёк или задание недоступно. Выберите файл ещё раз, если нужно повторить загрузку.'
 export const NO_FILE_TEXT = 'Файл после перезагрузки страницы не сохранён: выберите тот же файл и ту же дату ещё раз — повтор использует прежний ключ.'
+
+// Текст остановки по отказу сессии: известный код — его текст (СУ-10, защита запроса, отключённая учётка…), иначе общий.
+function sessionText(error) {
+  if (error.status === 403 && !SESSION_403_CODES.has(error.code)) return 'Недостаточно прав для работы с загрузкой.'
+  return error.code && FOCUS_ERROR_TEXT[error.code] ? error.message : SESSION_ENDED_TEXT
+}
 
 const BUSY = new Set(['checking', 'sending'])
 const SETTLED = new Set(['succeeded', 'failed', 'gone', 'stopped', 'rejected', 'invalid'])
@@ -129,7 +134,7 @@ export function createImportFlow({
       return
     }
     if ((error.status === 401 && !error.idle) || error.status === 403) {
-      halt(op, error.code === SSO_REAUTH_CODE ? SSO_REAUTH_TEXT : error.status === 403 ? 'Недостаточно прав для просмотра хода загрузки.' : SESSION_ENDED_TEXT)
+      halt(op, sessionText(error))
       return
     }
     op.failures += 1
@@ -251,7 +256,7 @@ export function createImportFlow({
   async function uploadFailed(op, run, error) {
     const kind = classifyUploadError(error)
     if (kind === 'session') {
-      halt(op, error.code === 'OSP_SESSION_MISMATCH' ? FOCUS_ERROR_TEXT.OSP_SESSION_MISMATCH : error.code === SSO_REAUTH_CODE ? SSO_REAUTH_TEXT : SESSION_ENDED_TEXT)
+      halt(op, sessionText(error))
       return
     }
     if (kind === 'uncertain') {

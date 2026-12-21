@@ -320,6 +320,15 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
       assert.equal(imports.length, 2)
       assert.equal(imports[1].id, key)
       assert.equal(await page.evaluate(() => Object.keys(window.__focusImports.jobs).length), 1)
+
+      // Допуск СУ-10 закрыт (403 OSP_SSO_REAUTH_REQUIRED): «войдите заново», отдельное сообщение, без повторов и поиска по ключу.
+      await page.evaluate(() => window.__focusImports.reauth('OSP_SSO_REAUTH_REQUIRED'))
+      await chooseFile(page, nameOf(2), 4100)
+      await waitPhase(page, 'ready', 0)
+      await act(page, 'send').click()
+      await waitPhase(page, 'stopped', 0)
+      assert.match(await op(page).innerText(), /Доступ через СУ-10 закрыт или истёк: войдите заново/)
+      assert.equal((await stats(page, 'find')).length, 0)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
