@@ -302,9 +302,10 @@
   border-top: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
   overflow-wrap: anywhere;
 }
-/* Разделители столбцов — и в шапке, и в строках; строка объекта и «Договор не указан» идут через всю таблицу. */
+/* Разделители столбцов — и в шапке, и в строках; строка объекта и «Договор не указан» идут через всю таблицу. Цвет — общий токен
+   --table-divider (docs/UI_GUIDELINES.md, «Таблицы»): --border-color в тёмной теме равен фону шапки, и линия в ней пропадала бы. */
 .cpg-contracts-table thead th + th,
-.cpg-contracts-table td + td { border-left: 1px solid var(--border-color); }
+.cpg-contracts-table td + td { border-left: 1px solid var(--table-divider); }
 .cpg-contracts-table .cpg-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cpg-th-doc { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .cpg-child-view {

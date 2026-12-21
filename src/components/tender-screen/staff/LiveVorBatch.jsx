@@ -1,6 +1,6 @@
 import { useEffect,useRef,useState } from 'react'
 import { estimat } from '../../../api/estimat'
-import { currentLinkOf, releaseRequestKey, finishReleaseRequest, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, liveScopeDenied, freshLiveLink } from '../../../utils/estimatLiveUiModel'
+import { currentLinkOf, releaseRequestKey, finishReleaseRequest, beginReleaseIntent, finishReleaseIntent, releasePointerMatches, currentReleaseLink, releasePointerNotice, liveScopeDenied, freshLiveLink, releaseBookReady, releaseBookReason } from '../../../utils/estimatLiveUiModel'
 
 export default function LiveVorBatch({summary,summaryError,allowed,reload,blocked=false,onBusyChange,accessKey,onPointerResult}){
   const [busy,setBusy]=useState(false),[result,setResult]=useState([]),[readError,setReadError]=useState(false)
@@ -14,8 +14,11 @@ export default function LiveVorBatch({summary,summaryError,allowed,reload,blocke
   const slots=summary?.slots||[]
   const targets=slots.filter(s=>!s.archivedAt&&freshLiveLink(currentLinkOf(s),summary?.intervalSec))
     .map(s=>({name:s.name,slotId:s.slotId,link:currentLinkOf(s),token:currentLinkOf(s).source.contentToken}))
-  const canBatch=!scopeDenied&&allowed&&summary?.enabled&&summary.canEdit&&!summary.readOnly&&!summary.deletedAt&&
+  const canBatchBase=!scopeDenied&&allowed&&summary?.enabled&&summary.canEdit&&!summary.readOnly&&!summary.deletedAt&&
     ['Заявка на тендер','Подготовка ВОР','Идет тендерная процедура','Подведение итогов'].includes(summary.status)&&targets.length>0
+  // Выпуск — книга EstiMat: без операции книги пакет послал бы N запросов, и каждый получил бы отказ.
+  const canBatch=!!canBatchBase&&releaseBookReady(summary)
+  const bookNote=canBatchBase?releaseBookReason(summary):null
   const createAll=async()=>{
     if(!canBatch||blocked||running.current)return
     running.current=true;setBusy(true);setResult([]);setReadError(false)
@@ -72,8 +75,10 @@ export default function LiveVorBatch({summary,summaryError,allowed,reload,blocke
   }
   if(scopeDenied||!slots.length&&!result.length)return null
   return <>
-    {!!slots.length&&<div className="lv-batch"><button className="btn-secondary btn-sm" disabled={!canBatch||busy||blocked} onClick={createAll}>{busy?'Формирование…':'Сформировать все'}</button>
-      <span className="lv-note">Связь с источником задаётся в EstiMat.</span></div>}
+    {!!slots.length&&<div className="lv-batch"><button className="btn-secondary btn-sm" disabled={!canBatch||busy||blocked} aria-describedby={bookNote?'lv-batch-book-note':undefined} onClick={createAll}>{busy?'Формирование…':'Сформировать все'}</button>
+      <span className="lv-note">Связь с источником задаётся в EstiMat.</span>
+      {bookNote&&<span className="lv-note lv-release-reason" id="lv-batch-book-note">{bookNote}</span>}
+      {canBatch&&<span className="lv-note">Проверьте предупреждения о единицах в карточках ВОР.</span>}</div>}
     {result.length>0&&<div role="status" className="lv-note">{result.map((r,i)=><div key={i} className={!r.ok?'lv-alert':''}>{r.name}: {r.text}</div>)}</div>}
     {readError&&<div role="alert" className="lv-alert">Не удалось перечитать состояние выпусков. Повторите чтение.</div>}
   </>

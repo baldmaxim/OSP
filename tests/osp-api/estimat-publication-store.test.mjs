@@ -11,6 +11,7 @@ import { createEstimatPublicationStore,createEstimatPublicationStorage } from '.
 import { createEstimatLiveStore } from '../../server/osp-api/src/lib/estimatLiveStore.js'
 import { buildEstimatBasis } from '../../server/osp-api/src/shared/estimatLiveDiff.js'
 import * as book from '../../server/osp-api/src/shared/estimatVorBook.js'
+import { bookSample } from '../tender/lib/estimat-book-samples.mjs'
 import { vorFilesForImport,planFileImports,shadowedTabNames,currentSourceViews } from '../../server/osp-api/src/shared/supplyAutoImport.js'
 import { parseInChild,createSupplyImport } from '../../server/osp-api/src/lib/supplyImport.js'
 import Fastify from '../../server/osp-api/node_modules/fastify/fastify.js'
@@ -147,6 +148,27 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     })
     const f={tender,slot,link,data,start,name}
     await newRelease(f);return f
+  }
+  // Выпуск версии обработки «estimat-book-1»: файл — книга EstiMat как есть (образец), базис и снимок — из состава ВОР связи.
+  async function newBookRelease(f,bytes,publicationError=null) {
+    const r=id(++serial),basisId=id(++serial),b=buildEstimatBasis(f.data),snapshot=book.createEstimatReleaseSnapshot(f.data)
+    const key='estimat-releases/'+f.tender+'/'+f.slot+'/'+r+'.xlsx'
+    files.set(key,{bytes:Buffer.from(bytes),sha256:sha(bytes),etag:ETAG})
+    await db.write(null,async tx=>{
+      await tx.query(`insert into osp_private.estimat_vor_bases(id,link_id,kind,content_token,price_token,hash_schema_version,
+        source_name,source_archived,source_deletion_marked,filters,rows,reviewed_by)
+        values($1,$2,'release',$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11)`,
+      [basisId,f.link,b.contentToken,b.priceToken,b.hashSchemaVersion,b.sourceName,b.sourceArchived,b.sourceDeletionMarked,
+        JSON.stringify(b.filters),JSON.stringify(b.rows),U.edit])
+      await tx.query(`insert into osp_private.estimat_vor_releases(id,slot_id,link_id,seq,content_token,generator_version,s3_key,created_by)
+        values($1,$2,$3,(select coalesce(max(seq),0)+1 from osp_private.estimat_vor_releases where slot_id=$2),$4,'estimat-book-1',$5,$6)`,
+      [r,f.slot,f.link,f.data.contentToken,key,U.edit])
+      await tx.query(`update osp_private.estimat_vor_releases set status='ready',basis_id=$2,file_sha256=$3,file_size=$4,snapshot_sha256=$5,
+        publication_checked=true,publication_error=$6 where id=$1`,[r,basisId,sha(bytes),bytes.length,sha(JSON.stringify(snapshot)),publicationError])
+      await tx.query('update osp_private.estimat_vor_links set last_release_id=$2,ack_basis_id=$3 where id=$1',[f.link,r,basisId])
+      await tx.query('update osp_private.tender_vor_slots set row_version=row_version+1 where id=$1',[f.slot])
+    })
+    f.release=r;return r
   }
   async function point(f,r) {
     const release=await releaseRow(r)
@@ -468,6 +490,27 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     await assert.rejects(sql("update osp_private.tender_vor_slots set estimate_name='Другое имя' where id=$1",[named.slot]),{code:'23514'})
     await assert.rejects(sql(`insert into osp_private.tender_vor_slots(id,tender_id,name,estimate_name,created_via,created_by)
       values($1,$2,'Другой слот',$3,'tender',$4)`,[id(++serial),named.tender,loaded.estimateName,U.edit]),{code:'23505'})
+  })
+  it('выпуск книги EstiMat «estimat-book-1»: публикация копирует байты EstiMat как есть, имя по слоту, повтор без копии; при publicationError — запрет',async()=>{
+    const sample=bookSample('regular')
+    const f=await newLink({name:'ВОР Э8 книга'}),r=await newBookRelease(f,sample.bytes),before=copies
+    assert.equal((await releaseRow(r)).generator_version,'estimat-book-1')
+    const pub=await publish(f,r)
+    assert.equal(pub.already,false);assert.equal(copies,before+1)
+    const d=(await docs(f)).find(x=>x.id===pub.s3DocumentId)
+    assert.equal(d.doc_category,'vor_statement');assert.equal(d.version_group_id,f.slot);assert.equal(d.sha256,sha(sample.bytes))
+    assert.equal(d.file_name,'ВОР Э8 книга — '+sha(f.slot).slice(0,8)+'.xlsx','имя: «ВОР <подпись слота> — <8 знаков>.xlsx»')
+    assert.ok(files.get(d.s3_key).bytes.equals(sample.bytes),'в файл ВОР тендера попадает та же книга EstiMat')
+    assert.equal(d.content_etag,files.get(d.s3_key).etag)
+    assert.equal((await publish(f,r)).already,true);assert.equal(copies,before+1,'повтор без новой копии')
+    // Запрет совместимости действует и для книги EstiMat: ни HEAD, ни копии.
+    for(const publicationError of ['too_large','too_many','bid_position_limits']) {
+      const g=await newLink(),bad=await newBookRelease(g,sample.bytes,publicationError),h=heads,c=copies
+      await assert.rejects(publish(g,bad),{code:'publication_incompatible',details:{publicationError}})
+      assert.equal(heads,h);assert.equal(copies,c)
+    }
+    const empty=await newLink({empty:true}),archived=await newBookRelease(empty,sample.bytes,'empty')
+    await assert.rejects(publish(empty,archived),{code:'publication_incompatible',details:{publicationError:'empty'}})
   })
   it('ошибка HEAD, CAS обычного файла, SQL rollback и readOnly не меняют опубликованные версии/КП',async()=>{
     const x=await newLink({legacy:true}),old=await docs(x)

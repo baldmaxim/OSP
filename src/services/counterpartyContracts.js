@@ -43,11 +43,13 @@ async function loadLinks(counterpartyId) {
 // → { docs, manual, linksSupported }: docs — договоры и ДС плоским списком; manual — Map(id договора →
 // привязка { created_by, created_at }) для договоров, которые в разделе только благодаря ручной привязке
 // (договор, где контрагент и так сторона, пометки не получает и открепить его нельзя).
-export async function loadCounterpartyDocs(counterpartyId) {
+// links: false — привязки не читаются вовсе (окно контрагента у роли без «Контрагентов»: таблицу привязок шлюз ей не отдаёт):
+// договоры только по сторонам, linksSupported — false.
+export async function loadCounterpartyDocs(counterpartyId, { links: readLinks = true } = {}) {
   const [direct, parties, links] = await Promise.all([
     db.from('contracts').select('id, root_contract_id').eq('counterparty_id', counterpartyId).is('deleted_at', null),
     db.from('contract_counterparties').select('contracts(id, root_contract_id, deleted_at)').eq('counterparty_id', counterpartyId),
-    loadLinks(counterpartyId),
+    readLinks ? loadLinks(counterpartyId) : Promise.resolve(null),
   ])
   if (direct.error) throw direct.error
   if (parties.error) throw parties.error

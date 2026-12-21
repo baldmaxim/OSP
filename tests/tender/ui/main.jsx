@@ -7,14 +7,16 @@
 //             задачи с чек-листом; taskChecklist=N — ещё N пунктов, taskList=N — ещё N задач), /reports&dcStats=1 (заявки на ДС),
 //             /contracts/registry&contracts=N (реестр договоров, понятийные соглашения; contractsDivision=1 — колонка
 //             подразделения, миграция 20261112, и три ДС у договора ctr-2; contractsEstimat=1 — колонки отметки Estimat,
-//             миграция 20261211; contractsPaths=1 — пути документа у 1/26, 2/26, 4/26; signal=… — сервер сверки с SIGNAL, подмена
+//             миграция 20261211 (плашки в реестре нет — это проверяет contracts-estimat); contractsPaths=1 — пути документа у 1/26, 2/26,
+//             4/26 (показывает карточка договора, значков путей в реестре нет); signal=… — сервер сверки с SIGNAL, подмена
 //             /api/signal/* в signal-fake.js: 1 — включён (ссылки Signal у ctr-1, 4, 5, 7, 11; метки: ctr-2, 3, 8 — предложены
-//             папки, ctr-4 — папка не видна, ctr-6 — противоречие, ctr-7 — файл удалён; в «Сверке Signal» — 6 документов),
+//             папки, ctr-4 — папка не видна, ctr-6 — противоречие, ctr-7 — файл удалён; их видно в карточке договора и в окне сверки,
+//             в реестре меток Signal и фильтра «Сверка Signal» нет с 18.12.2026),
 //             off — выключено ({ enabled: false }), missing — маршрутов нет (404), down — метки и окно читаются, а /match и решения
 //             отвечают 503, slow — /match отвечает через signalDelay мс (по умолчанию 4500); signalEdit=0 — у человека только
 //             просмотр, signalConfirm=0 — адрес папок Signal не настроен, signalDupe=1 — /match повторяет строки ответа,
-//             signalLatency=N — задержка ответов, мс; signalStale=1 — данные Signal устарели (полоса над реестром, дата данных в
-//             подсказках), signalExtra=1 — ещё состояния волны исправлений (ссылка принята, предупреждение корпуса, файл не виден, ДС /
+//             signalLatency=N — задержка ответов, мс; signalStale=1 — данные Signal устарели (полоса и оповещение вкладки «Signal» администрирования, дата данных в
+//             подсказках карточки; над реестром полосы нет), signalExtra=1 — ещё состояния волны исправлений (ссылка принята, предупреждение корпуса, файл не виден, ДС /
 //             вид / сторона противоречат, недоступна, нет объекта), signalPending=1 — смена ссылки до пересчёта даёт «не сверялась»;
 //             состояние и журнал запросов — window.__signal; договору, созданному формой или импортом, сервер назначает состояние по
 //             номеру: «ПРЕД…» — предложена папка, «ПРОТ…» — противоречие, «ВНИМ…» — папка не видна, «СВЕР…» — сверено, «ПРИН…» — ссылка
@@ -62,6 +64,8 @@
 //   callReminder=1 — показать вторничное напоминание об обзвоне (TenderCallReminder); без него оно
 //             отмечено закрытым на эту неделю: во вторник окно открывалось поверх реестра и
 //             перекрывало строки — тесты реестра падали раз в неделю.
+//   realCard=1 — маршрут /contracts/<id> открывает настоящую карточку договора (ContractDetailPage), а не текст с адресом: так проверяется
+//             возврат из карточки в реестр («←», «Назад»); «Назад» браузера — window.__navigate(-1).
 // window.__navigate(путь) — переход между разделами без перезагрузки (данные в памяти сохраняются):
 //             так проверяется, что правка в одном разделе видна в другом (/tenders/construction ↔ /vors).
 //   gpr     — вкладка «ГПР» карточки объекта: /general/objects/obj-gpr?tab=gpr и gpr=sample | empty | missing | history | big (src=docx | deleted —
@@ -100,6 +104,8 @@ const KpEstimateStand = lazy(() => import('./kp-estimate-stand.jsx'))
 const ObjectsPage = lazy(() => import('../../../src/pages/ObjectsPage'))
 const ContractsPage = lazy(() => import('../../../src/pages/ContractsPage'))
 const ContractsHubPage = lazy(() => import('../../../src/pages/ContractsHubPage'))
+// Карточка договора — только при ?realCard=1 (её стили и запросы другим тестам стенда не нужны).
+const ContractDetailPage = lazy(() => import('../../../src/pages/ContractDetailPage'))
 // «Проверка КП» — так же: стили страницы и рабочего слоя (workUi.css) не должны задеть другие стенды.
 const KpReviewPage = lazy(() => import('../../../src/pages/KpReviewPage'))
 // Реестр заявок на ДС — так же (DcRequestsPage.css, рабочий слой).
@@ -191,7 +197,7 @@ const routes = (
     <Route path="/general/objects/:objectId" element={<Suspense fallback={null}><ObjectDetailPage /></Suspense>} />
     <Route path="/contracts" element={<Suspense fallback={null}><ContractsHubPage /></Suspense>} />
     <Route path="/contracts/registry" element={<Suspense fallback={null}><ContractsPage /></Suspense>} />
-    <Route path="/contracts/:contractId" element={<StandLocation />} />
+    <Route path="/contracts/:contractId" element={params.get('realCard') === '1' ? <Suspense fallback={null}><ContractDetailPage /></Suspense> : <StandLocation />} />
     <Route path="/kp-review" element={<Suspense fallback={null}><KpReviewPage /></Suspense>} />
     <Route path="/dc-requests" element={<Suspense fallback={null}><DcRequestsPage /></Suspense>} />
     <Route path="/stand/dp-create" element={<Suspense fallback={null}><DpStand button /></Suspense>} />

@@ -1,6 +1,6 @@
 // «Реестр по договорам» (/contracts/registry): плашки «Estimat» в реестре нет (10.12.2026, владелец: «Estimate галочку
-// убрать»), и столбца «План. подписания» тоже — плановая дата осталась в раскрытой строке. Отметка в базе (миграция 20261211)
-// не тронута. Стенд: contractsEstimat=1 — колонки Estimat есть, ctr-3 — ДС договора ctr-2.
+// убрать»), и столбца «План. подписания» тоже (плановая дата с 18.12.2026 — в карточке договора, вкладка «Работа юриста»). Отметка в
+// базе (миграция 20261211) не тронута. Стенд: contractsEstimat=1 — колонки Estimat есть, ctr-3 — ДС договора ctr-2.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
@@ -47,9 +47,10 @@ describe('Договоры и ДС: без плашки Estimat и столбц�
       assert.equal(await page.locator('.contracts-table col.cg-planned').count(), 0)
       await rowOf(page, 2).click()
       await page.locator('.contract-expanded-row').first().waitFor({ timeout: 20000 })
+      assert.equal(await page.locator('.contract-expanded-row .ce2-ds').count(), 1, 'под договором — его ДС')
       assert.equal(await page.locator(`.contract-expanded-row ${CHIP}`).count(), 0, 'у ДС плашки тоже нет')
-      assert.equal(await page.locator('.contract-expanded-row .ce2-label', { hasText: 'План. подписания' }).count() > 0, true,
-        'плановая дата — в раскрытой строке')
+      assert.equal(await page.locator('.contract-expanded-row', { hasText: /План\. подписания/ }).count(), 0,
+        'плановой даты в раскрытой строке нет — она в карточке документа')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

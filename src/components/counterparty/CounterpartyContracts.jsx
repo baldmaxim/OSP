@@ -9,19 +9,11 @@ import {
   attachContract, detachContract, loadContractChoices, loadCounterpartyDcRequests, loadCounterpartyDocs,
 } from '../../services/counterpartyContracts'
 import { employeeName, employeesById, fetchEmployees } from '../../services/employees'
+import { statusOption } from '../../utils/contractStatus'
 
 // Низ «Общей информации» карточки контрагента: объект (только те, где у контрагента есть договор или заявка) →
 // договоры → под договором ДС и заявки на ДС. Что показывать под договорами — выбор в заголовке столбца «Документ»
 // (запоминается в браузере). Договоры и ДС — по праву раздела «Договоры и ДС», заявки — «Заявок на ДС».
-
-// Держать в согласии со STATUS_OPTIONS в ContractsPage.jsx.
-const STATUS_LABEL = {
-  new_request: 'Новая заявка',
-  in_work: 'В работе',
-  awaiting_paper_sign: 'Ожидание подписания',
-  paused: 'Приостановка',
-  completed: 'Завершено',
-}
 
 const VIEW_STORAGE_KEY = 'counterparties:childView'
 const VIEW_ALL = 'all'
@@ -54,7 +46,9 @@ const dash = <span className="muted-dash">—</span>
 
 function StatusBadge({ status }) {
   const value = status || 'new_request'
-  return <span className={`cpg-cstatus cpg-cstatus-${value}`}>{STATUS_LABEL[value] || value}</span>
+  // Подписи — общие с реестром и карточкой (contractStatus.js); у «Ожидания подписания» в бейдже — короткая.
+  const option = statusOption(value)
+  return <span className={`cpg-cstatus cpg-cstatus-${value}`}>{option?.short || option?.label || value}</span>
 }
 
 function WorkBadge({ req }) {
@@ -442,8 +436,9 @@ const EMPTY_DOCS = { loading: false, error: '', docs: [], manual: new Map(), lin
 
 // Монтируется заново на каждого контрагента (key в CounterpartyGeneralTab): открытый выбор договора не
 // переезжает в карточку другой компании.
+// manualLinks: false — ручные привязки договоров не читаются (окно контрагента у роли без права на counterparty_contract_links).
 export default function CounterpartyContracts({
-  counterpartyId, isPhone, canEdit, isAdmin, canViewContracts = true, canViewDcRequests = false, onLinkChange,
+  counterpartyId, isPhone, canEdit, isAdmin, canViewContracts = true, canViewDcRequests = false, manualLinks = true, onLinkChange,
 }) {
   const [docsState, setDocsState] = useState({ ...EMPTY_DOCS, loading: canViewContracts })
   const [reqState, setReqState] = useState({ ...EMPTY_REQUESTS, loading: canViewDcRequests })
@@ -459,13 +454,13 @@ export default function CounterpartyContracts({
     const request = ++docsRequestRef.current
     if (!quiet) setDocsState(s => ({ ...s, loading: true, error: '', docs: [] }))
     try {
-      const data = await loadCounterpartyDocs(counterpartyId)
+      const data = await loadCounterpartyDocs(counterpartyId, { links: manualLinks })
       if (request === docsRequestRef.current) setDocsState({ loading: false, error: '', ...data })
     } catch (err) {
       console.error('Договоры контрагента:', err?.message || err)
       if (request === docsRequestRef.current) setDocsState(s => ({ ...s, loading: false, error: err?.message || 'ошибка запроса', docs: [] }))
     }
-  }, [counterpartyId, canViewContracts])
+  }, [counterpartyId, canViewContracts, manualLinks])
 
   const loadRequests = useCallback(async () => {
     if (!canViewDcRequests) return

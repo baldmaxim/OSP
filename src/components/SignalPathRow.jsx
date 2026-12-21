@@ -18,6 +18,8 @@ import './SignalPathRow.css'
 // через портал не скачивается и не открывается порталом: «↗» — обычная ссылка в новой вкладке. Подпапки раскрываются
 // отдельным запросом (signal.contract(id, { nodeId })). Метаданные и права проверяет сервер; сбой сервиса — строка как раньше.
 // onLinkChanged — после решения человека, меняющего ссылку (подтвердили, заменили, отвязали): карточка перечитывает договор.
+// refreshKey — счётчик от карточки: вырос — данные Signal перечитываются (после сверки, которую сервер сделал по новой ссылке, —
+// ссылку человек только что сменил в окне путей, и состояние уже могло измениться).
 
 const STALE_TEXT = 'Данные изменились — обновите'
 
@@ -106,7 +108,7 @@ function FileList({ contractId, files, more, depth = 0 }) {
   )
 }
 
-export default function SignalPathRow({ contractId, contract = null, canEdit: canEditPage = false, fallback = null, onLinkChanged }) {
+export default function SignalPathRow({ contractId, contract = null, canEdit: canEditPage = false, fallback = null, onLinkChanged, refreshKey = 0 }) {
   const [data, setData] = useState(null)
   const [failed, setFailed] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
@@ -143,8 +145,8 @@ export default function SignalPathRow({ contractId, contract = null, canEdit: ca
       setFailed(true)
     }
   }, [contractId])
-  // Ссылку у договора могли поменять окно путей или другой человек — данные Signal перечитываются.
-  useEffect(() => { load() }, [load, pageLink])
+  // Ссылку у договора могли поменять окно путей или другой человек — данные Signal перечитываются; так же — по счётчику карточки.
+  useEffect(() => { load() }, [load, pageLink, refreshKey])
 
   // Запомненные названия объекта договора (С-2): только при праве правки; нет доступа или сбой — блока нет, строка работает как прежде.
   const loadAliases = useCallback(async () => {

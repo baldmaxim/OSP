@@ -6,7 +6,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import {
-  readBidWorkbook, readBidFileBytes, findBidSheets, parseKpSheet, detectKpColumns, kpRowKind, consumptionIsFactor,
+  readBidWorkbook, readBidFileBytes, findBidSheets, parseKpSheet, detectKpColumns, kpRowKind, kpSkipReason, consumptionIsFactor,
   mergeBidFiles, priceStructure, sectionLevel, bidKey, bidItemKey, bidUnitKey, rateKey, lineTotal,
 } from '../../src/utils/bidVor.js'
 import { itemsFromBidWorkbook, bidGroups, matchBidItems, searchBidGroups } from '../../src/utils/bidImport.js'
@@ -15,6 +15,7 @@ import {
 } from '../../src/utils/bidForm.js'
 import { readMainConditions } from '../../src/utils/bidVor.js'
 import { ANCHOR_HEADER, TEMPLATE_HEADERS, matchProposalRows } from '../../src/utils/contractorProposal.js'
+import { bookSamples, readBookAnchor, contentRows } from './lib/estimat-book-samples.mjs'
 
 function bytesOf(sheets) {
   const wb = XLSX.utils.book_new()
@@ -531,5 +532,228 @@ describe('Анкета участника и «Моя компания»', async
     assert.deepEqual(effectiveAnswers(fields, { sro: 'нет' }, card, null).answers.sro, 'нет')
     assert.deepEqual(fieldGroups(fields).tender.map((f) => f.id), ['visit'])
     assert.equal(isCompanyField({ scope: 'tender', source: 'gone' }), true, 'сведения нет в перечне — поле всё равно о компании, ответы не теряются')
+  })
+})
+
+// ── Книга EstiMat (getVorBook): образцы настоящего генератора v12, integration/osp-tender/book-samples ────────────────────────
+// Листы по порядку: «Главный лист», «КП», «МАТЕРИАЛЫ», «РАБОТЫ» — видимые; «ДАННЫЕ» — hidden; «_ESTIMAT» (якорь строк «КП» к id
+// строк снимка /content) — veryHidden. Читатель кабинета ничего об EstiMat не знает: книга читается как книга отдела.
+describe('Книга EstiMat: кабинет подрядчика читает образцы генератора', () => {
+  const samples = bookSamples()
+  const bytesOfSample = (s) => new Uint8Array(s.bytes)
+  const kpSheet = (s) => XLSX.read(bytesOfSample(s), { type: 'array', sheets: ['КП'] }).Sheets['КП']
+  const round4 = (v) => Math.round(v * 10000) / 10000
+  const named = (v) => String(v ?? '').replace(/\s+/g, ' ').trim() !== ''
+  // Строки снимка по id: работа и её материалы, количество — как в смете.
+  const byId = (s) => {
+    const works = new Map()
+    const mats = new Map()
+    for (const r of contentRows(s.content)) {
+      works.set(r.id, r)
+      for (const m of r.materials) mats.set(m.id, { ...m, itemId: r.id })
+    }
+    return { works, mats }
+  }
+
+  it('листы «Главный лист», «КП», «МАТЕРИАЛЫ», «РАБОТЫ» найдены; скрытые «ДАННЫЕ» и «_ESTIMAT» — не среди прочитанных; позиции — из списков', () => {
+    for (const s of samples) {
+      const r = readBidFileBytes(bytesOfSample(s))
+      assert.equal(r.error, undefined, s.name)
+      assert.deepEqual(r.sheets, { materials: 'МАТЕРИАЛЫ', works: 'РАБОТЫ', kp: 'КП', main: 'Главный лист' }, s.name)
+      const full = XLSX.read(bytesOfSample(s), { type: 'array' })
+      assert.deepEqual(full.Workbook.Sheets.map((x) => [x.name, x.Hidden]), [['Главный лист', 0], ['КП', 0], ['МАТЕРИАЛЫ', 0], ['РАБОТЫ', 0], ['ДАННЫЕ', 1], ['_ESTIMAT', 2]], s.name)
+      for (const hidden of ['ДАННЫЕ', '_ESTIMAT']) assert.ok(!Object.values(r.sheets).includes(hidden), `${s.name}: ${hidden} не читается`)
+      // Список непуст — позиции вида из него; нет материалов в составе (no-materials) — лист «МАТЕРИАЛЫ» пуст, и в «КП» их тоже нет.
+      assert.deepEqual(r.sources, { material: s.name === 'no-materials' ? null : 'sheet', work: 'sheet' }, s.name)
+    }
+  })
+
+  it('позиции — из списков: объём — сохранённое значение D (формула массива с результатом); сумма объёмов равна количествам снимка', () => {
+    for (const s of samples) {
+      const r = readBidFileBytes(bytesOfSample(s))
+      // Строки листа глазами: наименование (B), ед. изм. (C), объём — сохранённый результат формулы (D), данные с 4-й строки.
+      const list = (name, kind) => {
+        const ws = XLSX.read(bytesOfSample(s), { type: 'array', sheets: [name] }).Sheets[name]
+        const want = new Map()
+        for (let row = 4; ws[`B${row}`]; row++) {
+          const key = bidKey(kind, String(ws[`B${row}`].v), String(ws[`C${row}`]?.v ?? ''))
+          want.set(key, round4((want.get(key) ?? 0) + Number(ws[`D${row}`].v)))
+        }
+        return want
+      }
+      for (const [kind, sheet, found] of [['work', 'РАБОТЫ', r.works], ['material', 'МАТЕРИАЛЫ', r.materials]]) {
+        assert.deepEqual(new Map(found.map((p) => [p.key, p.volume])), list(sheet, kind), `${s.name}: ${sheet}`)
+      }
+      // Справочник EstiMat суммирует по наименованию объём всех строк и единиц — итог тот же, что у снимка (строки без наименования отброшены).
+      const rows = contentRows(s.content)
+      const total = (xs) => round4(xs.reduce((n, v) => n + Number(v), 0))
+      assert.equal(total(r.works.map((p) => p.volume)), total(rows.filter((x) => named(x.name)).map((x) => x.quantity)), `${s.name}: объём работ`)
+      assert.equal(total(r.materials.map((p) => p.volume)), total(rows.flatMap((x) => x.materials).filter((m) => named(m.name)).map((m) => m.quantity)), `${s.name}: объём материалов`)
+    }
+  })
+
+  it('структура «КП»: объём материала — колонка G и равен количеству из /content по якорю; «Коэф. расхода» (H) его не подменяет', () => {
+    for (const s of samples) {
+      const ws = kpSheet(s)
+      const det = detectKpColumns(ws)
+      // A № п/п, B КОД, D наименование, F ед. изм., G объём; H «Коэф. расхода» — не «расход»: поля consumption нет, колонка — factor.
+      assert.deepEqual(det.columns, { num: 0, code: 1, name: 3, unit: 5, volume: 6, consumption: null, factor: 7 }, s.name)
+      assert.equal(det.headerRow, 8, s.name)
+      assert.equal(parseKpSheet(ws, det).consumptionFactor, false, s.name)
+
+      const { structure } = readBidFileBytes(bytesOfSample(s))
+      const at = new Map(structure.map((x) => [x.row, x]))
+      const { works, mats } = byId(s)
+      const anchor = readBookAnchor(s.bytes)
+      let checked = 0
+      for (const a of anchor.rows) {
+        const src = a.kind === 'work' ? works.get(a.itemId) : mats.get(a.materialId)
+        assert.ok(src, `${s.name}: строка ${a.row} якоря есть в снимке`)
+        if (!named(src.name)) { assert.ok(!at.has(a.row), `${s.name}: строка ${a.row} без наименования читателем пропущена`); continue }
+        const row = at.get(a.row)
+        assert.equal(row?.type, a.kind, `${s.name}: строка ${a.row}`)
+        assert.equal(row.volume, Number(src.quantity), `${s.name}: объём строки ${a.row} — количество из /content`)
+        checked += 1
+        // Коэффициент — рядом, в H (у работы пусто); как объём он не читается.
+        if (a.kind === 'material') assert.equal(ws[`H${a.row}`].v, src.qtyRatio, `${s.name}: H${a.row} — коэффициент`)
+      }
+      assert.ok(checked > 0 || s.name === 'no-materials', s.name)
+      // Разделы на строки якоря не попали; строк работ и материалов — столько же, сколько в якоре с непустым наименованием.
+      const anchored = new Set(anchor.rows.map((a) => a.row))
+      assert.ok(structure.filter((x) => x.type === 'section').every((x) => !anchored.has(x.row)), s.name)
+      assert.equal(structure.filter((x) => x.type !== 'section').length, checked, s.name)
+    }
+  })
+
+  it('малые книги: 1–2 материала с коэффициентом 1,05 и 2 — объём материала 150 (колонка G), а не коэффициент', () => {
+    const mats = (name) => readBidFileBytes(bytesOfSample(samples.find((s) => s.name === name))).structure.filter((x) => x.type === 'material')
+    assert.deepEqual(mats('small-1').map((x) => [x.name, x.volume]), [['Смесь для стяжки', 150]])
+    assert.deepEqual(mats('small-2').map((x) => [x.name, x.volume]), [['Смесь для стяжки', 150], ['Мастика битумная', 150]])
+    const small2 = samples.find((s) => s.name === 'small-2')
+    assert.deepEqual(contentRows(small2.content).flatMap((r) => r.materials.map((m) => m.qtyRatio)), [1.05, 2], 'коэффициенты снимка')
+  })
+
+  it('пустые наименования: работа без наименования пропущена читателем, её материалы остаются в структуре (известное ограничение показа)', () => {
+    const s = samples.find((x) => x.name === 'empty-names')
+    const r = readBidFileBytes(bytesOfSample(s))
+    assert.deepEqual(r.structure.filter((x) => x.type === 'work').map((x) => x.name), ['Штукатурка стен'])
+    assert.deepEqual(r.structure.filter((x) => x.type === 'material').map((x) => x.name), ['Смесь штукатурная', 'Грунтовка', 'Сетка штукатурная'])
+    assert.deepEqual(r.works.map((p) => p.name), ['Штукатурка стен'], 'позиции — из списков, пустое наименование в них отброшено генератором')
+  })
+
+  it('names: книга печатает одно написание на группу, единицы работ и материалов — первая; в «КП» остаются все единицы', () => {
+    const s = samples.find((x) => x.name === 'names')
+    const r = readBidFileBytes(bytesOfSample(s))
+    assert.deepEqual(r.works.map((p) => [p.name, p.unit, p.volume]), [['Монтаж кронштейнов', 'шт', 25], ['Окраска стен', 'м2', 62.5], ['Шпаклёвка стен', 'м2', 25]])
+    assert.equal(r.works.find((p) => p.name === 'Шпаклёвка стен').rows, 2, '«Шпаклёвка» и «Шпаклевка» — две строки списка, ОСП их склеивает (ё = е)')
+    assert.deepEqual(r.structure.filter((x) => x.type === 'work').slice(0, 2).map((x) => [x.name, x.unit]), [['Монтаж кронштейнов', 'шт'], ['Монтаж кронштейнов', 'компл']])
+    assert.equal(r.structure.filter((x) => x.type === 'work' && x.name === 'Окраска стен').length, 5, 'все написания группы — под одним')
+  })
+
+  it('«Главный лист»: условия — блок «Особые условия…» (B13); анкета после них не попадает в условия', () => {
+    const want = ['ГУ в размере 5 % (Пять процентов)', 'Гарантия на материалы/оборудование 60 мес.', 'Шаблон договора подряда в тендерном пакете',
+      'График производства работ в соответствии с документом в тендерном пакете']
+    for (const s of samples) {
+      const ws = XLSX.read(bytesOfSample(s), { type: 'array', sheets: ['Главный лист'] }).Sheets['Главный лист']
+      assert.equal(ws.B13.v, 'Особые условия, которые необходимо учесть:', s.name)
+      assert.equal(ws.A22.v.startsWith('Квалификационная и контактная информация'), true, s.name)
+      assert.deepEqual(readBidFileBytes(bytesOfSample(s)).conditions, want, s.name)
+    }
+  })
+})
+
+describe('Разбор «КП»: причины пропуска наименования (kpSkipReason) и «Коэф. расхода»', () => {
+  it('kpSkipReason: «Итого/Всего», из одних цифр, слово «наименование» — причина; обычное наименование — null', () => {
+    assert.equal(kpSkipReason('Итого по разделу'), 'total_word')
+    assert.equal(kpSkipReason('ВСЕГО'), 'total_word')
+    assert.equal(kpSkipReason('Итого'), 'total_word')
+    assert.equal(kpSkipReason('12'), 'digits_only')
+    assert.equal(kpSkipReason('3'), 'digits_only')
+    assert.equal(kpSkipReason('Наименование затрат'), 'header_word')
+    assert.equal(kpSkipReason('Наименование материала'), 'header_word')
+    for (const ok of ['Бетон В25 W8', 'Итоговая отделка', 'Всегда готов', '12 м3', '№ п/п', '']) assert.equal(kpSkipReason(ok), null, ok)
+    // Порядок правил: «Итого 5» — слово, а не цифры.
+    assert.equal(kpSkipReason('Итого 5'), 'total_word')
+  })
+
+  it('parseKpSheet пропускает по тем же правилам: «Итого» до позиций, номера колонок и повтор шапки — skipped; «Итого» после позиций — конец таблицы', () => {
+    const ws = book({
+      x: [
+        ['№ п/п', 'КОД', 'Наименование затрат', 'Ед. изм.', 'Объем по виду работ'],
+        ['', '', 'Итого', '', ''],
+        [1, 2, 3, 4, 5],
+        ['', '', '7', '', ''],
+        ['', '', 'Наименование затрат', '', ''],
+        ['1', 'Р', 'Кладка', 'м3', 5],
+        ['', 'Мат', 'Кирпич', 'шт', 100],
+        ['', '', 'Итого с НДС', '', ''],
+        ['2', 'Р', 'Не читается: после «Итого»', 'м3', 1],
+      ],
+    }).Sheets.x
+    const r = parseKpSheet(ws)
+    assert.deepEqual(r.rows.map((x) => [x.type, x.name]), [['work', 'Кладка'], ['material', 'Кирпич']])
+    assert.equal(r.skipped, 4, 'Итого до позиций, строка номеров колонок (в наименовании «3»), «7», повтор шапки')
+  })
+
+  it('книга отдела: «Коэф. расхода» левее «Общий расход» — объём материала берётся из «Общий расход» (раньше — из первого столбца с «расход», то есть коэффициент)', () => {
+    const header = ['№ п/п', 'КОД', 'Наименование затрат', 'Ед. изм.', 'Объем по виду работ', 'Коэф. расхода', 'Общий расход по материалу']
+    const ws = book({
+      'КП': [
+        header,
+        ['1', 'Р', 'Прокладка кабеля', 'м', 100, '', ''],
+        ['', 'Мат', 'Кабель ВВГ', 'м', 100, 1.2, 120],
+        ['2', 'Р', 'Монтаж лотков', 'м', 50, '', ''],
+        ['', 'Мат', 'Лоток', 'м', 50, 1.05, 52.5],
+      ],
+    }).Sheets['КП']
+    const det = detectKpColumns(ws)
+    assert.deepEqual(det.columns, { num: 0, code: 1, name: 2, unit: 3, volume: 4, consumption: 6, factor: 5 }, '«Коэф.» — factor, не consumption')
+    assert.deepEqual(parseKpSheet(ws, det).rows.filter((x) => x.type === 'material').map((x) => x.volume), [120, 52.5])
+  })
+
+  it('«Общий расход (с коэффициентом потерь)» — по-прежнему расход: «Коэф.» — только заголовок, который с этого слова начинается', () => {
+    const ws = book({
+      'КП': [
+        ['№ п/п', 'КОД', 'Наименование затрат', 'Ед. изм.', 'Объем по виду работ', 'Общий расход (с коэффициентом потерь)'],
+        ['1', 'Р', 'Прокладка кабеля', 'м', 100, ''],
+        ['', 'Мат', 'Кабель ВВГ', 'м', 100, 105],
+      ],
+    }).Sheets['КП']
+    const det = detectKpColumns(ws)
+    assert.deepEqual(det.columns, { num: 0, code: 1, name: 2, unit: 3, volume: 4, consumption: 5, factor: null })
+    assert.deepEqual(parseKpSheet(ws, det).rows.filter((x) => x.type === 'material').map((x) => x.volume), [105])
+    // «Коэффициент расхода» и «Коэф. расхода» (с пробелами и регистром) — коэффициент.
+    for (const head of ['Коэффициент расхода', '  КОЭФ. расхода', 'коэф']) {
+      const w = book({ x: [['№ п/п', 'КОД', 'Наименование затрат', 'Объем по виду работ', head]] }).Sheets.x
+      assert.deepEqual([detectKpColumns(w).columns.consumption, detectKpColumns(w).columns.factor], [null, 4], head)
+    }
+  })
+
+  it('«К-т расхода» — тоже коэффициент; «Общий расход с учётом коэф.» — расход, «Объём с коэф. запаса» — объём (заголовок не с «коэф» / «к-т»)', () => {
+    const columns = (head, volumeHead = 'Объем по виду работ') => detectKpColumns(book({
+      x: [['№ п/п', 'КОД', 'Наименование затрат', volumeHead, head]],
+    }).Sheets.x).columns
+    for (const head of ['К-т расхода', 'к-т расхода по материалу', ' К-Т. расхода']) {
+      assert.deepEqual([columns(head).consumption, columns(head).factor], [null, 4], head)
+    }
+    assert.deepEqual([columns('Общий расход с учётом коэф.').consumption, columns('Общий расход с учётом коэф.').factor], [4, null])
+    // Единственная колонка с количеством: «Объём с коэф. запаса» — объём, не коэффициент.
+    const w = book({ x: [['№ п/п', 'КОД', 'Наименование затрат', 'Объём с коэф. запаса'], ['1', 'Р', 'Кладка', 55]] }).Sheets.x
+    const det = detectKpColumns(w)
+    assert.deepEqual([det.columns.volume, det.columns.factor, det.columns.consumption], [3, null, null])
+    assert.deepEqual(parseKpSheet(w, det).rows.map((x) => [x.name, x.volume]), [['Кладка', 55]])
+  })
+
+  it('«Коэф. расхода» без «Общий расход»: объём материала — «Объём по виду работ» (G книги EstiMat), коэффициент объёмом не становится даже в малой книге', () => {
+    const ws = book({
+      'КП': [
+        ['№ п/п', 'КОД', 'Наименование затрат', 'Ед. изм.', 'Объем по виду работ/ материалов', 'Коэф. расхода по материалу'],
+        ['1', 'Работа', 'Прокладка кабеля', 'м', 100, ''],
+        ['', 'Мат', 'Кабель ВВГ', 'м', 120, 1.2],
+      ],
+    }).Sheets['КП']
+    const r = parseKpSheet(ws)
+    assert.deepEqual(r.rows.map((x) => [x.type, x.volume]), [['work', 100], ['material', 120]])
+    assert.equal(r.consumptionFactor, false)
   })
 })

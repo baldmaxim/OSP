@@ -8,8 +8,10 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { isEstimatContentToken, validateVorContent } from './estimatVorContract.js'
 import { decodeEstimatContent } from './estimatLiveStore.js'
 import { buildEstimatBasis, estimatActuality } from '../shared/estimatLiveDiff.js'
-import * as defaultGenerator from '../shared/estimatVorBook.js'
+import { createEstimatReleaseSnapshot } from '../shared/estimatVorBook.js'
+import { ESTIMAT_BOOK_PUBLICATION_ERRORS, ESTIMAT_BOOK_SKIP_REASONS, estimatBookExpectation } from '../shared/estimatBookCheck.js'
 import { sleepAbortable } from './estimatClient.js'
+import { ESTIMAT_BOOK_CHECK_RSS_MB, ESTIMAT_BOOK_CHECK_TIMEOUT_MS, runCheckChild } from './estimatBookCheckRun.js'
 import { WorkbookResourceError, withWorkbookResource } from './workbookResource.js'
 import { ESTIMAT_NO_SCHEMA_CODES } from './estimatCapability.js'
 import { DB_COMMIT_UNCERTAIN, dbDeadlineError } from './db.js'
@@ -17,9 +19,40 @@ import { DB_COMMIT_UNCERTAIN, dbDeadlineError } from './db.js'
 const MiB=1024*1024
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HASH=/^[0-9a-f]{64}$/
-const PUBLICATION_ERRORS=new Set([null,'empty','too_large','too_many','bid_position_limits'])
+const PUBLICATION_ERRORS=new Set([null,...ESTIMAT_BOOK_PUBLICATION_ERRORS])
 const LEASE_MS=10*60_000, HOUR=3600_000, DAY=24*HOUR
 const PUT_MS=90_000, DOWNLOAD_SEC=300
+// Версия обработки ОСП у новых выпусков: файл — книга EstiMat как есть (не поколение генератора EstiMat, оно — в журнале службы).
+// Входит в ключ готового выпуска (slot, link, content_token, generator_version): прежние выпуски «estimat-vor-1» не переиспользуются.
+export const ESTIMAT_BOOK_RELEASE_VERSION='estimat-book-1'
+// Сроки пути выпуска (операция маршрута — 170 с, плана §3 «Сроки»). Сумма пределов шагов больше 170 с, поэтому срок книги и проверки
+// считается от остатка с резервами на то, что идёт после шага; остатка меньше резерва — отказ ДО тяжёлой работы, а не после неё.
+//   RESERVE_AFTER_PUT   = темп (≤ 1,4 с при 45 запр./мин) + /content №2 (12 с, с очередью FIFO) + COMMIT (5 с) ≈ 20 с;
+//   RESERVE_AFTER_CHECK = PUT + HEAD книги ≤ 30 МиБ (до 30 с) + RESERVE_AFTER_PUT ≈ 50 с;
+//   RESERVE_AFTER_BOOK  = RESERVE_AFTER_CHECK + минимальный срок проверки MIN_CHECK_MS (20 с) = 70 с.
+// MIN_BOOK_MS — наименьший срок самого скачивания книги, при котором запрос ещё имеет смысл (иначе отказ до запроса): книга
+// запрашивается, только если остаток ≥ RESERVE_AFTER_BOOK + MIN_BOOK_MS = 75 с.
+// CHECK_MS_PER_MIB — ожидаемое время дочерней проверки на МиБ книги. Замер 2026-12-21 (без квоты CPU): CPU проверки 1,2–1,66 с/МиБ
+// (p95), книга large 5,76 МиБ — 6,5–7,1 с CPU. Контейнер osp-api на проде ограничен `cpus: 0.45` (deploy/docker/compose.yml), дочерний
+// процесс — в той же cgroup: 1,66 / 0,45 ≈ 3,7 с/МиБ, с запасом ×~1,35 — 5 с/МиБ (large ≈ 15–20 с на проде). Проверка начинается,
+// только если остаток − RESERVE_AFTER_CHECK ≥ max(MIN_CHECK_MS, CHECK_MS_PER_MIB × МиБ книги).
+// HEAVY_TIMEOUT_MS — итог `timeout` дочерней проверки доказывает «книга слишком тяжела» (book_too_heavy), только если процессу дали
+// срок ≥ max(HEAVY_TIMEOUT_MS, 2 × ожидаемого по размеру); на урезанном остатком сроке `timeout` — временный verification_failed.
+// CHECK_QUEUE_MS — предел ожидания очереди содержимого перед проверкой (не срок самой проверки); истёк — release_busy.
+const RESERVE_AFTER_PUT=20_000, RESERVE_AFTER_CHECK=50_000, MIN_CHECK_MS=20_000
+const RESERVE_AFTER_BOOK=RESERVE_AFTER_CHECK+MIN_CHECK_MS, MIN_BOOK_MS=5_000
+const CHECK_MS_PER_MIB=5_000, HEAVY_TIMEOUT_MS=60_000, CHECK_QUEUE_MS=15_000
+const expectedCheckMs=size=>Math.max(MIN_CHECK_MS,Math.ceil(CHECK_MS_PER_MIB*size/MiB))
+// HEAVY_BOOK_MIB — книга больше этого размера заведомо не пройдёт проверку с кучей ESTIMAT_BOOK_CHECK_HEAP_MB: замер 2026-12-21, куча
+// 192 МБ — книга 2× large (11,4 МиБ) падает `memory` 4 из 4, процессу нужно 18–20 МБ кучи на МиБ даже у самого компактного профиля;
+// 10–12 МиБ решает сама проверка (`memory`). Постоянный book_too_heavy сразу, без очереди и без запуска процесса, а не «повторите
+// позже». Предел тела ESTIMAT_BOOK_MAX_BYTES (по умолчанию 30 МиБ) не меняется: книги 12–30 МиБ скачиваются только ради этого отказа.
+// Память процесса по размеру книги: RSS ≈ 170 + 32 × МиБ (замер), + 80 МиБ запаса, но не больше ESTIMAT_BOOK_CHECK_RSS_MB.
+const HEAVY_BOOK_MIB=12
+const checkMemoryMiB=size=>Math.min(ESTIMAT_BOOK_CHECK_RSS_MB,Math.ceil(170+32*size/MiB+80))
+const BOOK_RETRY_MAX_SEC=120
+const MAX_SHEET_ROW=1_048_576
+const SKIP_REASONS=new Set(ESTIMAT_BOOK_SKIP_REASONS)
 const MIME='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const ERRORS={
   invalid_request:[400,'Неверные данные запроса'],
@@ -42,9 +75,26 @@ const ERRORS={
   estimat_unavailable:[503,'Не удалось проверить содержимое EstiMat'],
   integration_disabled:[503,'Изменения живых ВОР временно выключены'],
   storage_unavailable:[503,'Не удалось сохранить или скачать книгу выпуска'],
-  verification_failed:[503,'Не удалось проверить сформированную книгу'],
+  verification_failed:[503,'Не удалось проверить книгу EstiMat — повторите позже'],
   unsupported_content:[422,'Состав нельзя сохранить без искажения'],
   release_busy:[503,'Формируется другой выпуск — повторите позже'],
+  book_not_in_api:[503,'EstiMat пока не отдаёт книгу ВОР — выпуск недоступен'],
+  book_too_heavy:[422,'Книга EstiMat слишком тяжела для кабинета подрядчика — разделите ВОР в EstiMat'],
+  // Только явные проверки остатка срока ядра; отмена клиента, остановка службы и барьер — integration_disabled.
+  release_deadline:[503,'Не хватило времени сформировать выпуск — повторите позже'],
+}
+// Белый список details по коду: наружу (в ответ маршрута) уходят только эти поля и только допустимых значений.
+function safeDetails(code,details) {
+  if (!details||typeof details!=='object') return undefined
+  if (code==='source_changed') return isEstimatContentToken(details.currentContentToken)?{currentContentToken:details.currentContentToken}:undefined
+  if (code==='unsupported_content') {
+    return Number.isInteger(details.kpRow)&&details.kpRow>=1&&details.kpRow<=MAX_SHEET_ROW&&SKIP_REASONS.has(details.reason)
+      ?{kpRow:details.kpRow,reason:details.reason}:undefined
+  }
+  if (code==='estimat_unavailable') {
+    return Number.isInteger(details.retryAfter)&&details.retryAfter>=1&&details.retryAfter<=BOOK_RETRY_MAX_SEC?{retryAfter:details.retryAfter}:undefined
+  }
+  return undefined
 }
 export class EstimatReleaseError extends Error {
   constructor(code,details) {
@@ -52,8 +102,11 @@ export class EstimatReleaseError extends Error {
     super(ERRORS[code][1])
     this.name='EstimatReleaseError'
     this.code=code;this.error=code;this.status=ERRORS[code][0]
-    if (details!==undefined) this.details=details
-    if (code==='idempotency_in_progress'||code==='release_busy') this.retryAfter=5
+    const safe=safeDetails(code,details)
+    if (safe!==undefined) this.details=safe
+    // Retry-After маршрута: у «занято» и «не хватило времени» — 5 с; у «EstiMat недоступен» — срок, названный EstiMat, иначе 5 с.
+    if (code==='idempotency_in_progress'||code==='release_busy'||code==='release_deadline') this.retryAfter=5
+    else if (code==='estimat_unavailable') this.retryAfter=safe?.retryAfter??5
   }
 }
 const fail=(code,details)=>new EstimatReleaseError(code,details)
@@ -72,6 +125,12 @@ const date=value=>{
 const sha=value=>createHash('sha256').update(value).digest('hex')
 const keyOf=(t,s,r)=>'estimat-releases/'+uuid(t)+'/'+uuid(s)+'/'+uuid(r)+'.xlsx'
 const changed=value=>fail('source_changed',isEstimatContentToken(value)?{currentContentToken:value}:undefined)
+const isZip=b=>b instanceof Uint8Array&&b.length>=4&&b[0]===0x50&&b[1]===0x4b&&b[2]===3&&b[3]===4
+// Срок, названный EstiMat (Retry-After / тело отказа), — в секундах 1…120 для ответа клиенту.
+const retryDetails=err=>{
+  const ms=err?.retryAfterMs
+  return Number.isFinite(ms)&&ms>=0?{retryAfter:Math.min(BOOK_RETRY_MAX_SEC,Math.max(1,Math.ceil(ms/1000)))}:undefined
+}
 function safeError(err) {
   if (err instanceof EstimatReleaseError) return err
   if (err?.code===DB_COMMIT_UNCERTAIN) return Object.assign(fail('estimat_unavailable'),{commitUncertain:true})
@@ -81,6 +140,8 @@ function safeError(err) {
   }
   if (err instanceof WorkbookResourceError) return fail(err.code==='busy'?'release_busy':'integration_disabled')
   if (['EM403','EM404','EM409','EM422'].includes(err?.code)&&Object.hasOwn(ERRORS,err.message)) return fail(err.message)
+  // Нет операции книги в спецификации EstiMat: свой код, а не «EstiMat недоступен».
+  if (err?.tenderError==='book_not_in_api'||err?.code==='book_not_in_api') return fail('book_not_in_api')
   if (err?.tenderError==='source_changed'||err?.code==='source_changed') return changed(err.contentToken)
   if (['source_not_found','source_selection_unknown','source_archived','project_mismatch','integration_disabled','source_too_large'].includes(err?.tenderError)) {
     return fail(err.tenderError)
@@ -89,7 +150,7 @@ function safeError(err) {
   if (err?.code==='unsupported_content') return fail('unsupported_content')
   if (err?.code==='invalid_snapshot'||err?.code==='verification_failed') return fail('verification_failed')
   if (err?.code==='aborted') return fail('integration_disabled')
-  return fail('estimat_unavailable')
+  return fail('estimat_unavailable',retryDetails(err))
 }
 
 // Расширенный серверный предел только при конечной известной границе процесса.
@@ -235,18 +296,28 @@ function replayOf(result) {
   return result
 }
 
-export function createEstimatReleaseStore({db,liveStore,runtime,storage,generator=defaultGenerator,now=Date.now,isReadOnly=()=>true,
-  intervalSec=300,maxBytes=32*MiB,memoryInfo=releaseMemoryInfo,sleep=sleepAbortable}) {
-  if (!db||!liveStore||!runtime||!storage||!generator||typeof now!=='function'||typeof isReadOnly!=='function'
+// createSnapshot — снимок для базиса из ответа /content (подставной — в тестах); checkBook — проверка книги дочерним процессом
+// (runCheckChild; подставная — в тестах); log — журнал службы (pino-подобный: info/warn), пишет только коды, виды, номера строк и
+// признаки — никогда значения ячеек, наименования и ключи.
+export function createEstimatReleaseStore({db,liveStore,runtime,storage,createSnapshot=createEstimatReleaseSnapshot,checkBook=runCheckChild,log,
+  now=Date.now,isReadOnly=()=>true,intervalSec=300,maxBytes=32*MiB,memoryInfo=releaseMemoryInfo,sleep=sleepAbortable}) {
+  if (!db||!liveStore||!runtime||!storage||typeof createSnapshot!=='function'||typeof checkBook!=='function'||typeof now!=='function'
+      ||typeof isReadOnly!=='function'
       ||!Number.isInteger(intervalSec)||intervalSec<60||intervalSec>1800||!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>64*MiB) throw fail('invalid_request')
-  const gen=generator.ESTIMAT_VOR_GENERATOR_VERSION
-  if (typeof gen!=='string'||gen.length<1||gen.length>100) throw fail('invalid_request')
+  const gen=ESTIMAT_BOOK_RELEASE_VERSION
+  const journal=(level,fields,text)=>{try{log?.[level]?.(fields,text)}catch{/* журнал не меняет исход выпуска */}}
+  const bookMaxBytes=()=>Number.isSafeInteger(runtime.config?.bookMaxBytes)&&runtime.config.bookMaxBytes>0?runtime.config.bookMaxBytes:30*MiB
+  const bookTimeoutMs=()=>Number.isSafeInteger(runtime.config?.bookTimeoutMs)&&runtime.config.bookTimeoutMs>0?runtime.config.bookTimeoutMs:45_000
   const maxPayload=maxBytes+65536
   const reserveCheck=(cost=0)=>releaseBookOptions({cells:0,textBytes:0,rows:0,estimatedExtraBytes:cost},memoryInfo())
   // До чтения не знаем размер JSON: 32 MiB wire по измерениям требует
   // ~176 MiB RSS. 6× верхний предел включает разбор/валидацию/кодек;
   // retained snapshot и остальные аллокации уже входят в aggregate/RSS.
   const reserveRaw=()=>reserveCheck(6*maxBytes)
+  // Новые резервы (книга, проверка): нехватка памяти ОСП — «занято, повторите позже», а не «состав слишком велик».
+  const reserveNew=cost=>{
+    try{reserveCheck(cost)}catch(err){throw err?.code==='source_too_large'?fail('release_busy'):err}
+  }
   const at=()=>date(now())
   const future=(ms)=>new Date(at().getTime()+ms)
   const blocked=signal=>{try{return Boolean(signal?.aborted||runtime.abortSignal?.aborted||isReadOnly())}catch{return true}}
@@ -510,9 +581,12 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
     try{await Promise.race([job,new Promise(resolve=>{timer=setTimeout(resolve,Math.max(1,Math.ceil(wait)))})])}
     finally{clearTimeout(timer)}
   }
-  async function storageCall(fn,signal,deadlineAt,holdUntil) {
+  // reserveMs — резерв на шаги после обращения к S3: срок вызова — min(PUT_MS, остаток − резерв); нет и резерва — release_deadline до вызова.
+  async function storageCall(fn,signal,deadlineAt,holdUntil,reserveMs=0) {
     alive(signal,deadlineAt)
-    const combined=AbortSignal.any([AbortSignal.timeout(Math.min(PUT_MS,Math.max(1,Math.ceil(remainingBudget(deadlineAt))))),...(signal?[signal]:[]),...(runtime.abortSignal?[runtime.abortSignal]:[])])
+    const room=remainingBudget(deadlineAt)-reserveMs
+    if(reserveMs>0&&room<=0)throw fail('release_deadline')
+    const combined=AbortSignal.any([AbortSignal.timeout(Math.min(PUT_MS,Math.max(1,Math.ceil(room)))),...(signal?[signal]:[]),...(runtime.abortSignal?[runtime.abortSignal]:[])])
     let detach,settled=false
     const work=Promise.resolve().then(()=>{if(combined.aborted)throw fail('storage_unavailable');return fn(combined)})
     void work.then(()=>{settled=true},()=>{settled=true})
@@ -558,6 +632,110 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
     } catch(err) {
       throw refusal??err
     }
+  }
+
+  // Итог дочерней проверки книги → исключение или годная сводка. В журнал — только коды, виды, номера строк и признаки.
+  // processMs — срок, фактически данный процессу проверки; sizeBytes — размер книги (ожидаемое время проверки).
+  function judge(verdict,expectation,{processMs,sizeBytes}) {
+    const v=verdict&&typeof verdict==='object'?verdict:{}
+    const count=n=>Number.isSafeInteger(n)&&n>=0?n:null, flag=b=>typeof b==='boolean'?b:null
+    const facts={generation:count(v.generation),orderDiffers:flag(v.orderDiffers),revisionMatches:flag(v.revisionMatches),processMs:count(Math.round(processMs))}
+    if (v.code==='aborted') throw fail('integration_disabled')
+    if (v.ok===true&&v.code===null) {
+      const named=expectation.rows.some(r=>!r.nameEmpty)
+      // Сводка должна быть согласована с ожиданием: «пусто» ⇔ в снимке нет строк с наименованием ⇔ publicationError='empty'.
+      if (typeof v.empty!=='boolean'||v.empty===named||!PUBLICATION_ERRORS.has(v.publicationError??null)
+          ||v.empty!==(v.publicationError==='empty')) {
+        journal('warn',{code:'verification_failed',kind:'summary_inconsistent',...facts},'estimat: книга выпуска — несогласованная сводка проверки')
+        throw fail('verification_failed')
+      }
+      journal('info',{...facts,empty:v.empty,workPositions:count(v.workPositions),materialPositions:count(v.materialPositions),
+        structureRows:count(v.structureRows),supplyPositions:count(v.supplyPositions),publicationError:v.publicationError??null},
+      'estimat: книга выпуска проверена')
+      return {empty:v.empty,publicationError:v.publicationError??null}
+    }
+    if (v.code==='unsupported_content') {
+      const kpRow=Number.isInteger(v.details?.kpRow)?v.details.kpRow:null,reason=SKIP_REASONS.has(v.details?.reason)?v.details.reason:null
+      journal('warn',{code:'unsupported_content',kpRow,reason,...facts},'estimat: книга выпуска — строку «КП» не читает кабинет подрядчика')
+      throw fail('unsupported_content',v.details)
+    }
+    const kind=typeof v.mismatch?.kind==='string'&&/^[a-z_]{1,40}$/.test(v.mismatch.kind)?v.mismatch.kind:null
+    const kpRow=Number.isInteger(v.mismatch?.kpRow)?v.mismatch.kpRow:null
+    journal('warn',{code:'verification_failed',kind,kpRow,...facts},'estimat: книга выпуска не прошла проверку')
+    // Нехватка памяти — книга слишком тяжела для кабинета: постоянный отказ. Срок процесса — только при щедром сроке (≥ 60 с и ≥ 2 ×
+    // ожидаемого по размеру): на коротком, урезанном остатком сроке `timeout` «тяжесть» не доказывает — временный отказ «повторите».
+    const generous=processMs>=Math.max(HEAVY_TIMEOUT_MS,2*expectedCheckMs(sizeBytes))
+    throw fail(v.code==='verification_failed'&&(kind==='memory'||(kind==='timeout'&&generous))?'book_too_heavy':'verification_failed')
+  }
+
+  // Книга EstiMat → проверка → своя копия в S3. После первого /content (его FIFO уже свободен), внутри ресурса книг.
+  // FIFO содержимого занято только на время дочерней проверки: скачивание книги и PUT/HEAD идут без него.
+  // → { fileSha256, fileSize, empty, publicationError, bookCheckedAt }
+  async function bookStage(c,prepared,expected,signal,deadlineAt,assertCreate,workbookHold) {
+    const room=reserve=>remainingBudget(deadlineAt)-reserve
+    const bookRoom=()=>{
+      const left=room(RESERVE_AFTER_BOOK)
+      if (left<MIN_BOOK_MS) throw fail('release_deadline')
+      return Math.max(1,Math.floor(Math.min(bookTimeoutMs(),left)))
+    }
+    bookRoom() // остаток меньше резерва — отказ до паузы и до запроса книги
+    await paceSecond(c,prepared.firstCheckedAt,signal,deadlineAt,assertCreate)
+    const deadlineMs=bookRoom()
+    let read=await runtime.readBook(c.context.sourceVorId,{expectedToken:expected,signal,deadlineMs,canStart:()=>{
+      checkLease(c,signal,deadlineAt,assertCreate)
+      reserveNew(2*bookMaxBytes()+6*maxBytes) // буфер книги + копия в IPC + параллельный полный декод /content
+      return true
+    }})
+    let bytes=read.bytes
+    const bookCheckedAt=date(read.checkedAt??prepared.firstCheckedAt)
+    try {
+      // Пустое тело или не xlsx — сбой ответа EstiMat; только тело больше предела — «слишком велика».
+      if (!(bytes instanceof Uint8Array)||!bytes.byteLength) throw fail('estimat_unavailable')
+      if (bytes.byteLength>bookMaxBytes()) throw fail('source_too_large')
+      if (!isZip(bytes)) throw fail('estimat_unavailable')
+      if (read.contentToken!==expected) throw changed(read.contentToken)
+      read=null
+      // Книга заведомо тяжелее предела памяти проверки — повтор не поможет: сразу постоянный отказ (без очереди и без процесса).
+      if (bytes.byteLength>HEAVY_BOOK_MIB*MiB) {
+        journal('warn',{code:'book_too_heavy',kind:'heavy_by_size',sizeMiB:Math.round(bytes.byteLength/MiB*10)/10},
+          'estimat: книга выпуска больше предела проверки по памяти')
+        throw fail('book_too_heavy')
+      }
+      checkLease(c,signal,deadlineAt,assertCreate)
+      // В очередь встаём, только если после ожидания останется время на саму проверку (ожидаемое по размеру), иначе — без ожидания.
+      const queueRoom=room(RESERVE_AFTER_CHECK)-expectedCheckMs(bytes.byteLength)
+      if (queueRoom<=0) throw fail('release_deadline')
+      // FIFO содержимого — только вокруг проверки. Срок withContent ограничивает ожидание очереди (endDeadline сразу после захвата):
+      // срок самой проверки — у процесса (deadlineAt), а не у семафора. Не вошли в колбэк к сроку ожидания — очередь занята.
+      let entered=false,processMs=0
+      let verdict
+      try {
+        verdict=await runtime.withContent(async(fullSignal,endDeadline,_checkDeadline,contentHold)=>{
+          endDeadline()
+          entered=true
+          checkLease(c,fullSignal,deadlineAt,assertCreate)
+          reserveNew(checkMemoryMiB(bytes.byteLength)*MiB+2*bytes.byteLength) // процесс по размеру книги (замер) + копия байтов и буферы распаковки (запас)
+          const left=room(RESERVE_AFTER_CHECK)
+          if (left<expectedCheckMs(bytes.byteLength)) throw fail('release_deadline')
+          processMs=Math.min(ESTIMAT_BOOK_CHECK_TIMEOUT_MS,left)
+          return checkBook(bytes,prepared.expectation,{signal:fullSignal,deadlineAt:performance.now()+processMs,hold:holdBoth(contentHold,workbookHold)})
+        },{signal,deadlineMs:Math.max(1,Math.floor(Math.min(CHECK_QUEUE_MS,queueRoom)))})
+      } catch(err) {
+        throw !entered&&err?.code==='timeout'?fail('release_busy'):err
+      }
+      const checked=judge(verdict,prepared.expectation,{processMs,sizeBytes:bytes.byteLength})
+      // Своя копия: байты EstiMat как есть. PUT/HEAD — уже без FIFO; срок каждого вызова — min(PUT_MS, остаток − RESERVE_AFTER_PUT).
+      const fileSha256=sha(bytes),fileSize=bytes.byteLength
+      writable(signal)
+      checkLease(c,signal,deadlineAt,assertCreate)
+      await storageCall(s=>storage.put({key:prepared.key,bytes,sha256:fileSha256,signal:s}),signal,deadlineAt,workbookHold,RESERVE_AFTER_PUT)
+      writable(signal)
+      checkLease(c,signal,deadlineAt,assertCreate)
+      const head=await storageCall(s=>storage.head({key:prepared.key,signal:s}),signal,deadlineAt,workbookHold,RESERVE_AFTER_PUT)
+      if (head?.size!==fileSize||head.sha256!==fileSha256) throw fail('storage_unavailable')
+      writable(signal)
+      return {fileSha256,fileSize,empty:checked.empty,publicationError:checked.publicationError,bookCheckedAt}
+    } finally {bytes=null;read=null}
   }
 
   return {
@@ -609,52 +787,20 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
             checkLease(c,request.signal,deadlineAt,assertCreate)
             const priceToken=result.data.priceToken
             reserveCheck()
-            const snapshot=generator.createEstimatReleaseSnapshot(result.data)
-            result.data=null // убираем исходный DTO из удерживаемого runtime результата до XLSX
-            checkLease(c,request.signal,deadlineAt,assertCreate)
-            const load=generator.estimateEstimatVorBookLoad(snapshot)
-            const options=releaseBookOptions(load,memoryInfo())
+            // Только лёгкая работа под FIFO: снимок для базиса и ожидание якоря книги; книга и проверка — после него.
+            const snapshot=createSnapshot(result.data)
             const snapshotSha256=sha(JSON.stringify(snapshot))
+            const expectation=estimatBookExpectation(result.data)
+            result.data=null // убираем исходный DTO из удерживаемого runtime результата
             checkLease(c,request.signal,deadlineAt,assertCreate)
-            let bytes=generator.buildEstimatVorBook(snapshot,options)
-            try {
-              // Синхронный writer может задержать callback таймера. Не
-              // начинаем reader/SHA после истечения абсолютного срока.
-              checkLease(c,request.signal,deadlineAt,assertCreate)
-              await new Promise(resolve=>setImmediate(resolve))
-              checkLease(c,request.signal,deadlineAt,assertCreate)
-              if(!(bytes instanceof Uint8Array)||!bytes.byteLength||bytes.byteLength>30*MiB)throw fail('source_too_large')
-              // Reader разбирает листы по одному. Для 6000×4 замер отдельно:
-              // peak 361 MiB при baseline 106 MiB. С запасом: 96 MiB + 500
-              // на ячейку + 6× текст + 256 на строку (~352 MiB в том замере).
-              // Уже удерживаемая книга/RSS учтена cgroup; не обещаем вместимость.
-              const verifyExtra=Math.min(load.estimatedExtraBytes,96*MiB+load.cells*500+load.textBytes*6+load.rows*256)
-              reserveCheck(verifyExtra)
-              checkLease(c,request.signal,deadlineAt,assertCreate)
-              const verified=generator.verifyEstimatVorBook(bytes,snapshot,options)
-              checkLease(c,request.signal,deadlineAt,assertCreate)
-              await new Promise(resolve=>setImmediate(resolve))
-              checkLease(c,request.signal,deadlineAt,assertCreate)
-              reserveCheck()
-              if(verified.empty!==(snapshot.rows.length===0)||!PUBLICATION_ERRORS.has(verified.publicationError)
-                ||verified.empty!==(verified.publicationError==='empty'))throw fail('verification_failed')
-              const fileSha256=sha(bytes),fileSize=bytes.byteLength
-              writable(request.signal)
-              checkLease(c,request.signal,deadlineAt,assertCreate)
-              await storageCall(s=>storage.put({key:pending.key,bytes,sha256:fileSha256,signal:s}),request.signal,deadlineAt,holdBoth(request.holdUntil,workbookHold))
-              writable(request.signal)
-              checkLease(c,request.signal,deadlineAt,assertCreate)
-              const head=await storageCall(s=>storage.head({key:pending.key,signal:s}),request.signal,deadlineAt,holdBoth(request.holdUntil,workbookHold))
-              if(head?.size!==fileSize||head.sha256!==fileSha256)throw fail('storage_unavailable')
-              writable(request.signal)
-              return {...pending,snapshot,priceToken,snapshotSha256,fileSha256,fileSize,firstCheckedAt:date(request.checkedAt),empty:verified.empty,publicationError:verified.publicationError}
-            } finally {bytes=null}
+            return {...pending,snapshot,priceToken,snapshotSha256,expectation,firstCheckedAt:date(request.checkedAt)}
           })
           if(prepared.done)return prepared.done
-          // Второе чтение после генерации и HEAD. Не держим книгу и не входим
-          // рекурсивно в семафор. Только проверенный первый снимок остаётся для базиса.
+          // content №1 → книга → проверка → PUT/HEAD, затем второе чтение после книги. Не держим книгу и не входим рекурсивно в семафор.
+          const stored=await bookStage(c,prepared,expected,operation,deadlineAt,assertCreate,workbookHold)
+          prepared.expectation=null // ожидание якоря (по строке на позицию) больше не нужно
           reserveRaw()
-          await paceSecond(c,prepared.firstCheckedAt,operation,deadlineAt,assertCreate)
+          await paceSecond(c,stored.bookCheckedAt,operation,deadlineAt,assertCreate)
           reserveRaw()
           return await readFresh(c,expected,operation,deadlineAt,assertCreate,async(result,request)=>db.write(who,async tx=>{
             checkLease(c,request.signal,deadlineAt,assertCreate)
@@ -677,13 +823,13 @@ export function createEstimatReleaseStore({db,liveStore,runtime,storage,generato
               file_size as "fileSize",created_at as "createdAt",published_at as "publishedAt",published_by as "publishedBy",
               s3_document_id as "s3DocumentId",basis_id as "basisId",s3_key as "s3Key",file_sha256 as "fileSha256",snapshot_sha256 as "snapshotSha256",
               publication_checked as "publicationChecked",publication_error as "publicationError"`,
-            [prepared.releaseId,basis.id,prepared.fileSha256,prepared.fileSize,prepared.snapshotSha256,prepared.publicationError])).rows[0]
+            [prepared.releaseId,basis.id,stored.fileSha256,stored.fileSize,prepared.snapshotSha256,stored.publicationError])).rows[0]
             if(!updated)throw fail('target_version_conflict')
             writable(request.signal)
             const removed=await tx.query('delete from osp_private.estimat_release_orphans where release_id=$1',[prepared.releaseId])
             if(removed.rowCount!==1)throw fail('target_version_conflict')
             const version=await pointToRelease(tx,current,updated,request.signal)
-            return finish(tx,c,response({...updated,empty:prepared.empty},current,version,201),request.signal)
+            return finish(tx,c,response({...updated,empty:stored.empty},current,version,201),request.signal)
           },writeOpts(request.signal,deadlineAt,{active:true,assertCreate,holdUntil:holdBoth(request.holdUntil,workbookHold),reportCommitUncertain:true})))
           },{signal:operation,waitMs:Math.max(1,Math.min(45_000,Math.floor(remaining)))})
         } catch(err) {

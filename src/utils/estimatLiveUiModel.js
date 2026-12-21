@@ -109,6 +109,16 @@ export function hasAcknowledgementChange(detail) {
   return !!(d.tokenChanged||d.filterChanged||d.filterLabelsChanged||d.schemaChanged||d.priceChanged||d.headerChanges?.length||
     d.rows?.length||d.excludedRows?.length||Object.values(d.counts||{}).some(Boolean)||detail.link?.acknowledgedToken!==detail.content?.contentToken)
 }
+// Выпуск — книга EstiMat (getVorBook): без операции книги в спецификации EstiMat «Сформировать выпуск» недоступен.
+// Сводка: releaseBook 'available' | 'not_in_api' | 'unknown'; поля нет (старый сервер) — как «не проверено».
+export const releaseBookReady = summary => summary?.releaseBook === 'available'
+const RELEASE_BOOK_REASON = {
+  not_in_api: 'EstiMat пока не отдаёт книгу ВОР',
+  unknown: 'Не удалось проверить, отдаёт ли EstiMat книгу ВОР',
+}
+// Подпись причины, по которой выпуск недоступен из-за книги; null — книга доступна.
+export const releaseBookReason = summary => releaseBookReady(summary) ? null
+  : RELEASE_BOOK_REASON[summary?.releaseBook === 'not_in_api' ? 'not_in_api' : 'unknown']
 export function liveActions({ summary, slot, link, detail, canEdit, canLoad = canEdit, detailConfirmed=true, detailDenied=false, busy = false, now=Date.now() }) {
   const enabled = summary?.enabled === true && !summary.readOnly && !summary.deletedAt
   const baseWrite = enabled && summary.canEdit === true && canEdit && detailConfirmed && editableStatus(summary.status) && !slot?.archivedAt && !busy
@@ -136,7 +146,9 @@ export function liveActions({ summary, slot, link, detail, canEdit, canLoad = ca
     refresh: !!(enabled && isLiveTenderOpen(summary?.status) && !busy),
     unlink: !!(baseWrite && link && link.state !== 'ended' && summary.binding?.liveEnabled === true),
     acknowledge: !!(writable && fresh && hasAcknowledgementChange(detail)),
-    release: !!(writable && fresh),
+    release: !!(writable && fresh && releaseBookReady(summary)),
+    // Причина для видимой подписи: только когда выпуск остановила именно книга (остальное разрешало бы действие).
+    releaseBookNote: writable && fresh ? releaseBookReason(summary) : null,
     publish: !!(localReady && canEdit && summary.canPublish===true && summary.publicationStorageReady===true && publicationKnown && !samePublication),
     load: !!(localReady && canLoad && summary.canLoad===true && release.publicationChecked===true),
     releaseRecord: release,
@@ -144,6 +156,57 @@ export function liveActions({ summary, slot, link, detail, canEdit, canLoad = ca
     samePublication,
   }
 }
+// Версия обработки новых выпусков: сохранённый файл — книга EstiMat как есть (getVorBook). У прежних выпусков (машинная
+// книга ОСП, 'estimat-vor-1') другое значение. Клиент держит свою константу: серверное значение — тот же литерал (контракт потоков).
+export const ESTIMAT_BOOK_GENERATOR_VERSION = 'estimat-book-1'
+export const isEstimatBookRelease = release => release?.generatorVersion === ESTIMAT_BOOK_GENERATOR_VERSION
+export const ESTIMAT_BOOK_LABEL = 'Книга EstiMat'
+// Подпись происхождения выпуска для истории; у прежних выпусков подписи нет.
+export const releaseOriginLabel = release => isEstimatBookRelease(release) ? ESTIMAT_BOOK_LABEL : null
+// Шапка книги (объект, адрес, шифры) читается в момент выпуска: повтор готового выпуска того же состава отдаёт прежний файл,
+// поэтому изменённая позже в EstiMat шапка в него не попадёт. dateText — уже отформатированная дата выпуска.
+export const releaseHeaderHint = (release, dateText) => isEstimatBookRelease(release) && dateText
+  ? `Шапка книги (объект, адрес, шифры) — на ${dateText}` : null
+
+// Ключ наименования справочников книги EstiMat (refNameKey): trim, пробелы и NBSP схлопнуты, нижний регистр; «ё» не сводится к «е».
+export const estimatNameKey = value => String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+const SUPERSCRIPT_DIGITS = { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9' }
+// Единица сравнивается так же, как в EstiMat: trim, схлопнутые пробелы, надстрочные цифры (м² = м2), без учёта регистра.
+const unitKey = value => estimatNameKey(String(value ?? '').replace(/[⁰¹²³⁴-⁹]/g, ch => SUPERSCRIPT_DIGITS[ch] ?? ch))
+function collectUnitConflicts(items, kind, out) {
+  const byName = new Map()
+  for (const item of items) {
+    const key = estimatNameKey(item?.description)
+    if (!key) continue // пустые наименования в справочник книги не попадают
+    let entry = byName.get(key)
+    if (!entry) { entry = { kind, name: String(item.description).trim().replace(/\s+/g, ' '), units: new Map() }; byName.set(key, entry) }
+    const unit = unitKey(item.unit)
+    if (!entry.units.has(unit)) entry.units.set(unit, String(item.unit ?? '').trim().replace(/\s+/g, ' '))
+  }
+  for (const entry of byName.values()) if (entry.units.size > 1) out.push({ kind, name: entry.name, units: [...entry.units.values()] })
+}
+// Наименования работ и (отдельно) материалов текущего состава, у которых по ключу EstiMat больше одной единицы.
+// Порядок наименований — по первому появлению в составе: сначала работы, затем материалы. Какая единица останется в справочнике
+// книги, клиент не знает: EstiMat берёт первую по порядку листа «КП» (работы перегруппированы по разделам, материалы — по
+// sort_order, created_at, id), а он клиенту недоступен — поэтому текст не называет победившую единицу.
+export function estimatUnitConflicts(content) {
+  const works = Array.isArray(content?.rows) ? content.rows : []
+  const out = []
+  collectUnitConflicts(works, 'work', out)
+  collectUnitConflicts(works.flatMap(row => Array.isArray(row?.materials) ? row.materials : []), 'material', out)
+  return out
+}
+const UNIT_EXAMPLES = 5
+const pluralName = n => n % 100 >= 11 && n % 100 <= 14 ? 'наименований' : n % 10 === 1 ? 'наименование' : n % 10 >= 2 && n % 10 <= 4 ? 'наименования' : 'наименований'
+// Текст предупреждения или null, если разных единиц у одного наименования нет. Выпуск не блокируется.
+export function estimatUnitWarning(content) {
+  const conflicts = estimatUnitConflicts(content)
+  if (!conflicts.length) return null
+  const shown = conflicts.slice(0, UNIT_EXAMPLES).map(c => `${c.name} (${c.units.map(u => u || 'без ед.').join(', ')})`)
+  const rest = conflicts.length - shown.length
+  return `В книге EstiMat ${conflicts.length} ${pluralName(conflicts.length)} с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: ${shown.join('; ')}${rest > 0 ? `; и ещё ${rest}` : ''}`
+}
+
 export function publicationReason(release) {
   if (!release) return null
   if (release.publicationChecked !== true || !Object.hasOwn(release, 'publicationError')) return 'Пригодность выпуска к публикации ещё не подтверждена'

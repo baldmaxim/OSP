@@ -195,6 +195,121 @@ describe('Живые ВОР: настоящий экран сотрудника'
     }
   })
 
+  it('книга EstiMat недоступна (not_in_api, unknown, старый сервер): «Сформировать выпуск» и «Сформировать все» неактивны, причина — видимым текстом',async()=>{
+    const notInApi='EstiMat пока не отдаёт книгу ВОР',unknown='Не удалось проверить, отдаёт ли EstiMat книгу ВОР'
+    for(const [extra,text] of [['&releaseBook=not_in_api',notInApi],['&releaseBook=unknown',unknown],['&publicationMode=old',unknown]]){
+      const {page,errors,close}=await open({extra})
+      try{
+        await waitCard(page)
+        const reason=card(page).getByText(text,{exact:true})
+        await reason.waitFor()
+        assert.equal(await reason.isVisible(),true,extra)
+        const release=btn(page,'Сформировать выпуск')
+        assert.equal(await release.isDisabled(),true,extra)
+        // Причина не только в подсказке: на телефоне title не виден — подпись связана с кнопкой как её описание.
+        const described=await release.getAttribute('aria-describedby')
+        assert.ok(described,extra);assert.equal((await page.locator('[id="'+described+'"]').innerText()).trim(),text)
+        assert.equal(await card(page).locator('.lv-unit-warning').count(),0,'без конфликта единиц предупреждения нет')
+        // Остальные действия не зависят от книги.
+        assert.equal(await btn(page,markViewed).isEnabled(),true,extra)
+        await release.click({force:true})
+        assert.equal((await calls(page)).filter(c=>c.path.endsWith('/releases')).length,0,extra)
+        assert.deepEqual(errors,[],extra)
+      }finally{await close()}
+      const batch=await open({route:'/tenders/tender-1?tab=pkg&sub=vor',extra})
+      try{
+        const all=batch.page.getByRole('button',{name:'Сформировать все',exact:true})
+        await all.waitFor({timeout:120000})
+        const note=batch.page.locator('.lv-batch').getByText(text,{exact:true})
+        await note.waitFor()
+        assert.equal(await note.isVisible(),true,extra)
+        assert.equal(await all.isDisabled(),true,extra)
+        assert.equal(await batch.page.locator('.lv-batch').getByText('Проверьте предупреждения о единицах',{exact:false}).count(),0,'в пакете нет напоминания, пока кнопка неактивна')
+        await all.click({force:true})
+        assert.equal((await calls(batch.page)).filter(c=>c.path.endsWith('/releases')).length,0,extra)
+        assert.deepEqual(batch.errors,[],extra)
+      }finally{await batch.close()}
+    }
+  })
+
+  it('книга EstiMat доступна: кнопки выпуска активны, подписи причины нет; пакет напоминает о предупреждениях о единицах',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      await page.waitForFunction(()=>[...document.querySelectorAll('.lv-card button')].some(b=>b.textContent==='Сформировать выпуск'&&!b.disabled))
+      assert.equal(await btn(page,'Сформировать выпуск').isEnabled(),true)
+      assert.equal(await card(page).locator('.lv-release-reason').count(),0)
+      assert.equal(await btn(page,'Сформировать выпуск').getAttribute('aria-describedby'),null)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+    const batch=await open({route:'/tenders/tender-1?tab=pkg&sub=vor'})
+    try{
+      const all=batch.page.getByRole('button',{name:'Сформировать все',exact:true})
+      await all.waitFor({timeout:120000})
+      await batch.page.locator('.lv-batch').getByText('Проверьте предупреждения о единицах в карточках ВОР',{exact:false}).waitFor()
+      assert.equal(await all.isEnabled(),true)
+      assert.equal(await batch.page.locator('.lv-batch .lv-release-reason').count(),0)
+      assert.deepEqual(batch.errors,[])
+    }finally{await batch.close()}
+  })
+
+  it('предупреждение о единицах: в карточке до и после «Сформировать выпуск», не alert; выпуск не блокируется',async()=>{
+    const warning='В книге EstiMat 1 наименование с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: Живая штукатурка (м2, м3)'
+    const {page,errors,dialogs,close}=await open({extra:'&unitConflict=1'})
+    try{
+      await waitCard(page)
+      const note=card(page).locator('.lv-unit-warning')
+      await note.waitFor()
+      assert.equal((await note.innerText()).trim(),warning)
+      assert.equal(await note.isVisible(),true)
+      assert.equal(await note.getAttribute('role'),'note')
+      assert.equal(await card(page).getByRole('alert').count(),0,'предупреждение — не alert')
+      assert.equal(await btn(page,'Сформировать выпуск').isEnabled(),true,'предупреждение выпуск не блокирует')
+      await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases')
+      await card(page).getByText('Выпуск №2',{exact:true}).waitFor()
+      await status(page,'source').getByText('Совпадает с выпуском №2',{exact:true}).waitFor()
+      assert.equal((await note.innerText()).trim(),warning,'после выпуска предупреждение на месте')
+      assert.equal(await note.isVisible(),true)
+      assert.equal(await card(page).getByRole('alert').count(),0)
+      assert.deepEqual(dialogs,[],'предупреждение не открывает окон браузера')
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+    // Без конфликта единиц предупреждения нет.
+    const plain=await open()
+    try{
+      await waitCard(plain.page)
+      assert.equal(await card(plain.page).locator('.lv-unit-warning').count(),0)
+      assert.doesNotMatch(await card(plain.page).innerText(),/с разными единицами/)
+    }finally{await plain.close()}
+  })
+
+  it('история выпусков: у книги EstiMat — подпись «Книга EstiMat» и подсказка о шапке на дату выпуска; у прежних выпусков подписи нет',async()=>{
+    const book=await open({extra:'&generator=estimat-book-1'})
+    try{
+      await waitCard(book.page)
+      const date=await book.page.evaluate(()=>new Date().toLocaleDateString('ru-RU'))
+      const hint='Шапка книги (объект, адрес, шифры) — на '+date
+      const last=card(book.page).locator('.lv-release')
+      await last.getByText('Книга EstiMat',{exact:true}).waitFor()
+      assert.equal((await last.locator('.lv-header-hint').innerText()).trim(),hint)
+      assert.equal(await last.locator('.lv-header-hint').isVisible(),true)
+      await card(book.page).getByRole('button',{name:/^История выпусков/}).click()
+      const row=card(book.page).locator('.lv-history-row').first()
+      assert.equal(await row.getByText('Книга EstiMat',{exact:true}).isVisible(),true)
+      assert.equal((await row.locator('.lv-header-hint').innerText()).trim(),hint)
+      assert.deepEqual(book.errors,[])
+    }finally{await book.close()}
+    const old=await open()
+    try{
+      await waitCard(old.page)
+      await card(old.page).getByRole('button',{name:/^История выпусков/}).click()
+      await card(old.page).locator('.lv-history-row').first().waitFor()
+      assert.equal(await card(old.page).locator('.lv-origin,.lv-header-hint').count(),0)
+      assert.doesNotMatch(await card(old.page).innerText(),/Книга EstiMat|Шапка книги/)
+      assert.deepEqual(old.errors,[])
+    }finally{await old.close()}
+  })
+
   it('потерян ответ публикации: повторное чтение указателя и уже раскрытого обычного списка без нового POST',async()=>{
     const {page,errors,close}=await open()
     try{

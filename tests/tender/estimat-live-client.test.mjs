@@ -1,8 +1,10 @@
 import { describe,it } from 'node:test'
 import assert from 'node:assert/strict'
-import { createEstimatClient } from '../../src/api/estimatClient.js'
+import { createEstimatClient, ESTIMAT_ERROR_TEXT } from '../../src/api/estimatClient.js'
 import { mergeLiveVorTree, liveCounts, liveActions, liveSlotFromHash, liveVorHref, lastReleaseOf, canViewLivePrices,
-  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement, observedPublication, currentPublicationSignature, freshLiveLink, nextLiveExpiry, freshLiveDetail, liveBadge, sameLiveDetailState } from '../../src/utils/estimatLiveUiModel.js'
+  liveNotifications, estimateVersionFor, releaseRequestKey, finishReleaseRequest, canShowLivePrices, beginReleaseIntent, finishReleaseIntent, observeReleaseIntents, releasePointerMatches, confirmedAcknowledgement, observedPublication, currentPublicationSignature, freshLiveLink, nextLiveExpiry, freshLiveDetail, liveBadge, sameLiveDetailState,
+  releaseBookReady, releaseBookReason, estimatNameKey, estimatUnitConflicts, estimatUnitWarning, ESTIMAT_BOOK_GENERATOR_VERSION, isEstimatBookRelease,
+  releaseOriginLabel, releaseHeaderHint } from '../../src/utils/estimatLiveUiModel.js'
 import { loadEstimatNotifications } from '../../src/services/estimatLive.js'
 import { parseTabParam, tabSummaries } from '../../src/utils/tenderScreenModel.js'
 
@@ -43,13 +45,76 @@ describe('Внутренний клиент EstiMat',()=>{
     const abort=new AbortController();abort.abort()
     await assert.rejects(api.summary(id,{signal:abort.signal}),{name:'AbortError'})
   })
+
+  // Отказы выпуска из книги EstiMat: тексты по коду и деталям (details.kpRow/reason/retryAfter), только безопасные поля.
+  const refuse=async(status,body)=>{
+    const api=createEstimatClient({fetchImpl:async()=>new Response(JSON.stringify(body),{status})})
+    try{await api.createRelease(id,{expectedContentToken:'token'},{idempotencyKey:id})}catch(error){return error}
+    assert.fail('ожидался отказ')
+  }
+  it('unsupported_content: строка «КП» и причина из деталей; неверные или неполные детали — общий текст',async()=>{
+    const reasons={total_word:'начинается с «Итого» или «Всего»',digits_only:'только цифры',header_word:'содержит слово «наименование»'}
+    for(const [reason,text] of Object.entries(reasons)){
+      const error=await refuse(422,{code:'unsupported_content',error:'СЕКРЕТ',details:{kpRow:14,reason}})
+      assert.equal(error.message,`Строка 14 листа «КП»: наименование не читается кабинетом подрядчика (${text}) — измените его в EstiMat`)
+      assert.equal(error.status,422);assert.equal(error.code,'unsupported_content');assert.equal(error.unavailable,false)
+      assert.deepEqual(error.details,{reason,kpRow:14})
+    }
+    const general='Состав нельзя сохранить без искажения'
+    assert.equal(ESTIMAT_ERROR_TEXT.unsupported_content,general)
+    for(const details of [undefined,null,{},[],'строка',{kpRow:3},{reason:'total_word'},{kpRow:3,reason:'unknown_reason'},{kpRow:3,reason:'constructor'},{kpRow:3,reason:'__proto__'},
+      {kpRow:0,reason:'total_word'},{kpRow:-2,reason:'total_word'},{kpRow:1.5,reason:'total_word'},{kpRow:'7',reason:'total_word'},{kpRow:null,reason:'digits_only'},
+      {kpRow:Number.NaN,reason:'digits_only'},{kpRow:Infinity,reason:'digits_only'},{kpRow:2**60,reason:'digits_only'},{kpRow:5,reason:{total_word:1}},{kpRow:5,reason:'x'.repeat(200)}]){
+      const error=await refuse(422,{code:'unsupported_content',details})
+      assert.equal(error.message,general,JSON.stringify(details))
+      assert.ok(!('kpRow' in (error.details||{}))||Number.isSafeInteger(error.details.kpRow)&&error.details.kpRow>=1,JSON.stringify(details))
+    }
+    // Наименования и значения ячеек в ошибку не попадают: лишние поля деталей отбрасываются.
+    const error=await refuse(422,{code:'unsupported_content',details:{kpRow:9,reason:'digits_only',name:'ЯЧЕЙКА',values:['ЯЧЕЙКА']}})
+    assert.ok(!JSON.stringify(error.details).includes('ЯЧЕЙКА'));assert.ok(!error.message.includes('ЯЧЕЙКА'))
+  })
+  it('book_too_heavy, book_not_in_api, verification_failed, release_busy, release_deadline, source_too_large: тексты контракта; интеграция не «выключена»',async()=>{
+    const cases=[
+      [422,'book_too_heavy','Книга EstiMat слишком тяжела для кабинета подрядчика — разделите ВОР в EstiMat'],
+      [503,'book_not_in_api','EstiMat пока не отдаёт книгу ВОР — выпуск недоступен'],
+      [503,'verification_failed','Не удалось проверить книгу EstiMat — повторите позже'],
+      [503,'release_busy','Формируется другой выпуск — повторите позже'],
+      [503,'release_deadline','Не хватило времени сформировать выпуск — повторите позже'],
+      [413,'source_too_large','Книга или состав EstiMat больше допустимого предела — разделите ВОР в EstiMat'],
+    ]
+    for(const [status,code,text] of cases){
+      const error=await refuse(status,{code,error:'СЕКРЕТ'})
+      assert.equal(error.message,text);assert.equal(error.code,code);assert.equal(error.status,status)
+      assert.equal(error.details,null)
+      // Постоянный отказ или повтор позже — не «интеграция отключена»: экран не выключается целиком.
+      assert.equal(error.unavailable,false,code)
+    }
+    // Лишние details у кодов без разбора не меняют текст.
+    assert.equal((await refuse(503,{code:'book_not_in_api',details:{retryAfter:30}})).message,'EstiMat пока не отдаёт книгу ВОР — выпуск недоступен')
+  })
+  it('estimat_unavailable: срок из details.retryAfter (1…120 с), иначе прежний текст; интеграция остаётся «недоступной»',async()=>{
+    const error=await refuse(503,{code:'estimat_unavailable',details:{retryAfter:30}})
+    assert.equal(error.message,'EstiMat временно недоступен — повторите через 30 с')
+    assert.equal(error.unavailable,true);assert.deepEqual(error.details,{retryAfter:30})
+    assert.equal((await refuse(503,{code:'estimat_unavailable',details:{retryAfter:1}})).message,'EstiMat временно недоступен — повторите через 1 с')
+    assert.equal((await refuse(503,{code:'estimat_unavailable',details:{retryAfter:120}})).message,'EstiMat временно недоступен — повторите через 120 с')
+    for(const details of [undefined,null,{},{retryAfter:0},{retryAfter:-5},{retryAfter:121},{retryAfter:2.5},{retryAfter:'30'},{retryAfter:null}]){
+      assert.equal((await refuse(503,{code:'estimat_unavailable',details})).message,'EstiMat временно недоступен',JSON.stringify(details))
+    }
+  })
+  it('код «constructor» и подобные не берут текст из прототипа',async()=>{
+    for(const code of ['constructor','toString','hasOwnProperty','__proto__']){
+      const error=await refuse(500,{code})
+      assert.equal(error.message,'Не удалось выполнить операцию EstiMat',code)
+    }
+  })
 })
 describe('Модель живого слота',()=>{
   const token='sha256:'+'2'.repeat(64),priorToken='sha256:'+'1'.repeat(64),checked=Date.now()
   const release={releaseId:'latest',seq:2,publicationChecked:true,publicationError:null,empty:false,publishedAt:'old'}
   const link={linkId:'l',tenderId:'t',objectId:'o',current:true,state:'active',fresh:true,actuality:'changed',source:{status:'ok',hasPayload:true,contentToken:token,okAt:new Date(checked).toISOString(),intervalMultiplier:1},releasedToken:priorToken,lastReleaseId:'latest',releases:[{releaseId:'higher',seq:99},release]}
   const slot={slotId:id,name:'Корпус',estimateName:'А',targetVersion:'3',currentPublication:{publicationId:'pub',releaseId:'other',s3DocumentId:'doc',publishedAt:'now'},links:[link]}
-  const summary={tenderId:'t',objectId:'o',intervalSec:300,enabled:true,canEdit:true,publicationReady:true,publicationEnabled:true,publicationStorageReady:true,canPublish:true,canLoad:true,readOnly:false,status:'Подготовка ВОР',binding:{liveEnabled:true},slots:[slot]}
+  const summary={tenderId:'t',objectId:'o',intervalSec:300,enabled:true,canEdit:true,releaseBook:'available',publicationReady:true,publicationEnabled:true,publicationStorageReady:true,canPublish:true,canLoad:true,readOnly:false,status:'Подготовка ВОР',binding:{liveEnabled:true},slots:[slot]}
   const detail={enabled:true,intervalSec:300,tender:summary,slot,link,baseline:'ack',diff:{tokenChanged:true},content:{contentToken:token}}
   it('состав загруженных документов один раз, pointer не max seq, ссылка после F5',()=>{
     assert.deepEqual(mergeLiveVorTree(['А','Б'],[{estimate_name:'А'},{estimate_name:'Б'}],[slot,{slotId:'x',name:'Новая',links:[]}]).map(r=>[r.key,r.count]),[['live:'+id,1],['Б',1],['live:x',null]])
@@ -252,5 +317,90 @@ describe('Модель живого слота',()=>{
     assert.deepEqual(calls,[null,'n'])
     const mapped=liveNotifications(got,['o']);assert.equal(mapped.length,1);assert.equal(mapped[0].key,'estimat_vor:'+id+':meta');assert.doesNotMatch(JSON.stringify(mapped),/prices|secret/)
     assert.equal(liveNotifications(got,['other']).length,0)
+  })
+  it('releaseBook: «Сформировать выпуск» только при available; причина — отдельной подписью, поля нет — как «не проверено»',()=>{
+    const get=(over={},summaryOver={})=>liveActions({summary:{...summary,...summaryOver},slot,link,detail,canEdit:true,...over})
+    assert.equal(releaseBookReady(summary),true);assert.equal(releaseBookReason(summary),null)
+    assert.equal(get().release,true);assert.equal(get().releaseBookNote,null)
+    const notInApi='EstiMat пока не отдаёт книгу ВОР',unknown='Не удалось проверить, отдаёт ли EstiMat книгу ВОР'
+    for(const [releaseBook,text] of [['not_in_api',notInApi],['unknown',unknown],['что-то новое',unknown],[null,unknown],[undefined,unknown],['',unknown]]){
+      const result=get({},{releaseBook})
+      assert.equal(result.release,false,String(releaseBook));assert.equal(result.releaseBookNote,text,String(releaseBook))
+      assert.equal(releaseBookReady({...summary,releaseBook}),false);assert.equal(releaseBookReason({...summary,releaseBook}),text)
+      // Книга не влияет на остальные действия: принятие, публикация и загрузка готового выпуска работают.
+      assert.equal(result.acknowledge,true);assert.equal(result.publish,true);assert.equal(result.load,true)
+    }
+    const old=(({releaseBook,...rest})=>rest)(summary)
+    assert.equal(get({},{releaseBook:undefined}).release,false)
+    assert.equal(liveActions({summary:old,slot,link,detail,canEdit:true}).releaseBookNote,unknown)
+    assert.equal(releaseBookReason(null),unknown)
+    // Подпись причины — только когда выпуск остановила именно книга: нет прав, устаревшая деталь, замороженная связь — подписи нет.
+    const blocked={releaseBook:'not_in_api'}
+    assert.equal(get({canEdit:false},blocked).releaseBookNote,null)
+    assert.equal(get({link:{...link,fresh:false}},blocked).releaseBookNote,null)
+    assert.equal(get({link:{...link,state:'frozen',current:false}},blocked).releaseBookNote,null)
+    assert.equal(get({},{...blocked,readOnly:true}).releaseBookNote,null)
+    assert.equal(get({},{...blocked,enabled:false}).releaseBookNote,null)
+  })
+  it('версия выпуска «estimat-book-1»: подпись «Книга EstiMat» и подсказка о шапке; у прежних выпусков подписи нет',()=>{
+    assert.equal(ESTIMAT_BOOK_GENERATOR_VERSION,'estimat-book-1')
+    assert.equal(isEstimatBookRelease({generatorVersion:'estimat-book-1'}),true)
+    assert.equal(releaseOriginLabel({generatorVersion:'estimat-book-1'}),'Книга EstiMat')
+    assert.equal(releaseHeaderHint({generatorVersion:'estimat-book-1'},'21.12.2026'),'Шапка книги (объект, адрес, шифры) — на 21.12.2026')
+    assert.equal(releaseHeaderHint({generatorVersion:'estimat-book-1'},''),null)
+    for(const old of [{generatorVersion:'estimat-vor-1'},{generatorVersion:'ESTIMAT-BOOK-1'},{generatorVersion:'estimat-book-2'},{generatorVersion:null},{},null,undefined]){
+      assert.equal(isEstimatBookRelease(old),false);assert.equal(releaseOriginLabel(old),null);assert.equal(releaseHeaderHint(old,'21.12.2026'),null)
+    }
+  })
+  describe('предупреждение о единицах',()=>{
+    const work=(description,unit,materials=[])=>({description,unit,materials})
+    const mat=(description,unit)=>({description,unit})
+    it('ключ наименования: trim, схлопнутые пробелы и NBSP, нижний регистр; «ё» не сводится к «е»',()=>{
+      assert.equal(estimatNameKey('  Штукатурка \u00a0  стен\t'),'штукатурка стен')
+      assert.equal(estimatNameKey('ШТУКАТУРКА стен'),estimatNameKey('штукатурка\u00a0стен'))
+      assert.notEqual(estimatNameKey('Ёлка'),estimatNameKey('Елка'))
+      assert.equal(estimatNameKey(null),'');assert.equal(estimatNameKey(undefined),'');assert.equal(estimatNameKey('  \u00a0 '),'')
+    })
+    it('нет разных единиц — предупреждения нет; нет состава — тоже',()=>{
+      assert.equal(estimatUnitWarning({rows:[work('Окраска','м2',[mat('Краска','л')]),work('Штукатурка','м2')]}),null)
+      for(const empty of [null,undefined,{},{rows:null},{rows:[]},{rows:[{}]}])assert.equal(estimatUnitWarning(empty),null)
+      // Те же единицы в другом написании и регистре — одна единица.
+      assert.equal(estimatUnitWarning({rows:[work('Окраска','м2'),work('окраска','  М2 '),work('ОКРАСКА','м2')]}),null)
+      assert.equal(estimatUnitWarning({rows:[work('Окраска','м²'),work('Окраска','м2')]}),null)
+    })
+    it('работы и материалы — раздельно: одинаковое наименование работы и материала не конфликт',()=>{
+      const content={rows:[work('Грунтовка','м2',[mat('Грунтовка','л')]),work('Окраска','м2',[mat('Краска','л')])]}
+      assert.equal(estimatUnitWarning(content),null)
+      assert.deepEqual(estimatUnitConflicts({rows:[work('Окраска','м2',[mat('Краска','л'),mat('краска','кг')])]}).map(c=>[c.kind,c.name,c.units]),[['material','Краска',['л','кг']]])
+    })
+    it('ключ по EstiMat: регистр, пробелы и NBSP сводят написания; «ё» и «е» — разные наименования',()=>{
+      const same=estimatUnitConflicts({rows:[work('Штукатурка стен','м2'),work('  штукатурка\u00a0\u00a0СТЕН','м3')]})
+      assert.deepEqual(same,[{kind:'work',name:'Штукатурка стен',units:['м2','м3']}])
+      assert.deepEqual(estimatUnitConflicts({rows:[work('Ёлка','шт'),work('Елка','м')]}),[])
+    })
+    it('текст: число наименований, примеры «наименование (ед1, ед2)», склонение; пустые наименования пропускаются',()=>{
+      assert.equal(estimatUnitWarning({rows:[work('Окраска','м2'),work('Окраска','м3')]}),
+        'В книге EstiMat 1 наименование с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: Окраска (м2, м3)')
+      assert.equal(estimatUnitWarning({rows:[work('А','м'),work('А','кг'),work('Б','м',[mat('В','л')]),work('Б','шт',[mat('в','кг'),mat('в','л')])]}),
+        'В книге EstiMat 3 наименования с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: А (м, кг); Б (м, шт); В (л, кг)')
+      // Пустое наименование (в т.ч. из пробелов и NBSP) в справочник книги не попадает; пустая единица — отдельное значение.
+      assert.equal(estimatUnitWarning({rows:[work('','м'),work('  ','кг'),work('\u00a0','шт'),work(null,'л'),work(undefined,'м2')]}),null)
+      assert.equal(estimatUnitWarning({rows:[work('Бетон','м3'),work('Бетон','')]}),
+        'В книге EstiMat 1 наименование с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: Бетон (м3, без ед.)')
+      assert.equal(estimatUnitWarning({rows:[work('Бетон',null),work('Бетон',undefined),work('Бетон','  ')]}),null)
+    })
+    it('до 5 примеров, остальное — «и ещё M»; порядок — по первому появлению, сначала работы, затем материалы',()=>{
+      const rows=[]
+      for(const n of [1,2,3,4,5,6,7])rows.push(work(`Работа ${n}`,'м'),work(`Работа ${n}`,'кг'))
+      const text=estimatUnitWarning({rows})
+      assert.equal(text,'В книге EstiMat 7 наименований с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: Работа 1 (м, кг); Работа 2 (м, кг); Работа 3 (м, кг); Работа 4 (м, кг); Работа 5 (м, кг); и ещё 2')
+      assert.doesNotMatch(text,/Работа 6|Работа 7/)
+      const exactlyFive=estimatUnitWarning({rows:rows.slice(0,10)})
+      assert.equal((exactlyFive.match(/\(м, кг\)/g)||[]).length,5);assert.doesNotMatch(exactlyFive,/и ещё/)
+      const mixed=estimatUnitWarning({rows:[work('Окраска','м2',[mat('Краска','л'),mat('Краска','кг')]),work('Окраска','м3')]})
+      assert.equal(mixed,'В книге EstiMat 2 наименования с разными единицами — справочник книги оставит одну, первую по порядку листа «КП»: Окраска (м2, м3); Краска (л, кг)')
+      const eleven=[];for(let n=1;n<=11;n++)eleven.push(work(`Р${n}`,'м'),work(`Р${n}`,'кг'))
+      assert.match(estimatUnitWarning({rows:eleven}),/^В книге EstiMat 11 наименований с разными единицами .*; и ещё 6$/)
+    })
   })
 })

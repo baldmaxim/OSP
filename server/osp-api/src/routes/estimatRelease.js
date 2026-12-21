@@ -22,12 +22,11 @@ const ITEM = z.object({ linkId: ID, slotId: ID, tenderId: ID, objectId: ID, tend
 const PAGE = z.object({ items: z.array(ITEM).max(100), nextCursor: ID.nullable() })
 const fail = code=>new EstimatReleaseError(code)
 const problem = (reply,code,status,error,details)=>reply.code(status).send({code,error,...(details ? {details} : {})})
+// Наружу — только код, текст и поля details из белого списка кода (их отбирает сам EstimatReleaseError), заголовок Retry-After.
 function safeRefusal(reply,err) {
-  const known=err instanceof EstimatReleaseError ? new EstimatReleaseError(err.code) : fail('estimat_unavailable')
-  const details=known.code==='source_changed'&&isEstimatContentToken(err?.details?.currentContentToken)
-    ? {currentContentToken:err.details.currentContentToken} : undefined
+  const known=err instanceof EstimatReleaseError ? new EstimatReleaseError(err.code,err.details) : fail('estimat_unavailable')
   if(known.retryAfter)reply.header('Retry-After',String(known.retryAfter))
-  return problem(reply,known.code,known.status,known.message,details)
+  return problem(reply,known.code,known.status,known.message,known.details)
 }
 const noSchema=err=>err?.noSchema===true || ESTIMAT_NO_SCHEMA_CODES.includes(err?.code) || ESTIMAT_NO_SCHEMA_CODES.includes(err?.cause?.code)
 
@@ -35,9 +34,11 @@ export function registerEstimatRelease(app,{estimat,db,isReadOnly,now=Date.now,o
   const {capability,release,abortSignal,config}=estimat
   const canWrite=()=>!abortSignal.aborted&&!isReadOnly()&&capability.active()&&capability.releaseSchemaReady()
   const alive=({signal,deadlineAt})=>!signal.aborted&&performance.now()<deadlineAt
-  const assertCreate=(dbOptions,requiresStorage)=>{
+  // book — только новая работа выпуска: ACK и повтор по ключу (read-only replay) книги EstiMat не требуют.
+  const assertCreate=(dbOptions,requiresStorage,{book=false}={})=>{
     if(!alive(dbOptions)||!canWrite())throw fail('integration_disabled')
     if(requiresStorage&&!estimat.releaseStorageReady?.())throw fail('storage_unavailable')
+    if(book&&!capability.bookAvailable?.())throw fail('book_not_in_api')
   }
   async function checkRelease(dbOptions) {
     if(!alive(dbOptions)||!release)throw fail('integration_disabled')
@@ -100,7 +101,7 @@ export function registerEstimatRelease(app,{estimat,db,isReadOnly,now=Date.now,o
     // Сначала точный read-only replay; ядро вызывает assertCreate только
     // при новой работе, в том числе после ожидания пула/ресурса.
     const result=await release.formRelease(who,id,{expectedContentToken:body.expectedContentToken,batchId:body.batchId??null,idempotencyKey:key.data,
-      ...dbOptions,assertCreate:()=>assertCreate(dbOptions,true)})
+      ...dbOptions,assertCreate:()=>assertCreate(dbOptions,true,{book:true})})
     // Полученный результат атомарной записи не превращаем в отказ из-за
     // позднего таймера/барьера. Повтор ключа возвращает сохранённый ответ.
     return reply.code(result.httpStatus).send(result.body)

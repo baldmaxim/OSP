@@ -261,17 +261,3 @@ button.srd-tree-name:focus-visible { outline: 2px solid var(--primary-color); ou
 
 /* Сообщение уходит из-под шапки телефона (мобильная полоса меню — fixed, 52px), когда страница прокручивается к нему. */
 .srd-notice { scroll-margin-top: 4rem; }
-
-/* Полоса над реестром (В-7): данные Signal обновлялись давно — сверка может быть устаревшей. Жёлтая, как «внимание». */
-.srd-stale {
-  margin: 0.375rem 0;
-  padding: 0.375rem 0.625rem;
-  border: 1px solid color-mix(in srgb, #ca8a04 55%, transparent);
-  border-left-width: 3px;
-  border-radius: 6px;
-  background: color-mix(in srgb, #eab308 12%, var(--bg-secondary));
-  color: var(--text-primary);
-  font-size: 0.8125rem;
-  line-height: 1.125rem;
-  overflow-wrap: anywhere;
-}

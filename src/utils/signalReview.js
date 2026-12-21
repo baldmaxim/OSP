@@ -1,4 +1,4 @@
-// «Signal» в реестре договоров: состояния значка, подписи, причины и итоги сверки. Чистые функции — без запросов и разметки
+// «Signal» в договорах: состояния сверки, подписи, причины и итоги сверки. Чистые функции — без запросов и разметки
 // (tests/contracts/signal-review.test.mjs). Состояния и причины считает сервер (раздел 1 спецификации волны исправлений,
 // server/osp-api/src/lib/signalMatch.js): здесь только русские подписи и разбор ответов. Чужих имён, путей и счётчиков в
 // подписях нет — только общая причина.
@@ -6,13 +6,8 @@
 // Те же восемь состояний, что у сервера (STATES): accepted — «ссылка принята, номер в папке не найден» (В-1).
 export const SIGNAL_STATES = ['none', 'suggested', 'verified', 'accepted', 'unverified', 'attention', 'missing', 'conflict']
 
-// «Сверка Signal» (один переключатель): предложение, противоречие, папка или файл не виден, файл удалён. Зелёные состояния
-// (verified, accepted, unverified) и «ожидает» (pending) — не здесь.
-export const REVIEW_STATES = ['suggested', 'conflict', 'attention', 'missing']
-// Жёлтый «!»: ссылка есть, но с ней что-то не так.
+// Состояния с замечанием: ссылка есть, но с ней что-то не так.
 export const WARN_STATES = ['conflict', 'attention', 'missing']
-
-export const isReviewState = (state) => REVIEW_STATES.includes(state)
 
 // Подпись состояния без подсказки сервера (tip): цвет — не единственный носитель смысла.
 export const STATE_LABEL = {
@@ -67,7 +62,7 @@ export const REASON_TEXT = {
 }
 export const reasonText = (code) => REASON_TEXT[code] || ''
 
-// Подпись значка по паре «состояние : причина», когда подсказки сервера (tip) нет (метка только что слита из ответа решения или
+// Подпись состояния по паре «состояние : причина», когда подсказки сервера (tip) нет (метка только что слита из ответа решения или
 // /match, перезагрузка меток ещё не пришла). Противоречие называет причину; иначе — подпись состояния.
 const REASON_LABEL = {
   'attention:file_not_visible': 'Signal: файл не виден в Signal',
@@ -130,36 +125,6 @@ export function softWarningText(code) {
 export const isCurrentConfirmable = (state, reason = null) =>
   state === 'accepted' || (state === 'attention' && isSoftReason(reason))
 
-// Значок Signal. look: 'plain' — как без Signal (зелёный/красный по заполненности ссылки; сюда же accepted и unverified),
-// 'suggest' — красный с синей точкой, 'warn' — жёлтый с «!». Метки нет — 'plain', значок ровно как раньше.
-export function markLook(mark) {
-  if (!mark) return 'plain'
-  if (mark.state === 'suggested') return 'suggest'
-  if (WARN_STATES.includes(mark.state)) return 'warn'
-  return 'plain'
-}
-
-// Подпись значка: подсказка сервера (tip) или подпись состояния; ссылка — второй строкой. review — нажатие откроет сверку.
-export function markTitle(mark, { link = '', canReview = false, canAdd = false } = {}) {
-  const base = mark.tip || stateLabel(mark.state, mark.reason)
-  const hint = canReview ? ' — нажмите, чтобы сверить' : (canAdd && !link ? ' — нажмите, чтобы указать' : '')
-  return `${base}${hint}${link ? `\n${link}` : ''}`
-}
-
-// Метки, которые попадают в «Сверку Signal»: Map id → метка (или массив меток) → Set id.
-export function signalReviewIds(marks) {
-  const out = new Set()
-  if (!marks) return out
-  const list = marks instanceof Map ? marks.values() : marks
-  for (const m of list) if (m && m.id && !m.pending && isReviewState(m.state)) out.add(m.id)
-  return out
-}
-
-// Метка «ссылка не сверялась» (С-9): ставится сразу после правки ссылки человеком, до ответа сервера; сбой сверки её не сбрасывает.
-export function pendingMark(id) {
-  return { id, state: 'unverified', reason: 'pending', pending: true, tip: stateLabel('unverified', 'pending'), hasCandidate: false }
-}
-
 // Сообщение после сохранения (Р8) по ответу /match для одного документа: { kind, text, path } или null (ничего не нашлось).
 export function matchNotice(item) {
   if (!item) return null
@@ -173,11 +138,6 @@ export function matchNotice(item) {
     return { kind: 'warn', text: `Signal: ${why} — проверьте` }
   }
   return null
-}
-
-// Метка из ответа /match: в реестре сразу виден значок нового состояния (подсказку пришлёт следующая загрузка меток).
-export function markFromMatch(item) {
-  return { id: item.id, state: item.state, reason: item.reason ?? null, pending: false, tip: '', hasCandidate: !!item.hasCandidate }
 }
 
 // Итог сверки импорта (Ф5, В-9): три непересекающиеся группы по уникальным id успешно созданных документов.
@@ -214,16 +174,6 @@ export function summaryTitle(s) {
   const parts = Object.keys(STATE_SHORT).filter((k) => s.byState[k]).map((k) => `${STATE_SHORT[k]}: ${s.byState[k]}`)
   if (s.unanswered) parts.push(`нет ответа сервера: ${s.unanswered}`)
   return `Всего документов: ${s.total}${parts.length ? ` · ${parts.join(' · ')}` : ''}`
-}
-
-// Полоса над реестром (В-7): данные Signal устарели. dataAt — наименьшее время данных включённых корней (status.dataAt, ISO).
-// Дата — по Москве, как подсказки сервера; formatter — ruDateTime (передаётся, чтобы модуль остался без зависимостей).
-export function staleNotice(status, formatDateTime) {
-  if (!status || status.enabled !== true || status.stale !== true) return ''
-  const at = status.dataAt ? formatDateTime(status.dataAt) : ''
-  return at
-    ? `Данные Signal обновлялись ${at} — сверка может быть устаревшей`
-    : 'Данные Signal давно не обновлялись — сверка может быть устаревшей'
 }
 
 // Ключи идемпотентности окна сверки — по одному на попытку «действие + папка»: повтор той же попытки (после потерянного ответа

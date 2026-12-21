@@ -1,0 +1,1 @@
+{"error":"database_busy","message":"Портал сейчас выполняет предельное число тяжёлых операций. Повторите через несколько секунд","failureClass":"capacity","recovery":{"strategy":"retry_new_key","sameIdempotencyKey":false,"retryAfterSec":5,"maxAttempts":3},"requestId":"req-r","details":{"reason":"queue_full"}}

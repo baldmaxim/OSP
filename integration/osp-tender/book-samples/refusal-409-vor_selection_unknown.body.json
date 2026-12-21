@@ -1,0 +1,1 @@
+{"error":"vor_selection_unknown","message":"У ВОР нет сохранённого отбора: состав не определён. Пересохраните отбор ВОР в портале","failureClass":"business_rule","recovery":{"strategy":"escalate_to_human","sameIdempotencyKey":false},"requestId":"req-p"}

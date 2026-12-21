@@ -9,6 +9,12 @@
 // Шапки ищутся по словам (как у расценки снабжением): «Наименование» + «Объём / Кол-во / Расход» (+ «Ед. изм.»);
 // у «КП» — ещё «КОД». Нет отдельного листа «Материалы» или «Работы» — позиции этого вида складываются из «КП».
 // Объём материала в «КП» — «Общий расход» (объём работы × коэффициент), работы — «Объём по виду работ».
+// Заголовок, который начинается с «Коэф.» / «К-т» («Коэф. расхода по материалу» — в книге EstiMat колонка H, рядом с количеством материала
+// в G «Объём по виду работ/ материалов»), — не расход, а отдельное поле factor: колонка попадает в columns (её результаты формул
+// при заполнении остаются), но в разборе объёма не участвует. У материала книги EstiMat объём — всегда G; прежде такой заголовок
+// принимался за «Общий расход», и в малой книге (меньше трёх материалов с обоими числами) объёмом материала становился
+// коэффициент (1,05; 2). Книги отдела с «Общий расход» читаются как раньше; «Общий расход (с коэффициентом потерь)» — по-прежнему
+// расход (заголовок не с «Коэф.» / «К-т»).
 //
 // Цена подрядчика одна на позицию тендера: вид (материал / работа) + наименование (normName) + ед. изм.
 // (normUnit). Так же их хранит база (tender_bid_rates: kind, item_key, unit_key).
@@ -48,6 +54,9 @@ function kpHeaderKind(text) {
   if (/наименован/.test(t)) return { field: 'name', rank: 1 }
   if (/^ед\.?(\s|$)|ед\.?\s*изм|единиц/.test(t)) return { field: 'unit', rank: 1 }
   if (/цена|стоимост|расценк|сумм/.test(t)) return null
+  // «Коэф. расхода по материалу», «К-т расхода» — до «расход»: коэффициент не количество (см. шапку файла). Только заголовок,
+  // начинающийся с «коэф» / «к-т»: «Общий расход с учётом коэф.» остаётся расходом, «Объём с коэф. запаса» — объёмом.
+  if (/^(коэф|к-т)/.test(t)) return { field: 'factor', rank: 1 }
   if (/расход/.test(t)) return { field: 'consumption', rank: 1 }
   if (/объ[её]м|кол-?во|количеств/.test(t)) return { field: 'volume', rank: 1 }
   return null
@@ -62,7 +71,8 @@ const cellValue = (ws, r, c) => {
 
 export const HEADER_SCAN_ROWS = 40
 
-// Шапка «КП»: { headerRow (1-based), columns: { num, code, name, unit, volume, consumption } } | null.
+// Шапка «КП»: { headerRow (1-based), columns: { num, code, name, unit, volume, consumption, factor } } | null.
+// factor — колонка «Коэф. расхода»: в объёме не участвует, нужна, чтобы заполнение книги не трогало результаты её формул.
 export function detectKpColumns(ws) {
   const range = sheetRange(ws)
   if (!range) return null
@@ -78,7 +88,7 @@ export function detectKpColumns(ws) {
         headerRow: r + 1,
         columns: {
           num: found.num ?? null, code: found.code, name: found.name, unit: found.unit ?? null,
-          volume: found.volume ?? null, consumption: found.consumption ?? null,
+          volume: found.volume ?? null, consumption: found.consumption ?? null, factor: found.factor ?? null,
         },
       }
     }
@@ -106,6 +116,18 @@ export function consumptionIsFactor(pairs) {
   return factors / both.length >= 0.8
 }
 
+// Почему строку «КП» с таким наименованием читатель пропускает: 'total_word' («Итого…», «Всего…»), 'digits_only' (строка
+// номеров колонок под шапкой: 1 | 2 | 3 …), 'header_word' (повтор шапки — слово «наименование»); иначе null. name — уже
+// очищенное clean() наименование. Это правила листа «КП»: по ним читает разбор «КП» и проверка книги EstiMat (отказ называет
+// причину). У читателя списков «Материалы» / «Работы» свои копии тех же правил (vorMaterialsSheet.js, parseMaterialsSheet: «Итого»,
+// цифры, повтор шапки, плюс правило раздела — нет ед. изм. и объёма): они не объединены, правка здесь списков не меняет.
+export function kpSkipReason(name) {
+  if (TOTAL_ROW.test(name.toLowerCase())) return 'total_word'
+  if (/^\d+$/.test(name)) return 'digits_only'
+  if (kpHeaderKind(name)?.field === 'name') return 'header_word'
+  return null
+}
+
 // Строки «КП» по шапке: [{ type: 'section' | 'work' | 'material', num, code, name, unit, volume, row }].
 // Таблица кончается первой строкой «Итого / Всего» после позиций: дальше — условия и анкета, это не ВОР.
 export function parseKpSheet(ws, det = detectKpColumns(ws)) {
@@ -117,13 +139,10 @@ export function parseKpSheet(ws, det = detectKpColumns(ws)) {
   for (let r = det.headerRow; r <= range.e.r; r++) {
     const name = clean(cellValue(ws, r, col.name))
     if (!name) continue
-    if (TOTAL_ROW.test(name.toLowerCase())) {
-      if (items > 0) break
-      out.skipped += 1
-      continue
-    }
-    // Строка номеров колонок под шапкой (1 | 2 | 3 …) и повтор шапки.
-    if (/^\d+$/.test(name) || kpHeaderKind(name)?.field === 'name') { out.skipped += 1; continue }
+    const skip = kpSkipReason(name)
+    if (skip === 'total_word' && items > 0) break
+    // «Итого» до позиций, строка номеров колонок под шапкой и повтор шапки — пропуск.
+    if (skip) { out.skipped += 1; continue }
     const code = clean(cellValue(ws, r, col.code))
     const unit = clean(cellValue(ws, r, col.unit))
     const volume = parseVolume(cellValue(ws, r, col.volume))
