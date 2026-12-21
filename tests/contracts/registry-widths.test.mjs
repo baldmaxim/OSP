@@ -9,7 +9,12 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+// Наборы объявляют два файла: базовый и плотный (он выигрывает). Остальные CSS страницы объявлять ширины <col> не должны вовсе.
 const FILES = ['src/components/ContractRegistry.css', 'src/components/ContractRegistryPolish.css']
+// Все CSS, которые подключает страница реестра (по импортам ContractsPage.jsx): правило ширины в любом из них браузер применит к <col>
+// реестра — последним подключается ContractRegistryExpanded.css, за ним рабочий слой workUi.css.
+const PAGE_CSS = [...fs.readFileSync(path.join(ROOT, 'src/pages/ContractsPage.jsx'), 'utf8').matchAll(/^import '(\.\.\/[^']+\.css)'/gm)]
+  .map((m) => path.posix.join('src/pages', m[1]))
 
 // Объявленные набором столбцы, %. Столбцы, которых в наборе нет (они не рендерятся), не объявлены.
 const WANT = {
@@ -29,8 +34,9 @@ function rules(css) {
     body: m[2].replace(/\s+/g, ' ').trim(),
   }))
 }
-// Правило ширины <col> реестра: в каком-то селекторе есть `col.cg-…`, в теле — `width:` (в том числе min-/max-).
-const colWidthRules = (css) => rules(css).filter((r) => r.selectors.some((x) => /col\.cg-/.test(x)) && /width\s*:/.test(r.body))
+// Правило ширины <col> реестра: в каком-то селекторе есть класс столбца `.cg-…` (с `col` или без него: браузер применит и `.cg-work`), в теле —
+// `width:` (в том числе min-/max-).
+const colWidthRules = (css) => rules(css).filter((r) => r.selectors.some((x) => /\.cg-[a-z]/.test(x)) && /width\s*:/.test(r.body))
 // Допустимое правило: ровно один селектор `.contracts-table-compact[.is-narrow][.is-compact] col.cg-<имя>` и тело `width: N%;`.
 const KNOWN = /^\.contracts-table-compact((?:\.is-narrow)?(?:\.is-compact)?) col\.cg-([a-z]+)$/
 const isKnown = (r) => r.selectors.length === 1 && KNOWN.test(r.selectors[0]) && /^width: [\d.]+%;?$/.test(r.body)
@@ -60,10 +66,18 @@ describe('ширины столбцов реестра договоров', () =
     })
   }
 
-  it('других правил ширины у <col> реестра нет: ни плотных переопределений, ни списков селекторов, ни столбца «Изменяемый документ» (cg-parent)', () => {
-    for (const file of FILES) {
+  it('страница подключает ожидаемые CSS: оба файла наборов и ContractRegistryExpanded.css (он — последним из файлов реестра)', () => {
+    for (const file of [...FILES, 'src/components/ContractRegistryExpanded.css', 'src/styles/workUi.css']) assert.ok(PAGE_CSS.includes(file), `${file} не найден среди импортов: ${PAGE_CSS.join(', ')}`)
+    assert.ok(PAGE_CSS.indexOf('src/components/ContractRegistryExpanded.css') > PAGE_CSS.indexOf('src/components/ContractRegistryPolish.css'))
+    for (const f of PAGE_CSS) assert.ok(fs.existsSync(path.join(ROOT, f)), `${f}: файла нет`)
+  })
+
+  it('других правил ширины столбцов реестра нет ни в одном CSS страницы: ни плотных переопределений, ни списков селекторов, ни `.cg-…` без `col`, ни столбца «Изменяемый документ» (cg-parent)', () => {
+    for (const file of PAGE_CSS) {
       const css = fs.readFileSync(path.join(ROOT, file), 'utf8')
-      const stray = colWidthRules(css).filter((r) => !isKnown(r)).map((r) => `${r.selectors.join(', ')} { ${r.body} }`)
+      // Допустимое правило — только в двух файлах наборов; в остальных CSS страницы ширин столбцов нет вовсе.
+      const allowed = (r) => FILES.includes(file) && isKnown(r)
+      const stray = colWidthRules(css).filter((r) => !allowed(r)).map((r) => `${r.selectors.join(', ')} { ${r.body} }`)
       assert.deepEqual(stray, [], `${file}: правила ширины вне четырёх наборов`)
       assert.ok(!/cg-parent/.test(css), `${file}: cg-parent`)
     }
@@ -86,5 +100,13 @@ describe('ширины столбцов реестра договоров', () =
 
     const minWidth = `${css}\n.contracts-table-compact.is-compact col.cg-work {\n  min-width: 10%;\n}\n`
     assert.equal(colWidthRules(minWidth).filter((r) => !isKnown(r)).length, 1, 'min-width у <col> — тоже «чужое» правило')
+
+    // Браузер применит и класс столбца без `col`: плотное переопределение с префиксом страницы, правило в файле, где наборов нет.
+    const noCol = `${css}\n.contracts-page-v2 .contracts-table-compact .cg-work { width: 40%; }\n`
+    assert.equal(colWidthRules(noCol).filter((r) => !isKnown(r)).length, 1, '`.cg-work` без `col` — «чужое» правило')
+    const inExpanded = fs.readFileSync(path.join(ROOT, 'src/components/ContractRegistryExpanded.css'), 'utf8')
+      + '\n.contracts-table-compact col.cg-work { width: 20%; }\n.contracts-table .cg-ds { width: 25%; }\n'
+    // В файле без наборов нет допустимых правил: оба — «чужие» (допустимость решает не форма правила, а файл).
+    assert.equal(colWidthRules(inExpanded).length, 2, 'правила ширины в ContractRegistryExpanded.css видны разбору')
   })
 })
