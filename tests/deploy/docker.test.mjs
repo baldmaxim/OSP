@@ -777,16 +777,19 @@ describe('site.conf: у каждого location ^~ /api — защиты /api/ (
       for (; i < body.length && depth > 0; i++) depth += body[i] === '{' ? 1 : body[i] === '}' ? -1 : 0
       others.push({ name: `${head[1] ?? ''} ${head[2]}`.trim(), statements: [...body.slice(0, i - 1).matchAll(/([^;{}]+?)\s*(;|\{[^{}]*\})/g)].map((m) => (m[1] + (m[2] === ';' ? '' : ` ${m[2]}`)).replace(/\s+/g, ' ').trim()) })
     }
-    assert.deepEqual(others.map((o) => o.name).sort(), ['= /api', '= /api/counterparties/v1/imports'].sort())
+    assert.deepEqual(others.map((o) => o.name).sort(), ['= /api', '= /api/counterparties/v1/imports', '= /api/counterparty-focus/imports'].sort())
     const deny = others.find((o) => o.name === '= /api')
     assert.deepEqual(deny.statements, ['return 404'], '/api без косой черты — не API: только отказ, в osp-api он не идёт')
-    const upload = others.find((o) => o.name === '= /api/counterparties/v1/imports')
-    for (const need of COMMON) assert.ok(upload.statements.includes(need), `${upload.name}: нет «${need}»`)
-    assert.equal(upload.statements.filter((s) => s.startsWith('limit_req zone=osp_api ')).length, 1)
-    assert.ok(upload.statements.includes('limit_req_status 429'))
-    assert.deepEqual(upload.statements.filter((s) => /^(?:proxy_hide_header|add_header) Cache-Control\b/i.test(s)).sort(), [...NO_STORE].sort(), `${upload.name}: no-store ровно один`)
-    // Для точного блока отличия от /api/ перечислены в tests/deploy/counterparties-import-nginx.test.mjs (25m, поток, свои таймауты).
-    assert.deepEqual(directive(upload.statements, 'client_max_body_size'), ['client_max_body_size 25m'])
+    // Два пути загрузки: внешний API по ключу и сотрудник портала по сессии (этап 3) — одинаковые блоки.
+    for (const name of ['= /api/counterparties/v1/imports', '= /api/counterparty-focus/imports']) {
+      const upload = others.find((o) => o.name === name)
+      for (const need of COMMON) assert.ok(upload.statements.includes(need), `${upload.name}: нет «${need}»`)
+      assert.equal(upload.statements.filter((s) => s.startsWith('limit_req zone=osp_api ')).length, 1)
+      assert.ok(upload.statements.includes('limit_req_status 429'))
+      assert.deepEqual(upload.statements.filter((s) => /^(?:proxy_hide_header|add_header) Cache-Control\b/i.test(s)).sort(), [...NO_STORE].sort(), `${upload.name}: no-store ровно один`)
+      // Для точного блока отличия от /api/ перечислены в tests/deploy/counterparties-import-nginx.test.mjs (25m, поток, свои таймауты).
+      assert.deepEqual(directive(upload.statements, 'client_max_body_size'), ['client_max_body_size 25m'])
+    }
   })
 
   for (const [name, want] of Object.entries(EXPECTED)) {
