@@ -1,5 +1,5 @@
-/* Окно правки трёх путей договора или ДС (DocPathsPopover.jsx): папка, Signal, Larix.CPM. Одно окно и у значков путей реестра
-   (DocLinkMarks), и у кнопки «Изменить пути» в карточке договора. */
+/* Окно правки трёх путей договора или ДС (DocPathsPopover.jsx): папка, Signal, Larix.CPM. Открывает его кнопка «Изменить пути»
+   в карточке договора. */
 /* Окно правки путей. */
 .apop.dlm-pop { width: 26rem; }
 .dlm-pop-title { margin: 0 0 0.5rem; font-size: 0.8125rem; font-weight: 600; color: var(--text-primary); }

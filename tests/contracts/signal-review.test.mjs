@@ -5,29 +5,17 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   CANDIDATE_FLAG_TEXT, CANDIDATE_REASON_TEXT, REASON_TEXT, SIGNAL_STATES, STATE_LABEL, STATE_SHORT, WARN_STATES, candidateFlagText,
-  attemptKeys, candidateReasonText, hasBuildingWarning, hasSoftWarning, isCurrentConfirmable, isSoftReason, softWarningText, markLook, markTitle, matchNotice,
+  attemptKeys, candidateReasonText, hasBuildingWarning, hasSoftWarning, isCurrentConfirmable, isSoftReason, softWarningText, matchNotice,
   reasonText, stateLabel, summarizeMatch, summaryLine, summaryTitle,
 } from '../../src/utils/signalReview.js'
 import { MATCH_FLAGS, MATCH_REASONS, REASONS, STATES, STATE_REASONS } from '../../server/osp-api/src/lib/signalMatch.js'
 import { SIGNAL_DISABLED, SignalApiError, createSignalClient, newIdempotencyKey } from '../../src/api/signalClient.js'
 
-describe('значок и подписи', () => {
-  it('вид значка: предложение — красный с точкой, противоречие / не видна / удалён — жёлтый, остальное (в том числе «принята») — как без Signal', () => {
-    assert.equal(markLook(null), 'plain')
-    assert.equal(markLook({ state: 'suggested' }), 'suggest')
-    for (const state of ['conflict', 'attention', 'missing']) assert.equal(markLook({ state }), 'warn', state)
-    for (const state of ['none', 'verified', 'accepted', 'unverified', 'нет такого']) assert.equal(markLook({ state }), 'plain', state)
+describe('состояния и подписи', () => {
+  it('состояния с замечанием — противоречие, папка не видна, файл удалён; остальные подписи начинаются с «Signal: »', () => {
     assert.deepEqual(WARN_STATES, ['conflict', 'attention', 'missing'])
-  })
-
-  it('подпись: подсказка сервера или подпись состояния; ссылка — второй строкой; призыв — по праву', () => {
-    assert.equal(markTitle({ state: 'suggested', tip: 'Signal: предложена папка А / Б' }, { canReview: true }), 'Signal: предложена папка А / Б — нажмите, чтобы сверить')
-    assert.equal(markTitle({ state: 'attention' }, { link: 'https://x.invalid/f', canReview: true }), 'Signal: папка не видна в Signal — нажмите, чтобы сверить\nhttps://x.invalid/f')
-    assert.equal(markTitle({ state: 'none', tip: '' }, { canAdd: true }), 'Signal: ссылки нет — нажмите, чтобы указать')
-    assert.equal(markTitle({ state: 'none' }, {}), 'Signal: ссылки нет')
-    assert.equal(markTitle({ state: 'verified', tip: 'Signal: сверено' }, { link: 'https://x.invalid/f', canAdd: true }), 'Signal: сверено\nhttps://x.invalid/f')
-    assert.equal(markTitle({ state: 'неизвестное' }, {}), 'Signal')
     for (const state of Object.keys(STATE_LABEL)) assert.ok(STATE_LABEL[state].startsWith('Signal: '), state)
+    assert.equal(stateLabel('неизвестное'), 'Signal')
   })
 
   it('подпись по паре «состояние : причина» без подсказки сервера: новые состояния волны исправлений (spec §1)', () => {
@@ -43,9 +31,6 @@ describe('значок и подписи', () => {
     assert.equal(stateLabel('unverified', 'no_object'), 'Signal: у договора не указан объект')
     assert.equal(stateLabel('unverified', 'pending'), 'Signal: ссылка не сверялась')
     assert.equal(stateLabel('conflict', null), 'Signal: противоречие')
-    assert.equal(markTitle({ state: 'accepted', reason: 'number_not_found' }, { link: 'https://x.invalid/f' }), 'Signal: ссылка принята, номер в папке не найден\nhttps://x.invalid/f')
-    // Подсказка сервера главнее.
-    assert.equal(markTitle({ state: 'accepted', reason: 'number_not_found', tip: 'Signal: ссылка принята, номер в папке не найден · данные на 20.11.2026 · А / Б' }, {}), 'Signal: ссылка принята, номер в папке не найден · данные на 20.11.2026 · А / Б')
   })
 
   it('unverified:family_unknown и флаг кандидата family_unknown удалены (В-3); добавлены accepted и building_mismatch', () => {
@@ -149,9 +134,9 @@ describe('подписи покрывают таблицу состояний с
     for (const r of reasons) assert.ok(String(REASON_TEXT[r]).trim().length > 0, r)
     for (const [state, list] of Object.entries(SPEC_STATE_REASONS)) for (const r of list) assert.ok(stateLabel(state, r).startsWith('Signal'), `${state}:${r}`)
   })
-  it('жёлтый «!» — у conflict, attention, missing (все причины); зелёный accepted и unverified — как без Signal', () => {
-    for (const state of ['conflict', 'attention', 'missing']) for (const reason of SPEC_STATE_REASONS[state]) assert.equal(markLook({ state, reason }), 'warn', `${state}:${reason}`)
-    for (const state of ['accepted', 'unverified', 'verified', 'none']) for (const reason of SPEC_STATE_REASONS[state]) assert.equal(markLook({ state, reason }), 'plain', `${state}:${reason}`)
+  it('замечание — у conflict, attention, missing (все причины); у accepted, unverified, verified, none его нет', () => {
+    for (const state of ['conflict', 'attention', 'missing']) for (const reason of SPEC_STATE_REASONS[state]) assert.ok(WARN_STATES.includes(state), `${state}:${reason}`)
+    for (const state of ['accepted', 'unverified', 'verified', 'none']) assert.ok(!WARN_STATES.includes(state), state)
   })
 })
 

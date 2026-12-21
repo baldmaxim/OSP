@@ -1,4 +1,4 @@
-// «Signal» в реестре договоров: состояния значка, подписи, причины и итоги сверки. Чистые функции — без запросов и разметки
+// «Signal» в договорах: состояния сверки, подписи, причины и итоги сверки. Чистые функции — без запросов и разметки
 // (tests/contracts/signal-review.test.mjs). Состояния и причины считает сервер (раздел 1 спецификации волны исправлений,
 // server/osp-api/src/lib/signalMatch.js): здесь только русские подписи и разбор ответов. Чужих имён, путей и счётчиков в
 // подписях нет — только общая причина.
@@ -6,7 +6,7 @@
 // Те же восемь состояний, что у сервера (STATES): accepted — «ссылка принята, номер в папке не найден» (В-1).
 export const SIGNAL_STATES = ['none', 'suggested', 'verified', 'accepted', 'unverified', 'attention', 'missing', 'conflict']
 
-// Жёлтый «!»: ссылка есть, но с ней что-то не так.
+// Состояния с замечанием: ссылка есть, но с ней что-то не так.
 export const WARN_STATES = ['conflict', 'attention', 'missing']
 
 // Подпись состояния без подсказки сервера (tip): цвет — не единственный носитель смысла.
@@ -62,7 +62,7 @@ export const REASON_TEXT = {
 }
 export const reasonText = (code) => REASON_TEXT[code] || ''
 
-// Подпись значка по паре «состояние : причина», когда подсказки сервера (tip) нет (метка только что слита из ответа решения или
+// Подпись состояния по паре «состояние : причина», когда подсказки сервера (tip) нет (метка только что слита из ответа решения или
 // /match, перезагрузка меток ещё не пришла). Противоречие называет причину; иначе — подпись состояния.
 const REASON_LABEL = {
   'attention:file_not_visible': 'Signal: файл не виден в Signal',
@@ -124,22 +124,6 @@ export function softWarningText(code) {
 // подтверждать нечего. Решает сервер (evaluateNode, §2.5): здесь только выбор, показывать ли кнопку.
 export const isCurrentConfirmable = (state, reason = null) =>
   state === 'accepted' || (state === 'attention' && isSoftReason(reason))
-
-// Значок Signal. look: 'plain' — как без Signal (зелёный/красный по заполненности ссылки; сюда же accepted и unverified),
-// 'suggest' — красный с синей точкой, 'warn' — жёлтый с «!». Метки нет — 'plain', значок ровно как раньше.
-export function markLook(mark) {
-  if (!mark) return 'plain'
-  if (mark.state === 'suggested') return 'suggest'
-  if (WARN_STATES.includes(mark.state)) return 'warn'
-  return 'plain'
-}
-
-// Подпись значка: подсказка сервера (tip) или подпись состояния; ссылка — второй строкой. review — нажатие откроет сверку.
-export function markTitle(mark, { link = '', canReview = false, canAdd = false } = {}) {
-  const base = mark.tip || stateLabel(mark.state, mark.reason)
-  const hint = canReview ? ' — нажмите, чтобы сверить' : (canAdd && !link ? ' — нажмите, чтобы указать' : '')
-  return `${base}${hint}${link ? `\n${link}` : ''}`
-}
 
 // Сообщение после сохранения (Р8) по ответу /match для одного документа: { kind, text, path } или null (ничего не нашлось).
 export function matchNotice(item) {
