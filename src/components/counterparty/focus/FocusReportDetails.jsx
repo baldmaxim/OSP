@@ -4,7 +4,7 @@ import { NO_DATA, formatCalendarDate, formatExactMoney, formatImportedAt, format
 
 export default function FocusReportDetails({ company, source }) {
   const companyFields = [
-    { label: 'Наименование из файла', value: company.name },
+    { label: 'Наименование', value: company.name },
     { label: 'ИНН', value: company.inn },
     { label: 'КПП', value: company.kpp },
     { label: 'ОГРН/ОГРНИП', value: company.ogrn },

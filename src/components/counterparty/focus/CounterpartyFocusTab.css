@@ -48,6 +48,27 @@
   border-color: var(--primary-color);
 }
 
+.cpf .cpf-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.cpf .cpf-state > .sh-notice { align-self: stretch; }
+.cpf .cpf-state:focus { outline: none; }
+
+.cpf .cpf-state > button.btn-secondary {
+  max-width: 100%;
+  padding: 0.375rem 0.75rem;
+  background-color: var(--bg-tertiary);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+  font-size: var(--ui-th);
+  line-height: var(--ui-th-lh);
+}
+
 .cpf .cpf-summary,
 .cpf .cpf-legal,
 .cpf .cpf-metrics {
@@ -219,6 +240,7 @@
 
 @media (hover: hover) {
   .cpf .cpf-section-head > button.btn-secondary:hover,
+  .cpf .cpf-state > button.btn-secondary:hover,
   .cpf .cpf-details > summary:hover {
     background-color: var(--hover-bg);
   }

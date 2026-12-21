@@ -161,42 +161,38 @@ describe('Отметки автоматической проверки', () => {
 
 describe('Состояния вкладки «Контур.Фокус»', () => {
   const report = { reportDate: '2026-12-17' }
-  const inn = '0123456789'
 
-  it('Выбирает состояние по ИНН и наличию отчёта', () => {
-    for (const missing of [undefined, null, '', ' \t\n']) {
-      assert.equal(getFocusState({ inn: missing }), 'no-inn')
-      assert.equal(getFocusState({ inn: missing, report }), 'no-inn')
+  it('Принимает состояние от сервера как есть, отчёт нужен только для «ready»', () => {
+    for (const status of ['no-inn', 'empty', 'loading', 'unavailable', 'forbidden', 'error']) {
+      assert.equal(getFocusState({ status }), status)
+      assert.equal(getFocusState({ status, report }), status, 'отчёт не меняет состояние-сообщение')
     }
-    assert.equal(getFocusState({ inn }), 'empty')
-    assert.equal(getFocusState({ inn, report }), 'ready')
-  })
-
-  it('Учитывает переданное состояние и наличие отчёта для заполненного вида', () => {
-    for (const status of ['no-inn', 'empty', 'loading', 'not-found', 'ambiguous', 'error']) {
-      assert.equal(getFocusState({ inn, status, report }), status)
-    }
-    assert.equal(getFocusState({ status: 'loading' }), 'loading')
     assert.equal(getFocusState({ status: 'ready', report }), 'ready')
-    assert.equal(getFocusState({ inn, status: 'ready' }), 'empty')
+    assert.equal(getFocusState({ status: 'ready' }), 'empty')
+    assert.equal(getFocusState({ status: 'ready', report: null }), 'empty')
   })
 
-  it('Определяет состояние по ИНН и отчёту при неизвестном статусе', () => {
-    for (const status of ['неизвестно', '', 'constructor']) {
-      assert.equal(getFocusState({ status, report }), 'no-inn')
-      assert.equal(getFocusState({ inn, status }), 'empty')
-      assert.equal(getFocusState({ inn, status, report }), 'ready')
+  it('Без переданного статуса и при неизвестном статусе определяет состояние по отчёту, ИНН не нужен', () => {
+    for (const status of [undefined, null, 'неизвестно', '', 'constructor', 'not-found', 'ambiguous']) {
+      assert.equal(getFocusState({ status }), 'empty')
+      assert.equal(getFocusState({ status, report }), 'ready')
     }
+    assert.equal(getFocusState({}), 'empty')
+    assert.equal(getFocusState({ report }), 'ready')
+    // Прежний вход со снимком ИНН больше не выбирает «no-inn»: это решает сервер.
+    assert.equal(getFocusState({ inn: '' }), 'empty')
   })
 
-  it('Возвращает утверждённые сообщения состояний', () => {
+  it('Возвращает утверждённые сообщения состояний; «not-found» и «ambiguous» этапа 1 убраны', () => {
     assert.deepEqual(FOCUS_STATE_TEXT, {
       'no-inn': 'В карточке не указан ИНН. Он нужен для сопоставления с отчётом.',
       empty: 'В общем реестре пока нет отчёта Контур.Фокуса.',
       loading: 'Загружаем отчёт…',
-      'not-found': 'В выгрузке нет записи с ИНН этого контрагента.',
-      ambiguous: 'По этому ИНН найдено несколько совпадений. Требуется сверка реквизитов.',
+      unavailable: 'Карточка недоступна: возможно, её уже удалили.',
+      forbidden: 'Нет прав на просмотр отчёта Контур.Фокуса.',
       error: 'Не удалось прочитать отчёт Контур.Фокуса.',
     })
+    assert.equal(Object.hasOwn(FOCUS_STATE_TEXT, 'not-found'), false)
+    assert.equal(Object.hasOwn(FOCUS_STATE_TEXT, 'ambiguous'), false)
   })
 })

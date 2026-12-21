@@ -1,5 +1,5 @@
 /**
- * @typedef {'no-inn' | 'empty' | 'loading' | 'not-found' | 'ambiguous' | 'error' | 'ready'} FocusState
+ * @typedef {'no-inn' | 'empty' | 'loading' | 'unavailable' | 'forbidden' | 'error' | 'ready'} FocusState
  * @typedef {'critical' | 'warning' | 'positive' | 'neutral'} FocusCheckTone
  * @typedef {string} CalendarDate Дата в формате YYYY-MM-DD.
  * @typedef {string} Rubles Десятичная строка в рублях без разделителей групп, с точкой перед дробью.
@@ -15,10 +15,10 @@
 
 /**
  * @typedef {object} FocusCompany
- * @property {string | null} name Наименование из файла.
- * @property {string | null} inn ИНН из файла с ведущими нулями.
- * @property {string | null} kpp КПП из файла с ведущими нулями.
- * @property {string | null} ogrn ОГРН или ОГРНИП из файла с ведущими нулями.
+ * @property {string | null} name Наименование из карточки контрагента.
+ * @property {string | null} inn ИНН карточки с ведущими нулями.
+ * @property {string | null} kpp КПП карточки с ведущими нулями.
+ * @property {string | null} ogrn ОГРН или ОГРНИП карточки с ведущими нулями.
  * @property {string | null} status Полный внешний статус организации.
  * @property {CalendarDate | null} registeredOn Дата образования.
  * @property {CalendarDate | null} liquidatedOn Дата ликвидации.
@@ -67,8 +67,8 @@ export const FOCUS_STATE_TEXT = {
   'no-inn': 'В карточке не указан ИНН. Он нужен для сопоставления с отчётом.',
   empty: 'В общем реестре пока нет отчёта Контур.Фокуса.',
   loading: 'Загружаем отчёт…',
-  'not-found': 'В выгрузке нет записи с ИНН этого контрагента.',
-  ambiguous: 'По этому ИНН найдено несколько совпадений. Требуется сверка реквизитов.',
+  unavailable: 'Карточка недоступна: возможно, её уже удалили.',
+  forbidden: 'Нет прав на просмотр отчёта Контур.Фокуса.',
   error: 'Не удалось прочитать отчёт Контур.Фокуса.',
 }
 
@@ -97,13 +97,14 @@ export function hasValue(value) {
 }
 
 /**
- * @param {{inn?: string | null, status?: FocusState, report?: FocusReport}} props
+ * Состояние вкладки. Какое оно, решает сервер (нет ИНН, нет отчёта, отчёт есть); без переданного статуса его определяет
+ * наличие отчёта.
+ * @param {{status?: FocusState, report?: FocusReport | null}} props
  * @returns {FocusState}
  */
-export function getFocusState({ inn, status, report }) {
+export function getFocusState({ status, report }) {
   if (status === 'ready') return report ? 'ready' : 'empty'
   if (typeof status === 'string' && Object.hasOwn(FOCUS_STATE_TEXT, status)) return status
-  if (!hasValue(inn)) return 'no-inn'
   return report ? 'ready' : 'empty'
 }
 
