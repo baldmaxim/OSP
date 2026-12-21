@@ -5,7 +5,7 @@
 
 Состав: `count-chip/CountChip` (чип «число + подпись»), `link-banner/LinkBanner` (баннер-ссылка),
 `link-list/LinkList` + `LinkListItem` (карточка-список ссылок), `blueprint-decor/BlueprintDecor` (декор «калька»: сетка и встроенный рисунок),
-`notice/Notice` (уведомление), `field-list/FieldList` (список полей),
+`notice/Notice` (уведомление), `field-list/FieldList` (список полей), `dialog/Dialog` (модальное окно),
 `tokens.css` (токены слоя). Стенд для проверки вида — `tests/tender/ui/shared-ui-stand.jsx` (адрес `/__shared-ui`),
 тест — `tests/tender/shared-ui.test.mjs`.
 
@@ -97,3 +97,16 @@
 `fields` принимает пары `{ label, value, multiline? }`, `emptyText` задаёт подпись для `null` и пустых строк.
 При `multiline: true` в значении сохраняются переносы. До ширины контейнера 32rem подпись стоит над значением,
 от 32rem пары выстраиваются в две колонки.
+
+## Модальное окно `Dialog`
+
+Окно в `<body>` (портал): `role="dialog"`, `aria-modal`, доступное имя — из заголовка (`title`, `aria-labelledby`). Props: `title`,
+`onClose`, `busy`, `footer`, `opener`, `closeLabel`, `size` (`md` — 40rem, `wide` — 56rem), `className` (класс хозяина на самом окне: его
+стили содержимого, шрифты и размеры слой не задаёт). Поведение: начальный фокус — на элементе с `data-autofocus` (иначе на самом окне);
+Tab и Shift+Tab ходят по кругу внутри окна; Escape и кнопка «×» закрывают, пока не `busy` (идёт операция, которую нельзя прервать);
+клик по подложке окно **не** закрывает; после закрытия фокус возвращается открывшему (`opener` или элемент в фокусе при открытии) —
+если в этот момент не открыто другое окно слоя; прокрутка страницы под окном выключена (`body.style.overflow`), прежнее значение
+возвращается. Размер зависит от окна: на телефоне (≤ 40rem) окно занимает весь экран, тело прокручивается внутри, цель касания «×» при
+`(pointer: coarse)` — 2.75rem. Слой окна — `z-index: 1300` (выше карточки контрагента, 1260). Тексты и кнопки действий передаёт хозяин
+(кнопки портала `btn-primary` / `btn-secondary` в `footer`). Образец поведения — `RxModal` обмена справочников
+(`src/components/admin/RefExchangeImportDialog.jsx`), его код не менялся.

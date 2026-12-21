@@ -17,6 +17,7 @@ const COMPONENTS = {
   'blueprint-decor': 'BlueprintDecor',
   'notice': 'Notice',
   'field-list': 'FieldList',
+  'dialog': 'Dialog',
 }
 const readLayerFiles = (exts) => {
   const out = []
