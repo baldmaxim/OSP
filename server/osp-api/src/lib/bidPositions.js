@@ -14,7 +14,9 @@ import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { parseInChild } from './supplyImport.js'
 
 // Меняется вместе с разбором (shared/bidVor.js): файлы разберутся заново.
-export const BID_PARSER_VERSION = 'bid:1'
+// bid:2 — «Коэф. расхода» в «КП» больше не принимается за «Общий расход» (книга EstiMat: объём материала — колонка G). Сохранённые
+// разборы перечитываются постепенно, порядок очереди — DUE_SQL.
+export const BID_PARSER_VERSION = 'bid:2'
 export const BID_POSITIONS_DEFAULTS = {
   intervalMs: 10 * 60_000,
   firstDelayMs: 120_000,
@@ -31,6 +33,9 @@ const VOR_CATEGORIES = ['vor_statement', 'vor']
 const CHILD = fileURLToPath(new URL('./bidParseChild.js', import.meta.url))
 const isNotFound = (e) => e?.name === 'NoSuchKey' || e?.name === 'NotFound' || e?.$metadata?.httpStatusCode === 404
 
+// Очередь: сначала файлы, ни разу не разобранные (новая публикация, новый файл), затем файлы открытых тендеров, затем прежний
+// порядок (по сроку тендера). Иначе после смены BID_PARSER_VERSION новый файл ждал бы за перечитыванием всей базы: прошедшие
+// тендеры шли первыми, по 40 файлов за такт в 10 минут.
 const DUE_SQL = `
 select d.id, d.owner_id as tender_id, d.s3_key
 from public.s3_documents d
@@ -42,7 +47,7 @@ where d.owner_type = 'tender' and d.doc_category = any($1::text[])
   and (public.bid_tender_open(t.id)
        or exists (select 1 from public.tender_bid_requests r where r.tender_id = t.id)
        or exists (select 1 from public.tender_bid_rates b where b.tender_id = t.id))
-order by t.tender_end_date nulls last, d.id
+order by (f.s3_document_id is null) desc, public.bid_tender_open(t.id) desc, t.tender_end_date nulls last, d.id
 limit $3`
 
 // Только то, что нужно для расценки: лишнее из разбора в базу не идёт.

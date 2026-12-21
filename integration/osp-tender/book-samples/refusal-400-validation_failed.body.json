@@ -1,0 +1,1 @@
+{"error":"validation_failed","message":"Тело запроса не прошло проверку","failureClass":"input_validation","recovery":{"strategy":"fix_input","sameIdempotencyKey":false},"requestId":"req-n","details":{"issues":[{"path":"expectedToken","message":"Ожидается sha256:<64 шестнадцатеричных знака в нижнем регистре>"}]}}

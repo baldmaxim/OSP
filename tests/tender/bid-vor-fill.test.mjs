@@ -6,6 +6,7 @@
 // вручную 25.11.2026: файлы подрядчиков в репозиторий не кладём.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import * as XLSX from 'xlsx'
 import PizZip from 'pizzip'
 import { fillBidVorBytes, labelScore, priceColumns } from '../../src/utils/bidVorFill.js'
@@ -14,6 +15,8 @@ import { workbookEvaluator, isXlError } from '../../src/utils/xlsxFormula.js'
 import { bidKey } from '../../src/utils/bidPrice.js'
 import { buildVorArchive, pricedFileName, NOT_FILLED_NAME } from '../../src/utils/bidVorArchive.js'
 import { readBidFileBytes } from '../../src/utils/bidVor.js'
+import { isGeneratedEstimatVorBook } from '../../src/utils/estimatVorBook.js'
+import { bookSamples, bookSample } from './lib/estimat-book-samples.mjs'
 
 const book = (sheets) => {
   const wb = XLSX.utils.book_new()
@@ -256,5 +259,135 @@ describe('Правка XML книги', () => {
     ])
     ws['!merges'] = [{ s: { r: 0, c: 1 }, e: { r: 0, c: 2 } }]
     assert.deepEqual(priceColumns(ws, 0), { price: [{ col: 1, kind: 'material' }, { col: 2, kind: 'work' }], note: 5 })
+  })
+})
+
+// Книга EstiMat (getVorBook, генератор v12) — образцы настоящего генератора, integration/osp-tender/book-samples. Для «ВОР с ценами»
+// это обычная книга отдела: машинной книгой ОСП (isGeneratedEstimatVorBook) она не узнаётся и идёт путём неузнанной книги.
+// Цены — в «Цена…» (E) листов «РАБОТЫ» / «МАТЕРИАЛЫ», примечания — в G; в «КП» цены — формулы (I/J, LOOKUP), их не трогаем;
+// анкета — блок «Квалификационная и контактная информация» «Главного листа» (ответы в C), НДС — C26; «ДАННЫЕ» и «_ESTIMAT» остаются как были.
+describe('ВОР с ценами по книге EstiMat', () => {
+  const FORM = [
+    { id: 'n', label: 'Наименование контрагента' }, { id: 'i', label: 'ИНН' }, { id: 'v', label: 'Ставка НДС', code: 'vat' },
+    { id: 'a', label: 'Наличие авансирования, да (сумма, руб) /нет' },
+  ]
+  const ANSWERS = { n: 'ООО Альфа', i: '7701234567', v: '22 %', a: 'нет' }
+  const asBytes = (s) => new Uint8Array(s.bytes)
+  // Цена — по порядку позиции, примечание — только у материалов: видно, что цена пришла в строку своей позиции.
+  const ratesFor = (bytes) => {
+    const parsed = readBidFileBytes(bytes)
+    return new Map([...parsed.materials, ...parsed.works].map((p, i) => [p.key, { price: 1000 + i, note: p.kind === 'material' ? `с доставкой ${i}` : '' }]))
+  }
+  // Части zip листов по именам: xl/workbook.xml → r:id → xl/_rels/workbook.xml.rels → путь.
+  const sheetParts = (zip) => {
+    const rels = new Map([...zip.file('xl/_rels/workbook.xml.rels').asText().matchAll(/<Relationship\b[^>]*>/g)]
+      .map((m) => [/\bId="([^"]+)"/.exec(m[0])[1], /\bTarget="([^"]+)"/.exec(m[0])[1]]))
+    return new Map([...zip.file('xl/workbook.xml').asText().matchAll(/<sheet\b[^>]*>/g)].map((m) => {
+      const target = rels.get(/\br:id="([^"]+)"/.exec(m[0])[1]).replace(/^\/?(xl\/)?/, '')
+      return [/\bname="([^"]*)"/.exec(m[0])[1], `xl/${target}`]
+    }))
+  }
+  const sameBytes = (a, b, part) => Buffer.compare(Buffer.from(a.file(part).asUint8Array()), Buffer.from(b.file(part).asUint8Array())) === 0
+  const read = (bytes) => XLSX.read(bytes, { type: 'array', cellFormula: true, sheetStubs: true })
+
+  it('книга не узнаётся как машинная книга ОСП — заполнение идёт общим путём', () => {
+    for (const s of bookSamples()) {
+      const wb = XLSX.read(asBytes(s), { type: 'array' })
+      assert.equal(isGeneratedEstimatVorBook({ SheetNames: wb.SheetNames, Sheets: wb.Sheets }), false, s.name)
+    }
+  })
+
+  it('цены — в E «РАБОТЫ» и «МАТЕРИАЛЫ» своей позиции, примечания материалов — в G; «КП»: формулы I/J и все значения A:H на месте', () => {
+    const s = bookSample('regular')
+    const bytes = asBytes(s)
+    const rates = ratesFor(bytes)
+    const res = fillBidVorBytes(bytes, { rates, fields: FORM, answers: ANSWERS })
+    assert.ok(res.bytes, JSON.stringify(res))
+    const before = read(bytes)
+    const after = read(res.bytes)
+    let priced = 0
+    for (const [kind, sheet] of [['work', 'РАБОТЫ'], ['material', 'МАТЕРИАЛЫ']]) {
+      const ws = after.Sheets[sheet]
+      for (let row = 4; ws[`B${row}`]?.v; row++) {
+        const rate = rates.get(bidKey(kind, String(ws[`B${row}`].v), String(ws[`C${row}`].v)))
+        assert.equal(ws[`E${row}`].v, rate.price, `${sheet}!E${row}`)
+        assert.equal(ws[`G${row}`]?.v ?? '', rate.note, `${sheet}!G${row}`)
+        assert.equal(ws[`D${row}`].f, before.Sheets[sheet][`D${row}`].f, `${sheet}!D${row}: формула объёма на месте`)
+        priced += 1
+      }
+    }
+    assert.equal(res.stats.prices, priced)
+    assert.equal(res.stats.notes, rates.size - [...rates.values()].filter((r) => !r.note).length)
+    // «КП»: цены — формулы шаблона (LOOKUP по справочникам); ничего не переписано, чужих значений в колонках A:H нет.
+    const kpBefore = before.Sheets['КП']
+    const kpAfter = after.Sheets['КП']
+    let formulas = 0
+    for (const ref of Object.keys(kpBefore).filter((k) => !k.startsWith('!'))) {
+      const a = kpBefore[ref]
+      const b = kpAfter[ref]
+      if (a.f) {
+        assert.equal(b?.f, a.f, `КП!${ref}: формула не перебита`)
+        formulas += 1
+      } else if (/^[A-H]\d+$/.test(ref)) {
+        assert.equal(b?.v, a.v, `КП!${ref}`)
+      }
+    }
+    assert.ok(formulas > 30, `формул «КП»: ${formulas}`)
+    assert.equal(kpAfter.I14.f.startsWith('IFERROR(SUMPRODUCT('), true)
+    assert.equal(kpAfter.J14.f.startsWith('IFERROR(LOOKUP('), true)
+    // Лист «КП» по-прежнему читается кабинетом теми же позициями.
+    const reread = readBidFileBytes(res.bytes)
+    assert.deepEqual(reread.works.map((p) => [p.key, p.volume]), readBidFileBytes(bytes).works.map((p) => [p.key, p.volume]))
+    assert.deepEqual(reread.structure.map((x) => [x.type, x.name, x.volume]), readBidFileBytes(bytes).structure.map((x) => [x.type, x.name, x.volume]))
+  })
+
+  it('анкета: блок A22 «Квалификационная и контактная информация» — ответы в C; ставка НДС — число в C26', () => {
+    const bytes = asBytes(bookSample('small-2'))
+    const rates = ratesFor(bytes)
+    for (const [answer, want] of [['22 %', 22], ['7 %', 7], ['0 %', 0], ['Без НДС', 'Без НДС']]) {
+      const res = fillBidVorBytes(bytes, { rates, fields: FORM, answers: { ...ANSWERS, v: answer } })
+      assert.ok(res.bytes, answer)
+      const ws = XLSX.read(res.bytes, { type: 'array' }).Sheets['Главный лист']
+      assert.match(ws.A22.v, /^Квалификационная и контактная информация/)
+      assert.deepEqual(['C23', 'C24', 'C26', 'C27'].map((c) => ws[c]?.v), ['ООО Альфа', '7701234567', want, 'нет'], answer)
+      assert.deepEqual(['D23', 'D24', 'D26', 'D27'].map((c) => ws[c]?.v), [undefined, undefined, undefined, undefined], 'D не тронут')
+      assert.deepEqual(res.stats.fields.sort(), ['a', 'i', 'n', 'v'])
+      assert.equal(res.stats.answers, 4)
+      // Условия и подписи вопросов — как были.
+      assert.equal(ws.B13.v, 'Особые условия, которые необходимо учесть:')
+      assert.equal(ws.B23.v, 'Наименование контрагента')
+      assert.match(ws.B26.v, /НДС/)
+    }
+  })
+
+  it('в архиве книги: «ДАННЫЕ» и «_ESTIMAT» — побайтно прежние; меняются только листы с правками и workbook.xml (пересчёт при открытии)', () => {
+    for (const s of bookSamples()) {
+      const bytes = asBytes(s)
+      const res = fillBidVorBytes(bytes, { rates: ratesFor(bytes), fields: FORM, answers: ANSWERS })
+      assert.ok(res.bytes, `${s.name}: ${JSON.stringify(res)}`)
+      const a = new PizZip(bytes)
+      const b = new PizZip(res.bytes)
+      assert.deepEqual(Object.keys(b.files).sort(), Object.keys(a.files).sort(), s.name)
+      const parts = sheetParts(a)
+      for (const hidden of ['ДАННЫЕ', '_ESTIMAT']) assert.ok(sameBytes(a, b, parts.get(hidden)), `${s.name}: ${hidden} — побайтно прежний`)
+      const changed = Object.keys(a.files).filter((n) => !a.files[n].dir && !sameBytes(a, b, n))
+      const allowed = new Set(['xl/workbook.xml', ...['Главный лист', 'КП', 'МАТЕРИАЛЫ', 'РАБОТЫ'].map((n) => parts.get(n))])
+      assert.ok(changed.every((n) => allowed.has(n)), `${s.name}: изменены ${changed.join(', ')}`)
+      assert.match(b.file('xl/workbook.xml').asText(), /<calcPr[^>]*fullCalcOnLoad="1"/, s.name)
+      // Якорь читается и после заполнения — файл подрядчика примет «Заполненный ВОР» EstiMat, пока ВОР не обновлён.
+      const anchorSheet = XLSX.read(res.bytes, { type: 'array', sheets: ['_ESTIMAT'] }).Sheets._ESTIMAT
+      assert.equal(anchorSheet.A1.v, 'ESTIMAT_VOR', s.name)
+    }
+  })
+
+  it('без цен в расценке: книга EstiMat заполняется без ошибки — «Главный лист» с анкетой, списки — как были (no-materials: лист «МАТЕРИАЛЫ» пуст)', () => {
+    const s = bookSample('no-materials')
+    const bytes = asBytes(s)
+    const res = fillBidVorBytes(bytes, { rates: ratesFor(bytes), fields: FORM, answers: ANSWERS })
+    assert.ok(res.bytes, JSON.stringify(res))
+    assert.equal(res.stats.prices, 3, 'три работы')
+    assert.equal(res.stats.answers, 4)
+    const ws = read(res.bytes).Sheets['МАТЕРИАЛЫ']
+    assert.equal(ws.E4, undefined, 'материалов нет — цен нет')
   })
 })

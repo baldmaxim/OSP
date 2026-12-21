@@ -1,0 +1,1 @@
+{"error":"rate_limited","message":"Слишком много запросов, повторите позже","failureClass":"rate_limit","recovery":{"strategy":"retry_new_key","sameIdempotencyKey":false,"retryAfterSec":1,"maxAttempts":5},"requestId":"req-2g","details":{"bucket":"search","retryAfterSec":1}}

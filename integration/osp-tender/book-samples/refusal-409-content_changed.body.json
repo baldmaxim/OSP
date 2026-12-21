@@ -1,0 +1,1 @@
+{"error":"state_conflict","message":"Содержимое ВОР изменилось: токен не совпал с текущим","failureClass":"business_rule","recovery":{"strategy":"reread_then_retry","sameIdempotencyKey":false},"requestId":"req-m","details":{"reason":"content_changed","contentToken":"sha256:072872dd6b7d2f997d1e7181bfa83cdcd9b19ec83fa5776447e56f45dca3dcdb"}}

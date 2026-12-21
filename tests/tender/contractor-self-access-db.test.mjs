@@ -4,7 +4,8 @@
 //   • учётка, привязанная к компании из реестра: договоры, смета, файлы, КП и согласование этой компании ей не видны;
 //   • bid_positions: только при доступе к тендеру; bid_rates_save: только позиции ВОР, значения — из разбора;
 //   • реестр расценок: цены компании с регистрации — только участника тендера;
-//   • ЧС блокирует учётку; служба разбора ВОР: настоящий разбор в отдельном процессе, файл не разбирается заново.
+//   • ЧС блокирует учётку; служба разбора ВОР: настоящий разбор в отдельном процессе, файл не разбирается заново; порядок очереди
+//     разбора (ни разу не разобранные → открытые тендеры → срок тендера).
 // Нужны Docker, psql и проверенная копия прода (migration/dumps).
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -325,6 +326,58 @@ describe('Учётка с регистрации на сайте: база (ко
       sql(`delete from public.s3_documents where id in ('${a}', '${b}', '${c}')`)
       assert.equal(sql(`select count(*) from osp_private.bid_vor_files where s3_document_id in ('${a}', '${b}', '${c}')`), '0')
     } finally {
+      await pool.close()
+    }
+  })
+
+  // Очередь разбора (DUE_SQL): после смены версии разбора (bid:1 → bid:2) перечитывается вся база, а новая публикация не должна ждать
+  // за ней: сначала ни разу не разобранные файлы, затем файлы открытых тендеров, затем прежний порядок — по сроку тендера. Закрытый
+  // тендер попадает в очередь только с заявкой (или ценами) подрядчика. Открытость — настоящая public.bid_tender_open.
+  it('очередь разбора: ни разу не разобранные раньше разобранных, открытые тендеры раньше закрытых, затем срок тендера', async () => {
+    const { createBidPositions, BID_PARSER_VERSION } = await import(path.join(SERVER, 'src', 'lib', 'bidPositions.js'))
+    const { createDb } = await import(path.join(SERVER, 'src', 'lib', 'db.js'))
+    const pool = createDb({ url: db.url, max: 2, logger: { warn() {}, error() {}, info() {} } })
+    // а — закрытый тендер с заявкой, разобран прежней версией, самый ранний срок; б — открытый, разобран прежней версией;
+    // в — закрытый с заявкой, ни разу не разобран, самый поздний срок; г — открытый, ни разу не разобран.
+    // По сроку, как раньше, шли бы а, б, г, в; ожидаемый порядок — г, в, б, а.
+    const files = {
+      a: { tender: id(81), doc: id(91), status: 'Завершен', request: true, parsed: true, end: '2026-01-10', number: 9941 },
+      b: { tender: id(82), doc: id(92), status: 'Идет тендерная процедура', request: false, parsed: true, end: '2026-03-01', number: 9942 },
+      c: { tender: id(83), doc: id(93), status: 'Завершен', request: true, parsed: false, end: '2026-05-01', number: 9943 },
+      d: { tender: id(84), doc: id(94), status: 'Идет тендерная процедура', request: false, parsed: false, end: '2026-04-01', number: 9944 },
+    }
+    const list = Object.entries(files)
+    const keyOf = (name) => `tenders/order/${name}.xlsx`
+    try {
+      sql(`insert into public.tenders (id, work_description, object_id, status, public_tender_number, tender_end_date) values
+        ${list.map(([, f]) => `('${f.tender}', 'Очередь разбора ${f.number}', '${OBJ}', '${f.status}', ${f.number}, '${f.end}')`).join(',\n')};
+        insert into public.tender_bid_requests (tender_id, counterparty_id, status) values
+        ${list.filter(([, f]) => f.request).map(([, f]) => `('${f.tender}', '${CP.self}', 'pending')`).join(',\n')};
+        insert into public.s3_documents (id, owner_type, owner_id, s3_key, file_name, doc_category) values
+        ${list.map(([name, f]) => `('${f.doc}', 'tender', '${f.tender}', '${keyOf(name)}', 'ВОР ${name}.xlsx', 'vor_statement')`).join(',\n')};
+        insert into osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status) values
+        ${list.filter(([, f]) => f.parsed).map(([, f]) => `('${f.doc}', '${f.tender}', 'bid:1', 'ok')`).join(',\n')};`)
+      // Открытость — как её видит служба: только б и г открыты.
+      assert.deepEqual(list.map(([, f]) => sql(`select public.bid_tender_open('${f.tender}')::text`)), ['false', 'true', 'false', 'true'])
+      const gets = []
+      const s3 = { send: async (cmd) => {
+        const key = cmd.input.Key
+        if (cmd.constructor.name === 'HeadObjectCommand') return { ContentLength: 10 }
+        gets.push(key)
+        return { Body: { transformToByteArray: async () => new Uint8Array([1, 2, 3]) } }
+      } }
+      const parse = async () => ({ materials: [], works: [], structure: [], conditions: [] })
+      // Проход не ограничиваем: на копии прода есть и другие файлы; порядок проверяем среди своих.
+      const job = createBidPositions({ db: pool, s3, bucket: 'osp', log: { info() {}, warn() {} }, parse, options: { maxFilesPerRun: 100_000 } })
+      await job.runOnce()
+      assert.deepEqual(gets.filter((k) => k.startsWith('tenders/order/')), ['d', 'c', 'b', 'a'].map(keyOf), 'г, в, б, а')
+      for (const [, f] of list) assert.equal(sql(`select status || ':' || source_version from osp_private.bid_vor_files where s3_document_id = '${f.doc}'`), `ok:${BID_PARSER_VERSION}`)
+      gets.length = 0
+      await job.runOnce()
+      assert.deepEqual(gets.filter((k) => k.startsWith('tenders/order/')), [], 'разобранные текущей версией заново не берутся')
+    } finally {
+      sql(`delete from public.s3_documents where id in (${list.map(([, f]) => `'${f.doc}'`).join(', ')});
+        delete from public.tenders where id in (${list.map(([, f]) => `'${f.tender}'`).join(', ')});`)
       await pool.close()
     }
   })
