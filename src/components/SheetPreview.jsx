@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { fetchFileBytes } from '../services/s3'
 import { sheetView } from '../utils/filePreview'
+import { isReleaseSheetNames } from '../utils/liveVorXlsx'
+import { releaseView as formatRelease } from '../utils/estimatReleaseView'
 import './SheetPreview.css'
 
 // Просмотр файла Excel в окне S3DocumentPreview (13.11.2026): листы вкладками, значения — как показывает Excel, объединённые ячейки
@@ -8,7 +10,9 @@ import './SheetPreview.css'
 // в страницу не попадает. Скрытые листы не показываются; больше 2000 строк и 60 столбцов — начало и пометка.
 // loadBytes — когда ключа хранилища у страницы нет (счёт снабжения в кабинете подрядчика: ссылку выдаёт служба): () → байты файла.
 // Его меняют вместе с файлом (зависимость эффекта — s3Key или сама функция).
-export default function SheetPreview({ s3Key, loadBytes }) {
+// releaseView — файл из списка ВОР тендера: выпуск живого ВОР EstiMat показывается в оформлении EstiMat (как при
+// скачивании, estimatReleaseView.js), остальные книги — как есть.
+export default function SheetPreview({ s3Key, loadBytes, releaseView = false }) {
   const [state, setState] = useState({ status: 'loading', sheets: [], error: '' })
   const [active, setActive] = useState(0)
 
@@ -17,9 +21,14 @@ export default function SheetPreview({ s3Key, loadBytes }) {
     setState({ status: 'loading', sheets: [], error: '' })
     setActive(0)
     Promise.all([import('xlsx'), loadBytes ? loadBytes() : fetchFileBytes(s3Key)])
-      .then(([XLSX, bytes]) => {
+      .then(async ([XLSX, bytes]) => {
         if (cancelled) return
-        const wb = XLSX.read(bytes, { type: 'array', cellDates: true })
+        let wb = XLSX.read(bytes, { type: 'array', cellDates: true })
+        if (releaseView && isReleaseSheetNames(wb.SheetNames)) {
+          const view = await formatRelease(bytes)
+          if (cancelled) return
+          if (view) wb = XLSX.read(view.bytes, { type: 'array', cellDates: true })
+        }
         const hidden = new Set((wb.Workbook?.Sheets || []).filter((s) => s.Hidden).map((s) => s.name))
         const sheets = wb.SheetNames.filter((name) => !hidden.has(name)).map((name) => ({ name, ...sheetView(XLSX, wb.Sheets[name]) }))
         setState({ status: 'ready', sheets, error: '' })
@@ -28,7 +37,7 @@ export default function SheetPreview({ s3Key, loadBytes }) {
         if (!cancelled) setState({ status: 'error', sheets: [], error: err.message || 'Файл не открылся' })
       })
     return () => { cancelled = true }
-  }, [s3Key, loadBytes])
+  }, [s3Key, loadBytes, releaseView])
 
   if (state.status === 'loading') return <div className="sheet-preview-status">Открываем таблицу…</div>
   if (state.status === 'error') return <div className="sheet-preview-status is-error">Таблица не открылась: {state.error}</div>

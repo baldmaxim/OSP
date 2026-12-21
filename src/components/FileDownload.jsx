@@ -104,15 +104,15 @@ function once(key, run) {
   return p
 }
 
-// Файл хранилища под именем fileName (без имени — последняя часть ключа).
-export function downloadS3File(s3Key, fileName) {
+// Файл хранилища под именем fileName (без имени — последняя часть ключа). transform — см. transfer.
+export function downloadS3File(s3Key, fileName, transform = null) {
   const name = fileName || String(s3Key).split('/').pop() || 'файл'
   return once(s3Key, () => transfer(name, async (signal) => {
     const { presigned_url } = await requestDownloadUrl(s3Key, { fileName: name, download: true })
     const res = await fetch(presigned_url, { signal })
     if (!res.ok) throw new Error(res.status === 404 ? 'файла нет в хранилище' : `хранилище ответило ${res.status}`)
     return { res }
-  }))
+  }, transform))
 }
 
 // Файл по ссылке, которую выдаёт сервер по id (getUrl → { presigned_url, file_name }): ключа файла у браузера нет, сервер проверяет
@@ -127,7 +127,7 @@ export function downloadSignedFile(onceKey, fallbackName, getUrl, transform = nu
 }
 
 // Файл ВОР подрядчику с регистрации: ключа файла у него нет, сервер проверяет доступ к тендеру и сообщает имя.
-export const downloadVorFile = (fileId, fallbackName) => downloadSignedFile(`vor:${fileId}`, fallbackName, () => requestVorFileUrl(fileId))
+export const downloadVorFile = (fileId, fallbackName, transform = null) => downloadSignedFile(`vor:${fileId}`, fallbackName, () => requestVorFileUrl(fileId), transform)
 
 // Документ по ссылке (http(s)): имя — из ответа сервера, иначе fallbackName. Без куки и адреса страницы: документ
 // должен быть открыт по ссылке. Закрытый документ (Google уводит на вход) и сервер, не разрешающий чтение со

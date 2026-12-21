@@ -1,4 +1,6 @@
-// Выпуск живого ВОР EstiMat в xlsx с оформлением книги ВОР EstiMat («Скачать выпуск» и «Скачать» в истории выпусков).
+// Выпуск живого ВОР EstiMat в xlsx с оформлением книги ВОР EstiMat: «Скачать выпуск» и история выпусков, а также
+// опубликованный выпуск в файлах ВОР тендера — скачивание, архивы, просмотр, «ВОР с ценами» подрядчика
+// (estimatReleaseView.js; решения владельца 2026-12-18 и 2026-12-21).
 //
 // Раскладка и стили повторяют лист «КП» шаблона EstiMat (server/src/templates/kp-export-template.xlsx,
 // lib/estimate-export/layout.ts и writer.ts): шапка B2:D6, двухстрочная шапка таблицы 8–9 со строкой
@@ -12,8 +14,11 @@
 // «Материалы» с ID). Она не меняется: её же получают участники при публикации и в неё вписываются цены
 // подрядчика. При скачивании браузер разбирает её лист «ВОР» и собирает оформленную книгу; не узнал
 // форму — отдаёт файл как есть. Коэффициента расхода в машинной книге нет — колонка H пустая. Цены не
-// выгружаются: колонки цен пустые, как в книге EstiMat для подрядчика.
+// выгружаются; «ВОР с ценами» подрядчика — его цены (работа — «СМР, ПНР», материал — «Материалы/оборудование»,
+// примечание — колонка контрагента) и посчитанные стоимости и итоги: Excel в защищённом просмотре формулы не пересчитывает.
 // Сборка — чистая (tests/tender/live-vor-xlsx.test.mjs); xlsx-js-style грузится лениво.
+
+import { bidKey } from './bidPrice.js'
 
 const FONT = { name: 'Times New Roman', sz: 12, color: { rgb: 'FF000000' } }
 const THIN = { style: 'thin', color: { rgb: 'FF000000' } }
@@ -40,8 +45,11 @@ const INDEX_ROW = 9 //    строка 10 Excel: номера колонок, п
 const TABLE_START = 10 // строка 11 Excel
 const NOTE_CHARS_PER_LINE = 95
 const LINE_H = 15.75
+// Сохранённый результат формулы — до 1e-6: хвосты сложения float (0.1 + 0.2) не показываются.
+const roundCached = v => (Number.isFinite(v) ? Math.round(v * 1e6) / 1e6 : 0)
 
 const text = value => value == null ? '' : String(value)
+const clean = value => text(value).replace(/\s+/g, ' ').trim()
 const num = value => typeof value === 'number' && Number.isFinite(value) ? value : null
 const key = (id, name) => id ? `id:${String(id).toLowerCase()}` : `name:${text(name)}`
 
@@ -90,9 +98,10 @@ const loadXlsx = async () => {
 // H вид работ, I тип, J шифры «код — дата» через перенос строки, K примечание, M состав) и материалы «мат.».
 // null — не форма генератора выпуска.
 const RELEASE_SHEETS = ['ВОР', 'Работы', 'Материалы']
+export const isReleaseSheetNames = names => Array.isArray(names) && names.length === RELEASE_SHEETS.length
+  && RELEASE_SHEETS.every((n, i) => names[i] === n)
 export function releaseBookContent(wb, XLSX) {
-  const names = wb?.SheetNames || []
-  if (names.length !== RELEASE_SHEETS.length || !RELEASE_SHEETS.every((n, i) => names[i] === n)) return null
+  if (!isReleaseSheetNames(wb?.SheetNames)) return null
   const aoa = XLSX.utils.sheet_to_json(wb.Sheets['ВОР'], { header: 1, raw: true, defval: null, blankrows: true })
   const title = /^ВОР EstiMat № (-?[0-9]+)$/.exec(text(aoa[0]?.[0]))
   const head = aoa[2] || []
@@ -118,21 +127,28 @@ export function releaseBookContent(wb, XLSX) {
   return { vorNo: Number(title[1]), name: text(aoa[0]?.[1]), archived: text(aoa[1]?.[1]) === 'В архиве', rows, ciphers: [...ciphers] }
 }
 
-// Байты книги выпуска → { content, bytes } оформленной книги; null — форма не узнана (тогда отдаётся исходный файл).
-// meta: { documentName, seq, createdAt } — подписи шапки (createdAt — уже строкой).
-export async function buildReleaseVorWorkbook(input, meta = {}) {
+// Байты книги выпуска → { content, bytes, name, prices } оформленной книги; null — форма не узнана (тогда отдаётся
+// исходный файл). Сначала — только имена листов: чужие книги целиком не читаются.
+// opts: { documentName, seq, createdAt (ISO), createdAtText, prices: Map(bidKey → { price, note }) }.
+export async function formatReleaseBook(input, opts = {}) {
   const XLSX = await loadXlsx()
-  const content = releaseBookContent(XLSX.read(input, { type: 'array' }), XLSX)
+  if (!isReleaseSheetNames(XLSX.read(input, { type: 'array', bookSheets: true }).SheetNames)) return null
+  const content = releaseBookContent(XLSX.read(input, { type: 'array', sheets: ['ВОР'] }), XLSX)
   if (!content) return null
-  const stamp = [meta.seq != null ? `№${meta.seq}` : '', meta.createdAt ? `от ${meta.createdAt}` : '',
-    content.archived ? '· источник в архиве' : ''].filter(Boolean).join(' ')
-  const bytes = await buildLiveVorWorkbook(content, { documentName: meta.documentName, ciphers: content.ciphers, stamp: ['Выпуск:', stamp] })
-  return { content, bytes }
+  const stamp = opts.seq != null
+    ? ['Выпуск:', [`№${opts.seq}`, opts.createdAtText ? `от ${opts.createdAtText}` : '', content.archived ? '· источник в архиве' : ''].filter(Boolean).join(' ')]
+    : ['Состояние источника:', content.archived ? 'В архиве' : 'Действует']
+  const built = await buildSheet(XLSX, content, { documentName: opts.documentName, ciphers: content.ciphers, stamp, prices: opts.prices })
+  return { content, bytes: built.bytes, prices: built.prices,
+    name: releaseFileName({ name: content.name, vorNo: content.vorNo, seq: opts.seq, createdAt: opts.createdAt }) }
 }
 
-// Книга xlsx (ArrayBuffer). meta: { documentName, ciphers?, stamp?: [подпись, значение] } — шапка.
+// Книга xlsx (ArrayBuffer). meta: { documentName, ciphers?, stamp?: [подпись, значение], prices? } — шапка и цены.
 export async function buildLiveVorWorkbook(content, meta = {}) {
-  const XLSX = await loadXlsx()
+  return (await buildSheet(await loadXlsx(), content, meta)).bytes
+}
+
+async function buildSheet(XLSX, content, meta) {
   const ws = {}
   const rowsMeta = []
   const merges = []
@@ -141,7 +157,7 @@ export async function buildLiveVorWorkbook(content, meta = {}) {
   const fill = rgb => ({ patternType: 'solid', fgColor: { rgb } })
   const put = (r, c, cell) => { ws[XLSX.utils.encode_cell({ r, c })] = cell }
   const str = (r, c, v, s) => put(r, c, { t: 's', v: text(v), s })
-  const formula = (r, c, f, s) => put(r, c, { t: 'n', v: 0, f, s })
+  const formula = (r, c, f, s, v = 0) => put(r, c, { t: 'n', v: roundCached(v), f, s })
   const ref = (c, r) => `${L[c]}${r + 1}`
 
   // Шапка B2:D6 — как на листе «КП» EstiMat; значения в объединённых C:D.
@@ -179,6 +195,27 @@ export async function buildLiveVorWorkbook(content, meta = {}) {
 
   const plan = planLiveVorRows(content)
   const last = TABLE_START + plan.length - 1
+  // Цены подрядчика (по ключу «вид + наименование + ед.», как bidVorFill) и посчитанные значения формул строк.
+  let priced = 0
+  const rateOf = row => {
+    const r = meta.prices?.get?.(bidKey(row.kind, clean(row.name), clean(row.unit)))
+    const price = r?.price == null ? null : Number(r.price)
+    return price != null && Number.isFinite(price) ? { price, note: clean(r.note) } : null
+  }
+  const calc = plan.map(row => (row.kind === 'work' || row.kind === 'material' ? { rate: rateOf(row) } : null))
+  plan.forEach((row, i) => {
+    if (row.kind !== 'work') return
+    let mats = 0
+    for (let j = i + 1; plan[j]?.kind === 'material'; j++) mats += (plan[j].volume || 0) * (calc[j].rate?.price || 0)
+    const g = row.volume || 0
+    const iPrice = g ? mats / g : 0, jPrice = calc[i].rate?.price || 0
+    calc[i] = { ...calc[i], iPrice, jPrice, costMat: iPrice * g, costSmr: jPrice * g }
+  })
+  const sumCosts = (from, to) => {
+    const t = { costMat: 0, costSmr: 0 }
+    for (let j = from; j <= to; j++) if (plan[j]?.kind === 'work') { t.costMat += calc[j].costMat; t.costSmr += calc[j].costSmr }
+    return { [C.costMat]: t.costMat, [C.costSmr]: t.costSmr, [C.costTotal]: t.costMat + t.costSmr }
+  }
   // Конец раздела — строка перед следующим разделом того же или старшего уровня.
   const sectionEnd = i => {
     const level = LEVEL[plan[i].kind]
@@ -201,8 +238,9 @@ export async function buildLiveVorWorkbook(content, meta = {}) {
         else str(r, c, '', s)
       }
       const end = sectionEnd(i)
+      const totals = sumCosts(i + 1, end - TABLE_START)
       if (end > r) for (const c of [C.costMat, C.costSmr, C.costTotal]) {
-        formula(r, c, `SUBTOTAL(9,${ref(c, r + 1)}:${ref(c, end)})`, ws[XLSX.utils.encode_cell({ r, c })].s)
+        formula(r, c, `SUBTOTAL(9,${ref(c, r + 1)}:${ref(c, end)})`, ws[XLSX.utils.encode_cell({ r, c })].s, totals[c])
       }
       rowsMeta[r] = { hpt: LINE_H, level: LEVEL[row.kind] }
       return
@@ -215,7 +253,9 @@ export async function buildLiveVorWorkbook(content, meta = {}) {
     str(r, C.code, isWork ? 'Работа' : 'Мат', cell({ alignment: center }))
     str(r, C.type, isWork ? row.typeName : '', cell())
     str(r, C.name, row.name, cell())
-    str(r, C.contractorNote, '', cell({ font: { ...FONT, bold: true }, fill: fill(FILL.contractor) }))
+    const rate = calc[i].rate
+    if (rate) priced++
+    str(r, C.contractorNote, rate?.note || '', cell({ font: { ...FONT, bold: true }, fill: fill(FILL.contractor) }))
     str(r, C.unit, row.unit, cell({ alignment: center }))
     if (row.volume == null) str(r, C.volume, '', cell({ alignment: center }))
     else put(r, C.volume, { t: 'n', v: row.volume, z: qtyFmt(row.volume), s: cell({ alignment: center, numFmt: qtyFmt(row.volume) }) })
@@ -224,18 +264,20 @@ export async function buildLiveVorWorkbook(content, meta = {}) {
     const priceStyle = c => cell({ alignment: center, numFmt: c >= C.costMat ? COST_FMT : UNIT_PRICE_FMT,
       ...(!isWork && c === C.priceMat ? { fill: fill(FILL.contractor) } : {}) })
     for (let c = C.priceMat; c <= C.costTotal; c++) str(r, c, '', priceStyle(c))
+    if (rate) put(r, isWork ? C.priceSmr : C.priceMat, { t: 'n', v: rate.price, z: UNIT_PRICE_FMT, s: priceStyle(isWork ? C.priceSmr : C.priceMat) })
     if (isWork) {
+      const v = calc[i]
       // Цена материалов работы = Σ(объём·цена материала) / объём работы — материалы идут сразу за работой.
       let mLast = i
       while (plan[mLast + 1]?.kind === 'material') mLast++
       if (mLast > i) {
         formula(r, C.priceMat, `IFERROR(SUMPRODUCT(${ref(C.volume, r + 1)}:${ref(C.volume, TABLE_START + mLast)},` +
-          `${ref(C.priceMat, r + 1)}:${ref(C.priceMat, TABLE_START + mLast)})/${ref(C.volume, r)},0)`, priceStyle(C.priceMat))
+          `${ref(C.priceMat, r + 1)}:${ref(C.priceMat, TABLE_START + mLast)})/${ref(C.volume, r)},0)`, priceStyle(C.priceMat), v.iPrice)
       }
-      formula(r, C.priceTotal, `SUM(${ref(C.priceMat, r)}:${ref(C.priceSmr, r)})`, priceStyle(C.priceTotal))
-      formula(r, C.costMat, `${ref(C.priceMat, r)}*${ref(C.volume, r)}`, priceStyle(C.costMat))
-      formula(r, C.costSmr, `${ref(C.priceSmr, r)}*${ref(C.volume, r)}`, priceStyle(C.costSmr))
-      formula(r, C.costTotal, `SUM(${ref(C.costMat, r)}:${ref(C.costSmr, r)})`, priceStyle(C.costTotal))
+      formula(r, C.priceTotal, `SUM(${ref(C.priceMat, r)}:${ref(C.priceSmr, r)})`, priceStyle(C.priceTotal), v.iPrice + v.jPrice)
+      formula(r, C.costMat, `${ref(C.priceMat, r)}*${ref(C.volume, r)}`, priceStyle(C.costMat), v.costMat)
+      formula(r, C.costSmr, `${ref(C.priceSmr, r)}*${ref(C.volume, r)}`, priceStyle(C.costSmr), v.costSmr)
+      formula(r, C.costTotal, `SUM(${ref(C.costMat, r)}:${ref(C.costSmr, r)})`, priceStyle(C.costTotal), v.costMat + v.costSmr)
     }
     str(r, C.note, isWork ? row.note : '', cell({ alignment: { horizontal: 'left', vertical: 'top' } }))
     const lines = isWork && row.note
@@ -248,8 +290,9 @@ export async function buildLiveVorWorkbook(content, meta = {}) {
   const itogoStyle = (c, extra = {}) => style({ font: { ...FONT, bold: c === C.type || c === C.name || c >= C.volume },
     fill: fill(FILL.itogo), alignment: c === C.type || c === C.name || c === C.num ? { horizontal: 'right' } : center, ...extra })
   for (let c = 0; c <= LAST_COL; c++) str(itogo, c, c === C.name ? 'ИТОГО' : '', itogoStyle(c, c >= C.volume && c <= C.costTotal ? { numFmt: COST_FMT } : {}))
+  const grand = sumCosts(0, plan.length - 1)
   if (plan.length) for (const c of [C.costMat, C.costSmr, C.costTotal]) {
-    formula(itogo, c, `SUBTOTAL(9,${ref(c, TABLE_START)}:${ref(c, last)})`, itogoStyle(c, { numFmt: COST_FMT }))
+    formula(itogo, c, `SUBTOTAL(9,${ref(c, TABLE_START)}:${ref(c, last)})`, itogoStyle(c, { numFmt: COST_FMT }), grand[c])
   }
   rowsMeta[itogo] = { hpt: LINE_H }
 
@@ -260,7 +303,7 @@ export async function buildLiveVorWorkbook(content, meta = {}) {
   if (plan.length) ws['!autofilter'] = { ref: `A${INDEX_ROW + 1}:${L[LAST_COL]}${last + 1}` }
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(wb, ws, 'ВОР')
-  return XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+  return { bytes: XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), prices: priced }
 }
 
 // «ВОР 2026-12-18 — EstiMat №1656 — выпуск 1 от 18.12.2026.xlsx» (решение владельца 2026-12-18). «ВОР» не дублируется,

@@ -4,6 +4,7 @@
 import { useState } from 'react'
 import { saveAs } from 'file-saver'
 import { fetchFileBytes } from '../services/s3'
+import { releaseArchiveTransform } from '../utils/estimatReleaseView'
 import { fetchTenderArchiveTitle } from '../services/tenderVorRd'
 import { IconDownload } from './icons/ActionIcons'
 
@@ -51,7 +52,8 @@ export default function VorRdZipButton({ tenderId, section, docs }) {
       const { bytes, added, failed } = await archive.buildTenderArchive(
         entries,
         (entry) => fetchFileBytes(entry.s3Key),
-        { onProgress: setProgress, failedHint: archive.VOR_RD_FAILED_HINT },
+        // Выпуск живого ВОР EstiMat — в оформлении EstiMat и под понятным именем (estimatReleaseView.js).
+        { onProgress: setProgress, failedHint: archive.VOR_RD_FAILED_HINT, transform: releaseArchiveTransform },
       )
       if (!added) {
         alert(`Не удалось скачать ни одного файла: ${failed[0]?.error || 'нет ответа хранилища'}`)

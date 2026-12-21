@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRole } from '../contexts/RoleContext'
 import { deleteDocument, fetchDocuments, setDocumentVersion, uploadFile } from '../services/s3'
 import { downloadS3File } from './FileDownload'
+import { releaseTransformFor } from '../utils/estimatReleaseView'
 import S3DocumentPreview from './S3DocumentPreview'
 import DocListZipButton from './DocListZipButton'
 import {
@@ -411,7 +412,8 @@ export default function S3DocumentList({ ownerType, ownerId, title = 'Докум
 
   const handleDownload = async (doc) => {
     try {
-      await downloadS3File(doc.s3_key, doc.file_name)
+      // Выпуск живого ВОР EstiMat — в оформлении EstiMat (estimatReleaseView.js).
+      await downloadS3File(doc.s3_key, doc.file_name, releaseTransformFor(doc))
     } catch (err) {
       alert('Ошибка скачивания: ' + (err.message || err))
     }

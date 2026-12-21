@@ -165,15 +165,18 @@ function failedListText(failed, hint) {
 // Скачивает файлы плана (не больше concurrency одновременно, сбой — повтор) и собирает ZIP.
 // Не скачавшийся файл архив не останавливает: он попадает в «Не скачано.txt» и в failed,
 // чтобы неполный архив не выглядел полным. failedHint — первая строка «Не скачано.txt»:
-// где скачать пропущенное по одному.
+// где скачать пропущенное по одному. transform(entry, bytes) → { bytes, path } | null — замена файла перед
+// архивом (выпуск живого ВОР — в оформлении EstiMat, estimatReleaseView.js); занятый путь — остаётся прежний.
 export async function buildTenderArchive(entries, fetchBytes, {
   onProgress = null,
   concurrency = 4,
   retries = 1,
   retryDelayMs = 1000,
   failedHint = PARTICIPANTS_FAILED_HINT,
+  transform = null,
 } = {}) {
   const results = new Array(entries.length)
+  const paths = entries.map((entry) => entry.path)
   const failed = []
   let next = 0
   let done = 0
@@ -195,6 +198,11 @@ export async function buildTenderArchive(entries, fetchBytes, {
       const index = next++
       try {
         results[index] = await fetchWithRetry(entries[index])
+        const swapped = transform ? await transform(entries[index], results[index]) : null
+        if (swapped?.bytes) {
+          results[index] = swapped.bytes
+          if (swapped.path && !paths.includes(swapped.path)) paths[index] = swapped.path
+        }
       } catch (e) {
         failed.push({ index, entry: entries[index], error: e?.message || String(e) })
       }
@@ -211,7 +219,7 @@ export async function buildTenderArchive(entries, fetchBytes, {
     if (!results[index]) return
     const uploaded = new Date(entry.createdAt)
     const date = Number.isNaN(uploaded.getTime()) ? new Date() : uploaded
-    zip.file(entry.path, results[index], { binary: true, createFolders: true, date })
+    zip.file(paths[index], results[index], { binary: true, createFolders: true, date })
     added++
   })
   if (!added) return { bytes: null, added, failed }

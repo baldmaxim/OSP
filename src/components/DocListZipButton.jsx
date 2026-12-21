@@ -4,6 +4,7 @@
 import { useState } from 'react'
 import { saveAs } from 'file-saver'
 import { fetchFileBytes } from '../services/s3'
+import { isVorWorkbookDoc, releaseArchiveTransform } from '../utils/estimatReleaseView'
 
 // Сборка ZIP (pizzip) — только по нажатию: страницы со списком документов открываются без неё.
 const loadArchive = () => import('../utils/docListArchive')
@@ -42,7 +43,9 @@ export default function DocListZipButton({ docs, ownerName, title, className = '
       const { bytes, added, failed } = await archive.buildTenderArchive(
         entries,
         (entry) => fetchFileBytes(entry.s3Key),
-        { onProgress: setProgress, failedHint: archive.docListFailedHint(title) },
+        // В списке ВОР выпуск живого ВОР EstiMat — в оформлении EstiMat (estimatReleaseView.js).
+        { onProgress: setProgress, failedHint: archive.docListFailedHint(title),
+          transform: docs.some(isVorWorkbookDoc) ? releaseArchiveTransform : null },
       )
       if (!added) {
         alert(`Не удалось скачать ни одного файла: ${failed[0]?.error || 'нет ответа хранилища'}`)
