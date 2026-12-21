@@ -12,6 +12,8 @@ const second='11111111-1111-4111-8111-000000000005'
 const frozen='11111111-1111-4111-8111-000000000007'
 const deep=(id=slot)=>'/tenders/tender-1?tab=package#vor-'+id
 const screenshotDir=process.env.ESTIMAT_UI_SCREENSHOT_DIR
+const updateVor='Обновить ВОР для сравнения КП'
+const markViewed='Отметить просмотренным'
 
 describe('Живые ВОР: настоящий экран сотрудника', {skip:!launch&&'Нет Chromium',timeout:300000},()=>{
   let stand,browser
@@ -29,6 +31,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
     return {page,context,errors,dialogs,close:()=>context.close()}
   }
   const card=page=>page.getByRole('region',{name:'Живая ВОР EstiMat'})
+  const status=(page, name)=>card(page).locator(`.lv-status-${name}`)
   const btn=(page,name)=>card(page).getByRole('button',{name,exact:true})
   const waitCard=async page=>{await card(page).waitFor({timeout:120000});await card(page).getByText('Живая штукатурка',{exact:false}).first().waitFor()}
   const calls=page=>page.evaluate(()=>window.__estimatState.calls)
@@ -91,28 +94,40 @@ describe('Живые ВОР: настоящий экран сотрудника'
     const {page,context,errors,dialogs,close}=await open()
     try{
       await waitCard(page)
+      await status(page,'source').getByText('Есть изменения',{exact:true}).waitFor()
+      await status(page,'publication').getByText('Выпуск №1 опубликован',{exact:true}).waitFor()
+      await status(page,'comparison').getByText('Версия 1',{exact:true}).waitFor()
+      assert.match(await btn(page,'Сформировать выпуск').getAttribute('class'),/\bbtn-primary\b/)
+      assert.match(await btn(page,markViewed).getAttribute('class'),/\bbtn-secondary\b/)
       const oldKp=await page.evaluate(()=>window.__fakeDb.tender_counterparty_proposals.map(p=>p.id))
-      await btn(page,'Принять изменения').click();await waitAction(page,'/acknowledge')
+      await btn(page,markViewed).click();await waitAction(page,'/acknowledge')
       await page.waitForFunction(()=>window.__estimatState.summary.slots[0].links[0].acknowledgedToken===window.__estimatState.summary.slots[0].links[0].source.contentToken)
       assert.equal((await calls(page)).filter(c=>c.path.endsWith('/releases')).length,0)
       await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases')
-      await card(page).getByText('Выпуск №2',{exact:false}).waitFor()
+      await card(page).getByText('Выпуск №2',{exact:true}).waitFor()
+      await status(page,'source').getByText('Совпадает с выпуском №2',{exact:true}).waitFor()
+      await status(page,'publication').getByText('Выпуск №1 опубликован',{exact:true}).waitFor()
+      await status(page,'comparison').getByText('Версия 1',{exact:true}).waitFor()
+      assert.match(await btn(page,'Сформировать выпуск').getAttribute('class'),/\bbtn-secondary\b/)
       assert.equal((await calls(page)).filter(c=>c.path.endsWith('/publish')).length,0)
       await btn(page,'Опубликовать участникам').click();await waitAction(page,'/publish')
-      await card(page).getByText('Опубликован',{exact:true}).waitFor()
-      assert.match(dialogs.at(-1),/штатного разбора/)
+      await card(page).getByText('Выпуск №2 опубликован',{exact:true}).waitFor()
+      assert.match(dialogs.at(-1),/Опубликовать выпуск №2.*штатного разбора/)
+      await status(page,'comparison').getByText('Версия 1',{exact:true}).waitFor()
       await page.evaluate(()=>{const s=window.__estimatState.summary.slots[0];s.currentPublication={publicationId:'previous',releaseId:'older',s3DocumentId:'old-doc',publishedAt:'2026-12-11T09:00:00Z'}})
       await btn(page,'Проверить сейчас').click()
       await btn(page,'Повторно опубликовать').waitFor()
       await btn(page,'Повторно опубликовать').click();await waitAction(page,'/publish',2)
-      await card(page).getByText('Опубликован',{exact:true}).waitFor()
-      await btn(page,'Загрузить выпуск во вкладку ВОР').click()
-      const dialog=card(page).getByRole('dialog',{name:'Загрузить состав выпуска'})
-      await dialog.waitFor();assert.match(await dialog.innerText(),/КП прежних версий сохранятся/)
+      await card(page).getByText('Выпуск №2 опубликован',{exact:true}).waitFor()
+      await btn(page,updateVor).click()
+      const dialog=card(page).getByRole('dialog',{name:updateVor})
+      await dialog.waitFor()
+      assert.match(await dialog.innerText(),/Выпуск №2.*КП прежних версий сохранятся/)
       await dialog.getByRole('button',{name:'Подтвердить'}).click();await waitAction(page,'/load-estimate')
       const load=(await calls(page)).find(c=>c.path.endsWith('/load-estimate'))
       assert.equal(load.body.expectedEstimateVersion,'11111111-1111-4111-8111-000000000004')
       await page.waitForFunction(()=>window.__fakeDb.tender_estimate_versions.some(v=>v.estimate_name==='Корпус 1'&&v.superseded_at!=null))
+      await status(page,'comparison').getByText('Версия 2',{exact:true}).waitFor()
       assert.deepEqual(await page.evaluate(()=>window.__fakeDb.tender_counterparty_proposals.map(p=>p.id)),oldKp)
       await card(page).getByRole('button',{name:/^Загруженный состав/}).click()
       await card(page).getByText('Живая штукатурка').waitFor()
@@ -120,8 +135,23 @@ describe('Живые ВОР: настоящий экран сотрудника'
       // Скачивание разрешённого выпуска без новой вкладки.
       const downloaded=page.waitForEvent('download')
       await btn(page,'Скачать выпуск').click()
-      assert.equal((await downloaded).suggestedFilename(),'Выпуск.xlsx')
+      assert.match((await downloaded).suggestedFilename(),/^ВОР Отделка, корпуса 1–2 — EstiMat №1 — выпуск 2 от \d{2}\.\d{2}\.\d{4}\.xlsx$/)
       assert.equal(context.pages().length,1)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+  })
+
+  it('обновление ВОР для КП до публикации оставляет прежний файл участников',async()=>{
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      await btn(page,'Сформировать выпуск').click()
+      await status(page,'source').getByText('Совпадает с выпуском №2',{exact:true}).waitFor()
+      await btn(page,updateVor).click()
+      await card(page).getByRole('dialog',{name:updateVor}).getByRole('button',{name:'Подтвердить'}).click()
+      await status(page,'comparison').getByText('Версия 2',{exact:true}).waitFor()
+      await status(page,'publication').getByText('Выпуск №1 опубликован',{exact:true}).waitFor()
+      assert.equal((await calls(page)).filter(c=>/\/(acknowledge|publish)$/.test(c.path)).length,0)
       assert.deepEqual(errors,[])
     }finally{await close()}
   })
@@ -140,24 +170,24 @@ describe('Живые ВОР: настоящий экран сотрудника'
     ]){
       const {page,errors,close}=await open({extra})
       try{
-        await card(page).getByText('Выпуск №1',{exact:false}).waitFor()
+        await card(page).getByText('Выпуск №1',{exact:true}).waitFor()
         if(extra.includes('detailStatus'))await card(page).getByRole('alert').waitFor()
         else await card(page).getByText('Живая штукатурка',{exact:false}).first().waitFor()
         await page.waitForFunction(()=>window.__estimatState.calls.some(c=>c.path.endsWith('/live')&&c.path.includes('/links/')))
         assert.equal(await btn(page,'Повторно опубликовать').isEnabled(),publish,extra)
-        assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isEnabled(),load,extra)
+        assert.equal(await btn(page,updateVor).isEnabled(),load,extra)
         if(extra.includes('key-off')){
           assert.equal(await btn(page,'Сформировать выпуск').isDisabled(),true)
-          assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
+          assert.equal(await btn(page,markViewed).isDisabled(),true)
           assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
         }
         if(publish&&load&&extra.includes('detailStatus=503')){
           await btn(page,'Повторно опубликовать').click()
           await card(page).getByText('Выпуск опубликован.',{exact:true}).waitFor()
           assert.equal((await calls(page)).filter(c=>c.path.endsWith('/publish')).length,1)
-          await btn(page,'Загрузить выпуск во вкладку ВОР').click()
+          await btn(page,updateVor).click()
           await card(page).getByRole('dialog').getByRole('button',{name:'Подтвердить'}).click()
-          await card(page).getByText('Выпуск загружен.',{exact:true}).waitFor()
+          await card(page).getByText('ВОР для сравнения КП обновлена.',{exact:true}).waitFor()
           assert.equal((await calls(page)).filter(c=>c.path.endsWith('/load-estimate')).length,1)
         }
         assert.deepEqual(errors,[])
@@ -173,7 +203,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       const files=page.locator('.tvr-panel')
       await files.getByText('ВОР выпуск №1.xlsx',{exact:true}).waitFor()
       await btn(page,'Сформировать выпуск').click()
-      await card(page).getByText('Выпуск №2',{exact:false}).waitFor()
+      await card(page).getByText('Выпуск №2',{exact:true}).waitFor()
       await page.evaluate(()=>{
         const s=window.__estimatState;s.loseNextPublish=true
         // Ошибка счётчика не должна мешать отдельному чтению открытой панели.
@@ -187,7 +217,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await card(page).getByText(/Не удалось перечитать счётчик/).waitFor()
       await files.getByText('ВОР выпуск №2.xlsx',{exact:true}).waitFor()
       assert.equal((await calls(page)).filter(c=>c.path.endsWith('/publish')).length,1)
-      assert.equal(await btn(page,'Опубликовать участникам').isDisabled(),true)
+      assert.equal(await btn(page,'Опубликовать участникам').count(),0)
       assert.equal(await files.getByText('ВОР выпуск №1.xlsx',{exact:true}).count(),0)
       assert.deepEqual(errors,[])
     }finally{await close()}
@@ -210,10 +240,10 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await page.clock.fastForward(6500)
       await card(page).getByText(/Последний успешный снимок от/).waitFor()
       assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
-      assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
+      assert.equal(await btn(page,markViewed).isDisabled(),true)
       assert.equal(await btn(page,'Сформировать выпуск').isDisabled(),true)
       assert.equal(await btn(page,'Повторно опубликовать').isEnabled(),true)
-      assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isEnabled(),true)
+      assert.equal(await btn(page,updateVor).isEnabled(),true)
       await page.clock.fastForward(6500)
       await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Сформировать все'&&b.disabled))
       assert.equal(await page.locator('.doc-tree').getByText('Данные не актуализированы',{exact:true}).count(),2)
@@ -246,7 +276,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await card(page).getByText(/Последний успешный снимок от/).waitFor()
       assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
       assert.equal(await btn(page,'Сформировать выпуск').isDisabled(),true)
-      assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
+      assert.equal(await btn(page,markViewed).isDisabled(),true)
       assert.equal((await calls(page)).filter(c=>c.method==='GET'&&c.path.endsWith('/tender-1/live')).length,summaryCount+1)
       await page.evaluate(()=>{const s=window.__estimatState;s.delay=null;s.wakeSummary()})
       await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Проверить сейчас'&&!b.disabled))
@@ -265,7 +295,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       const files=page.locator('.tvr-panel')
       await files.getByText('ВОР выпуск №1.xlsx',{exact:true}).waitFor()
       await btn(page,'Сформировать выпуск').click()
-      await card(page).getByText('Выпуск №2',{exact:false}).waitFor()
+      await card(page).getByText('Выпуск №2',{exact:true}).waitFor()
       await page.evaluate(()=>{window.__estimatState.deferNextPublish=true})
       await btn(page,'Опубликовать участникам').click()
       await card(page).getByText(/Исход публикации не подтверждён/).waitFor()
@@ -307,11 +337,11 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await card(page).locator('.lv-select select').selectOption(replacement)
       await page.waitForFunction(()=>typeof window.__estimatState.releaseDetail==='function')
       assert.equal(await btn(page,'Опубликовать участникам').isDisabled(),true)
-      assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isDisabled(),true)
+      assert.equal(await btn(page,updateVor).isDisabled(),true)
       await page.evaluate(()=>{const s=window.__estimatState;s.delay=null;s.releaseDetail()})
       await card(page).getByText('Живая штукатурка',{exact:false}).first().waitFor()
       assert.equal(await btn(page,'Опубликовать участникам').isEnabled(),true)
-      assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isEnabled(),true)
+      assert.equal(await btn(page,updateVor).isEnabled(),true)
       assert.deepEqual(errors,[])
     }finally{await close()}
   })
@@ -349,15 +379,15 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases',2)
       const releases=(await calls(page)).filter(c=>c.path.endsWith('/releases'))
       assert.ok(releases[0].idempotencyKey);assert.equal(releases[0].idempotencyKey,releases[1].idempotencyKey)
-      await card(page).getByText('Выпуск №2',{exact:false}).waitFor()
+      await card(page).getByText('Выпуск №2',{exact:true}).waitFor()
       await page.evaluate(()=>{window.__estimatState.fail=c=>/\/links\/[^/]+\/live$/.test(c.path)?{status:403,code:'forbidden'}:null})
       await card(page).getByLabel('Базис сравнения').selectOption('release')
       await card(page).getByRole('alert').filter({hasText:'Недостаточно прав'}).waitFor()
       assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
-      assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
+      assert.equal(await btn(page,markViewed).isDisabled(),true)
       await card(page).getByRole('button',{name:/^Загруженный состав/}).click()
       assert.equal(await btn(page,'Опубликовать участникам').isDisabled(),true)
-      assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isDisabled(),true)
+      assert.equal(await btn(page,updateVor).isDisabled(),true)
       await card(page).getByRole('button',{name:'Живая ВОР',exact:true}).click()
       await page.evaluate(()=>{window.__estimatState.fail=null;const l=window.__estimatState.summary.slots[0].links[0];l.fresh=false;l.actuality='unknown';l.source.status='error'})
       await btn(page,'Проверить сейчас').click()
@@ -372,7 +402,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       const {page,errors,close}=await open({extra})
       try{await waitCard(page);assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
         if(extra.includes('canEdit=0')){assert.equal(await btn(page,'Сформировать выпуск').isDisabled(),true);assert.equal(await btn(page,'Проверить сейчас').isEnabled(),true)}
-        if(extra.includes('noEdit=tenders')){assert.equal(await btn(page,'Сформировать выпуск').isEnabled(),true);assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isDisabled(),true)}
+        if(extra.includes('noEdit=tenders')){assert.equal(await btn(page,'Сформировать выпуск').isEnabled(),true);assert.equal(await btn(page,updateVor).isDisabled(),true)}
         assert.deepEqual(errors,[])
       }finally{await close()}
     }
@@ -391,7 +421,8 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await waitCard(page)
       assert.ok(await page.getByRole('heading',{name:'ВОРы и РД тендера'}).isVisible())
       assert.equal(await page.getByRole('tab',{name:/Сводные КП|Участники|Анализ расценок/}).count(),0)
-      assert.equal(await card(page).getByRole('button',{name:/Загруженный состав|Загрузить выпуск/}).count(),0)
+      assert.equal(await card(page).getByRole('button',{name:/Загруженный состав|Обновить ВОР/}).count(),0)
+      assert.equal(await status(page,'comparison').count(),0)
       assert.equal(await btn(page,'Сформировать выпуск').isEnabled(),true)
       assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
       const queries=await page.evaluate(()=>window.__supabaseStats.requests.map(r=>r.table))
@@ -430,13 +461,13 @@ describe('Живые ВОР: настоящий экран сотрудника'
     try{
       await waitCard(page)
       const point=()=>page.evaluate(()=>window.__estimatState.summary.slots[0].links[0].lastReleaseId)
-      const change=async n=>{await page.evaluate(n=>{const s=window.__estimatState;s.setContent(s.linkId,n)},n);await btn(page,'Проверить сейчас').click();await page.waitForFunction(()=>document.querySelector('.lv-card .lv-title-row')?.textContent.includes('Есть изменения'));await btn(page,'Сформировать выпуск').waitFor()}
+      const change=async n=>{await page.evaluate(n=>{const s=window.__estimatState;s.setContent(s.linkId,n)},n);await btn(page,'Проверить сейчас').click();await page.waitForFunction(()=>document.querySelector('.lv-card .lv-status-source')?.textContent.includes('Есть изменения'));await btn(page,'Сформировать выпуск').waitFor()}
       await page.evaluate(()=>{window.__estimatState.loseNextRelease=true})
       await btn(page,'Сформировать выпуск').click();await card(page).getByRole('alert').filter({hasText:'Не удалось связаться с сервером'}).waitFor()
       const first=await point();await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases',2)
       await card(page).getByText('Выпуск сформирован.',{exact:false}).waitFor()
       await change(5);await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases',3)
-      await card(page).getByText('Выпуск №3',{exact:false}).waitFor()
+      await card(page).getByText('Выпуск №3',{exact:true}).waitFor()
       assert.notEqual(await point(),first)
       await change(2);await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases',4)
       await page.waitForFunction(id=>window.__estimatState.summary.slots[0].links[0].lastReleaseId===id,first)
@@ -452,14 +483,14 @@ describe('Живые ВОР: настоящий экран сотрудника'
       try{
         await waitCard(page)
         const point=()=>page.evaluate(()=>window.__estimatState.summary.slots[0].links[0].lastReleaseId)
-        const change=async n=>{await page.evaluate(n=>{const s=window.__estimatState;s.setContent(s.linkId,n)},n);await btn(page,'Проверить сейчас').click();await page.waitForFunction(()=>document.querySelector('.lv-card .lv-title-row')?.textContent.includes('Есть изменения'));await btn(page,'Сформировать выпуск').waitFor()}
+        const change=async n=>{await page.evaluate(n=>{const s=window.__estimatState;s.setContent(s.linkId,n)},n);await btn(page,'Проверить сейчас').click();await page.waitForFunction(()=>document.querySelector('.lv-card .lv-status-source')?.textContent.includes('Есть изменения'));await btn(page,'Сформировать выпуск').waitFor()}
         await page.evaluate(()=>{window.__estimatState.loseNextRelease=true})
         await btn(page,'Сформировать выпуск').click();await card(page).getByRole('alert').filter({hasText:'Не удалось связаться с сервером'}).waitFor()
         const releaseA=await point(),keyA=(await calls(page)).find(c=>c.path.endsWith('/releases')).idempotencyKey
         await change(5)
         if(batch){await page.getByRole('button',{name:'Сформировать все',exact:true}).click();await page.getByText('Корпус 1: Выпуск сформирован').waitFor()}
         else{await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases',2)}
-        await card(page).getByText('Выпуск №3',{exact:false}).waitFor();assert.notEqual(await point(),releaseA)
+        await card(page).getByText('Выпуск №3',{exact:true}).waitFor();assert.notEqual(await point(),releaseA)
         await change(2);await btn(page,'Сформировать выпуск').click()
         await page.waitForFunction(id=>window.__estimatState.summary.slots[0].links[0].lastReleaseId===id,releaseA)
         const own=(await calls(page)).filter(c=>c.path.includes('/11111111-1111-4111-8111-000000000002/releases'))
@@ -486,7 +517,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       const fresh=(await calls(page)).find(c=>c.path.endsWith('/releases')).idempotencyKey
       assert.notEqual(fresh,key)
       assert.equal(await btn(page,'Повторно опубликовать').isDisabled(),true)
-      assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isDisabled(),true)
+      assert.equal(await btn(page,updateVor).isDisabled(),true)
       await page.evaluate(()=>{window.__estimatState.afterRelease=null})
       await btn(page,'Сформировать выпуск').click();await page.waitForFunction(id=>window.__estimatState.summary.slots[0].links[0].lastReleaseId===id,a)
       assert.notEqual((await calls(page)).filter(c=>c.path.endsWith('/releases')).at(-1).idempotencyKey,fresh)
@@ -528,11 +559,11 @@ describe('Живые ВОР: настоящий экран сотрудника'
       await page.evaluate(()=>{const l=window.__estimatState.summary.slots[0].links[0];l.source.checkedAt='2026-12-11T10:02:00Z';l.acknowledgedToken=l.source.contentToken;l.acknowledgedAt=null})
       await hold();assert.equal(await count(),before);await resume();await page.waitForFunction(n=>window.__estimatState.calls.filter(c=>/\/links\/[^/]+\/live$/.test(c.path)).length===n,before+1)
       await waitCard(page);assert.equal(await count(),before+1)
-      assert.equal(await card(page).getByText(/Изменения приняты; состав отличается/).count(),0)
-      await btn(page,'Принять изменения').click();await card(page).getByText(/Изменения приняты; состав отличается/).waitFor()
+      assert.equal(await card(page).getByText(/Просмотр отмечен\. Состав отличается/).count(),0)
+      await btn(page,markViewed).click();await card(page).getByText(/Просмотр отмечен\. Состав отличается/).waitFor()
       await page.evaluate(()=>{const s=window.__estimatState;s.transformDetail=d=>({...d,diff:{...d.diff,headerChanges:[{field:'sourceName',before:'А',after:'Б'}]}});s.summary.slots[0].links[0].source.checkedAt='2026-12-11T10:03:00Z'})
       await btn(page,'Проверить сейчас').click();await card(page).getByText('Имя источника:',{exact:false}).waitFor()
-      assert.equal(await card(page).getByText(/Изменения приняты; состав отличается/).count(),0)
+      assert.equal(await card(page).getByText(/Просмотр отмечен\. Состав отличается/).count(),0)
       assert.deepEqual(errors,[])
     }finally{await close()}
   })
@@ -575,8 +606,8 @@ describe('Живые ВОР: настоящий экран сотрудника'
       // Загружаем неизменяемый состав только что сформированного выпуска,
       // а не свежий DTO, который мог отличаться от выпуска №1.
       await btn(page,'Сформировать выпуск').click()
-      await card(page).getByText('Выпуск №2',{exact:false}).waitFor()
-      await btn(page,'Загрузить выпуск во вкладку ВОР').click()
+      await card(page).getByText('Выпуск №2',{exact:true}).waitFor()
+      await btn(page,updateVor).click()
       const dialog=card(page).getByRole('dialog');await dialog.waitFor()
       await page.evaluate(()=>{window.__fakeErrors={...window.__fakeErrors,tender_estimate_items:{code:'503',message:'Отказ чтения'}}})
       await dialog.getByRole('button',{name:'Подтвердить'}).click()
@@ -615,9 +646,9 @@ describe('Живые ВОР: настоящий экран сотрудника'
     try{
       await waitCard(page)
       await card(page).getByLabel('Базис сравнения').selectOption('release');await card(page).getByText('Живая штукатурка',{exact:false}).first().waitFor()
-      assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
-      await card(page).getByLabel('Базис сравнения').selectOption('ack');await btn(page,'Принять изменения').click()
-      await card(page).getByText(/Изменения приняты; состав отличается/).waitFor();assert.equal(await btn(page,'Принять изменения').isDisabled(),true)
+      assert.equal(await btn(page,markViewed).isDisabled(),true)
+      await card(page).getByLabel('Базис сравнения').selectOption('ack');await btn(page,markViewed).click()
+      await card(page).getByText(/Просмотр отмечен\. Состав отличается/).waitFor();assert.equal(await btn(page,markViewed).isDisabled(),true)
       await page.evaluate(()=>{const s=window.__estimatState;s.transformDetail=d=>({...d,content:{...d.content,contentToken:'несовпадение'}});s.summary.slots[0].links[0].source.checkedAt='2026-12-11T10:01:00Z';s.refreshCount=0})
       await btn(page,'Проверить сейчас').click();await card(page).getByText(/Проверка уже выполнена или не поставлена/).waitFor()
       await card(page).getByText(/Последний успешный снимок от/).waitFor();assert.equal(await card(page).getByText('Сметная цена за ед.').count(),0)
@@ -668,7 +699,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       for (const [n,count] of [[5,5],[2,7]]) {
         await page.evaluate(n=>{const s=window.__estimatState;s.setContent(s.linkId,n)},n)
         await btn(page,'Проверить сейчас').click()
-        await page.waitForFunction(()=>document.querySelector('.lv-card .lv-title-row')?.textContent.includes('Есть изменения'))
+        await page.waitForFunction(()=>document.querySelector('.lv-card .lv-status-source')?.textContent.includes('Есть изменения'))
         await batchButton.click();await waitAction(page,'/releases',count)
         await page.getByText('Корпус 1: Выпуск сформирован').waitFor()
       }
@@ -692,7 +723,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
       const first=(await calls(page)).filter(c=>c.path.endsWith('/releases'))
       const a=await page.evaluate(()=>window.__estimatState.summary.slots[0].links[0].lastReleaseId)
       await page.evaluate(()=>{const s=window.__estimatState;s.fail=null;s.externalPointer(s.linkId,s.releaseId)})
-      await btn(page,'Проверить сейчас').click();await card(page).getByText('Выпуск №1',{exact:false}).waitFor()
+      await btn(page,'Проверить сейчас').click();await card(page).getByText('Выпуск №1',{exact:true}).waitFor()
       await button.click();await waitAction(page,'/releases',4)
       await page.waitForFunction(id=>window.__estimatState.summary.slots[0].links[0].lastReleaseId===id,a)
       const retry=(await calls(page)).filter(c=>c.path.endsWith('/releases')).slice(2)
@@ -715,7 +746,7 @@ describe('Живые ВОР: настоящий экран сотрудника'
         assert.equal(found.ended.state,'ended');assert.ok(found.ended.lastReleaseId);assert.notEqual(found.ended.lastReleaseId,found.current.lastReleaseId)
         await card(page).locator('.lv-meta').getByText(/Новый источник замены/).waitFor()
         assert.equal(await btn(page,'Опубликовать участникам').isDisabled(),true)
-        assert.equal(await btn(page,'Загрузить выпуск во вкладку ВОР').isDisabled(),true)
+        assert.equal(await btn(page,updateVor).isDisabled(),true)
         await btn(page,'Сформировать выпуск').click();await card(page).getByText('Выпуск сформирован.',{exact:true}).waitFor()
         await page.waitForFunction(()=>[...document.querySelectorAll('.lv-card button')].some(b=>b.textContent==='Опубликовать участникам'&&!b.disabled))
         assert.deepEqual(errors,[])

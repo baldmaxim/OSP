@@ -132,6 +132,7 @@ function VorView({ tenderId, canEdit, vor, live }) {
       {!vor.preview && slot ? <LiveVorCard key={`${slot.slotId}:${live.accessKey}`} summary={live.summary} summaryLoading={live.loading||!!live.error}
         slot={slot} onActionMessage={setActionMessage} blockedReleaseLinks={blockedReleaseLinks} onPointerResult={onPointerResult} onBusyChange={setCardBusy} allowLoadedView={slot.links?.some(l=>l.state!=='ended')} accessKey={live.accessKey} canEdit={live.canEdit&&!batchBusy} canLoad={live.canLoad&&!batchBusy} canPrices={live.canPrices}
         onReload={live.reload} loadVersions={live.loadVersions} onLoadPending={live.onLoadPending} onLoadFailed={live.onLoadFailed} onLoaded={live.onLoaded} onPublished={live.onPublished}
+        loadedConfirmed={vor.confirmed}
         loadedVersionSeq={live.loadedVersions?.get(slot.estimateName)}
         loadedCount={vor.confirmed&&slot.estimateName ? vor.items.filter(r=>(r.estimate_name||'Основная смета')===slot.estimateName).length : null}
         loadedContent={!vor.confirmed ? <div className="lv-note">Загруженный состав не подтверждён.</div> : slot.estimateName && vor.items.some(r=>(r.estimate_name||'Основная смета')===slot.estimateName) ?
