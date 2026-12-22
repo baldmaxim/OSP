@@ -36,9 +36,9 @@ function fakeStore({ outcomes, job = {} }) {
   }
   return store
 }
-const make = (store, options = {}) => createFocusImportWorker({
+const make = (store, options = {}, parsed = parsedBook([])) => createFocusImportWorker({
   store, gate: { enabled: true, resolve: () => ({ ok: true }) }, isReadOnly: () => false,
-  parseChild: async () => parsedBook([]), options: { slotWaitMs: 200, retryDelaysMs: [0, 0], applyRetryDelaysMs: [1], cleanupEveryMs: 1e12, maxJobsPerTick: 1, ...options },
+  parseChild: async () => parsed, options: { slotWaitMs: 200, retryDelaysMs: [0, 0], applyRetryDelaysMs: [1], cleanupEveryMs: 1e12, maxJobsPerTick: 1, ...options },
 })
 const SUCCESS = { outcome: 'succeeded', counts: { rows: 0, updated: 0, unchanged: 0, skippedRows: 0 } }
 
@@ -195,5 +195,65 @@ describe('воркер импорта «Контур.Фокус»: схемы и
     const store = fakeStore({ outcomes: [schemaMissing()], job: { deferrals: 20 } })
     await make(store).tick()
     assert.deepEqual(store.calls, [['fail', 'apply_unavailable']])
+  })
+
+  const companyBook = () => parsedBook([], { kind: 'company', sheet: 'Сводка и история' })
+
+  it('детальная выгрузка одной компании до миграции: задание закрывается сразу failed/details_unavailable, без отложения; воркер не встаёт на паузу', async () => {
+    const store = fakeStore({ outcomes: [schemaMissing()] })
+    const worker = make(store, {}, companyBook())
+    const stats = await worker.tick()
+    assert.deepEqual(stats, { processed: 1, outcomes: ['failed'] }, 'такт завершён штатно: задание закрыто, пауза не поставлена')
+    assert.deepEqual(store.calls, [['fail', 'details_unavailable']], 'ни requeue, ни отложения: файл очищает закрытие')
+  })
+
+  it('после закрытого детального задания воркер сразу принимает следующее реестровое в том же такте (пауза схемы не поставлена)', async () => {
+    // Одно хранилище отдаёт два задания подряд: детальное (schema_missing) и реестровое (успех).
+    const calls = []
+    const queue = [{ id: 'job-company', kind: 'company', outcome: schemaMissing() }, { id: 'job-registry', kind: 'registry', outcome: SUCCESS }]
+    let current = null
+    const store = {
+      hasWork: async () => queue.length > 0,
+      claim: async () => {
+        const next = queue.shift()
+        if (!next) return null
+        current = next
+        return { id: next.id, owner: { type: 'apiKey', id: 'key' }, reportDate: '2026-12-10', fileName: 'a.xlsx', bytes: Buffer.from('x'), attempts: 1, maxAttempts: 3, leaseToken: 't', deferrals: 0 }
+      },
+      apply: async () => { if (current.outcome instanceof Error) throw current.outcome; return current.outcome },
+      extendLease: async () => true,
+      requeue: async (j, opts) => { calls.push(['requeue', j.id, opts]); return true },
+      fail: async (j, code) => { calls.push(['fail', j.id, code]); return true },
+      outcome: async () => null,
+      cleanup: async () => ({ failed: 0, removed: 0 }),
+    }
+    const worker = createFocusImportWorker({
+      store, gate: { enabled: true, resolve: () => ({ ok: true }) }, isReadOnly: () => false,
+      parseChild: async () => (current.kind === 'company' ? companyBook() : parsedBook([])),
+      options: { slotWaitMs: 200, retryDelaysMs: [0, 0], applyRetryDelaysMs: [1], cleanupEveryMs: 1e12, maxJobsPerTick: 5 },
+    })
+    const stats = await worker.tick()
+    assert.deepEqual(stats.outcomes, ['failed', 'succeeded'], 'в одном такте: детальное закрыто, реестровое принято')
+    assert.deepEqual(calls, [['fail', 'job-company', 'details_unavailable']])
+  })
+
+  it('детальное задание: закрыть не удалось (запись не прошла) — ошибка схемы идёт наверх, воркер ждёт схему (срок захвата истечёт сам)', async () => {
+    const store = fakeStore({ outcomes: [schemaMissing()] })
+    store.fail = async () => { throw err('08006') }
+    let polls = 0
+    const hasWork = store.hasWork
+    store.hasWork = async () => { polls += 1; return hasWork() }
+    const worker = make(store, {}, companyBook())
+    assert.deepEqual(await worker.tick(), { processed: 0, outcomes: [] })
+    assert.equal(polls, 1)
+    assert.deepEqual(await worker.tick(), { processed: 0, outcomes: [] })
+    assert.equal(polls, 1, 'пауза схемы действует: очередь не опрашивалась')
+  })
+
+  it('детальное задание: закрытие не записано, потому что захват потерян, — исход «lost», пауза не ставится', async () => {
+    const store = fakeStore({ outcomes: [schemaMissing()] })
+    store.fail = async () => false
+    const stats = await make(store, {}, companyBook()).tick()
+    assert.deepEqual(stats, { processed: 1, outcomes: ['lost'] })
   })
 })

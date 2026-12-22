@@ -51,19 +51,28 @@ export async function inspectCompanyFile(bytes, { loadXlsx = () => import('xlsx'
   const head = bytes instanceof ArrayBuffer ? new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength)) : bytes.subarray(0, 2)
   if (head.length < 2 || head[0] !== 0x50 || head[1] !== 0x4b) return { kind: 'unreadable' }
   const XLSX = await loadXlsx()
-  let book
+  let names
   try {
-    // sheets — только этот лист: остальные листы (арбитраж, финансы…) не разбираются; имена всех листов в SheetNames остаются.
-    book = XLSX.read(bytes, { type: 'array', sheets: [COMPANY_SHEET], cellDates: false })
+    // Первый проход — только имена листов (bookSheets: содержимое не читается). Фильтр sheets пакета сравнивает имя ТОЧНО, а лист в файле может
+    // называться иначе по регистру и пробелам («Сводка и  История»), поэтому настоящее имя сначала находится по тому же ключу, что и на сервере.
+    const listed = XLSX.read(bytes, { type: 'array', bookSheets: true })
+    names = Array.isArray(listed?.SheetNames) ? listed.SheetNames : []
   } catch {
     return { kind: 'unreadable' }
   }
-  const names = Array.isArray(book?.SheetNames) ? book.SheetNames : []
   const keys = names.map(labelKey)
   if (keys.includes(REGISTRY_KEY)) return { kind: 'registry' }
   const at = keys.indexOf(SHEET_KEY)
   if (at < 0) return { kind: 'other' }
-  const sheet = book.Sheets?.[names[at]] ?? book.Sheets?.[COMPANY_SHEET]
+  const realName = names[at]
+  let book
+  try {
+    // Второй проход — только этот лист: остальные листы (арбитраж, финансы…) не разбираются.
+    book = XLSX.read(bytes, { type: 'array', sheets: [realName], cellDates: false })
+  } catch {
+    return { kind: 'unreadable' }
+  }
+  const sheet = book?.Sheets?.[realName]
   if (!sheet) return { kind: 'unreadable' }
   let rows
   try {

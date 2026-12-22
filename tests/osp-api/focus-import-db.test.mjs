@@ -1888,7 +1888,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.deepEqual((await cardRow(b.id)).focus_details.lists, ['Б'])
     })
 
-    it('образ выложен раньше migrate (колонки focus_details нет, подделка 42703): реестровая выгрузка принимается, детальная — schema_missing без порчи данных, задание ждёт в очереди и после migrate применяется', async () => {
+    it('образ выложен раньше migrate (колонки focus_details нет, подделка 42703): реестровая выгрузка принимается, детальная закрывается failed/details_unavailable (файл очищен, карточка цела), воркер не встаёт на паузу; после migrate повторная загрузка применяется', async () => {
       // «База без колонки»: UPDATE, упоминающий focus_details, отвечает 42703 — как отвечала бы база до миграции 20270405.
       const noColumnDb = {
         ...app,
@@ -1904,25 +1904,32 @@ describe('очередь и воркер «Контур.Фокус» на нас
       }
       const cardA = await seedCard()
       const cardB = await seedCard()
+      const cardC = await seedCard()
       const old = makeFocus({ db: noColumnDb })
       // реестровая выгрузка в окне между выкладкой образа и migrate работает как раньше
       const reg = await registry(old, cardA.inn)
       assert.equal(reg.job.status, 'succeeded')
       assert.equal((await cardRow(cardA.id)).focus_data.source.kind, 'registry')
-      // детальная: пакет откатился, карточка не тронута, задание не закрыто и не висит running — отложено с возвратом попытки
+      // детальная: пакет откатился, карточка не тронута, задание закрыто сразу понятным кодом, файл очищен, попытка не возвращалась
       const old2 = makeFocus({ db: noColumnDb })
-      const { jobId } = await put(old2.focus, { bytes: companyBytes([fr(cardB.inn, { details: detailsOf() })]), name: 'Ромашка-1999000000001-2026-12-10.xlsx' })
-      assert.deepEqual(await old2.worker.tick(), { processed: 0, outcomes: [] })
+      const detailsBytes = companyBytes([fr(cardB.inn, { details: detailsOf() })])
+      const { jobId } = await put(old2.focus, { bytes: detailsBytes, name: 'Ромашка-1999000000001-2026-12-10.xlsx' })
+      assert.deepEqual(await old2.worker.tick(), { processed: 1, outcomes: ['failed'] })
       const raw = await jobRow(jobId)
-      assert.deepEqual([raw.status, raw.attempts], ['queued', 0], 'попытка возвращена, задание в очереди')
-      assert.ok(raw.file_bytes, 'файл ещё нужен')
+      assert.deepEqual([raw.status, raw.error_code, raw.file_bytes, raw.attempts], ['failed', 'details_unavailable', null, 1], 'закрыто сразу, файл очищен')
+      assert.equal((await old2.focus.getJob({ owner: apiKey(keyId), jobId })).errorCode, 'details_unavailable', 'код виден клиенту и внешнему API')
       assert.equal((await cardRow(cardB.id)).focus_data, null)
       assert.equal((await cardRow(cardB.id)).focus_details, null)
-      assert.equal(old2.logs.filter(([lvl]) => lvl === 'warn').length, 1, 'одно предупреждение, процесс не падает')
-      // после migrate (обычная база) то же задание применяется
-      await dueNow(jobId)
+      assert.equal(old2.logs.filter(([lvl]) => lvl === 'warn').length, 1, 'одно предупреждение (задание закрыто), процесс не падает')
+      // воркер не на паузе: следующая реестровая выгрузка принимается тем же воркером сразу, без ожидания повторной проверки схемы
+      const reg2 = await registry(old2, cardC.inn)
+      assert.equal(reg2.job.status, 'succeeded')
+      assert.equal((await cardRow(cardC.id)).focus_data.source.kind, 'registry')
+      // после migrate (обычная база) повторная загрузка того же файла применяется
       const fresh = makeFocus()
+      const again = await put(fresh.focus, { bytes: detailsBytes, name: 'Ромашка-1999000000001-2026-12-10.xlsx' })
       assert.deepEqual((await fresh.worker.tick()).outcomes, ['succeeded'])
+      assert.equal((await jobRow(again.jobId)).status, 'succeeded')
       const done = await cardRow(cardB.id)
       assert.equal(done.focus_data.source.kind, 'company')
       assert.deepEqual(done.focus_details, { ...detailsOf(), reportDate: '2026-12-10' })

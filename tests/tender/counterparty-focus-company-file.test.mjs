@@ -72,15 +72,31 @@ describe('Файл карточки компании: проверка пере�
   })
 
   it('Читается только лист «Сводка и история»: остальные листы не разбираются (в книге остаётся лишь он), пакет подгружается по требованию', async () => {
-    let parsed = null
-    const spy = { ...XLSX, read: (data, options) => { const out = XLSX.read(data, options); parsed = { options, sheets: Object.keys(out.Sheets), names: out.SheetNames }; return out } }
+    const reads = []
+    const spy = { ...XLSX, read: (data, options) => { const out = XLSX.read(data, options); reads.push({ options, sheets: Object.keys(out.Sheets || {}), names: out.SheetNames }); return out } }
     const found = await inspectCompanyFile(COMPANY(), { loadXlsx: async () => spy })
     assert.deepEqual(found, { kind: 'company', inn: INN })
-    assert.deepEqual(parsed.options.sheets, ['Сводка и история'])
-    assert.deepEqual(parsed.sheets, ['Сводка и история'], 'разобран единственный лист')
-    assert.ok(parsed.names.includes('Арбитраж – истец'), 'имена остальных листов известны, содержимое не читалось')
+    assert.equal(reads.length, 2, 'два прохода: имена листов, затем один лист')
+    assert.equal(reads[0].options.bookSheets, true, 'первый проход — только имена')
+    assert.deepEqual(reads[0].sheets, [], 'содержимое листов на первом проходе не читалось')
+    assert.deepEqual(reads[1].options.sheets, ['Сводка и история'])
+    assert.deepEqual(reads[1].sheets, ['Сводка и история'], 'разобран единственный лист')
+    assert.ok(reads[1].names.includes('Арбитраж – истец'), 'имена остальных листов известны, содержимое не читалось')
     // Загрузчик по умолчанию — динамический import пакета xlsx.
     assert.deepEqual(await inspectCompanyFile(COMPANY()), { kind: 'company', inn: INN })
+  })
+
+  it('Лист называется иначе по регистру, двойному или неразрывному пробелу («Сводка и  История») — настоящее имя находится по списку листов, ИНН читается', async () => {
+    for (const name of ['Сводка и  История', 'СВОДКА И ИСТОРИЯ', 'сводка и история', 'Сводка\u00a0и история', ' Сводка и история ']) {
+      const file = book({ [name]: summary(INN), 'Арбитраж – истец': [['Дата', 'Номер'], [44000, 'А40-1/2026']] })
+      assert.deepEqual(await inspectCompanyFile(file), { kind: 'company', inn: INN }, JSON.stringify(name))
+      assert.equal(await companyFileProblem(file, INN), null, JSON.stringify(name))
+      assert.equal(await companyFileProblem(file, OTHER), `Файл о другой компании: ИНН ${INN}, а в карточке — ИНН ${OTHER}. Выберите файл этой компании.`, JSON.stringify(name))
+    }
+    // Реестровый лист тоже узнаётся независимо от регистра и пробелов.
+    assert.deepEqual(await inspectCompanyFile(book({ 'СПИСОК  ОРГАНИЗАЦИЙ': [['ИНН', INN]] })), { kind: 'registry' })
+    // Чужое имя листа — по-прежнему «не карточка компании».
+    assert.deepEqual(await inspectCompanyFile(book({ 'Сводка': summary(INN) })), { kind: 'other' })
   })
 
   it('Название листа сравнивается без учёта регистра, лишних и неразрывных пробелов; ИНН-строка — по подписи «ИНН» в первом столбце', async () => {

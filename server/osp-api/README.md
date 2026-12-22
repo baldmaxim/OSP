@@ -1536,11 +1536,12 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
     - тайм-аут команды, взаимная блокировка, ошибка кода — возврат в очередь с задержкой 60 с и 300 с; попытка **не возвращается** (следующий захват — новая попытка), по исчерпании попыток — `failed`/`apply_failed`;
     - **лимит отложений общий** (20, `result.deferrals`): его расходуют и занятые карточки, и обрывы связи, и недоступность базы (с возвратом попытки). По исчерпании код называет причину последнего
       сбоя: `apply_busy` — карточки или таблица заняты, `apply_unavailable` — база недоступна;
-    - **нет схемы или колонки `focus_details`** (`schema_missing`: 42P01, 42703, 3F000 — образ выложен раньше `migrate`): пакет откатился, карточки не тронуты; задание — в очередь с отложением и
-      возвратом попытки (общий лимит отложений; по исчерпании — `failed`/`apply_unavailable`), воркер простаивает до повторной проверки схемы (`schemaRecheckMs`, 60 с). Реестровые выгрузки в этом окне
-      принимаются как прежде: их UPDATE колонку `focus_details` не упоминает (`updateCardsSql(false)` — прежний текст дословно);
+    - **нет схемы или колонки `focus_details`** (`schema_missing`: 42P01, 42703, 3F000 — образ выложен раньше `migrate`): пакет откатился, карточки не тронуты. **Детальная выгрузка одной компании**
+      (`parsed.kind === 'company'`) закрывается сразу — `failed`/`details_unavailable`, файл очищен, воркер **не** встаёт на паузу: реестровые выгрузки в этом окне принимаются как прежде, их UPDATE колонку
+      `focus_details` не упоминает (`updateCardsSql(false)` — прежний текст дословно). **Реестровое** задание при `schema_missing` (схемы нет совсем) — в очередь с отложением и возвратом попытки
+      (общий лимит отложений; по исчерпании — `failed`/`apply_unavailable`), воркер простаивает до повторной проверки схемы (`schemaRecheckMs`, 60 с);
     - исключение — барьер записи: писать нельзя вообще (так задумано), задание остаётся `running` до конца срока захвата, и попытка расходуется.
-    Коды `error_code` заданий: коды файла (`FOCUS_FILE_ERRORS`, в том числе `company_inn_missing` и `company_too_large` детальной выгрузки), `api_key_invalid`, `apply_busy`, `apply_unavailable`, `apply_failed`, `attempts_exhausted`, `file_corrupted`.
+    Коды `error_code` заданий: коды файла (`FOCUS_FILE_ERRORS`, в том числе `company_inn_missing` и `company_too_large` детальной выгрузки), `api_key_invalid`, `apply_busy`, `apply_unavailable`, `apply_failed`, `details_unavailable`, `attempts_exhausted`, `file_corrupted`.
   - *Уборка* (раз в 10 минут и при запуске): задания с исчерпанными попытками (просроченное `running` или ожидающее) → `failed`/`attempts_exhausted` с очисткой `file_bytes` одной
     командой; завершённые после `retain_until` удаляются. Карточек уборка не касается.
 - **Разбор XLSX: срок, память, пределы** (`src/lib/focus/limits.js`, `child.js`; пределы — параметр `options.limits` у `parseFocusWorkbook` и `runFocusParseChild`; дата отчёта задания — `options.reportDate`,
