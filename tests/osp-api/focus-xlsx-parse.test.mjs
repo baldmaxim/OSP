@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import { parseFocusWorkbook } from '../../server/osp-api/src/lib/focus/parse.js'
 import {
+  COMPANY_INN, focusCompanyBook, serial,
   INN_A, INN_B, INN_IP, INN_LEADING_ZERO, KPP_A, OGRN_A, OGRNIP_A, STYLE, bool, buildXlsx, errCell, focusBook, formula, headerRow, inline, isoDate, num,
   rich, richInline, str, text,
 } from './lib/focus-xlsx-builder.mjs'
@@ -444,6 +445,98 @@ describe('книга, записанная установленным xlsx (Shee
       assert.deepEqual(a.errors, [])
       assert.equal(b.inn, INN_B)
       assert.equal(b.values.company.status, 'Ликвидирована')
+    })
+  }
+})
+
+describe('вид выгрузки: реестр или детальная выгрузка одной компании', () => {
+  const registry = () => focusBook([{ B: text(INN_A), F: text('Действует') }])
+  const summaryOnly = (rows) => buildXlsx({ sheets: [{ name: 'Сводка и история', rows }] })
+  const summaryRows = [[text('Наименование поля'), text('Значение')], [text('ИНН'), text(COMPANY_INN)]]
+
+  it('результат реестра — kind: registry', async () => {
+    const res = await parseFocusWorkbook(registry())
+    assert.equal(res.ok, true)
+    assert.equal(res.kind, 'registry')
+  })
+  it('есть «Список организаций» — реестр, даже если рядом лист «Сводка и история»', async () => {
+    const both = buildXlsx({ sheets: [
+      { name: 'Сводка и история', rows: summaryRows },
+      { name: 'Список организаций', rows: [headerRow(), { B: text(INN_A), F: text('Действует') }] },
+    ] })
+    const res = await parseFocusWorkbook(both)
+    assert.equal(res.ok, true)
+    assert.equal(res.kind, 'registry')
+    assert.equal(res.rows.length, 1)
+    assert.equal(res.rows[0].inn, INN_A)
+  })
+  it('нет «Списка организаций», есть «Сводка и история» — детальная выгрузка с одной строкой', async () => {
+    const res = await parseFocusWorkbook(summaryOnly(summaryRows))
+    assert.equal(res.ok, true, JSON.stringify(res))
+    assert.equal(res.kind, 'company')
+    assert.equal(res.sheet, 'Сводка и история')
+    assert.equal(res.rows.length, 1)
+    assert.equal(res.rows[0].inn, COMPANY_INN)
+    assert.equal(res.rows[0].details.version, 1)
+  })
+  it('название листа «Сводка и история» — без учёта регистра и лишних пробелов', async () => {
+    const res = await parseFocusWorkbook(buildXlsx({ sheets: [{ name: '  СВОДКА  и  история ', rows: summaryRows }] }))
+    assert.equal(res.ok, true)
+    assert.equal(res.kind, 'company')
+  })
+  it('ни одного из двух листов — sheet_missing, текст называет оба вида выгрузки', async () => {
+    const res = await parseFocusWorkbook(buildXlsx({ sheets: [{ name: 'Лист1', rows: [['x']] }] }))
+    assert.equal(res.code, 'sheet_missing')
+    assert.match(res.detail, /«Список организаций»/)
+    assert.match(res.detail, /«Сводка и история»/)
+    assert.match(res.detail, /Мои контрагенты/)
+    assert.match(res.detail, /карточка компании/)
+  })
+  it('несколько листов «Сводка и история» — sheet_ambiguous; сводка без ИНН — company_inn_missing', async () => {
+    const two = buildXlsx({ sheets: [{ name: 'Сводка и история', rows: summaryRows }, { name: 'сводка и история', rows: summaryRows }] })
+    assert.equal((await parseFocusWorkbook(two)).code, 'sheet_ambiguous')
+    assert.equal((await parseFocusWorkbook(summaryOnly([[text('Наименование поля')]]))).code, 'company_inn_missing')
+  })
+  it('дата отчёта передаётся разбору детальной выгрузки (окно арбитража); реестру она не нужна', async () => {
+    const buf = focusCompanyBook()
+    const a = await parseFocusWorkbook(buf, { reportDate: '2026-12-22' })
+    const b = await parseFocusWorkbook(buf, { reportDate: '2024-12-01' })
+    assert.deepEqual(a.rows[0].values.arbitration.defendant, { count: 2, amount: '2800000.5' })
+    assert.deepEqual(b.rows[0].values.arbitration.defendant, { count: 1, amount: '70000' })
+    assert.deepEqual(await parseFocusWorkbook(registry(), { reportDate: '2026-12-22' }), await parseFocusWorkbook(registry()))
+  })
+
+  // Книга, записанная установленным xlsx: названия листов с «–», даты — числа Excel, объединённые ячейки, без общих строк.
+  for (const bookSST of [true, false]) {
+    it(`детальная выгрузка, записанная SheetJS (общие строки: ${bookSST ? 'да' : 'нет'})`, async () => {
+      const aoa = [
+        ['Наименование поля', 'Значение', 'Дата внесения сведений'],
+        [],
+        ['Краткое наименование', 'ООО «Ромашка»', serial('2019-06-15')],
+        ['ИНН', COMPANY_INN],
+        ['Дата регистрации', '15 июня 2019'],
+        ['Генеральный директор', 'Иванов Иван Иванович, ИНН 990000100102', serial('2019-06-15')],
+        [],
+        ['Телефоны', '+7 000 000-00-01'],
+        [null, '+7 000 000-00-02'],
+      ]
+      const summary = XLSX.utils.aoa_to_sheet(aoa)
+      summary['!merges'] = [{ s: { r: 7, c: 0 }, e: { r: 8, c: 0 } }]
+      const arb = XLSX.utils.aoa_to_sheet([['Дата', 'Номер', 'Категория', 'Начальная сумма иска', 'Статус'], [serial('2026-06-10'), 'А99-1/2026', 'Категория', 123456.78, 'Статус']])
+      const wb = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(wb, summary, 'Сводка и история')
+      XLSX.utils.book_append_sheet(wb, arb, 'Арбитраж – ответчик')
+      const res = await parseFocusWorkbook(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx', bookSST }), { reportDate: '2026-12-22' })
+      assert.equal(res.ok, true, JSON.stringify(res))
+      const row = res.rows[0]
+      assert.equal(row.inn, COMPANY_INN)
+      assert.equal(row.name, 'ООО «Ромашка»')
+      assert.equal(row.values.company.registeredOn, '2019-06-15')
+      assert.deepEqual(row.details.heads, [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '990000100102', since: '2019-06-15' }])
+      assert.deepEqual(row.details.contacts.phones, ['+7 000 000-00-01', '+7 000 000-00-02'])
+      assert.equal(row.details.arbitration.defendant[0].date, '2026-06-10')
+      assert.deepEqual(row.values.arbitration.defendant, { count: 1, amount: '123456.78' })
+      assert.deepEqual(row.values.arbitration.plaintiff, { count: null, amount: null })
     })
   }
 })

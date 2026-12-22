@@ -27,6 +27,7 @@ const fileRow = (over = {}) => baseRow({ inn: INN, innRaw: INN, ...over })
 const card = (over = {}) => ({ id: 'c0000000-0000-4000-8000-000000000001', inn: INN, kpp: null, ogrn: null, fullName: null, focusReportDate: null, focusData: null, ...over })
 const run = (rows, cards, over = {}) => reconcileRows({ rows, reportDate: '2026-12-10', cards, jobId: JOB, fileName: 'Мои_контрагенты.xlsx', sheet: 'Список организаций', ...over })
 const codes = (res) => res.skips.map((s) => `${s.row}:${s.code}`)
+const sourceKindOf = (c) => c.focusData.source.kind
 
 describe('сверка выгрузки Контур.Фокус с реестром', () => {
   it('точный ИНН, одна строка и одна карточка: запись; блок отчёта с source.jobId, остальные поля карточки не затрагиваются', () => {
@@ -38,8 +39,9 @@ describe('сверка выгрузки Контур.Фокус с реестр�
     assert.equal(u.ogrn, OGRN)
     assert.equal(u.fullName, 'Общество «Тест»')
     assert.deepEqual(Object.keys(u.focusData), ['company', 'checks', 'finance', 'arbitration', 'enforcement', 'source'])
-    assert.deepEqual(u.focusData.source, { fileName: 'Мои_контрагенты.xlsx', sheet: 'Список организаций', row: 7, jobId: JOB })
-    assert.deepEqual(Object.keys(u), ['row', 'cardId', 'ogrn', 'fullName', 'focusData'], 'ни inn, ни kpp, ни статуса в решении нет')
+    assert.deepEqual(u.focusData.source, { fileName: 'Мои_контрагенты.xlsx', sheet: 'Список организаций', row: 7, kind: 'registry', jobId: JOB })
+    assert.deepEqual(Object.keys(u), ['row', 'cardId', 'ogrn', 'fullName', 'focusData', 'focusDetails'], 'ни inn, ни kpp, ни статуса в решении нет')
+    assert.equal(u.focusDetails, null, 'реестровая выгрузка расширенных сведений не пишет')
     assert.deepEqual(res.counts, { rows: 1, updated: 1, unchanged: 0, skippedRows: 0, byCode: {} })
   })
 
@@ -249,6 +251,107 @@ describe('сверка выгрузки Контур.Фокус с реестр�
       const before = JSON.stringify([rows, cards])
       run(rows, cards)
       assert.equal(JSON.stringify([rows, cards]), before)
+    })
+  })
+
+  describe('виды выгрузки: source.kind, focus_details и правило одной даты', () => {
+    const DATE = '2026-12-10'
+    const details = { version: 1, heads: [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: fakeInn12('9901000055'), since: null }], warnings: [] }
+    const companyRun = (rows, cards, over = {}) => run(rows, cards, { kind: 'company', sheet: 'Сводка и история', ...over })
+    // Сохранённая карточка: отчёт этого вида на дату; legacy — отчёт прежнего выпуска, без source.kind.
+    const stored = (kind, date, over = {}) => {
+      const upd = run([fileRow(over)], [card()], { reportDate: date, kind }).updates[0]
+      return card({ focusReportDate: date, focusData: upd.focusData, ogrn: over.ogrn ?? null, fullName: over.fullName ?? null })
+    }
+    const legacy = (date, over = {}) => {
+      const c = stored('registry', date, over)
+      delete c.focusData.source.kind
+      return c
+    }
+    const company = (over = {}) => fileRow({ details, ...over })
+    const diff = { values: { finance: { revenue: '9' } } }
+
+    it('source.kind: у реестровой — registry (по умолчанию), у детальной — company; focus_details — только у детальной и с датой отчёта', () => {
+      const reg = run([company()], [card()]).updates[0]
+      assert.equal(reg.focusData.source.kind, 'registry')
+      assert.equal(reg.focusDetails, null, 'details в строке реестровой выгрузки игнорируется')
+      const comp = companyRun([company()], [card()]).updates[0]
+      assert.equal(comp.focusData.source.kind, 'company')
+      assert.deepEqual(comp.focusDetails, { ...details, reportDate: DATE })
+      assert.notEqual(comp.focusDetails, details, 'сведения строки не делятся с записью')
+      assert.equal(details.reportDate, undefined)
+      assert.equal(companyRun([fileRow()], [card()]).updates[0].focusDetails, null, 'строка без details — колонку не трогаем')
+    })
+
+    it('детальная поверх реестровой той же даты — updated (даже при том же содержании): замена блока и запись focus_details', () => {
+      for (const over of [{}, diff]) {
+        const res = companyRun([company(over)], [stored('registry', DATE)])
+        assert.equal(res.updates.length, 1, JSON.stringify(over))
+        assert.equal(res.unchanged, 0)
+        assert.deepEqual(res.skips, [])
+        assert.equal(res.updates[0].focusData.source.kind, 'company')
+        assert.deepEqual(res.updates[0].focusDetails, { ...details, reportDate: DATE })
+      }
+    })
+
+    it('реестровая поверх детальной той же даты — unchanged (детальная полнее), даже при другом содержании; карточка не пишется', () => {
+      for (const over of [{}, diff]) {
+        const res = run([fileRow(over)], [stored('company', DATE)])
+        assert.equal(res.unchanged, 1, JSON.stringify(over))
+        assert.equal(res.updates.length, 0)
+        assert.deepEqual(res.skips, [])
+        assert.deepEqual(res.counts, { rows: 1, updated: 0, unchanged: 1, skippedRows: 0, byCode: {} })
+      }
+    })
+
+    it('детальная поверх детальной той же даты — как раньше: то же содержание unchanged, иное same_date_conflict', () => {
+      assert.equal(companyRun([company()], [stored('company', DATE)]).unchanged, 1)
+      const res = companyRun([company(diff)], [stored('company', DATE)])
+      assert.deepEqual(codes(res), ['2:same_date_conflict'])
+      assert.equal(res.updates.length, 0)
+    })
+
+    it('реестровая поверх реестровой той же даты — как раньше', () => {
+      assert.equal(run([fileRow()], [stored('registry', DATE)]).unchanged, 1)
+      assert.deepEqual(codes(run([fileRow(diff)], [stored('registry', DATE)])), ['2:same_date_conflict'])
+    })
+
+    it('отчёт прежнего выпуска без source.kind — реестровый: детальная заменяет, реестровая — по содержанию', () => {
+      assert.equal(sourceKindOf(legacy(DATE)), undefined)
+      const over = companyRun([company()], [legacy(DATE)])
+      assert.equal(over.updates.length, 1)
+      assert.equal(over.updates[0].focusData.source.kind, 'company')
+      assert.equal(run([fileRow()], [legacy(DATE)]).unchanged, 1)
+      assert.deepEqual(codes(run([fileRow(diff)], [legacy(DATE)])), ['2:same_date_conflict'])
+    })
+
+    it('другая дата: новее — запись любого вида, старше — report_older; реестровая новее детальной пишет focus_data, но focus_details не трогает', () => {
+      for (const kind of ['registry', 'company']) {
+        const older = stored(kind, '2026-12-01')
+        assert.equal(companyRun([company()], [older]).updates.length, 1, `детальная новее ${kind}`)
+        assert.equal(run([fileRow()], [older]).updates.length, 1, `реестровая новее ${kind}`)
+        const newer = stored(kind, '2026-12-11')
+        assert.deepEqual(codes(companyRun([company()], [newer])), ['2:report_older'], `детальная старше ${kind}`)
+        assert.deepEqual(codes(run([fileRow()], [newer])), ['2:report_older'], `реестровая старше ${kind}`)
+      }
+      const upd = run([company()], [stored('company', '2026-12-01')]).updates[0]
+      assert.equal(upd.focusData.source.kind, 'registry')
+      assert.equal(upd.focusDetails, null)
+    })
+
+    it('самопроверка на заведомо плохом примере: если бы вид не учитывался, реестровая выгрузка с иным содержанием дала бы same_date_conflict, а детальная — тоже', () => {
+      const detailed = stored('company', DATE)
+      const registryDifferent = run([fileRow(diff)], [detailed])
+      assert.deepEqual(codes(registryDifferent), [], 'вид учитывается: конфликта нет')
+      assert.equal(registryDifferent.unchanged, 1)
+      const asIfSameKind = run([fileRow(diff)], [stored('registry', DATE)])
+      assert.deepEqual(codes(asIfSameKind), ['2:same_date_conflict'], 'тот же пример при одинаковом виде — конфликт')
+    })
+
+    it('в пакете детальной выгрузки решение — по строке; ошибки строки и пропуски сверки работают как у реестровой', () => {
+      const res = companyRun([company({ kpp: '770101001' })], [card({ kpp: '770201001' })])
+      assert.deepEqual(codes(res), ['2:kpp_mismatch'])
+      assert.deepEqual(codes(companyRun([company()], [])), ['2:card_not_found'])
     })
   })
 

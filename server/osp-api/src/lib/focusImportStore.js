@@ -83,6 +83,14 @@ export const FOCUS_IMPORT_DEFAULTS = Object.freeze({
 
 // Нет таблицы, столбца или схемы: образ выложен до migrate (или после отката).
 const SCHEMA_CODES = new Set(['42P01', '42703', '3F000'])
+
+// Пакетный UPDATE карточек. Параметры: $1 id[], $2 ogrn[], $3 full_name[], $4 focus_data[] (JSON), $5 дата отчёта, $6 время записи; у детальной
+// выгрузки (withDetails) ещё $7 focus_details[] (JSON или null: null колонку не меняет). Реестровый вариант не упоминает focus_details вовсе.
+export const updateCardsSql = (withDetails) => `update public.counterparties c
+                set ogrn = u.ogrn, full_name = u.full_name, focus_data = u.focus_data::jsonb,${withDetails ? ' focus_details = coalesce(u.focus_details::jsonb, c.focus_details),' : ''} focus_report_date = $5::date, focus_imported_at = $6::timestamptz
+               from unnest($1::uuid[], $2::text[], $3::text[], $4::text[]${withDetails ? ', $7::text[]' : ''}) as u(id, ogrn, full_name, focus_data${withDetails ? ', focus_details' : ''})
+              where c.id = u.id and c.deleted_at is null
+             returning c.id, (c.focus_imported_at is not null) as ok`
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA256 = /^[0-9a-f]{64}$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -598,7 +606,8 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       await tx.query("select set_config('osp.focus_import_job', $1, true)", [job.id])
       // Кандидаты читаются здесь, под блокировкой таблицы: ничего не может измениться до конца транзакции. Решения принимаются заново.
       const cards = await fetchCandidates(tx, matchableInns, job.reportDate)
-      const plan = reconcileRows({ rows: parsed.rows, reportDate: job.reportDate, cards, jobId: job.id, fileName: job.fileName, sheet: parsed.sheet })
+      const kind = parsed.kind ?? 'registry'
+      const plan = reconcileRows({ rows: parsed.rows, reportDate: job.reportDate, cards, jobId: job.id, fileName: job.fileName, sheet: parsed.sheet, kind })
       const ids = plan.updates.map((u) => u.cardId).sort()
       if (ids.length > 0) {
         // Строки карточек пакета — по порядку id, без ожидания: занято «Обменом справочников» — откат и повтор с задержкой,
@@ -614,13 +623,14 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
         for (const part of chunks(ids, o.updateChunk)) {
           const items = part.map((id) => byId.get(id))
           // inn и kpp в SET нет: триггер инвалидации (BEFORE UPDATE OF inn, kpp) обнулил бы только что записанный отчёт.
+          // Расширенные сведения (focus_details) — тем же UPDATE и только у детальной выгрузки (updateCardsSql): реестровая колонку не упоминает
+          // вовсе (образ, выложенный раньше миграции 20270405, продолжает принимать реестровые выгрузки), и сведения детальной выгрузки прежней
+          // даты не стираются. Детальная до миграции упадёт на отсутствующей колонке (42703): guarded переведёт её в schema_missing, пакет откатится.
+          const details = kind === 'company'
           const res = await tx.query(
-            `update public.counterparties c
-                set ogrn = u.ogrn, full_name = u.full_name, focus_data = u.focus_data::jsonb, focus_report_date = $5::date, focus_imported_at = $6::timestamptz
-               from unnest($1::uuid[], $2::text[], $3::text[], $4::text[]) as u(id, ogrn, full_name, focus_data)
-              where c.id = u.id and c.deleted_at is null
-             returning c.id, (c.focus_imported_at is not null) as ok`,
-            [part, items.map((u) => u.ogrn), items.map((u) => u.fullName), items.map((u) => JSON.stringify(u.focusData)), job.reportDate, importedAt])
+            updateCardsSql(details),
+            [part, items.map((u) => u.ogrn), items.map((u) => u.fullName), items.map((u) => JSON.stringify(u.focusData)), job.reportDate, importedAt,
+              ...(details ? [items.map((u) => (u.focusDetails ? JSON.stringify(u.focusDetails) : null))] : [])])
           if (res.rowCount !== part.length || res.rows.some((r) => r.ok !== true)) throw new Error('focusImport: запись карточек не подтверждена (RETURNING)')
           written += res.rowCount
         }

@@ -101,7 +101,7 @@ function textNumberLexeme(text) {
   return `${m[1]}${m[2].replace(/[ \u00a0\u202f]/g, '')}${m[3] === undefined ? '' : `.${m[3]}`}`
 }
 
-function decimalOf(cell) {
+export function decimalOf(cell) {
   if (cell.kind === 'number') return parseDecimal(cell.text.trim())
   if (cell.kind === 'text') {
     const lexeme = textNumberLexeme(cell.text)
@@ -147,10 +147,10 @@ const DATE_MIN_YEAR = 1800
 const DATE_MAX_YEAR = 2100
 
 const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0
-const daysIn = (y, m) => [31, isLeap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
+export const daysIn = (y, m) => [31, isLeap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
 const pad = (n, w) => String(n).padStart(w, '0')
 
-function dateString(y, m, d) {
+export function dateString(y, m, d) {
   if (y < DATE_MIN_YEAR || y > DATE_MAX_YEAR || m < 1 || m > 12 || d < 1 || d > daysIn(y, m)) return INVALID
   return `${pad(y, 4)}-${pad(m, 2)}-${pad(d, 2)}`
 }

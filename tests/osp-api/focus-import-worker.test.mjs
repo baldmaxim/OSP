@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { getEventListeners } from 'node:events'
 import { createFocusImportWorker, unavailable } from '../../server/osp-api/src/lib/focusImportWorker.js'
+import { updateCardsSql } from '../../server/osp-api/src/lib/focusImportStore.js'
 import { parsedBook } from './lib/focus-rows.mjs'
 
 const err = (code, message = 'test: сбой') => Object.assign(new Error(message), { code })
@@ -118,5 +119,81 @@ describe('воркер импорта «Контур.Фокус»: сбои пр
       assert.deepEqual((await make(last).tick()).outcomes, ['failed'], code)
       assert.deepEqual(last.calls, [['fail', 'apply_failed']], code)
     }
+  })
+})
+
+describe('воркер импорта «Контур.Фокус»: детальная выгрузка одной компании', () => {
+  const makeWith = (store, parseChild) => createFocusImportWorker({
+    store, gate: { enabled: true, resolve: () => ({ ok: true }) }, isReadOnly: () => false, parseChild,
+    options: { slotWaitMs: 200, retryDelaysMs: [0, 0], applyRetryDelaysMs: [1], cleanupEveryMs: 1e12, maxJobsPerTick: 1 },
+  })
+
+  it('дата отчёта задания уходит разбору (окно арбитража), результат с kind: company — в хранилище как есть', async () => {
+    const store = fakeStore({ outcomes: [SUCCESS], job: { reportDate: '2026-12-08' } })
+    const applied = []
+    const baseApply = store.apply
+    store.apply = async (job, parsed) => { applied.push(parsed); return baseApply(job, parsed) }
+    const seen = []
+    const parsed = parsedBook([{ row: 1, inn: '9900001010', details: { version: 1 }, values: {}, errors: [] }], { kind: 'company', sheet: 'Сводка и история' })
+    const stats = await makeWith(store, async (bytes, options) => { seen.push(options); return parsed }).tick()
+    assert.deepEqual(stats.outcomes, ['succeeded'])
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0].reportDate, '2026-12-08')
+    assert.equal(typeof seen[0].timeoutMs, 'number')
+    assert.ok(seen[0].signal)
+    assert.equal(applied[0], parsed, 'kind и details приходят применению без изменений')
+  })
+
+  it('постоянные ошибки детальной выгрузки (company_inn_missing, company_too_large) закрывают задание сразу, без повторов', async () => {
+    for (const code of ['company_inn_missing', 'company_too_large']) {
+      const store = fakeStore({ outcomes: [] })
+      const stats = await makeWith(store, async () => ({ ok: false, code, detail: 'x' })).tick()
+      assert.deepEqual(stats.outcomes, ['failed'], code)
+      assert.deepEqual(store.calls, [['fail', code]], code)
+    }
+  })
+})
+
+describe('пакетный UPDATE карточек: реестровый — прежний текст, детальный — с focus_details', () => {
+  // Текст UPDATE реестровой выгрузки до появления детальной (origin/main 23e64253), дословно.
+  const REGISTRY_BEFORE = `update public.counterparties c
+                set ogrn = u.ogrn, full_name = u.full_name, focus_data = u.focus_data::jsonb, focus_report_date = $5::date, focus_imported_at = $6::timestamptz
+               from unnest($1::uuid[], $2::text[], $3::text[], $4::text[]) as u(id, ogrn, full_name, focus_data)
+              where c.id = u.id and c.deleted_at is null
+             returning c.id, (c.focus_imported_at is not null) as ok`
+
+  it('реестровый вариант совпадает с прежним текстом дословно и не упоминает focus_details (образ раньше миграции продолжает принимать реестр)', () => {
+    assert.equal(updateCardsSql(false), REGISTRY_BEFORE)
+    assert.doesNotMatch(updateCardsSql(false), /focus_details/)
+    assert.doesNotMatch(updateCardsSql(false), /\$7/)
+  })
+
+  it('детальный вариант: седьмой параметр — массив сведений, колонка пишется через coalesce (null не стирает прежние сведения); inn и kpp в SET нет', () => {
+    const sql = updateCardsSql(true)
+    assert.match(sql, /focus_details = coalesce\(u\.focus_details::jsonb, c\.focus_details\)/)
+    assert.match(sql, /unnest\(\$1::uuid\[\], \$2::text\[\], \$3::text\[\], \$4::text\[\], \$7::text\[\]\) as u\(id, ogrn, full_name, focus_data, focus_details\)/)
+    assert.doesNotMatch(sql.slice(sql.search(/\bset\b/i), sql.search(/\bfrom\b/i)), /\b(inn|kpp)\b/)
+    // всё, кроме колонки и параметра, — как у реестрового
+    assert.equal(sql.replace(' focus_details = coalesce(u.focus_details::jsonb, c.focus_details),', '').replace(', $7::text[]', '').replace(', focus_details)', ')'), REGISTRY_BEFORE)
+  })
+})
+
+describe('воркер импорта «Контур.Фокус»: схемы или колонки focus_details нет на сервере (образ выложен раньше migrate)', () => {
+  const schemaMissing = () => Object.assign(new Error('Схема «Контур.Фокус» ещё не применена'), { name: 'FocusImportError', code: 'schema_missing' })
+
+  it('применение упало на отсутствующей схеме: задание возвращается в очередь с попыткой (отложение), не закрывается и не висит running; воркер ждёт схему', async () => {
+    const store = fakeStore({ outcomes: [schemaMissing()] })
+    const worker = make(store)
+    const stats = await worker.tick()
+    assert.deepEqual(stats, { processed: 0, outcomes: [] }, 'такт прерван: воркер простаивает до повторной проверки схемы')
+    assert.deepEqual(store.calls, [['requeue', { delayMs: 5000, refund: true, deferral: true }]])
+    assert.deepEqual(await worker.tick(), { processed: 0, outcomes: [] }, 'пока ждём схему, новых захватов нет')
+    assert.equal(store.calls.length, 1)
+  })
+
+  it('отложения общие с прочими: по исчерпании лимита — failed/apply_unavailable, а не бесконечное ожидание', async () => {
+    const store = fakeStore({ outcomes: [schemaMissing()], job: { deferrals: 20 } })
+    await make(store).tick()
+    assert.deepEqual(store.calls, [['fail', 'apply_unavailable']])
   })
 })

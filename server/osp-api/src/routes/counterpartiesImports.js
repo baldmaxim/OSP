@@ -57,6 +57,8 @@ const FILE_NAME_CHARS_MAX = MAX_FILE_NAME_CHARS
 const FILE_NAME_RAW_MAX = FILE_NAME_CHARS_MAX * 12
 export const IDEMPOTENCY_KEY_PATTERN = /^[\x20-\x7e]{1,200}$/
 const NAME_DATE = /^Мои_контрагенты-(\d{4})-(\d{2})-(\d{2})\.xlsx$/
+// Детальная выгрузка одной компании: «<название>-<ОГРН 13 или ОГРНИП 15 цифр>-ГГГГ-ММ-ДД.xlsx». Тот же шаблон — на клиенте (focusImportModel.js).
+const NAME_DATE_COMPANY = /^.+-(?:\d{13}|\d{15})-(\d{4})-(\d{2})-(\d{2})\.xlsx$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
 export const BUSY_RETRY_SECONDS = 5
@@ -72,8 +74,8 @@ export const TEXT = Object.freeze({
   keyBudget: 'Этот ключ уже передаёт файл предельного размера: дождитесь окончания передачи и повторите',
   fileName: `Укажите имя файла в заголовке X-Focus-File-Name: UTF-8 в percent-кодировке, без пути и управляющих знаков, не длиннее ${FILE_NAME_CHARS_MAX} знаков`,
   duplicateHeader: (name) => `Заголовок ${name} передан несколько раз`,
-  dateFormat: 'Дата отчёта — календарный день ГГГГ-ММ-ДД (заголовок X-Focus-Report-Date или имя «Мои_контрагенты-ГГГГ-ММ-ДД.xlsx»)',
-  dateMissing: 'Не указана дата отчёта: передайте её в заголовке X-Focus-Report-Date (ГГГГ-ММ-ДД) или назовите файл «Мои_контрагенты-ГГГГ-ММ-ДД.xlsx»',
+  dateFormat: 'Дата отчёта — календарный день ГГГГ-ММ-ДД (заголовок X-Focus-Report-Date или имя «Мои_контрагенты-ГГГГ-ММ-ДД.xlsx» / «Название-ОГРН-ГГГГ-ММ-ДД.xlsx»)',
+  dateMissing: 'Не указана дата отчёта: передайте её в заголовке X-Focus-Report-Date (ГГГГ-ММ-ДД) или назовите файл «Мои_контрагенты-ГГГГ-ММ-ДД.xlsx» (карточка компании — «Название-ОГРН-ГГГГ-ММ-ДД.xlsx»)',
   dateMismatch: 'Дата в заголовке X-Focus-Report-Date не совпадает с датой в имени файла',
   dateFuture: 'Дата отчёта не может быть в будущем (по московскому дню)',
   dateOld: `Дата отчёта не может быть раньше ${MIN_REPORT_DATE}`,
@@ -120,9 +122,10 @@ export function decodeFileName(raw) {
   return name
 }
 
-// Дата из имени утверждённого формата: undefined — имя другого вида (даты в нём нет), null — формат тот, но даты такой нет, иначе «ГГГГ-ММ-ДД».
+// Дата из имени утверждённого формата (реестр «Мои_контрагенты-ГГГГ-ММ-ДД.xlsx» или детальная выгрузка «Название-ОГРН-ГГГГ-ММ-ДД.xlsx»):
+// undefined — имя другого вида (даты в нём нет), null — формат тот, но даты такой нет, иначе «ГГГГ-ММ-ДД».
 export function dateFromFileName(name) {
-  const m = NAME_DATE.exec(name)
+  const m = NAME_DATE.exec(name) ?? NAME_DATE_COMPANY.exec(name)
   if (!m) return undefined
   const date = `${m[1]}-${m[2]}-${m[3]}`
   return validDate(date) ? date : null

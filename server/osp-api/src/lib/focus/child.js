@@ -29,13 +29,15 @@ function stderrTail(text) {
 }
 
 // buffer — байты XLSX. options: limits (см. FOCUS_PARSE_LIMITS), timeoutMs (по умолчанию limits.timeMs), signal (отмена),
-// childFile и childArgs (только для тестов: подмена исполняемого файла дочернего процесса и его дополнительные аргументы).
+// reportDate (дата отчёта задания «ГГГГ-ММ-ДД»: детальной выгрузке нужна для окна арбитража — дочернему процессу уходит последним аргументом
+// «--report-date=…»), childFile и childArgs (только для тестов: подмена исполняемого файла дочернего процесса и его дополнительные аргументы).
 // Результат — как у parseFocusWorkbook; ошибки процесса: parse_timeout, parse_memory (предел кучи), parse_crashed (падение, SIGKILL
 // извне, неверный ответ), parse_aborted, result_too_large.
 export function runFocusParseChild(buffer, options = {}) {
   const limits = resolveLimits(options.limits)
   const timeoutMs = options.timeoutMs ?? limits.timeMs
-  const { signal, childFile = CHILD, childArgs = [] } = options
+  const { signal, childFile = CHILD, childArgs = [], reportDate = null } = options
+  if (reportDate !== null && !/^\d{4}-\d{2}-\d{2}$/.test(String(reportDate))) throw new TypeError('Дата отчёта — «ГГГГ-ММ-ДД»')
   if (!Buffer.isBuffer(buffer)) throw new TypeError('Ожидается Buffer')
   if (buffer.length > limits.fileBytes) return Promise.resolve(fileError('zip_limit', 'размер файла больше предела'))
   if (signal?.aborted) return Promise.resolve(fileError('parse_aborted', 'разбор отменён'))
@@ -43,7 +45,7 @@ export function runFocusParseChild(buffer, options = {}) {
   return new Promise((resolve) => {
     let child
     try {
-      child = fork(childFile, [JSON.stringify(limits), ...childArgs], {
+      child = fork(childFile, [JSON.stringify(limits), ...childArgs, ...(reportDate === null ? [] : [`--report-date=${reportDate}`])], {
         execPath: process.execPath,
         execArgv: [`--max-old-space-size=${limits.heapMb}`],
         env: {},

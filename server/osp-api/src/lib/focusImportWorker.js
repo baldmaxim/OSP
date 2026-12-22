@@ -65,6 +65,7 @@ const DEFER_MESSAGES = Object.freeze({
   busy: 'focus import: карточки или права заняты, применение отложено',
   unavailable: 'focus import: база недоступна, применение отложено',
   access: 'focus import: допуск сотрудника в СУ-10 проверить не удалось, применение отложено',
+  schema: 'focus import: в базе нет нужной схемы (образ выложен раньше migrate), применение отложено',
 })
 
 // База «недоступна» для применения — временная неготовность, а не вина файла: общий классификатор db.js (обрыв связи, реплика, остановка сервера) плюс
@@ -172,8 +173,15 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
   //   • прочее (тайм-аут команды, ошибка кода) — повтор с задержкой; попытка не возвращается (следующий захват — новая попытка): пока
   //     попытки есть, затем apply_failed. Взаимная блокировка (40P01) сюда не доходит: хранилище переводит её в busy (отложение с возвратом попытки).
   async function onApplyError(job, err) {
-    if (err?.code === 'barrier' || err?.code === 'schema_missing') throw err
+    if (err?.code === 'barrier') throw err
     const safe = async (write) => { try { return await write() } catch { return null } }
+    if (err?.code === 'schema_missing') {
+      // Схемы нет или нет колонки focus_details, нужной детальной выгрузке (42703): образ выложен раньше migrate. Карточки не тронуты (пакет откатился).
+      // Задание — в очередь с возвратом попытки и отложением (иначе оно висело бы running до конца срока захвата, а попытки сгорали); по исчерпании
+      // лимита отложений — failed/apply_unavailable. Воркер при этом ждёт схему (schemaRecheckMs), как и раньше.
+      await safe(() => deferApply(job, 'schema'))
+      throw err
+    }
     if (err?.code === 'disabled') {
       await safe(() => store.requeue(job, { delayMs: 0, refund: true }))
       throw err
@@ -233,7 +241,7 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
       parsed = await withWorkbookResource(async (holdUntil) => {
         job = await store.claim()
         if (!job) return null
-        const child = parseChild(job.bytes, { timeoutMs: o.parseTimeoutMs, signal: controller.signal })
+        const child = parseChild(job.bytes, { timeoutMs: o.parseTimeoutMs, signal: controller.signal, reportDate: job.reportDate })
         holdUntil(child) // слот — до close дочернего процесса, даже если ожидание оборвётся
         return child
       }, { waitMs: o.slotWaitMs, signal: controller.signal })

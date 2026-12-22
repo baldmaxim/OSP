@@ -3,6 +3,10 @@
 // карточки; importedAt и reportDate выдаются из focus_imported_at и focus_report_date. source.jobId добавляет воркер.
 
 export const FOCUS_DATA_KEYS = Object.freeze(['company', 'checks', 'finance', 'arbitration', 'enforcement', 'source'])
+export const FOCUS_KINDS = Object.freeze(['registry', 'company'])
+
+// Вид выгрузки, из которой получен сохранённый отчёт: source.kind; нет ключа (отчёт прежнего выпуска) или неизвестное значение — 'registry'.
+export const sourceKind = (focusData) => (focusData?.source?.kind === 'company' ? 'company' : 'registry')
 export const UNNAMED_FILE = 'файл без имени'
 // Имя файла длиннее этого предела хранилище режет (с потерей расширения): приём (routes/counterpartiesImports.js) отказывает до тела.
 export const MAX_FILE_NAME_CHARS = 200
@@ -21,7 +25,9 @@ export function safeFileName(name) {
 }
 
 // Строка результата parseFocusWorkbook → focus_data без source.jobId. Значения копируются: результат не делит объекты со строкой.
-export function buildFocusData(row, { fileName, sheet }) {
+// kind — вид выгрузки (parseFocusWorkbook.kind), по умолчанию 'registry'.
+export function buildFocusData(row, { fileName, sheet, kind = 'registry' }) {
+  if (!FOCUS_KINDS.includes(kind)) throw new TypeError(`Неизвестный вид выгрузки: ${kind}`)
   const v = row.values
   const company = v.company
   const proceedings = (p) => ({ count: p.count ?? null, amount: p.amount ?? null })
@@ -46,7 +52,7 @@ export function buildFocusData(row, { fileName, sheet }) {
     },
     arbitration: { defendant: proceedings(v.arbitration.defendant), plaintiff: proceedings(v.arbitration.plaintiff) },
     enforcement: proceedings(v.enforcement),
-    source: { fileName: safeFileName(fileName), sheet: plainLine(sheet, MAX_SHEET_NAME_CHARS), row: row.row },
+    source: { fileName: safeFileName(fileName), sheet: plainLine(sheet, MAX_SHEET_NAME_CHARS), row: row.row, kind },
   }
 }
 

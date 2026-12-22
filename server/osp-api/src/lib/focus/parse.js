@@ -1,11 +1,15 @@
 // Разбор выгрузки «Мои контрагенты» (Контур.Фокус) в строки с нормализованными значениями. Без БД и сети.
 //
-// parseFocusWorkbook(buffer, options) → { ok: true, sheet, columns, warnings, missingOptional, stats, rows } или
+// parseFocusWorkbook(buffer, options) → { ok: true, kind, sheet, columns, warnings, missingOptional, stats, rows } или
 // { ok: false, code, detail } (ошибка файла — код из FOCUS_FILE_ERRORS). Исключение — только при ошибке программы.
+// Вид выгрузки определяется по листам: есть «Список организаций» — реестр «Мои контрагенты» (kind: 'registry', строка = компания);
+// нет его, есть «Сводка и история» — детальная выгрузка одной компании (kind: 'company', одна строка, company.js); иначе sheet_missing.
+// options: limits, detailsLimits и reportDate (дата отчёта «ГГГГ-ММ-ДД»; нужна детальной выгрузке для окна арбитража).
 import { FocusParseError, fileError } from './errors.js'
 import { resolveLimits } from './limits.js'
 import { openZip } from './zip.js'
-import { openWorkbook, readSharedStrings, readZeroFormats, scanSheet } from './ooxml.js'
+import { openWorkbookSheets, readSharedStrings, readZeroFormats, scanSheet } from './ooxml.js'
+import { COMPANY_SUMMARY_SHEET, readCompanyBook } from './company.js'
 import {
   FOCUS_FIELDS, FOCUS_FIELD_BY_ID, FOCUS_REQUIRED_FIELDS, FOCUS_SHEET_NAME, HEADER_TO_FIELD, checkTone, columnLetters,
 } from './fields.js'
@@ -143,7 +147,16 @@ export async function parseFocusWorkbook(buffer, options = {}) {
   const limits = resolveLimits(options.limits)
   try {
     const zip = openZip(Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength), limits)
-    const book = await openWorkbook(zip, limits, FOCUS_SHEET_NAME)
+    const workbook = await openWorkbookSheets(zip, limits)
+    const registry = workbook.find(FOCUS_SHEET_NAME)
+    if (!registry) {
+      const summary = workbook.find(COMPANY_SUMMARY_SHEET)
+      if (!summary) {
+        throw new FocusParseError('sheet_missing', `в книге нет ни листа «${FOCUS_SHEET_NAME}» (выгрузка «Мои контрагенты»), ни листа «${COMPANY_SUMMARY_SHEET}» (карточка компании)`)
+      }
+      return await readCompanyBook(zip, workbook, summary, { limits, detailsLimits: options.detailsLimits, reportDate: options.reportDate })
+    }
+    const book = { date1904: workbook.date1904, sheetName: registry.name, sheetPart: registry.part, sharedStringsPart: workbook.sharedStringsPart, stylesPart: workbook.stylesPart }
     const sst = await readSharedStrings(zip, book.sharedStringsPart, limits)
     const zeroWidth = await readZeroFormats(zip, book.stylesPart, limits)
     const ctx = { date1904: book.date1904, zeroWidth }
@@ -176,7 +189,7 @@ export async function parseFocusWorkbook(buffer, options = {}) {
         else blankRows++
       },
     })
-    return { ok: true, sheet: book.sheetName, columns, warnings, missingOptional, stats: { sheetRows: scanned.rows, cells: scanned.cells, blankRows }, rows }
+    return { ok: true, kind: 'registry', sheet: book.sheetName, columns, warnings, missingOptional, stats: { sheetRows: scanned.rows, cells: scanned.cells, blankRows }, rows }
   } catch (err) {
     if (err instanceof FocusParseError) return fileError(err.code, err.detail, err.extra)
     throw err

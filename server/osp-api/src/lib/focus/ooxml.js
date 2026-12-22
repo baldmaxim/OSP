@@ -74,8 +74,9 @@ async function readRelationships(zip, partName, limits) {
 
 const relOfType = (rels, suffix) => rels.find((r) => !r.external && r.type.endsWith(suffix))
 
-// Книга: основная часть, лист «Список организаций» и связанные части.
-export async function openWorkbook(zip, limits, wantedSheet) {
+// Описание книги: основная часть, список листов и связанные части.
+//   → { date1904, sheets: [{ name, rid }], rels, workbookDir, sharedStringsPart, stylesPart }
+async function readWorkbookIndex(zip, limits) {
   if (!zip.has('[Content_Types].xml')) throw notXlsx('нет описания типов содержимого книги')
   const contentTypeOf = await readContentTypes(zip, limits)
   if (!zip.has('_rels/.rels')) throw notXlsx('нет корневых связей книги')
@@ -99,23 +100,50 @@ export async function openWorkbook(zip, limits, wantedSheet) {
 
   const workbookDir = dirOf(workbookPart)
   const rels = await readRelationships(zip, relsPathOf(workbookPart), limits)
-  const wanted = normalizeLabel(wantedSheet)
-  const matches = sheets.filter((s) => normalizeLabel(s.name) === wanted)
-  if (!matches.length) throw new FocusParseError('sheet_missing', `в книге нет листа «${wantedSheet}»`)
-  if (matches.length > 1) throw new FocusParseError('sheet_ambiguous', `в книге несколько листов «${wantedSheet}»`)
-  const sheetRel = rels.find((r) => !r.external && r.id === matches[0].rid && r.type.endsWith('/worksheet'))
-  if (!sheetRel) throw new FocusParseError('sheet_missing', `лист «${wantedSheet}» не является листом данных`)
-  const sheetPart = resolveTarget(workbookDir, sheetRel.target)
-  if (!zip.has(sheetPart)) throw notXlsx('в файле нет части листа')
   const sstRel = relOfType(rels, '/sharedStrings')
   const stylesRel = relOfType(rels, '/styles')
   return {
     date1904,
-    sheetName: matches[0].name,
-    sheetPart,
+    sheets,
+    rels,
+    workbookDir,
     sharedStringsPart: sstRel ? resolveTarget(workbookDir, sstRel.target) : null,
     stylesPart: stylesRel ? resolveTarget(workbookDir, stylesRel.target) : null,
   }
+}
+
+// Часть листа по связи книги; не лист данных или нет части — ошибка файла.
+function sheetPartOf(zip, index, sheet, wantedLabel) {
+  const sheetRel = index.rels.find((r) => !r.external && r.id === sheet.rid && r.type.endsWith('/worksheet'))
+  if (!sheetRel) throw new FocusParseError('sheet_missing', `лист «${wantedLabel}» не является листом данных`)
+  const sheetPart = resolveTarget(index.workbookDir, sheetRel.target)
+  if (!zip.has(sheetPart)) throw notXlsx('в файле нет части листа')
+  return sheetPart
+}
+
+// Книга: основная часть, список листов и связанные части (выбор листов — по названию, find). Название листа сравнивается ключом
+// sheetKey: регистр, «ё», пробелы и вид тире не важны. → { date1904, sharedStringsPart, stylesPart, names: [названия листов],
+// find(label) → { name, part } | null }; несколько листов с одним названием — sheet_ambiguous.
+export async function openWorkbookSheets(zip, limits) {
+  const index = await readWorkbookIndex(zip, limits)
+  return {
+    date1904: index.date1904,
+    sharedStringsPart: index.sharedStringsPart,
+    stylesPart: index.stylesPart,
+    names: index.sheets.map((s) => s.name),
+    find(label) {
+      const wanted = sheetKey(label)
+      const matches = index.sheets.filter((s) => sheetKey(s.name) === wanted)
+      if (!matches.length) return null
+      if (matches.length > 1) throw new FocusParseError('sheet_ambiguous', `в книге несколько листов «${label}»`)
+      return { name: matches[0].name, part: sheetPartOf(zip, index, matches[0], label) }
+    },
+  }
+}
+
+// Ключ названия листа: как normalizeLabel, плюс любое тире (‐ ‑ ‒ – — ― −) — дефис, пробелы вокруг тире убираются.
+export function sheetKey(name) {
+  return normalizeLabel(name).replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s*-\s*/g, '-')
 }
 
 // Общие строки: текст каждой записи «si» (включая фрагменты форматированного текста, без фонетической подписи).
@@ -235,6 +263,9 @@ function makeCell(raw, sst) {
   cell.text = kind === 'invalid' ? '' : text
   return cell
 }
+
+// Все столбцы (onHeader → { wanted: ALL_COLUMNS }): листы детальной выгрузки читаются целиком, ограничивает число ячеек предел «cells».
+export const ALL_COLUMNS = Object.freeze({ has: () => true })
 
 // Потоковый разбор листа. onHeader(cells: Map<индекс, ячейка>) → { wanted: Set<индекс> } вызывается после строки 1
 // (или перед первой строкой, если строки 1 нет) и может бросить ошибку файла. onRow(номер, Map) — для каждой строки

@@ -14,7 +14,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ROOT, skipReason, psqlAt } from '../db/lib/stand.mjs'
 import { startFocusBaseStand } from '../db/lib/focus-stand.mjs'
-import { fakeInn10, fakeOgrn13, focusBook, num, text } from './lib/focus-xlsx-builder.mjs'
+import { COMPANY_INN, companyFields, fakeInn10, fakeOgrn13, focusBook, focusCompanyBook, num, text } from './lib/focus-xlsx-builder.mjs'
 import { fileRow, parsedBook } from './lib/focus-rows.mjs'
 // Имя защиты — текущее (GUARD_CAPABILITY): приём и воркер ищут в границе именно его (при повышении версии тест не отстаёт).
 import { GUARD_CAPABILITY as GUARD } from '../../server/osp-api/src/lib/dbProtectedColumns.js'
@@ -132,7 +132,8 @@ describe('очередь и воркер «Контур.Фокус» на нас
     tmp = stand.tmp
     // Статус «Неактивна» (20270317): слепок схемы прода его ещё не знает, а сверка обязана находить и неактивные карточки.
     psqlAt(stand.db.port, null, { file: path.join(ROOT, 'migration', 'yandex', '20270317_counterparty_status_inactive.sql') })
-    for (const m of ['20270330_counterparty_focus', '20270331_api_keys_counterparties', '20270401_counterparty_focus_user_jobs']) {
+    // 20270405 — колонка focus_details (расширенные сведения детальной выгрузки); к строкам реестровой выгрузки отношения не имеет.
+    for (const m of ['20270330_counterparty_focus', '20270331_api_keys_counterparties', '20270401_counterparty_focus_user_jobs', '20270405_counterparty_focus_details']) {
       psqlAt(stand.db.port, null, { file: path.join(ROOT, 'migration', 'yandex', `${m}.sql`) })
     }
     barrierFile = path.join(tmp, 'db-readonly')
@@ -1782,6 +1783,205 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.equal(broken.job.status, 'failed')
       assert.equal(broken.job.errorCode, 'not_zip')
       assert.equal((await jobRow(broken.jobId)).file_bytes, null)
+    })
+  })
+
+  // ── Детальная выгрузка одной компании: focus_data + focus_details одним UPDATE ─────────────────────────────────
+  describe('детальная выгрузка одной компании: расширенные сведения (focus_details)', () => {
+    const fr = (inn, over = {}) => fileRow({ inn, innRaw: inn, row: 1, ...over })
+    const detailsOf = (extra = {}) => ({ version: 1, heads: [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: null, since: null }], warnings: [], truncated: {}, ...extra })
+    const companyBytes = (rows) => book(rows, { kind: 'company', sheet: 'Сводка и история' })
+    const company = (ctx, inn, { date = '2026-12-10', details = detailsOf(), over = {}, name = 'Ромашка-1999000000001-2026-12-10.xlsx' } = {}) =>
+      importFile(ctx, { bytes: companyBytes([fr(inn, { details, ...over })]), date, name })
+    const registry = (ctx, inn, { date = '2026-12-10', over = {} } = {}) => importFile(ctx, { rows: [fr(inn, { row: 2, ...over })], date })
+
+    it('детальная: focus_data с source.kind = company и focus_details = {…details, reportDate} — одним UPDATE; журнал не содержит значений', async () => {
+      const texts = []
+      const ctx = makeFocus({ db: hookedDb((t) => { texts.push(t) }) })
+      const card = await seedCard()
+      const { jobId, job } = await company(ctx, card.inn)
+      assert.equal(job.status, 'succeeded')
+      assert.equal(job.result.updated, 1)
+      const row = await cardRow(card.id)
+      assert.equal(row.focus_data.source.kind, 'company')
+      assert.equal(row.focus_data.source.sheet, 'Сводка и история')
+      assert.equal(row.focus_data.source.jobId, jobId)
+      assert.deepEqual(row.focus_details, { ...detailsOf(), reportDate: '2026-12-10' })
+      const update = texts.find((t) => /^\s*update public\.counterparties/i.test(t))
+      assert.match(update, /focus_details = coalesce\(u\.focus_details::jsonb, c\.focus_details\)/)
+      assert.doesNotMatch(update.slice(update.search(/\bset\b/i), update.search(/\bfrom\b/i)), /\b(inn|kpp)\b/)
+      const audit = JSON.parse((await q(`select changes::text as t from osp_private.data_audit_log where table_name = 'counterparties' and row_id = $1 and op = 'UPDATE' order by id desc limit 1`, [card.id]))[0].t)
+      assert.ok(!JSON.stringify(audit).includes('Иванов Иван Иванович'), 'значения расширенных сведений в журнале базы не светятся')
+    })
+
+    it('реестровая выгрузка колонку не упоминает вовсе (образ раньше миграции продолжает принимать реестр) и сведений не пишет', async () => {
+      const texts = []
+      const ctx = makeFocus({ db: hookedDb((t) => { texts.push(t) }) })
+      const card = await seedCard()
+      await registry(ctx, card.inn)
+      const update = texts.find((t) => /^\s*update public\.counterparties/i.test(t))
+      assert.doesNotMatch(update, /focus_details/)
+      const row = await cardRow(card.id)
+      assert.equal(row.focus_data.source.kind, 'registry')
+      assert.equal(row.focus_details, null)
+    })
+
+    it('реестровая выгрузка новее не стирает расширенные сведения: focus_data заменён, focus_details со своей датой остался', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard()
+      await company(ctx, card.inn, { date: '2026-12-10' })
+      const before = (await cardRow(card.id)).focus_details
+      const newer = await registry(ctx, card.inn, { date: '2026-12-11' })
+      assert.equal(newer.job.result.updated, 1)
+      const row = await cardRow(card.id)
+      assert.equal(row.report_date_text, '2026-12-11')
+      assert.equal(row.focus_data.source.kind, 'registry')
+      assert.deepEqual(row.focus_details, before)
+      assert.equal(row.focus_details.reportDate, '2026-12-10')
+    })
+
+    it('правило одной даты: детальная поверх реестровой — замена; реестровая поверх детальной — unchanged без записи; детальная повторно — unchanged', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard()
+      await registry(ctx, card.inn)
+      assert.equal((await cardRow(card.id)).focus_details, null)
+      const over = await company(ctx, card.inn)
+      assert.equal(over.job.result.updated, 1, 'детальная заменяет реестровую той же даты')
+      const afterCompany = await cardRow(card.id)
+      assert.equal(afterCompany.focus_data.source.kind, 'company')
+      assert.ok(afterCompany.focus_details)
+      const back = await registry(ctx, card.inn, { over: { values: { finance: { revenue: '1' } } } })
+      assert.equal(back.job.result.unchanged, 1, 'реестровая той же даты после детальной — без изменений даже при другом содержании')
+      assert.equal(back.job.result.updated, 0)
+      assert.equal(back.job.skips.total, 0)
+      const afterBack = await cardRow(card.id)
+      assert.equal(afterBack.updated_at.getTime(), afterCompany.updated_at.getTime(), 'карточка не записывалась')
+      assert.equal(afterBack.focus_data.source.kind, 'company')
+      const again = await company(ctx, card.inn, { name: 'повтор-1999000000001-2026-12-10.xlsx' })
+      assert.equal(again.job.result.unchanged, 1)
+      assert.equal((await cardRow(card.id)).updated_at.getTime(), afterCompany.updated_at.getTime())
+      const conflict = await company(ctx, card.inn, { over: { values: { finance: { revenue: '2' } } } })
+      assert.deepEqual(skipsOf(conflict.job), ['1:same_date_conflict'])
+    })
+
+    it('report_older и unchanged не трогают сведения; детальная новее заменяет их целиком (без слияния со старыми)', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard()
+      await company(ctx, card.inn, { date: '2026-12-10', details: detailsOf({ lists: ['Список А'] }) })
+      const older = await company(ctx, card.inn, { date: '2026-12-09', details: detailsOf({ lists: ['Другой'] }) })
+      assert.deepEqual(skipsOf(older.job), ['1:report_older'])
+      assert.deepEqual((await cardRow(card.id)).focus_details.lists, ['Список А'])
+      const newer = await company(ctx, card.inn, { date: '2026-12-12', details: { version: 1, warnings: ['только новое'] } })
+      assert.equal(newer.job.result.updated, 1)
+      const row = await cardRow(card.id)
+      assert.deepEqual(row.focus_details, { version: 1, warnings: ['только новое'], reportDate: '2026-12-12' })
+    })
+
+    it('несколько карточек в одном пакете (одна детальная = одна строка): сведения попадают в свою карточку; чужие карточки не затронуты', async () => {
+      const ctx = makeFocus()
+      const a = await seedCard()
+      const b = await seedCard()
+      await company(ctx, a.inn, { details: detailsOf({ lists: ['А'] }) })
+      assert.equal((await cardRow(b.id)).focus_details, null)
+      await company(ctx, b.inn, { details: detailsOf({ lists: ['Б'] }) })
+      assert.deepEqual((await cardRow(a.id)).focus_details.lists, ['А'])
+      assert.deepEqual((await cardRow(b.id)).focus_details.lists, ['Б'])
+    })
+
+    it('образ выложен раньше migrate (колонки focus_details нет, подделка 42703): реестровая выгрузка принимается, детальная — schema_missing без порчи данных, задание ждёт в очереди и после migrate применяется', async () => {
+      // «База без колонки»: UPDATE, упоминающий focus_details, отвечает 42703 — как отвечала бы база до миграции 20270405.
+      const noColumnDb = {
+        ...app,
+        write: (who, fn, opts) => app.write(who, (tx) => fn({
+          ...tx,
+          query: async (text_, values) => {
+            if (/^\s*update public\.counterparties/i.test(text_) && /focus_details/.test(text_)) {
+              throw Object.assign(new Error('column "focus_details" of relation "counterparties" does not exist'), { code: '42703' })
+            }
+            return tx.query(text_, values)
+          },
+        }), opts),
+      }
+      const cardA = await seedCard()
+      const cardB = await seedCard()
+      const old = makeFocus({ db: noColumnDb })
+      // реестровая выгрузка в окне между выкладкой образа и migrate работает как раньше
+      const reg = await registry(old, cardA.inn)
+      assert.equal(reg.job.status, 'succeeded')
+      assert.equal((await cardRow(cardA.id)).focus_data.source.kind, 'registry')
+      // детальная: пакет откатился, карточка не тронута, задание не закрыто и не висит running — отложено с возвратом попытки
+      const old2 = makeFocus({ db: noColumnDb })
+      const { jobId } = await put(old2.focus, { bytes: companyBytes([fr(cardB.inn, { details: detailsOf() })]), name: 'Ромашка-1999000000001-2026-12-10.xlsx' })
+      assert.deepEqual(await old2.worker.tick(), { processed: 0, outcomes: [] })
+      const raw = await jobRow(jobId)
+      assert.deepEqual([raw.status, raw.attempts], ['queued', 0], 'попытка возвращена, задание в очереди')
+      assert.ok(raw.file_bytes, 'файл ещё нужен')
+      assert.equal((await cardRow(cardB.id)).focus_data, null)
+      assert.equal((await cardRow(cardB.id)).focus_details, null)
+      assert.equal(old2.logs.filter(([lvl]) => lvl === 'warn').length, 1, 'одно предупреждение, процесс не падает')
+      // после migrate (обычная база) то же задание применяется
+      await dueNow(jobId)
+      const fresh = makeFocus()
+      assert.deepEqual((await fresh.worker.tick()).outcomes, ['succeeded'])
+      const done = await cardRow(cardB.id)
+      assert.equal(done.focus_data.source.kind, 'company')
+      assert.deepEqual(done.focus_details, { ...detailsOf(), reportDate: '2026-12-10' })
+    })
+
+    it('размер: сведения на пределе разбора (с запасом под reportDate) проходят CHECK базы; оценка jsonbTextBytes совпадает с octet_length(jsonb::text)', async () => {
+      const { jsonbTextBytes } = await import(path.join(SERVER, 'src/lib/focus/companyCells.js'))
+      const { DETAILS_LIMITS } = await import(path.join(SERVER, 'src/lib/focus/limits.js'))
+      const ctx = makeFocus()
+      const card = await seedCard()
+      // Наращиваем список строк по 500 знаков, пока оценка с запасом под reportDate не упрётся в предел.
+      const details = detailsOf({ statistics: [] })
+      const line = 'ж'.repeat(500)
+      while (jsonbTextBytes({ ...details, statistics: [...details.statistics, line] }) + 40 <= DETAILS_LIMITS.totalBytes) details.statistics.push(line)
+      const estimated = jsonbTextBytes({ ...details, reportDate: '2026-12-10' })
+      assert.ok(estimated > DETAILS_LIMITS.totalBytes - 1200, `сведения у предела: ${estimated}`)
+      const { job } = await company(ctx, card.inn, { details })
+      assert.equal(job.status, 'succeeded', JSON.stringify(job.errorCode))
+      const real = (await one(`select octet_length(focus_details::text) as n from public.counterparties where id = $1`, [card.id])).n
+      assert.equal(real, estimated, 'оценка размера совпала с размером jsonb::text в базе')
+      assert.ok(real <= 262144)
+    })
+
+    it('сведения больше предела базы: CHECK отвергает, пакет откатывается, задание закрыто failed/apply_failed, карточка не тронута', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard()
+      const details = detailsOf({ statistics: Array.from({ length: 600 }, () => 'ж'.repeat(500)) })
+      const { job } = await company(ctx, card.inn, { details })
+      assert.equal(job.status, 'failed')
+      assert.equal(job.errorCode, 'apply_failed')
+      const row = await cardRow(card.id)
+      assert.equal(row.focus_data, null)
+      assert.equal(row.focus_details, null)
+    })
+
+    it('настоящий разбор детальной книги в дочернем процессе: дата отчёта задания — окно арбитража; карточка получает блок и сведения', async () => {
+      const ctx = makeFocus({ parse: runFocusParseChild, options: { worker: { parseTimeoutMs: 60000 } } })
+      const card = await seedCard({ inn: COMPANY_INN })
+      const { job } = await importFile(ctx, { bytes: focusCompanyBook(), date: '2026-12-10', name: 'Ромашка-1990000001011-2026-12-10.xlsx' })
+      assert.equal(job.status, 'succeeded', JSON.stringify(job))
+      assert.deepEqual([job.result.rows, job.result.updated, job.result.skipped], [1, 1, 0])
+      const row = await cardRow(card.id)
+      assert.equal(row.focus_data.source.kind, 'company')
+      assert.equal(row.focus_data.finance.year, 2025)
+      assert.deepEqual(row.focus_data.arbitration.defendant, { count: 2, amount: '2800000.5' })
+      assert.equal(row.focus_details.reportDate, '2026-12-10')
+      assert.equal(row.focus_details.heads[0].position, 'Генеральный директор')
+      assert.equal(row.focus_details.arbitration.defendant.length, 3)
+      assert.equal(row.ogrn, '1990000001011')
+      assert.equal(row.full_name, 'Общество с ограниченной ответственностью «Ромашка»')
+    })
+
+    it('книга детальной выгрузки без ИНН — failed/company_inn_missing, карточки не тронуты', async () => {
+      const ctx = makeFocus({ parse: runFocusParseChild, options: { worker: { parseTimeoutMs: 60000 } } })
+      const card = await seedCard({ inn: COMPANY_INN })
+      const { job } = await importFile(ctx, { bytes: focusCompanyBook({ fields: companyFields({ set: { ИНН: null } }) }), date: '2026-12-10', name: 'Ромашка-1990000001011-2026-12-10.xlsx' })
+      assert.equal(job.status, 'failed')
+      assert.equal(job.errorCode, 'company_inn_missing')
+      assert.equal((await cardRow(card.id)).focus_data, null)
     })
   })
 
