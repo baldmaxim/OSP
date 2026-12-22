@@ -197,8 +197,10 @@ async function fakeFetch(url,init={}){
       // Replay подтверждённой попытки возвращает прежний ответ и НЕ меняет указатель.
       if(releaseRequests.has(call.idempotencyKey))return json(releaseRequests.get(call.idempotencyKey),200)
       if(call.body.expectedContentToken!==data.contentToken)return err(409,'conflict')
-      let r=link.releases.find(x=>x.contentToken===data.contentToken)
-      if(!r){r=release(uuid(seq++),Math.max(0,...link.releases.map(r=>r.seq))+1,data.contentToken,state.nextRelease);state.nextRelease={};link.releases.unshift(r);snapshotByRelease.set(r.releaseId,buildEstimatBasis(data))}
+      // Как сервер: готовый выпуск того же состава переиспользуется только в формате книги EstiMat; прежний (машинная книга) —
+      // новый выпуск. Новые выпуски — всегда книга EstiMat (generator задаёт лишь исходные выпуски подделки).
+      let r=link.releases.find(x=>x.contentToken===data.contentToken&&x.generatorVersion==='estimat-book-1')
+      if(!r){r=release(uuid(seq++),Math.max(0,...link.releases.map(r=>r.seq))+1,data.contentToken,{generatorVersion:'estimat-book-1',...state.nextRelease});state.nextRelease={};link.releases.unshift(r);snapshotByRelease.set(r.releaseId,buildEstimatBasis(data))}
       link.lastReleaseId=r.releaseId;link.releasedToken=data.contentToken;link.acknowledgedToken=data.contentToken;link.actuality='actual'
       releaseBases.set(link.linkId,snapshotByRelease.get(r.releaseId)||buildEstimatBasis(data));ack.set(link.linkId,buildEstimatBasis(data));bump(slot)
       releaseRequests.set(call.idempotencyKey,structuredClone(r))
