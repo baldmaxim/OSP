@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseFocusWorkbook } from '../../server/osp-api/src/lib/focus/parse.js'
 import { runFocusParseChild } from '../../server/osp-api/src/lib/focus/child.js'
 import { FOCUS_PARSE_LIMITS } from '../../server/osp-api/src/lib/focus/limits.js'
-import { INN_A, INN_B, focusBook, num, text, buildZip } from './lib/focus-xlsx-builder.mjs'
+import { INN_A, INN_B, COMPANY_INN, companyFields, focusBook, focusCompanyBook, num, text, buildZip } from './lib/focus-xlsx-builder.mjs'
 
 const fixture = (name) => fileURLToPath(new URL(`./lib/focus-child/${name}.mjs`, import.meta.url))
 const book = (rows) => focusBook(rows ?? [
@@ -40,6 +40,39 @@ describe('настоящий дочерний процесс разбора', ()
     assert.deepEqual(viaChild, inProcess)
     assert.equal(viaChild.rows[0].values.finance.balance, '327500000')
     assert.equal(viaChild.rows[1].values.enforcement.amount, '1250.40')
+  })
+  it('детальная выгрузка: kind и details доходят из дочернего процесса, дата отчёта — аргументом; результат совпадает с разбором в текущем процессе', async () => {
+    const buf = focusCompanyBook()
+    const inProcess = await parseFocusWorkbook(buf, { reportDate: '2026-12-22' })
+    const viaChild = await runFocusParseChild(buf, { reportDate: '2026-12-22' })
+    assert.equal(viaChild.ok, true, JSON.stringify(viaChild))
+    assert.equal(viaChild.kind, 'company')
+    assert.deepEqual(viaChild, inProcess)
+    assert.equal(viaChild.rows.length, 1)
+    assert.equal(viaChild.rows[0].inn, COMPANY_INN)
+    assert.equal(viaChild.rows[0].details.version, 1)
+    assert.deepEqual(viaChild.rows[0].values.arbitration.defendant, { count: 2, amount: '2800000.5' })
+    // другая дата отчёта — другое окно арбитража: аргумент действительно доходит до процесса разбора
+    const earlier = await runFocusParseChild(buf, { reportDate: '2024-12-01' })
+    assert.deepEqual(earlier.rows[0].values.arbitration.defendant, { count: 1, amount: '70000' })
+    // без даты окно не считается
+    assert.deepEqual((await runFocusParseChild(buf)).rows[0].values.arbitration.defendant, { count: null, amount: null })
+  })
+  it('детальная выгрузка: ошибки файла company_inn_missing и company_too_large доходят кодами; реестр от даты отчёта не меняется', async () => {
+    const noInn = await runFocusParseChild(focusCompanyBook({ fields: companyFields({ set: { ИНН: null } }) }), { reportDate: '2026-12-22' })
+    assert.equal(noInn.ok, false)
+    assert.equal(noInn.code, 'company_inn_missing')
+    const registry = book()
+    assert.deepEqual(await runFocusParseChild(registry, { reportDate: '2026-12-22' }), await runFocusParseChild(registry))
+    await assert.rejects(async () => runFocusParseChild(registry, { reportDate: '22.12.2026' }), /ГГГГ-ММ-ДД/)
+  })
+  it('детальная выгрузка с очень большими сведениями (десятки КБ) приходит целиком', async () => {
+    const lines = Array.from({ length: 200 }, (_, i) => `${(i % 80) + 10}.${(i % 79) + 10} ${'ы'.repeat(300)}${i}`)
+    const buf = focusCompanyBook({ fields: companyFields({ set: { 'Дополнительный вид деятельности (заявительный)': lines } }) })
+    const res = await runFocusParseChild(buf, { reportDate: '2026-12-22' })
+    assert.equal(res.ok, true, JSON.stringify(res).slice(0, 300))
+    assert.equal(res.rows[0].details.okvedExtra.length, 200)
+    assert.deepEqual(res, await parseFocusWorkbook(buf, { reportDate: '2026-12-22' }))
   })
   it('большой результат приходит порциями: 3000 строк', async () => {
     const rows = Array.from({ length: 3000 }, (_, i) => ({ B: text(INN_A), A: text(`Организация ${i} ${'я'.repeat(200)}`), BD: text('Отметка') }))

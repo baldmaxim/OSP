@@ -3,6 +3,10 @@
 // карточки; importedAt и reportDate выдаются из focus_imported_at и focus_report_date. source.jobId добавляет воркер.
 
 export const FOCUS_DATA_KEYS = Object.freeze(['company', 'checks', 'finance', 'arbitration', 'enforcement', 'source'])
+export const FOCUS_KINDS = Object.freeze(['registry', 'company'])
+
+// Вид выгрузки, из которой получен сохранённый отчёт: source.kind; нет ключа (отчёт прежнего выпуска) или неизвестное значение — 'registry'.
+export const sourceKind = (focusData) => (focusData?.source?.kind === 'company' ? 'company' : 'registry')
 export const UNNAMED_FILE = 'файл без имени'
 // Имя файла длиннее этого предела хранилище режет (с потерей расширения): приём (routes/counterpartiesImports.js) отказывает до тела.
 export const MAX_FILE_NAME_CHARS = 200
@@ -21,7 +25,9 @@ export function safeFileName(name) {
 }
 
 // Строка результата parseFocusWorkbook → focus_data без source.jobId. Значения копируются: результат не делит объекты со строкой.
-export function buildFocusData(row, { fileName, sheet }) {
+// kind — вид выгрузки (parseFocusWorkbook.kind), по умолчанию 'registry'.
+export function buildFocusData(row, { fileName, sheet, kind = 'registry' }) {
+  if (!FOCUS_KINDS.includes(kind)) throw new TypeError(`Неизвестный вид выгрузки: ${kind}`)
   const v = row.values
   const company = v.company
   const proceedings = (p) => ({ count: p.count ?? null, amount: p.amount ?? null })
@@ -46,7 +52,7 @@ export function buildFocusData(row, { fileName, sheet }) {
     },
     arbitration: { defendant: proceedings(v.arbitration.defendant), plaintiff: proceedings(v.arbitration.plaintiff) },
     enforcement: proceedings(v.enforcement),
-    source: { fileName: safeFileName(fileName), sheet: plainLine(sheet, MAX_SHEET_NAME_CHARS), row: row.row },
+    source: { fileName: safeFileName(fileName), sheet: plainLine(sheet, MAX_SHEET_NAME_CHARS), row: row.row, kind },
   }
 }
 
@@ -68,6 +74,21 @@ export function canonicalMoney(value) {
   return `${m[1]}${whole}${frac ? `.${frac}` : ''}`
 }
 
+// Каноническое значение для сравнения JSON: ключи объектов — по алфавиту (jsonb порядок не хранит), null и отсутствие ключа — одно и то же;
+// массивы сохраняют порядок.
+function canonicalValue(x) {
+  if (Array.isArray(x)) return x.map(canonicalValue)
+  if (x && typeof x === 'object') {
+    const out = {}
+    for (const key of Object.keys(x).sort()) {
+      if (x[key] === null || x[key] === undefined) continue
+      out[key] = canonicalValue(x[key])
+    }
+    return out
+  }
+  return x
+}
+
 // Значение для сравнения отчётов ОДНОЙ даты: «импортируемый блок» отчёта — focus_data (без source) вместе с импортируемыми
 // реквизитами карточки ogrn и полным наименованием. Возвращает строку JSON: равенство строк — равенство блоков.
 //   comparableFocusData(focusData, { ogrn, fullName })
@@ -82,18 +103,7 @@ export function canonicalMoney(value) {
 //     остаётся прежним до отчёта более поздней даты; 0 и null различаются.
 export function comparableFocusData(focusData, requisites = null) {
   const { ogrn = null, fullName = null } = requisites ?? {}
-  const canon = (x) => {
-    if (Array.isArray(x)) return x.map(canon)
-    if (x && typeof x === 'object') {
-      const out = {}
-      for (const key of Object.keys(x).sort()) {
-        if (x[key] === null || x[key] === undefined) continue
-        out[key] = canon(x[key])
-      }
-      return out
-    }
-    return x
-  }
+  const canon = canonicalValue
   const block = structuredClone({ ...focusData })
   delete block.source
   if (Array.isArray(block.checks)) block.checks = block.checks.map((c) => (c && typeof c === 'object' ? { text: c.text } : c))
@@ -107,4 +117,14 @@ export function comparableFocusData(focusData, requisites = null) {
   block.ogrn = text(ogrn)
   block.fullName = text(fullName)
   return JSON.stringify(canon(block))
+}
+
+// Значение для сравнения расширенных сведений (focus_details) ОДНОЙ даты: каноническая строка JSON без reportDate (дата — не содержание: её
+// сравнивают отдельно). Равенство строк — равенство сведений: порядок ключей, null и отсутствующий ключ значения не имеют; порядок элементов
+// списков — имеет. Сведения не объект (нет значения) — пустая строка: ни с чем, кроме такого же «нет значения», не совпадёт.
+export function comparableFocusDetails(details) {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return ''
+  const rest = { ...details }
+  delete rest.reportDate
+  return JSON.stringify(canonicalValue(rest))
 }

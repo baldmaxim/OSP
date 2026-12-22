@@ -29,6 +29,9 @@
 //     и по его исчерпании дают failed/apply_unavailable (занятые карточки — apply_busy); тайм-аут и ошибка кода — повтор с задержкой, попытка НЕ
 //     возвращается (следующий захват — новая попытка), исчерпаны — failed/apply_failed. Взаимная блокировка (40P01) хранилище переводит в busy
 //     (откат и отложенный повтор с возвратом попытки). Исключение — барьер записи: писать нельзя, задание ждёт конца срока захвата;
+//   • детальная выгрузка одной компании до миграции 20270405 (колонки focus_details нет, образ выложен раньше migrate): failed/details_unavailable
+//     сразу, файл очищен, карточка не тронута, воркер НЕ простаивает — реестровые выгрузки в этом окне принимаются как прежде. Нет схемы совсем —
+//     пауза до повторной проверки (schemaRecheckMs) и отложение реестровых заданий, как раньше;
 //   • запись воркера допустима, только пока задание running, токен свой и срок не истёк; иначе попытка завершается локально;
 //   • журнал: id задания, коды и счётчики — без ключа, байтов, значений ячеек и ИНН.
 import { dbUnavailable } from './db.js'
@@ -65,6 +68,7 @@ const DEFER_MESSAGES = Object.freeze({
   busy: 'focus import: карточки или права заняты, применение отложено',
   unavailable: 'focus import: база недоступна, применение отложено',
   access: 'focus import: допуск сотрудника в СУ-10 проверить не удалось, применение отложено',
+  schema: 'focus import: в базе нет нужной схемы (образ выложен раньше migrate), применение отложено',
 })
 
 // База «недоступна» для применения — временная неготовность, а не вина файла: общий классификатор db.js (обрыв связи, реплика, остановка сервера) плюс
@@ -171,9 +175,26 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
   //   • импорт выключили (флаг, граница) — вернуть задание с попыткой: оно дождётся включения;
   //   • прочее (тайм-аут команды, ошибка кода) — повтор с задержкой; попытка не возвращается (следующий захват — новая попытка): пока
   //     попытки есть, затем apply_failed. Взаимная блокировка (40P01) сюда не доходит: хранилище переводит её в busy (отложение с возвратом попытки).
-  async function onApplyError(job, err) {
-    if (err?.code === 'barrier' || err?.code === 'schema_missing') throw err
+  async function onApplyError(job, err, parsed) {
+    if (err?.code === 'barrier') throw err
     const safe = async (write) => { try { return await write() } catch { return null } }
+    if (err?.code === 'schema_missing') {
+      // Детальная выгрузка одной компании (kind: 'company') до миграции: колонки focus_details нет (42703), пакет откатился, карточка не тронута.
+      // Задание закрывается сразу — failed/details_unavailable с понятным текстом «повторите позже» — и воркер НЕ встаёт на паузу: реестровые
+      // выгрузки в этом окне принимаются как прежде (их UPDATE колонку не упоминает), а детальные не должны их задерживать. Если схемы нет целиком,
+      // следующее реестровое задание упадёт тем же schema_missing и поставит паузу, как раньше.
+      if (parsed?.kind === 'company') {
+        const ok = await safe(() => store.fail(job, 'details_unavailable'))
+        if (ok === null) throw err // запись не прошла (база недоступна) — пауза до повторной проверки схемы, срок захвата истечёт сам
+        logger.warn({ job: job.id, code: 'details_unavailable', written: ok }, 'focus import: расширенные сведения база пока не принимает, задание закрыто')
+        return ok ? 'failed' : 'lost'
+      }
+      // Реестровое задание: схемы нет совсем (образ выложен раньше migrate). Карточки не тронуты (пакет откатился). Задание — в очередь с возвратом
+      // попытки и отложением (иначе оно висело бы running до конца срока захвата, а попытки сгорали); по исчерпании лимита отложений —
+      // failed/apply_unavailable. Воркер при этом ждёт схему (schemaRecheckMs), как и раньше.
+      await safe(() => deferApply(job, 'schema'))
+      throw err
+    }
     if (err?.code === 'disabled') {
       await safe(() => store.requeue(job, { delayMs: 0, refund: true }))
       throw err
@@ -198,7 +219,7 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
   async function applyJob(job, parsed) {
     try {
       const res = await applyWithRetries(job, parsed)
-      logger.info({ job: job.id, outcome: res.outcome, ...(res.counts ? { rows: res.counts.rows, updated: res.counts.updated, unchanged: res.counts.unchanged, skipped: res.counts.skippedRows } : { code: res.code }) },
+      logger.info({ job: job.id, outcome: res.outcome, ...(res.counts ? { rows: res.counts.rows, updated: res.counts.updated, unchanged: res.counts.unchanged, skipped: res.counts.skippedRows, ...(res.counts.detailsUpdated ? { detailsUpdated: res.counts.detailsUpdated } : {}) } : { code: res.code }) },
         'focus import: задание завершено')
       return res.outcome
     } catch (err) {
@@ -221,7 +242,7 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
         logger.warn({ job: job.id, code: errorCode(err), written: ok }, 'focus import: база отвергла запись, задание закрыто')
         return ok ? 'failed' : 'lost'
       }
-      return onApplyError(job, err)
+      return onApplyError(job, err, parsed)
     }
   }
 
@@ -233,7 +254,7 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
       parsed = await withWorkbookResource(async (holdUntil) => {
         job = await store.claim()
         if (!job) return null
-        const child = parseChild(job.bytes, { timeoutMs: o.parseTimeoutMs, signal: controller.signal })
+        const child = parseChild(job.bytes, { timeoutMs: o.parseTimeoutMs, signal: controller.signal, reportDate: job.reportDate })
         holdUntil(child) // слот — до close дочернего процесса, даже если ожидание оборвётся
         return child
       }, { waitMs: o.slotWaitMs, signal: controller.signal })

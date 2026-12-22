@@ -92,7 +92,8 @@ export function createImportsFake({ answer, failWith, notFound, user, jobs, jobK
         if (cfg.paused) return answer({ error: 'Приём выгрузок сейчас выключен на сервере', code: 'OSP_IMPORT_DISABLED' }, 503, { 'retry-after': '30' })
         if (cfg.refuse) return answer({ error: 'Сервер занят', code: cfg.refuse.code }, cfg.refuse.status, cfg.refuse.retryAfter ? { 'retry-after': String(cfg.refuse.retryAfter) } : {})
         const name = decodeURIComponent(headers.get('x-focus-file-name') || '')
-        const nameDate = /^Мои_контрагенты-(\d{4}-\d{2}-\d{2})\.xlsx$/.exec(name)?.[1] ?? null
+        // Дата в имени: реестровый вид «Мои_контрагенты-ГГГГ-ММ-ДД.xlsx» или карточка компании «<название>-<ОГРН 13/15>-ГГГГ-ММ-ДД.xlsx».
+        const nameDate = /^Мои_контрагенты-(\d{4}-\d{2}-\d{2})\.xlsx$/.exec(name)?.[1] ?? /^.+-(?:\d{13}|\d{15})-(\d{4}-\d{2}-\d{2})\.xlsx$/.exec(name)?.[1] ?? null
         const headerDate = headers.get('x-focus-report-date')
         if (!headerDate && !nameDate) return answer({ error: 'Не указана дата отчёта', code: 'OSP_BAD_REQUEST' }, 400)
         if (headerDate && nameDate && headerDate !== nameDate) return answer({ error: 'Дата в заголовке не совпадает с датой в имени файла', code: 'OSP_BAD_REQUEST' }, 400)
@@ -151,7 +152,7 @@ export function createImportsFake({ answer, failWith, notFound, user, jobs, jobK
       if (job.status === 'running') job.startedAt = new Date().toISOString()
       if (job.status === 'succeeded' || job.status === 'failed') {
         job.finishedAt = new Date().toISOString()
-        if (job.status === 'succeeded') for (const id of job.applies) applyReport(id, job.reportDate)
+        if (job.status === 'succeeded') for (const id of job.applies) applyReport(id, job.reportDate, job.fileName)
       }
       persist()
       return job.status

@@ -7,7 +7,7 @@
 //   • либо отклонён самим PostgREST (ответ 4xx).
 // Ответ 200 с отфильтрованными или упорядоченными по защищённой колонке строками, а равно с самой колонкой — провал.
 // Хорошие запросы интерфейса (select-строки с counterparties из src/, опрос таблиц, ответ записи) проходят и не ломаются, «*» раскрыт в перечень.
-// Стенд — урезанная схема (counterparties с пятью защищёнными колонками, tenders с winner_counterparty_id, связь «многие ко многим»
+// Стенд — урезанная схема (counterparties с шестью защищёнными колонками (пять колонок отчёта и focus_details), tenders с winner_counterparty_id, связь «многие ко многим»
 // projects ↔ counterparties) на PostgreSQL 17; данные вымышленные. Контейнеры (база, PostgREST) удаляются в after.
 // Нужен Docker и образ PostgREST: без них набор пропущен (пропуск — не прохождение). Запускать под flock общих тяжёлых прогонов.
 import { describe, it, before, after } from 'node:test'
@@ -41,7 +41,7 @@ create table counterparties (
   website text, work_type text, status text default 'active', notes text, department text, deleted_at timestamptz,
   vat_rate numeric(5,2), vat_exempt boolean not null default false, registered_via text, registered_at timestamptz,
   counterparty_number integer generated always as identity,
-  focus_data jsonb, focus_report_date date, focus_imported_at timestamptz, ogrn text, full_name text
+  focus_data jsonb, focus_report_date date, focus_imported_at timestamptz, ogrn text, full_name text, focus_details jsonb
 );
 create table counterparty_contacts (
   id uuid primary key default gen_random_uuid(),
@@ -86,9 +86,9 @@ create table contract_counterparties (
 );
 create table user_roles (id uuid primary key default gen_random_uuid(), full_name text, role text);
 
-insert into counterparties (id, name, inn, ogrn, full_name, focus_data, status) values
-  ('${CP1}', 'Вымышленный подрядчик А', '7700000001', '1111', 'ООО «Полное имя А»', '{"company":{"status":"active"}}', 'active'),
-  ('${CP2}', 'Вымышленный подрядчик Б', '7700000002', '2222', 'ООО «Полное имя Б»', '{"company":{"status":"liquidated"}}', 'active');
+insert into counterparties (id, name, inn, ogrn, full_name, focus_data, focus_details, status) values
+  ('${CP1}', 'Вымышленный подрядчик А', '7700000001', '1111', 'ООО «Полное имя А»', '{"company":{"status":"active"}}', '{"version":1,"reportDate":"2026-12-01","contacts":{"phones":["+70000000001"]}}', 'active'),
+  ('${CP2}', 'Вымышленный подрядчик Б', '7700000002', '2222', 'ООО «Полное имя Б»', '{"company":{"status":"liquidated"}}', '{"version":1,"reportDate":"2026-12-02","contacts":{"phones":["+70000000002"]}}', 'active');
 insert into counterparty_contacts (counterparty_id, full_name, position) values ('${CP1}', 'Вымышленный Контакт', 'директор');
 insert into objects (id, name, status) values ('b0000000-0000-4000-8000-000000000001', 'Вымышленный объект', 'main_construction');
 insert into contacts (id, full_name) values ('d0000000-0000-4000-8000-000000000001', 'Вымышленный ответственный');
@@ -344,7 +344,7 @@ describe('защищённые колонки на настоящем PostgREST:
     assert.equal(quiet.status, 204)
     // Запись защищённой колонки отказана до PostgREST (PostgREST её бы принял: стенд — владелец).
     for (const c of PROTECTED) {
-      const body = Buffer.from(JSON.stringify({ name: 'x', [c]: c === 'focus_data' ? {} : (c.includes('date') || c.includes('imported') ? '2026-01-01' : 'x') }))
+      const body = Buffer.from(JSON.stringify({ name: 'x', [c]: c === 'focus_data' || c === 'focus_details' ? {} : (c.includes('date') || c.includes('imported') ? '2026-01-01' : 'x') }))
       assert.match(g.guardBody(cfg, { kind: 'table', name: 'counterparties', method: 'POST', body, contentType: 'application/json' }) || '', new RegExp(c))
     }
   })

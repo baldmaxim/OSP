@@ -184,9 +184,9 @@
   font-weight: var(--ui-semibold);
 }
 
-.cpf .cpf-details { padding: 0; }
+.cpf :is(.cpf-details, .cpf-ext-section) { padding: 0; }
 
-.cpf .cpf-details > summary {
+.cpf :is(.cpf-details, .cpf-ext-section) > summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -199,15 +199,15 @@
   cursor: pointer;
 }
 
-.cpf .cpf-details > summary::-webkit-details-marker { display: none; }
-.cpf .cpf-details > summary > svg { flex: none; }
+.cpf :is(.cpf-details, .cpf-ext-section) > summary::-webkit-details-marker { display: none; }
+.cpf :is(.cpf-details, .cpf-ext-section) > summary > svg { flex: none; }
 
-.cpf .cpf-details[open] > summary {
+.cpf :is(.cpf-details, .cpf-ext-section)[open] > summary {
   border-bottom: 1px solid var(--border-color);
   border-radius: 0.75rem 0.75rem 0 0;
 }
 
-.cpf .cpf-details[open] > summary > svg { transform: rotate(180deg); }
+.cpf :is(.cpf-details, .cpf-ext-section)[open] > summary > svg { transform: rotate(180deg); }
 
 .cpf .cpf-details-body { padding: 0.25rem 1rem 0.625rem; }
 .cpf .cpf-details-body .cpf-heading { margin-top: 1rem; }
@@ -228,9 +228,149 @@
 }
 
 .cpf .btn-secondary:focus-visible,
-.cpf .cpf-details > summary:focus-visible {
+.cpf :is(.cpf-details, .cpf-ext-section) > summary:focus-visible {
   outline: 2px solid var(--primary-color);
   outline-offset: 2px;
+}
+
+/* ── Кнопка «Обновить из файла Фокуса» ───────────────────────────────────── */
+.cpf .cpf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.cpf .cpf-actions > button.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  padding: 0.375rem 0.75rem;
+  background-color: var(--bg-tertiary);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+  font-size: var(--ui-th);
+  line-height: var(--ui-th-lh);
+  text-align: left;
+}
+
+.cpf .cpf-actions > button.btn-secondary > svg { flex: none; }
+
+/* ── Расширенные сведения: раскрывающиеся разделы ────────────────────────── */
+.cpf .cpf-ext {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.cpf .cpf-ext-heading { margin: 0.25rem 0 0; }
+
+.cpf .cpf-ext-section > summary { padding: 0.625rem 1rem; }
+
+.cpf .cpf-ext-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+}
+
+.cpf .cpf-ext-count {
+  padding: 0 0.4375rem;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--ui-hint);
+  line-height: var(--ui-hint-lh);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.cpf .cpf-ext-body { padding: 0.625rem 1rem 0.875rem; }
+.cpf .cpf-ext-body > * + * { margin-top: 0.875rem; }
+
+.cpf .cpf-subheading {
+  margin: 0 0 0.375rem;
+  color: var(--text-primary);
+  font-size: var(--ui-th);
+  line-height: var(--ui-th-lh);
+  font-weight: var(--ui-semibold);
+}
+
+/* Таблица не сжимается до нечитаемости: на телефоне (360 px) обёртка прокручивается по горизонтали. */
+.cpf .cpf-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+  -webkit-overflow-scrolling: touch;
+}
+
+.cpf .cpf-table-wrap:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+
+.cpf .cpf-table {
+  width: 100%;
+  min-width: 34rem;
+  border-collapse: collapse;
+  font-size: var(--ui-th);
+  line-height: var(--ui-th-lh);
+  /* Корень вкладки разрешает перенос в любом месте строки («anywhere») — в таблице он сузил бы столбцы до одной буквы («160/0»): переносим по словам. */
+  overflow-wrap: break-word;
+}
+
+.cpf .cpf-table th,
+.cpf .cpf-table td {
+  padding: 0.375rem 0.625rem;
+  border-bottom: 1px solid var(--border-color);
+  text-align: left;
+  vertical-align: top;
+}
+
+.cpf .cpf-table tbody tr:last-child td { border-bottom: 0; }
+
+.cpf .cpf-table th {
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-weight: var(--ui-medium);
+  white-space: nowrap;
+}
+
+.cpf .cpf-table :is(th, td).is-num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.cpf .cpf-table td.is-neg { color: color-mix(in srgb, var(--danger-color) 85%, var(--text-primary)); }
+
+.cpf .cpf-more {
+  margin-top: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  background-color: var(--bg-tertiary);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+  font-size: var(--ui-th);
+  line-height: var(--ui-th-lh);
+}
+
+.cpf .cpf-note {
+  margin: 0.375rem 0 0;
+  color: var(--text-secondary);
+  font-size: var(--ui-hint);
+  line-height: var(--ui-hint-lh);
+}
+
+.cpf .cpf-plain-list {
+  margin: 0;
+  padding-left: 1.125rem;
+  font-size: var(--ui-th);
+  line-height: var(--ui-text-lh);
 }
 
 @container (min-width: 36rem) {
@@ -242,14 +382,16 @@
 @media (hover: hover) {
   .cpf .cpf-section-head > button.btn-secondary:hover,
   .cpf .cpf-state > button.btn-secondary:hover,
-  .cpf .cpf-details > summary:hover {
+  .cpf .cpf-actions > button.btn-secondary:hover,
+  .cpf .cpf-more:hover,
+  .cpf :is(.cpf-details, .cpf-ext-section) > summary:hover {
     background-color: var(--hover-bg);
   }
 }
 
 @media (pointer: coarse) {
   .cpf .btn-secondary,
-  .cpf .cpf-details > summary {
+  .cpf :is(.cpf-details, .cpf-ext-section) > summary {
     min-height: 2.75rem;
   }
 }

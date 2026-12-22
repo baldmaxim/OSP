@@ -2,12 +2,12 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseFocusWorkbook } from '../../server/osp-api/src/lib/focus/parse.js'
-import { FOCUS_DATA_KEYS, UNNAMED_FILE, buildFocusData, canonicalMoney, comparableFocusData, safeFileName } from '../../server/osp-api/src/lib/focus/focusData.js'
+import { FOCUS_DATA_KEYS, UNNAMED_FILE, buildFocusData, canonicalMoney, comparableFocusData, safeFileName, sourceKind } from '../../server/osp-api/src/lib/focus/focusData.js'
 import { CHECK_TONE_RULES, checkTone } from '../../server/osp-api/src/lib/focus/fields.js'
 import {
   formatCalendarDate, formatCompactMoney, formatExactMoney, formatNumber, formatStaffCount, getVisibleChecks, NO_DATA,
 } from '../../src/components/counterparty/focus/focusModel.js'
-import { INN_A, OGRNIP_A, OGRN_A, focusBook, num, text } from './lib/focus-xlsx-builder.mjs'
+import { INN_A, OGRNIP_A, OGRN_A, focusBook, focusCompanyBook, num, text } from './lib/focus-xlsx-builder.mjs'
 
 // Та же проверка денег, что и в модели интерфейса (MONEY_PATTERN не экспортируется).
 const MONEY = /^(-?)(\d+)(?:\.(\d+))?$/
@@ -31,7 +31,7 @@ describe('buildFocusData', () => {
   it('ключи ровно company, checks, finance, arbitration, enforcement, source; в source нет jobId', async () => {
     const data = buildFocusData(await fullRow(), { fileName: 'Мои_контрагенты-2026-12-17.xlsx', sheet: 'Список организаций' })
     assert.deepEqual(Object.keys(data), [...FOCUS_DATA_KEYS])
-    assert.deepEqual(data.source, { fileName: 'Мои_контрагенты-2026-12-17.xlsx', sheet: 'Список организаций', row: 2 })
+    assert.deepEqual(data.source, { fileName: 'Мои_контрагенты-2026-12-17.xlsx', sheet: 'Список организаций', row: 2, kind: 'registry' })
     assert.deepEqual(Object.keys(data.company), ['status', 'registeredOn', 'liquidatedOn', 'okvedCode', 'okvedName', 'smeCategory', 'staff', 'authorizedCapital', 'otherInfo'])
     assert.deepEqual(Object.keys(data.finance), ['year', 'revenue', 'netProfit', 'balance'])
     assert.deepEqual(Object.keys(data.arbitration), ['defendant', 'plaintiff'])
@@ -101,6 +101,37 @@ describe('buildFocusData', () => {
     assert.equal(safeFileName(''), UNNAMED_FILE)
     assert.equal(safeFileName(null), UNNAMED_FILE)
     assert.equal(safeFileName('dir/'), UNNAMED_FILE)
+  })
+})
+
+describe('source.kind (вид выгрузки)', () => {
+  it('реестровая — registry по умолчанию; детальная — company; неизвестный вид — ошибка программы', async () => {
+    const row = await fullRow()
+    assert.equal(buildFocusData(row, { fileName: 'a.xlsx', sheet: 'S' }).source.kind, 'registry')
+    assert.equal(buildFocusData(row, { fileName: 'a.xlsx', sheet: 'S', kind: 'company' }).source.kind, 'company')
+    assert.throws(() => buildFocusData(row, { fileName: 'a.xlsx', sheet: 'S', kind: 'другое' }), /Неизвестный вид выгрузки/)
+  })
+  it('sourceKind: отчёт без ключа (прежнего выпуска), с чужим значением или пустой — registry', () => {
+    assert.equal(sourceKind({ source: { fileName: 'a' } }), 'registry')
+    assert.equal(sourceKind({ source: { kind: 'company' } }), 'company')
+    assert.equal(sourceKind({ source: { kind: 'registry' } }), 'registry')
+    assert.equal(sourceKind({ source: { kind: 'что-то' } }), 'registry')
+    assert.equal(sourceKind({}), 'registry')
+    assert.equal(sourceKind(null), 'registry')
+  })
+  it('focus_data детальной выгрузки — те же ключи и вид значений, что у реестровой; вид в сравнение не входит', async () => {
+    const res = await parseFocusWorkbook(focusCompanyBook(), { reportDate: '2026-12-22' })
+    assert.equal(res.ok, true)
+    const data = buildFocusData(res.rows[0], { fileName: 'Ромашка-1990000001011-2026-12-22.xlsx', sheet: res.sheet, kind: res.kind })
+    assert.deepEqual(Object.keys(data), [...FOCUS_DATA_KEYS])
+    assert.deepEqual(Object.keys(data.company), ['status', 'registeredOn', 'liquidatedOn', 'okvedCode', 'okvedName', 'smeCategory', 'staff', 'authorizedCapital', 'otherInfo'])
+    assert.equal(data.source.kind, 'company')
+    assert.equal(data.source.row, 1)
+    assert.equal(data.source.sheet, 'Сводка и история')
+    for (const amount of [data.finance.balance, data.finance.revenue, data.finance.netProfit, data.company.authorizedCapital, data.arbitration.defendant.amount]) assert.match(amount, MONEY)
+    assert.ok(!('details' in data), 'расширенные сведения — не в focus_data (колонка focus_details)')
+    const asRegistry = buildFocusData(res.rows[0], { fileName: 'a.xlsx', sheet: 'S', kind: 'registry' })
+    assert.equal(comparableFocusData(data), comparableFocusData(asRegistry), 'source.kind — часть source, в сравнение блока не входит')
   })
 })
 

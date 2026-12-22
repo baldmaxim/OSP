@@ -1,12 +1,15 @@
 // Импорт из реестра контрагентов: выбор сценария («Реквизиты контрагентов» — прежний импорт Excel, «Контур.Фокус (.xlsx)» — выгрузка «Мои
-// контрагенты») и сам диалог загрузки выгрузки: передача файла → очередь → обработка → итог. Ход ведёт focusImportFlow.js (без React),
-// здесь — только представление и подписка на него. Окно — общий примитив shared/ui/dialog.
+// контрагенты» или карточка компании) и сам диалог загрузки выгрузки: передача файла → очередь → обработка → итог. Ход ведёт focusImportFlow.js
+// (без React), здесь — только представление и подписка на него. Окно — общий примитив shared/ui/dialog.
+// Режим одной компании (вкладка «Контур.Фокус» карточки, кнопка «Обновить из файла Фокуса»): окно открывается сразу на загрузке, с выбранным файлом
+// (initialFile) и ИНН карточки (company.inn); файл другой компании или не карточка компании отклоняется до отправки (focusCompanyFile.js).
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { counterpartyFocus } from '../../../api/counterpartyFocus'
 import { readCsrfMark } from '../../../api/session'
 import { useRole } from '../../../contexts/RoleContext'
 import { Dialog } from '../../../shared/ui/dialog'
 import { Notice } from '../../../shared/ui/notice'
+import { companyFileProblem, digitsOf } from './focusCompanyFile.js'
 import { emitFocusImportApplied } from './focusEvents.js'
 import { createImportFlow, isBusyPhase, isSettledPhase } from './focusImportFlow.js'
 import { MAX_FILE_BYTES, MIN_REPORT_DATE, codeSummary, formatDate, groupSkipsByRow, jobErrorText, moscowToday, successNote } from './focusImportModel.js'
@@ -34,7 +37,8 @@ function sessionStore() {
 }
 
 // Ход импорта этого окна: создаётся при открытии, запускается (восстановление незавершённых попыток) и останавливается при закрытии.
-function useImportFlow() {
+// companyRef — { inn } карточки в режиме одной компании: файлы проверяются на ту же компанию до отправки; null — обычный импорт.
+function useImportFlow(companyRef) {
   const role = useRole()
   const roleRef = useRef(role)
   roleRef.current = role
@@ -43,6 +47,7 @@ function useImportFlow() {
     storage: sessionStore(),
     getSession: () => ({ userId: roleRef.current?.user?.id ?? null, csrf: readCsrfMark() }),
     onApplied: emitFocusImportApplied,
+    precheck: companyRef.current ? (bytes) => companyFileProblem(bytes, companyRef.current?.inn) : null,
   }))
   useEffect(() => {
     flow.start()
@@ -79,6 +84,8 @@ function Counters({ result }) {
     ['Обновлено карточек', result.updated, Number(result.updated) > 0 ? 'is-good' : ''],
     ['Уже актуальны', result.unchanged, ''],
     ['Пропущено строк', result.skipped, Number(result.skipped) > 0 ? 'is-warn' : ''],
+    // Только у детальной выгрузки, когда сведения записаны без отчёта карточки (в ней отчёт новее файла или совпал с ним).
+    ...(Number(result.detailsUpdated) > 0 ? [['Сведения обновлены без отчёта', result.detailsUpdated, 'is-good']] : []),
   ]
   return (
     <dl className="cpfi-counters" data-testid="focus-import-counters">
@@ -244,8 +251,9 @@ function Operation({ op, flow, today }) {
   )
 }
 
-function FocusImportView({ flow, state, pickRef }) {
+function FocusImportView({ flow, state, pickRef, company }) {
   const inputRef = useRef(null)
+  const labelId = useId()
   const today = moscowToday()
   const onFile = (event) => {
     const file = event.target.files?.[0]
@@ -254,13 +262,21 @@ function FocusImportView({ flow, state, pickRef }) {
   }
   return (
     <div className="cpfi">
-      <p className="cpfi-lead">
-        Выберите выгрузку «Мои контрагенты» из Контур.Фокуса — один файл .xlsx до {Math.round(MAX_FILE_BYTES / 1024 / 1024)} МиБ. Отчёты обновятся во всех карточках
-        реестра, найденных по ИНН: фильтры и поиск списка на это не влияют.
-      </p>
+      {company ? (
+        <p className="cpfi-lead">
+          Выберите файл карточки этой компании из Контур.Фокуса (.xlsx с листом «Сводка и история», до {Math.round(MAX_FILE_BYTES / 1024 / 1024)} МиБ). ИНН в файле должен
+          совпадать с ИНН карточки: {digitsOf(company.inn)}. Обновятся отчёт и расширенные сведения этой карточки.
+        </p>
+      ) : (
+        <p className="cpfi-lead">
+          Выберите выгрузку «Мои контрагенты» или карточку компании из Контур.Фокуса — один файл .xlsx до {Math.round(MAX_FILE_BYTES / 1024 / 1024)} МиБ. Отчёты обновятся
+          во всех карточках реестра, найденных по ИНН: фильтры и поиск списка на это не влияют.
+        </p>
+      )}
       <div className="cpfi-pick">
-        <button type="button" className="btn-secondary cpfi-btn" ref={pickRef} onClick={() => inputRef.current?.click()} data-action="pick">Выбрать файл (.xlsx)</button>
-        <input ref={inputRef} type="file" accept={XLSX_ACCEPT} hidden onChange={onFile} data-focus-import-file />
+        <span className="cpfi-label" id={labelId}>{company ? 'Карточка компании (.xlsx)' : 'Мои контрагенты или карточка компании (.xlsx)'}</span>
+        <button type="button" className="btn-secondary cpfi-btn" ref={pickRef} onClick={() => inputRef.current?.click()} data-action="pick" aria-describedby={labelId}>Выбрать файл (.xlsx)</button>
+        <input ref={inputRef} type="file" accept={XLSX_ACCEPT} hidden onChange={onFile} data-focus-import-file aria-labelledby={labelId} />
       </div>
       {state.notice && <Notice tone="neutral" role="status">{state.notice}</Notice>}
       {state.ops.length > 0 && (
@@ -283,12 +299,16 @@ function Choice({ title, hint, onClick, choice, first }) {
 
 /**
  * Окно «Импорт»: выбор сценария и загрузка выгрузки Контур.Фокуса.
- * @param {{onClose: () => void, onChooseRequisites: () => void, opener?: HTMLElement | null}} props
+ * @param {{onClose: () => void, onChooseRequisites?: () => void, opener?: HTMLElement | null, company?: {inn: string | null} | null, initialFile?: File | null}} props
  *   onChooseRequisites — выбран прежний импорт реквизитов: окно закрывается, дальше работает прежний обработчик страницы.
+ *   company — режим одной компании (вкладка карточки): сразу загрузка, файл проверяется на ИНН карточки до отправки;
+ *   initialFile — файл, уже выбранный пользователем (кнопка «Обновить из файла Фокуса»): проверяется и ставится в ход при открытии окна.
  */
-export default function FocusImportDialog({ onClose, onChooseRequisites, opener = null }) {
-  const { flow, state } = useImportFlow()
-  const [mode, setMode] = useState('choose')
+export default function FocusImportDialog({ onClose, onChooseRequisites = () => {}, opener = null, company = null, initialFile = null }) {
+  const companyRef = useRef(company)
+  companyRef.current = company
+  const { flow, state } = useImportFlow(companyRef)
+  const [mode, setMode] = useState(company ? 'focus' : 'choose')
   const pickRef = useRef(null)
   const busy = state.ops.some((op) => isBusyPhase(op.phase))
   const pending = state.ops.filter((op) => !isSettledPhase(op.phase)).length
@@ -297,9 +317,14 @@ export default function FocusImportDialog({ onClose, onChooseRequisites, opener 
     if (mode === 'focus') pickRef.current?.focus()
   }, [mode])
 
+  // Файл, выбранный до открытия окна: после запуска хода (его эффект объявлен выше, поэтому выполняется раньше этого) он ставится в работу.
+  useEffect(() => {
+    if (initialFile) flow.select(initialFile)
+  }, [flow, initialFile])
+
   return (
     <Dialog
-      title={mode === 'choose' ? 'Импорт контрагентов' : 'Импорт из Контур.Фокуса'}
+      title={mode === 'choose' ? 'Импорт контрагентов' : company ? 'Обновление из файла Контур.Фокуса' : 'Импорт из Контур.Фокуса'}
       size="wide"
       className="cpfi-dialog"
       onClose={onClose}
@@ -320,13 +345,13 @@ export default function FocusImportDialog({ onClose, onChooseRequisites, opener 
             choice="focus"
             title="Контур.Фокус (.xlsx)"
             hint={pending > 0
-              ? `Выгрузка «Мои контрагенты»: отчёты обновятся во всех карточках по ИНН. Незавершённых загрузок: ${pending}.`
-              : 'Выгрузка «Мои контрагенты»: отчёты обновятся во всех карточках реестра по ИНН.'}
+              ? `Выгрузка «Мои контрагенты» или карточка компании: отчёты обновятся в карточках по ИНН. Незавершённых загрузок: ${pending}.`
+              : 'Выгрузка «Мои контрагенты» или карточка компании: отчёты обновятся в карточках реестра по ИНН.'}
             onClick={() => setMode('focus')}
           />
         </div>
       ) : (
-        <FocusImportView flow={flow} state={state} pickRef={pickRef} />
+        <FocusImportView flow={flow} state={state} pickRef={pickRef} company={company} />
       )}
     </Dialog>
   )

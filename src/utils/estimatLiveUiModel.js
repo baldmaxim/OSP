@@ -149,6 +149,11 @@ export function liveActions({ summary, slot, link, detail, canEdit, canLoad = ca
     release: !!(writable && fresh && releaseBookReady(summary)),
     // Причина для видимой подписи: только когда выпуск остановила именно книга (остальное разрешало бы действие).
     releaseBookNote: writable && fresh ? releaseBookReason(summary) : null,
+    // Последний выпуск — машинная книга ОСП прежнего образца, а книга EstiMat уже доступна: «Совпадает с выпуском №N»
+    // говорит только о составе, участникам нужен новый выпуск (сервер сформирует его и при том же составе).
+    legacyReleaseNote: writable && fresh && releaseBookReady(summary) && release && !isEstimatBookRelease(release)
+      ? `Выпуск №${release.seq} — книга ОСП прежнего образца. Сформируйте новый выпуск и опубликуйте его, чтобы участники получили книгу EstiMat.`
+      : null,
     publish: !!(localReady && canEdit && summary.canPublish===true && summary.publicationStorageReady===true && publicationKnown && !samePublication),
     load: !!(localReady && canLoad && summary.canLoad===true && release.publicationChecked===true),
     releaseRecord: release,

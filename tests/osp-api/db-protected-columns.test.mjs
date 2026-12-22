@@ -1,5 +1,5 @@
 // Защищённые колонки контрагентов в шлюзе данных /api/db (этап 2 «Контур.Фокус», шаг A2):
-// focus_data, focus_report_date, focus_imported_at, ogrn, full_name таблицы counterparties не читаются и не пишутся обычными путями шлюза
+// focus_data, focus_report_date, focus_imported_at, ogrn, full_name и focus_details (расширенные сведения, 20270405) таблицы counterparties не читаются и не пишутся обычными путями шлюза
 // ни у кого — сотрудник, администратор, подрядчик, учётка с регистрации, аноним — и независимо от режима проверки разделов.
 //   • список (src/data/db-protected-columns.json) проверяется при загрузке; перечень базовых колонок сверяется со схемой и миграциями;
 //   • чтение: колонка в select (псевдоним, приведение, json-путь), в фильтрах (прямых, вложенных, внутри or/and/not), в order, columns,
@@ -32,7 +32,7 @@ const CFG_RAW = readData('db-protected-columns.json')
 const EXPLICIT = CFG_RAW.tables.counterparties.columns.join(',')
 
 describe('защищённые колонки: список', { skip }, () => {
-  it('в настоящем списке — ровно пять колонок контрагентов, перечень «*» не пересекается с ними', async () => {
+  it('в настоящем списке — ровно шесть колонок контрагентов, перечень «*» не пересекается с ними', async () => {
     const { loadProtectedColumns } = await lib('dbProtectedColumns.js')
     const cfg = loadProtectedColumns()
     assert.deepEqual([...cfg.tables.keys()], ['counterparties'])
@@ -90,7 +90,7 @@ describe('защищённые колонки: запрос к шлюзу (guard
     cfg = g.loadProtectedColumns()
   })
 
-  it('колонка в select, фильтрах, order, columns и on_conflict верхней таблицы — отказ (все пять колонок, все пути)', () => {
+  it('колонка в select, фильтрах, order, columns и on_conflict верхней таблицы — отказ (все шесть колонок, все пути)', () => {
     let n = 0
     for (const [c, query] of everyBad(BAD_ROOT)) {
       const r = q(cfg, query)
@@ -277,7 +277,7 @@ describe('защищённые колонки: запрос к шлюзу (guard
     assert.ok(q(cfg, 'select=id&order=name,(').error, 'order')
   })
 
-  it('тело записи: ключ любой из пяти колонок в объекте или в любом элементе массива — отказ; чужие ключи и пустое тело — можно', () => {
+  it('тело записи: ключ любой из шести колонок в объекте или в любом элементе массива — отказ; чужие ключи и пустое тело — можно', () => {
     const b = (name, body, over = {}) => g.guardBody(cfg, { kind: 'table', name, method: 'POST', body: Buffer.from(body), contentType: 'application/json', ...over })
     for (const c of PROTECTED) {
       assert.match(b('counterparties', JSON.stringify({ name: 'x', [c]: null })), new RegExp(c), c)

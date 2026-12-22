@@ -342,6 +342,20 @@ describe('Модель живого слота',()=>{
     assert.equal(get({},{...blocked,readOnly:true}).releaseBookNote,null)
     assert.equal(get({},{...blocked,enabled:false}).releaseBookNote,null)
   })
+  it('последний выпуск прежнего образца при доступной книге EstiMat — подпись «сформируйте новый выпуск»; иначе подписи нет',()=>{
+    const get=(over={},summaryOver={})=>liveActions({summary:{...summary,...summaryOver},slot,link,detail,canEdit:true,...over})
+    const text='Выпуск №2 — книга ОСП прежнего образца. Сформируйте новый выпуск и опубликуйте его, чтобы участники получили книгу EstiMat.'
+    assert.equal(get().legacyReleaseNote,text,'выпуск без generatorVersion — машинная книга ОСП')
+    const withVersion=generatorVersion=>get({link:{...link,releases:[{releaseId:'higher',seq:99},{...release,generatorVersion}]}}).legacyReleaseNote
+    assert.equal(withVersion('estimat-vor-1'),text)
+    assert.equal(withVersion(ESTIMAT_BOOK_GENERATOR_VERSION),null,'книга EstiMat — подписи нет')
+    // Книга недоступна — выпуск и так закрыт, подпись причины своя; нет выпуска, нет прав, устаревшая деталь — подписи нет.
+    assert.equal(get({},{releaseBook:'not_in_api'}).legacyReleaseNote,null)
+    assert.equal(get({link:{...link,lastReleaseId:null}}).legacyReleaseNote,null)
+    assert.equal(get({canEdit:false}).legacyReleaseNote,null)
+    assert.equal(get({link:{...link,fresh:false}}).legacyReleaseNote,null)
+    assert.equal(get({link:{...link,state:'frozen',current:false}}).legacyReleaseNote,null)
+  })
   it('версия выпуска «estimat-book-1»: подпись «Книга EstiMat» и подсказка о шапке; у прежних выпусков подписи нет',()=>{
     assert.equal(ESTIMAT_BOOK_GENERATOR_VERSION,'estimat-book-1')
     assert.equal(isEstimatBookRelease({generatorVersion:'estimat-book-1'}),true)

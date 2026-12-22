@@ -24,16 +24,17 @@
   **Новая таблица или функция в `allow.json` — запись в карте** (иначе падает `tests/osp-api/db-sections.test.mjs`), для кабинета —
   ещё строка в `allow-contractor.json`. Режимы: `OSP_DB_SECTIONS_WRITE=enforce`, `OSP_DB_SECTIONS_READ_REFERENCE=log` (через неделю
   по журналу `db section would deny` — `enforce`). Наборы, которые проверяют не права, подставляют `tests/osp-api/lib/open-sections.mjs`.
-- **Защищённые колонки шлюза** (этап 2 «Контур.Фокус», 18.12.2026): `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`,
-  `full_name` таблицы `counterparties` закрыты во всех обычных путях `/api/db` для всех ролей (включая администратора, подрядчика, аноним) и
+- **Защищённые колонки шлюза** (этап 2 «Контур.Фокус», 18.12.2026; `focus_details` — 22.12.2026, миграция `20270405`): `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`,
+  `full_name`, `focus_details` таблицы `counterparties` закрыты во всех обычных путях `/api/db` для всех ролей (включая администратора, подрядчика, аноним) и
   при любом режиме проверки разделов: `server/osp-api/src/lib/dbProtectedColumns.js`, список — `src/data/db-protected-columns.json`. Путь связи в
   условиях читается по имени или псевдониму (с пробелами и кавычками), вложение по имени колонки-ключа отказано (имя не таблица шлюза);
   `select=*` и вложенное `counterparties(*)` переписываются в явный перечень (`columns` в том же файле). Новая колонка таблицы: сначала в
   `protected`, в `columns` — только после миграции на базе шлюза. Тесты — `tests/osp-api/db-protected-columns.test.mjs` и сверка на настоящем
   PostgREST `tests/db/protected-columns-postgrest.test.mjs` (двойники с разрешённой колонкой и матрица написаний пути связи; Docker, под `flock` тяжёлых
   прогонов), а также проверка представлений и функций `allow.json` по каталогу базы `tests/db/gateway-relations-audit.test.mjs`. Имя возможности образа —
-  `GUARD_CAPABILITY` (`dbProtectedColumns.js`): при исправлении обхода защиты оно меняется (`counterparty-focus-guard-2`, …), прежние имена остаются в метке
-  образа, владелец закрепляет новое (`deploy.sh require-capability`; `deploy/docker/README.md`).
+  `GUARD_CAPABILITY` (`dbProtectedColumns.js`, сейчас `counterparty-focus-guard-2`): при исправлении обхода защиты оно меняется (`-3`, …), прежние имена остаются в метке
+  образа, владелец закрепляет новое (`deploy.sh require-capability`; `deploy/docker/README.md`). Колонка `focus_details` (20270405) прежнему образу неизвестна — образ с `-2`
+  выкладывают и закрепляют до миграции, `migrate` без него откажет.
 - **Охват по объектам** — одно правило `osp_object_scope()` (20270120): `object_ids`, иначе прежний `object_id`, иначе роль
   `roles.object_scoped` (рукстрой, экономист объекта) — ни одного объекта, иначе все. Им считают и `dp_request_scope()`,
   `doc_check_scope()`, `psdc_object_in_scope()`. Договоры и всё, что к ним привязано (дочерние таблицы, пункты и споры согласования,

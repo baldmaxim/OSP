@@ -2,20 +2,22 @@ import { useLayoutEffect, useRef } from 'react'
 import { Notice } from '../../../shared/ui/notice'
 import { IconFile, IconLink } from '../../icons/ActionIcons'
 import FocusCheckList from './FocusCheckList'
+import FocusDetails from './FocusDetails'
 import FocusFinances from './FocusFinances'
 import FocusLegal from './FocusLegal'
 import FocusReportDetails from './FocusReportDetails'
 import FocusSummary from './FocusSummary'
-import { FOCUS_STATE_TEXT, getFocusState } from './focusModel.js'
+import { FOCUS_STATE_TEXT, getFocusState, sourceKind, sourceNote } from './focusModel.js'
 import './CounterpartyFocusTab.css'
 
 const STATE_TONE = { unavailable: 'warning', forbidden: 'warning', error: 'danger' }
 
 /**
  * Представление отчёта: чистый компонент, данные приходят пропами (читает их CounterpartyFocusTab через useCounterpartyFocus).
- * @param {{status?: import('./focusModel.js').FocusState, report?: import('./focusModel.js').FocusReport | null, onRetry?: () => void}} props
+ * @param {{status?: import('./focusModel.js').FocusState, report?: import('./focusModel.js').FocusReport | null, onRetry?: () => void,
+ *   actions?: import('react').ReactNode}} props actions — кнопки вкладки (обновление из файла); показываются при готовом отчёте и пустой вкладке «отчёта ещё нет».
  */
-export default function CounterpartyFocusView({ status, report, onRetry }) {
+export default function CounterpartyFocusView({ status, report, onRetry, actions = null }) {
   const state = getFocusState({ status, report })
   const loading = state === 'loading'
   const rootRef = useRef(null)
@@ -38,6 +40,7 @@ export default function CounterpartyFocusView({ status, report, onRetry }) {
 
   return (
     <div className="cpf" ref={rootRef} tabIndex={-1} role="region" aria-label="Отчёт Контур.Фокуса" data-focus-state={state}>
+      {actions && (state === 'ready' || state === 'empty') && actions}
       {state === 'ready' ? (
         <>
           <FocusSummary company={report.company} reportDate={report.reportDate} refreshWarning={report.refreshWarning} />
@@ -45,8 +48,9 @@ export default function CounterpartyFocusView({ status, report, onRetry }) {
           <FocusFinances finance={report.finance} />
           <FocusLegal arbitration={report.arbitration} enforcement={report.enforcement} />
           <FocusReportDetails company={report.company} source={report.source} />
-          <footer className="cpf-source">
-            <span className="cpf-inline"><IconFile /> Данные из общего реестра</span>
+          <FocusDetails details={report.details} reportDate={report.reportDate} />
+          <footer className="cpf-source" data-source-kind={sourceKind(report.source)}>
+            <span className="cpf-inline"><IconFile /> {sourceNote(report)}</span>
             <span className="cpf-inline"><IconLink /> Совпадение по ИНН</span>
           </footer>
         </>

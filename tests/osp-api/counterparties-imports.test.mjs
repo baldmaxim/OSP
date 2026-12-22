@@ -134,6 +134,30 @@ describe('приём выгрузки: имя файла, дата отчёта 
     assert.equal(mod.dateFromFileName('Мои_контрагенты-2026-02-30.xlsx'), null)
   })
 
+  it('дата из имени детальной выгрузки «Название-ОГРН-ГГГГ-ММ-ДД.xlsx» (ОГРН 13 цифр, ОГРНИП 15); реестровый шаблон не изменился', () => {
+    const COMPANY = 'ООО_Ромашка-1999000000001-2026-12-10.xlsx'
+    assert.deepEqual(parse({ 'x-focus-file-name': enc(COMPANY) }), { ok: true, fileName: COMPANY, reportDate: '2026-12-10', idempotencyKey: null })
+    assert.equal(parse({ 'x-focus-file-name': enc(COMPANY), 'x-focus-report-date': '2026-12-10' }).ok, true)
+    assert.match(parse({ 'x-focus-file-name': enc(COMPANY), 'x-focus-report-date': '2026-12-09' }).text, /не совпадает/)
+    assert.equal(mod.dateFromFileName(COMPANY), '2026-12-10')
+    assert.equal(mod.dateFromFileName('ИП-319999900000007-2026-12-10.xlsx'), '2026-12-10', 'ОГРНИП — 15 цифр')
+    assert.equal(mod.dateFromFileName('Название с пробелами и - дефисом-1999000000001-2026-12-10.xlsx'), '2026-12-10')
+    assert.equal(mod.dateFromFileName('Мои_контрагенты-2026-12-10.xlsx'), '2026-12-10')
+    // Несуществующая дата в имени этого вида — отказ, а не «даты в имени нет».
+    assert.equal(mod.dateFromFileName('ООО-1999000000001-2026-02-30.xlsx'), null)
+    assert.match(parse({ 'x-focus-file-name': enc('ООО-1999000000001-2026-02-30.xlsx'), 'x-focus-report-date': '2026-12-10' }).text, /ГГГГ-ММ-ДД/)
+    assert.match(parse({ 'x-focus-file-name': enc('ООО-1999000000001-2027-01-01.xlsx') }).text, /в будущем/)
+    assert.match(parse({ 'x-focus-file-name': enc('ООО-1999000000001-0000-01-01.xlsx') }).text, /раньше 2000-01-01/)
+    // Самопроверка на заведомо плохих именах: не ОГРН (12/14 цифр, буквы), не по порядку, не .xlsx, лишнее в конце, нет названия — даты в имени нет.
+    for (const bad of ['ООО-199900000000-2026-12-10.xlsx', 'ООО-19990000000012-2026-12-10.xlsx', 'ООО-19990000000012345-2026-12-10.xlsx', 'ООО-199900000000A-2026-12-10.xlsx',
+      'ООО-2026-12-10-1999000000001.xlsx', 'ООО-1999000000001-2026-12-10.xls', 'ООО-1999000000001-2026-12-10 (1).xlsx', '-1999000000001-2026-12-10.xlsx',
+      '1999000000001-2026-12-10.xlsx', 'ООО-1999000000001-2026-1-10.xlsx', 'ООО-1999000000001-26-12-10.xlsx']) {
+      assert.equal(mod.dateFromFileName(bad), undefined, bad)
+    }
+    assert.match(parse({ 'x-focus-file-name': enc('ООО-199900000000-2026-12-10.xlsx') }).text, /Не указана дата/)
+    assert.match(parse({ 'x-focus-file-name': enc('ООО-199900000000-2026-12-10.xlsx') }).text, /Название-ОГРН-ГГГГ-ММ-ДД/, 'подсказка называет оба вида имени')
+  })
+
   it('день по Москве: в 23:30 UTC 18 декабря по Москве уже 19-е — выгрузка 19-го числа не «будущая»', async () => {
     const { moscowToday } = await import(path.join(SERVER, 'src', 'lib', 'apiKeys.js'))
     assert.equal(moscowToday(Date.parse('2026-12-18T23:30:00Z')), '2026-12-19')

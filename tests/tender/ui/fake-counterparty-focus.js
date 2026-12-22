@@ -7,10 +7,12 @@
 //
 // Параметры адреса стенда:
 //   focusReady=cp-1,cp-2 — у этих карточек отчёт уже есть (у остальных — «нет отчёта»);
+//   focusCompany=cp-1    — у этих карточек (из focusReady) отчёт — «карточка компании» (source.kind) с расширенными сведениями (details);
 //   focusLatency=N       — задержка ответов, мс (по умолчанию 0; при page.clock — не использовать, ответы удерживает hold);
 //   focusOldPortal=1     — «старый портал» (вход Supabase): counterpartyFocusAvailable() — false, вкладка отчёт не запрашивает.
 // Управление из теста — window.__focusFake:
 //   setReport(id, report | null) — положить/убрать отчёт карточки (version меняется); report(id, patch) — вымышленный отчёт;
+//   details(patch)               — вымышленные расширенные сведения (все разделы), patch поверх; companyReport(id, patch) — отчёт вида «карточка компании»;
 //   bump(id)                     — только новая version (карточка «изменилась» без правки отчёта);
 //   fail(id, { status, code } | { network: true } | { idle: true } | null) — ответ-сбой на запросы карточки (null — снять);
 //   hold(id, { ignoreAbort }) / release(id) — удержать ответы по карточке / отдать все удержанные; held(id) — сколько удержано.
@@ -28,6 +30,7 @@ import { createImportsFake } from './fake-counterparty-focus-imports.js'
 const params = new URLSearchParams(location.search)
 const LATENCY = Number(params.get('focusLatency') || 0)
 const READY = new Set((params.get('focusReady') || '').split(',').filter(Boolean))
+const COMPANY = new Set((params.get('focusCompany') || '').split(',').filter(Boolean))
 const JSON_TYPE = { 'content-type': 'application/json' }
 
 // ── Вымышленные реквизиты: ОГРН — с верной контрольной цифрой (первые 12 цифр по модулю 11, затем по модулю 10) ──
@@ -46,7 +49,7 @@ function makeReport(id, patch = {}) {
   const base = {
     reportDate: '2026-12-18',
     refreshWarning: null,
-    source: { fileName: 'Мои_контрагенты-2026-12-18.xlsx', sheet: 'Мои контрагенты', row: 10 + n, importedAt: '2026-12-18T07:30:00.123Z' },
+    source: { fileName: 'Мои_контрагенты-2026-12-18.xlsx', sheet: 'Мои контрагенты', row: 10 + n, kind: 'registry', importedAt: '2026-12-18T07:30:00.123Z' },
     company: {
       name: row.name, inn: row.inn ?? null, kpp: '770101001', ogrn: ogrn13(`10277390${String(n).padStart(4, '0')}`),
       status: `Действующая организация (вымышленный отчёт ${id})`, registeredOn: '2016-03-14', liquidatedOn: null,
@@ -62,11 +65,78 @@ function makeReport(id, patch = {}) {
     finance: { year: 2025, revenue: '327500000.50', netProfit: '-15800000', balance: '2500000000' },
     arbitration: { defendant: { count: 3, amount: '1250400.40' }, plaintiff: { count: 0, amount: '0' } },
     enforcement: { count: 1, amount: '84000.00' },
+    details: null,
   }
   return { ...base, ...patch, company: { ...base.company, ...(patch.company || {}) } }
 }
 
-for (const id of READY) cardOf(id).report = makeReport(id)
+// Вымышленные расширенные сведения (контракт потоков, §3): все разделы; длинные списки (доп. ОКВЭД, дела истца) — чтобы проверить «Показать все».
+function makeDetails(patch = {}) {
+  const years = [2022, 2023, 2024, 2025]
+  const by = (base) => Object.fromEntries(years.map((y, i) => [y, base + i * 1000]))
+  return {
+    version: 1,
+    reportDate: '2026-12-22',
+    lists: ['Реестр субъектов малого и среднего предпринимательства', 'Список поставщиков (вымышленный)'],
+    names: { foreign: 'Test Builders LLC' },
+    registration: { authorityCode: '7700', taxAuthorityCode: '7701', taxRegisteredAt: '2016-03-20' },
+    contacts: {
+      address: '123456, г. Тестоград, ул. Вымышленная, д. 1, офис 2', addressSince: '2022-05-10',
+      phones: ['+7 (000) 000-00-01', '+7 (000) 000-00-02'], emails: ['info@example.invalid'], sites: ['example.invalid'],
+    },
+    heads: [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '500100732160', since: '2021-03-29' }],
+    founders: [
+      { name: 'Петров Пётр Петрович', inn: '500100732161', ogrn: null, sharePercent: 50, amountRub: 5000, since: '2021-03-29' },
+      { name: 'ООО «Вымышленный холдинг»', inn: '5001007321', ogrn: '1027739000001', sharePercent: 50, amountRub: 5000, since: '2021-03-29' },
+    ],
+    owners: [{ name: 'Петров Пётр Петрович', inn: '500100732161', sharePercent: 50 }],
+    okvedExtra: Array.from({ length: 40 }, (_, i) => ({ code: `42.${String(i + 10).padStart(2, '0')}`, name: `Вымышленный вид деятельности ${i + 1}` })),
+    codes: { okpo: '12345678', okato: '45286590000', oktmo: '45390000', okopf: '12400', okogu: '4210013', okfs: '16', sfr: '087-000-000000' },
+    bankAccounts: [{ bank: 'Вымышленный банк', note: 'упоминание в 2023 году' }],
+    staff: [{ year: 2024, headcount: 11, avgSalaryRub: 92000 }, { year: 2025, headcount: 12, avgSalaryRub: 95000.5 }],
+    statistics: ['Вымышленная строка статистики'],
+    fns: { year: 2025, incomeThousandRub: 120500, expensesThousandRub: 118200 },
+    finance: {
+      years,
+      rows: [
+        { form: 1, code: '1600', name: 'Баланс', values: by(120000) },
+        { form: 1, code: '1300', name: 'Итого по разделу III (капитал и резервы)', values: { 2025: -15800 } },
+        { form: 2, code: '2110', name: 'Выручка', values: by(310000) },
+        { form: 2, code: '2400', name: 'Чистая прибыль (убыток)', values: { 2024: 1200, 2025: -5400 } },
+      ],
+    },
+    taxesPaid: { years: [2024, 2025], rows: [{ name: 'Налог на прибыль', values: { 2024: 1234567, 2025: 2345678 } }] },
+    taxDebts: { periods: ['2026-10', '2026-11'], rows: [{ name: 'Пени', values: { '2026-11': 77 } }] },
+    taxBurden: { years: [2024, 2025], rows: [{ name: 'Налоговая нагрузка', values: { 2024: '2,80 %', 2025: '3,50 %' } }] },
+    arbitration: {
+      plaintiff: Array.from({ length: 30 }, (_, i) => ({ date: '2026-03-01', number: `А40-${1000 + i}/2026`, category: 'Взыскание задолженности', amountRub: 10000 + i, status: 'Рассмотрено' })),
+      defendant: [{ date: '2025-06-01', number: 'А40-2/2025', category: 'Иные дела', amountRub: null, status: 'Не завершено' }],
+    },
+    leasing: [{ number: 'Л-1', lessor: 'Вымышленный лизинг', startDate: '2024-01-01', plannedEndDate: '2027-01-01', subject: 'Экскаватор', status: 'Действует', endDate: null, endReason: null }],
+    licenses: [{ source: 'Реестр лицензий', number: 'ЛО-00-001', registeredAt: '2023-02-02', startDate: '2023-02-02', endDate: null, status: 'Действует', authority: 'Вымышленный орган', activity: 'Деятельность' }],
+    sro: [{ regNumber: 'СРО-С-001', name: 'Вымышленное СРО', memberStatus: 'Член', sroStatus: 'Действует', registeredAt: '2022-02-02', endedAt: null, responsibility: 'Первый уровень' }],
+    ekg: { grade: 'BB - Пример', status: 'Присвоен', score: 61, ecology: 20, staff: 11, state: 30 },
+    warnings: ['Неизвестное поле «Прочее» пропущено'],
+    truncated: {},
+    ...patch,
+  }
+}
+
+// Отчёт вида «карточка компании» (детальная выгрузка): источник — лист «Сводка и история», расширенные сведения со своей датой.
+function makeCompanyReport(id, patch = {}) {
+  const reportDate = patch.reportDate ?? '2026-12-22'
+  return makeReport(id, {
+    reportDate,
+    source: { fileName: 'ООО_Вымышленная_компания-1027739000001-2026-12-22.xlsx', sheet: 'Сводка и история', row: 1, kind: 'company', importedAt: '2026-12-22T07:30:00.123Z' },
+    details: makeDetails({ reportDate }),
+    ...patch,
+  })
+}
+
+// Имя файла детальной выгрузки: «<название>-<ОГРН 13 или 15 цифр>-ГГГГ-ММ-ДД.xlsx».
+const isCompanyFileName = (name) => /^.+-(?:\d{13}|\d{15})-\d{4}-\d{2}-\d{2}\.xlsx$/.test(String(name ?? ''))
+
+for (const id of READY) cardOf(id).report = COMPANY.has(id) ? makeCompanyReport(id) : makeReport(id)
 
 // ── Учёт запросов ──
 const stats = window.__focusStats = {
@@ -92,9 +162,13 @@ const notFound = () => failWith(404, 'OSP_NOT_FOUND', 'Не найдено')
 // Задания импорта (шаг C2) — fake-counterparty-focus-imports.js; успех задания кладёт вымышленный отчёт в карточки из applies.
 const imports = createImportsFake({
   answer, failWith, notFound, user, jobs, jobKeys, uuid,
-  applyReport: (id, reportDate) => {
+  // Файл карточки компании (по имени) кладёт отчёт вида «company» с расширенными сведениями, реестровый — отчёт «registry» (сведения прежние).
+  applyReport: (id, reportDate, fileName) => {
     const card = cardOf(id)
-    card.report = makeReport(id, { reportDate, company: { status: `Обновлено импортом ${reportDate} (вымышленный отчёт ${id})` } })
+    const company = { status: `Обновлено импортом ${reportDate} (вымышленный отчёт ${id})` }
+    card.report = isCompanyFileName(fileName)
+      ? makeCompanyReport(id, { reportDate, company, source: { fileName, sheet: 'Сводка и история', row: 1, kind: 'company', importedAt: new Date().toISOString() } })
+      : makeReport(id, { reportDate, company, details: card.report?.details ?? null })
     card.version = nextVersion()
   },
 })
@@ -183,6 +257,8 @@ function deliver(record, result, thrown) {
 window.__focusFake = {
   setReport(id, report) { const card = cardOf(id); card.report = report; card.version = nextVersion() },
   report: makeReport,
+  details: makeDetails,
+  companyReport: makeCompanyReport,
   bump(id) { cardOf(id).version = nextVersion() },
   fail(id, error) { cardOf(id).error = error },
   hold(id, options = {}) { cardOf(id).hold = { ignoreAbort: options.ignoreAbort === true } },

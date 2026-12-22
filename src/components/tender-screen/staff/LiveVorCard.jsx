@@ -322,7 +322,7 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
     if (loadedVersionSeq != null) comparisonText = `Версия ${loadedVersionSeq}`
     else comparisonText = loadedCount > 0 ? 'ВОР загружена' : 'ВОР ещё не загружена'
   }
-  const releasePrimary = actions.release && (!release || release.contentToken !== link?.source?.contentToken)
+  const releasePrimary = actions.release && (!release || release.contentToken !== link?.source?.contentToken || !!actions.legacyReleaseNote)
   const canPublishRelease = actions.publish && !blockReleaseActions
   const publishPrimary = canPublishRelease && !releasePrimary
   const loadTitle = loadDialog?.release.empty ? 'Очистить текущий состав' : 'Обновить ВОР для сравнения КП'
@@ -335,6 +335,7 @@ export default function LiveVorCard({ summary, summaryLoading=false, slot, acces
         <dd><LiveBadge link={currentContent && contextValid && detailSettled && !freshContent ? { ...link, fresh: false } : link} intervalSec={summary.intervalSec} now={now}/></dd>
         {link?.source?.okAt && <dd className="lv-note">Успешная проверка {dt(link.source.okAt)}</dd>}
         {actions.releaseBookNote && <dd className="lv-note lv-release-reason" id={bookNoteId}>{actions.releaseBookNote}</dd>}
+        {actions.legacyReleaseNote && <dd className="lv-note lv-release-legacy">{actions.legacyReleaseNote}</dd>}
         <dd className="lv-status-action"><button type="button" className={releasePrimary ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'} disabled={!actions.release} aria-describedby={actions.releaseBookNote ? bookNoteId : undefined} onClick={create}>Сформировать выпуск</button></dd>
       </div>
       <div className="lv-status lv-status-publication">

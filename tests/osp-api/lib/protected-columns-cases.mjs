@@ -3,8 +3,8 @@
 //   • tests/osp-api/db-protected-columns.test.mjs — шлюз и проверка без базы;
 //   • tests/db/protected-columns-postgrest.test.mjs — те же запросы на настоящем PostgREST: каждый плохой запрос должен быть
 //     отказан проверкой либо отклонён самим PostgREST, а хорошие (запросы интерфейса) — проходить и не ломаться.
-// «{c}» в шаблоне — любая из пяти защищённых колонок. Данные — вымышленные.
-export const PROTECTED = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
+// «{c}» в шаблоне — любая из шести защищённых колонок (пять колонок отчёта и focus_details — расширенные сведения, 20270405). Данные — вымышленные.
+export const PROTECTED = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name', 'focus_details']
 export const fill = (templates, column) => templates.map((t) => t.replaceAll('{c}', column))
 export const everyBad = (templates) => PROTECTED.flatMap((c) => fill(templates, c).map((q) => [c, q]))
 
@@ -109,7 +109,7 @@ export function leaks(json) {
   const visit = (v, at) => {
     if (Array.isArray(v)) { v.forEach((x, i) => visit(x, `${at}[${i}]`)); return }
     if (!v || typeof v !== 'object') return
-    for (const k of ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn']) if (k in v) found.push(`${at}.${k}`)
+    for (const k of ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'focus_details']) if (k in v) found.push(`${at}.${k}`)
     if ('full_name' in v && ('inn' in v || 'counterparty_number' in v)) found.push(`${at}.full_name`)
     for (const [k, x] of Object.entries(v)) visit(x, `${at}.${k}`)
   }

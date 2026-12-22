@@ -27,6 +27,44 @@ export const FOCUS_PARSE_LIMITS = Object.freeze({
   resultBytes: 32 * MIB,
 })
 
+// Пределы расширенных сведений детальной выгрузки (focus_details, контракт потоков §3). Параметр разбора options.detailsLimits
+// (частичная замена, в основном для тестов). Значения — с запасом над образцом выгрузки одной компании; при превышении список
+// усекается (в details.truncated — исходная длина), а итог больше totalBytes — ошибка файла company_too_large.
+// totalBytes — 200 000 байт UTF-8 в записи jsonb::text (она на пробел после «:» и «,» длиннее JSON.stringify; кириллица — по 2 байта), а CHECK базы
+// counterparties_focus_details_shape мерит octet_length(focus_details::text) ≤ 262144: запас ≈ 62 КБ не даёт отказу базы (23514) откатить применение.
+export const DETAILS_LIMITS = Object.freeze({
+  heads: 20, // руководители
+  founders: 200, // учредители и участники
+  owners: 100, // конечные владельцы
+  okvedExtra: 300, // дополнительные виды деятельности
+  bankAccounts: 100, // строки «Банковских счетов» (пары банк + пометка)
+  staff: 20, // годы численности и зарплаты
+  statistics: 50, // строки «Статистики»
+  financeRows: 200, // строки финансов (формы 1–2)
+  years: 20, // годы в таблицах финансов, налогов и налоговой нагрузки
+  taxRows: 60, // строки налогов (уплаченные, задолженности, налоговая нагрузка)
+  periods: 60, // периоды задолженности
+  arbitrationCases: 300, // дел на роль (истец, ответчик), новые сверху
+  leasing: 200, // договоры лизинга
+  licenses: 100, // лицензии
+  sro: 50, // записи СРО
+  list: 50, // «Входит в списки», телефоны, почты, сайты
+  warnings: 50, // предупреждения разбора
+  stringChars: 500, // знаков в одной строке значения
+  totalBytes: 200_000, // весь details в байтах UTF-8 текста jsonb (с запасом до 262144 у CHECK counterparties_focus_details_shape)
+  keptCells: 300_000, // ячеек всех листов детальной книги, удерживаемых в памяти для разбора
+})
+
+export function resolveDetailsLimits(limits) {
+  const out = { ...DETAILS_LIMITS }
+  for (const [key, value] of Object.entries(limits || {})) {
+    if (!Object.hasOwn(DETAILS_LIMITS, key)) throw new TypeError(`Неизвестный предел расширенных сведений: ${key}`)
+    if (!Number.isSafeInteger(value) || value <= 0) throw new TypeError(`Предел «${key}» должен быть положительным целым`)
+    out[key] = value
+  }
+  return out
+}
+
 export function resolveLimits(limits) {
   const out = { ...FOCUS_PARSE_LIMITS }
   for (const [key, value] of Object.entries(limits || {})) {

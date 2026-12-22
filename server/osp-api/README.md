@@ -294,8 +294,8 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 
 ### Защищённые колонки (этап 2 «Контур.Фокус», 18.12.2026)
 
-Колонки `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name` таблицы `counterparties` обычный путь шлюза не
-читает и не пишет **ни у кого**: сотрудник, администратор, подрядчик, учётка с регистрации и аноним получают отказ
+Колонки `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name` и `focus_details` (расширенные сведения детальной выгрузки, миграция
+`20270405`) таблицы `counterparties` обычный путь шлюза не читает и не пишет **ни у кого**: сотрудник, администратор, подрядчик, учётка с регистрации и аноним получают отказ
 (`42501`, 403 / 401 у анонима), и **режимы проверки разделов** (`OSP_DB_SECTIONS_*=log`) его не отключают. Проверка
 ([src/lib/dbProtectedColumns.js](src/lib/dbProtectedColumns.js), список [src/data/db-protected-columns.json](src/data/db-protected-columns.json))
 стоит в шлюзе сразу после списка `allow.json`, до прав разделов, и не знает ни роли, ни режима. Список только сужает доступ.
@@ -317,7 +317,12 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 - **Новая колонка `counterparties`:** сначала в `protected` (безопасно до и после миграции — шлюз её не показывает), в `columns` — только
   **после** применения миграции на базе, куда смотрит шлюз: иначе каждый `select=*` ответит ошибкой PostgREST «колонки нет».
   `tests/osp-api/db-protected-columns.test.mjs` сверяет оба списка со схемой и миграциями базы Яндекса.
-- Отчёт Контур.Фокус, `ogrn` и `full_name` читают только отдельные серверные методы с проверкой права (следующие шаги этапа 2), не шлюз.
+- Отчёт Контур.Фокус, `focus_details`, `ogrn` и `full_name` читают только отдельные серверные методы с проверкой права (следующие шаги этапа 2), не шлюз.
+- **`focus_details` и граница выпуска.** Список `protected` — единственное, что закрывает колонку на стороне шлюза: прав на колонку в базе нет (они наследуются от таблицы,
+  как у `focus_data`). Образ с прежним списком (возможность `counterparty-focus-guard`) при существующей колонке отдал бы её через `select=focus_details`, в фильтре или
+  `order` и принял бы запись ключом тела — `select=*` её не раскрывает, а явное имя проходит. Поэтому `GUARD_CAPABILITY` повышен до `counterparty-focus-guard-2`, метка
+  образа объявляет оба имени, а `scripts/deploy-server.sh migrate` не применяет `20270405_counterparty_focus_details`, пока в границе выкладки нет `-2`. Порядок:
+  образ → `deploy.sh require-capability counterparty-focus-guard-2` → `migrate` (`deploy/docker/README.md`, «Расширенные сведения детальной выгрузки»).
 - Какие запросы разбираются. Запрос без связей в `select` к незащищённой таблице шлюз не разбирает и не меняет (адрес уходит как есть).
   Запрос со связями разбирается всегда: непонятный `select` — 400, а не пропуск. Адрес меняется только там, где раскрыт «*» защищённой таблицы.
 - Другие пути: серверный код читает контрагентов явным списком колонок (проверяет тот же тест); `osp_private.data_audit_log` и функции
@@ -328,12 +333,12 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
   (кавычки, пробелы, табуляция, неразрывный пробел, регистр, `%2E`, псевдоним или имя) × условие / `or` / `and` / `order` порождаются матрицей
   (`tests/osp-api/lib/protected-columns-cases.mjs`): что PostgREST принял и применил, то же с защищённой колонкой обязано быть отказано.
   Запускать под `flock` общих тяжёлых прогонов. Без Docker и образа набор пропускается (пропуск — не прохождение).
-- Представления и функции из `allow.json` проверяются и по каталогу базы: `tests/db/gateway-relations-audit.test.mjs` (`view_column_usage` × пять
+- Представления и функции из `allow.json` проверяются и по каталогу базы: `tests/db/gateway-relations-audit.test.mjs` (`view_column_usage` × шесть
   колонок — пусто; `pg_proc.prorettype = counterparties` и тела, отдающие строку контрагента как json, — пусто; самопроверка на плохих объектах).
   Стенд — слепок схемы прода; на базе после миграции этапа 2 та же проверка (`audit()`) покажет представления, созданные «SELECT *» после неё.
 - **Версия возможности образа.** Имя защиты — `GUARD_CAPABILITY` в `dbProtectedColumns.js` (метка `ru.su10.osp.capabilities` в `deploy/docker/api.Dockerfile`);
-  при каждом исправлении обхода защиты оно меняется (`counterparty-focus-guard-2`, …), прежние имена остаются в метке, владелец закрепляет новое имя
-  (`deploy.sh require-capability`). Правило и порядок — `deploy/docker/README.md`.
+  при каждом исправлении обхода защиты оно меняется (сейчас `counterparty-focus-guard-2` — колонка `focus_details`; дальше `-3`, …), прежние имена остаются в метке, владелец закрепляет
+  новое имя (`deploy.sh require-capability`). Правило и порядок — `deploy/docker/README.md`.
 
 Тесты: `tests/osp-api/db-gateway.test.mjs`, `tests/osp-api/db-protected-columns.test.mjs`, `tests/db/protected-columns-postgrest.test.mjs`, `tests/osp-api/load-status.test.mjs`,
 `tests/osp-api/client-db.test.mjs`; вся цепочка с настоящим PostgREST на копии прода —
@@ -1369,7 +1374,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   `/api/fn/s3-presign`, `src/routes/s3Presign.js`): владельцы — тендер, документ тендера, заявка на ВОР (`FILE_OWNER_TABLES`),
   плюс действие `list`. Проверка ключа — `GET /api/tenders-api/v1/me`. Без шлюза (прежний портал) — 503.
 - **Защищённые колонки отчёта «Контур.Фокус»** (`src/lib/dbProtectedColumns.js`) действуют и на путь ключа: справочное чтение
-  `counterparties` у ключа открыто, но `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name` он не читает и не
+  `counterparties` у ключа открыто, но `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name`, `focus_details` он не читает и не
   пишет: явное имя колонки (в `select`, фильтре, `order`, связи) — отказ `403`, `*` раскрывается в перечень без этих колонок; проверка
   стоит до карты разделов и для `service_role` ничем не отключается.
 - **Семейства ключей в миграциях.** `20270331_api_keys_counterparties` применяется после `20270328_api_keys_tenders` и пересоздаёт
@@ -1391,7 +1396,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 |---|---|---|
 | `GET /api/counterparties/v1` | `counterparties_read` | `{ items: [{ id, name, inn, kpp, status }], nextCursor }`; `?inn=` точный ИНН, `?q=` часть наименования, `?limit=` до 100, `?cursor=` |
 | `GET /api/counterparties/v1/:id` | `counterparties_read` | карточка: поля списка плюс `ogrn`, `fullName`, `legalAddress`, `actualAddress`, `website` |
-| `GET /api/counterparties/v1/:id/focus` | `counterparties_focus_read` | `{ id, state: ready \| empty \| no-inn, report }` — `report` по форме `FocusReport` |
+| `GET /api/counterparties/v1/:id/focus` | `counterparties_focus_read` | `{ id, state: ready \| empty \| no-inn, report }` — `report` по форме `FocusReport`, в том числе `source.kind` и расширенные сведения `details` (белый список `lib/focusDetailsReport.js`, `docs/COUNTERPARTIES_API.md` §5.1; колонки `focus_details` ещё нет — `details: null`) |
 | `GET /api/counterparties/v1/me` | любое право семейства | ключ (`id`, `name`, `prefix`, `expiresOn`) и его права |
 
 - **Доступ.** Только `X-API-Key` (параметр `?key=` не принимается), ключ портала семейства `counterparties` с точным правом метода: нет ключа —
@@ -1414,7 +1419,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 
 ### Внешний API «Контрагенты»: загрузка выгрузки (этап 2 «Контур.Фокус»)
 
-`POST /api/counterparties/v1/imports` ставит один файл XLSX «Мои контрагенты» в очередь (`app.focusImport.enqueue`), `GET /api/counterparties/v1/imports/:jobId` отдаёт ход и итог
+`POST /api/counterparties/v1/imports` ставит один файл XLSX («Мои контрагенты» или детальная выгрузка одной компании — вид определяет разбор по листам) в очередь (`app.focusImport.enqueue`), `GET /api/counterparties/v1/imports/:jobId` отдаёт ход и итог
 задания (`app.focusImport.getJob`). Маршруты — `src/routes/counterpartiesImports.js` (HTTP: ключ, предел памяти, заголовки, тело, ответы), проверка ключа — `src/lib/counterpartiesGuard.js` (тот же,
 что у чтения, с отдельными пределами), очередь, воркер и весь SQL заданий — в следующем разделе. Для потребителя — [`docs/COUNTERPARTIES_API.md`](../../docs/COUNTERPARTIES_API.md), раздел 7.
 
@@ -1437,7 +1442,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   Квоты проверяет постановка внутри транзакции, поэтому `429 OSP_IMPORT_QUOTA` приходит после тела (заранее состояние очереди без той же транзакции не узнать).
 - **Заголовки.** `X-Focus-File-Name` — только печатный ASCII (percent-кодировка UTF-8), декодируется один раз (`decodeURIComponent`: неверный UTF-8 → `400`), результат приводится к NFC (macOS отдаёт
   имена в NFD); путь (`/`, `\`), управляющие и невидимые знаки (`\p{Cc}`, `\p{Cf}`, `\p{Zl}`, `\p{Zp}`), `.`/`..`, пустое имя и длиннее **200** знаков (`MAX_FILE_NAME_CHARS` из `src/lib/focus/focusData.js` — предел хранилища: длиннее оно резало бы имя вместе с «.xlsx») — `400`. Дата — `X-Focus-Report-Date` (`ГГГГ-ММ-ДД`, календарная) и/или из имени
-  `Мои_контрагенты-ГГГГ-ММ-ДД.xlsx`; обе — совпадают; позже сегодняшнего московского дня и раньше `MIN_REPORT_DATE` (2000-01-01, `src/lib/focusImportStore.js`: год 0000 PostgreSQL отвергает кодом 22008 уже после тела) — `400`; хранилище отказывает так же (`invalid_request`, `why: report_date`). Повтор любого из трёх заголовков — `400` (сравнение по `rawHeaders`: Node склеивает повторы через запятую).
+  `Мои_контрагенты-ГГГГ-ММ-ДД.xlsx` (реестр) или `<название>-<ОГРН 13/15 цифр>-ГГГГ-ММ-ДД.xlsx` (детальная выгрузка; `dateFromFileName`, один шаблон на сервере и в клиенте `focusImportModel.js`); обе — совпадают; позже сегодняшнего московского дня и раньше `MIN_REPORT_DATE` (2000-01-01, `src/lib/focusImportStore.js`: год 0000 PostgreSQL отвергает кодом 22008 уже после тела) — `400`; хранилище отказывает так же (`invalid_request`, `why: report_date`). Повтор любого из трёх заголовков — `400` (сравнение по `rawHeaders`: Node склеивает повторы через запятую).
 - **Пределы** (`src/lib/limits.js`): `counterpartiesImportPerKey` (20 в минуту на ключ), `counterpartiesImportConcurrentPerKey` (2 одновременные загрузки на ключ), `counterpartiesImportBodyBudgetBytes`
   (50 МиБ — два файла предельного размера на всю службу; доля одного ключа в нём — `counterpartiesImportKeyBytes`, 25 МиБ: иначе два ключа с двумя файлами каждый занимали бы весь бюджет; срок тела — `counterpartiesImportBodyBaseMs` 30 с и `counterpartiesImportBodyMinBytesPerSec` 256 КиБ/с; тело в памяти — куски, склейка и параметр записи в базу, пик 2–3 размера файла). Чтение хода задания идёт по обычным пределам чтения («Контрагенты»: 60 и 2).
 - **Журнал вызовов** — ресурс `counterparties_focus_import`; причины: `forbidden_resource`, `rate_limit`, `busy`, `body_budget`, `body_timeout`, `bad_param`, `too_large`, `not_found`, `import_disabled`, `read_only`, `schema_missing`, `quota`,
@@ -1478,8 +1483,8 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 ## Импорт выгрузок «Контур.Фокус»: очередь и воркер (`OSP_FOCUS_IMPORT=1`)
 
 Этап 2 «Контур.Фокус» (только база Яндекса, миграции `20270330_counterparty_focus` и `20270331_api_keys_counterparties`). Служба принимает файл XLSX
-«Мои контрагенты» в очередь, фоновый **воркер внутри процесса osp-api** разбирает его в дочернем процессе и одной транзакцией обновляет карточки
-`public.counterparties` (`ogrn`, `full_name`, `focus_data`, `focus_report_date`, `focus_imported_at`). Код: границы выпуска —
+«Мои контрагенты» (или детальную выгрузку одной компании — ниже, «Детальная выгрузка одной компании») в очередь, фоновый **воркер внутри процесса osp-api** разбирает его в дочернем
+процессе и одной транзакцией обновляет карточки `public.counterparties` (`ogrn`, `full_name`, `focus_data`, `focus_report_date`, `focus_imported_at`; у детальной выгрузки ещё `focus_details`). Код: границы выпуска —
 [`src/lib/focusImportGate.js`](src/lib/focusImportGate.js), весь SQL заданий и применение — [`src/lib/focusImportStore.js`](src/lib/focusImportStore.js),
 цикл — [`src/lib/focusImportWorker.js`](src/lib/focusImportWorker.js), сверка с реестром (чистые функции) — [`src/lib/focus/reconcile.js`](src/lib/focus/reconcile.js),
 разбор XLSX — [`src/lib/focus/`](src/lib/focus). Маршрутов у этого слоя нет: приём и чтение задания вызывают `app.focusImport.enqueue` и `.getJob`.
@@ -1488,7 +1493,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   `bash deploy.sh api-restart`), файл границы — заново при **каждой** постановке и каждом захвате (`gate.resolve()`, перезапуск не нужен):
   1. `OSP_FOCUS_IMPORT=1` (пусто или `0` — выключено, по умолчанию; другое значение и отсутствие `OSP_DB_URL` — ошибка запуска);
   2. **граница выпуска закрепляет защиту колонок**: в файле `required-capabilities` рядом с `OSP_DB_READONLY_FILE` (в контейнере — `/var/lib/osp-api/required-capabilities`,
-     каталог `state/` выкладки, `deploy/docker/README.md`) есть строка `counterparty-focus-guard` (`GUARD_CAPABILITY` из `src/lib/dbProtectedColumns.js`).
+     каталог `state/` выкладки, `deploy/docker/README.md`) есть строка текущего имени защиты `counterparty-focus-guard-2` (`GUARD_CAPABILITY` из `src/lib/dbProtectedColumns.js`; первое имя `counterparty-focus-guard` нужно только миграции `20270330`).
      Файла нет, он не читается, повреждён (строка не в формате «латиница, цифры, дефис») или нужной строки нет — «не закреплено»: приём отказывает кодом `disabled`
      (причина `err.reason`: `flag_off`, `no_file_configured`, `missing`, `unreadable`, `corrupt`, `not_pinned`), воркер простаивает с одним предупреждением в журнале.
      Без `OSP_DB_READONLY_FILE` путь к файлу границы задаёт `OSP_FOCUS_CAPABILITIES_FILE` (разработка, тесты); если не задан и он — импорт выключен, при запуске
@@ -1531,11 +1536,16 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
     - тайм-аут команды, взаимная блокировка, ошибка кода — возврат в очередь с задержкой 60 с и 300 с; попытка **не возвращается** (следующий захват — новая попытка), по исчерпании попыток — `failed`/`apply_failed`;
     - **лимит отложений общий** (20, `result.deferrals`): его расходуют и занятые карточки, и обрывы связи, и недоступность базы (с возвратом попытки). По исчерпании код называет причину последнего
       сбоя: `apply_busy` — карточки или таблица заняты, `apply_unavailable` — база недоступна;
+    - **нет схемы или колонки `focus_details`** (`schema_missing`: 42P01, 42703, 3F000 — образ выложен раньше `migrate`): пакет откатился, карточки не тронуты. **Детальная выгрузка одной компании**
+      (`parsed.kind === 'company'`) закрывается сразу — `failed`/`details_unavailable`, файл очищен, воркер **не** встаёт на паузу: реестровые выгрузки в этом окне принимаются как прежде, их UPDATE колонку
+      `focus_details` не упоминает (`updateCardsSql(false)` — прежний текст дословно). **Реестровое** задание при `schema_missing` (схемы нет совсем) — в очередь с отложением и возвратом попытки
+      (общий лимит отложений; по исчерпании — `failed`/`apply_unavailable`), воркер простаивает до повторной проверки схемы (`schemaRecheckMs`, 60 с);
     - исключение — барьер записи: писать нельзя вообще (так задумано), задание остаётся `running` до конца срока захвата, и попытка расходуется.
-    Коды `error_code` заданий: коды файла (`FOCUS_FILE_ERRORS`), `api_key_invalid`, `apply_busy`, `apply_unavailable`, `apply_failed`, `attempts_exhausted`, `file_corrupted`.
+    Коды `error_code` заданий: коды файла (`FOCUS_FILE_ERRORS`, в том числе `company_inn_missing` и `company_too_large` детальной выгрузки), `api_key_invalid`, `apply_busy`, `apply_unavailable`, `apply_failed`, `details_unavailable`, `attempts_exhausted`, `file_corrupted`.
   - *Уборка* (раз в 10 минут и при запуске): задания с исчерпанными попытками (просроченное `running` или ожидающее) → `failed`/`attempts_exhausted` с очисткой `file_bytes` одной
     командой; завершённые после `retain_until` удаляются. Карточек уборка не касается.
-- **Разбор XLSX: срок, память, пределы** (`src/lib/focus/limits.js`, `child.js`; пределы — параметр `options.limits` у `parseFocusWorkbook` и `runFocusParseChild`). Разбор идёт в дочернем процессе
+- **Разбор XLSX: срок, память, пределы** (`src/lib/focus/limits.js`, `child.js`; пределы — параметр `options.limits` у `parseFocusWorkbook` и `runFocusParseChild`; дата отчёта задания — `options.reportDate`,
+  дочернему процессу уходит аргументом `--report-date=ГГГГ-ММ-ДД`). Разбор идёт в дочернем процессе
   с пустым окружением и `oom_score_adj` 1000 (при нехватке памяти система снимает прежде всего его), байты книги — через stdin, результат — порциями по IPC; размер порций считает родитель.
   - *Срок.* **Рабочий срок разбора воркера — 120 с** (`FOCUS_WORKER_DEFAULTS.parseTimeoutMs`; воркер передаёт его как `timeoutMs`, по исходу процесс снимается — `parse_timeout`). Предел `limits.timeMs`
     (60 с) — срок **по умолчанию для прямых вызовов** `runFocusParseChild` без `timeoutMs` (тесты, скрипты): **на воркер он не действует**. Срок захвата (300 с) покрывает 120 с разбора с запасом на применение;
@@ -1547,6 +1557,24 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   - *Результат.* `resultBytes` — 32 МиБ (результат целиком держится в куче API-процесса ≈1,7× от размера JSON); больше — `result_too_large`.
   - *Калибровка — долг.* `fileBytes` (25 МиБ), `partBytes` (100 МиБ), `totalBytes` (200 МиБ), `rows` (200 000), `cells`, `zipEntries`, `xml*`, `cellChars`, `resultBytes` и `heapMb` — **предварительные**:
     оригинальной выгрузки «Мои контрагенты» ещё нет, разбор проверен на вымышленных книгах. Их нужно откалибровать по оригиналу (размер файла, распакованные части, число строк и ячеек, куча при разборе).
+- **Детальная выгрузка одной компании** (`src/lib/focus/company.js`, `companySheets.js`, `companyCells.js`). `parseFocusWorkbook` определяет вид по листам: есть «Список организаций» — реестр (`kind: 'registry'`);
+  нет его, есть «Сводка и история» — детальная (`kind: 'company'`, ровно одна строка `row: 1` с `values` стандартного блока и `details` — расширенные сведения версии 1); иначе `sheet_missing` (текст называет оба вида).
+  Новые коды файла — `company_inn_missing` (в «Сводке» нет ИНН или он некорректен) и `company_too_large` (`details` > 200 000 байт в записи `jsonb::text` — на пробелы длиннее `JSON.stringify`, — после усечения списков;
+  CHECK базы мерит 262 144 байта, запас — чтобы отказ базы 23514 не откатил применение). Прочие проблемы отдельных полей — строки `details.warnings` (название поля и номер строки, значений ячеек нет), импорт не ломают.
+  Листы читаются по заголовкам (названия листов — без учёта регистра, пробелов и вида тире), любой лист, кроме «Сводки и история», может отсутствовать; удерживаемых в памяти заполненных ячеек всех листов — не больше
+  `DETAILS_LIMITS.keptCells` (300 000, иначе `cells_limit`). Пределы списков — `DETAILS_LIMITS` (`limits.js`; параметр `detailsLimits`): руководители 20, учредители 200, владельцы 100, доп. ОКВЭД 300, счета 100, годы 20,
+  статистика 50, строки финансов 200, строки налогов 60, периоды задолженности 60, арбитражные дела по 300 на роль (новые сверху), лизинг 200, лицензии 100, СРО 50, списки/телефоны/почты/сайты по 50,
+  предупреждения 50, строка — 500 знаков; при усечении — `details.truncated` (исходная длина).
+  Стандартный блок: статус ЕГРЮЛ («Действующее предприятие» → «Действующая организация»), дата регистрации, ОКВЭД (код и название), МСП, численность последнего года, уставный капитал; финансы — последний год
+  с «Конец» у баланса (1600), выручки (2110), чистой прибыли (2400), тыс. руб → рубли; арбитраж — дела с датой в `(дата отчёта − 12 месяцев, дата отчёта]` (число и сумма в рублях; лист есть и пуст — 0/0, листа нет — `null`);
+  `enforcement` — `null`; `checks` — «Маркеры» (тон — как у реестра).
+  Применение: `focus_details = {…details, reportDate}` — тем же UPDATE, что `focus_data` (`updateCardsSql(true)`, `coalesce` с прежним значением), только у детальной выгрузки; реестровая колонку не трогает.
+  **Сведения живут со своей датой** (`reportDate` внутри значения): детальная выгрузка пишет их, если сохранённых нет, они старше даты файла либо та же дата, а содержание иное (`comparableFocusDetails`:
+  канонический JSON без `reportDate`); новее файла и те же — не трогает. Решение не зависит от стандартного блока: при `report_older`, `unchanged`, `same_date_conflict` сверка возвращает `detailsOnly`,
+  и хранилище пишет их отдельным пакетным UPDATE (`updateDetailsSql`: только `focus_details`, в той же транзакции и под теми же блокировками строк), подтверждая RETURNING; в итоге задания — `detailsUpdated`
+  (только если > 0; строка остаётся в `unchanged`/`skipped`, `rows = updated + unchanged + skipped` не меняется). Сохранённые сведения кандидаты читают `to_jsonb(c) -> 'focus_details'` (безопасно до миграции;
+  только у детальной выгрузки, запрос реестровой прежний дословно).
+  `focus_data.source.kind` — `registry` | `company` (нет ключа — `registry`). **Правило одной даты:** детальная поверх реестровой той же даты — `updated`; реестровая поверх детальной — `unchanged`; одного вида — по содержанию.
 - **Сверка** (`src/lib/focus/reconcile.js`; коды причин пропуска — стабильные и машинные). У строки может быть несколько причин (по записи на причину); итог — число **строк**:
   `rows = updated + unchanged + skipped`.
   - из разбора файла (как есть, с полем): `<поле>_invalid`, `<поле>_digits_lost`, `inn_missing`, `formula_cell`, `cell_error`;

@@ -34,6 +34,34 @@ describe('Дата отчёта: правило приёма сервера по
     for (const date of ['2026-12-18', '2026-02-29', '2024-02-29', '2026-1-1', '', 'abc', '0000-01-01']) assert.equal(isValidDate(date), serverValidDate(date), date)
   })
 
+  it('Карточка компании: «<название>-<ОГРН 13 или 15 цифр>-ГГГГ-ММ-ДД.xlsx» — дата из имени; реестровый шаблон и прочие имена не затронуты', () => {
+    // Вымышленные ОГРН (13 цифр — юрлицо, 15 — ИП).
+    assert.equal(dateFromFileName('ООО_Вымышленная_компания-1990000000012-2026-12-22.xlsx'), '2026-12-22')
+    assert.equal(dateFromFileName('ИП_Иванов_Иван-319990000000002-2026-12-22.xlsx'), '2026-12-22')
+    assert.equal(dateFromFileName('Название с пробелами и - дефисом-1990000000012-2026-12-22.xlsx'), '2026-12-22')
+    assert.equal(dateFromFileName('ООО_Вымышленная_компания-1990000000012-2026-02-30.xlsx'), null, 'вид тот, даты такой нет')
+    assert.equal(dateFromFileName('ООО_Вымышленная_компания-1990000000012-2026-13-01.xlsx'), null)
+    // ОГРН не той длины, нет названия, не .xlsx, лишнее после даты — имя другого вида.
+    for (const name of ['ООО-199000000001-2026-12-22.xlsx', 'ООО-19900000000123-2026-12-22.xlsx', '-1990000000012-2026-12-22.xlsx', 'ООО-1990000000012-2026-12-22.xls',
+      'ООО-1990000000012-2026-12-22 (1).xlsx', 'ООО-1990000000012-26-12-22.xlsx', 'ООО_1990000000012_2026-12-22.xlsx', 'ООО-1990000000012.xlsx']) {
+      assert.equal(dateFromFileName(name), undefined, name)
+    }
+    // Реестровый шаблон остаётся прежним: его проверка не расширилась на произвольные имена.
+    assert.equal(dateFromFileName('Мои_контрагенты-2026-12-18.xlsx'), '2026-12-18')
+    assert.equal(dateFromFileName('Мои_контрагенты-2026-12-18 (1).xlsx'), undefined)
+    assert.equal(dateFromFileName('Мои_контрагенты-2026-02-30.xlsx'), null)
+    assert.equal(dateFromFileName('ООО_Вымышленная_компания-1990000000012-2026-12-22.xlsx'.normalize('NFD')), '2026-12-22', 'NFD macOS')
+  })
+
+  // Сервер и клиент разбирают имя одним шаблоном (контракт §2): имя карточки компании «<наименование>-<ОГРН|ОГРНИП>-ГГГГ-ММ-ДД.xlsx» и имя реестра.
+  it('Имена реестра и карточки компании разбираются так же, как на сервере', () => {
+    const names = ['ООО_Вымышленная_компания-1990000000012-2026-12-22.xlsx', 'ИП_Иванов-319990000000002-2026-12-22.xlsx', 'А-1990000000012-2026-02-30.xlsx',
+      'А-199000000001-2026-12-22.xlsx', '-1990000000012-2026-12-22.xlsx', 'А-1990000000012-2026-12-22.XLSX', 'А-1990000000012-2026-12-22 (1).xlsx', 'Мои_контрагенты-2026-12-18.xlsx',
+      'Мои_контрагенты-2026-12-18 (1).xlsx', 'Мои_контрагенты-2026-02-30.xlsx', 'выгрузка.xlsx']
+    assert.equal(serverDateFromFileName('ООО-1990000000012-2026-12-22.xlsx'), '2026-12-22', 'сервер знает шаблон карточки компании')
+    for (const name of names) assert.equal(dateFromFileName(name), serverDateFromFileName(name.normalize('NFC').trim()), name)
+  })
+
   it('Дата отчёта: не в будущем по московскому дню, не раньше 2000-01-01, существующий день', () => {
     assert.equal(reportDateProblem('2026-12-21', '2026-12-21'), null)
     assert.match(reportDateProblem('2026-12-22', '2026-12-21'), /в будущем/)
@@ -48,6 +76,7 @@ describe('Дата отчёта: правило приёма сервера по
   it('Имя файла: .xlsx, без пути и невидимых знаков, не длиннее 200 знаков', () => {
     assert.equal(fileNameProblem('Мои_контрагенты-2026-12-18.xlsx'), null)
     assert.match(fileNameProblem('данные.xls'), /XLSX/)
+    assert.match(fileNameProblem('данные.xls'), /«Мои контрагенты» или карточка компании/, 'отказ называет оба вида выгрузки')
     assert.match(fileNameProblem('a/b.xlsx'), /недопустимые/)
     assert.match(fileNameProblem('a\\b.xlsx'), /недопустимые/)
     assert.match(fileNameProblem('a\u200bb.xlsx'), /недопустимые/)
@@ -220,11 +249,25 @@ describe('Итог задания: тексты и разбор', () => {
     assert.match(jobErrorText('actor_forbidden'), /права или допуск перестали действовать.*допуск СУ-10.*Войдите заново или обратитесь к администратору/)
     assert.match(jobErrorText('apply_unavailable'), /Проверка прав или база данных были недоступны.*не применено.*Повторите/)
     assert.match(jobErrorText('apply_busy'), /Карточки реестра или права были заняты.*не применено.*Повторите/)
+    assert.equal(jobErrorText('details_unavailable'), 'Расширенные сведения карточки компании база пока не принимает: портал обновляется. Повторите загрузку позже.')
+    assert.doesNotMatch(jobErrorText('details_unavailable'), /не распознан/, 'код детальной выгрузки до миграции известен клиенту')
     assert.match(jobErrorText('owner_unsupported'), /не распознан/, 'кода owner_unsupported больше нет: общий текст')
     assert.match(jobErrorText('новый_код'), /не распознан/)
     assert.match(jobErrorText('new_future_code'), /Код: new_future_code/)
     assert.match(jobErrorText(null), /не распознан/)
     assert.doesNotMatch(jobErrorText('<script>'), /<script>/, 'код вне безопасного вида в текст не попадает')
+  })
+
+  it('Карточка компании: ошибки файла — свои тексты; «нет листа» называет оба вида выгрузки; те же коды понятны и как причина пропуска', () => {
+    assert.match(jobErrorText('sheet_missing'), /«Список организаций».*«Мои контрагенты».*«Сводка и история».*карточка компании/)
+    assert.match(jobErrorText('company_inn_missing'), /«Сводка и история».*нет ИНН/)
+    assert.match(jobErrorText('company_too_large'), /Расширенные сведения.*слишком велики.*администратору/)
+    for (const code of ['company_inn_missing', 'company_too_large', 'sheet_missing']) assert.doesNotMatch(jobErrorText(code), /не распознан|Код:/, code)
+    assert.doesNotMatch(jobErrorText('company_inn_missing'), /без ошибок/)
+    assert.match(skipReasonText('company_inn_missing'), /нет ИНН/)
+    assert.match(skipReasonText('company_too_large'), /слишком велики/)
+    // Общие тексты разбора файла не привязаны к одному виду выгрузки.
+    for (const code of ['not_zip', 'not_xlsx']) assert.match(jobErrorText(code), /карточку компании/, code)
   })
 
   it('Причины пропуска: известные, по полям, неизвестные — общим текстом', () => {
@@ -261,6 +304,17 @@ describe('Итог задания: тексты и разбор', () => {
     assert.equal(actual.tone, 'neutral')
     assert.match(actual.text, /изменений нет/)
     assert.doesNotMatch(jobErrorText('sheet_missing'), /без ошибок/, 'ошибка файла не похожа на успех')
+  })
+
+  it('Расширенные сведения записаны без отчёта (detailsUpdated): итог — успех со своим пояснением; вместе с отчётом — дополнение к тексту; без поля — прежние тексты', () => {
+    const only = successNote({ rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 1, codes: { report_older: 1 } })
+    assert.equal(only.tone, 'success')
+    assert.equal(only.text, 'Расширенные сведения обновлены в карточках: 1. Отчёт карточки не менялся: в ней уже есть отчёт той же или более поздней даты.')
+    assert.equal(successNote({ rows: 1, updated: 0, unchanged: 1, skipped: 0, detailsUpdated: 1 }).tone, 'success', 'отчёт совпал, сведения иные')
+    assert.equal(successNote({ rows: 2, updated: 1, unchanged: 0, skipped: 1, detailsUpdated: 1 }).text, 'Отчёты Контур.Фокуса обновлены в карточках: 1. Расширенные сведения обновлены в карточках: 1.')
+    assert.equal(successNote({ rows: 1, updated: 1, unchanged: 0, skipped: 0 }).text, 'Отчёты Контур.Фокуса обновлены в карточках: 1.')
+    assert.equal(successNote({ rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 0 }).tone, 'warning', 'нуль — как отсутствие поля')
+    assert.equal(successNote({ rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 'x' }).tone, 'warning', 'неверное значение не считается')
   })
 })
 

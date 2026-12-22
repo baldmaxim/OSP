@@ -339,7 +339,69 @@ describe('deploy-server.sh: выкладка на общем сервере — 
     const name = /^GUARDED_MIGRATION=(\S+)$/m.exec(code)?.[1]
     assert.match(name ?? '', /^\d{8}_[a-z0-9_]+$/, 'имя миграции задано константой GUARDED_MIGRATION')
     assert.equal(code.split(name).length - 1, 1, 'полное имя миграции — только в определении константы')
-    assert.match(code, /grep -qF -- "\$GUARDED_MIGRATION" <<<"\$1"/, 'план разбирается без конвейера (под pipefail он мог бы вернуть код SIGPIPE)')
+    // Вторая пара (20270405, расширенные сведения): та же форма, свои константы; обе пары проверяются одним циклом.
+    const name2 = /^GUARDED_MIGRATION_2=(\S+)$/m.exec(code)?.[1]
+    assert.match(name2 ?? '', /^\d{8}_[a-z0-9_]+$/, 'имя второй миграции задано константой GUARDED_MIGRATION_2')
+    assert.equal(code.split(name2).length - 1, 1, 'полное имя второй миграции — только в определении константы')
+    assert.match(code, /for pair in "\$GUARDED_MIGRATION \$GUARDED_CAPABILITY" "\$GUARDED_MIGRATION_2 \$GUARDED_CAPABILITY_2"; do/, 'цикл проходит обе пары «миграция — имя защиты»')
+    assert.match(code, /grep -qF -- "\$mig" <<<"\$1"/, 'план разбирается без конвейера (под pipefail он мог бы вернуть код SIGPIPE)')
+  })
+
+  it('migrate: расширенные сведения (20270405) без -2 в границе — отказ до вопроса и до записи; с -2 — допустимы; первая пара по-прежнему нужна своей миграции', () => {
+    const only = { FAKE_DRY: 'ИНФО к применению: 20270405_counterparty_focus_details (с проверкой)\\nИТОГ: к применению 1 — запуск с --yes применит их по порядку.' }
+    const both = { FAKE_DRY: 'ИНФО к применению: 20270330_counterparty_focus (с проверкой)\\nИНФО к применению: 20270405_counterparty_focus_details (с проверкой)\\nИТОГ: к применению 2 — запуск с --yes применит их по порядку.' }
+    const floor = path.join(home, 'state', 'required-capabilities')
+    const applied = (res) => res.log.some((l) => / --yes$/.test(l))
+    const pin = (text) => { fs.mkdirSync(path.dirname(floor), { recursive: true }); fs.writeFileSync(floor, text) }
+    try {
+      // Границы нет: отказ, в сообщении — -2 и порядок.
+      fs.rmSync(floor, { force: true })
+      let res = run(['migrate', '--yes'], only)
+      assert.equal(res.status, 1, res.all)
+      assert.match(res.all, /миграция 20270405_counterparty_focus_details добавляет колонки/)
+      assert.match(res.all, /require-capability counterparty-focus-guard-2/)
+      assert.match(res.all, /База не менялась/)
+      assert.equal(applied(res), false)
+      assert.ok(!res.log.some((l) => /SIGUSR1/.test(l)))
+      // Закреплено только первое имя (так стоит на сервере после первого выпуска): расширенным сведениям этого мало.
+      pin('counterparty-focus-guard\n')
+      res = run(['migrate', '--yes'], only)
+      assert.equal(res.status, 1, res.all)
+      assert.equal(applied(res), false, 'при одном первом имени 20270405 не применялась')
+      assert.match(res.all, /«counterparty-focus-guard-2»/)
+      // Оба имени — допустимо (в том числе строки Windows и посторонняя возможность).
+      pin('other-cap\r\ncounterparty-focus-guard\r\ncounterparty-focus-guard-2\r\n')
+      res = run(['migrate', '--yes'], only)
+      assert.equal(res.status, 0, res.all)
+      assert.match(res.all, /граница выкладки содержит «counterparty-focus-guard-2» — миграция 20270405_counterparty_focus_details допустима/)
+      assert.equal(applied(res), true)
+      // Только -2 без первого: для одной 20270405 хватает (первое имя нужно лишь 20270330), а в плане из обеих — отказ из-за первой.
+      pin('counterparty-focus-guard-2\n')
+      res = run(['migrate', '--yes'], only)
+      assert.equal(res.status, 0, res.all)
+      assert.equal(applied(res), true)
+      res = run(['migrate', '--yes'], both)
+      assert.equal(res.status, 1, res.all)
+      assert.match(res.all, /миграция 20270330_counterparty_focus добавляет колонки/)
+      assert.equal(applied(res), false)
+      // Первое имя без -2: 20270330 допустима, а в плане из обеих отказ из-за второй (проверка идёт до записи — ни одна не применяется).
+      pin('counterparty-focus-guard\n')
+      res = run(['migrate', '--yes'], { FAKE_DRY: 'ИНФО к применению: 20270330_counterparty_focus (с проверкой)\\nИТОГ: к применению 1 — запуск с --yes применит их по порядку.' })
+      assert.equal(res.status, 0, res.all)
+      res = run(['migrate', '--yes'], both)
+      assert.equal(res.status, 1, res.all)
+      assert.match(res.all, /миграция 20270405_counterparty_focus_details добавляет колонки/)
+      assert.equal(applied(res), false, 'ни одна из двух не применена')
+      // Файл границы не читается как файл (каталог) — отказ, а не пропуск.
+      fs.rmSync(floor)
+      fs.mkdirSync(floor)
+      res = run(['migrate', '--yes'], only)
+      assert.equal(res.status, 1, res.all)
+      assert.equal(applied(res), false)
+      fs.rmSync(floor, { recursive: true })
+    } finally {
+      fs.rmSync(floor, { recursive: true, force: true })
+    }
   })
 
   const GUARDED_FILE = (() => {

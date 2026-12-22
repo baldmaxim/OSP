@@ -2,15 +2,22 @@
 // Чистые функции: без БД, сети и часов. Карточки приходят готовым списком (их читает хранилище очереди, focusImportStore.js),
 // результат — решения по строкам: что записать, что не изменилось и что пропущено с машинным кодом причины.
 //
-//   reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet })
-//     → { updates, unchanged, skips, counts }
-//   rows       — строки результата parseFocusWorkbook (row, inn, kpp, ogrn, fullName, values, errors);
+//   reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet, kind })
+//     → { updates, detailsOnly, unchanged, skips, counts }
+//   rows       — строки результата parseFocusWorkbook (row, inn, kpp, ogrn, fullName, values, errors; у детальной выгрузки ещё details);
 //   reportDate — дата выгрузки «ГГГГ-ММ-ДД»;
-//   cards      — неудалённые карточки, найденные по ИНН файла: { id, inn, kpp, ogrn, fullName, focusReportDate, focusData }; focusData нужен
-//                только у карточек той же даты отчёта (для сравнения содержания), у остальных достаточно focusReportDate;
-//   updates    — [{ row, cardId, ogrn, fullName, focusData }] — значения, которые станут значениями карточки (focusData с source.jobId);
-//   unchanged  — число строк, где та же дата и то же содержание (запись не нужна);
-//   skips      — [{ row, code, field }] — причины пропуска; у строки их может быть несколько (по одной на причину).
+//   kind       — вид выгрузки: 'registry' (по умолчанию) или 'company' (parseFocusWorkbook.kind);
+//   cards      — неудалённые карточки, найденные по ИНН файла: { id, inn, kpp, ogrn, fullName, focusReportDate, focusData, focusDetails }; focusData нужен
+//                только у карточек той же даты отчёта (для сравнения содержания), у остальных достаточно focusReportDate; focusDetails — сохранённые
+//                расширенные сведения (объект с reportDate, либо null/нет) — читаются только для детальной выгрузки;
+//   updates    — [{ row, cardId, ogrn, fullName, focusData, focusDetails }] — значения, которые станут значениями карточки (focusData с
+//                source.jobId; focusDetails — расширенные сведения детальной выгрузки с reportDate, у реестровой — null: колонка не трогается);
+//   detailsOnly — [{ row, cardId, focusDetails }] — карточки, у которых пишутся ТОЛЬКО расширенные сведения: стандартный блок строки не попал
+//                в updates (report_older, unchanged, same_date_conflict), а сведения файла новее сохранённых или иные при той же дате;
+//                только у детальной выгрузки. Строка при этом остаётся в unchanged или в skips по решению о стандартном блоке;
+//   unchanged  — число строк, где та же дата и то же содержание стандартного блока (запись отчёта не нужна);
+//   skips      — [{ row, code, field }] — причины пропуска; у строки их может быть несколько (по одной на причину);
+//   counts     — { rows, updated, unchanged, skippedRows, byCode } и, только если есть записи одних сведений, detailsUpdated (число таких карточек).
 //
 // Правила:
 //   • ИНН строки уже проверен разбором; здесь он проверяется ещё раз (10/12 цифр и контрольные цифры, isValidInn);
@@ -22,9 +29,17 @@
 //   • КПП и ОГРН/ОГРНИП, заполненные с обеих сторон, должны совпасть; пустой ОГРН карточки заполняется значением файла;
 //     полное наименование (столбец E) обновляется при непустом значении;
 //   • актуальность: более ранняя дата — пропуск; та же дата — сравнение содержания (comparableFocusData): равно — unchanged,
-//     иначе same_date_conflict; более свежая или первая — замена блока целиком (включая пустые поля).
+//     иначе same_date_conflict; более свежая или первая — замена блока целиком (включая пустые поля);
+//   • правило одной даты для видов выгрузки (детальная полнее реестровой): при той же дате детальная поверх реестровой — замена
+//     (updated), реестровая поверх детальной — unchanged, детальная поверх детальной и реестровая поверх реестровой — по содержанию, как
+//     выше. Вид сохранённого отчёта — source.kind (нет ключа — 'registry'). Новее и старше решает только дата.
+//   • расширенные сведения (focus_details) живут со своей датой (reportDate внутри значения), независимо от focus_report_date: детальная выгрузка
+//     пишет их, если сохранённых нет, они старше даты файла, либо дата та же, а содержание иное (comparableFocusDetails: канонический JSON без
+//     reportDate); сведения новее файла и те же сведения той же даты не трогаются. Это решение не зависит от решения о стандартном блоке: блок
+//     отчёта по правилам дат выше не записывается (report_older, unchanged, same_date_conflict) — сведения всё равно пишутся отдельно (detailsOnly).
+//     Прочие причины пропуска (нет карточки, неоднозначность, расхождение КПП/ОГРН, ошибки строки) сведений не пишут.
 import { isValidInn } from '../../shared/contractorSignupRules.js'
-import { buildFocusData, comparableFocusData } from './focusData.js'
+import { buildFocusData, comparableFocusData, comparableFocusDetails, sourceKind } from './focusData.js'
 
 // Причины пропуска, которые называет эта сверка. Остальные коды строки приходят из разбора (<поле>_invalid, <поле>_digits_lost,
 // inn_missing, formula_cell, cell_error) и передаются как есть, с полем файла.
@@ -127,10 +142,29 @@ function indexCards(cards) {
   }
 }
 
-export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet }) {
+// Расширенные сведения для записи: {...details файла, reportDate} либо null — колонку не трогать (строка без сведений, у реестровой выгрузки;
+// сохранённые сведения новее файла; та же дата и то же содержание). Дата сохранённых сведений — своя, не focus_report_date. Нет даты (или она не
+// строка) — сведения повреждены или прежнего вида: записываются.
+function detailsToWrite(row, card, { kind, reportDate }) {
+  if (kind !== 'company' || !row.details || typeof row.details !== 'object') return null
+  const stored = card.focusDetails
+  if (stored && typeof stored === 'object' && typeof stored.reportDate === 'string') {
+    if (stored.reportDate > reportDate) return null
+    if (stored.reportDate === reportDate && comparableFocusDetails(stored) === comparableFocusDetails(row.details)) return null
+  }
+  return { ...row.details, reportDate }
+}
+
+// Запись об обновлении карточки: расширенные сведения — только у детальной выгрузки (у реестровой null: колонка не трогается).
+function update(row, card, ogrn, fullName, focusData, { kind, reportDate }) {
+  return { row: row.row, cardId: card.id, ogrn, fullName, focusData, focusDetails: detailsToWrite(row, card, { kind, reportDate }) }
+}
+
+export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet, kind = 'registry' }) {
   const { duplicates, lostDuplicateRows } = prepareRows(rows)
   const index = indexCards(cards)
   const updates = []
+  const detailsOnly = []
   const skips = []
   const skippedRows = new Set()
   let unchanged = 0
@@ -163,23 +197,33 @@ export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet 
     // Значения карточки после записи: ОГРН — свой, если заполнен, иначе из файла; полное наименование — из файла, если оно есть.
     const ogrn = cardOgrn ?? fileOgrn
     const fullName = nonEmptyText(row.fullName) ?? nonEmptyText(card.fullName)
-    const data = buildFocusData(row, { fileName, sheet })
+    const data = buildFocusData(row, { fileName, sheet, kind })
     data.source.jobId = jobId
 
     // Порядок решает дата отчёта; блок отчёта нужен только для сравнения содержания при той же дате (хранилище читает его лишь тогда).
+    // Если стандартный блок не записывается (report_older, unchanged, same_date_conflict), сведения детальной выгрузки решаются отдельно (detailsOnly).
+    const onlyDetails = () => {
+      const details = detailsToWrite(row, card, { kind, reportDate })
+      if (details) detailsOnly.push({ row: row.row, cardId: card.id, focusDetails: details })
+    }
     const reportDateOfCard = card.focusReportDate ?? null
     if (reportDateOfCard !== null) {
-      if (reportDate < reportDateOfCard) { skip(row, 'report_older'); continue }
+      if (reportDate < reportDateOfCard) { skip(row, 'report_older'); onlyDetails(); continue }
       if (reportDate === reportDateOfCard) {
         // Блока при той же дате быть не может (CHECK базы); если его нет — сравнить нечем, консервативно не пишем.
-        const before = card.focusData ? comparableFocusData(card.focusData, { ogrn: card.ogrn, fullName: card.fullName }) : null
+        if (!card.focusData) { skip(row, 'same_date_conflict'); onlyDetails(); continue }
+        const cardKind = sourceKind(card.focusData)
+        if (kind === 'registry' && cardKind === 'company') { unchanged += 1; continue } // детальная выгрузка той же даты полнее
+        if (kind === 'company' && cardKind === 'registry') { updates.push(update(row, card, ogrn, fullName, data, { kind, reportDate })); continue }
+        const before = comparableFocusData(card.focusData, { ogrn: card.ogrn, fullName: card.fullName })
         const after = comparableFocusData(data, { ogrn, fullName })
         if (before === after) unchanged += 1
         else skip(row, 'same_date_conflict')
+        onlyDetails()
         continue
       }
     }
-    updates.push({ row: row.row, cardId: card.id, ogrn, fullName, focusData: data })
+    updates.push(update(row, card, ogrn, fullName, data, { kind, reportDate }))
   }
 
   skips.sort((a, b) => a.row - b.row || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
@@ -187,8 +231,12 @@ export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet 
   for (const s of skips) byCode[s.code] = (byCode[s.code] ?? 0) + 1
   return {
     updates,
+    detailsOnly,
     unchanged,
     skips,
-    counts: { rows: rows.length, updated: updates.length, unchanged, skippedRows: skippedRows.size, byCode },
+    counts: {
+      rows: rows.length, updated: updates.length, unchanged, skippedRows: skippedRows.size, byCode,
+      ...(detailsOnly.length > 0 ? { detailsUpdated: detailsOnly.length } : {}),
+    },
   }
 }

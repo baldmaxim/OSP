@@ -109,6 +109,7 @@ function setup(options = {}) {
     schedule: (fn, ms) => { const timer = { at: clock + ms, fn }; timers.push(timer); return timer },
     cancel: (timer) => { const at = timers.indexOf(timer); if (at >= 0) timers.splice(at, 1) },
     onApplied: () => applied.push(clock),
+    precheck: options.precheck ?? null,
   })
   const api = {
     server, storage, session, flow, timers, applied, digestGate,
@@ -696,6 +697,13 @@ describe('Импорт Контур.Фокуса: итог', () => {
     assert.deepEqual(t.server.calls.get.slice(-2).map((call) => [call.after, call.limit]), [['100', '100'], ['200', '100']])
   })
 
+  it('Итог «сведения записаны без отчёта» (detailsUpdated > 0, updated = 0) обновляет открытую вкладку один раз: версия карточки сдвинулась', async () => {
+    const t = setup()
+    await finished(t, { result: { rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 1, codes: { report_older: 1 }, skipsTruncated: false }, skips: [{ row: 1, code: 'report_older', field: null }] })
+    assert.equal(t.op().phase, 'succeeded')
+    assert.equal(t.applied.length, 1, 'сведения изменили карточку — вкладка перечитывается')
+  })
+
   it('Ошибка файла (failed): итог без результата, код — пояснение; «успех с нулём» и «ошибка» — разные фазы', async () => {
     const t = setup()
     await finished(t, { steps: ['queued', 'failed'], errorCode: 'header_missing' })
@@ -703,5 +711,72 @@ describe('Импорт Контур.Фокуса: итог', () => {
     assert.equal(t.op().errorCode, 'header_missing')
     assert.equal(t.applied.length, 0)
     assert.equal(t.timers.length, 0)
+  })
+})
+
+describe('Импорт Контур.Фокуса: карточка компании (проверка файла до отправки)', () => {
+  // Имя детальной выгрузки: «<название>-<ОГРН 13 цифр>-ГГГГ-ММ-ДД.xlsx» (вымышленный ОГРН).
+  const COMPANY_NAME = 'ООО_Вымышленная_компания-1990000000012-2026-12-18.xlsx'
+
+  it('Проверка отказала (не та компания, нет листа): операция «не принята», файл не хранится, в сеть ничего не уходит, отпечатка нет', async () => {
+    const seen = []
+    const t = setup({ precheck: async (bytes, file) => { seen.push([bytes.byteLength, file.name]); return 'Файл о другой компании: ИНН 9900000112, а в карточке — ИНН 9900000223.' } })
+    await t.pick(xlsx(COMPANY_NAME, 80))
+    assert.equal(t.op().phase, 'invalid')
+    assert.match(t.op().message, /^Файл о другой компании/)
+    assert.equal(t.op().hasFile, false)
+    assert.deepEqual(seen, [[80, COMPANY_NAME]], 'проверка получила содержимое и файл')
+    await t.flow.send(t.op().id)
+    await tick()
+    assert.equal(t.server.calls.upload.length, 0)
+    assert.equal(createAttemptStore({ storage: t.storage, userId: 'user-1', now: () => 1_800_000_000_000 }).unfinished().length, 0, 'попытка не заводилась')
+  })
+
+  it('Проверка прошла: файл готов, дата — из имени карточки компании, отправка идёт обычным ходом с именем и датой файла', async () => {
+    const t = setup({ precheck: () => null })
+    await t.pick(xlsx(COMPANY_NAME, 80))
+    assert.equal(t.op().phase, 'ready')
+    assert.equal(t.op().reportDate, '2026-12-18')
+    assert.equal(t.op().nameDate, true)
+    await t.flow.send(t.op().id)
+    await tick()
+    assert.equal(t.server.calls.upload.length, 1)
+    assert.deepEqual({ date: t.server.calls.upload[0].date, name: t.server.calls.upload[0].name }, { date: '2026-12-18', name: COMPANY_NAME })
+    assert.equal(t.op().phase, 'queued')
+  })
+
+  it('Проверка упала с исключением: «Не удалось прочитать файл», без отправки; без проверки (обычный импорт) файл принимается как прежде', async () => {
+    const t = setup({ precheck: () => { throw new Error('сбой чтения') } })
+    await t.pick(xlsx(COMPANY_NAME))
+    assert.equal(t.op().phase, 'invalid')
+    assert.equal(t.op().message, 'Не удалось прочитать файл')
+    assert.equal(t.server.calls.upload.length, 0)
+    const plain = setup()
+    await plain.pick(xlsx(COMPANY_NAME))
+    assert.equal(plain.op().phase, 'ready', 'без precheck реестровый и детальный файлы принимаются одинаково')
+  })
+
+  it('Смена учётки во время проверки: операция остановлена, отказ не показан', async () => {
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    const t = setup({ precheck: async () => { await gate; return 'Файл о другой компании: ИНН 1.' } })
+    const selecting = t.flow.select(xlsx(COMPANY_NAME))
+    await tick()
+    assert.equal(t.op().phase, 'checking')
+    t.session.userId = 'user-2'
+    release()
+    await selecting
+    await tick()
+    assert.equal(t.op().phase, 'stopped')
+    assert.equal(t.op().message, STOP_TEXT)
+    assert.equal(t.server.calls.upload.length, 0)
+  })
+
+  it('Несуществующая дата в имени карточки компании — отказ без отправки (текст называет оба вида имён)', async () => {
+    const t = setup({ precheck: () => null })
+    await t.pick(xlsx('ООО_Вымышленная_компания-1990000000012-2026-02-30.xlsx'))
+    assert.equal(t.op().phase, 'invalid')
+    assert.match(t.op().message, /несуществующая дата.*Мои_контрагенты.*ОГРН/)
+    assert.equal(t.server.calls.upload.length, 0)
   })
 })

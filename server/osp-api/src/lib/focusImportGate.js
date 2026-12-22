@@ -8,7 +8,7 @@
 //   1. флаг OSP_FOCUS_IMPORT=1 (по умолчанию выключено) и
 //   2. граница выпуска закрепляет защиту колонок: в файле required-capabilities, лежащем рядом с файлом-переключателем
 //      OSP_DB_READONLY_FILE (в контейнере /var/lib/osp-api/required-capabilities, каталог state/ выкладки), есть строка с именем
-//      GUARD_CAPABILITY (counterparty-focus-guard; deploy/docker/README.md). Без OSP_DB_READONLY_FILE путь задаёт
+//      GUARD_CAPABILITY (сейчас counterparty-focus-guard-2; deploy/docker/README.md). Без OSP_DB_READONLY_FILE путь задаёт
 //      OSP_FOCUS_CAPABILITIES_FILE (разработка и тесты), иначе импорт выключен.
 // Нет файла, он не читается или повреждён, нужной строки нет — «не закреплено»: образ выложен без защиты или владелец её не
 // закрепил, и первый импорт отдал бы старому образу данные Фокуса через шлюз. Ошибка чтения никогда не превращается в «закреплено».

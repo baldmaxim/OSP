@@ -5,6 +5,8 @@
 // структурное клонирование IPC), пределы — первым аргументом (JSON), окружение пустое, а результат уходит порциями
 // по IPC — родитель сам считает размер сообщений и снимает процесс, как только предел превышен (чужим словам не верит).
 //
+// Аргументы: [2] — пределы (JSON); «--report-date=ГГГГ-ММ-ДД» — дата отчёта задания (окно арбитража детальной выгрузки).
+//
 // Сообщения родителю: { k: 'head', head } → { k: 'rows', rows } … → { k: 'end' }
 // либо { k: 'fail', result } (ошибка файла). Содержимое ячеек в stderr и в тексты ошибок не попадает.
 import fs from 'node:fs'
@@ -36,13 +38,15 @@ async function readInput(maxBytes) {
 
 async function main() {
   const limits = resolveLimits(JSON.parse(process.argv[2] || '{}'))
+  const reportArg = process.argv.slice(3).find((a) => a.startsWith('--report-date='))
+  const reportDate = reportArg ? reportArg.slice('--report-date='.length) : undefined
   const input = await readInput(limits.fileBytes)
   let result
   if (input === null) {
     result = fileError('zip_limit', 'размер файла больше предела')
   } else {
     try {
-      result = await parseFocusWorkbook(input, { limits })
+      result = await parseFocusWorkbook(input, { limits, reportDate })
     } catch {
       result = fileError('parse_crashed', 'внутренняя ошибка разбора')
     }

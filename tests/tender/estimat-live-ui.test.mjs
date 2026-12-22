@@ -283,6 +283,31 @@ describe('Живые ВОР: настоящий экран сотрудника'
     }finally{await plain.close()}
   })
 
+  it('последний выпуск прежнего образца: подпись «сформируйте новый выпуск», кнопка основная; после выпуска книги EstiMat подписи нет',async()=>{
+    const legacy='Выпуск №1 — книга ОСП прежнего образца. Сформируйте новый выпуск и опубликуйте его, чтобы участники получили книгу EstiMat.'
+    const {page,errors,close}=await open()
+    try{
+      await waitCard(page)
+      await status(page,'source').getByText(legacy,{exact:true}).waitFor()
+      assert.equal(await status(page,'source').getByText(legacy,{exact:true}).isVisible(),true)
+      assert.match(await btn(page,'Сформировать выпуск').getAttribute('class'),/\bbtn-primary\b/)
+      await btn(page,markViewed).click();await waitAction(page,'/acknowledge')
+      await btn(page,'Сформировать выпуск').click();await waitAction(page,'/releases')
+      await card(page).getByText('Выпуск №2',{exact:true}).waitFor()
+      await status(page,'source').getByText('Совпадает с выпуском №2',{exact:true}).waitFor()
+      assert.equal(await card(page).locator('.lv-release-legacy').count(),0,'новый выпуск — книга EstiMat')
+      assert.match(await btn(page,'Сформировать выпуск').getAttribute('class'),/\bbtn-secondary\b/)
+      assert.deepEqual(errors,[])
+    }finally{await close()}
+    const book=await open({extra:'&generator=estimat-book-1'})
+    try{
+      await waitCard(book.page)
+      await btn(book.page,'Сформировать выпуск').waitFor()
+      assert.equal(await card(book.page).locator('.lv-release-legacy').count(),0,'последний выпуск — книга EstiMat: подписи нет')
+      assert.deepEqual(book.errors,[])
+    }finally{await book.close()}
+  })
+
   it('история выпусков: у книги EstiMat — подпись «Книга EstiMat» и подсказка о шапке на дату выпуска; у прежних выпусков подписи нет',async()=>{
     const book=await open({extra:'&generator=estimat-book-1'})
     try{
