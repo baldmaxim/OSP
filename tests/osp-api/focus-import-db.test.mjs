@@ -1864,7 +1864,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.deepEqual(skipsOf(conflict.job), ['1:same_date_conflict'])
     })
 
-    it('report_older и unchanged не трогают сведения; детальная новее заменяет их целиком (без слияния со старыми)', async () => {
+    it('report_older не затирает более новые сведения; детальная новее заменяет их целиком (без слияния со старыми)', async () => {
       const ctx = makeFocus()
       const card = await seedCard()
       await company(ctx, card.inn, { date: '2026-12-10', details: detailsOf({ lists: ['Список А'] }) })
@@ -1875,6 +1875,97 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.equal(newer.job.result.updated, 1)
       const row = await cardRow(card.id)
       assert.deepEqual(row.focus_details, { version: 1, warnings: ['только новое'], reportDate: '2026-12-12' })
+    })
+
+    it('отчёт карточки новее файла (реестр от 11.12, файл компании от 10.12): отчёт не меняется, сведения записываются отдельным UPDATE со своей датой; журнал без значений; версия карточки сдвигается', async () => {
+      const texts = []
+      const ctx = makeFocus({ db: hookedDb((t) => { texts.push(t) }) })
+      const card = await seedCard()
+      await registry(ctx, card.inn, { date: '2026-12-11', over: { fullName: 'Общество «Реестр»' } })
+      const before = await cardRow(card.id)
+      assert.equal(before.report_date_text, '2026-12-11')
+      assert.equal(before.focus_details, null)
+      texts.length = 0
+      const { job } = await company(ctx, card.inn, { date: '2026-12-10', details: detailsOf({ lists: ['Метка-детальной'] }) })
+      assert.equal(job.status, 'succeeded')
+      assert.deepEqual([job.result.rows, job.result.updated, job.result.unchanged, job.result.skipped, job.result.detailsUpdated], [1, 0, 0, 1, 1])
+      assert.deepEqual(job.result.codes, { report_older: 1 })
+      assert.deepEqual(skipsOf(job), ['1:report_older'], 'причина по стандартному блоку остаётся в итоге')
+      const after = await cardRow(card.id)
+      assert.deepEqual(after.focus_details, { ...detailsOf({ lists: ['Метка-детальной'] }), reportDate: '2026-12-10' }, 'сведения — со своей датой, а не с датой отчёта карточки')
+      assert.deepEqual(after.focus_data, before.focus_data, 'отчёт не тронут')
+      assert.equal(after.report_date_text, before.report_date_text)
+      assert.equal(after.focus_imported_at.getTime(), before.focus_imported_at.getTime())
+      assert.equal(after.ogrn, before.ogrn)
+      assert.equal(after.full_name, before.full_name)
+      assert.ok(after.updated_at.getTime() > before.updated_at.getTime(), 'версия карточки сдвинулась: вкладка перечитает отчёт')
+      const writes = texts.filter((t) => /^\s*update public\.counterparties/i.test(t))
+      assert.equal(writes.length, 1, 'один пакетный UPDATE — одних сведений')
+      const set = writes[0].slice(writes[0].search(/\bset\b/i), writes[0].search(/\bfrom\b/i))
+      assert.match(set, /focus_details/)
+      assert.doesNotMatch(set, /focus_data|focus_report_date|focus_imported_at|ogrn|full_name|\binn\b|\bkpp\b/)
+      const audit = (await q(`select changes::text as t from osp_private.data_audit_log where table_name = 'counterparties' and row_id = $1 and op = 'UPDATE' order by id desc limit 1`, [card.id]))[0].t
+      assert.ok(!audit.includes('Метка-детальной') && !audit.includes('Иванов Иван Иванович'), 'значения сведений в журнале базы не светятся')
+    })
+
+    it('сведения со своей датой: старше файла — обновляются, те же — не пишутся (карточка не трогается), новее файла — не затираются, иные при той же дате — обновляются; при unchanged и same_date_conflict тоже', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard()
+      await registry(ctx, card.inn, { date: '2026-12-15' })
+      const A = detailsOf({ lists: ['А'] })
+      const B = detailsOf({ lists: ['Б'] })
+      // нет сведений → записать (отчёт новее)
+      const first = await company(ctx, card.inn, { date: '2026-12-10', details: A })
+      assert.equal(first.job.result.detailsUpdated, 1)
+      assert.deepEqual((await cardRow(card.id)).focus_details, { ...A, reportDate: '2026-12-10' })
+      // те же сведения той же даты → нет записи, нет detailsUpdated, версия карточки прежняя
+      const stamp = (await cardRow(card.id)).updated_at.getTime()
+      const same = await company(ctx, card.inn, { date: '2026-12-10', details: A, name: 'повтор-1999000000001-2026-12-10.xlsx' })
+      assert.equal(same.job.result.detailsUpdated, undefined)
+      assert.equal((await cardRow(card.id)).updated_at.getTime(), stamp, 'карточка не записывалась')
+      // сведения старше файла (файл от 12.12) → заменяются целиком
+      const newer = await company(ctx, card.inn, { date: '2026-12-12', details: B, name: 'новее-1999000000001-2026-12-12.xlsx' })
+      assert.equal(newer.job.result.detailsUpdated, 1)
+      assert.deepEqual((await cardRow(card.id)).focus_details, { ...B, reportDate: '2026-12-12' })
+      // файл старше сохранённых сведений → не затирает
+      const older = await company(ctx, card.inn, { date: '2026-12-11', details: A, name: 'старше-1999000000001-2026-12-11.xlsx' })
+      assert.equal(older.job.result.detailsUpdated, undefined)
+      assert.equal((await cardRow(card.id)).focus_details.reportDate, '2026-12-12')
+      assert.deepEqual((await cardRow(card.id)).focus_details.lists, ['Б'])
+      // та же дата (12.12), иные сведения → обновляются
+      const changed = await company(ctx, card.inn, { date: '2026-12-12', details: A, name: 'иное-1999000000001-2026-12-12.xlsx' })
+      assert.equal(changed.job.result.detailsUpdated, 1)
+      assert.deepEqual((await cardRow(card.id)).focus_details.lists, ['А'])
+
+      // стандартный блок unchanged (та же дата, то же содержание): сведения иные → только сведения, строка остаётся «уже актуальной»
+      const other = await seedCard()
+      const full = await company(ctx, other.inn, { date: '2026-12-10', details: A })
+      assert.equal(full.job.result.updated, 1)
+      assert.equal(full.job.result.detailsUpdated, undefined, 'при записи отчёта сведения идут тем же UPDATE и отдельно не считаются')
+      const unchangedRow = await company(ctx, other.inn, { date: '2026-12-10', details: B, name: 'иные-1999000000001-2026-12-10.xlsx' })
+      assert.deepEqual([unchangedRow.job.result.updated, unchangedRow.job.result.unchanged, unchangedRow.job.result.skipped, unchangedRow.job.result.detailsUpdated], [0, 1, 0, 1])
+      assert.deepEqual((await cardRow(other.id)).focus_details.lists, ['Б'])
+      // стандартный блок same_date_conflict (иное содержание той же даты): конфликт в причинах, а сведения — иные → записаны
+      const conflict = await company(ctx, other.inn, { date: '2026-12-10', details: A, over: { values: { finance: { revenue: '2' } } }, name: 'конфликт-1999000000001-2026-12-10.xlsx' })
+      assert.deepEqual(skipsOf(conflict.job), ['1:same_date_conflict'])
+      assert.equal(conflict.job.result.detailsUpdated, 1)
+      const row = await cardRow(other.id)
+      assert.deepEqual(row.focus_details.lists, ['А'])
+      assert.equal(row.focus_data.finance.revenue, '1500000', 'отчёт при конфликте не менялся')
+    })
+
+    it('прочие причины пропуска и реестровая выгрузка сведений не пишут: нет карточки, расхождение КПП, реестровая выгрузка новее файла компании', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard({ kpp: '770201001' })
+      await registry(ctx, card.inn, { date: '2026-12-11' })
+      const kpp = await company(ctx, card.inn, { date: '2026-12-10', over: { kpp: '770101001' } })
+      assert.deepEqual(skipsOf(kpp.job), ['1:kpp_mismatch'])
+      assert.equal(kpp.job.result.detailsUpdated, undefined)
+      const missing = await company(ctx, nextInn())
+      assert.deepEqual(skipsOf(missing.job), ['1:card_not_found'])
+      const reg = await registry(ctx, card.inn, { date: '2026-12-10' })
+      assert.deepEqual(skipsOf(reg.job), ['2:report_older'])
+      assert.equal((await cardRow(card.id)).focus_details, null)
     })
 
     it('несколько карточек в одном пакете (одна детальная = одна строка): сведения попадают в свою карточку; чужие карточки не затронуты', async () => {

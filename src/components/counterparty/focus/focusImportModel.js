@@ -324,7 +324,15 @@ export function successNote(result) {
   const updated = Number(result?.updated) || 0
   const unchanged = Number(result?.unchanged) || 0
   const skipped = Number(result?.skipped) || 0
-  if (updated > 0) return { tone: 'success', text: `Отчёты Контур.Фокуса обновлены в карточках: ${updated}.` }
+  // Расширенные сведения детальной выгрузки пишутся со своей датой и без отчёта карточки (в ней отчёт новее файла или совпал с ним).
+  const detailsUpdated = Number(result?.detailsUpdated) || 0
+  if (updated > 0) {
+    const details = detailsUpdated > 0 ? ` Расширенные сведения обновлены в карточках: ${detailsUpdated}.` : ''
+    return { tone: 'success', text: `Отчёты Контур.Фокуса обновлены в карточках: ${updated}.${details}` }
+  }
+  if (detailsUpdated > 0) {
+    return { tone: 'success', text: `Расширенные сведения обновлены в карточках: ${detailsUpdated}. Отчёт карточки не менялся: в ней уже есть отчёт той же или более поздней даты.` }
+  }
   if (unchanged > 0 && skipped === 0) return { tone: 'neutral', text: 'Файл обработан без ошибок, изменений нет: во всех найденных карточках уже есть такой отчёт.' }
   return { tone: 'warning', text: 'Файл прочитан без ошибок, но ни одна карточка не обновлена. Причины пропуска строк — ниже; файл менять не нужно, если строки не относятся к реестру.' }
 }

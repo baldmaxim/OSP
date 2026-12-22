@@ -219,7 +219,7 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
   async function applyJob(job, parsed) {
     try {
       const res = await applyWithRetries(job, parsed)
-      logger.info({ job: job.id, outcome: res.outcome, ...(res.counts ? { rows: res.counts.rows, updated: res.counts.updated, unchanged: res.counts.unchanged, skipped: res.counts.skippedRows } : { code: res.code }) },
+      logger.info({ job: job.id, outcome: res.outcome, ...(res.counts ? { rows: res.counts.rows, updated: res.counts.updated, unchanged: res.counts.unchanged, skipped: res.counts.skippedRows, ...(res.counts.detailsUpdated ? { detailsUpdated: res.counts.detailsUpdated } : {}) } : { code: res.code }) },
         'focus import: задание завершено')
       return res.outcome
     } catch (err) {

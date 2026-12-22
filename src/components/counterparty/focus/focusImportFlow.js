@@ -177,7 +177,7 @@ export function createImportFlow({
       storeOf(op).update(op.fingerprint, { finished: job.status })
       settle(op)
       emit()
-      if (job.status === 'succeeded' && Number(job.result?.updated) > 0 && !op.applied) {
+      if (job.status === 'succeeded' && (Number(job.result?.updated) > 0 || Number(job.result?.detailsUpdated) > 0) && !op.applied) {
         op.applied = true
         onApplied()
       }

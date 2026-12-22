@@ -697,6 +697,13 @@ describe('Импорт Контур.Фокуса: итог', () => {
     assert.deepEqual(t.server.calls.get.slice(-2).map((call) => [call.after, call.limit]), [['100', '100'], ['200', '100']])
   })
 
+  it('Итог «сведения записаны без отчёта» (detailsUpdated > 0, updated = 0) обновляет открытую вкладку один раз: версия карточки сдвинулась', async () => {
+    const t = setup()
+    await finished(t, { result: { rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 1, codes: { report_older: 1 }, skipsTruncated: false }, skips: [{ row: 1, code: 'report_older', field: null }] })
+    assert.equal(t.op().phase, 'succeeded')
+    assert.equal(t.applied.length, 1, 'сведения изменили карточку — вкладка перечитывается')
+  })
+
   it('Ошибка файла (failed): итог без результата, код — пояснение; «успех с нулём» и «ошибка» — разные фазы', async () => {
     const t = setup()
     await finished(t, { steps: ['queued', 'failed'], errorCode: 'header_missing' })

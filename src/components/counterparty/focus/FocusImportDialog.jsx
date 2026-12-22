@@ -84,6 +84,8 @@ function Counters({ result }) {
     ['Обновлено карточек', result.updated, Number(result.updated) > 0 ? 'is-good' : ''],
     ['Уже актуальны', result.unchanged, ''],
     ['Пропущено строк', result.skipped, Number(result.skipped) > 0 ? 'is-warn' : ''],
+    // Только у детальной выгрузки, когда сведения записаны без отчёта карточки (в ней отчёт новее файла или совпал с ним).
+    ...(Number(result.detailsUpdated) > 0 ? [['Сведения обновлены без отчёта', result.detailsUpdated, 'is-good']] : []),
   ]
   return (
     <dl className="cpfi-counters" data-testid="focus-import-counters">
