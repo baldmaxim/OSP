@@ -43,7 +43,15 @@ const labelOf = () => {
 }
 
 const GUARD = 'counterparty-focus-guard'
-const FOCUS_COLUMNS = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
+// Вторая версия защиты (20270405): к пяти колонкам отчёта добавлена focus_details — прежний образ её в protected не знает.
+const GUARD_2 = 'counterparty-focus-guard-2'
+const FOCUS_COLUMNS_V1 = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
+const FOCUS_COLUMNS = [...FOCUS_COLUMNS_V1, 'focus_details']
+// Колонки, которые обязана закрывать защита, объявленная меткой образа: первое имя — пять, `-2` — шесть; метка пуста — ничего не обещает.
+const declaredColumns = () => {
+  const names = (labelOf().value ?? '').split(',').map((x) => x.trim())
+  return names.includes(GUARD_2) ? FOCUS_COLUMNS : names.includes(GUARD) ? FOCUS_COLUMNS_V1 : []
+}
 const A = 'aaaaaaaaaaaa'
 const B = 'bbbbbbbbbbbb'
 const C = 'cccccccccccc'
@@ -688,18 +696,46 @@ describe('deploy.sh: нижняя граница возможностей вып
       assert.ok(labelOf().value.split(',').map((x) => x.trim()).includes(literal), 'метка образа объявляет имя, которое закрепляет шаг 2 порядка для владельца')
     })
 
-    it('пока метка объявляет counterparty-focus-guard, шлюз /api/db закрывает у counterparties все пять колонок и подключён к маршрутам', async () => {
-      const { value } = labelOf()
-      if (!value?.split(',').map((s) => s.trim()).includes(GUARD)) return // возможность не объявлена — подкреплять нечем
+    // Расширенные сведения (20270405): колонка focus_details. Прежний образ (список protected из пяти колонок) её не знает: явное имя в select, фильтре и теле записи он пропускает
+    // (только «*» её не раскрывает), поэтому защита повышена до -2, а migrate не применяет 20270405 без -2 в границе. Тест держит эту цепочку целиком.
+    it('focus_details: пока колонка в protected, метка объявляет -2, GUARD_CAPABILITY не ниже -2, а migrate закрепляет -2 для 20270405; прежний список колонку пропускал бы', async () => {
+      const mod = await import(pathToFileURL(path.join(GATEWAY_DIR, 'lib', 'dbProtectedColumns.js')).href)
+      const raw = JSON.parse(fs.readFileSync(path.join(GATEWAY_DIR, 'data', 'db-protected-columns.json'), 'utf8')).tables.counterparties
+      assert.ok(raw.protected.includes('focus_details'), 'focus_details — в protected')
+      assert.ok(!raw.columns.includes('focus_details'), 'и не в перечне «*»')
+      const names = labelOf().value.split(',').map((x) => x.trim())
+      assert.ok(names.includes(GUARD_2), `метка объявляет ${GUARD_2}: ${names}`)
+      assert.ok(Number(/-(\d+)$/.exec(mod.GUARD_CAPABILITY)?.[1] ?? 1) >= 2, `GUARD_CAPABILITY (${mod.GUARD_CAPABILITY}) не ниже -2`)
+      // Прежний список (до 20270405): колонка не закрыта — это и есть обход, ради которого имя повышено.
+      const old = mod.validateProtectedColumns({ tables: { counterparties: { protected: FOCUS_COLUMNS_V1, columns: raw.columns } } })
+      const rawQuery = 'select=id,focus_details&focus_details=not.is.null'
+      const asOld = mod.guardQuery(old, { kind: 'table', name: 'counterparties', method: 'GET', rawQuery })
+      assert.deepEqual(asOld, { rawQuery }, 'прежний образ пропускает чтение и фильтр по focus_details')
+      assert.equal(mod.guardBody(old, { kind: 'table', name: 'counterparties', method: 'PATCH', body: Buffer.from('{"focus_details":{}}'), contentType: 'application/json' }), null, 'и запись')
+      const asNew = mod.guardQuery(mod.loadProtectedColumns(), { kind: 'table', name: 'counterparties', method: 'GET', rawQuery })
+      assert.ok(asNew.denied, 'нынешний список колонку закрывает')
+      // migrate: вторая пара «миграция → имя» в scripts/deploy-server.sh — литералы, как и первая.
+      const server = fs.readFileSync(path.join(ROOT, 'scripts', 'deploy-server.sh'), 'utf8')
+      const migration = /^GUARDED_MIGRATION_2=(\S+)$/m.exec(server)?.[1]
+      const capability = /^GUARDED_CAPABILITY_2=(\S+)$/m.exec(server)?.[1]
+      assert.equal(capability, GUARD_2, 'для 20270405 migrate требует -2')
+      assert.ok(migration && fs.existsSync(path.join(ROOT, 'migration', 'yandex', `${migration}.sql`)), `GUARDED_MIGRATION_2 (${migration}) — существующая миграция`)
+      assert.match(fs.readFileSync(path.join(ROOT, 'migration', 'yandex', `${migration}.sql`), 'utf8'), /ADD COLUMN IF NOT EXISTS focus_details\b/, 'именно она добавляет focus_details')
+      assert.ok(names.includes(capability), 'метка образа объявляет имя, которое закрепляет migrate')
+    })
+
+    it('пока метка объявляет counterparty-focus-guard (-2), шлюз /api/db закрывает у counterparties все пять (шесть) колонок и подключён к маршрутам', async () => {
+      const columns = declaredColumns()
+      if (columns.length === 0) return // возможность не объявлена — подкреплять нечем
       const dataFile = path.join(GATEWAY_DIR, 'data', 'db-protected-columns.json')
       const listed = JSON.parse(fs.readFileSync(dataFile, 'utf8')).tables?.counterparties?.protected ?? []
-      assert.deepEqual(FOCUS_COLUMNS.filter((c) => !listed.includes(c)), [], 'в db-protected-columns.json у counterparties не закрыты колонки Фокуса, а образ объявляет защиту')
+      assert.deepEqual(columns.filter((c) => !listed.includes(c)), [], 'в db-protected-columns.json у counterparties не закрыты колонки Фокуса, а образ объявляет защиту')
       // Загруженная конфигурация и разбор запроса: колонка в select и в теле записи закрыта, «*» не раскрывается в неё.
       const mod = await import(pathToFileURL(path.join(GATEWAY_DIR, 'lib', 'dbProtectedColumns.js')).href)
       const cfg = mod.loadProtectedColumns()
       const table = cfg.tables.get('counterparties')
       assert.ok(table, 'таблица counterparties в загруженной конфигурации')
-      for (const column of FOCUS_COLUMNS) {
+      for (const column of columns) {
         assert.ok(table.protected.has(column) && !table.columns.includes(column), `${column}: защищена и не входит в перечень «*»`)
         const q = mod.guardQuery(cfg, { kind: 'table', name: 'counterparties', method: 'GET', rawQuery: `select=id,${column}` })
         assert.ok(q.denied || q.error, `${column}: запрос с колонкой в select закрыт`)
@@ -707,7 +743,7 @@ describe('deploy.sh: нижняя граница возможностей вып
         assert.ok(body, `${column}: запись колонки закрыта`)
       }
       const star = mod.guardQuery(cfg, { kind: 'table', name: 'counterparties', method: 'GET', rawQuery: 'select=*' })
-      for (const column of FOCUS_COLUMNS) assert.ok(!new URLSearchParams(star.rawQuery).get('select').split(',').includes(column), `«*» не раскрывается в ${column}`)
+      for (const column of columns) assert.ok(!new URLSearchParams(star.rawQuery).get('select').split(',').includes(column), `«*» не раскрывается в ${column}`)
       // Маршрут действительно вызывает охрану (по импорту и вызовам, без комментариев).
       const gateway = fs.readFileSync(path.join(GATEWAY_DIR, 'routes', 'dbGateway.js'), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n')
       assert.match(gateway, /import\s*\{[^}]*\bguardQuery\b[^}]*\}\s*from\s*'\.\.\/lib\/dbProtectedColumns\.js'/, 'dbGateway.js импортирует guardQuery')
@@ -728,6 +764,7 @@ describe('deploy.sh: нижняя граница возможностей вып
       created_at: null, updated_at: null, website: null, work_type: null, status: 'active', notes: null, department: null, deleted_at: null,
       vat_rate: null, vat_exempt: false, registered_via: null, registered_at: null, counterparty_number: 1,
       focus_data: { company: { status: 'active' } }, focus_report_date: '2026-12-01', focus_imported_at: '2026-12-02T00:00:00+03:00', ogrn: '1111', full_name: 'ООО «Полное имя»',
+      focus_details: { version: 1, reportDate: '2026-12-01', contacts: { phones: ['+70000000001'] } },
     }
     // Ответ PostgREST по select: «*» — все колонки таблицы, имя — колонка, «связь(…)» — вложенная строка; остальное (псевдонимы, подсказки) — не нужно.
     const project = (scalars, embeds, select) => {
@@ -793,8 +830,9 @@ describe('deploy.sh: нижняя граница возможностей вып
     })
     after(async () => { await app?.close() })
 
-    it('select=*, запрос без select и вложенное counterparties(*): ответ — без пяти колонок, у администратора и у сотрудника', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
-      if (!labelOf().value?.split(',').map((x) => x.trim()).includes(GUARD)) return // возможность не объявлена — подкреплять нечем
+    it('select=*, запрос без select и вложенное counterparties(*): ответ — без колонок Фокуса (пяти, с -2 — шести), у администратора и у сотрудника', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
+      const hidden = declaredColumns()
+      if (hidden.length === 0) return // возможность не объявлена — подкреплять нечем
       for (const who of ['admin', 'employee']) {
         for (const [url, pick] of [
           ['/api/db/counterparties?select=*', (rows) => rows[0]],
@@ -808,19 +846,20 @@ describe('deploy.sh: нижняя граница возможностей вып
           assert.equal(res.statusCode, 200, `${who}: ${url} → ${res.body}`)
           const row = pick(res.json())
           assert.ok(row && row.id, `${who}: ${url}: строка контрагента есть`)
-          assert.deepEqual(FOCUS_COLUMNS.filter((c) => c in row), [], `${who}: ${url}: в ответе нет колонок Фокуса`)
+          assert.deepEqual(hidden.filter((c) => c in row), [], `${who}: ${url}: в ответе нет колонок Фокуса`)
           assert.equal(row.name, 'Вымышленный подрядчик', 'обычные колонки на месте')
           assert.equal(seen.length, 1)
-          assert.ok(FOCUS_COLUMNS.every((c) => !urlOf(seen[0]).split(/[,&(=)]/).includes(c)), `${who}: ${url}: в PostgREST ушёл перечень без колонок Фокуса (${urlOf(seen[0])})`)
+          assert.ok(hidden.every((c) => !urlOf(seen[0]).split(/[,&(=)]/).includes(c)), `${who}: ${url}: в PostgREST ушёл перечень без колонок Фокуса (${urlOf(seen[0])})`)
         }
       }
     })
 
     it('колонка в select, фильтре, порядке (в том числе по связи под псевдонимом) и в теле записи — отказ до PostgREST; ответ записи — без колонок', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
-      if (!labelOf().value?.split(',').map((x) => x.trim()).includes(GUARD)) return
+      const hidden = declaredColumns()
+      if (hidden.length === 0) return
       seen.length = 0
       for (const who of ['admin', 'employee']) {
-        for (const column of FOCUS_COLUMNS) {
+        for (const column of hidden) {
           for (const url of [
             `/api/db/counterparties?select=id,${column}`, `/api/db/counterparties?select=id&${column}=not.is.null`, `/api/db/counterparties?select=id&order=${column}.desc`,
             `/api/db/tenders?select=id,counterparties(${column})`,
@@ -844,7 +883,7 @@ describe('deploy.sh: нижняя граница возможностей вып
       // Обычная запись проходит, а её ответ с представлением — перечень без колонок Фокуса.
       const res = await call('employee', 'PATCH', '/api/db/counterparties?id=eq.c0000000-0000-4000-8000-000000000001', { body: { notes: 'правка' }, headers: { prefer: 'return=representation' } })
       assert.equal(res.statusCode, 200, res.body)
-      assert.deepEqual(FOCUS_COLUMNS.filter((c) => c in res.json()[0]), [])
+      assert.deepEqual(hidden.filter((c) => c in res.json()[0]), [])
       assert.equal(seen.length, 1)
     })
   })

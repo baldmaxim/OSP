@@ -17,7 +17,11 @@
 //   • семейство ключей «Контрагенты»: допустимые подмножества, смешение, source = 'env', смена семейства, прежние семейства (в том числе «Тендеры» 20270328);
 //     статический сторож: последние миграции с api_keys_scopes_check и триггерной функцией семейств содержат права всех прежних;
 //   • откаты: порядок (сначала ключи), отказ при каждом виде данных отдельно, чистая схема — прежние определения функции журнала,
-//     триггеров и ограничения ключей совпадают с теми, что были до наката; повторный накат после отката.
+//     триггеров и ограничения ключей совпадают с теми, что были до наката; повторный накат после отката;
+//   • 20270405_counterparty_focus_details (расширенные сведения детальной выгрузки; накатывается ПОСЛЕ 20270401 в конце набора): колонка и CHECK формы
+//     (NULL, объект с version и reportDate; размер — в байтах текста jsonb, предел 262144), очистка при смене ИНН и КПП, скрытие значений в журнале базы,
+//     права как у focus_data, проверки (в том числе единственное расхождение прежней проверки 20270401 — перечень скрытых столбцов журнала),
+//     откат (отказ при данных, возврат к состоянию 20270401, порядок: 20270330 не откатывается при существующей колонке), повторный накат.
 // Нужны Docker и psql. Организации, ИНН (с верными контрольными цифрами), люди, ключи и файлы вымышлены.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -31,6 +35,8 @@ import { startFocusBaseStand } from './lib/focus-stand.mjs'
 
 const FOCUS = '20270330_counterparty_focus'
 const KEYS = '20270331_api_keys_counterparties'
+const USER_JOBS = '20270401_counterparty_focus_user_jobs'
+const DETAILS = '20270405_counterparty_focus_details'
 const file = (...p) => path.join(ROOT, ...p)
 const read = (p) => fs.readFileSync(p, 'utf8')
 const stripComments = (text) => text.replace(/--.*$/gm, '')
@@ -43,6 +49,12 @@ const F = {
   keysCheck: file('migration', 'yandex', `${KEYS}.check.sql`),
   keysBackup: file('migration', 'backup', 'checks', `${KEYS}.sql`),
   keysRollback: file('migration', 'rollback', `${KEYS}_rollback.sql`),
+  userJobs: file('migration', 'yandex', `${USER_JOBS}.sql`),
+  userJobsCheck: file('migration', 'yandex', `${USER_JOBS}.check.sql`),
+  details: file('migration', 'yandex', `${DETAILS}.sql`),
+  detailsCheck: file('migration', 'yandex', `${DETAILS}.check.sql`),
+  detailsBackup: file('migration', 'backup', 'checks', `${DETAILS}.sql`),
+  detailsRollback: file('migration', 'rollback', `${DETAILS}_rollback.sql`),
 }
 const FOCUS_COLUMNS = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
 const SCOPES = ['counterparties_read', 'counterparties_focus_read', 'counterparties_focus_import']
@@ -111,6 +123,32 @@ describe('Контур.Фокус, схема: файлы миграций, пр
     }
     // Порядок отката: откат 20270330 отказывает, пока ограничение ключей допускает «Контрагентов».
     assert.match(read(F.focusRollback), /сначала выполните откат 20270331_api_keys_counterparties/)
+  })
+
+  it('20270405: миграция, проверка и откат — только Яндекс, чистый SQL; проверка совпадает с проверкой для копий и только читает; откат — с блокировкой и отказом; откат 20270330 знает порядок', () => {
+    const code = stripComments(read(F.details))
+    assert.doesNotMatch(code, /^\s*(begin|commit|rollback|start\s+transaction|savepoint)\s*(transaction|work)?\s*;/im)
+    assert.doesNotMatch(code, /^\s*\\/m)
+    assert.doesNotMatch(code, /concurrently/i)
+    assert.doesNotMatch(code, /\b(to|from)\s+(public\s*,\s*)?(anon|authenticated|service_role)\b/i)
+    assert.doesNotMatch(code, /\b(GRANT|REVOKE)\b/, 'выдач нет: права колонки — как у focus_data (наследуются от таблицы)')
+    assert.doesNotMatch(read(F.details), /^--\s*osp:allow\b/m, 'запись в список шлюза')
+    assert.doesNotMatch(code, /DROP[^;]*\bCASCADE\b/i)
+    assert.equal(fs.existsSync(file('supabase', 'migrations', `${DETAILS}.sql`)), false, 'Supabase-варианта нет (только Яндекс)')
+    const same = [file('migration', 'yandex'), file('supabase', 'migrations'), file('migration', 'rollback'), file('migration', 'backup', 'checks')]
+      .flatMap((dir) => fs.readdirSync(dir)).filter((f) => f.startsWith(DETAILS.slice(0, 8)))
+    assert.deepEqual(same.sort(), [`${DETAILS}.check.sql`, `${DETAILS}.sql`, `${DETAILS}.sql`, `${DETAILS}_rollback.sql`].sort(), 'дата свободна во всех линиях')
+    assert.equal(read(F.detailsCheck), read(F.detailsBackup))
+    const check = stripComments(read(F.detailsBackup)).replace(/'(?:[^']|'')*'/g, "''").toLowerCase()
+    assert.doesNotMatch(check, /\b(insert|update|delete|create|alter|drop|truncate|grant|revoke)\b/)
+    const rb = stripComments(read(F.detailsRollback))
+    assert.doesNotMatch(rb, /\bCASCADE\b|\bTRUNCATE\b/i)
+    assert.match(rb, /^BEGIN;/m)
+    assert.match(rb, /^COMMIT;/m)
+    assert.match(rb, /ACCESS EXCLUSIVE MODE/)
+    assert.match(rb, /RAISE EXCEPTION 'Откат запрещён/)
+    // Откат 20270330 при существующей колонке focus_details вернул бы триггер журнала без списка исключений и открыл бы значения в журнале.
+    assert.match(read(F.focusRollback), /Откат запрещён: к карточкам добавлена колонка focus_details миграцией 20270405_counterparty_focus_details; сначала выполните её откат/)
   })
 
   it('семейства ключей: последняя миграция ограничения и триггерной функции содержит права всех прежних (чужая ветка не выкинет семейство молча)', () => {
@@ -818,5 +856,294 @@ describe('Контур.Фокус, схема: миграции на слепк�
     seed.reported(again)
     internal(`UPDATE public.counterparties SET inn = ${lit(inn10('770400004'))} WHERE id = ${lit(again)}`)
     assert.deepEqual(focusOf(again), EMPTY)
+  })
+
+  // ── 20270405: расширенные сведения (focus_details) ───────────────────────────────────────────────────────────────────────────────
+  // Миграция накатывается в производственном порядке — после 20270401 (на стенде к этому моменту накачены 20270330 и 20270331). Тесты ниже идут подряд
+  // и делят состояние: накат → колонка и форма → очистка → журнал → откат → повторный накат.
+  const details = (mark, over = {}) => ({
+    version: 1, reportDate: '2026-12-01',
+    contacts: { address: mark, phones: ['+70000000000'] },
+    heads: [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: inn10('770500001') }],
+    ...over,
+  })
+  const detailsDefs = () => ({
+    ...defs(),
+    invalidate: sql(`select pg_get_functiondef('osp_private.counterparties_focus_invalidate()'::regprocedure)`),
+    invalidateTrigger: sql(`select pg_get_triggerdef(oid) from pg_trigger where tgname = 'counterparties_focus_invalidate' and not tgisinternal`),
+    shape: sql(`select coalesce(string_agg(pg_get_constraintdef(oid), ''), 'нет') from pg_constraint where conrelid = 'public.counterparties'::regclass and conname = 'counterparties_focus_details_shape'`),
+    columns: sql(`select string_agg(attname, ',' order by attnum) from pg_attribute where attrelid = 'public.counterparties'::regclass and attnum > 0 and not attisdropped`),
+  })
+  const putDetails = (id, value) => internal(`UPDATE public.counterparties SET focus_details = ${value === null ? 'NULL' : jlit(value)} WHERE id = ${lit(id)}`)
+  const stateOf = (id) => internalJson(`select jsonb_build_object('data', focus_data is not null, 'details', focus_details is not null, 'ogrn', ogrn, 'full_name', full_name)
+    from public.counterparties where id = ${lit(id)}`)
+
+  it('20270405: проверки до — FAIL без ошибки; накат поверх 20270401 — проверки только OK при любом search_path, повтор безопасен, карточки и отчёты не тронуты; права как у focus_data', () => {
+    // До миграций 20270401 и 20270405 проверка 20270405 отвечает FAIL (колонки нет), а не ошибкой.
+    for (const out of [fileOut(F.detailsCheck), fileOut(F.detailsBackup)]) {
+      assert.ok(lines(out).every((l) => /^(OK|FAIL) /.test(l)), out)
+      assert.match(out, /^FAIL /m, out)
+    }
+    psqlAt(db.port, null, { file: F.userJobs })
+    assert.equal(oks(fileOut(F.userJobsCheck)), 8, 'после 20270401 её проверка — все восемь OK')
+    assert.equal(fails(fileOut(F.detailsCheck)).length, 4, 'до 20270405 все четыре пункта красные (а не ошибка базы)')
+    const withReport = seed.counterparty({ name: 'ООО «Тест-Деталь-0»', inn: inn10('770500010'), kpp: '770501001' })
+    seed.reported(withReport, { mark: 'метка-до-20270405', ogrn: ogrn13('102770000020'), fullName: 'Полное имя до миграции' })
+    const cardBefore = card(withReport)
+    S.beforeDetails = detailsDefs()
+    psqlAt(db.port, null, { file: F.details })
+    for (const searchPath of ['public', '"$user", public', 'osp_private, public']) {
+      const out = must(`SET search_path = ${searchPath};\nSET application_name = 'osp:internal';\n${read(F.detailsCheck)}`).join('\n')
+      assert.doesNotMatch(out, /^FAIL/m, out)
+      assert.equal(oks(out), 4, out)
+    }
+    assert.doesNotMatch(fileOut(F.detailsBackup), /^FAIL/m)
+    assert.equal(oks(fileOut(F.detailsBackup)), 4)
+    // Прежняя проверка 20270401 описывает журнал с пятью исключёнными столбцами: единственный пункт, который теперь красный, — перечень аргументов триггера журнала.
+    const priorFails = fails(fileOut(F.userJobsCheck))
+    assert.equal(priorFails.length, 1, priorFails.join('\n'))
+    assert.match(priorFails[0], /^FAIL журнал базы: запись о карточке/)
+    // Повтор безопасен: определения не меняются, проверки те же.
+    const once = detailsDefs()
+    psqlAt(db.port, null, { file: F.details })
+    assert.deepEqual(detailsDefs(), once)
+    assert.equal(oks(fileOut(F.detailsCheck)), 4)
+    // Колонка — последняя в таблице, jsonb, без значения по умолчанию; существующие карточки и отчёты не тронуты.
+    assert.equal(once.columns, `${S.beforeDetails.columns},focus_details`)
+    assert.deepEqual(card(withReport), { ...cardBefore, focus_details: null })
+    assert.equal(sql(`select count(*) from public.counterparties where focus_details is not null`), '0')
+    // Права — как у focus_data: колонка наследует права таблицы, отдельных выдач у обеих нет.
+    assert.equal(sql(`select (select attacl from pg_attribute where attrelid = 'public.counterparties'::regclass and attname = 'focus_details') is null
+      and (select attacl from pg_attribute where attrelid = 'public.counterparties'::regclass and attname = 'focus_data') is null`), 't')
+    // Функция журнала не менялась (версия 20270401), триггеры других таблиц — как прежде, у контрагентов — шесть аргументов.
+    assert.equal(once.audit, S.beforeDetails.audit)
+    const other = (text) => text.split('\n').filter((l) => !l.startsWith('counterparties:')).join('\n')
+    assert.equal(other(once.auditTriggers), other(S.beforeDetails.auditTriggers))
+    assert.match(once.auditTriggers, /counterparties: .*data_audit_row\('focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name', 'focus_details'\)/)
+    assert.notEqual(once.invalidate, S.beforeDetails.invalidate)
+    assert.equal(once.invalidateTrigger, S.beforeDetails.invalidateTrigger, 'привязка триггера очистки не менялась')
+  })
+
+  it('focus_details: пусто либо объект с version и reportDate; не объект, без ключа, другой регистр ключа и больше 262144 байт (текст jsonb, а не знаки) — отказ; от focus_data не зависит', () => {
+    const cp = seed.counterparty({ inn: inn10('770500101') })
+    const set = (value) => `UPDATE public.counterparties SET focus_details = ${value} WHERE id = ${lit(cp)}`
+    const bad = (value) => failsWith(set(value), /23514.*counterparties_focus_details_shape/)
+    must(set('NULL'))
+    must(set(jlit(details('метка'))))
+    assert.equal(sql(`select focus_details is not null and focus_data is null and focus_report_date is null and focus_imported_at is null
+      from public.counterparties where id = ${lit(cp)}`), 't', 'сведения живут без отчёта и дат')
+    // Не объект; пустой объект; не хватает ключа; другой регистр ключа; JSON null (не SQL NULL).
+    for (const value of [`'[]'::jsonb`, `'"текст"'::jsonb`, `'42'::jsonb`, `'true'::jsonb`, `'null'::jsonb`, `'{}'::jsonb`,
+      jlit({ version: 1 }), jlit({ reportDate: '2026-12-01' }), jlit({ version: 1, reportdate: '2026-12-01' }), jlit({ Version: 1, reportDate: '2026-12-01' })]) bad(value)
+    assert.equal(stateOf(cp).details, true, 'отклонённые записи прежнее значение не тронули')
+    // Остальной состав (списки, вложенность, лишние ключи) база не проверяет: форму держит разбор.
+    must(set(jlit({ version: 1, reportDate: '2026-12-01', extra: { a: [1, 2, { b: null }] } })))
+    // Размер — октеты текста jsonb: граница ровно 262144 допустима, на байт больше — отказ; кириллица считается по два байта на знак.
+    const pad = (n, ch = 'x') => `jsonb_build_object('version', 1, 'reportDate', '2026-12-01', 'pad', repeat(${lit(ch)}, ${n}))`
+    const room = Number(sql(`select 262144 - octet_length(${pad(0)}::text)`))
+    assert.ok(room > 1000, `запас под наполнение: ${room}`)
+    must(set(pad(room)))
+    assert.equal(sql(`select octet_length(focus_details::text) from public.counterparties where id = ${lit(cp)}`), '262144')
+    bad(pad(room + 1))
+    must(set(pad(Math.floor(room / 2), 'я')))
+    bad(pad(Math.floor(room / 2) + 1, 'я'))
+    assert.equal(sql(`select octet_length(focus_details::text) <= 262144 from public.counterparties where id = ${lit(cp)}`), 't')
+    // Три поля отчёта и focus_details независимы: сведения при пустом отчёте, отчёт при пустых сведениях, очистка по отдельности.
+    seed.reported(cp)
+    must(set('NULL'))
+    assert.equal(stateOf(cp).data, true)
+    must(set(jlit(details('метка-2'))))
+    internal(`UPDATE public.counterparties SET focus_data = NULL, focus_report_date = NULL, focus_imported_at = NULL WHERE id = ${lit(cp)}`)
+    assert.deepEqual([stateOf(cp).data, stateOf(cp).details], [false, true])
+    // Прежнее ограничение отчёта на месте и о focus_details ничего не знает.
+    failsWith(`UPDATE public.counterparties SET focus_data = ${jlit(report('метка'))} WHERE id = ${lit(cp)}`, /23514.*counterparties_focus_consistent/)
+  })
+
+  it('смена ИНН очищает focus_details вместе с отчётом, смена КПП — отчёт, даты и focus_details (ОГРН и наименование остаются); форматирование и прочие поля — ничего', () => {
+    const ogrn = ogrn13('102770000021')
+    const cp = seed.counterparty({ inn: inn10('770500201'), kpp: '770501001' })
+    const upd = (assign) => internal(`UPDATE public.counterparties SET ${assign} WHERE id = ${lit(cp)}`)
+    const refill = () => { seed.reported(cp, { ogrn, fullName: 'Полное имя Д' }); putDetails(cp, details('метка-д')) }
+    const keep = { data: true, details: true, ogrn, full_name: 'Полное имя Д' }
+    refill()
+    assert.deepEqual(stateOf(cp), keep)
+    // Форматирование ИНН и КПП (пробелы, неразрывные пробелы, регистр) и прочие поля — сведения на месте.
+    upd(`inn = chr(160) || substr(inn, 1, 4) || ' ' || substr(inn, 5, 3) || chr(8239) || substr(inn, 8) || E'\n' || chr(65279)`)
+    upd(`kpp = ' ' || substr(kpp, 1, 3) || chr(160) || substr(kpp, 4) || chr(12288) || E'\t'`)
+    upd(`inn = inn, kpp = kpp`)
+    upd(`name = 'ООО «Тест-Деталь» (новое)', notes = 'заметка', website = 'https://example.invalid'`)
+    upd(`kpp = lower(kpp)`)
+    assert.deepEqual(stateOf(cp), keep, 'форматирование, регистр и прочие поля сведения не трогают')
+    // Смена КПП: отчёт, даты и сведения очищены, ОГРН и полное наименование остались.
+    upd(`kpp = '770501002'`)
+    assert.deepEqual(stateOf(cp), { data: false, details: false, ogrn, full_name: 'Полное имя Д' })
+    // Смена ИНН: очищено всё, включая ОГРН и наименование.
+    refill()
+    upd(`inn = ${lit(inn10('770500202'))}`)
+    assert.deepEqual(stateOf(cp), { data: false, details: false, ogrn: null, full_name: null })
+    // Сведения без отчёта очищаются так же; ИНН → NULL и NULL → ИНН; КПП → пустая строка.
+    putDetails(cp, details('метка-д2'))
+    upd(`kpp = '770501003'`)
+    assert.equal(stateOf(cp).details, false, 'сведения без отчёта: смена КПП очищает')
+    putDetails(cp, details('метка-д3'))
+    upd(`inn = NULL`)
+    assert.equal(stateOf(cp).details, false)
+    putDetails(cp, details('метка-д4'))
+    upd(`inn = ${lit(inn10('770500203'))}`)
+    assert.equal(stateOf(cp).details, false, 'NULL → ИНН: сведений не было смысла сохранять — они прежнего ИНН')
+    putDetails(cp, details('метка-д5'))
+    upd(`kpp = ''`)
+    assert.equal(stateOf(cp).details, false, 'КПП убрали')
+    putDetails(cp, details('метка-д6'))
+    upd(`kpp = NULL`)
+    assert.equal(stateOf(cp).details, true, 'пустая строка и NULL равны: сведения на месте')
+    // Построчно: в одном операторе очищается только строка со сменой ИНН.
+    const other = seed.counterparty({ inn: inn10('770500204'), kpp: '770501004' })
+    putDetails(other, details('метка-соседа'))
+    internal(`UPDATE public.counterparties SET inn = CASE WHEN id = ${lit(cp)} THEN ${lit(inn10('770500205'))} ELSE inn END WHERE id IN (${lit(cp)}, ${lit(other)})`)
+    assert.equal(stateOf(cp).details, false)
+    assert.equal(stateOf(other).details, true)
+    // Ловушка для записи: UPDATE, который меняет ИНН (или КПП) и пишет сведения, получит их обнулёнными; воркер пишет без смены ИНН и КПП.
+    const trap = seed.counterparty({ inn: inn10('770500206'), kpp: '770501006' })
+    internal(`UPDATE public.counterparties SET inn = ${lit(inn10('770500207'))}, focus_details = ${jlit(details('метка-ловушка'))} WHERE id = ${lit(trap)}`)
+    assert.equal(stateOf(trap).details, false, 'записанное вместе со сменой ИНН обнулено')
+    internal(`UPDATE public.counterparties SET kpp = '770501007', focus_details = ${jlit(details('метка-ловушка'))} WHERE id = ${lit(trap)}`)
+    assert.equal(stateOf(trap).details, false, 'то же при смене КПП')
+    putDetails(trap, details('метка-ловушка'))
+    assert.equal(stateOf(trap).details, true, 'отдельный UPDATE без смены ИНН и КПП — сведения записаны')
+    // Так же пишет воркер: отчёт и сведения одним UPDATE, ни ИНН, ни КПП в нём нет.
+    internal(`UPDATE public.counterparties SET focus_data = ${jlit(report('метка'))}, focus_report_date = '2026-12-05', focus_imported_at = now(),
+      focus_details = ${jlit(details('метка-одним'))} WHERE id = ${lit(trap)}`)
+    assert.deepEqual([stateOf(trap).data, stateOf(trap).details], [true, true])
+  })
+
+  it('«Обмен справочников»: смена ИНН и КПП очищает focus_details в той же записи, прочие правки — нет; столбец обмен не знает (неизвестное поле)', () => {
+    const inn = inn10('770500301')
+    const cp = seed.counterparty({ name: 'ООО «Тест-Обмен-Деталь»', inn, kpp: '770501001' })
+    const expectOf = (id) => internalJson(`select jsonb_build_object('name', t.name, 'inn', t.inn, 'kpp', t.kpp, 'legal_address', t.legal_address,
+      'actual_address', t.actual_address, 'website', t.website, 'department', t.department, 'work_type', t.work_type, 'status', t.status,
+      'vat_rate', t.vat_rate, 'vat_exempt', t.vat_exempt, 'notes', t.notes) from public.counterparties t where t.id = ${lit(id)}`)
+    const upd = (values) => ({ op: 'update', id: cp, values, expect: expectOf(cp) })
+    const exchange = (rows) => `select public.ref_exchange_apply('counterparties', ${jlit({ name: 'справочник.xlsx', rows_total: rows.length, excluded: 0 })}, ${jlit(rows)})`
+    const apply = (rows) => asUserJson(S.admin, exchange(rows))
+    putDetails(cp, details('метка-обмен'))
+    assert.equal(apply([upd({ name: 'ООО «Тест-Обмен-Деталь» новое' })]).updated, 1)
+    assert.equal(stateOf(cp).details, true, 'правка наименования сведения не трогает')
+    assert.equal(apply([upd({ kpp: '770501005' })]).updated, 1)
+    assert.equal(stateOf(cp).details, false, 'смена КПП очищает')
+    putDetails(cp, details('метка-обмен-2'))
+    assert.equal(apply([upd({ inn: inn10('770500302') })]).updated, 1)
+    assert.equal(stateOf(cp).details, false, 'смена ИНН очищает')
+    const e1 = asUserErr(S.admin, exchange([upd({ focus_details: details('метка') })]))
+    assert.match(e1.message, /ref_exchange_row: 1: неизвестное поле «focus_details»/)
+    const e2 = asUserErr(S.admin, exchange([{ op: 'insert', values: { name: 'ООО «Тест-Обмен-Деталь-Новый»', focus_details: details('метка') } }]))
+    assert.match(e2.message, /неизвестное поле «focus_details»/)
+    const added = apply([{ op: 'insert', values: { name: 'ООО «Тест-Обмен-Деталь-Добавлен»', inn: inn10('770500303'), kpp: '770501003' } }])
+    assert.equal(added.added, 1)
+    assert.equal(internalJson(`select to_jsonb(c) -> 'focus_details' from public.counterparties c where c.name = 'ООО «Тест-Обмен-Деталь-Добавлен»'`), null)
+    assert.equal(sql(`select count(*) from osp_private.ref_exchange_rows r where r.kind = 'counterparties' and (r.after ? 'focus_details' or coalesce(r.before ? 'focus_details', false))`), '0',
+      'снимки загрузок столбец не хранят')
+  })
+
+  it('журнал базы: значения focus_details в нём не хранятся — только имя в _hidden_columns; запись о смене есть, остальные столбцы и таблицы — как прежде', () => {
+    const marks = ['МЕТКА-СВЕДЕНИЯ-1', 'МЕТКА-СВЕДЕНИЯ-2', 'МЕТКА-СВЕДЕНИЯ-3', 'МЕТКА-СВЕДЕНИЯ-ВСТАВКА', 'МЕТКА-СВЕДЕНИЯ-СМЕНА-ИНН']
+    const cp = seed.counterparty({ name: 'ООО «Тест-Журнал-Деталь»', inn: inn10('770500401'), kpp: '770501001', notes: 'первая заметка' })
+    putDetails(cp, details(marks[0]))
+    putDetails(cp, details(marks[1], { reportDate: '2026-12-02' }))
+    internal(`UPDATE public.counterparties SET notes = 'вторая заметка', focus_details = ${jlit(details(marks[2]))} WHERE id = ${lit(cp)}`)
+    internal(`UPDATE public.counterparties SET focus_details = focus_details WHERE id = ${lit(cp)}`)
+    internal(`UPDATE public.counterparties SET kpp = '770501002' WHERE id = ${lit(cp)}`)
+    putDetails(cp, details(marks[4]))
+    internal(`UPDATE public.counterparties SET inn = ${lit(inn10('770500402'))} WHERE id = ${lit(cp)}`)
+    internal(`DELETE FROM public.counterparties WHERE id = ${lit(cp)}`)
+    const entries = auditOf(cp)
+    assert.deepEqual(entries.map((e) => e.op), ['INSERT', 'UPDATE', 'UPDATE', 'UPDATE', 'UPDATE', 'UPDATE', 'UPDATE', 'DELETE'])
+    assert.equal('_hidden_columns' in entries[0].changes, false, 'вставка карточки без сведений — списка скрытых столбцов нет')
+    assert.deepEqual(entries[1].changes, { _hidden_columns: ['focus_details'] }, 'первая запись сведений: только имя столбца')
+    assert.deepEqual(entries[2].changes, { _hidden_columns: ['focus_details'] }, 'вторая — то же')
+    assert.deepEqual(entries[3].changes, { notes: ['первая заметка', 'вторая заметка'], _hidden_columns: ['focus_details'] }, 'штатное поле вместе со скрытым — оба вида в одной записи')
+    assert.deepEqual(entries[4].changes, { kpp: ['770501001', '770501002'], _hidden_columns: ['focus_details'] }, 'смена КПП: КПП со значениями, очищенные сведения — именем')
+    assert.deepEqual(entries[5].changes, { _hidden_columns: ['focus_details'] }, 'новая запись после очистки')
+    assert.deepEqual(entries[6].changes, { inn: [inn10('770500401'), inn10('770500402')], _hidden_columns: ['focus_details'] }, 'смена ИНН: ИНН со значениями, очищенные сведения — именем')
+    assert.equal('_hidden_columns' in entries[7].changes, false, 'удаление: сведения уже очищены')
+    // Вставка и удаление строки с заполненными сведениями: значения не попадают, имя — да; рядом — имена пяти столбцов отчёта.
+    const full = newId('cp')
+    internal(`INSERT INTO public.counterparties (id, name, inn, ogrn, full_name, focus_data, focus_report_date, focus_imported_at, focus_details)
+      VALUES (${lit(full)}, 'ООО «Тест-Журнал-Деталь-2»', ${lit(inn10('770500403'))}, ${lit(ogrn13('102770000022'))}, 'Полное имя Е', ${jlit(report('метка'))}, '2026-12-01', now(),
+              ${jlit(details(marks[3]))})`)
+    internal(`DELETE FROM public.counterparties WHERE id = ${lit(full)}`)
+    const fullEntries = auditOf(full)
+    assert.deepEqual(fullEntries.map((e) => e.op), ['INSERT', 'DELETE'])
+    for (const e of fullEntries) assert.deepEqual(e.changes._hidden_columns, ['focus_data', 'focus_details', 'focus_imported_at', 'focus_report_date', 'full_name', 'ogrn'], e.op)
+    for (const e of [...entries, ...fullEntries]) {
+      for (const col of [...FOCUS_COLUMNS, 'focus_details']) assert.equal(col in e.changes, false, `${e.op}: ${col} как ключ`)
+    }
+    // Ни значений, ни меток — ни в журнале базы, ни в журнале карточки.
+    for (const table of ['osp_private.data_audit_log', 'public.counterparty_audit_log']) {
+      const text = sql(`select coalesce(string_agg(to_jsonb(l)::text, E'\n'), '') from ${table} l`)
+      for (const m of marks) assert.equal(text.includes(m), false, `${table}: метка ${m}`)
+      assert.equal(text.includes('Иванов Иван Иванович'), false, `${table}: значения сведений`)
+    }
+    assert.equal(sql(`select count(*) from osp_private.data_audit_log where table_name = 'counterparties' and changes ? 'focus_details'`), '0')
+    assert.equal(sql(`select count(*) from osp_private.data_audit_log l where l.table_name = 'counterparties' and l.changes ? '_hidden_columns'
+      and (jsonb_typeof(l.changes -> '_hidden_columns') <> 'array' or exists (select 1 from jsonb_array_elements(l.changes -> '_hidden_columns') e
+           where jsonb_typeof(e) <> 'string' or (e #>> '{}') <> all (array['ogrn', 'full_name', 'focus_data', 'focus_report_date', 'focus_imported_at', 'focus_details'])))`), '0')
+    // Единственный путь копирования строки контрагента целиком в базе — по-прежнему журнал базы (триггеры таблицы).
+    assert.equal(sql(`select string_agg(p.proname, ',' order by p.proname) from pg_trigger t join pg_proc p on p.oid = t.tgfoid
+      where t.tgrelid = 'public.counterparties'::regclass and not t.tgisinternal and (p.prosrc like '%to_jsonb(NEW)%' or p.prosrc like '%to_jsonb(OLD)%' or p.prosrc ~* 'row_to_json')`), 'data_audit_row')
+  })
+
+  it('откат 20270405: порядок (20270330 отказывает при колонке), отказ при данных (в том числе у удалённой карточки), затем состояние 20270401, повтор безопасен, повторный накат', () => {
+    const rollback = () => run(read(F.detailsRollback))
+    const refused = (re) => assert.match(errOf(rollback()).message, re)
+    const clear = () => internal(`UPDATE public.counterparties SET focus_details = NULL`)
+    // Порядок: откат 20270330 при существующей колонке focus_details отказывает первым (раньше проверки очереди сотрудников и данных).
+    assert.match(errOf(run(read(F.focusRollback))).message, /Откат запрещён: к карточкам добавлена колонка focus_details миграцией 20270405_counterparty_focus_details; сначала выполните её откат/)
+    // Данные: сведения у обычной и у удалённой карточки.
+    const cp = seed.counterparty({ name: 'ООО «Тест-Откат-Деталь»', inn: inn10('770500501') })
+    clear()
+    putDetails(cp, details('метка-отката'))
+    refused(/Откат запрещён: у карточек контрагентов \(в том числе удалённых\) есть расширенные сведения/)
+    clear()
+    internal(`UPDATE public.counterparties SET deleted_at = now() WHERE id = ${lit(cp)}`)
+    putDetails(cp, details('метка-отката-удалённая'))
+    refused(/Откат запрещён: у карточек контрагентов \(в том числе удалённых\) есть расширенные сведения/)
+    // Отказы ничего не изменили.
+    assert.equal(oks(fileOut(F.detailsCheck)), 4)
+    assert.equal(stateOf(cp).details, true)
+    clear()
+    internal(`UPDATE public.counterparties SET deleted_at = NULL WHERE id = ${lit(cp)}`)
+    // Чистые данные: откат проходит, определения — как до наката 20270405 (то есть после 20270401).
+    const withDetails = detailsDefs()
+    must(read(F.detailsRollback))
+    const back = detailsDefs()
+    assert.equal(back.columns, S.beforeDetails.columns, 'колонки focus_details нет')
+    assert.equal(back.shape, 'нет', 'ограничения формы нет')
+    assert.equal(back.invalidate, S.beforeDetails.invalidate, 'функция очистки — как в 20270330')
+    assert.equal(back.invalidateTrigger, S.beforeDetails.invalidateTrigger)
+    assert.equal(back.auditTriggers, S.beforeDetails.auditTriggers, 'триггеры журнала — как после 20270401 (у контрагентов пять аргументов)')
+    assert.equal(back.audit, S.beforeDetails.audit, 'функция журнала — версия 20270401')
+    assert.notEqual(withDetails.auditTriggers, back.auditTriggers)
+    assert.match(fileOut(F.detailsCheck), /^FAIL /m)
+    assert.equal(oks(fileOut(F.userJobsCheck)), 8, 'проверка 20270401 снова вся зелёная')
+    // Журнал снова пишет пять скрытых столбцов; отчёт и очистка по ИНН работают без focus_details.
+    const after = seed.counterparty({ name: 'ООО «Тест-После-Отката-Деталь»', inn: inn10('770500502') })
+    seed.reported(after)
+    assert.deepEqual(auditOf(after)[1].changes, { _hidden_columns: [...FOCUS_COLUMNS].sort() })
+    internal(`UPDATE public.counterparties SET inn = ${lit(inn10('770500503'))} WHERE id = ${lit(after)}`)
+    assert.deepEqual(focusOf(after), EMPTY)
+    // Повтор отката безопасен и ничего не меняет (триггер и функция уже прежние — поверх не ставятся).
+    must(read(F.detailsRollback))
+    assert.deepEqual(detailsDefs(), back)
+    // Откат 20270330 теперь не упирается в колонку (его собственные отказы — про другое): порядок соблюдён.
+    assert.doesNotMatch(errOf(run(read(F.focusRollback))).message, /focus_details/)
+    // Повторный накат после отката: проверка, поведение, определения — как при первом накате.
+    psqlAt(db.port, null, { file: F.details })
+    assert.deepEqual(detailsDefs(), withDetails)
+    assert.equal(oks(fileOut(F.detailsCheck)), 4)
+    putDetails(after, details('метка-после-наката'))
+    assert.equal(stateOf(after).details, true)
+    internal(`UPDATE public.counterparties SET kpp = '770501009' WHERE id = ${lit(after)}`)
+    assert.equal(stateOf(after).details, false)
   })
 })

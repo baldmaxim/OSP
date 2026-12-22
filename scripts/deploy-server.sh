@@ -24,9 +24,9 @@
 #   bash scripts/deploy-server.sh transfer-key-destroy       # после переноса: удалить ключ переноса и файлы выгрузок
 #
 # Если меняется и база: сначала migrate, потом backend или both (список шлюза — в образе API).
-# Исключение — миграция, которая добавляет колонки, закрываемые только новым образом API (Контур.Фокус, 20270330): сначала
-# backend или both с защитой, затем `bash $OSP_HOME/deploy.sh require-capability counterparty-focus-guard` и только потом migrate
-# (deploy/docker/README.md, «Нижняя граница возможностей выпуска»).
+# Исключение — миграция, которая добавляет колонки, закрываемые только новым образом API (Контур.Фокус, 20270330; расширенные сведения,
+# 20270405): сначала backend или both с защитой, затем `bash $OSP_HOME/deploy.sh require-capability counterparty-focus-guard` (для 20270405 —
+# `counterparty-focus-guard-2`) и только потом migrate (deploy/docker/README.md, «Нижняя граница возможностей выпуска»).
 #
 # На сервере работают соседние порталы — они не должны почувствовать ничего (deploy/docker/README.md):
 #   • сборка — в своём сборщике buildx «osp-builder»: потолок памяти OSP_BUILD_MEMORY (1280m), одно ядро,
@@ -104,8 +104,9 @@ usage() {
   transfer-key-destroy  удалить ключ переноса и файлы выгрузок
 
 Если меняется и база: сначала migrate, потом backend или both.
-Исключение — миграция колонок «Контур.Фокус» (20270330): сначала backend или both с защитой, затем
+Исключение — миграции колонок «Контур.Фокус» (20270330; расширенные сведения — 20270405): сначала backend или both с защитой, затем
   bash /opt/portals/osp/deploy.sh require-capability counterparty-focus-guard
+  bash /opt/portals/osp/deploy.sh require-capability counterparty-focus-guard-2     # перед 20270405 (и приём файлов Фокуса требует текущее имя)
 и только потом migrate (deploy/docker/README.md, «Нижняя граница возможностей выпуска»).
 EOF
 }
@@ -352,20 +353,31 @@ GUARDED_MIGRATION=20270330_counterparty_focus
 # (counterparty-focus-guard-2, -3…) литерал НЕ меняется: граница копит имена (deploy.sh require-capability добавляет строку), метка образа
 # сохраняет первое имя, а миграции нужна защита не слабее первого выпуска. Связь с кодом держит tests/deploy/deploy-capability-floor.test.mjs.
 GUARDED_CAPABILITY=counterparty-focus-guard
+# Вторая пара: 20270405 добавляет колонку focus_details (расширенные сведения), которой нет в protected у образа с одним первым именем: такой образ
+# отдал бы её через select=focus_details и принял бы запись в неё. Нужна защита `-2` (метка образа объявляет оба имени). Следующее исправление обхода
+# защиты (-3, …) пару не меняет: нужна защита не слабее той, что закрывает колонку, а граница копит имена.
+GUARDED_MIGRATION_2=20270405_counterparty_focus_details
+GUARDED_CAPABILITY_2=counterparty-focus-guard-2
 # Ошибка самой проверки — отказ, а не пропуск: grep без конвейера (под pipefail конвейер с `grep -q` мог бы вернуть код SIGPIPE).
 require_guard_before_migrate() { # require_guard_before_migrate <план --dry-run>
-  local rc=0 floor="" floor_file="$OSP_HOME/state/required-capabilities"
-  grep -qF -- "$GUARDED_MIGRATION" <<<"$1" || rc=$?
-  case "$rc" in
-    0) ;;
-    1) return 0 ;;
-    *) fail "не удалось разобрать план миграций (код $rc): без этого нельзя убедиться, что граница выкладки закреплена. База не менялась" ;;
-  esac
-  if [ -f "$floor_file" ] && floor="$(tr -d '\r' < "$floor_file")" && grep -qxF -- "$GUARDED_CAPABILITY" <<<"$floor"; then
-    ok "граница выкладки содержит «$GUARDED_CAPABILITY» — миграция $GUARDED_MIGRATION допустима"
-    return 0
-  fi
-  fail "миграция $GUARDED_MIGRATION добавляет колонки, которые закрывает только образ API с возможностью «$GUARDED_CAPABILITY», а граница выкладки её не содержит или не читается ($floor_file). Сначала: bash scripts/deploy-server.sh backend (или both) и bash $OSP_HOME/deploy.sh require-capability $GUARDED_CAPABILITY. База не менялась"
+  local rc floor floor_file="$OSP_HOME/state/required-capabilities" pair mig cap
+  for pair in "$GUARDED_MIGRATION $GUARDED_CAPABILITY" "$GUARDED_MIGRATION_2 $GUARDED_CAPABILITY_2"; do
+    mig="${pair% *}"
+    cap="${pair#* }"
+    rc=0
+    floor=""
+    grep -qF -- "$mig" <<<"$1" || rc=$?
+    case "$rc" in
+      0) ;;
+      1) continue ;;
+      *) fail "не удалось разобрать план миграций (код $rc): без этого нельзя убедиться, что граница выкладки закреплена. База не менялась" ;;
+    esac
+    if [ -f "$floor_file" ] && floor="$(tr -d '\r' < "$floor_file")" && grep -qxF -- "$cap" <<<"$floor"; then
+      ok "граница выкладки содержит «$cap» — миграция $mig допустима"
+      continue
+    fi
+    fail "миграция $mig добавляет колонки, которые закрывает только образ API с возможностью «$cap», а граница выкладки её не содержит или не читается ($floor_file). Сначала: bash scripts/deploy-server.sh backend (или both) и bash $OSP_HOME/deploy.sh require-capability $cap. База не менялась"
+  done
 }
 
 do_migrate() {

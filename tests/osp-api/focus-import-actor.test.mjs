@@ -24,13 +24,14 @@ import { startFocusBaseStand } from '../db/lib/focus-stand.mjs'
 import { fakeInn10 } from './lib/focus-xlsx-builder.mjs'
 import { fileRow, parsedBook } from './lib/focus-rows.mjs'
 import { createFakeKeycloak, orgGroup, userGroupsOf } from './lib/fake-keycloak.mjs'
+// Имя защиты — текущее (GUARD_CAPABILITY): приём и воркер ищут в границе именно его (при повышении версии тест не отстаёт).
+import { GUARD_CAPABILITY as GUARD } from '../../server/osp-api/src/lib/dbProtectedColumns.js'
 
 const SERVER = path.join(ROOT, 'server', 'osp-api')
 const require = createRequire(import.meta.url)
 const depsOk = ['pg', 'jose', 'openid-client'].every((m) => fs.existsSync(path.join(SERVER, 'node_modules', m)))
 const skip = skipReason() || (!depsOk && 'нет зависимостей: npm ci --prefix server/osp-api')
 
-const GUARD = 'counterparty-focus-guard'
 const ISSUER = 'https://auth.test/realms/su10'
 const CLIENT_SECRET = 'actor-client-secret-NEVER-IN-LOGS'
 const ADMIN_SECRET = 'actor-admin-secret-NEVER-IN-LOGS'

@@ -2,11 +2,11 @@
 //
 // Текстовая проверка (tests/osp-api/db-protected-columns.test.mjs) ищет «c.*», «RETURNS SETOF counterparties» регулярными выражениями по файлам и не поймает,
 // например, обычное «SELECT * FROM public.counterparties» в будущем представлении. Здесь то же проверяет сама база:
-//   • представления из allow.tables (в том числе через другие представления): information_schema.view_column_usage × пять защищённых колонок — пусто;
+//   • представления из allow.tables (в том числе через другие представления): information_schema.view_column_usage × шесть защищённых колонок — пусто;
 //   • функции из allow.rpc: pg_proc.prorettype = public.counterparties (и SETOF, и массив, и OUT-параметр такого типа) — пусто; тела, которые отдают строку
 //     контрагента как json (to_jsonb(c), row_to_json(cp)), — пусто.
 // Стенд — слепок схемы прода с мини-заготовкой базы Яндекса (startFocusBaseStand: реестры, ключи API, «Обмен справочников», журнал действий) и НАСТОЯЩИМИ
-// миграциями этапа 2 — 20270330 (пять колонок counterparties, таблица заданий, триггеры) и 20270331 (семейство ключей), как на базе после выкладки. Ранее колонки
+// миграциями этапа 2 — 20270330 (пять колонок counterparties, таблица заданий, триггеры), 20270331 (семейство ключей) и 20270405 (колонка focus_details), как на базе после выкладки. Ранее колонки
 // добавлялись вручную, потому что миграции на ветке не было. Самопроверка: на заведомо плохих представлениях и функциях, созданных в той же базе, audit() находит
 // их — иначе «пусто» ничего не значит. Нужен Docker; под flock тяжёлых прогонов.
 import { describe, it, before, after } from 'node:test'
@@ -68,12 +68,12 @@ describe('представления и функции шлюза не отда�
     ;({ db, tmp } = stand)
     try {
       // Статус «Неактивна» (20270317) — как у воркера: слепок прода его ещё не знает; затем миграции этапа 2 как есть.
-      for (const m of ['20270317_counterparty_status_inactive', '20270330_counterparty_focus', '20270331_api_keys_counterparties']) {
+      for (const m of ['20270317_counterparty_status_inactive', '20270330_counterparty_focus', '20270331_api_keys_counterparties', '20270405_counterparty_focus_details']) {
         psqlAt(db.port, null, { file: path.join(ROOT, 'migration', 'yandex', `${m}.sql`) })
       }
       const columns = psqlAt(db.port, `select column_name from information_schema.columns where table_schema = 'public' and table_name = 'counterparties'
         and column_name = any(${array(PROTECTED)}) order by 1`).split('\n').filter(Boolean)
-      if (columns.join(',') !== [...PROTECTED].sort().join(',')) throw new Error(`после миграции 20270330 у counterparties нет всех защищённых колонок: ${columns}`)
+      if (columns.join(',') !== [...PROTECTED].sort().join(',')) throw new Error(`после миграций 20270330 и 20270405 у counterparties нет всех защищённых колонок: ${columns}`)
     } catch (e) {
       db.stop()
       fs.rmSync(tmp, { recursive: true, force: true })
@@ -103,12 +103,12 @@ describe('представления и функции шлюза не отда�
     const byView = new Map()
     for (const { view, column } of r.views) byView.set(view, [...(byView.get(view) || []), column])
     assert.deepEqual([...byView.keys()].sort(), ['zz_audit_cols', 'zz_audit_nested', 'zz_audit_star'], 'ok-представление не найдено, плохие и вложенное — найдены')
-    assert.deepEqual(byView.get('zz_audit_star').sort(), [...PROTECTED].sort(), 'SELECT * после добавления колонок берёт все пять')
+    assert.deepEqual(byView.get('zz_audit_star').sort(), [...PROTECTED].sort(), 'SELECT * после добавления колонок берёт все шесть')
     assert.deepEqual(byView.get('zz_audit_cols'), ['ogrn'])
     assert.deepEqual(byView.get('zz_audit_nested'), ['ogrn'], 'через другое представление')
     assert.deepEqual(r.functions.map((f) => f.name).sort(), ['zz_audit_json', 'zz_audit_row', 'zz_audit_setof'])
     // Проверка без колонок в списке не нашла бы ничего: тест, который не может упасть, ничего не доказывает.
-    assert.ok(PROTECTED.length === 5)
+    assert.ok(PROTECTED.length === 6)
   })
 
   it('представления из allow.tables и функции из allow.rpc, которые есть в базе, не используют защищённые колонки и не возвращают строки counterparties', (t) => {

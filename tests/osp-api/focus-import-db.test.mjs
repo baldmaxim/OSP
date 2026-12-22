@@ -16,6 +16,8 @@ import { ROOT, skipReason, psqlAt } from '../db/lib/stand.mjs'
 import { startFocusBaseStand } from '../db/lib/focus-stand.mjs'
 import { fakeInn10, fakeOgrn13, focusBook, num, text } from './lib/focus-xlsx-builder.mjs'
 import { fileRow, parsedBook } from './lib/focus-rows.mjs'
+// Имя защиты — текущее (GUARD_CAPABILITY): приём и воркер ищут в границе именно его (при повышении версии тест не отстаёт).
+import { GUARD_CAPABILITY as GUARD } from '../../server/osp-api/src/lib/dbProtectedColumns.js'
 
 const SERVER = path.join(ROOT, 'server', 'osp-api')
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -23,7 +25,6 @@ const require = createRequire(import.meta.url)
 const depsOk = fs.existsSync(path.join(SERVER, 'node_modules', 'pg'))
 const skip = skipReason() || (!depsOk && 'нет зависимостей: npm ci --prefix server/osp-api')
 
-const GUARD = 'counterparty-focus-guard'
 const IMPORT = 'counterparties_focus_import'
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
 const apiKey = (id) => ({ type: 'apiKey', id })

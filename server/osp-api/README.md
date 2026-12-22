@@ -294,8 +294,8 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 
 ### Защищённые колонки (этап 2 «Контур.Фокус», 18.12.2026)
 
-Колонки `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name` таблицы `counterparties` обычный путь шлюза не
-читает и не пишет **ни у кого**: сотрудник, администратор, подрядчик, учётка с регистрации и аноним получают отказ
+Колонки `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name` и `focus_details` (расширенные сведения детальной выгрузки, миграция
+`20270405`) таблицы `counterparties` обычный путь шлюза не читает и не пишет **ни у кого**: сотрудник, администратор, подрядчик, учётка с регистрации и аноним получают отказ
 (`42501`, 403 / 401 у анонима), и **режимы проверки разделов** (`OSP_DB_SECTIONS_*=log`) его не отключают. Проверка
 ([src/lib/dbProtectedColumns.js](src/lib/dbProtectedColumns.js), список [src/data/db-protected-columns.json](src/data/db-protected-columns.json))
 стоит в шлюзе сразу после списка `allow.json`, до прав разделов, и не знает ни роли, ни режима. Список только сужает доступ.
@@ -317,7 +317,12 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
 - **Новая колонка `counterparties`:** сначала в `protected` (безопасно до и после миграции — шлюз её не показывает), в `columns` — только
   **после** применения миграции на базе, куда смотрит шлюз: иначе каждый `select=*` ответит ошибкой PostgREST «колонки нет».
   `tests/osp-api/db-protected-columns.test.mjs` сверяет оба списка со схемой и миграциями базы Яндекса.
-- Отчёт Контур.Фокус, `ogrn` и `full_name` читают только отдельные серверные методы с проверкой права (следующие шаги этапа 2), не шлюз.
+- Отчёт Контур.Фокус, `focus_details`, `ogrn` и `full_name` читают только отдельные серверные методы с проверкой права (следующие шаги этапа 2), не шлюз.
+- **`focus_details` и граница выпуска.** Список `protected` — единственное, что закрывает колонку на стороне шлюза: прав на колонку в базе нет (они наследуются от таблицы,
+  как у `focus_data`). Образ с прежним списком (возможность `counterparty-focus-guard`) при существующей колонке отдал бы её через `select=focus_details`, в фильтре или
+  `order` и принял бы запись ключом тела — `select=*` её не раскрывает, а явное имя проходит. Поэтому `GUARD_CAPABILITY` повышен до `counterparty-focus-guard-2`, метка
+  образа объявляет оба имени, а `scripts/deploy-server.sh migrate` не применяет `20270405_counterparty_focus_details`, пока в границе выкладки нет `-2`. Порядок:
+  образ → `deploy.sh require-capability counterparty-focus-guard-2` → `migrate` (`deploy/docker/README.md`, «Расширенные сведения детальной выгрузки»).
 - Какие запросы разбираются. Запрос без связей в `select` к незащищённой таблице шлюз не разбирает и не меняет (адрес уходит как есть).
   Запрос со связями разбирается всегда: непонятный `select` — 400, а не пропуск. Адрес меняется только там, где раскрыт «*» защищённой таблицы.
 - Другие пути: серверный код читает контрагентов явным списком колонок (проверяет тот же тест); `osp_private.data_audit_log` и функции
@@ -328,12 +333,12 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
   (кавычки, пробелы, табуляция, неразрывный пробел, регистр, `%2E`, псевдоним или имя) × условие / `or` / `and` / `order` порождаются матрицей
   (`tests/osp-api/lib/protected-columns-cases.mjs`): что PostgREST принял и применил, то же с защищённой колонкой обязано быть отказано.
   Запускать под `flock` общих тяжёлых прогонов. Без Docker и образа набор пропускается (пропуск — не прохождение).
-- Представления и функции из `allow.json` проверяются и по каталогу базы: `tests/db/gateway-relations-audit.test.mjs` (`view_column_usage` × пять
+- Представления и функции из `allow.json` проверяются и по каталогу базы: `tests/db/gateway-relations-audit.test.mjs` (`view_column_usage` × шесть
   колонок — пусто; `pg_proc.prorettype = counterparties` и тела, отдающие строку контрагента как json, — пусто; самопроверка на плохих объектах).
   Стенд — слепок схемы прода; на базе после миграции этапа 2 та же проверка (`audit()`) покажет представления, созданные «SELECT *» после неё.
 - **Версия возможности образа.** Имя защиты — `GUARD_CAPABILITY` в `dbProtectedColumns.js` (метка `ru.su10.osp.capabilities` в `deploy/docker/api.Dockerfile`);
-  при каждом исправлении обхода защиты оно меняется (`counterparty-focus-guard-2`, …), прежние имена остаются в метке, владелец закрепляет новое имя
-  (`deploy.sh require-capability`). Правило и порядок — `deploy/docker/README.md`.
+  при каждом исправлении обхода защиты оно меняется (сейчас `counterparty-focus-guard-2` — колонка `focus_details`; дальше `-3`, …), прежние имена остаются в метке, владелец закрепляет
+  новое имя (`deploy.sh require-capability`). Правило и порядок — `deploy/docker/README.md`.
 
 Тесты: `tests/osp-api/db-gateway.test.mjs`, `tests/osp-api/db-protected-columns.test.mjs`, `tests/db/protected-columns-postgrest.test.mjs`, `tests/osp-api/load-status.test.mjs`,
 `tests/osp-api/client-db.test.mjs`; вся цепочка с настоящим PostgREST на копии прода —
@@ -1369,7 +1374,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   `/api/fn/s3-presign`, `src/routes/s3Presign.js`): владельцы — тендер, документ тендера, заявка на ВОР (`FILE_OWNER_TABLES`),
   плюс действие `list`. Проверка ключа — `GET /api/tenders-api/v1/me`. Без шлюза (прежний портал) — 503.
 - **Защищённые колонки отчёта «Контур.Фокус»** (`src/lib/dbProtectedColumns.js`) действуют и на путь ключа: справочное чтение
-  `counterparties` у ключа открыто, но `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name` он не читает и не
+  `counterparties` у ключа открыто, но `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name`, `focus_details` он не читает и не
   пишет: явное имя колонки (в `select`, фильтре, `order`, связи) — отказ `403`, `*` раскрывается в перечень без этих колонок; проверка
   стоит до карты разделов и для `service_role` ничем не отключается.
 - **Семейства ключей в миграциях.** `20270331_api_keys_counterparties` применяется после `20270328_api_keys_tenders` и пересоздаёт
@@ -1488,7 +1493,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   `bash deploy.sh api-restart`), файл границы — заново при **каждой** постановке и каждом захвате (`gate.resolve()`, перезапуск не нужен):
   1. `OSP_FOCUS_IMPORT=1` (пусто или `0` — выключено, по умолчанию; другое значение и отсутствие `OSP_DB_URL` — ошибка запуска);
   2. **граница выпуска закрепляет защиту колонок**: в файле `required-capabilities` рядом с `OSP_DB_READONLY_FILE` (в контейнере — `/var/lib/osp-api/required-capabilities`,
-     каталог `state/` выкладки, `deploy/docker/README.md`) есть строка `counterparty-focus-guard` (`GUARD_CAPABILITY` из `src/lib/dbProtectedColumns.js`).
+     каталог `state/` выкладки, `deploy/docker/README.md`) есть строка текущего имени защиты `counterparty-focus-guard-2` (`GUARD_CAPABILITY` из `src/lib/dbProtectedColumns.js`; первое имя `counterparty-focus-guard` нужно только миграции `20270330`).
      Файла нет, он не читается, повреждён (строка не в формате «латиница, цифры, дефис») или нужной строки нет — «не закреплено»: приём отказывает кодом `disabled`
      (причина `err.reason`: `flag_off`, `no_file_configured`, `missing`, `unreadable`, `corrupt`, `not_pinned`), воркер простаивает с одним предупреждением в журнале.
      Без `OSP_DB_READONLY_FILE` путь к файлу границы задаёт `OSP_FOCUS_CAPABILITIES_FILE` (разработка, тесты); если не задан и он — импорт выключен, при запуске

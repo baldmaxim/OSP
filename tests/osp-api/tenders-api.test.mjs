@@ -145,7 +145,7 @@ describe('API «Тендеры»: шлюз /api/db/* по ключу', { skip },
 // (src/data/db-protected-columns.json) закрыты на всех путях шлюза, в том числе на пути служебного ключа без учётки: проверка колонок стоит
 // до карты разделов и роль service_role её не отключает.
 describe('API «Тендеры»: защищённые колонки counterparties на пути ключа', { skip }, () => {
-  const HIDDEN = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
+  const HIDDEN = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name', 'focus_details']
   let app
   let guard
   let upstream
@@ -196,7 +196,7 @@ describe('API «Тендеры»: защищённые колонки counterpar
     assert.equal(decodeURIComponent(upstream[0].url), 'http://127.0.0.1:9/counterparties?select=id,name,inn&order=name')
   })
 
-  it('явная колонка отчёта — отказ 403 до PostgREST: в select, фильтре, order, во вложенной связи (все пять колонок)', async () => {
+  it('явная колонка отчёта — отказ 403 до PostgREST: в select, фильтре, order, во вложенной связи (все шесть колонок)', async () => {
     for (const col of HIDDEN) {
       for (const url of [
         `/api/db/counterparties?select=id,${col}`,
