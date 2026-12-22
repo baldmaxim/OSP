@@ -1,4 +1,4 @@
-// Ход импорта выгрузки «Контур.Фокус»: выбор файла → отпечаток → отправка → очередь → обработка → итог. Без React: окно
+// Ход импорта выгрузки «Контур.Фокус» (реестр «Мои контрагенты» или карточка компании): выбор файла → отпечаток → отправка → очередь → обработка → итог. Без React: окно
 // (FocusImportDialog) подписывается на состояние; вызовы сервера, хранилище, часы и учётка приходят снаружи — модуль проверяется
 // без браузера (tests/tender/counterparty-focus-import-flow.test.mjs).
 //
@@ -52,9 +52,13 @@ export const isSettledPhase = (phase) => SETTLED.has(phase)
  * @param {(fn: () => void, ms: number) => unknown} [deps.schedule]
  * @param {(handle: unknown) => void} [deps.cancel]
  * @param {() => void} [deps.onApplied] итог с обновлениями: открытая вкладка перечитает отчёт
+ * @param {((bytes: ArrayBuffer, file: File) => Promise<string | null> | string | null) | null} [deps.precheck] проверка содержимого файла до отправки (окно
+ *   «Обновить из файла Фокуса» в карточке: файл должен быть о той же компании). → текст отказа или null; отказ — операция «не принят», в сеть ничего не уходит.
+ *   Исключение при проверке — «Не удалось прочитать файл».
  */
 export function createImportFlow({
   client, storage = null, getSession, now = Date.now, uuid, subtle, schedule = (fn, ms) => setTimeout(fn, ms), cancel = (handle) => clearTimeout(handle), onApplied = () => {},
+  precheck = null,
 }) {
   let ops = []
   let seq = 0
@@ -366,7 +370,7 @@ export function createImportFlow({
     if (typeof nameDate === 'string') { op.reportDate = nameDate; op.nameDate = true }
     const problem = !session.userId ? 'Войдите в портал, чтобы загрузить файл'
       : fileNameProblem(fileName)
-        || (nameDate === null ? 'В имени файла указана несуществующая дата (нужен вид «Мои_контрагенты-ГГГГ-ММ-ДД.xlsx»)' : null)
+        || (nameDate === null ? 'В имени файла указана несуществующая дата (нужен вид «Мои_контрагенты-ГГГГ-ММ-ДД.xlsx» или «Название-ОГРН-ГГГГ-ММ-ДД.xlsx»)' : null)
         || (file.size === 0 ? 'Файл пуст' : null)
         || (file.size > MAX_FILE_BYTES ? 'Файл больше 25 МиБ' : null)
     ops = [op, ...ops]
@@ -379,10 +383,14 @@ export function createImportFlow({
     }
     emit()
     const run = op.run += 1
+    let refusal = null
     try {
       const bytes = await file.arrayBuffer()
       if (!alive(op, run)) return
-      op.fileHash = await sha256Hex(bytes, subtle)
+      // Содержимое проверяется до отпечатка и отправки: отказ — файл не той компании, не карточка компании, не читается.
+      if (precheck) refusal = await precheck(bytes, file)
+      if (!alive(op, run)) return
+      if (!refusal) op.fileHash = await sha256Hex(bytes, subtle)
     } catch {
       if (!alive(op, run)) return
       op.phase = 'invalid'
@@ -392,6 +400,13 @@ export function createImportFlow({
       return
     }
     if (!alive(op, run)) return
+    if (refusal) {
+      op.phase = 'invalid'
+      op.message = refusal
+      op.file = null
+      emit()
+      return
+    }
     op.phase = 'ready'
     emit()
   }

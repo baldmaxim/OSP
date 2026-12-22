@@ -4,11 +4,15 @@
 //   • переход А → Б до ответа по А: у Б только данные Б, запрос по А отменён; смена учётки и сохранение новых ИНН/КПП сбрасывают отчёт;
 //   • 403, 404, сбой и «Повторить», пауза простоя, сбой сверки при показанном отчёте;
 //   • событие «импорт применён» — одна новая сверка вместо начатой;
-//   • телефон 320/390 и обе темы — без переполнения; замеры запросов и байтов (план §5 п. 4) — в выводе теста.
+//   • телефон 320/390 и обе темы — без переполнения; замеры запросов и байтов (план §5 п. 4) — в выводе теста;
+//   • расширенные сведения (детальная выгрузка «карточка компании»): свёрнутые разделы без пустых, источник отчёта, своя дата сведений, таблицы и «Показать все»;
+//   • кнопка «Обновить из файла Фокуса»: только с правом правки; чужой ИНН, не карточка компании, мусор — отказ до отправки (сети нет); свой файл — задание и обновлённая вкладка.
 // Чтобы не ждать реальных 20 секунд, часы страницы — page.clock (fastForward перескакивает интервал).
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { Buffer } from 'node:buffer'
+import * as XLSX from 'xlsx'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 
 const launch = browserLaunchOptions()
@@ -28,6 +32,23 @@ const TEXT = {
 // ИНН юридического лица (10 знаков) с верной контрольной цифрой — для вымышленных реквизитов теста.
 const inn10 = (base9) => base9 + String(base9.split('').reduce((sum, d, i) => sum + Number(d) * [2, 4, 10, 3, 5, 9, 4, 6, 8][i], 0) % 11 % 10)
 const NEW_INN = inn10('500100732')
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+const CARD_INN = '123456789012' // ИНН всех карточек стенда (tests/tender/ui/seed.js)
+const OTHER_INN = '210987654321'
+// Дата отчёта в имени карточки компании — вчерашний московский день: не в будущем при любых часах машины.
+const yesterday = () => new Date(Date.now() + 3 * 3600_000 - 86_400_000).toISOString().slice(0, 10)
+const companyFileName = (date = yesterday()) => `ООО_Вымышленная_компания-1990000000012-${date}.xlsx`
+// Книга карточки компании: лист «Сводка и история» (поле — значение) и листы, которые разбирает сервер (здесь они не читаются). Реквизиты вымышленные.
+function workbook(sheets) {
+  const wb = XLSX.utils.book_new()
+  for (const [name, rows] of Object.entries(sheets)) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), name)
+  return Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }))
+}
+const companyBook = (inn) => workbook({
+  'Сводка и история': [['Наименование поля', 'Значение'], ['Полное наименование', 'Общество с ограниченной ответственностью «Вымышленная компания»'], ['ИНН', inn], ['ОГРН', '1990000000012']],
+  Финансы: [['Код', 'Показатель']],
+})
 
 describe('Карточка контрагента: вкладка «Контур.Фокус» (чтение отчёта с сервера)', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 900000 }, () => {
   let stand
@@ -179,7 +200,7 @@ describe('Карточка контрагента: вкладка «Контур
       await openCard(page, 'Подрядчик 04')
       await openTab(page)
       await waitState(page, 'empty')
-      assert.equal((await page.locator('.cpf').innerText()).trim(), TEXT.empty)
+      assert.equal((await page.locator('.cpf-state').innerText()).trim(), TEXT.empty)
 
       await page.evaluate(() => window.__focusFake.setReport('cp-4', window.__focusFake.report('cp-4')))
       await page.clock.fastForward(POLL_MS)
@@ -188,7 +209,7 @@ describe('Карточка контрагента: вкладка «Контур
       await page.evaluate(() => { window.__fakeDb.counterparties.find((c) => c.id === 'cp-4').inn = ''; window.__focusFake.bump('cp-4') })
       await page.clock.fastForward(POLL_MS)
       await waitState(page, 'no-inn')
-      assert.equal((await page.locator('.cpf').innerText()).trim(), TEXT.noInn)
+      assert.equal((await page.locator('.cpf-state').innerText()).trim(), TEXT.noInn)
       assert.equal(await page.locator('.cpf-card').count(), 0, 'отчёта на экране нет')
       assert.deepEqual(errors, [])
     } finally { await close() }
@@ -560,6 +581,269 @@ describe('Карточка контрагента: вкладка «Контур
     } finally { await close() }
   })
 
+  // ── Расширенные сведения ─────────────────────────────────────────────────────────────────────────────────
+  const SECTION_TITLES = [
+    'Контакты и регистрация', 'Руководство и владельцы', 'Коды и виды деятельности', 'Банковские счета', 'Численность и статистика', 'Финансы по годам', 'Налоги',
+    'Арбитраж — списки дел', 'Лизинг', 'Лицензии', 'СРО', 'ЭКГ-рейтинг', 'Замечания разбора файла',
+  ]
+  const section = (page, id) => page.locator(`.cpf-ext-section[data-section="${id}"]`)
+  const sectionTitles = (page) => page.locator('.cpf-ext-section > summary .cpf-ext-title').evaluateAll((nodes) => nodes.map((n) => n.firstChild.textContent.trim()))
+  const openSection = async (page, id) => { await section(page, id).locator('> summary').click(); await section(page, id).locator('.cpf-ext-body > *').first().waitFor() }
+
+  it('расширенные сведения карточки компании: разделы свёрнуты и без пустых, таблицы строятся при раскрытии, длинный список — «Показать все»; метка источника', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      // Метка источника и вид выгрузки в реквизитах.
+      assert.equal((await page.locator('.cpf-source .cpf-inline').first().innerText()).trim(), 'По карточке компании от 22.12.2026')
+      assert.equal(await page.locator('.cpf-source').getAttribute('data-source-kind'), 'company')
+      // Заголовок группы без даты: дата сведений совпала с датой отчёта; все разделы есть, свёрнуты, в порядке задания.
+      assert.equal((await page.locator('[data-focus-details] .cpf-ext-heading').innerText()).trim(), 'Расширенные сведения')
+      assert.deepEqual(await sectionTitles(page), SECTION_TITLES)
+      assert.equal(await page.locator('.cpf-ext-section[open]').count(), 0, 'по умолчанию всё свёрнуто')
+      assert.equal(await page.locator('.cpf-table').count(), 0, 'свёрнутые разделы таблиц не строят')
+      // Счётчики записей: люди 1+2+1, арбитраж 30+1, доп. ОКВЭД 40 — в «Кодах».
+      const counts = await page.locator('.cpf-ext-section').evaluateAll((nodes) => Object.fromEntries(nodes.map((n) => [n.dataset.section, n.querySelector('.cpf-ext-count')?.textContent ?? null])))
+      assert.equal(counts.people, '4')
+      assert.equal(counts.arbitration, '31')
+      assert.equal(counts.codes, '40')
+      assert.equal(counts.contacts, null)
+
+      // Контакты: пары «подпись — значение», пустые поля не показываются.
+      await openSection(page, 'contacts')
+      const contacts = await section(page, 'contacts').locator('.sh-field-list__row').evaluateAll((rows) => rows.map((r) => [r.querySelector('dt').textContent, r.querySelector('dd').textContent]))
+      assert.deepEqual(contacts.map(([label]) => label), ['Адрес', 'Телефоны', 'Электронная почта', 'Сайты', 'Иностранное наименование', 'Код органа регистрации', 'Код налогового органа', 'Дата постановки на налоговый учёт', 'Входит в списки'])
+      assert.match(contacts[0][1], /Вымышленная, д\. 1.*\(с 10\.05\.2022\)/)
+      assert.equal(contacts[7][1], '20.03.2016')
+
+      // Руководство и владельцы: три таблицы; доля с процентом.
+      await openSection(page, 'people')
+      assert.deepEqual(await section(page, 'people').locator('.cpf-subheading').allInnerTexts(), ['Руководители', 'Учредители и участники', 'Конечные владельцы'])
+      assert.match(await section(page, 'people').locator('.cpf-table').nth(1).innerText(), /50\s%/)
+
+      // Финансы: таблицы форм 1 и 2, значения с разделителями разрядов, убыток — минусом.
+      await openSection(page, 'finance')
+      assert.deepEqual(await section(page, 'finance').locator('.cpf-subheading').allInnerTexts(), ['Форма 1 — бухгалтерский баланс, тыс. руб. (значение на конец года)', 'Форма 2 — отчёт о финансовых результатах, тыс. руб. (значение на конец года)'])
+      const finance = await section(page, 'finance').locator('.cpf-table').first().innerText()
+      assert.match(finance, /123\s000/)
+      assert.match(finance, /\u221215\s800/)
+      assert.match(await section(page, 'finance').locator('.sh-field-list').innerText(), /Доходы по данным ФНС за 2025 год, тыс\. руб\.\s+120\s500/)
+      assert.equal(await section(page, 'finance').locator('td.is-neg').count() > 0, true, 'отрицательные значения выделены')
+
+      // Арбитраж: истец 30 дел — показаны 25, «Показать все (30)» раскрывает; ответчик — одно дело.
+      await openSection(page, 'arbitration')
+      const plaintiff = section(page, 'arbitration').locator('.cpf-table').first().locator('tbody tr')
+      assert.equal(await plaintiff.count(), 25)
+      const more = section(page, 'arbitration').locator('.cpf-more')
+      assert.equal((await more.innerText()).trim(), 'Показать все (30)')
+      await more.click()
+      assert.equal(await plaintiff.count(), 30)
+      assert.equal((await more.innerText()).trim(), 'Свернуть')
+      assert.equal(await section(page, 'arbitration').locator('.cpf-table').nth(1).locator('tbody tr').count(), 1)
+      assert.match(await section(page, 'arbitration').locator('.cpf-table').first().locator('tbody tr').first().innerText(), /01\.03\.2026\s+А40-1000\/2026/)
+
+      // Раздел сворачивается: тело убирается из страницы.
+      await section(page, 'arbitration').locator('> summary').click()
+      await page.waitForFunction(() => !document.querySelector('.cpf-ext-section[data-section="arbitration"] .cpf-table'))
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('сокращённые при загрузке списки и таблицы: подписи «Показано N из M» и «Показаны последние N из M» по ключам разбора', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await page.evaluate(() => window.__focusFake.setReport('cp-1', window.__focusFake.companyReport('cp-1', {
+        details: window.__focusFake.details({ truncated: { 'arbitration.plaintiff': 340, 'contacts.phones': 80, 'finance.years': 25, 'taxDebts.periods': 80, okvedExtra: 400, warnings: 90 } }),
+      })))
+      await page.evaluate(() => window.__focusFake.importApplied())
+      await page.waitForFunction(() => window.__focusStats.card('cp-1').length >= 2)
+      for (const id of ['contacts', 'codes', 'finance', 'taxes', 'arbitration', 'warnings']) await openSection(page, id)
+      const note = (id) => section(page, id).locator('.cpf-note').allInnerTexts()
+      assert.deepEqual(await note('contacts'), ['Телефоны: Показано 2 из 80 — остальное в выгрузке не сохранено.'])
+      assert.deepEqual(await note('codes'), ['Показано 40 из 400 — остальное в выгрузке не сохранено.'])
+      assert.deepEqual(await note('finance'), ['Показаны последние 4 из 25 лет — более ранние в выгрузке не сохранены.'])
+      assert.deepEqual(await note('taxes'), ['Показаны последние 2 из 80 периодов — более ранние в выгрузке не сохранены.'])
+      assert.deepEqual(await note('arbitration'), ['Показано 30 из 340 — остальное в выгрузке не сохранено.'])
+      assert.deepEqual(await note('warnings'), ['Показано 1 из 90 — остальное в выгрузке не сохранено.'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('реестровый отчёт без сведений: группы расширенных сведений нет, метка «По реестру»; только «пустые» разделы не показываются; своя дата сведений в заголовке', async () => {
+    const { page, errors, close } = await openPage(q())
+    try {
+      await openCard(page, 'Подрядчик 02')
+      await openTab(page)
+      await waitState(page, 'ready')
+      assert.equal(await page.locator('[data-focus-details]').count(), 0, 'details: null — группы нет')
+      assert.equal((await page.locator('.cpf-source .cpf-inline').first().innerText()).trim(), 'По реестру от 18.12.2026')
+      assert.equal(await page.locator('.cpf-source').getAttribute('data-source-kind'), 'registry')
+      // Вид выгрузки в реквизитах (источник).
+      await page.locator('.cpf-details > summary').click()
+      assert.equal(await page.locator('.cpf-details dt', { hasText: /^Вид выгрузки$/ }).locator('xpath=following-sibling::dd[1]').innerText(), 'Реестр «Мои контрагенты»')
+
+      // Приходит отчёт с одним разделом (остальное пусто) и сведениями на 22.12 при отчёте от 23.12 (реестр вышел позже карточки).
+      await page.evaluate(() => window.__focusFake.setReport('cp-2', window.__focusFake.report('cp-2', {
+        reportDate: '2026-12-23', details: window.__focusFake.details({ reportDate: '2026-12-22', contacts: {}, names: {}, registration: {}, lists: [], heads: [], founders: [], owners: [], okvedExtra: [], codes: {},
+          bankAccounts: [], staff: [], statistics: [], fns: {}, finance: { years: [], rows: [] }, taxesPaid: {}, taxDebts: {}, taxBurden: {}, arbitration: { plaintiff: [], defendant: [] },
+          leasing: [], licenses: [], sro: [], warnings: [] }),
+      })))
+      await page.evaluate(() => window.__focusFake.importApplied())
+      await page.locator('.cpf-ext-heading', { hasText: 'Расширенные сведения на 22.12.2026' }).waitFor()
+      assert.deepEqual(await sectionTitles(page), ['ЭКГ-рейтинг'], 'в сведениях остался один непустой раздел')
+      assert.equal((await page.locator('.cpf-source .cpf-inline').first().innerText()).trim(), 'По реестру от 23.12.2026')
+      await openSection(page, 'ekg')
+      assert.match(await section(page, 'ekg').innerText(), /BB - Пример/)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  // ── Кнопка «Обновить из файла Фокуса» ────────────────────────────────────────────────────────────────────
+  const updateButton = (page) => page.locator('[data-action="company-update"]')
+  const importRequests = (page) => page.evaluate(() => window.__focusStats.requests.filter((r) => r.kind === 'import' || r.kind === 'job' || r.kind === 'find').length)
+  const chooseCompanyFile = (page, file) => page.locator('input[data-focus-company-file]').setInputFiles(file)
+  const dialog = (page) => page.locator('.sh-dialog[role="dialog"]')
+  const op = (page) => page.locator('.cpfi-op').first()
+  const waitOpPhase = (page, phase, timeout = 15000) => page.locator(`.cpfi-op[data-phase="${phase}"]`).first().waitFor({ timeout })
+
+  it('кнопка «Обновить из файла Фокуса»: есть только с правом правки и только при отчёте или его отсутствии; без права, без ИНН и при сбое — нет', async () => {
+    const edit = await openPage(q())
+    try {
+      await openCard(edit.page, 'Подрядчик 01')
+      await openTab(edit.page)
+      await waitState(edit.page, 'ready')
+      assert.equal(await updateButton(edit.page).count(), 1)
+      assert.match(await updateButton(edit.page).innerText(), /Обновить из файла Фокуса/)
+      assert.equal(await edit.page.locator('input[data-focus-company-file]').getAttribute('accept'), `.xlsx,${XLSX_MIME}`)
+      await closeCard(edit.page)
+
+      // Карточка без отчёта — кнопка есть (первый отчёт можно загрузить файлом).
+      await openCard(edit.page, 'Подрядчик 04')
+      await openTab(edit.page)
+      await waitState(edit.page, 'empty')
+      assert.equal(await updateButton(edit.page).count(), 1)
+      await closeCard(edit.page)
+
+      // Без ИНН сверять файл не с чем: кнопки нет. Сбой чтения — тоже нет.
+      await edit.page.evaluate(() => { window.__fakeDb.counterparties.find((c) => c.id === 'cp-5').inn = ''; window.__focusFake.bump('cp-5') })
+      await openCard(edit.page, 'Подрядчик 05')
+      await openTab(edit.page)
+      await waitState(edit.page, 'no-inn')
+      assert.equal(await updateButton(edit.page).count(), 0)
+      await closeCard(edit.page)
+      await edit.page.evaluate(() => window.__focusFake.fail('cp-6', { status: 500, code: 'OSP_INTERNAL' }))
+      await openCard(edit.page, 'Подрядчик 06')
+      await openTab(edit.page)
+      await waitState(edit.page, 'error')
+      assert.equal(await updateButton(edit.page).count(), 0)
+      assert.deepEqual(edit.errors, [])
+    } finally { await edit.close() }
+
+    const readOnly = await openPage(q('canEdit=0'))
+    try {
+      await openCard(readOnly.page, 'Подрядчик 01')
+      await openTab(readOnly.page)
+      await waitState(readOnly.page, 'ready')
+      assert.equal(await updateButton(readOnly.page).count(), 0, 'без права «Контрагенты: изменение» кнопки нет')
+      assert.equal(await readOnly.page.locator('input[data-focus-company-file]').count(), 0, 'и поля выбора файла нет')
+      await closeCard(readOnly.page)
+      await openCard(readOnly.page, 'Подрядчик 04')
+      await openTab(readOnly.page)
+      await waitState(readOnly.page, 'empty')
+      assert.equal(await updateButton(readOnly.page).count(), 0)
+      assert.deepEqual(readOnly.errors, [])
+    } finally { await readOnly.close() }
+  })
+
+  it('кнопка: файл другой компании, не карточка компании, реестр и мусор — отказ в окне до отправки, на сервер ничего не уходит', async () => {
+    const { page, errors, close } = await openPage(q())
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      const cases = [
+        { name: companyFileName(), buffer: companyBook(OTHER_INN), expect: new RegExp(`^Файл о другой компании: ИНН ${OTHER_INN}, а в карточке — ИНН ${CARD_INN}`) },
+        { name: companyFileName(), buffer: workbook({ Лист1: [['ИНН', CARD_INN]] }), expect: /^Это не карточка компании Контур\.Фокуса: в файле нет листа «Сводка и история»/ },
+        { name: 'Мои_контрагенты-2026-12-18.xlsx', buffer: workbook({ 'Список организаций': [['ИНН', CARD_INN]] }), expect: /^Это не карточка компании Контур\.Фокуса, а выгрузка «Мои контрагенты»/ },
+        { name: companyFileName(), buffer: workbook({ 'Сводка и история': [['Наименование поля', 'Значение'], ['КПП', '770101001']] }), expect: /не найден ИНН компании/ },
+        { name: companyFileName(), buffer: Buffer.from('это не книга xlsx, а просто текст'), expect: /не удалось прочитать как книгу XLSX/ },
+      ]
+      for (const [index, { name, buffer, expect }] of cases.entries()) {
+        await chooseCompanyFile(page, { name, mimeType: XLSX_MIME, buffer })
+        await dialog(page).waitFor()
+        await waitOpPhase(page, 'invalid')
+        assert.match(await op(page).locator('[role="alert"]').innerText(), expect, `случай ${index + 1}`)
+        assert.equal(await op(page).locator('[data-action="send"]').count(), 0, 'отправки нет')
+        assert.equal(await importRequests(page), 0, `случай ${index + 1}: к серверу импорта не обращались`)
+        if (index === 0) {
+          // Окно режима одной компании: заголовок, подпись файла и ИНН карточки.
+          assert.equal((await dialog(page).locator('h2, .sh-dialog__title').first().innerText()).trim(), 'Обновление из файла Контур.Фокуса')
+          assert.match(await dialog(page).innerText(), new RegExp(`ИНН карточки: ${CARD_INN}[\\s\\S]*Карточка компании \\(\\.xlsx\\)`))
+        }
+        await dialog(page).locator('[data-action="close"]').click()
+        await dialog(page).waitFor({ state: 'detached' })
+      }
+      assert.equal(await page.locator('.cpf-ext-section').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('кнопка: свой файл — дата из имени, «Отправить», задание, итог; вкладка перечитывает отчёт и показывает карточку компании со сведениями', async () => {
+    const { page, errors, close } = await openPage(q(), { clock: true })
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      assert.equal((await page.locator('.cpf-source .cpf-inline').first().innerText()).trim(), 'По реестру от 18.12.2026')
+      const date = yesterday()
+      await page.evaluate(() => window.__focusImports.plan({ applies: ['cp-1'], steps: ['queued', 'running', 'succeeded'] }))
+      await chooseCompanyFile(page, { name: companyFileName(date), mimeType: XLSX_MIME, buffer: companyBook(CARD_INN) })
+      await dialog(page).waitFor()
+      await waitOpPhase(page, 'ready')
+      assert.equal(await importRequests(page), 0, 'до «Отправить» запросов нет')
+      assert.match(await op(page).innerText(), new RegExp(`Дата отчёта взята из имени файла: ${date.slice(8, 10)}\\.${date.slice(5, 7)}\\.${date.slice(0, 4)}`))
+      await op(page).locator('[data-action="send"]').click()
+      await waitOpPhase(page, 'queued')
+      const sent = await page.evaluate(() => window.__focusImports.jobs[window.__focusImports.lastJobId()])
+      assert.equal(sent.fileName, companyFileName(date))
+      assert.equal(sent.reportDate, date)
+      for (const expected of ['running', 'succeeded']) {
+        await page.evaluate(() => window.__focusImports.advance())
+        await page.clock.fastForward(6000)
+        await waitOpPhase(page, expected)
+      }
+      assert.match(await dialog(page).innerText(), /Обновлено карточек[\s\S]*1/)
+      await dialog(page).locator('[data-action="close"]').click()
+      await dialog(page).waitFor({ state: 'detached' })
+      // Вкладка перечитала отчёт: источник — карточка компании, сведения появились, разделы свёрнуты.
+      await page.locator('.cpf-source[data-source-kind="company"]').waitFor()
+      assert.equal((await page.locator('.cpf-source .cpf-inline').first().innerText()).trim(), `По карточке компании от ${date.slice(8, 10)}.${date.slice(5, 7)}.${date.slice(0, 4)}`)
+      assert.deepEqual(await sectionTitles(page), SECTION_TITLES)
+      assert.equal(await page.locator('.cpf-ext-section[open]').count(), 0)
+      assert.equal(await page.evaluate(() => window.__focusStats.requests.filter((r) => r.kind === 'import').length), 1, 'файл отправлен один раз')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('реестр «Мои контрагенты»: подпись файла в окне импорта — «Мои контрагенты или карточка компании (.xlsx)»', async () => {
+    const { page, errors, close } = await openPage(q())
+    try {
+      await page.locator('.toolbar-actions .btn-import', { hasText: 'Импорт' }).click()
+      await dialog(page).waitFor()
+      assert.match(await page.locator('[data-choice="focus"]').innerText(), /карточка компании/)
+      await page.locator('[data-choice="focus"]').click()
+      await page.locator('[data-action="pick"]').waitFor()
+      assert.equal((await page.locator('.cpfi-label').innerText()).trim(), 'Мои контрагенты или карточка компании (.xlsx)')
+      assert.equal(await page.locator('input[data-focus-import-file]').getAttribute('aria-labelledby'), await page.locator('.cpfi-label').getAttribute('id'))
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   for (const width of [320, 390]) {
     it(`телефон ${width}: отчёт и состояния без переполнения в обеих темах, «Повторить» достаётся пальцем`, async () => {
       const { page, errors, close } = await openPage(q(), { viewport: { width, height: 800 }, phone: true })
@@ -613,6 +897,51 @@ describe('Карточка контрагента: вкладка «Контур
         await page.evaluate(() => window.__focusFake.fail('cp-2', null))
         await page.locator('.cpf-retry').tap()
         await waitState(page, 'ready')
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
+  for (const width of [360, 390]) {
+    it(`телефон ${width}: расширенные сведения — таблицы прокручиваются внутри, страница не шире экрана; окно обновления из файла помещается; обе темы`, async () => {
+      const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width, height: 800 }, phone: true })
+      try {
+        const overflow = () => page.evaluate(() => {
+          const modal = document.querySelector('.cp-detail-modal')
+          const box = modal.getBoundingClientRect()
+          // Таблицы шире экрана прокручиваются в своей обёртке: сама обёртка не выходит за карточку.
+          const wide = [...document.querySelectorAll('.cp-detail-body .cpf, .cp-detail-body .cpf *')]
+            .filter((el) => !el.closest('.cpf-table-wrap') || el.classList.contains('cpf-table-wrap'))
+            .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1) })
+            .map((el) => `${el.tagName.toLowerCase()}.${el.className}`.slice(0, 60))
+          return { doc: document.documentElement.scrollWidth - window.innerWidth, modal: modal.scrollWidth - modal.clientWidth, wide }
+        })
+        const theme = (value) => page.evaluate((v) => document.documentElement.setAttribute('data-theme', v), value)
+        await openCard(page, 'Подрядчик 01', true)
+        await openTab(page)
+        await waitState(page, 'ready')
+        for (const id of ['people', 'finance', 'arbitration', 'leasing']) {
+          await section(page, id).locator('> summary').tap()
+          await section(page, id).locator('.cpf-ext-body > *').first().waitFor()
+        }
+        for (const mode of ['light', 'dark']) {
+          await theme(mode)
+          assert.deepEqual(await overflow(), { doc: 0, modal: 0, wide: [] }, `сведения, ${mode}`)
+        }
+        // Широкая таблица (финансы, арбитраж) прокручивается по горизонтали внутри обёртки и достаётся с клавиатуры.
+        const scroll = await section(page, 'finance').locator('.cpf-table-wrap').first().evaluate((el) => ({ scrolls: el.scrollWidth > el.clientWidth, tab: el.tabIndex, role: el.getAttribute('role') }))
+        assert.deepEqual(scroll, { scrolls: true, tab: 0, role: 'region' })
+        // Кнопка и окно обновления: цель касания ≥ 44 px, окно не шире экрана.
+        const box = await updateButton(page).boundingBox()
+        assert.ok(box.height >= 44, `кнопка ${Math.round(box.height)} px`)
+        await chooseCompanyFile(page, { name: companyFileName(), mimeType: XLSX_MIME, buffer: companyBook(OTHER_INN) })
+        await dialog(page).waitFor()
+        await waitOpPhase(page, 'invalid')
+        for (const mode of ['light', 'dark']) {
+          await theme(mode)
+          const fit = await page.evaluate(() => { const r = document.querySelector('.sh-dialog').getBoundingClientRect(); return { left: r.left >= -1, right: r.right <= window.innerWidth + 1, doc: document.documentElement.scrollWidth - window.innerWidth } })
+          assert.deepEqual(fit, { left: true, right: true, doc: 0 }, `окно, ${mode}`)
+        }
         assert.deepEqual(errors, [])
       } finally { await close() }
     })

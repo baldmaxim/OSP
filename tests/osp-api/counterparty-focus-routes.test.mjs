@@ -121,6 +121,8 @@ ${read('migration', 'yandex', '20270320_estimat_api_key_scope.sql')}
 ${read('migration', 'yandex', '20270327_api_keys_doc_review.sql')}
 ${read('migration', 'yandex', '20270328_api_keys_tenders.sql')}
 ${read('migration', 'yandex', '20270330_counterparty_focus.sql')}
+-- Расширенные сведения отчёта (контракт потоков, §1): колонка из миграции 20270405_counterparty_focus_details (поток B); здесь — только сама колонка.
+alter table public.counterparties add column if not exists focus_details jsonb;
 ${read('migration', 'yandex', '20270331_api_keys_counterparties.sql')}
 ${read('migration', 'yandex', '20270401_counterparty_focus_user_jobs.sql')}
 ${read('migration', 'yandex', '20270402_identity_access_grants.sql')}
@@ -167,12 +169,13 @@ describe('внутренний API «Контур.Фокус»: маршруты
   const openGrant = (subject) => sql(`set application_name = 'osp:auth';\nupdate osp_auth.identity_links set access_revoked_at = null, access_revoked_reason = null, access_grant = gen_random_uuid() where subject = '${subject}'`)
 
   let seq = 0x2000
-  function card({ name = 'ООО «Тест»', inn = '7707083893', kpp = null, deleted = false, focus = false, updatedAt = null } = {}) {
+  // kind — вид источника отчёта (source.kind: 'company' — карточка компании); details — расширенные сведения (focus_details).
+  function card({ name = 'ООО «Тест»', inn = '7707083893', kpp = null, deleted = false, focus = false, updatedAt = null, kind = null, details = null } = {}) {
     const id = `00000000-0000-4000-8000-${(seq++).toString(16).padStart(12, '0')}`
     const data = focus ? `${lit(JSON.stringify({ company: { status: 'Действует' }, checks: [{ text: 'Проверка', tone: 'positive' }], finance: { year: 2025, revenue: '327500000.00' },
-      arbitration: {}, enforcement: {}, source: { fileName: FILE_NAME, sheet: 'Лист1', row: 2 } }))}::jsonb, '2026-12-10', now()` : 'null, null, null'
-    internal(`insert into public.counterparties (id, name, inn, kpp, deleted_at, focus_data, focus_report_date, focus_imported_at${updatedAt ? ', updated_at' : ''})
-      values (${lit(id)}, ${lit(name)}, ${lit(inn)}, ${lit(kpp)}, ${deleted ? 'now()' : 'null'}, ${data}${updatedAt ? `, ${lit(updatedAt)}` : ''})`)
+      arbitration: {}, enforcement: {}, source: { fileName: FILE_NAME, sheet: 'Лист1', row: 2, ...(kind ? { kind } : {}) } }))}::jsonb, '2026-12-10', now()` : 'null, null, null'
+    internal(`insert into public.counterparties (id, name, inn, kpp, deleted_at, focus_data, focus_report_date, focus_imported_at, focus_details${updatedAt ? ', updated_at' : ''})
+      values (${lit(id)}, ${lit(name)}, ${lit(inn)}, ${lit(kpp)}, ${deleted ? 'now()' : 'null'}, ${data}, ${details ? `${lit(JSON.stringify(details))}::jsonb` : 'null'}${updatedAt ? `, ${lit(updatedAt)}` : ''})`)
     return id
   }
 
@@ -454,6 +457,47 @@ describe('внутренний API «Контур.Фокус»: маршруты
       assert.deepEqual([empty.state, empty.report, typeof empty.version, typeof empty.id], ['empty', null, 'string', 'string'])
       const noInn = (await get(s, `${BASE}/cards/${card({ inn: '  ' })}`)).json()
       assert.deepEqual([noInn.state, noInn.report, typeof noInn.version], ['no-inn', null, 'string'])
+    })
+
+    it('расширенные сведения: details белым списком (лишних ключей нет), kind источника; нет значения — null; сверка по version их не пересылает; база без колонки — отчёт читается', async () => {
+      const s = await asUser('viewer')
+      const LEAK = 'не должно выйти наружу'
+      const details = {
+        version: 1, reportDate: '2026-12-22', heads: [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '500100732160', since: '2021-03-29', passport: LEAK }],
+        finance: { years: [2025], rows: [{ form: 1, code: '1600', name: 'Баланс', values: { 2025: 123, 2010: 1 } }] }, ekg: { grade: 'BB - Пример', score: 61 }, hidden: LEAK,
+      }
+      const id = card({ focus: true, kind: 'company', details, updatedAt: '2026-12-22 10:00:00.250000+00' })
+      const body = (await get(s, `${BASE}/cards/${id}`)).json()
+      assert.equal(body.state, 'ready')
+      assert.equal(body.report.source.kind, 'company')
+      assert.equal(body.report.details.reportDate, '2026-12-22')
+      assert.deepEqual(body.report.details.heads, [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '500100732160', since: '2021-03-29' }])
+      assert.deepEqual(body.report.details.finance.rows[0].values, { 2025: 123 })
+      assert.equal(body.report.details.ekg.grade, 'BB - Пример')
+      assert.ok(!JSON.stringify(body).includes(LEAK))
+      // Внешний API и вкладка собирают отчёт одной функцией: тот же details у ключа API.
+      assert.deepEqual(body.report.details, (await app.apiKeys.issue({ actor: ACTOR, name: 'Сверка', scopes: ['counterparties_focus_read'] })
+        .then((key) => app.inject({ method: 'GET', url: `/api/counterparties/v1/${id}/focus`, headers: { 'x-api-key': key.secret } }))).json().report.details)
+
+      // Совпала version — только метаданные: ни отчёта, ни сведений.
+      const same = (await get(s, `${BASE}/cards/${id}?version=${body.version}`)).json()
+      assert.deepEqual(same, { id, version: body.version, unchanged: true })
+      // Реестровый отчёт без сведений — details: null, kind «registry».
+      const plain = (await get(s, `${BASE}/cards/${card({ focus: true })}`)).json().report
+      assert.equal(plain.details, null)
+      assert.equal(plain.source.kind, 'registry')
+
+      // Образ раньше migrate: колонки нет — вкладка читает отчёт без сведений, а не получает 503.
+      try {
+        internal('alter table public.counterparties drop column focus_details')
+        const old = await get(s, `${BASE}/cards/${id}`)
+        assert.equal(old.status, 200, old.text)
+        assert.equal(old.json().state, 'ready')
+        assert.equal(old.json().report.details, null)
+        assert.equal(old.json().report.source.kind, 'company')
+      } finally {
+        internal('alter table public.counterparties add column if not exists focus_details jsonb')
+      }
     })
 
     it('version: совпала — только метаданные (unchanged); сравнение как timestamptz, а не текстом; иная отметка и правка карточки — полный ответ', async () => {

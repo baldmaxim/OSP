@@ -2450,7 +2450,7 @@ function CounterpartiesPage() {
             </div>
 
             <div className="cp-detail-body">
-              {detailTab === 'focus' && <CounterpartyFocusTab key={detailCp.id} counterpartyId={detailCp.id} inn={detailCpLive?.inn} kpp={detailCpLive?.kpp} />}
+              {detailTab === 'focus' && <CounterpartyFocusTab key={detailCp.id} counterpartyId={detailCp.id} inn={detailCpLive?.inn} kpp={detailCpLive?.kpp} canEdit={canEditCp} />}
 
               {detailTab === 'general' && (
                 <CounterpartyGeneralTab

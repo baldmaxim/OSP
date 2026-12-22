@@ -56,7 +56,7 @@
 /* ── Загрузка ───────────────────────────────────────────────────────────── */
 .cpfi { display: flex; flex-direction: column; gap: 0.875rem; min-width: 0; }
 .cpfi-lead { margin: 0; color: var(--text-secondary); font-size: var(--ui-th); line-height: var(--ui-text-lh); }
-.cpfi-pick { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.cpfi-pick { display: flex; flex-direction: column; align-items: flex-start; gap: 0.375rem; }
 .cpfi-hint { margin: 0; color: var(--text-secondary); font-size: var(--ui-th); line-height: var(--ui-th-lh); overflow-wrap: anywhere; }
 .cpfi-hint strong { color: var(--text-primary); }
 .cpfi-error { margin: 0.25rem 0 0; color: var(--danger-color); font-size: var(--ui-th); line-height: var(--ui-th-lh); }
@@ -155,7 +155,7 @@
 
 @media (max-width: 40rem) {
   .cpfi-dialog .cpfi-input { font-size: 1rem; max-width: none; }
-  .cpfi-pick .cpfi-btn { flex: 1 1 auto; }
+  .cpfi-pick .cpfi-btn { align-self: stretch; }
 }
 
 @media (prefers-reduced-motion: reduce) {

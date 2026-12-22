@@ -125,6 +125,10 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
       await page.locator('[data-choice="focus"]').click()
       await page.locator('[data-action="pick"]').waitFor()
       assert.equal(await page.locator('.modal').count(), 0)
+      // Подпись поля файла называет оба вида выгрузки; сам выбор файла подписан ею же.
+      assert.equal((await page.locator('.cpfi-label').innerText()).trim(), 'Мои контрагенты или карточка компании (.xlsx)')
+      assert.equal(await page.locator('input[data-focus-import-file]').getAttribute('aria-labelledby'), await page.locator('.cpfi-label').getAttribute('id'))
+      assert.match(await page.locator('.cpfi-lead').innerText(), /«Мои контрагенты» или карточку компании/)
       assert.deepEqual(errors, [])
     } finally { await close() }
 
@@ -573,7 +577,7 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
       await send(page)
       await waitPhase(page, 'queued')
       await step(page, 'failed')
-      assert.match(await op(page).innerText(), /Файл не принят в работу\. В файле нет листа «Список организаций»/)
+      assert.match(await op(page).innerText(), /Файл не принят в работу\. В файле нет ни листа «Список организаций».*ни листа «Сводка и история»/)
       assert.match(await op(page).innerText(), /Номер задания для администратора/)
       assert.equal(await op(page).locator('.cpfi-counter').count(), 0)
       await act(page, 'dismiss').click()

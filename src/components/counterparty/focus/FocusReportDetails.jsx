@@ -1,6 +1,6 @@
 import { FieldList } from '../../../shared/ui/field-list'
 import { IconChevronDown } from '../../icons/ActionIcons'
-import { NO_DATA, formatCalendarDate, formatExactMoney, formatImportedAt, formatNumber, formatStaffCount } from './focusModel.js'
+import { NO_DATA, formatCalendarDate, formatExactMoney, formatImportedAt, formatNumber, formatStaffCount, sourceKind } from './focusModel.js'
 
 export default function FocusReportDetails({ company, source }) {
   const companyFields = [
@@ -18,6 +18,7 @@ export default function FocusReportDetails({ company, source }) {
     { label: 'Другая информация', value: company.otherInfo, multiline: true },
   ]
   const sourceFields = [
+    { label: 'Вид выгрузки', value: sourceKind(source) === 'company' ? 'Карточка компании' : 'Реестр «Мои контрагенты»' },
     { label: 'Имя файла', value: source.fileName },
     { label: 'Лист', value: source.sheet },
     { label: 'Строка', value: formatNumber(source.row) },

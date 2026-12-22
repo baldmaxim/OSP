@@ -7,7 +7,8 @@
 //     обычные знаки); курсор от другого запроса — 400; неудалённые карточки; поля id, name, inn, kpp, status;
 //   • карточка: плюс ogrn, fullName, legalAddress, actualAddress, website; удалённая и несуществующая — одинаково 404;
 //   • отчёт: ready / empty / no-inn, форма FocusReport (дата отчёта без сдвига пояса при TZ America/Los_Angeles и Asia/Kamchatka,
-//     время загрузки — ISO с поясом, имя, ИНН, КПП и ОГРН — из колонок карточки, лишнее из focus_data не выдаётся);
+//     время загрузки — ISO с поясом, имя, ИНН, КПП и ОГРН — из колонок карточки, лишнее из focus_data не выдаётся); source.kind (по умолчанию «registry»)
+//     и расширенные сведения details (колонка focus_details, белый список; нет значения — null; базу без колонки читаем без неё, не 503);
 //   • ключи: право на метод, семейство «Контрагенты» (ключи расценок, EstiMat и выгрузки заявок не открывают эти адреса, а ключ
 //     «Контрагентов» не открывает расценки, в том числе health), отозванный, просроченный, удалённый, неизвестный, ключ в адресе,
 //     вход пользователя вместо ключа; лимит запросов и одновременных запросов на ключ, неверных ключей; журнал вызовов с кодом права;
@@ -76,6 +77,24 @@ const REPORT = {
   source: { fileName: 'выгрузка-тест.xlsx', sheet: 'Список организаций', row: 7, jobId: '0b0b0b0b-0000-4000-8000-00000000b0b0' },
 }
 const IMPORTED_AT = '2026-12-17 23:30:00+00'
+// Расширенные сведения (контракт §3) с лишними ключами: наружу выходят только перечисленные поля.
+const LEAK = 'не должно выйти из focus_details'
+const DETAILS = {
+  version: 1,
+  reportDate: '2026-12-22',
+  lists: ['Реестр субъектов МСП'],
+  names: { foreign: null },
+  registration: { authorityCode: '7700', taxAuthorityCode: '7701', taxRegisteredAt: '2021-03-29', hidden: LEAK },
+  contacts: { address: 'г. Тестоград, ул. Вымышленная, д. 1', addressSince: '2022-05-10', phones: ['+7 (000) 000-00-01'], emails: [], sites: ['example.invalid'], fax: LEAK },
+  heads: [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '500100732160', since: '2021-03-29', passport: LEAK }],
+  founders: [{ name: 'Петров Пётр Петрович', inn: '500100732161', ogrn: null, sharePercent: 50, amountRub: 5000, since: '2021-03-29' }],
+  finance: { years: [2025], rows: [{ form: 1, code: '1600', name: 'Баланс', values: { 2025: 123, 2019: 5 } }], hidden: LEAK },
+  arbitration: { plaintiff: [{ date: '2026-01-15', number: 'А40-1/2026', category: 'Взыскание', amountRub: 1000, status: 'Рассмотрено', parties: [LEAK] }], defendant: [] },
+  ekg: { grade: 'BB - Пример', status: 'Присвоен', score: 61, ecology: 20, staff: 11, state: 30 },
+  warnings: ['Неизвестное поле пропущено'],
+  truncated: { 'arbitration.plaintiff': 340 },
+  jobId: LEAK,
+}
 
 // База — как в Яндексе под одной учёткой: всё принадлежит api_login. Таблица карточек — столбцы реестра, нужные API; поля этапа 2
 // (ogrn, full_name, focus_*), индекс списка и таблица заданий — из настоящей миграции 20270330. Запись журнала аудита — заглушка.
@@ -111,6 +130,8 @@ ${read('migration', 'yandex', '20270320_estimat_api_key_scope.sql')}
 ${read('migration', 'yandex', '20270327_api_keys_doc_review.sql')}
 ${read('migration', 'yandex', '20270328_api_keys_tenders.sql')}
 ${read('migration', 'yandex', '20270330_counterparty_focus.sql')}
+-- Расширенные сведения отчёта (контракт потоков, §1): колонка из миграции 20270405_counterparty_focus_details (поток B); здесь — только сама колонка.
+alter table public.counterparties add column if not exists focus_details jsonb;
 ${read('migration', 'yandex', '20270331_api_keys_counterparties.sql')}
 `
 
@@ -131,12 +152,13 @@ describe('внешний API «Контрагенты»: чтение на на�
   const table = (text) => sql(`set application_name = 'osp:internal';\n${text}`).split('\n').filter(Boolean).map((l) => l.split('|'))
 
   function insertCard(n, { name, inn = null, kpp = null, ogrn = null, fullName = null, legal = null, actual = null, website = null, status = 'active',
-    deleted = false, report = null, reportDate = null, importedAt = null }) {
+    deleted = false, report = null, reportDate = null, importedAt = null, details = null }) {
     const id = UUID(n)
     internal(`insert into public.counterparties (id, name, inn, kpp, ogrn, full_name, legal_address, actual_address, website, status, deleted_at,
-        focus_data, focus_report_date, focus_imported_at)
+        focus_data, focus_report_date, focus_imported_at, focus_details)
       values (${lit(id)}, ${lit(name)}, ${lit(inn)}, ${lit(kpp)}, ${lit(ogrn)}, ${lit(fullName)}, ${lit(legal)}, ${lit(actual)}, ${lit(website)},
-        ${lit(status)}, ${deleted ? 'now()' : 'null'}, ${report ? `${lit(JSON.stringify(report))}::jsonb` : 'null'}, ${lit(reportDate)}, ${lit(importedAt)})`)
+        ${lit(status)}, ${deleted ? 'now()' : 'null'}, ${report ? `${lit(JSON.stringify(report))}::jsonb` : 'null'}, ${lit(reportDate)}, ${lit(importedAt)},
+        ${details ? `${lit(JSON.stringify(details))}::jsonb` : 'null'})`)
     return id
   }
 
@@ -259,6 +281,13 @@ describe('внешний API «Контрагенты»: чтение на на�
         enforcement: { count: 3, amount: '7' },
         source: { fileName: 7, sheet: null, row: 'пять', jobId: 'не должно выйти наружу', extra: 'и это тоже' },
       }, reportDate: '2026-12-18', importedAt: '2026-12-18 00:00:00+00' })
+    // Детальная выгрузка: отчёт вида «company» и расширенные сведения со своей датой, среди них лишнее (не должно выйти наружу).
+    ids.company = insertCard(0x32, { name: 'ООО «Карточка компании»', inn: inn10('770000013'), kpp: '770701001', ogrn: ogrn13('102770000004'),
+      report: { ...REPORT, source: { ...REPORT.source, sheet: 'Сводка и история', kind: 'company', row: 1 } }, reportDate: '2026-12-22', importedAt: '2026-12-22 07:00:00+00',
+      details: DETAILS })
+    // Реестровая выгрузка новее детальной: отчёт — «registry» (ключа kind нет), расширенные сведения прежние, на свою дату.
+    ids.mixed = insertCard(0x33, { name: 'ООО «Реестр поверх карточки»', inn: inn10('770000014'), kpp: null, ogrn: ogrn13('102770000005'),
+      report: REPORT, reportDate: '2026-12-23', importedAt: '2026-12-23 07:00:00+00', details: DETAILS })
     // Ключи: «Контрагенты» (каждое право отдельно и все три), расценки, EstiMat и выгрузка заявок.
     // Основное приложение — без пределов: тесты бьют одним ключом и одного адреса десятки запросов; сами пределы — в своём тесте.
     app = await makeApp({ limits: { counterpartiesPerKey: { max: 1e6, windowMs: 60_000 }, authFailPerIp: { max: 1e6, windowMs: 60_000 } } })
@@ -306,7 +335,7 @@ describe('внешний API «Контрагенты»: чтение на на�
 
   it('список: страницы по курсору при одинаковых наименованиях — без пропусков и повторов, порядок «наименование, id», удалённых нет', async () => {
     const expected = table(`select id from public.counterparties where deleted_at is null order by name, id`).map(([id]) => id)
-    assert.equal(expected.length, 18)
+    assert.equal(expected.length, 20)
     for (const limit of [1, 2, 3, 5, 6, 100]) {
       const { items, pages } = await walk({}, limit)
       assert.deepEqual(items.map((i) => i.id), expected, `limit=${limit}`)
@@ -327,9 +356,9 @@ describe('внешний API «Контрагенты»: чтение на на�
     assert.equal(all.find((i) => i.id === ids.alpha).status, 'limited')
     assert.equal(all.find((i) => i.id === ids.beta2).status, 'blacklist')
     // Размер страницы по умолчанию и предел.
-    assert.equal(ok(await get(BASE, K.read)).items.length, 18)
+    assert.equal(ok(await get(BASE, K.read)).items.length, 20)
     for (const limit of ['0', '101', '-1', '1.5', 'много', '', '1000']) assertError(await get(`${BASE}?limit=${limit}`, K.read), 400, 'OSP_BAD_REQUEST')
-    assert.equal(ok(await get(`${BASE}?limit=100`, K.read)).items.length, 18)
+    assert.equal(ok(await get(`${BASE}?limit=100`, K.read)).items.length, 20)
   })
 
   it('поиск по ИНН: точный нормализованный, неуникальный ИНН — список совпадений; поиск по части наименования без учёта регистра; оба условия вместе', async () => {
@@ -448,7 +477,7 @@ describe('внешний API «Контрагенты»: чтение на на�
       report: {
         reportDate: '2026-12-17',
         refreshWarning: null,
-        source: { fileName: 'выгрузка-тест.xlsx', sheet: 'Список организаций', row: 7, importedAt: '2026-12-17T23:30:00.000Z' },
+        source: { fileName: 'выгрузка-тест.xlsx', sheet: 'Список организаций', row: 7, kind: 'registry', importedAt: '2026-12-17T23:30:00.000Z' },
         company: {
           name: 'ООО «Отчёт готов»', inn: INN.ready, kpp: '770601001', ogrn: ogrn13('102770000002'),
           status: 'Действующая организация', registeredOn: '2015-03-02', liquidatedOn: null, okvedCode: '41.20',
@@ -459,6 +488,7 @@ describe('внешний API «Контрагенты»: чтение на на�
         finance: { year: 2025, revenue: '125000000.40', netProfit: '-310000.00', balance: '98000000' },
         arbitration: { defendant: { count: 2, amount: '150000.00' }, plaintiff: { count: 0, amount: null } },
         enforcement: { count: 1, amount: '20000.00' },
+        details: null,
       },
     })
     assert.ok(!JSON.stringify(body).includes(REPORT.source.jobId), 'идентификатор задания наружу не выходит')
@@ -484,7 +514,8 @@ describe('внешний API «Контрагенты»: чтение на на�
     // Повреждённый или неожиданный JSON не ломает ответ: значения неверного типа — null, лишние ключи отброшены.
     const broken = ok(await get(`${BASE}/${ids.broken}/focus`, K.focus)).report
     assert.equal(broken.reportDate, '2026-12-18')
-    assert.deepEqual(broken.source, { fileName: '', sheet: '', row: null, importedAt: '2026-12-18T00:00:00.000Z' })
+    assert.deepEqual(broken.source, { fileName: '', sheet: '', row: null, kind: 'registry', importedAt: '2026-12-18T00:00:00.000Z' })
+    assert.equal(broken.details, null)
     assert.deepEqual(broken.company, {
       name: 'ООО «Отчёт повреждён»', inn: inn10('770000009'), kpp: null, ogrn: ogrn13('102770000003'), status: null, registeredOn: null, liquidatedOn: null,
       okvedCode: null, okvedName: null, smeCategory: null, staff: null, authorizedCapital: null, otherInfo: null,
@@ -494,6 +525,53 @@ describe('внешний API «Контрагенты»: чтение на на�
     assert.deepEqual(broken.arbitration, { defendant: { count: null, amount: null }, plaintiff: { count: null, amount: null } })
     assert.deepEqual(broken.enforcement, { count: 3, amount: '7' })
     assert.ok(!JSON.stringify(broken).includes('не должно выйти наружу') && !JSON.stringify(broken).includes('и это тоже'))
+  })
+
+  it('расширенные сведения: детальный отчёт — kind «company» и details белым списком (лишних ключей нет), реестровый поверх детального — «registry» со своими сведениями', async () => {
+    const body = ok(await get(`${BASE}/${ids.company}/focus`, K.focus))
+    assert.equal(body.state, 'ready')
+    assert.equal(body.report.reportDate, '2026-12-22')
+    assert.equal(body.report.source.kind, 'company')
+    assert.equal(body.report.source.sheet, 'Сводка и история')
+    const d = body.report.details
+    assert.equal(d.version, 1)
+    assert.equal(d.reportDate, '2026-12-22')
+    assert.equal(d.heads[0].name, 'Иванов Иван Иванович')
+    assert.deepEqual(Object.keys(d.heads[0]), ['position', 'name', 'inn', 'since'])
+    assert.deepEqual(d.finance, { years: [2025], rows: [{ form: 1, code: '1600', name: 'Баланс', values: { 2025: 123 } }] }, 'значения — только по перечисленным годам')
+    assert.deepEqual(d.arbitration.plaintiff, [{ date: '2026-01-15', number: 'А40-1/2026', category: 'Взыскание', amountRub: 1000, status: 'Рассмотрено' }])
+    assert.deepEqual(d.arbitration.defendant, [])
+    assert.deepEqual(d.truncated, { 'arbitration.plaintiff': 340 })
+    assert.deepEqual(d.names, { foreign: null })
+    assert.ok(!JSON.stringify(body).includes(LEAK), 'лишних ключей focus_details нет в ответе')
+    assert.ok(!('jobId' in d) && !('hidden' in d.registration) && !('fax' in d.contacts))
+
+    // Реестровый отчёт новее: источник — реестр, а расширенные сведения прежние и несут свою дату.
+    const mixed = ok(await get(`${BASE}/${ids.mixed}/focus`, K.focus)).report
+    assert.equal(mixed.reportDate, '2026-12-23')
+    assert.equal(mixed.source.kind, 'registry')
+    assert.equal(mixed.details.reportDate, '2026-12-22')
+
+    // Читает тот же ключ counterparties_focus_read, что и отчёт: отдельного права на сведения нет.
+    assertError(await get(`${BASE}/${ids.company}/focus`, K.read), 403, 'OSP_API_KEY_SCOPE')
+    assert.equal(ok(await get(`${BASE}/${ids.company}/focus`, K.all)).report.details.reportDate, '2026-12-22')
+  })
+
+  it('образ раньше migrate: нет колонки focus_details — отчёт читается без неё (details: null), а не 503; без самой схемы — 503 как прежде', async () => {
+    await settle()
+    try {
+      internal('alter table public.counterparties drop column focus_details')
+      const body = ok(await get(`${BASE}/${ids.company}/focus`, K.focus))
+      assert.equal(body.state, 'ready')
+      assert.equal(body.report.source.kind, 'company')
+      assert.equal(body.report.details, null)
+      assert.equal(body.report.reportDate, '2026-12-22')
+      assert.equal(ok(await get(`${BASE}/${ids.empty}/focus`, K.focus)).state, 'empty')
+    } finally {
+      internal('alter table public.counterparties add column if not exists focus_details jsonb')
+      internal(`update public.counterparties set focus_details = ${lit(JSON.stringify(DETAILS))}::jsonb where id in ('${ids.company}', '${ids.mixed}')`)
+    }
+    assert.equal(ok(await get(`${BASE}/${ids.company}/focus`, K.focus)).report.details.version, 1, 'после migrate сведения снова выдаются')
   })
 
   it('даты отчёта не зависят от часового пояса службы: America/Los_Angeles и Asia/Kamchatka — тот же календарный день и то же время загрузки', async () => {
@@ -889,8 +967,8 @@ describe('внешний API «Контрагенты»: чтение на на�
   })
 
   it('только чтение: после всех проверок карточки не изменились, а запросы журнала — только в таблице вызовов', async () => {
-    assert.equal(internal(`select count(*) from public.counterparties where deleted_at is null`), '18')
-    assert.equal(internal(`select count(*) from public.counterparties where focus_data is not null`), '2')
+    assert.equal(internal(`select count(*) from public.counterparties where deleted_at is null`), '20')
+    assert.equal(internal(`select count(*) from public.counterparties where focus_data is not null`), '4')
     assert.equal(internal(`select count(*) from osp_private.counterparty_focus_import_jobs`), '0', 'задания импорта этот API не создаёт')
   })
 })

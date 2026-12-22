@@ -1396,7 +1396,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 |---|---|---|
 | `GET /api/counterparties/v1` | `counterparties_read` | `{ items: [{ id, name, inn, kpp, status }], nextCursor }`; `?inn=` точный ИНН, `?q=` часть наименования, `?limit=` до 100, `?cursor=` |
 | `GET /api/counterparties/v1/:id` | `counterparties_read` | карточка: поля списка плюс `ogrn`, `fullName`, `legalAddress`, `actualAddress`, `website` |
-| `GET /api/counterparties/v1/:id/focus` | `counterparties_focus_read` | `{ id, state: ready \| empty \| no-inn, report }` — `report` по форме `FocusReport` |
+| `GET /api/counterparties/v1/:id/focus` | `counterparties_focus_read` | `{ id, state: ready \| empty \| no-inn, report }` — `report` по форме `FocusReport`, в том числе `source.kind` и расширенные сведения `details` (белый список `lib/focusDetailsReport.js`, `docs/COUNTERPARTIES_API.md` §5.1; колонки `focus_details` ещё нет — `details: null`) |
 | `GET /api/counterparties/v1/me` | любое право семейства | ключ (`id`, `name`, `prefix`, `expiresOn`) и его права |
 
 - **Доступ.** Только `X-API-Key` (параметр `?key=` не принимается), ключ портала семейства `counterparties` с точным правом метода: нет ключа —

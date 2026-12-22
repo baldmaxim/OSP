@@ -13,8 +13,11 @@
 //   • даты — строками «ГГГГ-ММ-ДД» из самой базы (to_char, а не date::text: вид date::text зависит от DateStyle сеанса): пояс процесса и
 //     клиента их не сдвигает; время загрузки отчёта — ISO 8601 с поясом (UTC), тоже из to_char: драйвер разбирает только ISO-вид;
 //   • отчёт собирается по явному списку полей, а не копированием focus_data: лишнее в JSON (в том числе source.jobId) не
-//     выдаётся, неожиданный тип значения — null.
+//     выдаётся, неожиданный тип значения — null. Так же собираются расширенные сведения details (колонка focus_details, lib/focusDetailsReport.js):
+//     и вкладке карточки, и внешнему API (ключи counterparties_focus_read) — решение владельца 2026-12-22. Колонку читаем как to_jsonb(c) -> 'focus_details':
+//     образ службы выкатывают РАНЬШЕ миграции 20270405, и в это окно колонки в базе ещё нет — отчёт читается как прежде, details: null (а не 42703/503).
 import { createHash } from 'node:crypto'
+import { focusDetails } from './focusDetailsReport.js'
 
 export const LIST_MAX = 100
 export const LIST_DEFAULT = 50
@@ -100,7 +103,11 @@ const proceedings = (p) => ({ count: count(obj(p).count), amount: money(obj(p).a
 // Время загрузки уже в ISO 8601 UTC из самой базы («2026-12-17T23:30:00.123Z»): другое — null.
 const isoUtc = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v) ? v : null)
 
-// row — строка карточки с колонками focus_data, report_date («ГГГГ-ММ-ДД») и imported_at (ISO 8601, UTC, «…Z»).
+// Вид выгрузки, из которой собран отчёт: «company» — карточка компании (лист «Сводка и история»), иначе «registry» — реестр «Мои контрагенты».
+// Отчёты, записанные до детальной выгрузки, ключа kind не имеют — это реестровые.
+const sourceKind = (v) => (v === 'company' ? 'company' : 'registry')
+
+// row — строка карточки с колонками focus_data, report_date («ГГГГ-ММ-ДД»), imported_at (ISO 8601, UTC, «…Z») и, если колонка есть, focus_details.
 export function focusReport(row) {
   const data = obj(row.focus_data)
   const company = obj(data.company)
@@ -114,6 +121,7 @@ export function focusReport(row) {
       fileName: str(source.fileName) ?? '',
       sheet: str(source.sheet) ?? '',
       row: count(source.row),
+      kind: sourceKind(source.kind),
       importedAt: isoUtc(row.imported_at),
     },
     company: {
@@ -137,8 +145,14 @@ export function focusReport(row) {
     finance: { year: year(finance.year), revenue: money(finance.revenue), netProfit: money(finance.netProfit), balance: money(finance.balance) },
     arbitration: { defendant: proceedings(arbitration.defendant), plaintiff: proceedings(arbitration.plaintiff) },
     enforcement: proceedings(data.enforcement),
+    details: focusDetails(row.focus_details),
   }
 }
+
+// Расширенные сведения как значение, а не колонка: to_jsonb(c) -> 'focus_details' — JSON-ключ строки, и запрос выполняется и тогда, когда колонки в базе ещё нет
+// (образ службы выкачен раньше migrate): ключа нет — SQL NULL, details — null. Прямая ссылка c.focus_details дала бы ошибку 42703 и 503 у вкладки и внешнего API.
+// Цена — разовая сборка JSON одной строки карточки (запрос по id); после применения миграции везде можно вернуть прямую ссылку на колонку.
+const DETAILS = `to_jsonb(c) -> 'focus_details'`
 
 export function createCounterpartiesData(db) {
   // query — { inn?, q?, limit, cursor? }: inn уже нормализован (10 или 12 цифр), q — непустая строка без краёв.
@@ -173,7 +187,7 @@ export function createCounterpartiesData(db) {
   async function focus(id) {
     const row = await db.read(null, async (tx) => (await tx.query(
       `select c.id, c.name, ${norm('c.inn')} as inn, ${normKpp('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
-              c.focus_data, to_char(c.focus_report_date, 'YYYY-MM-DD') as report_date,
+              c.focus_data, ${DETAILS} as focus_details, to_char(c.focus_report_date, 'YYYY-MM-DD') as report_date,
               to_char(c.focus_imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as imported_at
          from public.counterparties c where c.id = $1::uuid and c.deleted_at is null`, [id])).rows[0] || null)
     if (!row) return null
@@ -189,11 +203,14 @@ export function createCounterpartiesData(db) {
   // null — карточки нет или она удалена; version (если передана) должна быть уже проверена вызывающим (VERSION_PATTERN).
   // → { id, version, state, report } | { id, version, unchanged: true } | null.
   async function focusCard(id, { version = null } = {}) {
+    // focus_details версию не добавляет отдельно: колонка пишется тем же UPDATE, что focus_data, а триггер БД двигает updated_at при любой правке строки
+    // (trigger_update_counterparties_updated_at, BEFORE UPDATE FOR EACH ROW). Как и focus_data, сведения при совпавшей версии не читаются (CASE ленивый).
     const row = await db.read(null, async (tx) => (await tx.query(
       `select c.id, c.name, ${norm('c.inn')} as inn, ${normKpp('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
               to_char(u.v at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as version,
               coalesce(u.v = $2::timestamptz, false) as same,
               case when u.v = $2::timestamptz then null else c.focus_data end as focus_data,
+              case when u.v = $2::timestamptz then null else ${DETAILS} end as focus_details,
               to_char(c.focus_report_date, 'YYYY-MM-DD') as report_date,
               to_char(c.focus_imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as imported_at
          from public.counterparties c

@@ -34,6 +34,33 @@ describe('Дата отчёта: правило приёма сервера по
     for (const date of ['2026-12-18', '2026-02-29', '2024-02-29', '2026-1-1', '', 'abc', '0000-01-01']) assert.equal(isValidDate(date), serverValidDate(date), date)
   })
 
+  it('Карточка компании: «<название>-<ОГРН 13 или 15 цифр>-ГГГГ-ММ-ДД.xlsx» — дата из имени; реестровый шаблон и прочие имена не затронуты', () => {
+    // Вымышленные ОГРН (13 цифр — юрлицо, 15 — ИП).
+    assert.equal(dateFromFileName('ООО_Вымышленная_компания-1990000000012-2026-12-22.xlsx'), '2026-12-22')
+    assert.equal(dateFromFileName('ИП_Иванов_Иван-319990000000002-2026-12-22.xlsx'), '2026-12-22')
+    assert.equal(dateFromFileName('Название с пробелами и - дефисом-1990000000012-2026-12-22.xlsx'), '2026-12-22')
+    assert.equal(dateFromFileName('ООО_Вымышленная_компания-1990000000012-2026-02-30.xlsx'), null, 'вид тот, даты такой нет')
+    assert.equal(dateFromFileName('ООО_Вымышленная_компания-1990000000012-2026-13-01.xlsx'), null)
+    // ОГРН не той длины, нет названия, не .xlsx, лишнее после даты — имя другого вида.
+    for (const name of ['ООО-199000000001-2026-12-22.xlsx', 'ООО-19900000000123-2026-12-22.xlsx', '-1990000000012-2026-12-22.xlsx', 'ООО-1990000000012-2026-12-22.xls',
+      'ООО-1990000000012-2026-12-22 (1).xlsx', 'ООО-1990000000012-26-12-22.xlsx', 'ООО_1990000000012_2026-12-22.xlsx', 'ООО-1990000000012.xlsx']) {
+      assert.equal(dateFromFileName(name), undefined, name)
+    }
+    // Реестровый шаблон остаётся прежним: его проверка не расширилась на произвольные имена.
+    assert.equal(dateFromFileName('Мои_контрагенты-2026-12-18.xlsx'), '2026-12-18')
+    assert.equal(dateFromFileName('Мои_контрагенты-2026-12-18 (1).xlsx'), undefined)
+    assert.equal(dateFromFileName('Мои_контрагенты-2026-02-30.xlsx'), null)
+    assert.equal(dateFromFileName('ООО_Вымышленная_компания-1990000000012-2026-12-22.xlsx'.normalize('NFD')), '2026-12-22', 'NFD macOS')
+  })
+
+  // Сервер (поток A) перенимает тот же шаблон: после слияния ветки сверка идёт на тех же именах. Пока серверная функция шаблона не знает — пропуск с причиной.
+  const serverKnowsCompany = serverDateFromFileName('ООО-1990000000012-2026-12-22.xlsx') === '2026-12-22'
+  it('Имена карточки компании разбираются так же, как на сервере', { skip: !serverKnowsCompany && 'серверная dateFromFileName ещё не знает шаблона карточки компании (поток A): сверка после слияния' }, () => {
+    const names = ['ООО_Вымышленная_компания-1990000000012-2026-12-22.xlsx', 'ИП_Иванов-319990000000002-2026-12-22.xlsx', 'А-1990000000012-2026-02-30.xlsx',
+      'А-199000000001-2026-12-22.xlsx', '-1990000000012-2026-12-22.xlsx', 'А-1990000000012-2026-12-22.XLSX', 'А-1990000000012-2026-12-22 (1).xlsx', 'Мои_контрагенты-2026-12-18.xlsx']
+    for (const name of names) assert.equal(dateFromFileName(name), serverDateFromFileName(name.normalize('NFC').trim()), name)
+  })
+
   it('Дата отчёта: не в будущем по московскому дню, не раньше 2000-01-01, существующий день', () => {
     assert.equal(reportDateProblem('2026-12-21', '2026-12-21'), null)
     assert.match(reportDateProblem('2026-12-22', '2026-12-21'), /в будущем/)
@@ -48,6 +75,7 @@ describe('Дата отчёта: правило приёма сервера по
   it('Имя файла: .xlsx, без пути и невидимых знаков, не длиннее 200 знаков', () => {
     assert.equal(fileNameProblem('Мои_контрагенты-2026-12-18.xlsx'), null)
     assert.match(fileNameProblem('данные.xls'), /XLSX/)
+    assert.match(fileNameProblem('данные.xls'), /«Мои контрагенты» или карточка компании/, 'отказ называет оба вида выгрузки')
     assert.match(fileNameProblem('a/b.xlsx'), /недопустимые/)
     assert.match(fileNameProblem('a\\b.xlsx'), /недопустимые/)
     assert.match(fileNameProblem('a\u200bb.xlsx'), /недопустимые/)
@@ -225,6 +253,18 @@ describe('Итог задания: тексты и разбор', () => {
     assert.match(jobErrorText('new_future_code'), /Код: new_future_code/)
     assert.match(jobErrorText(null), /не распознан/)
     assert.doesNotMatch(jobErrorText('<script>'), /<script>/, 'код вне безопасного вида в текст не попадает')
+  })
+
+  it('Карточка компании: ошибки файла — свои тексты; «нет листа» называет оба вида выгрузки; те же коды понятны и как причина пропуска', () => {
+    assert.match(jobErrorText('sheet_missing'), /«Список организаций».*«Мои контрагенты».*«Сводка и история».*карточка компании/)
+    assert.match(jobErrorText('company_inn_missing'), /«Сводка и история».*нет ИНН/)
+    assert.match(jobErrorText('company_too_large'), /Расширенные сведения.*слишком велики.*администратору/)
+    for (const code of ['company_inn_missing', 'company_too_large', 'sheet_missing']) assert.doesNotMatch(jobErrorText(code), /не распознан|Код:/, code)
+    assert.doesNotMatch(jobErrorText('company_inn_missing'), /без ошибок/)
+    assert.match(skipReasonText('company_inn_missing'), /нет ИНН/)
+    assert.match(skipReasonText('company_too_large'), /слишком велики/)
+    // Общие тексты разбора файла не привязаны к одному виду выгрузки.
+    for (const code of ['not_zip', 'not_xlsx']) assert.match(jobErrorText(code), /карточку компании/, code)
   })
 
   it('Причины пропуска: известные, по полям, неизвестные — общим текстом', () => {
