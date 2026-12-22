@@ -79,7 +79,11 @@ export function parseFinance(grid, ctx) {
   for (const r of rows) for (const y of Object.keys(r.values)) yearSet.add(Number(y))
   const allYears = [...yearSet].sort((a, b) => a - b)
   const years = allYears.length > L.years ? ctx.cap([...allYears].reverse(), L.years, 'finance.years').reverse() : allYears
-  const keptRows = ctx.cap(rows, L.financeRows, 'finance.rows')
+  // Значения — только по оставленным годам оси (контракт §3: values читаются по перечисленным в years; выдача лишние годы всё равно отбросит).
+  const keptYears = new Set(years.map(String))
+  const keptRows = ctx.cap(rows, L.financeRows, 'finance.rows').map((r) => ({
+    ...r, values: Object.fromEntries(Object.entries(r.values).filter(([k]) => keptYears.has(k))),
+  }))
   const finance = rows.length ? { years, rows: keptRows } : null
   return { finance, fns, standard }
 }

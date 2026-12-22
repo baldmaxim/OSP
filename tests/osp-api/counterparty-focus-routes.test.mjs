@@ -78,6 +78,8 @@ const companyRow = ({ name, inn }) => ({
   Y: num('2025'), Z: num('327500'), AA: num('125000'), AB: num('-310'), BD: text('Активность в течение года'),
 })
 
+const FOCUS_DETAILS_MIGRATION = read('migration', 'yandex', '20270405_counterparty_focus_details.sql')
+
 const SETUP_SQL = `
 create role api_login login password '${DB_PASSWORD}';
 grant create, connect on database psdc_test to api_login;
@@ -121,10 +123,10 @@ ${read('migration', 'yandex', '20270320_estimat_api_key_scope.sql')}
 ${read('migration', 'yandex', '20270327_api_keys_doc_review.sql')}
 ${read('migration', 'yandex', '20270328_api_keys_tenders.sql')}
 ${read('migration', 'yandex', '20270330_counterparty_focus.sql')}
--- Расширенные сведения отчёта (контракт потоков, §1): колонка из миграции 20270405_counterparty_focus_details (поток B); здесь — только сама колонка.
-alter table public.counterparties add column if not exists focus_details jsonb;
 ${read('migration', 'yandex', '20270331_api_keys_counterparties.sql')}
 ${read('migration', 'yandex', '20270401_counterparty_focus_user_jobs.sql')}
+-- Расширенные сведения отчёта: настоящая миграция 20270405 (после 20270401, как на проде): колонка focus_details, CHECK формы, очистка триггером, скрытый столбец журнала.
+${FOCUS_DETAILS_MIGRATION}
 ${read('migration', 'yandex', '20270402_identity_access_grants.sql')}
 -- Правила по строкам на таблицах прав (как на проде): читать их можно только под служебной отметкой, поэтому метка транзакции (tx.mark) в применении задания
 -- сотрудника — не формальность: без неё воркер не видит роль и права владельца.
@@ -496,7 +498,7 @@ describe('внутренний API «Контур.Фокус»: маршруты
         assert.equal(old.json().report.details, null)
         assert.equal(old.json().report.source.kind, 'company')
       } finally {
-        internal('alter table public.counterparties add column if not exists focus_details jsonb')
+        internal(FOCUS_DETAILS_MIGRATION) // миграция идемпотентна: возвращает колонку вместе с CHECK формы и триггерами (drop column снёс ограничение)
       }
     })
 

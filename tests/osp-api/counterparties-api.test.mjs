@@ -97,7 +97,9 @@ const DETAILS = {
 }
 
 // База — как в Яндексе под одной учёткой: всё принадлежит api_login. Таблица карточек — столбцы реестра, нужные API; поля этапа 2
-// (ogrn, full_name, focus_*), индекс списка и таблица заданий — из настоящей миграции 20270330. Запись журнала аудита — заглушка.
+// (ogrn, full_name, focus_*), индекс списка и таблица заданий — из настоящей миграции 20270330, колонка focus_details — из 20270405. Запись журнала аудита — заглушка.
+const FOCUS_DETAILS_MIGRATION = read('migration', 'yandex', '20270405_counterparty_focus_details.sql')
+
 const SETUP_SQL = `
 create role api_login login password '${DB_PASSWORD}';
 grant create, connect on database psdc_test to api_login;
@@ -130,9 +132,9 @@ ${read('migration', 'yandex', '20270320_estimat_api_key_scope.sql')}
 ${read('migration', 'yandex', '20270327_api_keys_doc_review.sql')}
 ${read('migration', 'yandex', '20270328_api_keys_tenders.sql')}
 ${read('migration', 'yandex', '20270330_counterparty_focus.sql')}
--- Расширенные сведения отчёта (контракт потоков, §1): колонка из миграции 20270405_counterparty_focus_details (поток B); здесь — только сама колонка.
-alter table public.counterparties add column if not exists focus_details jsonb;
 ${read('migration', 'yandex', '20270331_api_keys_counterparties.sql')}
+-- Расширенные сведения отчёта: настоящая миграция 20270405 (колонка focus_details, CHECK формы, очистка триггером, скрытый столбец журнала).
+${FOCUS_DETAILS_MIGRATION}
 `
 
 describe('внешний API «Контрагенты»: чтение на настоящей базе', { skip, timeout: 900000 }, () => {
@@ -568,7 +570,7 @@ describe('внешний API «Контрагенты»: чтение на на�
       assert.equal(body.report.reportDate, '2026-12-22')
       assert.equal(ok(await get(`${BASE}/${ids.empty}/focus`, K.focus)).state, 'empty')
     } finally {
-      internal('alter table public.counterparties add column if not exists focus_details jsonb')
+      internal(FOCUS_DETAILS_MIGRATION) // миграция идемпотентна: возвращает колонку вместе с CHECK формы и триггерами (drop column снёс ограничение)
       internal(`update public.counterparties set focus_details = ${lit(JSON.stringify(DETAILS))}::jsonb where id in ('${ids.company}', '${ids.mixed}')`)
     }
     assert.equal(ok(await get(`${BASE}/${ids.company}/focus`, K.focus)).report.details.version, 1, 'после migrate сведения снова выдаются')
