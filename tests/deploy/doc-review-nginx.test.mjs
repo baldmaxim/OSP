@@ -9,7 +9,7 @@
 //     ответ сжимается и ETag становится слабым, на /api/doc-review/ — нет, потому что в блоке «gzip off»);
 //   • один Cache-Control: no-store и один X-Content-Type-Options (заглушка ставит свои, как osp-api);
 //   • ключ X-API-Key доходит до osp-api; подложенные клиентом X-Forwarded-For, X-OSP-Edge, X-OSP-Client-IP адрес не подменяют, жетон сайта
-//     X-OSP-Web ставит nginx; по http — 403; тело больше 4 КБ — 413 (свой предел 1 КиБ у PUT журнала — у osp-api); limit_req по адресу клиента действует на этом префиксе (своя зона osp_doc_review: поток программы не делит предел с обычным /api/);
+//     X-OSP-Web ставит nginx; по http — 403; тело больше 24 КБ — 413 (свои пределы PUT журнала 1 КиБ и сообщения 20 КиБ — у osp-api); limit_req по адресу клиента действует на этом префиксе (своя зона osp_doc_review: поток программы не делит предел с обычным /api/);
 //   • ответ идёт потоком: при медленном клиенте во временный каталог nginx ничего не пишется (на /api/ — для контроля — пишется), а
 //     64 МБ доходят без искажений; ключ из ?key= в журнал не попадает.
 // Нужны Docker, curl и образы nginx сайта и node:24-alpine; иначе набор пропускается — это не прохождение.
@@ -262,14 +262,17 @@ describe('nginx сайта: /api/doc-review/ — ETag, 304, Range, 206, 416 и �
     assert.equal(spoof.headers['x-osp-client-ip'] || '', '')
   })
 
-  it('по http — 403 без обращения к osp-api; тело запроса больше 4 КБ — 413 (тело до 4 КБ доходит до osp-api: свой предел 1 КиБ — у него)', async () => {
+  it('по http — 403 без обращения к osp-api; тело запроса больше 24 КБ — 413 (тело до 24 КБ доходит до osp-api: свои пределы — у него)', async () => {
     const http = await call('/api/doc-review/v1/index', { headers: [`X-API-Key: ${KEY}`, 'X-Forwarded-Proto: http'] })
     assert.equal(http.status, 403)
-    const big = await call('/api/doc-review/v1/index', { method: 'POST', headers: asProgram(['Content-Type: application/json']), data: JSON.stringify({ x: 'a'.repeat(8000) }) })
+    const big = await call('/api/doc-review/v1/index', { method: 'POST', headers: asProgram(['Content-Type: application/json']), data: JSON.stringify({ x: 'a'.repeat(30000) }) })
     assert.equal(big.status, 413)
     const event = await call(`/api/doc-review/v1/requests/${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}/processing/${'c'.repeat(64)}`,
       { method: 'PUT', headers: asProgram(['Content-Type: application/json']), data: JSON.stringify({ status: 'done', pad: 'a'.repeat(2000) }) })
     assert.notEqual(event.status, 413, 'тело PUT до 4 КБ nginx пропускает к osp-api')
+    const message = await call(`/api/doc-review/v1/requests/${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}/messages/${'0'.repeat(8)}-0000-4000-8000-${'1'.repeat(12)}`,
+      { method: 'PUT', headers: asProgram(['Content-Type: application/json']), data: JSON.stringify({ text: 'ж'.repeat(4000) }) })
+    assert.notEqual(message.status, 413, 'сообщение в 4000 знаков кириллицей (~8 КБ) nginx пропускает к osp-api')
   })
 
   it('limit_req по адресу клиента действует на этом префиксе (своя зона): всплеск с одного адреса получает 429, другой адрес и обычный /api/ с того же адреса — нет', async () => {

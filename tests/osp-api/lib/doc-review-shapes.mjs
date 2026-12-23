@@ -36,6 +36,9 @@ export const ME = {
   serverTime: TIME,
 }
 
+// Сообщение обсуждения — элемент messages[] пакета заявки и ответ PUT /requests/{id}/messages/{messageId}.
+export const MESSAGE = { id: UUID, at: TIME, author: PERSON, text: STR, fileIds: [UUID] }
+
 export const REQUEST_PACKAGE = {
   schema: oneOf(1),
   hash: HEX64,
@@ -51,7 +54,7 @@ export const REQUEST_PACKAGE = {
     contractId: nul(UUID), createdAt: TIME, archivedAt: nul(TIME), deletedAt: nul(TIME),
   },
   files: [FILE],
-  messages: [{ id: UUID, at: TIME, author: PERSON, text: STR, fileIds: [UUID] }],
+  messages: [MESSAGE],
   history: [{ id: UUID, at: TIME, actor: { name: nul(STR), role: nul(STR) }, event: STR, field: nul(STR), old: ANY, new: ANY, description: nul(STR) }],
 }
 
@@ -104,3 +107,6 @@ export const PROCESSING_LIST = {
   items: [{ ...PROCESSING_RECORD, number: INT }],
   next: nul(STR),
 }
+
+// PUT /requests/{id}/messages/{messageId}: тело запроса — { text }, ответ — созданное или прежнее сообщение.
+export const MESSAGE_PUT_RESULT = { schema: oneOf(1), created: BOOL, message: MESSAGE }

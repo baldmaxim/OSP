@@ -7,7 +7,8 @@
 //     выгрузка выключена, база недоступна, ошибка базы при сборке → 503 OSP_UNAVAILABLE с Retry-After;
 //   • только чтение данных: POST, PUT, PATCH, DELETE, OPTIONS и HEAD на каждый путь пакетов — не 2xx и ничего не пишут в базу; у путей
 //     журнала обработки (п. 4.10) обслуживаются только PUT …/processing/{corpusHash} и GET журнала и сводки, прочие методы — не 2xx
-//     (сами методы журнала — tests/osp-api/doc-review-processing.test.mjs; здесь таблицы журнала нет — они отвечают 503);
+//     (сами методы журнала — tests/osp-api/doc-review-processing.test.mjs; здесь таблицы журнала нет — они отвечают 503); у пути
+//     сообщения в обсуждение — только PUT (сам метод — tests/osp-api/doc-review-messages.test.mjs);
 //   • me — по ТЗ, п. 4.1; index — по ТЗ, п. 4.2: ETag равен хешу тела, два запроса дают один ETag, If-None-Match (точный, слабый,
 //     список, «*») → 304 без тела, после изменения заявки (и сброса кеша хешей) — новый ETag, перестановка на доске его не меняет;
 //   • хеш каждого элемента индекса равен hash пакета и stateHash, пересчитанному по тексту ответа; ID не UUID — 400; нет заявки,
@@ -395,12 +396,14 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
   })
 
   describe('только чтение данных: GET; остальные методы и HEAD не обслуживаются и ничего не пишут', () => {
-    it('у путей журнала обработки — только PUT …/processing/{corpusHash} и GET журнала и сводки; прочие методы не 2xx и в журнал ключа не пишутся', async () => {
+    it('у путей журнала обработки — только PUT …/processing/{corpusHash} и GET журнала и сводки, у сообщения — только PUT; прочие методы не 2xx и в журнал ключа не пишутся', async () => {
       const hash = 'c'.repeat(64)
+      const messageUrl = `/requests/${S.R1}/messages/e0e0e0e0-0000-4000-8000-000000000001`
       const cases = [
         [`/requests/${S.R1}/processing/${hash}`, ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']],
         [`/requests/${S.R1}/processing`, ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']],
         ['/processing', ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']],
+        [messageUrl, ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']],
       ]
       const before = { tables: digest(), journal: await journalTotal() }
       for (const [url, methods] of cases) {
@@ -419,6 +422,8 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
       assertError(put, 401, 'OSP_API_KEY_MISSING')
       assertError(await get(`/requests/${S.R1}/processing`, {}, { remoteAddress: '203.0.113.41' }), 401, 'OSP_API_KEY_MISSING')
       assertError(await get('/processing', {}, { remoteAddress: '203.0.113.41' }), 401, 'OSP_API_KEY_MISSING')
+      const message = await app.inject({ method: 'PUT', url: `${BASE}${messageUrl}`, payload: { text: 'x' }, remoteAddress: '203.0.113.41' })
+      assertError(message, 401, 'OSP_API_KEY_MISSING')
     })
 
     it('POST, PUT, PATCH, DELETE, OPTIONS и HEAD на каждый путь пакетов — не 2xx; таблицы портала и журнал ключей без изменений', async () => {
@@ -726,7 +731,7 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
   })
 
   describe('отметки о прочтении и данные портала не затрагиваются', () => {
-    it('исходный код выгрузки не обращается к doc_check_talk_*, функциям базы и записи (кроме журнала ключа и журнала обработки)', () => {
+    it('исходный код выгрузки не обращается к doc_check_talk_*, функциям базы и записи (кроме журнала ключа, журнала обработки и сообщения обсуждения)', () => {
       const code = (file) => fs.readFileSync(path.join(SERVER, 'src', ...file), 'utf8')
         .replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((line) => line.replace(/(^|\s)\/\/.*$/, '')).join('\n')
       for (const file of [['routes', 'docReview.js'], ['lib', 'docReviewGuard.js'], ['lib', 'docReviewData.js'], ['lib', 'docReviewHash.js'], ['lib', 'docReviewFiles.js'],
@@ -748,9 +753,18 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
       for (const w of writes) assert.match(w, /\$\{TABLE\}$/, w)
       assert.equal((store.match(/\bdb\.write\(/g) || []).length, 1, 'одна транзакция записи')
 
+      // Сообщение в обсуждение пишет только в таблицу обсуждения: вставка и имя автора у вставленной строки.
+      const messages = code(['lib', 'docReviewMessages.js'])
+      assert.ok(!/doc_check_talk/.test(messages))
+      assert.ok(!/\brpc\b|select\s+public\.\w+\(/i.test(messages))
+      const messageWrites = messages.match(/\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?!OF\b)[\w.${}]+/gi) || []
+      assert.deepEqual(messageWrites.map((w) => w.replace(/\s+/g, ' ').toLowerCase()),
+        ['insert into public.doc_check_request_comments', 'update public.doc_check_request_comments'])
+      assert.equal((messages.match(/\bdb\.write\(/g) || []).length, 1, 'одна транзакция записи')
+
       const routes = code(['routes', 'docReview.js'])
       // Маршруты заводятся одним местом (route), по умолчанию GET; единственный HEAD — у файла (ТЗ, п. 4.6), с exposeHeadRoute: false;
-      // единственный PUT — запись журнала обработки (п. 4.10).
+      // PUT — два: запись журнала обработки (п. 4.10) и сообщение в обсуждение (п. 4.11).
       assert.equal((routes.match(/method = 'GET'/g) || []).length, 1, 'метод по умолчанию — GET')
       assert.equal((routes.match(/\bapp\.route\(/g) || []).length, 1, 'маршруты заводятся одним местом')
       // Вызов route(…) — от строки «route(DOC_REVIEW_…_URL» до следующего такого вызова или конца регистрации; метод — его 5-й аргумент.
@@ -758,8 +772,10 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
       assert.deepEqual(calls.map((c) => `${/'(HEAD|PUT)'(, \{|\))/.exec(c)?.[1] ?? 'GET'} ${/route\((\w+)/.exec(c)[1]}`), [
         'GET DOC_REVIEW_ME_URL', 'GET DOC_REVIEW_INDEX_URL', 'GET DOC_REVIEW_REQUEST_URL', 'GET DOC_REVIEW_CONTRACT_URL',
         'GET DOC_REVIEW_FILE_URL', 'HEAD DOC_REVIEW_FILE_URL',
-        'PUT DOC_REVIEW_PROCESSING_PUT_URL', 'GET DOC_REVIEW_PROCESSING_GET_URL', 'GET DOC_REVIEW_PROCESSING_LIST_URL'])
-      assert.equal((routes.match(/'PUT'/g) || []).length, 1, 'PUT — только у записи журнала')
+        'PUT DOC_REVIEW_PROCESSING_PUT_URL', 'GET DOC_REVIEW_PROCESSING_GET_URL', 'GET DOC_REVIEW_PROCESSING_LIST_URL',
+        'PUT DOC_REVIEW_MESSAGE_PUT_URL'])
+      assert.equal(calls.length, 10)
+      assert.equal((routes.match(/'PUT'/g) || []).length, 2, 'PUT — только у записи журнала и сообщения')
       assert.ok(/exposeHeadRoute: false/.test(routes))
       assert.ok(!/OPTIONS|method: '(POST|PUT|PATCH|DELETE|HEAD)'/.test(routes))
     })
