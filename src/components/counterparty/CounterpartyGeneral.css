@@ -66,8 +66,10 @@
 .cpg-field-label { color: var(--text-secondary); }
 .cpg-field-value { color: var(--text-primary); min-width: 0; overflow-wrap: anywhere; }
 
+/* На узком телефоне (320 px) колонка значения уже 9rem — список сжимается до её ширины и не распирает тело карточки. */
 .cpg-vat-select {
-  min-width: 9rem;
+  min-width: min(9rem, 100%);
+  max-width: 100%;
   padding: 0.1875rem 0.5rem;
   font-size: 0.8125rem;
   color: var(--text-primary);
