@@ -4,7 +4,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseFocusCompanyWorkbook } from '../../server/osp-api/src/lib/focus/company.js'
 import { parseFocusWorkbook } from '../../server/osp-api/src/lib/focus/parse.js'
-import { jsonbTextBytes, yearBefore } from '../../server/osp-api/src/lib/focus/companyCells.js'
+import { dropCaseTexts, jsonbTextBytes, yearBefore } from '../../server/osp-api/src/lib/focus/companyCells.js'
 import { arbitrationWindow } from '../../server/osp-api/src/lib/focus/companySheets.js'
 import { DETAILS_LIMITS } from '../../server/osp-api/src/lib/focus/limits.js'
 import {
@@ -153,13 +153,16 @@ describe('детальная выгрузка: «Сводка и история�
 
   it('руководитель, учредители (в названии бывают запятые; ОГРН, доля, сумма), конечные владельцы («~60%»)', async () => {
     const { details } = await rowOf()
-    assert.deepEqual(details.heads, [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: COMPANY_HEAD_INN, since: '2024-05-17', firstRecordAt: null }])
+    assert.deepEqual(details.heads, [{
+      position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: COMPANY_HEAD_INN, ogrn: null, sharePercent: null, amountRub: null,
+      since: '2024-05-17', firstRecordAt: null, note: null,
+    }])
     assert.deepEqual(details.founders, [
-      { name: 'Петров Пётр Петрович', inn: COMPANY_FOUNDER_INN, ogrn: null, sharePercent: 60, amountRub: 6000, since: '2025-07-11', firstRecordAt: '2019-06-15' },
-      { name: 'ООО «Лютик, Ландыш»', inn: COMPANY_FOUNDER_ORG_INN, ogrn: COMPANY_FOUNDER_ORG_OGRN, sharePercent: 40, amountRub: 4000.5, since: '2025-07-11', firstRecordAt: null },
+      { name: 'Петров Пётр Петрович', inn: COMPANY_FOUNDER_INN, ogrn: null, sharePercent: 60, amountRub: 6000, since: '2025-07-11', firstRecordAt: '2019-06-15', note: null },
+      { name: 'ООО «Лютик, Ландыш»', inn: COMPANY_FOUNDER_ORG_INN, ogrn: COMPANY_FOUNDER_ORG_OGRN, sharePercent: 40, amountRub: 4000.5, since: '2025-07-11', firstRecordAt: null, note: null },
     ])
     assert.equal(details.owners.length, 2)
-    assert.deepEqual(details.owners[0], { name: 'Петров Пётр Петрович', inn: COMPANY_FOUNDER_INN, sharePercent: 60, since: null, firstRecordAt: null })
+    assert.deepEqual(details.owners[0], { name: 'Петров Пётр Петрович', inn: COMPANY_FOUNDER_INN, ogrn: null, sharePercent: 60, amountRub: null, since: null, firstRecordAt: null, note: null })
     assert.equal(details.owners[1].sharePercent, 40)
   })
 
@@ -286,9 +289,9 @@ describe('детальная выгрузка: листы', () => {
     })
     assert.deepEqual(details.sro[0], {
       regNumber: '9999', name: 'Вымышленная ассоциация строителей', memberStatus: 'Член, активно', sroStatus: 'Действует', registeredAt: '2022-02-01', endedAt: null,
-      responsibility: 'Первый уровень ответственности', basis: null, rightCapital: 'Есть', obligations: null,
+      responsibility: 'Первый уровень ответственности', basis: null, rightCapital: 'Есть', obligations: null, rightHazardous: null, rightNuclear: null,
+      damageFund: null, contractFund: null,
     })
-    assert.ok(!('rightNuclear' in details.sro[0]) && !('damageFund' in details.sro[0]), 'столбца нет на листе — нет и ключа')
     assert.deepEqual(details.ekg, { grade: 'BB - Хороший', status: 'Присвоен', score: 61, ecology: 20, staff: 7, state: 34, sourceUrl: null })
   })
 
@@ -510,7 +513,7 @@ describe('детальная выгрузка: пределы списков и 
     assert.ok(details.arbitration.defendant[0].instances.startsWith('Инстанция 99 '), 'у новых дел тексты остаются')
     assert.equal(details.arbitration.defendant.at(-1).instances, null, 'у самого старого — убраны')
     // Убрано не больше необходимого: ещё одно дело с текстами уже не поместилось бы.
-    assert.ok(jsonbTextBytes(details) + 80_000 > DETAILS_LIMITS.totalBytes - 40)
+    assert.ok(jsonbTextBytes(details) + 80_000 > DETAILS_LIMITS.totalBytes - 40 - 128) // 128 — запас на записи truncated
   })
 
   it('итог больше предела и без текстов дел — company_too_large', async () => {
@@ -597,8 +600,8 @@ describe('детальная выгрузка: версия 2 — даты за�
     assert.equal(details.version, 2)
     assert.equal(details.contacts.addressSince, '2020-01-02')
     assert.equal(details.contacts.addressFirstRecordAt, '2019-03-04')
-    assert.deepEqual(details.recordDates.find((r) => r.label === 'КПП'), { label: 'КПП', since: '2021-05-06', firstRecordAt: '2021-05-07' })
-    assert.deepEqual(details.recordDates.find((r) => r.label === 'Уставный капитал'), { label: 'Уставный капитал', since: null, firstRecordAt: '2019-06-15' })
+    assert.deepEqual(details.recordDates.find((r) => r.label === 'КПП'), { label: 'КПП', value: null, since: '2021-05-06', firstRecordAt: '2021-05-07' })
+    assert.deepEqual(details.recordDates.find((r) => r.label === 'Уставный капитал'), { label: 'Уставный капитал', value: null, since: null, firstRecordAt: '2019-06-15' })
     assert.deepEqual(details.recordDates.map((r) => r.label), ['Полное наименование', 'Краткое наименование', 'Иностранное наименование', 'КПП', 'Уставный капитал'])
   })
 
@@ -675,5 +678,210 @@ describe('детальная выгрузка: версия 2 — даты за�
     assert.deepEqual(details.taxesPaid.notes, ['*Все суммы указаны в рублях.'])
     assert.deepEqual(details.taxDebts.notes, ['*Все суммы указаны в рублях.', '**С апреля 2026 года — сумма задолженности на 1 число указанного месяца.'])
     assert.ok(!('notes' in details.taxBurden))
+  })
+})
+
+// ── Правки по судейству, раунд 1 ─────────────────────────────────────────────────────────────────────────
+const NO_SHEETS = Object.fromEntries(['plaintiff', 'defendant', 'leasing', 'finance', 'taxesPaid', 'taxDebts', 'taxBurden', 'licenses', 'ekg', 'sro'].map((k) => [k, null]))
+const COMPANY_FIELDS = ['status', 'registeredOn', 'liquidatedOn', 'okvedCode', 'okvedName', 'smeCategory', 'staff', 'authorizedCapital'].map((k) => `company.${k}`)
+const SHEET_FIELDS = ['finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance',
+  'arbitration.plaintiff.count', 'arbitration.plaintiff.amount', 'arbitration.defendant.count', 'arbitration.defendant.amount']
+
+describe('детальная выгрузка: present — поля стандартного блока, что есть в файле', () => {
+  const presentOf = async (options) => [...(await rowOf(options)).present].sort()
+
+  it('все строки «Сводки» и листы на месте; «Другой информации» и исполнительных производств в карточке нет никогда', async () => {
+    const present = await presentOf({ fields: companyFields({ extra: [['Дата ликвидации', ['1 июня 2026']]] }) })
+    assert.deepEqual(present, [...COMPANY_FIELDS, 'checks', ...SHEET_FIELDS].sort())
+    assert.ok(!present.includes('company.otherInfo') && !present.some((p) => p.startsWith('enforcement')))
+  })
+
+  it('нет строки «Сводки» или листа — нет и пути; пустая строка значения — путь есть', async () => {
+    const fields = companyFields({ set: { 'Реестр МСП': null, Маркеры: null, 'Уставный капитал': [{ cell: text('') }] } })
+    const present = await presentOf({ fields, sheets: { finance: null, plaintiff: null } })
+    for (const gone of ['company.smeCategory', 'company.liquidatedOn', 'checks', 'finance.year', 'finance.balance', 'arbitration.plaintiff.count']) assert.ok(!present.includes(gone), gone)
+    for (const kept of ['company.status', 'company.authorizedCapital', 'arbitration.defendant.count', 'arbitration.defendant.amount']) assert.ok(present.includes(kept), kept)
+  })
+
+  it('нераспознанный лист «Финансы» или «Арбитраж» — путей нет', async () => {
+    const junk = [[text('что-то'), text('другое')]]
+    const present = await presentOf({ sheets: { finance: junk, defendant: junk } })
+    assert.ok(!present.some((p) => p.startsWith('finance.') || p.startsWith('arbitration.defendant')), present.join())
+    assert.ok(present.includes('arbitration.plaintiff.count'))
+  })
+})
+
+describe('детальная выгрузка: стороны, значения сверх первого, КПП, сноски финансов', () => {
+  it('нераспознанный хвост строки стороны — в note; доля, сумма и ОГРН — у руководителя и владельца тоже', async () => {
+    const fields = companyFields({
+      set: {
+        'Генеральный директор': [`Иванов Иван Иванович, ИНН ${COMPANY_HEAD_INN}, сведения недостоверны, 25%, 5 000 рублей`],
+        'Конечные владельцы': [`ООО «Владелец», ИНН ${COMPANY_FOUNDER_ORG_INN} (косвенно), ОГРН ${COMPANY_FOUNDER_ORG_OGRN}, 10\u00a0000\u00a0руб.; доля оспаривается`],
+      },
+    })
+    const { details } = await rowOf({ fields })
+    assert.deepEqual(details.heads[0], {
+      position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: COMPANY_HEAD_INN, ogrn: null, sharePercent: 25, amountRub: 5000,
+      since: null, firstRecordAt: null, note: 'сведения недостоверны',
+    })
+    const [owner] = details.owners
+    assert.deepEqual([owner.inn, owner.ogrn, owner.amountRub, owner.note], [COMPANY_FOUNDER_ORG_INN, COMPANY_FOUNDER_ORG_OGRN, 10000, '(косвенно), доля оспаривается'])
+  })
+
+  it('длинные название и хвост стороны — длинный текст, не 1000 знаков', async () => {
+    const name = `ООО «${'я'.repeat(1500)}»`
+    const tail = 'ю'.repeat(2500)
+    const { details } = await rowOf({ fields: companyFields({ set: { 'Учредители и участники': [`${name}, ИНН ${COMPANY_FOUNDER_ORG_INN}, ${tail}`] } }) })
+    assert.deepEqual([details.founders[0].name, details.founders[0].note], [name, tail])
+    assert.deepEqual(details.truncated, {})
+  })
+
+  it('второе и следующие значения полей с одним значением — в recordDates с value', async () => {
+    const fields = companyFields({
+      set: {
+        'Полное наименование': [{ text: 'ООО «Новое»', since: '2022-01-01' }, { text: 'ООО «Прежнее»', since: '2019-01-01', first: '2019-01-02' }],
+        КПП: [COMPANY_KPP, '997701999'],
+        'Дата регистрации': [{ text: '15 июня 2019' }, { cell: num(serial('2018-02-03')) }],
+        'Основной вид деятельности': [{ text: '41.20 Строительство\n41.10 Разработка проектов', since: '2020-01-01' }],
+      },
+    })
+    const row = await rowOf({ fields })
+    const of = (label) => row.details.recordDates.filter((r) => r.label === label).map((r) => [r.value, r.since, r.firstRecordAt])
+    assert.equal(row.fullName, 'ООО «Новое»')
+    assert.deepEqual(of('Полное наименование'), [[null, '2022-01-01', null], ['ООО «Прежнее»', '2019-01-01', '2019-01-02']])
+    assert.deepEqual(of('КПП'), [['997701999', null, null]])
+    assert.deepEqual(of('Дата регистрации'), [['2018-02-03', null, null]])
+    assert.deepEqual(of('Основной вид деятельности'), [[null, '2020-01-01', null], ['41.10 Разработка проектов', '2020-01-01', null]])
+    assert.deepEqual([row.values.company.okvedCode, row.kpp], ['41.20', COMPANY_KPP])
+  })
+
+  it('значения сверх первого есть и без столбцов дат', async () => {
+    const rows = [[text('Наименование поля'), text('Значение')], [text('ИНН'), text(COMPANY_INN)], [text('Статус'), text('Действует')], [null, text('Было иначе')]]
+    const res = await parseFocusCompanyWorkbook(focusCompanyBook({ summaryRows: rows, sheets: NO_SHEETS }), { reportDate: REPORT_DATE })
+    assert.deepEqual(res.rows[0].details.recordDates, [{ label: 'Статус', value: 'Было иначе', since: null, firstRecordAt: null }])
+  })
+
+  it('КПП файла — details.kpp, только если строка есть', async () => {
+    assert.equal((await rowOf()).details.kpp, COMPANY_KPP)
+    assert.ok(!('kpp' in (await rowOf({ fields: companyFields({ set: { КПП: null } }) })).details))
+  })
+
+  it('сноски листа «Финансы» — finance.notes, в том числе без строк показателей', async () => {
+    assert.deepEqual((await rowOf()).details.finance.notes, ['*Все суммы указаны в тысячах рублей.'])
+    const bare = await rowOf({ sheets: { finance: financeSheetRows({ forms: [] }) } })
+    assert.deepEqual(bare.details.finance, { years: [], rows: [], notes: ['*Все суммы указаны в тысячах рублей.'] })
+  })
+})
+
+describe('детальная выгрузка: нераспознанные даты и числа листов, заголовки столбцов', () => {
+  const sheet = (head, ...rows) => [head.map(text), ...rows.map((r) => r.map((v) => (v === null ? null : typeof v === 'number' ? num(v) : text(v))))]
+
+  it('лизинг, лицензии, СРО: не дата в столбце даты — в note с заголовком и замечание без значения', async () => {
+    const { details } = await rowOf({
+      sheets: {
+        leasing: sheet(['Номер договора', 'Дата начала действия договора лизинга', 'Дата завершения'], ['Л-1', 'скоро', '-']),
+        licenses: sheet(['№', 'Дата регистрации', 'Дата окончания действия, если есть'], ['Х-1', 'неизвестно', 'Бессрочно']),
+        sro: sheet(['Рег. номер', 'Прекращено'], ['9', 'по решению суда']),
+      },
+    })
+    assert.deepEqual([details.leasing[0].startDate, details.leasing[0].endDate], [null, null])
+    assert.equal(details.leasing[0].note, 'Дата начала действия договора лизинга: скоро', 'прочерк — не значение')
+    assert.equal(details.licenses[0].note, 'Дата регистрации: неизвестно\nДата окончания действия, если есть: Бессрочно')
+    assert.equal(details.sro[0].note, 'Прекращено: по решению суда')
+    assert.ok(details.warnings.includes('Лист «Лицензии»: значение в столбце «Дата окончания действия, если есть» не распознано'), details.warnings.join(' | '))
+    assert.ok(details.warnings.every((w) => !/Бессрочно|скоро|суда/.test(w)))
+  })
+
+  it('ЭКГ: дробные баллы — числами, нечисловое — в note', async () => {
+    const head = ['Оценка', 'Статус', 'Итоговый балл', 'Экология', 'Кадры', 'Государство']
+    const { details } = await rowOf({ sheets: { ekg: sheet(head, ['A', 'Присвоен', '87,5', 20.25, 'нет данных', null]) } })
+    assert.deepEqual(details.ekg, { grade: 'A', status: 'Присвоен', score: 87.5, ecology: 20.25, staff: null, state: null, note: 'Кадры: нет данных' })
+    assert.ok(!('note' in (await rowOf()).details.ekg))
+  })
+
+  it('незнакомый и ненайденный столбцы — замечания с названиями листа и столбца; суммы и даты — по началу заголовка', async () => {
+    const { details } = await rowOf({
+      sheets: {
+        leasing: sheet(['Номер договора', 'Дата начала', 'Дата завершения договора', 'Остаток\nплатежей'], ['Л-1', '01.02.2024', '01.03.2024', '5']),
+        defendant: sheet(['Дата дела', 'Номер', 'Начальная сумма иска, руб.'], ['01.05.2026', 'А99-1', '10']),
+        taxBurden: sheet(['Налоговая нагрузка', 2025, 'Изменение'], ['НДС', '5 %', '1']),
+      },
+    })
+    assert.deepEqual([details.leasing[0].startDate, details.leasing[0].endDate], ['2024-02-01', '2024-03-01'])
+    assert.deepEqual([details.arbitration.defendant[0].date, details.arbitration.defendant[0].amountRub], ['2026-05-01', 10])
+    for (const w of ['Лист «Лизингополучатель»: незнакомый столбец «Остаток платежей»', 'Лист «Лизингополучатель»: не найден столбец «Предмет лизинга»',
+      'Лист «Арбитраж – ответчик»: не найден столбец «Статус»', 'Лист «Налоговая нагрузка»: незнакомый столбец «Изменение»']) {
+      assert.ok(details.warnings.includes(w), `${w}: ${details.warnings.join(' | ')}`)
+    }
+    assert.deepEqual((await rowOf()).details.warnings, [], 'полная книга образца — без замечаний')
+  })
+
+  it('многострочные поля лизинга, лицензий и СРО — длинный текст', async () => {
+    const long = (s) => `${s}\n${'ы'.repeat(3000)}`
+    const { details } = await rowOf({
+      sheets: {
+        leasing: sheet(['Номер договора', 'Предмет лизинга'], ['Л-1', long('предмет')]),
+        licenses: sheet(['№', 'Вид деятельности', 'Территория', 'Адреса', 'Другие данные'], ['1', long('вид'), long('территория'), long('адреса'), long('другое')]),
+        sro: sheet(['Рег. номер', 'Основание', 'Обязательства'], ['1', long('основание'), long('обязательства')]),
+      },
+    })
+    const l = details.licenses[0]
+    assert.deepEqual([details.leasing[0].subject, l.activity, l.territory, l.addresses, l.other, details.sro[0].basis, details.sro[0].obligations],
+      ['предмет', 'вид', 'территория', 'адреса', 'другое', 'основание', 'обязательства'].map(long))
+  })
+})
+
+describe('детальная выгрузка: пределы раунда 1', () => {
+  it('пределы: 1000 дел на роль, 500 строк финансов, 240 периодов', () => {
+    assert.deepEqual([DETAILS_LIMITS.arbitrationCases, DETAILS_LIMITS.financeRows, DETAILS_LIMITS.periods], [1000, 500, 240])
+  })
+
+  it('столбцы правее 64-го читаются; правее 256-го — отмечаются в truncated', async () => {
+    const wide = (col, value) => {
+      const rows = tableSheetRows(['Задолженность', 'мар. 2022'], [['НДС', 1]])
+      rows[0][col - 1] = text('апр. 2022')
+      rows[1][col - 1] = num(value)
+      return rows
+    }
+    const near = await rowOf({ sheets: { taxDebts: wide(200, 7) } })
+    assert.deepEqual(near.details.taxDebts.rows[0].values, { '2022-03': 1, '2022-04': 7 })
+    const far = await rowOf({ sheets: { taxDebts: wide(300, 7) } })
+    assert.deepEqual(far.details.taxDebts.periods, ['2022-03'])
+    assert.equal(far.details.truncated['taxDebts.columns'], 300)
+  })
+
+  it('сверх предела после текстов убираются самые старые дела; счёт окна — по всему листу', async () => {
+    const cases = Array.from({ length: 40 }, (_, i) => ({ date: serial('2026-01-01') + i, number: `А99-${i}/2026`, amount: 1 }))
+    const sheets = { defendant: arbitrationSheetRows(cases), plaintiff: arbitrationSheetRows(cases.map((c) => ({ ...c, date: c.date + 100 }))) }
+    const { details, values } = await rowOf({ sheets }, { detailsLimits: { totalBytes: 20_000 } })
+    const { plaintiff, defendant } = details.arbitration
+    assert.ok(jsonbTextBytes(details) + 40 <= 20_000, String(jsonbTextBytes(details)))
+    assert.ok(defendant.length < plaintiff.length, 'старые дела — у ответчика')
+    assert.equal(details.truncated['arbitration.defendant'], 40)
+    assert.equal(defendant[0]?.number ?? plaintiff.at(-1).number, defendant.length ? 'А99-39/2026' : plaintiff.at(-1).number, 'остаются новые')
+    assert.equal(plaintiff[0].number, 'А99-39/2026')
+    assert.equal(details.truncated.caseTexts, plaintiff.length + defendant.length, 'у оставшихся дел тексты убраны')
+    assert.equal(values.arbitration.defendant.count, 40)
+  })
+
+  it('та же функция для слитой части: повтор ничего не меняет, исходное число дел не уменьшается', () => {
+    const item = (i) => ({ date: `2026-01-${String(28 - i).padStart(2, '0')}`, number: `${i}`, instances: 'ы'.repeat(200), annotation: null })
+    const details = { arbitration: { plaintiff: Array.from({ length: 20 }, (_, i) => item(i)) }, truncated: { 'arbitration.plaintiff': 900 } }
+    const size = dropCaseTexts(details, 1500)
+    assert.ok(size <= 1500, String(size))
+    assert.equal(size, jsonbTextBytes(details))
+    assert.equal(details.truncated['arbitration.plaintiff'], 900)
+    assert.equal(details.arbitration.plaintiff[0].number, '0', 'новые остаются')
+    const again = structuredClone(details)
+    assert.equal(dropCaseTexts(again, 1500), size)
+    assert.deepEqual(again, details)
+  })
+
+  it('company_too_large — только если не помещается и без дел', async () => {
+    const cases = Array.from({ length: 50 }, (_, i) => ({ date: serial('2026-01-01') + i, number: `А99-${i}/2026` }))
+    const sheets = { ...NO_SHEETS, defendant: arbitrationSheetRows(cases) }
+    const { details } = await rowOf({ sheets }, { detailsLimits: { totalBytes: 8000 } })
+    assert.ok(details.arbitration.defendant.length < 50)
+    assert.equal((await fail({ sheets }, { detailsLimits: { totalBytes: 500 } })).code, 'company_too_large')
   })
 })

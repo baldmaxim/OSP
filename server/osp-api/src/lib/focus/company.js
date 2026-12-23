@@ -20,7 +20,8 @@ import { openZip } from './zip.js'
 import { openWorkbookSheets, readSharedStrings } from './ooxml.js'
 import { ID_SPECS, INVALID, identifierValue, isBlankText } from './values.js'
 import {
-  REPORT_DATE_SLACK, countOf, createCtx, dateOf, dropCaseTexts, foldLabel, linesOf, numberOf, readGrid, rublesStringFromText, sliceChars, textOf,
+  REPORT_DATE_SLACK, countOf, createCtx, dateOf, dropCaseTexts, foldLabel, linesOf, longTextOf, numberOf, plainSpaces, rawTextOf, readGrid,
+  rublesStringFromText, sliceChars, splitLines, textOf,
 } from './companyCells.js'
 import {
   arbitrationWindow, caseForDetails, financeStandard, parseArbitrationSheet, parseEkg, parseFinance, parseLeasing, parseLicenses, parseSro,
@@ -98,6 +99,17 @@ const FIELD_KEYS = new Map(Object.entries({
 }).map(([label, key]) => [foldLabel(label), key]))
 const EXTRA_OKVED_PREFIX = foldLabel('Дополнительный вид деятельности')
 const SCALAR_CODES = ['okpo', 'okato', 'oktmo', 'okopf', 'okogu', 'okfs', 'sfr']
+// Поля «Сводки» с одним значением в сведениях и стандартном блоке: второе и следующие значения уходят в recordDates (value).
+const SCALAR_KEYS = [
+  'fullName', 'shortName', 'foreignName', 'status', 'sme', 'capital', 'okved', 'inn', 'kpp', 'ogrn', 'registeredOn', 'liquidatedOn', 'address',
+  'authorityCode', 'taxAuthorityCode', 'taxRegisteredAt', ...SCALAR_CODES,
+]
+const DATE_KEYS = new Set(['registeredOn', 'liquidatedOn', 'taxRegisteredAt'])
+// Поле стандартного блока company → поле «Сводки»: строки с такой подписью нет — поля в файле нет (row.present).
+const PRESENT_COMPANY = {
+  status: 'status', registeredOn: 'registeredOn', liquidatedOn: 'liquidatedOn', okvedCode: 'okved', okvedName: 'okved', smeCategory: 'sme',
+  staff: 'staff', authorizedCapital: 'capital',
+}
 
 // ── «Сводка и история»: поля ────────────────────────────────────────────────────────────────────────────
 // Группы полей: { label, row, items: [{ n, b, c, d }] } в порядке файла; пустые строки пропускаются, строки без A — продолжение.
@@ -121,29 +133,32 @@ function groupSummary(grid) {
 }
 
 // Строка стороны (руководитель, учредитель, владелец): «Название, ИНН 123…, ОГРН 123…, 50%, 5 000 руб.». Название — до первой части с ИНН,
-// ОГРН, долей или суммой (в названии бывают запятые); остальное ищется по месту.
-const PARTY_TAIL = /,\s*(?=(?:ИНН|ОГРН(?:ИП)?)\s*:?\s*\d|~?\s*\d+(?:[.,]\d+)?\s*%|\d[\d \u00a0\u202f]*(?:[.,]\d+)?\s*(?:руб|р\.))/i
+// ОГРН, долей или суммой (в названии бывают запятые); остальное ищется по месту, нераспознанный хвост — в note. Строка приходит с уже
+// схлопнутыми пробелами (plainSpaces).
+const PARTY_TAIL = /,\s*(?=(?:ИНН|ОГРН(?:ИП)?)\s*:?\s*\d|~?\s*\d+(?:[.,]\d+)?\s*%|\d[\d ]*(?:[.,]\d+)?\s*(?:руб|р\.|₽))/i
 const PARTY_INN = /(?:^|,\s*)ИНН\s*:?\s*(\d{10}|\d{12})(?!\d)/i
 const PARTY_OGRN = /(?:^|,\s*)ОГРН(?:ИП)?\s*:?\s*(\d{13}|\d{15})(?!\d)/i
 const PARTY_SHARE = /(?:^|,\s*)~?\s*(\d+(?:[.,]\d+)?)\s*%/
-const PARTY_AMOUNT = /(?:^|,\s*)(\d[\d \u00a0\u202f]*(?:[.,]\d+)?)\s*(?:руб|р\.)/i
+const PARTY_AMOUNT = /(?:^|,\s*)(\d[\d ]*(?:[.,]\d+)?)\s*(?:руб(?:лей|ля|ль)?\.?|р\.|₽)(?![а-яё])/i
 
 function parseParty(line) {
   const tail = PARTY_TAIL.exec(line)
   // Строка без названия перед реквизитом не теряется: она целиком становится названием.
   const name = (tail ? line.slice(0, tail.index) : line).trim() || line
-  const rest = tail ? line.slice(tail.index) : ''
-  const inn = PARTY_INN.exec(rest)?.[1] ?? null
-  const ogrn = PARTY_OGRN.exec(rest)?.[1] ?? null
-  const share = PARTY_SHARE.exec(rest)?.[1]
-  const amount = PARTY_AMOUNT.exec(rest)?.[1]
-  return {
-    name,
-    inn,
-    ogrn,
-    sharePercent: share === undefined ? null : Number(share.replace(',', '.')),
-    amountRub: amount === undefined ? null : numberOf({ kind: 'text', text: amount.replace(/[ \u00a0\u202f]+$/, '') }),
+  let left = tail ? line.slice(tail.index) : ''
+  // Распознанная часть вырезается из остатка; непригодное значение остаётся в нём.
+  const take = (re, value = (s) => s) => {
+    const m = re.exec(left)
+    const out = m ? value(m[1]) : null
+    if (out !== null) left = left.slice(0, m.index) + left.slice(m.index + m[0].length)
+    return out
   }
+  const inn = take(PARTY_INN)
+  const ogrn = take(PARTY_OGRN)
+  const sharePercent = take(PARTY_SHARE, (v) => Number(v.replace(',', '.')))
+  const amountRub = take(PARTY_AMOUNT, (v) => numberOf({ kind: 'text', text: v.trim() }))
+  const note = left.split(/[,;](?=\s|$)/).map((part) => part.trim()).filter(Boolean).join(', ') || null
+  return { name, inn, ogrn, sharePercent, amountRub, note }
 }
 
 const OKVED_LINE = /^(\d{2}(?:\.\d{1,2}){0,2})\s+(.+)$/
@@ -182,6 +197,30 @@ function parseStaff(staffGroups, salaryGroups, ctx, warnField) {
     }
   }
   return [...byYear.values()]
+}
+
+// Значения полей с одним значением сверх использованного: строка → { values, primary }. Использованное — первая непустая ячейка первой
+// группы поля (у ОКВЭД — её первая строка; primary — значения взяты из этой самой ячейки).
+function extraValues(all, ctx) {
+  const out = new Map()
+  for (const key of SCALAR_KEYS) {
+    let used = false
+    for (const g of all(key)) {
+      for (const item of g.items) {
+        if (!item.b) continue
+        if (!used && g === all(key)[0]) {
+          used = true
+          const rest = key === 'okved' ? linesOf(item.b, ctx).slice(1) : []
+          if (rest.length) out.set(item.n, { values: rest, primary: true })
+          continue
+        }
+        const date = DATE_KEYS.has(key) && item.b.kind === 'number' ? dateOf(item.b, ctx) : null
+        const value = date ?? longTextOf(item.b, ctx)
+        if (value !== null) out.set(item.n, { values: [value] })
+      }
+    }
+  }
+  return out
 }
 
 // Разбор «Сводки»: реквизиты, значения стандартного блока и часть details.
@@ -256,21 +295,25 @@ function parseSummary(grid, ctx) {
   const staff = parseStaff(all('staff'), all('salary'), ctx, warnField)
   const lastStaff = staff.reduce((best, s) => (s.headcount !== null && (best === null || s.year > best.year) ? s : best), null)
 
-  // Стороны. covered — строки, даты которых попали в сами сведения; даты прочих строк идут в recordDates.
+  // Стороны. covered — строки, даты которых попали в сами сведения; даты прочих строк идут в recordDates. Строка стороны разбирается целиком:
+  // усекаются уже название и хвост.
   const covered = new Set()
-  const partyRows = (groupsOf) => groupsOf.flatMap((g) => g.items.filter((it) => it.b).flatMap((it) => linesOf(it.b, ctx).map((line) => {
+  const partyRows = (groupsOf) => groupsOf.flatMap((g) => g.items.filter((it) => it.b).flatMap((it) => splitLines(rawTextOf(it.b)).map((line) => {
     covered.add(it.n)
-    return { party: parseParty(line), since: dateOf(it.c, ctx), firstRecordAt: dateOf(it.d, ctx), position: g.label }
+    const party = parseParty(plainSpaces(line))
+    const since = dateOf(it.c, ctx)
+    const firstRecordAt = dateOf(it.d, ctx)
+    return {
+      position: g.label,
+      item: {
+        name: ctx.clip(party.name, ctx.limits.longChars), inn: party.inn, ogrn: party.ogrn, sharePercent: party.sharePercent,
+        amountRub: party.amountRub, since, firstRecordAt, note: party.note === null ? null : ctx.clip(party.note, ctx.limits.longChars),
+      },
+    }
   })))
-  const headList = partyRows(heads).map(({ party, since, firstRecordAt, position }) => ({
-    position: ctx.clip(position), name: party.name, inn: party.inn, since, firstRecordAt,
-  }))
-  const founderList = partyRows(all('founders')).map(({ party, since, firstRecordAt }) => ({
-    name: party.name, inn: party.inn, ogrn: party.ogrn, sharePercent: party.sharePercent, amountRub: party.amountRub, since, firstRecordAt,
-  }))
-  const ownerList = partyRows(all('owners')).map(({ party, since, firstRecordAt }) => ({
-    name: party.name, inn: party.inn, sharePercent: party.sharePercent, since, firstRecordAt,
-  }))
+  const headList = partyRows(heads).map(({ position, item }) => ({ position: ctx.clip(position), ...item }))
+  const founderList = partyRows(all('founders')).map(({ item }) => item)
+  const ownerList = partyRows(all('owners')).map(({ item }) => item)
 
   const okvedExtra = extraOkved.flatMap((g) => g.items.flatMap((it) => linesOf(it.b, ctx).map(parseOkved)))
   const bankLines = listLines('bank')
@@ -288,6 +331,7 @@ function parseSummary(grid, ctx) {
   const putList = (name, key, list, limit, truncatedKey = name) => put(details, name, key, () => ctx.cap(list(), limit, truncatedKey))
 
   putList('lists', 'lists', () => listLines('lists'), L.list)
+  put(details, 'kpp', 'kpp', () => kpp)
   const names = {}
   // Краткое наименование карточка контрагента не берёт (name — своё), поэтому оно хранится в сведениях.
   put(names, 'short', 'shortName', () => scalarText('shortName'))
@@ -315,24 +359,32 @@ function parseSummary(grid, ctx) {
   if (has('staff') || has('salary')) details.staff = ctx.cap(staff, L.staff, 'staff')
   putList('statistics', 'statistics', () => listLines('statistics'), L.statistics)
 
-  // Даты записей остальных строк «Сводки» (наименования, КПП, уставный капитал и др.).
+  // Даты записей остальных строк «Сводки» (наименования, КПП, уставный капитал и др.) и значения сверх первого у полей с одним значением.
   if (addressItem) covered.add(addressItem.n)
+  const extra = extraValues(all, ctx)
   const recordDates = []
   for (const g of groups) {
     if (FIELD_KEYS.get(foldLabel(g.label)) === 'header') continue
     const label = ctx.clip(g.label.trim(), RECORD_LABEL_CHARS)
     for (const item of g.items) {
-      if (covered.has(item.n) || (!item.c && !item.d)) continue
+      const { values = [], primary = false } = extra.get(item.n) ?? {}
+      const dated = !covered.has(item.n) && Boolean(item.c || item.d)
+      // Первая строка поля с несколькими значениями в ячейке: сама запись (value: null) и записи прочих значений.
+      const entries = dated && (primary || values.length === 0) ? [null, ...values] : values
+      if (entries.length === 0) continue
       const since = dateOf(item.c, ctx)
       const firstRecordAt = dateOf(item.d, ctx)
       if ((item.c && since === null) || (item.d && firstRecordAt === null)) warnField(label, item.n)
-      recordDates.push({ label, since, firstRecordAt })
+      for (const value of entries) recordDates.push({ label, value, since, firstRecordAt })
     }
   }
-  // Столбцов дат в листе нет — нет и ключа.
+  // Столбцов дат в листе нет и лишних значений нет — нет и ключа.
   if (recordDates.length || grid.rows.some((row) => row.cells.has(3) || row.cells.has(4))) {
     details.recordDates = ctx.cap(recordDates, L.recordDates, 'recordDates')
   }
+
+  const present = Object.entries(PRESENT_COMPANY).filter(([, key]) => has(key)).map(([field]) => `company.${field}`)
+  if (has('markers')) present.push('checks')
 
   return {
     inn,
@@ -353,6 +405,7 @@ function parseSummary(grid, ctx) {
     },
     checks: markers.map((text) => ({ text, tone: checkTone(text) })),
     details,
+    present,
   }
 }
 
@@ -369,14 +422,19 @@ export async function readCompanyBook(zip, book, summaryRef, { limits, detailsLi
   const budget = { left: dl.keptCells }
   const read = async (ref, options = {}) => readGrid(zip, ref.part, { limits, sst, budget, ...options })
   const sheets = [] // прочитанные листы (названия из книги) — в stats
-  const optional = async (label, options) => {
+  // Отброшенные за пределом столбцы отмечаются в truncated: «<ключ>.columns» — номер самого правого столбца листа.
+  const noteColumns = (grid, key) => { if (grid.droppedColumns) ctx.truncated[`${key}.columns`] = grid.droppedColumns }
+  const optional = async (key, label, options) => {
     const ref = book.find(label)
     if (!ref) return null
     sheets.push(ref.name)
-    return read(ref, options)
+    const grid = await read(ref, options)
+    noteColumns(grid, key)
+    return Object.assign(grid, { name: ref.name })
   }
 
   const summaryGrid = await read(summaryRef)
+  noteColumns(summaryGrid, 'summary')
   const summary = parseSummary(summaryGrid, ctx)
   if (summary.inn === null) throw new FocusParseError('company_inn_missing', 'в «Сводке и истории» нет ИНН или он некорректен')
 
@@ -389,13 +447,16 @@ export async function readCompanyBook(zip, book, summaryRef, { limits, detailsLi
     enforcement: { count: null, amount: null },
   }
   const details = summary.details
+  // Поля стандартного блока, которые есть в файле: из «Сводки» — по её строкам, суммы и счётчики — по своим листам.
+  const present = [...summary.present]
 
   // Ключ листа есть в details, только если лист есть в книге и распознан.
-  const financeGrid = await optional(COMPANY_SHEETS.finance)
+  const financeGrid = await optional('finance', COMPANY_SHEETS.finance)
   if (financeGrid) {
     const f = parseFinance(financeGrid, ctx)
     values.finance = financeStandard(f.standard)
     if (f.recognized) {
+      present.push('finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance')
       details.fns = f.fns
       details.finance = f.finance
     } else {
@@ -408,7 +469,7 @@ export async function readCompanyBook(zip, book, summaryRef, { limits, detailsLi
     ['taxBurden', COMPANY_SHEETS.taxBurden, parseTaxBurden],
   ]
   for (const [key, label, parse] of tables) {
-    const grid = await optional(label)
+    const grid = await optional(key, label)
     const table = grid ? parse(grid, ctx) : null
     if (table) details[key] = table
   }
@@ -416,11 +477,12 @@ export async function readCompanyBook(zip, book, summaryRef, { limits, detailsLi
   // Арбитраж: лист есть и пуст — 0 дел на 0; листа нет — «нет данных».
   const arbitration = {}
   for (const role of ['plaintiff', 'defendant']) {
-    const grid = await optional(COMPANY_SHEETS[role])
+    const grid = await optional(`arbitration.${role}`, COMPANY_SHEETS[role])
     if (!grid) continue
     const parsed = parseArbitrationSheet(grid, ctx, role === 'plaintiff' ? 'истец' : 'ответчик')
     if (!parsed) continue
     values.arbitration[role] = arbitrationWindow(parsed.cases, date)
+    present.push(`arbitration.${role}.count`, `arbitration.${role}.amount`)
     arbitration[role] = ctx.cap(parsed.cases.map(caseForDetails), dl.arbitrationCases, `arbitration.${role}`)
   }
   if (Object.keys(arbitration).length) details.arbitration = arbitration
@@ -431,11 +493,11 @@ export async function readCompanyBook(zip, book, summaryRef, { limits, detailsLi
     ['sro', COMPANY_SHEETS.sro, parseSro],
   ]
   for (const [key, label, parse] of lists) {
-    const grid = await optional(label)
+    const grid = await optional(key, label)
     const list = grid ? parse(grid, ctx) : null
     if (list) details[key] = list
   }
-  const ekgGrid = await optional(COMPANY_SHEETS.ekg, { links: true })
+  const ekgGrid = await optional('ekg', COMPANY_SHEETS.ekg, { links: true })
   if (ekgGrid) {
     const ekg = parseEkg(ekgGrid, ctx)
     if (ekg !== undefined) details.ekg = ekg
@@ -457,6 +519,7 @@ export async function readCompanyBook(zip, book, summaryRef, { limits, detailsLi
     name: summary.name,
     fullName: summary.fullName,
     values,
+    present,
     details,
     errors: [],
   }

@@ -3,11 +3,27 @@
 // потоков §3); непонятное пропускает с предупреждением без значений ячеек. Любой лист может отсутствовать — это решает company.js.
 import { INVALID, moneyValue } from './values.js'
 import {
-  countOf, dateOf, findColumns, foldLabel, httpsUrl, longTextOf, numberOf, parseCaseParties, periodOf, rawTextOf, rublesOf, sumRubles,
+  dateOf, findColumns, foldLabel, httpsUrl, longTextOf, numberOf, parseCaseParties, periodOf, rawTextOf, rublesOf, sliceChars, sumRubles,
   textOf, yearBefore, yearOf,
 } from './companyCells.js'
 
 const cellsOf = (row, col) => row.cells.get(col) ?? null
+
+// ── Заголовки столбцов ──────────────────────────────────────────────────────────────────────────────────
+// Замечания называют лист (grid.name) и заголовок столбца — значений строк данных в них нет.
+const HEADER_CHARS = 100
+const headerTitle = (cell) => sliceChars((rawTextOf(cell) ?? '').replace(/\s+/g, ' '), HEADER_CHARS)
+const headerRowOf = (grid, n) => grid.rows.find((row) => row.n === n)
+function warnUnknownColumn(grid, ctx, cell) {
+  const title = headerTitle(cell)
+  if (title) ctx.warn(`Лист «${grid.name}»: незнакомый столбец «${title}»`)
+}
+// Сверка строки заголовков листа-списка: лишние непустые столбцы и ожидаемые, которых нет.
+function checkHeader(grid, ctx, specs, found) {
+  const used = new Set(Object.values(found.cols))
+  for (const [col, cell] of headerRowOf(grid, found.headerRow).cells) if (!used.has(col)) warnUnknownColumn(grid, ctx, cell)
+  for (const spec of specs) if (found.cols[spec.key] === undefined) ctx.warn(`Лист «${grid.name}»: не найден столбец «${spec.title}»`)
+}
 
 // ── Финансы ─────────────────────────────────────────────────────────────────────────────────────────────
 // Блок формы: строка «Форма №N» с годами (объединённая пара «Начало»/«Конец» — год в первом столбце), строка «Код / Начало / Конец», строки
@@ -75,7 +91,8 @@ export function parseFinance(grid, ctx) {
       const starts = new Map()
       for (const [col, cell] of row.cells) {
         const kind = foldLabel(cell.text)
-        if (col < 3 || (kind !== 'конец' && kind !== 'начало')) continue
+        if (col < 3) continue
+        if (kind !== 'конец' && kind !== 'начало') { warnUnknownColumn(grid, ctx, cell); continue }
         const year = [...form.years].reverse().find((y) => y.col <= col)
         if (year) (kind === 'конец' ? ends : starts).set(col, year.year)
       }
@@ -114,7 +131,9 @@ export function parseFinance(grid, ctx) {
   const keptYears = new Set(years.map(String))
   const kept = (values) => Object.fromEntries(Object.entries(values).filter(([k]) => keptYears.has(k)))
   const keptRows = ctx.cap(rows, L.financeRows, 'finance.rows').map((r) => ({ ...r, values: kept(r.values), startValues: kept(r.startValues) }))
-  const finance = rows.length ? { years, rows: keptRows } : null
+  // Сноски листа («*Все суммы…») объясняют единицы и даты значений.
+  const notes = footnotes(grid, ctx, 'finance.notes')
+  const finance = rows.length || notes.length ? { years, rows: keptRows, notes } : null
   return { recognized, finance, fns, standard }
 }
 
@@ -145,7 +164,12 @@ function readTable(grid, ctx, headerOf, valueOf, { rowLimit, columnLimit, column
       const key = headerOf(cell)
       if (key !== null) found.push({ col, key })
     }
-    if (found.length) { headerRow = row.n; columns.push(...found); break }
+    if (!found.length) continue
+    headerRow = row.n
+    columns.push(...found)
+    const used = new Set(found.map((f) => f.col))
+    for (const [col, cell] of row.cells) if (col >= 2 && !used.has(col)) warnUnknownColumn(grid, ctx, cell)
+    break
   }
   if (headerRow === null) {
     ctx.warn(`${columnKey}: не распознаны столбцы листа`)
@@ -214,19 +238,20 @@ export function parseTaxBurden(grid, ctx) {
 }
 
 // ── Арбитраж ────────────────────────────────────────────────────────────────────────────────────────────
+// Заголовки сумм и дат сверяются по началу («Начальная сумма иска, руб.»).
 const CASE_COLUMNS = [
-  { key: 'date', labels: ['дата'] },
-  { key: 'number', labels: ['номер'] },
-  { key: 'category', labels: ['категория'] },
-  { key: 'amount', labels: ['начальная сумма иска'] },
-  { key: 'status', labels: ['статус'] },
+  { key: 'date', title: 'Дата', labels: ['дата'], prefix: true },
+  { key: 'number', title: 'Номер', labels: ['номер'] },
+  { key: 'category', title: 'Категория', labels: ['категория'] },
+  { key: 'amount', title: 'Начальная сумма иска', labels: ['начальная сумма иска'], prefix: true },
+  { key: 'status', title: 'Статус', labels: ['статус'] },
   // Заголовки с переводом строки («Истцы\nНаименование (ИНН, ОГРН)») — сверяются по началу.
-  { key: 'plaintiffs', labels: ['истцы'], prefix: true },
-  { key: 'defendants', labels: ['ответчики'], prefix: true },
-  { key: 'thirdParties', labels: ['третьи лица'], prefix: true },
-  { key: 'interestedParties', labels: ['заинт. лица', 'заинтересованные лица'], prefix: true },
-  { key: 'instances', labels: ['инстанции'], prefix: true },
-  { key: 'annotation', labels: ['аннотация'], prefix: true },
+  { key: 'plaintiffs', title: 'Истцы', labels: ['истцы'], prefix: true },
+  { key: 'defendants', title: 'Ответчики', labels: ['ответчики'], prefix: true },
+  { key: 'thirdParties', title: 'Третьи лица', labels: ['третьи лица'], prefix: true },
+  { key: 'interestedParties', title: 'Заинт. лица', labels: ['заинт. лица', 'заинтересованные лица'], prefix: true },
+  { key: 'instances', title: 'Инстанции', labels: ['инстанции'], prefix: true },
+  { key: 'annotation', title: 'Аннотация', labels: ['аннотация'], prefix: true },
 ]
 const PARTY_KEYS = ['plaintiffs', 'defendants', 'thirdParties', 'interestedParties']
 const TEXT_KEYS = ['instances', 'annotation']
@@ -241,6 +266,7 @@ export function parseArbitrationSheet(grid, ctx, role) {
     ctx.warn(`Арбитраж (${role}): не распознаны столбцы листа`)
     return null
   }
+  checkHeader(grid, ctx, CASE_COLUMNS, found)
   const { cols, headerRow } = found
   const cases = []
   for (const row of grid.rows) {
@@ -293,7 +319,40 @@ export function caseForDetails(c) {
 }
 
 // ── Лизинг, лицензии, СРО, ЭКГ ──────────────────────────────────────────────────────────────────────────
-// Общий разбор листа-списка: spec — столбцы; make(row, cols) → объект или null. Строки без значений пропускаются.
+// Дата или число из ячейки. Непустая, но не распознанная («Бессрочно») не теряется: строка «<заголовок>: <значение>» в notes и замечание.
+function typed(grid, ctx, found, row, key, read, notes) {
+  const col = found.cols[key]
+  if (col === undefined) return null
+  const cell = cellsOf(row, col)
+  const value = read(cell)
+  if (value !== null || !cell) return value
+  const raw = rawTextOf(cell)
+  if (raw !== null && NO_VALUE.has(raw)) return null
+  const title = headerTitle(headerRowOf(grid, found.headerRow).cells.get(col))
+  ctx.warn(`Лист «${grid.name}»: значение в столбце «${title}» не распознано`)
+  if (raw !== null) notes.push(`${title}: ${ctx.clip(raw)}`)
+  return null
+}
+
+// Значения ячеек одной строки листа-списка: t — строка, long — длинный текст, date и number — с переносом нераспознанного в note.
+function rowReader(grid, ctx, found, row) {
+  const notes = []
+  const cell = (key) => (found.cols[key] === undefined ? null : cellsOf(row, found.cols[key]))
+  return {
+    t: (key) => textOf(cell(key), ctx),
+    long: (key) => longTextOf(cell(key), ctx),
+    date: (key) => typed(grid, ctx, found, row, key, (c) => dateOf(c, ctx), notes),
+    number: (key) => typed(grid, ctx, found, row, key, numberOf, notes),
+    has: (key) => found.cols[key] !== undefined,
+    // Элемент листа; без единого значения — null. Ключ note есть, только когда есть нераспознанное.
+    done(item) {
+      if (notes.length) item.note = ctx.clip(notes.join('\n'), ctx.limits.longChars)
+      return Object.values(item).every((v) => v === null) ? null : item
+    },
+  }
+}
+
+// Общий разбор листа-списка: spec — столбцы; make(reader) → объект или null. Строки без значений пропускаются.
 // Нет нужных столбцов — null (это не тот лист: прежние сведения заменять нечем).
 function parseList(grid, ctx, specs, { sheet, limit, key, required, make }) {
   const found = findColumns(grid, specs)
@@ -301,124 +360,120 @@ function parseList(grid, ctx, specs, { sheet, limit, key, required, make }) {
     ctx.warn(`${sheet}: не распознаны столбцы листа`)
     return null
   }
+  checkHeader(grid, ctx, specs, found)
   const out = []
   for (const row of grid.rows) {
     if (row.n <= found.headerRow) continue
-    const item = make(row, found.cols)
+    const item = make(rowReader(grid, ctx, found, row))
     if (item) out.push(item)
   }
   return ctx.cap(out, limit, key)
 }
 
 // Значения столбцов, ключ которых есть у элемента, только если столбец есть на листе.
-function addText(item, row, cols, ctx, keys) {
-  for (const key of keys) if (cols[key] !== undefined) item[key] = textOf(cellsOf(row, cols[key]), ctx)
+function addText(item, reader, keys, read = reader.t) {
+  for (const key of keys) if (reader.has(key)) item[key] = read(key)
   return item
 }
-const orNull = (item) => (Object.values(item).every((v) => v === null) ? null : item)
 
 const LEASING_COLUMNS = [
-  { key: 'number', labels: ['номер договора'] },
-  { key: 'lessor', labels: ['лизингодатель'] },
-  { key: 'startDate', labels: ['дата начала'], prefix: true },
-  { key: 'plannedEndDate', labels: ['планируемая дата окончания'], prefix: true },
-  { key: 'subject', labels: ['предмет лизинга'] },
-  { key: 'status', labels: ['статус'] },
-  { key: 'endDate', labels: ['дата завершения'] },
-  { key: 'endReason', labels: ['причина завершения'] },
-  { key: 'lessee', labels: ['лизингополучатель'] },
-  { key: 'sublease', labels: ['признак сублизинга'] },
+  { key: 'number', title: 'Номер договора', labels: ['номер договора'] },
+  { key: 'lessor', title: 'Лизингодатель', labels: ['лизингодатель'] },
+  { key: 'startDate', title: 'Дата начала действия договора лизинга', labels: ['дата начала'], prefix: true },
+  { key: 'plannedEndDate', title: 'Планируемая дата окончания действия договора лизинга', labels: ['планируемая дата окончания'], prefix: true },
+  { key: 'subject', title: 'Предмет лизинга', labels: ['предмет лизинга'] },
+  { key: 'status', title: 'Статус', labels: ['статус'] },
+  { key: 'endDate', title: 'Дата завершения', labels: ['дата завершения'], prefix: true },
+  { key: 'endReason', title: 'Причина завершения', labels: ['причина завершения'] },
+  { key: 'lessee', title: 'Лизингополучатель', labels: ['лизингополучатель'] },
+  { key: 'sublease', title: 'Признак сублизинга', labels: ['признак сублизинга'] },
 ]
 
 export function parseLeasing(grid, ctx) {
-  const t = (row, cols, key) => (cols[key] === undefined ? null : textOf(cellsOf(row, cols[key]), ctx))
-  const d = (row, cols, key) => (cols[key] === undefined ? null : dateOf(cellsOf(row, cols[key]), ctx))
   return parseList(grid, ctx, LEASING_COLUMNS, {
     sheet: 'Лизинг', limit: ctx.limits.leasing, key: 'leasing', required: 'number',
-    make(row, cols) {
+    make(r) {
       const item = {
-        number: t(row, cols, 'number'), lessor: t(row, cols, 'lessor'), startDate: d(row, cols, 'startDate'), plannedEndDate: d(row, cols, 'plannedEndDate'),
-        subject: t(row, cols, 'subject'), status: t(row, cols, 'status'), endDate: d(row, cols, 'endDate'), endReason: t(row, cols, 'endReason'),
+        number: r.t('number'), lessor: r.t('lessor'), startDate: r.date('startDate'), plannedEndDate: r.date('plannedEndDate'),
+        subject: r.long('subject'), status: r.t('status'), endDate: r.date('endDate'), endReason: r.t('endReason'),
       }
-      return orNull(addText(item, row, cols, ctx, ['lessee', 'sublease']))
+      return r.done(addText(item, r, ['lessee', 'sublease']))
     },
   })
 }
 
 const LICENSE_COLUMNS = [
-  { key: 'source', labels: ['источник'], prefix: true },
-  { key: 'number', labels: ['№', 'номер'] },
-  { key: 'registeredAt', labels: ['дата регистрации'] },
-  { key: 'startDate', labels: ['дата начала действия'] },
-  { key: 'endDate', labels: ['дата окончания действия'] },
-  { key: 'status', labels: ['статус'] },
-  { key: 'authority', labels: ['лицензирующий орган'] },
-  { key: 'activity', labels: ['вид деятельности'] },
-  { key: 'territory', labels: ['территория'] },
-  { key: 'addresses', labels: ['адреса'] },
-  { key: 'other', labels: ['другие данные'] },
+  { key: 'source', title: 'Источник', labels: ['источник'], prefix: true },
+  { key: 'number', title: '№', labels: ['№', 'номер'] },
+  { key: 'registeredAt', title: 'Дата регистрации', labels: ['дата регистрации'], prefix: true },
+  { key: 'startDate', title: 'Дата начала действия', labels: ['дата начала действия'], prefix: true },
+  { key: 'endDate', title: 'Дата окончания действия', labels: ['дата окончания действия'], prefix: true },
+  { key: 'status', title: 'Статус', labels: ['статус'] },
+  { key: 'authority', title: 'Лицензирующий орган', labels: ['лицензирующий орган'] },
+  { key: 'activity', title: 'Вид деятельности', labels: ['вид деятельности'] },
+  { key: 'territory', title: 'Территория', labels: ['территория'] },
+  { key: 'addresses', title: 'Адреса', labels: ['адреса'] },
+  { key: 'other', title: 'Другие данные', labels: ['другие данные'] },
 ]
 
 export function parseLicenses(grid, ctx) {
-  const t = (row, cols, key) => (cols[key] === undefined ? null : textOf(cellsOf(row, cols[key]), ctx))
-  const d = (row, cols, key) => (cols[key] === undefined ? null : dateOf(cellsOf(row, cols[key]), ctx))
   return parseList(grid, ctx, LICENSE_COLUMNS, {
     sheet: 'Лицензии', limit: ctx.limits.licenses, key: 'licenses', required: 'number',
-    make(row, cols) {
+    make(r) {
       const item = {
-        source: t(row, cols, 'source'), number: t(row, cols, 'number'), registeredAt: d(row, cols, 'registeredAt'), startDate: d(row, cols, 'startDate'),
-        endDate: d(row, cols, 'endDate'), status: t(row, cols, 'status'), authority: t(row, cols, 'authority'), activity: t(row, cols, 'activity'),
+        source: r.t('source'), number: r.t('number'), registeredAt: r.date('registeredAt'), startDate: r.date('startDate'),
+        endDate: r.date('endDate'), status: r.t('status'), authority: r.t('authority'), activity: r.long('activity'),
       }
-      return orNull(addText(item, row, cols, ctx, ['territory', 'addresses', 'other']))
+      return r.done(addText(item, r, ['territory', 'addresses', 'other'], r.long))
     },
   })
 }
 
 const SRO_COLUMNS = [
-  { key: 'regNumber', labels: ['рег. номер', 'рег номер'] },
-  { key: 'name', labels: ['наименование сро'] },
-  { key: 'memberStatus', labels: ['статус членства'] },
-  { key: 'sroStatus', labels: ['статус сро'] },
-  { key: 'registeredAt', labels: ['дата регистрации'] },
-  { key: 'endedAt', labels: ['прекращено'] },
-  { key: 'responsibility', labels: ['ответственность'] },
-  { key: 'basis', labels: ['основание'], prefix: true },
+  { key: 'regNumber', title: 'Рег. номер', labels: ['рег. номер', 'рег номер'] },
+  { key: 'name', title: 'Наименование СРО', labels: ['наименование сро'] },
+  { key: 'memberStatus', title: 'Статус членства', labels: ['статус членства'] },
+  { key: 'sroStatus', title: 'Статус СРО', labels: ['статус сро'] },
+  { key: 'registeredAt', title: 'Дата регистрации', labels: ['дата регистрации'], prefix: true },
+  { key: 'endedAt', title: 'Прекращено', labels: ['прекращено'], prefix: true },
+  { key: 'responsibility', title: 'Ответственность', labels: ['ответственность'] },
+  { key: 'basis', title: 'Основание', labels: ['основание'], prefix: true },
   // Длинные заголовки сверяются по началу.
-  { key: 'rightCapital', labels: ['право в отношении объектов кап'], prefix: true },
-  { key: 'rightHazardous', labels: ['право в отношении особо опасных'], prefix: true },
-  { key: 'rightNuclear', labels: ['право в отношении объектов использования'], prefix: true },
-  { key: 'obligations', labels: ['обязательства'], prefix: true },
-  { key: 'damageFund', labels: ['размер взноса в комп. фонд возмещения вреда'], prefix: true },
-  { key: 'contractFund', labels: ['размер взноса в комп. фонд обеспечения'], prefix: true },
+  { key: 'rightCapital', title: 'Право в отношении объектов кап. строительства', labels: ['право в отношении объектов кап'], prefix: true },
+  { key: 'rightHazardous', title: 'Право в отношении особо опасных объектов', labels: ['право в отношении особо опасных'], prefix: true },
+  { key: 'rightNuclear', title: 'Право в отношении объектов использования атомной энергии', labels: ['право в отношении объектов использования'], prefix: true },
+  { key: 'obligations', title: 'Обязательства', labels: ['обязательства'], prefix: true },
+  { key: 'damageFund', title: 'Размер взноса в комп. фонд возмещения вреда', labels: ['размер взноса в комп. фонд возмещения вреда'], prefix: true },
+  { key: 'contractFund', title: 'Размер взноса в комп. фонд обеспечения договорных обязательств', labels: ['размер взноса в комп. фонд обеспечения'], prefix: true },
 ]
-const SRO_EXTRA = ['basis', 'rightCapital', 'rightHazardous', 'rightNuclear', 'obligations', 'damageFund', 'contractFund']
 
 export function parseSro(grid, ctx) {
-  const t = (row, cols, key) => (cols[key] === undefined ? null : textOf(cellsOf(row, cols[key]), ctx))
-  const d = (row, cols, key) => (cols[key] === undefined ? null : dateOf(cellsOf(row, cols[key]), ctx))
   return parseList(grid, ctx, SRO_COLUMNS, {
     sheet: 'СРО', limit: ctx.limits.sro, key: 'sro', required: 'regNumber',
-    make(row, cols) {
+    make(r) {
       const item = {
-        regNumber: t(row, cols, 'regNumber'), name: t(row, cols, 'name'), memberStatus: t(row, cols, 'memberStatus'), sroStatus: t(row, cols, 'sroStatus'),
-        registeredAt: d(row, cols, 'registeredAt'), endedAt: d(row, cols, 'endedAt'), responsibility: t(row, cols, 'responsibility'),
+        regNumber: r.t('regNumber'), name: r.t('name'), memberStatus: r.t('memberStatus'), sroStatus: r.t('sroStatus'),
+        registeredAt: r.date('registeredAt'), endedAt: r.date('endedAt'), responsibility: r.t('responsibility'),
       }
-      return orNull(addText(item, row, cols, ctx, SRO_EXTRA))
+      addText(item, r, ['basis'], r.long)
+      addText(item, r, ['rightCapital', 'rightHazardous', 'rightNuclear'])
+      addText(item, r, ['obligations'], r.long)
+      return r.done(addText(item, r, ['damageFund', 'contractFund']))
     },
   })
 }
 
 const EKG_COLUMNS = [
-  { key: 'grade', labels: ['оценка'] },
-  { key: 'status', labels: ['статус'] },
-  { key: 'score', labels: ['итоговый балл'] },
-  { key: 'ecology', labels: ['экология'] },
-  { key: 'staff', labels: ['кадры'] },
-  { key: 'state', labels: ['государство'] },
-  { key: 'more', labels: ['подробнее'] },
+  { key: 'grade', title: 'Оценка', labels: ['оценка'] },
+  { key: 'status', title: 'Статус', labels: ['статус'] },
+  { key: 'score', title: 'Итоговый балл', labels: ['итоговый балл'] },
+  { key: 'ecology', title: 'Экология', labels: ['экология'] },
+  { key: 'staff', title: 'Кадры', labels: ['кадры'] },
+  { key: 'state', title: 'Государство', labels: ['государство'] },
+  { key: 'more', title: 'Подробнее', labels: ['подробнее'] },
 ]
 
-// ЭКГ-рейтинг: одна строка под заголовком (баллы — числа в тексте); «Подробнее» — гиперссылка на первоисточник.
+// ЭКГ-рейтинг: одна строка под заголовком (баллы — числа, в том числе дробные); «Подробнее» — гиперссылка на первоисточник.
 // → объект, null (строки нет или она пуста) или undefined (столбцы не распознаны).
 export function parseEkg(grid, ctx) {
   const found = findColumns(grid, EKG_COLUMNS)
@@ -426,19 +481,11 @@ export function parseEkg(grid, ctx) {
     ctx.warn('ЭКГ-рейтинг: не распознаны столбцы листа')
     return undefined
   }
-  const { cols } = found
+  checkHeader(grid, ctx, EKG_COLUMNS, found)
   const row = grid.rows.find((r) => r.n > found.headerRow)
   if (!row) return null
-  const score = (key) => (cols[key] === undefined ? null : countOf(cellsOf(row, cols[key])))
-  const ekg = {
-    grade: textOf(cellsOf(row, cols.grade), ctx),
-    status: cols.status === undefined ? null : textOf(cellsOf(row, cols.status), ctx),
-    score: score('score'),
-    ecology: score('ecology'),
-    staff: score('staff'),
-    state: score('state'),
-  }
-  if (cols.more !== undefined) ekg.sourceUrl = httpsUrl(grid.linkAt(row.n, cols.more))
-  return orNull(ekg)
+  const r = rowReader(grid, ctx, found, row)
+  const ekg = { grade: r.t('grade'), status: r.t('status'), score: r.number('score'), ecology: r.number('ecology'), staff: r.number('staff'), state: r.number('state') }
+  if (r.has('more')) ekg.sourceUrl = httpsUrl(grid.linkAt(row.n, found.cols.more))
+  return r.done(ekg)
 }
-
