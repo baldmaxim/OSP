@@ -4,7 +4,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseFocusCompanyWorkbook } from '../../server/osp-api/src/lib/focus/company.js'
 import { parseFocusWorkbook } from '../../server/osp-api/src/lib/focus/parse.js'
-import { dropCaseTexts, jsonbTextBytes, yearBefore } from '../../server/osp-api/src/lib/focus/companyCells.js'
+import { fitDetails, jsonbTextBytes, yearBefore } from '../../server/osp-api/src/lib/focus/companyCells.js'
 import { arbitrationWindow } from '../../server/osp-api/src/lib/focus/companySheets.js'
 import { DETAILS_LIMITS } from '../../server/osp-api/src/lib/focus/limits.js'
 import {
@@ -235,7 +235,7 @@ describe('детальная выгрузка: «Сводка и история�
     const rows = arbitrationSheetRows([{ date: null, number: 'А1' }, { date: null, number: 'А2' }, { date: null, number: 'А3' }])
     for (const r of rows.slice(1)) r[0] = text('не дата')
     const grouped = await rowOf({ sheets: { plaintiff: rows } })
-    assert.deepEqual(grouped.details.warnings, ['Арбитраж (истец): не распознана дата дела (×3)'])
+    assert.deepEqual(grouped.details.warnings, ['Лист «Арбитраж – истец»: значение в столбце «Дата» не распознано (×3)'])
   })
 })
 
@@ -392,7 +392,7 @@ describe('детальная выгрузка: арбитраж за 12 меся
     const { values, details } = await rowOf({ sheets: { defendant: rows } })
     assert.deepEqual(values.arbitration.defendant, { count: 1, amount: '5' })
     assert.deepEqual(details.arbitration.defendant.map((c) => c.date), ['2026-06-01', null])
-    assert.ok(details.warnings.some((w) => /дата дела/.test(w)))
+    assert.ok(details.warnings.some((w) => /значение в столбце «Дата» не распознано/.test(w)))
   })
 })
 
@@ -768,7 +768,7 @@ describe('детальная выгрузка: стороны, значения 
 
   it('сноски листа «Финансы» — finance.notes, в том числе без строк показателей', async () => {
     assert.deepEqual((await rowOf()).details.finance.notes, ['*Все суммы указаны в тысячах рублей.'])
-    const bare = await rowOf({ sheets: { finance: financeSheetRows({ forms: [] }) } })
+    const bare = await rowOf({ sheets: { finance: financeSheetRows({ fns: null, forms: [{ n: 1, title: 'Бухгалтерский баланс', rows: [] }] }) } })
     assert.deepEqual(bare.details.finance, { years: [], rows: [], notes: ['*Все суммы указаны в тысячах рублей.'] })
   })
 })
@@ -867,13 +867,13 @@ describe('детальная выгрузка: пределы раунда 1', (
   it('та же функция для слитой части: повтор ничего не меняет, исходное число дел не уменьшается', () => {
     const item = (i) => ({ date: `2026-01-${String(28 - i).padStart(2, '0')}`, number: `${i}`, instances: 'ы'.repeat(200), annotation: null })
     const details = { arbitration: { plaintiff: Array.from({ length: 20 }, (_, i) => item(i)) }, truncated: { 'arbitration.plaintiff': 900 } }
-    const size = dropCaseTexts(details, 1500)
+    const size = fitDetails(details, 1500)
     assert.ok(size <= 1500, String(size))
     assert.equal(size, jsonbTextBytes(details))
     assert.equal(details.truncated['arbitration.plaintiff'], 900)
     assert.equal(details.arbitration.plaintiff[0].number, '0', 'новые остаются')
     const again = structuredClone(details)
-    assert.equal(dropCaseTexts(again, 1500), size)
+    assert.equal(fitDetails(again, 1500), size)
     assert.deepEqual(again, details)
   })
 

@@ -57,7 +57,7 @@
 //   • слитая часть компании держится в том же пределе, что и у разбора (DETAILS_LIMITS.totalBytes): перенесённые дела вместе с новыми могли бы
 //     не пройти CHECK базы — у самых старых дел убираются инстанции и аннотации (truncated.caseTexts), как в контракте §4.
 import { isValidInn } from '../../shared/contractorSignupRules.js'
-import { REPORT_DATE_SLACK, dropCaseTexts, jsonbTextBytes } from './companyCells.js'
+import { REPORT_DATE_SLACK, fitDetails, jsonbTextBytes } from './companyCells.js'
 import { buildFocusData, comparableFocusData, comparableFocusDetails, fillFocusGaps, mergeFocusData, sourceKind } from './focusData.js'
 import { DETAILS_LIMITS } from './limits.js'
 
@@ -205,25 +205,31 @@ export function mergeCompanyDetails(next, prev = null) {
   return merged
 }
 
-const arbitrationCopy = (arbitration) => Object.fromEntries(Object.entries(arbitration)
-  .map(([role, cases]) => [role, Array.isArray(cases) ? cases.map((c) => ({ ...c })) : cases]))
-
-// Слитая часть компании больше предела — тексты дел убираются так же, как при разборе. Дела копируются: прежняя часть нужна для сравнения
-// как есть, а строки разбора — для повтора применения. Счёт truncated.caseTexts складывается из убранных при разборе файла, убранных раньше
-// у перенесённых ролей и убранных сейчас: повтор того же файла даёт то же значение («без изменений»).
+// Слитая часть компании больше предела — укладывается так же, как при разборе (fitDetails), а при нехватке — и за счёт самых объёмных
+// списков: результат слияния всегда не больше предела (без прежней части сливать нечего — в предел уже уложил разбор). Изменяется копия:
+// прежняя часть нужна для сравнения как есть, а строки разбора — для повтора применения. Счёт truncated.caseTexts складывается из убранных при разборе файла, убранных раньше у перенесённых ролей и убранных сейчас.
 function fitCompanyPart(merged, next, prev) {
   const max = DETAILS_LIMITS.totalBytes - REPORT_DATE_SLACK
-  if (!isObject(prev) || !isObject(merged.arbitration) || jsonbTextBytes(merged) <= max) return merged
-  const part = { ...merged, arbitration: arbitrationCopy(merged.arbitration), truncated: { ...merged.truncated } }
-  delete part.truncated.caseTexts
-  const carriedEmpty = ARBITRATION_ROLES
-    .filter((role) => !Object.hasOwn(next.arbitration ?? {}, role))
-    .flatMap((role) => part.arbitration[role] ?? [])
-    .filter((c) => (c.instances ?? null) === null && (c.annotation ?? null) === null).length
-  const already = (next.truncated?.caseTexts ?? 0) + Math.min(prev.truncated?.caseTexts ?? 0, carriedEmpty)
-  if (already > 0) part.truncated.caseTexts = already
-  dropCaseTexts(part, max, already)
-  return part
+  if (!isObject(prev)) return merged
+  const fit = (source, before) => {
+    if (jsonbTextBytes(source) <= max) return source
+    const part = structuredClone(source)
+    part.truncated ??= {}
+    delete part.truncated.caseTexts
+    const carriedEmpty = ARBITRATION_ROLES
+      .filter((role) => !Object.hasOwn(next.arbitration ?? {}, role))
+      .flatMap((role) => part.arbitration?.[role] ?? [])
+      .filter((c) => (c.instances ?? null) === null && (c.annotation ?? null) === null).length
+    const already = (next.truncated?.caseTexts ?? 0) + Math.min(before.truncated?.caseTexts ?? 0, carriedEmpty)
+    if (already > 0) part.truncated.caseTexts = already
+    fitDetails(part, max, { already, stringsBase: next.truncated?.strings ?? 0, textFloor: DETAILS_LIMITS.stringChars, trimLists: true })
+    return part
+  }
+  const first = fit(merged, prev)
+  if (first === merged) return merged
+  // Повтор того же файла сливается уже с уложенной частью, где перенесённое меньше и для нового остаётся чуть больше места. Второй
+  // проход делает это сразу — повтор даёт то же значение («без изменений»).
+  return fit(mergeCompanyDetails(next, first), first)
 }
 
 // Часть карточки компании для записи: {...слитые сведения, reportDate} либо null — колонку не трогать (сохранённая часть новее файла; та же

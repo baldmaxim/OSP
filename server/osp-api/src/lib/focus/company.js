@@ -20,8 +20,8 @@ import { openZip } from './zip.js'
 import { openWorkbookSheets, readSharedStrings } from './ooxml.js'
 import { ID_SPECS, INVALID, identifierValue, isBlankText } from './values.js'
 import {
-  REPORT_DATE_SLACK, countOf, createCtx, dateOf, dropCaseTexts, foldLabel, linesOf, longTextOf, numberOf, plainSpaces, rawTextOf, readGrid,
-  rublesStringFromText, sliceChars, splitLines, textOf,
+  NO_VALUE, REPORT_DATE_SLACK, countOf, createCtx, dateOf, fitDetails, foldLabel, linesOf, longTextOf, numberOf, plainSpaces, rawTextOf,
+  readGrid, rublesStringFromText, sliceChars, splitLines, textOf,
 } from './companyCells.js'
 import {
   arbitrationWindow, caseForDetails, financeStandard, parseArbitrationSheet, parseEkg, parseFinance, parseLeasing, parseLicenses, parseSro,
@@ -249,10 +249,16 @@ function parseSummary(grid, ctx) {
   const all = (key) => byKey.get(key) ?? []
   // Нечитаемое значение («Бессрочно» вместо даты) не теряется: оно уходит в recordDates своей строки (value). unreadable — поля стандартного
   // блока с таким значением: о поле файл ничего не говорит (row.present), прежнее значение им не стирается.
-  const unparsed = new Map() // строка листа → значения
+  const unparsed = new Map() // строка листа → значения (не больше предела recordDates на строку)
+  let unkept = 0 // значения сверх предела: только в счёт truncated.recordDates
   const unreadable = new Set()
   const keep = (item, value, field = null) => {
-    if (value !== null) unparsed.set(item.n, [...(unparsed.get(item.n) ?? []), value])
+    if (value !== null) {
+      let values = unparsed.get(item.n)
+      if (!values) unparsed.set(item.n, values = [])
+      if (values.length < ctx.limits.recordDates) values.push(value)
+      else unkept++
+    }
     if (field !== null) unreadable.add(field)
   }
   const firstGroup = (key) => all(key)[0] ?? null
@@ -269,12 +275,14 @@ function parseSummary(grid, ctx) {
   }
   const listLines = (key) => all(key).flatMap((g) => g.items.flatMap((it) => linesOf(it.b, ctx)))
 
-  // Реквизит: нечитаемое значение — null (ИНН — ошибка файла выше по стеку, остальные — предупреждение).
+  // Реквизит: нечитаемое значение — null (ИНН — ошибка файла выше по стеку, остальные — предупреждение). Нечитаемые — в badIds.
+  const badIds = new Set()
   const identifier = (key, spec) => {
     const cell = scalarCell(key)
     if (!cell) return null
     const r = identifierValue(cell, spec, 0)
     if (r.error || r.value === INVALID || r.value === null) {
+      if (r.error || r.value === INVALID) badIds.add(key)
       if (key !== 'inn') ctx.warn(`Поле «${sliceChars(firstGroup(key).label, 80)}»: значение не распознано`)
       return null
     }
@@ -283,6 +291,8 @@ function parseSummary(grid, ctx) {
   const inn = identifier('inn', ID_SPECS.inn)
   const kpp = identifier('kpp', ID_SPECS.kpp)
   const ogrn = identifier('ogrn', ID_SPECS.ogrn)
+  // Нечитаемый КПП не пишет ключ сведений kpp (он вытеснил бы КПП реестра): исходный текст — в recordDates.
+  if (badIds.has('kpp')) keep(scalarItem('kpp'), longTextOf(scalarCell('kpp'), ctx))
 
   const fullName = scalarText('fullName')
   const shortName = scalarText('shortName')
@@ -306,19 +316,29 @@ function parseSummary(grid, ctx) {
   const staff = parseStaff(all('staff'), all('salary'), ctx, (label, item, line, field) => { warnField(label, item.n); keep(item, ctx.clip(line), field) })
   const lastStaff = staff.reduce((best, s) => (s.headcount !== null && (best === null || s.year > best.year) ? s : best), null)
 
+  // Даты записи строки, которые есть, но не читаются («с основания», «не указана»): «<столбец>: <исходный текст>».
+  const unreadDates = (item) => [['Дата внесения сведений', item.c], ['Дата первой записи', item.d]].flatMap(([title, cell]) => {
+    if (!cell || dateOf(cell, ctx) !== null) return []
+    if (cell.kind !== 'text' && cell.kind !== 'number') return [{ text: null }]
+    const raw = rawTextOf(cell)
+    return raw === null || NO_VALUE.has(raw) ? [] : [{ text: `${title}: ${ctx.clip(raw)}` }]
+  })
+  const withDates = (note, item) => [note, ...unreadDates(item).map((d) => d.text)].filter(Boolean).join(', ') || null
+
   // Стороны. covered — строки, даты которых попали в сами сведения; даты прочих строк идут в recordDates. Строка стороны разбирается целиком:
-  // усекаются уже название и хвост.
+  // усекаются уже название и хвост. Нечитаемая дата записи стороны — в её note.
   const covered = new Set()
   const partyRows = (groupsOf) => groupsOf.flatMap((g) => g.items.filter((it) => it.b).flatMap((it) => splitLines(rawTextOf(it.b)).map((line) => {
     covered.add(it.n)
     const party = parseParty(plainSpaces(line))
     const since = dateOf(it.c, ctx)
     const firstRecordAt = dateOf(it.d, ctx)
+    const note = withDates(party.note, it)
     return {
       position: g.label,
       item: {
         name: ctx.clip(party.name, ctx.limits.longChars), inn: party.inn, ogrn: party.ogrn, sharePercent: party.sharePercent,
-        amountRub: party.amountRub, since, firstRecordAt, note: party.note === null ? null : ctx.clip(party.note, ctx.limits.longChars),
+        amountRub: party.amountRub, since, firstRecordAt, note: note === null ? null : ctx.clip(note, ctx.limits.longChars),
       },
     }
   })))
@@ -342,7 +362,7 @@ function parseSummary(grid, ctx) {
   const putList = (name, key, list, limit, truncatedKey = name) => put(details, name, key, () => ctx.cap(list(), limit, truncatedKey))
 
   putList('lists', 'lists', () => listLines('lists'), L.list)
-  put(details, 'kpp', 'kpp', () => kpp)
+  if (!badIds.has('kpp')) put(details, 'kpp', 'kpp', () => kpp)
   const names = {}
   // Краткое наименование карточка контрагента не берёт (name — своё), поэтому оно хранится в сведениях.
   put(names, 'short', 'shortName', () => scalarText('shortName'))
@@ -371,7 +391,6 @@ function parseSummary(grid, ctx) {
   putList('statistics', 'statistics', () => listLines('statistics'), L.statistics)
 
   // Даты записей остальных строк «Сводки» (наименования, КПП, уставный капитал и др.) и значения сверх первого у полей с одним значением.
-  if (addressItem) covered.add(addressItem.n)
   const extra = extraValues(all, ctx)
   const recordDates = []
   for (const g of groups) {
@@ -379,20 +398,25 @@ function parseSummary(grid, ctx) {
     const label = ctx.clip(g.label.trim(), RECORD_LABEL_CHARS)
     for (const item of g.items) {
       const { values: others = [], primary = false } = extra.get(item.n) ?? {}
-      const values = [...(unparsed.get(item.n) ?? []), ...others]
-      const dated = !covered.has(item.n) && Boolean(item.c || item.d)
+      const inParties = covered.has(item.n)
+      // Нечитаемая дата записи — замечание; у сторон исходный текст уже в note, у адреса и прочих строк — здесь, значением записи.
+      const unread = unreadDates(item)
+      if (unread.length) warnField(label, item.n)
+      const raw = inParties ? [] : unread.map((d) => d.text).filter((t) => t !== null)
+      const values = [...(unparsed.get(item.n) ?? []), ...others, ...raw]
+      const dated = !inParties && item !== addressItem && Boolean(item.c || item.d)
       // Первая строка поля с несколькими значениями в ячейке: сама запись (value: null) и записи прочих значений.
       const entries = dated && (primary || values.length === 0) ? [null, ...values] : values
       if (entries.length === 0) continue
       const since = dateOf(item.c, ctx)
       const firstRecordAt = dateOf(item.d, ctx)
-      if ((item.c && since === null) || (item.d && firstRecordAt === null)) warnField(label, item.n)
       for (const value of entries) recordDates.push({ label, value, since, firstRecordAt })
     }
   }
   // Столбцов дат в листе нет и лишних значений нет — нет и ключа.
   if (recordDates.length || grid.rows.some((row) => row.cells.has(3) || row.cells.has(4))) {
     details.recordDates = ctx.cap(recordDates, L.recordDates, 'recordDates')
+    if (unkept > 0) ctx.truncated.recordDates = recordDates.length + unkept
   }
 
   if (lastStaff !== null) unreadable.delete('staff') // численность за какой-то год прочитана
@@ -468,10 +492,12 @@ export async function readCompanyBook(zip, book, summaryRef, { limits, detailsLi
   if (financeGrid) {
     const f = parseFinance(financeGrid, ctx)
     values.finance = financeStandard(f.standard)
+    // Лист без единого года показателей (только строки «по данным ФНС») о финансах стандартного блока не говорит: прежние не стираются.
+    if (values.finance.year !== null) present.push('finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance')
     if (f.recognized) {
-      present.push('finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance')
       details.fns = f.fns
-      details.finance = f.finance
+      // Так же и таблица: без строк показателей при строках ФНС ключа finance нет — прежняя таблица остаётся.
+      if (f.fns === null || f.finance?.rows.length) details.finance = f.finance
     } else {
       ctx.warn('Финансы: не распознаны строки листа')
     }
@@ -519,7 +545,7 @@ export async function readCompanyBook(zip, book, summaryRef, { limits, detailsLi
   details.warnings = ctx.warnings()
   details.truncated = ctx.truncated
   const max = dl.totalBytes - REPORT_DATE_SLACK
-  if (dropCaseTexts(details, max) > max) {
+  if (fitDetails(details, max, { textFloor: dl.stringChars }) > max) {
     throw new FocusParseError('company_too_large', 'расширенные сведения о компании больше допустимого размера')
   }
 

@@ -33,8 +33,9 @@ export const FOCUS_PARSE_LIMITS = Object.freeze({
 // строка — тоже (truncated.strings — число усечённых строк).
 //   totalBytes    — часть карточки компании: байты UTF-8 в записи jsonb::text (она на пробел после «:» и «,» длиннее JSON.stringify;
 //                   кириллица — по 2 байта). Сверх — сначала убираются инстанции и аннотации самых старых дел (truncated.caseTexts),
-//                   затем сами самые старые дела (truncated.arbitration.<роль>); ошибка файла company_too_large — только если
-//                   часть не помещается и без дел;
+//                   затем укорачиваются самые длинные тексты листов (до stringChars, truncated.strings), затем убираются сами самые
+//                   старые дела (truncated.arbitration.<роль>); ошибка файла company_too_large — только если часть не помещается и
+//                   после этого. Слияние с прежней частью при нехватке укорачивает ещё и списки и ошибки не даёт;
 //   registryBytes — часть реестра одной строки: сверх — укорачивается самый объёмный список, строка не пропускается.
 // Сумма обеих частей меньше CHECK базы counterparties_focus_details_shape (octet_length(focus_details::text) ≤ 4194304).
 export const DETAILS_LIMITS = Object.freeze({

@@ -999,10 +999,10 @@
    }
   ],
   "finance": {
-   "year": null,
-   "revenue": null,
-   "netProfit": null,
-   "balance": null
+   "year": 1999,
+   "revenue": "7100013000",
+   "netProfit": "7100014000",
+   "balance": "7100012000"
   },
   "arbitration": {
    "defendant": {
@@ -1901,6 +1901,23 @@
    "kpp": "997701001",
    "registryDates": {}
   },
-  "keptFields": {}
+  "keptFields": {
+   "finance.year": {
+    "date": "2026-12-10",
+    "kind": "registry"
+   },
+   "finance.revenue": {
+    "date": "2026-12-10",
+    "kind": "registry"
+   },
+   "finance.netProfit": {
+    "date": "2026-12-10",
+    "kind": "registry"
+   },
+   "finance.balance": {
+    "date": "2026-12-10",
+    "kind": "registry"
+   }
+  }
  }
 }
