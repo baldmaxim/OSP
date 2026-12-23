@@ -7,6 +7,7 @@
 // Новый эталон после намеренного изменения: UPDATE_BASELINE=1 npm run test:api.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -349,11 +350,15 @@ describe('osp-api: права объявлены на маршруте, закр
       ['GET /api/doc-review/v1/processing', '/api/doc-review/v1/processing'],
       // Сообщение в обсуждение карточки заявки: PUT с телом { text }, ключ — тоже до тела.
       ['PUT /api/doc-review/v1/requests/:id/messages/:messageId', `/api/doc-review/v1/requests/${REQ_ID}/messages/${REQ_ID}`],
+      // Черновик вложения: тело — байты файла, имя — X-File-Name; ключ — тоже до тела.
+      ['PUT /api/doc-review/v1/requests/:id/files/:fileId', `/api/doc-review/v1/requests/${REQ_ID}/files/${REQ_ID}`],
     ]) {
       const method = title.split(' ')[0]
-      const body = method === 'PUT' ? { payload: title.includes('/messages/') ? { text: 'x' } : { status: 'done' } } : {}
-      const off = async (headers = {}, query = '') => (await app.inject({ method, url: url + query, headers, ...body })).statusCode
-      const on = async (headers = {}, query = '') => (await newPortalApp.inject({ method, url: url + query, headers, ...body })).statusCode
+      const upload = title.includes('/files/:fileId')
+      const body = method === 'PUT' ? { payload: upload ? Buffer.from('x') : title.includes('/messages/') ? { text: 'x' } : { status: 'done' } } : {}
+      const own = upload ? { 'content-type': 'application/octet-stream', 'x-file-name': 'a.txt' } : {}
+      const off = async (headers = {}, query = '') => (await app.inject({ method, url: url + query, headers: { ...own, ...headers }, ...body })).statusCode
+      const on = async (headers = {}, query = '') => (await newPortalApp.inject({ method, url: url + query, headers: { ...own, ...headers }, ...body })).statusCode
       measured[title] = {
         'выгрузка выключена: без ключа': await off(),
         'выгрузка выключена: ключ в заголовке': await off({ 'x-api-key': 'dr-synthetic-key' }),

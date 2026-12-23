@@ -44,6 +44,9 @@ export const CALL_REASONS = {
   // Сообщение в обсуждение карточки заявки (PUT …/messages/{messageId}).
   message_conflict: 'ID сообщения уже занят другим текстом',
   request_deleted: 'заявка удалена, обсуждение только для чтения',
+  file_conflict: 'ID файла уже занят другим файлом',
+  file_unavailable: 'вложение недоступно: нет файла, чужой или уже отправлен',
+  upload_limit: 'превышен предел одновременных загрузок',
   commit_uncertain: 'не подтверждено, принято ли задание',
   user_invalid: 'учётная запись сотрудника не найдена или отключена',
 }
@@ -63,6 +66,7 @@ export const CALL_RESOURCES = {
   'doc_review:processing_get': 'выгрузка: журнал обработки заявки',
   'doc_review:processing_list': 'выгрузка: сводка журнала обработки',
   'doc_review:message_put': 'выгрузка: сообщение в обсуждение',
+  'doc_review:file_put': 'выгрузка: вложение для сообщения',
 }
 
 export const NAME_MAX = 200

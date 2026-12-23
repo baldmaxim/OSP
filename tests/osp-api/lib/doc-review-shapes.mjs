@@ -108,5 +108,8 @@ export const PROCESSING_LIST = {
   next: nul(STR),
 }
 
-// PUT /requests/{id}/messages/{messageId}: тело запроса — { text }, ответ — созданное или прежнее сообщение.
+// PUT /requests/{id}/messages/{messageId}: тело запроса — { text?, fileIds? }, ответ — созданное или прежнее сообщение.
 export const MESSAGE_PUT_RESULT = { schema: oneOf(1), created: BOOL, message: MESSAGE }
+
+// PUT /requests/{id}/files/{fileId}: тело запроса — байты файла, ответ — черновик вложения в виде элемента files[] пакета.
+export const FILE_PUT_RESULT = { schema: oneOf(1), created: BOOL, file: FILE }
