@@ -755,6 +755,7 @@ describe('site.conf: у каждого location ^~ /api — защиты /api/ (
   const EXPECTED = {
     '/api/': { zone: 'osp_api', noStore: true },
     '/api/doc-review/': { zone: 'osp_doc_review', noStore: true },
+    '/api/doc-check-md/': { zone: 'osp_api', noStore: true },
     '/api/covers/': { zone: 'osp_covers', noStore: false },
     '/api/db/': { zone: null, noStore: true },
   }
@@ -824,11 +825,17 @@ describe('site.conf: у каждого location ^~ /api — защиты /api/ (
     assert.ok(doc.has('proxy_buffering off') && doc.has('proxy_max_temp_file_size 0') && doc.has('gzip off'))
   })
 
+  it('/api/doc-check-md/ («.md» к PDF заявки) — копия блока /api/: отличается только пределом тела', () => {
+    const own = blocks['/api/doc-check-md/']
+    assert.deepEqual(own.filter((s) => !blocks['/api/'].includes(s)), ['client_max_body_size 6m'])
+    assert.deepEqual(blocks['/api/'].filter((s) => !own.includes(s)), ['client_max_body_size 2m'])
+  })
+
   it('/api/doc-review/ — своя зона limit_req: объявлена рядом с прочими, никем не делится и пропускает поток программы (до 240 запросов в минуту)', () => {
     const text = conf()
     const zones = Object.fromEntries([...text.matchAll(/limit_req_zone\s+\$osp_api_limit_key\s+zone=(\w+):\d+m\s+rate=(\d+)r\/s;/g)].map((m) => [m[1], Number(m[2])]))
     assert.deepEqual(Object.keys(zones).sort(), ['osp_api', 'osp_covers', 'osp_doc_review'], 'объявлены три зоны: обычный API, обложки, выгрузка')
-    // Кто какую зону использует: у каждой зоны ровно один блок — выгрузка не делит предел по адресу с обычным API и с обложками.
+    // Кто какую зону использует: выгрузка не делит предел по адресу с обычным API и с обложками; «.md» к PDF — обычный запрос страницы.
     const users = {}
     for (const [name, statements] of Object.entries(blocks)) {
       for (const st of statements) {
@@ -837,7 +844,7 @@ describe('site.conf: у каждого location ^~ /api — защиты /api/ (
       }
     }
     assert.deepEqual(Object.fromEntries(Object.entries(users).map(([zone, list]) => [zone, list.map((u) => u.name)])),
-      { osp_api: ['/api/'], osp_covers: ['/api/covers/'], osp_doc_review: ['/api/doc-review/'] })
+      { osp_api: ['/api/', '/api/doc-check-md/'], osp_covers: ['/api/covers/'], osp_doc_review: ['/api/doc-review/'] })
     // Программа держит до 240 запросов в минуту (clients/doc-sync/lib/api.js, maxPerMinute): зона выдерживает не меньше двух таких ПК
     // с одного адреса и пачку на начало цикла и первую выгрузку.
     assert.ok(zones.osp_doc_review * 60 >= 2 * 240, `скорость зоны ${zones.osp_doc_review} в секунду меньше двух программ на пределе`)

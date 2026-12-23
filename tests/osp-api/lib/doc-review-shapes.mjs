@@ -19,7 +19,8 @@ export const nul = nullable
 
 export const PERSON = { id: nul(UUID), name: nul(STR) }
 export const STAFF = { id: UUID, name: nul(STR) }
-export const FILE = { id: UUID, category: STR, name: STR, size: nul(INT), mime: nul(STR), sha256: nul(HEX64), uploadedAt: TIME, uploadedBy: PERSON, note: nul(STR) }
+export const FILE_MD = { id: UUID, name: STR, size: INT, sha256: HEX64, uploadedAt: TIME, uploadedBy: PERSON }
+export const FILE = { id: UUID, category: STR, name: STR, size: nul(INT), mime: nul(STR), sha256: nul(HEX64), uploadedAt: TIME, uploadedBy: PERSON, note: nul(STR), md: nul(FILE_MD) }
 
 // Словари значений — те же, что в ТЗ, раздел 2, и в CHECK базы (migration/yandex/20270219, 20270202, 20260906).
 export const REQUEST_TYPES = ['dp', 'ds', 'dp_conclusion']
@@ -113,3 +114,4 @@ export const MESSAGE_PUT_RESULT = { schema: oneOf(1), created: BOOL, message: ME
 
 // PUT /requests/{id}/files/{fileId}: тело запроса — байты файла, ответ — черновик вложения в виде элемента files[] пакета.
 export const FILE_PUT_RESULT = { schema: oneOf(1), created: BOOL, file: FILE }
+export const MD_PUT_RESULT = { schema: oneOf(1), changed: BOOL, md: FILE_MD }

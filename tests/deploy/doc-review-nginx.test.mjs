@@ -281,6 +281,19 @@ describe('nginx сайта: /api/doc-review/ — ETag, 304, Range, 206, 416 и �
     assert.notEqual(message.status, 413, 'сообщение в 4000 знаков кириллицей (~8 КБ) nginx пропускает к osp-api')
   })
 
+  it('«.md» к PDF: у /api/doc-check-md/ тело до 6 МБ доходит до osp-api (свой предел 5 МиБ — у него), больше — 413; у общего /api/ предел прежний, 2 МБ', async () => {
+    const body = (mb) => {
+      const file = path.join(tmp, `md-${mb}.md`)
+      fs.writeFileSync(file, Buffer.alloc(Math.round(mb * 1024 * 1024), 'a'))
+      return `@${file}`
+    }
+    const put = (url, mb) => call(url, { method: 'PUT', headers: asProgram(['Content-Type: text/markdown', 'Expect:']), data: body(mb) })
+    const url = `/api/doc-check-md/files/${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}`
+    assert.equal((await put(url, 5.5)).status, 404, 'тело 5,5 МБ дошло до заглушки (она отвечает 404)')
+    assert.equal((await put(url, 6.5)).status, 413)
+    assert.equal((await put('/api/other/file', 3)).status, 413, 'контроль: на /api/ предел 2 МБ')
+  })
+
   it('limit_req по адресу клиента действует на этом префиксе (своя зона): всплеск с одного адреса получает 429, другой адрес и обычный /api/ с того же адреса — нет', async () => {
     // Пачка зоны — 100 запросов при скорости 10 в секунду: 300 запросов подряд гарантированно выходят за неё, даже если процессы curl
     // стартуют не мгновенно.

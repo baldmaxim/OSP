@@ -1,13 +1,14 @@
 openapi: 3.1.0
 info:
   title: API выгрузки заявок ДП/ДС — портал ОСП
-  version: 1.3.0
-  summary: Чтение заявок на проверку ДП/ДС, связанных записей реестра договоров и оригиналов их файлов для программы на ПК; журнал обработки ИИ по хешу корпуса документов заявки; сообщения в обсуждение карточки заявки
+  version: 1.4.0
+  summary: Чтение заявок на проверку ДП/ДС, связанных записей реестра договоров и оригиналов их файлов для программы на ПК; журнал обработки ИИ по хешу корпуса документов заявки; сообщения в обсуждение карточки заявки; распознанный текст («.md») к PDF заявки
   description: |
-    Заявки, файлы и записи реестра — чтение (`GET`, `HEAD`). Изменить через этот доступ можно две вещи: журнал обработки ИИ
-    (`PUT /requests/{id}/processing/{corpusHash}`, см. «Журнал обработки ИИ») и сообщения в обсуждение карточки заявки
-    (`PUT /requests/{id}/messages/{messageId}`, только добавление; вложения загружаются заранее `PUT /requests/{id}/files/{fileId}`); карточка
-    заявки, прежние файлы и реестр не меняются. Доступ — по ключу
+    Заявки, файлы и записи реестра — чтение (`GET`, `HEAD`). Изменить через этот доступ можно три вещи: журнал обработки ИИ
+    (`PUT /requests/{id}/processing/{corpusHash}`, см. «Журнал обработки ИИ»), сообщения в обсуждение карточки заявки
+    (`PUT /requests/{id}/messages/{messageId}`, только добавление; вложения загружаются заранее `PUT /requests/{id}/files/{fileId}`) и
+    распознанный текст «.md» к PDF заявки (`PUT /files/{id}/md`, не больше одного на файл); карточка
+    заявки, сами файлы и реестр не меняются. Доступ — по ключу
     API портала с разделом `doc_review` («Заявки на проверку ДП/ДС: выгрузка»), ключ передаётся **только** в заголовке `X-API-Key` и
     только по HTTPS: параметр адреса `?key=` не принимается, адреса попадают в журналы. Один ключ — одна установка; ключ видит все
     объекты, а тот же ключ пишет и читает журнал обработки и отправляет сообщения от своего имени.
@@ -16,7 +17,8 @@ info:
     и записей реестра с хешем текущего состояния каждой; программа сравнивает хеши со своим буфером, забирает только изменившееся
     (`GET /requests/{id}`, `GET /contracts/{id}`) и скачивает новые файлы (`GET /files/{id}`). Любой запрос можно безопасно повторить.
     Сверх данных портала сервер по этому доступу хранит только записанное методами `PUT`: журнал обработки ИИ (на хеши состояния
-    и корпуса не влияет) и сообщения в обсуждение с их вложениями (меняют `hash` заявки и `ETag` индекса; `corpusHash` — только сообщения с вложениями).
+    и корпуса не влияет), сообщения в обсуждение с их вложениями (меняют `hash` заявки и `ETag` индекса; `corpusHash` — только сообщения с вложениями)
+    и «.md» к PDF (меняет `hash` заявки и `ETag` индекса, `corpusHash` не меняет).
 
     **Общие правила ответов**
 
@@ -32,7 +34,8 @@ info:
     - В пределах версии `v1` допускается только добавление полей; незнакомые поля программа пропускает. Новое поле меняет хеши
       всех пакетов: пакеты перечитываются один раз, файлы повторно не скачиваются. Удаление и переименование полей — только в `v2`.
       Версия 1.1.0 добавила `corpusHash` в элемент индекса и в пакет заявки и три метода журнала обработки; версия 1.2.0 —
-      отправку сообщения в обсуждение заявки; версия 1.3.0 — вложения к сообщениям (поля и хеши прежних ответов не менялись).
+      отправку сообщения в обсуждение заявки; версия 1.3.0 — вложения к сообщениям (поля и хеши прежних ответов не менялись);
+      версия 1.4.0 — поле `md` у файла и `PUT /files/{id}/md` (хеши всех пакетов изменились один раз).
 
     **Хеш состояния.** `hash = SHA-256(UTF-8(JCS(пакет без поля "hash")))` в шестнадцатеричном виде, нижний регистр; JCS — канонический
     JSON по RFC 8785. `ETag` индекса — тот же хеш от всего тела индекса, в кавычках. Эталонная функция и векторы проверки —
@@ -46,7 +49,7 @@ info:
     ИИ; программа на ПК в журнал не пишет.
 
     **Пределы** (начальные): 300 запросов в минуту на ключ по всем методам, в том числе по записи в журнал, сообщениям и вложениям; не больше 4 одновременных скачиваний файлов на ключ;
-    вложение до 25 МиБ, одновременно не больше 2 загрузок на ключ и 4 на сервере;
+    вложение до 25 МиБ, «.md» до 5 МиБ, одновременно не больше 2 загрузок (вложения и «.md» вместе) на ключ и 4 на сервере;
     неверные ключи ограничиваются по адресу. Предела размера скачиваемого файла API не вводит. Индекс собирается в памяти службы целиком:
     больше 20 000 элементов (заявки и записи реестра) он не выдаётся (`503`), порог — настройка `OSP_DOC_REVIEW_MAX_ITEMS`.
 
@@ -63,7 +66,7 @@ tags:
   - name: Заявки и записи реестра
     description: Индекс, пакеты заявок и записей реестра
   - name: Файлы
-    description: Оригиналы файлов с докачкой
+    description: Оригиналы файлов с докачкой и распознанный текст «.md» к PDF заявки
   - name: Журнал обработки ИИ
     description: Запись и чтение состояния обработки версии корпуса документов заявки
   - name: Обсуждение заявки
@@ -145,15 +148,15 @@ paths:
                     requests:
                       - id: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
                         number: 1051
-                        hash: "f51b20c219c990e5523b17084853a776c663c8ce45fe656e383c3924a81f56b5"
+                        hash: "d6183d5f438d5f544eea11c663e808137e5457eb2352d3995cd276769ed70e51"
                         corpusHash: "65e809b89d4f9c1e9473b0dcc6e3d0063c76cc406b7a5041c932ed4135c9debb"
                     contracts:
                       - id: 1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134
                         displayId: 134
-                        hash: "e0ed7b3c2948a8b27fdfb0b9c923d89700b159379fcaae947cfe827256c3255a"
+                        hash: "5baa6a8834ed34b6c8dcb9ed7fb5156127d4461c5d07ba3323285fb0c39dfe39"
                       - id: 6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168
                         displayId: 2168
-                        hash: 954ac281d0097dcd94bd3ace061666ce3d80b5a4a85bbaa54bf882e07901231d
+                        hash: 263ff499f2574ce4109cfef512cac742f1cc38d4fc1f2d52244e6d3ce81482e5
         "304":
           description: Индекс не изменился; тела нет
           headers:
@@ -201,7 +204,7 @@ paths:
                   summary: ДС в работе, два файла, одно сообщение, одна запись истории
                   value:
                     schema: 1
-                    hash: "f51b20c219c990e5523b17084853a776c663c8ce45fe656e383c3924a81f56b5"
+                    hash: "d6183d5f438d5f544eea11c663e808137e5457eb2352d3995cd276769ed70e51"
                     corpusHash: "65e809b89d4f9c1e9473b0dcc6e3d0063c76cc406b7a5041c932ed4135c9debb"
                     request:
                       id: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
@@ -252,6 +255,7 @@ paths:
                           id: 2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c
                           name: Сотрудник ОСП
                         note: null
+                        md: null
                       - id: a9b8c7d6-e5f4-4a3b-9c2d-1e0f9a8b7c6d
                         category: doc_check_chat
                         name: Замечания.png
@@ -263,6 +267,7 @@ paths:
                           id: 7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d
                           name: Юрист ОСП
                         note: null
+                        md: null
                     messages:
                       - id: f0e1d2c3-b4a5-4968-8776-655443322110
                         at: "2026-12-11T08:00:00.000Z"
@@ -323,7 +328,7 @@ paths:
                   summary: ДС на дополнительные работы, созданное из заявки
                   value:
                     schema: 1
-                    hash: 954ac281d0097dcd94bd3ace061666ce3d80b5a4a85bbaa54bf882e07901231d
+                    hash: 263ff499f2574ce4109cfef512cac742f1cc38d4fc1f2d52244e6d3ce81482e5
                     contract:
                       id: 6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168
                       displayId: 2168
@@ -366,11 +371,12 @@ paths:
                           id: 2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c
                           name: Сотрудник ОСП
                         note: Подписанный экземпляр
+                        md: null
                 contractRoot:
                   summary: Основной договор — родитель записи 2168, вторая запись цепочки корпуса заявки 1051
                   value:
                     schema: 1
-                    hash: "e0ed7b3c2948a8b27fdfb0b9c923d89700b159379fcaae947cfe827256c3255a"
+                    hash: "5baa6a8834ed34b6c8dcb9ed7fb5156127d4461c5d07ba3323285fb0c39dfe39"
                     contract:
                       id: 1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134
                       displayId: 134
@@ -405,6 +411,7 @@ paths:
                           id: 2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c
                           name: Сотрудник ОСП
                         note: Подписанный экземпляр
+                        md: null
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -425,6 +432,8 @@ paths:
       description: |
         Содержимое отдаёт сам сервер потоком, без перенаправления на хранилище: ключ не уходит на другой адрес, временных ссылок нет.
         Отдаются только файлы, входящие в пакеты индекса; черновики обсуждения, файлы вне охвата и несуществующие ID — `404`.
+        `id` может быть и ID «.md» (`files[].md.id`): текст отдаётся теми же правилами (`text/markdown; charset=utf-8`, имя —
+        `<имя PDF>.md`), пока в выгрузке его PDF. После замены у «.md» новый ID, прежний отвечает `404`.
 
         `ETag` — отпечаток объекта в хранилище (непрозрачная строка в кавычках, есть у каждого файла). **Докачка:** `Range: bytes=<начало>-`
         вместе с `If-Range: <ETag из прежнего ответа>` — `206` с `Content-Range`; если объект изменился, приходит `200` с полным файлом.
@@ -565,6 +574,93 @@ paths:
           headers:
             Retry-After:
               $ref: "#/components/headers/RetryAfter"
+  /files/{id}/md:
+    put:
+      operationId: putFileMd
+      tags: [Файлы]
+      summary: Приложить или заменить «.md» (распознанный текст) у PDF заявки
+      description: |
+        Тело запроса — байты текста (не `multipart`): UTF-8 без нулевых байтов, от 1 байта до 5 МиБ, не из одних пробелов. Байты сохраняются
+        без изменений. `id` — ID PDF-файла из `files[]` пакета **заявки**. У файла не больше одного «.md»: другой текст заменяет прежний
+        (у него новый `md.id`), повтор тех же байтов — `200` с `changed: false`, ничего не записано.
+
+        «.md» — свойство файла, а не новый файл: в `files[]` элементов не прибавляется, `corpusHash` не меняется, в `history[]` записи нет;
+        меняются `files[].md`, `hash` пакета и `ETag` индекса. **Искать новую работу следует по `corpusHash` и `md: null`, а не по смене `hash`.**
+        Удалить «.md» через этот доступ нельзя (только сотрудник на портале); удаление или замена PDF удаляет и его «.md».
+
+        Ключ и ID проверяются до чтения тела. Одновременно не больше 2 загрузок на ключ и 4 на сервере (общие с вложениями сообщений), иначе
+        `429` с `Retry-After: 10`. Повтор после обрыва связи безопасен.
+      parameters:
+        - $ref: "#/components/parameters/FileId"
+      requestBody:
+        required: true
+        description: "Байты текста. `Content-Type` — `text/markdown` или `text/plain`, параметры отбрасываются; задавайте его явно"
+        content:
+          text/markdown:
+            schema:
+              type: string
+          text/plain:
+            schema:
+              type: string
+      responses:
+        "201":
+          description: «.md» создан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MdPutResult"
+              examples:
+                created:
+                  value:
+                    schema: 1
+                    changed: true
+                    md:
+                      id: 3d2c1b0a-9f8e-4d7c-8b6a-5e4f3d2c1b0a
+                      name: ДС № 3.pdf.md
+                      size: 18452
+                      sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+                      uploadedAt: "2026-12-23T07:31:12.000Z"
+                      uploadedBy:
+                        id: null
+                        name: Агент ИИ, сервер проверки
+        "200":
+          description: "Заменён (`changed: true`) или повтор тех же байтов (`changed: false`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MdPutResult"
+              examples:
+                repeat:
+                  value:
+                    schema: 1
+                    changed: false
+                    md:
+                      id: 3d2c1b0a-9f8e-4d7c-8b6a-5e4f3d2c1b0a
+                      name: ДС № 3.pdf.md
+                      size: 18452
+                      sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+                      uploadedAt: "2026-12-23T07:31:12.000Z"
+                      uploadedBy:
+                        id: null
+                        name: Агент ИИ, сервер проверки
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MdConflict"
+        "413":
+          $ref: "#/components/responses/MdTooLarge"
+        "415":
+          $ref: "#/components/responses/MdUnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/UploadUnavailable"
   /requests/{id}/processing/{corpusHash}:
     put:
       operationId: putProcessing
@@ -1084,6 +1180,7 @@ paths:
                         id: null
                         name: Агент ИИ, сервер проверки
                       note: null
+                      md: null
         "200":
           description: "Повтор той же загрузки (`created: false`) — ничего не записано"
           content:
@@ -1107,6 +1204,7 @@ paths:
                         id: null
                         name: Агент ИИ, сервер проверки
                       note: null
+                      md: null
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1164,7 +1262,7 @@ components:
       schema:
         type: string
         pattern: '^"[0-9a-f]{64}"$'
-      example: '"54f8d1d59c8285309dcbdae435c71afe1589ae0982b309dcea1d68226f131ab1"'
+      example: '"85c0027df54710bba2a3282e98ac632ad1ace311b18c1a5a375655b8109a06df"'
     ObjectETag:
       description: Отпечаток объекта в хранилище — непрозрачная строка в кавычках; значение для `If-Range`
       schema:
@@ -1254,7 +1352,7 @@ components:
                 error: "Ключ доступа не передан: укажите его в заголовке X-API-Key (параметр адреса ?key= не принимается)"
                 code: OSP_API_KEY_MISSING
             keyChanged:
-              summary: Запись журнала, сообщения или вложения — ключ отозван, удалён или истёк между проверкой и записью
+              summary: Запись журнала, сообщения, вложения или «.md» — ключ отозван, удалён или истёк между проверкой и записью
               value:
                 error: "Ключ больше не действует: отозван, удалён или истёк срок во время запроса"
                 code: OSP_API_KEY_INVALID
@@ -1363,6 +1461,43 @@ components:
               value:
                 error: "Заявка удалена: обсуждение только для чтения"
                 code: OSP_REQUEST_DELETED
+    MdConflict:
+      description: "«.md» не принят: файл не PDF или это файл записи реестра (`OSP_MD_SOURCE`) — не повторять; заявка удалена (`OSP_REQUEST_DELETED`) — не повторять"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            source:
+              value:
+                error: Текст .md прикладывается только к PDF-файлу заявки
+                code: OSP_MD_SOURCE
+            deleted:
+              value:
+                error: "Заявка удалена: файлы только для чтения"
+                code: OSP_REQUEST_DELETED
+    MdTooLarge:
+      description: Файл «.md» больше 5 МиБ (`OSP_PAYLOAD_TOO_LARGE`); тело больше `26m` отклоняет nginx сайта — без тела в формате выгрузки
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            tooLarge:
+              value:
+                error: Файл .md больше 5 МиБ
+                code: OSP_PAYLOAD_TOO_LARGE
+    MdUnsupportedMediaType:
+      description: "У загрузки «.md» `Content-Type` не `text/markdown` и не `text/plain` (`OSP_UNSUPPORTED_MEDIA_TYPE`)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            mediaType:
+              value:
+                error: "Заголовок Content-Type: text/markdown или text/plain"
+                code: OSP_UNSUPPORTED_MEDIA_TYPE
     FileTooLarge:
       description: Файл вложения больше 25 МиБ (`OSP_PAYLOAD_TOO_LARGE`); тело больше `26m` отклоняет nginx сайта — без тела в формате выгрузки
       content:
@@ -1562,8 +1697,9 @@ components:
         - OSP_REQUEST_DELETED
         - OSP_FILE_CONFLICT
         - OSP_FILE_UNAVAILABLE
+        - OSP_MD_SOURCE
       x-dictionary:
-        - { value: OSP_BAD_REQUEST, title: "400: ID не UUID, неверный заголовок; у журнала обработки — хеш корпуса, тело, параметры, время события; у сообщения и вложения — ID, тело, длина текста, имя файла" }
+        - { value: OSP_BAD_REQUEST, title: "400: ID не UUID, неверный заголовок; у журнала обработки — хеш корпуса, тело, параметры, время события; у сообщения и вложения — ID, тело, длина текста, имя файла; у «.md» — пустое тело, не UTF-8, нулевой байт" }
         - { value: OSP_API_KEY_MISSING, title: "401: ключа нет в заголовке X-API-Key" }
         - { value: OSP_API_KEY_INVALID, title: "401: ключ неизвестен" }
         - { value: OSP_API_KEY_REVOKED, title: "401: ключ отозван" }
@@ -1576,13 +1712,14 @@ components:
         - { value: OSP_RATE_LIMIT, title: "429: превышен предел запросов, скачиваний или неверных ключей" }
         - { value: OSP_UNAVAILABLE, title: "503: база или хранилище недоступны, выгрузка выключена, индекс слишком велик, нет таблицы журнала обработки" }
         - { value: OSP_PROCESSING_CONFLICT, title: "409: журнал обработки не принимает событие — недопустимый переход или запоздавшее событие" }
-        - { value: OSP_PAYLOAD_TOO_LARGE, title: "413: тело записи журнала обработки больше 1 КиБ или тело сообщения больше 20 КиБ, файл вложения больше 25 МиБ" }
-        - { value: OSP_UNSUPPORTED_MEDIA_TYPE, title: "415: у записи журнала обработки или сообщения нет Content-Type: application/json" }
+        - { value: OSP_PAYLOAD_TOO_LARGE, title: "413: тело записи журнала обработки больше 1 КиБ или тело сообщения больше 20 КиБ, файл вложения больше 25 МиБ, «.md» больше 5 МиБ" }
+        - { value: OSP_UNSUPPORTED_MEDIA_TYPE, title: "415: у записи журнала обработки или сообщения нет Content-Type: application/json; у «.md» — не text/markdown и не text/plain" }
         - { value: OSP_READONLY, title: "503: идёт перенос данных, запись журнала, сообщений и вложений временно запрещена" }
         - { value: OSP_MESSAGE_CONFLICT, title: "409: ID сообщения уже занят другим текстом, вложениями или в другой заявке" }
         - { value: OSP_REQUEST_DELETED, title: "409: заявка удалена, обсуждение только для чтения" }
         - { value: OSP_FILE_CONFLICT, title: "409: ID загружаемого файла уже занят другим файлом" }
         - { value: OSP_FILE_UNAVAILABLE, title: "409: вложения сообщения нет, оно чужое, из другой заявки или уже отправлено" }
+        - { value: OSP_MD_SOURCE, title: "409: «.md» прикладывается только к PDF-файлу заявки" }
     Me:
       type: object
       description: Ответ `GET /me`
@@ -1791,7 +1928,7 @@ components:
     File:
       type: object
       description: Файл в пакете. Содержимое под этим ID не меняется; замена файла на портале — удаление прежнего и загрузка нового с новым ID
-      required: [id, category, name, size, mime, sha256, uploadedAt, uploadedBy, note]
+      required: [id, category, name, size, mime, sha256, uploadedAt, uploadedBy, note, md]
       properties:
         id:
           $ref: "#/components/schemas/Uuid"
@@ -1818,6 +1955,43 @@ components:
         note:
           type: [string, "null"]
           description: Описание файла на портале
+        md:
+          anyOf:
+            - $ref: "#/components/schemas/FileMd"
+            - type: "null"
+          description: Распознанный текст файла; `null` — не приложен. Бывает только у PDF-файлов заявки, у файлов записей реестра всегда `null`
+    FileMd:
+      type: object
+      description: "«.md» файла заявки. В `files[]` отдельным элементом не входит, на `corpusHash` не влияет; текст — `GET /files/{md.id}`"
+      required: [id, name, size, sha256, uploadedAt, uploadedBy]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        name:
+          type: string
+          description: "Всегда `<текущее имя PDF>.md`"
+        size:
+          type: integer
+          description: Размер в байтах
+        sha256:
+          $ref: "#/components/schemas/Sha256"
+        uploadedAt:
+          $ref: "#/components/schemas/Timestamp"
+        uploadedBy:
+          $ref: "#/components/schemas/PersonRef"
+    MdPutResult:
+      type: object
+      description: Ответ загрузки «.md»
+      required: [schema, changed, md]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        changed:
+          type: boolean
+          description: "`true` — создан или заменён; `false` — повтор тех же байтов, ничего не записано"
+        md:
+          $ref: "#/components/schemas/FileMd"
     RequestPackage:
       type: object
       description: Пакет заявки — карточка, файлы, сообщения, история

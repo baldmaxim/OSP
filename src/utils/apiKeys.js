@@ -67,6 +67,7 @@ export const CALL_RESOURCES = {
   'doc_review:processing_list': 'выгрузка: сводка журнала обработки',
   'doc_review:message_put': 'выгрузка: сообщение в обсуждение',
   'doc_review:file_put': 'выгрузка: вложение для сообщения',
+  'doc_review:md_put': 'выгрузка: текст .md к файлу',
 }
 
 export const NAME_MAX = 200

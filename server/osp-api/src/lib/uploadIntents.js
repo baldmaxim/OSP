@@ -6,12 +6,16 @@
 //   • подтверждение снимает запись;
 //   • уборка (cleanup, по такту службы) удаляет объекты, ссылку на которые выдали больше часа назад, а строки файла нет.
 //     Удаляются только ключи из этой таблицы — чужие объекты бакета (прежний портал) не трогаются.
+//   • записи со служебным пользователем — «.md» заявок ДП/ДС (миграция 20270411: незавершённые загрузки и прежние объекты при
+//     замене и удалении) — в пределы пользователя не входят и убираются только на окончательной загрузке базы (finalLoad): на
+//     репетиционной копии хранилище общее с рабочим порталом, и уборка удалила бы живые тексты.
 // Таблицы нет (база раньше миграции) — без учёта, как раньше. Служебные операции идут с пропуском (src/lib/db.js).
 import { DeleteObjectCommand } from '@aws-sdk/client-s3'
 
 export const INTENT_MAX_OPEN = 20
 export const INTENT_MAX_BYTES = 2 * 1024 ** 3
 export const INTENT_TTL_MS = 60 * 60 * 1000
+export const SERVICE_USER_ID = '00000000-0000-0000-0000-000000000000'
 const MISSING_TABLE = new Set(['42P01', '3F000'])
 
 export function createUploadIntents({ db }) {
@@ -46,20 +50,24 @@ export function createUploadIntents({ db }) {
   return { note, drop }
 }
 
-// Уборка: записи старше часа. Ключ стал файлом (строка s3_documents или tender_bid_files) — снимается только запись; нет —
-// удаляется и объект. → { checked, removed } | { skipped: true }.
-export async function cleanupUploadIntents({ db, s3, bucket, log, now = Date.now, batch = 200 }) {
+// Уборка: записи старше часа. Ключ стал файлом (строка s3_documents, tender_bid_files или .md заявки) — снимается только запись;
+// нет — удаляется и объект. finalLoad — база окончательной загрузки (lib/loadStatus.js): без него записи служебного пользователя
+// не берутся вовсе (условие в самом запросе: пропуск в цикле занял бы всю пачку самых старых и остановил уборку остальных).
+// → { checked, removed } | { skipped: true }.
+export async function cleanupUploadIntents({ db, s3, bucket, log, now = Date.now, batch = 200, finalLoad = false }) {
   if (!db || !s3 || !bucket) return { skipped: true }
   let rows
   try {
     rows = await db.read(null, async (tx) => {
       // Файлы подрядчика (tender_bid_files, 20270113) — только если таблица есть: иначе запрос не разберётся.
-      const bids = (await tx.query(`select to_regclass('public.tender_bid_files') is not null as ok`)).rows[0].ok
+      const { bids, md } = (await tx.query(`select to_regclass('public.tender_bid_files') is not null as bids,
+        to_regclass('osp_private.doc_check_file_md') is not null as md`)).rows[0]
       const bidCheck = bids ? 'or exists (select 1 from public.tender_bid_files b where b.s3_key = i.s3_key)' : ''
+      const mdCheck = md ? 'or exists (select 1 from osp_private.doc_check_file_md m where m.s3_key = i.s3_key)' : ''
       return (await tx.query(
-        `select i.s3_key, (exists (select 1 from public.s3_documents d where d.s3_key = i.s3_key) ${bidCheck}) as confirmed
-           from osp_private.s3_upload_intents i where i.created_at < $1 order by i.created_at limit $2`,
-        [new Date(now() - INTENT_TTL_MS), batch])).rows
+        `select i.s3_key, (exists (select 1 from public.s3_documents d where d.s3_key = i.s3_key) ${bidCheck} ${mdCheck}) as confirmed
+           from osp_private.s3_upload_intents i where i.created_at < $1 and ($3 or i.user_id <> $4) order by i.created_at limit $2`,
+        [new Date(now() - INTENT_TTL_MS), batch, finalLoad === true, SERVICE_USER_ID])).rows
     })
   } catch (err) {
     if (MISSING_TABLE.has(String(err?.code || ''))) return { skipped: true }

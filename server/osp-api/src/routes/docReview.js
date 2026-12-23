@@ -1,7 +1,8 @@
 // GET /api/doc-review/v1/{me,index,requests/:id,contracts/:id,files/:id} и HEAD …/files/:id — API выгрузки заявок ДП/ДС для программы
 // на ПК (ТЗ «API выгрузки заявок ДП/ДС», раздел 4): чтение, по ключу API портала с разделом doc_review, в заголовке X-API-Key. Тот же ключ
-// пишет и читает журнал обработки ИИ корпуса документов заявки (п. 4.10, docs/DOC_REVIEW_API.md, разд. 7) — единственное, что можно
-// изменить через этот доступ; заявки, файлы и реестр не меняются.
+// пишет и читает журнал обработки ИИ корпуса документов заявки (п. 4.10, docs/DOC_REVIEW_API.md, разд. 7), пишет сообщения в
+// обсуждение (разд. 8) и прикладывает «.md» к PDF заявки (разд. 5.1) — больше ничего этим доступом изменить нельзя; поля заявок,
+// сами файлы и реестр не меняются.
 // Проверка ключа и журнал вызовов — src/lib/docReviewGuard.js, пакеты и индекс — src/lib/docReviewData.js (один снимок базы),
 // Range, If-Range и заголовки файла — src/lib/docReviewFiles.js, журнал обработки — src/lib/docReviewProcessing.js.
 //
@@ -15,7 +16,9 @@
 //   PUT /requests/:id/messages/:messageId    — сообщение в обсуждение карточки заявки от имени ключа: { text, fileIds } (разд. 8
 //                                              инструкции), ID сообщения — UUID клиента, повтор безопасен (lib/docReviewMessages.js);
 //   PUT /requests/:id/files/:fileId          — черновик вложения для сообщения: тело — байты файла (до 25 МиБ), имя — заголовок
-//                                              X-File-Name (UTF-8, кодирование процентами), ID файла — UUID клиента.
+//                                              X-File-Name (UTF-8, кодирование процентами), ID файла — UUID клиента;
+//   PUT /files/:id/md                        — приложить или заменить «.md» (распознанный текст) у PDF заявки: тело — байты
+//                                              text/markdown или text/plain, UTF-8, до 5 МиБ (разд. 5.1, lib/docCheckMd.js).
 // Нет заявки, записи, файла или они вне охвата → 404 OSP_NOT_FOUND одинаково для «нет», «удалено» и «вне охвата». ID не UUID → 400
 // OSP_BAD_REQUEST. Ошибка базы при сборке → 503 OSP_UNAVAILABLE + Retry-After. Ответы — JSON UTF-8, Cache-Control: no-store.
 // HEAD, CORS и методы кроме GET у адресов, кроме /files/:id, не заведены (exposeHeadRoute: false): клиент — не браузер. Маршруты
@@ -55,7 +58,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { access } from '../lib/access.js'
-import { createDocReviewData, isUuid, SCHEMA_VERSION, INDEX_TOO_LARGE } from '../lib/docReviewData.js'
+import { createDocReviewData, isUuid, plainName, SCHEMA_VERSION, INDEX_TOO_LARGE } from '../lib/docReviewData.js'
 import { CORPUS_HASH_RE } from '../lib/docReviewCorpus.js'
 import {
   createDocReviewProcessing, ProcessingError, PROCESSING_STATUSES, AT_SKEW_MS, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, parseEventTime, decodeCursor,
@@ -64,6 +67,7 @@ import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import {
   createDocReviewMessages, MessageError, MESSAGE_MAX_LENGTH, MAX_MESSAGE_FILES, MAX_FILE_BYTES, fileNameOk,
 } from '../lib/docReviewMessages.js'
+import { createDocCheckMd, DocCheckMdError, MD_MAX_BYTES } from '../lib/docCheckMd.js'
 import { createConcurrency } from '../lib/limits.js'
 import { createDocReviewGuard, sendError, RETRY_AFTER_SECONDS, DOWNLOAD_RETRY_AFTER_SECONDS, TEXT } from '../lib/docReviewGuard.js'
 import { planFile, fileHeaders } from '../lib/docReviewFiles.js'
@@ -81,6 +85,7 @@ export const DOC_REVIEW_PROCESSING_GET_URL = `${DOC_REVIEW_BASE}/requests/:id/pr
 export const DOC_REVIEW_PROCESSING_LIST_URL = `${DOC_REVIEW_BASE}/processing`
 export const DOC_REVIEW_MESSAGE_PUT_URL = `${DOC_REVIEW_BASE}/requests/:id/messages/:messageId`
 export const DOC_REVIEW_MESSAGE_FILE_URL = `${DOC_REVIEW_BASE}/requests/:id/files/:fileId`
+export const DOC_REVIEW_MD_URL = `${DOC_REVIEW_BASE}/files/:id/md`
 
 // Причины открытого маршрута (src/open-routes.js): ключ, заголовок, только чтение, ссылка на ТЗ.
 const reasonOf = (what, clause) => `Выгрузка заявок ДП/ДС для программы на ПК: ${what}; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», ${clause})`
@@ -96,6 +101,7 @@ export const DOC_REVIEW_PROCESSING_GET_REASON = reasonOf('журнал обра�
 export const DOC_REVIEW_PROCESSING_LIST_REASON = reasonOf('сводка журнала обработки ИИ по всем заявкам', 'п. 4.10')
 // Загрузка черновика вложения и сообщение в обсуждение карточки заявки — записи ключа выгрузки: заявка и реестр не меняются.
 export const DOC_REVIEW_MESSAGE_FILE_REASON = `Выгрузка заявок ДП/ДС: загрузка черновика вложения (файл до 25 МиБ, категория обсуждения) для сообщения в обсуждение карточки заявки от имени ключа; до отправки сообщением файл в выгрузку не входит, заявка и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.11)`
+export const DOC_REVIEW_MD_PUT_REASON = `Выгрузка заявок ДП/ДС: приложить или заменить «.md» (распознанный текст) у PDF заявки от имени ключа; не больше одного на файл, сами файлы заявки, её поля и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (docs/DOC_REVIEW_API.md, разд. 5.1)`
 export const DOC_REVIEW_MESSAGE_PUT_REASON = `Выгрузка заявок ДП/ДС: сообщение (текст и вложения — свои загруженные черновики) в обсуждение карточки заявки от имени ключа; заявка и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.11)`
 
 // Ошибки схемы базы (нет таблицы, схемы, колонки, функции — миграции не применены) для клиента то же, что «база недоступна»: повтор
@@ -158,6 +164,8 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   // Сообщения в обсуждение: options.messages — крючки тестов (beforeCommit, afterKeyCheck).
   const messages = db ? createDocReviewMessages({ db, isReadOnly, getS3, bucket: config.s3?.bucket || '',
     options: { dbOptions: options.dbOptions, ...options.messages } }) : null
+  // «.md» к PDF: options.md — крючки тестов (afterPut, beforeCommit).
+  const md = db ? createDocCheckMd({ db, isReadOnly, getS3, bucket: config.s3?.bucket || '', options: { dbOptions: options.dbOptions, ...options.md } }) : null
   app.decorateRequest('docReviewUpload', null)
   // Тесты сбрасывают кеш хешей индекса (до 60 с, ТЗ, п. 4.2) и читают данные напрямую.
   app.decorate('docReviewData', data)
@@ -574,6 +582,67 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   const checkFile = guard.check('file_put')
   const uploadsPerKey = createConcurrency(FILE_UPLOADS_PER_KEY)
   const uploadsTotal = createConcurrency(FILE_UPLOADS_TOTAL)
+  // До чтения тела: заявленный размер и место в очереди загрузок (общей у вложений и .md). false — отказ уже отправлен.
+  const admitUpload = (request, reply, maxBytes, tooLarge) => {
+    const declared = Number(request.headers['content-length'])
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      guard.note(request, { reason: 'bad_param', rows: null })
+      sendError(reply, 413, 'OSP_PAYLOAD_TOO_LARGE', tooLarge)
+      return false
+    }
+    const mine = uploadsPerKey.acquire(request.docReview.key.limitKey)
+    const all = mine ? uploadsTotal.acquire('all') : null
+    if (!mine || !all) {
+      mine?.()
+      guard.note(request, { reason: 'upload_limit', rows: null })
+      sendError(reply, 429, 'OSP_RATE_LIMIT', FILE_UPLOAD_TEXT.busy, DOWNLOAD_RETRY_AFTER_SECONDS)
+      return false
+    }
+    // Место освобождается с концом ответа (дошёл, оборван или отказ).
+    reply.raw.once('close', () => { all(); mine() })
+    return true
+  }
+  // ── «.md» к PDF: PUT /files/:id/md ──────────────────────────────────────────────────────────────────────
+  // До тела: ключ, UUID файла, тип (text/markdown или text/plain), размер, место в очереди. Дальше — lib/docCheckMd.js: байты
+  // (UTF-8, не пустые) → 400; барьер → 503 OSP_READONLY; файл вне выгрузки → 404; не PDF или файл записи реестра → 409
+  // OSP_MD_SOURCE; заявка удалена → 409 OSP_REQUEST_DELETED. 201 — создан, 200 — заменён или повтор тех же байтов (changed:false).
+  const checkMd = guard.check('md_put')
+  const mdFailed = (request, reply, err) => {
+    const refuse = (reason, status, code, text, retryAfter = null) => {
+      guard.note(request, { reason, rows: null })
+      return sendError(reply, status, code, text, retryAfter)
+    }
+    if (err.cause) {
+      request.log.error({ kind: err.kind, name: String(err.cause?.name || 'Error'), code: String(err.cause?.code || '') }, 'doc-review md')
+    }
+    switch (err.kind) {
+      case 'empty': return refuse('bad_param', 400, 'OSP_BAD_REQUEST', MD_TEXT.empty)
+      case 'not_utf8':
+      case 'nul': return refuse('bad_param', 400, 'OSP_BAD_REQUEST', MD_TEXT.encoding)
+      case 'too_large': return refuse('bad_param', 413, 'OSP_PAYLOAD_TOO_LARGE', MD_TEXT.tooLarge)
+      case 'readonly': return refuse('read_only', 503, READONLY_CODE, READONLY_TEXT, RETRY_AFTER_SECONDS)
+      case 'key_invalid':
+      case 'forbidden': return refuse('key_changed', 401, 'OSP_API_KEY_INVALID', PROCESSING_TEXT.keyChanged)
+      case 'not_found': return notFound(request, reply, FILE_TEXT.notFound)
+      case 'not_pdf':
+      case 'not_request_file': return refuse('md_source', 409, 'OSP_MD_SOURCE', MD_TEXT.source)
+      case 'request_deleted': return refuse('request_deleted', 409, 'OSP_REQUEST_DELETED', MD_TEXT.deleted)
+      case 'storage_unavailable': return refuse('storage_unavailable', 503, DB_UNAVAILABLE, FILE_TEXT.storage, RETRY_AFTER_SECONDS)
+      case 'schema_missing': return refuse('schema_missing', 503, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, RETRY_AFTER_SECONDS)
+      case 'upload_expired':
+      case 'busy': return refuse(null, 503, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, RETRY_AFTER_SECONDS)
+      default: throw err
+    }
+  }
+  // Вид .md в ответе — как files[].md пакета: у загрузки ключом uploadedBy.id — null, имя со знаком «@» — null.
+  const mdOut = (view) => ({
+    id: view.id,
+    name: view.name,
+    size: Number(view.size),
+    sha256: view.sha256,
+    uploadedAt: view.uploadedAt,
+    uploadedBy: { id: view.uploadedBy ?? null, name: plainName(view.uploadedByName) },
+  })
   app.register(async (scope) => {
     scope.removeAllContentTypeParsers()
     scope.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: MAX_FILE_BYTES }, (req, payload, done) => done(null, payload))
@@ -604,25 +673,38 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
         let name = null
         if (/^[\x21-\x7e]+$/.test(rawName)) { try { name = decodeURIComponent(rawName) } catch { name = null } }
         if (!fileNameOk(name)) { badRequest(request, reply, FILE_UPLOAD_TEXT.badName); return reply }
-        const declared = Number(request.headers['content-length'])
-        if (Number.isFinite(declared) && declared > MAX_FILE_BYTES) {
-          guard.note(request, { reason: 'bad_param', rows: null })
-          sendError(reply, 413, 'OSP_PAYLOAD_TOO_LARGE', FILE_UPLOAD_TEXT.tooLarge)
-          return reply
-        }
-        const mine = uploadsPerKey.acquire(request.docReview.key.limitKey)
-        const all = mine ? uploadsTotal.acquire('all') : null
-        if (!mine || !all) {
-          mine?.()
-          guard.note(request, { reason: 'upload_limit', rows: null })
-          sendError(reply, 429, 'OSP_RATE_LIMIT', FILE_UPLOAD_TEXT.busy, DOWNLOAD_RETRY_AFTER_SECONDS)
-          return reply
-        }
-        // Место освобождается с концом ответа (дошёл, оборван или отказ).
-        reply.raw.once('close', () => { all(); mine() })
+        if (!admitUpload(request, reply, MAX_FILE_BYTES, FILE_UPLOAD_TEXT.tooLarge)) return reply
         request.docReviewUpload = { name }
       },
       errorHandler: bodyErrors(FILE_UPLOAD_TEXT.tooLarge, FILE_UPLOAD_TEXT.mediaType),
+    })
+
+    route(DOC_REVIEW_MD_URL, 'md_put', DOC_REVIEW_MD_PUT_REASON, async (request, reply) => {
+      if (!md) return sendError(reply, 503, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, RETRY_AFTER_SECONDS)
+      let result
+      try {
+        result = await md.save({ keyId: request.docReview.key.id, sourceId: request.params.id, bytes: request.body })
+      } catch (err) {
+        if (err instanceof DocCheckMdError) return mdFailed(request, reply, err)
+        throw err
+      }
+      guard.note(request, { rows: 1 })
+      return send(reply, result.status === 'created' ? 201 : 200, { schema: SCHEMA_VERSION, changed: result.status !== 'unchanged', md: mdOut(result.md) })
+    }, 'PUT', {
+      target: scope,
+      bodyLimit: MD_MAX_BYTES,
+      onRequest: async (request, reply) => {
+        if (!await checkMd(request, reply)) return reply
+        if (!ID.safeParse(request.params.id).success) { badId(request, reply, 'файла'); return reply }
+        const type = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
+        if (!MD_TYPES.has(type)) {
+          guard.note(request, { reason: 'bad_param', rows: null })
+          sendError(reply, 415, 'OSP_UNSUPPORTED_MEDIA_TYPE', MD_TEXT.mediaType)
+          return reply
+        }
+        if (!admitUpload(request, reply, MD_MAX_BYTES, MD_TEXT.tooLarge)) return reply
+      },
+      errorHandler: bodyErrors(MD_TEXT.tooLarge, MD_TEXT.mediaType),
     })
   })
 
@@ -639,6 +721,17 @@ export const FILE_UPLOAD_TEXT = Object.freeze({
   tooLarge: `Файл больше ${MAX_FILE_BYTES / 1024 / 1024} МиБ`,
   mediaType: 'Заголовок Content-Type — тип файла, например application/pdf или application/octet-stream',
   busy: 'Слишком много одновременных загрузок файлов по этому ключу или на сервере — повторите позже',
+})
+
+// ── «.md» к PDF: вход ───────────────────────────────────────────────────────────────────────────────────
+const MD_TYPES = new Set(['text/markdown', 'text/plain'])
+export const MD_TEXT = Object.freeze({
+  empty: 'Тело — текст .md: пустой файл не принимается',
+  encoding: 'Тело — текст в кодировке UTF-8 без нулевых байтов',
+  tooLarge: `Файл .md больше ${MD_MAX_BYTES / 1024 / 1024} МиБ`,
+  mediaType: 'Заголовок Content-Type: text/markdown или text/plain',
+  source: 'Текст .md прикладывается только к PDF-файлу заявки',
+  deleted: 'Заявка удалена: файлы только для чтения',
 })
 
 // ── Сообщение в обсуждение: вход ────────────────────────────────────────────────────────────────────────

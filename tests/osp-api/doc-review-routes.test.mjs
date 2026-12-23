@@ -766,10 +766,18 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
         ['insert into public.s3_documents', 'insert into public.doc_check_request_comments', 'update public.doc_check_request_comments'])
       assert.equal((messages.match(/\bdb\.write\(/g) || []).length, 3, 'транзакции записи: проверка до загрузки, строка файла, сообщение')
 
+      // «.md» к PDF: сам модуль таблиц не меняет — только три функции базы (право и источник они проверяют снова).
+      const md = code(['lib', 'docCheckMd.js'])
+      assert.ok(!/doc_check_talk/.test(md))
+      assert.ok(!/\brpc\b|select\s+public\.\w+\(/i.test(md))
+      assert.ok(!/\b(INSERT\s+INTO|UPDATE\s+\w|DELETE\s+FROM)\b/i.test(md), 'прямых изменяющих запросов нет')
+      assert.deepEqual([...new Set(md.match(/osp_private\.\w+/g))].sort(),
+        ['osp_private.doc_check_md_begin', 'osp_private.doc_check_md_delete', 'osp_private.doc_check_md_rows', 'osp_private.doc_check_md_save'])
+
       const routes = code(['routes', 'docReview.js'])
       // Маршруты заводятся одним местом (route), по умолчанию GET; единственный HEAD — у файла (ТЗ, п. 4.6), с exposeHeadRoute: false;
-      // PUT — три: запись журнала обработки (п. 4.10), сообщение в обсуждение (п. 4.11) и черновик вложения; у последнего своя область
-      // Fastify (свой разбор тела), но заводится он тем же route (target: scope).
+      // PUT — четыре: запись журнала обработки (п. 4.10), сообщение в обсуждение (п. 4.11), черновик вложения и «.md» к PDF; у двух
+      // последних общая область Fastify (свой разбор тела — байты), но заводятся они тем же route (target: scope).
       assert.equal((routes.match(/method = 'GET'/g) || []).length, 1, 'метод по умолчанию — GET')
       assert.deepEqual(routes.match(/\b\w+\.route\(/g), ['target.route('], 'маршруты заводятся одним местом')
       // Вызов route(…) — от строки «route(DOC_REVIEW_…_URL» до следующего такого вызова или конца регистрации; метод — его 5-й аргумент.
@@ -778,9 +786,9 @@ describe('API выгрузки заявок ДП/ДС: ключ, me, index, requ
         'GET DOC_REVIEW_ME_URL', 'GET DOC_REVIEW_INDEX_URL', 'GET DOC_REVIEW_REQUEST_URL', 'GET DOC_REVIEW_CONTRACT_URL',
         'GET DOC_REVIEW_FILE_URL', 'HEAD DOC_REVIEW_FILE_URL',
         'PUT DOC_REVIEW_PROCESSING_PUT_URL', 'GET DOC_REVIEW_PROCESSING_GET_URL', 'GET DOC_REVIEW_PROCESSING_LIST_URL',
-        'PUT DOC_REVIEW_MESSAGE_PUT_URL', 'PUT DOC_REVIEW_MESSAGE_FILE_URL'])
-      assert.equal(calls.length, 11)
-      assert.equal((routes.match(/'PUT'/g) || []).length, 3, 'PUT — только у записи журнала, сообщения и вложения')
+        'PUT DOC_REVIEW_MESSAGE_PUT_URL', 'PUT DOC_REVIEW_MESSAGE_FILE_URL', 'PUT DOC_REVIEW_MD_URL'])
+      assert.equal(calls.length, 12)
+      assert.equal((routes.match(/'PUT'/g) || []).length, 4, 'PUT — только у записи журнала, сообщения, вложения и «.md»')
       assert.ok(/exposeHeadRoute: false/.test(routes))
       assert.ok(!/OPTIONS|method: '(POST|PUT|PATCH|DELETE|HEAD)'/.test(routes))
     })

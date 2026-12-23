@@ -550,6 +550,39 @@
     "body": null
   },
   {
+    "method": "DELETE",
+    "url": "/api/doc-check-md/files/:sourceId",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-check-md/files/:sourceId",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "PUT",
+    "url": "/api/doc-check-md/files/:sourceId",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null,
+    "preBody": true
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-check-md/requests/:requestId",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
     "method": "GET",
     "url": "/api/doc-review/v1/contracts/:id",
     "kind": "apiKey",
@@ -571,6 +604,14 @@
     "kind": "apiKey",
     "require": null,
     "reason": "Выгрузка заявок ДП/ДС для программы на ПК: заголовки оригинала файла из пакета без содержимого; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.6)",
+    "body": null
+  },
+  {
+    "method": "PUT",
+    "url": "/api/doc-review/v1/files/:id/md",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС: приложить или заменить «.md» (распознанный текст) у PDF заявки от имени ключа; не больше одного на файл, сами файлы заявки, её поля и реестр не меняются; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key (docs/DOC_REVIEW_API.md, разд. 5.1)",
     "body": null
   },
   {

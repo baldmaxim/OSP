@@ -36,7 +36,14 @@
 // отдаётся как записан: ТЗ, принцип 6.
 //
 // История: записи по полю color в пакет не входят — цвет карточки на доске хеш не меняет (ТЗ, п. 4.7), а база пишет смену
-// цвета в журнал заявки.
+// цвета в журнал заявки. Так же не входят записи по полю file_md (ниже).
+//
+// «.md» к PDF (миграция 20270411_doc_check_file_md, osp_private.doc_check_file_md) — свойство файла, а не отдельный файл:
+// files[].md = null | { id, name, size, sha256, uploadedAt, uploadedBy }; поле есть у всех файлов, у файлов записей реестра
+// всегда null. В files[] новых элементов нет, в corpusHash .md не входит (lib/docReviewCorpus.js берёт только id, name, size,
+// sha256 самого файла), записи истории file_md в пакет не входят: появление и замена .md меняют hash пакета и ETag индекса, но
+// не выглядят новой версией документов. Наличие таблицы проверяется в том же снимке (to_regclass): без миграции — md: null,
+// а не ошибка, срывающая весь снимок. Выдача — тот же GET, HEAD /files/{md.id}.
 //
 // Хеш корпуса документов заявки (corpusHash, правило — lib/docReviewCorpus.js): верхнее поле пакета заявки рядом с hash и поле
 // элемента requests[] индекса. Входит в hash пакета (hash считается от всего пакета, кроме самого hash), поэтому hash заявки меняется и
@@ -160,6 +167,32 @@ function fileView(row) {
     uploadedAt: row.uploaded_at,
     uploadedBy: person(row.uploaded_by, row.uploaded_by_name),
     note: row.notes ?? null,
+    md: row.md ?? null,
+  }
+}
+
+// «.md» файла заявки: имя — от текущего имени PDF; у загрузки ключом uploadedBy.id — null.
+const mdView = (row, pdfName) => ({
+  id: row.id,
+  name: `${pdfName}.md`,
+  size: num(row.size_bytes),
+  sha256: row.sha256,
+  uploadedAt: row.uploaded_at,
+  uploadedBy: person(row.uploaded_by, row.uploaded_by_name),
+})
+const hasMdTable = async (tx) => (await tx.query(`select to_regclass('osp_private.doc_check_file_md') is not null as ok`)).rows[0].ok === true
+
+// Строкам файлов заявок — их .md (отдельный запрос того же снимка; только служебная операция: таблица закрытая).
+async function attachMd(tx, files, id) {
+  if (files.length === 0 || !await hasMdTable(tx)) return
+  const rows = (await tx.query(`
+    SELECT m.id, m.source_document_id, m.size_bytes, m.sha256, ${ts('m.created_at')} AS uploaded_at, m.uploaded_by, m.uploaded_by_name
+    FROM osp_private.doc_check_file_md m${id ? ` JOIN public.s3_documents s ON s.id = m.source_document_id
+    WHERE s.owner_type = 'doc_check_request' AND s.owner_id = $1` : ''}`, id ? [id] : [])).rows
+  const bySource = new Map(rows.map((row) => [row.source_document_id, row]))
+  for (const file of files) {
+    const md = bySource.get(file.id)
+    if (md) file.md = mdView(md, file.file_name)
   }
 }
 
@@ -225,16 +258,18 @@ async function loadRequests(tx, id = null) {
     WHERE true${only('c.request_id')}`, values)).rows
 
   // Смена цвета карточки в историю не входит: цвет хеш не меняет (ТЗ, п. 4.7), а база пишет её событием field_updated / color.
+  // Не входят и события .md (поле file_md): иначе появление распознанного текста выглядело бы изменением заявки.
   const history = (await tx.query(`
     SELECT a.id, a.request_id, ${ts('a.changed_at')} AS at, a.changed_by_name, a.changed_by_role, a.event_type, a.field_name,
            a.old_value, a.new_value, a.description
     FROM public.doc_check_request_audit_log a
-    WHERE a.field_name IS DISTINCT FROM 'color'${only('a.request_id')}`, values)).rows
+    WHERE a.field_name IS DISTINCT FROM 'color' AND a.field_name IS DISTINCT FROM 'file_md'${only('a.request_id')}`, values)).rows
 
   const files = (await tx.query(`
     SELECT ${FILE_COLUMNS}
     FROM public.s3_documents s
     WHERE s.owner_type = 'doc_check_request' AND ${fileScopeSql('s')}${only('s.owner_id')}`, values)).rows
+  await attachMd(tx, files, id)
 
   return { requests, staff, steps, comments, history, files }
 }
@@ -524,8 +559,8 @@ export async function buildIndex(tx, { maxItems = Infinity } = {}) {
 }
 
 // Файл для выдачи: то же условие отбора, что у пакетов (fileScopeSql), поэтому черновик обсуждения, файл тендера и любой
-// файл вне охвата — null. Служебные поля (ключ объекта, content_etag) в пакеты не попадают. Принимает транзакцию (tx.query)
-// или обёртку db (db.read) — запрос один, снимок не нужен.
+// файл вне охвата — null. ID может быть и ID .md (files[].md.id): он выдаётся, пока в выгрузке его PDF. Служебные поля (ключ
+// объекта, content_etag) в пакеты не попадают. Принимает транзакцию (tx.query) или обёртку db (db.read) — снимок не нужен.
 export async function fileForDownload(source, fileId) {
   if (!isUuid(fileId)) return null
   if (typeof source?.query !== 'function' && typeof source?.read === 'function') {
@@ -535,7 +570,14 @@ export async function fileForDownload(source, fileId) {
     SELECT s.id, s.s3_key, s.content_etag, s.mime_type, s.size_bytes, s.file_name, s.sha256
     FROM public.s3_documents s
     WHERE s.id = $1 AND ${fileScopeSql('s')}`, [fileId.toLowerCase()])
-  const row = rows[0]
+  let row = rows[0]
+  if (!row && await hasMdTable(source)) {
+    row = (await source.query(`
+      SELECT m.id, m.s3_key, m.content_etag, 'text/markdown; charset=utf-8' AS mime_type, m.size_bytes, s.file_name || '.md' AS file_name,
+             m.sha256
+      FROM osp_private.doc_check_file_md m JOIN public.s3_documents s ON s.id = m.source_document_id
+      WHERE m.id = $1 AND s.owner_type = 'doc_check_request' AND ${fileScopeSql('s')}`, [fileId.toLowerCase()])).rows[0]
+  }
   if (!row) return null
   return {
     id: row.id,
