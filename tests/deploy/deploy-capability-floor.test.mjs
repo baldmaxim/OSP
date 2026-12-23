@@ -22,6 +22,7 @@ import { Buffer } from 'node:buffer'
 import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
@@ -45,9 +46,11 @@ const labelOf = () => {
 const GUARD = 'counterparty-focus-guard'
 // Вторая версия защиты (20270405): к пяти колонкам отчёта добавлена focus_details — прежний образ её в protected не знает.
 const GUARD_2 = 'counterparty-focus-guard-2'
+// Третья версия (23.12.2026): колонки те же, но закрыт обход через адрес, который шлюз и PostgREST читали по-разному («#», «\\», or / and).
+const GUARD_3 = 'counterparty-focus-guard-3'
 const FOCUS_COLUMNS_V1 = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
 const FOCUS_COLUMNS = [...FOCUS_COLUMNS_V1, 'focus_details']
-// Колонки, которые обязана закрывать защита, объявленная меткой образа: первое имя — пять, `-2` — шесть; метка пуста — ничего не обещает.
+// Колонки, которые обязана закрывать защита, объявленная меткой образа: первое имя — пять, `-2` и выше — шесть; метка пуста — ничего не обещает.
 const declaredColumns = () => {
   const names = (labelOf().value ?? '').split(',').map((x) => x.trim())
   return names.includes(GUARD_2) ? FOCUS_COLUMNS : names.includes(GUARD) ? FOCUS_COLUMNS_V1 : []
@@ -828,7 +831,10 @@ describe('deploy.sh: нижняя граница возможностей вып
       })
       await app.ready()
     })
-    after(async () => { await app?.close() })
+    after(async () => {
+      app?.server.closeAllConnections()
+      await app?.close()
+    })
 
     it('select=*, запрос без select и вложенное counterparties(*): ответ — без колонок Фокуса (пяти, с -2 — шести), у администратора и у сотрудника', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
       const hidden = declaredColumns()
@@ -885,6 +891,42 @@ describe('deploy.sh: нижняя граница возможностей вып
       assert.equal(res.statusCode, 200, res.body)
       assert.deepEqual(hidden.filter((c) => c in res.json()[0]), [])
       assert.equal(seen.length, 1)
+    })
+
+    // app.inject отрезает «#…» ещё до службы, поэтому здесь настоящий сокет: адрес приходит в шлюз байт в байт, а подделка PostgREST разбирает
+    // то, что он переслал, тем же new URL, что и настоящая отправка.
+    it('за именем -3: «#», «\\» и or / and в адресе не отдают колонки Фокуса — отказ до PostgREST', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
+      const { GUARD_CAPABILITY } = await import(pathToFileURL(path.join(GATEWAY_DIR, 'lib', 'dbProtectedColumns.js')).href)
+      assert.ok(Number(/-(\d+)$/.exec(GUARD_CAPABILITY)?.[1] ?? 1) >= 3, `GUARD_CAPABILITY (${GUARD_CAPABILITY}) не ниже -3`)
+      assert.ok(labelOf().value.split(',').map((x) => x.trim()).includes(GUARD_3), `метка объявляет ${GUARD_3}`)
+      await app.listen({ port: 0, host: '127.0.0.1' })
+      const get = (who, target) => new Promise((resolve, reject) => {
+        const socket = net.connect(app.server.address().port, '127.0.0.1', () => {
+          socket.write(`GET ${target} HTTP/1.1\r\nhost: x\r\nx-test-user: ${U[who]}\r\nconnection: close\r\n\r\n`)
+        })
+        let data = ''
+        socket.setEncoding('utf8')
+        socket.on('data', (c) => { data += c })
+        socket.on('error', reject)
+        socket.on('close', () => resolve({ status: Number(data.split(' ')[1]), body: data.slice(data.indexOf('\r\n\r\n') + 4) }))
+      })
+      const q = (text) => encodeURIComponent(text)
+      for (const who of ['admin', 'employee']) {
+        for (const [target, status] of [
+          ['/api/db/counterparties?order=name#&select=id', 400],
+          ['/api/db/counterparties?id=neq.00000000-0000-4000-8000-000000000000#&select=id', 400],
+          [`/api/db/counterparties?select=id&order=${q('"og\\rn".desc')}`, 400],
+          [`/api/db/counterparties?select=id&or=${q('(name.eq.a",ogrn.eq.1,name.eq.b")')}`, 403],
+          [`/api/db/counterparties?select=id&or=${q('(and (name.eq.x,ogrn.eq.1))')}`, 403],
+        ]) {
+          seen.length = 0
+          const res = await get(who, target)
+          const leaked = FOCUS_COLUMNS.filter((c) => res.body.includes(`"${c}"`))
+          assert.deepEqual(leaked, [], `${who}: ${target}: в ответе колонки ${leaked}`)
+          assert.equal(res.status, status, `${who}: ${target} → ${res.status} ${res.body.slice(0, 200)}`)
+          assert.equal(seen.length, 0, `${who}: ${target}: до PostgREST не дошло`)
+        }
+      }
     })
   })
 

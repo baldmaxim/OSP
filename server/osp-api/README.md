@@ -337,7 +337,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
   колонок — пусто; `pg_proc.prorettype = counterparties` и тела, отдающие строку контрагента как json, — пусто; самопроверка на плохих объектах).
   Стенд — слепок схемы прода; на базе после миграции этапа 2 та же проверка (`audit()`) покажет представления, созданные «SELECT *» после неё.
 - **Версия возможности образа.** Имя защиты — `GUARD_CAPABILITY` в `dbProtectedColumns.js` (метка `ru.su10.osp.capabilities` в `deploy/docker/api.Dockerfile`);
-  при каждом исправлении обхода защиты оно меняется (сейчас `counterparty-focus-guard-2` — колонка `focus_details`; дальше `-3`, …), прежние имена остаются в метке, владелец закрепляет
+  при каждом исправлении обхода защиты оно меняется (сейчас `counterparty-focus-guard-3` — обход через «#», «\» и `or` / `and`; `-2` — колонка `focus_details`), прежние имена остаются в метке, владелец закрепляет
   новое имя (`deploy.sh require-capability`). Правило и порядок — `deploy/docker/README.md`.
 
 Тесты: `tests/osp-api/db-gateway.test.mjs`, `tests/osp-api/db-protected-columns.test.mjs`, `tests/db/protected-columns-postgrest.test.mjs`, `tests/osp-api/load-status.test.mjs`,
@@ -1511,7 +1511,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   `bash deploy.sh api-restart`), файл границы — заново при **каждой** постановке и каждом захвате (`gate.resolve()`, перезапуск не нужен):
   1. `OSP_FOCUS_IMPORT=1` (пусто или `0` — выключено, по умолчанию; другое значение и отсутствие `OSP_DB_URL` — ошибка запуска);
   2. **граница выпуска закрепляет защиту колонок**: в файле `required-capabilities` рядом с `OSP_DB_READONLY_FILE` (в контейнере — `/var/lib/osp-api/required-capabilities`,
-     каталог `state/` выкладки, `deploy/docker/README.md`) есть строка текущего имени защиты `counterparty-focus-guard-2` (`GUARD_CAPABILITY` из `src/lib/dbProtectedColumns.js`; первое имя `counterparty-focus-guard` нужно только миграции `20270330`).
+     каталог `state/` выкладки, `deploy/docker/README.md`) есть строка текущего имени защиты `counterparty-focus-guard-3` (`GUARD_CAPABILITY` из `src/lib/dbProtectedColumns.js`; первое имя `counterparty-focus-guard` нужно только миграции `20270330`).
      Файла нет, он не читается, повреждён (строка не в формате «латиница, цифры, дефис») или нужной строки нет — «не закреплено»: приём отказывает кодом `disabled`
      (причина `err.reason`: `flag_off`, `no_file_configured`, `missing`, `unreadable`, `corrupt`, `not_pinned`), воркер простаивает с одним предупреждением в журнале.
      Без `OSP_DB_READONLY_FILE` путь к файлу границы задаёт `OSP_FOCUS_CAPABILITIES_FILE` (разработка, тесты); если не задан и он — импорт выключен, при запуске

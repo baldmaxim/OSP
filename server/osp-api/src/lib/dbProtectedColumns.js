@@ -33,10 +33,13 @@
 // История имён: `counterparty-focus-guard` — первый выпуск (22.12.2026, пять колонок отчёта); `counterparty-focus-guard-2` — колонка
 // `focus_details` (расширенные сведения детальной выгрузки, миграция 20270405): прежний образ не знает её в protected и при существующей колонке
 // отдал бы её через select=focus_details (и принял бы запись в неё), поэтому образ с `-2` обязан быть выложен и закреплён ДО этой миграции.
+// `counterparty-focus-guard-3` (23.12.2026) — закрыт обход защиты через адрес, который шлюз и PostgREST читали по-разному: «#» (всё дальше
+// отрезалось, например select, и уходили все колонки), «\» в именах колонок и имя колонки в or / and, спрятанное кавычками, скобками или
+// пробелом. Миграции нет. Само исправление — в src/routes/dbGateway.js (addressProblem, logicColumnProblem), а не в этом файле.
 // Проверка `migrate` в scripts/deploy-server.sh знает пары «миграция → имя»: 20270330 → первое имя (GUARDED_CAPABILITY), 20270405 → `-2`
 // (GUARDED_CAPABILITY_2); граница копит имена, метка образа сохраняет прежние. Связь значения с меткой, с этой проверкой и с поведением шлюза:
 // tests/deploy/deploy-capability-floor.test.mjs.
-export const GUARD_CAPABILITY = 'counterparty-focus-guard-2'
+export const GUARD_CAPABILITY = 'counterparty-focus-guard-3'
 import fs from 'node:fs'
 
 const IDENT = /^[a-z_][a-z0-9_]*$/

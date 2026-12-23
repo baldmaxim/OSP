@@ -106,7 +106,8 @@ usage() {
 Если меняется и база: сначала migrate, потом backend или both.
 Исключение — миграции колонок «Контур.Фокус» (20270330; расширенные сведения — 20270405): сначала backend или both с защитой, затем
   bash /opt/portals/osp/deploy.sh require-capability counterparty-focus-guard
-  bash /opt/portals/osp/deploy.sh require-capability counterparty-focus-guard-2     # перед 20270405 (и приём файлов Фокуса требует текущее имя)
+  bash /opt/portals/osp/deploy.sh require-capability counterparty-focus-guard-2     # перед 20270405
+  bash /opt/portals/osp/deploy.sh require-capability counterparty-focus-guard-3     # текущее имя: без него приём и воркер Фокуса отвечают 503
 и только потом migrate (deploy/docker/README.md, «Нижняя граница возможностей выпуска»).
 EOF
 }
