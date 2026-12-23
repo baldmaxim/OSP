@@ -73,8 +73,24 @@ fi
 # PostgREST: версия и отпечаток образа закреплены в репозитории (deploy/docker/postgrest.image).
 PGRST="$(grep -v '^#' "$SRC_DOCKER/postgrest.image" | head -n 1)"
 PGRST_REF="${PGRST%@*}"; PGRST_DIGEST="${PGRST#*@}"
-docker image inspect "$PGRST_REF" >/dev/null 2>&1 || docker pull -q "$PGRST" >/dev/null
-docker image inspect "$PGRST_REF" --format '{{join .RepoDigests "\n"}}' | grep -q "@$PGRST_DIGEST\$" || {
+PGRST_PIN="${PGRST_REF%:*}@$PGRST_DIGEST"
+if ! docker image inspect "$PGRST_REF" >/dev/null 2>&1; then
+  # Pull по digest не ставит метку версии. Сначала берём ровно закреплённый образ (в том числе
+  # если он уже скачан без метки), затем создаём метку, нужную для release.env и docker save.
+  if ! docker image inspect "$PGRST_PIN" >/dev/null 2>&1; then
+    echo "Загрузка закреплённого образа PostgREST: $PGRST_PIN"
+    docker pull -q "$PGRST_PIN" >/dev/null || {
+      echo "FAIL не удалось загрузить закреплённый образ $PGRST_PIN" >&2; exit 1; }
+  fi
+  # Не перезаписываем метку, если она появилась за время скачивания: её проверим ниже.
+  if ! docker image inspect "$PGRST_REF" >/dev/null 2>&1; then
+    docker tag "$PGRST_PIN" "$PGRST_REF" || {
+      echo "FAIL не удалось присвоить метку $PGRST_REF закреплённому образу $PGRST_PIN" >&2; exit 1; }
+  fi
+fi
+PGRST_DIGESTS="$(docker image inspect "$PGRST_REF" --format '{{join .RepoDigests "\n"}}')" || {
+  echo "FAIL не удалось проверить образ $PGRST_REF" >&2; exit 1; }
+grep -q "@$PGRST_DIGEST\$" <<< "$PGRST_DIGESTS" || {
   echo "FAIL образ $PGRST_REF на этой машине — не тот, что закреплён (отпечаток не совпал)" >&2; exit 1; }
 
 echo "Сборка выпуска $TAG (сборка сайта $BUILD_ID)${ONLY:+, собирается только $ONLY}…"

@@ -135,6 +135,12 @@ bash deploy/docker/build.sh            # → deploy/docker/out/osp-release-<ко
 
 Совпадение версий PostgREST и точную метку nginx проверяет `node --test tests/deploy/images.test.mjs` (без Docker).
 
+При сборке `build.sh`, если метки версии PostgREST ещё нет, берёт образ по закреплённому digest: из
+локального хранилища Docker или скачивает его с Docker Hub. Загрузка по digest сама не создаёт метку
+версии, поэтому скрипт явно присваивает её образу и затем сверяет `RepoDigests`. Если метка уже существует,
+но указывает на другой образ, сборка откажет, не перезаписывая метку. Первый выпуск, повторное использование
+скачанного образа и отказы проверяет `tests/deploy/build-postgrest.test.mjs` (без Docker).
+
 **Обновление PostgREST.** Отпечаток — `docker pull postgrest/postgrest:v<версия>`, затем
 `docker image inspect … --format '{{join .RepoDigests "\n"}}'`. Сумма для `install.sh` — `sha256sum` архива
 `postgrest-v<версия>-linux-static-x86-64.tar.xz`, сверить с `digest` файла на странице выпуска GitHub. При смене
