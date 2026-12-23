@@ -35,6 +35,7 @@ import { moscowToday } from './apiKeys.js'
 import { readGrantTx, CHECK_TIMEOUT_MS } from './auth/accessGrants.js'
 import { rightsFromRow } from './sectionRights.js'
 import { FOCUS_PARSE_LIMITS, reconcileRows, prepareRows, safeFileName } from './focus/index.js'
+import { REGISTRY_SERVICE_KEYS } from './focus/reconcile.js'
 
 export const FOCUS_IMPORT_ERRORS = Object.freeze({
   disabled: 'Импорт выключен: флаг не включён или граница выпуска не закрепляет защиту колонок (err.reason)',
@@ -89,10 +90,26 @@ const SCHEMA_CODES = new Set(['42P01', '42703', '3F000'])
 // Новое значение focus_details в пакетном UPDATE — по виду выгрузки (u.focus_details — часть этой выгрузки текстом JSON; null — колонку не
 // менять). Карточка компании: значение заменяется целиком (листы, которых нет в файле, уже перенёс reconcile), ключ registry остаётся прежним.
 // Реестр: пишется только ключ registry — неглубоким слиянием с прежней частью, остальное не трогается; записи не было — {version: 2,
-// reportDate: null}. Слияние — в самом UPDATE: полные сведения карточек воркер в память не читает.
+// reportDate: null}. Ключи прежней части, которых нет в новой, получают дату в keptDates (прежнюю keptDates, иначе прежнюю reportDate;
+// равную дате новой части не пишем) и сохраняют отметки усечения — то же, что mergeRegistryPart в reconcile.js. Слияние — в самом UPDATE:
+// полные сведения карточек воркер в память не читает.
+const REGISTRY_SERVICE = `array[${REGISTRY_SERVICE_KEYS.map((key) => `'${key}'`).join(', ')}]`
+const REGISTRY_MERGED = `(select (p.prev - 'keptDates') || p.next
+    || case when k.dates is null then '{}'::jsonb else jsonb_build_object('keptDates', k.dates) end
+    || case when k.marks is null then '{}'::jsonb else jsonb_build_object('truncated', coalesce(p.next -> 'truncated', '{}'::jsonb) || k.marks) end
+  from (select coalesce(c.focus_details -> 'registry', '{}'::jsonb) as prev, u.focus_details::jsonb as next) p
+  cross join lateral (select
+    (select jsonb_object_agg(e.key, coalesce(p.prev -> 'keptDates' -> e.key, p.prev -> 'reportDate'))
+       from jsonb_object_keys(p.prev) as e(key)
+      where not p.next ? e.key and e.key <> all (${REGISTRY_SERVICE})
+        and coalesce(p.prev -> 'keptDates' -> e.key, p.prev -> 'reportDate') is distinct from p.next -> 'reportDate') as dates,
+    (select jsonb_object_agg(t.key, t.value)
+       from jsonb_each(coalesce(p.prev -> 'truncated', '{}'::jsonb)) as t
+      where p.prev ? split_part(t.key, '.', 1) and not p.next ? split_part(t.key, '.', 1) and split_part(t.key, '.', 1) <> all (${REGISTRY_SERVICE})) as marks
+  ) k)`
 const DETAILS_VALUE = Object.freeze({
   company: `coalesce(u.focus_details::jsonb || case when c.focus_details -> 'registry' is not null then jsonb_build_object('registry', c.focus_details -> 'registry') else '{}'::jsonb end, c.focus_details)`,
-  registry: `case when u.focus_details is null then c.focus_details else coalesce(c.focus_details, '{"version": 2, "reportDate": null}'::jsonb) || jsonb_build_object('registry', coalesce(c.focus_details -> 'registry', '{}'::jsonb) || u.focus_details::jsonb) end`,
+  registry: `case when u.focus_details is null then c.focus_details else coalesce(c.focus_details, '{"version": 2, "reportDate": null}'::jsonb) || jsonb_build_object('registry', ${REGISTRY_MERGED}) end`,
 })
 const detailsValue = (kind) => {
   if (!Object.hasOwn(DETAILS_VALUE, kind)) throw new TypeError(`focusImport: неизвестный вид расширенных сведений: ${kind}`)
@@ -488,8 +505,8 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
   // ── Применение ────────────────────────────────────────────────────────────────────────────────────────
   // Кандидаты — неудалённые карточки по ИНН файла: точное совпадение (без пробельных знаков) или историческая форма записи
   // (все цифры равны ИНН либо ИНН стоит отдельным числом, как SAME_INN в lib/auth/signup.js). Статус карточки не важен.
-  // Блок отчёта читается только у карточек той же даты: для остальных решает дата. Из расширенных сведений (details — вид выгрузки; не задан —
-  // в файле их нет, запрос их не упоминает) читается только своя часть:
+  // Блок отчёта (небольшой) читается у всех: из него берутся поля, которых в файле нет, и по нему сравнивается содержание той же даты. Из
+  // расширенных сведений (details — вид выгрузки; не задан — в файле их нет, запрос их не упоминает) читается только своя часть:
   //   company — прежняя часть карточки компании без ключа registry (для слияния листов и сравнения; в файле одна компания);
   //   registry — дата части реестра и сама часть лишь при той же дате: полные сведения всех карточек в память не читаются.
   // Безопасно до миграции 20270405: to_jsonb(c) -> 'focus_details' без колонки даёт NULL, а не 42703 (по имени к колонке обращается только
@@ -501,7 +518,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       : details === 'registry'
         ? {
           column: `case when r.part is not null then jsonb_build_object('registry',
-             case when r.part ->> 'reportDate' = $4 then r.part else jsonb_build_object('reportDate', r.part -> 'reportDate') end) end as "focusDetails"`,
+             case when r.part ->> 'reportDate' = $3 then r.part else jsonb_build_object('reportDate', r.part -> 'reportDate') end) end as "focusDetails"`,
           join: `\n         cross join lateral (select to_jsonb(c) -> 'focus_details' -> 'registry' as part offset 0) r`,
           values: [reportDate],
         }
@@ -510,14 +527,14 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       const trimmed = part.map((inn) => inn.replace(/^0+/, ''))
       const rows = (await tx.query(
         `select c.id, c.inn, c.kpp, c.ogrn, c.full_name as "fullName", ${ISO_DATE('c.focus_report_date')} as "focusReportDate",
-           case when c.focus_report_date = $3::date then c.focus_data end as "focusData"${extra ? `,
+           c.focus_data as "focusData"${extra ? `,
            ${extra.column}` : ''}
          from public.counterparties c${extra?.join ?? ''}
          where c.deleted_at is null and c.inn is not null
            and (regexp_replace(c.inn, '${WS}', '', 'g') = any($1::text[])
              or regexp_replace(c.inn, '[^0-9]', '', 'g') = any($1::text[])
              or exists (select 1 from regexp_matches(c.inn, '[0-9]+', 'g') as m(t) where ltrim(m.t[1], '0') = any($2::text[])))`,
-        [part, trimmed, reportDate, ...(extra?.values ?? [])])).rows
+        [part, trimmed, ...(extra?.values ?? [])])).rows
       for (const r of rows) found.set(r.id, r)
     }
     return [...found.values()]

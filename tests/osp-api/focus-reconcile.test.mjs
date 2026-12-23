@@ -6,10 +6,10 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  FOCUS_SKIP_CODES, isHistoricalInnForm, mergeCompanyDetails, normalizeInn, normalizeKpp, prepareRows, reconcileRows,
+  FOCUS_SKIP_CODES, isHistoricalInnForm, mergeCompanyDetails, mergeRegistryPart, normalizeInn, normalizeKpp, prepareRows, reconcileRows,
 } from '../../server/osp-api/src/lib/focus/reconcile.js'
 import { jsonbTextBytes } from '../../server/osp-api/src/lib/focus/companyCells.js'
-import { comparableFocusData } from '../../server/osp-api/src/lib/focus/focusData.js'
+import { FOCUS_BLOCK_PATHS, comparableFocusData, mergeFocusData } from '../../server/osp-api/src/lib/focus/focusData.js'
 import { DETAILS_LIMITS } from '../../server/osp-api/src/lib/focus/limits.js'
 import { fakeInn10, fakeInn12, fakeOgrn13, fakeOgrnip15 } from './lib/focus-xlsx-builder.mjs'
 import { fileRow as baseRow } from './lib/focus-rows.mjs'
@@ -479,7 +479,7 @@ describe('сверка выгрузки Контур.Фокус с реестр�
         const before = next.focusDetails ?? null
         next.focusDetails = kind === 'company'
           ? { ...part, ...(before?.registry ? { registry: before.registry } : {}) }
-          : { ...(before ?? { version: 2, reportDate: null }), registry: { ...before?.registry, ...part } }
+          : { ...(before ?? { version: 2, reportDate: null }), registry: mergeRegistryPart(before?.registry, part) }
       }
       return next
     }
@@ -638,12 +638,154 @@ describe('сверка выгрузки Контур.Фокус с реестр�
       assert.deepEqual(res.updates.map((u) => u.cardId), [CARD_ID, 'b'])
       assert.deepEqual(codes(res), ['4:inn_invalid'])
       assert.deepEqual(res.counts, { rows: 3, updated: 2, unchanged: 0, skippedRows: 1, byCode: { inn_invalid: 1 }, warned: 1 })
+      // У карточки компании замечания разбора — в сведениях (details.warnings), у реестра — в row.warnings.
+      const noted = companyPart({ warnings: ['Лист «Финансы» не распознан'] })
+      assert.equal(go(card(), compRow(noted), 'company', DATE).counts.warned, 1)
+      assert.equal(run([compRow(noted)], [card()], { kind: 'company', reportDate: DATE }).counts.warned, 1)
+      assert.equal(go(card(), compRow(companyPart(), { warnings }), 'company', DATE).counts.warned, undefined)
+      assert.equal(go(card(), regRow(registryPart({ warnings: ['замечание сведений'] })), 'registry', DATE).counts.warned, undefined)
       // Записаны одни сведения — тоже «записана»; без изменений и пропуск — нет.
       const stored = { ...step(card(), regRow(), 'registry', NEWER).card, focusDetails: null }
       assert.equal(go(stored, regRow(registryPart(), { warnings }), 'registry', DATE).counts.warned, 1)
       const same = step(card(), regRow(), 'registry', DATE).card
       assert.equal(go(same, regRow(registryPart(), { warnings }), 'registry', DATE).counts.warned, undefined)
       assert.equal(run([fileRow({ warnings: [] })], [card()]).counts.warned, undefined)
+    })
+  })
+
+  describe('выгрузка обновляет только то, что в ней есть (row.present)', () => {
+    const DATE = '2026-12-10'
+    const NEWER = '2026-12-11'
+    const LATEST = '2026-12-12'
+    // Реестр: есть столбец — путь есть; карточка компании исполнительных производств и «Другой информации» не содержит никогда.
+    const COMPANY_PATHS = FOCUS_BLOCK_PATHS.filter((p) => p !== 'company.otherInfo' && !p.startsWith('enforcement.'))
+    const without = (paths, ...prefixes) => paths.filter((p) => !prefixes.some((x) => p === x || p.startsWith(`${x}.`)))
+    const registryRow = (over = {}) => fileRow({
+      present: [...FOCUS_BLOCK_PATHS],
+      values: { enforcement: { count: 3, amount: '500.25' }, company: { otherInfo: 'Выдуманная другая информация', smeCategory: 'Малое предприятие' } },
+      ...over,
+    })
+    const companyRow = (present = COMPANY_PATHS, values = {}) => fileRow({
+      present,
+      values: {
+        enforcement: { count: null, amount: null },
+        ...values,
+        company: { otherInfo: null, ...values.company },
+      },
+    })
+    // Пустые значения для листов и строки «Сводки», которых в файле нет, — как их отдаёт разбор.
+    const bare = {
+      finance: { year: null, revenue: null, netProfit: null, balance: null },
+      arbitration: { defendant: { count: null, amount: null }, plaintiff: { count: null, amount: null } },
+      company: { smeCategory: null },
+    }
+    const save = (cardNow, row, kind, reportDate) => {
+      const res = run([row], [cardNow], { kind, reportDate })
+      const [u] = res.updates
+      return { res, card: u ? { ...cardNow, focusData: u.focusData, focusReportDate: reportDate, ogrn: u.ogrn, fullName: u.fullName } : cardNow }
+    }
+    const fromRegistry = () => save(card(), registryRow(), 'registry', DATE).card
+
+    it('список путей совпадает с блоком отчёта; строка без present обновляет всё, как раньше', () => {
+      const block = fromRegistry().focusData
+      for (const p of FOCUS_BLOCK_PATHS) assert.notEqual(p.split('.').reduce((n, k) => n?.[k], block), undefined, p)
+      assert.equal('kept' in block.source, false)
+      const res = save(fromRegistry(), fileRow({ values: { enforcement: { count: null, amount: null }, company: { otherInfo: null } } }), 'company', NEWER)
+      assert.equal(res.card.focusData.enforcement.count, null)
+      assert.equal('kept' in res.card.focusData.source, false)
+    })
+
+    for (const [relation, date] of [['новее', NEWER], ['той же даты', DATE]]) {
+      it(`карточка компании ${relation} поверх реестра: исп. производства и «Другая информация» остаются, отмечены в source.kept с датой реестра`, () => {
+        const { res, card: after } = save(fromRegistry(), companyRow(), 'company', date)
+        assert.equal(res.updates.length, 1)
+        assert.deepEqual(after.focusData.enforcement, { count: 3, amount: '500.25' })
+        assert.equal(after.focusData.company.otherInfo, 'Выдуманная другая информация')
+        assert.deepEqual(after.focusData.source.kept, ['company.otherInfo', 'enforcement.count', 'enforcement.amount'])
+        assert.equal(after.focusData.source.keptFrom, DATE)
+        assert.equal(after.focusData.source.kind, 'company')
+        // Повтор того же файла — «без изменений».
+        const again = save(after, companyRow(), 'company', date)
+        assert.deepEqual([again.res.unchanged, again.res.updates.length], [1, 0])
+      })
+    }
+
+    it('карточка без листов «Финансы» и «Арбитраж» и без строки МСП поверх реестра ничего из этого не стирает', () => {
+      const before = fromRegistry()
+      const present = without(COMPANY_PATHS, 'finance', 'arbitration', 'company.smeCategory')
+      const { card: after } = save(before, companyRow(present, bare), 'company', NEWER)
+      assert.deepEqual(after.focusData.finance, before.focusData.finance)
+      assert.deepEqual(after.focusData.arbitration, before.focusData.arbitration)
+      assert.equal(after.focusData.company.smeCategory, 'Малое предприятие')
+      assert.ok(['finance.revenue', 'arbitration.defendant.amount', 'company.smeCategory'].every((p) => after.focusData.source.kept.includes(p)))
+      assert.equal(after.focusData.source.kept.includes('arbitration.plaintiff.amount'), false, 'пустое прежнее значение перенесённым не называется')
+      assert.equal(after.focusData.source.kept.includes('arbitration.plaintiff.count'), true, 'ноль — значение')
+    })
+
+    it('реестр без необязательных столбцов поверх карточки компании сохраняет значения карточки', () => {
+      const first = save(card(), companyRow(COMPANY_PATHS, { company: { staff: 77 } }), 'company', DATE).card
+      const present = without(FOCUS_BLOCK_PATHS, 'company.staff', 'finance', 'checks')
+      const { card: after } = save(first, registryRow({ present, values: { enforcement: { count: 1, amount: '10' }, checks: [], finance: bare.finance, company: { staff: null, otherInfo: null } } }), 'registry', NEWER)
+      assert.equal(after.focusData.company.staff, 77)
+      assert.deepEqual(after.focusData.checks, first.focusData.checks)
+      assert.deepEqual(after.focusData.finance, first.focusData.finance)
+      assert.deepEqual(after.focusData.enforcement, { count: 1, amount: '10' }, 'столбец есть — значение из файла')
+      assert.deepEqual(after.focusData.source.kept, ['company.staff', 'checks', 'finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance'])
+      assert.equal('keptFrom' in after.focusData.source, false, 'прежний блок — карточки компании без переноса из реестра: даты реестра нет')
+    })
+
+    it('карточка после карточки: пропавшая строка «Сводки» — пусто, пропавший лист — прежнее, перенесённое из реестра — остаётся с той же датой', () => {
+      const first = save(card(), companyRow(), 'company', DATE).card
+      const present = without(COMPANY_PATHS, 'company.smeCategory', 'company.staff', 'finance')
+      const { card: after } = save(first, companyRow(present, { company: { smeCategory: null, staff: null }, finance: bare.finance }), 'company', NEWER)
+      assert.equal(after.focusData.company.staff, null)
+      assert.deepEqual(after.focusData.finance, first.focusData.finance)
+      assert.deepEqual(after.focusData.source.kept, ['finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance'])
+      // Реестр → карточка без строки → ещё карточка без строки: значение реестра держится по source.kept, дата — реестра.
+      const sparse = () => companyRow(without(COMPANY_PATHS, 'company.smeCategory'), { company: { smeCategory: null } })
+      const one = save(fromRegistry(), sparse(), 'company', NEWER).card
+      const two = save(one, sparse(), 'company', LATEST).card
+      assert.equal(two.focusData.company.smeCategory, 'Малое предприятие')
+      assert.equal(two.focusData.company.otherInfo, 'Выдуманная другая информация')
+      assert.equal(two.focusData.source.keptFrom, DATE)
+      assert.deepEqual(two.focusData.source.kept, one.focusData.source.kept)
+    })
+
+    it('mergeFocusData не меняет входы; без прежнего блока отдаёт новый', () => {
+      const next = save(card(), companyRow(), 'company', DATE).card.focusData
+      const prev = fromRegistry().focusData
+      const copies = structuredClone([next, prev])
+      const merged = mergeFocusData(next, COMPANY_PATHS, prev, { kind: 'company', prevReportDate: DATE })
+      assert.deepEqual([next, prev], copies)
+      assert.equal(merged.enforcement.count, 3)
+      assert.equal(mergeFocusData(next, COMPANY_PATHS, null, { kind: 'company' }), next)
+    })
+  })
+
+  describe('даты ключей части реестра, перенесённых из прежней (keptDates)', () => {
+    const D1 = '2026-12-09'
+    const D2 = '2026-12-10'
+    const D3 = '2026-12-11'
+    const first = { reportDate: D1, sites: ['old.example'], shares: ['доля'], notes: null, warnings: ['старое'], truncated: { sites: 600, 'sites.x': 3, shares: 120 } }
+
+    it('пропущенный столбец получает прежнюю дату и отметку усечения; пришедший — выбывает из keptDates', () => {
+      const second = mergeRegistryPart(first, { reportDate: D2, shares: ['новая'], warnings: [], truncated: {} })
+      assert.deepEqual(second, {
+        reportDate: D2, sites: ['old.example'], shares: ['новая'], notes: null, warnings: [], truncated: { sites: 600, 'sites.x': 3 }, keptDates: { sites: D1, notes: D1 },
+      })
+      const third = mergeRegistryPart(second, { reportDate: D3, notes: 'есть', warnings: [], truncated: {} })
+      assert.deepEqual(third.keptDates, { sites: D1, shares: D2 })
+      assert.deepEqual(third.truncated, { sites: 600, 'sites.x': 3 })
+      assert.equal('keptDates' in mergeRegistryPart(third, { reportDate: D3, sites: [], shares: [], notes: null, warnings: [], truncated: {} }), false)
+      assert.deepEqual(first.truncated, { sites: 600, 'sites.x': 3, shares: 120 }, 'вход не меняется')
+    })
+
+    it('сверка: повтор той же даты — «без изменений»; файл, подтвердивший перенесённый ключ, записывается (дата ключа меняется)', () => {
+      const row = (details) => fileRow({ details: { warnings: [], truncated: {}, ...details } })
+      const stored = { ...card(), focusDetails: { version: 2, reportDate: null, registry: mergeRegistryPart({ reportDate: D1, sites: ['a'], notes: null }, { reportDate: D2, notes: 'n', warnings: [], truncated: {} }) } }
+      const at = (details) => run([row(details)], [{ ...stored, focusReportDate: D3 }], { reportDate: D2 }).detailsOnly
+      assert.equal(at({ notes: 'n' }).length, 0)
+      assert.equal(at({ notes: 'n', sites: ['a'] }).length, 1, 'значение то же, но ключ теперь подтверждён этой датой')
     })
   })
 

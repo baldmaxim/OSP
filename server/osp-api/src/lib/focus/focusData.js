@@ -56,6 +56,53 @@ export function buildFocusData(row, { fileName, sheet, kind = 'registry' }) {
   }
 }
 
+// Поля стандартного блока — пути, которыми разбор называет то, что есть в файле (row.present).
+export const FOCUS_BLOCK_PATHS = Object.freeze([
+  'company.status', 'company.registeredOn', 'company.liquidatedOn', 'company.okvedCode', 'company.okvedName', 'company.smeCategory',
+  'company.staff', 'company.authorizedCapital', 'company.otherInfo', 'checks',
+  'finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance',
+  'arbitration.defendant.count', 'arbitration.defendant.amount', 'arbitration.plaintiff.count', 'arbitration.plaintiff.amount',
+  'enforcement.count', 'enforcement.amount',
+])
+// Пути из отдельных листов карточки компании: листа нет — о поле ничего не известно.
+const SHEET_PATH = /^(finance|arbitration)\./
+const readPath = (block, path) => path.split('.').reduce((node, key) => node?.[key], block)
+function writePath(block, path, value) {
+  const keys = path.split('.')
+  const last = keys.pop()
+  let node = block
+  for (const key of keys) node = node[key] ??= {}
+  node[last] = value
+}
+
+// Выгрузка обновляет только то, что в ней есть: next — блок из строки файла (buildFocusData), present — пути полей файла (нет списка —
+// есть всё, блок не меняется), prev — сохранённый блок карточки или null, prevReportDate — его дата (focus_report_date).
+// Для поля, которого в файле нет, прежнее значение остаётся, если: выгрузка реестровая; либо поле из листа (finance.*, arbitration.*);
+// либо прежний блок реестровый; либо поле уже было перенесено раньше (prev.source.kept). Иначе (строка «Сводки» пропала в новой карточке
+// после карточки) — пусто. Перенесённые непустые поля — source.kept, дата реестрового блока, из которого они перенесены, — source.keptFrom
+// (из прежнего реестрового — его дата отчёта, из прежнего карточного — его keptFrom). source в сравнение содержания не входит.
+export function mergeFocusData(next, present, prev, { kind, prevReportDate = null }) {
+  if (!Array.isArray(present) || !prev || typeof prev !== 'object') return next
+  const has = new Set(present)
+  const prevKind = sourceKind(prev)
+  const prevKept = new Set(Array.isArray(prev.source?.kept) ? prev.source.kept : [])
+  const out = structuredClone(next)
+  const kept = []
+  for (const path of FOCUS_BLOCK_PATHS) {
+    if (has.has(path)) continue
+    if (!(kind === 'registry' || SHEET_PATH.test(path) || prevKind === 'registry' || prevKept.has(path))) continue
+    const value = readPath(prev, path) ?? (path === 'checks' ? [] : null)
+    writePath(out, path, structuredClone(value))
+    if (value !== null && !(Array.isArray(value) && value.length === 0)) kept.push(path)
+  }
+  if (kept.length > 0) {
+    out.source.kept = kept
+    const keptFrom = prevKind === 'registry' ? prevReportDate : prev.source?.keptFrom
+    if (typeof keptFrom === 'string') out.source.keptFrom = keptFrom
+  }
+  return out
+}
+
 // Денежные поля focus_data (пути в объекте): сравниваются по значению, а не по записи («1250.40» и «1250.4» — одно число).
 const MONEY_PATHS = [
   ['company', 'authorizedCapital'], ['finance', 'revenue'], ['finance', 'netProfit'], ['finance', 'balance'],
