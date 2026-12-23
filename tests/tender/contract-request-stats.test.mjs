@@ -89,6 +89,20 @@ describe('Отчёты: проверка ДП/ДС', () => {
     assert.equal(Math.round(s.durations.doneMedianMs / 86400000), 18)
   })
 
+  it('«Нет визы ИВ» (22.12.2026): перенос туда и обратно в «Новые» — не взятие в работу; колонка в разрезе статусов', () => {
+    const t = docCheckStatusTimes([
+      { request_id: 'v', new_value: 'no_iv_visa', changed_at: at(2026, 10, 5) },
+      { request_id: 'v', new_value: 'new', changed_at: at(2026, 10, 6) },
+      { request_id: 'v', new_value: 'in_progress', changed_at: at(2026, 10, 7) },
+      { request_id: 'w', new_value: 'no_iv_visa', changed_at: at(2026, 10, 8) },
+    ])
+    assert.equal(t.get('v').taken, new Date(at(2026, 10, 7)).getTime())
+    assert.equal(t.get('w').taken, null)
+    const v = computeDocCheckStats([req('v', { status: 'no_iv_visa', created_at: at(2026, 10, 1) })], new Map(), employees, NOW)
+    assert.equal(v.byStatus.no_iv_visa, 1)
+    assert.equal(v.byStatus.other, 0)
+  })
+
   it('разрезы: заявка у каждого исполнителя, «без исполнителя» и «не указан» — в конце', () => {
     assert.deepEqual(s.byAssignee.map(g => [g.name, g.total]),
       [['Юристова М. А.', 3], ['Правов П. П.', 2], ['Без исполнителя', 2]])

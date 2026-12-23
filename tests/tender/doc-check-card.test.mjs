@@ -250,7 +250,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       assert.match(await modal.locator('.dc-detail-sub .dc-status-chip').innerText(), /В работе/)
       assert.match(await modal.locator('.dc-detail-sub').innerText(), /Договор подряда/)
       assert.equal(await modal.locator('.dc-status-opt.is-current').count(), 1)
-      assert.equal(await modal.locator('.dc-status-opt').count(), 7, 'каждая колонка доски — отдельной строкой (без убранной «Проверки документов»)')
+      assert.equal(await modal.locator('.dc-status-opt').count(), 8, 'каждая колонка доски — отдельной строкой (без убранной «Проверки документов», с «Нет визы ИВ»)')
 
       const height = (await modal.boundingBox()).height
       for (const tab of ['История', 'Общая']) {

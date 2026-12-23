@@ -17,10 +17,15 @@
 //   api.fault({ match, skip, times, ... })  внедрение сбоев (см. fault ниже); для файлов: dropAfterBytes — обрыв посреди тела,
 //                                       status 429 без retryAfter — ответ nginx без Retry-After
 //   api.calls                           журнал запросов: { method, url, status, ifNoneMatch, userAgent, keyOk }
+//   api.enableCorpusHash(true)          сервер «после выкладки журнала обработки»: у пакета заявки верхнее поле `corpusHash` (хеш корпуса:
+//                                       файлы заявки и записей реестра её цепочки, docReviewCorpus.js), оно входит в `hash`; элемент
+//                                       индекса — { id, number, hash, corpusHash }. Хеш пересчитывается при каждой отдаче, как на сервере:
+//                                       новый файл записи цепочки меняет `corpusHash` и `hash` заявки. По умолчанию выключено (сервер до выкладки)
 //   api.revokeKey() / api.setWeakEtag(true) / api.close()
 import http from 'node:http'
 import { createHash } from 'node:crypto'
 import { stateHash, etagOf } from '../../../server/osp-api/src/lib/docReviewHash.js'
+import { corpusFromPackages, corpusHashOf } from '../../../server/osp-api/src/lib/docReviewCorpus.js'
 
 export const TEST_KEY = 'osp_FakeKeyForTests_0123456789abcdef'
 export const API_PREFIX = '/api/doc-review/v1'
@@ -75,13 +80,17 @@ const matches = (match, req) => {
 }
 
 export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
-  const state = { activeFiles: 0, maxActiveFiles: 0, requests: new Map(), contracts: new Map(), files: new Map(), frozen: null, weakEtag: false, revoked: new Set(), faults: [], fileStatus: new Map() }
+  const state = { activeFiles: 0, maxActiveFiles: 0, requests: new Map(), contracts: new Map(), files: new Map(), frozen: null, weakEtag: false, revoked: new Set(), faults: [], fileStatus: new Map(), corpusHash: false }
   const calls = []
 
-  const bodyWithHash = (body) => ({ ...body, hash: stateHash(body) })
+  // Тело как его отдаёт сервер без `hash`: у заявки при включённом corpusHash — верхнее поле `corpusHash` (в хеш оно входит).
+  const served = (body) => (state.corpusHash && body.request
+    ? { ...body, corpusHash: corpusHashOf(corpusFromPackages(body, (id) => state.contracts.get(id))) }
+    : body)
+  const bodyWithHash = (body) => { const full = served(body); return { ...full, hash: stateHash(full) } }
   const buildIndex = () => {
     const requests = [...state.requests.values()].sort((a, b) => a.request.number - b.request.number)
-      .map((b) => ({ id: b.request.id, number: b.request.number, hash: stateHash(b) }))
+      .map((b) => { const full = served(b); return { id: b.request.id, number: b.request.number, hash: stateHash(full), ...(full.corpusHash ? { corpusHash: full.corpusHash } : {}) } })
     const contracts = [...state.contracts.values()].sort((a, b) => a.contract.displayId - b.contract.displayId)
       .map((b) => ({ id: b.contract.id, displayId: b.contract.displayId, hash: stateHash(b) }))
     return { schema: 1, requests, contracts }
@@ -266,8 +275,9 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
       state.contracts.set(body.contract.id, body)
       return body.contract.id
     },
-    patchRequest(id, fn) { fn(state.requests.get(id)); return stateHash(state.requests.get(id)) },
+    patchRequest(id, fn) { fn(state.requests.get(id)); return stateHash(served(state.requests.get(id))) },
     patchContract(id, fn) { fn(state.contracts.get(id)); return stateHash(state.contracts.get(id)) },
+    enableCorpusHash(on = true) { state.corpusHash = on },
     // Файл для /files/<id>: куски по chunkSize байт с паузой delayMs; stallAfter — после скольких кусков зависнуть.
     setFile(id, { content, firstContent = null, etag, name, chunkSize = 4, delayMs = 0, stallAfter = Infinity }) {
       const bytes = Buffer.from(content)

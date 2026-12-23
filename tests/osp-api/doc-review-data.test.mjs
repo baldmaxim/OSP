@@ -14,6 +14,10 @@
 //   • черновики обсуждения: нет в files и fileIds, fileForDownload — null; файл тендера и чужие файлы — null;
 //   • один снимок: запись между запросами сборки в индекс не попадает (и без снимка — попала бы: контрольный прогон);
 //   • индекс читается пачкой (число запросов не растёт с числом заявок), отметки о прочтении не читаются, кеш хешей — до 60 с;
+//   • хеш корпуса документов заявки (corpusHash, lib/docReviewCorpus.js): у индекса и пакета совпадает и равен пересчёту «как на ПК» из
+//     пакета заявки и пакетов записей реестра; что его меняет (файлы заявки и записей цепочки, имя, раздел, sha256, размер, цепочка) и
+//     что не меняет (карточка, сообщения без вложений, описание файла, категория внутри «прочих», реквизиты записи, ДС вне цепочки);
+//     hash пакета заявки меняется от файла записи цепочки и не меняется от файла ДС вне её; у пакета заявки ровно два новых запроса;
 //   • замер buildIndex на синтетике: 3 000 заявок, 30 000 файлов, 100 000 записей истории — время и задержка цикла событий.
 // Нужны зависимости сервера и PostgreSQL 17 (Docker: PG_TEST_MODE=docker). Без них файл пропускается — это не прохождение.
 import { describe, it, before, after } from 'node:test'
@@ -28,7 +32,9 @@ import {
   createDocReviewData, buildIndex, buildRequestPackage, buildContractPackage, fileForDownload, INDEX_CACHE_MAX_MS, plainName,
   DEFAULT_MAX_INDEX_ITEMS, INDEX_TOO_LARGE,
 } from '../../server/osp-api/src/lib/docReviewData.js'
-import { stateHash, etagOf } from '../../server/osp-api/src/lib/docReviewHash.js'
+import { stateHash, etagOf, jcs } from '../../server/osp-api/src/lib/docReviewHash.js'
+import { corpusFromPackages, corpusHashOf } from '../../server/osp-api/src/lib/docReviewCorpus.js'
+import { createHash } from 'node:crypto'
 
 const SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'server', 'osp-api', 'src', 'lib', 'docReviewData.js')
 const reread = (value) => JSON.parse(JSON.stringify(value))
@@ -202,8 +208,26 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       const pkg = await requestPackage(S.R1)
       const { hash, ...body } = pkg
       assert.match(hash, /^[0-9a-f]{64}$/)
+      // Корпус R1, выписанный руками: файлы заявки (без черновика обсуждения) по разделам и файлы цепочки D1 → P1 (ДС D2 и D3 той же
+      // семьи — вне цепочки). Порядок — раздел, запись, id; хеш — независимым createHash от канонической записи.
+      const corpus = {
+        schema: 1,
+        files: [
+          { section: 'chat', recordId: null, id: fid(0x103), name: 'Скриншот.png', size: 4821, sha256: null },
+          { section: 'concept', recordId: null, id: fid(0x102), name: 'Понятийное соглашение.pdf', size: 4821, sha256: fakeSha('c') },
+          { section: 'registry', recordId: S.D1, id: fid(0x404), name: 'ДС 3.docx', size: 4821, sha256: null },
+          { section: 'registry', recordId: S.P1, id: fid(0x401), name: 'Договор.docx', size: 4821, sha256: fakeSha('d') },
+          { section: 'registry', recordId: S.P1, id: fid(0x402), name: 'Понятийное 1.pdf', size: 4821, sha256: null },
+          { section: 'registry', recordId: S.P1, id: fid(0x403), name: 'Понятийное 2.pdf', size: 4821, sha256: null },
+          { section: 'uploads', recordId: null, id: fid(0x100), name: 'Ведомость.docx', size: 4822, sha256: null },
+          { section: 'uploads', recordId: null, id: fid(0x101), name: 'Ведомость.docx', size: 4821, sha256: fakeSha('a') },
+        ],
+      }
+      assert.ok(S.D1 < S.P1, 'условие теста: запись D1 раньше P1 по id')
+      assert.equal(body.corpusHash, createHash('sha256').update(jcs(corpus), 'utf8').digest('hex'))
       assert.deepEqual(body, {
         schema: 1,
+        corpusHash: body.corpusHash,
         request: {
           id: S.R1, number: 1051, type: 'ds', status: 'in_progress', priority: 'high', labels: ['срочно', 'ДС'], dueDate: '2026-12-20',
           docNumber: '3', docDate: '2026-12-10', notes: 'Сумма: 100 ₽ — примечание как есть', emailLink: 'https://mail.example.org/m/1',
@@ -395,6 +419,7 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       for (const item of body.requests) {
         const pkg = await requestPackage(item.id)
         assert.equal(item.hash, pkg.hash, `заявка ${item.number}`)
+        assert.equal(item.corpusHash, pkg.corpusHash, `корпус заявки ${item.number}`)
         assert.equal(item.number, pkg.request.number)
         const { hash, ...rest } = reread(pkg)
         assert.equal(stateHash(rest), hash)
@@ -462,8 +487,9 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       checkShape(good, INDEX)
       assert.throws(() => checkShape({ ...good, extra: 1 }, INDEX), /набор полей/)
       assert.throws(() => checkShape({ schema: 1, requests: [] }, INDEX), /набор полей/)
-      assert.throws(() => checkShape({ ...good, requests: [{ id: 'X', number: 1, hash: 'a'.repeat(64) }] }, INDEX), /недопустимое значение/)
-      assert.throws(() => checkShape({ ...good, requests: [{ id: db.id('req'), number: 1, hash: 'a'.repeat(64), amount: 5 }] }, INDEX), /набор полей/)
+      assert.throws(() => checkShape({ ...good, requests: [{ id: 'X', number: 1, hash: 'a'.repeat(64), corpusHash: 'b'.repeat(64) }] }, INDEX), /недопустимое значение/)
+      assert.throws(() => checkShape({ ...good, requests: [{ id: db.id('req'), number: 1, hash: 'a'.repeat(64), corpusHash: 'b'.repeat(64), amount: 5 }] }, INDEX), /набор полей/)
+      assert.throws(() => checkShape({ ...good, requests: [{ id: db.id('req'), number: 1, hash: 'a'.repeat(64) }] }, INDEX), /набор полей/)
       assert.throws(() => checkShape('2026-12-10T07:12:31Z', TIME), /недопустимое значение/)
       assert.throws(() => checkShape('2026-12-10T07:12:31.5Z', TIME), /недопустимое значение/)
       checkShape('2026-12-10T07:12:31.500Z', TIME)
@@ -697,6 +723,176 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       const withFile = (await contractPackage(S.P5)).hash
       seed.file({ owner: S.P5, ownerType: 'contract', name: 'Новый файл.pdf' })
       assert.notEqual((await contractPackage(S.P5)).hash, withFile)
+    })
+  })
+
+  describe('корпус документов заявки (corpusHash)', () => {
+    // Пересчёт «как на ПК»: пакеты всех записей индекса, цепочка — по contract.parentId от request.contractId.
+    const asOnPc = async () => {
+      const { body } = await data.index()
+      const contracts = new Map()
+      for (const item of body.contracts) contracts.set(item.id, await contractPackage(item.id))
+      return { body, contractOf: (id) => contracts.get(id) }
+    }
+
+    it('у каждой заявки corpusHash индекса = corpusHash пакета = пересчёт из пакета заявки и пакетов записей реестра', async () => {
+      const { body, contractOf } = await asOnPc()
+      assert.ok(body.requests.length >= 6)
+      let withChain = 0
+      for (const item of body.requests) {
+        const pkg = await requestPackage(item.id)
+        assert.equal(item.corpusHash, pkg.corpusHash, `заявка ${item.number}`)
+        const corpus = corpusFromPackages(reread(pkg), contractOf)
+        assert.equal(corpusHashOf(corpus), pkg.corpusHash, `заявка ${item.number}: пересчёт как на ПК`)
+        if (corpus.files.some((f) => f.section === 'registry')) withChain += 1
+      }
+      assert.ok(withChain >= 1, 'условие теста: у заявки есть файлы записей цепочки')
+      // Без записи реестра и без файлов — корпус пустой, но хеш есть и одинаков у всех таких заявок.
+      const empty = createHash('sha256').update('{"files":[],"schema":1}', 'utf8').digest('hex')
+      assert.equal((await requestPackage(S.R2)).corpusHash, empty)
+    })
+
+    it('что меняет и что не меняет corpusHash; hash заявки — от файла записи цепочки, но не от файла ДС вне цепочки', async () => {
+      // Своя семья: P7 (основной договор) ← D7 (ДС из заявки R7) ← D7c (ДС к ДС, ниже по цепочке); D7b — соседняя ДС к P7.
+      const R7 = seed.request({ type: 'ds', status: 'in_progress', object: S.objA, counterparty: S.cpA })
+      const P7 = seed.contract({ type: 'dp', number: '70-26', object: S.objA, counterparties: [S.cpA] })
+      // ДС завершены: в одной ветке база допускает только одно незавершённое изменение (contracts_hierarchy_guard).
+      const D7 = seed.contract({ type: 'ds_extra', number: '1', status: 'completed', object: S.objA, parent: P7, request: R7 })
+      const D7b = seed.contract({ type: 'ds_vor', number: '2', status: 'completed', object: S.objA, parent: P7 })
+      const D7c = seed.contract({ type: 'ds_vor', number: '3', status: 'completed', object: S.objA, parent: D7 })
+      const upload = seed.file({ owner: R7, name: 'Документ заявки.docx', category: 'general' })
+      seed.file({ owner: P7, ownerType: 'contract', name: 'Договор 70.pdf' })
+
+      let pkg = await requestPackage(R7)
+      let corpus = pkg.corpusHash
+      let hash = pkg.hash
+      const check = async (what, { corpusChanges, hashChanges = corpusChanges }) => {
+        pkg = await requestPackage(R7)
+        const index = (await data.index()).body.requests.find((r) => r.id === R7)
+        assert.equal(index.corpusHash, pkg.corpusHash, `${what}: индекс и пакет`)
+        if (corpusChanges) assert.notEqual(pkg.corpusHash, corpus, `${what}: corpusHash должен смениться`)
+        else assert.equal(pkg.corpusHash, corpus, `${what}: corpusHash не должен смениться`)
+        if (hashChanges) assert.notEqual(pkg.hash, hash, `${what}: hash должен смениться`)
+        else assert.equal(pkg.hash, hash, `${what}: hash не должен смениться`)
+        corpus = pkg.corpusHash
+        hash = pkg.hash
+      }
+
+      // Не меняют корпус.
+      seed.updateRequest(R7, { notes: 'правка карточки' })
+      await check('поле карточки', { corpusChanges: false, hashChanges: true })
+      seed.message({ request: R7, at: '2026-12-11T08:00:00Z', authorName: 'Юрист', body: 'Сообщение без вложений' })
+      await check('сообщение без вложений', { corpusChanges: false, hashChanges: true })
+      db.sql(`update public.s3_documents set notes = 'описание файла' where id = '${upload}'`)
+      await check('описание файла', { corpusChanges: false, hashChanges: true })
+      db.sql(`update public.s3_documents set doc_category = 'other' where id = '${upload}'`)
+      await check('смена категории внутри «прочих»', { corpusChanges: false, hashChanges: true })
+      db.sql(`update public.doc_check_requests set object_id = '${S.objB}' where id = '${R7}'`)
+      await check('переезд папки заявки (объект)', { corpusChanges: false, hashChanges: true })
+      seed.setContract(P7, { number: '70-26/1' })
+      await check('реквизиты записи реестра', { corpusChanges: false, hashChanges: false })
+      seed.file({ owner: D7b, ownerType: 'contract', name: 'Соседняя ДС.pdf' })
+      await check('файл ДС той же семьи вне цепочки', { corpusChanges: false, hashChanges: false })
+      seed.file({ owner: D7c, ownerType: 'contract', name: 'ДС ниже по цепочке.pdf' })
+      await check('файл ДС ниже записи заявки', { corpusChanges: false, hashChanges: false })
+      const draft = seed.file({ owner: R7, name: 'черновик.png', category: 'doc_check_chat', mime: 'image/png' })
+      await check('черновик обсуждения', { corpusChanges: false, hashChanges: false })
+
+      // Меняют корпус (а с ним и hash пакета заявки).
+      seed.message({ request: R7, at: '2026-12-12T08:00:00Z', authorName: 'Юрист', body: 'С вложением', files: [draft] })
+      await check('черновик опубликован вложением сообщения', { corpusChanges: true })
+      const second = seed.file({ owner: R7, name: 'Второй.docx', category: 'general' })
+      await check('новый файл заявки', { corpusChanges: true })
+      seed.renameFile(second, 'Второй (новое имя).docx')
+      await check('переименование', { corpusChanges: true })
+      db.sql(`update public.s3_documents set doc_category = 'doc_check_concept_agreement' where id = '${second}'`)
+      await check('перенос в «Понятийное соглашение»', { corpusChanges: true })
+      seed.setSha256(second, fakeSha('f'))
+      await check('появление sha256 (Р8)', { corpusChanges: true })
+      db.sql(`update public.s3_documents set size_bytes = 9999 where id = '${second}'`)
+      await check('смена размера', { corpusChanges: true })
+      const chainFile = seed.file({ owner: P7, ownerType: 'contract', name: 'Новый файл договора.pdf' })
+      await check('новый файл записи цепочки (основной договор)', { corpusChanges: true })
+      seed.file({ owner: D7, ownerType: 'contract', name: 'Файл ДС заявки.pdf' })
+      await check('новый файл записи заявки', { corpusChanges: true })
+      db.sql(`delete from public.s3_documents where id = '${chainFile}'`)
+      await check('удалён файл записи цепочки', { corpusChanges: true })
+      db.sql(`delete from public.s3_documents where id = '${second}'`)
+      await check('удалён файл заявки', { corpusChanges: true })
+      // Без родителя ДС база не сохранит (contracts_hierarchy_guard): связь снята в обход триггеров, как у испорченных данных.
+      db.sql(`alter table public.contracts disable trigger user; update public.contracts set parent_contract_id = null, root_contract_id = null where id = '${D7}';
+        alter table public.contracts enable trigger user`)
+      await check('цепочка оборвана (у записи заявки нет родителя)', { corpusChanges: true })
+      db.sql(`alter table public.contracts disable trigger user; update public.contracts set doc_check_request_id = null where id = '${D7}';
+        alter table public.contracts enable trigger user`)
+      await check('у заявки больше нет записи реестра', { corpusChanges: true })
+      assert.equal(pkg.request.contractId, null)
+    })
+
+    it('пакет заявки: ровно два новых запроса (цепочка и её файлы) в том же снимке; индекс — без новых запросов', async () => {
+      const texts = []
+      await sdb.read(null, (tx) => buildRequestPackage({ query: (text, values) => { texts.push(text); return tx.query(text, values) } }, S.R1), { repeatableRead: true })
+      assert.equal(texts.filter((t) => /WITH RECURSIVE chain/.test(t)).length, 1)
+      assert.equal(texts.filter((t) => /s\.owner_id = ANY\(\$1::uuid\[\]\)/.test(t)).length, 1)
+      // Было 7: jit, заявки, сотрудники, шаги, сообщения, история, файлы.
+      assert.equal(texts.length, 9, texts.join('\n---\n'))
+      const index = []
+      await sdb.read(null, (tx) => buildIndex({ query: (text, values) => { index.push(text); return tx.query(text, values) } }), { repeatableRead: true })
+      assert.ok(index.every((t) => !/WITH RECURSIVE/.test(t)), 'индекс не читает цепочки отдельными запросами')
+      // Нет заявки — запросов цепочки нет.
+      const none = []
+      await sdb.read(null, (tx) => buildRequestPackage({ query: (text, values) => { none.push(text); return tx.query(text, values) } }, db.uuid('req', 0xdead)), { repeatableRead: true })
+      assert.ok(none.every((t) => !/WITH RECURSIVE chain/.test(t)))
+    })
+
+    it('цепочка в базе: петля, запись вне охвата и предел 64 — как у индекса', async () => {
+      // Петля: P8 ← D8 (из заявки R8) и P8.parent = D8 (связь задана в обход триггеров базы: так данные могли испортиться).
+      const R8 = seed.request({ type: 'ds' })
+      const P8 = seed.contract({ type: 'dp', number: '80-26' })
+      const D8 = seed.contract({ type: 'ds_extra', number: '1', status: 'completed', parent: P8, request: R8 })
+      seed.file({ owner: P8, ownerType: 'contract', name: 'Петля P8.pdf' })
+      seed.file({ owner: D8, ownerType: 'contract', name: 'Петля D8.pdf' })
+      db.sql(`alter table public.contracts disable trigger user; update public.contracts set parent_contract_id = '${D8}', root_contract_id = '${P8}' where id = '${P8}'; alter table public.contracts enable trigger user`)
+      const pkg8 = await requestPackage(R8)
+      const item8 = (await data.index()).body.requests.find((r) => r.id === R8)
+      assert.equal(item8.corpusHash, pkg8.corpusHash, 'петля: индекс и пакет совпадают')
+      assert.equal(pkg8.corpusHash, corpusHashOf({ schema: 1, files: [
+        ...pkg8.files.map(() => assert.fail('у R8 нет своих файлов')),
+        ...[[D8, (await contractPackage(D8)).files], [P8, (await contractPackage(P8)).files]]
+          .flatMap(([recordId, files]) => files.map((f) => ({ section: 'registry', recordId, id: f.id, name: f.name, size: f.size, sha256: f.sha256 })))
+          .sort((a, b) => (a.recordId < b.recordId ? -1 : a.recordId > b.recordId ? 1 : a.id < b.id ? -1 : 1)),
+      ] }), 'петля: в корпусе обе записи по одному разу')
+
+      // Родитель вне охвата: у D10 (из заявки R10) родитель — договор Q10 без заявок, а корень D10 пуст (тоже в обход триггеров): семья Q10
+      // вне охвата, его файл в корпус не входит.
+      const R10 = seed.request({ type: 'ds' })
+      const Q10 = seed.contract({ type: 'dp', number: '100-26' })
+      const D10 = seed.contract({ type: 'ds_extra', number: '1', status: 'completed', parent: Q10, request: R10 })
+      seed.file({ owner: Q10, ownerType: 'contract', name: 'Вне охвата.pdf' })
+      seed.file({ owner: D10, ownerType: 'contract', name: 'ДС 10.pdf' })
+      db.sql(`alter table public.contracts disable trigger user; update public.contracts set root_contract_id = null where id = '${D10}'; alter table public.contracts enable trigger user`)
+      assert.equal(await contractPackage(Q10), null, 'условие теста: Q10 вне охвата')
+      const pkg10 = await requestPackage(R10)
+      assert.equal((await data.index()).body.requests.find((r) => r.id === R10).corpusHash, pkg10.corpusHash)
+      const files10 = (await contractPackage(D10)).files
+      assert.equal(pkg10.corpusHash, corpusHashOf({ schema: 1, files: files10.map((f) => ({ section: 'registry', recordId: D10, id: f.id, name: f.name, size: f.size, sha256: f.sha256 })) }))
+
+      // Длинная цепочка: 70 записей, каждая — родитель следующей; заявка у последней. В корпус входят 64 записи.
+      const R9 = seed.request({ type: 'ds' })
+      const ids = []
+      for (let i = 0; i < 70; i += 1) {
+        const id = seed.contract({ type: i === 0 ? 'dp' : 'ds_vor', number: String(i), status: i === 0 ? 'in_work' : 'completed', parent: ids[i - 1] ?? null, request: i === 69 ? R9 : null })
+        seed.file({ owner: id, ownerType: 'contract', name: `Звено ${i}.pdf` })
+        ids.push(id)
+      }
+      const pkg9 = await requestPackage(R9)
+      const item9 = (await data.index()).body.requests.find((r) => r.id === R9)
+      assert.equal(item9.corpusHash, pkg9.corpusHash, 'длинная цепочка: индекс и пакет совпадают')
+      const { contractOf } = await asOnPc()
+      const corpus9 = corpusFromPackages(reread(pkg9), contractOf)
+      assert.equal(new Set(corpus9.files.map((f) => f.recordId)).size, 64)
+      assert.equal(corpusHashOf(corpus9), pkg9.corpusHash)
+      assert.equal(corpusHashOf(corpusFromPackages(reread(pkg8), contractOf)), pkg8.corpusHash)
     })
   })
 

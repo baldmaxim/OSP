@@ -19,6 +19,7 @@ export const requestLink = (id) => `${PORTAL_URL}/doc-check-requests?request=${i
 export const contractLink = (displayId) => `${PORTAL_URL}/contracts/registry?id=${displayId}`
 
 const STATUS_LABELS = {
+  no_iv_visa: 'Нет визы ИВ',
   new: 'Новые заявки',
   in_progress: 'В работе',
   edo: 'Выгрузка по ЭДО',

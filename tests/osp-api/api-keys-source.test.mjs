@@ -340,3 +340,20 @@ describe('ключ API из настроек сервера при сбое пр
     }
   })
 })
+
+// Журнал вызовов в админке (src/utils/apiKeys.js) подписывает каждый вызов выгрузки заявок (DOC_REVIEW_CALLS) и каждую причину, которую
+// пишут маршруты выгрузки (routes/docReview.js, lib/docReviewGuard.js): новый вызов или причина без подписи показались бы кодом.
+describe('подписи вызовов и причин выгрузки заявок в журнале вызовов', () => {
+  it('каждый вызов doc_review:* и каждая причина маршрутов выгрузки имеют подпись', async () => {
+    const { DOC_REVIEW_CALLS, callResource } = await import(path.join(ROOT, 'server', 'osp-api', 'src', 'lib', 'docReviewGuard.js'))
+    const { CALL_RESOURCES, CALL_REASONS } = await import(path.join(ROOT, 'src', 'utils', 'apiKeys.js'))
+    assert.ok(DOC_REVIEW_CALLS.includes('processing_put') && DOC_REVIEW_CALLS.includes('processing_get') && DOC_REVIEW_CALLS.includes('processing_list'))
+    for (const call of DOC_REVIEW_CALLS) assert.ok(CALL_RESOURCES[callResource(call)], `нет подписи вызова ${callResource(call)}`)
+    const code = ['routes/docReview.js', 'lib/docReviewGuard.js'].map((f) => fs.readFileSync(path.join(ROOT, 'server', 'osp-api', 'src', f), 'utf8')).join('\n')
+    const reasons = new Set([...code.matchAll(/reason: '([a-z_]+)'/g)].map((m) => m[1]))
+    for (const r of ['bad_param', 'not_found', 'read_only', 'schema_missing', 'key_changed', 'processing_conflict', 'processing_stale']) {
+      assert.ok(reasons.has(r), `маршруты выгрузки пишут причину ${r}`)
+    }
+    for (const r of reasons) assert.ok(CALL_REASONS[r], `нет подписи причины ${r}`)
+  })
+})

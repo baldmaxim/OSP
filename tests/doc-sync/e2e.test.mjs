@@ -2,7 +2,8 @@
 // Всё настоящее, кроме хранилища файлов:
 //   • приложение osp-api (buildApp, config.docReview.enabled = true), слушает 127.0.0.1:<случайный порт>;
 //   • тестовая база выгрузки (tests/osp-api/lib/doc-review-db.mjs: Docker PostgreSQL 17, настоящие миграции заявок и реестра) и таблицы
-//     ключей из настоящих миграций 20261111, 20270320 и 20270327; ключ выпускает настоящее хранилище ключей (раздел doc_review);
+//     ключей и журнала обработки ИИ из настоящих миграций 20261111, 20270320, 20270327 и 20270406; ключ выпускает настоящее хранилище
+//     ключей (раздел doc_review);
 //   • поддельное хранилище S3 (tests/doc-sync/lib/fake-s3.mjs) со счётчиком вызовов и внедрением обрыва посреди тела;
 //   • настоящий цикл программы clients/doc-sync (runOnce/runLoop: клиент API, буфер, раскладка, шаг 0, очередь ИИ) во временную папку;
 //     ключ — внедряемое хранилище секрета, адрес — http://127.0.0.1:<порт>.
@@ -14,6 +15,9 @@
 //   5. обрыв посреди тела: следующий цикл докачивает (Range, If-Range, 206), байты равны SHA-256 из пакета, нет дублей и .part;
 //   6. изменение связи с реестром: хеши меняются, карточки и раздел 5 обновляются без повторных скачиваний;
 //   7. отзыв ключа: 401 OSP_API_KEY_REVOKED, опрос остановлен (status.json), данные не тронуты.
+// Поле corpusHash (журнал обработки ИИ): программа 1.0.0 его не использует, но принимает вместе с пакетом заявки. Каждая проверка хешей
+// (assertHashes) сверяет у каждой заявки corpusHash индекса, пакета с сервера и принятого в буфер пакета, а также пересчёт «как на ПК»
+// из пакета заявки и пакетов записей реестра в буфере (docReviewCorpus.js, corpusFromPackages).
 // Нужны зависимости сервера и PostgreSQL 17 (Docker: PG_TEST_MODE=docker). Без них файл пропускается — это не прохождение.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -23,6 +27,7 @@ import path from 'node:path'
 import { startDocReviewDb, docReviewDbSkip, ROOT, SERVER } from '../osp-api/lib/doc-review-db.mjs'
 import { SECRET, projectKey } from '../osp-api/lib/tokens.mjs'
 import { stateHash as serverStateHash, etagOf as serverEtagOf } from '../../server/osp-api/src/lib/docReviewHash.js'
+import { corpusFromPackages, corpusHashOf } from '../../server/osp-api/src/lib/docReviewCorpus.js'
 import { stateHash as clientStateHash, etagOf as clientEtagOf } from '../../clients/doc-sync/lib/hash.js'
 import { resolvePaths } from '../../clients/doc-sync/lib/config.js'
 import { EXIT, runLoop, runOnce } from '../../clients/doc-sync/lib/runner.js'
@@ -133,6 +138,21 @@ describe('Сквозной прогон: настоящий osp-api, насто�
         assert.equal(serverStateHash(entity.package), item.hash, `${kind} ${item.id}: серверная функция хеша от принятого пакета`)
       }
     }
+    // corpusHash заявок: индекс, пакет с сервера и принятый в буфер пакет — одно значение, оно же получается пересчётом «как на ПК».
+    // У записей реестра поля нет ни в индексе, ни в пакете.
+    const contractOnPc = (id) => (fs.existsSync(path.join(syncDir(), 'entities', `contract-${id}.json`)) ? entityOf('contract', id).package : null)
+    for (const item of server.body.requests) {
+      const entity = entityOf('request', item.id)
+      const pkg = await app.docReviewData.requestPackage(item.id)
+      assert.match(item.corpusHash, /^[0-9a-f]{64}$/, `заявка ${item.id}: corpusHash индекса — 64 знака в нижнем регистре`)
+      assert.equal(pkg.corpusHash, item.corpusHash, `заявка ${item.id}: corpusHash пакета = corpusHash индекса`)
+      assert.equal(entity.package.corpusHash, item.corpusHash, `заявка ${item.id}: corpusHash принятого в буфер пакета = corpusHash элемента GET /index`)
+      assert.equal(corpusHashOf(corpusFromPackages(entity.package, contractOnPc)), item.corpusHash, `заявка ${item.id}: пересчёт «как на ПК» из буфера`)
+      assert.ok(!('corpusHash' in entity.package.request), `заявка ${item.id}: поле лежит вне request (иначе сработал бы триггер card)`)
+    }
+    for (const item of server.body.contracts) {
+      assert.ok(!('corpusHash' in item) && !('corpusHash' in entityOf('contract', item.id).package), `запись ${item.id}: corpusHash у записей реестра не отдаётся`)
+    }
     return server.body
   }
 
@@ -155,9 +175,12 @@ describe('Сквозной прогон: настоящий osp-api, насто�
     const { DEFAULT_LIMITS } = await import(path.join(SERVER, 'src', 'lib', 'limits.js'))
     db = await startDocReviewDb()
     sdb = await db.serverDb()
-    for (const file of ['20261111_api_keys.sql', '20270320_estimat_api_key_scope.sql', '20270327_api_keys_doc_review.sql']) {
+    // 20270406 — журнал обработки ИИ по хешу корпуса: программа 1.0.0 его не читает и не пишет, а corpusHash считается без этой таблицы;
+    // миграция входит в стенд, чтобы база была такой же, как после выкладки (методы журнала работают на ней, на прежних сценариях — без записей).
+    for (const file of ['20261111_api_keys.sql', '20270320_estimat_api_key_scope.sql', '20270327_api_keys_doc_review.sql', '20270406_doc_check_request_processing.sql']) {
       db.sql(fs.readFileSync(path.join(ROOT, 'migration', 'yandex', file), 'utf8'))
     }
+    assert.equal(db.sql(`SELECT to_regclass('osp_private.doc_check_request_processing')`).trim(), 'osp_private.doc_check_request_processing', 'миграция 20270406 применена в стенде')
     // Заготовка схемы даёт s3_documents только служебное правило по строкам; в проде файлы заявки видит и пишет вошедший сотрудник
     // (права проверяют триггеры s3_documents_doc_check_guard и сообщения). Здесь — то же правило для вошедшего: иначе триггер
     // сообщения не увидит вложение, а сотрудник не сможет заменить файл через настоящие триггеры истории.

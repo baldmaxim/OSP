@@ -814,7 +814,7 @@ describe('site.conf: у каждого location ^~ /api — защиты /api/ (
     const onlyApi = [...api].filter((s) => !doc.has(s)).sort()
     const onlyDoc = [...doc].filter((s) => !api.has(s)).sort()
     assert.deepEqual(onlyApi, ['client_max_body_size 2m', 'limit_req zone=osp_api burst=40 nodelay'], 'есть в /api/, нет в выгрузке')
-    assert.deepEqual(onlyDoc, ['client_max_body_size 1k', 'gzip off', 'limit_req zone=osp_doc_review burst=100 nodelay', 'proxy_buffering off',
+    assert.deepEqual(onlyDoc, ['client_max_body_size 4k', 'gzip off', 'limit_req zone=osp_doc_review burst=100 nodelay', 'proxy_buffering off',
       'proxy_hide_header X-Content-Type-Options', 'proxy_max_temp_file_size 0', 'send_timeout 120s'].sort(), 'есть в выгрузке, нет в /api/')
     // Срок ожидания первого байта — как у /api/ (180 с): до него osp-api делает запросы к базе и два вызова хранилища с повторами SDK, и он
     // меньше срока общего nginx сервера (185 с, deploy/docker/infra-nginx/site.conf.template).

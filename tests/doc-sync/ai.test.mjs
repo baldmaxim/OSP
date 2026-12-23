@@ -14,8 +14,9 @@ import { defaultConfig, resolvePaths } from '../../clients/doc-sync/lib/config.j
 import { EXIT, runLoop, runOnce } from '../../clients/doc-sync/lib/runner.js'
 import { createMemorySecretStore, powerShellArgs } from '../../clients/doc-sync/lib/secret.js'
 import { AbortedError } from '../../clients/doc-sync/lib/util.js'
-import { baseConfig, fakeSleep, makeDirs, memoryLog, readAllFiles, storedFile } from './lib/helpers.mjs'
-import { TEST_KEY, startFakeApi, uuid } from './lib/fake-api.mjs'
+import { baseConfig, fakeSleep, makeDirs, memoryLog, readAllFiles, storedFile, treeOf } from './lib/helpers.mjs'
+import { TEST_KEY, sha256, startFakeApi, uuid } from './lib/fake-api.mjs'
+import { corpusFromPackages, corpusHashOf } from '../../server/osp-api/src/lib/docReviewCorpus.js'
 
 const HOUR = 3600 * 1000
 const AI_DEFAULTS = defaultConfig().ai
@@ -500,6 +501,141 @@ describe('ИИ: очередь и запуск в программе', () => {
       assert.ok(events.includes('ai_queue_unreadable'))
       assert.ok(events.includes('ai_queue_write_failed'))
     })
+  })
+
+  // ── Совместимость с полем corpusHash (T8) ───────────────────────────────────────────────────────────────────────────
+  // Сервер журнала обработки ИИ отдаёт у пакета заявки верхнее поле `corpusHash` (вне `request`, но внутри `hash`) и в элементе индекса.
+  // Программа 1.0.0 его не использует и не меняется (решение Р1): сверяется текущее поведение — что поле не вызывает ни скачиваний,
+  // ни переписывания карточки, ни постановки в очередь ИИ. Фальшивый API считает хеши эталонным модулем сервера (fake-api: enableCorpusHash).
+
+  describe('сервер с полем corpusHash (T8)', () => {
+    const REQUEST_DIR = ['ЖК Тестовый', 'ООО «Тест»', 'ID 1051 — ДС']
+    const ROOT_RECORD = 'ДП № 134 от 10.12.2026 (ID 134)'
+    const CHILD_RECORD = 'ДС № 2168 от 10.12.2026 (ID 2168)'
+    const SECTION5 = '5. Основания и согласования'
+    const ALL_TRIGGERS = ['files', 'messages', 'card', 'history']
+    const items = () => (fs.existsSync(queueFile()) ? queueOnDisk().items : [])
+    const entityOf = (kind, id) => JSON.parse(fs.readFileSync(path.join(dirs.root, '.sync', 'entities', `${kind}-${id}.json`), 'utf8'))
+    const storedIndex = () => JSON.parse(fs.readFileSync(path.join(dirs.root, '.sync', 'index.json'), 'utf8'))
+    const requestPath = (...parts) => path.join(dirs.root, ...REQUEST_DIR, ...parts)
+    const cardPath = () => requestPath('0. Карточка заявки.md')
+    // Слепок архива (без .sync): имя → SHA-256 содержимого.
+    const snapshot = () => Object.fromEntries(treeOf(dirs.root).map((rel) => [rel, sha256(fs.readFileSync(path.join(dirs.root, ...rel.split('/'))))]))
+    // corpusHash «как на ПК»: из пакета заявки и пакетов записей реестра, какими их отдал сервер.
+    const corpusOnPc = (id) => corpusFromPackages(api.packageOf('request', id), (cid) => api.packageOf('contract', cid))
+    const calledPaths = () => api.calls.map((c) => c.path.slice(c.path.indexOf('/v1') + 3)).filter((p) => !p.startsWith('/index'))
+
+    // Основной договор (ДП, файл) ← запись заявки (ДС, файл); заявка 1051 «в работе» с файлом и сообщением; заявка 1052 «новая» с файлом.
+    const seedChain = () => {
+      const rootFile = storedFile(api, { n: 61, name: 'Договор подряда.pdf', content: 'ТЕКСТ ДОГОВОРА' })
+      const childFile = storedFile(api, { n: 62, name: 'ДС № 2168.pdf', content: 'ТЕКСТ ДС' })
+      const root = api.addContract({ n: 134, type: 'dp', files: [rootFile] })
+      const child = api.addContract({ n: 2168, type: 'ds_extra', parentId: root, rootId: root, files: [childFile] })
+      const first = api.addRequest({ n: 1051, status: 'in_progress', contractId: child })
+      api.patchContract(child, (pkg) => { pkg.contract.requestId = first })
+      addFile(first, 1)
+      addMessage(first, 1)
+      const second = api.addRequest({ n: 1052, status: 'new' })
+      addFile(second, 2)
+      return { root, child, first, second }
+    }
+
+    it('(а) сервер начал отдавать corpusHash: у всех заявок сменился hash — пакеты перечитаны, файлы не качаются, карточка не тронута, очередь ИИ пуста даже при включённых card и history', async () => {
+      withAi({ triggers: ALL_TRIGGERS })
+      const ids = seedChain()
+      assert.equal((await runOnce(base)).exitCode, EXIT.OK, 'исходная выгрузка до выкладки сервера')
+      assert.deepEqual(items(), [])
+      const staleHash = { [ids.first]: entityOf('request', ids.first).hash, [ids.second]: entityOf('request', ids.second).hash }
+      assert.ok(!('corpusHash' in entityOf('request', ids.first).package), 'условие теста: до выкладки поля в пакете нет')
+      const filesBefore = snapshot()
+      // Карточка — со старой отметкой времени: переписанный файл (даже тем же текстом) её бы сменил.
+      const cardBefore = fs.readFileSync(cardPath())
+      const old = new Date('2026-12-01T00:00:00.000Z')
+      fs.utimesSync(cardPath(), old, old)
+
+      api.enableCorpusHash(true)
+      for (const id of [ids.first, ids.second]) assert.notEqual(api.packageOf('request', id).hash, staleHash[id], 'условие теста: hash пакета сменился из-за нового поля')
+      api.resetCalls()
+      const out = await runOnce(base)
+
+      assert.equal(out.exitCode, EXIT.OK)
+      assert.equal(out.outcome, 'complete')
+      assert.deepEqual(out.result.errors, [])
+      assert.equal(out.result.counts.changed, 2, 'обе заявки перечитаны и приняты')
+      assert.equal(out.result.counts.accepted, 2)
+      assert.deepEqual(calledPaths().sort(), [`/requests/${ids.first}`, `/requests/${ids.second}`].sort(), 'пакеты записей реестра не менялись; файлы не запрашивались')
+      assert.equal(api.count('/files/'), 0, 'ни одного скачивания и ни одного HEAD')
+      // Буфер: принят пакет с новым полем, hash пересчитан, индекс — с corpusHash.
+      const index = storedIndex().index
+      for (const id of [ids.first, ids.second]) {
+        const entity = entityOf('request', id)
+        const served = api.packageOf('request', id)
+        assert.deepEqual(entity.package, served, 'пакет принят как получен')
+        assert.equal(entity.hash, served.hash)
+        assert.notEqual(entity.hash, staleHash[id])
+        assert.match(entity.package.corpusHash, /^[0-9a-f]{64}$/)
+        assert.equal(entity.package.corpusHash, corpusHashOf(corpusOnPc(id)), 'corpusHash сходится с пересчётом «как на ПК»')
+        assert.equal(index.requests.find((r) => r.id === id).corpusHash, entity.package.corpusHash, 'в индексе тот же corpusHash')
+      }
+      assert.deepEqual(index, api.index())
+      assert.equal(corpusOnPc(ids.first).files.filter((f) => f.section === 'registry').length, 2, 'условие теста: в корпус входят файлы обеих записей цепочки')
+      // Раскладка и карточка — байт в байт.
+      assert.deepEqual(Buffer.compare(fs.readFileSync(cardPath()), cardBefore), 0, '«0. Карточка заявки.md» не изменилась')
+      assert.equal(fs.statSync(cardPath()).mtimeMs, old.getTime(), 'и не переписывалась')
+      assert.deepEqual(snapshot(), filesBefore, 'в архиве ничего не изменилось')
+      // Очередь ИИ: триггер card не сработал (поле вне `request`), history и прочие тоже.
+      assert.deepEqual(items(), [])
+      assert.equal(status().ai.queue, 0)
+      // Повтор: индекс с corpusHash принят целиком, 304.
+      api.resetCalls()
+      assert.equal((await runOnce(base)).outcome, 'not_modified')
+      assert.deepEqual(calledPaths(), [])
+      // Контроль: с новым полем очередь работает — новое сообщение заявки ставит её в очередь.
+      addMessage(ids.first, 2)
+      assert.equal((await runOnce(base)).exitCode, EXIT.OK)
+      assert.deepEqual(items().map((i) => [i.requestId, i.reasons]), [[ids.first, ['messages']]])
+    })
+
+    for (const [label, which, folder] of [['основного договора цепочки', 'root', ROOT_RECORD], ['записи самой заявки', 'child', CHILD_RECORD]]) {
+      it(`(б) новый файл записи реестра из цепочки (${label}) меняет hash заявки: файл скачан в раздел 5, очередь ИИ не пополняется`, async () => {
+        withAi({ triggers: ALL_TRIGGERS })
+        api.enableCorpusHash(true)
+        const ids = seedChain()
+        assert.equal((await runOnce(base)).exitCode, EXIT.OK, 'исходная выгрузка')
+        assert.deepEqual(items(), [])
+        const before = entityOf('request', ids.first)
+        const untouched = entityOf('request', ids.second)
+        assert.equal(api.count('/files/'), 4, 'условие теста: исходная выгрузка скачала два файла заявок и два файла записей реестра')
+
+        const added = storedFile(api, { n: 70, name: 'Дополнительное соглашение.pdf', content: 'НОВЫЙ ФАЙЛ ЗАПИСИ' })
+        api.patchContract(ids[which], (pkg) => { pkg.files.push(added) })
+        const served = api.packageOf('request', ids.first)
+        assert.notEqual(served.corpusHash, before.package.corpusHash, 'условие теста: корпус другой')
+        assert.notEqual(served.hash, before.hash, 'условие теста: hash заявки сменился только из-за corpusHash')
+        for (const field of ['request', 'files', 'messages', 'history']) assert.deepEqual(served[field], before.package[field], `${field} заявки не менялся`)
+        api.resetCalls()
+
+        const out = await runOnce(base)
+        assert.equal(out.exitCode, EXIT.OK)
+        assert.equal(out.outcome, 'complete')
+        assert.deepEqual(out.result.errors, [])
+        assert.equal(out.result.counts.changed, 2, 'запись реестра и заявка')
+        assert.deepEqual(calledPaths().filter((p) => !p.startsWith('/files/')).sort(), [`/contracts/${ids[which]}`, `/requests/${ids.first}`].sort())
+        assert.equal(api.downloads(added.id), 1, 'новый файл скачан один раз')
+        assert.equal(fs.readFileSync(requestPath(SECTION5, folder, 'Дополнительное соглашение.pdf'), 'utf8'), 'НОВЫЙ ФАЙЛ ЗАПИСИ', 'и лежит в разделе 5 папки заявки')
+        assert.equal(api.downloads(ids.root), 0)
+        assert.equal(entityOf('request', ids.first).hash, served.hash, 'новый hash заявки принят')
+        assert.equal(entityOf('request', ids.first).package.corpusHash, corpusHashOf(corpusOnPc(ids.first)))
+        assert.deepEqual(entityOf('request', ids.second), untouched, 'соседняя заявка не тронута')
+        // Очередь ИИ: триггеры программы 1.0.0 — только файлы и сообщения самой заявки; запись реестра их не меняет.
+        assert.deepEqual(items(), [])
+        assert.equal(status().ai.queue, 0)
+        // Контроль: файл в самой заявке очередь пополняет.
+        addFile(ids.first, 5)
+        assert.equal((await runOnce(base)).exitCode, EXIT.OK)
+        assert.deepEqual(items().map((i) => [i.requestId, i.reasons]), [[ids.first, ['files']]])
+      })
+    }
   })
 
   // ── Очередь на диске ────────────────────────────────────────────────────────────────────────────────────────────────

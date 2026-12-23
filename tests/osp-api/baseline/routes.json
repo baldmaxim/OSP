@@ -583,10 +583,34 @@
   },
   {
     "method": "GET",
+    "url": "/api/doc-review/v1/processing",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: сводка журнала обработки ИИ по всем заявкам; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.10)",
+    "body": null
+  },
+  {
+    "method": "GET",
     "url": "/api/doc-review/v1/requests/:id",
     "kind": "apiKey",
     "require": null,
     "reason": "Выгрузка заявок ДП/ДС для программы на ПК: пакет заявки; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.3)",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-review/v1/requests/:id/processing",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС для программы на ПК: журнал обработки ИИ заявки по версиям корпуса; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», п. 4.10)",
+    "body": null
+  },
+  {
+    "method": "PUT",
+    "url": "/api/doc-review/v1/requests/:id/processing/:corpusHash",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Журнал обработки ИИ выгрузки заявок ДП/ДС: запись состояния обработки по хешу корпуса документов заявки в закрытый журнал; данные заявки не меняются; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.10)",
     "body": null
   },
   {

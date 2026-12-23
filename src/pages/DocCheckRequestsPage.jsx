@@ -12,7 +12,7 @@ import { panByDrag } from '../components/doccheck/boardGestures'
 import FilterDropdown from '../components/FilterDropdown'
 import IconTile from '../components/IconTile'
 import { IconFilter, IconObject, IconSearch, IconUser } from '../components/icons/ToolbarIcons'
-import { IconArchive, IconCalendar, IconRestore, IconTrash } from '../components/icons/ActionIcons'
+import { IconArchive, IconCalendar, IconEyeOff, IconRestore, IconTrash } from '../components/icons/ActionIcons'
 import { IconDocCheck } from '../components/icons/NavIcons'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { counterpartyNumbers } from '../utils/counterpartyFilters'
@@ -34,6 +34,7 @@ import {
   CLOSED_DOC_CHECK_STATUSES,
   NO_ASSIGNEE,
   NO_CARD_COUNTS,
+  NO_IV_VISA,
   assigneeIdsToSave,
   assigneeStaffOptions,
   cardTitle,
@@ -85,6 +86,12 @@ import './DocCheckRequestsPage.css'
 // переписке, «Согласование ПСДЦ», «прочитано» — в базе, у каждого своё.
 
 const VIEW_KEY = 'docCheckView'
+// «Скрыть «Нет визы ИВ»» (22.12.2026): выбор каждого — в его браузере; «Сбросить» его не снимает. Скрыто — заявок этой колонки
+// нет ни на доске (и самой колонки), ни в реестре.
+const HIDE_NO_VISA_KEY = 'docCheckHideNoIvVisa'
+const NO_VISA_LABEL = DOC_CHECK_STATUS_LABEL[NO_IV_VISA]
+const HIDDEN_NO_VISA = [NO_IV_VISA]
+const NO_HIDDEN = []
 const QUIET_RELOAD_MS = 30000
 
 function readStored(key, fallback) {
@@ -163,6 +170,7 @@ export default function DocCheckRequestsPage() {
   const [filterTypes, setFilterTypes] = useState([])
   const [filterAssignees, setFilterAssignees] = useState([])
   const [filterDeadline, setFilterDeadline] = useState('')
+  const [hideNoVisa, setHideNoVisa] = useState(() => readStored(HIDE_NO_VISA_KEY, false) === true)
 
   const [formFor, setFormFor] = useState(null)   // { request, status } | null
   // Кому всплывает большое окно о новой заявке на заключение ДП (DpRequestAlert) — список ведёт администратор; до 19.11.2026 —
@@ -172,6 +180,7 @@ export default function DocCheckRequestsPage() {
   const [detailRefresh, setDetailRefresh] = useState(0)
 
   useEffect(() => { writeStored(VIEW_KEY, view) }, [view])
+  useEffect(() => { writeStored(HIDE_NO_VISA_KEY, hideNoVisa) }, [hideNoVisa])
 
   // Имя в истории — и «кто удалил» в «Удалённых»: без ФИО в профиле — почта, а не безликое «Пользователь».
   const author = userProfile?.full_name || user?.email || 'Пользователь'
@@ -600,6 +609,7 @@ export default function DocCheckRequestsPage() {
     const q = search.trim().toLowerCase()
     const byNumber = requestNumberQuery(q)
     return inMode.filter(r => {
+      if (hideNoVisa && r.status === NO_IV_VISA) return false
       if (filterObjectIds.length && !filterObjectIds.includes(r.object_id)) return false
       if (filterCounterpartyIds.length && !filterCounterpartyIds.includes(r.counterparty_id)) return false
       if (filterTypes.length && !filterTypes.includes(r.doc_type)) return false
@@ -615,7 +625,7 @@ export default function DocCheckRequestsPage() {
       ].some(v => (v || '').toLowerCase().includes(q))
     })
   }, [inMode, search, filterObjectIds, filterCounterpartyIds, filterTypes, filterAssignees,
-    filterDeadline, employees])
+    filterDeadline, employees, hideNoVisa])
 
   // Реестр — в порядке колонок доски, внутри колонки — как на доске; удалённые — сначала последние.
   const listRows = useMemo(() => {
@@ -668,6 +678,8 @@ export default function DocCheckRequestsPage() {
   const activeFilters = [filterObjectIds, filterCounterpartyIds, filterTypes, filterAssignees]
     .filter(list => list.length > 0).length + (filterDeadline ? 1 : 0)
   const hasFilters = activeFilters > 0 || search.trim() !== ''
+  // На кнопке «Фильтры» телефона считается и «Скрыть «Нет визы ИВ»» (сама кнопка — в той же панели), хоть «Сбросить» его не снимает.
+  const filtersBadge = activeFilters + (hideNoVisa ? 1 : 0)
   const resetFilters = () => {
     setSearch(''); setFilterObjectIds([]); setFilterCounterpartyIds([]); setFilterTypes([])
     setFilterAssignees([]); setFilterDeadline('')
@@ -675,6 +687,11 @@ export default function DocCheckRequestsPage() {
   const deletedCount = requests.filter(r => r.deleted_at).length
   const archivedCount = requests.filter(r => !r.deleted_at && r.archived_at).length
   const showBoard = view === 'board' && mode === 'active'
+  // Сколько заявок прячет «Скрыть «Нет визы ИВ»» в этом виде (с учётом остальных фильтров не считаем: подсказка — о колонке).
+  const hiddenNoVisa = hideNoVisa ? inMode.filter(r => r.status === NO_IV_VISA).length : 0
+  const noVisaHint = hideNoVisa
+    ? `Колонка «${NO_VISA_LABEL}» скрыта${hiddenNoVisa ? ` (заявок: ${hiddenNoVisa})` : ''}. Нажмите, чтобы показать`
+    : `Скрыть колонку «${NO_VISA_LABEL}» на доске и её заявки в реестре`
 
   // Шапка над доской (название, поиск, фильтры) тоже двигает доску: нажать мышью на свободное место и вести влево-вправо
   // (11.11.2026, просьба пользователя). Кнопки, поля и списки работают как обычно. Тот же жест, что на самой доске.
@@ -896,7 +913,7 @@ export default function DocCheckRequestsPage() {
               className={`dc-mode-toggle dc-filters-btn${filtersOpen ? ' is-active' : ''}`}
               aria-expanded={filtersOpen}
               onClick={() => setFiltersOpen(o => !o)}
-            ><IconFilter size={15} />Фильтры{activeFilters > 0 ? ` (${activeFilters})` : ''}</button>
+            ><IconFilter size={15} />Фильтры{filtersBadge > 0 ? ` (${filtersBadge})` : ''}</button>
           )}
           {canEdit('admin') && (
             <button
@@ -973,6 +990,13 @@ export default function DocCheckRequestsPage() {
           value={filterTypes} onChange={setFilterTypes}
           options={DOC_TYPES.map(t => ({ value: t.value, label: t.option }))}
         />
+        <button
+          type="button"
+          className={`dc-mode-toggle dc-hide-col${hideNoVisa ? ' is-active' : ''}`}
+          aria-pressed={hideNoVisa}
+          title={noVisaHint}
+          onClick={() => setHideNoVisa(v => !v)}
+        ><IconEyeOff size={15} />Скрыть «{NO_VISA_LABEL}»{hiddenNoVisa > 0 ? ` (${hiddenNoVisa})` : ''}</button>
         {hasFilters && (
           <button type="button" className="dc-reset" onClick={resetFilters}>Сбросить</button>
         )}
@@ -994,6 +1018,7 @@ export default function DocCheckRequestsPage() {
           canEdit={canEditSection}
           addOnly={createOnly ? 'new' : null}
           hasBoardFields={hasBoardFields}
+          hiddenStatuses={hideNoVisa ? HIDDEN_NO_VISA : NO_HIDDEN}
           onOpen={setDetailId}
           onMove={actions.onMove}
           onAdd={actions.onAdd}
@@ -1003,7 +1028,7 @@ export default function DocCheckRequestsPage() {
         />
       ) : visible.length === 0 ? (
         <div className="dc-empty">
-          {hasFilters && inMode.length > 0 ? 'Ничего не найдено — попробуйте изменить фильтры'
+          {(hasFilters || hiddenNoVisa > 0) && inMode.length > 0 ? 'Ничего не найдено — попробуйте изменить фильтры'
             : mode === 'deleted' ? 'Удалённых заявок нет'
               : mode === 'archive' ? 'В архиве пусто'
                 : scopeIds.length ? 'По вашим объектам заявок пока нет.'

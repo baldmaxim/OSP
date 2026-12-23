@@ -11,7 +11,8 @@ import { ESTIMAT_LIST_URL, ESTIMAT_ATTACH_URL, ESTIMAT_LIST_REASON, ESTIMAT_ATTA
 import {
   DOC_REVIEW_ME_URL, DOC_REVIEW_INDEX_URL, DOC_REVIEW_REQUEST_URL, DOC_REVIEW_CONTRACT_URL, DOC_REVIEW_FILE_URL,
   DOC_REVIEW_ME_REASON, DOC_REVIEW_INDEX_REASON, DOC_REVIEW_REQUEST_REASON, DOC_REVIEW_CONTRACT_REASON, DOC_REVIEW_FILE_REASON,
-  DOC_REVIEW_FILE_HEAD_REASON,
+  DOC_REVIEW_FILE_HEAD_REASON, DOC_REVIEW_PROCESSING_PUT_URL, DOC_REVIEW_PROCESSING_GET_URL, DOC_REVIEW_PROCESSING_LIST_URL,
+  DOC_REVIEW_PROCESSING_PUT_REASON, DOC_REVIEW_PROCESSING_GET_REASON, DOC_REVIEW_PROCESSING_LIST_REASON,
 } from './routes/docReview.js'
 import {
   COUNTERPARTIES_LIST_URL, COUNTERPARTIES_ME_URL, COUNTERPARTIES_CARD_URL, COUNTERPARTIES_FOCUS_URL,
@@ -36,6 +37,11 @@ export const OPEN_ROUTES = [
   // выгрузки с HEAD: клиент проверяет размер и ETag, не читая объект.
   { method: 'GET', url: DOC_REVIEW_FILE_URL, kind: 'apiKey', reason: DOC_REVIEW_FILE_REASON },
   { method: 'HEAD', url: DOC_REVIEW_FILE_URL, kind: 'apiKey', reason: DOC_REVIEW_FILE_HEAD_REASON },
+  // Журнал обработки ИИ корпуса документов заявки (ТЗ, п. 4.10): PUT пишет только закрытый журнал (osp_private.doc_check_request_processing),
+  // данные заявки не меняются; GET — чтение журнала заявки и сводки.
+  { method: 'PUT', url: DOC_REVIEW_PROCESSING_PUT_URL, kind: 'apiKey', reason: DOC_REVIEW_PROCESSING_PUT_REASON },
+  { method: 'GET', url: DOC_REVIEW_PROCESSING_GET_URL, kind: 'apiKey', reason: DOC_REVIEW_PROCESSING_GET_REASON },
+  { method: 'GET', url: DOC_REVIEW_PROCESSING_LIST_URL, kind: 'apiKey', reason: DOC_REVIEW_PROCESSING_LIST_REASON },
   // Внешний API «Контрагенты» (этап 2 «Контур.Фокус»): ключ API портала семейства counterparties только в заголовке X-API-Key;
   // чтение (четыре GET) и загрузка выгрузки (POST /imports, GET /imports/:jobId — ниже); данные — своя база нового портала, поэтому на старом портале (Supabase) адресов нет.
   { method: 'GET', url: COUNTERPARTIES_LIST_URL, kind: 'apiKey', reason: COUNTERPARTIES_LIST_REASON, newPortalOnly: true },

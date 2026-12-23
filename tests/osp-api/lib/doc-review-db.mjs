@@ -113,7 +113,7 @@ CREATE TABLE public.doc_check_requests (
   counterparty_id uuid REFERENCES public.counterparties(id) ON DELETE SET NULL,
   doc_type text NOT NULL CHECK (doc_type IN ('dp', 'ds')),
   doc_number text, doc_date date,
-  status text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan')),
+  status text NOT NULL DEFAULT 'new' CHECK (status IN ('no_iv_visa', 'new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan')),
   notes text, sort_order integer NOT NULL DEFAULT 0, deleted_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), created_by_name text);
 ${policy('public.doc_check_requests')}
