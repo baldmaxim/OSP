@@ -154,6 +154,40 @@ export function contractorReadColumnsProblem(allow, table, params) {
   return closed ? `permission denied for column ${closed} of table ${table}` : null
 }
 
+// Адрес шлюз и PostgREST должны читать одинаково — иначе проверки прав и колонок видят не тот запрос, что уйдёт в базу. → текст отказа | null.
+//   «;» — для PostgREST тоже разделитель параметров, для URLSearchParams — нет;
+//   «#» — построитель адреса к PostgREST (new URL) считает всё дальше якорем и отрезает: пропал бы, например, select, и ушли бы все колонки;
+//   «\» — PostgREST читает «"og\rn"» как имя ogrn, проверки по словам его не находят. Запрещена там, где стоят имена: в названии параметра,
+//   order, columns и on_conflict. В значениях условий это обычный символ.
+// Построитель запросов портала кодирует «;» и «#» как %3B и %23.
+const NAME_VALUES = new Set(['order', 'columns', 'on_conflict'])
+export function addressProblem(rawQuery) {
+  for (const ch of [';', '#']) if (rawQuery.includes(ch)) return `Недопустимый символ «${ch}» в параметрах запроса`
+  for (const [key, value] of new URLSearchParams(rawQuery)) {
+    if (key.includes('\\') || (NAME_VALUES.has(key.split('.').pop()) && value.includes('\\'))) return 'Недопустимый символ «\\» в именах параметров запроса'
+  }
+  return null
+}
+
+// Защищённая колонка как поле условия or / and. Поле PostgREST читает после «(» или «,» и перед «.» или «->» — как бы ни стояли вокруг
+// кавычки, фигурные скобки и пробелы. guardQuery делит условие по кавычкам и скобкам иначе, чем PostgREST («a",ogrn.eq.1,b"», «and (…)»),
+// поэтому здесь — независимый поиск по всем таким местам; лишнее совпадение внутри значения — отказ. Условие без пути — о верхней таблице,
+// с путём связи — о любой защищённой из select. → «таблица (условие по колонке имя)» | null.
+export function logicColumnProblem(protectedColumns, { kind, name, params }) {
+  const root = kind === 'table' ? name : null
+  for (const [key, value] of params) {
+    const path = key.split('.')
+    if (!['or', 'and'].includes(path.pop())) continue
+    const targets = path.some((s) => s !== 'not') ? embeddedRelations(params.get('select')) : root ? [root] : []
+    const fields = [...value.replace(/\\(.)/gs, '$1').matchAll(/[(,]\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(?=\.|->)/g)].map((m) => m[1].toLowerCase())
+    for (const target of targets) {
+      const hit = fields.find((f) => protectedColumns.tables.get(target.toLowerCase())?.protected.has(f))
+      if (hit) return `${target} (условие по колонке ${hit})`
+    }
+  }
+  return null
+}
+
 // Решение по списку: null — можно; иначе { status, body } отказа в виде PostgREST.
 export function decide(allow, role, method, kind, name, { select = '', prefer = '' } = {}) {
   const deny = (what) => ({ status: role === 'anon' ? 401 : 403, body: pgError('42501', `permission denied for ${what}`) })
@@ -288,14 +322,20 @@ export function registerDbGateway(app, ctx) {
     return send(reply, who.role === 'anon' ? 401 : 403, pgError('42501', `permission denied: ${what}`))
   }
 
+  // Клиент закрыл соединение раньше, чем запрос занял место: место отдаётся сразу, запрос не выполняется — иначе при обрывах к базе
+  // уходило бы больше запросов, чем допускает предел (так же — src/lib/counterpartiesGuard.js).
+  const clientGone = (reply, release) => {
+    release()
+    return send(reply, 499, pgError('OSP_CLIENT_CLOSED', 'Клиент закрыл соединение до ответа'))
+  }
+
   // Всё, что решается без тела, — до его чтения: запрос, которому нельзя, не занимает память службы (тело до 50 МБ).
   const admit = async (request, reply) => {
     // Шлюз не настроен (данные ещё в Supabase): маршрут есть, но закрыт.
     if (!ctx.gatewayOn) return send(reply, 503, pgError('OSP_GATEWAY_OFF', 'Шлюз данных не настроен'))
     const [rawPath, rawQuery = ''] = request.raw.url.split('?', 2)
-    // Адрес шлюз и PostgREST должны читать одинаково: для PostgREST «;» — тоже разделитель параметров, для
-    // URLSearchParams — нет. Построитель запросов портала кодирует его как %3B.
-    if (rawQuery.includes(';')) return send(reply, 400, pgError('PGRST100', 'Недопустимый символ «;» в параметрах запроса'))
+    const unreadable = addressProblem(rawQuery)
+    if (unreadable) return send(reply, 400, pgError('PGRST100', unreadable))
     const parts = rawPath.slice('/api/db/'.length).split('/')
     const kind = parts.length === 2 && parts[0] === 'rpc' ? 'rpc' : parts.length === 1 ? 'table' : null
     const name = kind === 'rpc' ? parts[1] : parts[0]
@@ -319,6 +359,8 @@ export function registerDbGateway(app, ctx) {
       }
       reply.raw.once('close', r.release)
       request.tendersCall.release = r.release
+      // Клиент мог уйти, пока проверялся ключ: «close» уже был, второго не будет.
+      if (reply.raw.destroyed) return clientGone(reply, r.release)
       who = { role: 'service_role', apiKey: r.key }
     } else if (ctx.principal) {
       const p = await ctx.principal.resolve(request)
@@ -365,6 +407,8 @@ export function registerDbGateway(app, ctx) {
     const guard = guardQuery(protectedColumns, { kind, name, method, rawQuery, prefer, relations })
     if (guard.error) return send(reply, 400, pgError('PGRST100', guard.error))
     if (guard.denied) return denyProtected(request, reply, who, guard.denied)
+    const hidden = logicColumnProblem(protectedColumns, { kind, name, params })
+    if (hidden) return denyProtected(request, reply, who, hidden)
     if (who.role === 'authenticated') {
       const stop = await sectionsCheck(request, who, { method, kind, name, params, prefer })
       if (stop) return send(reply, stop.status, stop.body)
@@ -432,7 +476,11 @@ export function registerDbGateway(app, ctx) {
         releases.push(bytes)
       }
     }
-    if (releases.length) reply.raw.once('close', releaseAll)
+    if (releases.length) {
+      reply.raw.once('close', releaseAll)
+      // Клиент мог уйти во время проверки входа и прав (await выше): тогда «close» уже был. Подписка и эта проверка — без await между ними.
+      if (reply.raw.destroyed) return clientGone(reply, releaseAll)
+    }
     request.dbCall = { kind, name, rawQuery: guard.rawQuery, who, bodyColumns: request.sectionBody || null, release: releases.length ? releaseAll : null }
   }
 
