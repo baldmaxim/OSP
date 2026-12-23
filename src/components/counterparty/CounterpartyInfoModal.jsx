@@ -7,6 +7,7 @@ import useBodyClass from '../../hooks/useBodyClass'
 import CounterpartyDocBadges from '../CounterpartyDocBadges'
 import S3DocumentList from '../S3DocumentList'
 import CounterpartyGeneralTab from './CounterpartyGeneralTab'
+import { CounterpartyFocusTab, clearFocusStore } from './focus'
 import { fetchCounterpartyDocSummary } from '../../services/s3'
 import { loadCounterpartyAffiliates, loadCounterpartyInfo } from '../../services/counterpartyInfo'
 import { counterpartyInfoAccess } from '../../utils/counterpartyInfoAccess'
@@ -21,13 +22,14 @@ import './CounterpartyInfoModal.css'
 // Шапка: название, ИНН, статус, значки «Согласование СБ» и «Должная осмотрительность» с датами и «Открыть в «Контрагентах»»
 // (/general/counterparties?cp=<id>). Кнопка, значки и вкладка «Документы» — только при праве просмотра «Контрагентов»: строки файлов
 // контрагента база отдаёт только ему, без права сводка была бы пустой и значки показали бы ложное «нет документа». Вкладки: «Общая информация» (CounterpartyGeneralTab
-// без правки и без поиска аффилированных) и «Документы» (два списка S3DocumentList без загрузки и удаления). «Истории участия»,
-// «Изменений» и «Контур.Фокус» нет — они остаются на странице «Контрагенты».
+// без правки и без поиска аффилированных), «Документы» (два списка S3DocumentList без загрузки и удаления) и «Контур.Фокус» (отчёт без
+// загрузки файла и кнопки обновления; только при праве на «Контрагентов»). «Истории участия» и «Изменений» нет — они остаются на странице
+// «Контрагенты». Прочитанные отчёты Фокуса забываются при смене контрагента и закрытии окна.
 // Права не расширяются (utils/counterpartyInfoAccess.js): что роли не отдаёт шлюз, окно не запрашивает и не показывает.
 // Окно в <body>; закрывается крестиком, Esc и щелчком по подложке; фокус — внутрь, при закрытии — обратно; на телефоне — на весь экран.
 const NO_COUNTERPARTIES = []
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
-const TABS = [['general', 'Общая информация'], ['documents', 'Документы']]
+const TABS = [['general', 'Общая информация'], ['documents', 'Документы'], ['focus', 'Контур.Фокус']]
 
 const statusClass = (status) => (status === 'blacklist' ? 'is-blacklist' : status === 'inactive' ? 'is-inactive' : 'is-active')
 
@@ -107,6 +109,9 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
     return () => { alive = false }
   }, [currentId, readAffiliates, affAttempt])
 
+  // Отчёты Фокуса не переживают смену контрагента и закрытие окна: в нём персональные данные.
+  useEffect(() => () => clearFocusStore(), [currentId])
+
   const close = useCallback(() => { onCloseRef.current?.() }, [])
 
   // Фокус — в окно (на название), при закрытии — на того, кто открыл. Возврат отложен до конца размонтирования; повторный запуск
@@ -176,8 +181,8 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
   // Ответ о прежнем контрагенте, пока идёт загрузка нового, за ответ не считаем: в шапке — известная запись нового.
   const infoNow = info.cp && info.cp.id !== currentId ? { state: 'loading', cp: null, message: '' } : info
   const shown = infoNow.cp || known[currentId] || (counterparty && counterparty.id === currentId ? counterparty : null)
-  const tabNow = tab === 'documents' && access.documents ? 'documents' : 'general'
-  const tabs = TABS.filter(([key]) => key === 'general' || access.documents)
+  const tabs = TABS.filter(([key]) => key === 'general' || access[key])
+  const tabNow = tabs.some(([key]) => key === tab) ? tab : 'general'
 
   const onTabKey = (e) => {
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
@@ -198,6 +203,8 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
       Не удалось загрузить контрагента: {infoNow.message}{' '}
       <button type="button" className="cpim-link-btn" onClick={() => setAttempt((n) => n + 1)}>Повторить</button>
     </p>
+  ) : tabNow === 'focus' ? (
+    <CounterpartyFocusTab key={cp.id} counterpartyId={cp.id} inn={cp.inn} kpp={cp.kpp} canEdit={false} />
   ) : tabNow === 'documents' ? (
     <div className="cpim-docs" key={cp.id}>
       <section className="cpim-doc-section">

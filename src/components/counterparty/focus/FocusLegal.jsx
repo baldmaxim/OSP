@@ -12,7 +12,7 @@ function ArbitrationRow({ label, proceedings }) {
   )
 }
 
-export default function FocusLegal({ arbitration, enforcement }) {
+export default function FocusLegal({ arbitration, enforcement, enforcementNote = null }) {
   return (
     <div className="cpf-legal">
       <section className="cpf-card">
@@ -24,6 +24,7 @@ export default function FocusLegal({ arbitration, enforcement }) {
       </section>
       <section className="cpf-card">
         <h4 className="cpf-heading">Исполнительные производства</h4>
+        {enforcementNote && <p className="cpf-caption">{enforcementNote}</p>}
         <dl className="cpf-legal-list">
           <div className="cpf-legal-row">
             <dt>Количество</dt>

@@ -473,7 +473,11 @@ describe('внутренний API «Контур.Фокус»: маршруты
       assert.equal(body.state, 'ready')
       assert.equal(body.report.source.kind, 'company')
       assert.equal(body.report.details.reportDate, '2026-12-22')
-      assert.deepEqual(body.report.details.heads, [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '500100732160', since: '2021-03-29' }])
+      assert.deepEqual(body.report.details.heads, [{
+        position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '500100732160', ogrn: null, sharePercent: null, amountRub: null,
+        since: '2021-03-29', firstRecordAt: null, group: null, note: null,
+      }])
+      assert.deepEqual(body.report.details.sources, { heads: 'company', finance: 'company', ekg: 'company' })
       assert.deepEqual(body.report.details.finance.rows[0].values, { 2025: 123 })
       assert.equal(body.report.details.ekg.grade, 'BB - Пример')
       assert.ok(!JSON.stringify(body).includes(LEAK))
@@ -484,6 +488,9 @@ describe('внутренний API «Контур.Фокус»: маршруты
       // Совпала version — только метаданные: ни отчёта, ни сведений.
       const same = (await get(s, `${BASE}/cards/${id}?version=${body.version}`)).json()
       assert.deepEqual(same, { id, version: body.version, unchanged: true })
+      // Тексты судов: принимается только texts=1, у лёгкого отчёта ответ тот же.
+      assert.deepEqual((await get(s, `${BASE}/cards/${id}?texts=1`)).json().report, body.report)
+      for (const bad of ['texts=0', 'texts=true', 'texts=']) assertError(await get(s, `${BASE}/cards/${id}?${bad}`), 400, 'OSP_BAD_REQUEST')
       // Реестровый отчёт без сведений — details: null, kind «registry».
       const plain = (await get(s, `${BASE}/cards/${card({ focus: true })}`)).json().report
       assert.equal(plain.details, null)

@@ -12,7 +12,7 @@ import { Notice } from '../../../shared/ui/notice'
 import { companyFileProblem, digitsOf } from './focusCompanyFile.js'
 import { emitFocusImportApplied } from './focusEvents.js'
 import { createImportFlow, isBusyPhase, isSettledPhase } from './focusImportFlow.js'
-import { MAX_FILE_BYTES, MIN_REPORT_DATE, codeSummary, formatDate, groupSkipsByRow, jobErrorText, moscowToday, successNote } from './focusImportModel.js'
+import { MAX_FILE_BYTES, MIN_REPORT_DATE, codeSummary, formatDate, groupSkipsByRow, jobErrorText, moscowToday, resultNotes, successNote } from './focusImportModel.js'
 import './FocusImportDialog.css'
 
 const STEPS = ['Передача файла', 'Очередь', 'Обработка', 'Итог']
@@ -139,6 +139,7 @@ function Result({ op, onMore }) {
       <Notice tone={note.tone} role="status">{note.text}</Notice>
       <p className="cpfi-hint">Дата отчёта: <strong>{formatDate(op.job.reportDate || op.reportDate)}</strong> · строк в файле: <strong>{numberText(result.rows)}</strong></p>
       <Counters result={result} />
+      {resultNotes(result).map((item) => <Notice key={item.key} tone="warning">{item.text}</Notice>)}
       {result.skipsTruncated && (
         <Notice tone="warning">
           Счётчики и сводка по причинам полные, а список строк ниже — только сохранённая часть записей (первые 20 000): остальные строки в нём не показаны.

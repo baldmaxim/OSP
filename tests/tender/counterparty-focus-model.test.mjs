@@ -13,10 +13,9 @@ import {
   getFocusState,
   getVisibleChecks,
   isNegativeMoney,
-  detailsHeading,
   normalizeDetails,
   sourceKind,
-  sourceNote,
+  sourceLabel,
 } from '../../src/components/counterparty/focus/focusModel.js'
 
 describe('Денежные показатели отчёта', () => {
@@ -209,13 +208,12 @@ describe('Источник отчёта: вид выгрузки', () => {
     for (const source of [{}, { kind: 'другое' }, { kind: 5 }, { kind: null }, { kind: ['company'] }, null, undefined, 'company', []]) assert.equal(sourceKind(source), 'registry', String(JSON.stringify(source)))
   })
 
-  it('Метка источника с датой отчёта: «По карточке компании от …» / «По реестру от …»; даты нет — без неё', () => {
-    assert.equal(sourceNote({ reportDate: '2026-12-22', source: { kind: 'company' } }), 'По карточке компании от 22.12.2026')
-    assert.equal(sourceNote({ reportDate: '2026-12-18', source: { kind: 'registry' } }), 'По реестру от 18.12.2026')
-    assert.equal(sourceNote({ reportDate: '2026-12-18', source: {} }), 'По реестру от 18.12.2026')
-    assert.equal(sourceNote({ source: { kind: 'company' } }), 'По карточке компании')
-    assert.equal(sourceNote({ reportDate: '22.12.2026', source: { kind: 'company' } }), 'По карточке компании', 'дата не в формате ГГГГ-ММ-ДД — без неё')
-    assert.equal(sourceNote(null), 'По реестру')
+  it('Подпись источника под подвкладкой: «Карточка компании от …» / «Реестр от …»; даты нет или она не ГГГГ-ММ-ДД — без неё', () => {
+    assert.equal(sourceLabel('company', '2026-12-22'), 'Карточка компании от 22.12.2026')
+    assert.equal(sourceLabel('registry', '2026-12-18'), 'Реестр от 18.12.2026')
+    assert.equal(sourceLabel('другое', '2026-12-18'), 'Реестр от 18.12.2026')
+    assert.equal(sourceLabel('company', null), 'Карточка компании')
+    assert.equal(sourceLabel('company', '22.12.2026'), 'Карточка компании')
   })
 })
 
@@ -225,12 +223,19 @@ describe('Расширенные сведения: нормализация', ()
     const empty = normalizeDetails({})
     assert.equal(empty.version, null)
     assert.equal(empty.reportDate, null)
-    assert.deepEqual(empty.contacts, { address: null, addressSince: null, phones: [], emails: [], sites: [] })
+    assert.equal(empty.registryDate, null)
+    assert.deepEqual(empty.sources, {})
+    assert.deepEqual(empty.contacts, { address: null, addressSince: null, addressFirstRecordAt: null, phones: [], emails: [], sites: [] })
     assert.deepEqual(empty.finance, { years: [], rows: [] })
-    assert.deepEqual(empty.taxDebts, { periods: [], rows: [] })
+    assert.deepEqual(empty.taxDebts, { periods: [], rows: [], notes: [] })
     assert.deepEqual(empty.arbitration, { plaintiff: [], defendant: [] })
-    assert.deepEqual(empty.ekg, { grade: null, status: null, score: null, ecology: null, staff: null, state: null })
-    for (const key of ['lists', 'heads', 'founders', 'owners', 'okvedExtra', 'bankAccounts', 'staff', 'statistics', 'leasing', 'licenses', 'sro', 'warnings']) assert.deepEqual(empty[key], [], key)
+    assert.deepEqual(empty.ekg, { grade: null, status: null, score: null, ecology: null, staff: null, state: null, sourceUrl: null })
+    assert.deepEqual(empty.procurement.supplierContracts, { amountRub: null, count: null })
+    for (const key of [
+      'lists', 'heads', 'founders', 'owners', 'okvedExtra', 'bankAccounts', 'staff', 'statistics', 'leasing', 'licenses', 'sro', 'warnings', 'recordDates',
+      'formerHeads', 'shareholders', 'formerFounders', 'shares', 'foundedCompanies', 'predecessors', 'successors', 'formerAddresses',
+    ]) assert.deepEqual(empty[key], [], key)
+    assert.deepEqual([empty.taxOffice, empty.notes, empty.caseTextsOmitted], [null, null, false])
     assert.deepEqual(empty.truncated, {})
   })
 
@@ -241,13 +246,17 @@ describe('Расширенные сведения: нормализация', ()
       taxDebts: { periods: ['2026-10', '2026-11'], rows: [{ name: 'Пени', values: { '2026-11': 77 } }] }, taxBurden: { years: [2025], rows: [{ name: 'Нагрузка', values: { 2025: '3,50 %' } }] },
       arbitration: { plaintiff: [{ date: '2026-01-15', number: 'А40-1/2026', amountRub: 1000 }], defendant: [] }, ekg: { grade: 'BB', score: 61 }, truncated: { 'arbitration.plaintiff': 340 },
     })
+    const link = (patch) => ({ name: null, inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null, firstRecordAt: null, group: null, note: null, ...patch })
     assert.equal(good.version, 1)
-    assert.deepEqual(good.heads, [{ position: 'Директор', name: 'Иванов Иван Иванович', inn: '500100732160', since: '2021-03-29' }])
-    assert.deepEqual(good.founders[0], { name: 'Петров Пётр Петрович', inn: null, ogrn: null, sharePercent: 33.33, amountRub: 5000, since: null })
-    assert.deepEqual(good.finance, { years: [2024, 2025], rows: [{ form: 1, code: '1600', name: 'Баланс', values: { 2024: 1, 2025: -2 } }] })
+    assert.deepEqual(good.heads, [{ position: 'Директор', ...link({ name: 'Иванов Иван Иванович', inn: '500100732160', since: '2021-03-29' }) }])
+    assert.deepEqual(good.founders[0], link({ name: 'Петров Пётр Петрович', sharePercent: 33.33, amountRub: 5000 }))
+    assert.deepEqual(good.finance, { years: [2024, 2025], rows: [{ form: 1, code: '1600', name: 'Баланс', group: null, values: { 2024: 1, 2025: -2 }, startValues: {} }] })
     assert.deepEqual(good.taxDebts.rows[0].values, { '2026-11': 77 })
     assert.deepEqual(good.taxBurden.rows[0].values, { 2025: '3,50 %' })
-    assert.deepEqual(good.arbitration.plaintiff, [{ date: '2026-01-15', number: 'А40-1/2026', category: null, amountRub: 1000, status: null }])
+    assert.deepEqual(good.arbitration.plaintiff, [{
+      date: '2026-01-15', number: 'А40-1/2026', category: null, amountRub: 1000, status: null,
+      plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null,
+    }])
     assert.equal(good.ekg.grade, 'BB')
     assert.deepEqual(good.truncated, { 'arbitration.plaintiff': 340 })
 
@@ -258,23 +267,23 @@ describe('Расширенные сведения: нормализация', ()
       taxDebts: { periods: ['2026-13', '2026-02'], rows: [{ name: 'Долг', values: { '2026-02': 10, '2026-13': 99 } }] }, ekg: { grade: 7, score: '49' }, truncated: { a: -1, b: 'x', c: 4 },
     })
     assert.equal(bad.reportDate, null)
-    assert.deepEqual(bad.contacts, { address: null, addressSince: null, phones: [], emails: ['ok@example.invalid'], sites: [] })
-    assert.deepEqual(bad.heads, [{ position: null, name: 'Иванов', inn: null, since: null }])
-    assert.deepEqual(bad.founders, [{ name: 'А', inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null }])
+    assert.deepEqual(bad.contacts, { address: null, addressSince: null, addressFirstRecordAt: null, phones: [], emails: ['ok@example.invalid'], sites: [] })
+    assert.deepEqual(bad.heads, [{ position: null, ...link({ name: 'Иванов' }) }])
+    assert.deepEqual(bad.founders, [link({ name: 'А' })])
     assert.deepEqual(bad.staff, [])
-    assert.deepEqual(bad.finance, { years: [2025], rows: [{ form: 1, code: null, name: 'Баланс', values: {} }] })
-    assert.deepEqual(bad.taxDebts, { periods: ['2026-02'], rows: [{ name: 'Долг', values: { '2026-02': 10 } }] })
+    assert.deepEqual(bad.finance, { years: [2025], rows: [{ form: 1, code: null, name: 'Баланс', group: null, values: {}, startValues: {} }] })
+    assert.deepEqual(bad.taxDebts, { periods: ['2026-02'], rows: [{ name: 'Долг', values: { '2026-02': 10 } }], notes: [] })
     assert.equal(bad.ekg.grade, null)
     assert.equal(bad.ekg.score, null)
     assert.deepEqual(bad.truncated, { c: 4 })
   })
 
-  it('Заголовок группы: у сведений своей даты, отличной от даты отчёта, — «Расширенные сведения на …»', () => {
-    const own = (reportDate) => normalizeDetails({ reportDate })
-    assert.equal(detailsHeading(own('2026-12-22'), '2026-12-22'), 'Расширенные сведения')
-    assert.equal(detailsHeading(own('2026-12-22'), '2026-12-23'), 'Расширенные сведения на 22.12.2026')
-    assert.equal(detailsHeading(own('2026-12-22'), '2026-12-18'), 'Расширенные сведения на 22.12.2026', 'сведения новее реестра — тоже своя дата')
-    assert.equal(detailsHeading(own(null), '2026-12-22'), 'Расширенные сведения', 'даты сведений нет — без подписи с датой')
-    assert.equal(detailsHeading(null, '2026-12-22'), 'Расширенные сведения')
+  it('Адрес первоисточника ЭКГ — только https; источники — только «registry» и «company»; дела несут стороны и тексты с переносами', () => {
+    for (const bad of ['http://example.invalid', 'javascript:alert(1)', '//x', 5]) assert.equal(normalizeDetails({ ekg: { sourceUrl: bad } }).ekg.sourceUrl, null, String(bad))
+    assert.equal(normalizeDetails({ ekg: { sourceUrl: 'https://example.invalid/a' } }).ekg.sourceUrl, 'https://example.invalid/a')
+    assert.deepEqual(normalizeDetails({ sources: { heads: 'registry', lists: 'x', fns: 'company' } }).sources, { heads: 'registry', fns: 'company' })
+    const item = normalizeDetails({ arbitration: { defendant: [{ number: '1', plaintiffs: [{ name: 'А', inn: '1' }, {}, null], annotation: 'раз\nдва' }] } }).arbitration.defendant[0]
+    assert.deepEqual(item.plaintiffs, [{ name: 'А', inn: '1', ogrn: null }])
+    assert.equal(item.annotation, 'раз\nдва')
   })
 })

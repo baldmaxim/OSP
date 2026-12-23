@@ -4,10 +4,11 @@
 // общие с внешним API (lib/focusImportStore.js, app.focusImport): задание сотрудника отличается только владельцем. Контракт для клиента —
 // src/api/counterpartyFocusClient.js, документация — docs/COUNTERPARTIES_API.md («Внутренний API портала»).
 //
-//   GET  /cards/:id[?version=]     — право «Контрагенты: просмотр»: 200 { id, version, state: ready | empty | no-inn, report } или, если version совпала с
+//   GET  /cards/:id[?version=&texts=1] — право «Контрагенты: просмотр»: 200 { id, version, state: ready | empty | no-inn, report } или, если version совпала с
 //                                    текущей отметкой строки, 200 { id, version, unchanged: true } (только метаданные); 404 OSP_NOT_FOUND — карточки нет
 //                                    или она удалена. «Тендеры» и прочие разделы без права на «Контрагентов» отчёта не получают (справочные поля они читают
-//                                    обычным шлюзом /api/db): 403.
+//                                    обычным шлюзом /api/db): 403. У отчёта тяжелее 1 МБ без texts=1 у дел нет инстанций и аннотаций
+//                                    (report.details.caseTextsOmitted).
 //   POST /imports                  — право «Контрагенты: изменение» (свежее, не из кэша): тело — один XLSX; заголовки X-Focus-File-Name, X-Focus-Report-Date,
 //                                    Idempotency-Key и ответы — как у внешнего приёма (routes/counterpartiesImports.js), плюс обязательный X-OSP-Expected-User.
 //                                    202 { jobId, status: 'queued' } + Location; повтор — 200 { jobId, status, repeated: true }; 409 OSP_IDEMPOTENCY_CONFLICT;
@@ -66,7 +67,7 @@ export const TEXT = Object.freeze({
   unavailable: 'Отчёты «Контур.Фокус» сейчас недоступны на сервере',
   cardNotFound: 'Контрагент не найден',
   cardId: 'ID контрагента — UUID',
-  version: 'Параметр version — отметка версии из прежнего ответа',
+  version: 'Параметры: version — отметка версии из прежнего ответа, texts — только 1',
   noParams: 'Параметры у этого адреса не принимаются',
   idempotencyQuery: 'Укажите idempotencyKey — от 1 до 200 печатных знаков ASCII',
   forbidden: 'Недостаточно прав',
@@ -92,7 +93,7 @@ const PERMS_SQL = `select p.section, coalesce(p.can_view, false) as v, coalesce(
 const SUPERADMIN_SQL = 'select exists (select 1 from public.superadmins s where s.user_id = $1) as ok'
 
 const CARD_ID = z.strictObject({ id: z.string().refine(isUuid) })
-const CARD_QUERY = z.strictObject({ version: z.string().refine(isVersion).optional() })
+const CARD_QUERY = z.strictObject({ version: z.string().refine(isVersion).optional(), texts: z.literal('1').optional() })
 const JOB_ID = z.strictObject({ jobId: z.string().refine(isUuid) })
 const KEY_QUERY = z.strictObject({ idempotencyKey: z.string().regex(IDEMPOTENCY_KEY_PATTERN) })
 const EMPLOYEE = { require: 'employee', deny: 'Только сотрудники' }
@@ -234,7 +235,7 @@ export function registerCounterpartyFocus(app, {
       if (!(await allowed(request, reply, 'view'))) return reply
       let card
       try {
-        card = await data.focusCard(params.data.id.toLowerCase(), { version: query.data.version ?? null })
+        card = await data.focusCard(params.data.id.toLowerCase(), { version: query.data.version ?? null, texts: query.data.texts === '1' })
       } catch (err) {
         if (dbFailure(request, reply, err)) return reply
         throw err

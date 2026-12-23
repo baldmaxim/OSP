@@ -7,7 +7,7 @@ import { readCsrfMark, CSRF_COOKIE } from '../../src/api/session.js'
 import { dateFromFileName as serverDateFromFileName, validDate as serverValidDate } from '../../server/osp-api/src/routes/counterpartiesImports.js'
 import {
   ATTEMPTS_KEY, RETRY_WINDOW_MS, backoffDelay, classifyUploadError, codeSummary, createAttemptStore, dateFromFileName, fileNameProblem, fingerprintOf,
-  formatDate, groupSkipsByRow, isValidDate, jobErrorText, moscowToday, pollDelay, reportDateProblem, sha256Hex, skipReasonText, successNote,
+  formatDate, groupSkipsByRow, isValidDate, jobErrorText, moscowToday, pollDelay, reportDateProblem, resultNotes, sha256Hex, skipReasonText, successNote,
 } from '../../src/components/counterparty/focus/focusImportModel.js'
 
 const memoryStorage = (initial = {}) => {
@@ -315,6 +315,19 @@ describe('Итог задания: тексты и разбор', () => {
     assert.equal(successNote({ rows: 1, updated: 1, unchanged: 0, skipped: 0 }).text, 'Отчёты Контур.Фокуса обновлены в карточках: 1.')
     assert.equal(successNote({ rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 0 }).tone, 'warning', 'нуль — как отсутствие поля')
     assert.equal(successNote({ rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 'x' }).tone, 'warning', 'неверное значение не считается')
+  })
+})
+
+describe('Замечания к итогу: записано с замечаниями и незнакомые столбцы', () => {
+  it('по подписи на warned и unknownColumns; без них и с неверными значениями — ничего', () => {
+    assert.deepEqual(resultNotes({ rows: 1, updated: 1 }), [])
+    assert.deepEqual(resultNotes(null), [])
+    assert.deepEqual(resultNotes({ warned: 0, unknownColumns: [] }), [])
+    assert.deepEqual(resultNotes({ warned: 'x', unknownColumns: 'Столбец' }), [])
+    assert.deepEqual(resultNotes({ warned: 2, unknownColumns: ['Новый столбец', '', 5, 'Ещё один'] }), [
+      { key: 'warned', text: 'Записано с замечаниями: 2. Сами замечания — на вкладке «Контур.Фокус» карточки, в подвкладке «Реквизиты».' },
+      { key: 'unknownColumns', text: 'Незнакомые столбцы: «Новый столбец», «Ещё один». Их значения не загружены.' },
+    ])
   })
 })
 

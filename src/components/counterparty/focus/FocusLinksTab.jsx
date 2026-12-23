@@ -1,0 +1,28 @@
+// Подвкладка «Связи»: руководители, учредители, акционеры, владельцы (в том числе бывшие), учреждённые юрлица, доли, предшественники
+// и преемники. Столбцы, пустые во всём списке, не показываются.
+import FocusDataTable from './FocusDataTable'
+import { FocusCard } from './FocusFields'
+import { LINK_LISTS, formatDay, formatPercent, listNote } from './focusDetailsModel.js'
+
+const COLUMNS = [
+  { key: 'position', label: 'Должность' },
+  { key: 'name', label: 'Наименование / ФИО', multiline: true },
+  { key: 'inn', label: 'ИНН' },
+  { key: 'ogrn', label: 'ОГРН' },
+  { key: 'sharePercent', label: 'Доля', num: true, render: (r) => formatPercent(r.sharePercent) },
+  { key: 'amountRub', label: 'Сумма, ₽', num: true },
+  { key: 'since', label: 'С даты', render: (r) => formatDay(r.since) },
+  { key: 'firstRecordAt', label: 'Первая запись', render: (r) => formatDay(r.firstRecordAt) },
+  { key: 'group', label: 'Группа' },
+  { key: 'note', label: 'Примечание', multiline: true },
+]
+
+export default function FocusLinksTab({ details }) {
+  return (
+    <FocusCard title="Связи организации">
+      {LINK_LISTS.map(([key, title]) => (
+        <FocusDataTable key={key} caption={title} columns={COLUMNS} rows={details[key]} hideEmpty note={listNote(details, key, details[key].length)} />
+      ))}
+    </FocusCard>
+  )
+}

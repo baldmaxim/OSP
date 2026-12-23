@@ -337,6 +337,24 @@ export function successNote(result) {
   return { tone: 'warning', text: 'Файл прочитан без ошибок, но ни одна карточка не обновлена. Причины пропуска строк — ниже; файл менять не нужно, если строки не относятся к реестру.' }
 }
 
+/**
+ * Замечания к успешному итогу (result.warned и result.unknownColumns приходят только ненулевыми): сколько карточек записано с замечаниями
+ * разбора и какие столбцы выгрузки не распознаны.
+ * @returns {{key: 'warned' | 'unknownColumns', text: string}[]}
+ */
+export function resultNotes(result) {
+  const notes = []
+  const warned = Number(result?.warned) || 0
+  if (warned > 0) {
+    notes.push({ key: 'warned', text: `Записано с замечаниями: ${warned}. Сами замечания — на вкладке «Контур.Фокус» карточки, в подвкладке «Реквизиты».` })
+  }
+  const columns = (Array.isArray(result?.unknownColumns) ? result.unknownColumns : []).filter((c) => typeof c === 'string' && c.trim() !== '')
+  if (columns.length > 0) {
+    notes.push({ key: 'unknownColumns', text: `Незнакомые столбцы: ${columns.map((c) => `«${c}»`).join(', ')}. Их значения не загружены.` })
+  }
+  return notes
+}
+
 /** Страница причин из ответа GET /imports/{jobId}: { items, nextAfter, total }. */
 export function skipsPage(job) {
   const skips = job?.skips
