@@ -2,7 +2,7 @@
 // «API выгрузки заявок ДП/ДС» (п. 4.1–4.11, 8). Без базы и без Docker. Проверяем обещанное:
 //   • методы OpenAPI — ровно зарегистрированные маршруты выгрузки (GET me, index, requests/{id}, contracts/{id}, files/{id}, HEAD files/{id} и
 //     журнал обработки ИИ: PUT requests/{id}/processing/{corpusHash}, GET requests/{id}/processing, GET processing; сообщение в
-//     обсуждение: PUT requests/{id}/messages/{messageId});
+//     обсуждение: PUT requests/{id}/messages/{messageId} и черновик вложения PUT requests/{id}/files/{fileId});
 //   • схемы ответов описывают ровно поля из перечня тестов пакетов (tests/osp-api/lib/doc-review-shapes.mjs — один источник): те же имена,
 //     типы, форматы и допустимые null; все поля обязательны (каждое поле присутствует всегда, ТЗ, раздел 4);
 //   • словари значений (тип и этап заявки, вид и статус записи реестра, категории файлов, события и поля истории, роли, приоритет, статусы
@@ -22,6 +22,7 @@ import { checkSchema } from './lib/openapi-check.mjs'
 import {
   NULLABLE, ME, INDEX, REQUEST_PACKAGE, CONTRACT_PACKAGE, REQUEST_TYPES, REQUEST_STATUSES, RECORD_TYPES,
   PROCESSING_STATUS_VALUES, PROCESSING_RECORD, PROCESSING_PUT_RESULT, REQUEST_PROCESSING, PROCESSING_LIST, MESSAGE_PUT_RESULT,
+  FILE_PUT_RESULT,
 } from './lib/doc-review-shapes.mjs'
 import { stateHash, etagOf } from '../../server/osp-api/src/lib/docReviewHash.js'
 import { corpusFromPackages, corpusHashOf } from '../../server/osp-api/src/lib/docReviewCorpus.js'
@@ -164,7 +165,7 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
 
   it('документ — OpenAPI 3.1: сервер, ключ только в заголовке X-API-Key, все ссылки разрешаются, operationId уникальны', () => {
     assert.match(doc.openapi, /^3\.1\.\d+$/)
-    assert.equal(doc.info.version, '1.2.0')
+    assert.equal(doc.info.version, '1.3.0')
     assert.deepEqual(doc.servers.map((s) => s.url), ['https://tender.su10.ru/api/doc-review/v1'])
     assert.deepEqual(doc.security, [{ ApiKey: [] }])
     assert.deepEqual(doc.components.securitySchemes.ApiKey, { ...doc.components.securitySchemes.ApiKey, type: 'apiKey', in: 'header', name: 'X-API-Key' })
@@ -194,20 +195,21 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
       Object.values(value).forEach(walk)
     }
     walk(doc)
-    assert.equal(ids.length, 10)
+    assert.equal(ids.length, 11)
     assert.equal(new Set(ids).size, ids.length)
   })
 
-  it('методы OpenAPI — ровно зарегистрированные маршруты выгрузки: десять строк, из них записывают два PUT — журнал обработки и сообщение в обсуждение', () => {
+  it('методы OpenAPI — ровно зарегистрированные маршруты выгрузки: одиннадцать строк, из них записывают три PUT — журнал обработки, сообщение в обсуждение и черновик вложения', () => {
     const declared = Object.entries(doc.paths).flatMap(([url, ops]) => Object.keys(ops).map((method) => `${method.toUpperCase()} ${url}`))
     assert.deepEqual(sorted(declared), sorted(routes))
     assert.deepEqual(sorted(routes), sorted([
       'GET /me', 'GET /index', 'GET /requests/{id}', 'GET /contracts/{id}', 'GET /files/{id}', 'HEAD /files/{id}',
       'PUT /requests/{id}/processing/{corpusHash}', 'GET /requests/{id}/processing', 'GET /processing', 'PUT /requests/{id}/messages/{messageId}',
+      'PUT /requests/{id}/files/{fileId}',
     ]))
     for (const [url, ops] of Object.entries(doc.paths)) {
       for (const method of Object.keys(ops)) {
-        const write = method === 'put' && ['/requests/{id}/processing/{corpusHash}', '/requests/{id}/messages/{messageId}'].includes(url)
+        const write = method === 'put' && ['/requests/{id}/processing/{corpusHash}', '/requests/{id}/messages/{messageId}', '/requests/{id}/files/{fileId}'].includes(url)
         assert.ok(write || ['get', 'head'].includes(method), `${method} ${url}: кроме записи журнала и сообщения — только чтение`)
       }
     }
@@ -256,12 +258,16 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     sameAs(MESSAGE_PUT_RESULT, components.schemas.MessagePutResult, 'messagePutResult')
     const op = doc.paths['/requests/{id}/messages/{messageId}'].put
     const put = components.schemas.MessagePut
-    assert.deepEqual([put.type, put.additionalProperties, put.required, Object.keys(put.properties)], ['object', false, ['text'], ['text']])
+    assert.deepEqual([put.type, put.additionalProperties, put.required, Object.keys(put.properties)], ['object', false, undefined, ['text', 'fileIds']])
+    assert.deepEqual([put.properties.fileIds.type, put.properties.fileIds.maxItems], ['array', 20])
     assert.deepEqual(op.requestBody.content['application/json'].schema, { $ref: '#/components/schemas/MessagePut' })
     assert.equal(op.requestBody.required, true)
     assert.deepEqual(components.schemas.MessagePutResult.properties.message, { $ref: '#/components/schemas/Message' })
     for (const sample of Object.values(op.requestBody.content['application/json'].examples)) {
-      assert.deepEqual(checkSchema({ $ref: '#/components/schemas/MessagePut' }, sample.value, components), [], 'MessagePut')
+      // maxItems проверка схем (lib/openapi-check.mjs) не знает — предел сверен выше, пример проверяется по схеме без него.
+      const { maxItems, ...fileIds } = put.properties.fileIds
+      assert.ok((sample.value.fileIds || []).length <= maxItems)
+      assert.deepEqual(checkSchema({ ...put, properties: { ...put.properties, fileIds } }, sample.value, components), [], 'MessagePut')
     }
     const results = ['201', '200'].map((status) => {
       assert.deepEqual(op.responses[status].content['application/json'].schema, { $ref: '#/components/schemas/MessagePutResult' })
@@ -279,10 +285,51 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     assert.deepEqual(named('MessageConflict').deleted.value, { error: MESSAGE_TEXT.deleted, code: 'OSP_REQUEST_DELETED' })
     assert.deepEqual(named('MessageTooLarge').tooLarge.value, { error: MESSAGE_TEXT.tooLarge, code: 'OSP_PAYLOAD_TOO_LARGE' })
     assert.equal(MESSAGE_BODY_LIMIT, 20 * 1024)
+    assert.deepEqual(named('MessageConflict').fileUnavailable.value, { error: MESSAGE_TEXT.fileUnavailable, code: 'OSP_FILE_UNAVAILABLE' })
     assert.equal(named('BadRequest').badMessageBody.value.error, MESSAGE_TEXT.badBody)
     assert.equal(named('BadRequest').badMessageId.value.error, 'ID сообщения — UUID')
     assert.equal(named('UnsupportedMediaType').mediaType.value.error, PROCESSING_TEXT.mediaType)
     for (const name of ['MessageConflict', 'MessageTooLarge']) {
+      for (const sample of Object.values(named(name))) assert.deepEqual(checkSchema(components.schemas.Error, sample.value, components), [], name)
+    }
+  })
+
+  it('черновик вложения: тело — байты, имя — X-File-Name; file — та же схема, что в пакете; примеры и тексты ошибок — из сервера', async () => {
+    sameAs(FILE_PUT_RESULT, components.schemas.FilePutResult, 'filePutResult')
+    assert.deepEqual(components.schemas.FilePutResult.properties.file, { $ref: '#/components/schemas/File' })
+    const op = doc.paths['/requests/{id}/files/{fileId}'].put
+    assert.equal(op.requestBody.required, true)
+    assert.deepEqual(op.requestBody.content, { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } })
+    const header = op.parameters.find((p) => p.name === 'X-File-Name')
+    assert.deepEqual([header.in, header.required, header.schema.type], ['header', true, 'string'])
+    assert.equal(decodeURIComponent(header.example), 'Замечания.pdf')
+    const results = ['201', '200'].map((status) => {
+      assert.deepEqual(op.responses[status].content['application/json'].schema, { $ref: '#/components/schemas/FilePutResult' })
+      return Object.values(op.responses[status].content['application/json'].examples)[0].value
+    })
+    for (const value of results) assert.deepEqual(checkSchema({ $ref: '#/components/schemas/FilePutResult' }, value, components), [], 'FilePutResult')
+    assert.deepEqual(results.map((r) => r.created), [true, false])
+    assert.deepEqual(results[1].file, results[0].file, 'повтор отдаёт прежний файл')
+    assert.deepEqual([results[0].file.category, results[0].file.uploadedBy.id], ['doc_check_chat', null])
+    assert.deepEqual(op.responses['409'], { $ref: '#/components/responses/FileUploadConflict' })
+    assert.deepEqual(op.responses['413'], { $ref: '#/components/responses/FileTooLarge' })
+    assert.deepEqual(op.responses['503'], { $ref: '#/components/responses/UploadUnavailable' })
+
+    const { MESSAGE_TEXT, FILE_UPLOAD_TEXT } = await import(path.join(SERVER, 'src', 'routes', 'docReview.js'))
+    const { MAX_FILE_BYTES, MAX_MESSAGE_FILES } = await import(path.join(SERVER, 'src', 'lib', 'docReviewMessages.js'))
+    const { READONLY_TEXT } = await import(path.join(SERVER, 'src', 'lib', 'writeBarrier.js'))
+    assert.deepEqual([MAX_FILE_BYTES, MAX_MESSAGE_FILES], [25 * 1024 * 1024, 20])
+    const named = (name) => components.responses[name].content['application/json'].examples
+    assert.deepEqual(named('FileUploadConflict').conflict.value, { error: MESSAGE_TEXT.fileConflict, code: 'OSP_FILE_CONFLICT' })
+    assert.deepEqual(named('FileUploadConflict').deleted.value, { error: MESSAGE_TEXT.deleted, code: 'OSP_REQUEST_DELETED' })
+    assert.deepEqual(named('FileTooLarge').tooLarge.value, { error: FILE_UPLOAD_TEXT.tooLarge, code: 'OSP_PAYLOAD_TOO_LARGE' })
+    assert.equal(named('BadRequest').badFileName.value.error, FILE_UPLOAD_TEXT.badName)
+    assert.equal(named('BadRequest').emptyFile.value.error, FILE_UPLOAD_TEXT.empty)
+    assert.equal(named('BadRequest').badFileId.value.error, 'ID файла — UUID')
+    assert.deepEqual(named('RateLimited').upload.value, { error: FILE_UPLOAD_TEXT.busy, code: 'OSP_RATE_LIMIT' })
+    assert.ok(read('server', 'osp-api', 'src', 'routes', 'docReview.js').includes(named('UploadUnavailable').storage.value.error))
+    assert.equal(named('UploadUnavailable').readOnly.value.error, READONLY_TEXT)
+    for (const name of ['FileUploadConflict', 'FileTooLarge', 'UploadUnavailable']) {
       for (const sample of Object.values(named(name))) assert.deepEqual(checkSchema(components.schemas.Error, sample.value, components), [], name)
     }
   })
@@ -370,7 +417,9 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
       // журнал обработки ИИ (п. 4.10): 409, 413, 415 и 503 при переносе данных
       'OSP_PROCESSING_CONFLICT', 'OSP_PAYLOAD_TOO_LARGE', 'OSP_UNSUPPORTED_MEDIA_TYPE', 'OSP_READONLY',
       // сообщение в обсуждение (п. 4.11)
-      'OSP_MESSAGE_CONFLICT', 'OSP_REQUEST_DELETED']
+      'OSP_MESSAGE_CONFLICT', 'OSP_REQUEST_DELETED',
+      // вложения сообщения (п. 4.11)
+      'OSP_FILE_CONFLICT', 'OSP_FILE_UNAVAILABLE']
     assert.deepEqual(components.schemas.ErrorCode.enum, tz)
     assert.deepEqual(dictionary('ErrorCode'), tz)
     const source = ['routes/docReview.js', 'lib/docReviewGuard.js', 'lib/db.js', 'lib/writeBarrier.js'].map((f) => fs.readFileSync(path.join(SERVER, 'src', f), 'utf8')).join('\n')
@@ -398,6 +447,7 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
       'get /requests/{id}/processing': ['200', '400', '401', '403', '404', '429', '503'],
       'get /processing': ['200', '400', '401', '403', '429', '503'],
       'put /requests/{id}/messages/{messageId}': ['200', '201', '400', '401', '403', '404', '409', '413', '415', '429', '503'],
+      'put /requests/{id}/files/{fileId}': ['200', '201', '400', '401', '403', '404', '409', '413', '415', '429', '503'],
     }
     for (const [key, statuses] of Object.entries(expected)) {
       const [method, url] = key.split(' ')
@@ -613,7 +663,8 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     assert.match(guide, /^## 8\. Сообщения в обсуждение заявки/m)
     assert.match(guide, /^## 10\. Ошибки/m)
     assert.match(guide, /^## 11\. Для администратора/m)
-    for (const need of ['messages/{messageId}', 'doc_review:message_put', 'message_conflict', 'request_deleted', 'uuidgen']) {
+    for (const need of ['messages/{messageId}', 'doc_review:message_put', 'message_conflict', 'request_deleted', 'uuidgen',
+      'files/{fileId}', 'doc_review:file_put', 'file_conflict', 'file_unavailable', 'upload_limit', 'storage_unavailable', 'X-File-Name', '--data-binary', 'fileIds', '26m']) {
       assert.ok(guide.includes(need), `инструкция не упоминает «${need}»`)
     }
   })

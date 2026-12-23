@@ -12,8 +12,10 @@
 //   PUT /requests/:id/processing/:corpusHash — событие обработки версии корпуса { status, at? } (п. 4.10), описан ниже;
 //   GET /requests/:id/processing             — журнал заявки: записи всех ключей, признак current;
 //   GET /processing                          — сводка по всем заявкам: status, since, cursor, limit;
-//   PUT /requests/:id/messages/:messageId    — сообщение в обсуждение карточки заявки от имени ключа: { text } (разд. 8 инструкции),
-//                                              ID сообщения — UUID клиента, повтор безопасен (lib/docReviewMessages.js).
+//   PUT /requests/:id/messages/:messageId    — сообщение в обсуждение карточки заявки от имени ключа: { text, fileIds } (разд. 8
+//                                              инструкции), ID сообщения — UUID клиента, повтор безопасен (lib/docReviewMessages.js);
+//   PUT /requests/:id/files/:fileId          — черновик вложения для сообщения: тело — байты файла (до 25 МиБ), имя — заголовок
+//                                              X-File-Name (UTF-8, кодирование процентами), ID файла — UUID клиента.
 // Нет заявки, записи, файла или они вне охвата → 404 OSP_NOT_FOUND одинаково для «нет», «удалено» и «вне охвата». ID не UUID → 400
 // OSP_BAD_REQUEST. Ошибка базы при сборке → 503 OSP_UNAVAILABLE + Retry-After. Ответы — JSON UTF-8, Cache-Control: no-store.
 // HEAD, CORS и методы кроме GET у адресов, кроме /files/:id, не заведены (exposeHeadRoute: false): клиент — не браузер. Маршруты
@@ -59,7 +61,10 @@ import {
   createDocReviewProcessing, ProcessingError, PROCESSING_STATUSES, AT_SKEW_MS, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, parseEventTime, decodeCursor,
 } from '../lib/docReviewProcessing.js'
 import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
-import { createDocReviewMessages, MessageError, MESSAGE_MAX_LENGTH } from '../lib/docReviewMessages.js'
+import {
+  createDocReviewMessages, MessageError, MESSAGE_MAX_LENGTH, MAX_MESSAGE_FILES, MAX_FILE_BYTES, fileNameOk,
+} from '../lib/docReviewMessages.js'
+import { createConcurrency } from '../lib/limits.js'
 import { createDocReviewGuard, sendError, RETRY_AFTER_SECONDS, DOWNLOAD_RETRY_AFTER_SECONDS, TEXT } from '../lib/docReviewGuard.js'
 import { planFile, fileHeaders } from '../lib/docReviewFiles.js'
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, dbUnavailable, dbDeadlineError } from '../lib/db.js'
@@ -75,6 +80,7 @@ export const DOC_REVIEW_PROCESSING_PUT_URL = `${DOC_REVIEW_BASE}/requests/:id/pr
 export const DOC_REVIEW_PROCESSING_GET_URL = `${DOC_REVIEW_BASE}/requests/:id/processing`
 export const DOC_REVIEW_PROCESSING_LIST_URL = `${DOC_REVIEW_BASE}/processing`
 export const DOC_REVIEW_MESSAGE_PUT_URL = `${DOC_REVIEW_BASE}/requests/:id/messages/:messageId`
+export const DOC_REVIEW_MESSAGE_FILE_URL = `${DOC_REVIEW_BASE}/requests/:id/files/:fileId`
 
 // Причины открытого маршрута (src/open-routes.js): ключ, заголовок, только чтение, ссылка на ТЗ.
 const reasonOf = (what, clause) => `Выгрузка заявок ДП/ДС для программы на ПК: ${what}; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», ${clause})`
@@ -88,8 +94,9 @@ export const DOC_REVIEW_FILE_HEAD_REASON = reasonOf('заголовки ориг
 export const DOC_REVIEW_PROCESSING_PUT_REASON = `Журнал обработки ИИ выгрузки заявок ДП/ДС: запись состояния обработки по хешу корпуса документов заявки в закрытый журнал; данные заявки не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.10)`
 export const DOC_REVIEW_PROCESSING_GET_REASON = reasonOf('журнал обработки ИИ заявки по версиям корпуса', 'п. 4.10')
 export const DOC_REVIEW_PROCESSING_LIST_REASON = reasonOf('сводка журнала обработки ИИ по всем заявкам', 'п. 4.10')
-// Сообщение в обсуждение карточки заявки — вторая запись ключа выгрузки: только текстовое сообщение, заявка и файлы не меняются.
-export const DOC_REVIEW_MESSAGE_PUT_REASON = `Выгрузка заявок ДП/ДС: сообщение (только текст) в обсуждение карточки заявки от имени ключа; заявка, файлы и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.11)`
+// Загрузка черновика вложения и сообщение в обсуждение карточки заявки — записи ключа выгрузки: заявка и реестр не меняются.
+export const DOC_REVIEW_MESSAGE_FILE_REASON = `Выгрузка заявок ДП/ДС: загрузка черновика вложения (файл до 25 МиБ, категория обсуждения) для сообщения в обсуждение карточки заявки от имени ключа; до отправки сообщением файл в выгрузку не входит, заявка и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.11)`
+export const DOC_REVIEW_MESSAGE_PUT_REASON = `Выгрузка заявок ДП/ДС: сообщение (текст и вложения — свои загруженные черновики) в обсуждение карточки заявки от имени ключа; заявка и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.11)`
 
 // Ошибки схемы базы (нет таблицы, схемы, колонки, функции — миграции не применены) для клиента то же, что «база недоступна»: повтор
 // позже; администратору — запись в журнале службы (только код).
@@ -149,7 +156,9 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   // Журнал обработки: options.processing — крючки и пределы тестов (beforeCommit, afterKeyCheck, requestLogLimit).
   const processing = db ? createDocReviewProcessing({ db, isReadOnly, options: { dbOptions: options.dbOptions, ...options.processing } }) : null
   // Сообщения в обсуждение: options.messages — крючки тестов (beforeCommit, afterKeyCheck).
-  const messages = db ? createDocReviewMessages({ db, isReadOnly, options: { dbOptions: options.dbOptions, ...options.messages } }) : null
+  const messages = db ? createDocReviewMessages({ db, isReadOnly, getS3, bucket: config.s3?.bucket || '',
+    options: { dbOptions: options.dbOptions, ...options.messages } }) : null
+  app.decorateRequest('docReviewUpload', null)
   // Тесты сбрасывают кеш хешей индекса (до 60 с, ТЗ, п. 4.2) и читают данные напрямую.
   app.decorate('docReviewData', data)
 
@@ -176,8 +185,8 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   }
   const send = (reply, status, body) => reply.code(status).header('cache-control', 'no-store').send(body)
 
-  // extra — свойства маршрута записи: bodyLimit, onRequest, errorHandler.
-  const route = (url, call, reason, handler, method = 'GET', extra = {}) => app.route({
+  // extra — свойства маршрута записи: bodyLimit, onRequest, errorHandler; target — область Fastify (свой разбор тела у загрузки файла).
+  const route = (url, call, reason, handler, method = 'GET', { target = app, ...extra } = {}) => target.route({
     method, url, exposeHeadRoute: false,
     config: { access: access.apiKey({ reason, check: guard.check(call) }) },
     onResponse: guard.log,
@@ -420,11 +429,11 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   // же проверку без второго обращения к базе и пределу. Ошибки разбора тела — в формате выгрузки { error, code }.
   const checkPut = guard.check('processing_put')
   // Ошибки разбора тела у маршрутов записи; tooLarge — текст своего предела тела.
-  const bodyErrors = (tooLarge) => async (err, request, reply) => {
+  const bodyErrors = (tooLarge, mediaType = PROCESSING_TEXT.mediaType) => async (err, request, reply) => {
     const code = String(err?.code || '')
     if (code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE' || err?.statusCode === 415) {
       guard.note(request, { reason: 'bad_param', rows: null })
-      return sendError(reply, 415, 'OSP_UNSUPPORTED_MEDIA_TYPE', PROCESSING_TEXT.mediaType)
+      return sendError(reply, 415, 'OSP_UNSUPPORTED_MEDIA_TYPE', mediaType)
     }
     if (code === 'FST_ERR_CTP_BODY_TOO_LARGE' || err?.statusCode === 413) {
       guard.note(request, { reason: 'bad_param', rows: null })
@@ -505,6 +514,16 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
       case 'request_deleted':
         guard.note(request, { reason: 'request_deleted', rows: null })
         return sendError(reply, 409, 'OSP_REQUEST_DELETED', MESSAGE_TEXT.deleted)
+      case 'file_conflict':
+        guard.note(request, { reason: 'file_conflict', rows: null })
+        return sendError(reply, 409, 'OSP_FILE_CONFLICT', MESSAGE_TEXT.fileConflict)
+      case 'file_unavailable':
+        guard.note(request, { reason: 'file_unavailable', rows: null })
+        return sendError(reply, 409, 'OSP_FILE_UNAVAILABLE', MESSAGE_TEXT.fileUnavailable)
+      case 'storage_unavailable':
+        request.log.error({ name: String(err.cause?.name || 'Error'), code: String(err.cause?.code || '') }, 'doc-review message file: storage')
+        guard.note(request, { reason: 'storage_unavailable', rows: null })
+        return sendError(reply, 503, DB_UNAVAILABLE, FILE_TEXT.storage, RETRY_AFTER_SECONDS)
       case 'schema_missing':
         request.log.error({ code: String(err.cause?.code || '') }, 'doc-review message: no discussion table')
         guard.note(request, { reason: 'schema_missing', rows: null })
@@ -520,16 +539,18 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
       return sendError(reply, 415, 'OSP_UNSUPPORTED_MEDIA_TYPE', PROCESSING_TEXT.mediaType)
     }
     const body = MESSAGE_BODY.safeParse(request.body)
-    const text = body.success ? body.data.text.trim() : ''
+    const text = body.success ? (body.data.text ?? '').trim() : ''
+    const fileIds = body.success ? body.data.fileIds ?? [] : []
     // U+0000 база не принимает (вышла бы 500), а одиночный суррогат сохранила бы как другой знак — повтор того же PUT стал бы конфликтом.
-    // Длина — в знаках (кодовых точках), как char_length базы: эмодзи — один знак, а не два.
+    // Длина — в знаках (кодовых точках), как char_length базы: эмодзи — один знак, а не два. Пустой текст — только с вложениями.
     const length = [...text].length
-    if (!body.success || length < 1 || length > MESSAGE_MAX_LENGTH || text.includes('\u0000') || !text.isWellFormed()) {
+    if (!body.success || (length < 1 && fileIds.length === 0) || length > MESSAGE_MAX_LENGTH || text.includes('\u0000') || !text.isWellFormed()
+      || !fileIds.every((id) => isUuid(id))) {
       return badRequest(request, reply, MESSAGE_TEXT.badBody)
     }
     let result
     try {
-      result = await messages.post({ requestId: request.params.id, messageId: request.params.messageId, keyId: request.docReview.key.id, text })
+      result = await messages.post({ requestId: request.params.id, messageId: request.params.messageId, keyId: request.docReview.key.id, text, fileIds })
     } catch (err) {
       if (err instanceof MessageError) return messageFailed(request, reply, err)
       throw err
@@ -546,17 +567,90 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
     errorHandler: bodyErrors(MESSAGE_TEXT.tooLarge),
   })
 
+  // ── Черновик вложения: PUT /requests/:id/files/:fileId ──────────────────────────────────────────────────
+  // До тела (onRequest): ключ, UUID заявки и файла, имя X-File-Name, Content-Length не больше предела, место в очереди загрузок (на ключ
+  // FILE_UPLOADS_PER_KEY, всего FILE_UPLOADS_TOTAL: тело держится в памяти службы) — иначе 429 с Retry-After. Тело — любой тип: байты
+  // как есть (своя область Fastify с одним разбором «*» в буфер), тип файла — Content-Type запроса. Ответ 201/200 { schema, created, file }.
+  const checkFile = guard.check('file_put')
+  const uploadsPerKey = createConcurrency(FILE_UPLOADS_PER_KEY)
+  const uploadsTotal = createConcurrency(FILE_UPLOADS_TOTAL)
+  app.register(async (scope) => {
+    scope.removeAllContentTypeParsers()
+    scope.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: MAX_FILE_BYTES }, (req, payload, done) => done(null, payload))
+    route(DOC_REVIEW_MESSAGE_FILE_URL, 'file_put', DOC_REVIEW_MESSAGE_FILE_REASON, async (request, reply) => {
+      if (!messages) return sendError(reply, 503, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, RETRY_AFTER_SECONDS)
+      const bytes = request.body
+      if (!Buffer.isBuffer(bytes) || bytes.length < 1) return badRequest(request, reply, FILE_UPLOAD_TEXT.empty)
+      const mime = String(request.headers['content-type'] || '').split(';')[0].trim()
+      let result
+      try {
+        result = await messages.upload({ requestId: request.params.id, fileId: request.params.fileId, keyId: request.docReview.key.id,
+          name: request.docReviewUpload.name, mime, bytes })
+      } catch (err) {
+        if (err instanceof MessageError) return messageFailed(request, reply, err)
+        throw err
+      }
+      guard.note(request, { rows: 1 })
+      return send(reply, result.created ? 201 : 200, { schema: SCHEMA_VERSION, created: result.created, file: result.file })
+    }, 'PUT', {
+      target: scope,
+      bodyLimit: MAX_FILE_BYTES,
+      onRequest: async (request, reply) => {
+        if (!await checkFile(request, reply)) return reply
+        if (!ID.safeParse(request.params.id).success) { badId(request, reply, 'заявки'); return reply }
+        if (!ID.safeParse(request.params.fileId).success) { badId(request, reply, 'файла'); return reply }
+        // Имя — только ASCII с кодированием процентами: незакодированная кириллица пришла бы искажённой (заголовки читаются как latin1).
+        const rawName = String(request.headers['x-file-name'] ?? '')
+        let name = null
+        if (/^[\x21-\x7e]+$/.test(rawName)) { try { name = decodeURIComponent(rawName) } catch { name = null } }
+        if (!fileNameOk(name)) { badRequest(request, reply, FILE_UPLOAD_TEXT.badName); return reply }
+        const declared = Number(request.headers['content-length'])
+        if (Number.isFinite(declared) && declared > MAX_FILE_BYTES) {
+          guard.note(request, { reason: 'bad_param', rows: null })
+          sendError(reply, 413, 'OSP_PAYLOAD_TOO_LARGE', FILE_UPLOAD_TEXT.tooLarge)
+          return reply
+        }
+        const mine = uploadsPerKey.acquire(request.docReview.key.limitKey)
+        const all = mine ? uploadsTotal.acquire('all') : null
+        if (!mine || !all) {
+          mine?.()
+          guard.note(request, { reason: 'upload_limit', rows: null })
+          sendError(reply, 429, 'OSP_RATE_LIMIT', FILE_UPLOAD_TEXT.busy, DOWNLOAD_RETRY_AFTER_SECONDS)
+          return reply
+        }
+        // Место освобождается с концом ответа (дошёл, оборван или отказ).
+        reply.raw.once('close', () => { all(); mine() })
+        request.docReviewUpload = { name }
+      },
+      errorHandler: bodyErrors(FILE_UPLOAD_TEXT.tooLarge, FILE_UPLOAD_TEXT.mediaType),
+    })
+  })
+
   return { guard, data, processing, messages }
 }
+
+// ── Черновик вложения: вход ─────────────────────────────────────────────────────────────────────────────
+// Одновременных загрузок: на ключ — 2, всего — 4 (до 100 МиБ тел в памяти службы).
+export const FILE_UPLOADS_PER_KEY = 2
+export const FILE_UPLOADS_TOTAL = 4
+export const FILE_UPLOAD_TEXT = Object.freeze({
+  empty: 'Тело — байты файла: пустой файл не принимается',
+  badName: 'Имя файла — заголовок X-File-Name (UTF-8, кодирование процентами): непустое, до 255 знаков, без управляющих знаков и \\ / : * ? " < > |',
+  tooLarge: `Файл больше ${MAX_FILE_BYTES / 1024 / 1024} МиБ`,
+  mediaType: 'Заголовок Content-Type — тип файла, например application/pdf или application/octet-stream',
+  busy: 'Слишком много одновременных загрузок файлов по этому ключу или на сервере — повторите позже',
+})
 
 // ── Сообщение в обсуждение: вход ────────────────────────────────────────────────────────────────────────
 // Предел тела: 4000 знаков текста — до 16 000 байт UTF-8 и экранирование JSON.
 export const MESSAGE_BODY_LIMIT = 20 * 1024
-const MESSAGE_BODY = z.object({ text: z.string() }).strict()
+const MESSAGE_BODY = z.object({ text: z.string().optional(), fileIds: z.array(z.string()).max(MAX_MESSAGE_FILES).optional() }).strict()
 export const MESSAGE_TEXT = Object.freeze({
-  badBody: `Тело — { "text": "<текст сообщения>" }: от 1 до ${MESSAGE_MAX_LENGTH} знаков без крайних пробелов, других полей нет`,
+  badBody: `Тело — { "text": "<текст>", "fileIds": ["<ID файла>", …] }: текст до ${MESSAGE_MAX_LENGTH} знаков без крайних пробелов (пустой — только с вложениями), вложений — до ${MAX_MESSAGE_FILES}, других полей нет`,
+  fileConflict: 'Файл с этим ID уже есть, с другим содержимым, именем или в другой заявке: для нового файла нужен новый ID',
+  fileUnavailable: 'Вложение недоступно: файла нет, он не загружен этим ключом в эту заявку или уже отправлен другим сообщением',
   tooLarge: `Тело больше ${MESSAGE_BODY_LIMIT} байт`,
-  conflict: 'Сообщение с этим ID уже есть, с другим текстом или в другой заявке: для нового сообщения нужен новый ID',
+  conflict: 'Сообщение с этим ID уже есть — с другим текстом, вложениями, автором или в другой заявке: для нового сообщения нужен новый ID',
   deleted: 'Заявка удалена: обсуждение только для чтения',
 })
 
