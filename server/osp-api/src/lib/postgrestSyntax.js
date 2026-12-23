@@ -1,12 +1,15 @@
-// Разбор имён в адресе запроса так, как их читает PostgREST 16.7 (src/library/PostgREST/ApiRequest/QueryParams.hs). Нужен проверкам колонок шлюза
-// (src/lib/dbProtectedColumns.js, src/lib/dbSections.js): чтобы решать по тому же имени поля, что уйдёт в базу, а не по похожему.
+// Разбор адреса запроса так, как его читает PostgREST 16.7 (src/library/PostgREST/ApiRequest/QueryParams.hs). Нужен шлюзу (routes/dbGateway.js,
+// addressProblem) и проверкам колонок (dbProtectedColumns.js, dbSections.js): решать по тому же запросу, что уйдёт в базу, а не по похожему.
 //
-// Перенесены только части грамматики, где стоят имена: pFieldName, pJsonPath, pTreePath, pLogicTree (со значениями — чтобы найти следующее
-// поле), pOrder, pColumns. PostgREST разбирает параметр без требования конца строки: хвост после разобранного он молча отбрасывает, и здесь так же.
-// Где PostgREST отвечает ошибкой разбора, здесь — исключение (шлюз отвечает 400). Менять версию PostgREST — сверить с её исходниками.
+// Перенесены pFieldForest (select), pFieldName, pJsonPath, pTreePath, pLogicTree (со значениями — чтобы найти следующее поле), pOrder, pColumns.
+// PostgREST разбирает параметр без требования конца строки и хвост после разобранного молча отбрасывает; если не разобрался первый элемент select,
+// список получается пустым и уходит «SELECT *» («select=,id»). Поэтому здесь наоборот: значение обязано разобраться ЦЕЛИКОМ, иначе исключение
+// (шлюз отвечает 400). Грамматика местами строже PostgREST (пробел внутри имени, кавычки в select), мягче — нигде. Менять версию PostgREST —
+// сверить с её исходниками.
 
-// Символы имени без кавычек: буквы, цифры, «_», пробел, «$». Дефис соединяет части, если за ним не «>» (это уже json-путь).
-const IDENT_CHAR = /[\p{L}\p{N}_ $]/u
+// Символы имени без кавычек: буквы, цифры, «_», пробел, «$». Дефис соединяет части, если за ним не «>» (это уже json-путь). Буквы — только латиница
+// и кириллица: букву, которой PostgREST не знает, он за имя не примет и молча отбросит остаток.
+const IDENT_CHAR = /[A-Za-z0-9_ $А-Яа-яЁё]/
 const JSON_KEY_STOP = '(-:.,>)'
 const MAX_DEPTH = 32
 
@@ -67,6 +70,8 @@ function jsonPath(s, i) {
 }
 
 const ws = (s, i) => { let j = i; while (s[j] === ' ' || s[j] === '\t') j += 1; return j }
+// Разобрано до конца строки (пробелы в хвосте ничего не значат) — иначе PostgREST отбросил бы остаток.
+const whole = (s, i) => { if (ws(s, i) < s.length) fail() }
 
 // pField: имя с json-путём, пробелы вокруг. → { name, json, end }.
 function field(s, i) {
@@ -80,13 +85,16 @@ export function treePath(key) {
   const segments = [fieldName(key, 0)]
   while (key[segments.at(-1).end] === '.') segments.push(fieldName(key, segments.at(-1).end + 1))
   const last = segments.at(-1)
-  return { path: segments.slice(0, -1).map((x) => x.value), name: last.value, json: jsonPath(key, last.end) !== last.end }
+  const end = jsonPath(key, last.end)
+  whole(key, end)
+  return { path: segments.slice(0, -1).map((x) => x.value), name: last.value, json: end !== last.end }
 }
 
 // Ключ параметра or / and: «связь.not.or». → { path: [связи], op: 'or' | 'and' | 'not.or' | … }.
 export function logicPath(key) {
   const segments = [fieldName(key, 0)]
   while (key[segments.at(-1).end] === '.') segments.push(fieldName(key, segments.at(-1).end + 1))
+  whole(key, segments.at(-1).end)
   const names = segments.map((x) => x.value)
   const last = names.at(-1)
   return { path: names.slice(0, -1).filter((n) => n !== 'not'), op: names.includes('not') ? `not.${last}` : last }
@@ -187,8 +195,13 @@ export function logicFields(text) {
     while (text[ws(text, k)] === ',') k = tree(ws(text, ws(text, k) + 1), depth + 1)
     return ws(text, expect(text, ws(text, k), ')'))
   }
-  tree(0, 0)
+  whole(text, tree(0, 0))
   return out
+}
+
+// Значение фильтра «not.in.(…)»: оборванный список исключил бы меньше строк, чем написано (на PATCH и DELETE — изменил бы больше).
+export function listValue(value) {
+  whole(value, opExpr(value, 0).end)
 }
 
 // order: «колонка[.asc][.nullslast]» и «связь(колонка)…» через запятую. → [{ relation | null, name, json }].
@@ -223,5 +236,98 @@ export function columnNames(value) {
     item = fieldName(value, ws(value, ws(value, item.end) + 1))
     out.push(item.value)
   }
+  whole(value, item.end)
   return out
+}
+
+// ── select ───────────────────────────────────────────────────────────────────
+// Строгий pFieldForest: исключение, если значение не разбирается целиком. Пустая строка и пустая связь «rel()» — можно. Имён в кавычках нет
+// (шлюз их в select не принимает), пробела и табуляции — только там, где их пропускает PostgREST; перевода строки нет нигде.
+const AGGREGATES = ['sum', 'avg', 'count', 'max', 'min']
+const CAST = /^[A-Za-z0-9_ ]*[A-Za-z0-9_][A-Za-z0-9_ ]*/
+
+export function selectSyntax(text) {
+  const s = String(text)
+  let i = 0
+  const skip = () => { i = ws(s, i) }
+  const take = (part) => { if (!s.startsWith(part, i)) return false; i += part.length; return true }
+  const must = (part) => { if (!take(part)) fail() }
+  // Имя: части через дефис; пробелы — только по краям; «$» (таких колонок нет) не принимается.
+  const run = () => {
+    const start = i
+    while (i < s.length && IDENT_CHAR.test(s[i]) && s[i] !== '$') i += 1
+    const name = trimSpaces(s.slice(start, i))
+    if (!name || name.includes(' ')) fail()
+    return name
+  }
+  const name = () => {
+    let out = run()
+    while (s[i] === '-' && s[i + 1] !== '>') { i += 1; out += `-${run()}` }
+    return out
+  }
+  const jsonKey = () => {
+    const part = () => {
+      const m = /^[^(\-:.,>)"\\\p{Cc}]+/u.exec(s.slice(i))
+      if (!m) fail()
+      i += m[0].length
+    }
+    part()
+    while (s[i] === '-' && s[i + 1] !== '>') { i += 1; part() }
+  }
+  const jsonArrows = () => {
+    while (take('->>') || take('->')) {
+      const index = /^-?[0-9]+(?=->|::|\.|,|$)/.exec(s.slice(i))
+      if (index) i += index[0].length
+      else jsonKey()
+    }
+  }
+  // «::тип» — в имени типа пробелы допустимы («double precision»).
+  const cast = () => {
+    if (!take('::')) return
+    const m = CAST.exec(s.slice(i))
+    if (!m) fail()
+    i += m[0].length
+  }
+  const end = () => { if (i < s.length && s[i] !== ',' && s[i] !== ')') fail() }
+  const embed = (depth) => {
+    // «!подсказка», «!left», «!inner» — не больше двух; после «left» и «inner» PostgREST имя не продолжает.
+    for (let n = 0; n < 2 && take('!'); n += 1) if (!take('left') && !take('inner')) { if (s[i] === ' ') fail(); name() }
+    must('(')
+    if (!take(')')) { forest(depth + 1); must(')') }
+  }
+  const item = (depth) => {
+    skip()
+    if (take('...')) { name(); embed(depth); return }
+    if (take('*')) { end(); return }
+    if (take('count()')) { cast(); end(); return }
+    let first = name()
+    if (s[i] === ':' && s[i + 1] !== ':') {
+      i += 1
+      skip()
+      if (take('count()')) { cast(); end(); return }
+      first = name()
+    }
+    if (s[i] === '!' || s[i] === '(') { if (first === 'count') fail(); embed(depth); return }
+    jsonArrows()
+    skip()
+    cast()
+    if (take('.')) {
+      if (!AGGREGATES.some((a) => take(`${a}()`))) fail()
+      cast()
+    }
+    end()
+  }
+  const forest = (depth) => {
+    if (depth > MAX_DEPTH) throw new Error('слишком глубокая вложенность')
+    for (;;) {
+      item(depth)
+      const before = i
+      skip()
+      if (s[i] !== ',') { i = before; return }
+      i += 1
+    }
+  }
+  if (s === '') return
+  forest(0)
+  if (i !== s.length) fail()
 }

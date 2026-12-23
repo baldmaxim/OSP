@@ -325,6 +325,8 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
   образ → `deploy.sh require-capability counterparty-focus-guard-2` → `migrate` (`deploy/docker/README.md`, «Расширенные сведения детальной выгрузки»).
 - Какие запросы разбираются. Запрос без связей в `select` к незащищённой таблице шлюз не разбирает и не меняет (адрес уходит как есть).
   Запрос со связями разбирается всегда: непонятный `select` — 400, а не пропуск. Адрес меняется только там, где раскрыт «*» защищённой таблицы.
+  Но строка параметров **любого** запроса обязана разбираться целиком (`addressProblem`): PostgREST не требует конца строки и отбрасывает
+  неразобранный хвост (`select=,id` он читает пустым списком и делает `SELECT *`, усечённый `or` / `and` на `PATCH` / `DELETE` затронул бы больше строк).
 - Другие пути: серверный код читает контрагентов явным списком колонок (проверяет тот же тест); `osp_private.data_audit_log` и функции
   из `allow.json` строк контрагентов не отдают; опрос таблиц клиента идёт через тот же шлюз.
 - Сверка с настоящим PostgREST: `tests/db/protected-columns-postgrest.test.mjs` (Docker; мини-схема на PostgreSQL 17 и образ из
@@ -337,7 +339,7 @@ await db.write(who, async (tx) => { await tx.query('update … set … where id 
   колонок — пусто; `pg_proc.prorettype = counterparties` и тела, отдающие строку контрагента как json, — пусто; самопроверка на плохих объектах).
   Стенд — слепок схемы прода; на базе после миграции этапа 2 та же проверка (`audit()`) покажет представления, созданные «SELECT *» после неё.
 - **Версия возможности образа.** Имя защиты — `GUARD_CAPABILITY` в `dbProtectedColumns.js` (метка `ru.su10.osp.capabilities` в `deploy/docker/api.Dockerfile`);
-  при каждом исправлении обхода защиты оно меняется (сейчас `counterparty-focus-guard-3` — обход через «#», «\» и `or` / `and`; `-2` — колонка `focus_details`), прежние имена остаются в метке, владелец закрепляет
+  при каждом исправлении обхода защиты оно меняется (сейчас `counterparty-focus-guard-3` — обход через «#», «\», байт NUL, `or` / `and`, функцию от строки и пустой элемент `select`; `-2` — колонка `focus_details`), прежние имена остаются в метке, владелец закрепляет
   новое имя (`deploy.sh require-capability`). Правило и порядок — `deploy/docker/README.md`.
 
 Тесты: `tests/osp-api/db-gateway.test.mjs`, `tests/osp-api/db-protected-columns.test.mjs`, `tests/db/protected-columns-postgrest.test.mjs`, `tests/osp-api/load-status.test.mjs`,

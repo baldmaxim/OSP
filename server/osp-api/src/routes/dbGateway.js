@@ -52,6 +52,7 @@ import { csrfProblem, clearSessionCookies } from '../lib/principal.js'
 import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import { bodyColumnsProblem, decideSections, loadSectionMap } from '../lib/dbSections.js'
 import { guardBody, guardQuery, loadProtectedColumns } from '../lib/dbProtectedColumns.js'
+import { columnNames, listValue, logicFields, logicPath, selectSyntax, treePath } from '../lib/postgrestSyntax.js'
 import { hasKeyHeader, TEXT as TENDERS_TEXT } from '../lib/tendersApi.js'
 
 export const GATEWAY_METHODS = ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE']
@@ -160,16 +161,47 @@ export function contractorReadColumnsProblem(allow, table, params) {
 //   «#» — построитель адреса к PostgREST (new URL) считает всё дальше якорем и отрезает: пропал бы, например, select, и ушли бы все колонки;
 //   «\» — PostgREST читает «"og\rn"» как имя ogrn, проверки по словам его не находят. Запрещена там, где стоят имена: в названии параметра,
 //   order, columns и on_conflict. В значениях условий это обычный символ;
-//   байт NUL — PostgREST обрезает на нём любое имя (trimNullChars: «ogrn%00zz» уходит в базу как ogrn). Запрещён в любом имени и значении.
-// Построитель запросов портала кодирует «;» и «#» как %3B и %23.
+//   байт NUL — PostgREST обрезает на нём любое имя (trimNullChars: «ogrn%00zz» уходит в базу как ogrn). Запрещён в любом имени и значении;
+//   неразобранный хвост — PostgREST разбирает параметр без требования конца строки: «select=,id» он читает пустым списком и делает «SELECT *»,
+//   у or / and и ключа фильтра отбрасывает остаток (на PATCH и DELETE это больше строк). select, columns, on_conflict, ключи всех параметров,
+//   or / and и «not.in.(…)» обязаны разбираться целиком (src/lib/postgrestSyntax.js);
+//   параметр без «=» — PostgREST его выбрасывает («?id.eq.1» на DELETE — это все строки); «?» в начале строки параметров он читает частью имени.
+// Построитель запросов портала кодирует «;», «#» и «?» как %3B, %23 и %3F и всегда ставит «=».
 const NAME_VALUES = new Set(['order', 'columns', 'on_conflict'])
 export function addressProblem(rawQuery) {
   for (const ch of [';', '#']) if (rawQuery.includes(ch)) return `Недопустимый символ «${ch}» в параметрах запроса`
+  if (rawQuery.startsWith('?')) return 'Лишний символ «?» перед параметрами запроса'
+  if (rawQuery.split('&').some((part) => part !== '' && !part.includes('='))) return 'Параметр запроса без «=»'
   for (const [key, value] of new URLSearchParams(rawQuery)) {
     if (key.includes('\0') || value.includes('\0')) return 'Недопустимый байт NUL в параметрах запроса'
     if (key.includes('\\') || (NAME_VALUES.has(key.split('.').pop()) && value.includes('\\'))) return 'Недопустимый символ «\\» в именах параметров запроса'
+    const part = unparsedParam(key, value)
+    if (part) return `Параметр ${part} не разбирается целиком`
   }
   return null
+}
+
+// Что PostgREST прочитал бы не целиком. → «select» | «columns» | … | null. Имена из запроса в текст отказа не попадают.
+function unparsedParam(key, value) {
+  let part = 'select'
+  try {
+    if (key === 'select') { selectSyntax(value); return null }
+    if (key === 'columns' || key === 'on_conflict') { part = key; columnNames(value); return null }
+    const last = key.split('.').pop()
+    if (last === 'and' || last === 'or') {
+      part = 'or / and'
+      const { op } = logicPath(key)
+      if (!/^[ \t]*\(/.test(value)) return part
+      logicFields(`${op}${value}`)
+      return null
+    }
+    part = 'запроса (имя)'
+    treePath(key)
+    if (last !== 'order' && last !== 'limit' && last !== 'offset' && value.startsWith('not.in.')) { part = 'not.in'; listValue(value) }
+    return null
+  } catch {
+    return part
+  }
 }
 
 // Ключ где-нибудь в JSON-тексте (на любой глубине, и повторный) содержит \u0000? Разбор идёт по строковым литералам самого текста:
@@ -370,7 +402,10 @@ export function registerDbGateway(app, ctx) {
   const admit = async (request, reply) => {
     // Шлюз не настроен (данные ещё в Supabase): маршрут есть, но закрыт.
     if (!ctx.gatewayOn) return send(reply, 503, pgError('OSP_GATEWAY_OFF', 'Шлюз данных не настроен'))
-    const [rawPath, rawQuery = ''] = request.raw.url.split('?', 2)
+    // Всё после первого «?» — строка параметров: split('?', 2) отбросил бы хвост после второго «?», а с ним, например, фильтр у DELETE.
+    const mark = request.raw.url.indexOf('?')
+    const rawPath = mark === -1 ? request.raw.url : request.raw.url.slice(0, mark)
+    const rawQuery = mark === -1 ? '' : request.raw.url.slice(mark + 1)
     const unreadable = addressProblem(rawQuery)
     if (unreadable) return send(reply, 400, pgError('PGRST100', unreadable))
     const parts = rawPath.slice('/api/db/'.length).split('/')

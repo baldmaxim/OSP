@@ -230,6 +230,17 @@ describe('защищённые колонки на настоящем PostgREST:
       assert.equal(res.status, 200, `${f} → ${res.text.slice(0, 160)}`)
       assert.match(res.text, f === 'record_send' ? /31313131/ : /1111/, `${f} отдаёт ogrn`)
     }
+    // Неразобранный первый элемент select: PostgREST берёт пустой список и отдаёт все колонки.
+    for (const select of [',id', '.,id', '(,id', '-id', '...id', '%0Aid', '%C2%A0id', '*%3A%3Atext']) {
+      const res = await rawGet('counterparties', `id=eq.${CP1}&select=${select}`)
+      assert.equal(res.status, 200, `${select} → ${res.text.slice(0, 160)}`)
+      assert.ok(leaks(res.json).length >= 4, `select=${select} отдаёт все колонки: ${res.text.slice(0, 200)}`)
+    }
+    // Остаток после разобранного отбрасывается: условие на id пропало, строк две вместо одной.
+    assert.equal((await ids(`counterparties?select=id&and=(status.eq.active),id.eq.${CP1}`)).length, 2)
+    assert.deepEqual(await ids(`counterparties?select=id&id)zz=eq.${CP1}`), [CP1], 'от ключа фильтра остаётся разобранное начало')
+    assert.equal((await ids(`counterparties?select=id&id.eq.${CP1}`)).length, 2, 'параметр без «=» PostgREST выбрасывает')
+    assert.equal((await ids(`counterparties?select=id&id=not.in.(${CP1})x,${CP2})`)).length, 1)
     const computed = await rawGet('tenders', 'select=id,peek(id,ogrn)')
     assert.equal(computed.status, 200, computed.text)
     assert.match(computed.text, /1111/, 'вычисляемая связь отдаёт ogrn')

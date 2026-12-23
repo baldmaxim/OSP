@@ -337,6 +337,36 @@ describe('права разделов: шлюз', { skip }, () => {
     assert.equal((await call('GET', '/api/db/tender_bid_rates?select=*&tender_id=eq.t', { who: U.contractor })).statusCode, 200)
   })
 
+  // PostgREST разбирает select без требования конца строки: на непонятном первом элементе список пуст и уходит «SELECT *».
+  it('select с пустым или неразобранным элементом — 400: договоры с ограничением по разделу и разрешение на цены у подрядчика', async () => {
+    const broken = [',id', 'id,,status', 'id,', ',', '.,id', '(,id', '$,id', ':x,id', '...x', '%0Aid', '%C2%A0id', 'contracts(,id)', 'id,contracts()x']
+    for (const value of broken) {
+      for (const [who, table] of [[U.tasks, 'contracts'], [U.tasks, 'tasks'], [U.contractor, 'tender_bid_supply_access'], [U.admin, 'contracts']]) {
+        const url = `/api/db/${table}?select=${value}`
+        const res = await call('GET', url, { who })
+        assert.equal(res.statusCode, 400, `${url} → ${res.body}`)
+        assert.equal(res.json().code, 'PGRST100', url)
+      }
+    }
+    assert.equal(reached(), 0)
+  })
+
+  // Отброшенный PostgREST хвост — это пропавшее условие: на PATCH и DELETE затронуло бы больше строк, чем написано.
+  it('условие, которое PostgREST прочитал бы не целиком или выбросил, — 400 на изменении и удалении; «?» в значении не обрезает адрес', async () => {
+    for (const query of [
+      'and=(status.eq.x),id.eq.1', 'or=(id.eq.1)x', 'tenders.or=(id.eq.1),id.eq.2', 'and=id.eq.1', 'id=not.in.(1)x,2)', 'status=eq.x&id.eq.1',
+      'status=eq.x&id', 'id)x=eq.1', 'columns=status)x', 'on_conflict=id)x,name', '?id=eq.1',
+    ]) {
+      for (const method of ['PATCH', 'DELETE']) {
+        const res = await call(method, `/api/db/tenders?${query}`, { who: U.admin, ...(method === 'PATCH' ? { body: { status: 'x' } } : {}) })
+        assert.equal(res.statusCode, 400, `${method} ${query} → ${res.body}`)
+      }
+    }
+    assert.equal(reached(), 0)
+    assert.equal((await call('DELETE', '/api/db/tenders?work_description=eq.why?&id=eq.1', { who: U.admin })).statusCode, 200)
+    assert.match(seen.at(-1).url, /why\?&id=eq\.1$/, 'в PostgREST уходят оба условия')
+  })
+
   it('bid_tender_result: подрядчику по его списку; сотрудник — только администратор (просмотр «как подрядчик»); остальным — 403', async () => {
     const rpc = (who) => call('POST', '/api/db/rpc/bid_tender_result', { who, body: { p_tender: 't' } })
     assert.equal((await rpc(U.contractor)).statusCode, 200)

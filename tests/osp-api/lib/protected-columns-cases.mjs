@@ -107,6 +107,10 @@ export const BAD_WIRE = [
   ['counterparties', 'select=id&order=%22ogrn%00%22.desc'],
   ['counterparties', 'select=id,%22ogrn%00%22'],
   ['tenders', 'select=id,counterparties!winner_counterparty_id!inner(id,%22full_name%00%22)'],
+  // Первый элемент select, который PostgREST не разбирает: список получается пустым и уходит «SELECT *».
+  ...[',id', ',id&limit=1', '.,id', ':x,id', '(,id', '-id', '!id', '%25,id', '...id', '%0Aid,name', '%C2%A0id', '*%3A%3Atext'].map((v) => ['counterparties', `select=${v}`]),
+  ['tenders', 'select=,winner:counterparties!winner_counterparty_id(id)'],
+  ['contracts', 'select=,id'],
   ...OR_VALUES.flatMap((value) => [
     ['counterparties', `select=id&or=${encodeURIComponent(value)}`],
     ['tenders', `select=id,cp:counterparties!winner_counterparty_id!inner(id)&cp.or=${encodeURIComponent(value)}`],

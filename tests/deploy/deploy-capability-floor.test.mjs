@@ -896,7 +896,7 @@ describe('deploy.sh: нижняя граница возможностей вып
 
     // app.inject отрезает «#…» ещё до службы, поэтому здесь настоящий сокет: адрес приходит в шлюз байт в байт, а подделка PostgREST разбирает
     // то, что он переслал, тем же new URL, что и настоящая отправка.
-    it('за именем -3: «#», «\\», or / and, байт NUL и функция от строки не отдают колонки Фокуса — отказ до PostgREST', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
+    it('за именем -3: «#», «\\», or / and, байт NUL, функция от строки и пустой элемент select не отдают колонки Фокуса — отказ до PostgREST', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
       const { GUARD_CAPABILITY } = await import(pathToFileURL(path.join(GATEWAY_DIR, 'lib', 'dbProtectedColumns.js')).href)
       assert.ok(Number(/-(\d+)$/.exec(GUARD_CAPABILITY)?.[1] ?? 1) >= 3, `GUARD_CAPABILITY (${GUARD_CAPABILITY}) не ниже -3`)
       assert.ok(labelOf().value.split(',').map((x) => x.trim()).includes(GUARD_3), `метка объявляет ${GUARD_3}`)
@@ -930,6 +930,11 @@ describe('deploy.sh: нижняя граница возможностей вып
           ['/api/db/counterparties?select=id,row_to_json', 403],
           ['/api/db/counterparties?select=id&to_jsonb->>ogrn=like.1*', 403],
           ['/api/db/tenders?select=id,w:counterparties(id,record_out)', 403],
+          // Неразобранный первый элемент select: PostgREST берёт пустой список и отдаёт все колонки.
+          ['/api/db/counterparties?select=,id', 400],
+          ['/api/db/counterparties?select=,id&limit=1', 400],
+          ['/api/db/counterparties?select=.,id', 400],
+          ['/api/db/tenders?select=,winner:counterparties(id)', 400],
         ]) {
           seen.length = 0
           const res = await get(who, target)

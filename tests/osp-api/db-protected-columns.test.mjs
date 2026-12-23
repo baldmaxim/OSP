@@ -482,13 +482,17 @@ describe('защищённые колонки: шлюз /api/db, все роли
       }
       for (const query of sample(BAD_EMBED)) {
         const res = await call(who, 'GET', `/api/db/tenders?${query}`)
-        assert.equal(res.statusCode, who ? 403 : 401, `${who}: ${query}`)
+        // «связь.колонка» внутри or / and PostgREST не разбирает вовсе — шлюз отвечает 400 ещё до проверки прав.
+        const unreadable = /(?:^|&)or=\((?:id\.eq\.1,and\()?(?:counterparties|winner)\./.test(query)
+        assert.equal(res.statusCode, unreadable ? 400 : who ? 403 : 401, `${who}: ${query}`)
       }
       // Путь связи по имени при псевдониме, в кавычках, с пробелами; «многие ко многим»; вложение по имени колонки-ключа; путь не из select.
       for (const [root, templates] of [['projects', BAD_MANY], ['tenders', BAD_KEY], ['tenders', BAD_UNRESOLVED]]) {
         for (const query of sample(templates)) {
           const res = await call(who, 'GET', `/api/db/${root}?${query}`)
-          assert.equal(res.statusCode, who ? 403 : 401, `${who}: ${root}?${query} → ${res.body}`)
+          // Имя фильтра с «!подсказкой» PostgREST прочитал бы не целиком — 400 ещё до проверки прав.
+          const unreadable = query.includes('&counterparties!')
+          assert.equal(res.statusCode, unreadable ? 400 : who ? 403 : 401, `${who}: ${root}?${query} → ${res.body}`)
         }
       }
     }
