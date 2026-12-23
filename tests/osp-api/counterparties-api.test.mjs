@@ -491,6 +491,7 @@ describe('внешний API «Контрагенты»: чтение на на�
         arbitration: { defendant: { count: 2, amount: '150000.00' }, plaintiff: { count: 0, amount: null } },
         enforcement: { count: 1, amount: '20000.00' },
         details: null,
+        keptFields: {},
       },
     })
     assert.ok(!JSON.stringify(body).includes(REPORT.source.jobId), 'идентификатор задания наружу не выходит')

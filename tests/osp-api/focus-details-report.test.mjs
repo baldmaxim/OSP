@@ -517,10 +517,16 @@ describe('focusReport: source.kind и details', () => {
     assert.deepEqual(taken(absent), reportValues, 'ключей в реестре нет')
   })
 
-  it('производства и «Другая информация» — по дате ключа реестра: у реестрового отчёта не раньше даты отчёта, у карточки компании — не раньше keptFrom', () => {
+  it('производства и «Другая информация» — по дате ключа реестра: не раньше даты значения в стандартном блоке (у перенесённого — source.kept)', () => {
     const view = ({ kind, keptDates, keptFrom, reportDate = '2026-12-25' }) => focusReport(base({
       report_date: '2026-12-20',
-      focus_data: { source: { kind, ...(keptFrom ? { keptFrom, kept: ['enforcement.count', 'company.otherInfo'] } : {}) }, company: { otherInfo: 'Из отчёта' }, enforcement: { count: 1, amount: '10.00' } },
+      focus_data: {
+        source: {
+          kind,
+          ...(keptFrom ? { kept: Object.fromEntries(['enforcement.count', 'enforcement.amount', 'company.otherInfo'].map((path) => [path, { date: keptFrom, kind: 'registry' }])), absent: [] } : {}),
+        },
+        company: { otherInfo: 'Из отчёта' }, enforcement: { count: 1, amount: '10.00' },
+      },
       focus_details: { version: 2, reportDate: '2026-12-20', registry: { reportDate, keptDates, enforcement: { count: 7, amount: '700.00' }, otherInfo: 'Из реестра' } },
     }))
     const taken = (report) => [report.enforcement.count, report.company.otherInfo]
@@ -529,7 +535,7 @@ describe('focusReport: source.kind и details', () => {
     // Реестровый отчёт: ключ перенесён из выгрузки раньше отчёта — не берётся.
     assert.deepEqual(taken(view({ kind: 'registry' })), fromRegistry)
     assert.deepEqual(taken(view({ kind: 'registry', keptDates: { enforcement: '2026-12-19', otherInfo: '2026-12-20' } })), [1, 'Из реестра'])
-    // Карточка компании без keptFrom — любые; с keptFrom — не раньше него.
+    // Карточка компании без перенесённого значения — любые; с перенесённым — не раньше его даты.
     assert.deepEqual(taken(view({ kind: 'company', reportDate: '2020-01-01' })), fromRegistry)
     assert.deepEqual(taken(view({ kind: 'company', keptFrom: '2026-12-10', reportDate: '2026-12-10' })), fromRegistry)
     assert.deepEqual(taken(view({ kind: 'company', keptFrom: '2026-12-10', reportDate: '2026-12-09' })), fromReport)
@@ -537,15 +543,49 @@ describe('focusReport: source.kind и details', () => {
     // Дата ключа, отличная от даты части, называется; служебные пометки блока наружу не выходят.
     const dated = view({ kind: 'company', keptDates: { enforcement: '2026-12-21' } })
     assert.deepEqual(dated.details.registryDates, { enforcement: '2026-12-21' })
+    // Перенесённое значение в реестровом отчёте старее самого отчёта: реестр той же даты, что это значение, уже не старее него.
+    assert.deepEqual(taken(view({ kind: 'registry', keptFrom: '2026-12-10', keptDates: { enforcement: '2026-12-10', otherInfo: '2026-12-09' } })), [7, 'Из отчёта'])
     const json = JSON.stringify(view({ kind: 'company', keptFrom: '2026-12-10' }))
-    assert.ok(!json.includes('keptFrom') && !json.includes('"kept"') && !json.includes('enforcement.count'), 'source.kept и keptFrom не выдаются')
+    assert.ok(!json.includes('"kept"') && !json.includes('"absent"') && !json.includes('enforcement.count'), 'source.kept и source.absent не выдаются')
   })
 
-  it('details: нет колонки или значения — null; значение — белым списком; ключи отчёта прежние плюс details', () => {
+  it('keptFields: поля стандартного блока с датой, отличной от даты отчёта, — белым списком путей с датой и видом выгрузки', () => {
+    const at = (date, kind = 'registry') => ({ date, kind })
+    const report = (source, extra = {}) => focusReport(base({
+      report_date: '2026-12-18',
+      focus_data: { source, finance: { year: 2025, revenue: '5' }, company: { staff: 3, otherInfo: 'Из отчёта' }, enforcement: { count: 1, amount: '10.00' } },
+      ...extra,
+    }))
+    const source = {
+      kind: 'company', absent: ['company.smeCategory'],
+      kept: {
+        'finance.revenue': at('2026-12-10'), 'finance.year': { ...at('2026-12-10'), lishnee: 1 }, checks: at('2026-12-01', 'company'),
+        'company.staff': at('2026-12-18'), 'enforcement.count': at('2026-12-05'), 'company.otherInfo': at('2026-12-05'),
+        'company.status': at('не дата'), 'company.okvedCode': at('2026-12-10', 'other'), 'company.inn': at('2026-12-10'), lishnee: at('2026-12-10'),
+      },
+    }
+    const out = report(source)
+    assert.deepEqual(out.keptFields, {
+      'company.otherInfo': at('2026-12-05'), checks: at('2026-12-01', 'company'), 'finance.year': at('2026-12-10'), 'finance.revenue': at('2026-12-10'),
+      'enforcement.count': at('2026-12-05'),
+    })
+    assert.ok(!JSON.stringify(out).includes('lishnee') && !JSON.stringify(out).includes('company.smeCategory'))
+    // Значение взято из более свежей части реестра — его дата в details, а не в keptFields.
+    const newer = report(source, { focus_details: { version: 2, reportDate: null, registry: { reportDate: '2026-12-20', enforcement: { count: 7, amount: '700.00' } } } })
+    assert.equal(newer.enforcement.count, 7)
+    assert.equal('enforcement.count' in newer.keptFields, false)
+    assert.ok('company.otherInfo' in newer.keptFields, 'столбца «Другая информация» в реестре нет')
+    // Отчёт без перенесённых полей и запись прежнего выпуска — пустой объект.
+    for (const plain of [{ kind: 'registry' }, { kind: 'company', absent: [] }, { kind: 'company', kept: ['finance.year'] }]) {
+      assert.deepEqual(report(plain).keptFields, {})
+    }
+  })
+
+  it('details: нет колонки или значения — null; значение — белым списком; ключи отчёта прежние плюс details и keptFields', () => {
     assert.equal(focusReport(base()).details, null, 'строка без колонки')
     assert.equal(focusReport(base({ focus_details: null })).details, null)
     const report = focusReport(base({ focus_details: { ...FULL, lishnee: 1 } }))
-    assert.deepEqual(Object.keys(report), ['reportDate', 'refreshWarning', 'source', 'company', 'checks', 'finance', 'arbitration', 'enforcement', 'details'])
+    assert.deepEqual(Object.keys(report), ['reportDate', 'refreshWarning', 'source', 'company', 'checks', 'finance', 'arbitration', 'enforcement', 'details', 'keptFields'])
     assert.deepEqual(report.details, focusDetails(FULL))
     assert.ok(!('lishnee' in report.details))
   })

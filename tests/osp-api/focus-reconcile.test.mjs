@@ -9,7 +9,7 @@ import {
   FOCUS_SKIP_CODES, isHistoricalInnForm, mergeCompanyDetails, mergeRegistryPart, normalizeInn, normalizeKpp, prepareRows, reconcileRows,
 } from '../../server/osp-api/src/lib/focus/reconcile.js'
 import { jsonbTextBytes } from '../../server/osp-api/src/lib/focus/companyCells.js'
-import { FOCUS_BLOCK_PATHS, comparableFocusData, mergeFocusData } from '../../server/osp-api/src/lib/focus/focusData.js'
+import { FOCUS_BLOCK_GROUPS, FOCUS_BLOCK_PATHS, comparableFocusData, mergeFocusData } from '../../server/osp-api/src/lib/focus/focusData.js'
 import { DETAILS_LIMITS } from '../../server/osp-api/src/lib/focus/limits.js'
 import { fakeInn10, fakeInn12, fakeOgrn13, fakeOgrnip15 } from './lib/focus-xlsx-builder.mjs'
 import { fileRow as baseRow } from './lib/focus-rows.mjs'
@@ -41,7 +41,7 @@ describe('сверка выгрузки Контур.Фокус с реестр�
     assert.equal(u.ogrn, OGRN)
     assert.equal(u.fullName, 'Общество «Тест»')
     assert.deepEqual(Object.keys(u.focusData), ['company', 'checks', 'finance', 'arbitration', 'enforcement', 'source'])
-    assert.deepEqual(u.focusData.source, { fileName: 'Мои_контрагенты.xlsx', sheet: 'Список организаций', row: 7, kind: 'registry', jobId: JOB })
+    assert.deepEqual(u.focusData.source, { fileName: 'Мои_контрагенты.xlsx', sheet: 'Список организаций', row: 7, kind: 'registry', absent: [], jobId: JOB })
     assert.deepEqual(Object.keys(u), ['row', 'cardId', 'ogrn', 'fullName', 'focusData', 'focusDetails'], 'ни inn, ни kpp, ни статуса в решении нет')
     assert.equal(u.focusDetails, null, 'реестровая выгрузка расширенных сведений не пишет')
     assert.deepEqual(res.counts, { rows: 1, updated: 1, unchanged: 0, skippedRows: 0, byCode: {} })
@@ -690,9 +690,24 @@ describe('сверка выгрузки Контур.Фокус с реестр�
       const block = fromRegistry().focusData
       for (const p of FOCUS_BLOCK_PATHS) assert.notEqual(p.split('.').reduce((n, k) => n?.[k], block), undefined, p)
       assert.equal('kept' in block.source, false)
+      assert.deepEqual(block.source.absent, [], 'в файле есть все поля — список отсутствовавших пуст, но есть')
       const res = save(fromRegistry(), fileRow({ values: { enforcement: { count: null, amount: null }, company: { otherInfo: null } } }), 'company', NEWER)
       assert.equal(res.card.focusData.enforcement.count, null)
       assert.equal('kept' in res.card.focusData.source, false)
+      assert.deepEqual(res.card.focusData.source.absent, [])
+    })
+
+    // Происхождение перенесённых полей — из реестра даты DATE.
+    const from = (paths, date = DATE, kind = 'registry') => Object.fromEntries(paths.map((path) => [path, { date, kind }]))
+    const OTHER = ['company.otherInfo', 'enforcement.count', 'enforcement.amount']
+    const FINANCE = ['finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance']
+
+    it('связанные поля переносятся группой: группы покрывают весь список путей', () => {
+      assert.deepEqual(FOCUS_BLOCK_GROUPS.flat(), [...FOCUS_BLOCK_PATHS])
+      assert.deepEqual(FOCUS_BLOCK_GROUPS.filter((g) => g.length > 1), [
+        ['company.okvedCode', 'company.okvedName'], FINANCE, ['arbitration.defendant.count', 'arbitration.defendant.amount'],
+        ['arbitration.plaintiff.count', 'arbitration.plaintiff.amount'], ['enforcement.count', 'enforcement.amount'],
+      ])
     })
 
     for (const [relation, date] of [['новее', NEWER], ['той же даты', DATE]]) {
@@ -701,8 +716,8 @@ describe('сверка выгрузки Контур.Фокус с реестр�
         assert.equal(res.updates.length, 1)
         assert.deepEqual(after.focusData.enforcement, { count: 3, amount: '500.25' })
         assert.equal(after.focusData.company.otherInfo, 'Выдуманная другая информация')
-        assert.deepEqual(after.focusData.source.kept, ['company.otherInfo', 'enforcement.count', 'enforcement.amount'])
-        assert.equal(after.focusData.source.keptFrom, DATE)
+        assert.deepEqual(after.focusData.source.kept, from(OTHER))
+        assert.deepEqual(after.focusData.source.absent, [])
         assert.equal(after.focusData.source.kind, 'company')
         // Повтор того же файла — «без изменений».
         const again = save(after, companyRow(), 'company', date)
@@ -717,9 +732,11 @@ describe('сверка выгрузки Контур.Фокус с реестр�
       assert.deepEqual(after.focusData.finance, before.focusData.finance)
       assert.deepEqual(after.focusData.arbitration, before.focusData.arbitration)
       assert.equal(after.focusData.company.smeCategory, 'Малое предприятие')
-      assert.ok(['finance.revenue', 'arbitration.defendant.amount', 'company.smeCategory'].every((p) => after.focusData.source.kept.includes(p)))
-      assert.equal(after.focusData.source.kept.includes('arbitration.plaintiff.amount'), false, 'пустое прежнее значение перенесённым не называется')
-      assert.equal(after.focusData.source.kept.includes('arbitration.plaintiff.count'), true, 'ноль — значение')
+      const { kept } = after.focusData.source
+      for (const p of ['finance.revenue', 'arbitration.defendant.amount', 'company.smeCategory']) assert.deepEqual(kept[p], { date: DATE, kind: 'registry' }, p)
+      assert.equal('arbitration.plaintiff.amount' in kept, false, 'пустое прежнее значение перенесённым не называется')
+      assert.ok('arbitration.plaintiff.count' in kept, 'ноль — значение')
+      assert.deepEqual(after.focusData.source.absent, ['arbitration.plaintiff.amount'])
     })
 
     it('реестр без необязательных столбцов поверх карточки компании сохраняет значения карточки', () => {
@@ -730,8 +747,7 @@ describe('сверка выгрузки Контур.Фокус с реестр�
       assert.deepEqual(after.focusData.checks, first.focusData.checks)
       assert.deepEqual(after.focusData.finance, first.focusData.finance)
       assert.deepEqual(after.focusData.enforcement, { count: 1, amount: '10' }, 'столбец есть — значение из файла')
-      assert.deepEqual(after.focusData.source.kept, ['company.staff', 'checks', 'finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance'])
-      assert.equal('keptFrom' in after.focusData.source, false, 'прежний блок — карточки компании без переноса из реестра: даты реестра нет')
+      assert.deepEqual(after.focusData.source.kept, from(['company.staff', 'checks', ...FINANCE], DATE, 'company'), 'дата и вид выгрузки, откуда значения')
     })
 
     it('карточка после карточки: пропавшая строка «Сводки» — пусто, пропавший лист — прежнее, перенесённое из реестра — остаётся с той же датой', () => {
@@ -740,14 +756,14 @@ describe('сверка выгрузки Контур.Фокус с реестр�
       const { card: after } = save(first, companyRow(present, { company: { smeCategory: null, staff: null }, finance: bare.finance }), 'company', NEWER)
       assert.equal(after.focusData.company.staff, null)
       assert.deepEqual(after.focusData.finance, first.focusData.finance)
-      assert.deepEqual(after.focusData.source.kept, ['finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance'])
+      assert.deepEqual(after.focusData.source.kept, from(FINANCE, DATE, 'company'))
       // Реестр → карточка без строки → ещё карточка без строки: значение реестра держится по source.kept, дата — реестра.
       const sparse = () => companyRow(without(COMPANY_PATHS, 'company.smeCategory'), { company: { smeCategory: null } })
       const one = save(fromRegistry(), sparse(), 'company', NEWER).card
       const two = save(one, sparse(), 'company', LATEST).card
       assert.equal(two.focusData.company.smeCategory, 'Малое предприятие')
       assert.equal(two.focusData.company.otherInfo, 'Выдуманная другая информация')
-      assert.equal(two.focusData.source.keptFrom, DATE)
+      assert.deepEqual(two.focusData.source.kept, from(['company.smeCategory', ...OTHER]))
       assert.deepEqual(two.focusData.source.kept, one.focusData.source.kept)
     })
 
@@ -779,8 +795,9 @@ describe('сверка выгрузки Контур.Фокус с реестр�
         assert.deepEqual(gap.focusData.enforcement, { count: 3, amount: '500.25' })
         assert.deepEqual(gap.focusData.company.status, first.focusData.company.status)
         assert.equal(gap.focusData.source.kind, 'company')
-        assert.ok(['company.smeCategory', 'enforcement.count', 'finance.revenue'].every((p) => gap.focusData.source.kept.includes(p)))
-        assert.equal(gap.focusData.source.keptFrom, code ? date : NEWER)
+        const filled = code ? date : NEWER
+        for (const p of ['company.smeCategory', 'enforcement.count', 'finance.revenue']) assert.deepEqual(gap.focusData.source.kept[p], { date: filled, kind: 'registry' }, p)
+        assert.equal(gap.focusData.source.absent.includes('finance.revenue'), false)
         assert.equal(gap.fullName, registryRow().fullName)
         const after = { ...first, focusData: gap.focusData, fullName: gap.fullName }
         const again = run([registryRow()], [after], { kind: 'registry', reportDate: code ? date : NEWER })
@@ -793,6 +810,97 @@ describe('сверка выгрузки Контур.Фокус с реестр�
       assert.equal(run([bareCompany()], [first], { kind: 'company', reportDate: DATE }).gaps.length, 0)
       const filled = { ...first, focusData: run([registryRow()], [first], { kind: 'registry', reportDate: DATE }).gaps[0].focusData }
       assert.equal(run([registryRow()], [filled], { kind: 'registry', reportDate: '2026-12-09' }).gaps.length, 0)
+    })
+
+    // Карточка 12.12 с финансами и судами → карточка 16.12 без листов «Финансы» и «Арбитраж» → реестр старше.
+    it('реестр старше перенесённых значений их не затирает — даже после другого, ещё более старого реестра', () => {
+      const first = save(card(), companyRow(), 'company', '2026-12-12').card
+      const later = save(first, companyRow(without(COMPANY_PATHS, 'finance', 'arbitration', 'company.smeCategory'), bare), 'company', '2026-12-16').card
+      const carried = from([...FINANCE, 'arbitration.defendant.count', 'arbitration.defendant.amount', 'arbitration.plaintiff.count'], '2026-12-12', 'company')
+      assert.deepEqual(later.focusData.source.kept, carried)
+      const old = registryRow({
+        values: {
+          company: { otherInfo: 'Старые сведения', smeCategory: 'Микропредприятие' }, enforcement: { count: 9, amount: '9' },
+          finance: { year: 2019, revenue: '1', netProfit: '1', balance: '1' },
+          arbitration: { defendant: { count: 8, amount: '8' }, plaintiff: { count: 8, amount: '8' } },
+        },
+      })
+      let current = later
+      for (const date of ['2026-12-05', '2026-12-08']) {
+        const [gap] = run([old], [current], { kind: 'registry', reportDate: date }).gaps
+        assert.deepEqual(gap.focusData.finance, first.focusData.finance, date)
+        assert.deepEqual(gap.focusData.arbitration, first.focusData.arbitration, date)
+        assert.deepEqual(gap.focusData.enforcement, { count: 9, amount: '9' }, 'то, чего в карточке компании нет, дописывается')
+        assert.deepEqual(gap.focusData.source.kept['finance.revenue'], { date: '2026-12-12', kind: 'company' })
+        assert.deepEqual(gap.focusData.source.kept['enforcement.count'], { date, kind: 'registry' })
+        current = { ...current, focusData: gap.focusData }
+      }
+      // Реестр той же даты, что и значения из карточки компании, их не заменяет: карточка компании полнее. Более новый — заменяет.
+      const same = run([old], [current], { kind: 'registry', reportDate: '2026-12-12' }).gaps[0]
+      assert.deepEqual(same.focusData.finance, first.focusData.finance)
+      const fresh = run([old], [current], { kind: 'registry', reportDate: '2026-12-14' }).gaps[0]
+      assert.equal(fresh.focusData.finance.revenue, '1')
+      assert.deepEqual(fresh.focusData.source.kept['finance.revenue'], { date: '2026-12-14', kind: 'registry' })
+    })
+
+    it('то же значение из более свежего реестра сдвигает дату поля', () => {
+      const bareCard = save(card(), bareCompany(), 'company', LATEST).card
+      const [gap] = run([registryRow()], [bareCard], { kind: 'registry', reportDate: DATE }).gaps
+      const [again] = run([registryRow()], [{ ...bareCard, focusData: gap.focusData, fullName: gap.fullName }], { kind: 'registry', reportDate: NEWER }).gaps
+      assert.deepEqual(again.focusData.finance, gap.focusData.finance)
+      assert.deepEqual(again.focusData.source.kept['finance.revenue'], { date: NEWER, kind: 'registry' })
+    })
+
+    it('более новый реестр с выручкой без года и баланса берёт всю группу финансов из файла — без смеси из двух выгрузок', () => {
+      const first = save(card(), companyRow(COMPANY_PATHS, { finance: { year: 2023, revenue: '100', netProfit: '5', balance: '700' } }), 'company', DATE).card
+      const partial = registryRow({
+        present: without(FOCUS_BLOCK_PATHS, 'finance.year', 'finance.netProfit', 'finance.balance', 'arbitration.defendant.amount', 'company.okvedName'),
+        values: {
+          finance: { year: null, revenue: '200', netProfit: null, balance: null }, arbitration: { defendant: { count: 4, amount: null }, plaintiff: bare.arbitration.plaintiff },
+          company: { okvedCode: '42.11', okvedName: null, otherInfo: null }, enforcement: { count: 1, amount: '1' },
+        },
+      })
+      const { card: after } = save(first, partial, 'registry', NEWER)
+      assert.deepEqual(after.focusData.finance, { year: null, revenue: '200', netProfit: null, balance: null })
+      assert.deepEqual(after.focusData.arbitration.defendant, { count: 4, amount: null })
+      assert.deepEqual([after.focusData.company.okvedCode, after.focusData.company.okvedName], ['42.11', null])
+      assert.equal('kept' in after.focusData.source, false)
+      assert.deepEqual(after.focusData.source.absent, [], 'группа есть в файле — её пути отсутствовавшими не считаются')
+    })
+
+    it('дозапись — тоже группами: группу, часть которой была в файле блока, другая выгрузка не трогает', () => {
+      const present = without(COMPANY_PATHS, 'finance.year', 'finance.netProfit', 'finance.balance')
+      const first = save(card(), companyRow(present, { finance: { year: null, revenue: '100', netProfit: null, balance: null }, company: { smeCategory: null } }), 'company', NEWER).card
+      const [gap] = run([registryRow()], [first], { kind: 'registry', reportDate: DATE }).gaps
+      assert.deepEqual(gap.focusData.finance, { year: null, revenue: '100', netProfit: null, balance: null })
+      assert.equal(gap.focusData.enforcement.count, 3)
+    })
+
+    // Записи прежнего выпуска ключа source.absent (и kept) не имеют.
+    const legacy = (cardNow) => {
+      const source = { ...cardNow.focusData.source }
+      delete source.absent
+      delete source.kept
+      return { ...cardNow, focusData: { ...cardNow.focusData, source } }
+    }
+    it('карточка компании прежнего выпуска без листов: повтор файла и реестр той же даты — финансы, суды и производства появляются', () => {
+      const present = without(COMPANY_PATHS, 'finance', 'arbitration', 'company.smeCategory')
+      const stored = legacy(save(card(), companyRow(present, bare), 'company', DATE).card)
+      assert.equal(save(stored, companyRow(present, bare), 'company', DATE).res.unchanged, 1, 'повтор карточки компании отчёт не переписывает')
+      const [gap] = run([registryRow()], [stored], { kind: 'registry', reportDate: DATE }).gaps
+      assert.deepEqual(gap.focusData.finance, registryRow().values.finance)
+      assert.deepEqual(gap.focusData.arbitration, registryRow().values.arbitration)
+      assert.deepEqual(gap.focusData.enforcement, { count: 3, amount: '500.25' })
+      assert.equal(gap.focusData.company.smeCategory, 'Малое предприятие')
+      assert.equal(gap.focusData.company.status, stored.focusData.company.status, 'заполненное поле карточки не тронуто')
+      assert.equal('company.status' in gap.focusData.source.kept, false)
+      assert.ok(Array.isArray(gap.focusData.source.absent))
+    })
+
+    it('реестровый отчёт прежнего выпуска без source.absent карточка компании не дописывает', () => {
+      const stored = legacy(save(card(), registryRow({ values: { enforcement: { count: null, amount: null }, company: { otherInfo: null, smeCategory: null } } }), 'registry', NEWER).card)
+      const res = run([companyRow(COMPANY_PATHS, { company: { smeCategory: 'Малое предприятие' } })], [{ ...stored, fullName: 'Уже есть' }], { kind: 'company', reportDate: DATE })
+      assert.equal(res.gaps.length, 0)
     })
   })
 

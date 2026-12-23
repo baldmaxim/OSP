@@ -808,7 +808,7 @@ describe('Карточка контрагента: вкладка «Контур
       for (const expected of ['Реестр от 06.11.2026: КПП по выгрузке.', 'Реестр от 03.11.2026: телефоны.', 'Реестр от 02.11.2026: ОКПО.']) {
         assert.ok(requisites.includes(expected), `${expected}: ${requisites.join(' | ')}`)
       }
-      assert.match(await panel(page).innerText(), /Ещё одно значение[\s\S]*г\. Тестоград, второй адрес/)
+      assert.match(await panel(page).innerText(), /Значение из файла[\s\S]*г\. Тестоград, второй адрес/)
 
       // Только сноски, без строк форм: подвкладка «Финансы» есть, переключателя и подписи о значениях нет.
       await subTab(page, 'Финансы').click()
@@ -817,6 +817,52 @@ describe('Карточка контрагента: вкладка «Контур
 
       await subTab(page, 'Лицензии и СРО').click()
       assert.match(await panel(page).innerText(), /Окончание: бессрочно[\s\S]*Экология: нет оценки/)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('значения, перенесённые в отчёт из выгрузки с другой датой, подписаны у своих разделов «Сводки» и «Реквизитов» и под подвкладкой', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      const push = (patch) => page.evaluate((next) => {
+        window.__focusFake.setReport('cp-1', window.__focusFake.report('cp-1', next))
+        window.__focusFake.importApplied()
+      }, patch)
+      const registry = { date: '2026-12-10', kind: 'registry' }
+      const captions = () => panel(page).locator('.cpf-caption').allInnerTexts()
+      const sectionCaption = async (heading) => (await panel(page).locator('.cpf-card', { hasText: heading }).locator('.cpf-caption').allInnerTexts()).join(' | ')
+
+      await push({
+        source: { fileName: 'Карточка.xlsx', sheet: 'Сводка и история', row: 1, kind: 'company', importedAt: '2026-12-18T07:30:00.123Z' },
+        keptFields: {
+          'company.staff': registry, 'finance.year': registry, 'finance.revenue': registry, 'finance.netProfit': registry, 'finance.balance': registry,
+          'arbitration.defendant.count': registry, 'arbitration.defendant.amount': registry,
+          'enforcement.count': { date: '2026-12-05', kind: 'registry' }, 'enforcement.amount': { date: '2026-12-05', kind: 'registry' },
+          'company.otherInfo': registry, checks: { date: '2026-12-01', kind: 'company' }, 'company.authorizedCapital': registry,
+        },
+      })
+      await panel(page).getByText('Реестр от 05.12.2026').first().waitFor()
+      assert.equal(await sectionCaption('Статус организации'), 'Статус организации | Реестр от 10.12.2026: численность.')
+      assert.equal(await sectionCaption('Автоматическая проверка'), 'Карточка компании от 01.12.2026')
+      assert.equal(await sectionCaption('Финансы за 2025 год'), 'Реестр от 10.12.2026', 'все показатели из одной выгрузки — без перечня')
+      assert.equal(await sectionCaption('Арбитраж за 12 месяцев'), 'Реестр от 10.12.2026: ответчик.')
+      assert.equal(await sectionCaption('Исполнительные производства'), 'Реестр от 05.12.2026')
+      assert.equal(await sectionCaption('Другая информация'), 'Реестр от 10.12.2026')
+      assert.deepEqual(await sourceLines(page), ['Карточка компании от 01.12.2026', 'Карточка компании от 18.12.2026', 'Реестр от 05.12.2026', 'Реестр от 10.12.2026'])
+
+      await subTab(page, 'Реквизиты').click()
+      assert.equal(await sectionCaption('Полное наименование'), 'Реестр от 10.12.2026: численность, уставный капитал.')
+      assert.deepEqual(await sourceLines(page), ['Карточка компании от 18.12.2026', 'Реестр от 10.12.2026'])
+
+      // Перенесённых значений нет (или ответ старого сервера без keptFields) — подписей нет.
+      await subTab(page, 'Сводка').click()
+      await push({ keptFields: undefined })
+      await panel(page).getByText('Реестр от 05.12.2026').first().waitFor({ state: 'detached' })
+      assert.deepEqual(await captions(), ['Статус организации'])
+      assert.deepEqual(await sourceLines(page), ['Реестр от 18.12.2026'])
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -944,7 +990,7 @@ describe('Карточка контрагента: вкладка «Контур
 
   const MONEY_PATHS = /^(company\.authorizedCapital|finance\.(revenue|netProfit|balance)|arbitration\.(defendant|plaintiff)\.amount|enforcement\.amount)$/
   // Служебное: не сведения о компании (версия формата, карта источников, пометки сокращений, тон отметки, вид выгрузки — он подписан словами).
-  const TECHNICAL = /^(details\.(version|sources|truncated|caseTextsOmitted)($|\.)|source\.kind$|checks\.\d+\.tone$|details\.finance\.rows\.\d+\.form$)/
+  const TECHNICAL = /^(details\.(version|sources|truncated|caseTextsOmitted)($|\.)|source\.kind$|keptFields\..+\.kind$|checks\.\d+\.tone$|details\.finance\.rows\.\d+\.form$)/
   const squash = (value) => String(value).replace(/[\s\u00a0\u202f]+/g, '').replaceAll('\u2212', '-').toLowerCase()
   // Как значение поля выглядит на экране.
   function shownAs(path, value) {

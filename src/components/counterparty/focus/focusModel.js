@@ -65,6 +65,8 @@
  * @property {FocusFinance} finance Показатели за год.
  * @property {{defendant: FocusProceedings, plaintiff: FocusProceedings}} arbitration Арбитраж за 12 месяцев.
  * @property {FocusProceedings} enforcement Исполнительные производства.
+ * @property {Record<string, {date: CalendarDate, kind: FocusSourceKind}>} [keptFields] Поля блоков выше, значения которых из выгрузки с
+ *   другой датой: путь («finance.revenue», «checks») → дата и вид этой выгрузки.
  * @property {FocusDetails | null} [details] Расширенные сведения из обеих выгрузок; нет — null. Состав — focusDetails в
  *   server/osp-api/src/lib/focusDetailsReport.js и docs/COUNTERPARTIES_API.md §5.1; на экране читаются через normalizeDetails.
  */

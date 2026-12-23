@@ -64,6 +64,23 @@ export const FOCUS_BLOCK_PATHS = Object.freeze([
   'arbitration.defendant.count', 'arbitration.defendant.amount', 'arbitration.plaintiff.count', 'arbitration.plaintiff.amount',
   'enforcement.count', 'enforcement.amount',
 ])
+// Связанные поля: год и показатели финансов, число и сумма дел или производств, код и название ОКВЭД. Переносятся из прежнего блока и
+// дописываются только группой — иначе получился бы набор из разных выгрузок («год прошлого отчёта, выручка нового, баланс старого»).
+// Остальные поля — по одному. Группа есть в файле, если в present есть хотя бы один её путь: тогда вся группа берётся из файла.
+const LINKED_PATHS = [
+  ['finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance'],
+  ['arbitration.defendant.count', 'arbitration.defendant.amount'],
+  ['arbitration.plaintiff.count', 'arbitration.plaintiff.amount'],
+  ['enforcement.count', 'enforcement.amount'],
+  ['company.okvedCode', 'company.okvedName'],
+]
+export const FOCUS_BLOCK_GROUPS = Object.freeze(FOCUS_BLOCK_PATHS.reduce((groups, path) => {
+  const linked = LINKED_PATHS.find((group) => group.includes(path))
+  if (!linked) groups.push(Object.freeze([path]))
+  else if (linked[0] === path) groups.push(Object.freeze([...linked]))
+  return groups
+}, []))
+
 // Пути из отдельных листов карточки компании: листа нет — о поле ничего не известно.
 const SHEET_PATH = /^(finance|arbitration)\./
 const readPath = (block, path) => path.split('.').reduce((node, key) => node?.[key], block)
@@ -74,71 +91,109 @@ function writePath(block, path, value) {
   for (const key of keys) node = node[key] ??= {}
   node[last] = value
 }
-
-// Выгрузка обновляет только то, что в ней есть: next — блок из строки файла (buildFocusData), present — пути полей файла (нет списка —
-// есть всё, блок не меняется), prev — сохранённый блок карточки или null, prevReportDate — его дата (focus_report_date).
-// Для поля, которого в файле нет, прежнее значение остаётся, если: выгрузка реестровая; либо поле из листа (finance.*, arbitration.*);
-// либо прежний блок реестровый; либо поле уже было перенесено раньше (prev.source.kept). Иначе (строка «Сводки» пропала в новой карточке
-// после карточки) — пусто. Перенесённые непустые поля — source.kept, дата реестрового блока, из которого они перенесены, — source.keptFrom
-// (из прежнего реестрового — его дата отчёта, из прежнего карточного — его keptFrom). source в сравнение содержания не входит.
-export function mergeFocusData(next, present, prev, { kind, prevReportDate = null }) {
-  if (!Array.isArray(present)) return next
-  if (!prev || typeof prev !== 'object') return withAbsent(structuredClone(next), present)
-  const has = new Set(present)
-  const prevKind = sourceKind(prev)
-  const prevKept = new Set(Array.isArray(prev.source?.kept) ? prev.source.kept : [])
-  const out = structuredClone(next)
-  const kept = []
-  for (const path of FOCUS_BLOCK_PATHS) {
-    if (has.has(path)) continue
-    if (!(kind === 'registry' || SHEET_PATH.test(path) || prevKind === 'registry' || prevKept.has(path))) continue
-    const value = readPath(prev, path) ?? (path === 'checks' ? [] : null)
-    writePath(out, path, structuredClone(value))
-    if (value !== null && !(Array.isArray(value) && value.length === 0)) kept.push(path)
-  }
-  if (kept.length > 0) {
-    out.source.kept = kept
-    const keptFrom = prevKind === 'registry' ? prevReportDate : prev.source?.keptFrom
-    if (typeof keptFrom === 'string') out.source.keptFrom = keptFrom
-  }
-  return withAbsent(out, present)
-}
-
+// Значение поля блока; нет — null, у отметок проверки — пустой список.
+const valueAt = (block, path) => readPath(block, path) ?? (path === 'checks' ? [] : null)
 const isEmpty = (value) => value === null || value === undefined || (Array.isArray(value) && value.length === 0)
 
-// source.absent — пути, которых не было в файле блока и значения у которых так и нет: их вправе дописать выгрузка другого вида, не попавшая
-// в стандартный блок (fillFocusGaps). Наружу не выдаётся и в сравнение содержания не входит.
-function withAbsent(block, present) {
-  const has = new Set(present)
-  const absent = FOCUS_BLOCK_PATHS.filter((path) => !has.has(path) && isEmpty(readPath(block, path)))
-  if (absent.length > 0) block.source.absent = absent
-  return block
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/
+
+// source.kept — происхождение перенесённых непустых полей: { '<путь>': { date: 'ГГГГ-ММ-ДД', kind: 'registry' | 'company' } } — дата и вид
+// выгрузки, из файла которой взято значение. → только известные пути с годными датой и видом (копия).
+export function keptOf(source) {
+  const raw = source?.kept
+  const out = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const path of FOCUS_BLOCK_PATHS) {
+    if (!Object.hasOwn(raw, path)) continue
+    const { date, kind } = raw[path] ?? {}
+    if (typeof date === 'string' && ISO_DAY.test(date) && FOCUS_KINDS.includes(kind)) out[path] = { date, kind }
+  }
+  return out
 }
 
+// Выгрузка обновляет только то, что в ней есть: next — блок из строки файла (buildFocusData), present — пути полей файла (нет списка —
+// есть всё), prev — сохранённый блок карточки или null, prevReportDate — его дата (focus_report_date).
+// Группа, которой нет в файле, остаётся прежней, если: выгрузка реестровая; либо группа из листа (finance.*, arbitration.*); либо прежний
+// блок реестровый; либо она уже была перенесена раньше (prev.source.kept). Иначе (строка «Сводки» пропала в новой карточке после
+// карточки) — пусто. Происхождение перенесённого непустого поля: прежнее source.kept[путь], а если поле было из самого прежнего файла —
+// дата и вид прежнего блока. source.absent — пути групп, которых не было в файле и значения у которых так и нет (массив есть всегда).
+// source в сравнение содержания не входит.
+export function mergeFocusData(next, present, prev, { kind, prevReportDate = null }) {
+  const out = structuredClone(next)
+  if (!Array.isArray(present)) {
+    out.source.absent = []
+    return out
+  }
+  const has = new Set(present)
+  const before = prev && typeof prev === 'object' ? prev : null
+  const prevKind = sourceKind(before)
+  const prevKept = keptOf(before?.source)
+  const own = typeof prevReportDate === 'string' ? { date: prevReportDate, kind: prevKind } : null
+  const kept = {}
+  const absent = []
+  for (const group of FOCUS_BLOCK_GROUPS) {
+    if (group.some((path) => has.has(path))) continue
+    const carried = before !== null && (kind === 'registry' || SHEET_PATH.test(group[0]) || prevKind === 'registry'
+      || group.some((path) => Object.hasOwn(prevKept, path)))
+    for (const path of group) {
+      if (carried) writePath(out, path, structuredClone(valueAt(before, path)))
+      if (isEmpty(readPath(out, path))) absent.push(path)
+      else if (carried) {
+        const from = prevKept[path] ?? own
+        if (from) kept[path] = { ...from }
+      }
+    }
+  }
+  if (Object.keys(kept).length > 0) out.source.kept = kept
+  out.source.absent = absent
+  return out
+}
+
+// Отсутствовавшие в файле блока пути. Блок прежнего выпуска ключа absent не имеет: у карточки компании отсутствующими считаются все
+// пустые группы (листы и строки «Сводки», которых могло не быть); у реестрового блока о них ничего не известно.
+function absentOf(stored) {
+  if (Array.isArray(stored.source?.absent)) return stored.source.absent
+  if (sourceKind(stored) !== 'company') return []
+  return FOCUS_BLOCK_GROUPS.filter((group) => group.every((path) => isEmpty(readPath(stored, path)))).flat()
+}
+
+// Вправе ли файл (дата, вид) переписать перенесённое значение: не старее его; при той же дате реестр не заменяет значение из карточки
+// компании (она полнее).
+const mayReplace = (from, { date, kind }) => date > from.date || (date === from.date && !(from.kind === 'company' && kind === 'registry'))
+
 // Выгрузка другого вида, не попавшая в стандартный блок (старее его или реестр той же даты, что карточка компании), дописывает только то,
-// чего не было в файле блока: пути source.absent и source.kept (перенесённые из выгрузки старее этой — не новее source.keptFrom). Так ответ не
-// зависит от порядка загрузки двух выгрузок. next — блок из строки этой выгрузки, present — пути полей её файла. → новый блок или null, если
-// дописывать нечего. Пустое значение оставляет путь в source.absent.
+// чего не было в файле блока: группы, все пути которых — в source.absent или source.kept, причём перенесённые значения не новее этой
+// выгрузки (дата своя у каждого поля). Так ответ не зависит от порядка загрузки двух выгрузок. next — блок из строки этой выгрузки,
+// present — пути полей её файла. → новый блок или null, если дописывать нечего. Пустое значение оставляет путь в source.absent.
 export function fillFocusGaps(stored, next, present, { kind, reportDate }) {
   if (!Array.isArray(present) || !stored || typeof stored !== 'object' || sourceKind(stored) === kind) return null
-  const source = stored.source ?? {}
-  if (typeof source.keptFrom === 'string' && reportDate < source.keptFrom) return null
-  const absent = new Set(Array.isArray(source.absent) ? source.absent : [])
-  const kept = new Set(Array.isArray(source.kept) ? source.kept : [])
+  const absent = new Set(absentOf(stored))
+  const kept = keptOf(stored.source)
   const has = new Set(present)
   const out = structuredClone(stored)
   let changed = false
-  for (const path of FOCUS_BLOCK_PATHS) {
-    if (!has.has(path) || !(absent.has(path) || kept.has(path))) continue
-    const value = readPath(next, path) ?? (path === 'checks' ? [] : null)
-    if (JSON.stringify(canonicalValue(value)) !== JSON.stringify(canonicalValue(readPath(stored, path) ?? (path === 'checks' ? [] : null)))) changed = true
-    writePath(out, path, structuredClone(value))
-    if (isEmpty(value)) { kept.delete(path); absent.add(path) } else { kept.add(path); absent.delete(path) }
+  for (const group of FOCUS_BLOCK_GROUPS) {
+    if (!group.some((path) => has.has(path)) || !group.every((path) => absent.has(path) || kept[path])) continue
+    if (group.some((path) => kept[path] && !mayReplace(kept[path], { date: reportDate, kind }))) continue
+    for (const path of group) {
+      const value = valueAt(next, path)
+      if (JSON.stringify(canonicalValue(value)) !== JSON.stringify(canonicalValue(valueAt(stored, path)))) changed = true
+      writePath(out, path, structuredClone(value))
+      if (isEmpty(value)) {
+        delete kept[path]
+        absent.add(path)
+      } else {
+        // То же значение из более свежего файла тоже запись: у поля меняется дата.
+        if (kept[path] && kept[path].date < reportDate) changed = true
+        kept[path] = { date: reportDate, kind }
+        absent.delete(path)
+      }
+    }
   }
   if (!changed) return null
-  const ordered = (set) => FOCUS_BLOCK_PATHS.filter((path) => set.has(path))
-  out.source = { ...out.source, kept: ordered(kept), absent: ordered(absent), keptFrom: reportDate }
-  for (const key of ['kept', 'absent']) if (out.source[key].length === 0) delete out.source[key]
+  out.source = { ...out.source, absent: FOCUS_BLOCK_PATHS.filter((path) => absent.has(path)) }
+  if (Object.keys(kept).length > 0) out.source.kept = Object.fromEntries(FOCUS_BLOCK_PATHS.filter((path) => kept[path]).map((path) => [path, kept[path]]))
+  else delete out.source.kept
   return out
 }
 

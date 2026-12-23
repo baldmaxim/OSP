@@ -117,6 +117,67 @@ export function registryDatesNote(details, entries) {
   return notes.join(' ') || null
 }
 
+// ── Поля стандартного блока из выгрузки с другой датой (report.keptFields) ───────────────────────────────
+
+/** Разделы «Сводки» и «Реквизитов» с полями стандартного блока: [путь, название поля в подписи]. */
+export const KEPT_SECTIONS = {
+  status: [
+    ['company.status', 'статус'], ['company.registeredOn', 'дата образования'], ['company.liquidatedOn', 'дата ликвидации'],
+    ['company.staff', 'численность'],
+  ],
+  checks: [['checks', 'отметки проверки']],
+  finance: [['finance.year', 'год'], ['finance.revenue', 'выручка'], ['finance.netProfit', 'чистая прибыль'], ['finance.balance', 'баланс']],
+  arbitration: [
+    ['arbitration.defendant.count', 'ответчик'], ['arbitration.defendant.amount', 'ответчик'], ['arbitration.plaintiff.count', 'истец'],
+    ['arbitration.plaintiff.amount', 'истец'],
+  ],
+  enforcement: [['enforcement.count', 'количество'], ['enforcement.amount', 'сумма']],
+  otherInfo: [['company.otherInfo', 'другая информация']],
+  requisites: [
+    ['company.registeredOn', 'дата образования'], ['company.liquidatedOn', 'дата ликвидации'], ['company.okvedCode', 'код ОКВЭД'],
+    ['company.okvedName', 'вид деятельности'], ['company.smeCategory', 'категория МСП'], ['company.staff', 'численность'],
+    ['company.authorizedCapital', 'уставный капитал'],
+  ],
+}
+// Какие из разделов показаны на подвкладке.
+const TAB_KEPT_SECTIONS = { summary: ['status', 'checks', 'finance', 'arbitration', 'enforcement', 'otherInfo'], requisites: ['requisites'] }
+
+// Происхождение поля из ответа сервера: { date, kind } или null.
+function keptOrigin(report, path) {
+  const raw = report.keptFields?.[path]
+  if (!raw || (raw.kind !== 'registry' && raw.kind !== 'company') || formatDay(raw.date) === DASH) return null
+  return { date: raw.date, kind: raw.kind }
+}
+
+const shownValue = (report, path) => {
+  const value = path.split('.').reduce((node, key) => node?.[key], report)
+  return Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined && value !== ''
+}
+
+/**
+ * Подпись раздела о значениях из выгрузки с другой датой: «Реестр от 10.12.2026» — если из неё все показанные поля раздела, иначе с их
+ * перечнем: «Реестр от 10.12.2026: выручка, баланс.». Таких полей нет — null.
+ * @param {import('./focusModel.js').FocusReport} report
+ * @param {[string, string][]} fields раздел из KEPT_SECTIONS
+ */
+export function keptNote(report, fields) {
+  const groups = new Map()
+  let own = false
+  for (const [path, title] of fields) {
+    const origin = keptOrigin(report, path)
+    if (!origin) {
+      own ||= shownValue(report, path)
+      continue
+    }
+    const label = sourceLabel(origin.kind, origin.date)
+    if (!groups.has(label)) groups.set(label, new Set())
+    groups.get(label).add(title)
+  }
+  if (groups.size === 0) return null
+  if (groups.size === 1 && !own) return [...groups.keys()][0]
+  return [...groups].map(([label, titles]) => `${label}: ${[...titles].join(', ')}.`).join(' ')
+}
+
 /**
  * Из каких выгрузок и на какую дату данные подвкладки: [{ kind: 'company' | 'registry', date }] без повторов, сначала карточка компании.
  * @param {string} tabId
@@ -127,6 +188,12 @@ export function tabSources(tabId, report, details) {
   const found = new Map()
   const add = (kind, date) => found.set(`${kind} ${date ?? ''}`, { kind, date: date ?? null })
   if (STANDARD_TABS.has(tabId)) add(sourceKind(report.source), report.reportDate)
+  for (const section of TAB_KEPT_SECTIONS[tabId] ?? []) {
+    for (const [path] of KEPT_SECTIONS[section]) {
+      const origin = keptOrigin(report, path)
+      if (origin) add(origin.kind, origin.date)
+    }
+  }
   if (details) {
     const prefixes = TAB_SOURCE_KEYS[tabId] ?? []
     for (const [key, kind] of Object.entries(details.sources)) {

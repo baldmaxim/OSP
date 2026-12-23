@@ -2153,7 +2153,9 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.deepEqual([repeat.job.result.unchanged, repeat.job.result.detailsUpdated], [1, undefined])
     })
 
-    it('карточка компании поверх реестра и наоборот: в focus_data остаётся то, чего в файле нет (row.present), с отметками kept и keptFrom', async () => {
+    const fromRegistry = (paths, date) => Object.fromEntries(paths.map((path) => [path, { date, kind: 'registry' }]))
+
+    it('карточка компании поверх реестра и наоборот: в focus_data остаётся то, чего в файле нет (row.present), с отметками source.kept (дата и вид) и source.absent', async () => {
       const companyPaths = FOCUS_BLOCK_PATHS.filter((p) => p !== 'company.otherInfo' && !p.startsWith('enforcement.'))
       const regOver = { present: [...FOCUS_BLOCK_PATHS], values: { enforcement: { count: 3, amount: '500.25' }, company: { otherInfo: 'Выдуманная другая информация', staff: 12 } } }
       const compOver = (present = companyPaths, staff = 77) => ({ present, values: { ...companyValues, company: { otherInfo: null, staff } } })
@@ -2165,7 +2167,8 @@ describe('очередь и воркер «Контур.Фокус» на нас
         assert.deepEqual([comp.job.status, comp.job.result.updated], ['succeeded', 1])
         const { focus_data: data } = await cardRow(card.id)
         assert.deepEqual([data.enforcement, data.company.otherInfo, data.company.staff], [{ count: 3, amount: '500.25' }, 'Выдуманная другая информация', 77])
-        assert.deepEqual([data.source.kind, data.source.kept, data.source.keptFrom], ['company', ['company.otherInfo', 'enforcement.count', 'enforcement.amount'], DATE])
+        assert.deepEqual([data.source.kind, data.source.kept, data.source.absent],
+          ['company', fromRegistry(['company.otherInfo', 'enforcement.count', 'enforcement.amount'], DATE), []])
         const repeat = await company(ctx, card.inn, { date, over: compOver() })
         assert.deepEqual([repeat.job.result.unchanged, repeat.job.result.updated], [1, 0])
       }
@@ -2177,7 +2180,7 @@ describe('очередь и воркер «Контур.Фокус» на нас
         date: NEWER, over: { present: FOCUS_BLOCK_PATHS.filter((p) => p !== 'company.staff'), values: { ...regOver.values, company: { otherInfo: null, staff: null } } },
       })
       const { focus_data: data } = await cardRow(card.id)
-      assert.deepEqual([data.source.kind, data.company.staff, data.source.kept, data.source.keptFrom], ['registry', 77, ['company.staff'], undefined])
+      assert.deepEqual([data.source.kind, data.company.staff, data.source.kept], ['registry', 77, { 'company.staff': { date: DATE, kind: 'company' } }])
     })
 
     for (const [relation, second] of [['старше', OLDER], ['той же даты', DATE], ['новее', NEWER]]) {

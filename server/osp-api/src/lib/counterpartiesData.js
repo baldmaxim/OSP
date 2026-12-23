@@ -15,11 +15,13 @@
 //   • отчёт собирается по явному списку полей, а не копированием focus_data: лишнее в JSON (в том числе source.jobId) не
 //     выдаётся, неожиданный тип значения — null. Так же собираются расширенные сведения details (колонка focus_details, lib/focusDetailsReport.js):
 //     исполнительные производства и «Другая информация» берутся из части реестра (focus_details.registry), если её данные не старее тех,
-//     что в focus_data (у отчёта по карточке компании — не раньше source.keptFrom): детальная выгрузка этих столбцов не содержит;
+//     что в focus_data (дата перенесённого значения — своя, source.kept): детальная выгрузка этих столбцов не содержит;
+//     поля стандартного блока, перенесённые из выгрузки с другой датой, названы в keptFields с датой и видом этой выгрузки;
 //     вкладке (не внешнему API) тексты судов у тяжёлого отчёта не отдаются до запроса с ?texts=1 (TAB_REPORT_BYTES_MAX);
 //     и вкладке карточки, и внешнему API (ключи counterparties_focus_read) — решение владельца 2026-12-22. Колонку читаем как to_jsonb(c) -> 'focus_details':
 //     образ службы выкатывают РАНЬШЕ миграции 20270405, и в это окно колонки в базе ещё нет — отчёт читается как прежде, details: null (а не 42703/503).
 import { createHash } from 'node:crypto'
+import { FOCUS_BLOCK_PATHS, keptOf } from './focus/focusData.js'
 import { focusDetails, longText, registryKeyDate } from './focusDetailsReport.js'
 
 export const LIST_MAX = 100
@@ -111,6 +113,8 @@ const isoUtc = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:
 // Вид выгрузки, из которой собран отчёт: «company» — карточка компании (лист «Сводка и история»), иначе «registry» — реестр «Мои контрагенты».
 // Отчёты, записанные до детальной выгрузки, ключа kind не имеют — это реестровые.
 const sourceKind = (v) => (v === 'company' ? 'company' : 'registry')
+// Поля отчёта, которые могут быть взяты из части реестра, → их пути в стандартном блоке.
+const OWN_PATHS = { enforcement: ['enforcement.count', 'enforcement.amount'], otherInfo: ['company.otherInfo'] }
 
 // row — строка карточки с колонками focus_data, report_date («ГГГГ-ММ-ДД»), imported_at (ISO 8601, UTC, «…Z»), full_name и, если колонка есть,
 // focus_details.
@@ -121,17 +125,19 @@ export function focusReport(row) {
   const finance = obj(data.finance)
   const arbitration = obj(data.arbitration)
   const kind = sourceKind(source.kind)
-  // Исполнительные производства и «Другая информация» — из реестра, если там есть ключ и его данные не старее тех, что в focus_data:
-  // у реестрового отчёта — не раньше даты отчёта; у отчёта по карточке компании (в ней этих столбцов нет, в focus_data — значения,
-  // перенесённые из реестра даты source.keptFrom) — не раньше keptFrom, без него — любые. Иначе из focus_data. Дата ключа — своя
-  // (registryKeyDate). Служебные source.kept и source.keptFrom наружу не выходят.
+  // Исполнительные производства и «Другая информация» — из реестра, если там есть ключ и его данные не старее тех, что в focus_data.
+  // Дата значения focus_data: у перенесённого из другой выгрузки — своя (source.kept), иначе у реестрового отчёта — дата отчёта; у отчёта
+  // по карточке компании этих столбцов нет, и без перенесённого значения берётся любая. Дата ключа реестра — своя (registryKeyDate).
+  // Служебные source.kept и source.absent наружу не выходят.
   const registry = obj(obj(row.focus_details).registry)
-  const keptFrom = day(source.keptFrom)
+  const kept = keptOf(source)
   const fromRegistry = (key) => {
     if (!Object.hasOwn(registry, key)) return false
+    const keptDates = OWN_PATHS[key].map((path) => kept[path]?.date).filter(Boolean).sort()
+    const own = keptDates.at(-1) ?? (kind === 'company' ? null : row.report_date)
+    if (own === null) return kind === 'company'
     const date = registryKeyDate(registry, key)
-    if (kind === 'company') return keptFrom === null || (date !== null && date >= keptFrom)
-    return date !== null && typeof row.report_date === 'string' && date >= row.report_date
+    return date !== null && typeof own === 'string' && date >= own
   }
   const details = focusDetails(row.focus_details)
   if (details) {
@@ -175,7 +181,16 @@ export function focusReport(row) {
     arbitration: { defendant: proceedings(arbitration.defendant), plaintiff: proceedings(arbitration.plaintiff) },
     enforcement: proceedings(fromRegistry('enforcement') ? registry.enforcement : data.enforcement),
     details,
+    keptFields: keptFields(kept, row.report_date, ['enforcement', 'otherInfo'].filter(fromRegistry).flatMap((key) => OWN_PATHS[key])),
   }
+}
+
+// Поля стандартного блока, значения которых из выгрузки с датой, отличной от даты отчёта: { '<путь>': { date, kind } } — белый список
+// известных путей (keptOf). replaced — пути, показанные не из focus_data (взяты из части реестра, их дата — в details.registryDates).
+function keptFields(kept, reportDate, replaced) {
+  return Object.fromEntries(FOCUS_BLOCK_PATHS
+    .filter((path) => kept[path] && kept[path].date !== reportDate && !replaced.includes(path))
+    .map((path) => [path, kept[path]]))
 }
 
 // Отчёт для вкладки: у тяжёлого отчёта убираются инстанции и аннотации дел (details.caseTextsOmitted), остальное — без изменений.

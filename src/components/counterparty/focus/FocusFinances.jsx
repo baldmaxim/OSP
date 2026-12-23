@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { financeHeading, formatCompactMoney, formatExactMoney, isNegativeMoney } from './focusModel.js'
 
-export default function FocusFinances({ finance }) {
+export default function FocusFinances({ finance, note = null }) {
   const [exact, setExact] = useState(false)
   const formatMoney = exact ? formatExactMoney : formatCompactMoney
   const hasLoss = isNegativeMoney(finance.netProfit)
@@ -14,6 +14,7 @@ export default function FocusFinances({ finance }) {
           Точные суммы
         </button>
       </div>
+      {note && <p className="cpf-caption">{note}</p>}
       <dl className="cpf-metrics">
         <div>
           <dt>Выручка</dt>

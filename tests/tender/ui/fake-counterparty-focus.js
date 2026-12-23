@@ -70,6 +70,7 @@ function makeReport(id, patch = {}) {
     arbitration: { defendant: { count: 3, amount: '1250400.40' }, plaintiff: { count: 0, amount: '0' } },
     enforcement: { count: 1, amount: '84000.00' },
     details: null,
+    keptFields: {},
   }
   return { ...base, ...patch, company: { ...base.company, ...(patch.company || {}) } }
 }

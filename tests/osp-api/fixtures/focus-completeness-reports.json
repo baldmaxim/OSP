@@ -963,7 +963,8 @@
    ],
    "kpp": "997701001",
    "registryDates": {}
-  }
+  },
+  "keptFields": {}
  },
  "companyNewer": {
   "reportDate": "2026-12-18",
@@ -1899,6 +1900,7 @@
    ],
    "kpp": "997701001",
    "registryDates": {}
-  }
+  },
+  "keptFields": {}
  }
 }

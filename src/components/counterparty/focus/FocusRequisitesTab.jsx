@@ -3,7 +3,9 @@
 import { FieldList } from '../../../shared/ui/field-list'
 import FocusDataTable from './FocusDataTable'
 import { Fields, FocusCard, dated, joined, present } from './FocusFields'
-import { TRUNCATION_KEYS, formatDay, joinNotes, listNote, otherTruncationNotes, registryDatesNote, truncationNote } from './focusDetailsModel.js'
+import {
+  KEPT_SECTIONS, TRUNCATION_KEYS, formatDay, joinNotes, keptNote, listNote, otherTruncationNotes, registryDatesNote, truncationNote,
+} from './focusDetailsModel.js'
 import { NO_DATA, formatCalendarDate, formatExactMoney, formatImportedAt, formatNumber, formatStaffCount, sourceKind } from './focusModel.js'
 
 // «Адрес (с 01.02.2020, первая запись 03.04.2018)».
@@ -18,7 +20,9 @@ const CODES = [
   ['sfr', 'Рег. номер СФР'], ['pfr', 'Рег. номер ПФР'], ['fss', 'Рег. номер ФСС'], ['foms', 'Рег. номер ФОМС'],
 ]
 
-function Requisites({ company, details }) {
+function Requisites({ report, details }) {
+  const { company } = report
+  const kept = keptNote(report, KEPT_SECTIONS.requisites)
   const fields = [
     { label: 'Наименование', value: company.name },
     { label: 'Полное наименование', value: company.fullName },
@@ -39,6 +43,7 @@ function Requisites({ company, details }) {
   const datesNote = details && registryDatesNote(details, [['names.short', 'краткое наименование'], ['kpp', 'КПП по выгрузке']])
   return (
     <FocusCard title="Реквизиты">
+      {kept && <p className="cpf-caption">{kept}</p>}
       <FieldList fields={fields} emptyText={NO_DATA} />
       {datesNote && <p className="cpf-note">{datesNote}</p>}
     </FocusCard>
@@ -148,7 +153,7 @@ function RecordDates({ details }) {
         note={truncationNote(details, TRUNCATION_KEYS.recordDates, details.recordDates.length)}
         columns={[
           { key: 'label', label: 'Поле' },
-          { key: 'value', label: 'Ещё одно значение', multiline: true },
+          { key: 'value', label: 'Значение из файла', multiline: true },
           { key: 'since', label: 'Дата внесения сведений', render: (r) => formatDay(r.since) },
           { key: 'firstRecordAt', label: 'Дата первой записи', render: (r) => formatDay(r.firstRecordAt) },
         ]}
@@ -170,7 +175,7 @@ function Warnings({ details }) {
 }
 
 export default function FocusRequisitesTab({ report, details }) {
-  const { company, source } = report
+  const { source } = report
   const sourceFields = [
     { label: 'Вид выгрузки', value: sourceKind(source) === 'company' ? 'Карточка компании' : 'Реестр «Мои контрагенты»' },
     { label: 'Имя файла', value: source.fileName },
@@ -180,7 +185,7 @@ export default function FocusRequisitesTab({ report, details }) {
   ]
   return (
     <>
-      <Requisites company={company} details={details} />
+      <Requisites report={report} details={details} />
       {details && (
         <>
           <Contacts details={details} />

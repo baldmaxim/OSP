@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  FOCUS_TABS, TRUNCATION_KEYS, axisTruncationNote, caseTextsNote, cellText, financeForms, joinNotes, formTitle, formatAmount, formatDay, formatPercent,
-  formatPeriod, formatRubles, hasCaseDetails, listNote, otherTruncationNotes, procurementRows, registryDatesNote, tabSources, truncationNote, visibleTabs,
+  FOCUS_TABS, KEPT_SECTIONS, TRUNCATION_KEYS, axisTruncationNote, caseTextsNote, cellText, financeForms, joinNotes, formTitle, formatAmount, formatDay, formatPercent,
+  formatPeriod, formatRubles, hasCaseDetails, keptNote, listNote, otherTruncationNotes, procurementRows, registryDatesNote, tabSources, truncationNote, visibleTabs,
 } from '../../src/components/counterparty/focus/focusDetailsModel.js'
 import { normalizeDetails } from '../../src/components/counterparty/focus/focusModel.js'
 
@@ -77,6 +77,26 @@ describe('Подвкладки отчёта: что показывается', (
       registryDatesNote(details, [['contacts.phones', 'телефоны'], ['contacts.sites', 'сайты'], ['taxOffice', 'налоговый орган'], ['codes.okpo', 'ОКПО']]),
       'Реестр от 02.12.2026: телефоны, сайты. Реестр от 03.12.2026: ОКПО.',
     )
+  })
+
+  it('Поля стандартного блока из выгрузки с другой датой (keptFields): подпись раздела и даты под подвкладкой', () => {
+    const registry = { date: '2026-12-10', kind: 'registry' }
+    const report = {
+      reportDate: '2026-12-18', source: { kind: 'company' }, checks: [],
+      company: { status: 'Действует', staff: 5, registeredOn: '2016-01-01', okvedCode: '41.20' },
+      finance: { year: 2025, revenue: '5', netProfit: null, balance: null },
+      keptFields: { 'finance.year': registry, 'finance.revenue': registry, 'company.staff': registry, 'company.okvedCode': { date: '2026-12-01', kind: 'company' } },
+    }
+    assert.equal(keptNote(report, KEPT_SECTIONS.finance), 'Реестр от 10.12.2026', 'все показанные поля раздела из одной выгрузки')
+    assert.equal(keptNote(report, KEPT_SECTIONS.status), 'Реестр от 10.12.2026: численность.')
+    assert.equal(keptNote(report, KEPT_SECTIONS.requisites), 'Карточка компании от 01.12.2026: код ОКВЭД. Реестр от 10.12.2026: численность.', 'подписи — в порядке полей раздела')
+    assert.equal(keptNote(report, KEPT_SECTIONS.arbitration), null)
+    assert.equal(keptNote({ ...report, keptFields: undefined }, KEPT_SECTIONS.finance), null, 'ответ прежнего сервера')
+    assert.equal(keptNote({ ...report, keptFields: { 'finance.year': { date: 'не дата', kind: 'registry' }, 'finance.revenue': { date: '2026-12-10' } } }, KEPT_SECTIONS.finance), null)
+    const company = { kind: 'company', date: '2026-12-18' }
+    assert.deepEqual(tabSources('summary', report, null), [company, { kind: 'registry', date: '2026-12-10' }])
+    assert.deepEqual(tabSources('requisites', report, null), [{ kind: 'company', date: '2026-12-01' }, company, { kind: 'registry', date: '2026-12-10' }])
+    assert.deepEqual(tabSources('finance', report, null), [])
   })
 
   it('Новые поля разбора: КПП, сноски финансов, примечания, значение у записи о датах, поля владельцев; нет — null и пустой список', () => {
