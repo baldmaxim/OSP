@@ -38,6 +38,14 @@ describe('Клиент «Контур.Фокус»: запросы', () => {
     assert.ok(calls.every((c) => c.body === undefined && !c.headers))
   })
 
+  it('тексты судов просятся параметром texts=1; без них параметра нет', async () => {
+    const { calls, client } = recorder(() => json({ id: CARD, version: 'v1', state: 'empty', report: null }))
+    await client.getCard(CARD, { texts: true })
+    await client.getCard(CARD, { version: 'v1', texts: true })
+    await client.getCard(CARD, { texts: false })
+    assert.deepEqual(calls.map((c) => c.url.slice(`/api/counterparty-focus/cards/${CARD}`.length)), ['?texts=1', '?version=v1&texts=1', ''])
+  })
+
   it('экранирует идентификатор карточки в пути', async () => {
     const { calls, client } = recorder(() => json({ id: 'a/b', version: 'v', unchanged: true }))
     await client.getCard('a/b?x=1')

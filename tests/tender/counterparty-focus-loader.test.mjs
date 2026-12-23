@@ -18,13 +18,16 @@ function harness(cardId = CARD, { ignoreAbort = false, initial } = {}) {
   const calls = []
   const views = []
   const states = []
-  const getCard = (id, { version, signal } = {}) => new Promise((resolve, reject) => {
-    const call = { id, version, signal, resolve, reject }
+  const textStates = []
+  const getCard = (id, { version, texts, signal } = {}) => new Promise((resolve, reject) => {
+    const call = { id, version, texts, signal, resolve, reject }
     calls.push(call)
     if (!ignoreAbort) signal?.addEventListener('abort', () => reject(new DOMException('Запрос отменён', 'AbortError')))
   })
-  const loader = createFocusLoader({ getCard, cardId, initial, onChange: (view) => views.push(view), onState: (state) => states.push(state) })
-  return { calls, views, states, loader, last: () => views.at(-1), tick: () => new Promise((resolve) => setImmediate(resolve)) }
+  const loader = createFocusLoader({
+    getCard, cardId, initial, onChange: (view) => views.push(view), onState: (state) => states.push(state), onTexts: (state) => textStates.push(state),
+  })
+  return { calls, views, states, textStates, loader, last: () => views.at(-1), tick: () => new Promise((resolve) => setImmediate(resolve)) }
 }
 
 describe('Загрузчик «Контур.Фокус»: первое чтение', () => {
@@ -495,5 +498,68 @@ describe('Загрузчик «Контур.Фокус»: темп сверки'
     await h.tick()
     h.loader.poll({ interval: true })
     assert.equal(h.calls.length, 3)
+  })
+})
+
+describe('Загрузчик «Контур.Фокус»: тексты судов тяжёлого отчёта', () => {
+  const LIGHT = { reportDate: '2026-12-01', details: { caseTextsOmitted: true } }
+  const FULL = { reportDate: '2026-12-01', details: { marker: 'с текстами' } }
+  async function shown(h, report = LIGHT) {
+    h.loader.load()
+    h.calls[0].resolve(ready(report, 'v1'))
+    await h.tick()
+  }
+
+  it('запрашиваются один раз: без version и с texts; дальше — сверка по версии с texts', async () => {
+    const h = harness()
+    await shown(h)
+    assert.equal(h.calls[0].texts, undefined, 'обычное чтение — без texts')
+    h.loader.loadTexts()
+    h.loader.loadTexts()
+    assert.equal(h.calls.length, 2, 'второй вызов во время загрузки запроса не добавляет')
+    assert.deepEqual([h.calls[1].version, h.calls[1].texts], [undefined, true])
+    h.loader.poll()
+    assert.equal(h.calls.length, 2, 'сверка не обрывает запрос текстов')
+    h.calls[1].resolve(ready(FULL, 'v1'))
+    await h.tick()
+    assert.deepEqual(h.textStates, ['loading', 'idle'])
+    assert.deepEqual(h.last(), { status: 'ready', report: FULL })
+    h.loader.loadTexts()
+    assert.equal(h.calls.length, 2, 'тексты уже есть')
+    h.loader.poll()
+    assert.deepEqual([h.calls[2].version, h.calls[2].texts], ['v1', true], 'изменившийся отчёт придёт сразу с текстами')
+  })
+
+  it('сбой — состояние «error», показанный отчёт на месте, сам не повторяется; повтор — по loadTexts()', async () => {
+    const h = harness()
+    await shown(h)
+    h.loader.loadTexts()
+    h.calls[1].reject(failure(500))
+    await h.tick()
+    assert.deepEqual(h.textStates, ['loading', 'error'])
+    assert.deepEqual(h.loader.snapshot(), { status: 'ready', report: LIGHT })
+    h.loader.poll({ interval: true })
+    assert.equal(h.calls[2].version, 'v1', 'сверка идёт по версии, тексты повторно не тянет')
+    h.calls[2].resolve({ id: CARD, version: 'v1', unchanged: true })
+    await h.tick()
+    assert.deepEqual(h.textStates, ['loading', 'error'])
+    h.loader.loadTexts()
+    assert.deepEqual([h.calls[3].version, h.calls[3].texts], [undefined, true])
+    h.calls[3].resolve(ready(FULL, 'v1'))
+    await h.tick()
+    assert.deepEqual(h.textStates, ['loading', 'error', 'loading', 'idle'])
+  })
+
+  it('отчёт без пометки, не «ready» и отпущенный загрузчик текстов не запрашивают', async () => {
+    const h = harness()
+    assert.equal(h.loader.loadTexts(), null, 'ещё грузится')
+    await shown(h, FULL)
+    assert.equal(h.loader.loadTexts(), null)
+    assert.equal(h.calls.length, 1)
+    const gone = harness()
+    await shown(gone)
+    gone.loader.dispose()
+    assert.equal(gone.loader.loadTexts(), null)
+    assert.equal(gone.calls.length, 1)
   })
 })

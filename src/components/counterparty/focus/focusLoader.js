@@ -11,6 +11,10 @@
 // опроса таблиц (tablePolling.js); в «error» при недоступном сервере (сеть, 502–504, 404 без кода) или 401 без кода — каждый
 // BACKOFF_EVERY-й такт, пока не вернулись из фона (poll() без interval) или не нажали «Повторить»; закрытые состояния (403, 404)
 // по интервалу не опрашиваются вовсе.
+//
+// Тексты судов (инстанции и аннотации) у тяжёлого отчёта сервер не отдаёт (report.details.caseTextsOmitted). loadTexts() просит их один раз:
+// дальше все запросы этой области идут с texts, и изменившийся отчёт приходит сразу с текстами. Их состояние — отдельно (onTexts):
+// 'idle' | 'loading' | 'error'; сбой сам не повторяется, только по loadTexts().
 import { NOT_FOUND_CODE } from '../../../api/counterpartyFocusClient.js'
 import { IDLE_EVERY } from '../../../api/tablePolling.js'
 
@@ -33,7 +37,7 @@ const isReport = (value) => !!value && typeof value === 'object' && !Array.isArr
  * @param {{status: string, report: object | null, version: string | null}} [options.initial] Отчёт из памяти открытой карточки:
  *   показан сразу, первое чтение (load) идёт сверкой по его version.
  */
-export function createFocusLoader({ getCard, cardId, onChange, onState, initial }) {
+export function createFocusLoader({ getCard, cardId, onChange, onState, onTexts, initial }) {
   let disposed = false
   let seq = 0
   let controller = null
@@ -44,6 +48,8 @@ export function createFocusLoader({ getCard, cardId, onChange, onState, initial 
   let idleTicks = 0
   let backoff = false
   let backoffTicks = 0
+  let wantTexts = false
+  let texts = 'idle'
   if (initial && DATA_STATES.has(initial.status) && (initial.status !== 'ready' || isReport(initial.report))) {
     status = initial.status
     report = initial.status === 'ready' ? initial.report : null
@@ -51,6 +57,13 @@ export function createFocusLoader({ getCard, cardId, onChange, onState, initial 
   }
 
   const knownVersion = () => (DATA_STATES.has(status) ? version : null)
+  const textsOmitted = () => report?.details?.caseTextsOmitted === true
+
+  function setTexts(next) {
+    if (next === texts) return
+    texts = next
+    if (!disposed) onTexts?.(texts)
+  }
 
   function set(next) {
     const nextVersion = DATA_STATES.has(next.status) ? next.version ?? null : null
@@ -61,6 +74,8 @@ export function createFocusLoader({ getCard, cardId, onChange, onState, initial 
     version = nextVersion
     if (DATA_STATES.has(status)) backoff = false
     if (disposed) return
+    // Полный отчёт с текстами пришёл (или показывать нечего): прежние «загружаем» и «не удалось» сняты.
+    if (!textsOmitted() && (texts !== 'loading' || next.status === 'ready')) setTexts('idle')
     if (!same) onChange({ status, report })
     if (!same || !sameVersion) onState?.({ status, report, version })
   }
@@ -92,7 +107,9 @@ export function createFocusLoader({ getCard, cardId, onChange, onState, initial 
   /** replace: отменить начатый запрос и запустить новый; иначе одинаковый ожидающий запрос не дублируется. */
   function run({ replace }) {
     if (disposed) return null
-    const sent = knownVersion()
+    // Нужны тексты, а в показанном отчёте их нет: запрос без version, иначе сервер ответит «не изменилось».
+    const needTexts = wantTexts && texts !== 'error' && textsOmitted()
+    const sent = needTexts ? null : knownVersion()
     if (!replace && pending && pending.version === sent) return pending.promise
     controller?.abort()
     const mine = ++seq
@@ -101,15 +118,23 @@ export function createFocusLoader({ getCard, cardId, onChange, onState, initial 
     const accepted = () => !disposed && mine === seq && !mineController.signal.aborted
     let request
     try {
-      request = Promise.resolve(getCard(cardId, { ...(sent === null ? {} : { version: sent }), signal: mineController.signal }))
+      request = Promise.resolve(getCard(cardId, { ...(sent === null ? {} : { version: sent }), ...(wantTexts ? { texts: true } : {}), signal: mineController.signal }))
     } catch (error) {
       request = Promise.reject(error)
     }
     const entry = { version: sent }
     entry.promise = request
       .then(
-        (data) => { if (accepted()) onData(data, sent) },
-        (error) => { if (accepted() && error?.name !== 'AbortError') onFailure(error) },
+        (data) => {
+          if (!accepted()) return
+          onData(data, sent)
+          if (needTexts) setTexts(textsOmitted() ? 'error' : 'idle')
+        },
+        (error) => {
+          if (!accepted() || error?.name === 'AbortError') return
+          if (needTexts) setTexts('error')
+          onFailure(error)
+        },
       )
       .finally(() => { if (pending === entry) pending = null })
     pending = entry
@@ -155,6 +180,13 @@ export function createFocusLoader({ getCard, cardId, onChange, onState, initial 
       if (disposed) return null
       resetPace()
       set(LOADING)
+      return run({ replace: true })
+    },
+    /** Полный отчёт с инстанциями и аннотациями дел (первое раскрытие дела) или повтор после сбоя. */
+    loadTexts() {
+      if (disposed || status !== 'ready' || !textsOmitted() || texts === 'loading') return null
+      wantTexts = true
+      setTexts('loading')
       return run({ replace: true })
     },
     dispose() {

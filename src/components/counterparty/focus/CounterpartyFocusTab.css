@@ -184,34 +184,6 @@
   font-weight: var(--ui-semibold);
 }
 
-.cpf :is(.cpf-details, .cpf-ext-section) { padding: 0; }
-
-.cpf :is(.cpf-details, .cpf-ext-section) > summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.875rem 1rem;
-  border-radius: 0.75rem;
-  font-size: var(--ui-text);
-  font-weight: var(--ui-semibold);
-  list-style: none;
-  cursor: pointer;
-}
-
-.cpf :is(.cpf-details, .cpf-ext-section) > summary::-webkit-details-marker { display: none; }
-.cpf :is(.cpf-details, .cpf-ext-section) > summary > svg { flex: none; }
-
-.cpf :is(.cpf-details, .cpf-ext-section)[open] > summary {
-  border-bottom: 1px solid var(--border-color);
-  border-radius: 0.75rem 0.75rem 0 0;
-}
-
-.cpf :is(.cpf-details, .cpf-ext-section)[open] > summary > svg { transform: rotate(180deg); }
-
-.cpf .cpf-details-body { padding: 0.25rem 1rem 0.625rem; }
-.cpf .cpf-details-body .cpf-heading { margin-top: 1rem; }
-
 .cpf .cpf-source {
   display: flex;
   flex-wrap: wrap;
@@ -228,7 +200,7 @@
 }
 
 .cpf .btn-secondary:focus-visible,
-.cpf :is(.cpf-details, .cpf-ext-section) > summary:focus-visible {
+.cpf .cpf-link:focus-visible {
   outline: 2px solid var(--primary-color);
   outline-offset: 2px;
 }
@@ -258,27 +230,45 @@
 
 .cpf .cpf-actions > button.btn-secondary > svg { flex: none; }
 
-/* ── Расширенные сведения: раскрывающиеся разделы ────────────────────────── */
-.cpf .cpf-ext {
+/* ── Подвкладки ──────────────────────────────────────────────────────────── */
+/* Ряд не переносится: не помещается (телефон) — прокручивается по горизонтали внутри себя. */
+.cpf .cpf-tabs {
   display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+  flex-shrink: 0;
+  gap: 0.125rem;
   min-width: 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-color);
+  -webkit-overflow-scrolling: touch;
 }
 
-.cpf .cpf-ext-heading { margin: 0.25rem 0 0; }
-
-.cpf .cpf-ext-section > summary { padding: 0.625rem 1rem; }
-
-.cpf .cpf-ext-title {
+.cpf .cpf-tab {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
   align-items: center;
-  gap: 0.25rem 0.5rem;
-  min-width: 0;
+  gap: 0.375rem;
+  padding: 0.4375rem 0.625rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-weight: var(--ui-medium);
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.cpf .cpf-ext-count {
+.cpf .cpf-tab[aria-selected='true'] {
+  color: var(--text-primary);
+  border-bottom-color: var(--primary-color);
+}
+
+.cpf .cpf-tab:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: -2px;
+}
+
+.cpf .cpf-tab-count {
   padding: 0 0.4375rem;
   border-radius: 999px;
   background: var(--bg-tertiary);
@@ -289,8 +279,105 @@
   font-variant-numeric: tabular-nums;
 }
 
-.cpf .cpf-ext-body { padding: 0.625rem 1rem 0.875rem; }
-.cpf .cpf-ext-body > * + * { margin-top: 0.875rem; }
+.cpf .cpf-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.cpf .cpf-card-body { min-width: 0; }
+.cpf .cpf-card-body > * + * { margin-top: 0.875rem; }
+
+.cpf .cpf-prewrap {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.cpf .cpf-link { color: var(--ui-link, #0e7490); }
+[data-theme='dark'] .cpf .cpf-link { color: var(--primary-color); }
+
+/* ── Записи карточками (лицензии, СРО) ───────────────────────────────────── */
+.cpf .cpf-records {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cpf .cpf-record {
+  min-width: 0;
+  padding: 0.125rem 0.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+}
+
+/* ── Дела ─────────────────────────────────────────────────────────────────── */
+.cpf .cpf-cases {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+  list-style: none;
+}
+
+.cpf .cpf-case + .cpf-case { border-top: 1px solid var(--border-color); }
+
+.cpf .cpf-case-head {
+  position: relative; /* скрытые подписи .ui-sr-only позиционируются внутри строки дела */
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.75rem;
+  width: 100%;
+  padding: 0.4375rem 0.625rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: var(--ui-th-lh);
+  text-align: left;
+}
+
+.cpf button.cpf-case-head { cursor: pointer; }
+.cpf .cpf-case-head.is-plain { padding-left: 2.25rem; }
+
+.cpf button.cpf-case-head:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: -2px;
+}
+
+.cpf .cpf-case-head > svg {
+  align-self: center;
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin-right: -0.125rem;
+  color: var(--text-secondary);
+}
+
+.cpf .cpf-case-head[aria-expanded='true'] > svg { transform: rotate(180deg); }
+
+.cpf .cpf-case-date { flex: 0 0 5.25rem; font-variant-numeric: tabular-nums; }
+.cpf .cpf-case-number { flex: 1 1 8rem; font-weight: var(--ui-medium); }
+.cpf .cpf-case-category { flex: 2 1 10rem; }
+.cpf .cpf-case-amount { flex: 0 0 8rem; text-align: right; font-variant-numeric: tabular-nums; }
+.cpf .cpf-case-status { flex: 1 1 7rem; color: var(--text-secondary); }
+
+.cpf .cpf-case-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.625rem;
+  padding: 0.25rem 0.625rem 0.75rem 2.25rem;
+}
+
+.cpf .cpf-case-label {
+  margin: 0 0 0.125rem;
+  color: var(--text-secondary);
+}
 
 .cpf .cpf-subheading {
   margin: 0 0 0.375rem;
@@ -347,6 +434,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+.cpf .cpf-table td.is-multiline {
+  min-width: 10rem;
+  white-space: pre-line;
+}
+
+.cpf .cpf-table tbody tr.cpf-group-row > th {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-weight: var(--ui-semibold);
+  white-space: normal;
+}
+
 .cpf .cpf-table td.is-neg { color: color-mix(in srgb, var(--danger-color) 85%, var(--text-primary)); }
 
 .cpf .cpf-more {
@@ -379,19 +478,27 @@
   .cpf .cpf-legal { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+@container (max-width: 30rem) {
+  .cpf .cpf-case-amount { flex: 0 0 auto; text-align: left; }
+  .cpf .cpf-case-body,
+  .cpf .cpf-case-head.is-plain { padding-left: 0.625rem; }
+}
+
 @media (hover: hover) {
   .cpf .cpf-section-head > button.btn-secondary:hover,
   .cpf .cpf-state > button.btn-secondary:hover,
   .cpf .cpf-actions > button.btn-secondary:hover,
   .cpf .cpf-more:hover,
-  .cpf :is(.cpf-details, .cpf-ext-section) > summary:hover {
+  .cpf button.cpf-case-head:hover {
     background-color: var(--hover-bg);
   }
+  .cpf .cpf-tab:hover { color: var(--text-primary); }
 }
 
 @media (pointer: coarse) {
   .cpf .btn-secondary,
-  .cpf :is(.cpf-details, .cpf-ext-section) > summary {
+  .cpf .cpf-tab,
+  .cpf button.cpf-case-head {
     min-height: 2.75rem;
   }
 }

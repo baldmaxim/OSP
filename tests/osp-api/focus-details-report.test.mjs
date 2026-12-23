@@ -1,6 +1,8 @@
 // Расширенные сведения отчёта «Контур.Фокус» в выдаче (server/osp-api/src/lib/focusDetailsReport.js и focusReport в lib/counterpartiesData.js),
-// без базы и сети. Проверяем обещанное в контракте (.local/focus-details-contract-2026-12-22.md §3–§4):
+// без базы и сети. Проверяем обещанное в контракте потоков (.local/focus-full-orch/contract-v2.md §1–§3, §6):
 //   • details — белый список ключ за ключом: лишние ключи из базы не выходят, у значений проверен тип, строки обрезаны, числа конечные, даты существуют;
+//   • две части (карточка компании и реестр registry) собираются в одну картину: при пересечении — более поздняя, при равной — карточка компании;
+//   • тяжёлый отчёт вкладки — без инстанций и аннотаций дел до запроса с texts, внешнему API — всегда целиком;
 //   • форма постоянная: нет значения — null, нет списка — []; нет колонки и нет значения — details: null;
 //   • source.kind — «company» или «registry» (по умолчанию и при неизвестном значении — «registry»);
 //   • таблицы по годам читают значения только по перечисленным годам, периоды — «ГГГГ-ММ»;
@@ -10,64 +12,129 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { focusDetails, OUTPUT_LIMITS } from '../../server/osp-api/src/lib/focusDetailsReport.js'
-import { createCounterpartiesData, focusReport } from '../../server/osp-api/src/lib/counterpartiesData.js'
+import { createCounterpartiesData, focusReport, TAB_REPORT_BYTES_MAX } from '../../server/osp-api/src/lib/counterpartiesData.js'
 
 const ID = '5a5a5a5a-0000-4000-8000-000000000001'
 
-// Полный вымышленный объект расширенных сведений по контракту §3.
+const link = (patch) => ({ name: null, inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null, firstRecordAt: null, group: null, note: null, ...patch })
+const courtCase = (patch) => ({
+  date: null, number: null, category: null, amountRub: null, status: null,
+  plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null, ...patch,
+})
+
+// Полная вымышленная часть карточки компании по контракту §2.
 const FULL = Object.freeze({
-  version: 1,
+  version: 2,
   reportDate: '2026-12-22',
   lists: ['Реестр малого бизнеса', 'Реестр субъектов МСП'],
   names: { foreign: 'Test Company LLC' },
   registration: { authorityCode: '7700', taxAuthorityCode: '7701', taxRegisteredAt: '2021-03-29' },
-  contacts: { address: 'г. Тестоград, ул. Вымышленная, д. 1', addressSince: '2022-05-10', phones: ['+7 (000) 000-00-01'], emails: ['info@example.invalid'], sites: ['example.invalid'] },
-  heads: [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '500100732160', since: '2021-03-29' }],
-  founders: [{ name: 'Петров Пётр Петрович', inn: '500100732161', ogrn: null, sharePercent: 50, amountRub: 5000, since: '2021-03-29' }],
-  owners: [{ name: 'Петров Пётр Петрович', inn: '500100732161', sharePercent: 50 }],
+  contacts: {
+    address: 'г. Тестоград, ул. Вымышленная, д. 1', addressSince: '2022-05-10', addressFirstRecordAt: '2021-03-29',
+    phones: ['+7 (000) 000-00-01'], emails: ['info@example.invalid'], sites: ['example.invalid'],
+  },
+  heads: [{ position: 'Генеральный директор', ...link({ name: 'Иванов Иван Иванович', inn: '500100732160', since: '2021-03-29' }) }],
+  founders: [link({ name: 'Петров Пётр Петрович', inn: '500100732161', sharePercent: 50, amountRub: 5000, since: '2021-03-29' })],
+  owners: [{ name: 'Петров Пётр Петрович', inn: '500100732161', sharePercent: 50, since: '2021-03-29', firstRecordAt: '2021-03-30' }],
   okvedExtra: [{ code: '42.11', name: 'Электромонтажные работы' }],
   codes: { okpo: '12345678', okato: '45286590000', oktmo: '45390000', okopf: '12400', okogu: '4210013', okfs: '16', sfr: '087-000-000000' },
   bankAccounts: [{ bank: 'Вымышленный банк', note: 'упоминание от 2023' }],
   staff: [{ year: 2025, headcount: 12, avgSalaryRub: 95000 }],
   statistics: ['Строка статистики'],
   fns: { year: 2025, incomeThousandRub: 120500, expensesThousandRub: 118200 },
-  finance: { years: [2024, 2025], rows: [{ form: 1, code: '1600', name: 'Баланс', values: { 2024: 100, 2025: -123 } }] },
-  taxesPaid: { years: [2025], rows: [{ name: 'НДС', values: { 2025: 1234.5 } }] },
-  taxDebts: { periods: ['2026-10', '2026-11'], rows: [{ name: 'Пени', values: { '2026-11': 77 } }] },
+  finance: { years: [2024, 2025], rows: [{ form: 1, code: '1600', name: 'Баланс', group: 'Актив', values: { 2024: 100, 2025: -123 }, startValues: { 2025: 100 } }] },
+  taxesPaid: { years: [2025], rows: [{ name: 'НДС', values: { 2025: 1234.5 } }], notes: ['Вымышленная сноска об уплате'] },
+  taxDebts: { periods: ['2026-10', '2026-11'], rows: [{ name: 'Пени', values: { '2026-11': 77 } }], notes: ['Сведения на 01.11.2026\nвторая строка'] },
   taxBurden: { years: [2025], rows: [{ name: 'Налоговая нагрузка', values: { 2025: '3,50 %' } }] },
   arbitration: {
-    plaintiff: [{ date: '2026-01-15', number: 'А40-1/2026', category: 'Взыскание', amountRub: 1000, status: 'Рассмотрено' }],
-    defendant: [{ date: '2025-06-01', number: 'А40-2/2025', category: 'Иные дела', amountRub: null, status: 'Не завершено' }],
+    plaintiff: [courtCase({
+      date: '2026-01-15', number: 'А40-1/2026', category: 'Взыскание', amountRub: 1000, status: 'Рассмотрено',
+      plaintiffs: [{ name: 'ООО «Истец»', inn: '5001007321', ogrn: '1027739000001' }], defendants: [{ name: 'ООО «Ответчик»', inn: null, ogrn: null }],
+      thirdParties: [{ name: 'Третье лицо', inn: null, ogrn: null }], interestedParties: [{ name: 'Заинтересованное лицо', inn: null, ogrn: null }],
+      instances: 'Первая инстанция\nАпелляция', annotation: 'Аннотация\nв две строки',
+    })],
+    defendant: [courtCase({ date: '2025-06-01', number: 'А40-2/2025', category: 'Иные дела', status: 'Не завершено' })],
   },
-  leasing: [{ number: 'Л-1', lessor: 'Вымышленный лизинг', startDate: '2024-01-01', plannedEndDate: '2027-01-01', subject: 'Экскаватор', status: 'Действует', endDate: null, endReason: null }],
-  licenses: [{ source: 'Росреестр', number: 'ЛО-1', registeredAt: '2023-02-02', startDate: '2023-02-02', endDate: null, status: 'Действует', authority: 'Вымышленный орган', activity: 'Деятельность' }],
-  sro: [{ regNumber: 'СРО-С-001', name: 'Вымышленное СРО', memberStatus: 'Член', sroStatus: 'Действует', registeredAt: '2022-02-02', endedAt: null, responsibility: 'Первый уровень' }],
-  ekg: { grade: 'BB - Пример', status: 'Присвоен', score: 61, ecology: 20, staff: 11, state: 30 },
+  leasing: [{
+    number: 'Л-1', lessor: 'Вымышленный лизинг', startDate: '2024-01-01', plannedEndDate: '2027-01-01', subject: 'Экскаватор', status: 'Действует',
+    endDate: null, endReason: null, lessee: 'Лизингополучатель', sublease: 'Нет',
+  }],
+  licenses: [{
+    source: 'Росреестр', number: 'ЛО-1', registeredAt: '2023-02-02', startDate: '2023-02-02', endDate: null, status: 'Действует',
+    authority: 'Вымышленный орган', activity: 'Деятельность', territory: 'Территория', addresses: 'Адрес', other: 'Прочее',
+  }],
+  sro: [{
+    regNumber: 'СРО-С-001', name: 'Вымышленное СРО', memberStatus: 'Член', sroStatus: 'Действует', registeredAt: '2022-02-02', endedAt: null,
+    responsibility: 'Первый уровень', basis: 'Протокол', rightCapital: 'Да', rightHazardous: 'Нет', rightNuclear: 'Нет', obligations: 'Обязательства',
+    damageFund: '100 000', contractFund: '200 000',
+  }],
+  ekg: { grade: 'BB - Пример', status: 'Присвоен', score: 61, ecology: 20, staff: 11, state: 30, sourceUrl: 'https://ekg.example.invalid/1' },
+  recordDates: [{ label: 'Полное наименование', since: '2021-03-29', firstRecordAt: '2021-03-29' }],
   warnings: ['Неизвестное поле «Прочее» пропущено'],
   truncated: { 'arbitration.plaintiff': 340 },
+})
+
+// Полная вымышленная часть реестра по контракту §3.
+const REGISTRY = Object.freeze({
+  reportDate: '2026-12-25',
+  address: { address: 'г. Реестровск, ул. Вымышленная, д. 2', since: '2023-01-01', firstRecordAt: '2020-01-01' },
+  formerAddresses: [{ address: 'г. Прежний, д. 3', since: '2019-01-01', firstRecordAt: '2019-01-02' }],
+  phones: ['+7 (000) 000-00-09'],
+  sites: ['registry.example.invalid'],
+  lists: ['Список реестра'],
+  heads: [link({ name: 'Реестров Руководитель', inn: '500100732162', note: 'Примечание\nреестра' })],
+  founders: [link({ name: 'Реестров Учредитель', amountRub: '2500.50', group: 'Группа' })],
+  formerHeads: [link({ name: 'Бывший руководитель' })],
+  shareholders: [link({ name: 'Акционер', sharePercent: 10 })],
+  formerFounders: [link({ name: 'Бывший учредитель' })],
+  shares: [link({ name: 'Организация с долей', ogrn: '1027739000002' })],
+  foundedCompanies: [link({ name: 'Учреждённое юрлицо' })],
+  predecessors: [link({ name: 'Предшественник' })],
+  successors: [link({ name: 'Преемник' })],
+  okpo: '87654321', sfr: '111-000-000000', pfr: '222-000', fss: '333-000', foms: '444-000', okato: '1', oktmo: '2', okopf: '3', okogu: '4', okfs: '5',
+  supplierContracts: { amountRub: 1000, count: 1 },
+  supplierPurchases: { amountRub: '2000', count: 2 },
+  customerContracts: { amountRub: null, count: 3 },
+  customerPurchases: { amountRub: 4000, count: null },
+  taxOffice: 'ИФНС России № 00 (вымышленная)',
+  notes: 'Заметка\nв две строки',
+  enforcement: { count: 7, amount: '700.00' },
+  otherInfo: 'Другая информация реестра',
+  warnings: ['Замечание реестра'],
+  truncated: { heads: 600 },
 })
 
 const KEYS = [
   'version', 'reportDate', 'lists', 'names', 'registration', 'contacts', 'heads', 'founders', 'owners', 'okvedExtra', 'codes', 'bankAccounts', 'staff',
   'statistics', 'fns', 'finance', 'taxesPaid', 'taxDebts', 'taxBurden', 'arbitration', 'leasing', 'licenses', 'sro', 'ekg', 'warnings', 'truncated',
+  'registryDate', 'sources', 'recordDates', 'formerHeads', 'shareholders', 'formerFounders', 'shares', 'foundedCompanies', 'formerAddresses',
+  'procurement', 'taxOffice', 'notes', 'predecessors', 'successors',
 ]
+const NOTHING = { amountRub: null, count: null }
+const NO_PROCUREMENT = { supplierContracts: NOTHING, supplierPurchases: NOTHING, customerContracts: NOTHING, customerPurchases: NOTHING }
+const NO_CODES = { okpo: null, okato: null, oktmo: null, okopf: null, okogu: null, okfs: null, sfr: null, pfr: null, fss: null, foms: null }
 
 describe('Расширенные сведения отчёта Контур.Фокуса: белый список выдачи', () => {
-  it('полный объект проходит без потерь: те же значения, ключи — ровно по контракту §3', () => {
+  it('полный объект карточки компании проходит без потерь: те же значения, ключи — ровно по контракту, источники — «company»', () => {
     const out = focusDetails(FULL)
     assert.deepEqual(Object.keys(out), KEYS)
-    assert.equal(out.version, 1)
+    assert.equal(out.version, 2)
     assert.equal(out.reportDate, '2026-12-22')
-    assert.deepEqual(out.names, { foreign: 'Test Company LLC' })
-    assert.deepEqual(out.heads, FULL.heads)
-    assert.deepEqual(out.founders[0], { name: 'Петров Пётр Петрович', inn: '500100732161', ogrn: null, sharePercent: 50, amountRub: 5000, since: '2021-03-29' })
-    assert.deepEqual(out.finance, { years: [2024, 2025], rows: [{ form: 1, code: '1600', name: 'Баланс', values: { 2024: 100, 2025: -123 } }] })
-    assert.deepEqual(out.taxDebts, { periods: ['2026-10', '2026-11'], rows: [{ name: 'Пени', values: { '2026-11': 77 } }] })
-    assert.deepEqual(out.taxBurden.rows[0].values, { 2025: '3,50 %' })
-    assert.deepEqual(out.arbitration.plaintiff, FULL.arbitration.plaintiff)
-    assert.deepEqual(out.ekg, FULL.ekg)
-    assert.deepEqual(out.truncated, { 'arbitration.plaintiff': 340 })
-    // Идемпотентность: выданное — снова допустимый вход.
+    assert.equal(out.registryDate, null)
+    for (const key of [
+      'lists', 'names', 'registration', 'contacts', 'heads', 'founders', 'owners', 'okvedExtra', 'bankAccounts', 'staff', 'statistics', 'fns', 'finance',
+      'taxesPaid', 'taxDebts', 'taxBurden', 'arbitration', 'leasing', 'licenses', 'sro', 'ekg', 'warnings', 'truncated', 'recordDates',
+    ]) assert.deepEqual(out[key], FULL[key], key)
+    assert.deepEqual(out.codes, { ...NO_CODES, ...FULL.codes })
+    assert.deepEqual(out.procurement, NO_PROCUREMENT)
+    for (const key of ['formerHeads', 'shareholders', 'formerFounders', 'shares', 'foundedCompanies', 'formerAddresses', 'predecessors', 'successors']) assert.deepEqual(out[key], [], key)
+    assert.deepEqual([out.taxOffice, out.notes], [null, null])
+    assert.ok(Object.values(out.sources).every((v) => v === 'company'))
+    for (const key of ['contacts.address', 'contacts.phones', 'contacts.emails', 'heads', 'codes.okpo', 'finance', 'arbitration.plaintiff', 'ekg', 'recordDates']) {
+      assert.equal(out.sources[key], 'company', key)
+    }
+    assert.ok(!('codes.pfr' in out.sources) && !('procurement.supplierContracts' in out.sources), 'без данных источника нет')
+    // Идемпотентность: выданное по одной карточке компании — снова допустимый вход.
     assert.deepEqual(focusDetails(out), out)
   })
 
@@ -77,38 +144,61 @@ describe('Расширенные сведения отчёта Контур.Фо
     assert.deepEqual(Object.keys(out), KEYS)
     assert.equal(out.version, null)
     assert.equal(out.reportDate, null)
-    assert.deepEqual(out.contacts, { address: null, addressSince: null, phones: [], emails: [], sites: [] })
+    assert.deepEqual(out.contacts, { address: null, addressSince: null, addressFirstRecordAt: null, phones: [], emails: [], sites: [] })
     assert.deepEqual(out.finance, { years: [], rows: [] })
+    assert.deepEqual(out.taxDebts, { periods: [], rows: [], notes: [] })
     assert.deepEqual(out.arbitration, { plaintiff: [], defendant: [] })
-    assert.deepEqual(out.ekg, { grade: null, status: null, score: null, ecology: null, staff: null, state: null })
+    assert.deepEqual(out.ekg, { grade: null, status: null, score: null, ecology: null, staff: null, state: null, sourceUrl: null })
+    assert.deepEqual(out.procurement, NO_PROCUREMENT)
+    assert.deepEqual(out.sources, {})
     assert.deepEqual(out.truncated, {})
   })
 
-  it('лишние ключи из базы не выходят — ни на верхнем уровне, ни внутри разделов, списков и таблиц', () => {
+  it('лишние ключи из базы не выходят — ни на верхнем уровне, ни внутри разделов, списков и таблиц, ни в части реестра', () => {
     const SECRET = 'не-должно-выйти-наружу'
+    const spoil = (value) => ({ ...value, [SECRET]: SECRET, passport: SECRET })
     const dirty = {
       ...FULL,
       jobId: SECRET,
-      names: { foreign: 'X', [SECRET]: SECRET },
-      registration: { ...FULL.registration, extra: SECRET },
-      contacts: { ...FULL.contacts, phone: SECRET },
-      heads: [{ ...FULL.heads[0], passport: SECRET }],
-      founders: [{ ...FULL.founders[0], address: SECRET }],
+      names: spoil({ foreign: 'X' }),
+      registration: spoil(FULL.registration),
+      contacts: spoil(FULL.contacts),
+      heads: [spoil(FULL.heads[0])],
+      founders: [spoil(FULL.founders[0])],
+      owners: [spoil(FULL.owners[0])],
       finance: { years: [2025], rows: [{ form: 1, code: '1600', name: 'Баланс', values: { 2025: 1, 2020: 2, [SECRET]: 3 }, secret: SECRET }], extra: SECRET },
-      taxDebts: { periods: ['2026-11'], rows: [{ name: 'Пени', values: { '2026-11': 1, '2026-10': 2 } }] },
-      arbitration: { plaintiff: [{ ...FULL.arbitration.plaintiff[0], parties: [SECRET], annotation: SECRET }], defendant: [], third: [SECRET] },
-      ekg: { ...FULL.ekg, hidden: SECRET },
+      taxDebts: { periods: ['2026-11'], rows: [{ name: 'Пени', values: { '2026-11': 1, '2026-10': 2 } }], extra: SECRET },
+      arbitration: { plaintiff: [{ ...FULL.arbitration.plaintiff[0], parties: [SECRET], plaintiffs: [spoil({ name: 'Истец' })] }], defendant: [], third: [SECRET] },
+      licenses: [spoil(FULL.licenses[0])],
+      sro: [spoil(FULL.sro[0])],
+      ekg: spoil(FULL.ekg),
+      recordDates: [spoil(FULL.recordDates[0])],
       truncated: { 'arbitration.plaintiff': 340, 'плохой ключ': 5, ok: 'не число', neg: -1 },
+      registry: {
+        ...REGISTRY,
+        jobId: SECRET,
+        address: spoil(REGISTRY.address),
+        formerAddresses: [spoil(REGISTRY.formerAddresses[0])],
+        heads: [spoil(REGISTRY.heads[0])],
+        shares: [spoil(REGISTRY.shares[0])],
+        supplierContracts: spoil(REGISTRY.supplierContracts),
+        truncated: { heads: 600, 'плохой ключ': 1 },
+      },
     }
     const out = focusDetails(dirty)
     const json = JSON.stringify(out)
     assert.ok(!json.includes(SECRET), 'ничего лишнего в ответе нет')
+    assert.ok(!json.includes('passport'))
     assert.deepEqual(Object.keys(out), KEYS)
-    assert.deepEqual(Object.keys(out.heads[0]), ['position', 'name', 'inn', 'since'])
+    assert.deepEqual(Object.keys(out.heads[0]), ['position', 'name', 'inn', 'ogrn', 'sharePercent', 'amountRub', 'since', 'firstRecordAt', 'group', 'note'])
     assert.deepEqual(out.finance.rows[0].values, { 2025: 1 }, 'значения — только по перечисленным годам')
     assert.deepEqual(out.taxDebts.rows[0].values, { '2026-11': 1 }, 'периоды — только перечисленные')
-    assert.deepEqual(Object.keys(out.arbitration.plaintiff[0]), ['date', 'number', 'category', 'amountRub', 'status'])
-    assert.deepEqual(out.truncated, { 'arbitration.plaintiff': 340 })
+    assert.deepEqual(Object.keys(out.arbitration.plaintiff[0]), [
+      'date', 'number', 'category', 'amountRub', 'status', 'plaintiffs', 'defendants', 'thirdParties', 'interestedParties', 'instances', 'annotation',
+    ])
+    assert.deepEqual(Object.keys(out.arbitration.plaintiff[0].plaintiffs[0]), ['name', 'inn', 'ogrn'])
+    assert.deepEqual(Object.keys(out.procurement.supplierContracts), ['amountRub', 'count'])
+    assert.deepEqual(out.truncated, { 'arbitration.plaintiff': 340, 'registry.heads': 600 })
   })
 
   it('значения неверного типа — null: строка вместо числа, число вместо строки, нечисловые и бесконечные числа, невозможные даты и доли', () => {
@@ -132,49 +222,182 @@ describe('Расширенные сведения отчёта Контур.Фо
     assert.equal(out.reportDate, null, '30 февраля — не дата')
     assert.equal(out.names.foreign, null)
     assert.deepEqual(out.registration, { authorityCode: null, taxAuthorityCode: null, taxRegisteredAt: null })
-    assert.deepEqual(out.contacts, { address: null, addressSince: null, phones: ['ок'], emails: [], sites: [] })
-    assert.deepEqual(out.heads, [{ position: null, name: 'Иванов', inn: null, since: null }])
+    assert.deepEqual(out.contacts, { address: null, addressSince: null, addressFirstRecordAt: null, phones: ['ок'], emails: [], sites: [] })
+    assert.deepEqual(out.heads, [{ position: null, ...link({ name: 'Иванов' }) }])
     assert.deepEqual(out.founders, [
-      { name: 'Учредитель', inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null },
-      { name: 'Другой', inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null },
-      { name: 'Третий', inn: null, ogrn: null, sharePercent: 0, amountRub: null, since: null },
+      link({ name: 'Учредитель' }),
+      // Сумма строкой-числом принимается (так записаны суммы выгрузки), прочие строки — нет.
+      link({ name: 'Другой', amountRub: 5000 }),
+      link({ name: 'Третий', sharePercent: 0 }),
     ])
     assert.deepEqual(out.staff, [{ year: null, headcount: null, avgSalaryRub: 1 }, { year: 2025, headcount: null, avgSalaryRub: null }])
     assert.deepEqual(out.fns, { year: null, incomeThousandRub: null, expensesThousandRub: -5 })
-    assert.deepEqual(out.finance, { years: [2025], rows: [{ form: 1, code: null, name: 'Строка', values: {} }] }, 'годы — целые числа 1900–2200 без повторов; строка без формы и наименования отброшена')
-    assert.deepEqual(out.taxDebts, { periods: ['2026-02'], rows: [{ name: 'Долг', values: { '2026-02': 10 } }] })
-    assert.deepEqual(out.ekg, { grade: null, status: null, score: null, ecology: 20, staff: null, state: null })
+    assert.deepEqual(out.finance, { years: [2025], rows: [{ form: 1, code: null, name: 'Строка', group: null, values: {}, startValues: {} }] }, 'годы — целые числа 1900–2200 без повторов; строка без формы и наименования отброшена')
+    assert.deepEqual(out.taxDebts, { periods: ['2026-02'], rows: [{ name: 'Долг', values: { '2026-02': 10 } }], notes: [] })
+    assert.deepEqual(out.ekg, { grade: null, status: null, score: null, ecology: 20, staff: null, state: null, sourceUrl: null })
     assert.deepEqual(out.warnings, ['предупреждение'])
     assert.deepEqual(out.truncated, {})
   })
 
-  it('строки обрезаются по пробелам и до 500 знаков (по знакам кода, пара суррогатов не рвётся); пустая строка — null', () => {
-    const long = `  ${'Ы'.repeat(600)}  `
-    const emoji = '😀'.repeat(600)
-    const out = focusDetails({ contacts: { address: long }, heads: [{ name: emoji }], lists: ['  ', '\n', '  текст  '] })
-    assert.equal(out.contacts.address.length, 500)
-    assert.ok(/^Ы{500}$/.test(out.contacts.address))
-    assert.equal(Array.from(out.heads[0].name).length, 500)
+  it('строки обрезаются по пробелам и до 1000 знаков, длинные тексты — до 32767 с переносами (по знакам кода); пустая строка — null', () => {
+    const long = `  ${'Ы'.repeat(1200)}  `
+    const emoji = '😀'.repeat(1200)
+    const text = `строка\n${'я'.repeat(40000)}`
+    const out = focusDetails({
+      contacts: { address: long }, heads: [{ name: emoji, note: text }], lists: ['  ', '\n', '  текст  '],
+      arbitration: { plaintiff: [{ annotation: text, instances: 'а\nб' }] }, taxDebts: { notes: [text, '  '] },
+      registry: { reportDate: '2026-12-25', notes: text },
+    })
+    assert.equal(out.contacts.address.length, 1000)
+    assert.ok(/^Ы{1000}$/.test(out.contacts.address))
+    assert.equal(Array.from(out.heads[0].name).length, 1000)
     assert.ok(!/[\ud800-\udbff]$/.test(out.heads[0].name), 'пара суррогатов не разорвана')
     assert.deepEqual(out.lists, ['текст'])
+    for (const value of [out.heads[0].note, out.arbitration.plaintiff[0].annotation, out.taxDebts.notes[0], out.notes]) {
+      assert.equal(value.length, 32767)
+      assert.ok(value.startsWith('строка\n'), 'переносы сохранены')
+    }
+    assert.equal(out.arbitration.plaintiff[0].instances, 'а\nб')
+    assert.equal(out.taxDebts.notes.length, 1)
+  })
+
+  it('адрес первоисточника ЭКГ — только https', () => {
+    const url = (sourceUrl) => focusDetails({ ekg: { sourceUrl } }).ekg.sourceUrl
+    assert.equal(url(' https://ekg.example.invalid/a?b=1 '), 'https://ekg.example.invalid/a?b=1')
+    for (const bad of ['http://example.invalid', 'javascript:alert(1)', 'data:text/html,1', '//example.invalid', 'https://exa mple.invalid', `https://${'a'.repeat(3000)}`, 5, null]) {
+      assert.equal(url(bad), null, String(bad).slice(0, 40))
+    }
   })
 
   it('списки обрезаются до своих пределов; элемент без значений не выдаётся; таблицы — до пределов строк и годов', () => {
     const many = (n, make) => Array.from({ length: n }, (_, i) => make(i))
     const out = focusDetails({
-      heads: many(50, (i) => ({ name: `Руководитель ${i}` })),
+      heads: many(OUTPUT_LIMITS.heads + 10, (i) => ({ name: `Руководитель ${i}` })),
       founders: many(OUTPUT_LIMITS.founders + 50, (i) => ({ name: `Учредитель ${i}` })),
       arbitration: { plaintiff: many(OUTPUT_LIMITS.cases + 10, (i) => ({ number: `А40-${i}` })), defendant: [{}, { unknown: 1 }, { number: 'А40-1' }] },
       finance: { years: many(40, (i) => 1990 + i), rows: many(OUTPUT_LIMITS.financeRows + 10, (i) => ({ form: 1, name: `Строка ${i}` })) },
       taxDebts: { periods: many(80, (i) => `${2000 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`), rows: [] },
+      registry: { reportDate: '2026-12-25', shares: many(OUTPUT_LIMITS.links + 5, (i) => ({ name: `Доля ${i}` })) },
     })
     assert.equal(out.heads.length, OUTPUT_LIMITS.heads)
     assert.equal(out.founders.length, OUTPUT_LIMITS.founders)
+    assert.equal(out.shares.length, OUTPUT_LIMITS.links)
     assert.equal(out.arbitration.plaintiff.length, OUTPUT_LIMITS.cases)
-    assert.deepEqual(out.arbitration.defendant, [{ date: null, number: 'А40-1', category: null, amountRub: null, status: null }])
+    assert.deepEqual(out.arbitration.defendant, [courtCase({ number: 'А40-1' })])
     assert.equal(out.finance.years.length, OUTPUT_LIMITS.years)
     assert.equal(out.finance.rows.length, OUTPUT_LIMITS.financeRows)
     assert.equal(out.taxDebts.periods.length, OUTPUT_LIMITS.periods)
+  })
+})
+
+describe('Сборка одной картины из карточки компании и реестра', () => {
+  const both = (companyDate, registryDate, patch = {}) => focusDetails({ ...FULL, reportDate: companyDate, registry: { ...REGISTRY, reportDate: registryDate }, ...patch })
+  const overlap = (out) => ({
+    address: out.contacts.address, phones: out.contacts.phones, sites: out.contacts.sites, head: out.heads[0].name, founder: out.founders[0].name,
+    lists: out.lists, okpo: out.codes.okpo, sfr: out.codes.sfr, okfs: out.codes.okfs,
+  })
+  const fromCompany = {
+    address: FULL.contacts.address, phones: FULL.contacts.phones, sites: FULL.contacts.sites, head: 'Иванов Иван Иванович',
+    founder: 'Петров Пётр Петрович', lists: FULL.lists, okpo: '12345678', sfr: '087-000-000000', okfs: '16',
+  }
+  const fromRegistry = {
+    address: REGISTRY.address.address, phones: REGISTRY.phones, sites: REGISTRY.sites, head: 'Реестров Руководитель',
+    founder: 'Реестров Учредитель', lists: REGISTRY.lists, okpo: '87654321', sfr: '111-000-000000', okfs: '5',
+  }
+
+  it('реестр позже карточки — пересечения из реестра; раньше или той же даты — из карточки компании; свои поля обеих частей есть всегда', () => {
+    for (const [companyDate, registryDate, expected, source] of [
+      ['2026-12-22', '2026-12-25', fromRegistry, 'registry'],
+      ['2026-12-25', '2026-12-22', fromCompany, 'company'],
+      ['2026-12-22', '2026-12-22', fromCompany, 'company'],
+      [null, '2026-12-22', fromRegistry, 'registry'],
+      ['2026-12-22', null, fromCompany, 'company'],
+    ]) {
+      const out = both(companyDate, registryDate)
+      const note = `${companyDate} / ${registryDate}`
+      assert.deepEqual(overlap(out), expected, note)
+      assert.equal(out.reportDate, companyDate)
+      assert.equal(out.registryDate, registryDate)
+      for (const key of ['contacts.address', 'contacts.phones', 'contacts.sites', 'heads', 'founders', 'lists', 'codes.okpo', 'codes.okfs']) {
+        assert.equal(out.sources[key], source, `${note}: ${key}`)
+      }
+      // Только реестр и только карточка компании.
+      assert.equal(out.sources['codes.pfr'], 'registry')
+      assert.equal(out.sources.formerHeads, 'registry')
+      assert.equal(out.sources['procurement.supplierContracts'], 'registry')
+      assert.equal(out.sources.owners, 'company')
+      assert.equal(out.sources['contacts.emails'], 'company')
+      assert.deepEqual(out.owners, FULL.owners)
+      assert.deepEqual(out.contacts.emails, FULL.contacts.emails)
+      assert.equal(out.codes.foms, '444-000')
+      assert.equal(out.shares[0].name, 'Организация с долей')
+      assert.equal(out.founders.length, 1, 'списки частей не смешиваются')
+      assert.deepEqual(out.warnings, [...FULL.warnings, ...REGISTRY.warnings])
+    }
+  })
+
+  it('только реестр: все реестровые поля, источники «registry», у руководителя нет должности, суммы строкой — числом', () => {
+    const out = focusDetails({ version: 2, registry: REGISTRY })
+    assert.deepEqual(Object.keys(out), KEYS)
+    assert.deepEqual([out.reportDate, out.registryDate], [null, '2026-12-25'])
+    assert.ok(Object.keys(out.sources).length > 20)
+    assert.ok(Object.values(out.sources).every((v) => v === 'registry'))
+    assert.deepEqual(out.contacts, {
+      address: REGISTRY.address.address, addressSince: '2023-01-01', addressFirstRecordAt: '2020-01-01',
+      phones: REGISTRY.phones, emails: [], sites: REGISTRY.sites,
+    })
+    assert.deepEqual(out.heads, [{ position: null, ...REGISTRY.heads[0] }])
+    assert.equal(out.founders[0].amountRub, 2500.5)
+    for (const key of ['formerAddresses', 'formerHeads', 'shareholders', 'formerFounders', 'shares', 'foundedCompanies', 'predecessors', 'successors']) {
+      assert.deepEqual(out[key], REGISTRY[key], key)
+    }
+    assert.deepEqual(out.procurement, {
+      supplierContracts: { amountRub: 1000, count: 1 }, supplierPurchases: { amountRub: 2000, count: 2 },
+      customerContracts: { amountRub: null, count: 3 }, customerPurchases: { amountRub: 4000, count: null },
+    })
+    assert.equal(out.taxOffice, REGISTRY.taxOffice)
+    assert.equal(out.notes, REGISTRY.notes)
+    assert.deepEqual(out.truncated, { 'registry.heads': 600 })
+    assert.ok(!('enforcement' in out) && !('otherInfo' in out), 'производства и «Другая информация» — в отчёте, не в details')
+  })
+
+  it('«есть в части» — значит ключ присутствует: пустой список более поздней части вытесняет прежний; нет ключа — берётся другая часть', () => {
+    const emptied = focusDetails({ ...FULL, registry: { reportDate: '2026-12-25', phones: [], heads: [] } })
+    assert.deepEqual(emptied.contacts.phones, [])
+    assert.deepEqual(emptied.heads, [])
+    assert.ok(!('contacts.phones' in emptied.sources) && !('heads' in emptied.sources))
+    assert.deepEqual(emptied.contacts.sites, FULL.contacts.sites, 'у реестра ключа нет — из карточки')
+    assert.equal(emptied.sources['contacts.sites'], 'company')
+    // Ключа нет у карточки компании — реестр берётся и при более ранней дате.
+    const older = focusDetails({ version: 2, reportDate: '2026-12-22', contacts: { emails: [] }, registry: { reportDate: '2026-01-01', phones: REGISTRY.phones } })
+    assert.deepEqual(older.contacts.phones, REGISTRY.phones)
+    assert.equal(older.sources['contacts.phones'], 'registry')
+  })
+
+  it('запись первой версии: пустое значение части компании считается отсутствующим', () => {
+    const v1 = {
+      version: 1, reportDate: '2026-12-22', heads: [], lists: [], contacts: { address: null, phones: [], sites: ['old.example.invalid'] }, codes: { okpo: null, okfs: '16' },
+      registry: { ...REGISTRY, reportDate: '2026-01-01' },
+    }
+    const out = focusDetails(v1)
+    assert.equal(out.version, 1)
+    assert.equal(out.heads[0].name, 'Реестров Руководитель')
+    assert.deepEqual(out.lists, REGISTRY.lists)
+    assert.equal(out.contacts.address, REGISTRY.address.address)
+    assert.deepEqual(out.contacts.phones, REGISTRY.phones)
+    assert.deepEqual(out.contacts.sites, ['old.example.invalid'], 'непустое значение карточки новее реестра')
+    assert.deepEqual([out.codes.okpo, out.codes.okfs], ['87654321', '16'])
+    // Та же запись второй версии: пустое значение — тоже ответ.
+    const v2 = focusDetails({ ...v1, version: 2 })
+    assert.deepEqual([v2.heads, v2.lists, v2.contacts.phones, v2.contacts.address, v2.codes.okpo], [[], [], [], null, null])
+  })
+
+  it('реестровая часть не того вида — как отсутствующая', () => {
+    for (const registry of [null, 'x', [REGISTRY], 7]) {
+      const out = focusDetails({ ...FULL, registry })
+      assert.equal(out.registryDate, null)
+      assert.deepEqual(out.contacts.phones, FULL.contacts.phones)
+    }
   })
 })
 
@@ -192,6 +415,29 @@ describe('focusReport: source.kind и details', () => {
     for (const kind of [undefined, 'other', '', 5, null, ['company'], { kind: 'company' }]) assert.equal(kindOf(kind), 'registry', String(kind))
     assert.equal(focusReport(base()).source.kind, 'registry')
     assert.deepEqual(Object.keys(focusReport(base()).source), ['fileName', 'sheet', 'row', 'kind', 'importedAt'])
+  })
+
+  it('company.fullName — из карточки реестра; пустое — null', () => {
+    assert.equal(focusReport(base({ full_name: 'Общество «Тест» (вымышленное)' })).company.fullName, 'Общество «Тест» (вымышленное)')
+    for (const full of [undefined, null, '', '  ']) assert.equal(focusReport(base({ full_name: full })).company.fullName, null)
+  })
+
+  it('исполнительные производства и «Другая информация»: из реестра при отчёте по карточке компании или не более старом реестре, иначе из отчёта', () => {
+    const view = (kind, registryDate, registry = {}) => focusReport(base({
+      focus_data: { source: { kind }, company: { otherInfo: 'Из отчёта' }, enforcement: { count: 1, amount: '10.00' } },
+      focus_details: { version: 2, registry: { reportDate: registryDate, enforcement: { count: 7, amount: '700.00' }, otherInfo: 'Из реестра\nвторая строка', ...registry } },
+    }))
+    const taken = (report) => [report.enforcement, report.company.otherInfo, report.details.sources.enforcement ?? null, report.details.sources.otherInfo ?? null]
+    const registryValues = [{ count: 7, amount: '700.00' }, 'Из реестра\nвторая строка', 'registry', 'registry']
+    const reportValues = [{ count: 1, amount: '10.00' }, 'Из отчёта', null, null]
+    assert.deepEqual(taken(view('company', '2026-01-01')), registryValues, 'в карточке компании этих столбцов нет')
+    assert.deepEqual(taken(view('registry', '2026-12-20')), registryValues, 'реестр той же даты')
+    assert.deepEqual(taken(view('registry', '2026-12-19')), reportValues, 'реестр старше отчёта')
+    const absent = focusReport(base({
+      focus_data: { source: { kind: 'company' }, company: { otherInfo: 'Из отчёта' }, enforcement: { count: 1, amount: '10.00' } },
+      focus_details: { version: 2, registry: { reportDate: '2026-12-25' } },
+    }))
+    assert.deepEqual(taken(absent), reportValues, 'ключей в реестре нет')
   })
 
   it('details: нет колонки или значения — null; значение — белым списком; ключи отчёта прежние плюс details', () => {
@@ -280,5 +526,45 @@ describe('createCounterpartiesData: чтение focus_details и база бе�
     assert.deepEqual(await createCounterpartiesData(db).focusCard(ID, { version: '2026-12-22T07:00:00.000001Z' }), { id: ID, version: '2026-12-22T07:00:00.000001Z', unchanged: true })
     const none = fakeDb(() => ({ rows: [] }))
     assert.equal(await createCounterpartiesData(none.db).focusCard(ID), null)
+  })
+})
+
+describe('Тексты судов тяжёлого отчёта: вкладке — по запросу, внешнему API — всегда', () => {
+  const heavyCases = (length) => Array.from({ length: 40 }, (_, i) => courtCase({ number: `А40-${i}/2026`, instances: 'Инстанция', annotation: 'я'.repeat(length) }))
+  const dbRow = (details) => ({
+    id: ID, name: 'ООО «Тест»', inn: '5001007321', kpp: null, ogrn: null, focus_data: { company: {}, source: { kind: 'company' } },
+    report_date: '2026-12-22', imported_at: '2026-12-22T07:00:00.000Z', version: '2026-12-22T07:00:00.000001Z', same: false, focus_details: details,
+  })
+  const dataOf = (details) => createCounterpartiesData({ async read(_who, fn) { return fn({ async query() { return { rows: [dbRow(details)] } } }) } })
+  const heavy = { version: 2, reportDate: '2026-12-22', arbitration: { plaintiff: heavyCases(20000), defendant: heavyCases(10) } }
+
+  it('отчёт больше порога: вкладка без instances и annotation и с caseTextsOmitted; с texts — всё; внешний API — всё', async () => {
+    const data = dataOf(heavy)
+    const viaApi = await data.focus(ID)
+    assert.ok(Buffer.byteLength(JSON.stringify(viaApi.report)) > TAB_REPORT_BYTES_MAX)
+    assert.equal(viaApi.report.details.arbitration.plaintiff[0].annotation.length, 20000)
+    assert.ok(!('caseTextsOmitted' in viaApi.report.details))
+
+    const tab = await data.focusCard(ID)
+    assert.equal(tab.report.details.caseTextsOmitted, true)
+    for (const item of [...tab.report.details.arbitration.plaintiff, ...tab.report.details.arbitration.defendant]) {
+      assert.ok(!('instances' in item) && !('annotation' in item))
+    }
+    assert.equal(tab.report.details.arbitration.plaintiff[0].number, 'А40-0/2026', 'остальное дело — на месте')
+    assert.ok(Buffer.byteLength(JSON.stringify(tab.report)) < TAB_REPORT_BYTES_MAX)
+
+    const full = await data.focusCard(ID, { texts: true })
+    assert.deepEqual(full.report, viaApi.report)
+  })
+
+  it('лёгкий отчёт вкладке отдаётся целиком, без отметки; тяжёлый без текстов дел — тоже без отметки', async () => {
+    const light = { version: 2, arbitration: { plaintiff: heavyCases(10) } }
+    const tab = await dataOf(light).focusCard(ID)
+    assert.ok(!('caseTextsOmitted' in tab.report.details))
+    assert.equal(tab.report.details.arbitration.plaintiff[0].instances, 'Инстанция')
+    const noTexts = { version: 2, registry: { reportDate: '2026-12-25', notes: 'я'.repeat(30000), heads: Array.from({ length: 500 }, (_, i) => ({ name: `Л${i}`, note: 'я'.repeat(3000) })) } }
+    const big = await dataOf(noTexts).focusCard(ID)
+    assert.ok(Buffer.byteLength(JSON.stringify(big.report)) > TAB_REPORT_BYTES_MAX)
+    assert.ok(!('caseTextsOmitted' in big.report.details))
   })
 })
