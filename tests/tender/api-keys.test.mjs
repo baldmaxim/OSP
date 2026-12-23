@@ -128,11 +128,17 @@ describe('Доступ к API: помощники и адаптер', () => {
     assert.equal(callReasonText({ status: 429, reason: 'busy' }), 'превышен предел одновременных запросов')
     for (const reason of ['rate_limit', 'busy']) assert.doesNotMatch(callReasonText({ status: 429, reason }), /\d/)
     assert.equal(callReasonText({ status: 404, reason: 'not_found' }), 'запись не найдена или вне охвата ключа', 'причина 404 выгрузки, как пишет сервер')
-    const labels = Object.fromEntries(['me', 'index', 'request', 'contract', 'file'].map((m) => [m, callResourceText(API_RESOURCES, `doc_review:${m}`)]))
+    const labels = Object.fromEntries(['me', 'index', 'request', 'contract', 'file', 'processing_put', 'processing_get', 'processing_list']
+      .map((m) => [m, callResourceText(API_RESOURCES, `doc_review:${m}`)]))
     assert.deepEqual(labels, {
       me: 'выгрузка: проверка ключа', index: 'выгрузка: индекс', request: 'выгрузка: заявка',
       contract: 'выгрузка: запись реестра', file: 'выгрузка: файл',
+      processing_put: 'выгрузка: запись журнала обработки', processing_get: 'выгрузка: журнал обработки заявки', processing_list: 'выгрузка: сводка журнала обработки',
     })
+    // Причины записи журнала обработки (routes/docReview.js): каждая — своей подписью, без чисел.
+    assert.equal(callReasonText({ status: 409, reason: 'processing_conflict' }), 'недопустимый переход состояния обработки')
+    assert.equal(callReasonText({ status: 409, reason: 'processing_stale' }), 'событие обработки запоздало')
+    assert.equal(callReasonText({ status: 401, reason: 'key_changed' }), 'ключ изменён или отозван во время загрузки')
     assert.equal(callResourceText(API_RESOURCES, 'health'), 'проверка ключа')
     assert.equal(callResourceText(API_RESOURCES, 'other'), 'другой адрес')
     assert.equal(callResourceText(API_RESOURCES, 'kp'), resourceLabel(API_RESOURCES, 'kp'))

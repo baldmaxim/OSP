@@ -1,4 +1,4 @@
-// Перечень полей ответов выгрузки заявок ДП/ДС по ТЗ, п. 4.1–4.5: форма каждого ответа и допустимые значения полей. Один источник:
+// Перечень полей ответов выгрузки заявок ДП/ДС по ТЗ, п. 4.1–4.5 и 4.10 (журнал обработки): форма каждого ответа и допустимые значения полей. Один источник:
 // им пользуются тест пакетов (tests/osp-api/doc-review-data.test.mjs: ключи реальных пакетов совпадают с перечнем рекурсивно) и тест
 // OpenAPI (tests/osp-api/doc-review-openapi.test.mjs: схемы docs/doc-review-api.v1.yaml описывают ровно эти поля, с теми же типами и
 // допустимыми null). Поле — функция-проверка с меткой kind (uuid, string, integer, boolean, date-time, date, hex64, enum, any), nullable(…)
@@ -25,6 +25,8 @@ export const FILE = { id: UUID, category: STR, name: STR, size: nul(INT), mime: 
 export const REQUEST_TYPES = ['dp', 'ds', 'dp_conclusion']
 export const REQUEST_STATUSES = ['no_iv_visa', 'new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan']
 export const RECORD_TYPES = ['dp', 'ds_vor', 'ds_extra']
+// Статусы журнала обработки ИИ — те же, что в CHECK таблицы osp_private.doc_check_request_processing (миграция 20270406).
+export const PROCESSING_STATUS_VALUES = ['exported', 'processing', 'done', 'failed']
 
 export const ME = {
   schema: oneOf(1),
@@ -37,6 +39,7 @@ export const ME = {
 export const REQUEST_PACKAGE = {
   schema: oneOf(1),
   hash: HEX64,
+  corpusHash: HEX64,
   request: {
     id: UUID, number: INT, type: oneOf(...REQUEST_TYPES),
     status: oneOf(...REQUEST_STATUSES),
@@ -66,6 +69,38 @@ export const CONTRACT_PACKAGE = {
 
 export const INDEX = {
   schema: oneOf(1),
-  requests: [{ id: UUID, number: INT, hash: HEX64 }],
+  requests: [{ id: UUID, number: INT, hash: HEX64, corpusHash: HEX64 }],
   contracts: [{ id: UUID, displayId: INT, hash: HEX64 }],
+}
+
+// Журнал обработки ИИ (ТЗ, п. 4.10): запись — общая для трёх методов; ответы журнала заявки и сводки добавляют к ней по одному полю.
+export const PROCESSING_RECORD = {
+  requestId: UUID,
+  corpusHash: HEX64,
+  key: { id: UUID, name: nul(STR), mine: BOOL },
+  status: oneOf(...PROCESSING_STATUS_VALUES),
+  exportedAt: nul(TIME),
+  startedAt: nul(TIME),
+  finishedAt: nul(TIME),
+  createdAt: TIME,
+  updatedAt: TIME,
+}
+
+// PUT /requests/{id}/processing/{corpusHash}: тело запроса — событие { status, at? } (at не обязательно), ответ — результат записи.
+export const PROCESSING_PUT_RESULT = { schema: oneOf(1), changed: BOOL, record: PROCESSING_RECORD }
+
+// GET /requests/{id}/processing: журнал заявки; current — запись относится к текущему corpusHash заявки.
+export const REQUEST_PROCESSING = {
+  schema: oneOf(1),
+  requestId: UUID,
+  corpusHash: HEX64,
+  items: [{ ...PROCESSING_RECORD, current: BOOL }],
+  truncated: BOOL,
+}
+
+// GET /processing: сводка по всем заявкам; next — курсор следующей страницы или null.
+export const PROCESSING_LIST = {
+  schema: oneOf(1),
+  items: [{ ...PROCESSING_RECORD, number: INT }],
+  next: nul(STR),
 }

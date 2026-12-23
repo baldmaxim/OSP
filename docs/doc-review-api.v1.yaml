@@ -1,16 +1,19 @@
 openapi: 3.1.0
 info:
   title: API выгрузки заявок ДП/ДС — портал ОСП
-  version: 1.0.0
-  summary: Чтение заявок на проверку ДП/ДС, связанных записей реестра договоров и оригиналов их файлов для программы на ПК
+  version: 1.1.0
+  summary: Чтение заявок на проверку ДП/ДС, связанных записей реестра договоров и оригиналов их файлов для программы на ПК; журнал обработки ИИ по хешу корпуса документов заявки
   description: |
-    Только чтение (`GET`, `HEAD`). Доступ — по ключу API портала с разделом `doc_review` («Заявки на проверку ДП/ДС: выгрузка»),
-    ключ передаётся **только** в заголовке `X-API-Key` и только по HTTPS: параметр адреса `?key=` не принимается, адреса попадают
-    в журналы. Один ключ — одна установка программы; ключ видит все объекты.
+    Заявки, файлы и записи реестра — только чтение (`GET`, `HEAD`). Изменить через этот доступ можно одно: журнал обработки ИИ
+    (`PUT /requests/{id}/processing/{corpusHash}`, см. «Журнал обработки ИИ»); заявки, файлы и реестр не меняются. Доступ — по ключу
+    API портала с разделом `doc_review` («Заявки на проверку ДП/ДС: выгрузка»), ключ передаётся **только** в заголовке `X-API-Key` и
+    только по HTTPS: параметр адреса `?key=` не принимается, адреса попадают в журналы. Один ключ — одна установка; ключ видит все
+    объекты, а тот же ключ пишет и читает журнал обработки.
 
-    Сервер не отслеживает изменения и не хранит состояние клиента. `GET /index` отдаёт перечень заявок и записей реестра с хешем
-    текущего состояния каждой; программа сравнивает хеши со своим буфером, забирает только изменившееся (`GET /requests/{id}`,
-    `GET /contracts/{id}`) и скачивает новые файлы (`GET /files/{id}`). Любой запрос можно безопасно повторить.
+    Сервер не отслеживает изменения заявок: курсоров, сессий и отметок «выгружено» нет. `GET /index` отдаёт перечень заявок
+    и записей реестра с хешем текущего состояния каждой; программа сравнивает хеши со своим буфером, забирает только изменившееся
+    (`GET /requests/{id}`, `GET /contracts/{id}`) и скачивает новые файлы (`GET /files/{id}`). Любой запрос можно безопасно повторить.
+    Единственное, что хранит сервер, — журнал обработки ИИ; его пишет только `PUT`, и на хеши состояния и корпуса он не влияет.
 
     **Общие правила ответов**
 
@@ -25,12 +28,20 @@ info:
       отдаётся как есть и может содержать что угодно, в том числе суммы. Полей с суммами договоров, контактами, телефонами и почтой нет.
     - В пределах версии `v1` допускается только добавление полей; незнакомые поля программа пропускает. Новое поле меняет хеши
       всех пакетов: пакеты перечитываются один раз, файлы повторно не скачиваются. Удаление и переименование полей — только в `v2`.
+      Версия 1.1.0 добавила `corpusHash` в элемент индекса и в пакет заявки и три метода журнала обработки.
 
     **Хеш состояния.** `hash = SHA-256(UTF-8(JCS(пакет без поля "hash")))` в шестнадцатеричном виде, нижний регистр; JCS — канонический
     JSON по RFC 8785. `ETag` индекса — тот же хеш от всего тела индекса, в кавычках. Эталонная функция и векторы проверки —
     в `docs/DOC_REVIEW_API.md` (приложение) и `tests/fixtures/doc-review/hash-vectors.json`.
 
-    **Пределы** (начальные): 300 запросов в минуту на ключ по всем методам; не больше 4 одновременных скачиваний файлов на ключ;
+    **Корпус и журнал обработки ИИ.** `corpusHash` — хеш корпуса документов заявки: файлов заявки (папки 1–3 на ПК) и файлов записей
+    реестра её цепочки до основного договора (папка «5. Основания и согласования»). `corpusHash = SHA-256(UTF-8(JCS({"schema":1,"files":[…]})))`, элемент `files` —
+    `{section, recordId, id, name, size, sha256}`, порядок — по `section`, `recordId` (`null` — пустая строка), `id`. Правило, состав и
+    следствия — в `docs/DOC_REVIEW_API.md`, раздел 7. Журнал хранит по каждой паре «заявка + версия корпуса + ключ» статус
+    (`exported` — выгружено, `processing` — в работе, `done` — обработано, `failed` — сбой обработки) и три даты событий. Его пишет сторона
+    ИИ; программа на ПК в журнал не пишет.
+
+    **Пределы** (начальные): 300 запросов в минуту на ключ по всем методам, в том числе по записи в журнал; не больше 4 одновременных скачиваний файлов на ключ;
     неверные ключи ограничиваются по адресу. Предела размера файла API не вводит. Индекс собирается в памяти службы целиком:
     больше 20 000 элементов (заявки и записи реестра) он не выдаётся (`503`), порог — настройка `OSP_DOC_REVIEW_MAX_ITEMS`.
 
@@ -48,6 +59,8 @@ tags:
     description: Индекс, пакеты заявок и записей реестра
   - name: Файлы
     description: Оригиналы файлов с докачкой
+  - name: Журнал обработки ИИ
+    description: Запись и чтение состояния обработки версии корпуса документов заявки
 paths:
   /me:
     get:
@@ -95,7 +108,8 @@ paths:
         `displayId`. `hash` элемента совпадает с полем `hash` пакета, который в тот же момент вернул бы `GET /requests/{id}` или
         `GET /contracts/{id}`.
 
-        Индекс строится из одного согласованного снимка базы, без постраничной выдачи; в теле нет изменчивых полей. `ETag` — хеш тела
+        У каждой заявки есть `corpusHash` — хеш корпуса документов заявки (см. схему `CorpusHash`), тот же, что в пакете заявки; он нужен
+        для журнала обработки ИИ. Индекс строится из одного согласованного снимка базы, без постраничной выдачи; в теле нет изменчивых полей. `ETag` — хеш тела
         в кавычках. Запрос с `If-None-Match`, совпадающим с текущим `ETag` (точная и слабая форма `W/"…"`, список через запятую, `*`), получает `304`
         без тела. Пустые элементы списка пропускаются, непустой неверный элемент — `400`. Индекс может отставать от данных не более чем
         на 60 секунд. Больше 20 000 элементов (настройка `OSP_DOC_REVIEW_MAX_ITEMS`) — `503` с `Retry-After`.
@@ -124,11 +138,12 @@ paths:
                     requests:
                       - id: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
                         number: 1051
-                        hash: dc384975b3ff8775c99411f5c16137ed50c3ff1b3c7f3532e4402592593f66fe
+                        hash: "f51b20c219c990e5523b17084853a776c663c8ce45fe656e383c3924a81f56b5"
+                        corpusHash: "65e809b89d4f9c1e9473b0dcc6e3d0063c76cc406b7a5041c932ed4135c9debb"
                     contracts:
                       - id: 1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134
                         displayId: 134
-                        hash: 7a16fa5998af263118e1cae952112c3bb2505be5fa4cab4f3d911222a129dd12
+                        hash: "e0ed7b3c2948a8b27fdfb0b9c923d89700b159379fcaae947cfe827256c3255a"
                       - id: 6e7d8c9b-0a1f-4e2d-8c3b-4a5f6e7d2168
                         displayId: 2168
                         hash: 954ac281d0097dcd94bd3ace061666ce3d80b5a4a85bbaa54bf882e07901231d
@@ -156,6 +171,10 @@ paths:
         Файлы — «Понятийное соглашение», «Загружаемые документы» и вложения опубликованных сообщений обсуждения; файлы, прикреплённые
         к неотправленному сообщению (черновик), не выгружаются. Сообщения только опубликованные и только добавляются. Записи истории о
         цвете карточки не выдаются: цвет хеш не меняет.
+
+        `corpusHash` — хеш корпуса документов заявки (файлы заявки и файлы записей её цепочки реестра), версия для журнала обработки ИИ;
+        он входит в `hash`, поэтому `hash` заявки меняется и при новом файле записи цепочки. В примере корпус — четыре файла: два файла
+        заявки (разделы `uploads` и `chat`) и по одному файлу записей реестра 2168 и 134 (основной договор).
       parameters:
         - name: id
           in: path
@@ -175,7 +194,8 @@ paths:
                   summary: ДС в работе, два файла, одно сообщение, одна запись истории
                   value:
                     schema: 1
-                    hash: dc384975b3ff8775c99411f5c16137ed50c3ff1b3c7f3532e4402592593f66fe
+                    hash: "f51b20c219c990e5523b17084853a776c663c8ce45fe656e383c3924a81f56b5"
+                    corpusHash: "65e809b89d4f9c1e9473b0dcc6e3d0063c76cc406b7a5041c932ed4135c9debb"
                     request:
                       id: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
                       number: 1051
@@ -275,7 +295,8 @@ paths:
       summary: Пакет записи реестра — реквизиты, связи, приложения, файлы
       description: |
         Суммы, НДС, контакты, телефоны, почта и история договора в пакет не входят. Изменения связи заявки с реестром видны в истории
-        заявки. Запись вне семей записей, созданных из заявок, — `404`.
+        заявки. Запись вне семей записей, созданных из заявок, — `404`. Файлы записей цепочки заявки (запись заявки и родители по
+        `parentId` до основного договора) входят в корпус заявки (`corpusHash`).
       parameters:
         - name: id
           in: path
@@ -334,6 +355,45 @@ paths:
                         mime: application/pdf
                         sha256: null
                         uploadedAt: "2026-12-11T09:30:00.000Z"
+                        uploadedBy:
+                          id: 2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c
+                          name: Сотрудник ОСП
+                        note: Подписанный экземпляр
+                contractRoot:
+                  summary: Основной договор — родитель записи 2168, вторая запись цепочки корпуса заявки 1051
+                  value:
+                    schema: 1
+                    hash: "e0ed7b3c2948a8b27fdfb0b9c923d89700b159379fcaae947cfe827256c3255a"
+                    contract:
+                      id: 1c0e5a4f-2b3d-4e6f-8a9b-0c1d2e3f0134
+                      displayId: 134
+                      type: dp
+                      status: in_work
+                      number: "15-26"
+                      date: "2026-03-02"
+                      subject: Устройство навесного фасада
+                      objectId: 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+                      counterparties:
+                        - id: 4d3c2b1a-0f9e-4d8c-9b7a-6f5e4d3c2b1a
+                          name: ООО «Пример-Фасад»
+                          inn: "7700000000"
+                      parentId: null
+                      rootId: null
+                      requestId: null
+                      tenderId: null
+                      acceptedDate: "2026-03-05"
+                      signedDate: "2026-03-20"
+                      createdAt: "2026-03-02T08:00:00.000Z"
+                      deletedAt: null
+                    appendices: []
+                    files:
+                      - id: c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f
+                        category: general
+                        name: Договор подряда 15-26.pdf
+                        size: 2480112
+                        mime: application/pdf
+                        sha256: "d09c4e0dc308c74b8af0943db8a92d4f651f080f38ccefb1f93f17caba734b68"
+                        uploadedAt: "2026-03-05T09:00:00.000Z"
                         uploadedBy:
                           id: 2f1e0d9c-8b7a-4f6e-9d5c-4b3a2f1e0d9c
                           name: Сотрудник ОСП
@@ -498,6 +558,337 @@ paths:
           headers:
             Retry-After:
               $ref: "#/components/headers/RetryAfter"
+  /requests/{id}/processing/{corpusHash}:
+    put:
+      operationId: putProcessing
+      tags: [Журнал обработки ИИ]
+      summary: Записать событие обработки версии корпуса — выгружено, в работе, обработано, сбой
+      description: |
+        Единственный метод, который что-то пишет: запись в закрытый журнал обработки ИИ (заявки, файлы и реестр не меняются; на
+        `hash`, `corpusHash`, индекс и историю заявки журнал не влияет). Тот же ключ `doc_review`. Запись журнала — пара «заявка +
+        версия корпуса + ключ»; её ведёт сторона ИИ, программа на ПК в журнал не пишет.
+
+        Тело — одно событие: `status` и обязательное `at` — время события по часам стороны ИИ (RFC 3339 со смещением, например
+        `2026-12-22T10:00:05.000+03:00`). Повтор события передаёт то же `at`: так запоздавший повтор распознаётся (`409`) и не откатывает
+        «обработано». Даты записи выводятся из событий: `exported` задаёт
+        `exportedAt`; `processing` — `startedAt` (и сбрасывает `finishedAt` в `null`); `done` и `failed` — `finishedAt`. `at` не может быть
+        позже времени сервера больше чем на 5 минут и раньше создания заявки больше чем на 5 минут — иначе `400`.
+
+        | Текущий статус записи \ новое событие | `exported` | `processing` | `done` | `failed` |
+        |---|---|---|---|---|
+        | записи нет | создать | создать | создать | создать |
+        | `exported` | повтор | да | да | да |
+        | `processing` | `409` | повтор | да | да |
+        | `done` | `409` | да (повторная обработка того же корпуса) | повтор | `409` |
+        | `failed` | `409` | да (повтор после сбоя) | `409` | повтор |
+
+        **Повтор** — тот же статус, что в записи: ничего не меняется, `at` игнорируется (дата первого события сохраняется), `updatedAt`
+        прежний, ответ `200` с `changed: false`; повторять PUT после обрыва связи безопасно. **Запоздавшее событие** — `at` раньше
+        наибольшей из дат записи — и **недопустимый переход** дают `409 OSP_PROCESSING_CONFLICT`: запоздавший повтор «в работе»
+        не откатит «обработано».
+
+        Хеш, которого сейчас нет у заявки, принимается: обработка могла закончиться уже после новой загрузки файлов. Актуальность
+        записи показывает `GET /requests/{id}/processing` (`current`). Заявки в архиве и удалённые принимаются, как и в выгрузке.
+
+        Ключ, ID заявки и хеш проверяются до чтения тела; неверный ключ, исчерпанный предел запросов и неверный адрес получают
+        ответ, не дожидаясь тела. Тело —
+        `application/json`, не больше 1 КиБ, лишних полей нет. Ключ, отозванный между проверкой и записью, ничего не запишет (`401`).
+        Идёт перенос данных (запись временно запрещена) — `503 OSP_READONLY`. Нет таблицы журнала (миграция 20270406 не применена) —
+        `503 OSP_UNAVAILABLE`; остальные методы работают.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID заявки (UUID)
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - name: corpusHash
+          in: path
+          required: true
+          description: Хеш корпуса — `corpusHash` пакета заявки, по которому собрана папка (64 знака в нижнем регистре)
+          schema:
+            $ref: "#/components/schemas/CorpusHash"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProcessingPut"
+            examples:
+              exported:
+                summary: Папка выгружена; время события — по часам стороны ИИ
+                value:
+                  status: exported
+                  at: "2026-12-22T09:58:01.120+03:00"
+              processing:
+                summary: ИИ начал обработку; время события — по часам стороны ИИ
+                value:
+                  status: processing
+                  at: "2026-12-22T10:00:05.000+03:00"
+              done:
+                summary: Обработка завершена
+                value:
+                  status: done
+                  at: "2026-12-22T10:07:41.300+03:00"
+      responses:
+        "201":
+          description: Запись создана
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProcessingPutResult"
+              examples:
+                created:
+                  summary: Первое событие по этой версии корпуса — «выгружено»
+                  value:
+                    schema: 1
+                    changed: true
+                    record:
+                      requestId: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                      corpusHash: "65e809b89d4f9c1e9473b0dcc6e3d0063c76cc406b7a5041c932ed4135c9debb"
+                      key:
+                        id: 3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b
+                        name: Агент ИИ, сервер проверки
+                        mine: true
+                      status: exported
+                      exportedAt: "2026-12-22T06:58:01.120Z"
+                      startedAt: null
+                      finishedAt: null
+                      createdAt: "2026-12-22T06:58:01.120Z"
+                      updatedAt: "2026-12-22T06:58:01.120Z"
+        "200":
+          description: "Запись изменена (`changed: true`) или это повтор того же статуса (`changed: false`, ничего не записано)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProcessingPutResult"
+              examples:
+                changed:
+                  summary: «Выгружено» → «в работе»
+                  value:
+                    schema: 1
+                    changed: true
+                    record:
+                      requestId: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                      corpusHash: "65e809b89d4f9c1e9473b0dcc6e3d0063c76cc406b7a5041c932ed4135c9debb"
+                      key:
+                        id: 3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b
+                        name: Агент ИИ, сервер проверки
+                        mine: true
+                      status: processing
+                      exportedAt: "2026-12-22T06:58:01.120Z"
+                      startedAt: "2026-12-22T07:00:05.000Z"
+                      finishedAt: null
+                      createdAt: "2026-12-22T06:58:01.120Z"
+                      updatedAt: "2026-12-22T07:00:05.874Z"
+                repeat:
+                  summary: Повтор того же события — ничего не изменилось
+                  value:
+                    schema: 1
+                    changed: false
+                    record:
+                      requestId: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                      corpusHash: "65e809b89d4f9c1e9473b0dcc6e3d0063c76cc406b7a5041c932ed4135c9debb"
+                      key:
+                        id: 3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b
+                        name: Агент ИИ, сервер проверки
+                        mine: true
+                      status: processing
+                      exportedAt: "2026-12-22T06:58:01.120Z"
+                      startedAt: "2026-12-22T07:00:05.000Z"
+                      finishedAt: null
+                      createdAt: "2026-12-22T06:58:01.120Z"
+                      updatedAt: "2026-12-22T07:00:05.874Z"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ProcessingConflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/UnavailableOrReadOnly"
+  /requests/{id}/processing:
+    get:
+      operationId: getRequestProcessing
+      tags: [Журнал обработки ИИ]
+      summary: Журнал обработки заявки — записи по версиям корпуса от всех ключей
+      description: |
+        Записи журнала по заявке: все версии корпуса и все ключи `doc_review` (название ключа видят все установки). Новые сверху —
+        по `updatedAt` по убыванию, затем по внутреннему идентификатору; не больше 1000 записей, `truncated: true` — есть ещё.
+
+        `corpusHash` верхнего уровня — текущий хеш корпуса заявки, тот же, что в пакете и индексе; он и записи читаются из одного
+        снимка базы. У записи `current: true`, если её `corpusHash` равен текущему; `false` — запись о прежней версии корпуса
+        (файлы с тех пор менялись). `key.mine` — запись сделана тем ключом, которым выполнен запрос.
+
+        Заявки нет или она вне охвата — `404`. Нет таблицы журнала (миграция 20270406 не применена) — `503 OSP_UNAVAILABLE`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID заявки (UUID)
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      responses:
+        "200":
+          description: Журнал заявки
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RequestProcessing"
+              examples:
+                log:
+                  summary: Текущая версия обработана; по прежней версии корпуса — сбой другого ключа
+                  value:
+                    schema: 1
+                    requestId: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                    corpusHash: "65e809b89d4f9c1e9473b0dcc6e3d0063c76cc406b7a5041c932ed4135c9debb"
+                    items:
+                      - requestId: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                        corpusHash: "65e809b89d4f9c1e9473b0dcc6e3d0063c76cc406b7a5041c932ed4135c9debb"
+                        key:
+                          id: 3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b
+                          name: Агент ИИ, сервер проверки
+                          mine: true
+                        status: done
+                        exportedAt: "2026-12-22T06:58:01.120Z"
+                        startedAt: "2026-12-22T07:00:05.000Z"
+                        finishedAt: "2026-12-22T07:07:41.300Z"
+                        createdAt: "2026-12-22T06:58:01.120Z"
+                        updatedAt: "2026-12-22T07:07:41.912Z"
+                        current: true
+                      - requestId: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                        corpusHash: "c0edce976ca742f055535696104313ff09b7551011c7bf7a83eae44904b59200"
+                        key:
+                          id: 7f8e9d0c-1b2a-4c3d-9e4f-5a6b7c8d9e0f
+                          name: Агент ИИ, стенд проверки
+                          mine: false
+                        status: failed
+                        exportedAt: "2026-12-21T12:00:00.000Z"
+                        startedAt: "2026-12-21T12:01:10.000Z"
+                        finishedAt: "2026-12-21T12:02:05.500Z"
+                        createdAt: "2026-12-21T12:00:01.300Z"
+                        updatedAt: "2026-12-21T12:02:06.021Z"
+                        current: false
+                    truncated: false
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /processing:
+    get:
+      operationId: listProcessing
+      tags: [Журнал обработки ИИ]
+      summary: Сводка журнала по всем заявкам — что изменилось с последнего опроса
+      description: |
+        Записи журнала всех заявок и всех ключей постранично: по `updatedAt` по возрастанию, затем по внутреннему идентификатору.
+        `next` — непрозрачный курсор следующей страницы (передайте его в `cursor`); `null` — страниц больше нет. Параметры строгие:
+        неизвестный параметр, повтор параметра и неверное значение — `400`.
+
+        Признака `current` у сводки нет: для него пришлось бы собирать индекс. Текущий `corpusHash` заявки — в `GET /index`; сверку
+        делает потребитель. Журнал одной заявки (`GET /requests/{id}/processing`) признак `current` отдаёт.
+
+        **Опрос «что изменилось».** Берите `since` с запасом не меньше 60 секунд от наибольшего увиденного `updatedAt`: транзакция записи,
+        начатая раньше, может зафиксироваться позже. Повторы отсеивайте по `(requestId, corpusHash, key.id, status, updatedAt)`.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Один или несколько статусов через запятую — `exported`, `processing`, `done`, `failed`
+          schema:
+            type: string
+            examples: ["processing,failed"]
+        - name: since
+          in: query
+          required: false
+          description: Только записи с `updatedAt` не раньше этого времени (RFC 3339 со смещением). Знак `+` смещения в адресе кодируйте
+            как `%2B` (иначе он читается как пробел и ответ — `400`) или передавайте время в UTC с `Z`
+          schema:
+            type: string
+            format: date-time
+            examples: ["2026-12-22T09:00:00.000Z"]
+        - name: cursor
+          in: query
+          required: false
+          description: Значение `next` предыдущей страницы
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Размер страницы, 1–1000; по умолчанию 500
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 500
+      responses:
+        "200":
+          description: Страница сводки
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProcessingList"
+              examples:
+                page:
+                  summary: Первая страница из двух записей, страниц ещё есть
+                  value:
+                    schema: 1
+                    items:
+                      - requestId: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                        corpusHash: "c0edce976ca742f055535696104313ff09b7551011c7bf7a83eae44904b59200"
+                        key:
+                          id: 7f8e9d0c-1b2a-4c3d-9e4f-5a6b7c8d9e0f
+                          name: Агент ИИ, стенд проверки
+                          mine: false
+                        status: failed
+                        exportedAt: "2026-12-21T12:00:00.000Z"
+                        startedAt: "2026-12-21T12:01:10.000Z"
+                        finishedAt: "2026-12-21T12:02:05.500Z"
+                        createdAt: "2026-12-21T12:00:01.300Z"
+                        updatedAt: "2026-12-21T12:02:06.021Z"
+                        number: 1051
+                      - requestId: 8d6f1c2a-4b7e-4c11-9a3e-1f0b2c3d1051
+                        corpusHash: "65e809b89d4f9c1e9473b0dcc6e3d0063c76cc406b7a5041c932ed4135c9debb"
+                        key:
+                          id: 3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b
+                          name: Агент ИИ, сервер проверки
+                          mine: true
+                        status: done
+                        exportedAt: "2026-12-22T06:58:01.120Z"
+                        startedAt: "2026-12-22T07:00:05.000Z"
+                        finishedAt: "2026-12-22T07:07:41.300Z"
+                        createdAt: "2026-12-22T06:58:01.120Z"
+                        updatedAt: "2026-12-22T07:07:41.912Z"
+                        number: 1051
+                    next: "MTc5NzkyMzI2MTkxMjM0NS41YzZkN2U4Zi05YTBiLTRjMWQtOGUyZi0zYTRiNWM2ZDdlOGY"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 components:
   securitySchemes:
     ApiKey:
@@ -506,8 +897,8 @@ components:
       name: X-API-Key
       description: |
         Ключ API портала с разделом `doc_review` (выдаёт администратор в «Администрирование → Доступ к API»). Только заголовок и только HTTPS;
-        ключ в параметре адреса не принимается. Ключ показывается один раз при выдаче и не пересылается в общих чатах. Замена: новый ключ
-        вносится в программу, затем прежний отзывается; отзыв действует сразу.
+        ключ в параметре адреса не принимается. Тот же ключ читает выгрузку и пишет журнал обработки ИИ. Ключ показывается один раз при выдаче
+        и не пересылается в общих чатах. Замена: новый ключ вносится в программу, затем прежний отзывается; отзыв действует сразу.
   parameters:
     FileId:
       name: id
@@ -537,7 +928,7 @@ components:
       schema:
         type: string
         pattern: '^"[0-9a-f]{64}"$'
-      example: '"a06374cd529daeb74900dcbc38de5e0ae1e646885c1586ccd8b6318c9b81b275"'
+      example: '"54f8d1d59c8285309dcbdae435c71afe1589ae0982b309dcea1d68226f131ab1"'
     ObjectETag:
       description: Отпечаток объекта в хранилище — непрозрачная строка в кавычках; значение для `If-Range`
       schema:
@@ -570,7 +961,7 @@ components:
         minimum: 1
   responses:
     BadRequest:
-      description: ID не UUID или неверный заголовок (`OSP_BAD_REQUEST`). Ошибка программы — в журнал
+      description: ID не UUID, неверный заголовок, у журнала обработки — хеш корпуса не из 64 знаков `0-9a-f`, тело или параметры запроса, время события `at` (`OSP_BAD_REQUEST`). Ошибка программы — в журнал
       content:
         application/json:
           schema:
@@ -579,6 +970,16 @@ components:
             badId:
               value:
                 error: ID заявки — UUID
+                code: OSP_BAD_REQUEST
+            badHash:
+              summary: Хеш корпуса в пути записи журнала — не 64 знака в нижнем регистре
+              value:
+                error: Хеш корпуса — 64 знака 0–9 и a–f в нижнем регистре
+                code: OSP_BAD_REQUEST
+            badBody:
+              summary: Тело записи журнала — лишнее поле или неизвестный статус
+              value:
+                error: 'Тело — { "status": "exported" | "processing" | "done" | "failed", "at": "<время RFC 3339>" }: оба поля обязательны, других нет'
                 code: OSP_BAD_REQUEST
     Unauthorized:
       description: Ключа нет, он неизвестен, отозван, истёк или отключён (`OSP_API_KEY_MISSING`, `OSP_API_KEY_INVALID`, `OSP_API_KEY_REVOKED`, `OSP_API_KEY_EXPIRED`, `OSP_API_KEY_REMOVED`). Остановить опрос и показать текст `error`
@@ -591,6 +992,11 @@ components:
               value:
                 error: "Ключ доступа не передан: укажите его в заголовке X-API-Key (параметр адреса ?key= не принимается)"
                 code: OSP_API_KEY_MISSING
+            keyChanged:
+              summary: Запись журнала — ключ отозван, удалён или истёк между проверкой и записью
+              value:
+                error: "Ключ больше не действует: отозван, удалён или истёк срок во время запроса"
+                code: OSP_API_KEY_INVALID
     Forbidden:
       description: Ключ действует, но раздел `doc_review` ему не открыт (`OSP_API_KEY_SCOPE`); запрос по `http://` (ответ nginx без тела). Остановить опрос
       content:
@@ -612,6 +1018,11 @@ components:
             notFound:
               value:
                 error: Файл не найден или недоступен этому ключу
+                code: OSP_NOT_FOUND
+            requestNotFound:
+              summary: Заявки нет — пакет заявки и журнал обработки отвечают одним текстом
+              value:
+                error: Заявка не найдена или недоступна этому ключу
                 code: OSP_NOT_FOUND
     FileChanged:
       description: Объект в хранилище не совпадает с отпечатком загрузки (`OSP_FILE_CHANGED`). Байты не отдаются; отметить файл «изменён в хранилище», пакет принять, повторить в следующем цикле
@@ -635,6 +1046,64 @@ components:
               value:
                 error: Файл есть в пакете, но объекта нет в хранилище
                 code: OSP_FILE_MISSING
+    ProcessingConflict:
+      description: "Запись журнала не принимает это событие (`OSP_PROCESSING_CONFLICT`): недопустимый переход по таблице метода или запоздавшее событие (`at` раньше наибольшей из дат записи). Тот же PUT не повторять — прочитать журнал заявки и решить по статусу и датам записи"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            conflict:
+              summary: Недопустимый переход — текст называет текущий статус записи
+              value:
+                error: "Запись уже в статусе done (обработано): переход в этот статус недопустим"
+                code: OSP_PROCESSING_CONFLICT
+            stale:
+              summary: Запоздавшее событие
+              value:
+                error: "Событие запоздало: его время раньше последней даты записи"
+                code: OSP_PROCESSING_CONFLICT
+    PayloadTooLarge:
+      description: Тело записи журнала больше 1 КиБ (`OSP_PAYLOAD_TOO_LARGE`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            tooLarge:
+              value:
+                error: Тело больше 1024 байт
+                code: OSP_PAYLOAD_TOO_LARGE
+    UnsupportedMediaType:
+      description: "У записи журнала нет заголовка `Content-Type: application/json` (`OSP_UNSUPPORTED_MEDIA_TYPE`)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            mediaType:
+              value:
+                error: "Тело — JSON: заголовок Content-Type: application/json"
+                code: OSP_UNSUPPORTED_MEDIA_TYPE
+    UnavailableOrReadOnly:
+      description: База недоступна, выгрузка выключена на сервере или нет таблицы журнала (`OSP_UNAVAILABLE`), либо идёт перенос данных и запись временно запрещена (`OSP_READONLY`). Повторить позже; повтор того же PUT безопасен
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            unavailable:
+              value:
+                error: Сервис временно недоступен, повторите через минуту
+                code: OSP_UNAVAILABLE
+            readOnly:
+              summary: Запись журнала во время переноса данных
+              value:
+                error: "Идёт перенос данных: запись временно недоступна. Повторите через несколько минут."
+                code: OSP_READONLY
     RangeNotSatisfiable:
       description: Диапазон вне файла. Скачать файл заново целиком
       headers:
@@ -696,6 +1165,18 @@ components:
       type: string
       pattern: '^[0-9a-f]{64}$'
       description: SHA-256 содержимого файла, 64 знака в нижнем регистре
+    CorpusHash:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: |
+        Хеш корпуса документов заявки — `SHA-256(UTF-8(JCS({"schema":1,"files":[…]})))`, шестнадцатеричный, нижний регистр. Элемент `files` —
+        `{section, recordId, id, name, size, sha256}`: `section` — `concept`, `uploads`, `chat` (файл заявки по категории) или `registry`
+        (файл записи реестра); `recordId` — ID записи у `registry`, иначе `null`; остальное — как у файла в пакете (`size` и `sha256` могут
+        быть `null`). Порядок — по `section`, `recordId` (`null` — пустая строка), `id`; сравнение по кодовым единицам. В корпус входят
+        файлы пакета заявки и файлы записей цепочки реестра от записи заявки по `parentId` до основного договора. Меняется при добавлении,
+        удалении, переименовании и переносе между разделами файла, появлении или смене его `sha256` и `size`, смене записи заявки или
+        цепочки; не меняется от карточки, сообщений без вложений, истории, описаний файлов, реквизитов записей, ДС вне цепочки и журнала
+        обработки. Подробно — `docs/DOC_REVIEW_API.md`, раздел 7.
     Error:
       type: object
       description: Тело ошибки; `error` — текст по-русски, `code` — код из перечня
@@ -728,8 +1209,12 @@ components:
         - OSP_FILE_MISSING
         - OSP_RATE_LIMIT
         - OSP_UNAVAILABLE
+        - OSP_PROCESSING_CONFLICT
+        - OSP_PAYLOAD_TOO_LARGE
+        - OSP_UNSUPPORTED_MEDIA_TYPE
+        - OSP_READONLY
       x-dictionary:
-        - { value: OSP_BAD_REQUEST, title: "400: ID не UUID, неверный заголовок" }
+        - { value: OSP_BAD_REQUEST, title: "400: ID не UUID, неверный заголовок; у журнала обработки — хеш корпуса, тело, параметры, время события" }
         - { value: OSP_API_KEY_MISSING, title: "401: ключа нет в заголовке X-API-Key" }
         - { value: OSP_API_KEY_INVALID, title: "401: ключ неизвестен" }
         - { value: OSP_API_KEY_REVOKED, title: "401: ключ отозван" }
@@ -740,7 +1225,11 @@ components:
         - { value: OSP_FILE_CHANGED, title: "409: объект в хранилище не совпадает с отпечатком загрузки" }
         - { value: OSP_FILE_MISSING, title: "410: объекта файла нет в хранилище" }
         - { value: OSP_RATE_LIMIT, title: "429: превышен предел запросов, скачиваний или неверных ключей" }
-        - { value: OSP_UNAVAILABLE, title: "503: база или хранилище недоступны, выгрузка выключена, индекс слишком велик" }
+        - { value: OSP_UNAVAILABLE, title: "503: база или хранилище недоступны, выгрузка выключена, индекс слишком велик, нет таблицы журнала обработки" }
+        - { value: OSP_PROCESSING_CONFLICT, title: "409: журнал обработки не принимает событие — недопустимый переход или запоздавшее событие" }
+        - { value: OSP_PAYLOAD_TOO_LARGE, title: "413: тело записи журнала обработки больше 1 КиБ" }
+        - { value: OSP_UNSUPPORTED_MEDIA_TYPE, title: "415: у записи журнала обработки нет Content-Type: application/json" }
+        - { value: OSP_READONLY, title: "503: идёт перенос данных, запись журнала временно запрещена" }
     Me:
       type: object
       description: Ответ `GET /me`
@@ -791,7 +1280,7 @@ components:
           description: Заявки по `number`
           items:
             type: object
-            required: [id, number, hash]
+            required: [id, number, hash, corpusHash]
             properties:
               id:
                 $ref: "#/components/schemas/Uuid"
@@ -800,6 +1289,8 @@ components:
                 description: Номер заявки («ID 1051» на портале)
               hash:
                 $ref: "#/components/schemas/StateHash"
+              corpusHash:
+                $ref: "#/components/schemas/CorpusHash"
         contracts:
           type: array
           description: Записи реестра по `displayId`
@@ -977,13 +1468,16 @@ components:
     RequestPackage:
       type: object
       description: Пакет заявки — карточка, файлы, сообщения, история
-      required: [schema, hash, request, files, messages, history]
+      required: [schema, hash, corpusHash, request, files, messages, history]
       properties:
         schema:
           type: integer
           enum: [1]
         hash:
           $ref: "#/components/schemas/StateHash"
+        corpusHash:
+          description: Хеш корпуса документов заявки, равный `corpusHash` элемента индекса. Входит в `hash` пакета, поэтому `hash` заявки меняется и от файлов записей её цепочки
+          $ref: "#/components/schemas/CorpusHash"
         request:
           $ref: "#/components/schemas/Request"
         files:
@@ -1280,3 +1774,168 @@ components:
           type: boolean
         notes:
           type: [string, "null"]
+    ProcessingStatus:
+      type: string
+      description: Статус записи журнала обработки ИИ
+      enum: [exported, processing, done, failed]
+      x-dictionary:
+        - { value: exported, title: Выгружено }
+        - { value: processing, title: В работе }
+        - { value: done, title: Обработано }
+        - { value: failed, title: Сбой обработки }
+    ProcessingTime:
+      description: Время события, UTC с миллисекундами, или `null`, если такого события в записи нет
+      anyOf:
+        - $ref: "#/components/schemas/Timestamp"
+        - type: "null"
+    ProcessingKey:
+      type: object
+      description: Ключ, которым сделана запись
+      required: [id, name, mine]
+      properties:
+        id:
+          $ref: "#/components/schemas/Uuid"
+        name:
+          type: [string, "null"]
+          description: Название ключа из списка ключей портала — его видят все установки `doc_review`; `null`, если в названии есть знак «@»
+        mine:
+          type: boolean
+          description: Запись сделана ключом, которым выполнен запрос
+    ProcessingPut:
+      type: object
+      description: Тело записи журнала — одно событие
+      additionalProperties: false
+      required: [status, at]
+      properties:
+        status:
+          $ref: "#/components/schemas/ProcessingStatus"
+        at:
+          type: string
+          format: date-time
+          description: Время события по часам стороны ИИ — RFC 3339 со смещением (`Z` или `±чч:мм`), доли секунды отбрасываются до миллисекунд. Обязательно — повтор события передаёт то же `at`, поэтому запоздавший повтор распознаётся (`409`). Не позже времени сервера + 5 минут и не раньше создания заявки − 5 минут
+    ProcessingRecord:
+      type: object
+      description: Запись журнала — состояние обработки одной версии корпуса заявки одним ключом
+      required: [requestId, corpusHash, key, status, exportedAt, startedAt, finishedAt, createdAt, updatedAt]
+      properties:
+        requestId:
+          $ref: "#/components/schemas/Uuid"
+        corpusHash:
+          $ref: "#/components/schemas/CorpusHash"
+        key:
+          $ref: "#/components/schemas/ProcessingKey"
+        status:
+          $ref: "#/components/schemas/ProcessingStatus"
+        exportedAt:
+          description: Время события `exported` (по часам стороны ИИ)
+          $ref: "#/components/schemas/ProcessingTime"
+        startedAt:
+          description: Время последнего события `processing`
+          $ref: "#/components/schemas/ProcessingTime"
+        finishedAt:
+          description: Время события `done` или `failed`; `null`, пока запись «в работе» или «выгружено»
+          $ref: "#/components/schemas/ProcessingTime"
+        createdAt:
+          description: Когда запись создана — по часам сервера
+          $ref: "#/components/schemas/Timestamp"
+        updatedAt:
+          description: Когда запись менялась последний раз — по часам сервера; повтор того же статуса его не меняет
+          $ref: "#/components/schemas/Timestamp"
+    ProcessingPutResult:
+      type: object
+      description: Ответ записи журнала
+      required: [schema, changed, record]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        changed:
+          type: boolean
+          description: "`true` — запись создана или изменена; `false` — повтор того же статуса, ничего не записано"
+        record:
+          $ref: "#/components/schemas/ProcessingRecord"
+    RequestProcessing:
+      type: object
+      description: Журнал обработки заявки — записи по версиям корпуса от всех ключей
+      required: [schema, requestId, corpusHash, items, truncated]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        requestId:
+          $ref: "#/components/schemas/Uuid"
+        corpusHash:
+          description: Текущий хеш корпуса заявки — как в пакете и индексе
+          $ref: "#/components/schemas/CorpusHash"
+        items:
+          type: array
+          description: Записи — новые сверху (`updatedAt` по убыванию, затем внутренний идентификатор), не больше 1000
+          items:
+            type: object
+            description: Запись журнала с признаком актуальности
+            required: [requestId, corpusHash, key, status, exportedAt, startedAt, finishedAt, createdAt, updatedAt, current]
+            properties:
+              requestId:
+                $ref: "#/components/schemas/Uuid"
+              corpusHash:
+                $ref: "#/components/schemas/CorpusHash"
+              key:
+                $ref: "#/components/schemas/ProcessingKey"
+              status:
+                $ref: "#/components/schemas/ProcessingStatus"
+              exportedAt:
+                $ref: "#/components/schemas/ProcessingTime"
+              startedAt:
+                $ref: "#/components/schemas/ProcessingTime"
+              finishedAt:
+                $ref: "#/components/schemas/ProcessingTime"
+              createdAt:
+                $ref: "#/components/schemas/Timestamp"
+              updatedAt:
+                $ref: "#/components/schemas/Timestamp"
+              current:
+                type: boolean
+                description: "`true` — `corpusHash` записи равен текущему `corpusHash` заявки; `false` — запись о прежней версии корпуса"
+        truncated:
+          type: boolean
+          description: Есть ещё записи сверх 1000
+    ProcessingList:
+      type: object
+      description: Страница сводки журнала по всем заявкам
+      required: [schema, items, next]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        items:
+          type: array
+          description: Записи по `updatedAt` по возрастанию, затем по внутреннему идентификатору
+          items:
+            type: object
+            description: Запись журнала с номером заявки
+            required: [requestId, corpusHash, key, status, exportedAt, startedAt, finishedAt, createdAt, updatedAt, number]
+            properties:
+              requestId:
+                $ref: "#/components/schemas/Uuid"
+              corpusHash:
+                $ref: "#/components/schemas/CorpusHash"
+              key:
+                $ref: "#/components/schemas/ProcessingKey"
+              status:
+                $ref: "#/components/schemas/ProcessingStatus"
+              exportedAt:
+                $ref: "#/components/schemas/ProcessingTime"
+              startedAt:
+                $ref: "#/components/schemas/ProcessingTime"
+              finishedAt:
+                $ref: "#/components/schemas/ProcessingTime"
+              createdAt:
+                $ref: "#/components/schemas/Timestamp"
+              updatedAt:
+                $ref: "#/components/schemas/Timestamp"
+              number:
+                type: integer
+                description: Номер заявки («ID 1051» на портале)
+        next:
+          type: [string, "null"]
+          description: Курсор следующей страницы — передать в `cursor`; `null` — страниц больше нет. Строка непрозрачная, разбирать её не нужно

@@ -3,10 +3,12 @@
 //
 //   const guard = createDocReviewGuard({ config, apiKeys, limiters })
 //   app.route({ method: 'GET', url, exposeHeadRoute: false,
-//     config: { access: access.apiKey({ reason, check: guard.check('index') }) },   // call: me | index | request | contract | file
+//     config: { access: access.apiKey({ reason, check: guard.check('index') }) },   // call — из DOC_REVIEW_CALLS
 //     onResponse: guard.log, handler })
 //
-// check(call) — проверка маршрута (lib/access.js): true — можно в обработчик; false — отказ уже отправлен. Порядок:
+// check(call) — проверка маршрута (lib/access.js): true — можно в обработчик; false — отказ уже отправлен. Один раз на запрос: маршрут
+// записи журнала вызывает ту же проверку в onRequest (до чтения тела), и повторный вызов из config.access берёт прежний итог — предел
+// запросов ключа второй раз не тратится, ключ второй раз не ищется. Порядок:
 //   1. выгрузка выключена (config.docReview.enabled, OSP_DOC_REVIEW) → 503 OSP_UNAVAILABLE + Retry-After: ключ не читается;
 //   2. ключа нет в заголовке X-API-Key → 401 OSP_API_KEY_MISSING. Ключ в параметре адреса (?key=) НЕ принимается: адреса
 //      попадают в журналы nginx и прокси. Параметры адреса не читаются вовсе, ни ключ, ни адрес в журнал службы не пишутся;
@@ -26,7 +28,8 @@
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT } from './db.js'
 import { REFUSALS, DOC_REVIEW_SCOPE } from './apiKeys.js'
 
-export const DOC_REVIEW_CALLS = Object.freeze(['me', 'index', 'request', 'contract', 'file'])
+// processing_put, processing_get, processing_list — запись и чтение журнала обработки ИИ (lib/docReviewProcessing.js).
+export const DOC_REVIEW_CALLS = Object.freeze(['me', 'index', 'request', 'contract', 'file', 'processing_put', 'processing_get', 'processing_list'])
 export const callResource = (call) => `doc_review:${call}`
 // Сколько секунд просить подождать при отказе «слишком часто» и «недоступно»: окно предела — минута.
 export const RETRY_AFTER_SECONDS = 60
@@ -62,8 +65,14 @@ export function createDocReviewGuard({ config, apiKeys, limiters }) {
   const enabled = () => config.docReview?.enabled === true
 
   const check = (call) => async (request, reply) => {
-    request.docReview = { call, key: null, rows: null, reason: null, logged: false }
+    if (request.docReview?.call === call && typeof request.docReview.passed === 'boolean') return request.docReview.passed
+    request.docReview = { call, key: null, rows: null, reason: null, logged: false, passed: null }
     const state = request.docReview
+    state.passed = await verify(request, reply, state)
+    return state.passed
+  }
+
+  const verify = async (request, reply, state) => {
     if (!enabled()) {
       sendError(reply, 503, DB_UNAVAILABLE, TEXT.off, RETRY_AFTER_SECONDS)
       return false

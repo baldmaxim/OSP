@@ -1060,7 +1060,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerBidFiles(app, ctx)
   registerAiAssist(app, ctx)
   registerRates(app, ctx)
-  registerDocReview(app, { config, db, limiters, apiKeys, getS3, options: deps.docReview, now: deps.now })
+  registerDocReview(app, { config, db, limiters, apiKeys, getS3, options: deps.docReview, now: deps.now, isReadOnly })
   // Только новый портал (своя база и шлюз): так же фильтруется утверждённый список (OPEN_ROUTES.newPortalOnly выше).
   if (estimatDb) {
     registerCounterparties(app, { db: estimatDb, apiKeys, limiters })

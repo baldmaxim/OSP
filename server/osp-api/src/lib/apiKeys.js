@@ -53,7 +53,7 @@ export const API_RESOURCES = [
     checkPath: '/api/rates/health', examplePath: '/api/rates/larix?limit=10' },
   { code: ESTIMAT_SCOPE, label: 'Интеграция EstiMat (живые ВОР)', path: '/api/integration/v1/tenders', hint: 'Отдельный ключ только для интеграции; входящий API и пилот включаются отдельно',
     checkPath: '/api/integration/v1/tenders', examplePath: '/api/integration/v1/tenders?estimatProjectId=<UUID-проекта>&active=true' },
-  { code: DOC_REVIEW_SCOPE, label: 'Заявки на проверку ДП/ДС: выгрузка', path: '/api/doc-review/v1', hint: 'Отдельный ключ для программы выгрузки заявок и документов на ПК: только чтение, один ключ на одну установку',
+  { code: DOC_REVIEW_SCOPE, label: 'Заявки на проверку ДП/ДС: выгрузка', path: '/api/doc-review/v1', hint: 'Отдельный ключ для программы выгрузки заявок и документов на ПК: чтение выгрузки и запись журнала обработки ИИ (заявки и файлы не меняет), один ключ на одну установку',
     checkPath: '/api/doc-review/v1/me', examplePath: '/api/doc-review/v1/index' },
   { code: TENDERS_SCOPE, label: 'Тендеры: полный доступ (служебный ключ)', path: '/api/db', hint: 'Всё, что раздел «Тендеры» (с тендерами на материалы и ВОР) делает в веб-версии: шлюз данных /api/db/* и файлы тендеров. Служебный: без учётки, правила базы по строкам не действуют',
     checkPath: '/api/tenders-api/v1/me', examplePath: '/api/db/tenders?select=id,public_tender_number,description,status&order=created_at.desc&limit=10' },

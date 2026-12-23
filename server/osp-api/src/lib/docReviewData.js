@@ -38,18 +38,25 @@
 // История: записи по полю color в пакет не входят — цвет карточки на доске хеш не меняет (ТЗ, п. 4.7), а база пишет смену
 // цвета в журнал заявки.
 //
+// Хеш корпуса документов заявки (corpusHash, правило — lib/docReviewCorpus.js): верхнее поле пакета заявки рядом с hash и поле
+// элемента requests[] индекса. Входит в hash пакета (hash считается от всего пакета, кроме самого hash), поэтому hash заявки меняется и
+// при новом файле записи реестра из её цепочки. Не внутри request: изменение request программа на ПК считает изменением карточки.
+// Индекс строит цепочки по записям реестра того же снимка (новых запросов нет); пакет заявки читает цепочку и её файлы двумя
+// запросами в своём снимке. Журнал обработки ИИ (osp_private.doc_check_request_processing) здесь не читается и в хеши не входит.
+//
 // Пустое значение и порядок. Любое неизвестное значение — null (ТЗ, раздел 4): size файла — целое или null (s3_documents.size_bytes
 // допускает пустое), sortOrder приложения — целое или null. Порядок задаёт сервер, значение отдаётся как есть: пустой sortOrder
 // приложения и пустой порядок стороны договора (contract_counterparties.sort_order) при сортировке считаются нулём, далее по id.
 //
 // Время и нагрузка на процесс. Транзакция снимка содержит только запросы; сборка пакетов и расчёт хешей идут после неё, без базы:
-// хеш каждого пакета считается сразу при сборке, индекс хранит только {id, number|displayId, hash}, а сборка уступает циклу
+// хеш каждого пакета считается сразу при сборке, индекс хранит только {id, number|displayId, hash} (и corpusHash заявки), а сборка уступает циклу
 // событий (setImmediate) каждые ~10 мс работы и не реже чем каждые 200 пакетов: osp-api — один процесс на весь портал, и сборка
 // индекса не должна занимать его надолго.
 //
 // Отметки о прочтении (doc_check_talk_reads, функции doc_check_talk_*) не читаются и не вызываются.
 import { performance } from 'node:perf_hooks'
 import { etagOf, stateHash } from './docReviewHash.js'
+import { MAX_CHAIN, corpusHashOf, corpusOf, registryChain } from './docReviewCorpus.js'
 
 export const SCHEMA_VERSION = 1
 // Предел кеша хешей индекса — ТЗ, п. 4.2: «не более 60 секунд».
@@ -232,6 +239,49 @@ async function loadRequests(tx, id = null) {
   return { requests, staff, steps, comments, history, files }
 }
 
+// Цепочка записей реестра одной заявки для корпуса (пакет заявки): запись заявки (contracts.doc_check_request_id, у заявки она одна) и
+// её родители по parent_contract_id — только записи охвата, без повторов, не длиннее MAX_CHAIN; затем файлы этих записей тем же отбором,
+// что у пакетов записей. Порядок цепочки строит registryChain в Node, как и в индексе, — запрос лишь отбирает записи.
+async function loadChain(tx, requestId) {
+  const contracts = (await tx.query(`
+    WITH RECURSIVE chain AS (
+      SELECT c.id, c.parent_contract_id, ARRAY[c.id] AS path
+      FROM public.contracts c
+      WHERE c.doc_check_request_id = $1 AND ${contractScopeSql('c')}
+      UNION ALL
+      SELECT p.id, p.parent_contract_id, ch.path || p.id
+      FROM chain ch JOIN public.contracts p ON p.id = ch.parent_contract_id
+      WHERE p.id <> ALL (ch.path) AND cardinality(ch.path) < ${MAX_CHAIN} AND ${contractScopeSql('p')}
+    )
+    SELECT DISTINCT id, parent_contract_id FROM chain`, [requestId])).rows
+  const files = (await tx.query(`
+    SELECT ${FILE_COLUMNS}
+    FROM public.s3_documents s
+    WHERE s.owner_type = 'contract' AND s.owner_id = ANY($1::uuid[]) AND ${fileScopeSql('s')}`, [contracts.map((c) => c.id)])).rows
+  return { contracts, files }
+}
+
+// Записи реестра для корпуса: родитель (как contract.parentId пакета) и файлы (как files[] пакета записи) — из строк contracts и
+// s3_documents. source — { contracts, files }: записи охвата индекса или цепочка пакета заявки (loadChain).
+function registryOf(source) {
+  const byId = new Map()
+  for (const c of source?.contracts || []) byId.set(c.id, { parentId: link(c.parent_contract_id, c.id) })
+  const files = group(source?.files || [], 'owner_id')
+  // Запись бывает в цепочке многих заявок (основной договор и его ДС): её файлы приводятся к виду пакета один раз.
+  const views = new Map()
+  const filesOf = (id) => {
+    let list = views.get(id)
+    if (!list) views.set(id, (list = (files.get(id) || []).map(fileView)))
+    return list
+  }
+  return { byId, filesOf }
+}
+
+function requestCorpusHash(contractId, requestFiles, registry) {
+  const records = registryChain(contractId ?? null, registry.byId).map((id) => ({ id, files: registry.filesOf(id) }))
+  return corpusHashOf(corpusOf({ requestFiles, records }))
+}
+
 // Значения old/new записи истории: у поля created_by_name это имя человека — без почты; у manual_assignees — массив имён, внесённых
 // текстом: элементы с «@» убираются так же, как из manualAssignees.
 const historyValue = (field, value) => {
@@ -240,8 +290,10 @@ const historyValue = (field, value) => {
   return value ?? null
 }
 
-// Сборка: без базы. project(пакет) → то, что оставить; для индекса это {id, number, hash}, и пакет сразу уходит в мусор.
-async function assembleRequests(raw, project = (pkg) => pkg) {
+// Сборка: без базы. project(пакет) → то, что оставить; для индекса это {id, number, hash, corpusHash}, и пакет сразу уходит в мусор.
+// registrySource — записи реестра для корпуса ({ contracts, files }): у индекса — все записи охвата, у пакета — цепочка заявки.
+async function assembleRequests(raw, project = (pkg) => pkg, registrySource = raw.chain) {
+  const registry = registryOf(registrySource)
   const steps = group(raw.steps, 'request_id')
   const comments = group(raw.comments, 'request_id')
   const history = group(raw.history, 'request_id')
@@ -308,8 +360,9 @@ async function assembleRequests(raw, project = (pkg) => pkg) {
       archivedAt: r.archived_at ?? null,
       deletedAt: r.deleted_at ?? null,
     }
-    const body = { schema: SCHEMA_VERSION, request, files: requestFiles, messages, history: events }
-    out.push(project({ schema: SCHEMA_VERSION, hash: stateHash(body), request, files: requestFiles, messages, history: events }))
+    const corpusHash = requestCorpusHash(r.contract_id, requestFiles, registry)
+    const body = { schema: SCHEMA_VERSION, corpusHash, request, files: requestFiles, messages, history: events }
+    out.push(project({ schema: SCHEMA_VERSION, hash: stateHash(body), corpusHash, request, files: requestFiles, messages, history: events }))
     await yielding()
   }
   return out
@@ -410,12 +463,19 @@ async function assembleContracts(raw, project = (pkg) => pkg) {
 }
 
 // ── Чтение и сборка ─────────────────────────────────────────────────────────────────────────────────────
-const indexRequest = (pkg) => ({ id: pkg.request.id, number: pkg.request.number, hash: pkg.hash })
+const indexRequest = (pkg) => ({ id: pkg.request.id, number: pkg.request.number, hash: pkg.hash, corpusHash: pkg.corpusHash })
 const indexContract = (pkg) => ({ id: pkg.contract.id, displayId: pkg.contract.displayId, hash: pkg.hash })
 
-const readRequest = async (tx, id) => { await tune(tx); return loadRequests(tx, id.toLowerCase()) }
+// Пакет заявки: данные заявки и, если она есть, цепочка её записей реестра для корпуса (два запроса в том же снимке).
+const readRequest = async (tx, id) => {
+  await tune(tx)
+  const raw = await loadRequests(tx, id.toLowerCase())
+  raw.chain = raw.requests.length > 0 ? await loadChain(tx, id.toLowerCase()) : null
+  return raw
+}
 const readContract = async (tx, id) => { await tune(tx); return loadContracts(tx, id.toLowerCase()) }
-// Данные индекса читаются пачкой: десять запросов на всю выборку, группировка в Node — не запрос на каждую заявку. Первым — подсчёт
+// Данные индекса читаются пачкой: десять запросов на всю выборку, группировка в Node — не запрос на каждую заявку; цепочки корпуса —
+// из тех же записей реестра, без новых запросов. Первым — подсчёт
 // элементов (заявки и записи реестра в охвате) в том же снимке: больше maxItems — ошибка INDEX_TOO_LARGE (с числом элементов и
 // пределом), пакеты не читаются и не собираются. Маршрут отдаёт её как 503 OSP_UNAVAILABLE и пишет число в журнал службы.
 async function checkIndexSize(tx, maxItems) {
@@ -439,7 +499,7 @@ const readIndex = async (tx, maxItems = Infinity) => {
 async function assembleIndex(raw) {
   return {
     schema: SCHEMA_VERSION,
-    requests: await assembleRequests(raw.requests, indexRequest),
+    requests: await assembleRequests(raw.requests, indexRequest, raw.contracts),
     contracts: await assembleContracts(raw.contracts, indexContract),
   }
 }

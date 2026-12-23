@@ -38,6 +38,9 @@ export const CALL_REASONS = {
   body_timeout: 'файл не передан в срок',
   db_busy: 'база занята другими операциями',
   key_changed: 'ключ изменён или отозван во время загрузки',
+  // Журнал обработки ИИ выгрузки заявок (server/osp-api/src/routes/docReview.js, PUT …/processing/{corpusHash}).
+  processing_conflict: 'недопустимый переход состояния обработки',
+  processing_stale: 'событие обработки запоздало',
   commit_uncertain: 'не подтверждено, принято ли задание',
   user_invalid: 'учётная запись сотрудника не найдена или отключена',
 }
@@ -53,6 +56,9 @@ export const CALL_RESOURCES = {
   'doc_review:request': 'выгрузка: заявка',
   'doc_review:contract': 'выгрузка: запись реестра',
   'doc_review:file': 'выгрузка: файл',
+  'doc_review:processing_put': 'выгрузка: запись журнала обработки',
+  'doc_review:processing_get': 'выгрузка: журнал обработки заявки',
+  'doc_review:processing_list': 'выгрузка: сводка журнала обработки',
 }
 
 export const NAME_MAX = 200

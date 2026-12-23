@@ -1,12 +1,17 @@
 // GET /api/doc-review/v1/{me,index,requests/:id,contracts/:id,files/:id} и HEAD …/files/:id — API выгрузки заявок ДП/ДС для программы
-// на ПК (ТЗ «API выгрузки заявок ДП/ДС», раздел 4): только чтение, по ключу API портала с разделом doc_review, в заголовке X-API-Key.
+// на ПК (ТЗ «API выгрузки заявок ДП/ДС», раздел 4): чтение, по ключу API портала с разделом doc_review, в заголовке X-API-Key. Тот же ключ
+// пишет и читает журнал обработки ИИ корпуса документов заявки (п. 4.10, docs/DOC_REVIEW_API.md, разд. 7) — единственное, что можно
+// изменить через этот доступ; заявки, файлы и реестр не меняются.
 // Проверка ключа и журнал вызовов — src/lib/docReviewGuard.js, пакеты и индекс — src/lib/docReviewData.js (один снимок базы),
-// Range, If-Range и заголовки файла — src/lib/docReviewFiles.js.
+// Range, If-Range и заголовки файла — src/lib/docReviewFiles.js, журнал обработки — src/lib/docReviewProcessing.js.
 //
 //   GET /me                — проверка ключа: название, раздел, срок (ТЗ, п. 4.1);
 //   GET /index             — все заявки и записи реестра в охвате с хешами; ETag = хеш тела, If-None-Match → 304 (п. 4.2);
 //   GET /requests/:id      — пакет заявки (п. 4.3);   GET /contracts/:id — пакет записи реестра (п. 4.4);
-//   GET, HEAD /files/:id   — оригинал файла из хранилища с докачкой (п. 4.6), описан ниже.
+//   GET, HEAD /files/:id   — оригинал файла из хранилища с докачкой (п. 4.6), описан ниже;
+//   PUT /requests/:id/processing/:corpusHash — событие обработки версии корпуса { status, at? } (п. 4.10), описан ниже;
+//   GET /requests/:id/processing             — журнал заявки: записи всех ключей, признак current;
+//   GET /processing                          — сводка по всем заявкам: status, since, cursor, limit.
 // Нет заявки, записи, файла или они вне охвата → 404 OSP_NOT_FOUND одинаково для «нет», «удалено» и «вне охвата». ID не UUID → 400
 // OSP_BAD_REQUEST. Ошибка базы при сборке → 503 OSP_UNAVAILABLE + Retry-After. Ответы — JSON UTF-8, Cache-Control: no-store.
 // HEAD, CORS и методы кроме GET у адресов, кроме /files/:id, не заведены (exposeHeadRoute: false): клиент — не браузер. Маршруты
@@ -31,13 +36,27 @@
 // иначе поток закрывается и ответ — 503.
 // Хранилище не настроено или не отвечает → 503 OSP_UNAVAILABLE с Retry-After.
 //
-// Функции и таблица отметок о прочтении (doc_check_talk_*), запись в базу из этих маршрутов не используются: данные
-// читаются только createDocReviewData (db.read), в журнал пишет только apiKeys.logCall.
+// Журнал обработки (п. 4.10). PUT: выгрузка выключена → 503; ключ → 401/403/429 в onRequest, до чтения тела (проверка одна на запрос:
+// config.access берёт её итог); ID заявки не UUID, хеш не 64 знака [0-9a-f] → 400 (тоже в onRequest, раньше тела); тело: тип не
+// application/json → 415, больше 1 КиБ → 413, не JSON → 400, лишнее поле или неизвестный статус → 400 (zod, строго); at позже времени
+// сервера + 5 мин → 400; барьер записи → 503 OSP_READONLY; дальше — транзакция хранилища (ключ ещё раз под FOR SHARE → 401, заявки нет → 404, переход по таблице → 409
+// OSP_PROCESSING_CONFLICT). Ошибки разбора тела Fastify отдаёт errorHandler маршрута в формате { error, code } (у общего обработчика
+// app.js поля code нет). 201 — запись создана, 200 — изменена или повтор без изменений: { schema, changed, record }. Нет таблицы журнала
+// (миграция 20270406 не применена) → 503 OSP_UNAVAILABLE с Retry-After у трёх методов журнала; остальные методы работают.
+//
+// Функции и таблица отметок о прочтении (doc_check_talk_*) не используются; таблицы заявок, файлов и реестра не меняются: пакеты и индекс
+// читает только createDocReviewData (db.read), пишет только журнал обработки (createDocReviewProcessing, своя закрытая таблица) и
+// журнал вызовов (apiKeys.logCall).
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { access } from '../lib/access.js'
 import { createDocReviewData, isUuid, SCHEMA_VERSION, INDEX_TOO_LARGE } from '../lib/docReviewData.js'
+import { CORPUS_HASH_RE } from '../lib/docReviewCorpus.js'
+import {
+  createDocReviewProcessing, ProcessingError, PROCESSING_STATUSES, AT_SKEW_MS, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, parseEventTime, decodeCursor,
+} from '../lib/docReviewProcessing.js'
+import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import { createDocReviewGuard, sendError, RETRY_AFTER_SECONDS, DOWNLOAD_RETRY_AFTER_SECONDS, TEXT } from '../lib/docReviewGuard.js'
 import { planFile, fileHeaders } from '../lib/docReviewFiles.js'
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, dbUnavailable, dbDeadlineError } from '../lib/db.js'
@@ -49,6 +68,9 @@ export const DOC_REVIEW_INDEX_URL = `${DOC_REVIEW_BASE}/index`
 export const DOC_REVIEW_REQUEST_URL = `${DOC_REVIEW_BASE}/requests/:id`
 export const DOC_REVIEW_CONTRACT_URL = `${DOC_REVIEW_BASE}/contracts/:id`
 export const DOC_REVIEW_FILE_URL = `${DOC_REVIEW_BASE}/files/:id`
+export const DOC_REVIEW_PROCESSING_PUT_URL = `${DOC_REVIEW_BASE}/requests/:id/processing/:corpusHash`
+export const DOC_REVIEW_PROCESSING_GET_URL = `${DOC_REVIEW_BASE}/requests/:id/processing`
+export const DOC_REVIEW_PROCESSING_LIST_URL = `${DOC_REVIEW_BASE}/processing`
 
 // Причины открытого маршрута (src/open-routes.js): ключ, заголовок, только чтение, ссылка на ТЗ.
 const reasonOf = (what, clause) => `Выгрузка заявок ДП/ДС для программы на ПК: ${what}; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», ${clause})`
@@ -58,6 +80,10 @@ export const DOC_REVIEW_REQUEST_REASON = reasonOf('пакет заявки', 'п
 export const DOC_REVIEW_CONTRACT_REASON = reasonOf('пакет записи реестра', 'п. 4.4')
 export const DOC_REVIEW_FILE_REASON = reasonOf('оригинал файла из пакета с докачкой (Range)', 'п. 4.6')
 export const DOC_REVIEW_FILE_HEAD_REASON = reasonOf('заголовки оригинала файла из пакета без содержимого', 'п. 4.6')
+// Запись журнала обработки — отдельная причина: это единственный метод выгрузки, который пишет в базу.
+export const DOC_REVIEW_PROCESSING_PUT_REASON = `Журнал обработки ИИ выгрузки заявок ДП/ДС: запись состояния обработки по хешу корпуса документов заявки в закрытый журнал; данные заявки не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.10)`
+export const DOC_REVIEW_PROCESSING_GET_REASON = reasonOf('журнал обработки ИИ заявки по версиям корпуса', 'п. 4.10')
+export const DOC_REVIEW_PROCESSING_LIST_REASON = reasonOf('сводка журнала обработки ИИ по всем заявкам', 'п. 4.10')
 
 // Ошибки схемы базы (нет таблицы, схемы, колонки, функции — миграции не применены) для клиента то же, что «база недоступна»: повтор
 // позже; администратору — запись в журнале службы (только код).
@@ -110,10 +136,12 @@ const forbidden = (err) => statusOf(err) === 403 || err?.name === 'Forbidden' ||
 export const MISSING_PROBE_PREFIX = 'osp-api/doc-review-missing-probe/'
 export const CALIBRATION_TTL_MS = 60 * 60_000
 
-export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = null, options = {}, now = Date.now }) {
+export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = null, options = {}, now = Date.now, isReadOnly = () => false }) {
   app.decorateRequest('docReview', null)
   const guard = createDocReviewGuard({ config, apiKeys, limiters })
   const data = db ? createDocReviewData(db, { maxItems: config.docReview?.maxIndexItems, ...options }) : null
+  // Журнал обработки: options.processing — крючки и пределы тестов (beforeCommit, afterKeyCheck, requestLogLimit).
+  const processing = db ? createDocReviewProcessing({ db, isReadOnly, options: { dbOptions: options.dbOptions, ...options.processing } }) : null
   // Тесты сбрасывают кеш хешей индекса (до 60 с, ТЗ, п. 4.2) и читают данные напрямую.
   app.decorate('docReviewData', data)
 
@@ -140,11 +168,13 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   }
   const send = (reply, status, body) => reply.code(status).header('cache-control', 'no-store').send(body)
 
-  const route = (url, call, reason, handler, method = 'GET') => app.route({
+  // extra — свойства маршрута записи: bodyLimit, onRequest, errorHandler.
+  const route = (url, call, reason, handler, method = 'GET', extra = {}) => app.route({
     method, url, exposeHeadRoute: false,
     config: { access: access.apiKey({ reason, check: guard.check(call) }) },
     onResponse: guard.log,
     handler: handle(handler),
+    ...extra,
   })
 
   route(DOC_REVIEW_ME_URL, 'me', DOC_REVIEW_ME_REASON, async (request, reply) => {
@@ -336,5 +366,170 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   route(DOC_REVIEW_FILE_URL, 'file', DOC_REVIEW_FILE_REASON, serveFile(false))
   route(DOC_REVIEW_FILE_URL, 'file', DOC_REVIEW_FILE_HEAD_REASON, serveFile(true), 'HEAD')
 
-  return { guard, data }
+  // ── Журнал обработки ИИ (ТЗ, п. 4.10) ─────────────────────────────────────────────────────────────────
+  const badRequest = (request, reply, text) => {
+    guard.note(request, { reason: 'bad_param', rows: null })
+    return sendError(reply, 400, 'OSP_BAD_REQUEST', text)
+  }
+  // Отказы хранилища журнала → ответ. Нет таблицы (миграция не применена) — как «база недоступна», администратору — строка журнала службы.
+  const processingFailed = (request, reply, err) => {
+    switch (err.kind) {
+      case 'readonly':
+        guard.note(request, { reason: 'read_only', rows: null })
+        return sendError(reply, 503, READONLY_CODE, READONLY_TEXT, RETRY_AFTER_SECONDS)
+      case 'key_changed':
+        guard.note(request, { reason: 'key_changed', rows: null })
+        return sendError(reply, 401, 'OSP_API_KEY_INVALID', PROCESSING_TEXT.keyChanged)
+      case 'not_found':
+        return notFound(request, reply, PROCESSING_TEXT.notFound)
+      case 'bad_time':
+        return badRequest(request, reply, PROCESSING_TEXT.beforeRequest)
+      case 'conflict':
+        guard.note(request, { reason: 'processing_conflict', rows: null })
+        return sendError(reply, 409, 'OSP_PROCESSING_CONFLICT', PROCESSING_TEXT.conflict(err.current))
+      case 'stale':
+        guard.note(request, { reason: 'processing_stale', rows: null })
+        return sendError(reply, 409, 'OSP_PROCESSING_CONFLICT', PROCESSING_TEXT.stale)
+      case 'schema_missing':
+        request.log.error({ code: String(err.cause?.code || '') }, 'doc-review processing: no journal table (migration 20270406)')
+        guard.note(request, { reason: 'schema_missing', rows: null })
+        return sendError(reply, 503, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, RETRY_AFTER_SECONDS)
+      default:
+        throw err
+    }
+  }
+  const withStore = (fn) => async (request, reply) => {
+    if (!processing) return sendError(reply, 503, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, RETRY_AFTER_SECONDS)
+    try {
+      return await fn(request, reply)
+    } catch (err) {
+      if (err instanceof ProcessingError) return processingFailed(request, reply, err)
+      throw err
+    }
+  }
+
+  // Запись: ключ — в onRequest, до чтения и разбора тела (неверный ключ и исчерпанный предел не тратят разбор); config.access повторяет ту
+  // же проверку без второго обращения к базе и пределу. Ошибки разбора тела — в формате выгрузки { error, code }.
+  const checkPut = guard.check('processing_put')
+  const putErrors = async (err, request, reply) => {
+    const code = String(err?.code || '')
+    if (code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE' || err?.statusCode === 415) {
+      guard.note(request, { reason: 'bad_param', rows: null })
+      return sendError(reply, 415, 'OSP_UNSUPPORTED_MEDIA_TYPE', PROCESSING_TEXT.mediaType)
+    }
+    if (code === 'FST_ERR_CTP_BODY_TOO_LARGE' || err?.statusCode === 413) {
+      guard.note(request, { reason: 'bad_param', rows: null })
+      return sendError(reply, 413, 'OSP_PAYLOAD_TOO_LARGE', PROCESSING_TEXT.tooLarge)
+    }
+    if (code === 'FST_ERR_CTP_INVALID_JSON_BODY' || code === 'FST_ERR_CTP_EMPTY_JSON_BODY' || err instanceof SyntaxError
+      || (err?.statusCode >= 400 && err?.statusCode < 500)) {
+      return badRequest(request, reply, PROCESSING_TEXT.badJson)
+    }
+    throw err
+  }
+  route(DOC_REVIEW_PROCESSING_PUT_URL, 'processing_put', DOC_REVIEW_PROCESSING_PUT_REASON, withStore(async (request, reply) => {
+    const id = ID.safeParse(request.params.id)
+    if (!id.success) return badId(request, reply, 'заявки')
+    const corpusHash = String(request.params.corpusHash ?? '')
+    if (!CORPUS_HASH_RE.test(corpusHash)) return badRequest(request, reply, PROCESSING_TEXT.badHash)
+    if (!isJson(request.headers['content-type'])) {
+      guard.note(request, { reason: 'bad_param', rows: null })
+      return sendError(reply, 415, 'OSP_UNSUPPORTED_MEDIA_TYPE', PROCESSING_TEXT.mediaType)
+    }
+    const body = PUT_BODY.safeParse(request.body)
+    if (!body.success) return badRequest(request, reply, PROCESSING_TEXT.badBody)
+    // at обязателен (решение владельца 23.12.2026): повтор события несёт исходное время, поэтому запоздавший повтор распознаётся (409), а не
+    // получает свежее время сервера и не откатывает «обработано».
+    const at = parseEventTime(body.data.at)
+    if (at === null) return badRequest(request, reply, PROCESSING_TEXT.badAt)
+    if (at > now() + AT_SKEW_MS) return badRequest(request, reply, PROCESSING_TEXT.future)
+    const result = await processing.record({ requestId: id.data, corpusHash, keyId: request.docReview.key.id, status: body.data.status, at })
+    guard.note(request, { rows: 1 })
+    return send(reply, result.created ? 201 : 200, { schema: SCHEMA_VERSION, changed: result.changed, record: result.record })
+  }), 'PUT', {
+    bodyLimit: PUT_BODY_LIMIT,
+    // Порядок проверок плана (3.3): ключ → ID заявки → хеш → тело. Разбор тела Fastify идёт до обработчика, поэтому ID и хеш проверяются
+    // здесь же, в onRequest: неверный адрес отвечает про адрес, даже если и тело негодное (битый JSON, чужой тип, больше 1 КиБ).
+    onRequest: async (request, reply) => {
+      if (!await checkPut(request, reply)) return reply
+      if (!ID.safeParse(request.params.id).success) { badId(request, reply, 'заявки'); return reply }
+      if (!CORPUS_HASH_RE.test(String(request.params.corpusHash ?? ''))) { badRequest(request, reply, PROCESSING_TEXT.badHash); return reply }
+    },
+    errorHandler: putErrors,
+  })
+
+  route(DOC_REVIEW_PROCESSING_GET_URL, 'processing_get', DOC_REVIEW_PROCESSING_GET_REASON, withStore(async (request, reply) => {
+    const id = ID.safeParse(request.params.id)
+    if (!id.success) return badId(request, reply, 'заявки')
+    const log = await processing.requestLog(id.data, { keyId: request.docReview.key.id })
+    if (!log) return notFound(request, reply, PROCESSING_TEXT.notFound)
+    guard.note(request, { rows: log.items.length })
+    return send(reply, 200, { schema: SCHEMA_VERSION, requestId: id.data.toLowerCase(), corpusHash: log.corpusHash, items: log.items, truncated: log.truncated })
+  }))
+
+  route(DOC_REVIEW_PROCESSING_LIST_URL, 'processing_list', DOC_REVIEW_PROCESSING_LIST_REASON, withStore(async (request, reply) => {
+    const query = parseListQuery(request.query)
+    if (query.error) return badRequest(request, reply, query.error)
+    const page = await processing.list({ keyId: request.docReview.key.id, ...query })
+    guard.note(request, { rows: page.items.length })
+    return send(reply, 200, { schema: SCHEMA_VERSION, items: page.items, next: page.next })
+  }))
+
+  return { guard, data, processing }
+}
+
+// ── Журнал обработки: вход ──────────────────────────────────────────────────────────────────────────────
+// Предел тела записи: событие — пара коротких полей.
+export const PUT_BODY_LIMIT = 1024
+const PUT_BODY = z.object({ status: z.enum(PROCESSING_STATUSES), at: z.string().max(64) }).strict()
+// application/json, в том числе с параметрами (charset=utf-8).
+const isJson = (value) => typeof value === 'string' && value.split(';')[0].trim().toLowerCase() === 'application/json'
+
+const STATUS_LABELS = Object.freeze({ exported: 'выгружено', processing: 'в работе', done: 'обработано', failed: 'сбой обработки' })
+export const PROCESSING_TEXT = Object.freeze({
+  notFound: 'Заявка не найдена или недоступна этому ключу',
+  badHash: 'Хеш корпуса — 64 знака 0–9 и a–f в нижнем регистре',
+  mediaType: 'Тело — JSON: заголовок Content-Type: application/json',
+  tooLarge: `Тело больше ${PUT_BODY_LIMIT} байт`,
+  badJson: 'Тело — не JSON',
+  badBody: `Тело — { "status": ${PROCESSING_STATUSES.map((s) => `"${s}"`).join(' | ')}, "at": "<время RFC 3339>" }: оба поля обязательны, других нет`,
+  badAt: 'Время события at — RFC 3339 со смещением, например 2026-12-22T10:00:00.000Z',
+  future: 'Время события at позже времени сервера больше чем на 5 минут',
+  beforeRequest: 'Время события at раньше создания заявки',
+  keyChanged: 'Ключ больше не действует: отозван, удалён или истёк срок во время запроса',
+  conflict: (current) => `Запись уже в статусе ${current} (${STATUS_LABELS[current] ?? current}): переход в этот статус недопустим`,
+  stale: 'Событие запоздало: его время раньше последней даты записи',
+  badQuery: `Параметры — status, since, cursor, limit (1–${LIST_LIMIT_MAX})`,
+  badStatus: `status — один или несколько через запятую: ${PROCESSING_STATUSES.join(', ')}`,
+  badSince: 'since — время RFC 3339 со смещением',
+  badCursor: 'cursor — значение next предыдущей страницы',
+  badLimit: `limit — целое от 1 до ${LIST_LIMIT_MAX}`,
+})
+
+// Параметры сводки: только status, since, cursor, limit, каждый не больше одного раза.
+const LIST_PARAMS = new Set(['status', 'since', 'cursor', 'limit'])
+export function parseListQuery(query) {
+  const q = query && typeof query === 'object' ? query : {}
+  for (const [name, value] of Object.entries(q)) {
+    if (!LIST_PARAMS.has(name) || typeof value !== 'string') return { error: PROCESSING_TEXT.badQuery }
+  }
+  const out = { statuses: null, since: null, cursor: null, limit: LIST_LIMIT_DEFAULT }
+  if (q.status !== undefined) {
+    const list = q.status.split(',').map((s) => s.trim())
+    if (list.length === 0 || list.some((s) => !PROCESSING_STATUSES.includes(s))) return { error: PROCESSING_TEXT.badStatus }
+    out.statuses = [...new Set(list)]
+  }
+  if (q.since !== undefined) {
+    out.since = parseEventTime(q.since)
+    if (out.since === null) return { error: PROCESSING_TEXT.badSince }
+  }
+  if (q.cursor !== undefined) {
+    out.cursor = decodeCursor(q.cursor)
+    if (!out.cursor) return { error: PROCESSING_TEXT.badCursor }
+  }
+  if (q.limit !== undefined) {
+    if (!/^\d{1,4}$/.test(q.limit) || Number(q.limit) < 1 || Number(q.limit) > LIST_LIMIT_MAX) return { error: PROCESSING_TEXT.badLimit }
+    out.limit = Number(q.limit)
+  }
+  return out
 }
