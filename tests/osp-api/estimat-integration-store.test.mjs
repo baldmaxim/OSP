@@ -236,7 +236,7 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
     await internal("delete from public.tenders where work_description='Пагинация'")
   })
 
-  it('F6: q из 300 кириллических знаков — курсор v:2 ≤ 296 знаков, вторая страница; чужой q — отказ; v:1 принимается',async()=>{
+  it('F6: q из 300 кириллических знаков — курсор v:2 ≤ 296 знаков, вторая страница; чужой q — отказ; v:1 отклоняется',async()=>{
     const Q=Array.from({length:300},(_,i)=>'абвгдежзийклмнопрстуфхцчшщъыьэюя'[i%32]).join('')
     const rows=Array.from({length:55},(_,i)=>`(${q(id(400+i))},${q(O.a)},${q(Q)},'Подготовка ВОР',${600+i},'2026-12-02 12:00:00.654321+00')`)
     await internal('insert into public.tenders(id,object_id,work_description,status,public_tender_number,created_at) values '+rows.join(','))
@@ -250,8 +250,7 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
     await reject(list(P.a,U.a,{q:Q.slice(0,299),cursor:first.nextCursor}),'invalid_request')
     await reject(list(P.b,U.a,{q:Q,cursor:first.nextCursor}),'invalid_request')
     const v1=Buffer.from(JSON.stringify({v:1,projectId:c.projectId,q:Q,objectId:c.objectId,at:c.at,id:c.id})).toString('base64url')
-    assert.deepEqual((await list(P.a,U.a,{q:Q,cursor:v1})).items.map(x=>x.tenderId),second.items.map(x=>x.tenderId))
-    await reject(list(P.a,U.a,{q:Q.slice(0,299),cursor:v1}),'invalid_request')
+    await reject(list(P.a,U.a,{q:Q,cursor:v1}),'invalid_request')
     await internal('delete from public.tenders where work_description='+q(Q))
   })
 

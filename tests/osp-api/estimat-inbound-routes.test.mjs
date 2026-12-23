@@ -361,7 +361,7 @@ describe('F6: курсор входящего списка — отпечато�
     await f.list({q:'  '+q2+'  ',cursor:c2})
     assert.deepEqual(f.calls[0],[dto.projectId,q2,AT,id(149),OBJ],'q сравнивается после обрезки пробелов, как в SQL')
   })
-  it('чужой q, проект или подделанный отпечаток — invalid_request; v:1 принимается на переходный период',async()=>{
+  it('чужой q, проект или подделанный отпечаток — invalid_request',async()=>{
     const f=fake(),first=await f.list({q:Q}),c=decode(first.nextCursor)
     await assert.rejects(f.list({q:Q.slice(1),cursor:first.nextCursor}),{code:'invalid_request'})
     await assert.rejects(f.list({cursor:first.nextCursor}),{code:'invalid_request'})
@@ -369,12 +369,19 @@ describe('F6: курсор входящего списка — отпечато�
     for(const bad of [{...c,qh:c.qh.slice(0,21)+(c.qh.endsWith('A')?'B':'A')},{...c,qh:c.qh+'A'},{...c,v:1},{...c,v:3},{...c,q:Q},
       Object.fromEntries(Object.entries({...c,q:Q}).filter(([k])=>k!=='qh'))])
       await assert.rejects(f.list({q:Q,cursor:encode(bad)}),{code:'invalid_request'},JSON.stringify(bad).slice(0,80))
-    const v1={v:1,projectId:c.projectId,q:Q,objectId:c.objectId,at:c.at,id:c.id}
-    f.calls.length=0
-    assert.equal((await f.list({q:Q,cursor:encode(v1)})).items.length,50)
-    assert.deepEqual(f.calls[0],[dto.projectId,Q,AT,id(149),OBJ])
-    await assert.rejects(f.list({q:Q.slice(1),cursor:encode(v1)}),{code:'invalid_request'})
-    await assert.rejects(f.list({q:Q,cursor:encode({...v1,qh:c.qh})}),{code:'invalid_request'})
     assert.equal(f.calls.length,1,'отклонённый курсор не доходит до SQL')
+  })
+  it('прежний v:1 с текстом поиска отклоняется как любой неверный курсор; v:2 работает',async()=>{
+    const f=fake(),first=await f.list({q:Q}),c=decode(first.nextCursor)
+    const refusal=cursor=>f.list({q:Q,cursor}).then(()=>assert.fail('курсор принят'),e=>({code:e.code,status:e.status,message:e.message}))
+    f.calls.length=0
+    const garbage=await refusal('invalid')
+    assert.deepEqual([garbage.code,garbage.status],['invalid_request',400])
+    const v1={v:1,projectId:c.projectId,q:Q,objectId:c.objectId,at:c.at,id:c.id}
+    assert.deepEqual(await refusal(encode(v1)),garbage,'v:1 того же поиска и проекта')
+    assert.deepEqual(await refusal(encode({...v1,qh:c.qh})),garbage,'v:1 с отпечатком')
+    assert.equal(f.calls.length,0,'отклонённый курсор не доходит до SQL')
+    assert.equal((await f.list({q:Q,cursor:first.nextCursor})).items.length,50)
+    assert.deepEqual(f.calls[0],[dto.projectId,Q,AT,id(149),OBJ])
   })
 })
