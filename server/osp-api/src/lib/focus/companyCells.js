@@ -8,20 +8,24 @@ import {
   INVALID, cleanText, dateString, daysIn, decimalOf, formatDecimal, moneyValue, normalizeLabel, parseDecimal, roundSignificant, serialToDate,
 } from './values.js'
 
-const MAX_COLUMN = 64 // столбцы правее листам детальной выгрузки не нужны (в «Финансах» образца — до AX = 50)
+// Столбцы правее листам детальной выгрузки не нужны (в «Финансах» образца — до AX = 50). Отброшенные непустые видны в grid.droppedColumns.
+const MAX_COLUMN = 256
 
 // ── Таблица листа ───────────────────────────────────────────────────────────────────────────────────────
 // Лист целиком: строки по возрастанию номера, в строке — только непустые ячейки (Map столбец → ячейка). Удерживаемые ячейки всех листов
 // делят бюджет (budget.left): больше — cells_limit, чтобы сторонний файл не занял память сотнями тысяч ячеек.
 // links: true — дополнительно собрать внешние гиперссылки листа; grid.linkAt(строка, столбец) → адрес или null.
+// grid.droppedColumns — номер самого правого непустого столбца за пределом MAX_COLUMN (0 — всё прочитано).
 const MAX_HYPERLINKS = 1000
 const RANGE = /^([A-Z]{1,3})(\d{1,7})(?::([A-Z]{1,3})(\d{1,7}))?$/
 export async function readGrid(zip, part, { limits, sst, budget, links = false }) {
   const rows = []
+  let droppedColumns = 0
   const take = (rowNumber, cells) => {
     const kept = new Map()
     for (const [col, cell] of cells) {
-      if (col > MAX_COLUMN || cell.kind === 'empty') continue
+      if (cell.kind === 'empty') continue
+      if (col > MAX_COLUMN) { droppedColumns = Math.max(droppedColumns, col); continue }
       if (--budget.left < 0) throw new FocusParseError('cells_limit', 'в детальной выгрузке больше заполненных ячеек, чем допускает предел')
       kept.set(col, cell)
     }
@@ -46,7 +50,7 @@ export async function readGrid(zip, part, { limits, sst, budget, links = false }
     const found = hyperlinks.find((h) => row >= h.r1 && row <= h.r2 && col >= h.c1 && col <= h.c2 && targets.has(h.rid))
     return found ? targets.get(found.rid) : null
   }
-  return { rows, sheetRows: scanned.rows, cells: scanned.cells, linkAt }
+  return { rows, sheetRows: scanned.rows, cells: scanned.cells, linkAt, droppedColumns }
 }
 
 // ── Предупреждения и пределы ────────────────────────────────────────────────────────────────────────────
@@ -154,7 +158,8 @@ export function rublesOf(cell) {
 }
 
 export function rublesStringFromText(text) {
-  const stripped = String(text ?? '').replace(/\s*(?:руб(?:\.|лей|ля)?|р\.)\s*$/i, '').trim()
+  // Сначала обрезаются края: выражение с пробелами перед концом строки перебирало бы длинные серии пробелов квадратично.
+  const stripped = String(text ?? '').trim().replace(/(?:руб(?:\.|лей|ля)?|р\.)$/i, '').trim()
   const v = moneyValue({ kind: 'text', text: stripped }, { thousands: false })
   return v === INVALID ? null : v
 }
@@ -267,11 +272,14 @@ export function jsonbTextBytes(value) {
 
 // Запас под ключ reportDate, который применение дописывает в часть компании (`"reportDate": "ГГГГ-ММ-ДД", `).
 export const REPORT_DATE_SLACK = 40
-// Часть компании больше предела (контракт v2 §4): у самых старых дел (без даты — в первую очередь) убираются инстанции и аннотации, пока не
-// уложится; details.truncated.caseTexts — число дел, у которых тексты убраны (already — убранные раньше, в прежней части). Дела и truncated
-// меняются на месте. Применяют разбор (company.js) и слияние с прежней частью (reconcile.js). → итоговый размер в байтах jsonb::text.
+// Часть компании больше предела (контракт v2 §4 и правки по судейству §3). Сначала у самых старых дел (без даты — в первую очередь) убираются
+// инстанции и аннотации (details.truncated.caseTexts — число дел без текстов; already — убранные раньше, в прежней части); если и этого мало —
+// убираются сами самые старые дела (truncated['arbitration.<роль>'] = исходное число дел роли). Дела в списке роли идут от новых к старым.
+// details.arbitration и truncated меняются на месте. Применяют разбор (company.js) и слияние с прежней частью (reconcile.js).
+// → итоговый размер в байтах jsonb::text (больше max — не помещается и без дел).
 const CASE_TEXT_KEYS = ['instances', 'annotation']
 const CASE_TEXTS_SLACK = 64 // байт на саму запись truncated.caseTexts
+const CASE_DROP_SLACK = 128 // то же и записи truncated.arbitration.<роль>
 export function dropCaseTexts(details, max, already = 0) {
   let size = jsonbTextBytes(details)
   if (size <= max || !details.arbitration) return size
@@ -287,6 +295,34 @@ export function dropCaseTexts(details, max, already = 0) {
       item[key] = null
     }
     details.truncated.caseTexts = already + ++dropped
+  }
+  size = jsonbTextBytes(details)
+  return size <= max ? size : dropOldCases(details, max, size)
+}
+
+function dropOldCases(details, max, size) {
+  const roles = Object.entries(details.arbitration)
+    .filter(([, list]) => Array.isArray(list) && list.length > 0)
+    .map(([role, list]) => ({ role, list: [...list], total: list.length }))
+  const tailDate = (r) => r.list[r.list.length - 1].date ?? ''
+  while (size > max - CASE_DROP_SLACK) {
+    let oldest = null
+    for (const r of roles) if (r.list.length > 0 && (oldest === null || tailDate(r) < tailDate(oldest))) oldest = r
+    if (oldest === null) break
+    size -= jsonbTextBytes(oldest.list.pop()) + 2
+  }
+  for (const { role, list, total } of roles) {
+    if (list.length === total) continue
+    details.arbitration[role] = list
+    const key = `arbitration.${role}`
+    details.truncated[key] = Math.max(details.truncated[key] ?? 0, total)
+  }
+  // Убранные дела в счёте «без текстов» больше не участвуют.
+  if (details.truncated.caseTexts !== undefined) {
+    const without = Object.values(details.arbitration).flat()
+      .filter((c) => CASE_TEXT_KEYS.some((k) => c[k] !== undefined) && CASE_TEXT_KEYS.every((k) => (c[k] ?? null) === null)).length
+    if (without === 0) delete details.truncated.caseTexts
+    else details.truncated.caseTexts = Math.min(details.truncated.caseTexts, without)
   }
   return jsonbTextBytes(details)
 }
@@ -349,7 +385,7 @@ export function parseCaseParties(cell, ctx) {
 // ── Связи и адреса реестра ──────────────────────────────────────────────────────────────────────────────
 // Пробелы в этих ячейках бывают неразрывными («10\u00a0000 руб.») и идут подряд: для разбора серия любых пробельных знаков внутри строки —
 // один обычный пробел (и регулярные выражения ниже не перебирают длинные серии повторно).
-const plainSpaces = (s) => s.replace(/[^\S\n]+/g, ' ')
+export const plainSpaces = (s) => s.replace(/[^\S\n]+/g, ' ')
 
 const DMY_SOURCE = '(\\d{1,2}\\.\\d{1,2}\\.\\d{4})'
 const FIRST_RECORD_SOURCE = `первая запись\\s*(?::\\s*)?${DMY_SOURCE}`
@@ -391,9 +427,11 @@ function readSegment(item, segment) {
   return false
 }
 
+const SEGMENT_SPLIT = /\s*;\s*|,(?=\s)/
+
 // Строка сведений → нераспознанный остаток (строка целиком, если не распознано ничего) или null.
 function readDetailLine(item, line) {
-  const segments = line.split(/\s*;\s*|,(?=\s)/).map((x) => x.trim()).filter(Boolean)
+  const segments = line.split(SEGMENT_SPLIT).map((x) => x.trim()).filter(Boolean)
   const rest = segments.filter((segment) => !readSegment(item, segment))
   if (!rest.length) return null
   return rest.length === segments.length ? line : rest.join(', ')
@@ -404,8 +442,12 @@ const HAS_ID = /(?:^|[\s,;])(?:ИНН|ОГРН(?:ИП)?)\s*(?::\s*)?\d{10,15}(?!
 // «Название, ИНН …»: название — до первой подписи реквизита.
 const NAMED_ID = /^(.*?\S)(?:\s*[,;]\s*|\s+)(?=(?:ИНН|ОГРН(?:ИП)?)\s*(?::\s*)?\d{10,15}(?!\d))/i
 
+const blankRelation = () => ({ inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null, firstRecordAt: null })
+// Распознаётся ли в строке хоть что-то из сведений о связи (реквизит, доля, сумма, дата).
+const hasInfo = (line) => HAS_ID.test(line) || line.split(SEGMENT_SPLIT).some((segment) => readSegment(blankRelation(), segment.trim()))
+
 function relationItem(group, lines) {
-  const item = { group, name: lines[0], inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null, firstRecordAt: null, note: null }
+  const item = { group, name: lines[0], ...blankRelation(), note: null }
   const notes = []
   const named = NAMED_ID.exec(lines[0])
   if (named) {
@@ -417,13 +459,14 @@ function relationItem(group, lines) {
     const rest = readDetailLine(item, line)
     if (rest !== null) notes.push(rest)
   }
-  // Блок без структуры («Еще 5 юрлиц», название без реквизитов и сведений) — название целиком.
-  if (!named && notes.length === lines.length - 1 && Object.values(item).filter((v) => v !== null).length === 1 + (group === null ? 0 : 1)) {
-    item.name = lines.join('\n')
-    return item
-  }
   item.note = notes.length ? notes.join('\n') : null
   return item
+}
+
+// Блок, где ни одна строка не распознана как сведения (перечень названий без реквизитов), — по записи на строку: склеенное название
+// пришлось бы обрезать.
+function relationItems(group, lines) {
+  return lines.length > 1 && !lines.some(hasInfo) ? lines.map((line) => relationItem(group, [line])) : [relationItem(group, lines)]
 }
 
 // Ячейка связей: блоки разделены пустой строкой; строка, оканчивающаяся «:», перед блоком — заголовок группы для следующих блоков; первая
@@ -447,23 +490,25 @@ export function parseRelations(text, ctx) {
     }
     if (!lines.length) continue
     header = null
-    // Несколько участников без пустой строки между ними: новый начинается со строки «Название, ИНН …», когда реквизит уже был.
+    // Несколько участников без пустой строки между ними: новый начинается со строки «Название, ИНН …», когда реквизит уже был
+    // или накопленные строки — одни названия.
     let chunk = []
     for (const line of lines) {
-      if (chunk.length && NAMED_ID.test(line) && chunk.some((l) => HAS_ID.test(l))) {
-        out.push(relationItem(group, chunk))
+      const named = NAMED_ID.exec(line)
+      if (chunk.length && named && !hasInfo(named[1]) && (chunk.some((l) => HAS_ID.test(l)) || !chunk.some(hasInfo))) {
+        out.push(...relationItems(group, chunk))
         chunk = []
       }
       chunk.push(line)
     }
-    out.push(relationItem(group, chunk))
+    out.push(...relationItems(group, chunk))
   }
   flush()
   return out.map((item) => ({
     ...item,
     group: item.group === null ? null : ctx.clip(item.group),
-    name: ctx.clip(item.name),
-    note: item.note === null ? null : ctx.clip(item.note),
+    name: ctx.clip(item.name, ctx.limits.longChars),
+    note: item.note === null ? null : ctx.clip(item.note, ctx.limits.longChars),
   }))
 }
 
@@ -492,7 +537,7 @@ export function parseAddresses(text, ctx) {
     else if (last && last.since === null && last.firstRecordAt === null) Object.assign(last, { since: d.since, firstRecordAt: d.firstRecordAt })
     else out.push({ address: line, since: null, firstRecordAt: null })
   }
-  return out.map((a) => ({ ...a, address: ctx.clip(a.address) }))
+  return out.map((a) => ({ ...a, address: ctx.clip(a.address, ctx.limits.longChars) }))
 }
 
 // Адрес внешней гиперссылки, который можно показать: только https, без пробелов и управляющих знаков, без учётных данных, ≤ 2000 знаков.

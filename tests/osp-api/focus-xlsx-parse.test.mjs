@@ -559,7 +559,10 @@ describe('вид выгрузки: реестр или детальная выг
       assert.equal(row.inn, COMPANY_INN)
       assert.equal(row.name, 'ООО «Ромашка»')
       assert.equal(row.values.company.registeredOn, '2019-06-15')
-      assert.deepEqual(row.details.heads, [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '990000100102', since: '2019-06-15', firstRecordAt: null }])
+      assert.deepEqual(row.details.heads, [{
+        position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '990000100102', ogrn: null, sharePercent: null, amountRub: null,
+        since: '2019-06-15', firstRecordAt: null, note: null,
+      }])
       assert.deepEqual(row.details.contacts.phones, ['+7 000 000-00-01', '+7 000 000-00-02'])
       assert.equal(row.details.arbitration.defendant[0].date, '2026-06-10')
       assert.deepEqual(row.values.arbitration.defendant, { count: 1, amount: '123456.78' })
@@ -599,9 +602,9 @@ describe('реестр: сведения строки (row.details), столб�
     assert.deepEqual(await relations(`А, ИНН ${INN_A}\n50%, 60%`), [item('А', { inn: INN_A, sharePercent: 50, note: '60%' })], 'второе значение того же вида не затирает первое')
   })
 
-  it('связи: блок без структуры и название без ИНН — name целиком; два участника без пустой строки; заголовок без участников не теряется', async () => {
+  it('связи: блок без структуры и название без ИНН — по записи на строку, name целиком; два участника без пустой строки; заголовок без участников не теряется', async () => {
     assert.deepEqual(await relations('Еще 5 юрлиц'), [item('Еще 5 юрлиц')])
-    assert.deepEqual(await relations('Иностранная компания\nрегистрация неизвестна'), [item('Иностранная компания\nрегистрация неизвестна')])
+    assert.deepEqual(await relations('Иностранная компания\nрегистрация неизвестна'), [item('Иностранная компания'), item('регистрация неизвестна')])
     assert.deepEqual(await relations('Foreign Ltd\n25%'), [item('Foreign Ltd', { sharePercent: 25 })])
     assert.deepEqual(await relations(`А, ИНН ${INN_A}\n10%\nБ, ИНН ${INN_B}\n20%`), [item('А', { inn: INN_A, sharePercent: 10 }), item('Б', { inn: INN_B, sharePercent: 20 })])
     assert.deepEqual(await relations('Пустая группа:'), [item('Пустая группа:')])
@@ -769,5 +772,52 @@ describe('карточка компании: полнота', () => {
     const { details, values } = (await parseFocusWorkbook(book, { reportDate: '2026-12-22' })).rows[0]
     delete details.sro
     assert.ok(missingMarkers(markers, { details, values }).some((m) => m.where === 'СРО'))
+  })
+})
+
+describe('реестр: правки по судейству, раунд 1', () => {
+  const PATHS = ['company.status', 'company.registeredOn', 'company.liquidatedOn', 'company.okvedCode', 'company.okvedName', 'company.smeCategory', 'company.staff',
+    'company.authorizedCapital', 'company.otherInfo', 'checks', 'finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance',
+    'arbitration.defendant.count', 'arbitration.defendant.amount', 'arbitration.plaintiff.count', 'arbitration.plaintiff.amount', 'enforcement.count', 'enforcement.amount']
+
+  it('present: столбец есть — путь есть (и при пустой ячейке), нет столбца — нет пути', async () => {
+    const all = await one({})
+    assert.deepEqual([...all.present].sort(), [...PATHS].sort())
+    const less = (await parseRows([{ B: text(INN_A), F: text('Действует') }], { headers: { AC: null, AD: null, BE: null, L: null, Z: null } })).rows[0]
+    for (const gone of ['enforcement.amount', 'enforcement.count', 'company.otherInfo', 'company.staff', 'finance.balance']) assert.ok(!less.present.includes(gone), gone)
+    assert.ok(less.present.includes('finance.revenue'))
+  })
+
+  it('КПП файла — в сведениях строки, только если есть столбец', async () => {
+    assert.equal((await one({ C: text(KPP_A) })).details.kpp, KPP_A)
+    assert.equal((await one({})).details.kpp, null)
+    assert.ok(!('kpp' in (await parseRows([{ B: text(INN_A), F: text('Действует') }], { headers: { C: null } })).rows[0].details))
+  })
+
+  const names = async (value) => (await one({ M: text(value) })).details.heads.map((h) => [h.name, h.inn])
+
+  it('блок без пустых строк и без сведений — по записи на строку; названия перед строкой с ИНН не поглощают её реквизит', async () => {
+    const lines = Array.from({ length: 30 }, (_, i) => `ООО «Организация с длинным названием номер ${i}»`)
+    const { details } = await one({ S: text(lines.join('\n')) })
+    assert.deepEqual(details.foundedCompanies.map((c) => c.name), lines)
+    assert.deepEqual(details.truncated, {})
+    assert.deepEqual(await names(`Первая\nВторая\nТретья, ИНН ${INN_A}`), [['Первая', null], ['Вторая', null], ['Третья', INN_A]])
+  })
+
+  it('название и примечание связи — длинный текст', async () => {
+    const name = 'я'.repeat(1500)
+    const note = 'ю'.repeat(3000)
+    const { details } = await one({ M: text(`${name}, ИНН ${INN_A}\n${note}`), W: text('д'.repeat(2000)) })
+    assert.deepEqual([details.heads[0].name, details.heads[0].note, details.address.address.length], [name, note, 2000])
+    assert.deepEqual(details.truncated, {})
+  })
+
+  it('«руб.» после числа; длинная серия пробелов разбирается без квадратичного перебора', async () => {
+    const row = await one({ AC: text('1\u00a0250,40\u00a0руб.'), T: text('10 000 ₽') })
+    assert.deepEqual([row.values.enforcement.amount, row.values.company.authorizedCapital], ['1250.40', '10000'])
+    const started = Date.now()
+    const bad = await one({ AC: text(`1${' '.repeat(32000)}x`) })
+    assert.deepEqual(warns(bad), ['enforcementAmount_invalid'])
+    assert.ok(Date.now() - started < 2000, `разбор занял ${Date.now() - started} мс`)
   })
 })

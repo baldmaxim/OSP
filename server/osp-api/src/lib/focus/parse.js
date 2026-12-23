@@ -4,7 +4,9 @@
 // { ok: false, code, detail } (ошибка файла — код из FOCUS_FILE_ERRORS). Исключение — только при ошибке программы.
 // Вид выгрузки определяется по листам: есть «Список организаций» — реестр «Мои контрагенты» (kind: 'registry', строка = компания);
 // нет его, есть «Сводка и история» — детальная выгрузка одной компании (kind: 'company', одна строка, company.js); иначе sheet_missing.
-// Строка реестра: { row, inn, innRaw, kpp, ogrn, name, fullName, values, errors, warnings, details }. errors — только ИНН, КПП, ОГРН
+// Строка реестра: { row, inn, innRaw, kpp, ogrn, name, fullName, values, present, errors, warnings, details }. present — какие поля
+// стандартного блока есть в файле («company.status», «checks», «finance.year», «arbitration.defendant.count», …): у выгрузки без столбца
+// значение из values не означает «пусто». errors — только ИНН, КПП, ОГРН
 // (такая строка пропускается); warnings — нераспознанные значения прочих столбцов (поле пусто, компания сохраняется); details — часть
 // «registry» расширенных сведений (без reportDate): ключ есть, только если столбец есть в файле. unknownColumns — заголовки, которых разбор
 // не знает (данные не читаются). unknownColumns и row.warnings есть только у реестра.
@@ -118,7 +120,7 @@ function convert(field, cell, ctx, text) {
       const list = parseAddresses(rawTextOf(cell), text)
       if (!list.length) return { value: null }
       const dated = list.find((a) => a.since !== null || a.firstRecordAt !== null) ?? list[0]
-      return { value: { address: text.clip(list.map((a) => a.address).join('\n')), since: dated.since, firstRecordAt: dated.firstRecordAt } }
+      return { value: { address: text.clip(list.map((a) => a.address).join('\n'), text.limits.longChars), since: dated.since, firstRecordAt: dated.firstRecordAt } }
     }
     case 'addresses':
       return { value: text.cap(parseAddresses(rawTextOf(cell), text), text.limits.list, field.id) }
@@ -184,11 +186,11 @@ function fitRegistry(data, ctx, max) {
   }
 }
 
-function buildRow(rowNumber, cells, plan, ctx) {
+function buildRow(rowNumber, cells, plan, present, ctx) {
   const values = emptyValues()
   const errors = []
   const notes = []
-  const out = { row: rowNumber, inn: null, innRaw: null, kpp: null, ogrn: null, name: null, fullName: null, values, errors, warnings: notes }
+  const out = { row: rowNumber, inn: null, innRaw: null, kpp: null, ogrn: null, name: null, fullName: null, values, present, errors, warnings: notes }
   const text = createCtx({ limits: ctx.detailsLimits, date1904: ctx.date1904 })
   const details = { data: {}, ctx: text }
   let blank = true
@@ -270,6 +272,7 @@ export async function parseFocusWorkbook(buffer, options = {}) {
     const rows = []
     let blankRows = 0
     let plan = null
+    let present = null // поля стандартного блока, столбцы которых есть в файле
     let columns = null
     let warnings = null
     let missingOptional = null
@@ -281,6 +284,7 @@ export async function parseFocusWorkbook(buffer, options = {}) {
         const { found, unknown } = mapHeaders(headerCells)
         unknownColumns = unknown
         plan = [...found.values()].sort((a, b) => a.col - b.col)
+        present = plan.filter((p) => p.field.path).map((p) => p.field.path.join('.'))
         columns = {}
         warnings = []
         for (const { field, col } of plan) {
@@ -292,7 +296,7 @@ export async function parseFocusWorkbook(buffer, options = {}) {
         return { wanted: new Set(plan.map((p) => p.col)) }
       },
       onRow(rowNumber, cells) {
-        const row = buildRow(rowNumber, cells, plan, ctx)
+        const row = buildRow(rowNumber, cells, plan, present, ctx)
         if (row) rows.push(row)
         else blankRows++
       },

@@ -51,6 +51,8 @@ describe('настоящий дочерний процесс разбора', ()
     assert.equal(viaChild.rows.length, 1)
     assert.equal(viaChild.rows[0].inn, COMPANY_INN)
     assert.equal(viaChild.rows[0].details.version, 2)
+    assert.equal(viaChild.rows[0].present.length, 16, 'поля стандартного блока, что есть в файле, доходят из дочернего процесса')
+    assert.ok((await runFocusParseChild(book())).rows[0].present.includes('finance.balance'))
     assert.deepEqual(viaChild.rows[0].values.arbitration.defendant, { count: 2, amount: '2800000.5' })
     // другая дата отчёта — другое окно арбитража: аргумент действительно доходит до процесса разбора
     const earlier = await runFocusParseChild(buf, { reportDate: '2024-12-01' })

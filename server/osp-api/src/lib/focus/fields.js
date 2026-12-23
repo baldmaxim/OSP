@@ -26,7 +26,7 @@ const procurement = (key, idPrefix, letters, title) => {
 const FIELD_LIST = [
   { id: 'name', letter: 'A', header: 'Краткое наименование организации', kind: 'text', path: null, detail: ['shortName'] },
   { id: 'inn', letter: 'B', header: 'ИНН', kind: 'inn', required: true, path: null },
-  { id: 'kpp', letter: 'C', header: 'КПП', kind: 'kpp', path: null },
+  { id: 'kpp', letter: 'C', header: 'КПП', kind: 'kpp', path: null, detail: ['kpp'] },
   { id: 'ogrn', letter: 'D', header: 'ОГРН', kind: 'ogrn', path: null },
   // Заголовок столбца E образцом не подтверждён: принимаем оба варианта (два сразу — ошибка «header_duplicate»).
   { id: 'fullName', letter: 'E', header: 'Полное наименование организации', aliases: ['Полное наименование'], kind: 'text', path: null },
