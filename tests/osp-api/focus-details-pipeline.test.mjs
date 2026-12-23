@@ -21,16 +21,6 @@ const V1_KEYS = [
 ]
 const CONTRACT_KEYS = [...V1_KEYS, 'recordDates', 'kpp'].sort()
 
-// Добавленное разбором по правкам судейства (раунд 1), чего белый список выдачи ещё не знает (поток В). После сведения потоков убрать и это,
-// и пометки todo ниже.
-const TODO_ROUND1 = 'ждёт поток В: details.kpp, finance.notes и увеличенные пределы выдачи'
-function withoutPending(src) {
-  const copy = structuredClone(src)
-  delete copy.kpp
-  if (copy.finance) delete copy.finance.notes
-  return copy
-}
-
 // Поля, появившиеся в версии 2 (на любой глубине). Их выдачу добавляет белый список v2 (focusDetailsReport.js).
 const V2_FIELDS = new Set([
   'recordDates', 'firstRecordAt', 'addressFirstRecordAt', 'group', 'startValues', 'notes', 'plaintiffs', 'defendants', 'thirdParties',
@@ -72,7 +62,7 @@ function lost(src, out, path = '$') {
   return src === out ? [] : [`${path}: ${JSON.stringify(src)} → ${JSON.stringify(out)}`]
 }
 // Поля версии 1: всё записанное выдаётся (выдача вправе добавить ключи, но не потерять и не исказить).
-const assertNothingLost = (src, out) => assert.deepEqual(lost(v1Part(withoutPending(src)), out), [], 'выдача потеряла или исказила записанное разбором')
+const assertNothingLost = (src, out) => assert.deepEqual(lost(v1Part(src), out), [], 'выдача потеряла или исказила записанное разбором')
 
 // Число листьев с непустым значением: книга образца обязана действительно наполнять сведения, иначе проверка «ничего не потеряно» пуста.
 function leaves(value) {
@@ -85,17 +75,17 @@ function leaves(value) {
 describe('Стык разбора и выдачи: расширенные сведения детальной выгрузки', () => {
   it('книга образца: всё записанное разбором версии 2 доходит до выдачи под теми же именами', async () => {
     const src = await stored()
-    assert.deepEqual(lost(withoutPending(src), focusDetails(src)), [])
+    assert.deepEqual(lost(src, focusDetails(src)), [])
   })
 
-  it('КПП по выгрузке и сноски листа «Финансы» доходят до выдачи', { todo: TODO_ROUND1 }, async () => {
+  it('КПП по выгрузке и сноски листа «Финансы» доходят до выдачи', async () => {
     const src = await stored()
     const out = focusDetails(src)
     assert.equal(out.kpp, src.kpp)
     assert.deepEqual(out.finance.notes, src.finance.notes)
   })
 
-  it('пределы выдачи по делам, периодам и строкам финансов не меньше пределов разбора', { todo: TODO_ROUND1 }, () => {
+  it('пределы выдачи по делам, периодам и строкам финансов не меньше пределов разбора', () => {
     for (const [parse, output] of [['periods', 'periods'], ['arbitrationCases', 'cases'], ['financeRows', 'financeRows']]) {
       assert.ok(OUTPUT_LIMITS[output] >= DETAILS_LIMITS[parse], `OUTPUT_LIMITS.${output} (${OUTPUT_LIMITS[output]}) ≥ DETAILS_LIMITS.${parse} (${DETAILS_LIMITS[parse]})`)
     }
@@ -170,7 +160,7 @@ describe('Стык разбора и выдачи: расширенные све
     for (const key of ['fns', 'finance', 'taxesPaid', 'taxDebts', 'taxBurden', 'arbitration', 'leasing', 'licenses', 'sro', 'ekg']) assert.ok(!(key in src), key)
     const out = focusDetails(src)
     for (const key of V1_KEYS) assert.ok(key in out, key)
-    assert.deepEqual(out.finance, { years: [], rows: [] })
+    assert.deepEqual(out.finance, { years: [], rows: [], notes: [] })
     assert.deepEqual(out.arbitration, { plaintiff: [], defendant: [] })
     assert.deepEqual(out.fns, { year: null, incomeThousandRub: null, expensesThousandRub: null })
     assert.equal(out.ekg.grade, null)

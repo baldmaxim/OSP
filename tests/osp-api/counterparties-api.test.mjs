@@ -540,7 +540,7 @@ describe('внешний API «Контрагенты»: чтение на на�
     assert.equal(d.reportDate, '2026-12-22')
     assert.equal(d.heads[0].name, 'Иванов Иван Иванович')
     assert.deepEqual(Object.keys(d.heads[0]), ['position', 'name', 'inn', 'ogrn', 'sharePercent', 'amountRub', 'since', 'firstRecordAt', 'group', 'note'])
-    assert.deepEqual(d.finance, { years: [2025], rows: [{ form: 1, code: '1600', name: 'Баланс', group: null, values: { 2025: 123 }, startValues: {} }] }, 'значения — только по перечисленным годам')
+    assert.deepEqual(d.finance, { years: [2025], rows: [{ form: 1, code: '1600', name: 'Баланс', group: null, values: { 2025: 123 }, startValues: {} }], notes: [] }, 'значения — только по перечисленным годам')
     assert.deepEqual(d.arbitration.plaintiff, [{
       date: '2026-01-15', number: 'А40-1/2026', category: 'Взыскание', amountRub: 1000, status: 'Рассмотрено',
       plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null,
