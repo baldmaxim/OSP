@@ -2,7 +2,8 @@
 // значения ячеек (текст, число, дата словами и числом Excel, период «дек. 2021»), сборщик предупреждений и пределы списков.
 // Предупреждения не содержат значений ячеек: только название поля/листа и номер строки — в details они попадают в выдачу.
 import { FocusParseError } from './errors.js'
-import { ALL_COLUMNS, scanSheet } from './ooxml.js'
+import { columnIndex } from './fields.js'
+import { ALL_COLUMNS, readHyperlinkTargets, scanSheet } from './ooxml.js'
 import {
   INVALID, cleanText, dateString, daysIn, decimalOf, formatDecimal, moneyValue, normalizeLabel, parseDecimal, roundSignificant, serialToDate,
 } from './values.js'
@@ -12,7 +13,10 @@ const MAX_COLUMN = 64 // столбцы правее листам детальн
 // ── Таблица листа ───────────────────────────────────────────────────────────────────────────────────────
 // Лист целиком: строки по возрастанию номера, в строке — только непустые ячейки (Map столбец → ячейка). Удерживаемые ячейки всех листов
 // делят бюджет (budget.left): больше — cells_limit, чтобы сторонний файл не занял память сотнями тысяч ячеек.
-export async function readGrid(zip, part, { limits, sst, budget }) {
+// links: true — дополнительно собрать внешние гиперссылки листа; grid.linkAt(строка, столбец) → адрес или null.
+const MAX_HYPERLINKS = 1000
+const RANGE = /^([A-Z]{1,3})(\d{1,7})(?::([A-Z]{1,3})(\d{1,7}))?$/
+export async function readGrid(zip, part, { limits, sst, budget, links = false }) {
   const rows = []
   const take = (rowNumber, cells) => {
     const kept = new Map()
@@ -23,17 +27,31 @@ export async function readGrid(zip, part, { limits, sst, budget }) {
     }
     if (kept.size) rows.push({ n: rowNumber, cells: kept })
   }
+  const hyperlinks = []
   const scanned = await scanSheet(zip, part, {
     limits,
     sst,
     onHeader(headerCells) { take(1, headerCells); return { wanted: ALL_COLUMNS } },
     onRow: take,
+    onHyperlink: links
+      ? (ref, rid) => {
+        const m = RANGE.exec(ref)
+        if (!m || hyperlinks.length >= MAX_HYPERLINKS) return
+        hyperlinks.push({ c1: columnIndex(m[1]), r1: Number(m[2]), c2: columnIndex(m[3] ?? m[1]), r2: Number(m[4] ?? m[2]), rid })
+      }
+      : null,
   })
-  return { rows, sheetRows: scanned.rows, cells: scanned.cells }
+  const targets = hyperlinks.length ? await readHyperlinkTargets(zip, part, limits) : new Map()
+  const linkAt = (row, col) => {
+    const found = hyperlinks.find((h) => row >= h.r1 && row <= h.r2 && col >= h.c1 && col <= h.c2 && targets.has(h.rid))
+    return found ? targets.get(found.rid) : null
+  }
+  return { rows, sheetRows: scanned.rows, cells: scanned.cells, linkAt }
 }
 
-// ── Предупреждения ──────────────────────────────────────────────────────────────────────────────────────
+// ── Предупреждения и пределы ────────────────────────────────────────────────────────────────────────────
 // Одинаковые предупреждения склеиваются («… (×3)»); число различных ограничено пределом warnings, остальные считаются в truncated.
+// Усечённые строки считаются в truncated.strings (строка одной ячейки — один раз: textOf и linesOf запоминают результат по ячейке).
 export function createCtx({ limits, date1904 }) {
   const counts = new Map()
   const truncated = {}
@@ -41,11 +59,19 @@ export function createCtx({ limits, date1904 }) {
     limits,
     date1904,
     truncated,
+    texts: new WeakMap(), // ячейка → { short, long, lines }
     warn(text) { counts.set(text, (counts.get(text) ?? 0) + 1) },
+    // Строка ≤ max знаков целиком, иначе начало и отметка об усечении.
+    clip(s, max = limits.stringChars) {
+      if (s.length <= max) return s
+      const cut = sliceChars(s, max)
+      if (cut !== s) truncated.strings = (truncated.strings ?? 0) + 1
+      return cut
+    },
     // Список ≤ предела целиком, иначе первые limit элементов и запись об исходной длине.
     cap(list, limit, key) {
       if (list.length <= limit) return list
-      truncated[key] = list.length
+      truncated[key] = Math.max(truncated[key] ?? 0, list.length)
       return list.slice(0, limit)
     },
     warnings() {
@@ -66,17 +92,43 @@ export function foldLabel(s) {
 
 export const sliceChars = (s, n) => ([...s].length > n ? [...s].slice(0, n).join('').trim() : s)
 
-// Текст ячейки: чистый однострочный/многострочный текст или null (пусто, формула, ошибка, логическое).
-export function textOf(cell, ctx) {
+// Текст ячейки без усечения: чистый однострочный/многострочный текст или null (пусто, формула, ошибка, логическое).
+export function rawTextOf(cell) {
   if (!cell || (cell.kind !== 'text' && cell.kind !== 'number')) return null
-  const t = cleanText(cell.text)
-  return t === null ? null : sliceChars(t, ctx.limits.stringChars)
+  return cleanText(cell.text)
 }
 
-// Строки текста (по переводам строки), без пустых.
+function memo(cell, ctx, key, make) {
+  let entry = ctx.texts.get(cell)
+  if (!entry) { entry = {}; ctx.texts.set(cell, entry) }
+  if (!(key in entry)) entry[key] = make()
+  return entry[key]
+}
+
+// Обычная строка значения (≤ stringChars знаков).
+export function textOf(cell, ctx) {
+  if (!cell) return null
+  return memo(cell, ctx, 'short', () => {
+    const t = rawTextOf(cell)
+    return t === null ? null : ctx.clip(t)
+  })
+}
+
+// Длинный текст с переносами строк (≤ longChars знаков).
+export function longTextOf(cell, ctx) {
+  if (!cell) return null
+  return memo(cell, ctx, 'long', () => {
+    const t = rawTextOf(cell)
+    return t === null ? null : ctx.clip(t, ctx.limits.longChars)
+  })
+}
+
+export const splitLines = (text) => (text === null ? [] : text.split('\n').map((line) => line.trim()).filter(Boolean))
+
+// Строки текста ячейки (по переводам строки), без пустых; усекается каждая строка отдельно, а не ячейка целиком.
 export function linesOf(cell, ctx) {
-  const t = textOf(cell, ctx)
-  return t === null ? [] : t.split('\n').map((line) => line.trim()).filter(Boolean)
+  if (!cell) return []
+  return memo(cell, ctx, 'lines', () => splitLines(rawTextOf(cell)).map((line) => ctx.clip(line)))
 }
 
 // Число (Number): число в ячейке или текст вида «37 000», «1 234,5». Нет значения или не число — null.
@@ -234,4 +286,195 @@ export function findColumns(grid, specs, { maxRow = 15 } = {}) {
     if (Object.keys(cols).length >= 2) return { cols, headerRow: row.n }
   }
   return null
+}
+
+// ── Участники дела ──────────────────────────────────────────────────────────────────────────────────────
+// Ячейка «Истцы»/«Ответчики»/…: по участнику на строку, «Название (ИНН, ОГРН)», у физлиц — «ФИО (ИНН)». Строка другого вида не
+// теряется: она целиком становится названием.
+const PARTY_PARENS = /^(.*\S)\s*\(([^()]*)\)\s*[,;]?$/
+const PARTY_ID = /^(?:(?:ИНН|ОГРН(?:ИП)?)\s*(?::\s*)?)?(\d{10}|\d{12}|\d{13}|\d{15})$/i
+const PARTY_NO_ID = /^(?:(?:ИНН|ОГРН(?:ИП)?)\s*(?::\s*)?)?[-—–]?$/i
+
+export function parsePartyLine(line) {
+  const m = PARTY_PARENS.exec(line)
+  if (m) {
+    let inn = null
+    let ogrn = null
+    const ok = m[2].split(',').map((p) => p.trim()).every((part) => {
+      if (PARTY_NO_ID.test(part)) return true
+      const id = PARTY_ID.exec(part)?.[1]
+      if (!id) return false
+      if (id.length <= 12) { if (inn !== null) return false; inn = id } else { if (ogrn !== null) return false; ogrn = id }
+      return true
+    })
+    if (ok && (inn !== null || ogrn !== null)) return { name: m[1], inn, ogrn }
+  }
+  return { name: line, inn: null, ogrn: null }
+}
+
+export function parseCaseParties(cell, ctx) {
+  const parties = splitLines(rawTextOf(cell)).map((line) => {
+    const p = parsePartyLine(line)
+    return { name: ctx.clip(p.name), inn: p.inn, ogrn: p.ogrn }
+  })
+  return ctx.cap(parties, ctx.limits.parties, 'arbitration.parties')
+}
+
+// ── Связи и адреса реестра ──────────────────────────────────────────────────────────────────────────────
+// Пробелы в этих ячейках бывают неразрывными («10\u00a0000 руб.») и идут подряд: для разбора серия любых пробельных знаков внутри строки —
+// один обычный пробел (и регулярные выражения ниже не перебирают длинные серии повторно).
+const plainSpaces = (s) => s.replace(/[^\S\n]+/g, ' ')
+
+const DMY_SOURCE = '(\\d{1,2}\\.\\d{1,2}\\.\\d{4})'
+const FIRST_RECORD_SOURCE = `первая запись\\s*(?::\\s*)?${DMY_SOURCE}`
+const SEG_DATE_FIRST = new RegExp(`^(?:с\\s+)?${DMY_SOURCE}?\\s*\\(\\s*${FIRST_RECORD_SOURCE}\\s*\\)$`, 'i')
+const SEG_FIRST = new RegExp(`^${FIRST_RECORD_SOURCE}$`, 'i')
+const SEG_DATE = new RegExp(`^(?:с\\s+)?${DMY_SOURCE}$`, 'i')
+const SEG_INN = /^ИНН\s*(?::\s*)?(\d{10}|\d{12})$/i
+const SEG_OGRN = /^ОГРН(?:ИП)?\s*(?::\s*)?(\d{13}|\d{15})$/i
+const SEG_SHARE = /^(?:доля\s*(?::\s*)?)?~?\s*(\d{1,3}(?:[.,]\d+)?)\s*%$/i
+const SEG_AMOUNT = /^(\d{1,3}(?: \d{3})+|\d+)([.,]\d+)?\s*(?:руб\.?|₽|р\.)$/i
+
+function isoOfDmy(text) {
+  const [d, m, y] = text.split('.').map(Number)
+  const r = dateString(y, m, d)
+  return r === INVALID ? null : r
+}
+
+// Один фрагмент строки сведений о связи («~99,9%», «10 000 руб.», «01.02.2020 (первая запись 03.04.2018)», «ОГРН …»): записывается в
+// item, если распознан и место свободно. false — фрагмент не принят (уйдёт в note).
+function readSegment(item, segment) {
+  const set = (values) => {
+    if (Object.keys(values).some((k) => item[k] !== null || values[k] === null)) return false
+    Object.assign(item, values)
+    return true
+  }
+  let m
+  if ((m = SEG_INN.exec(segment))) return set({ inn: m[1] })
+  if ((m = SEG_OGRN.exec(segment))) return set({ ogrn: m[1] })
+  if ((m = SEG_SHARE.exec(segment))) {
+    const share = Number(m[1].replace(',', '.'))
+    return share <= 100 && set({ sharePercent: share })
+  }
+  if ((m = SEG_AMOUNT.exec(segment))) return set({ amountRub: numberOf({ kind: 'text', text: `${m[1]}${m[2] ?? ''}` }) })
+  if ((m = SEG_DATE_FIRST.exec(segment))) {
+    return set({ ...(m[1] ? { since: isoOfDmy(m[1]) } : {}), firstRecordAt: isoOfDmy(m[2]) })
+  }
+  if ((m = SEG_FIRST.exec(segment))) return set({ firstRecordAt: isoOfDmy(m[1]) })
+  if ((m = SEG_DATE.exec(segment))) return set({ since: isoOfDmy(m[1]) })
+  return false
+}
+
+// Строка сведений → нераспознанный остаток (строка целиком, если не распознано ничего) или null.
+function readDetailLine(item, line) {
+  const segments = line.split(/\s*;\s*|,(?=\s)/).map((x) => x.trim()).filter(Boolean)
+  const rest = segments.filter((segment) => !readSegment(item, segment))
+  if (!rest.length) return null
+  return rest.length === segments.length ? line : rest.join(', ')
+}
+
+// Есть ли в строке ИНН или ОГРН с подписью.
+const HAS_ID = /(?:^|[\s,;])(?:ИНН|ОГРН(?:ИП)?)\s*(?::\s*)?\d{10,15}(?!\d)/i
+// «Название, ИНН …»: название — до первой подписи реквизита.
+const NAMED_ID = /^(.*?\S)(?:\s*[,;]\s*|\s+)(?=(?:ИНН|ОГРН(?:ИП)?)\s*(?::\s*)?\d{10,15}(?!\d))/i
+
+function relationItem(group, lines) {
+  const item = { group, name: lines[0], inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null, firstRecordAt: null, note: null }
+  const notes = []
+  const named = NAMED_ID.exec(lines[0])
+  if (named) {
+    item.name = named[1]
+    const rest = readDetailLine(item, lines[0].slice(named[0].length))
+    if (rest !== null) notes.push(rest)
+  }
+  for (const line of lines.slice(1)) {
+    const rest = readDetailLine(item, line)
+    if (rest !== null) notes.push(rest)
+  }
+  // Блок без структуры («Еще 5 юрлиц», название без реквизитов и сведений) — название целиком.
+  if (!named && notes.length === lines.length - 1 && Object.values(item).filter((v) => v !== null).length === 1 + (group === null ? 0 : 1)) {
+    item.name = lines.join('\n')
+    return item
+  }
+  item.note = notes.length ? notes.join('\n') : null
+  return item
+}
+
+// Ячейка связей: блоки разделены пустой строкой; строка, оканчивающаяся «:», перед блоком — заголовок группы для следующих блоков; первая
+// строка блока — «Название, ИНН …», дальше — доля, сумма, дата и «первая запись» (любой части может не быть). Ни одна строка не теряется.
+export function parseRelations(text, ctx) {
+  if (text === null) return []
+  const out = []
+  let group = null
+  let header = null // заголовок группы, за которым ещё не было элементов
+  const flush = () => {
+    if (header !== null) out.push(relationItem(null, [header]))
+    header = null
+  }
+  for (const block of plainSpaces(text).split(/\n\s*\n/)) {
+    let lines = splitLines(block)
+    while (lines.length && lines[0].endsWith(':') && !HAS_ID.test(lines[0])) {
+      flush()
+      header = lines[0]
+      group = lines[0].slice(0, -1).trim() || null
+      lines = lines.slice(1)
+    }
+    if (!lines.length) continue
+    header = null
+    // Несколько участников без пустой строки между ними: новый начинается со строки «Название, ИНН …», когда реквизит уже был.
+    let chunk = []
+    for (const line of lines) {
+      if (chunk.length && NAMED_ID.test(line) && chunk.some((l) => HAS_ID.test(l))) {
+        out.push(relationItem(group, chunk))
+        chunk = []
+      }
+      chunk.push(line)
+    }
+    out.push(relationItem(group, chunk))
+  }
+  flush()
+  return out.map((item) => ({
+    ...item,
+    group: item.group === null ? null : ctx.clip(item.group),
+    name: ctx.clip(item.name),
+    note: item.note === null ? null : ctx.clip(item.note),
+  }))
+}
+
+// Даты в конце строки адреса: «…, 01.02.2020 (первая запись 03.04.2018)», «…, 01.02.2020»; строка может состоять из них одних.
+const TAIL_DATE_FIRST = new RegExp(`(?:^|\\s*[,;]\\s*|\\s+)(?:с\\s+)?${DMY_SOURCE}?\\s*\\(\\s*${FIRST_RECORD_SOURCE}\\s*\\)$`, 'i')
+const TAIL_DATE = new RegExp(`(?:^|\\s*[,;]\\s*)(?:с\\s+)?${DMY_SOURCE}$`, 'i')
+
+function splitAddressLine(line) {
+  const both = TAIL_DATE_FIRST.exec(line)
+  const m = both ?? TAIL_DATE.exec(line)
+  if (!m) return { head: line, since: null, firstRecordAt: null }
+  const since = m[1] ? isoOfDmy(m[1]) : null
+  const firstRecordAt = both ? isoOfDmy(m[2]) : null
+  // Несуществующая дата — строка остаётся как есть.
+  if ((m[1] && since === null) || (both && firstRecordAt === null)) return { head: line, since: null, firstRecordAt: null }
+  return { head: line.slice(0, m.index).trim(), since, firstRecordAt }
+}
+
+// Ячейка адресов → [{ address, since, firstRecordAt }]: строка с адресом начинает запись, строка из одних дат относится к предыдущей.
+export function parseAddresses(text, ctx) {
+  const out = []
+  for (const line of splitLines(text === null ? null : plainSpaces(text))) {
+    const d = splitAddressLine(line)
+    const last = out[out.length - 1]
+    if (d.head !== '') out.push({ address: d.head, since: d.since, firstRecordAt: d.firstRecordAt })
+    else if (last && last.since === null && last.firstRecordAt === null) Object.assign(last, { since: d.since, firstRecordAt: d.firstRecordAt })
+    else out.push({ address: line, since: null, firstRecordAt: null })
+  }
+  return out.map((a) => ({ ...a, address: ctx.clip(a.address) }))
+}
+
+// Адрес внешней гиперссылки, который можно показать: только https, без пробелов и управляющих знаков, без учётных данных, ≤ 2000 знаков.
+const MAX_URL_CHARS = 2000
+export function httpsUrl(target) {
+  if (typeof target !== 'string' || target.length > MAX_URL_CHARS || /[\s\p{Cc}\p{Cf}]/u.test(target) || !target.isWellFormed()) return null
+  let url
+  try { url = new URL(target) } catch { return null }
+  if (url.protocol !== 'https:' || url.username || url.password || url.href.length > MAX_URL_CHARS) return null
+  return url.href
 }

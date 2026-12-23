@@ -4,8 +4,11 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import { parseFocusWorkbook } from '../../server/osp-api/src/lib/focus/parse.js'
+import { jsonbTextBytes } from '../../server/osp-api/src/lib/focus/companyCells.js'
+import { FOCUS_FIELDS } from '../../server/osp-api/src/lib/focus/fields.js'
+import { DETAILS_LIMITS } from '../../server/osp-api/src/lib/focus/limits.js'
 import {
-  COMPANY_INN, focusCompanyBook, serial,
+  COMPANY_INN, HEADERS, focusCompanyBook, fullCompanyBook, fullRegistryBook, missingMarkers, serial,
   INN_A, INN_B, INN_IP, INN_LEADING_ZERO, KPP_A, OGRN_A, OGRNIP_A, STYLE, bool, buildXlsx, errCell, focusBook, formula, headerRow, inline, isoDate, num,
   rich, richInline, str, text,
 } from './lib/focus-xlsx-builder.mjs'
@@ -17,6 +20,8 @@ const parseRows = async (rows, options) => {
 }
 const one = async (cells, options) => (await parseRows([{ B: text(INN_A), F: text('Действует'), ...cells }], options)).rows[0]
 const codes = (row) => row.errors.map((e) => e.code)
+// Замечания: значение прочего столбца не распознано — поле пусто, строка не пропускается (errors — только ИНН, КПП, ОГРН).
+const warns = (row) => row.warnings.map((e) => e.code)
 
 describe('столбцы по заголовкам', () => {
   it('столбцы переставлены, в заголовках пробелы, U+00A0, «ё» и регистр; буква расходится — предупреждение', async () => {
@@ -105,7 +110,8 @@ describe('идентификаторы', () => {
   it('ИНН нормализуется и в строке с другими ошибками (дубли считаются по всему файлу)', async () => {
     const row = await one({ B: text(` ${INN_A.slice(0, 5)} ${INN_A.slice(5)} `), Z: text('abc'), D: text('1') })
     assert.equal(row.inn, INN_A)
-    assert.deepEqual(codes(row), ['ogrn_invalid', 'balance_invalid'])
+    assert.deepEqual(codes(row), ['ogrn_invalid'])
+    assert.deepEqual(warns(row), ['balance_invalid'])
   })
 })
 
@@ -130,7 +136,8 @@ describe('даты', () => {
   })
   it('неверная дата и число-не-серийное — registeredOn_invalid / liquidatedOn_invalid; пусто — null', async () => {
     const row = await one({ G: text('31.02.2020'), H: num('0') })
-    assert.deepEqual(codes(row), ['registeredOn_invalid', 'liquidatedOn_invalid'])
+    assert.deepEqual(warns(row), ['registeredOn_invalid', 'liquidatedOn_invalid'])
+    assert.deepEqual(row.errors, [], 'даты строку не пропускают')
     assert.equal(row.values.company.registeredOn, null)
     const empty = await one({ G: text(' ') })
     assert.equal(empty.values.company.registeredOn, null)
@@ -169,14 +176,30 @@ describe('деньги и числа', () => {
     assert.equal(row.values.arbitration.defendant.count, 3)
     assert.equal(row.values.arbitration.plaintiff.count, 7)
     const bad = await one({ L: num('1.5'), Y: num('1899'), AD: num('-1'), AF: text('много') })
-    assert.deepEqual(codes(bad), ['staff_invalid', 'financeYear_invalid', 'enforcementCount_invalid', 'defendantCount_invalid'])
+    assert.deepEqual(warns(bad), ['staff_invalid', 'financeYear_invalid', 'enforcementCount_invalid', 'defendantCount_invalid'])
+    assert.deepEqual(bad.errors, [])
     const empty = await one({})
     assert.equal(empty.values.company.staff, null)
     assert.equal(empty.values.enforcement.count, null)
   })
-  it('денежное поле: логическое значение, текст не по формату, «1,234.56» — ошибки', async () => {
-    const row = await one({ Z: bool(true), AA: text('1,234.56'), AB: text('100 руб'), AC: text('1e3') })
-    assert.deepEqual(codes(row), ['balance_invalid', 'revenue_invalid', 'netProfit_invalid', 'enforcementAmount_invalid'])
+  it('денежное поле: логическое значение, текст не по формату, «1,234.56» — замечания', async () => {
+    const row = await one({ Z: bool(true), AA: text('1,234.56'), AB: text('сто руб'), AC: text('1e3') })
+    assert.deepEqual(warns(row), ['balance_invalid', 'revenue_invalid', 'netProfit_invalid', 'enforcementAmount_invalid'])
+    assert.deepEqual(row.errors, [])
+  })
+  it('суффиксы «руб.», «руб», «₽» принимаются во всех денежных столбцах', async () => {
+    const row = await one({
+      T: text('150 000 руб.'), Z: text('2 000,5 руб'), AA: text('10\u00a0₽'), AB: text('-12руб.'), AC: text('1 250,40 ₽'), AE: text('3 РУБ.'), AI: text('7 руб.'),
+    })
+    assert.deepEqual(row.warnings, [])
+    assert.equal(row.values.company.authorizedCapital, '150000')
+    assert.equal(row.values.finance.balance, '2000500')
+    assert.equal(row.values.finance.revenue, '10000')
+    assert.equal(row.values.finance.netProfit, '-12000')
+    assert.equal(row.values.enforcement.amount, '1250.40')
+    assert.equal(row.values.arbitration.defendant.amount, '3000')
+    assert.equal(row.details.supplierContracts.amountRub, 7000)
+    assert.deepEqual(warns(await one({ AD: text('3 руб.') })), ['enforcementCount_invalid'], 'у количеств суффикса нет')
   })
 })
 
@@ -196,7 +219,8 @@ describe('текст, отметки, формулы и ошибки ячеек'
     const ok = await one({ J: text('43.20') })
     assert.equal(ok.values.company.okvedCode, '43.20')
     const bad = await one({ J: num('43.2') })
-    assert.deepEqual(bad.errors, [{ code: 'okvedCode_invalid', field: 'okvedCode', column: 'J' }])
+    assert.deepEqual(bad.warnings, [{ code: 'okvedCode_invalid', field: 'okvedCode', column: 'J' }])
+    assert.deepEqual(bad.errors, [])
     const name = await one({ K: num('1') })
     assert.equal(name.values.company.smeCategory, '1', 'число в обычном текстовом поле — его лексема')
   })
@@ -214,19 +238,21 @@ describe('текст, отметки, формулы и ошибки ячеек'
     ])
   })
   it('формула в импортируемом поле — formula_cell (кэш не используется); в неимпортируемом — не мешает', async () => {
-    const row = await one({ Z: formula('SUM(A1:A2)', '555'), BD: formula('"x"', 'x', 'str'), BF: formula('1+1', '2') })
-    assert.deepEqual(row.errors, [
+    const row = await one({ Z: formula('SUM(A1:A2)', '555'), BD: formula('"x"', 'x', 'str') })
+    assert.deepEqual(row.warnings, [
       { code: 'formula_cell', field: 'balance', column: 'Z' },
       { code: 'formula_cell', field: 'checks', column: 'BD' },
     ])
+    assert.deepEqual(row.errors, [])
     assert.equal(row.values.finance.balance, null)
-    const harmless = await one({ BF: formula('1+1', '2'), AV: errCell() })
-    assert.deepEqual(harmless.errors, [])
+    assert.deepEqual(row.values.checks, [])
+    const harmless = await one({ BH: formula('1+1', '2'), BI: errCell() })
+    assert.deepEqual([harmless.errors, harmless.warnings], [[], []])
   })
   it('ошибка Excel (t="e") — cell_error', async () => {
     const row = await one({ AA: errCell('#DIV/0!'), L: errCell('#N/A') })
-    assert.deepEqual(codes(row), ['cell_error', 'cell_error'])
-    assert.deepEqual(row.errors.map((e) => e.field), ['staff', 'revenue'])
+    assert.deepEqual(warns(row), ['cell_error', 'cell_error'])
+    assert.deepEqual(row.warnings.map((e) => e.field), ['staff', 'revenue'])
   })
   it('фонетическая подпись (rPh) в общей строке не попадает в текст', async () => {
     const sst = '<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
@@ -250,7 +276,7 @@ describe('текст, отметки, формулы и ошибки ячеек'
   it('очень длинное значение не раздувает память: ошибка поля, файл принимается', async () => {
     const res = await parseFocusWorkbook(focusBook([{ B: text(INN_A), F: text('x'.repeat(5000)), I: text('Нормально') }]), { limits: { cellChars: 1000 } })
     assert.equal(res.ok, true)
-    assert.deepEqual(codes(res.rows[0]), ['status_invalid'])
+    assert.deepEqual(warns(res.rows[0]), ['status_invalid'])
     assert.equal(res.rows[0].values.company.okvedName, 'Нормально')
   })
 })
@@ -281,7 +307,7 @@ describe('значения, которые нельзя читать (раунд
   })
   it('одиночные суррогаты из _xHHHH_ — ошибка поля (иначе jsonb отклонил бы весь пакет), пара суррогатов допустима', async () => {
     const row = await one({ F: text('Действует_xD800_'), BE: inline('Текст _xDC00_ конец'), BD: text('Отметка_xD83D_\nХорошая'), I: text('_xD83D__xDE00_ пара') })
-    assert.deepEqual(codes(row), ['status_invalid', 'checks_invalid', 'otherInfo_invalid'])
+    assert.deepEqual(warns(row), ['status_invalid', 'checks_invalid', 'otherInfo_invalid'])
     assert.equal(row.values.company.status, null)
     assert.equal(row.values.company.okvedName, '😀 пара')
     assert.deepEqual(row.values.checks, [])
@@ -302,7 +328,7 @@ describe('значения, которые нельзя читать (раунд
     const book = manual(headers, `<c r="A2" t="inlineStr"><is><t>${INN_A}</t></is></c><c r="B2" t="zzz"><v>Да</v></c><c r="D2" t="zzz"><v>12</v></c><c r="E2" t="n"><v>7</v></c>`)
     const res = await parseFocusWorkbook(book)
     assert.equal(res.ok, true)
-    assert.deepEqual(res.rows[0].errors, [
+    assert.deepEqual(res.rows[0].warnings, [
       { code: 'status_invalid', field: 'status', column: 'B' },
       { code: 'revenue_invalid', field: 'revenue', column: 'D' },
     ])
@@ -312,7 +338,7 @@ describe('значения, которые нельзя читать (раунд
     const headers = ['ИНН', 'Статус', 'Автоматическая проверка', 'Выручка, тыс. руб', 'Баланс, тыс. руб', 'Код ОКВЭД']
     const book = manual(headers, `<c r="A2" t="inlineStr"><is><t>${INN_A}</t></is></c><c r="B2"><v>NaN</v></c><c r="D2" t="n"><v>12abc</v></c><c r="E2" t="zzz"/><c r="F2" t="zzz"><v> </v></c>`)
     const res = await parseFocusWorkbook(book)
-    assert.deepEqual(codes(res.rows[0]), ['status_invalid', 'revenue_invalid'])
+    assert.deepEqual(warns(res.rows[0]), ['status_invalid', 'revenue_invalid'])
   })
   it('numFmt из <dxfs> не перекрывает формат ячейки: ведущие нули — только из <numFmts>', async () => {
     const lost = String(Number(INN_LEADING_ZERO))
@@ -332,7 +358,7 @@ describe('значения, которые нельзя читать (раунд
   })
   it('дробь денег ограничена: «1E-999» и очень длинные дроби — ошибка поля, а не строка из тысячи знаков', async () => {
     const row = await one({ AC: num('1E-999'), Z: num('0.' + '0'.repeat(5000) + '1'), AA: num('1234.56789000000001'), AB: num('0.300000000000000044') })
-    assert.deepEqual(codes(row), ['balance_invalid', 'revenue_invalid', 'netProfit_invalid', 'enforcementAmount_invalid'])
+    assert.deepEqual(warns(row), ['balance_invalid', 'revenue_invalid', 'netProfit_invalid', 'enforcementAmount_invalid'])
     assert.equal(row.values.enforcement.amount, null)
     // В пределах — принимается: 6 знаков после перевода в рубли и копейки.
     const ok = await one({ AC: num('0.123456'), Z: num('0.001234567'), AA: text('1,2345678'), AB: num('1E-3'), AE: num('5E-9'), AG: num('5E-10') })
@@ -341,17 +367,17 @@ describe('значения, которые нельзя читать (раунд
     assert.equal(ok.values.finance.revenue, '1234.5678')
     assert.equal(ok.values.finance.netProfit, '1')
     assert.equal(ok.values.arbitration.defendant.amount, '0.000005', 'ровно 6 знаков — предел включительно')
-    assert.deepEqual(codes(ok), ['plaintiffAmount_invalid'], '7 знаков — за пределом')
+    assert.deepEqual(warns(ok), ['plaintiffAmount_invalid'], '7 знаков — за пределом')
   })
   it('шум двойной точности в числовых ячейках: округление до 15 значащих цифр; в текстовых — строго', async () => {
     const row = await one({ Z: num('1234.5678900000001'), AC: num('0.30000000000000004'), AA: num('1234.5600000000002'), AB: num('-0.30000000000000004') })
-    assert.deepEqual(row.errors, [])
+    assert.deepEqual([row.errors, row.warnings], [[], []])
     assert.equal(row.values.finance.balance, '1234567.89')
     assert.equal(row.values.enforcement.amount, '0.3')
     assert.equal(row.values.finance.revenue, '1234560')
     assert.equal(row.values.finance.netProfit, '-300')
     const strict = await one({ AC: text('0.30000000000000004'), Z: num('0.300000000000000044') })
-    assert.deepEqual(codes(strict), ['balance_invalid', 'enforcementAmount_invalid'])
+    assert.deepEqual(warns(strict), ['balance_invalid', 'enforcementAmount_invalid'])
     const exact = await one({ AG: num('9007199254740993'), AC: num('123456789012345678.91') })
     assert.equal(exact.values.arbitration.plaintiff.amount, '9007199254740993000')
     assert.equal(exact.values.enforcement.amount, '123456789012345678.91')
@@ -381,12 +407,13 @@ describe('строки', () => {
     assert.equal(res.rows[1].inn, INN_B)
   })
   it('строка со значением только в неимпортируемом столбце — пустая', async () => {
-    const res = await parseRows([{ BF: text('заметка') }, { B: text(INN_A) }])
+    const res = await parseRows([{ BH: text('приписка') }, { B: text(INN_A) }])
     assert.deepEqual(res.rows.map((r) => r.row), [3])
   })
   it('строки с ошибками остаются в результате с кодами; чистые — с пустым errors', async () => {
     const res = await parseRows([{ B: text(INN_A) }, { B: text('1') }, { B: text(INN_B), Z: text('?') }])
-    assert.deepEqual(res.rows.map((r) => r.errors.length), [0, 1, 1])
+    assert.deepEqual(res.rows.map((r) => r.errors.length), [0, 1, 0])
+    assert.deepEqual(res.rows.map((r) => r.warnings.length), [0, 0, 1])
   })
   it('повтор номера строки и столбцов — xml_invalid', async () => {
     const dupRow = buildXlsx({ sheets: [{ name: 'Список организаций', rows: [headerRow(), { row: 1, cells: { B: text(INN_A) } }] }] })
@@ -477,7 +504,7 @@ describe('вид выгрузки: реестр или детальная выг
     assert.equal(res.sheet, 'Сводка и история')
     assert.equal(res.rows.length, 1)
     assert.equal(res.rows[0].inn, COMPANY_INN)
-    assert.equal(res.rows[0].details.version, 1)
+    assert.equal(res.rows[0].details.version, 2)
   })
   it('название листа «Сводка и история» — без учёта регистра и лишних пробелов', async () => {
     const res = await parseFocusWorkbook(buildXlsx({ sheets: [{ name: '  СВОДКА  и  история ', rows: summaryRows }] }))
@@ -532,11 +559,215 @@ describe('вид выгрузки: реестр или детальная выг
       assert.equal(row.inn, COMPANY_INN)
       assert.equal(row.name, 'ООО «Ромашка»')
       assert.equal(row.values.company.registeredOn, '2019-06-15')
-      assert.deepEqual(row.details.heads, [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '990000100102', since: '2019-06-15' }])
+      assert.deepEqual(row.details.heads, [{ position: 'Генеральный директор', name: 'Иванов Иван Иванович', inn: '990000100102', since: '2019-06-15', firstRecordAt: null }])
       assert.deepEqual(row.details.contacts.phones, ['+7 000 000-00-01', '+7 000 000-00-02'])
       assert.equal(row.details.arbitration.defendant[0].date, '2026-06-10')
       assert.deepEqual(row.values.arbitration.defendant, { count: 1, amount: '123456.78' })
       assert.deepEqual(row.values.arbitration.plaintiff, { count: null, amount: null })
     })
   }
+})
+
+describe('реестр: сведения строки (row.details), столбцы M–BG', () => {
+  const relations = async (value) => (await one({ M: text(value) })).details.heads
+  const item = (name, rest = {}) => ({ group: null, name, inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null, firstRecordAt: null, note: null, ...rest })
+
+  it('связи: группы, несколько блоков, доля, сумма, дата и «первая запись»; неразрывные пробелы', async () => {
+    const list = await relations([
+      'Действующие:', '',
+      `Иванов Иван Иванович, ИНН ${COMPANY_INN}`,
+      '~99,9%, 10\u00a0000\u00a0руб., 01.02.2020 (первая запись 03.04.2018)', '',
+      `ООО «Лютик, Ландыш», ИНН ${INN_A}, ОГРН ${OGRN_A}`,
+      '05.06.2021', '',
+      'Бывшие:', '',
+      `Петров Пётр, ИНН: ${INN_IP}`,
+      '12 500,50 руб.',
+    ].join('\n'))
+    assert.deepEqual(list, [
+      item('Иванов Иван Иванович', { group: 'Действующие', inn: COMPANY_INN, sharePercent: 99.9, amountRub: 10000, since: '2020-02-01', firstRecordAt: '2018-04-03' }),
+      item('ООО «Лютик, Ландыш»', { group: 'Действующие', inn: INN_A, ogrn: OGRN_A, since: '2021-06-05' }),
+      item('Петров Пётр', { group: 'Бывшие', inn: INN_IP, amountRub: 12500.5 }),
+    ])
+  })
+
+  it('связи: любая часть строки сведений может отсутствовать; нераспознанное — в note, ничего не теряется', async () => {
+    assert.deepEqual(await relations(`А, ИНН ${INN_A}\n50%`), [item('А', { inn: INN_A, sharePercent: 50 })])
+    assert.deepEqual(await relations(`А, ИНН ${INN_A}\n(первая запись 03.04.2018)`), [item('А', { inn: INN_A, firstRecordAt: '2018-04-03' })])
+    assert.deepEqual(await relations(`А, ИНН ${INN_A}, ~5%, неизвестно что\nЕщё строка\n150%\n31.02.2020`), [
+      item('А', { inn: INN_A, sharePercent: 5, note: 'неизвестно что\nЕщё строка\n150%\n31.02.2020' }),
+    ])
+    assert.deepEqual(await relations(`А, ИНН ${INN_A}\n50%, 60%`), [item('А', { inn: INN_A, sharePercent: 50, note: '60%' })], 'второе значение того же вида не затирает первое')
+  })
+
+  it('связи: блок без структуры и название без ИНН — name целиком; два участника без пустой строки; заголовок без участников не теряется', async () => {
+    assert.deepEqual(await relations('Еще 5 юрлиц'), [item('Еще 5 юрлиц')])
+    assert.deepEqual(await relations('Иностранная компания\nрегистрация неизвестна'), [item('Иностранная компания\nрегистрация неизвестна')])
+    assert.deepEqual(await relations('Foreign Ltd\n25%'), [item('Foreign Ltd', { sharePercent: 25 })])
+    assert.deepEqual(await relations(`А, ИНН ${INN_A}\n10%\nБ, ИНН ${INN_B}\n20%`), [item('А', { inn: INN_A, sharePercent: 10 }), item('Б', { inn: INN_B, sharePercent: 20 })])
+    assert.deepEqual(await relations('Пустая группа:'), [item('Пустая группа:')])
+    assert.deepEqual(await relations('Первая:\n\nВторая:\n\nНазвание'), [item('Первая:'), item('Название', { group: 'Вторая' })])
+  })
+
+  it('связи — до 500 элементов на список, исходная длина — в truncated', async () => {
+    const res = await parseFocusWorkbook(focusBook([{ B: text(INN_A), S: text(Array.from({ length: 7 }, (_, i) => `Фирма ${i}`).join('\n\n')) }]), { detailsLimits: { relations: 3 } })
+    assert.deepEqual(res.rows[0].details.foundedCompanies.map((c) => c.name), ['Фирма 0', 'Фирма 1', 'Фирма 2'])
+    assert.deepEqual(res.rows[0].details.truncated, { foundedCompanies: 7 })
+    assert.equal(DETAILS_LIMITS.relations, 500)
+  })
+
+  it('адрес и бывшие адреса: даты отделяются, адрес без дат — как есть', async () => {
+    const { details } = await one({
+      W: text('101000, г Москва, ул Вымышленная, д 1\n01.02.2020 (первая запись 03.04.2018)'),
+      X: text('г Тверь, д 2, 05.06.2015\n\nг Тула, д 3, 07.08.2012 (первая запись 09.10.2011)\nг Орел, д 4'),
+    })
+    assert.deepEqual(details.address, { address: '101000, г Москва, ул Вымышленная, д 1', since: '2020-02-01', firstRecordAt: '2018-04-03' })
+    assert.deepEqual(details.formerAddresses, [
+      { address: 'г Тверь, д 2', since: '2015-06-05', firstRecordAt: null },
+      { address: 'г Тула, д 3', since: '2012-08-07', firstRecordAt: '2011-10-09' },
+      { address: 'г Орел, д 4', since: null, firstRecordAt: null },
+    ])
+  })
+
+  it('пустая ячейка существующего столбца — null / []; нет столбца — нет ключа', async () => {
+    const empty = await one({})
+    assert.equal(empty.details.address, null)
+    assert.equal(empty.details.notes, null)
+    assert.equal(empty.details.okpo, null)
+    for (const key of ['heads', 'sites', 'phones', 'formerAddresses', 'lists']) assert.deepEqual(empty.details[key], [], key)
+    assert.deepEqual(empty.details.supplierContracts, { amountRub: null, count: null })
+    assert.deepEqual(empty.details.enforcement, { count: null, amount: null })
+    assert.deepEqual([empty.details.warnings, empty.details.truncated], [[], {}])
+    assert.ok(!('version' in empty.details) && !('reportDate' in empty.details))
+
+    const headers = { M: null, W: null, AC: null, AD: null, AI: null, AJ: null, AL: null, BE: null, BF: null }
+    const res = await parseRows([{ B: text(INN_A) }], { headers })
+    const { details } = res.rows[0]
+    for (const key of ['heads', 'address', 'enforcement', 'supplierContracts', 'otherInfo', 'notes']) assert.ok(!(key in details), key)
+    assert.deepEqual(details.supplierPurchases, { amountRub: null, count: null }, 'есть один столбец пары — ключ есть')
+    const one1 = await parseRows([{ B: text(INN_A), AD: num('2') }], { headers: { AC: null } })
+    assert.deepEqual(one1.rows[0].details.enforcement, { count: 2, amount: null })
+  })
+
+  it('госзакупки: тыс. руб → рубли числом; оба написания «госзакупок» и «госзакупкок»', async () => {
+    const row = await one({ AI: num('1.5'), AJ: num('3'), AK: num('2'), AL: num('4'), AP: num('5') })
+    assert.deepEqual(row.details.supplierContracts, { amountRub: 1500, count: 3 })
+    assert.deepEqual(row.details.supplierPurchases, { amountRub: 2000, count: 4 })
+    assert.deepEqual(row.details.customerPurchases, { amountRub: null, count: 5 })
+    const correct = await parseRows([{ B: text(INN_A), AL: num('4'), AP: num('5') }], {
+      headers: { AL: 'Участник госзакупок, за 12 мес, кол-во', AP: 'Заказчик госзакупок, за 12 мес, кол-во' },
+    })
+    assert.equal(correct.rows[0].details.supplierPurchases.count, 4)
+    assert.equal(correct.rows[0].details.customerPurchases.count, 5)
+  })
+
+  it('коды: ведущие нули — из текста или из формата ячейки с нулями', async () => {
+    const { details } = await one({ AQ: text('00012345'), AR: num('12345', STYLE.zeros10), AV: num('45000000000'), BA: text('ИФНС № 1') })
+    assert.equal(details.okpo, '00012345')
+    assert.equal(details.sfr, '0000012345')
+    assert.equal(details.okato, '45000000000')
+    assert.equal(details.taxOffice, 'ИФНС № 1')
+  })
+
+  it('ошибка прочего столбца — замечание без значения ячейки, строка не пропускается; ИНН, КПП, ОГРН — пропуск', async () => {
+    const secret = 'СЕКРЕТ-ЯЧЕЙКИ'
+    const row = await one({ Z: text(secret), AI: text(secret), M: formula('1+1', '2'), W: errCell(), T: text('150 000 руб.') })
+    assert.deepEqual(row.errors, [])
+    assert.deepEqual(row.warnings, [
+      { code: 'formula_cell', field: 'heads', column: 'M' },
+      { code: 'cell_error', field: 'address', column: 'W' },
+      { code: 'balance_invalid', field: 'balance', column: 'Z' },
+      { code: 'supplierContractsAmount_invalid', field: 'supplierContractsAmount', column: 'AI' },
+    ])
+    assert.deepEqual(row.details.heads, [])
+    assert.equal(row.details.address, null)
+    assert.equal(row.details.supplierContracts.amountRub, null)
+    assert.equal(row.values.company.authorizedCapital, '150000')
+    assert.deepEqual(row.details.warnings, [
+      'Столбец «Руководители»: значение не распознано',
+      'Столбец «Адрес»: значение не распознано',
+      'Столбец «Баланс, тыс. руб»: значение не распознано',
+      'Столбец «Участник госконтрактов, за 12 мес, тыс. руб»: значение не распознано',
+    ])
+    assert.ok(!JSON.stringify(row.details).includes(secret))
+    for (const cells of [{ B: formula('1', INN_A) }, { C: errCell() }, { D: text('1') }]) {
+      const bad = await one(cells)
+      assert.equal(bad.errors.length, 1, JSON.stringify(cells))
+      assert.deepEqual([bad.warnings, bad.details.warnings], [[], []])
+    }
+  })
+
+  it('неизвестные заголовки — в unknownColumns (только названия): без повторов, не более 50, каждый до 100 знаков', async () => {
+    assert.deepEqual((await parseRows([{ B: text(INN_A) }], { filler: false })).unknownColumns, [])
+    const headers = { BH: 'Новый\nстолбец', BI: 'Новый столбец', BJ: 'я'.repeat(300), BK: '  ' }
+    const res = await parseRows([{ B: text(INN_A), BH: text('значение') }], { headers, filler: false })
+    assert.deepEqual(res.unknownColumns, ['Новый столбец', 'я'.repeat(100)])
+    const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`C${String.fromCharCode(65 + Math.floor(i / 26))}${String.fromCharCode(65 + (i % 26))}`, `Лишний ${i}`]))
+    assert.equal((await parseRows([{ B: text(INN_A) }], { headers: many, filler: false })).unknownColumns.length, 50)
+  })
+
+  it('длинный текст (заметки, «Другая информация») — до 32 767 знаков, обычные строки — до 1000', async () => {
+    const long = 'ы'.repeat(40_000)
+    const { details, values } = await one({ BF: text(`первая\n${long}`), BE: text(long), BA: text(long), U: text(`${long}\nкоротко`) })
+    assert.equal(details.notes.length, 32_767)
+    assert.ok(details.notes.startsWith('первая\n'))
+    assert.equal(details.otherInfo.length, 32_767)
+    assert.equal(values.company.otherInfo.length, 40_000, 'стандартный блок не меняется')
+    assert.equal(details.taxOffice.length, 1000)
+    assert.deepEqual(details.sites.map((x) => x.length), [1000, 7])
+    assert.equal(details.truncated.strings, 4)
+  })
+
+  it('часть реестра ≤ 500 000 байт: укорачивается самый объёмный список, строка остаётся', async () => {
+    const many = (label, n) => text(Array.from({ length: n }, (_, i) => `${label} ${i} ${'ю'.repeat(400)}`).join('\n\n'))
+    // Ячейка Excel — не больше 32 767 знаков: по 70 элементов по ~410 знаков в семи столбцах.
+    const row = await one({
+      M: many('Руководитель', 70), N: many('Бывший', 70), O: many('Акционер', 70), P: many('Участник', 70), Q: many('Прежний', 70),
+      R: many('Доля', 60), S: many('Юрлицо', 50), BF: text('ы'.repeat(30_000)),
+    })
+    assert.ok(jsonbTextBytes(row.details) + 40 <= 500_000, String(jsonbTextBytes(row.details)))
+    assert.ok(jsonbTextBytes(row.details) > 480_000, 'убрано не больше необходимого')
+    assert.equal(row.details.notes.length, 30_000)
+    for (const [key, total] of [['heads', 70], ['shares', 60], ['foundedCompanies', 50]]) {
+      assert.equal(row.details.truncated[key] ?? row.details[key].length, total, key)
+    }
+    assert.equal(row.details.truncated.heads, 70, 'укорачиваются самые объёмные списки, и исходная длина записана')
+    assert.ok(!('foundedCompanies' in row.details.truncated), 'короткий список не трогается')
+  })
+
+  it('полнота: каждая метка каждого из 59 столбцов есть в строке разбора', async () => {
+    const { book, markers, row } = fullRegistryBook()
+    assert.equal(Object.keys(row).length, 59)
+    assert.deepEqual(Object.keys(row).sort(), Object.keys(HEADERS).sort())
+    const res = await parseFocusWorkbook(book)
+    assert.equal(res.ok, true, JSON.stringify(res))
+    assert.deepEqual(res.unknownColumns, [])
+    assert.deepEqual(res.missingOptional, [])
+    assert.deepEqual(res.warnings, [])
+    const [parsed] = res.rows
+    assert.deepEqual([parsed.errors, parsed.warnings, parsed.details.truncated], [[], [], {}])
+    assert.ok(markers.length > 150, String(markers.length))
+    const { name, fullName, inn, kpp, ogrn, values, details } = parsed
+    assert.deepEqual(missingMarkers(markers, { name, fullName, inn, kpp, ogrn, values, details }), [])
+    assert.equal(FOCUS_FIELDS.length, 59)
+  })
+})
+
+describe('карточка компании: полнота', () => {
+  it('каждая метка каждого столбца всех 11 листов есть в строке разбора', async () => {
+    const { book, markers } = fullCompanyBook()
+    const res = await parseFocusWorkbook(book, { reportDate: '2026-12-22' })
+    assert.equal(res.ok, true, JSON.stringify(res))
+    assert.equal(res.stats.sheets.length, 10)
+    const [row] = res.rows
+    assert.deepEqual([row.details.warnings, row.details.truncated], [[], {}])
+    assert.ok(markers.length > 200, String(markers.length))
+    const { name, fullName, inn, kpp, ogrn, values, details } = row
+    assert.deepEqual(missingMarkers(markers, { name, fullName, inn, kpp, ogrn, values, details }), [])
+  })
+  it('самопроверка: пропавшее поле проверка полноты замечает', async () => {
+    const { book, markers } = fullCompanyBook()
+    const { details, values } = (await parseFocusWorkbook(book, { reportDate: '2026-12-22' })).rows[0]
+    delete details.sro
+    assert.ok(missingMarkers(markers, { details, values }).some((m) => m.where === 'СРО'))
+  })
 })

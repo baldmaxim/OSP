@@ -110,10 +110,13 @@ export function decimalOf(cell) {
   return null
 }
 
+// Обозначение рубля после числа в текстовой ячейке («150 000 руб.», «1 250,40 ₽»): отбрасывается, на величину не влияет.
+const MONEY_SUFFIX = /\s*(?:руб\.?|₽)$/i
+
 // Деньги → каноническая строка в рублях. thousands: значение в тыс. руб, переводится в рубли сдвигом точки один раз.
 export function moneyValue(cell, { thousands = false } = {}) {
   if (cell.kind === 'empty') return null
-  const dec = decimalOf(cell)
+  const dec = decimalOf(cell.kind === 'text' ? { kind: 'text', text: cell.text.trim().replace(MONEY_SUFFIX, '') } : cell)
   if (!dec) return INVALID
   const scale = (d) => {
     const scaled = thousands ? shiftDecimal(d, 3) : d
