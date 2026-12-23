@@ -217,9 +217,9 @@
 Решения владельца Р-1–Р-10 и правки К-1–К-20 — `.local/signal-upload-plan-2026-12-01.md`, `.local/signal-upload-review/adjudication.md` (локально). Сервер, маршруты,
 настройки и коды отказов — `server/osp-api/README.md`, «Загрузка файла заявки в SIGNAL». По умолчанию выключено (`SIGNAL_UPLOAD` пусто).
 
-- **Подпись статуса `signal` — «Загрузка в Signal и Orix»** (решение В8, 18.12.2026; было «Загрузка в Signal»). Источник один —
+- **Подпись статуса `signal` — «Загрузка в Signal и Larix»** (решение В8, 18.12.2026; было «Загрузка в Signal»). Источник один —
   `DOC_CHECK_STATUSES` в `src/utils/docCheckHelpers.js` (`DOC_CHECK_STATUS_LABEL`): доска (колонка), карточка и «История», форма, уведомления и окно о новой заявке на ДП
-  берут подпись оттуда; в отчёте «Проверка ДП/ДС» короткая подпись столбца — «Signal и Orix» (`STATUS_SHORT` в `DocCheckStats.jsx`); в
+  берут подпись оттуда; в отчёте «Проверка ДП/ДС» короткая подпись столбца — «Signal и Larix» (`STATUS_SHORT` в `DocCheckStats.jsx`); в
   `docs/doc-review-api.v1.yaml` — `title` статуса. **Значение `signal`, SQL-чистка и строки хода загрузки в Signal («Загрузка в Signal…» в окне загрузки) не
   менялись** — подписи по тексту «Загрузка в Signal» не искать как статус. Подпись в `clients/doc-sync/lib/render.js` («Загрузка в Signal») меняется
   со следующим выпуском программы, а не с сайтом.

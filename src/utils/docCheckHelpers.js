@@ -16,7 +16,7 @@ export const DOC_CHECK_STATUSES = [
   { value: 'new', label: 'Новые заявки', className: 'dcs-new' },
   { value: 'in_progress', label: 'В работе', className: 'dcs-progress' },
   { value: 'edo', label: 'Выгрузка по ЭДО', className: 'dcs-edo' },
-  { value: 'signal', label: 'Загрузка в Signal и Orix', className: 'dcs-signal' },
+  { value: 'signal', label: 'Загрузка в Signal и Larix', className: 'dcs-signal' },
   { value: 'accounting', label: 'Загрузка в 1С', className: 'dcs-accounting' },
   { value: 'done', label: 'Завершено', className: 'dcs-done' },
   { value: 'awaiting_scan', label: 'Ожидаем скан ДП/ДС, подписанного в бумажном виде', className: 'dcs-scan' },

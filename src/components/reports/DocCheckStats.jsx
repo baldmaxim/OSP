@@ -25,7 +25,7 @@ const STATUS_COLOR = {
 }
 // Короткие подписи колонок для таблиц; полные — в подсказке.
 const STATUS_SHORT = {
-  no_iv_visa: 'Нет визы ИВ', new: 'Новые', in_progress: 'В работе', edo: 'ЭДО', signal: 'Signal и Orix', accounting: '1С', done: 'Завершено', awaiting_scan: 'Скан',
+  no_iv_visa: 'Нет визы ИВ', new: 'Новые', in_progress: 'В работе', edo: 'ЭДО', signal: 'Signal и Larix', accounting: '1С', done: 'Завершено', awaiting_scan: 'Скан',
 }
 // Подписи легенды кольца: полное «Ожидаем скан ДП/ДС, подписанного в бумажном виде» в узкой карточке шло в пять строк.
 const STATUS_LEGEND = { ...STATUS_SHORT, new: 'Новые заявки', awaiting_scan: 'Ожидаем скан' }
