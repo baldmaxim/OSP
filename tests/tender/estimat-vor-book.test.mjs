@@ -9,9 +9,10 @@ import PizZip from 'pizzip'
 import { buildEstimatBasis } from '../../src/utils/estimatLiveDiff.js'
 import {
   ESTIMAT_VOR_GENERATOR_VERSION, ESTIMAT_VOR_MAX_BOOK_BYTES, ESTIMAT_VOR_DEFAULT_LIMITS, ESTIMAT_VOR_HARD_LIMITS, EstimatVorBookError,
-  createEstimatReleaseSnapshot, releaseSnapshotFromBasis, buildEstimatVorBook, verifyEstimatVorBook, estimateEstimatVorBookLoad,
+  createEstimatReleaseSnapshot, releaseSnapshotFromBasis, verifyEstimatVorBook, estimateEstimatVorBookLoad,
   estimatBidPositionFits, estimatVorPublicationError, ESTIMAT_VOR_PUBLICATION_LIMITS, isGeneratedEstimatVorBook,
 } from '../../src/utils/estimatVorBook.js'
+import { buildEstimatVorBook } from './lib/estimat-vor-machine-book.mjs'
 import { readBidWorkbook, readBidFileBytes, buildBidPositions } from '../../src/utils/bidVor.js'
 import { FILL_MAX_BYTES, fillBidVorBytes } from '../../src/utils/bidVorFill.js'
 import { readMaterialsWorkbookBytes, readMaterialsFromWorkbook, parseVorFileBytes } from '../../src/utils/vorMaterialsSheet.js'

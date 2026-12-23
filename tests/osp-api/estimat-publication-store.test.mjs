@@ -11,6 +11,7 @@ import { createEstimatPublicationStore,createEstimatPublicationStorage } from '.
 import { createEstimatLiveStore } from '../../server/osp-api/src/lib/estimatLiveStore.js'
 import { buildEstimatBasis } from '../../server/osp-api/src/shared/estimatLiveDiff.js'
 import * as book from '../../server/osp-api/src/shared/estimatVorBook.js'
+import { buildEstimatVorBook } from '../tender/lib/estimat-vor-machine-book.mjs'
 import { bookSample } from '../tender/lib/estimat-book-samples.mjs'
 import { vorFilesForImport,planFileImports,shadowedTabNames,currentSourceViews } from '../../server/osp-api/src/shared/supplyAutoImport.js'
 import { parseInChild,createSupplyImport } from '../../server/osp-api/src/lib/supplyImport.js'
@@ -103,7 +104,7 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
   async function newRelease(f,data=f.data,publicationError) {
     if(data!==f.data) {await liveStore.saveContent(target(f),data,{checkedAt:tick(),etag:ETAG,intervalSec:60});f.data=data}
     const r=id(++serial),basisId=id(++serial),b=buildEstimatBasis(data),snapshot=book.createEstimatReleaseSnapshot(data)
-    const bytes=book.buildEstimatVorBook(snapshot),verified=book.verifyEstimatVorBook(bytes,snapshot)
+    const bytes=buildEstimatVorBook(snapshot),verified=book.verifyEstimatVorBook(bytes,snapshot)
     const key='estimat-releases/'+f.tender+'/'+f.slot+'/'+r+'.xlsx'
     files.set(key,{bytes:Buffer.from(bytes),sha256:sha(bytes),etag:ETAG})
     await db.write(null,async tx=>{
