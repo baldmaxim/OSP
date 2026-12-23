@@ -367,6 +367,30 @@ describe('права разделов: шлюз', { skip }, () => {
     assert.match(seen.at(-1).url, /why\?&id=eq\.1$/, 'в PostgREST уходят оба условия')
   })
 
+  // Проверки колонок сопоставляют каждую связь с параметрами, а процесс один: число тех и других ограничено.
+  it('больше 200 параметров или 100 связей в select — 400, на самом пределе запрос проходит', async () => {
+    const params = (count) => `/api/db/tenders?select=id&${Array(count - 1).fill('id=neq.1').join('&')}`
+    const relations = (count) => `/api/db/tenders?select=${'o:objects(id),'.repeat(count)}id`
+    for (const url of [params(200), relations(100)]) {
+      const res = await call('GET', url, { who: U.admin })
+      assert.equal(res.statusCode, 200, res.body)
+    }
+    const passed = reached()
+    for (const [url, message] of [
+      [params(201), /Слишком много параметров запроса \(больше 200\)/],
+      [relations(101), /Слишком много связей в select \(больше 100\)/],
+      [`${relations(60)}&select=${'b:objects(id),'.repeat(41)}id`, /Слишком много связей/],
+    ]) {
+      for (const who of [U.admin, U.contractor]) {
+        const res = await call('GET', url, { who })
+        assert.equal(res.statusCode, 400, res.body)
+        assert.equal(res.json().code, 'PGRST100')
+        assert.match(res.json().message, message)
+      }
+    }
+    assert.equal(reached(), passed)
+  })
+
   it('bid_tender_result: подрядчику по его списку; сотрудник — только администратор (просмотр «как подрядчик»); остальным — 403', async () => {
     const rpc = (who) => call('POST', '/api/db/rpc/bid_tender_result', { who, body: { p_tender: 't' } })
     assert.equal((await rpc(U.contractor)).statusCode, 200)

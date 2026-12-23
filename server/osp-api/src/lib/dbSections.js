@@ -134,11 +134,13 @@ export function embedsOf(tree, prefix = [], chainPrefix = []) {
   return out
 }
 
-// ── Колонки запроса для одной связи ─────────────────────────────────────────
+// ── Колонки запроса по связям ───────────────────────────────────────────────
+// Связей в select и параметров в запросе бывает много, а процесс один, поэтому запрос разбирается один раз: параметры раскладываются
+// по путям связей, а не перебираются заново для каждой связи (иначе время растёт как «связи × параметры × связи»).
 // Путь связи в параметре PostgREST читает по псевдониму ИЛИ по имени отношения, без пробелов по краям и без кавычек (normName — та же
-// нормализация, что у проверки защищённых колонок). Звено пути здесь — имя или список имён связи: [псевдоним, отношение].
-const namesOf = (link) => new Set([link].flat().map(normName))
-const sameChain = (segments, chain) => segments.length === chain.length && segments.every((seg, i) => namesOf(chain[i]).has(normName(seg)))
+// нормализация, что у проверки защищённых колонок). Звено пути связи здесь — имя или список имён: [псевдоним, отношение].
+// Повторы имён убираются: иначе на каждом уровне вложенности перебор удваивался бы.
+const namesOf = (link) => [...new Set([link].flat().map(normName))]
 
 // Ключ параметра → { kind: 'order' | 'logic' | 'range' | 'columns' | 'filter', path: [связи], last }.
 function paramShape(key) {
@@ -152,48 +154,123 @@ function paramShape(key) {
 // Термы order или null, если запись не разбирается.
 const termsOf = (value) => { try { return orderTerms(value) } catch { return null } }
 
-// Колонки, по которым запрос фильтрует и сортирует связь с путём path ([] — верхняя таблица), включая порядок «связь(колонка)» уровнем
-// выше. → { cols: Set, logic: bool } — logic: запись, по которой колонку не установить (or, and, json-путь, непонятный order).
-export function queryColumnsFor(params, path) {
-  const cols = new Set()
-  let logic = false
-  const add = (name) => { if (IDENT.test(name)) cols.add(name); else logic = true }
-  for (const [key, value] of params) {
-    if (key === 'select') continue
-    const shape = paramShape(key)
-    if (shape.kind === 'order') {
-      const own = sameChain(shape.path, path)
-      const parent = path.length > 0 && sameChain(shape.path, path.slice(0, -1))
-      if (!own && !parent) continue
-      const terms = termsOf(value)
-      if (!terms) { logic = true; continue }
-      for (const t of terms) {
-        const mine = own ? t.relation === null : t.relation !== null && namesOf(path.at(-1)).has(normName(t.relation))
-        if (mine) { if (t.json) logic = true; else add(t.name) } else if (own) logic = true
-      }
-      continue
-    }
-    if (!sameChain(shape.path, path)) continue
-    if (shape.kind === 'logic') { logic = true; continue }
-    if (shape.kind === 'columns') { for (const name of value.split(',')) add(name.trim().replace(/^"(.*)"$/s, '$1')); continue }
-    if (shape.kind === 'filter') add(shape.last)
-  }
-  return { cols, logic }
-}
+// Ветка дерева путей. cols — колонки условий и порядка связи с этим путём (в порядке параметров); logic — запись, по которой колонку
+// не установить (or, and, json-путь, «связь(колонка)» на самой связи, непонятный order); childLogic — непонятный order: он мог
+// сортировать и по связи уровнем ниже.
+const newBranch = () => ({ next: new Map(), cols: new Set(), logic: false, childLogic: false })
 
-// Есть ли в параметрах путь связи, которого в select нет: к какой таблице он относится, неизвестно.
-function unknownPath(params, tree) {
-  const reach = (segments) => segments.reduce((nodes, seg) => nodes.flatMap((n) => n.embeds.filter((e) => namesOf([e.key, e.rel]).has(normName(seg))).map((e) => e.node)), [tree])
+// Параметры запроса, кроме select, → дерево путей; порядок «связь(колонка)» ложится в ветку связи уровнем ниже.
+function indexParams(params) {
+  const root = newBranch()
+  const at = (path) => {
+    let branch = root
+    for (const seg of path) {
+      const name = normName(seg)
+      if (!branch.next.has(name)) branch.next.set(name, newBranch())
+      branch = branch.next.get(name)
+    }
+    return branch
+  }
+  const add = (branch, name) => { if (IDENT.test(name)) branch.cols.add(name); else branch.logic = true }
   for (const [key, value] of params) {
     if (key === 'select') continue
     const shape = paramShape(key)
     if (shape.kind === 'range') continue
-    if (reach(shape.path).length === 0) return true
+    const branch = at(shape.path)
+    if (shape.kind === 'order') {
+      const terms = termsOf(value)
+      if (!terms) { branch.logic = true; branch.childLogic = true; continue }
+      for (const t of terms) {
+        if (t.relation === null) {
+          if (t.json) branch.logic = true; else add(branch, t.name)
+          continue
+        }
+        branch.logic = true
+        const child = at([...shape.path, t.relation])
+        if (t.json) child.logic = true; else add(child, t.name)
+      }
+    } else if (shape.kind === 'logic') {
+      branch.logic = true
+    } else if (shape.kind === 'columns') {
+      for (const name of value.split(',')) add(branch, name.trim().replace(/^"(.*)"$/s, '$1'))
+    } else {
+      add(branch, shape.last)
+    }
+  }
+  return root
+}
+
+// Ветки, которые относятся к связи с путём chain ([] — верхняя таблица): сегмент пути — любое из имён звена.
+const branchesOf = (index, chain) => chain.reduce(
+  (found, link) => {
+    const names = namesOf(link)
+    return found.flatMap((branch) => names.map((name) => branch.next.get(name)).filter(Boolean))
+  },
+  [index],
+)
+
+// Колонки, по которым запрос фильтрует и сортирует связь с путём chain, включая порядок «связь(колонка)» уровнем выше (непонятный —
+// childLogic). → { logic, branches }: logic — запись, по которой колонку не установить; колонки — в branches[].cols.
+function columnsAt(index, chain) {
+  const own = branchesOf(index, chain)
+  const above = chain.length ? branchesOf(index, chain.slice(0, -1)) : []
+  return { logic: own.some((b) => b.logic) || above.some((b) => b.childLogic), branches: own }
+}
+
+// То же для одной связи из самих параметров: path ([] — верхняя таблица) → { cols: Set, logic: bool }.
+export function queryColumnsFor(params, path) {
+  const { logic, branches } = columnsAt(indexParams(params), path)
+  return { cols: new Set(branches.flatMap((b) => [...b.cols])), logic }
+}
+
+// Есть ли в параметрах путь связи, которого в select нет: к какой таблице он относится, неизвестно. Ответ один на весь запрос.
+function unknownPath(params, tree) {
+  const byName = new Map() // узел select → Map(имя связи → узлы)
+  const childrenOf = (node) => {
+    let children = byName.get(node)
+    if (!children) {
+      children = new Map()
+      for (const e of node.embeds) {
+        for (const name of namesOf([e.key, e.rel])) {
+          if (!children.has(name)) children.set(name, [])
+          children.get(name).push(e.node)
+        }
+      }
+      byName.set(node, children)
+    }
+    return children
+  }
+  const found = new Map() // путь → есть ли такая связь
+  const reaches = (segments) => {
+    const names = segments.map(normName)
+    const key = JSON.stringify(names)
+    if (!found.has(key)) {
+      let nodes = [tree]
+      for (const name of names) nodes = nodes.flatMap((n) => childrenOf(n).get(name) || [])
+      found.set(key, nodes.length > 0)
+    }
+    return found.get(key)
+  }
+  for (const [key, value] of params) {
+    if (key === 'select') continue
+    const shape = paramShape(key)
+    if (shape.kind === 'range') continue
+    if (!reaches(shape.path)) return true
     if (shape.kind !== 'order') continue
     const terms = termsOf(value)
-    if (!terms || terms.some((t) => t.relation !== null && reach([...shape.path, t.relation]).length === 0)) return true
+    if (!terms || terms.some((t) => t.relation !== null && !reaches([...shape.path, t.relation]))) return true
   }
   return false
+}
+
+// То, что проверкам колонок нужно от параметров, — по первому обращению и один раз на запрос.
+function paramFacts(params, tree) {
+  let index
+  let unknown
+  return {
+    index: () => (index ??= indexParams(params)),
+    unknownPath: () => (unknown ??= unknownPath(params, tree)),
+  }
 }
 
 // ── Решение ──────────────────────────────────────────────────────────────────
@@ -236,16 +313,17 @@ export function evaluateKeyRule(rule, rights, { action, table }) {
 }
 
 // Ограничение колонками для чтения связи: всё запрошенное — из разрешённого, без «*», без сложных колонок и логики.
-function readColumnsProblem(node, allowed, params, path, tree) {
+function readColumnsProblem(node, allowed, facts, chain) {
   if (node.star) return 'запрошены все колонки'
   for (const c of node.cols) {
     if (c.complex) return `колонка ${c.name || '?'} не простая`
     if (!allowed.has(c.name)) return `колонка ${c.name}`
   }
-  const q = queryColumnsFor(params, path)
+  const q = columnsAt(facts.index(), chain)
   if (q.logic) return 'сложное условие'
-  for (const c of q.cols) if (!allowed.has(c)) return `условие по колонке ${c}`
-  if (unknownPath(params, tree)) return 'условие по связи, которой нет в select'
+  // Перебор обрывается на первой закрытой колонке: за связь проходится не больше разрешённых плюс одна.
+  for (const branch of q.branches) for (const c of branch.cols) if (!allowed.has(c)) return `условие по колонке ${c}`
+  if (facts.unknownPath()) return 'условие по связи, которой нет в select'
   return null
 }
 
@@ -269,6 +347,7 @@ export function decideSections(map, rights, { kind, name, method, actions, selec
     return { error: err.message }
   }
 
+  const facts = paramFacts(params, tree)
   if (kind === 'rpc') {
     const f = map.rpc[name]
     const ok = evaluate(f?.call, 'call', name)
@@ -282,13 +361,13 @@ export function decideSections(map, rights, { kind, name, method, actions, selec
       if (!res) { denied.push({ what: `${name}.${action}`, rule: describe(t?.[action]), mode }); continue }
       if (res.full) continue
       if (action === 'select') {
-        const problem = readColumnsProblem(tree, res.columns, params, [], tree)
+        const problem = readColumnsProblem(tree, res.columns, facts, [])
         if (problem) denied.push({ what: `${name}.select (${problem})`, rule: describe(t?.[action]), mode })
       } else if (action === 'delete') {
         denied.push({ what: `${name}.delete`, rule: describe(t?.[action]), mode })
       } else {
         // Запись колонками: ключи тела — после его чтения; колонки запроса (columns, on_conflict) — сразу.
-        const q = queryColumnsFor(new URLSearchParams([...params].filter(([k]) => k === 'columns' || k === 'on_conflict')), [])
+        const q = queryColumnsFor([...params].filter(([k]) => k === 'columns' || k === 'on_conflict'), [])
         const bad = [...q.cols].find((c) => !res.columns.has(c))
         if (bad) { denied.push({ what: `${name}.${action} (колонка ${bad})`, rule: describe(t?.[action]), mode }); continue }
         bodyColumns = bodyColumns ? new Set([...bodyColumns].filter((c) => res.columns.has(c))) : new Set(res.columns)
@@ -304,7 +383,7 @@ export function decideSections(map, rights, { kind, name, method, actions, selec
     const mode = readMode(t)
     if (!res) { denied.push({ what: `${e.rel}.select (связь ${e.path.join('.')})`, rule: describe(t?.select), mode }); continue }
     if (res.full) continue
-    const problem = readColumnsProblem(e.node, res.columns, params, e.chain, tree)
+    const problem = readColumnsProblem(e.node, res.columns, facts, e.chain)
     if (problem) denied.push({ what: `${e.rel}.select (связь ${e.path.join('.')}: ${problem})`, rule: describe(t?.select), mode })
   }
   return { denied, bodyColumns }

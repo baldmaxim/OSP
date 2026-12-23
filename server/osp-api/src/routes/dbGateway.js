@@ -167,12 +167,21 @@ export function contractorReadColumnsProblem(allow, table, params) {
 //   or / and и «not.in.(…)» обязаны разбираться целиком (src/lib/postgrestSyntax.js);
 //   параметр без «=» — PostgREST его выбрасывает («?id.eq.1» на DELETE — это все строки); «?» в начале строки параметров он читает частью имени.
 // Построитель запросов портала кодирует «;», «#» и «?» как %3B, %23 и %3F и всегда ставит «=».
+// Число параметров и связей ограничено: проверки колонок сопоставляют каждую связь с параметрами, а процесс один. Пределы — на порядок
+// выше запросов портала (до 9 связей и полутора десятков параметров).
+export const MAX_QUERY_PARAMS = 200
+export const MAX_SELECT_RELATIONS = 100
 const NAME_VALUES = new Set(['order', 'columns', 'on_conflict'])
 export function addressProblem(rawQuery) {
   for (const ch of [';', '#']) if (rawQuery.includes(ch)) return `Недопустимый символ «${ch}» в параметрах запроса`
   if (rawQuery.startsWith('?')) return 'Лишний символ «?» перед параметрами запроса'
   if (rawQuery.split('&').some((part) => part !== '' && !part.includes('='))) return 'Параметр запроса без «=»'
-  for (const [key, value] of new URLSearchParams(rawQuery)) {
+  const pairs = [...new URLSearchParams(rawQuery)]
+  if (pairs.length > MAX_QUERY_PARAMS) return `Слишком много параметров запроса (больше ${MAX_QUERY_PARAMS})`
+  // Скобка в select — связь (или count()); считаются все параметры select.
+  const relations = pairs.reduce((sum, [key, value]) => (key === 'select' ? sum + value.split('(').length - 1 : sum), 0)
+  if (relations > MAX_SELECT_RELATIONS) return `Слишком много связей в select (больше ${MAX_SELECT_RELATIONS})`
+  for (const [key, value] of pairs) {
     if (key.includes('\0') || value.includes('\0')) return 'Недопустимый байт NUL в параметрах запроса'
     if (key.includes('\\') || (NAME_VALUES.has(key.split('.').pop()) && value.includes('\\'))) return 'Недопустимый символ «\\» в именах параметров запроса'
     const part = unparsedParam(key, value)
@@ -243,10 +252,11 @@ export function nulProblem(body, contentType = '') {
 // с путём связи — о любой защищённой из select. → «таблица (условие по колонке имя)» | null.
 export function logicColumnProblem(protectedColumns, { kind, name, params }) {
   const root = kind === 'table' ? name : null
+  let related // связи из select — разбираются один раз, а не на каждое условие
   for (const [key, value] of params) {
     const path = key.split('.')
     if (!['or', 'and'].includes(path.pop())) continue
-    const targets = path.some((s) => s !== 'not') ? embeddedRelations(params.get('select')) : root ? [root] : []
+    const targets = path.some((s) => s !== 'not') ? (related ??= embeddedRelations(params.get('select'))) : root ? [root] : []
     const fields = [...value.replace(/\\(.)/gs, '$1').matchAll(/[(,]\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(?=\.|->)/g)].map((m) => m[1].toLowerCase())
     for (const target of targets) {
       const hit = fields.find((f) => protectedColumns.tables.get(target.toLowerCase())?.protected.has(f))
