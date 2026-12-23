@@ -27,7 +27,7 @@ const FULL = Object.freeze({
   version: 2,
   reportDate: '2026-12-22',
   lists: ['Реестр малого бизнеса', 'Реестр субъектов МСП'],
-  names: { foreign: 'Test Company LLC' },
+  names: { short: 'ООО «Тестовая компания»', foreign: 'Test Company LLC' },
   registration: { authorityCode: '7700', taxAuthorityCode: '7701', taxRegisteredAt: '2021-03-29' },
   contacts: {
     address: 'г. Тестоград, ул. Вымышленная, д. 1', addressSince: '2022-05-10', addressFirstRecordAt: '2021-03-29',
@@ -205,7 +205,7 @@ describe('Расширенные сведения отчёта Контур.Фо
     const out = focusDetails({
       version: '1',
       reportDate: '2026-02-30',
-      names: { foreign: 5 },
+      names: { short: 5, foreign: 5 },
       registration: { authorityCode: ['7700'], taxAuthorityCode: null, taxRegisteredAt: '29.03.2021' },
       contacts: { address: { a: 1 }, addressSince: '2022-13-01', phones: ['ок', 5, null, '', '  '], emails: 'один', sites: [{}] },
       heads: [{ name: 'Иванов', since: 'вчера' }, 'строка', null, 7, {}],
@@ -220,7 +220,7 @@ describe('Расширенные сведения отчёта Контур.Фо
     })
     assert.equal(out.version, null)
     assert.equal(out.reportDate, null, '30 февраля — не дата')
-    assert.equal(out.names.foreign, null)
+    assert.deepEqual(out.names, { short: null, foreign: null })
     assert.deepEqual(out.registration, { authorityCode: null, taxAuthorityCode: null, taxRegisteredAt: null })
     assert.deepEqual(out.contacts, { address: null, addressSince: null, addressFirstRecordAt: null, phones: ['ок'], emails: [], sites: [] })
     assert.deepEqual(out.heads, [{ position: null, ...link({ name: 'Иванов' }) }])
@@ -372,6 +372,17 @@ describe('Сборка одной картины из карточки комп�
     const older = focusDetails({ version: 2, reportDate: '2026-12-22', contacts: { emails: [] }, registry: { reportDate: '2026-01-01', phones: REGISTRY.phones } })
     assert.deepEqual(older.contacts.phones, REGISTRY.phones)
     assert.equal(older.sources['contacts.phones'], 'registry')
+  })
+
+  it('краткое наименование — общее поле обеих частей (столбец A реестра и строка «Сводки»): по дате части; у версии 1 его нет — из реестра', () => {
+    const registry = (reportDate) => ({ reportDate, shortName: 'ООО «Из реестра»' })
+    const newer = focusDetails({ ...FULL, registry: registry('2026-12-25') })
+    assert.deepEqual([newer.names.short, newer.sources['names.short'], newer.names.foreign], ['ООО «Из реестра»', 'registry', FULL.names.foreign])
+    const same = focusDetails({ ...FULL, registry: registry(FULL.reportDate) })
+    assert.deepEqual([same.names.short, same.sources['names.short']], [FULL.names.short, 'company'])
+    const v1 = focusDetails({ version: 1, reportDate: '2026-12-22', names: { foreign: 'X' }, registry: registry('2026-01-01') })
+    assert.deepEqual([v1.names.short, v1.sources['names.short']], ['ООО «Из реестра»', 'registry'])
+    assert.deepEqual(focusDetails({ version: 2, reportDate: null, registry: registry('2026-01-01') }).names, { short: 'ООО «Из реестра»', foreign: null })
   })
 
   it('запись первой версии: пустое значение части компании считается отсутствующим', () => {

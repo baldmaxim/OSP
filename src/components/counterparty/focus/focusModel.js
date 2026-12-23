@@ -274,7 +274,7 @@ export function normalizeDetails(raw) {
     registryDate: isoDay(raw.registryDate),
     sources,
     lists: strings(raw.lists),
-    names: { foreign: text(names.foreign) },
+    names: { short: text(names.short), foreign: text(names.foreign) },
     registration: { authorityCode: text(registration.authorityCode), taxAuthorityCode: text(registration.taxAuthorityCode), taxRegisteredAt: isoDay(registration.taxRegisteredAt) },
     contacts: {
       address: text(contacts.address), addressSince: isoDay(contacts.addressSince), addressFirstRecordAt: isoDay(contacts.addressFirstRecordAt),

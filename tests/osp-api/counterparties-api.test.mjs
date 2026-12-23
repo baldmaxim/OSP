@@ -548,7 +548,7 @@ describe('внешний API «Контрагенты»: чтение на на�
     assert.deepEqual([d.registryDate, d.sources.heads, d.sources.finance], [null, 'company', 'company'])
     assert.deepEqual(d.arbitration.defendant, [])
     assert.deepEqual(d.truncated, { 'arbitration.plaintiff': 340 })
-    assert.deepEqual(d.names, { foreign: null })
+    assert.deepEqual(d.names, { short: null, foreign: null })
     assert.ok(!JSON.stringify(body).includes(LEAK), 'лишних ключей focus_details нет в ответе')
     assert.ok(!('jobId' in d) && !('hidden' in d.registration) && !('fax' in d.contacts))
 

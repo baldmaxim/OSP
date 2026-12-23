@@ -22,6 +22,7 @@ function Requisites({ company, details }) {
   const fields = [
     { label: 'Наименование', value: company.name },
     { label: 'Полное наименование', value: company.fullName },
+    ...(details?.names.short ? [{ label: 'Краткое наименование по выгрузке', value: details.names.short }] : []),
     ...(details?.names.foreign ? [{ label: 'Иностранное наименование', value: details.names.foreign }] : []),
     { label: 'ИНН', value: company.inn },
     { label: 'КПП', value: company.kpp },

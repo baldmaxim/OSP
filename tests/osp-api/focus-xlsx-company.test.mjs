@@ -188,7 +188,7 @@ describe('детальная выгрузка: «Сводка и история�
     assert.equal(details.contacts.address, '101000, г Москва, ул Вымышленная, д 1, офис 2')
     assert.deepEqual(details.contacts.sites, ['romashka.example'])
     assert.deepEqual(details.registration, { authorityCode: '7700', taxAuthorityCode: '7701', taxRegisteredAt: '2019-06-17' })
-    assert.deepEqual(details.names, { foreign: 'Romashka Ltd' })
+    assert.deepEqual(details.names, { short: 'ООО «Ромашка»', foreign: 'Romashka Ltd' })
     const odd = await rowOf({ fields: companyFields({ set: { 'Банковские счета': ['АО «Один»', 'Пометка', 'АО «Без пометки»'] } }) })
     assert.deepEqual(odd.details.bankAccounts.at(-1), { bank: 'АО «Без пометки»', note: null })
   })
@@ -558,7 +558,7 @@ describe('детальная выгрузка: через parseFocusWorkbook', (
   it('нет строки поля в «Сводке» — нет ключа; есть строка с пустым значением — ключ с null или []', async () => {
     const fields = companyFields({ set: { 'Входит в списки': null, 'Иностранное наименование': null, Маркеры: null, Телефоны: null } })
     const { details, values } = await rowOf({ fields })
-    assert.ok(!('lists' in details) && !('names' in details) && !('phones' in details.contacts))
+    assert.ok(!('lists' in details) && !('foreign' in details.names) && !('phones' in details.contacts))
     assert.deepEqual(values.checks, [])
     const empty = await rowOf({ fields: companyFields({ set: { 'Входит в списки': [''], 'Иностранное наименование': [{ cell: text(' ') }], Телефоны: [''] } }) })
     // Поле без значения: строка подписи есть (ячейка A), значения нет.
@@ -566,9 +566,10 @@ describe('детальная выгрузка: через parseFocusWorkbook', (
     const bare = await rowOf({ summaryRows: rows })
     assert.deepEqual(bare.details.lists, [])
     assert.deepEqual(bare.details.names, { foreign: null })
+    assert.ok(!('short' in bare.details.names), 'строки «Краткое наименование» нет — нет и ключа')
     assert.deepEqual(bare.details.contacts, { phones: [] })
     assert.ok(!('codes' in bare.details) && !('heads' in bare.details) && !('registration' in bare.details) && !('recordDates' in bare.details))
-    assert.deepEqual(empty.details.names, { foreign: null })
+    assert.deepEqual(empty.details.names, { short: 'ООО «Ромашка»', foreign: null })
   })
 
   it('поле повторяется (два «ИНН» с разными значениями) — берётся первое', async () => {

@@ -44,9 +44,13 @@
 //     карточки, неоднозначность, расхождение КПП/ОГРН, ошибки строки) сведений не пишут.
 //   • слияние части карточки компании (mergeCompanyDetails): ключи листов, которых в новом файле нет (и роли арбитража), берутся из
 //     прежней части, ключи «Сводки» заменяются целиком. Слияние части реестра — неглубокое: ключи столбцов, которых в файле нет,
-//     остаются прежними (так же сливает SQL хранилища, focusImportStore.js).
+//     остаются прежними (так же сливает SQL хранилища, focusImportStore.js);
+//   • слитая часть компании держится в том же пределе, что и у разбора (DETAILS_LIMITS.totalBytes): перенесённые дела вместе с новыми могли бы
+//     не пройти CHECK базы — у самых старых дел убираются инстанции и аннотации (truncated.caseTexts), как в контракте §4.
 import { isValidInn } from '../../shared/contractorSignupRules.js'
+import { REPORT_DATE_SLACK, dropCaseTexts, jsonbTextBytes } from './companyCells.js'
 import { buildFocusData, comparableFocusData, comparableFocusDetails, sourceKind } from './focusData.js'
+import { DETAILS_LIMITS } from './limits.js'
 
 // Причины пропуска, которые называет эта сверка. Остальные коды строки приходят из разбора (<поле>_invalid, <поле>_digits_lost,
 // inn_missing, formula_cell, cell_error) и передаются как есть, с полем файла.
@@ -192,6 +196,27 @@ export function mergeCompanyDetails(next, prev = null) {
   return merged
 }
 
+const arbitrationCopy = (arbitration) => Object.fromEntries(Object.entries(arbitration)
+  .map(([role, cases]) => [role, Array.isArray(cases) ? cases.map((c) => ({ ...c })) : cases]))
+
+// Слитая часть компании больше предела — тексты дел убираются так же, как при разборе. Дела копируются: прежняя часть нужна для сравнения
+// как есть, а строки разбора — для повтора применения. Счёт truncated.caseTexts складывается из убранных при разборе файла, убранных раньше
+// у перенесённых ролей и убранных сейчас: повтор того же файла даёт то же значение («без изменений»).
+function fitCompanyPart(merged, next, prev) {
+  const max = DETAILS_LIMITS.totalBytes - REPORT_DATE_SLACK
+  if (!isObject(prev) || !isObject(merged.arbitration) || jsonbTextBytes(merged) <= max) return merged
+  const part = { ...merged, arbitration: arbitrationCopy(merged.arbitration), truncated: { ...merged.truncated } }
+  delete part.truncated.caseTexts
+  const carriedEmpty = ARBITRATION_ROLES
+    .filter((role) => !Object.hasOwn(next.arbitration ?? {}, role))
+    .flatMap((role) => part.arbitration[role] ?? [])
+    .filter((c) => (c.instances ?? null) === null && (c.annotation ?? null) === null).length
+  const already = (next.truncated?.caseTexts ?? 0) + Math.min(prev.truncated?.caseTexts ?? 0, carriedEmpty)
+  if (already > 0) part.truncated.caseTexts = already
+  dropCaseTexts(part, max, already)
+  return part
+}
+
 // Часть карточки компании для записи: {...слитые сведения, reportDate} либо null — колонку не трогать (сохранённая часть новее файла; та же
 // дата и то же содержание). Дата части — своя, не focus_report_date. Нет даты (или она не строка) — части ещё нет (запись создана реестром)
 // либо она повреждена: записывается без слияния.
@@ -199,7 +224,7 @@ function companyPartToWrite(details, stored, reportDate) {
   const prev = isObject(stored) && typeof stored.reportDate === 'string' ? { ...stored } : null
   if (prev) delete prev.registry
   if (prev && prev.reportDate > reportDate) return null
-  const merged = mergeCompanyDetails(details, prev)
+  const merged = fitCompanyPart(mergeCompanyDetails(details, prev), details, prev)
   if (prev && prev.reportDate === reportDate && comparableFocusDetails(prev) === comparableFocusDetails(merged)) return null
   return { ...merged, reportDate }
 }

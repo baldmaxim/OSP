@@ -4,7 +4,7 @@
 //
 // В базе — две части: карточка компании (ключи верхнего уровня, дата reportDate) и реестр «Мои контрагенты» (ключ registry со своей reportDate).
 // Наружу уходит ОДНА собранная картина:
-//   • поле есть только в одной части — берётся оно; есть в обеих (адрес, телефоны, сайты, руководители, учредители, списки, коды) — часть с более
+//   • поле есть только в одной части — берётся оно; есть в обеих (краткое наименование, адрес, телефоны, сайты, руководители, учредители, списки, коды) — часть с более
 //     поздней датой, при равной — карточка компании. «Есть» — значит, ключ присутствует (пустое значение тоже ответ «нет данных»); у записи
 //     version: 1 (до второй версии разбора) пустое значение части компании считается отсутствующим;
 //   • sources — из какой части взято поле с данными: { 'contacts.phones': 'registry', heads: 'company', … }; даты частей — reportDate (карточка
@@ -177,7 +177,7 @@ function companyPart(raw) {
   const ekg = obj(raw.ekg)
   return {
     lists: strings(raw.lists, OUTPUT_LIMITS.lists),
-    names: { foreign: text(names.foreign) },
+    names: { short: text(names.short), foreign: text(names.foreign) },
     registration: { authorityCode: text(registration.authorityCode), taxAuthorityCode: text(registration.taxAuthorityCode), taxRegisteredAt: day(registration.taxRegisteredAt) },
     contacts: {
       address: text(contacts.address),
@@ -245,6 +245,7 @@ function registryPart(raw) {
   const address = obj(raw.address)
   const codeKeys = ['okpo', 'sfr', 'pfr', 'fss', 'foms', 'okato', 'oktmo', 'okopf', 'okogu', 'okfs']
   return {
+    shortName: text(raw.shortName),
     address: { address: text(address.address), since: day(address.since), firstRecordAt: day(address.firstRecordAt) },
     formerAddresses: list(raw.formerAddresses, OUTPUT_LIMITS.formerAddresses, (a) => ({ address: text(a.address), since: day(a.since), firstRecordAt: day(a.firstRecordAt) })),
     phones: strings(raw.phones, OUTPUT_LIMITS.phones),
@@ -308,6 +309,7 @@ export function focusDetails(raw) {
   const sites = pick('contacts.sites', inCompany(raw.contacts, 'sites', c.contacts.sites), c.contacts.sites, 'sites', r.sites)
   const heads = pick('heads', inCompany(raw, 'heads', c.heads), c.heads, 'heads', r.heads)
   const founders = pick('founders', inCompany(raw, 'founders', c.founders), c.founders, 'founders', r.founders)
+  const shortName = pick('names.short', inCompany(raw.names, 'short', c.names.short), c.names.short, 'shortName', r.shortName)
   const lists = pick('lists', inCompany(raw, 'lists', c.lists), c.lists, 'lists', r.lists)
   const codes = {}
   for (const key of Object.keys(c.codes)) codes[key] = pick(`codes.${key}`, inCompany(raw.codes, key, c.codes[key]), c.codes[key], key, r.codes[key])
@@ -339,7 +341,7 @@ export function focusDetails(raw) {
     version,
     reportDate,
     lists,
-    names: c.names,
+    names: { short: shortName, foreign: c.names.foreign },
     registration: c.registration,
     contacts: {
       address: address.address, addressSince: address.since, addressFirstRecordAt: address.firstRecordAt, phones, emails: c.contacts.emails, sites,

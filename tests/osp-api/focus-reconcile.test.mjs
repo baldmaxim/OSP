@@ -8,7 +8,9 @@ import assert from 'node:assert/strict'
 import {
   FOCUS_SKIP_CODES, isHistoricalInnForm, mergeCompanyDetails, normalizeInn, normalizeKpp, prepareRows, reconcileRows,
 } from '../../server/osp-api/src/lib/focus/reconcile.js'
+import { jsonbTextBytes } from '../../server/osp-api/src/lib/focus/companyCells.js'
 import { comparableFocusData } from '../../server/osp-api/src/lib/focus/focusData.js'
+import { DETAILS_LIMITS } from '../../server/osp-api/src/lib/focus/limits.js'
 import { fakeInn10, fakeInn12, fakeOgrn13, fakeOgrnip15 } from './lib/focus-xlsx-builder.mjs'
 import { fileRow as baseRow } from './lib/focus-rows.mjs'
 
@@ -588,6 +590,45 @@ describe('сверка выгрузки Контур.Фокус с реестр�
       const res = go(stored, compRow(), 'company', DATE)
       assert.deepEqual(res.updates[0].focusDetails, { ...companyPart(), leasing: prev.leasing, truncated: { leasing: 300 }, reportDate: DATE })
       assert.equal(go({ ...stored, focusDetails: { ...prev, reportDate: NEWER } }, compRow(), 'company', DATE).updates[0].focusDetails, null, 'часть компании новее файла')
+    })
+
+    it('перенесённые дела вместе с новыми не превышают предел части компании: у самых старых убираются тексты, повтор файла — без изменений', () => {
+      const size = (v) => jsonbTextBytes({ ...v, reportDate: DATE })
+      const long = 'ж'.repeat(10000) // 20 000 байт
+      const cases = (prefix, month, n) => Array.from({ length: n }, (_, i) => ({
+        date: `2025-${month}-${String((i % 28) + 1).padStart(2, '0')}`, number: `${prefix}-${i + 1}`, instances: long, annotation: long,
+      }))
+      // Прежняя часть: дела истца (старые), у двух из них тексты уже убирались раньше. Новый файл: только лист ответчика.
+      const plaintiff = cases('И', '01', 60)
+      for (const item of plaintiff.slice(0, 2)) Object.assign(item, { instances: null, annotation: null })
+      const prev = companyPart({ reportDate: OLDER, arbitration: { plaintiff }, truncated: { caseTexts: 2 } })
+      const next = companyPart({ arbitration: { defendant: cases('О', '02', 60) } })
+      assert.ok(size(prev) < DETAILS_LIMITS.totalBytes && size(next) < DETAILS_LIMITS.totalBytes, 'каждая часть по отдельности в пределе')
+      const stored = { ...step(card(), compRow(), 'company', OLDER).card, focusDetails: prev }
+      const nextCopy = structuredClone(next)
+      const prevCopy = structuredClone(prev)
+      const { card: after } = step(stored, compRow(next), 'company', DATE)
+      const part = after.focusDetails
+      assert.deepEqual([next, prev], [nextCopy, prevCopy], 'строка разбора и прежняя часть не меняются')
+      assert.ok(size(part) <= DETAILS_LIMITS.totalBytes, `часть компании в пределе: ${size(part)}`)
+      assert.ok(size(part) > DETAILS_LIMITS.totalBytes - 50000, 'убрано не больше, чем нужно')
+      const without = (list) => list.filter((c) => c.instances === null && c.annotation === null).length
+      assert.ok(without(part.arbitration.plaintiff) > 2, 'тексты убраны у самых старых дел')
+      assert.equal(without(part.arbitration.defendant), 0, 'новее — остались')
+      assert.equal(part.truncated.caseTexts, without(part.arbitration.plaintiff))
+      assert.equal(part.arbitration.plaintiff.length, 60, 'сами дела не пропадают')
+      // Повтор того же файла той же даты: то же значение — записывать нечего.
+      const again = go(after, compRow(next), 'company', DATE)
+      assert.deepEqual([again.unchanged, again.detailsOnly.length], [1, 0])
+      // Предел превышают и новые дела: тексты убираются и у них, счёт складывается, повтор — тоже без изменений.
+      const big = companyPart({ arbitration: { defendant: cases('О', '02', 150) }, truncated: {} })
+      const bigger = step(stored, compRow(big), 'company', DATE).card
+      assert.ok(size(bigger.focusDetails) <= DETAILS_LIMITS.totalBytes)
+      const { plaintiff: p, defendant: d } = bigger.focusDetails.arbitration
+      assert.equal(without(p), 60)
+      assert.ok(without(d) > 0)
+      assert.equal(bigger.focusDetails.truncated.caseTexts, without(p) + without(d))
+      assert.equal(go(bigger, compRow(big), 'company', DATE).detailsOnly.length, 0)
     })
 
     it('замечания разбора строку не пропускают и считаются в warned только у записанных; ошибка ИНН пропускает', () => {

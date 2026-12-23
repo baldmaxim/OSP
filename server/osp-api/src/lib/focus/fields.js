@@ -24,7 +24,7 @@ const procurement = (key, idPrefix, letters, title) => {
 }
 
 const FIELD_LIST = [
-  { id: 'name', letter: 'A', header: 'Краткое наименование организации', kind: 'text', path: null },
+  { id: 'name', letter: 'A', header: 'Краткое наименование организации', kind: 'text', path: null, detail: ['shortName'] },
   { id: 'inn', letter: 'B', header: 'ИНН', kind: 'inn', required: true, path: null },
   { id: 'kpp', letter: 'C', header: 'КПП', kind: 'kpp', path: null },
   { id: 'ogrn', letter: 'D', header: 'ОГРН', kind: 'ogrn', path: null },

@@ -20,7 +20,7 @@ import { openZip } from './zip.js'
 import { openWorkbookSheets, readSharedStrings } from './ooxml.js'
 import { ID_SPECS, INVALID, identifierValue, isBlankText } from './values.js'
 import {
-  countOf, createCtx, dateOf, foldLabel, jsonbTextBytes, linesOf, numberOf, readGrid, rublesStringFromText, sliceChars, textOf,
+  REPORT_DATE_SLACK, countOf, createCtx, dateOf, dropCaseTexts, foldLabel, linesOf, numberOf, readGrid, rublesStringFromText, sliceChars, textOf,
 } from './companyCells.js'
 import {
   arbitrationWindow, caseForDetails, financeStandard, parseArbitrationSheet, parseEkg, parseFinance, parseLeasing, parseLicenses, parseSro,
@@ -41,8 +41,6 @@ export const COMPANY_SHEETS = Object.freeze({
   sro: 'СРО Нострой',
 })
 export const DETAILS_VERSION = 2
-// Запас под ключ reportDate, который применение дописывает в details (`"reportDate": "ГГГГ-ММ-ДД", `).
-const REPORT_DATE_SLACK = 40
 const RECORD_LABEL_CHARS = 100
 const DATE_ARG = /^\d{4}-\d{2}-\d{2}$/
 
@@ -291,6 +289,8 @@ function parseSummary(grid, ctx) {
 
   putList('lists', 'lists', () => listLines('lists'), L.list)
   const names = {}
+  // Краткое наименование карточка контрагента не берёт (name — своё), поэтому оно хранится в сведениях.
+  put(names, 'short', 'shortName', () => scalarText('shortName'))
   put(names, 'foreign', 'foreignName', () => scalarText('foreignName'))
   putGroup('names', names)
   const registration = {}
@@ -354,30 +354,6 @@ function parseSummary(grid, ctx) {
     checks: markers.map((text) => ({ text, tone: checkTone(text) })),
     details,
   }
-}
-
-// ── Предел размера ──────────────────────────────────────────────────────────────────────────────────────
-// Часть компании больше предела: у самых старых дел (без даты — в первую очередь) убираются инстанции и аннотации, пока не уложится;
-// truncated.caseTexts — число дел, у которых тексты убраны. → итоговый размер в байтах jsonb::text.
-const TEXT_KEYS = ['instances', 'annotation']
-const CASE_TEXTS_SLACK = 64 // байт на саму запись truncated.caseTexts
-function dropCaseTexts(details, ctx, max) {
-  let size = jsonbTextBytes(details)
-  if (size <= max || !details.arbitration) return size
-  const cases = Object.values(details.arbitration).flat()
-    .filter((c) => TEXT_KEYS.some((k) => typeof c[k] === 'string'))
-    .sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''))
-  let dropped = 0
-  for (const item of cases) {
-    if (size <= max - CASE_TEXTS_SLACK) break
-    for (const key of TEXT_KEYS) {
-      if (typeof item[key] !== 'string') continue
-      size -= Buffer.byteLength(JSON.stringify(item[key])) - 'null'.length
-      item[key] = null
-    }
-    ctx.truncated.caseTexts = ++dropped
-  }
-  return jsonbTextBytes(details)
 }
 
 // ── Сборка ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -468,7 +444,7 @@ export async function readCompanyBook(zip, book, summaryRef, { limits, detailsLi
   details.warnings = ctx.warnings()
   details.truncated = ctx.truncated
   const max = dl.totalBytes - REPORT_DATE_SLACK
-  if (dropCaseTexts(details, ctx, max) > max) {
+  if (dropCaseTexts(details, max) > max) {
     throw new FocusParseError('company_too_large', 'расширенные сведения о компании больше допустимого размера')
   }
 

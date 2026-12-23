@@ -265,6 +265,32 @@ export function jsonbTextBytes(value) {
   return Buffer.byteLength(text(value))
 }
 
+// Запас под ключ reportDate, который применение дописывает в часть компании (`"reportDate": "ГГГГ-ММ-ДД", `).
+export const REPORT_DATE_SLACK = 40
+// Часть компании больше предела (контракт v2 §4): у самых старых дел (без даты — в первую очередь) убираются инстанции и аннотации, пока не
+// уложится; details.truncated.caseTexts — число дел, у которых тексты убраны (already — убранные раньше, в прежней части). Дела и truncated
+// меняются на месте. Применяют разбор (company.js) и слияние с прежней частью (reconcile.js). → итоговый размер в байтах jsonb::text.
+const CASE_TEXT_KEYS = ['instances', 'annotation']
+const CASE_TEXTS_SLACK = 64 // байт на саму запись truncated.caseTexts
+export function dropCaseTexts(details, max, already = 0) {
+  let size = jsonbTextBytes(details)
+  if (size <= max || !details.arbitration) return size
+  const cases = Object.values(details.arbitration).flat()
+    .filter((c) => CASE_TEXT_KEYS.some((k) => typeof c[k] === 'string'))
+    .sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''))
+  let dropped = 0
+  for (const item of cases) {
+    if (size <= max - CASE_TEXTS_SLACK) break
+    for (const key of CASE_TEXT_KEYS) {
+      if (typeof item[key] !== 'string') continue
+      size -= Buffer.byteLength(JSON.stringify(item[key])) - 'null'.length
+      item[key] = null
+    }
+    details.truncated.caseTexts = already + ++dropped
+  }
+  return jsonbTextBytes(details)
+}
+
 // Столбцы листа-списка по заголовкам строки: specs — [{ key, labels, prefix }]; заголовок сворачивается foldLabel; столбец достаётся
 // первому подходящему ключу. → { cols: { key → столбец }, headerRow: номер строки } или null, если нет ни одного заголовка.
 export function findColumns(grid, specs, { maxRow = 15 } = {}) {
