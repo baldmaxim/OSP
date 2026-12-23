@@ -11,6 +11,8 @@
 //       4. История изменений/(История изменений.md)    5. Основания и согласования/ (этап 6б)
 //       6. Проверка ИИ/    9. Редакции/
 //
+//   «.md» (распознанный текст, files[].md пакета) лежит рядом со своим PDF под его именем: «<имя PDF>.md».
+//
 // Что здесь решено и почему:
 //   • Санитизация: `< > : " / \ | ? *` и управляющие знаки заменяются на «_»; точки и пробелы в конце и пробелы в начале
 //     убираются; зарезервированные имена Windows (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0–9, LPT0–9, в том числе с
@@ -71,6 +73,12 @@ export const requestTypeLabel = (type) => TYPE_LABELS[type] ?? String(type ?? '�
 // Раздел файла заявки по категории (ТЗ, п. 5.5, таблица).
 export const sectionOf = (file) => (file?.category === CATEGORY_CONCEPT ? 'concept' : file?.category === CATEGORY_CHAT ? 'chat' : 'uploads')
 
+// «.md» файлов пакета (files[].md) как отдельные файлы архива. pairOf — ID своего PDF, раздел — по его категории. name — по
+// имени PDF на портале; на диске имя берётся от фактического имени PDF (apply.js, pairSpot).
+export const pairFiles = (files) => (files ?? []).flatMap((f) => (f.md?.id
+  ? [{ id: f.md.id, name: `${f.name}.md`, category: f.category, size: f.md.size, sha256: f.md.sha256 ?? null, uploadedAt: f.md.uploadedAt ?? null, pairOf: f.id }]
+  : []))
+
 // ── Санитизация ───────────────────────────────────────────────────────────────────────────────────────────────────
 const fromCodes = (codes) => codes.map((c) => String.fromCharCode(c)).join('')
 const FORBIDDEN = /[<>:"/\\|?*]/g
@@ -92,9 +100,16 @@ export function truncate(text, max) {
   return out
 }
 
-// Имя на «основу» и расширение: расширение — последний фрагмент после точки без пробелов, до MAX_EXT_LENGTH знаков;
-// имя, начинающееся с точки (`.gitignore`), расширения не имеет.
+// У «<имя>.pdf.md» расширение составное: приписки « (ID …)», « (до …)» и укорачивание встают перед «.pdf», как у самого PDF,
+// и по имени видно, чей это текст.
+const PAIR_EXT = '.pdf.md'
+
+// Имя на «основу» и расширение: расширение — последний фрагмент после точки без пробелов, до MAX_EXT_LENGTH знаков
+// (или «.pdf.md»); имя, начинающееся с точки (`.gitignore`), расширения не имеет.
 export function splitExt(name) {
+  if (name.length > PAIR_EXT.length && name.slice(-PAIR_EXT.length).toLowerCase() === PAIR_EXT) {
+    return { stem: name.slice(0, -PAIR_EXT.length), ext: name.slice(-PAIR_EXT.length) }
+  }
   const dot = name.lastIndexOf('.')
   if (dot <= 0 || dot === name.length - 1) return { stem: name, ext: '' }
   const ext = name.slice(dot)
