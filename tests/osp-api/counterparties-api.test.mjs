@@ -544,7 +544,7 @@ describe('внешний API «Контрагенты»: чтение на на�
     assert.deepEqual(d.finance, { years: [2025], rows: [{ form: 1, code: '1600', name: 'Баланс', group: null, values: { 2025: 123 }, startValues: {} }], notes: [] }, 'значения — только по перечисленным годам')
     assert.deepEqual(d.arbitration.plaintiff, [{
       date: '2026-01-15', number: 'А40-1/2026', category: 'Взыскание', amountRub: 1000, status: 'Рассмотрено',
-      plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null,
+      plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null, note: null,
     }])
     assert.deepEqual([d.registryDate, d.sources.heads, d.sources.finance], [null, 'company', 'company'])
     assert.deepEqual(d.arbitration.defendant, [])

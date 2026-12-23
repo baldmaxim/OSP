@@ -255,7 +255,7 @@ describe('Расширенные сведения: нормализация', ()
     assert.deepEqual(good.taxBurden.rows[0].values, { 2025: '3,50 %' })
     assert.deepEqual(good.arbitration.plaintiff, [{
       date: '2026-01-15', number: 'А40-1/2026', category: null, amountRub: 1000, status: null,
-      plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null,
+      plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null, note: null,
     }])
     assert.equal(good.ekg.grade, 'BB')
     assert.deepEqual(good.truncated, { 'arbitration.plaintiff': 340 })
