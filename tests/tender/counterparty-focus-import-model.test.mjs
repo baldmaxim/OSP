@@ -309,7 +309,7 @@ describe('Итог задания: тексты и разбор', () => {
   it('Расширенные сведения записаны без отчёта (detailsUpdated): итог — успех со своим пояснением; вместе с отчётом — дополнение к тексту; без поля — прежние тексты', () => {
     const only = successNote({ rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 1, codes: { report_older: 1 } })
     assert.equal(only.tone, 'success')
-    assert.equal(only.text, 'Расширенные сведения обновлены в карточках: 1. Отчёт карточки не менялся: в ней уже есть отчёт той же или более поздней даты.')
+    assert.equal(only.text, 'Расширенные сведения обновлены в карточках: 1. Дата отчёта не изменилась: в карточке уже есть отчёт той же или более поздней даты.')
     assert.equal(successNote({ rows: 1, updated: 0, unchanged: 1, skipped: 0, detailsUpdated: 1 }).tone, 'success', 'отчёт совпал, сведения иные')
     assert.equal(successNote({ rows: 2, updated: 1, unchanged: 0, skipped: 1, detailsUpdated: 1 }).text, 'Отчёты Контур.Фокуса обновлены в карточках: 1. Расширенные сведения обновлены в карточках: 1.')
     assert.equal(successNote({ rows: 1, updated: 1, unchanged: 0, skipped: 0 }).text, 'Отчёты Контур.Фокуса обновлены в карточках: 1.')

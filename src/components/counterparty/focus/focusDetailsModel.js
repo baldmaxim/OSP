@@ -273,6 +273,9 @@ const NOTED_KEYS = new Set([
   'caseTexts', ...Object.values(SHARED_LISTS).map((k) => `registry.${k}`), ...REGISTRY_LISTS.map((k) => `registry.${k}`),
 ])
 
+// Сокращения без своей таблицы: участники внутри дела и замечания реестровой части (их список на экране — общий с карточкой компании).
+const OTHER_TITLE = { 'arbitration.parties': 'Список участников дела сокращён', 'registry.warnings': 'Замечания разбора реестра сокращены' }
+
 // Листы книги карточки компании по ключам «<лист>.columns» (столбцы за пределом разбора; значение — номер самого правого заполненного).
 const SHEET_TITLE = {
   summary: 'Сводка и история', finance: 'Финансы', 'arbitration.plaintiff': 'Арбитраж – истец', 'arbitration.defendant': 'Арбитраж – ответчик',
@@ -291,7 +294,7 @@ export function otherTruncationNotes(details) {
     notes.push(sheet
       ? `Лист «${SHEET_TITLE[sheet] ?? sheet}»: прочитаны не все столбцы, заполненные доходят до ${AMOUNT_FORMAT.format(total)}-го.`
       // Ключ без своей подписи называется как есть.
-      : `Сокращено при загрузке («${key}»): всего было ${AMOUNT_FORMAT.format(total)}.`)
+      : `${OTHER_TITLE[key] ?? `Сокращено при загрузке («${key}»)`}: всего было ${AMOUNT_FORMAT.format(total)}.`)
   }
   return notes
 }

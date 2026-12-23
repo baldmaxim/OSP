@@ -130,6 +130,13 @@ export const updateDetailsSql = (details) => `update public.counterparties c
                from unnest($1::uuid[], $2::text[]) as u(id, focus_details)
               where c.id = u.id and c.deleted_at is null
              returning c.id, (c.focus_details is not null) as ok`
+// Пакетный UPDATE того, что дописывает выгрузка, не попавшая в стандартный блок (reconcile.js, gaps): $1 id[], $2 ogrn[], $3 full_name[] (null —
+// значение не менять), $4 focus_data[] (JSON). Даты отчёта и времени загрузки в SET нет: отчёт карточки остаётся прежним.
+export const updateGapsSql = () => `update public.counterparties c
+                set focus_data = u.focus_data::jsonb, ogrn = coalesce(u.ogrn, c.ogrn), full_name = coalesce(u.full_name, c.full_name)
+               from unnest($1::uuid[], $2::text[], $3::text[], $4::text[]) as u(id, ogrn, full_name, focus_data)
+              where c.id = u.id and c.deleted_at is null
+             returning c.id, (c.focus_data is not null) as ok`
 // Ограничение размера расширенных сведений; прежний предел (20270405) — до миграции 20270410.
 const DETAILS_CONSTRAINT = 'counterparties_focus_details_shape'
 const DETAILS_OLD_LIMIT = 262144
@@ -670,8 +677,9 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       const hasDetails = kind === 'company' || parsed.rows.some((r) => r.details)
       const cards = await fetchCandidates(tx, matchableInns, job.reportDate, { details: hasDetails ? kind : null })
       const plan = reconcileRows({ rows: parsed.rows, reportDate: job.reportDate, cards, jobId: job.id, fileName: job.fileName, sheet: parsed.sheet, kind })
-      // Карточки пакета: целиком обновляемые (отчёт и сведения) и те, где пишутся одни сведения (отчёт новее файла или совпал). Блокируются вместе.
-      const ids = [...new Set([...plan.updates.map((u) => u.cardId), ...plan.detailsOnly.map((u) => u.cardId)])].sort()
+      // Карточки пакета: целиком обновляемые (отчёт и сведения) и те, где отчёт новее файла или совпал (пишутся сведения и пустые поля
+      // блока). Блокируются вместе.
+      const ids = [...new Set([...plan.updates, ...plan.detailsOnly, ...plan.gaps].map((u) => u.cardId))].sort()
       if (ids.length > 0) {
         // Строки карточек пакета — по порядку id, без ожидания: занято «Обменом справочников» — откат и повтор с задержкой,
         // иначе он, держа строку и ожидая записи в таблицу, и мы, держа таблицу и ожидая строку, заблокировали бы друг друга.
@@ -698,7 +706,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
         }
         if (written !== plan.updates.length) throw new Error('focusImport: записано не столько карточек, сколько решено')
         // Одни сведения: отчёт карточки не трогается (ни focus_data, ни дата, ни время загрузки, ни ОГРН с наименованием). Версия карточки (updated_at)
-        // сдвигается, как при любой правке, — вкладка перечитает отчёт.
+        // сдвигается, как при любой правке, — вкладка перечитает отчёт. Пустые поля блока дописываются отдельным UPDATE ниже.
         const detailsById = new Map(plan.detailsOnly.map((u) => [u.cardId, u]))
         let writtenDetails = 0
         for (const part of chunks([...detailsById.keys()].sort(), o.updateChunk)) {
@@ -707,6 +715,13 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
           writtenDetails += res.rowCount
         }
         if (writtenDetails !== plan.detailsOnly.length) throw new Error('focusImport: записано не столько сведений, сколько решено')
+        const gapsById = new Map(plan.gaps.map((u) => [u.cardId, u]))
+        for (const part of chunks([...gapsById.keys()].sort(), o.updateChunk)) {
+          const items = part.map((id) => gapsById.get(id))
+          const res = await tx.query(updateGapsSql(),
+            [part, items.map((u) => u.ogrn), items.map((u) => u.fullName), items.map((u) => JSON.stringify(u.focusData))])
+          if (res.rowCount !== part.length || res.rows.some((r) => r.ok !== true)) throw new Error('focusImport: запись пустых полей отчёта не подтверждена (RETURNING)')
+        }
       }
       const skips = plan.skips.slice(0, o.maxStoredSkips)
       const unknownColumns = unknownColumnsOf(parsed)

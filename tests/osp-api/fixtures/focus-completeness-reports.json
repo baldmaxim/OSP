@@ -141,9 +141,12 @@
     {
      "name": "МЕТКА-Сводка-владелец",
      "inn": "990004000275",
+     "ogrn": null,
      "sharePercent": 13.5,
+     "amountRub": null,
      "since": "2009-05-12",
-     "firstRecordAt": "2009-05-13"
+     "firstRecordAt": "2009-05-13",
+     "note": null
     }
    ],
    "okvedExtra": [
@@ -261,6 +264,9 @@
        "2025": 8100025
       }
      }
+    ],
+    "notes": [
+     "*Все суммы указаны в тысячах рублей."
     ]
    },
    "taxesPaid": {
@@ -445,7 +451,8 @@
      "endDate": "2009-06-07",
      "endReason": "МЕТКА-Лизинг-причина",
      "lessee": "МЕТКА-Лизинг-получатель",
-     "sublease": "МЕТКА-Лизинг-сублизинг"
+     "sublease": "МЕТКА-Лизинг-сублизинг",
+     "note": null
     }
    ],
    "licenses": [
@@ -460,7 +467,8 @@
      "activity": "МЕТКА-Лицензии-вид",
      "territory": "МЕТКА-Лицензии-территория",
      "addresses": "МЕТКА-Лицензии-адреса",
-     "other": "МЕТКА-Лицензии-другие"
+     "other": "МЕТКА-Лицензии-другие",
+     "note": null
     }
    ],
    "sro": [
@@ -478,7 +486,8 @@
      "rightNuclear": "МЕТКА-СРО-право атом",
      "obligations": "МЕТКА-СРО-обязательства",
      "damageFund": "МЕТКА-СРО-взнос вред",
-     "contractFund": "МЕТКА-СРО-взнос договор"
+     "contractFund": "МЕТКА-СРО-взнос договор",
+     "note": null
     }
    ],
    "ekg": {
@@ -488,7 +497,8 @@
     "ecology": 8100032,
     "staff": 8100033,
     "state": 8100034,
-    "sourceUrl": "https://ekg.example/metka-source"
+    "sourceUrl": "https://ekg.example/metka-source",
+    "note": null
    },
    "warnings": [],
    "truncated": {},
@@ -500,6 +510,7 @@
     "heads": "registry",
     "founders": "registry",
     "names.short": "registry",
+    "kpp": "registry",
     "lists": "registry",
     "codes.okpo": "registry",
     "codes.okato": "registry",
@@ -553,166 +564,199 @@
    "recordDates": [
     {
      "label": "Входит в списки",
+     "value": null,
      "since": "2009-03-20",
      "firstRecordAt": "2009-03-21"
     },
     {
      "label": "Полное наименование",
+     "value": null,
      "since": "2009-03-22",
      "firstRecordAt": "2009-03-23"
     },
     {
      "label": "Краткое наименование",
+     "value": null,
      "since": "2009-03-24",
      "firstRecordAt": "2009-03-25"
     },
     {
      "label": "Иностранное наименование",
+     "value": null,
      "since": "2009-03-26",
      "firstRecordAt": "2009-03-27"
     },
     {
      "label": "Статус",
+     "value": null,
      "since": "2009-03-28",
      "firstRecordAt": "2009-03-29"
     },
     {
      "label": "Реестр МСП",
+     "value": null,
      "since": "2009-03-30",
      "firstRecordAt": "2009-03-31"
     },
     {
      "label": "Среднесписочная числ.",
+     "value": null,
      "since": "2009-04-01",
      "firstRecordAt": "2009-04-02"
     },
     {
      "label": "Средняя заработная плата",
+     "value": null,
      "since": "2009-04-03",
      "firstRecordAt": "2009-04-04"
     },
     {
      "label": "ИНН",
+     "value": null,
      "since": "2009-04-05",
      "firstRecordAt": "2009-04-06"
     },
     {
      "label": "КПП",
+     "value": null,
      "since": "2009-04-07",
      "firstRecordAt": "2009-04-08"
     },
     {
      "label": "ОГРН",
+     "value": null,
      "since": "2009-04-09",
      "firstRecordAt": "2009-04-10"
     },
     {
      "label": "Дата регистрации",
+     "value": null,
      "since": "2009-04-12",
      "firstRecordAt": "2009-04-13"
     },
     {
      "label": "Дата ликвидации",
+     "value": null,
      "since": "2009-04-15",
      "firstRecordAt": "2009-04-16"
     },
     {
      "label": "Код регоргана",
+     "value": null,
      "since": "2009-04-19",
      "firstRecordAt": "2009-04-20"
     },
     {
      "label": "Код налог. органа",
+     "value": null,
      "since": "2009-04-21",
      "firstRecordAt": "2009-04-22"
     },
     {
      "label": "Дата пост. на учет",
+     "value": null,
      "since": "2009-04-24",
      "firstRecordAt": "2009-04-25"
     },
     {
      "label": "Сайты",
+     "value": null,
      "since": "2009-04-26",
      "firstRecordAt": "2009-04-27"
     },
     {
      "label": "Телефоны",
+     "value": null,
      "since": "2009-04-28",
      "firstRecordAt": "2009-04-29"
     },
     {
      "label": "Электронные почты",
+     "value": null,
      "since": "2009-04-30",
      "firstRecordAt": "2009-05-01"
     },
     {
      "label": "Основной вид деятельности",
+     "value": null,
      "since": "2009-05-04",
      "firstRecordAt": "2009-05-05"
     },
     {
      "label": "Дополнительный вид деятельности (заявительный)",
+     "value": null,
      "since": "2009-05-06",
      "firstRecordAt": "2009-05-07"
     },
     {
      "label": "Уставный капитал",
+     "value": null,
      "since": "2009-05-08",
      "firstRecordAt": "2009-05-09"
     },
     {
      "label": "ОКПО",
+     "value": null,
      "since": "2009-05-14",
      "firstRecordAt": "2009-05-15"
     },
     {
      "label": "Рег. номер СФР",
+     "value": null,
      "since": "2009-05-16",
      "firstRecordAt": "2009-05-17"
     },
     {
      "label": "ОКАТО",
+     "value": null,
      "since": "2009-05-18",
      "firstRecordAt": "2009-05-19"
     },
     {
      "label": "ОКТМО",
+     "value": null,
      "since": "2009-05-20",
      "firstRecordAt": "2009-05-21"
     },
     {
      "label": "ОКОПФ",
+     "value": null,
      "since": "2009-05-22",
      "firstRecordAt": "2009-05-23"
     },
     {
      "label": "ОКОГУ",
+     "value": null,
      "since": "2009-05-24",
      "firstRecordAt": "2009-05-25"
     },
     {
      "label": "ОКФС",
+     "value": null,
      "since": "2009-05-26",
      "firstRecordAt": "2009-05-27"
     },
     {
      "label": "Банковские счета",
+     "value": null,
      "since": "2009-05-28",
      "firstRecordAt": "2009-05-29"
     },
     {
      "label": "Банковские счета",
+     "value": null,
      "since": "2009-05-30",
      "firstRecordAt": "2009-05-31"
     },
     {
      "label": "Статистика",
+     "value": null,
      "since": "2009-06-01",
      "firstRecordAt": "2009-06-02"
     },
     {
      "label": "Маркеры",
+     "value": null,
      "since": "2009-06-03",
      "firstRecordAt": "2009-06-04"
     }
@@ -916,7 +960,9 @@
      "group": "МЕТКА-BC-группа",
      "note": null
     }
-   ]
+   ],
+   "kpp": "997701001",
+   "registryDates": {}
   }
  },
  "companyNewer": {
@@ -1031,9 +1077,12 @@
     {
      "name": "МЕТКА-Сводка-владелец",
      "inn": "990004000275",
+     "ogrn": null,
      "sharePercent": 13.5,
+     "amountRub": null,
      "since": "2009-05-12",
-     "firstRecordAt": "2009-05-13"
+     "firstRecordAt": "2009-05-13",
+     "note": null
     }
    ],
    "okvedExtra": [
@@ -1151,6 +1200,9 @@
        "2025": 8100025
       }
      }
+    ],
+    "notes": [
+     "*Все суммы указаны в тысячах рублей."
     ]
    },
    "taxesPaid": {
@@ -1335,7 +1387,8 @@
      "endDate": "2009-06-07",
      "endReason": "МЕТКА-Лизинг-причина",
      "lessee": "МЕТКА-Лизинг-получатель",
-     "sublease": "МЕТКА-Лизинг-сублизинг"
+     "sublease": "МЕТКА-Лизинг-сублизинг",
+     "note": null
     }
    ],
    "licenses": [
@@ -1350,7 +1403,8 @@
      "activity": "МЕТКА-Лицензии-вид",
      "territory": "МЕТКА-Лицензии-территория",
      "addresses": "МЕТКА-Лицензии-адреса",
-     "other": "МЕТКА-Лицензии-другие"
+     "other": "МЕТКА-Лицензии-другие",
+     "note": null
     }
    ],
    "sro": [
@@ -1368,7 +1422,8 @@
      "rightNuclear": "МЕТКА-СРО-право атом",
      "obligations": "МЕТКА-СРО-обязательства",
      "damageFund": "МЕТКА-СРО-взнос вред",
-     "contractFund": "МЕТКА-СРО-взнос договор"
+     "contractFund": "МЕТКА-СРО-взнос договор",
+     "note": null
     }
    ],
    "ekg": {
@@ -1378,7 +1433,8 @@
     "ecology": 8100032,
     "staff": 8100033,
     "state": 8100034,
-    "sourceUrl": "https://ekg.example/metka-source"
+    "sourceUrl": "https://ekg.example/metka-source",
+    "note": null
    },
    "warnings": [],
    "truncated": {},
@@ -1390,6 +1446,7 @@
     "heads": "company",
     "founders": "company",
     "names.short": "company",
+    "kpp": "company",
     "lists": "company",
     "codes.okpo": "company",
     "codes.okato": "company",
@@ -1443,166 +1500,199 @@
    "recordDates": [
     {
      "label": "Входит в списки",
+     "value": null,
      "since": "2009-03-20",
      "firstRecordAt": "2009-03-21"
     },
     {
      "label": "Полное наименование",
+     "value": null,
      "since": "2009-03-22",
      "firstRecordAt": "2009-03-23"
     },
     {
      "label": "Краткое наименование",
+     "value": null,
      "since": "2009-03-24",
      "firstRecordAt": "2009-03-25"
     },
     {
      "label": "Иностранное наименование",
+     "value": null,
      "since": "2009-03-26",
      "firstRecordAt": "2009-03-27"
     },
     {
      "label": "Статус",
+     "value": null,
      "since": "2009-03-28",
      "firstRecordAt": "2009-03-29"
     },
     {
      "label": "Реестр МСП",
+     "value": null,
      "since": "2009-03-30",
      "firstRecordAt": "2009-03-31"
     },
     {
      "label": "Среднесписочная числ.",
+     "value": null,
      "since": "2009-04-01",
      "firstRecordAt": "2009-04-02"
     },
     {
      "label": "Средняя заработная плата",
+     "value": null,
      "since": "2009-04-03",
      "firstRecordAt": "2009-04-04"
     },
     {
      "label": "ИНН",
+     "value": null,
      "since": "2009-04-05",
      "firstRecordAt": "2009-04-06"
     },
     {
      "label": "КПП",
+     "value": null,
      "since": "2009-04-07",
      "firstRecordAt": "2009-04-08"
     },
     {
      "label": "ОГРН",
+     "value": null,
      "since": "2009-04-09",
      "firstRecordAt": "2009-04-10"
     },
     {
      "label": "Дата регистрации",
+     "value": null,
      "since": "2009-04-12",
      "firstRecordAt": "2009-04-13"
     },
     {
      "label": "Дата ликвидации",
+     "value": null,
      "since": "2009-04-15",
      "firstRecordAt": "2009-04-16"
     },
     {
      "label": "Код регоргана",
+     "value": null,
      "since": "2009-04-19",
      "firstRecordAt": "2009-04-20"
     },
     {
      "label": "Код налог. органа",
+     "value": null,
      "since": "2009-04-21",
      "firstRecordAt": "2009-04-22"
     },
     {
      "label": "Дата пост. на учет",
+     "value": null,
      "since": "2009-04-24",
      "firstRecordAt": "2009-04-25"
     },
     {
      "label": "Сайты",
+     "value": null,
      "since": "2009-04-26",
      "firstRecordAt": "2009-04-27"
     },
     {
      "label": "Телефоны",
+     "value": null,
      "since": "2009-04-28",
      "firstRecordAt": "2009-04-29"
     },
     {
      "label": "Электронные почты",
+     "value": null,
      "since": "2009-04-30",
      "firstRecordAt": "2009-05-01"
     },
     {
      "label": "Основной вид деятельности",
+     "value": null,
      "since": "2009-05-04",
      "firstRecordAt": "2009-05-05"
     },
     {
      "label": "Дополнительный вид деятельности (заявительный)",
+     "value": null,
      "since": "2009-05-06",
      "firstRecordAt": "2009-05-07"
     },
     {
      "label": "Уставный капитал",
+     "value": null,
      "since": "2009-05-08",
      "firstRecordAt": "2009-05-09"
     },
     {
      "label": "ОКПО",
+     "value": null,
      "since": "2009-05-14",
      "firstRecordAt": "2009-05-15"
     },
     {
      "label": "Рег. номер СФР",
+     "value": null,
      "since": "2009-05-16",
      "firstRecordAt": "2009-05-17"
     },
     {
      "label": "ОКАТО",
+     "value": null,
      "since": "2009-05-18",
      "firstRecordAt": "2009-05-19"
     },
     {
      "label": "ОКТМО",
+     "value": null,
      "since": "2009-05-20",
      "firstRecordAt": "2009-05-21"
     },
     {
      "label": "ОКОПФ",
+     "value": null,
      "since": "2009-05-22",
      "firstRecordAt": "2009-05-23"
     },
     {
      "label": "ОКОГУ",
+     "value": null,
      "since": "2009-05-24",
      "firstRecordAt": "2009-05-25"
     },
     {
      "label": "ОКФС",
+     "value": null,
      "since": "2009-05-26",
      "firstRecordAt": "2009-05-27"
     },
     {
      "label": "Банковские счета",
+     "value": null,
      "since": "2009-05-28",
      "firstRecordAt": "2009-05-29"
     },
     {
      "label": "Банковские счета",
+     "value": null,
      "since": "2009-05-30",
      "firstRecordAt": "2009-05-31"
     },
     {
      "label": "Статистика",
+     "value": null,
      "since": "2009-06-01",
      "firstRecordAt": "2009-06-02"
     },
     {
      "label": "Маркеры",
+     "value": null,
      "since": "2009-06-03",
      "firstRecordAt": "2009-06-04"
     }
@@ -1806,7 +1896,9 @@
      "group": "МЕТКА-BC-группа",
      "note": null
     }
-   ]
+   ],
+   "kpp": "997701001",
+   "registryDates": {}
   }
  }
 }

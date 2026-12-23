@@ -89,52 +89,177 @@ describe('полнота «Контур.Фокуса»: обе выгрузки 
     if (stand) fs.rmSync(stand.tmp, { recursive: true, force: true })
   })
 
-  async function upload(bytes, reportDate, name) {
+  async function upload(bytes, reportDate, kind) {
     const owner = { type: 'apiKey', id: keyId }
+    const name = kind === 'registry' ? `Мои_контрагенты-${reportDate}.xlsx` : `Полнота-1990000001011-${reportDate}.xlsx`
     const { jobId } = await focus.enqueue({ owner, idempotencyKey: null, fileName: name, reportDate, bytes, sha256: sha(bytes) })
     await focus.worker.tick()
     const job = await focus.getJob({ owner, jobId })
     assert.equal(job.status, 'succeeded', JSON.stringify(job))
-    assert.deepEqual([job.result.rows, job.result.warned, job.result.unknownColumns, job.result.missingOptional], [1, undefined, undefined, []])
+    assert.equal(job.result.rows, 1)
     return job.result
   }
 
-  // Карточка сценария (своя, с ИНН и КПП книг: КПП импорт в карточку не пишет, а только сверяет) → обе загрузки → ответ.
-  async function run(index, { dates, order }) {
-    const innBody = `99000${String(1001 + index)}`
-    const books = { registry: fullRegistryBook({ innBody }), company: fullCompanyBook({ innBody }) }
+  // Своя карточка на каждый прогон, с ИНН и КПП книг (КПП импорт в карточку не пишет, а только сверяет).
+  let cards = 0
+  const nextInnBody = () => `99000${String(1001 + cards++)}`
+  async function newCard(inn) {
     const [card] = await q(`insert into public.counterparties (name, inn, kpp, status) values ('ООО «Полнота»', $1, $2, 'active') returning id`,
-      [books.registry.inn, COMPANY_KPP])
-    for (const kind of order) {
-      await upload(books[kind].book, DATES[dates][kind], kind === 'registry' ? `Мои_контрагенты-${DATES[dates][kind]}.xlsx` : `Полнота-1990000001011-${DATES[dates][kind]}.xlsx`)
-    }
-    const answer = await data.focus(card.id)
+      [inn, COMPANY_KPP])
+    return card.id
+  }
+  async function reportOf(cardId) {
+    const answer = await data.focus(cardId)
     assert.equal(answer.state, 'ready')
-    return { books, report: answer.report }
+    return answer.report
+  }
+
+  // Обе загрузки в свою карточку → книги, итоги заданий и ответ. registry и company — параметры конструктора книг.
+  async function run({ dates, order }, { registry = {}, company = {} } = {}) {
+    const innBody = nextInnBody()
+    const books = { registry: fullRegistryBook({ innBody, ...registry }), company: fullCompanyBook({ innBody, ...company }) }
+    const cardId = await newCard(books.registry.inn)
+    const results = []
+    for (const kind of order) results.push(await upload(books[kind].book, DATES[dates][kind], kind))
+    return { books, results, report: await reportOf(cardId) }
+  }
+
+  // Ответ без того, что меняется от прогона к прогону (ИНН карточки, время загрузки): для сравнения порядков и с фикстурой.
+  const stable = (report) => ({ ...report, source: { ...report.source, importedAt: '2026-12-20T00:00:00.000Z' }, company: { ...report.company, inn: '123456789012' } })
+
+  // Метка может отсутствовать только из-за пересечения полей: overlap — столбцы реестра, поле которых есть со значением в карточке компании
+  // (она новее или той же даты); summaryAllowed — метки «Сводки», поле которых есть со значением в более новом реестре.
+  function assertComplete({ books, report }, dates, { overlap = REGISTRY_OVERLAP, summaryAllowed = (m) => !SUMMARY_ONLY.includes(m.value) } = {}) {
+    const lostRegistry = missingMarkers(books.registry.markers, report)
+    const lostCompany = missingMarkers(books.company.markers, report)
+    if (dates === 'registryNewer') {
+      assert.deepEqual(lostRegistry, [], 'реестр новее: его метки видны все')
+      assert.deepEqual(lostCompany.filter((m) => m.where !== COMPANY_OVERLAP_SHEET || !summaryAllowed(m)), [], 'метки карточки компании, которых нет в реестре')
+    } else {
+      assert.deepEqual(lostCompany, [], 'карточка компании новее или той же даты: её метки видны все')
+      assert.deepEqual(lostRegistry.filter((m) => !overlap.has(m.where)), [], 'поля реестра без пары в карточке компании')
+    }
+  }
+
+  // Один сценарий в обоих порядках: полнота и один и тот же ответ.
+  async function bothOrders(dates, options, rules) {
+    const answers = []
+    for (const order of [['registry', 'company'], ['company', 'registry']]) {
+      const got = await run({ dates, order }, options)
+      assert.ok(got.books.registry.markers.length > 50 && got.books.company.markers.length > 80, 'книги действительно помечены')
+      try {
+        assertComplete(got, dates, rules)
+      } catch (err) {
+        err.message = `${ORDER_TEXT[order]}: ${err.message}`
+        throw err
+      }
+      answers.push(stable(got.report))
+    }
+    assert.deepEqual(comparable(answers[1]), comparable(answers[0]), 'порядок загрузки на ответ не влияет')
   }
 
   for (const [index, scenario] of SCENARIOS.entries()) {
     it(`${ORDER_TEXT[scenario.order]}, ${DATES_TEXT[scenario.dates]}: все метки обеих книг в ответе (кроме полей, где побеждает другая часть)`, async () => {
-      const { books, report } = await run(index, scenario)
-      assert.ok(books.registry.markers.length > 150 && books.company.markers.length > 200, 'книги действительно помечены')
-      assert.deepEqual([report.details.warnings, report.details.truncated], [[], {}])
-      const lostRegistry = missingMarkers(books.registry.markers, report)
-      const lostCompany = missingMarkers(books.company.markers, report)
-      if (scenario.dates === 'registryNewer') {
-        assert.deepEqual(lostRegistry, [], 'реестр новее: его метки видны все')
-        assert.deepEqual(lostCompany.filter((m) => m.where !== COMPANY_OVERLAP_SHEET), [], 'листы карточки компании есть только у неё')
-        assert.deepEqual(lostCompany.filter((m) => SUMMARY_ONLY.includes(m.value)), [], 'поля «Сводки», которых нет в реестре')
-      } else {
-        assert.deepEqual(lostCompany, [], 'карточка компании новее или той же даты: её метки видны все')
-        assert.deepEqual(lostRegistry.filter((m) => !REGISTRY_OVERLAP.has(m.where)), [], 'поля реестра без пары в карточке компании')
-      }
+      const got = await run(scenario)
+      assert.ok(got.books.registry.markers.length > 150 && got.books.company.markers.length > 200, 'книги действительно помечены')
+      assert.deepEqual([got.report.details.warnings, got.report.details.truncated], [[], {}])
+      for (const result of got.results) assert.deepEqual([result.warned, result.unknownColumns, result.missingOptional], [undefined, undefined, []])
+      assertComplete(got, scenario.dates)
       // Порядок загрузки на ответ не влияет.
       const key = scenario.dates
-      const stable = { ...report, source: { ...report.source, importedAt: '2026-12-20T00:00:00.000Z' }, company: { ...report.company, inn: '123456789012' } }
-      if (reports[key]) assert.deepEqual(comparable(stable), comparable(reports[key]))
-      else reports[key] = stable
+      if (reports[key]) assert.deepEqual(comparable(stable(got.report)), comparable(reports[key]))
+      else reports[key] = stable(got.report)
     })
   }
+
+  // ── Неполные файлы: «выгрузка обновляет только то, что в ней есть» ─────────────────────────────────────
+  // Карточка компании без листов «Финансы» и «Арбитраж» и без строки МСП: этих полей реестра она не заменяет.
+  const PARTIAL_COMPANY = { omitSheets: ['finance', 'plaintiff', 'defendant'], omitFields: ['Реестр МСП'] }
+  const PARTIAL_OVERLAP = new Set([...REGISTRY_OVERLAP].filter((c) => !['K', 'Y', 'Z', 'AA', 'AB', 'AE', 'AF', 'AG', 'AH'].includes(c)))
+  // Реестр без необязательных столбцов из пересечения: остаются обязательные «Статус» и «Автоматическая проверка».
+  const BARE_REGISTRY = { omit: [...REGISTRY_OVERLAP].filter((c) => c !== 'F' && c !== 'BD') }
+
+  for (const dates of Object.keys(DATES)) {
+    it(`карточка компании без листов «Финансы», «Арбитраж» и строки МСП и реестр, ${DATES_TEXT[dates]}: из реестра ничего не пропадает`, async () => {
+      await bothOrders(dates, { company: PARTIAL_COMPANY }, { overlap: PARTIAL_OVERLAP })
+    })
+
+    it(`реестр без необязательных столбцов и карточка компании, ${DATES_TEXT[dates]}: из карточки компании ничего не пропадает`, async () => {
+      await bothOrders(dates, { registry: BARE_REGISTRY }, {
+        overlap: new Set(['F', 'BD']), summaryAllowed: (m) => ['МЕТКА-Сводка-статус', 'МЕТКА-Сводка-маркер'].includes(m.value),
+      })
+    })
+  }
+
+  // Отчёт, записанный прежней версией разбора реестра: стандартный блок без source.kind и без расширенных сведений.
+  const V1_STANDARD = ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'T', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'BD', 'BE']
+  for (const [title, company, overlap] of [['полная', {}, REGISTRY_OVERLAP], ['без «Финансов», «Арбитража» и МСП', PARTIAL_COMPANY, PARTIAL_OVERLAP]]) {
+    for (const dates of ['companyNewer', 'sameDate']) {
+      it(`реестр прежней версии, потом карточка компании (${title}), ${DATES_TEXT[dates]}: стандартный блок реестра не теряется`, async () => {
+        const innBody = nextInnBody()
+        const books = { registry: fullRegistryBook({ innBody }), company: fullCompanyBook({ innBody, ...company }) }
+        const cardId = await newCard(books.registry.inn)
+        await upload(books.registry.book, DATES[dates].registry, 'registry')
+        await q(`update public.counterparties set focus_details = null,
+          focus_data = jsonb_set(focus_data, '{source}', (focus_data -> 'source') - array['kind', 'kept', 'keptFrom', 'absent']) where id = $1`, [cardId])
+        await upload(books.company.book, DATES[dates].company, 'company')
+        const report = await reportOf(cardId)
+        assert.deepEqual(missingMarkers(books.company.markers, report), [])
+        const standard = books.registry.markers.filter((m) => V1_STANDARD.includes(m.where))
+        assert.deepEqual(missingMarkers(standard, report).filter((m) => !overlap.has(m.where)), [], 'поля прежнего отчёта, которых нет в карточке компании')
+      })
+    }
+  }
+
+  // ── Особые формы ячеек ────────────────────────────────────────────────────────────────────────────────
+  async function single(kind, options) {
+    const innBody = nextInnBody()
+    const made = kind === 'registry' ? fullRegistryBook({ innBody, ...options }) : fullCompanyBook({ innBody, ...options })
+    const cardId = await newCard(made.inn)
+    const result = await upload(made.book, NEWER, kind)
+    const report = await reportOf(cardId)
+    return { made, result, report, lost: missingMarkers(made.markers, report) }
+  }
+
+  it('два значения у полей «Сводки» с одним значением: видны оба', async () => {
+    const { lost, report } = await single('company', { extraValues: true })
+    assert.deepEqual(lost, [])
+    assert.ok(report.details.recordDates.filter((r) => r.value?.includes('второе')).length >= 10)
+  })
+
+  it('текст вместо даты и числа («Бессрочно») и дробный балл: значения видны, о каждом — замечание', async () => {
+    const { lost, report, result } = await single('company', { textDates: true })
+    assert.deepEqual(lost, [])
+    assert.equal(report.details.ekg.score, 87.5)
+    assert.equal(result.warned, 1)
+    assert.ok(report.details.warnings.length >= 8, JSON.stringify(report.details.warnings))
+  })
+
+  it('связи без пустых строк и перечень названий без реквизитов: каждая строка — своя запись', async () => {
+    const { lost, report } = await single('registry', { compact: true })
+    assert.deepEqual(lost, [])
+    assert.deepEqual(report.details.shares.map((x) => [x.name, x.inn === null]),
+      [['МЕТКА-R-имя-1', false], ['МЕТКА-R-имя-2', false], ['МЕТКА-R-без реквизитов-1', true], ['МЕТКА-R-без реквизитов-2', true]])
+  })
+
+  it('задолженность по налогам за 72 месяца: видны все периоды и значения', async () => {
+    const { lost, report } = await single('company', { debtMonths: 72 })
+    assert.deepEqual(lost, [])
+    assert.equal(report.details.taxDebts.periods.length, 72)
+    assert.deepEqual(report.details.truncated, {})
+  })
+
+  it('переименованный столбец листа: пропавшее значение названо замечаниями', async () => {
+    const { lost, report, result } = await single('company', { renamed: { 'Статус': 'Состояние' } })
+    assert.deepEqual(lost.map((m) => m.value), ['МЕТКА-Лицензии-статус'])
+    assert.deepEqual(report.details.warnings, ['Лист «Лицензии»: незнакомый столбец «Состояние»', 'Лист «Лицензии»: не найден столбец «Статус»'])
+    assert.equal(result.warned, 1)
+  })
+
+  // Нечитаемое значение «Сводки» не стирает то, что известно из реестра.
+  it('текст вместо даты, капитала и численности в карточке компании поверх реестра: значения реестра остаются', async () => {
+    await bothOrders('companyNewer', { company: { textDates: true } }, { overlap: new Set([...REGISTRY_OVERLAP].filter((c) => !['G', 'L', 'T'].includes(c))) })
+  })
 
   // Две книги сценариев различаются только ИНН карточки и строкой реестра: для сравнения порядков ИНН книг убирается.
   function comparable(report) {

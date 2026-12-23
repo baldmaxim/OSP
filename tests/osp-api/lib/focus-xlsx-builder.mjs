@@ -505,8 +505,9 @@ function marking({ firstDay = 0, firstNumber = 7_100_000 } = {}) {
 }
 
 // Реестр «Мои контрагенты»: одна компания, все 59 столбцов. ИНН, КПП и ОГРН по умолчанию те же, что у fullCompanyBook: обе книги можно
-// загрузить в одну карточку.
-export function fullRegistryBook({ innBody = '990000101', kpp = COMPANY_KPP, ogrn = COMPANY_OGRN } = {}) {
+// загрузить в одну карточку. omit — столбцы, которых в файле нет (и их меток); compact — связи без пустых строк между участниками и с
+// перечнем названий без реквизитов.
+export function fullRegistryBook({ innBody = '990000101', kpp = COMPANY_KPP, ogrn = COMPANY_OGRN, omit = [], compact = false } = {}) {
   const { markers, mark, date, dmy, next } = marking()
   const inn = fakeInn10(innBody)
   const row = {}
@@ -515,7 +516,18 @@ export function fullRegistryBook({ innBody = '990000101', kpp = COMPANY_KPP, ogr
   const money = (col, thousands) => { const v = next(); mark(col, thousands ? v * 1000 : v); return num(v) }
   const count = (col) => num(mark(col, next()))
   let party = 0
+  const compactRelation = (col) => {
+    const parties = [1, 2].map((i) => {
+      party++
+      const partyInn = mark(col, fakeInn10(`99000${String(3000 + party)}`))
+      const share = mark(col, party + 0.5)
+      return `${mark(col, `МЕТКА-${col}-имя-${i}`)}, ИНН ${partyInn}\n~${String(share).replace('.', ',')}%, ${dmy(date(col))}`
+    })
+    // Перечень без реквизитов отдельным блоком: по записи на строку.
+    return text([`${mark(col, `МЕТКА-${col}-группа`)}:`, ...parties, '', mark(col, `МЕТКА-${col}-без реквизитов-1`), mark(col, `МЕТКА-${col}-без реквизитов-2`)].join('\n'))
+  }
   const relation = (col) => {
+    if (compact) return compactRelation(col)
     party++
     const partyInn = mark(col, fakeInn10(`99000${String(3000 + party)}`))
     const partyOgrn = mark(col, fakeOgrn13(`19900000${String(3000 + party)}`))
@@ -568,11 +580,18 @@ export function fullRegistryBook({ innBody = '990000101', kpp = COMPANY_KPP, ogr
   row.BE = lines('BE', 2)
   row.BF = lines('BF', 3)
   row.BG = text(`${mark('BG', 'МЕТКА-BG-раздел')}:\n${mark('BG', 'МЕТКА-BG-список')}`)
-  return { book: focusBook([row]), row, markers, inn, kpp, ogrn }
+  for (const col of omit) delete row[col]
+  const headers = Object.fromEntries(omit.map((col) => [col, null]))
+  return { book: focusBook([row], { headers }), row, markers: markers.filter((m) => !omit.includes(m.where)), inn, kpp, ogrn }
 }
 
 // Карточка компании: все поля «Сводки» с обеими датами и все столбцы всех остальных листов.
-export function fullCompanyBook({ innBody = '990000101' } = {}) {
+//   omitSheets — листы, которых в книге нет (ключи COMPANY_SHEET_NAMES), и omitFields — поля «Сводки», которых нет (подписи): без них и меток;
+//   extraValues — по второму значению у полей «Сводки» с одним значением;
+//   textDates — вместо дат и чисел в ячейках текст («Бессрочно»), дробный балл ЭКГ;
+//   debtMonths — задолженность по налогам на столько месяцев подряд;
+//   renamed — переименованные заголовки листа лицензий: { 'Статус': 'Состояние' }.
+export function fullCompanyBook({ innBody = '990000101', omitSheets = [], omitFields = [], extraValues = false, textDates = false, debtMonths = null, renamed = {} } = {}) {
   const { markers, mark, date, dmy, next } = marking({ firstDay: 3000, firstNumber: 8_100_000 })
   const inn = fakeInn10(innBody)
   const t = (where, name) => mark(where, `МЕТКА-${where}-${name}`)
@@ -587,9 +606,9 @@ export function fullCompanyBook({ innBody = '990000101' } = {}) {
   const founderInn = mark(S, fakeInn10('990000401'))
   const founderOgrn = mark(S, fakeOgrn13('199000000401'))
   const ownerInn = mark(S, partyInn(2))
-  const staffCount = n(S)
-  const salary = n(S)
-  const capital = n(S)
+  const staffCount = textDates ? null : n(S)
+  const salary = textDates ? null : n(S)
+  const capital = textDates ? null : n(S)
   const founderAmount = n(S)
   const fields = [
     field('Входит в списки', t(S, 'список')),
@@ -598,24 +617,24 @@ export function fullCompanyBook({ innBody = '990000101' } = {}) {
     field('Иностранное наименование', t(S, 'foreign')),
     field('Статус', t(S, 'статус')),
     field('Реестр МСП', t(S, 'мсп')),
-    field('Среднесписочная числ.', `за 2021: ${staffCount}`),
-    field('Средняя заработная плата', `за 2021: ${salary} руб.`),
+    field('Среднесписочная числ.', textDates ? t(S, 'численность текстом') : `за 2021: ${staffCount}`),
+    field('Средняя заработная плата', textDates ? t(S, 'зарплата текстом') : `за 2021: ${salary} руб.`),
     field('ИНН', mark(S, inn)),
     field('КПП', mark(S, COMPANY_KPP)),
     field('ОГРН', mark(S, COMPANY_OGRN)),
-    field('Дата регистрации', dayText()),
+    field('Дата регистрации', textDates ? t(S, 'дата текстом') : dayText()),
     field('Дата ликвидации', dayText()),
     field('Юр. адрес', t(S, 'адрес')),
     field('Код регоргана', t(S, 'регорган')),
     field('Код налог. органа', t(S, 'налорган')),
-    field('Дата пост. на учет', dayText()),
+    field('Дата пост. на учет', textDates ? t(S, 'постановка текстом') : dayText()),
     field('Сайты', t(S, 'сайт')),
     field('Телефоны', t(S, 'телефон')),
     field('Электронные почты', t(S, 'почта')),
     field('Генеральный директор', `${t(S, 'руководитель')}, ИНН ${headInn}`),
     field('Основной вид деятельности', `${mark(S, '41.20')} ${t(S, 'оквэд')}`),
     field('Дополнительный вид деятельности (заявительный)', `${mark(S, '43.11')} ${t(S, 'допоквэд')}`),
-    field('Уставный капитал', `${capital} руб.`),
+    field('Уставный капитал', textDates ? t(S, 'капитал текстом') : `${capital} руб.`),
     field('Учредители и участники', `${t(S, 'учредитель')}, ИНН ${founderInn}, ОГРН ${founderOgrn}, ${mark(S, 12.5).toString().replace('.', ',')}%, ${founderAmount} руб.`),
     field('Конечные владельцы', `${t(S, 'владелец')}, ИНН: ${ownerInn}, ~${mark(S, 13.5).toString().replace('.', ',')}%`),
     ...['ОКПО', 'Рег. номер СФР', 'ОКАТО', 'ОКТМО', 'ОКОПФ', 'ОКОГУ', 'ОКФС'].map((label) => field(label, t(S, label))),
@@ -623,6 +642,11 @@ export function fullCompanyBook({ innBody = '990000101' } = {}) {
     field('Статистика', t(S, 'статистика')),
     field('Маркеры', t(S, 'маркер')),
   ]
+  if (extraValues) {
+    const second = ['Полное наименование', 'Краткое наименование', 'Иностранное наименование', 'Статус', 'Реестр МСП', 'Юр. адрес', 'Уставный капитал',
+      'Дата регистрации', 'ОКПО', 'Основной вид деятельности', 'Код налог. органа']
+    for (const [label, values] of fields) if (second.includes(label)) values.push(field(label, t(S, `второе ${label}`))[1][0])
+  }
 
   const arbitration = (role) => {
     const where = `Арбитраж ${role}`
@@ -663,9 +687,10 @@ export function fullCompanyBook({ innBody = '990000101' } = {}) {
   const taxesPaid = table(paid, [2019, 2020], [n(paid), n(paid)])
   mark(paid, 2019)
   mark(paid, 2020)
-  const taxDebts = table(debts, ['мар. 2022', 'сен. 2023'], [n(debts), n(debts)])
-  mark(debts, '2022-03')
-  mark(debts, '2023-09')
+  const MONTHS = ['янв.', 'фев.', 'мар.', 'апр.', 'май', 'июн.', 'июл.', 'авг.', 'сен.', 'окт.', 'ноя.', 'дек.']
+  const months = debtMonths === null ? [[2022, 3], [2023, 9]] : Array.from({ length: debtMonths }, (_, i) => [2019 + Math.floor(i / 12), (i % 12) + 1])
+  const taxDebts = table(debts, months.map(([y, m]) => `${MONTHS[m - 1]} ${y}`), months.map(() => n(debts)))
+  for (const [y, m] of months) mark(debts, `${y}-${String(m).padStart(2, '0')}`)
   const taxBurden = tableSheetRows([burden, 2018, 2019], [[t(burden, 'строка'), t(burden, '2018'), t(burden, '2019')]])
 
   const sheetRow = (head, cells) => [head.map(text), cells]
@@ -675,13 +700,13 @@ export function fullCompanyBook({ innBody = '990000101' } = {}) {
   const leasing = sheetRow(
     ['Номер договора', 'Лизингодатель', 'Лизингополучатель', 'Дата начала действия договора лизинга', 'Планируемая дата окончания действия договора лизинга',
       'Предмет лизинга', 'Статуc', 'Дата завершения', 'Причина завершения', 'Признак сублизинга'],
-    [textCell(L, 'номер'), textCell(L, 'лизингодатель'), textCell(L, 'получатель'), dateCell(L), dateCell(L), textCell(L, 'предмет'),
-      textCell(L, 'статус'), dateCell(L), textCell(L, 'причина'), textCell(L, 'сублизинг')])
+    [textCell(L, 'номер'), textCell(L, 'лизингодатель'), textCell(L, 'получатель'), dateCell(L), textDates ? textCell(L, 'бессрочно') : dateCell(L),
+      textCell(L, 'предмет'), textCell(L, 'статус'), dateCell(L), textCell(L, 'причина'), textCell(L, 'сублизинг')])
   const C = 'Лицензии'
   const licenses = sheetRow(
     ['Источник (по данным на)', '№', 'Дата регистрации', 'Дата начала действия', 'Дата окончания действия', 'Статус', 'Лицензирующий орган',
-      'Вид деятельности', 'Территория', 'Адреса', 'Другие данные'],
-    [textCell(C, 'источник'), textCell(C, 'номер'), dateCell(C), dateCell(C), dateCell(C), textCell(C, 'статус'), textCell(C, 'орган'),
+      'Вид деятельности', 'Территория', 'Адреса', 'Другие данные'].map((title) => renamed[title] ?? title),
+    [textCell(C, 'источник'), textCell(C, 'номер'), dateCell(C), dateCell(C), textDates ? textCell(C, 'бессрочно') : dateCell(C), textCell(C, 'статус'), textCell(C, 'орган'),
       textCell(C, 'вид'), textCell(C, 'территория'), textCell(C, 'адреса'), textCell(C, 'другие')])
   const R = 'СРО'
   const sro = sheetRow(
@@ -689,16 +714,24 @@ export function fullCompanyBook({ innBody = '990000101' } = {}) {
       'Право в отношении объектов кап. строительства', 'Право в отношении особо опасных, тех. сложных и уник. объектов кап. строительства',
       'Право в отношении объектов использования атомной энергии', 'Ответственность', 'Обязательства', 'Размер взноса в комп. фонд возмещения вреда:',
       'Размер взноса в комп. фонд обеспечения договорных обязательств:'],
-    [textCell(R, 'номер'), textCell(R, 'наименование'), textCell(R, 'членство'), textCell(R, 'статус сро'), dateCell(R), dateCell(R),
+    [textCell(R, 'номер'), textCell(R, 'наименование'), textCell(R, 'членство'), textCell(R, 'статус сро'), dateCell(R), textDates ? textCell(R, 'бессрочно') : dateCell(R),
       textCell(R, 'основание'), textCell(R, 'право кап'), textCell(R, 'право опасные'), textCell(R, 'право атом'), textCell(R, 'ответственность'),
       textCell(R, 'обязательства'), textCell(R, 'взнос вред'), textCell(R, 'взнос договор')])
   const E = 'ЭКГ'
   const ekg = sheetRow(
     ['Оценка', 'Статус', 'Итоговый балл', 'Экология', 'Кадры', 'Государство', 'Подробнее'],
-    [textCell(E, 'оценка'), textCell(E, 'статус'), num(n(E)), num(n(E)), num(n(E)), num(n(E)), text('Ссылка на первоисточник')])
+    [textCell(E, 'оценка'), textCell(E, 'статус'), num(textDates ? mark(E, 87.5) : n(E)), textDates ? textCell(E, 'без оценки') : num(n(E)), num(n(E)), num(n(E)),
+      text('Ссылка на первоисточник')])
   const sourceUrl = mark(E, 'https://ekg.example/metka-source')
 
   const sheets = { plaintiff: arbitration('истец'), defendant: arbitration('ответчик'), leasing, finance, taxesPaid, taxDebts, taxBurden, licenses, ekg, sro }
-  const book = focusCompanyBook({ fields, sheets, sheetLinks: { ekg: [{ ref: 'G2', target: sourceUrl }] } })
-  return { book, markers, inn, ogrn: COMPANY_OGRN, dmy }
+  for (const key of omitSheets) sheets[key] = null
+  const sheetWhere = { finance: F, plaintiff: 'Арбитраж истец', defendant: 'Арбитраж ответчик', leasing: L, taxesPaid: paid, taxDebts: debts, taxBurden: burden, licenses: C, ekg: E, sro: R }
+  const dropped = new Set(omitSheets.map((key) => sheetWhere[key]))
+  // Метки убранных полей «Сводки»: значения и даты их строк.
+  const removed = fields.filter(([label]) => omitFields.includes(label)).flatMap(([, values]) => values)
+  const inRemoved = ({ value }) => removed.some((v) => v.since === value || v.first === value || String(v.text).includes(String(value)))
+  const kept = fields.filter(([label]) => !omitFields.includes(label))
+  const book = focusCompanyBook({ fields: kept, sheets, sheetLinks: { ekg: [{ ref: 'G2', target: sourceUrl }] } })
+  return { book, markers: markers.filter((m) => !dropped.has(m.where) && !(m.where === S && inRemoved(m))), inn, ogrn: COMPANY_OGRN, dmy }
 }

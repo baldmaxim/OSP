@@ -169,7 +169,7 @@ function parseOkved(line) {
 
 const STAFF_YEAR_LINE = /^за\s+(\d{4})\s*(?:г\.?|год)?\s*:\s*(.+)$/i
 
-function parseStaff(staffGroups, salaryGroups, ctx, warnField) {
+function parseStaff(staffGroups, salaryGroups, ctx, unrecognized) {
   const byYear = new Map()
   const entry = (year) => {
     if (!byYear.has(year)) byYear.set(year, { year, headcount: null, avgSalaryRub: null })
@@ -180,7 +180,7 @@ function parseStaff(staffGroups, salaryGroups, ctx, warnField) {
       for (const line of linesOf(item.b, ctx)) {
         const m = STAFF_YEAR_LINE.exec(line)
         const n = m ? countOf({ kind: 'text', text: m[2].replace(/[ \u00a0\u202f]/g, '') }) : null
-        if (n === null) { warnField('Среднесписочная числ.', item.n); continue }
+        if (n === null) { unrecognized('Среднесписочная числ.', item, line, 'staff'); continue }
         entry(Number(m[1])).headcount = n
       }
     }
@@ -191,7 +191,7 @@ function parseStaff(staffGroups, salaryGroups, ctx, warnField) {
         const m = STAFF_YEAR_LINE.exec(line)
         const money = m ? /^([\d \u00a0\u202f]+(?:[.,]\d+)?)\s*руб/i.exec(m[2].trim()) : null
         const n = money ? numberOf({ kind: 'text', text: money[1].trim() }) : null
-        if (n === null) { warnField('Средняя заработная плата', item.n); continue }
+        if (n === null) { unrecognized('Средняя заработная плата', item, line, null); continue }
         entry(Number(m[1])).avgSalaryRub = n
       }
     }
@@ -247,6 +247,14 @@ function parseSummary(grid, ctx) {
     else ctx.warn(`Неизвестное поле «${sliceChars(g.label, 80)}» (строка ${g.row}): пропущено`)
   }
   const all = (key) => byKey.get(key) ?? []
+  // Нечитаемое значение («Бессрочно» вместо даты) не теряется: оно уходит в recordDates своей строки (value). unreadable — поля стандартного
+  // блока с таким значением: о поле файл ничего не говорит (row.present), прежнее значение им не стирается.
+  const unparsed = new Map() // строка листа → значения
+  const unreadable = new Set()
+  const keep = (item, value, field = null) => {
+    if (value !== null) unparsed.set(item.n, [...(unparsed.get(item.n) ?? []), value])
+    if (field !== null) unreadable.add(field)
+  }
   const firstGroup = (key) => all(key)[0] ?? null
   // Скаляр: первая непустая ячейка B первой группы ключа.
   const scalarCell = (key) => firstGroup(key)?.items.find((it) => it.b)?.b ?? null
@@ -256,7 +264,7 @@ function parseSummary(grid, ctx) {
     const item = scalarItem(key)
     if (!item) return null
     const d = dateOf(item.b, ctx)
-    if (d === null) warnField(label, item.n)
+    if (d === null) { warnField(label, item.n); keep(item, longTextOf(item.b, ctx), key) }
     return d
   }
   const listLines = (key) => all(key).flatMap((g) => g.items.flatMap((it) => linesOf(it.b, ctx)))
@@ -290,9 +298,12 @@ function parseSummary(grid, ctx) {
   const sme = scalarText('sme')
   const capitalText = scalarText('capital')
   const authorizedCapital = capitalText === null ? null : rublesStringFromText(capitalText)
-  if (capitalText !== null && authorizedCapital === null) warnField('Уставный капитал', scalarItem('capital').n)
+  if (capitalText !== null && authorizedCapital === null) {
+    warnField('Уставный капитал', scalarItem('capital').n)
+    keep(scalarItem('capital'), capitalText, 'capital')
+  }
 
-  const staff = parseStaff(all('staff'), all('salary'), ctx, warnField)
+  const staff = parseStaff(all('staff'), all('salary'), ctx, (label, item, line, field) => { warnField(label, item.n); keep(item, ctx.clip(line), field) })
   const lastStaff = staff.reduce((best, s) => (s.headcount !== null && (best === null || s.year > best.year) ? s : best), null)
 
   // Стороны. covered — строки, даты которых попали в сами сведения; даты прочих строк идут в recordDates. Строка стороны разбирается целиком:
@@ -367,7 +378,8 @@ function parseSummary(grid, ctx) {
     if (FIELD_KEYS.get(foldLabel(g.label)) === 'header') continue
     const label = ctx.clip(g.label.trim(), RECORD_LABEL_CHARS)
     for (const item of g.items) {
-      const { values = [], primary = false } = extra.get(item.n) ?? {}
+      const { values: others = [], primary = false } = extra.get(item.n) ?? {}
+      const values = [...(unparsed.get(item.n) ?? []), ...others]
       const dated = !covered.has(item.n) && Boolean(item.c || item.d)
       // Первая строка поля с несколькими значениями в ячейке: сама запись (value: null) и записи прочих значений.
       const entries = dated && (primary || values.length === 0) ? [null, ...values] : values
@@ -383,7 +395,8 @@ function parseSummary(grid, ctx) {
     details.recordDates = ctx.cap(recordDates, L.recordDates, 'recordDates')
   }
 
-  const present = Object.entries(PRESENT_COMPANY).filter(([, key]) => has(key)).map(([field]) => `company.${field}`)
+  if (lastStaff !== null) unreadable.delete('staff') // численность за какой-то год прочитана
+  const present = Object.entries(PRESENT_COMPANY).filter(([, key]) => has(key) && !unreadable.has(key)).map(([field]) => `company.${field}`)
   if (has('markers')) present.push('checks')
 
   return {

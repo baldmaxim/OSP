@@ -82,7 +82,8 @@ function writePath(block, path, value) {
 // после карточки) — пусто. Перенесённые непустые поля — source.kept, дата реестрового блока, из которого они перенесены, — source.keptFrom
 // (из прежнего реестрового — его дата отчёта, из прежнего карточного — его keptFrom). source в сравнение содержания не входит.
 export function mergeFocusData(next, present, prev, { kind, prevReportDate = null }) {
-  if (!Array.isArray(present) || !prev || typeof prev !== 'object') return next
+  if (!Array.isArray(present)) return next
+  if (!prev || typeof prev !== 'object') return withAbsent(structuredClone(next), present)
   const has = new Set(present)
   const prevKind = sourceKind(prev)
   const prevKept = new Set(Array.isArray(prev.source?.kept) ? prev.source.kept : [])
@@ -100,6 +101,44 @@ export function mergeFocusData(next, present, prev, { kind, prevReportDate = nul
     const keptFrom = prevKind === 'registry' ? prevReportDate : prev.source?.keptFrom
     if (typeof keptFrom === 'string') out.source.keptFrom = keptFrom
   }
+  return withAbsent(out, present)
+}
+
+const isEmpty = (value) => value === null || value === undefined || (Array.isArray(value) && value.length === 0)
+
+// source.absent — пути, которых не было в файле блока и значения у которых так и нет: их вправе дописать выгрузка другого вида, не попавшая
+// в стандартный блок (fillFocusGaps). Наружу не выдаётся и в сравнение содержания не входит.
+function withAbsent(block, present) {
+  const has = new Set(present)
+  const absent = FOCUS_BLOCK_PATHS.filter((path) => !has.has(path) && isEmpty(readPath(block, path)))
+  if (absent.length > 0) block.source.absent = absent
+  return block
+}
+
+// Выгрузка другого вида, не попавшая в стандартный блок (старее его или реестр той же даты, что карточка компании), дописывает только то,
+// чего не было в файле блока: пути source.absent и source.kept (перенесённые из выгрузки старее этой — не новее source.keptFrom). Так ответ не
+// зависит от порядка загрузки двух выгрузок. next — блок из строки этой выгрузки, present — пути полей её файла. → новый блок или null, если
+// дописывать нечего. Пустое значение оставляет путь в source.absent.
+export function fillFocusGaps(stored, next, present, { kind, reportDate }) {
+  if (!Array.isArray(present) || !stored || typeof stored !== 'object' || sourceKind(stored) === kind) return null
+  const source = stored.source ?? {}
+  if (typeof source.keptFrom === 'string' && reportDate < source.keptFrom) return null
+  const absent = new Set(Array.isArray(source.absent) ? source.absent : [])
+  const kept = new Set(Array.isArray(source.kept) ? source.kept : [])
+  const has = new Set(present)
+  const out = structuredClone(stored)
+  let changed = false
+  for (const path of FOCUS_BLOCK_PATHS) {
+    if (!has.has(path) || !(absent.has(path) || kept.has(path))) continue
+    const value = readPath(next, path) ?? (path === 'checks' ? [] : null)
+    if (JSON.stringify(canonicalValue(value)) !== JSON.stringify(canonicalValue(readPath(stored, path) ?? (path === 'checks' ? [] : null)))) changed = true
+    writePath(out, path, structuredClone(value))
+    if (isEmpty(value)) { kept.delete(path); absent.add(path) } else { kept.add(path); absent.delete(path) }
+  }
+  if (!changed) return null
+  const ordered = (set) => FOCUS_BLOCK_PATHS.filter((path) => set.has(path))
+  out.source = { ...out.source, kept: ordered(kept), absent: ordered(absent), keptFrom: reportDate }
+  for (const key of ['kept', 'absent']) if (out.source[key].length === 0) delete out.source[key]
   return out
 }
 

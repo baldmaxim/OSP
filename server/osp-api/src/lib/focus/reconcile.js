@@ -41,6 +41,8 @@
 //   • правило одной даты для видов выгрузки (детальная полнее реестровой): при той же дате детальная поверх реестровой — замена
 //     (updated), реестровая поверх детальной — unchanged, детальная поверх детальной и реестровая поверх реестровой — по содержанию, как
 //     выше. Вид сохранённого отчёта — source.kind (нет ключа — 'registry'). Новее и старше решает только дата;
+//   • выгрузка другого вида, не заменившая блок, дописывает в него только то, чего не было в файле блока (gaps: fillFocusGaps, пустые ОГРН и
+//     полное наименование) — итог не зависит от порядка загрузки двух выгрузок;
 //   • расширенные сведения (focus_details) — две части со СВОИМИ датами: карточка компании (reportDate на верхнем уровне) и реестр
 //     (registry.reportDate). Выгрузка пишет только свою часть: если части нет, она старше даты файла, либо дата та же, а содержание
 //     после слияния иное; часть новее файла и то же содержание той же даты не трогаются. Это решение не зависит от решения о стандартном
@@ -54,7 +56,7 @@
 //     не пройти CHECK базы — у самых старых дел убираются инстанции и аннотации (truncated.caseTexts), как в контракте §4.
 import { isValidInn } from '../../shared/contractorSignupRules.js'
 import { REPORT_DATE_SLACK, dropCaseTexts, jsonbTextBytes } from './companyCells.js'
-import { buildFocusData, comparableFocusData, comparableFocusDetails, mergeFocusData, sourceKind } from './focusData.js'
+import { buildFocusData, comparableFocusData, comparableFocusDetails, fillFocusGaps, mergeFocusData, sourceKind } from './focusData.js'
 import { DETAILS_LIMITS } from './limits.js'
 
 // Причины пропуска, которые называет эта сверка. Остальные коды строки приходят из разбора (<поле>_invalid, <поле>_digits_lost,
@@ -269,6 +271,20 @@ function registryPartToWrite(details, stored, reportDate) {
   return part
 }
 
+// Что дописать в карточку из выгрузки, не попавшей в стандартный блок: пустые полное наименование и ОГРН и поля блока, которых не было в его
+// файле (fillFocusGaps). Только выгрузка другого вида и не старее сохранённой части расширенных сведений своего вида (иначе это устаревшие
+// данные своей же выгрузки). → { focusData, ogrn, fullName } или null.
+function gapsToWrite(row, card, block, { kind, reportDate }) {
+  if (!card.focusData || sourceKind(card.focusData) === kind) return null
+  const part = kind === 'company' ? card.focusDetails : card.focusDetails?.registry
+  if (typeof part?.reportDate === 'string' && part.reportDate > reportDate) return null
+  const focusData = fillFocusGaps(card.focusData, block, row.present, { kind, reportDate })
+  const ogrn = normalizeOgrn(card.ogrn) === null ? normalizeOgrn(row.ogrn) : null
+  const fullName = nonEmptyText(card.fullName) === null ? nonEmptyText(row.fullName) : null
+  if (focusData === null && ogrn === null && fullName === null) return null
+  return { focusData: focusData ?? card.focusData, ogrn, fullName }
+}
+
 function detailsToWrite(row, card, { kind, reportDate }) {
   if (!isObject(row.details)) return null
   return kind === 'company'
@@ -286,6 +302,7 @@ export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet,
   const index = indexCards(cards)
   const updates = []
   const detailsOnly = []
+  const gaps = []
   const skips = []
   const skippedRows = new Set()
   let unchanged = 0
@@ -324,10 +341,13 @@ export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet,
     const data = mergeFocusData(built, row.present, card.focusData, { kind, prevReportDate: card.focusReportDate ?? null })
 
     // Порядок решает дата отчёта; блок отчёта нужен только для сравнения содержания при той же дате (хранилище читает его лишь тогда).
-    // Если стандартный блок не записывается (report_older, unchanged, same_date_conflict), расширенные сведения решаются отдельно (detailsOnly).
+    // Если стандартный блок не записывается (report_older, unchanged, same_date_conflict), расширенные сведения решаются отдельно (detailsOnly),
+    // а пустые поля блока другого вида дописываются (gaps).
     const onlyDetails = () => {
       const details = detailsToWrite(row, card, { kind, reportDate })
       if (details) detailsOnly.push({ row: row.row, cardId: card.id, focusDetails: details })
+      const gap = gapsToWrite(row, card, built, { kind, reportDate })
+      if (gap) gaps.push({ row: row.row, cardId: card.id, ...gap })
     }
     const reportDateOfCard = card.focusReportDate ?? null
     if (reportDateOfCard !== null) {
@@ -352,17 +372,20 @@ export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet,
   skips.sort((a, b) => a.row - b.row || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
   const byCode = {}
   for (const s of skips) byCode[s.code] = (byCode[s.code] ?? 0) + 1
-  const written = new Set([...updates, ...detailsOnly].map((u) => u.row))
+  const written = new Set([...updates, ...detailsOnly, ...gaps].map((u) => u.row))
+  // Карточки без записи отчёта, которым всё же что-то дописано (сведения и (или) пустые поля блока).
+  const partly = new Set([...detailsOnly, ...gaps].map((u) => u.cardId)).size
   const notesOf = (r) => (kind === 'company' ? r.details?.warnings : r.warnings)
   const warned = rows.filter((r) => written.has(r.row) && (notesOf(r)?.length ?? 0) > 0).length
   return {
     updates,
     detailsOnly,
+    gaps,
     unchanged,
     skips,
     counts: {
       rows: rows.length, updated: updates.length, unchanged, skippedRows: skippedRows.size, byCode,
-      ...(detailsOnly.length > 0 ? { detailsUpdated: detailsOnly.length } : {}),
+      ...(partly > 0 ? { detailsUpdated: partly } : {}),
       ...(warned > 0 ? { warned } : {}),
     },
   }
