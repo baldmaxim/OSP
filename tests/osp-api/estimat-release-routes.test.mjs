@@ -117,7 +117,7 @@ describe('Э7c: защищённые маршруты выпуска и увед
     assert.equal((await f.request('GET',DOWNLOAD)).statusCode,200)
   })
   it('безопасные детали, Retry-After, пропажа схемы, таймер и лимит',async t=>{
-    const f=await harness(t,{limit:6,operationMs:15})
+    const f=await harness(t,{limit:5})
     f.state.error=refuse('source_changed',{currentContentToken:NEW,secret:'закрыто',priceToken:TOKEN})
     const changed=await f.request('POST',ACK,body);assert.equal(changed.statusCode,409);assert.deepEqual(changed.json().details,{currentContentToken:NEW})
     f.state.error=refuse('idempotency_in_progress',{s3Key:'закрыто'});const busy=await f.request('POST',FORM,body)
@@ -126,16 +126,20 @@ describe('Э7c: защищённые маршруты выпуска и увед
     assert.equal(f.state.releaseMissing,1);f.state.schema=true
     f.state.error=Object.assign(new Error('закрыто'),{code:'EM403'});assert.equal((await f.request('GET',NOTIFY)).statusCode,403)
     f.state.error=Object.assign(new Error('закрыто'),{code:'42883'});assert.equal((await f.request('GET',NOTIFY)).statusCode,503);assert.equal(f.state.notifyMissing,1)
+    f.state.error=null
+    for(let i=0;i<2;i++)assert.equal((await f.request('POST',ACK,body)).statusCode,200)
+    assert.equal((await f.request('POST',ACK,body)).statusCode,429)
+    // Короткий срок — только у запросов, чей исход от скорости машины не зависит (503 и 429): обычный запрос под
+    // нагрузкой в 15 мс не укладывается и получает 503 вместо своего ответа.
+    const g=await harness(t,{limit:1,operationMs:15})
     // Таймер срока маршрута снят с учёта цикла событий (unref): ждущий обработчик сам держит цикл живым, иначе процесс теста завершается
     // раньше срока и отменяет остальные тесты файла («Promise resolution is still pending…»).
-    f.state.error=null;f.state.wait=signal=>new Promise((_,reject)=>{
+    g.state.wait=signal=>new Promise((_,reject)=>{
       const keep=setInterval(()=>{},50)
       signal.addEventListener('abort',()=>{clearInterval(keep);reject(refuse('integration_disabled'))},{once:true})
     })
-    assert.equal((await f.request('POST',ACK,body)).statusCode,503)
-    f.state.wait=null
-    for(let i=0;i<2;i++)assert.equal((await f.request('POST',ACK,body)).statusCode,200)
-    assert.equal((await f.request('POST',ACK,body)).statusCode,429)
+    assert.equal((await g.request('POST',ACK,body)).statusCode,503)
+    assert.equal((await g.request('POST',ACK,body)).statusCode,429,'не уложившийся в срок запрос тоже расходует лимит')
   })
   it('нет операции книги EstiMat: новая работа — book_not_in_api, повтор по ключу и ACK проходят',async t=>{
     const f=await harness(t),first=await f.request('POST',FORM,body)
