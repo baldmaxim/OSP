@@ -18,7 +18,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ROOT, skipReason, psqlAt } from '../db/lib/stand.mjs'
 import { startFocusBaseStand } from '../db/lib/focus-stand.mjs'
-import { COMPANY_KPP, fullCompanyBook, fullRegistryBook, missingMarkers } from './lib/focus-xlsx-builder.mjs'
+import { COMPANY_KPP, formula, fullCompanyBook, fullRegistryBook, missingMarkers } from './lib/focus-xlsx-builder.mjs'
 import { GUARD_CAPABILITY as GUARD } from '../../server/osp-api/src/lib/dbProtectedColumns.js'
 
 const SERVER = path.join(ROOT, 'server', 'osp-api')
@@ -259,6 +259,54 @@ describe('полнота «Контур.Фокуса»: обе выгрузки 
   // Нечитаемое значение «Сводки» не стирает то, что известно из реестра.
   it('текст вместо даты, капитала и численности в карточке компании поверх реестра: значения реестра остаются', async () => {
     await bothOrders('companyNewer', { company: { textDates: true } }, { overlap: new Set([...REGISTRY_OVERLAP].filter((c) => !['G', 'L', 'T'].includes(c))) })
+  })
+
+  // Контракт v2 §8.5: от настоящего разбора до ответа. Нечитаемая ячейка не стирает ни своё поле стандартного блока, ни связанные с ним.
+  it('нечитаемые ячейки новой выгрузки реестра: поля стандартного блока и их группы остаются прежними, с датой прежней выгрузки', async () => {
+    const innBody = nextInnBody()
+    const first = fullRegistryBook({ innBody })
+    const cardId = await newCard(first.inn)
+    await upload(first.book, OLDER, 'registry')
+    const before = await reportOf(cardId)
+    // Z — выручка (AA того же года читается), J — вид деятельности, L — численность, AC — производства, AF — дела ответчика; AH — дела истца читаются.
+    const second = fullRegistryBook({ innBody, override: { J: 43.2, L: 'несколько', Z: 'много', AA: 99, AC: 'сто', AF: 'пара', AH: 77 } })
+    const result = await upload(second.book, NEWER, 'registry')
+    const report = await reportOf(cardId)
+
+    assert.equal(result.warned, 1)
+    assert.equal(report.reportDate, NEWER)
+    assert.deepEqual(report.finance, before.finance, 'финансы — прежние целиком: новую прибыль к старому году не подмешивают')
+    assert.deepEqual(report.arbitration.defendant, before.arbitration.defendant)
+    assert.deepEqual(report.enforcement, before.enforcement)
+    assert.equal(report.details.registryDates.enforcement, OLDER)
+    assert.deepEqual([report.company.staff, report.company.okvedCode, report.company.okvedName],
+      [before.company.staff, before.company.okvedCode, before.company.okvedName])
+    assert.equal(report.arbitration.plaintiff.count, 77, 'читаемая группа взята из нового файла')
+    const keptPaths = ['company.staff', 'company.okvedCode', 'company.okvedName', 'finance.year', 'finance.revenue', 'finance.netProfit',
+      'finance.balance', 'arbitration.defendant.count', 'arbitration.defendant.amount']
+    assert.deepEqual(Object.keys(report.keptFields).sort(), [...keptPaths].sort())
+    assert.ok(Object.values(report.keptFields).every((from) => from.date === OLDER && from.kind === 'registry'))
+    // Часть «реестр» в сведениях показывает новый файл: о каждой нечитаемой ячейке — замечание.
+    assert.equal(report.details.warnings.filter((w) => w.includes('значение не распознано')).length, 5, JSON.stringify(report.details.warnings))
+  })
+
+  // Оба значения вкладка берёт из части реестра: нечитаемая ячейка не должна ни стирать их, ни выдавать половину нового значения.
+  it('нечитаемые сумма производств и «Другая информация»: в ответе прежние значения со своей датой', async () => {
+    const innBody = nextInnBody()
+    const first = fullRegistryBook({ innBody, override: { AD: 2 } })
+    const cardId = await newCard(first.inn)
+    await upload(first.book, OLDER, 'registry')
+    const before = await reportOf(cardId)
+    assert.equal(before.enforcement.count, 2)
+    assert.ok(before.enforcement.amount !== null && before.company.otherInfo !== null)
+    const second = fullRegistryBook({ innBody, override: { AD: 5, AC: 'много', BE: formula('1+1') } })
+    await upload(second.book, NEWER, 'registry')
+    const report = await reportOf(cardId)
+    assert.equal(report.reportDate, NEWER)
+    assert.deepEqual(report.enforcement, before.enforcement, 'новое число к прежней сумме не подмешивается')
+    assert.equal(report.company.otherInfo, before.company.otherInfo)
+    assert.deepEqual([report.details.registryDates.enforcement, report.details.registryDates.otherInfo], [OLDER, OLDER])
+    assert.equal(report.details.warnings.filter((w) => w.includes('значение не распознано')).length, 2, JSON.stringify(report.details.warnings))
   })
 
   // Две книги сценариев различаются только ИНН карточки и строкой реестра: для сравнения порядков ИНН книг убирается.

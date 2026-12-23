@@ -3,7 +3,7 @@
 // результат — решения по строкам: что записать, что не изменилось и что пропущено с машинным кодом причины.
 //
 //   reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet, kind })
-//     → { updates, detailsOnly, unchanged, skips, counts }
+//     → { updates, detailsOnly, gaps, unchanged, skips, counts }
 //   rows       — строки результата parseFocusWorkbook (row, inn, kpp, ogrn, fullName, values, errors; present — пути полей стандартного блока,
 //                что есть в файле (нет — есть все); details — расширенные сведения строки, может отсутствовать; warnings — замечания разбора
 //                второстепенных полей реестра, строку НЕ пропускают);
@@ -19,11 +19,13 @@
 //   detailsOnly — [{ row, cardId, focusDetails }] — карточки, у которых пишутся ТОЛЬКО расширенные сведения: стандартный блок строки не попал
 //                в updates (report_older, unchanged, same_date_conflict), а часть файла новее сохранённой или иная при той же дате.
 //                Строка при этом остаётся в unchanged или в skips по решению о стандартном блоке;
+//   gaps       — [{ row, cardId, focusData, ogrn, fullName }] — карточки, где выгрузка другого вида, не заменившая блок, дописывает в него
+//                пустое (см. правила); дата отчёта и время загрузки карточки не меняются; ogrn и fullName null — не менять;
 //   unchanged  — число строк, где та же дата и то же содержание стандартного блока (запись отчёта не нужна);
 //   skips      — [{ row, code, field }] — причины пропуска; у строки их может быть несколько (по одной на причину);
-//   counts     — { rows, updated, unchanged, skippedRows, byCode } и, только если не ноль, detailsUpdated (карточки с записью одних сведений)
-//                и warned (карточки, записанные — целиком или одними сведениями — с замечаниями разбора: у реестра row.warnings, у карточки
-//                компании row.details.warnings).
+//   counts     — { rows, updated, unchanged, skippedRows, byCode } и, только если не ноль, detailsUpdated (карточки без замены отчёта, которым
+//                дописаны сведения и (или) пустые поля блока) и warned (карточки, записанные — целиком или частично — с замечаниями разбора:
+//                у реестра row.warnings, у карточки компании row.details.warnings).
 //
 // Правила:
 //   • ИНН строки уже проверен разбором; здесь он проверяется ещё раз (10/12 цифр и контрольные цифры, isValidInn);
@@ -54,8 +56,10 @@
 //     прежней части, ключи «Сводки» заменяются целиком. Слияние части реестра (mergeRegistryPart, так же сливает SQL хранилища,
 //     focusImportStore.js) — неглубокое: ключи столбцов, которых в файле нет, остаются прежними вместе с отметками усечения, а их дата —
 //     в keptDates[ключ] (дата ключа = keptDates[ключ] ?? reportDate);
-//   • слитая часть компании держится в том же пределе, что и у разбора (DETAILS_LIMITS.totalBytes): перенесённые дела вместе с новыми могли бы
-//     не пройти CHECK базы — у самых старых дел убираются инстанции и аннотации (truncated.caseTexts), как в контракте §4.
+//   • слитая часть компании держится в том же пределе, что и у разбора (DETAILS_LIMITS.totalBytes): перенесённое вместе с новым могло бы не
+//     пройти CHECK базы. Укладывает та же fitDetails (companyCells.js): инстанции и аннотации самых старых дел (truncated.caseTexts), затем
+//     самые длинные тексты листов (truncated.strings), затем сами самые старые дела (truncated['arbitration.<роль>']), а при слиянии — ещё и
+//     самые объёмные списки, так что результат слияния всегда в пределе.
 import { isValidInn } from '../../shared/contractorSignupRules.js'
 import { REPORT_DATE_SLACK, fitDetails, jsonbTextBytes } from './companyCells.js'
 import { buildFocusData, comparableFocusData, comparableFocusDetails, fillFocusGaps, mergeFocusData, sourceKind } from './focusData.js'
@@ -207,7 +211,8 @@ export function mergeCompanyDetails(next, prev = null) {
 
 // Слитая часть компании больше предела — укладывается так же, как при разборе (fitDetails), а при нехватке — и за счёт самых объёмных
 // списков: результат слияния всегда не больше предела (без прежней части сливать нечего — в предел уже уложил разбор). Изменяется копия:
-// прежняя часть нужна для сравнения как есть, а строки разбора — для повтора применения. Счёт truncated.caseTexts складывается из убранных при разборе файла, убранных раньше у перенесённых ролей и убранных сейчас.
+// прежняя часть нужна для сравнения как есть, а строки разбора — для повтора применения. Счёт truncated.caseTexts складывается из убранных при
+// разборе файла, убранных раньше у перенесённых ролей и убранных сейчас.
 function fitCompanyPart(merged, next, prev) {
   const max = DETAILS_LIMITS.totalBytes - REPORT_DATE_SLACK
   if (!isObject(prev)) return merged

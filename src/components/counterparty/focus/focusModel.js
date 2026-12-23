@@ -146,6 +146,7 @@
  * @property {{name: string | null, inn: string | null, ogrn: string | null}[]} interestedParties
  * @property {string | null} instances
  * @property {string | null} annotation
+ * @property {string | null} note Нераспознанные дата и сумма дела строками «Заголовок: значение».
  */
 
 export const NO_DATA = 'Нет данных'
@@ -242,7 +243,7 @@ const partyOf = (p) => ({ name: text(p.name), inn: text(p.inn), ogrn: text(p.ogr
 const caseOf = (c) => ({
   date: isoDay(c.date), number: text(c.number), category: text(c.category), amountRub: finite(c.amountRub), status: text(c.status),
   plaintiffs: items(c.plaintiffs, partyOf), defendants: items(c.defendants, partyOf), thirdParties: items(c.thirdParties, partyOf),
-  interestedParties: items(c.interestedParties, partyOf), instances: text(c.instances), annotation: text(c.annotation),
+  interestedParties: items(c.interestedParties, partyOf), instances: text(c.instances), annotation: text(c.annotation), note: text(c.note),
 })
 const procurementOf = (p) => ({ amountRub: finite(obj(p).amountRub), count: Number.isSafeInteger(obj(p).count) ? p.count : null })
 

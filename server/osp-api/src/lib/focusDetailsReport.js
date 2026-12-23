@@ -146,7 +146,7 @@ const parties = (v) => list(v, OUTPUT_LIMITS.parties, party)
 const caseItem = (c) => ({
   date: day(c.date), number: text(c.number), category: text(c.category), amountRub: num(c.amountRub), status: text(c.status),
   plaintiffs: parties(c.plaintiffs), defendants: parties(c.defendants), thirdParties: parties(c.thirdParties), interestedParties: parties(c.interestedParties),
-  instances: longText(c.instances), annotation: longText(c.annotation),
+  instances: longText(c.instances), annotation: longText(c.annotation), note: longText(c.note),
 })
 
 // Связь: организация или лицо с долей, суммой, датами и нераспознанным остатком ячейки (реестр «Мои контрагенты» и строки «Сводки»).

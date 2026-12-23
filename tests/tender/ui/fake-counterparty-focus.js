@@ -105,7 +105,7 @@ function sourcesOf(details) {
 const link = (patch) => ({ name: null, inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null, firstRecordAt: null, group: null, note: null, ...patch })
 const courtCase = (patch) => ({
   date: null, number: null, category: null, amountRub: null, status: null,
-  plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null, ...patch,
+  plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null, note: null, ...patch,
 })
 const nothing = () => ({ amountRub: null, count: null })
 
@@ -158,6 +158,7 @@ function makeDetails(patch = {}) {
           defendants: [{ name: 'ООО «Вымышленный ответчик»', inn: '5001007329', ogrn: null }],
           instances: 'Первая инстанция: вымышленный суд.\nАпелляция: вымышленный суд.',
           annotation: 'Вымышленная аннотация дела.\nВторая строка аннотации.',
+          note: 'Сумма: 100 000 долл.',
         } : {}),
       })),
       defendant: [courtCase({ date: '2025-06-01', number: 'А40-2/2025', category: 'Иные дела', status: 'Не завершено' })],

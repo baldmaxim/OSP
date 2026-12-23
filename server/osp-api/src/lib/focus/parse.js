@@ -257,6 +257,10 @@ function buildRow(rowNumber, cells, plan, present, ctx) {
   }
   if (blank) return null
   if (unread.size) out.present = present.filter((path) => !unread.has(path))
+  // Эти два значения вкладка берёт из части реестра, поэтому при нечитаемой ячейке ключ в часть не пишется вовсе: в карточке остаётся
+  // прежнее значение со своей датой (keptDates), а не пустое.
+  if (unread.has('enforcement.count')) delete details.data.enforcement
+  if (unread.has('company.otherInfo')) delete details.data.otherInfo
   details.data.warnings = text.warnings()
   details.data.truncated = text.truncated
   fitRegistry(details.data, text, ctx.detailsLimits.registryBytes)

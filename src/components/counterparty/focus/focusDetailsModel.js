@@ -250,10 +250,10 @@ export function financeForms(finance) {
   return [...byForm.keys()].sort((a, b) => a - b).map((form) => ({ form, title: formTitle(form), rows: byForm.get(form) }))
 }
 
-/** Есть ли у дела что раскрывать: участники, инстанции или аннотация. */
+/** Есть ли у дела что раскрывать: участники, инстанции, аннотация или примечание. */
 export function hasCaseDetails(item) {
   return item.plaintiffs.length > 0 || item.defendants.length > 0 || item.thirdParties.length > 0 || item.interestedParties.length > 0
-    || item.instances !== null || item.annotation !== null
+    || item.instances !== null || item.annotation !== null || item.note !== null
 }
 
 // ── Сокращённые при загрузке списки ─────────────────────────────────────────────────────────────────────

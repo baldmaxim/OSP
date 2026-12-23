@@ -507,7 +507,8 @@ function marking({ firstDay = 0, firstNumber = 7_100_000 } = {}) {
 // Реестр «Мои контрагенты»: одна компания, все 59 столбцов. ИНН, КПП и ОГРН по умолчанию те же, что у fullCompanyBook: обе книги можно
 // загрузить в одну карточку. omit — столбцы, которых в файле нет (и их меток); compact — связи без пустых строк между участниками и с
 // перечнем названий без реквизитов.
-export function fullRegistryBook({ innBody = '990000101', kpp = COMPANY_KPP, ogrn = COMPANY_OGRN, omit = [], compact = false } = {}) {
+//   override — другое значение ячейки столбца: строка — текст, число — числовая ячейка, объект — ячейка как есть (меток такого столбца нет).
+export function fullRegistryBook({ innBody = '990000101', kpp = COMPANY_KPP, ogrn = COMPANY_OGRN, omit = [], compact = false, override = {} } = {}) {
   const { markers, mark, date, dmy, next } = marking()
   const inn = fakeInn10(innBody)
   const row = {}
@@ -580,9 +581,10 @@ export function fullRegistryBook({ innBody = '990000101', kpp = COMPANY_KPP, ogr
   row.BE = lines('BE', 2)
   row.BF = lines('BF', 3)
   row.BG = text(`${mark('BG', 'МЕТКА-BG-раздел')}:\n${mark('BG', 'МЕТКА-BG-список')}`)
+  for (const [col, value] of Object.entries(override)) row[col] = typeof value === 'number' ? num(value) : typeof value === 'string' ? text(value) : value
   for (const col of omit) delete row[col]
   const headers = Object.fromEntries(omit.map((col) => [col, null]))
-  return { book: focusBook([row], { headers }), row, markers: markers.filter((m) => !omit.includes(m.where)), inn, kpp, ogrn }
+  return { book: focusBook([row], { headers }), row, markers: markers.filter((m) => !omit.includes(m.where) && !Object.hasOwn(override, m.where)), inn, kpp, ogrn }
 }
 
 // Карточка компании: все поля «Сводки» с обеими датами и все столбцы всех остальных листов.

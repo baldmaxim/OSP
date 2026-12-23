@@ -1,4 +1,5 @@
-// Подвкладка «Суды»: дела, где организация истец и ответчик. Строка дела раскрывается — стороны, инстанции и аннотация (с переносами).
+// Подвкладка «Суды»: дела, где организация истец и ответчик. Строка дела раскрывается — стороны, инстанции, аннотация и примечание
+// (нераспознанные дата и сумма; с переносами).
 // У тяжёлого отчёта тексты инстанций и аннотаций сервер не отдаёт: они запрашиваются один раз при первом раскрытии дела (texts.load).
 import { useEffect, useId, useState } from 'react'
 import { Notice } from '../../../shared/ui/notice'
@@ -50,6 +51,12 @@ function CaseBody({ item, id, omitted, texts }) {
         <div>
           <p className="cpf-case-label">Аннотация</p>
           <p className="cpf-prewrap">{item.annotation}</p>
+        </div>
+      )}
+      {item.note !== null && (
+        <div>
+          <p className="cpf-case-label">Примечание</p>
+          <p className="cpf-prewrap">{item.note}</p>
         </div>
       )}
       {omitted && texts.state !== 'error' && <p className="cpf-note" role="status">Загружаем тексты дела…</p>}

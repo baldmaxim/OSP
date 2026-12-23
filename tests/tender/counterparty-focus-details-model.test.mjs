@@ -117,6 +117,10 @@ describe('Подвкладки отчёта: что показывается', (
     assert.deepEqual(rows.map((r) => [r.key, r.amountRub, r.count]), [['supplierPurchases', 0, null], ['customerPurchases', null, 2]])
     const [bare, rich] = normalizeDetails({ arbitration: { plaintiff: [{ number: '1' }, { number: '2', annotation: 'x' }] } }).arbitration.plaintiff
     assert.deepEqual([hasCaseDetails(bare), hasCaseDetails(rich)], [false, true])
+    // Дело с нечитаемыми датой и суммой: примечание доходит до экрана и делает строку раскрываемой.
+    const [noted] = normalizeDetails({ arbitration: { defendant: [{ number: '3', note: 'Дата: в марте 2025\nСумма: 100 000 долл.' }] } }).arbitration.defendant
+    assert.equal(noted.note, 'Дата: в марте 2025\nСумма: 100 000 долл.')
+    assert.equal(hasCaseDetails(noted), true)
   })
 
   it('Сокращения реестра и общих списков: ключ берётся той части, из которой список; без своей таблицы — в замечаниях', () => {

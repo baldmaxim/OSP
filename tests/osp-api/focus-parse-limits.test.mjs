@@ -80,6 +80,8 @@ describe('что есть в файле', () => {
       const row = await registryRow({ ...good, ...bad })
       assert.equal(row.warnings.length, 1, JSON.stringify(bad))
       assert.deepEqual(all.present.filter((path) => !row.present.includes(path)).sort(), [...gone].sort(), JSON.stringify(bad))
+      // Производства вкладка берёт из части реестра: при нечитаемой ячейке ключа в части нет — прежний останется при слиянии.
+      assert.equal(Object.hasOwn(row.details, 'enforcement'), !gone.includes('enforcement.count') && Object.hasOwn(all.details, 'enforcement'), JSON.stringify(bad))
     }
     const first = apply(emptyCard(INN_A), all, 'registry', OLDER)
     const second = apply(first.card, await registryRow({ ...good, Z: text('много'), AA: num(99) }), 'registry', REPORT_DATE)

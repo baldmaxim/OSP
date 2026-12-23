@@ -675,6 +675,7 @@ describe('Карточка контрагента: вкладка «Контур
       assert.match(bodyText, /Истцы\s+ООО «Вымышленный истец» · ИНН 5001007321 · ОГРН 1027739000001\s+Ответчики\s+ООО «Вымышленный ответчик»/)
       assert.match(bodyText, /Аннотация\s+Вымышленная аннотация дела\.\nВторая строка аннотации\./)
       assert.match(bodyText, /Инстанции\s+Первая инстанция: вымышленный суд\.\nАпелляция/)
+      assert.match(bodyText, /Примечание\s+Сумма: 100 000 долл\./, 'нераспознанные дата и сумма дела видны')
       await head.click()
       assert.equal(await panel(page).locator('.cpf-case-body').count(), 0)
 
@@ -925,7 +926,7 @@ describe('Карточка контрагента: вкладка «Контур
     const party = () => ({ name: m(), inn: m(), ogrn: m() })
     const courtCase = () => ({
       date: day(), number: m(), category: m(), amountRub: n(), status: m(), plaintiffs: many(party), defendants: many(party), thirdParties: many(party),
-      interestedParties: many(party), instances: `${m()}\n${m()}`, annotation: `${m()}\n${m()}`,
+      interestedParties: many(party), instances: `${m()}\n${m()}`, annotation: `${m()}\n${m()}`, note: `${m()}\n${m()}`,
     })
     const tax = (keys, value) => ({ name: m(), values: Object.fromEntries(keys.map((k) => [k, value()])) })
     const details = {

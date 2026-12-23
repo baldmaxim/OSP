@@ -19,7 +19,7 @@ const ID = '5a5a5a5a-0000-4000-8000-000000000001'
 const link = (patch) => ({ name: null, inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null, firstRecordAt: null, group: null, note: null, ...patch })
 const courtCase = (patch) => ({
   date: null, number: null, category: null, amountRub: null, status: null,
-  plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null, ...patch,
+  plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null, note: null, ...patch,
 })
 
 // Полная вымышленная часть карточки компании по контракту §2.
@@ -57,7 +57,7 @@ const FULL = Object.freeze({
       date: '2026-01-15', number: 'А40-1/2026', category: 'Взыскание', amountRub: 1000, status: 'Рассмотрено',
       plaintiffs: [{ name: 'ООО «Истец»', inn: '5001007321', ogrn: '1027739000001' }], defendants: [{ name: 'ООО «Ответчик»', inn: null, ogrn: null }],
       thirdParties: [{ name: 'Третье лицо', inn: null, ogrn: null }], interestedParties: [{ name: 'Заинтересованное лицо', inn: null, ogrn: null }],
-      instances: 'Первая инстанция\nАпелляция', annotation: 'Аннотация\nв две строки',
+      instances: 'Первая инстанция\nАпелляция', annotation: 'Аннотация\nв две строки', note: 'Дата: в марте 2025\nСумма: 100 000 долл.',
     })],
     defendant: [courtCase({ date: '2025-06-01', number: 'А40-2/2025', category: 'Иные дела', status: 'Не завершено' })],
   },
@@ -207,7 +207,7 @@ describe('Расширенные сведения отчёта Контур.Фо
     assert.deepEqual(out.finance.rows[0].values, { 2025: 1 }, 'значения — только по перечисленным годам')
     assert.deepEqual(out.taxDebts.rows[0].values, { '2026-11': 1 }, 'периоды — только перечисленные')
     assert.deepEqual(Object.keys(out.arbitration.plaintiff[0]), [
-      'date', 'number', 'category', 'amountRub', 'status', 'plaintiffs', 'defendants', 'thirdParties', 'interestedParties', 'instances', 'annotation',
+      'date', 'number', 'category', 'amountRub', 'status', 'plaintiffs', 'defendants', 'thirdParties', 'interestedParties', 'instances', 'annotation', 'note',
     ])
     assert.deepEqual(Object.keys(out.arbitration.plaintiff[0].plaintiffs[0]), ['name', 'inn', 'ogrn'])
     assert.deepEqual(Object.keys(out.procurement.supplierContracts), ['amountRub', 'count'])
