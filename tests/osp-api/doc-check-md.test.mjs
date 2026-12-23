@@ -23,6 +23,7 @@ import { startDocCheckMdDb, docCheckMdDbSkip, SERVER } from './lib/doc-check-md-
 import { SECRET, projectKey, userToken } from './lib/tokens.mjs'
 import { DEFAULT_LIMITS } from '../../server/osp-api/src/lib/limits.js'
 import { cleanupUploadIntents, SERVICE_USER_ID } from '../../server/osp-api/src/lib/uploadIntents.js'
+import { createDocCheckMdClient } from '../../src/api/docCheckMdClient.js'
 
 const BASE = '/api/doc-review/v1'
 const PORTAL = '/api/doc-check-md'
@@ -418,6 +419,29 @@ describe('«.md» к PDF заявки: выгрузка, портал и убо�
     assert.deepEqual((await portal('DELETE', `/files/${source}`, U.editor, { payload: {} })).json(), { deleted: true })
     assertError(await portal('GET', `/files/${source}`, U.editor), 404, 'not_found')
     assert.deepEqual((await portal('GET', `/requests/${request}`, U.viewer)).json(), { items: [] })
+  })
+
+  it('клиент карточки заявки (src/api/docCheckMdClient.js) ходит в эти маршруты: тело PUT и DELETE, отказ с текстом сервера', async () => {
+    const request = db.seed.request({ type: 'ds', status: 'in_progress', object: S.obj })
+    const source = db.seed.file({ owner: request, name: 'Клиент.pdf', mime: 'application/pdf' })
+    const clientOf = (userId) => createDocCheckMdClient({
+      getToken: async () => userToken(SUPABASE_URL, userId),
+      fetchImpl: async (url, init) => {
+        const { body } = init
+        const res = await app.inject({ method: init.method, url, headers: init.headers, remoteAddress: nextIp(),
+          payload: body === undefined || typeof body === 'string' ? body : Buffer.from(await body.arrayBuffer()) })
+        return new Response(res.rawPayload, { status: res.statusCode, headers: { 'content-type': res.headers['content-type'] } })
+      },
+    })
+    const editor = clientOf(U.editor)
+    assert.deepEqual(await editor.list(request), [])
+    const put = await editor.put(source, new Blob(['# из карточки'], { type: 'text/markdown' }))
+    assert.equal(put.changed, true)
+    assert.deepEqual(await editor.list(request), [put.md])
+    assert.equal(await (await editor.open(source)).text(), '# из карточки')
+    await assert.rejects(clientOf(U.viewer).remove(source), { name: 'DocCheckMdError', status: 403, code: 'forbidden', message: 'Нет права менять файлы этой заявки' })
+    assert.deepEqual(await editor.remove(source), { deleted: true })
+    await assert.rejects(editor.open(source), { status: 404, code: 'not_found' })
   })
 
   it('портал: права, охват и входные отказы', async () => {

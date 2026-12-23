@@ -265,6 +265,13 @@
 - Тесты — `tests/contracts/signal-upload.test.mjs`, стенд `tests/tender/doc-check-signal-upload.test.mjs` (подмена `tests/tender/ui/signal-upload-fake.js`,
   `?signal=1&signalUpload=1`), сервер и база — `tests/osp-api/signal-upload*.test.mjs` (маршрут файлов — `signal-upload-files.test.mjs`, порядок — `signal-db-order.test.mjs`).
 
+## «.md» к PDF в файлах заявки ДП/ДС (миграция 20270411, только база Яндекса; 23.12.2026)
+
+- **Что.** Распознанный текст к PDF заявки, один к одному; имя всегда `<имя PDF>.md`. Хранится в `osp_private.doc_check_file_md`, **не** в `s3_documents`: в `files[]`, `corpusHash` и списки файлов не попадает. Сервер и API — `server/osp-api/README.md`, `docs/DOC_REVIEW_API.md`, разд. 5.1.
+- **Карточка.** Кнопка «.md» у PDF во всех трёх частях «Документов» ([DocCheckFiles](src/components/doccheck/DocCheckFiles.jsx)): пунктирная — файла нет, зелёная — есть (меню «Посмотреть / Скачать / Заменить / Удалить»). Менять может тот же, кто меняет файлы заявки; без права — только посмотреть и скачать. Текст в окне просмотра — как есть, без разметки.
+- **Нет функции** (прежний портал, нет миграции, сбой списка) — кнопок нет, карточка как раньше.
+- **Общая кнопка** с документами объекта — [MdFileButton](src/components/MdFileButton.jsx). Клиент — `src/api/docCheckMd.js`; тесты — `tests/tender/doc-check-md.test.mjs`, подделка стенда `?docCheckMd=1`.
+
 ## Плашка «Estimat» в «Договорах и ДС» (миграция 20261211, обе базы)
 
 **С 10.12.2026 плашки в реестре и в списке ДС нет** (решение владельца; компонент и отметка в базе остались, `tests/tender/contracts-estimat.test.mjs` проверяет, что её нет). Описание ниже — устройство отметки.

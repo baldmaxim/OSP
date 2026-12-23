@@ -6,6 +6,8 @@ import { codeKey, numberKey, parseContractNumber } from '../../../src/utils/cont
 import './signal-fake.js'
 // Загрузка файла заявки в Signal (/api/signal/requests/:id/upload*): при ?signal=…&signalUpload=1 (см. signal-upload-fake.js).
 import './signal-upload-fake.js'
+// «.md» к PDF заявки ДП/ДС (/api/doc-check-md/*): подменяет fetch только при ?docCheckMd=… (см. doc-check-md-fake.js).
+import './doc-check-md-fake.js'
 const params = new URLSearchParams(window.location.search)
 const ITEMS = Number(params.get('items') || 5000)
 const CPS = Number(params.get('cps') || 10)
