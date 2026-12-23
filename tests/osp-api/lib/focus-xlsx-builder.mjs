@@ -98,7 +98,7 @@ const runXml = (run) => (typeof run === 'string' ? `<r>${tEl(run)}</r>` : `<r><r
 
 // rows: массив строк; строка — массив ячеек (с A) или объект { B: ячейка, … }. Номер строки — по порядку с 1;
 // { row: N, cells } задаёт номер явно.
-export function buildSheetXml(rows, sst, { omitRefs = false } = {}) {
+export function buildSheetXml(rows, sst, { omitRefs = false, links = [] } = {}) {
   let rowNo = 0
   const out = []
   for (const r of rows) {
@@ -121,8 +121,14 @@ export function buildSheetXml(rows, sst, { omitRefs = false } = {}) {
     }).join('')
     out.push(`<row r="${rowNo}">${cellsXml}</row>`)
   }
-  return `${DECL}<worksheet xmlns="${NS}" xmlns:r="${REL_NS}"><sheetData>${out.join('')}</sheetData></worksheet>`
+  const hyperlinks = links.length ? `<hyperlinks>${links.map((l, i) => `<hyperlink ref="${l.ref}" r:id="rIdLink${i + 1}"/>`).join('')}</hyperlinks>` : ''
+  return `${DECL}<worksheet xmlns="${NS}" xmlns:r="${REL_NS}"><sheetData>${out.join('')}</sheetData>${hyperlinks}</worksheet>`
 }
+
+// Связи гиперссылок листа: links — [{ ref, target, external = true }] (как в выгрузке — внешняя связь).
+const sheetRelsXml = (links) => `${DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+  + links.map((l, i) => `<Relationship Id="rIdLink${i + 1}" Type="${REL_NS}/hyperlink" Target="${esc(l.target)}"${l.external === false ? '' : ' TargetMode="External"'}/>`).join('')
+  + '</Relationships>'
 
 function makeSst() {
   const items = []
@@ -136,7 +142,7 @@ function makeSst() {
   }
 }
 
-// sheets: [{ name, rows, state }]; options: date1904, sharedStrings (true), styles (true), mainType, omitRefs,
+// sheets: [{ name, rows, state, links }]; options: date1904, sharedStrings (true), styles (true), mainType, omitRefs,
 // extraParts [{ name, data, method }], contentTypesExtra (строки <Override …/>), zipOptions, overrides { имя части: поля записи ZIP },
 // drop [имена частей, которых не должно быть].
 export function buildXlsx({
@@ -144,7 +150,7 @@ export function buildXlsx({
   mainType = MAIN_TYPE, omitRefs = false, extraParts = [], contentTypesExtra = '', zipOptions = {}, method = 8, overrides = {}, drop = [],
 } = {}) {
   const sst = sharedStrings ? makeSst() : null
-  const sheetXml = sheets.map((s) => buildSheetXml(s.rows, sst, { omitRefs }))
+  const sheetXml = sheets.map((s) => buildSheetXml(s.rows, sst, { omitRefs, links: s.links }))
   const workbook = `${DECL}<workbook xmlns="${NS}" xmlns:r="${REL_NS}"><workbookPr${date1904 ? ' date1904="1"' : ''}/><sheets>`
     + sheets.map((s, i) => `<sheet name="${esc(s.name)}" sheetId="${i + 1}"${s.state ? ` state="${s.state}"` : ''} r:id="rId${i + 1}"/>`).join('')
     + '</sheets></workbook>'
@@ -167,6 +173,7 @@ export function buildXlsx({
     { name: 'xl/_rels/workbook.xml.rels', data: `${DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${wbRels.join('')}</Relationships>` },
     ...(styles ? [{ name: 'xl/styles.xml', data: stylesXml() }] : []),
     ...sheetXml.map((data, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data })),
+    ...sheets.flatMap((s, i) => (s.links?.length ? [{ name: `xl/worksheets/_rels/sheet${i + 1}.xml.rels`, data: sheetRelsXml(s.links) }] : [])),
     ...(sst ? [{ name: 'xl/sharedStrings.xml', data: sst.xml() }] : []),
     ...extraParts,
   ].filter((e) => !drop.includes(e.name)).map((e) => ({ method, ...e, ...(overrides[e.name] ?? {}) }))
@@ -174,20 +181,28 @@ export function buildXlsx({
 }
 
 // ── Образец выгрузки ───────────────────────────────────────────────────────────────────────────────────
-// Заголовки — по буквам образца (бриф B). Остальные столбцы A..BE заполняет «пустышка» с чужим заголовком.
+// Заголовки — по буквам образца: все 59 столбцов A..BG. Переставить или убрать столбец — overrides (null — убрать).
 export const HEADERS = {
   A: 'Краткое наименование организации', B: 'ИНН', C: 'КПП', D: 'ОГРН', E: 'Полное наименование организации', F: 'Статус',
   G: 'Дата образования', H: 'Дата ликвидации', I: 'Основной вид деятельности', J: 'Код ОКВЭД', K: 'Категория МСП',
-  L: 'Среднесписочная численность, человек', T: 'Уставный капитал', Y: 'Отчетный год по финансам', Z: 'Баланс, тыс. руб',
+  L: 'Среднесписочная численность, человек', M: 'Руководители', N: 'Бывшие руководители', O: 'Акционеры', P: 'Учредители и участники',
+  Q: 'Бывшие акционеры и бывшие учредители', R: 'Доля акций в организациях', S: 'Учрежденные юрлица', T: 'Уставный капитал', U: 'Сайты',
+  V: 'Номера телефонов', W: 'Адрес', X: 'Бывшие адреса', Y: 'Отчетный год по финансам', Z: 'Баланс, тыс. руб',
   AA: 'Выручка, тыс. руб', AB: 'Чистая прибыль (убыток), тыс. руб', AC: 'Исп. производства, руб', AD: 'Исп. производства, кол-во',
   AE: 'Ответчик, за 12 мес, тыс. руб', AF: 'Ответчик, за 12 мес, кол-во', AG: 'Истец, за 12 мес, тыс. руб', AH: 'Истец, за 12 мес, кол-во',
-  BD: 'Автоматическая проверка', BE: 'Другая информация',
+  AI: 'Участник госконтрактов, за 12 мес, тыс. руб', AJ: 'Участник госконтрактов, за 12 мес, кол-во',
+  AK: 'Участник госзакупок, за 12 мес, тыс. руб', AL: 'Участник госзакупкок, за 12 мес, кол-во',
+  AM: 'Заказчик госконтрактов, за 12 мес, тыс. руб', AN: 'Заказчик госконтрактов, за 12 мес, кол-во',
+  AO: 'Заказчик госзакупок, за 12 мес, тыс. руб', AP: 'Заказчик госзакупкок, за 12 мес, кол-во',
+  AQ: 'ОКПО', AR: 'Рег. номер СФР', AS: 'Рег. номер ПФР', AT: 'Рег. номер ФСС', AU: 'Рег. номер ФОМС', AV: 'ОКАТО', AW: 'ОКТМО',
+  AX: 'ОКОПФ', AY: 'ОКОГУ', AZ: 'ОКФС', BA: 'Налоговый орган', BB: 'Предшественники', BC: 'Преемники',
+  BD: 'Автоматическая проверка', BE: 'Другая информация', BF: 'Заметки', BG: 'Входит в списки',
 }
 
 export function headerRow(overrides = {}, { filler = true } = {}) {
   const map = { ...HEADERS, ...overrides }
   const row = {}
-  if (filler) for (let i = 1; i <= colIndex('BE'); i++) row[colLetters(i)] = text(`Прочее ${colLetters(i)}`)
+  if (filler) for (let i = 1; i <= colIndex('BG'); i++) row[colLetters(i)] = text(`Прочее ${colLetters(i)}`)
   for (const [k, v] of Object.entries(map)) {
     if (v === null) delete row[k]
     else row[k] = typeof v === 'string' ? text(v) : v
@@ -446,11 +461,241 @@ export function defaultCompanySheets() {
 }
 
 // Книга детальной выгрузки: «Сводка и история» из fields (companyFields) и листы образца; sheets — { ключ: строки | null } подменяет или убирает листы.
-// Порядок листов — order (по умолчанию как в выгрузке); sheetNames — подмена названий (ключ → название); extraSheets — [{ name, rows }] в конец;
+// Порядок листов — order (по умолчанию как в выгрузке); sheetNames — подмена названий (ключ → название); sheetLinks — гиперссылки листов
+// (ключ → [{ ref, target, external }]); extraSheets — [{ name, rows }] в конец;
 // buildOptions — в buildXlsx.
 export const COMPANY_SHEET_ORDER = ['summary', 'plaintiff', 'defendant', 'leasing', 'finance', 'taxesPaid', 'taxDebts', 'taxBurden', 'licenses', 'ekg', 'sro']
-export function focusCompanyBook({ fields = companyFields(), summaryRows, sheets = {}, sheetNames = {}, order = COMPANY_SHEET_ORDER, extraSheets = [], buildOptions = {} } = {}) {
+export function focusCompanyBook({ fields = companyFields(), summaryRows, sheets = {}, sheetNames = {}, sheetLinks = {}, order = COMPANY_SHEET_ORDER, extraSheets = [], buildOptions = {} } = {}) {
   const all = { summary: summaryRows ?? companySummaryRows(fields), ...defaultCompanySheets(), ...sheets }
-  const list = order.filter((k) => all[k] != null).map((k) => ({ name: sheetNames[k] ?? COMPANY_SHEET_NAMES[k], rows: all[k] }))
+  const list = order.filter((k) => all[k] != null).map((k) => ({ name: sheetNames[k] ?? COMPANY_SHEET_NAMES[k], rows: all[k], links: sheetLinks[k] }))
   return buildXlsx({ sheets: [...list, ...extraSheets], ...buildOptions })
+}
+
+// ── «Полные» книги: в каждой ячейке каждого столбца — различимая метка ──────────────────────────────────────
+// Для теста полноты разбора и сквозного теста (focusReport, вкладка). markers — что обязано найтись в результате:
+// { where: 'лист или столбец', value } — текстовая метка «МЕТКА-…» ищется подстрокой, всё остальное (даты, числа, коды) — точным
+// совпадением строки значения. missingMarkers(markers, результат) → список не найденных (пустой — потерь нет).
+export function leafStrings(value, out = []) {
+  if (Array.isArray(value)) for (const v of value) leafStrings(v, out)
+  else if (value && typeof value === 'object') for (const v of Object.values(value)) leafStrings(v, out)
+  else if (value !== null && value !== undefined) out.push(String(value))
+  return out
+}
+
+export function missingMarkers(markers, result) {
+  const leaves = leafStrings(result)
+  const exact = new Set(leaves)
+  const all = leaves.join('\u0001')
+  return markers.filter(({ value }) => (String(value).includes('МЕТКА') || String(value).includes('metka') ? !all.includes(String(value)) : !exact.has(String(value))))
+}
+
+function marking() {
+  const markers = []
+  let day = 0
+  let number = 7_100_000
+  const mark = (where, value) => { markers.push({ where, value }); return value }
+  // Неповторяющиеся даты: ISO и «ДД.ММ.ГГГГ».
+  const date = (where) => mark(where, new Date(Date.UTC(2001, 0, 1) + (day++) * 86_400_000).toISOString().slice(0, 10))
+  const dmy = (iso) => iso.split('-').reverse().join('.')
+  const next = () => ++number
+  return { markers, mark, date, dmy, next }
+}
+
+// Реестр «Мои контрагенты»: одна компания, все 59 столбцов. ИНН, КПП и ОГРН по умолчанию те же, что у fullCompanyBook: обе книги можно
+// загрузить в одну карточку.
+export function fullRegistryBook({ innBody = '990000101', kpp = COMPANY_KPP, ogrn = COMPANY_OGRN } = {}) {
+  const { markers, mark, date, dmy, next } = marking()
+  const inn = fakeInn10(innBody)
+  const row = {}
+  const lines = (col, n) => text(Array.from({ length: n }, (_, i) => mark(col, `МЕТКА-${col}-${i + 1}`)).join('\n'))
+  const dated = (col) => { const v = date(col); return num(serial(v)) }
+  const money = (col, thousands) => { const v = next(); mark(col, thousands ? v * 1000 : v); return num(v) }
+  const count = (col) => num(mark(col, next()))
+  let party = 0
+  const relation = (col) => {
+    party++
+    const partyInn = mark(col, fakeInn10(`99000${String(3000 + party)}`))
+    const partyOgrn = mark(col, fakeOgrn13(`19900000${String(3000 + party)}`))
+    const share = mark(col, party + 0.5)
+    const amount = mark(col, next())
+    const since = date(col)
+    const first = date(col)
+    return text([
+      `${mark(col, `МЕТКА-${col}-группа`)}:`, '',
+      `${mark(col, `МЕТКА-${col}-имя`)}, ИНН ${partyInn}, ОГРН ${partyOgrn}`,
+      `~${String(share).replace('.', ',')}%, ${amount.toLocaleString('ru-RU')} руб., ${dmy(since)} (первая запись ${dmy(first)})`,
+      mark(col, `МЕТКА-${col}-примечание`), '',
+      mark(col, `МЕТКА-${col}-еще 5 юрлиц`),
+    ].join('\n'))
+  }
+  row.A = text(mark('A', 'МЕТКА-A'))
+  row.B = text(mark('B', inn))
+  row.C = text(mark('C', kpp))
+  row.D = text(mark('D', ogrn))
+  row.E = text(mark('E', 'МЕТКА-E'))
+  row.F = text(mark('F', 'МЕТКА-F'))
+  row.G = dated('G')
+  row.H = dated('H')
+  for (const col of ['I', 'J', 'K']) row[col] = text(mark(col, `МЕТКА-${col}`))
+  row.L = count('L')
+  for (const col of ['M', 'N', 'O', 'P', 'Q', 'R', 'S', 'BB', 'BC']) row[col] = relation(col)
+  row.T = money('T', false)
+  row.U = lines('U', 2)
+  row.V = lines('V', 2)
+  const w = [date('W'), date('W')]
+  row.W = text(`${mark('W', 'МЕТКА-W-адрес')}\n${dmy(w[0])} (первая запись ${dmy(w[1])})`)
+  const x = [date('X'), date('X'), date('X')]
+  row.X = text(`${mark('X', 'МЕТКА-X-первый')}, ${dmy(x[0])}\n\n${mark('X', 'МЕТКА-X-второй')}, ${dmy(x[1])} (первая запись ${dmy(x[2])})`)
+  row.Y = num(mark('Y', 1999))
+  for (const col of ['Z', 'AA', 'AB']) row[col] = money(col, true)
+  row.AC = money('AC', false)
+  row.AD = count('AD')
+  row.AE = money('AE', true)
+  row.AF = count('AF')
+  row.AG = money('AG', true)
+  row.AH = count('AH')
+  for (const [amountCol, countCol] of [['AI', 'AJ'], ['AK', 'AL'], ['AM', 'AN'], ['AO', 'AP']]) {
+    row[amountCol] = money(amountCol, true)
+    row[countCol] = count(countCol)
+  }
+  // Коды — текстом с ведущими нулями.
+  for (const col of ['AQ', 'AR', 'AS', 'AT', 'AU', 'AV', 'AW', 'AX', 'AY', 'AZ']) row[col] = text(mark(col, `00${next()}`))
+  row.BA = text(mark('BA', 'МЕТКА-BA'))
+  row.BD = lines('BD', 2)
+  row.BE = lines('BE', 2)
+  row.BF = lines('BF', 3)
+  row.BG = text(`${mark('BG', 'МЕТКА-BG-раздел')}:\n${mark('BG', 'МЕТКА-BG-список')}`)
+  return { book: focusBook([row]), row, markers, inn, kpp, ogrn }
+}
+
+// Карточка компании: все поля «Сводки» с обеими датами и все столбцы всех остальных листов.
+export function fullCompanyBook({ innBody = '990000101' } = {}) {
+  const { markers, mark, date, dmy, next } = marking()
+  const inn = fakeInn10(innBody)
+  const t = (where, name) => mark(where, `МЕТКА-${where}-${name}`)
+  const n = (where) => mark(where, next())
+  const partyInn = (i) => fakeInn12(`99000${String(40000 + i)}`)
+
+  // «Сводка»: у каждой строки — «Дата внесения сведений» и «Дата первой записи».
+  const S = 'Сводка'
+  const field = (label, ...values) => [label, values.map((value) => ({ text: value, since: date(S), first: date(S) }))]
+  const dayText = () => { const iso = date(S); const [y, m, d] = iso.split('-').map(Number); return `${d} ${['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'][m - 1]} ${y}` }
+  const headInn = mark(S, partyInn(1))
+  const founderInn = mark(S, fakeInn10('990000401'))
+  const founderOgrn = mark(S, fakeOgrn13('199000000401'))
+  const ownerInn = mark(S, partyInn(2))
+  const staffCount = n(S)
+  const salary = n(S)
+  const capital = n(S)
+  const founderAmount = n(S)
+  const fields = [
+    field('Входит в списки', t(S, 'список')),
+    field('Полное наименование', t(S, 'полное')),
+    field('Краткое наименование', t(S, 'краткое')),
+    field('Иностранное наименование', t(S, 'foreign')),
+    field('Статус', t(S, 'статус')),
+    field('Реестр МСП', t(S, 'мсп')),
+    field('Среднесписочная числ.', `за 2021: ${staffCount}`),
+    field('Средняя заработная плата', `за 2021: ${salary} руб.`),
+    field('ИНН', mark(S, inn)),
+    field('КПП', mark(S, COMPANY_KPP)),
+    field('ОГРН', mark(S, COMPANY_OGRN)),
+    field('Дата регистрации', dayText()),
+    field('Дата ликвидации', dayText()),
+    field('Юр. адрес', t(S, 'адрес')),
+    field('Код регоргана', t(S, 'регорган')),
+    field('Код налог. органа', t(S, 'налорган')),
+    field('Дата пост. на учет', dayText()),
+    field('Сайты', t(S, 'сайт')),
+    field('Телефоны', t(S, 'телефон')),
+    field('Электронные почты', t(S, 'почта')),
+    field('Генеральный директор', `${t(S, 'руководитель')}, ИНН ${headInn}`),
+    field('Основной вид деятельности', `${mark(S, '41.20')} ${t(S, 'оквэд')}`),
+    field('Дополнительный вид деятельности (заявительный)', `${mark(S, '43.11')} ${t(S, 'допоквэд')}`),
+    field('Уставный капитал', `${capital} руб.`),
+    field('Учредители и участники', `${t(S, 'учредитель')}, ИНН ${founderInn}, ОГРН ${founderOgrn}, ${mark(S, 12.5).toString().replace('.', ',')}%, ${founderAmount} руб.`),
+    field('Конечные владельцы', `${t(S, 'владелец')}, ИНН: ${ownerInn}, ~${mark(S, 13.5).toString().replace('.', ',')}%`),
+    ...['ОКПО', 'Рег. номер СФР', 'ОКАТО', 'ОКТМО', 'ОКОПФ', 'ОКОГУ', 'ОКФС'].map((label) => field(label, t(S, label))),
+    field('Банковские счета', t(S, 'банк'), t(S, 'пометка банка')),
+    field('Статистика', t(S, 'статистика')),
+    field('Маркеры', t(S, 'маркер')),
+  ]
+
+  const arbitration = (role) => {
+    const where = `Арбитраж ${role}`
+    const caseDate = date(where)
+    const amount = n(where)
+    let ids = 0
+    const side = (name) => {
+      ids++
+      const i = mark(where, fakeInn10(`99000${String((role === 'истец' ? 5000 : 6000) + ids)}`))
+      const o = mark(where, fakeOgrn13(`19900000${String((role === 'истец' ? 5000 : 6000) + ids)}`))
+      const person = mark(where, partyInn((role === 'истец' ? 100 : 200) + ids))
+      return text(`${t(where, name)} (${i}, ${o})\n\n${t(where, `${name} физлицо`)} (${person})`)
+    }
+    const head = arbitrationSheetRows([])[0]
+    return [head, [num(serial(caseDate)), text(t(where, 'номер')), text(t(where, 'категория')), num(amount), text(t(where, 'статус')),
+      side('истцы'), side('ответчики'), side('третьи лица'), side('заинт лица'),
+      text(`${t(where, 'инстанция')}\n\n${t(where, 'документ')}`), text(t(where, 'аннотация'))]]
+  }
+
+  const F = 'Финансы'
+  const fnsIncome = n(F)
+  const fnsExpenses = n(F)
+  mark(F, 2023)
+  const forms = [1, 2, 3, 4, 6].map((form) => ({
+    n: form,
+    title: `Отчет ${form}`,
+    rows: [
+      [t(F, `раздел формы ${form}`), '', {}],
+      [t(F, `строка формы ${form}`), mark(F, `${form}151`), { 2024: [n(F), n(F)], 2025: [n(F), n(F)] }],
+    ],
+  }))
+  const finance = financeSheetRows({ fns: { year: 2023, income: fnsIncome, expenses: fnsExpenses }, forms })
+
+  const table = (where, head, values) => tableSheetRows([where, ...head], [[t(where, 'строка'), ...values]], [`*${t(where, 'сноска')}`])
+  const paid = 'Налоги уплаченные'
+  const debts = 'Налоги задолженность'
+  const burden = 'Налоговая нагрузка'
+  const taxesPaid = table(paid, [2019, 2020], [n(paid), n(paid)])
+  mark(paid, 2019)
+  mark(paid, 2020)
+  const taxDebts = table(debts, ['мар. 2022', 'сен. 2023'], [n(debts), n(debts)])
+  mark(debts, '2022-03')
+  mark(debts, '2023-09')
+  const taxBurden = tableSheetRows([burden, 2018, 2019], [[t(burden, 'строка'), t(burden, '2018'), t(burden, '2019')]])
+
+  const sheetRow = (head, cells) => [head.map(text), cells]
+  const textCell = (where, name) => text(t(where, name))
+  const dateCell = (where) => num(serial(date(where)))
+  const L = 'Лизинг'
+  const leasing = sheetRow(
+    ['Номер договора', 'Лизингодатель', 'Лизингополучатель', 'Дата начала действия договора лизинга', 'Планируемая дата окончания действия договора лизинга',
+      'Предмет лизинга', 'Статуc', 'Дата завершения', 'Причина завершения', 'Признак сублизинга'],
+    [textCell(L, 'номер'), textCell(L, 'лизингодатель'), textCell(L, 'получатель'), dateCell(L), dateCell(L), textCell(L, 'предмет'),
+      textCell(L, 'статус'), dateCell(L), textCell(L, 'причина'), textCell(L, 'сублизинг')])
+  const C = 'Лицензии'
+  const licenses = sheetRow(
+    ['Источник (по данным на)', '№', 'Дата регистрации', 'Дата начала действия', 'Дата окончания действия', 'Статус', 'Лицензирующий орган',
+      'Вид деятельности', 'Территория', 'Адреса', 'Другие данные'],
+    [textCell(C, 'источник'), textCell(C, 'номер'), dateCell(C), dateCell(C), dateCell(C), textCell(C, 'статус'), textCell(C, 'орган'),
+      textCell(C, 'вид'), textCell(C, 'территория'), textCell(C, 'адреса'), textCell(C, 'другие')])
+  const R = 'СРО'
+  const sro = sheetRow(
+    ['Рег. номер', 'Наименование СРО', 'Статус членства', 'Статус СРО', 'Дата регистрации', 'Прекращено', 'Основание',
+      'Право в отношении объектов кап. строительства', 'Право в отношении особо опасных, тех. сложных и уник. объектов кап. строительства',
+      'Право в отношении объектов использования атомной энергии', 'Ответственность', 'Обязательства', 'Размер взноса в комп. фонд возмещения вреда:',
+      'Размер взноса в комп. фонд обеспечения договорных обязательств:'],
+    [textCell(R, 'номер'), textCell(R, 'наименование'), textCell(R, 'членство'), textCell(R, 'статус сро'), dateCell(R), dateCell(R),
+      textCell(R, 'основание'), textCell(R, 'право кап'), textCell(R, 'право опасные'), textCell(R, 'право атом'), textCell(R, 'ответственность'),
+      textCell(R, 'обязательства'), textCell(R, 'взнос вред'), textCell(R, 'взнос договор')])
+  const E = 'ЭКГ'
+  const ekg = sheetRow(
+    ['Оценка', 'Статус', 'Итоговый балл', 'Экология', 'Кадры', 'Государство', 'Подробнее'],
+    [textCell(E, 'оценка'), textCell(E, 'статус'), num(n(E)), num(n(E)), num(n(E)), num(n(E)), text('Ссылка на первоисточник')])
+  const sourceUrl = mark(E, 'https://ekg.example/metka-source')
+
+  const sheets = { plaintiff: arbitration('истец'), defendant: arbitration('ответчик'), leasing, finance, taxesPaid, taxDebts, taxBurden, licenses, ekg, sro }
+  const book = focusCompanyBook({ fields, sheets, sheetLinks: { ekg: [{ ref: 'G2', target: sourceUrl }] } })
+  return { book, markers, inn, ogrn: COMPANY_OGRN, dmy }
 }
